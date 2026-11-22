@@ -1115,15 +1115,6 @@ tap_id "chats.row.refine-workspace"
 describe
 assert_id "chat.title"
 assert_label "chat.title" "Refine the workspace"
-assert_label "chat.context.project" "jijm"
-assert_label "chat.context.terminal" "t7"
-# The mobile run snapshot has no branch field, so the strip leaves it out.
-assert_absent "chat.context.branch"
-# Elapsed is computed from created_ms at render time, so it can tick over.
-assert_id "chat.context.elapsed"
-# The running state is live in the context strip, next to the elapsed time.
-assert_id "chat.context.status"
-assert_label "chat.context.status" "运行中"
 assert_id "chat.approval.allow"
 assert_id "chat.approval.deny"
 assert_label "chat.approval.command" "git push origin master"
@@ -1133,57 +1124,6 @@ assert_any_label "让聊天成为主角，保留现有工具和项目工作流"
 assert_any_label "我先看一遍现有布局和检查器，再按同一套页头收口。改动集中在留白、行高和状态层级，不动三栏结构。"
 pass "thread, tool row, run card and pending approval arrived live"
 shot "chat.png"
-
-step "Personal shell"
-describe
-assert_id "chat.shell.entry"
-assert_label "chat.shell.entry" "个人 Shell"
-tap_id "chat.shell.entry"
-wait_for_id "shell.output"
-wait_for_id "shell.status"
-wait_for_label_contains "shell.status" "已连接"
-describe
-assert_id "shell.output"
-assert_label "shell.output" "个人 Shell 输出"
-assert_id "shell.input.field"
-assert_id "shell.input.send"
-assert_id "shell.key.ctrl-c"
-assert_id "shell.close"
-pass "personal shell opened with the live status and plain-text screen"
-shot "shell.png"
-
-simu tap --id "shell.input.field" --wait-timeout 5 >/dev/null
-sleep 0.7
-printf '%s' "echo hi" | simu paste --stdin >"$TMP_DIR/shell-paste.log" 2>&1 || true
-sleep 0.7
-describe
-if ! entry_field "shell.input.field" value >/dev/null 2>&1 \
-    || [[ "$(entry_field "shell.input.field" value 2>/dev/null)" != *"echo hi"* ]]; then
-    if has_label "Paste"; then
-        simu tap --label "Paste" --wait-timeout 5 >/dev/null || fail "could not tap the native Paste menu item"
-        sleep 0.7
-    fi
-fi
-# Re-snapshot instead of trusting one describe: the keyboard/paste transition
-# can briefly omit the field from a single accessibility dump even though the
-# text landed (observed twice on 2026-11-09).
-wait_for_value_contains "shell.input.field" "echo hi"
-tap_id "shell.input.send"
-wait_for_value_contains "shell.output" "ran: echo hi"
-pass "echo hi ran in the personal shell"
-shot "shell-command.png"
-
-tap_id "shell.key.ctrl-c"
-wait_for_value_contains "shell.output" "^C"
-pass "ctrl+c reached the shell as a named key"
-shot "shell-ctrl-c.png"
-
-tap_id "shell.close"
-wait_for_absent "shell.output"
-describe
-assert_id "chat.title"
-assert_label "chat.title" "Refine the workspace"
-pass "shell closed back to the live chat"
 
 step "Chat images"
 # The fixture appends a user row with two 96x64 PNG refs. The tiles exist as

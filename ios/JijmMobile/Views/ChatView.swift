@@ -17,12 +17,12 @@ struct ChatView: View {
     var onSwitchChat: ((String) -> Void)? = nil
 
     @State private var draft = ""
+    @State private var dictation = ComposerDictation()
     @State private var attachments: [ComposerImage.Attachment] = []
     @State private var preparingCount = 0
     @State private var attachmentError: String?
     @State private var nextAttachmentNumber = 1
     @State private var photoPickerItems: [PhotosPickerItem] = []
-    @State private var showShell = false
     /// Expansion is per message, so one tool row never opens another.
     @State private var expandedTools: Set<String> = []
     /// A folded run is keyed by its first tool id. Groups stay collapsed
@@ -71,16 +71,6 @@ struct ChatView: View {
         return model.run(id: runID)
     }
 
-    /// True while this thread holds an unanswered question card. The
-    /// summary's `needsAnswer` covers the list; the thread itself is
-    /// authoritative once open.
-    private var needsAnswer: Bool {
-        // The list projection paints first; the thread confirms it as soon as
-        // the snapshot or delta lands.
-        if chat?.needsAnswer == true { return true }
-        return model.threadNeedsAnswer(for: chatID)
-    }
-
     /// A chat kept read-only after another device deleted it. The thread is
     /// still readable, but every live action is gated off.
     private var isRetainedChat: Bool {
@@ -89,6 +79,7 @@ struct ChatView: View {
 
     private var canSend: Bool {
         !isSending
+            && !dictation.isActive
             && model.canSend(
                 chatID: chatID,
                 hasText: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -111,8 +102,6 @@ struct ChatView: View {
             if chat == nil {
                 missingChatState
             } else {
-            contextStrip
-
             if isRetainedChat {
                 retainedBanner
             }
@@ -236,8 +225,6 @@ struct ChatView: View {
             }
 
             if !isRetainedChat {
-                shellEntry
-
                 composer
             }
             }
@@ -305,10 +292,6 @@ struct ChatView: View {
                 enlargedMermaid = nil
             }
         }
-        .fullScreenCover(isPresented: $showShell) {
-            ShellView()
-                .jijmNoticeBanner()
-        }
         .overlay {
             composerPickerOverlay
         }
@@ -334,13 +317,14 @@ struct ChatView: View {
         .onChange(of: model.connection.isReady) { _, ready in
             if !ready { activePicker = nil }
         }
+        .onChange(of: activePicker != nil || showStopConfirm || showClearRetainedAlert) { _, shown in
+            if shown { dictation.cancel() }
+        }
+        .onChange(of: chatID) { _, _ in
+            dictation.cancel()
+        }
         .task {
             await model.openChat(chatID)
-            // Gives the always-visible shell row a live host and state
-            // without opening the drawer. A retained copy has no shell row.
-            if !isRetainedChat {
-                await model.refreshShellStatus()
-            }
         }
         .onDisappear {
             Task { await model.closeChat() }
@@ -504,173 +488,6 @@ struct ChatView: View {
         .overlay(alignment: .bottom) { Hairline() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.retained.banner")
-    }
-
-    private var contextStrip: some View {
-        HStack(spacing: 5) {
-            Text(chat?.project ?? "jijm")
-                .font(Theme.mono(10))
-                .foregroundStyle(Theme.faint)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .accessibilityIdentifier("chat.context.project")
-
-            contextSeparator
-
-            if let branch = run?.branch, !branch.isEmpty {
-                Text(branch)
-                    .font(Theme.mono(10))
-                    .foregroundStyle(Theme.faint)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("chat.context.branch")
-                contextSeparator
-            }
-
-            Text(run?.terminalID ?? "—")
-                .font(Theme.mono(10))
-                .foregroundStyle(Theme.faint)
-                .lineLimit(1)
-                .accessibilityIdentifier("chat.context.terminal")
-
-            contextSeparator
-
-            Text(run?.elapsed ?? "—")
-                .font(Theme.mono(10))
-                .foregroundStyle(Theme.faint)
-                .lineLimit(1)
-                .accessibilityIdentifier("chat.context.elapsed")
-
-            Spacer(minLength: 4)
-
-            if needsAnswer {
-                NeedsAnswerTag()
-                    .accessibilityIdentifier("chat.context.needsAnswer")
-            }
-
-            if let chat {
-                statusIndicator(chat.status)
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 30)
-        .background(Theme.contextBackground)
-        .overlay(alignment: .bottom) {
-            Hairline()
-        }
-    }
-
-    private var contextSeparator: some View {
-        Text("·")
-            .font(Theme.mono(10))
-            .foregroundStyle(Theme.faint)
-            .accessibilityHidden(true)
-    }
-
-    private func statusIndicator(_ status: ChatStatus) -> some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(statusColor(status))
-                .frame(width: 5, height: 5)
-
-            Text(statusLabel(status))
-                .font(Theme.text(10))
-                .foregroundStyle(Theme.faint)
-                .lineLimit(1)
-                .accessibilityIdentifier("chat.context.status")
-                .accessibilityLabel(statusLabel(status))
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .layoutPriority(1)
-    }
-
-    private func statusLabel(_ status: ChatStatus) -> String {
-        switch status {
-        case .running: return "运行中"
-        case .blocked: return "待审批"
-        case .done: return "已完成"
-        case .idle: return "空闲"
-        }
-    }
-
-    private func statusColor(_ status: ChatStatus) -> Color {
-        switch status {
-        case .running: return Theme.signal
-        // Pending is a warning role; danger belongs to rejection and errors.
-        case .blocked: return Theme.warn
-        case .done: return Theme.ok
-        case .idle: return Theme.faint
-        }
-    }
-
-    // MARK: - Personal shell entry
-
-    /// A thin, menu-free entry directly above the composer. It stays out of
-    /// the chips row's way and shows the live projection once the chat has
-    /// refreshed it.
-    private var shellEntry: some View {
-        Button {
-            showShell = true
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "terminal")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.accent)
-
-                Text("Shell")
-                    .font(Theme.text(12, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-
-                if let host = model.shellStatus?.host, !host.isEmpty {
-                    Text(host)
-                        .font(Theme.mono(10.5))
-                        .foregroundStyle(Theme.faint)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                Spacer(minLength: 4)
-
-                Circle()
-                    .fill(shellStateColor)
-                    .frame(width: 6, height: 6)
-
-                Text(shellStateLabel)
-                    .font(Theme.text(11))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.faint)
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 28)
-            .background(Theme.contextBackground)
-            .overlay(alignment: .top) {
-                Hairline()
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("chat.shell.entry")
-        .accessibilityLabel("个人 Shell")
-    }
-
-    private var shellStateLabel: String {
-        guard let status = model.shellStatus, !status.status.isEmpty else {
-            return "未启动"
-        }
-        return status.status
-    }
-
-    private var shellStateColor: Color {
-        switch model.shellStatus?.state {
-        case "connected": return Theme.ok
-        case "starting", "reconnecting": return Theme.warn
-        case "exited", "failed": return Theme.danger
-        default: return Theme.idleDot
-        }
     }
 
     // MARK: - Thread
@@ -1009,7 +826,7 @@ struct ChatView: View {
 
             chipsRow
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
+                .padding(.top, 6)
 
             if !attachments.isEmpty || preparingCount > 0 || attachmentError != nil {
                 ComposerAttachmentStrip(
@@ -1023,6 +840,9 @@ struct ChatView: View {
                 .padding(.top, 8)
             }
 
+            ComposerDictationStatus(phase: dictation.phase, idPrefix: "chat.composer")
+                .padding(.horizontal, 16)
+
             HStack(alignment: .bottom, spacing: 6) {
                 ComposerTextView(
                     text: $draft,
@@ -1033,17 +853,25 @@ struct ChatView: View {
                     },
                     onSend: sendDraft,
                     identifier: "chat.composer.field",
-                    accessibilityLabel: "回复编排器"
+                    accessibilityLabel: "回复编排器",
+                    isEditable: !dictation.isActive
                 )
                 .frame(minHeight: 40)
 
                 ComposerAttachButton(
                     selection: $photoPickerItems,
                     maxSelectionCount: ComposerImage.maxCount - attachmentCount,
-                    isEnabled: canAttach,
+                    isEnabled: canAttach && !dictation.isActive,
                     identifier: "chat.composer.attach"
                 )
-                .padding(.bottom, 2)
+                .padding(.bottom, 6)
+
+                ComposerDictationButton(
+                    draft: $draft,
+                    dictation: dictation,
+                    idPrefix: "chat.composer",
+                    isEnabled: !isSending
+                )
 
                 if model.chatTurnRunning(chatID) {
                     Button {
@@ -1064,7 +892,7 @@ struct ChatView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("chat.composer.stop")
                     .accessibilityLabel("中断运行")
-                    .padding(.bottom, 2)
+                    .padding(.bottom, 4)
                 } else {
                     Button(action: sendDraft) {
                         ZStack {
@@ -1089,7 +917,7 @@ struct ChatView: View {
                     .disabled(!canSend)
                     .accessibilityIdentifier("chat.composer.send")
                     .accessibilityLabel(isSending ? "正在发送" : "发送")
-                    .padding(.bottom, 2)
+                    .padding(.bottom, 4)
                 }
             }
             .padding(.horizontal, 12)
@@ -1100,7 +928,7 @@ struct ChatView: View {
                     .strokeBorder(Theme.line, lineWidth: 1)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.top, 4)
             .padding(.bottom, 10)
         }
         // A native alert, not .confirmationDialog: on iOS 26.5 the dialog
@@ -1269,7 +1097,7 @@ struct ChatView: View {
                 active ? Theme.selectedRow : Theme.raise,
                 in: Capsule()
             )
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(minWidth: 44, minHeight: 30)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1322,7 +1150,7 @@ struct ChatView: View {
     private func sendDraft() {
         // A pick still being compressed must not be silently dropped from a
         // text send; keep the draft and say why.
-        guard !isSending else { return }
+        guard !isSending, !dictation.isActive else { return }
         guard preparingCount == 0 else {
             attachmentError = "图片还在处理中"
             return

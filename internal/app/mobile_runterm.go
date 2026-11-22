@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 
 	"jijm/internal/hc"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -150,9 +152,39 @@ func (a *App) RunTerminalAttach(id, runID string, cols, rows int) (remote.ShellA
 	return remote.ShellAttachResult{Cols: c, Rows: r}, nil
 }
 
-// runTerminalAddressForAttach resolves one run's hc address on the UI thread,
-// which owns the run list.
+// runTerminalAddressForAttach resolves one run's or project terminal's hc
+// address on the UI thread, which owns the run and terminal lists.
 func (a *App) runTerminalAddressForAttach(runID string) (string, error) {
+	if strings.HasPrefix(runID, host.ProjectTerminalAddressPrefix) {
+		addr := strings.TrimSpace(strings.TrimPrefix(runID, host.ProjectTerminalAddressPrefix))
+		if addr == "" {
+			return "", remote.ErrUnknownRun
+		}
+		type answer struct{ ok bool }
+		ch := make(chan answer, 1)
+		a.submit(func() {
+			if _, ok := a.state.Terminals[addr]; ok {
+				ch <- answer{ok: true}
+				return
+			}
+			for _, it := range a.terminals.items {
+				if it != nil && it.jijmHost == "" && it.address == addr {
+					ch <- answer{ok: true}
+					return
+				}
+			}
+			ch <- answer{}
+		})
+		select {
+		case got := <-ch:
+			if !got.ok {
+				return "", remote.ErrUnknownRun
+			}
+			return addr, nil
+		case <-time.After(runTerminalAttachTimeout):
+			return "", remote.ErrNotReady
+		}
+	}
 	type answer struct{ address string }
 	ch := make(chan answer, 1)
 	a.submit(func() {

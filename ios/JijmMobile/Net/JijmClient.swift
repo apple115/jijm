@@ -202,6 +202,8 @@ enum ClientEvent: Equatable, Sendable {
     case chatDelta(ChatDeltaPayload)
     case terminal(TerminalEventPayload)
     case shell(ShellTextPayload)
+    case shellFrame(TerminalFramePayload)
+    case terminalFrame(TerminalFramePayload)
     case hello(HelloEventPayload)
     case notice(NoticeEventPayload)
     case chatSettings(ChatSettingsEventPayload)
@@ -335,6 +337,14 @@ protocol JijmClientProtocol: Sendable {
     func shellUnwatch() async throws
     func shellInput(text: String, enter: Bool) async throws
     func shellKeys(keys: [String]) async throws
+    func shellAttach(cols: Int, rows: Int) async throws -> TerminalAttachPayload
+    func shellRaw(data: Data) async throws
+    func shellResize(cols: Int, rows: Int) async throws
+    func shellDetach() async throws
+    func terminalAttach(runID: String, cols: Int, rows: Int) async throws -> TerminalAttachPayload
+    func terminalRaw(runID: String, data: Data) async throws
+    func terminalResize(runID: String, cols: Int, rows: Int) async throws
+    func terminalDetach(runID: String) async throws
 
     func chatSettings(chatID: String) async throws -> ChatSettingsPayload
     func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload
@@ -355,6 +365,13 @@ protocol JijmClientProtocol: Sendable {
     func botMemory(projectID: String) async throws -> BotMemoryPayload
     func renameBot(chatID: String, name: String) async throws -> BotRenamePayload
 
+    func projectTerminalList(projectID: String) async throws -> [ProjectTerminal]
+    func projectTerminalCreate(projectID: String, name: String?, command: String?, presetID: String?) async throws -> ProjectTerminal
+    func projectTerminalRead(projectID: String, address: String, lines: Int) async throws -> ProjectTerminalReadPayload
+    func projectTerminalSend(projectID: String, address: String, text: String?, keys: [String]?) async throws
+    func projectTerminalRename(projectID: String, address: String, name: String) async throws
+    func projectTerminalClose(projectID: String, address: String) async throws
+
     func computerWindows() async throws -> ComputerWindowsResultPayload
     func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload
     func computerUnwatch() async throws
@@ -369,6 +386,47 @@ protocol JijmClientProtocol: Sendable {
 extension JijmClientProtocol {
     /// Test doubles that never dial a transport answer nil.
     func currentConnectionPath() async -> ConnectionPath? { nil }
+
+    func projectTerminalList(projectID: String) async throws -> [ProjectTerminal] {
+        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    }
+    func projectTerminalCreate(projectID: String, name: String?, command: String?, presetID: String?) async throws -> ProjectTerminal {
+        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    }
+    func projectTerminalRead(projectID: String, address: String, lines: Int) async throws -> ProjectTerminalReadPayload {
+        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    }
+    func projectTerminalSend(projectID: String, address: String, text: String?, keys: [String]?) async throws {
+        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    }
+    func projectTerminalRename(projectID: String, address: String, name: String) async throws {
+        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    }
+    func projectTerminalClose(projectID: String, address: String) async throws {
+        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    }
+
+    func shellAttach(cols: Int, rows: Int) async throws -> TerminalAttachPayload {
+        throw JijmClientError(code: "unsupported", message: "shell stream unavailable")
+    }
+    func shellRaw(data: Data) async throws {
+        throw JijmClientError(code: "unsupported", message: "shell stream unavailable")
+    }
+    func shellResize(cols: Int, rows: Int) async throws {
+        throw JijmClientError(code: "unsupported", message: "shell stream unavailable")
+    }
+    func shellDetach() async throws {}
+
+    func terminalAttach(runID: String, cols: Int, rows: Int) async throws -> TerminalAttachPayload {
+        throw JijmClientError(code: "unsupported", message: "terminal stream unavailable")
+    }
+    func terminalRaw(runID: String, data: Data) async throws {
+        throw JijmClientError(code: "unsupported", message: "terminal stream unavailable")
+    }
+    func terminalResize(runID: String, cols: Int, rows: Int) async throws {
+        throw JijmClientError(code: "unsupported", message: "terminal stream unavailable")
+    }
+    func terminalDetach(runID: String) async throws {}
 
     /// Opening without a cached version is the first-open path: the desktop
     /// answers with the full thread.
@@ -1419,6 +1477,10 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
                 emit(.terminal(try data.decode(TerminalEventPayload.self)))
             case "shell":
                 emit(.shell(try data.decode(ShellTextPayload.self)))
+            case "shell.frame":
+                emit(.shellFrame(try data.decode(TerminalFramePayload.self)))
+            case "terminal.frame":
+                emit(.terminalFrame(try data.decode(TerminalFramePayload.self)))
             case "hello":
                 let payload = try data.decode(HelloEventPayload.self)
                 syncEpoch = payload.syncEpoch
@@ -1781,6 +1843,98 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         )
     }
 
+    func shellAttach(cols: Int, rows: Int) async throws -> TerminalAttachPayload {
+        let result = try await request(
+            "shell.attach",
+            params: [
+                "cols": .int(cols),
+                "rows": .int(rows)
+            ]
+        )
+        return try result.decode(TerminalAttachPayload.self)
+    }
+
+    func shellRaw(data: Data) async throws {
+        guard !data.isEmpty else { return }
+        let chunkSize = 4096
+        var offset = 0
+        while offset < data.count {
+            let end = min(offset + chunkSize, data.count)
+            let chunk = data.subdata(in: offset..<end)
+            _ = try await request(
+                "shell.raw",
+                params: ["data": .string(chunk.base64EncodedString())]
+            )
+            offset = end
+        }
+    }
+
+    func shellResize(cols: Int, rows: Int) async throws {
+        guard cols > 0, rows > 0 else { return }
+        _ = try await request(
+            "shell.resize",
+            params: [
+                "cols": .int(cols),
+                "rows": .int(rows)
+            ]
+        )
+    }
+
+    func shellDetach() async throws {
+        guard stateValue == .ready else { return }
+        _ = try await request("shell.detach")
+    }
+
+    func terminalAttach(runID: String, cols: Int, rows: Int) async throws -> TerminalAttachPayload {
+        let result = try await request(
+            "terminal.attach",
+            params: [
+                "run_id": .string(runID),
+                "cols": .int(cols),
+                "rows": .int(rows)
+            ]
+        )
+        return try result.decode(TerminalAttachPayload.self)
+    }
+
+    func terminalRaw(runID: String, data: Data) async throws {
+        guard !data.isEmpty else { return }
+        let chunkSize = 4096
+        var offset = 0
+        while offset < data.count {
+            let end = min(offset + chunkSize, data.count)
+            let chunk = data.subdata(in: offset..<end)
+            _ = try await request(
+                "terminal.raw",
+                params: [
+                    "run_id": .string(runID),
+                    "data": .string(chunk.base64EncodedString())
+                ]
+            )
+            offset = end
+        }
+    }
+
+    func terminalResize(runID: String, cols: Int, rows: Int) async throws {
+        guard cols > 0, rows > 0 else { return }
+        _ = try await request(
+            "terminal.resize",
+            params: [
+                "run_id": .string(runID),
+                "cols": .int(cols),
+                "rows": .int(rows)
+            ]
+        )
+    }
+
+    func terminalDetach(runID: String) async throws {
+        guard stateValue == .ready else { return }
+        _ = try await request(
+            "terminal.detach",
+            params: ["run_id": .string(runID)]
+        )
+    }
+
     // MARK: Chat settings
 
     func chatSettings(chatID: String) async throws -> ChatSettingsPayload {
@@ -2059,6 +2213,71 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             params: ["project_id": .string(projectID)]
         )
         return try result.decode(BotMemoryPayload.self)
+    }
+
+    func projectTerminalList(projectID: String) async throws -> [ProjectTerminal] {
+        let result = try await request(
+            "terminal.project.list",
+            params: ["project_id": .string(projectID)]
+        )
+        return try result.decode(ProjectTerminalListPayload.self).terminals
+    }
+
+    func projectTerminalCreate(
+        projectID: String,
+        name: String?,
+        command: String?,
+        presetID: String?
+    ) async throws -> ProjectTerminal {
+        var params: [String: JSONValue] = ["project_id": .string(projectID)]
+        if let name, !name.isEmpty { params["name"] = .string(name) }
+        if let command, !command.isEmpty { params["command"] = .string(command) }
+        if let presetID, !presetID.isEmpty { params["preset_id"] = .string(presetID) }
+        let result = try await request("terminal.project.create", params: params)
+        return try result.decode(ProjectTerminal.self)
+    }
+
+    func projectTerminalRead(projectID: String, address: String, lines: Int) async throws -> ProjectTerminalReadPayload {
+        let result = try await request(
+            "terminal.project.read",
+            params: [
+                "project_id": .string(projectID),
+                "address": .string(address),
+                "lines": .int(lines),
+            ]
+        )
+        return try result.decode(ProjectTerminalReadPayload.self)
+    }
+
+    func projectTerminalSend(projectID: String, address: String, text: String?, keys: [String]?) async throws {
+        var params: [String: JSONValue] = [
+            "project_id": .string(projectID),
+            "address": .string(address),
+        ]
+        if let text, !text.isEmpty { params["text"] = .string(text) }
+        if let keys, !keys.isEmpty { params["keys"] = .array(keys.map { .string($0) }) }
+        _ = try await request("terminal.project.send", params: params)
+    }
+
+    func projectTerminalRename(projectID: String, address: String, name: String) async throws {
+        _ = try await request(
+            "terminal.project.rename",
+            params: [
+                "project_id": .string(projectID),
+                "address": .string(address),
+                "name": .string(name),
+            ]
+        )
+    }
+
+    func projectTerminalClose(projectID: String, address: String) async throws {
+        _ = try await request(
+            "terminal.project.close",
+            params: [
+                "project_id": .string(projectID),
+                "address": .string(address),
+            ]
+        )
     }
 
     /// Renames the project bot's chat. The host trims the name and answers the

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"jijm/internal/hc"
@@ -30,6 +31,14 @@ type hostTerminalConnector struct {
 func (c hostTerminalConnector) TerminalAddress(ctx context.Context, target host.ProjectRef) (string, error) {
 	if c.app == nil {
 		return "", host.ErrNotReady
+	}
+	if addr := strings.TrimSpace(target.TerminalAddress); addr != "" {
+		return addr, nil
+	}
+	if strings.HasPrefix(target.RunID, host.ProjectTerminalAddressPrefix) {
+		if addr := strings.TrimSpace(strings.TrimPrefix(target.RunID, host.ProjectTerminalAddressPrefix)); addr != "" {
+			return addr, nil
+		}
 	}
 	if target.RunID != "" {
 		return c.app.runTerminalAddress(ctx, target.RunID)
@@ -143,7 +152,8 @@ func (a *App) shellTerminalAddress(ctx context.Context) (string, error) {
 // the local panels drive.
 func (a *App) localTerminalHost() *host.LocalHost {
 	return host.NewLocalHost("local", nil, nil, host.Caps{}).
-		WithTerminal(hostTerminalConnector{app: a})
+		WithTerminal(hostTerminalConnector{app: a}).
+		WithProjectTerminals(hostProjectTerminalsBackend{app: a})
 }
 
 // remoteTerminalHost is one live link's host for terminal attachments: the

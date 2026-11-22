@@ -968,6 +968,7 @@ func (a *App) settingsProgramPaths(c *ui.Context) {
 			func() { a.detectPath(pathTargetClaude) },
 			func() { a.resetPath(pathTargetClaude) }, true)
 		settingsFormHelp(c, "路径会即时保存；claude CLI 的改动在重启 jijm 后生效")
+		a.settingsTerminalPresetsSection(c)
 	})
 }
 

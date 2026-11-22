@@ -15,6 +15,8 @@ struct ChatsView: View {
     @State private var chatPendingDelete: ChatSummary?
     /// The retained remote-deleted row waiting for its local clear.
     @State private var chatPendingClear: ChatSummary?
+    /// Project ID whose terminal/preset launch sheet is currently presented.
+    @State private var terminalLaunchProjectID: String?
     @FocusState private var searchFocused: Bool
 
     private var effectiveFilter: ChatFilter {
@@ -75,6 +77,7 @@ struct ChatsView: View {
                         ForEach(projectGroups) { group in
                             projectHeader(group)
                             chatRows(group.chats)
+                            projectTerminalRows(group)
                         }
                     }
 
@@ -108,6 +111,35 @@ struct ChatsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("对话会绑定到所选的 host，之后不能切换。")
+        }
+        .confirmationDialog(
+            "新建项目终端",
+            isPresented: Binding(
+                get: { terminalLaunchProjectID != nil },
+                set: { if !$0 { terminalLaunchProjectID = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let pid = terminalLaunchProjectID {
+                Button("普通终端（Shell）") {
+                    terminalLaunchProjectID = nil
+                    Task { _ = await model.createProjectTerminal(projectID: pid, preset: nil) }
+                }
+                ForEach(model.terminalPresets) { preset in
+                    Button("一键启动 · \(preset.name)") {
+                        terminalLaunchProjectID = nil
+                        Task { _ = await model.createProjectTerminal(projectID: pid, preset: preset) }
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {
+                terminalLaunchProjectID = nil
+            }
+        }
+        .task(id: projectGroups.map(\.id)) {
+            for group in projectGroups where group.id != "local" {
+                await model.refreshProjectTerminals(projectID: group.id)
+            }
         }
         .alert(
             "删除对话",
@@ -277,11 +309,70 @@ struct ChatsView: View {
             Text("\(group.chats.count)")
                 .font(Theme.mono(10))
                 .foregroundStyle(Theme.faint)
+
+            if group.id != "local" {
+                Button {
+                    if model.terminalPresets.isEmpty {
+                        Task { _ = await model.createProjectTerminal(projectID: group.id, preset: nil) }
+                    } else {
+                        terminalLaunchProjectID = group.id
+                    }
+                } label: {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.faint)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新建项目终端")
+                .accessibilityIdentifier("chats.project.\(group.id).newTerminal")
+            }
         }
         .padding(.horizontal, 20)
         .frame(height: 34)
-        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chats.project.\(group.id)")
+    }
+
+    @ViewBuilder
+    private func projectTerminalRows(_ group: ProjectGroup) -> some View {
+        let terms = model.projectTerminals[group.id] ?? []
+        if !terms.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(terms) { term in
+                    NavigationLink(value: AppRoute.projectTerminal(projectID: group.id, address: term.address)) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "terminal")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.faint)
+                                .frame(width: 16)
+
+                            Circle()
+                                .fill(term.status == "exited" ? Theme.faint : Theme.ok)
+                                .frame(width: 6, height: 6)
+
+                            Text(term.name)
+                                .font(Theme.text(13.5, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 8)
+
+                            Text(term.status == "exited" ? "已退出" : "终端")
+                                .font(Theme.mono(10.5))
+                                .foregroundStyle(Theme.faint)
+                        }
+                        .padding(.horizontal, 20)
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chats.projectTerminal.\(group.id).\(term.address)")
+                    Hairline()
+                        .padding(.leading, 46)
+                }
+            }
+        }
     }
 
     /// The banner is the retry affordance: tapping it kicks the connection

@@ -97,6 +97,7 @@ type BotRunSnapshot struct {
 	Now            time.Time
 	Board          ProjectBoard
 	Chats          []BoardChat
+	Terminals      []BotBoardTerminal
 	Goals          []memory.Goal
 	MemoryCore     string
 }
@@ -826,6 +827,7 @@ func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnap
 		Now:            now,
 		Board:          BuildBoard(projectID, botID, chats, botToolBoardRuns(a.runs)),
 		Chats:          chats,
+		Terminals:      a.botProjectTerminals(project),
 		Goals:          goals,
 		MemoryCore:     core,
 	}, nil

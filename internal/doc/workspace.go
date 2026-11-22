@@ -9,14 +9,15 @@ import (
 // Workspace is the small document shared by every paired device: project and
 // chat metadata, the host list, and the document version vector.
 type Workspace struct {
-	Schema      int                  `json:"schema"`
-	WorkspaceID string               `json:"workspace_id"`
-	CreatedAt   int64                `json:"created_at"`
-	Projects    map[string]*Project  `json:"projects"`
-	Chats       map[string]*ChatMeta `json:"chats"`
-	Hosts       map[string]*Host     `json:"hosts"`
-	VV          VV                   `json:"vv"`
-	pending     pendingOps           `json:"-"`
+	Schema          int                        `json:"schema"`
+	WorkspaceID     string                     `json:"workspace_id"`
+	CreatedAt       int64                      `json:"created_at"`
+	Projects        map[string]*Project        `json:"projects"`
+	Chats           map[string]*ChatMeta       `json:"chats"`
+	Hosts           map[string]*Host           `json:"hosts"`
+	TerminalPresets map[string]*TerminalPreset `json:"terminal_presets,omitempty"`
+	VV              VV                         `json:"vv"`
+	pending         pendingOps                 `json:"-"`
 }
 
 // Project is one project row. The map key is its id.
@@ -94,16 +95,29 @@ type Host struct {
 	Fields     map[string]Stamp `json:"fields,omitempty"`
 }
 
+// TerminalPreset is one quick-launch terminal command preset synced across
+// paired devices. The map key is its id.
+type TerminalPreset struct {
+	ID           string            `json:"-"`
+	Name         string            `json:"name"`
+	Command      string            `json:"command"`
+	HostCommands map[string]string `json:"host_commands,omitempty"`
+	CreatedAt    int64             `json:"created_at"`
+	Deleted      bool              `json:"deleted"`
+	Fields       map[string]Stamp  `json:"fields,omitempty"`
+}
+
 // NewWorkspace returns an empty workspace document.
 func NewWorkspace(id string, createdAt int64) *Workspace {
 	return &Workspace{
-		Schema:      Schema,
-		WorkspaceID: id,
-		CreatedAt:   createdAt,
-		Projects:    make(map[string]*Project),
-		Chats:       make(map[string]*ChatMeta),
-		Hosts:       make(map[string]*Host),
-		VV:          VV{},
+		Schema:          Schema,
+		WorkspaceID:     id,
+		CreatedAt:       createdAt,
+		Projects:        make(map[string]*Project),
+		Chats:           make(map[string]*ChatMeta),
+		Hosts:           make(map[string]*Host),
+		TerminalPresets: make(map[string]*TerminalPreset),
+		VV:              VV{},
 	}
 }
 
@@ -136,6 +150,9 @@ func NormalizeWorkspace(w *Workspace) {
 	if w.Hosts == nil {
 		w.Hosts = make(map[string]*Host)
 	}
+	if w.TerminalPresets == nil {
+		w.TerminalPresets = make(map[string]*TerminalPreset)
+	}
 	if w.VV == nil {
 		w.VV = VV{}
 	}
@@ -167,6 +184,16 @@ func NormalizeWorkspace(w *Workspace) {
 		host.ID = id
 		if host.Fields == nil {
 			host.Fields = make(map[string]Stamp)
+		}
+	}
+	for id, preset := range w.TerminalPresets {
+		if preset == nil {
+			delete(w.TerminalPresets, id)
+			continue
+		}
+		preset.ID = id
+		if preset.Fields == nil {
+			preset.Fields = make(map[string]Stamp)
 		}
 	}
 }
@@ -234,6 +261,17 @@ func (w *Workspace) OverlayLocalState(local *Workspace) {
 			continue
 		}
 		overlayHost(dst, src)
+	}
+	for id, src := range local.TerminalPresets {
+		if src == nil {
+			continue
+		}
+		dst := w.TerminalPresets[id]
+		if dst == nil {
+			w.TerminalPresets[id] = cloneTerminalPresetRow(src)
+			continue
+		}
+		overlayTerminalPreset(dst, src)
 	}
 }
 
@@ -385,6 +423,47 @@ func cloneHostRow(src *Host) *Host {
 	return &out
 }
 
+func cloneHostCommands(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneTerminalPresetRow(src *TerminalPreset) *TerminalPreset {
+	out := *src
+	out.HostCommands = cloneHostCommands(src.HostCommands)
+	out.Fields = cloneStamps(src.Fields)
+	return &out
+}
+
+func overlayTerminalPreset(dst, src *TerminalPreset) {
+	if dst.Fields == nil {
+		dst.Fields = make(map[string]Stamp)
+	}
+	mergeString := func(name string, dstValue *string, srcValue string) {
+		if localFieldWins(dst.Fields, src.Fields, name, *dstValue == "", srcValue == "") {
+			*dstValue = srcValue
+			copyStamp(dst.Fields, src.Fields, name)
+		}
+	}
+	mergeString("name", &dst.Name, src.Name)
+	mergeString("command", &dst.Command, src.Command)
+	if localFieldWins(dst.Fields, src.Fields, "host_commands", len(dst.HostCommands) == 0, len(src.HostCommands) == 0) {
+		dst.HostCommands = cloneHostCommands(src.HostCommands)
+		copyStamp(dst.Fields, src.Fields, "host_commands")
+	}
+	if dst.CreatedAt == 0 && src.CreatedAt != 0 {
+		dst.CreatedAt = src.CreatedAt
+		copyStamp(dst.Fields, src.Fields, "created_at")
+	}
+	mergeTombstone(dst.Fields, src.Fields, &dst.Deleted, src.Deleted)
+}
+
 func cloneBotRows(bots []Bot) []Bot {
 	if bots == nil {
 		return nil
@@ -465,8 +544,10 @@ type upsertPayload struct {
 	// means the project has no bots. A bots write clears the legacy Bot in
 	// the same op.
 	Bots       *[]Bot  `json:"bots,omitempty"`
-	Kind       *string `json:"kind"`
-	LastSeenMS *int64  `json:"last_seen_ms"`
+	Kind         *string            `json:"kind"`
+	LastSeenMS   *int64             `json:"last_seen_ms"`
+	Command      *string            `json:"command"`
+	HostCommands *map[string]string `json:"host_commands"`
 }
 
 func decodeUpsert(op Op) (upsertPayload, error) {
@@ -492,7 +573,8 @@ func ValidateWorkspaceOp(op Op) error {
 // same shape a replay accepts.
 func decodeWorkspaceOp(op Op) (upsertPayload, error) {
 	switch op.Type {
-	case "project.upsert", "project.delete", "chat.upsert", "chat.delete", "host.upsert":
+	case "project.upsert", "project.delete", "chat.upsert", "chat.delete", "host.upsert",
+		"terminal_preset.upsert", "terminal_preset.delete":
 		return decodeUpsert(op)
 	case "chat.session":
 		p, err := decodeUpsert(op)
@@ -526,6 +608,10 @@ func (w *Workspace) applyOne(op Op) error {
 		w.applyChatSession(*p.ID, op, *p.SessionID)
 	case "host.upsert":
 		w.applyHostUpsert(*p.ID, op, p)
+	case "terminal_preset.upsert":
+		w.applyTerminalPresetUpsert(*p.ID, op, p)
+	case "terminal_preset.delete":
+		w.applyTerminalPresetDelete(*p.ID, op)
 	}
 	return nil
 }
@@ -707,4 +793,45 @@ func (w *Workspace) applyHostUpsert(id string, op Op, p upsertPayload) {
 	if p.LastSeenMS != nil && setField(host.Fields, "last_seen_ms", stamp) {
 		host.LastSeenMS = *p.LastSeenMS
 	}
+}
+
+func (w *Workspace) applyTerminalPresetUpsert(id string, op Op, p upsertPayload) {
+	preset := w.TerminalPresets[id]
+	if preset == nil {
+		preset = &TerminalPreset{ID: id, Fields: make(map[string]Stamp)}
+		w.TerminalPresets[id] = preset
+	}
+	if preset.Deleted {
+		return
+	}
+	if preset.Fields == nil {
+		preset.Fields = make(map[string]Stamp)
+	}
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if p.Name != nil && setField(preset.Fields, "name", stamp) {
+		preset.Name = *p.Name
+	}
+	if p.Command != nil && setField(preset.Fields, "command", stamp) {
+		preset.Command = *p.Command
+	}
+	if p.HostCommands != nil && setField(preset.Fields, "host_commands", stamp) {
+		preset.HostCommands = cloneHostCommands(*p.HostCommands)
+	}
+	if preset.CreatedAt == 0 && p.CreatedAt != nil {
+		preset.CreatedAt = *p.CreatedAt
+		preset.Fields["created_at"] = stamp
+	}
+}
+
+func (w *Workspace) applyTerminalPresetDelete(id string, op Op) {
+	preset := w.TerminalPresets[id]
+	if preset == nil {
+		preset = &TerminalPreset{ID: id, Fields: make(map[string]Stamp)}
+		w.TerminalPresets[id] = preset
+	}
+	if preset.Deleted {
+		return
+	}
+	preset.Deleted = true
+	preset.Fields["deleted"] = Stamp{HLC: op.HLC, Device: op.Device}
 }

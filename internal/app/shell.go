@@ -353,16 +353,24 @@ func (a *App) startShell(item *terminalItem) {
 	if !hc.ValidName(item.hcName) {
 		item.hcName = a.nextTerminalHcName()
 	}
+	labels := map[string]string{
+		terminalLabel:       "1",
+		terminalNameLabel:   item.label,
+		terminalHCNameLabel: item.hcName,
+	}
+	if pid := strings.TrimSpace(item.projectID); pid != "" {
+		labels[terminalProjectLabel] = pid
+	}
+	if presetID := strings.TrimSpace(item.presetID); presetID != "" {
+		labels[terminalPresetLabel] = presetID
+	}
+	launchCmd := strings.TrimSpace(item.launchCommand)
 	spec := hc.RunSpec{
-		Argv: argv,
-		Cwd:  item.cwd,
-		On:   on,
-		Name: item.hcName,
-		Labels: map[string]string{
-			terminalLabel:       "1",
-			terminalNameLabel:   item.label,
-			terminalHCNameLabel: item.hcName,
-		},
+		Argv:     argv,
+		Cwd:      item.cwd,
+		On:       on,
+		Name:     item.hcName,
+		Labels:   labels,
 		NoParent: true,
 	}
 	attach := a.shellAttachFunc()
@@ -390,6 +398,9 @@ func (a *App) startShell(item *terminalItem) {
 		if start.abandoned() {
 			a.cleanupShellStart(rpc, start)
 			return
+		}
+		if launchCmd != "" {
+			a.sendTerminalLaunchCommand(result.Address, launchCmd)
 		}
 		if ctx.Err() != nil {
 			// The page left while the Run was in flight. The program runs;

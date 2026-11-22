@@ -159,8 +159,11 @@ func TestLocalHostSearchFilesResolvesProject(t *testing.T) {
 }
 
 func TestHostParityVersions(t *testing.T) {
-	if HostAPIVersion != 8 {
-		t.Fatalf("HostAPIVersion = %d, want 8", HostAPIVersion)
+	if HostAPIVersion != 9 {
+		t.Fatalf("HostAPIVersion = %d, want 9", HostAPIVersion)
+	}
+	if HostProjectTerminalsAPIVersion != 9 {
+		t.Fatalf("HostProjectTerminalsAPIVersion = %d, want 9", HostProjectTerminalsAPIVersion)
 	}
 	if HostReadAPIVersion != 3 || HostWriteAPIVersion != 4 || HostChatCommandsAPIVersion != 5 || HostTunnelAPIVersion != 6 {
 		t.Fatalf("older versions moved: read=%d write=%d commands=%d tunnel=%d",

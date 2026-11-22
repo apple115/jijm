@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"jijm/internal/host"
 	"jijm/internal/memory"
 )
 
@@ -30,6 +31,7 @@ const (
 	BotOpHistorySearch = "history_search"
 	BotOpMemorySearch  = "memory_search"
 	BotOpGoalUpdate    = "goal_update"
+	BotOpTerminalRead  = "terminal_read"
 )
 
 // Tool limits. They mirror the sidecar schemas and are enforced again here:
@@ -126,6 +128,8 @@ func (a *App) handleBotToolImages(botChatID, op string, args json.RawMessage, im
 		return a.botToolMemorySearch(scope, args)
 	case BotOpGoalUpdate:
 		return a.botToolGoalUpdate(scope, args)
+	case BotOpTerminalRead:
+		return a.botToolTerminalRead(scope, args)
 	}
 	return nil, fmt.Errorf("%w: %q", ErrBotToolUnknownOp, op)
 }
@@ -290,12 +294,23 @@ type botToolBoardGroup struct {
 	Rows  []botToolBoardRow `json:"rows"`
 }
 
+// BotBoardTerminal is one project-scoped terminal projected onto project_board
+// and the bot's scene snapshot.
+type BotBoardTerminal struct {
+	Address string `json:"address"`
+	Name    string `json:"name"`
+	Preset  string `json:"preset,omitempty"`
+	Status  string `json:"status"`
+	Host    string `json:"host,omitempty"`
+}
+
 // botToolBoardResult is the project_board payload.
 type botToolBoardResult struct {
 	ProjectID   string              `json:"project_id"`
 	ProjectName string              `json:"project_name,omitempty"`
 	Groups      []botToolBoardGroup `json:"groups"`
 	Rows        int                 `json:"rows"`
+	Terminals   []BotBoardTerminal  `json:"terminals,omitempty"`
 }
 
 // botToolProjectBoard reads this project's board. It is read-only and builds
@@ -330,7 +345,172 @@ func (a *App) botToolProjectBoard(scope botToolScope, args json.RawMessage) (any
 		out.Rows += len(wire.Rows)
 		out.Groups = append(out.Groups, wire)
 	}
+	out.Terminals = a.botProjectTerminals(scope.Project)
 	return out, nil
+}
+
+// botProjectTerminals lists every terminal bound to project (UI-thread safe).
+func (a *App) botProjectTerminals(project Project) []BotBoardTerminal {
+	pid := strings.TrimSpace(project.ID)
+	if pid == "" {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []BotBoardTerminal
+	for _, it := range a.projectTerminalsFor(pid) {
+		addr := it.address
+		if it.jijmHost != "" {
+			addr = it.remoteAddress
+		}
+		if addr == "" || seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		status := "running"
+		switch it.phase {
+		case shellExited:
+			status = "exited"
+		case shellStarting:
+			status = "starting"
+		case shellFailed:
+			status = "failed"
+		}
+		if it.jijmHost == "" {
+			if t, ok := a.state.Terminals[addr]; ok && strings.TrimSpace(t.State) != "" {
+				status = strings.ToLower(strings.TrimSpace(t.State))
+			}
+		}
+		preset := it.presetID
+		if preset != "" {
+			if pr, ok := a.terminalPresetByID(preset); ok && pr.Name != "" {
+				preset = pr.Name
+			}
+		}
+		out = append(out, BotBoardTerminal{
+			Address: addr,
+			Name:    it.name,
+			Preset:  preset,
+			Status:  status,
+			Host:    it.machineLabel(),
+		})
+	}
+	for _, t := range a.orderedTerminals() {
+		if strings.TrimSpace(t.Labels[terminalProjectLabel]) != pid || seen[t.Address] {
+			continue
+		}
+		seen[t.Address] = true
+		label := strings.TrimSpace(t.Labels[terminalNameLabel])
+		if label == "" {
+			label = t.Address
+		}
+		preset := strings.TrimSpace(t.Labels[terminalPresetLabel])
+		if preset != "" {
+			if pr, ok := a.terminalPresetByID(preset); ok && pr.Name != "" {
+				preset = pr.Name
+			}
+		}
+		status := strings.ToLower(strings.TrimSpace(t.State))
+		if status == "" {
+			status = "running"
+		}
+		out = append(out, BotBoardTerminal{
+			Address: t.Address,
+			Name:    a.savedTerminalName(t.Address, label),
+			Preset:  preset,
+			Status:  status,
+			Host:    terminalHostLabel(terminalAddressHost(t.Address)),
+		})
+	}
+	return out
+}
+
+type botToolTerminalReadResult struct {
+	Terminal  string `json:"terminal"`
+	Name      string `json:"name,omitempty"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// botToolTerminalRead reads a project-scoped terminal's screen + scrollback
+// history. Strictly read-only and project-scoped.
+func (a *App) botToolTerminalRead(scope botToolScope, args json.RawMessage) (any, error) {
+	var in struct {
+		Terminal string `json:"terminal"`
+		Lines    int    `json:"lines"`
+	}
+	if err := decodeBotToolArgs(args, &in); err != nil {
+		return nil, err
+	}
+	addr := strings.TrimSpace(in.Terminal)
+	if addr == "" {
+		return nil, fmt.Errorf("%w: terminal address is required", ErrBotToolPolicy)
+	}
+	if in.Lines < 0 {
+		return nil, fmt.Errorf("%w: lines must be non-negative", ErrBotToolPolicy)
+	}
+	lines := normalizeBotToolLimit(in.Lines, projectTerminalReadDefaultLines, projectTerminalReadMaxLines)
+
+	// Verify ownership inside scope.ProjectID (never cross-project).
+	var matched *BotBoardTerminal
+	for _, bt := range a.botProjectTerminals(scope.Project) {
+		if bt.Address == addr {
+			cp := bt
+			matched = &cp
+			break
+		}
+	}
+	if matched == nil {
+		return nil, fmt.Errorf("%w: terminal %q is not in project %q", ErrBotToolScope, addr, scope.ProjectID)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), botToolQueryTimeout)
+	defer cancel()
+
+	var text string
+	var truncated bool
+	if a.botTerminalRead != nil {
+		var err error
+		text, truncated, err = a.botTerminalRead(ctx, scope.Project, addr, lines)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		hostID := strings.TrimSpace(scope.Project.HostID)
+		localID := strings.TrimSpace(a.localDeviceID())
+		if hostID != "" && hostID != localID {
+			h := a.hostForProject(scope.Project)
+			if h == nil {
+				return nil, fmt.Errorf("remote host offline for project %q", scope.ProjectID)
+			}
+			if !h.ProjectTerminals().Supported() {
+				return nil, fmt.Errorf("remote host is too old to read project terminals")
+			}
+			res, err := h.ProjectTerminals().Read(ctx, host.ProjectRef{ProjectID: scope.ProjectID}, addr, lines)
+			if err != nil {
+				return nil, err
+			}
+			text, truncated = res.Text, res.Truncated
+		} else {
+			if a.hc == nil {
+				return nil, errors.New("hc not connected")
+			}
+			res, err := a.hc.Read(ctx, addr, lines)
+			if err != nil {
+				return nil, err
+			}
+			text = res.Text
+		}
+	}
+	if len(text) > projectTerminalReadMaxBytes {
+		text = truncateUTF8Tail(text, projectTerminalReadMaxBytes)
+		truncated = true
+	}
+	return botToolTerminalReadResult{
+		Terminal:  addr,
+		Name:      matched.Name,
+		Text:      text,
+		Truncated: truncated,
+	}, nil
 }
 
 // botToolBoardChat projects one live chat into the board's plain-data input.

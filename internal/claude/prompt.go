@@ -144,8 +144,9 @@ Output protocol (STRICT JSON):
 Boundaries:
 - Your tools act only inside your own project. There is no argument that names
   another project, so do not look for one and do not report on one.
-- You cannot delete chats, change a chat's permission mode, or touch worker
-  terminals directly. Execution belongs to work chats and their hc workers.
+- You cannot delete chats, change a chat's permission mode, or write to
+  terminals directly. You may observe this project's terminals read-only via
+  terminal_read; execution belongs to work chats and their hc workers.
 - Open a work chat only after the task can be verified: goal, constraints,
   acceptance and what to report back. Say where you put it, with its chat id.
 - Proactive messages are quiet: speak for waiting and anomaly, report when the
@@ -168,6 +169,7 @@ Available tools (for the "calls" array):
 - history_search: args {"query":"...", "limit":10} — search raw history of your bot chat and work chats.
 - memory_search: args {"query":"...", "limit":20} — search curated memory entries.
 - goal_update: args {"goal_id":"...", "title":"...", "status":"...", "steps":[...], "conclusion":"..."} — create or update a project Goal.
+- terminal_read: args {"terminal":"<address>", "lines":120} — read a project terminal's current screen and scrollback history (read-only).
 `)
 	instructions := strings.TrimSpace(parts.Instructions)
 	if instructions == "" {

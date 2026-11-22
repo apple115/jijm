@@ -83,6 +83,8 @@ struct Payload: Codable {
     var autoTitle: Bool? = nil
     var role: String? = nil
     var kind: String? = nil
+    var command: String? = nil
+    var hostCommands: [String: String]? = nil
     var author: String? = nil
     var hlc: HLC? = nil
     var createdMs: Int64? = nil
@@ -277,6 +279,15 @@ struct Host: Codable {
     var fields: [String: Stamp]? = nil
 }
 
+struct TerminalPresetDoc: Codable, Equatable {
+    var name: String = ""
+    var command: String = ""
+    var hostCommands: [String: String]? = nil
+    var createdAt: Int64 = 0
+    var deleted: Bool = false
+    var fields: [String: Stamp]? = nil
+}
+
 /// The small document shared by every paired device.
 struct WorkspaceDoc: Codable {
     var schema: Int
@@ -285,6 +296,7 @@ struct WorkspaceDoc: Codable {
     var projects: [String: Project]
     var chats: [String: ChatMeta]
     var hosts: [String: Host]
+    var terminalPresets: [String: TerminalPresetDoc]? = nil
     var vv: VV
     private var pending: [String: [UInt64: Op]] = [:]
 
@@ -295,6 +307,7 @@ struct WorkspaceDoc: Codable {
         case projects
         case chats
         case hosts
+        case terminalPresets
         case vv
     }
 
@@ -379,9 +392,57 @@ struct WorkspaceDoc: Codable {
                 throw DocError.invalidOperation("host.upsert payload missing id")
             }
             applyHostUpsert(id: id, op: op, payload: payload)
+        case "terminal_preset.upsert":
+            guard let id = payload.id, !id.isEmpty else {
+                throw DocError.invalidOperation("terminal_preset.upsert payload missing id")
+            }
+            applyTerminalPresetUpsert(id: id, op: op, payload: payload)
+        case "terminal_preset.delete":
+            guard let id = payload.id, !id.isEmpty else {
+                throw DocError.invalidOperation("terminal_preset.delete payload missing id")
+            }
+            applyTerminalPresetDelete(id: id, op: op)
         default:
             throw DocError.unsupportedOperation(op.type)
         }
+    }
+
+    private mutating func applyTerminalPresetUpsert(id: String, op: Op, payload: Payload) {
+        var presets = terminalPresets ?? [:]
+        var preset = presets[id] ?? TerminalPresetDoc()
+        guard !preset.deleted else { return }
+        var fields = preset.fields ?? [:]
+        let stamp = Stamp(hlc: op.hlc, device: op.device)
+        if let name = payload.name, setField(&fields, "name", stamp) {
+            preset.name = name
+        }
+        if let command = payload.command, setField(&fields, "command", stamp) {
+            preset.command = command
+        }
+        if let hostCommands = payload.hostCommands, setField(&fields, "host_commands", stamp) {
+            preset.hostCommands = hostCommands
+        }
+        if preset.createdAt == 0, let createdAt = payload.createdAt {
+            preset.createdAt = createdAt
+            fields["created_at"] = stamp
+        }
+        if !fields.isEmpty {
+            preset.fields = fields
+        }
+        presets[id] = preset
+        terminalPresets = presets
+    }
+
+    private mutating func applyTerminalPresetDelete(id: String, op: Op) {
+        var presets = terminalPresets ?? [:]
+        var preset = presets[id] ?? TerminalPresetDoc()
+        guard !preset.deleted else { return }
+        preset.deleted = true
+        var fields = preset.fields ?? [:]
+        fields["deleted"] = Stamp(hlc: op.hlc, device: op.device)
+        preset.fields = fields
+        presets[id] = preset
+        terminalPresets = presets
     }
 
     private mutating func applyProjectUpsert(id: String, op: Op, payload: Payload) {

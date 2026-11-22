@@ -179,14 +179,18 @@ func (t remoteTerminal) Attach(ctx context.Context, target ProjectRef, cols, row
 	}
 	cols, rows = clampTerminalSize(cols, rows)
 	family := "shell"
-	if target.RunID != "" {
+	runID := target.RunID
+	if target.TerminalAddress != "" {
+		family = "terminal"
+		runID = ProjectTerminalAddressPrefix + target.TerminalAddress
+	} else if runID != "" {
 		family = "terminal"
 	}
-	conn := newRemoteTermConn(h.link, family, target.RunID)
+	conn := newRemoteTermConn(h.link, family, runID)
 	conn.subscribe()
 	params := map[string]any{"cols": cols, "rows": rows}
-	if target.RunID != "" {
-		params["run_id"] = target.RunID
+	if runID != "" {
+		params["run_id"] = runID
 	}
 	var result TerminalAttachResult
 	if err := h.call(ctx, family+".attach", params, &result); err != nil {

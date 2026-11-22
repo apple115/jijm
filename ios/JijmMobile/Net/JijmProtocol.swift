@@ -985,6 +985,78 @@ struct ShellTextPayload: Codable, Equatable, Sendable {
     }
 }
 
+/// Reply to `shell.attach` and `terminal.attach`: the size the host's screen
+/// is currently drawn at.
+struct TerminalAttachPayload: Codable, Equatable, Sendable {
+    let cols: Int
+    let rows: Int
+
+    init(cols: Int = 80, rows: Int = 24) {
+        self.cols = cols
+        self.rows = rows
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        cols = try container.decodeIfPresent(Int.self, forKey: .cols) ?? 80
+        rows = try container.decodeIfPresent(Int.self, forKey: .rows) ?? 24
+    }
+}
+
+/// One `shell.frame` or `terminal.frame` event carrying VT/ANSI bytes from the
+/// host's mirrored terminal emulator.
+struct TerminalFramePayload: Codable, Equatable, Sendable {
+    let runID: String
+    let cols: Int
+    let rows: Int
+    let data: Data
+    let atMS: Int64
+    let closed: Bool
+    let exitCode: Int?
+    let error: String
+
+    init(
+        runID: String = "",
+        cols: Int = 0,
+        rows: Int = 0,
+        data: Data = Data(),
+        atMS: Int64 = 0,
+        closed: Bool = false,
+        exitCode: Int? = nil,
+        error: String = ""
+    ) {
+        self.runID = runID
+        self.cols = cols
+        self.rows = rows
+        self.data = data
+        self.atMS = atMS
+        self.closed = closed
+        self.exitCode = exitCode
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case runID = "run_id"
+        case cols, rows, data
+        case atMS = "at_ms"
+        case closed
+        case exitCode = "exit_code"
+        case error
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        runID = try container.decodeIfPresent(String.self, forKey: .runID) ?? ""
+        cols = try container.decodeIfPresent(Int.self, forKey: .cols) ?? 0
+        rows = try container.decodeIfPresent(Int.self, forKey: .rows) ?? 0
+        data = try container.decodeIfPresent(Data.self, forKey: .data) ?? Data()
+        atMS = try container.decodeIfPresent(Int64.self, forKey: .atMS) ?? 0
+        closed = try container.decodeIfPresent(Bool.self, forKey: .closed) ?? false
+        exitCode = try container.decodeIfPresent(Int.self, forKey: .exitCode)
+        error = try container.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
 // MARK: - Computer (remote protocol)
 
 /// One mirrorable macOS window. Bounds are in points; `onScreen` is false for

@@ -45,13 +45,14 @@ type Resolver func(ctx context.Context, project ProjectRef) (Target, error)
 // the one the host process registers on the wire. It runs the same commands
 // the desktop panel always ran.
 type LocalHost struct {
-	id       string
-	runner   git.Runner
-	files    FilesRunner
-	github   GitHubDeps
-	terminal TerminalConnector
-	resolve  Resolver
-	caps     Caps
+	id               string
+	runner           git.Runner
+	files            FilesRunner
+	github           GitHubDeps
+	terminal         TerminalConnector
+	projectTerminals ProjectTerminalsBackend
+	resolve          Resolver
+	caps             Caps
 }
 
 // NewLocalHost builds a host. A nil runner means every resolver call must
@@ -97,6 +98,14 @@ func (h *LocalHost) WithTerminal(terminal TerminalConnector) *LocalHost {
 	return h
 }
 
+// WithProjectTerminals gives the host its project-scoped terminal backend.
+func (h *LocalHost) WithProjectTerminals(backend ProjectTerminalsBackend) *LocalHost {
+	if h != nil {
+		h.projectTerminals = backend
+	}
+	return h
+}
+
 // ID names the host for display.
 func (h *LocalHost) ID() string {
 	if h == nil {
@@ -124,6 +133,9 @@ func (h *LocalHost) GitHub() GitHub { return localGitHub{host: h} }
 
 // Terminal returns the Terminal domain.
 func (h *LocalHost) Terminal() Terminal { return localTerminal{host: h} }
+
+// ProjectTerminals returns the project-scoped terminal domain.
+func (h *LocalHost) ProjectTerminals() ProjectTerminals { return localProjectTerminals{host: h} }
 
 // filesTarget resolves one Files read's machine and root. It does not require
 // a Git runner: the Files domain answers with its own runner or this process's

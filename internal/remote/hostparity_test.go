@@ -131,4 +131,5 @@ func (h hostSearchless) Caps() host.Caps         { return h.local.Caps() }
 func (h hostSearchless) Files() host.Files       { return h.local.Files() }
 func (h hostSearchless) Git() host.Git           { return h.local.Git() }
 func (h hostSearchless) GitHub() host.GitHub     { return h.local.GitHub() }
-func (h hostSearchless) Terminal() host.Terminal { return h.local.Terminal() }
+func (h hostSearchless) Terminal() host.Terminal                 { return h.local.Terminal() }
+func (h hostSearchless) ProjectTerminals() host.ProjectTerminals { return h.local.ProjectTerminals() }

@@ -15,7 +15,7 @@ import (
 	"jijm/internal/git"
 )
 
-const HostAPIVersion = 8
+const HostAPIVersion = 9
 
 // HostReadAPIVersion is the oldest host interface this client can read. A
 // host below it is told once to upgrade instead of being probed feature by
@@ -43,6 +43,11 @@ const HostFilesSearchAPIVersion = 7
 // RPCs (chat.btw.send, chat.btw.interrupt, chat.btw.close) and the pushed
 // chat.btw event.
 const HostChatBtwAPIVersion = 8
+
+// HostProjectTerminalsAPIVersion is the version that added project-scoped
+// terminal RPCs (terminal.project.list/create/read/send/rename/close) and
+// terminal.attach targeting project terminal addresses.
+const HostProjectTerminalsAPIVersion = 9
 
 // Domain bits name the panels a host serves. A same-version host may omit a
 // domain (a host without gh has no GitHub); its panels show one disabled state
@@ -112,6 +117,8 @@ func (c Caps) HasFilesSearch() bool { return c.Version >= HostFilesSearchAPIVers
 
 func (c Caps) HasChatBtw() bool { return c.Version >= HostChatBtwAPIVersion }
 
+func (c Caps) HasProjectTerminals() bool { return c.Version >= HostProjectTerminalsAPIVersion }
+
 // Has reports whether the host serves one domain. A host that advertises no
 // domains at all is treated as serving every domain: omitting the field is
 // how a same-version host says "no exceptions".
@@ -122,10 +129,11 @@ func (c Caps) Has(domain uint32) bool { return c.Domains == 0 || c.Domains&domai
 // carries a panel's worktree choice. ProjectID and RunID are the two
 // selections the Git panel already follows.
 type ProjectRef struct {
-	ProjectID string
-	RunID     string
-	Machine   string
-	Cwd       string
+	ProjectID       string
+	RunID           string
+	TerminalAddress string
+	Machine         string
+	Cwd             string
 }
 
 // Host is one machine this app can read from.
@@ -136,6 +144,7 @@ type Host interface {
 	Files() Files
 	GitHub() GitHub
 	Terminal() Terminal
+	ProjectTerminals() ProjectTerminals
 }
 
 // Git is the Git domain. Every method is synchronous; the UI calls it on a

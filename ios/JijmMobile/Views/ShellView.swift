@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// The personal shell in full screen. It mirrors the desktop's “open shell”
-/// drawer as plain text: one screenful of output, one command field and a few
-/// named keys. There is no ANSI parsing and no scrollback beyond the screen
-/// the desktop already kept.
+/// The personal shell in full screen. Mirrors the desktop's shell via live
+/// VT/ANSI frames (`shell.attach`) for full color and TUI support, falling back
+/// to the plain-text projection (`shell.watch`) when the host does not support
+/// VT mirroring or the shell is not yet running.
 struct ShellView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -11,6 +11,9 @@ struct ShellView: View {
     @State private var command = ""
     @State private var followTail = true
     @State private var actionInFlight = false
+    @State private var terminalController = VTerminalController()
+    @State private var vtAttached = false
+    @State private var vtUnsupported = false
     @FocusState private var inputFocused: Bool
 
     private let bottomID = "shell.bottom"
@@ -73,9 +76,26 @@ struct ShellView: View {
         .background(Theme.terminalBackground.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .onAppear {
-            Task { await model.watchShell() }
+            Task {
+                await model.watchShell()
+                await attachVTIfPossible()
+            }
+        }
+        .onChange(of: canInput) { _, ready in
+            Task {
+                if ready {
+                    await attachVTIfPossible()
+                } else if vtAttached {
+                    vtAttached = false
+                    await model.detachShell()
+                }
+            }
         }
         .onDisappear {
+            if vtAttached {
+                vtAttached = false
+                Task { await model.detachShell() }
+            }
             Task { await model.unwatchShell() }
         }
     }
@@ -226,7 +246,33 @@ struct ShellView: View {
 
     // MARK: - Output
 
+    @ViewBuilder
     private var output: some View {
+        if vtAttached {
+            VTerminalView(
+                controller: terminalController,
+                fontSize: 11.5,
+                onRawInput: { data in
+                    guard canInput else { return }
+                    Task { await model.sendShellRaw(data) }
+                },
+                onResize: { cols, rows in
+                    guard vtAttached else { return }
+                    Task { await model.resizeShell(cols: cols, rows: rows) }
+                }
+            )
+            .padding(.horizontal, 4)
+            .padding(.top, 4)
+            .background(Theme.terminalBackground)
+            .accessibilityIdentifier("shell.output")
+            .accessibilityLabel("个人 Shell 输出")
+            .accessibilityValue(model.shellText.isEmpty ? " " : model.shellText)
+        } else {
+            plainTextOutput
+        }
+    }
+
+    private var plainTextOutput: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -377,6 +423,26 @@ struct ShellView: View {
         .padding(.top, 7)
         .padding(.bottom, 8)
         .background(Theme.terminalBackground)
+    }
+
+    private func attachVTIfPossible() async {
+        guard canInput, !vtAttached, !vtUnsupported else { return }
+        let size = terminalController.gridSize
+        terminalController.reset()
+        let result = await model.attachShell(cols: size.cols, rows: size.rows) { frame in
+            if !frame.data.isEmpty {
+                terminalController.feed(frame.data)
+            }
+        }
+        if result != nil {
+            vtAttached = true
+            let settled = terminalController.gridSize
+            if settled.cols != size.cols || settled.rows != size.rows {
+                await model.resizeShell(cols: settled.cols, rows: settled.rows)
+            }
+        } else {
+            vtUnsupported = true
+        }
     }
 
     private func sendCommand() {

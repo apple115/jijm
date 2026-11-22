@@ -10,8 +10,8 @@ settings:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "0.1.45"
-    CURRENT_PROJECT_VERSION: "48"
+    MARKETING_VERSION: "0.1.47"
+    CURRENT_PROJECT_VERSION: "50"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
@@ -20,6 +20,9 @@ packages:
   Textual:
     url: https://github.com/gonzalezreal/textual
     from: 0.5.0
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    from: 1.2.0
 
 targets:
   JijmMobile:
@@ -33,6 +36,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: Textual
+      - package: SwiftTerm
     info:
       path: JijmMobile/Info.plist
       properties:
@@ -54,6 +58,8 @@ targets:
         UIStatusBarStyle: UIStatusBarStyleDefault
         NSLocalNetworkUsageDescription: jijm 连接同一局域网内的 Mac，用来读取聊天、运行状态和终端输出。
         NSCameraUsageDescription: 扫描桌面 jijm 的配对二维码。
+        NSMicrophoneUsageDescription: 在聊天里使用麦克风进行语音输入。
+        NSSpeechRecognitionUsageDescription: 使用 Apple 语音识别，把你说的话转成聊天草稿。
         CFBundleURLTypes:
           - CFBundleURLName: dev.jijm.mobile.pair
             CFBundleURLSchemes:

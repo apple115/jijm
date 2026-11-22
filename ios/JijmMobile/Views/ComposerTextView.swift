@@ -16,6 +16,7 @@ struct ComposerTextView: UIViewRepresentable {
     /// Bot page keep their own identifiers and VoiceOver labels.
     var identifier: String = "chat.composer.field"
     var accessibilityLabel: String = "回复编排器"
+    var isEditable = true
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -61,6 +62,7 @@ struct ComposerTextView: UIViewRepresentable {
         view.onSend = onSend
         view.accessibilityIdentifier = identifier
         view.accessibilityLabel = accessibilityLabel
+        view.isEditable = isEditable
         if view.text != text {
             view.text = text
             view.invalidateIntrinsicContentSize()
@@ -77,7 +79,9 @@ struct ComposerTextView: UIViewRepresentable {
             context.coordinator.lastFocusValue = focused
             if focused {
                 DispatchQueue.main.async {
-                    guard !view.isFirstResponder else { return }
+                    guard view.isEditable,
+                          context.coordinator.parent.isFocused.wrappedValue,
+                          !view.isFirstResponder else { return }
                     view.becomeFirstResponder()
                 }
             } else if view.isFirstResponder {
@@ -236,13 +240,14 @@ final class ComposerUITextView: UITextView {
         withSender sender: Any?
     ) -> Bool {
         if action == NSSelectorFromString("paste:"),
-           UIPasteboard.general.hasImages {
+           isEditable, UIPasteboard.general.hasImages {
             return true
         }
         return super.canPerformAction(action, withSender: sender)
     }
 
     override func paste(_ sender: Any?) {
+        guard isEditable else { return }
         let board = UIPasteboard.general
         var images = board.hasImages ? ComposerPaste.imageData(from: board.items) : []
         if images.isEmpty, board.hasImages, let pasted = board.images {

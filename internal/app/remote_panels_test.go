@@ -251,7 +251,8 @@ func (h remotePanelTestHost) Caps() host.Caps {
 func (h remotePanelTestHost) Git() host.Git           { return remotePanelTestGit{b: h.b} }
 func (h remotePanelTestHost) Files() host.Files       { return remotePanelTestFiles{b: h.b} }
 func (h remotePanelTestHost) GitHub() host.GitHub     { return remoteGitFilesGitHub{} }
-func (h remotePanelTestHost) Terminal() host.Terminal { return remoteGitFilesTerminal{} }
+func (h remotePanelTestHost) Terminal() host.Terminal                 { return remoteGitFilesTerminal{} }
+func (h remotePanelTestHost) ProjectTerminals() host.ProjectTerminals { return nil }
 
 type remotePanelTestGit struct{ b *remotePanelTestBackend }
 

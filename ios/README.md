@@ -472,8 +472,6 @@ The smoke test asserts these rather than relying on Chinese copy.
   `pad.bot.memory.filter.*`, `pad.bot.memory.close`, `pad.bot.retry`,
   `pad.bot.offline`, `pad.bot.empty`, `pad.bot.error`)
 - Chat: `chat.back`, `chat.title`, `chat.workbench`, `chat.thread.date`,
-  `chat.context.project`, `chat.context.terminal`, `chat.context.branch`,
-  `chat.context.elapsed`, `chat.context.needsAnswer`,
   `chat.tool.row.<message-id>`,
   `chat.tool.detail.<message-id>`, `chat.run.card`,
   `chat.approval.title`, `chat.approval.question`, `chat.approval.command`,

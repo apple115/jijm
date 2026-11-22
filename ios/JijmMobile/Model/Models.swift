@@ -295,6 +295,87 @@ enum ApprovalDecision: String, Hashable {
     case denied = "已拒绝"
 }
 
+// MARK: - Project Terminals
+
+struct ProjectTerminal: Identifiable, Hashable, Codable, Sendable {
+    var address: String
+    var projectID: String
+    var name: String
+    var presetID: String = ""
+    var status: String = "running"
+    var cwd: String = ""
+    var startedAt: Int64 = 0
+
+    var id: String { "\(projectID):\(address)" }
+
+    enum CodingKeys: String, CodingKey {
+        case address
+        case projectID = "project_id"
+        case name
+        case presetID = "preset_id"
+        case status
+        case cwd
+        case startedAt = "started_at"
+    }
+
+    init(
+        address: String,
+        projectID: String,
+        name: String,
+        presetID: String = "",
+        status: String = "running",
+        cwd: String = "",
+        startedAt: Int64 = 0
+    ) {
+        self.address = address
+        self.projectID = projectID
+        self.name = name
+        self.presetID = presetID
+        self.status = status
+        self.cwd = cwd
+        self.startedAt = startedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
+        projectID = try c.decodeIfPresent(String.self, forKey: .projectID) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? address
+        presetID = try c.decodeIfPresent(String.self, forKey: .presetID) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "running"
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        startedAt = try c.decodeIfPresent(Int64.self, forKey: .startedAt) ?? 0
+    }
+}
+
+struct ProjectTerminalListPayload: Codable, Sendable {
+    var terminals: [ProjectTerminal]
+}
+
+struct ProjectTerminalReadPayload: Codable, Sendable {
+    var address: String
+    var text: String
+    var truncated: Bool? = nil
+}
+
+struct TerminalPreset: Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var command: String
+    var hostCommands: [String: String] = [:]
+    var createdAt: Int64 = 0
+
+    func resolveCommand(hostID: String) -> String {
+        let trimmedHost = hostID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedHost.isEmpty,
+           let override = hostCommands[trimmedHost]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            return override
+        }
+        return command.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 // MARK: - Navigation & settings
 
 enum AppRoute: Hashable {
@@ -302,6 +383,7 @@ enum AppRoute: Hashable {
     /// One chat's read-only workspace: terminal, changes and files. It is
     /// pushed from the chat, so the chat is always the screen behind it.
     case workbench(chatID: String)
+    case projectTerminal(projectID: String, address: String)
     case bot(String)
     case settings
 }

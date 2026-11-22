@@ -224,6 +224,8 @@ type App struct {
 
 	selectedRun        string
 	pendingSelect      string
+	terminalPresetEdit *terminalPresetEditorState
+	botTerminalRead    func(ctx context.Context, project Project, address string, lines int) (string, bool, error)
 	pendingReveal      string // a notification click waiting for its run
 	restoringSelection bool   // pendingSelect came from the saved settings
 	savedSelection     string // the last run id written to disk

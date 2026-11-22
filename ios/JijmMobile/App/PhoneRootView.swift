@@ -61,6 +61,8 @@ struct PhoneRootView: View {
             }
         case .workbench(let chatID):
             WorkbenchView(chatID: chatID)
+        case .projectTerminal(let projectID, let address):
+            ProjectTerminalView(projectID: projectID, address: address)
         case .bot(let projectID):
             PhoneBotView(projectID: projectID) {
                 pop()

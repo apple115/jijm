@@ -169,13 +169,18 @@ func (a *App) startHostShell(item *terminalItem, restart bool) {
 	item.cancel = cancel
 	newTerm := a.shellNewFunc()
 	label := item.hostName
+	remoteAddr := item.remoteAddress
+	projectID := item.projectID
 	go func() {
-		if err := ensureHostShell(ctx, link, restart); err != nil {
-			a.shellPost(func() { a.finishHostShellFailed(item, gen, err) })
-			return
+		if remoteAddr == "" {
+			if err := ensureHostShell(ctx, link, restart); err != nil {
+				a.shellPost(func() { a.finishHostShellFailed(item, gen, err) })
+				return
+			}
 		}
 		rh := host.NewRemoteHost(label, link, link.Caps())
-		conn, err := rh.Terminal().Attach(ctx, host.ProjectRef{}, cols, rows)
+		ref := host.ProjectRef{ProjectID: projectID, TerminalAddress: remoteAddr}
+		conn, err := rh.Terminal().Attach(ctx, ref, cols, rows)
 		if err != nil {
 			a.shellPost(func() {
 				if ctx.Err() != nil {

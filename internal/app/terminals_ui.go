@@ -29,7 +29,8 @@ func (a *App) sidebarTerminalsSection(c *ui.Context) {
 	t := c.Theme()
 	state := a.terminalsView()
 	available := a.terminalsAvailable()
-	count := len(a.terminals.items)
+	globals := a.globalTerminals()
+	count := len(globals)
 	tip := fmt.Sprintf("自己的终端 · %d 个", count)
 	if !available {
 		tip = "hc 未连接，无法新建终端"
@@ -75,7 +76,7 @@ func (a *App) sidebarTerminalsSection(c *ui.Context) {
 	// matches keeps its row, and an empty result says so rather than looking
 	// like a list that lost its terminals.
 	shown := 0
-	for _, item := range a.terminals.items {
+	for _, item := range globals {
 		if !filterMatch(a.sidebarFilter, item.name, item.machineLabel()) {
 			continue
 		}

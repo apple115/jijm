@@ -491,7 +491,8 @@ func (h fakeBackendHost) Caps() host.Caps {
 func (h fakeBackendHost) Git() host.Git           { return fakeBackendGit{b: h.b} }
 func (h fakeBackendHost) Files() host.Files       { return fakeBackendFiles{b: h.b} }
 func (h fakeBackendHost) GitHub() host.GitHub     { return fakeBackendGitHub{b: h.b} }
-func (h fakeBackendHost) Terminal() host.Terminal { return fakeBackendTerminal{} }
+func (h fakeBackendHost) Terminal() host.Terminal                 { return fakeBackendTerminal{} }
+func (h fakeBackendHost) ProjectTerminals() host.ProjectTerminals { return nil }
 
 type fakeBackendGit struct{ b *fakeBackend }
 

@@ -248,3 +248,47 @@ func TestRunTerminalHostRefusesAnUnmirrorableScreen(t *testing.T) {
 		t.Fatal("a refused attach left the run's hc stream open")
 	}
 }
+
+// TestRunTerminalHostStreamsProjectTerminalByAddress: terminal.attach also
+// resolves `term:<address>` for project terminals, streaming colored VT frames
+// and forwarding raw input and resizes to that terminal's hc stream.
+func TestRunTerminalHostStreamsProjectTerminalByAddress(t *testing.T) {
+	h := newRunTerminalHostHarness(t)
+	a := h.app
+	a.state.Terminals["pt-42"] = hc.Terminal{
+		Address: "pt-42",
+		State:   "live",
+		Labels:  map[string]string{terminalProjectLabel: "proj-1"},
+	}
+
+	reply, err := h.runTerminalAttachHost("c1", "term:pt-42", 80, 24)
+	if err != nil {
+		t.Fatalf("project terminal attach: %v", err)
+	}
+	if reply.Cols != 80 || reply.Rows != 24 {
+		t.Fatalf("attach size = %dx%d, want 80x24", reply.Cols, reply.Rows)
+	}
+	pty := h.connFor("pt-42")
+	if pty == nil {
+		t.Fatal("project terminal has no host stream")
+	}
+	pty.feed("\x1b[36mhello\x1b[0m\r\n")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		frame, ok := a.RunTerminalFrame("c1", "term:pt-42")
+		if ok && len(frame.Data) > 0 {
+			if frame.RunID != "term:pt-42" {
+				t.Fatalf("frame run_id = %q, want term:pt-42", frame.RunID)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("project terminal mirror never produced a frame")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	a.RunTerminalDetach("c1", "term:pt-42")
+	if !pty.isClosed() {
+		t.Fatal("detach left the project terminal stream open")
+	}
+}

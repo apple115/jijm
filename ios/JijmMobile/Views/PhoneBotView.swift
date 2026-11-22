@@ -18,6 +18,7 @@ struct PhoneBotView: View {
     /// A board row tapped inside the sheet: the push waits for the dismiss.
     @State private var boardChatID: String?
     @State private var draft = ""
+    @State private var dictation = ComposerDictation()
     @State private var attachments: [ComposerImage.Attachment] = []
     @State private var preparingCount = 0
     @State private var attachmentError: String?
@@ -83,7 +84,7 @@ struct PhoneBotView: View {
     }
 
     private var canSend: Bool {
-        guard let botChatID, !isSending else { return false }
+        guard let botChatID, !isSending, !dictation.isActive else { return false }
         return model.canSend(
             chatID: botChatID,
             hasText: !trimmedDraft.isEmpty,
@@ -129,7 +130,11 @@ struct PhoneBotView: View {
             guard let botChatID else { return }
             model.prewarmThread(botChatID)
         }
-        .onChange(of: selected?.botChatID) { _, _ in
+        .onChange(of: showBoard || showGoals || showMemory) { _, shown in
+            if shown { dictation.cancel() }
+        }
+        .onChange(of: botChatID) { _, _ in
+            dictation.cancel()
             // A different bot starts at its newest page. `didLand` stays set:
             // a thread already on screen lands through the bottom scroll that
             // follows the row change, not through a fresh appearance.
@@ -602,11 +607,14 @@ struct PhoneBotView: View {
                 .padding(.top, 7)
             }
 
+            ComposerDictationStatus(phase: dictation.phase, idPrefix: "bot.composer")
+                .padding(.horizontal, 14)
+
             HStack(alignment: .bottom, spacing: 8) {
                 ComposerAttachButton(
                     selection: $photoPickerItems,
                     maxSelectionCount: ComposerImage.maxCount - attachmentCount,
-                    isEnabled: canAttach,
+                    isEnabled: canAttach && !dictation.isActive,
                     identifier: "bot.composer.attach"
                 )
                 .padding(.bottom, 6)
@@ -620,7 +628,8 @@ struct PhoneBotView: View {
                     },
                     onSend: send,
                     identifier: "bot.composer",
-                    accessibilityLabel: "给 Bot 发消息"
+                    accessibilityLabel: "给 Bot 发消息",
+                    isEditable: !dictation.isActive
                 )
                 .frame(minHeight: 42)
                 .background(
@@ -631,6 +640,13 @@ struct PhoneBotView: View {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(Theme.line, lineWidth: 0.5)
                 }
+
+                ComposerDictationButton(
+                    draft: $draft,
+                    dictation: dictation,
+                    idPrefix: "bot.composer",
+                    isEnabled: !isSending
+                )
 
                 Button(action: send) {
                     Image(systemName: "arrow.up")
@@ -647,6 +663,7 @@ struct PhoneBotView: View {
                 .disabled(!canSend)
                 .accessibilityIdentifier("bot.composer.send")
                 .accessibilityLabel("发送")
+                .padding(.bottom, 5)
             }
             .padding(.horizontal, 14)
             .padding(.top, 8)

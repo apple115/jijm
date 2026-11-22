@@ -114,6 +114,8 @@ final class AppModel {
     private(set) var shellStatus: ShellStatusPayload?
     private(set) var shellText: String = ""
     private(set) var shellWatched = false
+    @ObservationIgnored private var shellFrameHandler: ((TerminalFramePayload) -> Void)?
+    @ObservationIgnored private var terminalFrameHandlers: [String: (TerminalFramePayload) -> Void] = [:]
     private(set) var notice: String?
     /// True when the local document directory could not be opened. Live
     /// events still project, but nothing is stored for offline use.
@@ -130,6 +132,7 @@ final class AppModel {
     /// successful answer survives a disconnect so the last board stays
     /// readable offline; unpairing the host clears it (spec: bot surface).
     private(set) var botBoards: [String: BotBoardState] = [:]
+    private(set) var projectTerminals: [String: [ProjectTerminal]] = [:]
     private(set) var botGoals: [String: BotGoalsState] = [:]
     private(set) var botMemories: [String: BotMemoryState] = [:]
     /// Chats the host marked as a project bot. `role` is additive on the wire
@@ -966,6 +969,10 @@ final class AppModel {
             applyTerminal(payload)
         case .shell(let payload):
             applyShell(payload)
+        case .shellFrame(let frame):
+            shellFrameHandler?(frame)
+        case .terminalFrame(let frame):
+            terminalFrameHandlers[frame.runID]?(frame)
         case .hello(let payload):
             if let version = payload.serverVersion, isPrimaryHost(hostID) {
                 serverVersion = version
@@ -3559,6 +3566,39 @@ final class AppModel {
         try? await globalClient()?.shellUnwatch()
     }
 
+    /// Attaches to the host's personal shell as a live VT/ANSI stream.
+    /// Returns nil when the host is offline or does not support VT mirroring
+    /// (older builds), allowing the caller to fall back to `shell.watch`.
+    func attachShell(
+        cols: Int,
+        rows: Int,
+        onFrame: @escaping (TerminalFramePayload) -> Void
+    ) async -> TerminalAttachPayload? {
+        guard connection.isReady, let client = globalClient() else { return nil }
+        shellFrameHandler = onFrame
+        do {
+            return try await client.shellAttach(cols: cols, rows: rows)
+        } catch {
+            shellFrameHandler = nil
+            return nil
+        }
+    }
+
+    func sendShellRaw(_ data: Data) async {
+        guard !data.isEmpty, connection.isReady, let client = globalClient() else { return }
+        try? await client.shellRaw(data: data)
+    }
+
+    func resizeShell(cols: Int, rows: Int) async {
+        guard cols > 0, rows > 0, connection.isReady, let client = globalClient() else { return }
+        try? await client.shellResize(cols: cols, rows: rows)
+    }
+
+    func detachShell() async {
+        shellFrameHandler = nil
+        try? await globalClient()?.shellDetach()
+    }
+
     func startShell() async {
         guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法启动 Shell")
@@ -4117,6 +4157,167 @@ final class AppModel {
             if status == "blocked" { return .awaitingApproval }
             if status == "done" { return .completed }
             return .running
+        }
+    }
+
+    // MARK: - Project Terminals
+
+    var terminalPresets: [TerminalPreset] {
+        guard let raw = docs?.workspaceSnapshot().terminalPresets else { return [] }
+        return raw.compactMap { id, doc -> TerminalPreset? in
+            guard !doc.deleted, !doc.name.isEmpty, !doc.command.isEmpty else { return nil }
+            return TerminalPreset(
+                id: id,
+                name: doc.name,
+                command: doc.command,
+                hostCommands: doc.hostCommands ?? [:],
+                createdAt: doc.createdAt
+            )
+        }
+        .sorted { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            return lhs.name < rhs.name
+        }
+    }
+
+    func projectHostID(for projectID: String) -> String {
+        if let hostID = docs?.workspaceSnapshot().projects[projectID]?.hostId, !hostID.isEmpty {
+            return hostID
+        }
+        if let chat = chats.first(where: { $0.projectID == projectID && !$0.hostID.isEmpty }) {
+            return chat.hostID
+        }
+        return ""
+    }
+
+    private func projectTerminalClient(for projectID: String) -> (any JijmClientProtocol)? {
+        guard let pool else { return client }
+        let hostID = projectHostID(for: projectID)
+        if !hostID.isEmpty {
+            return pool.client(forHost: hostID)
+        }
+        return pool.readyClient() ?? pool.lastUsedClient()
+    }
+
+    func projectTerminal(projectID: String, address: String) -> ProjectTerminal? {
+        projectTerminals[projectID]?.first(where: { $0.address == address })
+    }
+
+    func refreshProjectTerminals(projectID: String) async {
+        guard !projectID.isEmpty, let client = projectTerminalClient(for: projectID) else { return }
+        do {
+            let list = try await client.projectTerminalList(projectID: projectID)
+            projectTerminals[projectID] = list
+        } catch {
+            // Keep cached list on transient error or older host.
+        }
+    }
+
+    @discardableResult
+    func createProjectTerminal(projectID: String, preset: TerminalPreset?) async -> ProjectTerminal? {
+        guard !projectID.isEmpty, let client = projectTerminalClient(for: projectID) else {
+            notice = "主机离线，无法新建项目终端"
+            return nil
+        }
+        let hostID = projectHostID(for: projectID)
+        let cmd = preset?.resolveCommand(hostID: hostID)
+        do {
+            let created = try await client.projectTerminalCreate(
+                projectID: projectID,
+                name: preset?.name,
+                command: cmd,
+                presetID: preset?.id
+            )
+            var list = projectTerminals[projectID] ?? []
+            list.removeAll { $0.address == created.address }
+            list.append(created)
+            projectTerminals[projectID] = list
+            return created
+        } catch {
+            notice = "新建终端失败：\(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    func readProjectTerminal(projectID: String, address: String, lines: Int = 120) async -> ProjectTerminalReadPayload? {
+        guard let client = projectTerminalClient(for: projectID) else { return nil }
+        do {
+            return try await client.projectTerminalRead(projectID: projectID, address: address, lines: lines)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Attaches to a project terminal as a live VT/ANSI byte stream using the
+    /// `term:<address>` run_id convention. Returns nil if the host does not
+    /// support VT mirroring, letting the view fall back to plain-text reads.
+    func attachProjectTerminal(
+        projectID: String,
+        address: String,
+        cols: Int,
+        rows: Int,
+        onFrame: @escaping (TerminalFramePayload) -> Void
+    ) async -> TerminalAttachPayload? {
+        guard let client = projectTerminalClient(for: projectID) else { return nil }
+        let runID = "term:\(address)"
+        terminalFrameHandlers[runID] = onFrame
+        do {
+            return try await client.terminalAttach(runID: runID, cols: cols, rows: rows)
+        } catch {
+            terminalFrameHandlers.removeValue(forKey: runID)
+            return nil
+        }
+    }
+
+    func sendProjectTerminalRaw(projectID: String, address: String, data: Data) async {
+        guard !data.isEmpty, let client = projectTerminalClient(for: projectID) else { return }
+        try? await client.terminalRaw(runID: "term:\(address)", data: data)
+    }
+
+    func resizeProjectTerminal(projectID: String, address: String, cols: Int, rows: Int) async {
+        guard cols > 0, rows > 0, let client = projectTerminalClient(for: projectID) else { return }
+        try? await client.terminalResize(runID: "term:\(address)", cols: cols, rows: rows)
+    }
+
+    func detachProjectTerminal(projectID: String, address: String) async {
+        let runID = "term:\(address)"
+        terminalFrameHandlers.removeValue(forKey: runID)
+        try? await projectTerminalClient(for: projectID)?.terminalDetach(runID: runID)
+    }
+
+    func sendProjectTerminal(projectID: String, address: String, text: String? = nil, keys: [String]? = nil) async {
+        guard let client = projectTerminalClient(for: projectID) else {
+            notice = "主机离线，无法发送输入"
+            return
+        }
+        do {
+            try await client.projectTerminalSend(projectID: projectID, address: address, text: text, keys: keys)
+        } catch {
+            notice = "发送失败：\(error.localizedDescription)"
+        }
+    }
+
+    func renameProjectTerminal(projectID: String, address: String, name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let client = projectTerminalClient(for: projectID) else { return }
+        do {
+            try await client.projectTerminalRename(projectID: projectID, address: address, name: trimmed)
+            if var list = projectTerminals[projectID], let idx = list.firstIndex(where: { $0.address == address }) {
+                list[idx].name = trimmed
+                projectTerminals[projectID] = list
+            }
+        } catch {
+            notice = "重命名失败：\(error.localizedDescription)"
+        }
+    }
+
+    func closeProjectTerminal(projectID: String, address: String) async {
+        guard let client = projectTerminalClient(for: projectID) else { return }
+        do {
+            try await client.projectTerminalClose(projectID: projectID, address: address)
+            projectTerminals[projectID]?.removeAll { $0.address == address }
+        } catch {
+            notice = "关闭终端失败：\(error.localizedDescription)"
         }
     }
 }

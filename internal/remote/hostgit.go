@@ -40,8 +40,14 @@ var hostMethods = map[string]hostMethod{
 	"files.read":      hostFilesRead,
 	"files.save":      hostFilesSave,
 	"files.search":    hostFilesSearch,
-	"dir.list":        hostDirList,
-	"github.snapshot": hostGitHubSnapshot,
+	"dir.list":                hostDirList,
+	"github.snapshot":         hostGitHubSnapshot,
+	"terminal.project.list":   hostProjectTerminalList,
+	"terminal.project.create": hostProjectTerminalCreate,
+	"terminal.project.read":   hostProjectTerminalRead,
+	"terminal.project.send":   hostProjectTerminalSend,
+	"terminal.project.rename": hostProjectTerminalRename,
+	"terminal.project.close":  hostProjectTerminalClose,
 }
 
 // handleHostMethod dispatches one request through the host method table. When

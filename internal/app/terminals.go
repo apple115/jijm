@@ -24,8 +24,10 @@ import (
 // for one chat or project scope (jijm.shell=1) are adopted once as ordinary
 // terminals, since hc has no call that would rewrite their labels.
 const (
-	terminalLabel     = "jijm.terminal"
-	terminalNameLabel = "jijm.terminal.name"
+	terminalLabel       = "jijm.terminal"
+	terminalNameLabel   = "jijm.terminal.name"
+	terminalProjectLabel = "jijm.project"
+	terminalPresetLabel  = "jijm.terminal.preset"
 	// terminalHCNameLabel carries the Run's own name (terminal-N) in hc's
 	// labels. The projection can report a terminal before the Run's reply
 	// reaches its row, and the display name is not unique enough to match by;
@@ -66,7 +68,18 @@ type terminalItem struct {
 	// hostName displays jijmHost: the pairing record's name.
 	jijmHost string
 	hostName string
-	cwd      string
+	// projectID binds this terminal to a project so it renders under that
+	// project in the sidebar and is readable by the project bot. Empty means
+	// a global personal terminal in the bottom 终端 section.
+	projectID string
+	// presetID records the quick-launch preset used to start this terminal.
+	presetID string
+	// launchCommand is sent into the login shell once after hc.Run starts.
+	launchCommand string
+	// remoteAddress is the raw hc address on jijmHost for a remote project
+	// terminal (used for terminal.attach and terminal.project.* RPCs).
+	remoteAddress string
+	cwd           string
 
 	phase   shellPhase
 	err     string
@@ -394,9 +407,11 @@ func (a *App) adoptTerminal(term hc.Terminal) {
 		return
 	}
 	item := &terminalItem{
-		address: term.Address,
-		host:    terminalAddressHost(term.Address),
-		cwd:     term.Cwd,
+		address:   term.Address,
+		host:      terminalAddressHost(term.Address),
+		projectID: strings.TrimSpace(term.Labels[terminalProjectLabel]),
+		presetID:  strings.TrimSpace(term.Labels[terminalPresetLabel]),
+		cwd:       term.Cwd,
 	}
 	if term.Labels[terminalLabel] != "1" {
 		item.legacy = true

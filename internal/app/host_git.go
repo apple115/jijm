@@ -46,7 +46,8 @@ func gitRunnerFor(exec execCaller) git.Runner {
 func (a *App) Host() host.Host {
 	return host.NewLocalHost("local", nil, a.resolveHostGitTarget, host.Caps{}).
 		WithGitHub(a.hostGitHubDeps()).
-		WithTerminal(hostTerminalConnector{app: a})
+		WithTerminal(hostTerminalConnector{app: a}).
+		WithProjectTerminals(hostProjectTerminalsBackend{app: a})
 }
 
 // resolveHostGitTarget resolves one server-side Git read. A target that

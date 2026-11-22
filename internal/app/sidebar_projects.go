@@ -352,6 +352,66 @@ func (a *App) sidebarProjectGroup(c *ui.Context, group sidebarProjectGroup) {
 	if !open && limit < len(group.chats) {
 		a.sidebarChatExpandRow(c, p, len(group.chats)-limit)
 	}
+	available := a.terminalsAvailable()
+	for _, term := range a.projectTerminalsFor(p.ID) {
+		presetName := ""
+		if term.presetID != "" {
+			if pr, ok := a.terminalPresetByID(term.presetID); ok {
+				presetName = pr.Name
+			}
+		}
+		if filtered && !projectMatches && !filterMatch(a.sidebarFilter, term.name, presetName, term.machineLabel()) {
+			continue
+		}
+		a.sidebarProjectTerminalRow(c, term, available)
+	}
+}
+
+// sidebarProjectTerminalRow renders one project-scoped terminal under its
+// project in the sidebar, indented to align with the project's chats and marked
+// with a terminal icon + status dot.
+func (a *App) sidebarProjectTerminalRow(c *ui.Context, item *terminalItem, hcActions bool) {
+	t := c.Theme()
+	selected := a.terminals.selected == item
+	status := terminalStatusText(item)
+	tip := item.name + "\n" + item.machineLabel()
+	if item.cwd != "" {
+		tip += "\n" + item.cwd
+	}
+	tip += "\n" + status
+	b := ui.ButtonBase(c).FillWidth().Height(sidebarRowHeight).Padding(0, 8, 0, sidebarDisclosureWidth+10).
+		Radius(6).Gap(6).AlignItems(ui.Center).
+		Label("sidebar project terminal " + item.name).Tooltip(tip).Children(func() {
+		ui.Icon(c, iconTerminal).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+		a.sidebarTerminalStatusDot(c, item)
+		ui.Text(c, item.name).FontSize(textSize(textInterface, 0)).
+			TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
+		if item.presetID != "" {
+			if pr, ok := a.terminalPresetByID(item.presetID); ok && pr.Name != "" && pr.Name != item.name {
+				ui.Text(c, pr.Name).Font("monospace").FontSize(textSize(textCode, -2)).
+					TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+			}
+		}
+	})
+	bg, _ := sidebarRowLook(t, selected, b.Hovered())
+	if bg != ui.Transparent {
+		b.Background(bg)
+	}
+	b.ContextMenu(func(m *ui.Menu) {
+		if m.Item("重命名").Disabled(a.stopping || item.key() == "").Chosen() {
+			a.openRename(renameTerminalKind, item.key(), item.name)
+		}
+		if m.Item("重启终端").Disabled(a.stopping || (item.jijmHost == "" && !hcActions)).Chosen() {
+			a.restartProjectTerminal(item)
+		}
+		m.Separator()
+		if m.Item("关闭终端").Disabled(a.stopping || (item.jijmHost == "" && !hcActions)).Chosen() {
+			a.closeProjectTerminal(item)
+		}
+	})
+	if b.Clicked() {
+		a.selectTerminal(item)
+	}
 }
 
 // sidebarChatExpandRow is the quiet row under a capped project group.
@@ -551,7 +611,8 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded bool, chats i
 	// label at all. Only a binding to another host says so, in plain text,
 	// because that is the one case a person must not misread.
 	remoteHost := strings.TrimSpace(p.HostID) != "" && strings.TrimSpace(p.HostID) != localID
-	hasChats := chats > 0
+	projectTerms := a.projectTerminalsFor(p.ID)
+	hasChats := chats > 0 || len(projectTerms) > 0
 	row := ui.Row(c).FillWidth().Height(sidebarProjectRowHeight).Gap(2).AlignItems(ui.Center)
 	row.Children(func() {
 		// The disclosure is its own small button beside the name, so folding
@@ -591,6 +652,17 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded bool, chats i
 			if m.Item("新建聊天").Disabled(a.stopping).Chosen() {
 				a.newChatForProject(p.ID)
 			}
+			if m.Item("新建终端（Shell）").Disabled(a.stopping).Chosen() {
+				state.collapsed[p.ID] = false
+				a.newProjectTerminal(p, nil)
+			}
+			for _, preset := range a.terminalPresets() {
+				pr := preset
+				if m.Item("一键启动 · " + pr.Name).Disabled(a.stopping).Tooltip(pr.ResolveCommand(p.HostID)).Chosen() {
+					state.collapsed[p.ID] = false
+					a.newProjectTerminal(p, &pr)
+				}
+			}
 			if m.Item("新建 Bot…").Disabled(a.projectSaving).Tooltip("在这个项目创建一个新 bot").Chosen() {
 				a.createBotInProject(p.ID)
 			}
@@ -627,6 +699,7 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded bool, chats i
 		if b.Clicked() {
 			state.collapsed[p.ID] = false
 			a.selectProject(p.ID)
+			a.refreshRemoteProjectTerminals(p)
 		}
 	})
 }
