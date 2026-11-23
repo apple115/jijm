@@ -545,7 +545,7 @@ struct ChatsView: View {
         let count = model.count(for: candidate)
 
         return Button {
-            withAnimation(.easeInOut(duration: 0.14)) {
+            withAnimation(.easeOut(duration: 0.16)) {
                 filter = candidate
             }
         } label: {
@@ -739,24 +739,95 @@ struct ChatsView: View {
             } else {
                 disconnectedState
             }
+        } else if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            emptyListState(
+                icon: "magnifyingglass",
+                title: "没有匹配的对话",
+                detail: "换个词，或清除搜索看全部。",
+                actionTitle: "清除搜索",
+                action: {
+                    searchText = ""
+                    searchFocused = false
+                }
+            )
+            .accessibilityIdentifier("chats.empty.search")
+        } else if !model.connection.isReady {
+            disconnectedState
+        } else if effectiveFilter.kind == .bots {
+            emptyListState(
+                icon: "sparkles",
+                title: "还没有 Bot",
+                detail: "在 Mac 的 Bot 页面创建后，会同步到这里。"
+            )
+            .accessibilityIdentifier("chats.empty.bots")
+        } else if let project = effectiveFilter.project, !project.isEmpty {
+            emptyListState(
+                icon: "bubble.left",
+                title: "这个项目还没有对话",
+                detail: "新建的对话会继承当前项目和机器。",
+                actionTitle: isCreatingChat ? "正在新建…" : "新建对话",
+                action: createChatPressed
+            )
+            .accessibilityIdentifier("chats.empty.project")
         } else {
             emptyState
         }
     }
 
     private var emptyState: some View {
+        emptyListState(
+            icon: "magnifyingglass",
+            title: "没有匹配的对话",
+            detail: "换个筛选，或新建一个对话。"
+        )
+        .accessibilityIdentifier("chats.empty")
+    }
+
+    private func emptyListState(
+        icon: String,
+        title: String,
+        detail: String,
+        actionTitle: String? = nil,
+        action: (() -> Void)? = nil
+    ) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 22))
+            Image(systemName: icon)
+                .font(.system(size: 22, weight: .light))
                 .foregroundStyle(Theme.faint)
-            Text("没有匹配的对话")
-                .font(Theme.text(13))
-                .foregroundStyle(Theme.muted)
+
+            Text(title)
+                .font(Theme.text(13, weight: .medium))
+                .foregroundStyle(Theme.text)
+
+            Text(detail)
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.faint)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 32)
+
+            if let actionTitle, let action {
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(Theme.text(13, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 38)
+                        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Theme.line, lineWidth: 1)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isCreatingChat)
+                .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 56)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("chats.empty")
+        .accessibilityElement(children: .contain)
     }
 
     private var disconnectedState: some View {

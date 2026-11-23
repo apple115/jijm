@@ -24,7 +24,7 @@ struct ChatFilesPane: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if loading && listing == nil {
-                        loadingRow
+                        skeletonRows
                     }
 
                     if let error {
@@ -182,6 +182,34 @@ struct ChatFilesPane: View {
         }
         .padding(.top, 36)
         .accessibilityIdentifier("files.loading")
+    }
+
+    private var skeletonRows: some View {
+        let widths: [CGFloat] = [190, 148, 216, 168]
+        return VStack(spacing: 0) {
+            ForEach(Array(widths.enumerated()), id: \.offset) { _, width in
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Theme.field)
+                        .frame(width: 16, height: 16)
+
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Theme.field)
+                        .frame(width: width, height: 9)
+
+                    Spacer(minLength: 0)
+
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Theme.field)
+                        .frame(width: 34, height: 7)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 50)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("files.loading")
+        .accessibilityLabel("正在加载文件")
     }
 
     private var emptyRow: some View {

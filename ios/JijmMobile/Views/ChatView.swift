@@ -280,10 +280,13 @@ struct ChatView: View {
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .hostPreviewLinks { model.chatClient(chatID) }
         .fullScreenCover(item: $viewerImage) { selection in
             ChatImageViewer(
                 data: model.chatImages[selection.id],
                 name: selection.name,
+                position: selection.index + 1,
+                count: selection.count,
                 onClose: { viewerImage = nil }
             )
         }
@@ -666,7 +669,7 @@ struct ChatView: View {
                         chatID: chatID,
                         itemID: message.id,
                         images: message.images,
-                        onOpen: { openViewer(itemID: message.id, image: $0) }
+                        onOpen: { openViewer(itemID: message.id, image: $0, count: message.images.count) }
                     )
                     .padding(.top, 1)
                 }
@@ -747,7 +750,7 @@ struct ChatView: View {
                             chatID: chatID,
                             itemID: message.id,
                             images: message.images,
-                            onOpen: { openViewer(itemID: message.id, image: $0) }
+                            onOpen: { openViewer(itemID: message.id, image: $0, count: message.images.count) }
                         )
                     }
 
@@ -805,7 +808,7 @@ struct ChatView: View {
         .foregroundStyle(Theme.faint)
     }
 
-    private func openViewer(itemID: String, image: ChatImageRefPayload) {
+    private func openViewer(itemID: String, image: ChatImageRefPayload, count: Int) {
         let key = AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: image.index)
         // Only a decoded thumbnail can fill the viewer; a failed fetch keeps
         // its quiet placeholder and stays put.
@@ -814,6 +817,7 @@ struct ChatView: View {
             chatID: chatID,
             itemID: itemID,
             index: image.index,
+            count: count,
             name: image.name
         )
     }
@@ -840,7 +844,7 @@ struct ChatView: View {
                 .padding(.top, 8)
             }
 
-            ComposerDictationStatus(phase: dictation.phase, idPrefix: "chat.composer")
+            ComposerDictationStatus(dictation: dictation, idPrefix: "chat.composer")
                 .padding(.horizontal, 16)
 
             HStack(alignment: .bottom, spacing: 6) {
@@ -913,7 +917,7 @@ struct ChatView: View {
                         .frame(width: 36, height: 36)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle())
                     .disabled(!canSend)
                     .accessibilityIdentifier("chat.composer.send")
                     .accessibilityLabel(isSending ? "正在发送" : "发送")
@@ -1243,6 +1247,7 @@ private struct ChatImageSelection: Identifiable {
     let chatID: String
     let itemID: String
     let index: Int
+    let count: Int
     let name: String
 
     var id: String {
@@ -1256,10 +1261,16 @@ private struct ChatImageSelection: Identifiable {
 private struct ChatImageViewer: View {
     let data: Data?
     let name: String
+    let position: Int
+    let count: Int
     let onClose: () -> Void
 
     private var image: UIImage? {
         data.flatMap(UIImage.init(data:))
+    }
+
+    private var showsCounter: Bool {
+        count > 1 && position >= 1 && position <= count
     }
 
     var body: some View {
@@ -1293,19 +1304,11 @@ private struct ChatImageViewer: View {
                         .accessibilityLabel(name.isEmpty ? "图片" : name)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Color.white.opacity(0.14), in: Circle())
+            .overlay(alignment: .top) { topBar }
+            .overlay(alignment: .bottom) {
+                if showsCounter {
+                    counterBar
                 }
-                .buttonStyle(.plain)
-                .padding(.trailing, 14)
-                .padding(.top, 10)
-                .accessibilityIdentifier("chat.image.viewer.close")
-                .accessibilityLabel("关闭图片")
             }
         }
         .background(Color.black.ignoresSafeArea())
@@ -1314,10 +1317,85 @@ private struct ChatImageViewer: View {
         .accessibilityIdentifier("chat.image.viewer")
     }
 
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Color.white.opacity(0.16), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressScaleStyle())
+            .accessibilityIdentifier("chat.image.viewer.close")
+            .accessibilityLabel("关闭图片")
+
+            Text(name.isEmpty ? "图片" : name)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .accessibilityLabel(name.isEmpty ? "图片" : name)
+
+            Spacer(minLength: 8)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 52)
+        .background(ViewerBarBackground(edge: .top))
+    }
+
+    private var counterBar: some View {
+        Text("\(position) / \(count)")
+            .font(.system(size: 11, weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(.white.opacity(0.94))
+            .frame(maxWidth: .infinity)
+            .frame(height: 40)
+            .background(ViewerBarBackground(edge: .bottom))
+            .accessibilityIdentifier("chat.image.viewer.counter")
+            .accessibilityLabel("第 \(position) 张，共 \(count) 张")
+    }
+
     private func fittedSize(_ imageSize: CGSize, in available: CGSize) -> CGSize {
         guard imageSize.width > 0, imageSize.height > 0 else { return available }
         let scale = min(available.width / imageSize.width, available.height / imageSize.height)
         return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+    }
+}
+
+private struct ViewerBarBackground: View {
+    enum Edge {
+        case top
+        case bottom
+    }
+
+    let edge: Edge
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+
+            LinearGradient(
+                colors: edge == .top
+                    ? [Color.black.opacity(0.42), Color.black.opacity(0.12)]
+                    : [Color.black.opacity(0.12), Color.black.opacity(0.42)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .environment(\.colorScheme, .dark)
+        .ignoresSafeArea(edges: edge == .top ? .top : .bottom)
+    }
+}
+
+private struct PressScaleStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

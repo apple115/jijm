@@ -438,9 +438,6 @@ func (a *App) chatHeader(c *ui.Context) {
 		} else {
 			ui.Spacer(c)
 		}
-		if chat != nil && chat.meta.ProjectID != "" {
-			iconButton(c, iconServer, "project server resources", "服务器资源", false, func() { a.showInspectorTab(inspectorSSHResources) })
-		}
 		inspectorColor := t.TextMuted
 		if a.git.open {
 			inspectorColor = t.Accent
@@ -819,7 +816,7 @@ func (a *App) toolDetail(c *ui.Context, item ChatItem) {
 			ui.Text(c, summary).FontSize(textSize(textCode, -1)).Font("monospace").TextColor(t.TextMuted).
 				MaxLines(8).Selectable()
 		}
-		if item.ToolName == "mcp__jijm_ssh__query_logs" && item.ToolDone && !a.chatIsRemote(a.active()) {
+		if (item.ToolName == "mcp__jijm_ssh__query_logs" || item.ToolName == "mcp__jijm_ssh__docker_ps" || item.ToolName == "mcp__jijm_ssh__docker_logs") && item.ToolDone {
 			sshResourceButton(c, "查看 SSH 操作记录", "open SSH operation record", func() { a.showSSHOperation(item) })
 		}
 	})
@@ -1601,13 +1598,26 @@ func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn 
 	})
 	if disabled {
 		b.Opacity(0.35)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
+	} else {
+		press := b.Animate(buttonPressKey{}, pressTarget(b), 110*time.Millisecond)
+		b.Scale(1-0.06*press, 1-0.06*press)
+		if b.Pressed() || b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
 	}
 	if b.Clicked() {
 		fn()
 	}
 	return b
+}
+
+type buttonPressKey struct{}
+
+func pressTarget(b ui.Element) float32 {
+	if b.Pressed() {
+		return 1
+	}
+	return 0
 }
 
 // primaryIconButton is the composer's one filled action. A tinted glyph
@@ -1622,8 +1632,10 @@ func primaryIconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bo
 	if disabled {
 		b.Opacity(0.35)
 	} else {
+		press := b.Animate(buttonPressKey{}, pressTarget(b), 110*time.Millisecond)
+		b.Scale(1-0.06*press, 1-0.06*press)
 		b.Background(t.Accent)
-		if b.Hovered() {
+		if b.Pressed() || b.Hovered() {
 			b.Background(t.AccentHover)
 		}
 	}
