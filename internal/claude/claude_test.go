@@ -200,6 +200,47 @@ func TestParseBotEnvelope(t *testing.T) {
 	}
 }
 
+func TestParseBotEnvelopeImages(t *testing.T) {
+	env, ok := ParseBotEnvelope(`{"calls":[],"reply":"图在下面","images":["/tmp/a.png","/tmp/b.jpg"]}`)
+	if !ok || env.Reply != "图在下面" {
+		t.Fatalf("envelope = %+v, ok = %v", env, ok)
+	}
+	if !slices.Equal(env.Images, []string{"/tmp/a.png", "/tmp/b.jpg"}) {
+		t.Fatalf("images = %v", env.Images)
+	}
+	env, ok = ParseBotEnvelope(`{"calls":[],"reply":"没有图"}`)
+	if !ok || env.Images != nil {
+		t.Fatalf("imageless envelope = %+v, ok = %v", env, ok)
+	}
+}
+
+func TestSynthesizeAssistantEventCarriesReplyImages(t *testing.T) {
+	raw := SynthesizeAssistantEvent("图在下面", "sonnet", []string{"/tmp/a.png"})
+	var event struct {
+		Type       string   `json:"type"`
+		JijmImages []string `json:"jijm_images"`
+		Message    struct {
+			Role    string `json:"role"`
+			Model   string `json:"model"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Type != "assistant" || !slices.Equal(event.JijmImages, []string{"/tmp/a.png"}) ||
+		len(event.Message.Content) != 1 || event.Message.Content[0].Text != "图在下面" {
+		t.Fatalf("event = %s", raw)
+	}
+	plain := SynthesizeAssistantEvent("只有文字", "sonnet", nil)
+	if strings.Contains(string(plain), "jijm_images") {
+		t.Fatalf("an imageless reply grew the field: %s", plain)
+	}
+}
+
 func writeFakeClaude(t *testing.T, script string) string {
 	t.Helper()
 	dir := t.TempDir()

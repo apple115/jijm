@@ -873,10 +873,10 @@ func (s *ClaudeModel) executeBotTurn(turn botQueuedTurn) bool {
 		env, parsed := ParseBotEnvelope(res.text)
 		if !parsed || len(env.Calls) == 0 || round > MaxBotToolRounds {
 			reply := strings.TrimSpace(env.Reply)
-			if reply != "" {
+			if reply != "" || len(env.Images) > 0 {
 				s.emit(Message{
 					Type:  "event",
-					Event: SynthesizeAssistantEvent(reply, res.model),
+					Event: SynthesizeAssistantEvent(reply, res.model, env.Images),
 				})
 			}
 			s.emit(Message{Type: "turn_end", Subtype: "success"})
@@ -888,7 +888,7 @@ func (s *ClaudeModel) executeBotTurn(turn botQueuedTurn) bool {
 		if pre := strings.TrimSpace(env.Reply); pre != "" {
 			s.emit(Message{
 				Type:  "event",
-				Event: SynthesizeAssistantEvent(pre, res.model),
+				Event: SynthesizeAssistantEvent(pre, res.model, nil),
 			})
 		}
 

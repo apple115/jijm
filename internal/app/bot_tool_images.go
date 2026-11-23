@@ -29,9 +29,13 @@ func botToolImagePaths(op string, raw json.RawMessage) ([]string, error) {
 	if err := decodeBotToolArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool, len(args.Images))
-	out := make([]string, 0, len(args.Images))
-	for _, path := range args.Images {
+	return normalizeBotImagePaths(args.Images)
+}
+
+func normalizeBotImagePaths(raw []string) ([]string, error) {
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, path := range raw {
 		path = strings.TrimSpace(path)
 		if path == "" || seen[path] {
 			continue
@@ -58,37 +62,46 @@ func readBotToolImages(paths []string) ([]ChatImage, error) {
 	images := make([]ChatImage, 0, len(paths))
 	total := 0
 	for i, path := range paths {
-		if !filepath.IsAbs(path) {
-			return nil, fmt.Errorf("%w: images[%d] %q must be an absolute path",
-				ErrBotToolPolicy, i, path)
+		img, reason := botImageFile(path)
+		if reason != "" {
+			return nil, fmt.Errorf("%w: images[%d] %q %s",
+				ErrBotToolPolicy, i, path, reason)
 		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return nil, fmt.Errorf("%w: images[%d] %q cannot be read: %v",
-				ErrBotToolPolicy, i, path, err)
-		}
-		if info.IsDir() {
-			return nil, fmt.Errorf("%w: images[%d] %q is a directory, not a file",
-				ErrBotToolPolicy, i, path)
-		}
-		load := readImagePath(path)
-		if load.err != nil {
-			return nil, fmt.Errorf("%w: images[%d] %q: %s",
-				ErrBotToolPolicy, i, path, botToolImageReason(load.err))
-		}
-		if total+len(load.data) > maxImagesBytes {
+		if total+len(img.Data) > maxImagesBytes {
 			return nil, fmt.Errorf("%w: images total %d bytes, over the %d MB limit",
-				ErrBotToolPolicy, total+len(load.data), maxImagesBytes>>20)
+				ErrBotToolPolicy, total+len(img.Data), maxImagesBytes>>20)
 		}
-		total += len(load.data)
-		images = append(images, ChatImage{
-			Name:      load.name,
-			MediaType: load.mime,
-			Data:      load.data,
-			Source:    load.src,
-		})
+		total += len(img.Data)
+		images = append(images, img)
 	}
 	return images, nil
+}
+
+func botImageFile(path string) (ChatImage, string) {
+	if !filepath.IsAbs(path) {
+		return ChatImage{}, "must be an absolute path"
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		reason := err.Error()
+		if pathErr, ok := err.(*os.PathError); ok && pathErr.Err != nil {
+			reason = pathErr.Err.Error()
+		}
+		return ChatImage{}, "cannot be read: " + reason
+	}
+	if info.IsDir() {
+		return ChatImage{}, "is a directory, not a file"
+	}
+	load := readImagePath(path)
+	if load.err != nil {
+		return ChatImage{}, botToolImageReason(load.err)
+	}
+	return ChatImage{
+		Name:      load.name,
+		MediaType: load.mime,
+		Data:      load.data,
+		Source:    load.src,
+	}, ""
 }
 
 func botToolImageReason(err error) string {

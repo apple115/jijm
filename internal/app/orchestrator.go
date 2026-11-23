@@ -1302,14 +1302,29 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 		}
 		c.orchWorking = true
 		subagent := msg.subagent()
-		for i, block := range decodeBlocks(msg.Message.Content) {
+		blocks := decodeBlocks(msg.Message.Content)
+		imageText := ""
+		if len(msg.JijmImages) > 0 {
+			imageText = botReplyImageText(msg.JijmImages)
+		}
+		lastText := -1
+		for i := range blocks {
+			if blocks[i].Type == "text" {
+				lastText = i
+			}
+		}
+		for i, block := range blocks {
 			switch block.Type {
 			case "text":
+				text := block.Text
+				if imageText != "" && i == lastText {
+					text = strings.TrimRight(text, "\n") + imageText
+				}
 				// A text block the stream already showed keeps its row, so
 				// the complete message corrects the text in place instead of
 				// adding a second, identical bubble.
 				id := a.claimStreamRowFor(c, msg.Message.ID, msg.UUID, i)
-				a.appendAssistantItemFor(c, id, block.Text, subagent)
+				a.appendAssistantItemFor(c, id, text, subagent)
 			case "tool_use":
 				a.appendToolItemFor(c, block.ID, block.Name, block.Input, subagent)
 			}
@@ -1945,7 +1960,8 @@ type sdkMessage struct {
 	// Event is the one raw Messages API event a stream_event frame carries
 	// (sidecar include_partial). Only its message id, block index, block
 	// type and text delta are projected.
-	Event *sdkStreamEvent `json:"event"`
+	Event      *sdkStreamEvent `json:"event"`
+	JijmImages []string        `json:"jijm_images"`
 }
 
 // sdkUsage is the subset of a Messages API usage block the app logs. The
