@@ -60,13 +60,16 @@ type Bot struct {
 
 // ChatMeta is one chat row in the workspace document. The map key is its id.
 type ChatMeta struct {
-	ID         string `json:"-"`
-	Title      string `json:"title"`
-	ProjectID  string `json:"project_id"`
-	HostID     string `json:"host_id"`
-	Model      string `json:"model"`
-	Effort     string `json:"effort"`
-	Mode       string `json:"mode"`
+	ID        string `json:"-"`
+	Title     string `json:"title"`
+	ProjectID string `json:"project_id"`
+	HostID    string `json:"host_id"`
+	Model     string `json:"model"`
+	Effort    string `json:"effort"`
+	Mode      string `json:"mode"`
+	// Engine names the chat's current engine; empty is Claude Code, which
+	// is also what every row written before engines existed reads as.
+	Engine     string `json:"engine,omitempty"`
 	SessionID  string `json:"session_id"`
 	CreatedAt  int64  `json:"created_at"`
 	UpdatedAt  int64  `json:"updated_at"`
@@ -204,6 +207,53 @@ func (w *Workspace) Snapshot() Workspace {
 	cp := *w
 	cp.pending = nil
 	return cp
+}
+
+func (w *Workspace) CloneSnapshot() *Workspace {
+	if w == nil {
+		return nil
+	}
+	vv := make(VV, len(w.VV))
+	for k, v := range w.VV {
+		vv[k] = v
+	}
+	projects := make(map[string]*Project, len(w.Projects))
+	for id, row := range w.Projects {
+		if row != nil {
+			projects[id] = cloneProjectRow(row)
+		}
+	}
+	chats := make(map[string]*ChatMeta, len(w.Chats))
+	for id, row := range w.Chats {
+		if row != nil {
+			chats[id] = cloneChatRow(row)
+		}
+	}
+	hosts := make(map[string]*Host, len(w.Hosts))
+	for id, row := range w.Hosts {
+		if row != nil {
+			hosts[id] = cloneHostRow(row)
+		}
+	}
+	var presets map[string]*TerminalPreset
+	if len(w.TerminalPresets) > 0 {
+		presets = make(map[string]*TerminalPreset, len(w.TerminalPresets))
+		for id, row := range w.TerminalPresets {
+			if row != nil {
+				presets[id] = cloneTerminalPresetRow(row)
+			}
+		}
+	}
+	return &Workspace{
+		Schema:          w.Schema,
+		WorkspaceID:     w.WorkspaceID,
+		CreatedAt:       w.CreatedAt,
+		Projects:        projects,
+		Chats:           chats,
+		Hosts:           hosts,
+		TerminalPresets: presets,
+		VV:              vv,
+	}
 }
 
 // OverlayLocalState merges the receiving replica's state into this decoded
@@ -349,6 +399,7 @@ func overlayChat(dst, src *ChatMeta) {
 	mergeString("model", &dst.Model, src.Model)
 	mergeString("effort", &dst.Effort, src.Effort)
 	mergeString("mode", &dst.Mode, src.Mode)
+	mergeString("engine", &dst.Engine, src.Engine)
 	mergeString("role", &dst.Role, src.Role)
 	mergeString("bot_id", &dst.BotID, src.BotID)
 	mergeString("parent_chat", &dst.ParentChat, src.ParentChat)
@@ -526,6 +577,7 @@ type upsertPayload struct {
 	Model      *string `json:"model"`
 	Effort     *string `json:"effort"`
 	Mode       *string `json:"mode"`
+	Engine     *string `json:"engine"`
 	UpdatedAt  *int64  `json:"updated_at"`
 	ArchivedAt *int64  `json:"archived_at"`
 	SessionID  *string `json:"session_id"`
@@ -543,7 +595,7 @@ type upsertPayload struct {
 	// project's list alone"; a non-nil pointer replaces it, and an empty list
 	// means the project has no bots. A bots write clears the legacy Bot in
 	// the same op.
-	Bots       *[]Bot  `json:"bots,omitempty"`
+	Bots         *[]Bot             `json:"bots,omitempty"`
 	Kind         *string            `json:"kind"`
 	LastSeenMS   *int64             `json:"last_seen_ms"`
 	Command      *string            `json:"command"`
@@ -718,6 +770,9 @@ func (w *Workspace) applyChatUpsert(id string, op Op, p upsertPayload) {
 	}
 	if p.Mode != nil && setField(chat.Fields, "mode", stamp) {
 		chat.Mode = *p.Mode
+	}
+	if p.Engine != nil && setField(chat.Fields, "engine", stamp) {
+		chat.Engine = *p.Engine
 	}
 	if p.Role != nil && setField(chat.Fields, "role", stamp) {
 		chat.Role = *p.Role

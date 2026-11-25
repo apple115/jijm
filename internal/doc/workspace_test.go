@@ -46,6 +46,51 @@ func TestWorkspaceAutoTitleOp(t *testing.T) {
 	}
 }
 
+// TestWorkspaceEngineOp checks the chat engine's round trip: an explicit
+// value applies, an upsert that omits it leaves the row alone, an empty
+// string is a real write (the chat is back on Claude Code), and the
+// snapshot keeps the field.
+func TestWorkspaceEngineOp(t *testing.T) {
+	w := NewWorkspace("ws-1", 1000)
+	apply := func(seq uint64, payload map[string]any) {
+		t.Helper()
+		op, err := NewOp("workspace", "a", seq, HLC{MS: 100 + int64(seq)}, "chat.upsert", payload)
+		if err != nil {
+			t.Fatalf("NewOp(seq %d): %v", seq, err)
+		}
+		if err := w.Apply(op); err != nil {
+			t.Fatalf("Apply(seq %d): %v", seq, err)
+		}
+	}
+
+	apply(1, map[string]any{"id": "c1", "title": "chat 1", "engine": "agy"})
+	if chat := w.Chats["c1"]; chat == nil || chat.Engine != "agy" {
+		t.Fatalf("chat after create %+v", chat)
+	}
+	apply(2, map[string]any{"id": "c1", "title": "renamed"})
+	if w.Chats["c1"].Engine != "agy" {
+		t.Fatal("a title-only upsert cleared engine")
+	}
+	raw, err := json.Marshal(w.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"engine":"agy"`) {
+		t.Fatalf("snapshot lost engine: %s", raw)
+	}
+	var decoded Workspace
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if chat := decoded.Chats["c1"]; chat == nil || chat.Engine != "agy" {
+		t.Fatalf("snapshot decode lost engine: %+v", chat)
+	}
+	apply(3, map[string]any{"id": "c1", "engine": ""})
+	if w.Chats["c1"].Engine != "" {
+		t.Fatal("an explicit empty engine did not switch the chat back")
+	}
+}
+
 func TestWorkspaceArchivedAtOp(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	apply := func(seq uint64, payload map[string]any) {

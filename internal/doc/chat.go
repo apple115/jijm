@@ -84,6 +84,46 @@ func (c *ChatDoc) Snapshot() ChatDoc {
 	return cp
 }
 
+func (c *ChatDoc) CloneSnapshot() *ChatDoc {
+	if c == nil {
+		return nil
+	}
+	vv := make(VV, len(c.VV))
+	for k, v := range c.VV {
+		vv[k] = v
+	}
+	items := make(map[string]*Item, len(c.Items))
+	for id, item := range c.Items {
+		if item == nil {
+			continue
+		}
+		cp := *item
+		if len(item.Text) > 0 {
+			cp.Text = append([]TextChunk(nil), item.Text...)
+		}
+		if len(item.Fields) > 0 {
+			cp.Fields = make(map[string]Field, len(item.Fields))
+			for fk, fv := range item.Fields {
+				cp.Fields[fk] = fv
+			}
+		}
+		if len(item.Blobs) > 0 {
+			cp.Blobs = append([]BlobRef(nil), item.Blobs...)
+		}
+		if item.Exec != nil {
+			ex := *item.Exec
+			cp.Exec = &ex
+		}
+		items[id] = &cp
+	}
+	return &ChatDoc{
+		Schema: c.Schema,
+		ChatID: c.ChatID,
+		VV:     vv,
+		Items:  items,
+	}
+}
+
 // PendingOps returns the buffered out-of-order ops in deterministic order.
 // Compaction writes them back to the log so a gap is not lost.
 func (c *ChatDoc) PendingOps() []Op {

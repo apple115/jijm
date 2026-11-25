@@ -118,6 +118,18 @@ func (s *Store) AppendWorkspaceOp(op Op) error {
 	return appendOp(s.workspaceOpsPath(), op)
 }
 
+func (s *Store) AppendWorkspaceOps(ops []Op) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	for _, op := range ops {
+		if op.Doc != "workspace" {
+			return fmt.Errorf("doc: workspace log got document %q", op.Doc)
+		}
+	}
+	return appendOps(s.workspaceOpsPath(), ops)
+}
+
 // ReadWorkspaceOps reads the workspace op log. A malformed last line is
 // treated as a partial write and ignored.
 func (s *Store) ReadWorkspaceOps() ([]Op, error) {
@@ -196,10 +208,14 @@ func (s *Store) ReadWorkspaceOpsTail(maxBytes int64) ([]Op, error) {
 // replays to the same state; a crash after it leaves two copies of the state
 // the truncated log depends on.
 func (s *Store) CompactWorkspace(w *Workspace) error {
+	return s.CompactWorkspaceWithPending(w, w.PendingOps())
+}
+
+func (s *Store) CompactWorkspaceWithPending(w *Workspace, pending []Op) error {
 	if err := s.saveWorkspace(w, true); err != nil {
 		return err
 	}
-	return writeOps(s.workspaceOpsPath(), w.PendingOps())
+	return writeOps(s.workspaceOpsPath(), pending)
 }
 
 // SaveChat writes one chat's materialized state.
@@ -267,6 +283,30 @@ func (s *Store) AppendChatOp(id string, op Op) error {
 	return appendOp(s.chatOpsPath(id), op)
 }
 
+func (s *Store) AppendChatOps(id string, ops []Op) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	if !validChatID(id) {
+		return fmt.Errorf("doc: invalid chat id %q", id)
+	}
+	wantDoc := "chat-" + id
+	for _, op := range ops {
+		if op.Doc != wantDoc {
+			return fmt.Errorf("doc: chat %s log got document %q", id, op.Doc)
+		}
+	}
+	return appendOps(s.chatOpsPath(id), ops)
+}
+
+func (s *Store) ChatSnapshotPath(id string) string {
+	return s.chatSnapshotPath(id)
+}
+
+func (s *Store) ChatOpsPath(id string) string {
+	return s.chatOpsPath(id)
+}
+
 // DeleteChat removes one chat document's snapshot, backup and op log. A
 // missing file is not an error, so deletion can be retried after a partial
 // removal.
@@ -297,10 +337,14 @@ func (s *Store) ReadChatOps(id string) ([]Op, error) {
 // them again. The primary and backup are written before the truncation; see
 // CompactWorkspace for the ordering argument.
 func (s *Store) CompactChat(c *ChatDoc) error {
+	return s.CompactChatWithPending(c, c.PendingOps())
+}
+
+func (s *Store) CompactChatWithPending(c *ChatDoc, pending []Op) error {
 	if err := s.saveChat(c, true); err != nil {
 		return err
 	}
-	return writeOps(s.chatOpsPath(c.ChatID), c.PendingOps())
+	return writeOps(s.chatOpsPath(c.ChatID), pending)
 }
 
 // loadSnapshot decodes path through decode, falling back to the .bak copy. It
@@ -390,6 +434,10 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 
 func appendOp(path string, op Op) error {
 	return fsutil.AppendJSONLine(path, op, fsutil.TailTruncate)
+}
+
+func appendOps(path string, ops []Op) error {
+	return fsutil.AppendJSONLines(path, ops, fsutil.TailTruncate)
 }
 
 func readOps(path string) ([]Op, error) {

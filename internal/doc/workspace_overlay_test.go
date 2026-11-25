@@ -58,6 +58,25 @@ func TestOverlayLocalStateKeepsArchivedValuePeerCannotCarry(t *testing.T) {
 	}
 }
 
+// TestOverlayLocalStateKeepsEnginePeerCannotCarry is the lossy-replica case
+// for the engine field: the imported row keeps the stamp but an old replica
+// dropped the value, so the local selection survives.
+func TestOverlayLocalStateKeepsEnginePeerCannotCarry(t *testing.T) {
+	imported := NewWorkspace("d3fe88db7f784348", 1)
+	local := NewWorkspace("d3fe88db7f784348", 1)
+	stamp := Stamp{HLC: HLC{MS: 500}, Device: "e6963910f70c6a91"}
+	imported.Chats["c1"] = &ChatMeta{
+		ID: "c1", Title: "chat", Fields: map[string]Stamp{"engine": stamp},
+	}
+	local.Chats["c1"] = &ChatMeta{
+		ID: "c1", Title: "chat", Engine: "agy", Fields: map[string]Stamp{"engine": stamp},
+	}
+	imported.OverlayLocalState(local)
+	if got := imported.Chats["c1"].Engine; got != "agy" {
+		t.Fatalf("engine after overlay = %q, want agy", got)
+	}
+}
+
 func TestOverlayLocalStateTakesNewerPeerArchiveClear(t *testing.T) {
 	imported := NewWorkspace("d3fe88db7f784348", 1)
 	local := NewWorkspace("d3fe88db7f784348", 1)

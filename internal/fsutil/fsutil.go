@@ -250,21 +250,33 @@ func ReadJSONLines[T any](path string, strategy TailRepairStrategy) ([]T, error)
 // AppendJSONLine appends a single JSON value to path, repairing any partial
 // tail according to strategy, and fsyncs the file before closing.
 func AppendJSONLine(path string, v any, strategy TailRepairStrategy) error {
+	return AppendJSONLines(path, []any{v}, strategy)
+}
+
+func AppendJSONLines[T any](path string, values []T, strategy TailRepairStrategy) error {
+	if len(values) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	for _, v := range values {
+		data, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		buf.Write(data)
+		buf.WriteByte('\n')
+	}
+	payload := buf.Bytes()
 	switch strategy {
 	case TailTruncate:
 		if err := RepairTail(path, TailTruncate); err != nil {
 			return err
 		}
-		data, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
-		data = append(data, '\n')
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return err
 		}
-		if _, err := f.Write(data); err != nil {
+		if _, err := f.Write(payload); err != nil {
 			_ = f.Close()
 			return err
 		}
@@ -277,10 +289,6 @@ func AppendJSONLine(path string, v any, strategy TailRepairStrategy) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
-		data, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 		if err != nil {
 			return err
@@ -289,11 +297,10 @@ func AppendJSONLine(path string, v any, strategy TailRepairStrategy) error {
 		if statErr == nil && info.Size() > 0 {
 			var last [1]byte
 			if _, err := f.ReadAt(last[:], info.Size()-1); err == nil && last[0] != '\n' {
-				data = append([]byte{'\n'}, data...)
+				payload = append([]byte{'\n'}, payload...)
 			}
 		}
-		data = append(data, '\n')
-		if _, err := f.Write(data); err != nil {
+		if _, err := f.Write(payload); err != nil {
 			_ = f.Close()
 			return err
 		}
