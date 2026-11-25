@@ -46,7 +46,8 @@ type AttachOptions struct {
 	// Observe watches without typing or resizing: Write and Resize return
 	// ErrObserveOnly, and the stream asks the core for RESIZE
 	// notifications so the viewer can follow another viewer's size.
-	Observe bool
+	Observe             bool
+	ResizeNotifications bool
 }
 
 var (
@@ -242,7 +243,7 @@ func (s *AttachStream) handshake(br *bufio.Reader, address string, opts AttachOp
 		Rows:                opts.Rows,
 		History:             opts.History,
 		Observe:             opts.Observe,
-		ResizeNotifications: opts.Observe,
+		ResizeNotifications: opts.Observe || opts.ResizeNotifications,
 	}
 	req, err := json.Marshal(wireRequest{
 		JSONRPC: "2.0",

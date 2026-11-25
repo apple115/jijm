@@ -164,7 +164,7 @@ func (a *App) botBoardCard(c *ui.Context, chat *chatState) {
 	}
 	botID := botChatScopeID(chat)
 	project, _ := a.projectByID(projectID)
-	bot, _ := project.BotByKey(botID)
+	bot, _ := botByKey(project, botID)
 	name := botEntryName(bot, chat)
 	projectName := botHeaderProjectName(project, projectID)
 	host, _ := a.botHeaderHostLabel(chat)
@@ -275,7 +275,7 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 		return
 	}
 	botID := botChatScopeID(chat)
-	bot, _ := project.BotByKey(botID)
+	bot, _ := botByKey(project, botID)
 	name := botEntryName(bot, chat)
 	a.botHeaderAvatar(c, projectID, botID)
 	// The name and the quiet line under it are one block: who this bot is

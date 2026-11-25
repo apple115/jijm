@@ -1,8 +1,9 @@
 # 无窗口 host（M5-lite）
 
-`jijm-host` 复用 `internal/app` 的核心：同一份设置、同一份本地文档、同一个 hc
-客户端和同一个手机监听器，只是不创建窗口，也不调用 `mygo.App.Run()`。手机发来
-的 `chat.send` 走与桌面端相同的编排器。
+`jijm-host` 独立运行核心运行时与服务层（`internal/mobilehost`、`internal/host`、`internal/localstore`、
+`internal/chatengine`、`internal/core`），不依赖 `internal/app` 或 `mygo`，既不创建窗口也不调用
+`mygo.App.Run()`。它读取同一份设置、同一份本地文档，复用同样的 `hc` 客户端和手机监听器；手机发来的
+`chat.send` 走与桌面端相同的对话引擎与 bot 运行时。
 
 ## 用法
 
@@ -68,12 +69,11 @@ stdout 只有一行 `jijm://pair?...`，stderr 默认打印一个可直接用手
 
 ## 机器上需要什么
 
-- `hc` 在 `PATH` 中，或用 `JIJM_HC` / `settings.json` 的 `hc_path` 指定。聊天
-  回合由 sidecar 执行；Run 卡片、终端和远端机器仍由 hc 管理。
-- Node，或用 `JIJM_NODE` / `settings.json` 的 `node_path` 指定。
-- `sidecar/main.mjs`：`JIJM_SIDECAR`、`settings.json` 的 `sidecar_path`、可执行
-  文件旁边的打包布局，或开发树（从工作目录向上找）都可以。
-- 已登录的 `~/.claude`：sidecar 用官方 Agent SDK 和 Claude Code 凭据。
+- `hc` 在 `PATH` 中，或用 `JIJM_HC` / `settings.json` 的 `hc_path` 指定。Run 卡片、
+  终端和远端机器仍由 `hc` 管理。
+- `claude`（Claude Code CLI）在 `PATH` 或常见安装目录中，或用 `JIJM_CLAUDE` /
+  `settings.json` 的 `claude_path` 指定；chatengine 与 git review 直接驱动本地 Claude Code CLI（不依赖随包 Node sidecar）。
+- 已登录的 `~/.claude`：Claude Code CLI 使用本机的登录凭据。
 - 手机与 host 在同一 LAN 或 Tailscale 内；否则要在设置里启用 relay，配对 URI
   会带上 relay 地址和房间。
 
@@ -117,7 +117,7 @@ Linux/VPS 用 systemd 单元 [deploy/jijm-host.service](../deploy/jijm-host.serv
 [deploy/com.jijm.host.plist](../deploy/com.jijm.host.plist)（GUI 版运行时通常
 已经承担 macOS host 角色）。安装、配对、升级、备份和故障排查见
 [deploy/README.md](../deploy/README.md)。建议以专用用户运行，并把登录 home
-放在数据目录（`/var/lib/jijm`），让 sidecar 的 `~/.claude` 与文档一起可写；
+放在数据目录（`/var/lib/jijm`），让 `claude` CLI 的 `~/.claude` 与文档一起可写；
 单元默认只放开数据目录，agent 需要写的项目目录要另外加进 `ReadWritePaths`。
 
 ## 当前限制

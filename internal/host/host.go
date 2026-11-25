@@ -96,8 +96,9 @@ const WireCodeFileNotRegular = "file_not_regular"
 // Caps is what a host can do: its interface version and the domains it
 // serves.
 type Caps struct {
-	Version int    `json:"version"`
-	Domains uint32 `json:"domains"`
+	Version     int    `json:"version"`
+	Domains     uint32 `json:"domains"`
+	ChatRestart *bool  `json:"chat_restart,omitempty"`
 }
 
 // Outdated reports that this client cannot read from the host. A host that
@@ -111,7 +112,9 @@ func (c Caps) HasWrites() bool { return c.Version >= HostWriteAPIVersion }
 
 func (c Caps) HasTunnel() bool { return c.Version >= HostTunnelAPIVersion }
 
-func (c Caps) HasChatRestart() bool { return c.Version >= HostChatRestartAPIVersion }
+func (c Caps) HasChatRestart() bool {
+	return c.Version >= HostChatRestartAPIVersion && (c.ChatRestart == nil || *c.ChatRestart)
+}
 
 func (c Caps) HasFilesSearch() bool { return c.Version >= HostFilesSearchAPIVersion }
 

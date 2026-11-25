@@ -189,6 +189,48 @@ func TestParseBotEnvelope(t *testing.T) {
 			wantCalls: 0,
 			wantReply: "直接用纯文本回答",
 		},
+		{
+			name:      "dsml xml invoke with args param",
+			input:     `< | DSML | calls> < | DSML | invoke name="chat_archive"> < | DSML | parameter name="args" string="false">{"archived": true, "chat_id": "48029286"}</ | DSML | parameter> </ | DSML | invoke> </ | DSML | calls>`,
+			wantOK:    true,
+			wantCalls: 1,
+			wantReply: "",
+		},
+		{
+			name:      "dsml hybrid json array",
+			input:     `< | DSML | calls> [{"tool":"chat_read","args":{"chat_id":"b34b86a3","limit":40}}] </ | DSML | >`,
+			wantOK:    true,
+			wantCalls: 1,
+			wantReply: "",
+		},
+		{
+			name:      "dsml fullwidth with prose and multiple params",
+			input:     "收到，我先归档这个会话。\n<｜DSML｜function_calls><｜DSML｜invoke name=\"chat_archive\"><｜DSML｜parameter name=\"chat_id\" string=\"true\">48029286</｜DSML｜parameter><｜DSML｜parameter name=\"archived\" string=\"false\">true</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜function_calls>",
+			wantOK:    true,
+			wantCalls: 1,
+			wantReply: "收到，我先归档这个会话。",
+		},
+		{
+			name:      "broken dsml stripped and never leaked",
+			input:     `< | DSML | calls> < | DSML | invoke name="chat_read"`,
+			wantOK:    false,
+			wantCalls: 0,
+			wantReply: "",
+		},
+		{
+			name:      "leading angle bracket json with trailing dsml tag",
+			input:     `<{"calls":[{"tool":"chat_new","args":{"title":"iOS 选择复制","brief":"目标：支持文本选择"}}],"reply":""}<｜DSML｜function_calls>`,
+			wantOK:    true,
+			wantCalls: 1,
+			wantReply: "",
+		},
+		{
+			name:      "json with literal newline inside string",
+			input:     "<{\"calls\":[{\"tool\":\"chat_new\",\"args\":{\"title\":\"iOS 选择复制\",\"brief\":\"第一行\n第二行\"}}],\"reply\":\"\"}",
+			wantOK:    true,
+			wantCalls: 1,
+			wantReply: "",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,6 +239,26 @@ func TestParseBotEnvelope(t *testing.T) {
 				t.Fatalf("got (%+v, %v), want ok=%v calls=%d reply=%q", env, ok, tc.wantOK, tc.wantCalls, tc.wantReply)
 			}
 		})
+	}
+
+	// Verify parsed DSML tool name and args payload.
+	env, ok := ParseBotEnvelope(`< | DSML | calls> < | DSML | invoke name="chat_archive"> < | DSML | parameter name="args" string="false">{"archived": true, "chat_id": "48029286"}</ | DSML | parameter> </ | DSML | invoke> </ | DSML | calls>`)
+	if !ok || len(env.Calls) != 1 || env.Calls[0].Tool != "chat_archive" {
+		t.Fatalf("unexpected DSML invoke parse: %+v", env)
+	}
+	var gotArgs struct {
+		Archived bool   `json:"archived"`
+		ChatID   string `json:"chat_id"`
+	}
+	if err := json.Unmarshal(env.Calls[0].Args, &gotArgs); err != nil || !gotArgs.Archived || gotArgs.ChatID != "48029286" {
+		t.Fatalf("unexpected DSML invoke args %s: err=%v got=%+v", string(env.Calls[0].Args), err, gotArgs)
+	}
+
+	if !LooksLikeBrokenBotEnvelope(`<{"calls":[{"tool":"chat_new","args":{"title":"x","brief":"truncated`) {
+		t.Fatal("expected LooksLikeBrokenBotEnvelope to detect truncated <{\"calls\":...")
+	}
+	if LooksLikeBrokenBotEnvelope("普通的中文回复") {
+		t.Fatal("plain prose should not look like a broken bot envelope")
 	}
 }
 
@@ -424,5 +486,83 @@ done
 	}
 	if !strings.Contains(string(envBytes), "ANTHROPIC_BASE_URL=http://127.0.0.1:3425") {
 		t.Fatalf("bot env missing forwarded settings.json ANTHROPIC_BASE_URL")
+	}
+}
+
+func TestClaudeModelBotDSMLHiddenAndRecovered(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+
+	fake := writeFakeClaude(t, `
+round=0
+while IFS= read -r line; do
+  round=$((round + 1))
+  if [ "$round" -eq 1 ]; then
+    printf '%s\n' '{"type":"system","subtype":"init","model":"deepseek","tools":[]}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"< | DSML | calls> < | DSML | invoke name=\"broken\""}'
+  elif [ "$round" -eq 2 ]; then
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"< | DSML | calls> [{\"tool\":\"chat_read\",\"args\":{\"chat_id\":\"b34b86a3\",\"limit\":40}}] </ | DSML | >"}'
+  else
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"calls\":[],\"reply\":\"我已经看过会话记录了，是 TLS 证书问题。\"}"}'
+  fi
+done
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := Start(ctx, Options{
+		ClaudePath:   fake,
+		Cwd:          t.TempDir(),
+		BotChat:      true,
+		SystemPrompt: "bot system prompt",
+	})
+	if err != nil {
+		t.Fatalf("Start bot: %v", err)
+	}
+	defer sess.Close()
+
+	if err := sess.Turn(ctx, "为什么现在用不了啊"); err != nil {
+		t.Fatalf("Turn: %v", err)
+	}
+
+	var assistantTexts []string
+	var toolOps []string
+	var gotTurnEnd bool
+
+	for m := range sess.Events() {
+		switch m.Type {
+		case "bot_request":
+			toolOps = append(toolOps, m.Op)
+			if err := sess.BotResult(m.RequestID, true, json.RawMessage(`{"messages":[]}`), ""); err != nil {
+				t.Fatalf("BotResult: %v", err)
+			}
+		case "event":
+			var ev struct {
+				Type    string `json:"type"`
+				Message struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(m.Event, &ev) == nil && ev.Type == "assistant" {
+				for _, c := range ev.Message.Content {
+					assistantTexts = append(assistantTexts, c.Text)
+				}
+			}
+		case "turn_end":
+			gotTurnEnd = true
+			_ = sess.Close()
+		}
+	}
+
+	if !gotTurnEnd {
+		t.Fatal("missing bot turn_end")
+	}
+	if len(toolOps) != 1 || toolOps[0] != "chat_read" {
+		t.Fatalf("toolOps = %v, want [chat_read]", toolOps)
+	}
+	if len(assistantTexts) != 1 || assistantTexts[0] != "我已经看过会话记录了，是 TLS 证书问题。" {
+		t.Fatalf("assistantTexts = %#v, want only clean final reply with no DSML", assistantTexts)
 	}
 }

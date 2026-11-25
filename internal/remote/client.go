@@ -124,6 +124,7 @@ type ServerHello struct {
 	ServerVersion string `json:"server_version"`
 	HostAPI       int    `json:"host_api"`
 	Domains       uint32 `json:"domains"`
+	ChatRestart   *bool  `json:"chat_restart"`
 }
 
 // Client is an authenticated connection to a remote jijm host. Call is safe

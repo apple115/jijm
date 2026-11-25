@@ -79,6 +79,7 @@ func TestRepairChatSessionHostsMovesRowToSessionOwner(t *testing.T) {
 	if got := workspaceChatHostID(t, svc, sessionHostChatID); got != svc.DeviceID() {
 		t.Fatalf("seeded host = %q, want the local device %q", got, svc.DeviceID())
 	}
+	flushLocalDocs(t, svc)
 	before := len(readWorkspaceOpsFile(t, dir))
 
 	repaired, err := svc.RepairChatSessionHosts()
@@ -95,6 +96,7 @@ func TestRepairChatSessionHostsMovesRowToSessionOwner(t *testing.T) {
 	if len(chats) != 1 || chats[0].HostID != remoteHostTestID {
 		t.Fatalf("projected chats = %+v, want the host repaired", chats)
 	}
+	flushLocalDocs(t, svc)
 	ops := readWorkspaceOpsFile(t, dir)
 	if len(ops) != before+1 {
 		t.Fatalf("workspace ops = %d, want one repair op", len(ops)-before)
@@ -299,6 +301,7 @@ func TestRebindChatHostClearsSessionOnMove(t *testing.T) {
 	if err := svc.RebindChatHost(sessionHostChatID, svc.DeviceID()); err != nil {
 		t.Fatalf("RebindChatHost: %v", err)
 	}
+	flushLocalDocs(t, svc)
 	if got := workspaceChatHostID(t, svc, sessionHostChatID); got != svc.DeviceID() {
 		t.Fatalf("workspace chat host = %q, want the local device", got)
 	}
@@ -337,6 +340,7 @@ func TestRebindProjectHostClearsMovedChatSession(t *testing.T) {
 	if len(moved) != 1 || moved[0] != sessionHostChatID {
 		t.Fatalf("moved = %+v, want only the following chat", moved)
 	}
+	flushLocalDocs(t, svc)
 	payload, ok := lastChatSessionOp(t, dir, sessionHostChatID)
 	if !ok || payload.SessionID != "" {
 		t.Fatalf("moved chat session op = %+v, found %v; want it cleared", payload, ok)
@@ -435,8 +439,10 @@ func TestOnLocalDocumentChangedRepairsSessionHostsBeforePump(t *testing.T) {
 	if got := workspaceChatHostID(t, svc, sessionHostChatID); got != remoteHostTestID {
 		t.Fatalf("chat host after the sync = %q, want the session owner %q", got, remoteHostTestID)
 	}
+	flushLocalDocs(t, svc)
 	before := len(readWorkspaceOpsFile(t, dir))
 	a.onLocalDocumentChanged(syncWorkspaceDoc)
+	flushLocalDocs(t, svc)
 	if after := len(readWorkspaceOpsFile(t, dir)); after != before {
 		t.Fatalf("a repeat sync wrote %d ops", after-before)
 	}

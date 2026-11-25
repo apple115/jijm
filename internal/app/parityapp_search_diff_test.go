@@ -115,7 +115,7 @@ func TestParityAppLocalComposerSearchStaysLocal(t *testing.T) {
 	if !ok || isRemoteFilesTarget(target) {
 		t.Fatalf("local composer target = %+v, %v", target, ok)
 	}
-	if target.root != "/srv/local" || target.on != "" {
+	if target.Root != "/srv/local" || target.On != "" {
 		t.Fatalf("local composer target = %+v", target)
 	}
 }
@@ -194,7 +194,7 @@ func remoteChatFileFixture(t *testing.T) (*remoteGitFilesTestFixture, chatFileOr
 	})
 	var origin chatFileOrigin
 	f.ui.do(t, func() { origin = f.app.chatFileOriginFor(f.app.active()) })
-	if origin.err != "" || !isRemoteFilesTarget(origin.target) {
+	if origin.Err != "" || !isRemoteFilesTarget(origin.Target) {
 		t.Fatalf("origin = %+v", origin)
 	}
 	return f, origin
@@ -203,7 +203,7 @@ func remoteChatFileFixture(t *testing.T) (*remoteGitFilesTestFixture, chatFileOr
 func TestParityAppRemoteToolPatchDiffOpens(t *testing.T) {
 	f, origin := remoteChatFileFixture(t)
 	f.ui.do(t, func() {
-		f.app.openChatFile(origin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{
+		f.app.openChatFile(origin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{
 			patch: "@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1,
 		})
 	})
@@ -238,7 +238,7 @@ func TestParityAppRemoteWorkspaceDiffReadsHostGit(t *testing.T) {
 		Work: remote.GitText{Text: "@@ -1 +1 @@\n-a\n+b\n"},
 	})
 	f.ui.do(t, func() {
-		f.app.openChatFile(origin, chatFileRef{path: "src/main.go"}, &chatFileDiffRequest{workspace: true})
+		f.app.openChatFile(origin, chatFileRef{Path: "src/main.go"}, &chatFileDiffRequest{workspace: true})
 	})
 	f.waitFiles("the host workspace diff", func(a *App) bool {
 		return a.files.data.diff != nil && !a.files.loading
@@ -262,7 +262,7 @@ func TestParityAppRemoteWorkspaceDiffReadsHostGit(t *testing.T) {
 		t.Fatalf("git.diff calls = %+v", diffs)
 	}
 	f.ui.do(t, func() {
-		if f.app.files.req.target.root != remoteFilesRoot || f.app.files.req.file != "项目/src/main.go" {
+		if f.app.files.req.target.Root != remoteFilesRoot || f.app.files.req.file != "项目/src/main.go" {
 			t.Fatalf("files request = %+v", f.app.files.req)
 		}
 	})
@@ -274,7 +274,7 @@ func TestParityAppRemoteWorkspaceDiffNoChange(t *testing.T) {
 		Entries: []remote.GitEntry{{Path: "other.go", X: "M", Y: " "}},
 	})
 	f.ui.do(t, func() {
-		f.app.openChatFile(origin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{workspace: true})
+		f.app.openChatFile(origin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{workspace: true})
 	})
 	f.waitFiles("the no-change diff note", func(a *App) bool {
 		return a.files.data.diff != nil && !a.files.loading

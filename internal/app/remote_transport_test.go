@@ -41,6 +41,16 @@ func (t *countingTransport) configs() []remote.ClientConfig {
 	return append([]remote.ClientConfig(nil), t.cfgs...)
 }
 
+type testDialTransport struct {
+	open func(context.Context, remote.ClientConfig) (*remote.Client, error)
+}
+
+func (t testDialTransport) OpenClient(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+	return t.open(ctx, cfg)
+}
+
+func (testDialTransport) Close() error { return nil }
+
 // TestRemoteHostTransportSharedWithChatLink is the contract this transport
 // seam exists for: one paired host opens ONE transport and puts both logical
 // connections on it — the sync worker's and the live chat link's. Each keeps
@@ -57,19 +67,18 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 
-	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
-		reconcileEvery: time.Hour,
-	})
-	baseDial := mgr.cfg.dial
 	var transports []*countingTransport
 	var mu sync.Mutex
-	mgr.cfg.transport = func(_ context.Context, _ remoteHostRecord) (remote.Transport, error) {
-		transport := &countingTransport{inner: dialTransport{open: baseDial}}
-		mu.Lock()
-		transports = append(transports, transport)
-		mu.Unlock()
-		return transport, nil
-	}
+	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
+		ReconcileEvery: time.Hour,
+		Transport: func(_ context.Context, _ remoteHostRecord) (remote.Transport, error) {
+			transport := &countingTransport{inner: testDialTransport{open: remote.Dial}}
+			mu.Lock()
+			transports = append(transports, transport)
+			mu.Unlock()
+			return transport, nil
+		},
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := mgr.start(ctx); err != nil {
@@ -210,20 +219,24 @@ func TestRemoteHostWorkerRetiresTransport(t *testing.T) {
 	rec := testRemoteHostRecord("0123456789abcdef", "host")
 	adoptWorkspaceID(t, svc, rec.WorkspaceID)
 
-	mgr := newRemoteHostTestManager(t, svc, nil, remoteHostManagerConfig{
-		reconcileEvery: time.Second,
-		dial: func(_ context.Context, _ remote.ClientConfig) (*remote.Client, error) {
-			return nil, errors.New("test: host unreachable")
-		},
-	})
 	var built []*countingTransport
 	var mu sync.Mutex
-	mgr.cfg.transport = func(_ context.Context, _ remoteHostRecord) (remote.Transport, error) {
-		transport := &countingTransport{inner: dialTransport{open: mgr.cfg.dial}}
-		mu.Lock()
-		built = append(built, transport)
-		mu.Unlock()
-		return transport, nil
+	dial := func(_ context.Context, _ remote.ClientConfig) (*remote.Client, error) {
+		return nil, errors.New("test: host unreachable")
+	}
+	mgr := newRemoteHostTestManager(t, svc, nil, remoteHostManagerConfig{
+		ReconcileEvery: time.Second,
+		Dial:           dial,
+		Transport: func(_ context.Context, _ remoteHostRecord) (remote.Transport, error) {
+			transport := &countingTransport{inner: testDialTransport{open: dial}}
+			mu.Lock()
+			built = append(built, transport)
+			mu.Unlock()
+			return transport, nil
+		},
+	})
+	if err := mgr.registry.upsert(rec); err != nil {
+		t.Fatal(err)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -231,12 +244,10 @@ func TestRemoteHostWorkerRetiresTransport(t *testing.T) {
 		cancel()
 		mgr.stop()
 	})
-	w := testRemoteHostWorker(mgr, rec)
-	go w.run(ctx)
+	if err := mgr.start(ctx); err != nil {
+		t.Fatal(err)
+	}
 
-	// Three failed dial attempts, each on its own transport: a dial failure
-	// retires the transport it was tried on and the next attempt builds a
-	// fresh one.
 	waitFor(t, "three failed dial attempts", 10*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -248,11 +259,7 @@ func TestRemoteHostWorkerRetiresTransport(t *testing.T) {
 		}
 		return used >= 3
 	})
-	// Stop the run so its final release closes whatever transport is current.
-	// No transport may outlive the worker: a leaked QUIC connection or relay
-	// socket is exactly what this test guards.
-	cancel()
-	<-w.done
+	mgr.stop()
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -287,7 +294,7 @@ func TestRemoteDirectRecordSharesOneQUICConnection(t *testing.T) {
 
 	// No dial and no transport seam: this is what production builds.
 	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
-		reconcileEvery: time.Hour,
+		ReconcileEvery: time.Hour,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := mgr.start(ctx); err != nil {
@@ -376,7 +383,7 @@ func TestRemoteSyncSessionErrorKeepsChatLink(t *testing.T) {
 	// No transport seam: production wiring, so the worker and the link share
 	// one QUIC connection.
 	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
-		reconcileEvery: time.Hour,
+		ReconcileEvery: time.Hour,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := mgr.start(ctx); err != nil {
@@ -532,19 +539,19 @@ func TestRemoteChatLinkSharesWorkerTransportDuringFirstDial(t *testing.T) {
 		return remote.Dial(ctx, cfg)
 	}
 
-	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
-		reconcileEvery: time.Hour,
-		dial:           gatedDial,
-	})
 	var transports []*countingTransport
 	var mu sync.Mutex
-	mgr.cfg.transport = func(_ context.Context, _ remoteHostRecord) (remote.Transport, error) {
-		transport := &countingTransport{inner: dialTransport{open: gatedDial}}
-		mu.Lock()
-		transports = append(transports, transport)
-		mu.Unlock()
-		return transport, nil
-	}
+	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
+		ReconcileEvery: time.Hour,
+		Dial:           gatedDial,
+		Transport: func(_ context.Context, _ remoteHostRecord) (remote.Transport, error) {
+			transport := &countingTransport{inner: testDialTransport{open: gatedDial}}
+			mu.Lock()
+			transports = append(transports, transport)
+			mu.Unlock()
+			return transport, nil
+		},
+	})
 	opened := func() (int, int) {
 		mu.Lock()
 		defer mu.Unlock()

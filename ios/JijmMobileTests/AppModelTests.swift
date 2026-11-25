@@ -312,6 +312,14 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         return chatSettingsPayload
     }
 
+    func setChatEngine(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        return chatSettingsPayload
+    }
+
     func gitStatus(projectID: String) async throws -> GitStatusPayload {
         if let nextGitError {
             self.nextGitError = nil
@@ -3755,6 +3763,258 @@ final class AppModelTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return false
+    }
+
+    /// With a warm index, connection-ready queued flush and live reset events
+    /// must not materialize chats that have no pending local writes.
+    func testWarmIndexSkipsUnrelatedChatsOnFlushAndResetAndPersistsRecentOpens() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-appmodel-idx-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let cacheURL = dir.appendingPathComponent("cache.json")
+        let cache = LocalCache(url: cacheURL, debounce: 0)
+
+        let seed = try LocalDocs(directory: dir, now: { [unowned self] in self.millis(self.now) })
+        try seed.upsertChat(id: "idle-1", title: "Idle 1", createdAt: 1, updatedAt: 10)
+        try seed.upsertChat(id: "idle-2", title: "Idle 2", createdAt: 2, updatedAt: 20)
+        try seed.upsertChat(id: "queued-1", title: "Queued 1", createdAt: 3, updatedAt: 30)
+        _ = try seed.appendChatItem("idle-1", kind: "assistant", author: "aaaaaaaaaaaaaaaa", text: "hi")
+        _ = try seed.appendChatItem("idle-2", kind: "assistant", author: "aaaaaaaaaaaaaaaa", text: "yo")
+        let queuedID = try seed.appendChatItem("queued-1", kind: "user", author: seed.deviceID, text: "offline msg")
+        try seed.close()
+
+        let lazyDocs = try LocalDocs(
+            directory: dir,
+            now: { [unowned self] in self.millis(self.now) },
+            loadChatsOnOpen: false
+        )
+        defer { try? lazyDocs.close() }
+        let client = FakeJijmClient()
+        let testModel = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: lazyDocs,
+            cache: cache
+        )
+
+        XCTAssertEqual(lazyDocs.loadedChatCount, 0)
+        XCTAssertEqual(lazyDocs.diskChatReadCount, 0)
+
+        // Connection ready triggers unscoped flushQueuedMessages(chatIDs: nil)
+        testModel.handle(.state(.ready))
+        await testModel.awaitPendingFlush()
+
+        XCTAssertEqual(testModel.lastFlushScannedChatIDs, ["queued-1"])
+        XCTAssertEqual(client.sent.compactMap(\.itemID), [queuedID])
+        XCTAssertEqual(lazyDocs.loadedChatIDs, ["queued-1"], "idle chats must remain unloaded")
+
+        // applyChat for idle-1 with no pending_local must NOT load idle-1 on main thread
+        testModel.handle(.chat(ChatEventPayload(
+            chatID: "idle-1",
+            version: 1,
+            items: [ChatItemPayload(id: "r1", kind: "assistant", text: "live")]
+        )))
+        XCTAssertFalse(
+            lazyDocs.loadedChatIDs.contains("idle-1"),
+            "queuedLocalMessages must short-circuit via index without loading idle-1"
+        )
+
+        // Opening a chat records it in recentChatIDs and persists to LocalCache
+        await testModel.openChat("idle-2")
+        cache.flush()
+        let saved = try XCTUnwrap(cache.load())
+        XCTAssertEqual(saved.recentChatIDs.first, "idle-2")
+    }
+
+    /// When a chat is queued offline, `pendingSendChatIDs` is flushed to disk
+    /// immediately and pruned once the host executes the item.
+    func testOfflineSendRegistersAndPrunesPendingSendChatIDs() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-appmodel-pending-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let cacheURL = dir.appendingPathComponent("cache.json")
+        let cache = LocalCache(url: cacheURL, debounce: 60) // huge debounce proves synchronous flush!
+
+        let lazyDocs = try LocalDocs(
+            directory: dir,
+            now: { [unowned self] in self.millis(self.now) },
+            loadChatsOnOpen: false
+        )
+        defer { try? lazyDocs.close() }
+        try lazyDocs.upsertChat(id: "c1", title: "C1", createdAt: 1, updatedAt: 1)
+
+        let client = FakeJijmClient()
+        let testModel = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: lazyDocs,
+            cache: cache
+        )
+
+        let queued = await testModel.send("offline note", chatID: "c1")
+        XCTAssertTrue(queued)
+        // Must already be on disk despite 60s debounce!
+        XCTAssertEqual(cache.load()?.pendingSendChatIDs, ["c1"])
+
+        // Simulate host executing the item, then run flushQueuedMessages
+        let storedItem = try XCTUnwrap(try lazyDocs.loadChatItems("c1").first)
+        try lazyDocs.setChatItemExec("c1", itemID: storedItem.id, state: "done")
+
+        testModel.handle(.state(.ready))
+        await testModel.awaitPendingFlush()
+        cache.flush()
+
+        XCTAssertNil(
+            cache.load()?.pendingSendChatIDs,
+            "once no exec==nil items remain, chat must be pruned from pendingSendChatIDs"
+        )
+    }
+
+    /// Non-blocking view reads never trigger synchronous disk I/O; `prewarmThread`
+    /// decodes, maps and folds `ThreadRow`s off the main actor and publishes a
+    /// ready memoized projection.
+    func testAsyncThreadLoadNeverBlocksNonBlockingReadsAndPublishesMemoizedRows() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-appmodel-async-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let seed = try LocalDocs(directory: dir, now: { [unowned self] in self.millis(self.now) })
+        try seed.upsertChat(id: "big-chat", title: "Big", createdAt: 1, updatedAt: 10)
+        _ = try seed.appendChatItem("big-chat", kind: "user", text: "question")
+        _ = try seed.appendChatItem("big-chat", kind: "tool", text: "", fields: ["tool_name": .string("read")])
+        _ = try seed.appendChatItem("big-chat", kind: "tool", text: "", fields: ["tool_name": .string("grep")])
+        _ = try seed.appendChatItem("big-chat", kind: "assistant", text: "answer")
+        try seed.close()
+
+        let lazyDocs = try LocalDocs(
+            directory: dir,
+            now: { [unowned self] in self.millis(self.now) },
+            loadChatsOnOpen: false
+        )
+        defer { try? lazyDocs.close() }
+        let testModel = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: lazyDocs
+        )
+
+        // Non-blocking reads must NOT touch disk
+        XCTAssertTrue(testModel.loadedMessages(for: "big-chat").isEmpty)
+        XCTAssertTrue(testModel.loadedThreadRows(for: "big-chat").isEmpty)
+        XCTAssertFalse(testModel.loadedChatTurnRunning("big-chat"))
+        XCTAssertEqual(lazyDocs.loadedChatCount, 0)
+        XCTAssertEqual(lazyDocs.diskChatReadCount, 0)
+
+        testModel.prewarmThread("big-chat")
+        XCTAssertTrue(testModel.isThreadPrewarming("big-chat"))
+
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline && !testModel.isThreadLoaded("big-chat") {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(testModel.isThreadLoaded("big-chat"))
+        XCTAssertFalse(testModel.isThreadPrewarming("big-chat"))
+
+        let buildsBeforeRead = testModel.threadProjectionBuilds["big-chat"] ?? 0
+        let rows = testModel.loadedThreadRows(for: "big-chat")
+        XCTAssertEqual(rows.count, 3, "user + folded 2-tool group + assistant")
+        XCTAssertEqual(
+            testModel.threadProjectionBuilds["big-chat"],
+            buildsBeforeRead,
+            "off-actor projection must be reused directly on main actor without rebuilding"
+        )
+    }
+
+    /// Live `chats` and `projects` events must never fsync per row on the main
+    /// actor: updates land in memory immediately and coalesce into one
+    /// background workspace flush.
+    func testApplyChatsAndProjectsAvoidMainActorFsyncAndCoalesceIntoOneFlush() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-appmodel-wsbatch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let lazyDocs = try LocalDocs(
+            directory: dir,
+            now: { [unowned self] in self.millis(self.now) },
+            loadChatsOnOpen: false
+        )
+        let testModel = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: lazyDocs
+        )
+        let flushesBefore = lazyDocs.workspaceDiskFlushCount
+
+        let projectPayloads = (0..<5).map { i in
+            ProjectSummaryPayload(id: "p-\(i)", name: "Project \(i)", path: "/tmp/p\(i)")
+        }
+        let chatPayloads = (0..<50).map { i in
+            ChatSummaryPayload(
+                id: "c-\(i)",
+                title: "Chat \(i)",
+                projectID: "p-\(i % 5)",
+                updatedMS: Int64(1_000 + i),
+                preview: "preview \(i)"
+            )
+        }
+
+        testModel.handle(.projects(ProjectsEventPayload(projects: projectPayloads)))
+        testModel.handle(.chats(ChatsEventPayload(chats: chatPayloads)))
+
+        // Zero disk fsyncs happened synchronously on the main actor!
+        XCTAssertEqual(
+            lazyDocs.workspaceDiskFlushCount,
+            flushesBefore,
+            "applyProjects/applyChats must not fsync on the main thread"
+        )
+        // Yet in-memory workspace state is immediately up to date!
+        let snap = lazyDocs.workspaceSnapshot()
+        XCTAssertEqual(snap.projects.count, 5)
+        XCTAssertEqual(snap.chats.count, 50)
+        XCTAssertEqual(snap.chats["c-49"]?.title, "Chat 49")
+
+        // Flush coalesces all 55 workspace upserts into ONE single disk flush!
+        await testModel.flushPendingWrites()
+        XCTAssertEqual(
+            lazyDocs.workspaceDiskFlushCount,
+            flushesBefore + 1,
+            "55 buffered workspace upserts must coalesce into one append + fsync"
+        )
+
+        // Re-sending identical chats produces 0 writes and 0 flushes
+        testModel.handle(.chats(ChatsEventPayload(chats: chatPayloads)))
+        await testModel.flushPendingWrites()
+        XCTAssertEqual(lazyDocs.workspaceDiskFlushCount, flushesBefore + 1)
+
+        // Interleaving buffered upsert + immediate delete preserves op order on disk
+        testModel.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "c-new", title: "Temp", projectID: "p-0", updatedMS: 9_999)
+        ])))
+        XCTAssertEqual(lazyDocs.workspaceDiskFlushCount, flushesBefore + 1)
+        try lazyDocs.deleteChat(id: "c-new")
+        XCTAssertEqual(lazyDocs.workspaceDiskFlushCount, flushesBefore + 2)
+
+        // Reopen from disk without calling close() and confirm every row survived
+        let reopened = try LocalDocs(
+            directory: dir,
+            now: { [unowned self] in self.millis(self.now) },
+            loadChatsOnOpen: false
+        )
+        defer { try? reopened.close() }
+        let diskSnap = reopened.workspaceSnapshot()
+        XCTAssertEqual(diskSnap.projects.count, 5)
+        XCTAssertEqual(diskSnap.chats["c-49"]?.title, "Chat 49")
+        XCTAssertTrue(diskSnap.chats["c-new"]?.deleted == true)
     }
 }
 

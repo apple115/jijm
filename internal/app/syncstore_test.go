@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +31,7 @@ func seedSyncWorkspaceID(t *testing.T, dir, workspaceID string) {
 
 func mustSyncSnapshot(t *testing.T, svc *localDocsService, docID string) (json.RawMessage, doc.VV) {
 	t.Helper()
+	flushLocalDocs(t, svc)
 	data, vv, err := svc.SyncSnapshot(docID)
 	if err != nil {
 		t.Fatalf("SyncSnapshot(%s): %v", docID, err)
@@ -44,6 +44,7 @@ func mustSyncSnapshot(t *testing.T, svc *localDocsService, docID string) (json.R
 
 func mustSyncOpsSince(t *testing.T, svc *localDocsService, docID string, vv doc.VV) ([]doc.Op, bool) {
 	t.Helper()
+	flushLocalDocs(t, svc)
 	ops, complete, err := svc.SyncOpsSince(docID, vv)
 	if err != nil {
 		t.Fatalf("SyncOpsSince(%s): %v", docID, err)
@@ -56,6 +57,7 @@ func mustSyncApply(t *testing.T, svc *localDocsService, docID string, ops []doc.
 	if err := svc.SyncApply(docID, ops); err != nil {
 		t.Fatalf("SyncApply(%s, %d ops): %v", docID, len(ops), err)
 	}
+	flushLocalDocs(t, svc)
 }
 
 func mustSyncImportSnapshot(t *testing.T, svc *localDocsService, docID string, data json.RawMessage) {
@@ -63,34 +65,16 @@ func mustSyncImportSnapshot(t *testing.T, svc *localDocsService, docID string, d
 	if err := svc.SyncImportSnapshot(docID, data); err != nil {
 		t.Fatalf("SyncImportSnapshot(%s): %v", docID, err)
 	}
+	flushLocalDocs(t, svc)
 }
 
 // compactLocalDocForTest forces the compaction a threshold would trigger, so
-// the test does not have to write 4096 ops. It mirrors maybeCompact*.
+// the test does not have to write 4096 ops.
 func compactLocalDocForTest(t *testing.T, svc *localDocsService, docID string) {
 	t.Helper()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	if docID == "workspace" {
-		if err := svc.store.CompactWorkspace(svc.workspace); err != nil {
-			t.Fatalf("CompactWorkspace: %v", err)
-		}
-		pending := svc.workspace.PendingOps()
-		svc.workspaceOps = len(pending)
-		svc.workspaceBytes = localOpsBytes(pending)
-		return
+	if err := svc.CompactNow(docID); err != nil {
+		t.Fatalf("CompactNow(%s): %v", docID, err)
 	}
-	chatID := strings.TrimPrefix(docID, "chat-")
-	chat := svc.chats[chatID]
-	if chat == nil {
-		t.Fatalf("chat %s is not loaded", chatID)
-	}
-	if err := svc.store.CompactChat(chat); err != nil {
-		t.Fatalf("CompactChat(%s): %v", chatID, err)
-	}
-	pending := chat.PendingOps()
-	svc.chatOps[chatID] = len(pending)
-	svc.chatBytes[chatID] = localOpsBytes(pending)
 }
 
 func countDeviceOps(ops []doc.Op, device string) int {
@@ -301,7 +285,7 @@ func TestSyncStoreDuplicateAndOutOfOrderApply(t *testing.T) {
 	if got := b.ProjectList(); len(got) != 1 || got[0].Name != "three" {
 		t.Fatalf("projects after out-of-order apply = %+v, want the LWW winner %q", got, "three")
 	}
-	if got := b.workspace.VV[a.DeviceID()]; got != 4 {
+	if got := b.WorkspaceDoc().VV[a.DeviceID()]; got != 4 {
 		t.Fatalf("B's vv for A = %d, want 4", got)
 	}
 	if got := countDeviceOps(readWorkspaceOpsFile(t, dirB), a.DeviceID()); got != 4 {
@@ -537,23 +521,18 @@ func TestSyncImportWorkspaceResetsHostTouch(t *testing.T) {
 	svc := mustOpenLocalDocs(t, dir)
 	snap, _ := mustSyncSnapshot(t, svc, "workspace")
 
-	svc.mu.Lock()
-	svc.lastHostTouchMS = time.Now().UnixMilli()
-	svc.mu.Unlock()
+	if err := svc.TouchLocalHost(); err != nil {
+		t.Fatalf("TouchLocalHost before the import: %v", err)
+	}
+	flushLocalDocs(t, svc)
 
 	mustSyncImportSnapshot(t, svc, "workspace", snap)
-
-	svc.mu.Lock()
-	marker := svc.lastHostTouchMS
-	svc.mu.Unlock()
-	if marker != 0 {
-		t.Fatalf("lastHostTouchMS after a workspace import = %d, want 0", marker)
-	}
 
 	before := hostOpsNamed(t, dir, localHostname())
 	if err := svc.TouchLocalHost(); err != nil {
 		t.Fatalf("TouchLocalHost after the import: %v", err)
 	}
+	flushLocalDocs(t, svc)
 	if got := hostOpsNamed(t, dir, localHostname()); got != before+1 {
 		t.Fatalf("host.upsert rows after the import = %d, want %d", got, before+1)
 	}
@@ -783,10 +762,7 @@ func TestSyncStoreUnknownChatIsNotMaterialized(t *testing.T) {
 		t.Fatalf("SyncImportSnapshot(%s) = %v, want ErrSyncUnknownDocument", docID, err)
 	}
 
-	svc.mu.Lock()
-	_, loaded := svc.chats[chatID]
-	svc.mu.Unlock()
-	if loaded {
+	if svc.ChatDocLoaded(chatID) {
 		t.Fatal("an unknown chat id was materialized in memory")
 	}
 	for _, suffix := range []string{".snapshot.json", ".snapshot.json.bak", ".ops.jsonl"} {
@@ -909,10 +885,7 @@ func TestSyncHelloAnnouncingUnknownChatCreatesNothing(t *testing.T) {
 		t.Fatalf("plan docs = %+v, want the workspace before any chat", plan.Docs)
 	}
 
-	svc.mu.Lock()
-	_, loaded := svc.chats["bogus1"]
-	svc.mu.Unlock()
-	if loaded {
+	if svc.ChatDocLoaded("bogus1") {
 		t.Fatal("the hello materialized an unknown chat")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "chat-bogus1.snapshot.json")); !errors.Is(err, os.ErrNotExist) {
@@ -1063,10 +1036,7 @@ func TestSyncDeletedChatPrunesDocument(t *testing.T) {
 	}
 	mustSyncApply(t, b, "workspace", ops)
 
-	b.mu.Lock()
-	_, loaded := b.chats[chatID]
-	b.mu.Unlock()
-	if loaded {
+	if b.ChatDocLoaded(chatID) {
 		t.Fatal("the deleted chat stayed loaded in memory")
 	}
 	for _, path := range chatFiles {

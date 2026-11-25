@@ -155,13 +155,13 @@ func (a *App) composerDiscoveryView(c *ui.Context, chat *chatState, in, box ui.E
 					a.searchComposerFiles(chat)
 				}
 			})
-			if s.target.root != "" {
-				machine := s.target.on
+			if s.target.Root != "" {
+				machine := s.target.On
 				if machine == "" {
 					machine = "local"
 				}
-				ui.Text(c, machine+":"+s.target.root).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().
-					Margin(0, 8, 6, 8).Tooltip(machine + ":" + s.target.root)
+				ui.Text(c, machine+":"+s.target.Root).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().
+					Margin(0, 8, 6, 8).Tooltip(machine + ":" + s.target.Root)
 			}
 			ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				if len(s.hits) == 0 {
@@ -196,7 +196,7 @@ func (a *App) composerDiscoveryView(c *ui.Context, chat *chatState, in, box ui.E
 func (a *App) chooseComposerFile(chat *chatState, hit filesHit) {
 	s := &chat.composer.files
 	target, ok := a.composerFileTarget(chat)
-	if a.active() != chat || !ok || target != s.target || chat.generation != s.generation || a.draft != s.draft || !filesInside(target.root, hit.Path) {
+	if a.active() != chat || !ok || target != s.target || chat.generation != s.generation || a.draft != s.draft || !filesInside(target.Root, hit.Path) {
 		return
 	}
 	draft, caret := insertComposerFile(a.draft, s.mention, target, hit)

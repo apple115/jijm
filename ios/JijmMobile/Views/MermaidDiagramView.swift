@@ -176,6 +176,8 @@ struct MermaidMarkdownText: View {
         StructuredText(markdown: text)
             .textual.structuredTextStyle(MarkdownStyle.structured)
             .textual.highlighterTheme(MarkdownStyle.codeTheme)
+            .textual.textSelection(.enabled)
+            .textual.copyAllText(markdown)
             .font(Theme.text(13))
             .lineSpacing(3)
             .foregroundStyle(Theme.text)

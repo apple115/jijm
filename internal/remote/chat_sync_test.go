@@ -3,6 +3,7 @@ package remote
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -107,6 +108,66 @@ func TestChatPublishSendsOnlyTheChangedItem(t *testing.T) {
 	}
 	if len(delta.Remove) != 0 || delta.Reset {
 		t.Fatalf("delta remove/reset = %v/%v, want none", delta.Remove, delta.Reset)
+	}
+}
+
+func TestChatOpenAndPublishKeepNewestItemsWithinFrameBudget(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	readHelloEpoch(t, client)
+
+	text := strings.Repeat("<", 16<<10)
+	items := make([]ChatItem, 16)
+	for i := range items {
+		items[i] = ChatItem{ID: string(rune('a' + i)), Kind: "assistant", Text: text}
+	}
+	backend.setChat("chat-1", ChatSnapshot{Version: 5, Items: items})
+	openChatAsNewClient(t, client, "chat-1", "")
+	assertTail := func(version uint64, newestID string) {
+		t.Helper()
+		event := readChatEvent(t, client)
+		if event.Version != version || !event.Truncated || len(event.Items) == 0 || len(event.Items) >= len(items) {
+			t.Fatalf("chat version %d, truncated %v, items %d", event.Version, event.Truncated, len(event.Items))
+		}
+		for i, item := range event.Items {
+			want := len(items) - len(event.Items) + i
+			if item.ID != items[want].ID || item.Text != text {
+				t.Fatalf("chat item %d = %q (%d bytes), want %q (%d bytes)", i, item.ID, len(item.Text), items[want].ID, len(text))
+			}
+		}
+		if last := event.Items[len(event.Items)-1].ID; last != newestID {
+			t.Fatalf("newest item = %q, want %q", last, newestID)
+		}
+	}
+	assertTail(5, "p")
+
+	items = append(items, ChatItem{ID: "q", Kind: "assistant", Text: text})
+	backend.setChat("chat-1", ChatSnapshot{Version: 6, Items: items})
+	srv.Publish()
+	assertTail(6, "q")
+	if count := srv.SealFailures(); count != 0 {
+		t.Fatalf("oversize frames dropped = %d", count)
+	}
+}
+
+func TestCollectedPublishDoesNotReopenClosedChat(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	epoch := readHelloEpoch(t, client)
+	openChatAsNewClient(t, client, "chat-1", epoch)
+	readChatEvent(t, client)
+
+	backend.setChat("chat-1", ChatSnapshot{Version: 5, Items: []ChatItem{{ID: "next", Text: "update"}}})
+	batch := srv.CollectPublish()
+	if batch == nil || len(batch.targets) != 1 {
+		t.Fatal("publish did not collect the open chat")
+	}
+	if result := client.request(t, "chat.close", nil); !result.OK {
+		t.Fatalf("chat.close failed: %+v", result.Error)
+	}
+	srv.FlushPublish(batch)
+	if watch := batch.targets[0].conn.chatState(); watch.id != "" {
+		t.Fatalf("flushing a collected update reopened %q", watch.id)
 	}
 }
 
@@ -315,6 +376,41 @@ func TestChatPublishKeepsFullForOldClients(t *testing.T) {
 	}
 	if _, err := client.readFrame(200 * time.Millisecond); err == nil {
 		t.Fatal("old client received a chat.delta it cannot apply")
+	}
+}
+
+func TestChatPublishSkipsProjectionWhileTheVersionIsUnchanged(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	epoch := readHelloEpoch(t, client)
+	openChatAsNewClient(t, client, "chat-1", epoch)
+	readChatEvent(t, client)
+	srv.Publish()
+	if idle := readChatDelta(t, client); idle.Version != 4 {
+		t.Fatalf("resync delta = %+v", idle)
+	}
+
+	projections := backend.chatCallCount()
+	srv.Publish()
+	if calls := backend.chatCallCount(); calls != projections {
+		t.Fatalf("Publish projected the unchanged chat %d times", calls-projections)
+	}
+
+	backend.setChat("chat-1", ChatSnapshot{
+		Version: 5,
+		Items: []ChatItem{
+			{ID: "item-1", Kind: "user", Text: "hello"},
+			{ID: "item-2", Kind: "tool", ToolName: "read", ToolDone: true, ToolOK: true},
+			{ID: "item-3", Kind: "assistant", Text: "done"},
+		},
+	})
+	srv.Publish()
+	delta := readChatDelta(t, client)
+	if delta.Version != 5 || len(delta.Upsert) != 1 || delta.Upsert[0].ID != "item-3" {
+		t.Fatalf("delta after a version bump = %+v", delta)
+	}
+	if calls := backend.chatCallCount(); calls != projections+1 {
+		t.Fatalf("chat projections after a version bump = %d, want %d", calls, projections+1)
 	}
 }
 

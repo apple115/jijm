@@ -24,8 +24,8 @@ import (
 // for one chat or project scope (jijm.shell=1) are adopted once as ordinary
 // terminals, since hc has no call that would rewrite their labels.
 const (
-	terminalLabel       = "jijm.terminal"
-	terminalNameLabel   = "jijm.terminal.name"
+	terminalLabel        = "jijm.terminal"
+	terminalNameLabel    = "jijm.terminal.name"
 	terminalProjectLabel = "jijm.project"
 	terminalPresetLabel  = "jijm.terminal.preset"
 	// terminalHCNameLabel carries the Run's own name (terminal-N) in hc's

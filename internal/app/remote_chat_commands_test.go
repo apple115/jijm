@@ -308,8 +308,8 @@ func TestChatExecTurnKeepsSlashTextVerbatim(t *testing.T) {
 	turns := make(chan string, 1)
 	chat.orch = &fakeOrch{turns: turns}
 	chat.orchWorking = false
-	turn := &chatExecTurn{itemID: "0123456789abcdef", attempt: 1}
-	a.beginChatExecTurn(chat, chatExecItem{ItemID: "0123456789abcdef", Text: "/compact"}, turn)
+	turn := &chatExecTurn{ItemID: "0123456789abcdef", Attempt: 1}
+	a.beginChatExecTurn(chat, ChatExecItem{ItemID: "0123456789abcdef", Text: "/compact"}, turn)
 	select {
 	case got := <-turns:
 		if got != "/compact" {

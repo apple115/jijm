@@ -10,7 +10,7 @@ import (
 )
 
 func blobFilePath(svc *localDocsService, id string) string {
-	return filepath.Join(svc.dir, "blobs", id)
+	return filepath.Join(svc.Dir(), "blobs", id)
 }
 
 // TestPruneOrphanBlobsRemovesUnreferenced covers the basic sweep: bytes no
@@ -18,9 +18,9 @@ func blobFilePath(svc *localDocsService, id string) string {
 func TestPruneOrphanBlobsRemovesUnreferenced(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	data := []byte("an uploaded picture that never became a row")
-	id, err := svc.putBlob(data)
+	id, err := svc.PutBlob(data)
 	if err != nil {
-		t.Fatalf("putBlob: %v", err)
+		t.Fatalf("PutBlob: %v", err)
 	}
 	result, err := svc.PruneOrphanBlobs(0)
 	if err != nil {
@@ -29,7 +29,7 @@ func TestPruneOrphanBlobsRemovesUnreferenced(t *testing.T) {
 	if result.Scanned != 1 || result.Removed != 1 || result.FreedBytes != int64(len(data)) {
 		t.Fatalf("prune result = %+v, want one file of %d bytes", result, len(data))
 	}
-	if has, err := svc.blobStored(id); err != nil || has {
+	if has, err := svc.BlobStored(id); err != nil || has {
 		t.Fatalf("orphan after prune = %v, %v, want gone", has, err)
 	}
 }
@@ -57,7 +57,7 @@ func TestPruneOrphanBlobsKeepsReferencedAndDeduplicates(t *testing.T) {
 	if result.Removed != 0 {
 		t.Fatalf("prune removed %d, want a referenced blob kept", result.Removed)
 	}
-	if has, err := svc.blobStored(id); err != nil || !has {
+	if has, err := svc.BlobStored(id); err != nil || !has {
 		t.Fatalf("referenced blob after prune = %v, %v, want kept", has, err)
 	}
 }
@@ -86,10 +86,10 @@ func TestPruneOrphanBlobsPrunesDeletedChatBlobs(t *testing.T) {
 		t.Fatalf("Chtimes: %v", err)
 	}
 	writeLocalChats(t, svc, nil)
-	if meta := svc.workspace.Chats[chatID]; meta == nil || !meta.Deleted {
+	if meta := svc.WorkspaceDoc().Chats[chatID]; meta == nil || !meta.Deleted {
 		t.Fatalf("chat %s after delete = %+v, want a tombstone", chatID, meta)
 	}
-	if has, err := svc.blobStored(id); err != nil || has {
+	if has, err := svc.BlobStored(id); err != nil || has {
 		t.Fatalf("deleted chat's blob = %v, %v, want pruned", has, err)
 	}
 }
@@ -130,7 +130,7 @@ func TestPruneOrphanBlobsKeepsRunningAndWaitingBlobs(t *testing.T) {
 		t.Fatalf("prune removed %d, want both in-use blobs kept", result.Removed)
 	}
 	for _, id := range []string{blobstore.ID(runningData), blobstore.ID(waitingData)} {
-		if has, err := svc.blobStored(id); err != nil || !has {
+		if has, err := svc.BlobStored(id); err != nil || !has {
 			t.Fatalf("in-use blob %s after prune = %v, %v, want kept", id, has, err)
 		}
 	}
@@ -140,20 +140,18 @@ func TestPruneOrphanBlobsKeepsRunningAndWaitingBlobs(t *testing.T) {
 // and the item.blob op: the marker, not only the file age, protects the bytes.
 func TestPruneOrphanBlobsKeepsInFlightWrites(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
-	id, err := svc.putBlob([]byte("a picture whose row is still in flight"))
+	id, err := svc.PutBlob([]byte("a picture whose row is still in flight"))
 	if err != nil {
-		t.Fatalf("putBlob: %v", err)
+		t.Fatalf("PutBlob: %v", err)
 	}
-	svc.mu.Lock()
-	svc.blobWrites[id] = 1
-	svc.mu.Unlock()
+	svc.BeginBlobWrite(id)
 	if result, err := svc.PruneOrphanBlobs(0); err != nil || result.Removed != 0 {
 		t.Fatalf("in-flight PruneOrphanBlobs = %+v, %v, want nothing removed", result, err)
 	}
-	if has, err := svc.blobStored(id); err != nil || !has {
+	if has, err := svc.BlobStored(id); err != nil || !has {
 		t.Fatalf("in-flight blob = %v, %v, want kept", has, err)
 	}
-	svc.finishBlobWrite(id)
+	svc.FinishBlobWrite(id)
 	if result, err := svc.PruneOrphanBlobs(0); err != nil || result.Removed != 1 {
 		t.Fatalf("finished PruneOrphanBlobs = %+v, %v, want one removed", result, err)
 	}
@@ -163,9 +161,9 @@ func TestPruneOrphanBlobsKeepsInFlightWrites(t *testing.T) {
 // outside the store (or lost a delete race): the sweep reports no error.
 func TestPruneOrphanBlobsToleratesMissingFile(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
-	id, err := svc.putBlob([]byte("already gone"))
+	id, err := svc.PutBlob([]byte("already gone"))
 	if err != nil {
-		t.Fatalf("putBlob: %v", err)
+		t.Fatalf("PutBlob: %v", err)
 	}
 	if err := os.Remove(blobFilePath(svc, id)); err != nil {
 		t.Fatalf("remove blob file: %v", err)
@@ -184,18 +182,18 @@ func TestPruneOrphanBlobsToleratesMissingFile(t *testing.T) {
 // anything, or a corrupt chat could lose its pictures to a later repair.
 func TestPruneOrphanBlobsRefusesAnUnknownReferenceSet(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
-	id, err := svc.putBlob([]byte("an orphan beside an unreadable chat"))
+	id, err := svc.PutBlob([]byte("an orphan beside an unreadable chat"))
 	if err != nil {
-		t.Fatalf("putBlob: %v", err)
+		t.Fatalf("PutBlob: %v", err)
 	}
-	corrupt := filepath.Join(svc.dir, "chat-bbbbbbbb.snapshot.json")
+	corrupt := filepath.Join(svc.Dir(), "chat-bbbbbbbb.snapshot.json")
 	if err := os.WriteFile(corrupt, []byte("{not json"), 0600); err != nil {
 		t.Fatalf("write corrupt snapshot: %v", err)
 	}
 	if _, err := svc.PruneOrphanBlobs(0); err == nil {
 		t.Fatal("PruneOrphanBlobs accepted an unreadable live chat")
 	}
-	if has, err := svc.blobStored(id); err != nil || !has {
+	if has, err := svc.BlobStored(id); err != nil || !has {
 		t.Fatalf("blob after refused prune = %v, %v, want kept", has, err)
 	}
 }

@@ -46,10 +46,10 @@ func TestLoadProjectsSynthesizesBotsFromLegacyBot(t *testing.T) {
 		bot.MemoryScope != BotMemoryScopeProject || bot.ProactiveLevel != BotProactiveQuiet {
 		t.Fatalf("synthesized bot = %+v", bot)
 	}
-	if got, ok := project.ProjectBot(); !ok || got.Key() != project.ID {
+	if got, ok := projectBot(project); !ok || got.Key() != project.ID {
 		t.Fatalf("ProjectBot() = %+v, %v", got, ok)
 	}
-	if got, ok := project.BotByKey(project.ID); !ok || got.Name != "PM" {
+	if got, ok := botByKey(project, project.ID); !ok || got.Name != "PM" {
 		t.Fatalf("BotByKey() = %+v, %v", got, ok)
 	}
 	if bots, err := ListBots(ctx, store, project.ID); err != nil || len(bots) != 1 {
@@ -258,7 +258,7 @@ func TestLocalDocsLegacyBotRowWritesBotsOnly(t *testing.T) {
 	if strings.Contains(payload, `"bot":`) {
 		t.Fatalf("the write carried the legacy bot field: %s", payload)
 	}
-	stored := svc.workspace.Projects["1a2b3c4d"]
+	stored := svc.WorkspaceDoc().Projects["1a2b3c4d"]
 	if stored == nil || stored.Bot != nil || len(stored.Bots) != 1 ||
 		stored.Bots[0].ID != "1a2b3c4d" {
 		t.Fatalf("stored row = %+v", stored)

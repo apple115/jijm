@@ -1,10 +1,27 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"jijm/internal/claude"
 )
+
+func botReplyImageTextForMessage(m claude.Message) string {
+	if m.Type != "event" || len(m.Event) == 0 || !bytes.Contains(m.Event, []byte(`"jijm_images"`)) {
+		return ""
+	}
+	var payload struct {
+		JijmImages []string `json:"jijm_images"`
+	}
+	if err := json.Unmarshal(m.Event, &payload); err != nil || len(payload.JijmImages) == 0 {
+		return ""
+	}
+	return botReplyImageText(payload.JijmImages)
+}
 
 func botReplyImageText(raw []string) string {
 	paths, err := normalizeBotImagePaths(raw)

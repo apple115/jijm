@@ -55,11 +55,9 @@ func readChatOpsFile(t *testing.T, dir, chatID string) []doc.Op {
 
 func chatDocItemForTest(t *testing.T, svc *localDocsService, chatID, itemID string) *doc.Item {
 	t.Helper()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	chat := svc.chats[chatID]
-	if chat == nil {
-		t.Fatalf("chat document %s is not loaded", chatID)
+	chat, err := svc.ChatDoc(chatID)
+	if err != nil {
+		t.Fatalf("chat document %s is not loaded: %v", chatID, err)
 	}
 	item := chat.Items[itemID]
 	if item == nil {
@@ -256,7 +254,7 @@ func TestChatDocRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(tool.ToolInput, &input); err != nil || input["file_path"] != "/tmp/x.go" {
 		t.Fatalf("tool input = %s (%v)", tool.ToolInput, err)
 	}
-	if len(tool.Files) != 1 || tool.Files[0].path != "/tmp/x.go" || !tool.Files[0].tool {
+	if len(tool.Files) != 1 || tool.Files[0].Path != "/tmp/x.go" || !tool.Files[0].Tool {
 		t.Fatalf("tool files = %+v", tool.Files)
 	}
 
@@ -405,7 +403,7 @@ func TestChatDocQuestionsAndFilesRoundTrip(t *testing.T) {
 	}
 
 	tool := loaded[1]
-	if len(tool.Files) != 1 || tool.Files[0].path != "/tmp/y.go" {
+	if len(tool.Files) != 1 || tool.Files[0].Path != "/tmp/y.go" {
 		t.Fatalf("tool files = %+v", tool.Files)
 	}
 }

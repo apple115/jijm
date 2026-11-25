@@ -2,17 +2,6 @@ package app
 
 import "jijm/internal/claude"
 
-var effortChoices = []string{"", "low", "medium", "high", "xhigh", "max"}
-
-func validEffort(value string) bool {
-	for _, choice := range effortChoices {
-		if value == choice {
-			return true
-		}
-	}
-	return false
-}
-
 func effortName(value string) string {
 	if value == "" {
 		return "继承"

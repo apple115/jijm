@@ -3060,6 +3060,9 @@ private final class NoRenameClient: JijmClientProtocol, @unchecked Sendable {
     func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload {
         ChatSettingsPayload()
     }
+    func setChatEngine(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        ChatSettingsPayload()
+    }
     func gitStatus(projectID: String) async throws -> GitStatusPayload { GitStatusPayload() }
     func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload {
         GitFileDiffPayload()

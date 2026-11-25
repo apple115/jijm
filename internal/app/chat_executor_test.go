@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -160,12 +161,10 @@ func (f *execFixtures) appendPhoneItem(t *testing.T, itemID, text string, images
 
 func (f *execFixtures) retryPhoneItem(t *testing.T, itemID string, attempt int) {
 	t.Helper()
-	f.phone.mu.Lock()
-	err := f.phone.appendChatOpLocked(f.chat.meta.ID, "item.retry", struct {
+	err := f.phone.AppendChatOp(f.chat.meta.ID, "item.retry", struct {
 		ItemID  string `json:"item_id"`
 		Attempt int    `json:"attempt"`
 	}{ItemID: itemID, Attempt: attempt})
-	f.phone.mu.Unlock()
 	if err != nil {
 		t.Fatalf("phone item.retry(%s, %d): %v", itemID, attempt, err)
 	}
@@ -379,7 +378,7 @@ func TestRunningItemInterruptedOnOpenThenRetryRunsOnce(t *testing.T) {
 	waitChatExecState(t, a.localDocs, chatID, itemID, "interrupted")
 
 	// The phone retries the interrupted row.
-	if err := phone.appendChatOpLockedRetry(chatID, itemID, 2); err != nil {
+	if err := appendChatOpLockedRetry(phone, chatID, itemID, 2); err != nil {
 		t.Fatalf("phone retry: %v", err)
 	}
 	ops, _, err = phone.SyncOpsSince("chat-"+chatID, doc.VV{})
@@ -484,16 +483,14 @@ func TestRetryTiedOnInterruptedStampRunsOnce(t *testing.T) {
 
 	// The retry reuses the interrupted HLC exactly, so only the attempt number
 	// can tell the two apart: attempt 2 is a newer command and must apply.
-	a.localDocs.mu.Lock()
 	var tie doc.HLC
-	if ch := a.localDocs.chats[chatID]; ch != nil && ch.Items[itemID] != nil && ch.Items[itemID].Exec != nil {
+	if ch, err := a.localDocs.ChatDoc(chatID); err == nil && ch.Items[itemID] != nil && ch.Items[itemID].Exec != nil {
 		tie = ch.Items[itemID].Exec.Stamp.HLC
 	}
-	a.localDocs.mu.Unlock()
 	if tie.MS == 0 {
 		t.Fatal("the interrupted row has no exec stamp")
 	}
-	if err := phone.appendChatOpLockedRetryAt(chatID, itemID, 2, tie); err != nil {
+	if err := appendChatOpLockedRetryAt(phone, chatID, itemID, 2, tie); err != nil {
 		t.Fatalf("phone retry: %v", err)
 	}
 	ops, _, err = phone.SyncOpsSince("chat-"+chatID, doc.VV{})
@@ -536,10 +533,8 @@ func TestRetryTiedOnInterruptedStampRunsOnce(t *testing.T) {
 
 // appendChatOpLockedRetry is the phone's item.retry writer. The phone's public
 // API has no retry method yet, so the test writes the same op its UI does.
-func (s *localDocsService) appendChatOpLockedRetry(chatID, itemID string, attempt int) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.appendChatOpLocked(chatID, "item.retry", struct {
+func appendChatOpLockedRetry(svc *localDocsService, chatID, itemID string, attempt int) error {
+	return svc.AppendChatOp(chatID, "item.retry", struct {
 		ItemID  string `json:"item_id"`
 		Attempt int    `json:"attempt"`
 	}{ItemID: itemID, Attempt: attempt})
@@ -547,32 +542,20 @@ func (s *localDocsService) appendChatOpLockedRetry(chatID, itemID string, attemp
 
 // appendChatOpLockedRetryAt is the same writer with an explicit HLC, so a test
 // can pin the retry to the host's exact interrupted stamp.
-func (s *localDocsService) appendChatOpLockedRetryAt(chatID, itemID string, attempt int, hlc doc.HLC) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	chat, err := s.chatDocLocked(chatID)
-	if err != nil {
-		return err
-	}
-	op, err := doc.NewOp("chat-"+chatID, s.deviceID, chat.VV[s.deviceID]+1, hlc, "item.retry", struct {
+func appendChatOpLockedRetryAt(svc *localDocsService, chatID, itemID string, attempt int, hlc doc.HLC) error {
+	return svc.AppendChatOpAt(chatID, "item.retry", struct {
 		ItemID  string `json:"item_id"`
 		Attempt int    `json:"attempt"`
-	}{ItemID: itemID, Attempt: attempt})
-	if err != nil {
-		return err
-	}
-	if err := s.store.AppendChatOp(chatID, op); err != nil {
-		return err
-	}
-	return chat.Apply(op)
+	}{ItemID: itemID, Attempt: attempt}, hlc)
 }
 
 func chatItemAttemptForTest(t *testing.T, svc *localDocsService, chatID, itemID string) int {
 	t.Helper()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	chat := svc.chats[chatID]
-	if chat == nil || chat.Items[itemID] == nil || chat.Items[itemID].Exec == nil {
+	chat, err := svc.ChatDoc(chatID)
+	if err != nil {
+		t.Fatalf("load chat %s: %v", chatID, err)
+	}
+	if chat.Items[itemID] == nil || chat.Items[itemID].Exec == nil {
 		t.Fatalf("item %s has no exec state", itemID)
 	}
 	return chat.Items[itemID].Exec.Attempt
@@ -727,4 +710,78 @@ func TestFailedItemRetryRunsOnceOnTheHost(t *testing.T) {
 	}
 	f.pushChatOps(t)
 	expectNoTurn(t, f.orch)
+}
+
+// TestSidecarExitMidTurnUnblocksNextItemAndSettlesTools covers a sidecar that
+// dies after emitting an assistant tool_use event and before turn_end arrives:
+// the notification turn-in-flight marker must clear so subsequent remote items
+// start a replacement sidecar instead of deadlocking in pendingSync, and the
+// unfinished tool row must settle as ToolUnknown so its spinner stops.
+func TestSidecarExitMidTurnUnblocksNextItemAndSettlesTools(t *testing.T) {
+	f := newExecFixtures(t)
+	replacement := &fakeOrch{turns: make(chan string, 8)}
+	prevStart := startSidecar
+	t.Cleanup(func() { startSidecar = prevStart })
+	startSidecar = func(_ context.Context, _ claude.Options) (claudeSession, error) {
+		return replacement, nil
+	}
+
+	const firstID = "8888888888888881"
+	const secondID = "8888888888888882"
+	f.appendPhoneItem(t, firstID, "run gofmt", nil)
+	f.pushChatOps(t)
+	expectTurn(t, f.orch, "run gofmt")
+	waitChatExecState(t, f.svc, f.chat.meta.ID, firstID, "running")
+
+	// Simulate an assistant message with an in-flight tool_use arriving before
+	// the sidecar unexpectedly exits (no tool_result, no turn_end).
+	rawEvent := json.RawMessage(`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"gofmt -w ."}}]}}`)
+	f.ui.do(t, func() {
+		f.app.onClaudeFor(f.chat, claude.Message{
+			Type:  "event",
+			Event: rawEvent,
+		})
+		if !f.app.chatTurnInFlight(f.chat) {
+			t.Fatal("chatTurnInFlight = false after assistant event, want true")
+		}
+		f.app.onChatOrchestratorClosed(f.chat)
+		if f.app.chatTurnInFlight(f.chat) {
+			t.Fatal("chatTurnInFlight = true after orchestrator closed, want false")
+		}
+	})
+
+	waitChatExecState(t, f.svc, f.chat.meta.ID, firstID, "error")
+
+	// The unfinished tool row must be marked ToolUnknown in memory and on disk.
+	var foundTool bool
+	f.ui.do(t, func() {
+		for _, item := range f.chat.items {
+			if item.Kind == ChatTool && item.ID == "tool:toolu_1" {
+				foundTool = true
+				if item.ToolDone || !item.ToolUnknown {
+					t.Fatalf("tool state = done:%v unknown:%v, want done:false unknown:true", item.ToolDone, item.ToolUnknown)
+				}
+			}
+		}
+	})
+	if !foundTool {
+		t.Fatal("in-flight tool row not found")
+	}
+	var persistedUnknown bool
+	for _, item := range loadChatDocItems(t, f.svc, f.chat.meta.ID) {
+		if item.Kind == ChatTool && item.ToolName == "Bash" && item.ToolUnknown {
+			persistedUnknown = true
+		}
+	}
+	if !persistedUnknown {
+		t.Fatal("tool_unknown was not persisted to the chat document")
+	}
+
+	// A new remote message must start the replacement sidecar and finish cleanly.
+	f.appendPhoneItem(t, secondID, "check status now", nil)
+	f.pushChatOps(t)
+	expectTurn(t, replacement, "check status now")
+	waitChatExecState(t, f.svc, f.chat.meta.ID, secondID, "running")
+	f.finishTurn(t, false)
+	waitChatExecState(t, f.svc, f.chat.meta.ID, secondID, "done")
 }

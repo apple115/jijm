@@ -462,6 +462,25 @@ wait_for_label() {
     fail "timed out waiting for label '$label'"
 }
 
+long_press_until_label() {
+    local label="$1"
+    shift
+    local attempt
+    for attempt in 1 2 3; do
+        simu long-press "$@" >/dev/null || fail "long-press failed"
+        local deadline=$((SECONDS + 4))
+        while (( SECONDS < deadline )); do
+            if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null \
+                && has_label "$label"; then
+                return 0
+            fi
+            sleep 0.4
+        done
+        sleep 1
+    done
+    fail "long-press did not offer '$label' after 3 attempts"
+}
+
 # A picture tile is a Button only after its bytes arrive and decode; while
 # loading (or after a failed fetch) it is a quiet placeholder element.
 wait_for_role() {
@@ -640,6 +659,7 @@ xcodebuild \
     -scheme "$SCHEME" \
     -destination "id=$UDID" \
     -derivedDataPath "$DERIVED" \
+    -skipPackagePluginValidation \
     CODE_SIGNING_ALLOWED=NO \
     build >"$TMP_DIR/build.log" 2>&1 || {
         tail -n 120 "$TMP_DIR/build.log" >&2
@@ -805,23 +825,57 @@ fi
 pass "the bot conversation shows bubbles and no tool rows"
 shot "bot-conversation.png"
 
-step "Long-press a Bot message to copy it"
-# The bubble's long-press menu copies the message's original Markdown. The
-# clipboard is deliberately not read here — that raises the system paste
-# prompt — the manual check covers the pasted text.
+step "Long-press a Bot message to select and copy a fragment"
 wait_for_id "bot.message.bot-jijm-summary"
-simu long-press --id "bot.message.bot-jijm-summary" >/dev/null \
+BOT_SUMMARY_TEXT="看板已更新：2 个 chat 等你处理，1 个异常。"
+simu long-press --id "bot.message.bot-jijm-summary" --element-type TextArea >/dev/null \
     || fail "long-pressing a bot message failed"
-wait_for_label "复制"
-pass "long-pressing a bot bubble offers 复制"
-shot "bot-copy-menu.png"
-tap_label "复制"
+wait_for_label "Copy"
+pass "long-pressing a bot bubble enters system text selection"
+shot "bot-selection.png"
+assert_any_label "Share…"
+simu tap --label "Copy" --wait-timeout 5 >/dev/null || fail "tapping Copy failed"
 sleep 0.6
 describe
-if has_label "复制"; then
-    fail "the copy menu stayed open after 复制"
+if has_label "Copy"; then
+    fail "the selection menu stayed open after Copy"
 fi
-pass "the copy menu dismissed after tapping 复制"
+BOT_COPIED="$(xcrun simctl pbpaste "$UDID")"
+[[ -n "$BOT_COPIED" ]] || fail "the clipboard is empty after Copy"
+[[ "$BOT_SUMMARY_TEXT" == *"$BOT_COPIED"* ]] \
+    || fail "clipboard '$BOT_COPIED' is not part of the bot message"
+[[ "$BOT_COPIED" != "$BOT_SUMMARY_TEXT" ]] \
+    || fail "clipboard holds the whole bot message instead of the selected fragment"
+pass "clipboard holds only the selected fragment '$BOT_COPIED'"
+long_press_until_label "复制整条" --id "bot.message.bot-jijm-summary" --element-type TextArea
+simu tap --label "复制整条" --wait-timeout 5 >/dev/null \
+    || fail "tapping 复制整条 failed"
+sleep 0.6
+BOT_WHOLE="$(xcrun simctl pbpaste "$UDID")"
+[[ "$BOT_WHOLE" == "$BOT_SUMMARY_TEXT" ]] \
+    || fail "复制整条 copied '$BOT_WHOLE' instead of the whole bot message"
+pass "复制整条 in the selection menu copies the whole bot message"
+BOT_FRAME="$(entry_field "bot.message.bot-jijm-summary" frame)"
+read -r BOT_X BOT_Y _ <<<"$(/usr/bin/python3 -I -c 'import json,sys; f=json.loads(sys.argv[1]); print(f["x"],f["y"],f["width"])' "$BOT_FRAME")"
+simu long-press -x "$((BOT_X + 84))" -y "$((BOT_Y + 12))" --duration 1.2 >/dev/null \
+    || fail "long-pressing inside the bot message failed"
+wait_for_label "Copy"
+simu swipe --from "$((BOT_X + 86)),$((BOT_Y + 18))" --to "$((BOT_X + 179)),$((BOT_Y + 14))" \
+    --duration 1.0 --delta 2 --pre-delay 0.3 >/dev/null \
+    || fail "dragging the selection handle failed"
+sleep 0.6
+shot "bot-selection-drag.png"
+simu tap --label "Copy" --wait-timeout 5 >/dev/null \
+    || fail "tapping Copy after the handle drag failed"
+sleep 0.6
+BOT_DRAGGED="$(xcrun simctl pbpaste "$UDID")"
+[[ "$BOT_DRAGGED" == *"chat"* ]] \
+    || fail "dragged clipboard '$BOT_DRAGGED' did not reach 'chat'"
+[[ "$BOT_DRAGGED" != "$BOT_COPIED" ]] \
+    || fail "dragging the handle did not extend the selection"
+[[ "$BOT_SUMMARY_TEXT" == *"$BOT_DRAGGED"* ]] \
+    || fail "dragged clipboard '$BOT_DRAGGED' is not part of the bot message"
+pass "dragging the selection handle extended the fragment to '$BOT_DRAGGED'"
 
 step "Bot board sheet"
 tap_id "bot.menu"
@@ -1024,21 +1078,35 @@ if [[ "$(simu keyboard-state 2>/dev/null)" == "soft" ]]; then
         || fail "the post-send tap did not dismiss the keyboard"
 fi
 
-step "Long-press a user message to copy it"
+step "Long-press a user message to select and copy a fragment"
 describe
 assert_any_label "$BOT_REPLY_TEXT"
-simu long-press --label "$BOT_REPLY_TEXT" >/dev/null \
+simu long-press --label "$BOT_REPLY_TEXT" --element-type TextArea >/dev/null \
     || fail "long-pressing the sent user message failed"
-wait_for_label "复制"
-pass "long-pressing a user bubble offers 复制"
-shot "bot-copy-user-menu.png"
-tap_label "复制"
+wait_for_label "Copy"
+pass "long-pressing a user bubble enters system text selection"
+shot "bot-selection-user.png"
+simu tap --label "Copy" --wait-timeout 5 >/dev/null || fail "tapping Copy failed"
 sleep 0.6
 describe
-if has_label "复制"; then
-    fail "the user copy menu stayed open after 复制"
+if has_label "Copy"; then
+    fail "the user selection menu stayed open after Copy"
 fi
-pass "the user copy menu dismissed after tapping 复制"
+USER_COPIED="$(xcrun simctl pbpaste "$UDID")"
+[[ -n "$USER_COPIED" ]] || fail "the clipboard is empty after Copy"
+[[ "$BOT_REPLY_TEXT" == *"$USER_COPIED"* ]] \
+    || fail "clipboard '$USER_COPIED' is not part of the user message"
+[[ "$USER_COPIED" != "$BOT_REPLY_TEXT" ]] \
+    || fail "clipboard holds the whole user message instead of the selected fragment"
+pass "clipboard holds only the selected fragment '$USER_COPIED'"
+long_press_until_label "复制整条" --label "$BOT_REPLY_TEXT" --element-type TextArea
+simu tap --label "复制整条" --wait-timeout 5 >/dev/null \
+    || fail "tapping 复制整条 failed"
+sleep 0.6
+USER_WHOLE="$(xcrun simctl pbpaste "$UDID")"
+[[ "$USER_WHOLE" == "$BOT_REPLY_TEXT" ]] \
+    || fail "复制整条 copied '$USER_WHOLE' instead of the whole user message"
+pass "复制整条 in the selection menu copies the whole user message"
 
 tap_id "bot.back"
 describe
@@ -1047,6 +1115,56 @@ assert_label "chats.title" "对话"
 tap_id "chats.filter.project.jijm"
 describe
 assert_id "chats.row.docs-pass"
+
+step "Select a fragment inside an assistant code block"
+tap_id "chats.row.review-the-git-split"
+wait_for_id "chat.mermaid"
+CODE_TEXT="func split(diff string) []Hunk { return parseHunks(diff) }"
+simu long-press --label-contains "parseHunks" --element-type StaticText >/dev/null \
+    || fail "long-pressing the code block failed"
+wait_for_label "Copy"
+pass "long-pressing a code block enters system text selection"
+shot "chat-code-selection.png"
+simu tap --label "Copy" --wait-timeout 5 >/dev/null || fail "tapping Copy failed"
+sleep 0.6
+CODE_COPIED="$(xcrun simctl pbpaste "$UDID")"
+[[ -n "$CODE_COPIED" ]] || fail "the clipboard is empty after copying code"
+[[ "$CODE_TEXT" == *"$CODE_COPIED"* ]] \
+    || fail "clipboard '$CODE_COPIED' is not part of the code block"
+[[ "$CODE_COPIED" != "$CODE_TEXT" ]] \
+    || fail "clipboard holds the whole code block instead of the selected fragment"
+pass "clipboard holds only the selected code fragment '$CODE_COPIED'"
+long_press_until_label "复制整条" --label-contains "parseHunks" --element-type StaticText
+simu tap --label "复制整条" --wait-timeout 5 >/dev/null \
+    || fail "tapping 复制整条 failed"
+sleep 0.6
+CODE_WHOLE="$(xcrun simctl pbpaste "$UDID")"
+[[ "$CODE_WHOLE" == *"审阅结论"* && "$CODE_WHOLE" == *'```mermaid'* && "$CODE_WHOLE" == *"parseHunks"* ]] \
+    || fail "复制整条 from a segmented message did not copy the whole Markdown"
+pass "复制整条 from any segment copies the whole Markdown"
+
+step "Mermaid stays non-selectable and still opens full screen"
+describe
+assert_id "chat.mermaid"
+simu long-press --id "chat.mermaid" --element-type Button >/dev/null \
+    || fail "long-pressing the Mermaid diagram failed"
+sleep 0.8
+describe
+if has_label "Copy" || has_label "Share…"; then
+    fail "a Mermaid diagram offered a text-selection menu"
+fi
+if has_id "chat.mermaid.close"; then
+    tap_id "chat.mermaid.close"
+    wait_for_id "chat.mermaid"
+fi
+tap_id "chat.mermaid"
+wait_for_id "chat.mermaid.close"
+tap_id "chat.mermaid.close"
+wait_for_id "chat.mermaid"
+pass "the Mermaid diagram does not enter text selection and still enlarges"
+
+tap_id "chat.back"
+wait_for_id "chats.row.docs-pass"
 
 # MARK: - Composer photo upload
 
@@ -1537,6 +1655,10 @@ else
 fi
 assert_label "settings.connection.state" "已连接"
 assert_id "settings.connection.sync"
+simu swipe --from 200,600 --to 200,300 --duration 0.35 >/dev/null \
+    || fail "could not scroll the settings page"
+sleep 0.4
+describe
 assert_label "settings.version" "$APP_VERSION"
 assert_label "settings.about" "jijm 随身伴侣"
 assert_label "settings.appearance.current" "跟随系统"

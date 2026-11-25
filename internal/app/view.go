@@ -1,20 +1,20 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/hc"
+	"jijm/internal/chatengine"
 )
 
 // View is the window's only view. It speaks in layout and icons: text is
 // data (a run's name, an address, a path, terminal output), never prose.
 // It draws only; side effects live in hc callbacks and Window.Update.
 func (a *App) View(c *ui.Context) {
+	a.viewSerial++
 	a.applyTheme(c)
 	// Popup menus are the app's own, not the desktop's: every right-click in
 	// this window is a row of paper, in the same ink and at the same 32 DIP
@@ -84,6 +84,7 @@ func (a *App) View(c *ui.Context) {
 	a.workerSendView(c)
 	a.diagramView(c)
 	a.imagePreviewView(c)
+	a.captureMobilePublish()
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued
@@ -182,7 +183,7 @@ func (a *App) connDot(c *ui.Context) ui.Element {
 	b := ui.ButtonBase(c).Width(16).Height(16).Radius(4).Center().
 		Label("hc status").Tooltip(tip)
 	b.Children(func() {
-		if a.conn.RPC == hc.Connecting || a.conn.Events == hc.Connecting {
+		if a.connConnecting() {
 			a.spinner(c, "conn", color)
 		} else if a.conn.Connected() {
 			ui.Icon(c, sbPlugIcon.rest).FontSize(11).TextColor(color)
@@ -210,23 +211,6 @@ func (a *App) connStatus(t *ui.Theme) (label string, color ui.Color, hint string
 		color = t.Warning
 	}
 	return label, color, hint
-}
-
-// connHint is the connection's meaning for the plug's tooltip and toast.
-func (a *App) connHint() (label, hint string) {
-	if a.conn.Connected() {
-		return "hc", ""
-	}
-	if errors.Is(a.conn.Err, hc.ErrHCPath) {
-		if a.hcResolveErr != nil {
-			return "hc", a.hcResolveErr.Error()
-		}
-		return "hc", "未安装 hc；安装 herdr-core 后重启 jijm"
-	}
-	if a.conn.Err != nil {
-		return "hc", a.conn.Err.Error()
-	}
-	return "hc", "在终端运行 hc server start"
 }
 
 func (a *App) chatArea(c *ui.Context) {
@@ -416,11 +400,25 @@ func chatEmptyState(c *ui.Context, hint string) {
 // up with the sidebar's window cell and the tool pane's own header.
 func (a *App) chatHeader(c *ui.Context) {
 	t := c.Theme()
+	chat := a.active()
+	restartDisabled := chat == nil || a.runCtx == nil || a.stopping
+	restartTip, restartHint := "重启编排器", ""
+	var restartState remoteChatRestartState
+	if a.chatIsRemote(chat) {
+		restartTip = "重启远端编排器"
+		restartState = a.remoteChatRestartTarget(chat).state
+		if restartState != remoteChatRestartReady {
+			restartDisabled = true
+			restartHint = restartState.hint(a.restartHostName(chat))
+			restartTip += "：" + restartHint
+		}
+	} else if a.orch != nil {
+		restartTip = "强制重启编排器"
+	}
 	ui.Row(c).Label("chat header").Height(chatHeaderHeight).Shrink(0).FillWidth().
 		Gap(8).Padding(0, 14).AlignItems(ui.Center).Background(t.Background).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).DragWindow().Children(func() {
 		a.orchIcon(c)
-		chat := a.active()
 		if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
 			// The bot page names the bot and its project instead of repeating
 			// the chat title, and carries its two page pills; its Memory page
@@ -438,6 +436,7 @@ func (a *App) chatHeader(c *ui.Context) {
 		} else {
 			ui.Spacer(c)
 		}
+		a.chatContextButton(c, chat)
 		inspectorColor := t.TextMuted
 		if a.git.open {
 			inspectorColor = t.Accent
@@ -446,15 +445,13 @@ func (a *App) chatHeader(c *ui.Context) {
 		// Files show their own error or empty state when it is absent.
 		iconButtonTinted(c, iconPanelRight, "toggle inspector", "右侧检查器", inspectorColor,
 			false, a.toggleGitPanel)
-		restartTip := "重启编排器"
-		if a.orch != nil {
-			restartTip = "强制重启编排器"
-		}
-		iconButton(c, iconRefresh, "restart orchestrator", restartTip,
-			a.runCtx == nil, a.forceRestartOrchestrator)
+		iconButton(c, iconRefresh, "restart orchestrator", restartTip, restartDisabled, a.forceRestartOrchestrator)
 		iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
 		iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
 	})
+	if restartHint != "" {
+		a.chatRestartHint(c, chat, restartState, restartHint)
+	}
 }
 
 // chatAttention reports whether a chat waits on a person, and the one line
@@ -510,13 +507,13 @@ func (a *App) composerHostLabel(chat *chatState) (string, string) {
 // under the text as bounded thumbnails (chat_images.go).
 func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
 	origin := a.messageFileOrigin(item)
-	dirs, remote := []string{origin.target.root}, origin.target.on != "" || origin.err != ""
+	dirs, remote := []string{origin.Target.Root}, origin.Target.On != "" || origin.Err != ""
 	ui.Row(c).Children(func() {
 		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Gap(8).Children(func() {
-			a.chatMarkdownForItem(c, item.Text, origin, item.ID)
+			a.chatMarkdownForChatItem(c, item, origin)
 			a.assistantFileRows(c, item)
 			a.assistantLinkRows(c, item)
-			a.assistantImages(c, item.Text, dirs, remote)
+			a.assistantImages(c, item, dirs, remote)
 		})
 	})
 }
@@ -1220,7 +1217,7 @@ func (a *App) pendingPromptStrip(c *ui.Context) {
 				ui.Spacer(c)
 			}
 			if question {
-				ready := item.questionReady()
+				ready := item.QuestionsReady()
 				submit := ui.ButtonBase(c.Key("pending question submit "+item.ID)).KeepFocus().
 					Padding(3, 8).Radius(6).Label("pending question submit").
 					Tooltip("把这些回答发给 Claude（⌘↵）")
@@ -1330,15 +1327,26 @@ func (a *App) composer(c *ui.Context) {
 					TextColor(t.TextMuted).SingleLine().Shrink(0)
 			} else {
 				// One line of tertiary text, never a row of pills: the settings
-				// and the host read as metadata beside the input. The bot has no
-				// permission setting, so its row stops after effort; every other
-				// chat keeps the third control and its separator.
-				a.composerModelView(c, chat, box)
-				composerMetaDot(c)
-				a.composerEffortView(c, chat, box)
-				if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
+				// and the host read as metadata beside the input. Model, effort
+				// and permission are Claude wire features, so another engine
+				// shows only its own selector.
+				showEngine := chat != nil && ChatRoleOf(chat.meta) == ChatRoleUser && !a.chatIsRemote(chat)
+				engineID := chatengine.Claude
+				if chat != nil {
+					engineID = chatEngineID(chat.meta)
+				}
+				if engineID == chatengine.Claude || engineID == chatengine.Agy {
+					a.composerModelView(c, chat, box)
 					composerMetaDot(c)
-					a.composerPermissionView(c, chat, box)
+					a.composerEffortView(c, chat, box)
+					if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
+						composerMetaDot(c)
+						a.composerPermissionView(c, chat, box)
+					}
+				}
+				if showEngine {
+					composerMetaDot(c)
+					a.composerEngineView(c, chat, box)
 				}
 			}
 			ui.Spacer(c)

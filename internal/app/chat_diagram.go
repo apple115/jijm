@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,7 +29,7 @@ const (
 )
 
 // diagramPane is the part of the page the chat's diagram cache drives. A
-// test injects a fake so no window, WebKit or mermaid is needed.
+// test injects a fake so no window, WebKit or renderer is needed.
 type diagramPane interface {
 	LoadFile(path string) error
 	OnDidFinishLoad(func()) func()
@@ -137,21 +135,6 @@ func (a *App) attachDiagrams(w *mygo.Window) {
 	}
 }
 
-// diagramPagePath locates the packaged page. Under go run and go test
-// PathResources is the project's resources directory; in an app it is
-// Contents/Resources.
-func diagramPagePath() string {
-	dir, err := mygo.App.Path(mygo.PathResources)
-	if err != nil || dir == "" {
-		return ""
-	}
-	path := filepath.Join(dir, "mermaid", "index.html")
-	if _, err := os.Stat(path); err != nil {
-		return ""
-	}
-	return path
-}
-
 // chatDiagram is markdown.Options.Code["mermaid"]. A block still streaming,
 // too large, without a window, or already failed falls back to the ordinary
 // code block. A cache miss draws the code too and asks for a page after the
@@ -169,7 +152,7 @@ func (a *App) chatDiagram(c *ui.Context, b *markdown.CodeBlockView, origin chatF
 	}
 	width := float32(diagramWidthBucket) * float32(max(1, int(math.Ceil(float64(col)/float64(diagramWidthBucket)))))
 	key := diagramKey{
-		chatID: origin.chatID,
+		chatID: origin.ChatID,
 		itemID: itemID,
 		block:  b.Index,
 		code:   sha256.Sum256([]byte(code)),
@@ -299,68 +282,19 @@ func (a *App) failChatDiagram(e *diagramEntry, msg string) {
 func diagramRenderJS(code string, width float32, dark bool, font string) string {
 	codeJSON, _ := json.Marshal(code)
 	fontJSON, _ := json.Marshal(font)
-	theme := "default"
-	if dark {
-		theme = "dark"
-	}
-	return fmt.Sprintf(`(async () => {
-  try {
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: %q,
-      fontFamily: %s,
-      flowchart: { useMaxWidth: true },
-      sequence: { useMaxWidth: true }
-    });
-    const host = document.getElementById('host');
-    host.style.width = '%dpx';
-    const { svg } = await mermaid.render('jijm-diagram', %s);
-    host.innerHTML = svg;
-    const r = host.getBoundingClientRect();
-    return { w: Math.ceil(r.width), h: Math.ceil(r.height) };
-  } catch (e) {
-    return { error: String((e && e.message) || e) };
-  }
-})()`, theme, fontJSON, int(math.Ceil(float64(width))), codeJSON)
+	return fmt.Sprintf("window.jijmRender(%s, %d, %t, %s)",
+		codeJSON, int(math.Ceil(float64(width))), dark, fontJSON)
 }
 
 // diagramViewRenderJS renders the enlarged view. The page lays out at the
-// natural size of the diagram instead of the width of the dialog, and
-// Mermaid is told not to fit the width either, so the text keeps its
-// authored size however wide the diagram is. The dialog scrolls a page
-// wider than itself; fitting a complex graph into the dialog is what made
-// its text a few pixels tall.
+// natural size of the diagram instead of the width of the dialog, so the
+// text keeps its authored size however wide the diagram is. The dialog
+// scrolls a page wider than itself; fitting a complex graph into the dialog
+// is what made its text a few pixels tall.
 func diagramViewRenderJS(code string, dark bool, font string) string {
 	codeJSON, _ := json.Marshal(code)
 	fontJSON, _ := json.Marshal(font)
-	theme := "default"
-	if dark {
-		theme = "dark"
-	}
-	return fmt.Sprintf(`(async () => {
-  try {
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: %q,
-      fontFamily: %s,
-      flowchart: { useMaxWidth: false },
-      sequence: { useMaxWidth: false }
-    });
-    const host = document.getElementById('host');
-    host.style.width = 'max-content';
-    host.style.maxWidth = 'none';
-    const { svg } = await mermaid.render('jijm-diagram-view', %s);
-    host.innerHTML = svg;
-    const el = host.querySelector('svg');
-    if (el) el.style.maxWidth = 'none';
-    const r = host.getBoundingClientRect();
-    return { w: Math.ceil(r.width), h: Math.ceil(r.height) };
-  } catch (e) {
-    return { error: String((e && e.message) || e) };
-  }
-})()`, theme, fontJSON, codeJSON)
+	return fmt.Sprintf("window.jijmRenderView(%s, %t, %s)", codeJSON, dark, fontJSON)
 }
 
 func diagramErrorText(s string) string {

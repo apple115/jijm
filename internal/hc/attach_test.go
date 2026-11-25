@@ -395,6 +395,33 @@ func TestAttachObserveIsReadOnly(t *testing.T) {
 	}
 }
 
+func TestAttachResizeNotificationsWithoutObserve(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	transport := newFakeTransport(func(_ int, c *fakeConn) {
+		p, ok := serveAttachHandshake(t, c)
+		if !ok {
+			return
+		}
+		if p.Observe || !p.ResizeNotifications {
+			t.Errorf("params = %+v, want resize_notifications without observe", p)
+			return
+		}
+		if !replyAttach(t, c, map[string]any{"channel": 1, "resize_notifications": true, "terminal": map[string]any{"cols": 80, "rows": 24}}) {
+			return
+		}
+		drain(c)
+	})
+
+	client := New(Options{Path: "fake-hc", Transport: transport})
+	st, err := client.Attach(ctx, "t7", AttachOptions{Cols: 80, Rows: 24, ResizeNotifications: true})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	defer st.Close()
+}
+
 func TestAttachErrorReply(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

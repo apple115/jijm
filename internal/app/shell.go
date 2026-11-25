@@ -10,8 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo/plugins/terminal"
-
 	"jijm/internal/hc"
 )
 
@@ -220,7 +218,7 @@ type shellRuntime struct {
 	// mirrors are the attached clients' mirrors of the selected screen,
 	// keyed by the remote connection id that asked for one. They live and die
 	// with the screen.
-	mirrors map[string]*terminal.Mirror
+	mirrors map[string]terminalMirror
 
 	// font is the font state already applied to the selected screen.
 	font terminalFontState

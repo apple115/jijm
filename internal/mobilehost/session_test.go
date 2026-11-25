@@ -1,0 +1,897 @@
+package mobilehost
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"jijm/internal/claude"
+	"jijm/internal/core"
+	"jijm/internal/doc"
+	"jijm/internal/localstore"
+	"jijm/internal/sshlogs"
+)
+
+type sessionLoop struct {
+	ch   chan func()
+	quit chan struct{}
+	done chan struct{}
+	once sync.Once
+}
+
+func newSessionLoop() *sessionLoop {
+	l := &sessionLoop{ch: make(chan func(), 128), quit: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(l.done)
+		for {
+			select {
+			case <-l.quit:
+				return
+			case fn := <-l.ch:
+				fn()
+			}
+		}
+	}()
+	return l
+}
+
+func (l *sessionLoop) post(fn func()) {
+	if fn == nil {
+		return
+	}
+	select {
+	case l.ch <- fn:
+	case <-l.quit:
+	}
+}
+
+func (l *sessionLoop) do(t *testing.T, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	l.post(func() {
+		defer close(done)
+		fn()
+	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("session loop callback did not run")
+	}
+}
+
+func (l *sessionLoop) stop() {
+	l.once.Do(func() { close(l.quit) })
+	<-l.done
+}
+
+type fakeRuntimeChat struct {
+	events     chan claude.Message
+	mu         sync.Mutex
+	texts      []string
+	interrupts int
+	closed     bool
+	hold       bool
+	ended      bool
+	failNext   bool
+	botRequest *claude.Message
+	botReply   bool
+	botResults []fakeBotResult
+}
+
+type fakeBotResult struct {
+	id      int
+	ok      bool
+	payload string
+	errText string
+}
+
+func newFakeRuntimeChat(sessionID string) *fakeRuntimeChat {
+	f := &fakeRuntimeChat{events: make(chan claude.Message, 32)}
+	f.events <- claude.Message{Type: "ready", SessionID: sessionID}
+	return f
+}
+
+func (f *fakeRuntimeChat) Turn(ctx context.Context, text string, images ...claude.Image) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.texts = append(f.texts, text)
+	request := f.botRequest
+	hold := f.hold
+	fail := f.failNext
+	f.failNext = false
+	f.mu.Unlock()
+	if request != nil {
+		f.events <- *request
+		return nil
+	}
+	frame := map[string]any{
+		"type": "assistant",
+		"uuid": "msg-1",
+		"message": map[string]any{
+			"id": "msg-1", "role": "assistant",
+			"content": []any{map[string]any{"type": "text", "text": "reply to " + text}},
+		},
+	}
+	raw, _ := json.Marshal(frame)
+	f.events <- claude.Message{Type: "event", Event: raw}
+	if fail {
+		f.events <- claude.Message{Type: "turn_end", IsError: true, Subtype: "error", Errors: []string{"fake failure"}}
+		return nil
+	}
+	if hold {
+		f.mu.Lock()
+		f.ended = true
+		f.mu.Unlock()
+		return nil
+	}
+	f.events <- claude.Message{Type: "turn_end"}
+	return nil
+}
+
+func (f *fakeRuntimeChat) release() {
+	f.events <- claude.Message{Type: "turn_end"}
+}
+
+func (f *fakeRuntimeChat) BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
+	f.mu.Lock()
+	f.botResults = append(f.botResults, fakeBotResult{id: requestID, ok: ok, payload: string(payload), errText: errText})
+	reply := f.botReply
+	f.mu.Unlock()
+	if reply {
+		frame := map[string]any{
+			"type": "assistant", "uuid": "msg-bot",
+			"message": map[string]any{
+				"id": "msg-bot", "role": "assistant",
+				"content": []any{map[string]any{"type": "text", "text": "bot handled"}},
+			},
+		}
+		raw, _ := json.Marshal(frame)
+		f.events <- claude.Message{Type: "event", Event: raw}
+		f.events <- claude.Message{Type: "turn_end"}
+	}
+	return nil
+}
+
+func (f *fakeRuntimeChat) Interrupt(context.Context) error {
+	f.mu.Lock()
+	f.interrupts++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeRuntimeChat) SetModel(string, int) error { return nil }
+
+func (f *fakeRuntimeChat) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.closed {
+		f.closed = true
+		close(f.events)
+	}
+	return nil
+}
+
+func (f *fakeRuntimeChat) Events() <-chan claude.Message { return f.events }
+
+func (f *fakeRuntimeChat) DecidePermission(int, bool) error { return nil }
+
+func (f *fakeRuntimeChat) textsSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.texts...)
+}
+
+func openRuntimeService(t *testing.T) *localstore.Service {
+	t.Helper()
+	svc, err := localstore.OpenService(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	return svc
+}
+
+func createRuntimeChat(t *testing.T, svc *localstore.Service, id string) core.Chat {
+	t.Helper()
+	now := time.Now()
+	meta := core.Chat{ID: id, Title: "runtime", Created: now.Unix(), Updated: now.UnixMilli(), AutoTitle: true}
+	if err := svc.CreateChatRow(meta); err != nil {
+		t.Fatalf("CreateChatRow: %v", err)
+	}
+	return meta
+}
+
+func createProjectChat(t *testing.T, svc *localstore.Service, chatID, projectID, role string) core.Chat {
+	t.Helper()
+	now := time.Now()
+	meta := core.Chat{ID: chatID, Title: "runtime", ProjectID: projectID, Role: role, Created: now.Unix(), Updated: now.UnixMilli(), AutoTitle: true}
+	if err := svc.CreateChatRow(meta); err != nil {
+		t.Fatalf("CreateChatRow: %v", err)
+	}
+	return meta
+}
+
+func writeSSHResource(t *testing.T, settings, projectID string) {
+	t.Helper()
+	cfg := map[string]any{
+		"projects": map[string]any{
+			projectID: map[string]any{
+				"srv": sshlogs.Resource{
+					Target:  sshlogs.Target{Address: "127.0.0.1:22", User: "root", Fingerprint: "SHA256:" + base64Raw32()},
+					Sources: map[string]sshlogs.Source{"app": {File: "/var/log/app.log"}},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal ssh config: %v", err)
+	}
+	path := filepath.Join(filepath.Dir(settings), "ssh-logs.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("write ssh config: %v", err)
+	}
+}
+
+func base64Raw32() string {
+	raw := make([]byte, 32)
+	for i := range raw {
+		raw[i] = byte(i + 1)
+	}
+	return base64.RawStdEncoding.EncodeToString(raw)
+}
+
+func newFakeSessionRuntime(t *testing.T, svc *localstore.Service, loop *sessionLoop) (*ChatRuntime, *[]*fakeRuntimeChat, *[]runtimeStart) {
+	t.Helper()
+	fakes := &[]*fakeRuntimeChat{}
+	starts := &[]runtimeStart{}
+	oldStart := startRuntimeSession
+	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
+		*starts = append(*starts, start)
+		fake := newFakeRuntimeChat("sess-runtime")
+		*fakes = append(*fakes, fake)
+		return fake, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+	r := NewChatRuntime(SessionConfig{
+		Docs:     svc,
+		Context:  context.Background(),
+		Post:     loop.post,
+		Cwd:      t.TempDir(),
+		Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice:   func(string, bool) {},
+	})
+	return r, fakes, starts
+}
+
+func waitRuntime(t *testing.T, loop *sessionLoop, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var ok bool
+		loop.do(t, func() { ok = cond() })
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func stateItems(t *testing.T, r *ChatRuntime, chatID string) []core.ChatItem {
+	t.Helper()
+	for _, state := range r.ListState() {
+		if state.Meta.ID == chatID {
+			return state.Items
+		}
+	}
+	return nil
+}
+
+func hasAssistant(items []core.ChatItem, text string) bool {
+	for _, item := range items {
+		if item.Kind == core.ChatAssistant && item.Text == text {
+			return true
+		}
+	}
+	return false
+}
+
+func TestChatRuntimeInlineSendPersistsAssistantText(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "11111111")
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, fakes, starts := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "hello", "", nil); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "assistant reply", func() bool {
+		return hasAssistant(stateItems(t, r, meta.ID), "reply to hello")
+	})
+	if len(*starts) != 1 || (*starts)[0].opts.SystemPrompt == "" {
+		t.Fatalf("session options = %+v", *starts)
+	}
+	if got := (*fakes)[0].textsSnapshot(); len(got) != 1 || got[0] != "hello" {
+		t.Fatalf("sidecar turns = %v", got)
+	}
+	items, err := svc.LoadChatItems(meta.ID)
+	if err != nil {
+		t.Fatalf("LoadChatItems: %v", err)
+	}
+	if !hasAssistant(items, "reply to hello") {
+		t.Fatalf("assistant text was not persisted: %+v", items)
+	}
+}
+
+func TestChatRuntimePhoneItemSendMarksDurableExec(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "22222222")
+	itemID, err := svc.AppendChatItem(meta.ID, core.ChatItem{Kind: core.ChatUser, Text: "retry me"})
+	if err != nil {
+		t.Fatalf("AppendChatItem: %v", err)
+	}
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "retry me", itemID, nil); err != nil {
+			t.Fatalf("Send item: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "phone item done", func() bool {
+		state, exists, err := svc.ChatItemExec(meta.ID, itemID)
+		return err == nil && exists && state == "done"
+	})
+	waitRuntime(t, loop, "phone reply", func() bool {
+		return hasAssistant(stateItems(t, r, meta.ID), "reply to retry me")
+	})
+}
+
+func TestChatRuntimeSettlesQueuedDocumentTurn(t *testing.T) {
+	host := openRuntimeService(t)
+	phone := openRuntimeService(t)
+	meta := createRuntimeChat(t, host, "33333333")
+	createRuntimeChat(t, phone, meta.ID)
+	itemID, err := phone.AppendChatItem(meta.ID, core.ChatItem{Kind: core.ChatUser, Text: "from the phone"})
+	if err != nil {
+		t.Fatalf("phone AppendChatItem: %v", err)
+	}
+	ops, complete, err := phone.SyncOpsSince("chat-"+meta.ID, doc.VV{})
+	if err != nil || !complete {
+		t.Fatalf("phone SyncOpsSince: complete=%v err=%v", complete, err)
+	}
+	if err := host.SyncApply("chat-"+meta.ID, ops); err != nil {
+		t.Fatalf("host SyncApply: %v", err)
+	}
+
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, fakes, _ := newFakeSessionRuntime(t, host, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+	loop.do(t, func() { r.DocumentsChanged("chat-" + meta.ID) })
+
+	waitRuntime(t, loop, "document turn done", func() bool {
+		state, exists, err := host.ChatItemExec(meta.ID, itemID)
+		return err == nil && exists && state == "done"
+	})
+	if got := (*fakes)[0].textsSnapshot(); len(got) != 1 || got[0] != "from the phone" {
+		t.Fatalf("document turn text = %v", got)
+	}
+	items, err := host.LoadChatItems(meta.ID)
+	if err != nil {
+		t.Fatalf("LoadChatItems: %v", err)
+	}
+	if !hasAssistant(items, "reply to from the phone") {
+		t.Fatalf("document assistant reply missing: %+v", items)
+	}
+}
+
+func TestChatRuntimeWaitsForMissingBlobThenRuns(t *testing.T) {
+	host := openRuntimeService(t)
+	phone := openRuntimeService(t)
+	meta := createRuntimeChat(t, host, "44444444")
+	createRuntimeChat(t, phone, meta.ID)
+	image := []byte("\x89PNG\r\n\x1a\nruntime blob")
+	itemID, err := phone.AppendChatItem(meta.ID, core.ChatItem{
+		Kind: core.ChatUser, Text: "with a picture",
+		Images: []core.ChatImage{{Name: "a.png", MediaType: "image/png", Data: image}},
+	})
+	if err != nil {
+		t.Fatalf("phone AppendChatItem: %v", err)
+	}
+	ops, complete, err := phone.SyncOpsSince("chat-"+meta.ID, doc.VV{})
+	if err != nil || !complete {
+		t.Fatalf("phone SyncOpsSince: complete=%v err=%v", complete, err)
+	}
+	if err := host.SyncApply("chat-"+meta.ID, ops); err != nil {
+		t.Fatalf("host SyncApply: %v", err)
+	}
+
+	wanted := make(chan []string, 1)
+	loop := newSessionLoop()
+	defer loop.stop()
+	oldStart := startRuntimeSession
+	var fake *fakeRuntimeChat
+	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+		fake = newFakeRuntimeChat("sess-blob")
+		return fake, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+	r := NewChatRuntime(SessionConfig{
+		Docs: host, Context: context.Background(), Post: loop.post,
+		Cwd: t.TempDir(), Settings: filepath.Join(t.TempDir(), "settings.json"),
+		BlobWanted: func(author string, ids []string) { wanted <- ids },
+		Notice:     func(string, bool) {},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+	loop.do(t, func() { r.DocumentsChanged("chat-" + meta.ID) })
+
+	waitRuntime(t, loop, "waiting blob", func() bool {
+		state, _, _ := host.ChatItemExec(meta.ID, itemID)
+		return state == "waiting_blob"
+	})
+	select {
+	case ids := <-wanted:
+		if len(ids) == 0 {
+			t.Fatal("blob wanted carried no ids")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("blob wanted was not announced")
+	}
+	blobID, err := host.PutBlob(image)
+	if err != nil {
+		t.Fatalf("PutBlob: %v", err)
+	}
+	loop.do(t, func() { r.BlobStored(blobID) })
+	waitRuntime(t, loop, "blob turn done", func() bool {
+		state, _, _ := host.ChatItemExec(meta.ID, itemID)
+		return state == "done"
+	})
+	if fake == nil || len(fake.textsSnapshot()) != 1 {
+		t.Fatalf("blob turn did not reach the sidecar: %+v", fake)
+	}
+}
+
+func TestChatRuntimeBotEventTurnWaitsForTurnEnd(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createProjectChat(t, svc, "55555555", "", core.ChatRoleBot)
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	type outcome struct {
+		result core.BotTurnResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := r.BotEventTurn(context.Background(), core.BotRunSnapshot{BotChat: meta}, "event batch")
+		done <- outcome{result: result, err: err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("BotEventTurn: %v", got.err)
+		}
+		if got.result.Reply != "reply to event batch" || got.result.SessionID != "sess-runtime" {
+			t.Fatalf("bot outcome = %+v", got.result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("BotEventTurn never received turn_end")
+	}
+}
+
+func TestChatRuntimeBotToolAnswersEveryResult(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createProjectChat(t, svc, "66666666", "", core.ChatRoleBot)
+	loop := newSessionLoop()
+	defer loop.stop()
+	oldStart := startRuntimeSession
+	var fake *fakeRuntimeChat
+	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+		fake = newFakeRuntimeChat("sess-bot-tool")
+		fake.botRequest = &claude.Message{Type: "bot_request", RequestID: 7, Op: "project_board", Args: json.RawMessage(`{"project_id":"p1"}`)}
+		fake.botReply = true
+		return fake, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+	var ops []string
+	r := NewChatRuntime(SessionConfig{
+		Docs: svc, Context: context.Background(), Post: loop.post,
+		Cwd: t.TempDir(), Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice: func(string, bool) {},
+		BotTool: func(_ context.Context, chatID, op string, args json.RawMessage) (any, error) {
+			ops = append(ops, chatID+":"+op+":"+string(args))
+			if op == "fail" {
+				return nil, errors.New("denied")
+			}
+			return map[string]any{"ok": true}, nil
+		},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	if _, err := r.BotEventTurn(context.Background(), core.BotRunSnapshot{BotChat: meta}, "one"); err != nil {
+		t.Fatalf("first BotEventTurn: %v", err)
+	}
+	if len(fake.botResults) != 1 || !fake.botResults[0].ok || fake.botResults[0].errText != "" {
+		t.Fatalf("first bot results = %+v", fake.botResults)
+	}
+	if len(ops) != 1 || ops[0] != meta.ID+":project_board:"+`{"project_id":"p1"}` {
+		t.Fatalf("bot tool calls = %v", ops)
+	}
+
+	fake.mu.Lock()
+	fake.botRequest = &claude.Message{Type: "bot_request", RequestID: 8, Op: "fail", Args: json.RawMessage(`{}`)}
+	fake.mu.Unlock()
+	if _, err := r.BotEventTurn(context.Background(), core.BotRunSnapshot{BotChat: meta}, "two"); err != nil {
+		t.Fatalf("second BotEventTurn: %v", err)
+	}
+	if len(fake.botResults) != 2 || fake.botResults[1].ok || fake.botResults[1].errText != "denied" {
+		t.Fatalf("second bot results = %+v", fake.botResults)
+	}
+}
+
+func TestChatRuntimeAttachesSSHBridgeForLocalProjectChat(t *testing.T) {
+	svc := openRuntimeService(t)
+	projectID := "77777777"
+	settings := filepath.Join(t.TempDir(), "settings.json")
+	if err := svc.UpsertProject(core.Project{ID: projectID, Name: "p", Path: t.TempDir()}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	meta := createProjectChat(t, svc, "88888888", projectID, core.ChatRoleUser)
+	writeSSHResource(t, settings, projectID)
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, starts := newFakeSessionRuntime(t, svc, loop)
+	r.cfg.Settings = settings
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "use ssh", "", nil); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "ssh-backed reply", func() bool {
+		return hasAssistant(stateItems(t, r, meta.ID), "reply to use ssh")
+	})
+	if len(*starts) != 1 || (*starts)[0].opts.SSHLogsMCPConfig == "" {
+		t.Fatalf("start options did not carry the SSH bridge: %+v", *starts)
+	}
+}
+
+func TestChatRuntimeDefersSSHRefreshWhileBusy(t *testing.T) {
+	svc := openRuntimeService(t)
+	projectID := "99999999"
+	settings := filepath.Join(t.TempDir(), "settings.json")
+	if err := svc.UpsertProject(core.Project{ID: projectID, Name: "p", Path: t.TempDir()}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	meta := createProjectChat(t, svc, "aaaaaaaa", projectID, core.ChatRoleUser)
+	loop := newSessionLoop()
+	defer loop.stop()
+	oldStart := startRuntimeSession
+	var mu sync.Mutex
+	var fakes []*fakeRuntimeChat
+	var starts []runtimeStart
+	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
+		fake := newFakeRuntimeChat("sess-ssh")
+		fake.hold = true
+		mu.Lock()
+		starts = append(starts, start)
+		fakes = append(fakes, fake)
+		mu.Unlock()
+		return fake, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+	counts := func() (int, []runtimeStart, []*fakeRuntimeChat) {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(starts), append([]runtimeStart(nil), starts...), append([]*fakeRuntimeChat(nil), fakes...)
+	}
+	r := NewChatRuntime(SessionConfig{
+		Docs: svc, Context: context.Background(), Post: loop.post,
+		Cwd: t.TempDir(), Settings: settings, Notice: func(string, bool) {},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "first", "", nil); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "first turn held", func() bool {
+		_, _, held := counts()
+		return len(held) == 1 && held[0].ended
+	})
+	writeSSHResource(t, settings, projectID)
+	loop.do(t, func() { r.SSHResourcesChanged(projectID) })
+	time.Sleep(20 * time.Millisecond)
+	loop.do(t, func() {})
+	if n, _, _ := counts(); n != 1 {
+		t.Fatalf("busy chat restarted for SSH resources: %d starts", n)
+	}
+	_, _, held := counts()
+	held[0].release()
+	waitRuntime(t, loop, "idle session refreshed with SSH", func() bool {
+		n, got, _ := counts()
+		return n == 2 && got[1].opts.SSHLogsMCPConfig != ""
+	})
+}
+
+func TestChatRuntimeSendBotWorkQueuesBehindEarlierTurn(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createProjectChat(t, svc, "bbbbbbbb", "", core.ChatRoleWork)
+	meta.ArchivedAt = 123
+	if err := svc.UpdateChatFields(meta); err != nil {
+		t.Fatalf("UpdateChatFields: %v", err)
+	}
+	loop := newSessionLoop()
+	defer loop.stop()
+	oldStart := startRuntimeSession
+	var mu sync.Mutex
+	var fake *fakeRuntimeChat
+	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+		created := newFakeRuntimeChat("sess-work")
+		created.hold = true
+		mu.Lock()
+		fake = created
+		mu.Unlock()
+		return created, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+	var ended []struct {
+		meta   core.Chat
+		itemID string
+		state  string
+		source string
+	}
+	r := NewChatRuntime(SessionConfig{
+		Docs: svc, Context: context.Background(), Post: loop.post,
+		Cwd: t.TempDir(), Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice:        func(string, bool) {},
+		ChatTurnEnded: func(core.Chat, string, string, string) {},
+	})
+	r.cfg.ChatTurnEnded = func(m core.Chat, itemID, state, source string) {
+		mu.Lock()
+		defer mu.Unlock()
+		ended = append(ended, struct {
+			meta   core.Chat
+			itemID string
+			state  string
+			source string
+		}{m, itemID, state, source})
+	}
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "first", "", nil); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "first turn held", func() bool {
+		mu.Lock()
+		held := fake
+		mu.Unlock()
+		return held != nil && held.ended
+	})
+	var queued bool
+	loop.do(t, func() {
+		var err error
+		queued, err = r.SendBotWork(meta.ID, "bot1", "second", nil)
+		if err != nil {
+			t.Fatalf("SendBotWork: %v", err)
+		}
+	})
+	if !queued {
+		t.Fatal("SendBotWork while a turn runs was not queued")
+	}
+	waitRuntime(t, loop, "work chat unarchived", func() bool {
+		current, _ := svc.ChatMeta(meta.ID)
+		return current.ArchivedAt == 0
+	})
+	mu.Lock()
+	held := fake
+	mu.Unlock()
+	held.mu.Lock()
+	held.hold = false
+	held.mu.Unlock()
+	held.release()
+	waitRuntime(t, loop, "bot work turn ended", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, record := range ended {
+			if record.state == "done" && record.source == "bot1" {
+				return true
+			}
+		}
+		return false
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	found := false
+	for _, record := range ended {
+		if record.state == "done" && record.source == "bot1" && record.itemID != "" && record.meta.ID == meta.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("turn-ended records = %+v", ended)
+	}
+}
+
+func TestChatRuntimeSendBotWorkRemoteOnlyAppends(t *testing.T) {
+	svc := openRuntimeService(t)
+	now := time.Now()
+	meta := core.Chat{ID: "cccccccc", Title: "runtime", Role: core.ChatRoleWork, HostID: "peer-host", Created: now.Unix(), Updated: now.UnixMilli(), AutoTitle: true}
+	if err := svc.CreateChatRow(meta); err != nil {
+		t.Fatalf("CreateChatRow: %v", err)
+	}
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, starts := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	var queued bool
+	loop.do(t, func() {
+		var err error
+		queued, err = r.SendBotWork(meta.ID, "bot1", "run on peer", nil)
+		if err != nil {
+			t.Fatalf("SendBotWork: %v", err)
+		}
+	})
+	if queued {
+		t.Fatal("remote-bound work chat reported a local queue")
+	}
+	waitRuntime(t, loop, "remote row appended", func() bool {
+		for _, item := range stateItems(t, r, meta.ID) {
+			if item.Kind == core.ChatUser && item.Text == "run on peer" {
+				return true
+			}
+		}
+		return false
+	})
+	if len(*starts) != 0 {
+		t.Fatalf("remote-bound work chat started a local sidecar: %+v", *starts)
+	}
+}
+
+func TestChatRuntimeBotStartFailureClearsPendingWait(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createProjectChat(t, svc, "dddddddd", "", core.ChatRoleBot)
+	loop := newSessionLoop()
+	defer loop.stop()
+	oldStart := startRuntimeSession
+	var mu sync.Mutex
+	fail := true
+	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if fail {
+			return nil, errors.New("start failed")
+		}
+		return newFakeRuntimeChat("sess-retry"), nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+	r := NewChatRuntime(SessionConfig{
+		Docs: svc, Context: context.Background(), Post: loop.post,
+		Cwd: t.TempDir(), Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice: func(string, bool) {},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	if _, err := r.BotEventTurn(context.Background(), core.BotRunSnapshot{BotChat: meta}, "first"); err == nil {
+		t.Fatal("BotEventTurn succeeded after a sidecar start failure")
+	}
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	if _, err := r.BotEventTurn(context.Background(), core.BotRunSnapshot{BotChat: meta}, "retry"); err != nil {
+		t.Fatalf("retry BotEventTurn: %v", err)
+	}
+}
+
+func TestChatRuntimeWaitBotToolsAfterCancel(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createProjectChat(t, svc, "eeeeeeee", "", core.ChatRoleBot)
+	loop := newSessionLoop()
+	defer loop.stop()
+	oldStart := startRuntimeSession
+	var fake *fakeRuntimeChat
+	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+		fake = newFakeRuntimeChat("sess-tool-wait")
+		fake.botRequest = &claude.Message{Type: "bot_request", RequestID: 11, Op: "slow", Args: json.RawMessage(`{}`)}
+		fake.botReply = true
+		return fake, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+	toolStarted := make(chan struct{}, 1)
+	r := NewChatRuntime(SessionConfig{
+		Docs: svc, Context: context.Background(), Post: loop.post,
+		Cwd: t.TempDir(), Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice: func(string, bool) {},
+		BotTool: func(ctx context.Context, chatID, op string, args json.RawMessage) (any, error) {
+			toolStarted <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.BotEventTurn(context.Background(), core.BotRunSnapshot{BotChat: meta}, "slow")
+		done <- err
+	}()
+	select {
+	case <-toolStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bot tool never started")
+	}
+	r.CancelBotTools()
+	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := r.WaitBotTools(waitCtx); err != nil {
+		t.Fatalf("WaitBotTools: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("BotEventTurn did not finish after tool cancellation")
+	}
+	if len(fake.botResults) != 1 || fake.botResults[0].ok || fake.botResults[0].errText == "" {
+		t.Fatalf("canceled bot result = %+v", fake.botResults)
+	}
+}
+
+func TestChatRuntimeBotEventTurnCanceledBeforeEnqueueCanRetry(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createProjectChat(t, svc, "ffffffff", "", core.ChatRoleBot)
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.BotEventTurn(canceled, core.BotRunSnapshot{BotChat: meta}, "gone"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled BotEventTurn err = %v", err)
+	}
+	result, err := r.BotEventTurn(context.Background(), core.BotRunSnapshot{BotChat: meta}, "retry")
+	if err != nil {
+		t.Fatalf("retry BotEventTurn: %v", err)
+	}
+	if strings.TrimSpace(result.Reply) == "" {
+		t.Fatal("retry returned no reply")
+	}
+}

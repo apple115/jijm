@@ -33,7 +33,7 @@ func (a *App) onBotRequest(c *chatState, m claude.Message) {
 		chatID = c.meta.ID
 	}
 	if !botToolNeedsImages(m.Op) {
-		value, err := a.handleBotTool(chatID, m.Op, m.Args)
+		value, err := a.handleBotToolImages(chatID, m.Op, m.Args, nil)
 		answerBot(session, m.RequestID, value, err)
 		return
 	}

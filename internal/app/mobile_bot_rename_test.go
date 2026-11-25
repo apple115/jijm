@@ -69,7 +69,7 @@ func botRenameFixture(t *testing.T) (*App, *chatState, *chatState, *memDocStore,
 
 	botChat := a.chatByID("bbbb0001")
 	if botChat == nil {
-		t.Fatalf("the fixture has no bot chat: %+v", a.chatMetas())
+		t.Fatalf("the fixture has no bot chat: %+v", a.ChatMetas())
 	}
 	return a, botChat, a.chatByID("aaaa0001"), store, posted
 }
@@ -87,7 +87,7 @@ func botRenameState(t *testing.T, store *memDocStore, chatID string) (record, ti
 		if project.ID != "p1" {
 			continue
 		}
-		bot, ok := project.ProjectBot()
+		bot, ok := projectBot(project)
 		if !ok {
 			t.Fatal("the stored project has no bot record")
 		}
@@ -125,7 +125,7 @@ func TestRenameBotUpdatesRecordAndChatTitle(t *testing.T) {
 	if !ok {
 		t.Fatal("the loaded project is gone")
 	}
-	if bot, ok := project.ProjectBot(); !ok || bot.Name != "Project PM" {
+	if bot, ok := projectBot(project); !ok || bot.Name != "Project PM" {
 		t.Fatalf("loaded bot record = %+v, want name Project PM", bot)
 	}
 

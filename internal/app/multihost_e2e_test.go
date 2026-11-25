@@ -35,8 +35,8 @@ func waitHostExecAccepted(t *testing.T, ui *testUILoop, a *App, chatID string) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var turn *chatExecTurn
-		ui.do(t, func() { turn = a.chatExec.active[chatID] })
-		if turn != nil && turn.accepted.Load() {
+		ui.do(t, func() { turn = a.chatExec.Active[chatID] })
+		if turn != nil && turn.Accepted.Load() {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -166,7 +166,7 @@ func TestMultiHostE2E(t *testing.T) {
 		if _, exists, err := hostSvc.ChatItemExec(chatID, itemID); err != nil || exists {
 			t.Fatalf("host item before sync exists=%v err=%v, want absent", exists, err)
 		}
-		if hostSvc.hasBlob(blobID) {
+		if hostSvc.HasBlob(blobID) {
 			t.Fatal("the host already has the attachment before its upload")
 		}
 
@@ -337,14 +337,12 @@ func TestMultiHostE2E(t *testing.T) {
 			hostApp.chatExec = newChatExecState()
 			hostApp.chats = nil
 			hostApp.activeChatID = ""
-			hostApp.syncHost.mu.Lock()
-			hostApp.syncHost.engines = nil
-			hostApp.syncHost.mu.Unlock()
+			hostApp.syncHost.ResetSync()
 			hostApp.installChatExecutor(reopened)
 		})
 
 		// The phone retries the interrupted row with attempt+1.
-		if err := clientSvc.appendChatOpLockedRetry(chatID, crashItemID, 2); err != nil {
+		if err := appendChatOpLockedRetry(clientSvc, chatID, crashItemID, 2); err != nil {
 			t.Fatalf("client retry: %v", err)
 		}
 		runClientSync(t)
@@ -389,7 +387,7 @@ func TestMultiHostE2E(t *testing.T) {
 
 		// A second item.retry for the same attempt is a fresh op; the
 		// executor must rewrite the settled row, not claim another turn.
-		if err := clientSvc.appendChatOpLockedRetry(chatID, crashItemID, 2); err != nil {
+		if err := appendChatOpLockedRetry(clientSvc, chatID, crashItemID, 2); err != nil {
 			t.Fatalf("duplicate retry: %v", err)
 		}
 		runClientSync(t)

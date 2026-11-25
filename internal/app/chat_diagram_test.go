@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -114,9 +116,9 @@ func newDiagramFixture(t *testing.T, texts, itemIDs []string, width int) *diagra
 	f := &diagramFixture{
 		app:    New(""),
 		posted: make(chan func(), 32),
-		origin: chatFileOrigin{chatID: "chat-1"},
+		origin: chatFileOrigin{ChatID: "chat-1"},
 	}
-	f.app.diagrams.pagePath = "resources/mermaid/index.html"
+	f.app.diagrams.pagePath = "resources/pele/index.html"
 	f.app.diagrams.factory = func() (diagramPane, error) {
 		p := &fakeDiagramPane{}
 		f.panes = append(f.panes, p)
@@ -306,7 +308,7 @@ func TestChatDiagramNoWindowFallsBack(t *testing.T) {
 	a := New("")
 	a.diagrams.factory = nil
 	text := mermaidFence("flowchart TD\n A-->B")
-	tt := ui.NewTester(func(c *ui.Context) { a.chatMarkdownForItem(c, text, chatFileOrigin{chatID: "c"}, "as:1") }, 900, 700)
+	tt := ui.NewTester(func(c *ui.Context) { a.chatMarkdownForItem(c, text, chatFileOrigin{ChatID: "c"}, "as:1") }, 900, 700)
 	tt.Frame()
 	if len(a.diagrams.entries) != 0 {
 		t.Fatalf("cache entries without a window: %d", len(a.diagrams.entries))
@@ -517,8 +519,8 @@ func TestChatDiagramViewKeepsNaturalSize(t *testing.T) {
 	large.mu.Lock()
 	eval := strings.Join(large.evalCalls, "\n")
 	large.mu.Unlock()
-	if !strings.Contains(eval, "useMaxWidth: false") {
-		t.Fatalf("the enlarged page still fits the diagram to the page width:\n%s", eval)
+	if !strings.Contains(eval, "jijmRenderView") {
+		t.Fatalf("the enlarged page did not render at the diagram's natural size:\n%s", eval)
 	}
 	if _, _, placed, _ := large.state(); placed == 0 {
 		t.Fatal("the enlarged page was not placed")
@@ -624,5 +626,52 @@ func TestChatDiagramViewRenderError(t *testing.T) {
 	f.tester.Frame()
 	if f.app.diagramModal.open {
 		t.Fatal("the error view could not be closed")
+	}
+}
+
+// The page names its own entries; the script must call them and never touch a
+// renderer API directly.
+func TestDiagramRenderScriptCallsPage(t *testing.T) {
+	js := diagramRenderJS("flowchart TD\n  A-->\"B\"", 912.2, true, `My "Font"`)
+	for _, want := range []string{"window.jijmRender(", "913", "true", `\"Font\"`} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("script %q does not contain %q", js, want)
+		}
+	}
+	if strings.Contains(js, "mermaid") || strings.Contains(js, "pele.") {
+		t.Fatalf("script reaches the renderer instead of the page: %s", js)
+	}
+}
+
+func TestDiagramViewScriptCallsPage(t *testing.T) {
+	js := diagramViewRenderJS("sequenceDiagram\n  A->>B: hi", false, "PingFang SC")
+	if !strings.Contains(js, "window.jijmRenderView(") {
+		t.Fatalf("script does not call the enlarged page entry: %s", js)
+	}
+	if strings.Contains(js, "mermaid") || strings.Contains(js, "pele.") {
+		t.Fatalf("script reaches the renderer instead of the page: %s", js)
+	}
+}
+
+// The packaged page is what a release loads; a missing or stale asset would
+// silently fall back to code blocks in every chat.
+func TestDiagramPageAssetsPresent(t *testing.T) {
+	index := filepath.Join("..", "..", "resources", "pele", "index.html")
+	page, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatalf("read %s: %v", index, err)
+	}
+	for _, want := range []string{"pele.global.js", "jijmRender", "jijmRenderView"} {
+		if !strings.Contains(string(page), want) {
+			t.Fatalf("%s does not contain %q", index, want)
+		}
+	}
+	bundle := filepath.Join("..", "..", "resources", "pele", "pele.global.js")
+	info, err := os.Stat(bundle)
+	if err != nil {
+		t.Fatalf("stat %s: %v", bundle, err)
+	}
+	if info.Size() < 100<<10 {
+		t.Fatalf("%s is %d bytes, too small to be the renderer", bundle, info.Size())
 	}
 }

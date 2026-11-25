@@ -40,18 +40,13 @@ func TestSyncWithoutLocalDocumentsReportsUnavailable(t *testing.T) {
 func TestSyncRefreshesLocalHost(t *testing.T) {
 	a, svc, _, _ := newChatDocsHarness(t)
 	hostID := svc.DeviceID()
-	svc.mu.Lock()
-	host := svc.workspace.Hosts[hostID]
+	host := svc.WorkspaceDoc().Hosts[hostID]
 	if host == nil {
-		svc.mu.Unlock()
 		t.Fatal("local host missing after open")
 	}
 	stale := host.LastSeenMS - 5000
-	host.LastSeenMS = stale
-	// The harness's open already counts as a fresh touch; a zero marker
-	// represents a sync arriving when the coalescing window has expired.
-	svc.lastHostTouchMS = 0
-	svc.mu.Unlock()
+	peerHostUpsert(t, svc, hostID, host.Name, host.Kind, stale)
+	svc.ExpireHostTouch()
 
 	out, err := a.Sync("phone-device", []localsync.Message{
 		syncHelloForTest(t, svc.WorkspaceID(), "phone-device"),
@@ -62,10 +57,8 @@ func TestSyncRefreshesLocalHost(t *testing.T) {
 	if len(out) != 1 || out[0].Type != localsync.TypePlan {
 		t.Fatalf("sync response = %v, want one plan", out)
 	}
-	svc.mu.Lock()
-	host = svc.workspace.Hosts[hostID]
+	host = svc.WorkspaceDoc().Hosts[hostID]
 	name, kind, lastSeen := host.Name, host.Kind, host.LastSeenMS
-	svc.mu.Unlock()
 	if lastSeen <= stale {
 		t.Fatalf("host last_seen = %d, want newer than %d", lastSeen, stale)
 	}
@@ -80,9 +73,7 @@ func TestSyncRefreshesLocalHost(t *testing.T) {
 func TestSyncCoalescesLocalHostRefresh(t *testing.T) {
 	a, svc, _, dir := newChatDocsHarness(t)
 	hostID := svc.DeviceID()
-	svc.mu.Lock()
-	svc.lastHostTouchMS = 0
-	svc.mu.Unlock()
+	svc.ExpireHostTouch()
 
 	hello := func() {
 		t.Helper()
@@ -95,12 +86,11 @@ func TestSyncCoalescesLocalHostRefresh(t *testing.T) {
 		if len(out) != 1 || out[0].Type != localsync.TypePlan {
 			t.Fatalf("sync response = %v, want one plan", out)
 		}
+		flushLocalDocs(t, svc)
 	}
 	lastSeen := func() int64 {
 		t.Helper()
-		svc.mu.Lock()
-		defer svc.mu.Unlock()
-		host := svc.workspace.Hosts[hostID]
+		host := svc.WorkspaceDoc().Hosts[hostID]
 		if host == nil {
 			t.Fatal("local host missing")
 		}
@@ -125,9 +115,7 @@ func TestSyncCoalescesLocalHostRefresh(t *testing.T) {
 	}
 
 	// Once the window has expired the next batch writes exactly one row.
-	svc.mu.Lock()
-	svc.lastHostTouchMS = time.Now().UnixMilli() - localHostTouchEvery.Milliseconds() - 1
-	svc.mu.Unlock()
+	svc.ExpireHostTouch()
 	hello()
 	if got := hostOpsNamed(t, dir, localHostname()); got != afterFirst+1 {
 		t.Fatalf("host.upsert rows after the window expired = %d, want %d", got, afterFirst+1)

@@ -72,7 +72,7 @@ func TestBlobPutRejectsTamperedBytes(t *testing.T) {
 	if err := a.BlobPut(id, []byte("tampered bytes")); !errors.Is(err, remote.ErrBlobInvalid) {
 		t.Fatalf("BlobPut tampered = %v, want ErrBlobInvalid", err)
 	}
-	if ok, err := svc.blobStored(id); err != nil || ok {
+	if ok, err := svc.BlobStored(id); err != nil || ok {
 		t.Fatalf("tampered blob stored: ok=%v err=%v", ok, err)
 	}
 }
@@ -132,9 +132,7 @@ func TestBlobPutMapsStorageFull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open tiny store: %v", err)
 	}
-	svc.mu.Lock()
-	svc.blobs = tiny
-	svc.mu.Unlock()
+	svc.SetBlobStore(tiny)
 
 	data := []byte("more than eight bytes")
 	if err := a.BlobPut(blobstore.ID(data), data); !errors.Is(err, remote.ErrStorageFull) {

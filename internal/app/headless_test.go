@@ -118,7 +118,7 @@ func TestPairWithoutListenerDoesNotBind(t *testing.T) {
 	if len(pairing.PSK) != remote.PSKSize {
 		t.Fatalf("pairing psk is %d bytes, want %d", len(pairing.PSK), remote.PSKSize)
 	}
-	if a.mobileServer != nil {
+	if a.mobileHost.Server != nil {
 		t.Fatal("pair started a listener")
 	}
 

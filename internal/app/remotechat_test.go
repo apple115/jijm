@@ -58,13 +58,8 @@ func newRemoteChatTestFixture(t *testing.T, addr string) *remoteChatTestFixture 
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 
-	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
-		reconcileEvery: time.Hour,
-		dialTimeout:    250 * time.Millisecond,
-	})
 	f := &remoteChatTestFixture{dials: new(atomic.Int64)}
-	baseDial := mgr.cfg.dial
-	mgr.cfg.dial = func(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+	dial := func(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
 		f.dials.Add(1)
 		f.mu.Lock()
 		f.configs = append(f.configs, cfg)
@@ -77,8 +72,13 @@ func newRemoteChatTestFixture(t *testing.T, addr string) *remoteChatTestFixture 
 		if gate != nil {
 			<-gate
 		}
-		return baseDial(ctx, cfg)
+		return remote.Dial(ctx, cfg)
 	}
+	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
+		ReconcileEvery: time.Hour,
+		DialTimeout:    250 * time.Millisecond,
+		Dial:           dial,
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := mgr.start(ctx); err != nil {
 		cancel()
@@ -1258,24 +1258,24 @@ func TestRemoteChatPermissionModeReachesTheHostLiveLink(t *testing.T) {
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
 	f.backend.mu.Lock()
-	f.backend.chatSettings.Mode = "plan"
+	f.backend.chatSettings.Mode = "auto"
 	f.backend.mu.Unlock()
 
 	var mode string
 	var pending bool
 	f.ui.do(t, func() {
 		c := f.app.chatByID(f.chatID)
-		f.app.setChatPermissionMode(c, "plan")
+		f.app.setChatPermissionMode(c, "bypassPermissions")
 		mode, pending = c.meta.Mode, c.modePending
 	})
-	if mode != "plan" || !pending {
-		t.Fatalf("mode=%q pending=%v, want plan and a pending write", mode, pending)
+	if mode != "bypassPermissions" || !pending {
+		t.Fatalf("mode=%q pending=%v, want bypassPermissions and a pending write", mode, pending)
 	}
 	waitFor(t, "chat.set_permission at the host", 10*time.Second, func() bool {
 		return len(f.backend.permissionCalls()) == 1
 	})
-	if got := f.backend.permissionCalls()[0]; got != "plan" {
-		t.Fatalf("chat.set_permission = %q, want plan", got)
+	if got := f.backend.permissionCalls()[0]; got != "bypassPermissions" {
+		t.Fatalf("chat.set_permission = %q, want bypassPermissions", got)
 	}
 	waitFor(t, "the pending marker to clear", 10*time.Second, func() bool {
 		var pendingNow bool

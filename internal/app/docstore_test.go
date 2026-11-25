@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/hc"
 )
 
@@ -355,7 +356,7 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 	base := []item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}}
 
 	// Local deleted a and the remote left it alone: the deletion stands.
-	merged, conflicts := mergeDocList(base,
+	merged, conflicts := core.MergeDocList(base,
 		[]item{{ID: "b", Text: "b"}}, base, id, same)
 	if len(merged) != 1 || merged[0].ID != "b" || conflicts != 0 {
 		t.Fatalf("merged %+v conflicts %d", merged, conflicts)
@@ -363,7 +364,7 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 
 	// Remote deleted a while the local edited it: the remote wins and the
 	// entry is not resurrected.
-	merged, conflicts = mergeDocList(base,
+	merged, conflicts = core.MergeDocList(base,
 		[]item{{ID: "a", Text: "a local"}, {ID: "b", Text: "b"}},
 		[]item{{ID: "b", Text: "b"}}, id, same)
 	if len(merged) != 1 || merged[0].ID != "b" || conflicts != 1 {
@@ -371,7 +372,7 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 	}
 
 	// Local deleted a while the remote edited it: the remote entry returns.
-	merged, conflicts = mergeDocList(base,
+	merged, conflicts = core.MergeDocList(base,
 		[]item{{ID: "b", Text: "b"}},
 		[]item{{ID: "a", Text: "a remote"}, {ID: "b", Text: "b"}}, id, same)
 	if len(merged) != 2 || merged[1].ID != "a" ||
@@ -380,7 +381,7 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 	}
 
 	// Both sides add different entries: both stay, local order first.
-	merged, conflicts = mergeDocList(base,
+	merged, conflicts = core.MergeDocList(base,
 		[]item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}, {ID: "c", Text: "c"}},
 		[]item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}, {ID: "d", Text: "d"}}, id, same)
 	if len(merged) != 4 || merged[2].ID != "c" || merged[3].ID != "d" ||
@@ -434,8 +435,8 @@ func TestReconcileSeesExternalChatChange(t *testing.T) {
 	a.refreshChats()
 	waitPost(t, posted)
 
-	if !chatIDs(a.chatMetas())["bbbbbbbb"] || len(a.chats) != 2 {
-		t.Fatalf("the external chat is missing: %+v", a.chatMetas())
+	if !chatIDs(a.ChatMetas())["bbbbbbbb"] || len(a.chats) != 2 {
+		t.Fatalf("the external chat is missing: %+v", a.ChatMetas())
 	}
 	if a.chatsVersion != version+1 {
 		t.Fatalf("version %d, want %d", a.chatsVersion, version+1)
@@ -467,8 +468,8 @@ func TestReconnectReloadsChatsAtTheSameVersion(t *testing.T) {
 	waitPost(t, posted)
 	waitPost(t, posted)
 
-	if !chatIDs(a.chatMetas())["bbbbbbbb"] {
-		t.Fatalf("the reconnect did not re-read chats: %+v", a.chatMetas())
+	if !chatIDs(a.ChatMetas())["bbbbbbbb"] {
+		t.Fatalf("the reconnect did not re-read chats: %+v", a.ChatMetas())
 	}
 }
 
@@ -511,8 +512,8 @@ func TestAppSaveChatsMergesRemoteAddition(t *testing.T) {
 	if !ids["aaaaaaaa"] || !ids["bbbbbbbb"] || !ids["cccccccc"] || len(got) != 3 {
 		t.Fatalf("the merge lost an entry: %+v", got)
 	}
-	if !chatIDs(a.chatMetas())["bbbbbbbb"] {
-		t.Fatalf("the remote addition was not adopted: %+v", a.chatMetas())
+	if !chatIDs(a.ChatMetas())["bbbbbbbb"] {
+		t.Fatalf("the remote addition was not adopted: %+v", a.ChatMetas())
 	}
 	if len(a.chatsBaseline) != 3 {
 		t.Fatalf("baseline not updated: %+v", a.chatsBaseline)

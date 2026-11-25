@@ -55,7 +55,7 @@ func checkBotChatsAndRecord(t *testing.T, ctx context.Context, svc *localDocsSer
 	if len(projects) != 1 {
 		t.Fatalf("%s: projects = %+v", phase, projects)
 	}
-	bot, ok := projects[0].ProjectBot()
+	bot, ok := projectBot(projects[0])
 	if !ok {
 		t.Fatalf("%s: project %+v has no bot record", phase, projects[0])
 	}
@@ -302,7 +302,7 @@ func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
-	bot, ok := storedProjects[0].ProjectBot()
+	bot, ok := projectBot(storedProjects[0])
 	if !ok {
 		t.Fatalf("project row has no bot record: %+v", storedProjects[0])
 	}
@@ -341,14 +341,14 @@ func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
-	second, ok := storedProjects[0].ProjectBot()
+	second, ok := projectBot(storedProjects[0])
 	if !ok || !sameBotRecord(&second, &bot) {
 		t.Fatalf("second call changed the bot record: %+v", storedProjects[0].Bot)
 	}
 
 	// The loaded project row carries the record, so a later project save
 	// writes the same value instead of dropping it.
-	if got, ok := a.projects[0].ProjectBot(); !ok || !sameBotRecord(&got, &bot) {
+	if got, ok := projectBot(a.projects[0]); !ok || !sameBotRecord(&got, &bot) {
 		t.Fatalf("loaded project row bot = %+v", a.projects[0].Bot)
 	}
 }

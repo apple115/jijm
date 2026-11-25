@@ -94,11 +94,19 @@ func chatAssistantLinks(c *chatState, text string) []chatLinkRef {
 // Chips are derived from the text at render time, so no row state and no
 // document field is involved.
 func (a *App) assistantLinkRows(c *ui.Context, item ChatItem) {
-	chat := a.chatByID(item.FileOrigin.chatID)
+	chat := a.chatByID(item.FileOrigin.ChatID)
 	if chat == nil {
 		chat = a.active()
 	}
-	refs := chatAssistantLinks(chat, item.Text)
+	if chat.itemStreaming(item.ID) {
+		return
+	}
+	var refs []chatLinkRef
+	if chat != nil {
+		refs = chat.partsFor(item).linkRefs(chat)
+	} else {
+		refs = chatAssistantLinks(nil, item.Text)
+	}
 	if len(refs) == 0 {
 		return
 	}

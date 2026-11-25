@@ -12,6 +12,7 @@ import (
 type Query struct {
 	Source   string
 	Lines    int
+	Offset   int
 	Contains string
 }
 
@@ -20,7 +21,7 @@ var errQuery = errors.New("expected tail [-n N] SOURCE followed optionally by | 
 // ParseQuery reduces a narrow shell grammar to data. Callers execute a
 // separately constructed command using their own registered log path.
 func ParseQuery(input string, maxLines int) (Query, error) {
-	if maxLines < 1 || maxLines > 500 || len(input) > 1024 || strings.IndexFunc(input, unicode.IsControl) >= 0 {
+	if maxLines < 1 || maxLines > maxQueryLines || len(input) > 1024 || strings.IndexFunc(input, unicode.IsControl) >= 0 {
 		return Query{}, errQuery
 	}
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX), syntax.KeepComments(true)).Parse(strings.NewReader(input), "")

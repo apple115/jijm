@@ -145,6 +145,7 @@ func TestMobileChatStatusReportsItsOwnTurn(t *testing.T) {
 	// Settling the card leaves the same turn running, not done because of
 	// the old run.
 	c.items[0].PermissionState = permissionAnswered
+	c.touchItems()
 	if got := a.Snapshot().Chats[0].Status; got != "running" {
 		t.Fatalf("settled approval with own turn status = %q, want running", got)
 	}
@@ -173,6 +174,7 @@ func TestMobileSnapshotDistinguishesNeedsAnswer(t *testing.T) {
 	// Settling the card clears both attention flags.
 	c.items[0].PermissionState = permissionAnswered
 	c.items[0].QuestionAnswers = map[string]string{"先改哪一块？": "聊天布局"}
+	c.touchItems()
 	chat = a.Snapshot().Chats[0]
 	if chat.NeedsApproval || chat.NeedsAnswer || chat.Status != "idle" {
 		t.Fatalf("settled question summary = %+v", chat)

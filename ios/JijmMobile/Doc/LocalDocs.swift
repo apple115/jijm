@@ -142,6 +142,8 @@ final class LocalDocs: @unchecked Sendable {
     /// lock.
     let blobs: BlobStore
     let deviceID: String
+    /// Whether this instance eagerly loaded chat documents on open.
+    let loadsChatsOnOpen: Bool
     /// The workspace id, read under the same lock as every writer. A sync
     /// trigger must never observe the previous workspace while an adoption
     /// reset is installing the new one.
@@ -176,6 +178,51 @@ final class LocalDocs: @unchecked Sendable {
     private var retained: [String: RetainedChat] = [:]
     /// Nesting depth of `withBatchedWrites`; guarded by `lock`.
     private var batchDepth = 0
+    /// Local-only summary index loaded from `chat-index.json`; guarded by `lock`.
+    private var chatIndex: [String: ChatIndexEntry] = [:]
+    /// Loaded chats whose index entry needs derived fields & fresh disk stamps.
+    private var dirtyIndexChatIDs: Set<String> = []
+    /// Unloaded chats indexed via off-lock scan whose pre-read stamps must be
+    /// verified before persisting.
+    private var scannedIndexChatIDs: Set<String> = []
+    private var indexDirty = false
+    private var indexFlushPending = false
+    /// Diagnostic counter for tests and benchmarks: number of times a chat
+    /// document was decoded from disk.
+    private var diskChatReads = 0
+
+    /// Number of chat documents currently materialized in memory.
+    var loadedChatCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return chats.count
+    }
+
+    /// Chat IDs currently materialized in memory.
+    var loadedChatIDs: Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        return Set(chats.keys)
+    }
+
+    /// Total chat document disk decodes performed by this `LocalDocs` instance.
+    var diskChatReadCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return diskChatReads
+    }
+
+    /// Total disk append+fsync flushes performed on `workspace.ops.jsonl`.
+    var workspaceDiskFlushCount: Int {
+        store.workspaceFlushCount
+    }
+
+    /// Empty means the phone just wrote the row; queued and waiting_blob are
+    /// states the host has not finished with. Terminal states need no bytes.
+    static func isQueuedExecState(_ state: String?) -> Bool {
+        guard let state else { return true }
+        return state.isEmpty || state == "queued" || state == "waiting_blob"
+    }
 
     /// `Application Support/JijmMobile/docs`, the phone's private document
     /// directory (spec 10.1).
@@ -188,15 +235,19 @@ final class LocalDocs: @unchecked Sendable {
             .appendingPathComponent("docs", isDirectory: true)
     }
 
-    convenience init() throws {
-        try self.init(directory: Self.defaultDirectory())
+    convenience init(loadChatsOnOpen: Bool = true) throws {
+        try self.init(
+            directory: Self.defaultDirectory(),
+            loadChatsOnOpen: loadChatsOnOpen
+        )
     }
 
     init(
         directory: URL,
         now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
         compactOpLimit: Int = LocalDocs.defaultCompactOpLimit,
-        compactByteLimit: Int64 = LocalDocs.defaultCompactByteLimit
+        compactByteLimit: Int64 = LocalDocs.defaultCompactByteLimit,
+        loadChatsOnOpen: Bool = true
     ) throws {
         guard !directory.path.isEmpty else { throw LocalDocsError.emptyDirectory }
         try FileManager.default.createDirectory(
@@ -227,6 +278,7 @@ final class LocalDocs: @unchecked Sendable {
         )
         self.store = store
         self.deviceID = deviceID
+        self.loadsChatsOnOpen = loadChatsOnOpen
         self.workspace = workspace
         self.now = now
         self.compactOpLimit = compactOpLimit
@@ -241,7 +293,12 @@ final class LocalDocs: @unchecked Sendable {
         // Load before chat documents: a retained chat still has a deleted
         // workspace row, and `loadChats` must not prune its readable files.
         loadRetainedChats()
-        try loadChats()
+        loadChatIndexLocked()
+        if loadChatsOnOpen {
+            try loadChats()
+        } else {
+            pruneDeletedChatFilesOnOpenLocked()
+        }
 
         if self.workspace.hosts[deviceID] == nil {
             var payload = Payload()
@@ -281,10 +338,14 @@ final class LocalDocs: @unchecked Sendable {
             guard let chat = chats[id] else { continue }
             do {
                 try store.saveChat(chat)
+                markChatIndexDirtyLocked(id)
             } catch {
                 if firstError == nil { firstError = error }
             }
         }
+        // Flush the index AFTER saving snapshots so the persisted stamps match
+        // the freshly written snapshot files.
+        _ = flushChatIndexLocked()
         if let firstError { throw firstError }
     }
 
@@ -299,6 +360,93 @@ final class LocalDocs: @unchecked Sendable {
 
     // MARK: - Project metadata
 
+    struct WorkspaceProjectUpsert: Sendable {
+        var id: String
+        var name: String?
+        var path: String?
+        var hostID: String?
+        var correctHostID: String?
+    }
+
+    struct WorkspaceChatUpsert: Sendable {
+        var id: String
+        var title: String?
+        var projectID: String?
+        var hostID: String?
+        var correctHostID: String?
+        var role: String?
+        var updatedAt: Int64?
+    }
+
+    /// Applies a batch of live project rows under one lock, updating in-memory
+    /// workspace state immediately while buffering disk ops for background
+    /// flush. Returns true when at least one workspace op was produced.
+    @discardableResult
+    func applyWorkspaceProjectsBuffered(_ items: [WorkspaceProjectUpsert]) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        var wroteAny = false
+        for item in items {
+            if try upsertProjectLocked(
+                id: item.id,
+                name: item.name,
+                path: item.path,
+                hostID: item.hostID,
+                createdAt: nil,
+                buffered: true
+            ) {
+                wroteAny = true
+            }
+            if let correctHostID = item.correctHostID,
+               try correctProjectHostLocked(id: item.id, to: correctHostID, buffered: true) {
+                wroteAny = true
+            }
+        }
+        return wroteAny
+    }
+
+    /// Applies a batch of live chat rows under one lock, updating in-memory
+    /// workspace state immediately while buffering disk ops for background
+    /// flush. Returns whether any op was produced plus each chat's resolved
+    /// `hostId` so callers avoid taking a second `workspaceSnapshot()`.
+    func applyWorkspaceChatsBuffered(
+        _ items: [WorkspaceChatUpsert]
+    ) throws -> (wroteAny: Bool, hostIDs: [String: String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        var wroteAny = false
+        var hostIDs: [String: String] = [:]
+        hostIDs.reserveCapacity(items.count)
+        for item in items {
+            if try upsertChatLocked(
+                id: item.id,
+                title: item.title,
+                projectID: item.projectID,
+                hostID: item.hostID,
+                model: nil,
+                effort: nil,
+                mode: nil,
+                role: item.role,
+                fallbackToProjectHost: false,
+                createdAt: nil,
+                updatedAt: item.updatedAt,
+                buffered: true
+            ) {
+                wroteAny = true
+            }
+            if let correctHostID = item.correctHostID,
+               try correctChatHostLocked(id: item.id, to: correctHostID, buffered: true) {
+                wroteAny = true
+            }
+            if let stored = workspace.chats[item.id] {
+                hostIDs[item.id] = stored.hostId
+            }
+        }
+        return (wroteAny, hostIDs)
+    }
+
     /// Writes only the fields that changed. `host_id` and `created_at` are
     /// creation-time fields and are ignored on an existing project.
     func upsertProject(
@@ -311,10 +459,24 @@ final class LocalDocs: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try ensureOpen()
+        _ = try upsertProjectLocked(
+            id: id, name: name, path: path, hostID: hostID, createdAt: createdAt, buffered: false
+        )
+    }
+
+    @discardableResult
+    private func upsertProjectLocked(
+        id: String,
+        name: String?,
+        path: String?,
+        hostID: String?,
+        createdAt: Int64?,
+        buffered: Bool
+    ) throws -> Bool {
         guard !id.isEmpty else { throw LocalDocsError.invalidPayload("project id is empty") }
 
         if let existing = workspace.projects[id] {
-            guard !existing.deleted else { return }
+            guard !existing.deleted else { return false }
             var payload = Payload()
             payload.id = id
             var changed = false
@@ -327,9 +489,10 @@ final class LocalDocs: @unchecked Sendable {
                 changed = true
             }
             if changed {
-                try appendWorkspaceOp("project.upsert", payload)
+                try appendWorkspaceOp("project.upsert", payload, buffered: buffered)
+                return true
             }
-            return
+            return false
         }
 
         var payload = Payload()
@@ -338,7 +501,8 @@ final class LocalDocs: @unchecked Sendable {
         payload.name = name ?? ""
         payload.path = path ?? ""
         payload.createdAt = createdAt ?? now()
-        try appendWorkspaceOp("project.upsert", payload)
+        try appendWorkspaceOp("project.upsert", payload, buffered: buffered)
+        return true
     }
 
     @discardableResult
@@ -346,13 +510,20 @@ final class LocalDocs: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try ensureOpen()
+        return try correctProjectHostLocked(id: id, to: hostID, buffered: false)
+    }
+
+    @discardableResult
+    private func correctProjectHostLocked(
+        id: String, to hostID: String, buffered: Bool
+    ) throws -> Bool {
         guard !id.isEmpty, !hostID.isEmpty else { return false }
         guard let existing = workspace.projects[id], !existing.deleted else { return false }
         guard isClientDeviceHost(existing.hostId), existing.hostId != hostID else { return false }
         var payload = Payload()
         payload.id = id
         payload.hostId = hostID
-        try appendWorkspaceOp("project.upsert", payload)
+        try appendWorkspaceOp("project.upsert", payload, buffered: buffered)
         return true
     }
 
@@ -388,10 +559,34 @@ final class LocalDocs: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try ensureOpen()
+        _ = try upsertChatLocked(
+            id: id, title: title, projectID: projectID, hostID: hostID,
+            model: model, effort: effort, mode: mode, role: role,
+            fallbackToProjectHost: fallbackToProjectHost,
+            createdAt: createdAt, updatedAt: updatedAt,
+            buffered: false
+        )
+    }
+
+    @discardableResult
+    private func upsertChatLocked(
+        id: String,
+        title: String?,
+        projectID: String?,
+        hostID: String?,
+        model: String?,
+        effort: String?,
+        mode: String?,
+        role: String?,
+        fallbackToProjectHost: Bool,
+        createdAt: Int64?,
+        updatedAt: Int64?,
+        buffered: Bool
+    ) throws -> Bool {
         guard !id.isEmpty else { throw LocalDocsError.invalidPayload("chat id is empty") }
 
         if let existing = workspace.chats[id] {
-            guard !existing.deleted else { return }
+            guard !existing.deleted else { return false }
             var payload = Payload()
             payload.id = id
             var changed = false
@@ -424,9 +619,10 @@ final class LocalDocs: @unchecked Sendable {
                 changed = true
             }
             if changed {
-                try appendWorkspaceOp("chat.upsert", payload)
+                try appendWorkspaceOp("chat.upsert", payload, buffered: buffered)
+                return true
             }
-            return
+            return false
         }
 
         let created = createdAt ?? now()
@@ -443,7 +639,8 @@ final class LocalDocs: @unchecked Sendable {
         payload.role = role
         payload.createdAt = created
         payload.updatedAt = updatedAt ?? created
-        try appendWorkspaceOp("chat.upsert", payload)
+        try appendWorkspaceOp("chat.upsert", payload, buffered: buffered)
+        return true
     }
 
     @discardableResult
@@ -451,13 +648,20 @@ final class LocalDocs: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try ensureOpen()
+        return try correctChatHostLocked(id: id, to: hostID, buffered: false)
+    }
+
+    @discardableResult
+    private func correctChatHostLocked(
+        id: String, to hostID: String, buffered: Bool
+    ) throws -> Bool {
         guard !id.isEmpty, !hostID.isEmpty else { return false }
         guard let existing = workspace.chats[id], !existing.deleted else { return false }
         guard isClientDeviceHost(existing.hostId), existing.hostId != hostID else { return false }
         var payload = Payload()
         payload.id = id
         payload.hostId = hostID
-        try appendWorkspaceOp("chat.upsert", payload)
+        try appendWorkspaceOp("chat.upsert", payload, buffered: buffered)
         return true
     }
 
@@ -486,6 +690,7 @@ final class LocalDocs: @unchecked Sendable {
         chats.removeValue(forKey: id)
         chatOps.removeValue(forKey: id)
         chatBytes.removeValue(forKey: id)
+        removeChatIndexEntryLocked(id)
         store.discardBatchedChatOps(id)
         removeChatFiles(id)
     }
@@ -517,6 +722,7 @@ final class LocalDocs: @unchecked Sendable {
         chats.removeValue(forKey: id)
         chatOps.removeValue(forKey: id)
         chatBytes.removeValue(forKey: id)
+        removeChatIndexEntryLocked(id)
         store.discardBatchedChatOps(id)
         removeChatFiles(id)
     }
@@ -900,13 +1106,7 @@ final class LocalDocs: @unchecked Sendable {
         var ids = [Self.syncWorkspaceDocID]
         for (id, meta) in workspace.chats where !meta.deleted {
             if let hostID, !hostID.isEmpty, meta.hostId != hostID { continue }
-            do {
-                _ = try chatDocument(id)
-                ids.append("chat-\(id)")
-            } catch {
-                // One damaged chat must not take the whole sync session down.
-                continue
-            }
+            ids.append("chat-\(id)")
         }
         return ids.sorted { left, right in
             if (left == Self.syncWorkspaceDocID) != (right == Self.syncWorkspaceDocID) {
@@ -919,15 +1119,49 @@ final class LocalDocs: @unchecked Sendable {
     /// The document's current version vector, or nil when the document is
     /// absent or outside sync scope (unknown or tombstoned chat).
     func syncVV(docID: String) throws -> VV? {
+        try syncVVReportingScan(docID: docID).vv
+    }
+
+    /// Returns the document's version vector along with whether an unloaded
+    /// chat had to be scanned from disk to build its summary index entry.
+    /// Cold scans decode off `LocalDocs.lock` and do NOT retain the `ChatDoc`
+    /// in memory, keeping peak memory O(single chat).
+    func syncVVReportingScan(docID: String) throws -> (vv: VV?, scannedDisk: Bool) {
         lock.lock()
-        defer { lock.unlock() }
-        try ensureOpen()
-        if docID == Self.syncWorkspaceDocID { return workspace.vv }
+        do {
+            try ensureOpen()
+        } catch {
+            lock.unlock()
+            throw error
+        }
+        if docID == Self.syncWorkspaceDocID {
+            let vv = workspace.vv
+            lock.unlock()
+            return (vv, false)
+        }
         guard let chatID = Self.syncChatID(docID) else {
+            lock.unlock()
             throw LocalDocsError.unknownDocument(docID)
         }
-        guard let meta = workspace.chats[chatID], !meta.deleted else { return nil }
-        return try chatDocument(chatID).vv
+        guard let meta = workspace.chats[chatID], !meta.deleted else {
+            lock.unlock()
+            return (nil, false)
+        }
+        if let loaded = chats[chatID] {
+            let vv = loaded.vv
+            lock.unlock()
+            return (vv, false)
+        }
+        if let entry = validIndexEntryLocked(chatID) {
+            let vv = entry.vv
+            lock.unlock()
+            return (vv, false)
+        }
+        let preStamps = store.captureChatStampsIfClean(chatID)
+        lock.unlock()
+
+        let entry = try scanChatIndexOffLock(chatID: chatID, preStamps: preStamps)
+        return (entry.vv, true)
     }
 
     /// The complete materialized document plus its version vector, encoded
@@ -956,23 +1190,65 @@ final class LocalDocs: @unchecked Sendable {
     /// still needs; the caller must send a snapshot instead.
     func syncOpsSince(docID: String, vv peerVV: VV) throws -> (ops: [Op], complete: Bool) {
         lock.lock()
-        defer { lock.unlock() }
-        try ensureOpen()
-        let logOps: [Op]
-        let localVV: VV
-        if docID == Self.syncWorkspaceDocID {
-            logOps = try store.readWorkspaceOps()
-            localVV = workspace.vv
-        } else {
-            guard let chatID = Self.syncChatID(docID) else {
-                throw LocalDocsError.unknownDocument(docID)
-            }
-            guard let meta = workspace.chats[chatID], !meta.deleted else {
-                throw LocalDocsError.unknownDocument(docID)
-            }
-            logOps = try store.readChatOps(chatID)
-            localVV = try chatDocument(chatID).vv
+        do {
+            try ensureOpen()
+        } catch {
+            lock.unlock()
+            throw error
         }
+        if docID == Self.syncWorkspaceDocID {
+            defer { lock.unlock() }
+            let logOps = try store.readWorkspaceOps()
+            let localVV = workspace.vv
+            return Self.selectSyncOps(logOps, localVV: localVV, peerVV: peerVV)
+        }
+        guard let chatID = Self.syncChatID(docID) else {
+            lock.unlock()
+            throw LocalDocsError.unknownDocument(docID)
+        }
+        guard let meta = workspace.chats[chatID], !meta.deleted else {
+            lock.unlock()
+            throw LocalDocsError.unknownDocument(docID)
+        }
+        var localVV: VV
+        var hasPendingOps: Bool
+        if let chat = chats[chatID] {
+            localVV = chat.vv
+            hasPendingOps = !chat.pendingOps().isEmpty
+        } else if let entry = validIndexEntryLocked(chatID) {
+            localVV = entry.vv
+            hasPendingOps = entry.hasPendingOps
+        } else {
+            let preStamps = store.captureChatStampsIfClean(chatID)
+            lock.unlock()
+            let scanned = try scanChatIndexOffLock(chatID: chatID, preStamps: preStamps)
+            lock.lock()
+            do {
+                try ensureOpen()
+            } catch {
+                lock.unlock()
+                throw error
+            }
+            guard let liveMeta = workspace.chats[chatID], !liveMeta.deleted else {
+                lock.unlock()
+                throw LocalDocsError.unknownDocument(docID)
+            }
+            if let chat = chats[chatID] {
+                localVV = chat.vv
+                hasPendingOps = !chat.pendingOps().isEmpty
+            } else {
+                localVV = scanned.vv
+                hasPendingOps = scanned.hasPendingOps
+            }
+        }
+        defer { lock.unlock() }
+        // Fast path: when there are no out-of-order pending ops in the log and
+        // the peer already covers our local VV, we have nothing to send and
+        // avoid reading the op log altogether.
+        if !hasPendingOps && peerVV.covers(localVV) {
+            return ([], true)
+        }
+        let logOps = try store.readChatOps(chatID)
         return Self.selectSyncOps(logOps, localVV: localVV, peerVV: peerVV)
     }
 
@@ -1065,6 +1341,7 @@ final class LocalDocs: @unchecked Sendable {
         let pending = snapshot.pendingOps()
         chatOps[chatID] = pending.count
         chatBytes[chatID] = Self.byteCount(pending)
+        markChatIndexDirtyLocked(chatID)
     }
 
     /// Replaces the local workspace with an empty document carrying
@@ -1391,6 +1668,7 @@ final class LocalDocs: @unchecked Sendable {
             // Keep the in-memory document current per op: a rejected op later
             // in the batch must not leave the cache behind the on-disk log.
             chats[chatID] = chat
+            markChatIndexDirtyLocked(chatID)
             observeHLC(op.hlc)
             noteChatOp(chatID, op)
         }
@@ -1466,6 +1744,7 @@ final class LocalDocs: @unchecked Sendable {
             chats.removeValue(forKey: id)
             chatOps.removeValue(forKey: id)
             chatBytes.removeValue(forKey: id)
+            removeChatIndexEntryLocked(id)
             store.discardBatchedChatOps(id)
             removeChatFiles(id)
         }
@@ -1483,13 +1762,24 @@ final class LocalDocs: @unchecked Sendable {
         workspaceOps = 0
         workspaceBytes = 0
         let kept = preserveRetained ? Set(retained.keys) : []
-        let doomed = Set(chats.keys).union(retained.keys).subtracting(kept)
+        let onDisk = (try? Self.chatDocumentIDs(in: directory)) ?? []
+        let doomed = Set(chats.keys)
+            .union(retained.keys)
+            .union(chatIndex.keys)
+            .union(onDisk)
+            .subtracting(kept)
         for id in doomed {
             removeChatFiles(id)
         }
         chats = chats.filter { kept.contains($0.key) }
         chatOps = chatOps.filter { kept.contains($0.key) }
         chatBytes = chatBytes.filter { kept.contains($0.key) }
+        chatIndex.removeAll()
+        dirtyIndexChatIDs.removeAll()
+        scannedIndexChatIDs.removeAll()
+        indexDirty = false
+        indexFlushPending = false
+        store.removeChatIndex()
         if !preserveRetained {
             retained.removeAll()
             try? FileManager.default.removeItem(at: retainedDeletionsURL)
@@ -1574,18 +1864,25 @@ final class LocalDocs: @unchecked Sendable {
                     // fall through and load the readable copy
                 } else {
                     removeChatFiles(id)
+                    chats.removeValue(forKey: id)
+                    chatOps.removeValue(forKey: id)
+                    chatBytes.removeValue(forKey: id)
                     continue
                 }
             }
+            if chats[id] != nil { continue }
             do {
-                let chat = try store.loadChat(id)
-                let ops = try store.readChatOps(id)
+                let (chat, ops) = try store.loadChatWithOps(id)
+                diskChatReads += 1
                 chats[id] = chat
                 observeChat(chat)
                 chatOps[id] = ops.count
                 chatBytes[id] = Self.byteCount(ops)
                 for op in ops {
                     observeHLC(op.hlc)
+                }
+                if validIndexEntryLocked(id) == nil {
+                    markChatIndexDirtyLocked(id)
                 }
             } catch {
                 warnings.append("\(id): \(error)")
@@ -1594,6 +1891,328 @@ final class LocalDocs: @unchecked Sendable {
         if !warnings.isEmpty {
             loadWarning = "unreadable chat documents: " + warnings.joined(separator: "; ")
         }
+    }
+
+    /// Cheap filename-only cleanup on lazy open: removes files of already
+    /// tombstoned non-retained chats without reading any chat document.
+    private func pruneDeletedChatFilesOnOpenLocked() {
+        guard let ids = try? Self.chatDocumentIDs(in: directory) else { return }
+        for id in ids {
+            guard workspace.chats[id]?.deleted == true, retained[id] == nil else {
+                continue
+            }
+            removeChatFiles(id)
+            removeChatIndexEntryLocked(id)
+        }
+    }
+
+    // MARK: - Chat index
+
+    /// Flushes dirty and scanned chat index entries to `docs/chat-index.json`.
+    /// Returns false if deferred due to an active/unflushed batch or disk error.
+    @discardableResult
+    func flushChatIndex() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return false }
+        return flushChatIndexLocked()
+    }
+
+    /// All blob IDs referenced by the specified chats. Loaded documents answer
+    /// directly from memory; unloaded documents answer from validated index
+    /// entries without materializing.
+    func indexedBlobIDs(forChatIDs chatIDs: [String]) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return [] }
+        var ids: [String] = []
+        var seen: Set<String> = []
+        for chatID in chatIDs {
+            if let chat = chats[chatID] {
+                for (_, item) in chat.items.sorted(by: { $0.key < $1.key }) {
+                    for ref in item.blobs ?? [] where seen.insert(ref.blobId).inserted {
+                        ids.append(ref.blobId)
+                    }
+                }
+            } else if let entry = validIndexEntryLocked(chatID) {
+                for id in entry.blobIds where seen.insert(id).inserted {
+                    ids.append(id)
+                }
+            }
+        }
+        return ids
+    }
+
+    /// Blob IDs referenced by locally-authored user items still in a queued
+    /// exec state (`nil`, `""`, `"queued"`, `"waiting_blob"`). Memory first,
+    /// validated index second.
+    func indexedPendingBlobIDs(forChatIDs chatIDs: [String]? = nil) -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return [] }
+        let ids = chatIDs ?? liveChatIDsLocked()
+        var result: Set<String> = []
+        for chatID in ids {
+            if let chat = chats[chatID] {
+                for item in chat.items.values
+                where item.kind == "user"
+                    && item.author == deviceID
+                    && Self.isQueuedExecState(item.exec?.state) {
+                    for ref in item.blobs ?? [] {
+                        result.insert(ref.blobId)
+                    }
+                }
+            } else if let entry = validIndexEntryLocked(chatID) {
+                result.formUnion(entry.pendingBlobIds)
+            }
+        }
+        return result
+    }
+
+    /// Live chats that currently have at least one locally-authored user item
+    /// with `exec == nil`. Memory first, validated index second.
+    func indexedPendingLocalChatIDs() -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return [] }
+        var result: Set<String> = []
+        for chatID in liveChatIDsLocked() {
+            if let chat = chats[chatID] {
+                let hasPending = chat.items.values.contains {
+                    $0.kind == "user" && $0.author == deviceID && $0.exec == nil
+                }
+                if hasPending { result.insert(chatID) }
+            } else if let entry = validIndexEntryLocked(chatID), entry.pendingLocal > 0 {
+                result.insert(chatID)
+            }
+        }
+        return result
+    }
+
+    /// Whether one chat has any locally-authored user item with `exec == nil`.
+    /// Returns nil when the chat is neither loaded nor validly indexed.
+    func hasPendingLocal(_ chatID: String) -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return nil }
+        if let chat = chats[chatID] {
+            return chat.items.values.contains {
+                $0.kind == "user" && $0.author == deviceID && $0.exec == nil
+            }
+        }
+        if let entry = validIndexEntryLocked(chatID) {
+            return entry.pendingLocal > 0
+        }
+        return nil
+    }
+
+    /// True when at least one live chat is neither loaded in memory nor covered
+    /// by a valid index entry. Used to keep `BlobStore.trim` from evicting
+    /// queued attachments before a cold index finishes building.
+    func hasIncompleteChatIndex() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return true }
+        for chatID in liveChatIDsLocked() {
+            if chats[chatID] != nil { continue }
+            if validIndexEntryLocked(chatID) == nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func liveChatIDsLocked() -> [String] {
+        workspace.chats
+            .filter { !$0.value.deleted }
+            .keys
+            .sorted()
+    }
+
+    private func loadChatIndexLocked() {
+        guard let file = store.loadChatIndex() else { return }
+        var loaded: [String: ChatIndexEntry] = [:]
+        var pruned = false
+        for (id, entry) in file.chats {
+            if workspace.chats[id]?.deleted == true, retained[id] == nil {
+                pruned = true
+                continue
+            }
+            loaded[id] = entry
+            observeHLC(entry.maxHlc)
+        }
+        chatIndex = loaded
+        if pruned {
+            indexDirty = true
+        }
+    }
+
+    private func validIndexEntryLocked(_ chatID: String) -> ChatIndexEntry? {
+        guard let entry = chatIndex[chatID] else { return nil }
+        if store.hasBatchedOps(forChat: chatID) {
+            return nil
+        }
+        if store.chatStampsMatch(chatID, snapshot: entry.snapshot, ops: entry.ops) {
+            return entry
+        }
+        chatIndex.removeValue(forKey: chatID)
+        scannedIndexChatIDs.remove(chatID)
+        indexDirty = true
+        return nil
+    }
+
+    private func markChatIndexDirtyLocked(_ chatID: String) {
+        dirtyIndexChatIDs.insert(chatID)
+        scannedIndexChatIDs.remove(chatID)
+        indexDirty = true
+    }
+
+    private func removeChatIndexEntryLocked(_ chatID: String) {
+        if chatIndex.removeValue(forKey: chatID) != nil {
+            indexDirty = true
+        }
+        dirtyIndexChatIDs.remove(chatID)
+        scannedIndexChatIDs.remove(chatID)
+    }
+
+    private func flushChatIndexLocked() -> Bool {
+        guard indexDirty
+            || !dirtyIndexChatIDs.isEmpty
+            || !scannedIndexChatIDs.isEmpty
+            || indexFlushPending else {
+            return true
+        }
+        var snapshot = chatIndex
+        for id in dirtyIndexChatIDs {
+            if let chat = chats[id] {
+                snapshot[id] = Self.makeIndexEntry(
+                    from: chat,
+                    deviceID: deviceID,
+                    maxHlc: Self.maxHLC(in: chat),
+                    snapshot: nil,
+                    ops: nil
+                )
+            } else {
+                snapshot.removeValue(forKey: id)
+            }
+        }
+        do {
+            guard let finalized = try store.saveChatIndex(
+                entries: snapshot,
+                refreshStampIDs: dirtyIndexChatIDs,
+                verifyStampIDs: scannedIndexChatIDs
+            ) else {
+                indexFlushPending = true
+                return false
+            }
+            chatIndex = finalized
+            dirtyIndexChatIDs.removeAll()
+            scannedIndexChatIDs.removeAll()
+            indexDirty = false
+            indexFlushPending = false
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Decodes an unloaded chat off `LocalDocs.lock`, extracts its summary
+    /// entry, and discards the `ChatDoc` instead of retaining it in `chats`.
+    private func scanChatIndexOffLock(
+        chatID: String,
+        preStamps: ChatDiskStamps?
+    ) throws -> ChatIndexEntry {
+        let (chat, ops) = try store.loadChatWithOps(chatID)
+        var maxHlc = Self.maxHLC(in: chat)
+        for op in ops where op.hlc.compare(maxHlc) > 0 {
+            maxHlc = op.hlc
+        }
+        let entry = Self.makeIndexEntry(
+            from: chat,
+            deviceID: deviceID,
+            maxHlc: maxHlc,
+            snapshot: preStamps?.snapshot,
+            ops: preStamps?.ops
+        )
+
+        lock.lock()
+        defer { lock.unlock() }
+        diskChatReads += 1
+        observeHLC(maxHlc)
+        if let loaded = chats[chatID] {
+            return Self.makeIndexEntry(
+                from: loaded,
+                deviceID: deviceID,
+                maxHlc: Self.maxHLC(in: loaded),
+                snapshot: nil,
+                ops: nil
+            )
+        }
+        if !closed,
+           workspace.chats[chatID]?.deleted != true,
+           let preStamps,
+           !preStamps.usesBackupSnapshot,
+           !store.hasBatchedOps(forChat: chatID),
+           store.chatStampsMatch(chatID, snapshot: preStamps.snapshot, ops: preStamps.ops) {
+            chatIndex[chatID] = entry
+            scannedIndexChatIDs.insert(chatID)
+            indexDirty = true
+        }
+        return entry
+    }
+
+    private static func makeIndexEntry(
+        from chat: ChatDoc,
+        deviceID: String,
+        maxHlc: HLC,
+        snapshot: ChatIndexFileStamp?,
+        ops: ChatIndexFileStamp?
+    ) -> ChatIndexEntry {
+        var pendingLocal = 0
+        var pendingBlobs: Set<String> = []
+        var allBlobs: Set<String> = []
+        for item in chat.items.values {
+            let isLocalUser = item.kind == "user" && item.author == deviceID
+            if isLocalUser && item.exec == nil {
+                pendingLocal += 1
+            }
+            let queuedForBlob = isLocalUser && isQueuedExecState(item.exec?.state)
+            for ref in item.blobs ?? [] {
+                allBlobs.insert(ref.blobId)
+                if queuedForBlob {
+                    pendingBlobs.insert(ref.blobId)
+                }
+            }
+        }
+        return ChatIndexEntry(
+            vv: chat.vv,
+            maxHlc: maxHlc,
+            snapshot: snapshot,
+            ops: ops,
+            hasPendingOps: !chat.pendingOps().isEmpty,
+            pendingLocal: pendingLocal,
+            pendingBlobIds: pendingBlobs.sorted(),
+            blobIds: allBlobs.sorted()
+        )
+    }
+
+    private static func maxHLC(in chat: ChatDoc) -> HLC {
+        var best = HLC(ms: 0, counter: 0)
+        func fold(_ hlc: HLC) {
+            if hlc.compare(best) > 0 { best = hlc }
+        }
+        for item in chat.items.values {
+            fold(item.hlc)
+            for chunk in item.text ?? [] { fold(chunk.hlc) }
+            if let fields = item.fields {
+                for field in fields.values { fold(field.stamp.hlc) }
+            }
+            if let exec = item.exec { fold(exec.stamp.hlc) }
+        }
+        for op in chat.pendingOps() {
+            fold(op.hlc)
+        }
+        return best
     }
 
     /// Lists the chat documents present in the directory. Both files of a
@@ -1616,14 +2235,17 @@ final class LocalDocs: @unchecked Sendable {
 
     private func chatDocument(_ chatID: String) throws -> ChatDoc {
         if let chat = chats[chatID] { return chat }
-        let chat = try store.loadChat(chatID)
-        let ops = try store.readChatOps(chatID)
+        let (chat, ops) = try store.loadChatWithOps(chatID)
+        diskChatReads += 1
         chats[chatID] = chat
         observeChat(chat)
         chatOps[chatID] = ops.count
         chatBytes[chatID] = Self.byteCount(ops)
         for op in ops {
             observeHLC(op.hlc)
+        }
+        if validIndexEntryLocked(chatID) == nil {
+            markChatIndexDirtyLocked(chatID)
         }
         return chat
     }
@@ -1658,6 +2280,13 @@ final class LocalDocs: @unchecked Sendable {
         if endBatch {
             do {
                 try store.endBatch()
+                // If an index flush was deferred while this batch was open,
+                // persist it now that every buffered op is durable on disk.
+                lock.lock()
+                if indexFlushPending && !closed {
+                    _ = flushChatIndexLocked()
+                }
+                lock.unlock()
             } catch {
                 flushError = error
             }
@@ -1676,6 +2305,16 @@ final class LocalDocs: @unchecked Sendable {
         return try chatDocument(chatID).items[itemID]?.exec
     }
 
+    /// Persists buffered workspace ops (from live `chats`/`projects` events) in
+    /// one append + one fsync, and compacts the workspace log if needed.
+    func flushWorkspaceWrites() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        try store.flushWorkspaceOps()
+        maybeCompactWorkspace()
+    }
+
     /// Writes any op batch left by a failed flush. Normal callers end their
     /// batch; this is the background/termination safety net.
     func flushPendingWrites() throws {
@@ -1683,14 +2322,26 @@ final class LocalDocs: @unchecked Sendable {
         defer { lock.unlock() }
         try ensureOpen()
         try store.endBatch()
+        maybeCompactWorkspace()
+        _ = flushChatIndexLocked()
     }
 
-    private func appendWorkspaceOp(_ type: String, _ payload: Payload) throws {
+    private func appendWorkspaceOp(
+        _ type: String,
+        _ payload: Payload,
+        buffered: Bool = false
+    ) throws {
         let seq = workspace.vv[deviceID, default: 0] + 1
         let op = Op(
             v: 1, doc: "workspace", device: deviceID, seq: seq,
             hlc: nextHLC(), type: type, payload: payload
         )
+        if buffered {
+            try store.bufferWorkspaceOp(op)
+            try workspace.apply(op)
+            noteWorkspaceOp(op)
+            return
+        }
         try store.appendWorkspaceOp(op)
         try workspace.apply(op)
         noteWorkspaceOp(op)
@@ -1707,6 +2358,7 @@ final class LocalDocs: @unchecked Sendable {
         try store.appendChatOp(chatID, op)
         try chat.apply(op)
         chats[chatID] = chat
+        markChatIndexDirtyLocked(chatID)
         noteChatOp(chatID, op)
         maybeCompactChat(chatID)
     }
@@ -1814,6 +2466,7 @@ final class LocalDocs: @unchecked Sendable {
         let pending = chat.pendingOps()
         chatOps[chatID] = pending.count
         chatBytes[chatID] = Self.byteCount(pending)
+        markChatIndexDirtyLocked(chatID)
     }
 
     // MARK: - Helpers

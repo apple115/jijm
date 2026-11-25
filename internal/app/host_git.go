@@ -16,10 +16,6 @@ import (
 	"jijm/internal/review"
 )
 
-// remoteGitCaptureTimeout bounds the UI-thread lookup a server-side read
-// needs. A wedged UI still answers the connection.
-const remoteGitCaptureTimeout = 10 * time.Second
-
 // localGitHost is the host a local target reads through. execOverride makes
 // it the runner a test injects; a nil client means Git has nothing to read.
 func (a *App) localGitHost() *host.LocalHost {
@@ -30,64 +26,40 @@ func (a *App) localGitHost() *host.LocalHost {
 	return host.NewLocalHost("local", hcGitRunner{exec: exec, timeout: gitExecTimeout}, nil, host.Caps{})
 }
 
-// gitRunnerFor adapts one machine.exec caller, or nothing when there is no
-// connection. A nil git.Runner is a host that cannot run git, not a typed nil.
-func gitRunnerFor(exec execCaller) git.Runner {
-	if exec == nil {
-		return nil
-	}
-	return hcGitRunner{exec: exec, timeout: gitExecTimeout}
-}
-
 // Host is the same local implementation the host process registers on the
 // wire, for every domain. Its resolver posts a project lookup to the UI
 // thread, so the server can call it from a connection goroutine; Files reads
 // this host's own disk, because a server has no machine.exec caller of its own.
 func (a *App) Host() host.Host {
-	return host.NewLocalHost("local", nil, a.resolveHostGitTarget, host.Caps{}).
-		WithGitHub(a.hostGitHubDeps()).
-		WithTerminal(hostTerminalConnector{app: a}).
-		WithProjectTerminals(hostProjectTerminalsBackend{app: a})
+	return a.serverHost()
 }
 
-// resolveHostGitTarget resolves one server-side Git read. A target that
-// already names a path needs no lookup; a project id is resolved on the UI
-// thread, which owns the project list and the machine connection.
-func (a *App) resolveHostGitTarget(_ context.Context, ref host.ProjectRef) (host.Target, error) {
-	if strings.TrimSpace(ref.Cwd) != "" {
-		return host.Target{
-			On:     ref.Machine,
-			Cwd:    ref.Cwd,
-			Runner: gitRunnerFor(a.gitExec()),
-		}, nil
-	}
-	type resolved struct {
-		target host.Target
-		err    error
-	}
-	ch := make(chan resolved, 1)
-	a.submit(func() {
-		p, ok := a.projectByID(ref.ProjectID)
-		if !ok || !a.hostServesProject(ref.ProjectID) {
-			ch <- resolved{err: host.ErrUnknownProject}
-			return
-		}
-		// hc names this machine with an empty address; the project's display
-		// host says "local" for it. A missing machine.exec caller leaves the
-		// runner nil: the Files domain still reads this host's own disk, and
-		// a Git read answers ErrNotReady.
-		ch <- resolved{target: host.Target{
-			On:     pathPickerOn(p.Host()),
-			Cwd:    p.Path,
-			Runner: gitRunnerFor(a.projectExec()),
-		}}
+func (a *App) hostExec() host.ExecCaller { return a.gitExec() }
+
+func (a *App) serverHost() *host.LocalHost {
+	return host.NewServerHost(host.ServerConfig{
+		ID:               "local",
+		Lookup:           a.lookupHostProject,
+		Submit:           a.submit,
+		Exec:             a.hostExec,
+		ExecTimeout:      gitExecTimeout,
+		Caps:             host.Caps{},
+		GitHub:           a.hostGitHubDeps(),
+		Terminal:         hostTerminalConnector{app: a},
+		ProjectTerminals: a.hostProjectTerminals(),
 	})
-	select {
-	case r := <-ch:
-		return r.target, r.err
-	case <-time.After(remoteGitCaptureTimeout):
-		return host.Target{}, host.ErrNotReady
+}
+
+func (a *App) lookupHostProject(projectID string) (host.ProjectTarget, bool) {
+	p, ok := a.projectByID(projectID)
+	if !ok || !a.hostServesProject(projectID) {
+		return host.ProjectTarget{}, false
 	}
+	return host.ProjectTarget{On: pathPickerOn(p.Host()), Cwd: p.Path}, true
+}
+
+func (a *App) resolveHostGitTarget(ctx context.Context, ref host.ProjectRef) (host.Target, error) {
+	return a.serverHost().ResolveTarget(ctx, ref)
 }
 
 // hostServesProject reports whether this device is the host a project's row

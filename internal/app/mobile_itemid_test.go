@@ -159,11 +159,16 @@ func TestPhoneSendReusesDocumentItemID(t *testing.T) {
 // is local to this process, so the phone must receive the document id or its
 // stored copy could never merge with the host's.
 func TestRemoteChatItemUsesDocumentID(t *testing.T) {
-	a := New("")
-	got := remoteChatItem(a, ChatItem{
+	a, c := mobileTestApp(t)
+	c.items = []ChatItem{{
 		ID: "msg:7", DocID: "abc123", Kind: ChatUser, Text: "hi",
 		ExecState: "running", ExecAttempt: 2,
-	})
+	}}
+	snapshot, err := a.Chat(c.meta.ID)
+	if err != nil || len(snapshot.Items) != 1 {
+		t.Fatalf("snapshot = %+v, err = %v", snapshot, err)
+	}
+	got := snapshot.Items[0]
 	if got.ID != "abc123" {
 		t.Fatalf("wire id = %q, want the document id", got.ID)
 	}
@@ -186,6 +191,7 @@ func TestRunningItemsBecomeInterruptedAtStartup(t *testing.T) {
 	if err := svc.SetChatItemExec(c.meta.ID, itemID, "running", svc.DeviceID(), 1, ""); err != nil {
 		t.Fatalf("set running: %v", err)
 	}
+	flushLocalDocs(t, svc)
 	if err := svc.MarkRunningItemsInterrupted(); err != nil {
 		t.Fatalf("mark interrupted: %v", err)
 	}

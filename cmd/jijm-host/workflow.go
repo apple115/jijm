@@ -9,7 +9,7 @@ import (
 	"io"
 	"os"
 
-	"jijm/internal/app"
+	"jijm/internal/core"
 	"jijm/internal/workflow"
 )
 
@@ -60,7 +60,7 @@ func workflowCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	root, err := app.WorkflowDir()
+	root, err := core.WorkflowDir()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

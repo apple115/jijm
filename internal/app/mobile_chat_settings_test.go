@@ -113,6 +113,7 @@ func TestChatSettingsJSONFieldNames(t *testing.T) {
 	sort.Strings(keys)
 	want := []string{
 		"effort", "effort_error", "effort_name", "effort_pending", "efforts",
+		"engine", "engine_name", "engines",
 		"mode", "mode_error", "mode_name", "mode_pending",
 		"model", "model_error", "model_name", "model_pending", "models", "models_loaded",
 		"modes",

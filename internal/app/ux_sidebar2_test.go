@@ -393,7 +393,7 @@ func TestSidebarUXRunCardShowsAge(t *testing.T) {
 	if _, ok := tt.Find("run age run-1"); !ok {
 		t.Fatalf("run card age missing: %q", tt.Texts())
 	}
-	if a.runs[0].age(time.Now()) != "5m" || a.runs[0].ageTip() == "" {
+	if runAge(a.runs[0], time.Now()) != "5m" || runAgeTip(a.runs[0]) == "" {
 		t.Fatalf("run card age is not the run's creation age: %q", tt.Texts())
 	}
 }

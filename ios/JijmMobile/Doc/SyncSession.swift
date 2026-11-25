@@ -90,6 +90,9 @@ actor SyncSession {
             ConnectionLog.shared.info("sync skipped: pairing has no workspace id")
             return
         }
+        // Persist any index entries built during hello or updated by exchange,
+        // even when a later step throws (e.g., transport disconnect mid-sync).
+        defer { _ = docs.flushChatIndex() }
 
         // A fresh session restarts from version vectors; a half-received
         // chunk transfer from an older connection is never resumed.
@@ -492,19 +495,14 @@ actor SyncSession {
         }
     }
 
-    /// Live chat documents bound to one host: the workspace row names that
-    /// host and the chat is not deleted. Other hosts' chats are never scanned.
-    private func boundChats(hostKey: String) -> [LocalChatItem] {
-        var items: [LocalChatItem] = []
+    /// Live chat ids bound to one host: the workspace row names that host and
+    /// the chat is not deleted. Other hosts' chats are never scanned.
+    private func boundChatIDs(hostKey: String) -> [String] {
         let snapshot = docs.workspaceSnapshot()
-        for (chatID, meta) in snapshot.chats.sorted(by: { $0.key < $1.key })
-        where !meta.deleted && meta.hostId == hostKey {
-            guard let chatItems = try? docs.loadChatItems(chatID) else {
-                continue
-            }
-            items.append(contentsOf: chatItems)
-        }
-        return items
+        return snapshot.chats
+            .filter { !$0.value.deleted && $0.value.hostId == hostKey }
+            .map(\.key)
+            .sorted()
     }
 
     /// Downloads every blob a bound chat references that this phone lacks.
@@ -513,13 +511,7 @@ actor SyncSession {
         hostKey: String,
         client: any BlobClient
     ) async -> Int {
-        var ids: [String] = []
-        var seen: Set<String> = []
-        for item in boundChats(hostKey: hostKey) {
-            for ref in item.blobs where seen.insert(ref.blobId).inserted {
-                ids.append(ref.blobId)
-            }
-        }
+        let ids = docs.indexedBlobIDs(forChatIDs: boundChatIDs(hostKey: hostKey))
         var fetched = 0
         for id in ids {
             if (try? docs.blobs.has(id)) == true { continue }
@@ -555,16 +547,9 @@ actor SyncSession {
         hostKey: String,
         client: any BlobClient
     ) async {
-        var ids: [String] = []
-        var seen: Set<String> = []
-        for item in boundChats(hostKey: hostKey)
-        where item.kind == "user"
-            && item.author == docs.deviceID
-            && Self.isQueuedExecState(item.exec?.state) {
-            for ref in item.blobs where seen.insert(ref.blobId).inserted {
-                ids.append(ref.blobId)
-            }
-        }
+        let ids = docs.indexedPendingBlobIDs(
+            forChatIDs: boundChatIDs(hostKey: hostKey)
+        ).sorted()
         var index = 0
         while index < ids.count {
             let end = min(index + Self.blobCheckBatchSize, ids.count)
@@ -599,21 +584,30 @@ actor SyncSession {
         }
     }
 
-    /// Empty means the phone just wrote the row; queued and waiting_blob are
-    /// states the host has not finished with. Terminal states need no bytes.
-    private static func isQueuedExecState(_ state: String?) -> Bool {
-        guard let state else { return true }
-        return state.isEmpty || state == "queued" || state == "waiting_blob"
-    }
-
     // MARK: - Helpers
+
+    /// Checkpoint cadence when building a cold index during hello so progress
+    /// survives a kill mid-scan.
+    private static let indexCheckpointInterval = 16
 
     private func localHelloDocs() throws -> [String: VV] {
         var result: [String: VV] = [:]
+        var newlyScanned = 0
         for docID in try docs.syncDocumentIDs(forHost: hostID) {
-            if let vv = try docs.syncVV(docID: docID) {
+            if let (vv, scanned) = try? docs.syncVVReportingScan(docID: docID),
+               let vv {
                 result[docID] = vv
+                if scanned {
+                    newlyScanned += 1
+                    if newlyScanned >= Self.indexCheckpointInterval {
+                        _ = docs.flushChatIndex()
+                        newlyScanned = 0
+                    }
+                }
             }
+        }
+        if newlyScanned > 0 {
+            _ = docs.flushChatIndex()
         }
         return result
     }

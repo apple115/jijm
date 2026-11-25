@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ComposerDictationButton: View {
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(DictationLanguage.storageKey) private var language = DictationLanguage.keyboard.rawValue
     @Binding var draft: String
     let dictation: ComposerDictation
     let idPrefix: String
@@ -14,7 +15,7 @@ struct ComposerDictationButton: View {
                 dictation.stop()
             } else {
                 KeyboardDismiss.resign()
-                dictation.start(draft: draft) { draft = $0 }
+                dictation.start(draft: draft, language: language) { draft = $0 }
             }
         } label: {
             Image(systemName: dictation.isActive ? "mic.fill" : "mic")
@@ -42,17 +43,22 @@ struct ComposerDictationButton: View {
 }
 
 struct ComposerDictationStatus: View {
-    let phase: ComposerDictation.Phase
+    let dictation: ComposerDictation
     let idPrefix: String
 
     var body: some View {
-        switch phase {
+        switch dictation.phase {
         case .idle:
             EmptyView()
         case .authorizing:
             status("正在请求语音输入权限…", color: Theme.muted)
         case .listening:
-            status("正在听…", color: Theme.signal)
+            status(
+                dictation.languageLabel.isEmpty
+                    ? "正在听…"
+                    : "正在听… \(dictation.languageLabel)",
+                color: Theme.signal
+            )
         case .finishing:
             status("正在完成转写…", color: Theme.muted)
         case .failed(let message):

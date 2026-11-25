@@ -51,9 +51,9 @@ func chatToolFiles(name string, input json.RawMessage) []chatFileRef {
 	if !chatFilePath(path) {
 		return nil
 	}
-	ref := chatFileRef{path: path, tool: kind != "read"}
+	ref := chatFileRef{Path: path, Tool: kind != "read"}
 	if kind == "read" && in.Offset > 0 {
-		ref.line = in.Offset
+		ref.Line = in.Offset
 	}
 	return []chatFileRef{ref}
 }
@@ -76,30 +76,30 @@ func chatApplyPatchFiles(patch string) []chatFileRef {
 		if !ok || (kind != "*** Add File" && kind != "*** Update File" && kind != "*** Delete File") || !chatFilePath(path) {
 			return nil
 		}
-		ref := chatFileRef{path: path, tool: true}
+		ref := chatFileRef{Path: path, Tool: true}
 		i++
 		valid := kind != "*** Delete File"
 		for i < len(lines)-1 && !strings.HasPrefix(lines[i], "*** Add File: ") && !strings.HasPrefix(lines[i], "*** Update File: ") && !strings.HasPrefix(lines[i], "*** Delete File: ") {
 			line := lines[i]
 			switch {
 			case strings.HasPrefix(line, "*** Move to: "):
-				ref.path = strings.TrimPrefix(line, "*** Move to: ")
-				if !chatFilePath(ref.path) {
+				ref.Path = strings.TrimPrefix(line, "*** Move to: ")
+				if !chatFilePath(ref.Path) {
 					return nil
 				}
 			case strings.HasPrefix(line, "+"):
-				ref.added++
+				ref.Added++
 			case strings.HasPrefix(line, "-") && kind == "*** Update File":
-				ref.deleted++
+				ref.Deleted++
 			case (line == "@@" || strings.HasPrefix(line, "@@ ") || strings.HasPrefix(line, " ") || line == "*** End of File") && kind == "*** Update File":
 			default:
 				valid = false
 			}
 			i++
 		}
-		if valid && ref.added+ref.deleted > 0 {
-			ref.counted = true
-			ref.patch = "*** Begin Patch\n" + strings.Join(lines[start:i], "\n") + "\n*** End Patch\n"
+		if valid && ref.Added+ref.Deleted > 0 {
+			ref.Counted = true
+			ref.Patch = "*** Begin Patch\n" + strings.Join(lines[start:i], "\n") + "\n*** End Patch\n"
 		}
 		refs = mergeChatFileRefs(refs, []chatFileRef{ref}, "")
 		if len(refs) >= chatFileLimit {
@@ -118,7 +118,7 @@ type chatStructuredHunk struct {
 }
 
 func chatStructuredPatch(path string, hunks []chatStructuredHunk) (chatFileRef, bool) {
-	ref := chatFileRef{path: path, tool: true}
+	ref := chatFileRef{Path: path, Tool: true}
 	if len(hunks) == 0 || len(hunks) > 512 {
 		return ref, false
 	}
@@ -137,10 +137,10 @@ func chatStructuredPatch(path string, hunks []chatStructuredHunk) (chatFileRef, 
 			switch line[0] {
 			case '+':
 				fresh++
-				ref.added++
+				ref.Added++
 			case '-':
 				old++
-				ref.deleted++
+				ref.Deleted++
 			case ' ':
 				old++
 				fresh++
@@ -157,11 +157,11 @@ func chatStructuredPatch(path string, hunks []chatStructuredHunk) (chatFileRef, 
 		if old != h.OldLines || fresh != h.NewLines || patch.Len() > chatFileTextLimit {
 			return ref, false
 		}
-		if ref.line == 0 {
-			ref.line = max(1, h.NewStart)
+		if ref.Line == 0 {
+			ref.Line = max(1, h.NewStart)
 		}
 	}
-	ref.patch, ref.counted = patch.String(), true
+	ref.Patch, ref.Counted = patch.String(), true
 	return ref, true
 }
 
@@ -191,7 +191,7 @@ func updateChatToolFiles(item *ChatItem, content, result json.RawMessage) {
 	if json.Unmarshal(result, &out) == nil {
 		if out.Staged {
 			for i := range item.Files {
-				item.Files[i].counted, item.Files[i].patch = false, ""
+				item.Files[i].Counted, item.Files[i].Patch = false, ""
 			}
 			return
 		}

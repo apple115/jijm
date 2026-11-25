@@ -4,55 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
-	"jijm/internal/claude"
 	"jijm/internal/git"
 	"jijm/internal/review"
 )
 
 const gitReviewTimeout = 50 * time.Second
 
-type gitReviewJob interface {
-	Task() review.Task
-	Events() <-chan claude.ReviewEvent
-	Done() <-chan struct{}
-	Cancel()
-}
-
-var startGitReviewJob = func(ctx context.Context, req claude.ReviewRequest, opts claude.ReviewOptions) (gitReviewJob, error) {
-	return claude.StartReview(ctx, req, opts)
-}
-
-var captureGitReviewSnapshot = func(ctx context.Context, caller execCaller, target gitRequest, req review.Request) (*review.ReviewSnapshot, error) {
-	return git.New(hcGitRunner{exec: caller, timeout: 45 * time.Second}, target.on, target.cwd).CaptureReview(ctx, req)
-}
-
-var saveGitReviewSnapshot = func(snapshot *review.ReviewSnapshot) error {
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		return err
-	}
-	_, err = git.SaveReviewSnapshot(filepath.Join(dir, "jijm", "git-review"), snapshot)
-	return err
-}
-
-var checkGitReviewSnapshot = func(ctx context.Context, caller execCaller, snapshot *review.ReviewSnapshot) (git.ReviewFreshness, error) {
-	return git.New(hcGitRunner{exec: caller, timeout: 45 * time.Second}, snapshot.Request.Owner.Machine, snapshot.Request.Owner.Worktree).CheckReview(ctx, snapshot)
-}
-
 func sameGitReviewScope(a, b review.Request) bool {
 	return a.Mode == b.Mode && a.Commit == b.Commit && a.Base == b.Base && a.Target == b.Target && a.MergeBase == b.MergeBase && slices.Equal(a.Paths, b.Paths)
 }
 
 type gitReviewFile struct {
-	diff  *editor.DiffState
+	gitReviewFileViewState
 	lines gitReviewLines
 	note  string
 }
@@ -71,27 +39,24 @@ type gitReviewState struct {
 	view            string
 	backView        string
 	evidence        *review.EvidenceRef
-	source          *editor.State
-	sources         map[string]*editor.State
-	graph           review.Graph
-	result          *review.Result
-	selected        map[string]bool
-	scroll          [4]ui.ScrollState
-	fileScroll      ui.ScrollState
-	job             gitReviewJob
-	task            review.Task
-	status          string
-	err             string
-	notice          string
-	loading         bool
-	checking        bool
-	freshness       git.ReviewFreshness
-	freshErr        string
-	checkSeq        int
-	captureStop     context.CancelFunc
-	checkStop       context.CancelFunc
-	wrap, split     bool
-	noInline        bool
+	gitReviewViewState
+	graph       review.Graph
+	result      *review.Result
+	selected    map[string]bool
+	job         gitReviewJob
+	task        review.Task
+	status      string
+	err         string
+	notice      string
+	loading     bool
+	checking    bool
+	freshness   git.ReviewFreshness
+	freshErr    string
+	checkSeq    int
+	captureStop context.CancelFunc
+	checkStop   context.CancelFunc
+	wrap, split bool
+	noInline    bool
 }
 
 func (a *App) gitReviewOwner() (review.Owner, gitRequest, bool) {
@@ -282,8 +247,7 @@ func (a *App) applyGitReviewSnapshot(generation int, snapshot *review.ReviewSnap
 		s.freshness = git.ReviewUnknown
 	}
 	s.view, s.backView, s.evidence = "Diff", "", nil
-	s.source, s.sources = nil, make(map[string]*editor.State)
-	s.scroll, s.fileScroll = [4]ui.ScrollState{}, ui.ScrollState{}
+	s.resetEditorSources()
 	if snapshot.File(s.fileID) == nil {
 		s.fileID = ""
 		if len(snapshot.Files) > 0 {
@@ -343,151 +307,6 @@ func (a *App) checkGitReview() {
 			}
 		})
 	}()
-}
-
-func (a *App) startGitReviewAnalysis() {
-	s := &a.git.review
-	if !a.matchesGitReview(s.generation) || s.snapshot == nil || s.loading || s.job != nil || len(s.snapshot.Files) == 0 {
-		return
-	}
-	if s.checkStop != nil {
-		s.checkStop()
-		s.checkStop = nil
-	}
-	s.checking = false
-	s.checkSeq++
-	s.generation++
-	s.task = review.Task{ID: fmt.Sprintf("review-%d-%d", time.Now().UnixNano(), s.generation), SnapshotID: s.snapshot.ID, Owner: s.snapshot.Request.Owner, Generation: s.generation}
-	opts := claude.ReviewOptions{Model: a.chatModel(a.chatByID(s.task.Owner.ChatID)), ClaudePath: a.cfg.ClaudePath}
-	if chat := a.chatByID(s.task.Owner.ChatID); chat != nil {
-		opts.Effort = chat.meta.Effort
-	}
-	s.status, s.err, s.notice = "running", "", ""
-	ctx := a.runCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	job, err := startGitReviewJob(ctx, claude.ReviewRequest{Task: s.task, Snapshot: *s.snapshot}, opts)
-	if err != nil {
-		s.status, s.err = "failed", err.Error()
-		return
-	}
-	if job.Task() != s.task {
-		job.Cancel()
-		s.status, s.err = "failed", "分析任务归属不匹配"
-		return
-	}
-	s.job = job
-	go func() {
-		for event := range job.Events() {
-			a.submit(func() { a.applyGitReviewEvent(event) })
-		}
-	}()
-}
-
-func (a *App) cancelGitReviewAnalysis() {
-	s := &a.git.review
-	if s.job != nil && s.status != "canceling" {
-		s.status = "canceling"
-		s.job.Cancel()
-	}
-}
-
-func (a *App) applyGitReviewEvent(event claude.ReviewEvent) {
-	s := &a.git.review
-	if !a.matchesGitReview(event.Task.Generation) || event.Task != s.task || s.snapshot == nil || event.Task.SnapshotID != s.snapshot.ID || event.Task.Owner != s.snapshot.Request.Owner || s.job == nil {
-		return
-	}
-	if event.Status == "running" {
-		return
-	}
-	if s.status == "canceling" {
-		s.status, s.job = "canceled", nil
-		return
-	}
-	s.job = nil
-	s.status, s.err = event.Status, event.Error
-	if event.Status != "completed" {
-		return
-	}
-	if event.Result == nil || event.Result.Task != s.task {
-		s.status, s.err = "failed", "分析结果归属不匹配"
-		return
-	}
-	if err := review.ValidateResult(*s.snapshot, *event.Result); err != nil {
-		s.status, s.err = "failed", err.Error()
-		return
-	}
-	s.result = event.Result
-	s.selected = make(map[string]bool)
-	s.notice = "讲解与问题已就绪"
-}
-
-func (s *gitReviewState) currentFile() *gitReviewFile {
-	if s.snapshot == nil || s.snapshot.File(s.fileID) == nil {
-		return nil
-	}
-	if f := s.files[s.fileID]; f != nil {
-		return f
-	}
-	f := s.snapshot.File(s.fileID)
-	v := &gitReviewFile{note: f.Omission}
-	patches, err := editor.ParsePatch(f.Patch)
-	if err == nil && len(patches) == 1 && len(patches[0].Hunks) > 0 {
-		v.diff = newGitDiffState()
-		v.diff.LineSelection = true
-		v.diff.SetPatch(patches[0])
-		v.lines = gitReviewLineMap(patches[0])
-	} else if v.note == "" {
-		if f.Old.Binary || f.New.Binary {
-			v.note = "二进制文件，仅显示元数据"
-		} else if err != nil {
-			v.note = "此 patch 无法完整显示：" + err.Error()
-		} else {
-			v.note = "没有文本差异；请查看路径、状态与文件模式"
-		}
-	}
-	if s.files == nil {
-		s.files = make(map[string]*gitReviewFile)
-	}
-	s.files[s.fileID] = v
-	return v
-}
-
-func (a *App) showGitReviewEvidence(e review.EvidenceRef) bool {
-	s := &a.git.review
-	if s.snapshot == nil {
-		return false
-	}
-	if err := s.snapshot.ValidateEvidence(e); err != nil {
-		s.err = err.Error()
-		return false
-	}
-	s.fileID, s.source = e.FileID, nil
-	f := s.currentFile()
-	sel, err := f.lines.selection(e)
-	if err == nil && f.diff != nil && gitReviewCanRevealSelection(f.diff, sel) {
-		gitReviewGoToSelection(f.diff, sel)
-	} else {
-		if s.sources == nil {
-			s.sources = make(map[string]*editor.State)
-		}
-		source := s.sources[e.ID]
-		if source == nil {
-			source, err = gitReviewEvidenceSource(s.snapshot, e)
-			if err != nil {
-				s.err = err.Error()
-				return false
-			}
-			s.sources[e.ID] = source
-		}
-		s.source = source
-	}
-	if s.view != "Diff" {
-		s.backView = s.view
-	}
-	s.view, s.evidence, s.err = "Diff", &e, ""
-	return true
 }
 
 func (a *App) gitReviewDraftChat() *chatState {

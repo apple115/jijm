@@ -25,7 +25,7 @@ func openHostRepairDocs(t *testing.T, dir string) *localDocsService {
 
 func runHostRepair(t *testing.T, svc *localDocsService) (hostBindingRepairCounts, error) {
 	t.Helper()
-	_ = os.Remove(svc.hostBindingRepairMarkerPath())
+	_ = os.Remove(svc.HostBindingRepairMarkerPath())
 	return svc.RepairClientHostBindings()
 }
 
@@ -64,17 +64,17 @@ func seedHostRepairBinding(t *testing.T, svc *localDocsService, kind, id, device
 
 func chatRowHostID(t *testing.T, svc *localDocsService, id string) string {
 	t.Helper()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	if chat := svc.workspace.Chats[id]; chat != nil {
-		return chat.HostID
+	if ws := svc.WorkspaceDoc(); ws != nil {
+		if chat := ws.Chats[id]; chat != nil {
+			return chat.HostID
+		}
 	}
 	return ""
 }
 
 func readHostRepairReport(t *testing.T, svc *localDocsService) hostBindingRepairReport {
 	t.Helper()
-	raw, err := os.ReadFile(svc.hostBindingRepairReportPath())
+	raw, err := os.ReadFile(svc.HostBindingRepairReportPath())
 	if err != nil {
 		t.Fatalf("read host binding repair report: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestHostBindingRepairMarkerSkipsSecondStart(t *testing.T) {
 	if err != nil || counts.Repaired != 1 {
 		t.Fatalf("first run counts = %+v, err %v", counts, err)
 	}
-	marker, err := os.ReadFile(svc.hostBindingRepairMarkerPath())
+	marker, err := os.ReadFile(svc.HostBindingRepairMarkerPath())
 	if err != nil {
 		t.Fatalf("read marker: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestHostBindingRepairMarkerSkipsSecondStart(t *testing.T) {
 	if err := json.Unmarshal(marker, &recorded); err != nil {
 		t.Fatalf("decode marker: %v", err)
 	}
-	if recorded.Counts.Repaired != 1 || recorded.ReportPath != svc.hostBindingRepairReportPath() {
+	if recorded.Counts.Repaired != 1 || recorded.ReportPath != svc.HostBindingRepairReportPath() {
 		t.Fatalf("marker = %+v", recorded)
 	}
 	if err := svc.Close(); err != nil {
@@ -308,7 +308,7 @@ func TestHostBindingRepairMarkerSkipsSecondStart(t *testing.T) {
 	if got := chatRowHostID(t, svc, "d1196576"); got != hostRepairLocalHost {
 		t.Fatalf("chat host_id after restart = %q, want %q", got, hostRepairLocalHost)
 	}
-	after, err := os.ReadFile(svc.hostBindingRepairMarkerPath())
+	after, err := os.ReadFile(svc.HostBindingRepairMarkerPath())
 	if err != nil {
 		t.Fatalf("read marker after restart: %v", err)
 	}

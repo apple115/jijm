@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/host"
 	"jijm/internal/remote"
@@ -101,12 +102,33 @@ func (s localChatSession) Commands() ([]claude.SlashCommand, bool, string) {
 }
 
 func (s localChatSession) Caps() chatSessionCaps {
-	return chatSessionCaps{
-		LiveModel:      true,
-		LiveEffort:     true,
-		LivePermission: true,
-		Commands:       true,
+	// Model, effort, permission and slash commands are Claude wire features.
+	// agy bridges interactive tool permissions over ACP; other engines keep
+	// the base text/stop/continue scope.
+	if s.chat == nil {
+		return chatSessionCaps{
+			LiveModel:      true,
+			LiveEffort:     true,
+			LivePermission: true,
+			Commands:       true,
+		}
 	}
+	switch chatEngineID(s.chat.meta) {
+	case chatengine.Claude:
+		return chatSessionCaps{
+			LiveModel:      true,
+			LiveEffort:     true,
+			LivePermission: true,
+			Commands:       true,
+		}
+	case chatengine.Agy, chatengine.Codex:
+		return chatSessionCaps{
+			LiveModel:      true,
+			LiveEffort:     true,
+			LivePermission: true,
+		}
+	}
+	return chatSessionCaps{}
 }
 
 func (s localChatSession) Online() (bool, string) {

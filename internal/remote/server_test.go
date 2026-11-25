@@ -70,6 +70,7 @@ type fakeBackend struct {
 	snapshot     Snapshot
 	chats        map[string]ChatSnapshot
 	chatErr      error
+	chatCalls    int
 	sendErr      error
 	sends        []sendCall
 	newID        string
@@ -281,6 +282,7 @@ func (b *fakeBackend) Snapshot() Snapshot {
 func (b *fakeBackend) Chat(chatID string) (ChatSnapshot, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.chatCalls++
 	if b.chatErr != nil {
 		return ChatSnapshot{}, b.chatErr
 	}
@@ -289,6 +291,22 @@ func (b *fakeBackend) Chat(chatID string) (ChatSnapshot, error) {
 		return ChatSnapshot{}, ErrUnknownChat
 	}
 	return chat, nil
+}
+
+func (b *fakeBackend) ChatVersion(chatID string) uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	chat, ok := b.chats[chatID]
+	if !ok {
+		return 0
+	}
+	return chat.Version
+}
+
+func (b *fakeBackend) chatCallCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.chatCalls
 }
 
 func (b *fakeBackend) SubscribeChat(chatID string) error {
@@ -478,6 +496,18 @@ func (b *fakeBackend) SetChatPermission(chatID, value string) error {
 	return nil
 }
 
+func (b *fakeBackend) SetChatEngine(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	settings, ok := b.settings[chatID]
+	if !ok {
+		return ErrUnknownChat
+	}
+	settings.Engine = value
+	b.settings[chatID] = settings
+	return nil
+}
+
 func (b *fakeBackend) Host() host.Host {
 	return fakeBackendHost{b: b}
 }
@@ -488,9 +518,9 @@ func (h fakeBackendHost) ID() string { return "fake" }
 func (h fakeBackendHost) Caps() host.Caps {
 	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
 }
-func (h fakeBackendHost) Git() host.Git           { return fakeBackendGit{b: h.b} }
-func (h fakeBackendHost) Files() host.Files       { return fakeBackendFiles{b: h.b} }
-func (h fakeBackendHost) GitHub() host.GitHub     { return fakeBackendGitHub{b: h.b} }
+func (h fakeBackendHost) Git() host.Git                           { return fakeBackendGit{b: h.b} }
+func (h fakeBackendHost) Files() host.Files                       { return fakeBackendFiles{b: h.b} }
+func (h fakeBackendHost) GitHub() host.GitHub                     { return fakeBackendGitHub{b: h.b} }
 func (h fakeBackendHost) Terminal() host.Terminal                 { return fakeBackendTerminal{} }
 func (h fakeBackendHost) ProjectTerminals() host.ProjectTerminals { return nil }
 

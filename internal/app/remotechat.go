@@ -97,8 +97,9 @@ type remoteChatLink struct {
 	// only evidence an unopened chat's turn runs. It dies with the
 	// connection: leaving online or closing the link clears it, so a dead
 	// link can never spin a row.
-	hostChats map[string]remote.ChatSummary
-	closed    bool
+	hostChats          map[string]remote.ChatSummary
+	closed             bool
+	restartUnsupported bool
 
 	// hostHello, hostAPI and hostDomains are what the host announced in its
 	// hello event. A panel reads them from a git goroutine, so they are
@@ -491,7 +492,7 @@ func (l *remoteChatLink) openClient(ctx context.Context, cfg remote.ClientConfig
 		}
 		return transport.OpenClient(ctx, cfg)
 	}
-	return l.mgr.cfg.dial(ctx, cfg)
+	return l.mgr.Config().Dial(ctx, cfg)
 }
 
 // run is the host link's connection loop: dial with backoff, then keep the
@@ -500,8 +501,8 @@ func (l *remoteChatLink) openClient(ctx context.Context, cfg remote.ClientConfig
 // dial. A successful connection resets the ladder, exactly like the sync
 // worker.
 func (l *remoteChatLink) run(ctx context.Context) {
-	cfg := l.mgr.cfg
-	backoff := cfg.initialBackoff
+	cfg := l.mgr.Config()
+	backoff := cfg.InitialBackoff
 	gen := 0
 	failed := false
 	for {
@@ -516,14 +517,14 @@ func (l *remoteChatLink) run(ctx context.Context) {
 		if !failed {
 			l.postState(remoteChatConnecting, "")
 		}
-		clientCfg, err := remoteChatClientConfig(l.record, cfg.dialTimeout)
+		clientCfg, err := remoteChatClientConfig(l.record, cfg.DialTimeout)
 		if err != nil {
 			failed = true
 			l.postState(remoteChatOffline, err.Error())
 			if !l.wait(ctx, backoff) {
 				return
 			}
-			backoff = nextRemoteHostBackoff(backoff, cfg.maxBackoff)
+			backoff = nextRemoteHostBackoff(backoff, cfg.MaxBackoff)
 			continue
 		}
 		client, err := l.openClient(ctx, clientCfg)
@@ -536,10 +537,10 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			if !l.wait(ctx, backoff) {
 				return
 			}
-			backoff = nextRemoteHostBackoff(backoff, cfg.maxBackoff)
+			backoff = nextRemoteHostBackoff(backoff, cfg.MaxBackoff)
 			continue
 		}
-		backoff = cfg.initialBackoff
+		backoff = cfg.InitialBackoff
 		failed = false
 		gen++
 		l.postOpen(client, gen)
@@ -554,7 +555,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			if !l.wait(ctx, backoff) {
 				return
 			}
-			backoff = nextRemoteHostBackoff(backoff, cfg.maxBackoff)
+			backoff = nextRemoteHostBackoff(backoff, cfg.MaxBackoff)
 			continue
 		}
 		cause := l.serve(ctx, client, gen, &opened)
@@ -575,7 +576,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 		if !l.wait(ctx, backoff) {
 			return
 		}
-		backoff = nextRemoteHostBackoff(backoff, cfg.maxBackoff)
+		backoff = nextRemoteHostBackoff(backoff, cfg.MaxBackoff)
 	}
 }
 
@@ -685,6 +686,7 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		}
 		l.gen = gen
 		l.state = remoteChatOnline
+		l.restartUnsupported = false
 		l.lastErr = ""
 		l.projectedChatID = ""
 		l.version = 0

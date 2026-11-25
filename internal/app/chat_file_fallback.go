@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // filesFallback is a chat link's bounded suffix search when the path joined
@@ -85,7 +83,7 @@ func (a *App) applyChatFileFallback(fb *filesFallback) {
 		a.beginFilesNavigation(filesRequest{
 			target: req.target, file: fb.hits[0].Path, line: req.line,
 			link: req.link, git: req.git, fallbackDone: true,
-			notice: chatFileMatchedNotice(fb, req.target.root),
+			notice: chatFileMatchedNotice(fb, req.target.Root),
 		})
 	default:
 		w := &a.files.workspace
@@ -94,13 +92,13 @@ func (a *App) applyChatFileFallback(fb *filesFallback) {
 		a.files.loading = false
 		// The missing file's parent may not exist. Browsing returns to the
 		// chat's root, which is where the search ran.
-		a.files.req.file, a.files.req.dir = "", req.target.root
+		a.files.req.file, a.files.req.dir = "", req.target.Root
 		w.searchSeq++
 		w.searching, w.searched = false, true
 		w.searchErr = ""
 		w.hits, w.limited, w.skipped = fb.hits, fb.limited, 0
 		w.selected, w.resultRow = -1, -1
-		w.results.ScrollTo(0, ui.Start)
+		w.scrollResultsTop()
 		a.files.notice = chatFileCandidatesNotice(fb)
 	}
 }

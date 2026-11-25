@@ -25,13 +25,6 @@ import (
 	"jijm/internal/claude"
 )
 
-// BotTurnResult is one turn on the bot chat's sidecar: the assistant text the
-// bot run reports and the SDK session the chat is using after the turn.
-type BotTurnResult struct {
-	Reply     string
-	SessionID string
-}
-
 // botEventTurn is one queued engine event batch. It is created off the UI
 // thread and then owned by the UI thread; the runtime waits on done.
 type botEventTurn struct {
@@ -135,6 +128,10 @@ func botRecentConversationText(c *chatState) string {
 			role = "User"
 		case ChatAssistant:
 			role = "Assistant"
+			text = claude.StripDSML(text)
+			if text == "" {
+				continue
+			}
 		default:
 			continue
 		}

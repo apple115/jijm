@@ -71,7 +71,7 @@ func newBotToolFixture(t *testing.T) *botToolFixture {
 
 	a.chats = []*chatState{bot, work, person, other}
 	a.activeChatID = bot.meta.ID
-	metas := a.chatMetas()
+	metas := a.ChatMetas()
 	if _, err := SaveChats(context.Background(), store, metas, 1, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -794,5 +794,47 @@ func TestResolveBotToolScopeUsesTheChatsBot(t *testing.T) {
 	a.chats = append(a.chats, ghost)
 	if _, err := a.resolveBotToolScope(ghost.meta.ID); !errors.Is(err, ErrBotToolScope) {
 		t.Fatalf("a deleted bot's tool call error = %v, want scope refusal", err)
+	}
+}
+
+func TestParseBotToolArgumentAliases(t *testing.T) {
+	created, err := parseBotToolChatNewArgs(json.RawMessage(`{"title":"新任务","message":"目标：跑通单测"}`))
+	if err != nil {
+		t.Fatalf("chat_new message alias failed: %v", err)
+	}
+	if created.Title != "新任务" || created.Brief != "目标：跑通单测" {
+		t.Fatalf("chat_new parsed = %+v", created)
+	}
+
+	sent, err := parseBotToolChatSendArgs(json.RawMessage(`{"chat_id":"abcdef12","message":"继续下一步"}`))
+	if err != nil {
+		t.Fatalf("chat_send message alias failed: %v", err)
+	}
+	if sent.ChatID != "abcdef12" || sent.Text != "继续下一步" {
+		t.Fatalf("chat_send parsed = %+v", sent)
+	}
+
+	arch, err := parseBotToolChatArchiveArgs(json.RawMessage(`{"chat_id":"ABCDEF12"}`))
+	if err != nil {
+		t.Fatalf("chat_archive chat_id alias failed: %v", err)
+	}
+	if len(arch.ChatIDs) != 1 || arch.ChatIDs[0] != "ABCDEF12" {
+		t.Fatalf("chat_archive parsed = %+v", arch)
+	}
+
+	rem, err := parseBotToolRememberArgs(json.RawMessage(`{"kind":"note","content":"偏好简短汇报"}`))
+	if err != nil {
+		t.Fatalf("remember content alias failed: %v", err)
+	}
+	if rem.Text != "偏好简短汇报" {
+		t.Fatalf("remember parsed = %+v", rem)
+	}
+
+	hist, _, err := parseBotToolHistoryArgs(json.RawMessage(`{"query":"login"}`))
+	if err != nil {
+		t.Fatalf("history_search query alias failed: %v", err)
+	}
+	if hist.Terms != "login" {
+		t.Fatalf("history_search parsed = %+v", hist)
 	}
 }

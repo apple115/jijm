@@ -1,19 +1,10 @@
 import PencilKit
 import SwiftUI
 
-/// The sketch tab of the right-hand panel (spec 16.1): a 44 pt page header,
-/// the paper fitted to the panel, one compact tool row and the send-card
-/// placeholder. Expanding hands the same page to the full-screen editor.
-///
-/// The panel reads `SketchStore`, so when it leaves the view tree (panel
-/// closed or another tab selected) the canvas goes with it and PencilKit's
-/// views are dismantled (spec 16.4).
 struct SketchPanelView: View {
     let chat: ChatSummary?
     let store: SketchStore
-    /// The page header's page name opens the pages sheet.
     var onOpenPages: () -> Void
-    /// The header's expand control opens the full-screen editor.
     var onExpand: () -> Void
 
     @AppStorage("jijm.sketch.grid") private var gridVisible = true
@@ -36,7 +27,7 @@ struct SketchPanelView: View {
         .background(Theme.background)
         .sketchToolSync(controller)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("pad.rail.sketch")
+        .accessibilityIdentifier("pad.tool.sketch.panel")
         .task(id: store.notice) {
             guard let notice = store.notice else { return }
             let seconds = min(10, 4 + Double(notice.count) / 20)
@@ -141,8 +132,6 @@ struct SketchPanelView: View {
         }
     }
 
-    /// Pencil only after a Pencil has actually been seen; the simulator and
-    /// finger-only use keep the any-input fallback (spec 6.3).
     private var drawingPolicy: PKCanvasViewDrawingPolicy {
         pencilSeen && !fingerDrawingEnabled ? .pencilOnly : .anyInput
     }
@@ -254,8 +243,6 @@ struct SketchPanelView: View {
         .accessibilityLabel("重做")
     }
 
-    /// Shapes, text, grid and the finger-drawing fallback live one level down,
-    /// so the row itself stays inside the panel's width (spec 16.1).
     private var overflowButton: some View {
         Menu {
             ForEach([SketchTool.rectangle, .ellipse, .arrow, .text]) { tool in
@@ -301,8 +288,6 @@ struct SketchPanelView: View {
     }
 }
 
-/// The disabled send-card skeleton (Task 4 fills it in). The panel and the
-/// full-screen editor show the same card so sending will land in one place.
 struct SketchSendCard: View {
     let chat: ChatSummary?
 

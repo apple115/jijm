@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"jijm/internal/core"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,7 +53,7 @@ func newArchiveFixtureOn(t *testing.T, store DocStore) *archiveFixture {
 
 	a.chats = []*chatState{done, running, bot}
 	a.activeChatID = done.meta.ID
-	metas := a.chatMetas()
+	metas := a.ChatMetas()
 	_, version, err := LoadChats(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
@@ -159,6 +160,7 @@ func TestArchivePolicyRefusesRunningWaitingAndBotChats(t *testing.T) {
 
 	f.running.sending = false
 	f.running.items = []ChatItem{{ID: "q1", Kind: ChatPermission, PermissionState: permissionPending}}
+	f.running.touchItems()
 	if why := f.app.chatArchiveBlockedReason(f.running); !strings.Contains(why, "waiting") {
 		t.Fatalf("waiting reason %q", why)
 	}
@@ -167,6 +169,7 @@ func TestArchivePolicyRefusesRunningWaitingAndBotChats(t *testing.T) {
 	}
 
 	f.running.items = nil
+	f.running.touchItems()
 	f.app.runs = []Run{{ID: "r1", ChatID: f.running.meta.ID, State: "live", Status: "working"}}
 	if why := f.app.chatArchiveBlockedReason(f.running); !strings.Contains(why, "worker") {
 		t.Fatalf("live run reason %q", why)
@@ -213,7 +216,7 @@ func TestArchiveStateSurvivesReload(t *testing.T) {
 	reloaded.loadChats()
 	drainPosts(t, posted)
 	if c := reloaded.chatByID(f.done.meta.ID); c == nil || !chatArchived(c) {
-		t.Fatalf("reload lost the archive state: %+v", reloaded.chatMetas())
+		t.Fatalf("reload lost the archive state: %+v", reloaded.ChatMetas())
 	}
 	if ids := chatIDsOf(reloaded.archivedChats()); len(ids) != 1 || ids[0] != f.done.meta.ID {
 		t.Fatalf("reloaded archive list %v", ids)
@@ -468,7 +471,7 @@ func TestArchiveSurvivesRealDocumentRestart(t *testing.T) {
 
 	c := restarted.chatByID(f.done.meta.ID)
 	if c == nil || !chatArchived(c) {
-		t.Fatalf("restart lost the archive: %+v", restarted.chatMetas())
+		t.Fatalf("restart lost the archive: %+v", restarted.ChatMetas())
 	}
 	if groupChatIDs(restarted.sidebarProjectGroups())[f.done.meta.ID] {
 		t.Fatal("a restarted archived chat is in the sidebar")
@@ -498,8 +501,8 @@ func TestArchiveSurvivesRemoteChatAdoption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local := f.app.chatMetas()
-	merged, _ := mergeDocList(f.app.chatsBaseline, local, remote, chatID, sameChat)
+	local := f.app.ChatMetas()
+	merged, _ := core.MergeDocList(f.app.chatsBaseline, local, remote, chatID, sameChat)
 	f.app.adoptChatMetas(merged, local)
 
 	if c := f.app.chatByID(f.done.meta.ID); c == nil || !chatArchived(c) {

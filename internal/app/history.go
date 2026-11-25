@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
-	"unicode/utf16"
 
+	"jijm/internal/chatengine"
 	"jijm/internal/transcript"
 )
 
@@ -45,89 +43,11 @@ func missingHistory(err error) error {
 	return fmt.Errorf("%w: %v", errHistoryMissing, err)
 }
 
-// claudeConfigDir is where Claude Code keeps its projects and session
-// files. CLAUDE_CONFIG_DIR wins, matching the CLI.
-func claudeConfigDir() string {
-	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
-		return dir
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".claude")
-}
-
-// projectDirMax is the longest sanitized name Claude Code uses as-is. Longer
-// names are cut to this many characters and get a hash suffix.
-const projectDirMax = 200
-
-// encodeProjectDir is Claude Code's project directory name for a cwd. Every
-// UTF-16 code unit outside [A-Za-z0-9] becomes "-", so
-// /Users/apple115/Develop/jijm becomes -Users-apple115-Develop-jijm,
-// "My Project.v1_中文" becomes My-Project-v1---, and an emoji (a surrogate
-// pair in JavaScript) becomes "--". Claude Code 2.1.308 caps the name at 200
-// characters and appends "-" plus a base36 hash of the full path; the same
-// suffix is needed here or a long project has no transcript directory.
-func encodeProjectDir(path string) string {
-	path = filepath.Clean(path)
-	if path == "." || path == "" {
-		return ""
-	}
-	name := projectDirName(path)
-	if len(name) <= projectDirMax {
-		return name
-	}
-	return name[:projectDirMax] + "-" + strconv.FormatInt(projectDirHash(path), 36)
-}
-
-// projectDirName replaces every UTF-16 code unit outside [A-Za-z0-9] with
-// "-". It works on code units rather than runes because JavaScript does:
-// charCodeAt sees an astral character as two surrogate halves, so the 200
-// character limit counts them twice and each half becomes its own dash.
-func projectDirName(path string) string {
-	units := utf16.Encode([]rune(path))
-	name := make([]byte, len(units))
-	for i, unit := range units {
-		switch {
-		case unit >= 'a' && unit <= 'z',
-			unit >= 'A' && unit <= 'Z',
-			unit >= '0' && unit <= '9':
-			name[i] = byte(unit)
-		default:
-			name[i] = '-'
-		}
-	}
-	return string(name)
-}
-
-// projectDirHash is the 31-hash Claude Code applies to the path for the
-// suffix, over UTF-16 code units as JavaScript's charCodeAt does. Arithmetic
-// wraps at 32 bits and the absolute value is formatted, matching
-// Math.abs(hash).toString(36).
-func projectDirHash(path string) int64 {
-	var h int32
-	for _, unit := range utf16.Encode([]rune(path)) {
-		h = (h << 5) - h + int32(unit)
-	}
-	if h < 0 {
-		return -int64(h)
-	}
-	return int64(h)
-}
-
-// localProjectDir is the projects directory Claude Code made for a local cwd.
-// The CLI encodes process.cwd(), which is the physical path, so a project
-// reached through a symlink (/tmp points at /private/tmp on macOS) must be
-// resolved before encoding. A path that cannot be resolved keeps the form it
-// was given.
-func localProjectDir(config, cwd string) string {
-	physical := cwd
-	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
-		physical = resolved
-	}
-	return filepath.Join(config, "projects", encodeProjectDir(physical))
-}
+var (
+	claudeConfigDir  = transcript.ClaudeConfigDir
+	encodeProjectDir = transcript.EncodeProjectDir
+	localProjectDir  = transcript.ClaudeProjectDir
+)
 
 // historyItem is one replay request resolved on the UI thread before the
 // file read. The fields are plain data; the goroutine never touches App.
@@ -154,6 +74,11 @@ type historyItem struct {
 // chat and one whose project was missing may replay even with live rows.
 func (a *App) beginChatHistory(c *chatState) *historyItem {
 	if c == nil || c.meta.SessionID == "" || !historyEligible(c) {
+		return nil
+	}
+	// The replay reads a Claude Code transcript; another engine's native
+	// session has its own history and the chat document already holds rows.
+	if chatEngineID(c.meta) != chatengine.Claude {
 		return nil
 	}
 	if a.historyTried == nil {

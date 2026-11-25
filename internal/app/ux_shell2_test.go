@@ -139,18 +139,18 @@ func TestRunAgePairsRelativeWithAbsoluteTime(t *testing.T) {
 		CreatedMS:  uint64(created.UnixMilli()),
 		FinishedMS: uint64(created.Add(2 * time.Hour).UnixMilli()),
 	}
-	if got := r.age(created.Add(90 * time.Minute)); got != "1h" {
+	if got := runAge(r, created.Add(90*time.Minute)); got != "1h" {
 		t.Fatalf("age = %q, want 1h", got)
 	}
-	tip := r.ageTip()
+	tip := runAgeTip(r)
 	if !strings.Contains(tip, "创建于 2026-11-09 12:00:00") ||
 		!strings.Contains(tip, "结束于 2026-11-09 14:00:00") {
 		t.Fatalf("age tip = %q", tip)
 	}
-	if got := (Run{}).age(time.Now()); got != "" {
+	if got := runAge(Run{}, time.Now()); got != "" {
 		t.Fatalf("a run without a creation time has age %q", got)
 	}
-	if got := (Run{}).ageTip(); got != "" {
+	if got := runAgeTip(Run{}); got != "" {
 		t.Fatalf("a run without a creation time has tip %q", got)
 	}
 
@@ -216,7 +216,7 @@ func TestFilesDisabledControlsShowReasons(t *testing.T) {
 		return tt
 	}
 	root := filesRequest{
-		target: filesTarget{key: "run:1", root: "/srv/app"},
+		target: filesTarget{Key: "run:1", Root: "/srv/app"},
 		dir:    "/srv/app",
 	}
 	listing := filesData{dir: "/srv/app", entries: []pathEntry{{Name: "README.md"}}}

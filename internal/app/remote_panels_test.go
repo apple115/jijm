@@ -248,9 +248,9 @@ func (h remotePanelTestHost) ID() string { return "panel-test" }
 func (h remotePanelTestHost) Caps() host.Caps {
 	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
 }
-func (h remotePanelTestHost) Git() host.Git           { return remotePanelTestGit{b: h.b} }
-func (h remotePanelTestHost) Files() host.Files       { return remotePanelTestFiles{b: h.b} }
-func (h remotePanelTestHost) GitHub() host.GitHub     { return remoteGitFilesGitHub{} }
+func (h remotePanelTestHost) Git() host.Git                           { return remotePanelTestGit{b: h.b} }
+func (h remotePanelTestHost) Files() host.Files                       { return remotePanelTestFiles{b: h.b} }
+func (h remotePanelTestHost) GitHub() host.GitHub                     { return remoteGitFilesGitHub{} }
 func (h remotePanelTestHost) Terminal() host.Terminal                 { return remoteGitFilesTerminal{} }
 func (h remotePanelTestHost) ProjectTerminals() host.ProjectTerminals { return nil }
 
@@ -957,8 +957,8 @@ func newRemotePanelTestFixture(t *testing.T, addr ...string) *remotePanelTestFix
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 
 	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
-		reconcileEvery: time.Hour,
-		dialTimeout:    250 * time.Millisecond,
+		ReconcileEvery: time.Hour,
+		DialTimeout:    250 * time.Millisecond,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := mgr.start(ctx); err != nil {

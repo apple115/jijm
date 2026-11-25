@@ -33,6 +33,7 @@ final class ComposerDictation {
     }
 
     private(set) var phase: Phase = .idle
+    private(set) var languageLabel = ""
     private var sessionID: UUID?
     private var draft: DictationDraft?
     private var recognizer: SFSpeechRecognizer?
@@ -48,7 +49,11 @@ final class ComposerDictation {
         }
     }
 
-    func start(draft text: String, onTranscript: @escaping (String) -> Void) {
+    func start(
+        draft text: String,
+        language: String,
+        onTranscript: @escaping (String) -> Void
+    ) {
         guard !isActive else { return }
         let id = UUID()
         sessionID = id
@@ -73,7 +78,7 @@ final class ComposerDictation {
                 self.reset(error: "请在设置中允许 jijm 使用语音识别")
                 return
             }
-            self.beginCapture(id: id, onTranscript: onTranscript)
+            self.beginCapture(id: id, language: language, onTranscript: onTranscript)
         }
     }
 
@@ -99,8 +104,20 @@ final class ComposerDictation {
         reset()
     }
 
-    private func beginCapture(id: UUID, onTranscript: @escaping (String) -> Void) {
-        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
+    private func beginCapture(
+        id: UUID,
+        language: String,
+        onTranscript: @escaping (String) -> Void
+    ) {
+        let identifier = DictationLanguage.resolveIdentifier(
+            choice: language,
+            keyboardLanguage: KeyboardLanguage.current,
+            deviceLanguage: Locale.current.identifier,
+            supported: SFSpeechRecognizer.supportedLocales().map(\.identifier)
+        )
+        languageLabel = DictationLanguage.label(for: identifier)
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: identifier)),
+              recognizer.isAvailable else {
             reset(error: "语音识别暂不可用")
             return
         }
@@ -172,6 +189,7 @@ final class ComposerDictation {
 
     private func reset(error: String? = nil) {
         sessionID = nil
+        languageLabel = ""
         finishTimeout?.cancel()
         finishTimeout = nil
         stopCapture()

@@ -107,8 +107,8 @@ func TestGitChangeRowOpensFileInFilesPanel(t *testing.T) {
 	if a.files.workspace.document.path != "/workspace/src/routes.go" {
 		t.Errorf("document = %q after the read", a.files.workspace.document.path)
 	}
-	if a.files.workspace.document.target.on != "box" {
-		t.Errorf("document machine = %q", a.files.workspace.document.target.on)
+	if a.files.workspace.document.target.On != "box" {
+		t.Errorf("document machine = %q", a.files.workspace.document.target.On)
 	}
 }
 
@@ -149,10 +149,10 @@ func TestGitChangeRowOpensUnderWorktreeTarget(t *testing.T) {
 		t.Errorf("read op = %+v, want the worktree root", op)
 	}
 	gitNextPosted(t, posted)()
-	if a.files.req.target.root != "/workspace/wt/topic" {
-		t.Errorf("Files root = %q, want the worktree", a.files.req.target.root)
+	if a.files.req.target.Root != "/workspace/wt/topic" {
+		t.Errorf("Files root = %q, want the worktree", a.files.req.target.Root)
 	}
-	if up, ok := filesUpPath(a.files.req.target.root, op.Path); !ok || up != "/workspace/wt/topic/src" {
+	if up, ok := filesUpPath(a.files.req.target.Root, op.Path); !ok || up != "/workspace/wt/topic/src" {
 		t.Errorf("up from the opened file = %q ok=%v, want inside the worktree", up, ok)
 	}
 }
@@ -193,14 +193,14 @@ func TestGitFileBindingFollowsGitTarget(t *testing.T) {
 		t.Fatalf("binding survived the Git target change: %+v", a.files.gitFile)
 	}
 	target, ok = a.filesTarget()
-	if !ok || target.root != "/workspace" {
+	if !ok || target.Root != "/workspace" {
 		t.Fatalf("filesTarget = %+v ok=%v, want the selection's project root", target, ok)
 	}
 
 	// The Files panel reloads onto the selection's root, not the stale one.
 	a.ensureFilesLoaded()
-	if a.files.req.target.root != "/workspace" ||
-		a.files.req.target.key == binding.filesTarget().key {
+	if a.files.req.target.Root != "/workspace" ||
+		a.files.req.target.Key == binding.filesTarget().Key {
 		t.Errorf("Files request = %+v, want the project root", a.files.req.target)
 	}
 	if a.files.req.git != nil {

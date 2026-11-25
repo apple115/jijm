@@ -76,20 +76,20 @@ func TestInspectorFilesFakeListingAndRead(t *testing.T) {
 			"README.md\ngo.mod\ngo.sum\nmain.go\n"),
 		readText: "# jijm\n\nA native shell for hc workers.\n",
 	}
-	listReq := filesRequest{target: target, dir: target.root}
+	listReq := filesRequest{target: target, dir: target.Root}
 	list := fetchFiles(context.Background(), fake, listReq)
 	if list.err != "" || len(list.entries) == 0 {
 		t.Fatalf("fake listing = %+v", list)
 	}
 	fake.execRes = okExec(`{"text":"# jijm\n\nA native shell for hc workers.\n","size":39,"revision":"fixture"}`)
-	fileReq := filesRequest{target: target, file: target.root + "/README.md"}
+	fileReq := filesRequest{target: target, file: target.Root + "/README.md"}
 	file := fetchFiles(context.Background(), fake, fileReq)
 	if file.err != "" || !strings.Contains(file.text, "# jijm") {
 		t.Fatalf("fake file = %+v", file)
 	}
 
 	a.files.seq = 1
-	a.files.req = filesRequest{seq: 1, target: target, dir: target.root}
+	a.files.req = filesRequest{seq: 1, target: target, dir: target.Root}
 	a.files.loading = true
 	a.applyFilesResult(1, list)
 	tt := ui.NewTester(a.View, 1200, 800)

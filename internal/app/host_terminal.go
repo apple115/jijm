@@ -153,7 +153,7 @@ func (a *App) shellTerminalAddress(ctx context.Context) (string, error) {
 func (a *App) localTerminalHost() *host.LocalHost {
 	return host.NewLocalHost("local", nil, nil, host.Caps{}).
 		WithTerminal(hostTerminalConnector{app: a}).
-		WithProjectTerminals(hostProjectTerminalsBackend{app: a})
+		WithProjectTerminals(a.hostProjectTerminals())
 }
 
 // remoteTerminalHost is one live link's host for terminal attachments: the

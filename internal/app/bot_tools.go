@@ -294,16 +294,6 @@ type botToolBoardGroup struct {
 	Rows  []botToolBoardRow `json:"rows"`
 }
 
-// BotBoardTerminal is one project-scoped terminal projected onto project_board
-// and the bot's scene snapshot.
-type BotBoardTerminal struct {
-	Address string `json:"address"`
-	Name    string `json:"name"`
-	Preset  string `json:"preset,omitempty"`
-	Status  string `json:"status"`
-	Host    string `json:"host,omitempty"`
-}
-
 // botToolBoardResult is the project_board payload.
 type botToolBoardResult struct {
 	ProjectID   string              `json:"project_id"`
@@ -520,11 +510,10 @@ func botToolBoardChat(c *chatState) BoardChat {
 	if c == nil {
 		return BoardChat{}
 	}
-	waiting := false
+	f := c.itemFacts()
 	waitKind := ""
-	if item, ok := firstPendingPrompt(c); ok {
-		waiting = true
-		if len(item.Questions) > 0 {
+	if f.hasPending {
+		if f.pendingIsQuestion {
 			waitKind = "question"
 		} else {
 			waitKind = "permission"
@@ -538,10 +527,10 @@ func botToolBoardChat(c *chatState) BoardChat {
 		BotID:     strings.TrimSpace(c.meta.BotID),
 		UpdatedMS: chatUpdatedMS(c),
 		Running:   c.orchWorking || c.sending,
-		Waiting:   waiting,
+		Waiting:   f.hasPending,
 		WaitKind:  waitKind,
-		Error:     botToolBoardError(c),
-		Turns:     botToolTurnCount(c.items),
+		Error:     f.boardError,
+		Turns:     f.turns,
 	}
 }
 
@@ -565,16 +554,7 @@ func botToolBoardError(c *chatState) string {
 	if c == nil {
 		return ""
 	}
-	if text := strings.TrimSpace(c.orchErr); text != "" {
-		return text
-	}
-	for i := len(c.items) - 1; i >= 0; i-- {
-		item := c.items[i]
-		if item.Kind == ChatNotice && item.IsErr {
-			return strings.TrimSpace(item.Text)
-		}
-	}
-	return ""
+	return c.itemFacts().boardError
 }
 
 // botToolBoardRuns projects the app's runs into the board's run input.
@@ -758,9 +738,10 @@ func botToolRunStates(runs []Run, chatID string) []botToolRunState {
 // botToolChatNewArgs is the decoded chat_new argument object. Images are the
 // already-normalized absolute paths; the bytes are read by preflight.
 type botToolChatNewArgs struct {
-	Title  string   `json:"title"`
-	Brief  string   `json:"brief"`
-	Images []string `json:"images"`
+	Title   string   `json:"title"`
+	Brief   string   `json:"brief"`
+	Message string   `json:"message,omitempty"`
+	Images  []string `json:"images"`
 }
 
 // botToolChatNewResult says where the new chat went, so the bot can tell the
@@ -787,6 +768,9 @@ func parseBotToolChatNewArgs(raw json.RawMessage) (botToolChatNewArgs, error) {
 		return botToolChatNewArgs{}, err
 	}
 	brief := strings.TrimSpace(args.Brief)
+	if brief == "" {
+		brief = strings.TrimSpace(args.Message)
+	}
 	if brief == "" {
 		return botToolChatNewArgs{}, fmt.Errorf("%w: brief is required: state goal, constraints, acceptance and the report wanted back", ErrBotToolPolicy)
 	}
@@ -875,9 +859,10 @@ func (a *App) botToolChatNewImages(scope botToolScope, raw json.RawMessage, imag
 // botToolChatSendArgs is the decoded chat_send argument object. Images are
 // the already-normalized absolute paths; the bytes are read by preflight.
 type botToolChatSendArgs struct {
-	ChatID string   `json:"chat_id"`
-	Text   string   `json:"text"`
-	Images []string `json:"images"`
+	ChatID  string   `json:"chat_id"`
+	Text    string   `json:"text"`
+	Message string   `json:"message,omitempty"`
+	Images  []string `json:"images"`
 }
 
 // botToolChatSendResult reports the appended instruction.
@@ -895,6 +880,9 @@ func parseBotToolChatSendArgs(raw json.RawMessage) (botToolChatSendArgs, error) 
 	}
 	args.ChatID = strings.TrimSpace(args.ChatID)
 	args.Text = strings.TrimSpace(args.Text)
+	if args.Text == "" {
+		args.Text = strings.TrimSpace(args.Message)
+	}
 	if args.ChatID == "" {
 		return botToolChatSendArgs{}, fmt.Errorf("%w: chat_id is required", ErrBotToolPolicy)
 	}
@@ -1045,6 +1033,7 @@ func (a *App) botToolChatRename(scope botToolScope, raw json.RawMessage) (any, e
 // defaults to true, so a bare chat_ids list archives.
 type botToolChatArchiveArgs struct {
 	ChatIDs  []string `json:"chat_ids"`
+	ChatID   string   `json:"chat_id,omitempty"`
 	Archived *bool    `json:"archived"`
 }
 
@@ -1075,6 +1064,9 @@ func parseBotToolChatArchiveArgs(raw json.RawMessage) (botToolChatArchiveArgs, e
 	var args botToolChatArchiveArgs
 	if err := decodeBotToolArgs(raw, &args); err != nil {
 		return botToolChatArchiveArgs{}, err
+	}
+	if len(args.ChatIDs) == 0 && strings.TrimSpace(args.ChatID) != "" {
+		args.ChatIDs = []string{args.ChatID}
 	}
 	args.ChatIDs = normalizeBotToolRefs(args.ChatIDs)
 	if len(args.ChatIDs) == 0 {
@@ -1325,10 +1317,11 @@ func (a *App) botToolChatWatch(scope botToolScope, raw json.RawMessage) (any, er
 
 // botToolRememberArgs is the decoded remember argument object.
 type botToolRememberArgs struct {
-	Scope string   `json:"scope"`
-	Kind  string   `json:"kind"`
-	Text  string   `json:"text"`
-	Tags  []string `json:"tags"`
+	Scope   string   `json:"scope"`
+	Kind    string   `json:"kind"`
+	Text    string   `json:"text"`
+	Content string   `json:"content,omitempty"`
+	Tags    []string `json:"tags"`
 }
 
 // botToolRememberResult reports the entry that was written or folded into an
@@ -1357,6 +1350,9 @@ func parseBotToolRememberArgs(raw json.RawMessage) (botToolRememberArgs, error) 
 	args.Scope = strings.TrimSpace(args.Scope)
 	args.Kind = strings.TrimSpace(args.Kind)
 	args.Text = strings.TrimSpace(args.Text)
+	if args.Text == "" {
+		args.Text = strings.TrimSpace(args.Content)
+	}
 	if args.Text == "" {
 		return botToolRememberArgs{}, fmt.Errorf("%w: text is required", ErrBotToolPolicy)
 	}
@@ -1531,6 +1527,7 @@ func (a *App) botToolRemember(scope botToolScope, raw json.RawMessage) (any, err
 // botToolHistoryArgs is the decoded history_search argument object.
 type botToolHistoryArgs struct {
 	Terms  string `json:"terms"`
+	Query  string `json:"query,omitempty"`
 	From   string `json:"from"`
 	To     string `json:"to"`
 	ChatID string `json:"chat_id"`
@@ -1569,6 +1566,9 @@ func parseBotToolHistoryArgs(raw json.RawMessage) (botHistoryQuery, botToolHisto
 		return botHistoryQuery{}, botToolHistoryArgs{}, err
 	}
 	args.Terms = strings.TrimSpace(args.Terms)
+	if args.Terms == "" {
+		args.Terms = strings.TrimSpace(args.Query)
+	}
 	args.From = strings.TrimSpace(args.From)
 	args.To = strings.TrimSpace(args.To)
 	args.ChatID = normalizeChatRef(args.ChatID)

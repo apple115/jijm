@@ -1,7 +1,11 @@
 package app
 
 import (
+	"strconv"
+
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/chatengine"
 )
 
 func (a *App) chooseComposerPermission(chat *chatState, value string) {
@@ -33,7 +37,7 @@ func (a *App) composerPermissionView(c *ui.Context, chat *chatState, box ui.Elem
 		s.permissionOpen = !s.permissionOpen
 		s.restoreFocus = true
 		if s.permissionOpen {
-			s.modelOpen, s.effortOpen = false, false
+			s.modelOpen, s.effortOpen, s.engineOpen = false, false, false
 			s.dismissSlash(a.draft)
 			s.permissionCursor, s.permissionReveal = 0, true
 			for i, value := range permissionModeChoices {
@@ -82,5 +86,81 @@ func (a *App) composerPermissionView(c *ui.Context, chat *chatState, box ui.Elem
 		if panel.OverlayShortcut(0, ui.KeyEscape) || panel.PressedOutside() {
 			s.permissionOpen, s.restoreFocus = false, true
 		}
+	})
+}
+
+// permissionMessage is the in-chat approval card: no modal, no persistent
+// rule, one decision for this call.
+func (a *App) permissionMessage(c *ui.Context, item ChatItem) {
+	if len(item.Questions) > 0 {
+		a.questionMessage(c, item)
+		return
+	}
+	t := c.Theme()
+	state := item.PermissionState
+	if state == "" {
+		state = permissionPending
+	}
+	border := t.Warning
+	switch state {
+	case permissionAllowed:
+		border = t.Success
+	case permissionDenied, permissionExpired:
+		border = t.Border
+	}
+	chat := a.active()
+	requester := "Claude"
+	if chat != nil {
+		if id := chatEngineID(chat.meta); id != chatengine.Claude {
+			requester = id.Name()
+		}
+	}
+	ui.Row(c).Children(func() {
+		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Padding(10, 12).Radius(10).
+			Background(t.Surface).BorderWidth(0.5).BorderColor(border).Gap(6).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconLock).FontSize(12).TextColor(t.Warning)
+				ui.Text(c, requester+" 请求权限").FontSize(textSize(textInterface, 0)).TextColor(t.Text).Grow(1).SingleLine()
+				ui.Text(c, permissionStateName(state)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
+			})
+			ui.Text(c, item.ToolName).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.TextMuted).SingleLine()
+			if item.ToolDetail != "" {
+				// The whole input is what gets approved. Six lines fit a real
+				// command without turning the card into a wall; the tooltip
+				// and selection carry the rest.
+				ui.Text(c, item.ToolDetail).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.Text).
+					MaxLines(6).Selectable().Label("permission input").Tooltip(item.ToolDetail)
+			}
+			if item.PermissionNote != "" {
+				ui.Text(c, item.PermissionNote).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
+					SingleLine().Tooltip(item.PermissionNote)
+			}
+			if item.PermissionError != "" {
+				ui.Text(c, item.PermissionError).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine()
+			}
+			if state != permissionPending {
+				return
+			}
+			ui.Row(c).Gap(6).Children(func() {
+				allow := ui.ButtonBase(c.Key("permission allow "+strconv.Itoa(item.PermissionID))).KeepFocus().Padding(5, 10).Radius(6).
+					Label("permission allow").Tooltip("仅允许这一次调用，不创建持久规则")
+				allow.Children(func() { ui.Text(c, "允许一次").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
+				if allow.Hovered() {
+					allow.Background(t.SurfaceHover)
+				}
+				if allow.Clicked() {
+					a.decidePermission(chat, item, true)
+				}
+				deny := ui.ButtonBase(c.Key("permission deny "+strconv.Itoa(item.PermissionID))).KeepFocus().Padding(5, 10).Radius(6).
+					Label("permission deny").Tooltip("拒绝这次调用，Claude 会收到拒绝原因")
+				deny.Children(func() { ui.Text(c, "拒绝").FontSize(textSize(textInterface, 0)).TextColor(t.Danger) })
+				if deny.Hovered() {
+					deny.Background(t.SurfaceHover)
+				}
+				if deny.Clicked() {
+					a.decidePermission(chat, item, false)
+				}
+			})
+		})
 	})
 }

@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' file:; style-src 'unsafe-inline'; img-src data:; font-src 'self' data: file:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+  :root {
+    --pele-bg: #FDFCFA;
+    --pele-fg: #1F1E1C;
+    --pele-muted: #6E6A63;
+    --pele-line: #6E6A63;
+    --pele-surface: #F4F2ED;
+    --pele-surface-alt: #EAE7E1;
+    --pele-border: #D6D2C9;
+    --pele-accent: #1F1E1C;
+    --pele-radius: 6px;
+    --pele-font: -apple-system, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --pele-series-1: #5B6670;
+    --pele-series-2: #8C6D5A;
+    --pele-series-3: #6B7A5E;
+    --pele-series-4: #9A6A62;
+    --pele-series-5: #6F6A8A;
+    --pele-series-6: #A8865A;
+    --pele-series-7: #5F7A78;
+    --pele-series-8: #7A6E66;
+  }
+  html.dark {
+    --pele-bg: #131315;
+    --pele-fg: #F1F1F3;
+    --pele-muted: #A7A7AF;
+    --pele-line: #8E8E96;
+    --pele-surface: #1B1B1E;
+    --pele-surface-alt: #242428;
+    --pele-border: #3A3A3E;
+    --pele-accent: #E8E5DE;
+    --pele-series-1: #7C8B99;
+    --pele-series-2: #B08A72;
+    --pele-series-3: #8FA37F;
+    --pele-series-4: #C08B84;
+    --pele-series-5: #948EB4;
+    --pele-series-6: #C9A876;
+    --pele-series-7: #82A6A2;
+    --pele-series-8: #A1968D;
+  }
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  #host { display: inline-block; max-width: none; }
+  #host svg { display: block; max-width: 100%; height: auto; }
+</style>
+<div id="host"></div>
+<script src="pele.global.js"></script>
+<script>
+(() => {
+  const host = document.getElementById('host');
+  const prepare = (dark, font) => {
+    document.documentElement.classList.toggle('dark', !!dark);
+    if (font) document.documentElement.style.setProperty('--pele-font', font);
+  };
+  window.jijmRender = (code, width, dark, font) => {
+    try {
+      prepare(dark, font);
+      host.style.width = width + 'px';
+      host.style.maxWidth = 'none';
+      const res = pele.render(code, { fontFamily: font, maxWidth: width });
+      host.innerHTML = res.svg;
+      const r = host.getBoundingClientRect();
+      return { w: Math.ceil(r.width), h: Math.ceil(r.height) };
+    } catch (e) {
+      return { error: String((e && e.message) || e) };
+    }
+  };
+  window.jijmRenderView = (code, dark, font) => {
+    try {
+      prepare(dark, font);
+      host.style.width = 'max-content';
+      host.style.maxWidth = 'none';
+      const res = pele.render(code, { fontFamily: font });
+      host.innerHTML = res.svg;
+      const el = host.querySelector('svg');
+      if (el) el.style.maxWidth = 'none';
+      const r = host.getBoundingClientRect();
+      return { w: Math.ceil(r.width), h: Math.ceil(r.height) };
+    } catch (e) {
+      return { error: String((e && e.message) || e) };
+    }
+  };
+})();
+</script>

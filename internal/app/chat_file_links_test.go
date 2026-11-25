@@ -30,7 +30,7 @@ func TestChatFileDestinationBoundaries(t *testing.T) {
 		{"./src/#L9", "src", 0, true},
 	} {
 		ref, ok := chatFileDestination(tc.dest)
-		if !ok || ref.path != tc.path || ref.line != tc.line || ref.dir != tc.dir {
+		if !ok || ref.Path != tc.path || ref.Line != tc.line || ref.Dir != tc.dir {
 			t.Fatalf("%q = %+v %v", tc.dest, ref, ok)
 		}
 	}
@@ -40,7 +40,7 @@ func TestChatFileDestinationBoundaries(t *testing.T) {
 		}
 	}
 	refs := chatTextFiles("prose main.go and +99/-5. `identifier` `go test ./a.go` `a.go:3` `docs/` [link](<src/a b.go#L4>) [same](a.go) ![picture](shot.png)\n\n```go\n[no](other.go)\n```\n")
-	if len(refs) != 3 || refs[0].path != "a.go" || refs[0].line != 3 || refs[1].path != "docs" || !refs[1].dir || refs[2].path != "src/a b.go" {
+	if len(refs) != 3 || refs[0].Path != "a.go" || refs[0].Line != 3 || refs[1].Path != "docs" || !refs[1].Dir || refs[2].Path != "src/a b.go" {
 		t.Fatalf("refs %+v", refs)
 	}
 }
@@ -86,7 +86,7 @@ func TestChatFileMarkdownClickLineAndRemoteIsolation(t *testing.T) {
 			if err := clickImageLink(tt); err != nil {
 				t.Fatal(err)
 			}
-			if !a.git.open || a.inspector.tab != inspectorFiles || a.files.req.file != "/srv/project/src/a b.go" || a.files.req.target.on != "chat-box" {
+			if !a.git.open || a.inspector.tab != inspectorFiles || a.files.req.file != "/srv/project/src/a b.go" || a.files.req.target.On != "chat-box" {
 				t.Fatalf("request %+v", a.files.req)
 			}
 			if a.files.workspace.jumpLine != 2 {
@@ -107,7 +107,7 @@ func TestChatFileMarkdownClickLineAndRemoteIsolation(t *testing.T) {
 				t.Fatal("file misrouted")
 			}
 			a.syncFilesPanel()
-			if a.files.req.target.on != "chat-box" || a.files.req.file == "" {
+			if a.files.req.target.On != "chat-box" || a.files.req.file == "" {
 				t.Fatal("worker stole target")
 			}
 		})
@@ -122,8 +122,8 @@ func TestChatFileCapturesInactiveMessageOrigin(t *testing.T) {
 	a.appendAssistantFor(origin, "as:old", "[code](file.go)")
 	a.projects[0].Path, a.projects[0].Machine = "/new", "other"
 	a.loadActiveMirror(origin)
-	a.openChatFile(origin.items[0].FileOrigin, chatFileRef{path: "file.go"}, nil)
-	if a.files.req.target.on != "remote" || a.files.req.file != "/old/file.go" {
+	a.openChatFile(origin.items[0].FileOrigin, chatFileRef{Path: "file.go"}, nil)
+	if a.files.req.target.On != "remote" || a.files.req.file != "/old/file.go" {
 		t.Fatalf("origin changed %+v", a.files.req)
 	}
 }
@@ -132,18 +132,18 @@ func TestChatFileUnknownAndProjectlessRemoteOrigin(t *testing.T) {
 	a := New("")
 	a.cwd = "/local"
 	a.active().meta.ProjectID = "missing"
-	if o := a.chatFileOriginFor(a.active()); o.err == "" {
+	if o := a.chatFileOriginFor(a.active()); o.Err == "" {
 		t.Fatal("missing project became local")
 	}
 	a.active().meta.ProjectID = ""
 	a.runs = []Run{{ID: "remote", ChatID: a.activeChatID, Host: "remote", Cwd: "/remote"}, {ID: "selected", Host: "other", Cwd: "/other"}}
 	a.selectedRun = "selected"
 	o := a.chatFileOriginFor(a.active())
-	if o.target.on != "remote" || o.target.root != "/remote" {
+	if o.Target.On != "remote" || o.Target.Root != "/remote" {
 		t.Fatalf("origin %+v", o)
 	}
 	a.runs = append(a.runs, Run{ChatID: a.activeChatID, Host: "different", Cwd: "/different"})
-	if a.chatFileOriginFor(a.active()).err == "" {
+	if a.chatFileOriginFor(a.active()).Err == "" {
 		t.Fatal("ambiguous origin accepted")
 	}
 }
@@ -153,7 +153,7 @@ func TestChatFileDirtySaveDiscardCancelAndDiff(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			a, tt, _ := chatFileFixture(t, "[查看](next.go:2)")
 			a.files.rpc = nil
-			old := filesDocument{target: filesTarget{key: "old", on: "old-box", root: "/old"}, path: "/old/draft.go", original: "before", text: "draft", revision: "rev"}
+			old := filesDocument{target: filesTarget{Key: "old", On: "old-box", Root: "/old"}, path: "/old/draft.go", original: "before", text: "draft", revision: "rev"}
 			a.files.workspace.document = old
 			a.files.req = filesRequest{target: old.target, file: old.path}
 			a.files.data = filesData{file: old.path, text: old.original, revision: "rev"}
@@ -195,14 +195,14 @@ func TestChatFileDirtySaveDiscardCancelAndDiff(t *testing.T) {
 				}
 				return
 			}
-			if a.files.req.file != "/srv/project/next.go" || a.files.req.target.on != "chat-box" || w.jumpLine != 2 {
+			if a.files.req.file != "/srv/project/next.go" || a.files.req.target.On != "chat-box" || w.jumpLine != 2 {
 				t.Fatalf("resume %+v jump %d", a.files.req, w.jumpLine)
 			}
 		})
 	}
 	a, _, _ := chatFileFixture(t, "done")
 	a.files.workspace.document = filesDocument{path: "/old", text: "dirty", original: "clean"}
-	a.openChatFile(a.chatFileOriginFor(a.active()), chatFileRef{path: "next.go"}, &chatFileDiffRequest{patch: "--- next.go\n+++ next.go\n@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1})
+	a.openChatFile(a.chatFileOriginFor(a.active()), chatFileRef{Path: "next.go"}, &chatFileDiffRequest{patch: "--- next.go\n+++ next.go\n@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1})
 	if a.files.workspace.next == nil || a.files.workspace.next.diff == nil || !a.files.workspace.dirty() {
 		t.Fatal("diff bypassed draft guard")
 	}
@@ -215,9 +215,9 @@ func TestChatFileDirtySaveDiscardCancelAndDiff(t *testing.T) {
 func TestChatFileLateRepliesAndBoundedQueue(t *testing.T) {
 	a, _, posted := chatFileFixture(t, "done")
 	o := a.chatFileOriginFor(a.active())
-	a.openChatFile(o, chatFileRef{path: "first.go"}, nil)
+	a.openChatFile(o, chatFileRef{Path: "first.go"}, nil)
 	for i := 0; i < 20; i++ {
-		a.openChatFile(o, chatFileRef{path: fmt.Sprintf("file%d.go", i)}, nil)
+		a.openChatFile(o, chatFileRef{Path: fmt.Sprintf("file%d.go", i)}, nil)
 	}
 	if !a.files.busy || a.files.pending == nil || a.files.pending.file != "/srv/project/file19.go" {
 		t.Fatal("queue did not coalesce")
@@ -227,7 +227,7 @@ func TestChatFileLateRepliesAndBoundedQueue(t *testing.T) {
 	if a.files.workspace.document.path != "/srv/project/file19.go" {
 		t.Fatal("stale read replaced last click")
 	}
-	a.openChatFile(o, chatFileRef{path: "late.go"}, nil)
+	a.openChatFile(o, chatFileRef{Path: "late.go"}, nil)
 	original := a.active()
 	other := newChatState("other", "")
 	a.chats = append(a.chats, other)
@@ -245,11 +245,11 @@ func TestChatToolStructuredCountsAndDedup(t *testing.T) {
 	a.applySDK(json.RawMessage(`{"type":"assistant","uuid":"u","message":{"content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"main.go","old_string":"ignored","new_string":"ignored"}}]}}`))
 	a.applySDK(json.RawMessage(`{"type":"user","tool_use_result":{"filePath":"/repo/main.go","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":2,"lines":["-old","+new","+two"]}],"gitDiff":{"additions":999,"deletions":999}},"message":{"content":[{"type":"tool_result","tool_use_id":"e1","content":"changed +9000 -9000"}]}}`))
 	item := a.chat[0]
-	if len(item.Files) != 1 || !item.Files[0].counted || item.Files[0].added != 2 || item.Files[0].deleted != 1 {
+	if len(item.Files) != 1 || !item.Files[0].Counted || item.Files[0].Added != 2 || item.Files[0].Deleted != 1 {
 		t.Fatalf("counts %+v", item.Files)
 	}
 	refs := mergeChatFileRefs(append([]chatFileRef(nil), item.Files...), chatTextFiles("[file](main.go) `main.go:2`"), "/repo")
-	if len(refs) != 1 || refs[0].added != 2 {
+	if len(refs) != 1 || refs[0].Added != 2 {
 		t.Fatalf("dedup %+v", refs)
 	}
 	for _, raw := range []string{
@@ -259,18 +259,18 @@ func TestChatToolStructuredCountsAndDedup(t *testing.T) {
 	} {
 		it := ChatItem{ToolName: "Write", ToolOK: true, ToolDone: true, Files: chatToolFiles("Write", json.RawMessage(`{"file_path":"main.go","content":"a\nb\nc\n"}`))}
 		updateChatToolFiles(&it, nil, json.RawMessage(raw))
-		if len(it.Files) != 1 || it.Files[0].counted {
+		if len(it.Files) != 1 || it.Files[0].Counted {
 			t.Fatalf("invented stats %s: %+v", raw, it.Files)
 		}
 	}
 	patch := "*** Begin Patch\n*** Update File: src/a.go\n@@\n-old\n+new\n+more\n*** Delete File: old.go\n*** End Patch\n"
 	input, _ := json.Marshal(map[string]string{"patch": patch})
 	refs = chatToolFiles("apply_patch", input)
-	if len(refs) != 2 || refs[0].added != 2 || refs[0].deleted != 1 || refs[1].counted {
+	if len(refs) != 2 || refs[0].Added != 2 || refs[0].Deleted != 1 || refs[1].Counted {
 		t.Fatalf("patch %+v", refs)
 	}
 	failed := completedChatFiles(ChatItem{Files: refs, ToolDone: true, ToolOK: false})
-	if failed[0].counted || failed[0].patch != "" {
+	if failed[0].Counted || failed[0].Patch != "" {
 		t.Fatal("failed tool claimed changes")
 	}
 	if len(chatToolFiles("Bash", json.RawMessage(`{"command":"echo main.go +30 -2"}`))) != 0 {
@@ -305,7 +305,7 @@ func TestChatFileRemoteNamesakeAndIOThread(t *testing.T) {
 	a.projects[0].Path = root
 	fake := &chatFileThreadRPC{ui: currentGoroutineID()}
 	a.files.rpc = fake
-	a.openChatFile(a.chatFileOriginFor(a.active()), chatFileRef{path: path}, nil)
+	a.openChatFile(a.chatFileOriginFor(a.active()), chatFileRef{Path: path}, nil)
 	nextPost(t, posted)
 	if fake.onUI.Load() || fake.spec.On != "chat-box" || a.files.data.text != "remote content" {
 		t.Fatal("remote route used local disk or UI thread")
@@ -391,10 +391,10 @@ func chatFileMarkdownRefs(n int) string {
 func TestAssistantFileRowsWindow(t *testing.T) {
 	refs := make([]chatFileRef, 8)
 	for i := range refs {
-		refs[i] = chatFileRef{path: fmt.Sprintf("file%d.go", i+1)}
+		refs[i] = chatFileRef{Path: fmt.Sprintf("file%d.go", i+1)}
 	}
 	shown, hidden := chatFileRowWindow(refs, false)
-	if len(shown) != 6 || hidden != 2 || shown[0].path != "file1.go" || shown[5].path != "file6.go" {
+	if len(shown) != 6 || hidden != 2 || shown[0].Path != "file1.go" || shown[5].Path != "file6.go" {
 		t.Fatalf("folded window = %d shown, %d hidden: %+v", len(shown), hidden, shown)
 	}
 	shown, hidden = chatFileRowWindow(refs, true)
@@ -504,7 +504,7 @@ func TestChatInlineCodeDropsIdentifierTokens(t *testing.T) {
 	}
 	// Links keep their existing rule: an explicit destination is a reference
 	// the person wrote, so a dotted name behind [text](dest) still counts.
-	if refs := chatTextFiles("[查看](src/greeting.go#L3)"); len(refs) != 1 || refs[0].path != "src/greeting.go" || refs[0].line != 3 {
+	if refs := chatTextFiles("[查看](src/greeting.go#L3)"); len(refs) != 1 || refs[0].Path != "src/greeting.go" || refs[0].Line != 3 {
 		t.Fatalf("link ref lost: %+v", refs)
 	}
 }
@@ -533,7 +533,7 @@ func TestChatInlineCodeKeepsRealPaths(t *testing.T) {
 		t.Fatalf("refs %+v", refs)
 	}
 	for i, w := range want {
-		if refs[i].path != w.path || refs[i].line != w.line || refs[i].dir != w.dir {
+		if refs[i].Path != w.path || refs[i].Line != w.line || refs[i].Dir != w.dir {
 			t.Fatalf("ref %d = %+v, want %+v", i, refs[i], w)
 		}
 	}

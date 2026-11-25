@@ -105,7 +105,7 @@ func TestSettingsFrameConnectionsShowsMobileAndHosts(t *testing.T) {
 func TestSettingsFrameBackCommitsMobileDraft(t *testing.T) {
 	settingsFile(t)
 	a := New("")
-	a.mobile.Port = 47123
+	a.mobileHost.Config.Port = 47123
 	a.post = func(func()) {}
 	a.openSettings()
 	tt := ui.NewTester(a.View, 1200, 800)
@@ -117,15 +117,15 @@ func TestSettingsFrameBackCommitsMobileDraft(t *testing.T) {
 	tt.Command("selectAll")
 	tt.Type("47124")
 	tt.Frame()
-	if a.mobile.Port != 47123 {
-		t.Fatalf("typing applied before commit: %d", a.mobile.Port)
+	if a.mobileHost.Config.Port != 47123 {
+		t.Fatalf("typing applied before commit: %d", a.mobileHost.Config.Port)
 	}
 	if err := tt.Click("close settings"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.settingsOpen || a.mobile.Port != 47124 {
-		t.Fatalf("Back open=%v port=%d", a.settingsOpen, a.mobile.Port)
+	if a.settingsOpen || a.mobileHost.Config.Port != 47124 {
+		t.Fatalf("Back open=%v port=%d", a.settingsOpen, a.mobileHost.Config.Port)
 	}
 }
 

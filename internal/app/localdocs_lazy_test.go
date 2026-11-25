@@ -1,10 +1,10 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"testing"
 	"time"
 
@@ -17,14 +17,7 @@ import (
 
 // loadedChatIDs lists the chat documents currently resident in the service.
 func loadedChatIDs(svc *localDocsService) []string {
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	out := make([]string, 0, len(svc.chats))
-	for id := range svc.chats {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
+	return svc.LoadedChatIDs()
 }
 
 // lazyChatRow is one live workspace chat row bound to this device.
@@ -40,21 +33,17 @@ const lazyPhoneDevice = "ffffffffffffffff"
 // document.
 func appendLazyPhoneItem(t *testing.T, svc *localDocsService, chatID, itemID, text string) {
 	t.Helper()
-	svc.mu.Lock()
-	err := svc.appendChatOpLocked(chatID, "item.add", chatItemAdd{
+	err := svc.AppendChatOp(chatID, "item.add", chatItemAdd{
 		ID: itemID, Kind: string(ChatUser), Author: lazyPhoneDevice,
 		CreatedMS: time.Now().UnixMilli(),
 	})
-	svc.mu.Unlock()
 	if err != nil {
 		t.Fatalf("append phone item %s: %v", itemID, err)
 	}
 	if text != "" {
-		svc.mu.Lock()
-		err = svc.appendChatOpLocked(chatID, "item.text", chatTextChunk{
+		err = svc.AppendChatOp(chatID, "item.text", chatTextChunk{
 			ID: itemID, Device: lazyPhoneDevice, Seq: 1, Text: text,
 		})
-		svc.mu.Unlock()
 		if err != nil {
 			t.Fatalf("append phone text %s: %v", itemID, err)
 		}
@@ -108,6 +97,9 @@ func TestActiveChatDocIsPinned(t *testing.T) {
 	for _, id := range ids {
 		appendChatText(t, svc, id, id, ChatUser, "text "+id)
 	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
 
 	svc.SetActiveChatDoc(ids[0])
 	for _, id := range ids {
@@ -115,9 +107,7 @@ func TestActiveChatDocIsPinned(t *testing.T) {
 			t.Fatalf("LoadChatItems(%s): %v", id, err)
 		}
 	}
-	svc.mu.Lock()
-	_, pinned := svc.chats[ids[0]]
-	svc.mu.Unlock()
+	pinned := svc.ChatDocLoaded(ids[0])
 	if !pinned {
 		t.Fatalf("the active chat %s was evicted: %v", ids[0], loadedChatIDs(svc))
 	}
@@ -127,9 +117,7 @@ func TestActiveChatDocIsPinned(t *testing.T) {
 	if _, err := svc.LoadChatItems(ids[1]); err != nil {
 		t.Fatalf("LoadChatItems(%s): %v", ids[1], err)
 	}
-	svc.mu.Lock()
-	_, activeLoaded := svc.chats[ids[4]]
-	svc.mu.Unlock()
+	activeLoaded := svc.ChatDocLoaded(ids[4])
 	if !activeLoaded {
 		t.Fatalf("the new active chat %s was evicted: %v", ids[4], loadedChatIDs(svc))
 	}
@@ -154,14 +142,15 @@ func TestEvictedChatReadsAndWritesStayCorrect(t *testing.T) {
 		t.Fatalf("LoadChatItems: %v", err)
 	}
 
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
 	for _, id := range []string{"bbbbbbbb", "cccccccc", "dddddddd"} {
 		if _, err := svc.LoadChatItems(id); err != nil {
 			t.Fatalf("LoadChatItems(%s): %v", id, err)
 		}
 	}
-	svc.mu.Lock()
-	_, loaded := svc.chats[chatID]
-	svc.mu.Unlock()
+	loaded := svc.ChatDocLoaded(chatID)
 	if loaded {
 		t.Fatalf("chat %s was not evicted: %v", chatID, loadedChatIDs(svc))
 	}
@@ -177,6 +166,9 @@ func TestEvictedChatReadsAndWritesStayCorrect(t *testing.T) {
 		t.Fatalf("SetChatItemText: %v", err)
 	}
 
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
 	for _, id := range []string{"bbbbbbbb", "cccccccc", "dddddddd"} {
 		if _, err := svc.LoadChatItems(id); err != nil {
 			t.Fatalf("LoadChatItems(%s): %v", id, err)
@@ -326,30 +318,31 @@ func TestBlobWaitersSurviveEviction(t *testing.T) {
 		t.Fatalf("set waiting_blob: %v", err)
 	}
 	blobID := blobstore.ID(picture)
-	if got := svc.chatsReferencingBlob(blobID); !reflect.DeepEqual(got, []string{chatID}) {
-		t.Fatalf("chatsReferencingBlob = %v, want %v", got, []string{chatID})
+	if got := svc.ChatsReferencingBlob(blobID); !reflect.DeepEqual(got, []string{chatID}) {
+		t.Fatalf("ChatsReferencingBlob = %v, want %v", got, []string{chatID})
 	}
 
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
 	for _, id := range []string{"bbbbbbbb", "cccccccc", "dddddddd"} {
 		if _, err := svc.LoadChatItems(id); err != nil {
 			t.Fatalf("LoadChatItems(%s): %v", id, err)
 		}
 	}
-	svc.mu.Lock()
-	_, loaded := svc.chats[chatID]
-	svc.mu.Unlock()
+	loaded := svc.ChatDocLoaded(chatID)
 	if loaded {
 		t.Fatalf("chat %s was not evicted: %v", chatID, loadedChatIDs(svc))
 	}
-	if got := svc.chatsReferencingBlob(blobID); !reflect.DeepEqual(got, []string{chatID}) {
-		t.Fatalf("chatsReferencingBlob after eviction = %v, want %v", got, []string{chatID})
+	if got := svc.ChatsReferencingBlob(blobID); !reflect.DeepEqual(got, []string{chatID}) {
+		t.Fatalf("ChatsReferencingBlob after eviction = %v, want %v", got, []string{chatID})
 	}
 
 	if err := svc.SetChatItemExec(chatID, itemID, "done", svc.DeviceID(), 1, ""); err != nil {
 		t.Fatalf("set done: %v", err)
 	}
-	if got := svc.chatsReferencingBlob(blobID); len(got) != 0 {
-		t.Fatalf("chatsReferencingBlob after done = %v, want none", got)
+	if got := svc.ChatsReferencingBlob(blobID); len(got) != 0 {
+		t.Fatalf("ChatsReferencingBlob after done = %v, want none", got)
 	}
 }
 

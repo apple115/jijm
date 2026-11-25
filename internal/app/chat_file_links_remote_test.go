@@ -42,20 +42,20 @@ func TestChatFileOriginRemoteHost(t *testing.T) {
 	remoteChat := &chatState{meta: Chat{ID: "c1", ProjectID: "p1", HostID: hostID, Host: "workspace"}}
 	origin := a.chatFileOriginFor(remoteChat)
 	wantKey := "remote:c1\x00p1"
-	if origin.err != "" || origin.target.key != wantKey ||
-		origin.target.root != remoteFilesRoot || origin.target.on != "workspace" {
+	if origin.Err != "" || origin.Target.Key != wantKey ||
+		origin.Target.Root != remoteFilesRoot || origin.Target.On != "workspace" {
 		t.Fatalf("remote origin = %+v, want key %q root %q on workspace", origin, wantKey, remoteFilesRoot)
 	}
 
 	localChat := &chatState{meta: Chat{ID: "c2", ProjectID: "p2"}}
 	origin = a.chatFileOriginFor(localChat)
-	if origin.target.key != "chat:c2" || origin.target.root != "/srv/local" || origin.target.on != "" {
+	if origin.Target.Key != "chat:c2" || origin.Target.Root != "/srv/local" || origin.Target.On != "" {
 		t.Fatalf("local origin = %+v", origin)
 	}
 
 	legacyChat := &chatState{meta: Chat{ID: "c3", ProjectID: "p3", HostID: hostID, Host: "workspace"}}
 	origin = a.chatFileOriginFor(legacyChat)
-	if origin.target.on != "box" || origin.target.root != "/srv/box" {
+	if origin.Target.On != "box" || origin.Target.Root != "/srv/box" {
 		t.Fatalf("legacy hc-machine origin = %+v", origin)
 	}
 }
@@ -97,7 +97,7 @@ func TestOpenChatFileOutsideRemoteProjectIsRefused(t *testing.T) {
 	a.files.rpc = &forbiddenFilesRPC{t: t}
 
 	origin := a.chatFileOriginFor(c)
-	a.openChatFile(origin, chatFileRef{path: "/etc/passwd"}, nil)
+	a.openChatFile(origin, chatFileRef{Path: "/etc/passwd"}, nil)
 
 	if !hasNotice(a, "文件在项目外，无法在 host 上打开") {
 		t.Fatalf("notices = %+v, want the outside-project refusal", a.notices)
@@ -121,7 +121,7 @@ func TestOpenChatFileRemoteOfflineNotifies(t *testing.T) {
 	a.files.rpc = &forbiddenFilesRPC{t: t}
 
 	origin := a.chatFileOriginFor(c)
-	a.openChatFile(origin, chatFileRef{path: "src/main.go", line: 4}, nil)
+	a.openChatFile(origin, chatFileRef{Path: "src/main.go", Line: 4}, nil)
 
 	if !hasNotice(a, "host 离线") {
 		t.Fatalf("notices = %+v, want host 离线", a.notices)
@@ -161,12 +161,12 @@ func TestRemoteChatFileOpensOnHost(t *testing.T) {
 	})
 	var origin chatFileOrigin
 	f.ui.do(t, func() { origin = f.app.chatFileOriginFor(f.app.active()) })
-	if origin.target.key != "remote:"+remoteGitFilesChatID+"\x00"+remoteGitFilesProjectID {
+	if origin.Target.Key != "remote:"+remoteGitFilesChatID+"\x00"+remoteGitFilesProjectID {
 		t.Fatalf("origin = %+v", origin)
 	}
 
 	f.ui.do(t, func() {
-		f.app.openChatFile(origin, chatFileRef{path: "/host/work/src/main.go", line: 12}, nil)
+		f.app.openChatFile(origin, chatFileRef{Path: "/host/work/src/main.go", Line: 12}, nil)
 	})
 	f.waitFiles("the host file", func(a *App) bool {
 		return a.files.data.file != "" && !a.files.loading
@@ -213,7 +213,7 @@ func TestRemoteChatFileDirectoryFallsBackToListing(t *testing.T) {
 	var origin chatFileOrigin
 	f.ui.do(t, func() { origin = f.app.chatFileOriginFor(f.app.active()) })
 
-	f.ui.do(t, func() { f.app.openChatFile(origin, chatFileRef{path: "src"}, nil) })
+	f.ui.do(t, func() { f.app.openChatFile(origin, chatFileRef{Path: "src"}, nil) })
 	f.waitFiles("the host directory listing", func(a *App) bool {
 		return len(a.files.data.entries) == 1 && !a.files.loading
 	})
@@ -240,7 +240,7 @@ func TestRemoteChatFileDiffFollowsTheHost(t *testing.T) {
 	f.ui.do(t, func() { origin = f.app.chatFileOriginFor(f.app.active()) })
 
 	f.ui.do(t, func() {
-		f.app.openChatFile(origin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{
+		f.app.openChatFile(origin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{
 			patch: "@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1,
 		})
 	})
@@ -253,7 +253,7 @@ func TestRemoteChatFileDiffFollowsTheHost(t *testing.T) {
 
 	f.online()
 	f.ui.do(t, func() {
-		f.app.openChatFile(origin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{
+		f.app.openChatFile(origin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{
 			patch: "@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1,
 		})
 	})

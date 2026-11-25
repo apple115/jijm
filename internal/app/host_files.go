@@ -81,7 +81,7 @@ func localFilesSource(client filesRPC, target filesTarget) filesSource {
 		WithFiles(hcFilesRunner{exec: client, timeout: filesTimeout})
 	return filesSource{
 		files: local.Files(),
-		ref:   host.ProjectRef{Machine: target.on, Cwd: target.root},
+		ref:   host.ProjectRef{Machine: target.On, Cwd: target.Root},
 		rpc:   client,
 	}
 }

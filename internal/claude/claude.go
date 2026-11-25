@@ -624,12 +624,15 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	pendingContext := make(map[string]struct{})
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || line[0] != '{' {
 			continue
 		}
 		var env struct {
+			UUID          string          `json:"uuid"`
+			NumTurns      int             `json:"num_turns"`
 			Type          string          `json:"type"`
 			Subtype       string          `json:"subtype"`
 			SessionID     string          `json:"session_id"`
@@ -667,12 +670,34 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 			s.emit(Message{Type: "event", Event: raw})
 
 		case "assistant":
-			if env.Message != nil && env.Message.Model != "" {
+			if env.Message != nil && env.Message.Model != "" && env.Message.Model != "<synthetic>" {
 				s.noteModel(env.Message.Model)
 			}
 			s.emit(Message{Type: "event", Event: raw})
 
+		case "control_response":
+			id, usage := DecodeContextUsage(raw)
+			if _, ok := pendingContext[id]; ok {
+				delete(pendingContext, id)
+				if usage != nil && usage.MaxTokens > 0 {
+					s.emit(Message{Type: "context_snapshot", Event: raw})
+				}
+			} else {
+				s.emit(Message{Type: "event", Event: raw})
+			}
+
 		case "result":
+			// The control request reads the live session without adding a
+			// slash-command exchange to its transcript.
+			if !s.opts.NoSessionPersistence && !env.IsError && env.Subtype == "success" && env.NumTurns > 0 && env.UUID != "" {
+				if len(pendingContext) >= 32 {
+					clear(pendingContext)
+				}
+				id := ContextUsageRequestPrefix + env.UUID
+				if s.requestContextUsage(id) == nil {
+					pendingContext[id] = struct{}{}
+				}
+			}
 			s.emit(Message{Type: "event", Event: raw})
 			isErr := env.IsError || (env.Subtype != "" && env.Subtype != "success")
 			s.emit(Message{
@@ -851,6 +876,10 @@ func (s *ClaudeModel) executeBotTurn(turn botQueuedTurn) bool {
 		return false
 	}
 
+	const maxFormatRetries = 2
+	const botFormatRetryPrompt = "Invalid output format: do NOT use DSML or XML tool-call tags. Return ONLY a single valid JSON object: {\"calls\":[...],\"reply\":\"...\"}."
+	formatRetries := 0
+
 	for round := 1; round <= MaxBotToolRounds+1; round++ {
 		res, ok := <-s.botResults
 		if !ok {
@@ -871,8 +900,18 @@ func (s *ClaudeModel) executeBotTurn(turn botQueuedTurn) bool {
 		}
 
 		env, parsed := ParseBotEnvelope(res.text)
+		if !parsed && len(env.Calls) == 0 && formatRetries < maxFormatRetries && round <= MaxBotToolRounds &&
+			((ContainsDSML(res.text) && strings.TrimSpace(env.Reply) == "") || LooksLikeBrokenBotEnvelope(res.text)) {
+			formatRetries++
+			if err := s.writeStreamUserMessage(botFormatRetryPrompt, nil); err != nil {
+				s.emit(Message{Type: "error", Error: err.Error()})
+				s.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
+				return false
+			}
+			continue
+		}
 		if !parsed || len(env.Calls) == 0 || round > MaxBotToolRounds {
-			reply := strings.TrimSpace(env.Reply)
+			reply := strings.TrimSpace(StripDSML(env.Reply))
 			if reply != "" || len(env.Images) > 0 {
 				s.emit(Message{
 					Type:  "event",
@@ -1040,6 +1079,10 @@ func (s *ClaudeModel) writeStreamUserMessage(text string, images []Image) error 
 	if err != nil {
 		return err
 	}
+	return s.writeStreamFrame(raw)
+}
+
+func (s *ClaudeModel) writeStreamFrame(raw []byte) error {
 	s.stdinMu.Lock()
 	defer s.stdinMu.Unlock()
 	s.mu.Lock()
@@ -1048,7 +1091,7 @@ func (s *ClaudeModel) writeStreamUserMessage(text string, images []Image) error 
 	if closed {
 		return ErrClosed
 	}
-	_, err = s.stdin.Write(append(raw, '\n'))
+	_, err := s.stdin.Write(append(raw, '\n'))
 	return err
 }
 

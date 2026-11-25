@@ -333,9 +333,9 @@ func (h remoteGitFilesHost) ID() string { return "test-host" }
 func (h remoteGitFilesHost) Caps() host.Caps {
 	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
 }
-func (h remoteGitFilesHost) Git() host.Git           { return remoteGitFilesGit{b: h.b} }
-func (h remoteGitFilesHost) Files() host.Files       { return remoteGitFilesFiles{b: h.b} }
-func (h remoteGitFilesHost) GitHub() host.GitHub     { return remoteGitFilesGitHub{b: h.b} }
+func (h remoteGitFilesHost) Git() host.Git                           { return remoteGitFilesGit{b: h.b} }
+func (h remoteGitFilesHost) Files() host.Files                       { return remoteGitFilesFiles{b: h.b} }
+func (h remoteGitFilesHost) GitHub() host.GitHub                     { return remoteGitFilesGitHub{b: h.b} }
 func (h remoteGitFilesHost) Terminal() host.Terminal                 { return remoteGitFilesTerminal{} }
 func (h remoteGitFilesHost) ProjectTerminals() host.ProjectTerminals { return nil }
 
@@ -613,8 +613,8 @@ func newRemoteGitFilesTestFixtureHostAPI(t *testing.T, addr string, hostAPI int)
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 
 	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
-		reconcileEvery: time.Hour,
-		dialTimeout:    250 * time.Millisecond,
+		ReconcileEvery: time.Hour,
+		DialTimeout:    250 * time.Millisecond,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := mgr.start(ctx); err != nil {

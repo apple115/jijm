@@ -1,10 +1,10 @@
 package app
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
-	"fmt"
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,95 +12,28 @@ import (
 	"jijm/internal/remote"
 )
 
-// mobileChatFrame is the wire shape chat.open and Publish send, used to
-// measure the real encoded event rather than just its items.
-type mobileChatFrame struct {
-	Event string `json:"event"`
-	Data  struct {
-		ChatID    string            `json:"chat_id"`
-		Version   uint64            `json:"version"`
-		Items     []remote.ChatItem `json:"items"`
-		Truncated bool              `json:"truncated"`
-	} `json:"data"`
-}
-
-type mobileChatsFrame struct {
-	Event string `json:"event"`
-	Data  struct {
-		Version uint64               `json:"version"`
-		Chats   []remote.ChatSummary `json:"chats"`
-	} `json:"data"`
-}
-
-func TestMobileChatProjectionFitsFrameBudget(t *testing.T) {
+func TestMobileChatCaptureResolvesAssistantImagesAfterCapture(t *testing.T) {
 	a, c := mobileTestApp(t)
-	text := strings.Repeat("x", remoteChatTextLimit)
-	for i := 0; i < remoteChatItems; i++ {
-		c.items = append(c.items, ChatItem{
-			ID:   fmt.Sprintf("item-%03d", i),
-			Kind: ChatAssistant,
-			Text: text,
-		})
-	}
-
-	snapshot, err := a.Chat(c.meta.ID)
+	dir := t.TempDir()
+	c.items = []ChatItem{{
+		ID: "reply", Kind: ChatAssistant, Text: "![first](missing.png) ![second](shot.png)",
+		FileOrigin: chatFileOrigin{ChatID: c.meta.ID, Target: filesTarget{Root: dir}},
+	}}
+	snapshot, resolve, err := a.CaptureChat(c.meta.ID)
 	if err != nil {
-		t.Fatalf("chat: %v", err)
+		t.Fatal(err)
 	}
-	if !snapshot.Truncated {
-		t.Fatal("oversize chat snapshot did not report truncated")
+	if len(snapshot.Items) != 1 || len(snapshot.Items[0].Images) != 0 || resolve == nil {
+		t.Fatalf("captured items = %+v", snapshot.Items)
 	}
-	if len(snapshot.Items) == 0 {
-		t.Fatal("chat snapshot dropped every item")
+	if err := os.WriteFile(filepath.Join(dir, "shot.png"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	newest := snapshot.Items[len(snapshot.Items)-1]
-	if newest.ID != fmt.Sprintf("item-%03d", remoteChatItems-1) {
-		t.Fatalf("newest item = %q, want the last appended item", newest.ID)
-	}
-
-	frame := mobileChatFrame{Event: "chat"}
-	frame.Data.ChatID = c.meta.ID
-	frame.Data.Version = snapshot.Version
-	frame.Data.Items = snapshot.Items
-	frame.Data.Truncated = snapshot.Truncated
-	raw, err := json.Marshal(frame)
-	if err != nil {
-		t.Fatalf("marshal chat event: %v", err)
-	}
-	if len(raw) >= remote.MaxFrameSize {
-		t.Fatalf("chat event = %d bytes, max frame is %d", len(raw), remote.MaxFrameSize)
-	}
-}
-
-func TestMobileSnapshotListFitsFrameBudget(t *testing.T) {
-	a := New("")
-	title := strings.Repeat("聊", 120)
-	const chats = 5000
-	for i := 0; i < chats; i++ {
-		c := newChatState(title, "")
-		c.meta.ID = fmt.Sprintf("chat-%05d", i)
-		c.meta.Title = title
-		a.chats = append(a.chats, c)
-	}
-
-	snapshot := a.Snapshot()
-	if len(snapshot.Chats) >= chats {
-		t.Fatalf("chat list was not bounded: %d entries", len(snapshot.Chats))
-	}
-	newest := a.chats[len(a.chats)-1].meta.ID
-	if got := snapshot.Chats[len(snapshot.Chats)-1].ID; got != newest {
-		t.Fatalf("newest chat = %q, want %q", got, newest)
-	}
-
-	frame := mobileChatsFrame{Event: "chats"}
-	frame.Data.Version = snapshot.Version
-	frame.Data.Chats = snapshot.Chats
-	raw, err := json.Marshal(frame)
-	if err != nil {
-		t.Fatalf("marshal chats event: %v", err)
-	}
-	if len(raw) >= remote.MaxFrameSize {
-		t.Fatalf("chats event = %d bytes, max frame is %d", len(raw), remote.MaxFrameSize)
+	c.items[0].Text = "replacement"
+	resolve(snapshot.Items)
+	refs := snapshot.Items[0].Images
+	if len(refs) != 1 || refs[0] != (remote.ChatImageRef{Index: 1, Name: "shot.png", MediaType: "image/png"}) {
+		t.Fatalf("resolved image refs = %+v", refs)
 	}
 }
 
@@ -119,7 +52,7 @@ func TestMobileInterruptFailureNotice(t *testing.T) {
 			a, _, _ := workerTestApp(t, term)
 			a.post = func(func()) {}
 			mobile := &fakeMobileServer{}
-			a.mobileServer = mobile
+			a.mobileHost.Server = mobile
 
 			a.finishInterruptRun(a.runs[0].ID, term.Address, tc.result, tc.err)
 
@@ -139,7 +72,7 @@ func TestMobileInterruptBusyNotice(t *testing.T) {
 	a, _, _ := workerTestApp(t, term)
 	a.post = func(func()) {}
 	mobile := &fakeMobileServer{}
-	a.mobileServer = mobile
+	a.mobileHost.Server = mobile
 	a.worker.busy = map[string]bool{a.runs[0].ID: true}
 
 	if err := a.Interrupt(a.runs[0].ID); err != nil {
@@ -161,8 +94,8 @@ func TestMobilePairingRefreshRejectsExpiredPending(t *testing.T) {
 
 	fake := &fakeMobileServer{cfg: remote.Config{Port: remote.DefaultPort}, devices: []remote.Device{device}}
 	a := New("")
-	a.mobile = mobileConfig{Port: remote.DefaultPort, Devices: []remote.Device{device}}
-	a.mobileServer = fake
+	a.mobileHost.Config = mobileConfig{Port: remote.DefaultPort, Devices: []remote.Device{device}}
+	a.mobileHost.Server = fake
 	a.mobilePairing = mobilePairingState{open: true, deviceID: device.ID, deviceName: device.Name}
 
 	a.refreshMobilePairing()
@@ -186,13 +119,13 @@ func TestMobilePairingOpenPrunesExpiredPending(t *testing.T) {
 
 	fake := &fakeMobileServer{cfg: remote.Config{Port: remote.DefaultPort}, devices: []remote.Device{device}}
 	a := New("")
-	a.mobile = mobileConfig{Port: remote.DefaultPort, Devices: []remote.Device{device}}
-	a.mobileServer = fake
+	a.mobileHost.Config = mobileConfig{Port: remote.DefaultPort, Devices: []remote.Device{device}}
+	a.mobileHost.Server = fake
 
 	a.openMobilePairing()
 
-	if len(a.mobile.Devices) != 0 {
-		t.Fatalf("devices after prune = %+v", a.mobile.Devices)
+	if len(a.mobileHost.Config.Devices) != 0 {
+		t.Fatalf("devices after prune = %+v", a.mobileHost.Config.Devices)
 	}
 	if got := fake.Devices(); len(got) != 0 {
 		t.Fatalf("server devices after prune = %+v", got)
@@ -208,13 +141,16 @@ func TestMobileLastSeenPersists(t *testing.T) {
 	seen := time.Now().UnixMilli()
 	fake := &fakeMobileServer{devices: []remote.Device{{ID: device.ID, Name: device.Name, PSK: device.PSK, PairedAt: device.PairedAt, LastSeen: seen}}}
 	a := New("")
-	a.mobile = mobileConfig{Port: remote.DefaultPort, Devices: []remote.Device{device}}
-	a.mobileServer = fake
+	a.mobileHost.Config = mobileConfig{Port: remote.DefaultPort, Devices: []remote.Device{device}}
+	a.mobileHost.Server = fake
 
 	a.syncMobileLastSeen()
 
-	if got := a.mobile.Devices[0].LastSeen; got != seen {
+	if got := a.mobileHost.Config.Devices[0].LastSeen; got != seen {
 		t.Fatalf("app last_seen = %d, want %d", got, seen)
+	}
+	if err := a.flushMobileConfig(context.Background()); err != nil {
+		t.Fatalf("flush mobile config: %v", err)
 	}
 	cfg := readMobileConfigFile(t, path)
 	if len(cfg.Devices) != 1 || cfg.Devices[0].LastSeen != seen {

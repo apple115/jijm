@@ -38,15 +38,15 @@ func (a *App) remoteFilesPanelTarget() (remotePanelTarget, bool) {
 // remoteFilesTarget is the Files panel target one remote source browses.
 func remoteFilesTarget(t remotePanelTarget) filesTarget {
 	return filesTarget{
-		key:  "remote:" + t.chatID + "\x00" + t.projectID,
-		on:   t.host,
-		root: remoteFilesRoot,
+		Key:  "remote:" + t.chatID + "\x00" + t.projectID,
+		On:   t.host,
+		Root: remoteFilesRoot,
 	}
 }
 
 // isRemoteFilesTarget reports whether target is one remote project's root.
 func isRemoteFilesTarget(target filesTarget) bool {
-	return strings.HasPrefix(target.key, "remote:")
+	return strings.HasPrefix(target.Key, "remote:")
 }
 
 // remoteFilesActive reports that the active chat's Files tab belongs to
@@ -104,7 +104,7 @@ func (a *App) syncRemoteFilesPanel() {
 		return
 	}
 	if a.files.req.target == panelTarget && (a.files.req.file != "" ||
-		(a.files.req.dir != "" && filepath.Clean(a.files.req.dir) != filepath.Clean(panelTarget.root))) {
+		(a.files.req.dir != "" && filepath.Clean(a.files.req.dir) != filepath.Clean(panelTarget.Root))) {
 		// A chat link asked for one file or directory; the panel's first
 		// draw must not replace it with the project root. After a drop the
 		// same request is retried once the link is back.
@@ -121,7 +121,7 @@ func (a *App) syncRemoteFilesPanel() {
 		}
 		return
 	}
-	a.beginFilesRequest(panelTarget, panelTarget.root, "")
+	a.beginFilesRequest(panelTarget, panelTarget.Root, "")
 }
 
 // retryRemoteFiles repeats the last request when it belongs to target, and
@@ -131,7 +131,7 @@ func (a *App) retryRemoteFiles(target filesTarget) {
 		a.retryFiles()
 		return
 	}
-	a.beginFilesRequest(target, target.root, "")
+	a.beginFilesRequest(target, target.Root, "")
 }
 
 // dropRemoteFiles clears the panel when the live link is gone, so nothing on

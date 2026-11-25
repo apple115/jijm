@@ -193,11 +193,33 @@ final class ComposerUITextView: UITextView {
                 constant: Self.verticalInset
             )
         ])
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(inputModeDidChange),
+            name: UITextInputMode.currentInputModeDidChangeNotification,
+            object: nil
+        )
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became {
+            KeyboardLanguage.note(textInputMode?.primaryLanguage)
+        }
+        return became
+    }
+
+    @objc private func inputModeDidChange() {
+        KeyboardLanguage.note(textInputMode?.primaryLanguage)
     }
 
     override var intrinsicContentSize: CGSize {

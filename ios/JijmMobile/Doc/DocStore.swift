@@ -1,4 +1,44 @@
+import Darwin
 import Foundation
+
+/// POSIX file stamp used to validate a local chat index entry without reading
+/// the document's contents. Including the inode detects same-tick, same-size
+/// atomic replacements.
+struct ChatIndexFileStamp: Codable, Equatable, Sendable {
+    var ino: UInt64
+    var bytes: Int64
+    var mtimeSec: Int64
+    var mtimeNsec: Int64
+}
+
+/// Local-only summary of one chat document. Stored in `docs/chat-index.json`
+/// and never synced; trusted only when both file stamps match the on-disk files.
+struct ChatIndexEntry: Codable, Equatable, Sendable {
+    var vv: VV
+    var maxHlc: HLC
+    var snapshot: ChatIndexFileStamp?
+    var ops: ChatIndexFileStamp?
+    var hasPendingOps: Bool
+    var pendingLocal: Int
+    var pendingBlobIds: [String]
+    var blobIds: [String]
+}
+
+/// Envelope for `docs/chat-index.json`.
+struct ChatIndexFile: Codable, Equatable, Sendable {
+    var version: Int
+    var chats: [String: ChatIndexEntry]
+}
+
+/// Current on-disk stamp state for one chat's snapshot and op log.
+struct ChatDiskStamps: Equatable, Sendable {
+    var snapshot: ChatIndexFileStamp?
+    var ops: ChatIndexFileStamp?
+    /// True when the primary snapshot is absent but `.snapshot.json.bak`
+    /// exists: the store is in backup-recovery state and must not trust an
+    /// index entry.
+    var usesBackupSnapshot: Bool
+}
 
 /// Errors thrown by the file-backed document store.
 enum DocStoreError: Error, LocalizedError {
@@ -36,6 +76,15 @@ final class DocStore {
     private let batchLock = NSLock()
     private var batchActive = false
     private var batchedOps: [String: [Op]] = [:]
+    /// Diagnostic counter for tests: number of disk append+fsync flushes to
+    /// `workspace.ops.jsonl`. Guarded by `batchLock`.
+    private var workspaceFlushes = 0
+
+    var workspaceFlushCount: Int {
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        return workspaceFlushes
+    }
 
     init(directory: String) throws {
         guard !directory.isEmpty else { throw DocStoreError.emptyDirectory }
@@ -72,6 +121,29 @@ final class DocStore {
             throw DocStoreError.wrongDocument(expected: "workspace", got: op.doc)
         }
         try appendOps(workspaceOpsPath, [op])
+    }
+
+    /// Buffers a workspace op in memory without enabling global `batchActive`
+    /// (so unrelated immediate writes like offline chat sends still fsync right
+    /// away). `readWorkspaceOps()` merges the buffer, and `flushWorkspaceOps()`
+    /// or `endBatch()` persists the coalesced batch in one append + one fsync.
+    func bufferWorkspaceOp(_ op: Op) throws {
+        guard op.doc == "workspace" else {
+            throw DocStoreError.wrongDocument(expected: "workspace", got: op.doc)
+        }
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        batchedOps[workspaceOpsPath, default: []].append(op)
+    }
+
+    /// Persists any buffered workspace ops in one append + one fsync.
+    func flushWorkspaceOps() throws {
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        let path = workspaceOpsPath
+        guard let ops = batchedOps[path], !ops.isEmpty else { return }
+        try appendOpsLocked(path, ops)
+        batchedOps.removeValue(forKey: path)
     }
 
     /// Buffers every subsequent op until `endBatch`. A streaming delta can
@@ -140,15 +212,144 @@ final class DocStore {
     }
 
     func loadChat(_ id: String) throws -> ChatDoc {
+        try loadChatWithOps(id).chat
+    }
+
+    /// Loads one chat document and returns the op log alongside it so callers
+    /// do not read `chat-<id>.ops.jsonl` a second time for HLC/compaction stats.
+    func loadChatWithOps(_ id: String) throws -> (chat: ChatDoc, ops: [Op]) {
         guard validChatID(id) else { throw DocStoreError.invalidChatID(id) }
         let path = chatSnapshotPath(id)
         var chat = try loadSnapshot(path) {
             try makeDecoder().decode(ChatDoc.self, from: $0)
         } ?? ChatDoc(chatId: id)
-        for op in try readChatOps(id) {
+        let ops = try readChatOps(id)
+        for op in ops {
             try chat.apply(op)
         }
-        return chat
+        return (chat, ops)
+    }
+
+    // MARK: - Local chat index
+
+    /// Reads `chat-index.json` when present and valid. Missing, corrupt, or
+    /// mismatched-version files return nil so opening never fails because of
+    /// the local index.
+    func loadChatIndex() -> ChatIndexFile? {
+        guard let data = try? readData(chatIndexPath),
+              let file = try? makeDecoder().decode(ChatIndexFile.self, from: data),
+              file.version == 1 else {
+            return nil
+        }
+        return file
+    }
+
+    /// Atomically persists `chat-index.json` under `batchLock`. Refuses (and
+    /// returns nil) whenever a batch is open or buffered ops remain, ensuring
+    /// no persisted entry can describe a VV that has not reached disk.
+    ///
+    /// - `refreshStampIDs`: loaded chats whose stamps are freshly read from
+    ///   disk inside `batchLock` (eliminating any TOCTOU race with `endBatch`).
+    /// - `verifyStampIDs`: unloaded chats indexed off-lock whose pre-read
+    ///   stamps must still match disk; mismatched entries are dropped rather
+    ///   than persisted stale.
+    func saveChatIndex(
+        entries: [String: ChatIndexEntry],
+        refreshStampIDs: Set<String>,
+        verifyStampIDs: Set<String>
+    ) throws -> [String: ChatIndexEntry]? {
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        let hasChatBatchedOps = batchedOps.contains { path, ops in
+            path != workspaceOpsPath && !ops.isEmpty
+        }
+        guard !batchActive && !hasChatBatchedOps else {
+            return nil
+        }
+        var finalized = entries
+        for id in refreshStampIDs {
+            guard validChatID(id), var entry = finalized[id] else { continue }
+            let disk = chatDiskStampsLocked(id)
+            if disk.usesBackupSnapshot {
+                finalized.removeValue(forKey: id)
+                continue
+            }
+            entry.snapshot = disk.snapshot
+            entry.ops = disk.ops
+            finalized[id] = entry
+        }
+        for id in verifyStampIDs {
+            guard validChatID(id), let entry = finalized[id] else { continue }
+            let disk = chatDiskStampsLocked(id)
+            if disk.usesBackupSnapshot
+                || disk.snapshot != entry.snapshot
+                || disk.ops != entry.ops {
+                finalized.removeValue(forKey: id)
+            }
+        }
+        let file = ChatIndexFile(version: 1, chats: finalized)
+        let data = try makeOpEncoder().encode(file)
+        try writeFileAtomic(chatIndexPath, data)
+        return finalized
+    }
+
+    func removeChatIndex() {
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        try? FileManager.default.removeItem(atPath: chatIndexPath)
+    }
+
+    func hasBatchedOps(forChat id: String) -> Bool {
+        guard validChatID(id) else { return false }
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        return batchedOps[chatOpsPath(id)]?.isEmpty == false
+    }
+
+    /// Captures a chat's on-disk stamps under `batchLock` when no buffered ops
+    /// are pending for that chat; returns nil if buffered ops exist.
+    func captureChatStampsIfClean(_ id: String) -> ChatDiskStamps? {
+        guard validChatID(id) else { return nil }
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        if batchedOps[chatOpsPath(id)]?.isEmpty == false {
+            return nil
+        }
+        return chatDiskStampsLocked(id)
+    }
+
+    func chatStampsMatch(
+        _ id: String,
+        snapshot: ChatIndexFileStamp?,
+        ops: ChatIndexFileStamp?
+    ) -> Bool {
+        guard validChatID(id) else { return false }
+        let disk = chatDiskStampsLocked(id)
+        if disk.usesBackupSnapshot { return false }
+        return disk.snapshot == snapshot && disk.ops == ops
+    }
+
+    private func chatDiskStampsLocked(_ id: String) -> ChatDiskStamps {
+        let snapPath = chatSnapshotPath(id)
+        let snapStamp = Self.statFile(snapPath)
+        let opsStamp = Self.statFile(chatOpsPath(id))
+        let usesBackup = snapStamp == nil && Self.statFile(snapPath + ".bak") != nil
+        return ChatDiskStamps(
+            snapshot: snapStamp,
+            ops: opsStamp,
+            usesBackupSnapshot: usesBackup
+        )
+    }
+
+    private static func statFile(_ path: String) -> ChatIndexFileStamp? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return ChatIndexFileStamp(
+            ino: info.st_ino,
+            bytes: info.st_size,
+            mtimeSec: Int64(info.st_mtimespec.tv_sec),
+            mtimeNsec: Int64(info.st_mtimespec.tv_nsec)
+        )
     }
 
     func appendChatOp(_ id: String, _ op: Op) throws {
@@ -186,6 +387,10 @@ final class DocStore {
 
     private func chatOpsPath(_ id: String) -> String {
         path("chat-\(id).ops.jsonl")
+    }
+
+    private var chatIndexPath: String {
+        path("chat-index.json")
     }
 
     private func path(_ name: String) -> String {
@@ -276,6 +481,13 @@ final class DocStore {
             batchedOps[path, default: []].append(contentsOf: ops)
             return
         }
+        if let pending = batchedOps[path], !pending.isEmpty {
+            // Preserve strict op-log order when an immediate write arrives
+            // while buffered ops for the same path are still waiting to flush.
+            try appendOpsLocked(path, pending + ops)
+            batchedOps.removeValue(forKey: path)
+            return
+        }
         try appendOpsLocked(path, ops)
     }
 
@@ -303,6 +515,9 @@ final class DocStore {
         try handle.write(contentsOf: data)
         // One fsync per batch, not per op.
         try handle.synchronize()
+        if path == workspaceOpsPath {
+            workspaceFlushes += 1
+        }
     }
 
     /// A normal log always ends with a newline. Reading a single byte keeps

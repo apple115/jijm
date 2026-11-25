@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // botAvatarTestPNG encodes a picture the avatar store can read.
@@ -295,5 +296,30 @@ func TestBotAvatarRejectsOversizedHeader(t *testing.T) {
 	}
 	if !errors.Is(err, errImagePixels) {
 		t.Fatalf("error %v, want %v", err, errImagePixels)
+	}
+}
+
+// TestBotAvatarLoadsInTheBackgroundWhenAUIThreadExists covers the production
+// path: the frame that first sees an avatar starts the read and keeps the
+// default mark, and the decoded picture lands through the UI queue.
+func TestBotAvatarLoadsInTheBackgroundWhenAUIThreadExists(t *testing.T) {
+	settingsFile(t)
+	if err := writeBotAvatar("p1", "b9", botAvatarTestSolid(t, color.RGBA{G: 255, A: 255})); err != nil {
+		t.Fatal(err)
+	}
+	a := New("")
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	if src, exists := a.customBotAvatar("p1", "b9"); src != nil || exists {
+		t.Fatal("the first frame waited for the background read")
+	}
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the background read never posted its result")
+	}
+	if src, exists := a.customBotAvatar("p1", "b9"); src == nil || !exists {
+		t.Fatal("the installed avatar is missing")
 	}
 }

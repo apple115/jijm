@@ -28,6 +28,7 @@ struct JijmMobileApp: App {
                 .task {
                     model.setAppActive(scenePhase == .active)
                     model.connect()
+                    model.startDeferredWarmup()
                 }
                 .onOpenURL { url in
                     guard url.scheme?.lowercased() == "jijm" else { return }

@@ -35,8 +35,10 @@ type toolDefinition struct {
 }
 
 var logTools = []toolDefinition{
-	{"list_sources", "List SSH log sources granted to this project.", json.RawMessage(`{"type":"object","additionalProperties":false}`)},
-	{"query_logs", "Read recent logs from an approved source. Use tail [-n N] SOURCE, optionally followed by | grep -F 'literal'.", json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"},"query":{"type":"string"}},"required":["target","query"],"additionalProperties":false}`)},
+	{"list_sources", "List SSH servers, Docker access policies, and approved log sources granted to this project.", json.RawMessage(`{"type":"object","additionalProperties":false}`)},
+	{"query_logs", "Read recent logs from an approved file or systemd source. Use tail [-n N] SOURCE, optionally followed by | grep -F 'literal'.", json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"},"query":{"type":"string"}},"required":["target","query"],"additionalProperties":false}`)},
+	{"docker_ps", "List Docker containers (docker ps -a) on an approved SSH server.", json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"}},"required":["target"],"additionalProperties":false}`)},
+	{"docker_logs", "Read recent logs (docker logs --tail N) from an approved Docker container on an SSH server. Supports since/until (duration like 10m/24h or RFC3339 timestamp), literal contains filter, and pagination via offset (skip newest N matching lines; check has_more/next_offset). ANSI color codes and blank lines are stripped automatically.", json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"},"container":{"type":"string"},"lines":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},"since":{"type":"string"},"until":{"type":"string"},"contains":{"type":"string"}},"required":["target","container"],"additionalProperties":false}`)},
 }
 
 // ServeMCP exposes a small stdio MCP adapter. The host makes all authorization

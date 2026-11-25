@@ -74,7 +74,7 @@ func TestSyncEmptyHostAdoptsPeerWorkspace(t *testing.T) {
 	if got, want := host.svc.WorkspaceID(), phone.svc.WorkspaceID(); got != want {
 		t.Fatalf("host workspace id = %q, want the peer id %q", got, want)
 	}
-	if _, ok := host.svc.workspace.Hosts[host.svc.DeviceID()]; !ok {
+	if _, ok := host.svc.WorkspaceDoc().Hosts[host.svc.DeviceID()]; !ok {
 		t.Fatal("adoption dropped the local host row")
 	}
 
@@ -91,7 +91,7 @@ func TestSyncEmptyHostAdoptsPeerWorkspace(t *testing.T) {
 			t.Fatalf("%s items after the join = %v, want %v", peer.DeviceID(), got, want)
 		}
 	}
-	if got := host.svc.workspace.VV[host.svc.DeviceID()]; got == 0 {
+	if got := host.svc.WorkspaceDoc().VV[host.svc.DeviceID()]; got == 0 {
 		t.Fatal("adoption lost the host's own workspace ops")
 	}
 }

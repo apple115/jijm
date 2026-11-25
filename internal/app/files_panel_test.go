@@ -46,7 +46,7 @@ func (f *fakeFilesRPC) FileRead(_ context.Context, on, path string) (string, err
 func TestFetchFilesListsOnTheTargetMachine(t *testing.T) {
 	fake := &fakeFilesRPC{execRes: okExec("web/\nREADME.md\n")}
 	req := filesRequest{
-		target: filesTarget{key: "run:1", on: "box", root: "/srv/app"},
+		target: filesTarget{Key: "run:1", On: "box", Root: "/srv/app"},
 		dir:    "/srv/app",
 	}
 
@@ -105,7 +105,7 @@ func TestFilesSizeLabelFollowsTheDesignSteps(t *testing.T) {
 func TestFetchFilesReadsThroughTargetExec(t *testing.T) {
 	fake := &fakeFilesRPC{execRes: okExec(`{"text":"package main\n","size":13,"revision":"v1"}`)}
 	req := filesRequest{
-		target: filesTarget{key: "run:1", on: "box", root: "/srv/app"},
+		target: filesTarget{Key: "run:1", On: "box", Root: "/srv/app"},
 		file:   "/srv/app/main.go",
 	}
 
@@ -209,7 +209,7 @@ func TestFilesUpNeverLeavesTheRoot(t *testing.T) {
 func TestFilesEnterAndUpChangeTheRequest(t *testing.T) {
 	a := New("")
 	a.files.req = filesRequest{
-		target: filesTarget{key: "run:1", root: "/srv/app"},
+		target: filesTarget{Key: "run:1", Root: "/srv/app"},
 		dir:    "/srv/app",
 	}
 
@@ -247,13 +247,13 @@ func TestFilesTargetPrefersTheSelectedRun(t *testing.T) {
 	a.selectedProjectID = "p"
 
 	target, ok := a.filesTarget()
-	if !ok || target.key != "run:run-1" || target.on != "box" || target.root != "/srv/run" {
+	if !ok || target.Key != "run:run-1" || target.On != "box" || target.Root != "/srv/run" {
 		t.Fatalf("target = %+v ok=%v", target, ok)
 	}
 
 	a.selectedRun = ""
 	target, ok = a.filesTarget()
-	if !ok || target.key != "project:p" || target.root != "/srv/project" {
+	if !ok || target.Key != "project:p" || target.Root != "/srv/project" {
 		t.Fatalf("project target = %+v ok=%v", target, ok)
 	}
 
@@ -295,15 +295,15 @@ func TestSyncFilesPanelReloadsOnRunSwitch(t *testing.T) {
 	if a.selectedRun != first.Labels["jijm.run"] {
 		t.Fatalf("selection = %q", a.selectedRun)
 	}
-	if a.files.req.target.key != "run:"+first.Labels["jijm.run"] ||
+	if a.files.req.target.Key != "run:"+first.Labels["jijm.run"] ||
 		a.files.req.dir != "/srv/app" {
 		t.Fatalf("first target = %+v", a.files.req)
 	}
 	seq := a.files.seq
 
 	a.selectRun(second.Labels["jijm.run"])
-	if a.files.req.target.key != "run:"+second.Labels["jijm.run"] ||
-		a.files.req.target.on != "box" || a.files.req.dir != "/srv/other" {
+	if a.files.req.target.Key != "run:"+second.Labels["jijm.run"] ||
+		a.files.req.target.On != "box" || a.files.req.dir != "/srv/other" {
 		t.Fatalf("switched target = %+v", a.files.req)
 	}
 	if a.files.seq <= seq {
@@ -316,7 +316,7 @@ func TestRetryFilesRepeatsTheLastRequest(t *testing.T) {
 	a.files.seq = 3
 	a.files.req = filesRequest{
 		seq:    3,
-		target: filesTarget{key: "run:1", on: "box", root: "/srv/app"},
+		target: filesTarget{Key: "run:1", On: "box", Root: "/srv/app"},
 		dir:    "/srv/app/web",
 	}
 	a.files.data = filesData{dir: "/srv/app/web", err: "permission denied"}
@@ -364,7 +364,7 @@ func TestFilesPanelRendersAndOpensAFile(t *testing.T) {
 	a.git.open = true
 	a.inspector.tab = inspectorFiles
 	a.files.req = filesRequest{
-		target: filesTarget{key: "run:1", root: "/srv/app"},
+		target: filesTarget{Key: "run:1", Root: "/srv/app"},
 		dir:    "/srv/app",
 	}
 	a.files.data = filesData{dir: "/srv/app", entries: []pathEntry{
@@ -416,7 +416,7 @@ func filesPanelApp(entries []pathEntry) *App {
 	a.git.open = true
 	a.inspector.tab = inspectorFiles
 	a.files.req = filesRequest{
-		target: filesTarget{key: "run:1", root: "/srv/app"},
+		target: filesTarget{Key: "run:1", Root: "/srv/app"},
 		dir:    "/srv/app",
 	}
 	a.files.data = filesData{dir: "/srv/app", entries: entries}

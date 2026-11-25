@@ -7,6 +7,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type chatBtwViewState struct {
+	list ui.ListState
+}
+
 const (
 	btwMinHeight     float32 = 160
 	btwDefaultFrac   float32 = 0.44

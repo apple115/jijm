@@ -25,7 +25,7 @@ func TestSidebarProjectGroupsKeepSavedOwnershipAndMissingProjects(t *testing.T) 
 	// The document order is deliberately interleaved. Neither title nor active
 	// project may be used to infer ownership.
 	a.chats = []*chatState{second, legacy, first, missing}
-	before := a.chatMetas()
+	before := a.ChatMetas()
 	for _, sample := range []struct {
 		query string
 		want  [][]string
@@ -68,7 +68,7 @@ func TestSidebarProjectGroupsKeepSavedOwnershipAndMissingProjects(t *testing.T) 
 			}
 		}
 	}
-	if !reflect.DeepEqual(a.chatMetas(), before) {
+	if !reflect.DeepEqual(a.ChatMetas(), before) {
 		t.Fatal("rendering or filtering changed saved ownership")
 	}
 }
@@ -119,9 +119,9 @@ func TestSidebarProjectClicksCreateExactlyOnceAndRestoreSource(t *testing.T) {
 	call := waitProjectSwitchStart(t, started)
 	waitPosted(t, posted, func() bool { return !a.chatsSaving && second.orch != nil })
 	if len(a.chats) != 2 || second.meta.ProjectID != "project-b" || call.opts.Resume != "" || call.opts.Cwd != a.projects[1].Path {
-		t.Fatalf("new-chat button created extra chat or inherited A: %+v, %+v", a.chatMetas(), call.opts)
+		t.Fatalf("new-chat button created extra chat or inherited A: %+v, %+v", a.ChatMetas(), call.opts)
 	}
-	if a.selectedRun != "" || a.files.req.target.root != a.projects[1].Path || a.draft != "" || a.orchQueued != 0 {
+	if a.selectedRun != "" || a.files.req.target.Root != a.projects[1].Path || a.draft != "" || a.orchQueued != 0 {
 		t.Fatal("new project chat carried source worker, Files target, draft or queue")
 	}
 	loaded, _, err := LoadChats(context.Background(), store)

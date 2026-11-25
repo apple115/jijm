@@ -284,7 +284,7 @@ func TestLocalChatKeepsLocalPanels(t *testing.T) {
 	f.waitGit("the local repository's status", func(a *App) bool {
 		return a.git.data.Status.Branch == "local-main"
 	})
-	f.ui.do(t, func() { targetKey = f.app.files.req.target.key })
+	f.ui.do(t, func() { targetKey = f.app.files.req.target.Key })
 	if targetKey == "" || strings.HasPrefix(targetKey, "remote:") {
 		t.Fatalf("local files target = %q, want the project's own target", targetKey)
 	}

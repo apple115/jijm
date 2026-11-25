@@ -75,8 +75,8 @@ func newHostChatsTestFixture(t *testing.T) (*remoteChatTestFixture, *chatsSnapsh
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 
 	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
-		reconcileEvery: time.Hour,
-		dialTimeout:    250 * time.Millisecond,
+		ReconcileEvery: time.Hour,
+		DialTimeout:    250 * time.Millisecond,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := mgr.start(ctx); err != nil {

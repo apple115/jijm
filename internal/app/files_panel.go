@@ -2,19 +2,14 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/hc"
 	"jijm/internal/host"
 )
 
@@ -29,21 +24,6 @@ const (
 	filesKindDir = "dir"
 )
 
-// filesRPC is the part of *hc.Client the Files panel uses. It is an
-// interface only so tests can answer without a connection.
-type filesRPC interface {
-	Exec(ctx context.Context, spec hc.ExecSpec) (hc.ExecResult, error)
-	FileRead(ctx context.Context, on, path string) (string, error)
-}
-
-// filesTarget names the machine and root directory the panel browses.
-// key identifies the run or project so a selection change reloads.
-type filesTarget struct {
-	key  string
-	on   string
-	root string
-}
-
 // gitFileBinding ties the Files panel to the Git panel's target while a
 // change row opened a file. It is parallel to a chat link but never claims
 // to be one: it names only the machine and directory, and it goes stale
@@ -56,7 +36,7 @@ type gitFileBinding struct {
 // filesTarget is the target a Git-opened file browses: the Git target's
 // worktree root on the same machine.
 func (b gitFileBinding) filesTarget() filesTarget {
-	return filesTarget{key: "git:" + b.on + "\x00" + b.root, on: b.on, root: b.root}
+	return filesTarget{Key: "git:" + b.on + "\x00" + b.root, On: b.on, Root: b.root}
 }
 
 // gitFileBindingValid reports whether the Git panel still points at the
@@ -114,9 +94,9 @@ type filesData struct {
 	revision  string
 	diff      *chatFileDiffData
 
-	// image is the decoded picture of an image file. imageErr explains
-	// why it could not be decoded, so the placeholder can say that much.
-	image    ui.ImageSource
+	// filesDataViewState holds image, the decoded picture of an image file.
+	// imageErr explains why it could not be decoded, so the placeholder can say that much.
+	filesDataViewState
 	imageErr string
 
 	// fallback is a chat link's suffix search when the exact path was
@@ -137,10 +117,9 @@ type filesPanelState struct {
 	req     filesRequest
 	data    filesData
 
-	// list is the Files list's place and choice. selected is the row it
-	// chose, -1 for none. It is a field rather than a local so the List
-	// can keep the choice across the layout passes of a frame.
-	list     ui.ListState
+	// filesPanelViewState holds list, the Files list's place and choice.
+	// selected is the row it chose, -1 for none.
+	filesPanelViewState
 	selected int
 	// scrollTop asks the next frame to show the listing from its first
 	// row, which a new directory starts with.
@@ -194,15 +173,15 @@ func (a *App) filesTarget() (filesTarget, bool) {
 	}
 	if r, ok := a.selected(); ok {
 		if root := strings.TrimSpace(r.Cwd); root != "" {
-			return filesTarget{key: "run:" + r.ID, on: r.Host, root: filepath.Clean(root)}, true
+			return filesTarget{Key: "run:" + r.ID, On: r.Host, Root: filepath.Clean(root)}, true
 		}
 	}
 	if p, ok := a.selectedProject(); ok {
 		if root := strings.TrimSpace(p.Path); root != "" {
 			return filesTarget{
-				key:  "project:" + p.ID,
-				on:   p.Machine,
-				root: filepath.Clean(root),
+				Key:  "project:" + p.ID,
+				On:   p.Machine,
+				Root: filepath.Clean(root),
 			}, true
 		}
 	}
@@ -270,7 +249,7 @@ func (a *App) ensureFilesLoaded() {
 	}
 	target, ok := a.filesTarget()
 	if !ok {
-		if a.files.req.target.key != "" {
+		if a.files.req.target.Key != "" {
 			a.resetFiles()
 		}
 		return
@@ -293,7 +272,7 @@ func (a *App) loadFiles() {
 		a.resetFiles()
 		return
 	}
-	a.beginFilesRequest(target, target.root, "")
+	a.beginFilesRequest(target, target.Root, "")
 }
 
 // beginFilesRequest invalidates older results and either starts the read
@@ -428,7 +407,7 @@ func (a *App) startFilesLoad() {
 		return
 	}
 	req := a.files.req
-	if req.target.root == "" || !a.filesRequestValid(req) {
+	if req.target.Root == "" || !a.filesRequestValid(req) {
 		a.files.pending = nil
 		a.files.loading = false
 		return
@@ -510,7 +489,7 @@ func fetchFilesFrom(ctx context.Context, source filesSource, req filesRequest) f
 			}
 			return filesData{file: req.file, kind: filesKindDir}
 		}
-		rel, ok := filesHostRel(req.target.root, req.file)
+		rel, ok := filesHostRel(req.target.Root, req.file)
 		if !ok {
 			return filesData{file: req.file, err: "路径不在项目内"}
 		}
@@ -540,7 +519,7 @@ func fetchFilesFrom(ctx context.Context, source filesSource, req filesRequest) f
 		}
 		return filesData{file: req.file, text: reply.Text, size: int(reply.Size), binary: reply.Binary, truncated: reply.Truncated, revision: reply.Revision}
 	}
-	rel, ok := filesHostRel(req.target.root, req.dir)
+	rel, ok := filesHostRel(req.target.Root, req.dir)
 	if !ok {
 		return filesData{dir: req.dir, err: "路径不在项目内"}
 	}
@@ -589,52 +568,15 @@ func previewImageResult(path string, reply host.FilesReadResult) filesData {
 	if len(reply.Data) == 0 || reply.Size > maxImageBytes || len(reply.Data) > maxImageBytes {
 		return filesData{file: path, binary: true, size: int(reply.Size), imageErr: errImageLarge.Error()}
 	}
-	src, err := decodePicture(reply.Data)
-	if err != nil {
-		imageErr := "无法解码图片"
-		if errors.Is(err, errImagePixels) {
-			imageErr = errImagePixels.Error()
-		}
+	data := filesData{file: path, size: len(reply.Data)}
+	if imageErr := data.setImageBytes(reply.Data); imageErr != "" {
 		return filesData{file: path, binary: true, size: len(reply.Data), imageErr: imageErr}
 	}
-	return filesData{file: path, size: len(reply.Data), image: src}
+	return data
 }
 
-// readRemoteImage runs base64 on the target machine and decodes its answer.
-// Argv keeps the path out of a shell, so spaces and metacharacters stay
-// literal. A non-empty reason means no bytes could be recovered. Chat image
-// links use it for a file on another machine.
-func readRemoteImage(ctx context.Context, client filesRPC, on, path string) ([]byte, string) {
-	result, err := client.Exec(ctx, hc.ExecSpec{On: on, Argv: []string{"base64", path}})
-	if err != nil {
-		return nil, "远程图片读取失败：" + err.Error()
-	}
-	switch {
-	case result.TimedOut:
-		return nil, "远程图片读取超时"
-	case result.Truncated:
-		return nil, errImageLarge.Error()
-	case result.Code == nil:
-		return nil, "远程图片读取失败：base64 未返回退出码"
-	case *result.Code != 0:
-		if msg := strings.TrimSpace(result.Stderr); msg != "" {
-			return nil, fmt.Sprintf("远程图片读取失败：base64 退出 %d：%s", *result.Code, msg)
-		}
-		return nil, fmt.Sprintf("远程图片读取失败：base64 退出 %d", *result.Code)
-	}
-
-	encoded := strings.Join(strings.Fields(result.Stdout), "")
-	if base64.StdEncoding.DecodedLen(len(encoded)) > maxImageBytes {
-		return nil, errImageLarge.Error()
-	}
-	data, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return nil, "远程图片读取失败：base64 输出无法解码"
-	}
-	if len(data) == 0 {
-		return nil, "远程图片读取失败：base64 输出为空"
-	}
-	return data, ""
+func (a *App) filesDomainMissing() bool {
+	return a.hostMissingDomain(host.DomainFiles)
 }
 
 // previewFile turns file.read's text into what the panel draws. A NUL
@@ -740,7 +682,7 @@ func (a *App) filesCurrentPath() string {
 	if a.files.req.dir != "" {
 		return a.files.req.dir
 	}
-	return a.files.req.target.root
+	return a.files.req.target.Root
 }
 
 // filesCurrentDir is the directory a child name is resolved against.
@@ -751,7 +693,7 @@ func (a *App) filesCurrentDir() string {
 	if a.files.req.dir != "" {
 		return a.files.req.dir
 	}
-	return a.files.req.target.root
+	return a.files.req.target.Root
 }
 
 // enterFilesDir lists one child directory. ".." is the parent.
@@ -785,7 +727,7 @@ func (a *App) openFilesFile(name string) {
 // filesUp moves to the parent, never above the run's cwd. From a file it
 // returns to the file's directory.
 func (a *App) filesUp() {
-	up, ok := filesUpPath(a.files.req.target.root, a.filesCurrentPath())
+	up, ok := filesUpPath(a.files.req.target.Root, a.filesCurrentPath())
 	if !ok {
 		return
 	}
@@ -793,14 +735,14 @@ func (a *App) filesUp() {
 }
 
 func (a *App) filesCanGoUp() bool {
-	_, ok := filesUpPath(a.files.req.target.root, a.filesCurrentPath())
+	_, ok := filesUpPath(a.files.req.target.Root, a.filesCurrentPath())
 	return ok
 }
 
 // retryFiles repeats the last request; with no target it reloads the
 // selection.
 func (a *App) retryFiles() {
-	if a.files.req.target.root == "" {
+	if a.files.req.target.Root == "" {
 		a.loadFiles()
 		return
 	}
@@ -866,133 +808,6 @@ func formatBytes(n int) string {
 	return fmt.Sprintf("%.1f TB", value/1024)
 }
 
-// filesPanelView is the Files tab: one full-width page at a time, the
-// header and search row above it. Every action is a glyph with a tooltip;
-// paths and names are data.
-func (a *App) filesPanelView(c *ui.Context) {
-	// The remote tab follows the live link: a first sighting starts a read,
-	// an offline link drops the claim, and a returning link reloads once.
-	a.syncRemotePanels()
-	if a.remoteFilesActive() {
-		// One disabled state for the whole panel: an older host or a host
-		// that does not serve Files is not probed feature by feature.
-		if a.hostNeedsUpgrade() {
-			a.filesDisabledState(c, "host 版本过旧",
-				"对方主机的 jijm 版本过旧，升级后才能使用文件面板")
-			return
-		}
-		if a.hostMissingDomain(host.DomainFiles) {
-			a.filesDisabledState(c, "该主机未提供文件", "对方主机没有提供文件面板")
-			return
-		}
-	}
-	a.files.workspace.searchWide = true
-	panel := ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files panel").Children(func() {
-		a.filesHeader(c)
-		if a.files.data.diff != nil && a.files.data.err == "" && !a.files.loading {
-			a.filesDocumentBar(c)
-			a.filesNotices(c)
-			a.chatFileDiffView(c)
-			return
-		}
-		if a.files.req.target.root == "" {
-			a.filesDocumentBar(c)
-			a.filesNotices(c)
-			a.filesEmptyState(c)
-			return
-		}
-		if !a.remoteFilesActive() {
-			// The host protocol has no search RPC in this version; a remote
-			// project keeps the list and the preview only.
-			a.filesSearchRow(c)
-		}
-		a.filesWorkspaceView(c)
-	})
-	// Cmd-F reaches the Files search on every page. The editor takes it
-	// first and sets the same flag.
-	if panel.Shortcut(ui.Cmd, ui.KeyF) && !a.remoteFilesActive() {
-		a.files.workspace.focusSearch = true
-	}
-}
-
-func (a *App) filesHeader(c *ui.Context) {
-	t := c.Theme()
-	target := a.files.req.target
-
-	ui.Row(c).Label("files panel header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 16).
-		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		a.filesBreadcrumb(c)
-		if a.files.loading {
-			a.spinner(c, "files", t.TextMuted)
-		}
-		if a.files.data.truncated {
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
-				Tooltip(filesTruncationTip())
-		}
-		if n := len(a.files.data.entries); n > 0 && a.files.data.file == "" {
-			ui.Text(c, strconv.Itoa(n)+" 项").Font("monospace").FontSize(textSize(textCode, -1)).
-				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
-		}
-		if !a.filesCanWrite() {
-			a.remoteReadOnlyBadge(c, "files remote read-only",
-				"远端 host 的文件只读；搜索与写入在这里不可用")
-		}
-		upReason := ""
-		refreshReason := ""
-		switch {
-		case target.root == "":
-			upReason, refreshReason = "选择一个运行或项目", "选择一个运行或项目"
-		case a.files.loading:
-			upReason, refreshReason = "正在加载", "正在加载"
-		case !a.filesCanGoUp():
-			upReason = "已在根目录"
-		}
-		filesIconButtonReason(c, iconUp, "files up", "上级目录", upReason,
-			target.root == "" || !a.filesCanGoUp() || a.files.loading, a.filesUp)
-		filesIconButtonReason(c, iconRefresh, "refresh files", "刷新", refreshReason,
-			target.root == "" || a.files.loading, a.retryFiles)
-	})
-}
-
-// filesTruncationTip derives the preview limit from the constant that
-// actually truncates the read.
-func filesTruncationTip() string {
-	return fmt.Sprintf("只读预览：超过 %d KiB", filesPreviewLimit/1024)
-}
-
-// filesDisabledState is the one body a host-bound Files tab draws when the
-// host cannot serve it: an older interface, or a host without the domain.
-func (a *App) filesDisabledState(c *ui.Context, title, hint string) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
-		ui.Icon(c, iconFolder).FontSize(26).TextColor(t.TextMuted).Label("files disabled").Tooltip(hint)
-		ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(hint)
-		if hint != "" {
-			ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(hint)
-		}
-	})
-}
-
-func (a *App) filesEmptyState(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
-		ui.Icon(c, iconFolder).FontSize(26).TextColor(t.TextMuted).
-			Label("no files target").Tooltip("选择一个运行或项目")
-		ui.Text(c, "文件").FontSize(textSize(textInterface, 1)).TextColor(t.Text).Tooltip("选择一个运行或项目")
-		ui.Text(c, "选择一个运行或项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-	})
-}
-
-func (a *App) filesErrorState(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-		ui.Text(c, a.files.data.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
-			SingleLine().Grow(1).Tooltip(a.files.data.err)
-		iconButton(c, iconRefresh, "retry files", "重试", false, a.retryFiles)
-	})
-}
-
 // filesListRow is one row of the Files list. path is what the row stands
 // for: the child's absolute path, or the parent's for "..". The List keys
 // its rows by it, so the place and the choice follow the path rather than
@@ -1023,7 +838,7 @@ func (a *App) filesRows() []filesListRow {
 	if dir == "" {
 		dir = a.filesCurrentDir()
 	}
-	if up, ok := filesUpPath(f.req.target.root, dir); ok {
+	if up, ok := filesUpPath(f.req.target.Root, dir); ok {
 		rows = append(rows, filesListRow{name: "..", dir: true, up: true, path: up})
 	}
 	var files []filesListRow
@@ -1058,122 +873,4 @@ func (a *App) activateFilesRow(row filesListRow) {
 	default:
 		a.openFilesFile(row.name)
 	}
-}
-
-// filesDirectoryPage is the directory page: the current directory's head,
-// then its rows filling the whole panel width.
-func (a *App) filesDirectoryPage(c *ui.Context) {
-	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files directory").Children(func() {
-		a.filesListBody(c, false)
-	})
-}
-
-// filesListBody draws the directory head and the listing. While loading
-// the rows stay visible but submits are ignored, so a slow read cannot be
-// raced by a click on the old directory.
-func (a *App) filesListBody(c *ui.Context, loading bool) {
-	t := c.Theme()
-	rows := a.filesRows()
-	if len(rows) == 0 {
-		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(24).TextColor(t.TextMuted).Tooltip("空目录")
-			ui.Text(c, "空目录").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		})
-		return
-	}
-	a.files.list.Key = func(i int) any { return rows[i].path }
-	// The quiet caption heads the files: it stays above them while they
-	// scroll and the keyboard steps over it, as a section head should.
-	a.files.list.Header = func(i int) bool { return rows[i].caption }
-	if a.files.list.Selected == nil {
-		a.files.selected = -1
-		a.files.list.Selected = &a.files.selected
-	}
-	if a.files.scrollTop {
-		a.files.list.ScrollTo(0, ui.Start)
-		a.files.scrollTop = false
-	}
-	a.files.builtRows = 0
-	selected := a.files.selected
-	var list ui.Element
-	ui.Themed(c, filesListAppearance(t)).Grow(1).FillWidth().MinHeight(0).Children(func() {
-		list = ui.List(c, &a.files.list, len(rows), func(i int) {
-			a.files.builtRows++
-			filesRow(c, rows[i], i == selected, t)
-		}).Grow(1).FillWidth()
-	})
-	if !loading && list.Submitted() {
-		if i := a.files.selected; i >= 0 && i < len(rows) {
-			a.activateFilesRow(rows[i])
-		}
-	}
-}
-
-// filesLoadingView keeps the previous listing visible under a loading row.
-// A first read, or a file preview, has no listing to keep and shows only
-// the loading sentence.
-func (a *App) filesLoadingView(c *ui.Context) {
-	t := c.Theme()
-	if data := a.files.data; data.file == "" && data.dir != "" && data.err == "" {
-		label, path := "正在读取目录…", a.files.req.dir
-		if a.files.req.file != "" {
-			label, path = "正在读取文件…", a.files.req.file
-		}
-		ui.Column(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
-			ui.Row(c).Height(28).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.spinner(c, "files loading", t.TextMuted)
-				ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-					SingleLine().Tooltip(a.files.req.target.on + ":" + path)
-			})
-			a.filesListBody(c, true)
-		})
-		return
-	}
-	ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-		a.spinner(c, "files loading", t.TextMuted)
-		ui.Text(c, "正在读取…").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-	})
-}
-
-func (a *App) filesPreviewView(c *ui.Context) {
-	t := c.Theme()
-	data := a.files.data
-	if data.image != nil {
-		ui.Column(c).Grow(1).FillWidth().Padding(12).Children(func() {
-			ui.Image(c, data.image).FillWidth().Grow(1).Fit(ui.Contain).
-				Radius(4).Label("image preview")
-		})
-		return
-	}
-	if data.binary {
-		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-			ui.Icon(c, iconFile).FontSize(26).TextColor(t.TextMuted).
-				Tooltip("二进制文件（含 NUL 字节）")
-			ui.Text(c, formatBytes(data.size)).Font("monospace").FontSize(textSize(textCode, 0)).
-				TextColor(t.TextMuted)
-			if data.imageErr != "" {
-				ui.Text(c, data.imageErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
-					Tooltip(data.imageErr)
-			}
-		})
-		return
-	}
-	text := data.text
-	if a.files.workspace.document.path == data.file {
-		text = a.files.workspace.document.text
-	}
-	if text == "" {
-		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
-			ui.Text(c, "空文件").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		})
-		return
-	}
-	if filesMarkdownPath(data.file) && !a.files.workspace.markdownSource {
-		a.filesMarkdownView(c, data.file, text)
-		filesStatusBar(c, data.file, text)
-		return
-	}
-	a.filesEditorView(c, data.file, text, true, "files preview")
-	filesStatusBar(c, data.file, text)
 }

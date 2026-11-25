@@ -8,19 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
-
+	"jijm/internal/chatengine"
 	"jijm/internal/claude"
-	"jijm/internal/host"
+	"jijm/internal/core"
+	"jijm/internal/platform"
 	"jijm/internal/sshlogs"
 )
 
@@ -60,20 +58,7 @@ func (a *App) adoptLegacyOrch(c *chatState) {
 	c.orch = a.orch
 }
 
-// chatSidecarCwd is the working directory a chat's orchestrator sidecar
-// runs in. The sidecar always runs on this machine, so only a project whose
-// path lives here can supply it: a remote project's path (say /srv/app on an
-// hc machine, or /home/me/Work on a paired host) does not exist here and
-// would make exec chdir fail. A chat with no project, or with a project on
-// another machine or host, runs in the app cwd. The transcript replay resolves
-// its directory from this same cwd, so history and sidecar cannot drift apart.
-func chatSidecarCwd(appCwd string, project *Project, localDeviceID string) string {
-	if project != nil && project.Path != "" &&
-		projectPathIsLocal(project.Machine, project.HostID, localDeviceID) {
-		return project.Path
-	}
-	return appCwd
-}
+var chatSidecarCwd = core.ChatSidecarCwd
 
 // chatPromptBase composes the part of a chat's system prompt that is known
 // before any machine is contacted: the supervisor rules always come with the
@@ -147,6 +132,18 @@ func (a *App) startChatOrchestrator(c *chatState) {
 		botPrompt, botCwd, botProject := a.botChatPromptBase(c)
 		prompt, cwd, project = botPrompt, botCwd, botProject
 		chatScope = ""
+	}
+	// The engine and its handoff are resolved here, on the UI thread, because
+	// the goroutine must not walk chat history while a turn appends to it.
+	// Bot chats keep Claude: their prompt and tools are bound to that CLI.
+	engineID := chatEngineID(c.meta)
+	if botChat {
+		engineID = chatengine.Claude
+	}
+	engineResume, engineHandoff := "", ""
+	if engineID != chatengine.Claude {
+		engineResume = a.chatEngineReference(c, engineID).ID
+		engineHandoff = a.chatEngineHandoff(c, engineID, a.chatEngineCarry(c))
 	}
 	// The exec caller is captured on the UI thread for the same reason: the
 	// goroutine must not read a.hc while the connection state changes.
@@ -239,7 +236,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 				}
 			}
 		}
-		session, err := startSidecar(ctx, claude.Options{
+		options := claude.Options{
 			Cwd:              cwd,
 			SSHLogsMCPConfig: sshLogsConfig,
 			Resume:           resume,
@@ -253,7 +250,14 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			ClaudePath:       claudePath,
 			HCPath:           hcPath,
 			Stderr:           a.orchLog,
-		})
+		}
+		var session claudeSession
+		var err error
+		if engineID == chatengine.Claude {
+			session, err = startSidecar(ctx, options)
+		} else {
+			session, err = startEngineSession(ctx, engineID, options, engineResume, engineHandoff)
+		}
 		if err != nil {
 			a.submit(func() { a.failChatStart(c, gen, resume, err) })
 			return
@@ -308,7 +312,7 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 	// recovered like a failed turn: forget the id and run the item once on a
 	// fresh sidecar. There is no person to offer "开始新会话" to, and leaving
 	// the item running would block the chat's queue.
-	if turn := a.chatExec.active[c.meta.ID]; turn != nil && turn.attempt <= 1 &&
+	if turn := a.chatExec.Active[c.meta.ID]; turn != nil && turn.Attempt <= 1 &&
 		resumeFailure(resume, err.Error()) {
 		for _, pending := range c.pending {
 			if pending.exec == nil {
@@ -372,6 +376,8 @@ func (a *App) forgetChatSession(c *chatState) {
 		return
 	}
 	c.meta.SessionID = ""
+	// New session means every engine starts over, not just the current one.
+	clearChatEngineSessions(c.meta.ID)
 	if c.meta.ID == a.activeChatID {
 		a.sessionID = ""
 	}
@@ -588,7 +594,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 			}
 			if turn.exec != nil {
 				// The sidecar accepted the turn; turn_end settles it.
-				turn.exec.accepted.Store(true)
+				turn.exec.Accepted.Store(true)
 			}
 			sent++
 			delivered = append(delivered, turn)
@@ -761,7 +767,7 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 	// An executor turn the old sidecar accepted is being interrupted by the
 	// restart; spec 9 keeps it retryable rather than silently re-running it.
 	// A turn not written yet stays in pending for the new sidecar.
-	if turn := a.chatExec.active[c.meta.ID]; turn != nil && turn.accepted.Load() {
+	if turn := a.chatExec.Active[c.meta.ID]; turn != nil && turn.Accepted.Load() {
 		a.settleChatExecTurn(c, turn, "interrupted", "")
 	}
 	// A bot event run the old sidecar accepted is interrupted like an
@@ -779,6 +785,7 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 	// the new sidecar instead of leaving this chat locked forever.
 	c.sending = false
 	c.sendingGen = 0
+	a.settleUnknownToolsFor(c)
 	a.mirrorActive(c)
 	a.startChatOrchestrator(c)
 	if old != nil {
@@ -946,6 +953,12 @@ func (a *App) syncChatModel(c *chatState) {
 	if c == nil || c.orch == nil || a.runCtx == nil || a.stopping {
 		return
 	}
+	// Claude, agy and Codex all honor per-chat model, effort and permission
+	// mode on their live sessions; other engines wait for their next start.
+	engineID := chatEngineID(c.meta)
+	if engineID != chatengine.Claude && engineID != chatengine.Agy && engineID != chatengine.Codex {
+		return
+	}
 	if c.orchWorking || c.orchStarting || c.orchActing || c.sending {
 		return
 	}
@@ -999,11 +1012,12 @@ func (a *App) syncAllChatModels() {
 func (a *App) readChatOrchestrator(c *chatState, session claudeSession, gen int) {
 	for m := range session.Events() {
 		m := m
+		imageText := botReplyImageTextForMessage(m)
 		a.submit(func() {
 			if c.generation != gen || a.stopping {
 				return
 			}
-			a.onClaudeFor(c, m)
+			a.onClaudeForImages(c, m, imageText)
 		})
 	}
 	a.submit(func() {
@@ -1041,6 +1055,10 @@ func frameDisarmsTurnWatchdog(kind string) bool {
 }
 
 func (a *App) onClaudeFor(c *chatState, m claude.Message) {
+	a.onClaudeForImages(c, m, "")
+}
+
+func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string) {
 	if frameDisarmsTurnWatchdog(m.Type) {
 		a.disarmTurnWatchdog(c)
 	}
@@ -1054,12 +1072,18 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		if m.SessionID != "" {
 			a.noteChatSession(c, m.SessionID)
 		}
+	case "engine_session":
+		// A non-Claude engine's own conversation id, kept apart from the
+		// Claude session field so switching never overwrites either.
+		a.noteNativeChatSession(c, m.SessionID)
 	case "effort":
 		a.onEffort(c, m)
 	case "model":
 		a.onModel(c, m)
 	case "permission_mode":
 		a.onPermissionMode(c, m)
+	case "permission_request":
+		a.onPermissionRequest(c, m)
 	case "permission_expired":
 		a.setPermissionCardState(c, m.RequestID, "expired", "")
 	case "bot_request":
@@ -1070,19 +1094,31 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 	case "models":
 		c.models = append([]claude.ModelInfo(nil), m.Models...)
 		c.modelsLoaded = true
+	case "context_snapshot":
+		a.recordChatContext(c, m.Event)
 	case "event":
-		a.applySDKFor(c, m.Event)
+		a.applySDKForImages(c, m.Event, imageText)
 		// A bot event run's reply is the assistant text of its own turn; the
 		// run reports it once turn_end arrives.
 		a.captureBotEventReply(c, m.Event)
 	case "queued":
 		if m.Queued != nil {
+			prev := c.orchQueued
 			c.orchQueued = *m.Queued
+			if *m.Queued < prev {
+				// The sidecar popped a queued turn and started running it.
+				c.orchWorking = true
+			}
 		}
 	case "title":
 		a.onChatTitle(c, m)
 	case "turn_end":
 		c.orchWorking = false
+		// This engine's native session now covers the rows through this
+		// reply; a later switch back needs only what came after it.
+		if !m.IsError {
+			a.noteChatEngineCompletion(c)
+		}
 		// A watched or bot-owned chat reports its turn end as a durable
 		// inbox event; the bot reads it on its next run (bot_events.go).
 		a.botChatTurnEnd(c, m.IsError)
@@ -1198,6 +1234,9 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	c.sending = false
 	c.sendingGen = 0
 	c.orchQueued = 0
+	// A dead sidecar can never emit turn_end; clear the turn-in-flight marker
+	// so the document executor can start a fresh sidecar for queued items.
+	a.clearNotificationTurn(c)
 	// A dead sidecar can never acknowledge a model or permission-mode request.
 	c.modelPending = false
 	c.modelWriteDone = nil
@@ -1223,6 +1262,7 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	// It leaves the pending queue so a restart does not run the same claim
 	// twice.
 	a.failPendingChatExec(c, c.orchErr)
+	a.settleUnknownToolsFor(c)
 	a.appendOrchErrorFor(c, c.orchErr)
 	// A background chat's sidecar can die without the person looking at
 	// it; the tab row marks it, and this toast says which chat.
@@ -1266,12 +1306,16 @@ func (a *App) applySDK(raw json.RawMessage) {
 		return
 	}
 	a.adoptLegacyOrch(c)
-	a.applySDKFor(c, raw)
+	a.applySDKForImages(c, raw, "")
 }
 
 // applySDKFor is the ChatItem projection of one raw SDK message
 // (docs/architecture.md 8.4). The sidecar forwards these verbatim.
 func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
+	a.applySDKForImages(c, raw, "")
+}
+
+func (a *App) applySDKForImages(c *chatState, raw json.RawMessage, imageText string) {
 	if len(raw) == 0 {
 		return
 	}
@@ -1303,9 +1347,8 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 		c.orchWorking = true
 		subagent := msg.subagent()
 		blocks := decodeBlocks(msg.Message.Content)
-		imageText := ""
-		if len(msg.JijmImages) > 0 {
-			imageText = botReplyImageText(msg.JijmImages)
+		if len(msg.JijmImages) == 0 {
+			imageText = ""
 		}
 		lastText := -1
 		for i := range blocks {
@@ -1395,18 +1438,25 @@ type chatStream struct {
 	// (same frame twice: a resumed reader, a repeated delivery) then updates
 	// the same row instead of claiming the next one.
 	applied map[string]string
+	// live holds the row ids whose text is still streaming, until their
+	// complete message claims them or the turn ends.
+	live  map[string]bool
+	shown map[string]string
 }
 
 // streamBlock is one text block being streamed into one row.
 type streamBlock struct {
-	id   string
-	text string
+	id           string
+	key          string
+	text         string
+	flushPending bool
 	// savedAt is when the row's text last reached the document and saved is
 	// the text that reached it. Deltas update the screen every time but the
 	// document only every streamPersistInterval; the block's stop flushes
 	// whatever the last delta left unwritten.
 	savedAt time.Time
 	saved   string
+	shownAt time.Time
 }
 
 // streamPersistInterval bounds how often a streaming block rewrites its
@@ -1414,6 +1464,11 @@ type streamBlock struct {
 // transcript close to the screen without a document write per delta, and
 // the block's stop and the complete message flush the rest.
 const streamPersistInterval = 200 * time.Millisecond
+
+const (
+	streamShowInterval  = 120 * time.Millisecond
+	streamShowThreshold = 1024
+)
 
 // streamState returns this chat's streaming state, creating it lazily.
 func (c *chatState) streamState() *chatStream {
@@ -1424,6 +1479,8 @@ func (c *chatState) streamState() *chatStream {
 			rows:    map[string][]string{},
 			claimed: map[string]int{},
 			applied: map[string]string{},
+			live:    map[string]bool{},
+			shown:   map[string]string{},
 		}
 	}
 	return c.stream
@@ -1440,6 +1497,10 @@ func streamBlockKey(messageID string, index int) string {
 // claim this row and overwrite it. Rows stay sorted by block index so the
 // complete message claims them in content order.
 func addStreamRow(s *chatStream, messageID, id string) {
+	if s.live == nil {
+		s.live = map[string]bool{}
+	}
+	s.live[id] = true
 	rows := s.rows[messageID]
 	for _, existing := range rows {
 		if existing == id {
@@ -1494,7 +1555,7 @@ func (a *App) applyStreamEventFor(c *chatState, msg sdkMessage) {
 			return
 		}
 		key := streamBlockKey(messageID, ev.Index)
-		block := &streamBlock{id: fmt.Sprintf("as:%s:b%d", messageID, ev.Index)}
+		block := &streamBlock{id: fmt.Sprintf("as:%s:b%d", messageID, ev.Index), key: key}
 		s.blocks[key] = block
 		// A text row appears with its first text, never empty. A replay
 		// of this block must not add the row twice: the complete message
@@ -1515,7 +1576,7 @@ func (a *App) applyStreamEventFor(c *chatState, msg sdkMessage) {
 			// A frame stream that lost its content_block_start (a
 			// reconnected reader, or a producer that skips it) still
 			// streams into one row per block index.
-			block = &streamBlock{id: fmt.Sprintf("as:%s:b%d", messageID, ev.Index)}
+			block = &streamBlock{id: fmt.Sprintf("as:%s:b%d", messageID, ev.Index), key: key}
 			s.blocks[key] = block
 			addStreamRow(s, messageID, block.id)
 		}
@@ -1532,6 +1593,7 @@ func (a *App) applyStreamEventFor(c *chatState, msg sdkMessage) {
 			return
 		}
 		delete(s.blocks, key)
+		delete(s.shown, block.id)
 		// One real update per block: the whole text, its file references,
 		// and the document text the throttled deltas left behind.
 		a.appendAssistantItemFor(c, block.id, block.text, msg.subagent())
@@ -1557,6 +1619,18 @@ func (a *App) upsertStreamTextFor(c *chatState, block *streamBlock, subagent boo
 	}
 	now := time.Now()
 	save := block.savedAt.IsZero() || now.Sub(block.savedAt) >= streamPersistInterval
+	show := len(text) <= streamShowThreshold || block.shownAt.IsZero() || now.Sub(block.shownAt) >= streamShowInterval
+	if show {
+		block.shownAt = now
+		if s := c.stream; s != nil {
+			if s.shown == nil {
+				s.shown = map[string]string{}
+			}
+			s.shown[block.id] = text
+		}
+	} else if s := c.stream; s != nil {
+		a.scheduleStreamShow(c, s, block)
+	}
 	for i := range c.items {
 		if c.items[i].ID != block.id || c.items[i].Kind != ChatAssistant {
 			continue
@@ -1575,6 +1649,36 @@ func (a *App) upsertStreamTextFor(c *chatState, block *streamBlock, subagent boo
 	a.appendChatItem(c, ChatItem{ID: block.id, Kind: ChatAssistant, Text: text, Subagent: subagent})
 	block.savedAt, block.saved = now, text
 	a.mirrorActive(c)
+}
+
+func (a *App) scheduleStreamShow(c *chatState, s *chatStream, block *streamBlock) {
+	if block.flushPending {
+		return
+	}
+	block.flushPending = true
+	wait := streamShowInterval - time.Since(block.shownAt)
+	if wait < 0 {
+		wait = 0
+	}
+	time.AfterFunc(wait, func() {
+		a.submit(func() {
+			if c.stream != s || s.blocks[block.key] != block {
+				return
+			}
+			block.flushPending = false
+			text := strings.TrimSpace(block.text)
+			if text == "" || s.shown[block.id] == text {
+				return
+			}
+			if s.shown == nil {
+				s.shown = map[string]string{}
+			}
+			block.shownAt = time.Now()
+			s.shown[block.id] = text
+			c.touchItems()
+			a.mirrorActive(c)
+		})
+	})
 }
 
 // chatItemByID returns one row of this chat, by row id.
@@ -1600,12 +1704,16 @@ func (a *App) claimStreamRowFor(c *chatState, messageID, uuid string, contentInd
 	s := c.streamState()
 	frame := fmt.Sprintf("%s:%d", uuid, contentIndex)
 	if id, ok := s.applied[frame]; ok {
+		delete(s.live, id)
+		delete(s.shown, id)
 		return id
 	}
 	claim := func(id string) string {
 		if uuid != "" {
 			s.applied[frame] = id
 		}
+		delete(s.live, id)
+		delete(s.shown, id)
 		return id
 	}
 	rows := s.rows[messageID]
@@ -1787,6 +1895,29 @@ func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMess
 		c.touchItems()
 		a.mirrorActive(c)
 		return
+	}
+}
+
+// settleUnknownToolsFor marks any in-flight tool rows as ToolUnknown when
+// their sidecar exits or is replaced, because their tool_result can never
+// arrive. Otherwise the row stays spinning forever.
+func (a *App) settleUnknownToolsFor(c *chatState) {
+	if c == nil {
+		return
+	}
+	changed := false
+	for i := range c.items {
+		if c.items[i].Kind != ChatTool || c.items[i].ToolDone || c.items[i].ToolUnknown {
+			continue
+		}
+		c.items[i].ToolUnknown = true
+		a.persistChatFields(c, c.items[i], map[string]any{
+			"tool_unknown": true,
+		})
+		changed = true
+	}
+	if changed {
+		c.touchItems()
 	}
 }
 
@@ -2121,13 +2252,13 @@ func (l *sidecarLog) Close() error {
 	return err
 }
 
-// openSidecarLog resolves the log directory (mygo's PathLogs, or the user
+// openSidecarLog resolves the log directory (platform.LogDir, or the user
 // cache as a fallback) and appends to sidecar.log.
 func openSidecarLog() (*os.File, string) {
 	dir := strings.TrimSpace(os.Getenv("JIJM_LOG_DIR"))
 	if dir == "" {
 		var err error
-		if dir, err = mygo.App.Path(mygo.PathLogs); err != nil {
+		if dir, err = platform.LogDir("jijm"); err != nil {
 			dir = ""
 		}
 	}
@@ -2164,12 +2295,7 @@ func (a *App) openOrchestratorLog() {
 }
 
 // openLocalPath opens one file with the system's default application.
-var openLocalPath = func(path string) error {
-	if runtime.GOOS == "darwin" {
-		return exec.Command("open", path).Start()
-	}
-	return exec.Command("xdg-open", path).Start()
-}
+var openLocalPath = platform.OpenPath
 
 // settingsState is the only thing jijm persists (docs/architecture.md
 // 8.3): the last Claude session id as a fallback, the run the window
@@ -2276,17 +2402,6 @@ func (a *App) restoreSettings(s settingsState) {
 	}
 }
 
-func settingsPath() string {
-	if p := os.Getenv("JIJM_SETTINGS"); p != "" {
-		return p
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "jijm", "settings.json")
-}
-
 // readSettings reads the file and reports a parse failure, so the caller
 // can fall back to defaults and tell the person. A missing file is not an
 // error: a first run has no settings yet.
@@ -2379,46 +2494,4 @@ func writeSettings() {
 // removing their temporary config directory; the app never waits.
 func waitSettings() {
 	settingsPending.Wait()
-}
-
-const (
-	remoteChatRestartUnsupported = "host 版本不支持远端重启，请在 host 上升级"
-	remoteChatRestartTimeout     = 10 * time.Second
-)
-
-func (a *App) restartRemoteChatOrchestrator(c *chatState) {
-	if c == nil || a.stopping {
-		return
-	}
-	l, why := remoteChatSession{app: a, chat: c}.link()
-	if l == nil {
-		a.notify("无法重启远端编排器："+why, true)
-		return
-	}
-	if !l.HelloSeen() {
-		a.notify("无法重启远端编排器：host 未连接", true)
-		return
-	}
-	h := host.NewRemoteHost(c.meta.HostID, l, l.Caps())
-	if !h.ChatControl().CanRestart() {
-		a.notify(remoteChatRestartUnsupported, true)
-		return
-	}
-	chatID := c.meta.ID
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteChatRestartTimeout)
-		defer cancel()
-		err := h.ChatControl().Restart(ctx, chatID)
-		a.submit(func() {
-			if err != nil {
-				text := err.Error()
-				if strings.Contains(strings.ToLower(text), "unsupported") {
-					text = remoteChatRestartUnsupported
-				}
-				a.notify("重启远端编排器失败："+text, true)
-				return
-			}
-			a.notify("已请求 host 重启编排器", false)
-		})
-	}()
 }

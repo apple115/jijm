@@ -189,7 +189,7 @@ func TestBotPromptAssemblyHasThreePartsAndCappedMemoryCore(t *testing.T) {
 			}},
 		}},
 	}
-	parts := snap.promptParts(req)
+	parts := snap.PromptParts(req)
 	full := botFullPrompt(snap, parts)
 
 	for _, want := range []string{

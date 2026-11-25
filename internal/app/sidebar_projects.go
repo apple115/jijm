@@ -151,6 +151,33 @@ func (s *sidebarViewState) navAt(item sidebarNavItem) bool {
 
 // Group only by the saved project ID. Missing project documents and removed
 // projects share the ungrouped section without changing a chat's metadata.
+type sidebarFrameMemo struct {
+	serial int
+	valid  bool
+	groups []sidebarProjectGroup
+	bots   []sidebarBotEntry
+}
+
+func (a *App) sidebarMemoForFrame() {
+	if a.sidebarMemo.valid && a.sidebarMemo.serial == a.viewSerial {
+		return
+	}
+	a.sidebarMemo.groups = a.sidebarProjectGroups()
+	a.sidebarMemo.bots = a.sidebarBotEntries()
+	a.sidebarMemo.serial = a.viewSerial
+	a.sidebarMemo.valid = true
+}
+
+func (a *App) sidebarGroupsForFrame() []sidebarProjectGroup {
+	a.sidebarMemoForFrame()
+	return a.sidebarMemo.groups
+}
+
+func (a *App) sidebarBotsForFrame() []sidebarBotEntry {
+	a.sidebarMemoForFrame()
+	return a.sidebarMemo.bots
+}
+
 func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
 	groups := make([]sidebarProjectGroup, len(a.projects))
 	indices := make(map[string]int, len(a.projects))
@@ -215,13 +242,10 @@ func sidebarChatMatches(query string, chat *chatState, extra ...string) bool {
 // chatLastUserPrompt is the most recent turn the person typed, which the
 // filter matches even while the conversation's title says something else.
 func chatLastUserPrompt(chat *chatState) string {
-	for i := len(chat.items) - 1; i >= 0; i-- {
-		item := chat.items[i]
-		if item.Kind == ChatUser && strings.TrimSpace(item.Text) != "" {
-			return item.Text
-		}
+	if chat == nil {
+		return ""
 	}
-	return ""
+	return chat.itemFacts().lastUserPrompt
 }
 
 // sortChatsByRecency puts the most recently changed conversation first,
@@ -242,7 +266,7 @@ func (a *App) projectChatsPane(c *ui.Context) {
 		mode = sidebarModeAll
 	}
 	state.resetNav()
-	groups := a.sidebarProjectGroups()
+	groups := a.sidebarGroupsForFrame()
 	projects := make([]sidebarProjectGroup, 0, len(groups))
 	var ungrouped []*chatState
 	for _, group := range groups {
@@ -252,7 +276,7 @@ func (a *App) projectChatsPane(c *ui.Context) {
 		}
 		projects = append(projects, group)
 	}
-	bots := a.sidebarBotEntries()
+	bots := a.sidebarBotsForFrame()
 	showBots := mode != sidebarModeProjects
 	showProjects := mode != sidebarModeBots
 	showChats := mode == sidebarModeAll
@@ -1328,12 +1352,12 @@ func (a *App) sidebarFilterSegments(c *ui.Context) {
 	t := c.Theme()
 	state := a.sidebarView()
 	projects := 0
-	for _, group := range a.sidebarProjectGroups() {
+	for _, group := range a.sidebarGroupsForFrame() {
 		if group.project.ID != "" {
 			projects++
 		}
 	}
-	bots := len(a.sidebarBotEntries())
+	bots := len(a.sidebarBotsForFrame())
 	ui.Row(c).Label("sidebar filter segments").FillWidth().Height(26).Padding(2, 6).
 		Radius(6).Gap(0).AlignItems(ui.Center).Background(t.SurfaceHover).Children(func() {
 		segment := func(mode, label, tip string) {

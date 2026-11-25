@@ -115,7 +115,7 @@ func TestProjectChatSwitchStartsFreshAndRestoresSource(t *testing.T) {
 	call := waitProjectSwitchStart(t, started)
 	waitCallback(t, posted)
 	if second == first || len(a.chats) != 2 || second.meta.ProjectID != "project-b" {
-		t.Fatalf("project switch did not create an independent chat: %+v", a.chatMetas())
+		t.Fatalf("project switch did not create an independent chat: %+v", a.ChatMetas())
 	}
 	if call.opts.Resume != "" || call.opts.Cwd != a.projects[1].Path ||
 		!strings.Contains(call.opts.SystemPrompt, "jijm.chat="+second.meta.ID) ||
@@ -211,7 +211,7 @@ func TestProjectChatSwitchResumesOnlyTheExistingTarget(t *testing.T) {
 	call := waitProjectSwitchStart(t, started)
 	waitCallback(t, posted)
 	if a.active() != second || len(a.chats) != 2 || call.opts.Resume != "session-b" || a.draft != "B draft" || a.chat[0].Text != "B history" {
-		t.Fatalf("target did not resume its own chat: %+v", a.chatMetas())
+		t.Fatalf("target did not resume its own chat: %+v", a.ChatMetas())
 	}
 	if first.meta.SessionID != "session-a" || first.meta.ProjectID != "project-a" {
 		t.Fatal("resuming B changed A")
@@ -243,7 +243,7 @@ func TestProjectChatSwitchLateEventsKeepSourceTargets(t *testing.T) {
 		t.Fatal("background events did not reach their source chat")
 	}
 	origin := first.items[1].FileOrigin
-	if origin.chatID != first.meta.ID || origin.projectID != "project-a" || origin.target.root != a.projects[0].Path {
+	if origin.ChatID != first.meta.ID || origin.ProjectID != "project-a" || origin.Target.Root != a.projects[0].Path {
 		t.Fatalf("late source file link points at the target: %+v", origin)
 	}
 	_, shown := notifications.snapshot()
@@ -324,7 +324,7 @@ func TestProjectChatSwitchLateHistoryRemainsInSource(t *testing.T) {
 	waitProjectSwitchStart(t, started)
 	waitCallback(t, posted)
 	a.applyChatHistory(req, []ChatItem{{ID: "history-a", Kind: ChatAssistant, Text: "A history"}}, nil)
-	if len(first.items) != 1 || first.items[0].FileOrigin.projectID != "project-a" || len(second.items) != 0 || len(a.chat) != 0 {
+	if len(first.items) != 1 || first.items[0].FileOrigin.ProjectID != "project-a" || len(second.items) != 0 || len(a.chat) != 0 {
 		t.Fatal("late source transcript was lost or applied to B")
 	}
 }
@@ -386,6 +386,6 @@ func TestProjectChatSwitchBeforeEmptyDocumentKeepsLegacySourceMapping(t *testing
 	}
 	a.selectProject("project-a")
 	if a.active() != first || first.meta.ProjectID != "project-a" || first.meta.SessionID != "legacy-a" || len(a.chats) != 2 {
-		t.Fatalf("legacy source project/session mapping was lost: %+v", a.chatMetas())
+		t.Fatalf("legacy source project/session mapping was lost: %+v", a.ChatMetas())
 	}
 }

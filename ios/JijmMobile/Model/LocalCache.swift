@@ -15,6 +15,11 @@ struct LocalCacheState: Codable, Equatable, Sendable {
     var chatVersions: [String: UInt64]
     var recentChatIDs: [String]
     var syncEpoch: String?
+    var previews: [String: String]?
+    /// Chats with locally queued user messages awaiting delivery. Persisted
+    /// synchronously before offline append to cover the crash window before
+    /// `chat-index.json` flushes.
+    var pendingSendChatIDs: [String]?
 
     init(
         chats: ChatsEventPayload? = nil,
@@ -22,7 +27,9 @@ struct LocalCacheState: Codable, Equatable, Sendable {
         threads: [String: CachedThread] = [:],
         chatVersions: [String: UInt64] = [:],
         recentChatIDs: [String] = [],
-        syncEpoch: String? = nil
+        syncEpoch: String? = nil,
+        previews: [String: String]? = nil,
+        pendingSendChatIDs: [String]? = nil
     ) {
         self.chats = chats
         self.projects = projects
@@ -30,6 +37,8 @@ struct LocalCacheState: Codable, Equatable, Sendable {
         self.chatVersions = chatVersions
         self.recentChatIDs = recentChatIDs
         self.syncEpoch = syncEpoch
+        self.previews = previews
+        self.pendingSendChatIDs = pendingSendChatIDs
     }
 }
 

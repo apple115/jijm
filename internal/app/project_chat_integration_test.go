@@ -24,7 +24,7 @@ func TestProjectChatSwitchDoesNotCarryPreviousWorkerFiles(t *testing.T) {
 
 	a.selectProject("project-b")
 	target, ok := a.filesTarget()
-	if !ok || target.root != a.projects[1].Path || target.on != a.projects[1].Machine {
+	if !ok || target.Root != a.projects[1].Path || target.On != a.projects[1].Machine {
 		t.Fatalf("B inherited A's selected worker files: target=%+v active=%+v", target, a.active().meta)
 	}
 	if a.files.req.target != target {
@@ -50,13 +50,13 @@ func TestProjectChatSwitchDirtyFilesReturnCancelsOldDestination(t *testing.T) {
 	a, _, _, _ := projectSwitchFixture(t)
 	a.runCtx = nil
 	a.git.open, a.inspector.tab = true, inspectorFiles
-	target := filesTarget{key: "project:project-a", root: a.projects[0].Path}
-	doc := filesDocument{target: target, path: target.root + "/draft.go", original: "original A", text: "unsaved A", revision: "a-revision"}
+	target := filesTarget{Key: "project:project-a", Root: a.projects[0].Path}
+	doc := filesDocument{target: target, path: target.Root + "/draft.go", original: "original A", text: "unsaved A", revision: "a-revision"}
 	a.files.req = filesRequest{target: target, file: doc.path}
 	a.files.workspace.document = doc
 
 	a.selectProject("project-b")
-	if a.files.workspace.document != doc || a.files.workspace.next == nil || a.files.workspace.next.target.root != a.projects[1].Path {
+	if a.files.workspace.document != doc || a.files.workspace.next == nil || a.files.workspace.next.target.Root != a.projects[1].Path {
 		t.Fatal("B switch lost A's draft or did not defer the target")
 	}
 	a.selectProject("project-a")
@@ -76,8 +76,8 @@ func TestProjectChatSwitchDirtyFilesCancelKeepsOriginalTarget(t *testing.T) {
 	a, _, _, _ := projectSwitchFixture(t)
 	a.runCtx = nil
 	a.git.open, a.inspector.tab = true, inspectorFiles
-	target := filesTarget{key: "project:project-a", on: "machine-a", root: a.projects[0].Path}
-	doc := filesDocument{target: target, path: target.root + "/draft.go", original: "original A", text: "unsaved A", revision: "a-revision"}
+	target := filesTarget{Key: "project:project-a", On: "machine-a", Root: a.projects[0].Path}
+	doc := filesDocument{target: target, path: target.Root + "/draft.go", original: "original A", text: "unsaved A", revision: "a-revision"}
 	a.files.req = filesRequest{target: target, file: doc.path}
 	a.files.data = filesData{file: doc.path, text: doc.original, revision: doc.revision}
 	a.files.workspace.document = doc

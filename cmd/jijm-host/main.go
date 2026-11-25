@@ -18,10 +18,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/egoist/mygo"
-
-	"jijm/internal/app"
-	"jijm/internal/hc"
+	"jijm/internal/core"
+	"jijm/internal/localstore"
+	"jijm/internal/mobilehost"
 	"jijm/internal/sshlogs"
 )
 
@@ -152,12 +151,12 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	// Match the desktop binary so sidecar logs land beside jijm's own logs.
-	mygo.App.SetName("jijm")
-	a := app.New(hc.FindPath())
-	a.SetHeadlessNoticeWriter(stderr)
-	a.StartHeadless(ctx)
-	state := a.MobileState()
+	runtime, state, err := startHostRuntime(ctx, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "jijm-host: %v\n", err)
+		return 1
+	}
+	defer runtime.stop()
 	switch {
 	case state.Listening:
 		fmt.Fprintf(stderr, "jijm-host: listening on UDP %s, %d paired device(s)\n",
@@ -166,7 +165,6 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		// The saved switch was on but the listener never bound. This host is
 		// not serving phones, so the process fails instead of idling.
 		fmt.Fprintf(stderr, "jijm-host: mobile listener failed: %s\n", state.LastError)
-		a.Stop()
 		return 1
 	case state.LastError != "":
 		fmt.Fprintf(stderr, "jijm-host: not listening: %s, %d paired device(s)\n",
@@ -177,7 +175,6 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	<-ctx.Done()
-	a.Stop()
 	return 0
 }
 
@@ -196,10 +193,7 @@ func pairCommand(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	a := app.New(hc.FindPath())
-	uri, err := a.CreatePairingDevice(name)
-	// Stop releases the listener pair started even when a later step failed.
-	a.Stop()
+	uri, err := pairMobileDevice(name)
 	if err != nil {
 		fmt.Fprintf(stderr, "jijm-host: pair: %v\n", err)
 		return 1
@@ -217,6 +211,23 @@ func pairCommand(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func pairMobileDevice(name string) (string, error) {
+	docs, err := localstore.OpenService(core.LocalDocsDir())
+	if err != nil {
+		return "", mobilehost.PairingDocumentError(err)
+	}
+	defer docs.Close()
+
+	h := mobilehost.NewHost(mobilehost.Deps{
+		Path: core.MobilePath,
+		Identity: func() (string, string, string) {
+			return docs.WorkspaceID(), docs.DeviceID(), core.LocalDocsHostKind()
+		},
+	})
+	_, uri, err := h.CreatePairingDevice(name)
+	return uri, err
+}
+
 // statusCommand reads the saved mobile configuration and reports it without
 // binding the port or starting hc.
 func statusCommand(args []string, stdout, stderr io.Writer) int {
@@ -226,7 +237,8 @@ func statusCommand(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	state := app.New(hc.FindPath()).MobileState()
+	h := mobilehost.NewHost(mobilehost.Deps{Path: core.MobilePath})
+	state := h.State()
 	fmt.Fprintf(stdout, "enabled: %t\n", state.Enabled)
 	fmt.Fprintf(stdout, "port: %d\n", state.Port)
 	fmt.Fprintf(stdout, "listening: %t\n", state.Listening)

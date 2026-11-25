@@ -53,14 +53,12 @@ func TestPairingLinkCarriesLocalWorkspaceIdentity(t *testing.T) {
 	}
 
 	deviceID := svc.DeviceID()
-	svc.mu.Lock()
-	host := svc.workspace.Hosts[deviceID]
+	host := svc.WorkspaceDoc().Hosts[deviceID]
 	var name, kind string
 	var lastSeen int64
 	if host != nil {
 		name, kind, lastSeen = host.Name, host.Kind, host.LastSeenMS
 	}
-	svc.mu.Unlock()
 	if host == nil {
 		t.Fatal("pairing did not register the local host in the workspace")
 	}
@@ -82,7 +80,7 @@ func TestGUIListenerPairingCarriesWorkspaceIdentity(t *testing.T) {
 
 	a := New("")
 	a.localDocs = svc
-	a.mobile.Port = remote.DefaultPort
+	a.mobileHost.Config.Port = remote.DefaultPort
 	if err := a.setMobileEnabled(true); err != nil {
 		t.Fatalf("enable mobile: %v", err)
 	}

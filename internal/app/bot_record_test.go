@@ -216,7 +216,7 @@ func TestBotPersistenceRoundTrip(t *testing.T) {
 	if len(projects) != 1 {
 		t.Fatalf("projects after update %+v", projects)
 	}
-	if got, ok := projects[0].ProjectBot(); !ok || got.Name != "阿吉" {
+	if got, ok := projectBot(projects[0]); !ok || got.Name != "阿吉" {
 		t.Fatalf("projects after update %+v", projects)
 	}
 	if _, err := SaveProjects(ctx, store, projects, version, projects); err != nil {
@@ -306,11 +306,11 @@ func TestLoadBotAppliesDefaultsOnRead(t *testing.T) {
 		bot.ProactiveLevel != BotProactiveQuiet || bot.Created != 7 {
 		t.Fatalf("defaults %+v", bot)
 	}
-	if projectBot, ok := (Project{ID: "12345678", Bot: &Bot{Name: "pm"}}).ProjectBot(); !ok ||
-		projectBot.ProjectID != "12345678" {
-		t.Fatalf("ProjectBot %+v %v", projectBot, ok)
+	if got, ok := projectBot(Project{ID: "12345678", Bot: &Bot{Name: "pm"}}); !ok ||
+		got.ProjectID != "12345678" {
+		t.Fatalf("ProjectBot %+v %v", got, ok)
 	}
-	if _, ok := (Project{ID: "12345678"}).ProjectBot(); ok {
+	if _, ok := projectBot(Project{ID: "12345678"}); ok {
 		t.Fatal("a project without a record reported one")
 	}
 }

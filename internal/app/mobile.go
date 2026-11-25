@@ -1,180 +1,72 @@
 package app
 
 import (
-	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"log"
-	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	qrcode "github.com/skip2/go-qrcode"
 
-	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/fsutil"
+	"jijm/internal/chatengine"
+	"jijm/internal/core"
+	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 )
 
-// Mobile projection limits (spec 8.2, 9.5).
 const (
-	remoteChatItems        = 200
-	remoteChatTextLimit    = 16 << 10
-	remoteToolSummaryLimit = 2 << 10
-	remoteTerminalLimit    = 64 << 10
-	remotePreviewRunes     = 120
-	// remoteEventBudget leaves room for the event envelope and AEAD overhead
-	// under MaxFrameSize. A frame over the cap is silently dropped by Seal,
-	// so the projections must stay below it on their own.
-	remoteEventBudget = remote.MaxFrameSize - (64 << 10)
+	remoteChatItems     = mobilehost.ChatItemLimit
+	remoteTerminalLimit = 64 << 10
 )
 
-// Snapshot projects the desktop's in-memory state for the mobile client.
-// It is called on the UI thread and performs no I/O.
+var truncateUTF8 = mobilehost.TruncateUTF8
+
 func (a *App) Snapshot() remote.Snapshot {
-	snapshot := remote.Snapshot{Version: a.state.Seq}
-	snapshot.Chats = make([]remote.ChatSummary, 0, len(a.chats))
+	return mobilehost.WorkspaceSnapshot(a.state.Seq, a.projects, a.runs, a.mobileChatListState())
+}
+
+func (a *App) mobileChatListState() []mobilehost.ChatListState {
+	chats := make([]mobilehost.ChatListState, 0, len(a.chats))
 	for _, c := range a.chats {
 		if c == nil || chatArchived(c) {
-			// An archived chat is hidden from the phone's 对话 list. The
-			// desktop archive page is the only way back in.
 			continue
 		}
-		updated := c.meta.Updated
-		if updated == 0 {
-			updated = c.meta.Created * 1000
-		}
-		status, needsApproval := remoteChatStatus(c, a.runs)
-		snapshot.Chats = append(snapshot.Chats, remote.ChatSummary{
-			ID:            c.meta.ID,
-			Title:         c.meta.Title,
-			ProjectID:     c.meta.ProjectID,
-			ProjectName:   a.remoteProjectName(c.meta.ProjectID),
-			UpdatedMS:     updated,
-			Preview:       remoteChatPreview(c.items),
-			Status:        status,
-			NeedsApproval: needsApproval,
-			NeedsAnswer:   remoteChatNeedsAnswer(c),
-			RunIDs:        remoteChatRunIDs(c.meta.ID, a.runs),
-			// The bot surface is additive: an older phone ignores these two
-			// fields and keeps showing the chat as an ordinary row.
-			Role:   ChatRoleOf(c.meta),
-			BotID:  strings.TrimSpace(c.meta.BotID),
-			HostID: c.meta.HostID,
+		facts := c.itemFacts()
+		chats = append(chats, mobilehost.ChatListState{
+			Meta: c.meta, Preview: mobilehost.ChatPreview(c.items), Working: c.sending || c.orchWorking,
+			PendingApproval: facts.hasPending, PendingQuestion: facts.hasPendingQuestion,
 		})
 	}
-	snapshot.Runs = make([]remote.RunSummary, 0, len(a.runs))
-	for _, r := range a.runs {
-		snapshot.Runs = append(snapshot.Runs, remote.RunSummary{
-			ID:         r.ID,
-			Terminal:   r.Terminal,
-			Kind:       r.Kind,
-			ProjectID:  r.Project,
-			ChatID:     r.ChatID,
-			Host:       r.Host,
-			Name:       r.Name,
-			Cwd:        r.Cwd,
-			State:      r.State,
-			Status:     r.Status,
-			StatusKind: r.StatusKind,
-			StatusMsg:  r.StatusMsg,
-			Turn:       int(r.Turn),
-			CreatedMS:  int64(r.CreatedMS),
-			FinishedMS: int64(r.FinishedMS),
-		})
-	}
-	snapshot.Projects = make([]remote.ProjectSummary, 0, len(a.projects))
-	for _, p := range a.projects {
-		snapshot.Projects = append(snapshot.Projects, remote.ProjectSummary{
-			ID:      p.ID,
-			Name:    p.Name,
-			Machine: p.Host(),
-			Path:    p.Path,
-			HostID:  p.HostID,
-		})
-	}
-	snapshot.Chats = trimRemoteList(snapshot.Chats, remoteEventBudget)
-	snapshot.Runs = trimRemoteList(snapshot.Runs, remoteEventBudget)
-	snapshot.Projects = trimRemoteList(snapshot.Projects, remoteEventBudget)
-	return snapshot
+	return chats
 }
 
-// trimRemoteList keeps the newest entries of a list whose encoded body would
-// otherwise exceed one encrypted frame. The oldest entries come first.
-func trimRemoteList[T any](items []T, budget int) []T {
-	total := 0
-	start := len(items)
-	for i := len(items) - 1; i >= 0; i-- {
-		raw, err := json.Marshal(items[i])
-		if err != nil {
-			continue
-		}
-		size := len(raw) + 1
-		if total+size > budget && start < len(items) {
-			break
-		}
-		total += size
-		start = i
-	}
-	return items[start:]
-}
-
-// Chat returns the projection of one open chat, capped at 200 items and the
-// protocol's per-field limits.
 func (a *App) Chat(chatID string) (remote.ChatSnapshot, error) {
+	snapshot, resolveImages, err := a.CaptureChat(chatID)
+	if resolveImages != nil {
+		resolveImages(snapshot.Items)
+	}
+	return snapshot, err
+}
+
+func (a *App) CaptureChat(chatID string) (remote.ChatSnapshot, func([]remote.ChatItem), error) {
 	c := a.chatByID(chatID)
 	if c == nil {
-		return remote.ChatSnapshot{}, remote.ErrUnknownChat
+		return remote.ChatSnapshot{}, nil, remote.ErrUnknownChat
 	}
-	start := 0
-	truncated := false
-	if len(c.items) > remoteChatItems {
-		start = len(c.items) - remoteChatItems
-		truncated = true
-	}
-	items, truncated := remoteChatItemsFor(a, c.items, start, truncated)
-	return remote.ChatSnapshot{
-		Version:   uint64(c.itemsRev),
-		Items:     items,
-		Truncated: truncated,
-	}, nil
+	fallback := func() chatFileOrigin { return a.chatFileOriginFor(a.active()) }
+	snapshot, resolveImages := mobilehost.CaptureChat(uint64(c.itemsRev), c.items, fallback)
+	return snapshot, resolveImages, nil
 }
 
-// remoteChatItemsFor projects the newest items from items[start:] that fit
-// one frame. A single item can be tens of KiB; without this aggregate
-// budget a full 200-item chat would exceed MaxFrameSize and Seal would drop
-// the whole event after chat.open had already reported success.
-func remoteChatItemsFor(a *App, items []ChatItem, start int, truncated bool) ([]remote.ChatItem, bool) {
-	if start > 0 {
-		truncated = true
+func (a *App) ChatVersion(chatID string) uint64 {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return 0
 	}
-	kept := make([]remote.ChatItem, 0, len(items)-start)
-	used := 0
-	for i := len(items) - 1; i >= start; i-- {
-		item := remoteChatItem(a, items[i])
-		raw, err := json.Marshal(item)
-		if err != nil {
-			continue
-		}
-		size := len(raw) + 1
-		if used+size > remoteEventBudget && len(kept) > 0 {
-			truncated = true
-			break
-		}
-		used += size
-		kept = append(kept, item)
-	}
-	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
-		kept[i], kept[j] = kept[j], kept[i]
-	}
-	return kept, truncated
+	return uint64(c.itemsRev)
 }
 
 // ChatSettings projects one chat's model, reasoning effort and permission
@@ -185,8 +77,11 @@ func (a *App) ChatSettings(chatID string) (remote.ChatSettings, error) {
 	if c == nil {
 		return remote.ChatSettings{}, remote.ErrUnknownChat
 	}
+	engineID := chatEngineID(c.meta)
 	mode := permissionModeForChat(c.meta)
 	settings := remote.ChatSettings{
+		Engine:        string(engineID),
+		EngineName:    engineID.Name(),
 		Model:         c.meta.Model,
 		ModelName:     a.composerModelName(c),
 		ModelsLoaded:  c.modelsLoaded,
@@ -203,6 +98,15 @@ func (a *App) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		EffortError:   c.effortError,
 		ModePending:   c.modePending,
 		ModeError:     c.modeError,
+	}
+	if ChatRoleOf(c.meta) == ChatRoleUser && !a.chatIsRemote(c) {
+		settings.Engines = make([]remote.ChatSettingsChoice, 0, len(chatEngineChoices))
+		for _, choice := range chatEngineChoices {
+			settings.Engines = append(settings.Engines, remote.ChatSettingsChoice{
+				Value: string(choice),
+				Name:  choice.Name(),
+			})
+		}
 	}
 	// The default choice is always present, so the chips can always return
 	// to the global preference with an empty value.
@@ -297,6 +201,15 @@ func (a *App) SetChatPermission(chatID, value string) error {
 	return nil
 }
 
+// SetChatEngine switches the chat's active engine from the phone.
+func (a *App) SetChatEngine(chatID, value string) error {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return remote.ErrUnknownChat
+	}
+	return a.switchChatEngine(c, chatengine.ID(value), a.chatEngineCarry(c))
+}
+
 // SubscribeChat replays a chat's transcript if this process has not tried
 // yet. The replay reads the transcript in the background.
 func (a *App) SubscribeChat(chatID string) error {
@@ -381,7 +294,7 @@ func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID s
 			// existing way bytes reach the host, so store them before the
 			// state check: an item in waiting_blob can then run, and an item
 			// the executor has not claimed yet has its bytes on hand.
-			if err := a.localDocs.putChatBlobs(c.meta.ID, images); err != nil {
+			if err := a.localDocs.PutChatBlobs(c.meta.ID, images); err != nil {
 				return err
 			}
 		}
@@ -535,6 +448,18 @@ func (a *App) InterruptChat(chatID string) error {
 	return nil
 }
 
+func (a *App) RestartChat(chatID string) error {
+	c := a.chatByID(strings.TrimSpace(chatID))
+	if c == nil || a.chatIsRemote(c) {
+		return remote.ErrUnknownChat
+	}
+	if a.runCtx == nil || a.stopping {
+		return remote.ErrNotReady
+	}
+	a.forceRestartChatOrchestrator(c)
+	return nil
+}
+
 // Terminal returns the latest cached terminal projection and whether a read
 // is in flight. The returned Address is empty when hc is unavailable, which
 // the server maps to not_ready.
@@ -564,299 +489,17 @@ func (a *App) RequestTerminal(runID string) {
 	a.readLater(r.Terminal, historyLines)
 }
 
-// remoteProjectName resolves the display name of a chat's project.
-func (a *App) remoteProjectName(projectID string) string {
-	if projectID == "" {
-		return ""
-	}
-	if p, ok := a.projectByID(projectID); ok {
-		return p.Name
-	}
-	return ""
-}
-
-// remoteChatNeedsAnswer reports whether a chat waits on an AskUserQuestion
-// card rather than a plain approval. Such a row is still a pending
-// permission; the question payload is the distinguishing part.
-func remoteChatNeedsAnswer(c *chatState) bool {
-	for _, item := range c.items {
-		if item.Kind == ChatPermission && item.PermissionState == permissionPending &&
-			len(item.Questions) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// remoteChatStatus maps a chat's runs, its own in-flight turn and pending
-// permissions onto the mobile status vocabulary. A turn the host executes
-// from this chat's own sidecar (typed on the desktop, or queued by the phone
-// and claimed by the document executor) creates no Run, so sending and
-// orchWorking are the only evidence it is still running. A pending card
-// outranks both, exactly as it does for a live run.
 func remoteChatStatus(c *chatState, runs []Run) (string, bool) {
-	needsApproval := false
-	for _, item := range c.items {
-		if item.Kind == ChatPermission && item.PermissionState == permissionPending {
-			needsApproval = true
-			break
-		}
-	}
-	anyRun, live, working, blocked := false, false, false, false
-	for _, r := range runs {
-		if r.ChatID != c.meta.ID {
-			continue
-		}
-		anyRun = true
-		if r.State != "live" {
-			continue
-		}
-		live = true
-		switch r.Status {
-		case "working":
-			working = true
-		case "blocked":
-			blocked = true
-		}
-	}
-	// sending covers a turn queued or still being written to the sidecar,
-	// and orchWorking covers the whole turn it runs; both are cleared as the
-	// turn settles, so neither outlives it.
-	ownTurn := c.sending || c.orchWorking
-	switch {
-	case needsApproval || blocked:
-		return "blocked", needsApproval
-	case working || ownTurn:
-		return "running", false
-	case live:
-		return "idle", false
-	case anyRun:
-		return "done", false
-	default:
-		return "idle", false
-	}
-}
-
-// remoteChatRunIDs lists the runs attached to one chat.
-func remoteChatRunIDs(chatID string, runs []Run) []string {
-	ids := make([]string, 0, 2)
-	seen := make(map[string]bool)
-	for _, r := range runs {
-		if r.ChatID != chatID || seen[r.ID] {
-			continue
-		}
-		seen[r.ID] = true
-		ids = append(ids, r.ID)
-	}
-	return ids
-}
-
-// remoteChatPreview is the last displayable text in a chat, at most
-// remotePreviewRunes runes.
-func remoteChatPreview(items []ChatItem) string {
-	for i := len(items) - 1; i >= 0; i-- {
-		text := strings.TrimSpace(items[i].Text)
-		if text == "" {
-			continue
-		}
-		if r := []rune(text); len(r) > remotePreviewRunes {
-			return string(r[:remotePreviewRunes])
-		}
-		return text
-	}
-	return ""
-}
-
-// remoteChatItem maps one row, applying the mobile field limits. Image refs
-// name the pictures chat.image can serve; their bytes stay on this machine.
-func remoteChatItem(a *App, item ChatItem) remote.ChatItem {
-	// The document id is the row's cross-device identity. A live row's own
-	// id (msg:12) is local to this process; a replayed row uses doc:<id>.
-	// Sending the document id lets the phone store the same item the host
-	// wrote, so the two documents merge instead of duplicating rows.
-	id := item.DocID
-	if id == "" {
-		id = item.ID
-	}
-	return remote.ChatItem{
-		ID:              id,
-		Kind:            string(item.Kind),
-		Text:            truncateUTF8(item.Text, remoteChatTextLimit),
-		RunID:           item.RunID,
-		ToolName:        item.ToolName,
-		ToolDetail:      truncateUTF8(item.ToolDetail, remoteToolSummaryLimit),
-		ToolSummary:     truncateUTF8(item.ToolSummary, remoteToolSummaryLimit),
-		ToolDone:        item.ToolDone,
-		ToolOK:          item.ToolOK,
-		ToolUnknown:     item.ToolUnknown,
-		PermissionID:    item.PermissionID,
-		PermissionState: item.PermissionState,
-		PermissionNote:  truncateUTF8(item.PermissionNote, remoteToolSummaryLimit),
-		PermissionError: truncateUTF8(item.PermissionError, remoteToolSummaryLimit),
-		Questions:       remoteChatQuestions(item.Questions),
-		QuestionAnswers: remoteChatQuestionAnswers(item.QuestionAnswers),
-		HasImages:       len(item.Images) > 0,
-		Images:          remoteChatImageRefs(a, item),
-		ExecState:       item.ExecState,
-		ExecAttempt:     item.ExecAttempt,
-		ExecError:       truncateUTF8(item.ExecError, remoteToolSummaryLimit),
-	}
-}
-
-// remoteChatQuestions projects an AskUserQuestion card's questions. The card
-// is still a permission row, so kind and permission_id stay authoritative.
-func remoteChatQuestions(questions []ChatQuestion) []remote.ChatQuestion {
-	if len(questions) == 0 {
-		return nil
-	}
-	out := make([]remote.ChatQuestion, 0, len(questions))
-	for _, question := range questions {
-		options := make([]remote.ChatQuestionOption, 0, len(question.Options))
-		for _, option := range question.Options {
-			options = append(options, remote.ChatQuestionOption{
-				Label:       option.Label,
-				Description: option.Description,
-			})
-		}
-		out = append(out, remote.ChatQuestion{
-			Header:      question.Header,
-			Question:    question.Question,
-			MultiSelect: question.MultiSelect,
-			Options:     options,
-		})
-	}
-	return out
-}
-
-// remoteChatQuestionAnswers copies the settled answers, keyed by question
-// text. An unanswered card sends none at all.
-func remoteChatQuestionAnswers(answers map[string]string) map[string]string {
-	if len(answers) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(answers))
-	for question, answer := range answers {
-		out[question] = answer
-	}
-	return out
-}
-
-// remoteChatImageRefs lists the pictures a phone may fetch for one row.
-// A person's row offers only attachments whose bytes are still in memory;
-// a replayed placeholder has none. An assistant row offers local Markdown
-// pictures that resolve against the message's own origin, matching the
-// desktop's assistantImages. A remote project's files are not read here.
-func remoteChatImageRefs(a *App, item ChatItem) []remote.ChatImageRef {
-	var refs []remote.ChatImageRef
-	switch item.Kind {
-	case ChatUser:
-		for i, img := range item.Images {
-			if len(img.Data) == 0 || img.MediaType == "" {
-				continue
-			}
-			refs = append(refs, remote.ChatImageRef{
-				Index:     i,
-				Name:      img.Name,
-				MediaType: img.MediaType,
-			})
-		}
-	case ChatAssistant:
-		origin := a.messageFileOrigin(item)
-		if origin.err != "" || origin.target.on != "" {
-			return nil
-		}
-		for i, dest := range markdownImageDest(item.Text) {
-			path, ok := resolveChatImagePath(dest, []string{origin.target.root})
-			if !ok {
-				continue
-			}
-			mime, ok := imageMime(path)
-			if !ok {
-				continue
-			}
-			refs = append(refs, remote.ChatImageRef{
-				Index:     i,
-				Name:      filepath.Base(path),
-				MediaType: mime,
-			})
-		}
-	}
-	return refs
-}
-
-// truncateUTF8 cuts s to at most limit bytes without splitting a rune.
-func truncateUTF8(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	pending := c.itemFacts().hasPending
+	return core.ChatActivity(c.meta.ID, runs, c.sending || c.orchWorking, pending), pending
 }
 
 // mobileRelayConfig is the persisted Cloudflare relay configuration. Room is
 // 32 lowercase hex and HostKey is 32 random bytes in raw base64url; both are
 // generated on first enable and never placed in a pairing link (spec §9.3).
-type mobileRelayConfig struct {
-	Enabled bool   `json:"enabled"`
-	URL     string `json:"url"`
-	Room    string `json:"room"`
-	HostKey string `json:"host_key"`
-}
-
-// mobileConfig is the persisted mobile listener configuration (spec 8.3).
-// The certificate and each device's PSK are only generated on first enable
-// or pairing and then kept in this file, so the phone can reconnect after
-// a desktop restart without pairing again.
-type mobileConfig struct {
-	Enabled bool              `json:"enabled"`
-	Port    int               `json:"port"`
-	CertPEM string            `json:"cert_pem"`
-	KeyPEM  string            `json:"key_pem"`
-	Devices []remote.Device   `json:"devices"`
-	Relay   mobileRelayConfig `json:"relay"`
-}
-
 // mobileServerAPI is the listener surface the app drives. The real
 // implementation is remote.Server; tests replace it through newMobileServer
 // so they never bind a socket.
-type mobileServerAPI interface {
-	Start() error
-	Stop()
-	Publish()
-	Notice(text string, isError bool)
-	Connected() int
-	SetDevices([]remote.Device)
-	Devices() []remote.Device
-	PairingURI(deviceID, deviceName string, hosts []string) (string, error)
-	// SetRelay updates the endpoint pairing links and hello report without
-	// restarting the listener, so live QUIC connections are untouched.
-	SetRelay(relayURL, room string)
-	// ServeStream runs the mobile protocol over one relay virtual stream.
-	ServeStream(stream remote.StreamConn, remoteAddr string, closeFn func())
-}
-
-// newMobileServer is the test seam for the listener.
-var newMobileServer = func(cfg remote.Config, backend remote.Backend, post func(func())) mobileServerAPI {
-	return remote.New(cfg, backend, post)
-}
-
-// mobileRelayAPI is the relay surface the app drives. Tests replace it
-// through newMobileRelay so they never dial a worker.
-type mobileRelayAPI interface {
-	Start(serve func(stream remote.StreamConn, remoteAddr string, closeFn func())) error
-	Stop()
-	Connected() bool
-	LastError() string
-}
-
-// newMobileRelay is the test seam for the relay client.
-var newMobileRelay = func(cfg remote.RelayConfig, logf func(string, ...any)) mobileRelayAPI {
-	return remote.NewRelay(cfg, logf)
-}
-
 var (
 	mobileLogOnce   sync.Once
 	mobileLogHandle *log.Logger
@@ -891,593 +534,57 @@ type mobilePairingState struct {
 	deviceName string
 	deviceID   string
 	uri        string
-	qr         ui.ImageSource
+	mobilePairingQRState
 	// resetOpen shows the destructive confirmation for removing every
 	// device; the old two-click label was too easy to miss.
 	resetOpen bool
 	err       string
 }
 
-const mobilePublishEvery = 100 * time.Millisecond
-
 // mobileRestoreDelays is the bounded backoff after a launch restore fails to
 // bind. The previous instance can hold the UDP port for a few seconds while
 // it exits; the first attempt is immediate, and these delays schedule the
 // retries. It is a variable so a test can shorten the episode.
-var mobileRestoreDelays = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second, 30 * time.Second}
-
-var (
-	errMobilePortLocked = errors.New("已配对设备时不能修改端口，请先移除全部配对设备")
-	errMobilePortRange  = fmt.Errorf("端口必须在 %d–%d 之间", remote.MinPort, remote.MaxPort)
-)
-
-// mobilePath returns mobile.json's location: an explicit JIJM_MOBILE, else
-// next to settings.json in the platform's config directory. Deriving it
-// from settingsPath keeps test runs inside their temporary config.
-func mobilePath() string {
-	if p := strings.TrimSpace(os.Getenv("JIJM_MOBILE")); p != "" {
-		return p
-	}
-	settings := settingsPath()
-	if settings == "" {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(settings), "mobile.json")
-}
-
-// loadMobileConfig installs mobile.json. A missing file is a first run and
-// leaves the listener disabled; a damaged file falls back to defaults and
-// reports one notice. It loads once per App: the headless CLI reads the file
-// before Start and must not replace the devices it paired in between.
-func (a *App) loadMobileConfig() {
-	if a.mobileLoaded {
-		return
-	}
-	a.mobileLoaded = true
-	cfg := mobileConfig{Port: remote.DefaultPort}
-	path := mobilePath()
-	if path != "" {
-		raw, err := os.ReadFile(path)
-		switch {
-		case err == nil:
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				cfg = mobileConfig{Port: remote.DefaultPort}
-				a.notify("移动端配置损坏，已使用默认值", true)
-			}
-		case !os.IsNotExist(err):
-			a.notify("无法读取移动端配置，已使用默认值", true)
-		}
-	}
-	if cfg.Port == 0 {
-		cfg.Port = remote.DefaultPort
-	}
-	if cfg.Devices == nil {
-		cfg.Devices = []remote.Device{}
-	}
-	a.mobile = cfg
-}
-
-// saveMobileConfig writes mobile.json atomically with mode 0600. It holds
-// each device's PSK, so the file is private.
-func (a *App) saveMobileConfig() error {
-	path := mobilePath()
-	if path == "" {
-		return nil
-	}
-	cfg := a.mobile
-	if cfg.Devices == nil {
-		cfg.Devices = []remote.Device{}
-	}
-	return fsutil.WriteJSONAtomicWithOptions(path, cfg, fsutil.AtomicWriteOptions{
-		Perm:    0o600,
-		DirPerm: 0o755,
-		NoSync:  true,
-	})
-}
-
 // startMobile binds the listener and records that the person enabled it.
 // Callers on the settings path run it directly; generating one certificate
 // and binding one socket are short, and the spec asks the toggle to report
 // a listen failure inline (spec 8.4). It is a ruling recorded in the
 // ledger: unlike Backend calls, this is a user action, not connection I/O.
-func (a *App) startMobile() error {
-	if a.mobileServer != nil {
-		return nil
-	}
-	cfg := a.mobile
-	if cfg.Port == 0 {
-		cfg.Port = remote.DefaultPort
-	}
-	if err := validateMobilePort(cfg.Port); err != nil {
-		a.mobileLastError = err.Error()
-		return err
-	}
-	if cfg.CertPEM == "" || cfg.KeyPEM == "" {
-		certPEM, keyPEM, err := remote.GenerateCertificate()
-		if err != nil {
-			a.mobileLastError = err.Error()
-			return err
-		}
-		cfg.CertPEM, cfg.KeyPEM = string(certPEM), string(keyPEM)
-	}
-	relayURL, room := "", ""
-	if cfg.Relay.Enabled && cfg.Relay.URL != "" && cfg.Relay.Room != "" {
-		relayURL, room = cfg.Relay.URL, cfg.Relay.Room
-	}
-	// Pairing links from the GUI name the same workspace identity the
-	// headless path puts in its direct links, so both join one document set.
-	workspaceID, hostID, hostKind := "", "", ""
-	if a.localDocs != nil {
-		workspaceID = a.localDocs.WorkspaceID()
-		hostID = a.localDocs.DeviceID()
-		hostKind = localDocsHostKind()
-	}
-	srv := newMobileServer(remote.Config{
-		Port:        cfg.Port,
-		CertPEM:     []byte(cfg.CertPEM),
-		KeyPEM:      []byte(cfg.KeyPEM),
-		Devices:     append([]remote.Device(nil), cfg.Devices...),
-		Hosts:       a.mobileHosts,
-		Version:     a.runningVersion(),
-		Logf:        mobileLog().Printf,
-		RelayURL:    relayURL,
-		Room:        room,
-		WorkspaceID: workspaceID,
-		HostID:      hostID,
-		HostKind:    hostKind,
-	}, a, a.submit)
-	if err := srv.Start(); err != nil {
-		cfg.Enabled = false
-		a.mobile = cfg
-		a.mobileLastError = err.Error()
-		_ = a.saveMobileConfig()
-		return err
-	}
-	cfg.Enabled = true
-	a.mobile = cfg
-	a.mobileServer = srv
-	a.mobileHostAddrs = a.mobileHosts()
-	a.mobileLastError = ""
-	if err := a.saveMobileConfig(); err != nil {
-		srv.Stop()
-		a.mobileServer = nil
-		a.mobile.Enabled = false
-		a.mobileLastError = err.Error()
-		return err
-	}
-	if err := a.startMobileRelay(); err != nil {
-		// A relay failure never disables the direct listener: the phone can
-		// still reach this Mac over LAN or Tailscale.
-		a.notify("中转连接失败："+err.Error(), true)
-	}
-	a.startMobilePublish()
-	a.refreshMobilePairing()
-	return nil
-}
+func (a *App) startMobile() error { return a.mobileHost.Start() }
 
-// stopMobile closes the listener but leaves the saved enabled flag alone:
-// quitting jijm must not disable the phone's automatic reconnect. Disabling
-// goes through setMobileEnabled, which clears the flag and saves.
 func (a *App) stopMobile() {
-	a.cancelMobileRestore()
-	a.stopMobileRelay()
-	if a.mobilePublishStop != nil {
-		close(a.mobilePublishStop)
-		a.mobilePublishStop = nil
-	}
-	if a.mobileServer != nil {
-		a.mobileServer.Stop()
-		a.mobileServer = nil
-	}
+	a.desktopPublish.Store(nil)
+	a.mobileHost.Stop()
 	a.mobilePairing.open = false
 	a.mobilePairing.uri = ""
-	a.mobilePairing.qr = nil
+	a.mobilePairing.clearQR()
 }
 
-// setMobileEnabled is the settings toggle. Enabling starts the listener and
-// persists enabled=true only after the bind succeeds; a failure keeps the
-// toggle off and leaves the error for the settings row.
-func (a *App) setMobileEnabled(on bool) error {
-	if on {
-		return a.startMobile()
-	}
-	a.stopMobile()
-	a.mobile.Enabled = false
-	a.mobileLastError = ""
-	return a.saveMobileConfig()
-}
+func (a *App) setMobileEnabled(on bool) error { return a.mobileHost.SetEnabled(on) }
+
+func (a *App) setMobilePort(port int) error { return a.mobileHost.SetPort(port) }
+
+func (a *App) setMobileRelayURL(raw string) error { return a.mobileHost.SetRelayURL(raw) }
+
+func (a *App) setMobileRelayEnabled(on bool) error { return a.mobileHost.SetRelayEnabled(on) }
+
+func (a *App) regenerateMobileRelayRoom() error { return a.mobileHost.RegenerateRelayRoom() }
+
+func (a *App) mobileNotice(text string, isError bool) { a.mobileHost.Notice(text, isError) }
+
+func (a *App) startMobileIfEnabled() { a.mobileHost.StartIfEnabled() }
+
+func (a *App) mobileListening() bool { return a.mobileHost.Listening() }
+
+func (a *App) mobileConnectedCount() int { return a.mobileHost.ConnectedCount() }
+
+func (a *App) syncMobileLastSeen() bool { return a.mobileHost.SyncLastSeen() }
 
 var (
-	errMobileRelayURLRequired = errors.New("请先填写中转地址")
-	errMobileRelayHTTPS       = errors.New("中转地址必须是 https:// 开头")
+	orderMobileHosts = mobilehost.OrderHosts
+	mobileHostIP     = mobilehost.HostIP
+	mobileHostCIDR   = mobilehost.HostCIDR
 )
-
-// validateMobileRelayURL accepts only an https worker base. The relay itself
-// also accepts http for the loopback fixture, but this setting is the real
-// remote path and must never silently downgrade to plaintext.
-func validateMobileRelayURL(raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return errMobileRelayHTTPS
-	}
-	return nil
-}
-
-// setMobileRelayURL applies a new worker base. Enabling requires a URL; a
-// running relay restarts so the change takes effect, while the QUIC listener
-// and its connections are untouched.
-func (a *App) setMobileRelayURL(raw string) error {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		if a.mobile.Relay.Enabled {
-			return errMobileRelayURLRequired
-		}
-	} else if err := validateMobileRelayURL(raw); err != nil {
-		return err
-	}
-	next := a.mobile.Relay
-	if raw == next.URL {
-		return nil
-	}
-	next.URL = raw
-	return a.applyMobileRelayConfig(next)
-}
-
-// setMobileRelayEnabled flips the relay switch. The first enable generates
-// the room and host key; the host key never leaves mobile.json.
-func (a *App) setMobileRelayEnabled(on bool) error {
-	next := a.mobile.Relay
-	if on {
-		raw := strings.TrimSpace(next.URL)
-		if raw == "" {
-			return errMobileRelayURLRequired
-		}
-		if err := validateMobileRelayURL(raw); err != nil {
-			return err
-		}
-		next.URL = raw
-		if next.Room == "" || next.HostKey == "" {
-			room, err := remote.GenerateRelayRoom()
-			if err != nil {
-				return err
-			}
-			key, err := remote.GenerateRelayHostKey()
-			if err != nil {
-				return err
-			}
-			next.Room, next.HostKey = room, key
-		}
-	}
-	next.Enabled = on
-	return a.applyMobileRelayConfig(next)
-}
-
-// regenerateMobileRelayRoom rotates the room and host key. Old pairing
-// links lose access; the caller asks for confirmation first (spec §9.5).
-func (a *App) regenerateMobileRelayRoom() error {
-	room, err := remote.GenerateRelayRoom()
-	if err != nil {
-		return err
-	}
-	key, err := remote.GenerateRelayHostKey()
-	if err != nil {
-		return err
-	}
-	next := a.mobile.Relay
-	next.Room, next.HostKey = room, key
-	return a.applyMobileRelayConfig(next)
-}
-
-// applyMobileRelayConfig saves next, restarts the relay client when needed,
-// and updates what the listener reports. A failed start restores the old
-// config, matching the spec's "keep the old config and show the error".
-func (a *App) applyMobileRelayConfig(next mobileRelayConfig) error {
-	old := a.mobile.Relay
-	a.mobile.Relay = next
-	if err := a.saveMobileConfig(); err != nil {
-		a.mobile.Relay = old
-		return err
-	}
-	if next.Enabled {
-		if err := a.startMobileRelay(); err != nil {
-			a.mobile.Relay = old
-			_ = a.saveMobileConfig()
-			_ = a.startMobileRelay()
-			return err
-		}
-	} else {
-		a.stopMobileRelay()
-	}
-	a.syncMobileRelayServer()
-	a.refreshMobilePairing()
-	return nil
-}
-
-// startMobileRelay runs the relay client alongside the QUIC listener. It is
-// a no-op unless the relay is enabled and the listener is up.
-func (a *App) startMobileRelay() error {
-	a.stopMobileRelay()
-	cfg := a.mobile.Relay
-	srv := a.mobileServer
-	if !cfg.Enabled || srv == nil || strings.TrimSpace(cfg.URL) == "" || cfg.Room == "" || cfg.HostKey == "" {
-		return nil
-	}
-	if err := validateMobileRelayURL(cfg.URL); err != nil {
-		a.mobileRelayErr = err.Error()
-		return err
-	}
-	relay := newMobileRelay(remote.RelayConfig{
-		URL: cfg.URL, Room: cfg.Room, HostKey: cfg.HostKey,
-	}, mobileLog().Printf)
-	if relay == nil {
-		a.mobileRelayErr = "中转客户端不可用"
-		return errors.New(a.mobileRelayErr)
-	}
-	if err := relay.Start(srv.ServeStream); err != nil {
-		a.mobileRelayErr = err.Error()
-		return err
-	}
-	a.mobileRelay = relay
-	a.mobileRelayErr = ""
-	return nil
-}
-
-// stopMobileRelay ends the relay client and every virtual stream it carried.
-func (a *App) stopMobileRelay() {
-	if a.mobileRelay != nil {
-		a.mobileRelay.Stop()
-		a.mobileRelay = nil
-	}
-	a.mobileRelayErr = ""
-}
-
-// syncMobileRelayServer tells the running listener which endpoint to put in
-// pairing links and hello events. It deliberately does not restart QUIC.
-func (a *App) syncMobileRelayServer() {
-	if a.mobileServer == nil {
-		return
-	}
-	relayURL, room := "", ""
-	if cfg := a.mobile.Relay; cfg.Enabled && cfg.URL != "" && cfg.Room != "" {
-		relayURL, room = cfg.URL, cfg.Room
-	}
-	a.mobileServer.SetRelay(relayURL, room)
-}
-
-// mobileNotice tells connected phones about an outcome that will not appear
-// in the next state snapshot, as spec 8.1 does for a failed interrupt.
-func (a *App) mobileNotice(text string, isError bool) {
-	if a.mobileServer != nil {
-		a.mobileServer.Notice(text, isError)
-	}
-}
-
-// startMobileIfEnabled restores the listener after a launch when the person
-// had enabled it. A failed restore keeps the saved switch on and reports why,
-// then retries a bounded number of times in-run: the previous jijm can hold
-// the UDP port for a few seconds while it exits, and giving up would leave
-// the phone unable to reach this Mac until the next launch.
-func (a *App) startMobileIfEnabled() {
-	if !a.mobile.Enabled || a.mobileServer != nil {
-		return
-	}
-	if a.mobileRestoreTimer != nil || a.mobileRestoreAttempts > 0 {
-		// This restore episode is still waiting or already spent its budget;
-		// a repeated launch restore must not stack another timer.
-		return
-	}
-	a.mobileRestoreGen++
-	a.mobileRestoreTry(a.mobileRestoreGen)
-}
-
-// mobileRestoreTry makes one launch-restore bind attempt on the UI thread,
-// either directly from startMobileIfEnabled or from the retry timer. The
-// generation check drops a callback that stopMobile or a newer episode
-// cancelled.
-func (a *App) mobileRestoreTry(gen int) {
-	if gen != a.mobileRestoreGen {
-		return
-	}
-	a.mobileRestoreTimer = nil
-	if a.mobileServer != nil || !a.mobile.Enabled {
-		return
-	}
-	first := a.mobileRestoreAttempts == 0
-	err := a.startMobile()
-	if err == nil {
-		a.mobileRestoreAttempts = 0
-		return
-	}
-	// startMobile turns the saved switch off on failure; a restore keeps it
-	// on, so a transient bind error does not silently cut the phone off.
-	a.mobile.Enabled = true
-	a.mobileLastError = err.Error()
-	_ = a.saveMobileConfig()
-	if first {
-		a.notify("移动端监听失败："+err.Error(), true)
-	} else {
-		mobileLog().Printf("mobile listener restore retry failed: %v", err)
-	}
-	a.scheduleMobileRestore(gen)
-}
-
-// scheduleMobileRestore waits one backoff step before the next bind attempt,
-// or stops when the retry budget is spent. The switch stays on either way, so
-// the next launch tries again.
-func (a *App) scheduleMobileRestore(gen int) {
-	if gen != a.mobileRestoreGen || a.mobileServer != nil || !a.mobile.Enabled {
-		return
-	}
-	if a.mobileRestoreAttempts >= len(mobileRestoreDelays) {
-		return
-	}
-	delay := mobileRestoreDelays[a.mobileRestoreAttempts]
-	a.mobileRestoreAttempts++
-	a.mobileRestoreTimer = time.AfterFunc(delay, func() {
-		a.submit(func() { a.mobileRestoreTry(gen) })
-	})
-}
-
-// cancelMobileRestore ends a pending launch retry. The generation bump drops
-// a callback that already left the timer but has not reached the UI thread.
-func (a *App) cancelMobileRestore() {
-	a.mobileRestoreGen++
-	if a.mobileRestoreTimer != nil {
-		a.mobileRestoreTimer.Stop()
-		a.mobileRestoreTimer = nil
-	}
-	a.mobileRestoreAttempts = 0
-}
-
-// startMobilePublish runs the 100ms publish tick on the UI thread. Publish
-// only reads in-memory state and compares encoded bytes (spec 8.2).
-func (a *App) startMobilePublish() {
-	srv := a.mobileServer
-	if srv == nil {
-		return
-	}
-	stop := make(chan struct{})
-	a.mobilePublishStop = stop
-	go func() {
-		ticker := time.NewTicker(mobilePublishEvery)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				a.submit(func() {
-					srv.Publish()
-					// Persist the first handshake so the device is no longer a
-					// pending pairing and survives a desktop restart.
-					a.syncMobileLastSeen()
-				})
-			}
-		}
-	}()
-}
-
-// mobileListening reports whether the listener is bound.
-func (a *App) mobileListening() bool { return a.mobileServer != nil }
-
-// mobileConnectedCount is the number of live phone connections.
-func (a *App) mobileConnectedCount() int {
-	if a.mobileServer == nil {
-		return 0
-	}
-	return a.mobileServer.Connected()
-}
-
-var (
-	tailscaleIPv4 = mobileHostCIDR("100.64.0.0/10")
-	tailscaleIPv6 = mobileHostCIDR("fd7a:115c:a1e0::/48")
-)
-
-func mobileHostCIDR(cidr string) *net.IPNet {
-	_, network, err := net.ParseCIDR(cidr)
-	if err != nil {
-		panic("invalid mobile host CIDR: " + cidr)
-	}
-	return network
-}
-
-// mobileHosts lists the current addresses the phone should try (spec 9.1).
-func (a *App) mobileHosts() []string {
-	addrs, _ := net.InterfaceAddrs()
-	return orderMobileHosts(addrs)
-}
-
-// orderMobileHosts sorts listener addresses into the order a phone should try
-// them. Tailscale comes first because it survives LAN changes, then the LAN,
-// and the simulator's loopback last. Loopback and IPv6 link-local addresses
-// are not candidates.
-func orderMobileHosts(addrs []net.Addr) []string {
-	var tailscale4, tailscale6, lan []string
-	seen := map[string]bool{}
-	add := func(bucket *[]string, host string) {
-		if seen[host] {
-			return
-		}
-		seen[host] = true
-		*bucket = append(*bucket, host)
-	}
-	for _, addr := range addrs {
-		ip := mobileHostIP(addr)
-		if ip == nil || ip.IsLoopback() {
-			continue
-		}
-		host := ip.String()
-		switch {
-		case ip.To4() != nil && tailscaleIPv4.Contains(ip):
-			add(&tailscale4, host)
-		case ip.To4() == nil && tailscaleIPv6.Contains(ip):
-			add(&tailscale6, host)
-		case ip.To4() != nil:
-			add(&lan, host)
-		}
-	}
-	hosts := make([]string, 0, len(tailscale4)+len(tailscale6)+len(lan)+1)
-	hosts = append(hosts, tailscale4...)
-	hosts = append(hosts, tailscale6...)
-	hosts = append(hosts, lan...)
-	return append(hosts, "127.0.0.1")
-}
-
-func mobileHostIP(addr net.Addr) net.IP {
-	switch a := addr.(type) {
-	case *net.IPNet:
-		return a.IP
-	case *net.IPAddr:
-		return a.IP
-	default:
-		return nil
-	}
-}
-
-// setMobilePort validates and applies a new listen port. A paired phone
-// retries its saved port, so the port is locked until every device is
-// removed (spec 8.4). A running listener restarts on the new port.
-func (a *App) setMobilePort(port int) error {
-	if err := validateMobilePort(port); err != nil {
-		return err
-	}
-	if len(a.mobile.Devices) > 0 {
-		return errMobilePortLocked
-	}
-	wasRunning := a.mobileServer != nil
-	if wasRunning {
-		a.stopMobile()
-	}
-	a.mobile.Port = port
-	if !wasRunning {
-		return a.saveMobileConfig()
-	}
-	return a.startMobile()
-}
-
-// syncMobileLastSeen copies handshake times the listener recorded into the
-// persisted device list. A non-zero LastSeen marks the device as paired
-// rather than pending, which keeps it valid after the pairing TTL and across
-// desktop restarts.
-func (a *App) syncMobileLastSeen() {
-	if a.mobileServer == nil {
-		return
-	}
-	seen := make(map[string]int64)
-	for _, device := range a.mobileServer.Devices() {
-		seen[device.ID] = device.LastSeen
-	}
-	changed := false
-	for i := range a.mobile.Devices {
-		if last := seen[a.mobile.Devices[i].ID]; last > a.mobile.Devices[i].LastSeen {
-			a.mobile.Devices[i].LastSeen = last
-			changed = true
-		}
-	}
-	if changed {
-		_ = a.saveMobileConfig()
-	}
-}
 
 // mobileLastSeenLabel is the device list's quiet last-seen cell.
 func mobileLastSeenLabel(ms int64) string {
@@ -1485,13 +592,6 @@ func mobileLastSeenLabel(ms int64) string {
 		return "未连接"
 	}
 	return time.UnixMilli(ms).Format("2006-01-02 15:04")
-}
-
-func validateMobilePort(port int) error {
-	if port < remote.MinPort || port > remote.MaxPort {
-		return errMobilePortRange
-	}
-	return nil
 }
 
 // openMobilePairing shows the pairing modal. With an existing device it
@@ -1506,45 +606,21 @@ func (a *App) openMobilePairing() {
 	p.resetOpen = false
 	p.err = ""
 	a.pruneExpiredMobileDevices()
-	if a.mobileServer == nil {
+	if a.mobileHost.Server == nil {
 		p.err = "先启用移动端连接"
 		p.uri = ""
-		p.qr = nil
+		p.clearQR()
 		return
 	}
-	if len(a.mobile.Devices) > 0 {
-		p.deviceID = a.mobile.Devices[len(a.mobile.Devices)-1].ID
+	if len(a.mobileHost.Config.Devices) > 0 {
+		p.deviceID = a.mobileHost.Config.Devices[len(a.mobileHost.Config.Devices)-1].ID
 	}
 	a.refreshMobilePairing()
 }
 
-// pendingPairingExpired reports a device created by a QR that never
-// completed a handshake within remote.PendingPairingTTL.
-func pendingPairingExpired(device remote.Device, now time.Time) bool {
-	return device.LastSeen == 0 && device.PairedAt > 0 &&
-		now.Sub(time.UnixMilli(device.PairedAt)) > remote.PendingPairingTTL
-}
+var pendingPairingExpired = mobilehost.PendingPairingExpired
 
-// pruneExpiredMobileDevices removes pending devices whose pairing link has
-// expired. Connected devices (LastSeen > 0) are never pruned here.
-func (a *App) pruneExpiredMobileDevices() {
-	now := time.Now()
-	kept := make([]remote.Device, 0, len(a.mobile.Devices))
-	for _, device := range a.mobile.Devices {
-		if pendingPairingExpired(device, now) {
-			continue
-		}
-		kept = append(kept, device)
-	}
-	if len(kept) == len(a.mobile.Devices) {
-		return
-	}
-	a.mobile.Devices = kept
-	if a.mobileServer != nil {
-		a.mobileServer.SetDevices(kept)
-	}
-	_ = a.saveMobileConfig()
-}
+func (a *App) pruneExpiredMobileDevices() { a.mobileHost.PruneExpiredDevices() }
 
 // newMobileDevice creates the device that the current QR will pair. The
 // device record exists on the server before the phone connects, so the PSK
@@ -1559,11 +635,11 @@ func (a *App) newMobileDevice() error {
 		a.mobilePairing.err = err.Error()
 		return err
 	}
-	a.mobile.Devices = append(a.mobile.Devices, device)
+	a.mobileHost.Config.Devices = append(a.mobileHost.Config.Devices, device)
 	a.mobilePairing.deviceID = device.ID
 	a.mobilePairing.resetOpen = false
-	if a.mobileServer != nil {
-		a.mobileServer.SetDevices(a.mobile.Devices)
+	if a.mobileHost.Server != nil {
+		a.mobileHost.Server.SetDevices(a.mobileHost.Config.Devices)
 	}
 	if err := a.saveMobileConfig(); err != nil {
 		a.mobilePairing.err = err.Error()
@@ -1578,9 +654,9 @@ func (a *App) newMobileDevice() error {
 func (a *App) refreshMobilePairing() {
 	p := &a.mobilePairing
 	p.uri = ""
-	p.qr = nil
+	p.clearQR()
 	p.err = ""
-	if a.mobileServer == nil {
+	if a.mobileHost.Server == nil {
 		return
 	}
 	device, found := a.mobilePairingDevice(p.deviceID)
@@ -1591,8 +667,8 @@ func (a *App) refreshMobilePairing() {
 		p.err = "配对已过期，请重新新建设备"
 		return
 	}
-	a.mobileHostAddrs = a.mobileHosts()
-	uri, err := a.mobileServer.PairingURI(device.ID, device.Name, a.mobileHostAddrs)
+	a.mobileHost.HostAddrs = a.mobileHost.Hosts()
+	uri, err := a.mobileHost.Server.PairingURI(device.ID, device.Name, a.mobileHost.HostAddrs)
 	if err != nil {
 		p.err = err.Error()
 		return
@@ -1602,13 +678,11 @@ func (a *App) refreshMobilePairing() {
 		p.err = err.Error()
 		return
 	}
-	src, err := ui.DecodeImage(png)
-	if err != nil {
+	if err := p.setQRPNG(png); err != nil {
 		p.err = err.Error()
 		return
 	}
 	p.uri = uri
-	p.qr = src
 }
 
 // mobilePairingDevice resolves the selected device from the listener first:
@@ -1618,14 +692,14 @@ func (a *App) mobilePairingDevice(id string) (remote.Device, bool) {
 	if id == "" {
 		return remote.Device{}, false
 	}
-	if a.mobileServer != nil {
-		for _, device := range a.mobileServer.Devices() {
+	if a.mobileHost.Server != nil {
+		for _, device := range a.mobileHost.Server.Devices() {
 			if device.ID == id {
 				return device, true
 			}
 		}
 	}
-	for _, device := range a.mobile.Devices {
+	for _, device := range a.mobileHost.Config.Devices {
 		if device.ID == id {
 			return device, true
 		}
@@ -1636,18 +710,18 @@ func (a *App) mobilePairingDevice(id string) (remote.Device, bool) {
 // removeMobileDevice forgets one paired phone; SetDevices closes its live
 // connections immediately.
 func (a *App) removeMobileDevice(id string) error {
-	kept := make([]remote.Device, 0, len(a.mobile.Devices))
-	for _, d := range a.mobile.Devices {
+	kept := make([]remote.Device, 0, len(a.mobileHost.Config.Devices))
+	for _, d := range a.mobileHost.Config.Devices {
 		if d.ID != id {
 			kept = append(kept, d)
 		}
 	}
-	a.mobile.Devices = kept
+	a.mobileHost.Config.Devices = kept
 	if a.mobilePairing.deviceID == id {
 		a.mobilePairing.deviceID = ""
 	}
-	if a.mobileServer != nil {
-		a.mobileServer.SetDevices(a.mobile.Devices)
+	if a.mobileHost.Server != nil {
+		a.mobileHost.Server.SetDevices(a.mobileHost.Config.Devices)
 	}
 	if err := a.saveMobileConfig(); err != nil {
 		return err
@@ -1659,9 +733,9 @@ func (a *App) removeMobileDevice(id string) error {
 // resetMobilePairing removes every device. The modal asks for confirmation
 // before calling this.
 func (a *App) resetMobilePairing() {
-	a.mobile.Devices = []remote.Device{}
-	if a.mobileServer != nil {
-		a.mobileServer.SetDevices(nil)
+	a.mobileHost.Config.Devices = []remote.Device{}
+	if a.mobileHost.Server != nil {
+		a.mobileHost.Server.SetDevices(nil)
 	}
 	a.mobilePairing.deviceID = ""
 	a.mobilePairing.uri = ""

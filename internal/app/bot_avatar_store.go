@@ -4,11 +4,11 @@ package app
 // own runtime directory, beside its other files, so a bot carries its
 // picture wherever JIJM_SETTINGS moves it and two bots never share one.
 //
-// The store is UI thread only, like App.chatImageCache and the other App
-// caches: customBotAvatar and botAvatarFileExists read and decode at most
-// once per resolved path and remember the result, including "missing" and
-// "corrupt", so a frame never repeats the I/O or the decode. A caller that
-// writes or removes an avatar invalidates the path afterwards.
+// This file is the pure file layer: decode, crop, encode, atomic write and
+// remove, with no mygo/ui import, so a UI frame file never owns the I/O. The
+// cache in bot_avatar_cache.go reads through readBotAvatarFile in the
+// background and remembers every outcome, including "missing" and "corrupt".
+// A caller that writes or removes an avatar invalidates the path afterwards.
 
 import (
 	"bytes"
@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 )
 
@@ -41,21 +40,6 @@ var (
 	errBotAvatarFormat = errors.New("请选择 PNG 或 JPEG")
 	errBotAvatarLarge  = errors.New("头像图片不能超过 10 MB")
 )
-
-// botAvatarEntry is one cached avatar. loaded distinguishes "not looked up
-// yet" from a resolved missing or corrupt file: exists reports the file's
-// presence, src is nil when it is missing or cannot be decoded.
-type botAvatarEntry struct {
-	src    ui.ImageSource
-	exists bool
-	loaded bool
-}
-
-// botAvatarStore is the decoded-avatar cache keyed by resolved path. UI
-// thread only.
-type botAvatarStore struct {
-	files map[string]botAvatarEntry
-}
 
 // botAvatarPath is <BotRoot>/avatar.png. It rejects unusable ids exactly as
 // BotSettingsPaths does, rather than returning a path in the wrong place.
@@ -220,66 +204,20 @@ func removeBotAvatar(projectID, botID string) (bool, error) {
 	return true, nil
 }
 
-// customBotAvatar returns the decoded avatar and whether the file exists.
-// A missing or corrupt file yields (nil, false) or (nil, true) instead of
-// an error: the view draws its glyph and can still offer a reset. The
-// result is cached per resolved path, including failures. UI thread only.
-func (a *App) customBotAvatar(projectID, botID string) (ui.ImageSource, bool) {
-	e := a.loadBotAvatar(projectID, botID)
-	return e.src, e.exists
-}
-
-// botAvatarFileExists reports whether avatar.png is present, using the same
-// cache as customBotAvatar. UI thread only.
-func (a *App) botAvatarFileExists(projectID, botID string) bool {
-	return a.loadBotAvatar(projectID, botID).exists
-}
-
-// invalidateBotAvatar drops the cached decode for one bot, so the next
-// frame reads the file again. UI thread only.
-func (a *App) invalidateBotAvatar(projectID, botID string) {
-	path, err := botAvatarPath(projectID, botID)
-	if err != nil {
-		return
-	}
-	delete(a.botAvatars.files, path)
-}
-
-// loadBotAvatar resolves one path and reads it at most once. Every outcome
-// is cached, including "missing" and "corrupt", so a frame never repeats
-// the I/O or the decode. UI thread only.
-func (a *App) loadBotAvatar(projectID, botID string) botAvatarEntry {
-	path, err := botAvatarPath(projectID, botID)
-	if err != nil {
-		return botAvatarEntry{loaded: true}
-	}
-	if e, ok := a.botAvatars.files[path]; ok && e.loaded {
-		return e
-	}
-
-	e := botAvatarEntry{loaded: true}
+// readBotAvatarFile reads the raw avatar bytes and reports whether the file
+// exists. An unreadable file that is present counts as existing, so the UI
+// can still offer a reset.
+func readBotAvatarFile(path string) ([]byte, bool) {
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		e.exists = true
-		if len(data) <= botAvatarMaxBytes {
-			if src, derr := ui.DecodeImage(data); derr == nil {
-				e.src = src
-			}
-		}
+		return data, true
 	case os.IsNotExist(err):
-		e.exists = false
+		return nil, false
 	default:
-		// The file may exist but not be readable: report presence so the
-		// UI can still offer a reset, but draw nothing.
 		if _, statErr := os.Stat(path); statErr == nil {
-			e.exists = true
+			return nil, true
 		}
+		return nil, false
 	}
-
-	if a.botAvatars.files == nil {
-		a.botAvatars.files = make(map[string]botAvatarEntry)
-	}
-	a.botAvatars.files[path] = e
-	return e
 }

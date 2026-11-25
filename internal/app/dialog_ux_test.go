@@ -107,6 +107,7 @@ func TestChatSidebarShowsWorkerActivity(t *testing.T) {
 			ID: "q1", Kind: ChatPermission, PermissionState: permissionPending,
 			Questions: []ChatQuestion{{Header: "范围", Question: "改哪些文件？"}},
 		}}
+		chats[1].touchItems()
 		tt.Frame()
 		if _, ok := tt.Find("chat needs answer beta"); !ok {
 			t.Fatalf("the row has no pending question label: %q", tt.Texts())
@@ -123,6 +124,7 @@ func TestChatSidebarShowsWorkerActivity(t *testing.T) {
 		chats[1].items = []ChatItem{{
 			ID: "p1", Kind: ChatPermission, PermissionState: permissionPending,
 		}}
+		chats[1].touchItems()
 		a.runs = []Run{{ID: "r1", ChatID: chats[1].meta.ID, State: "live", Status: "blocked", StatusKind: "permission"}}
 		tt.Frame()
 		if _, ok := tt.Find("chat needs approval beta"); !ok {
@@ -253,7 +255,7 @@ func TestRenameValidatesInPlaceWithoutTruncating(t *testing.T) {
 func TestSettingsMobilePortCommitsOnClose(t *testing.T) {
 	settingsFile(t)
 	a := New("")
-	a.mobile.Port = 47123
+	a.mobileHost.Config.Port = 47123
 	a.openSettings()
 	a.post = func(func()) {}
 	tt := ui.NewTester(a.View, 1200, 800)
@@ -271,8 +273,8 @@ func TestSettingsMobilePortCommitsOnClose(t *testing.T) {
 	tt.Command("selectAll")
 	tt.Type("47124")
 	tt.Frame()
-	if a.mobile.Port != 47123 {
-		t.Fatalf("typing applied before the field was committed: %d", a.mobile.Port)
+	if a.mobileHost.Config.Port != 47123 {
+		t.Fatalf("typing applied before the field was committed: %d", a.mobileHost.Config.Port)
 	}
 	if err := tt.Click("close settings"); err != nil {
 		t.Fatal(err)
@@ -281,16 +283,16 @@ func TestSettingsMobilePortCommitsOnClose(t *testing.T) {
 	if a.settingsOpen {
 		t.Fatal("settings stayed open")
 	}
-	if a.mobile.Port != 47124 {
-		t.Fatalf("port draft was discarded on close: %d", a.mobile.Port)
+	if a.mobileHost.Config.Port != 47124 {
+		t.Fatalf("port draft was discarded on close: %d", a.mobileHost.Config.Port)
 	}
 }
 
 func TestPairingResetAsksWithTheDeviceCount(t *testing.T) {
 	mobileConfigFile(t)
 	a := New("")
-	a.mobile.Port = remote.DefaultPort
-	a.mobile.Devices = []remote.Device{{ID: "dev-1", Name: "iPhone"}}
+	a.mobileHost.Config.Port = remote.DefaultPort
+	a.mobileHost.Config.Devices = []remote.Device{{ID: "dev-1", Name: "iPhone"}}
 	a.mobilePairing = mobilePairingState{open: true}
 	tt := ui.NewTester(a.View, 1000, 700)
 	tt.Frame()
@@ -311,8 +313,8 @@ func TestPairingResetAsksWithTheDeviceCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(a.mobile.Devices) != 1 || a.mobilePairing.resetOpen {
-		t.Fatalf("cancel changed the devices: %+v", a.mobile.Devices)
+	if len(a.mobileHost.Config.Devices) != 1 || a.mobilePairing.resetOpen {
+		t.Fatalf("cancel changed the devices: %+v", a.mobileHost.Config.Devices)
 	}
 	if err := tt.Click("reset pairing"); err != nil {
 		t.Fatal(err)
@@ -322,8 +324,8 @@ func TestPairingResetAsksWithTheDeviceCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(a.mobile.Devices) != 0 || a.mobilePairing.resetOpen {
-		t.Fatalf("reset left devices=%+v open=%v", a.mobile.Devices, a.mobilePairing.resetOpen)
+	if len(a.mobileHost.Config.Devices) != 0 || a.mobilePairing.resetOpen {
+		t.Fatalf("reset left devices=%+v open=%v", a.mobileHost.Config.Devices, a.mobilePairing.resetOpen)
 	}
 }
 

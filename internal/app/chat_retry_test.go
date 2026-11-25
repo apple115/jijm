@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -54,7 +55,10 @@ func TestRetryChatItemWritesDocumentOp(t *testing.T) {
 		t.Fatalf("retry dropped the failure reason: %+v", item.Exec)
 	}
 
-	ops := readChatOpsFile(t, svc.dir, chatID)
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	ops := readChatOpsFile(t, svc.Dir(), chatID)
 	last := ops[len(ops)-1]
 	if last.Type != "item.retry" {
 		t.Fatalf("last op = %q, want item.retry", last.Type)
@@ -62,7 +66,10 @@ func TestRetryChatItemWritesDocumentOp(t *testing.T) {
 	if last.Device != svc.DeviceID() {
 		t.Fatalf("retry op device = %q, want the clicking device %q", last.Device, svc.DeviceID())
 	}
-	var payload chatRetryPayload
+	var payload struct {
+		ItemID  string `json:"item_id"`
+		Attempt int    `json:"attempt"`
+	}
 	if err := json.Unmarshal(last.Payload, &payload); err != nil {
 		t.Fatalf("decode item.retry: %v", err)
 	}
@@ -72,12 +79,15 @@ func TestRetryChatItemWritesDocumentOp(t *testing.T) {
 
 	// The row is already queued: a second click writes no op, so one failed
 	// message cannot produce two turns.
-	before := len(readChatOpsFile(t, svc.dir, chatID))
+	before := len(readChatOpsFile(t, svc.Dir(), chatID))
 	attempt, err = svc.RetryChatItem(chatID, itemID)
 	if err != nil || attempt != 0 {
 		t.Fatalf("second retry = %d err=%v, want no op", attempt, err)
 	}
-	if after := len(readChatOpsFile(t, svc.dir, chatID)); after != before {
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if after := len(readChatOpsFile(t, svc.Dir(), chatID)); after != before {
 		t.Fatalf("a second retry wrote an op: %d -> %d", before, after)
 	}
 }
@@ -97,12 +107,18 @@ func TestRetryChatItemRefusesRowsTheHostOwns(t *testing.T) {
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			svc, chatID, itemID := newRetryDocChat(t, tc.state, tc.attempt)
-			before := len(readChatOpsFile(t, svc.dir, chatID))
+			if err := svc.Flush(context.Background()); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+			before := len(readChatOpsFile(t, svc.Dir(), chatID))
 			attempt, err := svc.RetryChatItem(chatID, itemID)
 			if err != nil || attempt != 0 {
 				t.Fatalf("retry of %s = %d err=%v, want no op", tc.state, attempt, err)
 			}
-			if after := len(readChatOpsFile(t, svc.dir, chatID)); after != before {
+			if err := svc.Flush(context.Background()); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+			if after := len(readChatOpsFile(t, svc.Dir(), chatID)); after != before {
 				t.Fatalf("retry of %s wrote an op: %d -> %d", tc.state, before, after)
 			}
 			if state, _, _ := svc.ChatItemExec(chatID, itemID); state != tc.state {

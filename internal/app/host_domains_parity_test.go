@@ -54,9 +54,9 @@ func (l *parityFilesLink) Call(ctx context.Context, method string, params, resul
 func TestFilesPanelLocalAndRemoteStateMatch(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeFilesRPC{execRes: okExec("src/\nREADME.md\n")}
-	target := filesTarget{key: "run:1", on: "box", root: "/work"}
+	target := filesTarget{Key: "run:1", On: "box", Root: "/work"}
 	local := localFilesSource(fake, target)
-	remoteTarget := filesTarget{key: "remote:c\x00p", root: "/work"}
+	remoteTarget := filesTarget{Key: "remote:c\x00p", Root: "/work"}
 	remoteHost := host.NewRemoteHost("box", &parityFilesLink{local: localHostForFiles(fake), root: "/work"},
 		host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll})
 	remote := filesSource{
@@ -148,7 +148,7 @@ func TestRemotePanelsNeverRunLocalCommands(t *testing.T) {
 // still does.
 func TestFilesPanelSaveIsGatedByHostCapability(t *testing.T) {
 	a := New("")
-	a.files.req.target = filesTarget{key: "remote:c\x00p", root: remoteFilesRoot}
+	a.files.req.target = filesTarget{Key: "remote:c\x00p", Root: remoteFilesRoot}
 	a.files.workspace.document = filesDocument{
 		target: a.files.req.target, path: remoteFilesRoot + "/README.md",
 		original: "a", text: "b", revision: "rev-1",
@@ -164,7 +164,7 @@ func TestFilesPanelSaveIsGatedByHostCapability(t *testing.T) {
 		t.Fatalf("save error = %q, want the read-only reason", a.files.workspace.saveErr)
 	}
 
-	a.files.req.target = filesTarget{key: "run:1", on: "box", root: "/work"}
+	a.files.req.target = filesTarget{Key: "run:1", On: "box", Root: "/work"}
 	if !a.filesCanWrite() {
 		t.Fatal("a local Files target reports CanWrite false")
 	}
@@ -276,6 +276,10 @@ func TestHostPanelDomainGates(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{{Name: "main.go", Path: "main.go"}}})
 	f.online()
+	f.waitGit("the host hello", func(a *App) bool {
+		_, seen := a.remoteHostCaps()
+		return seen
+	})
 	f.ui.do(t, func() {
 		link := f.app.remoteChatLink()
 		link.hostDomains.Store(host.DomainGit | host.DomainTerminal)

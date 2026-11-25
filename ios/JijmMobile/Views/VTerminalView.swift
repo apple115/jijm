@@ -51,13 +51,15 @@ final class VTerminalController {
 /// Native iOS VT100/xterm terminal view backed by SwiftTerm. Supports full
 /// 16/256/TrueColor ANSI sequences, cursor positioning, and full-screen TUIs.
 struct VTerminalView: UIViewRepresentable {
+    @Environment(\.openURL) private var openURL
+
     let controller: VTerminalController
     var fontSize: CGFloat = 11.5
     var onRawInput: (Data) -> Void
     var onResize: (Int, Int) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(controller: controller, onRawInput: onRawInput, onResize: onResize)
+        Coordinator(controller: controller, onRawInput: onRawInput, onResize: onResize, openURL: openURL)
     }
 
     func makeUIView(context: Context) -> SwiftTerm.TerminalView {
@@ -81,6 +83,7 @@ struct VTerminalView: UIViewRepresentable {
     func updateUIView(_ uiView: SwiftTerm.TerminalView, context: Context) {
         context.coordinator.onRawInput = onRawInput
         context.coordinator.onResize = onResize
+        context.coordinator.openURL = openURL
         controller.bind(uiView)
     }
 
@@ -111,16 +114,19 @@ struct VTerminalView: UIViewRepresentable {
         weak var controller: VTerminalController?
         var onRawInput: (Data) -> Void
         var onResize: (Int, Int) -> Void
+        var openURL: OpenURLAction
         private var lastSize: (cols: Int, rows: Int) = (0, 0)
 
         init(
             controller: VTerminalController,
             onRawInput: @escaping (Data) -> Void,
-            onResize: @escaping (Int, Int) -> Void
+            onResize: @escaping (Int, Int) -> Void,
+            openURL: OpenURLAction
         ) {
             self.controller = controller
             self.onRawInput = onRawInput
             self.onResize = onResize
+            self.openURL = openURL
         }
 
         func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
@@ -143,17 +149,14 @@ struct VTerminalView: UIViewRepresentable {
         func scrolled(source: SwiftTerm.TerminalView, position: Double) {}
 
         func requestOpenLink(source: SwiftTerm.TerminalView, request: TerminalLinkRequest) {
-            guard let url = URL(string: request.link),
-                  let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https" else { return }
-            UIApplication.shared.open(url)
+            requestOpenLink(source: source, link: request.link, params: [:])
         }
 
         func requestOpenLink(source: SwiftTerm.TerminalView, link: String, params: [String: String]) {
             guard let url = URL(string: link),
                   let scheme = url.scheme?.lowercased(),
                   scheme == "http" || scheme == "https" else { return }
-            UIApplication.shared.open(url)
+            openURL(url)
         }
 
         func bell(source: SwiftTerm.TerminalView) {}

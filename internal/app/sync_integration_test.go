@@ -165,19 +165,13 @@ func newAdoptingSyncFixture(t *testing.T) (*syncFixture, *App) {
 	return f, app
 }
 
-// adoptWorkspaceID gives a freshly opened service the workspace identity of
-// the peer it pairs with and persists it. The service has no pairing API yet
-// (M5), so the test reaches its document state under the service lock.
 func adoptWorkspaceID(t *testing.T, svc *localDocsService, id string) {
 	t.Helper()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	if svc.workspace.WorkspaceID == id {
+	if svc.WorkspaceID() == id {
 		return
 	}
-	svc.workspace.WorkspaceID = id
-	if err := svc.store.SaveWorkspace(svc.workspace); err != nil {
-		t.Fatalf("persist adopted workspace id %q: %v", id, err)
+	if err := svc.AdoptWorkspace(id); err != nil {
+		t.Fatalf("adopt workspace id %q: %v", id, err)
 	}
 }
 
@@ -563,11 +557,9 @@ func chatTextCounts(t *testing.T, svc *localDocsService, chatID string) map[stri
 
 func assertNoDuplicateTextChunks(t *testing.T, svc *localDocsService, chatID string) {
 	t.Helper()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	chat := svc.chats[chatID]
-	if chat == nil {
-		t.Fatalf("chat %s is not loaded", chatID)
+	chat, err := svc.ChatDoc(chatID)
+	if err != nil {
+		t.Fatalf("chat %s is not loaded: %v", chatID, err)
 	}
 	for itemID, item := range chat.Items {
 		seen := make(map[string]bool, len(item.Text))
@@ -1088,8 +1080,8 @@ func TestSyncFixtureStaleSnapshotRejectionRecovers(t *testing.T) {
 	if err := b.store.ImportSnapshot("workspace", newerData); err != nil {
 		t.Fatalf("import newer snapshot on B: %v", err)
 	}
-	if !reflect.DeepEqual(b.svc.workspace.VV, newerVV) {
-		t.Fatalf("B vv = %v, want %v", b.svc.workspace.VV, newerVV)
+	if !reflect.DeepEqual(b.svc.WorkspaceDoc().VV, newerVV) {
+		t.Fatalf("B vv = %v, want %v", b.svc.WorkspaceDoc().VV, newerVV)
 	}
 
 	f.pending = make(map[string]bool)

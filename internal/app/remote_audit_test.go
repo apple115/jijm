@@ -327,12 +327,12 @@ func auditStatus(ok bool) string {
 func auditDiffPreview(t *testing.T) auditResult {
 	f := newAuditFixture(t)
 	remoteOrigin := f.app.chatFileOriginFor(f.remote)
-	if !isRemoteFilesTarget(remoteOrigin.target) {
-		t.Fatalf("remote chat file origin is not a remote target: %+v", remoteOrigin.target)
+	if !isRemoteFilesTarget(remoteOrigin.Target) {
+		t.Fatalf("remote chat file origin is not a remote target: %+v", remoteOrigin.Target)
 	}
 	f.selectChat(f.remote)
 	beforeNotices := len(f.app.notices)
-	f.app.openChatFile(remoteOrigin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{workspace: true})
+	f.app.openChatFile(remoteOrigin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{workspace: true})
 	refusedText := ""
 	for _, n := range f.app.notices[beforeNotices:] {
 		if n.isErr && strings.Contains(n.text, "host 离线") {
@@ -344,10 +344,10 @@ func auditDiffPreview(t *testing.T) auditResult {
 
 	f.selectChat(f.local)
 	localOrigin := f.app.chatFileOriginFor(f.local)
-	if isRemoteFilesTarget(localOrigin.target) {
-		t.Fatalf("local chat file origin became remote: %+v", localOrigin.target)
+	if isRemoteFilesTarget(localOrigin.Target) {
+		t.Fatalf("local chat file origin became remote: %+v", localOrigin.Target)
 	}
-	f.app.openChatFile(localOrigin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{workspace: true})
+	f.app.openChatFile(localOrigin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{workspace: true})
 	localDiff := f.app.files.req.diff != nil
 	if !refused || !localDiff {
 		t.Errorf("diff evidence: remote offline diff notice=%q local diff request=%v", refusedText, localDiff)
@@ -481,8 +481,7 @@ func auditGitHubPanel(t *testing.T) auditResult {
 
 func auditModelEffortPermission(t *testing.T) auditResult {
 	f := newAuditFixture(t)
-	localSession := &auditSession{}
-	f.local.orch = localSession
+	f.local.orch = &auditSession{}
 	f.local.models = []claude.ModelInfo{{Value: "opus", DisplayName: "Opus"}}
 	f.local.modelsLoaded = true
 	f.selectChat(f.local)
@@ -497,19 +496,31 @@ func auditModelEffortPermission(t *testing.T) auditResult {
 	if _, ok := localTT.Find("chat permission"); !ok {
 		localChips = false
 	}
+	f.app.post = func(fn func()) { fn() }
+	started := make(chan claude.Options, 8)
+	oldStart := startSidecar
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return &auditSession{}, nil
+	}
+	t.Cleanup(func() { startSidecar = oldStart })
 	f.app.setChatModel(f.local, "opus")
 	f.app.setChatEffort(f.local, "high")
-	f.app.setChatPermissionMode(f.local, "plan")
+	f.app.setChatPermissionMode(f.local, "bypassPermissions")
 	deadline := time.Now().Add(2 * time.Second)
-	for {
-		m, e, p, _, _, _ := localSession.counts()
-		if m > 0 && e > 0 && p > 0 {
-			break
+	applied := false
+	for !applied {
+		select {
+		case opts := <-started:
+			if opts.Model == "opus" && opts.Effort == "high" && opts.PermissionMode == "bypassPermissions" {
+				applied = true
+			}
+		default:
+			if time.Now().After(deadline) {
+				t.Fatalf("local model/effort/permission setters did not reach a restarted sidecar")
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("local model/effort/permission setters did not reach the sidecar")
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 
 	remoteSession := auditSessionOf(f, f.remote)
@@ -527,7 +538,7 @@ func auditModelEffortPermission(t *testing.T) auditResult {
 	}
 	f.app.setChatModel(f.remote, "opus")
 	f.app.setChatEffort(f.remote, "high")
-	f.app.setChatPermissionMode(f.remote, "plan")
+	f.app.setChatPermissionMode(f.remote, "bypassPermissions")
 	remoteModelErr := f.remote.modelError
 	remoteEffortErr := f.remote.effortError
 	remoteModeWaiting := f.remote.modePending && f.remote.modeError == ""
@@ -611,7 +622,7 @@ func auditAtFileSearch(t *testing.T) auditResult {
 		local:  auditSupported,
 		remote: remoteStatus,
 		evidence: fmt.Sprintf("local @ search filesRPC execs=%d on=%q; remote @ search routes to host files.search, issued 0 machine.exec calls here, and with no link the composer said %q (target root=%q); remoteFilesActive=%v; live host search proven by TestParityAppRemoteComposerSearchCallsHostFilesSearch",
-			localCount, localSpecs[0].On, remoteState.err, remoteTarget.root, remoteFilesActive),
+			localCount, localSpecs[0].On, remoteState.err, remoteTarget.Root, remoteFilesActive),
 	}
 }
 
@@ -1030,7 +1041,7 @@ func auditHeaderRestart(t *testing.T) auditResult {
 	}
 	remoteRestartNotice := ""
 	for _, n := range f.app.notices {
-		if n.isErr && strings.Contains(n.text, "无法重启远端编排器：host 未连接") {
+		if n.isErr && strings.Contains(n.text, "主机「audit-host」未连接") {
 			remoteRestartNotice = n.text
 		}
 	}

@@ -75,6 +75,7 @@ struct ShellView: View {
         }
         .background(Theme.terminalBackground.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .hostPreviewLinks { model.globalClient() }
         .onAppear {
             Task {
                 await model.watchShell()

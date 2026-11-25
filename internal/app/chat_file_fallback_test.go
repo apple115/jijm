@@ -138,7 +138,7 @@ func TestChatFileFallbackUniqueSuffixOpensResolvedFile(t *testing.T) {
 	nextPost(t, posted) // the missing read reports the suffix search
 	nextPost(t, posted) // the resolved file's read arrives
 
-	if a.files.req.file != resolved || a.files.req.target.on != "chat-box" {
+	if a.files.req.file != resolved || a.files.req.target.On != "chat-box" {
 		t.Fatalf("request %+v", a.files.req)
 	}
 	if a.files.data.text != "package constant\n" {
@@ -415,7 +415,7 @@ func TestFilesHelperFindMatchesSuffixBeforeBasename(t *testing.T) {
 	ctx := context.Background()
 	write := func(rel, text string) string {
 		t.Helper()
-		p := filepath.Join(target.root, filepath.FromSlash(rel))
+		p := filepath.Join(target.Root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -435,7 +435,7 @@ func TestFilesHelperFindMatchesSuffixBeforeBasename(t *testing.T) {
 	if err := os.WriteFile(outsideFile, []byte("outside\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(target.root, "escape")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(target.Root, "escape")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -470,7 +470,7 @@ func TestFilesHelperFindCapsHitsAtTwoHundred(t *testing.T) {
 	client, target, _ := filesTempFixture(t)
 	ctx := context.Background()
 	for i := 0; i < 205; i++ {
-		dir := filepath.Join(target.root, fmt.Sprintf("d%03d", i))
+		dir := filepath.Join(target.Root, fmt.Sprintf("d%03d", i))
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
 		}

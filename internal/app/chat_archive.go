@@ -37,7 +37,7 @@ func (a *App) chatArchiveBlockedReason(c *chatState) string {
 		return "a bot chat cannot be archived"
 	}
 	if c.orchWorking || c.sending || len(c.pending) > 0 || c.orchQueued > 0 ||
-		a.chatExec.active[c.meta.ID] != nil {
+		a.chatExec.Active[c.meta.ID] != nil {
 		return "the chat is running"
 	}
 	if _, ok := firstPendingPrompt(c); ok {
@@ -272,7 +272,7 @@ func (a *App) persistChatsNow(ctx context.Context) error {
 	if !a.chatsLoaded || client == nil {
 		return errors.New("app: the chats document is not open")
 	}
-	chats := a.chatMetas()
+	chats := a.ChatMetas()
 	// A held startup chat is not part of the document yet; keep it out the
 	// same way saveChats does.
 	kept := chats[:0]

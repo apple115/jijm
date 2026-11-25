@@ -115,8 +115,8 @@ func TestChatImageMissingThenStored(t *testing.T) {
 		t.Fatalf("loads = %d, want one retry after the chat was shown again", loads)
 	}
 
-	if _, err := svc.putBlob(data); err != nil {
-		t.Fatalf("putBlob: %v", err)
+	if _, err := svc.PutBlob(data); err != nil {
+		t.Fatalf("PutBlob: %v", err)
 	}
 	if a.chatBlobImageWaiting[blobID] {
 		t.Fatal("the store hook left the waiting mark behind")
@@ -142,7 +142,7 @@ func TestChatImageMissingThenStored(t *testing.T) {
 func TestBlobStoredHookFiresOncePerNewBlob(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	var got []string
-	svc.setBlobStoredHook(func(id string) {
+	svc.SetBlobStoredHook(func(id string) {
 		// The hook must run outside the service lock, so it may call back in.
 		_ = svc.DeviceID()
 		got = append(got, id)
@@ -150,28 +150,28 @@ func TestBlobStoredHookFiresOncePerNewBlob(t *testing.T) {
 
 	data := pngBytes(t)
 	wantID := blobstore.ID(data)
-	id, err := svc.putBlob(data)
+	id, err := svc.PutBlob(data)
 	if err != nil {
-		t.Fatalf("putBlob: %v", err)
+		t.Fatalf("PutBlob: %v", err)
 	}
 	if id != wantID {
-		t.Fatalf("putBlob id = %s, want %s", id, wantID)
+		t.Fatalf("PutBlob id = %s, want %s", id, wantID)
 	}
 	if len(got) != 1 || got[0] != wantID {
 		t.Fatalf("hook ids = %v, want [%s]", got, wantID)
 	}
 
-	if _, err := svc.putBlob(data); err != nil {
-		t.Fatalf("second putBlob: %v", err)
+	if _, err := svc.PutBlob(data); err != nil {
+		t.Fatalf("second PutBlob: %v", err)
 	}
 	if len(got) != 1 {
 		t.Fatalf("storing the same bytes fired the hook again: %v", got)
 	}
 
 	other := []byte("a different picture")
-	otherID, err := svc.putBlob(other)
+	otherID, err := svc.PutBlob(other)
 	if err != nil {
-		t.Fatalf("other putBlob: %v", err)
+		t.Fatalf("other PutBlob: %v", err)
 	}
 	if len(got) != 2 || got[1] != otherID {
 		t.Fatalf("hook ids = %v, want a second entry for %s", got, otherID)

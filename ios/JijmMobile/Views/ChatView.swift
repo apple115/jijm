@@ -14,6 +14,8 @@ struct ChatView: View {
     @Environment(\.dismiss) private var dismiss
 
     let chatID: String
+    var columnWidth: CGFloat = ChatLayout.maxColumnWidth
+    var closesChatOnDisappear = true
     var onSwitchChat: ((String) -> Void)? = nil
 
     @State private var draft = ""
@@ -54,11 +56,13 @@ struct ChatView: View {
     @FocusState private var composerFocused: Bool
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
-    private var messages: [ChatMessage] { model.messages(for: chatID) }
-    /// Memoized in the model against the thread revision; a body pass with no
-    /// new thread content reuses the same rows instead of re-folding the
-    /// message array.
-    private var rows: [ThreadRow] { model.threadRows(for: chatID) }
+    private var messages: [ChatMessage] { model.loadedMessages(for: chatID) }
+    /// Memoized in the model against the thread revision; non-blocking so
+    /// opening a cold 12+ MB chat never stalls the main thread during push.
+    private var rows: [ThreadRow] { model.loadedThreadRows(for: chatID) }
+    private var isLoadingThread: Bool {
+        !model.isThreadLoaded(chatID) && model.isThreadPrewarming(chatID)
+    }
     private var threadRevision: Int { model.threadRevision(for: chatID) }
     private var newestOrchestratorID: String? {
         messages.last { message in
@@ -162,17 +166,42 @@ struct ChatView: View {
                         scheduleGrowthFollow(proxy)
                     }
                 }
+                .overlay {
+                    if rows.isEmpty && isLoadingThread {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .tint(Theme.muted)
+                            Text("正在加载对话…")
+                                .font(Theme.text(12.5))
+                                .foregroundStyle(Theme.muted)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("chat.loading")
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if showNewMessages {
                         newMessagesPill(proxy)
                     }
                 }
                 .onAppear {
+                    model.prewarmThread(chatID)
                     lastMessageCount = messages.count
-                    landOnThreadBottom(proxy)
+                    if !messages.isEmpty {
+                        landOnThreadBottom(proxy)
+                    }
                 }
                 .onDisappear {
                     didLandOnThread = false
+                }
+                .onChange(of: chatID) { _, newChatID in
+                    didLandOnThread = false
+                    model.prewarmThread(newChatID)
+                    let count = model.loadedMessages(for: newChatID).count
+                    lastMessageCount = count
+                    if count > 0 {
+                        landOnThreadBottom(proxy)
+                    }
                 }
                 .onChange(of: messages.isEmpty) { _, isEmpty in
                     if !isEmpty {
@@ -229,11 +258,10 @@ struct ChatView: View {
             }
             }
         }
-        // The iPad's readable column (spec 16.3): thread, cards, composer and
-        // the context strip share one 760 pt lane, centered in a wider band.
-        // Under 760 pt both frames are no-ops, so the phone layout is
-        // unchanged.
-        .frame(maxWidth: ChatLayout.maxColumnWidth)
+        // The iPad's readable column: thread, cards, composer and the
+        // context strip share one lane, centered in a wider band. The default
+        // is 760 pt; the iPad shell passes 660, or 540 beside the diff float.
+        .frame(maxWidth: columnWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
         .leadingEdgeBackGesture(isEnabled: activePicker == nil && !composerFocused) {
@@ -330,7 +358,11 @@ struct ChatView: View {
             await model.openChat(chatID)
         }
         .onDisappear {
-            Task { await model.closeChat() }
+            guard closesChatOnDisappear else { return }
+            Task {
+                guard model.currentChatID == chatID else { return }
+                await model.closeChat()
+            }
         }
     }
 
@@ -729,6 +761,7 @@ struct ChatView: View {
                     .font(.system(size: 11))
                 Text(text)
                     .font(Theme.text(11.5))
+                    .textSelection(.enabled)
             }
             .foregroundStyle(Theme.faint)
             .frame(maxWidth: .infinity, alignment: .center)
@@ -757,6 +790,8 @@ struct ChatView: View {
                     if !text.isEmpty {
                         InlineText(markdown: text)
                             .textual.inlineStyle(MarkdownStyle.inline)
+                            .textual.textSelection(.enabled)
+                            .textual.copyAllText(text)
                             .font(Theme.text(13))
                             .lineSpacing(3)
                             .foregroundStyle(Theme.text)
@@ -877,7 +912,7 @@ struct ChatView: View {
                     isEnabled: !isSending
                 )
 
-                if model.chatTurnRunning(chatID) {
+                if model.loadedChatTurnRunning(chatID) {
                     Button {
                         showStopConfirm = true
                     } label: {
@@ -1052,11 +1087,15 @@ struct ChatView: View {
 
     private var chipsRow: some View {
         let settings = model.chatSettings[chatID]
-        return HStack(spacing: 6) {
-            ForEach(ComposerChipKind.allCases) { kind in
-                chip(kind, settings: settings)
+        let visibleKinds = ComposerChipKind.allCases.filter { kind in
+            kind != .engine || !(settings?.engines.isEmpty ?? true)
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(visibleKinds) { kind in
+                    chip(kind, settings: settings)
+                }
             }
-            Spacer(minLength: 0)
         }
     }
 
@@ -1141,6 +1180,8 @@ struct ChatView: View {
         closePicker()
         Task {
             switch kind {
+            case .engine:
+                await model.setChatEngine(chatID: chatID, value: value)
             case .model:
                 await model.setChatModel(chatID: chatID, value: value)
             case .effort:
@@ -1552,6 +1593,7 @@ private struct ToolActivityRow: View {
                         .font(Theme.mono(11.5))
                         .foregroundStyle(Theme.muted)
                         .lineSpacing(3)
+                        .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 9)
@@ -2271,6 +2313,7 @@ private struct PrimaryActionStyle: ButtonStyle {
 // MARK: - Composer settings
 
 private enum ComposerChipKind: String, CaseIterable, Identifiable {
+    case engine
     case permission
     case model
     case effort
@@ -2279,6 +2322,7 @@ private enum ComposerChipKind: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .engine: return "引擎"
         case .model: return "模型"
         case .effort: return "推理强度"
         case .permission: return "权限模式"
@@ -2287,6 +2331,7 @@ private enum ComposerChipKind: String, CaseIterable, Identifiable {
 
     var fallback: String {
         switch self {
+        case .engine: return "Claude Code"
         case .model: return "模型"
         case .effort: return "继承"
         case .permission: return "仅 hc"
@@ -2297,6 +2342,7 @@ private enum ComposerChipKind: String, CaseIterable, Identifiable {
         guard let settings else { return fallback }
         let value: String
         switch self {
+        case .engine: value = settings.engineName
         case .model: value = settings.modelName
         case .effort: value = settings.effortName
         case .permission: value = settings.modeName
@@ -2307,6 +2353,7 @@ private enum ComposerChipKind: String, CaseIterable, Identifiable {
     func pending(in settings: ChatSettingsPayload?) -> Bool {
         guard let settings else { return false }
         switch self {
+        case .engine: return false
         case .model: return settings.modelPending
         case .effort: return settings.effortPending
         case .permission: return settings.modePending
@@ -2317,6 +2364,7 @@ private enum ComposerChipKind: String, CaseIterable, Identifiable {
         guard let settings else { return nil }
         let value: String
         switch self {
+        case .engine: value = ""
         case .model: value = settings.modelError
         case .effort: value = settings.effortError
         case .permission: value = settings.modeError
@@ -2327,6 +2375,7 @@ private enum ComposerChipKind: String, CaseIterable, Identifiable {
     func selectedValue(in settings: ChatSettingsPayload?) -> String {
         guard let settings else { return "" }
         switch self {
+        case .engine: return settings.engine
         case .model: return settings.model
         case .effort: return settings.effort
         case .permission: return settings.mode
@@ -2336,6 +2385,14 @@ private enum ComposerChipKind: String, CaseIterable, Identifiable {
     func options(in settings: ChatSettingsPayload?) -> [ComposerPickerOption] {
         guard let settings else { return [] }
         switch self {
+        case .engine:
+            return settings.engines.map {
+                ComposerPickerOption(
+                    value: $0.value,
+                    name: $0.name.isEmpty ? $0.value : $0.name,
+                    description: nil
+                )
+            }
         case .model:
             return settings.models.map {
                 ComposerPickerOption(

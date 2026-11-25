@@ -81,15 +81,6 @@ func cleanName(name string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(name)), " ")
 }
 
-// truncateRunes keeps at most limit runes.
-func truncateRunes(s string, limit int) string {
-	r := []rune(s)
-	if len(r) <= limit {
-		return s
-	}
-	return string(r[:limit])
-}
-
 // filterMatch reports whether every word in query appears in one of the
 // fields. An empty query matches everything.
 func filterMatch(query string, fields ...string) bool {
@@ -151,15 +142,9 @@ const (
 // status: a question asks for an answer, an approval for a decision.
 func (a *App) chatActivityFor(chat *chatState) (chatRowActivity, Run) {
 	question, approval := false, false
-	for _, item := range chat.items {
-		if item.Kind != ChatPermission || item.PermissionState != permissionPending {
-			continue
-		}
-		if len(item.Questions) > 0 {
-			question = true
-		} else {
-			approval = true
-		}
+	if chat != nil {
+		f := chat.itemFacts()
+		question, approval = f.hasPendingQuestion, f.hasPendingApproval
 	}
 	status, _ := remoteChatStatus(chat, a.runs)
 	switch {
@@ -533,7 +518,7 @@ func (a *App) requestDeleteBot(projectID, botID string) {
 	if !ok {
 		return
 	}
-	bot, ok := project.BotByKey(botID)
+	bot, ok := botByKey(project, botID)
 	if !ok {
 		return
 	}

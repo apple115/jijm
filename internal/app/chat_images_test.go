@@ -270,7 +270,7 @@ func TestFilesPanelPreviewsALocalImage(t *testing.T) {
 	dir := t.TempDir()
 	path := writeTestPNG(t, dir, "shot.png", 20, 10)
 	req := filesRequest{
-		target: filesTarget{key: "project:p1", root: dir},
+		target: filesTarget{Key: "project:p1", Root: dir},
 		file:   path,
 	}
 	data := fetchFiles(context.Background(), &fakeFilesRPC{}, req)
@@ -285,7 +285,7 @@ func TestFilesPanelKeepsThePlaceholderForABadImage(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("not a picture"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	req := filesRequest{target: filesTarget{root: dir}, file: bad}
+	req := filesRequest{target: filesTarget{Root: dir}, file: bad}
 	data := fetchFiles(context.Background(), &fakeFilesRPC{}, req)
 	if data.image != nil || !data.binary || data.imageErr == "" {
 		t.Fatalf("data = %+v", data)
@@ -299,7 +299,7 @@ func TestFilesPanelKeepsThePlaceholderForABadImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	data = fetchFiles(context.Background(), &fakeFilesRPC{}, filesRequest{
-		target: filesTarget{root: dir}, file: large,
+		target: filesTarget{Root: dir}, file: large,
 	})
 	if data.image != nil || !data.binary || data.imageErr != errImageLarge.Error() {
 		t.Fatalf("large data = %+v", data)
@@ -315,7 +315,7 @@ func TestFilesPanelPreviewsARemoteImage(t *testing.T) {
 	}
 	fake := &fakeFilesRPC{execRes: okExec(base64.StdEncoding.EncodeToString(raw))}
 	req := filesRequest{
-		target: filesTarget{key: "run:1", on: "box", root: "/srv/app"},
+		target: filesTarget{Key: "run:1", On: "box", Root: "/srv/app"},
 		file:   "/srv/app/shot.png",
 	}
 	data := fetchFiles(context.Background(), fake, req)
@@ -339,7 +339,7 @@ func TestFilesPanelPreviewsARemoteImage(t *testing.T) {
 func TestFilesPanelReportsARemoteImageFailure(t *testing.T) {
 	fake := &fakeFilesRPC{execErr: context.DeadlineExceeded}
 	req := filesRequest{
-		target: filesTarget{key: "run:1", on: "box", root: "/srv/app"},
+		target: filesTarget{Key: "run:1", On: "box", Root: "/srv/app"},
 		file:   "/srv/app/shot.png",
 	}
 	data := fetchFiles(context.Background(), fake, req)
@@ -385,7 +385,7 @@ func TestFilesPanelRejectsAnOversizeImageHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := fetchFiles(context.Background(), &fakeFilesRPC{}, filesRequest{
-		target: filesTarget{root: dir},
+		target: filesTarget{Root: dir},
 		file:   path,
 	})
 	if data.image != nil || !data.binary || data.imageErr != errImagePixels.Error() {
@@ -579,11 +579,7 @@ func TestChatImageDecodesAreBounded(t *testing.T) {
 	posted := make(chan func(), total)
 	a.post = func(fn func()) { posted <- fn }
 	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		a.startChatImageLoad(path, info.Size(), info.ModTime())
+		a.startChatImageLoad(path, path, nil)
 	}
 	// Every path waits for a slot, so drawing it again must not queue it
 	// a second time.
@@ -631,7 +627,7 @@ func TestFilesPanelImagePreviewRenders(t *testing.T) {
 	a := New("")
 	a.git.open = true
 	a.inspector.tab = inspectorFiles
-	a.files.req = filesRequest{target: filesTarget{key: "run:1", root: dir}, file: path}
+	a.files.req = filesRequest{target: filesTarget{Key: "run:1", Root: dir}, file: path}
 	a.files.data = fetchFiles(context.Background(), &fakeFilesRPC{}, a.files.req)
 
 	tt := ui.NewTester(a.View, 1400, 800)

@@ -108,6 +108,31 @@ func TestServerTerminalFamiliesShareOneConnection(t *testing.T) {
 	}
 }
 
+func TestServerTerminalPublishDropsFrameFromReplacedAttachment(t *testing.T) {
+	backend := newRunTerminalBackend()
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+	params := map[string]any{"run_id": "run-1", "cols": 100, "rows": 40}
+	if resp := client.request(t, "terminal.attach", params); !resp.OK {
+		t.Fatalf("terminal.attach: %+v", resp.Error)
+	}
+	backend.setFrame(ShellFrame{Data: []byte("before detach")})
+	batch := srv.CollectPublish()
+	if resp := client.request(t, "terminal.detach", params); !resp.OK {
+		t.Fatalf("terminal.detach: %+v", resp.Error)
+	}
+	if resp := client.request(t, "terminal.attach", params); !resp.OK {
+		t.Fatalf("terminal.attach after detach: %+v", resp.Error)
+	}
+	backend.setFrame(ShellFrame{Data: []byte("after attach")})
+	srv.FlushPublish(batch)
+	srv.Publish()
+	if got := readTerminalFrame(t, client, "terminal.frame"); string(got.Data) != "after attach" {
+		t.Fatalf("first frame on the new attachment = %q, want after attach", got.Data)
+	}
+}
+
 // readTerminalFrame reads one frame event of the named family.
 func readTerminalFrame(t *testing.T, client *testClient, event string) ShellFrame {
 	t.Helper()

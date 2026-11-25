@@ -16,7 +16,7 @@ import (
 func TestBotPromptPutsThinkFirstBeforeEveryToolCall(t *testing.T) {
 	snap := botTestSnapshot(t)
 	snap.Bot.Instructions = "只派活，不搬砖。"
-	system := botSystemPrompt(snap, snap.promptParts(bot.RunRequest{}))
+	system := botSystemPrompt(snap, snap.PromptParts(bot.RunRequest{}))
 
 	rule := claude.BotThinkFirstRule
 	if rule == "" {
@@ -46,9 +46,9 @@ func TestBotSystemPromptCarriesNoClock(t *testing.T) {
 	nextDay := botTestSnapshot(t)
 	nextDay.Now = time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 
-	a := botSystemPrompt(morning, morning.promptParts(bot.RunRequest{}))
-	b := botSystemPrompt(evening, evening.promptParts(bot.RunRequest{}))
-	c := botSystemPrompt(nextDay, nextDay.promptParts(bot.RunRequest{}))
+	a := botSystemPrompt(morning, morning.PromptParts(bot.RunRequest{}))
+	b := botSystemPrompt(evening, evening.PromptParts(bot.RunRequest{}))
+	c := botSystemPrompt(nextDay, nextDay.PromptParts(bot.RunRequest{}))
 	if a != b || a != c {
 		t.Fatal("the system prompt changes with the clock")
 	}

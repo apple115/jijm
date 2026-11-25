@@ -188,7 +188,7 @@ func TestLegacyMigrationImportsAndRestarts(t *testing.T) {
 	if !svc.MigrationDone() {
 		t.Fatal("the migration did not write its marker")
 	}
-	info, err := os.Stat(svc.migrationMarkerPath())
+	info, err := os.Stat(svc.MigrationMarkerPath())
 	if err != nil {
 		t.Fatalf("stat marker: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestLegacyMigrationImportsAndRestarts(t *testing.T) {
 	if input["file_path"] != "/tmp/migrated.go" {
 		t.Fatalf("tool input = %s", tool.ToolInput)
 	}
-	if len(tool.Files) != 1 || tool.Files[0].path != "/tmp/migrated.go" {
+	if len(tool.Files) != 1 || tool.Files[0].Path != "/tmp/migrated.go" {
 		t.Fatalf("tool files were not recomputed from tool_input: %+v", tool.Files)
 	}
 
@@ -303,7 +303,7 @@ func TestLegacyMigrationImportsAndRestarts(t *testing.T) {
 	if restartedTool == nil || restartedTool.ToolDetail == "" || len(restartedTool.Files) != 1 {
 		t.Fatalf("restart tool row = %+v", restartedTool)
 	}
-	if restartedTool.Files[0].path != "/tmp/migrated.go" {
+	if restartedTool.Files[0].Path != "/tmp/migrated.go" {
 		t.Fatalf("restart tool files = %+v", restartedTool.Files)
 	}
 	if legacy.setCount() != 0 {

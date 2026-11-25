@@ -90,9 +90,9 @@ func newMigratedFixture(t *testing.T) *migratedFixture {
 func TestMigratedHistoryDoesNotExecute(t *testing.T) {
 	f := newMigratedFixture(t)
 
-	candidates, bound, err := f.svc.chatExecCandidates(f.chatID)
+	candidates, bound, err := f.svc.ChatExecCandidates(f.chatID)
 	if err != nil || !bound {
-		t.Fatalf("chatExecCandidates: bound=%v err=%v", bound, err)
+		t.Fatalf("ChatExecCandidates: bound=%v err=%v", bound, err)
 	}
 	if len(candidates) != 0 {
 		t.Fatalf("imported history produced %d executor candidates: %+v", len(candidates), candidates)

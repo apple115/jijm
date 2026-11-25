@@ -48,6 +48,7 @@ struct ProjectTerminalView: View {
         .preferredColorScheme(.dark)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .hostPreviewLinks { model.projectTerminalClient(for: projectID) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {

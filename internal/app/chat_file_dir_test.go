@@ -95,7 +95,7 @@ func TestChatFilePathOpensFileRelative(t *testing.T) {
 	if !a.git.open || a.inspector.tab != inspectorFiles {
 		t.Fatal("file link did not open the Files panel")
 	}
-	if a.files.req.file != "/srv/project/sub/main.go" || a.files.req.dir != "" || a.files.req.target.on != "chat-box" {
+	if a.files.req.file != "/srv/project/sub/main.go" || a.files.req.dir != "" || a.files.req.target.On != "chat-box" {
 		t.Fatalf("request %+v", a.files.req)
 	}
 	nextPost(t, posted)
@@ -120,7 +120,7 @@ func TestChatFileDirectoryWithoutSlashBrowsesIt(t *testing.T) {
 	}
 	nextPost(t, posted) // the read reports a directory and asks for a listing
 	nextPost(t, posted) // the listing arrives
-	if a.files.req.dir != "/srv/project/docs" || a.files.req.file != "" || a.files.req.target.on != "chat-box" {
+	if a.files.req.dir != "/srv/project/docs" || a.files.req.file != "" || a.files.req.target.On != "chat-box" {
 		t.Fatalf("directory was not browsed: %+v", a.files.req)
 	}
 	if a.files.loading || len(a.files.data.entries) != 2 || !a.files.data.entries[0].Dir || a.files.data.entries[0].Name != "sub" {
@@ -148,7 +148,7 @@ func TestChatFileTrailingSlashBrowsesDirectory(t *testing.T) {
 			if a.files.req.file != tc.dir || a.files.req.dir != "" || !a.files.req.dirHint {
 				t.Fatalf("explicit directory was not verified first: %+v", a.files.req)
 			}
-			if a.files.req.target.root != tc.root || a.files.req.target.on != "chat-box" {
+			if a.files.req.target.Root != tc.root || a.files.req.target.On != "chat-box" {
 				t.Fatalf("browsing boundary %+v", a.files.req.target)
 			}
 			nextPost(t, posted) // stat confirms a directory and asks for a listing

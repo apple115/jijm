@@ -1,3 +1,4 @@
+import Speech
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -7,6 +8,8 @@ struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     var onBack: (() -> Void)? = nil
     @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
+    @AppStorage(DictationLanguage.storageKey) private var dictationLanguage =
+        DictationLanguage.keyboard.rawValue
     @AppStorage(AppModel.notificationsKey) private var notificationsEnabled = false
 
     @State private var showConnection = false
@@ -26,6 +29,9 @@ struct SettingsView: View {
 
                     section("外观")
                     appearanceCard
+
+                    section("语音输入")
+                    dictationCard
 
                     section("通知")
                     notificationCard
@@ -550,6 +556,66 @@ struct SettingsView: View {
             }
             .padding(14)
         }
+    }
+
+    private var dictationCard: some View {
+        PanelCard {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(spacing: 11) {
+                    ZStack {
+                        Circle()
+                            .fill(Theme.raise)
+                            .frame(width: 32, height: 32)
+                        Image(systemName: "mic")
+                            .font(.system(size: 15))
+                            .foregroundStyle(Theme.muted)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("语音输入")
+                            .font(Theme.text(15, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                        Text("听写语言")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.faint)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Picker("听写语言", selection: $dictationLanguage) {
+                        ForEach(dictationChoices) { choice in
+                            Text(choice.label).tag(choice.rawValue)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .tint(Theme.text)
+                    .accessibilityIdentifier("settings.dictationLanguage")
+                }
+
+                Text(dictationDetail)
+                    .font(Theme.text(11.5))
+                    .foregroundStyle(Theme.faint)
+                    .accessibilityIdentifier("settings.dictationLanguage.current")
+            }
+            .padding(14)
+        }
+    }
+
+    private var dictationChoices: [DictationLanguage] {
+        let supported = Set(
+            SFSpeechRecognizer.supportedLocales().map { $0.identifier.lowercased() }
+        )
+        return DictationLanguage.allCases.filter {
+            $0 == .keyboard || supported.contains($0.rawValue.lowercased())
+        }
+    }
+
+    private var dictationDetail: String {
+        if dictationLanguage == DictationLanguage.keyboard.rawValue {
+            return "跟随当前键盘，切换键盘即可切换听写语言"
+        }
+        return "听写时始终使用所选语言"
     }
 
     /// Local notifications are real, but best effort: a backgrounded app is

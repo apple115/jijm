@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"jijm/internal/claude"
 	"jijm/internal/remote"
 )
@@ -56,7 +54,7 @@ type chatBtwState struct {
 	expanded bool
 	height   float32
 	dragBase float32
-	list     ui.ListState
+	chatBtwViewState
 }
 
 // parseBtwCommand checks whether a composer submission invokes /btw.
@@ -511,9 +509,8 @@ func (a *App) closeAllBtwSessions() {
 }
 
 func (a *App) publishBtwState() {
-	if a.mobileServer != nil {
-		a.mobileServer.Publish()
-	}
+	a.captureMobilePublish()
+	a.mobileHost.PublishSoon()
 }
 
 // --- Host remote.ChatBtwBackend implementation ---

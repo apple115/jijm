@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"jijm/internal/platform"
 )
 
 const notificationTimeout = 5 * time.Second
@@ -39,7 +41,25 @@ func (nativeNotificationService) Authorization(ctx context.Context, request bool
 	if !mygo.NotificationsSupported() {
 		return notificationUnavailable, nil
 	}
-	return nativeNotificationAuthorization(ctx, request)
+	auth, err := platform.NotificationAuthorization(ctx, request)
+	return notificationAuthorizationFromPlatform(auth), err
+}
+
+func notificationAuthorizationFromPlatform(auth platform.NotificationAuth) notificationAuthorization {
+	switch auth {
+	case platform.NotificationUnavailable:
+		return notificationUnavailable
+	case platform.NotificationNotDetermined:
+		return notificationNotDetermined
+	case platform.NotificationDenied:
+		return notificationDenied
+	case platform.NotificationAuthorized:
+		return notificationAuthorized
+	case platform.NotificationQuiet:
+		return notificationQuiet
+	default:
+		return notificationUnknown
+	}
 }
 
 func (nativeNotificationService) Show(ctx context.Context, opts mygo.NotificationOptions) error {

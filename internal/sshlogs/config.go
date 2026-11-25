@@ -68,12 +68,14 @@ func Save(filename, project, id, password string, resource Resource) error {
 	if err := validateFingerprint(resource.Fingerprint); err != nil {
 		return err
 	}
-	if resource.MaxLines < 0 || resource.MaxLines > 500 || resource.MaxOutputKiB < 0 || resource.MaxOutputKiB > 64 || resource.TimeoutSeconds < 0 || resource.TimeoutSeconds > 15 {
+	if resource.MaxLines < 0 || resource.MaxLines > maxQueryLines || resource.MaxOutputKiB < 0 || resource.MaxOutputKiB > maxOutputKiBLimit || resource.TimeoutSeconds < 0 || resource.TimeoutSeconds > maxTimeoutSeconds {
 		return errors.New("查询限额超出 host 上限")
 	}
-
-	if len(resource.Sources) == 0 {
-		return errors.New("请添加至少一个日志源")
+	if err := resource.Docker.Validate(); err != nil {
+		return err
+	}
+	if len(resource.Sources) == 0 && !resource.Docker.Enabled {
+		return errors.New("请启用 Docker 或添加至少一个日志源")
 	}
 	for alias, source := range resource.Sources {
 		if !validAlias(alias) {
@@ -169,21 +171,77 @@ func writePolicy(filename string, cfg policy) error {
 
 func (r Resource) maxLines() int {
 	if r.MaxLines <= 0 {
-		return 500
+		return 200
 	}
-	return min(500, r.MaxLines)
+	return min(maxQueryLines, r.MaxLines)
 }
 func (r Resource) maxOutputKiB() int {
 	if r.MaxOutputKiB <= 0 {
 		return 64
 	}
-	return min(64, r.MaxOutputKiB)
+	return min(maxOutputKiBLimit, r.MaxOutputKiB)
 }
 func (r Resource) timeout() time.Duration {
 	if r.TimeoutSeconds <= 0 {
 		return 15 * time.Second
 	}
-	return time.Duration(min(15, r.TimeoutSeconds)) * time.Second
+	return time.Duration(min(maxTimeoutSeconds, r.TimeoutSeconds)) * time.Second
+}
+
+// Delete removes a project-scoped SSH resource and cleans up its password file
+// when no other resource references it.
+func Delete(filename, project, id string) error {
+	if project == "" || !validAlias(id) {
+		return errors.New("请输入有效的服务器别名")
+	}
+	configMu.Lock()
+	defer configMu.Unlock()
+	cfg, err := loadConfig(filename)
+	if err != nil {
+		return err
+	}
+	scoped := cfg.Projects[project]
+	prior, exists := scoped[id]
+	if !exists {
+		return nil
+	}
+	delete(scoped, id)
+	if len(scoped) == 0 {
+		delete(cfg.Projects, project)
+	}
+	if err := writePolicy(filename, cfg); err != nil {
+		return err
+	}
+	if filepath.Dir(prior.PasswordFile) == filepath.Dir(filename) && strings.HasPrefix(filepath.Base(prior.PasswordFile), ".ssh-password-") {
+		references := func(resources map[string]Resource) bool {
+			return slices.ContainsFunc(slices.Collect(maps.Values(resources)), func(r Resource) bool { return r.PasswordFile == prior.PasswordFile })
+		}
+		referenced := references(cfg.Targets)
+		for _, resources := range cfg.Projects {
+			referenced = referenced || references(resources)
+		}
+		if !referenced {
+			_ = os.Remove(prior.PasswordFile)
+		}
+	}
+	return nil
+}
+
+// TestDocker verifies SSH connectivity and read-only Docker container listing.
+func TestDocker(ctx context.Context, filename, project, id string) ([]Container, error) {
+	resources, err := List(filename, project)
+	if err != nil {
+		return nil, err
+	}
+	resource, ok := resources[id]
+	if !ok {
+		return nil, errSourceDenied
+	}
+	password, err := readPassword(resource.PasswordFile)
+	if err != nil {
+		return nil, err
+	}
+	return ListContainers(ctx, resource.Target, password, resource.Docker, resource.timeout())
 }
 
 // TestSource verifies a manually selected source without exposing log text.

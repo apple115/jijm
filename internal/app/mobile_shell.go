@@ -4,8 +4,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/plugins/terminal"
-
 	"jijm/internal/remote"
 )
 
@@ -181,9 +179,9 @@ func (a *App) ShellKeys(keys []string) error {
 // shellMirrors holds one attached client's mirror of the host's shell
 // screen, keyed by the connection id the server names. It lives on the UI
 // thread, as the emulator it mirrors does.
-func (a *App) shellMirrors() map[string]*terminal.Mirror {
+func (a *App) shellMirrors() map[string]terminalMirror {
 	if a.shell.mirrors == nil {
-		a.shell.mirrors = make(map[string]*terminal.Mirror)
+		a.shell.mirrors = make(map[string]terminalMirror)
 	}
 	return a.shell.mirrors
 }

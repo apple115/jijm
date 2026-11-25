@@ -1,97 +1,89 @@
 import SwiftUI
 
-/// The iPad root (spec 16): chat is the primary surface at every width, and
-/// the sketch, diff, terminal and computer live in the right-hand panel. The
-/// panel's open state and tab are remembered; the sketch store is only loaded
-/// the first time the sketch panel is opened (spec 16.4).
 struct PadRootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
 
     @AppStorage("jijm.pad.lastChatID") private var lastChatID = ""
-    @AppStorage("jijm.pad.panelOpen") private var panelOpen = false
-    @AppStorage("jijm.pad.panelTab") private var panelTabRaw = PadRailTab.sketch.rawValue
-    @State private var sketchStore = SketchStore()
-    @State private var sketchLoading = false
-    @State private var showSwitcher = false
-    @State private var showSettings = false
+    @State private var sidebarOpen = false
     @State private var requestedChatID: String?
     @State private var notifications = AttentionNotifications.shared
+    @State private var toolMemory = PadToolMemory()
+    @State private var showBotSheet = false
+    @State private var sketchStore = SketchStore()
+    @State private var sketchLoading = false
 
     private var currentChat: ChatSummary? {
         guard let chatID = model.currentChatID else { return nil }
         return model.chat(id: chatID)
     }
 
-    private var panelTab: PadRailTab {
-        PadPanelState.tab(from: panelTabRaw)
+    private var currentRun: Run? {
+        guard let runID = currentChat?.runID else { return nil }
+        return model.runs.first { $0.id == runID }
     }
 
-    /// The binding the rail's segments and the strip write to, so the last tab
-    /// survives a relaunch (spec 16.1).
-    private var panelTabBinding: Binding<PadRailTab> {
-        Binding(
-            get: { PadPanelState.tab(from: panelTabRaw) },
-            set: { panelTabRaw = $0.rawValue }
-        )
+    private var selectedTool: PadTool? {
+        guard let chatID = model.currentChatID else { return nil }
+        return toolMemory.tool(for: chatID)
     }
 
-    /// True whenever a surface that reads the sketch store is on screen.
-    private var sketchNeeded: Bool {
-        panelOpen && panelTab == .sketch
+    private var activeTool: PadTool? {
+        guard let tool = selectedTool, let chat = currentChat else { return nil }
+        return tool.isAvailable(projectID: chat.projectID, hasRun: currentRun != nil)
+            ? tool
+            : nil
+    }
+
+    private var floatOpen: Bool {
+        activeTool == .diff
+    }
+
+    private var sketchOpen: Bool {
+        activeTool == .sketch
+    }
+
+    private var toolAvailabilityKey: String {
+        "\(model.currentChatID ?? "")|\(currentChat?.projectID ?? "")|\(currentRun?.id ?? "")"
     }
 
     var body: some View {
         GeometryReader { geometry in
             let mode = PadLayoutMode(width: geometry.size.width)
 
-            VStack(spacing: 0) {
-                topBar(mode: mode)
-
-                if let notice = model.notice {
-                    NoticeBar(text: notice) {
-                        model.dismissNotice()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+            shell(mode: mode)
+                .background(Theme.background)
+                .onAppear {
+                    resolveSession()
                 }
-
-                content(mode: mode)
-            }
-            .background(Theme.background)
-            .animation(.easeInOut(duration: 0.16), value: model.notice)
-            .onAppear {
-                resolveSession()
-            }
-            .onChange(of: model.chats) { _, _ in
-                resolveSession()
-            }
-            .onChange(of: model.currentChatID) { _, chatID in
-                guard let chatID else { return }
-                lastChatID = chatID
-                requestedChatID = nil
-            }
-            .onChange(of: scenePhase) { _, phase in
-                // Backgrounding is a forced save point (spec 6.5), but only
-                // once the sketch store has actually been opened.
-                guard phase != .active, sketchStore.isLoaded else { return }
-                Task { await sketchStore.flush() }
-            }
-            .onChange(of: sketchNeeded, initial: true) { _, needed in
-                guard needed else { return }
-                prepareSketchIfNeeded()
-            }
+                .onChange(of: model.chats) { _, _ in
+                    resolveSession()
+                }
+                .onChange(of: model.currentChatID) { _, chatID in
+                    guard let chatID else { return }
+                    lastChatID = chatID
+                    requestedChatID = nil
+                }
+                .onChange(of: mode) { _, newMode in
+                    if newMode != .wide {
+                        sidebarOpen = false
+                    }
+                }
+                .onChange(of: toolAvailabilityKey) { _, _ in
+                    closeUnavailableTool()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    guard phase != .active, sketchStore.isLoaded else { return }
+                    Task { await sketchStore.flush() }
+                }
         }
         .background(Theme.background.ignoresSafeArea())
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-                .jijmNoticeBanner()
+        .sheet(isPresented: $showBotSheet) {
+            PadBotRailView()
                 .presentationDetents([.large])
         }
         .task(id: model.notice) {
             guard let notice = model.notice else { return }
-            // Long errors get more reading time; never linger forever.
             let seconds = min(12, 5 + Double(notice.count) / 12)
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
@@ -108,388 +100,206 @@ struct PadRootView: View {
         .accessibilityIdentifier("pad.root")
     }
 
-    // MARK: - Session
-
-    /// Restores the last current chat, then the most recent one (spec 5.3).
-    /// This is local UI state: it only decides which chat to subscribe to.
-    private func resolveSession() {
-        guard model.currentChatID == nil, requestedChatID == nil else { return }
-        let remembered = lastChatID.isEmpty ? nil : lastChatID
-        guard let chatID = PadSessionState.resolveCurrentChat(
-            chats: model.chats,
-            lastChatID: remembered
-        ) else { return }
-        requestedChatID = chatID
-        lastChatID = chatID
-        Task { await model.openChat(chatID) }
-    }
-
-    private func selectChat(_ chatID: String) {
-        showSwitcher = false
-        guard model.currentChatID != chatID else { return }
-        requestedChatID = chatID
-        lastChatID = chatID
-        Task { await model.openChat(chatID) }
-    }
-
-    private func openChat(fromNotification chatID: String?) {
-        guard let chatID else { return }
-        selectChat(chatID)
-    }
-
-    private func newChat() {
-        showSwitcher = false
-        Task {
-            guard let chatID = await model.newChat(projectID: nil) else { return }
-            lastChatID = chatID
-        }
-    }
-
-    /// The sketch notebook is cold at launch; its pages, drawings and
-    /// thumbnails only come off disk the first time the panel shows them
-    /// (spec 16.4). One guarded task keeps a fast open/close toggle from
-    /// racing two loads and minting an extra page.
-    private func prepareSketchIfNeeded() {
-        guard !sketchStore.isLoaded, !sketchLoading else { return }
-        sketchLoading = true
-        Task {
-            await sketchStore.prepare()
-            sketchLoading = false
-        }
-    }
-
-    // MARK: - Top bar
-
-    /// jijm, the current chat and the chrome. The page name and save state
-    /// belong to the sketch panel now (spec 16.1).
-    private func topBar(mode: PadLayoutMode) -> some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Text("jijm")
-                    .font(Theme.text(11.5, weight: .semibold))
-                    .tracking(0.4)
-                    .foregroundStyle(Theme.faint)
-                    // The launch probe lives on the wordmark, not on the bar:
-                    // an id on the bar would override every button id inside
-                    // it. The wordmark is the element every band draws.
-                    .accessibilityIdentifier("pad.topbar")
-
-                Rectangle()
-                    .fill(Theme.line)
-                    .frame(width: 0.5, height: 16)
-
-                chatButton(mode: mode)
-            }
-            .layoutPriority(1)
-
-            Spacer(minLength: 8)
-
-            hostStatusButton
-            settingsButton
-            botButton(mode: mode)
-            panelButton
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 56)
-        .background(Theme.background)
-        .overlay(alignment: .bottom) {
-            Hairline()
-        }
-    }
-
-    private func chatButton(mode: PadLayoutMode) -> some View {
-        Button {
-            showSwitcher.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                Text(currentChat?.title ?? "选择对话")
-                    .font(Theme.text(13, weight: .medium))
-                    .foregroundStyle(currentChat == nil ? Theme.faint : Theme.text)
-                    .lineLimit(1)
-
-                if model.hostEntries.count > 1,
-                   let host = currentChat?.hostName,
-                   !host.isEmpty {
-                    Text(host)
-                        .font(Theme.text(11))
-                        .foregroundStyle(Theme.faint)
-                        .lineLimit(1)
-                }
-
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Theme.faint)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Theme.line, lineWidth: 0.5)
-            }
-            .frame(height: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("pad.chat.switcher")
-        .accessibilityLabel(
-            currentChat.map { "当前对话，\($0.title)" } ?? "选择对话"
-        )
-        .accessibilityHint("打开对话切换")
-        .popover(isPresented: $showSwitcher, arrowEdge: .top) {
-            PadChatSwitcher(
-                onSelect: selectChat,
-                onNewChat: newChat,
-                showsBotShortcut: mode != .sheet,
-                onOpenBot: {
-                    showSwitcher = false
-                    openBotPanel()
-                }
-            )
-        }
-    }
-
-    private var connectionLabel: String {
-        switch model.connection {
-        case .ready: return "已连接"
-        case .reconnecting: return "重连中"
-        case .connecting, .authenticating: return "连接中"
-        case .unpaired: return "未配对"
-        case .disconnected: return "未连接"
-        case .failed: return "连接失败"
-        }
-    }
-
-    private var hostStatusButton: some View {
-        Button {
-            if model.pairing == nil {
-                showSettings = true
-            } else {
-                model.connect()
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(model.connection.isReady ? Theme.ok : Theme.idleDot)
-                    .frame(width: 6, height: 6)
-
-                Text(connectionLabel)
-                    .font(Theme.text(11, weight: .medium))
-                    .foregroundStyle(model.connection.isReady ? Theme.muted : Theme.warn)
-                    .lineLimit(1)
-            }
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("pad.host.status")
-        .accessibilityLabel("host 状态，\(connectionLabel)")
-        .accessibilityHint(
-            model.connection.isReady
-                ? ""
-                : (model.pairing == nil ? "打开设置" : "点按重连")
-        )
-    }
-
-    private var settingsButton: some View {
-        Button {
-            showSettings = true
-        } label: {
-            Image(systemName: "gearshape")
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("pad.settings")
-        .accessibilityLabel("设置")
-    }
-
-    /// The Bot entry. Bot is a panel surface, not a chat: a closed panel opens
-    /// on its Bot segment, another open tab switches to it, and the entry
-    /// closes a panel that is already showing Bot.
-    private func botButton(mode: PadLayoutMode) -> some View {
-        let active = panelOpen && panelTab == .bot
-
-        return Button {
-            switch PadPanelState.botToggle(open: panelOpen, tab: panelTab) {
-            case .openAndSelect:
-                openBotPanel()
-            case .select:
-                withAnimation(.easeOut(duration: 0.16)) {
-                    panelTabRaw = PadRailTab.bot.rawValue
-                }
-            case .close:
-                withAnimation(.easeOut(duration: 0.16)) {
-                    panelOpen = false
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 17, weight: .regular))
-
-                // Wide has room for the word; split and sheet keep the 44 pt
-                // icon so the chat title and host status keep theirs.
-                if mode == .wide {
-                    Text("Bot")
-                        .font(Theme.text(12, weight: .medium))
-                        .lineLimit(1)
-                }
-            }
-            .foregroundStyle(active ? Theme.accent : Theme.muted)
-            .padding(.horizontal, mode == .wide ? 8 : 0)
-            .frame(minWidth: 44, minHeight: 44)
-            .background {
-                if active {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Theme.accentSoft)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("pad.bot.open")
-        .accessibilityLabel(active ? "关闭 Bot 面板" : "打开 Bot 看板")
-        .accessibilityHint(active ? "" : "项目 bot 的看板、目标和记忆")
-    }
-
-    private func openBotPanel() {
-        withAnimation(.easeOut(duration: 0.16)) {
-            panelTabRaw = PadRailTab.bot.rawValue
-            panelOpen = true
-        }
-    }
-
-    /// The panel toggle. Wide: rail ↔ 44 pt strip. Overlay and sheet:
-    /// open/close the slide-over or the full-screen sheet (spec 16.2).
-    private var panelButton: some View {
-        Button {
-            withAnimation(.easeOut(duration: 0.16)) {
-                panelOpen.toggle()
-            }
-        } label: {
-            Image(systemName: "sidebar.right")
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(panelOpen ? Theme.accent : Theme.muted)
-                .frame(width: 44, height: 44)
-                .background {
-                    if panelOpen {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Theme.accentSoft)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("pad.rail.toggle")
-        .accessibilityLabel(panelOpen ? "关闭面板" : "打开面板")
-        .accessibilityHint("草图、Diff、终端和电脑")
-    }
-
     // MARK: - Layout
 
-    @ViewBuilder
-    private func content(mode: PadLayoutMode) -> some View {
-        switch mode {
-        case .wide:
+    private func shell(mode: PadLayoutMode) -> some View {
+        ZStack(alignment: .leading) {
             HStack(spacing: 0) {
-                chatSurface
+                if mode == .wide {
+                    sidebar()
+                        .frame(width: 264)
 
-                Rectangle()
-                    .fill(Theme.line)
-                    .frame(width: 0.5)
+                    Rectangle()
+                        .fill(Theme.line)
+                        .frame(width: 0.5)
+                }
 
-                if panelOpen {
-                    rail(style: .wide)
-                        .frame(width: 380)
-                } else {
-                    PadRailStrip(tab: panelTabBinding) {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            panelOpen = true
-                        }
+                chatColumn(mode: mode)
+            }
+
+            if mode == .overlay, sidebarOpen {
+                Theme.scrim
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        closeSidebar()
                     }
-                }
+                    .transition(.opacity)
+                    .accessibilityIdentifier("pad.sidebar.scrim")
+                    .accessibilityLabel("关闭对话列表")
+                    .accessibilityAddTraits(.isButton)
+
+                sidebar()
+                    .frame(width: 280)
+                    .background(Theme.surface)
+                    .shadow(color: Theme.panelShadow, radius: 16, x: 4, y: 0)
+                    .transition(.move(edge: .leading))
             }
-
-        case .overlay:
-            ZStack(alignment: .trailing) {
-                chatSurface
-
-                if panelOpen {
-                    Theme.scrim
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                panelOpen = false
-                            }
-                        }
-                        .transition(.opacity)
-                        .accessibilityIdentifier("pad.rail.scrim")
-                        .accessibilityLabel("关闭右栏")
-                        .accessibilityAddTraits(.isButton)
-
-                    rail(style: .overlay)
-                        .frame(width: 400)
-                        .background(Theme.background)
-                        .shadow(color: Theme.panelShadow, radius: 16, x: -4, y: 0)
-                        .transition(.move(edge: .trailing))
-                }
-            }
-            .clipped()
-
-        case .sheet:
-            chatSurface
-                .fullScreenCover(isPresented: $panelOpen) {
-                    rail(style: .sheet)
-                        .background(Theme.background.ignoresSafeArea())
-                }
+        }
+        .clipped()
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { mode == .sheet && sidebarOpen },
+                set: { if !$0 { sidebarOpen = false } }
+            )
+        ) {
+            sidebar(onClose: closeSidebar)
+                .background(Theme.surface.ignoresSafeArea())
         }
     }
 
-    private func rail(style: PadRailStyle) -> some View {
-        PadRail(
-            tab: panelTabBinding,
-            style: style,
-            sketchStore: sketchStore,
-            onClose: {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    panelOpen = false
-                }
+    private func sidebar(onClose: (() -> Void)? = nil) -> some View {
+        PadSidebarView(
+            onSelectChat: selectChat,
+            onNewChat: { projectID, hostID in
+                newChat(projectID: projectID, hostID: hostID)
             },
-            onRequestSwitcher: { showSwitcher = true },
-            onNewChat: newChat,
-            onDismissDrag: style == .overlay
-                ? {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        panelOpen = false
-                    }
-                }
-                : nil
+            onClose: onClose
         )
     }
 
-    /// The middle band is the chat thread at every width (spec 16.1). The
-    /// phone's navigation chrome stays out of the way; the top bar is the
-    /// chrome here.
+    private func chatColumn(mode: PadLayoutMode) -> some View {
+        VStack(spacing: 0) {
+            PadChatHeader(
+                mode: mode,
+                sidebarOpen: sidebarOpen,
+                selectedTool: activeTool,
+                onToggleSidebar: {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        sidebarOpen.toggle()
+                    }
+                },
+                onSelectTool: selectTool,
+                onOpenBot: {
+                    showBotSheet = true
+                }
+            )
+
+            if let notice = model.notice {
+                NoticeBar(text: notice) {
+                    model.dismissNotice()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            chatBody(mode: mode)
+        }
+        .background(Theme.background)
+        .animation(.easeInOut(duration: 0.16), value: model.notice)
+    }
+
     @ViewBuilder
-    private var chatSurface: some View {
+    private func chatBody(mode: PadLayoutMode) -> some View {
+        let pageTool: PadTool? = {
+            guard let tool = activeTool, case .page = tool.presentation else { return nil }
+            return tool
+        }()
+
+        ZStack(alignment: .topTrailing) {
+            chatSurface(mode: mode, columnWidth: floatOpen ? 540 : 660)
+                .padding(.trailing, floatOpen ? 334 : 0)
+                .opacity(pageTool == nil ? 1 : 0)
+                .allowsHitTesting(pageTool == nil)
+                .accessibilityHidden(pageTool != nil)
+
+            if let pageTool {
+                PadToolPage(
+                    tool: pageTool,
+                    chat: currentChat,
+                    run: currentRun,
+                    onSelectTool: choosePageTool,
+                    onBack: closeTool
+                )
+                .transition(.opacity)
+            }
+
+            if floatOpen, let chat = currentChat {
+                PadDiffFloat(projectID: chat.projectID, onClose: closeTool)
+                    .frame(width: 320)
+                    .frame(maxHeight: .infinity)
+                    .padding(.top, 10)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 14)
+                    .transition(.opacity)
+            }
+
+            if sketchOpen {
+                sketchOverlay
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: floatOpen)
+        .animation(.easeOut(duration: 0.16), value: pageTool)
+        .animation(.easeOut(duration: 0.16), value: sketchOpen)
+    }
+
+    private var sketchOverlay: some View {
+        ZStack(alignment: .bottom) {
+            Theme.scrim
+                .onTapGesture {
+                    closeTool()
+                }
+                .accessibilityIdentifier("pad.tool.sheet.scrim")
+                .accessibilityLabel("关闭草图")
+                .accessibilityAddTraits(.isButton)
+
+            VStack(spacing: 0) {
+                Capsule()
+                    .fill(Theme.lineStrong)
+                    .frame(width: 36, height: 4)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 10)
+                            .onEnded { value in
+                                if value.translation.height > 60 {
+                                    closeTool()
+                                }
+                            }
+                    )
+                    .accessibilityElement()
+                    .accessibilityIdentifier("pad.tool.sheet")
+                    .accessibilityLabel("草图面板")
+
+                PadSketchSheet(chat: currentChat, store: sketchStore)
+            }
+            .frame(height: 452)
+            .frame(maxWidth: .infinity)
+            .background(Theme.background)
+            .clipShape(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 20,
+                    topTrailingRadius: 20,
+                    style: .continuous
+                )
+            )
+            .transition(.move(edge: .bottom))
+        }
+    }
+
+    @ViewBuilder
+    private func chatSurface(mode: PadLayoutMode, columnWidth: CGFloat) -> some View {
         if let chatID = model.currentChatID, model.chat(id: chatID) != nil {
             NavigationStack {
-                ChatView(chatID: chatID)
+                ChatView(
+                    chatID: chatID,
+                    columnWidth: columnWidth,
+                    closesChatOnDisappear: false
+                )
                     .toolbar(.hidden, for: .navigationBar)
             }
             .id(chatID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityIdentifier("pad.chat")
         } else {
-            emptyChat
+            emptyChat(mode: mode)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private var emptyChat: some View {
+    private func emptyChat(mode: PadLayoutMode) -> some View {
         VStack(spacing: 10) {
             Image(systemName: "bubble.left")
                 .font(.system(size: 22))
@@ -499,19 +309,26 @@ struct PadRootView: View {
                 .font(Theme.text(16, weight: .semibold))
                 .foregroundStyle(Theme.text)
 
-            Text("草图、Diff、终端和电脑都跟着当前对话走。")
-                .font(Theme.text(12))
-                .foregroundStyle(Theme.faint)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                mode == .wide
+                    ? "从左侧选择一个项目或对话。"
+                    : "打开对话列表，选择一个项目或对话。"
+            )
+            .font(Theme.text(12))
+            .foregroundStyle(Theme.faint)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 8) {
-                quietButton("选择对话", prominent: true) {
-                    showSwitcher = true
-                }
-
-                quietButton("新建对话", prominent: false) {
-                    newChat()
+            quietButton(
+                mode == .wide ? "新建对话" : "打开对话列表",
+                prominent: true
+            ) {
+                if mode == .wide {
+                    newChat(projectID: nil, hostID: nil)
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        sidebarOpen = true
+                    }
                 }
             }
             .padding(.top, 4)
@@ -548,11 +365,103 @@ struct PadRootView: View {
         }
         .buttonStyle(.plain)
     }
+
+    // MARK: - Tools
+
+    private func selectTool(_ tool: PadTool) {
+        guard let chatID = model.currentChatID, let chat = currentChat else { return }
+        guard tool.isAvailable(
+            projectID: chat.projectID,
+            hasRun: currentRun != nil
+        ) else { return }
+
+        toolMemory.select(tool, for: chatID)
+
+        if toolMemory.tool(for: chatID) == .sketch {
+            prepareSketchIfNeeded()
+        }
+    }
+
+    private func choosePageTool(_ tool: PadTool) {
+        guard let chatID = model.currentChatID, let chat = currentChat else { return }
+        guard tool.isAvailable(
+            projectID: chat.projectID,
+            hasRun: currentRun != nil
+        ) else { return }
+        guard toolMemory.tool(for: chatID) != tool else { return }
+        toolMemory.select(tool, for: chatID)
+    }
+
+    private func closeTool() {
+        guard let chatID = model.currentChatID else { return }
+        toolMemory.close(for: chatID)
+    }
+
+    private func closeUnavailableTool() {
+        guard let chatID = model.currentChatID,
+              let tool = toolMemory.tool(for: chatID) else { return }
+        guard !tool.isAvailable(
+            projectID: currentChat?.projectID,
+            hasRun: currentRun != nil
+        ) else { return }
+        toolMemory.close(for: chatID)
+    }
+
+    private func prepareSketchIfNeeded() {
+        guard !sketchStore.isLoaded, !sketchLoading else { return }
+        sketchLoading = true
+        Task {
+            await sketchStore.prepare()
+            sketchLoading = false
+        }
+    }
+
+    // MARK: - Session
+
+    private func resolveSession() {
+        guard model.currentChatID == nil, requestedChatID == nil else { return }
+        let remembered = lastChatID.isEmpty ? nil : lastChatID
+        guard let chatID = PadSessionState.resolveCurrentChat(
+            chats: model.chats,
+            lastChatID: remembered
+        ) else { return }
+        requestedChatID = chatID
+        lastChatID = chatID
+        Task { await model.openChat(chatID) }
+    }
+
+    private func selectChat(_ chatID: String) {
+        closeSidebar()
+        guard model.currentChatID != chatID else { return }
+        requestedChatID = chatID
+        lastChatID = chatID
+        Task { await model.openChat(chatID) }
+    }
+
+    private func openChat(fromNotification chatID: String?) {
+        guard let chatID else { return }
+        selectChat(chatID)
+    }
+
+    private func newChat(projectID: String?, hostID: String?) {
+        closeSidebar()
+        Task {
+            guard let chatID = await model.newChat(projectID: projectID, hostID: hostID) else {
+                return
+            }
+            requestedChatID = chatID
+            lastChatID = chatID
+        }
+    }
+
+    private func closeSidebar() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            sidebarOpen = false
+        }
+    }
 }
 
-/// The three width bands from spec 5.2. They are computed from the live window
-/// width, so portrait, Split View and Stage Manager share one rule.
-enum PadLayoutMode {
+enum PadLayoutMode: Equatable {
     case wide
     case overlay
     case sheet

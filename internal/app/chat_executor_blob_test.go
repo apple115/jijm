@@ -41,9 +41,7 @@ func (r *blobWantedRecorder) snapshot() []blobWantedCall {
 // chatItemExecForTest reads one item's executor state under the service lock.
 func chatItemExecForTest(t *testing.T, svc *localDocsService, chatID, itemID string) (state string, attempt int, errText string) {
 	t.Helper()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	chat, err := svc.chatDocLocked(chatID)
+	chat, err := svc.ChatDoc(chatID)
 	if err != nil {
 		t.Fatalf("load chat %s: %v", chatID, err)
 	}
@@ -151,7 +149,7 @@ func TestBlobMissingRetryWaitsThenRunsWhenBytesArrive(t *testing.T) {
 func TestBlobWantedAnnouncedOncePerMissingID(t *testing.T) {
 	f := newExecFixtures(t)
 	rec := &blobWantedRecorder{}
-	f.ui.do(t, func() { f.app.mobileServer = rec })
+	f.ui.do(t, func() { f.app.mobileHost.Server = rec })
 
 	const itemID = "8888888888888888"
 	first := []byte("first missing picture")

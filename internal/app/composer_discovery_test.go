@@ -319,7 +319,7 @@ func TestComposerFileFailureRetryAndStaleResults(t *testing.T) {
 	s := &chat.composer.files
 	oldSeq, gen, target := s.seq, chat.generation, s.target
 	tt.Type("x")
-	a.applyComposerFiles(chat, oldSeq, gen, target, filesReply{Hits: []filesHit{{Path: target.root + "/old"}}}, nil)
+	a.applyComposerFiles(chat, oldSeq, gen, target, filesReply{Hits: []filesHit{{Path: target.Root + "/old"}}}, nil)
 	if len(s.hits) != 0 {
 		t.Fatal("old query response polluted current results")
 	}
@@ -327,7 +327,7 @@ func TestComposerFileFailureRetryAndStaleResults(t *testing.T) {
 	other := newChatState("other", "project")
 	a.chats = append(a.chats, other)
 	a.selectChat(other.meta.ID)
-	a.applyComposerFiles(chat, seq, gen, target, filesReply{Hits: []filesHit{{Path: target.root + "/old-chat"}}}, nil)
+	a.applyComposerFiles(chat, seq, gen, target, filesReply{Hits: []filesHit{{Path: target.Root + "/old-chat"}}}, nil)
 	tt.Frame()
 	if a.draft != "" || s.open || other.composer.files.open {
 		t.Fatal("background result affected new chat")
@@ -339,7 +339,7 @@ func TestComposerFileFailureRetryAndStaleResults(t *testing.T) {
 	}
 	seq = s.seq
 	chat.generation++
-	a.applyComposerFiles(chat, seq, gen, target, filesReply{Hits: []filesHit{{Path: target.root + "/old-generation"}}}, nil)
+	a.applyComposerFiles(chat, seq, gen, target, filesReply{Hits: []filesHit{{Path: target.Root + "/old-generation"}}}, nil)
 	if len(s.hits) != 0 {
 		t.Fatal("old generation response applied")
 	}
@@ -369,7 +369,7 @@ func TestComposerMentionQuotedAndBoundaries(t *testing.T) {
 func TestComposerFileSearchPathsOnlyBoundedAndProjectSafe(t *testing.T) {
 	root := t.TempDir()
 	client := filesTempRPC{root: root}
-	target := filesTarget{key: "project:test", root: root}
+	target := filesTarget{Key: "project:test", Root: root}
 	if err := os.WriteFile(filepath.Join(root, "note ' $().md"), []byte("content"), 0600); err != nil {
 		t.Fatal(err)
 	}

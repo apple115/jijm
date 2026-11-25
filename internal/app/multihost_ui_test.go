@@ -26,11 +26,9 @@ func writeTestProjects(t *testing.T, svc *localDocsService, projects []Project) 
 // projection can resolve its display name.
 func writeTestHost(t *testing.T, svc *localDocsService, hostID, name string) {
 	t.Helper()
-	svc.mu.Lock()
-	err := svc.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
+	err := svc.AppendWorkspaceOp("host.upsert", localHostUpsert{
 		ID: hostID, Name: name, Kind: "linux",
 	})
-	svc.mu.Unlock()
 	if err != nil {
 		t.Fatalf("host.upsert %s: %v", hostID, err)
 	}
@@ -89,9 +87,9 @@ func TestChatProjectionCarriesHostID(t *testing.T) {
 		t.Fatalf("local Host = %q, want empty (the local host is the default)", local.Host)
 	}
 
-	meta, ok := svc.chatMeta("abcdef12")
+	meta, ok := svc.ChatMeta("abcdef12")
 	if !ok || meta.HostID != remoteHostTestID || meta.Host != "VPS" {
-		t.Fatalf("chatMeta = %+v, ok %v", meta, ok)
+		t.Fatalf("ChatMeta = %+v, ok %v", meta, ok)
 	}
 }
 
@@ -115,6 +113,7 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 		if a.lastNewChatHostID != remoteHostTestID {
 			t.Fatalf("remembered host = %q, want %q", a.lastNewChatHostID, remoteHostTestID)
 		}
+		flushLocalDocs(t, svc)
 		op, ok := workspaceChatOpFor(t, dir, c.meta.ID)
 		if !ok || op.HostID == nil || *op.HostID != remoteHostTestID {
 			t.Fatalf("chat.upsert = %+v, found %v; want host %q", op, ok, remoteHostTestID)
@@ -138,6 +137,7 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 		if c == nil || c.meta.HostID != remoteHostTestID {
 			t.Fatalf("chosen chat = %+v", c)
 		}
+		flushLocalDocs(t, svc)
 		op, ok := workspaceChatOpFor(t, dir, c.meta.ID)
 		if !ok || op.HostID == nil || *op.HostID != remoteHostTestID {
 			t.Fatalf("chat.upsert = %+v, found %v; want host %q", op, ok, remoteHostTestID)
@@ -170,6 +170,7 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 		if c.meta.HostID != wantHost {
 			t.Fatalf("chat HostID = %q, want the project host %q", c.meta.HostID, wantHost)
 		}
+		flushLocalDocs(t, svc)
 		op, ok := workspaceChatOpFor(t, dir, c.meta.ID)
 		if !ok || op.HostID == nil || *op.HostID != wantHost {
 			t.Fatalf("chat.upsert = %+v, found %v; want host %q", op, ok, wantHost)
@@ -195,6 +196,7 @@ func TestChatDocWriteWritesHostBindingFirst(t *testing.T) {
 	a.activeChatID = c.meta.ID
 
 	a.sendRemoteTurn(c, "hello", nil)
+	flushLocalDocs(t, svc)
 
 	op, ok := workspaceChatOpFor(t, dir, c.meta.ID)
 	if !ok || op.HostID == nil || *op.HostID != remoteHostTestID {

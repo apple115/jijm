@@ -26,6 +26,7 @@ const (
 	// it in the strip.
 	inspectorBoard
 	inspectorSSHResources
+	inspectorContext
 )
 
 // inspectorState is the tab the inspector shows. Whether it is open stays on
@@ -189,6 +190,8 @@ func (a *App) inspectorView(c *ui.Context) {
 		return
 	}
 	switch a.inspector.tab {
+	case inspectorContext:
+		a.chatContextView(c)
 	case inspectorSSHResources:
 		a.sshResourceView(c)
 	case inspectorBoard:
@@ -225,11 +228,17 @@ const (
 // is drawn when the inspector is folded, and also beside the docked column,
 // so the person can switch shapes or fold without leaving the conversation.
 func (a *App) toolRail(c *ui.Context) {
+	const foldedRailRadius = 8
 	t := c.Theme()
 	rail := ui.Column(c).Label("tool rail").
 		Absolute().Top(toolRailInset).Right(toolRailInset).
 		Width(toolRailWidth).Gap(6).Padding(7, 0).AlignItems(ui.Center).
-		Background(raisedSurface(t)).BorderWidth(1).BorderColor(t.Border).Radius(12)
+		Background(raisedSurface(t)).BorderWidth(1).BorderColor(t.Border)
+	if a.git.open {
+		rail.Radius(12)
+	} else {
+		rail.Radius(foldedRailRadius).Clip()
+	}
 	rail.Children(func() { a.toolRailButtons(c) })
 }
 
@@ -310,6 +319,7 @@ func (a *App) toolRailButtons(c *ui.Context) {
 		{iconTerminal, "rail tool terminal", "终端", inspectorTerminal},
 		{iconMemory, "rail tool memory", "项目记忆", inspectorMemory},
 		{iconGithub, "rail tool github", "GitHub", inspectorGitHub},
+		{iconServer, "rail tool ssh", "SSH 资源", inspectorSSHResources},
 	} {
 		active := a.git.open && a.inspector.tab == tool.tab
 		a.railButton(c, tool.icon, tool.label, tool.tip, active, false,

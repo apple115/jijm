@@ -8,18 +8,20 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/chatengine"
+	"jijm/internal/core"
 	"jijm/internal/hc"
+	"jijm/internal/mobilehost"
 	"jijm/internal/transcript"
 	"jijm/internal/workflow"
 )
@@ -47,16 +49,6 @@ type TerminalOutput struct {
 	At       time.Time
 }
 
-// Machine is one sidebar row: the local core or a remote core.
-type Machine struct {
-	Name    string
-	Host    string
-	Version string
-	State   string // connected / connecting / needs_login / unreachable / unknown
-	Local   bool
-	Why     string
-}
-
 type newWorkerForm struct {
 	Name string
 	Kind string
@@ -81,116 +73,12 @@ type notice struct {
 	isErr bool
 }
 
-// ChatKind says what one row of the conversation is.
-type ChatKind string
-
-const (
-	ChatUser       ChatKind = "user"
-	ChatAssistant  ChatKind = "assistant"
-	ChatTool       ChatKind = "tool"
-	ChatNotice     ChatKind = "notice"
-	ChatRun        ChatKind = "run"
-	ChatPermission ChatKind = "permission"
-)
-
-// ChatItem is one row of the conversation: a person's message, the
-// orchestrator's Markdown, a tool activity line, a system notice, or the
-// single card that stands for a run (docs/architecture.md 8.4, 10.1).
-type ChatItem struct {
-	ID string
-	// DocID is the row's id in the chat document. It is empty for run cards
-	// and transcript-replay rows, which are not persisted.
-	DocID string
-	Kind  ChatKind
-	Text  string
-	RunID string // only for ChatRun
-	// Time is when the transcript recorded the row. A live row is stamped
-	// as it is appended; a replayed one keeps the session's timestamp. It
-	// is zero for rows that predate the field or were assembled in memory.
-	Time time.Time
-	// Subagent marks a row a subagent produced inside a Task/Agent call.
-	// The row stays in the chat and its document so replay and the model's
-	// record are untouched, but the conversation view folds it away
-	// (chat_rows.go) and it never becomes a Bot run's reply.
-	Subagent bool
-
-	// Images are the pictures attached to a person's message. They live in
-	// memory only: never in settings, the chats document or the transcript.
-	// A replayed transcript item carries placeholders with no Data.
-	Images []ChatImage
-
-	FileOrigin chatFileOrigin
-	Files      []chatFileRef
-
-	ToolName    string // Bash
-	ToolDetail  string // the command
-	ToolSummary string // shortened tool result
-	// ToolInput is the raw tool_use input kept in the chat document so the
-	// detail and file refs can be recomputed. It is drawn only in an
-	// expanded tool row.
-	ToolInput json.RawMessage
-	ToolDone  bool
-	ToolOK    bool
-	// ToolEnd is when the call's result arrived. With Time it gives the
-	// fold line's duration; it is zero for a call with no recorded finish.
-	ToolEnd time.Time
-	// ToolUnknown marks a replayed call whose transcript has no result.
-	// It is not running, so the view must not spin forever.
-	ToolUnknown bool
-
-	IsErr bool // only for ChatNotice
-	// Action is an optional control on a notice row: new-session or
-	// open-log (orchestrator.go).
-	Action string
-	// ExecState is the host-owned execution state of a person's row
-	// (M5 item.exec): queued, waiting_blob, running, done, error or
-	// interrupted. Empty means the row was never queued. The phone renders
-	// it as 排队中/等待附件/运行中/完成/失败/已中断.
-	ExecState   string
-	ExecAttempt int
-	ExecError   string
-	// Undelivered marks a person's message the sidecar never accepted. It
-	// stays visible and can be sent again.
-	Undelivered bool
-
-	// A permission card is the in-chat approval channel. PermissionID is the
-	// sidecar request id, PermissionState is pending / allowed / denied /
-	// expired, and PermissionNote carries the SDK's prompt or decision reason.
-	// The tool name and the full input live in ToolName / ToolDetail so the
-	// card can be read before it is approved.
-	PermissionID    int
-	PermissionState string
-	PermissionNote  string
-	PermissionError string
-
-	// Questions turns the permission row into an AskUserQuestion card. The
-	// draft holds the in-memory selections and free text; Answers is kept
-	// once submitted so the settled card shows what was chosen. All three
-	// live only in memory.
-	Questions       []ChatQuestion
-	QuestionDraft   chatQuestionDraft
-	QuestionAnswers map[string]string
-}
-
-// ChatQuestion is one AskUserQuestion question as the UI renders it.
-type ChatQuestion struct {
-	Header      string
-	Question    string
-	MultiSelect bool
-	Options     []ChatQuestionOption
-}
-
-// ChatQuestionOption is one choice in a ChatQuestion.
-type ChatQuestionOption struct {
-	Label       string
-	Description string
-}
-
 // App is the window's state. All fields except win and hc are read and
 // written on the UI thread only.
 type App struct {
 	sshResources sshResourcePanel
 	win          *mygo.Window
+	frames       *frameLoop
 	resizeTimer  *time.Timer // debounces window size saves
 	hcPath       string
 	// hcResolveErr explains an empty hcPath: the locations searched and how
@@ -215,12 +103,13 @@ type App struct {
 	// Production leaves it nil and uses hc.New with a.hcPath.
 	newHC func(path string) *hc.Client
 
-	conn     hc.ConnStatus
-	state    hc.State
-	runs     []Run
-	chat     []ChatItem
-	machines []Machine
-	cwd      string
+	conn          hc.ConnStatus
+	state         hc.State
+	runs          []Run
+	hasWorkingRun atomic.Bool
+	chat          []ChatItem
+	machines      []Machine
+	cwd           string
 
 	selectedRun        string
 	pendingSelect      string
@@ -230,10 +119,9 @@ type App struct {
 	restoringSelection bool   // pendingSelect came from the saved settings
 	savedSelection     string // the last run id written to disk
 	selectedIdx        int
-	machinesList       ui.ListState
-	chatList           ui.ListState
-	openCards          map[string]*bool
-	toolGroups         map[string]bool
+	appViewState
+	openCards  map[string]*bool
+	toolGroups map[string]bool
 	// lastToolFold is the fold the person opened most recently: Escape
 	// closes it while it is still open. kind names the row that owns key,
 	// so the fold can be described without searching the transcript.
@@ -244,11 +132,8 @@ type App struct {
 	holdChatList bool
 	fileMore     map[string]bool
 	sidebarWidth float32
-	// sidebarAccent is the base theme's accent, recorded by sidebar() before
-	// it wraps the pane in sidebarAppearance. That wrapper remaps Accent to a
-	// neutral fill for list selection, so status ink drawn inside the sidebar
-	// must read this instead of c.Theme().Accent. UI thread only.
-	sidebarAccent ui.Color
+	viewSerial   int
+	sidebarMemo  sidebarFrameMemo
 	// sidebarState is the tree's transient state: folded projects, the
 	// filter's keyboard handoff and its arrow-key choice. It is rebuilt
 	// each frame, so it lives here rather than in a document.
@@ -291,11 +176,6 @@ type App struct {
 	chatImageGen     uint64
 
 	botAvatars botAvatarStore // decoded per-bot avatar files; UI thread only (bot_avatar_store.go)
-	// botAvatarThemes is the default robot decoded per palette, keyed by the
-	// five colors it was built from, so a light→dark switch builds a second
-	// source instead of reusing the first (bot_avatar_default.go). UI thread
-	// only.
-	botAvatarThemes map[string]ui.ImageSource
 
 	// chatBlobImages caches decoded pictures restored from chat documents,
 	// keyed by blob id (images.go). chatBlobImageOrder is the LRU list
@@ -503,7 +383,7 @@ type App struct {
 	// syncHost holds one sync engine per authenticated phone. Its mutex
 	// serializes Handle calls, which the engine does not make safe itself
 	// (sync_handler.go).
-	syncHost syncHostState
+	syncHost mobilehost.StoreBackend
 	// localDocsFailed means the private document layer could not open. The
 	// app must then not write hc documents: local history would never read
 	// those writes back, and the spec keeps hc read-only after migration.
@@ -560,33 +440,15 @@ type App struct {
 	// in a.chats and the stamp lives in their metadata.
 	archive archiveUIState
 
-	// mobile is the persisted mobile listener (mobile.go). The server is
-	// replaced through newMobileServer in tests, and the publish loop is
-	// cancelled by closing mobilePublishStop. UI thread only.
-	mobile            mobileConfig
-	mobileServer      mobileServerAPI
-	mobileRelay       mobileRelayAPI
-	mobileRelayErr    string
-	mobilePairing     mobilePairingState
-	mobileLastError   string
-	mobilePublishStop chan struct{}
-	// mobileRestore is the bounded in-run retry after a launch restore fails
-	// to bind (mobile.go). UI thread only.
-	mobileRestoreTimer    *time.Timer
-	mobileRestoreGen      int
-	mobileRestoreAttempts int
-	// mobileLoaded records that mobile.json was read, so the headless CLI can
-	// inspect or pair before Start without loading it twice.
-	mobileLoaded bool
-	// mobileHostAddrs is the interface list sampled when the listener last
-	// started or a pairing link was built; the status row must not walk the
-	// interfaces every frame.
-	mobileHostAddrs []string
-	// headlessStop ends the serial executor that stands in for the window's
-	// UI thread (headless.go). headlessDone closes when that executor exits,
-	// and headlessOwnsPost records that StartHeadless installed a.post.
-	headlessStop     chan struct{}
-	headlessDone     chan struct{}
+	// mobileHost owns the persisted listener config and its runtime
+	// (internal/mobilehost); mobilePairing is the pairing modal's UI state.
+	mobileHost     *mobilehost.Host
+	mobilePairing  mobilePairingState
+	desktopPublish atomic.Pointer[desktopPublishState]
+	// headlessLoop is the serial executor that stands in for the window's UI
+	// thread (headless.go). headlessOwnsPost records that StartHeadless
+	// installed a.post.
+	headlessLoop     *core.Loop
 	headlessOwnsPost bool
 	// headlessNotices is the stderr sink a windowless host installs before
 	// Start, so notices are not queued for a window that will never drain
@@ -638,7 +500,7 @@ func New(hcPath string) *App {
 
 	a.chatList.Key = func(i int) any { return chatRowKey(a.chat, i) }
 	a.chatList.FollowEnd = true
-	a.chatList.FollowAnimation = &ui.Smooth
+	a.initViewState()
 
 	// One in-memory chat keeps the composer usable before jijm.chats
 	// answers; applyLoadedChats replaces or keeps it. It is a placeholder
@@ -665,6 +527,7 @@ func New(hcPath string) *App {
 	a.git.logList.Key = func(i int) any { return a.git.data.Log.Commits[i].Hash }
 	a.git.logList.Label = func(i int) string { return a.git.data.Log.Commits[i].Subject }
 
+	a.mobileHost = newMobileHost(a)
 	return a
 }
 
@@ -672,6 +535,7 @@ func New(hcPath string) *App {
 // results and to make diagram WebViews. Call it before Start.
 func (a *App) AttachWindow(w *mygo.Window) {
 	a.win = w
+	a.frames = newFrameLoop(w.Update)
 	w.OnResize(a.noteWindowSize)
 	a.attachDiagrams(w)
 	// A notification click on a cold start arrives before the window; apply
@@ -704,20 +568,65 @@ func (a *App) noteWindowSize() {
 // missing hc is reported in the sidebar; it is never started by the GUI
 // (docs/architecture.md 13).
 func (a *App) Start(parent context.Context) {
-	if a.hc != nil {
+	ctx := a.startContext(parent)
+	if ctx != nil {
+		a.finishStart(ctx, a.localDocumentsOpener()())
+	}
+}
+
+func (a *App) StartDesktop(parent context.Context, attachWindow func()) {
+	ctx := a.startContext(parent)
+	if ctx == nil {
 		return
+	}
+	open := a.localDocumentsOpener()
+	post := mygo.RunOnMain
+	if a.post != nil {
+		post = a.post
+	}
+	go func() {
+		opened := open()
+		if ctx.Err() != nil {
+			opened.close()
+			return
+		}
+		var pending atomic.Pointer[localDocumentsOpen]
+		pending.Store(&opened)
+		abandon := context.AfterFunc(ctx, func() {
+			if result := pending.Swap(nil); result != nil {
+				result.close()
+			}
+		})
+		post(func() {
+			result := pending.Swap(nil)
+			abandon()
+			if result == nil {
+				return
+			}
+			if ctx.Err() != nil || a.stopping {
+				go result.close()
+				return
+			}
+			attachWindow()
+			a.finishStart(ctx, *result)
+		})
+	}()
+}
+
+func (a *App) startContext(parent context.Context) context.Context {
+	if a.hc != nil || a.cancel != nil || a.stopping {
+		return nil
 	}
 	ctx, cancel := context.WithCancel(parent)
 	a.cancel = cancel
-	a.runCtx = ctx
+	return ctx
+}
 
+func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen) {
+	a.runCtx = ctx
 	a.loadConfig()
 	a.loadMobileConfig()
-	// The workspace document is the metadata source; open and read it
-	// before hc starts so the UI has projects and chats without waiting
-	// for a connection. A service that fails to open leaves the legacy hc
-	// document path in place.
-	a.openLocalDocuments()
+	_ = a.installLocalDocuments(opened)
 	// From here on, a project or chat load also makes sure each project has
 	// its bot chat and starts the lazy crash recovery for its bot runtime.
 	a.botsLive = true
@@ -824,7 +733,7 @@ func (a *App) startHCClient(ctx context.Context) {
 	a.hc = client
 	a.workflows.Close()
 	if a.localDocs != nil {
-		root, err := workflowDirForDocs(a.localDocs.dir)
+		root, err := workflowDirForDocs(a.localDocs.Dir())
 		if err != nil {
 			a.notify("编排目录不可用："+err.Error(), true)
 		} else {
@@ -882,6 +791,26 @@ func (a *App) Stop() {
 	if a.localDocs != nil {
 		_ = a.localDocs.Close()
 	}
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = flushChatEngineStore(flushCtx)
+	_ = flushChatContextStore(flushCtx)
+	_ = a.flushMobileConfig(flushCtx)
+	flushCancel()
+	a.frames.close()
+}
+
+func (a *App) runOnUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	if a.post != nil {
+		a.post(fn)
+		return
+	}
+	if a.win == nil {
+		return
+	}
+	mygo.RunOnMain(fn)
 }
 
 // submit runs fn on the UI thread. The background side only ever holds
@@ -889,6 +818,10 @@ func (a *App) Stop() {
 func (a *App) submit(fn func()) {
 	if a.post != nil {
 		a.post(fn)
+		return
+	}
+	if a.frames != nil {
+		a.frames.post(fn)
 		return
 	}
 	win := a.win
@@ -984,6 +917,9 @@ func (a *App) pollLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !a.hasWorkingRun.Load() {
+				continue
+			}
 			a.submit(a.pollSelected)
 		}
 	}
@@ -1038,6 +974,14 @@ func (a *App) applyEvent(ev hc.Event) {
 // the UI thread.
 func (a *App) refresh() {
 	a.runs = runsFrom(a.state)
+	working := false
+	for _, r := range a.runs {
+		if r.Status == "working" {
+			working = true
+			break
+		}
+	}
+	a.hasWorkingRun.Store(working)
 	a.syncChats()
 	a.refreshMachines()
 
@@ -1415,6 +1359,16 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 		}
 		return true, ""
 	}
+	if engineID := chatEngineID(chat.meta); engineID != chatengine.Claude && engineID != chatengine.Agy {
+		// Codex does not yet carry images; block send instead of dropping them.
+		images := chat.images
+		if chat.meta.ID == a.activeChatID {
+			images = a.draftImages
+		}
+		if len(images) > 0 {
+			return false, "该引擎暂不支持图片，移除后再发送"
+		}
+	}
 	if chat.orch != nil || a.orch != nil {
 		return true, ""
 	}
@@ -1600,19 +1554,24 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 			c.sending = false
 			c.sendingGen = 0
 			if err != nil {
+				busy := errors.Is(err, chatengine.ErrBusy)
+				keepSession := busy || errors.Is(err, chatengine.ErrImages)
 				// The write failed, so the sidecar never accepted this
 				// turn. Keep it in pending and mark the row, so the next
 				// start or restart delivers the message the person can
 				// still see. A rejected stdin also means this sidecar is
 				// unusable; drop it so the retry starts a fresh one.
-				c.orchWorking = false
+				// ErrBusy and ErrImages leave the running sidecar healthy.
+				if !busy {
+					c.orchWorking = false
+				}
 				c.pending = append(c.pending, pendingTurn{
 					text: text, images: images, id: id, phone: itemID != "",
 				})
 				a.markUndeliveredFor(c, id)
 				a.markPhoneItemFailed(c, id, err)
 				a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error())
-				if c.orch == session {
+				if c.orch == session && !keepSession {
 					c.generation++
 					c.orch = nil
 					c.orchActing = false
@@ -1621,7 +1580,9 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 				}
 				a.mirrorActive(c)
 				a.notify("发送失败："+err.Error(), true)
-				a.startChatOrchestrator(c)
+				if !keepSession {
+					a.startChatOrchestrator(c)
+				}
 				a.pumpChatExec(c.meta.ID)
 				return
 			}
@@ -1897,4 +1858,25 @@ func newRunID() string {
 // keeps control bytes out of the view.
 func stripANSI(s string) string {
 	return transcript.StripANSI(s)
+}
+
+func (a *App) connConnecting() bool {
+	return a.conn.RPC == hc.Connecting || a.conn.Events == hc.Connecting
+}
+
+// connHint is the connection's meaning for the plug's tooltip and toast.
+func (a *App) connHint() (label, hint string) {
+	if a.conn.Connected() {
+		return "hc", ""
+	}
+	if errors.Is(a.conn.Err, hc.ErrHCPath) {
+		if a.hcResolveErr != nil {
+			return "hc", a.hcResolveErr.Error()
+		}
+		return "hc", "未安装 hc；安装 herdr-core 后重启 jijm"
+	}
+	if a.conn.Err != nil {
+		return "hc", a.conn.Err.Error()
+	}
+	return "hc", "在终端运行 hc server start"
 }

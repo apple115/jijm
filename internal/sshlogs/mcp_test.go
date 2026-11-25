@@ -80,3 +80,22 @@ func TestBridgeAuditsDeniedQuery(t *testing.T) {
 		t.Fatalf("audit = %#v, error = %v", entries, err)
 	}
 }
+
+func TestBridgeAuditsDeniedDockerContainer(t *testing.T) {
+	dir := t.TempDir()
+	policy := filepath.Join(dir, "ssh-logs.json")
+	if err := os.WriteFile(policy, []byte(`{"projects":{"orders":{"dev":{"docker":{"enabled":true,"containers":["api-*"],"filter":true}}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"docker_logs","arguments":{"target":"dev","container":"db-prod","lines":100}}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	out := httptest.NewRecorder()
+	bridgeHandler(policy, "orders", "chat-1", "test-token", func(context.Context) bool { return true }).ServeHTTP(out, req)
+	if out.Code != http.StatusUnprocessableEntity || !strings.Contains(out.Body.String(), "not allowed") {
+		t.Fatalf("status %d: %s", out.Code, out.Body.String())
+	}
+	entries, err := Recent(filepath.Join(dir, "ssh-logs.audit.jsonl"), "orders", "dev")
+	if err != nil || len(entries) != 1 || entries[0].Status != "denied" || entries[0].Source != "docker:db-prod" {
+		t.Fatalf("audit = %#v, error = %v", entries, err)
+	}
+}

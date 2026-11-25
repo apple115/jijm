@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -282,6 +283,48 @@ func TestStreamTextReachesTheView(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("正在写") {
 		t.Fatalf("the partial text is not on screen: %q", tt.Texts())
+	}
+}
+
+func TestStreamLongTextPacesTheScreenAndFlushesAtTheBlockStop(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p", Path: "/srv/project", Machine: "chat-box"}}
+	c := a.active()
+	c.meta.ProjectID = "p"
+	tt := ui.NewTester(a.View, 1200, 760)
+	tt.Frame()
+
+	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"e0","parent_tool_use_id":null,
+		"event":{"type":"message_start","message":{"id":"msg_11","role":"assistant","content":[]}}}`))
+	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"e1","parent_tool_use_id":null,
+		"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}`))
+	first := strings.Repeat("开头一段很长的话。", 80)
+	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"e2","parent_tool_use_id":null,
+		"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}}}`, first))
+	if got := c.items[0].Text; got != first {
+		t.Fatalf("row text after the first delta = %d bytes", len(got))
+	}
+	tt.Frame()
+	if !tt.HasText("开头一段很长的话") {
+		t.Fatalf("the first delta is not on screen")
+	}
+
+	c.stream.blocks["msg_11:0"].shownAt = time.Now()
+	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"e3","parent_tool_use_id":null,
+		"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}}}`, "后面才到的半句。"))
+	if got := c.items[0].Text; got != first+"后面才到的半句。" {
+		t.Fatalf("row text after the second delta = %d bytes", len(got))
+	}
+	tt.Frame()
+	if tt.HasText("后面才到的半句") {
+		t.Fatalf("a paced delta reached the screen before the interval")
+	}
+
+	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"e4","parent_tool_use_id":null,
+		"event":{"type":"content_block_stop","index":0}}`))
+	tt.Frame()
+	if !tt.HasText("后面才到的半句") {
+		t.Fatalf("the block stop did not flush the full text")
 	}
 }
 

@@ -214,18 +214,18 @@ func (a *App) botIncomingRow(c *ui.Context, item ChatItem, first bool) {
 func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 	t := c.Theme()
 	origin := a.messageFileOrigin(item)
-	dirs, remote := []string{origin.target.root}, origin.target.on != "" || origin.err != ""
+	dirs, remote := []string{origin.Target.Root}, origin.Target.On != "" || origin.Err != ""
 	bubble := ui.Column(c).Label("bot bubble incoming "+item.ID).
 		MaxWidth(a.botBubbleMaxWidth(c)).Padding(10, 14).Radius(botBubbleRadius).
 		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Gap(6)
 	bubble.Children(func() {
 		if strings.TrimSpace(item.Text) != "" {
-			a.chatMarkdownForItem(c, item.Text, origin, item.ID)
+			a.chatMarkdownForChatItem(c, item, origin)
 		}
 		// The bot's words are prose, not a work log: a path-shaped token in
 		// its inline code (a branch, a version, an app bundle) is never a
 		// document the person can open, so no file rows are drawn here.
-		a.assistantImages(c, item.Text, dirs, remote)
+		a.assistantImages(c, item, dirs, remote)
 		botBubbleTime(c, item, t.TextMuted)
 	})
 }

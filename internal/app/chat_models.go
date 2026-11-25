@@ -3,13 +3,19 @@ package app
 import (
 	"strings"
 
+	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 )
 
 // chatModel resolves a chat override against the global preference.
+// Non-Claude engines use their own per-chat model and never inherit the
+// global Claude model setting.
 func (a *App) chatModel(c *chatState) string {
 	if c != nil && c.meta.Model != "" {
 		return c.meta.Model
+	}
+	if c != nil && chatEngineID(c.meta) != chatengine.Claude {
+		return ""
 	}
 	return a.cfg.Model
 }

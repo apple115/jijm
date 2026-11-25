@@ -42,7 +42,7 @@ func (f *execFixtures) finishTurnWithError(t *testing.T, subtype string, errs ..
 // for the executor chat.
 func documentExecSessionID(t *testing.T, f *execFixtures) string {
 	t.Helper()
-	meta, ok := f.svc.chatMeta(f.chat.meta.ID)
+	meta, ok := f.svc.ChatMeta(f.chat.meta.ID)
 	if !ok {
 		t.Fatal("the executor chat has no workspace row")
 	}
@@ -85,7 +85,7 @@ func TestDocumentExecTurnRecoversFromAStaleSession(t *testing.T) {
 		t.Fatalf("requeued attempt = %d, want 2", got)
 	}
 	f.ui.do(t, func() {
-		if f.app.chatExec.active[chatID] != nil {
+		if f.app.chatExec.Active[chatID] != nil {
 			t.Errorf("the failed turn still owns the chat's executor slot")
 		}
 		if c := f.app.chatByID(chatID); c != nil && c.meta.SessionID != "" {
@@ -164,7 +164,7 @@ func TestDocumentExecTurnSettlesErrorWhenTheRetryCannotResume(t *testing.T) {
 		t.Fatalf("error attempt = %d, want 2", got)
 	}
 	f.ui.do(t, func() {
-		if f.app.chatExec.active[chatID] != nil {
+		if f.app.chatExec.Active[chatID] != nil {
 			t.Errorf("the failed retry still owns the chat's executor slot")
 		}
 		if c := f.app.chatByID(chatID); c != nil && c.meta.SessionID != "sess-fresh" {
@@ -256,7 +256,7 @@ func TestDocumentExecSidecarCloseSettlesAClaimedTurn(t *testing.T) {
 		})
 		waitChatExecState(t, f.svc, chatID, itemID, "error")
 		f.ui.do(t, func() {
-			if f.app.chatExec.active[chatID] != nil {
+			if f.app.chatExec.Active[chatID] != nil {
 				t.Errorf("a closed sidecar left its claim running")
 			}
 		})
@@ -282,7 +282,7 @@ func TestDocumentExecSidecarCloseSettlesAClaimedTurn(t *testing.T) {
 		// phone can retry, not a completed item and not a stuck one.
 		waitChatExecState(t, f.svc, chatID, itemID, "error")
 		f.ui.do(t, func() {
-			if f.app.chatExec.active[chatID] != nil {
+			if f.app.chatExec.Active[chatID] != nil {
 				t.Errorf("a closed sidecar left its claim running")
 			}
 		})

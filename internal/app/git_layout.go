@@ -76,25 +76,34 @@ func gitChevron(c *ui.Context, open bool, color ui.Color) {
 	ui.Icon(c, ic).FontSize(10).TextColor(color).Width(gitChevronWidth).Shrink(0)
 }
 
-// gitHistoryRows is the history page: one 36 DIP row per commit, the tree
+// gitHistoryList is the history page: one 36 DIP row per commit, the tree
 // drawn in its gutter (git_graph.go), a day's caption above the first commit
 // of each day, and the selected commit's patch opening under its own row.
-func (a *App) gitHistoryRows(c *ui.Context) {
+// Only the rows in view are built.
+func (a *App) gitHistoryList(c *ui.Context) {
 	t := c.Theme()
 	now := time.Now()
 	commits := a.git.data.Log.Commits
 	rows := gitGraphLayout(commits)
 	graphWidth := gitGraphWidth(rows)
-	ui.Column(c).FillWidth().Children(func() {
-		lastDay := ""
-		for i, commit := range commits {
+	count := len(commits)
+	ui.List(c.Key("git-log"), &a.git.logList, count, func(i int) {
+		top, bottom := float32(0), float32(0)
+		if i == 0 {
+			top = 6
+		}
+		if i == count-1 {
+			bottom = 4
+		}
+		commit := commits[i]
+		ui.Column(c).FillWidth().Padding(top, 10, bottom, 10).Children(func() {
 			open := commit.Hash == a.git.selectedCommit.Hash
 			// A day's caption groups the page without cutting a lane: the
 			// lanes above stop at it and resume under it, as a new page of
 			// the same list.
-			if day := commitDayLabel(commit.Time, now); day != "" && day != lastDay {
+			if day := commitDayLabel(commit.Time, now); day != "" &&
+				(i == 0 || day != commitDayLabel(commits[i-1].Time, now)) {
 				gitDayCaption(c, day)
-				lastDay = day
 			}
 			kind := gitNodePlain
 			switch {
@@ -130,8 +139,8 @@ func (a *App) gitHistoryRows(c *ui.Context) {
 			if open {
 				a.gitCommitInlinePatch(c, commit)
 			}
-		}
-	})
+		})
+	}).Grow(1).MinHeight(0).FillWidth().Label("git commit list")
 }
 
 // gitDayCaption is a group's one label: the day, in the section-caption

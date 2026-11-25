@@ -48,7 +48,7 @@ func TestRepairLostBotNames(t *testing.T) {
 	}
 
 	before := countProjectUpserts(readWorkspaceOpsFile(t, dir))
-	repaired, err := svc.repairLostBotNames()
+	repaired, err := svc.RepairLostBotNames()
 	if err != nil {
 		t.Fatalf("repairLostBotNames: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestRepairLostBotNames(t *testing.T) {
 
 	// Idempotent: a second call and the next startup write nothing.
 	before = countProjectUpserts(readWorkspaceOpsFile(t, dir))
-	if repaired, err := svc.repairLostBotNames(); err != nil || repaired != 0 {
+	if repaired, err := svc.RepairLostBotNames(); err != nil || repaired != 0 {
 		t.Fatalf("second repair: repaired=%d err=%v, want 0, nil", repaired, err)
 	}
 	if after := countProjectUpserts(readWorkspaceOpsFile(t, dir)); after != before {

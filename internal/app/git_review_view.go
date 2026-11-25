@@ -13,6 +13,89 @@ import (
 
 var gitReviewViews = []string{"Diff", "讲解", "问题", "关系"}
 
+type gitReviewFileViewState struct {
+	diff *editor.DiffState
+}
+
+type gitReviewViewState struct {
+	source     *editor.State
+	sources    map[string]*editor.State
+	scroll     [4]ui.ScrollState
+	fileScroll ui.ScrollState
+}
+
+func (s *gitReviewViewState) resetEditorSources() {
+	s.source, s.sources = nil, make(map[string]*editor.State)
+	s.scroll, s.fileScroll = [4]ui.ScrollState{}, ui.ScrollState{}
+}
+
+func (s *gitReviewState) currentFile() *gitReviewFile {
+	if s.snapshot == nil || s.snapshot.File(s.fileID) == nil {
+		return nil
+	}
+	if f := s.files[s.fileID]; f != nil {
+		return f
+	}
+	f := s.snapshot.File(s.fileID)
+	v := &gitReviewFile{note: f.Omission}
+	patches, err := editor.ParsePatch(f.Patch)
+	if err == nil && len(patches) == 1 && len(patches[0].Hunks) > 0 {
+		v.diff = newGitDiffState()
+		v.diff.LineSelection = true
+		v.diff.SetPatch(patches[0])
+		v.lines = gitReviewLineMap(patches[0])
+	} else if v.note == "" {
+		if f.Old.Binary || f.New.Binary {
+			v.note = "二进制文件，仅显示元数据"
+		} else if err != nil {
+			v.note = "此 patch 无法完整显示：" + err.Error()
+		} else {
+			v.note = "没有文本差异；请查看路径、状态与文件模式"
+		}
+	}
+	if s.files == nil {
+		s.files = make(map[string]*gitReviewFile)
+	}
+	s.files[s.fileID] = v
+	return v
+}
+
+func (a *App) showGitReviewEvidence(e review.EvidenceRef) bool {
+	s := &a.git.review
+	if s.snapshot == nil {
+		return false
+	}
+	if err := s.snapshot.ValidateEvidence(e); err != nil {
+		s.err = err.Error()
+		return false
+	}
+	s.fileID, s.source = e.FileID, nil
+	f := s.currentFile()
+	sel, err := f.lines.selection(e)
+	if err == nil && f.diff != nil && gitReviewCanRevealSelection(f.diff, sel) {
+		gitReviewGoToSelection(f.diff, sel)
+	} else {
+		if s.sources == nil {
+			s.sources = make(map[string]*editor.State)
+		}
+		source := s.sources[e.ID]
+		if source == nil {
+			source, err = gitReviewEvidenceSource(s.snapshot, e)
+			if err != nil {
+				s.err = err.Error()
+				return false
+			}
+			s.sources[e.ID] = source
+		}
+		s.source = source
+	}
+	if s.view != "Diff" {
+		s.backView = s.view
+	}
+	s.view, s.evidence, s.err = "Diff", &e, ""
+	return true
+}
+
 // gitReviewRefreshConfirm is shown when replacing a snapshot would cancel
 // a running analysis or discard an existing result.
 const gitReviewRefreshConfirm = "刷新会取消当前分析并替换现有结果。再次点击“刷新快照”确认。"

@@ -199,7 +199,7 @@ func TestPhoneQueuedPictureFlushResolves(t *testing.T) {
 	// Document sync carries the row and its content address, not the bytes.
 	syncPhoneChat(t, svc, phone, c.meta.ID)
 	blobID := blobstore.ID(data)
-	if svc.hasBlob(blobID) {
+	if svc.HasBlob(blobID) {
 		t.Fatal("setup: document sync carried the picture bytes")
 	}
 	c.items = loadChatDocItems(t, svc, c.meta.ID)

@@ -268,7 +268,14 @@ func assistantItemKeys(items []ChatItem) map[string]bool {
 // folded tool groups and expanded assistant file lists. It looks across
 // every chat so switching tabs keeps each row's state.
 func (a *App) pruneChatRowState() {
-	if len(a.toolGroups) == 0 && len(a.fileMore) == 0 {
+	hasParts := false
+	for _, c := range a.chats {
+		if len(c.textParts) > 0 {
+			hasParts = true
+			break
+		}
+	}
+	if len(a.toolGroups) == 0 && len(a.fileMore) == 0 && !hasParts {
 		return
 	}
 	liveTools := chatToolKeys(a.chat)
@@ -289,6 +296,13 @@ func (a *App) pruneChatRowState() {
 	for key := range a.fileMore {
 		if !liveAssistant[key] {
 			delete(a.fileMore, key)
+		}
+	}
+	for _, c := range a.chats {
+		for id := range c.textParts {
+			if !liveAssistant[id] {
+				delete(c.textParts, id)
+			}
 		}
 	}
 }

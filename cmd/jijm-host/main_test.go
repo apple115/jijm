@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/core"
+	"jijm/internal/localstore"
+	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 )
 
@@ -98,6 +101,8 @@ func tempHostPaths(t *testing.T) (settings, mobile string) {
 	mobile = filepath.Join(dir, "mobile.json")
 	t.Setenv("JIJM_SETTINGS", settings)
 	t.Setenv("JIJM_MOBILE", mobile)
+	t.Setenv("JIJM_DOCS", filepath.Join(dir, "docs"))
+	t.Setenv("JIJM_HOSTS", filepath.Join(dir, "hosts.json"))
 	// A missing override keeps the tests from spawning an installed hc.
 	t.Setenv("JIJM_HC", filepath.Join(dir, "missing-hc"))
 	return settings, mobile
@@ -170,6 +175,28 @@ func TestPairPrintsOneURIAndStatusReportsIt(t *testing.T) {
 	}
 	if strings.Contains(text, "psk") || strings.Contains(text, uri) {
 		t.Fatalf("status leaked the pairing URI or psk: %q", text)
+	}
+}
+
+func TestPairDoesNotWriteConfigWhenTheSavedRelayCannotBePaired(t *testing.T) {
+	settings, mobile := tempHostPaths(t)
+	t.Setenv("JIJM_DOCS", filepath.Join(filepath.Dir(settings), "docs"))
+	previous := []byte(`{"enabled":false,"relay":{"enabled":true,"url":"https://relay.example","room":"invalid","host_key":"key"}}`)
+	if err := os.WriteFile(mobile, previous, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"pair", "--no-qr"}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "pairing relay room") {
+		t.Fatalf("pair exit=%d, stdout bytes=%d, stderr=%q", code, stdout.Len(), stderr.String())
+	}
+	saved, err := os.ReadFile(mobile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(saved, previous) {
+		t.Fatal("failed pairing rewrote mobile.json")
 	}
 }
 
@@ -295,6 +322,120 @@ func TestRunExitsOnCancel(t *testing.T) {
 		t.Fatalf("port %d still bound after run exited: %v", port, err)
 	}
 	_ = conn.Close()
+}
+
+func TestRunServesAndPersistsPairedWorkspace(t *testing.T) {
+	settings, mobile := tempHostPaths(t)
+	claudePath := filepath.Join(filepath.Dir(settings), "claude-fixture")
+	if err := os.WriteFile(claudePath, []byte(`#!/bin/sh
+while IFS= read -r request; do
+  case "$request" in
+    *'Check the project tools'*)
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"bot-fixture"}'
+      printf '%s\n' '{"type":"result","subtype":"success","result":"{\"calls\":[{\"tool\":\"project_board\",\"args\":{}},{\"tool\":\"chat_new\",\"args\":{\"title\":\"Delegated work\",\"brief\":\"Complete the fixture task\"}}],\"reply\":\"\"}"}'
+      ;;
+    *'Tool results (JSON)'*)
+      reply='Missing project tool results'
+      case "$request" in
+        *'Bot fixture project'*'Delegated work'*) reply='Project tools completed' ;;
+      esac
+      printf '{"type":"result","subtype":"success","result":"{\\"calls\\":[],\\"reply\\":\\"%s\\"}"}\n' "$reply"
+      ;;
+    *'Complete the fixture task'*)
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"work-fixture"}'
+      printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Delegated task completed"}]}}'
+      printf '%s\n' '{"type":"result","subtype":"success","result":"Delegated task completed"}'
+      ;;
+    *)
+      printf '%s\n' '{"type":"result","subtype":"success","result":"{\"calls\":[],\"reply\":\"\"}"}'
+      ;;
+  esac
+done
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JIJM_CLAUDE", claudePath)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	port := freeUDPPort(t)
+	writeMobileFile(t, mobile, true, port)
+	uri, err := pairMobileDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := remote.ParsePairingURI(uri)
+	if err != nil {
+		t.Fatal("the host produced an invalid pairing URI")
+	}
+	docs, err := localstore.OpenService(core.LocalDocsDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := core.Project{ID: "91dd6eaf", Name: "Project", Path: t.TempDir()}
+	if err := docs.UpsertProject(project); err != nil {
+		_ = docs.Close()
+		t.Fatal(err)
+	}
+	if err := docs.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	var stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"run"}, &bytes.Buffer{}, &stderr) }()
+	waitForText(t, &stderr, "listening on UDP")
+	client, err := remote.Dial(ctx, remote.ClientConfig{
+		Addrs: []string{fmt.Sprintf("127.0.0.1:%d", port)}, CertFingerprint: pair.CertFingerprint,
+		DeviceID: pair.DeviceID, DeviceName: pair.DeviceName, PSK: pair.PSK,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var created struct {
+		ChatID string `json:"chat_id"`
+	}
+	if err := client.Call(ctx, "chat.new", map[string]string{"project_id": project.ID}, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ChatID == "" {
+		t.Fatal("chat.new returned no chat id")
+	}
+	if err := client.Call(ctx, "chat.open", map[string]string{"chat_id": created.ChatID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	botChatID := mobilehost.BotChatID(project.ID, project.ID)
+	var bot remote.BotRenameResult
+	if err := client.Call(ctx, "bot.rename", map[string]string{"chat_id": botChatID, "name": "Project helper"}, &bot); err != nil {
+		t.Fatal(err)
+	}
+	if bot.ChatID != botChatID || bot.Name != "Project helper" {
+		t.Fatalf("renamed bot = %+v", bot)
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("run exit = %d, stderr = %q", code, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not close with the paired client connected")
+	}
+	docs, err = localstore.OpenService(core.LocalDocsDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer docs.Close()
+	if chat, ok := docs.ChatMeta(created.ChatID); !ok || chat.ProjectID != project.ID || chat.HostID != docs.DeviceID() {
+		t.Fatalf("persisted chat = %+v, found = %v", chat, ok)
+	}
+	if chat, ok := docs.ChatMeta(bot.ChatID); !ok || chat.Title != bot.Name || core.ChatRoleOf(chat) != core.ChatRoleBot {
+		t.Fatalf("persisted bot chat = %+v, found = %v", chat, ok)
+	}
+	if seen := readMobileFile(t, mobile).Devices[0].LastSeen; seen == 0 {
+		t.Fatal("the authenticated device's last-seen time was not persisted")
+	}
 }
 
 // TestRunExitsOneWhenTheListenerCannotBind covers a host whose saved switch

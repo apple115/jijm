@@ -513,6 +513,9 @@ struct ChatSettingsModePayload: Codable, Equatable, Sendable {
 /// Projection of a chat's model, reasoning effort and permission mode, as
 /// pushed by `chat.settings` and returned by the setters.
 struct ChatSettingsPayload: Codable, Equatable, Sendable {
+    let engine: String
+    let engineName: String
+    let engines: [ChatSettingsChoicePayload]
     let model: String
     let modelName: String
     let modelsLoaded: Bool
@@ -531,6 +534,9 @@ struct ChatSettingsPayload: Codable, Equatable, Sendable {
     let modeError: String
 
     init(
+        engine: String = "",
+        engineName: String = "",
+        engines: [ChatSettingsChoicePayload] = [],
         model: String = "",
         modelName: String = "",
         modelsLoaded: Bool = false,
@@ -548,6 +554,9 @@ struct ChatSettingsPayload: Codable, Equatable, Sendable {
         modePending: Bool = false,
         modeError: String = ""
     ) {
+        self.engine = engine
+        self.engineName = engineName
+        self.engines = engines
         self.model = model
         self.modelName = modelName
         self.modelsLoaded = modelsLoaded
@@ -567,6 +576,8 @@ struct ChatSettingsPayload: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case engine, engines
+        case engineName = "engine_name"
         case model, models, effort, efforts, mode, modes
         case modelName = "model_name"
         case modelsLoaded = "models_loaded"
@@ -582,6 +593,9 @@ struct ChatSettingsPayload: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        engine = try container.decodeIfPresent(String.self, forKey: .engine) ?? ""
+        engineName = try container.decodeIfPresent(String.self, forKey: .engineName) ?? ""
+        engines = try container.decodeIfPresent([ChatSettingsChoicePayload].self, forKey: .engines) ?? []
         model = try container.decodeIfPresent(String.self, forKey: .model) ?? ""
         modelName = try container.decodeIfPresent(String.self, forKey: .modelName) ?? ""
         modelsLoaded = try container.decodeIfPresent(Bool.self, forKey: .modelsLoaded) ?? false

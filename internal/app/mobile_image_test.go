@@ -111,19 +111,19 @@ func TestMobileChatImageRefsAssistant(t *testing.T) {
 			// The first destination does not resolve, and the web address is
 			// never a local file. The surviving ref keeps its Markdown index.
 			Text:       "![missing](missing.png) ![shot](shot.png) ![web](https://example.com/x.png)",
-			FileOrigin: chatFileOrigin{chatID: c.meta.ID, target: filesTarget{root: dir}},
+			FileOrigin: chatFileOrigin{ChatID: c.meta.ID, Target: filesTarget{Root: dir}},
 		},
 		ChatItem{
 			ID:         "remote",
 			Kind:       ChatAssistant,
 			Text:       "![shot](shot.png)",
-			FileOrigin: chatFileOrigin{chatID: c.meta.ID, target: filesTarget{on: "box", root: dir}},
+			FileOrigin: chatFileOrigin{ChatID: c.meta.ID, Target: filesTarget{On: "box", Root: dir}},
 		},
 		ChatItem{
 			ID:         "unresolved",
 			Kind:       ChatAssistant,
 			Text:       "![shot](shot.png)",
-			FileOrigin: chatFileOrigin{chatID: c.meta.ID, err: "项目尚未加载"},
+			FileOrigin: chatFileOrigin{ChatID: c.meta.ID, Err: "项目尚未加载"},
 		},
 	)
 
@@ -177,7 +177,7 @@ func TestMobileChatImageAssistantFetch(t *testing.T) {
 		ID:         "a1",
 		Kind:       ChatAssistant,
 		Text:       "![missing](missing.png) ![shot](shot.png)",
-		FileOrigin: chatFileOrigin{chatID: c.meta.ID, target: filesTarget{root: dir}},
+		FileOrigin: chatFileOrigin{ChatID: c.meta.ID, Target: filesTarget{Root: dir}},
 	})
 
 	result, err := a.ChatImage(c.meta.ID, "a1", 1)
@@ -209,7 +209,7 @@ func TestMobileChatImageDownscalesLargePNG(t *testing.T) {
 		ID:         "a1",
 		Kind:       ChatAssistant,
 		Text:       "![big](big.png)",
-		FileOrigin: chatFileOrigin{chatID: c.meta.ID, target: filesTarget{root: dir}},
+		FileOrigin: chatFileOrigin{ChatID: c.meta.ID, Target: filesTarget{Root: dir}},
 	})
 
 	result, err := a.ChatImage(c.meta.ID, "a1", 0)
@@ -251,7 +251,7 @@ func TestMobileChatImageSizeCap(t *testing.T) {
 		ID:         "a1",
 		Kind:       ChatAssistant,
 		Text:       "![wide](wide.png)",
-		FileOrigin: chatFileOrigin{chatID: c.meta.ID, target: filesTarget{root: dir}},
+		FileOrigin: chatFileOrigin{ChatID: c.meta.ID, Target: filesTarget{Root: dir}},
 	})
 
 	result, err := a.ChatImage(c.meta.ID, "a1", 0)
@@ -281,13 +281,13 @@ func TestMobileChatImageErrors(t *testing.T) {
 			ID:         "remote",
 			Kind:       ChatAssistant,
 			Text:       "![shot](shot.png)",
-			FileOrigin: chatFileOrigin{chatID: c.meta.ID, target: filesTarget{on: "box", root: dir}},
+			FileOrigin: chatFileOrigin{ChatID: c.meta.ID, Target: filesTarget{On: "box", Root: dir}},
 		},
 		ChatItem{
 			ID:         "bad",
 			Kind:       ChatAssistant,
 			Text:       "![bad](bad.png)",
-			FileOrigin: chatFileOrigin{chatID: c.meta.ID, target: filesTarget{root: dir}},
+			FileOrigin: chatFileOrigin{ChatID: c.meta.ID, Target: filesTarget{Root: dir}},
 		},
 	)
 

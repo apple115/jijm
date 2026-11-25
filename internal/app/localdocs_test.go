@@ -28,6 +28,15 @@ func mustOpenLocalDocs(t *testing.T, dir string) *localDocsService {
 	return svc
 }
 
+// flushLocalDocs makes queued document writes durable so a test may read the
+// op logs from disk.
+func flushLocalDocs(t *testing.T, svc *localDocsService) {
+	t.Helper()
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+}
+
 func localProjectsVersion(t *testing.T, svc *localDocsService) uint64 {
 	t.Helper()
 	_, version, err := svc.DocGet(context.Background(), ProjectsDoc)
@@ -77,13 +86,28 @@ func readWorkspaceOpsFile(t *testing.T, dir string) []doc.Op {
 	return ops
 }
 
+func peerHostUpsert(t *testing.T, svc *localDocsService, hostID, name, kind string, ms int64) {
+	t.Helper()
+	const peer = "ffffffffffffffff"
+	op, err := doc.NewOp("workspace", peer, svc.WorkspaceDoc().VV[peer]+1,
+		doc.HLC{MS: time.Now().Add(2 * time.Minute).UnixMilli()}, "host.upsert", map[string]any{
+			"id": hostID, "name": name, "kind": kind, "last_seen_ms": ms,
+		})
+	if err != nil {
+		t.Fatalf("host.upsert op: %v", err)
+	}
+	if err := svc.ImportWorkspaceOps([]doc.Op{op}); err != nil {
+		t.Fatalf("host.upsert import: %v", err)
+	}
+}
+
 // projectRowHostID is one project's persisted host binding.
 func projectRowHostID(t *testing.T, svc *localDocsService, id string) string {
 	t.Helper()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	if project := svc.workspace.Projects[id]; project != nil {
-		return project.HostID
+	if ws := svc.WorkspaceDoc(); ws != nil {
+		if project := ws.Projects[id]; project != nil {
+			return project.HostID
+		}
 	}
 	return ""
 }
@@ -135,9 +159,7 @@ func TestAppendWorkspaceOpRejectsInvalidOpBeforeAppend(t *testing.T) {
 	svc := mustOpenLocalDocs(t, dir)
 	before := len(readWorkspaceOpsFile(t, dir))
 
-	svc.mu.Lock()
-	err := svc.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{})
-	svc.mu.Unlock()
+	err := svc.AppendWorkspaceOp("project.upsert", localProjectUpsert{})
 	if err == nil {
 		t.Fatal("an empty project.upsert id was accepted")
 	}
@@ -145,18 +167,15 @@ func TestAppendWorkspaceOpRejectsInvalidOpBeforeAppend(t *testing.T) {
 		t.Fatalf("invalid op reached the log: %d -> %d lines", before, after)
 	}
 
-	svc.mu.Lock()
-	err = svc.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{ID: "p1"})
-	svc.mu.Unlock()
+	err = svc.AppendWorkspaceOp("project.upsert", localProjectUpsert{ID: "p1"})
 	if err != nil {
 		t.Fatalf("valid project.upsert: %v", err)
 	}
+	flushLocalDocs(t, svc)
 	if after := len(readWorkspaceOpsFile(t, dir)); after != before+1 {
 		t.Fatalf("valid op lines = %d, want %d", after, before+1)
 	}
-	svc.mu.Lock()
-	project := svc.workspace.Projects["p1"]
-	svc.mu.Unlock()
+	project := svc.WorkspaceDoc().Projects["p1"]
 	if project == nil {
 		t.Fatal("valid project.upsert was not applied")
 	}
@@ -277,14 +296,11 @@ func TestLocalDocsProjectBindsLocalJijmHost(t *testing.T) {
 
 	// No host row is minted for the machine; the machine lives on the
 	// project row only.
-	svc.mu.Lock()
-	for id, host := range svc.workspace.Hosts {
+	for id, host := range svc.WorkspaceDoc().Hosts {
 		if host.Name == "studio" {
-			svc.mu.Unlock()
 			t.Fatalf("a synthetic host %q was minted for the hc machine", id)
 		}
 	}
-	svc.mu.Unlock()
 	if n := hostOpsNamed(t, dir, "studio"); n != 0 {
 		t.Fatalf("host.upsert rows naming the machine = %d, want none", n)
 	}
@@ -458,9 +474,7 @@ func TestLocalDocsMachineHostRowStaysInert(t *testing.T) {
 		ID: projectID, Name: "site", Machine: "studio", Path: "/srv/site", Created: 1762764000,
 	}})
 
-	svc.mu.Lock()
-	host := svc.workspace.Hosts[machineHostID]
-	svc.mu.Unlock()
+	host := svc.WorkspaceDoc().Hosts[machineHostID]
 	if host == nil || host.Name != "studio" {
 		t.Fatalf("the pre-existing machine row was changed: %+v", host)
 	}
@@ -547,41 +561,37 @@ func TestTouchLocalHostCoalescesAndRewritesOnIdentityChange(t *testing.T) {
 	if err := svc.TouchLocalHost(); err != nil {
 		t.Fatalf("TouchLocalHost inside the window: %v", err)
 	}
+	flushLocalDocs(t, svc)
 	if got := hostOpsNamed(t, dir, localHostname()); got != afterOpen {
 		t.Fatalf("host.upsert rows inside the window = %d, want %d", got, afterOpen)
 	}
 
 	// A row that lost the rename is corrected on the next touch instead of
 	// waiting for the window to expire.
-	svc.mu.Lock()
-	svc.workspace.Hosts[hostID].Name = "previous-name"
-	svc.mu.Unlock()
+	peerHostUpsert(t, svc, hostID, "previous-name", localDocsHostKind(), time.Now().UnixMilli())
 	if err := svc.TouchLocalHost(); err != nil {
 		t.Fatalf("TouchLocalHost after a rename: %v", err)
 	}
+	flushLocalDocs(t, svc)
 	if got := hostOpsNamed(t, dir, localHostname()); got != afterOpen+1 {
 		t.Fatalf("host.upsert rows after a renamed row = %d, want %d", got, afterOpen+1)
 	}
-	svc.mu.Lock()
-	name := svc.workspace.Hosts[hostID].Name
-	svc.mu.Unlock()
+	name := svc.WorkspaceDoc().Hosts[hostID].Name
 	if name != localHostname() {
 		t.Fatalf("host name after the rewrite = %q, want %q", name, localHostname())
 	}
 
 	// The kind is part of the identity, so the same rule covers it.
-	svc.mu.Lock()
-	svc.workspace.Hosts[hostID].Kind = "other-kind"
-	svc.mu.Unlock()
+	peerHostUpsert(t, svc, hostID, localHostname(), "other-kind", time.Now().UnixMilli())
+	beforeKind := hostOpsNamed(t, dir, localHostname())
 	if err := svc.TouchLocalHost(); err != nil {
 		t.Fatalf("TouchLocalHost after a kind change: %v", err)
 	}
-	if got := hostOpsNamed(t, dir, localHostname()); got != afterOpen+2 {
-		t.Fatalf("host.upsert rows after a changed kind = %d, want %d", got, afterOpen+2)
+	flushLocalDocs(t, svc)
+	if got := hostOpsNamed(t, dir, localHostname()); got != beforeKind+1 {
+		t.Fatalf("host.upsert rows after a changed kind = %d, want %d", got, beforeKind+1)
 	}
-	svc.mu.Lock()
-	kind := svc.workspace.Hosts[hostID].Kind
-	svc.mu.Unlock()
+	kind := svc.WorkspaceDoc().Hosts[hostID].Kind
 	if kind != localDocsHostKind() {
 		t.Fatalf("host kind after the rewrite = %q, want %q", kind, localDocsHostKind())
 	}
@@ -699,8 +709,8 @@ func TestLocalDocsDeleteChatRemovesDocument(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendChatItem: %v", err)
 	}
-	if err := svc.store.SaveChat(svc.chats[chatID]); err != nil {
-		t.Fatalf("SaveChat: %v", err)
+	if err := svc.SaveChatDoc(chatID); err != nil {
+		t.Fatalf("SaveChatDoc: %v", err)
 	}
 	snapshot := filepath.Join(dir, "chat-"+chatID+".snapshot.json")
 	ops := filepath.Join(dir, "chat-"+chatID+".ops.jsonl")
@@ -812,6 +822,9 @@ func TestLocalDocsClockRollback(t *testing.T) {
 	// loads it first and stamps the op above the chat's own HLCs.
 	if err := svc.SetChatItemText("abcdef01", "item-1", "after rollback"); err != nil {
 		t.Fatalf("SetChatItemText: %v", err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
 	}
 	var chatLatest doc.Op
 	for _, op := range readChatOpsFile(t, dir, "abcdef01") {
@@ -1095,7 +1108,9 @@ func TestLocalDocsChatAutoTitleRoundTrip(t *testing.T) {
 		t.Fatal("ChatTitle reported a chat this document does not hold")
 	}
 
-	// The persisted op carries the flag for the new row.
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
 	created := false
 	for _, op := range readWorkspaceOpsFile(t, dir) {
 		if op.Type != "chat.upsert" {

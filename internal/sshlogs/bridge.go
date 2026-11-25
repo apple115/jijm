@@ -26,10 +26,17 @@ type Resource struct {
 	PasswordFile   string   `json:"password_file"`
 	Projects       []string `json:"project_ids"`
 	Sources        map[string]Source
+	Docker         DockerPolicy `json:"docker,omitempty"`
 	Disabled       bool
 	MaxLines       int `json:"max_lines,omitempty"`
 	MaxOutputKiB   int `json:"max_output_kib,omitempty"`
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+}
+
+// Active reports whether the resource is enabled and grants at least one
+// read-only capability (Docker or log sources).
+func (r Resource) Active() bool {
+	return !r.Disabled && (len(r.Sources) > 0 || r.Docker.Enabled)
 }
 
 func resourcesFor(filename, project string) (map[string]Resource, error) {
@@ -38,7 +45,7 @@ func resourcesFor(filename, project string) (map[string]Resource, error) {
 		return nil, err
 	}
 	for id, r := range resources {
-		if !validAlias(id) || r.Disabled || len(r.Sources) == 0 {
+		if !validAlias(id) || !r.Active() {
 			delete(resources, id)
 		}
 	}
@@ -98,58 +105,168 @@ func StartBridge(ctx context.Context, filename, project, chat string, allowed fu
 func runTool(ctx context.Context, filename, project string, tool ToolCall) (string, error) {
 	resources, err := resourcesFor(filename, project)
 	if err != nil {
-		return "", errors.New("cannot load the project's SSH log resources")
+		return "", errors.New("cannot load the project's SSH resources")
 	}
-	if tool.Name == "list_sources" {
-		catalog := make(map[string][]string, len(resources))
+	switch tool.Name {
+	case "list_sources":
+		type targetCatalog struct {
+			Sources  []string      `json:"sources,omitempty"`
+			Docker   *DockerPolicy `json:"docker,omitempty"`
+			MaxLines int           `json:"max_lines"`
+		}
+		catalog := make(map[string]targetCatalog, len(resources))
 		for target, r := range resources {
+			entry := targetCatalog{MaxLines: r.maxLines()}
 			for source := range r.Sources {
 				if validAlias(source) {
-					catalog[target] = append(catalog[target], source)
+					entry.Sources = append(entry.Sources, source)
 				}
 			}
-			slices.Sort(catalog[target])
+			slices.Sort(entry.Sources)
+			if r.Docker.Enabled {
+				dp := r.Docker
+				entry.Docker = &dp
+			}
+			catalog[target] = entry
 		}
 		data, _ := json.Marshal(catalog)
 		return string(data), nil
-	}
-	if tool.Name != "query_logs" {
-		return "", errors.New("unknown log tool")
-	}
-	var args struct {
-		Target string
-		Query  string
-	}
-	if json.Unmarshal(tool.Arguments, &args) != nil {
-		return "", errors.New("invalid query arguments")
-	}
-	resource := resources[args.Target]
-	query, err := ParseQuery(args.Query, resource.maxLines())
-	if err != nil {
-		return "", err
-	}
-	source, ok := resource.Sources[query.Source]
-	if !ok {
-		return "", errSourceDenied
-	}
-	password, err := readPassword(resource.PasswordFile)
-	if err != nil {
-		return "", err
-	}
-	result, err := Read(ctx, resource.Target, password, source, query, resource.timeout(), resource.maxOutputKiB()<<10)
-	if err != nil {
-		return "", err
-	}
-	latest, err := resourcesFor(filename, project)
-	if err != nil || !reflect.DeepEqual(latest[args.Target], resource) {
-		return "", errors.New("SSH log resource changed while the query was running")
-	}
 
-	data, err := json.Marshal(result)
-	if err != nil {
-		return "", fmt.Errorf("encode log result: %w", err)
+	case "query_logs":
+		var args struct {
+			Target string
+			Query  string
+		}
+		if json.Unmarshal(tool.Arguments, &args) != nil {
+			return "", errors.New("invalid query arguments")
+		}
+		resource, exists := resources[args.Target]
+		if !exists {
+			return "", errSourceDenied
+		}
+		query, err := ParseQuery(args.Query, resource.maxLines())
+		if err != nil {
+			return "", err
+		}
+		source, ok := resource.Sources[query.Source]
+		if !ok {
+			return "", errSourceDenied
+		}
+		password, err := readPassword(resource.PasswordFile)
+		if err != nil {
+			return "", err
+		}
+		result, err := Read(ctx, resource.Target, password, source, query, resource.timeout(), resource.maxOutputKiB()<<10)
+		if err != nil {
+			return "", err
+		}
+		latest, err := resourcesFor(filename, project)
+		if err != nil || !reflect.DeepEqual(latest[args.Target], resource) {
+			return "", errors.New("SSH resource changed while the query was running")
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return "", fmt.Errorf("encode log result: %w", err)
+		}
+		return string(data), nil
+
+	case "docker_ps":
+		var args struct {
+			Target string `json:"target"`
+		}
+		if json.Unmarshal(tool.Arguments, &args) != nil || !validAlias(args.Target) {
+			return "", errors.New("invalid docker_ps arguments")
+		}
+		resource, exists := resources[args.Target]
+		if !exists {
+			return "", errSourceDenied
+		}
+		if !resource.Docker.Enabled {
+			return "", errDockerDenied
+		}
+		password, err := readPassword(resource.PasswordFile)
+		if err != nil {
+			return "", err
+		}
+		containers, err := ListContainers(ctx, resource.Target, password, resource.Docker, resource.timeout())
+		if err != nil {
+			return "", err
+		}
+		latest, err := resourcesFor(filename, project)
+		if err != nil || !reflect.DeepEqual(latest[args.Target], resource) {
+			return "", errors.New("SSH resource changed while the query was running")
+		}
+		data, err := json.Marshal(containers)
+		if err != nil {
+			return "", fmt.Errorf("encode containers: %w", err)
+		}
+		return string(data), nil
+
+	case "docker_logs":
+		var args struct {
+			Target    string `json:"target"`
+			Container string `json:"container"`
+			Lines     int    `json:"lines"`
+			Offset    int    `json:"offset"`
+			Since     string `json:"since"`
+			Until     string `json:"until"`
+			Contains  string `json:"contains"`
+		}
+		if json.Unmarshal(tool.Arguments, &args) != nil || !validAlias(args.Target) {
+			return "", errors.New("invalid docker_logs arguments")
+		}
+		resource, exists := resources[args.Target]
+		if !exists {
+			return "", errSourceDenied
+		}
+		if !resource.Docker.Enabled {
+			return "", errDockerDenied
+		}
+		if !resource.Docker.AllowsContainer(args.Container) {
+			return "", errContainerDenied
+		}
+		lines := args.Lines
+		if lines == 0 {
+			lines = min(200, resource.maxLines())
+		}
+		if lines < 1 || lines > resource.maxLines() {
+			return "", fmt.Errorf("lines must be between 1 and %d", resource.maxLines())
+		}
+		if args.Offset < 0 || args.Offset >= resource.maxLines() {
+			return "", fmt.Errorf("offset must be between 0 and %d", resource.maxLines()-1)
+		}
+		if args.Contains != "" && !resource.Docker.Filter {
+			return "", errFilterDenied
+		}
+		password, err := readPassword(resource.PasswordFile)
+		if err != nil {
+			return "", err
+		}
+		result, err := ReadDockerLogs(ctx, resource.Target, password, resource.Docker, DockerLogQuery{
+			Container: args.Container,
+			Lines:     lines,
+			ScanLines: resource.maxLines(),
+			Offset:    args.Offset,
+			Since:     strings.TrimSpace(args.Since),
+			Until:     strings.TrimSpace(args.Until),
+			Contains:  args.Contains,
+		}, resource.timeout(), resource.maxOutputKiB()<<10)
+		if err != nil {
+			return "", err
+		}
+		latest, err := resourcesFor(filename, project)
+		if err != nil || !reflect.DeepEqual(latest[args.Target], resource) {
+			return "", errors.New("SSH resource changed while the query was running")
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return "", fmt.Errorf("encode docker log result: %w", err)
+		}
+		return string(data), nil
+
+	default:
+		return "", errors.New("unknown SSH tool")
 	}
-	return string(data), nil
 }
 
 func readPassword(filename string) (string, error) {
@@ -186,7 +303,7 @@ func bridgeHandler(filename, project, chat, token string, allowed func(context.C
 			http.Error(w, "invalid tool request", http.StatusBadRequest)
 			return
 		}
-		if tool.Name != "query_logs" {
+		if tool.Name == "list_sources" {
 			if !allowed(r.Context()) {
 				http.Error(w, "project session is no longer authorized", http.StatusForbidden)
 				return

@@ -16,10 +16,10 @@ const otherHostTestID = "bbbbbbbbbbbbbbbb"
 // workspaceChatHostID is one chat row's persisted host binding.
 func workspaceChatHostID(t *testing.T, svc *localDocsService, id string) string {
 	t.Helper()
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	if chat := svc.workspace.Chats[id]; chat != nil {
-		return chat.HostID
+	if ws := svc.WorkspaceDoc(); ws != nil {
+		if chat := ws.Chats[id]; chat != nil {
+			return chat.HostID
+		}
 	}
 	return ""
 }
@@ -69,6 +69,7 @@ func TestRebindChatHostWritesRow(t *testing.T) {
 	if c.meta.Host != "" {
 		t.Fatalf("chat Host after local rebind = %q, want empty", c.meta.Host)
 	}
+	flushLocalDocs(t, svc)
 	op, ok := workspaceChatOpFor(t, dir, c.meta.ID)
 	if !ok || op.HostID == nil || *op.HostID != svc.DeviceID() {
 		t.Fatalf("chat.upsert = %+v, found %v; want host %q", op, ok, svc.DeviceID())
@@ -85,6 +86,7 @@ func TestRebindChatHostWritesRow(t *testing.T) {
 		t.Fatalf("chat binding after remote rebind = (%q, %q), want (%q, VPS)",
 			c.meta.HostID, c.meta.Host, remoteHostTestID)
 	}
+	flushLocalDocs(t, svc)
 	op, ok = workspaceChatOpFor(t, dir, c.meta.ID)
 	if !ok || op.HostID == nil || *op.HostID != remoteHostTestID {
 		t.Fatalf("chat.upsert = %+v, found %v; want host %q", op, ok, remoteHostTestID)
@@ -119,6 +121,7 @@ func TestRebindProjectHostMovesProjectAndItsOwnChats(t *testing.T) {
 		ID: "12345678", Name: "proj", Path: "/srv/proj",
 	}})
 
+	flushLocalDocs(t, svc)
 	ownOps := workspaceChatOpCount(t, dir, "abcdef41")
 	elsewhereOps := workspaceChatOpCount(t, dir, "abcdef42")
 	otherProjectOps := workspaceChatOpCount(t, dir, "abcdef43")
@@ -131,6 +134,7 @@ func TestRebindProjectHostMovesProjectAndItsOwnChats(t *testing.T) {
 	}
 
 	a.rebindProjectHost("12345678", remoteHostTestID)
+	flushLocalDocs(t, svc)
 
 	op, ok := workspaceProjectOpFor(t, dir, "12345678")
 	if !ok || op.HostID == nil || *op.HostID != remoteHostTestID {
@@ -191,6 +195,7 @@ func TestNewChatAfterProjectRebindInheritsNewHost(t *testing.T) {
 		t.Fatalf("new chat = (%q, %q), want project 12345678 on host %q",
 			c.meta.ProjectID, c.meta.HostID, remoteHostTestID)
 	}
+	flushLocalDocs(t, svc)
 	op, ok := workspaceChatOpFor(t, dir, c.meta.ID)
 	if !ok || op.HostID == nil || *op.HostID != remoteHostTestID {
 		t.Fatalf("chat.upsert = %+v, found %v; want host %q", op, ok, remoteHostTestID)

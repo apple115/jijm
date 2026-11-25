@@ -124,7 +124,7 @@ func TestServerChatSettersRejectUnknownValues(t *testing.T) {
 	}{
 		{"chat.set_effort", "turbo"},
 		{"chat.set_effort", "HIGH"},
-		{"chat.set_permission", "bypassPermissions"},
+		{"chat.set_permission", "turbo"},
 		{"chat.set_permission", ""},
 	}
 	for _, tc := range cases {

@@ -56,6 +56,18 @@ func (a *App) trackNotificationTurn(c *chatState, m claude.Message) {
 	a.notifications.turns[c.meta.ID] = turn
 }
 
+func (a *App) clearNotificationTurn(c *chatState) {
+	if c == nil || a.notifications.turns == nil {
+		return
+	}
+	turn, ok := a.notifications.turns[c.meta.ID]
+	if !ok || !turn.active {
+		return
+	}
+	turn.active = false
+	a.notifications.turns[c.meta.ID] = turn
+}
+
 func (a *App) notifyTurnEnd(c *chatState, failed bool) {
 	if c == nil {
 		return

@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
-
 	"jijm/internal/claude"
 	"jijm/internal/remote"
 )
@@ -20,10 +18,8 @@ var permissionModeChoices = []string{"auto", "bypassPermissions"}
 
 // Permission card states. They are in-memory only and never persisted.
 const (
-	permissionPending  = "pending"
 	permissionAllowed  = "allowed"
 	permissionDenied   = "denied"
-	permissionExpired  = "expired"
 	permissionAnswered = "answered"
 )
 
@@ -245,6 +241,47 @@ func (a *App) onPermissionMode(c *chatState, m claude.Message) {
 	}
 }
 
+// onPermissionRequest appends one interactive approval card for a tool call
+// waiting on the current sidecar generation.
+func (a *App) onPermissionRequest(c *chatState, m claude.Message) {
+	if c == nil || m.RequestID <= 0 {
+		return
+	}
+	var payload struct {
+		ToolName string          `json:"tool_name"`
+		Input    json.RawMessage `json:"input"`
+		Note     string          `json:"note"`
+		Reason   string          `json:"reason"`
+	}
+	if len(m.Payload) > 0 {
+		_ = json.Unmarshal(m.Payload, &payload)
+	}
+	toolName := strings.TrimSpace(payload.ToolName)
+	if toolName == "" {
+		toolName = "tool"
+	}
+	note := strings.TrimSpace(payload.Note)
+	if note == "" {
+		note = strings.TrimSpace(payload.Reason)
+	}
+	detail := permissionInputDetail(toolName, payload.Input)
+	id := permissionCardID(c.generation, m.RequestID)
+	for i := range c.items {
+		if c.items[i].ID == id {
+			return
+		}
+	}
+	a.appendChatItem(c, ChatItem{
+		ID:              id,
+		Kind:            ChatPermission,
+		ToolName:        toolName,
+		ToolDetail:      detail,
+		PermissionID:    m.RequestID,
+		PermissionState: permissionPending,
+		PermissionNote:  note,
+	})
+}
+
 // permissionInputDetail is what a card shows of a tool call: the command for
 // Bash, the path for file tools, pattern/path for search, url for WebFetch,
 // and otherwise compact JSON. Line breaks are kept so a multi-line command
@@ -257,19 +294,31 @@ func permissionInputDetail(tool string, input json.RawMessage) string {
 	}
 	detail := ""
 	switch tool {
-	case "Bash":
+	case "Bash", "run_command":
 		var v struct {
-			Command string `json:"command"`
+			Command     string `json:"command"`
+			CommandLine string `json:"CommandLine"`
 		}
 		if json.Unmarshal(input, &v) == nil {
 			detail = v.Command
+			if detail == "" {
+				detail = v.CommandLine
+			}
 		}
-	case "Read", "Write", "Edit", "NotebookEdit":
+	case "Read", "Write", "Edit", "NotebookEdit", "read_file", "write_file", "edit_file":
 		var v struct {
 			FilePath string `json:"file_path"`
+			Path     string `json:"Path"`
+			PathLow  string `json:"path"`
 		}
 		if json.Unmarshal(input, &v) == nil {
 			detail = v.FilePath
+			if detail == "" {
+				detail = v.Path
+			}
+			if detail == "" {
+				detail = v.PathLow
+			}
 		}
 	case "Glob", "Grep":
 		var v struct {
@@ -318,12 +367,8 @@ func firstPendingPrompt(c *chatState) (ChatItem, bool) {
 	if c == nil {
 		return ChatItem{}, false
 	}
-	for _, item := range c.items {
-		if item.Kind == ChatPermission && item.PermissionState == permissionPending {
-			return item, true
-		}
-	}
-	return ChatItem{}, false
+	f := c.itemFacts()
+	return f.pending, f.hasPending
 }
 
 // firstPendingPermission returns the oldest approval card (never a question
@@ -333,13 +378,8 @@ func firstPendingPermission(c *chatState) (ChatItem, bool) {
 	if c == nil {
 		return ChatItem{}, false
 	}
-	for _, item := range c.items {
-		if item.Kind == ChatPermission && item.PermissionState == permissionPending &&
-			len(item.Questions) == 0 {
-			return item, true
-		}
-	}
-	return ChatItem{}, false
+	f := c.itemFacts()
+	return f.pendingPermission, f.hasPendingPermission
 }
 
 // answerPendingPermission answers exactly one card, the oldest approval in
@@ -534,74 +574,4 @@ func permissionStateName(state string) string {
 	default:
 		return "等待回答"
 	}
-}
-
-// permissionMessage is the in-chat approval card: no modal, no persistent
-// rule, one decision for this call.
-func (a *App) permissionMessage(c *ui.Context, item ChatItem) {
-	if len(item.Questions) > 0 {
-		a.questionMessage(c, item)
-		return
-	}
-	t := c.Theme()
-	state := item.PermissionState
-	if state == "" {
-		state = permissionPending
-	}
-	border := t.Warning
-	switch state {
-	case permissionAllowed:
-		border = t.Success
-	case permissionDenied, permissionExpired:
-		border = t.Border
-	}
-	chat := a.active()
-	ui.Row(c).Children(func() {
-		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Padding(10, 12).Radius(10).
-			Background(t.Surface).BorderWidth(0.5).BorderColor(border).Gap(6).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconLock).FontSize(12).TextColor(t.Warning)
-				ui.Text(c, "Claude 请求权限").FontSize(textSize(textInterface, 0)).TextColor(t.Text).Grow(1).SingleLine()
-				ui.Text(c, permissionStateName(state)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
-			})
-			ui.Text(c, item.ToolName).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.TextMuted).SingleLine()
-			if item.ToolDetail != "" {
-				// The whole input is what gets approved. Six lines fit a real
-				// command without turning the card into a wall; the tooltip
-				// and selection carry the rest.
-				ui.Text(c, item.ToolDetail).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.Text).
-					MaxLines(6).Selectable().Label("permission input").Tooltip(item.ToolDetail)
-			}
-			if item.PermissionNote != "" {
-				ui.Text(c, item.PermissionNote).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-					SingleLine().Tooltip(item.PermissionNote)
-			}
-			if item.PermissionError != "" {
-				ui.Text(c, item.PermissionError).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine()
-			}
-			if state != permissionPending {
-				return
-			}
-			ui.Row(c).Gap(6).Children(func() {
-				allow := ui.ButtonBase(c.Key("permission allow "+strconv.Itoa(item.PermissionID))).KeepFocus().Padding(5, 10).Radius(6).
-					Label("permission allow").Tooltip("仅允许这一次调用，不创建持久规则")
-				allow.Children(func() { ui.Text(c, "允许一次").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
-				if allow.Hovered() {
-					allow.Background(t.SurfaceHover)
-				}
-				if allow.Clicked() {
-					a.decidePermission(chat, item, true)
-				}
-				deny := ui.ButtonBase(c.Key("permission deny "+strconv.Itoa(item.PermissionID))).KeepFocus().Padding(5, 10).Radius(6).
-					Label("permission deny").Tooltip("拒绝这次调用，Claude 会收到拒绝原因")
-				deny.Children(func() { ui.Text(c, "拒绝").FontSize(textSize(textInterface, 0)).TextColor(t.Danger) })
-				if deny.Hovered() {
-					deny.Background(t.SurfaceHover)
-				}
-				if deny.Clicked() {
-					a.decidePermission(chat, item, false)
-				}
-			})
-		})
-	})
 }

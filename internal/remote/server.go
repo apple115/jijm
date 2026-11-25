@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,7 +175,24 @@ type Config struct {
 	HostKind    string
 	// Logf receives connection diagnostics. It is optional; nil discards them.
 	// Callers must never pass PSK or certificate material.
-	Logf func(format string, args ...any)
+	Logf              func(format string, args ...any)
+	PublishSource     func() PublishSource
+	OnPublishInterest func()
+	OnDeviceSeen      func()
+}
+
+type PublishSource interface {
+	Snapshot() Snapshot
+	Chat(chatID string) (ChatSnapshot, error)
+	ChatSettings(chatID string) (ChatSettings, error)
+	Terminal(runID string) (TerminalText, bool)
+	RequestTerminal(runID string)
+	ShellState() ShellStatusResult
+	ShellText() ShellTextResult
+}
+
+type publishFrames interface {
+	Frame(connID, runID string) (ShellFrame, bool)
 }
 
 // Backend is implemented by the desktop App. Except for the Git and Files
@@ -191,6 +209,7 @@ type Backend interface {
 	SetChatModel(chatID, value string) error
 	SetChatEffort(chatID, value string) error
 	SetChatPermission(chatID, value string) error
+	SetChatEngine(chatID, value string) error
 	SubscribeChat(chatID string) error
 	Send(chatID, text, itemID string, images []ChatImageUpload) error
 	NewChat(projectID string) (string, error)
@@ -306,6 +325,22 @@ type ChatBtwBackend interface {
 	CloseChatBtw(chatID string) error
 }
 
+type ChatVersionBackend interface {
+	ChatVersion(chatID string) uint64
+}
+
+type chatCaptureBackend interface {
+	CaptureChat(chatID string) (ChatSnapshot, func([]ChatItem), error)
+}
+
+func captureChat(backend PublishSource, chatID string) (ChatSnapshot, func([]ChatItem), error) {
+	if capturer, ok := backend.(chatCaptureBackend); ok {
+		return capturer.CaptureChat(chatID)
+	}
+	chat, err := backend.Chat(chatID)
+	return chat, nil, err
+}
+
 // ShellBackend is implemented by a Backend that can stream the personal
 // shell's terminal itself instead of its plain text. It is optional: a host
 // without it answers shell.attach with unsupported, and a lockstep client
@@ -355,7 +390,7 @@ type RunTerminalBackend interface {
 // effortChoices and permissionModeChoices; the wire rejects anything else.
 var (
 	effortValues         = []string{"", "low", "medium", "high", "xhigh", "max"}
-	permissionModeValues = []string{"dontAsk", "default", "acceptEdits", "plan", "auto"}
+	permissionModeValues = []string{"dontAsk", "default", "acceptEdits", "plan", "auto", "bypassPermissions"}
 )
 
 func validEffortValue(value string) bool {
@@ -374,6 +409,15 @@ func validPermissionModeValue(value string) bool {
 		}
 	}
 	return false
+}
+
+func validEngineValue(value string) bool {
+	switch value {
+	case "claude", "agy", "codex":
+		return true
+	default:
+		return false
+	}
 }
 
 // validChatItemID accepts a phone's document item id: a bounded, printable
@@ -674,10 +718,11 @@ type Server struct {
 	backend Backend
 	post    func(func())
 
-	mu    sync.Mutex
-	ln    *quic.Listener
-	addr  net.Addr
-	conns map[*conn]struct{}
+	mu          sync.Mutex
+	ln          *quic.Listener
+	addr        net.Addr
+	conns       map[*conn]struct{}
+	connChanges chan struct{}
 	// quicConns are the live QUIC connections. Streams close themselves, so
 	// Stop closes the transports through this set instead.
 	quicConns            map[*quic.Conn]struct{}
@@ -759,6 +804,7 @@ func New(cfg Config, backend Backend, post func(func())) *Server {
 		backend:        backend,
 		post:           post,
 		conns:          map[*conn]struct{}{},
+		connChanges:    make(chan struct{}, 1),
 		devices:        append([]Device(nil), cfg.Devices...),
 		handshakeTimes: map[string][]time.Time{},
 		nonces:         map[string][]nonceRecord{},
@@ -913,6 +959,15 @@ func (s *Server) Connected() int {
 	return len(s.conns)
 }
 
+func (s *Server) ConnectionChanges() <-chan struct{} { return s.connChanges }
+
+func (s *Server) signalConnectionChange() {
+	select {
+	case s.connChanges <- struct{}{}:
+	default:
+	}
+}
+
 // SetDevices replaces the paired device list and closes the connections of
 // devices that are no longer paired. A removed phone must lose access at
 // once, not at its next handshake.
@@ -1060,19 +1115,101 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 // Publish pushes changed state to every connection. Call it on the UI thread
 // at most 10 times per second.
 func (s *Server) Publish() {
+	s.FlushPublish(s.CollectPublish())
+}
+
+// PublishBatch is one publish tick's backend reads. CollectPublish takes them
+// on the UI thread; FlushPublish encodes, seals and queues them, so the
+// expensive half can run on a background goroutine.
+type PublishBatch struct {
+	now      time.Time
+	snapshot Snapshot
+	targets  []publishTarget
+}
+
+type chatSubscription struct {
+	id         string
+	version    uint64
+	generation uint64
+}
+
+type publishTarget struct {
+	conn          *conn
+	resync        bool
+	watch         chatSubscription
+	settings      *ChatSettings
+	commands      *ChatCommandsResult
+	btw           *ChatBtwState
+	chat          *ChatSnapshot
+	resolveImages func([]ChatItem)
+	terminal      *terminalPublish
+	shell         *shellPublish
+	frames        []framePublish
+}
+
+type terminalPublish struct {
+	runID  string
+	text   TerminalText
+	resync bool
+}
+
+type shellPublish struct {
+	shell    ShellTextResult
+	resync   bool
+	attached bool
+}
+
+type terminalAttachment struct {
+	runID       string
+	lastFrameAt time.Time
+}
+
+type framePublish struct {
+	attachment *terminalAttachment
+	frame      ShellFrame
+}
+
+func (s *Server) PublishesOffOwner() bool { return s.cfg.PublishSource != nil }
+
+func (s *Server) NotifiesDeviceSeen() bool { return s.cfg.OnDeviceSeen != nil }
+
+func (s *Server) PublishChatIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := make(map[string]bool)
+	var ids []string
+	for c := range s.conns {
+		id := c.chatState().id
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (s *Server) CollectPublish() *PublishBatch {
 	if s == nil {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	if s.closed || s.backend == nil || len(s.conns) == 0 {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	conns := make([]*conn, 0, len(s.conns))
 	for c := range s.conns {
 		conns = append(conns, c)
 	}
+	backend := s.backend
 	s.mu.Unlock()
+	var source PublishSource = backend
+	if s.cfg.PublishSource != nil {
+		source = s.cfg.PublishSource()
+		if source == nil {
+			return nil
+		}
+	}
 
 	// A connection inserted before its handshake has no codec yet. Skipping
 	// it leaves its resync flag set, so the first tick after readiness still
@@ -1086,12 +1223,61 @@ func (s *Server) Publish() {
 	}
 	conns = ready
 	if len(conns) == 0 {
-		return
+		return nil
 	}
 
-	snapshot := s.backend.Snapshot()
-	commandsBackend, hasCommands := s.backend.(ChatCommandsBackend)
-	btwBackend, hasBtw := s.backend.(ChatBtwBackend)
+	batch := &PublishBatch{now: time.Now(), snapshot: source.Snapshot()}
+	commandsBackend, _ := source.(interface {
+		ChatCommandsSnapshot(string) (ChatCommandsResult, error)
+	})
+	btwBackend, _ := source.(interface {
+		ChatBtwSnapshot(string) (ChatBtwState, error)
+	})
+	frames, _ := source.(publishFrames)
+	if frames == nil && s.cfg.PublishSource == nil {
+		frames, _ = TerminalSessions(backend)
+	}
+	batch.targets = make([]publishTarget, 0, len(conns))
+	for _, c := range conns {
+		t := publishTarget{conn: c, resync: c.takeResync(), watch: c.chatState()}
+		if chatID := t.watch.id; chatID != "" && publishChatCurrent(source, t, s.cfg.PublishSource != nil) {
+			if settings, err := source.ChatSettings(chatID); err == nil {
+				t.settings = &settings
+			}
+			if commandsBackend != nil {
+				if commands, err := commandsBackend.ChatCommandsSnapshot(chatID); err == nil {
+					t.commands = &commands
+				}
+			}
+			if btwBackend != nil {
+				if btw, err := btwBackend.ChatBtwSnapshot(chatID); err == nil {
+					t.btw = &btw
+				}
+			}
+			if t.resync || !chatVersionUnchanged(source, chatID, t.watch.version) {
+				if chat, resolveImages, err := captureChat(source, chatID); err == nil && (t.resync || chat.Version != t.watch.version) {
+					t.chat = &chat
+					t.resolveImages = resolveImages
+				}
+			}
+		}
+		t.terminal = c.collectTerminal(source, batch.now, t.resync)
+		t.shell = c.collectShell(source, batch.now, t.resync)
+		if frames != nil {
+			t.frames = c.collectTerminalFrames(frames, batch.now)
+		}
+		batch.targets = append(batch.targets, t)
+	}
+	return batch
+}
+
+// FlushPublish encodes and sends one collected batch. It is safe to call off
+// the UI thread and must be serialized with any other flush.
+func (s *Server) FlushPublish(batch *PublishBatch) {
+	if s == nil || batch == nil {
+		return
+	}
+	snapshot := batch.snapshot
 	chatsFrame, chatsChanged := s.listFrame(&s.lastChats, "chats", chatsEvent{
 		Version: snapshot.Version, Chats: nonNilChats(snapshot.Chats),
 	})
@@ -1101,51 +1287,161 @@ func (s *Server) Publish() {
 	projectsFrame, projectsChanged := s.listFrame(&s.lastProjects, "projects", projectsEvent{
 		Version: snapshot.Version, Projects: nonNilProjects(snapshot.Projects),
 	})
-	now := time.Now()
-	for _, c := range conns {
-		resync := c.takeResync()
-		if resync || chatsChanged {
+	for _, t := range batch.targets {
+		c := t.conn
+		if t.resync || chatsChanged {
 			c.pushRaw(chatsFrame)
 		}
-		if resync || runsChanged {
+		if t.resync || runsChanged {
 			c.pushRaw(runsFrame)
 		}
-		if resync || projectsChanged {
+		if t.resync || projectsChanged {
 			c.pushRaw(projectsFrame)
 		}
-		if chatID, version := c.chatState(); chatID != "" {
-			// Settings are cheap enough to read every tick; only a change
-			// from what this connection last received becomes an event.
-			// They go before the chat projection so a resync's extra settings
-			// push never trails a chat.delta the client is merging.
-			if settings, err := s.backend.ChatSettings(chatID); err == nil {
-				c.pushSettings(chatID, settings, resync)
-			}
-			// Slash commands are the host's in-memory discovery state, so
-			// reading them every tick is as cheap as the settings. Publish
-			// never triggers discovery: only chat.commands does that, on its
-			// own goroutine.
-			if hasCommands {
-				if commands, err := commandsBackend.ChatCommandsSnapshot(chatID); err == nil {
-					c.pushChatCommands(chatID, commands, resync)
-				}
-			}
-			if hasBtw {
-				if btw, err := btwBackend.ChatBtwSnapshot(chatID); err == nil {
-					c.pushChatBtw(chatID, btw, resync)
-				}
-			}
-			if chat, err := s.backend.Chat(chatID); err == nil && (resync || chat.Version != version) {
-				c.setChat(chatID, chat.Version)
-				s.pushChatUpdate(c, chatID, chat)
-			}
-		}
-		c.publishTerminal(s.backend, now, resync)
-		c.publishShell(s.backend, now, resync)
-		if sessions, ok := TerminalSessions(s.backend); ok {
-			c.publishTerminalFrames(sessions, now)
+		s.flushChat(t)
+		c.flushTerminal(t.terminal, batch.now)
+		c.flushShell(t.shell, batch.now)
+		for _, frame := range t.frames {
+			c.flushTerminalFrame(frame)
 		}
 	}
+}
+
+func (s *Server) flushChat(t publishTarget) {
+	if t.watch.id == "" {
+		return
+	}
+	c := t.conn
+	chatID := t.watch.id
+	var chat ChatSnapshot
+	if t.chat != nil {
+		chat = completeChatSnapshot(chatID, *t.chat, t.resolveImages)
+	}
+	c.chatSendMu.Lock()
+	defer c.chatSendMu.Unlock()
+	if c.chatState() != t.watch {
+		return
+	}
+	if t.settings != nil {
+		c.pushSettings(chatID, *t.settings, t.resync)
+	}
+	if t.commands != nil {
+		c.pushChatCommands(chatID, *t.commands, t.resync)
+	}
+	if t.btw != nil {
+		c.pushChatBtw(chatID, *t.btw, t.resync)
+	}
+	if t.chat != nil {
+		s.pushChatUpdate(c, chatID, chat)
+		c.mu.Lock()
+		c.chatWatch.version = chat.Version
+		c.mu.Unlock()
+	}
+}
+
+func (c *conn) collectTerminal(backend PublishSource, now time.Time, resync bool) *terminalPublish {
+	c.mu.Lock()
+	runID := c.runID
+	due := resync || now.Sub(c.lastTerminalAt) >= terminalPushInterval
+	c.mu.Unlock()
+	if runID == "" || !due {
+		return nil
+	}
+	backend.RequestTerminal(runID)
+	text, _ := backend.Terminal(runID)
+	return &terminalPublish{runID: runID, text: text, resync: resync}
+}
+
+func (c *conn) flushTerminal(p *terminalPublish, now time.Time) {
+	if p == nil {
+		return
+	}
+	c.mu.Lock()
+	c.lastTerminalAt = now
+	changed := p.text.Text != c.lastTerminalText
+	if changed {
+		c.lastTerminalText = p.text.Text
+	}
+	c.mu.Unlock()
+	if changed || p.resync {
+		c.pushEvent("terminal", terminalEvent{RunID: p.runID, TerminalText: p.text})
+	}
+}
+
+func (c *conn) collectShell(backend PublishSource, now time.Time, resync bool) *shellPublish {
+	c.mu.Lock()
+	watched := c.shellWatched
+	_, attached := c.termAttached[shellRunID]
+	due := resync || now.Sub(c.lastShellAt) >= shellPushInterval
+	c.mu.Unlock()
+	if !watched || !due {
+		return nil
+	}
+	var shell ShellTextResult
+	if attached {
+		shell.ShellStatusResult = backend.ShellState()
+		shell.AtMS = now.UnixMilli()
+	} else {
+		shell = backend.ShellText()
+	}
+	return &shellPublish{shell: shell, resync: resync, attached: attached}
+}
+
+func (c *conn) flushShell(p *shellPublish, now time.Time) {
+	if p == nil {
+		return
+	}
+	sig := shellStatusSig(p.shell.ShellStatusResult)
+	c.mu.Lock()
+	changed := sig != c.lastShellSig
+	if !p.attached {
+		changed = changed || p.shell.Text != c.lastShellText
+	}
+	c.lastShellAt = now
+	if changed {
+		c.lastShellText = p.shell.Text
+		c.lastShellSig = sig
+	}
+	c.mu.Unlock()
+	if changed || p.resync {
+		c.pushEvent("shell", p.shell)
+	}
+}
+
+func (c *conn) collectTerminalFrames(sessions publishFrames, now time.Time) []framePublish {
+	due := c.dueTerminalAttachments(now)
+	if len(due) == 0 {
+		return nil
+	}
+	frames := make([]framePublish, 0, len(due))
+	for _, attachment := range due {
+		frame, ok := sessions.Frame(c.id, attachment.runID)
+		if ok {
+			frames = append(frames, framePublish{attachment: attachment, frame: frame})
+		}
+	}
+	return frames
+}
+
+func (c *conn) flushTerminalFrame(frame framePublish) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	runID := frame.attachment.runID
+	if c.termAttached[runID] == frame.attachment {
+		c.pushTerminalFrame(runID, frame.frame)
+	}
+}
+
+func publishChatCurrent(source PublishSource, target publishTarget, snapshotSource bool) bool {
+	if versioned, ok := source.(ChatVersionBackend); ok && snapshotSource {
+		return versioned.ChatVersion(target.watch.id) >= target.watch.version
+	}
+	return true
+}
+
+func chatVersionUnchanged(backend PublishSource, chatID string, version uint64) bool {
+	vb, ok := backend.(ChatVersionBackend)
+	return ok && vb.ChatVersion(chatID) == version
 }
 
 // PushBlobWanted tells the device that wrote a waiting item which attachment
@@ -1232,17 +1528,17 @@ func (s *Server) Notice(text string, isError bool) {
 	}
 }
 
-// maxListBodyBytes leaves room in one frame for the event envelope, the
+// maxEventBodyBytes leaves room in one frame for the event envelope, the
 // AEAD tag and the frame header before Seal's 1 MiB cap.
-const maxListBodyBytes = MaxFrameSize - (64 << 10)
+const maxEventBodyBytes = MaxFrameSize - (64 << 10)
 
 func (s *Server) listFrame(cache *listCache, name string, data any) ([]byte, bool) {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return nil, false
 	}
-	if len(raw) > maxListBodyBytes {
-		data = trimListData(data, maxListBodyBytes)
+	if len(raw) > maxEventBodyBytes {
+		data = trimListData(data, maxEventBodyBytes)
 		if raw, err = json.Marshal(data); err != nil {
 			return nil, false
 		}
@@ -1278,18 +1574,28 @@ func trimListData(data any, budget int) any {
 	return data
 }
 
-// trimOldest returns the longest suffix whose JSON fits budget, always
-// keeping at least the newest entry.
+func completeChatSnapshot(chatID string, chat ChatSnapshot, resolveImages func([]ChatItem)) ChatSnapshot {
+	if resolveImages != nil {
+		chat.Items = slices.Clone(chat.Items)
+		resolveImages(chat.Items)
+	}
+	envelope, _ := json.Marshal(chatEvent{ChatID: chatID, Version: chat.Version, Items: []ChatItem{}, Truncated: true})
+	items := trimOldest(chat.Items, maxEventBodyBytes-len(envelope)-1)
+	chat.Truncated = chat.Truncated || len(items) < len(chat.Items)
+	chat.Items = items
+	return chat
+}
+
 func trimOldest[T any](items []T, budget int) []T {
 	total := 0
 	start := len(items)
 	for i := len(items) - 1; i >= 0; i-- {
 		raw, err := json.Marshal(items[i])
 		if err != nil {
-			continue
+			break
 		}
 		size := len(raw) + 1
-		if total+size > budget && start < len(items) {
+		if total+size > budget {
 			break
 		}
 		total += size
@@ -1557,19 +1863,32 @@ func (s *Server) device(id string) (Device, bool, string) {
 
 func (s *Server) touchDevice(id string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for i := range s.devices {
 		if s.devices[i].ID == id {
 			s.devices[i].LastSeen = time.Now().UnixMilli()
-			return
+			break
 		}
+	}
+	s.mu.Unlock()
+	if s.cfg.OnDeviceSeen != nil {
+		s.cfg.OnDeviceSeen()
+	}
+	if s.cfg.OnPublishInterest != nil {
+		s.cfg.OnPublishInterest()
 	}
 }
 
 func (s *Server) removeConn(c *conn) {
 	s.mu.Lock()
+	_, wasRegistered := s.conns[c]
 	delete(s.conns, c)
+	if wasRegistered && len(s.conns) == 0 {
+		s.signalConnectionChange()
+	}
 	s.mu.Unlock()
+	if wasRegistered && s.cfg.OnPublishInterest != nil {
+		s.cfg.OnPublishInterest()
+	}
 }
 
 // streamConn is the byte stream serveConn needs, independent of QUIC. The
@@ -1610,9 +1929,9 @@ type conn struct {
 	closeOnce     sync.Once
 	closeDisarmed atomic.Bool
 
+	chatSendMu  sync.Mutex
 	mu          sync.Mutex
-	chatID      string
-	chatVersion uint64
+	chatWatch   chatSubscription
 	settingsSig string
 	// commandsSig is the encoded slash-command projection this connection
 	// last received for the watched chat, so Publish pushes only a change.
@@ -1631,15 +1950,7 @@ type conn struct {
 	lastShellSig  string
 	lastShellText string
 
-	// termAttached keys the screens this connection streams as VT frames: ""
-	// is the host's personal shell (shell.attach) and any other key is one
-	// run's terminal (terminal.attach). The value is the last frame time, so
-	// each screen keeps the shared frame throttle. While the shell key is
-	// present the plain text is not read at all: only the status signature
-	// still travels, so a client that renders frames still hears a shell exit
-	// or a cwd change. Only the connection's own read loop and the UI-thread
-	// Publish tick touch it, both under mu.
-	termAttached map[string]time.Time
+	termAttached map[string]*terminalAttachment
 
 	// blobTransfers holds this connection's in-progress blob.put uploads,
 	// keyed by transfer_id. Only the connection's read loop touches the map;
@@ -1734,7 +2045,7 @@ func (s *Server) newConn(stream streamConn, remoteAddr string, closeFn func(), r
 		done:          make(chan struct{}),
 		resync:        true,
 		blobTransfers: make(map[string]*blobTransfer),
-		termAttached:  make(map[string]time.Time),
+		termAttached:  make(map[string]*terminalAttachment),
 	}
 }
 
@@ -1750,6 +2061,9 @@ func (s *Server) registerConn(c *conn) bool {
 	}
 	s.conns[c] = struct{}{}
 	count := len(s.conns)
+	if count == 1 {
+		s.signalConnectionChange()
+	}
 	s.mu.Unlock()
 	s.logf("conn %s ip=%s: registered conns=%d", c.id, c.remoteAddr, count)
 	return true
@@ -2044,6 +2358,10 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		if helloEv.HostAPI == 0 {
 			helloEv.HostAPI = host.HostAPIVersion
 		}
+		if (host.Caps{Version: helloEv.HostAPI}).HasChatRestart() {
+			_, canRestart := s.backend.(ChatRestartBackend)
+			helloEv.ChatRestart = &canRestart
+		}
 	}
 	helloEv.Domains = s.cfg.Domains
 	if helloEv.Domains == 0 {
@@ -2190,15 +2508,18 @@ func (c *conn) takeResync() bool {
 
 func (c *conn) setChat(chatID string, version uint64) {
 	c.mu.Lock()
-	c.chatID = chatID
-	c.chatVersion = version
+	c.chatWatch = chatSubscription{id: chatID, version: version, generation: c.chatWatch.generation + 1}
+	c.settingsSig, c.commandsSig, c.btwSig = "", "", ""
 	c.mu.Unlock()
+	if c.srv != nil && c.srv.cfg.OnPublishInterest != nil {
+		c.srv.cfg.OnPublishInterest()
+	}
 }
 
-func (c *conn) chatState() (string, uint64) {
+func (c *conn) chatState() chatSubscription {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.chatID, c.chatVersion
+	return c.chatWatch
 }
 
 // pushSettings sends chat.settings when the projection differs from the one
@@ -2221,14 +2542,6 @@ func (c *conn) pushSettings(chatID string, settings ChatSettings, force bool) {
 	}
 }
 
-// clearSettings forgets the last settings projection, so a later open of the
-// same chat pushes even if the values happen to match.
-func (c *conn) clearSettings() {
-	c.mu.Lock()
-	c.settingsSig = ""
-	c.mu.Unlock()
-}
-
 // pushChatCommands sends chat.commands when the projection differs from the
 // one this connection last received, and stores the new signature. force
 // pushes on a resync, where the client rebuilds its whole view.
@@ -2248,14 +2561,6 @@ func (c *conn) pushChatCommands(chatID string, commands ChatCommandsResult, forc
 	if changed {
 		c.pushEvent("chat.commands", chatCommandsEvent{ChatID: chatID, ChatCommandsResult: result})
 	}
-}
-
-// clearChatCommands forgets the last command projection, so a later open of
-// the same chat pushes even if the values happen to match.
-func (c *conn) clearChatCommands() {
-	c.mu.Lock()
-	c.commandsSig = ""
-	c.mu.Unlock()
 }
 
 // pushChatBtw sends chat.btw when the ephemeral side-query projection differs
@@ -2283,12 +2588,6 @@ func (c *conn) pushChatBtw(chatID string, btw ChatBtwState, force bool) {
 	if changed {
 		c.pushEvent("chat.btw", state)
 	}
-}
-
-func (c *conn) clearChatBtw() {
-	c.mu.Lock()
-	c.btwSig = ""
-	c.mu.Unlock()
 }
 
 // The poll bounds of one chat.commands call. Discovery runs on the host's
@@ -2405,7 +2704,7 @@ func (s *Server) pushChatUpdate(c *conn, chatID string, chat ChatSnapshot) {
 func (s *Server) pushChatDelta(c *conn, chatID string, prev deviceChatSeen, chat ChatSnapshot) bool {
 	delta := buildChatDelta(chatID, prev, chat)
 	raw, err := json.Marshal(delta)
-	if err != nil || len(raw) > maxListBodyBytes {
+	if err != nil || len(raw) > maxEventBodyBytes {
 		return false
 	}
 	c.pushEvent("chat.delta", delta)
@@ -2587,28 +2886,6 @@ func (c *conn) clearRun() {
 	c.mu.Unlock()
 }
 
-func (c *conn) publishTerminal(backend Backend, now time.Time, resync bool) {
-	c.mu.Lock()
-	runID := c.runID
-	due := resync || now.Sub(c.lastTerminalAt) >= terminalPushInterval
-	c.mu.Unlock()
-	if runID == "" || !due {
-		return
-	}
-	backend.RequestTerminal(runID)
-	text, _ := backend.Terminal(runID)
-	c.mu.Lock()
-	c.lastTerminalAt = now
-	changed := text.Text != c.lastTerminalText
-	if changed {
-		c.lastTerminalText = text.Text
-	}
-	c.mu.Unlock()
-	if changed || resync {
-		c.pushEvent("terminal", terminalEvent{RunID: runID, TerminalText: text})
-	}
-}
-
 // shellStatusSig identifies the non-text part of a shell projection, so a
 // Publish tick can tell a real state change from a repeated reading.
 func shellStatusSig(status ShellStatusResult) string {
@@ -2636,16 +2913,14 @@ func (c *conn) clearShellWatch() {
 	c.mu.Unlock()
 }
 
-// setTerminalAttach marks this connection as taking one screen as VT frames.
-// The first frame comes on the next Publish tick and starts the client's
-// terminal over, so a re-attach needs no extra state.
-func (c *conn) setTerminalAttach(runID string) {
+func (c *conn) respondTerminalAttach(id int64, runID string, result ShellAttachResult) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.termAttached == nil {
-		c.termAttached = make(map[string]time.Time)
+		c.termAttached = make(map[string]*terminalAttachment)
 	}
-	c.termAttached[runID] = time.Time{}
-	c.mu.Unlock()
+	c.respond(id, result)
+	c.termAttached[runID] = &terminalAttachment{runID: runID}
 }
 
 // clearTerminalAttach stops streaming one screen for this connection.
@@ -2664,29 +2939,18 @@ func (c *conn) terminalAttachment(runID string) bool {
 	return ok
 }
 
-// dueTerminalAttachments lists the screens whose frame is due at now, oldest
-// first so one connection's screens cannot starve each other.
-func (c *conn) dueTerminalAttachments(now time.Time) []string {
+func (c *conn) dueTerminalAttachments(now time.Time) []*terminalAttachment {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	due := make([]string, 0, len(c.termAttached))
-	for runID, at := range c.termAttached {
-		if now.Sub(at) >= shellFrameInterval {
-			due = append(due, runID)
+	due := make([]*terminalAttachment, 0, len(c.termAttached))
+	for _, attachment := range c.termAttached {
+		if now.Sub(attachment.lastFrameAt) >= shellFrameInterval {
+			attachment.lastFrameAt = now
+			due = append(due, attachment)
 		}
 	}
-	sort.Slice(due, func(i, j int) bool { return due[i] < due[j] })
+	sort.Slice(due, func(i, j int) bool { return due[i].runID < due[j].runID })
 	return due
-}
-
-// markTerminalFrameSent records that this connection just read a frame for one
-// screen. A screen detached while the frame was in flight is not resurrected.
-func (c *conn) markTerminalFrameSent(runID string, now time.Time) {
-	c.mu.Lock()
-	if _, still := c.termAttached[runID]; still {
-		c.termAttached[runID] = now
-	}
-	c.mu.Unlock()
 }
 
 // takeTerminalAttachments removes and returns every screen this connection
@@ -2698,7 +2962,7 @@ func (c *conn) takeTerminalAttachments() []string {
 	for runID := range c.termAttached {
 		keys = append(keys, runID)
 	}
-	c.termAttached = make(map[string]time.Time)
+	c.termAttached = make(map[string]*terminalAttachment)
 	sort.Strings(keys)
 	return keys
 }
@@ -2730,17 +2994,6 @@ func (s *Server) releaseTerminalAttach(c *conn, sessions TerminalSessionBackend)
 // the first event names the size. A screen that ended (a run's terminal sets
 // Closed) reports that once, with its exit facts, on the last event or on an
 // event of its own when nothing was left to draw.
-func (c *conn) publishTerminalFrames(sessions TerminalSessionBackend, now time.Time) {
-	for _, runID := range c.dueTerminalAttachments(now) {
-		frame, ok := sessions.Frame(c.id, runID)
-		c.markTerminalFrameSent(runID, now)
-		if !ok {
-			continue
-		}
-		c.pushTerminalFrame(runID, frame)
-	}
-}
-
 // pushTerminalFrame sends one screen's frame as consecutive events, keeping the
 // size on the first one and the end facts on the last.
 func (c *conn) pushTerminalFrame(runID string, frame ShellFrame) {
@@ -2782,42 +3035,6 @@ func (c *conn) pushTerminalFrame(runID string, frame ShellFrame) {
 // touches the run terminal subscription. An attached connection already gets
 // the screen as frames, so only the status travels: the host does not read
 // the emulator's text for it at all.
-func (c *conn) publishShell(backend Backend, now time.Time, resync bool) {
-	c.mu.Lock()
-	watched := c.shellWatched
-	attached := false
-	if _, ok := c.termAttached[shellRunID]; ok {
-		attached = true
-	}
-	due := resync || now.Sub(c.lastShellAt) >= shellPushInterval
-	c.mu.Unlock()
-	if !watched || !due {
-		return
-	}
-	var shell ShellTextResult
-	if attached {
-		shell.ShellStatusResult = backend.ShellState()
-		shell.AtMS = now.UnixMilli()
-	} else {
-		shell = backend.ShellText()
-	}
-	sig := shellStatusSig(shell.ShellStatusResult)
-	c.mu.Lock()
-	changed := sig != c.lastShellSig
-	if !attached {
-		changed = changed || shell.Text != c.lastShellText
-	}
-	c.lastShellAt = now
-	if changed {
-		c.lastShellText = shell.Text
-		c.lastShellSig = sig
-	}
-	c.mu.Unlock()
-	if changed || resync {
-		c.pushEvent("shell", shell)
-	}
-}
-
 // callUI posts fn to the UI thread and waits for it. It reports false on
 // timeout; callers must not read captured results after a false return.
 func (s *Server) callUI(fn func()) bool {
@@ -3012,6 +3229,9 @@ func (c *conn) handleRequest(req request) {
 	if c.handleHostMethod(req, s.backend) {
 		return
 	}
+	if c.handleSSHResourceMethod(req, s.backend) {
+		return
+	}
 	switch req.Method {
 	case "chat.open":
 		var params struct {
@@ -3024,6 +3244,7 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var snapshot ChatSnapshot
+		var resolveImages func([]ChatItem)
 		var settings ChatSettings
 		var settingsErr error
 		var callErr error
@@ -3032,7 +3253,7 @@ func (c *conn) handleRequest(req request) {
 				callErr = err
 				return
 			}
-			snapshot, callErr = s.backend.Chat(params.ChatID)
+			snapshot, resolveImages, callErr = captureChat(s.backend, params.ChatID)
 			if callErr != nil {
 				return
 			}
@@ -3045,22 +3266,21 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, errorCode(callErr), callErr.Error())
 			return
 		}
+		snapshot = completeChatSnapshot(params.ChatID, snapshot, resolveImages)
+		c.chatSendMu.Lock()
 		c.setChat(params.ChatID, snapshot.Version)
-		c.clearSettings()
-		c.clearChatCommands()
-		c.clearChatBtw()
 		c.respond(req.ID, map[string]any{})
 		s.pushChatOpen(c, params.ChatID, snapshot, params.HaveVersion, params.SyncEpoch)
 		if settingsErr == nil {
 			c.pushSettings(params.ChatID, settings, true)
 		}
+		c.chatSendMu.Unlock()
 
 	case "chat.close":
+		c.chatSendMu.Lock()
 		c.setChat("", 0)
-		c.clearSettings()
-		c.clearChatCommands()
-		c.clearChatBtw()
 		c.respond(req.ID, map[string]any{})
+		c.chatSendMu.Unlock()
 
 	case "chat.send":
 		var params struct {
@@ -3246,7 +3466,7 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, settings)
 
-	case "chat.set_model", "chat.set_effort", "chat.set_permission":
+	case "chat.set_model", "chat.set_effort", "chat.set_permission", "chat.set_engine":
 		var params struct {
 			ChatID string `json:"chat_id"`
 			Value  string `json:"value"`
@@ -3265,6 +3485,12 @@ func (c *conn) handleRequest(req request) {
 				return
 			}
 			setter = s.backend.SetChatEffort
+		case "chat.set_engine":
+			if !validEngineValue(params.Value) {
+				c.respondError(req.ID, "bad_request", "unknown engine")
+				return
+			}
+			setter = s.backend.SetChatEngine
 		default:
 			if !validPermissionModeValue(params.Value) {
 				c.respondError(req.ID, "bad_request", "unknown permission mode")
@@ -3471,8 +3697,7 @@ func (c *conn) handleRequest(req request) {
 					c.respondError(req.ID, errorCode(err), err.Error())
 					return
 				}
-				c.setTerminalAttach(runID)
-				c.respond(req.ID, result)
+				c.respondTerminalAttach(req.ID, runID, result)
 			}()
 			return
 		}
@@ -3488,8 +3713,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, errorCode(callErr), callErr.Error())
 			return
 		}
-		c.setTerminalAttach(runID)
-		c.respond(req.ID, result)
+		c.respondTerminalAttach(req.ID, runID, result)
 
 	case "terminal.raw", "shell.raw":
 		var params struct {

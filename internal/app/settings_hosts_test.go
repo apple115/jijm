@@ -35,7 +35,7 @@ func TestSettingsHostStatusClassification(t *testing.T) {
 	}{
 		{"connected", RemoteHostState{Connected: true}, remoteHostConnected},
 		{"offline", RemoteHostState{}, remoteHostOffline},
-		{"error while connected", RemoteHostState{Connected: true, LastError: "dial: refused"}, remoteHostFailed},
+		{"error while connected", RemoteHostState{Connected: true, LastError: "Dial: refused"}, remoteHostFailed},
 		{"error while offline", RemoteHostState{LastError: "workspace mismatch"}, remoteHostFailed},
 	}
 	for _, tt := range tests {
@@ -81,7 +81,7 @@ func TestSettingsHostLastSyncText(t *testing.T) {
 }
 
 func TestSettingsHostErrorLineTruncates(t *testing.T) {
-	short := "dial: connection refused"
+	short := "Dial: connection refused"
 	if got := remoteHostErrorLine(short); got != short {
 		t.Fatalf("short error = %q, want it unchanged", got)
 	}
@@ -257,12 +257,12 @@ func TestHostRoleDisableNeedsConfirmation(t *testing.T) {
 	installFakeMobileServer(t, fake)
 
 	a := New("")
-	a.mobile.Port = remote.DefaultPort
+	a.mobileHost.Config.Port = remote.DefaultPort
 	if err := a.setMobileEnabled(true); err != nil {
 		t.Fatalf("enable mobile: %v", err)
 	}
 	t.Cleanup(a.stopMobile)
-	if a.mobileServer == nil {
+	if a.mobileHost.Server == nil {
 		t.Fatal("the listener did not start")
 	}
 	a.openSettings()
@@ -271,7 +271,7 @@ func TestHostRoleDisableNeedsConfirmation(t *testing.T) {
 	if !a.settingsForm.mobileOffConfirm {
 		t.Fatal("turning the host role off did not ask for confirmation")
 	}
-	if !a.mobile.Enabled || a.mobileServer == nil {
+	if !a.mobileHost.Config.Enabled || a.mobileHost.Server == nil {
 		t.Fatal("the listener was disabled before confirmation")
 	}
 	if _, _, stopped, _ := fakeServerSnapshot(fake); stopped != 0 {
@@ -282,7 +282,7 @@ func TestHostRoleDisableNeedsConfirmation(t *testing.T) {
 	if a.settingsForm.mobileOffConfirm {
 		t.Fatal("cancel left the confirmation open")
 	}
-	if !a.mobile.Enabled || a.mobileServer == nil {
+	if !a.mobileHost.Config.Enabled || a.mobileHost.Server == nil {
 		t.Fatal("cancel disabled the host role")
 	}
 	if _, _, stopped, _ := fakeServerSnapshot(fake); stopped != 0 {
@@ -294,7 +294,7 @@ func TestHostRoleDisableNeedsConfirmation(t *testing.T) {
 	if a.settingsForm.mobileOffConfirm {
 		t.Fatal("confirm left the confirmation open")
 	}
-	if a.mobile.Enabled || a.mobileServer != nil {
+	if a.mobileHost.Config.Enabled || a.mobileHost.Server != nil {
 		t.Fatal("confirm did not disable the host role")
 	}
 	if _, _, stopped, _ := fakeServerSnapshot(fake); stopped != 1 {
@@ -306,7 +306,7 @@ func TestHostRoleDisableNeedsConfirmation(t *testing.T) {
 	if a.settingsForm.mobileOffConfirm {
 		t.Fatal("turning the host role on asked for confirmation")
 	}
-	if !a.mobile.Enabled || a.mobileServer == nil {
+	if !a.mobileHost.Config.Enabled || a.mobileHost.Server == nil {
 		t.Fatal("turning the host role on did not start the listener")
 	}
 }

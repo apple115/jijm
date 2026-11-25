@@ -115,6 +115,7 @@ struct PhoneBotView: View {
             onBack()
         }
         .toolbar(.hidden, for: .navigationBar)
+        .hostPreviewLinks { selected.flatMap { model.botClient($0) } }
         .onAppear {
             if BotEntryTrace.enabled {
                 BotEntryTrace.event("phoneBot.onAppear", [
@@ -436,6 +437,7 @@ struct PhoneBotView: View {
                 .font(Theme.text(11.5))
                 .foregroundStyle(Theme.faint)
                 .multilineTextAlignment(.center)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 2)
                 .accessibilityIdentifier("bot.system.\(id)")
@@ -479,6 +481,8 @@ struct PhoneBotView: View {
                     if !text.isEmpty {
                         InlineText(markdown: text)
                             .textual.inlineStyle(MarkdownStyle.inline)
+                            .textual.textSelection(.enabled)
+                            .textual.copyAllText(text)
                             .font(Theme.text(15))
                             .lineSpacing(4)
                             .foregroundStyle(Theme.text)
@@ -503,7 +507,7 @@ struct PhoneBotView: View {
                         style: .continuous
                     )
                 )
-                .messageCopyMenu(text: text)
+                .messageCopyAction(text: text)
 
                 if let status = message.itemStatus, status != .done {
                     Text(status.label)
@@ -560,7 +564,7 @@ struct PhoneBotView: View {
                 )
                 .strokeBorder(Theme.line, lineWidth: 0.5)
             }
-            .messageCopyMenu(text: text)
+            .messageCopyAction(text: text)
 
             Spacer(minLength: 56)
         }
@@ -607,7 +611,7 @@ struct PhoneBotView: View {
                 .padding(.top, 7)
             }
 
-            ComposerDictationStatus(phase: dictation.phase, idPrefix: "bot.composer")
+            ComposerDictationStatus(dictation: dictation, idPrefix: "bot.composer")
                 .padding(.horizontal, 14)
 
             HStack(alignment: .bottom, spacing: 8) {

@@ -94,7 +94,7 @@ func (a *App) startProjectHostLink(hostID string) {
 		l.state, l.err = projectHostLinkOffline, "host 未配对"
 		return
 	}
-	clientCfg, err := remoteClientConfig(record, mgr.cfg.dialTimeout)
+	clientCfg, err := remoteClientConfig(record, mgr.Config().DialTimeout)
 	if err != nil {
 		l.state, l.err = projectHostLinkOffline, err.Error()
 		return
@@ -107,7 +107,7 @@ func (a *App) startProjectHostLink(hostID string) {
 	ctx, cancel := context.WithCancel(parent)
 	l.cancel = cancel
 	gen := l.gen
-	dial := mgr.cfg.dial
+	dial := mgr.Config().Dial
 	go func() {
 		client, dialErr := dial(ctx, clientCfg)
 		a.submit(func() {

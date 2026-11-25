@@ -5,9 +5,8 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"time"
-
-	"github.com/egoist/mygo/plugins/terminal"
 
 	"jijm/internal/hc"
 	"jijm/internal/host"
@@ -37,13 +36,13 @@ type runTerminalHost struct {
 	runID  string
 	conn   terminalConn
 	term   terminalScreen
-	mirror *terminal.Mirror
+	mirror terminalMirror
 	// cancel ends the attach's context, and with it the hc stream: the
 	// context is the stream's lifetime, not just the request's.
 	cancel context.CancelFunc
 	// closed means the run's stream ended; endSent means the client was told.
 	closed   bool
-	endSent  bool
+	endSent  atomic.Bool
 	exitCode *int
 	errText  string
 }
@@ -213,16 +212,7 @@ func (a *App) newRunTerminalScreen(conn io.ReadWriteCloser) (terminalScreen, err
 	if newTerm := a.terminal.newTerm; newTerm != nil {
 		return newTerm(conn, false)
 	}
-	term, err := terminal.New(terminal.Options{
-		Conn:       conn,
-		Scrollback: 2 << 20,
-		Theme:      terminalLightTheme,
-		DarkTheme:  terminalDarkTheme,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return termScreen{term}, nil
+	return newRunTerminalEmulator(conn)
 }
 
 // installRunTerminal swaps the client's screen in on the UI thread. It reports
@@ -280,23 +270,7 @@ func (a *App) RunTerminalFrame(id, runID string) (remote.ShellFrame, bool) {
 	if host == nil {
 		return remote.ShellFrame{}, false
 	}
-	frame := remote.ShellFrame{RunID: runID, AtMS: time.Now().UnixMilli()}
-	if host.mirror != nil {
-		frame.Data, _ = host.mirror.Frame()
-	}
-	if host.term != nil {
-		frame.Cols, frame.Rows = host.term.Size()
-	}
-	if len(frame.Data) == 0 {
-		if !host.closed || host.endSent {
-			return remote.ShellFrame{}, false
-		}
-		host.endSent = true
-		frame.Closed = true
-		frame.ExitCode = host.exitCode
-		frame.Error = host.errText
-	}
-	return frame, true
+	return host.publishFrame().frame(runID)
 }
 
 // RunTerminalRaw writes input bytes a client's terminal produced to the run's

@@ -396,34 +396,34 @@ func TestChatDisclosureAngle(t *testing.T) {
 // the truncation mark, and a failed tool clears both the diff and the mark.
 func TestChatFilePatchOverflowIsVisible(t *testing.T) {
 	first := chatFileRef{
-		path: "a.go", tool: true, counted: true,
-		patch: strings.Repeat("a", chatFileTextLimit/2+1),
+		Path: "a.go", Tool: true, Counted: true,
+		Patch: strings.Repeat("a", chatFileTextLimit/2+1),
 	}
 	second := chatFileRef{
-		path: "a.go", tool: true, counted: true,
-		patch: strings.Repeat("b", chatFileTextLimit/2+1),
+		Path: "a.go", Tool: true, Counted: true,
+		Patch: strings.Repeat("b", chatFileTextLimit/2+1),
 	}
 	refs := mergeChatFileRefs(nil, []chatFileRef{first}, "")
 	refs = mergeChatFileRefs(refs, []chatFileRef{second}, "")
 	if len(refs) != 1 {
 		t.Fatalf("merged refs = %d", len(refs))
 	}
-	if !refs[0].truncated || refs[0].counted || refs[0].patch != "" {
+	if !refs[0].Truncated || refs[0].Counted || refs[0].Patch != "" {
 		t.Fatalf("overflow ref = %+v, want truncated and no patch", refs[0])
 	}
 	// A later tool call cannot make the combined patch fit again.
 	refs = mergeChatFileRefs(refs, []chatFileRef{{
-		path: "a.go", tool: true, counted: true, patch: "small",
+		Path: "a.go", Tool: true, Counted: true, Patch: "small",
 	}}, "")
-	if !refs[0].truncated || refs[0].patch != "" {
+	if !refs[0].Truncated || refs[0].Patch != "" {
 		t.Fatalf("ref recovered after overflow: %+v", refs[0])
 	}
 
 	completed := completedChatFiles(ChatItem{
 		ToolDone: false,
-		Files:    []chatFileRef{{path: "a.go", tool: true, counted: true, patch: "x", truncated: true}},
+		Files:    []chatFileRef{{Path: "a.go", Tool: true, Counted: true, Patch: "x", Truncated: true}},
 	})
-	if completed[0].truncated {
+	if completed[0].Truncated {
 		t.Fatalf("failed tool kept the truncation mark: %+v", completed[0])
 	}
 }
@@ -438,7 +438,7 @@ func TestAssistantFileRowsShowTruncatedDiff(t *testing.T) {
 		{
 			ID: "tool:edit", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
 			FileOrigin: a.chatFileOriginFor(chat),
-			Files:      []chatFileRef{{path: "main.go", tool: true, truncated: true, added: 3, deleted: 1}},
+			Files:      []chatFileRef{{Path: "main.go", Tool: true, Truncated: true, Added: 3, Deleted: 1}},
 		},
 		chat.items[0],
 	}

@@ -3,6 +3,7 @@ package remote
 import (
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -397,6 +398,9 @@ type ChatCommandsResult struct {
 // permission mode. It is cheap to build so Publish can compare one every
 // tick. Models always starts with the default choice whose value is empty.
 type ChatSettings struct {
+	Engine        string               `json:"engine,omitempty"`
+	EngineName    string               `json:"engine_name,omitempty"`
+	Engines       []ChatSettingsChoice `json:"engines,omitempty"`
 	Model         string               `json:"model"`
 	ModelName     string               `json:"model_name"`
 	ModelsLoaded  bool                 `json:"models_loaded"`
@@ -943,22 +947,27 @@ func clampBotMemory(result BotMemoryResult) BotMemoryResult {
 		tombstone.Body = botClip(strings.TrimSpace(tombstone.Body), botTombstoneMax)
 		out.Tombstones = append(out.Tombstones, tombstone)
 	}
-	for botResultTooLarge(out) {
-		switch {
-		case len(out.Entries) > 0:
-			out.Entries = out.Entries[:len(out.Entries)-1]
-		case len(out.Pending) > 0:
-			out.Pending = out.Pending[:len(out.Pending)-1]
-		case len(out.Tombstones) > 0:
-			out.Tombstones = out.Tombstones[:len(out.Tombstones)-1]
-		case len(out.Goals) > 0:
-			out.Goals = out.Goals[:len(out.Goals)-1]
-		default:
-			return out
-		}
-		out.Truncated = true
+	count := len(out.Entries) + len(out.Pending) + len(out.Tombstones) + len(out.Goals)
+	if count == 0 || !botResultTooLarge(out) {
+		return out
 	}
-	return out
+
+	keep := func(n int) BotMemoryResult {
+		result := out
+		result.Truncated = true
+		result.Goals = out.Goals[:min(n, len(out.Goals))]
+		n -= len(result.Goals)
+		result.Tombstones = out.Tombstones[:min(n, len(out.Tombstones))]
+		n -= len(result.Tombstones)
+		result.Pending = out.Pending[:min(n, len(out.Pending))]
+		n -= len(result.Pending)
+		result.Entries = out.Entries[:n]
+		return result
+	}
+	dropped := sort.Search(count, func(i int) bool {
+		return !botResultTooLarge(keep(count - i - 1))
+	})
+	return keep(max(0, count-dropped-1))
 }
 
 // botResultTooLarge reports whether one bot reply would encode past the wire
@@ -1094,7 +1103,8 @@ type helloEvent struct {
 	// Domains names the panels this host serves. It is omitted when every
 	// domain this version defines is available; a same-version host with a
 	// missing domain clears that bit and the panel shows one disabled state.
-	Domains uint32 `json:"domains,omitempty"`
+	Domains     uint32 `json:"domains,omitempty"`
+	ChatRestart *bool  `json:"chat_restart,omitempty"`
 	// SyncEpoch identifies this server process. A client echoes the epoch
 	// with its cached chat versions to resume with a delta; a different
 	// epoch means a restart and a full snapshot.

@@ -220,7 +220,7 @@ func startRemoteBlobManager(t *testing.T, clientSvc *localDocsService, srv *remo
 func waitForBlobStored(t *testing.T, what string, svc *localDocsService, id string) {
 	t.Helper()
 	waitForRemoteHost(t, what, func() bool {
-		ok, err := svc.blobStored(id)
+		ok, err := svc.BlobStored(id)
 		return err == nil && ok
 	})
 }
@@ -302,11 +302,11 @@ func TestRemoteBlobWantedUploadsHeldBlob(t *testing.T) {
 
 	first := append([]byte("wanted picture "), bytes.Repeat([]byte("a"), 2048)...)
 	second := append([]byte("second picture "), bytes.Repeat([]byte("b"), 2048)...)
-	firstID, err := clientSvc.putBlob(first)
+	firstID, err := clientSvc.PutBlob(first)
 	if err != nil {
 		t.Fatalf("client stores the first blob: %v", err)
 	}
-	secondID, err := clientSvc.putBlob(second)
+	secondID, err := clientSvc.PutBlob(second)
 	if err != nil {
 		t.Fatalf("client stores the second blob: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestRemoteBlobCheckUploadsQueuedLocalItem(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("client appends the queued row: %v", err)
 	}
-	if ok, err := hostSvc.blobStored(blobID); err != nil || ok {
+	if ok, err := hostSvc.BlobStored(blobID); err != nil || ok {
 		t.Fatalf("host holds the blob before the session: ok=%v err=%v", ok, err)
 	}
 
@@ -446,7 +446,7 @@ func TestRemoteBlobPassSkipsForeignChat(t *testing.T) {
 	otherID := blobstore.ID(otherData)
 	// The host holds all three; only the bound reference is in scope.
 	for _, data := range [][]byte{boundData, localData, otherData} {
-		if _, err := hostSvc.putBlob(data); err != nil {
+		if _, err := hostSvc.PutBlob(data); err != nil {
 			t.Fatalf("host stores %q: %v", data, err)
 		}
 	}
@@ -474,7 +474,7 @@ func TestRemoteBlobPassSkipsForeignChat(t *testing.T) {
 		{"local chat", localID},
 		{"another host's chat", otherID},
 	} {
-		if ok, err := clientSvc.blobStored(foreign.id); err != nil || ok {
+		if ok, err := clientSvc.BlobStored(foreign.id); err != nil || ok {
 			t.Fatalf("%s blob was fetched: ok=%v err=%v", foreign.name, ok, err)
 		}
 		if got := backend.getCount(foreign.id); got != 0 {
@@ -499,7 +499,7 @@ func TestRemoteBlobUploadRestartsOnceOnStorageFull(t *testing.T) {
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 	data := []byte("a picture the host first refuses")
-	id, err := clientSvc.putBlob(data)
+	id, err := clientSvc.PutBlob(data)
 	if err != nil {
 		t.Fatalf("client stores the blob: %v", err)
 	}
@@ -551,7 +551,7 @@ func TestRemoteBlobFetchDropsTamperedBytesAndKeepsGoing(t *testing.T) {
 	badID := blobstore.ID(badData)
 	goodID := blobstore.ID(goodData)
 	for _, data := range [][]byte{badData, goodData} {
-		if _, err := hostSvc.putBlob(data); err != nil {
+		if _, err := hostSvc.PutBlob(data); err != nil {
 			t.Fatalf("host stores %q: %v", data, err)
 		}
 	}
@@ -576,13 +576,13 @@ func TestRemoteBlobFetchDropsTamperedBytesAndKeepsGoing(t *testing.T) {
 	transfer := newRemoteBlobTransfer(clientSvc, hostSvc.DeviceID())
 	transfer.runPass(context.Background(), client)
 
-	if ok, err := clientSvc.blobStored(badID); err != nil || ok {
+	if ok, err := clientSvc.BlobStored(badID); err != nil || ok {
 		t.Fatalf("tampered blob was stored: ok=%v err=%v", ok, err)
 	}
 	if transfer.lastError() == nil {
 		t.Fatal("the hash mismatch was not recorded")
 	}
-	if ok, err := clientSvc.blobStored(goodID); err != nil || !ok {
+	if ok, err := clientSvc.BlobStored(goodID); err != nil || !ok {
 		t.Fatalf("sibling blob after the mismatch: ok=%v err=%v, want stored", ok, err)
 	}
 	got, err := clientSvc.Blob(goodID)
@@ -638,7 +638,7 @@ func TestRemoteBlobCheckSkipsForeignQueuedItem(t *testing.T) {
 	if got := backend.checkIDCount(boundID); got == 0 {
 		t.Fatal("the bound queued blob was never named in blob.check")
 	}
-	if ok, err := hostSvc.blobStored(foreignID); err != nil || ok {
+	if ok, err := hostSvc.BlobStored(foreignID); err != nil || ok {
 		t.Fatalf("foreign queued blob reached the host: ok=%v err=%v", ok, err)
 	}
 	if got := backend.checkIDCount(foreignID); got != 0 {
@@ -690,7 +690,7 @@ func TestRemoteBlobFailureKeepsSessionConnected(t *testing.T) {
 	if got := notices.snapshot(); len(got) != 0 {
 		t.Fatalf("blob failure produced notices: %v", got)
 	}
-	if ok, err := clientSvc.blobStored(missingID); err != nil || ok {
+	if ok, err := clientSvc.BlobStored(missingID); err != nil || ok {
 		t.Fatalf("failed blob was stored: ok=%v err=%v", ok, err)
 	}
 }

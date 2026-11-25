@@ -3,12 +3,10 @@ package app
 import (
 	"fmt"
 	"sort"
-	"sync/atomic"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"jijm/internal/claude"
+	"jijm/internal/core"
 	"jijm/internal/doc"
 )
 
@@ -21,67 +19,12 @@ import (
 // again, and item.exec=running is written under the document service's lock.
 // That claim is what makes a concurrent chat.send for the same item id safe.
 
-// chatExecKey identifies one item in one chat.
-type chatExecKey struct {
-	chatID string
-	itemID string
-}
+type chatExecState = core.ChatExecState
+type chatExecTurn = core.ChatExecTurn
 
-// chatExecTurn is one claimed item. The pointer is shared with the flush
-// goroutine, which only flips accepted; everything else stays on the UI
-// thread.
-type chatExecTurn struct {
-	itemID   string
-	attempt  int
-	accepted atomic.Bool
-}
+var newChatExecState = core.NewChatExecState
 
-// chatExecRecord is the last state this process wrote for an item. It answers
-// a stale retry: when LWW applies an older attempt over a newer one, the host
-// writes the newer state back instead of running the old attempt again.
-type chatExecRecord struct {
-	state   string
-	attempt int
-	errText string
-}
-
-// chatExecBlobWait is one parked item: when it first sat in waiting_blob and
-// which attempt it was. It lives only in memory; a restart re-arms the
-// timeout from zero (ledger: the document carries no wait deadline).
-type chatExecBlobWait struct {
-	since   time.Time
-	attempt int
-}
-
-// chatExecState is the executor's UI-thread state.
-type chatExecState struct {
-	// active maps a chat id to its claimed item turn.
-	active map[string]*chatExecTurn
-	// highest is the highest attempt this process has taken for an item.
-	highest map[chatExecKey]int
-	// last is the last state this process wrote for an item.
-	last map[chatExecKey]chatExecRecord
-	// waiting records items parked in waiting_blob so the blob.wanted event
-	// is emitted once and the no-source deadline runs from the first wait.
-	waiting map[chatExecKey]chatExecBlobWait
-	// announced dedupes blob.wanted per waiting item and id.
-	announced map[chatExecKey]map[string]bool
-}
-
-func newChatExecState() chatExecState {
-	return chatExecState{
-		active:    make(map[string]*chatExecTurn),
-		highest:   make(map[chatExecKey]int),
-		last:      make(map[chatExecKey]chatExecRecord),
-		waiting:   make(map[chatExecKey]chatExecBlobWait),
-		announced: make(map[chatExecKey]map[string]bool),
-	}
-}
-
-// chatExecBlobWaitTimeout is the spec's no-source window: an item waiting for
-// attachment bytes longer than this becomes error/blob_missing so the phone
-// can offer 重试.
-const chatExecBlobWaitTimeout = 30 * time.Second
+const chatExecBlobWaitTimeout = core.ChatExecBlobWaitTimeout
 
 // chatExecNow and chatExecBlobTimer are the clock seams for the blob timeout.
 // Tests replace the timer with one they fire by hand, so the suite never
@@ -99,7 +42,7 @@ func (a *App) installChatExecutor(svc *localDocsService) {
 	if svc == nil {
 		return
 	}
-	a.installChatExecutorAtStart(svc, svc.execChatIDs())
+	a.installChatExecutorAtStart(svc, svc.ExecChatIDs())
 }
 
 // installChatExecutorAtStart connects the document service and pumps the
@@ -110,8 +53,9 @@ func (a *App) installChatExecutorAtStart(svc *localDocsService, candidates []str
 	if svc == nil {
 		return
 	}
-	svc.setDocumentChangeHook(a.onLocalDocumentChanged)
-	svc.setChatPrunedHook(a.onRemoteChatDeleted)
+	a.bindChatExec(svc)
+	svc.SetDocumentChangeHook(a.onLocalDocumentChanged)
+	svc.SetChatPrunedHook(a.onRemoteChatDeleted)
 	ids := append([]string(nil), candidates...)
 	sort.Strings(ids)
 	a.submit(func() {
@@ -129,6 +73,51 @@ func (a *App) installChatExecutorAtStart(svc *localDocsService, candidates []str
 	})
 }
 
+func (a *App) bindChatExec(svc *localDocsService) {
+	a.chatExec.Bind(svc, core.ChatExecEffects{
+		Chat: func(chatID string) bool {
+			return a.execChatState(chatID) != nil
+		},
+		Begin: func(chatID string, item ChatExecItem, turn *chatExecTurn) {
+			c := a.chatByID(chatID)
+			if c == nil {
+				c = a.execChatState(chatID)
+			}
+			if c == nil {
+				a.chatExec.Settle(chatID, turn, "error", "chat_not_loaded")
+				return
+			}
+			a.beginChatExecTurn(c, item, turn)
+		},
+		StateWritten: func(chatID, itemID, state string, attempt int, errText string) {
+			c := a.chatByID(chatID)
+			if c == nil {
+				return
+			}
+			a.updateChatExecRow(c, itemID, state, attempt, errText)
+			a.mirrorActive(c)
+		},
+		Released: func(chatID string) {
+			if c := a.chatByID(chatID); c != nil {
+				a.mirrorActive(c)
+			}
+		},
+		BlobWanted: a.announceBlobWanted,
+		Schedule: func(d time.Duration, fn func()) {
+			chatExecBlobTimer(d, fn)
+		},
+		Post: a.submit,
+		Pump: a.pumpChatExec,
+		StoreError: func(err error) {
+			a.notify("保存执行状态失败："+err.Error(), true)
+		},
+		Now: func() time.Time { return chatExecNow() },
+		CanExpire: func() bool {
+			return a.localDocs != nil && !a.stopping
+		},
+	})
+}
+
 // onRemoteChatDeleted stops a chat a peer tombstoned. The local delete path
 // stops the sidecar before it writes the tombstone; this is the counterpart
 // for a delete that arrived through sync, so the deleted chat cannot keep
@@ -141,7 +130,7 @@ func (a *App) onRemoteChatDeleted(chatID string) {
 		if c == nil {
 			return
 		}
-		if c.orch == nil && a.chatExec.active[chatID] == nil {
+		if c.orch == nil && a.chatExec.Active[chatID] == nil {
 			return
 		}
 		a.stopChat(c)
@@ -187,7 +176,7 @@ func (a *App) pumpAllChatExec() {
 	if a.localDocs == nil {
 		return
 	}
-	for _, chatID := range a.localDocs.execChatIDs() {
+	for _, chatID := range a.localDocs.ExecChatIDs() {
 		a.pumpChatExec(chatID)
 	}
 }
@@ -199,7 +188,7 @@ func (a *App) pumpChatExec(chatID string) {
 	if a.localDocs == nil || a.stopping || a.runCtx == nil {
 		return
 	}
-	if a.chatExec.active[chatID] != nil {
+	if a.chatExec.Active[chatID] != nil {
 		return
 	}
 	c := a.execChatState(chatID)
@@ -211,96 +200,19 @@ func (a *App) pumpChatExec(chatID string) {
 	if c.sending || c.flushing || c.orchStarting || a.chatTurnInFlight(c) {
 		return
 	}
-	candidates, bound, err := a.localDocs.chatExecCandidates(chatID)
-	if err != nil || !bound {
-		return
-	}
-	for _, cand := range candidates {
-		key := chatExecKey{chatID: chatID, itemID: cand.ItemID}
-		if cand.Attempt > 0 {
-			highest := a.chatExec.highest[key]
-			if highest > 0 && cand.Attempt < highest {
-				// A racing retry applied over a newer attempt. Only the
-				// highest attempt may run; put the state we already reached
-				// back so the phone does not show a stale queue entry.
-				a.restoreChatExecRecord(c, cand)
-				record, ok := a.chatExec.last[key]
-				if ok && (record.state == "waiting_blob" || record.state == "running") {
-					return
-				}
-				continue
-			}
-			if highest > 0 && cand.Attempt == highest {
-				// The same attempt scanned again. A waiting row must fall
-				// through: the bytes may have arrived since it parked. Any
-				// state this process already settled is rewritten, not run.
-				if record, ok := a.chatExec.last[key]; ok {
-					switch record.state {
-					case "waiting_blob":
-					case "running":
-						return
-					default:
-						a.restoreChatExecRecord(c, cand)
-						continue
-					}
-				}
-			}
-			a.chatExec.highest[key] = cand.Attempt
-		}
-		attempt := cand.Attempt
-		if attempt <= 0 {
-			attempt = 1
-		}
-		if missing := a.chatExecMissingBlobs(cand.Blobs); len(missing) > 0 {
-			// An item with missing bytes blocks the chat's queue: turns run
-			// in document order, and the state diagram waits for the blob.
-			a.parkChatExecForBlob(c, cand, attempt, missing)
-			return
-		}
-		a.clearChatExecWait(key)
-		item, attempt, ok, err := a.localDocs.claimChatExec(chatID, cand.ItemID, attempt)
-		if err != nil || !ok {
-			// The document changed under the scan (a competing send or a
-			// retry); the next trigger rescans.
-			return
-		}
-		key = chatExecKey{chatID: chatID, itemID: item.ItemID}
-		if attempt > a.chatExec.highest[key] {
-			a.chatExec.highest[key] = attempt
-		}
-		a.chatExec.last[key] = chatExecRecord{state: "running", attempt: attempt}
-		turn := &chatExecTurn{itemID: item.ItemID, attempt: attempt}
-		a.chatExec.active[chatID] = turn
-		a.beginChatExecTurn(c, item, turn)
-		return
-	}
-}
-
-// restoreChatExecRecord writes the last state this process reached for an
-// item when a stale retry overwrote it. Nothing is written when the document
-// already shows that state.
-func (a *App) restoreChatExecRecord(c *chatState, cand chatExecItem) {
-	key := chatExecKey{chatID: c.meta.ID, itemID: cand.ItemID}
-	record, ok := a.chatExec.last[key]
-	if !ok || record.state == "" || record.state == "running" {
-		return
-	}
-	if cand.ExecState == record.state && cand.Attempt == record.attempt {
-		return
-	}
-	a.writeChatExec(c, cand.ItemID, record.state, record.attempt, record.errText)
+	a.chatExec.Pump(chatID)
 }
 
 // beginChatExecTurn queues the claimed item as the chat's next turn through
 // the same pending/flush path chat.send uses, so streaming output, tools,
 // approvals and hc workers behave identically.
-func (a *App) beginChatExecTurn(c *chatState, item chatExecItem, turn *chatExecTurn) {
+func (a *App) beginChatExecTurn(c *chatState, item ChatExecItem, turn *chatExecTurn) {
 	images, err := a.loadChatExecImages(item.Blobs)
 	if err != nil {
 		a.settleChatExecTurn(c, turn, "error", err.Error())
 		return
 	}
-	a.ensureChatExecRow(c, item, turn.attempt)
+	a.ensureChatExecRow(c, item, turn.Attempt)
 	// A queued phone turn is a continuation: an archived chat must become
 	// visible again before the item runs, so work is never hidden.
 	a.unarchiveChatForTurn(c)
@@ -343,127 +255,19 @@ func (a *App) loadChatExecImages(blobs []doc.BlobRef) ([]ChatImage, error) {
 	return out, nil
 }
 
-// chatExecMissingBlobs returns the distinct blob ids one item references that
-// the local store lacks, in document order. An invalid id names no stored
-// blob and counts as absent.
-func (a *App) chatExecMissingBlobs(blobs []doc.BlobRef) []string {
-	if len(blobs) == 0 || a.localDocs == nil {
-		return nil
-	}
-	var missing []string
-	seen := make(map[string]bool, len(blobs))
-	for _, blob := range blobs {
-		if seen[blob.BlobID] {
-			continue
-		}
-		seen[blob.BlobID] = true
-		if !a.localDocs.hasBlob(blob.BlobID) {
-			missing = append(missing, blob.BlobID)
-		}
-	}
-	return missing
-}
-
-// parkChatExecForBlob records a waiting item, announces the missing ids to
-// the author's device once, arms the no-source deadline on the first wait for
-// this attempt, and mirrors waiting_blob into the document.
-func (a *App) parkChatExecForBlob(c *chatState, cand chatExecItem, attempt int, missing []string) {
-	key := chatExecKey{chatID: c.meta.ID, itemID: cand.ItemID}
-	wait, waiting := a.chatExec.waiting[key]
-	if !waiting || wait.attempt != attempt {
-		a.chatExec.waiting[key] = chatExecBlobWait{since: chatExecNow(), attempt: attempt}
-		delete(a.chatExec.announced, key)
-		a.announceChatExecBlobWanted(key, cand.Author, missing)
-		a.armChatExecBlobTimeout(key, attempt)
-	}
-	if cand.ExecState != "waiting_blob" || cand.Attempt != attempt {
-		a.writeChatExec(c, cand.ItemID, "waiting_blob", attempt, "")
-	}
-}
-
-// announceChatExecBlobWanted emits one blob.wanted carrying only the ids this
-// waiting item has not announced yet, so a rescan or a second missing file
-// never repeats an id.
-func (a *App) announceChatExecBlobWanted(key chatExecKey, author string, missing []string) {
-	seen := a.chatExec.announced[key]
-	if seen == nil {
-		seen = make(map[string]bool, len(missing))
-		a.chatExec.announced[key] = seen
-	}
-	fresh := make([]string, 0, len(missing))
-	for _, id := range missing {
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		fresh = append(fresh, id)
-	}
-	if len(fresh) > 0 {
-		a.announceBlobWanted(author, fresh)
-	}
-}
-
-// armChatExecBlobTimeout schedules the spec's 30 s deadline. The callback
-// re-checks the document on the UI thread: the item may have run, been
-// retried, or the blob may have arrived after the deadline was set.
-func (a *App) armChatExecBlobTimeout(key chatExecKey, attempt int) {
-	chatExecBlobTimer(chatExecBlobWaitTimeout, func() {
-		a.submit(func() { a.expireChatExecBlobWait(key, attempt) })
-	})
-}
-
-// expireChatExecBlobWait turns one overdue wait into error/blob_missing. If
-// the bytes arrived but the rescan has not run yet, it pumps instead of
-// failing; a wait for another attempt or a row that left waiting_blob is left
-// alone.
-func (a *App) expireChatExecBlobWait(key chatExecKey, attempt int) {
-	if a.localDocs == nil || a.stopping {
-		return
-	}
-	wait, waiting := a.chatExec.waiting[key]
-	if !waiting || wait.attempt != attempt {
-		return
-	}
-	delete(a.chatExec.waiting, key)
-	delete(a.chatExec.announced, key)
-	cand, ok, err := a.localDocs.chatExecItem(key.chatID, key.itemID)
-	if err != nil || !ok {
-		return
-	}
-	if len(a.chatExecMissingBlobs(cand.Blobs)) == 0 {
-		a.pumpChatExec(key.chatID)
-		return
-	}
-	if cand.ExecState != "waiting_blob" || cand.Attempt != attempt {
-		return
-	}
-	c := a.execChatState(key.chatID)
-	if c == nil {
-		return
-	}
-	a.writeChatExec(c, key.itemID, "error", attempt, "blob_missing")
-}
-
-// clearChatExecWait forgets a parked item once its bytes are present or it
-// leaves the queue, so a later wait starts a fresh deadline and event.
-func (a *App) clearChatExecWait(key chatExecKey) {
-	delete(a.chatExec.waiting, key)
-	delete(a.chatExec.announced, key)
-}
-
 // execChatState finds the chat's runtime, creating one from the workspace row
 // for a chat that arrived through sync after this process started.
 func (a *App) execChatState(chatID string) *chatState {
 	if c := a.chatByID(chatID); c != nil {
 		return c
 	}
-	meta, ok := a.localDocs.chatMeta(chatID)
+	meta, ok := a.localDocs.ChatMeta(chatID)
 	if !ok {
 		return nil
 	}
 	c := &chatState{meta: meta}
 	c.list.FollowEnd = true
-	c.list.FollowAnimation = &ui.Smooth
+	c.initChatViewState()
 	a.chats = append(a.chats, c)
 	// The projection catches up in the background; the turn does not wait
 	// for history to be drawn.
@@ -474,7 +278,7 @@ func (a *App) execChatState(chatID string) *chatState {
 // ensureChatExecRow puts the claimed item in the conversation projection so
 // the host's own window shows the message and the streamed reply. A restored
 // projection may already hold the row under its document id.
-func (a *App) ensureChatExecRow(c *chatState, item chatExecItem, attempt int) {
+func (a *App) ensureChatExecRow(c *chatState, item ChatExecItem, attempt int) {
 	for i := range c.items {
 		if c.items[i].DocID == item.ItemID || c.items[i].ID == item.ItemID {
 			if c.items[i].DocID == "" {
@@ -507,8 +311,8 @@ func (a *App) ensureChatExecRow(c *chatState, item chatExecItem, attempt int) {
 // claim that never reached the sidecar waits for the write-failure path
 // instead: its turn_end cannot exist yet.
 func (a *App) finishChatExecTurn(c *chatState, m claude.Message) {
-	turn := a.chatExec.active[c.meta.ID]
-	if turn == nil || !turn.accepted.Load() {
+	turn := a.chatExec.Active[c.meta.ID]
+	if turn == nil || !turn.Accepted.Load() {
 		return
 	}
 	state, errText := "done", ""
@@ -516,7 +320,7 @@ func (a *App) finishChatExecTurn(c *chatState, m claude.Message) {
 		state = "error"
 		errText = sdkErrorText(m.Subtype, "", m.Errors)
 	}
-	if state == "error" && turn.attempt <= 1 && resumeFailure(c.meta.SessionID, errText) {
+	if state == "error" && turn.Attempt <= 1 && resumeFailure(c.meta.SessionID, errText) {
 		// The session id came from another machine (a migrated chat) and
 		// cannot be resumed here. The item runs once more on a fresh session;
 		// only the first attempt is retried automatically.
@@ -533,10 +337,10 @@ func (a *App) finishChatExecTurn(c *chatState, m claude.Message) {
 // and replaces the sidecar that carried the stale session. The caller bounds
 // this to the first attempt.
 func (a *App) recoverChatExecSession(c *chatState, turn *chatExecTurn) {
-	if c == nil || turn == nil || a.chatExec.active[c.meta.ID] != turn {
+	if c == nil || turn == nil || a.chatExec.Active[c.meta.ID] != turn {
 		return
 	}
-	delete(a.chatExec.active, c.meta.ID)
+	a.chatExec.Release(c.meta.ID, turn)
 	a.forgetChatSession(c)
 	if a.localDocs != nil {
 		if err := a.localDocs.ClearChatSession(c.meta.ID); err != nil {
@@ -546,7 +350,7 @@ func (a *App) recoverChatExecSession(c *chatState, turn *chatExecTurn) {
 	// Item.exec=queued makes the normal pump claim the next attempt. The
 	// highest-attempt record stays at the failed attempt so the scan treats
 	// this as a fresh attempt rather than a stale retry to restore.
-	a.writeChatExec(c, turn.itemID, "queued", turn.attempt+1, "")
+	a.writeChatExec(c, turn.ItemID, "queued", turn.Attempt+1, "")
 	dropPendingExecTurn(c, turn)
 	a.mirrorActive(c)
 	if c.orch != nil || c.orchStarting {
@@ -575,37 +379,19 @@ func dropPendingExecTurn(c *chatState, turn *chatExecTurn) {
 // settleChatExecTurn writes the terminal state of one claimed item and
 // releases the chat's active slot.
 func (a *App) settleChatExecTurn(c *chatState, turn *chatExecTurn, state, errText string) {
-	if c == nil || turn == nil || a.chatExec.active[c.meta.ID] != turn {
+	if c == nil {
 		return
 	}
-	delete(a.chatExec.active, c.meta.ID)
-	key := chatExecKey{chatID: c.meta.ID, itemID: turn.itemID}
-	a.chatExec.last[key] = chatExecRecord{state: state, attempt: turn.attempt, errText: errText}
-	if a.localDocs != nil {
-		if err := a.localDocs.SetChatItemExec(c.meta.ID, turn.itemID, state,
-			a.localDocs.DeviceID(), turn.attempt, errText); err != nil {
-			a.notify("保存执行状态失败："+err.Error(), true)
-		}
-	}
-	a.updateChatExecRow(c, turn.itemID, state, turn.attempt, errText)
-	a.mirrorActive(c)
+	a.chatExec.Settle(c.meta.ID, turn, state, errText)
 }
 
-// writeChatExec persists one executor-owned state and mirrors it onto the
-// projection row when that row is visible.
+// writeChatExec persists one executor-owned state and records it so a stale
+// retry can be restored.
 func (a *App) writeChatExec(c *chatState, itemID, state string, attempt int, errText string) {
 	if c == nil || a.localDocs == nil {
 		return
 	}
-	if err := a.localDocs.SetChatItemExec(c.meta.ID, itemID, state,
-		a.localDocs.DeviceID(), attempt, errText); err != nil {
-		a.notify("保存执行状态失败："+err.Error(), true)
-		return
-	}
-	key := chatExecKey{chatID: c.meta.ID, itemID: itemID}
-	a.chatExec.last[key] = chatExecRecord{state: state, attempt: attempt, errText: errText}
-	a.updateChatExecRow(c, itemID, state, attempt, errText)
-	a.mirrorActive(c)
+	a.chatExec.Write(c.meta.ID, itemID, state, attempt, errText)
 }
 
 // updateChatExecRow mirrors a document state onto a row the projection holds.
@@ -632,7 +418,7 @@ func (a *App) updateChatExecRow(c *chatState, itemID, state string, attempt int,
 // be able to retry it. The claim leaves the pending queue, so a restart does
 // not deliver the same item twice.
 func (a *App) failPendingChatExec(c *chatState, closeErr string) {
-	turn := a.chatExec.active[c.meta.ID]
+	turn := a.chatExec.Active[c.meta.ID]
 	if turn == nil {
 		return
 	}

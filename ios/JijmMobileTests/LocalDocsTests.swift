@@ -82,6 +82,44 @@ final class LocalDocsTests: XCTestCase {
         }
     }
 
+    func testOpeningWithoutChatsReadsThemOnDemand() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let seed = try LocalDocs(directory: directory, now: { 1 })
+        try seed.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 1)
+        try seed.appendChatItem("c1", kind: "user", text: "kept")
+        try seed.close()
+
+        let docs = try LocalDocs(directory: directory, now: { 2 }, loadChatsOnOpen: false)
+        defer { try? docs.close() }
+        XCTAssertNil(docs.loadWarning)
+        XCTAssertEqual(docs.loadedChatCount, 0)
+        XCTAssertEqual(docs.diskChatReadCount, 0)
+        XCTAssertEqual(try docs.loadChatItems("c1").map(\.text), ["kept"])
+        XCTAssertEqual(docs.loadedChatCount, 1)
+    }
+
+    func testUnreadableChatFailsOnDemandWithoutBlockingLazyOpen() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let seed = try LocalDocs(directory: directory, now: { 1 })
+        try seed.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 1)
+        try seed.appendChatItem("c1", kind: "user", text: "kept")
+        try seed.close()
+
+        let snapshotURL = directory.appendingPathComponent("chat-c1.snapshot.json")
+        let backupURL = URL(fileURLWithPath: snapshotURL.path + ".bak")
+        for url in [snapshotURL, backupURL] {
+            try Data("{bad}".utf8).write(to: url, options: .atomic)
+        }
+
+        let docs = try LocalDocs(directory: directory, now: { 2 }, loadChatsOnOpen: false)
+        defer { try? docs.close() }
+        XCTAssertNil(docs.loadWarning)
+        XCTAssertThrowsError(try docs.loadChatItems("c1"))
+        XCTAssertThrowsError(try docs.syncVV(docID: "chat-c1"))
+    }
+
     // MARK: - Project and chat metadata
 
     func testProjectAndChatMetadataRoundTripAndDelete() throws {
@@ -839,6 +877,395 @@ final class LocalDocsTests: XCTestCase {
         let reopened = try LocalDocs(directory: directory, now: { 1_760_000_000_001 })
         XCTAssertEqual(try reopened.loadChatItems("c1").map(\.text), ["one", "two"])
         try reopened.close()
+    }
+
+    // MARK: - Chat summary index
+
+    func testWarmIndexAnswersQueriesWithoutMaterializingOrReadingDisk() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let blobQueued = BlobStore.id(for: Data("queued-img".utf8))
+        let blobWaiting = BlobStore.id(for: Data("waiting-img".utf8))
+        let blobDone = BlobStore.id(for: Data("done-img".utf8))
+        let blobPeer = BlobStore.id(for: Data("peer-img".utf8))
+
+        let seed = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        try seed.upsertChat(id: "c1", title: "C1", createdAt: 1, updatedAt: 1)
+        try seed.upsertChat(id: "c2", title: "C2", createdAt: 2, updatedAt: 2)
+        try seed.upsertChat(id: "empty", title: "Empty", createdAt: 3, updatedAt: 3)
+
+        // c1: one exec==nil with blobQueued, one waiting_blob with blobWaiting, one done with blobDone
+        _ = try seed.appendChatItem(
+            "c1", kind: "user", text: "pending",
+            blobs: [BlobRef(blobId: blobQueued, name: "q.jpg", mediaType: "image/jpeg")]
+        )
+        let waitingID = try seed.appendChatItem(
+            "c1", kind: "user", text: "waiting",
+            blobs: [BlobRef(blobId: blobWaiting, name: "w.jpg", mediaType: "image/jpeg")]
+        )
+        try seed.setChatItemExec("c1", itemID: waitingID, state: "waiting_blob")
+        let doneID = try seed.appendChatItem(
+            "c1", kind: "user", text: "done",
+            blobs: [BlobRef(blobId: blobDone, name: "d.jpg", mediaType: "image/jpeg")]
+        )
+        try seed.setChatItemExec("c1", itemID: doneID, state: "done")
+
+        // c2: peer-authored item with blobPeer (no local pending)
+        _ = try seed.appendChatItem(
+            "c2", kind: "assistant", author: "aaaaaaaaaaaaaaaa", text: "hi",
+            blobs: [BlobRef(blobId: blobPeer, name: "p.jpg", mediaType: "image/jpeg")]
+        )
+        let vv1 = try XCTUnwrap(try seed.syncVV(docID: "chat-c1"))
+        let vv2 = try XCTUnwrap(try seed.syncVV(docID: "chat-c2"))
+        // Also scan empty chat so its absent-file entry is indexed
+        XCTAssertEqual(try seed.syncVV(docID: "chat-empty"), [:])
+        try seed.close()
+
+        // Reopen lazily: every query must answer from chat-index.json with zero disk reads.
+        let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_001 }, loadChatsOnOpen: false)
+        defer { try? docs.close() }
+        XCTAssertEqual(docs.loadedChatCount, 0)
+        XCTAssertEqual(docs.diskChatReadCount, 0)
+        XCTAssertFalse(docs.hasIncompleteChatIndex())
+
+        XCTAssertEqual(try docs.syncVV(docID: "chat-c1"), vv1)
+        XCTAssertEqual(try docs.syncVV(docID: "chat-c2"), vv2)
+        XCTAssertEqual(try docs.syncVV(docID: "chat-empty"), [:])
+
+        // syncOpsSince fast-path: equal VV and covered VV return empty without loading
+        let (opsEq, completeEq) = try docs.syncOpsSince(docID: "chat-c1", vv: vv1)
+        XCTAssertTrue(opsEq.isEmpty)
+        XCTAssertTrue(completeEq)
+        var aheadVV = vv1
+        aheadVV[seed.deviceID] = (aheadVV[seed.deviceID] ?? 0) + 10
+        let (opsAhead, completeAhead) = try docs.syncOpsSince(docID: "chat-c1", vv: aheadVV)
+        XCTAssertTrue(opsAhead.isEmpty)
+        XCTAssertTrue(completeAhead)
+
+        // syncOpsSince slow-path (peer behind): reads op log ONLY, still no snapshot load
+        let (opsBehind, completeBehind) = try docs.syncOpsSince(docID: "chat-c2", vv: [:])
+        XCTAssertFalse(opsBehind.isEmpty)
+        XCTAssertTrue(completeBehind)
+
+        XCTAssertEqual(docs.indexedPendingLocalChatIDs(), ["c1"])
+        XCTAssertEqual(docs.hasPendingLocal("c1"), true)
+        XCTAssertEqual(docs.hasPendingLocal("c2"), false)
+        XCTAssertEqual(docs.hasPendingLocal("empty"), false)
+        XCTAssertEqual(Set(docs.indexedBlobIDs(forChatIDs: ["c1", "c2", "empty"])), [
+            blobQueued, blobWaiting, blobDone, blobPeer,
+        ])
+        XCTAssertEqual(
+            docs.indexedPendingBlobIDs(),
+            [blobQueued, blobWaiting],
+            "pending_blob_ids must include exec==nil and waiting_blob, but exclude terminal states"
+        )
+
+        XCTAssertEqual(docs.loadedChatCount, 0, "warm index must not materialize any chat")
+        XCTAssertEqual(docs.diskChatReadCount, 0, "warm index must not decode any chat from disk")
+    }
+
+    func testColdIndexScanDoesNotRetainChatDocInMemory() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let seed = try LocalDocs(directory: directory, now: { 10 })
+        try seed.upsertChat(id: "c1", title: "C1", createdAt: 1, updatedAt: 1)
+        try seed.appendChatItem("c1", kind: "user", text: "hello")
+        let expectedVV = try XCTUnwrap(try seed.syncVV(docID: "chat-c1"))
+        try seed.close()
+
+        // Remove chat-index.json to simulate first launch after upgrade
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("chat-index.json"))
+
+        let cold = try LocalDocs(directory: directory, now: { 20 }, loadChatsOnOpen: false)
+        XCTAssertTrue(cold.hasIncompleteChatIndex())
+        let (vv, scanned) = try cold.syncVVReportingScan(docID: "chat-c1")
+        XCTAssertEqual(vv, expectedVV)
+        XCTAssertTrue(scanned)
+        XCTAssertEqual(cold.diskChatReadCount, 1)
+        XCTAssertEqual(cold.loadedChatCount, 0, "cold index scan must not retain ChatDoc in memory")
+        XCTAssertFalse(cold.hasIncompleteChatIndex())
+        XCTAssertTrue(cold.flushChatIndex())
+        try cold.close()
+
+        let warm = try LocalDocs(directory: directory, now: { 30 }, loadChatsOnOpen: false)
+        defer { try? warm.close() }
+        let (vv2, scanned2) = try warm.syncVVReportingScan(docID: "chat-c1")
+        XCTAssertEqual(vv2, expectedVV)
+        XCTAssertFalse(scanned2)
+        XCTAssertEqual(warm.diskChatReadCount, 0)
+        XCTAssertEqual(warm.loadedChatCount, 0)
+    }
+
+    func testBatchDurabilityGateRefusesFlushAndCompensatesAfterEndBatch() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let docs = try LocalDocs(directory: directory, now: { 100 })
+        try docs.upsertChat(id: "c1", title: "C1", createdAt: 1, updatedAt: 1)
+        try docs.appendChatItem("c1", kind: "user", text: "initial")
+        XCTAssertTrue(docs.flushChatIndex())
+        let initialVV = try XCTUnwrap(try docs.syncVV(docID: "chat-c1"))
+
+        try docs.withBatchedWrites {
+            try docs.appendChatItem("c1", kind: "user", text: "buffered")
+            XCTAssertFalse(
+                docs.flushChatIndex(),
+                "index write must be refused while a batch is open"
+            )
+            // On-disk index must still hold the pre-batch VV
+            let store = try DocStore(directory: directory.path)
+            let onDisk = try XCTUnwrap(store.loadChatIndex())
+            XCTAssertEqual(onDisk.chats["c1"]?.vv, initialVV)
+        }
+
+        // After endBatch succeeds, deferred indexFlushPending must have flushed automatically
+        let updatedVV = try XCTUnwrap(try docs.syncVV(docID: "chat-c1"))
+        XCTAssertNotEqual(updatedVV, initialVV)
+        let store = try DocStore(directory: directory.path)
+        let onDiskAfter = try XCTUnwrap(store.loadChatIndex())
+        XCTAssertEqual(onDiskAfter.chats["c1"]?.vv, updatedVV)
+
+        // Reopen without calling close(): index must already match disk with 0 reads!
+        let reopened = try LocalDocs(directory: directory, now: { 200 }, loadChatsOnOpen: false)
+        defer { try? reopened.close() }
+        XCTAssertEqual(try reopened.syncVV(docID: "chat-c1"), updatedVV)
+        XCTAssertEqual(reopened.diskChatReadCount, 0)
+    }
+
+    func testStaleIndexOrBackupFallbackIsNeverTrusted() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let seed = try LocalDocs(directory: directory, now: { 10 })
+        try seed.upsertChat(id: "c1", title: "C1", createdAt: 1, updatedAt: 1)
+        try seed.appendChatItem("c1", kind: "user", text: "one")
+        try seed.close()
+
+        // Append an op directly to disk behind the index's back (simulating crash before flush)
+        let rawStore = try DocStore(directory: directory.path)
+        var payload = Payload()
+        payload.id = "extra-item"
+        payload.kind = "user"
+        payload.author = seed.deviceID
+        payload.createdMs = 20
+        let seq = (try XCTUnwrap(try LocalDocs(directory: directory, now: { 15 }, loadChatsOnOpen: true).syncVV(docID: "chat-c1"))[seed.deviceID] ?? 0) + 1
+        // Wait: re-open fresh and write via rawStore so chat-index.json stays older
+        let indexBackup = try Data(contentsOf: directory.appendingPathComponent("chat-index.json"))
+        let op = Op(
+            v: 1, doc: "chat-c1", device: seed.deviceID, seq: seq,
+            hlc: HLC(ms: 20, counter: 0), type: "item.add", payload: payload
+        )
+        try rawStore.appendChatOp("c1", op)
+        try indexBackup.write(to: directory.appendingPathComponent("chat-index.json"), options: .atomic)
+
+        let docs = try LocalDocs(directory: directory, now: { 30 }, loadChatsOnOpen: false)
+        let vv = try XCTUnwrap(try docs.syncVV(docID: "chat-c1"))
+        XCTAssertEqual(vv[seed.deviceID], seq, "stale stamp must force reload from log")
+        XCTAssertEqual(docs.diskChatReadCount, 1)
+        try docs.close()
+
+        // Simulate .bak fallback: primary snapshot deleted while .bak exists
+        let snapURL = directory.appendingPathComponent("chat-c1.snapshot.json")
+        let bakURL = URL(fileURLWithPath: snapURL.path + ".bak")
+        let snapData = try Data(contentsOf: snapURL)
+        try snapData.write(to: bakURL, options: .atomic)
+        try FileManager.default.removeItem(at: snapURL)
+
+        let bakDocs = try LocalDocs(directory: directory, now: { 40 }, loadChatsOnOpen: false)
+        defer { try? bakDocs.close() }
+        XCTAssertTrue(bakDocs.hasIncompleteChatIndex(), ".bak fallback state must invalidate index")
+        XCTAssertNotNil(try bakDocs.syncVV(docID: "chat-c1"))
+        XCTAssertEqual(bakDocs.diskChatReadCount, 1)
+    }
+
+    func testIndexSeedsHLCAndRespectsMemoryFirstAndGapOps() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let highMS: Int64 = 9_999_000_000_000
+        let seed = try LocalDocs(directory: directory, now: { highMS })
+        try seed.upsertChat(id: "c1", title: "C1", createdAt: 1, updatedAt: 1)
+        try seed.appendChatItem("c1", kind: "user", text: "future")
+
+        // Buffer an out-of-order gap op (seq 2 with no seq 1 from remote device)
+        var gapPayload = Payload()
+        gapPayload.id = "gap-item"
+        gapPayload.kind = "assistant"
+        gapPayload.author = "bbbbbbbbbbbbbbbb"
+        gapPayload.createdMs = highMS
+        let gapOp = Op(
+            v: 1, doc: "chat-c1", device: "bbbbbbbbbbbbbbbb", seq: 2,
+            hlc: HLC(ms: highMS, counter: 5), type: "item.add", payload: gapPayload
+        )
+        try seed.syncApply(docID: "chat-c1", ops: [gapOp])
+        let vv1 = try XCTUnwrap(try seed.syncVV(docID: "chat-c1"))
+        try seed.close()
+
+        // Reopen with rolled-back wall clock (1_000): HLC must be seeded above highMS from chat-index.json
+        let docs = try LocalDocs(directory: directory, now: { 1_000 }, loadChatsOnOpen: false)
+        defer { try? docs.close() }
+        XCTAssertEqual(docs.loadedChatCount, 0)
+
+        // Because c1 has a pending gap op, syncOpsSince must NOT short-circuit to empty
+        let (ops, _) = try docs.syncOpsSince(docID: "chat-c1", vv: vv1)
+        XCTAssertEqual(ops.count, 1)
+        XCTAssertEqual(ops.first?.seq, 2)
+
+        // New write to another chat with rolled-back wall clock gets HLC > highMS
+        try docs.upsertChat(id: "c2", title: "C2", createdAt: 1, updatedAt: 1)
+        let blobNew = BlobStore.id(for: Data("fresh-in-mem".utf8))
+        _ = try docs.appendChatItem(
+            "c2", kind: "user", text: "mem-first",
+            blobs: [BlobRef(blobId: blobNew, name: "m.jpg", mediaType: "image/jpeg")]
+        )
+        let item = try XCTUnwrap(try docs.loadChatItems("c2").first)
+        XCTAssertGreaterThan(item.hlc.ms, highMS - 1)
+        // Before flushChatIndex, memory-first queries must immediately see blobNew & pending local
+        XCTAssertTrue(docs.indexedBlobIDs(forChatIDs: ["c2"]).contains(blobNew))
+        XCTAssertTrue(docs.indexedPendingBlobIDs(forChatIDs: ["c2"]).contains(blobNew))
+        XCTAssertTrue(docs.indexedPendingLocalChatIDs().contains("c2"))
+        XCTAssertEqual(docs.hasPendingLocal("c2"), true)
+    }
+
+    func testCorruptIndexFallsBackCleanlyAndLazyOpenPrunesDeletedOrphans() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let seed = try LocalDocs(directory: directory, now: { 10 })
+        try seed.upsertChat(id: "live", title: "Live", createdAt: 1, updatedAt: 1)
+        try seed.appendChatItem("live", kind: "user", text: "stay")
+        try seed.upsertChat(id: "dead", title: "Dead", createdAt: 1, updatedAt: 1)
+        try seed.appendChatItem("dead", kind: "user", text: "bye")
+        try seed.deleteChat(id: "dead")
+        try seed.close()
+
+        // Plant an orphan file for the already-deleted chat & corrupt chat-index.json
+        let orphanURL = directory.appendingPathComponent("chat-dead.ops.jsonl")
+        try Data("orphan\n".utf8).write(to: orphanURL, options: .atomic)
+        try Data("{corrupt".utf8).write(
+            to: directory.appendingPathComponent("chat-index.json"),
+            options: .atomic
+        )
+
+        let docs = try LocalDocs(directory: directory, now: { 20 }, loadChatsOnOpen: false)
+        defer { try? docs.close() }
+        XCTAssertNil(docs.loadWarning)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanURL.path))
+        XCTAssertEqual(docs.loadedChatCount, 0)
+        XCTAssertEqual(try docs.loadChatItems("live").map(\.text), ["stay"])
+    }
+
+    /// Optional benchmark against a real phone store copy, activated only when
+    /// `JIJM_BENCHMARK_DOCS_DIR` is set in the test environment. Copies the
+    /// directory into a temporary workspace so the source is never mutated.
+    func testPhoneStoreBenchmarkIfConfigured() throws {
+        guard let sourcePath = ProcessInfo.processInfo.environment["JIJM_BENCHMARK_DOCS_DIR"],
+              !sourcePath.isEmpty else {
+            throw XCTSkip("Set JIJM_BENCHMARK_DOCS_DIR to run phone store benchmark")
+        }
+        let sourceURL = URL(fileURLWithPath: sourcePath)
+        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
+            throw XCTSkip("Benchmark directory not found: \(sourcePath)")
+        }
+
+        let workDir = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let copyURL = workDir.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.copyItem(at: sourceURL, to: copyURL)
+        try? FileManager.default.removeItem(at: copyURL.appendingPathComponent("chat-index.json"))
+
+        func msSince(_ start: CFAbsoluteTime) -> Double {
+            (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        }
+
+        // 1. Cold lazy open (no chat-index.json)
+        let tColdOpen = CFAbsoluteTimeGetCurrent()
+        let cold = try LocalDocs(directory: copyURL, loadChatsOnOpen: false)
+        let coldOpenMS = msSince(tColdOpen)
+        XCTAssertEqual(cold.loadedChatCount, 0)
+        XCTAssertEqual(cold.diskChatReadCount, 0)
+
+        // 2. First-sync cold hello (non-retaining scan + checkpoint every 16)
+        let docIDs = try cold.syncDocumentIDs()
+        let chatIDs = cold.workspaceSnapshot().chats.filter { !$0.value.deleted }.keys.sorted()
+        let tColdHello = CFAbsoluteTimeGetCurrent()
+        var scannedCount = 0
+        var vvCount = 0
+        var sinceCheckpoint = 0
+        for docID in docIDs {
+            if let (vv, scanned) = try? cold.syncVVReportingScan(docID: docID), vv != nil {
+                vvCount += 1
+                if scanned {
+                    scannedCount += 1
+                    sinceCheckpoint += 1
+                    if sinceCheckpoint >= 16 {
+                        _ = cold.flushChatIndex()
+                        sinceCheckpoint = 0
+                    }
+                }
+            }
+        }
+        _ = cold.flushChatIndex()
+        let coldHelloMS = msSince(tColdHello)
+        XCTAssertEqual(cold.loadedChatCount, 0, "cold scan must not retain chats in memory")
+        let indexPath = copyURL.appendingPathComponent("chat-index.json").path
+        let indexBytes = (try? FileManager.default.attributesOfItem(atPath: indexPath)[.size] as? Int64) ?? 0
+        try cold.close()
+
+        // 3. Warm lazy open (with chat-index.json)
+        let tWarmOpen = CFAbsoluteTimeGetCurrent()
+        let warm = try LocalDocs(directory: copyURL, loadChatsOnOpen: false)
+        let warmOpenMS = msSince(tWarmOpen)
+        XCTAssertEqual(warm.loadedChatCount, 0)
+        XCTAssertEqual(warm.diskChatReadCount, 0)
+
+        // 4. Warm sync hello + syncOpsSince + blob queries + pending queries
+        let tWarmSync = CFAbsoluteTimeGetCurrent()
+        var warmVVs: [String: VV] = [:]
+        for docID in try warm.syncDocumentIDs() {
+            if let vv = try? warm.syncVV(docID: docID) {
+                warmVVs[docID] = vv
+            }
+        }
+        for (docID, vv) in warmVVs where docID != LocalDocs.syncWorkspaceDocID {
+            let (ops, complete) = try warm.syncOpsSince(docID: docID, vv: vv)
+            XCTAssertTrue(ops.isEmpty)
+            XCTAssertTrue(complete)
+        }
+        let allBlobs = warm.indexedBlobIDs(forChatIDs: chatIDs)
+        let pendingBlobs = warm.indexedPendingBlobIDs()
+        let pendingChats = warm.indexedPendingLocalChatIDs()
+        let warmSyncMS = msSince(tWarmSync)
+        XCTAssertEqual(warm.loadedChatCount, 0, "warm sync + blob + pending queries must materialize 0 chats")
+        XCTAssertEqual(warm.diskChatReadCount, 0, "warm sync + blob + pending queries must read 0 chat files")
+        try warm.close()
+
+        // 5. Legacy eager open for direct A/B comparison
+        let tEager = CFAbsoluteTimeGetCurrent()
+        let eager = try LocalDocs(directory: copyURL, loadChatsOnOpen: true)
+        let eagerOpenMS = msSince(tEager)
+        let eagerLoaded = eager.loadedChatCount
+        try eager.close()
+
+        print(String(
+            format: """
+            BENCHMARK_127MB:
+              live_chats=%d doc_ids=%d vvs=%d index_bytes=%lld all_blobs=%d pending_blobs=%d pending_chats=%d
+              eager_open_ms=%.1f (loaded=%d)
+              cold_lazy_open_ms=%.1f (loaded=0 reads=0)
+              cold_hello_scan_ms=%.1f (scanned=%d loaded_after=0)
+              warm_lazy_open_ms=%.1f (loaded=0 reads=0)
+              warm_sync_all_queries_ms=%.1f (loaded=0 reads=0)
+            """,
+            chatIDs.count, docIDs.count, vvCount, indexBytes, allBlobs.count, pendingBlobs.count, pendingChats.count,
+            eagerOpenMS, eagerLoaded,
+            coldOpenMS,
+            coldHelloMS, scannedCount,
+            warmOpenMS,
+            warmSyncMS
+        ))
     }
 }
 

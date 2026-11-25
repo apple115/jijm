@@ -89,6 +89,11 @@ final class QUICTransport: @unchecked Sendable {
     /// mismatch surfaces as `.waiting` (error -9808) and never reaches
     /// `.failed`, so the timeout is the failure boundary.
     func connect(timeout: TimeInterval = 5) async throws {
+        try await connectSocket(timeout: timeout)
+        startReceiving()
+    }
+
+    func connectSocket(timeout: TimeInterval) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let gate = ContinuationGate(continuation)
             connection.stateUpdateHandler = { [weak self] state in
@@ -143,7 +148,10 @@ final class QUICTransport: @unchecked Sendable {
                 }
             }
         }
-        startReceiving()
+    }
+
+    func receiveBytes() async throws -> Data? {
+        try await connection.receiveBytes()
     }
 
     func send(_ data: Data) async throws {
@@ -234,6 +242,32 @@ final class QUICTransport: @unchecked Sendable {
 }
 
 extension QUICTransport: JijmTransport {}
+
+extension NWConnection {
+    func receiveBytes() async throws -> Data? {
+        try await withCheckedThrowingContinuation { continuation in
+            receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, _, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: data)
+                }
+            }
+        }
+    }
+
+    func sendBytes(_ data: Data) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            send(content: data, completion: .contentProcessed { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            })
+        }
+    }
+}
 
 // MARK: - Pinning state
 
@@ -338,6 +372,14 @@ actor JijmByteReader {
                 throw QUICTransport.TransportError.closed
             }
         }
+    }
+
+    func readChunk() async throws -> Data? {
+        if buffer.isEmpty {
+            guard try await nextChunk() else { return nil }
+        }
+        defer { buffer = Data() }
+        return buffer
     }
 
     func readFrame(maxBytes: Int = JijmFrameCodec.maxFrameSize) async throws -> Data {

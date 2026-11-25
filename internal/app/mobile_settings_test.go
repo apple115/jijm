@@ -239,7 +239,7 @@ func TestMobileEnableWritesConfigAndStarts(t *testing.T) {
 	installFakeMobileServer(t, fake)
 
 	a := New("")
-	a.mobile.Port = remote.DefaultPort
+	a.mobileHost.Config.Port = remote.DefaultPort
 	if err := a.setMobileEnabled(true); err != nil {
 		t.Fatalf("enable mobile: %v", err)
 	}
@@ -278,7 +278,7 @@ func TestMobileEnableWritesConfigAndStarts(t *testing.T) {
 	if stopped != 1 {
 		t.Fatalf("server stops = %d, want 1", stopped)
 	}
-	if a.mobileServer != nil {
+	if a.mobileHost.Server != nil {
 		t.Fatalf("server still installed after disable")
 	}
 	cfg = readMobileConfigFile(t, path)
@@ -293,7 +293,7 @@ func TestMobilePortLockedWithPairedDevices(t *testing.T) {
 	installFakeMobileServer(t, fake)
 
 	a := New("")
-	a.mobile = mobileConfig{
+	a.mobileHost.Config = mobileConfig{
 		Port:    remote.DefaultPort,
 		Devices: []remote.Device{{ID: "dev-1", Name: "iPhone", PSK: bytes.Repeat([]byte{7}, remote.PSKSize)}},
 	}
@@ -305,8 +305,8 @@ func TestMobilePortLockedWithPairedDevices(t *testing.T) {
 	if err := a.setMobilePort(47999); err == nil {
 		t.Fatalf("port change with paired devices was accepted")
 	}
-	if a.mobile.Port != remote.DefaultPort {
-		t.Fatalf("port = %d after refused change, want %d", a.mobile.Port, remote.DefaultPort)
+	if a.mobileHost.Config.Port != remote.DefaultPort {
+		t.Fatalf("port = %d after refused change, want %d", a.mobileHost.Config.Port, remote.DefaultPort)
 	}
 
 	if err := a.removeMobileDevice("dev-1"); err != nil {
@@ -315,8 +315,8 @@ func TestMobilePortLockedWithPairedDevices(t *testing.T) {
 	if err := a.setMobilePort(47999); err != nil {
 		t.Fatalf("port change without devices: %v", err)
 	}
-	if a.mobile.Port != 47999 {
-		t.Fatalf("port = %d, want 47999", a.mobile.Port)
+	if a.mobileHost.Config.Port != 47999 {
+		t.Fatalf("port = %d, want 47999", a.mobileHost.Config.Port)
 	}
 	fcfg, started, stopped, _ := fakeServerSnapshot(fake)
 	if started != 2 || stopped != 1 {
@@ -351,15 +351,17 @@ func TestMobilePairingCreatesDeviceAndURI(t *testing.T) {
 	if err := a.newMobileDevice(); err != nil {
 		t.Fatalf("new device: %v", err)
 	}
-	if len(a.mobile.Devices) != 1 {
-		t.Fatalf("devices = %+v, want one", a.mobile.Devices)
+	if len(a.mobileHost.Config.Devices) != 1 {
+		t.Fatalf("devices = %+v, want one", a.mobileHost.Config.Devices)
 	}
-	device := a.mobile.Devices[0]
+	device := a.mobileHost.Config.Devices[0]
 	if device.ID == "" || len(device.PSK) != remote.PSKSize {
 		t.Fatalf("device = %+v", device)
 	}
 	if a.mobilePairing.uri == "" || a.mobilePairing.qr == nil {
-		t.Fatalf("pairing has no uri/qr: uri=%q qr=%v", a.mobilePairing.uri, a.mobilePairing.qr)
+		t.Fatalf("pairing has no uri/qr: uri=%q qr=%v err=%q listening=%v deviceID=%q",
+			a.mobilePairing.uri, a.mobilePairing.qr, a.mobilePairing.err,
+			a.mobileHost.Server != nil, a.mobilePairing.deviceID)
 	}
 
 	pairing, err := remote.ParsePairingURI(a.mobilePairing.uri)
@@ -369,8 +371,8 @@ func TestMobilePairingCreatesDeviceAndURI(t *testing.T) {
 	if pairing.DeviceID != device.ID {
 		t.Fatalf("pairing device id = %q, want %q", pairing.DeviceID, device.ID)
 	}
-	if pairing.Port != a.mobile.Port {
-		t.Fatalf("pairing port = %d, want %d", pairing.Port, a.mobile.Port)
+	if pairing.Port != a.mobileHost.Config.Port {
+		t.Fatalf("pairing port = %d, want %d", pairing.Port, a.mobileHost.Config.Port)
 	}
 	if !bytes.Equal(pairing.PSK, device.PSK) {
 		t.Fatalf("pairing psk does not match the device psk")
@@ -393,8 +395,8 @@ func TestMobilePairingCreatesDeviceAndURI(t *testing.T) {
 	if err := a.removeMobileDevice(device.ID); err != nil {
 		t.Fatalf("remove device: %v", err)
 	}
-	if len(a.mobile.Devices) != 0 || len(fake.Devices()) != 0 {
-		t.Fatalf("devices after remove: app=%+v server=%+v", a.mobile.Devices, fake.Devices())
+	if len(a.mobileHost.Config.Devices) != 0 || len(fake.Devices()) != 0 {
+		t.Fatalf("devices after remove: app=%+v server=%+v", a.mobileHost.Config.Devices, fake.Devices())
 	}
 	if cfg := readMobileConfigFile(t, path); len(cfg.Devices) != 0 {
 		t.Fatalf("mobile.json devices after remove = %+v", cfg.Devices)
@@ -404,8 +406,8 @@ func TestMobilePairingCreatesDeviceAndURI(t *testing.T) {
 		t.Fatalf("new device after remove: %v", err)
 	}
 	a.resetMobilePairing()
-	if len(a.mobile.Devices) != 0 || len(fake.Devices()) != 0 {
-		t.Fatalf("devices after reset: app=%+v server=%+v", a.mobile.Devices, fake.Devices())
+	if len(a.mobileHost.Config.Devices) != 0 || len(fake.Devices()) != 0 {
+		t.Fatalf("devices after reset: app=%+v server=%+v", a.mobileHost.Config.Devices, fake.Devices())
 	}
 	if a.mobilePairing.uri != "" || a.mobilePairing.qr != nil {
 		t.Fatalf("pairing state after reset: uri=%q qr=%v", a.mobilePairing.uri, a.mobilePairing.qr)
@@ -424,8 +426,8 @@ func TestMobileLaunchAutoStartsWhenEnabled(t *testing.T) {
 	installFakeMobileServer(t, fake)
 	a := New("")
 	a.loadMobileConfig()
-	if !a.mobile.Enabled || a.mobile.Port != port || a.mobile.CertPEM == "" {
-		t.Fatalf("loaded config = %+v", a.mobile)
+	if !a.mobileHost.Config.Enabled || a.mobileHost.Config.Port != port || a.mobileHost.Config.CertPEM == "" {
+		t.Fatalf("loaded config = %+v", a.mobileHost.Config)
 	}
 	a.startMobileIfEnabled()
 	t.Cleanup(func() { a.stopMobile() })
@@ -454,10 +456,10 @@ func TestMobileLaunchRetrySucceedsAfterBindFailure(t *testing.T) {
 	a.loadMobileConfig()
 	a.startMobileIfEnabled()
 
-	if !a.mobile.Enabled || a.mobileServer != nil {
-		t.Fatalf("after the failed first bind: enabled=%v server=%v, want enabled with no server", a.mobile.Enabled, a.mobileServer)
+	if !a.mobileHost.Config.Enabled || a.mobileHost.Server != nil {
+		t.Fatalf("after the failed first bind: enabled=%v server=%v, want enabled with no server", a.mobileHost.Config.Enabled, a.mobileHost.Server)
 	}
-	if a.mobileRestoreTimer == nil {
+	if a.mobileHost.RestoreTimer == nil {
 		t.Fatalf("a failed launch restore scheduled no retry")
 	}
 	if cfg := readMobileConfigFile(t, path); !cfg.Enabled {
@@ -480,14 +482,14 @@ func TestMobileLaunchRetrySucceedsAfterBindFailure(t *testing.T) {
 	if attempts, started := fake.startCounts(); attempts != 2 || started != 1 {
 		t.Fatalf("after the retry: attempts=%d started=%d, want 2/1", attempts, started)
 	}
-	if !a.mobile.Enabled || a.mobileServer == nil {
-		t.Fatalf("retry success left enabled=%v server=%v", a.mobile.Enabled, a.mobileServer)
+	if !a.mobileHost.Config.Enabled || a.mobileHost.Server == nil {
+		t.Fatalf("retry success left enabled=%v server=%v", a.mobileHost.Config.Enabled, a.mobileHost.Server)
 	}
 	if cfg := readMobileConfigFile(t, path); !cfg.Enabled {
 		t.Fatalf("mobile.json disabled after the retry succeeded")
 	}
-	if a.mobileRestoreTimer != nil || a.mobileRestoreAttempts != 0 {
-		t.Fatalf("retry state after success: timer=%v attempts=%d", a.mobileRestoreTimer, a.mobileRestoreAttempts)
+	if a.mobileHost.RestoreTimer != nil || a.mobileHost.RestoreAttempts != 0 {
+		t.Fatalf("retry state after success: timer=%v attempts=%d", a.mobileHost.RestoreTimer, a.mobileHost.RestoreAttempts)
 	}
 	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "移动端监听失败：") {
 		t.Fatalf("notices = %+v, want one first-failure notice", a.notices)
@@ -525,8 +527,8 @@ func TestMobileLaunchRetryCanceledByDisable(t *testing.T) {
 	}
 	inFlight()
 
-	if a.mobileRestoreTimer != nil || a.mobileRestoreAttempts != 0 {
-		t.Fatalf("disable left retry state: timer=%v attempts=%d", a.mobileRestoreTimer, a.mobileRestoreAttempts)
+	if a.mobileHost.RestoreTimer != nil || a.mobileHost.RestoreAttempts != 0 {
+		t.Fatalf("disable left retry state: timer=%v attempts=%d", a.mobileHost.RestoreTimer, a.mobileHost.RestoreAttempts)
 	}
 	select {
 	case fn := <-posts:
@@ -537,8 +539,8 @@ func TestMobileLaunchRetryCanceledByDisable(t *testing.T) {
 	if attempts, started := fake.startCounts(); attempts != 1 || started != 0 {
 		t.Fatalf("after disabling: attempts=%d started=%d, want 1/0", attempts, started)
 	}
-	if a.mobileServer != nil || a.mobile.Enabled {
-		t.Fatalf("disabled listener resurrected: server=%v enabled=%v", a.mobileServer, a.mobile.Enabled)
+	if a.mobileHost.Server != nil || a.mobileHost.Config.Enabled {
+		t.Fatalf("disabled listener resurrected: server=%v enabled=%v", a.mobileHost.Server, a.mobileHost.Config.Enabled)
 	}
 	if cfg := readMobileConfigFile(t, path); cfg.Enabled {
 		t.Fatalf("mobile.json enabled = true after disabling")
@@ -569,7 +571,7 @@ func TestMobileLaunchRetryStopsAfterBudget(t *testing.T) {
 		if attempts != launch+i+1 || started != 0 {
 			t.Fatalf("retry %d: attempts=%d started=%d, want %d/0", i+1, attempts, started, launch+i+1)
 		}
-		if i < len(delays)-1 && a.mobileRestoreTimer == nil {
+		if i < len(delays)-1 && a.mobileHost.RestoreTimer == nil {
 			t.Fatalf("retry %d scheduled no next attempt", i+1)
 		}
 	}
@@ -577,13 +579,13 @@ func TestMobileLaunchRetryStopsAfterBudget(t *testing.T) {
 	if attempts, started := fake.startCounts(); attempts != launch+len(delays) || started != 0 {
 		t.Fatalf("attempts=%d started=%d, want %d/0", attempts, started, launch+len(delays))
 	}
-	if a.mobileRestoreTimer != nil || a.mobileRestoreAttempts != len(delays) {
-		t.Fatalf("exhausted retry state: timer=%v attempts=%d", a.mobileRestoreTimer, a.mobileRestoreAttempts)
+	if a.mobileHost.RestoreTimer != nil || a.mobileHost.RestoreAttempts != len(delays) {
+		t.Fatalf("exhausted retry state: timer=%v attempts=%d", a.mobileHost.RestoreTimer, a.mobileHost.RestoreAttempts)
 	}
-	if !a.mobile.Enabled || a.mobileServer != nil {
-		t.Fatalf("after the budget: enabled=%v server=%v, want enabled with no server", a.mobile.Enabled, a.mobileServer)
+	if !a.mobileHost.Config.Enabled || a.mobileHost.Server != nil {
+		t.Fatalf("after the budget: enabled=%v server=%v, want enabled with no server", a.mobileHost.Config.Enabled, a.mobileHost.Server)
 	}
-	if a.mobileLastError == "" {
+	if a.mobileHost.LastError == "" {
 		t.Fatalf("the last bind error was not kept")
 	}
 	if cfg := readMobileConfigFile(t, path); !cfg.Enabled {
@@ -603,10 +605,10 @@ func TestMobileStartFailureKeepsDisabled(t *testing.T) {
 	if err := a.setMobileEnabled(true); err == nil {
 		t.Fatalf("enable mobile succeeded despite a listen failure")
 	}
-	if a.mobile.Enabled || a.mobileServer != nil {
-		t.Fatalf("app state after failed start: enabled=%v server=%v", a.mobile.Enabled, a.mobileServer)
+	if a.mobileHost.Config.Enabled || a.mobileHost.Server != nil {
+		t.Fatalf("app state after failed start: enabled=%v server=%v", a.mobileHost.Config.Enabled, a.mobileHost.Server)
 	}
-	if a.mobileLastError == "" {
+	if a.mobileHost.LastError == "" {
 		t.Fatalf("failed start left no error for the settings row")
 	}
 	cfg := readMobileConfigFile(t, path)

@@ -77,7 +77,7 @@ func TestUserChatStillDrawsFileRowsForInlineCode(t *testing.T) {
 	a, tt, _ := chatFileFixture(t, botFileText)
 	tt.Frame()
 
-	if refs := a.active().items[0].Files; len(refs) == 0 || refs[0].path != "origin/master" {
+	if refs := a.active().items[0].Files; len(refs) == 0 || refs[0].Path != "origin/master" {
 		t.Fatalf("user chat lost its file chips: %+v", refs)
 	}
 	rows := fileRowLabels(tt.Texts())

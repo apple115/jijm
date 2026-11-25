@@ -21,6 +21,7 @@ type settingsHostsForm struct {
 	// removeHostID is the host whose removal is waiting for confirmation.
 	// An empty id means no confirmation is open.
 	removeHostID string
+	revealHostID string
 }
 
 // remoteHostStatus is the one state a host row shows. An error outranks a
@@ -166,8 +167,12 @@ func (a *App) settingsRemoteHostRow(c *ui.Context, state RemoteHostState, now ti
 	case remoteHostFailed:
 		glyph, color, statusTip = iconAlert, t.Danger, "连接出错"
 	}
-	ui.Column(c).Key("remote host "+state.HostID).FillWidth().Gap(3).
-		Padding(0, 0, 2, 0).Children(func() {
+	row := ui.Column(c).Key("remote host "+state.HostID).FillWidth().Gap(3).Padding(0, 0, 2, 0)
+	if f.hosts.revealHostID == state.HostID {
+		row.ScrollIntoView()
+		f.hosts.revealHostID = ""
+	}
+	row.Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0).Tooltip(statusTip)
 			ui.Text(c, name).FontSize(textSize(textInterface, 1)).SingleLine().MinWidth(0).Grow(1).Tooltip(state.HostID)
@@ -276,7 +281,7 @@ func (a *App) changeHostRole(on bool) {
 	if err := a.setMobileEnabled(true); err != nil {
 		f.mobileErr = err.Error()
 	}
-	f.mobilePort = strconv.Itoa(a.mobile.Port)
+	f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
 }
 
 func (a *App) cancelHostRoleOff() {
@@ -292,7 +297,7 @@ func (a *App) confirmHostRoleOff() {
 	if err := a.setMobileEnabled(false); err != nil {
 		f.mobileErr = err.Error()
 	}
-	f.mobilePort = strconv.Itoa(a.mobile.Port)
+	f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
 }
 
 // addRemoteHostView is the small add dialog: one field for the pasted link.

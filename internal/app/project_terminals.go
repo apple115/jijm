@@ -2,177 +2,20 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"fmt"
-	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"jijm/internal/hc"
 	"jijm/internal/host"
 )
 
 const (
-	projectTerminalReadDefaultLines = 120
-	projectTerminalReadMaxLines     = 500
-	projectTerminalReadMaxBytes     = 32 << 10
-	projectTerminalLaunchDelay      = 180 * time.Millisecond
+	projectTerminalReadDefaultLines = host.ProjectTerminalReadDefaultLines
+	projectTerminalReadMaxLines     = host.ProjectTerminalReadMaxLines
+	projectTerminalReadMaxBytes     = host.ProjectTerminalReadMaxBytes
+	projectTerminalLaunchDelay      = host.ProjectTerminalLaunchDelay
 )
-
-// TerminalPreset is a user-configured quick-launch command (e.g. "agy") synced
-// across paired devices via doc.Workspace.
-type TerminalPreset struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Command      string            `json:"command"`
-	HostCommands map[string]string `json:"host_commands,omitempty"`
-	CreatedAt    int64             `json:"created_at,omitempty"`
-}
-
-// ResolveCommand returns the command to execute for hostID, falling back to
-// the preset's default Command when no host-specific override is configured.
-func (p TerminalPreset) ResolveCommand(hostID string) string {
-	hostID = strings.TrimSpace(hostID)
-	if hostID != "" && len(p.HostCommands) > 0 {
-		if override := strings.TrimSpace(p.HostCommands[hostID]); override != "" {
-			return override
-		}
-	}
-	return strings.TrimSpace(p.Command)
-}
-
-func newTerminalPresetID() string {
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	return "tp-" + hex.EncodeToString(b[:])
-}
-
-type localTerminalPresetUpsert struct {
-	ID           string            `json:"id"`
-	Name         *string           `json:"name,omitempty"`
-	Command      *string           `json:"command,omitempty"`
-	HostCommands map[string]string `json:"host_commands"`
-	CreatedAt    *int64            `json:"created_at,omitempty"`
-}
-
-type localTerminalPresetDelete struct {
-	ID string `json:"id"`
-}
-
-// TerminalPresets returns every non-deleted preset in the workspace document,
-// ordered by creation time then name.
-func (s *localDocsService) TerminalPresets() []TerminalPreset {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.workspace == nil {
-		return nil
-	}
-	out := make([]TerminalPreset, 0, len(s.workspace.TerminalPresets))
-	for id, row := range s.workspace.TerminalPresets {
-		if row == nil || row.Deleted {
-			continue
-		}
-		var hcMap map[string]string
-		if len(row.HostCommands) > 0 {
-			hcMap = make(map[string]string, len(row.HostCommands))
-			for k, v := range row.HostCommands {
-				hcMap[k] = v
-			}
-		}
-		out = append(out, TerminalPreset{
-			ID:           id,
-			Name:         row.Name,
-			Command:      row.Command,
-			HostCommands: hcMap,
-			CreatedAt:    row.CreatedAt,
-		})
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].CreatedAt != out[j].CreatedAt {
-			return out[i].CreatedAt < out[j].CreatedAt
-		}
-		return out[i].Name < out[j].Name
-	})
-	return out
-}
-
-// UpsertTerminalPreset writes a terminal_preset.upsert op into doc.Workspace.
-func (s *localDocsService) UpsertTerminalPreset(p TerminalPreset) error {
-	if s == nil {
-		return errors.New("app: local docs unavailable")
-	}
-	p.ID = strings.TrimSpace(p.ID)
-	if p.ID == "" {
-		p.ID = newTerminalPresetID()
-	}
-	p.Name = strings.TrimSpace(p.Name)
-	p.Command = strings.TrimSpace(p.Command)
-	if p.Name == "" || p.Command == "" {
-		return errors.New("app: terminal preset requires name and command")
-	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return errLocalDocsClosed
-	}
-	name := p.Name
-	cmd := p.Command
-	hcMap := make(map[string]string, len(p.HostCommands))
-	for k, v := range p.HostCommands {
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		if k != "" && v != "" {
-			hcMap[k] = v
-		}
-	}
-	payload := localTerminalPresetUpsert{
-		ID:           p.ID,
-		Name:         &name,
-		Command:      &cmd,
-		HostCommands: hcMap,
-	}
-	if existing := s.workspace.TerminalPresets[p.ID]; existing == nil || existing.CreatedAt == 0 {
-		now := p.CreatedAt
-		if now == 0 {
-			now = time.Now().UnixMilli()
-		}
-		payload.CreatedAt = &now
-	}
-	err := s.appendWorkspaceOpLocked("terminal_preset.upsert", payload)
-	s.mu.Unlock()
-	if err == nil {
-		s.docChanged("workspace")
-	}
-	return err
-}
-
-// DeleteTerminalPreset writes a terminal_preset.delete tombstone for id.
-func (s *localDocsService) DeleteTerminalPreset(id string) error {
-	if s == nil {
-		return errors.New("app: local docs unavailable")
-	}
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return errors.New("app: terminal preset id is empty")
-	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return errLocalDocsClosed
-	}
-	err := s.appendWorkspaceOpLocked("terminal_preset.delete", localTerminalPresetDelete{ID: id})
-	s.mu.Unlock()
-	if err == nil {
-		s.docChanged("workspace")
-	}
-	return err
-}
 
 func (a *App) terminalPresets() []TerminalPreset {
 	if a.localDocs == nil {
@@ -521,311 +364,166 @@ func (a *App) closeProjectTerminal(item *terminalItem) {
 	}()
 }
 
-// hostProjectTerminalsBackend implements host.ProjectTerminalsBackend on the
-// local desktop app and headless jijm-host.
-type hostProjectTerminalsBackend struct {
-	app *App
+func (a *App) projectTerminalsHC() host.ProjectTerminalsHC {
+	if a.hc == nil {
+		return nil
+	}
+	return a.hc
 }
 
-func (b hostProjectTerminalsBackend) terminalStatus(term hc.Terminal) string {
-	state := strings.ToLower(strings.TrimSpace(term.State))
-	if state == "" {
-		return "running"
-	}
-	return state
-}
-
-func (b hostProjectTerminalsBackend) verifyProjectTerminal(projectID, address string) (hc.Terminal, error) {
-	a := b.app
-	if a == nil {
-		return hc.Terminal{}, host.ErrNotReady
-	}
-	projectID = strings.TrimSpace(projectID)
-	address = strings.TrimSpace(address)
-	if projectID == "" || address == "" {
-		return hc.Terminal{}, host.ErrUnknownProject
-	}
-	type result struct {
-		term hc.Terminal
-		ok   bool
-	}
-	ch := make(chan result, 1)
-	a.submit(func() {
-		if t, ok := a.state.Terminals[address]; ok && strings.TrimSpace(t.Labels[terminalProjectLabel]) == projectID {
-			ch <- result{term: t, ok: true}
-			return
-		}
-		for _, it := range a.terminals.items {
-			if it != nil && it.jijmHost == "" && it.address == address && strings.TrimSpace(it.projectID) == projectID {
-				ch <- result{term: hc.Terminal{
-					Address: it.address,
-					Cwd:     it.cwd,
-					Labels: map[string]string{
-						terminalProjectLabel: it.projectID,
-						terminalPresetLabel:  it.presetID,
-						terminalNameLabel:    it.name,
-					},
-				}, ok: true}
-				return
+func (a *App) hostProjectTerminals() host.ProjectTerminalsBackend {
+	return host.NewHCProjectTerminals(host.HCProjectTerminalsConfig{
+		HC:         a.projectTerminalsHC,
+		Rows:       appProjectTerminalRows{app: a},
+		State:      appProjectTerminalState{app: a},
+		Project:    a.projectTerminalProject,
+		Submit:     a.submit,
+		Stopping:   func() bool { return a.stopping },
+		SavedName:  a.savedTerminalName,
+		NextName:   a.nextTerminalName,
+		NextHCName: a.nextTerminalHcName,
+		LoginArgv: func(on string) []string {
+			if strings.TrimSpace(on) != "" {
+				return remoteShellArgv()
 			}
-		}
-		ch <- result{}
+			return shellArgv()
+		},
+		Labels: host.ProjectTerminalLabels{
+			Owned:   terminalLabel,
+			Shell:   shellLabel,
+			Name:    terminalNameLabel,
+			Project: terminalProjectLabel,
+			Preset:  terminalPresetLabel,
+			HCName:  terminalHCNameLabel,
+		},
 	})
-	res := <-ch
-	if !res.ok {
-		return hc.Terminal{}, fmt.Errorf("%w: terminal %q not in project %q", host.ErrUnknownProject, address, projectID)
-	}
-	return res.term, nil
 }
 
-func (b hostProjectTerminalsBackend) ListProjectTerminals(_ context.Context, project host.ProjectRef) ([]host.ProjectTerminalInfo, error) {
-	a := b.app
-	if a == nil {
-		return nil, host.ErrNotReady
+func (a *App) projectTerminalProject(projectID string) (host.ProjectTerminalProject, bool) {
+	p, ok := a.projectByID(projectID)
+	if !ok {
+		return host.ProjectTerminalProject{}, false
 	}
-	pid := strings.TrimSpace(project.ProjectID)
-	if pid == "" {
-		return nil, host.ErrUnknownProject
-	}
-	ch := make(chan []host.ProjectTerminalInfo, 1)
-	a.submit(func() {
-		seen := make(map[string]bool)
-		var out []host.ProjectTerminalInfo
-		for _, it := range a.terminals.items {
-			if it == nil || it.jijmHost != "" || strings.TrimSpace(it.projectID) != pid || it.address == "" {
-				continue
-			}
-			seen[it.address] = true
-			status := "running"
-			switch it.phase {
-			case shellExited:
-				status = "exited"
-			case shellStarting:
-				status = "starting"
-			case shellFailed:
-				status = "failed"
-			}
-			if t, ok := a.state.Terminals[it.address]; ok && strings.TrimSpace(t.State) != "" {
-				status = b.terminalStatus(t)
-			}
-			out = append(out, host.ProjectTerminalInfo{
-				Address:   it.address,
-				ProjectID: pid,
-				Name:      it.name,
-				PresetID:  it.presetID,
-				Status:    status,
-				Cwd:       it.cwd,
-			})
-		}
-		for _, t := range a.orderedTerminals() {
-			if strings.TrimSpace(t.Labels[terminalProjectLabel]) != pid || seen[t.Address] {
-				continue
-			}
-			label := strings.TrimSpace(t.Labels[terminalNameLabel])
-			if label == "" {
-				label = t.Address
-			}
-			out = append(out, host.ProjectTerminalInfo{
-				Address:   t.Address,
-				ProjectID: pid,
-				Name:      a.savedTerminalName(t.Address, label),
-				PresetID:  strings.TrimSpace(t.Labels[terminalPresetLabel]),
-				Status:    b.terminalStatus(t),
-				Cwd:       t.Cwd,
-			})
-		}
-		ch <- out
-	})
-	return <-ch, nil
-}
-
-func (b hostProjectTerminalsBackend) CreateProjectTerminal(ctx context.Context, project host.ProjectRef, req host.CreateProjectTerminalReq) (host.ProjectTerminalInfo, error) {
-	a := b.app
-	if a == nil || a.hc == nil {
-		return host.ProjectTerminalInfo{}, host.ErrNotReady
-	}
-	pid := strings.TrimSpace(project.ProjectID)
-	if pid == "" {
-		return host.ProjectTerminalInfo{}, host.ErrUnknownProject
-	}
-	type projInfo struct {
-		proj   Project
-		ok     bool
-		name   string
-		hcName string
-	}
-	ch := make(chan projInfo, 1)
-	a.submit(func() {
-		p, ok := a.projectByID(pid)
-		name := strings.TrimSpace(req.Name)
-		if name == "" {
-			name = a.nextTerminalName()
-		}
-		ch <- projInfo{proj: p, ok: ok, name: name, hcName: a.nextTerminalHcName()}
-	})
-	info := <-ch
-	if !info.ok {
-		return host.ProjectTerminalInfo{}, host.ErrUnknownProject
-	}
-	cwd := strings.TrimSpace(info.proj.Path)
-	on := strings.TrimSpace(info.proj.Machine)
+	on := strings.TrimSpace(p.Machine)
 	if on == "local" {
 		on = ""
 	}
-	argv := shellArgv()
-	if on != "" {
-		argv = remoteShellArgv()
-	}
-	labels := map[string]string{
-		terminalLabel:        "1",
-		terminalNameLabel:    info.name,
-		terminalHCNameLabel:  info.hcName,
-		terminalProjectLabel: pid,
-	}
-	if presetID := strings.TrimSpace(req.PresetID); presetID != "" {
-		labels[terminalPresetLabel] = presetID
-	}
-	runRes, err := a.hc.Run(ctx, hc.RunSpec{
-		Argv:     argv,
-		Cwd:      cwd,
-		On:       on,
-		Name:     info.hcName,
-		Labels:   labels,
-		NoParent: true,
-	})
-	if err != nil {
-		return host.ProjectTerminalInfo{}, err
-	}
-	if cmd := strings.TrimSpace(req.Command); cmd != "" {
-		go a.sendTerminalLaunchCommand(runRes.Address, cmd)
-	}
-	a.submit(func() {
-		if a.terminalByAddress(runRes.Address) == nil {
-			a.terminals.items = append(a.terminals.items, &terminalItem{
-				address:   runRes.Address,
-				name:      info.name,
-				label:     info.name,
-				hcName:    info.hcName,
-				host:      on,
-				projectID: pid,
-				presetID:  strings.TrimSpace(req.PresetID),
-				cwd:       cwd,
-				phase:     shellIdle,
-			})
-		}
-	})
-	return host.ProjectTerminalInfo{
-		Address:   runRes.Address,
-		ProjectID: pid,
-		Name:      info.name,
-		PresetID:  strings.TrimSpace(req.PresetID),
-		Status:    "running",
-		Cwd:       cwd,
-	}, nil
+	return host.ProjectTerminalProject{
+		ID:  p.ID,
+		On:  on,
+		Cwd: strings.TrimSpace(p.Path),
+	}, true
 }
 
-func (b hostProjectTerminalsBackend) ReadProjectTerminal(ctx context.Context, project host.ProjectRef, address string, lines int) (host.ProjectTerminalReadResult, error) {
-	a := b.app
-	if a == nil || a.hc == nil {
-		return host.ProjectTerminalReadResult{}, host.ErrNotReady
-	}
-	if _, err := b.verifyProjectTerminal(project.ProjectID, address); err != nil {
-		return host.ProjectTerminalReadResult{}, err
-	}
-	if lines <= 0 {
-		lines = projectTerminalReadDefaultLines
-	}
-	if lines > projectTerminalReadMaxLines {
-		lines = projectTerminalReadMaxLines
-	}
-	readRes, err := a.hc.Read(ctx, address, lines)
-	if err != nil {
-		return host.ProjectTerminalReadResult{}, err
-	}
-	text := readRes.Text
-	truncated := false
-	if len(text) > projectTerminalReadMaxBytes {
-		// Keep the tail (most recent output) within the byte cap on a valid UTF-8 boundary.
-		start := len(text) - projectTerminalReadMaxBytes
-		for start < len(text) && !utf8.RuneStart(text[start]) {
-			start++
-		}
-		text = text[start:]
-		truncated = true
-	}
-	return host.ProjectTerminalReadResult{
-		Address:   address,
-		Text:      text,
-		Truncated: truncated,
-	}, nil
+type appProjectTerminalRows struct {
+	app *App
 }
 
-func (b hostProjectTerminalsBackend) SendProjectTerminal(ctx context.Context, project host.ProjectRef, req host.ProjectTerminalSendReq) error {
-	a := b.app
-	if a == nil || a.hc == nil {
-		return host.ErrNotReady
+func projectTerminalRowStatus(item *terminalItem) string {
+	switch item.phase {
+	case shellExited:
+		return "exited"
+	case shellStarting:
+		return "starting"
+	case shellFailed:
+		return "failed"
 	}
-	if _, err := b.verifyProjectTerminal(project.ProjectID, req.Address); err != nil {
-		return err
-	}
-	if req.Text != "" {
-		// Explicit human input from mobile: force=true so interactive TUI
-		// prompts (e.g. agy confirmations) are not rejected as "blocked".
-		if _, err := a.hc.Send(ctx, req.Address, req.Text, true); err != nil {
-			return err
-		}
-	}
-	if len(req.Keys) > 0 {
-		if _, err := a.hc.Keys(ctx, req.Address, req.Keys...); err != nil {
-			return err
-		}
-	}
-	return nil
+	return "running"
 }
 
-func (b hostProjectTerminalsBackend) RenameProjectTerminal(_ context.Context, project host.ProjectRef, address, name string) error {
-	a := b.app
-	if a == nil {
-		return host.ErrNotReady
-	}
-	if _, err := b.verifyProjectTerminal(project.ProjectID, address); err != nil {
-		return err
-	}
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return errors.New("name required")
-	}
-	done := make(chan struct{})
-	a.submit(func() {
-		defer close(done)
-		if item := a.terminalByAddress(address); item != nil {
-			item.name = name
-			a.rememberTerminalName(item)
-			return
+func (r appProjectTerminalRows) List() []host.ProjectTerminalRow {
+	a := r.app
+	out := make([]host.ProjectTerminalRow, 0, len(a.terminals.items))
+	for _, item := range a.terminals.items {
+		if item == nil || item.jijmHost != "" || strings.TrimSpace(item.projectID) == "" || item.address == "" {
+			continue
 		}
-		a.rememberTerminalName(&terminalItem{address: address, name: name})
+		out = append(out, host.ProjectTerminalRow{
+			Address:   item.address,
+			ProjectID: item.projectID,
+			Name:      item.name,
+			PresetID:  item.presetID,
+			Cwd:       item.cwd,
+			Status:    projectTerminalRowStatus(item),
+			HCName:    item.hcName,
+			On:        item.host,
+		})
+	}
+	return out
+}
+
+func (r appProjectTerminalRows) ByAddress(address string) (host.ProjectTerminalRow, bool) {
+	item := r.app.terminalByAddress(address)
+	if item == nil || item.jijmHost != "" {
+		return host.ProjectTerminalRow{}, false
+	}
+	return host.ProjectTerminalRow{
+		Address:   item.address,
+		ProjectID: item.projectID,
+		Name:      item.name,
+		PresetID:  item.presetID,
+		Cwd:       item.cwd,
+		Status:    projectTerminalRowStatus(item),
+		HCName:    item.hcName,
+		On:        item.host,
+	}, true
+}
+
+func (r appProjectTerminalRows) Add(row host.ProjectTerminalRow) {
+	a := r.app
+	if a.terminalByAddress(row.Address) != nil {
+		return
+	}
+	a.terminals.items = append(a.terminals.items, &terminalItem{
+		address:   row.Address,
+		name:      row.Name,
+		label:     row.Name,
+		hcName:    row.HCName,
+		host:      row.On,
+		projectID: row.ProjectID,
+		presetID:  row.PresetID,
+		cwd:       row.Cwd,
+		phase:     shellIdle,
 	})
-	<-done
-	return nil
 }
 
-func (b hostProjectTerminalsBackend) CloseProjectTerminal(ctx context.Context, project host.ProjectRef, address string) error {
-	a := b.app
-	if a == nil || a.hc == nil {
-		return host.ErrNotReady
+func (r appProjectTerminalRows) Rename(address, name string) {
+	a := r.app
+	if item := a.terminalByAddress(address); item != nil {
+		item.name = name
+		a.rememberTerminalName(item)
+		return
 	}
-	if _, err := b.verifyProjectTerminal(project.ProjectID, address); err != nil {
-		return err
+	a.rememberTerminalName(&terminalItem{address: address, name: name})
+}
+
+func (r appProjectTerminalRows) Close(address string) bool {
+	a := r.app
+	item := a.terminalByAddress(address)
+	if item == nil {
+		return false
 	}
-	done := make(chan struct{})
-	a.submit(func() {
-		defer close(done)
-		if item := a.terminalByAddress(address); item != nil {
-			a.closeShell(item)
-			return
-		}
-		a.forgetTerminal(address)
-	})
-	<-done
-	return nil
+	a.closeShell(item)
+	return true
+}
+
+func (r appProjectTerminalRows) Forget(address string) {
+	r.app.forgetTerminal(address)
+}
+
+type appProjectTerminalState struct {
+	app *App
+}
+
+func (s appProjectTerminalState) Terminal(address string) (hc.Terminal, bool) {
+	term, ok := s.app.state.Terminals[address]
+	return term, ok
+}
+
+func (s appProjectTerminalState) Terminals() []hc.Terminal {
+	out := make([]hc.Terminal, 0, len(s.app.state.Terminals))
+	for _, term := range s.app.state.Terminals {
+		out = append(out, term)
+	}
+	return out
 }

@@ -83,7 +83,7 @@ func startMobileForRelay(t *testing.T) (*App, *fakeMobileServer, *fakeMobileRela
 	relay := &fakeMobileRelay{}
 	installFakeMobileRelay(t, relay)
 	a := New("")
-	a.mobile.Port = remote.DefaultPort
+	a.mobileHost.Config.Port = remote.DefaultPort
 	if err := a.setMobileEnabled(true); err != nil {
 		t.Fatalf("enable mobile: %v", err)
 	}
@@ -100,28 +100,28 @@ func TestMobileRelayGeneratesCredentialsOnFirstEnable(t *testing.T) {
 	if err := a.setMobileRelayEnabled(true); err != nil {
 		t.Fatalf("enable relay: %v", err)
 	}
-	if !a.mobile.Relay.Enabled {
+	if !a.mobileHost.Config.Relay.Enabled {
 		t.Fatal("relay config is not enabled")
 	}
-	if !remote.ValidRelayRoom(a.mobile.Relay.Room) {
-		t.Fatalf("room = %q, want 32 lowercase hex", a.mobile.Relay.Room)
+	if !remote.ValidRelayRoom(a.mobileHost.Config.Relay.Room) {
+		t.Fatalf("room = %q, want 32 lowercase hex", a.mobileHost.Config.Relay.Room)
 	}
-	key, err := base64.RawURLEncoding.DecodeString(a.mobile.Relay.HostKey)
+	key, err := base64.RawURLEncoding.DecodeString(a.mobileHost.Config.Relay.HostKey)
 	if err != nil || len(key) != 32 {
-		t.Fatalf("host key = %q, want 32 base64url bytes", a.mobile.Relay.HostKey)
+		t.Fatalf("host key = %q, want 32 base64url bytes", a.mobileHost.Config.Relay.HostKey)
 	}
 
 	cfg, created, starts, _ := relay.state()
 	if created != 1 || starts != 1 {
 		t.Fatalf("relay created=%d starts=%d, want 1/1", created, starts)
 	}
-	if cfg.URL != relayTestURL || cfg.Room != a.mobile.Relay.Room || cfg.HostKey != a.mobile.Relay.HostKey {
+	if cfg.URL != relayTestURL || cfg.Room != a.mobileHost.Config.Relay.Room || cfg.HostKey != a.mobileHost.Config.Relay.HostKey {
 		t.Fatalf("relay config = %+v", cfg)
 	}
 
 	// The running server learned the endpoint, so links and hello carry it.
 	scfg, _, _, _ := fakeServerSnapshot(server)
-	if scfg.RelayURL != relayTestURL || scfg.Room != a.mobile.Relay.Room {
+	if scfg.RelayURL != relayTestURL || scfg.Room != a.mobileHost.Config.Relay.Room {
 		t.Fatalf("server relay = %q room = %q", scfg.RelayURL, scfg.Room)
 	}
 
@@ -135,13 +135,13 @@ func TestMobileRelayGeneratesCredentialsOnFirstEnable(t *testing.T) {
 	}
 	// The link carries the canonical wss base the phone accepts (spec §9.3).
 	wantRelay := "wss://jijm-relay.example.workers.dev"
-	if pairing.Relay != wantRelay || pairing.Room != a.mobile.Relay.Room {
+	if pairing.Relay != wantRelay || pairing.Room != a.mobileHost.Config.Relay.Room {
 		t.Fatalf("pairing relay = %q room = %q, want %q", pairing.Relay, pairing.Room, wantRelay)
 	}
 
 	// The credentials are persisted, so a restart reuses them.
 	cfgFile := readMobileConfigFile(t, mobilePath())
-	if cfgFile.Relay.Room != a.mobile.Relay.Room || cfgFile.Relay.HostKey != a.mobile.Relay.HostKey {
+	if cfgFile.Relay.Room != a.mobileHost.Config.Relay.Room || cfgFile.Relay.HostKey != a.mobileHost.Config.Relay.HostKey {
 		t.Fatalf("mobile.json relay = %+v", cfgFile.Relay)
 	}
 }
@@ -157,7 +157,7 @@ func TestMobileRelayRequiresHTTPSURL(t *testing.T) {
 			t.Fatalf("URL %q was accepted", bad)
 		}
 	}
-	if a.mobile.Relay.Enabled {
+	if a.mobileHost.Config.Relay.Enabled {
 		t.Fatal("a refused URL left the relay enabled")
 	}
 	if _, _, starts, _ := relay.state(); starts != 0 {
@@ -177,7 +177,7 @@ func TestMobileRelayStopsAndRestartsWithMobileServer(t *testing.T) {
 	if err := a.setMobileEnabled(false); err != nil {
 		t.Fatalf("disable mobile: %v", err)
 	}
-	if a.mobileRelay != nil {
+	if a.mobileHost.Relay != nil {
 		t.Fatal("relay still installed after mobile was disabled")
 	}
 	if _, _, _, stops := relay.state(); stops != 1 {
@@ -187,7 +187,7 @@ func TestMobileRelayStopsAndRestartsWithMobileServer(t *testing.T) {
 	if err := a.setMobileEnabled(true); err != nil {
 		t.Fatalf("re-enable mobile: %v", err)
 	}
-	if a.mobileRelay == nil {
+	if a.mobileHost.Relay == nil {
 		t.Fatal("relay did not restart with the mobile server")
 	}
 	if _, created, starts, _ := relay.state(); created != 2 || starts != 2 {
@@ -203,27 +203,27 @@ func TestMobileRelayRegenerateRotatesRoomAndKey(t *testing.T) {
 	if err := a.setMobileRelayEnabled(true); err != nil {
 		t.Fatal(err)
 	}
-	oldRoom, oldKey := a.mobile.Relay.Room, a.mobile.Relay.HostKey
+	oldRoom, oldKey := a.mobileHost.Config.Relay.Room, a.mobileHost.Config.Relay.HostKey
 
 	if err := a.regenerateMobileRelayRoom(); err != nil {
 		t.Fatalf("regenerate room: %v", err)
 	}
-	if a.mobile.Relay.Room == oldRoom || a.mobile.Relay.HostKey == oldKey {
+	if a.mobileHost.Config.Relay.Room == oldRoom || a.mobileHost.Config.Relay.HostKey == oldKey {
 		t.Fatal("regenerate did not rotate room and host key")
 	}
-	if !remote.ValidRelayRoom(a.mobile.Relay.Room) {
-		t.Fatalf("new room = %q", a.mobile.Relay.Room)
+	if !remote.ValidRelayRoom(a.mobileHost.Config.Relay.Room) {
+		t.Fatalf("new room = %q", a.mobileHost.Config.Relay.Room)
 	}
 	cfg, _, starts, _ := relay.state()
-	if cfg.Room != a.mobile.Relay.Room || cfg.HostKey != a.mobile.Relay.HostKey {
+	if cfg.Room != a.mobileHost.Config.Relay.Room || cfg.HostKey != a.mobileHost.Config.Relay.HostKey {
 		t.Fatalf("restarted relay config = %+v", cfg)
 	}
 	if starts != 2 {
 		t.Fatalf("relay starts = %d, want 2 (one restart)", starts)
 	}
 	scfg, _, _, _ := fakeServerSnapshot(server)
-	if scfg.Room != a.mobile.Relay.Room {
-		t.Fatalf("server room = %q, want %q", scfg.Room, a.mobile.Relay.Room)
+	if scfg.Room != a.mobileHost.Config.Relay.Room {
+		t.Fatalf("server room = %q, want %q", scfg.Room, a.mobileHost.Config.Relay.Room)
 	}
 }
 
@@ -241,7 +241,7 @@ func TestMobileRelayURLChangeRestartsOnlyRelay(t *testing.T) {
 	if err := a.setMobileRelayURL(changed); err != nil {
 		t.Fatalf("change relay URL: %v", err)
 	}
-	if got := a.mobile.Relay.URL; got != changed {
+	if got := a.mobileHost.Config.Relay.URL; got != changed {
 		t.Fatalf("relay URL = %q, want %q", got, changed)
 	}
 	if _, _, starts, _ := relay.state(); starts != 2 {
@@ -303,10 +303,10 @@ func TestMobileRelayStartFailureKeepsOldConfig(t *testing.T) {
 	if err := a.setMobileRelayURL(changed); err == nil {
 		t.Fatal("relay start failure was swallowed")
 	}
-	if a.mobile.Relay.URL != relayTestURL {
-		t.Fatalf("relay URL after failure = %q, want the old %q", a.mobile.Relay.URL, relayTestURL)
+	if a.mobileHost.Config.Relay.URL != relayTestURL {
+		t.Fatalf("relay URL after failure = %q, want the old %q", a.mobileHost.Config.Relay.URL, relayTestURL)
 	}
-	if !a.mobile.Relay.Enabled {
+	if !a.mobileHost.Config.Relay.Enabled {
 		t.Fatal("a failed restart disabled the old relay config")
 	}
 }
@@ -323,11 +323,11 @@ func TestMobileRelayConfigPersists(t *testing.T) {
 
 	b := New("")
 	b.loadMobileConfig()
-	if !b.mobile.Relay.Enabled || b.mobile.Relay.URL != saved.Relay.URL ||
-		b.mobile.Relay.Room != saved.Relay.Room || b.mobile.Relay.HostKey != saved.Relay.HostKey {
-		t.Fatalf("reloaded relay config = %+v, want %+v", b.mobile.Relay, saved.Relay)
+	if !b.mobileHost.Config.Relay.Enabled || b.mobileHost.Config.Relay.URL != saved.Relay.URL ||
+		b.mobileHost.Config.Relay.Room != saved.Relay.Room || b.mobileHost.Config.Relay.HostKey != saved.Relay.HostKey {
+		t.Fatalf("reloaded relay config = %+v, want %+v", b.mobileHost.Config.Relay, saved.Relay)
 	}
-	if strings.TrimSpace(b.mobile.Relay.Room) == "" {
+	if strings.TrimSpace(b.mobileHost.Config.Relay.Room) == "" {
 		t.Fatal("reloaded relay has no room")
 	}
 }

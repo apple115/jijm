@@ -350,6 +350,7 @@ protocol JijmClientProtocol: Sendable {
     func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload
     func setChatEffort(chatID: String, value: String) async throws -> ChatSettingsPayload
     func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload
+    func setChatEngine(chatID: String, value: String) async throws -> ChatSettingsPayload
     func gitStatus(projectID: String) async throws -> GitStatusPayload
     func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
     func filesList(projectID: String, dir: String) async throws -> FilesListPayload
@@ -1964,6 +1965,14 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload {
         try await setChatSetting(
             method: "chat.set_permission",
+            chatID: chatID,
+            value: value
+        )
+    }
+
+    func setChatEngine(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        try await setChatSetting(
+            method: "chat.set_engine",
             chatID: chatID,
             value: value
         )

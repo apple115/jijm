@@ -53,7 +53,7 @@ func filesTempFixture(t *testing.T) (filesTempRPC, filesTarget, string) {
 	if err := os.WriteFile(path, []byte("hello\r\n世界\n"), 0640); err != nil {
 		t.Fatal(err)
 	}
-	return filesTempRPC{root}, filesTarget{key: "test", root: root}, path
+	return filesTempRPC{root}, filesTarget{Key: "test", Root: root}, path
 }
 
 func TestFilesHelperReadSaveAndConflict(t *testing.T) {
@@ -97,7 +97,7 @@ func TestFilesHelperBoundariesAndSearch(t *testing.T) {
 		{"large", strings.Repeat("x", filesEditLimit+1), false, true},
 		{"empty", "", false, false},
 	} {
-		p := filepath.Join(target.root, tc.name)
+		p := filepath.Join(target.Root, tc.name)
 		if err := os.WriteFile(p, []byte(tc.text), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -109,23 +109,23 @@ func TestFilesHelperBoundariesAndSearch(t *testing.T) {
 			t.Fatal("unsafe document editable")
 		}
 	}
-	if err := os.Symlink(path, filepath.Join(target.root, "link")); err != nil {
+	if err := os.Symlink(path, filepath.Join(target.Root, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runFilesOperation(ctx, client, target, filesOperation{Op: "read", Path: filepath.Join(target.root, "link")}); err == nil {
+	if _, err := runFilesOperation(ctx, client, target, filesOperation{Op: "read", Path: filepath.Join(target.Root, "link")}); err == nil {
 		t.Fatal("symlink accepted")
 	}
-	if err := os.Link(path, filepath.Join(target.root, "hard")); err != nil {
+	if err := os.Link(path, filepath.Join(target.Root, "hard")); err != nil {
 		t.Fatal(err)
 	}
 	r, err := runFilesOperation(ctx, client, target, filesOperation{Op: "read", Path: path})
 	if err != nil || r.Revision != "" {
 		t.Fatalf("hard link editable: %+v %v", r, err)
 	}
-	if err := os.Mkdir(filepath.Join(target.root, "node_modules"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(target.Root, "node_modules"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(target.root, "node_modules", "hidden"), []byte("hello"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(target.Root, "node_modules", "hidden"), []byte("hello"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	r, err = runFilesOperation(ctx, client, target, filesOperation{Op: "search", Query: "NOTE"})
@@ -148,10 +148,10 @@ func TestFilesHelperBoundariesAndSearch(t *testing.T) {
 func TestFilesSearchMatchesNamesAndContentsTogether(t *testing.T) {
 	client, target, _ := filesTempFixture(t)
 	ctx := context.Background()
-	if err := os.WriteFile(filepath.Join(target.root, "needle-name.txt"), []byte("nothing here\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(target.Root, "needle-name.txt"), []byte("nothing here\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(target.root, "haystack.txt"), []byte("first\nneedle body\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(target.Root, "haystack.txt"), []byte("first\nneedle body\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	r, err := runFilesOperation(ctx, client, target, filesOperation{Op: "search", Query: "needle"})
@@ -180,7 +180,7 @@ func TestFilesSearchMatchesNamesAndContentsTogether(t *testing.T) {
 func TestFilesRemoteNeverReadsLocalSamePath(t *testing.T) {
 	_, _, path := filesTempFixture(t)
 	fake := &fakeFilesRPC{execRes: okExec(`{"text":"REMOTE","revision":"remote-rev","size":6}`)}
-	data := fetchFiles(context.Background(), fake, filesRequest{target: filesTarget{on: "remote", root: filepath.Dir(path)}, file: path})
+	data := fetchFiles(context.Background(), fake, filesRequest{target: filesTarget{On: "remote", Root: filepath.Dir(path)}, file: path})
 	if data.text != "REMOTE" || len(fake.execSpecs) != 1 || fake.execSpecs[0].On != "remote" || fake.reads != 0 {
 		t.Fatalf("remote route: %+v %+v", data, fake)
 	}
@@ -190,9 +190,9 @@ func filesWorkspaceFixture() *App {
 	a := New("")
 	a.git.open = true
 	a.inspector.tab = inspectorFiles
-	target := filesTarget{key: "project:fixture", on: "dev-box", root: "/srv/workspace"}
+	target := filesTarget{Key: "project:fixture", On: "dev-box", Root: "/srv/workspace"}
 	a.files.req = filesRequest{target: target, file: "/srv/workspace/main.go"}
-	a.files.navigation = filesData{dir: target.root, entries: []pathEntry{{Name: "internal", Dir: true}, {Name: "main.go"}, {Name: "README.md"}, {Name: "go.mod"}}}
+	a.files.navigation = filesData{dir: target.Root, entries: []pathEntry{{Name: "internal", Dir: true}, {Name: "main.go"}, {Name: "README.md"}, {Name: "go.mod"}}}
 	a.files.data = filesData{file: a.files.req.file, text: "package main\n\nfunc main() {\n\tprintln(\"hello workspace\")\n}\n", revision: "rev-1"}
 	a.files.workspace.document = filesDocument{target: target, path: a.files.req.file, original: a.files.data.text, text: a.files.data.text, revision: "rev-1"}
 	return a
@@ -203,8 +203,8 @@ func TestFilesDirtyNavigationAndAsyncSaveIsolation(t *testing.T) {
 	w := &a.files.workspace
 	w.document.text = "unsaved"
 	doc := w.document
-	target := filesTarget{key: "other", on: "different-box", root: "/different"}
-	a.beginFilesRequest(target, target.root, "")
+	target := filesTarget{Key: "other", On: "different-box", Root: "/different"}
+	a.beginFilesRequest(target, target.Root, "")
 	if w.next == nil || w.document != doc || a.files.req.target != doc.target {
 		t.Fatal("switch lost dirty draft")
 	}
@@ -235,7 +235,7 @@ func TestFilesSaveCapturesOriginalMachineAndPath(t *testing.T) {
 	posted := make(chan func(), 1)
 	a.post = func(fn func()) { posted <- fn }
 	a.saveFilesDocument()
-	a.beginFilesRequest(filesTarget{key: "new", on: "other", root: "/other"}, "/other", "")
+	a.beginFilesRequest(filesTarget{Key: "new", On: "other", Root: "/other"}, "/other", "")
 	select {
 	case fn := <-posted:
 		if len(fake.execSpecs) != 1 || fake.execSpecs[0].On != "dev-box" {
@@ -251,7 +251,7 @@ func TestFilesSaveCapturesOriginalMachineAndPath(t *testing.T) {
 		// Prevent a new listing goroutine; the fake only answers the save.
 		a.files.rpc = nil
 		fn()
-		if a.files.req.target.on != "other" {
+		if a.files.req.target.On != "other" {
 			t.Fatal("navigation not resumed")
 		}
 	case <-time.After(3 * time.Second):
@@ -268,7 +268,7 @@ func TestFilesSearchDropsOldTargetAndOldQuery(t *testing.T) {
 	if len(w.hits) != 0 || !w.searching {
 		t.Fatal("old query applied")
 	}
-	a.applyFilesSearch(4, filesTarget{on: "wrong"}, filesReply{Hits: []filesHit{{Name: "stale"}}}, nil)
+	a.applyFilesSearch(4, filesTarget{On: "wrong"}, filesReply{Hits: []filesHit{{Name: "stale"}}}, nil)
 	if len(w.hits) != 0 || !w.searching {
 		t.Fatal("old target applied")
 	}
@@ -654,7 +654,7 @@ func TestFilesDiscardAndResetProtectDraft(t *testing.T) {
 	w := &a.files.workspace
 	w.document.text = "draft"
 	a.resetFiles()
-	if w.next == nil || !w.dirty() || a.files.req.target.root == "" {
+	if w.next == nil || !w.dirty() || a.files.req.target.Root == "" {
 		t.Fatal("reset silently lost draft")
 	}
 	w.next = nil

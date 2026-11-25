@@ -133,10 +133,10 @@ type filesCrumb struct {
 // keep their tail and lead with an ellipsis.
 func (a *App) filesCrumbs() []filesCrumb {
 	target := a.files.req.target
-	if target.root == "" {
+	if target.Root == "" {
 		return nil
 	}
-	root := filepath.Clean(target.root)
+	root := filepath.Clean(target.Root)
 	rel := filesRelativePath(root, a.filesCurrentPath())
 	var parts []string
 	if rel != "" && rel != "." {
@@ -172,12 +172,12 @@ func (a *App) filesBreadcrumb(c *ui.Context) {
 	t := c.Theme()
 	full := a.filesCurrentPath()
 	target := a.files.req.target
-	root := filepath.Clean(target.root)
+	root := filepath.Clean(target.Root)
 	rel := ""
-	if target.root != "" {
+	if target.Root != "" {
 		rel = filesRelativePath(root, full)
 	}
-	atRoot := target.root == "" || rel == "" || rel == "."
+	atRoot := target.Root == "" || rel == "" || rel == "."
 	crumbs := a.filesCrumbs()
 	ui.Row(c).Grow(1).MinWidth(0).Gap(2).AlignItems(ui.Center).Clip().
 		Tooltip(full).Label("files breadcrumb").Children(func() {

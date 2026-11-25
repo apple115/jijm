@@ -32,9 +32,15 @@ final class ChatDocWritePipeline: @unchecked Sendable {
     typealias Writer = @Sendable ([ChatDocPersistJob]) -> Set<String>
     /// Called on the writer queue with the failed ids and the jobs tried.
     typealias ResultHandler = @Sendable (Set<String>, [ChatDocPersistJob]) -> Void
+    /// Flushes buffered workspace ops off the main actor; returns true on success.
+    typealias WorkspaceFlusher = @Sendable () -> Bool
+    /// Reports whether the background workspace flush succeeded.
+    typealias WorkspaceFlushResultHandler = @Sendable (Bool) -> Void
 
     private let writer: Writer
     private let onResult: ResultHandler
+    private let workspaceFlusher: WorkspaceFlusher?
+    private let onWorkspaceFlushResult: WorkspaceFlushResultHandler?
     private let debounce: TimeInterval
     private let queue = DispatchQueue(
         label: "dev.jijm.mobile.doc-writes",
@@ -42,6 +48,7 @@ final class ChatDocWritePipeline: @unchecked Sendable {
     )
     private let lock = NSLock()
     private var pending: [ChatDocPersistJob] = []
+    private var workspaceFlushPending = false
     private var scheduled = false
     private var unflushedFailed: Set<String> = []
     private var unflushedVersions: [String: UInt64] = [:]
@@ -49,16 +56,34 @@ final class ChatDocWritePipeline: @unchecked Sendable {
     init(
         debounce: TimeInterval = ChatDocWritePipeline.defaultDebounce,
         writer: @escaping Writer,
-        onResult: @escaping ResultHandler
+        onResult: @escaping ResultHandler,
+        workspaceFlusher: WorkspaceFlusher? = nil,
+        onWorkspaceFlushResult: WorkspaceFlushResultHandler? = nil
     ) {
         self.debounce = debounce
         self.writer = writer
         self.onResult = onResult
+        self.workspaceFlusher = workspaceFlusher
+        self.onWorkspaceFlushResult = onWorkspaceFlushResult
     }
 
     func enqueue(_ job: ChatDocPersistJob) {
         lock.lock()
         pending.append(job)
+        let start = !scheduled
+        scheduled = true
+        lock.unlock()
+        guard start else { return }
+        queue.asyncAfter(deadline: .now() + debounce) { [weak self] in
+            self?.drain()
+        }
+    }
+
+    /// Coalesces buffered workspace writes (`applyChats` / `applyProjects`) into
+    /// one background append + fsync on the same serial `.utility` queue.
+    func scheduleWorkspaceFlush() {
+        lock.lock()
+        workspaceFlushPending = true
         let start = !scheduled
         scheduled = true
         lock.unlock()
@@ -96,22 +121,31 @@ final class ChatDocWritePipeline: @unchecked Sendable {
         scheduled = false
         let jobs = pending
         pending.removeAll()
+        let flushWorkspace = workspaceFlushPending
+        workspaceFlushPending = false
         lock.unlock()
-        guard !jobs.isEmpty else { return }
-        let failed = writer(jobs)
 
-        lock.lock()
-        unflushedFailed.formUnion(failed)
-        for job in jobs where failed.contains(job.chatID) == false {
-            guard let version = job.version else { continue }
-            unflushedVersions[job.chatID] = max(
-                unflushedVersions[job.chatID] ?? 0,
-                version
-            )
+        if !jobs.isEmpty {
+            let failed = writer(jobs)
+
+            lock.lock()
+            unflushedFailed.formUnion(failed)
+            for job in jobs where failed.contains(job.chatID) == false {
+                guard let version = job.version else { continue }
+                unflushedVersions[job.chatID] = max(
+                    unflushedVersions[job.chatID] ?? 0,
+                    version
+                )
+            }
+            lock.unlock()
+
+            onResult(failed, jobs)
         }
-        lock.unlock()
 
-        onResult(failed, jobs)
+        if flushWorkspace, let workspaceFlusher {
+            let ok = workspaceFlusher()
+            onWorkspaceFlushResult?(ok)
+        }
     }
 }
 

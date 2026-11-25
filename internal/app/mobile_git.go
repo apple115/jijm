@@ -19,15 +19,15 @@ func (a *App) remoteGitTarget(projectID string) (execCaller, string, string, err
 	if err != nil {
 		return nil, "", "", err
 	}
-	runner, ok := target.Runner.(hcGitRunner)
-	if !ok || runner.exec == nil {
+	runner, ok := target.Runner.(host.HCGitRunner)
+	if !ok || runner.ExecCaller == nil {
 		return nil, "", "", remote.ErrNotReady
 	}
-	return runner.exec, target.On, target.Cwd, nil
+	return runner.ExecCaller, target.On, target.Cwd, nil
 }
 
 // validateGitRepo checks one requested repository against the project the
 // host serves, through the shared host implementation.
 func (a *App) validateGitRepo(ctx context.Context, exec execCaller, on, root, repo string) (string, error) {
-	return host.ValidateGitRepo(ctx, hcGitRunner{exec: exec, timeout: gitExecTimeout}, on, root, repo)
+	return host.ValidateGitRepo(ctx, host.HCGitRunnerFor(exec, gitExecTimeout), on, root, repo)
 }

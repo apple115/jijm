@@ -209,6 +209,11 @@ func (b *remoteHostTestBackend) SetChatPermission(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.permissions = append(b.permissions, value)
+	b.chatSettings.Mode = value
+	return nil
+}
+
+func (b *remoteHostTestBackend) SetChatEngine(chatID, value string) error {
 	return nil
 }
 
@@ -419,20 +424,20 @@ func newRemoteHostTestManager(t *testing.T, svc *localDocsService, notices *noti
 	if err := reg.load(); err != nil {
 		t.Fatalf("registry load: %v", err)
 	}
-	if cfg.initialBackoff == 0 {
-		cfg.initialBackoff = 10 * time.Millisecond
+	if cfg.InitialBackoff == 0 {
+		cfg.InitialBackoff = 10 * time.Millisecond
 	}
-	if cfg.maxBackoff == 0 {
-		cfg.maxBackoff = 80 * time.Millisecond
+	if cfg.MaxBackoff == 0 {
+		cfg.MaxBackoff = 80 * time.Millisecond
 	}
-	if cfg.reconcileEvery == 0 {
-		cfg.reconcileEvery = 100 * time.Millisecond
+	if cfg.ReconcileEvery == 0 {
+		cfg.ReconcileEvery = 100 * time.Millisecond
 	}
-	if cfg.triggerDelay == 0 {
-		cfg.triggerDelay = 5 * time.Millisecond
+	if cfg.TriggerDelay == 0 {
+		cfg.TriggerDelay = 5 * time.Millisecond
 	}
-	if cfg.notice == nil && notices != nil {
-		cfg.notice = notices.add
+	if cfg.Notice == nil && notices != nil {
+		cfg.Notice = notices.add
 	}
 	return newRemoteHostManager(reg, svc, cfg)
 }
@@ -634,10 +639,10 @@ func TestRemoteSyncWorkspaceMismatchNoticesOnce(t *testing.T) {
 
 		notices := &noticeCollector{}
 		mgr := newRemoteHostTestManager(t, clientSvc, notices, remoteHostManagerConfig{
-			initialBackoff: 10 * time.Millisecond,
-			maxBackoff:     30 * time.Millisecond,
-			reconcileEvery: 50 * time.Millisecond,
-			triggerDelay:   5 * time.Millisecond,
+			InitialBackoff: 10 * time.Millisecond,
+			MaxBackoff:     30 * time.Millisecond,
+			ReconcileEvery: 50 * time.Millisecond,
+			TriggerDelay:   5 * time.Millisecond,
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -748,13 +753,13 @@ func TestRemoteSyncRetriesDialWithBackoff(t *testing.T) {
 
 	notices := &noticeCollector{}
 	mgr := newRemoteHostManager(reg, clientSvc, remoteHostManagerConfig{
-		dial:           dial,
-		initialBackoff: 40 * time.Millisecond,
-		maxBackoff:     80 * time.Millisecond,
-		reconcileEvery: time.Second,
-		triggerDelay:   5 * time.Millisecond,
-		dialTimeout:    100 * time.Millisecond,
-		notice:         notices.add,
+		Dial:           dial,
+		InitialBackoff: 40 * time.Millisecond,
+		MaxBackoff:     80 * time.Millisecond,
+		ReconcileEvery: time.Second,
+		TriggerDelay:   5 * time.Millisecond,
+		DialTimeout:    100 * time.Millisecond,
+		Notice:         notices.add,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1091,7 +1096,7 @@ func dialRemoteTestClient(t *testing.T, srv *remote.Server, certPEM []byte, devi
 		RequestTimeout:  requestTimeout,
 	})
 	if err != nil {
-		t.Fatalf("dial: %v", err)
+		t.Fatalf("Dial: %v", err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	return client

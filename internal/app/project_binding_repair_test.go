@@ -27,6 +27,7 @@ func TestRepairChatProjectBindingsRestoresTheWipedBinding(t *testing.T) {
 		chatID    = "9a1b401f"
 	)
 	seedWipedBinding(t, svc, projectID, chatID)
+	flushLocalDocs(t, svc)
 	before := len(readWorkspaceOpsFile(t, dir))
 
 	repaired, err := svc.RepairChatProjectBindings()
@@ -40,6 +41,7 @@ func TestRepairChatProjectBindingsRestoresTheWipedBinding(t *testing.T) {
 	if len(chats) != 1 || chats[0].ProjectID != projectID {
 		t.Fatalf("chats after the repair = %+v, want the project restored", chats)
 	}
+	flushLocalDocs(t, svc)
 	ops := readWorkspaceOpsFile(t, dir)
 	if len(ops) != before+1 {
 		t.Fatalf("workspace ops = %d, want one repair op", len(ops)-before)

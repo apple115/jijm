@@ -636,6 +636,82 @@ final class SyncSessionTests: XCTestCase {
         XCTAssertTrue(peer.blobPutCalls.isEmpty)
     }
 
+    func testWarmIndexSyncSessionTransfersBlobsAndExchangesHelloWithoutLoadingChats() async throws {
+        let host = try makeDocs("host")
+        let clientDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-session-warm-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: clientDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: clientDir) }
+
+        try host.upsertChat(id: "c1", title: "C1", hostID: "host-1", createdAt: 1, updatedAt: 1)
+        try host.upsertChat(id: "c2", title: "C2", hostID: "host-1", createdAt: 2, updatedAt: 2)
+        let hostBlobBytes = Data("from-host-blob".utf8)
+        let hostBlobID = BlobStore.id(for: hostBlobBytes)
+        _ = try host.appendChatItem(
+            "c1", kind: "assistant", author: host.deviceID, text: "pic",
+            blobs: [BlobRef(blobId: hostBlobID)]
+        )
+
+        // Seed client with matching workspace & chats, plus a waiting_blob local attachment
+        let seedClient = try LocalDocs(directory: clientDir, now: { 1_760_000_000_000 })
+        let peer1 = FakeSyncPeer(docs: host)
+        peer1.hostKey = "host-1"
+        let seedSession = SyncSession(
+            transport: peer1, docs: seedClient, workspaceID: host.workspaceID, hostID: "host-1"
+        )
+        await seedSession.run()
+
+        let uploadBytes = Data("waiting-blob-upload".utf8)
+        let uploadBlobID = try seedClient.blobs.put(uploadBytes)
+        let queuedItem = try seedClient.appendChatItem(
+            "c2", kind: "user", author: seedClient.deviceID, text: "upload me",
+            blobs: [BlobRef(blobId: uploadBlobID)]
+        )
+        try seedClient.setChatItemExec("c2", itemID: queuedItem, state: "waiting_blob")
+        // Sync once so host & client converge on the document state (without blobs on host yet)
+        await seedSession.run()
+        try seedClient.close()
+
+        // Drop chat-index.json to test cold-index first pass (non-retaining!)
+        try? FileManager.default.removeItem(at: clientDir.appendingPathComponent("chat-index.json"))
+        let coldClient = try LocalDocs(
+            directory: clientDir, now: { 1_760_000_000_010 }, loadChatsOnOpen: false
+        )
+        let peerCold = FakeSyncPeer(docs: host)
+        peerCold.hostKey = "host-1"
+        let coldSession = SyncSession(
+            transport: peerCold, docs: coldClient, workspaceID: host.workspaceID, hostID: "host-1"
+        )
+        await coldSession.run()
+        // Unchanged chats were scanned off-memory and NOT retained in memory!
+        XCTAssertEqual(coldClient.loadedChatCount, 0)
+        XCTAssertEqual(coldClient.diskChatReadCount, 2)
+        // Session persisted chat-index.json automatically (no close() needed)
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: clientDir.appendingPathComponent("chat-index.json").path
+        ))
+
+        // Reopen lazily with warm index: hello + fetchMissingBlobs + uploadQueuedBlobs
+        // must all succeed with ZERO chat document loads!
+        let warmClient = try LocalDocs(
+            directory: clientDir, now: { 1_760_000_000_020 }, loadChatsOnOpen: false
+        )
+        defer { try? warmClient.close() }
+        let peerWarm = FakeSyncPeer(docs: host)
+        peerWarm.hostKey = "host-1"
+        peerWarm.blobs[hostBlobID] = hostBlobBytes
+
+        let warmSession = SyncSession(
+            transport: peerWarm, docs: warmClient, workspaceID: host.workspaceID, hostID: "host-1"
+        )
+        await warmSession.run()
+
+        XCTAssertEqual(warmClient.loadedChatCount, 0, "warm sync must not materialize any chat")
+        XCTAssertEqual(warmClient.diskChatReadCount, 0, "warm sync must not decode any chat from disk")
+        XCTAssertEqual(try warmClient.blobs.get(hostBlobID), hostBlobBytes, "missing host blob fetched via index")
+        XCTAssertEqual(peerWarm.blobs[uploadBlobID], uploadBytes, "waiting_blob uploaded via index")
+    }
+
     // MARK: - Helpers
 
     private func makeDocs(_ label: String) throws -> LocalDocs {

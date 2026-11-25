@@ -82,16 +82,16 @@ func (a *App) composerFileTarget(chat *chatState) (filesTarget, bool) {
 	}
 	if a.chatIsRemote(chat) {
 		return filesTarget{
-			key:  "remote:" + chat.meta.ID + "\x00" + chat.meta.ProjectID,
-			on:   remoteHostName(chat),
-			root: remoteFilesRoot,
+			Key:  "remote:" + chat.meta.ID + "\x00" + chat.meta.ProjectID,
+			On:   remoteHostName(chat),
+			Root: remoteFilesRoot,
 		}, true
 	}
 	p, ok := a.projectByID(chat.meta.ProjectID)
 	if !ok || !filepath.IsAbs(p.Path) {
 		return filesTarget{}, false
 	}
-	return filesTarget{key: "project:" + p.ID, on: p.Machine, root: filepath.Clean(p.Path)}, true
+	return filesTarget{Key: "project:" + p.ID, On: p.Machine, Root: filepath.Clean(p.Path)}, true
 }
 
 func (s *composerFileState) stop() {
@@ -202,7 +202,7 @@ func (a *App) applyComposerFiles(chat *chatState, seq, gen int, target filesTarg
 			if name == "" {
 				name = rel
 			}
-			s.hits = append(s.hits, filesHit{Path: filepath.Join(target.root, filepath.FromSlash(rel)), Name: name})
+			s.hits = append(s.hits, filesHit{Path: filepath.Join(target.Root, filepath.FromSlash(rel)), Name: name})
 			if len(s.hits) == composerFileLimit {
 				s.limited = true
 				break
@@ -214,10 +214,10 @@ func (a *App) applyComposerFiles(chat *chatState, seq, gen int, target filesTarg
 	s.loaded, s.err, s.limited = true, "", reply.Limited
 	s.hits = nil
 	for _, hit := range reply.Hits {
-		if !filepath.IsAbs(hit.Path) || hit.Path == target.root || !filesInside(target.root, hit.Path) {
+		if !filepath.IsAbs(hit.Path) || hit.Path == target.Root || !filesInside(target.Root, hit.Path) {
 			continue
 		}
-		hit.Name, _ = filepath.Rel(target.root, hit.Path)
+		hit.Name, _ = filepath.Rel(target.Root, hit.Path)
 		s.hits = append(s.hits, hit)
 		if len(s.hits) == composerFileLimit {
 			s.limited = s.limited || len(reply.Hits) > composerFileLimit
@@ -232,14 +232,14 @@ func composerFileReference(target filesTarget, path string) string {
 		quoted, _ := json.Marshal(path)
 		return "@" + string(quoted)
 	}
-	if target.on == "" {
+	if target.On == "" {
 		quoted, _ := json.Marshal(path)
 		return "@" + string(quoted)
 	}
 	ref := struct {
 		Machine string `json:"machine"`
 		Path    string `json:"path"`
-	}{target.on, path}
+	}{target.On, path}
 	quoted, _ := json.Marshal(ref)
 	return "@" + string(quoted)
 }
@@ -370,11 +370,11 @@ func searchComposerFilePaths(ctx context.Context, client filesRPC, target filesT
 	input, err := json.Marshal(struct {
 		Root  string `json:"root"`
 		Query string `json:"query"`
-	}{target.root, query})
+	}{target.Root, query})
 	if err != nil {
 		return filesReply{}, err
 	}
-	result, err := client.Exec(ctx, hc.ExecSpec{On: target.on, Argv: []string{"python3", "-I", "-c", composerFilesHelper}, Input: input, Timeout: composerFileTimeout})
+	result, err := client.Exec(ctx, hc.ExecSpec{On: target.On, Argv: []string{"python3", "-I", "-c", composerFilesHelper}, Input: input, Timeout: composerFileTimeout})
 	if err != nil {
 		return filesReply{}, err
 	}

@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
-# End-to-end smoke test for the iPad rail's Bot segment and the top bar's Bot
-# entry.
+# End-to-end smoke test for the iPad shell's two Bot entries.
 #
 # It boots an iPad simulator, builds the app and the Go fixture, pairs the same
-# way the phone smoke does, proves the top bar entry opens and closes the Bot
-# pane, then opens the Bot segment of the right rail, checks the board's four
-# groups and their rows, taps a row and proves the primary chat switched while
-# the rail stayed open. It exits 0 only when every check passed.
-#
-# JIJM_IPAD_BOT_ENTRY_ONLY=1 stops after the top bar entry check, for the
-# narrow/split band where the wide rail strip does not exist.
+# way the phone smoke does, then walks the entries the no-rail shell keeps: the
+# sidebar's Bot row opens the bot chat, and that chat's header sparkles
+# presents the board sheet. It checks the board's four groups and their rows,
+# renames the bot, opens the goals and memory sheets, and finishes by tapping a
+# row and proving the chat behind the sheet switched. It exits 0 only when
+# every check passed.
 #
 # The pairing URI contains the device PSK: it is never printed.
 set -euo pipefail
@@ -281,6 +279,36 @@ tap_id() {
     sleep 0.6
 }
 
+# A sidebar bot row's id carries the host's device id, so the row is found by
+# its stable project suffix instead of a literal id.
+id_ending_with() {
+    /usr/bin/python3 -I - "$OUTLINE_FILE" "$1" "$2" <<'PY'
+import json, sys
+path, prefix, suffix = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+for entry in data.get("data", {}).get("entries", []):
+    uid = entry.get("uniqueId") or ""
+    if uid.startswith(prefix) and uid.endswith(suffix):
+        print(uid)
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# The sidebar is fixed in the wide band and hidden behind the header's list
+# button in the other two, so every step that needs it comes through here. The
+# container id is dropped on this iOS version; the filter field stands in for
+# it because the sidebar always draws one.
+open_sidebar() {
+    describe
+    if has_id "pad.sidebar.filter"; then
+        return 0
+    fi
+    tap_id "pad.chat.sidebar"
+    wait_for_id "pad.sidebar.filter"
+}
+
 shot() {
     local name="$1"
     simu screenshot --output "$ARTIFACTS/$name" >/dev/null || fail "screenshot $name failed"
@@ -315,6 +343,7 @@ xcodebuild \
     -scheme "$SCHEME" \
     -destination "id=$UDID" \
     -derivedDataPath "$DERIVED" \
+    -skipPackagePluginValidation \
     CODE_SIGNING_ALLOWED=NO \
     build >"$TMP_DIR/build.log" 2>&1 || {
         tail -n 120 "$TMP_DIR/build.log" >&2
@@ -353,149 +382,62 @@ xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 sleep 0.8
 simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
-# pad.root is a container id SwiftUI drops on this iOS version; the top bar is
-# the element every iPad band draws.
-wait_for_id "pad.topbar"
-describe
-assert_id "pad.topbar"
+# pad.root is a container id SwiftUI drops on this iOS version; the chat title
+# is the element every iPad band draws.
+wait_for_id "pad.chat.title"
 pass "iPad shell launched"
 
 step "Pairing through jijm://"
 xcrun simctl openurl "$UDID" "$FIXTURE_URI" || fail "simctl openurl failed"
 sleep 0.8
 simu tap --label "Open" --wait-timeout 2 >/dev/null 2>&1 || true
-# The top bar's host button reports the live connection state.
+# The sidebar's host chip reports the live connection state.
+open_sidebar
 wait_for_label_containing "host 状态，已连接"
 dismiss_notice
 pass "paired over QUIC"
 
-# MARK: - Top bar Bot entry
+# MARK: - Sidebar Bot row
 
-# The narrow/split check stops after the entry: the rest of this script needs
-# the wide band's rail strip, which only exists at >= 980 pt.
-if [[ "${JIJM_IPAD_BOT_ENTRY_ONLY:-0}" == "1" ]]; then
-    step "The top bar Bot entry at narrow width"
-    describe
-    assert_id "pad.topbar"
-    assert_id "pad.bot.open"
-    assert_label "pad.bot.open" "打开 Bot 看板"
-    shot "pad-bot-entry-narrow.png"
-    tap_id "pad.bot.open"
-    wait_for_id "pad.bot.board"
-    describe
-    assert_id "pad.rail.tab.bot"
-    assert_label "pad.bot.open" "关闭 Bot 面板"
-    shot "pad-bot-board-narrow.png"
-    tap_id "pad.bot.open"
-    wait_for_absent "pad.bot.board"
-    describe
-    assert_label "pad.bot.open" "打开 Bot 看板"
-    pass "the narrow entry toggled the Bot pane closed"
-    echo ""
-    echo "PASS: the narrow top bar Bot entry opened and closed the Bot pane."
-    echo "Screenshots: $ARTIFACTS"
-    exit 0
-fi
-
-step "The top bar Bot entry opens the Bot panel"
+step "The sidebar's Bot row opens the bot chat"
+open_sidebar
 describe
-assert_id "pad.topbar"
+BOT_ROW="$(id_ending_with "pad.sidebar.bot." ".jijm")" || fail "no sidebar Bot row for jijm"
+tap_id "$BOT_ROW"
+wait_for_id "pad.bot.open"
+wait_for_id_label_containing "pad.chat.title" "Bot"
+describe
 assert_id "pad.bot.open"
 assert_label "pad.bot.open" "打开 Bot 看板"
-assert_absent "pad.bot.board"
 shot "pad-bot-entry.png"
+pass "the sidebar's Bot row opened the bot chat with the header entry"
+
+# MARK: - Bot sheet
+
+step "The bot chat header presents the Bot board"
 tap_id "pad.bot.open"
 wait_for_id "pad.bot.board"
 describe
-assert_id "pad.rail.tab.bot"
-assert_label "pad.bot.open" "关闭 Bot 面板"
-shot "pad-bot-board.png"
-pass "the top bar entry opened the rail on the Bot pane"
-
-step "An open panel on another tab switches to Bot"
-tap_id "pad.rail.tab.sketch"
-wait_for_absent "pad.bot.board"
-describe
-assert_id "pad.rail.tab.sketch"
-assert_label "pad.bot.open" "打开 Bot 看板"
-tap_id "pad.bot.open"
-wait_for_id "pad.bot.board"
-describe
-assert_id "pad.rail.tab.bot"
-assert_label "pad.bot.open" "关闭 Bot 面板"
-pass "the entry switched the open panel from sketch to Bot"
-
-step "The top bar Bot entry closes the Bot panel"
-tap_id "pad.bot.open"
-wait_for_absent "pad.bot.board"
-describe
-assert_absent "pad.bot.board"
-assert_label "pad.bot.open" "打开 Bot 看板"
-pass "the top bar entry closed the Bot panel"
-
-step "The chat switcher's Bot row opens the Bot panel"
-tap_id "pad.chat.switcher"
-wait_for_id "pad.switcher.bot"
-tap_id "pad.switcher.bot"
-wait_for_id "pad.bot.board"
-describe
-assert_id "pad.rail.tab.bot"
-assert_label "pad.bot.open" "关闭 Bot 面板"
-pass "the switcher's Bot row opened the Bot pane"
-
-step "The switcher's Bot row keeps an open Bot panel open"
-tap_id "pad.chat.switcher"
-wait_for_id "pad.switcher.bot"
-tap_id "pad.switcher.bot"
-wait_for_id "pad.bot.board"
-describe
-assert_id "pad.rail.tab.bot"
-assert_label "pad.bot.open" "关闭 Bot 面板"
-tap_id "pad.bot.open"
-wait_for_absent "pad.bot.board"
-pass "the switcher's Bot row left the open Bot panel open"
-
-# MARK: - Bot rail
-
-step "Open the Bot segment of the right rail"
-# A fresh install starts with the rail collapsed: open it, then pick Bot.
-# The collapsed strip is on screen when the rail is closed.
-wait_for_label_containing "展开右栏，Bot"
-tap_label "打开面板"
-wait_for_id "pad.rail.tab.bot"
-tap_id "pad.rail.tab.bot"
-wait_for_id "pad.bot.board"
-describe
-assert_id "pad.rail.tab.bot"
-assert_id "pad.bot.title"
-assert_label "pad.bot.title" "Bot"
-
-# Two project bots exist, so the rail opens on the picker. Selecting jijm also
-# proves the picker switches the rail's project.
 assert_id "pad.bot.project.pick.jijm"
 tap_id "pad.bot.project.pick.jijm"
 wait_for_id "pad.bot.row.refine-workspace"
 describe
+assert_label "pad.bot.title" "Bot"
 assert_label "pad.bot.project" "jijm"
-assert_label "pad.bot.group.running" "进行中"
-assert_label "pad.bot.group.running" "2"
-assert_label "pad.bot.group.waiting" "等你"
-assert_label "pad.bot.group.waiting" "2"
-assert_label "pad.bot.group.done" "完成"
-assert_label "pad.bot.group.done" "1"
-assert_label "pad.bot.group.anomaly" "异常"
-assert_label "pad.bot.group.anomaly" "1"
-assert_id "pad.bot.row.ship-preview-2"
+assert_label "pad.bot.group.running" "进行中，2 个"
+assert_label "pad.bot.group.waiting" "等你，2 个"
+assert_label "pad.bot.group.done" "完成，1 个"
+assert_label "pad.bot.group.anomaly" "异常，1 个"
 assert_label "pad.bot.row.ship-preview-2" "等你批准"
 assert_id "pad.bot.row.review-the-git-split"
-assert_id "pad.bot.row.flaky-deploy"
 assert_label "pad.bot.row.flaky-deploy" "异常"
-pass "Bot rail shows four groups and the fixture's rows"
+shot "pad-bot-board.png"
+pass "the Bot sheet shows four groups and the fixture's rows"
 
-# The header's pencil renames the bot through the host, so the header title,
-# the picker chip and the project subtitle all have to agree on the new name.
+# The header's pencil renames the bot through the host, so the sheet title and
+# the picker chip both have to agree on the new name.
 # The name stays renamed for the rest of the run: row ids are project-based.
-step "Bot rail rename"
+step "Bot sheet rename"
 tap_id "pad.bot.rename"
 wait_for_label_containing "重命名 Bot"
 simu type " Atlas" >/dev/null || fail "typing the rename suffix failed"
@@ -507,11 +449,11 @@ assert_label "pad.bot.title" "Bot Atlas"
 assert_label "pad.bot.project.pick.jijm" "Bot Atlas"
 assert_label "pad.bot.project" "jijm"
 shot "pad-bot-rename.png"
-pass "the header renamed the bot and the picker and subtitle followed"
+pass "the sheet renamed the bot and the picker followed"
 
-# The rail's Goals sheet presents from inside the panel, which is what makes
-# it work in the wide, overlay and sheet bands.
-step "Bot rail goals sheet"
+# The goals and memory sheets present from inside the Bot sheet, which is what
+# keeps the board one dismissal away.
+step "Bot sheet goals"
 tap_id "pad.bot.goals"
 wait_for_id "pad.bot.goals.close"
 describe
@@ -521,30 +463,36 @@ tap_id "pad.bot.goals.close"
 wait_for_absent "pad.bot.goals.close"
 describe
 assert_id "pad.bot.board"
-pass "goals sheet opened and closed inside the rail"
+pass "goals opened and closed inside the Bot sheet"
 
-step "A row switches the primary chat and keeps the rail open"
-tap_id "pad.bot.row.refine-workspace"
-wait_for_id "chat.composer.field"
-sleep 0.8
+step "Bot sheet memory"
+tap_id "pad.bot.memory"
+wait_for_id "pad.bot.memory.close"
 describe
-# The chat surface hides its navigation bar on iPad, so the switched chat is
-# proven by its own first message instead of the phone's chat.title.
+assert_id "pad.bot.memory.filter.all"
+assert_id "pad.bot.memory.row.entry-m-jijm-01"
+tap_id "pad.bot.memory.filter.core"
+describe
+assert_id "pad.bot.memory.row.entry-m-jijm-01"
+shot "pad-bot-memory.png"
+tap_id "pad.bot.memory.close"
+wait_for_absent "pad.bot.memory.close"
+describe
+assert_id "pad.bot.board"
+pass "memory opened, filtered and closed inside the Bot sheet"
+
+step "A board row switches the chat behind the sheet"
+tap_id "pad.bot.row.refine-workspace"
+sleep 1
+# The board is a system sheet, so an outside tap is its dismiss gesture.
+simu tap --x 40 --y 120 >/dev/null || fail "dismissing the Bot sheet failed"
+wait_for_absent "pad.bot.board"
+wait_for_id_label_containing "pad.chat.title" "Refine the workspace"
+describe
 assert_label_anywhere "让聊天成为主角，保留现有工具和项目工作流"
-# The rail is still on screen, on the same segment and project.
-assert_id "pad.bot.row.refine-workspace"
-assert_id "pad.bot.group.running"
-pass "the primary chat switched to the row's chat while the rail stayed open"
+pass "the row switched the chat and the sheet dismissed back to it"
 shot "pad-bot.png"
 
-step "Open the bot conversation in the main surface"
-tap_id "pad.bot.chat.open"
-sleep 0.8
-describe
-assert_label_anywhere "core 上限要复核"
-assert_id "pad.bot.row.refine-workspace"
-pass "the bot conversation opened in the main chat surface"
-
 echo ""
-echo "PASS: the top bar Bot entry, the iPad rail Bot segment, its four board groups and rows, the goals sheet and row routing all succeeded."
+echo "PASS: the sidebar Bot row, the bot-chat header sheet, its four board groups and rows, rename, goals and memory all succeeded."
 echo "Screenshots: $ARTIFACTS"

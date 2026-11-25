@@ -1025,6 +1025,16 @@ func (b *fixtureBackend) SetChatPermission(chatID, value string) error {
 	return nil
 }
 
+// SetChatEngine implements remote.Backend.
+func (b *fixtureBackend) SetChatEngine(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ErrUnknownChat
+	}
+	return nil
+}
+
 func (b *fixtureBackend) settingsLocked() remote.ChatSettings {
 	return remote.ChatSettings{
 		Model:        b.settings.model,
