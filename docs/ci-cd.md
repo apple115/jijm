@@ -134,14 +134,14 @@ classic PAT 的 `repo` scope 也能用，但权限过大，不推荐。PAT 会�
 
 TCC 授权（录屏、辅助功能、麦克风等）绑定应用的签名 identity。ad-hoc 签名每次构建都不同，更新一次授权就全部丢失；用同一个 Apple Development 证书签每个 CI 构建，授权才能跨更新保留。
 
-从 Keychain Access / Xcode 导出带私钥的证书为 `.p12` 并设置密码，然后添加两个 secret（值从本机读入，不要写进仓库）：
+从 Keychain Access 导出「Apple Development: …」条目（含私钥）为 `.p12` 并设置密码，然后添加两个 secret（值从本机读入，不要写进仓库）。`APPLE_DEVELOPMENT_CERT_P12` 只放 base64 文本，不要放文件路径或占位符：
 
 ```sh
 base64 -i AppleDevelopment.p12 | gh secret set APPLE_DEVELOPMENT_CERT_P12 --repo apple115/jijm
 gh secret set APPLE_DEVELOPMENT_CERT_PASSWORD --repo apple115/jijm
 ```
 
-工作流在 runner 上建临时钥匙串 `$RUNNER_TEMP/signing.keychain-db`，用 `openssl rand -hex 16` 生成的随机密码 `security create-keychain` / `set-keychain-settings -lut 21600` / `unlock-keychain`，以 `-T /usr/bin/codesign` 导入 `.p12`，再用 `set-key-partition-list -S apple-tool:,apple:,codesign: -s -k` 授权 codesign 免交互取用，之后 `find-identity -v -p codesigning` 取 identity 并以 `-sign "$IDENTITY"` 签名。runner 是一次性的，钥匙串和密码不会留存。
+工作流在 runner 上建临时钥匙串 `$RUNNER_TEMP/signing.keychain-db`，用 `openssl rand -hex 16` 生成的随机密码 `security create-keychain` / `set-keychain-settings -lut 21600` / `unlock-keychain`。先解码 p12 并检查字节数（secret 不是合法 base64 时解码为空，这一层直接报出明确错误），再用 OpenSSL 3+（Homebrew，找不到时退回系统 openssl）执行 `pkcs12 -noout -info` 校验密码与文件格式。随后 `security import` 以 `-T /usr/bin/codesign` 直接导入；macOS 的 Security 框架读不了 OpenSSL 3+ 默认导出（PBES2/AES）的 p12，直接导入失败时改用 `openssl pkcs12` 转出证书与私钥 PEM 分别导入。再用 `set-key-partition-list -S apple-tool:,apple:,codesign: -s -k` 授权 codesign 免交互取用，之后 `find-identity -v -p codesigning` 取 identity 并以 `-sign "$IDENTITY"` 签名。runner 是一次性的，钥匙串和密码不会留存。
 
 它是 Apple Development 证书，不是 Developer ID，也不能替代公证；对外分发仍需 Developer ID（见[限制](#限制)）。secret 缺失时工作流在构建前直接失败，**不会退回 ad-hoc `-sign -`**。
 
@@ -200,7 +200,7 @@ git push origin v0.1.2-preview.1
 1. checkout、`setup-go`（`go-version-file: go.mod`）、`setup-node`（Node 24）。
 2. 校验 `RELEASE_REPO_TOKEN`、`MYGO_UPDATER_PRIVATE_KEY`、`APPLE_DEVELOPMENT_CERT_P12`、`APPLE_DEVELOPMENT_CERT_PASSWORD` 四个 secret 非空、目标仓库为 public；branch push 在这里把版本重写为 `<base>-preview.${GITHUB_RUN_NUMBER}`，tag push 校验 tag 与 version 一致。
 3. `npm ci --prefix sidecar --os=darwin --cpu=arm64`，保证 `.app` 内的 sidecar 依赖完整，并且强制安装 arm64 的 `@anthropic-ai/claude-agent-sdk-darwin-arm64` native CLI（普通 `npm ci` 会按 runner 架构选择，x64 runner 会装成 x64）。
-4. 在 `$RUNNER_TEMP/signing.keychain-db` 建临时钥匙串，导入 `APPLE_DEVELOPMENT_CERT_P12`，`find-identity -v -p codesigning` 取 identity；证书或密码缺失时这一步失败，不会退回 ad-hoc。
+4. 在 `$RUNNER_TEMP/signing.keychain-db` 建临时钥匙串，解码 `APPLE_DEVELOPMENT_CERT_P12`（解码为 0 字节即失败）、用 OpenSSL 校验密码，导入证书（直接导入失败时经 PEM 中转），`find-identity -v -p codesigning` 取 identity；证书或密码缺失、无效时这一步失败，不会退回 ad-hoc。
 5. 用 `go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build -platform darwin/arm64 -skip-dmg -skip-notarize -sign "$IDENTITY" -o build/preview` 构建；`MYGO_UPDATER_PRIVATE_KEY` 参与签名。
 6. 校验：`.app` 存在；`lipo -archs` 输出恰好是 `arm64`；`codesign --verify --deep --strict` 通过，且 `codesign -dv --verbose=4` 的 `Authority` 行确认签名者是 Apple Development 证书（ad-hoc 签名在这一步失败）；签名更新归档 `jijm-<version>-darwin-arm64.tar.gz` 与 `update-darwin-arm64.json` 存在；update manifest 的 `version` 等于本次构建版本、归档 `url` 指向该版本对应的 tag。
 7. `ditto -c -k --keepParent` 压缩整个 `.app`（不用 `zip -r`，`ditto` 保留 bundle 的符号链接和扩展属性），计算 zip 与更新归档的 SHA-256 / 字节数。
