@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -79,6 +80,7 @@ func (a *App) ChatSettings(chatID string) (remote.ChatSettings, error) {
 	}
 	engineID := chatEngineID(c.meta)
 	mode := permissionModeForChat(c.meta)
+	efforts := a.chatEffortChoices(c)
 	settings := remote.ChatSettings{
 		Engine:        string(engineID),
 		EngineName:    engineID.Name(),
@@ -88,7 +90,7 @@ func (a *App) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		Models:        make([]remote.ChatSettingsChoice, 0, len(c.models)+1),
 		Effort:        c.meta.Effort,
 		EffortName:    effortName(c.meta.Effort),
-		Efforts:       make([]remote.ChatSettingsChoice, 0, len(effortChoices)),
+		Efforts:       make([]remote.ChatSettingsChoice, 0, len(efforts)),
 		Mode:          mode,
 		ModeName:      permissionModeName(mode),
 		Modes:         make([]remote.ChatSettingsMode, 0, len(permissionModeChoices)),
@@ -118,7 +120,7 @@ func (a *App) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		}
 		settings.Models = append(settings.Models, remote.ChatSettingsChoice{Value: model.Value, Name: name})
 	}
-	for _, choice := range effortChoices {
+	for _, choice := range efforts {
 		settings.Efforts = append(settings.Efforts, remote.ChatSettingsChoice{Value: choice, Name: effortName(choice)})
 	}
 	for _, choice := range permissionModeChoices {
@@ -186,6 +188,9 @@ func (a *App) SetChatEffort(chatID, value string) error {
 	c := a.chatByID(chatID)
 	if c == nil {
 		return remote.ErrUnknownChat
+	}
+	if !slices.Contains(a.chatEffortChoices(c), value) {
+		return remote.ErrUnsupported
 	}
 	a.setChatEffort(c, value)
 	return nil

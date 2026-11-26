@@ -65,6 +65,7 @@ type chatState struct {
 	models         []claude.ModelInfo
 	commandsLoaded bool
 	modelsLoaded   bool
+	remoteEfforts  []string
 	composer       composerState
 	modelWriteDone <-chan struct{}
 	// modelSeq is the id of the latest set_model request; modelPending says

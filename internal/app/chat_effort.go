@@ -1,6 +1,11 @@
 package app
 
-import "jijm/internal/claude"
+import (
+	"slices"
+
+	"jijm/internal/chatengine"
+	"jijm/internal/claude"
+)
 
 func effortName(value string) string {
 	if value == "" {
@@ -9,12 +14,29 @@ func effortName(value string) string {
 	return value
 }
 
+func (a *App) chatEffortChoices(c *chatState) []string {
+	if chatEngineID(c.meta) == chatengine.Codex {
+		if a.chatIsRemote(c) && len(c.remoteEfforts) != 0 {
+			return c.remoteEfforts
+		}
+		model := c.meta.Model
+		if model == "" {
+			model = c.currentModel
+		}
+		if choices := chatengine.CodexEffortChoices(c.models, model); choices != nil {
+			return choices
+		}
+		return []string{""}
+	}
+	return effortChoices
+}
+
 // Effort is session-scoped: no settings files or sidecar restarts are needed.
 // The choice is persisted first, then the chat's session applies it. Local
 // writes are ordered off the UI thread and only a matching SDK
 // acknowledgement clears pending; a remote chat sends chat.set_effort.
 func (a *App) setChatEffort(c *chatState, value string) {
-	if c == nil || !validEffort(value) {
+	if c == nil || !slices.Contains(a.chatEffortChoices(c), value) {
 		return
 	}
 	c.meta.Effort = value

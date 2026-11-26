@@ -1094,6 +1094,9 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 	case "models":
 		c.models = append([]claude.ModelInfo(nil), m.Models...)
 		c.modelsLoaded = true
+		if chatEngineID(c.meta) == chatengine.Codex {
+			c.modelError = ""
+		}
 	case "context_snapshot":
 		a.recordChatContext(c, m.Event)
 	case "event":
@@ -1176,7 +1179,11 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 				c.commandsLoaded = true
 			}
 			if m.Scope == "models" {
-				c.modelsLoaded = true
+				if chatEngineID(c.meta) == chatengine.Codex {
+					c.modelError = m.Error
+				} else {
+					c.modelsLoaded = true
+				}
 			}
 			if !a.stopping {
 				a.notify(m.Error, true)

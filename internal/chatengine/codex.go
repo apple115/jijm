@@ -2,6 +2,7 @@ package chatengine
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -76,6 +77,7 @@ func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error
 		params["sandbox"] = "danger-full-access"
 	case "auto":
 		params["approvalPolicy"] = "on-request"
+		params["approvalsReviewer"] = "auto_review"
 	}
 	method := "thread/start"
 	if opts.Resume != "" {
@@ -84,6 +86,7 @@ func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error
 		params["excludeTurns"] = true
 	}
 	var result struct {
+		Model  string `json:"model"`
 		Thread struct {
 			ID string `json:"id"`
 		} `json:"thread"`
@@ -99,6 +102,9 @@ func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error
 	s.mu.Lock()
 	s.thread = result.Thread.ID
 	s.mu.Unlock()
+	if result.Model != "" {
+		s.emit(Event{Kind: ModelCurrent, Model: result.Model})
+	}
 	s.emit(Event{Kind: SessionReady, SessionID: result.Thread.ID})
 	go s.loadModels()
 	return s, nil
@@ -163,28 +169,34 @@ func (s *codexSession) loadModels() {
 			Name        string `json:"displayName"`
 			Description string `json:"description"`
 			Hidden      bool   `json:"hidden"`
+			IsDefault   bool   `json:"isDefault"`
+			Efforts     []struct {
+				Value string `json:"reasoningEffort"`
+			} `json:"supportedReasoningEfforts"`
 		} `json:"data"`
 	}
-	if s.call(ctx, "model/list", map[string]int{"limit": 100}, &out) != nil {
+	if err := s.call(ctx, "model/list", map[string]int{"limit": 100}, &out); err != nil {
+		s.emit(Event{Kind: ModelList, Error: err.Error()})
 		return
 	}
 	var models []Model
 	for _, model := range out.Data {
 		if model.Model != "" && !model.Hidden {
-			models = append(models, Model{ID: model.Model, Name: model.Name, Description: model.Description})
+			entry := Model{ID: model.Model, Name: model.Name, Description: model.Description, IsDefault: model.IsDefault}
+			for _, effort := range model.Efforts {
+				if effort.Value != "" {
+					entry.ReasoningEfforts = append(entry.ReasoningEfforts, effort.Value)
+				}
+			}
+			models = append(models, entry)
 		}
 	}
-	if len(models) > 0 {
-		s.emit(Event{Kind: ModelList, Models: models})
-	}
+	s.emit(Event{Kind: ModelList, Models: models})
 }
 
 func (s *codexSession) Send(ctx context.Context, turn TurnInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if len(turn.Images) != 0 {
-		return ErrImages
 	}
 	s.mu.Lock()
 	if s.turn != "" {
@@ -194,7 +206,15 @@ func (s *codexSession) Send(ctx context.Context, turn TurnInput) error {
 	thread := s.thread
 	s.turn, s.nativeTurn, s.stopping = turn.ID, "", false
 	s.mu.Unlock()
-	params := map[string]any{"threadId": thread, "input": []any{map[string]any{"type": "text", "text": turn.Prompt(), "text_elements": []any{}}}}
+	input := make([]map[string]any, 0, 1+len(turn.Images))
+	if prompt := turn.Prompt(); prompt != "" || len(turn.Images) == 0 {
+		input = append(input, map[string]any{"type": "text", "text": prompt, "text_elements": []any{}})
+	}
+	for _, image := range turn.Images {
+		url := "data:" + image.MediaType + ";base64," + base64.StdEncoding.EncodeToString(image.Data)
+		input = append(input, map[string]any{"type": "image", "url": url})
+	}
+	params := map[string]any{"threadId": thread, "input": input}
 	if s.model != "" {
 		params["model"] = s.model
 	}

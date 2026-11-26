@@ -3,6 +3,7 @@ package chatengine
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -16,9 +17,9 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{"userAgent":"fixture"}}';;
     *'"method":"initialized"'*) ;;
-    *'"method":"thread/resume"'*'"threadId":"old"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"old"}}}';;
-    *'"method":"model/list"'*) ;;
-    *'"method":"turn/start"'*'"text":"hello"'*'"threadId":"old"'*)
+    *'"method":"thread/resume"'*'"approvalPolicy":"on-request"'*'"approvalsReviewer":"auto_review"'*'"model":"fixture-model"'*'"threadId":"old"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"old"},"model":"fixture-model"}}';;
+    *'"method":"model/list"'*) printf '%s\n' '{"id":3,"result":{"data":[{"model":"fixture-model","displayName":"Fixture","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"xhigh"}]},{"model":"hidden-model","hidden":true}]}}';;
+    *'"method":"turn/start"'*'"effort":"xhigh"'*'"text":"hello"'*'"type":"image","url":"data:image/png;base64,AQID"'*'"model":"fixture-model"'*'"threadId":"old"'*)
       printf '%s\n' '{"method":"turn/started","params":{"threadId":"old","turn":{"id":"server-turn"}}}'
       printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"old","turnId":"server-turn","itemId":"reply","delta":"Hi"}}'
       printf '%s\n' '{"method":"item/completed","params":{"threadId":"old","turnId":"server-turn","item":{"id":"reply","type":"agentMessage","text":"Hi there"}}}'
@@ -28,15 +29,44 @@ while IFS= read -r line; do
   esac
 done
 `)
-	session, err := (CodexEngine{Path: bin}).Open(ctx, OpenOptions{Resume: "old", Cwd: t.TempDir()})
+	session, err := (CodexEngine{Path: bin}).Open(ctx, OpenOptions{
+		Resume: "old", Cwd: t.TempDir(), PermissionMode: "auto", Model: "fixture-model", Effort: "xhigh",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	if err := session.Send(ctx, TurnInput{ID: "local-turn", Text: "hello"}); err != nil {
+	for _, kind := range []Kind{ModelCurrent, SessionReady, ModelList} {
+		select {
+		case event := <-session.Events():
+			if event.Kind != kind {
+				t.Fatalf("expected event kind %v, got %+v", kind, event)
+			}
+			switch kind {
+			case ModelCurrent:
+				if event.Model != "fixture-model" {
+					t.Fatalf("effective model = %q", event.Model)
+				}
+			case SessionReady:
+				if event.SessionID != "old" {
+					t.Fatalf("resumed session = %q", event.SessionID)
+				}
+			case ModelList:
+				if len(event.Models) != 1 || !event.Models[0].IsDefault ||
+					!slices.Equal(event.Models[0].ReasoningEfforts, []string{"medium", "xhigh"}) {
+					t.Fatalf("model catalog = %+v", event.Models)
+				}
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if err := session.Send(ctx, TurnInput{
+		ID: "local-turn", Text: "hello", Images: []Image{{MediaType: "image/png", Data: []byte{1, 2, 3}}},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	var ready, delta, final Event
+	var delta, final Event
 	for {
 		select {
 		case event, ok := <-session.Events():
@@ -44,15 +74,13 @@ done
 				t.Fatal("no terminal result")
 			}
 			switch event.Kind {
-			case SessionReady:
-				ready = event
 			case TextDelta:
 				delta = event
 			case TextFinal:
 				final = event
 			case TurnEnd:
-				if ready.SessionID != "old" || event.SessionID != "old" || event.Status != Completed || event.TurnID != "local-turn" || delta.Text != "Hi" || delta.ReplyID != final.ReplyID || final.Text != "Hi there" {
-					t.Fatalf("ready=%+v delta=%+v final=%+v terminal=%+v", ready, delta, final, event)
+				if event.SessionID != "old" || event.Status != Completed || event.TurnID != "local-turn" || delta.Text != "Hi" || delta.ReplyID != final.ReplyID || final.Text != "Hi there" {
+					t.Fatalf("delta=%+v final=%+v terminal=%+v", delta, final, event)
 				}
 				return
 			}
@@ -87,7 +115,46 @@ done
 	}
 }
 
-func TestCodexPermissionBridgeApproveAndBypass(t *testing.T) {
+func TestCodexSendsImageWithoutText(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	bin := fixtureCLI(t, `
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}';;
+    *'"method":"initialized"'*) ;;
+    *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"images"}}}';;
+    *'"method":"model/list"'*) ;;
+    *'"method":"turn/start"'*'"input":[{"type":"image","url":"data:image/png;base64,AQID"}]'*)
+      printf '%s\n' '{"method":"turn/started","params":{"threadId":"images","turn":{"id":"image-turn"}}}'
+      printf '%s\n' '{"method":"turn/completed","params":{"threadId":"images","turn":{"id":"image-turn","status":"completed"}}}'
+      ;;
+    *) exit 12;;
+  esac
+done
+`)
+	session, err := (CodexEngine{Path: bin}).Open(ctx, OpenOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if err := session.Send(ctx, TurnInput{
+		ID: "image-only", Images: []Image{{MediaType: "image/png", Data: []byte{1, 2, 3}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for event := range session.Events() {
+		if event.Kind == TurnEnd {
+			if event.Status != Completed || event.TurnID != "image-only" {
+				t.Fatalf("image turn = %+v", event)
+			}
+			return
+		}
+	}
+	t.Fatal("image turn did not complete")
+}
+
+func TestCodexAutoReviewKeepsManualApprovalBridge(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	bin := fixtureCLI(t, `
@@ -95,7 +162,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{"userAgent":"fixture"}}';;
     *'"method":"initialized"'*) ;;
-    *'"method":"thread/start"'*'"approvalPolicy":"on-request"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"t1"}}}';;
+    *'"method":"thread/start"'*'"approvalPolicy":"on-request"'*'"approvalsReviewer":"auto_review"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"t1"}}}';;
     *'"method":"model/list"'*) ;;
     *'"method":"turn/start"'*)
       printf '%s\n' '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"st1"}}}'

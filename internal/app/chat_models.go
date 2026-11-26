@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 
 	"jijm/internal/chatengine"
@@ -90,6 +91,11 @@ func (a *App) setChatModel(c *chatState, value string) {
 		return
 	}
 	value = strings.TrimSpace(value)
+	if chatEngineID(c.meta) == chatengine.Codex {
+		if choices := chatengine.CodexEffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
+			c.meta.Effort = ""
+		}
+	}
 	c.meta.Model = value
 	c.noteUsed()
 	c.modelError = ""

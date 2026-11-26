@@ -3511,10 +3511,6 @@ func (c *conn) handleRequest(req request) {
 		case "chat.set_model":
 			setter = s.backend.SetChatModel
 		case "chat.set_effort":
-			if !validEffortValue(params.Value) {
-				c.respondError(req.ID, "bad_request", "unknown effort")
-				return
-			}
 			setter = s.backend.SetChatEffort
 		case "chat.set_engine":
 			if !validEngineValue(params.Value) {
@@ -3531,7 +3527,21 @@ func (c *conn) handleRequest(req request) {
 		}
 		var settings ChatSettings
 		var callErr error
+		var unknownEffort bool
 		if !s.callUI(func() {
+			if req.Method == "chat.set_effort" && !validEffortValue(params.Value) {
+				current, err := s.backend.ChatSettings(params.ChatID)
+				if err != nil {
+					callErr = err
+					return
+				}
+				if current.Engine != "codex" || !slices.ContainsFunc(current.Efforts, func(choice ChatSettingsChoice) bool {
+					return choice.Value == params.Value
+				}) {
+					unknownEffort = true
+					return
+				}
+			}
 			if err := setter(params.ChatID, params.Value); err != nil {
 				callErr = err
 				return
@@ -3539,6 +3549,10 @@ func (c *conn) handleRequest(req request) {
 			settings, callErr = s.backend.ChatSettings(params.ChatID)
 		}) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if unknownEffort {
+			c.respondError(req.ID, "bad_request", "unknown effort")
 			return
 		}
 		if callErr != nil {

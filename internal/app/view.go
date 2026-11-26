@@ -1325,27 +1325,25 @@ func (a *App) composer(c *ui.Context) {
 				ui.Text(c, "追问当前旁白 · Esc 退出").FontSize(textSize(textInterface, -1)).
 					TextColor(t.TextMuted).SingleLine().Shrink(0)
 			} else {
-				// One line of tertiary text, never a row of pills: the settings
-				// and the host read as metadata beside the input. Model, effort
-				// and permission are Claude wire features, so another engine
-				// shows only its own selector.
+				// The settings and host read as metadata beside the input.
 				showEngine := chat != nil && ChatRoleOf(chat.meta) == ChatRoleUser && !a.chatIsRemote(chat)
 				engineID := chatengine.Claude
 				if chat != nil {
 					engineID = chatEngineID(chat.meta)
 				}
-				if engineID == chatengine.Claude || engineID == chatengine.Agy {
-					a.composerModelView(c, chat, box)
+				a.composerModelView(c, chat, box)
+				composerMetaDot(c)
+				a.composerEffortView(c, chat, box)
+				if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
 					composerMetaDot(c)
-					a.composerEffortView(c, chat, box)
-					if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
-						composerMetaDot(c)
-						a.composerPermissionView(c, chat, box)
-					}
+					a.composerPermissionView(c, chat, box)
 				}
 				if showEngine {
 					composerMetaDot(c)
 					a.composerEngineView(c, chat, box)
+				}
+				if engineID == chatengine.Codex {
+					iconButton(c, iconImage, "attach image", "添加图片", false, a.pickImages)
 				}
 			}
 			ui.Spacer(c)

@@ -1,10 +1,10 @@
 package app
 
 import (
-	"strings"
 	"testing"
 
 	"jijm/internal/chatengine"
+	"jijm/internal/claude"
 )
 
 func TestComposerEngineSelectorShowsCurrentEngineAndSwitches(t *testing.T) {
@@ -57,11 +57,32 @@ func TestComposerEngineSelectorShowsCurrentEngineAndSwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("chat model"); ok {
-		t.Fatalf("model chip still drawn for Codex: %q", tt.Texts())
+	for _, label := range []string{"chat model", "chat effort", "chat permission", "attach image"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("Codex control %q missing: %q", label, tt.Texts())
+		}
 	}
-	if _, ok := tt.Find("chat effort"); ok {
-		t.Fatalf("effort chip still drawn for Codex: %q", tt.Texts())
+	chat.modelsLoaded = true
+	chat.models = []claude.ModelInfo{{Value: "gpt-6.2-sol", Reasoning: &claude.ModelReasoning{
+		IsDefault: true, Efforts: []string{"medium", "xhigh"},
+	}}}
+	if err := tt.Click("chat model"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("chat model gpt-6.2-sol"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("chat effort"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tt.Find("chat effort max"); ok {
+		t.Fatal("Codex picker offered a reasoning effort outside the model catalog")
+	}
+	if err := tt.Click("chat effort xhigh"); err != nil {
+		t.Fatal(err)
+	}
+	if chat.meta.Model != "gpt-6.2-sol" || chat.meta.Effort != "xhigh" {
+		t.Fatalf("Codex choices were not saved: %+v", chat.meta)
 	}
 	if err := tt.Click("chat engine"); err != nil {
 		t.Fatal(err)
@@ -90,7 +111,7 @@ func TestLocalChatSessionCapsFollowEngine(t *testing.T) {
 	}
 }
 
-func TestComposerSendBlocksImagesForUnsupportedEngine(t *testing.T) {
+func TestComposerSendSupportsImagesForCodex(t *testing.T) {
 	a := New("")
 	c := newChatState("images", "")
 	a.chats = []*chatState{c}
@@ -101,7 +122,7 @@ func TestComposerSendBlocksImagesForUnsupportedEngine(t *testing.T) {
 		t.Fatalf("agy image send should be ready, got %v %q", ready, note)
 	}
 	c.meta.Engine = "codex"
-	if ready, note := a.composerSendReady(c); ready || !strings.Contains(note, "图片") {
+	if ready, note := a.composerSendReady(c); !ready {
 		t.Fatalf("codex image send = %v %q", ready, note)
 	}
 	a.draftImages = nil

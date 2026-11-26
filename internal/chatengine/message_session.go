@@ -14,6 +14,17 @@ import (
 	"jijm/internal/claude"
 )
 
+// CodexEffortChoices returns the advertised choices for the selected model.
+// An empty model uses the catalog default when no effective ID is known.
+func CodexEffortChoices(models []claude.ModelInfo, model string) []string {
+	for _, entry := range models {
+		if entry.Reasoning != nil && ((model != "" && entry.Value == model) || (model == "" && entry.Reasoning.IsDefault)) {
+			return append([]string{""}, entry.Reasoning.Efforts...)
+		}
+	}
+	return nil
+}
+
 func OpenNativeSession(ctx context.Context, id ID, opts claude.Options, resume, handoff string) (*MessageSession, error) {
 	open := OpenOptions{
 		Cwd:            opts.Cwd,
@@ -155,6 +166,12 @@ func (o *MessageSession) Interrupt(ctx context.Context) error {
 }
 
 func (o *MessageSession) SetModel(string, int) error { return nil }
+
+func (o *MessageSession) RefreshModels() {
+	if session, ok := o.session.(*codexSession); ok {
+		session.loadModels()
+	}
+}
 
 func (o *MessageSession) DecidePermission(requestID int, allow bool) error {
 	responder, ok := o.session.(PermissionResponder)
@@ -387,9 +404,16 @@ func (o *MessageSession) translate(event Event) []claude.Message {
 		o.mu.Unlock()
 		return o.translateTurnEnd(event)
 	case ModelList:
+		if event.Error != "" {
+			return []claude.Message{{Type: "error", Scope: "models", Error: event.Error}}
+		}
 		var models []claude.ModelInfo
 		for _, model := range event.Models {
-			models = append(models, claude.ModelInfo{Value: model.ID, DisplayName: model.Name, Description: model.Description})
+			info := claude.ModelInfo{Value: model.ID, DisplayName: model.Name, Description: model.Description}
+			if model.ReasoningEfforts != nil || model.IsDefault {
+				info.Reasoning = &claude.ModelReasoning{Efforts: model.ReasoningEfforts, IsDefault: model.IsDefault}
+			}
+			models = append(models, info)
 		}
 		return []claude.Message{{Type: "models", Models: models}}
 	case ModelCurrent:

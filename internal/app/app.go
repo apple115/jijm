@@ -1371,16 +1371,6 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 		}
 		return true, ""
 	}
-	if engineID := chatEngineID(chat.meta); engineID != chatengine.Claude && engineID != chatengine.Agy {
-		// Codex does not yet carry images; block send instead of dropping them.
-		images := chat.images
-		if chat.meta.ID == a.activeChatID {
-			images = a.draftImages
-		}
-		if len(images) > 0 {
-			return false, "该引擎暂不支持图片，移除后再发送"
-		}
-	}
 	if chat.orch != nil || a.orch != nil {
 		return true, ""
 	}
@@ -1567,13 +1557,12 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 			c.sendingGen = 0
 			if err != nil {
 				busy := errors.Is(err, chatengine.ErrBusy)
-				keepSession := busy || errors.Is(err, chatengine.ErrImages)
 				// The write failed, so the sidecar never accepted this
 				// turn. Keep it in pending and mark the row, so the next
 				// start or restart delivers the message the person can
 				// still see. A rejected stdin also means this sidecar is
 				// unusable; drop it so the retry starts a fresh one.
-				// ErrBusy and ErrImages leave the running sidecar healthy.
+				// ErrBusy leaves the running sidecar healthy.
 				if !busy {
 					c.orchWorking = false
 				}
@@ -1583,7 +1572,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 				a.markUndeliveredFor(c, id)
 				a.markPhoneItemFailed(c, id, err)
 				a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error())
-				if c.orch == session && !keepSession {
+				if c.orch == session && !busy {
 					c.generation++
 					c.orch = nil
 					c.orchActing = false
@@ -1592,7 +1581,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 				}
 				a.mirrorActive(c)
 				a.notify("发送失败："+err.Error(), true)
-				if !keepSession {
+				if !busy {
 					a.startChatOrchestrator(c)
 				}
 				a.pumpChatExec(c.meta.ID)

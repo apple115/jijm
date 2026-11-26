@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,36 +46,37 @@ type chatSession interface {
 }
 
 type runtimeSession struct {
-	meta       core.Chat
-	items      []core.ChatItem
-	rev        uint64
-	docIDs     map[string]string
-	commands   []claude.SlashCommand
-	models     []claude.ModelInfo
-	loaded     bool
-	cmdLoaded  bool
-	modelsOK   bool
-	cmdRev     uint64
-	cmdErr     string
-	cmdStart   time.Time
-	cmdBusy    bool
-	modelsErr  string
-	modelName  string
-	dirty      bool
-	started    bool
-	ready      bool
-	working    bool
-	starting   bool
-	sending    bool
-	gen        int
-	orch       chatSession
-	turn       *runtimeTurn
-	pending    []runtimePending
-	btw        runtimeBtw
-	sshLogs    bool
-	sshClose   func()
-	sshPending bool
-	botWait    *runtimeBotWait
+	meta            core.Chat
+	items           []core.ChatItem
+	rev             uint64
+	docIDs          map[string]string
+	commands        []claude.SlashCommand
+	models          []claude.ModelInfo
+	loaded          bool
+	cmdLoaded       bool
+	modelsOK        bool
+	cmdRev          uint64
+	cmdErr          string
+	cmdStart        time.Time
+	cmdBusy         bool
+	modelsErr       string
+	modelName       string
+	dirty           bool
+	started         bool
+	ready           bool
+	working         bool
+	starting        bool
+	sending         bool
+	settingsPending bool
+	gen             int
+	orch            chatSession
+	turn            *runtimeTurn
+	pending         []runtimePending
+	btw             runtimeBtw
+	sshLogs         bool
+	sshClose        func()
+	sshPending      bool
+	botWait         *runtimeBotWait
 }
 
 type runtimePending struct {
@@ -486,6 +488,7 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 	}
 	engineID := runtimeEngine(c.meta)
 	mode := claude.NormalizePermissionMode(c.meta.Mode)
+	efforts := runtimeEffortChoices(c)
 	settings := remote.ChatSettings{
 		Engine:       string(engineID),
 		EngineName:   engineID.Name(),
@@ -495,7 +498,7 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		Models:       []remote.ChatSettingsChoice{{Name: "默认"}},
 		Effort:       c.meta.Effort,
 		EffortName:   runtimeEffortName(c.meta.Effort),
-		Efforts:      make([]remote.ChatSettingsChoice, 0, len(core.EffortChoices)),
+		Efforts:      make([]remote.ChatSettingsChoice, 0, len(efforts)),
 		Mode:         mode,
 		ModeName:     runtimePermissionName(mode),
 		Modes:        make([]remote.ChatSettingsMode, 0, len(runtimePermissionChoices)),
@@ -515,7 +518,7 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		}
 		settings.Models = append(settings.Models, remote.ChatSettingsChoice{Value: model.Value, Name: name})
 	}
-	for _, choice := range core.EffortChoices {
+	for _, choice := range efforts {
 		settings.Efforts = append(settings.Efforts, remote.ChatSettingsChoice{Value: choice, Name: runtimeEffortName(choice)})
 	}
 	for _, choice := range runtimePermissionChoices {
@@ -531,7 +534,13 @@ func (r *ChatRuntime) SetChatModel(chatID, value string) error {
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	c.meta.Model = strings.TrimSpace(value)
+	value = strings.TrimSpace(value)
+	if runtimeEngine(c.meta) == chatengine.Codex {
+		if choices := chatengine.CodexEffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
+			c.meta.Effort = ""
+		}
+	}
+	c.meta.Model = value
 	r.saveChat(c)
 	r.restartIdle(c)
 	return nil
@@ -542,13 +551,27 @@ func (r *ChatRuntime) SetChatEffort(chatID, value string) error {
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	if !core.ValidEffort(value) {
+	if !slices.Contains(runtimeEffortChoices(c), value) {
 		return remote.ErrUnsupported
 	}
 	c.meta.Effort = strings.TrimSpace(value)
 	r.saveChat(c)
 	r.restartIdle(c)
 	return nil
+}
+
+func runtimeEffortChoices(c *runtimeSession) []string {
+	if runtimeEngine(c.meta) != chatengine.Codex {
+		return core.EffortChoices
+	}
+	model := c.meta.Model
+	if model == "" {
+		model = c.modelName
+	}
+	if choices := chatengine.CodexEffortChoices(c.models, model); choices != nil {
+		return choices
+	}
+	return []string{""}
 }
 
 func (r *ChatRuntime) SetChatPermission(chatID, value string) error {
@@ -764,6 +787,8 @@ func (r *ChatRuntime) RefreshChatCommands(chatID string) error {
 	c.cmdStart = time.Now()
 	if c.orch == nil {
 		r.flush(c)
+	} else if session, ok := c.orch.(*chatengine.MessageSession); ok && runtimeEngine(c.meta) == chatengine.Codex {
+		go session.RefreshModels()
 	}
 	return nil
 }
@@ -1140,7 +1165,17 @@ func (r *ChatRuntime) botSnapshot(meta core.Chat, cwd string) core.BotRunSnapsho
 }
 
 func (r *ChatRuntime) next(c *runtimeSession) {
-	if c == nil || c.orch == nil || !c.ready || c.sending || len(c.pending) == 0 || r.stopped {
+	if c == nil || c.sending || c.working || c.starting || r.stopped {
+		return
+	}
+	if c.settingsPending {
+		r.restartIdle(c)
+		if len(c.pending) != 0 {
+			r.flush(c)
+		}
+		return
+	}
+	if c.orch == nil || !c.ready || len(c.pending) == 0 {
 		return
 	}
 	pending := c.pending[0]
@@ -1226,6 +1261,9 @@ func (r *ChatRuntime) onMessage(c *runtimeSession, gen int, m claude.Message) {
 		c.models = append([]claude.ModelInfo(nil), m.Models...)
 		c.modelsOK = true
 		c.modelsErr = ""
+		if runtimeEngine(c.meta) == chatengine.Codex {
+			c.cmdBusy = false
+		}
 		r.changed()
 	case "model":
 		c.modelName = m.Model
@@ -1251,6 +1289,11 @@ func (r *ChatRuntime) onMessage(c *runtimeSession, gen int, m claude.Message) {
 				c.cmdBusy = false
 				c.cmdErr = strings.TrimSpace(m.Error)
 				c.cmdRev++
+			} else if m.Scope == "models" {
+				c.modelsErr = strings.TrimSpace(m.Error)
+				if runtimeEngine(c.meta) == chatengine.Codex {
+					c.cmdBusy = false
+				}
 			} else {
 				r.notice(strings.TrimSpace(m.Error), true)
 			}
@@ -1474,9 +1517,16 @@ func (r *ChatRuntime) saveChat(c *runtimeSession) {
 }
 
 func (r *ChatRuntime) restartIdle(c *runtimeSession) {
-	if c == nil || c.sending || c.working || c.starting {
+	if c == nil {
 		return
 	}
+	if c.sending || c.working || c.starting {
+		if runtimeEngine(c.meta) == chatengine.Codex {
+			c.settingsPending = true
+		}
+		return
+	}
+	c.settingsPending = false
 	if c.orch != nil {
 		_ = c.orch.Close()
 		c.orch = nil

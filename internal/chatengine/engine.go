@@ -42,9 +42,11 @@ type Capabilities struct {
 }
 
 type Model struct {
-	ID          string
-	Name        string
-	Description string
+	ID               string
+	Name             string
+	Description      string
+	ReasoningEfforts []string
+	IsDefault        bool
 }
 
 type OpenOptions struct {
@@ -139,5 +141,4 @@ type Event struct {
 var (
 	ErrClosed = errors.New("chat engine is closed")
 	ErrBusy   = errors.New("chat engine is already running a turn")
-	ErrImages = errors.New("this chat engine does not accept images")
 )

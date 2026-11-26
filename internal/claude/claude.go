@@ -48,10 +48,16 @@ type SlashCommand struct {
 
 // ModelInfo describes one model choice available to the chat composer.
 type ModelInfo struct {
-	Value         string `json:"value"`
-	DisplayName   string `json:"display_name"`
-	Description   string `json:"description"`
-	ResolvedModel string `json:"resolved_model,omitempty"`
+	Value         string          `json:"value"`
+	DisplayName   string          `json:"display_name"`
+	Description   string          `json:"description"`
+	ResolvedModel string          `json:"resolved_model,omitempty"`
+	Reasoning     *ModelReasoning `json:"reasoning,omitempty"`
+}
+
+type ModelReasoning struct {
+	Efforts   []string `json:"efforts"`
+	IsDefault bool     `json:"is_default,omitempty"`
 }
 
 // Message is one frame emitted by ClaudeModel to package app.

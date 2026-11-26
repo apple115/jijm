@@ -144,6 +144,9 @@ func (a *App) composerModelName(chat *chatState) string {
 			return model.DisplayName
 		}
 	}
+	if value != "" && chatEngineID(chat.meta) == chatengine.Codex {
+		return value
+	}
 	configured := a.chatModel(chat)
 	if configured == "" {
 		return "默认"
@@ -156,7 +159,7 @@ func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
 	if len(base) == 0 && !a.chatIsRemote(chat) && chatEngineID(chat.meta) == chatengine.Claude {
 		base = claude.LocalModels()
 	}
-	if chat.meta.Model == "" {
+	if chat.meta.Model == "" && chatEngineID(chat.meta) != chatengine.Codex {
 		return base
 	}
 	models := make([]claude.ModelInfo, 0, len(base)+1)
@@ -172,9 +175,20 @@ func (a *App) composerModelsFailure(chat *chatState) string {
 		return chat.modelError
 	}
 	if !a.chatIsRemote(chat) {
+		if chatEngineID(chat.meta) == chatengine.Codex {
+			return chat.orchErr
+		}
 		return ""
 	}
 	return a.chatCommands(chat).err
+}
+
+func (a *App) loadComposerModels(chat *chatState) {
+	if a.chatIsRemote(chat) && chatEngineID(chat.meta) == chatengine.Codex {
+		a.retryRemoteChatCommands(chat)
+		return
+	}
+	a.startChatOrchestrator(chat)
 }
 
 func (a *App) chooseComposerModel(chat *chatState, value string) {

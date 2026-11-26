@@ -6,6 +6,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/chatengine"
 )
 
 // composerKey is called only through OnTextKey. k sees text typed in the
@@ -37,15 +39,17 @@ func (a *App) composerKey(chat *chatState, k ui.TextKey) bool {
 		}
 	}
 	if s.effortOpen {
+		choices := a.chatEffortChoices(chat)
+		s.effortCursor = min(s.effortCursor, len(choices)-1)
 		switch k.Key {
 		case ui.KeyEscape:
 			s.effortOpen, s.restoreFocus = false, true
 			return true
 		case ui.KeyUp, ui.KeyDown:
-			s.effortCursor = stepComposerCursor(s.effortCursor, len(effortChoices), k.Key)
+			s.effortCursor = stepComposerCursor(s.effortCursor, len(choices), k.Key)
 			return true
 		case ui.KeyEnter, ui.KeyTab:
-			a.chooseComposerEffort(chat, effortChoices[s.effortCursor])
+			a.chooseComposerEffort(chat, choices[s.effortCursor])
 			return true
 		}
 	}
@@ -192,7 +196,7 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 				s.dismissSlash(a.draft)
 				s.modelCursor, s.modelReveal = 0, true
 				if !chat.modelsLoaded {
-					a.startChatOrchestrator(chat)
+					a.loadComposerModels(chat)
 				}
 			}
 		}
@@ -343,6 +347,7 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 		return
 	}
 	t, s := c.Theme(), &chat.composer
+	choices := a.chatEffortChoices(chat)
 	label, tip := effortStatus(chat)
 	chip := ui.ButtonBase(c.Key("effort chip")).KeepFocus().Label("chat effort").
 		Tooltip(tip).Padding(0).Radius(0).Gap(3)
@@ -360,7 +365,11 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 		if s.effortOpen {
 			s.modelOpen, s.permissionOpen, s.engineOpen = false, false, false
 			s.dismissSlash(a.draft)
-			for i, value := range effortChoices {
+			if !chat.modelsLoaded && chatEngineID(chat.meta) == chatengine.Codex {
+				a.loadComposerModels(chat)
+			}
+			s.effortCursor = 0
+			for i, value := range choices {
 				if value == chat.meta.Effort {
 					s.effortCursor = i
 				}
@@ -376,7 +385,12 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 			Width(min(220, box.Bounds().W)).Padding(6).Radius(10).Background(t.Background).
 			BorderWidth(0.5).BorderColor(t.Border).Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
 		panel.Children(func() {
-			for i, value := range effortChoices {
+			if chatEngineID(chat.meta) == chatengine.Codex && !chat.modelsLoaded && a.composerModelsFailure(chat) == "" {
+				ui.Row(c).Padding(10).Children(func() { a.spinner(c, "composer efforts", t.TextMuted) })
+				return
+			}
+			s.effortCursor = min(s.effortCursor, len(choices)-1)
+			for i, value := range choices {
 				tip := "推理强度：" + effortName(value) + "；以会话实际值为准"
 				if value == "" {
 					tip = "继承现有环境配置与模型默认值"

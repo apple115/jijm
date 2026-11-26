@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 )
 
@@ -155,6 +156,11 @@ func (a *App) refreshChatCommands(chat *chatState) error {
 			return errors.New(chat.orchErr)
 		}
 		return errors.New("Claude 编排器未连接")
+	}
+	if session, ok := chat.orch.(*chatengine.MessageSession); ok && chatEngineID(chat.meta) == chatengine.Codex {
+		chat.modelError = ""
+		go session.RefreshModels()
+		return nil
 	}
 	refresher, ok := chat.orch.(commandRefresher)
 	if !ok {

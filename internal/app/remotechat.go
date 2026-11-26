@@ -826,6 +826,10 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 		return
 	}
 	c.modelsLoaded = settings.ModelsLoaded
+	c.remoteEfforts = c.remoteEfforts[:0]
+	for _, choice := range settings.Efforts {
+		c.remoteEfforts = append(c.remoteEfforts, choice.Value)
+	}
 	models := make([]claude.ModelInfo, 0, len(settings.Models))
 	for _, choice := range settings.Models {
 		if choice.Value == "" {
