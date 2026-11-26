@@ -24,6 +24,7 @@ func updateSettingsFixture(t *testing.T) (*App, *ui.Tester) {
 func stubUpdateSeams(t *testing.T) {
 	t.Helper()
 	fetch, open, relaunch, watch, feed := fetchUpdateRelease, openUpdateWindow, relaunchApp, watchUpdateFeed, feedUpdateVersion
+	relaunchApp = func() {}
 	t.Cleanup(func() {
 		fetchUpdateRelease, openUpdateWindow, relaunchApp, watchUpdateFeed, feedUpdateVersion = fetch, open, relaunch, watch, feed
 	})
@@ -114,16 +115,32 @@ func TestSidebarUpdateHintInstallsInline(t *testing.T) {
 	if !a.updateCheck.installed {
 		t.Fatalf("hint click did not finish the install: %+v", a.updateCheck)
 	}
+	if relaunches != 1 || installs != 1 {
+		t.Fatalf("one hint click relaunched %d and installed %d times, want 1 and 1", relaunches, installs)
+	}
 	if a.settingsOpen {
 		t.Fatal("the hint opened settings instead of installing")
 	}
+}
+
+func TestSidebarUpdateHintRelaunchesWhenInstalled(t *testing.T) {
+	stubUpdateSeams(t)
+	a := managementFixture("", "light")
+	a.appVersion = func() string { return "0.1.0" }
+	a.post = func(fn func()) { fn() }
+	a.async = func(fn func()) { fn() }
+	installs, relaunches := 0, 0
+	a.updateCheck = updateCheckState{available: "0.2.0", installed: true}
+	relaunchApp = func() { relaunches++ }
+	tt := ui.NewTester(a.View, 980, 720)
+	tt.Frame()
 
 	if err := tt.Click("sidebar update hint"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if relaunches != 1 || installs != 1 {
-		t.Fatalf("installed hint click relaunched %d and installed %d times, want 1 and 1", relaunches, installs)
+	if relaunches != 1 || installs != 0 {
+		t.Fatalf("installed hint click relaunched %d and installed %d times, want 1 and 0", relaunches, installs)
 	}
 }
 
@@ -252,7 +269,8 @@ func TestSettingsAboutShowsEveryUpdateState(t *testing.T) {
 func TestSettingsAboutInstallUpdateButton(t *testing.T) {
 	stubUpdateSeams(t)
 	a, tt := updateSettingsFixture(t)
-	installs := 0
+	installs, relaunches := 0, 0
+	relaunchApp = func() { relaunches++ }
 	a.updateCheck = updateCheckState{available: "0.2.0", release: updateReleaseFixture("0.2.0", &installs)}
 	tt.Frame()
 	if _, ok := tt.Find("install update"); !ok {
@@ -270,6 +288,9 @@ func TestSettingsAboutInstallUpdateButton(t *testing.T) {
 	}
 	if !a.updateCheck.installed {
 		t.Fatalf("About install did not finish: %+v", a.updateCheck)
+	}
+	if relaunches != 1 {
+		t.Fatalf("About install relaunched %d times, want 1", relaunches)
 	}
 	if _, ok := tt.Find("relaunch app"); !ok {
 		t.Fatalf("no relaunch action after install: %q", tt.Texts())

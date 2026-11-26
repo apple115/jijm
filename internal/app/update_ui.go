@@ -201,6 +201,7 @@ func (a *App) startInstall(st *updateCheckState, release *updateRelease) {
 			st.progress = 100
 			st.installed = true
 			st.installFailed = ""
+			relaunchApp()
 		})
 	})
 }
