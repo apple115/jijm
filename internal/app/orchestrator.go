@@ -1129,7 +1129,7 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 			if c.resultErrorShown {
 				c.resultErrorShown = false
 			} else {
-				a.appendOrchErrorFor(c, sdkErrorText(m.Subtype, "", m.Errors))
+				a.appendOrchErrorFor(c, sdkErrorText(chatEngineID(c.meta), m.Subtype, "", m.Errors))
 			}
 		} else {
 			c.resultErrorShown = false
@@ -1402,7 +1402,7 @@ func (a *App) applySDKForImages(c *chatState, raw json.RawMessage, imageText str
 		a.logTurnUsage(c, msg)
 		if msg.IsError {
 			c.resultErrorShown = true
-			a.appendOrchErrorFor(c, sdkErrorText(msg.Subtype, msg.Result, msg.Errors))
+			a.appendOrchErrorFor(c, sdkErrorText(chatEngineID(c.meta), msg.Subtype, msg.Result, msg.Errors))
 		} else {
 			c.resultErrorShown = false
 		}
@@ -1983,7 +1983,8 @@ func (a *App) appendOrchErrorFor(c *chatState, text string) {
 // sdkErrorText is the row an SDK error result shows: the subtype always
 // appears, and the result text and errors carry the SDK's own words. An
 // error with no text still leaves a visible subtype instead of nothing.
-func sdkErrorText(subtype, result string, errs []string) string {
+func sdkErrorText(engine chatengine.ID, subtype, result string, errs []string) string {
+	label := engine.ErrorLabel() + " 错误"
 	var parts []string
 	for _, s := range append([]string{result}, errs...) {
 		if s = strings.TrimSpace(stripANSI(s)); s != "" {
@@ -1993,13 +1994,13 @@ func sdkErrorText(subtype, result string, errs []string) string {
 	body := strings.Join(parts, "\n")
 	switch {
 	case subtype == "" && body == "":
-		return "Claude 错误"
+		return label
 	case subtype == "":
 		return body
 	case body == "":
-		return "Claude 错误：" + subtype
+		return label + "：" + subtype
 	default:
-		return "Claude 错误：" + subtype + "\n" + body
+		return label + "：" + subtype + "\n" + body
 	}
 }
 

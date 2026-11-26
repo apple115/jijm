@@ -1301,7 +1301,7 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, m claude.Message) {
 	state, errText := "done", ""
 	if m.IsError {
 		state = "error"
-		errText = runtimeErrorText(m.Subtype, "", m.Errors)
+		errText = runtimeErrorText(runtimeEngine(c.meta), m.Subtype, "", m.Errors)
 	}
 	if state == "error" && turn.exec != nil && turn.exec.Attempt <= 1 && runtimeResumeFailure(c.meta.SessionID, errText) {
 		r.recoverExec(c, turn.exec)
@@ -1973,7 +1973,8 @@ func runtimeResumeFailure(resume, text string) bool {
 		strings.Contains(text, "unable to resume")
 }
 
-func runtimeErrorText(subtype, result string, errs []string) string {
+func runtimeErrorText(engine chatengine.ID, subtype, result string, errs []string) string {
+	label := engine.ErrorLabel() + " 错误"
 	var parts []string
 	for _, s := range append([]string{result}, errs...) {
 		if s = strings.TrimSpace(s); s != "" {
@@ -1983,13 +1984,13 @@ func runtimeErrorText(subtype, result string, errs []string) string {
 	body := strings.Join(parts, "\n")
 	switch {
 	case subtype == "" && body == "":
-		return "Claude 错误"
+		return label
 	case subtype == "":
 		return body
 	case body == "":
-		return "Claude 错误：" + subtype
+		return label + "：" + subtype
 	default:
-		return "Claude 错误：" + subtype + "\n" + body
+		return label + "：" + subtype + "\n" + body
 	}
 }
 

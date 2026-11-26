@@ -28,6 +28,13 @@ func (id ID) Name() string {
 	}
 }
 
+func (id ID) ErrorLabel() string {
+	if id == Claude || id == "" {
+		return "Claude"
+	}
+	return id.Name()
+}
+
 type Capabilities struct {
 	Images bool
 	Models bool

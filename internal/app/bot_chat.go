@@ -362,7 +362,7 @@ func (a *App) finishBotEventTurn(c *chatState, m claude.Message) {
 		Reply:     strings.TrimSpace(turn.reply.String()),
 	}
 	if m.IsError {
-		out.Err = errors.New("app: bot turn failed: " + sdkErrorText(m.Subtype, "", m.Errors))
+		out.Err = errors.New("app: bot turn failed: " + sdkErrorText(chatEngineID(c.meta), m.Subtype, "", m.Errors))
 	}
 	turn.finish(out)
 }

@@ -320,7 +320,7 @@ func (a *App) finishChatExecTurn(c *chatState, m claude.Message) {
 	state, errText := "done", ""
 	if m.IsError {
 		state = "error"
-		errText = sdkErrorText(m.Subtype, "", m.Errors)
+		errText = sdkErrorText(chatEngineID(c.meta), m.Subtype, "", m.Errors)
 	}
 	if state == "error" && turn.Attempt <= 1 && resumeFailure(c.meta.SessionID, errText) {
 		// The session id came from another machine (a migrated chat) and
