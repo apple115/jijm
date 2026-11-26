@@ -275,7 +275,7 @@ func TestStartChatOrchestratorAddsRemoteProjectInstructions(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -328,7 +328,7 @@ func TestStartChatOrchestratorStartsDespiteAnInstructionReadFailure(t *testing.T
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -362,7 +362,7 @@ func TestStartChatOrchestratorDoesNotReadLocalProjectInstructions(t *testing.T) 
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}

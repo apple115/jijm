@@ -122,6 +122,8 @@ func forbiddenReason(pkgPath string, layer rules.Layer, hasMyGoUI bool, imp stri
 			return "UI file importing mygo/ui must not also use unsafe or purego FFI"
 		case uiStorageForbidden[imp] != "":
 			return uiStorageForbidden[imp]
+		case rules.LayerOf(imp) == rules.LayerInfra:
+			return "UI file importing mygo/ui must not import L2 infrastructure (" + imp + "); route I/O through a non-UI file"
 		}
 	}
 

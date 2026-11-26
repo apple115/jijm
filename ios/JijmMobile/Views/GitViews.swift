@@ -202,7 +202,7 @@ struct GitChangesView: View {
         .task {
             await model.loadGit(projectID: projectID)
         }
-        .onChange(of: model.connection.isReady) { _, ready in
+        .onChange(of: model.projectHostReady(projectID)) { _, ready in
             if ready {
                 Task { await model.loadGit(projectID: projectID) }
             }

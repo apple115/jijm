@@ -1141,7 +1141,7 @@ func (a *App) stopChat(c *chatState) {
 // from the view, returning it so the caller can close it off the UI
 // thread. A delete that waits for that close calls this directly instead
 // of stopChat, which fires the close and forgets it.
-func (a *App) detachChatUI(c *chatState) claudeSession {
+func (a *App) detachChatUI(c *chatState) engineSession {
 	if c == nil {
 		return nil
 	}

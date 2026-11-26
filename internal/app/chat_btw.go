@@ -45,7 +45,7 @@ type chatBtwState struct {
 	err        string
 	version    uint64
 	turns      []chatBtwTurn
-	orch       claudeSession
+	orch       engineSession
 	generation int
 	idleTimer  *time.Timer
 	seq        int
@@ -284,7 +284,7 @@ func (a *App) startBtwSidecar(c *chatState) error {
 	return nil
 }
 
-func (a *App) readBtwEvents(c *chatState, sess claudeSession, gen int) {
+func (a *App) readBtwEvents(c *chatState, sess engineSession, gen int) {
 	for m := range sess.Events() {
 		msg := m
 		a.submit(func() {

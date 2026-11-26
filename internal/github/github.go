@@ -13,12 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"jijm/internal/fsutil"
+	"jijm/internal/model"
 )
 
 // DefaultTimeout bounds every gh and git command.
@@ -129,19 +129,6 @@ func FindGit() (string, error) {
 	})
 }
 
-// Remote is the owner/name pair a GitHub remote names.
-type Remote struct {
-	Owner string
-	Name  string
-}
-
-// String is the owner/name GitHub shows.
-func (r Remote) String() string {
-	if r.Owner == "" || r.Name == "" {
-		return ""
-	}
-	return r.Owner + "/" + r.Name
-}
 
 // ParseRemote reads the three remote spellings jijm supports:
 // https://github.com/owner/repo.git, git@github.com:owner/repo.git and
@@ -195,24 +182,6 @@ func splitRemotePath(rest string) (string, string) {
 	return parts[0], parts[1]
 }
 
-// Repo is one local checkout jijm found. HasRemote is true when origin
-// exists; Remote is only set when that origin is a GitHub repository.
-type Repo struct {
-	Name      string
-	Path      string
-	Remote    Remote
-	HasRemote bool
-	Branch    string
-}
-
-// FullName is owner/name when the remote is GitHub, else the directory
-// name.
-func (r Repo) FullName() string {
-	if name := r.Remote.String(); name != "" {
-		return name
-	}
-	return r.Name
-}
 
 // InspectRepo reads one checkout's origin URL and current branch. Missing
 // git or a failed command leaves the field empty instead of hiding the
@@ -268,7 +237,7 @@ func (c *Client) DiscoverRepos(ctx context.Context, root string) ([]Repo, error)
 		}
 		repos = append(repos, c.InspectRepo(ctx, path))
 	}
-	sortRepos(repos)
+	model.SortRepos(repos)
 	return repos, nil
 }
 
@@ -281,30 +250,6 @@ func DiscoverRepos(ctx context.Context, c *Client, root string) ([]Repo, error) 
 	return c.DiscoverRepos(ctx, root)
 }
 
-// GroupRepos splits checkouts into GitHub remotes and everything else,
-// each sorted by directory name.
-func GroupRepos(repos []Repo) (remote, local []Repo) {
-	for _, repo := range repos {
-		if repo.HasRemote && repo.Remote.String() != "" {
-			remote = append(remote, repo)
-		} else {
-			local = append(local, repo)
-		}
-	}
-	sortRepos(remote)
-	sortRepos(local)
-	return remote, local
-}
-
-func sortRepos(repos []Repo) {
-	sort.Slice(repos, func(i, j int) bool {
-		a, b := strings.ToLower(repos[i].Name), strings.ToLower(repos[j].Name)
-		if a == b {
-			return repos[i].Path < repos[j].Path
-		}
-		return a < b
-	})
-}
 
 // Client runs gh and git through one Runner with one command timeout.
 // GHPath and GitPath are absolute executables; a missing GitPath only
@@ -355,55 +300,6 @@ type Snapshot struct {
 	PushErr   string
 }
 
-// PullRequest is one branch's pull request, with the checks rollup gh
-// returned in the same read. Checks from the rollup are a fallback when
-// the detailed checks read fails.
-type PullRequest struct {
-	Number      int
-	Title       string
-	State       string
-	IsDraft     bool
-	Author      string
-	URL         string
-	HeadRefName string
-	BaseRefName string
-	UpdatedAt   time.Time
-	Checks      []Check
-}
-
-// Check is one CI check or status context.
-type Check struct {
-	Name     string `json:"name"`
-	State    string `json:"state"`
-	Bucket   string `json:"bucket"`
-	Event    string `json:"event,omitempty"`
-	Workflow string `json:"workflow,omitempty"`
-	Branch   string `json:"branch,omitempty"`
-	Link     string `json:"link,omitempty"`
-}
-
-// WorkflowRun is one recent Actions run.
-type WorkflowRun struct {
-	ID           int64
-	Name         string
-	DisplayTitle string
-	Branch       string
-	Status       string
-	Conclusion   string
-	Event        string
-	CreatedAt    time.Time
-	URL          string
-}
-
-// Issue is one open issue row.
-type Issue struct {
-	Number    int
-	Title     string
-	URL       string
-	Labels    []string
-	Comments  int
-	UpdatedAt time.Time
-}
 
 // Login returns the account gh authenticated as. A failed command is
 // classified: authentication text becomes ErrNotLoggedIn, anything else

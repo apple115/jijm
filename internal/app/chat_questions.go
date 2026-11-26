@@ -180,6 +180,9 @@ func (a *App) setQuestionCardStateInPlace(c *chatState, id, state string, answer
 			continue
 		}
 		c.items[i].PermissionState = state
+		if state != permissionPending {
+			a.dismissNotificationPrompt(c, c.items[i])
+		}
 		fields := map[string]any{
 			"permission_state": state,
 			"permission_error": errText,

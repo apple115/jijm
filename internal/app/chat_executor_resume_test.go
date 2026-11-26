@@ -65,7 +65,7 @@ func TestDocumentExecTurnRecoversFromAStaleSession(t *testing.T) {
 	t.Cleanup(func() { startSidecar = oldStart })
 	restarts := make(chan claude.Options, 1)
 	release := make(chan struct{})
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		restarts <- opts
 		<-release
 		return retryOrch, nil
@@ -128,7 +128,7 @@ func TestDocumentExecTurnSettlesErrorWhenTheRetryCannotResume(t *testing.T) {
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
 	starts := make(chan claude.Options, 4)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		starts <- opts
 		return retryOrch, nil
 	}
@@ -194,7 +194,7 @@ func TestDocumentExecStartResumeFailureRecoversOnce(t *testing.T) {
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
 	starts := make(chan claude.Options, 4)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		starts <- opts
 		if opts.Resume != "" {
 			return nil, errors.New("No conversation found with session ID: " + opts.Resume)

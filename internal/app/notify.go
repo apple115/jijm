@@ -1,20 +1,25 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
 
 	"jijm/internal/claude"
+	"jijm/internal/core"
 	"jijm/internal/hc"
+	"jijm/internal/remote"
 )
 
 type notificationTurn struct {
 	generation int
 	active     bool
 	resultID   string
+	attention  core.ChatReplyAttention
 }
 
 // Only the live event entry point records turns. Transcript replay never
@@ -33,16 +38,34 @@ func (a *App) trackNotificationTurn(c *chatState, m claude.Message) {
 	}
 	if m.Type == "event" {
 		var msg sdkMessage
-		if json.Unmarshal(m.Event, &msg) == nil {
+		if json.Unmarshal(m.Event, &msg) == nil && !msg.subagent() {
 			switch msg.Type {
-			case "assistant", "user":
+			case "user":
 				turn.active = msg.Message != nil
+				turn.attention = core.ChatReplyAttention{}
+			case "assistant":
+				turn.active = msg.Message != nil
+				turn.attention = core.ChatReplyAttention{}
+				if msg.Message != nil {
+					for _, block := range decodeBlocks(msg.Message.Content) {
+						if block.Type == "tool_use" {
+							turn.attention = core.ChatReplyAttention{}
+							break
+						}
+						if block.Type == "text" && turn.attention.Kind == "" {
+							turn.attention = core.ParseChatReplyAttention(block.Text)
+						}
+					}
+				}
 			case "result":
 				if msg.UUID != "" && msg.UUID != turn.resultID {
 					turn.active = true
 					turn.resultID = msg.UUID
 				} else if c.orchWorking {
 					turn.active = true
+				}
+				if attention := core.ParseChatReplyAttention(msg.Result); turn.active && attention.Kind != "" {
+					turn.attention = attention
 				}
 			}
 		}
@@ -65,6 +88,7 @@ func (a *App) clearNotificationTurn(c *chatState) {
 		return
 	}
 	turn.active = false
+	turn.attention = core.ChatReplyAttention{}
 	a.notifications.turns[c.meta.ID] = turn
 }
 
@@ -76,32 +100,75 @@ func (a *App) notifyTurnEnd(c *chatState, failed bool) {
 	if !turn.active {
 		return
 	}
-	turn.active = false
+	attention := turn.attention
+	turn.active, turn.attention = false, core.ChatReplyAttention{}
 	a.notifications.turns[c.meta.ID] = turn
-	if chatArchived(c) {
-		// The chat left the visible list, so its turn end is not news. The
-		// turn is settled above; unarchiving later must not replay it.
+	status := notificationAttentionStatus(attention.Kind)
+	if failed || status == "" || chatArchived(c) {
 		return
 	}
-	body := sidebarChatTitle(c.meta.Title)
-	if strings.TrimSpace(c.meta.Title) == "" {
-		body = "jijm"
+	target := notificationTarget{Chat: c.meta.ID, Project: c.meta.ProjectID}
+	for i := len(c.items) - 1; i >= 0; i-- {
+		item := c.items[i]
+		if item.Kind == ChatUser {
+			break
+		}
+		if item.Kind == ChatAssistant && !item.Subagent {
+			target.Item = liveRowKey(item)
+			if item.DocID != "" {
+				c.replyAttention = &remote.ChatReplyAttention{ItemID: item.DocID, Kind: attention.Kind, Summary: attention.Summary}
+				a.mobileStateChanged()
+			}
+			break
+		}
 	}
-	title := "jijm"
-	if failed {
-		title = "聊天出错"
+	a.notifyAttention(target, "", status, attention.Summary)
+}
+
+func notificationAttentionStatus(kind string) string {
+	switch kind {
+	case core.ChatReplyReview:
+		return "待验收"
+	case core.ChatReplyBlocked:
+		return "需要你处理"
+	default:
+		return ""
 	}
-	a.deliverNotification(mygo.NotificationOptions{
-		ID:    notificationID(notificationTarget{Chat: c.meta.ID, Project: c.meta.ProjectID}),
-		Title: title, Body: body, Group: "chat:" + c.meta.ID,
+}
+
+func notificationLine(s string) string {
+	return truncate(strings.Join(strings.Fields(stripANSI(s)), " "), 112)
+}
+
+func (a *App) notifyAttention(target notificationTarget, cwd, status, body string) {
+	a.notifyAttentionWithContext(nil, target, cwd, status, body)
+}
+
+func (a *App) notifyAttentionWithContext(lifetime context.Context, target notificationTarget, cwd, status, body string) {
+	project := "未关联项目"
+	if p, ok := a.projectByID(target.Project); ok {
+		if strings.TrimSpace(p.Name) != "" {
+			project = p.Name
+		} else if cwd == "" {
+			cwd = p.Path
+		}
+	}
+	if project == "未关联项目" && cwd != "" {
+		if name := filepath.Base(cwd); name != "." && name != string(filepath.Separator) {
+			project = name
+		}
+	}
+	a.deliverNotification(lifetime, mygo.NotificationOptions{
+		ID: notificationID(target), Title: truncate(project, 28) + " · " + status,
+		Body: notificationLine(body), Group: "project:" + target.Project,
 	})
 }
 
-func (a *App) deliverNotification(opts mygo.NotificationOptions) {
+func (a *App) deliverNotification(lifetime context.Context, opts mygo.NotificationOptions) {
 	if !a.cfg.notificationsEnabled() || a.windowInFront() {
 		return
 	}
-	a.notificationOperation(notificationSend, opts)
+	a.notificationOperationWithContext(notificationSend, opts, lifetime)
 }
 
 // notifyChatPrompt alerts a person that a chat is waiting for an answer. A
@@ -123,10 +190,7 @@ func (a *App) notifyChatPrompt(c *chatState, text string) {
 	if a.windowInFront() {
 		return
 	}
-	a.deliverNotification(mygo.NotificationOptions{
-		ID:    notificationID(notificationTarget{Chat: c.meta.ID, Project: c.meta.ProjectID}),
-		Title: "需要你回答", Body: label, Group: "chat:" + c.meta.ID,
-	})
+	a.notifyAttention(notificationTarget{Chat: c.meta.ID, Project: c.meta.ProjectID}, "", "需要你处理", label)
 }
 
 // windowInFront reports whether jijm is already the active app, in which
@@ -139,14 +203,8 @@ func (a *App) windowInFront() bool {
 }
 
 // watchNotifications notifies once per (address, turn, status) when a
-// worker enters blocked, error, lost or removed (docs/architecture.md 9.3).
-// A worker finishing its turn (done) is not news of its own: the chat
-// turn_end notification already covers that turn, so done would only be a
-// duplicate. The first snapshot after start or reconnect only seeds the
-// table: existing states are not news. Working, idle and heartbeat never
-// notify. Repeated reports of the same status at the same turn are silent;
-// a different status is news again, so lost and the removed that follows it
-// each notify once.
+// worker reports a live blocker. Snapshots seed the table so a reconnect
+// never announces existing blockers again.
 func (a *App) watchNotifications(reset bool) {
 	seed := reset || !a.notifySeeded
 	if seed || a.notified == nil {
@@ -162,8 +220,6 @@ func (a *App) watchNotifications(reset bool) {
 		if !seed {
 			a.botNotifyRunState(r)
 		}
-		// A done worker has no key: its turn is already announced by the
-		// chat turn_end notification, so it must not alert again here.
 		if key == "" || a.notified[key] {
 			continue
 		}
@@ -174,7 +230,7 @@ func (a *App) watchNotifications(reset bool) {
 		}
 		// A turn counter or heartbeat alone is not a status transition;
 		// leave its key free for the real transition that may follow.
-		if known && old.ID == r.ID && old.Status == r.Status {
+		if known && old.ID == r.ID && old.Status == r.Status && old.StatusKind == r.StatusKind {
 			continue
 		}
 		a.notified[key] = true
@@ -188,33 +244,9 @@ func (a *App) applyMissedNotifications(m hc.Missed) {
 	a.applySnapshot(hc.Snapshot{Seq: m.Seq, Terminals: m.Terminals})
 }
 
-// removed disappears from the reducer's projection. Capture the worker
-// before applying that live event, then notify with its click destination.
-func (a *App) notifyRemoved(ev hc.Event) {
-	if ev.Type != "removed" || !a.notifySeeded {
-		return
-	}
-	for _, r := range a.runs {
-		if r.Terminal != ev.Terminal {
-			continue
-		}
-		r.Status = "removed"
-		key := notifyKey(r)
-		if !a.notified[key] {
-			a.notified[key] = true
-			a.notifyRun(r)
-		}
-		return
-	}
-}
-
 func notifyKey(r Run) string {
-	switch r.Status {
-	case "blocked", "error", "lost", "removed":
-		// State is part of the key: the same terminal at the same turn
-		// going from error to lost is news again, and a lost terminal is
-		// exactly the failure a person must not miss.
-		return fmt.Sprintf("%s|%d|%s", r.Terminal, r.Turn, r.Status)
+	if r.Status == "blocked" {
+		return fmt.Sprintf("%s|%s|%d|%s", r.ID, r.Terminal, r.Turn, r.StatusKind)
 	}
 	return ""
 }
@@ -223,48 +255,38 @@ func notifyKey(r Run) string {
 // run of an archived chat stays silent: its row is hidden, so an alert would
 // point at a conversation the person cannot see in the list.
 func (a *App) notifyRun(r Run) {
-	if chatArchived(a.chatByID(r.ChatID)) {
+	c := a.chatByID(r.ChatID)
+	if chatArchived(c) {
 		return
 	}
-	title, body := runNotification(r)
-	a.deliverNotification(mygo.NotificationOptions{
-		ID:    notificationID(notificationTarget{Run: r.ID, Chat: r.ChatID, Project: r.Project}),
-		Title: title, Body: body, Group: "jijm",
-	})
-}
-
-// runNotification is the plain-text title and body for a worker. The body
-// always names the worker and its address so a person with several
-// terminals can tell which one needs attention. blocked says so in words
-// at the start, without emoji or colour. Only the states notifyKey accepts
-// reach here; a done worker has no wording because it never notifies.
-func runNotification(r Run) (title, body string) {
-	name := r.Title()
-	where := name
+	if _, pending := firstPendingPermission(c); pending && r.StatusKind == "permission" {
+		return
+	}
+	if _, pending := firstPendingQuestion(c); pending && r.StatusKind == "question" {
+		return
+	}
+	where := r.Title()
 	if r.Terminal != "" {
-		where = name + "（" + r.Terminal + "）"
+		where += "（" + r.Terminal + "）"
 	}
-	switch r.Status {
-	case "blocked":
-		title = "需要你处理：" + name
-		body = "【需要你处理】worker " + where + " 被阻塞"
-	case "error":
-		title = "worker 出错：" + name
-		body = "worker " + where + " 出错"
-	case "lost":
-		title = "worker 断开：" + name
-		body = "worker " + where + " 已断开（lost），可能仍在运行"
-	case "removed":
-		title = "worker 已移除：" + name
-		body = "worker " + where + " 已移除（removed）"
+	body := where + " 被阻塞，请查看终端。"
+	switch r.StatusKind {
+	case "permission":
+		body = where + " 等你批准操作，请打开终端。"
+	case "question":
+		body = where + " 等你回答，请打开终端。"
+	case "auth":
+		body = where + " 等你登录或授权，请打开终端。"
 	default:
-		title = name
-		body = "worker " + where
+		if msg := strings.TrimSpace(r.StatusMsg); msg != "" {
+			body += " " + msg
+		}
 	}
-	if msg := strings.TrimSpace(r.StatusMsg); msg != "" {
-		body += "：" + msg
+	project := r.Project
+	if project == "" && c != nil {
+		project = c.meta.ProjectID
 	}
-	return title, body
+	a.notifyAttention(notificationTarget{Run: r.ID, Chat: r.ChatID, Project: project}, r.Cwd, "需要你处理", body)
 }
 
 // RevealRun is the notification click: switch to the run's chat, open its

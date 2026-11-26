@@ -321,7 +321,7 @@ func (a *App) projectChatsPane(c *ui.Context) {
 			if showChats {
 				a.sidebarChatsHeader(c, len(ungrouped))
 				for _, chat := range ungrouped {
-					a.sidebarChatRow(c, chat)
+					a.sidebarChatRow(c, chat, "")
 				}
 			}
 		}
@@ -371,7 +371,7 @@ func (a *App) sidebarProjectGroup(c *ui.Context, group sidebarProjectGroup) {
 		}
 	}
 	for _, chat := range group.chats[:limit] {
-		a.sidebarChatRow(c, chat)
+		a.sidebarChatRow(c, chat, p.HostID)
 	}
 	if !open && limit < len(group.chats) {
 		a.sidebarChatExpandRow(c, p, len(group.chats)-limit)
@@ -959,7 +959,7 @@ func (a *App) hostRebindPopover(c *ui.Context, anchor ui.Element, kind, id strin
 // click or the context menu renames it. The leading 16 DIP slot is the
 // worker's state, never the conversation glyph; the right end is when the
 // conversation last moved. Deleting stays in the context menu.
-func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
+func (a *App) sidebarChatRow(c *ui.Context, chat *chatState, projectHostID string) {
 	t := c.Theme()
 	state := a.sidebarView()
 	deleting := a.chatDeleting(chat.meta.ID)
@@ -1028,7 +1028,7 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 						ui.Text(c, "删除中").FontSize(textSize(textCode, -1)).Font("monospace").
 							TextColor(t.TextMuted).SingleLine()
 					})
-				} else if hostLabel != "" {
+				} else if hostLabel != "" && strings.TrimSpace(chat.meta.HostID) != strings.TrimSpace(projectHostID) {
 					// A remote chat's trailing slot names its host beside
 					// the age; an offline host uses the warning ink.
 					color := t.TextMuted

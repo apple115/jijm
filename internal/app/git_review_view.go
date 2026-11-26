@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"jijm/internal/git"
 	"jijm/internal/review"
 )
 
@@ -304,11 +303,11 @@ func (a *App) gitReviewStatus(c *ui.Context) {
 		ui.Text(c, baseline).FontSize(textSize(textCode, 0)).Font("monospace").SingleLine().FillWidth().Tooltip(baseline)
 		label := "固定快照 " + snap.CapturedAt.Local().Format("15:04:05")
 		switch s.freshness {
-		case git.ReviewStale:
+		case review.ReviewStale:
 			label += "  代码已变化，以下仍为旧快照"
-		case git.ReviewUnknown:
+		case review.ReviewUnknown:
 			label += "  无法确认当前状态"
-		case git.ReviewCurrent:
+		case review.ReviewCurrent:
 			label += "  已核对版本"
 		}
 		ui.Text(c, label).FontSize(textSize(textInterface, 0)).FillWidth().Tooltip(s.freshErr)

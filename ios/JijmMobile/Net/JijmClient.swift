@@ -207,6 +207,7 @@ enum ClientEvent: Equatable, Sendable {
     case hello(HelloEventPayload)
     case notice(NoticeEventPayload)
     case chatSettings(ChatSettingsEventPayload)
+    case chatBtw(ChatBtwStatePayload)
     case computerState(ComputerStatePayload)
     case computerFrame(ComputerFrameEvent)
     /// Attachment ids the host is waiting for before it can run a queued
@@ -301,6 +302,9 @@ protocol JijmClientProtocol: Sendable {
     /// Whether the current network path reports metered cost (for the
     /// computer quality fallback). Offline or unknown paths answer false.
     func currentNetworkIsExpensive() async -> Bool
+    func watchScreen(windowID: UInt32, onFrame: @Sendable (ComputerFrameEvent) -> Void) async throws
+    func sendScreenInput(_ input: ScreenCastInput) async
+    func screenCastWindows() async throws -> [ScreenCastWindow]
 
     func connect() async
     func disconnect() async
@@ -326,6 +330,9 @@ protocol JijmClientProtocol: Sendable {
     /// settles the running row and streams the new state back through the
     /// normal chat delta, so nothing is written locally.
     func interruptChat(chatID: String) async throws
+    func sendChatBtw(chatID: String, text: String) async throws
+    func interruptChatBtw(chatID: String) async throws
+    func closeChatBtw(chatID: String) async throws
     func sendKeys(runID: String, keys: [String]) async throws
     func watchTerminal(runID: String) async throws -> String
     func unwatchTerminal() async throws
@@ -385,6 +392,14 @@ protocol JijmClientProtocol: Sendable {
 }
 
 extension JijmClientProtocol {
+    func screenCastWindows() async throws -> [ScreenCastWindow] { [] }
+
+    func sendScreenInput(_ input: ScreenCastInput) async {}
+
+    func watchScreen(windowID: UInt32, onFrame: @Sendable (ComputerFrameEvent) -> Void) async throws {
+        throw JijmClientError(code: "unsupported", message: "这台主机不支持投屏")
+    }
+
     /// Test doubles that never dial a transport answer nil.
     func currentConnectionPath() async -> ConnectionPath? { nil }
 
@@ -523,6 +538,8 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     private var transport: (any JijmTransport)?
     private var reader: JijmByteReader?
     private var codec: JijmFrameCodec?
+    private var screenTransport: (any JijmTransport)?
+    private var screenInput: AsyncStream<ScreenCastInput>.Continuation?
 
     private var receiveTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -1174,6 +1191,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         receiveTask = nil
         stopSendLoop()
         transport?.close()
+        screenTransport?.close()
         connectionID &+= 1
         transport = candidate
         self.reader = reader
@@ -1191,7 +1209,8 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         over transport: any JijmTransport,
         reader: JijmByteReader,
         pairing: JijmPairing,
-        generation gen: UInt64
+        generation gen: UInt64,
+        screenWindowID: UInt32? = nil
     ) async throws -> JijmFrameCodec {
         guard gen == generation, !intentionalDisconnect else {
             throw JijmClientError.disconnected
@@ -1204,7 +1223,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             deviceID: pairing.deviceID,
             cNonce: cNonce
         )
-        let hello: [String: JSONValue] = [
+        var hello: [String: JSONValue] = [
             "t": .string("hello"),
             "v": .int(JijmPairing.protocolVersion),
             "device_id": .string(pairing.deviceID),
@@ -1212,6 +1231,9 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             "c_nonce": .string(cNonce),
             "proof": .string(proof.base64URLEncodedString)
         ]
+        if let screenWindowID {
+            hello["screen_cast"] = .object(["window_id": .int(Int(screenWindowID))])
+        }
         let line = try JSONEncoder().encode(hello)
         try await transport.sendLine(line)
         guard gen == generation, !intentionalDisconnect else {
@@ -1263,6 +1285,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         receiveTask = nil
         stopSendLoop()
         connectionID &+= 1
+        screenTransport?.close()
         transport?.close()
         transport = nil
         reader = nil
@@ -1495,6 +1518,8 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
                 emit(.notice(try data.decode(NoticeEventPayload.self)))
             case "chat.settings":
                 emit(.chatSettings(try data.decode(ChatSettingsEventPayload.self)))
+            case "chat.btw":
+                emit(.chatBtw(try data.decode(ChatBtwStatePayload.self)))
             case "computer.state":
                 emit(.computerState(try data.decode(ComputerStatePayload.self)))
             case "blob.wanted":
@@ -1767,6 +1792,24 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     /// arrives through the normal chat delta, so nothing is written locally.
     func interruptChat(chatID: String) async throws {
         _ = try await request("chat.interrupt", params: ["chat_id": .string(chatID)])
+    }
+
+    func sendChatBtw(chatID: String, text: String) async throws {
+        _ = try await request(
+            "chat.btw.send",
+            params: [
+                "chat_id": .string(chatID),
+                "text": .string(text)
+            ]
+        )
+    }
+
+    func interruptChatBtw(chatID: String) async throws {
+        _ = try await request("chat.btw.interrupt", params: ["chat_id": .string(chatID)])
+    }
+
+    func closeChatBtw(chatID: String) async throws {
+        _ = try await request("chat.btw.close", params: ["chat_id": .string(chatID)])
     }
 
     /// Sends named shortcut keys (never raw bytes) for a live run's terminal.
@@ -2301,6 +2344,81 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             ]
         )
         return try result.decode(BotRenamePayload.self)
+    }
+
+    func watchScreen(windowID: UInt32, onFrame: @Sendable (ComputerFrameEvent) -> Void) async throws {
+        guard let pairing, stateValue.isReady,
+              case .direct(let address, let port) = connectionPathValue else {
+            throw JijmClientError(code: "unavailable", message: "投屏需要直连 Mac")
+        }
+        let connection = connectionID
+        let candidate = try makeTransport(address, port, pairing.certFingerprint)
+        screenInput?.finish()
+        screenTransport?.close()
+        screenTransport = candidate
+        defer {
+            candidate.close()
+            if screenTransport === candidate {
+                screenInput?.finish()
+                screenInput = nil
+                screenTransport = nil
+            }
+        }
+        try await withTaskCancellationHandler {
+            try await candidate.connect(timeout: 5)
+            let reader = JijmByteReader(chunks: candidate.chunks)
+            let codec = try await authenticate(
+                over: candidate, reader: reader, pairing: pairing, generation: generation, screenWindowID: windowID
+            )
+            guard screenTransport === candidate, connection == connectionID else {
+                throw JijmClientError.disconnected
+            }
+            let (events, input) = AsyncStream<ScreenCastInput>.makeStream(bufferingPolicy: .bufferingOldest(64))
+            screenInput = input
+            let writer = Task {
+                do {
+                    for await action in events {
+                        let payload = try JSONEncoder().encode(action)
+                        guard let frame = codec.seal(direction: .clientToServer, plaintext: payload) else {
+                            throw JijmClientError.malformed
+                        }
+                        try await candidate.sendFrame(frame)
+                    }
+                } catch {
+                    candidate.close()
+                }
+            }
+            defer {
+                input.finish()
+                writer.cancel()
+            }
+            while !Task.isCancelled && connection == connectionID {
+                let raw = try await reader.readFrame()
+                let data = try codec.open(direction: .serverToClient, frame: raw)
+                if let frame = try JijmBinaryFrame.parse(data) {
+                    onFrame(frame)
+                } else if let status = try? JSONDecoder().decode(InboundEnvelope.self, from: data),
+                          status.event == "screen_cast.error",
+                          let notice = try status.data?.decode(NoticeEventPayload.self) {
+                    throw JijmClientError(code: "screen_cast", message: notice.text)
+                }
+            }
+        } onCancel: {
+            candidate.close()
+        }
+    }
+
+    func screenCastWindows() async throws -> [ScreenCastWindow] {
+        let result = try await request("screen_cast.windows")
+        return try result.decode([ScreenCastWindow].self)
+    }
+
+    func sendScreenInput(_ input: ScreenCastInput) async {
+        guard let screenInput else { return }
+        if case .dropped = screenInput.yield(input) {
+            // Closing the session also releases any pressed button on Mac.
+            screenTransport?.close()
+        }
     }
 
     // MARK: Computer

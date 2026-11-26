@@ -186,6 +186,10 @@ func chatEngineID(meta Chat) chatengine.ID {
 	return chatengine.Claude
 }
 
+func isCodexChat(meta Chat) bool {
+	return chatEngineID(meta) == chatengine.Codex
+}
+
 // chatEngineReference reads one engine's saved native session for a chat.
 // Claude's id lives in the chat row; the other engines live in the host's
 // engine store.
@@ -436,6 +440,6 @@ type chatEngineSidecar = chatengine.MessageSession
 
 var newChatEngineSidecar = chatengine.NewMessageSession
 
-var startEngineSession = func(ctx context.Context, id chatengine.ID, opts claude.Options, resume, handoff string) (claudeSession, error) {
+var startEngineSession = func(ctx context.Context, id chatengine.ID, opts claude.Options, resume, handoff string) (engineSession, error) {
 	return chatengine.OpenNativeSession(ctx, id, opts, resume, handoff)
 }

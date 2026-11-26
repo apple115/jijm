@@ -357,7 +357,7 @@ func TestRunningItemInterruptedOnOpenThenRetryRunsOnce(t *testing.T) {
 	orch := &fakeOrch{turns: make(chan string, 8)}
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		return orch, nil
 	}
 
@@ -466,7 +466,7 @@ func TestRetryTiedOnInterruptedStampRunsOnce(t *testing.T) {
 	orch := &fakeOrch{turns: make(chan string, 8)}
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		return orch, nil
 	}
 
@@ -722,7 +722,7 @@ func TestSidecarExitMidTurnUnblocksNextItemAndSettlesTools(t *testing.T) {
 	replacement := &fakeOrch{turns: make(chan string, 8)}
 	prevStart := startSidecar
 	t.Cleanup(func() { startSidecar = prevStart })
-	startSidecar = func(_ context.Context, _ claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, _ claude.Options) (engineSession, error) {
 		return replacement, nil
 	}
 

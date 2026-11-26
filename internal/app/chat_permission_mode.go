@@ -248,17 +248,22 @@ func (a *App) onPermissionRequest(c *chatState, m claude.Message) {
 		return
 	}
 	var payload struct {
-		ToolName string          `json:"tool_name"`
-		Input    json.RawMessage `json:"input"`
-		Note     string          `json:"note"`
-		Reason   string          `json:"reason"`
+		ToolName    string          `json:"tool_name"`
+		Input       json.RawMessage `json:"input"`
+		Note        string          `json:"note"`
+		Reason      string          `json:"reason"`
+		BlockedPath string          `json:"blocked_path"`
 	}
 	if len(m.Payload) > 0 {
 		_ = json.Unmarshal(m.Payload, &payload)
 	}
 	toolName := strings.TrimSpace(payload.ToolName)
 	if toolName == "" {
-		toolName = "tool"
+		if m.Type == "question_request" {
+			toolName = "AskUserQuestion"
+		} else {
+			toolName = "tool"
+		}
 	}
 	note := strings.TrimSpace(payload.Note)
 	if note == "" {
@@ -280,6 +285,7 @@ func (a *App) onPermissionRequest(c *chatState, m claude.Message) {
 		PermissionState: permissionPending,
 		PermissionNote:  note,
 	})
+	a.notifyPromptCard(c, c.items[len(c.items)-1], notificationApprovalCommand(toolName, payload.Input, payload.BlockedPath))
 }
 
 // permissionInputDetail is what a card shows of a tool call: the command for
@@ -428,6 +434,9 @@ func (a *App) setPermissionCardStateInPlace(c *chatState, id, state, errText str
 		}
 		c.items[i].PermissionState = state
 		c.items[i].PermissionError = errText
+		if state != permissionPending {
+			a.dismissNotificationPrompt(c, c.items[i])
+		}
 		if persist {
 			a.persistChatFields(c, c.items[i], map[string]any{
 				"permission_state": state,
@@ -461,6 +470,7 @@ func (a *App) expirePermissionCardsFor(c *chatState) {
 	for i := range c.items {
 		if c.items[i].Kind == ChatPermission && c.items[i].PermissionState == permissionPending {
 			c.items[i].PermissionState = permissionExpired
+			a.dismissNotificationPrompt(c, c.items[i])
 			a.persistChatFields(c, c.items[i], map[string]any{
 				"permission_state": permissionExpired,
 			})

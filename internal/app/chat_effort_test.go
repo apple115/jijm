@@ -52,7 +52,7 @@ func TestEffortBusyDefersRestartToTurnEnd(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, o claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, o claude.Options) (engineSession, error) {
 		started <- o
 		return &fakeOrch{}, nil
 	}
@@ -84,7 +84,7 @@ func TestEffortStartAndResumeUseChatSelection(t *testing.T) {
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 2)
 	posted := make(chan func(), 2)
-	startSidecar = func(_ context.Context, o claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, o claude.Options) (engineSession, error) {
 		started <- o
 		return nil, errors.New("stub")
 	}

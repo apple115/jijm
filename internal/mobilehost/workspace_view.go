@@ -14,6 +14,7 @@ type ChatListState struct {
 	Working         bool
 	PendingApproval bool
 	PendingQuestion bool
+	ReplyAttention  *remote.ChatReplyAttention
 }
 
 func WorkspaceSnapshot(version uint64, projects []core.Project, runs []core.Run, chats []ChatListState) remote.Snapshot {
@@ -56,14 +57,34 @@ func WorkspaceSnapshot(version uint64, projects []core.Project, runs []core.Run,
 		if preview == "" {
 			preview = ChatPreview(chat.Items)
 		}
+		var prompts []remote.ChatPrompt
+		if chat.PendingApproval || chat.PendingQuestion {
+			prompts = chatNotificationPrompts(chat.Items)
+		}
 		snapshot.Chats = append(snapshot.Chats, remote.ChatSummary{
 			ID: meta.ID, Title: meta.Title, ProjectID: meta.ProjectID, ProjectName: projectNames[meta.ProjectID],
 			UpdatedMS: updated, Preview: preview, Role: core.ChatRoleOf(meta), BotID: strings.TrimSpace(meta.BotID), HostID: meta.HostID,
 			Status:        core.ChatActivity(meta.ID, runs, chat.Working, chat.PendingApproval),
 			NeedsApproval: chat.PendingApproval, NeedsAnswer: chat.PendingQuestion, RunIDs: chatRunIDs(runs),
+			ReplyAttention: chat.ReplyAttention,
+			Prompts:        prompts,
 		})
 	}
 	return snapshot
+}
+
+func chatNotificationPrompts(items []core.ChatItem) []remote.ChatPrompt {
+	var prompts []remote.ChatPrompt
+	for _, item := range items {
+		if item.Kind != core.ChatPermission || item.PermissionState != core.PermissionPending || item.DocID == "" {
+			continue
+		}
+		prompts = append(prompts, remote.ChatPrompt{
+			ItemID: item.DocID, Tool: item.ToolName,
+			Question: len(item.Questions) > 0 || strings.EqualFold(item.ToolName, "AskUserQuestion"),
+		})
+	}
+	return prompts
 }
 
 func chatRunIDs(runs []core.Run) []string {

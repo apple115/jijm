@@ -55,6 +55,7 @@ var (
 	_ localsync.Store            = (*LocalSyncStore)(nil)
 	_ localsync.DocLister        = (*LocalSyncStore)(nil)
 	_ localsync.SnapshotImporter = (*LocalSyncStore)(nil)
+	_ localsync.SnapshotMerger   = (*LocalSyncStore)(nil)
 )
 
 // outOfScopeChat reports whether docID names a live chat bound to another
@@ -129,6 +130,19 @@ func (s *LocalSyncStore) ImportSnapshot(docID string, data json.RawMessage) erro
 		defer s.afterApply()
 	}
 	return s.svc.SyncImportSnapshot(docID, data)
+}
+
+func (s *LocalSyncStore) MergeSnapshot(docID string, data json.RawMessage) (doc.VV, error) {
+	if s.outOfScopeChat(docID) {
+		return nil, syncUnboundChatError(docID)
+	}
+	if s.beforeApply != nil {
+		s.beforeApply()
+	}
+	if s.afterApply != nil {
+		defer s.afterApply()
+	}
+	return s.svc.SyncMergeSnapshot(docID, data)
 }
 
 // Docs lists the documents this store announces: the workspace first, then

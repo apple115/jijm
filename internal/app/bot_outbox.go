@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/egoist/mygo"
-
 	"jijm/internal/bot"
 )
 
@@ -19,10 +17,8 @@ import (
 //   - the BoardSink appends the text and refreshes board state without a
 //     notification.
 //
-// Under the v1 quiet policy only "waiting for you" and "anomaly" reach the
-// Sender; done/progress/info are board-only by construction in the engine.
-// Nothing here decides the policy again, so raising proactive_level later needs
-// no change in this file.
+// The sender can admit messages to the chat separately from the desktop
+// banner, which is reserved for a request to the person.
 
 // botOutboxDelivery is the pair of engine callbacks for one App. The function
 // fields are the test seam: production fills them with the app methods below,
@@ -93,40 +89,14 @@ func (a *App) refreshBotBoard() {
 // the same delivery path as every other notification, so permission, the
 // foreground check and the click target behave identically.
 func (a *App) notifyBotOutbound(msg bot.Outbound) {
-	title, body, ok := botOutboundNotice(msg)
-	if !ok {
+	if msg.Class != bot.ClassWaiting || strings.TrimSpace(msg.Text) == "" {
 		return
 	}
-	a.deliverNotification(mygo.NotificationOptions{
-		ID:    notificationID(notificationTarget{Chat: msg.ChatID}),
-		Title: title,
-		Body:  body,
-		Group: "chat:" + msg.ChatID,
+	// The bot sender is asynchronous. Resolve the project and window on the UI thread.
+	a.submit(func() {
+		c := a.chatByID(msg.ChatID)
+		if c != nil && !chatArchived(c) {
+			a.notifyAttention(notificationTarget{Chat: c.meta.ID, Project: c.meta.ProjectID}, "", "需要你处理", msg.Text)
+		}
 	})
-}
-
-// botOutboundNotice is the pure class-to-notification mapping. It is not the
-// quiet-policy gate: the engine has already admitted the message. An unknown
-// class gets no notification rather than a vague one.
-func botOutboundNotice(msg bot.Outbound) (title, body string, ok bool) {
-	body = strings.TrimSpace(msg.Text)
-	if body == "" {
-		body = "jijm"
-	}
-	body = botCapRunes(body, 240)
-	switch msg.Class {
-	case bot.ClassWaiting:
-		title = "Bot 等你决定"
-	case bot.ClassAnomaly:
-		title = "Bot 异常"
-	case bot.ClassDone:
-		title = "Bot 完成"
-	case bot.ClassProgress:
-		title = "Bot 进展"
-	case bot.ClassInfo:
-		title = "Bot 消息"
-	default:
-		return "", "", false
-	}
-	return title, body, true
 }

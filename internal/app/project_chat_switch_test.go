@@ -69,7 +69,7 @@ func projectSwitchFixture(t *testing.T) (*App, *chatState, chan func(), chan pro
 	a.post = func(fn func()) { posted <- fn }
 	started := make(chan projectSwitchStart, 16)
 	old := startSidecar
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		s := newProjectSwitchSession()
 		started <- projectSwitchStart{opts: opts, session: s}
 		return s, nil
@@ -231,7 +231,7 @@ func TestProjectChatSwitchLateEventsKeepSourceTargets(t *testing.T) {
 	waitCallback(t, posted)
 	for _, message := range []claude.Message{
 		{Type: "ready", SessionID: "session-a-updated"},
-		{Type: "event", Event: json.RawMessage(`{"type":"assistant","uuid":"late-a","message":{"content":[{"type":"text","text":"A changed [code](src/a.go)"}]}}`)},
+		{Type: "event", Event: json.RawMessage(`{"type":"assistant","uuid":"late-a","message":{"content":[{"type":"text","text":"待验收：A update is ready; please check the changed flow.\n\nA changed [code](src/a.go)"}]}}`)},
 		{Type: "commands", Commands: []claude.SlashCommand{{Name: "late-a-command"}}},
 		{Type: "turn_end"},
 	} {
@@ -247,7 +247,7 @@ func TestProjectChatSwitchLateEventsKeepSourceTargets(t *testing.T) {
 		t.Fatalf("late source file link points at the target: %+v", origin)
 	}
 	_, shown := notifications.snapshot()
-	if len(shown) != 1 || shown[0].ID != notificationID(notificationTarget{Chat: first.meta.ID, Project: "project-a"}) {
+	if len(shown) != 1 || shown[0].ID != notificationID(notificationTarget{Chat: first.meta.ID, Project: "project-a", Item: liveRowKey(first.items[1])}) {
 		t.Fatalf("background notification lost source target: %+v", shown)
 	}
 	waitSettings()
@@ -357,7 +357,7 @@ func TestProjectChatSwitchDiscardedStartupDoesNotInstall(t *testing.T) {
 
 func TestProjectChatSwitchStartupFailureStaysWithTarget(t *testing.T) {
 	a, first, posted, _ := projectSwitchFixture(t)
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		return nil, errors.New("fixture startup failed")
 	}
 	a.selectProject("project-b")

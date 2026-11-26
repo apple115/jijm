@@ -6,7 +6,7 @@
 export default () => ({
   name: "jijm",
   identifier: "dev.jijm.app",
-  version: "0.1.1-preview.8",
+  version: "0.1.1-preview.20",
   out: "build",
   icon: "design/jijm-app-icon.png",
   macOS: {

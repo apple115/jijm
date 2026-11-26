@@ -713,6 +713,7 @@ func clampFilesRead(result FilesReadResult) FilesReadResult {
 
 // Server is the QUIC listener embedded in the desktop app.
 type Server struct {
+	casting atomic.Pointer[conn]
 	cfg     Config
 	backend Backend
 	post    func(func())
@@ -1891,10 +1892,11 @@ type conn struct {
 	stream     streamConn
 	remoteAddr string
 	closeFn    func()
-	// relayed marks a connection that arrived over the WSS relay. It gates
-	// Computer mirroring, which is off by default there (spec §12.5).
-	relayed bool
-	codec   *FrameCodec
+	// Cast streams have their own writer and do not receive workspace pushes.
+	castOnly        atomic.Bool
+	castSourceQuery atomic.Bool
+	relayed         bool // arrived over the WSS relay
+	codec           *FrameCodec
 
 	deviceID   string
 	deviceName string
@@ -2317,12 +2319,17 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 	if hello.DeviceName != "" {
 		deviceName = hello.DeviceName
 	}
+	c.castOnly.Store(hello.ScreenCast != nil)
 	c.setCodec(c2s, s2c)
 	if !s.authenticateConn(c, device, deviceName) {
 		s.logf("conn %s ip=%s: device %q revoked during handshake", id, remoteAddr, device.ID)
 		return
 	}
 	s.touchDevice(device.ID)
+	if hello.ScreenCast != nil {
+		c.serveScreenCast(*hello.ScreenCast)
+		return
+	}
 
 	go c.writeLoop()
 	version := s.cfg.Version
@@ -2342,6 +2349,12 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		if (host.Caps{Version: helloEv.HostAPI}).HasChatRestart() {
 			_, canRestart := s.backend.(ChatRestartBackend)
 			helloEv.ChatRestart = &canRestart
+		}
+	}
+	if backend, ok := s.backend.(ScreenCastBackend); ok && c.allowsScreenCast() {
+		helloEv.ScreenCast = &screenCastCapability{Available: backend.ScreenCastAvailable()}
+		if control, ok := backend.(screenCastControlBackend); ok && helloEv.ScreenCast.Available {
+			helloEv.ScreenCast.CanControl = control.CanControlScreen()
 		}
 	}
 	helloEv.Domains = s.cfg.Domains
@@ -2439,6 +2452,9 @@ func (c *conn) setCodec(c2s, s2c []byte) {
 
 // ready reports whether the handshake installed the codec.
 func (c *conn) ready() bool {
+	if c.castOnly.Load() {
+		return false
+	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 	return c.codec != nil
@@ -2447,6 +2463,9 @@ func (c *conn) ready() bool {
 // send seals a plaintext message and queues the frame in one critical
 // section. Nonce order therefore equals queue order for every sender.
 func (c *conn) send(raw []byte) {
+	if c.castOnly.Load() {
+		return
+	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 	codec := c.codec
@@ -3263,6 +3282,9 @@ func (c *conn) handleRequest(req request) {
 		return
 	}
 	switch req.Method {
+	case "screen_cast.windows":
+		c.respondScreenCastWindows(req.ID)
+
 	case "chat.open":
 		var params struct {
 			ChatID      string `json:"chat_id"`

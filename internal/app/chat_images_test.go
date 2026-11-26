@@ -220,8 +220,11 @@ func TestAssistantMessageRendersALocalThumbnail(t *testing.T) {
 	}
 }
 
-func TestAssistantMessageKeepsARemoteImageAsAGlyph(t *testing.T) {
+func TestAssistantMessagePreviewsAMachineImage(t *testing.T) {
+	const path = "/srv/app/shots/shot.png"
+	fake := &fakeFilesRPC{execRes: okExec(base64.StdEncoding.EncodeToString(pngBytes(t)))}
 	a := New("")
+	a.files.rpc = fake
 	a.projects = []Project{{ID: "p1", Path: "/srv/app", Machine: "box"}}
 	a.chats[0].meta.ProjectID = "p1"
 	a.chat = []ChatItem{{
@@ -230,10 +233,22 @@ func TestAssistantMessageKeepsARemoteImageAsAGlyph(t *testing.T) {
 		Text: "见 ![shot](shots/shot.png)",
 	}}
 
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.Frame()
-	if _, ok := tt.Find("image shots/shot.png"); !ok {
-		t.Fatalf("remote glyph missing; labels: %q", tt.Texts())
+	nextPost(t, posted)
+	tt.Frame()
+	if err := tt.Click("image " + path); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.imagePreview.open || a.imagePreview.src == nil {
+		t.Fatalf("machine image did not open in the preview: %+v", a.imagePreview)
+	}
+	if len(fake.execSpecs) != 1 || fake.execSpecs[0].On != "box" ||
+		!slices.Equal(fake.execSpecs[0].Argv, []string{"base64", path}) {
+		t.Fatalf("image reads = %+v, want one read of %s on box", fake.execSpecs, path)
 	}
 }
 

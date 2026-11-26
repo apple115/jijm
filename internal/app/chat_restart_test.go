@@ -149,7 +149,7 @@ func TestRemoteChatRestartCrossesTheHost(t *testing.T) {
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("restart test stops the sidecar")
 	}

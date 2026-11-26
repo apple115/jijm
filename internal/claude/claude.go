@@ -162,8 +162,9 @@ type ClaudeModel struct {
 	closeOnce      sync.Once
 
 	// Bot-mode coordination (unused in chat mode).
+	botArgs       []string
+	botEnv        []string
 	botTurns      chan botQueuedTurn
-	botResults    chan botCLIResult
 	botPending    map[int]chan BotToolCallResult
 	botNextReqID  int
 	botTurnCancel context.CancelFunc
@@ -265,36 +266,45 @@ func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
 		return nil, err
 	}
 
-	var args []string
-	var workDir string
-	var botTempDir string
-	var env []string
-
 	if opts.BotChat {
-		botTempDir, err = os.MkdirTemp("", "jijm-bot-")
+		botTempDir, err := os.MkdirTemp("", "jijm-bot-")
 		if err != nil {
 			return nil, fmt.Errorf("%w: 创建 bot 隔离目录失败：%v", ErrUnavailable, err)
 		}
-		workDir = botTempDir
-		args = buildBotArgs(opts)
+		args := buildBotArgs(opts)
 		// --setting-sources "" skips ~/.claude/settings.json, so forward its
 		// env block explicitly to preserve ANTHROPIC_BASE_URL / auth routing.
 		settings, inheritedEffort := settingsEnvForCLI()
 		if opts.Effort == "" && inheritedEffort != "" {
 			args = append(args, "--effort", inheritedEffort)
 		}
-		env = stripEffortEnv(withSettingsEnv(cleanEnv(os.Environ()), settings))
-	} else {
-		workDir = opts.Cwd
-		args = buildChatArgs(opts)
-		// Chat inherits native ~/.claude/settings.json directly. Only strip
-		// CLAUDE_CODE_EFFORT_LEVEL when an explicit per-chat effort overrides it.
-		baseEnv := cleanEnv(os.Environ())
-		if strings.TrimSpace(opts.Effort) != "" {
-			baseEnv = stripEffortEnv(baseEnv)
+		env := stripEffortEnv(withSettingsEnv(cleanEnv(os.Environ()), settings))
+
+		s := &ClaudeModel{
+			opts:       opts,
+			claudeBin:  bin,
+			events:     make(chan Message, 256),
+			doneCh:     make(chan struct{}),
+			botTempDir: botTempDir,
+			botArgs:    args,
+			botEnv:     env,
+			botTurns:   make(chan botQueuedTurn, 16),
+			botPending: make(map[int]chan BotToolCallResult),
 		}
-		env = withHCPath(baseEnv, opts.HCPath)
+		s.emit(Message{Type: "ready"})
+		go s.runBotLoop()
+		return s, nil
 	}
+
+	workDir := opts.Cwd
+	args := buildChatArgs(opts)
+	// Chat inherits native ~/.claude/settings.json directly. Only strip
+	// CLAUDE_CODE_EFFORT_LEVEL when an explicit per-chat effort overrides it.
+	baseEnv := cleanEnv(os.Environ())
+	if strings.TrimSpace(opts.Effort) != "" {
+		baseEnv = stripEffortEnv(baseEnv)
+	}
+	env := withHCPath(baseEnv, opts.HCPath)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if workDir != "" {
@@ -303,57 +313,40 @@ func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
 	cmd.Env = env
 	if opts.Stderr != nil {
 		cmd.Stderr = opts.Stderr
-	} else if opts.BotChat {
-		cmd.Stderr = io.Discard
 	} else {
 		cmd.Stderr = os.Stderr
 	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		cleanupDir(botTempDir)
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
-		cleanupDir(botTempDir)
 		return nil, err
 	}
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
-		cleanupDir(botTempDir)
 		return nil, fmt.Errorf("%w: 启动 claude 失败（claude=%s）：%v；请在设置里指定 claude 路径",
 			ErrUnavailable, bin, err)
 	}
 
 	s := &ClaudeModel{
-		opts:       opts,
-		claudeBin:  bin,
-		cmd:        cmd,
-		stdin:      stdin,
-		events:     make(chan Message, 256),
-		doneCh:     make(chan struct{}),
-		botTempDir: botTempDir,
+		opts:      opts,
+		claudeBin: bin,
+		cmd:       cmd,
+		stdin:     stdin,
+		events:    make(chan Message, 256),
+		doneCh:    make(chan struct{}),
 	}
 
 	// Emit initial ready + local model palette immediately so the UI unlocks.
 	s.emit(Message{Type: "ready", PID: cmd.Process.Pid})
-	if !opts.BotChat {
-		s.emit(Message{Type: "models", Models: LocalModels()})
-	}
-
-	if opts.BotChat {
-		s.botTurns = make(chan botQueuedTurn, 16)
-		s.botResults = make(chan botCLIResult, 8)
-		s.botPending = make(map[int]chan BotToolCallResult)
-		go s.readBotStdout(stdout)
-		go s.runBotLoop()
-	} else {
-		go s.readChatStdout(stdout)
-	}
+	s.emit(Message{Type: "models", Models: LocalModels()})
+	go s.readChatStdout(stdout)
 
 	return s, nil
 }
@@ -773,10 +766,10 @@ func (s *ClaudeModel) noteModel(model string) {
 	}
 }
 
-// readBotStdout collects each CLI turn result from the isolated bot process
-// and feeds it to runBotLoop.
-func (s *ClaudeModel) readBotStdout(r io.Reader) {
-	defer close(s.botResults)
+// readBotStdout collects each CLI turn result from one per-turn bot process
+// and feeds it to executeBotTurn.
+func (s *ClaudeModel) readBotStdout(r io.Reader, results chan<- botCLIResult, cmd *exec.Cmd) {
+	defer close(results)
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
@@ -835,7 +828,7 @@ func (s *ClaudeModel) readBotStdout(r io.Reader) {
 			}
 			lastAssistantText = ""
 			isErr := frame.IsError || (frame.Subtype != "" && frame.Subtype != "success")
-			s.botResults <- botCLIResult{
+			results <- botCLIResult{
 				text:    text,
 				model:   lastModel,
 				subtype: frame.Subtype,
@@ -845,7 +838,7 @@ func (s *ClaudeModel) readBotStdout(r io.Reader) {
 			}
 		}
 	}
-	_ = s.cmd.Wait()
+	_ = cmd.Wait()
 }
 
 // runBotLoop executes queued bot user turns one by one, driving the pure-JSON
@@ -864,22 +857,90 @@ func (s *ClaudeModel) runBotLoop() {
 
 const botToolCallTimeout = 30 * time.Second
 
-func (s *ClaudeModel) executeBotTurn(turn botQueuedTurn) bool {
-	turnCtx, cancel := context.WithCancel(context.Background())
+func (s *ClaudeModel) isClosed() bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func (s *ClaudeModel) executeBotTurn(turn botQueuedTurn) bool {
+	if s.isClosed() {
+		return false
+	}
+
+	turnCtx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(turnCtx, s.claudeBin, s.botArgs...)
+	if s.botTempDir != "" {
+		cmd.Dir = s.botTempDir
+	}
+	cmd.Env = s.botEnv
+	if s.opts.Stderr != nil {
+		cmd.Stderr = s.opts.Stderr
+	} else {
+		cmd.Stderr = io.Discard
+	}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		s.emit(Message{Type: "error", Error: err.Error()})
+		s.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
+		return true
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		cancel()
+		s.emit(Message{Type: "error", Error: err.Error()})
+		s.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
+		return true
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		cancel()
+		errMsg := fmt.Sprintf("启动 claude 失败（claude=%s）：%v", s.claudeBin, err)
+		s.emit(Message{Type: "error", Error: errMsg})
+		s.emit(Message{Type: "turn_end", IsError: true, Errors: []string{errMsg}})
+		return true
+	}
+
+	results := make(chan botCLIResult, 8)
+	s.stdinMu.Lock()
+	s.stdin = stdin
+	s.stdinMu.Unlock()
+	s.mu.Lock()
+	s.cmd = cmd
 	s.botTurnCancel = cancel
 	s.mu.Unlock()
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		s.readBotStdout(stdout, results, cmd)
+	}()
+
 	defer func() {
 		cancel()
+		s.stdinMu.Lock()
+		if s.stdin == stdin {
+			s.stdin = nil
+		}
+		s.stdinMu.Unlock()
+		_ = stdin.Close()
 		s.mu.Lock()
+		if s.cmd == cmd {
+			s.cmd = nil
+		}
 		s.botTurnCancel = nil
 		s.mu.Unlock()
+		<-readDone
 	}()
 
 	if err := s.writeStreamUserMessage(turn.text, turn.images); err != nil {
 		s.emit(Message{Type: "error", Error: err.Error()})
 		s.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
-		return false
+		return !s.isClosed()
 	}
 
 	const maxFormatRetries = 2
@@ -887,10 +948,31 @@ func (s *ClaudeModel) executeBotTurn(turn botQueuedTurn) bool {
 	formatRetries := 0
 
 	for round := 1; round <= MaxBotToolRounds+1; round++ {
-		res, ok := <-s.botResults
-		if !ok {
-			s.emit(Message{Type: "closed"})
-			return false
+		var (
+			res botCLIResult
+			ok  bool
+		)
+		select {
+		case res, ok = <-results:
+			if !ok {
+				if turnCtx.Err() != nil && !s.isClosed() {
+					s.emit(Message{Type: "turn_end", Subtype: "interrupted", IsError: false})
+					return true
+				}
+				if s.isClosed() {
+					s.emit(Message{Type: "closed"})
+					return false
+				}
+				s.emit(Message{Type: "turn_end", IsError: true, Errors: []string{"bot process exited before returning a result"}})
+				return true
+			}
+		case <-turnCtx.Done():
+			if s.isClosed() {
+				s.emit(Message{Type: "closed"})
+				return false
+			}
+			s.emit(Message{Type: "turn_end", Subtype: "interrupted", IsError: false})
+			return true
 		}
 		if res.isError {
 			if len(res.raw) > 0 {
@@ -912,7 +994,7 @@ func (s *ClaudeModel) executeBotTurn(turn botQueuedTurn) bool {
 			if err := s.writeStreamUserMessage(botFormatRetryPrompt, nil); err != nil {
 				s.emit(Message{Type: "error", Error: err.Error()})
 				s.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
-				return false
+				return !s.isClosed()
 			}
 			continue
 		}
@@ -951,7 +1033,7 @@ func (s *ClaudeModel) executeBotTurn(turn botQueuedTurn) bool {
 		if err := s.writeStreamUserMessage(nextText, nil); err != nil {
 			s.emit(Message{Type: "error", Error: err.Error()})
 			s.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
-			return false
+			return !s.isClosed()
 		}
 	}
 	s.emit(Message{Type: "turn_end", Subtype: "success"})
@@ -1094,14 +1176,14 @@ func (s *ClaudeModel) writeStreamFrame(raw []byte) error {
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
-	if closed {
+	if closed || s.stdin == nil {
 		return ErrClosed
 	}
 	_, err := s.stdin.Write(append(raw, '\n'))
 	return err
 }
 
-// SetModel is a no-op stub kept only for claudeSession compatibility; live
+// SetModel is a no-op stub kept only for engineSession compatibility; live
 // model switches restart the idle ClaudeModel with --resume instead.
 func (s *ClaudeModel) SetModel(_ string, _ int) error {
 	return nil
@@ -1116,6 +1198,7 @@ func (s *ClaudeModel) Interrupt(ctx context.Context) error {
 	s.mu.Lock()
 	closed := s.closed
 	cancel := s.botTurnCancel
+	cmd := s.cmd
 	s.mu.Unlock()
 	if closed {
 		return ErrClosed
@@ -1123,8 +1206,8 @@ func (s *ClaudeModel) Interrupt(ctx context.Context) error {
 	if cancel != nil {
 		cancel()
 	}
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Signal(os.Interrupt)
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Signal(os.Interrupt)
 	}
 	return nil
 }
@@ -1154,14 +1237,19 @@ func (s *ClaudeModel) Close() error {
 			close(botTurns)
 		}
 		s.stdinMu.Lock()
-		_ = s.stdin.Close()
+		if s.stdin != nil {
+			_ = s.stdin.Close()
+		}
 		s.stdinMu.Unlock()
 		go func() {
 			select {
 			case <-s.doneCh:
 			case <-time.After(3 * time.Second):
-				if s.cmd != nil && s.cmd.Process != nil {
-					_ = s.cmd.Process.Kill()
+				s.mu.Lock()
+				cmd := s.cmd
+				s.mu.Unlock()
+				if cmd != nil && cmd.Process != nil {
+					_ = cmd.Process.Kill()
 				}
 			}
 		}()

@@ -356,7 +356,7 @@ func TestRemoteChatDoesNotStartLocalSidecar(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan struct{}, 1)
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		started <- struct{}{}
 		return &fakeOrch{}, nil
 	}
@@ -405,7 +405,7 @@ func TestRemoteChatSendWritesUserItemWithoutSidecar(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan struct{}, 1)
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		started <- struct{}{}
 		return &fakeOrch{}, nil
 	}

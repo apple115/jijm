@@ -48,7 +48,7 @@ func TestSidecarUsesTheConfiguredModel(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -72,7 +72,7 @@ func TestClaudeModelUsesConfiguredClaudePath(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -97,7 +97,7 @@ func TestModelChangeRestartsAnIdleSidecar(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -135,7 +135,7 @@ func modelRestartChat(t *testing.T, a *App, cfgModel string) <-chan claude.Optio
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 4)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -278,7 +278,7 @@ func TestModelChangeWaitsForTurnEnd(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}

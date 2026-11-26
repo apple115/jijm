@@ -103,18 +103,34 @@ final class AppModel {
     private(set) var hostEntries: [HostEntry] = []
     /// The host new chats default to, remembered across launches (spec 11.1).
     private(set) var lastUsedHostID: String?
+    /// Explicit host for the shell and computer mirror; nil follows last-used.
+    private(set) var toolHostID: String?
+    private var watchedTerminalHostID: String?
     /// True while a pairing link is being saved and the first connection
     /// attempt runs. The pairing sheet reads it so a link delivered by the
     /// system camera and a pasted link show the same progress state.
     private(set) var pairingInFlight = false
     private(set) var currentChatID: String?
     private(set) var terminalTexts: [String: String] = [:]
-    /// Latest personal-shell projection. The text is kept across transient
-    /// disconnects; the state only moves when the desktop reports one.
-    private(set) var shellStatus: ShellStatusPayload?
-    private(set) var shellText: String = ""
-    private(set) var shellWatched = false
+    private struct ShellHostState {
+        var status: ShellStatusPayload?
+        var text: String = ""
+        var watched = false
+    }
+
+    private var shellHostStates: [String: ShellHostState] = [:]
     @ObservationIgnored private var shellFrameHandler: ((TerminalFramePayload) -> Void)?
+
+    /// Latest personal-shell projection for the active tool host.
+    var shellStatus: ShellStatusPayload? {
+        shellHostStates[activeToolKey]?.status
+    }
+    var shellText: String {
+        shellHostStates[activeToolKey]?.text ?? ""
+    }
+    var shellWatched: Bool {
+        shellHostStates[activeToolKey]?.watched ?? false
+    }
     @ObservationIgnored private var terminalFrameHandlers: [String: (TerminalFramePayload) -> Void] = [:]
     private(set) var notice: String?
     /// True when the local document directory could not be opened. Live
@@ -156,44 +172,93 @@ final class AppModel {
     /// Last thread version per chat, so a relaunch or reconnect can ask the
     /// desktop for a delta instead of the whole thread.
     private(set) var chatVersions: [String: UInt64] = [:]
+    /// Ephemeral `/btw` side-query state per chat (in-memory only, pushed by host).
+    private(set) var chatBtwStates: [String: ChatBtwStatePayload] = [:]
     /// The desktop process epoch learned from hello.
     private(set) var syncEpoch: String?
     /// The desktop application version reported by hello.
     private(set) var serverVersion: String?
 
+    private(set) var screenCastHosts: Set<String> = []
+    private(set) var screenCastControlHosts: Set<String> = []
+
+    var screenCastHostID: String? {
+        if let pool {
+            if let primary = pool.lastUsedID, screenCastHosts.contains(primary) {
+                return primary
+            }
+            return screenCastHosts.sorted().first
+        }
+        return screenCastHosts.contains("") ? "" : nil
+    }
+
+    func screenCastClient(hostID: String) -> (any JijmClientProtocol)? {
+        if let pool {
+            return pool.client(forHost: hostID)
+        }
+        return client
+    }
+
     // MARK: Computer
-    /// Windows from the last `computer.windows` answer.
-    private(set) var computerWindows: [ComputerWindowPayload] = []
+    private struct ComputerHostState {
+        var windows: [ComputerWindowPayload] = []
+        var state: ComputerStatePayload?
+        var frame: ComputerDisplayFrame?
+        var frameSeq: UInt64 = 0
+        var frameAt: Date?
+        var watchStartedAt: Date?
+        var selectedWindowID: UInt32?
+        var effectiveProfile: String?
+        var watchDesired = false
+        var watching = false
+        var windowsLoading = false
+        var resumeWindowID: UInt32?
+        var watchGeneration = 0
+    }
+
+    private var computerHostStates: [String: ComputerHostState] = [:]
+
+    /// Windows from the last `computer.windows` answer for the active tool host.
+    var computerWindows: [ComputerWindowPayload] {
+        computerHostStates[activeToolKey]?.windows ?? []
+    }
     /// The shared mirror's desktop projection, or nil while disconnected.
-    private(set) var computerState: ComputerStatePayload?
+    var computerState: ComputerStatePayload? {
+        computerHostStates[activeToolKey]?.state
+    }
     /// The newest frame. JPEG frames carry a decoded image; H.264 frames carry
     /// the access unit for `ComputerVideoView` to decode on its own.
-    private(set) var computerFrame: ComputerDisplayFrame?
-    private(set) var computerFrameSeq: UInt64 = 0
-    /// When the newest frame was applied. The page compares it against the
-    /// wall clock to tell a paused mirror from a live one.
-    private(set) var computerFrameAt: Date?
-    /// When the current watch began. The page measures a missing first frame
-    /// against this so a stream that never starts cannot spin forever.
-    private(set) var computerWatchStartedAt: Date?
-    private(set) var computerSelectedWindowID: UInt32?
+    var computerFrame: ComputerDisplayFrame? {
+        computerHostStates[activeToolKey]?.frame
+    }
+    var computerFrameSeq: UInt64 {
+        computerHostStates[activeToolKey]?.frameSeq ?? 0
+    }
+    var computerFrameAt: Date? {
+        computerHostStates[activeToolKey]?.frameAt
+    }
+    var computerWatchStartedAt: Date? {
+        computerHostStates[activeToolKey]?.watchStartedAt
+    }
+    var computerSelectedWindowID: UInt32? {
+        computerHostStates[activeToolKey]?.selectedWindowID
+    }
     private(set) var computerProfile: String
     private(set) var computerProfileManual: Bool
     /// The profile actually sent with watch; cellular `auto` falls back to
     /// `saver` and the status row says so.
-    private(set) var computerEffectiveProfile: String
-    /// True while this page wants frames. A connection drop does not clear it;
-    /// leaving the page or a failed watch does.
-    private(set) var computerWatchDesired = false
-    private(set) var computerWatching = false
-    private(set) var computerWindowsLoading = false
-    /// Set when the page leaves while it was watching, so returning (or
-    /// foregrounding) resumes the remembered window even after the desktop
-    /// released the shared mirror. Cleared on the next watch.
-    private var computerResumeWindowID: UInt32?
-    /// Bumped on every watch and teardown. A response that lands after a newer
-    /// intent must not overwrite the state that intent produced.
-    private var computerWatchGeneration = 0
+    var computerEffectiveProfile: String {
+        computerHostStates[activeToolKey]?.effectiveProfile ?? computerProfile
+    }
+    var computerWatchDesired: Bool {
+        computerHostStates[activeToolKey]?.watchDesired ?? false
+    }
+    var computerWatching: Bool {
+        computerHostStates[activeToolKey]?.watching ?? false
+    }
+    var computerWindowsLoading: Bool {
+        computerHostStates[activeToolKey]?.windowsLoading ?? false
+    }
 
     static let computerProfiles = ["auto", "sharp", "saver"]
 
@@ -360,7 +425,6 @@ final class AppModel {
         } ?? "auto"
         self.computerProfile = profile
         self.computerProfileManual = defaults.bool(forKey: Self.computerProfileManualKey)
-        self.computerEffectiveProfile = profile
         // `docsDirectory` is a test seam: production opens the default
         // Application Support directory. A failed open leaves the model
         // usable for live events and says offline storage is unavailable.
@@ -638,12 +702,115 @@ final class AppModel {
         return client
     }
 
-    /// The client for host-wide calls (shell, computer, git, runs, new chat).
-    func globalClient() -> (any JijmClientProtocol)? {
-        if let pool {
-            return pool.lastUsedClient()
+    // MARK: - Host routing
+    //
+    // Every host-scoped call resolves its host from the thing it acts on:
+    // a chat, a project, a run, or the explicitly selected tool host. There
+    // is no "all hosts" or implicit last-used client; an unresolvable target
+    // yields nil and the caller reports "not connected".
+
+    /// The client of one paired host. Single-host mode has only `client`.
+    func hostClient(_ hostID: String?) -> (any JijmClientProtocol)? {
+        guard let pool else { return client }
+        guard let hostID, !hostID.isEmpty else { return nil }
+        return pool.client(forHost: hostID)
+    }
+
+    func isHostReady(_ hostID: String?) -> Bool {
+        guard let pool else { return connection.isReady }
+        guard let hostID, !hostID.isEmpty else { return false }
+        return pool.state(for: hostID).isReady
+    }
+
+    /// The host that owns a run: the caller's host, or the one the run list
+    /// reported it from.
+    private func runHostID(runID: String, hostID: String?) -> String? {
+        if let hostID, !hostID.isEmpty { return hostID }
+        guard pool != nil else { return nil }
+        let owners = runs.filter { $0.id == runID && !$0.hostID.isEmpty }
+        return owners.count == 1 ? owners[0].hostID : nil
+    }
+
+    private func readyClient(forRun runID: String, hostID: String?) -> (any JijmClientProtocol)? {
+        let owner = runHostID(runID: runID, hostID: hostID)
+        guard isHostReady(owner), let client = hostClient(owner) else {
+            setNotice("未连接 Mac，无法操作该运行")
+            return nil
         }
         return client
+    }
+
+    /// A project's client: the host that owns the project, else (a project
+    /// no host has claimed yet) whichever host is ready.
+    func projectClient(for projectID: String) -> (any JijmClientProtocol)? {
+        guard let pool else { return client }
+        let hostID = projectHostID(for: projectID)
+        if !hostID.isEmpty {
+            return pool.client(forHost: hostID)
+        }
+        return pool.readyClient() ?? pool.lastUsedClient()
+    }
+
+    func projectHostReady(_ projectID: String) -> Bool {
+        guard pool != nil else { return connection.isReady }
+        let hostID = projectHostID(for: projectID)
+        if !hostID.isEmpty { return isHostReady(hostID) }
+        return connection.isReady
+    }
+
+    // MARK: Tool host (shell, computer)
+
+    /// The one host the personal shell and computer mirror talk to. It is an
+    /// explicit selection, defaulting to the last-used host, and every shell
+    /// and computer call and event is scoped to it.
+    var effectiveToolHostID: String? {
+        guard let pool else { return nil }
+        if let id = toolHostID, pool.entries.contains(where: { $0.id == id }) {
+            return id
+        }
+        return lastUsedHostID
+    }
+
+    var toolHostReady: Bool {
+        guard pool != nil else { return connection.isReady }
+        return isHostReady(effectiveToolHostID)
+    }
+
+    func toolClient() -> (any JijmClientProtocol)? {
+        hostClient(effectiveToolHostID)
+    }
+
+    private var activeToolKey: String {
+        toolStateKey(for: effectiveToolHostID)
+    }
+
+    private func toolStateKey(for hostID: String?) -> String {
+        guard pool != nil else { return "" }
+        return hostID ?? effectiveToolHostID ?? ""
+    }
+
+    /// Switches the shell and computer to another host. Each host keeps its own
+    /// cached shell and computer state; only the active VT stream and computer
+    /// watch on the previous host are released.
+    func selectToolHost(_ hostID: String) async {
+        guard pool != nil, hostID != effectiveToolHostID else { return }
+        let oldHostID = effectiveToolHostID
+        let oldKey = toolStateKey(for: oldHostID)
+        let old = hostClient(oldHostID)
+        shellFrameHandler = nil
+        shellHostStates[oldKey]?.watched = false
+        var oldComp = computerHostStates[oldKey] ?? ComputerHostState()
+        if oldComp.watchDesired || oldComp.watching {
+            oldComp.resumeWindowID = oldComp.selectedWindowID
+        }
+        oldComp.watchDesired = false
+        oldComp.watching = false
+        oldComp.watchGeneration += 1
+        computerHostStates[oldKey] = oldComp
+        toolHostID = hostID
+        try? await old?.shellDetach()
+        try? await old?.shellUnwatch()
+        try? await old?.computerUnwatch()
     }
 
     /// Whether the host bound to this chat is ready. An unbound chat uses the
@@ -998,7 +1165,13 @@ final class AppModel {
             handle(hostEvent.event, from: hostEvent.hostID)
             return
         }
-        if case .state = hostEvent.event {
+        if case .state(let state) = hostEvent.event {
+            if !state.isReady {
+                screenCastHosts.remove(hostEvent.hostID)
+                screenCastControlHosts.remove(hostEvent.hostID)
+                computerHostStates[hostEvent.hostID]?.state = nil
+                computerHostStates[hostEvent.hostID]?.watching = false
+            }
             // One host changing state moves the aggregate and that host's row
             // even when another host keeps the aggregate ready.
             applyConnectionState(pool.aggregateState)
@@ -1012,6 +1185,10 @@ final class AppModel {
     func handle(_ event: ClientEvent, from hostID: String? = nil) {
         switch event {
         case .state(let state):
+            if !state.isReady {
+                screenCastHosts.remove(hostID ?? "")
+                screenCastControlHosts.remove(hostID ?? "")
+            }
             applyConnectionState(state)
         case .chats(let payload):
             applyChats(payload, from: hostID)
@@ -1024,14 +1201,24 @@ final class AppModel {
         case .chatDelta(let payload):
             applyChatDelta(payload)
         case .terminal(let payload):
-            applyTerminal(payload)
+            applyTerminal(payload, from: hostID)
         case .shell(let payload):
-            applyShell(payload)
+            applyShell(payload, from: hostID)
         case .shellFrame(let frame):
             shellFrameHandler?(frame)
         case .terminalFrame(let frame):
             terminalFrameHandlers[frame.runID]?(frame)
         case .hello(let payload):
+            if payload.screenCast?.canControl == true {
+                screenCastControlHosts.insert(hostID ?? "")
+            } else {
+                screenCastControlHosts.remove(hostID ?? "")
+            }
+            if payload.screenCast?.available == true {
+                screenCastHosts.insert(hostID ?? "")
+            } else {
+                screenCastHosts.remove(hostID ?? "")
+            }
             if let version = payload.serverVersion, isPrimaryHost(hostID) {
                 serverVersion = version
             }
@@ -1047,10 +1234,12 @@ final class AppModel {
             notice = payload.text
         case .chatSettings(let payload):
             applyChatSettings(payload.settings, chatID: payload.chatID)
+        case .chatBtw(let payload):
+            applyChatBtw(payload)
         case .computerState(let payload):
-            applyComputerState(payload)
+            applyComputerState(payload, from: hostID)
         case .computerFrame(let frame):
-            applyComputerFrame(frame)
+            applyComputerFrame(frame, from: hostID)
         case .blobWanted(let ids):
             handleBlobWanted(ids, hostID: hostID)
         case .unknown:
@@ -1078,8 +1267,10 @@ final class AppModel {
             chatSettings.removeAll()
             gitStates.removeAll()
             gitDiffs.removeAll()
-            computerState = nil
-            computerWatching = false
+            for key in computerHostStates.keys {
+                computerHostStates[key]?.state = nil
+                computerHostStates[key]?.watching = false
+            }
         }
         refreshHostState()
         applyHostStatesToChats()
@@ -1097,6 +1288,11 @@ final class AppModel {
             return chatBelongs(payload.chatID, to: hostID)
         case .chatSettings(let payload):
             return chatBelongs(payload.chatID, to: hostID)
+        case .chatBtw(let payload):
+            return chatBelongs(payload.chatID, to: hostID)
+        case .shellFrame:
+            // Only the active tool host's VT stream is attached to ShellView.
+            return hostID == effectiveToolHostID
         default:
             return true
         }
@@ -1342,6 +1538,7 @@ final class AppModel {
         let mapped = dtos.map { dto in
             Run(
                 id: dto.id,
+                hostID: hostID ?? "",
                 name: dto.name ?? dto.terminal ?? dto.id,
                 project: projectName(for: dto.projectID),
                 projectID: dto.projectID ?? "",
@@ -1354,14 +1551,14 @@ final class AppModel {
                 output: [],
                 changedFiles: [],
                 browserURL: nil,
-                terminalText: terminalTexts[dto.id] ?? "",
+                terminalText: terminalTexts[Self.terminalKey(host: hostID, runID: dto.id)] ?? "",
                 createdMS: dto.createdMS ?? 0
             )
         }
         if pool != nil {
             var merged = runs
             for run in mapped {
-                if let index = merged.firstIndex(where: { $0.id == run.id }) {
+                if let index = merged.firstIndex(where: { $0.key == run.key }) {
                     merged[index] = run
                 } else {
                     merged.append(run)
@@ -2102,11 +2299,18 @@ final class AppModel {
         return flag
     }
 
-    private func applyTerminal(_ payload: TerminalEventPayload) {
+    nonisolated static func terminalKey(host: String?, runID: String) -> String {
+        guard let host, !host.isEmpty else { return runID }
+        return host + "\u{1F}" + runID
+    }
+
+    private func applyTerminal(_ payload: TerminalEventPayload, from hostID: String?) {
         // Spec §10.2 caps the buffer at 200 KiB.
         let capped = String(payload.text.suffix(200 * 1024))
-        terminalTexts[payload.runID] = capped
-        if let index = runs.firstIndex(where: { $0.id == payload.runID }) {
+        terminalTexts[Self.terminalKey(host: hostID, runID: payload.runID)] = capped
+        if let index = runs.firstIndex(where: {
+            $0.id == payload.runID && $0.hostID == (hostID ?? "")
+        }) {
             runs[index].terminalText = capped
         }
         lastSync = now()
@@ -2161,8 +2365,18 @@ final class AppModel {
         chats.first { $0.id == id }
     }
 
-    func run(id: String) -> Run? {
-        runs.first { $0.id == id }
+    /// A run is addressed by host and terminal id: ids are per host. A caller
+    /// without a host (single-host mode, previews) matches by id alone.
+    func run(id: String, hostID: String? = nil) -> Run? {
+        guard let hostID, !hostID.isEmpty else {
+            return runs.first { $0.id == id }
+        }
+        return runs.first { $0.id == id && $0.hostID == hostID }
+    }
+
+    /// The run a chat points at, looked up on the chat's own host.
+    func run(id: String, chatID: String) -> Run? {
+        run(id: id, hostID: pool?.hostID(forChat: chatID))
     }
 
     /// The thread, hydrated from the chat document on first access so stored
@@ -2288,8 +2502,8 @@ final class AppModel {
         return docs.workspaceSnapshot().chats[chatID]?.deleted == false
     }
 
-    func terminalText(for runID: String) -> String? {
-        terminalTexts[runID]
+    func terminalText(for runID: String, hostID: String? = nil) -> String? {
+        terminalTexts[Self.terminalKey(host: hostID, runID: runID)]
     }
 
     func approvalState(for message: ChatMessage) -> ApprovalState? {
@@ -2564,9 +2778,7 @@ final class AppModel {
         savePersistedChatVersions()
         projects = []
         terminalTexts = [:]
-        shellStatus = nil
-        shellText = ""
-        shellWatched = false
+        shellHostStates = [:]
         filters = [.bots]
         loadedThreadIDs = []
         chatVersions = [:]
@@ -2574,6 +2786,7 @@ final class AppModel {
         syncEpochByHost = [:]
         seenAttention = [:]
         chatSettings = [:]
+        chatBtwStates = [:]
         botBoards = [:]
         botGoals = [:]
         botMemories = [:]
@@ -2583,17 +2796,7 @@ final class AppModel {
         chatImages = [:]
         chatImagesLoading = []
         chatImageOrder = []
-        computerWindows = []
-        computerState = nil
-        computerFrame = nil
-        computerFrameSeq = 0
-        computerFrameAt = nil
-        computerWatchStartedAt = nil
-        computerSelectedWindowID = nil
-        computerWatchDesired = false
-        computerWatching = false
-        computerResumeWindowID = nil
-        computerEffectiveProfile = computerProfile
+        computerHostStates = [:]
     }
 
     /// Whether this chat is a remote-deleted copy kept read-only on the phone.
@@ -2712,8 +2915,7 @@ final class AppModel {
         let opened = currentChatID
         currentChatID = nil
         if let opened, isRetainedChat(opened) { return }
-        let client = opened.flatMap { chatClient($0) } ?? globalClient()
-        try? await client?.closeChat()
+        if let opened { try? await chatClient(opened)?.closeChat() }
     }
 
     func send(
@@ -2726,6 +2928,16 @@ final class AppModel {
         guard !isRetainedChat(chatID) else {
             setNotice("对话已在其他设备删除，只能查看")
             return false
+        }
+        if images.isEmpty {
+            let btw = Self.parseBtwCommand(text)
+            if btw.matched {
+                guard !btw.question.isEmpty else {
+                    setNotice("请在 /btw 后输入问题")
+                    return false
+                }
+                return await sendChatBtw(chatID: chatID, text: btw.question)
+            }
         }
         let hostReady = isChatHostReady(chatID)
         guard appendQueuedSend(
@@ -3169,6 +3381,91 @@ final class AppModel {
         }
     }
 
+    // MARK: - Ephemeral /btw side query
+
+    func chatBtw(for chatID: String) -> ChatBtwStatePayload? {
+        chatBtwStates[chatID]
+    }
+
+    /// Parses `/btw <question>` or `/btw\n<question>`, matching the desktop
+    /// `parseBtwCommand`.
+    nonisolated static func parseBtwCommand(_ raw: String) -> (matched: Bool, question: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/btw") else { return (false, "") }
+        let rest = trimmed.dropFirst(4)
+        guard let first = rest.first else { return (true, "") }
+        guard first == " " || first == "\t" || first == "\n" || first == "\r" else {
+            return (false, "")
+        }
+        return (true, String(rest).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func applyChatBtw(_ payload: ChatBtwStatePayload) {
+        if let existing = chatBtwStates[payload.chatID],
+           let newV = payload.version,
+           let oldV = existing.version,
+           newV < oldV {
+            return
+        }
+        if !payload.open && payload.turns.isEmpty {
+            chatBtwStates.removeValue(forKey: payload.chatID)
+        } else {
+            chatBtwStates[payload.chatID] = payload
+        }
+        lastSync = now()
+    }
+
+    @discardableResult
+    func sendChatBtw(chatID: String, text: String) async -> Bool {
+        let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return false }
+        guard !isRetainedChat(chatID) else {
+            setNotice("对话已在其他设备删除，只能查看")
+            return false
+        }
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
+            setNotice("未连接 Mac，无法发送 /btw")
+            return false
+        }
+        do {
+            try await client.sendChatBtw(chatID: chatID, text: question)
+            lastSync = now()
+            return true
+        } catch {
+            setNotice(errorText(error))
+            return false
+        }
+    }
+
+    func interruptChatBtw(chatID: String) async {
+        guard !isRetainedChat(chatID) else { return }
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
+            setNotice("未连接 Mac，无法中断 /btw")
+            return
+        }
+        do {
+            try await client.interruptChatBtw(chatID: chatID)
+            lastSync = now()
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    func closeChatBtw(chatID: String) async {
+        guard !isRetainedChat(chatID) else { return }
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
+            chatBtwStates.removeValue(forKey: chatID)
+            return
+        }
+        do {
+            try await client.closeChatBtw(chatID: chatID)
+            chatBtwStates.removeValue(forKey: chatID)
+            lastSync = now()
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
     func newChat(projectID: String?, hostID: String? = nil) async -> String? {
         if let pool {
             var chosenHostID = hostID
@@ -3209,7 +3506,7 @@ final class AppModel {
                 return nil
             }
         }
-        guard connection.isReady, let client = globalClient() else {
+        guard connection.isReady, let client else {
             setNotice("未连接 Mac，无法新建对话")
             return nil
         }
@@ -3227,8 +3524,8 @@ final class AppModel {
         await newChat(projectID: projectID)
     }
 
-    func interrupt(runID: String) async {
-        guard connection.isReady, let client = globalClient() else {
+    func interrupt(runID: String, hostID: String? = nil) async {
+        guard let client = readyClient(forRun: runID, hostID: hostID) else {
             setNotice("未连接 Mac，无法中断运行")
             return
         }
@@ -3239,8 +3536,8 @@ final class AppModel {
         }
     }
 
-    func sendKeys(runID: String, keys: [String]) async {
-        guard connection.isReady, let client = globalClient() else {
+    func sendKeys(runID: String, hostID: String? = nil, keys: [String]) async {
+        guard let client = readyClient(forRun: runID, hostID: hostID) else {
             setNotice("未连接 Mac，无法发送按键")
             return
         }
@@ -3609,7 +3906,7 @@ final class AppModel {
         guard !projectID.isEmpty else { return }
         if gitStates[projectID]?.loading == true { return }
         var state = gitStates[projectID] ?? GitProjectState()
-        guard connection.isReady, let client = globalClient() else {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
             state.loading = false
             state.error = "未连接 Mac"
             gitStates[projectID] = state
@@ -3641,7 +3938,7 @@ final class AppModel {
         var state = gitDiffs[key] ?? GitDiffState(entry: entry)
         state.entry = entry
         state.error = nil
-        guard connection.isReady, let client = globalClient() else {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
             state.loading = false
             state.error = "未连接 Mac"
             gitDiffs[key] = state
@@ -3679,14 +3976,14 @@ final class AppModel {
     /// One directory of a project's worktree. The pane owns the loading and
     /// error state, so a failure is thrown with the host's message intact.
     func filesList(projectID: String, dir: String) async throws -> FilesListPayload {
-        guard connection.isReady, let client = globalClient() else {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
             throw JijmClientError.notConnected
         }
         return try await client.filesList(projectID: projectID, dir: dir)
     }
 
     func filesRead(projectID: String, path: String) async throws -> FilesReadPayload {
-        guard connection.isReady, let client = globalClient() else {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
             throw JijmClientError.notConnected
         }
         return try await client.filesRead(projectID: projectID, path: path)
@@ -3761,8 +4058,12 @@ final class AppModel {
         }
     }
 
-    func watchTerminal(runID: String) async {
-        guard let client = globalClient() else { return }
+    func watchTerminal(runID: String, hostID: String? = nil) async {
+        // Offline the client records the subscription and replays it after
+        // reconnect, so this needs the owning client, not a ready one.
+        let owner = runHostID(runID: runID, hostID: hostID)
+        guard let client = hostClient(owner) else { return }
+        watchedTerminalHostID = owner
         do {
             _ = try await client.watchTerminal(runID: runID)
         } catch {
@@ -3771,7 +4072,9 @@ final class AppModel {
     }
 
     func unwatchTerminal() async {
-        try? await globalClient()?.unwatchTerminal()
+        let hostID = watchedTerminalHostID
+        watchedTerminalHostID = nil
+        try? await hostClient(hostID)?.unwatchTerminal()
     }
 
     // MARK: - Personal shell
@@ -3779,32 +4082,39 @@ final class AppModel {
     /// Quietly refreshes the entry row's projection. A failure leaves the
     /// last known state in place and raises no notice.
     func refreshShellStatus() async {
-        guard connection.isReady, let client = globalClient() else { return }
+        let hostID = effectiveToolHostID
+        guard isHostReady(hostID), let client = hostClient(hostID) else { return }
         guard let status = try? await client.shellStatus() else { return }
-        applyShellStatus(status)
+        applyShellStatus(status, from: hostID)
     }
 
     /// `shell.watch` answers with both the state projection and the screen
     /// text, so one call fills the whole view. Offline it records the
     /// subscription; the client replays it after reconnect.
     func watchShell() async {
-        shellWatched = true
-        guard let client = globalClient() else { return }
+        let hostID = effectiveToolHostID
+        let key = toolStateKey(for: hostID)
+        var state = shellHostStates[key] ?? ShellHostState()
+        state.watched = true
+        shellHostStates[key] = state
+        guard let client = hostClient(hostID) else { return }
         do {
             let payload = try await client.shellWatch()
             // Offline the client answers with an empty projection; applying
             // it would erase the last screen, so only a live answer lands.
-            guard connection.isReady else { return }
+            guard isHostReady(hostID) else { return }
             guard !payload.state.isEmpty || !payload.text.isEmpty else { return }
-            applyShell(payload)
+            applyShell(payload, from: hostID)
         } catch {
             setNotice(errorText(error))
         }
     }
 
     func unwatchShell() async {
-        shellWatched = false
-        try? await globalClient()?.shellUnwatch()
+        let hostID = effectiveToolHostID
+        let key = toolStateKey(for: hostID)
+        shellHostStates[key]?.watched = false
+        try? await hostClient(hostID)?.shellUnwatch()
     }
 
     /// Attaches to the host's personal shell as a live VT/ANSI stream.
@@ -3815,7 +4125,7 @@ final class AppModel {
         rows: Int,
         onFrame: @escaping (TerminalFramePayload) -> Void
     ) async -> TerminalAttachPayload? {
-        guard connection.isReady, let client = globalClient() else { return nil }
+        guard toolHostReady, let client = toolClient() else { return nil }
         shellFrameHandler = onFrame
         do {
             return try await client.shellAttach(cols: cols, rows: rows)
@@ -3826,39 +4136,41 @@ final class AppModel {
     }
 
     func sendShellRaw(_ data: Data) async {
-        guard !data.isEmpty, connection.isReady, let client = globalClient() else { return }
+        guard !data.isEmpty, toolHostReady, let client = toolClient() else { return }
         try? await client.shellRaw(data: data)
     }
 
     func resizeShell(cols: Int, rows: Int) async {
-        guard cols > 0, rows > 0, connection.isReady, let client = globalClient() else { return }
+        guard cols > 0, rows > 0, toolHostReady, let client = toolClient() else { return }
         try? await client.shellResize(cols: cols, rows: rows)
     }
 
     func detachShell() async {
         shellFrameHandler = nil
-        try? await globalClient()?.shellDetach()
+        try? await toolClient()?.shellDetach()
     }
 
     func startShell() async {
-        guard connection.isReady, let client = globalClient() else {
+        let hostID = effectiveToolHostID
+        guard isHostReady(hostID), let client = hostClient(hostID) else {
             setNotice("未连接 Mac，无法启动 Shell")
             return
         }
         do {
-            applyShellStatus(try await client.shellStart())
+            applyShellStatus(try await client.shellStart(), from: hostID)
         } catch {
             setNotice(errorText(error))
         }
     }
 
     func restartShell() async {
-        guard connection.isReady, let client = globalClient() else {
+        let hostID = effectiveToolHostID
+        guard isHostReady(hostID), let client = hostClient(hostID) else {
             setNotice("未连接 Mac，无法重启 Shell")
             return
         }
         do {
-            applyShellStatus(try await client.shellRestart())
+            applyShellStatus(try await client.shellRestart(), from: hostID)
         } catch {
             setNotice(errorText(error))
         }
@@ -3871,7 +4183,7 @@ final class AppModel {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
-        guard connection.isReady, let client = globalClient() else {
+        guard toolHostReady, let client = toolClient() else {
             setNotice("未连接 Mac，无法发送命令")
             return false
         }
@@ -3887,7 +4199,7 @@ final class AppModel {
 
     func sendShellKeys(_ keys: [String]) async {
         guard !keys.isEmpty else { return }
-        guard connection.isReady, let client = globalClient() else {
+        guard toolHostReady, let client = toolClient() else {
             setNotice("未连接 Mac，无法发送按键")
             return
         }
@@ -3898,15 +4210,21 @@ final class AppModel {
         }
     }
 
-    private func applyShell(_ payload: ShellTextPayload) {
+    private func applyShell(_ payload: ShellTextPayload, from hostID: String? = nil) {
+        let key = toolStateKey(for: hostID)
+        var state = shellHostStates[key] ?? ShellHostState()
         // The desktop caps the screen tail at 64 KiB; keep the same bound if
         // a malformed frame ever carries more.
-        shellText = String(payload.text.suffix(Self.shellTextLimit))
-        applyShellStatus(payload.statusPayload)
+        state.text = String(payload.text.suffix(Self.shellTextLimit))
+        state.status = payload.statusPayload
+        shellHostStates[key] = state
     }
 
-    private func applyShellStatus(_ status: ShellStatusPayload) {
-        shellStatus = status
+    private func applyShellStatus(_ status: ShellStatusPayload, from hostID: String? = nil) {
+        let key = toolStateKey(for: hostID)
+        var state = shellHostStates[key] ?? ShellHostState()
+        state.status = status
+        shellHostStates[key] = state
     }
 
     static let shellTextLimit = 64 * 1024
@@ -3938,26 +4256,32 @@ final class AppModel {
     /// when no live state push has arrived yet, and adopts the desktop's
     /// mirrored window without starting a stream.
     func refreshComputerWindows() async {
-        guard connection.isReady, let client = globalClient() else { return }
-        if computerWindowsLoading { return }
-        computerWindowsLoading = true
-        defer { computerWindowsLoading = false }
+        let hostID = effectiveToolHostID
+        let key = toolStateKey(for: hostID)
+        guard isHostReady(hostID), let client = hostClient(hostID) else { return }
+        if computerHostStates[key]?.windowsLoading == true { return }
+        var comp = computerHostStates[key] ?? ComputerHostState()
+        comp.windowsLoading = true
+        computerHostStates[key] = comp
+        defer { computerHostStates[key]?.windowsLoading = false }
         do {
             let result = try await client.computerWindows()
-            computerWindows = result.windows
-            let watching = computerState?.watching ?? computerWatching
-            computerState = ComputerStatePayload(
+            var latest = computerHostStates[key] ?? ComputerHostState()
+            latest.windows = result.windows
+            let watching = latest.state?.watching ?? latest.watching
+            latest.state = ComputerStatePayload(
                 watching: watching,
                 mirrored: result.mirrored != nil,
                 window: result.mirrored,
                 permissions: result.permissions,
                 status: result.status
             )
-            if computerSelectedWindowID == nil, let mirrored = result.mirrored {
+            if latest.selectedWindowID == nil, let mirrored = result.mirrored {
                 // Show the desktop's current mirror; the user still taps to
                 // start watching, so opening the tab costs no bandwidth.
-                computerSelectedWindowID = mirrored.id
+                latest.selectedWindowID = mirrored.id
             }
+            computerHostStates[key] = latest
         } catch {
             setNotice(errorText(error))
         }
@@ -3966,26 +4290,30 @@ final class AppModel {
     /// Watches one window through this phone connection. The desktop keeps
     /// the shared mirror and re-encodes with the profile sent here.
     func watchComputer(windowID: UInt32) async {
-        guard connection.isReady else {
+        let hostID = effectiveToolHostID
+        let key = toolStateKey(for: hostID)
+        guard isHostReady(hostID) else {
             setNotice("未连接 Mac，无法观看窗口")
             return
         }
-        computerWatchGeneration += 1
-        let generation = computerWatchGeneration
-        computerSelectedWindowID = windowID
-        computerWatchDesired = true
-        computerResumeWindowID = nil
+        var comp = computerHostStates[key] ?? ComputerHostState()
+        comp.watchGeneration += 1
+        let generation = comp.watchGeneration
+        comp.selectedWindowID = windowID
+        comp.watchDesired = true
+        comp.resumeWindowID = nil
         // A new watch re-arms the encoder: the old picture belongs to the
         // previous stream, and seq may restart at 1.
-        computerFrame = nil
-        computerFrameAt = nil
-        computerWatchStartedAt = now()
-        computerFrameSeq = 0
-        let effective = await effectiveComputerProfile()
-        guard generation == computerWatchGeneration else { return }
-        guard let client = globalClient() else {
-            computerWatchDesired = false
-            computerWatching = false
+        comp.frame = nil
+        comp.frameAt = nil
+        comp.watchStartedAt = now()
+        comp.frameSeq = 0
+        computerHostStates[key] = comp
+        let effective = await effectiveComputerProfile(for: hostID)
+        guard computerHostStates[key]?.watchGeneration == generation else { return }
+        guard let client = hostClient(hostID) else {
+            computerHostStates[key]?.watchDesired = false
+            computerHostStates[key]?.watching = false
             return
         }
         do {
@@ -3995,13 +4323,13 @@ final class AppModel {
             )
             // A newer watch (or a teardown) already owns the stream; this
             // response describes intent that is no longer current.
-            guard generation == computerWatchGeneration else { return }
-            computerEffectiveProfile = effective
-            applyComputerState(state)
+            guard computerHostStates[key]?.watchGeneration == generation else { return }
+            computerHostStates[key]?.effectiveProfile = effective
+            applyComputerState(state, from: hostID)
         } catch {
-            guard generation == computerWatchGeneration else { return }
-            computerWatchDesired = false
-            computerWatching = false
+            guard computerHostStates[key]?.watchGeneration == generation else { return }
+            computerHostStates[key]?.watchDesired = false
+            computerHostStates[key]?.watching = false
             setNotice(errorText(error))
         }
     }
@@ -4016,15 +4344,21 @@ final class AppModel {
     /// always an IDR. Deliberately bypasses `unwatchComputer()` so the page
     /// keeps its watch intent and resume state.
     func refreshComputer() async {
-        guard connection.isReady, !computerWindowsLoading,
-              let client = globalClient() else { return }
+        let hostID = effectiveToolHostID
+        let key = toolStateKey(for: hostID)
+        guard isHostReady(hostID),
+              computerHostStates[key]?.windowsLoading != true,
+              let client = hostClient(hostID) else { return }
         await refreshComputerWindows()
-        guard connection.isReady, let windowID = computerSelectedWindowID else {
+        guard isHostReady(hostID),
+              let windowID = computerHostStates[key]?.selectedWindowID else {
             return
         }
         // Any watch response still in flight belongs to the stream being torn
         // down; it must not restore that stream after the teardown.
-        computerWatchGeneration += 1
+        var comp = computerHostStates[key] ?? ComputerHostState()
+        comp.watchGeneration += 1
+        computerHostStates[key] = comp
         try? await client.computerUnwatch()
         await watchComputer(windowID: windowID)
     }
@@ -4032,32 +4366,40 @@ final class AppModel {
     /// Stops this connection's stream. The desktop keeps the shared mirror
     /// when its own panel is showing it; the server owns that lease.
     func unwatchComputer() async {
-        if computerWatchDesired || computerWatching {
-            computerResumeWindowID = computerSelectedWindowID
+        let hostID = effectiveToolHostID
+        let key = toolStateKey(for: hostID)
+        var comp = computerHostStates[key] ?? ComputerHostState()
+        if comp.watchDesired || comp.watching {
+            comp.resumeWindowID = comp.selectedWindowID
         }
-        computerWatchDesired = false
-        computerWatching = false
-        computerState = computerState?.notWatching
+        comp.watchDesired = false
+        comp.watching = false
+        comp.state = comp.state?.notWatching
         // A watch response still in flight was for the stream being torn
         // down; it must not restore `watching` after this.
-        computerWatchGeneration += 1
+        comp.watchGeneration += 1
+        computerHostStates[key] = comp
         // A page that came back while this delayed leave was queued has
         // already started a newer watch. Yield once so that watch can claim
         // the flags, then skip the request instead of killing it.
         await Task.yield()
-        guard !computerWatchDesired, !computerWatching else {
-            computerResumeWindowID = nil
+        let current = computerHostStates[key]
+        guard current?.watchDesired != true, current?.watching != true else {
+            computerHostStates[key]?.resumeWindowID = nil
             return
         }
-        try? await globalClient()?.computerUnwatch()
+        try? await hostClient(hostID)?.computerUnwatch()
     }
 
     /// Re-arms a watch after reconnect while the page is still visible and
     /// the user had asked to watch before the drop.
     func resumeComputerWatch() async {
-        guard connection.isReady,
-              computerWatchDesired,
-              let windowID = computerSelectedWindowID else {
+        let hostID = effectiveToolHostID
+        let key = toolStateKey(for: hostID)
+        guard isHostReady(hostID),
+              let comp = computerHostStates[key],
+              comp.watchDesired,
+              let windowID = comp.selectedWindowID else {
             return
         }
         await watchComputer(windowID: windowID)
@@ -4067,22 +4409,24 @@ final class AppModel {
     /// watching (or one the desktop is still mirroring) per spec §11.1.
     func computerPageAppeared() async {
         await refreshComputerWindows()
-        guard connection.isReady else { return }
-        if computerWatchDesired, let windowID = computerSelectedWindowID {
+        let hostID = effectiveToolHostID
+        let key = toolStateKey(for: hostID)
+        guard isHostReady(hostID), let comp = computerHostStates[key] else { return }
+        if comp.watchDesired, let windowID = comp.selectedWindowID {
             await watchComputer(windowID: windowID)
             return
         }
-        if let windowID = computerResumeWindowID {
+        if let windowID = comp.resumeWindowID {
             // Returning after leaving/backgrounding: resume the window the
             // user had been watching. The desktop already dropped the shared
             // mirror on unwatch, so `mirrored` alone cannot identify it.
             await watchComputer(windowID: windowID)
             return
         }
-        if let selected = computerSelectedWindowID,
-           let mirrored = computerState?.window,
+        if let selected = comp.selectedWindowID,
+           let mirrored = comp.state?.window,
            mirrored.id == selected,
-           computerState?.mirrored == true {
+           comp.state?.mirrored == true {
             await watchComputer(windowID: selected)
         }
     }
@@ -4093,12 +4437,15 @@ final class AppModel {
         guard Self.computerProfiles.contains(value) else { return }
         computerProfile = value
         computerProfileManual = value != "auto"
-        computerEffectiveProfile = value
+        let key = activeToolKey
+        var comp = computerHostStates[key] ?? ComputerHostState()
+        comp.effectiveProfile = value
+        computerHostStates[key] = comp
         defaults.set(value, forKey: Self.computerProfileKey)
         defaults.set(computerProfileManual, forKey: Self.computerProfileManualKey)
-        guard computerWatchDesired,
-              connection.isReady,
-              let windowID = computerSelectedWindowID else {
+        guard comp.watchDesired,
+              toolHostReady,
+              let windowID = comp.selectedWindowID else {
             return
         }
         Task { [weak self] in
@@ -4112,7 +4459,7 @@ final class AppModel {
         button: String = "left",
         clicks: Int = 1
     ) async {
-        guard connection.isReady, let client = globalClient() else {
+        guard toolHostReady, let client = toolClient() else {
             setNotice("未连接 Mac，无法发送点击")
             return
         }
@@ -4134,7 +4481,7 @@ final class AppModel {
         dx: Double,
         dy: Double
     ) async {
-        guard connection.isReady, let client = globalClient() else { return }
+        guard toolHostReady, let client = toolClient() else { return }
         do {
             try await client.computerScroll(x: x, y: y, dx: dx, dy: dy)
         } catch {
@@ -4151,7 +4498,7 @@ final class AppModel {
             setNotice("一次最多输入 \(Self.computerTypeLimit) 字节")
             return false
         }
-        guard connection.isReady, let client = globalClient() else {
+        guard toolHostReady, let client = toolClient() else {
             setNotice("未连接 Mac，无法输入文字")
             return false
         }
@@ -4166,7 +4513,7 @@ final class AppModel {
 
     func sendComputerKeys(_ keys: [String]) async {
         guard !keys.isEmpty else { return }
-        guard connection.isReady, let client = globalClient() else {
+        guard toolHostReady, let client = toolClient() else {
             setNotice("未连接 Mac，无法发送按键")
             return
         }
@@ -4179,64 +4526,70 @@ final class AppModel {
 
     static let computerTypeLimit = 512
 
-    private func applyComputerState(_ payload: ComputerStatePayload) {
+    private func applyComputerState(_ payload: ComputerStatePayload, from hostID: String? = nil) {
+        let key = toolStateKey(for: hostID)
+        var comp = computerHostStates[key] ?? ComputerHostState()
         if let window = payload.window,
-           let selected = computerSelectedWindowID,
+           let selected = comp.selectedWindowID,
            selected != window.id {
             // The desktop or an MCP call switched the shared mirror; follow
             // it and wait for the new window's first frame.
-            computerFrame = nil
-            computerFrameSeq = 0
+            comp.frame = nil
+            comp.frameSeq = 0
         }
-        computerState = payload
-        computerWatching = payload.watching
+        comp.state = payload
+        comp.watching = payload.watching
         switch (payload.watching, payload.mirrored) {
         case (true, true):
             // The server confirms this connection is streaming, so keep the
             // intent even if a stale push raced the watch response.
-            computerWatchDesired = true
+            comp.watchDesired = true
         case (false, false):
             // Idle, or the state push that follows our own unwatch. Keep
-            // `computerResumeWindowID`: it tells a returning page which
-            // window to resume.
-            computerWatchDesired = false
+            // `resumeWindowID`: it tells a returning page which window to resume.
+            comp.watchDesired = false
         case (true, false):
             // Watching, but the desktop (or MCP) stopped the shared mirror.
             // Follow it instead of quietly starting the old window later.
-            computerWatchDesired = false
-            computerResumeWindowID = nil
-            computerWatching = false
+            comp.watchDesired = false
+            comp.resumeWindowID = nil
+            comp.watching = false
         case (false, true):
             // The desktop is mirroring for its own panel. Do not treat that
             // as this phone's watch.
-            computerWatchDesired = false
+            comp.watchDesired = false
         }
         if let window = payload.window {
-            computerSelectedWindowID = window.id
+            comp.selectedWindowID = window.id
         }
+        computerHostStates[key] = comp
     }
 
-    private func applyComputerFrame(_ event: ComputerFrameEvent) {
+    private func applyComputerFrame(_ event: ComputerFrameEvent, from hostID: String? = nil) {
+        let key = toolStateKey(for: hostID)
+        var comp = computerHostStates[key] ?? ComputerHostState()
         let header = event.header
-        guard header.seq > computerFrameSeq else { return }
-        computerFrameSeq = header.seq
-        computerFrameAt = now()
+        guard header.seq > comp.frameSeq else { return }
+        comp.frameSeq = header.seq
+        comp.frameAt = now()
         guard !header.isVideo else {
-            computerFrame = ComputerDisplayFrame(
+            comp.frame = ComputerDisplayFrame(
                 header: header,
                 image: nil,
                 data: event.data
             )
+            computerHostStates[key] = comp
             return
         }
+        computerHostStates[key] = comp
         let seq = header.seq
         let data = event.data
         Task { [weak self] in
             let image = await Task.detached(priority: .userInitiated) {
                 UIImage(data: data)
             }.value
-            guard let self, self.computerFrameSeq == seq, let image else { return }
-            self.computerFrame = ComputerDisplayFrame(
+            guard let self, self.computerHostStates[key]?.frameSeq == seq, let image else { return }
+            self.computerHostStates[key]?.frame = ComputerDisplayFrame(
                 header: header,
                 image: image,
                 data: data
@@ -4244,11 +4597,11 @@ final class AppModel {
         }
     }
 
-    private func effectiveComputerProfile() async -> String {
+    private func effectiveComputerProfile(for hostID: String? = nil) async -> String {
         guard computerProfile == "auto", !computerProfileManual else {
             return computerProfile
         }
-        guard let client = globalClient() else { return computerProfile }
+        guard let client = hostClient(hostID ?? effectiveToolHostID) else { return computerProfile }
         return await client.currentNetworkIsExpensive() ? "saver" : "auto"
     }
 
@@ -4432,12 +4785,7 @@ final class AppModel {
     }
 
     func projectTerminalClient(for projectID: String) -> (any JijmClientProtocol)? {
-        guard let pool else { return client }
-        let hostID = projectHostID(for: projectID)
-        if !hostID.isEmpty {
-            return pool.client(forHost: hostID)
-        }
-        return pool.readyClient() ?? pool.lastUsedClient()
+        projectClient(for: projectID)
     }
 
     func projectTerminal(projectID: String, address: String) -> ProjectTerminal? {

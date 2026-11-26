@@ -1496,10 +1496,39 @@ struct TerminalEventPayload: Decodable, Equatable, Sendable {
     }
 }
 
+struct ScreenCastCapability: Decodable, Equatable, Sendable {
+    let available: Bool
+    let canControl: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case available
+        case canControl = "can_control"
+    }
+}
+
+struct ScreenCastWindow: Decodable, Identifiable, Sendable {
+    let id: UInt32
+    let title: String
+    let owner: String
+
+    var label: String { title.isEmpty ? owner : "\(owner) · \(title)" }
+}
+
+struct ScreenCastInput: Encodable, Sendable {
+    let action: String
+    var x: Double? = nil
+    var y: Double? = nil
+    var dx: Double? = nil
+    var dy: Double? = nil
+    var text: String? = nil
+    var key: String? = nil
+}
+
 struct HelloEventPayload: Decodable, Equatable, Sendable {
     let serverVersion: String?
     let deviceName: String?
     let hosts: [String]?
+    let screenCast: ScreenCastCapability?
     /// Optional relay base and room for already-paired phones. A legacy
     /// desktop omits both.
     let relay: String?
@@ -1514,7 +1543,8 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         hosts: [String]? = nil,
         relay: String? = nil,
         room: String? = nil,
-        syncEpoch: String? = nil
+        syncEpoch: String? = nil,
+        screenCast: ScreenCastCapability? = nil
     ) {
         self.serverVersion = serverVersion
         self.deviceName = deviceName
@@ -1522,6 +1552,7 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         self.relay = relay
         self.room = room
         self.syncEpoch = syncEpoch
+        self.screenCast = screenCast
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1531,6 +1562,7 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         case relay
         case room
         case syncEpoch = "sync_epoch"
+        case screenCast = "screen_cast"
     }
 }
 
@@ -1561,6 +1593,63 @@ struct ChatSettingsEventPayload: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case settings
+        case chatID = "chat_id"
+    }
+}
+
+/// One question/answer turn inside a chat's ephemeral `/btw` floating side session.
+struct ChatBtwTurnPayload: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let question: String
+    let answer: String?
+    let tools: [String]?
+    let working: Bool
+    let error: String?
+
+    init(
+        id: String,
+        question: String,
+        answer: String? = nil,
+        tools: [String]? = nil,
+        working: Bool = false,
+        error: String? = nil
+    ) {
+        self.id = id
+        self.question = question
+        self.answer = answer
+        self.tools = tools
+        self.working = working
+        self.error = error
+    }
+}
+
+/// Host projection of one chat's ephemeral `/btw` side session.
+struct ChatBtwStatePayload: Codable, Equatable, Sendable {
+    let chatID: String
+    let version: UInt64?
+    let open: Bool
+    let working: Bool
+    let error: String?
+    let turns: [ChatBtwTurnPayload]
+
+    init(
+        chatID: String,
+        version: UInt64? = nil,
+        open: Bool,
+        working: Bool,
+        error: String? = nil,
+        turns: [ChatBtwTurnPayload] = []
+    ) {
+        self.chatID = chatID
+        self.version = version
+        self.open = open
+        self.working = working
+        self.error = error
+        self.turns = turns
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version, open, working, error, turns
         case chatID = "chat_id"
     }
 }

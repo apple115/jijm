@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	githubpkg "jijm/internal/github"
+	"jijm/internal/model"
 )
 
 func (a *App) openGitHubURL(c *ui.Context, raw string) {
@@ -231,7 +231,7 @@ func githubPopLabel(c *ui.Context, text string, count int) {
 	})
 }
 
-func (a *App) githubRepoPopoverRow(c *ui.Context, repo githubpkg.Repo) {
+func (a *App) githubRepoPopoverRow(c *ui.Context, repo model.Repo) {
 	t := c.Theme()
 	selected := samePath(repo.Path, a.github.selected.Path)
 	row := ui.ButtonBase(c).FillWidth().MinWidth(0).Height(34).Padding(0, 8).Radius(6).Gap(8).
@@ -408,7 +408,7 @@ func (a *App) githubPullRequestsView(c *ui.Context) {
 	}
 }
 
-func (a *App) githubPRCard(c *ui.Context, pr *githubpkg.PullRequest) {
+func (a *App) githubPRCard(c *ui.Context, pr *model.PullRequest) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Padding(12, 12, 0, 12).Children(func() {
 		card := ui.Column(c).FillWidth().Padding(11, 12).Gap(7).Radius(8).
@@ -447,7 +447,7 @@ func (a *App) githubPRCard(c *ui.Context, pr *githubpkg.PullRequest) {
 	})
 }
 
-func githubPRPillColor(t *ui.Theme, pr *githubpkg.PullRequest) ui.Color {
+func githubPRPillColor(t *ui.Theme, pr *model.PullRequest) ui.Color {
 	if pr == nil || pr.IsDraft {
 		return t.TextMuted
 	}
@@ -514,7 +514,7 @@ func (a *App) githubCheckSummaryRow(c *ui.Context) {
 	}
 }
 
-func (a *App) githubChecksView(c *ui.Context, pr *githubpkg.PullRequest) {
+func (a *App) githubChecksView(c *ui.Context, pr *model.PullRequest) {
 	if !a.github.checksOpen {
 		return
 	}
@@ -558,7 +558,7 @@ func (a *App) githubChecksView(c *ui.Context, pr *githubpkg.PullRequest) {
 	}
 }
 
-func (a *App) githubCheckRow(c *ui.Context, check githubpkg.Check) {
+func (a *App) githubCheckRow(c *ui.Context, check model.Check) {
 	t := c.Theme()
 	glyph, color := iconCheck, t.Success
 	switch check.Bucket {
@@ -618,7 +618,7 @@ func (a *App) githubActionsView(c *ui.Context) {
 	}
 }
 
-func (a *App) githubRunRow(c *ui.Context, run githubpkg.WorkflowRun) {
+func (a *App) githubRunRow(c *ui.Context, run model.WorkflowRun) {
 	t := c.Theme()
 	glyph, color := iconPlay, t.TextMuted
 	switch githubRunStatus(run) {
@@ -682,7 +682,7 @@ func (a *App) githubIssuesView(c *ui.Context) {
 	}
 }
 
-func (a *App) githubIssueRow(c *ui.Context, issue githubpkg.Issue) {
+func (a *App) githubIssueRow(c *ui.Context, issue model.Issue) {
 	t := c.Theme()
 	row := ui.ButtonBase(c).FillWidth().MinWidth(0).Padding(8, 12).Gap(8).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Label("github issue " + strconv.Itoa(issue.Number)).
@@ -991,7 +991,7 @@ func (a *App) githubAllReposView(c *ui.Context) {
 					}
 					return
 				}
-				remote, local := githubpkg.GroupRepos(filtered)
+				remote, local := model.GroupRepos(filtered)
 				a.githubRepoGroup(c, "GitHub", iconGithub, remote, a.github.selected.Path, a.selectGitHubRepo)
 				a.githubRepoGroup(c, "仅本地", iconRepo, local, a.github.selected.Path, a.selectGitHubRepo)
 				if len(remote) == 0 && len(local) == 0 {
@@ -1041,7 +1041,7 @@ func (a *App) githubAllReposHeader(c *ui.Context) {
 	})
 }
 
-func (a *App) githubRepoGroup(c *ui.Context, title string, glyph *ui.SVG, repos []githubpkg.Repo, selectedPath string, choose func(string)) {
+func (a *App) githubRepoGroup(c *ui.Context, title string, glyph *ui.SVG, repos []model.Repo, selectedPath string, choose func(string)) {
 	if len(repos) == 0 {
 		return
 	}

@@ -23,11 +23,12 @@ struct ComputerView: View {
     private var state: ComputerStatePayload? { model.computerState }
     private var frame: ComputerDisplayFrame? { model.computerFrame }
     private var selection: ComputerWindowPayload? { model.computerSelection }
-    private var connected: Bool { model.connection.isReady }
+    private var connected: Bool { model.toolHostReady }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            ToolHostBar()
             if !connected {
                 offlineBanner
             }
@@ -69,6 +70,9 @@ struct ComputerView: View {
                 scheduleUnwatch()
             }
         }
+        .onChange(of: model.effectiveToolHostID) { _, _ in
+            Task { await model.refreshComputerWindows() }
+        }
         .onChange(of: model.computerWatching) { _, watching in
             if watching {
                 startStaleTimer()
@@ -89,8 +93,8 @@ struct ComputerView: View {
                 Task { await model.refreshComputerWindows() }
             }
         }
-        .onChange(of: model.connection) { _, connection in
-            guard connection.isReady else { return }
+        .onChange(of: model.toolHostReady) { _, ready in
+            guard ready else { return }
             Task {
                 await model.refreshComputerWindows()
                 await model.resumeComputerWatch()
@@ -902,7 +906,7 @@ private struct ComputerWindowPicker: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    private var connected: Bool { model.connection.isReady }
+    private var connected: Bool { model.toolHostReady }
 
     var body: some View {
         VStack(spacing: 0) {

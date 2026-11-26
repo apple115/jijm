@@ -694,7 +694,7 @@ func TestProjectPathSaveRestartsTheBoundChat(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -817,7 +817,7 @@ func TestProjectPathChangeWhileStartingUsesTheNewCwdWhenReady(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 4)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return &fakeOrch{turns: make(chan string, 1)}, nil
 	}
@@ -863,7 +863,7 @@ func TestQueuedFlushChatRealignsToTheNewCwd(t *testing.T) {
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 4)
 	sessions := make(chan *fakeOrch, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		o := &fakeOrch{turns: make(chan string, 4)}
 		sessions <- o

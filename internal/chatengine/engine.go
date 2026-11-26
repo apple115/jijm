@@ -5,35 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+
+	"jijm/internal/model"
 )
 
-type ID string
+type ID = model.EngineID
 
 const (
-	Claude ID = "claude"
-	Agy    ID = "agy"
-	Codex  ID = "codex"
+	Claude = model.Claude
+	Agy    = model.Agy
+	Codex  = model.Codex
 )
-
-func (id ID) Name() string {
-	switch id {
-	case Agy:
-		return "agy"
-	case Codex:
-		return "Codex"
-	case Claude, "":
-		return "Claude Code"
-	default:
-		return string(id)
-	}
-}
-
-func (id ID) ErrorLabel() string {
-	if id == Claude || id == "" {
-		return "Claude"
-	}
-	return id.Name()
-}
 
 type Capabilities struct {
 	Images bool
@@ -89,12 +71,6 @@ type Session interface {
 	Close() error
 }
 
-// PermissionResponder is implemented by sessions that can bridge interactive
-// tool permission prompts to the host UI.
-type PermissionResponder interface {
-	DecidePermission(requestID int, allow bool) error
-}
-
 type Kind uint8
 
 const (
@@ -107,8 +83,6 @@ const (
 	TurnEnd
 	ModelList
 	ModelCurrent
-	PermissionRequest
-	PermissionExpired
 	Failure
 )
 
@@ -129,7 +103,6 @@ type Event struct {
 	Subagent   bool
 	ToolID     string
 	ToolName   string
-	RequestID  int
 	Model      string
 	Data       json.RawMessage
 	Structured json.RawMessage

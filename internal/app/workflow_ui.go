@@ -638,7 +638,7 @@ func (a *App) confirmDeleteView(c *ui.Context) {
 }
 
 // forgetChatPanels drops the view state that belongs to one chat before
-// its metadata is removed: folded tool groups, an attached terminal panel
+// its metadata is removed: transcript folds, an attached terminal panel
 // and the composer mirror. The sidecar itself is stopped by stopChat.
 func (a *App) forgetChatPanels(c *chatState) {
 	if c == nil {
@@ -649,6 +649,7 @@ func (a *App) forgetChatPanels(c *chatState) {
 		case ChatTool:
 			a.forgetToolFold(item.ID)
 		case ChatAssistant:
+			a.forgetToolFold(item.ID)
 			delete(a.fileMore, item.ID)
 		}
 	}

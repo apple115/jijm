@@ -499,7 +499,7 @@ func auditModelEffortPermission(t *testing.T) auditResult {
 	f.app.post = func(fn func()) { fn() }
 	started := make(chan claude.Options, 8)
 	oldStart := startSidecar
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return &auditSession{}, nil
 	}
@@ -1020,7 +1020,7 @@ func auditHeaderRestart(t *testing.T) auditResult {
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
 	started := make(chan struct{}, 4)
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		started <- struct{}{}
 		return nil, errors.New("audit fixture stops the sidecar")
 	}

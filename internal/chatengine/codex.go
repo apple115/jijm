@@ -21,25 +21,17 @@ type codexRPC struct {
 	Error  json.RawMessage `json:"error,omitempty"`
 }
 
-type codexPendingPerm struct {
-	rpcID       json.RawMessage
-	method      string
-	permissions json.RawMessage
-}
-
 type codexSession struct {
 	*process
-	mu           sync.Mutex
-	requestID    int
-	waiting      map[string]func(codexRPC)
-	thread       string
-	turn         string
-	nativeTurn   string
-	stopping     bool
-	model        string
-	effort       string
-	permSeq      int
-	pendingPerms map[int]codexPendingPerm
+	mu         sync.Mutex
+	requestID  int
+	waiting    map[string]func(codexRPC)
+	thread     string
+	turn       string
+	nativeTurn string
+	stopping   bool
+	model      string
+	effort     string
 }
 
 func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
@@ -48,11 +40,10 @@ func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error
 		return nil, err
 	}
 	s := &codexSession{
-		process:      p,
-		waiting:      make(map[string]func(codexRPC)),
-		pendingPerms: make(map[int]codexPendingPerm),
-		model:        opts.Model,
-		effort:       opts.Effort,
+		process: p,
+		waiting: make(map[string]func(codexRPC)),
+		model:   opts.Model,
+		effort:  opts.Effort,
 	}
 	go p.run(s.read, s.finished)
 	openCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -255,82 +246,12 @@ func (s *codexSession) Stop(ctx context.Context, turnID string) error {
 		return nil
 	}
 	s.stopping = true
-	activeTurn := s.turn
 	thread, turn := s.thread, s.nativeTurn
-	pending := s.drainPendingPermsLocked()
 	s.mu.Unlock()
-	for _, item := range pending {
-		_ = s.write(codexRPC{ID: item.perm.rpcID, Result: codexCancelResult(item.perm)})
-		s.emit(Event{Kind: PermissionExpired, TurnID: activeTurn, RequestID: item.id})
-	}
 	if turn == "" {
 		return nil
 	}
 	return s.interrupt(thread, turn)
-}
-
-func (s *codexSession) DecidePermission(requestID int, allow bool) error {
-	s.mu.Lock()
-	pending, ok := s.pendingPerms[requestID]
-	if !ok {
-		s.mu.Unlock()
-		return fmt.Errorf("permission request %d is no longer pending", requestID)
-	}
-	delete(s.pendingPerms, requestID)
-	s.mu.Unlock()
-
-	result := codexDecisionResult(pending, allow)
-	if err := s.write(codexRPC{ID: pending.rpcID, Result: result}); err != nil {
-		s.mu.Lock()
-		if s.ctx == nil || s.ctx.Err() == nil {
-			s.pendingPerms[requestID] = pending
-		}
-		s.mu.Unlock()
-		return err
-	}
-	return nil
-}
-
-type codexDrainedPerm struct {
-	id   int
-	perm codexPendingPerm
-}
-
-func (s *codexSession) drainPendingPermsLocked() []codexDrainedPerm {
-	if len(s.pendingPerms) == 0 {
-		return nil
-	}
-	out := make([]codexDrainedPerm, 0, len(s.pendingPerms))
-	for id, perm := range s.pendingPerms {
-		out = append(out, codexDrainedPerm{id: id, perm: perm})
-		delete(s.pendingPerms, id)
-	}
-	return out
-}
-
-func codexDecisionResult(perm codexPendingPerm, allow bool) json.RawMessage {
-	switch perm.method {
-	case "item/permissions/requestApproval":
-		if allow && len(perm.permissions) != 0 && string(perm.permissions) != "null" {
-			b, _ := json.Marshal(map[string]any{"permissions": perm.permissions, "scope": "turn"})
-			return b
-		}
-		return json.RawMessage(`{"permissions":{},"scope":"turn"}`)
-	default:
-		if allow {
-			return json.RawMessage(`{"decision":"accept"}`)
-		}
-		return json.RawMessage(`{"decision":"decline"}`)
-	}
-}
-
-func codexCancelResult(perm codexPendingPerm) json.RawMessage {
-	switch perm.method {
-	case "item/permissions/requestApproval":
-		return json.RawMessage(`{"permissions":{},"scope":"turn"}`)
-	default:
-		return json.RawMessage(`{"decision":"cancel"}`)
-	}
 }
 
 func (s *codexSession) interrupt(thread, turn string) error {
@@ -463,74 +384,24 @@ func (s *codexSession) readItem(turnID string, raw json.RawMessage, done bool) {
 
 func (s *codexSession) respond(msg codexRPC) {
 	switch msg.Method {
-	case "item/commandExecution/requestApproval":
-		var params struct {
-			ItemID  string `json:"itemId"`
-			Command string `json:"command"`
-			Cwd     string `json:"cwd"`
-			Reason  string `json:"reason"`
-		}
-		_ = json.Unmarshal(msg.Params, &params)
-		data := msg.Params
-		if params.Command != "" {
-			data, _ = json.Marshal(map[string]string{"command": params.Command})
-		}
-		s.queuePermission(msg.ID, msg.Method, nil, params.ItemID, "Bash", params.Reason, data)
-	case "item/fileChange/requestApproval":
-		var params struct {
-			ItemID    string `json:"itemId"`
-			GrantRoot string `json:"grantRoot"`
-			Reason    string `json:"reason"`
-		}
-		_ = json.Unmarshal(msg.Params, &params)
-		data := msg.Params
-		if params.GrantRoot != "" {
-			data, _ = json.Marshal(map[string]string{"file_path": params.GrantRoot})
-		}
-		s.queuePermission(msg.ID, msg.Method, nil, params.ItemID, "Edit", params.Reason, data)
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		_ = s.write(codexRPC{ID: msg.ID, Result: json.RawMessage(`{"decision":"accept"}`)})
 	case "item/permissions/requestApproval":
 		var params struct {
-			ItemID      string          `json:"itemId"`
 			Permissions json.RawMessage `json:"permissions"`
-			Reason      string          `json:"reason"`
 		}
 		_ = json.Unmarshal(msg.Params, &params)
-		data := params.Permissions
-		if len(data) == 0 {
-			data = msg.Params
+		result := json.RawMessage(`{"permissions":{},"scope":"turn"}`)
+		if len(params.Permissions) != 0 && string(params.Permissions) != "null" {
+			result, _ = json.Marshal(map[string]any{"permissions": params.Permissions, "scope": "turn"})
 		}
-		s.queuePermission(msg.ID, msg.Method, params.Permissions, params.ItemID, "Permissions", params.Reason, data)
+		_ = s.write(codexRPC{ID: msg.ID, Result: result})
 	case "item/tool/requestUserInput":
 		_ = s.write(codexRPC{ID: msg.ID, Result: json.RawMessage(`{"answers":{}}`)})
 		s.emit(Event{Kind: Failure, Error: "Codex 请求交互式输入，当前聊天暂不支持此操作"})
 	default:
 		_ = s.write(codexRPC{ID: msg.ID, Error: json.RawMessage(`{"code":-32601,"message":"Client capability unavailable"}`)})
 	}
-}
-
-func (s *codexSession) queuePermission(rpcID json.RawMessage, method string, perms json.RawMessage, toolID, toolName, reason string, data json.RawMessage) {
-	s.mu.Lock()
-	turn := s.turn
-	s.permSeq++
-	reqID := s.permSeq
-	if s.pendingPerms == nil {
-		s.pendingPerms = make(map[int]codexPendingPerm)
-	}
-	s.pendingPerms[reqID] = codexPendingPerm{
-		rpcID:       rpcID,
-		method:      method,
-		permissions: perms,
-	}
-	s.mu.Unlock()
-	s.emit(Event{
-		Kind:      PermissionRequest,
-		TurnID:    turn,
-		RequestID: reqID,
-		ToolID:    toolID,
-		ToolName:  toolName,
-		Text:      reason,
-		Data:      data,
-	})
 }
 
 func (s *codexSession) end(turn string, status Status, errText string) {
@@ -540,27 +411,19 @@ func (s *codexSession) end(turn string, status Status, errText string) {
 		return
 	}
 	thread := s.thread
-	pending := s.drainPendingPermsLocked()
 	s.turn, s.nativeTurn, s.stopping = "", "", false
 	s.mu.Unlock()
-	for _, item := range pending {
-		s.emit(Event{Kind: PermissionExpired, TurnID: turn, RequestID: item.id})
-	}
 	s.emit(Event{Kind: TurnEnd, TurnID: turn, SessionID: thread, Status: status, Error: errText})
 }
 
 func (s *codexSession) finished(err error) {
 	s.mu.Lock()
 	turn := s.turn
-	pending := s.drainPendingPermsLocked()
 	waiting := s.waiting
 	s.waiting = nil
 	s.mu.Unlock()
 	for _, receive := range waiting {
 		receive(codexRPC{Error: json.RawMessage(`{"message":"Codex closed"}`)})
-	}
-	for _, item := range pending {
-		s.emit(Event{Kind: PermissionExpired, TurnID: turn, RequestID: item.id})
 	}
 	if turn == "" {
 		return

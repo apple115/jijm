@@ -226,26 +226,6 @@ func (a *App) startChatDiagram(key diagramKey, code string, width float32, dark 
 	}))
 }
 
-// beginChatDiagramRender starts the page's render. Eval waits for the page's
-// promise, so it runs off the UI thread; the result comes back through
-// submit.
-func (a *App) beginChatDiagramRender(e *diagramEntry, code string, width float32, dark bool, font string) {
-	if a.stopping || e.started || e.pane == nil {
-		return
-	}
-	if cur := a.diagrams.entries[e.key]; cur != e {
-		return
-	}
-	e.started = true
-	ctx, cancel := context.WithTimeout(context.Background(), diagramTimeout)
-	js := diagramRenderJS(code, width, dark, font)
-	go func() {
-		defer cancel()
-		res, err := e.pane.EvalContext(ctx, js)
-		a.submit(func() { a.finishChatDiagram(e, res, err) })
-	}()
-}
-
 func (a *App) finishChatDiagram(e *diagramEntry, res any, err error) {
 	if a.stopping || a.diagrams.entries[e.key] != e {
 		return

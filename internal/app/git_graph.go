@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/git"
+	"jijm/internal/model"
 )
 
 // The history's tree is computed and drawn, not printed.
@@ -57,7 +57,7 @@ type gitGraphRow struct {
 //
 // No relation is inferred from the visible page or its order beyond what
 // each commit's own parent list says.
-func gitGraphLayout(commits []git.Commit) []gitGraphRow {
+func gitGraphLayout(commits []model.Commit) []gitGraphRow {
 	lanes := make([]string, 0, 8)
 	rows := make([]gitGraphRow, len(commits))
 

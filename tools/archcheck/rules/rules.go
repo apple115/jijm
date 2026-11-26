@@ -38,6 +38,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/blobstore":  LayerDomain,
 	"jijm/internal/bot":        LayerDomain,
 	"jijm/internal/memory":     LayerDomain,
+	"jijm/internal/model":      LayerDomain,
 
 	// L1: UseCase / business core (mygo-free; UI shell asks it for data)
 	"jijm/internal/core": LayerUseCase,
@@ -56,6 +57,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/platform":   LayerInfra,
 	"jijm/internal/localstore": LayerInfra,
 	"jijm/internal/mobilehost": LayerInfra,
+	"jijm/internal/screencast": LayerInfra,
 
 	// L3: Delivery / Wiring (entrypoints and GUI shell)
 	"jijm":                         LayerDelivery,

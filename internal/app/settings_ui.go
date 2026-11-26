@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -67,6 +68,23 @@ func (a *App) settingsView(c *ui.Context) {
 	a.pathPickerInSettings(c)
 }
 
+func (a *App) screenCastSettings(c *ui.Context) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	a.settingsFormRow(c, "screen cast permissions", "投屏", func() {
+		ui.Row(c).Gap(8).Children(func() {
+			if ui.Button(c, "录屏权限").Label("screen cast recording permission").Clicked() {
+				a.requestScreenRecording()
+			}
+			if ui.Button(c, "操控权限").Label("screen cast control permission").Clicked() {
+				a.requestScreenControl()
+			}
+		})
+		settingsFormHelp(c, "只允许通过局域网或 Tailscale 直连投屏")
+	})
+}
+
 // settingsMobile draws the mobile listener switch, status, port and the
 // entry to the pairing modal (spec 8.4).
 func (a *App) settingsMobile(c *ui.Context) {
@@ -128,6 +146,7 @@ func (a *App) settingsMobile(c *ui.Context) {
 						TextColor(t.Danger).FillWidth()
 				}
 			})
+			a.screenCastSettings(c)
 			settingsFormHelp(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开")
 		})
 

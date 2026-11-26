@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -171,14 +170,6 @@ func (o *MessageSession) RefreshModels() {
 	if session, ok := o.session.(*codexSession); ok {
 		session.loadModels()
 	}
-}
-
-func (o *MessageSession) DecidePermission(requestID int, allow bool) error {
-	responder, ok := o.session.(PermissionResponder)
-	if !ok {
-		return errors.New("当前引擎不支持权限决定")
-	}
-	return responder.DecidePermission(requestID, allow)
 }
 
 func (o *MessageSession) Close() error {
@@ -421,24 +412,6 @@ func (o *MessageSession) translate(event Event) []claude.Message {
 			return nil
 		}
 		return []claude.Message{{Type: "model", Model: event.Model}}
-	case PermissionRequest:
-		toolID := engineToolID(event.TurnID, event.ToolID)
-		payload, _ := json.Marshal(map[string]any{
-			"tool_name":   event.ToolName,
-			"tool_use_id": toolID,
-			"input":       event.Data,
-			"note":        event.Text,
-		})
-		return []claude.Message{{
-			Type:      "permission_request",
-			RequestID: event.RequestID,
-			Payload:   payload,
-		}}
-	case PermissionExpired:
-		return []claude.Message{{
-			Type:      "permission_expired",
-			RequestID: event.RequestID,
-		}}
 	case Failure:
 		return []claude.Message{{Type: "error", Scope: "engine_notice", Error: event.Error}}
 	}

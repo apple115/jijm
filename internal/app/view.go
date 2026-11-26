@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/chatengine"
+	"jijm/internal/model"
 )
 
 // View is the window's only view. It speaks in layout and icons: text is
@@ -501,10 +501,14 @@ func (a *App) composerHostLabel(chat *chatState) (string, string) {
 	return name, "在 " + name + " 上运行"
 }
 
-// assistantMessage is the orchestrator's Markdown. It is data, so it is
-// the one place long prose is allowed. Pictures the reply names are drawn
-// under the text as bounded thumbnails (chat_images.go).
+// assistantMessage renders replies as Markdown and folds compaction drafts.
+// Pictures the reply names are drawn under the text as bounded thumbnails
+// (chat_images.go).
 func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
+	if isContextSummary(item.Text, a.itemStreaming(item)) {
+		machineGuide(c, func() { a.contextSummaryRow(c, item) })
+		return
+	}
 	origin := a.messageFileOrigin(item)
 	dirs, remote := []string{origin.Target.Root}, origin.Target.On != "" || origin.Err != ""
 	ui.Row(c).Children(func() {
@@ -527,15 +531,14 @@ func machineGuide(c *ui.Context, fn func()) {
 		Children(fn)
 }
 
-// toolFoldKind names the transcript row owning a folded tool run: a
-// group of calls, a lone call, or the failure card a run with a failure
-// becomes.
+// toolFoldKind names the transcript row owning a fold.
 type toolFoldKind uint8
 
 const (
 	toolFoldGroup toolFoldKind = iota + 1
 	toolFoldLone
 	toolFoldFailure
+	toolFoldSummary
 )
 
 // toolFoldRef is the fold Escape closes: its row state key and the kind of
@@ -601,6 +604,8 @@ func toolFoldFooterLabel(key string, kind toolFoldKind) string {
 		name = "tool row"
 	case toolFoldFailure:
 		name = "tool failure"
+	case toolFoldSummary:
+		name = "context summary"
 	}
 	return "collapse " + name + " " + key
 }
@@ -1327,7 +1332,7 @@ func (a *App) composer(c *ui.Context) {
 			} else {
 				// The settings and host read as metadata beside the input.
 				showEngine := chat != nil && ChatRoleOf(chat.meta) == ChatRoleUser && !a.chatIsRemote(chat)
-				engineID := chatengine.Claude
+				engineID := model.Claude
 				if chat != nil {
 					engineID = chatEngineID(chat.meta)
 				}
@@ -1342,7 +1347,7 @@ func (a *App) composer(c *ui.Context) {
 					composerMetaDot(c)
 					a.composerEngineView(c, chat, box)
 				}
-				if engineID == chatengine.Codex {
+				if engineID == model.Codex {
 					iconButton(c, iconImage, "attach image", "添加图片", false, a.pickImages)
 				}
 			}

@@ -77,6 +77,7 @@ type runtimeSession struct {
 	sshClose        func()
 	sshPending      bool
 	botWait         *runtimeBotWait
+	replyAttention  *remote.ChatReplyAttention
 }
 
 type runtimePending struct {
@@ -90,8 +91,9 @@ type runtimePending struct {
 }
 
 type runtimeTurn struct {
-	pending runtimePending
-	exec    *core.ChatExecTurn
+	pending        runtimePending
+	exec           *core.ChatExecTurn
+	replyAttention *remote.ChatReplyAttention
 }
 
 type runtimeBotWait struct {
@@ -319,6 +321,7 @@ func (r *ChatRuntime) ListState() []ChatListState {
 			Working:         c.working || c.sending || c.starting,
 			PendingApproval: pendingPermission(c.items),
 			PendingQuestion: pendingQuestion(c.items),
+			ReplyAttention:  c.replyAttention,
 		})
 	}
 	return out
@@ -1128,7 +1131,7 @@ func (r *ChatRuntime) prompt(meta core.Chat) (string, string) {
 		snap := r.botSnapshot(meta, cwd)
 		prompt = core.BotSystemPrompt(snap, core.BotPromptScene{Instructions: snap.Bot.Instructions, MemoryCore: snap.MemoryCore})
 	} else if strings.TrimSpace(meta.ID) != "" {
-		prompt += core.ChatPrompt(meta)
+		prompt += core.ChatPrompt(meta) + core.ChatReplyAttentionPrompt
 	}
 	return prompt, cwd
 }
@@ -1348,6 +1351,9 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, m claude.Message) {
 	if m.IsError {
 		state = "error"
 		errText = runtimeErrorText(runtimeEngine(c.meta), m.Subtype, "", m.Errors)
+	}
+	if state == "done" && turn.replyAttention != nil && core.ChatRoleOf(c.meta) != core.ChatRoleBot {
+		c.replyAttention = turn.replyAttention
 	}
 	if state == "error" && turn.exec != nil && turn.exec.Attempt <= 1 && runtimeResumeFailure(c.meta.SessionID, errText) {
 		r.recoverExec(c, turn.exec)
@@ -2140,6 +2146,8 @@ func (r *ChatRuntime) applyEvent(c *runtimeSession, raw []byte) {
 		if json.Unmarshal(msg.Message.Content, &blocks) != nil {
 			return
 		}
+		var attention *remote.ChatReplyAttention
+		deliverable := c.turn != nil && !subagent
 		for i, block := range blocks {
 			switch block.Type {
 			case "text":
@@ -2158,9 +2166,18 @@ func (r *ChatRuntime) applyEvent(c *runtimeSession, raw []byte) {
 					}
 				}
 				r.appendAssistant(c, id, block.Text, subagent)
+				if deliverable && attention == nil {
+					if intent, docID := core.ParseChatReplyAttention(block.Text), c.docIDs[id]; intent.Kind != "" && docID != "" {
+						attention = &remote.ChatReplyAttention{ItemID: docID, Kind: intent.Kind, Summary: intent.Summary}
+					}
+				}
 			case "tool_use":
+				deliverable, attention = false, nil
 				r.appendTool(c, block.ID, block.Name, block.Input, subagent)
 			}
+		}
+		if c.turn != nil && !subagent {
+			c.turn.replyAttention = attention
 		}
 	case "user":
 		if msg.Message == nil {

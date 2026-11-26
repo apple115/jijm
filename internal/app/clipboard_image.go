@@ -38,30 +38,6 @@ func decodeClipboardImage(data []byte) (res clipboardImageResult, supported bool
 	return res, true
 }
 
-// attachClipboardImageData installs a clipboard picture under the same
-// limits as a picked file. It reports whether the bytes were a supported
-// picture, even one rejected: a picture is consumed whole, so binary bytes
-// never fall into the draft as text. The decode runs off the UI thread.
-func (a *App) attachClipboardImageData(data []byte) bool {
-	if len(data) == 0 {
-		return false
-	}
-	if _, ok := clipboardImageMime(data); !ok {
-		return false
-	}
-	chatID := a.activeChatID
-	go func() {
-		res, supported := decodeClipboardImage(data)
-		a.submit(func() {
-			if !supported || a.stopping || a.activeChatID != chatID {
-				return
-			}
-			a.installClipboardImage(res)
-		})
-	}()
-	return true
-}
-
 // installClipboardImage applies the composer limits to a decoded
 // pasteboard picture and turns it into a chip. It runs on the UI thread.
 func (a *App) installClipboardImage(res clipboardImageResult) {
@@ -124,38 +100,4 @@ func (a *App) pasteClipboardImageKey() {
 		return
 	}
 	a.readClipboardImageLater(nil)
-}
-
-// readClipboardImageLater tries the platform readers off the UI thread. One
-// read at a time is enough: a held Cmd+V must not spawn a helper per
-// repeat. onEmpty runs on the UI thread when nothing was found.
-func (a *App) readClipboardImageLater(onEmpty func()) {
-	if a.clipboardBusy || a.stopping {
-		return
-	}
-	a.clipboardBusy = true
-	chatID := a.activeChatID
-	go func() {
-		data, err := readClipboardImageFallbacks()
-		var res clipboardImageResult
-		supported := false
-		if err == nil && len(data) > 0 {
-			res, supported = decodeClipboardImage(data)
-		}
-		a.submit(func() {
-			a.clipboardBusy = false
-			if a.stopping || a.activeChatID != chatID {
-				return
-			}
-			if err != nil || len(data) == 0 {
-				if onEmpty != nil {
-					onEmpty()
-				}
-				return
-			}
-			if supported {
-				a.installClipboardImage(res)
-			}
-		})
-	}()
 }

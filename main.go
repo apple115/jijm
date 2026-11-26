@@ -14,6 +14,7 @@ import (
 
 	"jijm/internal/app"
 	"jijm/internal/hc"
+	"jijm/internal/platform"
 	"jijm/internal/sshlogs"
 )
 
@@ -43,6 +44,9 @@ func main() {
 	// Register before Run so notification clicks that launch the app also
 	// return to the originating chat, project or worker.
 	mygo.App.OnNotificationClick(shell.RevealNotification)
+	platform.RegisterNotificationActions(func(id, action string) {
+		mygo.RunOnMain(func() { shell.HandleNotificationAction(id, action) })
+	})
 
 	mygo.App.WhenReady(func() {
 		shell.StartDesktop(ctx, func() { openMainWindow(shell) })

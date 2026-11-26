@@ -98,7 +98,7 @@ func TestMultiHostE2E(t *testing.T) {
 	orch := &fakeOrch{turns: make(chan string, 16)}
 	oldStartSidecar := startSidecar
 	t.Cleanup(func() { startSidecar = oldStartSidecar })
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) { return orch, nil }
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) { return orch, nil }
 
 	hostApp.installChatExecutor(hostSvc)
 	addr, fingerprint, device := startAppBlobServer(t, hostApp)

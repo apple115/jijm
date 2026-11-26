@@ -181,50 +181,6 @@ func (a *App) loadChatImageDest(dest string, dirs []string) (ui.ImageSource, str
 	return nil, ""
 }
 
-func (a *App) startChatImageLoad(key, dest string, dirs []string) {
-	if a.chatImageLoading[key] {
-		return
-	}
-	if a.chatImageLoading == nil {
-		a.chatImageLoading = make(map[string]bool)
-	}
-	if a.chatImageSem == nil {
-		a.chatImageSem = make(chan struct{}, chatImageDecodeWorkers)
-	}
-	sem := a.chatImageSem
-	dirsCopy := append([]string(nil), dirs...)
-	a.chatImageLoading[key] = true
-	gen := a.chatImageGen
-	go func() {
-		sem <- struct{}{}
-		entry := loadChatImageOffThread(dest, dirsCopy)
-		<-sem
-		a.submit(func() { a.installChatImageLoad(key, gen, entry) })
-	}()
-}
-
-func (a *App) startChatImageRecheck(key, dest string, dirs []string, prev chatImageEntry) {
-	if a.chatImageLoading[key] {
-		return
-	}
-	if a.chatImageLoading == nil {
-		a.chatImageLoading = make(map[string]bool)
-	}
-	if a.chatImageSem == nil {
-		a.chatImageSem = make(chan struct{}, chatImageDecodeWorkers)
-	}
-	sem := a.chatImageSem
-	dirsCopy := append([]string(nil), dirs...)
-	a.chatImageLoading[key] = true
-	gen := a.chatImageGen
-	go func() {
-		sem <- struct{}{}
-		entry := recheckChatImageOffThread(dest, dirsCopy, prev)
-		<-sem
-		a.submit(func() { a.installChatImageLoad(key, gen, entry) })
-	}()
-}
-
 func loadChatImageOffThread(dest string, dirs []string) chatImageEntry {
 	now := time.Now()
 	path, size, mod, data, err := readChatImageRaw(dest, dirs)

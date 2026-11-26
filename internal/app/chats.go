@@ -6,15 +6,17 @@ import (
 	"time"
 
 	"jijm/internal/claude"
+	"jijm/internal/remote"
 )
 
 // chatState is one chat's runtime. All fields are plain data owned by the
 // UI thread; only orch is a live sidecar handle.
 type chatState struct {
-	contextUsage chatContextState
-	orchSSHLogs  bool
-	meta         Chat
-	items        []ChatItem
+	contextUsage   chatContextState
+	orchSSHLogs    bool
+	meta           Chat
+	items          []ChatItem
+	replyAttention *remote.ChatReplyAttention
 	// itemsRev moves whenever items or anything a list row renders from
 	// them changes. rowsMemo rebuilds only when it differs, so a frame that
 	// changes nothing reuses the previous rows (chat_rows.go).
@@ -23,7 +25,7 @@ type chatState struct {
 	touch        func()
 	facts        chatFacts
 	textParts    map[string]*chatTextParts
-	orch         claudeSession
+	orch         engineSession
 	orchErr      string
 	orchStarting bool
 	orchWorking  bool

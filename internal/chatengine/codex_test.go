@@ -181,14 +181,9 @@ done
 		t.Fatal(err)
 	}
 	defer session.Close()
-	responder, ok := session.(PermissionResponder)
-	if !ok {
-		t.Fatal("codex session does not implement PermissionResponder")
-	}
 	if err := session.Send(ctx, TurnInput{ID: "turn-1", Text: "run echo"}); err != nil {
 		t.Fatal(err)
 	}
-	var sawPerm bool
 	var final Event
 	for {
 		select {
@@ -197,19 +192,11 @@ done
 				t.Fatal("events closed before TurnEnd")
 			}
 			switch event.Kind {
-			case PermissionRequest:
-				if event.ToolName != "Bash" || event.Text != "run echo" || event.RequestID <= 0 {
-					t.Fatalf("unexpected permission event: %+v", event)
-				}
-				sawPerm = true
-				if err := responder.DecidePermission(event.RequestID, true); err != nil {
-					t.Fatal(err)
-				}
 			case TextFinal:
 				final = event
 			case TurnEnd:
-				if !sawPerm || final.Text != "hi" || event.Status != Completed {
-					t.Fatalf("sawPerm=%v final=%+v end=%+v", sawPerm, final, event)
+				if final.Text != "hi" || event.Status != Completed {
+					t.Fatalf("final=%+v end=%+v", final, event)
 				}
 				return
 			}

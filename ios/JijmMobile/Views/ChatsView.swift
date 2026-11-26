@@ -5,6 +5,7 @@ struct ChatsView: View {
     let onNewChat: (String) -> Void
     let onOpenBot: (String) -> Void
     let onOpenSettings: () -> Void
+    var onOpenScreenCast: (() -> Void)? = nil
 
     @State private var filter: ChatFilter = .bots
     @State private var searchText = ""
@@ -421,6 +422,19 @@ struct ChatsView: View {
                 .accessibilityIdentifier("chats.title")
 
             Spacer(minLength: 8)
+
+            if model.screenCastHostID != nil, let onOpenScreenCast {
+                Button(action: onOpenScreenCast) {
+                    Image(systemName: "display")
+                        .font(.system(size: 17))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chats.screenCast")
+                .accessibilityLabel("投屏")
+            }
 
             Button {
                 onOpenSettings()

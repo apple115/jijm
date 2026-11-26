@@ -184,6 +184,42 @@ func (s *fakeStore) ImportSnapshot(docID string, data json.RawMessage) error {
 	return nil
 }
 
+func (s *fakeStore) MergeSnapshot(docID string, data json.RawMessage) (doc.VV, error) {
+	if s.gone[docID] {
+		return nil, fmt.Errorf("fake: %w: %s", localsync.ErrDocDeleted, docID)
+	}
+	d, err := newFakeDoc(docID)
+	if err != nil {
+		return nil, err
+	}
+	local := s.docs[docID]
+	if d.ws != nil {
+		w := doc.NewWorkspace(testWorkspaceID, 0)
+		if err := json.Unmarshal(data, w); err != nil {
+			return nil, fmt.Errorf("fake: decode workspace snapshot: %w", err)
+		}
+		if local != nil && local.ws != nil {
+			w.OverlayLocalState(local.ws)
+			w.VV = w.VV.Union(local.ws.VV)
+		}
+		d.ws = w
+	} else {
+		c := doc.NewChatDoc(strings.TrimPrefix(docID, "chat-"))
+		if err := json.Unmarshal(data, c); err != nil {
+			return nil, fmt.Errorf("fake: decode chat snapshot: %w", err)
+		}
+		if local != nil && local.chat != nil {
+			c.OverlayLocalState(local.chat)
+			c.VV = c.VV.Union(local.chat.VV)
+		}
+		d.chat = c
+	}
+	d.floor = cloneVV(d.vv())
+	d.log = nil
+	s.docs[docID] = d
+	return cloneVV(d.vv()), nil
+}
+
 func (s *fakeStore) Docs() ([]string, error) {
 	ids := make([]string, 0, len(s.docs))
 	for id := range s.docs {
@@ -295,8 +331,12 @@ func chatOp(t *testing.T, chatID, device string, seq uint64, ms int64, typ strin
 	return op
 }
 
-func newEngine(store *fakeStore, device string) *localsync.Engine {
+func newEngine(store localsync.Store, device string) *localsync.Engine {
 	return localsync.New(store, testWorkspaceID, device)
+}
+
+type plainStore struct {
+	localsync.Store
 }
 
 func message(t *testing.T, typ string, payload any) localsync.Message {

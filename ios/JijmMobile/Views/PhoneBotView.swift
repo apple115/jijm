@@ -25,6 +25,7 @@ struct PhoneBotView: View {
     @State private var nextAttachmentNumber = 1
     @State private var photoPickerItems: [PhotosPickerItem] = []
     @State private var isSending = false
+    @State private var showStopConfirm = false
     @FocusState private var composerFocused: Bool
     /// Rows older than the first page the person asked to see. Reset when the
     /// selected bot changes, so every entry starts at the newest page.
@@ -652,6 +653,26 @@ struct PhoneBotView: View {
                     isEnabled: !isSending
                 )
 
+                if let botChatID, model.loadedChatTurnRunning(botChatID) {
+                    Button {
+                        showStopConfirm = true
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.danger)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.raise, in: Circle())
+                            .overlay {
+                                Circle().strokeBorder(Theme.line, lineWidth: 0.5)
+                            }
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("bot.composer.stop")
+                    .accessibilityLabel("中断运行")
+                    .padding(.bottom, 5)
+                }
+
                 Button(action: send) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 15, weight: .semibold))
@@ -674,6 +695,16 @@ struct PhoneBotView: View {
             .padding(.bottom, 8)
         }
         .background(Theme.background)
+        .alert("中断这次运行？", isPresented: $showStopConfirm) {
+            Button("中断运行", role: .destructive) {
+                if let botChatID {
+                    Task { await model.interruptChat(chatID: botChatID) }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("host 上正在运行的这一轮会被中断。")
+        }
     }
 
     private var composerPlaceholder: String {

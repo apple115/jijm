@@ -91,3 +91,47 @@ func chatImageErrReason(err error, remote bool) string {
 		return "无法解码图片"
 	}
 }
+
+func (a *App) startChatImageLoad(key, dest string, dirs []string) {
+	if a.chatImageLoading[key] {
+		return
+	}
+	if a.chatImageLoading == nil {
+		a.chatImageLoading = make(map[string]bool)
+	}
+	if a.chatImageSem == nil {
+		a.chatImageSem = make(chan struct{}, chatImageDecodeWorkers)
+	}
+	sem := a.chatImageSem
+	dirsCopy := append([]string(nil), dirs...)
+	a.chatImageLoading[key] = true
+	gen := a.chatImageGen
+	go func() {
+		sem <- struct{}{}
+		entry := loadChatImageOffThread(dest, dirsCopy)
+		<-sem
+		a.submit(func() { a.installChatImageLoad(key, gen, entry) })
+	}()
+}
+
+func (a *App) startChatImageRecheck(key, dest string, dirs []string, prev chatImageEntry) {
+	if a.chatImageLoading[key] {
+		return
+	}
+	if a.chatImageLoading == nil {
+		a.chatImageLoading = make(map[string]bool)
+	}
+	if a.chatImageSem == nil {
+		a.chatImageSem = make(chan struct{}, chatImageDecodeWorkers)
+	}
+	sem := a.chatImageSem
+	dirsCopy := append([]string(nil), dirs...)
+	a.chatImageLoading[key] = true
+	gen := a.chatImageGen
+	go func() {
+		sem <- struct{}{}
+		entry := recheckChatImageOffThread(dest, dirsCopy, prev)
+		<-sem
+		a.submit(func() { a.installChatImageLoad(key, gen, entry) })
+	}()
+}

@@ -19,8 +19,8 @@ struct PadRootView: View {
     }
 
     private var currentRun: Run? {
-        guard let runID = currentChat?.runID else { return nil }
-        return model.runs.first { $0.id == runID }
+        guard let chat = currentChat, let runID = chat.runID else { return nil }
+        return model.run(id: runID, chatID: chat.id)
     }
 
     private var selectedTool: PadTool? {
@@ -29,7 +29,8 @@ struct PadRootView: View {
     }
 
     private var activeTool: PadTool? {
-        guard let tool = selectedTool, let chat = currentChat else { return nil }
+        guard let tool = selectedTool, let chat = currentChat,
+              tool != .computer || model.screenCastHostID != nil else { return nil }
         return tool.isAvailable(projectID: chat.projectID, hasRun: currentRun != nil)
             ? tool
             : nil

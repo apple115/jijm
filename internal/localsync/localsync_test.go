@@ -629,11 +629,8 @@ func TestSnapshotImportRaceReturnsAck(t *testing.T) {
 	}
 }
 
-// TestBothCompactedDivergenceIsTyped covers the recovery limit: when both
-// peers compacted after divergent writes, neither snapshot covers the other
-// and neither op log can serve the missing delta. The attempt must return the
-// typed divergence error immediately instead of acking forever.
-func TestBothCompactedDivergenceIsTyped(t *testing.T) {
+func bothCompactedWorkspaceStores(t *testing.T) (*fakeStore, *fakeStore) {
+	t.Helper()
 	aStore := newFakeStore()
 	aStore.apply(t,
 		workspaceOp(t, "dev-a", 1, 1000, "project.upsert", map[string]any{
@@ -655,9 +652,18 @@ func TestBothCompactedDivergenceIsTyped(t *testing.T) {
 		}),
 	)
 	bStore.compact("workspace", doc.VV{"dev-b": 2})
+	return aStore, bStore
+}
 
+// TestBothCompactedDivergenceIsTyped covers the recovery limit for a store
+// that cannot merge snapshots: when both peers compacted after divergent
+// writes, neither snapshot covers the other, neither op log can serve the
+// missing delta, and the attempt must return the typed divergence error
+// immediately instead of acking forever.
+func TestBothCompactedDivergenceIsTyped(t *testing.T) {
+	aStore, bStore := bothCompactedWorkspaceStores(t)
 	a := newEngine(aStore, "dev-a")
-	b := newEngine(bStore, "dev-b")
+	b := newEngine(plainStore{Store: bStore}, "dev-b")
 
 	// A serves its snapshot for B's vector. One handling step must report the
 	// divergence; there is no op either side can still send.
@@ -680,6 +686,111 @@ func TestBothCompactedDivergenceIsTyped(t *testing.T) {
 	if bStore.workspace().Projects["pb"].Name != "beta two" {
 		t.Fatal("divergent snapshot changed the receiver's own project")
 	}
+}
+
+func TestBothCompactedWorkspaceSnapshotsMerge(t *testing.T) {
+	aStore, bStore := bothCompactedWorkspaceStores(t)
+	a := newEngine(aStore, "dev-a")
+	b := newEngine(bStore, "dev-b")
+
+	out := handle(t, a, message(t, localsync.TypePull, localsync.Pull{
+		Doc: "workspace", VV: bStore.vv("workspace"),
+	}))
+	if len(out) != 1 || out[0].Type != localsync.TypeSnapshot {
+		t.Fatalf("pull response = %v, want one snapshot", messageTypes(out))
+	}
+	replies := handle(t, b, out[0])
+	if len(replies) != 1 || replies[0].Type != localsync.TypeAck {
+		t.Fatalf("merged snapshot response = %v, want one ack", messageTypes(replies))
+	}
+	want := doc.VV{"dev-a": 2, "dev-b": 2}
+	if ack := decode[localsync.Ack](t, replies[0]); !sameVV(ack.VV, want) {
+		t.Fatalf("merge ack vv = %v, want %v", ack.VV, want)
+	}
+	if !sameVV(bStore.vv("workspace"), want) {
+		t.Fatalf("merge did not keep the union vv: %v", bStore.vv("workspace"))
+	}
+	ws := bStore.workspace()
+	if got := ws.Projects["pa"]; got == nil || got.Name != "alpha two" {
+		t.Fatalf("merged pa = %+v, want the sender's alpha two", got)
+	}
+	if got := ws.Projects["pb"]; got == nil || got.Name != "beta two" {
+		t.Fatalf("merged pb = %+v, want the receiver's beta two", got)
+	}
+}
+
+func TestBothCompactedWorkspaceConverges(t *testing.T) {
+	aStore, bStore := bothCompactedWorkspaceStores(t)
+	a := newEngine(aStore, "dev-a")
+	b := newEngine(bStore, "dev-b")
+
+	data, vv, err := aStore.Snapshot("workspace")
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	replies := handle(t, b, message(t, localsync.TypeSnapshot, localsync.Snapshot{
+		Doc: "workspace", VV: vv, Data: data,
+	}))
+	if len(replies) != 1 || replies[0].Type != localsync.TypeAck {
+		t.Fatalf("merged snapshot response = %v, want one ack", messageTypes(replies))
+	}
+
+	pullDoc(t, b, a, aStore, "workspace")
+
+	assertWorkspaceConverged(t, aStore.workspace().Snapshot(), bStore.workspace().Snapshot())
+}
+
+func TestBothCompactedChatSnapshotsMerge(t *testing.T) {
+	aStore := newFakeStore()
+	aStore.apply(t,
+		chatOp(t, "c1", "dev-a", 1, 1000, "item.add", map[string]any{
+			"id": "m1", "kind": "user", "author": "dev-a", "created_ms": int64(1000),
+		}),
+		chatOp(t, "c1", "dev-a", 2, 1001, "item.text", map[string]any{
+			"id": "m1", "text": "hello from a",
+		}),
+	)
+	aStore.compact("chat-c1", doc.VV{"dev-a": 2})
+
+	bStore := newFakeStore()
+	bStore.apply(t,
+		chatOp(t, "c1", "dev-b", 1, 2000, "item.add", map[string]any{
+			"id": "m2", "kind": "user", "author": "dev-b", "created_ms": int64(2000),
+		}),
+		chatOp(t, "c1", "dev-b", 2, 2001, "item.text", map[string]any{
+			"id": "m2", "text": "hello from b",
+		}),
+	)
+	bStore.compact("chat-c1", doc.VV{"dev-b": 2})
+
+	a := newEngine(aStore, "dev-a")
+	b := newEngine(bStore, "dev-b")
+
+	data, vv, err := aStore.Snapshot("chat-c1")
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	replies := handle(t, b, message(t, localsync.TypeSnapshot, localsync.Snapshot{
+		Doc: "chat-c1", VV: vv, Data: data,
+	}))
+	if len(replies) != 1 || replies[0].Type != localsync.TypeAck {
+		t.Fatalf("merged chat snapshot response = %v, want one ack", messageTypes(replies))
+	}
+	want := doc.VV{"dev-a": 2, "dev-b": 2}
+	if ack := decode[localsync.Ack](t, replies[0]); !sameVV(ack.VV, want) {
+		t.Fatalf("merge ack vv = %v, want %v", ack.VV, want)
+	}
+	chat := bStore.chat("c1")
+	if got := chat.Items["m1"]; got == nil || got.MaterializedText() != "hello from a" {
+		t.Fatalf("merged m1 = %+v, want the sender's item", got)
+	}
+	if got := chat.Items["m2"]; got == nil || got.MaterializedText() != "hello from b" {
+		t.Fatalf("merged m2 = %+v, want the receiver's item", got)
+	}
+
+	pullDoc(t, b, a, aStore, "chat-c1")
+
+	assertChatsConverged(t, aStore, bStore)
 }
 
 // TestDeletedDocumentIsAcked covers a chat tombstoned on this device while a

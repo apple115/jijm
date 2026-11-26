@@ -6,8 +6,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/chatengine"
 )
 
 // composerKey is called only through OnTextKey. k sees text typed in the
@@ -365,7 +363,7 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 		if s.effortOpen {
 			s.modelOpen, s.permissionOpen, s.engineOpen = false, false, false
 			s.dismissSlash(a.draft)
-			if !chat.modelsLoaded && chatEngineID(chat.meta) == chatengine.Codex {
+			if !chat.modelsLoaded && isCodexChat(chat.meta) {
 				a.loadComposerModels(chat)
 			}
 			s.effortCursor = 0
@@ -385,7 +383,7 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 			Width(min(220, box.Bounds().W)).Padding(6).Radius(10).Background(t.Background).
 			BorderWidth(0.5).BorderColor(t.Border).Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
 		panel.Children(func() {
-			if chatEngineID(chat.meta) == chatengine.Codex && !chat.modelsLoaded && a.composerModelsFailure(chat) == "" {
+			if isCodexChat(chat.meta) && !chat.modelsLoaded && a.composerModelsFailure(chat) == "" {
 				ui.Row(c).Padding(10).Children(func() { a.spinner(c, "composer efforts", t.TextMuted) })
 				return
 			}

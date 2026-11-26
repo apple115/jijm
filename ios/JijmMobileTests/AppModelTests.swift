@@ -22,6 +22,9 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var answeredQuestions: [(chatID: String, permissionID: Int, answers: [String: String])] = []
     var interrupted: [String] = []
     var interruptedChatIDs: [String] = []
+    var btwSent: [(chatID: String, text: String)] = []
+    var interruptedBtwChatIDs: [String] = []
+    var closedBtwChatIDs: [String] = []
     var sentKeys: [(runID: String, keys: [String])] = []
     var watched: [String] = []
     var unwatched = 0
@@ -201,6 +204,30 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
             throw nextError
         }
         interruptedChatIDs.append(chatID)
+    }
+
+    func sendChatBtw(chatID: String, text: String) async throws {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        btwSent.append((chatID: chatID, text: text))
+    }
+
+    func interruptChatBtw(chatID: String) async throws {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        interruptedBtwChatIDs.append(chatID)
+    }
+
+    func closeChatBtw(chatID: String) async throws {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        closedBtwChatIDs.append(chatID)
     }
 
     func sendKeys(runID: String, keys: [String]) async throws {
@@ -4025,6 +4052,77 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(diskSnap.projects.count, 5)
         XCTAssertEqual(diskSnap.chats["c-49"]?.title, "Chat 49")
         XCTAssertTrue(diskSnap.chats["c-new"]?.deleted == true)
+    }
+
+    func testParseBtwCommandVariants() {
+        XCTAssertEqual(AppModel.parseBtwCommand("hello").matched, false)
+        XCTAssertEqual(AppModel.parseBtwCommand("/btws foo").matched, false)
+
+        let bare = AppModel.parseBtwCommand("/btw")
+        XCTAssertTrue(bare.matched)
+        XCTAssertEqual(bare.question, "")
+
+        let spaced = AppModel.parseBtwCommand("  /btw   why did it fail?  ")
+        XCTAssertTrue(spaced.matched)
+        XCTAssertEqual(spaced.question, "why did it fail?")
+
+        let multiline = AppModel.parseBtwCommand("/btw\ncheck line 42")
+        XCTAssertTrue(multiline.matched)
+        XCTAssertEqual(multiline.question, "check line 42")
+    }
+
+    func testSendBtwRoutesToBtwAndSupportsInterruptAndClose() async {
+        model.handle(.state(.ready))
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "c1", title: "Chat", updatedMS: 1)
+        ])))
+
+        let sent = await model.send("/btw what changed?", chatID: "c1")
+        XCTAssertTrue(sent)
+        XCTAssertEqual(fake.btwSent.count, 1)
+        XCTAssertEqual(fake.btwSent.first?.chatID, "c1")
+        XCTAssertEqual(fake.btwSent.first?.text, "what changed?")
+        XCTAssertTrue(fake.sent.isEmpty)
+
+        model.handle(.chatBtw(ChatBtwStatePayload(
+            chatID: "c1",
+            version: 1,
+            open: true,
+            working: true,
+            turns: [ChatBtwTurnPayload(id: "t1", question: "what changed?", working: true)]
+        )))
+        XCTAssertEqual(model.chatBtw(for: "c1")?.open, true)
+        XCTAssertEqual(model.chatBtw(for: "c1")?.working, true)
+
+        await model.interruptChatBtw(chatID: "c1")
+        XCTAssertEqual(fake.interruptedBtwChatIDs, ["c1"])
+
+        await model.closeChatBtw(chatID: "c1")
+        XCTAssertEqual(fake.closedBtwChatIDs, ["c1"])
+        XCTAssertNil(model.chatBtw(for: "c1"))
+    }
+
+    func testMultiHostShellAndComputerStatesStayIsolated() async throws {
+        let fleet = try makeTwoHostFleet()
+        let poolModel = AppModel(pool: fleet.pool, docs: docs)
+
+        await poolModel.selectToolHost(fleet.studio.hostKey)
+        poolModel.handle(.shell(ShellTextPayload(
+            state: "connected", status: "运行中", host: "Studio", text: "studio-out"
+        )), from: fleet.studio.hostKey)
+        poolModel.handle(.shell(ShellTextPayload(
+            state: "connected", status: "运行中", host: "VPS", text: "vps-out"
+        )), from: fleet.vps.hostKey)
+
+        XCTAssertEqual(poolModel.shellText, "studio-out")
+        XCTAssertEqual(poolModel.shellStatus?.host, "Studio")
+
+        await poolModel.selectToolHost(fleet.vps.hostKey)
+        XCTAssertEqual(poolModel.shellText, "vps-out")
+        XCTAssertEqual(poolModel.shellStatus?.host, "VPS")
+
+        await poolModel.selectToolHost(fleet.studio.hostKey)
+        XCTAssertEqual(poolModel.shellText, "studio-out")
     }
 }
 

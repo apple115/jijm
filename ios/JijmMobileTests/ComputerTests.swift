@@ -1,9 +1,36 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import XCTest
 @testable import JijmMobile
 
 final class ComputerProtocolTests: XCTestCase {
+    func testScreenCastCapabilitySeparatesPlaybackAndInput() throws {
+        let viewer = Data(#"{"screen_cast":{"available":true,"can_control":false}}"#.utf8)
+        let controlling = Data(#"{"screen_cast":{"available":true,"can_control":true}}"#.utf8)
+        let legacy = Data(#"{"server_version":"old"}"#.utf8)
+        let decoder = JSONDecoder()
+        XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: viewer).screenCast?.available, true)
+        XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: viewer).screenCast?.canControl, false)
+        XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: controlling).screenCast?.canControl, true)
+        XCTAssertNil(try decoder.decode(HelloEventPayload.self, from: legacy).screenCast)
+    }
+
+    @MainActor
+    func testScreenCastKeyframeReachesDisplayLayer() async throws {
+        // 64-by-64 H.264 frame containing SPS, PPS and one IDR.
+        let payload = try XCTUnwrap(Data(base64Encoded: "ABZnQsAK2hCbARAAAAMAEAAAAwAo8SJqAARozg/IAAAAH2WIhDoRigACGPHAAED2OAAIeUnJyddddddddddddeA="))
+        let layer = AVSampleBufferDisplayLayer()
+        let displayed = expectation(description: "decoded frame enqueued")
+        let renderer = ComputerVideoRenderer(layer: layer) { displayed.fulfill() }
+        defer { renderer.stop() }
+        renderer.enqueue(
+            ComputerFrameHeaderPayload(seq: 1, width: 64, height: 64, mediaType: "video/h264", keyframe: true),
+            data: payload
+        )
+        await fulfillment(of: [displayed], timeout: 3)
+    }
+
     func testWindowsResultDecodesAndFallsBackToDefaults() throws {
         let json = """
         {

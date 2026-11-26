@@ -183,6 +183,47 @@ func TestSidebarRemoteBoundProjectShowsHostName(t *testing.T) {
 	}
 }
 
+func TestSidebarProjectChatOmitsSharedHost(t *testing.T) {
+	settingsFile(t)
+	const otherHostID = "cccccccccccccccc"
+	a := New("")
+	a.remoteHosts = settingsHostManagerForTest(t,
+		testRemoteHostRecord(remoteHostTestID, "workspace"), testRemoteHostRecord(otherHostID, "builder"))
+	a.projects = []Project{{ID: "work", Name: "Work", HostID: remoteHostTestID, Path: "/srv/work"}}
+	a.projectsLoaded = true
+	now := time.Now()
+	chats := []struct {
+		title, projectID, hostID string
+		age                      time.Duration
+		want                     string
+	}{
+		{"Project chat", "work", remoteHostTestID, 8*time.Minute + 30*time.Second, "8m"},
+		{"Other host chat", "work", otherHostID, 30*time.Minute + 30*time.Second, "builder · 30m"},
+		{"Standalone chat", "", remoteHostTestID, 90 * time.Minute, "workspace · 1h"},
+	}
+	for _, tc := range chats {
+		chat := newChatState(tc.title, tc.projectID)
+		chat.meta.HostID = tc.hostID
+		chat.meta.Updated = now.Add(-tc.age).UnixMilli()
+		a.chats = append(a.chats, chat)
+	}
+	tt := ui.NewTester(a.View, 1100, 720)
+	for _, width := range []float32{defaultSidebarWidth, minSidebarWidth} {
+		a.sidebarWidth = width
+		tt.Frame()
+		for _, tc := range chats {
+			row := requireSidebarRect(t, tt, "chat row "+tc.title)
+			label, ok := tt.Find(tc.want)
+			if !ok || label.Y < row.Y || label.Y+label.H > row.Y+row.H {
+				t.Errorf("sidebar width %g: %q does not show %q in its row: %q", width, tc.title, tc.want, tt.Texts())
+			}
+		}
+		if tt.HasText("workspace · 8m") {
+			t.Errorf("sidebar width %g: the project chat repeats the host name", width)
+		}
+	}
+}
+
 // TestSidebarUnpairedRemoteProjectSaysSo is the dead-binding signal: Work's
 // host id survived a reinstall but is gone from hosts.json, so its row must
 // say 未配对 beside the name. A project on the paired live host keeps the

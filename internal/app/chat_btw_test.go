@@ -83,7 +83,7 @@ func TestChatBtwForkFollowUpEscapeAndInsert(t *testing.T) {
 	var starts int
 	var gotOpts claude.Options
 	fakeSess := newFakeBtwSession()
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		starts++
 		gotOpts = opts
 		return fakeSess, nil

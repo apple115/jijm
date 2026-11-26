@@ -118,6 +118,10 @@ struct ChangedFile: Identifiable, Hashable {
 
 struct Run: Identifiable, Hashable {
     let id: String // terminal id, e.g. "t7"
+    /// The host that owns this run. Terminal ids are numbered per host, so
+    /// `id` alone is not unique across hosts; every run-scoped call routes by
+    /// this host.
+    var hostID: String = ""
     var name: String
     var project: String
     var projectID: String = ""
@@ -136,6 +140,8 @@ struct Run: Identifiable, Hashable {
     var createdMS: Int64 = 0
 
     var terminalID: String { id }
+    /// Unique across hosts.
+    var key: String { hostID.isEmpty ? id : hostID + "\u{1F}" + id }
     var accessibilitySlug: String { "terminal-\(id.dropFirst())" }
     var additions: Int { changedFiles.reduce(0) { $0 + $1.additions } }
     var deletions: Int { changedFiles.reduce(0) { $0 + $1.deletions } }

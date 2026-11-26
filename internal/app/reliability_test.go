@@ -136,14 +136,13 @@ func TestBackgroundChatExitToasts(t *testing.T) {
 	}
 }
 
-func TestNotifyKeyIncludesLostAndRemovedState(t *testing.T) {
+func TestNotifyKeyOnlyTracksWorkerBlockers(t *testing.T) {
 	if key := notifyKey(Run{Terminal: "t1", Turn: 3, Status: "done"}); key != "" {
 		t.Fatalf("done key %q, want none", key)
 	}
-	for _, status := range []string{"lost", "removed"} {
-		key := notifyKey(Run{Terminal: "t1", Turn: 3, Status: status})
-		if want := "t1|3|" + status; key != want {
-			t.Fatalf("%s key %q, want %q", status, key, want)
+	for _, status := range []string{"error", "lost", "removed"} {
+		if key := notifyKey(Run{Terminal: "t1", Turn: 3, Status: status}); key != "" {
+			t.Fatalf("%s key %q, want none", status, key)
 		}
 	}
 }
@@ -175,7 +174,7 @@ func TestStartChatOrchestratorSendsStderrToTheLog(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -212,7 +211,7 @@ func TestForceRestartReplacesALiveSidecar(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	restarted := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		restarted <- opts
 		return nil, errors.New("stub start")
 	}
@@ -250,7 +249,7 @@ func TestResumeFailureKeepsTheOldIDUntilANewSession(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	starts := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		starts <- opts
 		if opts.Resume != "" {
 			return nil, errors.New("No conversation found with session ID: " + opts.Resume)
@@ -333,7 +332,7 @@ func TestDeletedProjectRefreshesEveryChatSidecar(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	restarted := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		restarted <- opts
 		return nil, errors.New("stub start")
 	}
@@ -382,7 +381,7 @@ func TestSelectChatRefreshesAStaleSidecar(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	restarted := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		restarted <- opts
 		return nil, errors.New("stub start")
 	}
@@ -614,7 +613,7 @@ func TestRestartDuringAFlushKeepsThePendingTurns(t *testing.T) {
 func TestForceRestartDuringASendKeepsTheMessage(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		return nil, errors.New("stub start")
 	}
 
@@ -1031,7 +1030,7 @@ func (f *flushTest) queue(texts ...string) {
 
 // replace swaps the chat to a new sidecar generation while the old flush is
 // still in flight.
-func (f *flushTest) replace(session claudeSession) {
+func (f *flushTest) replace(session engineSession) {
 	f.chat.generation++
 	f.chat.orch = session
 }

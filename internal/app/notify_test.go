@@ -12,7 +12,10 @@ import (
 	"github.com/egoist/mygo"
 
 	"jijm/internal/claude"
+	"jijm/internal/core"
 	"jijm/internal/hc"
+	"jijm/internal/platform"
+	"jijm/internal/remote"
 )
 
 type fakeNotifications struct {
@@ -99,7 +102,12 @@ func noNotificationPost(t *testing.T, posted <-chan func()) {
 }
 
 func finishNotificationTurn(a *App, c *chatState, id string, failed bool) {
-	a.onClaudeFor(c, claude.Message{Type: "event", Event: json.RawMessage(`{"type":"assistant","uuid":"` + id + `","message":{"content":[{"type":"text","text":"done"}]}}`)})
+	finishNotificationReply(a, c, id, "待验收：已修复登录，请检查重新登录。", failed)
+}
+
+func finishNotificationReply(a *App, c *chatState, id, reply string, failed bool) {
+	body, _ := json.Marshal(reply)
+	a.onClaudeFor(c, claude.Message{Type: "event", Event: json.RawMessage(`{"type":"assistant","uuid":"` + id + `","message":{"content":[{"type":"text","text":` + string(body) + `}]}}`)})
 	a.onClaudeFor(c, claude.Message{Type: "event", Event: json.RawMessage(`{"type":"result","uuid":"result-` + id + `"}`)})
 	a.onClaudeFor(c, claude.Message{Type: "turn_end", IsError: failed})
 }
@@ -108,10 +116,13 @@ func TestNotificationTurnRequiresLiveActivityAndDedupes(t *testing.T) {
 	a, fake, posted := notificationHarness(t)
 	c := a.active()
 	c.meta.Title, c.meta.ProjectID = "fix auth", "project1"
+	a.projects = []Project{{ID: "project1", Name: "Accounts"}}
 	// A stray end at startup and a historical projection do not count.
 	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
 	a.applySDKFor(c, json.RawMessage(`{"type":"result","uuid":"old"}`))
 	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+	noNotificationPost(t, posted)
+	finishNotificationReply(a, c, "answer", "普通回答", false)
 	noNotificationPost(t, posted)
 
 	finishNotificationTurn(a, c, "one", false)
@@ -121,17 +132,23 @@ func TestNotificationTurnRequiresLiveActivityAndDedupes(t *testing.T) {
 	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
 	noNotificationPost(t, posted)
 	_, shown := fake.snapshot()
-	if len(shown) != 1 || shown[0].Title != "jijm" || shown[0].Body != "fix auth" {
+	if len(shown) != 1 || shown[0].Title != "Accounts · 待验收" || shown[0].Body != "已修复登录，请检查重新登录。" {
 		t.Fatalf("turn notifications: %+v", shown)
 	}
-	if shown[0].ID != notificationID(notificationTarget{Chat: c.meta.ID, Project: "project1"}) {
+	if target, ok := parseNotificationTarget(shown[0].ID); !ok || target.Chat != c.meta.ID || target.Project != "project1" || target.Item == "" {
 		t.Fatalf("lost click destination: %+v", shown[0])
 	}
 	finishNotificationTurn(a, c, "two", true)
+	noNotificationPost(t, posted)
+	_, shown = fake.snapshot()
+	if len(shown) != 1 || c.orchWorking {
+		t.Fatalf("second turn: %+v, working=%v", shown, c.orchWorking)
+	}
+	finishNotificationReply(a, c, "blocker", "需要你处理：签名缺少证书，请选择一个签名身份。", false)
 	notificationPost(t, posted)
 	_, shown = fake.snapshot()
-	if len(shown) != 2 || shown[1].Title != "聊天出错" || c.orchWorking {
-		t.Fatalf("second turn: %+v, working=%v", shown, c.orchWorking)
+	if len(shown) != 2 || shown[1].Title != "Accounts · 需要你处理" || shown[1].Body != "签名缺少证书，请选择一个签名身份。" {
+		t.Fatalf("actionable blocker did not notify: %+v", shown)
 	}
 }
 
@@ -173,7 +190,7 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 			Data: json.RawMessage(`{"state":"` + state + `","msg":"allow bash?"}`)})
 	}
 	status(2, "working")
-	status(3, "done") // worker done is not news: the chat turn already notified
+	status(3, "done")
 	noNotificationPost(t, posted)
 	status(3, "done")    // duplicate sequence
 	status(2, "blocked") // stale event must not roll back the projection
@@ -185,15 +202,12 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 	notificationPost(t, posted)
 	status(8, "blocked")
 	status(9, "error")
-	notificationPost(t, posted)
 	a.applyEvent(hc.Event{Seq: 10, Type: "lost", Terminal: term.Address})
-	notificationPost(t, posted)
 	a.applyEvent(hc.Event{Seq: 11, Type: "removed", Terminal: term.Address})
-	notificationPost(t, posted)
 	a.applyEvent(hc.Event{Seq: 11, Type: "removed", Terminal: term.Address})
 	noNotificationPost(t, posted)
 	_, shown := fake.snapshot()
-	if len(shown) != 4 || !strings.Contains(shown[0].Title, "需要你处理") || !strings.Contains(shown[3].Body, "已移除") {
+	if len(shown) != 1 || !strings.Contains(shown[0].Title, "需要你处理") {
 		t.Fatalf("worker transitions: %+v", shown)
 	}
 	for _, want := range []string{"build", "box/t7", "allow bash?"} {
@@ -214,7 +228,7 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 	status(32, "blocked")
 	notificationPost(t, posted)
 	_, shown = fake.snapshot()
-	if len(shown) != 5 {
+	if len(shown) != 2 {
 		t.Fatalf("snapshots notified or live event missed: %+v", shown)
 	}
 }
@@ -239,6 +253,91 @@ func TestNotificationPermissionNeverPromptsFromAutomaticEvents(t *testing.T) {
 				t.Fatal("unavailable permission has no status warning")
 			}
 		})
+	}
+}
+
+func TestNotificationApprovalRoutesToTheExactLiveRequest(t *testing.T) {
+	a, fake, posted := notificationHarness(t)
+	c := a.active()
+	decisions := make(chan permissionDecisionCall, 2)
+	c.orch = &permissionSession{decisions: decisions}
+
+	for _, id := range []int{41, 42} {
+		a.onClaudeFor(c, claude.Message{Type: "permission_request", RequestID: id,
+			Payload: json.RawMessage(`{"tool_name":"Bash","input":{"command":"git status --short"}}`)})
+		notificationPost(t, posted)
+	}
+	_, shown := fake.snapshot()
+	first, firstOK := parseNotificationTarget(shown[0].ID)
+	second, secondOK := parseNotificationTarget(shown[1].ID)
+	if !firstOK || !secondOK || first.Approval == "" || second.Approval == "" || first.Item == second.Item {
+		t.Fatalf("approval notifications did not carry independent request tokens: %+v", shown)
+	}
+	if !strings.Contains(shown[1].Body, "git status --short") {
+		t.Fatalf("approval does not display the command: %+v", shown[1])
+	}
+	a.HandleNotificationAction(shown[1].ID, platform.NotificationAllowOnce)
+	notificationPost(t, posted)
+	if got := waitPermissionDecision(t, decisions); got != (permissionDecisionCall{requestID: 42, allow: true}) {
+		t.Fatalf("button answered the wrong request: %+v", got)
+	}
+	a.onClaudeFor(c, claude.Message{Type: "permission_expired", RequestID: 41})
+	a.HandleNotificationAction(shown[0].ID, platform.NotificationDeny)
+	notificationPost(t, posted)
+	if c.items[0].PermissionState != permissionExpired || c.items[1].PermissionState != permissionAllowed || len(a.notifications.prompts) != 0 {
+		t.Fatalf("button or expiry left a prompt in the wrong state: %+v", c.items)
+	}
+	select {
+	case got := <-decisions:
+		t.Fatalf("expired request was answered: %+v", got)
+	default:
+	}
+}
+
+func TestNotificationApprovalWithHiddenArgumentsOnlyOpensDetails(t *testing.T) {
+	a, fake, posted := notificationHarness(t)
+	c := a.active()
+	a.onClaudeFor(c, claude.Message{Type: "permission_request", RequestID: 41,
+		Payload: json.RawMessage(`{"tool_name":"Bash","input":{"command":"git status","cwd":"/private/secret"}}`)})
+	notificationPost(t, posted)
+	_, shown := fake.snapshot()
+	target, ok := parseNotificationTarget(shown[0].ID)
+	if !ok || target.Item == "" || target.Approval != "" || strings.Contains(shown[0].Body, "secret") {
+		t.Fatalf("unsafe notification leaked detail or exposed a button: %+v", shown)
+	}
+}
+
+func TestNotificationRemoteAttentionSeedsAndAnnouncesLiveChanges(t *testing.T) {
+	a, fake, posted := notificationHarness(t)
+	c := a.active()
+	c.meta.HostID = "remote-host"
+	l := &remoteChatLink{app: a, state: remoteChatOnline}
+	chat := remote.ChatSummary{ID: c.meta.ID, ReplyAttention: &remote.ChatReplyAttention{ItemID: "old", Kind: core.ChatReplyReview, Summary: "旧交付"}}
+	l.applyHostChats([]remote.ChatSummary{chat})
+	noNotificationPost(t, posted)
+	chat.ReplyAttention = &remote.ChatReplyAttention{ItemID: "review", Kind: core.ChatReplyReview, Summary: "已修复登录，请重试。"}
+	chat.Prompts = []remote.ChatPrompt{{ItemID: "prompt", Tool: "Bash"}}
+	l.applyHostChats([]remote.ChatSummary{chat})
+	notificationPost(t, posted)
+	notificationPost(t, posted)
+	l.applyHostChats([]remote.ChatSummary{chat})
+	noNotificationPost(t, posted)
+	_, shown := fake.snapshot()
+	items := map[string]string{}
+	for _, note := range shown {
+		target, _ := parseNotificationTarget(note.ID)
+		if target.Approval != "" {
+			t.Fatalf("remote notification offered an unverified approval: %+v", shown)
+		}
+		items[target.Item] = note.Body
+	}
+	if len(items) != 2 || items["review"] != chat.ReplyAttention.Summary || !strings.Contains(items["prompt"], "权限请求") {
+		t.Fatalf("unexpected remote notifications: %+v", shown)
+	}
+	chat.Prompts = nil
+	l.applyHostChats([]remote.ChatSummary{chat})
+	if len(a.notifications.prompts) != 0 {
+		t.Fatal("settled remote approval remained active")
 	}
 }
 
@@ -360,20 +459,6 @@ func TestNotificationClickWaitsForColdStartChat(t *testing.T) {
 	a.applyPendingReveal()
 	if a.activeChatID != "chat2" || a.selectedProjectID != "project2" || a.notifications.pending != nil {
 		t.Fatal("cold-start chat click was not applied")
-	}
-}
-
-func TestRunNotificationWordingFollowsStatus(t *testing.T) {
-	for _, tt := range []struct{ status, title, body string }{
-		{"blocked", "需要你处理", "被阻塞"},
-		{"error", "出错", "出错"},
-		{"lost", "断开", "已断开"},
-		{"removed", "移除", "已移除"},
-	} {
-		title, body := runNotification(Run{Terminal: "t7", Name: "build", Status: tt.status, StatusMsg: "why"})
-		if !strings.Contains(title, tt.title) || !strings.Contains(body, tt.body) || !strings.Contains(body, "t7") || !strings.Contains(body, "why") {
-			t.Errorf("%s: %q|%q", tt.status, title, body)
-		}
 	}
 }
 

@@ -217,7 +217,7 @@ func TestRebindActiveRemoteChatSwitchesLink(t *testing.T) {
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
 	started := make(chan struct{}, 1)
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		started <- struct{}{}
 		return &fakeOrch{}, nil
 	}

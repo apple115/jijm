@@ -181,8 +181,8 @@ func TestChatTitleNotificationsNameNewSession(t *testing.T) {
 		finishNotificationTurn(a, c, "one", false)
 		notificationPost(t, posted)
 		_, shown := fake.snapshot()
-		if len(shown) != 1 || shown[0].Body != "新会话" {
-			t.Fatalf("turn-end notification = %+v, want body 新会话", shown)
+		if len(shown) != 1 || shown[0].Body != "已修复登录，请检查重新登录。" {
+			t.Fatalf("turn-end notification = %+v, want the delivered result", shown)
 		}
 	})
 

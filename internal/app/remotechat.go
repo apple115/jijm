@@ -975,18 +975,48 @@ func (l *remoteChatLink) applyHostChats(chats []remote.ChatSummary) {
 	if l == nil {
 		return
 	}
-	if len(chats) == 0 {
-		l.hostChats = nil
-		return
-	}
+	live := l.hostChats != nil && l.State() == remoteChatOnline
 	next := make(map[string]remote.ChatSummary, len(chats))
 	for _, chat := range chats {
 		if chat.ID == "" {
 			continue
 		}
 		next[chat.ID] = chat
+		if live {
+			l.notifyHostChatAttention(l.hostChats[chat.ID], chat)
+		}
 	}
 	l.hostChats = next
+}
+
+func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSummary) {
+	c := l.app.chatByID(current.ID)
+	if c == nil || !l.app.chatIsRemote(c) || chatArchived(c) {
+		return
+	}
+	if reply := current.ReplyAttention; reply != nil && reply.ItemID != "" && reply.Summary != "" &&
+		(previous.ReplyAttention == nil || previous.ReplyAttention.ItemID != reply.ItemID) {
+		if status := notificationAttentionStatus(reply.Kind); status != "" {
+			l.app.notifyAttention(notificationTarget{Chat: current.ID, Project: current.ProjectID, Item: reply.ItemID}, "", status, reply.Summary)
+		}
+	}
+	old := make(map[string]bool, len(previous.Prompts))
+	for _, prompt := range previous.Prompts {
+		old[prompt.ItemID] = true
+	}
+	for _, prompt := range current.Prompts {
+		if !old[prompt.ItemID] {
+			tool := prompt.Tool
+			if prompt.Question {
+				tool = "AskUserQuestion"
+			}
+			l.app.notifyPromptCard(c, ChatItem{ID: prompt.ItemID, Kind: ChatPermission, ToolName: tool, PermissionState: permissionPending}, "")
+		}
+		delete(old, prompt.ItemID)
+	}
+	for itemID := range old {
+		l.app.dismissNotificationPrompt(c, ChatItem{ID: itemID})
+	}
 }
 
 // dispatchEvent delivers one event to a snapshot of the subscribers, so a
@@ -1018,6 +1048,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	if l.hasVersion && version <= l.version {
 		return
 	}
+	live := l.hasVersion && l.State() == remoteChatOnline
 	l.version, l.hasVersion = version, true
 	l.projectedChatID = chatID
 	l.snapshot = remote.ChatSnapshot{Version: version, Items: items, Truncated: truncated}
@@ -1041,6 +1072,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		kept := c.items[:0]
 		for _, row := range c.items {
 			if key := liveRowKey(row); rows[key] && !incoming[key] {
+				l.app.dismissNotificationPrompt(c, row)
 				continue
 			}
 			kept = append(kept, row)
@@ -1058,9 +1090,16 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		}
 		if index < 0 {
 			c.items = append(c.items, row)
-			continue
+		} else {
+			c.items[index] = mergeLiveRow(c.items[index], row)
 		}
-		c.items[index] = mergeLiveRow(c.items[index], row)
+		if row.Kind == ChatPermission {
+			if row.PermissionState != permissionPending {
+				l.app.dismissNotificationPrompt(c, row)
+			} else if live && !rows[liveRowKey(row)] {
+				l.app.notifyPromptCard(c, row, "")
+			}
+		}
 	}
 	if truncated {
 		if rows == nil {
@@ -1075,6 +1114,9 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	}
 	c.touchItems()
 	l.app.mirrorActive(c)
+	if target := l.app.notifications.pending; target != nil && target.Chat == chatID && target.Item != "" {
+		l.app.applyNotificationTarget()
+	}
 }
 
 // remoteRow projects one wire item into a chat row. The wire id is the row's

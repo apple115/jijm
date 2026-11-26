@@ -17,7 +17,7 @@ struct WorkbenchView: View {
 
     private var run: Run? {
         guard let runID = chat?.runID else { return nil }
-        return model.run(id: runID)
+        return model.run(id: runID, chatID: chat?.id ?? "")
     }
 
     /// The chat's project is authoritative; a run carries its own project id
@@ -89,9 +89,9 @@ struct WorkbenchView: View {
         .onAppear {
             segment = model.workbenchSegment(for: chatID)
         }
-        .task(id: run?.id) {
+        .task(id: run?.key) {
             guard let runID = run?.id else { return }
-            await model.watchTerminal(runID: runID)
+            await model.watchTerminal(runID: runID, hostID: run?.hostID)
         }
         .onDisappear {
             Task { await model.unwatchTerminal() }
@@ -231,7 +231,7 @@ struct RunTerminalPane: View {
             titleVisibility: .visible
         ) {
             Button("中断运行", role: .destructive) {
-                Task { await model.interrupt(runID: run.id) }
+                Task { await model.interrupt(runID: run.id, hostID: run.hostID) }
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -240,7 +240,7 @@ struct RunTerminalPane: View {
     }
 
     private func canInterrupt(_ run: Run) -> Bool {
-        (run.status == .running || run.status == .awaitingApproval) && model.connection.isReady
+        (run.status == .running || run.status == .awaitingApproval) && model.isHostReady(run.hostID)
     }
 
     // MARK: - Status & metadata
@@ -359,7 +359,7 @@ private struct FullScreenTerminal: View {
     /// Shortcut keys are meaningful only while the worker is live: a finished
     /// or unknown run has no terminal to type into.
     private var canSendKeys: Bool {
-        (run.status == .running || run.status == .awaitingApproval) && model.connection.isReady
+        (run.status == .running || run.status == .awaitingApproval) && model.isHostReady(run.hostID)
     }
 
     private struct ShortcutKey: Identifiable {
@@ -474,7 +474,7 @@ private struct FullScreenTerminal: View {
             HStack(spacing: 8) {
                 ForEach(Self.shortcutKeys) { key in
                     Button {
-                        Task { await model.sendKeys(runID: run.id, keys: [key.id]) }
+                        Task { await model.sendKeys(runID: run.id, hostID: run.hostID, keys: [key.id]) }
                     } label: {
                         Text(key.label)
                             .font(Theme.mono(12, weight: .medium))

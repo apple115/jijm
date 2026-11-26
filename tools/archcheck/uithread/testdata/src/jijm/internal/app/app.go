@@ -7,13 +7,16 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func badGoroutines(win *mygo.Window, el ui.Element) {
+var sharedElement = ui.Text("shared")
+var nestedElement = ui.Text("nested")
+
+func badWindowGoroutine(win *mygo.Window) {
 	go func() {
 		win.Focus() // want `uithread: goroutine must not call mygo.Window.Focus directly`
 	}()
-	go func() {
-		_ = el // want `uithread: goroutine must not reference ui.Element "el"`
-	}()
+}
+
+func badConstructGoroutine() {
 	go func() {
 		_ = ui.Text("hi") // want `uithread: goroutine must not construct or use ui.Element`
 	}()
@@ -29,15 +32,65 @@ func goodGoroutine(win *mygo.Window) {
 	}()
 }
 
-type App struct{}
-
-func (a *App) View(c *ui.Context) {
-	os.Stat("x") // want `uithread: UI thread must not call os.Stat directly`
-	a.render(c)
+func touchShared() {
+	_ = sharedElement // want `uithread: goroutine must not reference ui.Element "sharedElement"`
 }
 
-func offTheUIThread() {
-	os.Stat("y")
+func startNamed() {
+	go touchShared()
+}
+
+func (a *App) touchShared() {
+	_ = sharedElement // want `uithread: goroutine must not reference ui.Element "sharedElement"`
+}
+
+func startMethod() {
+	var a App
+	go a.touchShared()
+}
+
+func outer() { inner() }
+
+func inner() {
+	_ = nestedElement // want `uithread: goroutine must not reference ui.Element "nestedElement"`
+}
+
+func startNested() {
+	go outer()
+}
+
+func goodNamed(win *mygo.Window) {
+	win.Update(func() {
+		_ = ui.Text("ok")
+	})
+}
+
+func startGoodNamed(win *mygo.Window) {
+	go goodNamed(win)
+}
+
+func (a *App) startDesktop(win *mygo.Window) {
+	post := mygo.RunOnMain
+	if a.post != nil {
+		post = a.post
+	}
+	go func() {
+		post(func() {
+			win.Focus()
+			_ = ui.Text("ok")
+		})
+	}()
+}
+
+var drawLater = func(fn func()) { fn() }
+
+func (a *App) startNonMarshal(win *mygo.Window) {
+	run := drawLater
+	go func() {
+		run(func() {
+			win.Focus() // want `uithread: goroutine must not call mygo.Window.Focus directly`
+		})
+	}()
 }
 
 func (a *App) pathUpdate(win *mygo.Window) {
@@ -46,9 +99,6 @@ func (a *App) pathUpdate(win *mygo.Window) {
 	})
 }
 
-//archcheck:blocking
-func slowLookup() {}
-
-func (a *App) render(c *ui.Context) {
-	slowLookup() // want `uithread: UI thread must not call blocking:slowLookup directly`
+func offTheUIThread() {
+	os.Stat("y")
 }

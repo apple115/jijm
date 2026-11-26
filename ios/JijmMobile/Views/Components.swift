@@ -369,3 +369,41 @@ struct TerminalOutputText: View {
         }
     }
 }
+
+/// Picks the host the personal shell and computer mirror talk to. Hidden with
+/// a single host; every shell/computer call is scoped to the picked host.
+struct ToolHostBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.hostEntries.count > 1 {
+            HStack(spacing: 8) {
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 12))
+                Menu {
+                    ForEach(model.hostEntries) { host in
+                        Button {
+                            Task { await model.selectToolHost(host.id) }
+                        } label: {
+                            if host.id == model.effectiveToolHostID {
+                                Label(host.name, systemImage: "checkmark")
+                            } else {
+                                Text(host.name)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(model.hostEntries.first { $0.id == model.effectiveToolHostID }?.name ?? "选择 Mac")
+                        .font(.system(size: 13, weight: .medium))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10))
+                }
+                .accessibilityIdentifier("tool.hostPicker")
+                Spacer()
+            }
+            .foregroundStyle(Theme.faint)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+}

@@ -87,27 +87,6 @@ func (a *App) pickImages() {
 	a.pickImagesFor(a.activeChatID, win)
 }
 
-// pickImagesFor runs the picker off the UI thread for one chat. chatID is
-// captured when the click happens; the result is dropped if the person
-// moved to another chat while the dialog was open.
-func (a *App) pickImagesFor(chatID string, win *mygo.Window) {
-	go func() {
-		paths, err := pickImagePaths(win)
-		if err != nil {
-			a.submit(func() { a.notify("选择图片失败："+err.Error(), true) })
-			return
-		}
-		if len(paths) == 0 {
-			return
-		}
-		loads := make([]imageLoad, 0, len(paths))
-		for _, path := range paths {
-			loads = append(loads, readImagePath(path))
-		}
-		a.submit(func() { a.installPickedImages(chatID, loads) })
-	}()
-}
-
 // installPickedImages puts a dialog's answer into the chat that opened it.
 // A chat switch while the dialog was open discards the answer instead of
 // attaching it to a conversation the person did not choose it for.
@@ -291,11 +270,6 @@ type chatBlobImageLoad struct {
 	err     error
 }
 
-// runChatBlobImageLoad runs one store read and decode. Production runs it on
-// another goroutine; a test swaps in an inline runner so the path is
-// deterministic without sleeping.
-var runChatBlobImageLoad = func(fn func()) { go fn() }
-
 // noteRenderedChat records which chat the current frame draws. Switching
 // back to a chat retries its missing pictures once, and the generation bump
 // discards a load started before the switch, whose stale "missing" answer
@@ -333,28 +307,6 @@ func (a *App) chatBlobImage(blobID string) ui.ImageSource {
 	}
 	a.startChatBlobImageLoad(blobID)
 	return nil
-}
-
-// startChatBlobImageLoad reads and decodes one stored blob off the UI
-// thread. One load per id is in flight at a time; the cache write happens on
-// the UI thread, where ChatImage.Source may be handed to the view.
-func (a *App) startChatBlobImageLoad(blobID string) {
-	svc := a.localDocs
-	if svc == nil || a.chatBlobImageLoading[blobID] {
-		return
-	}
-	if a.chatBlobImageLoading == nil {
-		a.chatBlobImageLoading = make(map[string]bool)
-	}
-	a.chatBlobImageLoading[blobID] = true
-	gen := a.chatBlobImageGen
-	runChatBlobImageLoad(func() {
-		load := readChatBlobImage(svc, blobID)
-		a.submit(func() {
-			delete(a.chatBlobImageLoading, blobID)
-			a.installChatBlobImage(blobID, gen, load)
-		})
-	})
 }
 
 // readChatBlobImage reads and decodes one blob. It runs off the UI thread. A

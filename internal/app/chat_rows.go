@@ -242,13 +242,11 @@ func toolGroupStatus(tools []ChatItem) (running, failed, unknown bool) {
 	return s.result()
 }
 
-// chatToolKeys returns the keys of every tool row in items: a lone call's
-// own id, and a folded group's first id. The open-state map holds both, so
-// a cleared conversation drops each one.
-func chatToolKeys(items []ChatItem) map[string]bool {
+// chatFoldKeys returns item IDs that can own a transcript fold.
+func chatFoldKeys(items []ChatItem) map[string]bool {
 	keys := make(map[string]bool)
 	for _, item := range items {
-		if item.Kind == ChatTool && !item.Subagent {
+		if !item.Subagent && (item.Kind == ChatTool || (item.Kind == ChatAssistant && isContextSummary(item.Text, false))) {
 			keys[item.ID] = true
 		}
 	}
@@ -268,7 +266,7 @@ func assistantItemKeys(items []ChatItem) map[string]bool {
 }
 
 // pruneChatRowState drops row state for keys no chat's rows own any more:
-// folded tool groups and expanded assistant file lists. It looks across
+// transcript folds and expanded assistant file lists. It looks across
 // every chat so switching tabs keeps each row's state.
 func (a *App) pruneChatRowState() {
 	hasParts := false
@@ -281,18 +279,18 @@ func (a *App) pruneChatRowState() {
 	if len(a.toolGroups) == 0 && len(a.fileMore) == 0 && !hasParts {
 		return
 	}
-	liveTools := chatToolKeys(a.chat)
+	liveFolds := chatFoldKeys(a.chat)
 	liveAssistant := assistantItemKeys(a.chat)
 	for _, c := range a.chats {
-		for key := range chatToolKeys(c.items) {
-			liveTools[key] = true
+		for key := range chatFoldKeys(c.items) {
+			liveFolds[key] = true
 		}
 		for key := range assistantItemKeys(c.items) {
 			liveAssistant[key] = true
 		}
 	}
 	for key := range a.toolGroups {
-		if !liveTools[key] {
+		if !liveFolds[key] {
 			a.forgetToolFold(key)
 		}
 	}

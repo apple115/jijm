@@ -25,9 +25,9 @@ var (
 	ErrSnapshotUnsupported = errors.New("localsync: store does not support snapshot import")
 
 	// ErrSnapshotDiverged is returned when a snapshot does not cover the local
-	// vector and the local op log cannot produce the ops the sender lacks:
-	// both sides compacted the ops needed to merge. M3 does not merge
-	// divergent snapshots; the workspace must be reset or re-paired.
+	// vector, the local op log cannot produce the ops the sender lacks, and the
+	// Store does not implement SnapshotMerger. Both sides compacted the ops
+	// needed to merge, so the workspace must be reset or re-paired.
 	ErrSnapshotDiverged = errors.New("localsync: snapshots diverged; both sides compacted the ops needed to merge, reset or re-pair the workspace")
 )
 
@@ -81,6 +81,14 @@ type DocLister interface {
 // snapshot's version vector covers the local vector.
 type SnapshotImporter interface {
 	ImportSnapshot(docID string, data json.RawMessage) error
+}
+
+// SnapshotMerger is an optional Store capability. It merges a peer snapshot
+// into the local document even when neither side's version vector covers the
+// other, and returns the merged vector. The engine calls it only on the
+// divergence path, after both op logs proved unable to bridge the gap.
+type SnapshotMerger interface {
+	MergeSnapshot(docID string, data json.RawMessage) (doc.VV, error)
 }
 
 // Engine is one peer's protocol state. New panics on a nil store or empty
@@ -397,9 +405,24 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 			}
 			// The sender reports whether its log can still serve the ops we
 			// hold above its snapshot. When both sides compacted, neither can
-			// push the delta the other needs and no snapshot exchange can
-			// merge them.
+			// push the delta the other needs; only a store that can merge the
+			// snapshots recovers, and otherwise the divergence is terminal.
 			if !complete && !snap.SenderComplete {
+				if merger, ok := e.store.(SnapshotMerger); ok {
+					mergedVV, err := merger.MergeSnapshot(snap.Doc, snap.Data)
+					if docGone(err) {
+						return ackEmpty(snap.Doc)
+					}
+					if err != nil {
+						return nil, err
+					}
+					e.track(snap.Doc)
+					response, err := NewMessage(TypeAck, Ack{Doc: snap.Doc, VV: cloneVV(mergedVV)})
+					if err != nil {
+						return nil, err
+					}
+					return []Message{response}, nil
+				}
 				return nil, fmt.Errorf("%w: document %s snapshot %v, local %v",
 					ErrSnapshotDiverged, snap.Doc, snap.VV, localVV)
 			}

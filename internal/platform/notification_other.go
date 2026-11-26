@@ -9,3 +9,9 @@ import "context"
 func NotificationAuthorization(context.Context, bool) (NotificationAuth, error) {
 	return NotificationUnavailable, nil
 }
+
+func RegisterNotificationActions(func(string, string)) {}
+
+func ShowApprovalNotification(context.Context, string, string, string, string) (bool, error) {
+	return false, nil
+}

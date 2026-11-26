@@ -3,6 +3,7 @@ import SwiftUI
 struct PhoneRootView: View {
     @Environment(AppModel.self) private var model
     @State private var path: [AppRoute] = []
+    @State private var showScreenCast = false
     @State private var notifications = AttentionNotifications.shared
 
     var body: some View {
@@ -17,11 +18,21 @@ struct PhoneRootView: View {
                 },
                 onOpenSettings: {
                     path.append(.settings)
-                }
+                },
+                onOpenScreenCast: { showScreenCast = true }
             )
             .navigationDestination(for: AppRoute.self) { route in
                 destination(for: route)
             }
+        }
+        .fullScreenCover(isPresented: $showScreenCast) {
+            if let hostID = model.screenCastHostID {
+                ScreenCastView(hostID: hostID) { showScreenCast = false }
+                    .id(hostID)
+            }
+        }
+        .onChange(of: model.screenCastHostID) { _, id in
+            if id == nil { showScreenCast = false }
         }
         .tint(Theme.accent)
         .safeAreaInset(edge: .top, spacing: 0) {

@@ -6,10 +6,10 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"jijm/internal/git"
+	"jijm/internal/model"
 )
 
-func gitAuthor(commit git.Commit) string {
+func gitAuthor(commit model.Commit) string {
 	if commit.Email == "" {
 		return commit.Author
 	}
@@ -157,7 +157,7 @@ func gitDayCaption(c *ui.Context, label string) {
 // gitCommitInlinePatch is one commit's patch, opened under its log row. The
 // band names the author and the absolute time the log row shows only as an
 // age; the sections follow on the same quiet surface as a file's patch.
-func (a *App) gitCommitInlinePatch(c *ui.Context, commit git.Commit) {
+func (a *App) gitCommitInlinePatch(c *ui.Context, commit model.Commit) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Background(gitSubsurface(t)).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).

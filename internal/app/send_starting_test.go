@@ -25,7 +25,7 @@ func TestSendWhileSidecarStartingQueuesAndDeliversOnce(t *testing.T) {
 	t.Cleanup(func() { startSidecar = old })
 	gate := make(chan struct{})
 	orch := &fakeOrch{turns: make(chan string, 4)}
-	startSidecar = func(ctx context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(ctx context.Context, opts claude.Options) (engineSession, error) {
 		select {
 		case <-gate:
 		case <-ctx.Done():
@@ -79,7 +79,7 @@ func TestSendBeforeRunContextIsDeliveredByStart(t *testing.T) {
 	t.Cleanup(func() { startSidecar = old })
 	var starts int32
 	orch := &fakeOrch{turns: make(chan string, 4)}
-	startSidecar = func(ctx context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(ctx context.Context, opts claude.Options) (engineSession, error) {
 		atomic.AddInt32(&starts, 1)
 		return orch, nil
 	}

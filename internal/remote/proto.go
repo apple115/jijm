@@ -197,8 +197,10 @@ type ChatSummary struct {
 	// NeedsAnswer marks a pending permission row that asks structured
 	// questions, so the phone can say “需要你回答” instead of “待审批”.
 	// It is additive: older clients ignore it and older servers omit it.
-	NeedsAnswer bool     `json:"needs_answer,omitempty"`
-	RunIDs      []string `json:"run_ids"`
+	NeedsAnswer    bool                `json:"needs_answer,omitempty"`
+	ReplyAttention *ChatReplyAttention `json:"reply_attention,omitempty"`
+	Prompts        []ChatPrompt        `json:"prompts,omitempty"`
+	RunIDs         []string            `json:"run_ids"`
 	// Role is the chat's role: user, bot or work. It is additive: an older
 	// client ignores it, and an older host omits it, which reads as a user
 	// chat exactly as an unstored role does on the desktop.
@@ -207,6 +209,18 @@ type ChatSummary struct {
 	// for a user chat and for a host that predates the field.
 	BotID  string `json:"bot_id,omitempty"`
 	HostID string `json:"hostID,omitempty"`
+}
+
+type ChatReplyAttention struct {
+	Kind    string `json:"kind"`
+	ItemID  string `json:"item_id"`
+	Summary string `json:"summary"`
+}
+
+type ChatPrompt struct {
+	ItemID   string `json:"item_id"`
+	Tool     string `json:"tool"`
+	Question bool   `json:"question,omitempty"`
 }
 
 // RunSummary is one hc worker run.
@@ -1103,8 +1117,9 @@ type helloEvent struct {
 	// Domains names the panels this host serves. It is omitted when every
 	// domain this version defines is available; a same-version host with a
 	// missing domain clears that bit and the panel shows one disabled state.
-	Domains     uint32 `json:"domains,omitempty"`
-	ChatRestart *bool  `json:"chat_restart,omitempty"`
+	Domains     uint32                `json:"domains,omitempty"`
+	ChatRestart *bool                 `json:"chat_restart,omitempty"`
+	ScreenCast  *screenCastCapability `json:"screen_cast,omitempty"`
 	// SyncEpoch identifies this server process. A client echoes the epoch
 	// with its cached chat versions to resume with a delta; a different
 	// epoch means a restart and a full snapshot.
@@ -1123,13 +1138,14 @@ type noticeEvent struct {
 // Handshake lines (plaintext JSON inside TLS, before frames are encrypted).
 
 type helloMessage struct {
-	T          string       `json:"t"`
-	V          int          `json:"v"`
-	DeviceID   string       `json:"device_id"`
-	DeviceName string       `json:"device_name"`
-	CNonce     string       `json:"c_nonce"`
-	Proof      string       `json:"proof"`
-	Tunnel     *tunnelHello `json:"tunnel,omitempty"`
+	T          string           `json:"t"`
+	V          int              `json:"v"`
+	DeviceID   string           `json:"device_id"`
+	DeviceName string           `json:"device_name"`
+	CNonce     string           `json:"c_nonce"`
+	Proof      string           `json:"proof"`
+	Tunnel     *tunnelHello     `json:"tunnel,omitempty"`
+	ScreenCast *screenCastHello `json:"screen_cast,omitempty"`
 }
 
 type tunnelHello struct {

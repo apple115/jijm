@@ -64,15 +64,7 @@ func (a *App) loadBotAvatar(projectID, botID string) botAvatarEntry {
 		a.botAvatars.files[path] = e
 		return e
 	}
-	a.botAvatars.files[path] = botAvatarEntry{loading: true}
-	go func() {
-		e := botAvatarEntryFor(path)
-		a.submit(func() {
-			if cur, ok := a.botAvatars.files[path]; ok && cur.loading {
-				a.botAvatars.files[path] = e
-			}
-		})
-	}()
+	a.startBotAvatarLoad(path)
 	return botAvatarEntry{}
 }
 

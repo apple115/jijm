@@ -53,6 +53,7 @@ struct ChatView: View {
     /// The stop button asks before it reaches the host; the running turn is
     /// already working, so a mis-tap should not silently end it.
     @State private var showStopConfirm = false
+    @State private var showBtwSheet = false
     @FocusState private var composerFocused: Bool
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
@@ -72,7 +73,7 @@ struct ChatView: View {
     }
     private var run: Run? {
         guard let runID = chat?.runID else { return nil }
-        return model.run(id: runID)
+        return model.run(id: runID, chatID: chatID)
     }
 
     /// A chat kept read-only after another device deleted it. The thread is
@@ -270,6 +271,9 @@ struct ChatView: View {
             }
 
             if !isRetainedChat {
+                if let btw = model.chatBtw(for: chatID), btw.open {
+                    btwBanner(btw)
+                }
                 composer
             }
             }
@@ -370,6 +374,10 @@ struct ChatView: View {
         .onChange(of: chatID) { _, _ in
             dictation.cancel()
         }
+        .sheet(isPresented: $showBtwSheet) {
+            ChatBtwSheet(chatID: chatID)
+                .jijmNoticeBanner()
+        }
         .task {
             await model.openChat(chatID)
         }
@@ -383,6 +391,81 @@ struct ChatView: View {
     }
 
     // MARK: - Title
+
+    private func btwBanner(_ btw: ChatBtwStatePayload) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                showBtwSheet = true
+            } label: {
+                HStack(spacing: 8) {
+                    Text("/btw")
+                        .font(Theme.mono(11, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.accentSoft, in: Capsule())
+
+                    if btw.working {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+
+                    Text(btw.turns.last?.question ?? "临时旁白")
+                        .font(Theme.text(12, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+
+                    if btw.turns.count > 1 {
+                        Text("\(btw.turns.count) 轮")
+                            .font(Theme.text(11))
+                            .foregroundStyle(Theme.muted)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.btw.open")
+
+            if btw.working {
+                Button {
+                    Task { await model.interruptChatBtw(chatID: chatID) }
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.danger)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.raise, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.btw.stop")
+                .accessibilityLabel("中断 /btw")
+            }
+
+            Button {
+                Task { await model.closeChatBtw(chatID: chatID) }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.btw.close")
+            .accessibilityLabel("关闭 /btw")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.line, lineWidth: 1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+    }
 
     @ViewBuilder
     private var chatTitlePill: some View {
@@ -738,7 +821,7 @@ struct ChatView: View {
             )
 
         case .runCard(let runID):
-            if let cardRun = model.run(id: runID) {
+            if let cardRun = model.run(id: runID, chatID: chatID) {
                 if isRetainedChat {
                     RunCard(run: cardRun)
                         .accessibilityIdentifier("chat.run.card")
@@ -2557,5 +2640,183 @@ private struct ComposerHeightPreferenceKey: PreferenceKey {
 
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
+    }
+}
+
+private struct ChatBtwSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let chatID: String
+
+    @State private var followUp = ""
+    @State private var isSending = false
+
+    private var btw: ChatBtwStatePayload? {
+        model.chatBtw(for: chatID)
+    }
+
+    private var canSend: Bool {
+        !isSending && !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        if let btw {
+                            if let err = btw.error, !err.isEmpty {
+                                Text(err)
+                                    .font(Theme.text(12))
+                                    .foregroundStyle(Theme.danger)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            ForEach(btw.turns) { turn in
+                                turnView(turn)
+                            }
+                        } else {
+                            Text("临时旁白已关闭")
+                                .font(Theme.text(13))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.top, 24)
+                        }
+                    }
+                    .padding(16)
+                }
+
+                Hairline()
+
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField("继续追问 /btw…", text: $followUp, axis: .vertical)
+                        .font(Theme.text(14))
+                        .lineLimit(1...4)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Theme.line, lineWidth: 1)
+                        }
+
+                    if btw?.working == true {
+                        Button {
+                            Task { await model.interruptChatBtw(chatID: chatID) }
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.danger)
+                                .frame(width: 36, height: 36)
+                                .background(Theme.raise, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chat.btw.sheet.stop")
+                        .accessibilityLabel("中断 /btw")
+                    }
+
+                    Button {
+                        sendFollowUp()
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(canSend ? .white : Theme.faint)
+                            .frame(width: 36, height: 36)
+                            .background(canSend ? Theme.accent : Theme.raise, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .accessibilityIdentifier("chat.btw.sheet.send")
+                    .accessibilityLabel("发送 /btw")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Theme.background)
+            }
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle("/btw 旁白")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭会话") {
+                        Task {
+                            await model.closeChatBtw(chatID: chatID)
+                            dismiss()
+                        }
+                    }
+                    .foregroundStyle(Theme.danger)
+                    .accessibilityIdentifier("chat.btw.sheet.closeSession")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("收起") {
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("chat.btw.sheet.dismiss")
+                }
+            }
+        }
+    }
+
+    private func turnView(_ turn: ChatBtwTurnPayload) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(turn.question)
+                .font(Theme.text(14, weight: .medium))
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            if let tools = turn.tools, !tools.isEmpty {
+                Text(tools.joined(separator: " · "))
+                    .font(Theme.mono(11))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(2)
+            }
+
+            if let answer = turn.answer, !answer.isEmpty {
+                Text(answer)
+                    .font(Theme.text(14))
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if turn.working {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("思考中…")
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+
+            if let err = turn.error, !err.isEmpty {
+                Text(err)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.danger)
+            }
+        }
+        .padding(12)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.line, lineWidth: 1)
+        }
+    }
+
+    private func sendFollowUp() {
+        let text = followUp
+        guard !isSending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        isSending = true
+        Task {
+            let sent = await model.sendChatBtw(chatID: chatID, text: text)
+            isSending = false
+            if sent {
+                followUp = ""
+            }
+        }
     }
 }

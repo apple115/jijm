@@ -69,7 +69,7 @@ func newMigratedFixture(t *testing.T) *migratedFixture {
 	orch := &fakeOrch{turns: make(chan string, 8)}
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		return orch, nil
 	}
 	ui := newTestUILoop(a)

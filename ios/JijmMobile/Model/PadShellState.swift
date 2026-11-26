@@ -21,7 +21,7 @@ enum PadTool: String, CaseIterable, Identifiable {
         case .diff: return "变更"
         case .terminal: return "终端"
         case .sketch: return "草图"
-        case .computer: return "电脑"
+        case .computer: return "投屏"
         }
     }
 

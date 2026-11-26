@@ -19,14 +19,6 @@ var reviewReader string
 
 const reviewReplyLimit = 8 << 20
 
-type ReviewFreshness string
-
-const (
-	ReviewCurrent ReviewFreshness = "current"
-	ReviewStale   ReviewFreshness = "stale"
-	ReviewUnknown ReviewFreshness = "unknown"
-)
-
 // CaptureReview reads on the Repo's captured machine only. The isolated helper
 // bounds command output and file reads before returning JSON. It writes neither
 // Git objects nor the index and refuses to follow filesystem symlinks.

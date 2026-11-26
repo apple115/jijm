@@ -401,23 +401,33 @@ func validateSyncChatOp(chatID string, op doc.Op) error {
 // ops. Ops still waiting on a sequence gap are not covered by the snapshot
 // and are replayed into the imported state so they stay in the log.
 func (s *Service) SyncImportSnapshot(docID string, data json.RawMessage) error {
+	_, err := s.syncImportSnapshot(docID, data, false)
+	return err
+}
+
+func (s *Service) SyncMergeSnapshot(docID string, data json.RawMessage) (doc.VV, error) {
+	return s.syncImportSnapshot(docID, data, true)
+}
+
+func (s *Service) syncImportSnapshot(docID string, data json.RawMessage, merge bool) (doc.VV, error) {
 	if s.writer != nil && s.writer.HasAnyPending() {
 		_ = s.writer.Flush(context.Background())
 	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return ErrClosed
+		return nil, ErrClosed
 	}
 	var (
 		err    error
 		pruned []string
+		vv     doc.VV
 	)
 	if docID == SyncWorkspaceDoc {
-		pruned, err = s.syncImportWorkspaceLocked(data)
+		pruned, vv, err = s.syncImportWorkspaceLocked(data, merge)
 	} else if chatID, ok := SyncChatID(docID); ok {
 		if err = s.syncChatMetaLocked(chatID); err == nil {
-			err = s.syncImportChatLocked(chatID, data)
+			vv, err = s.syncImportChatLocked(chatID, data, merge)
 		}
 	} else {
 		err = fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
@@ -426,26 +436,29 @@ func (s *Service) SyncImportSnapshot(docID string, data json.RawMessage) error {
 	// A snapshot may carry tombstones applied just before a later failure;
 	// stop those chats' turns outside the lock either way (spec 8.3/9).
 	s.notifyChatPruned(pruned)
-	if err == nil {
-		s.docChanged(docID)
+	if err != nil {
+		return nil, err
 	}
-	return err
+	s.docChanged(docID)
+	return vv, nil
 }
 
-func (s *Service) syncImportWorkspaceLocked(data json.RawMessage) ([]string, error) {
+func (s *Service) syncImportWorkspaceLocked(data json.RawMessage, merge bool) ([]string, doc.VV, error) {
 	var snapshot doc.Workspace
 	if err := json.Unmarshal(data, &snapshot); err != nil {
-		return nil, fmt.Errorf("app: decode sync workspace snapshot: %w", err)
+		return nil, nil, fmt.Errorf("app: decode sync workspace snapshot: %w", err)
 	}
 	if snapshot.Schema != doc.Schema {
-		return nil, fmt.Errorf("app: sync workspace snapshot schema %d, want %d", snapshot.Schema, doc.Schema)
+		return nil, nil, fmt.Errorf("app: sync workspace snapshot schema %d, want %d", snapshot.Schema, doc.Schema)
 	}
 	if snapshot.WorkspaceID == "" || snapshot.WorkspaceID != s.workspace.WorkspaceID {
-		return nil, fmt.Errorf("app: sync workspace snapshot id %q does not match %q",
+		return nil, nil, fmt.Errorf("app: sync workspace snapshot id %q does not match %q",
 			snapshot.WorkspaceID, s.workspace.WorkspaceID)
 	}
-	if !snapshot.VV.Covers(s.workspace.VV) {
-		return nil, fmt.Errorf("%w: workspace snapshot %v, local %v",
+	if merge {
+		snapshot.VV = snapshot.VV.Union(s.workspace.VV)
+	} else if !snapshot.VV.Covers(s.workspace.VV) {
+		return nil, nil, fmt.Errorf("%w: workspace snapshot %v, local %v",
 			ErrSyncSnapshotStale, snapshot.VV, s.workspace.VV)
 	}
 	doc.NormalizeWorkspace(&snapshot)
@@ -457,13 +470,13 @@ func (s *Service) syncImportWorkspaceLocked(data json.RawMessage) ([]string, err
 	snapshot.OverlayLocalState(s.workspace)
 	for _, op := range s.workspace.PendingOps() {
 		if err := snapshot.Apply(op); err != nil {
-			return nil, fmt.Errorf("app: replay pending workspace op %s/%d: %w", op.Device, op.Seq, err)
+			return nil, nil, fmt.Errorf("app: replay pending workspace op %s/%d: %w", op.Device, op.Seq, err)
 		}
 	}
 	if s.writer != nil {
 		s.writer.CompactWorkspace(snapshot.CloneSnapshot(), snapshot.PendingOps())
 	} else if err := s.store.CompactWorkspace(&snapshot); err != nil {
-		return nil, fmt.Errorf("app: persist workspace snapshot: %w", err)
+		return nil, nil, fmt.Errorf("app: persist workspace snapshot: %w", err)
 	}
 	s.workspace = &snapshot
 	s.observeWorkspace(&snapshot)
@@ -480,38 +493,41 @@ func (s *Service) syncImportWorkspaceLocked(data json.RawMessage) ([]string, err
 	// The imported snapshot may carry chat.delete tombstones. Apply the same
 	// pruning a local chat-list write does so the deleted documents and their
 	// logs do not outlive the workspace row.
-	return s.pruneDeletedChatsLocked(), nil
+	return s.pruneDeletedChatsLocked(), cloneSyncVV(snapshot.VV), nil
 }
 
-func (s *Service) syncImportChatLocked(chatID string, data json.RawMessage) error {
+func (s *Service) syncImportChatLocked(chatID string, data json.RawMessage, merge bool) (doc.VV, error) {
 	var snapshot doc.ChatDoc
 	if err := json.Unmarshal(data, &snapshot); err != nil {
-		return fmt.Errorf("app: decode sync chat %s snapshot: %w", chatID, err)
+		return nil, fmt.Errorf("app: decode sync chat %s snapshot: %w", chatID, err)
 	}
 	if snapshot.Schema != doc.Schema {
-		return fmt.Errorf("app: sync chat %s snapshot schema %d, want %d", chatID, snapshot.Schema, doc.Schema)
+		return nil, fmt.Errorf("app: sync chat %s snapshot schema %d, want %d", chatID, snapshot.Schema, doc.Schema)
 	}
 	if snapshot.ChatID != chatID {
-		return fmt.Errorf("app: sync chat snapshot id %q does not match %q", snapshot.ChatID, chatID)
+		return nil, fmt.Errorf("app: sync chat snapshot id %q does not match %q", snapshot.ChatID, chatID)
 	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !snapshot.VV.Covers(chat.VV) {
-		return fmt.Errorf("%w: chat %s snapshot %v, local %v",
+	if merge {
+		snapshot.VV = snapshot.VV.Union(chat.VV)
+	} else if !snapshot.VV.Covers(chat.VV) {
+		return nil, fmt.Errorf("%w: chat %s snapshot %v, local %v",
 			ErrSyncSnapshotStale, chatID, snapshot.VV, chat.VV)
 	}
 	normalizeSyncChat(&snapshot)
+	snapshot.OverlayLocalState(chat)
 	for _, op := range chat.PendingOps() {
 		if err := snapshot.Apply(op); err != nil {
-			return fmt.Errorf("app: replay pending chat %s op %s/%d: %w", chatID, op.Device, op.Seq, err)
+			return nil, fmt.Errorf("app: replay pending chat %s op %s/%d: %w", chatID, op.Device, op.Seq, err)
 		}
 	}
 	if s.writer != nil {
 		s.writer.CompactChat(chatID, snapshot.CloneSnapshot(), snapshot.PendingOps())
 	} else if err := s.store.CompactChat(&snapshot); err != nil {
-		return fmt.Errorf("app: persist chat %s snapshot: %w", chatID, err)
+		return nil, fmt.Errorf("app: persist chat %s snapshot: %w", chatID, err)
 	}
 	pending := snapshot.PendingOps()
 	s.chatOps[chatID] = len(pending)
@@ -529,7 +545,7 @@ func (s *Service) syncImportChatLocked(chatID string, data json.RawMessage) erro
 		}
 	}
 	s.evictChatDocsLocked(chatID)
-	return nil
+	return cloneSyncVV(snapshot.VV), nil
 }
 
 func normalizeSyncChat(c *doc.ChatDoc) {

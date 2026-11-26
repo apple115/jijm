@@ -566,3 +566,66 @@ done
 		t.Fatalf("assistantTexts = %#v, want only clean final reply with no DSML", assistantTexts)
 	}
 }
+
+func TestClaudeModelBotTurnRunnerSpawnsPerTurn(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	startsFile := filepath.Join(t.TempDir(), "starts.log")
+
+	fake := writeFakeClaude(t, `
+printf 'start\n' >> `+startsFile+`
+while IFS= read -r line; do
+  printf '%s\n' '{"type":"system","subtype":"init","model":"sonnet","tools":[]}'
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"calls\":[],\"reply\":\"ok\"}"}'
+  break
+done
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := Start(ctx, Options{
+		ClaudePath:   fake,
+		Cwd:          t.TempDir(),
+		BotChat:      true,
+		SystemPrompt: "bot system prompt",
+	})
+	if err != nil {
+		t.Fatalf("Start bot: %v", err)
+	}
+	defer sess.Close()
+
+	// Wait for ready without spawning claude while idle.
+	for m := range sess.Events() {
+		if m.Type == "ready" {
+			break
+		}
+	}
+	if _, err := os.Stat(startsFile); !os.IsNotExist(err) {
+		t.Fatalf("expected 0 claude processes before first Turn, stat err=%v", err)
+	}
+
+	for turn := 1; turn <= 2; turn++ {
+		if err := sess.Turn(ctx, "ping"); err != nil {
+			t.Fatalf("Turn %d: %v", turn, err)
+		}
+		gotEnd := false
+		for m := range sess.Events() {
+			if m.Type == "turn_end" {
+				gotEnd = true
+				break
+			}
+		}
+		if !gotEnd {
+			t.Fatalf("Turn %d missing turn_end", turn)
+		}
+	}
+
+	raw, err := os.ReadFile(startsFile)
+	if err != nil {
+		t.Fatalf("read startsFile: %v", err)
+	}
+	lines := strings.Fields(string(raw))
+	if len(lines) != 2 {
+		t.Fatalf("claude process starts = %d, want 2 (one per turn)", len(lines))
+	}
+}

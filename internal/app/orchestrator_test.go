@@ -26,7 +26,7 @@ func TestStartChatOrchestratorUsesALocalProjectCwd(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -64,7 +64,7 @@ func TestStartChatOrchestratorCarriesTheAutoTitleFlag(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -127,7 +127,7 @@ func TestStartChatOrchestratorKeepsLocalCwdForARemoteProject(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -168,7 +168,7 @@ func TestStartChatOrchestratorKeepsLocalCwdForAPairedHostProject(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return nil, errors.New("stub start")
 	}
@@ -369,7 +369,7 @@ func TestRestartDuringInterruptClearsActing(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	restarted := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		restarted <- opts
 		return nil, errors.New("stub start")
 	}
@@ -458,7 +458,7 @@ func TestTurnEndDefersAlignmentWhileATurnIsQueued(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	restarted := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		restarted <- opts
 		return nil, errors.New("stub start")
 	}
@@ -509,7 +509,7 @@ func TestMergedQueuedMessagesDoNotBlockAlignment(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	restarted := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		restarted <- opts
 		return nil, errors.New("stub start")
 	}

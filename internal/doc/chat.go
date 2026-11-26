@@ -97,24 +97,7 @@ func (c *ChatDoc) CloneSnapshot() *ChatDoc {
 		if item == nil {
 			continue
 		}
-		cp := *item
-		if len(item.Text) > 0 {
-			cp.Text = append([]TextChunk(nil), item.Text...)
-		}
-		if len(item.Fields) > 0 {
-			cp.Fields = make(map[string]Field, len(item.Fields))
-			for fk, fv := range item.Fields {
-				cp.Fields[fk] = fv
-			}
-		}
-		if len(item.Blobs) > 0 {
-			cp.Blobs = append([]BlobRef(nil), item.Blobs...)
-		}
-		if item.Exec != nil {
-			ex := *item.Exec
-			cp.Exec = &ex
-		}
-		items[id] = &cp
+		items[id] = cloneItem(item)
 	}
 	return &ChatDoc{
 		Schema: c.Schema,
@@ -128,6 +111,146 @@ func (c *ChatDoc) CloneSnapshot() *ChatDoc {
 // Compaction writes them back to the log so a gap is not lost.
 func (c *ChatDoc) PendingOps() []Op {
 	return c.pending.sorted()
+}
+
+func (c *ChatDoc) OverlayLocalState(local *ChatDoc) {
+	if local == nil {
+		return
+	}
+	if c.Items == nil {
+		c.Items = make(map[string]*Item)
+	}
+	for id, src := range local.Items {
+		if src == nil {
+			continue
+		}
+		dst := c.Items[id]
+		if dst == nil {
+			c.Items[id] = cloneItem(src)
+			continue
+		}
+		overlayItem(dst, src)
+	}
+}
+
+func cloneItem(src *Item) *Item {
+	cp := *src
+	if len(src.Text) > 0 {
+		cp.Text = append([]TextChunk(nil), src.Text...)
+	}
+	if len(src.Fields) > 0 {
+		cp.Fields = make(map[string]Field, len(src.Fields))
+		for name, field := range src.Fields {
+			cp.Fields[name] = field
+		}
+	}
+	if len(src.Blobs) > 0 {
+		cp.Blobs = append([]BlobRef(nil), src.Blobs...)
+	}
+	if src.Exec != nil {
+		exec := *src.Exec
+		cp.Exec = &exec
+	}
+	return &cp
+}
+
+func overlayItem(dst, src *Item) {
+	if dst.Kind == "" {
+		dst.Kind = src.Kind
+	}
+	if dst.Author == "" {
+		dst.Author = src.Author
+	}
+	if dst.HLC == (HLC{}) {
+		dst.HLC = src.HLC
+	}
+	if dst.CreatedMS == 0 {
+		dst.CreatedMS = src.CreatedMS
+	}
+	for _, chunk := range src.Text {
+		if !hasTextChunk(dst.Text, chunk.Device, chunk.Seq) {
+			dst.Text = append(dst.Text, chunk)
+		}
+	}
+	if dst.Fields == nil {
+		dst.Fields = make(map[string]Field)
+	}
+	for name, field := range src.Fields {
+		peer, ok := dst.Fields[name]
+		if chatFieldWins(peer, ok, field) {
+			dst.Fields[name] = field
+		}
+	}
+	for _, blob := range src.Blobs {
+		if !hasBlob(dst.Blobs, blob.BlobID) {
+			dst.Blobs = append(dst.Blobs, blob)
+		}
+	}
+	if localExecWins(src.Exec, dst.Exec) {
+		exec := *src.Exec
+		dst.Exec = &exec
+	}
+}
+
+func hasTextChunk(chunks []TextChunk, device string, seq uint64) bool {
+	for _, chunk := range chunks {
+		if chunk.Device == device && chunk.Seq == seq {
+			return true
+		}
+	}
+	return false
+}
+
+func hasBlob(blobs []BlobRef, id string) bool {
+	for _, blob := range blobs {
+		if blob.BlobID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func chatFieldWins(peer Field, peerOK bool, local Field) bool {
+	if peerOK && peer.Stamp.After(local.Stamp) {
+		return false
+	}
+	if !peerOK || local.Stamp.After(peer.Stamp) {
+		return true
+	}
+	return emptyFieldValue(peer.Value) && !emptyFieldValue(local.Value)
+}
+
+func emptyFieldValue(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return true
+	case string:
+		return v == ""
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		return len(v) == 0
+	}
+	return false
+}
+
+func localExecWins(local, peer *Exec) bool {
+	if local == nil {
+		return false
+	}
+	if peer == nil {
+		return true
+	}
+	switch {
+	case local.Attempt == 0:
+		return local.Stamp.After(peer.Stamp)
+	case local.Attempt < peer.Attempt:
+		return false
+	case local.Attempt == peer.Attempt:
+		return local.Stamp.After(peer.Stamp)
+	default:
+		return true
+	}
 }
 
 // Apply applies one chat op. Duplicates are ignored, and an op with a

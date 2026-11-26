@@ -16,8 +16,8 @@ struct PadChatHeader: View {
     }
 
     private var currentRun: Run? {
-        guard let runID = currentChat?.runID else { return nil }
-        return model.runs.first { $0.id == runID }
+        guard let chat = currentChat, let runID = chat.runID else { return nil }
+        return model.run(id: runID, chatID: chat.id)
     }
 
     private var isBotChat: Bool {
@@ -28,7 +28,7 @@ struct PadChatHeader: View {
     private var availableTools: [PadTool] {
         guard currentChat != nil else { return [] }
         return PadTool.allCases.filter {
-            $0.isAvailable(
+            ($0 != .computer || model.screenCastHostID != nil) && $0.isAvailable(
                 projectID: currentChat?.projectID,
                 hasRun: currentRun != nil
             )

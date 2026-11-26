@@ -29,10 +29,10 @@ const (
 
 const turnTimeout = 10 * time.Second
 
-// claudeSession is the part of claude.Session the shell uses. The
+// engineSession is the part of claude.Session the shell uses. The
 // interface exists so the chat mapping can be tested without a Node
 // process or an API call.
-type claudeSession interface {
+type engineSession interface {
 	Turn(ctx context.Context, text string, images ...claude.Image) error
 	Interrupt(ctx context.Context) error
 	SetModel(model string, requestID int) error
@@ -40,11 +40,11 @@ type claudeSession interface {
 	Events() <-chan claude.Message
 }
 
-var _ claudeSession = (*claude.Session)(nil)
+var _ engineSession = (*claude.Session)(nil)
 
 // startSidecar is claude.Start in production. Tests replace it to observe
 // a restart decision without spawning Node.
-var startSidecar = func(ctx context.Context, opts claude.Options) (claudeSession, error) {
+var startSidecar = func(ctx context.Context, opts claude.Options) (engineSession, error) {
 	return claude.Start(ctx, opts)
 }
 
@@ -132,6 +132,8 @@ func (a *App) startChatOrchestrator(c *chatState) {
 		botPrompt, botCwd, botProject := a.botChatPromptBase(c)
 		prompt, cwd, project = botPrompt, botCwd, botProject
 		chatScope = ""
+	} else {
+		chatScope += core.ChatReplyAttentionPrompt
 	}
 	// The engine and its handoff are resolved here, on the UI thread, because
 	// the goroutine must not walk chat history while a turn appends to it.
@@ -251,7 +253,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			HCPath:           hcPath,
 			Stderr:           a.orchLog,
 		}
-		var session claudeSession
+		var session engineSession
 		var err error
 		if engineID == chatengine.Claude {
 			session, err = startSidecar(ctx, options)
@@ -501,7 +503,7 @@ func (a *App) markDeliveredFor(c *chatState, id string) {
 // was not ready yet. A failure stops the flush at that turn; the failed
 // turn and everything after it go back to pending, so a message the person
 // already sees is never dropped.
-func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
+func (a *App) flushChatPending(c *chatState, session engineSession, gen int) {
 	if len(c.pending) == 0 {
 		return
 	}
@@ -1009,7 +1011,7 @@ func (a *App) syncAllChatModels() {
 
 // readChatOrchestrator turns one sidecar stream into UI-thread callbacks.
 // gen drops frames queued by a sidecar the chat already replaced.
-func (a *App) readChatOrchestrator(c *chatState, session claudeSession, gen int) {
+func (a *App) readChatOrchestrator(c *chatState, session engineSession, gen int) {
 	for m := range session.Events() {
 		m := m
 		imageText := botReplyImageTextForMessage(m)
@@ -1082,7 +1084,7 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 		a.onModel(c, m)
 	case "permission_mode":
 		a.onPermissionMode(c, m)
-	case "permission_request":
+	case "permission_request", "question_request":
 		a.onPermissionRequest(c, m)
 	case "permission_expired":
 		a.setPermissionCardState(c, m.RequestID, "expired", "")

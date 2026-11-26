@@ -136,7 +136,7 @@ func TestQueuedFrameKeepsTheSilenceWatchdog(t *testing.T) {
 func TestBotRunTimeoutReplacesTheSidecarAndFreesTheTurn(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		return nil, errors.New("stub start")
 	}
 

@@ -3040,6 +3040,9 @@ private final class NoRenameClient: JijmClientProtocol, @unchecked Sendable {
     func answerQuestion(chatID: String, permissionID: Int, answers: [String: String]) async throws {}
     func interrupt(runID: String) async throws {}
     func interruptChat(chatID: String) async throws {}
+    func sendChatBtw(chatID: String, text: String) async throws {}
+    func interruptChatBtw(chatID: String) async throws {}
+    func closeChatBtw(chatID: String) async throws {}
     func sendKeys(runID: String, keys: [String]) async throws {}
     func watchTerminal(runID: String) async throws -> String { "" }
     func unwatchTerminal() async throws {}

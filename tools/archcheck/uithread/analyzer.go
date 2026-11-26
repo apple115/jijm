@@ -30,20 +30,22 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 
+	bodies := collectBodies(pass)
+	drawing := drawingFiles(pass)
+
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	nodeFilter := []ast.Node{(*ast.GoStmt)(nil)}
 
 	insp.Preorder(nodeFilter, func(n ast.Node) {
 		gs := n.(*ast.GoStmt)
 		f := pass.Fset.File(gs.Pos())
-		if f != nil && strings.HasSuffix(f.Name(), "_test.go") {
+		if f == nil || strings.HasSuffix(f.Name(), "_test.go") {
 			return
 		}
-		fnLit, ok := gs.Call.Fun.(*ast.FuncLit)
-		if !ok || fnLit.Body == nil {
-			return
+		if drawing[f.Name()] {
+			pass.Reportf(gs.Pos(), "uithread: drawing file must not start goroutines; move the work into a non-UI file and marshal results back via Window.Update")
 		}
-		checkGoroutineBody(pass, fnLit.Body)
+		checkGoStmt(pass, gs, bodies)
 	})
 
 	checkUIThreadIO(pass)
@@ -51,7 +53,86 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func checkGoroutineBody(pass *analysis.Pass, body *ast.BlockStmt) {
+func collectBodies(pass *analysis.Pass) map[*types.Func]*ast.FuncDecl {
+	bodies := make(map[*types.Func]*ast.FuncDecl)
+	for _, f := range pass.Files {
+		if isTestFile(pass, f) {
+			continue
+		}
+		for _, decl := range f.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Body == nil || fd.Name == nil {
+				continue
+			}
+			if fn, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func); ok {
+				bodies[fn] = fd
+			}
+		}
+	}
+	return bodies
+}
+
+func drawingFiles(pass *analysis.Pass) map[string]bool {
+	files := make(map[string]bool)
+	for _, f := range pass.Files {
+		if isTestFile(pass, f) {
+			continue
+		}
+		if fileDrawsUI(pass, f) {
+			files[pass.Fset.File(f.Pos()).Name()] = true
+		}
+	}
+	return files
+}
+
+func fileDrawsUI(pass *analysis.Pass, f *ast.File) bool {
+	draws := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if draws {
+			return false
+		}
+		id, ok := n.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if tn, ok := pass.TypesInfo.Uses[id].(*types.TypeName); ok && isUIDrawType(tn) {
+			draws = true
+			return false
+		}
+		return true
+	})
+	return draws
+}
+
+func isUIDrawType(tn *types.TypeName) bool {
+	if tn.Pkg() == nil || tn.Pkg().Path() != "github.com/egoist/mygo/ui" {
+		return false
+	}
+	return tn.Name() == "Context" || tn.Name() == "Element"
+}
+
+func checkGoStmt(pass *analysis.Pass, gs *ast.GoStmt, bodies map[*types.Func]*ast.FuncDecl) {
+	visited := make(map[*types.Func]bool)
+	if fn := calleeFunc(pass, gs.Call.Fun); fn != nil {
+		visited[fn] = true
+	}
+	if lit, ok := gs.Call.Fun.(*ast.FuncLit); ok {
+		checkGoroutineBody(pass, lit.Body, bodies, visited)
+		return
+	}
+	fn := calleeFunc(pass, gs.Call.Fun)
+	if fn == nil || fn.Pkg() != pass.Pkg {
+		return
+	}
+	if fd := bodies[fn]; fd != nil {
+		checkGoroutineBody(pass, fd.Body, bodies, visited)
+	}
+}
+
+func checkGoroutineBody(pass *analysis.Pass, body *ast.BlockStmt, bodies map[*types.Func]*ast.FuncDecl, visited map[*types.Func]bool) {
+	if body == nil {
+		return
+	}
 	ast.Inspect(body, func(n ast.Node) bool {
 		if n == nil {
 			return false
@@ -72,6 +153,12 @@ func checkGoroutineBody(pass *analysis.Pass, body *ast.BlockStmt) {
 				pass.Reportf(call.Pos(), "uithread: %s", reason)
 				return false
 			}
+			if fn := calleeFunc(pass, call.Fun); fn != nil && fn.Pkg() == pass.Pkg && !visited[fn] {
+				if fd := bodies[fn]; fd != nil {
+					visited[fn] = true
+					checkGoroutineBody(pass, fd.Body, bodies, visited)
+				}
+			}
 		}
 
 		// Check identifier references to ui.Element / ui.Handle values captured
@@ -90,19 +177,80 @@ func checkGoroutineBody(pass *analysis.Pass, body *ast.BlockStmt) {
 }
 
 func isWindowUpdateCall(pass *analysis.Pass, call *ast.CallExpr) bool {
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+		if sel.Sel.Name == "Update" && isMyGoWindowType(pass.TypesInfo.TypeOf(sel.X)) {
+			return true
+		}
+		// Also treat a.submit(func() { ... }) / a.post(func() { ... }) /
+		// a.runOnUI(func() { ... }) as marshaling back to the UI thread.
+		if sel.Sel.Name == "submit" || sel.Sel.Name == "post" || sel.Sel.Name == "runOnUI" {
+			return true
+		}
 	}
-	if sel.Sel.Name == "Update" && isMyGoWindowType(pass.TypesInfo.TypeOf(sel.X)) {
-		return true
-	}
-	// Also treat a.submit(func() { ... }) / a.post(func() { ... }) /
-	// a.runOnUI(func() { ... }) as marshaling back to the UI thread.
-	if sel.Sel.Name == "submit" || sel.Sel.Name == "post" || sel.Sel.Name == "runOnUI" {
-		return true
+	if id, ok := call.Fun.(*ast.Ident); ok {
+		if v, ok := pass.TypesInfo.Uses[id].(*types.Var); ok && isMarshalFuncVar(pass, v) {
+			return true
+		}
 	}
 	return false
+}
+
+func isMarshalFuncVar(pass *analysis.Pass, v *types.Var) bool {
+	seen := false
+	all := true
+	for _, f := range pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.ValueSpec:
+				for i, name := range n.Names {
+					if i >= len(n.Values) || pass.TypesInfo.Defs[name] != v {
+						continue
+					}
+					seen = true
+					if !isMarshalExpr(pass, n.Values[i]) {
+						all = false
+					}
+				}
+			case *ast.AssignStmt:
+				if len(n.Lhs) != len(n.Rhs) {
+					return true
+				}
+				for i, l := range n.Lhs {
+					id, ok := l.(*ast.Ident)
+					if !ok || (pass.TypesInfo.Defs[id] != v && pass.TypesInfo.Uses[id] != v) {
+						continue
+					}
+					seen = true
+					if !isMarshalExpr(pass, n.Rhs[i]) {
+						all = false
+					}
+				}
+			}
+			return true
+		})
+	}
+	return seen && all
+}
+
+func isMarshalExpr(pass *analysis.Pass, e ast.Expr) bool {
+	switch e := e.(type) {
+	case *ast.Ident:
+		fn, _ := pass.TypesInfo.Uses[e].(*types.Func)
+		return isRunOnMain(fn)
+	case *ast.SelectorExpr:
+		if fn, ok := pass.TypesInfo.Uses[e.Sel].(*types.Func); ok && isRunOnMain(fn) {
+			return true
+		}
+		return e.Sel.Name == "submit" || e.Sel.Name == "post" || e.Sel.Name == "runOnUI"
+	}
+	return false
+}
+
+func isRunOnMain(fn *types.Func) bool {
+	if fn == nil || fn.Pkg() == nil {
+		return false
+	}
+	return fn.Pkg().Path() == "github.com/egoist/mygo" && fn.Name() == "RunOnMain"
 }
 
 func checkWindowMethodCall(pass *analysis.Pass, sel *ast.SelectorExpr) string {

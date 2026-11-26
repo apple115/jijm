@@ -315,7 +315,7 @@ func (a *App) flushBotEventTurn(c *chatState) {
 // failBotEventTurn reports a turn the sidecar never accepted. The run fails and
 // keeps its inbox batch; a rejected stdin also means the sidecar is unusable,
 // so it is replaced the way a failed typed send replaces it.
-func (a *App) failBotEventTurn(c *chatState, turn *botEventTurn, gen int, session claudeSession, err error) {
+func (a *App) failBotEventTurn(c *chatState, turn *botEventTurn, gen int, session engineSession, err error) {
 	if c == nil || turn == nil || c.botEvent != turn {
 		return
 	}

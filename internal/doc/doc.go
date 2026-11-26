@@ -75,6 +75,21 @@ func (v VV) Covers(other VV) bool {
 	return true
 }
 
+func (v VV) Union(other VV) VV {
+	merged := make(VV, len(v)+len(other))
+	for device, seq := range v {
+		if seq > 0 {
+			merged[device] = seq
+		}
+	}
+	for device, seq := range other {
+		if seq > merged[device] {
+			merged[device] = seq
+		}
+	}
+	return merged
+}
+
 // Op is one document operation. Payload is type-specific JSON.
 type Op struct {
 	V       int             `json:"v"`

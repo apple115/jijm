@@ -56,7 +56,8 @@ struct PadToolPage: View {
 
     private var pageTools: [PadTool] {
         [.terminal, .files, .computer].filter {
-            $0.isAvailable(projectID: chat?.projectID, hasRun: run != nil)
+            ($0 != .computer || model.screenCastHostID != nil) &&
+                $0.isAvailable(projectID: chat?.projectID, hasRun: run != nil)
         }
     }
 
@@ -146,7 +147,7 @@ struct PadToolPage: View {
         case .terminal:
             if let run {
                 RunTerminalPane(run: run)
-                    .id(run.id)
+                    .id(run.key)
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
             } else {
@@ -170,7 +171,10 @@ struct PadToolPage: View {
             }
 
         case .computer:
-            ComputerView()
+            if let hostID = model.screenCastHostID {
+                ScreenCastView(hostID: hostID)
+                    .id(hostID)
+            }
 
         case .diff, .sketch:
             emptyPage(

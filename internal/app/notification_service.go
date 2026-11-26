@@ -63,6 +63,11 @@ func notificationAuthorizationFromPlatform(auth platform.NotificationAuth) notif
 }
 
 func (nativeNotificationService) Show(ctx context.Context, opts mygo.NotificationOptions) error {
+	if target, ok := parseNotificationTarget(opts.ID); ok && target.Approval != "" {
+		if shown, err := platform.ShowApprovalNotification(ctx, opts.ID, opts.Title, opts.Body, opts.Group); shown {
+			return err
+		}
+	}
 	return mygo.NewNotification(opts).ShowContext(ctx)
 }
 
@@ -85,6 +90,7 @@ type notificationState struct {
 	turns   map[string]notificationTurn
 	runs    map[string]Run
 	pending *notificationTarget
+	prompts map[notificationPromptKey]notificationPrompt
 }
 
 type notificationOperation uint8
@@ -124,6 +130,10 @@ func (a *App) testNotification() {
 // permission first, so mygo's first Show cannot prompt from a worker event.
 // The preference's context cancels pending delivery when it is switched off.
 func (a *App) notificationOperation(op notificationOperation, opts mygo.NotificationOptions) {
+	a.notificationOperationWithContext(op, opts, nil)
+}
+
+func (a *App) notificationOperationWithContext(op notificationOperation, opts mygo.NotificationOptions, lifetime context.Context) {
 	if op != notificationRead && !a.cfg.notificationsEnabled() {
 		return
 	}
@@ -150,6 +160,16 @@ func (a *App) notificationOperation(op notificationOperation, opts mygo.Notifica
 	s.serial++
 	serial := s.serial
 	go func() {
+		if lifetime != nil {
+			ctx, cancel := context.WithCancel(parent)
+			defer cancel()
+			stop := context.AfterFunc(lifetime, cancel)
+			defer stop()
+			if lifetime.Err() != nil {
+				return
+			}
+			parent = ctx
+		}
 		request := op == notificationEnable || op == notificationTest
 		timeout := notificationTimeout
 		if request {
@@ -167,6 +187,12 @@ func (a *App) notificationOperation(op notificationOperation, opts mygo.Notifica
 			}
 			stop()
 			tested = op == notificationTest && err == nil
+		}
+		if lifetime != nil && lifetime.Err() != nil {
+			if native, ok := service.(nativeNotificationService); ok {
+				native.remove(opts.ID)
+			}
+			return
 		}
 		a.submit(func() {
 			if epoch != s.epoch {
@@ -190,6 +216,10 @@ func (a *App) notificationOperation(op notificationOperation, opts mygo.Notifica
 			}
 		})
 	}()
+}
+
+func (nativeNotificationService) remove(id string) {
+	mygo.NewNotification(mygo.NotificationOptions{ID: id}).Close()
 }
 
 func (a *App) notificationPreferenceChanged() {
@@ -223,7 +253,7 @@ func (a *App) openNotificationSettings() {
 func (a *App) notificationStatusText() (label, tip string, problem bool) {
 	s := &a.notifications
 	if !a.cfg.notificationsEnabled() {
-		return "已关闭", "聊天完成和 worker 状态变化的系统通知已关闭", false
+		return "已关闭", "待验收和需要你处理的系统通知已关闭", false
 	}
 	if s.busy {
 		return "检查中", "正在读取系统通知权限或等待授权；不会阻塞聊天", false
@@ -245,7 +275,7 @@ func (a *App) notificationStatusText() (label, tip string, problem bool) {
 		if s.tested {
 			return "已提交", "测试通知已交给 macOS；是否显示横幅仍取决于系统通知设置与专注模式", false
 		}
-		return "已允许", "系统已允许通知；聊天完成和 worker 状态变化仅在 jijm 处于后台时发送。横幅仍受系统设置与专注模式影响", false
+		return "已允许", "待验收和需要你处理的事项仅在 jijm 处于后台时提醒。横幅仍受系统设置与专注模式影响", false
 	default:
 		return "未检查", "点击刷新检查系统权限；点击测试可请求授权并发送系统通知", false
 	}

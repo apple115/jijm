@@ -57,7 +57,7 @@ struct PadSidebarView: View {
 
                     if !runs.isEmpty {
                         groupHeading("运行", count: runs.count)
-                        ForEach(runs) { run in
+                        ForEach(runs, id: \.key) { run in
                             runRow(run)
                         }
                     }
@@ -486,7 +486,7 @@ struct PadSidebarView: View {
     }
 
     private func openRun(_ run: Run) {
-        guard let chat = model.chats.first(where: { $0.runID == run.id }) else { return }
+        guard let chat = model.chats.first(where: { $0.runID == run.id && $0.hostID == run.hostID }) else { return }
         onSelectChat(chat.id)
     }
 

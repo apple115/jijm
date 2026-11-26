@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/chatengine"
+	"jijm/internal/model"
 )
 
 func (a *App) chooseComposerPermission(chat *chatState, value string) {
@@ -111,7 +111,7 @@ func (a *App) permissionMessage(c *ui.Context, item ChatItem) {
 	chat := a.active()
 	requester := "Claude"
 	if chat != nil {
-		if id := chatEngineID(chat.meta); id != chatengine.Claude {
+		if id := chatEngineID(chat.meta); id != model.Claude {
 			requester = id.Name()
 		}
 	}

@@ -53,6 +53,9 @@ func botRowKindOf(row chatRow) botRowKind {
 	}
 	switch row.item.Kind {
 	case ChatAssistant:
+		if isContextSummary(row.item.Text, false) {
+			return botRowSystem
+		}
 		return botRowIncoming
 	case ChatUser:
 		if _, ok := chatParkedEventOf(row.item.Text); ok {
@@ -285,6 +288,8 @@ func (a *App) botSystemRow(c *ui.Context, rows []chatRow, i int) {
 	}
 	item := row.item
 	switch item.Kind {
+	case ChatAssistant:
+		a.botSystemCapsule(c, "bot system row "+item.ID, func() { a.contextSummaryRow(c, item) })
 	case ChatTool:
 		a.botToolCall(c, item)
 	case ChatRun:

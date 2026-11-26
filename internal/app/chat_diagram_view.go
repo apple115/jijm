@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"math"
 	"strings"
 
@@ -165,24 +164,6 @@ func (a *App) startDiagramView(request uint64, dark bool, font string) {
 		}
 		a.submit(func() { a.failDiagramView(request, msg) })
 	}))
-}
-
-// beginDiagramViewRender renders the source at the natural size of the
-// diagram.
-func (a *App) beginDiagramViewRender(request uint64, dark bool, font string) {
-	v := &a.diagramModal
-	if !v.open || v.request != request || v.pane == nil || v.renderStarted || v.err != "" {
-		return
-	}
-	v.renderStarted = true
-	ctx, cancel := context.WithTimeout(context.Background(), diagramTimeout)
-	js := diagramViewRenderJS(v.code, dark, font)
-	pane := v.pane
-	go func() {
-		defer cancel()
-		res, err := pane.EvalContext(ctx, js)
-		a.submit(func() { a.finishDiagramView(request, res, err) })
-	}()
 }
 
 func (a *App) finishDiagramView(request uint64, res any, err error) {

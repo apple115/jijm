@@ -37,8 +37,9 @@ func (a *App) mobileChatListState() []mobilehost.ChatListState {
 		}
 		facts := c.itemFacts()
 		chats = append(chats, mobilehost.ChatListState{
-			Meta: c.meta, Preview: mobilehost.ChatPreview(c.items), Working: c.sending || c.orchWorking,
+			Meta: c.meta, Items: c.items, Preview: mobilehost.ChatPreview(c.items), Working: c.sending || c.orchWorking,
 			PendingApproval: facts.hasPending, PendingQuestion: facts.hasPendingQuestion,
+			ReplyAttention: c.replyAttention,
 		})
 	}
 	return chats

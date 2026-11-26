@@ -25,7 +25,7 @@ struct ShellView: View {
     /// last projection is kept across a reconnect, so `running` alone would
     /// leave the field enabled while offline.
     private var canInput: Bool {
-        status?.running == true && model.connection.isReady
+        status?.running == true && model.toolHostReady
     }
 
     private var shownStatus: String {
@@ -66,6 +66,7 @@ struct ShellView: View {
         VStack(spacing: 0) {
             topBar
             divider
+            ToolHostBar()
             statusBar
             divider
             output
@@ -75,9 +76,16 @@ struct ShellView: View {
         }
         .background(Theme.terminalBackground.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .hostPreviewLinks { model.globalClient() }
+        .hostPreviewLinks { model.toolClient() }
         .onAppear {
             Task {
+                await model.watchShell()
+                await attachVTIfPossible()
+            }
+        }
+        .onChange(of: model.effectiveToolHostID) { _, _ in
+            Task {
+                vtAttached = false
                 await model.watchShell()
                 await attachVTIfPossible()
             }
@@ -239,8 +247,8 @@ struct ShellView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(actionInFlight || !model.connection.isReady)
-        .opacity(actionInFlight || !model.connection.isReady ? 0.55 : 1)
+        .disabled(actionInFlight || !model.toolHostReady)
+        .opacity(actionInFlight || !model.toolHostReady ? 0.55 : 1)
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(title)
     }

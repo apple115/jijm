@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"jijm/internal/git"
+	"jijm/internal/model"
 )
 
 type gitDiffSectionViewState struct {
@@ -28,7 +28,7 @@ var iconGitSync = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 
 // section per file, so a whole-tree read shows every file under its own
 // name. A binary file, a pure rename or mode change, or a directory git
 // cannot diff becomes a note instead of an empty viewer.
-func buildGitDiffSections(fd git.FileDiff) ([]gitDiffSection, error) {
+func buildGitDiffSections(fd model.FileDiff) ([]gitDiffSection, error) {
 	var sections []gitDiffSection
 	if fd.Untracked {
 		return appendGitDiffSections(sections, "new file", fd.Path, fd.Staged), nil
@@ -53,7 +53,7 @@ func buildGitDiffSections(fd git.FileDiff) ([]gitDiffSection, error) {
 // buildGitCommitSections turns a commit's patch into one section per file,
 // each under the file's name. Every hunk keeps its own @@ header; binary
 // files and pure renames or mode changes become a note.
-func buildGitCommitSections(d git.Diff) ([]gitDiffSection, error) {
+func buildGitCommitSections(d model.Diff) ([]gitDiffSection, error) {
 	return appendGitDiffSections(nil, "", "", d), nil
 }
 
@@ -62,7 +62,7 @@ func buildGitCommitSections(d git.Diff) ([]gitDiffSection, error) {
 // the hunks that did parse still show and the incomplete tail is dropped;
 // a file nothing could be parsed from keeps its raw text, so a truncated
 // patch never turns into nothing but an error.
-func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string, d git.Diff) []gitDiffSection {
+func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string, d model.Diff) []gitDiffSection {
 	if d.Text == "" {
 		if d.Note == "" {
 			return sections
@@ -541,7 +541,7 @@ func (a *App) gitBranchSelector(c *ui.Context) {
 // gitBranchDeleteAction is one branch row's hover-revealed trash glyph. A
 // branch checked out in any worktree cannot be deleted there, so its glyph
 // stays disabled and the tooltip says why.
-func (a *App) gitBranchDeleteAction(c *ui.Context, sel ui.SelectParts[string], b git.Branch, item ui.Element, busy bool) {
+func (a *App) gitBranchDeleteAction(c *ui.Context, sel ui.SelectParts[string], b model.Branch, item ui.Element, busy bool) {
 	checkedOut := a.gitBranchCheckedOut(b.Name)
 	tip := "删除分支"
 	if checkedOut {
@@ -711,7 +711,7 @@ func (a *App) gitSyncControl(c *ui.Context) {
 // gitWorktreeRemoveAction is one worktree row's hover-revealed trash glyph.
 // The main and the current worktree never offer it: neither can be removed
 // while the panel lives in one of them.
-func (a *App) gitWorktreeRemoveAction(c *ui.Context, sel ui.SelectParts[string], w git.Worktree, item ui.Element, busy bool) {
+func (a *App) gitWorktreeRemoveAction(c *ui.Context, sel ui.SelectParts[string], w model.Worktree, item ui.Element, busy bool) {
 	actions := ui.Row(c).AlignItems(ui.Center).Gap(1).Shrink(0).Tooltip("移除 worktree")
 	if !item.Hovered() && !busy {
 		actions.Opacity(0)
@@ -1517,7 +1517,7 @@ func (a *App) gitChangesView(c *ui.Context) {
 // gitAllChangesRow is the whole working tree's row: a quiet, always soft
 // row above the files, with the count its data text. Its label keeps the
 // count for assistive technology while the row itself reads 全部改动.
-func (a *App) gitAllChangesRow(c *ui.Context, entries []git.Entry) {
+func (a *App) gitAllChangesRow(c *ui.Context, entries []model.Entry) {
 	t := c.Theme()
 	row := ui.ButtonBase(c).FillWidth().Height(rowHeightList).Padding(0, 8).Radius(6).Gap(7).
 		Label(gitAllChangesText(entries)).Tooltip("全部改动").Children(func() {
@@ -1544,7 +1544,7 @@ func (a *App) gitAllChangesRow(c *ui.Context, entries []git.Entry) {
 // actions sit at its end and show on hover: unstage when the index changed,
 // stage when the working tree did, and discard for a tracked working-tree
 // change, which is never offered for an untracked file.
-func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
+func (a *App) gitChangeRow(c *ui.Context, e model.Entry, selected bool) {
 	t := c.Theme()
 	dir, name := gitEntryPathParts(e)
 	tip := e.Path
@@ -1785,7 +1785,7 @@ func gitSubsurface(t *ui.Theme) ui.Color {
 // gitEntryColor reads the porcelain pair as the artboard's marks do:
 // added is the success color, modified and renamed warning, deleted
 // danger, an untracked entry quiet, and the rest plain text.
-func gitEntryColor(t *ui.Theme, e git.Entry) ui.Color {
+func gitEntryColor(t *ui.Theme, e model.Entry) ui.Color {
 	switch {
 	case e.X == "?" || e.Y == "?":
 		return t.TextMuted
@@ -1803,7 +1803,7 @@ func gitEntryColor(t *ui.Theme, e git.Entry) ui.Color {
 // gitTrackSpans colors the branch line: the branch is the header's one
 // piece of text, where it tracks is muted, and commits ahead are the
 // success color, as the artboard's head does.
-func gitTrackSpans(t *ui.Theme, st git.Status) []ui.Span {
+func gitTrackSpans(t *ui.Theme, st model.Status) []ui.Span {
 	return gitTrackSpansFor(t, gitTrackParts(st))
 }
 

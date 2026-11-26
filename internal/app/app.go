@@ -251,7 +251,7 @@ type App struct {
 	// orch is the Claude Agent SDK session (docs/architecture.md 4.3).
 	// A nil orch means the chat cannot send yet: it is starting, failed,
 	// or the sidecar exited.
-	orch         claudeSession
+	orch         engineSession
 	orchErr      string
 	orchWorking  bool
 	orchStarting bool
@@ -570,7 +570,8 @@ func (a *App) noteWindowSize() {
 func (a *App) Start(parent context.Context) {
 	ctx := a.startContext(parent)
 	if ctx != nil {
-		a.finishStart(ctx, a.localDocumentsOpener()())
+		cfg, err := readSettings()
+		a.finishStart(ctx, a.localDocumentsOpener()(), cfg, err)
 	}
 }
 
@@ -586,6 +587,7 @@ func (a *App) StartDesktop(parent context.Context, attachWindow func()) {
 	}
 	go func() {
 		opened := open()
+		cfg, cfgErr := readSettings()
 		if ctx.Err() != nil {
 			opened.close()
 			return
@@ -608,7 +610,7 @@ func (a *App) StartDesktop(parent context.Context, attachWindow func()) {
 				return
 			}
 			attachWindow()
-			a.finishStart(ctx, *result)
+			a.finishStart(ctx, *result, cfg, cfgErr)
 		})
 	}()
 }
@@ -622,9 +624,9 @@ func (a *App) startContext(parent context.Context) context.Context {
 	return ctx
 }
 
-func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen) {
+func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg settingsState, cfgErr error) {
 	a.runCtx = ctx
-	a.loadConfig()
+	a.applyConfig(cfg, cfgErr)
 	a.loadMobileConfig()
 	_ = a.installLocalDocuments(opened)
 	// From here on, a project or chat load also makes sure each project has
@@ -651,6 +653,10 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen) {
 // defaults and reports one notice instead of blocking the start.
 func (a *App) loadConfig() {
 	cfg, err := readSettings()
+	a.applyConfig(cfg, err)
+}
+
+func (a *App) applyConfig(cfg settingsState, err error) {
 	if err != nil {
 		cfg = settingsState{}
 		a.notify("设置文件损坏，已使用默认值", true)
@@ -976,7 +982,6 @@ func (a *App) applyEvent(ev hc.Event) {
 	if ev.Seq <= a.state.Seq {
 		return
 	}
-	a.notifyRemoved(ev)
 	a.wakeParkedWait(ev)
 	a.state = a.state.Apply(ev)
 	a.refresh()

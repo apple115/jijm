@@ -62,7 +62,7 @@ struct ChatFilesPane: View {
         .task(id: loadKey) {
             await load()
         }
-        .onChange(of: model.connection.isReady) { _, ready in
+        .onChange(of: model.projectHostReady(projectID)) { _, ready in
             if ready {
                 Task { await load() }
             }

@@ -3,6 +3,7 @@ name: Host
 on:
   push:
     branches: [master, main]
+    paths: [deploy/host-version]
   workflow_dispatch:
 
 permissions:
@@ -21,7 +22,7 @@ env:
 
 jobs:
   host:
-    name: Linux host release
+    name: Linux and macOS host release
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -61,19 +62,15 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          APP_VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' mygo.config.ts | head -n 1)"
-          if [ -z "$APP_VERSION" ]; then
-            echo "::error::could not read the app version from mygo.config.ts"
-            exit 1
-          fi
-          if ! printf '%s' "$APP_VERSION" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]*$'; then
-            echo "::error::mygo.config.ts version is not a valid version string: $APP_VERSION"
+          HOST_VERSION="$(cat deploy/host-version)"
+          if ! printf '%s' "$HOST_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::deploy/host-version must contain a host version, got: $HOST_VERSION"
             exit 1
           fi
 
-          echo "app_version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "host_version=$HOST_VERSION" >> "$GITHUB_OUTPUT"
           {
-            echo "### jijm-host \`$APP_VERSION\`"
+            echo "### jijm-host \`$HOST_VERSION\`"
             echo
             echo "- Source commit: \`$GITHUB_SHA\`"
             echo "- Rolling tag: \`host-latest\`"
@@ -81,14 +78,14 @@ jobs:
 
       - name: Build Linux host binaries
         env:
-          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          HOST_VERSION: ${{ steps.version.outputs.host_version }}
         run: |
           set -euo pipefail
           mkdir -p dist
           for arch in amd64 arm64; do
             bin="dist/jijm-host-linux-$arch"
             echo "Building $bin"
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "-X main.version=$APP_VERSION" -o "$bin" ./cmd/jijm-host
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "-X main.version=$HOST_VERSION" -o "$bin" ./cmd/jijm-host
 
             if [ ! -s "$bin" ]; then
               echo "::error::$bin is missing or empty"
@@ -114,28 +111,43 @@ jobs:
 
           if [ "$(uname -m)" = "x86_64" ]; then
             reported="$(dist/jijm-host-linux-amd64 version)"
-            if [ "$reported" != "jijm-host $APP_VERSION" ]; then
-              echo "::error::version reported '$reported', wanted 'jijm-host $APP_VERSION'"
+            if [ "$reported" != "jijm-host $HOST_VERSION" ]; then
+              echo "::error::version reported '$reported', wanted 'jijm-host $HOST_VERSION'"
               exit 1
             fi
           fi
 
+      - name: Build macOS host binaries
+        env:
+          HOST_VERSION: ${{ steps.version.outputs.host_version }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            bin="dist/jijm-host-darwin-$arch"
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -ldflags "-X main.version=$HOST_VERSION" -o "$bin" ./cmd/jijm-host
+            case "$arch" in
+              amd64) machine=x86_64 ;;
+              arm64) machine=arm64 ;;
+            esac
+            description="$(file -b "$bin")"
+            if ! printf '%s' "$description" | grep -Eq "^Mach-O 64-bit executable $machine( |$)"; then
+              echo "::error::$bin has unexpected format: $description"
+              exit 1
+            fi
+          done
+
       - name: Write checksums
         run: |
           set -euo pipefail
-          (
-            cd dist
-            sha256sum jijm-host-linux-amd64 > jijm-host-linux-amd64.sha256
-            sha256sum jijm-host-linux-arm64 > jijm-host-linux-arm64.sha256
-            sha256sum -c jijm-host-linux-amd64.sha256
-            sha256sum -c jijm-host-linux-arm64.sha256
-          )
-          cat dist/jijm-host-linux-amd64.sha256
-          cat dist/jijm-host-linux-arm64.sha256
+          cd dist
+          for bin in jijm-host-{linux,darwin}-{amd64,arm64}; do
+            sha256sum "$bin" > "$bin.sha256"
+            sha256sum -c "$bin.sha256"
+          done
 
       - name: Write host manifest
         env:
-          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          HOST_VERSION: ${{ steps.version.outputs.host_version }}
         run: |
           set -euo pipefail
           release_url="${GITHUB_SERVER_URL}/${HOST_REPO}/releases/download/host-latest"
@@ -147,7 +159,7 @@ jobs:
 
           jq -n \
             --arg app "jijm-host" \
-            --arg version "$APP_VERSION" \
+            --arg version "$HOST_VERSION" \
             --arg commit "$GITHUB_SHA" \
             --arg short_commit "$(git rev-parse --short=7 HEAD)" \
             --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -192,15 +204,16 @@ jobs:
 
       - name: Write release notes
         env:
-          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          HOST_VERSION: ${{ steps.version.outputs.host_version }}
         run: |
           set -euo pipefail
           {
-            echo "Rolling Linux jijm-host build \`$APP_VERSION\`."
+            echo "Rolling Linux and macOS jijm-host build \`$HOST_VERSION\`."
             echo
             echo "- Commit: \`$GITHUB_SHA\`"
             echo "- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "- Assets: \`jijm-host-linux-amd64\`, \`jijm-host-linux-arm64\`, their \`.sha256\` files, and \`jijm-host-manifest.json\`"
+            echo "- macOS assets: \`jijm-host-darwin-amd64\`, \`jijm-host-darwin-arm64\` and their \`.sha256\` files"
+            echo "- Linux assets: \`jijm-host-linux-amd64\`, \`jijm-host-linux-arm64\`, their \`.sha256\` files, and \`jijm-host-manifest.json\`"
             echo
             echo "The tag \`host-latest\` is reused by every build; assets are replaced with \`--clobber\`."
             echo "These binaries are unsigned and published publicly; verify them with the SHA-256 checksum before installing."
@@ -214,12 +227,16 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           # Include the attempt so re-running a failed run can upload again.
-          name: jijm-host-linux-${{ steps.version.outputs.app_version }}-${{ github.run_attempt }}
+          name: jijm-host-${{ steps.version.outputs.host_version }}-${{ github.run_attempt }}
           path: |
             dist/jijm-host-linux-amd64
             dist/jijm-host-linux-arm64
             dist/jijm-host-linux-amd64.sha256
             dist/jijm-host-linux-arm64.sha256
+            dist/jijm-host-darwin-amd64
+            dist/jijm-host-darwin-arm64
+            dist/jijm-host-darwin-amd64.sha256
+            dist/jijm-host-darwin-arm64.sha256
             dist/jijm-host-manifest.json
           if-no-files-found: error
           retention-days: 14
@@ -250,12 +267,16 @@ jobs:
             --repo "$HOST_REPO" \
             --clobber \
             dist/jijm-host-linux-amd64 \
-            dist/jijm-host-linux-arm64
+            dist/jijm-host-linux-arm64 \
+            dist/jijm-host-darwin-amd64 \
+            dist/jijm-host-darwin-arm64
           gh release upload "$tag" \
             --repo "$HOST_REPO" \
             --clobber \
             dist/jijm-host-linux-amd64.sha256 \
-            dist/jijm-host-linux-arm64.sha256
+            dist/jijm-host-linux-arm64.sha256 \
+            dist/jijm-host-darwin-amd64.sha256 \
+            dist/jijm-host-darwin-arm64.sha256
           gh release upload "$tag" \
             --repo "$HOST_REPO" \
             --clobber \

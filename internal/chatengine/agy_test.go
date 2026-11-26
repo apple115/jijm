@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -60,11 +59,6 @@ done
 	}
 	defer session.Close()
 
-	responder, ok := session.(PermissionResponder)
-	if !ok {
-		t.Fatal("agySession does not implement PermissionResponder")
-	}
-
 	if err := session.Send(ctx, TurnInput{
 		ID:     "turn1",
 		Text:   "hello",
@@ -73,7 +67,7 @@ done
 		t.Fatal(err)
 	}
 
-	var ready, models, currentModel, delta, permReq, toolStart, toolEnd Event
+	var ready, models, currentModel, delta, toolStart, toolEnd Event
 	for {
 		select {
 		case event, ok := <-session.Events():
@@ -91,19 +85,11 @@ done
 				toolStart = event
 			case ToolEnd:
 				toolEnd = event
-			case PermissionRequest:
-				permReq = event
-				if err := responder.DecidePermission(event.RequestID, true); err != nil {
-					t.Fatal(err)
-				}
 			case TextDelta:
 				delta = event
 			case TurnEnd:
 				if ready.SessionID != "old-id" || len(models.Models) != 2 || currentModel.Model != "gemini-3.8-flash" {
 					t.Fatalf("init events: ready=%+v models=%+v current=%+v", ready, models, currentModel)
-				}
-				if permReq.RequestID != 1 || permReq.ToolName != "run_command" || !strings.Contains(string(permReq.Data), "echo ok") {
-					t.Fatalf("permReq=%+v", permReq)
 				}
 				if toolStart.ToolID != "call-1" || toolEnd.ToolID != "call-1" || toolEnd.Status != Completed {
 					t.Fatalf("tools: start=%+v end=%+v", toolStart, toolEnd)
@@ -184,10 +170,9 @@ func TestAgyClaimsTurnBeforeWriting(t *testing.T) {
 			stdin:  writer,
 			events: make(chan Event, 4),
 		},
-		waiting:      make(map[string]func(agyRPC)),
-		pendingPerms: make(map[int]agyPendingPermission),
-		toolDone:     make(map[string]bool),
-		sessionID:    "sess-1",
+		waiting:   make(map[string]func(agyRPC)),
+		toolDone:  make(map[string]bool),
+		sessionID: "sess-1",
 	}
 	done := make(chan error, 1)
 	go func() { done <- session.Send(context.Background(), TurnInput{ID: "turn-1", Text: "hello"}) }()

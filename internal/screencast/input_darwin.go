@@ -1,0 +1,200 @@
+//go:build darwin
+
+package screencast
+
+import (
+	"errors"
+	"sync"
+	"unicode/utf16"
+	"unsafe"
+)
+
+type screenPoint struct{ X, Y float64 }
+
+type inputAPI struct {
+	canPost     func() bool
+	requestPost func() bool
+	bounds      func(uint32) cgRect
+	mouse       func(unsafe.Pointer, uint32, screenPoint, uint32) unsafe.Pointer
+	scroll      func(unsafe.Pointer, uint32, uint32, int32, int32, int32) unsafe.Pointer
+	keyboard    func(unsafe.Pointer, uint16, bool) unsafe.Pointer
+	setText     func(unsafe.Pointer, int, *uint16)
+	setFlags    func(unsafe.Pointer, uint64)
+	setPoint    func(unsafe.Pointer, screenPoint)
+	setInteger  func(unsafe.Pointer, uint32, int64)
+	post        func(uint32, unsafe.Pointer)
+}
+
+var loadInput = sync.OnceValues(func() (*inputAPI, error) {
+	api := new(inputAPI)
+	handle, err := openFramework(frameworkCoreGraphics)
+	if err != nil {
+		return nil, err
+	}
+	for _, binding := range []struct {
+		name   string
+		target any
+	}{
+		{"CGPreflightPostEventAccess", &api.canPost},
+		{"CGRequestPostEventAccess", &api.requestPost},
+		{"CGDisplayBounds", &api.bounds},
+		{"CGEventCreateMouseEvent", &api.mouse},
+		{"CGEventCreateScrollWheelEvent2", &api.scroll},
+		{"CGEventCreateKeyboardEvent", &api.keyboard},
+		{"CGEventKeyboardSetUnicodeString", &api.setText},
+		{"CGEventSetFlags", &api.setFlags},
+		{"CGEventSetLocation", &api.setPoint},
+		{"CGEventSetIntegerValueField", &api.setInteger},
+		{"CGEventPost", &api.post},
+	} {
+		if err := bindFunc(handle, binding.name, binding.target); err != nil {
+			return nil, err
+		}
+	}
+	return api, nil
+})
+
+func CanControl() bool {
+	api, err := loadInput()
+	return err == nil && api.canPost()
+}
+
+func RequestControl() bool {
+	api, err := loadInput()
+	return err == nil && api.requestPost()
+}
+
+// NewController scopes pointer state and drag cleanup to one viewing session.
+func NewController(windowID uint32) Controller {
+	if windowID != 0 || !CanControl() {
+		return nil
+	}
+	api, _ := loadInput()
+	capture, err := loadCapture()
+	if err != nil {
+		return nil
+	}
+	return &displayController{api: api, capture: capture, display: capture.mainDisplayID()}
+}
+
+type displayController struct {
+	api     *inputAPI
+	capture *captureAPI
+	display uint32
+	pressed bool
+	last    screenPoint
+}
+
+func (c *displayController) Close() {
+	if c.pressed {
+		_ = c.mouse(2, 0, c.last, true)
+		c.pressed = false
+	}
+}
+
+func (c *displayController) Send(input Input) error {
+	if err := input.validate(); err != nil {
+		return err
+	}
+	if !c.api.canPost() {
+		return errors.New("Mac GUI requires Accessibility permission")
+	}
+	switch input.Action {
+	case "key":
+		key := screenKeys[input.Key]
+		return c.key(key, nil)
+	case "text":
+		// Small Unicode batches preserve Chinese input while respecting
+		// CoreGraphics' 20 UTF-16 code unit limit per event.
+		units := utf16.Encode([]rune(input.Text))
+		for len(units) != 0 {
+			count := min(20, len(units))
+			if count < len(units) && units[count-1] >= 0xD800 && units[count-1] <= 0xDBFF {
+				count--
+			}
+			if err := c.key(keyEvent{}, units[:count]); err != nil {
+				return err
+			}
+			units = units[count:]
+		}
+		return nil
+	}
+	bounds := c.api.bounds(c.display)
+	if bounds.Width <= 0 || bounds.Height <= 0 {
+		return errors.New("Mac display is unavailable")
+	}
+	point := screenPoint{
+		X: bounds.X + input.X*(bounds.Width-1),
+		Y: bounds.Y + input.Y*(bounds.Height-1),
+	}
+	switch input.Action {
+	case "move":
+		return c.mouse(5, 0, point, false)
+	case "down":
+		if err := c.mouse(1, 0, point, true); err != nil {
+			return err
+		}
+		c.pressed, c.last = true, point
+	case "drag":
+		if c.pressed {
+			c.last = point
+			return c.mouse(6, 0, point, true)
+		}
+	case "up":
+		if c.pressed {
+			if err := c.mouse(2, 0, point, true); err != nil {
+				return err
+			}
+			c.pressed = false
+		}
+	case "click", "right":
+		down, up, button := uint32(1), uint32(2), uint32(0)
+		if input.Action == "right" {
+			down, up, button = 3, 4, 1
+		}
+		if err := c.mouse(down, button, point, true); err != nil {
+			return err
+		}
+		return c.mouse(up, button, point, true)
+	case "scroll":
+		event := c.api.scroll(nil, 0, 2, int32(input.DY), int32(input.DX), 0)
+		if event == nil {
+			return errors.New("cannot create macOS scroll event")
+		}
+		c.api.setPoint(event, point)
+		c.post(event)
+	}
+	return nil
+}
+
+func (c *displayController) mouse(kind, button uint32, location screenPoint, click bool) error {
+	event := c.api.mouse(nil, kind, location, button)
+	if event == nil {
+		return errors.New("cannot create macOS pointer event")
+	}
+	if click {
+		c.api.setInteger(event, 1, 1)
+	}
+	c.post(event)
+	return nil
+}
+
+func (c *displayController) key(key keyEvent, text []uint16) error {
+	for _, down := range []bool{true, false} {
+		event := c.api.keyboard(nil, key.code, down)
+		if event == nil {
+			return errors.New("cannot create macOS keyboard event")
+		}
+		if len(text) != 0 {
+			c.api.setText(event, len(text), &text[0])
+		}
+		c.api.setFlags(event, key.flags)
+		c.post(event)
+	}
+	return nil
+}
+
+func (c *displayController) post(event unsafe.Pointer) {
+	c.api.post(0, event) // kCGHIDEventTap
+	c.capture.release(event)
+}

@@ -57,7 +57,7 @@ func newBotChatFixture(t *testing.T) *botChatFixture {
 	f.orch = &fakeOrch{turns: make(chan string, 8)}
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
 		f.starts.Add(1)
 		return f.orch, nil
 	}
@@ -163,7 +163,7 @@ func TestBotChatSidecarStartUsesBotPrompt(t *testing.T) {
 	started := make(chan claude.Options, 2)
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
-	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		started <- opts
 		return &fakeOrch{turns: make(chan string, 1)}, nil
 	}
