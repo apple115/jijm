@@ -165,40 +165,45 @@ sudo journalctl -u jijm-host -f
 
 ## 6. 升级
 
-数据与二进制分开，升级只替换二进制：
+数据与二进制分开，升级只替换二进制。已安装的 `jijm-host` 内置更新命令，不需要仓库检出：
 
 ```sh
-sudo systemctl stop jijm-host
-sudo install -m 0755 jijm-host-new /usr/local/bin/jijm-host
-sudo systemctl start jijm-host
+sudo jijm-host update            # 备份 → 停服务 → 替换 → 启动；失败自动回滚
+jijm-host update --check         # 免 root；已最新退出 0，有更新退出 1
+jijm-host version                # 打印当前构建版本
 ```
 
-也可以直接用发布仓库的滚动构建 `host-latest`。在仓库检出目录运行：
+它从 `host-latest` 读 `jijm-host-manifest.json`，按 `uname -m` 对应的架构选 asset，
+先比对 size 和 SHA-256，全部通过才停服务；下载或校验不匹配时直接失败，服务不动。
+旧二进制备份为 `<bin>.pre-<UTC 时间戳>`；服务启动后 10 秒内没有变成 active 就恢复
+备份、重新启动，并打印 `journalctl -u jijm-host` 的尾部。
 
-```sh
-sudo sh deploy/update-host.sh          # 备份 → 停服务 → 替换 → 启动
-sudo sh deploy/update-host.sh --check  # 只比较 SHA-256，不做修改
-```
-
-脚本按 `uname -m` 选择 `jijm-host-linux-amd64` / `jijm-host-linux-arm64`，从
-`https://github.com/apple115/jijm-releases/releases/download/host-latest`
-下载二进制和 `.sha256`，比对两者的 SHA-256，再把旧二进制备份为
-`<bin>.pre-<UTC 时间戳>`。服务启动后没有变成 active 时，脚本会恢复备份、
-重新启动，并打印 `journalctl -u jijm-host` 的尾部。`--check` 在已是最新时
-退出 0，有更新时退出 1。
-
-默认二进制路径取 `systemctl show -p ExecStart --value jijm-host` 里的
-`path=`，读不到时用 `/usr/local/bin/jijm-host`；服务名默认 `jijm-host`。
+默认二进制路径取 `systemctl show -p ExecStart --value jijm-host` 里的 `path=`，
+读不到时用 `/usr/local/bin/jijm-host`；服务名默认 `jijm-host`；release base 是
+`https://github.com/apple115/jijm-releases/releases/download/host-latest`。
 非默认布局用环境变量覆盖：
 
 - `JIJM_HOST_BIN`：已安装二进制路径。例如服务用户 home 下的布局：
 
   ```sh
-  sudo JIJM_HOST_BIN=/home/jijm/bin/jijm-host sh deploy/update-host.sh
+  sudo JIJM_HOST_BIN=/home/jijm/bin/jijm-host jijm-host update
   ```
 
 - `JIJM_HOST_SERVICE`：systemd 单元名。
 - `JIJM_HOST_RELEASE_BASE`：asset 基础 URL（镜像或内部地址）。
+
+### 首次安装 / 离线：update-host.sh
+
+`deploy/update-host.sh` 保留给两种情况：
+
+- **首次安装**带内置 `update` 命令的版本：旧二进制还没有 `update` 时，在仓库检出目录运行
+  `sudo sh deploy/update-host.sh`。它按 `uname -m` 选择 asset、下载 `.sha256` 并比对、
+  备份旧二进制、停服务、替换、重启；启动失败会恢复备份。`--check` 只比较 SHA-256，
+  不做修改，已是最新时退出 0，有更新时退出 1。
+- **离线 / 镜像环境**：配合 `JIJM_HOST_RELEASE_BASE` 指向本地或内网的 asset 地址。
+
+全新的机器（还没有任何二进制）先按 §2 构建、§3 安装（systemd），之后的升级都走
+`jijm-host update`。
 
 只想手动下载并校验（不安装）时，可以写成一条 curl 命令（仅 amd64 / arm64）：
 

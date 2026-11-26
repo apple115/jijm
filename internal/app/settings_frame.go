@@ -293,7 +293,7 @@ func (a *App) settingsAbout(c *ui.Context) {
 	a.settingsFormRow(c, "settings update", "更新", func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			btn := actionButton(c, actionNeutral, "检查更新", "check for updates",
-				"检查更新 · 当前版本 "+version, st.checking, func() { a.checkUpdates(st) })
+				"检查更新 · 当前版本 "+version, st.checking || st.installing || st.installed, func() { a.checkUpdates(st) })
 			btn.BorderWidth(0.5).BorderColor(c.Theme().Border)
 		})
 		a.updateStatusRow(c, st, version)

@@ -28,7 +28,7 @@ func main() {
 
 	mygo.App.SetName("jijm")
 	// The native update window. With no update feed in the build it never
-	// checks on its own; the sidebar entry explains that instead of opening
+	// checks on its own; Settings → About explains that instead of opening
 	// an empty window.
 	mygo.Use(updaternative.Plugin)
 	// Preview builds also accept prereleases; stable builds keep to stable
@@ -46,6 +46,7 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		shell.StartDesktop(ctx, func() { openMainWindow(shell) })
+		shell.WatchUpdates()
 	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		cancel()

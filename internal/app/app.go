@@ -86,12 +86,11 @@ type App struct {
 	hcResolveErr error
 	// post is a test seam. Production leaves it nil and uses win.Update.
 	post func(func())
-	// appVersion, updaterEnabled and openUpdater are test seams. Production
-	// leaves them nil: mygo.App.Version, mygo.Updater.Enabled and the native
-	// updater window.
+	// appVersion, updaterEnabled and async are test seams. Production leaves
+	// them nil: mygo.App.Version, mygo.Updater.Enabled and a goroutine.
 	appVersion     func() string
 	updaterEnabled func() bool
-	openUpdater    func()
+	async          func(func())
 
 	hc     *hc.Client
 	cancel context.CancelFunc
@@ -432,10 +431,11 @@ type App struct {
 	cfg          settingsState
 	settingsOpen bool
 	settingsForm settingsFormState
-	// updateCheck is the last manual update check. Settings → About runs it;
-	// the sidebar keeps only a quiet hint when it finds a release. UI thread
-	// only.
-	updateCheck updateCheckState
+	// updateCheck is the feed's update state, mirrored by WatchUpdates and
+	// shared by the sidebar hint and Settings → About. updateUnwatch drops the
+	// feed subscription on Stop. UI thread only.
+	updateCheck   updateCheckState
+	updateUnwatch func()
 	// archive is the 归档 page's transient state; the chats themselves stay
 	// in a.chats and the stamp lives in their metadata.
 	archive archiveUIState
@@ -747,6 +747,10 @@ func (a *App) startHCClient(ctx context.Context) {
 // running in hc.
 func (a *App) Stop() {
 	a.stopping = true
+	if a.updateUnwatch != nil {
+		a.updateUnwatch()
+		a.updateUnwatch = nil
+	}
 	// A headless app owns no window, so its executor must stop before the
 	// resources its callbacks read are closed. Wait for the callback in
 	// flight; queued work is abandoned on shutdown.
@@ -829,6 +833,14 @@ func (a *App) submit(fn func()) {
 		return
 	}
 	win.Update(fn)
+}
+
+func (a *App) runAsync(fn func()) {
+	if a.async != nil {
+		a.async(fn)
+		return
+	}
+	go fn()
 }
 
 func (a *App) reconcileLoop(ctx context.Context) {

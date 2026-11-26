@@ -1,34 +1,47 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// updateSettingsFixture opens Settings and lands on its About page, where the
-// running version and the update check now live.
 func updateSettingsFixture(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	a := managementFixture("settings", "light")
 	a.appVersion = func() string { return "0.1.0" }
-	a.post = func(func()) {}
+	a.post = func(fn func()) { fn() }
+	a.async = func(fn func()) { fn() }
 	tt := ui.NewTester(a.View, 900, 900)
 	tt.Frame()
 	settingsGoTo(t, tt, "about")
 	return a, tt
 }
 
-// The footer is the design's 36 DIP row: 归档 at the left and the connection
-// mark at the right. The version and the update entry belong to About now.
+func stubUpdateSeams(t *testing.T) {
+	t.Helper()
+	fetch, open, relaunch, watch, feed := fetchUpdateRelease, openUpdateWindow, relaunchApp, watchUpdateFeed, feedUpdateVersion
+	t.Cleanup(func() {
+		fetchUpdateRelease, openUpdateWindow, relaunchApp, watchUpdateFeed, feedUpdateVersion = fetch, open, relaunch, watch, feed
+	})
+}
+
+func updateReleaseFixture(version string, installs *int) *updateRelease {
+	return &updateRelease{version: version, install: func(context.Context, func(int64, int64)) error {
+		*installs++
+		return nil
+	}}
+}
+
 func TestSidebarFooterKeepsArchiveAndConnectionOnly(t *testing.T) {
 	for _, width := range []int{380, 480, 980} {
 		t.Run(strconv.Itoa(width), func(t *testing.T) {
 			a := New("")
 			a.appVersion = func() string { return "0.2.0-preview.10" }
 			a.updaterEnabled = func() bool { return false }
-			a.openUpdater = func() {}
 			tt := ui.NewTester(a.View, width, 720)
 			tt.Frame()
 
@@ -65,11 +78,19 @@ func TestSidebarFooterKeepsArchiveAndConnectionOnly(t *testing.T) {
 	}
 }
 
-func TestSidebarUpdateHintOpensSettingsAbout(t *testing.T) {
-	a := New("")
+func TestSidebarUpdateHintInstallsInline(t *testing.T) {
+	stubUpdateSeams(t)
+	a := managementFixture("", "light")
 	a.appVersion = func() string { return "0.1.0" }
-	a.updateCheck = updateCheckState{available: "0.2.0"}
-	a.post = func(func()) {}
+	a.post = func(fn func()) { fn() }
+	a.async = func(fn func()) { fn() }
+	installs, fetches, relaunches := 0, 0, 0
+	a.updateCheck = updateCheckState{available: "0.2.0", release: updateReleaseFixture("0.2.0", &installs)}
+	fetchUpdateRelease = func(context.Context) (*updateRelease, error) {
+		fetches++
+		return nil, errors.New("install must use the release it was given")
+	}
+	relaunchApp = func() { relaunches++ }
 	tt := ui.NewTester(a.View, 980, 720)
 	tt.Frame()
 
@@ -87,11 +108,22 @@ func TestSidebarUpdateHintOpensSettingsAbout(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || a.settingsForm.section != settingsSectionAbout {
-		t.Fatalf("hint opened settings=%v section=%v", a.settingsOpen, a.settingsForm.section)
+	if installs != 1 || fetches != 0 {
+		t.Fatalf("hint click downloaded %d and fetched %d releases, want 1 and 0", installs, fetches)
 	}
-	if !tt.HasText("发现新版本 0.2.0") {
-		t.Fatalf("settings did not carry the update state: %q", tt.Texts())
+	if !a.updateCheck.installed {
+		t.Fatalf("hint click did not finish the install: %+v", a.updateCheck)
+	}
+	if a.settingsOpen {
+		t.Fatal("the hint opened settings instead of installing")
+	}
+
+	if err := tt.Click("sidebar update hint"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if relaunches != 1 || installs != 1 {
+		t.Fatalf("installed hint click relaunched %d and installed %d times, want 1 and 1", relaunches, installs)
 	}
 }
 
@@ -117,8 +149,6 @@ func TestSidebarUpdateHintFitsTheNarrowRail(t *testing.T) {
 	}
 }
 
-// The hint is the footer's only update signal, so it must be visible ink, not
-// the sidebar's remapped accent fill.
 func TestSidebarUpdateHintIsVisible(t *testing.T) {
 	for _, theme := range []string{"light", "dark"} {
 		t.Run(theme, func(t *testing.T) {
@@ -175,15 +205,19 @@ func TestSettingsAboutShowsVersionAndUpdateCheck(t *testing.T) {
 
 func TestSettingsAboutShowsEveryUpdateState(t *testing.T) {
 	states := []struct {
-		name string
-		st   updateCheckState
-		want string
-		btn  string
+		name   string
+		st     updateCheckState
+		want   string
+		btns   []string
+		absent []string
 	}{
-		{"checking", updateCheckState{checking: true}, "正在检查更新…", ""},
-		{"failed", updateCheckState{failed: true, err: "network down"}, "暂时无法检查更新", "retry update check"},
-		{"up to date", updateCheckState{upToDate: true}, "已是最新版本", ""},
-		{"available", updateCheckState{available: "0.2.0"}, "发现新版本 0.2.0", "open update window"},
+		{"checking", updateCheckState{checking: true}, "正在检查更新…", nil, []string{"install update"}},
+		{"installing", updateCheckState{available: "0.2.0", installing: true, progress: 42}, "正在下载更新 42%", nil, []string{"install update", "relaunch app"}},
+		{"installed", updateCheckState{available: "0.2.0", installed: true}, "新版本已就绪", []string{"relaunch app"}, []string{"install update", "open update window"}},
+		{"install failed", updateCheckState{available: "0.2.0", installFailed: "disk full"}, "安装更新失败：disk full", []string{"install update"}, []string{"open update window"}},
+		{"failed", updateCheckState{failed: true, err: "network down"}, "暂时无法检查更新", []string{"retry update check"}, nil},
+		{"up to date", updateCheckState{upToDate: true}, "已是最新版本", nil, []string{"install update"}},
+		{"available", updateCheckState{available: "0.2.0"}, "发现新版本 0.2.0", []string{"install update", "open update window"}, nil},
 	}
 	for _, state := range states {
 		t.Run(state.name, func(t *testing.T) {
@@ -193,28 +227,289 @@ func TestSettingsAboutShowsEveryUpdateState(t *testing.T) {
 			if !tt.HasText(state.want) {
 				t.Fatalf("About does not show %q: %q", state.want, tt.Texts())
 			}
-			if state.btn != "" {
-				if _, ok := tt.Find(state.btn); !ok {
-					t.Fatalf("%s action %q missing: %q", state.name, state.btn, tt.Texts())
+			for _, btn := range state.btns {
+				if _, ok := tt.Find(btn); !ok {
+					t.Fatalf("%s action %q missing: %q", state.name, btn, tt.Texts())
 				}
 			}
-			if state.st.checking {
+			for _, btn := range state.absent {
+				if _, ok := tt.Find(btn); ok {
+					t.Fatalf("%s offers %q: %q", state.name, btn, tt.Texts())
+				}
+			}
+			if state.st.checking || state.st.installing || state.st.installed {
 				enabled := 0
 				a.updaterEnabled = func() bool { enabled++; return true }
 				_ = tt.Click("check for updates")
 				if enabled != 0 {
-					t.Fatal("the checking state accepted another check")
+					t.Fatalf("the %s state accepted another check", state.name)
 				}
 			}
 		})
 	}
 }
 
-func TestUpdateCheckWithoutFeedToastsFromSettings(t *testing.T) {
+func TestSettingsAboutInstallUpdateButton(t *testing.T) {
+	stubUpdateSeams(t)
 	a, tt := updateSettingsFixture(t)
-	enabled, opened := 0, 0
+	installs := 0
+	a.updateCheck = updateCheckState{available: "0.2.0", release: updateReleaseFixture("0.2.0", &installs)}
+	tt.Frame()
+	if _, ok := tt.Find("install update"); !ok {
+		t.Fatalf("no install action: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("open update window"); !ok {
+		t.Fatalf("no update window action: %q", tt.Texts())
+	}
+	if err := tt.Click("install update"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if installs != 1 {
+		t.Fatalf("install actions = %d, want 1", installs)
+	}
+	if !a.updateCheck.installed {
+		t.Fatalf("About install did not finish: %+v", a.updateCheck)
+	}
+	if _, ok := tt.Find("relaunch app"); !ok {
+		t.Fatalf("no relaunch action after install: %q", tt.Texts())
+	}
+}
+
+func TestSettingsAboutOpensTheNativeUpdateWindow(t *testing.T) {
+	stubUpdateSeams(t)
+	a, tt := updateSettingsFixture(t)
+	opened := 0
+	openUpdateWindow = func() { opened++ }
+	a.updateCheck = updateCheckState{available: "0.2.0"}
+	tt.Frame()
+	if err := tt.Click("open update window"); err != nil {
+		t.Fatal(err)
+	}
+	if opened != 1 {
+		t.Fatalf("native update window opened %d times, want 1", opened)
+	}
+}
+
+func TestSettingsAboutRelaunchesAfterInstall(t *testing.T) {
+	stubUpdateSeams(t)
+	a, tt := updateSettingsFixture(t)
+	relaunches := 0
+	relaunchApp = func() { relaunches++ }
+	a.updateCheck = updateCheckState{available: "0.2.0", installed: true}
+	tt.Frame()
+	if err := tt.Click("relaunch app"); err != nil {
+		t.Fatal(err)
+	}
+	if relaunches != 1 {
+		t.Fatalf("relaunch actions = %d, want 1", relaunches)
+	}
+}
+
+func TestUpdateInstallFailureKeepsTheRetryButton(t *testing.T) {
+	stubUpdateSeams(t)
+	a, tt := updateSettingsFixture(t)
+	installs := 0
+	a.updateCheck = updateCheckState{available: "0.2.0", release: &updateRelease{version: "0.2.0", install: func(context.Context, func(int64, int64)) error {
+		installs++
+		if installs == 1 {
+			return errors.New("disk full")
+		}
+		return nil
+	}}}
+	tt.Frame()
+	if err := tt.Click("install update"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.updateCheck.installed {
+		t.Fatalf("a failed install reported success: %+v", a.updateCheck)
+	}
+	if a.updateCheck.installFailed != "disk full" {
+		t.Fatalf("install failure = %q, want disk full", a.updateCheck.installFailed)
+	}
+	if !tt.HasText("安装更新失败：disk full") {
+		t.Fatalf("About hides the failure: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("install update"); !ok {
+		t.Fatalf("a failed install lost its retry action: %q", tt.Texts())
+	}
+
+	if err := tt.Click("install update"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if installs != 2 || !a.updateCheck.installed {
+		t.Fatalf("retry installed %d times, installed=%v", installs, a.updateCheck.installed)
+	}
+	if a.updateCheck.installFailed != "" {
+		t.Fatalf("the retry kept the old failure: %+v", a.updateCheck)
+	}
+}
+
+func TestUpdateInstallIgnoresClicksWhileInstalling(t *testing.T) {
+	stubUpdateSeams(t)
+	a := New("")
+	a.appVersion = func() string { return "0.1.0" }
+	a.post = func(fn func()) { fn() }
+	a.async = func(fn func()) { fn() }
+	installs, relaunches := 0, 0
+	a.updateCheck = updateCheckState{available: "0.2.0", installing: true, release: updateReleaseFixture("0.2.0", &installs)}
+	relaunchApp = func() { relaunches++ }
+	tt := ui.NewTester(a.View, 980, 720)
+	tt.Frame()
+	if err := tt.Click("sidebar update hint"); err != nil {
+		t.Fatal(err)
+	}
+	a.installUpdate(&a.updateCheck)
+	if installs != 0 || relaunches != 0 {
+		t.Fatalf("installing state installed %d and relaunched %d times", installs, relaunches)
+	}
+}
+
+func TestUpdateInstallFetchesTheReleaseItLacks(t *testing.T) {
+	stubUpdateSeams(t)
+	a, tt := updateSettingsFixture(t)
+	installs, fetches := 0, 0
+	fetchUpdateRelease = func(context.Context) (*updateRelease, error) {
+		fetches++
+		return updateReleaseFixture("0.2.0", &installs), nil
+	}
+	a.updateCheck = updateCheckState{available: "0.2.0"}
+	tt.Frame()
+	if err := tt.Click("install update"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if fetches != 1 || installs != 1 {
+		t.Fatalf("fetched %d and installed %d, want 1 and 1", fetches, installs)
+	}
+	if !a.updateCheck.installed || a.updateCheck.release == nil {
+		t.Fatalf("install did not record the release: %+v", a.updateCheck)
+	}
+}
+
+func TestUpdateInstallRefetchesAStaleRelease(t *testing.T) {
+	stubUpdateSeams(t)
+	a, tt := updateSettingsFixture(t)
+	stale, installs, fetches := 0, 0, 0
+	a.updateCheck = updateCheckState{available: "0.2.0", release: updateReleaseFixture("0.1.9", &stale)}
+	fetchUpdateRelease = func(context.Context) (*updateRelease, error) {
+		fetches++
+		return updateReleaseFixture("0.2.0", &installs), nil
+	}
+	tt.Frame()
+	if err := tt.Click("install update"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if stale != 0 {
+		t.Fatalf("installed the stale release %d times", stale)
+	}
+	if fetches != 1 || installs != 1 {
+		t.Fatalf("fetched %d and installed %d, want 1 and 1", fetches, installs)
+	}
+	if !a.updateCheck.installed {
+		t.Fatalf("stale release was not replaced: %+v", a.updateCheck)
+	}
+}
+
+func TestUpdateInstallAdoptsANewerReleaseFromTheFeed(t *testing.T) {
+	stubUpdateSeams(t)
+	a, tt := updateSettingsFixture(t)
+	installs, fetches := 0, 0
+	a.updateCheck = updateCheckState{available: "0.2.0", release: updateReleaseFixture("0.2.0", &installs)}
+	fetchUpdateRelease = func(context.Context) (*updateRelease, error) {
+		fetches++
+		return &updateRelease{version: "0.3.0", install: func(context.Context, func(int64, int64)) error {
+			installs++
+			return nil
+		}}, nil
+	}
+	tt.Frame()
+	if err := tt.Click("install update"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if installs != 0 || fetches != 1 {
+		t.Fatalf("installed %d and fetched %d, want 0 and 1", installs, fetches)
+	}
+	st := a.updateCheck
+	if st.available != "0.3.0" || st.release == nil || st.release.version != "0.3.0" {
+		t.Fatalf("did not adopt the feed release: %+v", st)
+	}
+	if st.installing || st.installed {
+		t.Fatalf("adopting a newer release installed the old one: %+v", st)
+	}
+}
+
+func TestWatchUpdatesMirrorsTheFeedVersion(t *testing.T) {
+	stubUpdateSeams(t)
+	a := New("")
+	a.appVersion = func() string { return "0.1.0" }
+	a.post = func(fn func()) { fn() }
+	feed := ""
+	notify := func() {}
+	watchUpdateFeed = func(fn func()) func() {
+		notify = fn
+		return func() {}
+	}
+	feedUpdateVersion = func() string { return feed }
+
+	a.WatchUpdates()
+	a.updateCheck = updateCheckState{available: "0.2.0", release: updateReleaseFixture("0.2.0", new(int))}
+	feed = "0.3.0"
+	notify()
+	if a.updateCheck.available != "0.3.0" || a.updateCheck.release != nil {
+		t.Fatalf("feed did not replace the version: %+v", a.updateCheck)
+	}
+
+	feed = ""
+	notify()
+	if a.updateCheck.available != "" || a.updateCheck.release != nil {
+		t.Fatalf("an empty feed left an update: %+v", a.updateCheck)
+	}
+
+	feed = "0.1.0"
+	notify()
+	if a.updateCheck.available != "" {
+		t.Fatalf("the running version was offered as an update: %+v", a.updateCheck)
+	}
+
+	a.updateCheck = updateCheckState{available: "0.3.0", installing: true, release: updateReleaseFixture("0.3.0", new(int))}
+	feed = "0.4.0"
+	notify()
+	if a.updateCheck.available != "0.3.0" || a.updateCheck.release == nil {
+		t.Fatalf("the feed clobbered an install in progress: %+v", a.updateCheck)
+	}
+
+	a.updateCheck = updateCheckState{available: "0.3.0", installed: true}
+	feed = "0.4.0"
+	notify()
+	if a.updateCheck.available != "0.3.0" {
+		t.Fatalf("the feed clobbered a finished install: %+v", a.updateCheck)
+	}
+}
+
+func TestWatchUpdatesUnsubscribesOnStop(t *testing.T) {
+	stubUpdateSeams(t)
+	a := New("")
+	a.post = func(fn func()) { fn() }
+	offs := 0
+	watchUpdateFeed = func(func()) func() { return func() { offs++ } }
+	feedUpdateVersion = func() string { return "" }
+	a.WatchUpdates()
+	a.Stop()
+	if offs != 1 {
+		t.Fatalf("unsubscribed %d times on stop, want 1", offs)
+	}
+}
+
+func TestUpdateCheckWithoutFeedToastsFromSettings(t *testing.T) {
+	stubUpdateSeams(t)
+	a, tt := updateSettingsFixture(t)
+	enabled := 0
 	a.updaterEnabled = func() bool { enabled++; return false }
-	a.openUpdater = func() { opened++ }
 	if enabled != 0 {
 		t.Fatalf("drawing a frame asked Enabled %d times", enabled)
 	}
@@ -225,9 +520,6 @@ func TestUpdateCheckWithoutFeedToastsFromSettings(t *testing.T) {
 	if enabled != 1 {
 		t.Fatalf("Enabled calls = %d, want 1", enabled)
 	}
-	if opened != 0 {
-		t.Fatalf("opened the updater without an update feed")
-	}
 	tt.Frame()
 	if !tt.HasText("未配置更新源") {
 		t.Fatalf("no update-source toast: %q", tt.Texts())
@@ -237,11 +529,16 @@ func TestUpdateCheckWithoutFeedToastsFromSettings(t *testing.T) {
 	}
 }
 
-func TestUpdateCheckConfiguredClickOpensTheUpdaterOnce(t *testing.T) {
+func TestUpdateCheckConfiguredClickUsesTheFeed(t *testing.T) {
+	stubUpdateSeams(t)
 	a, tt := updateSettingsFixture(t)
-	enabled, opened := 0, 0
+	enabled, fetches, opened := 0, 0, 0
 	a.updaterEnabled = func() bool { enabled++; return true }
-	a.openUpdater = func() { opened++ }
+	fetchUpdateRelease = func(context.Context) (*updateRelease, error) {
+		fetches++
+		return &updateRelease{version: "0.2.0", install: func(context.Context, func(int64, int64)) error { return nil }}, nil
+	}
+	openUpdateWindow = func() { opened++ }
 	if enabled != 0 {
 		t.Fatalf("drawing a frame asked Enabled %d times", enabled)
 	}
@@ -249,12 +546,21 @@ func TestUpdateCheckConfiguredClickOpensTheUpdaterOnce(t *testing.T) {
 	if err := tt.Click("check for updates"); err != nil {
 		t.Fatal(err)
 	}
-	if enabled != 1 || opened != 1 {
-		t.Fatalf("Enabled calls = %d, open calls = %d; want 1 and 1", enabled, opened)
+	if enabled != 1 || fetches != 1 {
+		t.Fatalf("Enabled calls = %d, fetches = %d; want 1 and 1", enabled, fetches)
+	}
+	if opened != 0 {
+		t.Fatal("a manual check opened the native update window")
 	}
 	tt.Frame()
+	if !tt.HasText("发现新版本 0.2.0") {
+		t.Fatalf("About did not carry the feed result: %q", tt.Texts())
+	}
 	if tt.HasText("未配置更新源") {
 		t.Fatalf("configured build reported a missing feed")
+	}
+	if a.updateCheck.release == nil {
+		t.Fatalf("the check dropped the release handle: %+v", a.updateCheck)
 	}
 }
 

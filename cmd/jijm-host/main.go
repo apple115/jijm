@@ -4,6 +4,8 @@
 //	jijm-host run        the same, explicitly
 //	jijm-host pair       enable mobile access, print one pairing URI and a QR
 //	jijm-host status     print the listener and paired devices
+//	jijm-host update     replace the installed binary with the published release
+//	jijm-host version    print the build version
 package main
 
 import (
@@ -32,12 +34,17 @@ Usage:
   jijm-host status [--settings PATH] [--mobile PATH]
   jijm-host workflow submit [--settings PATH] PLAN.json
   jijm-host workflow status [--settings PATH] ID
+  jijm-host update [--check]
+  jijm-host version
 
 Commands:
   run      run headless until SIGINT/SIGTERM (the default)
   pair     enable mobile access, pair one device, print its jijm:// URI and
            a scannable QR (stderr)
   status   print enabled, port, listening and the paired devices
+  update   replace the installed binary with the published release and
+           restart the service (--check only reports)
+  version  print the build version
 
 Flags:
   --settings PATH   settings.json (default: $JIJM_SETTINGS, then the
@@ -80,6 +87,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return pairCommand(rest, stdout, stderr)
 	case "status":
 		return statusCommand(rest, stdout, stderr)
+	case "update":
+		return updateCommand(rest, stdout, stderr)
+	case "version":
+		return versionCommand(rest, stdout, stderr)
 	case "help":
 		fmt.Fprint(stdout, usageText)
 		return 0

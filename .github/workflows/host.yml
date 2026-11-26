@@ -80,13 +80,15 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build Linux host binaries
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
           set -euo pipefail
           mkdir -p dist
           for arch in amd64 arm64; do
             bin="dist/jijm-host-linux-$arch"
             echo "Building $bin"
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$bin" ./cmd/jijm-host
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "-X main.version=$APP_VERSION" -o "$bin" ./cmd/jijm-host
 
             if [ ! -s "$bin" ]; then
               echo "::error::$bin is missing or empty"
@@ -109,6 +111,14 @@ jobs:
                 ;;
             esac
           done
+
+          if [ "$(uname -m)" = "x86_64" ]; then
+            reported="$(dist/jijm-host-linux-amd64 version)"
+            if [ "$reported" != "jijm-host $APP_VERSION" ]; then
+              echo "::error::version reported '$reported', wanted 'jijm-host $APP_VERSION'"
+              exit 1
+            fi
+          fi
 
       - name: Write checksums
         run: |

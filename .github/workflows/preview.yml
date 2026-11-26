@@ -2,6 +2,9 @@ name: Preview
 
 on:
   push:
+    branches:
+      - master
+      - main
     tags:
       - "v*-preview*"
   workflow_dispatch:
@@ -39,6 +42,8 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
           UPDATER_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          CERT_P12: ${{ secrets.APPLE_DEVELOPMENT_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPMENT_CERT_PASSWORD }}
         run: |
           set -euo pipefail
           if [ -z "$RELEASE_TOKEN" ]; then
@@ -47,6 +52,10 @@ jobs:
           fi
           if [ -z "$UPDATER_KEY" ]; then
             echo "::error::secret MYGO_UPDATER_PRIVATE_KEY is not set; mygo build needs it to sign update archives and update-darwin-arm64.json"
+            exit 1
+          fi
+          if [ -z "$CERT_P12" ] || [ -z "$CERT_PASSWORD" ]; then
+            echo "::error::secrets APPLE_DEVELOPMENT_CERT_P12 (base64 .p12) and APPLE_DEVELOPMENT_CERT_PASSWORD are not set; signed builds keep TCC grants across updates"
             exit 1
           fi
           if ! printf '%s' "$PREVIEW_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
@@ -62,7 +71,7 @@ jobs:
             exit 1
           fi
 
-      - name: Check tag and version
+      - name: Resolve version
         id: version
         run: |
           set -euo pipefail
@@ -72,13 +81,26 @@ jobs:
             echo "::error::could not read the app version from mygo.config.ts"
             exit 1
           fi
+
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "branch" ]; then
+            base="${APP_VERSION%%-preview*}"
+            APP_VERSION="${base}-preview.${GITHUB_RUN_NUMBER}"
+            sed -i '' -E "s/^([[:space:]]*version:[[:space:]]*)\"[^\"]*\"/\1\"${APP_VERSION}\"/" mygo.config.ts
+            written="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' mygo.config.ts | head -n 1)"
+            if [ "$written" != "$APP_VERSION" ]; then
+              echo "::error::could not write version $APP_VERSION into mygo.config.ts (found: $written)"
+              exit 1
+            fi
+            echo "Run $GITHUB_RUN_NUMBER builds $APP_VERSION"
+          fi
+
           if ! printf '%s' "$APP_VERSION" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]*-preview[0-9A-Za-z._-]*$'; then
             echo "::error::mygo.config.ts version must be a preview version such as 0.1.1-preview.1, got: $APP_VERSION"
             exit 1
           fi
 
           TAG="v${APP_VERSION}"
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$TAG" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match mygo.config.ts version $TAG"
             echo "::error::bump version in mygo.config.ts, commit it, then tag v<version>"
             exit 1
@@ -96,19 +118,69 @@ jobs:
             echo "- Source commit: \`$GITHUB_SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Import Apple Development certificate
+        id: signing
+        env:
+          CERT_P12: ${{ secrets.APPLE_DEVELOPMENT_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPMENT_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CERT_P12" ] || [ -z "$CERT_PASSWORD" ]; then
+            echo "::error::APPLE_DEVELOPMENT_CERT_P12 and APPLE_DEVELOPMENT_CERT_PASSWORD must hold the Apple Development certificate (base64 .p12) and its password"
+            exit 1
+          fi
+
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 16)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$CERT_P12" | openssl base64 -d -out "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" \
+            -k "$keychain" \
+            -P "$CERT_PASSWORD" \
+            -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+          # Put the temporary keychain first so codesign finds the identity.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/.*"\(Apple Development: .*\)"/\1/p' | head -n 1)"
+          if [ -z "$identity" ]; then
+            echo "::error::the imported certificate holds no Apple Development codesigning identity"
+            security find-identity -v -p codesigning "$keychain" || true
+            exit 1
+          fi
+          echo "Signing identity: $identity"
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
+      - name: Install sidecar dependencies for arm64
+        # The SDK ships one native CLI per platform. npm would otherwise pick
+        # the runner's architecture (x64 on macos-latest), and the bundle
+        # would carry a binary the arm64 app cannot run.
+        run: npm ci --prefix sidecar --os=darwin --cpu=arm64 --no-audit --no-fund
+
       - name: Build updater-enabled macOS arm64 app
         env:
           APP_VERSION: ${{ steps.version.outputs.app_version }}
           TAG: ${{ steps.version.outputs.tag }}
+          IDENTITY: ${{ steps.signing.outputs.identity }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           CGO_ENABLED: "0"
         run: |
           set -euo pipefail
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::no signing identity was imported; the build must not fall back to an ad-hoc signature"
+            exit 1
+          fi
           go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build \
             -platform darwin/arm64 \
             -skip-dmg \
             -skip-notarize \
-            -sign - \
+            -sign "$IDENTITY" \
             -o build/preview
 
           out="build/preview/darwin-arm64"
@@ -128,6 +200,11 @@ jobs:
           fi
 
           codesign --verify --deep --strict "$app"
+          if ! codesign -dv --verbose=4 "$app" 2>&1 | grep -q '^Authority=Apple Development: '; then
+            echo "::error::the app is not signed by an Apple Development certificate"
+            codesign -dv --verbose=4 "$app" 2>&1 | head -n 20
+            exit 1
+          fi
 
           if [ ! -f "$update" ] || [ ! -f "$archive" ]; then
             echo "::error::mygo build wrote no signed update files."
@@ -258,7 +335,7 @@ jobs:
             echo "- Workflow run: $run_url"
             echo "- Update manifest: $update_url"
             echo
-            echo "This build is ad-hoc signed and not notarized. macOS Gatekeeper blocks it on other Macs until the quarantine attribute is removed."
+            echo "This build is signed with the Apple Development certificate and is not notarized. macOS Gatekeeper still blocks it on other Macs until the quarantine attribute is removed. Updates signed with the same certificate keep the jijm bundle identity, so Screen Recording and other TCC grants survive."
             echo "The first updater-enabled version must be installed manually; later preview versions update only in apps that enable prereleases."
           } > "$RUNNER_TEMP/release-notes.md"
 

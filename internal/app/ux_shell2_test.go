@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -244,12 +243,12 @@ func TestFilesDisabledControlsShowReasons(t *testing.T) {
 // A failed update check stays visible with a retry; a check with no update
 // says so in words. Neither goes through the toast queue.
 func TestUpdateCheckFailureStaysInlineWithRetry(t *testing.T) {
-	oldCheck, oldOpen := checkUpdateRelease, openUpdateWindow
-	t.Cleanup(func() { checkUpdateRelease, openUpdateWindow = oldCheck, oldOpen })
+	oldCheck, oldOpen := fetchUpdateRelease, openUpdateWindow
+	t.Cleanup(func() { fetchUpdateRelease, openUpdateWindow = oldCheck, oldOpen })
 
 	opens := 0
 	openUpdateWindow = func() { opens++ }
-	checkUpdateRelease = func(context.Context) (*mygo.Update, error) {
+	fetchUpdateRelease = func(context.Context) (*updateRelease, error) {
 		return nil, errors.New("network down")
 	}
 
@@ -270,7 +269,7 @@ func TestUpdateCheckFailureStaysInlineWithRetry(t *testing.T) {
 	}
 	ux2HoverTip(t, tt, "暂时无法检查更新", "network down")
 
-	checkUpdateRelease = func(context.Context) (*mygo.Update, error) { return nil, nil }
+	fetchUpdateRelease = func(context.Context) (*updateRelease, error) { return nil, nil }
 	if err := tt.Click("retry update check"); err != nil {
 		t.Fatal(err)
 	}
@@ -282,28 +281,4 @@ func TestUpdateCheckFailureStaysInlineWithRetry(t *testing.T) {
 		t.Fatalf("the up-to-date outcome became a toast: %+v", a.notices)
 	}
 	ux2HoverTip(t, tt, "已是最新版本", "当前版本 0.1.0")
-}
-
-func TestUpdateCheckFoundReleaseOpensTheWindow(t *testing.T) {
-	oldCheck, oldOpen := checkUpdateRelease, openUpdateWindow
-	t.Cleanup(func() { checkUpdateRelease, openUpdateWindow = oldCheck, oldOpen })
-
-	opens := 0
-	openUpdateWindow = func() { opens++ }
-	checkUpdateRelease = func(context.Context) (*mygo.Update, error) {
-		return &mygo.Update{Version: "0.2.0"}, nil
-	}
-
-	a, tt := updateSettingsFixture(t)
-	a.updaterEnabled = func() bool { return true }
-	posted := make(chan func(), 8)
-	a.post = func(fn func()) { posted <- fn }
-
-	if err := tt.Click("check for updates"); err != nil {
-		t.Fatal(err)
-	}
-	ux2AwaitText(t, tt, posted, "发现新版本 0.2.0")
-	if opens != 1 {
-		t.Fatalf("the found release opened the window %d times, want 1", opens)
-	}
 }
