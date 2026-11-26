@@ -193,14 +193,34 @@ jobs:
           # Put the temporary keychain first so codesign finds the identity.
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
 
-          identity="$(security find-identity -v -p codesigning "$keychain" \
-            | sed -n 's/.*"\(Apple Development: .*\)"/\1/p' | head -n 1)"
-          if [ -z "$identity" ]; then
+          identities="$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/^[[:space:]]*[0-9]*) \([0-9A-F][0-9A-F]*\) "\(Apple Development: .*\)"$/\1 \2/p')"
+          if [ -z "$identities" ]; then
             echo "::error::the imported certificate holds no Apple Development codesigning identity"
             security find-identity -v -p codesigning "$keychain" || true
             exit 1
           fi
-          echo "Signing identity: $identity"
+          echo "Apple Development identities in the keychain:"
+          printf '%s\n' "$identities" | sed 's/^/  /'
+
+          identity_hash="$(printf '%s\n' "$identities" | head -n 1 | cut -d' ' -f1)"
+          identity_name="$(printf '%s\n' "$identities" | head -n 1 | cut -d' ' -f2-)"
+
+          # A renewed certificate keeps the same common name as the old one, and
+          # codesign refuses a name that matches twice. Sign by SHA-1 hash and
+          # drop the other certificates with that name from this temporary
+          # keychain. Both certificates carry the same designated requirement,
+          # so TCC grants survive whichever one signs.
+          printf '%s\n' "$identities" | while read -r hash name; do
+            if [ "$name" = "$identity_name" ] && [ "$hash" != "$identity_hash" ]; then
+              echo "Removing duplicate certificate $hash ($name)"
+              security delete-certificate -Z "$hash" "$keychain" > /dev/null \
+                || echo "::warning::could not delete duplicate certificate $hash"
+            fi
+          done
+
+          identity="$identity_hash"
+          echo "Signing identity: $identity_name ($identity_hash)"
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
       - name: Build updater-enabled macOS arm64 app
