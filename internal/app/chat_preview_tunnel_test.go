@@ -1,0 +1,367 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"jijm/internal/remote"
+)
+
+type previewOpenCall struct {
+	hostID string
+	host   string
+	port   int
+}
+
+type fakePreviewOpener struct {
+	mu    sync.Mutex
+	calls []previewOpenCall
+	open  func(previewOpenCall) (remote.StreamConn, error)
+}
+
+func (f *fakePreviewOpener) openTunnel(_ context.Context, hostID, host string, port int) (remote.StreamConn, error) {
+	f.mu.Lock()
+	call := previewOpenCall{hostID: hostID, host: host, port: port}
+	f.calls = append(f.calls, call)
+	open := f.open
+	f.mu.Unlock()
+	if open == nil {
+		return nil, errors.New("test: no tunnel configured")
+	}
+	return open(call)
+}
+
+func (f *fakePreviewOpener) opened() []previewOpenCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]previewOpenCall(nil), f.calls...)
+}
+
+func TestChatPreviewURL(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want previewTarget
+		ok   bool
+	}{
+		{"localhost with path and query", "http://localhost:5173/app?x=1", previewTarget{host: "localhost", port: 5173}, true},
+		{"loopback address", "http://127.0.0.1:3000", previewTarget{host: "127.0.0.1", port: 3000}, true},
+		{"wildcard becomes loopback", "http://0.0.0.0:8080/", previewTarget{host: "127.0.0.1", port: 8080}, true},
+		{"ipv6 loopback", "http://[::1]:9000/", previewTarget{host: "::1", port: 9000}, true},
+		{"host case is ignored", "http://LOCALHOST:5200/", previewTarget{host: "localhost", port: 5200}, true},
+		{"lowest allowed port", "http://localhost:1024/", previewTarget{host: "localhost", port: 1024}, true},
+		{"highest allowed port", "http://localhost:65535/", previewTarget{host: "localhost", port: 65535}, true},
+		{"https is not a tunnel", "https://localhost:5173/", previewTarget{}, false},
+		{"default http port is too low", "http://localhost/", previewTarget{}, false},
+		{"privileged port is refused", "http://localhost:80/", previewTarget{}, false},
+		{"port above the range", "http://localhost:70000/", previewTarget{}, false},
+		{"non-loopback host", "http://example.com:5173/", previewTarget{}, false},
+		{"non-numeric port", "http://localhost:abc/", previewTarget{}, false},
+		{"relative path", "/relative", previewTarget{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := chatPreviewURL(tc.in)
+			if ok != tc.ok || got != tc.want {
+				t.Fatalf("chatPreviewURL(%q) = %+v, %v; want %+v, %v", tc.in, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestPreviewURLProblem(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"supported link", "http://localhost:5173/", ""},
+		{"non-loopback link", "http://example.com:5173/", ""},
+		{"unparseable link", "http://[::1", ""},
+		{"https loopback", "https://localhost:5173/", "预览隧道只支持 http:// 链接"},
+		{"default port", "http://localhost/", "预览隧道只支持 1024–65535 端口"},
+		{"privileged port", "http://127.0.0.1:443/", "预览隧道只支持 1024–65535 端口"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := previewURLProblem(tc.in); got != tc.want {
+				t.Fatalf("previewURLProblem(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreviewTunnelRefusal(t *testing.T) {
+	cases := []struct {
+		name  string
+		state previewHostState
+		want  string
+	}{
+		{
+			name:  "unpaired",
+			state: previewHostState{name: "workspace"},
+			want:  "尚未与远端 host workspace 配对",
+		},
+		{
+			name:  "disconnected",
+			state: previewHostState{name: "workspace", paired: true},
+			want:  "远端 host workspace 当前未连接，无法打开预览隧道",
+		},
+		{
+			name:  "still handshaking",
+			state: previewHostState{name: "workspace", paired: true, connected: true},
+			want:  "正在连接远端 host workspace，请稍后再试",
+		},
+		{
+			name:  "host without the capability",
+			state: previewHostState{name: "workspace", paired: true, connected: true, helloSeen: true},
+			want:  "远端 host workspace 不支持预览隧道，请升级 host",
+		},
+		{
+			name:  "ready",
+			state: previewHostState{name: "workspace", paired: true, connected: true, helloSeen: true, hasTunnel: true},
+			want:  "",
+		},
+		{
+			name:  "unnamed host",
+			state: previewHostState{},
+			want:  "尚未与远端 host 远程主机 配对",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := previewTunnelRefusal(tc.state); got != tc.want {
+				t.Fatalf("previewTunnelRefusal(%+v) = %q, want %q", tc.state, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreviewURLFor(t *testing.T) {
+	got := previewURLFor("http://localhost:5173/app?x=1#frag", 49152)
+	want := "http://127.0.0.1:49152/app?x=1#frag"
+	if got != want {
+		t.Fatalf("previewURLFor = %q, want %q", got, want)
+	}
+	if got := previewURLFor("http://[::1", 49152); got != "" {
+		t.Fatalf("previewURLFor(unparseable) = %q, want empty", got)
+	}
+}
+
+func TestPreviewBadGatewayPageEscapesText(t *testing.T) {
+	page := string(remote.PreviewBadGatewayPage("<b>host</b>", "a<b & c"))
+	if strings.Contains(page, "<b>host</b>") {
+		t.Fatalf("page kept raw host markup: %s", page)
+	}
+	if !strings.Contains(page, "&lt;b&gt;host&lt;/b&gt;") {
+		t.Fatalf("page does not escape the host: %s", page)
+	}
+	if !strings.Contains(page, "a&lt;b &amp; c") {
+		t.Fatalf("page does not escape the reason: %s", page)
+	}
+}
+
+func TestChatPreviewLabelOnlyForRemoteLoopbackLinks(t *testing.T) {
+	a := &App{chats: []*chatState{
+		{meta: Chat{ID: "aaaaaaaaaaaaaaaa"}},
+		{meta: Chat{ID: "bbbbbbbbbbbbbbbb", HostID: "0123456789abcdef"}},
+	}}
+
+	if _, ok := a.chatPreviewLabel("aaaaaaaaaaaaaaaa", "http://localhost:5173/"); ok {
+		t.Fatal("local chat offered a preview tunnel")
+	}
+	if _, ok := a.chatPreviewLabel("bbbbbbbbbbbbbbbb", "https://localhost:5173/"); ok {
+		t.Fatal("https link offered a preview tunnel")
+	}
+	if _, ok := a.chatPreviewLabel("bbbbbbbbbbbbbbbb", "http://example.com/"); ok {
+		t.Fatal("non-loopback link offered a preview tunnel")
+	}
+	if _, ok := a.chatPreviewLabel("cccccccccccccccc", "http://localhost:5173/"); ok {
+		t.Fatal("unknown chat offered a preview tunnel")
+	}
+	label, ok := a.chatPreviewLabel("bbbbbbbbbbbbbbbb", "http://localhost:5173/")
+	if !ok || label != "通过 0123456789abcdef 打开" {
+		t.Fatalf("label = %q, %v; want 通过 0123456789abcdef 打开, true", label, ok)
+	}
+}
+
+func TestChatLinkTunnelExplainsWhyItDidNotTunnel(t *testing.T) {
+	a := &App{chats: []*chatState{
+		{meta: Chat{ID: "aaaaaaaaaaaaaaaa"}},
+		{meta: Chat{ID: "bbbbbbbbbbbbbbbb", HostID: "0123456789abcdef"}},
+	}}
+
+	if a.chatLinkTunnel("aaaaaaaaaaaaaaaa", "http://localhost:5173/") {
+		t.Fatal("local chat handled a loopback link as a tunnel")
+	}
+	if len(a.notices) != 0 {
+		t.Fatalf("local chat produced notices: %+v", a.notices)
+	}
+
+	if !a.chatLinkTunnel("bbbbbbbbbbbbbbbb", "http://localhost:5173/") {
+		t.Fatal("remote chat did not handle its loopback link")
+	}
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "配对") {
+		t.Fatalf("notices = %+v, want one pairing refusal", a.notices)
+	}
+
+	a.notices = nil
+	if !a.chatLinkTunnel("bbbbbbbbbbbbbbbb", "https://localhost:5173/") {
+		t.Fatal("remote chat did not handle its https loopback link")
+	}
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "只支持 http://") {
+		t.Fatalf("notices = %+v, want one scheme refusal", a.notices)
+	}
+
+	a.notices = nil
+	if a.chatLinkTunnel("bbbbbbbbbbbbbbbb", "https://example.com/") {
+		t.Fatal("remote chat claimed a non-loopback link")
+	}
+	if len(a.notices) != 0 {
+		t.Fatalf("non-loopback link produced notices: %+v", a.notices)
+	}
+}
+
+func TestOpenRemotePreviewForwardsThroughTheTunnel(t *testing.T) {
+	a := &App{}
+	t.Cleanup(a.closePreviewTunnels)
+
+	opener := &fakePreviewOpener{open: func(previewOpenCall) (remote.StreamConn, error) {
+		server, client := net.Pipe()
+		go func() {
+			defer server.Close()
+			request := make([]byte, 4)
+			if _, err := io.ReadFull(server, request); err != nil {
+				return
+			}
+			_, _ = server.Write([]byte("pong"))
+			_ = server.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, _ = io.Copy(io.Discard, server)
+		}()
+		return client, nil
+	}}
+
+	opened := make(chan string, 1)
+	originalOpenLocalPath := openLocalPath
+	openLocalPath = func(path string) error {
+		opened <- path
+		return nil
+	}
+	t.Cleanup(func() { openLocalPath = originalOpenLocalPath })
+
+	a.openRemotePreviewWith(opener, "0123456789abcdef", "workspace", "http://localhost:5173/app?x=1", previewTarget{host: "localhost", port: 5173})
+
+	var localURL string
+	select {
+	case localURL = <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the preview URL")
+	}
+	u, err := url.Parse(localURL)
+	if err != nil {
+		t.Fatalf("parse opened URL %q: %v", localURL, err)
+	}
+	if u.Hostname() != "127.0.0.1" {
+		t.Fatalf("opened host = %q, want 127.0.0.1", u.Hostname())
+	}
+	if u.Path != "/app" || u.RawQuery != "x=1" {
+		t.Fatalf("opened URL lost its request: %q", localURL)
+	}
+
+	conn, err := net.Dial("tcp4", u.Host)
+	if err != nil {
+		t.Fatalf("dial preview %s: %v", u.Host, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write through preview: %v", err)
+	}
+	reply := make([]byte, 4)
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		t.Fatalf("read through preview: %v", err)
+	}
+	if string(reply) != "pong" {
+		t.Fatalf("reply = %q, want pong", reply)
+	}
+
+	calls := opener.opened()
+	if len(calls) != 1 || calls[0] != (previewOpenCall{hostID: "0123456789abcdef", host: "localhost", port: 5173}) {
+		t.Fatalf("opener calls = %+v, want one localhost:5173 call", calls)
+	}
+}
+
+func TestAcquirePreviewTunnelReusesOneListenerPerTarget(t *testing.T) {
+	a := &App{}
+	t.Cleanup(a.closePreviewTunnels)
+	opener := &fakePreviewOpener{}
+	target := previewTarget{host: "localhost", port: 45913}
+
+	first, err := a.acquirePreviewTunnel(t.Context(), opener, "0123456789abcdef", "workspace", target)
+	if err != nil {
+		t.Fatalf("first acquire: %v", err)
+	}
+	second, err := a.acquirePreviewTunnel(t.Context(), opener, "0123456789abcdef", "workspace", target)
+	if err != nil {
+		t.Fatalf("second acquire: %v", err)
+	}
+	if first != second {
+		t.Fatalf("same target produced two tunnels: %p and %p", first, second)
+	}
+
+	other, err := a.acquirePreviewTunnel(t.Context(), opener, "0123456789abcdef", "workspace", previewTarget{host: "localhost", port: 45914})
+	if err != nil {
+		t.Fatalf("other acquire: %v", err)
+	}
+	if other == first {
+		t.Fatal("a different port reused the first tunnel")
+	}
+}
+
+func TestPreviewTunnelAnswersBadGatewayWhenTheStreamFails(t *testing.T) {
+	a := &App{}
+	t.Cleanup(a.closePreviewTunnels)
+	opener := &fakePreviewOpener{open: func(previewOpenCall) (remote.StreamConn, error) {
+		return nil, errors.New("host offline <x>")
+	}}
+
+	tun, err := a.acquirePreviewTunnel(t.Context(), opener, "0123456789abcdef", "workspace <host>", previewTarget{host: "localhost", port: 45913})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	conn, err := net.Dial("tcp4", "127.0.0.1:"+strconv.Itoa(tun.localPort))
+	if err != nil {
+		t.Fatalf("dial preview: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	raw, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	text := string(raw)
+	if !strings.HasPrefix(text, "HTTP/1.1 502 Bad Gateway") {
+		t.Fatalf("response = %q, want a 502", text)
+	}
+	if !strings.Contains(text, "workspace &lt;host&gt;") || !strings.Contains(text, "host offline &lt;x&gt;") {
+		t.Fatalf("response lost the refusal context: %q", text)
+	}
+}
+
+func TestPreviewTunnelWithoutAConnectionFails(t *testing.T) {
+	if _, err := openPreviewTunnelStream(t.Context(), nil, "0123456789abcdef", "localhost", 45913); err == nil {
+		t.Fatal("openPreviewTunnelStream(nil) returned no error")
+	}
+}

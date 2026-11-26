@@ -61,6 +61,9 @@ func (m *remoteHostManager) syncNow(hostID string) error                  { retu
 func (m *remoteHostManager) hostTransport(ctx context.Context, hostID string) (remote.Transport, bool, error) {
 	return m.HostTransport(ctx, hostID)
 }
+func (m *remoteHostManager) openTunnel(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
+	return m.OpenTunnel(ctx, hostID, host, port)
+}
 func (m *remoteHostManager) transportFor(hostID string) remote.Transport {
 	return m.TransportFor(hostID)
 }

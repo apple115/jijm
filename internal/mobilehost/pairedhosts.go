@@ -640,6 +640,19 @@ func (m *PairedHostManager) hostTransport(ctx context.Context, hostID string) (r
 	return transport, true, nil
 }
 
+func (m *PairedHostManager) openTunnel(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
+	m.mu.Lock()
+	w := m.workers[hostID]
+	m.mu.Unlock()
+	if w == nil {
+		if _, ok := m.registry.get(hostID); !ok {
+			return nil, fmt.Errorf("app: unknown remote host %q", hostID)
+		}
+		return nil, fmt.Errorf("app: remote host %q is not running", hostID)
+	}
+	return w.openTunnel(ctx, host, port)
+}
+
 // syncNow schedules an immediate session for one host.
 func (m *PairedHostManager) syncNow(hostID string) error {
 	m.mu.Lock()
@@ -767,7 +780,8 @@ type PairedHostWorker struct {
 	// so the live chat link's stream survives a failed sync session. It is
 	// closed when the worker's run exits, or when this transport's own
 	// OpenClient failed.
-	transport remote.Transport
+	transport       remote.Transport
+	tunnelTransport remote.Transport
 	// stopped is set when the worker is shutting down (or has shut down), so
 	// acquireTransport never builds a transport no one will close.
 	stopped bool
@@ -826,12 +840,57 @@ func (w *PairedHostWorker) dropTransport() {
 func (w *PairedHostWorker) closeTransport() {
 	w.mu.Lock()
 	transport := w.transport
+	tunnel := w.tunnelTransport
 	w.transport = nil
+	w.tunnelTransport = nil
 	w.stopped = true
 	w.mu.Unlock()
 	if transport != nil {
 		_ = transport.Close()
 	}
+	if tunnel != nil {
+		_ = tunnel.Close()
+	}
+}
+
+func (w *PairedHostWorker) openTunnel(ctx context.Context, host string, port int) (remote.StreamConn, error) {
+	cfg, err := w.clientConfig()
+	if err != nil {
+		return nil, err
+	}
+	transport, err := w.acquireTransport(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if opener, ok := transport.(remote.TunnelOpener); ok {
+		stream, err := opener.OpenTunnel(ctx, cfg, host, port)
+		if !errors.Is(err, remote.ErrTunnelNeedsDirect) {
+			return stream, err
+		}
+	}
+	direct, err := w.directTunnelTransport()
+	if err != nil {
+		return nil, err
+	}
+	opener, ok := direct.(remote.TunnelOpener)
+	if !ok {
+		return nil, remote.ErrTunnelNeedsDirect
+	}
+	return opener.OpenTunnel(ctx, cfg, host, port)
+}
+
+func (w *PairedHostWorker) directTunnelTransport() (remote.Transport, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return nil, remote.ErrClientClosed
+	}
+	if w.tunnelTransport != nil {
+		return w.tunnelTransport, nil
+	}
+	transport := w.mgr.cfg.DirectTransport()
+	w.tunnelTransport = transport
+	return transport, nil
 }
 
 func (w *PairedHostWorker) wake() {
@@ -1273,6 +1332,10 @@ func (m *PairedHostManager) TransportFor(hostID string) remote.Transport {
 // host's worker on first use. ok is false when the host has no running worker.
 func (m *PairedHostManager) HostTransport(ctx context.Context, hostID string) (remote.Transport, bool, error) {
 	return m.hostTransport(ctx, hostID)
+}
+
+func (m *PairedHostManager) OpenTunnel(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
+	return m.openTunnel(ctx, hostID, host, port)
 }
 
 // ParseHostURI turns a pairing link into a persistable record without adding

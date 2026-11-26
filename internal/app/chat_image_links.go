@@ -50,6 +50,9 @@ func (a *App) chatMarkdownRow(c *ui.Context, text string, origin chatFileOrigin,
 		},
 	}
 	o.LinkMenu = func(m *ui.Menu, dest string) {
+		if a.chatPreviewMenu(m, dest, origin.ChatID) {
+			a.chatLinkTunnel(origin.ChatID, dest)
+		}
 		if m.Item("复制链接").Chosen() {
 			c.WriteClipboard(dest)
 		}
@@ -66,7 +69,7 @@ func (a *App) chatMarkdownRow(c *ui.Context, text string, origin chatFileOrigin,
 		} else if strings.HasPrefix(dest, "#") {
 			o.Anchor = dest
 			o.AnchorVersion++
-		} else if ui.SafeToOpen(dest) {
+		} else if !a.chatLinkTunnel(origin.ChatID, dest) && ui.SafeToOpen(dest) {
 			c.OpenURL(dest)
 		}
 	}

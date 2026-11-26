@@ -98,6 +98,10 @@ func (a *App) assistantLinkRows(c *ui.Context, item ChatItem) {
 	if chat == nil {
 		chat = a.active()
 	}
+	chatID := ""
+	if chat != nil {
+		chatID = chat.meta.ID
+	}
 	if chat.itemStreaming(item.ID) {
 		return
 	}
@@ -120,10 +124,13 @@ func (a *App) assistantLinkRows(c *ui.Context, item ChatItem) {
 				ui.Text(c, ref.label).FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
 					SingleLine().MinWidth(0).Shrink(1)
 			})
-			if chip.Clicked() && ui.SafeToOpen(ref.url) {
+			if chip.Clicked() && !a.chatLinkTunnel(chatID, ref.url) && ui.SafeToOpen(ref.url) {
 				c.OpenURL(ref.url)
 			}
 			chip.ContextMenu(func(m *ui.Menu) {
+				if a.chatPreviewMenu(m, ref.url, chatID) {
+					a.chatLinkTunnel(chatID, ref.url)
+				}
 				if m.Item("在浏览器打开").Chosen() && ui.SafeToOpen(ref.url) {
 					c.OpenURL(ref.url)
 				}

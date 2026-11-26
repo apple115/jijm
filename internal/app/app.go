@@ -375,7 +375,8 @@ type App struct {
 	// remoteChats holds one live link per paired host (remotechat.go),
 	// keyed by host id. A link follows its host's active chat; links whose
 	// host has no active chat stay connected.
-	remoteChats map[string]*remoteChatLink
+	remoteChats    map[string]*remoteChatLink
+	previewTunnels previewTunnelsState
 	// chatExec is the document-fed host executor (chat_executor.go). It is
 	// UI-thread only: document hooks post their scans through submit.
 	chatExec chatExecState
@@ -788,6 +789,7 @@ func (a *App) Stop() {
 	a.workflows.Close()
 	// Every host link holds a connection; close them before the client
 	// sessions and the document service they read.
+	a.closePreviewTunnels()
 	a.stopRemoteChatLinks()
 	// Client sessions write documents, so they stop before the service closes.
 	a.stopRemoteHosts()
