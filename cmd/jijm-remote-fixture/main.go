@@ -505,9 +505,6 @@ func newFixtureBackend() *fixtureBackend {
 		{ID: "icon-user", Kind: "user", Text: "对齐图标和发丝线"},
 		{ID: "icon-orchestrator", Kind: "assistant", Text: "26 个图标已对齐到统一的 1.6px 描边和 24px 画布。"},
 	}
-	// A thread long enough that the reader scrolls through several pages, with
-	// varied row heights so lazy row materialization keeps changing the
-	// content height while the reader moves through history.
 	scrollNotes := []string{
 		"先确认滚动锚点的行为，再决定要不要改跟随策略。",
 		"这条消息比上一条长一些，用来制造不同高度的消息行。",
