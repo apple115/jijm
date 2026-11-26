@@ -203,12 +203,6 @@ jobs:
           echo "Signing identity: $identity"
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
-      - name: Install sidecar dependencies for arm64
-        # The SDK ships one native CLI per platform. npm would otherwise pick
-        # the runner's architecture (x64 on macos-latest), and the bundle
-        # would carry a binary the arm64 app cannot run.
-        run: npm ci --prefix sidecar --os=darwin --cpu=arm64 --no-audit --no-fund
-
       - name: Build updater-enabled macOS arm64 app
         env:
           APP_VERSION: ${{ steps.version.outputs.app_version }}

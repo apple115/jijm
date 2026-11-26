@@ -2,7 +2,7 @@
 
 三条 GitHub Actions 工作流：
 
-- `.github/workflows/ci.yml`：push / PR 的静态检查、Go 测试与 sidecar 测试。
+- `.github/workflows/ci.yml`：push / PR 的静态检查与 Go 测试。
 - `.github/workflows/preview.yml`：每次 push 到 `master` / `main` 自动构建（版本重写为 `<base>-preview.${GITHUB_RUN_NUMBER}`），也支持 `v*-preview*` tag 与手动触发；构建 updater-enabled、Apple Development 签名的 macOS arm64 `.app`，生成 mygo 签名更新产物与 preview manifest，发布到 public release 仓库的 **prerelease**。
 - `.github/workflows/host.yml`：push 到 `master` / `main` 或手动触发，构建 Linux amd64 / arm64 的 `jijm-host`，发布到 public release 仓库的滚动 prerelease `host-latest`。
 
@@ -18,7 +18,6 @@
 构建方式沿用 mygo v0.7.4 的 native-UI 打包命令，并固定 CLI 版本：
 
 ```sh
-npm ci --prefix sidecar --os=darwin --cpu=arm64
 go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build \
   -platform darwin/arm64 -skip-dmg -skip-notarize -sign - -o build/local
 ```
@@ -45,12 +44,10 @@ go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build \
 |---|---|---|
 | gofmt | `git ls-files -z -- '*.go' \| xargs -0 gofmt -l` | 只检查被 git 跟踪的 Go 文件；有输出即失败 |
 | 空白检查 | `git diff --check <base>...HEAD` | 与 push 前的提交或 PR base 比较；首次 push 等拿不到 base 时退回工作区检查 |
-| 安装 sidecar 依赖 | `npm ci --prefix sidecar` | 按 `sidecar/package-lock.json` 安装 |
 | Go 测试 | `go test -count=1 -timeout=10m ./...` | `-count=1` 禁用测试缓存 |
-| sidecar 测试 | `node --test sidecar/main.test.mjs sidecar/review.test.mjs` | 测试用 loader 替换真实 SDK，不调用真实 AI |
 | Go 构建 | `go build ./...` | 编译全部包 |
 
-Go 版本来自 `go.mod`（`go 1.27.3`），Node 固定为 24（SDK 要求 `>=18.14.0`）。Go module 与 npm 依赖都有缓存。
+Go 版本来自 `go.mod`（`go 1.27.3`），module 缓存由 `setup-go` 的 `cache: true` 提供。
 
 `ci.yml` 只做检查：不打包、不签名、不发布，也不需要 secret。push 到 `master` / `main` 时的打包发布会由 `preview.yml` 与 `host.yml` 各自独立完成。
 
@@ -60,9 +57,7 @@ Go 版本来自 `go.mod`（`go 1.27.3`），Node 固定为 24（SDK 要求 `>=18
 actionlint .github/workflows/ci.yml .github/workflows/preview.yml .github/workflows/host.yml
 gofmt -l $(git ls-files '*.go')
 git diff --check
-npm ci --prefix sidecar
 go test -count=1 -timeout=10m ./...
-node --test sidecar/main.test.mjs sidecar/review.test.mjs
 go build ./...
 ```
 
@@ -197,16 +192,15 @@ git push origin v0.1.2-preview.1
 
 ### 构建与发布流程
 
-1. checkout、`setup-go`（`go-version-file: go.mod`）、`setup-node`（Node 24）。
+1. checkout、`setup-go`（`go-version-file: go.mod`）。
 2. 校验 `RELEASE_REPO_TOKEN`、`MYGO_UPDATER_PRIVATE_KEY`、`APPLE_DEVELOPMENT_CERT_P12`、`APPLE_DEVELOPMENT_CERT_PASSWORD` 四个 secret 非空、目标仓库为 public；branch push 在这里把版本重写为 `<base>-preview.${GITHUB_RUN_NUMBER}`，tag push 校验 tag 与 version 一致。
-3. `npm ci --prefix sidecar --os=darwin --cpu=arm64`，保证 `.app` 内的 sidecar 依赖完整，并且强制安装 arm64 的 `@anthropic-ai/claude-agent-sdk-darwin-arm64` native CLI（普通 `npm ci` 会按 runner 架构选择，x64 runner 会装成 x64）。
-4. 在 `$RUNNER_TEMP/signing.keychain-db` 建临时钥匙串，解码 `APPLE_DEVELOPMENT_CERT_P12`（解码为 0 字节即失败）、用 OpenSSL 校验密码，导入证书（直接导入失败时经 PEM 中转），`find-identity -v -p codesigning` 取 identity；证书或密码缺失、无效时这一步失败，不会退回 ad-hoc。
-5. 用 `go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build -platform darwin/arm64 -skip-dmg -skip-notarize -sign "$IDENTITY" -o build/preview` 构建；`MYGO_UPDATER_PRIVATE_KEY` 参与签名。
-6. 校验：`.app` 存在；`lipo -archs` 输出恰好是 `arm64`；`codesign --verify --deep --strict` 通过，且 `codesign -dv --verbose=4` 的 `Authority` 行确认签名者是 Apple Development 证书（ad-hoc 签名在这一步失败）；签名更新归档 `jijm-<version>-darwin-arm64.tar.gz` 与 `update-darwin-arm64.json` 存在；update manifest 的 `version` 等于本次构建版本、归档 `url` 指向该版本对应的 tag。
-7. `ditto -c -k --keepParent` 压缩整个 `.app`（不用 `zip -r`，`ditto` 保留 bundle 的符号链接和扩展属性），计算 zip 与更新归档的 SHA-256 / 字节数。
-8. 生成 `preview-manifest.json`。
-9. 创建或复用该 tag 的 **draft** release；先上传 zip / tar.gz，再上传 `update-darwin-arm64.json` 和 `preview-manifest.json`，最后显式 `gh release edit --draft=false --prerelease` 发布。manifest 永远在文件之后可见，失败只会留下 draft。
-10. 把 zip、tar.gz 和两个 manifest 作为 workflow artifact 保留 14 天（源码仓库的 artifact 仍受私有仓库权限控制）。
+3. 在 `$RUNNER_TEMP/signing.keychain-db` 建临时钥匙串，解码 `APPLE_DEVELOPMENT_CERT_P12`（解码为 0 字节即失败）、用 OpenSSL 校验密码，导入证书（直接导入失败时经 PEM 中转），`find-identity -v -p codesigning` 取 identity；证书或密码缺失、无效时这一步失败，不会退回 ad-hoc。
+4. 用 `go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build -platform darwin/arm64 -skip-dmg -skip-notarize -sign "$IDENTITY" -o build/preview` 构建；`MYGO_UPDATER_PRIVATE_KEY` 参与签名。
+5. 校验：`.app` 存在；`lipo -archs` 输出恰好是 `arm64`；`codesign --verify --deep --strict` 通过，且 `codesign -dv --verbose=4` 的 `Authority` 行确认签名者是 Apple Development 证书（ad-hoc 签名在这一步失败）；签名更新归档 `jijm-<version>-darwin-arm64.tar.gz` 与 `update-darwin-arm64.json` 存在；update manifest 的 `version` 等于本次构建版本、归档 `url` 指向该版本对应的 tag。
+6. `ditto -c -k --keepParent` 压缩整个 `.app`（不用 `zip -r`，`ditto` 保留 bundle 的符号链接和扩展属性），计算 zip 与更新归档的 SHA-256 / 字节数。
+7. 生成 `preview-manifest.json`。
+8. 创建或复用该 tag 的 **draft** release；先上传 zip / tar.gz，再上传 `update-darwin-arm64.json` 和 `preview-manifest.json`，最后显式 `gh release edit --draft=false --prerelease` 发布。manifest 永远在文件之后可见，失败只会留下 draft。
+9. 把 zip、tar.gz 和两个 manifest 作为 workflow artifact 保留 14 天（源码仓库的 artifact 仍受私有仓库权限控制）。
 
 job 超时 45 分钟；并发组 `preview-${{ github.ref }}`，不取消进行中的 run，避免上传中途被终止。
 
@@ -431,7 +425,7 @@ jijm-host version                # 打印构建版本
 
   updater 的 `.tar.gz` 有 Ed25519 签名，能防止被替换成别的归档；它不替代 Apple 的 Developer ID 签名和公证。要正式分发，需按 mygo 文档配置 `macos.signingIdentity`、`macos.notarize` 和 Developer ID 证书 / Apple ID secrets，并改用 Developer ID 证书（预览构建用的是 Apple Development 证书）。
 
-- **仅 arm64，sidecar 的 native SDK 也必须 arm64。** 目标是 `darwin/arm64`，没有 Intel 或 universal 包。Go 在 `CGO_ENABLED=0` 下交叉编译，runner 的 CPU 架构不影响 Go 产物；preview 用 `npm ci --os=darwin --cpu=arm64` 强制选 arm64 的 SDK CLI，避免 x64 runner 把 x64 native 包打进 arm64 app。构建后用 `lipo -archs` 同时检查主程序和 bundle 内 `claude-agent-sdk-darwin-arm64/claude` 恰好是 `arm64`。因此 **arm64 runner 不是必需**；固定具体 `macos-*` 标签只是为了可复现，而不是为了产物架构。
+- **仅 arm64。** 目标是 `darwin/arm64`，没有 Intel 或 universal 包。Go 在 `CGO_ENABLED=0` 下交叉编译，runner 的 CPU 架构不影响产物；构建后用 `lipo -archs` 检查主程序恰好是 `arm64`。因此 **arm64 runner 不是必需**；固定具体 `macos-*` 标签只是为了可复现，而不是为了产物架构。
 
 - **不生成 DMG。** 产物是 `.app` 的 zip 和 updater 归档，不是磁盘映像。
 
@@ -443,11 +437,11 @@ jijm-host version                # 打印构建版本
 
 - **证书 secret 只能由证书持有者添加。** `APPLE_DEVELOPMENT_CERT_P12`（base64 的 .p12）和 `APPLE_DEVELOPMENT_CERT_PASSWORD` 由证书持有者自己 `gh secret set`；缺失时 preview 工作流在构建前直接失败，不会退回 ad-hoc 签名。public key 可以提交；私钥只能放 secret。
 
-- **公开产物需确认内容。** zip 和 tar.gz 含 `.app` 与 `Contents/Resources/sidecar/node_modules`（包含 `@anthropic-ai/claude-agent-sdk`），不含源码；公开再分发第三方 SDK 前应确认其许可证与使用条款。
+- **公开产物需确认内容。** zip 和 tar.gz 含 `.app`，不含源码。
 
 - **CI 与发布工作流相互独立。** `ci.yml` 只做格式、测试和 `go build`；preview / host 发布不等待 CI。push 后先确认目标 commit 的 CI 通过，再看发布结果。
 
-- **GitHub 侧行为无法在本地完全验证。** actionlint 能校验 YAML、表达式类型和 shell 片段，但以下只能在 GitHub 上首次运行验证：`vars.PREVIEW_REPO` 求值、PAT 对 release 仓库的写权限、`macos-latest` 镜像与 Go/Node 版本、临时钥匙串导入与 `codesign --verify`、`gh release create/edit/upload` 的真实行为、上传大小/配额。
+- **GitHub 侧行为无法在本地完全验证。** actionlint 能校验 YAML、表达式类型和 shell 片段，但以下只能在 GitHub 上首次运行验证：`vars.PREVIEW_REPO` 求值、PAT 对 release 仓库的写权限、`macos-latest` 镜像与 Go 版本、临时钥匙串导入与 `codesign --verify`、`gh release create/edit/upload` 的真实行为、上传大小/配额。
 
 - **Host release 的 GitHub 侧行为同样未执行。** 本地验证覆盖 actionlint、shellcheck、两个 Linux 交叉编译、校验文件和 manifest 生成；`ubuntu-latest` 上 `file` 的具体输出、`gh release create/upload/edit` 的真实行为、PAT 对 release 仓库的写权限、`host-latest` 的 draft/prerelease 状态，只能在 push 或手动运行后确认。
 
