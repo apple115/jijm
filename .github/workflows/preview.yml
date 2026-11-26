@@ -167,15 +167,21 @@ jobs:
           fi
           echo "Inspecting the p12 with $("$openssl_bin" version)"
 
-          if ! "$openssl_bin" pkcs12 -in "$p12" -passin env:CERT_PASSWORD -noout -info; then
-            echo "::error::cannot open the p12 with APPLE_DEVELOPMENT_CERT_PASSWORD; re-export the Apple Development identity with its private key and update both secrets"
+          pkcs12_read() {
+            if "$openssl_bin" pkcs12 -legacy "$@" 2>/dev/null; then
+              return 0
+            fi
+            "$openssl_bin" pkcs12 "$@"
+          }
+          if ! pkcs12_read -in "$p12" -passin env:CERT_PASSWORD -noout -info; then
+            echo "::error::cannot open the p12 with APPLE_DEVELOPMENT_CERT_PASSWORD (wrong password, or an encryption the runner's OpenSSL cannot read); re-export the Apple Development identity with its private key and update both secrets"
             exit 1
           fi
 
           if ! security import "$p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign; then
             echo "Direct p12 import failed; importing certificate and key as PEM"
-            "$openssl_bin" pkcs12 -in "$p12" -passin env:CERT_PASSWORD -nodes -nokeys -out "$RUNNER_TEMP/certificate.pem"
-            "$openssl_bin" pkcs12 -in "$p12" -passin env:CERT_PASSWORD -nocerts -nodes -out "$RUNNER_TEMP/certificate-key.pem"
+            pkcs12_read -in "$p12" -passin env:CERT_PASSWORD -nodes -nokeys -out "$RUNNER_TEMP/certificate.pem"
+            pkcs12_read -in "$p12" -passin env:CERT_PASSWORD -nocerts -nodes -out "$RUNNER_TEMP/certificate-key.pem"
             security import "$RUNNER_TEMP/certificate.pem" -k "$keychain" -T /usr/bin/codesign
             security import "$RUNNER_TEMP/certificate-key.pem" -k "$keychain" -T /usr/bin/codesign
             rm -f "$RUNNER_TEMP/certificate.pem" "$RUNNER_TEMP/certificate-key.pem"

@@ -141,7 +141,7 @@ base64 -i AppleDevelopment.p12 | gh secret set APPLE_DEVELOPMENT_CERT_P12 --repo
 gh secret set APPLE_DEVELOPMENT_CERT_PASSWORD --repo apple115/jijm
 ```
 
-工作流在 runner 上建临时钥匙串 `$RUNNER_TEMP/signing.keychain-db`，用 `openssl rand -hex 16` 生成的随机密码 `security create-keychain` / `set-keychain-settings -lut 21600` / `unlock-keychain`。先去掉空白并按 76 列折行后再解码 p12 并检查字节数（LibreSSL 与旧版 OpenSSL 的解码器读不了超长单行，会静默输出 0 字节；折行对单行和多行 base64 都适用），再用 OpenSSL 3+（Homebrew，找不到时退回系统 openssl）执行 `pkcs12 -noout -info` 校验密码与文件格式。随后 `security import` 以 `-T /usr/bin/codesign` 直接导入；macOS 的 Security 框架读不了 OpenSSL 3+ 默认导出（PBES2/AES）的 p12，直接导入失败时改用 `openssl pkcs12` 转出证书与私钥 PEM 分别导入。再用 `set-key-partition-list -S apple-tool:,apple:,codesign: -s -k` 授权 codesign 免交互取用，之后 `find-identity -v -p codesigning` 取 identity 并以 `-sign "$IDENTITY"` 签名。runner 是一次性的，钥匙串和密码不会留存。
+工作流在 runner 上建临时钥匙串 `$RUNNER_TEMP/signing.keychain-db`，用 `openssl rand -hex 16` 生成的随机密码 `security create-keychain` / `set-keychain-settings -lut 21600` / `unlock-keychain`。先去掉空白并按 76 列折行后再解码 p12 并检查字节数（LibreSSL 与旧版 OpenSSL 的解码器读不了超长单行，会静默输出 0 字节；折行对单行和多行 base64 都适用），再用 OpenSSL 3+（Homebrew，找不到时退回系统 openssl）执行 `pkcs12 -noout -info` 校验密码与文件格式；Keychain Access 导出的 p12 证书包以 RC2-40 等旧算法加密，OpenSSL 3 默认不加载这类算法，校验时先加 `-legacy` 再回退普通参数（LibreSSL 不认 `-legacy`，回退后正常）。随后 `security import` 以 `-T /usr/bin/codesign` 直接导入；macOS 的 Security 框架读不了 OpenSSL 3+ 默认导出（PBES2/AES）的 p12，直接导入失败时改用 `openssl pkcs12` 转出证书与私钥 PEM 分别导入。再用 `set-key-partition-list -S apple-tool:,apple:,codesign: -s -k` 授权 codesign 免交互取用，之后 `find-identity -v -p codesigning` 取 identity 并以 `-sign "$IDENTITY"` 签名。runner 是一次性的，钥匙串和密码不会留存。
 
 它是 Apple Development 证书，不是 Developer ID，也不能替代公证；对外分发仍需 Developer ID（见[限制](#限制)）。secret 缺失时工作流在构建前直接失败，**不会退回 ad-hoc `-sign -`**。
 
