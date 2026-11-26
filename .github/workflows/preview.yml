@@ -136,11 +136,22 @@ jobs:
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
           p12="$RUNNER_TEMP/certificate.p12"
+          raw_chars="$(printf '%s' "$CERT_P12" | wc -c | tr -d '[:space:]')"
+          b64_chars="$(printf '%s' "$CERT_P12" | LC_ALL=C tr -cd 'A-Za-z0-9+/=' | wc -c | tr -d '[:space:]')"
+          echo "Certificate secret: ${raw_chars} characters, ${b64_chars} base64 characters"
+          if [ "$b64_chars" -lt 64 ]; then
+            echo "::error::APPLE_DEVELOPMENT_CERT_P12 holds almost no base64 text (${raw_chars} characters, ${b64_chars} base64 characters); set it to the base64 of the exported .p12, not a path, placeholder or masked value"
+            exit 1
+          fi
           printf '%s' "$CERT_P12" | openssl base64 -d -out "$p12"
           p12_bytes="$(wc -c < "$p12" | tr -d '[:space:]')"
           echo "Decoded certificate: ${p12_bytes} bytes"
           if [ "$p12_bytes" -eq 0 ]; then
             echo "::error::APPLE_DEVELOPMENT_CERT_P12 decoded to 0 bytes; store the base64 of the exported .p12 (base64 -i certificate.p12 | pbcopy), not a path or placeholder"
+            exit 1
+          fi
+          if [ "$(head -c 1 "$p12" | od -An -tx1 | tr -d '[:space:]')" != "30" ]; then
+            echo "::error::the decoded certificate is not DER data; APPLE_DEVELOPMENT_CERT_P12 must be the base64 of the .p12 file itself"
             exit 1
           fi
 
