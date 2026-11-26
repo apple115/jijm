@@ -143,7 +143,7 @@ jobs:
             echo "::error::APPLE_DEVELOPMENT_CERT_P12 holds almost no base64 text (${raw_chars} characters, ${b64_chars} base64 characters); set it to the base64 of the exported .p12, not a path, placeholder or masked value"
             exit 1
           fi
-          printf '%s' "$CERT_P12" | openssl base64 -d -out "$p12"
+          printf '%s' "$CERT_P12" | tr -d '[:space:]' | fold -w 76 | openssl base64 -d -out "$p12"
           p12_bytes="$(wc -c < "$p12" | tr -d '[:space:]')"
           echo "Decoded certificate: ${p12_bytes} bytes"
           if [ "$p12_bytes" -eq 0 ]; then
