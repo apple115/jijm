@@ -428,7 +428,7 @@ func (a *App) startShell(item *terminalItem) {
 			relay = &resizeRelay{}
 			conn.SetResizeHook(relay.apply)
 		}
-		screen, err := newTerm(conn, observe)
+		screen, err := newTerm(publishWakeConn{terminalConn: conn, wake: a.mobileWakePublish}, observe)
 		if err != nil {
 			_ = conn.Close()
 			address := result.Address
@@ -545,6 +545,7 @@ func (a *App) finishShellExit(item *terminalItem, gen int, err error) {
 	if gen != item.gen || item.phase != shellLive {
 		return
 	}
+	a.mobileStateChanged()
 	if shellExitedOnItsOwn(err) {
 		item.phase = shellExited
 		item.exitErr = err
@@ -694,7 +695,7 @@ func (a *App) reattachShell(item *terminalItem, gen int) {
 			relay = &resizeRelay{}
 			conn.SetResizeHook(relay.apply)
 		}
-		screen, err := newTerm(conn, observe)
+		screen, err := newTerm(publishWakeConn{terminalConn: conn, wake: a.mobileWakePublish}, observe)
 		if err != nil {
 			_ = conn.Close()
 			if ctx.Err() != nil {

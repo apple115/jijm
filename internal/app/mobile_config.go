@@ -69,20 +69,8 @@ func newMobileHost(a *App) *mobilehost.Host {
 			}
 			return a.localDocs.WorkspaceID(), a.localDocs.DeviceID(), localDocsHostKind()
 		},
-		Version: a.runningVersion,
-		NewServer: func(cfg remote.Config, backend remote.Backend, post func(func())) mobilehost.Server {
-			if a.win != nil {
-				a.desktopPublish.Store(nil)
-				cfg.PublishSource = func() remote.PublishSource {
-					if view := a.desktopPublish.Load(); view != nil {
-						return view
-					}
-					return nil
-				}
-				cfg.OnPublishInterest = func() { a.submit(a.captureMobilePublish) }
-			}
-			return newMobileServer(cfg, backend, post)
-		},
+		Version:   a.runningVersion,
+		NewServer: newMobileServer,
 		NewRelay: func(cfg remote.RelayConfig, logf func(string, ...any)) mobilehost.Relay {
 			return newMobileRelay(cfg, logf)
 		},

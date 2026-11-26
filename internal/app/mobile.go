@@ -553,7 +553,6 @@ type mobilePairingState struct {
 func (a *App) startMobile() error { return a.mobileHost.Start() }
 
 func (a *App) stopMobile() {
-	a.desktopPublish.Store(nil)
 	a.mobileHost.Stop()
 	a.mobilePairing.open = false
 	a.mobilePairing.uri = ""
@@ -579,6 +578,18 @@ func (a *App) mobileListening() bool { return a.mobileHost.Listening() }
 func (a *App) mobileConnectedCount() int { return a.mobileHost.ConnectedCount() }
 
 func (a *App) syncMobileLastSeen() bool { return a.mobileHost.SyncLastSeen() }
+
+func (a *App) mobileStateChanged() {
+	if a.mobileHost != nil {
+		a.mobileHost.PublishSoon()
+	}
+}
+
+func (a *App) mobileWakePublish() {
+	if a.mobileHost != nil {
+		a.mobileHost.WakePublish()
+	}
+}
 
 var (
 	orderMobileHosts = mobilehost.OrderHosts

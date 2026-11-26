@@ -20,6 +20,7 @@ type chatState struct {
 	// changes nothing reuses the previous rows (chat_rows.go).
 	itemsRev     int
 	rowsMemo     chatRowsMemo
+	touch        func()
 	facts        chatFacts
 	textParts    map[string]*chatTextParts
 	orch         claudeSession
@@ -209,6 +210,7 @@ func (a *App) freshChatState(title, projectID string) *chatState {
 	for i := 0; i < 100; i++ {
 		c := newChatState(title, projectID)
 		if a.chatByID(c.meta.ID) == nil {
+			c.touch = a.mobileStateChanged
 			return c
 		}
 	}
@@ -221,6 +223,7 @@ func (a *App) freshChatState(title, projectID string) *chatState {
 		}
 		c := newChatState(title, projectID)
 		c.meta.ID = id
+		c.touch = a.mobileStateChanged
 		return c
 	}
 }

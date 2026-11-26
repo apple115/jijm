@@ -84,7 +84,6 @@ func (a *App) View(c *ui.Context) {
 	a.workerSendView(c)
 	a.diagramView(c)
 	a.imagePreviewView(c)
-	a.captureMobilePublish()
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued

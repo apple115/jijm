@@ -391,6 +391,7 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 			continue
 		}
 		c := &chatState{meta: meta}
+		c.touch = a.mobileStateChanged
 		c.initChatFollowViewState()
 		states = append(states, c)
 		added = append(added, meta.ID)
@@ -499,6 +500,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		c := previous[meta.ID]
 		if c == nil {
 			c = &chatState{meta: meta}
+			c.touch = a.mobileStateChanged
 			c.initChatFollowViewState()
 		} else {
 			c.meta = meta
@@ -599,6 +601,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 // save runs at a time; a change made meanwhile marks the list dirty and is
 // written by the next save.
 func (a *App) saveChats() {
+	a.mobileStateChanged()
 	client := a.docStore()
 	if !a.chatsLoaded || client == nil {
 		a.chatsDirty = true

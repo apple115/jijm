@@ -145,6 +145,7 @@ func (a *App) onLocalDocumentChanged(docID string) {
 		if a.localDocs == nil || a.stopping {
 			return
 		}
+		a.mobileStateChanged()
 		if docID == "" || docID == syncWorkspaceDoc {
 			// A synced row may carry a host binding a replica invented while it
 			// lacked the row. Move such a chat back to its session's owner
@@ -266,6 +267,7 @@ func (a *App) execChatState(chatID string) *chatState {
 		return nil
 	}
 	c := &chatState{meta: meta}
+	c.touch = a.mobileStateChanged
 	c.list.FollowEnd = true
 	c.initChatViewState()
 	a.chats = append(a.chats, c)

@@ -176,7 +176,6 @@ type Config struct {
 	// Logf receives connection diagnostics. It is optional; nil discards them.
 	// Callers must never pass PSK or certificate material.
 	Logf              func(format string, args ...any)
-	PublishSource     func() PublishSource
 	OnPublishInterest func()
 	OnDeviceSeen      func()
 }
@@ -1182,24 +1181,7 @@ type framePublish struct {
 	frame      ShellFrame
 }
 
-func (s *Server) PublishesOffOwner() bool { return s.cfg.PublishSource != nil }
-
 func (s *Server) NotifiesDeviceSeen() bool { return s.cfg.OnDeviceSeen != nil }
-
-func (s *Server) PublishChatIDs() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	seen := make(map[string]bool)
-	var ids []string
-	for c := range s.conns {
-		id := c.chatState().id
-		if id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
 
 func (s *Server) CollectPublish() *PublishBatch {
 	if s == nil {
@@ -1216,13 +1198,6 @@ func (s *Server) CollectPublish() *PublishBatch {
 	}
 	backend := s.backend
 	s.mu.Unlock()
-	var source PublishSource = backend
-	if s.cfg.PublishSource != nil {
-		source = s.cfg.PublishSource()
-		if source == nil {
-			return nil
-		}
-	}
 
 	// A connection inserted before its handshake has no codec yet. Skipping
 	// it leaves its resync flag set, so the first tick after readiness still
@@ -1239,22 +1214,22 @@ func (s *Server) CollectPublish() *PublishBatch {
 		return nil
 	}
 
-	batch := &PublishBatch{now: time.Now(), snapshot: source.Snapshot()}
-	commandsBackend, _ := source.(interface {
+	batch := &PublishBatch{now: time.Now(), snapshot: backend.Snapshot()}
+	commandsBackend, _ := backend.(interface {
 		ChatCommandsSnapshot(string) (ChatCommandsResult, error)
 	})
-	btwBackend, _ := source.(interface {
+	btwBackend, _ := backend.(interface {
 		ChatBtwSnapshot(string) (ChatBtwState, error)
 	})
-	frames, _ := source.(publishFrames)
-	if frames == nil && s.cfg.PublishSource == nil {
+	frames, _ := backend.(publishFrames)
+	if frames == nil {
 		frames, _ = TerminalSessions(backend)
 	}
 	batch.targets = make([]publishTarget, 0, len(conns))
 	for _, c := range conns {
 		t := publishTarget{conn: c, resync: c.takeResync(), watch: c.chatState()}
-		if chatID := t.watch.id; chatID != "" && publishChatCurrent(source, t, s.cfg.PublishSource != nil) {
-			if settings, err := source.ChatSettings(chatID); err == nil {
+		if chatID := t.watch.id; chatID != "" {
+			if settings, err := backend.ChatSettings(chatID); err == nil {
 				t.settings = &settings
 			}
 			if commandsBackend != nil {
@@ -1267,15 +1242,15 @@ func (s *Server) CollectPublish() *PublishBatch {
 					t.btw = &btw
 				}
 			}
-			if t.resync || !chatVersionUnchanged(source, chatID, t.watch.version) {
-				if chat, resolveImages, err := captureChat(source, chatID); err == nil && (t.resync || chat.Version != t.watch.version) {
+			if t.resync || !chatVersionUnchanged(backend, chatID, t.watch.version) {
+				if chat, resolveImages, err := captureChat(backend, chatID); err == nil && (t.resync || chat.Version != t.watch.version) {
 					t.chat = &chat
 					t.resolveImages = resolveImages
 				}
 			}
 		}
-		t.terminal = c.collectTerminal(source, batch.now, t.resync)
-		t.shell = c.collectShell(source, batch.now, t.resync)
+		t.terminal = c.collectTerminal(backend, batch.now, t.resync)
+		t.shell = c.collectShell(backend, batch.now, t.resync)
 		if frames != nil {
 			t.frames = c.collectTerminalFrames(frames, batch.now)
 		}
@@ -1443,13 +1418,6 @@ func (c *conn) flushTerminalFrame(frame framePublish) {
 	if c.termAttached[runID] == frame.attachment {
 		c.pushTerminalFrame(runID, frame.frame)
 	}
-}
-
-func publishChatCurrent(source PublishSource, target publishTarget, snapshotSource bool) bool {
-	if versioned, ok := source.(ChatVersionBackend); ok && snapshotSource {
-		return versioned.ChatVersion(target.watch.id) >= target.watch.version
-	}
-	return true
 }
 
 func chatVersionUnchanged(backend PublishSource, chatID string, version uint64) bool {

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -65,7 +66,7 @@ type Host struct {
 
 	deps   Deps
 	writer *localstore.AsyncFileWriter
-	pump   *publishPump
+	pump   atomic.Pointer[publishPump]
 }
 
 // asyncPublisher is a server whose tick splits into UI-thread collection and
@@ -79,7 +80,10 @@ type publishPump struct {
 	stop    chan struct{}
 	wake    chan struct{}
 	batches chan *remote.PublishBatch
-	busy    atomic.Bool
+	mu      sync.Mutex
+	busy    bool
+	pending bool
+	last    time.Time
 }
 
 var (
@@ -88,7 +92,10 @@ var (
 	ErrRelayHTTPS     = errors.New("中转地址必须是 https:// 开头")
 )
 
-const publishEvery = 100 * time.Millisecond
+const (
+	publishFloor    = 40 * time.Millisecond
+	publishFallback = time.Second
+)
 
 func NewHost(deps Deps) *Host {
 	if deps.NewServer == nil {
@@ -242,6 +249,13 @@ func (h *Host) Start() error {
 				}
 			})
 		},
+		OnPublishInterest: func() {
+			h.deps.Post(func() {
+				if h.Server == srv {
+					h.PublishSoon()
+				}
+			})
+		},
 	}, h.deps.Backend(), h.deps.Post)
 	if err := srv.Start(); err != nil {
 		cfg.Enabled = false
@@ -285,9 +299,8 @@ func (h *Host) workspaceIdentity() (string, string, string) {
 func (h *Host) Stop() {
 	h.CancelRestore()
 	h.StopRelay()
-	if h.pump != nil {
-		close(h.pump.stop)
-		h.pump = nil
+	if pump := h.pump.Swap(nil); pump != nil {
+		close(pump.stop)
 	}
 	if h.Server != nil {
 		h.Server.Stop()
@@ -396,14 +409,14 @@ func (h *Host) StartPublish() {
 	pump := &publishPump{
 		stop: make(chan struct{}), wake: make(chan struct{}, 1), batches: make(chan *remote.PublishBatch, 1),
 	}
-	h.pump = pump
+	h.pump.Store(pump)
 	if pub, ok := srv.(asyncPublisher); ok {
 		go h.flushPublishes(srv, pub, pump)
 		go h.collectPublishes(srv, pub, pump)
 		return
 	}
 	go func() {
-		ticker := time.NewTicker(publishEvery)
+		ticker := time.NewTicker(publishFallback)
 		defer ticker.Stop()
 		for {
 			select {
@@ -432,12 +445,28 @@ func (h *Host) PublishSoon() {
 	if srv == nil {
 		return
 	}
-	if _, ok := srv.(asyncPublisher); !ok || h.pump == nil {
+	if _, ok := srv.(asyncPublisher); !ok {
+		srv.Publish()
+		return
+	}
+	pump := h.pump.Load()
+	if pump == nil {
 		srv.Publish()
 		return
 	}
 	select {
-	case h.pump.wake <- struct{}{}:
+	case pump.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *Host) WakePublish() {
+	pump := h.pump.Load()
+	if pump == nil {
+		return
+	}
+	select {
+	case pump.wake <- struct{}{}:
 	default:
 	}
 }
@@ -450,12 +479,12 @@ func (h *Host) collectPublishes(srv Server, pub asyncPublisher, pump *publishPum
 	var ticker *time.Ticker
 	var ticks <-chan time.Time
 	for {
-		if changes == nil || srv.Connected() > 0 {
-			if ticker == nil {
-				ticker = time.NewTicker(publishEvery)
-				ticks = ticker.C
-			}
-		} else if ticker != nil {
+		live := changes == nil || srv.Connected() > 0
+		if live && ticker == nil {
+			ticker = time.NewTicker(publishFallback)
+			ticks = ticker.C
+			h.collectPublish(srv, pub, pump)
+		} else if !live && ticker != nil {
 			ticker.Stop()
 			ticker, ticks = nil, nil
 		}
@@ -467,21 +496,52 @@ func (h *Host) collectPublishes(srv Server, pub asyncPublisher, pump *publishPum
 			return
 		case <-changes:
 		case <-pump.wake:
-			h.collectPublish(srv, pub, pump)
+			h.wakePublish(srv, pub, pump)
 		case <-ticks:
 			h.collectPublish(srv, pub, pump)
 		}
 	}
 }
 
+func (h *Host) wakePublish(srv Server, pub asyncPublisher, pump *publishPump) {
+	pump.mu.Lock()
+	wait := publishFloor - time.Since(pump.last)
+	pump.mu.Unlock()
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-pump.stop:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+	select {
+	case <-pump.wake:
+	default:
+	}
+	h.collectPublish(srv, pub, pump)
+}
+
 func (h *Host) collectPublish(srv Server, pub asyncPublisher, pump *publishPump) {
-	if srv.Connected() == 0 || pump.busy.Swap(true) {
+	if srv.Connected() == 0 {
 		return
 	}
+	pump.mu.Lock()
+	if pump.busy {
+		pump.pending = true
+		pump.mu.Unlock()
+		return
+	}
+	pump.busy = true
+	pump.last = time.Now()
+	pump.mu.Unlock()
 	collect := func() {
 		select {
 		case <-pump.stop:
-			pump.busy.Store(false)
+			pump.mu.Lock()
+			pump.busy = false
+			pump.mu.Unlock()
 			return
 		default:
 		}
@@ -489,12 +549,10 @@ func (h *Host) collectPublish(srv Server, pub asyncPublisher, pump *publishPump)
 		select {
 		case pump.batches <- batch:
 		case <-pump.stop:
-			pump.busy.Store(false)
+			pump.mu.Lock()
+			pump.busy = false
+			pump.mu.Unlock()
 		}
-	}
-	if independent, ok := srv.(interface{ PublishesOffOwner() bool }); ok && independent.PublishesOffOwner() {
-		collect()
-		return
 	}
 	h.deps.RunOnUI(collect)
 }
@@ -508,12 +566,22 @@ func (h *Host) flushPublishes(srv Server, pub asyncPublisher, pump *publishPump)
 			return
 		case batch := <-pump.batches:
 			pub.FlushPublish(batch)
-			pump.busy.Store(false)
+			pump.mu.Lock()
+			pump.busy = false
+			pending := pump.pending
+			pump.pending = false
+			pump.mu.Unlock()
+			if pending {
+				select {
+				case pump.wake <- struct{}{}:
+				default:
+				}
+			}
 			if batch == nil || !pollSeen {
 				continue
 			}
 			h.deps.RunOnUI(func() {
-				if h.pump == pump && h.SyncLastSeen() && h.deps.Invalidate != nil {
+				if h.pump.Load() == pump && h.SyncLastSeen() && h.deps.Invalidate != nil {
 					h.deps.Invalidate()
 				}
 			})

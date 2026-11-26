@@ -93,6 +93,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 	r.ChatRuntime = mobilehost.NewChatRuntime(mobilehost.SessionConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
 		ClaudePath: r.settings.ClaudePath, Model: r.settings.Model, Cwd: r.cwd,
+		Changed:   r.mobileChanged,
 		BotPrompt: func(meta core.Chat) (string, string) { return r.bot.Prompt(meta) },
 		BotTool: func(ctx context.Context, botChatID, op string, args json.RawMessage) (any, error) {
 			return r.botTools.Handle(ctx, botChatID, op, args)
@@ -103,6 +104,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 	})
 	r.Terminals = mobilehost.NewTerminals(mobilehost.TerminalsConfig{
 		Context: ctx, Client: r.client, Post: r.post, Run: r.run, Active: r.activeTarget, Notice: r.notice,
+		Changed: r.mobileChanged,
 	})
 	r.BotReadBackend = &mobilehost.BotReadBackend{Project: r.project, Chats: r.boardChats, Runs: r.boardRuns}
 	r.bot = mobilehost.NewBotRuntime(mobilehost.BotRuntimeConfig{
@@ -189,7 +191,14 @@ func (r *hostRuntime) documentChanged(docID string) {
 	r.post(func() {
 		r.ChatRuntime.DocumentsChanged(docID)
 		r.bot.DocumentsChanged(docID)
+		r.mobileChanged()
 	})
+}
+
+func (r *hostRuntime) mobileChanged() {
+	if r.mobile != nil {
+		r.mobile.PublishSoon()
+	}
 }
 
 func (r *hostRuntime) blobWanted(author string, ids []string) {
@@ -265,6 +274,7 @@ func (r *hostRuntime) installHCState(state hc.State) {
 	r.runsMu.Unlock()
 	r.projectRows.installState()
 	r.bot.RunsChanged(before, runs)
+	r.mobileChanged()
 }
 
 func (r *hostRuntime) runsSnapshot() []core.Run {

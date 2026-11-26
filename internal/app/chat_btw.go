@@ -509,8 +509,7 @@ func (a *App) closeAllBtwSessions() {
 }
 
 func (a *App) publishBtwState() {
-	a.captureMobilePublish()
-	a.mobileHost.PublishSoon()
+	a.mobileStateChanged()
 }
 
 // --- Host remote.ChatBtwBackend implementation ---

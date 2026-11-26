@@ -291,6 +291,9 @@ func (h *terminalHarness) attach(ctx context.Context, address string, opts hc.At
 }
 
 func (h *terminalHarness) newTerm(conn io.ReadWriteCloser, observe bool) (terminalScreen, error) {
+	if w, ok := conn.(publishWakeConn); ok {
+		conn = w.terminalConn
+	}
 	screen := newFakeTermScreen()
 	h.mu.Lock()
 	h.observe = append(h.observe, observe)

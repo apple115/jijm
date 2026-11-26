@@ -54,6 +54,8 @@ func (f *fakeAsyncServer) Publish() { f.sync.Add(1) }
 
 func (f *fakeAsyncServer) Notice(string, bool) {}
 
+func (f *fakeAsyncServer) NotifiesDeviceSeen() bool { return true }
+
 func (f *fakeAsyncServer) Connected() int { return int(atomic.LoadInt32(&f.connected)) }
 
 func (f *fakeAsyncServer) SetDevices([]remote.Device) {}
@@ -125,14 +127,176 @@ func TestHostPublishesThroughCollectAndFlush(t *testing.T) {
 	}
 }
 
-type independentPublishServer struct{ fakeAsyncServer }
+type gateServer struct {
+	fakeAsyncServer
+	release chan struct{}
+}
 
-func (*independentPublishServer) PublishesOffOwner() bool  { return true }
-func (*independentPublishServer) NotifiesDeviceSeen() bool { return true }
+func (g *gateServer) CollectPublish() *remote.PublishBatch {
+	g.collects.Add(1)
+	<-g.release
+	return &remote.PublishBatch{}
+}
 
-func TestHostPublicationUsesNoOwnerCallbacks(t *testing.T) {
+func TestHostPublishKeepsWakeDuringBusyCollect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := &independentPublishServer{fakeAsyncServer: fakeAsyncServer{connected: 1}}
+		srv := &gateServer{fakeAsyncServer: fakeAsyncServer{connected: 1}, release: make(chan struct{})}
+		ui := make(chan func(), 8)
+		h := NewHost(Deps{RunOnUI: func(fn func()) { ui <- fn }})
+		h.Server = srv
+		h.StartPublish()
+		defer h.Stop()
+		synctest.Wait()
+		if len(ui) != 1 {
+			t.Fatalf("initial collect posted %d owner callbacks, want 1", len(ui))
+		}
+
+		h.PublishSoon()
+		synctest.Wait()
+
+		fn := <-ui
+		go fn()
+		time.Sleep(3 * publishFloor)
+		synctest.Wait()
+		if done := srv.collects.Load(); done != 1 {
+			t.Fatalf("collects while gated = %d, want 1", done)
+		}
+
+		close(srv.release)
+		synctest.Wait()
+		if got := srv.flushes.Load(); got != 1 {
+			t.Fatalf("flushes = %d, want 1", got)
+		}
+		if len(ui) != 1 {
+			t.Fatalf("the wake sent during the busy collect was lost: %d pending collects", len(ui))
+		}
+		fn = <-ui
+		fn()
+		synctest.Wait()
+		if got := srv.flushes.Load(); got != 2 {
+			t.Fatalf("flushes after the wake = %d, want 2", got)
+		}
+	})
+}
+
+func TestHostPublishCoalescesRapidWakes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := &fakeAsyncServer{connected: 1}
+		ui := make(chan func(), 8)
+		h := NewHost(Deps{RunOnUI: func(fn func()) { ui <- fn }})
+		h.Server = srv
+		h.StartPublish()
+		defer h.Stop()
+		synctest.Wait()
+		fn := <-ui
+		fn()
+		synctest.Wait()
+		if got := srv.collects.Load(); got != 1 {
+			t.Fatalf("initial collects = %d, want 1", got)
+		}
+
+		for range 5 {
+			h.PublishSoon()
+		}
+		synctest.Wait()
+		if got := srv.collects.Load(); got != 1 {
+			t.Fatalf("rapid wakes forced %d collects inside the floor", got-1)
+		}
+		time.Sleep(publishFloor)
+		synctest.Wait()
+		if len(ui) != 1 {
+			t.Fatalf("coalesced wakes posted %d collects, want 1", len(ui))
+		}
+		fn = <-ui
+		fn()
+		synctest.Wait()
+		if got := srv.collects.Load(); got != 2 {
+			t.Fatalf("collects after the floor = %d, want 2", got)
+		}
+	})
+}
+
+func TestHostWakePublishWakesFromAnotherGoroutine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := &fakeAsyncServer{connected: 1}
+		ui := make(chan func(), 8)
+		h := NewHost(Deps{RunOnUI: func(fn func()) { ui <- fn }})
+		h.Server = srv
+		h.StartPublish()
+		defer h.Stop()
+		synctest.Wait()
+		fn := <-ui
+		fn()
+		synctest.Wait()
+		if got := srv.collects.Load(); got != 1 {
+			t.Fatalf("initial collects = %d, want 1", got)
+		}
+
+		done := make(chan struct{})
+		go func() {
+			for range 5 {
+				h.WakePublish()
+			}
+			close(done)
+		}()
+		<-done
+		synctest.Wait()
+		if got := srv.collects.Load(); got != 1 {
+			t.Fatalf("off-loop wakes forced %d collects inside the floor", got-1)
+		}
+		time.Sleep(publishFloor)
+		synctest.Wait()
+		if len(ui) != 1 {
+			t.Fatalf("coalesced wakes posted %d collects, want 1", len(ui))
+		}
+		fn = <-ui
+		fn()
+		synctest.Wait()
+		if got := srv.collects.Load(); got != 2 {
+			t.Fatalf("collects after the floor = %d, want 2", got)
+		}
+	})
+}
+
+func TestHostWakePublishNeverPublishesOnTheCallersThread(t *testing.T) {
+	srv := &fakeSyncServer{}
+	h := NewHost(Deps{})
+	h.Server = srv
+	h.WakePublish()
+	if got := srv.publishes.Load(); got != 0 {
+		t.Fatalf("WakePublish on a sync server = %d publishes, want 0", got)
+	}
+}
+
+func TestHostPublishFallsBackWhileConnected(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := &fakeAsyncServer{connected: 1}
+		ui := make(chan func(), 16)
+		h := NewHost(Deps{RunOnUI: func(fn func()) { ui <- fn }})
+		h.Server = srv
+		h.StartPublish()
+		defer h.Stop()
+		synctest.Wait()
+		fn := <-ui
+		fn()
+		synctest.Wait()
+
+		time.Sleep(publishFallback - publishFloor)
+		synctest.Wait()
+		if len(ui) != 0 {
+			t.Fatalf("fallback fired early: %d pending collects", len(ui))
+		}
+		time.Sleep(publishFloor)
+		synctest.Wait()
+		if len(ui) != 1 {
+			t.Fatalf("fallback collect = %d, want 1", len(ui))
+		}
+	})
+}
+
+func TestHostPublishAlwaysCollectsThroughTheOwnerLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := &fakeAsyncServer{connected: 1}
 		var ownerCalls atomic.Int32
 		h := NewHost(Deps{RunOnUI: func(fn func()) {
 			ownerCalls.Add(1)
@@ -141,19 +305,18 @@ func TestHostPublicationUsesNoOwnerCallbacks(t *testing.T) {
 		h.Server = srv
 		h.StartPublish()
 		defer h.Stop()
-		time.Sleep(2 * publishEvery)
 		synctest.Wait()
-		before := srv.flushes.Load()
-		if before == 0 {
+		if srv.collects.Load() == 0 {
 			t.Fatal("the background publication did not run")
 		}
-		h.PublishSoon()
-		synctest.Wait()
-		if srv.flushes.Load() == before {
-			t.Fatal("PublishSoon did not wake the background publication")
+		if n := ownerCalls.Load(); n == 0 {
+			t.Fatal("the publish collected off the owner loop")
 		}
-		if n := ownerCalls.Load(); n != 0 {
-			t.Fatalf("publication posted %d owner callbacks", n)
+		h.PublishSoon()
+		time.Sleep(publishFloor)
+		synctest.Wait()
+		if srv.flushes.Load() == 0 {
+			t.Fatal("PublishSoon did not wake the background publication")
 		}
 	})
 }
@@ -180,7 +343,7 @@ func TestHostPublishSleepsUntilAConnectionArrives(t *testing.T) {
 		defer h.Stop()
 		synctest.Wait()
 		checks := srv.checks.Load()
-		time.Sleep(10 * publishEvery)
+		time.Sleep(10 * publishFallback)
 		synctest.Wait()
 		if got := srv.checks.Load(); got != checks {
 			t.Fatalf("idle publish checked connection count %d times", got-checks)
@@ -188,7 +351,7 @@ func TestHostPublishSleepsUntilAConnectionArrives(t *testing.T) {
 
 		atomic.StoreInt32(&srv.connected, 1)
 		srv.changes <- struct{}{}
-		time.Sleep(2 * publishEvery)
+		time.Sleep(2 * publishFloor)
 		synctest.Wait()
 		if srv.flushes.Load() == 0 {
 			t.Fatal("publish did not wake when a device connected")
@@ -198,7 +361,7 @@ func TestHostPublishSleepsUntilAConnectionArrives(t *testing.T) {
 		srv.changes <- struct{}{}
 		synctest.Wait()
 		checks = srv.checks.Load()
-		time.Sleep(10 * publishEvery)
+		time.Sleep(10 * publishFallback)
 		synctest.Wait()
 		if got := srv.checks.Load(); got != checks {
 			t.Fatalf("publish kept checking after the last device left: %d checks", got-checks)

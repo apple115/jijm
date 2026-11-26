@@ -54,6 +54,19 @@ type terminalConn interface {
 // terminalAttachFunc opens one attach stream. The default uses a.hc.
 type terminalAttachFunc func(ctx context.Context, address string, opts hc.AttachOptions) (terminalConn, error)
 
+type publishWakeConn struct {
+	terminalConn
+	wake func()
+}
+
+func (c publishWakeConn) Read(p []byte) (int, error) {
+	n, err := c.terminalConn.Read(p)
+	if n > 0 && c.wake != nil {
+		c.wake()
+	}
+	return n, err
+}
+
 // terminalNewFunc builds the emulator for one stream.
 type terminalNewFunc func(conn io.ReadWriteCloser, observe bool) (terminalScreen, error)
 

@@ -442,9 +442,8 @@ type App struct {
 
 	// mobileHost owns the persisted listener config and its runtime
 	// (internal/mobilehost); mobilePairing is the pairing modal's UI state.
-	mobileHost     *mobilehost.Host
-	mobilePairing  mobilePairingState
-	desktopPublish atomic.Pointer[desktopPublishState]
+	mobileHost    *mobilehost.Host
+	mobilePairing mobilePairingState
 	// headlessLoop is the serial executor that stands in for the window's UI
 	// thread (headless.go). headlessOwnsPost records that StartHeadless
 	// installed a.post.
@@ -985,6 +984,7 @@ func (a *App) applyEvent(ev hc.Event) {
 // refresh projects the hc state into what the window shows. It runs on
 // the UI thread.
 func (a *App) refresh() {
+	a.mobileStateChanged()
 	a.runs = runsFrom(a.state)
 	working := false
 	for _, r := range a.runs {

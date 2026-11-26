@@ -107,7 +107,7 @@ func (a *App) RunTerminalAttach(id, runID string, cols, rows int) (remote.ShellA
 		return remote.ShellAttachResult{}, remote.ErrNotReady
 	}
 	conn := got.conn
-	screen, screenErr := a.newRunTerminalScreen(conn)
+	screen, screenErr := a.newRunTerminalScreen(publishWakeConn{terminalConn: conn, wake: a.mobileWakePublish})
 	if screenErr != nil {
 		_ = conn.Close()
 		cancel()
@@ -260,6 +260,7 @@ func (a *App) finishRunTerminal(id string, host *runTerminalHost, err error) {
 	} else if err != nil {
 		host.errText = err.Error()
 	}
+	a.mobileStateChanged()
 }
 
 // RunTerminalFrame returns what brings one client's terminal to what the run's
@@ -271,6 +272,43 @@ func (a *App) RunTerminalFrame(id, runID string) (remote.ShellFrame, bool) {
 		return remote.ShellFrame{}, false
 	}
 	return host.publishFrame().frame(runID)
+}
+
+type publishedTerminalFrame struct {
+	screen      terminalScreen
+	mirrorFrame func() ([]byte, bool)
+	endSent     *atomic.Bool
+	exitCode    *int
+	errText     string
+}
+
+func (h *runTerminalHost) publishFrame() publishedTerminalFrame {
+	frame := publishedTerminalFrame{screen: h.term}
+	if h.mirror != nil {
+		frame.mirrorFrame = h.mirror.Frame
+	}
+	if h.closed {
+		frame.endSent, frame.exitCode, frame.errText = &h.endSent, h.exitCode, h.errText
+	}
+	return frame
+}
+
+func (t publishedTerminalFrame) frame(runID string) (remote.ShellFrame, bool) {
+	var frame remote.ShellFrame
+	if t.mirrorFrame != nil {
+		frame.Data, _ = t.mirrorFrame()
+	}
+	if len(frame.Data) == 0 {
+		if t.endSent == nil || t.endSent.Swap(true) {
+			return frame, false
+		}
+		frame.Closed, frame.ExitCode, frame.Error = true, t.exitCode, t.errText
+	}
+	if t.screen != nil {
+		frame.Cols, frame.Rows = t.screen.Size()
+	}
+	frame.RunID, frame.AtMS = runID, time.Now().UnixMilli()
+	return frame, true
 }
 
 // RunTerminalRaw writes input bytes a client's terminal produced to the run's

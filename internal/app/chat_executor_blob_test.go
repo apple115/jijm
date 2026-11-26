@@ -14,14 +14,13 @@ type blobWantedCall struct {
 	ids      []string
 }
 
-// blobWantedRecorder stands in for the live listener. The embedded nil
-// interface satisfies every other mobileServerAPI method; the executor only
-// calls PushBlobWanted.
 type blobWantedRecorder struct {
 	mobileServerAPI
 	mu    sync.Mutex
 	calls []blobWantedCall
 }
+
+func (r *blobWantedRecorder) Publish() {}
 
 func (r *blobWantedRecorder) PushBlobWanted(deviceID string, ids []string) {
 	r.mu.Lock()
