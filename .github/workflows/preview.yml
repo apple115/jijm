@@ -445,14 +445,3 @@ jobs:
             echo "${GITHUB_SERVER_URL}/${PREVIEW_REPO}/releases/tag/${TAG}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload preview artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: jijm-preview-${{ steps.version.outputs.app_version }}
-          path: |
-            dist/*.zip
-            dist/*.tar.gz
-            dist/update-darwin-arm64.json
-            dist/preview-manifest.json
-          if-no-files-found: error
-          retention-days: 14

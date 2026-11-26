@@ -208,8 +208,9 @@ jobs:
           cat "$RUNNER_TEMP/release-notes.md"
 
       - name: Upload host artifacts
-        # Upload before publishing so a failed release upload still leaves the
-        # built binaries and manifest available from the workflow run.
+        # A fallback copy of the binaries, kept only while artifact storage
+        # allows it; the rolling release is the deliverable.
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           # Include the attempt so re-running a failed run can upload again.

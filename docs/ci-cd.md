@@ -200,7 +200,7 @@ git push origin v0.1.2-preview.1
 6. `ditto -c -k --keepParent` 压缩整个 `.app`（不用 `zip -r`，`ditto` 保留 bundle 的符号链接和扩展属性），计算 zip 与更新归档的 SHA-256 / 字节数。
 7. 生成 `preview-manifest.json`。
 8. 创建或复用该 tag 的 **draft** release；先上传 zip / tar.gz，再上传 `update-darwin-arm64.json` 和 `preview-manifest.json`，最后显式 `gh release edit --draft=false --prerelease` 发布。manifest 永远在文件之后可见，失败只会留下 draft。
-9. 把 zip、tar.gz 和两个 manifest 作为 workflow artifact 保留 14 天（源码仓库的 artifact 仍受私有仓库权限控制）。
+9. 不再上传 workflow artifact：release 资产就是交付物，Actions 制品受存储配额限制，重复一份没有意义。
 
 job 超时 45 分钟；并发组 `preview-${{ github.ref }}`，不取消进行中的 run，避免上传中途被终止。
 
@@ -296,7 +296,7 @@ gh variable set HOST_REPO --repo apple115/jijm --body apple115/jijm-releases
 5. 在 `dist/` 里执行 `sha256sum <binary> > <binary>.sha256`，生成 `hash␠␠filename` 格式的校验文件，并立即用 `sha256sum -c` 自检。
 6. 生成 `dist/jijm-host-manifest.json`。
 7. tag `host-latest` 不存在 release 时先创建为 **draft**，已存在时直接复用。先上传两个二进制，再上传两个 `.sha256`，最后上传 manifest，随后显式执行 `gh release edit --draft=false --prerelease` 发布。
-8. 把二进制、校验文件和 manifest 作为 workflow artifact 保留 14 天。
+8. 顺带把二进制、校验文件和 manifest 作为 workflow artifact 保留 14 天；这一步 `continue-on-error`，Actions 存储配额满时不影响发布。
 
 ### 产物
 
