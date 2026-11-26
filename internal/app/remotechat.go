@@ -853,7 +853,7 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 	l.app.mirrorActive(c)
 }
 
-func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink) {
+func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink, refresh bool) {
 	st := a.chatCommands(c)
 	st.attempt++
 	attempt := st.attempt
@@ -864,7 +864,7 @@ func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink) {
 		ctx, cancel := context.WithTimeout(context.Background(), composerCommandsTimeout)
 		defer cancel()
 		var result remote.ChatCommandsResult
-		err := l.Call(ctx, "chat.commands", map[string]any{"chat_id": chatID}, &result)
+		err := l.Call(ctx, "chat.commands", map[string]any{"chat_id": chatID, "refresh": refresh}, &result)
 		a.submit(func() {
 			if st.attempt != attempt {
 				return
@@ -910,7 +910,7 @@ func (a *App) retryRemoteChatCommands(chat *chatState) {
 		return
 	}
 	st.started = time.Time{}
-	a.requestRemoteChatCommands(chat, l)
+	a.requestRemoteChatCommands(chat, l, true)
 }
 
 func remoteChatCommandsError(err error) string {

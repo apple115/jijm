@@ -2580,11 +2580,12 @@ var (
 )
 
 // serveChatCommands answers one chat.commands on its own goroutine. A loaded
-// state, or a failure, is returned as it is; otherwise it asks the host to
-// refresh and polls the read-only snapshot until the sidecar answers or the
-// wait runs out. A timeout is an ordinary result with a readable Error, not a
-// protocol error: the client can show its cache and let the person retry.
-func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID string) {
+// state is returned as it is, and a failure too unless the client asked for a
+// refresh; otherwise it asks the host to refresh and polls the read-only
+// snapshot until the sidecar answers or the wait runs out. A timeout is an
+// ordinary result with a readable Error, not a protocol error: the client can
+// show its cache and let the person retry.
+func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID string, refresh bool) {
 	snapshot := func() (ChatCommandsResult, error, bool) {
 		var result ChatCommandsResult
 		var callErr error
@@ -2602,7 +2603,7 @@ func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID s
 		c.respondError(id, errorCode(callErr), callErr.Error())
 		return
 	}
-	if result.Loaded || result.Error != "" {
+	if result.Loaded || (result.Error != "" && !refresh) {
 		c.respond(id, nonNilChatCommands(result))
 		return
 	}
@@ -3362,7 +3363,8 @@ func (c *conn) handleRequest(req request) {
 
 	case "chat.commands":
 		var params struct {
-			ChatID string `json:"chat_id"`
+			ChatID  string `json:"chat_id"`
+			Refresh bool   `json:"refresh"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
 			c.respondError(req.ID, "bad_request", "chat_id required")
@@ -3376,7 +3378,7 @@ func (c *conn) handleRequest(req request) {
 		// Discovery may start a sidecar on the host, so it runs off this
 		// connection's read loop: the same socket still carries the
 		// watched chat's deltas while the answer is being produced.
-		go c.serveChatCommands(req.ID, backend, params.ChatID)
+		go c.serveChatCommands(req.ID, backend, params.ChatID, params.Refresh)
 
 	case "chat.btw.send":
 		var params struct {

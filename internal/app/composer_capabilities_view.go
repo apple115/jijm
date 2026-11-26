@@ -206,7 +206,27 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 				BorderWidth(0.5).BorderColor(t.Border).Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
 			panel.Children(func() {
 				if !chat.modelsLoaded {
-					ui.Row(c).Padding(10).Children(func() { a.spinner(c, "composer models", t.TextMuted) })
+					failure := a.composerModelsFailure(chat)
+					if failure == "" {
+						ui.Row(c).Padding(10).Children(func() { a.spinner(c, "composer models", t.TextMuted) })
+						return
+					}
+					ui.Row(c).FillWidth().Padding(10, 9).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, iconAlert).FontSize(12).Shrink(0).TextColor(t.Danger)
+						ui.Text(c, failure).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).MinWidth(0).Grow(1).Tooltip(failure)
+					})
+					retry := ui.ButtonBase(c.Key("retry models")).KeepFocus().FillWidth().Padding(9, 10).Radius(6).
+						Gap(8).Label("retry models").Tooltip(failure + "\n重试")
+					retry.Children(func() {
+						ui.Icon(c, iconRefresh).FontSize(12).TextColor(t.TextMuted)
+						ui.Text(c, "重试").FontSize(textSize(textInterface, 0))
+					})
+					if retry.Hovered() {
+						retry.Background(t.SurfaceHover)
+					}
+					if retry.Clicked() {
+						a.retryComposerCommands(chat)
+					}
 					return
 				}
 				choices := a.composerModels(chat)

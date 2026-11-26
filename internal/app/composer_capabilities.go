@@ -164,6 +164,19 @@ func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
 	return append(models, base...)
 }
 
+func (a *App) composerModelsFailure(chat *chatState) string {
+	if chat == nil || chat.modelsLoaded {
+		return ""
+	}
+	if chat.modelError != "" {
+		return chat.modelError
+	}
+	if !a.chatIsRemote(chat) {
+		return ""
+	}
+	return a.chatCommands(chat).err
+}
+
 func (a *App) chooseComposerModel(chat *chatState, value string) {
 	chat.composer.modelOpen = false
 	chat.composer.restoreFocus = true

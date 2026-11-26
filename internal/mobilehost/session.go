@@ -52,6 +52,7 @@ type runtimeSession struct {
 	commands   []claude.SlashCommand
 	models     []claude.ModelInfo
 	loaded     bool
+	cmdLoaded  bool
 	modelsOK   bool
 	cmdRev     uint64
 	cmdErr     string
@@ -732,7 +733,7 @@ func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsRe
 	commands := withRuntimeBtwCommand(c.commands)
 	result := remote.ChatCommandsResult{
 		Commands: make([]remote.ChatCommand, 0, len(commands)),
-		Loaded:   c.loaded,
+		Loaded:   c.cmdLoaded,
 		Error:    c.cmdErr,
 		Revision: c.cmdRev,
 	}
@@ -742,7 +743,7 @@ func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsRe
 			Aliases: append([]string(nil), command.Aliases...), Builtin: command.Builtin,
 		})
 	}
-	if c.cmdErr == "" && !c.loaded && c.modelsErr != "" {
+	if c.cmdErr == "" && !c.cmdLoaded && c.modelsErr != "" {
 		result.Error = c.modelsErr
 	}
 	return result, nil
@@ -753,10 +754,12 @@ func (r *ChatRuntime) RefreshChatCommands(chatID string) error {
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	if c.loaded || c.cmdBusy {
+	if c.cmdLoaded || c.cmdBusy {
 		return nil
 	}
 	c.cmdBusy = true
+	c.cmdErr = ""
+	c.modelsErr = ""
 	c.cmdRev++
 	c.cmdStart = time.Now()
 	if c.orch == nil {
@@ -1214,7 +1217,7 @@ func (r *ChatRuntime) onMessage(c *runtimeSession, gen int, m claude.Message) {
 		}
 	case "commands":
 		c.commands = append([]claude.SlashCommand(nil), m.Commands...)
-		c.loaded = true
+		c.cmdLoaded = true
 		c.cmdBusy = false
 		c.cmdErr = ""
 		c.cmdRev++

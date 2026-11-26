@@ -340,6 +340,91 @@ func TestChatRuntimeInlineSendPersistsAssistantText(t *testing.T) {
 	}
 }
 
+func TestChatRuntimeCommandDiscoveryStartsSidecarForEmptyChat(t *testing.T) {
+	svc := openRuntimeService(t)
+	loop := newSessionLoop()
+	defer loop.stop()
+
+	started := make(chan *fakeRuntimeChat, 4)
+	oldStart := startRuntimeSession
+	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+		fake := newFakeRuntimeChat("sess-runtime")
+		started <- fake
+		return fake, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+
+	r := NewChatRuntime(SessionConfig{
+		Docs:     svc,
+		Context:  context.Background(),
+		Post:     loop.post,
+		Cwd:      t.TempDir(),
+		Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice:   func(string, bool) {},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	var chatID string
+	loop.do(t, func() {
+		id, err := r.NewChat("")
+		if err != nil {
+			t.Fatalf("NewChat: %v", err)
+		}
+		chatID = id
+	})
+
+	var loaded bool
+	loop.do(t, func() {
+		snapshot, err := r.ChatCommandsSnapshot(chatID)
+		if err != nil {
+			t.Errorf("ChatCommandsSnapshot: %v", err)
+			return
+		}
+		loaded = snapshot.Loaded
+	})
+	if loaded {
+		t.Fatalf("empty chat reported its commands loaded before the sidecar started")
+	}
+
+	loop.do(t, func() {
+		if err := r.RefreshChatCommands(chatID); err != nil {
+			t.Errorf("RefreshChatCommands: %v", err)
+		}
+	})
+
+	var fake *fakeRuntimeChat
+	select {
+	case fake = <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("RefreshChatCommands did not start the sidecar for an empty chat")
+	}
+	fake.events <- claude.Message{Type: "commands", Commands: []claude.SlashCommand{{Name: "review", Description: "review changes"}}}
+	fake.events <- claude.Message{Type: "models", Models: []claude.ModelInfo{{Value: "opus", DisplayName: "Opus"}}}
+
+	waitRuntime(t, loop, "host models after command discovery", func() bool {
+		settings, err := r.ChatSettings(chatID)
+		return err == nil && settings.ModelsLoaded
+	})
+	var names []string
+	loop.do(t, func() {
+		snapshot, err := r.ChatCommandsSnapshot(chatID)
+		if err != nil {
+			t.Errorf("ChatCommandsSnapshot: %v", err)
+			return
+		}
+		if !snapshot.Loaded {
+			t.Errorf("commands did not report loaded after discovery")
+		}
+		for _, command := range snapshot.Commands {
+			names = append(names, command.Name)
+		}
+	})
+	if len(names) != 2 || names[0] != "btw" || names[1] != "review" {
+		t.Fatalf("commands after discovery = %v", names)
+	}
+}
+
 func TestChatRuntimePhoneItemSendMarksDurableExec(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "22222222")

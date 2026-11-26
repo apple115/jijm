@@ -133,6 +133,55 @@ func TestServerChatCommandsRefreshesAndPolls(t *testing.T) {
 	}
 }
 
+func TestServerChatCommandsRefreshReattemptsAfterFailure(t *testing.T) {
+	oldPoll, oldWait := chatCommandsPollEvery, chatCommandsWait
+	chatCommandsPollEvery, chatCommandsWait = 5*time.Millisecond, 500*time.Millisecond
+	t.Cleanup(func() { chatCommandsPollEvery, chatCommandsWait = oldPoll, oldWait })
+
+	backend := newChatCommandsTestBackend()
+	backend.setCommands("chat-1", ChatCommandsResult{Error: "sidecar 启动失败", Revision: 2})
+	backend.onRefresh = func(chatID string) {
+		backend.setCommands(chatID, ChatCommandsResult{
+			Commands: []ChatCommand{{Name: "compact"}},
+			Loaded:   true,
+			Revision: 3,
+		})
+	}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+
+	resp := client.request(t, "chat.commands", map[string]any{"chat_id": "chat-1"})
+	if !resp.OK {
+		t.Fatalf("chat.commands failed: %+v", resp.Error)
+	}
+	var cached ChatCommandsResult
+	if err := json.Unmarshal(resp.Result, &cached); err != nil {
+		t.Fatal(err)
+	}
+	if cached.Error != "sidecar 启动失败" || cached.Loaded {
+		t.Fatalf("first result = %+v, want the cached failure", cached)
+	}
+	if calls := backend.refreshCalls(); len(calls) != 0 {
+		t.Fatalf("refresh calls after a cached failure = %v, want none", calls)
+	}
+
+	resp = client.request(t, "chat.commands", map[string]any{"chat_id": "chat-1", "refresh": true})
+	if !resp.OK {
+		t.Fatalf("refresh request failed: %+v", resp.Error)
+	}
+	var refreshed ChatCommandsResult
+	if err := json.Unmarshal(resp.Result, &refreshed); err != nil {
+		t.Fatal(err)
+	}
+	if !refreshed.Loaded || refreshed.Error != "" || refreshed.Revision != 3 {
+		t.Fatalf("refreshed result = %+v, want a fresh discovery", refreshed)
+	}
+	if calls := backend.refreshCalls(); len(calls) != 1 {
+		t.Fatalf("refresh calls = %v, want the retry to re-attempt discovery", calls)
+	}
+}
+
 func TestServerChatCommandsTimesOutAsAResult(t *testing.T) {
 	oldPoll, oldWait := chatCommandsPollEvery, chatCommandsWait
 	chatCommandsPollEvery, chatCommandsWait = 5*time.Millisecond, 40*time.Millisecond

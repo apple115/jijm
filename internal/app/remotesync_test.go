@@ -69,9 +69,10 @@ type remoteHostTestBackend struct {
 	// session error from a transport error.
 	syncErr error
 
-	chatCommands     map[string]remote.ChatCommandsResult
-	commandRefreshes []string
-	commandReads     []string
+	chatCommands      map[string]remote.ChatCommandsResult
+	commandRefreshes  []string
+	commandReads      []string
+	onCommandsRefresh func(chatID string)
 }
 
 func newRemoteHostTestBackend(svc *localDocsService) *remoteHostTestBackend {
@@ -162,8 +163,12 @@ func (b *remoteHostTestBackend) ChatCommandsSnapshot(chatID string) (remote.Chat
 
 func (b *remoteHostTestBackend) RefreshChatCommands(chatID string) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.commandRefreshes = append(b.commandRefreshes, chatID)
+	hook := b.onCommandsRefresh
+	b.mu.Unlock()
+	if hook != nil {
+		hook(chatID)
+	}
 	return nil
 }
 

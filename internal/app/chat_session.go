@@ -322,7 +322,7 @@ func (s remoteChatSession) Commands() ([]claude.SlashCommand, bool, string) {
 	if !st.started.IsZero() && time.Since(st.started) < remoteCommandsCooldown {
 		return st.cache, false, ""
 	}
-	s.app.requestRemoteChatCommands(c, l)
+	s.app.requestRemoteChatCommands(c, l, false)
 	return st.cache, false, ""
 }
 
