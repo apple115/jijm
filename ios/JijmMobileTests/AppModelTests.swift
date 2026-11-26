@@ -4103,7 +4103,7 @@ final class AppModelTests: XCTestCase {
     }
 
     func testMultiHostShellAndComputerStatesStayIsolated() async throws {
-        let fleet = try makeTwoHostFleet()
+        let fleet = await makeBotRenamePool()
         let poolModel = AppModel(pool: fleet.pool, docs: docs)
 
         await poolModel.selectToolHost(fleet.studio.hostKey)

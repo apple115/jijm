@@ -160,6 +160,7 @@ type ClaudeModel struct {
 	currentModel   string
 	firstUserText  string
 	titleGenerated bool
+	titleInFlight  bool
 	closeOnce      sync.Once
 }
 
@@ -829,35 +830,38 @@ func (s *ClaudeModel) maybeGenerateTitle(sessionID, firstReply string) {
 		return
 	}
 	s.mu.Lock()
-	if s.titleGenerated || s.closed {
+	if s.titleGenerated || s.titleInFlight || s.closed {
 		s.mu.Unlock()
 		return
 	}
 	prompt := s.firstUserText
-	if len(prompt) < 10 && strings.TrimSpace(firstReply) != "" {
+	if len([]rune(prompt)) < 10 && strings.TrimSpace(firstReply) != "" {
 		prompt = strings.TrimSpace(prompt + "\n" + firstReply)
 	}
 	if len([]rune(prompt)) < 4 {
 		s.mu.Unlock()
 		return
 	}
-	s.titleGenerated = true
+	s.titleInFlight = true
 	bin := s.claudeBin
+	chatID := s.opts.ChatID
+	stderr := s.opts.Stderr
 	s.mu.Unlock()
 
-	if len(prompt) > 2000 {
-		prompt = prompt[:2000]
+	if runes := []rune(prompt); len(runes) > 2000 {
+		prompt = string(runes[:2000])
 	}
 
 	go func() {
-		title := generateTitleOneShot(bin, prompt)
-		if title == "" {
-			return
-		}
+		title := generateTitleOneShot(bin, prompt, chatID, stderr)
 		s.mu.Lock()
+		s.titleInFlight = false
+		if title != "" {
+			s.titleGenerated = true
+		}
 		closed := s.closed
 		s.mu.Unlock()
-		if closed {
+		if title == "" || closed {
 			return
 		}
 		s.emit(Message{
@@ -871,12 +875,13 @@ func (s *ClaudeModel) maybeGenerateTitle(sessionID, firstReply string) {
 
 const autoTitleSystemPrompt = "Generate a concise chat title (at most 12 words or 24 Chinese characters) summarizing the user's request. Return ONLY the plain title text, with no quotes, no markdown, no prefix, and no trailing punctuation."
 
-func generateTitleOneShot(claudeBin, description string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func generateTitleOneShot(claudeBin, description, chatID string, logOut io.Writer) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	tmpDir, err := os.MkdirTemp("", "jijm-title-")
 	if err != nil {
+		logTitleFailure(logOut, chatID, err.Error())
 		return ""
 	}
 	defer os.RemoveAll(tmpDir)
@@ -891,33 +896,61 @@ func generateTitleOneShot(claudeBin, description string) string {
 		"--disable-slash-commands",
 		"--permission-mode", "dontAsk",
 		"--permission-prompts", "none",
+		"--effort", "low",
 		"--system-prompt", autoTitleSystemPrompt,
 	}
 	settings, _ := settingsEnvForCLI()
 	if fast := strings.TrimSpace(settings["ANTHROPIC_SMALL_FAST_MODEL"]); fast != "" {
 		args = append(args, "--model", fast)
 	}
+	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, claudeBin, args...)
 	cmd.Dir = tmpDir
 	cmd.Env = stripEffortEnv(withSettingsEnv(cleanEnv(os.Environ()), settings))
-	cmd.Stdin = strings.NewReader(description)
-	cmd.Stderr = io.Discard
+	cmd.Stdin = strings.NewReader("Summarize the following user request into a concise chat title:\n\n" + description)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
+	err = cmd.Run()
 	var resp struct {
 		Result  string `json:"result"`
 		IsError bool   `json:"is_error"`
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(out), &resp); err != nil || resp.IsError {
+	unmarshalErr := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &resp)
+	if err != nil || unmarshalErr != nil || resp.IsError {
+		detail := strings.TrimSpace(resp.Result)
+		if detail == "" {
+			detail = strings.TrimSpace(stderr.String())
+		}
+		if detail == "" && err != nil {
+			detail = err.Error()
+		}
+		if detail == "" && unmarshalErr != nil {
+			detail = unmarshalErr.Error()
+		}
+		logTitleFailure(logOut, chatID, detail)
 		return ""
 	}
-	title := strings.TrimSpace(resp.Result)
+	return cleanGeneratedTitle(resp.Result)
+}
+
+func cleanGeneratedTitle(raw string) string {
+	title := strings.TrimSpace(raw)
 	if nl := strings.IndexAny(title, "\r\n"); nl >= 0 {
 		title = strings.TrimSpace(title[:nl])
 	}
-	title = strings.Trim(title, "\"'“”‘’` ")
-	return title
+	title = strings.TrimLeft(title, "# ")
+	title = strings.Trim(title, "\"'“”‘’`* ")
+	return strings.TrimSpace(title)
+}
+
+func logTitleFailure(w io.Writer, chatID, detail string) {
+	if w == nil || detail == "" {
+		return
+	}
+	if chatID != "" {
+		fmt.Fprintf(w, "claude: auto-title failed (chat=%s): %s\n", chatID, detail)
+		return
+	}
+	fmt.Fprintf(w, "claude: auto-title failed: %s\n", detail)
 }
