@@ -161,9 +161,22 @@ struct ChatView: View {
                     // layout, and scrolling here re-dirties the graph being
                     // measured, so the lazy list never settles (pegged CPU,
                     // empty accessibility snapshots). Defer one tick instead.
-                    if new.contentHeight > old.contentHeight + 1,
+                    if !scrollMetrics.userPaused,
+                       new.contentHeight > old.contentHeight + 1,
                        old.distanceFromBottom < ThreadScroll.nearBottom {
                         scheduleGrowthFollow(proxy)
+                    }
+                }
+                .onScrollPhaseChange { _, phase in
+                    switch phase {
+                    case .interacting, .decelerating:
+                        scrollMetrics.userPaused = true
+                    case .idle:
+                        if scrollMetrics.distanceFromBottom < 4 {
+                            scrollMetrics.userPaused = false
+                        }
+                    default:
+                        break
                     }
                 }
                 .overlay {
@@ -217,9 +230,11 @@ struct ChatView: View {
                     guard !newMessages.isEmpty else { return }
                     if ThreadScroll.shouldFollow(
                         distanceFromBottom: scrollMetrics.distanceFromBottom,
-                        justSent: justSent
+                        justSent: justSent,
+                        userPaused: scrollMetrics.userPaused
                     ) {
                         justSent = false
+                        scrollMetrics.userPaused = false
                         showNewMessages = false
                         // Deferred like the growth follow: scrolling from
                         // inside this update (a send also dismisses the
@@ -234,6 +249,7 @@ struct ChatView: View {
                 }
                 .onChange(of: isSending) { _, sending in
                     if sending {
+                        scrollMetrics.userPaused = false
                         // Same deferral as the send follow: an animated scroll
                         // started from inside this update runs while the
                         // keyboard goes away and the thread grows, which parks
@@ -533,6 +549,7 @@ struct ChatView: View {
     private func landOnThreadBottom(_ proxy: ScrollViewProxy) {
         guard !didLandOnThread else { return }
         didLandOnThread = true
+        scrollMetrics.userPaused = false
         // Let the cached rows lay out before asking for the bottom marker.
         DispatchQueue.main.async {
             proxy.scrollTo("thread.bottom", anchor: .bottom)
@@ -549,6 +566,7 @@ struct ChatView: View {
         scrollMetrics.growthFollowScheduled = true
         DispatchQueue.main.async {
             scrollMetrics.growthFollowScheduled = false
+            guard !scrollMetrics.userPaused else { return }
             proxy.scrollTo("thread.bottom", anchor: .bottom)
         }
     }
@@ -569,7 +587,8 @@ struct ChatView: View {
             // layout for nothing: that re-entry is what livelocks the lazy
             // list once an accessibility client reads the tree. Only the
             // reader who was away from the bottom needs the move.
-            guard scrollMetrics.distanceFromBottom > 1 else { return }
+            guard !scrollMetrics.userPaused,
+                  scrollMetrics.distanceFromBottom > 1 else { return }
             proxy.scrollTo("thread.bottom", anchor: .bottom)
         }
     }
@@ -595,6 +614,7 @@ struct ChatView: View {
     private func newMessagesPill(_ proxy: ScrollViewProxy) -> some View {
         Button {
             justSent = false
+            scrollMetrics.userPaused = false
             showNewMessages = false
             withAnimation(.easeOut(duration: 0.2)) {
                 proxy.scrollTo("thread.bottom", anchor: .bottom)
@@ -1258,6 +1278,7 @@ struct ChatView: View {
 /// measuring pass does not invalidate the view it is measuring.
 private final class ThreadScrollMetrics {
     var distanceFromBottom: CGFloat = 0
+    var userPaused = false
     var growthFollowScheduled = false
     var followScheduled = false
 }
@@ -1275,9 +1296,12 @@ enum ThreadScroll {
     static func shouldFollow(
         distanceFromBottom: CGFloat,
         justSent: Bool,
+        userPaused: Bool,
         nearBottom: CGFloat = ThreadScroll.nearBottom
     ) -> Bool {
-        justSent || distanceFromBottom < nearBottom
+        if justSent { return true }
+        if userPaused { return false }
+        return distanceFromBottom < nearBottom
     }
 }
 

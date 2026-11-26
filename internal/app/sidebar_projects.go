@@ -855,7 +855,7 @@ func (a *App) newChatHostPanel(c *ui.Context) {
 	a.hostPickerPanel(c, hostPickerConfig{
 		key:       "new chat host",
 		panel:     "new chat host picker",
-		heading:   "新会话绑定 host",
+		heading:   "无项目会话绑定 host",
 		checkedID: a.defaultChatHostID(),
 		options:   a.newChatHostOptions(),
 		onChoose:  a.chooseNewChatHost,

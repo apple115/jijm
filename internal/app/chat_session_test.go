@@ -297,3 +297,62 @@ func TestRemoteChatSettingsEventIgnoresAnotherChat(t *testing.T) {
 			modelPending, effortPending, currentModel, modelError, effortError)
 	}
 }
+
+// TestRemoteChatSettingsEventLoadsModels covers the palette's model source on
+// a remote chat: no local sidecar ever runs there, so the pushed chat.settings
+// is the only projection that can mark the list loaded and carry its choices.
+func TestRemoteChatSettingsEventLoadsModels(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+
+	data, err := json.Marshal(map[string]any{
+		"chat_id": f.chatID,
+		"settings": remote.ChatSettings{
+			ModelsLoaded: true,
+			Models: []remote.ChatSettingsChoice{
+				{Name: "默认"},
+				{Value: "sonnet", Name: "Sonnet 4.5"},
+				{Value: "opus-wire", Name: "Opus 4.5"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var noLink bool
+	var loaded bool
+	var models []claude.ModelInfo
+	var choices []claude.ModelInfo
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		c.models, c.modelsLoaded = nil, false
+		l := f.app.remoteChatLink()
+		if l == nil {
+			noLink = true
+			return
+		}
+		l.handleEvent(l.gen, remote.Event{Name: "chat.settings", Data: data})
+		loaded = c.modelsLoaded
+		models = append([]claude.ModelInfo(nil), c.models...)
+		c.meta.Model = "opus-wire"
+		choices = append([]claude.ModelInfo(nil), f.app.composerModels(c)...)
+	})
+	if noLink {
+		t.Fatal("the remote chat has no live link")
+	}
+	if !loaded {
+		t.Fatal("chat.settings did not mark the remote model list loaded")
+	}
+	want := []claude.ModelInfo{
+		{Value: "sonnet", DisplayName: "Sonnet 4.5"},
+		{Value: "opus-wire", DisplayName: "Opus 4.5"},
+	}
+	if len(models) != len(want) || models[0] != want[0] || models[1] != want[1] {
+		t.Fatalf("remote models = %+v, want %+v", models, want)
+	}
+	if len(choices) != 3 || choices[0].DisplayName != "默认" || choices[1] != want[0] || choices[2] != want[1] {
+		t.Fatalf("composer choices = %+v, want one default plus the host models", choices)
+	}
+}

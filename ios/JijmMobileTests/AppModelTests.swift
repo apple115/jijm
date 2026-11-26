@@ -2963,15 +2963,21 @@ final class AppModelTests: XCTestCase {
 
     // MARK: - Actions
 
-    func testSendUsesClientAndDoesNotAddOptimisticMessage() async {
+    func testSendShowsTheLocalRowBeforeTheHostReply() async throws {
         model.handle(.state(.ready))
         let accepted = await model.send("  你好  ", chatID: "chat-a")
 
         XCTAssertTrue(accepted)
+        let row = try XCTUnwrap(model.messages(for: "chat-a").first)
+        XCTAssertEqual(row.kind, .user("你好"))
+        XCTAssertEqual(row.itemStatus, .pendingSync)
+
+        await model.awaitPendingFlush()
+
         XCTAssertEqual(fake.sent.count, 1)
         XCTAssertEqual(fake.sent.first?.chatID, "chat-a")
         XCTAssertEqual(fake.sent.first?.text, "你好")
-        XCTAssertTrue(model.messages(for: "chat-a").isEmpty)
+        XCTAssertEqual(fake.sent.first?.itemID, row.id)
     }
 
     func testSendFailsHonestlyWhenNotConnected() async {
@@ -2992,6 +2998,8 @@ final class AppModelTests: XCTestCase {
         let accepted = await model.send("看图", chatID: "chat-a", images: [upload])
 
         XCTAssertTrue(accepted)
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .pendingSync)
+        await model.awaitPendingFlush()
         XCTAssertEqual(fake.sent.count, 1)
         XCTAssertEqual(fake.sent.first?.chatID, "chat-a")
         XCTAssertEqual(fake.sent.first?.text, "看图")
@@ -3009,6 +3017,8 @@ final class AppModelTests: XCTestCase {
         let accepted = await model.send("   \n", chatID: "chat-a", images: [upload])
 
         XCTAssertTrue(accepted)
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .pendingSync)
+        await model.awaitPendingFlush()
         XCTAssertEqual(fake.sent.count, 1)
         XCTAssertEqual(fake.sent.first?.text, "")
         XCTAssertEqual(fake.sent.first?.images ?? [], [upload])
@@ -3073,13 +3083,13 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.notice, "未连接 Mac，无法回答")
     }
 
-    func testStartNewChatOpensReturnedID() async {
+    func testStartNewChatReturnsTheIDWithoutOpeningIt() async {
         model.handle(.state(.ready))
         let id = await model.startNewChat(projectID: "p1")
 
         XCTAssertEqual(id, "new-chat")
-        XCTAssertEqual(fake.openedChats, ["new-chat"])
-        XCTAssertEqual(model.currentChatID, "new-chat")
+        XCTAssertTrue(fake.openedChats.isEmpty, "the chat view opens the chat when it appears")
+        XCTAssertNil(model.currentChatID)
     }
 
     func testInterruptCallsClient() async {
@@ -4022,16 +4032,21 @@ final class AppModelTests: XCTestCase {
 /// near the bottom or has just sent; otherwise it offers the new-message pill.
 final class ThreadScrollTests: XCTestCase {
     func testFollowsWhenNearTheBottom() {
-        XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 0, justSent: false))
-        XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 79, justSent: false))
+        XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 0, justSent: false, userPaused: false))
+        XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 79, justSent: false, userPaused: false))
     }
 
     func testDoesNotFollowWhileReadingHistory() {
-        XCTAssertFalse(ThreadScroll.shouldFollow(distanceFromBottom: 80, justSent: false))
-        XCTAssertFalse(ThreadScroll.shouldFollow(distanceFromBottom: 1200, justSent: false))
+        XCTAssertFalse(ThreadScroll.shouldFollow(distanceFromBottom: 80, justSent: false, userPaused: false))
+        XCTAssertFalse(ThreadScroll.shouldFollow(distanceFromBottom: 1200, justSent: false, userPaused: false))
+    }
+
+    func testDoesNotFollowWhileTheReaderDrags() {
+        XCTAssertFalse(ThreadScroll.shouldFollow(distanceFromBottom: 0, justSent: false, userPaused: true))
+        XCTAssertFalse(ThreadScroll.shouldFollow(distanceFromBottom: 60, justSent: false, userPaused: true))
     }
 
     func testAlwaysFollowsAfterSending() {
-        XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 1200, justSent: true))
+        XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 1200, justSent: true, userPaused: true))
     }
 }

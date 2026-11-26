@@ -32,7 +32,6 @@ func TestBuildChatDeltaCarriesExecOnlyChanges(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			prev := deviceChatSeen{
-				chatID:  "chat-1",
 				version: 4,
 				items:   map[string]ChatItem{tc.before.ID: tc.before},
 			}
@@ -71,7 +70,6 @@ func TestBuildChatDeltaCarriesExecOnlyChanges(t *testing.T) {
 func TestBuildChatDeltaSkipsUnchangedRows(t *testing.T) {
 	row := ChatItem{ID: "row-1", Kind: "user", Text: "same", ExecState: "done", ExecAttempt: 1}
 	prev := deviceChatSeen{
-		chatID:  "chat-1",
 		version: 4,
 		items:   map[string]ChatItem{row.ID: row},
 	}

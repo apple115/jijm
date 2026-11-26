@@ -2716,9 +2716,6 @@ final class AppModel {
         try? await client?.closeChat()
     }
 
-    /// Sends through the chat's host while it is connected. Offline, the text
-    /// and any picture bytes are written to the chat document and its blob
-    /// store, shown immediately as pending sync, and delivered on reconnect.
     func send(
         _ raw: String,
         chatID: String,
@@ -2730,29 +2727,37 @@ final class AppModel {
             setNotice("对话已在其他设备删除，只能查看")
             return false
         }
-        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
-            return sendOffline(text, chatID: chatID, images: images)
+        let hostReady = isChatHostReady(chatID)
+        guard appendQueuedSend(
+            text,
+            chatID: chatID,
+            images: images,
+            requiresLocalChat: !hostReady
+        ) else { return false }
+        if hostReady {
+            startQueuedFlushIfPending(chatID: chatID)
         }
-        do {
-            try await client.send(text: text, chatID: chatID, itemID: nil, images: images)
-            lastSync = now()
-            return true
-        } catch {
-            setNotice(errorText(error))
-            return false
-        }
+        return true
     }
 
-    /// A queued local write. Only a chat with a live local row can queue;
-    /// everything else keeps the honest disconnected refusal.
-    private func sendOffline(
+    private func appendQueuedSend(
         _ text: String,
         chatID: String,
-        images: [ChatImageUpload]
+        images: [ChatImageUpload],
+        requiresLocalChat: Bool
     ) -> Bool {
-        guard let docs,
-              docs.workspaceSnapshot().chats[chatID]?.deleted == false else {
+        guard let docs else {
             setNotice("未连接 Mac，无法发送")
+            return false
+        }
+        let row = docs.workspaceSnapshot().chats[chatID]
+        if row == nil {
+            guard !requiresLocalChat else {
+                setNotice("未连接 Mac，无法发送")
+                return false
+            }
+        } else if row?.deleted == true {
+            setNotice("对话已在其他设备删除，只能查看")
             return false
         }
         do {
@@ -2816,7 +2821,7 @@ final class AppModel {
             _ = docs.flushChatIndex()
             refreshChatRow(chatID: chatID, preview: Self.previewLine(text), updatedMS: sentAt)
             trimBlobsSafely(docs: docs)
-            if rowStored {
+            if rowStored, requiresLocalChat {
                 setNotice("已保存在本地，等待 host")
             }
             return true
@@ -2897,6 +2902,7 @@ final class AppModel {
         guard let docs else { return }
         queuedFlushPasses += 1
         var retryableFailure = false
+        var refusal: Error?
         let chatIDs: [String]
         if let requestedChatIDs {
             chatIDs = requestedChatIDs.sorted()
@@ -2914,23 +2920,36 @@ final class AppModel {
         var attemptedSend = false
         var pendingRegistryChanged = false
         for chatID in chatIDs {
+            let chatReady = isChatHostReady(chatID)
+            let client = chatClient(chatID)
             // A chat whose host is offline leaves its rows queued; another
             // host's chat still flushes.
-            guard isChatHostReady(chatID), let client = chatClient(chatID) else {
+            guard chatReady, let client else {
                 continue
             }
-            guard let stored = try? docs.loadChatItems(chatID) else { continue }
+            let stored: [LocalChatItem]
+            do {
+                stored = try docs.loadChatItems(chatID)
+            } catch {
+                continue
+            }
             var hasRemainingPending = false
             for item in stored {
-                guard item.kind == "user",
-                      item.author == docs.deviceID,
-                      item.exec == nil else { continue }
+                if item.kind != "user" || item.author != docs.deviceID || item.exec != nil {
+                    continue
+                }
                 hasRemainingPending = true
-                guard !flushedItemIDs.contains(item.id) else { continue }
-                guard isChatHostReady(chatID) else { break }
+                if flushedItemIDs.contains(item.id) {
+                    continue
+                }
+                guard isChatHostReady(chatID) else {
+                    break
+                }
                 // A queued picture whose bytes are gone must not turn into a
                 // silent text-only message: leave the row queued.
-                guard let uploads = queuedImageUploads(item, docs: docs) else { continue }
+                guard let uploads = queuedImageUploads(item, docs: docs) else {
+                    continue
+                }
                 attemptedSend = true
                 do {
                     try await client.send(
@@ -2949,6 +2968,8 @@ final class AppModel {
                     )
                     if Self.isRetryableFlushError(error) {
                         retryableFailure = true
+                    } else if refusal == nil {
+                        refusal = error
                     }
                     break
                 }
@@ -2962,6 +2983,9 @@ final class AppModel {
         }
         if attemptedSend {
             trimBlobsSafely(docs: docs)
+        }
+        if let refusal {
+            setNotice(errorText(refusal))
         }
         if retryableFailure {
             scheduleFlushRetry()
@@ -3145,11 +3169,16 @@ final class AppModel {
         }
     }
 
-    /// Creates a chat on `hostID`, or on the last-used host when nil. The
-    /// chosen host is remembered for the next new chat (spec 11.1).
     func newChat(projectID: String?, hostID: String? = nil) async -> String? {
         if let pool {
-            guard let targetID = hostID ?? lastUsedHostID,
+            var chosenHostID = hostID
+            if let projectID, !projectID.isEmpty {
+                let bound = projectHostID(for: projectID)
+                if !bound.isEmpty {
+                    chosenHostID = bound
+                }
+            }
+            guard let targetID = chosenHostID ?? lastUsedHostID,
                   let entry = pool.entries.first(where: { $0.id == targetID }) else {
                 setNotice("没有可用的 host，无法新建对话")
                 return nil
@@ -3174,7 +3203,6 @@ final class AppModel {
                 } catch {
                     noteLocalDocsWriteFailure()
                 }
-                await openChat(chatID)
                 return chatID
             } catch {
                 setNotice(errorText(error))
@@ -3187,7 +3215,6 @@ final class AppModel {
         }
         do {
             let chatID = try await client.newChat(projectID: projectID)
-            await openChat(chatID)
             return chatID
         } catch {
             setNotice(errorText(error))

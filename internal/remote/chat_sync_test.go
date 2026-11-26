@@ -294,6 +294,54 @@ func TestChatResumeAfterReconnect(t *testing.T) {
 	}
 }
 
+// TestChatResumeAfterSwitchingChats pins the path the phone takes every time
+// someone taps back into a chat: visiting another chat in between must not
+// cost the full thread when the first chat is opened again.
+func TestChatResumeAfterSwitchingChats(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	backend.setChat("chat-2", ChatSnapshot{
+		Version: 4,
+		Items:   []ChatItem{{ID: "other-1", Kind: "user", Text: "elsewhere"}},
+	})
+
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	epoch := readHelloEpoch(t, client)
+
+	openChatAsNewClient(t, client, "chat-1", epoch)
+	if full := readChatEvent(t, client); full.ChatID != "chat-1" || full.Version != 4 {
+		t.Fatalf("chat-1 full = %+v", full)
+	}
+	openChatAsNewClient(t, client, "chat-2", epoch)
+	if full := readChatEvent(t, client); full.ChatID != "chat-2" || full.Version != 4 {
+		t.Fatalf("chat-2 full = %+v", full)
+	}
+
+	backend.setChat("chat-1", ChatSnapshot{
+		Version: 5,
+		Items: []ChatItem{
+			{ID: "item-1", Kind: "user", Text: "hello"},
+			{ID: "item-2", Kind: "tool", ToolName: "read", ToolDone: true, ToolOK: true},
+			{ID: "item-3", Kind: "assistant", Text: "done"},
+		},
+	})
+	resp := client.request(t, "chat.open", map[string]any{
+		"chat_id":      "chat-1",
+		"have_version": 4,
+		"sync_epoch":   epoch,
+	})
+	if !resp.OK {
+		t.Fatalf("chat.open failed: %+v", resp.Error)
+	}
+
+	delta := readChatDelta(t, client)
+	if delta.BaseVersion != 4 || delta.Version != 5 {
+		t.Fatalf("delta versions = %d/%d, want 4/5", delta.BaseVersion, delta.Version)
+	}
+	if len(delta.Upsert) != 1 || delta.Upsert[0].ID != "item-3" {
+		t.Fatalf("delta upsert = %+v, want only item-3", delta.Upsert)
+	}
+}
+
 // TestChatResumeMismatchFallsBackToFull covers a new desktop process (fresh
 // epoch) and a stale cached version: both must get the full thread.
 func TestChatResumeMismatchFallsBackToFull(t *testing.T) {

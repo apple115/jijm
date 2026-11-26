@@ -178,6 +178,46 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 	})
 }
 
+func TestNewChatWithSelectedProjectBindsProjectHostWithoutPicker(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	writeTestProjects(t, svc, []Project{{
+		ID: "12345678", Name: "proj", Machine: "VPS", Path: "/srv/proj",
+	}})
+	if _, err := svc.RebindProjectHost("12345678", remoteHostTestID); err != nil {
+		t.Fatalf("RebindProjectHost: %v", err)
+	}
+	a := New("")
+	a.localDocs = svc
+	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "VPS"))
+	a.selectedProjectID = "12345678"
+	a.chatsLoaded = false
+
+	a.newChat()
+
+	if a.newChatHostPicker {
+		t.Fatal("a project chat opened the host picker")
+	}
+	c := a.active()
+	if c == nil {
+		t.Fatal("new chat was not selected")
+	}
+	if c.meta.ProjectID != "12345678" {
+		t.Fatalf("chat ProjectID = %q, want 12345678", c.meta.ProjectID)
+	}
+	if c.meta.HostID != remoteHostTestID {
+		t.Fatalf("chat HostID = %q, want the project host %q", c.meta.HostID, remoteHostTestID)
+	}
+	if a.lastNewChatHostID != "" {
+		t.Fatalf("remembered host = %q, want it unchanged for a project chat", a.lastNewChatHostID)
+	}
+	flushLocalDocs(t, svc)
+	op, ok := workspaceChatOpFor(t, dir, c.meta.ID)
+	if !ok || op.HostID == nil || *op.HostID != remoteHostTestID {
+		t.Fatalf("chat.upsert = %+v, found %v; want host %q", op, ok, remoteHostTestID)
+	}
+}
+
 // TestChatDocWriteWritesHostBindingFirst covers a chat that reached the list
 // through an implicit path: the workspace row, host binding included, must
 // exist before its first chat document item, or a sync session can route

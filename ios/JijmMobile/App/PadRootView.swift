@@ -451,6 +451,7 @@ struct PadRootView: View {
             }
             requestedChatID = chatID
             lastChatID = chatID
+            await model.openChat(chatID)
         }
     }
 

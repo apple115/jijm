@@ -89,7 +89,7 @@ final class MultiHostTests: XCTestCase {
     private let vpsID = "2222222222222222"
     private let linuxID = "3333333333333333"
 
-    func testNewChatWithExplicitHostUsesThatClientAndMarksItLastUsed() async throws {
+    func testNewChatInAProjectIgnoresAnExplicitHostAndUsesTheProjectHost() async throws {
         let docs = try makeDocs()
         let studio = pairing(
             host: studioID, device: "device-1", name: "Studio",
@@ -99,7 +99,79 @@ final class MultiHostTests: XCTestCase {
             host: vpsID, device: "device-2", name: "VPS", kind: "vps",
             workspace: docs.workspaceID
         )
+        try docs.upsertProject(id: "project-1", name: "Project", hostID: studio.hostKey)
         let (pool, vault, clients) = makePool(
+            [studio, vps], docs: docs, lastUsed: vps.hostKey
+        )
+        clients.client(studio.hostKey)?.newChatID = "chat-studio"
+        clients.client(vps.hostKey)?.newChatID = "chat-vps"
+        await pool.connect()
+
+        let model = AppModel(pool: pool, docs: docs)
+        model.handle(hostEvent: HostEvent(hostID: studio.hostKey, event: .state(.ready)))
+        model.handle(hostEvent: HostEvent(hostID: vps.hostKey, event: .state(.ready)))
+
+        let chatID = await model.newChat(projectID: "project-1", hostID: vps.hostKey)
+
+        XCTAssertEqual(chatID, "chat-studio")
+        XCTAssertEqual(clients.client(studio.hostKey)?.newChatRequests, ["project-1"])
+        XCTAssertEqual(clients.client(vps.hostKey)?.newChatRequests, [])
+        XCTAssertEqual(try vault.lastUsedID(), studio.hostKey)
+        XCTAssertEqual(model.lastUsedHostID, studio.hostKey)
+        XCTAssertEqual(model.pairing?.hostKey, studio.hostKey)
+
+        let row = try XCTUnwrap(docs.workspaceSnapshot().chats["chat-studio"])
+        XCTAssertEqual(row.hostId, studio.hostKey)
+        XCTAssertEqual(row.projectId, "project-1")
+        XCTAssertEqual(
+            clients.client(studio.hostKey)?.openedChats,
+            [],
+            "creating a chat only creates it; the chat view opens it"
+        )
+        try docs.close()
+    }
+
+    func testNewChatInAProjectUsesTheProjectHostOverTheLastUsedHost() async throws {
+        let docs = try makeDocs()
+        let studio = pairing(
+            host: studioID, device: "device-1", name: "Studio",
+            workspace: docs.workspaceID
+        )
+        let vps = pairing(
+            host: vpsID, device: "device-2", name: "VPS", kind: "vps",
+            workspace: docs.workspaceID
+        )
+        try docs.upsertProject(id: "project-1", name: "Project", hostID: studio.hostKey)
+        let (pool, _, clients) = makePool(
+            [studio, vps], docs: docs, lastUsed: vps.hostKey
+        )
+        clients.client(studio.hostKey)?.newChatID = "chat-studio"
+        clients.client(vps.hostKey)?.newChatID = "chat-vps"
+        await pool.connect()
+
+        let model = AppModel(pool: pool, docs: docs)
+        model.handle(hostEvent: HostEvent(hostID: studio.hostKey, event: .state(.ready)))
+        model.handle(hostEvent: HostEvent(hostID: vps.hostKey, event: .state(.ready)))
+
+        let chatID = await model.newChat(projectID: "project-1", hostID: nil)
+
+        XCTAssertEqual(chatID, "chat-studio")
+        XCTAssertEqual(clients.client(studio.hostKey)?.newChatRequests, ["project-1"])
+        XCTAssertEqual(clients.client(vps.hostKey)?.newChatRequests, [])
+        try docs.close()
+    }
+
+    func testNewChatInAProjectWithoutAKnownHostUsesTheGivenHost() async throws {
+        let docs = try makeDocs()
+        let studio = pairing(
+            host: studioID, device: "device-1", name: "Studio",
+            workspace: docs.workspaceID
+        )
+        let vps = pairing(
+            host: vpsID, device: "device-2", name: "VPS", kind: "vps",
+            workspace: docs.workspaceID
+        )
+        let (pool, _, clients) = makePool(
             [studio, vps], docs: docs, lastUsed: studio.hostKey
         )
         clients.client(studio.hostKey)?.newChatID = "chat-studio"
@@ -108,29 +180,13 @@ final class MultiHostTests: XCTestCase {
 
         let model = AppModel(pool: pool, docs: docs)
         model.handle(hostEvent: HostEvent(hostID: studio.hostKey, event: .state(.ready)))
+        model.handle(hostEvent: HostEvent(hostID: vps.hostKey, event: .state(.ready)))
 
-        let chatID = await model.newChat(projectID: "project-1", hostID: vps.hostKey)
+        let chatID = await model.newChat(projectID: "project-404", hostID: vps.hostKey)
 
         XCTAssertEqual(chatID, "chat-vps")
-        XCTAssertEqual(clients.client(vps.hostKey)?.newChatRequests, ["project-1"])
+        XCTAssertEqual(clients.client(vps.hostKey)?.newChatRequests, ["project-404"])
         XCTAssertEqual(clients.client(studio.hostKey)?.newChatRequests, [])
-        XCTAssertEqual(try vault.lastUsedID(), vps.hostKey)
-        XCTAssertEqual(model.lastUsedHostID, vps.hostKey)
-        XCTAssertEqual(model.pairing?.hostKey, vps.hostKey)
-        XCTAssertEqual(
-            model.newChatHostOptions.first?.id,
-            vps.hostKey,
-            "the picker defaults to the host that just created a chat"
-        )
-
-        let row = try XCTUnwrap(docs.workspaceSnapshot().chats["chat-vps"])
-        XCTAssertEqual(row.hostId, vps.hostKey)
-        XCTAssertEqual(row.projectId, "project-1")
-        XCTAssertEqual(
-            clients.client(vps.hostKey)?.openedChats,
-            ["chat-vps"],
-            "the new chat opens through the host that created it"
-        )
         try docs.close()
     }
 

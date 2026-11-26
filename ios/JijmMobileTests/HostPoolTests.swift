@@ -323,6 +323,9 @@ final class HostPoolTests: XCTestCase {
         let sent = await model.send("hello", chatID: "chat-b")
 
         XCTAssertTrue(sent)
+        XCTAssertEqual(model.messages(for: "chat-b").first?.itemStatus, .pendingSync)
+        await model.awaitPendingFlush()
+
         XCTAssertEqual(clients.client(second.hostKey)?.sent.map(\.text), ["hello"])
         XCTAssertEqual(clients.client(first.hostKey)?.sent.count, 0)
 

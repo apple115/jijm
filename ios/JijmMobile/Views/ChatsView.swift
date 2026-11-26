@@ -937,11 +937,13 @@ struct ChatsView: View {
         .accessibilityIdentifier("chats.none")
     }
 
-    /// One host keeps the one-tap flow; more than one opens the picker with
-    /// the last-used host first (spec 11.1).
+    /// A project's chats belong to the project's host. Only a projectless
+    /// chat asks: one host keeps the one-tap flow; more than one opens the
+    /// picker with the last-used host first (spec 11.1).
     private func createChatPressed() {
         guard !isCreatingChat, model.connection.isReady else { return }
-        if model.newChatHostOptions.isEmpty {
+        let projectID = effectiveFilter.project ?? ""
+        if !projectID.isEmpty || model.newChatHostOptions.isEmpty {
             createChat(hostID: nil)
         } else {
             showHostPicker = true

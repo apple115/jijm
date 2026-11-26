@@ -782,7 +782,7 @@ func (a *App) selectChat(id string) {
 // only answer, so the click stays one step.
 func (a *App) newChat() {
 	projectID := a.selectedProjectID
-	if c := a.active(); c != nil {
+	if c := a.active(); c != nil && !c.placeholder {
 		projectID = c.meta.ProjectID
 	}
 	if projectID != "" {

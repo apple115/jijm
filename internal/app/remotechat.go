@@ -825,6 +825,19 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 		strings.TrimSpace(c.meta.HostID) != l.record.HostID {
 		return
 	}
+	c.modelsLoaded = settings.ModelsLoaded
+	models := make([]claude.ModelInfo, 0, len(settings.Models))
+	for _, choice := range settings.Models {
+		if choice.Value == "" {
+			continue
+		}
+		name := choice.Name
+		if name == "" {
+			name = choice.Value
+		}
+		models = append(models, claude.ModelInfo{Value: choice.Value, DisplayName: name})
+	}
+	c.models = models
 	c.modelPending, c.modelError = settings.ModelPending, settings.ModelError
 	if settings.ModelError == "" && !settings.ModelPending {
 		c.currentModel = settings.Model

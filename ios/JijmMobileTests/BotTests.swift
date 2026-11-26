@@ -425,6 +425,10 @@ final class BotTests: XCTestCase {
         // The Bot page has no second network path: it reuses chat.open and
         // chat.send against the same bot chat the 对话 tab lists.
         XCTAssertTrue(sent)
+        XCTAssertEqual(harness.model.messages(for: project.botChatID).first?.itemStatus, .pendingSync)
+
+        await harness.model.awaitPendingFlush()
+
         XCTAssertEqual(harness.fake.sent.count, 1)
         XCTAssertEqual(harness.fake.sent.first?.chatID, "bot-jijm")
         XCTAssertEqual(harness.fake.sent.first?.text, "看板怎么样？")

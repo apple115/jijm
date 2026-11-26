@@ -315,6 +315,12 @@ func newFixtureBackend() *fixtureBackend {
 				UpdatedMS: yesterdayAt(10, 14), Preview: "26 个图标已对齐",
 				Status: "idle", Role: "work", BotID: "design-system",
 			},
+			{
+				ID: "scroll-lab", Title: "Scroll lab",
+				ProjectID: "scroll-lab", ProjectName: "Scroll Lab",
+				UpdatedMS: todayAt(15, 40), Preview: "96 条消息的滚动复现线程",
+				Status: "idle", Role: "work",
+			},
 		},
 		runs: []remote.RunSummary{
 			{
@@ -355,6 +361,7 @@ func newFixtureBackend() *fixtureBackend {
 		projects: []remote.ProjectSummary{
 			{ID: "jijm", Name: "jijm", Machine: "local", Path: "/Users/apple115/Develop/jijm"},
 			{ID: "design-system", Name: "design-system", Machine: "local", Path: "/Users/apple115/Develop/design-system"},
+			{ID: "scroll-lab", Name: "Scroll Lab", Machine: "local", Path: "/Users/apple115/Develop/scroll-lab"},
 		},
 		items:        map[string][]remote.ChatItem{},
 		chatVersions: map[string]uint64{},
@@ -498,6 +505,65 @@ func newFixtureBackend() *fixtureBackend {
 		{ID: "icon-user", Kind: "user", Text: "对齐图标和发丝线"},
 		{ID: "icon-orchestrator", Kind: "assistant", Text: "26 个图标已对齐到统一的 1.6px 描边和 24px 画布。"},
 	}
+	// A thread long enough that the reader scrolls through several pages, with
+	// varied row heights so lazy row materialization keeps changing the
+	// content height while the reader moves through history.
+	scrollNotes := []string{
+		"先确认滚动锚点的行为，再决定要不要改跟随策略。",
+		"这条消息比上一条长一些，用来制造不同高度的消息行。",
+		"键盘收起之后内容高度会变化，需要留意。",
+		"从底部往上滑的时候，旧消息是逐步出现的。",
+		"长对话里最容易暴露跳转问题的位置是接近底部的位置。",
+	}
+	scrollItems := make([]remote.ChatItem, 0, 96)
+	for i := 0; i < 96; i++ {
+		id := fmt.Sprintf("scroll-%03d", i)
+		switch i % 6 {
+		case 0, 1:
+			scrollItems = append(scrollItems, remote.ChatItem{
+				ID: id, Kind: "user",
+				Text: fmt.Sprintf("第 %d 条：%s", i+1, scrollNotes[i%len(scrollNotes)]),
+			})
+		case 2:
+			scrollItems = append(scrollItems, remote.ChatItem{
+				ID: id, Kind: "assistant",
+				Text: fmt.Sprintf("收到第 %d 条。%s", i+1, strings.Repeat("我把结论和验证步骤一起记下来，方便回看。", (i%3)+1)),
+			})
+		case 3:
+			scrollItems = append(scrollItems, remote.ChatItem{
+				ID: id, Kind: "tool", ToolName: "Bash",
+				ToolSummary: fmt.Sprintf("检查第 %d 组文件", i/6+1),
+				ToolDetail:  fmt.Sprintf("$ go test ./internal/...\nok   jijm/internal/remote   0.%02ds", i%90),
+				ToolDone:    true, ToolOK: true,
+			})
+		case 4:
+			scrollItems = append(scrollItems, remote.ChatItem{
+				ID: id, Kind: "assistant",
+				Text: strings.Join([]string{
+					fmt.Sprintf("### 第 %d 段小结", i/6+1),
+					"",
+					"- 滚动位置保持稳定",
+					"- 新消息只提示，不抢位置",
+					"- `ThreadScroll` 的判定需要复核",
+				}, "\n"),
+			})
+		case 5:
+			scrollItems = append(scrollItems, remote.ChatItem{
+				ID: id, Kind: "assistant",
+				Text: fmt.Sprintf("长段落 %d：%s", i+1, strings.Repeat("这一行故意写长，用来制造更高的消息行和高低交错的内容高度。", (i%4)+1)),
+			})
+		}
+	}
+	scrollPNG := solidPNG(96, 64, color.RGBA{R: 0x34, G: 0xa8, B: 0x53, A: 0xff})
+	scrollItems = append(scrollItems, remote.ChatItem{
+		ID: "scroll-image", Kind: "user", Text: "截图",
+		Images:    []remote.ChatImageRef{{Index: 0, Name: "scroll.png", MediaType: "image/png"}},
+		HasImages: true,
+	})
+	b.images[fixtureImageKey{"scroll-lab", "scroll-image", 0}] = remote.ChatImageResult{
+		MediaType: "image/png", Width: 96, Height: 64, Data: scrollPNG,
+	}
+	b.items["scroll-lab"] = scrollItems
 	// The project bots come first in the list and sort under today, and the
 	// failing chat exists so the board's 异常 group has a real jump target.
 	b.chats = append(fixtureBotChats(todayAt), b.chats...)
@@ -651,6 +717,9 @@ func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.Chat
 		}
 	}
 	b.version++
+	if chatID == "scroll-lab" {
+		go b.streamScrollLab()
+	}
 	return nil
 }
 
@@ -1454,4 +1523,40 @@ func (b *fixtureBackend) itemID(kind string) string {
 
 func (b *fixtureBackend) bumpChatLocked(chatID string) {
 	b.chatVersions[chatID]++
+}
+
+func (b *fixtureBackend) streamScrollLab() {
+	b.mu.Lock()
+	reply := -1
+	for i := range b.items["scroll-lab"] {
+		item := b.items["scroll-lab"][i]
+		if item.Kind == "assistant" && item.ExecState == "running" {
+			reply = i
+		}
+	}
+	b.mu.Unlock()
+	chunks := []string{"正在", "同步", "运行", "状态", "…", "已确认", "第", "一", "批", "更新", "。", "\n"}
+	for step := 0; step < 240; step++ {
+		time.Sleep(50 * time.Millisecond)
+		b.mu.Lock()
+		if reply >= 0 && reply < len(b.items["scroll-lab"]) {
+			b.items["scroll-lab"][reply].Text += chunks[step%len(chunks)]
+		}
+		b.bumpChatLocked("scroll-lab")
+		b.version++
+		b.mu.Unlock()
+	}
+	b.mu.Lock()
+	if reply >= 0 && reply < len(b.items["scroll-lab"]) {
+		b.items["scroll-lab"][reply].ExecState = "done"
+	}
+	for i := range b.chats {
+		if b.chats[i].ID == "scroll-lab" {
+			b.chats[i].Status = "done"
+			b.chats[i].UpdatedMS = time.Now().UnixMilli()
+		}
+	}
+	b.bumpChatLocked("scroll-lab")
+	b.version++
+	b.mu.Unlock()
 }

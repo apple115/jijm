@@ -736,10 +736,12 @@ type Server struct {
 	nonces               map[string][]nonceRecord
 	closed               bool
 
-	// seen keeps one chat projection per device so a reconnecting phone can
-	// receive a delta against the thread it already has. touched orders the
-	// map for eviction when more than maxChatSeenDevices devices connect.
-	seen      map[string]deviceChatSeen
+	// seen keeps the last chat projection pushed to each device per chat so a
+	// phone that comes back to a chat can receive a delta instead of the whole
+	// thread. touched orders the entries for eviction when a device has more
+	// than maxChatSeenChats known chats or more than maxChatSeenDevices
+	// devices connect.
+	seen      map[seenKey]deviceChatSeen
 	seenSeq   uint64
 	syncEpoch string
 
@@ -768,16 +770,27 @@ type listCache struct {
 	frame []byte
 }
 
-// maxChatSeenDevices bounds the resume map. A phone normally reconnects from
-// the same device ID, so sixteen entries cover a household many times over
-// without letting stale devices pin memory forever.
+// maxChatSeenDevices bounds the number of devices in the resume map. A phone
+// normally reconnects from the same device ID, so sixteen entries cover a
+// household many times over without letting stale devices pin memory forever.
 const maxChatSeenDevices = 16
 
-// deviceChatSeen is the last chat projection pushed to one device. delta is
-// true once the device has identified itself as delta-aware by sending a
-// non-empty sync_epoch; devices that never do keep receiving full snapshots.
+// maxChatSeenChats bounds how many chats one device keeps a projection for.
+// The phone shows a stale thread until the reply to chat.open arrives, so the
+// chats someone tabbed through recently are exactly the ones worth resuming.
+const maxChatSeenChats = 4
+
+// seenKey addresses one device's stored projection for one chat.
+type seenKey struct {
+	deviceID string
+	chatID   string
+}
+
+// deviceChatSeen is the last chat projection pushed to one device for one
+// chat. delta is true once the device has identified itself as delta-aware by
+// sending a non-empty sync_epoch; devices that never do keep receiving full
+// snapshots.
 type deviceChatSeen struct {
-	chatID  string
 	version uint64
 	items   map[string]ChatItem
 	delta   bool
@@ -808,7 +821,7 @@ func New(cfg Config, backend Backend, post func(func())) *Server {
 		devices:        append([]Device(nil), cfg.Devices...),
 		handshakeTimes: map[string][]time.Time{},
 		nonces:         map[string][]nonceRecord{},
-		seen:           map[string]deviceChatSeen{},
+		seen:           map[seenKey]deviceChatSeen{},
 		syncEpoch:      epoch,
 	}
 }
@@ -2821,34 +2834,40 @@ func chatAnswersEqual(a, b map[string]string) bool {
 func (s *Server) chatSeen(deviceID, chatID string) (deviceChatSeen, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	seen, ok := s.seen[deviceID]
-	if !ok || seen.chatID != chatID {
+	seen, ok := s.seen[seenKey{deviceID: deviceID, chatID: chatID}]
+	if !ok {
 		return deviceChatSeen{}, false
 	}
 	return seen, true
 }
 
 // rememberChat stores the projection just sent. The map is capped so a long
-// tail of abandoned device IDs cannot grow it without bound.
+// tail of abandoned devices or chats cannot grow it without bound.
 func (s *Server) rememberChat(deviceID, chatID string, chat ChatSnapshot, delta bool) {
 	items := make(map[string]ChatItem, len(chat.Items))
 	for _, item := range chat.Items {
 		items[item.ID] = item
 	}
+	key := seenKey{deviceID: deviceID, chatID: chatID}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	old, exists := s.seen[deviceID]
-	if exists && old.chatID == chatID && old.version > chat.Version {
+	old, exists := s.seen[key]
+	if exists && old.version > chat.Version {
 		// A slower sender finished after a newer projection was stored.
 		return
 	}
-	delta = delta || old.delta
-	if !exists && len(s.seen) >= maxChatSeenDevices {
-		s.evictOldestSeenLocked()
+	if !exists {
+		if s.deviceChatCountLocked(deviceID) >= maxChatSeenChats {
+			s.evictOldestChatLocked(deviceID)
+		}
+		if s.deviceChatCountLocked(deviceID) == 0 &&
+			s.deviceCountLocked() >= maxChatSeenDevices {
+			s.evictOldestDeviceLocked()
+		}
 	}
+	delta = delta || old.delta
 	s.seenSeq++
-	s.seen[deviceID] = deviceChatSeen{
-		chatID:  chatID,
+	s.seen[key] = deviceChatSeen{
 		version: chat.Version,
 		items:   items,
 		delta:   delta,
@@ -2856,19 +2875,61 @@ func (s *Server) rememberChat(deviceID, chatID string, chat ChatSnapshot, delta 
 	}
 }
 
-func (s *Server) evictOldestSeenLocked() {
-	var oldestID string
-	var oldest uint64
+func (s *Server) deviceChatCountLocked(deviceID string) int {
+	count := 0
+	for key := range s.seen {
+		if key.deviceID == deviceID {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *Server) deviceCountLocked() int {
+	devices := make(map[string]struct{}, len(s.seen))
+	for key := range s.seen {
+		devices[key.deviceID] = struct{}{}
+	}
+	return len(devices)
+}
+
+func (s *Server) evictOldestChatLocked(deviceID string) {
+	var oldest seenKey
+	var oldestTouched uint64
 	found := false
-	for id, seen := range s.seen {
-		if !found || seen.touched < oldest {
-			oldestID = id
-			oldest = seen.touched
+	for key, seenByChat := range s.seen {
+		if key.deviceID != deviceID {
+			continue
+		}
+		if !found || seenByChat.touched < oldestTouched {
+			oldest = key
+			oldestTouched = seenByChat.touched
 			found = true
 		}
 	}
 	if found {
-		delete(s.seen, oldestID)
+		delete(s.seen, oldest)
+	}
+}
+
+func (s *Server) evictOldestDeviceLocked() {
+	var oldestDevice string
+	var oldestTouched uint64
+	found := false
+	for key, seenByChat := range s.seen {
+		if !found || seenByChat.touched < oldestTouched {
+			oldestDevice = key.deviceID
+			oldestTouched = seenByChat.touched
+			found = true
+		}
+	}
+	if !found {
+		return
+	}
+	for key := range s.seen {
+		if key.deviceID == oldestDevice {
+			delete(s.seen, key)
+		}
 	}
 }
 
