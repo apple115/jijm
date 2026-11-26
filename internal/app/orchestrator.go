@@ -18,6 +18,7 @@ import (
 	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/core"
+	"jijm/internal/model"
 	"jijm/internal/platform"
 	"jijm/internal/sshlogs"
 )
@@ -45,6 +46,9 @@ var _ engineSession = (*claude.Session)(nil)
 // startSidecar is claude.Start in production. Tests replace it to observe
 // a restart decision without spawning Node.
 var startSidecar = func(ctx context.Context, opts claude.Options) (engineSession, error) {
+	if opts.BotChat {
+		return claude.StartBot(ctx, opts)
+	}
 	return claude.Start(ctx, opts)
 }
 
@@ -1049,7 +1053,7 @@ func (a *App) onClaude(m claude.Message) {
 // answers.
 func frameDisarmsTurnWatchdog(kind string) bool {
 	switch kind {
-	case "event", "turn_end", "closed", "error",
+	case "event", "engine_event", "turn_end", "closed", "error",
 		"permission_request", "question_request", "bot_request":
 		return true
 	}
@@ -1106,6 +1110,8 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 		// A bot event run's reply is the assistant text of its own turn; the
 		// run reports it once turn_end arrives.
 		a.captureBotEventReply(c, m.Event)
+	case "engine_event":
+		a.applyEngineEventFor(c, m.EngineEvent, imageText)
 	case "queued":
 		if m.Queued != nil {
 			prev := c.orchQueued
@@ -1118,6 +1124,7 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 	case "title":
 		a.onChatTitle(c, m)
 	case "turn_end":
+		c.stream = nil
 		c.orchWorking = false
 		// This engine's native session now covers the rows through this
 		// reply; a later switch back needs only what came after it.
@@ -1419,6 +1426,62 @@ func (a *App) applySDKForImages(c *chatState, raw json.RawMessage, imageText str
 		if msg.Error != "" {
 			a.appendNoticeFor(c, msg.Error, true)
 		}
+	}
+	a.mirrorActive(c)
+}
+
+// applyEngineEventFor projects one typed model.ChatEvent directly onto c
+// without round-tripping through synthetic Claude stream-json frames.
+func (a *App) applyEngineEventFor(c *chatState, ev *model.ChatEvent, _ string) {
+	if c == nil || ev == nil {
+		return
+	}
+	switch ev.Kind {
+	case model.TextDelta:
+		if ev.Text == "" || ev.ReplyID == "" {
+			return
+		}
+		c.orchWorking = true
+		s := c.streamState()
+		key := streamBlockKey(ev.ReplyID, 0)
+		block := s.blocks[key]
+		if block == nil {
+			block = &streamBlock{id: fmt.Sprintf("as:%s:b0", ev.ReplyID), key: key}
+			s.blocks[key] = block
+			addStreamRow(s, ev.ReplyID, block.id)
+		}
+		block.text += ev.Text
+		a.upsertStreamTextFor(c, block, ev.Subagent)
+	case model.TextFlush:
+		if ev.ReplyID == "" {
+			return
+		}
+		c.orchWorking = true
+		s := c.streamState()
+		key := streamBlockKey(ev.ReplyID, 0)
+		block := s.blocks[key]
+		if block == nil {
+			return
+		}
+		delete(s.blocks, key)
+		delete(s.shown, block.id)
+		a.appendAssistantItemFor(c, block.id, block.text, ev.Subagent)
+		if strings.TrimSpace(block.text) != "" && block.saved != strings.TrimSpace(block.text) {
+			if item, ok := c.chatItemByID(block.id); ok {
+				block.savedAt, block.saved = time.Now(), item.Text
+				a.persistChatText(c, item, item.Text)
+			}
+		}
+	case model.TextFinal:
+		c.orchWorking = true
+		id := a.claimStreamRowFor(c, ev.ReplyID, "", 0)
+		a.appendAssistantItemFor(c, id, ev.Text, ev.Subagent)
+	case model.ToolStart:
+		c.orchWorking = true
+		a.appendToolItemFor(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
+	case model.ToolEnd:
+		c.orchWorking = true
+		a.finishToolFor(c, ev.ToolID, ev.Data, ev.Status == model.Failed, ev.Structured)
 	}
 	a.mirrorActive(c)
 }

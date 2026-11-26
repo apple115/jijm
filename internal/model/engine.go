@@ -1,5 +1,7 @@
 package model
 
+import "encoding/json"
+
 // EngineID names one chat engine.
 type EngineID string
 
@@ -29,4 +31,56 @@ func (id EngineID) ErrorLabel() string {
 		return "Claude"
 	}
 	return id.Name()
+}
+
+// ChatEventKind identifies one normalized engine event.
+type ChatEventKind uint8
+
+const (
+	SessionReady ChatEventKind = iota + 1
+	TextDelta
+	TextFinal
+	TextFlush
+	ToolStart
+	ToolEnd
+	TurnEnd
+	ModelList
+	ModelCurrent
+	Failure
+)
+
+// ChatEventStatus identifies the terminal state of a turn or tool call.
+type ChatEventStatus uint8
+
+const (
+	Completed ChatEventStatus = iota + 1
+	Canceled
+	Failed
+)
+
+// ChatModel describes one model advertised by an engine.
+type ChatModel struct {
+	ID               string
+	Name             string
+	Description      string
+	ReasoningEfforts []string
+	IsDefault        bool
+}
+
+// ChatEvent is one normalized event emitted by any chat engine session.
+type ChatEvent struct {
+	Kind       ChatEventKind
+	TurnID     string
+	SessionID  string
+	ReplyID    string
+	Text       string
+	Subagent   bool
+	ToolID     string
+	ToolName   string
+	Model      string
+	Data       json.RawMessage
+	Structured json.RawMessage
+	Status     ChatEventStatus
+	Error      string
+	Models     []ChatModel
 }

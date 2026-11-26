@@ -17,6 +17,7 @@ import (
 	"jijm/internal/doc"
 	"jijm/internal/fsutil"
 	"jijm/internal/localstore"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 	"jijm/internal/sshlogs"
 )
@@ -151,6 +152,13 @@ type runtimeStart struct {
 
 var startRuntimeSession = func(ctx context.Context, start runtimeStart) (chatSession, error) {
 	if start.id == chatengine.Claude || start.id == "" {
+		if start.opts.BotChat {
+			session, err := claude.StartBot(ctx, start.opts)
+			if session == nil {
+				return nil, err
+			}
+			return session, err
+		}
 		session, err := claude.Start(ctx, start.opts)
 		if session == nil {
 			return nil, err
@@ -1284,6 +1292,8 @@ func (r *ChatRuntime) onMessage(c *runtimeSession, gen int, m claude.Message) {
 		r.handleBotRequest(c, gen, m)
 	case "event":
 		r.applyEvent(c, m.Event)
+	case "engine_event":
+		r.applyEngineEvent(c, m.EngineEvent)
 	case "turn_end":
 		r.finishTurn(c, m)
 	case "error":
@@ -2196,6 +2206,39 @@ func (r *ChatRuntime) applyEvent(c *runtimeSession, raw []byte) {
 		if msg.IsError && strings.TrimSpace(msg.Result) != "" {
 			c.modelsErr = strings.TrimSpace(msg.Result)
 		}
+	}
+}
+
+func (r *ChatRuntime) applyEngineEvent(c *runtimeSession, ev *model.ChatEvent) {
+	if c == nil || ev == nil || r.cfg.Docs == nil {
+		return
+	}
+	switch ev.Kind {
+	case model.TextFinal:
+		id := fmt.Sprintf("as:%s:0", strings.TrimSpace(ev.ReplyID))
+		if c.turn != nil && c.turn.pending.bot != nil && !ev.Subagent {
+			if value := strings.TrimSpace(ev.Text); value != "" {
+				if c.turn.pending.bot.reply.Len() > 0 {
+					c.turn.pending.bot.reply.WriteString("\n\n")
+				}
+				c.turn.pending.bot.reply.WriteString(value)
+			}
+		}
+		r.appendAssistant(c, id, ev.Text, ev.Subagent)
+		if c.turn != nil && !ev.Subagent {
+			var attention *remote.ChatReplyAttention
+			if intent, docID := core.ParseChatReplyAttention(ev.Text), c.docIDs[id]; intent.Kind != "" && docID != "" {
+				attention = &remote.ChatReplyAttention{ItemID: docID, Kind: intent.Kind, Summary: intent.Summary}
+			}
+			c.turn.replyAttention = attention
+		}
+	case model.ToolStart:
+		if c.turn != nil && !ev.Subagent {
+			c.turn.replyAttention = nil
+		}
+		r.appendTool(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
+	case model.ToolEnd:
+		r.finishTool(c, ev.ToolID, ev.Data, ev.Status == model.Failed)
 	}
 }
 

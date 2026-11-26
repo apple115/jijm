@@ -2,7 +2,6 @@ package chatengine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 
@@ -23,13 +22,7 @@ type Capabilities struct {
 	Effort bool
 }
 
-type Model struct {
-	ID               string
-	Name             string
-	Description      string
-	ReasoningEfforts []string
-	IsDefault        bool
-}
+type Model = model.ChatModel
 
 type OpenOptions struct {
 	Cwd            string
@@ -71,45 +64,30 @@ type Session interface {
 	Close() error
 }
 
-type Kind uint8
+type Kind = model.ChatEventKind
 
 const (
-	SessionReady Kind = iota + 1
-	TextDelta
-	TextFinal
-	TextFlush
-	ToolStart
-	ToolEnd
-	TurnEnd
-	ModelList
-	ModelCurrent
-	Failure
+	SessionReady = model.SessionReady
+	TextDelta    = model.TextDelta
+	TextFinal    = model.TextFinal
+	TextFlush    = model.TextFlush
+	ToolStart    = model.ToolStart
+	ToolEnd      = model.ToolEnd
+	TurnEnd      = model.TurnEnd
+	ModelList    = model.ModelList
+	ModelCurrent = model.ModelCurrent
+	Failure      = model.Failure
 )
 
-type Status uint8
+type Status = model.ChatEventStatus
 
 const (
-	Completed Status = iota + 1
-	Canceled
-	Failed
+	Completed = model.Completed
+	Canceled  = model.Canceled
+	Failed    = model.Failed
 )
 
-type Event struct {
-	Kind       Kind
-	TurnID     string
-	SessionID  string
-	ReplyID    string
-	Text       string
-	Subagent   bool
-	ToolID     string
-	ToolName   string
-	Model      string
-	Data       json.RawMessage
-	Structured json.RawMessage
-	Status     Status
-	Error      string
-	Models     []Model
-}
+type Event = model.ChatEvent
 
 var (
 	ErrClosed = errors.New("chat engine is closed")

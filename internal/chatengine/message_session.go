@@ -62,7 +62,6 @@ type MessageSession struct {
 	closed  bool
 	turnSeq int
 	turnID  string
-	reply   string
 	handoff string
 	queue   []TurnInput
 }
@@ -244,7 +243,6 @@ func (o *MessageSession) handleTurnEnd(event Event) {
 	)
 	if o.turnID == event.TurnID {
 		o.turnID = ""
-		o.reply = ""
 		queuedBefore = len(o.queue)
 		if !o.closed && queuedBefore > 0 {
 			next = o.queue[0]
@@ -306,15 +304,11 @@ func (o *MessageSession) translateTurnEnd(event Event) []claude.Message {
 			subtype = "interrupted"
 		}
 	}
-	result, _ := json.Marshal(map[string]any{
-		"type": "result", "subtype": subtype, "is_error": event.Status != Completed,
-		"result": event.Error,
-	})
 	end := claude.Message{Type: "turn_end", Subtype: subtype, IsError: event.Status != Completed}
 	if end.IsError && event.Error != "" {
 		end.Errors = []string{event.Error}
 	}
-	return []claude.Message{{Type: "event", Event: result}, end}
+	return []claude.Message{end}
 }
 
 func (o *MessageSession) translate(event Event) []claude.Message {
@@ -327,70 +321,19 @@ func (o *MessageSession) translate(event Event) []claude.Message {
 			{Type: "engine_session", SessionID: event.SessionID},
 			{Type: "ready"},
 		}
-	case TextDelta:
-		events := o.announceReply(event.ReplyID)
-		delta, _ := json.Marshal(map[string]any{
-			"type": "stream_event",
-			"event": map[string]any{
-				"type":  "content_block_delta",
-				"index": 0,
-				"delta": map[string]any{"type": "text_delta", "text": event.Text},
-			},
-		})
-		return append(events, claude.Message{Type: "event", Event: delta})
-	case TextFlush:
-		events := o.announceReply(event.ReplyID)
-		stop, _ := json.Marshal(map[string]any{
-			"type":  "stream_event",
-			"event": map[string]any{"type": "content_block_stop", "index": 0},
-		})
-		return append(events, claude.Message{Type: "event", Event: stop})
-	case TextFinal:
-		frame, _ := json.Marshal(map[string]any{
-			"type": "assistant",
-			"uuid": event.ReplyID,
-			"message": map[string]any{
-				"id":      event.ReplyID,
-				"role":    "assistant",
-				"content": []any{map[string]any{"type": "text", "text": event.Text}},
-			},
-		})
-		return []claude.Message{{Type: "event", Event: frame}}
-	case ToolStart:
-		toolID := engineToolID(event.TurnID, event.ToolID)
-		frame, _ := json.Marshal(map[string]any{
-			"type": "assistant",
-			"uuid": "tool:" + toolID,
-			"message": map[string]any{
-				"role": "assistant",
-				"content": []any{map[string]any{
-					"type": "tool_use", "id": toolID, "name": event.ToolName, "input": event.Data,
-				}},
-			},
-		})
-		return []claude.Message{{Type: "event", Event: frame}}
-	case ToolEnd:
-		toolID := engineToolID(event.TurnID, event.ToolID)
-		content := event.Data
-		if len(content) == 0 {
-			content = json.RawMessage(`""`)
+	case TextDelta, TextFlush, TextFinal, ToolStart, ToolEnd:
+		ev := event
+		if ev.Kind == ToolStart || ev.Kind == ToolEnd {
+			ev.ToolID = engineToolID(event.TurnID, event.ToolID)
+			if ev.Kind == ToolEnd && len(ev.Data) == 0 {
+				ev.Data = json.RawMessage(`""`)
+			}
 		}
-		frame, _ := json.Marshal(map[string]any{
-			"type": "user",
-			"message": map[string]any{
-				"role": "user",
-				"content": []any{map[string]any{
-					"type": "tool_result", "tool_use_id": toolID, "content": content, "is_error": event.Status == Failed,
-				}},
-			},
-			"tool_use_result": content,
-		})
-		return []claude.Message{{Type: "event", Event: frame}}
+		return []claude.Message{{Type: "engine_event", EngineEvent: &ev}}
 	case TurnEnd:
 		o.mu.Lock()
 		if o.turnID == event.TurnID {
 			o.turnID = ""
-			o.reply = ""
 		}
 		o.mu.Unlock()
 		return o.translateTurnEnd(event)
@@ -416,22 +359,4 @@ func (o *MessageSession) translate(event Event) []claude.Message {
 		return []claude.Message{{Type: "error", Scope: "engine_notice", Error: event.Error}}
 	}
 	return nil
-}
-
-func (o *MessageSession) announceReply(reply string) []claude.Message {
-	if reply == "" {
-		return nil
-	}
-	o.mu.Lock()
-	changed := o.reply != reply
-	o.reply = reply
-	o.mu.Unlock()
-	if !changed {
-		return nil
-	}
-	start, _ := json.Marshal(map[string]any{
-		"type":  "stream_event",
-		"event": map[string]any{"type": "message_start", "message": map[string]any{"id": reply}},
-	})
-	return []claude.Message{{Type: "event", Event: start}}
 }

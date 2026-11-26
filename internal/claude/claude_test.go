@@ -417,7 +417,7 @@ done
 	defer cancel()
 
 	projectDir := t.TempDir()
-	sess, err := Start(ctx, Options{
+	sess, err := StartBot(ctx, Options{
 		ClaudePath:   fake,
 		Cwd:          projectDir,
 		BotChat:      true,
@@ -510,7 +510,7 @@ done
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	sess, err := Start(ctx, Options{
+	sess, err := StartBot(ctx, Options{
 		ClaudePath:   fake,
 		Cwd:          t.TempDir(),
 		BotChat:      true,
@@ -583,7 +583,7 @@ done
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	sess, err := Start(ctx, Options{
+	sess, err := StartBot(ctx, Options{
 		ClaudePath:   fake,
 		Cwd:          t.TempDir(),
 		BotChat:      true,
