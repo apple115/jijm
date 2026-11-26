@@ -62,6 +62,8 @@ func (a *App) sidebarUpdateHint(c *ui.Context) ui.Element {
 		tip, ic = "新版本已就绪 · 点击重启", iconCheck
 	case st.installing:
 		tip = fmt.Sprintf("正在下载更新 %d%%", st.progress)
+	case st.installFailed != "":
+		tip, ic = "更新失败："+st.installFailed+" · 点击重试", iconAlert
 	}
 	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label("sidebar update hint").Tooltip(tip)
 	b.Children(func() {

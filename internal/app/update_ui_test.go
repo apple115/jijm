@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -141,6 +142,24 @@ func TestSidebarUpdateHintRelaunchesWhenInstalled(t *testing.T) {
 	tt.Frame()
 	if relaunches != 1 || installs != 0 {
 		t.Fatalf("installed hint click relaunched %d and installed %d times, want 1 and 0", relaunches, installs)
+	}
+}
+
+func TestSidebarUpdateHintShowsInstallFailure(t *testing.T) {
+	a := managementFixture("", "light")
+	a.appVersion = func() string { return "0.1.0" }
+	a.post = func(fn func()) { fn() }
+	a.async = func(fn func()) { fn() }
+	a.updateCheck = updateCheckState{available: "0.2.0", installFailed: "disk full"}
+	tt := ui.NewTester(a.View, 980, 720)
+	tt.Frame()
+
+	info, ok := tt.Access("sidebar update hint")
+	if !ok {
+		t.Fatalf("no update hint: %q", tt.Texts())
+	}
+	if !strings.Contains(info.Description, "更新失败") || !strings.Contains(info.Description, "disk full") {
+		t.Fatalf("hint help = %q, want the install failure", info.Description)
 	}
 }
 
