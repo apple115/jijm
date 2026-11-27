@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -261,6 +262,12 @@ func (a *App) startBtwSidecar(c *chatState) error {
 		project = &p
 	}
 	cwd := chatSidecarCwd(a.cwd, project, a.localDeviceID())
+	if c.meta.LayerFSProject != "" {
+		if c.layerFSCwd == "" {
+			return errors.New("LayerFS 工作区尚未打开")
+		}
+		cwd = c.layerFSCwd
+	}
 	resume := strings.TrimSpace(c.meta.SessionID)
 	opts := claude.Options{
 		Cwd:                  cwd,

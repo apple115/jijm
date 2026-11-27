@@ -313,6 +313,9 @@ func (a *App) toggleGitPanel() {
 // gitBaseTarget binds the panel to the active project first, because a
 // project is itself a directory; without one it follows the selected run.
 func (a *App) gitBaseTarget() (gitRequest, bool) {
+	if c := a.active(); c != nil && c.meta.LayerFSProject != "" && !a.chatIsRemote(c) {
+		return gitRequest{runID: "chat:" + c.meta.ID, cwd: c.layerFSCwd}, c.layerFSCwd != ""
+	}
 	if p, ok := a.selectedProject(); ok {
 		return gitRequest{runID: "project:" + p.ID, on: p.Machine, cwd: p.Path}, true
 	}

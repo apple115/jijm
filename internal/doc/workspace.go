@@ -76,7 +76,8 @@ type ChatMeta struct {
 	ArchivedAt int64  `json:"archived_at,omitempty"`
 	// AutoTitle marks a chat created after automatic titles shipped. It is
 	// written once; a row from before the field exists decodes as false.
-	AutoTitle bool `json:"auto_title"`
+	AutoTitle      bool   `json:"auto_title"`
+	LayerFSProject string `json:"layerfs_project,omitempty"`
 	// Role says whose chat this is: user, bot or work. An empty value is a
 	// row written before the field existed, which reads as a user chat; no
 	// migration runs and the empty value is kept as written.
@@ -396,6 +397,7 @@ func overlayChat(dst, src *ChatMeta) {
 	mergeString("host_id", &dst.HostID, src.HostID)
 	mergeString("title", &dst.Title, src.Title)
 	mergeString("project_id", &dst.ProjectID, src.ProjectID)
+	mergeString("layerfs_project", &dst.LayerFSProject, src.LayerFSProject)
 	mergeString("model", &dst.Model, src.Model)
 	mergeString("effort", &dst.Effort, src.Effort)
 	mergeString("mode", &dst.Mode, src.Mode)
@@ -566,21 +568,22 @@ func (w *Workspace) Apply(op Op) error {
 }
 
 type upsertPayload struct {
-	ID         *string `json:"id"`
-	HostID     *string `json:"host_id"`
-	Name       *string `json:"name"`
-	Machine    *string `json:"machine"`
-	Path       *string `json:"path"`
-	CreatedAt  *int64  `json:"created_at"`
-	Title      *string `json:"title"`
-	ProjectID  *string `json:"project_id"`
-	Model      *string `json:"model"`
-	Effort     *string `json:"effort"`
-	Mode       *string `json:"mode"`
-	Engine     *string `json:"engine"`
-	UpdatedAt  *int64  `json:"updated_at"`
-	ArchivedAt *int64  `json:"archived_at"`
-	SessionID  *string `json:"session_id"`
+	ID             *string `json:"id"`
+	HostID         *string `json:"host_id"`
+	Name           *string `json:"name"`
+	Machine        *string `json:"machine"`
+	Path           *string `json:"path"`
+	CreatedAt      *int64  `json:"created_at"`
+	Title          *string `json:"title"`
+	ProjectID      *string `json:"project_id"`
+	LayerFSProject *string `json:"layerfs_project"`
+	Model          *string `json:"model"`
+	Effort         *string `json:"effort"`
+	Mode           *string `json:"mode"`
+	Engine         *string `json:"engine"`
+	UpdatedAt      *int64  `json:"updated_at"`
+	ArchivedAt     *int64  `json:"archived_at"`
+	SessionID      *string `json:"session_id"`
 	// AutoTitle is a pointer so "absent" means "leave this row's flag alone".
 	AutoTitle *bool `json:"auto_title"`
 	// Role, BotID and ParentChat follow the same pointer rule.
@@ -792,6 +795,9 @@ func (w *Workspace) applyChatUpsert(id string, op Op, p upsertPayload) {
 	}
 	if p.ArchivedAt != nil && setField(chat.Fields, "archived_at", stamp) {
 		chat.ArchivedAt = *p.ArchivedAt
+	}
+	if p.LayerFSProject != nil && setField(chat.Fields, "layerfs_project", stamp) {
+		chat.LayerFSProject = *p.LayerFSProject
 	}
 	if p.AutoTitle != nil && setField(chat.Fields, "auto_title", stamp) {
 		chat.AutoTitle = *p.AutoTitle

@@ -15,6 +15,8 @@ type chatState struct {
 	contextUsage   chatContextState
 	orchSSHLogs    bool
 	meta           Chat
+	layerFSCwd     string
+	layerFSSaving  bool
 	items          []ChatItem
 	replyAttention *remote.ChatReplyAttention
 	// itemsRev moves whenever items or anything a list row renders from

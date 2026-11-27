@@ -82,6 +82,7 @@ struct Payload: Codable {
     var archivedAt: Int64? = nil
     var sessionId: String? = nil
     var autoTitle: Bool? = nil
+    var layerfsProject: String? = nil
     var role: String? = nil
     var kind: String? = nil
     var command: String? = nil
@@ -119,6 +120,7 @@ struct Payload: Codable {
         case archivedAt
         case sessionId
         case autoTitle
+        case layerfsProject
         case role
         case kind
         case author
@@ -228,6 +230,7 @@ struct ChatMeta: Codable {
     /// exists decodes as false. This device only carries it so a snapshot
     /// re-encode cannot drop the host's eligibility flag.
     var autoTitle: Bool = false
+    var layerfsProject: String? = nil
     /// "bot" marks a project bot conversation. The host writes it into the
     /// shared workspace; carrying it here lets a relaunch keep the row out
     /// of the ordinary list before the first live chats event. A missing
@@ -248,6 +251,7 @@ struct ChatMeta: Codable {
         case updatedAt
         case archivedAt
         case autoTitle
+        case layerfsProject
         case role
         case deleted
         case fields
@@ -271,6 +275,7 @@ extension ChatMeta {
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
         archivedAt = try container.decodeIfPresent(Int64.self, forKey: .archivedAt)
         autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? false
+        layerfsProject = try container.decodeIfPresent(String.self, forKey: .layerfsProject)
         role = try container.decodeIfPresent(String.self, forKey: .role)
         deleted = try container.decode(Bool.self, forKey: .deleted)
         fields = try container.decodeIfPresent([String: Stamp].self, forKey: .fields)
@@ -521,6 +526,9 @@ struct WorkspaceDoc: Codable {
         }
         if let archivedAt = payload.archivedAt, setField(&fields, "archived_at", stamp) {
             chat.archivedAt = archivedAt
+        }
+        if let layerfsProject = payload.layerfsProject, setField(&fields, "layerfs_project", stamp) {
+            chat.layerfsProject = layerfsProject
         }
         if let autoTitle = payload.autoTitle, setField(&fields, "auto_title", stamp) {
             chat.autoTitle = autoTitle

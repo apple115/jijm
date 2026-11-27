@@ -18,6 +18,7 @@ import (
 	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/core"
+	"jijm/internal/layerfs"
 	"jijm/internal/model"
 	"jijm/internal/platform"
 	"jijm/internal/sshlogs"
@@ -203,6 +204,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	permissionMode := permissionModeForChat(c.meta)
 	autoTitle := c.meta.AutoTitle
 	chatID := c.meta.ID
+	layerFSProject := c.meta.LayerFSProject
 	claudePath := a.cfg.ClaudePath
 	hcPath := a.hcPath
 	ctx := a.runCtx
@@ -210,6 +212,20 @@ func (a *App) startChatOrchestrator(c *chatState) {
 
 	go func() {
 		sidecarPrompt := prompt
+		if layerFSProject != "" {
+			path, err := layerfs.Open(ctx, layerFSProject, chatID)
+			if err != nil {
+				a.submit(func() { a.failChatStart(c, gen, resume, fmt.Errorf("LayerFS 工作区不可用: %w", err)) })
+				return
+			}
+			sidecarPrompt = strings.Replace(sidecarPrompt, claude.EnvironmentPrompt(cwd), claude.EnvironmentPrompt(path), 1)
+			if project != nil {
+				workspaceProject := *project
+				workspaceProject.Path = path
+				sidecarPrompt = strings.Replace(sidecarPrompt, ProjectPrompt(*project), ProjectPrompt(workspaceProject), 1)
+			}
+			cwd = path
+		}
 		if project != nil && !botChat {
 			sidecarPrompt += readRemoteProjectInstructions(ctx, exec, *project)
 			sidecarPrompt += readRemoteProjectMemory(ctx, exec, *project)
@@ -274,6 +290,12 @@ func (a *App) startChatOrchestrator(c *chatState) {
 				return
 			}
 			c.orch = session
+			if layerFSProject != "" {
+				c.layerFSCwd = cwd
+				if a.active() == c {
+					a.syncHostPanelsForActive()
+				}
+			}
 			c.orchSSHLogs = sshLogsConfig != ""
 			c.orchStarting = false
 			c.orchErr = ""

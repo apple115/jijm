@@ -847,7 +847,11 @@ func (a *App) newChatWithHost(projectID, hostID string) {
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), projectID)
 	a.bindNewChatHost(c, projectID, hostID)
-	if projectID == "" {
+	a.openNewChat(c)
+}
+
+func (a *App) openNewChat(c *chatState) {
+	if c.meta.ProjectID == "" {
 		a.lastNewChatHostID = c.meta.HostID
 	}
 	// A new chat exists to be typed into; hand it the keyboard directly.

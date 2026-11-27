@@ -7,8 +7,10 @@ type Chat struct {
 	Title     string `json:"title"`
 	SessionID string `json:"session_id,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Effort    string `json:"effort,omitempty"`
+	// LayerFSProject is the local Store/project used by this chat, when enabled.
+	LayerFSProject string `json:"layerfs_project,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
 	// Engine names the chat's current engine: empty is Claude Code, the
 	// value every row written before engines existed reads as.
 	Engine string `json:"engine,omitempty"`

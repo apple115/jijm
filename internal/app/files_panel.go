@@ -172,6 +172,9 @@ func (a *App) filesTarget() (filesTarget, bool) {
 	if g := a.files.gitFile; g != nil && a.gitFileBindingValid(g) {
 		return g.filesTarget(), true
 	}
+	if c := a.active(); c != nil && c.meta.LayerFSProject != "" && !a.chatIsRemote(c) {
+		return filesTarget{Key: "chat:" + c.meta.ID, Root: c.layerFSCwd}, c.layerFSCwd != ""
+	}
 	if r, ok := a.selected(); ok {
 		if root := strings.TrimSpace(r.Cwd); root != "" {
 			return filesTarget{Key: "run:" + r.ID, On: r.Host, Root: filepath.Clean(root)}, true
