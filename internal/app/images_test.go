@@ -5,6 +5,8 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"image/png"
 	"math"
 	"os"
@@ -79,6 +81,78 @@ func TestAddImagePathsLoadsAndRendersChips(t *testing.T) {
 	}
 	if len(a.draftImages) != 0 || len(c.images) != 0 {
 		t.Fatalf("chip not removed: %+v %+v", a.draftImages, c.images)
+	}
+}
+
+func TestPickedPhotoStoresNormalizedAttachment(t *testing.T) {
+	source := image.NewRGBA(image.Rect(0, 0, 2000, 800))
+	draw.Draw(source, source.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(source, image.Rect(0, 0, 600, 400), &image.Uniform{C: color.RGBA{R: 255, A: 255}}, image.Point{}, draw.Src)
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, source, nil); err != nil {
+		t.Fatal(err)
+	}
+	// An EXIF IFD with orientation 6 and extra private metadata bytes.
+	exif := []byte("Exif\x00\x00II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00private camera metadata")
+	raw := append([]byte{0xff, 0xd8, 0xff, 0xe1, 0, byte(len(exif) + 2)}, exif...)
+	raw = append(raw, original.Bytes()[2:]...)
+
+	a := New("")
+	c := activeChat(t, a)
+	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
+	a.addImagePaths([]string{writeImage(t, "photo.jpg", raw)})
+	if len(a.draftImages) != 1 {
+		t.Fatalf("draft images = %d, notices = %+v", len(a.draftImages), a.notices)
+	}
+	attachment := a.draftImages[0]
+	a.appendUserFor(c, "photo", a.draftImages)
+	items, err := a.localDocs.LoadChatItems(c.meta.ID)
+	if err != nil || len(items) != 1 || len(items[0].Images) != 1 {
+		t.Fatalf("stored items = %d, err = %v", len(items), err)
+	}
+	stored, missing, err := readChatBlobBytes(a.localDocs, items[0].Images[0].BlobID)
+	if err != nil || missing || !bytes.Equal(stored, attachment.Data) {
+		t.Fatalf("stored blob differs from attachment: missing = %t, err = %v", missing, err)
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(stored))
+	if err != nil || format != "jpeg" || cfg.Width != 627 || cfg.Height != 1568 {
+		t.Fatalf("stored photo = %dx%d %s, err = %v", cfg.Width, cfg.Height, format, err)
+	}
+	if bytes.Contains(stored, []byte("Exif\x00\x00")) {
+		t.Fatal("stored photo still contains the original EXIF segment")
+	}
+	photo, err := jpeg.Decode(bytes.NewReader(stored))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if red, green, blue, _ := photo.At(500, 100).RGBA(); red < 0xe000 || green > 0x2000 || blue > 0x2000 {
+		t.Fatal("red top-left source patch did not rotate into the top-right corner")
+	}
+	if w, h := ui.ImageSize(chatImageSourceOf(&attachment)); w != 627 || h != 1568 {
+		t.Fatalf("preview = %vx%v", w, h)
+	}
+}
+
+func TestClipboardAttachmentScalesAndPreservesTransparency(t *testing.T) {
+	source := image.NewNRGBA(image.Rect(0, 0, 3200, 800))
+	source.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 128})
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, source); err != nil {
+		t.Fatal(err)
+	}
+	res, supported := decodeClipboardImage(raw.Bytes())
+	if !supported || res.err != nil || res.mime != "image/png" {
+		t.Fatalf("clipboard image supported = %t, MIME = %s, err = %v", supported, res.mime, res.err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(res.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := decoded.Bounds().Size(); got != image.Pt(1568, 392) {
+		t.Fatalf("clipboard image size = %v", got)
+	}
+	if _, _, _, alpha := decoded.At(100, 100).RGBA(); alpha != 0 {
+		t.Fatalf("clipboard image background alpha = %d", alpha)
 	}
 }
 

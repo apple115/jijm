@@ -127,11 +127,15 @@ func TestPasteRejectsOversizeImage(t *testing.T) {
 func TestPasteRejectsOverTotalLimit(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
+	data := pngBytes(t)
+	prepared, supported := decodeClipboardImage(data)
+	if !supported || prepared.err != nil {
+		t.Fatalf("cannot prepare fixture: %v", prepared.err)
+	}
 	a.draftImages = []ChatImage{{
 		Name: "existing.png", MediaType: "image/png",
-		Data: make([]byte, maxImagesBytes-1<<20),
+		Data: make([]byte, maxImagesBytes-len(prepared.data)+1),
 	}}
-	data := append(pngBytes(t), make([]byte, 2<<20)...)
 	stubClipboardImage(t, data, nil)
 	posted := pastePost(a)
 

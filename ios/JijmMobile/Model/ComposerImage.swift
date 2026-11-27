@@ -7,12 +7,12 @@ import UniformTypeIdentifiers
 ///
 /// The wire accepts at most four pictures and 600 KiB of decoded bytes per
 /// message, so the phone decodes the pick, shrinks its long edge and
-/// re-encodes it as JPEG before sending. The quality ladder and the dimension
-/// shrink factor mirror the desktop's `normalizeChatImage` rules.
+/// re-encodes it as JPEG before sending. Encoding upright pixels also
+/// discards the source photo's EXIF metadata.
 enum ComposerImage {
     static let maxCount = 4
     static let maxTotalBytes = 600 * 1024
-    static let maxLongEdge = 1600
+    static let maxLongEdge = 1568
 
     static let initialQuality: CGFloat = 0.82
     static let qualityStep: CGFloat = 0.10
@@ -51,7 +51,7 @@ enum ComposerImage {
         "图片 \(number).jpg"
     }
 
-    /// Decodes `source`, downscales its long edge to at most 1600 and returns
+    /// Decodes `source`, downscales its long edge to at most 1568 and returns
     /// JPEG bytes no larger than `maxBytes`. The caller passes the budget left
     /// by the attachments already picked, which keeps the whole send under
     /// `maxTotalBytes`.

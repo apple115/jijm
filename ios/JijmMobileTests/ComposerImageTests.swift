@@ -10,11 +10,11 @@ final class ComposerImageTests: XCTestCase {
     func testPrepareDownscalesLongEdgeAndPreservesAspectRatio() throws {
         let prepared = try ComposerImage.prepare(pngData(width: 2000, height: 800))
 
-        XCTAssertEqual(prepared.width, 1600)
-        XCTAssertEqual(prepared.height, 640)
+        XCTAssertEqual(prepared.width, 1568)
+        XCTAssertEqual(prepared.height, 627)
         XCTAssertLessThanOrEqual(prepared.data.count, ComposerImage.maxTotalBytes)
         XCTAssertEqual(prepared.mediaType, "image/jpeg")
-        assertJPEG(prepared.data, width: 1600, height: 640)
+        assertJPEG(prepared.data, width: 1568, height: 627)
     }
 
     func testSmallPhotoKeepsItsSizeAndIsReencodedAsJPEG() throws {

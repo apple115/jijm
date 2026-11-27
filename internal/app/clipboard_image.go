@@ -20,21 +20,10 @@ func decodeClipboardImage(data []byte) (res clipboardImageResult, supported bool
 	if len(data) == 0 {
 		return res, false
 	}
-	mime, ok := clipboardImageMime(data)
-	if !ok {
+	if _, ok := clipboardImageMime(data); !ok {
 		return res, false
 	}
-	res = clipboardImageResult{data: data, mime: mime}
-	if len(data) > maxImageBytes {
-		res.err = errImageLarge
-		return res, true
-	}
-	src, err := decodePicture(data)
-	if err != nil {
-		res.err = err
-		return res, true
-	}
-	res.src = src
+	res.data, res.mime, res.src, res.err = prepareAttachmentImage(data)
 	return res, true
 }
 

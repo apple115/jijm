@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -58,18 +59,29 @@ type imageLoad struct {
 func readImagePath(path string) imageLoad {
 	load := imageLoad{name: filepath.Base(path)}
 	data, mime, err := readImageFileBytes(path)
-	load.mime = mime
 	if err != nil {
 		load.err = err
 		return load
 	}
-	src, err := decodePicture(data)
-	if err != nil {
-		load.err = err
+	load.data, load.mime, load.src, load.err = prepareAttachmentImage(data)
+	if load.err != nil || load.mime == mime {
 		return load
 	}
-	load.data, load.src = data, src
+	ext := ".jpg"
+	if load.mime == "image/png" {
+		ext = ".png"
+	}
+	load.name = strings.TrimSuffix(load.name, filepath.Ext(load.name)) + ext
 	return load
+}
+
+func prepareAttachmentImage(raw []byte) (data []byte, mime string, src ui.ImageSource, err error) {
+	data, mime, err = normalizeAttachmentImage(raw)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	src, err = decodePicture(data)
+	return data, mime, src, err
 }
 
 // pickImages opens the native image picker off the UI thread, then reads
