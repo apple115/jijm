@@ -85,6 +85,7 @@ private struct HostPreviewRoute: Sendable {
     let pairing: JijmPairing
     let address: String
     let port: UInt16
+    var embedded = false
 
     static func open(
         _ target: HostPreviewTarget,
@@ -94,7 +95,20 @@ private struct HostPreviewRoute: Sendable {
               let pairing = await client.currentPairing(),
               let port = UInt16(exactly: pairing.port) else { throw HostPreviewError.hostOffline }
         var candidates = JijmClient.candidateHosts(from: pairing.hosts, includeLoopback: false)
-        if case .direct(let address, _) = await client.currentConnectionPath() {
+        let path = await client.currentConnectionPath()
+        #if JIJM_EMBEDDED_TS
+        if case .embeddedTailscale(let address, _) = path {
+            let route = Self(pairing: pairing, address: address, port: port, embedded: true)
+            do {
+                return (route, try await route.open(target))
+            } catch let error as HostPreviewError {
+                throw error
+            } catch {
+                try Task.checkCancellation()
+            }
+        }
+        #endif
+        if case .direct(let address, _) = path {
             candidates.removeAll { $0 == address }
             candidates.insert(address, at: 0)
         }
@@ -113,12 +127,28 @@ private struct HostPreviewRoute: Sendable {
     }
 
     func open(_ target: HostPreviewTarget) async throws -> HostPreviewStream {
-        let transport = try QUICTransport(host: address, port: port, certFingerprint: pairing.certFingerprint)
+        let transport: any JijmTransport
+        #if JIJM_EMBEDDED_TS
+        if embedded {
+            transport = EmbeddedTailscaleTransport(host: address, port: port, fingerprint: pairing.certFingerprint)
+        } else {
+            transport = try QUICTransport(host: address, port: port, certFingerprint: pairing.certFingerprint)
+        }
+        #else
+        transport = try QUICTransport(host: address, port: port, certFingerprint: pairing.certFingerprint)
+        #endif
         return try await withTaskCancellationHandler {
             do {
                 try Task.checkCancellation()
-                try await transport.connectSocket(timeout: 3)
-                let stream = HostPreviewStream(transport: transport)
+                let chunks: AsyncThrowingStream<Data, Error>
+                if let native = transport as? QUICTransport {
+                    try await native.connectSocket(timeout: 3)
+                    chunks = AsyncThrowingStream(unfolding: { try await native.receiveBytes() })
+                } else {
+                    try await transport.connect(timeout: 3)
+                    chunks = transport.chunks
+                }
+                let stream = HostPreviewStream(transport: transport, reader: JijmByteReader(chunks: chunks))
                 let hello = try target.hello(pairing: pairing, nonce: JijmCrypto.randomBytes(32).base64URLEncodedString)
                 try await transport.sendLine(hello)
                 try await stream.readAck()
@@ -134,13 +164,8 @@ private struct HostPreviewRoute: Sendable {
 }
 
 private struct HostPreviewStream: Sendable {
-    let transport: QUICTransport
+    let transport: any JijmTransport
     let reader: JijmByteReader
-
-    init(transport: QUICTransport) {
-        self.transport = transport
-        reader = JijmByteReader(chunks: AsyncThrowingStream(unfolding: { try await transport.receiveBytes() }))
-    }
 
     func readAck() async throws {
         struct Ack: Decodable {
@@ -177,7 +202,7 @@ private struct HostPreviewStream: Sendable {
                 group.addTask {
                     do {
                         while let bytes = try await browser.receiveBytes() {
-                            try await transport.send(bytes)
+                            try await transport.sendFrame(bytes)
                         }
                     } catch {}
                 }

@@ -127,6 +127,7 @@ enum ConnectionState: Equatable, Sendable {
 enum ConnectionPath: Equatable, Sendable {
     /// A direct QUIC dial to the address that won the race.
     case direct(address: String, port: UInt16)
+    case embeddedTailscale(address: String, port: UInt16)
     case relay(host: String)
 
     /// Which network a direct dial reached over.
@@ -144,13 +145,20 @@ enum ConnectionPath: Equatable, Sendable {
 
     /// The dialed endpoint for a direct connection; nil through the relay.
     var endpoint: String? {
-        guard case .direct(let address, let port) = self else { return nil }
-        return "\(address):\(port)"
+        switch self {
+        case .direct(let address, let port), .embeddedTailscale(let address, let port):
+            return "\(address):\(port)"
+        case .relay:
+            return nil
+        }
     }
 
     var directKind: DirectKind? {
-        guard case .direct(let address, _) = self else { return nil }
-        return Self.kind(of: address)
+        switch self {
+        case .direct(let address, _): return Self.kind(of: address)
+        case .embeddedTailscale: return .tailscale
+        case .relay: return nil
+        }
     }
 
     /// Classifies a direct address by the network it reaches. Tailscale uses
@@ -187,6 +195,8 @@ enum ConnectionPath: Equatable, Sendable {
             case .local: return "本机直连"
             case .internet: return "公网直连"
             }
+        case .embeddedTailscale:
+            return "内嵌 Tailscale"
         case .relay(let host):
             return "中转：\(host)"
         }
@@ -481,6 +491,9 @@ private struct AuthenticatedCandidate {
 private struct TransportCandidateSpec: Sendable {
     enum Kind: Sendable {
         case direct(host: String, port: UInt16)
+        #if JIJM_EMBEDDED_TS
+        case embeddedTailscale(host: String, port: UInt16)
+        #endif
         case relay(relay: String, room: String)
     }
 
@@ -709,6 +722,15 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         await performAttempt()
     }
 
+    func preferEmbeddedTailscale() async {
+        guard wantsConnection, pairing?.hosts.contains(where: { ConnectionPath.kind(of: $0) == .tailscale }) == true else {
+            return
+        }
+        if case .embeddedTailscale = connectionPathValue { return }
+        await disconnect()
+        await connect()
+    }
+
     /// Foreground health check for a `.ready` connection. A live ping keeps
     /// the connection; a failure closes the zombie and starts a fresh race
     /// with the retry counter reset.
@@ -717,6 +739,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             ConnectionLog.shared.debug("foreground health check already in flight")
             return
         }
+        let gen = generation
         healthCheckInFlight = true
         defer { healthCheckInFlight = false }
 
@@ -730,11 +753,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             ConnectionLog.shared.error("foreground health check failed error=\(String(describing: error))")
         }
 
-        guard !intentionalDisconnect else {
-            ConnectionLog.shared.info("foreground health check superseded by disconnect")
-            setState(pairing == nil ? .unpaired : .disconnected)
-            return
-        }
+        guard gen == generation, !intentionalDisconnect else { return }
 
         ConnectionLog.shared.info("foreground health check replacing dead connection")
         retryTask?.cancel()
@@ -944,15 +963,27 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         // the relay is the only intended path.
         let includeLoopback = Self.loopbackCandidateEnabled
             && !(pairing.hosts.isEmpty && relayTarget != nil)
-        let directSpecs = Self.candidateHosts(
+        let hosts = Self.candidateHosts(
             from: pairing.hosts,
             includeLoopback: includeLoopback
-        ).map { host in
+        )
+        let systemSpecs = hosts.map { host in
             TransportCandidateSpec(
                 label: host,
                 kind: .direct(host: host, port: port)
             )
         }
+        var embeddedSpecs: [TransportCandidateSpec] = []
+        #if JIJM_EMBEDDED_TS
+        if await EmbeddedTailscale.shared.state == .ready {
+            embeddedSpecs = hosts.filter { ConnectionPath.kind(of: $0) == .tailscale }.map { host in
+                TransportCandidateSpec(label: "tsnet:\(host)", kind: .embeddedTailscale(host: host, port: port))
+            }
+        }
+        guard gen == generation, !intentionalDisconnect else { return }
+        #endif
+        let directSpecs = embeddedSpecs + systemSpecs
+        let embeddedLabels = Set(embeddedSpecs.map(\.label))
         let relaySpec = relayTarget.map { target in
             TransportCandidateSpec(
                 label: "relay:\(JijmPairing.relayHost(target.relay) ?? target.relay)",
@@ -975,8 +1006,16 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
         await withTaskGroup(of: RaceEvent.self) { group in
             for spec in directSpecs {
+                let delayFallback = !embeddedSpecs.isEmpty && !embeddedLabels.contains(spec.label)
                 group.addTask { [self] in
-                    .candidate(await raceCandidate(
+                    if delayFallback {
+                        do {
+                            try await Task.sleep(for: .milliseconds(1200))
+                        } catch {
+                            return .candidate(CandidateResult(host: spec.label, errorDescription: nil))
+                        }
+                    }
+                    return .candidate(await raceCandidate(
                         spec: spec,
                         pairing: pairing,
                         generation: gen,
@@ -986,7 +1025,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             }
 
             if let relaySpec {
-                if directSpecs.isEmpty || (lastPathSignature?.isExpensive ?? false) {
+                if directSpecs.isEmpty || (embeddedSpecs.isEmpty && (lastPathSignature?.isExpensive ?? false)) {
                     group.addTask { [self] in
                         .candidate(await raceCandidate(
                             spec: relaySpec,
@@ -1072,6 +1111,10 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         switch spec.kind {
         case .direct(let host, let port):
             return try makeTransport(host, port, pairing.certFingerprint)
+        #if JIJM_EMBEDDED_TS
+        case .embeddedTailscale(let host, let port):
+            return EmbeddedTailscaleTransport(host: host, port: port, fingerprint: pairing.certFingerprint)
+        #endif
         case .relay(let relay, let room):
             return try makeRelayTransport(relay, room)
         }
@@ -1081,6 +1124,10 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         switch spec.kind {
         case .direct(let host, let port):
             return .direct(address: host, port: port)
+        #if JIJM_EMBEDDED_TS
+        case .embeddedTailscale(let host, let port):
+            return .embeddedTailscale(address: host, port: port)
+        #endif
         case .relay(let relay, _):
             return .relay(host: JijmPairing.relayHost(relay) ?? relay)
         }

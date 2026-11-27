@@ -2563,7 +2563,26 @@ final class AppModel {
 
     // MARK: - Actions
 
+    func connectEmbeddedTailscale() {
+        EmbeddedTailscale.shared.start { [weak self] in
+            await self?.preferEmbeddedTailscale()
+        }
+    }
+
+    private func preferEmbeddedTailscale() async {
+        if let pool {
+            await pool.preferEmbeddedTailscale()
+        } else if let client = client as? JijmClient {
+            await client.preferEmbeddedTailscale()
+        }
+        refreshHostState()
+        refreshConnectionPath()
+    }
+
     func connect() {
+        EmbeddedTailscale.shared.startIfEnabled { [weak self] in
+            await self?.preferEmbeddedTailscale()
+        }
         Task { [weak self] in
             await self?.refresh()
         }

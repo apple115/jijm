@@ -5,6 +5,7 @@ import UserNotifications
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     var onBack: (() -> Void)? = nil
     @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
@@ -56,6 +57,11 @@ struct SettingsView: View {
             guard phase == .active else { return }
             // The person may have changed permission in the system settings.
             Task { await refreshNotificationAuthorization() }
+        }
+        .onChange(of: EmbeddedTailscale.shared.state) { _, state in
+            if case .authorizing(let url) = state, scenePhase == .active {
+                openURL(url)
+            }
         }
         .fullScreenCover(isPresented: $showConnection) {
             ConnectionView()
@@ -135,10 +141,37 @@ struct SettingsView: View {
 
     // MARK: - Connection
 
+    @ViewBuilder
+    private var embeddedTailscaleRow: some View {
+        switch EmbeddedTailscale.shared.state {
+        case .idle, .failed:
+            Button("连接 Tailscale", action: model.connectEmbeddedTailscale)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .accessibilityIdentifier("settings.tailscale.connect")
+            if case .failed(let error) = EmbeddedTailscale.shared.state {
+                infoRow("Tailscale", error, identifier: "settings.tailscale.error")
+            }
+        case .starting:
+            infoRow("Tailscale", "正在连接", identifier: "settings.tailscale.status")
+        case .authorizing(let url):
+            Button("打开 Tailscale 授权", action: { openURL(url) })
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .accessibilityIdentifier("settings.tailscale.authorize")
+        case .ready:
+            infoRow("Tailscale", "节点已连接", identifier: "settings.tailscale.status")
+        }
+    }
+
     private var connectionCard: some View {
         PanelCard {
             VStack(spacing: 0) {
                 aggregateRow
+                if EmbeddedTailscale.isSupported {
+                    Hairline().padding(.leading, 14)
+                    embeddedTailscaleRow
+                }
 
                 ForEach(model.hostEntries) { host in
                     Hairline().padding(.leading, 14)
@@ -400,7 +433,7 @@ struct SettingsView: View {
             return "desktopcomputer"
         }
         switch path {
-        case .direct:
+        case .direct, .embeddedTailscale:
             guard let kind = path.directKind else { return "desktopcomputer" }
             switch kind {
             case .lan: return "wifi"

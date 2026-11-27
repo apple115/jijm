@@ -188,6 +188,15 @@ final class HostPool {
         }
     }
 
+    func preferEmbeddedTailscale() async {
+        let clients = connections.values.compactMap { $0.client as? JijmClient }
+        await withTaskGroup(of: Void.self) { group in
+            for client in clients {
+                group.addTask { await client.preferEmbeddedTailscale() }
+            }
+        }
+    }
+
     func disconnect() async {
         let clients = connections.map { ($0.key, $0.value.client) }
         await withTaskGroup(of: Void.self) { group in

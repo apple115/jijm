@@ -37,7 +37,9 @@ struct JijmMobileApp: App {
                 .onChange(of: scenePhase) { oldPhase, phase in
                     ConnectionLog.shared.info("scenePhase \(String(describing: oldPhase)) -> \(String(describing: phase))")
                     model.setAppActive(phase == .active)
-                    if phase == .active {
+                    if phase == .background {
+                        EmbeddedTailscale.shared.didEnterBackground()
+                    } else if phase == .active {
                         model.connect()
                     }
                 }

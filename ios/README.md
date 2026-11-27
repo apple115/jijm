@@ -63,6 +63,23 @@ xcrun simctl launch <SIMULATOR_UDID> dev.jijm.mobile
 
 You can also open `ios/JijmMobile.xcodeproj` in Xcode after generating it.
 
+### Embedded Tailscale trial
+
+Build the device archive from the repository root with
+`bash spike/tsnetbridge/build-ios.sh`. Regenerate the Xcode project and
+pass these settings to the signed `iphoneos` build:
+
+```sh
+JIJM_TSNET_CONDITIONS=JIJM_EMBEDDED_TS
+JIJM_TSNET_HEADER=<repository>/spike/tsnetbridge/SwiftBridge.h
+JIJM_TSNET_LDFLAGS="<repository>/spike/tsnetbridge/build/jijmts-ios.a -lresolv"
+```
+
+In Settings, tap **连接 Tailscale**, authorize the new node in the browser,
+and return to jijm. Use an existing pairing that includes the Host's
+Tailscale IP. **路径 → 内嵌 Tailscale** identifies the transport after jijm
+authenticates the Host.
+
 ## Pairing
 
 ### With a real desktop jijm
