@@ -76,11 +76,12 @@ type notice struct {
 // App is the window's state. All fields except win and hc are read and
 // written on the UI thread only.
 type App struct {
-	sshResources sshResourcePanel
-	win          *mygo.Window
-	frames       *frameLoop
-	resizeTimer  *time.Timer // debounces window size saves
-	hcPath       string
+	layerFSCreating bool
+	sshResources    sshResourcePanel
+	win             *mygo.Window
+	frames          *frameLoop
+	resizeTimer     *time.Timer // debounces window size saves
+	hcPath          string
 	// hcResolveErr explains an empty hcPath: the locations searched and how
 	// to set the path in settings. UI thread only.
 	hcResolveErr error

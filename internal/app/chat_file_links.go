@@ -34,6 +34,13 @@ func (a *App) chatFileOriginFor(chat *chatState) chatFileOrigin {
 	}
 	o.ChatID, o.ProjectID = chat.meta.ID, chat.meta.ProjectID
 	o.Target = filesTarget{Key: "chat:" + o.ChatID, Root: a.cwd}
+	if chat.meta.LayerFSProject != "" && !a.chatIsRemote(chat) {
+		o.Target.Root = chat.layerFSCwd
+		if o.Target.Root == "" {
+			o.Err = "LayerFS 工作区尚未打开"
+		}
+		return o
+	}
 	if o.ProjectID != "" {
 		p, ok := a.projectByID(o.ProjectID)
 		if !ok {

@@ -16,6 +16,7 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/fsutil"
+	"jijm/internal/layerfs"
 	"jijm/internal/localstore"
 	"jijm/internal/model"
 	"jijm/internal/remote"
@@ -47,6 +48,7 @@ type chatSession interface {
 }
 
 type runtimeSession struct {
+	layerFSCwd      string
 	meta            core.Chat
 	items           []core.ChatItem
 	rev             uint64
@@ -1016,13 +1018,28 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	c.gen++
 	gen := c.gen
 	sshProject, sshChat := c.meta.ProjectID, c.meta.ID
+	layerFSProject := c.meta.LayerFSProject
 	c.starting = true
 	c.modelsErr = ""
 	r.changed()
 	go func() {
-		sshConfig, sshClose := r.sshBridge(sshProject, sshChat, gen)
-		options.SSHLogsMCPConfig = sshConfig
-		session, err := startRuntimeSession(r.ctx, runtimeStart{id: engine, opts: options, resume: resume, handoff: handoff})
+		var session chatSession
+		var err error
+		if layerFSProject != "" {
+			path, openErr := layerfs.Open(r.ctx, layerFSProject, sshChat)
+			if openErr != nil {
+				err = fmt.Errorf("LayerFS 工作区不可用: %w", openErr)
+			} else {
+				setRuntimeWorkspace(&options, path)
+			}
+		}
+		var sshConfig string
+		var sshClose func()
+		if err == nil {
+			sshConfig, sshClose = r.sshBridge(sshProject, sshChat, gen)
+			options.SSHLogsMCPConfig = sshConfig
+			session, err = startRuntimeSession(r.ctx, runtimeStart{id: engine, opts: options, resume: resume, handoff: handoff})
+		}
 		if err != nil && session != nil {
 			_ = session.Close()
 			session = nil
@@ -1060,6 +1077,9 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 				return
 			}
 			c.orch = session
+			if layerFSProject != "" {
+				c.layerFSCwd = options.Cwd
+			}
 			c.ready = false
 			c.sshClose = sshClose
 			c.sshLogs = sshConfig != ""
@@ -1067,6 +1087,14 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 			r.changed()
 		})
 	}()
+}
+
+func setRuntimeWorkspace(options *claude.Options, path string) {
+	base := options.Cwd
+	prompt := strings.Replace(options.SystemPrompt, claude.EnvironmentPrompt(base), claude.EnvironmentPrompt(path), 1)
+	prompt = strings.Replace(prompt, "\nProject cwd: "+base+"\n", "\nProject cwd: "+path+"\n", 1)
+	options.SystemPrompt = strings.Replace(prompt, "\n- pass --cwd "+base+"\n", "\n- pass --cwd "+path+"\n", 1)
+	options.Cwd = path
 }
 
 func (r *ChatRuntime) options(c *runtimeSession, engine chatengine.ID) (claude.Options, string, string) {
@@ -2332,6 +2360,12 @@ func (r *ChatRuntime) startBtw(c *runtimeSession) error {
 		return remote.ErrUnknownChat
 	}
 	options, _, _ := r.options(c, runtimeEngine(c.meta))
+	if c.meta.LayerFSProject != "" {
+		if c.layerFSCwd == "" {
+			return errors.New("LayerFS 工作区尚未打开")
+		}
+		setRuntimeWorkspace(&options, c.layerFSCwd)
+	}
 	options.ForkSession = options.Resume != ""
 	options.NoSessionPersistence = true
 	options.ChatID = c.meta.ID + ":btw"
