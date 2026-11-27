@@ -834,11 +834,8 @@ func (s *ClaudeModel) maybeGenerateTitle(sessionID, firstReply string) {
 		s.mu.Unlock()
 		return
 	}
-	prompt := s.firstUserText
-	if len([]rune(prompt)) < 10 && strings.TrimSpace(firstReply) != "" {
-		prompt = strings.TrimSpace(prompt + "\n" + firstReply)
-	}
-	if len([]rune(prompt)) < 4 {
+	prompt, ok := BuildTitlePrompt(s.firstUserText, firstReply)
+	if !ok {
 		s.mu.Unlock()
 		return
 	}
@@ -848,12 +845,8 @@ func (s *ClaudeModel) maybeGenerateTitle(sessionID, firstReply string) {
 	stderr := s.opts.Stderr
 	s.mu.Unlock()
 
-	if runes := []rune(prompt); len(runes) > 2000 {
-		prompt = string(runes[:2000])
-	}
-
 	go func() {
-		title := generateTitleOneShot(bin, prompt, chatID, stderr)
+		title := GenerateTitleOneShot(bin, prompt, chatID, stderr)
 		s.mu.Lock()
 		s.titleInFlight = false
 		if title != "" {
@@ -875,7 +868,23 @@ func (s *ClaudeModel) maybeGenerateTitle(sessionID, firstReply string) {
 
 const autoTitleSystemPrompt = "Generate a concise chat title (at most 12 words or 24 Chinese characters) summarizing the user's request. Return ONLY the plain title text, with no quotes, no markdown, no prefix, and no trailing punctuation."
 
-func generateTitleOneShot(claudeBin, description, chatID string, logOut io.Writer) string {
+// BuildTitlePrompt builds a rune-safe prompt for one-shot title generation.
+func BuildTitlePrompt(firstUserText, firstReply string) (string, bool) {
+	prompt := strings.TrimSpace(firstUserText)
+	if len([]rune(prompt)) < 10 && strings.TrimSpace(firstReply) != "" {
+		prompt = strings.TrimSpace(prompt + "\n" + firstReply)
+	}
+	if len([]rune(prompt)) < 4 {
+		return "", false
+	}
+	if runes := []rune(prompt); len(runes) > 2000 {
+		prompt = string(runes[:2000])
+	}
+	return prompt, true
+}
+
+// GenerateTitleOneShot runs a lightweight `claude -p` call to summarize description into a title.
+func GenerateTitleOneShot(claudeBin, description, chatID string, logOut io.Writer) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
