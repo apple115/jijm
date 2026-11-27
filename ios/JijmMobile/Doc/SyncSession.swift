@@ -494,7 +494,11 @@ actor SyncSession {
                     )
                 )
             ])
-            return ackVV(in: replies, docID: docID) ?? localVV
+            let acknowledgedVV = ackVV(in: replies, docID: docID)
+            ConnectionLog.shared.info(
+                "sync upload doc=\(docID) kind=snapshot acknowledged=\(acknowledgedVV != nil)"
+            )
+            return acknowledgedVV ?? localVV
         }
         guard !ops.isEmpty else {
             // Nothing local the host lacks; acknowledge the converged vector.
@@ -512,7 +516,11 @@ actor SyncSession {
                 SyncPush(doc: docID, ops: ops)
             )
         ])
-        return ackVV(in: replies, docID: docID) ?? hostVV
+        let acknowledgedVV = ackVV(in: replies, docID: docID)
+        ConnectionLog.shared.info(
+            "sync upload doc=\(docID) kind=ops count=\(ops.count) acknowledged=\(acknowledgedVV != nil)"
+        )
+        return acknowledgedVV ?? hostVV
     }
 
     /// Returns the vector the host acknowledged, when it sent one.
@@ -691,9 +699,17 @@ actor SyncSession {
     private static let maxChunkSize = 512 * 1024
 
     private func send(_ messages: [SyncMessage]) async throws -> [SyncMessage] {
-        let outbound = try chunkOutbound(messages)
-        let replies = try await transport.sync(messages: outbound)
-        return try resolve(replies)
+        do {
+            let outbound = try chunkOutbound(messages)
+            let replies = try await transport.sync(messages: outbound)
+            return try resolve(replies)
+        } catch {
+            let types = messages.map(\.type).joined(separator: ",")
+            ConnectionLog.shared.error(
+                "sync exchange failed types=\(types) code=\(ConnectionLog.errorCode(error))"
+            )
+            throw error
+        }
     }
 
     /// Splits any message whose encoded form exceeds the chunk ceiling. One

@@ -3121,6 +3121,9 @@ final class AppModel {
                 text: text,
                 blobs: refs
             )
+            ConnectionLog.shared.info(
+                "chat send queued chat=\(chatID) item=\(itemID) waiting_for_host=\(requiresLocalChat)"
+            )
             var items = threadContents[chatID] ?? []
             items.append(ChatMessage(
                 id: itemID,
@@ -3158,6 +3161,9 @@ final class AppModel {
         } catch {
             // The append failed, so nothing was stored; the old disconnected
             // refusal would hide a disk problem behind the connection state.
+            ConnectionLog.shared.error(
+                "chat send queue failed chat=\(chatID) code=\(ConnectionLog.errorCode(error))"
+            )
             setNotice("保存到本地失败，消息未发送")
             return false
         }
@@ -3290,11 +3296,12 @@ final class AppModel {
                     )
                     flushedItemIDs.insert(item.id)
                     lastSync = now()
+                    ConnectionLog.shared.info(
+                        "chat send accepted chat=\(chatID) item=\(item.id)"
+                    )
                 } catch {
-                    let code = (error as? JijmClientError)?.code
-                        ?? String(describing: error)
                     ConnectionLog.shared.error(
-                        "flush queued message failed chat=\(chatID) item=\(item.id) code=\(code)"
+                        "flush queued message failed chat=\(chatID) item=\(item.id) code=\(ConnectionLog.errorCode(error))"
                     )
                     if Self.isRetryableFlushError(error) {
                         retryableFailure = true

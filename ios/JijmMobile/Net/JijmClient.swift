@@ -3,6 +3,33 @@ import os
 
 // MARK: - Diagnostics
 
+struct ConnectionLogSnapshot: Sendable {
+    let data: Data
+    let recent: [String]
+    let errors: [String]
+
+    init(data: Data) {
+        self.data = data
+        let limit = 300
+        var recent: [String] = []
+        var errors: [String] = []
+        for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).reversed() {
+            if recent.count < limit {
+                recent.append(String(line))
+            }
+            if errors.count < limit, let bracket = line.firstIndex(of: "]") {
+                let entry = line[line.index(after: bracket)...]
+                if entry.hasPrefix(" ERROR ") || entry.hasPrefix(" INFO sync deferred ") {
+                    errors.append(String(line))
+                }
+            }
+            if recent.count == limit, errors.count == limit { break }
+        }
+        self.recent = recent
+        self.errors = errors
+    }
+}
+
 /// Connection diagnostics go to os_log and to `Documents/connection.log`, so
 /// they can be pulled off a paired device with `devicectl device copy` (device
 /// log collection otherwise requires root). File writes are serialized on a
@@ -41,11 +68,41 @@ final class ConnectionLog: @unchecked Sendable {
         append(level: "ERROR", message)
     }
 
+    func snapshot() async throws -> ConnectionLogSnapshot {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [self] in
+                continuation.resume(with: Result {
+                    let current = try ensureFile()
+                    let previous = previousFile(for: current)
+                    var data = Data()
+                    if FileManager.default.fileExists(atPath: previous.path) {
+                        data = try Data(contentsOf: previous)
+                    }
+                    data.append(try Data(contentsOf: current))
+                    return ConnectionLogSnapshot(data: data)
+                })
+            }
+        }
+    }
+
+    static func errorCode(_ error: Error) -> String {
+        guard let error = error as? JijmClientError else {
+            return String(describing: type(of: error))
+        }
+        let code = error.code
+        guard !code.isEmpty, code.utf8.count <= 64,
+              code.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 95 }) else {
+            return "invalid_rpc_error_code"
+        }
+        return code
+    }
+
     private func append(level: String, _ message: String) {
+        let timestamp = Date()
         queue.async { [self] in
             do {
                 let url = try ensureFile()
-                let line = "[\(formatter.string(from: Date()))] \(level) \(message)\n"
+                let line = "[\(formatter.string(from: timestamp))] \(level) \(message)\n"
                 guard let data = line.data(using: .utf8) else { return }
                 if try fileSize(at: url) + data.count > Self.maxBytes {
                     try rotate(url)
@@ -90,11 +147,14 @@ final class ConnectionLog: @unchecked Sendable {
     private func rotate(_ url: URL) throws {
         try? handle?.close()
         handle = nil
-        let previous = url.deletingLastPathComponent()
-            .appendingPathComponent("connection.previous.log")
+        let previous = previousFile(for: url)
         try? FileManager.default.removeItem(at: previous)
         try FileManager.default.moveItem(at: url, to: previous)
         _ = FileManager.default.createFile(atPath: url.path, contents: nil)
+    }
+
+    private func previousFile(for url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent("connection.previous.log")
     }
 }
 
@@ -597,6 +657,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     /// Coalesces overlapping scene-activation probes into one ping.
     private var healthCheckInFlight = false
 
+    private let requestLogClient = String(UUID().uuidString.prefix(8))
     private var nextRequestID = 1
     private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
 
@@ -1649,6 +1710,29 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         params: [String: JSONValue]? = nil,
         timeout: TimeInterval = JijmClient.requestTimeout
     ) async throws -> JSONValue {
+        let id = nextRequestID
+        nextRequestID += 1
+        let context = "rpc method=\(method) client=\(requestLogClient) connection=\(connectionID) id=\(id)"
+        let start = ContinuousClock.now
+        do {
+            let result = try await performRequest(
+                RequestMessage(id: id, method: method, params: params),
+                timeout: timeout
+            )
+            let elapsedMS = (ContinuousClock.now - start) / .milliseconds(1)
+            if elapsedMS >= 1_000 {
+                ConnectionLog.shared.info("\(context) status=ok elapsed_ms=\(Int(elapsedMS))")
+            }
+            return result
+        } catch {
+            let elapsedMS = Int((ContinuousClock.now - start) / .milliseconds(1))
+            let code = ConnectionLog.errorCode(error)
+            ConnectionLog.shared.error("\(context) status=failed code=\(code) elapsed_ms=\(elapsedMS)")
+            throw error
+        }
+    }
+
+    private func performRequest(_ message: RequestMessage, timeout: TimeInterval) async throws -> JSONValue {
         // Sealing and enqueueing happen together on the actor, so the writer
         // receives frames in nonce order even when requests overlap.
         guard stateValue == .ready,
@@ -1657,19 +1741,16 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
               let sendContinuation else {
             throw JijmClientError.notConnected
         }
-        let id = nextRequestID
-        nextRequestID += 1
-        let message = RequestMessage(id: id, method: method, params: params)
         let plaintext = try JSONEncoder().encode(message)
         guard let frame = codec.seal(direction: .clientToServer, plaintext: plaintext) else {
             throw JijmClientError(code: "frame_rejected", message: "消息过大")
         }
 
-        scheduleTimeout(for: id, timeout: timeout)
+        scheduleTimeout(for: message.id, timeout: timeout)
         return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
+            pending[message.id] = continuation
             if case .terminated = sendContinuation.yield(frame) {
-                failRequest(id, error: JijmClientError.disconnected)
+                failRequest(message.id, error: JijmClientError.disconnected)
             }
         }
     }

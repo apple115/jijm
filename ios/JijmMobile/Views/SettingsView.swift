@@ -1,6 +1,7 @@
 import Speech
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 
 struct SettingsView: View {
@@ -14,6 +15,7 @@ struct SettingsView: View {
     @AppStorage(AppModel.notificationsKey) private var notificationsEnabled = false
 
     @State private var showConnection = false
+    @State private var showConnectionLog = false
     @State private var hostToRemove: HostEntry?
     @State private var hostToReset: HostEntry?
     @State private var notificationAuthorization: UNAuthorizationStatus = .notDetermined
@@ -66,6 +68,9 @@ struct SettingsView: View {
         .fullScreenCover(isPresented: $showConnection) {
             ConnectionView()
                 .jijmNoticeBanner()
+        }
+        .sheet(isPresented: $showConnectionLog) {
+            ConnectionLogView()
         }
         .confirmationDialog(
             "移除这台 host？",
@@ -222,6 +227,25 @@ struct SettingsView: View {
 
                 Hairline()
                 actionsRow
+                Hairline().padding(.leading, 14)
+                Button {
+                    showConnectionLog = true
+                } label: {
+                    HStack {
+                        Text("连接日志")
+                            .font(Theme.text(14))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.faint)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.connection.log")
             }
         }
     }
@@ -804,6 +828,118 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 44)
+    }
+}
+
+private struct ConnectionLogView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var snapshot: ConnectionLogSnapshot?
+    @State private var errorsOnly = false
+    @State private var loading = false
+    @State private var exporting = false
+    @State private var errorMessage: String?
+
+    private var lines: [String] {
+        (errorsOnly ? snapshot?.errors : snapshot?.recent) ?? []
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("日志类型", selection: $errorsOnly) {
+                    Text("全部").tag(false)
+                    Text("错误").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+
+                if loading, snapshot == nil {
+                    ProgressView("正在读取日志")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if lines.isEmpty {
+                    ContentUnavailableView(
+                        errorMessage ?? (errorsOnly ? "没有错误记录" : "没有连接日志"),
+                        systemImage: "doc.text"
+                    )
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(lines.indices, id: \.self) { index in
+                                Text(verbatim: lines[index])
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
+            }
+            .navigationTitle("连接日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("刷新", systemImage: "arrow.clockwise") {
+                        Task { await reload() }
+                    }
+                    .disabled(loading)
+                    Button("导出日志", systemImage: "square.and.arrow.up") { exporting = true }
+                        .disabled(snapshot?.data.isEmpty != false || loading)
+                }
+            }
+            .task { await reload() }
+            .fileExporter(
+                isPresented: $exporting,
+                document: snapshot.map { LogDocument(data: $0.data) },
+                contentType: .plainText,
+                defaultFilename: "jijm-connection-log"
+            ) { result in
+                if case .failure = result {
+                    errorMessage = "导出日志失败"
+                }
+            }
+            .alert("连接日志", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(errorMessage ?? "")
+            }
+        }
+    }
+
+    private func reload() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            snapshot = try await ConnectionLog.shared.snapshot()
+        } catch {
+            errorMessage = "读取日志失败"
+        }
+    }
+
+    private struct LogDocument: FileDocument {
+        static var readableContentTypes: [UTType] { [.plainText] }
+        let data: Data
+
+        init(data: Data) { self.data = data }
+
+        init(configuration: ReadConfiguration) throws {
+            guard let data = configuration.file.regularFileContents else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            self.data = data
+        }
+
+        func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+            FileWrapper(regularFileWithContents: data)
+        }
     }
 }
 
