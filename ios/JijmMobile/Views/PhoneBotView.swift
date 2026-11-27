@@ -36,9 +36,6 @@ struct PhoneBotView: View {
     /// Rows older than the first page the person asked to see. Reset when the
     /// selected bot changes, so every entry starts at the newest page.
     @State private var earlierCount = 0
-    /// Whether this appearance's landing scroll has run. The first content
-    /// population is placed by it, so it is not animated.
-    @State private var didLand = false
     /// The row that was on top when older rows were revealed; it stays on top.
     @State private var earlierAnchor: String?
 
@@ -212,9 +209,6 @@ struct PhoneBotView: View {
         }
         .onChange(of: botChatID) { _, _ in
             dictation.cancel()
-            // A different bot starts at its newest page. `didLand` stays set:
-            // a thread already on screen lands through the bottom scroll that
-            // follows the row change, not through a fresh appearance.
             earlierCount = 0
             earlierAnchor = nil
             openSelectedChat()
@@ -395,6 +389,7 @@ struct PhoneBotView: View {
                 .scrollDismissesKeyboard(.interactively)
             } else {
                 thread(window)
+                    .id(botChatID)
             }
         }
     }
@@ -406,32 +401,35 @@ struct PhoneBotView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    if window.canShowEarlier {
-                        earlierButton(window)
-                    }
-                    ForEach(window.visible) { row in
-                        bubbleView(row.bubble)
-                    }
-
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomID)
+
+                    // Place the newest row at the scroll view's origin so the
+                    // lazy stack can lay it out before measuring older rows.
+                    ForEach(window.visible.reversed()) { row in
+                        bubbleView(row.bubble)
+                            .scaleEffect(x: 1, y: -1)
+                    }
+                    if window.canShowEarlier {
+                        earlierButton(window)
+                            .scaleEffect(x: 1, y: -1)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .contentMargins(.top, Self.headerOverlap, for: .scrollContent)
-            .contentMargins(.bottom, Self.composerOverlap, for: .scrollContent)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            .contentMargins(.top, Self.composerOverlap, for: .scrollContent)
+            .contentMargins(.bottom, Self.headerOverlap, for: .scrollContent)
+            .scaleEffect(x: 1, y: -1)
             .scrollDismissesKeyboard(.interactively)
             // A tap anywhere in the history (bubble or gap) means the person
             // wants to read, so the keyboard leaves; the tap still reaches
             // links and buttons inside a bubble.
             .jijmDismissKeyboardOnTap()
-            .onAppear {
-                land(proxy, rows: window.rows.count)
-            }
-            .onChange(of: window.rows.count) { _, count in
-                scrollForNewRows(proxy, count: count)
+            .onChange(of: window.rows.last?.id) { _, _ in
+                scrollForNewRows(proxy, count: window.rows.count)
             }
             .onChange(of: earlierCount) { _, _ in
                 keepReadingPosition(proxy)
@@ -441,28 +439,12 @@ struct PhoneBotView: View {
         .padding(.bottom, -Self.composerOverlap)
     }
 
-    /// The one landing scroll of an entry: the newest row is what the person
-    /// came for, so it runs once per appearance and without animation.
-    private func land(_ proxy: ScrollViewProxy, rows: Int) {
-        let span = BotEntryTrace.begin(.scrollAppear)
-        let start = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
-        proxy.scrollTo(Self.bottomID, anchor: .bottom)
-        didLand = true
-        BotEntryTrace.end(.scrollAppear, span, event: "scroll.onAppear", [
-            "ms": BotEntryTrace.millis(BotEntryTrace.now() - start),
-            "ms_since_tab_tap": BotEntryTrace.msSinceTabEntry ?? "none",
-            "rows": "\(rows)",
-        ])
-    }
-
-    /// A new message follows the bottom. The first content population is
-    /// already placed by the landing scroll, so it is not animated.
+    /// Follow the newest row after the thread has mounted.
     private func scrollForNewRows(_ proxy: ScrollViewProxy, count: Int) {
-        guard didLand else { return }
         let span = BotEntryTrace.begin(.scrollChange)
         let start = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
         withAnimation(.easeOut(duration: 0.18)) {
-            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            proxy.scrollTo(Self.bottomID, anchor: .top)
         }
         BotEntryTrace.end(.scrollChange, span, event: "scroll.onChange", [
             "ms": BotEntryTrace.millis(BotEntryTrace.now() - start),
@@ -475,7 +457,7 @@ struct PhoneBotView: View {
     private func keepReadingPosition(_ proxy: ScrollViewProxy) {
         guard let anchor = earlierAnchor else { return }
         earlierAnchor = nil
-        proxy.scrollTo(anchor, anchor: .top)
+        proxy.scrollTo(anchor, anchor: .bottom)
     }
 
     /// One quiet row above the first visible bubble, in the same muted voice
