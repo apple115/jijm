@@ -301,7 +301,7 @@ func (a *App) resetChatDocuments() {
 func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	a.stashActiveMirror()
 	local := a.ChatMetas()
-	merged, conflicts := core.MergeDocList(a.chatsBaseline, local, remote, chatID, sameChat)
+	merged, conflicts := core.MergeChats(a.chatsBaseline, local, remote)
 	added := a.adoptChatMetas(merged, local)
 	a.chatsVersion = version
 	a.chatsBaseline = cloneChats(remote)

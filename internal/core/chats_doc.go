@@ -140,8 +140,8 @@ func LoadChats(ctx context.Context, docs DocStore) ([]Chat, uint64, error) {
 // read from or written to the document: additions from both instances
 // survive, a deletion applies only to an entry the other side left alone,
 // and a same-id change on both sides resolves to the remote copy. The
-// merged list is written back with the version just read, up to
-// DocSaveRetries times.
+// merged list is written back with the version just read if it differs
+// from the remote list, up to DocSaveRetries times.
 func SaveChats(ctx context.Context, docs DocStore, chats []Chat, version uint64, baseline []Chat) (SaveResult[Chat], error) {
 	local := CloneChats(chats)
 	base := CloneChats(baseline)
@@ -175,12 +175,46 @@ func SaveChats(ctx context.Context, docs DocStore, chats []Chat, version uint64,
 		if readErr != nil {
 			return SaveResult[Chat]{Items: local}, readErr
 		}
-		merged, mergedConflicts := MergeDocList(base, local, remote, ChatID, SameChat)
+		merged, mergedConflicts := MergeChats(base, local, remote)
 		local = merged
 		conflicts += mergedConflicts
+		if SameDocList(merged, remote, ChatID, SameChat) {
+			return SaveResult[Chat]{Version: remoteVersion, Items: remote,
+				Conflicts: conflicts}, nil
+		}
 		base = CloneChats(remote)
 		version = remoteVersion
 	}
+}
+
+// MergeChats merges activity timestamps independently of the other fields.
+// For a chat both sides still have, activity keeps the latest timestamp
+// without creating a conflict with activity or a metadata edit.
+func MergeChats(base, local, remote []Chat) ([]Chat, int) {
+	localActivity := make(map[string]int64, len(local))
+	remoteActivity := make(map[string]int64, len(remote))
+	for _, chat := range local {
+		localActivity[chat.ID] = chat.Updated
+	}
+	for _, chat := range remote {
+		remoteActivity[chat.ID] = chat.Updated
+	}
+	merged, conflicts := MergeDocList(base, local, remote, ChatID, func(a, b Chat) bool {
+		_, inLocal := localActivity[a.ID]
+		_, inRemote := remoteActivity[a.ID]
+		if inLocal && inRemote {
+			a.Updated, b.Updated = 0, 0
+		}
+		return SameChat(a, b)
+	})
+	for i, chat := range merged {
+		localUpdated, inLocal := localActivity[chat.ID]
+		remoteUpdated, inRemote := remoteActivity[chat.ID]
+		if inLocal && inRemote {
+			merged[i].Updated = max(localUpdated, remoteUpdated)
+		}
+	}
+	return merged, conflicts
 }
 
 // ChatID is the identity a chats merge matches entries by.

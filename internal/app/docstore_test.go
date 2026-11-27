@@ -528,3 +528,55 @@ func TestAppSaveChatsMergesRemoteAddition(t *testing.T) {
 		t.Fatalf("a merge conflict must leave a neutral notice: %+v", a.notices)
 	}
 }
+
+func TestChatActivityReconcileKeepsRenameAndLatestActivity(t *testing.T) {
+	ctx := context.Background()
+	store := newMemDocStore()
+	base := []Chat{{ID: "aaaaaaaa", Title: "original", Updated: 100}}
+	version, err := store.DocSet(ctx, ChatsDoc, core.ChatsDocValue{Chats: base}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, posted := appWithDocs(store)
+	a.applyLoadedChats(base, version)
+	a.active().meta.Updated = 300
+
+	remote := []Chat{{ID: "aaaaaaaa", Title: "renamed elsewhere", Updated: 200}}
+	if _, err := store.DocSet(ctx, ChatsDoc, core.ChatsDocValue{Chats: remote}, version); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshChats()
+	waitPost(t, posted)
+	waitPost(t, posted)
+
+	want := Chat{ID: "aaaaaaaa", Title: "renamed elsewhere", Updated: 300}
+	got, _, err := LoadChats(ctx, store)
+	if err != nil || len(got) != 1 || got[0] != want || a.active().meta != want {
+		t.Fatalf("stored chats = %+v, active = %+v, error = %v", got, a.active().meta, err)
+	}
+	for _, n := range a.notices {
+		if strings.Contains(n.text, "冲突项以远端为准") {
+			t.Fatalf("activity and a rename should merge quietly: %+v", a.notices)
+		}
+	}
+}
+
+func TestSaveChatsDoesNotRewriteNewerRemoteActivity(t *testing.T) {
+	ctx := context.Background()
+	store := newMemDocStore()
+	base := []Chat{{ID: "aaaaaaaa", Title: "chat", Updated: 100}}
+	local := []Chat{{ID: "aaaaaaaa", Title: "chat", Updated: 200}}
+	remote := []Chat{{ID: "aaaaaaaa", Title: "chat", Updated: 300}}
+	remoteVersion, err := store.DocSet(ctx, ChatsDoc, core.ChatsDocValue{Chats: remote}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := SaveChats(ctx, store, local, 0, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Conflicts != 0 || result.Version != remoteVersion || !core.SameDocList(result.Items, remote, chatID, sameChat) {
+		t.Fatalf("save result = %+v, want unchanged remote version %d and no conflicts", result, remoteVersion)
+	}
+}
