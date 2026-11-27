@@ -235,7 +235,7 @@ struct TerminalCard: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text(run.terminalID)
-                Text("120×30")
+                Text(run.machine.isEmpty ? run.status.label : run.machine)
                 Spacer(minLength: 0)
                 Text(followTail ? "只读 · 跟随" : "只读")
             }
@@ -404,6 +404,181 @@ struct ToolHostBar: View {
             .foregroundStyle(Theme.faint)
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
+        }
+    }
+}
+
+extension View {
+    func jijmFloatingSurface<S: Shape>(in shape: S) -> some View {
+        background(Theme.field, in: shape)
+            .overlay { shape.stroke(Theme.line, lineWidth: 0.5) }
+            .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
+    }
+}
+
+struct ComposerStopPill: View {
+    let id: String
+    let title: String
+    let onTap: () -> Void
+    let onHold: () -> Void
+    @GestureState private var pressing = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Circle().fill(Theme.signal).frame(width: 6, height: 6)
+            Text(title).foregroundStyle(Theme.text)
+            Label("终止", systemImage: "stop.fill")
+                .foregroundStyle(Theme.danger)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background {
+                    GeometryReader { proxy in
+                        Capsule().fill(Theme.signalSoft)
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(Theme.danger.opacity(0.18))
+                                    .frame(width: pressing ? proxy.size.width : 0)
+                                    .animation(pressing ? .linear(duration: 0.8) : nil, value: pressing)
+                            }
+                    }
+                }
+        }
+        .font(.footnote.weight(.medium))
+        .padding(.horizontal, 11)
+        .frame(minHeight: 44)
+        .jijmFloatingSurface(in: Capsule())
+        .contentShape(Capsule())
+        .gesture(
+            LongPressGesture(minimumDuration: 0.8, maximumDistance: 16)
+                .updating($pressing) { value, state, _ in state = value }
+                .exclusively(before: TapGesture())
+                .onEnded { result in
+                    switch result {
+                    case .first: onHold()
+                    case .second: onTap()
+                    }
+                }
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("中断运行")
+        .accessibilityIdentifier(id)
+        .accessibilityAction { onTap() }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func jijmGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(.clear.interactive(interactive), in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+                .overlay { shape.stroke(Theme.line, lineWidth: 0.5).allowsHitTesting(false) }
+        }
+    }
+}
+
+struct PhoneActionsMenu<Actions: View>: View {
+    let title: String
+    let onDismiss: () -> Void
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Rectangle().fill(.ultraThinMaterial)
+                .overlay { Color.black.opacity(0.08) }
+                .ignoresSafeArea()
+                .onTapGesture(perform: onDismiss)
+                .accessibilityHidden(true)
+
+            VStack(spacing: 0) {
+                HStack {
+                    Text(title).font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                    Spacer()
+                    Button("关闭菜单", systemImage: "xmark", action: onDismiss)
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 44, height: 44)
+                        .buttonStyle(.plain)
+                }
+                .padding(.leading, 14)
+                Divider()
+                actions()
+            }
+            .frame(width: 242)
+            .background(Theme.field, in: RoundedRectangle(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+            .padding(.top, 54)
+            .padding(.trailing, 16)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("phone.actions")
+        .accessibilityAction(.escape, onDismiss)
+    }
+}
+
+struct PhoneMenuAction: View {
+    let title: String
+    let icon: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: icon).foregroundStyle(Theme.muted)
+                    .accessibilityHidden(true)
+            }
+            .font(.callout)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct ChatEngineGlyph: View {
+    let engine: String
+    let name: String
+
+    var body: some View {
+        if engine.lowercased().contains("claude") {
+            Canvas { context, size in
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                var rays = Path()
+                for (index, length) in [0.46, 0.39, 0.48, 0.37, 0.43, 0.39, 0.49, 0.36, 0.42, 0.48, 0.37, 0.44].enumerated() {
+                    let angle = Double(index) * .pi / 6 + .pi / 18
+                    rays.move(to: center)
+                    rays.addLine(to: CGPoint(x: center.x + cos(angle) * size.width * length,
+                                              y: center.y + sin(angle) * size.height * length))
+                }
+                context.stroke(rays, with: .foreground, style: StrokeStyle(lineWidth: 1.35, lineCap: .round))
+            }
+            .frame(width: 13, height: 13)
+            .accessibilityLabel(name.isEmpty ? "Claude Code" : name)
+        } else if !engine.isEmpty {
+            Image(systemName: engine.lowercased().contains("agy") ? "sparkle" : "chevron.left.forwardslash.chevron.right")
+                .accessibilityLabel(name.isEmpty ? engine : name)
+        }
+    }
+}
+
+extension View {
+    func jijmThreadChromeSurface<S: InsettableShape>(
+        in shape: S,
+        fillOpacity: Double = 0.65,
+        shadowOpacity: Double = 0.12
+    ) -> some View {
+        background {
+            shape.fill(.ultraThinMaterial)
+                .overlay { shape.fill(Theme.field.opacity(fillOpacity)) }
+                .overlay { shape.strokeBorder(Theme.line, lineWidth: 0.5) }
+                .shadow(color: .black.opacity(shadowOpacity), radius: 6, y: 3)
+                .allowsHitTesting(false)
         }
     }
 }

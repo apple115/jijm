@@ -1,12 +1,14 @@
 package app
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"jijm/internal/transcript"
 )
 
 const legacyContextSummary = `<analysis>
@@ -30,8 +32,32 @@ Restore the preview.
 Preserve the literal <summary> and </summary> tags in this example.
 </summary>`
 
+const compactContextSummary = `This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
+
+<system-reminder>
+<tools-used-before-summary>Bash, Edit, Read, Skill</tools-used-before-summary>
+</system-reminder>
+
+Summary:
+1. Primary Request and Intent
+
+Restore the preview.
+
+2. Key Technical Concepts
+3. Files and Code Sections
+4. Errors and fixes
+5. Problem Solving
+6. All user messages
+7. Pending Tasks
+8. Current Work
+9. Optional Next Step
+
+The messages before this summary are the most recent messages from before compaction, kept verbatim.`
+
 func TestContextSummaryRecognition(t *testing.T) {
 	partial, _, _ := strings.Cut(legacyContextSummary, "\n3. Files and Code Sections")
+	compactPartial, _, _ := strings.Cut(compactContextSummary, "\n3. Files and Code Sections")
+	preambleOnly, _, _ := strings.Cut(compactContextSummary, "\n2. Key Technical Concepts")
 	cases := []struct {
 		name      string
 		text      string
@@ -45,6 +71,10 @@ func TestContextSummaryRecognition(t *testing.T) {
 		{name: "code example", text: "```xml\n" + legacyContextSummary + "\n```"},
 		{name: "reply after wrapper", text: legacyContextSummary + "\nThe preview is ready."},
 		{name: "missing sections", text: strings.Replace(legacyContextSummary, "\n4. Errors and Fixes", "", 1)},
+		{name: "compaction record", text: compactContextSummary, want: true},
+		{name: "compaction record still streaming", text: compactPartial, streaming: true, want: true},
+		{name: "preamble without sections", text: preambleOnly},
+		{name: "record missing sections", text: strings.Replace(compactContextSummary, "\n6. All user messages", "", 1)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,6 +82,105 @@ func TestContextSummaryRecognition(t *testing.T) {
 				t.Fatalf("isContextSummary = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestHistoryItemsFoldCompactionRecord(t *testing.T) {
+	got := historyItems([]transcript.Item{
+		{UUID: "c1", Role: "user", Text: compactContextSummary, CompactSummary: true},
+		{UUID: "u1", Role: "user", Text: "hello"},
+	})
+	if len(got) != 2 {
+		t.Fatalf("items %+v", got)
+	}
+	if got[0].Kind != ChatAssistant || got[0].Text != compactContextSummary {
+		t.Fatalf("compaction record should be a machine row: %+v", got[0])
+	}
+	if got[1].Kind != ChatUser || got[1].Text != "hello" {
+		t.Fatalf("person's message changed: %+v", got[1])
+	}
+}
+
+func TestBotRowKindFoldsCompactionRecord(t *testing.T) {
+	a, _, _, _ := newChatDocsHarness(t)
+	for _, kind := range []ChatKind{ChatAssistant, ChatUser} {
+		row := chatRow{item: ChatItem{Kind: kind, Text: compactContextSummary}}
+		if got := a.botRowKindOf(row); got != botRowSystem {
+			t.Fatalf("%s row kind = %v, want system", kind, got)
+		}
+	}
+	if got := a.botRowKindOf(chatRow{item: ChatItem{Kind: ChatUser, Text: "hello"}}); got != botRowOutgoing {
+		t.Fatalf("person's message row kind = %v, want outgoing", got)
+	}
+}
+
+func TestBotRowKindFoldsStreamingDraft(t *testing.T) {
+	a, _, chat, _ := newChatDocsHarness(t)
+	partial, _, _ := strings.Cut(legacyContextSummary, "\n3. Files and Code Sections")
+	row := chatRow{item: ChatItem{ID: "as:live", Kind: ChatAssistant, Text: partial}}
+	if got := a.botRowKindOf(row); got != botRowIncoming {
+		t.Fatalf("a draft that never completes is a reply: got %v", got)
+	}
+	chat.stream = &chatStream{live: map[string]bool{"as:live": true}}
+	if got := a.botRowKindOf(row); got != botRowSystem {
+		t.Fatalf("streaming draft row kind = %v, want system", got)
+	}
+}
+
+func TestLiveCompactionRecordFolds(t *testing.T) {
+	a, _, chat, _ := newChatDocsHarness(t)
+	raw, err := json.Marshal(map[string]any{
+		"type":             "user",
+		"uuid":             "compact-1",
+		"isCompactSummary": true,
+		"message":          map[string]any{"role": "user", "content": compactContextSummary},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.applySDKFor(chat, raw)
+	if len(chat.items) != 1 {
+		t.Fatalf("rows %+v", chat.items)
+	}
+	if chat.items[0].Kind != ChatAssistant || chat.items[0].Text != compactContextSummary {
+		t.Fatalf("live compaction record %+v", chat.items[0])
+	}
+	tt := ui.NewTester(a.View, 1100, 960)
+	tt.Frame()
+	if _, ok := tt.Find("上下文摘要"); !ok {
+		t.Fatalf("context summary is missing: %q", tt.Texts())
+	}
+	if tt.HasText("Restore the preview") {
+		t.Fatalf("the record is visible before opening the fold: %q", tt.Texts())
+	}
+}
+
+func TestChatDocOldCompactionUserRowFolds(t *testing.T) {
+	a, svc, chat, _ := newChatDocsHarness(t)
+	if _, err := svc.AppendChatItem(chat.meta.ID, ChatItem{
+		Kind: ChatUser, Time: time.Now(), Text: compactContextSummary,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	a.replayChatDocHistory(chat)
+	waitChatDocPost(t, posted)
+
+	tt := ui.NewTester(a.View, 1100, 960)
+	tt.Frame()
+	if _, ok := tt.Find("上下文摘要"); !ok {
+		t.Fatalf("context summary is missing: %q", tt.Texts())
+	}
+	if tt.HasText("Restore the preview") {
+		t.Fatalf("the record is visible before opening the fold: %q", tt.Texts())
+	}
+	if err := tt.Click("上下文摘要"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Contains(tt.Texts(), compactContextSummary) {
+		t.Fatalf("opening the summary should show its verbatim text: %q", tt.Texts())
 	}
 }
 

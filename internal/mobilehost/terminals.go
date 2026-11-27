@@ -41,6 +41,7 @@ type TerminalsConfig struct {
 	Active  func() (on, cwd string)
 	Shell   string
 	Changed func()
+	Wake    func()
 	Notice  func(string, bool)
 }
 
@@ -700,6 +701,14 @@ func (t *Terminals) changed() {
 	if t.cfg.Changed != nil {
 		t.post(t.cfg.Changed)
 	}
+}
+
+func (t *Terminals) wakePublish() {
+	if t.cfg.Wake != nil {
+		t.cfg.Wake()
+		return
+	}
+	t.changed()
 }
 
 func (t *Terminals) notice(text string, err bool) {

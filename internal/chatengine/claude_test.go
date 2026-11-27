@@ -26,3 +26,20 @@ func TestClaudeProjectsTextAndFinalToTheSameReply(t *testing.T) {
 		t.Fatalf("terminal event = %+v", end)
 	}
 }
+
+func TestClaudeCompactionSummaryBecomesFinalText(t *testing.T) {
+	var events ClaudeEvents
+	for _, frame := range []string{
+		`{"type":"user","uuid":"c1","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context."}}`,
+		`{"type":"user","uuid":"c2","isCompactSummary":true,"message":{"role":"user","content":[{"type":"text","text":"Summary:\n1. Primary Request and Intent"}]}}`,
+	} {
+		got := events.Translate(claude.Message{Type: "event", Event: json.RawMessage(frame)})
+		if len(got) != 1 || got[0].Kind != TextFinal || got[0].Text == "" || got[0].Subagent {
+			t.Fatalf("compaction frame %s = %+v", frame, got)
+		}
+	}
+	plain := events.Translate(claude.Message{Type: "event", Event: json.RawMessage(`{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}`)})
+	if len(plain) != 0 {
+		t.Fatalf("a person's message became a reply: %+v", plain)
+	}
+}

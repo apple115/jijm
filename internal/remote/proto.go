@@ -325,6 +325,24 @@ type ChatImageResult struct {
 	Data      []byte `json:"data"`
 }
 
+// ChatFileResult is one file, directory, image, or candidate list fetched by
+// chat.file for a chat link reference.
+type ChatFileResult struct {
+	Path           string           `json:"path"`
+	Dir            bool             `json:"dir,omitempty"`
+	Entries        []host.FileEntry `json:"entries,omitempty"`
+	Size           int64            `json:"size,omitempty"`
+	Binary         bool             `json:"binary,omitempty"`
+	Truncated      bool             `json:"truncated,omitempty"`
+	Text           string           `json:"text,omitempty"`
+	ImageMediaType string           `json:"image_media_type,omitempty"`
+	ImageWidth     int              `json:"image_width,omitempty"`
+	ImageHeight    int              `json:"image_height,omitempty"`
+	ImageData      []byte           `json:"image_data,omitempty"`
+	Candidates     []string         `json:"candidates,omitempty"`
+	Notice         string           `json:"notice,omitempty"`
+}
+
 // ChatImageUpload is one picture a phone attaches to chat.send. Data is the
 // file as read; encoding/json renders it as base64.
 type ChatImageUpload struct {

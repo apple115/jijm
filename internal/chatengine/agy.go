@@ -62,7 +62,8 @@ type agySession struct {
 	sessionID    string
 	turnID       string
 	stopping     bool
-	replySeq    int
+	turnActivity bool
+	replySeq     int
 	replyActive bool
 	replyBuf    strings.Builder
 	toolStarted map[string]bool
@@ -320,7 +321,7 @@ func (s *agySession) Send(ctx context.Context, turn TurnInput) error {
 		return ErrBusy
 	}
 	sessionID := s.sessionID
-	s.turnID, s.stopping = turn.ID, false
+	s.turnID, s.stopping, s.turnActivity = turn.ID, false, false
 	s.replySeq = 0
 	s.replyActive = false
 	s.replyBuf.Reset()
@@ -361,13 +362,22 @@ func (s *agySession) Send(ctx context.Context, turn TurnInput) error {
 		}
 		_ = json.Unmarshal(msg.Result, &res)
 		status := Completed
+		errText := ""
 		switch strings.ToLower(res.StopReason) {
 		case "cancelled", "canceled":
-			status = Canceled
+			s.mu.Lock()
+			stopping := s.stopping && s.turnID == turn.ID
+			s.mu.Unlock()
+			if stopping {
+				status = Canceled
+			} else {
+				status = Failed
+				errText = "agy cancelled the turn before completion"
+			}
 		case "error":
 			status = Failed
 		}
-		s.endTurn(turn.ID, replyID, status, "")
+		s.endTurn(turn.ID, replyID, status, errText)
 	})
 	if err != nil {
 		s.mu.Lock()
@@ -528,6 +538,7 @@ func (s *agySession) handleUpdate(raw json.RawMessage) {
 			return
 		}
 		s.replyActive = true
+		s.turnActivity = true
 		s.replyBuf.WriteString(chunk.Text)
 		replyID := fmt.Sprintf("as:agy:%s:%d", turnID, s.replySeq)
 		s.mu.Unlock()
@@ -586,7 +597,22 @@ func (s *agySession) handleUpdate(raw json.RawMessage) {
 			endStatus = Failed
 		}
 		s.emit(Event{Kind: ToolEnd, TurnID: turnID, ToolID: u.ToolCallID, Status: endStatus, Data: agyToolOutput(u.Content, u.RawOutput)})
+	default:
+		// Thinking chunks and other ACP session updates (e.g. agent_thought_chunk)
+		// mean the turn is actively progressing even before text or tools appear.
+		s.emitTurnHeartbeat(turnID)
 	}
+}
+
+func (s *agySession) emitTurnHeartbeat(turnID string) {
+	s.mu.Lock()
+	if s.turnID != turnID || s.turnActivity {
+		s.mu.Unlock()
+		return
+	}
+	s.turnActivity = true
+	s.mu.Unlock()
+	s.emit(Event{Kind: TextFlush, TurnID: turnID})
 }
 
 func (s *agySession) markToolStarted(turnID, toolID string) bool {
@@ -602,6 +628,7 @@ func (s *agySession) markToolStarted(turnID, toolID string) bool {
 		return false
 	}
 	s.toolStarted[toolID] = true
+	s.turnActivity = true
 	return true
 }
 
@@ -693,7 +720,7 @@ func (s *agySession) endTurn(turnID, replyID string, status Status, errText stri
 		return
 	}
 	sessionID := s.sessionID
-	s.turnID, s.stopping = "", false
+	s.turnID, s.stopping, s.turnActivity = "", false, false
 	s.toolStarted = nil
 	s.mu.Unlock()
 	s.emit(Event{Kind: TurnEnd, TurnID: turnID, SessionID: sessionID, Status: status, Error: errText})
@@ -717,6 +744,7 @@ func (s *agySession) finished(err error) {
 	if s.turnID == turnID {
 		s.turnID = ""
 		s.stopping = false
+		s.turnActivity = false
 		s.toolStarted = nil
 	}
 	s.mu.Unlock()

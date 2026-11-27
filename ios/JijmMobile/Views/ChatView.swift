@@ -2,6 +2,7 @@ import PhotosUI
 import SwiftUI
 import Textual
 import UIKit
+import UniformTypeIdentifiers
 
 /// The iPad's readable chat column (spec 16.3). A window narrower than the cap
 /// keeps the phone layout exactly as it was.
@@ -12,6 +13,7 @@ enum ChatLayout {
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     let chatID: String
     var columnWidth: CGFloat = ChatLayout.maxColumnWidth
@@ -19,6 +21,12 @@ struct ChatView: View {
     var onSwitchChat: ((String) -> Void)? = nil
 
     @State private var draft = ""
+    @State private var savedDraft = ""
+    @State private var historyIndex: Int?
+    @State private var showComposerOptions = false
+    @State private var showPhotoPicker = false
+    @State private var keyboardVisible = false
+    @State private var showAttachmentFiles = false
     @State private var dictation = ComposerDictation()
     @State private var attachments: [ComposerImage.Attachment] = []
     @State private var preparingCount = 0
@@ -33,6 +41,8 @@ struct ChatView: View {
     @State private var activePicker: ComposerChipKind?
     @State private var composerHeight: CGFloat = 0
     @State private var viewerImage: ChatImageSelection?
+    @State private var linkFileTarget: ChatFileLinkTarget?
+    @State private var linkImageTarget: ChatImageLinkTarget?
     @State private var enlargedMermaid: MermaidDiagramBlock?
     @State private var didLandOnThread = false
     @State private var isSending = false
@@ -54,6 +64,7 @@ struct ChatView: View {
     /// already working, so a mis-tap should not silently end it.
     @State private var showStopConfirm = false
     @State private var showBtwSheet = false
+    @State private var btwReference: String?
     @FocusState private var composerFocused: Bool
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
@@ -65,12 +76,6 @@ struct ChatView: View {
         !model.isThreadLoaded(chatID) && model.isThreadPrewarming(chatID)
     }
     private var threadRevision: Int { model.threadRevision(for: chatID) }
-    private var newestOrchestratorID: String? {
-        messages.last { message in
-            if case .orchestrator = message.kind { return true }
-            return false
-        }?.id
-    }
     private var run: Run? {
         guard let runID = chat?.runID else { return nil }
         return model.run(id: runID, chatID: chatID)
@@ -107,6 +112,9 @@ struct ChatView: View {
             if chat == nil {
                 missingChatState
             } else {
+            if sizeClass == .compact {
+                phoneHeader.zIndex(2)
+            }
             if isRetainedChat {
                 retainedBanner
             }
@@ -134,10 +142,9 @@ struct ChatView: View {
                 // the initial offset only: growing image tiles must not pull a
                 // reader who is browsing history (sizeChanges stays off).
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .contentMargins(.top, sizeClass == .compact ? 48 : 0, for: .scrollContent)
+                .contentMargins(.bottom, isRetainedChat ? 0 : 32, for: .scrollContent)
                 .scrollDismissesKeyboard(.interactively)
-                // A tap in the thread means the person wants to read, so it
-                // dismisses the keyboard; links, buttons and the question
-                // card still receive the same tap.
                 .jijmDismissKeyboardOnTap()
                 .onScrollGeometryChange(for: ThreadGeometry.self) { geometry in
                     ThreadGeometry(
@@ -259,22 +266,15 @@ struct ChatView: View {
                     }
                 }
             }
-
-            // The in-flight send sits directly under the thread, never inside
-            // the lazy stack: inserting a conditional row beside the ForEach
-            // makes iOS 26.5 re-measure the list forever (pegged CPU, empty
-            // accessibility tree) as soon as the send starts.
-            if isSending {
-                sendingRow
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 4)
-            }
+            .padding(.top, sizeClass == .compact ? -48 : 0)
+            .padding(.bottom, isRetainedChat ? 0 : -32)
 
             if !isRetainedChat {
-                if let btw = model.chatBtw(for: chatID), btw.open {
-                    btwBanner(btw)
+                if isSending {
+                    sendingRow.padding(.horizontal, 16).padding(.vertical, 4)
                 }
-                composer
+                if let btw = model.chatBtw(for: chatID), btw.open { btwBanner(btw) }
+                composer.zIndex(1)
             }
             }
         }
@@ -284,6 +284,7 @@ struct ChatView: View {
         .frame(maxWidth: columnWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
+        .jijmObserveKeyboard(isVisible: $keyboardVisible)
         .leadingEdgeBackGesture(isEnabled: activePicker == nil && !composerFocused) {
             dismiss()
         }
@@ -327,8 +328,26 @@ struct ChatView: View {
         }
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar(sizeClass == .compact ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .hostPreviewLinks { model.chatClient(chatID) }
+        .chatLinks(
+            chatID: chatID,
+            projectID: chat?.projectID,
+            client: { model.chatClient(chatID) },
+            onOpenFile: { linkFileTarget = $0 },
+            onOpenImage: { linkImageTarget = $0 }
+        )
+        .sheet(item: $linkFileTarget) { target in
+            ChatFileSheet(link: target)
+                .jijmNoticeBanner()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .fullScreenCover(item: $linkImageTarget) { target in
+            ChatImageLinkViewer(target: target) {
+                linkImageTarget = nil
+            }
+        }
         .fullScreenCover(item: $viewerImage) { selection in
             ChatImageViewer(
                 data: model.chatImages[selection.id],
@@ -374,8 +393,8 @@ struct ChatView: View {
         .onChange(of: chatID) { _, _ in
             dictation.cancel()
         }
-        .sheet(isPresented: $showBtwSheet) {
-            ChatBtwSheet(chatID: chatID)
+        .sheet(isPresented: $showBtwSheet, onDismiss: { btwReference = nil }) {
+            ChatBtwSheet(chatID: chatID, reference: btwReference)
                 .jijmNoticeBanner()
         }
         .task {
@@ -465,6 +484,105 @@ struct ChatView: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
+    }
+
+    private var phoneHeader: some View {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .frame(width: 44, height: 44)
+                    .jijmThreadChromeSurface(in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.back")
+            .accessibilityLabel("返回对话")
+
+            phoneTitle
+                .frame(maxWidth: .infinity)
+
+            NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
+                Image(systemName: "ellipsis")
+                    .frame(width: 44, height: 44)
+                    .jijmThreadChromeSurface(in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isRetainedChat)
+            .accessibilityIdentifier("chat.workbench")
+            .accessibilityLabel("工作区")
+        }
+        .font(.system(size: 16, weight: .medium))
+        .foregroundStyle(Theme.muted)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .background {
+            Rectangle().fill(.ultraThinMaterial).opacity(0.44).allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var phoneTitle: some View {
+        if let switchableChats {
+            Menu {
+                ForEach(switchableChats) { candidate in
+                    Button {
+                        onSwitchChat?(candidate.id)
+                    } label: {
+                        if candidate.id == chatID {
+                            Label(candidate.title, systemImage: "checkmark")
+                        } else {
+                            Text(candidate.title)
+                        }
+                    }
+                }
+            } label: {
+                phoneTitleSurface
+            }
+            .accessibilityIdentifier("chat.title")
+        } else {
+            phoneTitleSurface.accessibilityIdentifier("chat.title")
+        }
+    }
+
+    private var phoneTitleSurface: some View {
+        let settings = model.chatSettings[chatID]
+        let status: (Color, String) = {
+            if isRetainedChat || chat?.hostOnline == false { return (Theme.faint, "离线") }
+            if chat?.needsAnswer == true || chat?.needsApproval == true || chat?.status == .blocked {
+                return (Theme.warn, "待处理")
+            }
+            if model.loadedChatTurnRunning(chatID) || chat?.status == .running {
+                return (Theme.signal, "运行中")
+            }
+            return chat?.status == .done ? (Theme.ok, "已完成") : (Theme.faint, "空闲")
+        }()
+        return VStack(spacing: 3) {
+            Text(chat?.title ?? "对话")
+                .font(.headline)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+            HStack(spacing: 4) {
+                Circle().fill(status.0).frame(width: 6, height: 6)
+                    .accessibilityLabel(status.1)
+                Image(systemName: "folder")
+                Text(chat?.project ?? "").lineLimit(1)
+                if let settings {
+                    let modelName = settings.modelName.lowercased()
+                    let engine = settings.engine.isEmpty
+                        && ["sonnet", "opus", "haiku", "claude"].contains(where: modelName.contains)
+                        ? "claude" : settings.engine
+                    ChatEngineGlyph(engine: engine, name: settings.engineName).padding(.leading, 4)
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(Theme.muted)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 46)
+        .jijmFloatingSurface(in: Capsule())
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -781,23 +899,30 @@ struct ChatView: View {
 
         case .orchestrator(let text):
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text("编排器")
-                        .font(Theme.mono(10))
-                        .foregroundStyle(Theme.faint)
-
-                    if chat?.status == .running, message.id == newestOrchestratorID {
-                        Text("运行中")
-                            .font(Theme.text(10, weight: .semibold))
-                            .foregroundStyle(Theme.signal)
-                    }
-                }
+                Text("编排器")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
 
                 MermaidMarkdownText(
                     markdown: text,
                     accessibilityIdentifier: message.accessibilityID ?? "chat.message.orchestrator",
+                    bodyFont: .body,
                     onOpenDiagram: { enlargedMermaid = $0 }
                 )
+
+                if !isRetainedChat, !text.isEmpty {
+                    Menu {
+                        Button("针对这条 /btw 追问", systemImage: "text.bubble") {
+                            btwReference = String(text.prefix(4_000))
+                            showBtwSheet = true
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(Theme.faint)
+                            .frame(width: 44, height: 28)
+                    }
+                    .accessibilityLabel("回复操作")
+                }
 
                 if !message.images.isEmpty {
                     ChatImageStrip(
@@ -895,7 +1020,7 @@ struct ChatView: View {
                             .textual.inlineStyle(MarkdownStyle.inline)
                             .textual.textSelection(.enabled)
                             .textual.copyAllText(text)
-                            .font(Theme.text(13))
+                            .font(.body)
                             .lineSpacing(3)
                             .foregroundStyle(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
@@ -917,6 +1042,19 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+        .contextMenu {
+            if !isRetainedChat, !text.isEmpty {
+                Button("填入输入框重编", systemImage: "pencil") {
+                    historyIndex = nil
+                    savedDraft = ""
+                    draft = text
+                    composerFocused = true
+                }
+            }
+            if !text.isEmpty {
+                Button("复制", systemImage: "document.on.document") { UIPasteboard.general.string = text }
+            }
+        }
     }
 
     /// The phone's honest progress under a sent bubble. Only a failed or
@@ -963,13 +1101,8 @@ struct ChatView: View {
     // MARK: - Composer
 
     private var composer: some View {
-        VStack(spacing: 0) {
-            Hairline()
-
-            chipsRow
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-
+        VStack(spacing: 6) {
+            if sizeClass != .compact || showComposerOptions { chipsRow.padding(.horizontal, 16) }
             if !attachments.isEmpty || preparingCount > 0 || attachmentError != nil {
                 ComposerAttachmentStrip(
                     attachments: attachments,
@@ -979,104 +1112,127 @@ struct ChatView: View {
                     onRemove: removeAttachment
                 )
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
+            }
+
+            if let historyIndex {
+                HStack(spacing: 6) {
+                    Text("历史 \(historyIndex + 1) / \(historyPrompts.count)")
+                    if !savedDraft.isEmpty { Text("· 已暂存草稿").foregroundStyle(Theme.muted) }
+                    Button("恢复草稿", systemImage: "xmark", action: restoreDraft)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .padding(.leading, 4)
+                }
+                .font(.footnote)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .jijmThreadChromeSurface(in: Capsule())
+                .accessibilityIdentifier("chat.composer.history")
+            }
+
+            if model.loadedChatTurnRunning(chatID) {
+                ComposerStopPill(id: "chat.composer.stop", title: "编排器运行中") {
+                    showStopConfirm = true
+                } onHold: {
+                    Task { await model.interruptChat(chatID: chatID) }
+                }
             }
 
             ComposerDictationStatus(dictation: dictation, idPrefix: "chat.composer")
                 .padding(.horizontal, 16)
 
-            HStack(alignment: .bottom, spacing: 6) {
-                ComposerTextView(
-                    text: $draft,
-                    placeholder: model.composerPlaceholder(chatID: chatID),
-                    isFocused: $composerFocused,
-                    onPasteImages: { sources in
-                        Task { await addPastedImages(sources) }
-                    },
-                    onSend: sendDraft,
-                    identifier: "chat.composer.field",
-                    accessibilityLabel: "回复编排器",
-                    isEditable: !dictation.isActive
-                )
-                .frame(minHeight: 40)
-
-                ComposerAttachButton(
-                    selection: $photoPickerItems,
-                    maxSelectionCount: ComposerImage.maxCount - attachmentCount,
-                    isEnabled: canAttach && !dictation.isActive,
-                    identifier: "chat.composer.attach"
-                )
-                .padding(.bottom, 6)
-
-                ComposerDictationButton(
-                    draft: $draft,
-                    dictation: dictation,
-                    idPrefix: "chat.composer",
-                    isEnabled: !isSending
-                )
-
-                if model.loadedChatTurnRunning(chatID) {
-                    Button {
-                        showStopConfirm = true
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .fill(Theme.raise)
-                                .frame(width: 28, height: 28)
-
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Theme.danger)
+            HStack(alignment: .bottom, spacing: 7) {
+                Menu {
+                    Button("照片", systemImage: "photo") { showPhotoPicker = true }
+                        .disabled(!canAttach || dictation.isActive)
+                    Button("文件", systemImage: "doc") { showAttachmentFiles = true }
+                        .disabled(!canAttach || dictation.isActive)
+                    if UIPasteboard.general.hasImages {
+                        Button("粘贴截图", systemImage: "clipboard") {
+                            let sources = (UIPasteboard.general.images ?? []).compactMap { $0.pngData() }
+                            Task { await addPastedImages(sources) }
                         }
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
+                        .disabled(!canAttach || dictation.isActive)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.composer.stop")
-                    .accessibilityLabel("中断运行")
-                    .padding(.bottom, 4)
-                } else {
-                    Button(action: sendDraft) {
-                        ZStack {
-                            Circle()
-                                .fill(Theme.accent.opacity(canSend ? 1 : 0.32))
-                                .frame(width: 28, height: 28)
-
-                            if isSending {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .tint(Theme.onPrimary)
-                            } else {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(Theme.onPrimary)
+                    Button("对话配置", systemImage: "slider.horizontal.3") {
+                        KeyboardDismiss.resign()
+                        showComposerOptions.toggle()
+                    }
+                    if !historyPrompts.isEmpty {
+                        Menu("最近输入", systemImage: "clock.arrow.circlepath") {
+                            ForEach(Array(historyPrompts.prefix(12).enumerated()), id: \.offset) { index, text in
+                                Button(text) { selectHistory(index) }
                             }
                         }
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(PressScaleStyle())
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17))
+                        .frame(width: 36, height: 36)
+                        .jijmThreadChromeSurface(in: Circle())
+                        .frame(width: 44, height: 44)
+                }
+                .foregroundStyle(Theme.text)
+                .accessibilityIdentifier("chat.composer.attach")
+                .accessibilityLabel("附件与配置")
+
+                HStack(alignment: .bottom, spacing: 0) {
+                    ComposerTextView(
+                        text: $draft,
+                        placeholder: model.composerPlaceholder(chatID: chatID),
+                        isFocused: $composerFocused,
+                        onPasteImages: { sources in
+                            Task { await addPastedImages(sources) }
+                        },
+                        onSend: sendDraft,
+                        identifier: "chat.composer.field",
+                        accessibilityLabel: "回复编排器",
+                        isEditable: !dictation.isActive,
+                        onHistorySwipe: handleHistorySwipe,
+                        allowsMultilineHistorySwipe: historyIndex != nil
+                    )
+                    ComposerDictationButton(
+                        draft: $draft,
+                        dictation: dictation,
+                        idPrefix: "chat.composer",
+                        isEnabled: !isSending
+                    )
+                }
+                .jijmThreadChromeSurface(in: Capsule(), fillOpacity: 0.84)
+
+                if !keyboardVisible, !composerFocused, canSend || isSending {
+                    Button(action: sendDraft) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.onPrimary)
+                            .frame(width: 36, height: 36)
+                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
                     .disabled(!canSend)
                     .accessibilityIdentifier("chat.composer.send")
-                    .accessibilityLabel(isSending ? "正在发送" : "发送")
-                    .padding(.bottom, 4)
+                    .accessibilityLabel("发送")
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Theme.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Theme.line, lineWidth: 1)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 10)
+            .padding(.bottom, 7)
         }
-        // A native alert, not .confirmationDialog: on iOS 26.5 the dialog
-        // modifier on this screen reproducibly parks SwiftUI in a layout
-        // feedback loop (99% CPU, empty accessibility tree), while the alert
-        // presents the same title, copy and destructive button.
+        .padding(.top, 5)
+        .background {
+            Rectangle().fill(.ultraThinMaterial).opacity(0.44).allowsHitTesting(false)
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoPickerItems,
+                      maxSelectionCount: max(1, ComposerImage.maxCount - attachmentCount), matching: .images)
+        .fileImporter(isPresented: $showAttachmentFiles, allowedContentTypes: [.image]) { result in
+            if let url = try? result.get() {
+                let accessible = url.startAccessingSecurityScopedResource()
+                defer { if accessible { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url) {
+                    Task { await addPastedImages([data]) }
+                }
+            }
+        }
         .alert("中断这次运行？", isPresented: $showStopConfirm) {
             Button("中断运行", role: .destructive) {
                 Task { await model.interruptChat(chatID: chatID) }
@@ -1085,14 +1241,46 @@ struct ChatView: View {
         } message: {
             Text("host 上正在运行的这一轮会被中断。")
         }
-        .background(Theme.background)
         .background {
             GeometryReader { proxy in
-                Color.clear.preference(
-                    key: ComposerHeightPreferenceKey.self,
-                    value: proxy.size.height
-                )
+                Color.clear.preference(key: ComposerHeightPreferenceKey.self, value: proxy.size.height)
             }
+        }
+    }
+
+    private var historyPrompts: [String] {
+        messages.reversed().compactMap {
+            if case .user(let text) = $0.kind, !text.isEmpty { return text }
+            return nil
+        }
+    }
+
+    private func selectHistory(_ index: Int) {
+        let history = historyPrompts
+        guard history.indices.contains(index) else {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            return
+        }
+        if historyIndex == nil { savedDraft = draft }
+        historyIndex = index
+        draft = history[index]
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    private func restoreDraft() {
+        guard historyIndex != nil else { return }
+        draft = savedDraft
+        savedDraft = ""
+        historyIndex = nil
+    }
+
+    private func handleHistorySwipe(_ older: Bool) {
+        if older {
+            selectHistory((historyIndex ?? -1) + 1)
+        } else if let historyIndex {
+            if historyIndex == 0 { restoreDraft() } else { selectHistory(historyIndex - 1) }
+        } else if draft.isEmpty {
+            composerFocused = false
         }
     }
 
@@ -1314,6 +1502,8 @@ struct ChatView: View {
             isSending = false
             if sent {
                 draft = ""
+                historyIndex = nil
+                savedDraft = ""
                 attachments = []
                 attachmentError = nil
                 composerFocused = false
@@ -1390,155 +1580,7 @@ enum ThreadScroll {
 
 // MARK: - Thread pieces
 
-/// Identifies one picture for the full-screen viewer.
-private struct ChatImageSelection: Identifiable {
-    let chatID: String
-    let itemID: String
-    let index: Int
-    let count: Int
-    let name: String
-
-    var id: String {
-        AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: index)
-    }
-}
-
-/// Black full-screen viewer. The picture is sized to its fit rect so taps on
-/// the blank area around it reach the dismissing backdrop while taps on the
-/// picture itself do nothing.
-private struct ChatImageViewer: View {
-    let data: Data?
-    let name: String
-    let position: Int
-    let count: Int
-    let onClose: () -> Void
-
-    private var image: UIImage? {
-        data.flatMap(UIImage.init(data:))
-    }
-
-    private var showsCounter: Bool {
-        count > 1 && position >= 1 && position <= count
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack {
-                Color.black
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: onClose)
-                    .accessibilityIdentifier("chat.image.viewer.backdrop")
-                    .accessibilityLabel("关闭图片")
-                    .accessibilityAddTraits(.isButton)
-
-                if let image {
-                    let size = fittedSize(
-                        image.size,
-                        in: CGSize(
-                            width: max(proxy.size.width - 24, 1),
-                            height: max(proxy.size.height - 112, 1)
-                        )
-                    )
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: size.width, height: size.height)
-                        .contentShape(Rectangle())
-                        // Consume taps on the picture so the backdrop below
-                        // does not treat them as a dismissal.
-                        .onTapGesture {}
-                        .accessibilityIdentifier("chat.image.viewer.image")
-                        .accessibilityLabel(name.isEmpty ? "图片" : name)
-                }
-            }
-            .overlay(alignment: .top) { topBar }
-            .overlay(alignment: .bottom) {
-                if showsCounter {
-                    counterBar
-                }
-            }
-        }
-        .background(Color.black.ignoresSafeArea())
-        .statusBarHidden(true)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.image.viewer")
-    }
-
-    private var topBar: some View {
-        HStack(spacing: 10) {
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.16), in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(PressScaleStyle())
-            .accessibilityIdentifier("chat.image.viewer.close")
-            .accessibilityLabel("关闭图片")
-
-            Text(name.isEmpty ? "图片" : name)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .accessibilityLabel(name.isEmpty ? "图片" : name)
-
-            Spacer(minLength: 8)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 52)
-        .background(ViewerBarBackground(edge: .top))
-    }
-
-    private var counterBar: some View {
-        Text("\(position) / \(count)")
-            .font(.system(size: 11, weight: .medium))
-            .monospacedDigit()
-            .foregroundStyle(.white.opacity(0.94))
-            .frame(maxWidth: .infinity)
-            .frame(height: 40)
-            .background(ViewerBarBackground(edge: .bottom))
-            .accessibilityIdentifier("chat.image.viewer.counter")
-            .accessibilityLabel("第 \(position) 张，共 \(count) 张")
-    }
-
-    private func fittedSize(_ imageSize: CGSize, in available: CGSize) -> CGSize {
-        guard imageSize.width > 0, imageSize.height > 0 else { return available }
-        let scale = min(available.width / imageSize.width, available.height / imageSize.height)
-        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
-    }
-}
-
-private struct ViewerBarBackground: View {
-    enum Edge {
-        case top
-        case bottom
-    }
-
-    let edge: Edge
-
-    var body: some View {
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-
-            LinearGradient(
-                colors: edge == .top
-                    ? [Color.black.opacity(0.42), Color.black.opacity(0.12)]
-                    : [Color.black.opacity(0.12), Color.black.opacity(0.42)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .environment(\.colorScheme, .dark)
-        .ignoresSafeArea(edges: edge == .top ? .top : .bottom)
-    }
-}
-
-private struct PressScaleStyle: ButtonStyle {
+struct PressScaleStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.92 : 1)
@@ -2648,6 +2690,7 @@ private struct ChatBtwSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let chatID: String
+    var reference: String? = nil
 
     @State private var followUp = ""
     @State private var isSending = false
@@ -2688,6 +2731,16 @@ private struct ChatBtwSheet: View {
                 }
 
                 Hairline()
+
+                if let reference {
+                    Label(reference, systemImage: "quote.opening")
+                        .font(.footnote)
+                        .lineLimit(2)
+                        .foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 8)
+                }
 
                 HStack(alignment: .bottom, spacing: 8) {
                     TextField("继续追问 /btw…", text: $followUp, axis: .vertical)
@@ -2812,7 +2865,8 @@ private struct ChatBtwSheet: View {
         }
         isSending = true
         Task {
-            let sent = await model.sendChatBtw(chatID: chatID, text: text)
+            let question = reference.map { "针对下列回复：\n\($0)\n\n问题：\(text)" } ?? text
+            let sent = await model.sendChatBtw(chatID: chatID, text: question)
             isSending = false
             if sent {
                 followUp = ""

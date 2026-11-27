@@ -860,6 +860,10 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 		a.parkedEventRow(c, item, ev)
 		return
 	}
+	if isContextSummary(item.Text, false) {
+		machineGuide(c, func() { a.contextSummaryRow(c, item) })
+		return
+	}
 	t := c.Theme()
 	ui.Column(c).FillWidth().Children(func() {
 		// The person's turn is a card of washi laid on the page: the column's

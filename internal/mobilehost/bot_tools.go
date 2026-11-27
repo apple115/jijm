@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,6 +28,7 @@ import (
 
 const (
 	botOpProjectBoard  = "project_board"
+	botOpChatList      = "chat_list"
 	botOpChatRead      = "chat_read"
 	botOpChatNew       = "chat_new"
 	botOpChatSend      = "chat_send"
@@ -42,6 +44,8 @@ const (
 )
 
 const (
+	botToolChatListDefaultLimit = 50
+	botToolChatListMaxLimit     = 200
 	botToolChatReadDefaultLimit = 20
 	botToolChatReadMaxLimit     = 200
 	botToolMemoryDefaultLimit   = 20
@@ -115,6 +119,8 @@ func (t *BotTools) Handle(ctx context.Context, botChatID, op string, args json.R
 	switch op {
 	case botOpProjectBoard:
 		return t.projectBoard(scope, args)
+	case botOpChatList:
+		return t.chatList(scope, args)
 	case botOpChatRead:
 		return t.chatRead(scope, args)
 	case botOpChatNew:
@@ -455,6 +461,105 @@ func (t *BotTools) projectBoard(scope botToolScope, args json.RawMessage) (any, 
 		out.Terminals = t.cfg.Terminals(scope.ProjectID)
 	}
 	return out, nil
+}
+
+type botToolChatListItem struct {
+	ChatID     string `json:"chat_id"`
+	Title      string `json:"title"`
+	Role       string `json:"role"`
+	BotID      string `json:"bot_id,omitempty"`
+	Archived   bool   `json:"archived,omitempty"`
+	Running    bool   `json:"running"`
+	Waiting    bool   `json:"waiting"`
+	WaitKind   string `json:"wait_kind,omitempty"`
+	Status     string `json:"status"`
+	Turns      int    `json:"turns"`
+	LastActive string `json:"last_active,omitempty"`
+}
+
+type botToolChatListResult struct {
+	ProjectID   string                `json:"project_id"`
+	ProjectName string                `json:"project_name,omitempty"`
+	Total       int                   `json:"total"`
+	Offset      int                   `json:"offset"`
+	Limit       int                   `json:"limit"`
+	HasMore     bool                  `json:"has_more"`
+	Chats       []botToolChatListItem `json:"chats"`
+}
+
+func (t *BotTools) chatList(scope botToolScope, raw json.RawMessage) (any, error) {
+	var args struct {
+		IncludeArchived bool `json:"include_archived"`
+		Limit           int  `json:"limit"`
+		Offset          int  `json:"offset"`
+	}
+	if err := decodeBotToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if args.Offset < 0 {
+		args.Offset = 0
+	}
+	args.Limit = normalizeBotToolLimit(args.Limit, botToolChatListDefaultLimit, botToolChatListMaxLimit)
+
+	metas := t.docs.ChatList()
+	boardRuns := t.boardRuns(t.runs())
+	type rankedChat struct {
+		item      botToolChatListItem
+		updatedMS int64
+	}
+	matched := make([]rankedChat, 0, len(metas))
+	for _, meta := range metas {
+		if strings.TrimSpace(meta.ProjectID) != scope.ProjectID {
+			continue
+		}
+		archived := meta.ArchivedAt > 0
+		if archived && !args.IncludeArchived {
+			continue
+		}
+		board := t.boardChat(meta)
+		activity := meta.Updated
+		if activity == 0 {
+			activity = meta.Created * 1000
+		}
+		matched = append(matched, rankedChat{
+			item: botToolChatListItem{
+				ChatID:     meta.ID,
+				Title:      meta.Title,
+				Role:       core.ChatRoleOf(meta),
+				BotID:      strings.TrimSpace(meta.BotID),
+				Archived:   archived,
+				Running:    board.Running,
+				Waiting:    board.Waiting,
+				WaitKind:   board.WaitKind,
+				Status:     core.ChatStatusSubtitle(board, boardRuns),
+				Turns:      board.Turns,
+				LastActive: botToolMillis(activity),
+			},
+			updatedMS: activity,
+		})
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].updatedMS != matched[j].updatedMS {
+			return matched[i].updatedMS > matched[j].updatedMS
+		}
+		return matched[i].item.ChatID < matched[j].item.ChatID
+	})
+	total := len(matched)
+	start := min(args.Offset, total)
+	end := min(start+args.Limit, total)
+	chats := make([]botToolChatListItem, 0, end-start)
+	for _, entry := range matched[start:end] {
+		chats = append(chats, entry.item)
+	}
+	return botToolChatListResult{
+		ProjectID:   scope.ProjectID,
+		ProjectName: scope.Project.Name,
+		Total:       total,
+		Offset:      start,
+		Limit:       args.Limit,
+		HasMore:     end < total,
+		Chats:       chats,
+	}, nil
 }
 
 type botToolChatMessage struct {

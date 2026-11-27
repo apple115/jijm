@@ -502,6 +502,16 @@ func historyItems(items []transcript.Item) []ChatItem {
 				Time:   it.Time,
 			})
 			lastUser, lastUserUUID = len(out)-1, it.UUID
+		case it.Text != "" && it.CompactSummary:
+			lastUser = -1
+			seq := textSeq[it.UUID]
+			textSeq[it.UUID]++
+			out = append(out, ChatItem{
+				ID:   fmt.Sprintf("%s%s:%d", historyAssistantPrefix, it.UUID, seq),
+				Kind: ChatAssistant,
+				Text: it.Text,
+				Time: it.Time,
+			})
 		case it.Text != "" && it.Role == "user":
 			// Text arriving after its message's images fills the image
 			// bubble rather than opening a second one.

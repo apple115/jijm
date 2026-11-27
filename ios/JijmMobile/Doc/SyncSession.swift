@@ -43,6 +43,9 @@ actor SyncSession {
     /// Host vectors learned during this session, keyed by document. Used to
     /// push restored adoption items before the connection goes idle.
     private var hostVVByDoc: [String: VV] = [:]
+    /// Settled host vectors from the last completed full session, read by
+    /// `SyncCoordinator` to enable incremental pushes while connected.
+    private(set) var completedHostVVs: [String: VV]?
     /// Documents this session may offer to the paired host. Nil keeps the
     /// legacy unscoped exchange. Pulls and imports stay unfiltered: a host's
     /// first snapshot may arrive before the workspace row names it.
@@ -80,6 +83,73 @@ actor SyncSession {
             rerunRequested = false
             await performSession()
         } while rerunRequested
+    }
+
+    /// Fast-path incremental push for documents modified locally while the
+    /// connection is already ready. Returns the updated host VVs on success,
+    /// or `nil` when a full `SyncSession` handshake is required (e.g. missing
+    /// `hostVV`, unadopted workspace, or transport failure).
+    func pushDirtyDocuments(
+        _ docIDs: Set<String>,
+        knownHostVVs: [String: VV]
+    ) async -> [String: VV]? {
+        guard !workspaceID.isEmpty,
+              !docIDs.isEmpty,
+              docs.workspaceID == workspaceID else {
+            return nil
+        }
+        defer { _ = docs.flushChatIndex() }
+
+        reassembler = SyncChunkReassembler()
+        uploadingBlobIDs = []
+        do {
+            if let hostID, !hostID.isEmpty {
+                outboundDocIDs = Set(try docs.syncDocumentIDs(forHost: hostID))
+            } else {
+                outboundDocIDs = nil
+            }
+            let ordered = docIDs.sorted { left, right in
+                let leftFirst = left == LocalDocs.syncWorkspaceDocID
+                let rightFirst = right == LocalDocs.syncWorkspaceDocID
+                if leftFirst != rightFirst { return leftFirst }
+                return left < right
+            }
+            var updated = knownHostVVs
+            var pushedAny = false
+            for docID in ordered {
+                guard isOutboundInScope(docID) else { continue }
+                guard let hostVV = updated[docID] else {
+                    return nil
+                }
+                if let chatID = LocalDocs.syncChatID(docID),
+                   let blobClient = transport as? any BlobClient {
+                    await uploadQueuedBlobs(chatIDs: [chatID], client: blobClient)
+                }
+                if let ackVV = try await pushLocalOps(docID: docID, hostVV: hostVV) {
+                    updated[docID] = ackVV
+                }
+                pushedAny = true
+            }
+            if pushedAny {
+                NotificationCenter.default.post(
+                    name: .jijmSyncSessionCompleted,
+                    object: nil,
+                    userInfo: [
+                        "workspaceID": workspaceID,
+                        "hostID": hostID ?? "",
+                    ]
+                )
+            }
+            return updated
+        } catch let error as JijmClientError {
+            handle(error)
+            return nil
+        } catch {
+            ConnectionLog.shared.error(
+                "incremental sync push error=\(String(describing: error))"
+            )
+            return nil
+        }
     }
 
     // MARK: - Session
@@ -122,6 +192,9 @@ actor SyncSession {
             var skipped = Set<String>()
             if adopting {
                 try await adopt(plan: plan)
+                if let workspacePlan = plan.docs.first(where: { $0.doc == LocalDocs.syncWorkspaceDocID }) {
+                    hostVVByDoc[LocalDocs.syncWorkspaceDocID] = workspacePlan.vv
+                }
                 skipped.insert(LocalDocs.syncWorkspaceDocID)
             }
 
@@ -161,6 +234,7 @@ actor SyncSession {
                 }
             }
             await transferBlobs()
+            completedHostVVs = hostVVByDoc
             ConnectionLog.shared.info(
                 "sync session complete workspace=\(workspaceID) docs=\(plan.docs.count) adopted=\(adopting)"
             )
@@ -485,7 +559,7 @@ actor SyncSession {
             return
         }
         let fetched = await fetchMissingBlobs(hostKey: hostKey, client: client)
-        await uploadQueuedBlobs(hostKey: hostKey, client: client)
+        await uploadQueuedBlobs(chatIDs: boundChatIDs(hostKey: hostKey), client: client)
         if fetched > 0 {
             NotificationCenter.default.post(
                 name: .jijmSyncSessionFetchedBlobs,
@@ -544,11 +618,11 @@ actor SyncSession {
     /// uploads them. This is the deterministic path for an image queued while
     /// the host was offline, even if `blob.wanted` was missed.
     private func uploadQueuedBlobs(
-        hostKey: String,
+        chatIDs: [String],
         client: any BlobClient
     ) async {
         let ids = docs.indexedPendingBlobIDs(
-            forChatIDs: boundChatIDs(hostKey: hostKey)
+            forChatIDs: chatIDs
         ).sorted()
         var index = 0
         while index < ids.count {
@@ -718,6 +792,9 @@ actor SyncCoordinator {
 
     private var running = false
     private var queued = false
+    private var needsFullSync = true
+    private var dirtyDocIDs: Set<String> = []
+    private var hostVVByDoc: [String: VV] = [:]
     /// A legacy link cannot gain a workspace id without re-pairing, and a
     /// re-pairing installs a fresh coordinator. Warn once per coordinator
     /// instead of covering the chat title on every reconnect.
@@ -738,7 +815,28 @@ actor SyncCoordinator {
     /// Called from the app model on every ready state. Fire-and-forget so the
     /// event loop is never blocked by a sync session.
     nonisolated func connectionBecameReady() {
-        Task { await self.runLoop() }
+        Task { await self.enqueueFullSync() }
+    }
+
+    /// Called after a local document write while connected so newly appended
+    /// ops push immediately instead of waiting for the next reconnect.
+    nonisolated func localDocsDidChange(docIDs: Set<String>? = nil) {
+        Task { await self.enqueueLocalChange(docIDs: docIDs) }
+    }
+
+    private func enqueueFullSync() async {
+        needsFullSync = true
+        hostVVByDoc.removeAll()
+        await runLoop()
+    }
+
+    private func enqueueLocalChange(docIDs: Set<String>?) async {
+        if let docIDs, !docIDs.isEmpty {
+            dirtyDocIDs.formUnion(docIDs)
+        } else {
+            needsFullSync = true
+        }
+        await runLoop()
     }
 
     /// Internal so tests can await one ready-state pass deterministically.
@@ -771,6 +869,23 @@ actor SyncCoordinator {
             hostID: pairing.hostKey,
             onNotice: onNotice
         )
+        let shouldRunFull = needsFullSync || hostVVByDoc.isEmpty || dirtyDocIDs.isEmpty
+        if !shouldRunFull {
+            let batch = dirtyDocIDs
+            dirtyDocIDs.removeAll()
+            if let updated = await session.pushDirtyDocuments(
+                batch,
+                knownHostVVs: hostVVByDoc
+            ) {
+                hostVVByDoc = updated
+                return
+            }
+        }
+        needsFullSync = false
+        dirtyDocIDs.removeAll()
         await session.run()
+        if let settled = await session.completedHostVVs {
+            hostVVByDoc = settled
+        }
     }
 }

@@ -246,7 +246,7 @@ func toolGroupStatus(tools []ChatItem) (running, failed, unknown bool) {
 func chatFoldKeys(items []ChatItem) map[string]bool {
 	keys := make(map[string]bool)
 	for _, item := range items {
-		if !item.Subagent && (item.Kind == ChatTool || (item.Kind == ChatAssistant && isContextSummary(item.Text, false))) {
+		if !item.Subagent && (item.Kind == ChatTool || isContextSummary(item.Text, false)) {
 			keys[item.ID] = true
 		}
 	}

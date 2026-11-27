@@ -712,6 +712,45 @@ final class SyncSessionTests: XCTestCase {
         XCTAssertEqual(peerWarm.blobs[uploadBlobID], uploadBytes, "waiting_blob uploaded via index")
     }
 
+    func testIncrementalSyncOnLocalDocsDidChangePushesWithoutFullHello() async throws {
+        let host = try makeDocs("inc-host")
+        let client = try makeDocs("inc-client")
+        try host.upsertChat(id: "bot-1", title: "Bot", hostID: "pairing-host-0001")
+        try host.appendChatItem("bot-1", id: "h1", kind: "assistant", text: "ready")
+
+        let peer = FakeSyncPeer(docs: host)
+        peer.hostKey = "pairing-host-0001"
+        let pairing = makePairing(workspaceID: host.workspaceID)
+
+        let coordinator = SyncCoordinator(
+            transport: peer,
+            docs: client,
+            currentPairing: { pairing },
+            onNotice: { _ in }
+        )
+
+        // Initial connection ready runs a full handshake.
+        await coordinator.runLoop()
+        XCTAssertEqual(peer.helloCallCount, 1)
+
+        // Appending a bot message locally while connected triggers an incremental
+        // push without repeating sync.hello.
+        try client.appendChatItem("bot-1", id: "p1", kind: "user", text: "hello bot")
+        coordinator.localDocsDidChange(docIDs: ["chat-bot-1", LocalDocs.syncWorkspaceDocID])
+
+        // Wait briefly for the fire-and-forget Task to settle on the coordinator.
+        for _ in 0..<40 {
+            if (try? host.loadChatItems("bot-1").contains(where: { $0.id == "p1" })) == true {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let hostItems = try host.loadChatItems("bot-1")
+        XCTAssertTrue(hostItems.contains(where: { $0.id == "p1" && $0.text == "hello bot" }))
+        XCTAssertEqual(peer.helloCallCount, 1, "incremental push must not re-run full hello")
+    }
+
     // MARK: - Helpers
 
     private func makeDocs(_ label: String) throws -> LocalDocs {
@@ -750,6 +789,7 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
     private var activeCalls = 0
     private var maxActiveCalls = 0
     private var calls = 0
+    private var helloCalls = 0
     private var chunksSent = 0
     private var chunksReceived = 0
     private var helloDocsValue: [String: VV] = [:]
@@ -774,6 +814,12 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return calls
+    }
+
+    var helloCallCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return helloCalls
     }
 
     var maxConcurrentCalls: Int {
@@ -856,6 +902,9 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
     private func handle(_ message: SyncMessage) throws -> [SyncMessage] {
         switch message.type {
         case SyncMessageType.hello:
+            lock.lock()
+            helloCalls += 1
+            lock.unlock()
             return [try handleHello(message)]
         case SyncMessageType.pull:
             return try chunkIfNeeded(handlePull(message))

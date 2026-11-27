@@ -48,6 +48,7 @@ type FrameStream struct {
 	gotResize    bool
 	exitCode     *int
 	errText      string
+	wake         func()
 
 	done      chan struct{}
 	endOnce   sync.Once
@@ -100,6 +101,19 @@ func (s *FrameStream) Size() (cols, rows int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cols, s.rows
+}
+
+// SetWakeHook registers fn to be invoked off-lock whenever new bytes, a remote
+// size notification, or stream completion becomes available to Frame().
+func (s *FrameStream) SetWakeHook(fn func()) {
+	s.mu.Lock()
+	s.wake = fn
+	shouldWake := fn != nil && !s.detached &&
+		(s.pendingBytes > 0 || s.closed || (s.gotResize && (!s.sentSize || s.cols != s.sentCols || s.rows != s.sentRows)))
+	s.mu.Unlock()
+	if shouldWake {
+		fn()
+	}
 }
 
 func (s *FrameStream) Frame() (Frame, bool) {
@@ -198,15 +212,24 @@ func (s *FrameStream) readLoop() {
 		n, err := s.conn.Read(buf[:size])
 
 		s.mu.Lock()
+		var wake func()
 		if n > 0 && !s.closed {
 			s.appendLocked(buf[:n], s.cols, s.rows)
+			wake = s.wake
 		}
 		if err != nil {
 			s.finishLocked(err)
+			wake = s.wake
 			s.mu.Unlock()
+			if wake != nil {
+				wake()
+			}
 			return
 		}
 		s.mu.Unlock()
+		if wake != nil {
+			wake()
+		}
 	}
 }
 
@@ -256,7 +279,11 @@ func (s *FrameStream) noteSize(cols, rows int) {
 	s.mu.Lock()
 	s.cols, s.rows = cols, rows
 	s.gotResize = true
+	wake := s.wake
 	s.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
 }
 
 func cloneInt(v *int) *int {

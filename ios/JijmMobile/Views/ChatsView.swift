@@ -2,13 +2,33 @@ import SwiftUI
 
 struct ChatsView: View {
     @Environment(AppModel.self) private var model
-    let onNewChat: (String) -> Void
+    let onOpenChat: (String) -> Void
     let onOpenBot: (String) -> Void
     let onOpenSettings: () -> Void
     var onOpenScreenCast: (() -> Void)? = nil
+    var onOpenShell: (() -> Void)? = nil
+    var onOpenProjectTerminal: ((String, String) -> Void)? = nil
 
     @State private var filter: ChatFilter = .bots
     @State private var searchText = ""
+    @State private var showingHistory = false
+    @State private var historyFilter = HistoryFilter.all
+    @State private var chatPendingRename: ChatSummary?
+    @State private var renameDraft = ""
+    @State private var previewedChatID: String?
+    @State private var showHomeActions = false
+    @State private var showBotAvatars = false
+    @AccessibilityFocusState private var previewFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private enum HistoryFilter: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case active = "动态"
+        case archived = "已归档"
+
+        var id: Self { self }
+    }
+    @State private var expandedProjects: Set<String> = []
     @State private var showConnection = false
     @State private var showHostPicker = false
     @State private var isCreatingChat = false
@@ -20,16 +40,91 @@ struct ChatsView: View {
     @State private var terminalLaunchProjectID: String?
     @FocusState private var searchFocused: Bool
 
+    private var allProjectIDs: [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        func add(_ id: String) {
+            guard !id.isEmpty, id != "local", seen.insert(id).inserted else { return }
+            result.append(id)
+        }
+        for project in model.projects { add(project.id) }
+        for bot in model.botProjects { add(bot.projectID) }
+        for chat in model.chats { add(chat.projectID) }
+        for projectID in model.projectTerminals.keys.sorted() { add(projectID) }
+        return result
+    }
+
+    private var displayedFilters: [ChatFilter] {
+        var result = model.filters
+        var seenProjects = Set(result.compactMap(\.project))
+        for project in model.projects where !project.id.isEmpty && project.id != "local" {
+            if seenProjects.insert(project.id).inserted {
+                let label = (project.name?.isEmpty == false ? project.name : nil) ?? project.id
+                result.append(ChatFilter(id: "project.\(project.id)", label: label, project: project.id))
+            }
+        }
+        for bot in model.botProjects where !bot.projectID.isEmpty && bot.projectID != "local" {
+            if seenProjects.insert(bot.projectID).inserted {
+                let label = bot.projectName.isEmpty ? bot.projectID : bot.projectName
+                result.append(ChatFilter(id: "project.\(bot.projectID)", label: label, project: bot.projectID))
+            }
+        }
+        for projectID in model.projectTerminals.keys.sorted() where !projectID.isEmpty && projectID != "local" {
+            if seenProjects.insert(projectID).inserted {
+                result.append(ChatFilter(id: "project.\(projectID)", label: projectTitle(for: projectID), project: projectID))
+            }
+        }
+        return result
+    }
+
     private var effectiveFilter: ChatFilter {
-        model.filters.first { $0.id == filter.id } ?? .bots
+        displayedFilters.first { $0.id == filter.id } ?? .bots
     }
 
     private var visibleChats: [ChatSummary] {
-        model.visibleChats(searchText: searchText, filter: effectiveFilter)
+        model.visibleChats(searchText: searchText, filter: effectiveFilter).filter { chat in
+            guard showingHistory else { return chat.archivedAt == 0 }
+            switch historyFilter {
+            case .all: return true
+            case .active: return chat.archivedAt == 0 && activityRank(chat) < 4
+            case .archived: return chat.archivedAt > 0
+            }
+        }
     }
 
     private var projectGroups: [ProjectGroup] {
-        Self.group(visibleChats)
+        var built = Self.group(visibleChats)
+        guard effectiveFilter.kind == .projects else { return built }
+
+        var existingIDs = Set(built.map(\.id))
+        let candidateIDs: [String] = {
+            if let filteredProject = effectiveFilter.project, !filteredProject.isEmpty {
+                return [filteredProject]
+            }
+            return allProjectIDs
+        }()
+
+        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        for projectID in candidateIDs where !projectID.isEmpty && projectID != "local" && !existingIDs.contains(projectID) {
+            let title = projectTitle(for: projectID)
+            let terms = model.projectTerminals[projectID] ?? []
+            let include: Bool
+            if needle.isEmpty {
+                include = true
+            } else if title.localizedCaseInsensitiveContains(needle) {
+                include = true
+            } else {
+                include = terms.contains {
+                    $0.name.localizedCaseInsensitiveContains(needle)
+                        || $0.address.localizedCaseInsensitiveContains(needle)
+                }
+            }
+            if include {
+                existingIDs.insert(projectID)
+                built.append(ProjectGroup(id: projectID, title: title, chats: []))
+            }
+        }
+        return built
     }
 
     private var visibleBots: [BotProject] {
@@ -46,7 +141,7 @@ struct ChatsView: View {
 
     private var noListContent: Bool {
         switch effectiveFilter.kind {
-        case .projects: return visibleChats.isEmpty
+        case .projects: return projectGroups.isEmpty
         case .bots: return visibleBots.isEmpty
         }
     }
@@ -63,9 +158,14 @@ struct ChatsView: View {
                 offlineBanner
             }
 
-            searchBar
-
-            filterBar
+            if showingHistory {
+                searchBar
+                Picker("历史类型", selection: $historyFilter) {
+                    ForEach(HistoryFilter.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+            }
 
             ScrollView {
                 VStack(spacing: 0) {
@@ -76,9 +176,15 @@ struct ChatsView: View {
 
                     if showsChatRows {
                         ForEach(projectGroups) { group in
-                            projectHeader(group)
-                            chatRows(group.chats)
-                            projectTerminalRows(group)
+                            if showingHistory {
+                                ForEach(historyBuckets(group.chats), id: \.title) { bucket in
+                                    sectionTitle(bucket.title, count: bucket.chats.count)
+                                    chatRows(bucket.chats)
+                                }
+                            } else {
+                                sessionSections(group)
+                                projectTerminalRows(group)
+                            }
                         }
                     }
 
@@ -90,9 +196,28 @@ struct ChatsView: View {
                 .jijmDismissKeyboardOnBlankTap()
             }
             .scrollDismissesKeyboard(.interactively)
+            .refreshable {
+                await model.refreshAllProjectTerminals(for: allProjectIDs)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !showingHistory { filterBar }
         }
         .background(Theme.background.ignoresSafeArea())
+        .accessibilityHidden(showHomeActions || previewedChatID.flatMap { model.chat(id: $0) } != nil)
+        .overlay {
+            if showHomeActions {
+                homeActions
+            } else if let id = previewedChatID, let chat = model.chat(id: id) {
+                sessionPreview(chat)
+                    .transition(.opacity)
+            }
+        }
+        .onDisappear { previewedChatID = nil; showHomeActions = false }
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showBotAvatars) {
+            BotAvatarGallery()
+        }
         .fullScreenCover(isPresented: $showConnection) {
             ConnectionView()
                 .jijmNoticeBanner()
@@ -124,12 +249,12 @@ struct ChatsView: View {
             if let pid = terminalLaunchProjectID {
                 Button("普通终端（Shell）") {
                     terminalLaunchProjectID = nil
-                    Task { _ = await model.createProjectTerminal(projectID: pid, preset: nil) }
+                    createAndOpenTerminal(projectID: pid, preset: nil)
                 }
                 ForEach(model.terminalPresets) { preset in
                     Button("一键启动 · \(preset.name)") {
                         terminalLaunchProjectID = nil
-                        Task { _ = await model.createProjectTerminal(projectID: pid, preset: preset) }
+                        createAndOpenTerminal(projectID: pid, preset: preset)
                     }
                 }
             }
@@ -137,10 +262,16 @@ struct ChatsView: View {
                 terminalLaunchProjectID = nil
             }
         }
-        .task(id: projectGroups.map(\.id)) {
-            for group in projectGroups where group.id != "local" {
-                await model.refreshProjectTerminals(projectID: group.id)
-            }
+        .task(id: "\(allProjectIDs.joined(separator: ","))|\(model.connection.isReady)") {
+            await model.refreshAllProjectTerminals(for: allProjectIDs)
+        }
+        .alert("重命名对话", isPresented: Binding(
+            get: { chatPendingRename != nil },
+            set: { if !$0 { chatPendingRename = nil } }
+        ), presenting: chatPendingRename) { chat in
+            TextField("对话标题", text: $renameDraft)
+            Button("保存") { model.renameChat(id: chat.id, title: renameDraft) }
+            Button("取消", role: .cancel) {}
         }
         .alert(
             "删除对话",
@@ -211,7 +342,7 @@ struct ChatsView: View {
 
     private var botSectionHeader: some View {
         HStack(spacing: 8) {
-            Text("BOT")
+            Text("全部 Bot")
                 .font(Theme.text(10, weight: .semibold))
                 .foregroundStyle(Theme.faint)
 
@@ -228,7 +359,7 @@ struct ChatsView: View {
     }
 
     private func botRows(_ bots: [BotProject]) -> some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 6) {
             ForEach(bots) { project in
                 Button {
                     onOpenBot(project.id)
@@ -236,61 +367,70 @@ struct ChatsView: View {
                     botRow(project)
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 68)
-                .padding(.horizontal, 16)
                 .accessibilityIdentifier("chats.bot.\(project.botChatID)")
             }
         }
+        .padding(.horizontal, 16)
     }
 
     private func botRow(_ project: BotProject) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 15))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 18)
+        let chat = model.chat(id: project.botChatID)
+        let phase = PhoneBotPhase.resolved(online: model.botHostOnline(project), chat: chat,
+                                           running: model.loadedChatTurnRunning(project.botChatID))
+        let projectLabel = model.botShowsHostLabel && !project.hostName.isEmpty
+            ? "关注 · \(project.projectName) · \(project.hostName)" : "关注 · \(project.projectName)"
+        let summary = chat?.preview ?? ""
+        return HStack(spacing: 12) {
+            PhoneBotAvatar(variant: .matching(project.botChatID), phase: phase, size: 46, glyphSize: 32)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(project.botName)
-                    .font(Theme.text(13, weight: .medium))
-                    .foregroundStyle(Theme.text)
+                HStack(spacing: 6) {
+                    Text(project.botName)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Text(phase.label)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(phase.tint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(phase.surface, in: Capsule())
+                        .fixedSize()
+                    Spacer(minLength: 0)
+                    if let chat, chat.updatedMS > 0 {
+                        Text(relativeTime(chat))
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(Theme.faint)
+                            .fixedSize()
+                    }
+                }
+
+                Text(projectLabel)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
                     .lineLimit(1)
 
-                Text(botSubtitle(project))
-                    .font(Theme.text(11))
-                    .foregroundStyle(Theme.faint)
-                    .lineLimit(1)
+                if !summary.isEmpty {
+                    Text(summary)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.faint)
+                        .lineLimit(1)
+                }
             }
 
-            Spacer(minLength: 6)
-
-            if botRunning(project) {
-                Circle()
-                    .fill(Theme.signal)
-                    .frame(width: 5, height: 5)
-            }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.faint)
+                .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Theme.field, in: RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1).allowsHitTesting(false) }
+        .contentShape(RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(project.botName)，\(botSubtitle(project))")
-    }
-
-    private func botSubtitle(_ project: BotProject) -> String {
-        var parts = [project.projectName]
-        if model.botShowsHostLabel, !project.hostName.isEmpty {
-            parts.append(project.hostName)
-        }
-        parts.append(botStatus(project))
-        return parts.joined(separator: " · ")
-    }
-
-    private func botStatus(_ project: BotProject) -> String {
-        guard model.botHostOnline(project) else { return "离线" }
-        guard let chat = model.chat(id: project.botChatID) else { return "空闲" }
-        return BotPresentation.chatStatus(chat.status)
+        .accessibilityLabel([project.botName, phase.label, projectLabel, summary].filter { !$0.isEmpty }.joined(separator: "，"))
     }
 
     private func botRunning(_ project: BotProject) -> Bool {
@@ -298,46 +438,9 @@ struct ChatsView: View {
         return model.chat(id: project.botChatID)?.status == .running
     }
 
-    private func projectHeader(_ group: ProjectGroup) -> some View {
-        HStack(spacing: 8) {
-            Text("项目 · \(group.title)")
-                .font(Theme.text(10, weight: .semibold))
-                .foregroundStyle(Theme.faint)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            Text("\(group.chats.count)")
-                .font(Theme.mono(10))
-                .foregroundStyle(Theme.faint)
-
-            if group.id != "local" {
-                Button {
-                    if model.terminalPresets.isEmpty {
-                        Task { _ = await model.createProjectTerminal(projectID: group.id, preset: nil) }
-                    } else {
-                        terminalLaunchProjectID = group.id
-                    }
-                } label: {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.faint)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("新建项目终端")
-                .accessibilityIdentifier("chats.project.\(group.id).newTerminal")
-            }
-        }
-        .padding(.horizontal, 20)
-        .frame(height: 34)
-        .accessibilityIdentifier("chats.project.\(group.id)")
-    }
-
     @ViewBuilder
     private func projectTerminalRows(_ group: ProjectGroup) -> some View {
-        let terms = model.projectTerminals[group.id] ?? []
+        let terms = visibleTerminals(for: group)
         if !terms.isEmpty {
             VStack(spacing: 0) {
                 ForEach(terms) { term in
@@ -372,6 +475,40 @@ struct ChatsView: View {
                     Hairline()
                         .padding(.leading, 46)
                 }
+            }
+        }
+    }
+
+    private func visibleTerminals(for group: ProjectGroup) -> [ProjectTerminal] {
+        let terms = model.projectTerminals[group.id] ?? []
+        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return terms }
+        if group.title.localizedCaseInsensitiveContains(needle) {
+            return terms
+        }
+        return terms.filter {
+            $0.name.localizedCaseInsensitiveContains(needle)
+                || $0.address.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    private func projectTitle(for projectID: String) -> String {
+        if let name = model.projects.first(where: { $0.id == projectID })?.name, !name.isEmpty {
+            return name
+        }
+        if let bot = model.botProjects.first(where: { $0.projectID == projectID }), !bot.projectName.isEmpty {
+            return bot.projectName
+        }
+        if let chat = model.chats.first(where: { $0.projectID == projectID }), !chat.project.isEmpty {
+            return chat.project
+        }
+        return projectID
+    }
+
+    private func createAndOpenTerminal(projectID: String, preset: TerminalPreset?) {
+        Task {
+            if let created = await model.createProjectTerminal(projectID: projectID, preset: preset) {
+                onOpenProjectTerminal?(projectID, created.address)
             }
         }
     }
@@ -415,80 +552,204 @@ struct ChatsView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 2) {
-            Text("对话")
-                .font(Theme.text(20, weight: .semibold))
+        HStack(spacing: 8) {
+            if showingHistory {
+                Button {
+                    showingHistory = false
+                    searchText = ""
+                    searchFocused = false
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .frame(width: 44, height: 44)
+                        .jijmFloatingSurface(in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回首页")
+            } else if let projectID = effectiveFilter.project {
+                let bots = model.botProjects.filter { $0.projectID == projectID }
+                HStack(spacing: -6) {
+                    ForEach(Array(bots.prefix(3))) { bot in
+                        Text(botRunning(bot) ? "•_•" : "−_−")
+                            .font(Theme.mono(10, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 26, height: 26)
+                            .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+
+            Text(showingHistory ? "\(effectiveFilter.label) · 项目历史" : effectiveFilter.kind == .bots ? "Bot" : "jijm")
+                .font(.title2.weight(.semibold))
                 .foregroundStyle(Theme.text)
+                .lineLimit(1)
                 .accessibilityIdentifier("chats.title")
 
             Spacer(minLength: 8)
 
-            if model.screenCastHostID != nil, let onOpenScreenCast {
-                Button(action: onOpenScreenCast) {
-                    Image(systemName: "display")
-                        .font(.system(size: 17))
-                        .foregroundStyle(Theme.muted)
+            if !showingHistory {
+                HStack(spacing: 0) {
+                    Button { showHomeActions = true } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("更多")
+                    .accessibilityIdentifier("chats.more")
+
+                    Button(action: createChatPressed) {
+                        Group {
+                            if isCreatingChat {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "plus")
+                            }
+                        }
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
+                    }
+                    .disabled(!model.connection.isReady || isCreatingChat)
+                    .accessibilityIdentifier("chats.new")
+                    .accessibilityLabel(isCreatingChat ? "正在新建对话" : "新建对话")
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("chats.screenCast")
-                .accessibilityLabel("投屏")
+                .foregroundStyle(Theme.text)
+                .jijmFloatingSurface(in: Capsule())
             }
-
-            Button {
-                onOpenSettings()
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("chats.settings")
-            .accessibilityLabel("设置")
-
-            Button {
-                searchFocused = true
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("chats.search")
-            .accessibilityLabel("搜索对话")
-
-            Button {
-                createChatPressed()
-            } label: {
-                Group {
-                    if isCreatingChat {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(Theme.text)
-                    } else {
-                        Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .regular))
-                            .foregroundStyle(model.connection.isReady ? Theme.text : Theme.faint)
-                    }
-                }
-                .frame(width: 30, height: 30)
-                .background(Theme.raise, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!model.connection.isReady || isCreatingChat)
-            .accessibilityIdentifier("chats.new")
-            .accessibilityLabel(isCreatingChat ? "正在新建对话" : "新建对话")
         }
-        .padding(.leading, 20)
-        .padding(.trailing, 8)
-        .frame(height: 52)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+    }
+
+    private var homeActions: some View {
+        PhoneActionsMenu(title: "更多", onDismiss: { showHomeActions = false }) {
+            if effectiveFilter.kind == .bots {
+                PhoneMenuAction(title: "头像预览", icon: "square.grid.3x3") {
+                    showHomeActions = false
+                    showBotAvatars = true
+                }
+                .accessibilityIdentifier("chats.bot.avatars")
+                Divider()
+            }
+            if model.screenCastHostID != nil, let onOpenScreenCast {
+                PhoneMenuAction(title: "投屏", icon: "display") {
+                    showHomeActions = false
+                    onOpenScreenCast()
+                }
+                .accessibilityIdentifier("chats.screenCast")
+                Divider()
+            }
+            if let onOpenShell, model.pairing != nil || !model.hostEntries.isEmpty {
+                PhoneMenuAction(title: "个人 Shell", icon: "terminal") {
+                    showHomeActions = false
+                    onOpenShell()
+                }
+                .accessibilityIdentifier("chats.shell")
+                Divider()
+            }
+            PhoneMenuAction(title: "设置", icon: "gearshape") {
+                showHomeActions = false
+                onOpenSettings()
+            }
+            .accessibilityIdentifier("chats.settings")
+        }
+    }
+
+    private func historyBuckets(_ chats: [ChatSummary]) -> [(title: String, chats: [ChatSummary])] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let week = calendar.date(byAdding: .day, value: -6, to: today) ?? today
+        let sorted = chats.sorted { $0.updatedMS > $1.updatedMS }
+        let groups = Dictionary(grouping: sorted) { chat in
+            let date = Date(timeIntervalSince1970: Double(chat.updatedMS) / 1000)
+            if date >= today { return "今天" }
+            return date >= week ? "近 7 天" : "更早"
+        }
+        return ["今天", "近 7 天", "更早"].compactMap { title in
+            groups[title].map { (title, $0) }
+        }
+    }
+
+    private func sessionSections(_ group: ProjectGroup) -> some View {
+        let ordered = group.chats.sorted { $0.updatedMS > $1.updatedMS }
+        let active = ordered.filter { activityRank($0) < 4 }
+            .sorted { lhs, rhs in
+                let left = activityRank(lhs)
+                let right = activityRank(rhs)
+                return left == right ? lhs.updatedMS > rhs.updatedMS : left < right
+            }
+        let recent = ordered.filter { activityRank($0) == 4 }
+        let collapsed = active.count > 4 && !expandedProjects.contains(group.id)
+        return VStack(spacing: 0) {
+            if !active.isEmpty {
+                sectionTitle("动态 · \(group.title)", count: active.count)
+                chatRows(collapsed ? Array(active.prefix(3)) : active)
+                if active.count > 4 {
+                    Button(collapsed ? "还有 \(active.count - 3) 条动态" : "收起动态") {
+                        if collapsed {
+                            expandedProjects.insert(group.id)
+                        } else {
+                            expandedProjects.remove(group.id)
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                    .frame(minHeight: 44)
+                }
+            }
+            if !recent.isEmpty {
+                sectionTitle("最近", count: min(6, recent.count))
+                chatRows(Array(recent.prefix(6)))
+            }
+            let historyCount = model.visibleChats(searchText: "", filter: effectiveFilter)
+                .filter { ($0.projectID.isEmpty ? $0.project : $0.projectID) == group.id }.count
+            if historyCount > 0 {
+                Button {
+                    if let candidate = displayedFilters.first(where: { $0.project == group.id }) {
+                        filter = candidate
+                    }
+                    historyFilter = .all
+                    showingHistory = true
+                } label: {
+                    HStack {
+                        Label("查看全部历史", systemImage: "magnifyingglass")
+                        Spacer()
+                        Text("\(historyCount)")
+                            .foregroundStyle(Theme.muted)
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1) }
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("chats.history.\(group.id)")
+            }
+        }
+    }
+
+    private func sectionTitle(_ title: String, count: Int) -> some View {
+        HStack {
+            Text(title).font(.footnote.weight(.semibold))
+            Spacer()
+            Text("\(count)").font(.footnote.monospacedDigit())
+        }
+        .foregroundStyle(Theme.muted)
+        .padding(.horizontal, 20)
+        .frame(minHeight: 30)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func activityRank(_ chat: ChatSummary) -> Int {
+        guard !chat.deletedRemotely, !isWaitingForHost(chat) else { return 4 }
+        if chat.needsAnswer { return 0 }
+        if chat.needsApproval { return 1 }
+        if chat.status == .blocked { return 2 }
+        return chat.status == .running ? 3 : 4
     }
 
     private var searchBar: some View {
@@ -535,28 +796,78 @@ struct ChatsView: View {
     }
 
     private var filterBar: some View {
-        GeometryReader { proxy in
-            let available = max(proxy.size.width - 32, 1)
-            let segmentWidth = max((available - 6) / CGFloat(max(model.filters.count, 1)), 88)
+        HStack(spacing: 8) {
+            dockCapsule {
+                filterSegment(.bots).fixedSize(horizontal: true, vertical: false)
+            }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    ForEach(model.filters) { candidate in
-                        filterSegment(candidate)
-                            .frame(width: segmentWidth, height: 26)
+            if displayedFilters.contains(where: { $0.kind == .projects }) {
+                dockCapsule {
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 2) {
+                                ForEach(displayedFilters.filter { $0.kind == .projects }) { candidate in
+                                    filterSegment(candidate)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .id(candidate.id)
+                                        .contentShape(.contextMenuPreview, Capsule())
+                                        .contextMenu {
+                                            if let projectID = candidate.project {
+                                                Button("项目历史与搜索", systemImage: "clock.arrow.circlepath") {
+                                                    filter = candidate
+                                                    historyFilter = .all
+                                                    showingHistory = true
+                                                }
+                                                Button("新建对话", systemImage: "plus") {
+                                                    filter = candidate
+                                                    createChatPressed()
+                                                }
+                                                Button("新建项目终端", systemImage: "terminal") {
+                                                    if model.terminalPresets.isEmpty {
+                                                        createAndOpenTerminal(projectID: projectID, preset: nil)
+                                                    } else {
+                                                        terminalLaunchProjectID = projectID
+                                                    }
+                                                }
+                                                .accessibilityIdentifier("chats.project.\(projectID).newTerminal")
+                                            }
+                                        }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .scrollIndicators(.hidden)
+                        .onChange(of: effectiveFilter, initial: true) { _, selection in
+                            guard selection.kind == .projects else { return }
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.17)) {
+                                proxy.scrollTo(selection.id, anchor: .center)
+                            }
+                        }
                     }
+                    .padding(.horizontal, 4)
+                    .clipShape(Capsule())
                 }
-                .padding(3)
-                .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .padding(.horizontal, 16)
             }
         }
-        .frame(height: 44)
+        .frame(height: 52)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private func dockCapsule<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if effectiveFilter.kind == .bots {
+            content().jijmThreadChromeSurface(in: Capsule(), fillOpacity: 0.64, shadowOpacity: 0.095)
+        } else {
+            content().jijmFloatingSurface(in: Capsule())
+        }
     }
 
     private func filterSegment(_ candidate: ChatFilter) -> some View {
         let isOn = effectiveFilter.id == candidate.id
         let count = model.count(for: candidate)
+        let isBot = candidate.kind == .bots
 
         return Button {
             withAnimation(.easeOut(duration: 0.16)) {
@@ -564,23 +875,33 @@ struct ChatsView: View {
             }
         } label: {
             HStack(spacing: 4) {
+                if isBot {
+                    PhoneBotAvatar(phase: .idle, size: 23, glyphSize: 16)
+                }
                 Text(candidate.label)
                     .lineLimit(1)
 
                 Text("\(count)")
-                    .font(Theme.mono(10))
+                    .font(Theme.mono(11))
                     .opacity(0.7)
-            }
-            .font(Theme.text(12, weight: isOn ? .semibold : .regular))
-            .foregroundStyle(isOn ? Theme.text : Theme.muted)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                if isOn {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Theme.field)
+
+                if !isOn, let projectID = candidate.project,
+                   model.chats.contains(where: { $0.projectID == projectID && activityRank($0) < 3 }) {
+                    Circle().fill(Theme.signal).frame(width: 5, height: 5)
+                        .accessibilityLabel("需要处理")
                 }
             }
-            .contentShape(Rectangle())
+            .font(.subheadline.weight(isOn ? .semibold : .regular))
+            .foregroundStyle(isOn && isBot ? Theme.onPrimary : isOn ? Theme.text : Theme.muted)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background {
+                if isOn {
+                    Capsule().fill(isBot ? Theme.accent : Theme.selectedRow)
+                }
+            }
+            .contentShape(.interaction, Capsule())
+            .contentShape(.contextMenuPreview, Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(candidate.accessibilityID)
@@ -594,19 +915,29 @@ struct ChatsView: View {
         VStack(spacing: 0) {
             ForEach(chats) { chat in
                 HStack(spacing: 2) {
-                    NavigationLink(value: AppRoute.chat(chat.id)) {
-                        chatRow(chat)
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("chats.row.\(chat.id)")
+                    chatRow(chat)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            LongPressGesture().exclusively(before: TapGesture()).onEnded { result in
+                                switch result {
+                                case .first: openPreview(chat)
+                                case .second: onOpenChat(chat.id)
+                                }
+                            }
+                        )
+                        .accessibilityIdentifier("chats.row.\(chat.id)")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { onOpenChat(chat.id) }
+                        .accessibilityAction(named: Text("预览与操作")) { openPreview(chat) }
 
                     chatRowMenu(chat)
                 }
                 .padding(.horizontal, 12)
-                .frame(minHeight: 68)
+                .frame(minHeight: 56)
                 .background(
-                    needsAttention(chat) ? Theme.selectedRow : Color.clear,
+                    chat.needsAnswer && !isWaitingForHost(chat) ? Theme.warnSoft : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
                 .padding(.horizontal, 16)
@@ -615,11 +946,14 @@ struct ChatsView: View {
     }
 
     private func chatRow(_ chat: ChatSummary) -> some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: 9) {
+            if let badge = activityBadge(chat) {
+                activityIcon(badge)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(chat.title)
-                        .font(Theme.text(13, weight: .medium))
+                        .font(.callout.weight(.medium))
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
 
@@ -629,8 +963,8 @@ struct ChatsView: View {
                 }
 
                 Text(chat.preview)
-                    .font(Theme.text(11))
-                    .foregroundStyle(Theme.faint)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
                     .lineLimit(1)
             }
 
@@ -675,37 +1009,179 @@ struct ChatsView: View {
         return chat.time
     }
 
-    /// The row's visible actions menu. Delete is destructive and asks for
-    /// confirmation; keeping it here means a whole-row swipe is not required
-    /// to find it.
+    private struct ActivityBadge {
+        let icon: String
+        let title: String
+        let tint: Color
+        let background: Color
+    }
+
+    private func activityBadge(_ chat: ChatSummary) -> ActivityBadge? {
+        switch activityRank(chat) {
+        case 0: return .init(icon: "questionmark.bubble", title: "等你回答", tint: Theme.warn, background: Theme.warnSoft)
+        case 1: return .init(icon: "shield", title: "待审批", tint: Theme.warn, background: Theme.warnSoft)
+        case 2: return .init(icon: "exclamationmark.triangle", title: "运行受阻", tint: Theme.danger, background: Theme.dangerSoft)
+        case 3: return .init(icon: "bolt", title: "运行中", tint: Theme.signal, background: Theme.signalSoft)
+        default: return nil
+        }
+    }
+
+    private func activityIcon(_ badge: ActivityBadge) -> some View {
+        Image(systemName: badge.icon)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(badge.tint)
+            .frame(width: 28, height: 28)
+            .background(badge.background, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityHidden(true)
+    }
+
+    private func openPreview(_ chat: ChatSummary) {
+        guard previewedChatID == nil else { return }
+        KeyboardDismiss.resign()
+        updatePreview(chat.id)
+    }
+
+    private func updatePreview(_ id: String?) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            previewedChatID = id
+        }
+    }
+
     private func chatRowMenu(_ chat: ChatSummary) -> some View {
-        Menu {
-            if chat.deletedRemotely {
-                Button(role: .destructive) {
-                    chatPendingClear = chat
-                } label: {
-                    Label("清除本地副本", systemImage: "trash.slash")
-                }
-                .accessibilityIdentifier("chats.clearLocal.\(chat.id)")
-                .accessibilityLabel("清除本地副本")
-            } else {
-                Button(role: .destructive) {
-                    chatPendingDelete = chat
-                } label: {
-                    Label("删除对话", systemImage: "trash")
-                }
-                .accessibilityIdentifier("chats.delete.\(chat.id)")
-                .accessibilityLabel("删除对话")
-            }
-        } label: {
+        Button { openPreview(chat) } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(Theme.faint)
-                .frame(width: 32, height: 44)
+                .frame(width: 36, height: 44)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityIdentifier("chats.row.menu.\(chat.id)")
         .accessibilityLabel("对话操作")
+    }
+
+    private func sessionPreview(_ chat: ChatSummary) -> some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+                .overlay { Color.black.opacity(0.12) }
+                .ignoresSafeArea()
+                .onTapGesture { updatePreview(nil) }
+                .accessibilityHidden(true)
+
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 9) {
+                                if let badge = activityBadge(chat) { activityIcon(badge) }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(chat.title).font(.headline).foregroundStyle(Theme.text)
+                                        .accessibilityFocused($previewFocused)
+                                    let badge = activityBadge(chat)
+                                    Text([badge?.title, relativeTime(chat), chat.hostName.isEmpty ? nil : chat.hostName]
+                                        .compactMap { $0 }.joined(separator: " · "))
+                                        .font(.footnote)
+                                        .foregroundStyle(badge?.tint ?? Theme.muted)
+                                }
+                                Spacer(minLength: 4)
+                                Button("关闭预览", systemImage: "xmark") { updatePreview(nil) }
+                                    .labelStyle(.iconOnly)
+                                    .foregroundStyle(Theme.muted)
+                                    .frame(width: 44, height: 44)
+                                    .buttonStyle(.plain)
+                            }
+                            if !chat.preview.isEmpty {
+                                Text(chat.preview)
+                                    .font(.body)
+                                    .foregroundStyle(Theme.text)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(14)
+                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.line, lineWidth: 1) }
+                        .shadow(color: .black.opacity(0.10), radius: 14, y: 6)
+
+                        VStack(spacing: 0) {
+                            previewAction("进入对话", icon: "arrow.right") {
+                                onOpenChat(chat.id)
+                            }
+                            Divider()
+                            previewActions(chat)
+                        }
+                        .frame(maxWidth: 254, alignment: .leading)
+                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 14))
+                        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1) }
+                        .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
+                    }
+                    .frame(width: min(470, max(1, geometry.size.width - 36)))
+                    .padding(.vertical, 24)
+                    .frame(width: geometry.size.width)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .defaultScrollAnchor(.center, for: .alignment)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chats.preview")
+        .accessibilityAction(.escape) { updatePreview(nil) }
+        .onAppear { previewFocused = true }
+    }
+
+    private func previewActionLabel(_ title: String, icon: String, destructive: Bool = false) -> some View {
+        HStack(spacing: 14) {
+            Text(title)
+            Spacer(minLength: 4)
+            Image(systemName: icon)
+                .foregroundStyle(destructive ? Theme.danger : Theme.muted)
+                .accessibilityHidden(true)
+        }
+        .font(.callout)
+        .foregroundStyle(destructive ? Theme.danger : Theme.text)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    private func previewAction(
+        _ title: String, icon: String, destructive: Bool = false, action: @escaping () -> Void
+    ) -> some View {
+        Button(role: destructive ? .destructive : nil) {
+            updatePreview(nil)
+            action()
+        } label: {
+            previewActionLabel(title, icon: icon, destructive: destructive)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func previewActions(_ chat: ChatSummary) -> some View {
+        if chat.deletedRemotely {
+            previewAction("清除本地副本", icon: "trash.slash", destructive: true) {
+                chatPendingClear = chat
+            }
+            .accessibilityIdentifier("chats.clearLocal.\(chat.id)")
+        } else {
+            previewAction("重命名", icon: "pencil") {
+                renameDraft = chat.title
+                chatPendingRename = chat
+            }
+            Divider()
+            let muted = model.mutedChatIDs.contains(chat.id)
+            previewAction(muted ? "取消静音" : "静音", icon: muted ? "bell" : "bell.slash") {
+                model.toggleChatMuted(chat.id)
+            }
+            Divider()
+            previewAction(chat.archivedAt > 0 ? "恢复到首页" : "归档会话", icon: "archivebox") {
+                model.setChatArchived(id: chat.id, archived: chat.archivedAt == 0)
+            }
+            Divider()
+            previewAction("删除对话", icon: "trash", destructive: true) {
+                chatPendingDelete = chat
+            }
+            .accessibilityIdentifier("chats.delete.\(chat.id)")
+        }
     }
 
     /// A chat whose host is not connected has no live status to show: the
@@ -973,7 +1449,7 @@ struct ChatsView: View {
                 projectID: effectiveFilter.project,
                 hostID: hostID
             ) {
-                onNewChat(chatID)
+                onOpenChat(chatID)
             }
         }
     }

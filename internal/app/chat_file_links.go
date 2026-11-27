@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -95,7 +96,7 @@ func remoteChatFileRel(root, ref string) (string, bool) {
 		return "", false
 	}
 	ref = strings.TrimSpace(ref)
-	if ref == "" || strings.ContainsRune(ref, '\x00') {
+	if ref == "" || strings.HasPrefix(ref, "~") || strings.ContainsRune(ref, '\x00') {
 		return "", false
 	}
 	var path string
@@ -120,11 +121,30 @@ func (a *App) messageFileOrigin(item ChatItem) chatFileOrigin {
 	return a.chatFileOriginFor(a.active())
 }
 
-var chatFileLine = regexp.MustCompile(`^(.*?):([1-9][0-9]*)(?::[1-9][0-9]*)?$`)
-var chatFileAnchor = regexp.MustCompile(`^L([1-9][0-9]*)(?:-L?[1-9][0-9]*)?$`)
+var chatFileLine = regexp.MustCompile(`^(.*?):([1-9][0-9]*)(?::[1-9][0-9]*)?(?:-[1-9][0-9]*(?::[1-9][0-9]*)?)?$`)
+var chatFileAnchor = regexp.MustCompile(`^[Ll]?([1-9][0-9]*)(?:[Cc][0-9]+)?(?:-[Ll]?[1-9][0-9]*(?:[Cc][0-9]+)?)?$`)
+
+func parseChatFileFragment(frag string, escaped bool) (line int, anchor string, ok bool) {
+	if frag == "" || strings.ContainsAny(frag, "\x00\r\n\t") {
+		return 0, "", false
+	}
+	if m := chatFileAnchor.FindStringSubmatch(frag); m != nil {
+		line, _ = strconv.Atoi(m[1])
+		return line, "", true
+	}
+	if escaped {
+		unescaped, err := url.PathUnescape(frag)
+		if err != nil || unescaped == "" || strings.ContainsAny(unescaped, "\x00\r\n\t") {
+			return 0, "", false
+		}
+		frag = unescaped
+	}
+	return 0, "#" + frag, true
+}
 
 // Destinations come from mygo's Markdown parser; spaces remain literal. URI
-// schemes, hosts, queries and non-line anchors are not filesystem references.
+// schemes (other than local file://), hosts, and queries are not filesystem
+// references.
 func chatFileDestination(dest string) (chatFileRef, bool) {
 	if strings.HasPrefix(dest, "<") && strings.HasSuffix(dest, ">") {
 		dest = dest[1 : len(dest)-1]
@@ -133,12 +153,40 @@ func chatFileDestination(dest string) (chatFileRef, bool) {
 		return chatFileRef{}, false
 	}
 	line := 0
-	if i := strings.LastIndexByte(dest, '#'); i >= 0 {
-		m := chatFileAnchor.FindStringSubmatch(dest[i+1:])
-		if m == nil {
+	anchor := ""
+	if len(dest) >= len("file://") && strings.EqualFold(dest[:len("file://")], "file://") {
+		rawPath, frag, ok := parseFileURL(dest)
+		if !ok {
 			return chatFileRef{}, false
 		}
-		line, _ = strconv.Atoi(m[1])
+		if frag != "" {
+			line, anchor, ok = parseChatFileFragment(frag, false)
+			if !ok {
+				return chatFileRef{}, false
+			}
+		}
+		if m := chatFileLine.FindStringSubmatch(rawPath); m != nil {
+			if line == 0 {
+				line, _ = strconv.Atoi(m[2])
+			}
+			rawPath = m[1]
+		}
+		dir := strings.HasSuffix(rawPath, "/")
+		clean := filepath.Clean(rawPath)
+		if !chatFilePath(clean) {
+			return chatFileRef{}, false
+		}
+		if dir {
+			line, anchor = 0, ""
+		}
+		return chatFileRef{Path: clean, Dir: dir, Line: line, Anchor: anchor}, true
+	}
+	if i := strings.LastIndexByte(dest, '#'); i >= 0 {
+		var ok bool
+		line, anchor, ok = parseChatFileFragment(dest[i+1:], true)
+		if !ok {
+			return chatFileRef{}, false
+		}
 		dest = dest[:i]
 	}
 	if m := chatFileLine.FindStringSubmatch(dest); m != nil {
@@ -162,15 +210,16 @@ func chatFileDestination(dest string) (chatFileRef, bool) {
 	// slash is recognized by the machine runner when the read reports one.
 	dir := strings.HasSuffix(u.Path, "/")
 	if dir {
-		line = 0
+		line, anchor = 0, ""
 	}
-	return chatFileRef{Path: clean, Dir: dir, Line: line}, true
+	return chatFileRef{Path: clean, Dir: dir, Line: line, Anchor: anchor}, true
 }
 
 func chatFilePath(path string) bool {
 	return path != "" && path != "." && path != ".." && len(path) <= 4096 &&
 		!strings.ContainsAny(path, "\x00\r\n\t") && !strings.Contains(path, "://") &&
-		!strings.HasPrefix(path, "~") && !strings.HasPrefix(path, "//")
+		(!strings.HasPrefix(path, "~") || (strings.HasPrefix(path, "~/") && len(path) > 2)) &&
+		!strings.HasPrefix(path, "//")
 }
 
 // chatInlineCodeExts are the extensions an extensionless-directory context
@@ -260,6 +309,24 @@ func (a *App) chatFileBindingValid(b *chatFileBinding) bool {
 	return sameProjectFields(p, b.project)
 }
 
+func (a *App) expandLocalHome(path string) (string, bool) {
+	if !strings.HasPrefix(path, "~/") {
+		return path, true
+	}
+	home := a.homeDir
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return "", false
+		}
+	}
+	if home == "" {
+		return "", false
+	}
+	return filepath.Join(home, filepath.FromSlash(path[2:])), true
+}
+
 func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFileDiffRequest) {
 	if origin.ChatID != a.activeChatID {
 		return
@@ -272,10 +339,26 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 		a.openRemoteChatFile(origin, ref, diff)
 		return
 	}
-	if !chatFilePath(ref.Path) || !filepath.IsAbs(origin.Target.Root) {
+	if !chatFilePath(ref.Path) {
 		return
 	}
-	path := resolvedChatFile(origin.Target.Root, ref.Path)
+	refPath := ref.Path
+	if strings.HasPrefix(refPath, "~/") {
+		if origin.Target.On != "" {
+			a.notify("无法在远程机器解析 ~ 路径", true)
+			return
+		}
+		expanded, ok := a.expandLocalHome(refPath)
+		if !ok {
+			a.notify("无法解析用户主目录", true)
+			return
+		}
+		refPath = expanded
+	}
+	if !filepath.IsAbs(origin.Target.Root) {
+		return
+	}
+	path := resolvedChatFile(origin.Target.Root, refPath)
 	target := origin.Target
 	// An explicit absolute reference may live outside the project. Give the
 	// existing Files helper that file's parent as its browsing boundary.
@@ -297,18 +380,30 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 		return
 	}
 	if diff == nil && w.document.target == target && w.document.path == path {
-		w.jumpPath, w.jumpLine, w.next = path, ref.Line, nil
-		w.markdownSource = ref.Line > 0
+		w.jumpPath, w.next = path, nil
+		if ref.Line > 0 {
+			w.jumpLine = ref.Line
+			w.markdownSource = true
+			w.markdownAnchor = ""
+		} else if ref.Anchor != "" {
+			w.jumpLine = 0
+			w.markdownSource = false
+			w.markdownAnchor = ref.Anchor
+			w.markdownAnchorVersion++
+		} else {
+			w.jumpLine = 0
+			w.markdownSource = false
+		}
 		a.files.req.link = binding
 		return
 	}
-	req := filesRequest{target: target, file: path, line: ref.Line, link: binding, diff: diff}
+	req := filesRequest{target: target, file: path, line: ref.Line, anchor: ref.Anchor, link: binding, diff: diff}
 	// Remember the reference as written when it is relative and stays inside
 	// the chat's project root. Only that kind may be resolved by a bounded
 	// suffix search when the joined path is missing; an absolute path or one
 	// that leaves the root is never searched.
-	if !filepath.IsAbs(ref.Path) && filesInside(origin.Target.Root, path) && (diff == nil || diff.workspace) {
-		req.linkRef = filepath.ToSlash(ref.Path)
+	if !filepath.IsAbs(refPath) && filesInside(origin.Target.Root, path) && (diff == nil || diff.workspace) {
+		req.linkRef = filepath.ToSlash(refPath)
 	}
 	a.beginFilesNavigation(req)
 }
@@ -351,11 +446,28 @@ func (a *App) openRemoteChatFile(origin chatFileOrigin, ref chatFileRef, diff *c
 		return
 	}
 	if w.document.target == target && w.document.path == panelPath {
-		w.jumpPath, w.jumpLine, w.next = panelPath, ref.Line, nil
-		w.markdownSource = ref.Line > 0
+		w.jumpPath, w.next = panelPath, nil
+		if ref.Line > 0 {
+			w.jumpLine = ref.Line
+			w.markdownSource = true
+			w.markdownAnchor = ""
+		} else if ref.Anchor != "" {
+			w.jumpLine = 0
+			w.markdownSource = false
+			w.markdownAnchor = ref.Anchor
+			w.markdownAnchorVersion++
+		} else {
+			w.jumpLine = 0
+			w.markdownSource = false
+		}
 		return
 	}
-	a.beginFilesRequestAt(target, "", panelPath, ref.Line)
+	req := filesRequest{target: target, file: panelPath, line: ref.Line, anchor: ref.Anchor}
+	if target == a.files.req.target && a.chatFileBindingValid(a.files.req.link) {
+		req.link = a.files.req.link
+	}
+	req.git = a.filesGitBinding(target)
+	a.beginFilesNavigation(req)
 }
 
 func (a *App) beginRemoteChatFileDiff(panel remotePanelTarget, target filesTarget, panelPath string, line int, projectRoot, rel string, diff *chatFileDiffRequest) {

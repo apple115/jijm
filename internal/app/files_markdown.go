@@ -64,7 +64,7 @@ func (a *App) filesMarkdownLink(c *ui.Context, dest, source string) {
 // Markdown document's own directory and opens it as a navigation, so a
 // dirty draft keeps its save, discard or cancel choice.
 func (a *App) openFilesMarkdownRef(ref chatFileRef, source string) {
-	if ref.Path == "" || filepath.IsAbs(ref.Path) || source == "" {
+	if ref.Path == "" || filepath.IsAbs(ref.Path) || strings.HasPrefix(ref.Path, "~") || source == "" {
 		return
 	}
 	target := a.files.req.target
@@ -79,5 +79,10 @@ func (a *App) openFilesMarkdownRef(ref chatFileRef, source string) {
 		a.beginFilesRequest(target, path, "")
 		return
 	}
-	a.beginFilesRequestAt(target, "", path, ref.Line)
+	req := filesRequest{target: target, file: path, line: ref.Line, anchor: ref.Anchor}
+	if target == a.files.req.target && a.chatFileBindingValid(a.files.req.link) {
+		req.link = a.files.req.link
+	}
+	req.git = a.filesGitBinding(target)
+	a.beginFilesNavigation(req)
 }

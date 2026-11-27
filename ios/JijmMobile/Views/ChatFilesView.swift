@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Read-only project browser for the workbench's 文件 segment. The host answers
 /// one directory per `files.list` and one file per `files.read`, so the pane
@@ -69,9 +70,9 @@ struct ChatFilesPane: View {
         }
         .sheet(item: $openFile) { target in
             ChatFileSheet(projectID: projectID, path: target.path)
-                .jijmNoticeBanner()
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+                .jijmNoticeBanner()
         }
     }
 
@@ -328,46 +329,253 @@ private struct ChatFileTarget: Identifiable {
     var id: String { path }
 }
 
-/// One file's text. The sheet loads on presentation; a binary or truncated
-/// read still says what happened instead of showing an empty box.
-private struct ChatFileSheet: View {
+/// One file, directory, Markdown document, or image opened either from the
+/// workbench Files pane or from a clickable chat/Markdown link.
+struct ChatFileSheet: View {
+    struct Location: Equatable {
+        let path: String
+        let line: Int?
+        let anchor: String?
+        let isDirectory: Bool
+    }
+
+    private struct ImageSelection: Identifiable {
+        let id = UUID()
+        let data: Data
+        let name: String
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    let projectID: String
-    let path: String
+    private let chatID: String
+    private let projectID: String?
 
-    @State private var file: FilesReadPayload?
+    @State private var current: Location
+    @State private var history: [Location] = []
+    @State private var payload: ChatFilePayload?
+    @State private var loading = false
     @State private var error: String?
+    @State private var attempt = 0
+    @State private var showSource: Bool
+    @State private var zoomImage: ImageSelection?
+    @State private var enlargedMermaid: MermaidDiagramBlock?
+    @State private var previewRequest: HostPreviewRequest?
+
+    init(projectID: String, path: String) {
+        let initial = Location(path: path, line: nil, anchor: nil, isDirectory: false)
+        self.chatID = ""
+        self.projectID = projectID
+        self._current = State(initialValue: initial)
+        self._showSource = State(initialValue: false)
+    }
+
+    init(link: ChatFileLinkTarget) {
+        let initial = Location(
+            path: link.path,
+            line: link.line,
+            anchor: link.anchor,
+            isDirectory: link.isDirectory
+        )
+        self.chatID = link.chatID
+        self.projectID = link.projectID
+        self._current = State(initialValue: initial)
+        self._showSource = State(initialValue: link.line != nil)
+    }
+
+    private var displayPath: String {
+        if let payloadPath = payload?.path, !payloadPath.isEmpty {
+            return payloadPath
+        }
+        return current.path.isEmpty ? "项目根目录" : current.path
+    }
+
+    private var decodedImage: UIImage? {
+        guard let data = payload?.imageData, !data.isEmpty else { return nil }
+        return UIImage(data: data)
+    }
+
+    private var canToggleMarkdown: Bool {
+        guard let payload,
+              !payload.dir,
+              !payload.binary,
+              !payload.text.isEmpty else {
+            return false
+        }
+        return ChatLinkDestination.isMarkdownPath(displayPath)
+    }
+
+    private var isMarkdownPreview: Bool {
+        canToggleMarkdown && !showSource
+    }
+
+    private var showsLineNumberedCode: Bool {
+        guard let payload,
+              !payload.dir,
+              !payload.binary,
+              !payload.text.isEmpty,
+              !isMarkdownPreview else {
+            return false
+        }
+        return true
+    }
+
+    private var loadKey: String {
+        "\(current.path)\u{1F}\(current.isDirectory)\u{1F}\(attempt)"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Hairline()
-            content
+            if chatID.isEmpty {
+                workbenchFileHeader
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.surface)
+                    .overlay(alignment: .top) { Hairline() }
+            } else {
+                header
+                Hairline()
+                content
+            }
         }
         .background(Theme.background.ignoresSafeArea())
-        .task {
+        .task(id: loadKey) {
             await load()
         }
+        .fullScreenCover(item: $zoomImage) { image in
+            ChatImageViewer(
+                data: image.data,
+                name: image.name,
+                position: 1,
+                count: 1,
+                onClose: { zoomImage = nil }
+            )
+        }
+        .fullScreenCover(item: $enlargedMermaid) { diagram in
+            MermaidDiagramFullScreenView(diagram: diagram) {
+                enlargedMermaid = nil
+            }
+        }
+        .sheet(item: $previewRequest) { request in
+            HostPreviewView(target: request.target, client: request.client)
+        }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("file.view.\(path)")
+        .accessibilityIdentifier("file.view.\(current.path)")
+    }
+
+    private var headerIcon: String {
+        if payload?.dir == true || current.isDirectory {
+            return "folder.fill"
+        }
+        if decodedImage != nil {
+            return "photo"
+        }
+        return "doc.text"
+    }
+
+    private var workbenchFileHeader: some View {
+        let filename = (displayPath as NSString).lastPathComponent
+        let directory = (displayPath as NSString).deletingLastPathComponent
+        return HStack(spacing: 10) {
+            Button {
+                if history.isEmpty { dismiss() } else { goBack() }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .frame(width: 44, height: 44)
+                    .jijmGlass(in: Circle(), interactive: true)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(history.isEmpty ? "返回文件列表" : "返回上一级")
+            .accessibilityIdentifier(history.isEmpty ? "file.close" : "file.back")
+
+            VStack(spacing: 3) {
+                Text(filename).font(.headline).lineLimit(1)
+                if !directory.isEmpty {
+                    Text(directory)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("file.path")
+            .accessibilityLabel(displayPath)
+
+            if canToggleMarkdown {
+                Button(showSource ? "预览" : "源码") { showSource.toggle() }
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .buttonStyle(.plain)
+                    .jijmGlass(in: Circle(), interactive: true)
+                    .contentShape(Circle())
+                    .accessibilityIdentifier("file.modeToggle")
+            } else {
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(Theme.text)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
     }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "doc.text")
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.muted)
+            if !history.isEmpty {
+                Button {
+                    goBack()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 28, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("file.back")
+                .accessibilityLabel("返回上一级")
+            }
 
-            Text(path)
-                .font(Theme.mono(12))
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            Image(systemName: headerIcon)
+                .font(.system(size: 13))
+                .foregroundStyle((payload?.dir == true || current.isDirectory) ? Theme.accent : Theme.muted)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text((displayPath as NSString).lastPathComponent)
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                let directory = (displayPath as NSString).deletingLastPathComponent
+                if !directory.isEmpty {
+                    Text(directory)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("file.path")
-                .accessibilityLabel(path)
+                .accessibilityLabel(displayPath)
+
+            if canToggleMarkdown {
+                Button {
+                    showSource.toggle()
+                } label: {
+                    Text(showSource ? "预览" : "源码")
+                        .font(Theme.text(11.5, weight: .medium))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Theme.raise, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("file.modeToggle")
+                .accessibilityLabel(showSource ? "切换为 Markdown 预览" : "切换为源码")
+            }
 
             Button {
                 dismiss()
@@ -382,7 +590,7 @@ private struct ChatFileSheet: View {
             .accessibilityIdentifier("file.close")
             .accessibilityLabel("关闭文件")
         }
-        .padding(.leading, 16)
+        .padding(.leading, history.isEmpty ? 16 : 8)
         .padding(.trailing, 8)
         .frame(height: 44)
         .background(Theme.surface)
@@ -390,45 +598,349 @@ private struct ChatFileSheet: View {
 
     @ViewBuilder
     private var content: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if let error {
-                    errorLine(error)
-                } else if let file {
-                    if file.binary {
-                        noteLine("二进制文件 · \(ChatFilesPane.sizeText(file.size))，无法在手机上显示", identifier: "file.note")
-                    } else if file.truncated {
-                        noteLine("文件较大，只显示开头部分 · \(ChatFilesPane.sizeText(file.size))", identifier: "file.note")
+        if let payload, showsLineNumberedCode {
+            VStack(alignment: .leading, spacing: 0) {
+                if !payload.notice.isEmpty || payload.truncated {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !payload.notice.isEmpty {
+                            noteLine(payload.notice, identifier: "file.notice")
+                        }
+                        if payload.truncated {
+                            noteLine("文件较大，只显示开头部分 · \(ChatFilesPane.sizeText(payload.size))", identifier: "file.note")
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    Hairline()
+                }
+                lineNumberedCodeView(text: payload.text, targetLine: current.line)
+            }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if loading && payload == nil {
+                        loadingView
+                    } else if let error {
+                        VStack(alignment: .leading, spacing: 10) {
+                            errorLine(error)
+                            Button("重试") {
+                                attempt += 1
+                            }
+                            .font(Theme.text(12.5, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Theme.raise, in: Capsule())
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("file.retry")
+                        }
+                    } else if let payload {
+                        if !payload.notice.isEmpty {
+                            noteLine(payload.notice, identifier: "file.notice")
+                        }
+                        if !payload.candidates.isEmpty {
+                            candidateList(payload.candidates)
+                        } else if payload.dir {
+                            directoryView(payload)
+                        } else if let uiImage = decodedImage, let imgData = payload.imageData {
+                            imagePreview(uiImage: uiImage, data: imgData)
+                        } else {
+                            textOrBinaryView(payload)
+                        }
+                    } else {
+                        loadingView
+                    }
+                }
+                .padding(16)
+            }
+        }
+    }
 
-                    if file.text.isEmpty && !file.binary {
-                        Text("空文件")
-                            .font(Theme.text(12.5))
-                            .foregroundStyle(Theme.muted)
-                            .accessibilityIdentifier("file.empty")
-                    } else if !file.text.isEmpty {
-                        Text(file.text)
-                            .font(Theme.mono(11.5))
-                            .foregroundStyle(Theme.text)
-                            .lineSpacing(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("file.text")
+    private var loadingView: some View {
+        HStack {
+            Spacer()
+            ProgressView()
+                .tint(Theme.muted)
+            Spacer()
+        }
+        .padding(.top, 36)
+        .accessibilityIdentifier("file.loading")
+    }
+
+    private func candidateList(_ candidates: [String]) -> some View {
+        PanelCard {
+            VStack(spacing: 0) {
+                ForEach(Array(candidates.enumerated()), id: \.element) { index, candidate in
+                    if index > 0 {
+                        Hairline()
                     }
-                } else {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                            .tint(Theme.muted)
-                        Spacer()
+                    Button {
+                        navigate(to: Location(
+                            path: candidate,
+                            line: current.line,
+                            anchor: current.anchor,
+                            isDirectory: false
+                        ))
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.muted)
+                            Text(candidate)
+                                .font(Theme.mono(12))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.faint)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 46)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.top, 36)
-                    .accessibilityIdentifier("file.loading")
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("file.candidate.\(candidate)")
                 }
             }
-            .padding(16)
         }
+    }
+
+    @ViewBuilder
+    private func directoryView(_ payload: ChatFilePayload) -> some View {
+        if payload.truncated {
+            noteLine("目录项较多，只显示前 \(payload.entries.count) 项", identifier: "file.note")
+        }
+        if payload.entries.isEmpty {
+            HStack(spacing: 7) {
+                Image(systemName: "folder")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.faint)
+                Text("这个目录是空的")
+                    .font(Theme.text(12.5))
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 12)
+            .accessibilityIdentifier("file.empty")
+        } else {
+            PanelCard {
+                VStack(spacing: 0) {
+                    ForEach(Array(payload.entries.enumerated()), id: \.element.path) { index, entry in
+                        if index > 0 {
+                            Hairline()
+                        }
+                        Button {
+                            navigate(to: Location(
+                                path: entry.path,
+                                line: nil,
+                                anchor: nil,
+                                isDirectory: entry.dir
+                            ))
+                        } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: entry.dir ? "folder" : "doc.text")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(entry.dir ? Theme.accent : Theme.muted)
+                                    .frame(width: 20)
+
+                                Text(entry.name)
+                                    .font(Theme.mono(12))
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                if entry.dir {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Theme.faint)
+                                } else {
+                                    Text(ChatFilesPane.sizeText(entry.size))
+                                        .font(Theme.mono(10.5))
+                                        .foregroundStyle(Theme.faint)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(height: 48)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("file.dir.entry.\(entry.path)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func imagePreview(uiImage: UIImage, data: Data) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                zoomImage = ImageSelection(
+                    data: data,
+                    name: (displayPath as NSString).lastPathComponent
+                )
+            } label: {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 460)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Theme.line, lineWidth: 0.5)
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("file.image")
+            .accessibilityLabel("预览图片 \(displayPath)")
+
+            Text("点击图片可全屏缩放 · \(ChatFilesPane.sizeText(payload?.size ?? Int64(data.count)))")
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.faint)
+        }
+    }
+
+    @ViewBuilder
+    private func textOrBinaryView(_ payload: ChatFilePayload) -> some View {
+        if payload.binary {
+            noteLine("二进制文件 · \(ChatFilesPane.sizeText(payload.size))，无法在手机上显示", identifier: "file.note")
+        } else if payload.truncated {
+            noteLine("文件较大，只显示开头部分 · \(ChatFilesPane.sizeText(payload.size))", identifier: "file.note")
+        }
+
+        if payload.text.isEmpty && !payload.binary {
+            Text("空文件")
+                .font(Theme.text(12.5))
+                .foregroundStyle(Theme.muted)
+                .accessibilityIdentifier("file.empty")
+        } else if !payload.text.isEmpty {
+            if isMarkdownPreview {
+                if let anchor = current.anchor, !anchor.isEmpty {
+                    noteLine("目标段落：\(anchor)", identifier: "file.anchor")
+                }
+                MermaidMarkdownText(
+                    markdown: payload.text,
+                    accessibilityIdentifier: "file.markdown",
+                    onOpenDiagram: { enlargedMermaid = $0 }
+                )
+                .environment(\.openURL, OpenURLAction { url in
+                    handleMarkdownLink(url)
+                })
+            } else {
+                Text(payload.text)
+                    .font(Theme.mono(11.5))
+                    .foregroundStyle(Theme.text)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("file.text")
+            }
+        }
+    }
+
+    private func lineNumberedCodeView(text: String, targetLine: Int?) -> some View {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let clampedLine = targetLine.map { min(max($0, 1), max(lines.count, 1)) }
+        let digits = max(2, String(lines.count).count)
+        let gutterWidth = CGFloat(digits) * 7.5 + 14
+
+        return ScrollViewReader { proxy in
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { idx, lineText in
+                        let lineNumber = idx + 1
+                        let isHighlighted = lineNumber == clampedLine
+                        HStack(alignment: .top, spacing: 8) {
+                            Text("\(lineNumber)")
+                                .font(Theme.mono(10.5))
+                                .monospacedDigit()
+                                .foregroundStyle(isHighlighted ? Theme.accent : Theme.faint)
+                                .frame(width: gutterWidth, alignment: .trailing)
+
+                            Text(lineText.isEmpty ? " " : lineText)
+                                .font(.system(.footnote, design: .monospaced))
+                                .foregroundStyle(Theme.text)
+                                .fixedSize(horizontal: true, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 2)
+                        .background(isHighlighted ? Theme.accentSoft : Color.clear)
+                        .id(lineNumber)
+                    }
+                }
+                .padding(.vertical, 10)
+                .accessibilityIdentifier("file.text")
+            }
+            .defaultScrollAnchor(.topLeading, for: .alignment)
+            .task(id: "\(text.count)|\(clampedLine ?? 0)") {
+                guard let clampedLine else { return }
+                try? await Task.sleep(for: .milliseconds(40))
+                if !Task.isCancelled {
+                    proxy.scrollTo(clampedLine, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func handleMarkdownLink(_ url: URL) -> OpenURLAction.Result {
+        if let target = HostPreviewTarget(url) {
+            previewRequest = HostPreviewRequest(target: target, client: previewClient())
+            return .handled
+        }
+        switch ChatLinkDestination.parse(url) {
+        case .file(let path, let line, let anchor, let isDir):
+            let resolved = ChatLinkDestination.resolveRelativePath(from: displayPath, to: path)
+            navigate(to: Location(path: resolved, line: line, anchor: anchor, isDirectory: isDir))
+            return .handled
+        case .image(let path, _):
+            let resolved = ChatLinkDestination.resolveRelativePath(from: displayPath, to: path)
+            navigate(to: Location(path: resolved, line: nil, anchor: nil, isDirectory: false))
+            return .handled
+        case .headingAnchor, .ignored:
+            return .handled
+        case .external:
+            return .systemAction
+        }
+    }
+
+    private func previewClient() -> (any JijmClientProtocol)? {
+        if !chatID.isEmpty, let c = model.chatClient(chatID) {
+            return c
+        }
+        if let projectID, !projectID.isEmpty, let c = model.projectClient(for: projectID) {
+            return c
+        }
+        return nil
+    }
+
+    private func navigate(to next: Location) {
+        let sameFile = next.path == current.path && next.isDirectory == current.isDirectory
+        history.append(current)
+        current = next
+        if !sameFile {
+            payload = nil
+        } else if payload == nil && error != nil {
+            attempt += 1
+        }
+        error = nil
+        showSource = next.line != nil
+    }
+
+    private func goBack() {
+        guard let prev = history.popLast() else { return }
+        let sameFile = prev.path == current.path && prev.isDirectory == current.isDirectory
+        current = prev
+        if !sameFile {
+            payload = nil
+        } else if payload == nil && error != nil {
+            attempt += 1
+        }
+        error = nil
+        showSource = prev.line != nil
     }
 
     private func noteLine(_ text: String, identifier: String) -> some View {
@@ -462,11 +974,20 @@ private struct ChatFileSheet: View {
 
     private func load() async {
         error = nil
+        loading = true
+        defer { loading = false }
         do {
-            file = try await model.filesRead(projectID: projectID, path: path)
+            payload = try await model.chatFile(
+                chatID: chatID,
+                projectID: projectID,
+                path: current.path,
+                isDirectory: current.isDirectory
+            )
         } catch {
-            file = nil
-            self.error = ChatFilesPane.errorText(error)
+            if !Task.isCancelled {
+                payload = nil
+                self.error = ChatFilesPane.errorText(error)
+            }
         }
     }
 }

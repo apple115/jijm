@@ -41,6 +41,20 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var shellInputs: [(text: String, enter: Bool)] = []
     var shellKeyCalls: [[String]] = []
     var nextShellError: JijmClientError?
+    var shellAttachRequests: [(cols: Int, rows: Int)] = []
+    var shellAttachResult: TerminalAttachPayload?
+    var nextShellAttachError: JijmClientError?
+    var shellRawWrites: [Data] = []
+    var shellResizes: [(cols: Int, rows: Int)] = []
+    var shellDetaches = 0
+    var terminalAttachRequests: [(runID: String, cols: Int, rows: Int)] = []
+    var terminalAttachResult: TerminalAttachPayload?
+    var nextTerminalAttachError: JijmClientError?
+    var terminalRawWrites: [(runID: String, data: Data)] = []
+    var terminalResizes: [(runID: String, cols: Int, rows: Int)] = []
+    var terminalDetaches: [String] = []
+    var projectTerminalLists: [String: [ProjectTerminal]] = [:]
+    var projectTerminalListRequests: [String] = []
     var newChatID = "new-chat"
     var newChatRequests: [String?] = []
     var nextError: JijmClientError?
@@ -56,9 +70,17 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var nextGitError: JijmClientError?
     var filesListResult = FilesListPayload()
     var filesListRequests: [(projectID: String, dir: String)] = []
+    var filesListByDir: [String: Result<FilesListPayload, JijmClientError>] = [:]
     var filesReadResult = FilesReadPayload()
     var filesReadRequests: [(projectID: String, path: String)] = []
+    var filesReadByPath: [String: Result<FilesReadPayload, JijmClientError>] = [:]
     var nextFilesError: JijmClientError?
+    var filesSearchResult = FilesSearchPayload()
+    var filesSearchRequests: [(projectID: String, query: String, limit: Int)] = []
+    var nextFilesSearchError: JijmClientError?
+    var chatFileResult = ChatFilePayload()
+    var chatFileRequests: [(chatID: String, path: String)] = []
+    var nextChatFileError: JijmClientError?
     var chatImageResult = ChatImagePayload()
     var chatImageRequests: [(chatID: String, itemID: String, index: Int)] = []
     var nextChatImageError: JijmClientError?
@@ -307,6 +329,57 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         shellKeyCalls.append(keys)
     }
 
+    func shellAttach(cols: Int, rows: Int) async throws -> TerminalAttachPayload {
+        shellAttachRequests.append((cols: cols, rows: rows))
+        if let nextShellAttachError {
+            self.nextShellAttachError = nil
+            throw nextShellAttachError
+        }
+        return shellAttachResult ?? TerminalAttachPayload(cols: cols, rows: rows)
+    }
+
+    func shellRaw(data: Data) async throws {
+        if let nextShellError {
+            self.nextShellError = nil
+            throw nextShellError
+        }
+        shellRawWrites.append(data)
+    }
+
+    func shellResize(cols: Int, rows: Int) async throws {
+        shellResizes.append((cols: cols, rows: rows))
+    }
+
+    func shellDetach() async throws {
+        shellDetaches += 1
+    }
+
+    func terminalAttach(runID: String, cols: Int, rows: Int) async throws -> TerminalAttachPayload {
+        terminalAttachRequests.append((runID: runID, cols: cols, rows: rows))
+        if let nextTerminalAttachError {
+            self.nextTerminalAttachError = nil
+            throw nextTerminalAttachError
+        }
+        return terminalAttachResult ?? TerminalAttachPayload(cols: cols, rows: rows)
+    }
+
+    func terminalRaw(runID: String, data: Data) async throws {
+        terminalRawWrites.append((runID: runID, data: data))
+    }
+
+    func terminalResize(runID: String, cols: Int, rows: Int) async throws {
+        terminalResizes.append((runID: runID, cols: cols, rows: rows))
+    }
+
+    func terminalDetach(runID: String) async throws {
+        terminalDetaches.append(runID)
+    }
+
+    func projectTerminalList(projectID: String) async throws -> [ProjectTerminal] {
+        projectTerminalListRequests.append(projectID)
+        return projectTerminalLists[projectID] ?? []
+    }
+
     func chatSettings(chatID: String) async throws -> ChatSettingsPayload {
         settingsRequests.append(chatID)
         return chatSettingsPayload
@@ -371,6 +444,9 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
             throw nextFilesError
         }
         filesListRequests.append((projectID, dir))
+        if let outcome = filesListByDir[dir] {
+            return try outcome.get()
+        }
         return filesListResult
     }
 
@@ -380,7 +456,28 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
             throw nextFilesError
         }
         filesReadRequests.append((projectID, path))
+        if let outcome = filesReadByPath[path] {
+            return try outcome.get()
+        }
         return filesReadResult
+    }
+
+    func filesSearch(projectID: String, query: String, limit: Int) async throws -> FilesSearchPayload {
+        if let nextFilesSearchError {
+            self.nextFilesSearchError = nil
+            throw nextFilesSearchError
+        }
+        filesSearchRequests.append((projectID: projectID, query: query, limit: limit))
+        return filesSearchResult
+    }
+
+    func chatFile(chatID: String, path: String) async throws -> ChatFilePayload {
+        chatFileRequests.append((chatID: chatID, path: path))
+        if let nextChatFileError {
+            self.nextChatFileError = nil
+            throw nextChatFileError
+        }
+        return chatFileResult
     }
 
     func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload {
@@ -4123,6 +4220,88 @@ final class AppModelTests: XCTestCase {
 
         await poolModel.selectToolHost(fleet.studio.hostKey)
         XCTAssertEqual(poolModel.shellText, "studio-out")
+    }
+
+    func testChatFileDirectRPCAndFallbackAndFailedImageRetryState() async throws {
+        model.handle(.state(.ready))
+        model.handle(.projects(ProjectsEventPayload(projects: [
+            ProjectSummaryPayload(id: "p1", name: "Work", path: "/srv/proj")
+        ])))
+
+        // 1. Direct chat.file RPC
+        fake.chatFileResult = ChatFilePayload(path: "/etc/hosts", size: 20, text: "127.0.0.1 localhost\n")
+        let direct = try await model.chatFile(chatID: "chat-a", projectID: "p1", path: "/etc/hosts")
+        XCTAssertEqual(fake.chatFileRequests.count, 1)
+        XCTAssertEqual(fake.chatFileRequests[0].chatID, "chat-a")
+        XCTAssertEqual(fake.chatFileRequests[0].path, "/etc/hosts")
+        XCTAssertEqual(direct.text, "127.0.0.1 localhost\n")
+
+        // 2. Fallback when older host returns `unsupported` -> filesRead / filesList / filesSearch
+        fake.nextChatFileError = JijmClientError(code: "unsupported")
+        fake.filesReadByPath["README.md"] = .success(FilesReadPayload(
+            path: "README.md",
+            size: 12,
+            text: "# Fallback\n"
+        ))
+        let readFallback = try await model.chatFile(chatID: "chat-a", projectID: "p1", path: "/srv/proj/README.md")
+        XCTAssertEqual(readFallback.text, "# Fallback\n")
+
+        fake.nextChatFileError = JijmClientError(code: "unsupported")
+        fake.filesListByDir["docs"] = .success(FilesListPayload(
+            path: "docs",
+            entries: [FileEntryPayload(name: "api.md", path: "docs/api.md", size: 88)]
+        ))
+        let dirFallback = try await model.chatFile(chatID: "chat-a", projectID: "p1", path: "docs", isDirectory: true)
+        XCTAssertTrue(dirFallback.dir)
+        XCTAssertEqual(dirFallback.entries.first?.path, "docs/api.md")
+
+        // Suffix fallback with single match
+        fake.nextChatFileError = JijmClientError(code: "unsupported")
+        fake.filesReadByPath["api.md"] = .failure(JijmClientError(code: "not_found", message: "文件不存在"))
+        fake.filesListByDir["api.md"] = .failure(JijmClientError(code: "not_dir", message: "not a directory"))
+        fake.filesSearchResult = FilesSearchPayload(paths: ["docs/api.md", "other_api.md"])
+        fake.filesReadByPath["docs/api.md"] = .success(FilesReadPayload(path: "docs/api.md", size: 10, text: "# API\n"))
+        let searchFallback = try await model.chatFile(chatID: "chat-a", projectID: "p1", path: "api.md")
+        XCTAssertEqual(searchFallback.path, "docs/api.md")
+        XCTAssertEqual(searchFallback.text, "# API\n")
+        XCTAssertTrue(searchFallback.notice.contains("docs/api.md"))
+
+        // Suffix fallback with multiple matches returns candidates
+        fake.nextChatFileError = JijmClientError(code: "unsupported")
+        fake.filesReadByPath["dup.go"] = .failure(JijmClientError(code: "not_found", message: "文件不存在"))
+        fake.filesListByDir["dup.go"] = .failure(JijmClientError(code: "not_dir", message: "not a directory"))
+        fake.filesSearchResult = FilesSearchPayload(paths: ["a/dup.go", "b/dup.go"])
+        let multiFallback = try await model.chatFile(chatID: "chat-a", projectID: "p1", path: "dup.go")
+        XCTAssertEqual(multiFallback.candidates, ["a/dup.go", "b/dup.go"])
+
+        // Out-of-project path refused when falling back on legacy host
+        fake.nextChatFileError = JijmClientError(code: "unsupported")
+        do {
+            _ = try await model.chatFile(chatID: "chat-a", projectID: "p1", path: "~/secret.txt")
+            XCTFail("outside-project fallback must fail cleanly")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error.code, "unsupported")
+        }
+
+        // 3. FilesReadPayload image_media_type + base64 image_data decoding
+        let jsonData = """
+        {"path":"shot.png","size":42,"binary":true,"image_media_type":"image/png","image_data":"AQIDBA=="}
+        """.data(using: .utf8)!
+        let decodedRead = try JSONDecoder().decode(FilesReadPayload.self, from: jsonData)
+        XCTAssertEqual(decodedRead.imageMediaType, "image/png")
+        XCTAssertEqual(decodedRead.imageData, Data([1, 2, 3, 4]))
+        XCTAssertTrue(decodedRead.binary)
+
+        // 4. chatImagesFailed records failure and clears on retry success
+        let imgKey = AppModel.chatImageKey(chatID: "chat-a", itemID: "item-1", index: 0)
+        fake.nextChatImageError = JijmClientError.timeout
+        await model.loadChatImage(chatID: "chat-a", itemID: "item-1", index: 0)
+        XCTAssertTrue(model.chatImagesFailed.contains(imgKey))
+
+        fake.chatImageResult = ChatImagePayload(mediaType: "image/png", width: 2, height: 2, data: Data([9, 8, 7]))
+        await model.loadChatImage(chatID: "chat-a", itemID: "item-1", index: 0)
+        XCTAssertFalse(model.chatImagesFailed.contains(imgKey))
+        XCTAssertEqual(model.chatImages[imgKey], Data([9, 8, 7]))
     }
 }
 

@@ -77,6 +77,11 @@ struct PadToolMemory {
     }
 }
 
+struct SelectedProjectTerminal: Equatable, Hashable {
+    let projectID: String
+    let address: String
+}
+
 struct PadSidebarBotRow: Equatable {
     let project: BotProject
     let chat: ChatSummary?
@@ -92,6 +97,7 @@ struct PadSidebarSection: Identifiable, Equatable {
     let hostID: String
     let bot: PadSidebarBotRow?
     let chats: [ChatSummary]
+    var terminals: [ProjectTerminal] = []
 }
 
 enum PadSidebarProjection {
@@ -99,11 +105,17 @@ enum PadSidebarProjection {
         chats: [ChatSummary],
         botProjects: [BotProject],
         projects: [ProjectSummary],
+        projectTerminals: [String: [ProjectTerminal]] = [:],
+        projectHostIDs: [String: String] = [:],
         query: String = ""
     ) -> [PadSidebarSection] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let projectNames = Dictionary(
             projects.compactMap { project in project.name.map { (project.id, $0) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let projectMachines = Dictionary(
+            projects.compactMap { project in project.machine.map { (project.id, $0) } },
             uniquingKeysWith: { first, _ in first }
         )
         let chatsByID = Dictionary(
@@ -119,6 +131,7 @@ enum PadSidebarProjection {
             var projectID: String
             var bot: PadSidebarBotRow?
             var chats: [ChatSummary] = []
+            var terminals: [ProjectTerminal] = []
         }
 
         var groups: [String: Group] = [:]
@@ -164,6 +177,46 @@ enum PadSidebarProjection {
             groups[key] = group
         }
 
+        for project in projects where !project.id.isEmpty && project.id != "local" {
+            let preferredHostID = projectHostIDs[project.id] ?? ""
+            let alreadyPresent: Bool = {
+                if !preferredHostID.isEmpty {
+                    return groups["\(preferredHostID)|\(project.id)"] != nil
+                }
+                return groups.values.contains { $0.projectID == project.id }
+            }()
+            guard !alreadyPresent else { continue }
+            let key = "\(preferredHostID)|\(project.id)"
+            groups[key] = Group(
+                title: (project.name?.isEmpty == false ? project.name : nil) ?? project.id,
+                host: project.machine ?? "",
+                hostID: preferredHostID,
+                projectID: project.id,
+                bot: nil
+            )
+        }
+
+        for (projectID, terms) in projectTerminals where !projectID.isEmpty && projectID != "local" && !terms.isEmpty {
+            let preferredHostID = projectHostIDs[projectID] ?? ""
+            let preferredKey = "\(preferredHostID)|\(projectID)"
+            let targetKey: String
+            if !preferredHostID.isEmpty, groups[preferredKey] != nil {
+                targetKey = preferredKey
+            } else if let matchingKey = groups.keys.sorted().first(where: { groups[$0]?.projectID == projectID }) {
+                targetKey = matchingKey
+            } else {
+                targetKey = preferredKey
+                groups[targetKey] = Group(
+                    title: projectNames[projectID] ?? projectID,
+                    host: projectMachines[projectID] ?? "",
+                    hostID: preferredHostID,
+                    projectID: projectID,
+                    bot: nil
+                )
+            }
+            groups[targetKey]?.terminals = terms
+        }
+
         var sections: [PadSidebarSection] = []
 
         for key in groups.keys.sorted() {
@@ -171,16 +224,21 @@ enum PadSidebarProjection {
             let titleMatches = matches(group.title, needle)
             let botMatches = group.bot.map { matches($0.project.botName, needle) } ?? false
             var matchesRows = false
+            var matchesTerminals = false
 
             if !titleMatches {
                 group.chats = group.chats.filter { matches($0.title, needle) }
                 matchesRows = !group.chats.isEmpty
+                group.terminals = group.terminals.filter {
+                    matches($0.name, needle) || matches($0.address, needle)
+                }
+                matchesTerminals = !group.terminals.isEmpty
                 if !botMatches {
                     group.bot = nil
                 }
             }
 
-            guard titleMatches || matchesRows || botMatches else { continue }
+            guard titleMatches || matchesRows || matchesTerminals || botMatches else { continue }
 
             group.chats.sort {
                 if $0.updatedMS != $1.updatedMS { return $0.updatedMS > $1.updatedMS }
@@ -193,7 +251,8 @@ enum PadSidebarProjection {
                 host: group.host,
                 hostID: group.hostID,
                 bot: group.bot,
-                chats: group.chats
+                chats: group.chats,
+                terminals: group.terminals
             ))
         }
 

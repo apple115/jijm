@@ -407,6 +407,17 @@ func (r *ChatRuntime) ChatImage(chatID, itemID string, index int) (remote.ChatIm
 	return request.Load(r.cfg.Docs.Blob)
 }
 
+func (r *ChatRuntime) ChatFile(chatID, refPath string) (remote.ChatFileResult, error) {
+	if r == nil || r.cfg.Docs == nil {
+		return remote.ChatFileResult{}, remote.ErrNotReady
+	}
+	meta, ok := r.cfg.Docs.ChatMeta(chatID)
+	if !ok {
+		return remote.ChatFileResult{}, remote.ErrUnknownChat
+	}
+	return LoadChatFile(r.fileOrigin(meta), refPath)
+}
+
 func (r *ChatRuntime) SubscribeChat(chatID string) error {
 	c := r.chat(chatID)
 	if c == nil {
@@ -2193,6 +2204,14 @@ func (r *ChatRuntime) applyEvent(c *runtimeSession, raw []byte) {
 		if msg.Message == nil {
 			return
 		}
+		if msg.IsCompactSummary {
+			id := ""
+			if msg.UUID != "" {
+				id = "compact:" + msg.UUID
+			}
+			r.appendAssistant(c, id, runtimeSDKText(msg.Message.Content), false)
+			return
+		}
 		var blocks []runtimeSDKBlock
 		if json.Unmarshal(msg.Message.Content, &blocks) != nil {
 			return
@@ -2243,13 +2262,32 @@ func (r *ChatRuntime) applyEngineEvent(c *runtimeSession, ev *model.ChatEvent) {
 }
 
 type runtimeSDKMessage struct {
-	Type            string          `json:"type"`
-	UUID            string          `json:"uuid"`
-	Message         *runtimeSDKBody `json:"message"`
-	IsError         bool            `json:"is_error"`
-	Result          string          `json:"result"`
-	ParentToolUseID string          `json:"parent_tool_use_id"`
-	IsSidechain     bool            `json:"isSidechain"`
+	Type             string          `json:"type"`
+	UUID             string          `json:"uuid"`
+	Message          *runtimeSDKBody `json:"message"`
+	IsError          bool            `json:"is_error"`
+	Result           string          `json:"result"`
+	ParentToolUseID  string          `json:"parent_tool_use_id"`
+	IsSidechain      bool            `json:"isSidechain"`
+	IsCompactSummary bool            `json:"isCompactSummary"`
+}
+
+func runtimeSDKText(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	var blocks []runtimeSDKBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return ""
+	}
+	parts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if block.Type == "text" && block.Text != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 type runtimeSDKBody struct {

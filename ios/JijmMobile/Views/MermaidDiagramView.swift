@@ -104,6 +104,7 @@ enum MermaidMarkdownSplitter {
 struct MermaidMarkdownText: View {
     let markdown: String
     let accessibilityIdentifier: String
+    var bodyFont: Font = Theme.text(13)
     var onOpenDiagram: (MermaidDiagramBlock) -> Void = { _ in }
 
     private var segments: [MermaidMarkdownSegment] {
@@ -178,7 +179,7 @@ struct MermaidMarkdownText: View {
             .textual.highlighterTheme(MarkdownStyle.codeTheme)
             .textual.textSelection(.enabled)
             .textual.copyAllText(markdown)
-            .font(Theme.text(13))
+            .font(bodyFont)
             .lineSpacing(3)
             .foregroundStyle(Theme.text)
             .fixedSize(horizontal: false, vertical: true)

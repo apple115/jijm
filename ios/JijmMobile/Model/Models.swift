@@ -58,6 +58,7 @@ struct ChatSummary: Identifiable, Hashable {
     var runID: String?
     var projectID: String = ""
     var updatedMS: Int64 = 0
+    var archivedAt: Int64 = 0
     /// The host this chat is bound to, empty for a phone-local placeholder.
     var hostID: String = ""
     /// The host's display name; empty when the row has no remote host.

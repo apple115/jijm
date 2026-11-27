@@ -4,12 +4,13 @@ struct PhoneRootView: View {
     @Environment(AppModel.self) private var model
     @State private var path: [AppRoute] = []
     @State private var showScreenCast = false
+    @State private var showShell = false
     @State private var notifications = AttentionNotifications.shared
 
     var body: some View {
         NavigationStack(path: $path) {
             ChatsView(
-                onNewChat: { chatID in
+                onOpenChat: { chatID in
                     path.append(.chat(chatID))
                 },
                 onOpenBot: { projectID in
@@ -19,7 +20,11 @@ struct PhoneRootView: View {
                 onOpenSettings: {
                     path.append(.settings)
                 },
-                onOpenScreenCast: { showScreenCast = true }
+                onOpenScreenCast: { showScreenCast = true },
+                onOpenShell: { showShell = true },
+                onOpenProjectTerminal: { projectID, address in
+                    path.append(.projectTerminal(projectID: projectID, address: address))
+                }
             )
             .navigationDestination(for: AppRoute.self) { route in
                 destination(for: route)
@@ -30,6 +35,10 @@ struct PhoneRootView: View {
                 ScreenCastView(hostID: hostID) { showScreenCast = false }
                     .id(hostID)
             }
+        }
+        .fullScreenCover(isPresented: $showShell) {
+            ShellView()
+                .jijmNoticeBanner()
         }
         .onChange(of: model.screenCastHostID) { _, id in
             if id == nil { showScreenCast = false }

@@ -81,7 +81,7 @@ func (a *App) applyChatFileFallback(fb *filesFallback) {
 	case 1:
 		a.files.loading = false
 		a.beginFilesNavigation(filesRequest{
-			target: req.target, file: fb.hits[0].Path, line: req.line,
+			target: req.target, file: fb.hits[0].Path, line: req.line, anchor: req.anchor,
 			link: req.link, git: req.git, fallbackDone: true,
 			notice: chatFileMatchedNotice(fb, req.target.Root),
 		})

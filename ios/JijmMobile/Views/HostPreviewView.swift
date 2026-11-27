@@ -5,23 +5,39 @@ extension View {
     func hostPreviewLinks(client: @escaping @MainActor () -> (any JijmClientProtocol)?) -> some View {
         modifier(HostPreviewLinks(client: client))
     }
+
+    func chatLinks(
+        chatID: String,
+        projectID: String?,
+        client: @escaping @MainActor () -> (any JijmClientProtocol)?,
+        onOpenFile: @escaping (ChatFileLinkTarget) -> Void,
+        onOpenImage: @escaping (ChatImageLinkTarget) -> Void
+    ) -> some View {
+        modifier(ChatLinksModifier(
+            chatID: chatID,
+            projectID: projectID,
+            client: client,
+            onOpenFile: onOpenFile,
+            onOpenImage: onOpenImage
+        ))
+    }
+}
+
+struct HostPreviewRequest: Identifiable {
+    let id = UUID()
+    let target: HostPreviewTarget
+    let client: (any JijmClientProtocol)?
 }
 
 private struct HostPreviewLinks: ViewModifier {
-    private struct Request: Identifiable {
-        let id = UUID()
-        let target: HostPreviewTarget
-        let client: (any JijmClientProtocol)?
-    }
-
     let client: @MainActor () -> (any JijmClientProtocol)?
-    @State private var request: Request?
+    @State private var request: HostPreviewRequest?
 
     func body(content: Content) -> some View {
         content
             .environment(\.openURL, OpenURLAction { url in
                 guard let target = HostPreviewTarget(url) else { return .systemAction }
-                request = Request(target: target, client: client())
+                request = HostPreviewRequest(target: target, client: client())
                 return .handled
             })
             .sheet(item: $request) { request in
@@ -30,7 +46,53 @@ private struct HostPreviewLinks: ViewModifier {
     }
 }
 
-private struct HostPreviewView: View {
+private struct ChatLinksModifier: ViewModifier {
+    let chatID: String
+    let projectID: String?
+    let client: @MainActor () -> (any JijmClientProtocol)?
+    let onOpenFile: (ChatFileLinkTarget) -> Void
+    let onOpenImage: (ChatImageLinkTarget) -> Void
+    @State private var previewRequest: HostPreviewRequest?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openURL, OpenURLAction { url in
+                if let target = HostPreviewTarget(url) {
+                    previewRequest = HostPreviewRequest(target: target, client: client())
+                    return .handled
+                }
+                switch ChatLinkDestination.parse(url) {
+                case .image(let path, let name):
+                    onOpenImage(ChatImageLinkTarget(
+                        chatID: chatID,
+                        projectID: projectID,
+                        path: path,
+                        name: name
+                    ))
+                    return .handled
+                case .file(let path, let line, let anchor, let isDirectory):
+                    onOpenFile(ChatFileLinkTarget(
+                        chatID: chatID,
+                        projectID: projectID,
+                        path: path,
+                        line: line,
+                        anchor: anchor,
+                        isDirectory: isDirectory
+                    ))
+                    return .handled
+                case .headingAnchor, .ignored:
+                    return .handled
+                case .external:
+                    return .systemAction
+                }
+            })
+            .sheet(item: $previewRequest) { request in
+                HostPreviewView(target: request.target, client: request.client)
+            }
+    }
+}
+
+struct HostPreviewView: View {
     @Environment(\.dismiss) private var dismiss
     let target: HostPreviewTarget
     let client: (any JijmClientProtocol)?

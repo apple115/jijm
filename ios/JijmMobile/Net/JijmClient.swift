@@ -372,6 +372,8 @@ protocol JijmClientProtocol: Sendable {
     func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
     func filesList(projectID: String, dir: String) async throws -> FilesListPayload
     func filesRead(projectID: String, path: String) async throws -> FilesReadPayload
+    func filesSearch(projectID: String, query: String, limit: Int) async throws -> FilesSearchPayload
+    func chatFile(chatID: String, path: String) async throws -> ChatFilePayload
     func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload
 
     /// The project bot's surface: the read-only projections plus renaming the
@@ -470,6 +472,14 @@ extension JijmClientProtocol {
     /// read-only surface, rejects the rename instead of pretending it worked.
     func renameBot(chatID: String, name: String) async throws -> BotRenamePayload {
         throw JijmClientError(code: "unsupported", message: "此主机不支持重命名 bot")
+    }
+
+    func filesSearch(projectID: String, query: String, limit: Int) async throws -> FilesSearchPayload {
+        throw JijmClientError(code: "unsupported", message: nil)
+    }
+
+    func chatFile(chatID: String, path: String) async throws -> ChatFilePayload {
+        throw JijmClientError(code: "unsupported", message: nil)
     }
 }
 
@@ -2282,6 +2292,29 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             ]
         )
         return try result.decode(FilesReadPayload.self)
+    }
+
+    func filesSearch(projectID: String, query: String, limit: Int) async throws -> FilesSearchPayload {
+        let result = try await request(
+            "files.search",
+            params: [
+                "project_id": .string(projectID),
+                "query": .string(query),
+                "limit": .int(limit)
+            ]
+        )
+        return try result.decode(FilesSearchPayload.self)
+    }
+
+    func chatFile(chatID: String, path: String) async throws -> ChatFilePayload {
+        let result = try await request(
+            "chat.file",
+            params: [
+                "chat_id": .string(chatID),
+                "path": .string(path)
+            ]
+        )
+        return try result.decode(ChatFilePayload.self)
     }
 
     // MARK: Project bot

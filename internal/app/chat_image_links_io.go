@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"jijm/internal/core"
+	"jijm/internal/host"
+	"jijm/internal/remote"
 )
 
 // The Markdown parser already removed angle brackets and an optional title.
@@ -19,11 +23,22 @@ func imageLinkPath(dest string) (string, bool) {
 	if dest == "" || strings.HasPrefix(dest, "#") || strings.HasPrefix(dest, "//") || strings.ContainsRune(dest, 0) {
 		return "", false
 	}
+	if len(dest) >= len("file://") && strings.EqualFold(dest[:len("file://")], "file://") {
+		path, _, ok := parseFileURL(dest)
+		if !ok {
+			return "", false
+		}
+		_, isImg := imageMime(path)
+		return path, isImg
+	}
 	parsed, err := url.Parse(dest)
 	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
 		return "", false
 	}
 	path := parsed.Path
+	if strings.HasPrefix(path, "~") && !strings.HasPrefix(path, "~/") {
+		return "", false
+	}
 	_, ok := imageMime(path)
 	return path, ok
 }
@@ -87,6 +102,30 @@ func (a *App) openChatImageLinkFrom(dest string, origin chatFileOrigin) {
 	if origin.Err != "" {
 		a.notify(strings.ReplaceAll(origin.Err, "文件", "图片"), true)
 		return
+	}
+	if isRemoteFilesTarget(origin.Target) {
+		a.openPairedRemoteChatImageLink(dest, origin)
+		return
+	}
+	if len(dest) >= len("file://") && strings.EqualFold(dest[:len("file://")], "file://") {
+		p, _, ok := parseFileURL(dest)
+		if !ok {
+			a.notify(dest+"：无效的文件链接", true)
+			return
+		}
+		dest = p
+	}
+	if strings.HasPrefix(dest, "~/") {
+		if origin.Target.On != "" {
+			a.notify("无法在远程机器解析 ~ 路径", true)
+			return
+		}
+		expanded, ok := a.expandLocalHome(dest)
+		if !ok {
+			a.notify("无法解析用户主目录", true)
+			return
+		}
+		dest = expanded
 	}
 	dirs, on := []string{origin.Target.Root}, origin.Target.On
 	client := a.filesClient()
@@ -169,6 +208,99 @@ func (a *App) openChatImageLinkFrom(dest string, origin chatFileOrigin) {
 			}
 			a.putChatImageCache(imageLinkCacheKey(on, path), entry)
 			p.src, p.loading, p.label = entry.src, false, "image preview "+path
+		})
+	}()
+}
+
+func (a *App) openPairedRemoteChatImageLink(dest string, origin chatFileOrigin) {
+	panelTarget, ok := a.remoteFilesPanelTarget()
+	if !ok || panelTarget.link == nil || panelTarget.link.State() != remoteChatOnline ||
+		remoteFilesTarget(panelTarget) != origin.Target {
+		a.notify("host 离线", true)
+		return
+	}
+	project, hasProject := a.projectByID(origin.ProjectID)
+	filesDomain := a.remoteHost(panelTarget).Files()
+	ref := host.ProjectRef{ProjectID: panelTarget.projectID, Machine: panelTarget.host}
+	link := panelTarget.link
+
+	request := a.imagePreview.request + 1
+	a.imagePreview = imagePreviewState{open: true, loading: true, label: "image preview " + dest, request: request, zoom: 1}
+	chatID, epoch := a.activeChatID, a.chatFileEpoch
+	chatProject, _ := a.chatProject()
+	cacheKey := imageLinkCacheKey(origin.Target.Key, dest)
+	previous, hasCached := a.chatImageCache[cacheKey]
+	if a.chatImageSem == nil {
+		a.chatImageSem = make(chan struct{}, chatImageDecodeWorkers)
+	}
+	sem := a.chatImageSem
+	go func() {
+		sem <- struct{}{}
+		var entry chatImageEntry
+		displayPath := dest
+		if hasCached && previous.src != nil && time.Since(previous.at) < imageRetryDelay {
+			entry = previous
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			var res remote.ChatFileResult
+			err := link.Call(ctx, "chat.file", map[string]any{"chat_id": origin.ChatID, "path": dest}, &res)
+			entry = chatImageEntry{at: time.Now()}
+			if err == nil {
+				if len(res.ImageData) > 0 {
+					if res.Path != "" {
+						displayPath = res.Path
+					}
+					entry.src, entry.err = decodePicture(res.ImageData)
+					entry.bytes = chatImageEntryBytes(res.ImageData, entry.src)
+				} else if res.Size > core.MaxImageBytes {
+					entry.err = errImageLarge
+				} else {
+					entry.err = errors.New("无法预览此图片")
+				}
+			} else {
+				var protoErr *remote.ProtocolError
+				if errors.As(err, &protoErr) && protoErr.Code == "unsupported" {
+					if !hasProject {
+						entry.err = errors.New("无法预览此图片")
+					} else if rel, relOK := remoteChatFileRel(project.Path, dest); !relOK {
+						entry.err = errors.New("图片在项目外，无法在 host 上打开")
+					} else {
+						readRes, readErr := filesDomain.Read(ctx, ref, rel)
+						if readErr != nil {
+							entry.err = readErr
+						} else if len(readRes.Data) > 0 {
+							if readRes.Path != "" {
+								displayPath = readRes.Path
+							}
+							entry.src, entry.err = decodePicture(readRes.Data)
+							entry.bytes = chatImageEntryBytes(readRes.Data, entry.src)
+						} else {
+							entry.err = errors.New("无法预览此图片")
+						}
+					}
+				} else {
+					entry.err = err
+				}
+			}
+			cancel()
+		}
+		<-sem
+		a.submit(func() {
+			current, _ := a.chatProject()
+			p := &a.imagePreview
+			if !p.open || p.request != request || a.activeChatID != chatID || a.chatFileEpoch != epoch || !sameProjectFields(current, chatProject) {
+				if p.request == request {
+					p.open = false
+				}
+				return
+			}
+			if entry.err != nil {
+				p.open = false
+				a.notify(fmt.Sprintf("%s：%s", dest, chatImageErrReason(entry.err, true)), true)
+				return
+			}
+			a.putChatImageCache(cacheKey, entry)
+			p.src, p.loading, p.label = entry.src, false, "image preview "+displayPath
 		})
 	}()
 }

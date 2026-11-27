@@ -128,6 +128,7 @@ func (t *Terminals) RunTerminalAttach(id, runID string, cols, rows int) (remote.
 			_ = old.stream.Close()
 		}
 	}
+	stream.SetWakeHook(t.wakePublish)
 	return remote.ShellAttachResult{Cols: cols, Rows: rows}, nil
 }
 
@@ -392,6 +393,7 @@ func (t *Terminals) beginShellAttach(id string, session *shellSession, address s
 	if cols != session.cols || rows != session.rows {
 		_ = stream.Resize(cols, rows)
 	}
+	stream.SetWakeHook(t.wakePublish)
 	t.changed()
 }
 

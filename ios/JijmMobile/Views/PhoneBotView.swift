@@ -15,9 +15,11 @@ struct PhoneBotView: View {
     @State private var showBoard = false
     @State private var showGoals = false
     @State private var showMemory = false
+    @State private var showBotActions = false
     /// A board row tapped inside the sheet: the push waits for the dismiss.
     @State private var boardChatID: String?
     @State private var draft = ""
+    @State private var recentlyEditedDraft = false
     @State private var dictation = ComposerDictation()
     @State private var attachments: [ComposerImage.Attachment] = []
     @State private var preparingCount = 0
@@ -26,6 +28,10 @@ struct PhoneBotView: View {
     @State private var photoPickerItems: [PhotosPickerItem] = []
     @State private var isSending = false
     @State private var showStopConfirm = false
+    @State private var viewerImage: ChatImageSelection?
+    @State private var linkImageTarget: ChatImageLinkTarget?
+    @State private var enlargedMermaid: MermaidDiagramBlock?
+    @State private var linkFileTarget: ChatFileLinkTarget?
     @FocusState private var composerFocused: Bool
     /// Rows older than the first page the person asked to see. Reset when the
     /// selected bot changes, so every entry starts at the newest page.
@@ -35,6 +41,9 @@ struct PhoneBotView: View {
     @State private var didLand = false
     /// The row that was on top when older rows were revealed; it stays on top.
     @State private var earlierAnchor: String?
+
+    private static let headerOverlap: CGFloat = 74
+    private static let composerOverlap: CGFloat = 36
 
     private static let bottomID = "bot.thread.bottom"
 
@@ -104,19 +113,85 @@ struct PhoneBotView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Hairline()
+            header.zIndex(2)
             conversation
             if selected != nil {
-                composer
+                composer.zIndex(1)
             }
         }
         .background(Theme.background)
+        .accessibilityHidden(showBotActions)
+        .overlay {
+            if showBotActions {
+                PhoneActionsMenu(title: "Bot 功能", onDismiss: { showBotActions = false }) {
+                    PhoneMenuAction(title: "看板", icon: "rectangle.grid.2x2") {
+                        showBotActions = false
+                        showBoard = true
+                    }
+                    .accessibilityIdentifier("bot.board.open")
+                    Divider()
+                    PhoneMenuAction(title: "目标", icon: "target") {
+                        showBotActions = false
+                        showGoals = true
+                    }
+                    .accessibilityIdentifier("bot.goals")
+                    Divider()
+                    PhoneMenuAction(title: "记忆", icon: "books.vertical") {
+                        showBotActions = false
+                        showMemory = true
+                    }
+                    .accessibilityIdentifier("bot.memory")
+                }
+            }
+        }
+        .task(id: draft) {
+            recentlyEditedDraft = !draft.isEmpty
+            guard recentlyEditedDraft else { return }
+            do {
+                try await Task.sleep(for: .seconds(4))
+                recentlyEditedDraft = false
+            } catch is CancellationError {
+                // The next edit owns the typing timeout.
+            } catch {
+                recentlyEditedDraft = false
+            }
+        }
         .leadingEdgeBackGesture {
             onBack()
         }
         .toolbar(.hidden, for: .navigationBar)
-        .hostPreviewLinks { selected.flatMap { model.botClient($0) } }
+        .chatLinks(
+            chatID: botChatID ?? "",
+            projectID: selected?.id ?? projectID,
+            client: { selected.flatMap { model.botClient($0) } },
+            onOpenFile: { linkFileTarget = $0 },
+            onOpenImage: { linkImageTarget = $0 }
+        )
+        .sheet(item: $linkFileTarget) { target in
+            ChatFileSheet(link: target)
+                .jijmNoticeBanner()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .fullScreenCover(item: $viewerImage) { selection in
+            ChatImageViewer(
+                data: model.chatImages[selection.id],
+                name: selection.name,
+                position: selection.index + 1,
+                count: selection.count,
+                onClose: { viewerImage = nil }
+            )
+        }
+        .fullScreenCover(item: $linkImageTarget) { target in
+            ChatImageLinkViewer(target: target) {
+                linkImageTarget = nil
+            }
+        }
+        .fullScreenCover(item: $enlargedMermaid) { diagram in
+            MermaidDiagramFullScreenView(diagram: diagram) {
+                enlargedMermaid = nil
+            }
+        }
         .onAppear {
             if BotEntryTrace.enabled {
                 BotEntryTrace.event("phoneBot.onAppear", [
@@ -183,84 +258,80 @@ struct PhoneBotView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 4) {
+        HStack(alignment: .top, spacing: 8) {
             Button(action: onBack) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(Theme.muted)
                     .frame(width: 44, height: 44)
+                    .jijmThreadChromeSurface(in: Circle(), fillOpacity: 0.44, shadowOpacity: 0.075)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("bot.back")
             .accessibilityLabel("返回")
 
-            Image(systemName: "sparkles")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 18)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(botTitle)
-                    .font(Theme.text(15, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("bot.title")
-
+            VStack(spacing: 5) {
+                PhoneBotAvatar(variant: botChatID.map(BotAvatarVariant.matching) ?? .square,
+                               phase: avatarPhase, greetsOnAppear: true)
                 HStack(spacing: 5) {
-                    Text(selected?.projectName ?? "")
-                        .font(Theme.text(11))
+                    Text(botTitle)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("bot.title")
+                    if let project = selected?.projectName, !project.isEmpty {
+                        Text(project)
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("bot.project")
+                    }
+                    Circle().fill(avatarPhase.tint).frame(width: 5, height: 5)
+                        .accessibilityHidden(true)
+                    Text(avatarPhase.label)
+                        .font(.caption)
                         .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("bot.project")
-
-                    Text("·")
-                        .font(Theme.text(11))
-                        .foregroundStyle(Theme.faint)
-
-                    Text(botStatus)
-                        .font(Theme.text(11))
-                        .foregroundStyle(botStatus == "进行中" ? Theme.accent : Theme.muted)
-                        .lineLimit(1)
+                        .fixedSize()
                         .accessibilityIdentifier("bot.status")
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Theme.field, in: Capsule())
+                .overlay { Capsule().strokeBorder(Theme.line, lineWidth: 0.5) }
+                .shadow(color: .black.opacity(0.075), radius: 5, y: 3)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
 
-            Menu {
-                Button {
-                    showBoard = true
-                } label: {
-                    Label("看板", systemImage: "rectangle.grid.2x2")
-                }
-                .accessibilityIdentifier("bot.board.open")
-
-                Button {
-                    showGoals = true
-                } label: {
-                    Label("目标", systemImage: "target")
-                }
-                .accessibilityIdentifier("bot.goals")
-
-                Button {
-                    showMemory = true
-                } label: {
-                    Label("记忆", systemImage: "books.vertical")
-                }
-                .accessibilityIdentifier("bot.memory")
+            Button {
+                KeyboardDismiss.resign()
+                showBotActions = true
             } label: {
-                Image(systemName: "rectangle.grid.2x2")
-                    .font(.system(size: 16, weight: .regular))
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Theme.muted)
                     .frame(width: 44, height: 44)
+                    .jijmThreadChromeSurface(in: Circle(), fillOpacity: 0.44, shadowOpacity: 0.075)
                     .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("bot.menu")
             .accessibilityLabel("看板、目标与记忆")
         }
-        .padding(.leading, 4)
-        .padding(.trailing, 8)
-        .frame(height: 52)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background {
+            Rectangle().fill(.ultraThinMaterial)
+                .opacity(0.28)
+                .mask {
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.70), location: 0),
+                        .init(color: .black, location: 0.38),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+                .allowsHitTesting(false)
+        }
     }
 
     private var botTitle: String {
@@ -269,10 +340,10 @@ struct PhoneBotView: View {
         return title.isEmpty ? "Bot" : title
     }
 
-    private var botStatus: String {
-        guard let selected, model.botHostOnline(selected), let botChatID else { return "离线" }
-        guard let chat = model.chat(id: botChatID) else { return "空闲" }
-        return BotPresentation.chatStatus(chat.status)
+    private var avatarPhase: PhoneBotPhase {
+        guard let selected, let botChatID else { return .offline }
+        return .resolved(online: model.botHostOnline(selected), chat: model.chat(id: botChatID),
+                         running: model.loadedChatTurnRunning(botChatID), typing: dictation.isActive || recentlyEditedDraft)
     }
 
     // MARK: - Conversation
@@ -339,7 +410,7 @@ struct PhoneBotView: View {
                         earlierButton(window)
                     }
                     ForEach(window.visible) { row in
-                        bubbleView(row.bubble, avatar: row.avatar)
+                        bubbleView(row.bubble)
                     }
 
                     Color.clear
@@ -349,6 +420,8 @@ struct PhoneBotView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
+            .contentMargins(.top, Self.headerOverlap, for: .scrollContent)
+            .contentMargins(.bottom, Self.composerOverlap, for: .scrollContent)
             .scrollDismissesKeyboard(.interactively)
             // A tap anywhere in the history (bubble or gap) means the person
             // wants to read, so the keyboard leaves; the tap still reaches
@@ -364,6 +437,8 @@ struct PhoneBotView: View {
                 keepReadingPosition(proxy)
             }
         }
+        .padding(.top, -Self.headerOverlap)
+        .padding(.bottom, -Self.composerOverlap)
     }
 
     /// The one landing scroll of an entry: the newest row is what the person
@@ -425,14 +500,14 @@ struct PhoneBotView: View {
     // MARK: - Bubbles
 
     @ViewBuilder
-    private func bubbleView(_ bubble: BotBubble, avatar: BotAvatarSlot) -> some View {
+    private func bubbleView(_ bubble: BotBubble) -> some View {
         // Trace-only: how many row views this entry actually materializes.
         let _ = BotEntryTrace.noteRowBuilt(bubble.id)
         switch bubble {
         case .user(let message):
-            userBubble(message, avatar: avatar)
+            userBubble(message)
         case .bot(let message):
-            botBubble(message, avatar: avatar)
+            botBubble(message)
         case .system(let id, let text):
             Text(text)
                 .font(Theme.text(11.5))
@@ -458,7 +533,7 @@ struct PhoneBotView: View {
 
     // MARK: - User bubble
 
-    private func userBubble(_ message: ChatMessage, avatar: BotAvatarSlot) -> some View {
+    private func userBubble(_ message: ChatMessage) -> some View {
         let text = text(of: message)
         let hasImages = !message.images.isEmpty
         return HStack(alignment: .top, spacing: 8) {
@@ -475,7 +550,14 @@ struct PhoneBotView: View {
                             chatID: botChatID ?? "",
                             itemID: message.id,
                             images: message.images,
-                            idPrefix: "bot.message.image."
+                            idPrefix: "bot.message.image.",
+                            onOpen: { image in
+                                openViewer(
+                                    itemID: message.id,
+                                    image: image,
+                                    count: message.images.count
+                                )
+                            }
                         )
                     }
 
@@ -484,8 +566,8 @@ struct PhoneBotView: View {
                             .textual.inlineStyle(MarkdownStyle.inline)
                             .textual.textSelection(.enabled)
                             .textual.copyAllText(text)
-                            .font(Theme.text(15))
-                            .lineSpacing(4)
+                            .font(.body)
+                            .lineSpacing(3)
                             .foregroundStyle(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                             // With pictures the bubble's own inset supplies most
@@ -517,36 +599,46 @@ struct PhoneBotView: View {
                 }
             }
 
-            userAvatarSlot(avatar)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     // MARK: - Bot bubble
 
-    private func botBubble(_ message: ChatMessage, avatar: BotAvatarSlot) -> some View {
+    private func botBubble(_ message: ChatMessage) -> some View {
         let text = text(of: message)
         return HStack(alignment: .top, spacing: 8) {
-            botAvatarSlot(avatar)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 if !text.isEmpty {
                     MermaidMarkdownText(
                         markdown: text,
-                        accessibilityIdentifier: "bot.message.\(message.id)"
+                        accessibilityIdentifier: "bot.message.\(message.id)",
+                        bodyFont: .body,
+                        onOpenDiagram: { enlargedMermaid = $0 }
                     )
                 }
 
                 if !message.images.isEmpty {
-                    Text("\(message.images.count) 张图片")
-                        .font(Theme.text(11))
-                        .foregroundStyle(Theme.faint)
+                    ChatImageStrip(
+                        chatID: botChatID ?? "",
+                        itemID: message.id,
+                        images: message.images,
+                        idPrefix: "bot.message.image.",
+                        onOpen: { image in
+                            openViewer(
+                                itemID: message.id,
+                                image: image,
+                                count: message.images.count
+                            )
+                        }
+                    )
                 }
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 10)
             .background(
-                Theme.surface,
+                Theme.field,
                 in: UnevenRoundedRectangle(
                     topLeadingRadius: 16,
                     bottomLeadingRadius: 6,
@@ -574,32 +666,23 @@ struct PhoneBotView: View {
 
     // MARK: - Avatars
 
-    @ViewBuilder
-    private func userAvatarSlot(_ slot: BotAvatarSlot) -> some View {
-        if slot == .user {
-            UserAvatar()
-        } else {
-            Color.clear
-                .frame(width: 24, height: 24)
-        }
-    }
-
-    @ViewBuilder
-    private func botAvatarSlot(_ slot: BotAvatarSlot) -> some View {
-        if slot == .bot {
-            BotAvatar()
-        } else {
-            Color.clear
-                .frame(width: 24, height: 24)
-        }
+    private func openViewer(itemID: String, image: ChatImageRefPayload, count: Int) {
+        guard let chatID = botChatID, !chatID.isEmpty else { return }
+        let key = AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: image.index)
+        guard model.chatImages[key] != nil else { return }
+        viewerImage = ChatImageSelection(
+            chatID: chatID,
+            itemID: itemID,
+            index: image.index,
+            count: count,
+            name: image.name
+        )
     }
 
     // MARK: - Composer
 
     private var composer: some View {
         VStack(spacing: 0) {
-            Hairline()
-
             if !attachments.isEmpty || preparingCount > 0 || attachmentError != nil {
                 ComposerAttachmentStrip(
                     attachments: attachments,
@@ -615,86 +698,60 @@ struct PhoneBotView: View {
             ComposerDictationStatus(dictation: dictation, idPrefix: "bot.composer")
                 .padding(.horizontal, 14)
 
-            HStack(alignment: .bottom, spacing: 8) {
+            if let botChatID, model.loadedChatTurnRunning(botChatID) {
+                ComposerStopPill(id: "bot.composer.stop", title: "Bot 运行中") {
+                    showStopConfirm = true
+                } onHold: {
+                    Task { await model.interruptChat(chatID: botChatID) }
+                }
+            }
+
+            HStack(alignment: .center, spacing: 7) {
                 ComposerAttachButton(
                     selection: $photoPickerItems,
                     maxSelectionCount: ComposerImage.maxCount - attachmentCount,
                     isEnabled: canAttach && !dictation.isActive,
                     identifier: "bot.composer.attach"
                 )
-                .padding(.bottom, 6)
 
-                ComposerTextView(
-                    text: $draft,
-                    placeholder: composerPlaceholder,
-                    isFocused: $composerFocused,
-                    onPasteImages: { sources in
-                        Task { await addPastedImages(sources) }
-                    },
-                    onSend: send,
-                    identifier: "bot.composer",
-                    accessibilityLabel: "给 Bot 发消息",
-                    isEditable: !dictation.isActive
-                )
-                .frame(minHeight: 42)
-                .background(
-                    Theme.surface,
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(Theme.line, lineWidth: 0.5)
+                HStack(alignment: .center, spacing: 0) {
+                    ComposerTextView(
+                        text: $draft,
+                        placeholder: composerPlaceholder,
+                        isFocused: $composerFocused,
+                        onPasteImages: { sources in
+                            Task { await addPastedImages(sources) }
+                        },
+                        onSend: send,
+                        identifier: "bot.composer",
+                        accessibilityLabel: "给 Bot 发消息",
+                        isEditable: !dictation.isActive
+                    )
+                    ComposerDictationButton(
+                        draft: $draft,
+                        dictation: dictation,
+                        idPrefix: "bot.composer",
+                        isEnabled: !isSending
+                    )
+                }
+                .jijmThreadChromeSurface(in: Capsule(), fillOpacity: 0.76, shadowOpacity: 0.095)
+                .accessibilityAction(named: Text("发送")) {
+                    if canSend { send() }
                 }
 
-                ComposerDictationButton(
-                    draft: $draft,
-                    dictation: dictation,
-                    idPrefix: "bot.composer",
-                    isEnabled: !isSending
-                )
-
-                if let botChatID, model.loadedChatTurnRunning(botChatID) {
-                    Button {
-                        showStopConfirm = true
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.danger)
-                            .frame(width: 34, height: 34)
-                            .background(Theme.raise, in: Circle())
-                            .overlay {
-                                Circle().strokeBorder(Theme.line, lineWidth: 0.5)
-                            }
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("bot.composer.stop")
-                    .accessibilityLabel("中断运行")
-                    .padding(.bottom, 5)
-                }
-
-                Button(action: send) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(canSend ? .white : Theme.faint)
-                        .frame(width: 34, height: 34)
-                        .background(canSend ? Theme.accent : Theme.raise, in: Circle())
-                        .overlay {
-                            Circle().strokeBorder(Theme.line, lineWidth: 0.5)
-                        }
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .accessibilityIdentifier("bot.composer.send")
-                .accessibilityLabel("发送")
-                .padding(.bottom, 5)
             }
             .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 8)
+            .padding(.top, 4)
+            .padding(.bottom, 2)
         }
-        .background(Theme.background)
+        .background {
+            Rectangle().fill(.ultraThinMaterial)
+                .opacity(0.28)
+                .mask {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                }
+                .allowsHitTesting(false)
+        }
         .alert("中断这次运行？", isPresented: $showStopConfirm) {
             Button("中断运行", role: .destructive) {
                 if let botChatID {

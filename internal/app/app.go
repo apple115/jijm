@@ -109,6 +109,7 @@ type App struct {
 	chat          []ChatItem
 	machines      []Machine
 	cwd           string
+	homeDir       string
 
 	selectedRun        string
 	pendingSelect      string
@@ -465,6 +466,7 @@ type App struct {
 // New creates the shell. hcPath may be empty when hc is not installed.
 func New(hcPath string) *App {
 	cwd, _ := os.Getwd()
+	homeDir, _ := os.UserHomeDir()
 	a := &App{
 		hcPath:       hcPath,
 		state:        hc.EmptyState(),
@@ -491,6 +493,7 @@ func New(hcPath string) *App {
 		chatImageLoading: make(map[string]bool),
 		chatExec:         newChatExecState(),
 		cwd:              cwd,
+		homeDir:          homeDir,
 		deleteDwell:      260 * time.Millisecond,
 		deleting:         make(map[string]*chatDeleteState),
 	}

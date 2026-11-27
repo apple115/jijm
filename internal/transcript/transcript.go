@@ -48,8 +48,9 @@ type Item struct {
 	ToolOK     bool
 	// Images counts image blocks. The base64 data is never loaded; a replayer
 	// draws a placeholder instead.
-	Images int
-	Time   time.Time
+	Images         int
+	CompactSummary bool
+	Time           time.Time
 }
 
 // rawLine is the subset of a session line this package understands.
@@ -62,7 +63,8 @@ type rawLine struct {
 	// IsSidechain marks messages a subagent produced. They belong to the
 	// subagent's own conversation, so replaying them would splice unrelated
 	// turns into the main chat.
-	IsSidechain bool `json:"isSidechain"`
+	IsSidechain      bool `json:"isSidechain"`
+	IsCompactSummary bool `json:"isCompactSummary"`
 }
 
 type rawMessage struct {
@@ -249,7 +251,7 @@ func (l rawLine) messageItems(role string) []Item {
 		if json.Unmarshal(raw, &text) != nil || text == "" {
 			return nil
 		}
-		return []Item{{UUID: l.UUID, Role: role, Text: text, Time: at}}
+		return []Item{{UUID: l.UUID, Role: role, Text: text, CompactSummary: l.IsCompactSummary, Time: at}}
 	}
 
 	var blocks []rawBlock
@@ -263,7 +265,7 @@ func (l rawLine) messageItems(role string) []Item {
 			if b.Text == "" {
 				continue
 			}
-			items = append(items, Item{UUID: l.UUID, Role: role, Text: b.Text, Time: at})
+			items = append(items, Item{UUID: l.UUID, Role: role, Text: b.Text, CompactSummary: l.IsCompactSummary, Time: at})
 		case "tool_use":
 			items = append(items, Item{
 				UUID:      l.UUID,

@@ -83,7 +83,7 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 	}
 	if item.Kind == core.ChatUser {
 		for index, image := range item.Images {
-			if len(image.Data) > 0 && image.MediaType != "" {
+			if (len(image.Data) > 0 || image.BlobID != "") && image.MediaType != "" {
 				out.Images = append(out.Images, remote.ChatImageRef{
 					Index: index, Name: image.Name, MediaType: image.MediaType,
 				})

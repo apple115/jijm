@@ -332,6 +332,12 @@ type chatCaptureBackend interface {
 	CaptureChat(chatID string) (ChatSnapshot, func([]ChatItem), error)
 }
 
+// ChatFileBackend is optionally implemented by a Backend to resolve and read
+// file, directory, or image references from a chat message.
+type ChatFileBackend interface {
+	ChatFile(chatID, refPath string) (ChatFileResult, error)
+}
+
 func captureChat(backend PublishSource, chatID string) (ChatSnapshot, func([]ChatItem), error) {
 	if capturer, ok := backend.(chatCaptureBackend); ok {
 		return capturer.CaptureChat(chatID)
@@ -699,7 +705,59 @@ func clampDirList(result DirListResult) DirListResult {
 func clampFilesRead(result FilesReadResult) FilesReadResult {
 	for {
 		raw, err := json.Marshal(result)
-		if err != nil || len(raw) <= maxFilesResultBytes || result.Text == "" {
+		if err == nil && len(raw) <= maxFilesResultBytes {
+			return result
+		}
+		if len(result.ImageData) > 0 {
+			result.ImageData = nil
+			result.ImageMediaType = ""
+			result.Binary = true
+			continue
+		}
+		if err != nil || result.Text == "" {
+			return result
+		}
+		cut := len(result.Text) * 3 / 4
+		for cut > 0 && !utf8.RuneStart(result.Text[cut]) {
+			cut--
+		}
+		result.Text = result.Text[:cut]
+		result.Truncated = true
+	}
+}
+
+func clampChatFileResult(result ChatFileResult) ChatFileResult {
+	if len(result.ImageData) > MaxChatImageBytes {
+		result.ImageData = nil
+		result.ImageMediaType = ""
+		result.ImageWidth = 0
+		result.ImageHeight = 0
+		result.Binary = true
+	}
+	for {
+		raw, err := json.Marshal(result)
+		if err == nil && len(raw) <= maxFilesResultBytes {
+			return result
+		}
+		if len(result.ImageData) > 0 {
+			result.ImageData = nil
+			result.ImageMediaType = ""
+			result.ImageWidth = 0
+			result.ImageHeight = 0
+			result.Binary = true
+			continue
+		}
+		if len(result.Entries) > 0 {
+			result.Entries = result.Entries[:len(result.Entries)/2]
+			result.Truncated = true
+			continue
+		}
+		if len(result.Candidates) > 0 {
+			result.Candidates = result.Candidates[:len(result.Candidates)/2]
+			result.Truncated = true
+			continue
+		}
+		if err != nil || result.Text == "" {
 			return result
 		}
 		cut := len(result.Text) * 3 / 4
@@ -3998,6 +4056,36 @@ func (c *conn) handleRequest(req request) {
 			raw, err := json.Marshal(response{ID: req.ID, OK: true, Result: result})
 			if err != nil || len(raw)+aeadTagSize > MaxFrameSize {
 				c.respondError(req.ID, errorCode(ErrUnsupported), "image response exceeds one frame")
+				return
+			}
+			c.send(raw)
+		}()
+
+	case "chat.file":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			Path   string `json:"path"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" ||
+			strings.TrimSpace(params.Path) == "" {
+			c.respondError(req.ID, "bad_request", "chat_id and path required")
+			return
+		}
+		fileBackend, ok := s.backend.(ChatFileBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.file is unavailable")
+			return
+		}
+		go func() {
+			result, err := fileBackend.ChatFile(params.ChatID, params.Path)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			result = clampChatFileResult(result)
+			raw, err := json.Marshal(response{ID: req.ID, OK: true, Result: result})
+			if err != nil || len(raw)+aeadTagSize > MaxFrameSize {
+				c.respondError(req.ID, errorCode(ErrUnsupported), "file response exceeds one frame")
 				return
 			}
 			c.send(raw)

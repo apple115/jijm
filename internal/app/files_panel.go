@@ -62,6 +62,7 @@ type filesRequest struct {
 	// "路径不是目录" rather than being read.
 	dirHint bool
 	line    int
+	anchor  string
 	link    *chatFileBinding
 	// git is the Git panel's binding when the request came from a change
 	// row. It is separate from link: a Git-opened file is not a chat link.
@@ -349,7 +350,12 @@ func (a *App) beginFilesNavigation(req filesRequest) {
 	// A new document starts in its default view: a line request shows the
 	// source so the jump lands, everything else shows Markdown rendered.
 	a.files.workspace.markdownSource = req.line > 0
-	a.files.workspace.markdownAnchor, a.files.workspace.markdownAnchorVersion = "", 0
+	if req.line == 0 && req.anchor != "" {
+		a.files.workspace.markdownAnchor = req.anchor
+		a.files.workspace.markdownAnchorVersion++
+	} else {
+		a.files.workspace.markdownAnchor, a.files.workspace.markdownAnchorVersion = "", 0
+	}
 	a.files.workspace.saveErr = ""
 	a.files.workspace.next = nil
 	// A new listing—another target or directory, or back from a file—

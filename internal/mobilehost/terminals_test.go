@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -513,5 +514,91 @@ func TestTerminalsShellRestartWithoutShellUsesActiveTarget(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.runs) != 1 || fake.runs[0].Cwd != "/tmp" {
 		t.Fatalf("runs = %+v", fake.runs)
+	}
+}
+
+func TestTerminalsFrameStreamWakesPublishImmediately(t *testing.T) {
+	var wakes atomic.Int32
+	woke := make(chan struct{}, 16)
+	var mu sync.Mutex
+	var conns []*terminalFakeConn
+	term := NewTerminals(TerminalsConfig{
+		Post: func(fn func()) { fn() },
+		Run: func(id string) (core.Run, bool) {
+			if id == "r1" {
+				return core.Run{ID: "r1", Terminal: "run-1", State: "live"}, true
+			}
+			return core.Run{}, false
+		},
+		Active:  func() (string, string) { return "", "/tmp" },
+		Shell:   "/bin/sh",
+		Changed: func() {},
+		Wake: func() {
+			wakes.Add(1)
+			select {
+			case woke <- struct{}{}:
+			default:
+			}
+		},
+		Notice: func(string, bool) {},
+	})
+	term.hc = &terminalFakeHC{}
+	term.attach = func(context.Context, string, hc.AttachOptions) (host.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		conn := newTerminalFakeConn()
+		conns = append(conns, conn)
+		return conn, nil
+	}
+	defer term.Stop()
+
+	if _, err := term.RunTerminalAttach("c1", "r1", 80, 24); err != nil {
+		t.Fatalf("RunTerminalAttach: %v", err)
+	}
+	drain := func() {
+		for {
+			select {
+			case <-woke:
+			default:
+				return
+			}
+		}
+	}
+	awaitWake := func(label string) {
+		t.Helper()
+		select {
+		case <-woke:
+		case <-time.After(time.Second):
+			t.Fatalf("Wake did not fire on %s", label)
+		}
+	}
+	drain()
+	before := wakes.Load()
+	conns[0].push("run-bytes")
+	awaitWake("RunTerminalAttach data")
+	if wakes.Load() <= before {
+		t.Fatalf("expected Wake count increment for run attach")
+	}
+
+	term.ApplySnapshot(hc.State{Terminals: map[string]hc.Terminal{
+		"s1": {Address: "s1", State: "live", Labels: map[string]string{terminalLabel: "1"}},
+	}})
+	if _, err := term.ShellAttach("c1", 80, 24); err != nil {
+		t.Fatalf("ShellAttach: %v", err)
+	}
+	terminalWait(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(conns) == 2
+	})
+	terminalWait(t, func() bool {
+		return term.anyShellStream() != nil
+	})
+	drain()
+	before = wakes.Load()
+	conns[1].push("shell-bytes")
+	awaitWake("ShellAttach data")
+	if wakes.Load() <= before {
+		t.Fatalf("expected Wake count increment for shell attach")
 	}
 }

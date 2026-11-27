@@ -615,7 +615,7 @@ func (a *App) deleteBotFromUI(projectID, botID string) {
 	}
 	a.activeChatID = ""
 	a.selectedProjectID = projectID
-	a.sidebarView().mode = sidebarModeBots
+	a.sidebarView().project = projectID
 }
 
 // confirmDeleteView is the delete confirmation: the name, the impact, and

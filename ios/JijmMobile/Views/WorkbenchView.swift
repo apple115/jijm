@@ -345,7 +345,109 @@ struct RunTerminalPane: View {
     }
 }
 
-// MARK: - Full-screen terminal
+// MARK: - Live run terminal surface & full screen
+
+/// Reusable live VT terminal surface for a worker `Run`. Attaches to
+/// `terminal.attach` while the run is live (`running` / `awaitingApproval`),
+/// retaining rendered VT frames after completion or falling back to plain-text
+/// `TerminalOutputText` for completed runs and hosts without VT mirroring.
+struct RunTerminalLiveSurface: View {
+    @Environment(AppModel.self) private var model
+
+    let run: Run
+    let session: TerminalSessionHandle
+
+    @State private var followTail = true
+    private let bottomID = "terminal.run.fallback.bottom"
+
+    private var liveRun: Run {
+        model.runs.first(where: { $0.id == run.id && $0.hostID == run.hostID }) ?? run
+    }
+
+    private var isLive: Bool {
+        liveRun.status == .running || liveRun.status == .awaitingApproval
+    }
+
+    private var isConnected: Bool {
+        model.runHostReady(runID: liveRun.id, hostID: liveRun.hostID)
+    }
+
+    var body: some View {
+        TerminalSessionView(
+            handle: session,
+            sessionKey: liveRun.key,
+            readyEpoch: model.runHostReadyEpoch(runID: liveRun.id, hostID: liveRun.hostID),
+            isConnected: isConnected,
+            canAttach: isLive && isConnected,
+            showVTView: (isLive || session.hasVTContent) && !session.isUnsupported,
+            showStatusStrip: isLive || session.hasVTContent,
+            showLoadingOverlay: isLive,
+            showInputControls: isLive,
+            supportsFallbackDraft: false,
+            accessibilityPrefix: "run.terminal",
+            vtAccessibilityID: "run.terminal.vt",
+            draftFieldIdentifier: "run.terminal.input",
+            draftSendIdentifier: "run.terminal.send",
+            onAttach: { cols, rows, onFrame in
+                await model.attachRunTerminal(
+                    runID: liveRun.id,
+                    hostID: liveRun.hostID,
+                    cols: cols,
+                    rows: rows,
+                    onFrame: onFrame
+                )
+            },
+            onRawInput: { data in
+                await model.sendRunTerminalRaw(runID: liveRun.id, hostID: liveRun.hostID, data: data)
+            },
+            onResize: { cols, rows in
+                await model.resizeRunTerminal(runID: liveRun.id, hostID: liveRun.hostID, cols: cols, rows: rows)
+            },
+            onDetach: {
+                await model.detachRunTerminal(runID: liveRun.id, hostID: liveRun.hostID)
+            },
+            onFallbackKey: { key in
+                await model.sendKeys(runID: liveRun.id, hostID: liveRun.hostID, keys: [key])
+            },
+            fallbackContent: {
+                plainTextOutput
+            }
+        )
+        .background(Theme.terminalBackground)
+        .hostPreviewLinks { model.runClient(runID: liveRun.id, hostID: liveRun.hostID) }
+    }
+
+    private var plainTextOutput: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    TerminalOutputText(run: liveRun, large: true)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    Color.clear
+                        .frame(height: 1)
+                        .id(bottomID)
+                }
+            }
+            .background(Theme.terminalBackground)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8).onChanged { value in
+                    if value.translation.height < -12 {
+                        followTail = false
+                    } else if value.translation.height > 12 {
+                        followTail = true
+                    }
+                }
+            )
+            .onChange(of: liveRun.terminalText) { _, _ in
+                guard followTail else { return }
+                proxy.scrollTo(bottomID, anchor: .bottom)
+            }
+            .onAppear {
+                proxy.scrollTo(bottomID, anchor: .bottom)
+            }
+        }
+    }
+}
 
 private struct FullScreenTerminal: View {
     @Environment(AppModel.self) private var model
@@ -353,42 +455,16 @@ private struct FullScreenTerminal: View {
 
     let run: Run
 
-    @State private var followTail = true
-    private let bottomID = "terminal.fullscreen.bottom"
+    @AppStorage(TerminalFontSizing.storageKey) private var fontSize: Double = TerminalFontSizing.defaultSize
+    @State private var session = TerminalSessionHandle()
 
-    /// Shortcut keys are meaningful only while the worker is live: a finished
-    /// or unknown run has no terminal to type into.
-    private var canSendKeys: Bool {
-        (run.status == .running || run.status == .awaitingApproval) && model.isHostReady(run.hostID)
+    private var liveRun: Run {
+        model.runs.first(where: { $0.id == run.id && $0.hostID == run.hostID }) ?? run
     }
 
-    private struct ShortcutKey: Identifiable {
-        let id: String
-        let label: String
-        let accessibilityID: String
-        let accessibilityLabel: String
+    private var isLive: Bool {
+        liveRun.status == .running || liveRun.status == .awaitingApproval
     }
-
-    private static let shortcutKeys: [ShortcutKey] = [
-        ShortcutKey(id: "esc", label: "esc",
-                    accessibilityID: "run.terminal.key.esc", accessibilityLabel: "Esc 键"),
-        ShortcutKey(id: "tab", label: "tab",
-                    accessibilityID: "run.terminal.key.tab", accessibilityLabel: "Tab 键"),
-        ShortcutKey(id: "up", label: "↑",
-                    accessibilityID: "run.terminal.key.up", accessibilityLabel: "上方向键"),
-        ShortcutKey(id: "down", label: "↓",
-                    accessibilityID: "run.terminal.key.down", accessibilityLabel: "下方向键"),
-        ShortcutKey(id: "left", label: "←",
-                    accessibilityID: "run.terminal.key.left", accessibilityLabel: "左方向键"),
-        ShortcutKey(id: "right", label: "→",
-                    accessibilityID: "run.terminal.key.right", accessibilityLabel: "右方向键"),
-        ShortcutKey(id: "ctrl+c", label: "⌃C",
-                    accessibilityID: "run.terminal.key.ctrlC", accessibilityLabel: "Ctrl+C"),
-        ShortcutKey(id: "ctrl+d", label: "⌃D",
-                    accessibilityID: "run.terminal.key.ctrlD", accessibilityLabel: "Ctrl+D"),
-        ShortcutKey(id: "enter", label: "⏎",
-                    accessibilityID: "run.terminal.key.enter", accessibilityLabel: "回车")
-    ]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -407,20 +483,41 @@ private struct FullScreenTerminal: View {
                 .accessibilityLabel("关闭终端")
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("全屏终端 · 快捷键输入")
+                    Text(isLive ? "全屏终端 · 实时交互" : "全屏终端 · 输出回放")
                         .font(Theme.mono(10.5))
                         .foregroundStyle(Theme.terminalHeaderText)
                         .accessibilityIdentifier("run.terminal.fullscreen")
-                    Text(run.name)
+                    Text(liveRun.name)
                         .font(Theme.text(15, weight: .semibold))
                         .foregroundStyle(Theme.terminalText)
+                        .lineLimit(1)
                 }
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
 
-                Text(run.terminalID)
+                Text(liveRun.terminalID)
                     .font(Theme.mono(10.5))
                     .foregroundStyle(Theme.terminalHeaderText)
+
+                Menu {
+                    TerminalFontMenuSection(handle: session, fontSize: $fontSize)
+
+                    if isLive {
+                        Divider()
+                        Button("重连终端") {
+                            Task { await session.reload() }
+                        }
+                        .disabled(!model.runHostReady(runID: liveRun.id, hostID: liveRun.hostID))
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 17))
+                        .foregroundStyle(Theme.terminalText)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("run.terminal.menu")
+                .accessibilityLabel("终端菜单")
             }
             .padding(.horizontal, 12)
             .frame(height: 52)
@@ -430,81 +527,9 @@ private struct FullScreenTerminal: View {
                 .fill(Theme.terminalHeaderLine)
                 .frame(height: 0.5)
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        TerminalOutputText(run: run, large: true)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                        Color.clear
-                            .frame(height: 1)
-                            .id(bottomID)
-                    }
-                }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 8).onChanged { value in
-                        if value.translation.height < -12 {
-                            followTail = false
-                        } else if value.translation.height > 12 {
-                            followTail = true
-                        }
-                    }
-                )
-                .onChange(of: run.terminalText) { _, _ in
-                    guard followTail else { return }
-                    proxy.scrollTo(bottomID, anchor: .bottom)
-                }
-                .onAppear {
-                    proxy.scrollTo(bottomID, anchor: .bottom)
-                }
-            }
-
-            Rectangle()
-                .fill(Theme.terminalHeaderLine)
-                .frame(height: 0.5)
-
-            keyBar
+            RunTerminalLiveSurface(run: liveRun, session: session)
         }
         .background(Theme.terminalBackground.ignoresSafeArea())
         .preferredColorScheme(.dark)
-    }
-
-    /// One tap sends exactly one named key, matching the desktop allowlist.
-    private var keyBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Self.shortcutKeys) { key in
-                    Button {
-                        Task { await model.sendKeys(runID: run.id, hostID: run.hostID, keys: [key.id]) }
-                    } label: {
-                        Text(key.label)
-                            .font(Theme.mono(12, weight: .medium))
-                            .foregroundStyle(Theme.terminalText)
-                            .padding(.horizontal, 9)
-                            .frame(minWidth: 44)
-                            .frame(height: 38)
-                            .background(
-                                Theme.terminalHeaderLine,
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(
-                                        Theme.terminalDim.opacity(0.25),
-                                        lineWidth: 0.5
-                                    )
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSendKeys)
-                    .opacity(canSendKeys ? 1 : 0.35)
-                    .accessibilityIdentifier(key.accessibilityID)
-                    .accessibilityLabel(key.accessibilityLabel)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-        .background(Theme.terminalBackground)
     }
 }

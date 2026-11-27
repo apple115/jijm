@@ -1395,6 +1395,15 @@ func (a *App) applySDKForImages(c *chatState, raw json.RawMessage, imageText str
 			return
 		}
 		c.orchWorking = true
+		if msg.IsCompactSummary {
+			id := ""
+			if msg.UUID != "" {
+				id = "compact:" + msg.UUID
+			}
+			a.appendAssistantItemFor(c, id, contentText(msg.Message.Content), msg.subagent())
+			a.mirrorActive(c)
+			return
+		}
 		blocks := decodeBlocks(msg.Message.Content)
 		results := 0
 		for _, block := range blocks {
@@ -2131,18 +2140,19 @@ func (a *App) finishInterrupt(c *chatState, gen int, err error) {
 // sdkMessage is the subset of SDKMessage the chat maps. Unknown fields
 // are ignored; the sidecar remains the source of truth.
 type sdkMessage struct {
-	Type          string          `json:"type"`
-	Subtype       string          `json:"subtype"`
-	UUID          string          `json:"uuid"`
-	SessionID     string          `json:"session_id"`
-	Message       *sdkMessageBody `json:"message"`
-	ToolUseResult json.RawMessage `json:"tool_use_result"`
-	Result        string          `json:"result"`
-	Errors        []string        `json:"errors"`
-	IsError       bool            `json:"is_error"`
-	Error         string          `json:"error"`
-	Content       string          `json:"content"`
-	Model         string          `json:"model"`
+	Type             string          `json:"type"`
+	Subtype          string          `json:"subtype"`
+	UUID             string          `json:"uuid"`
+	SessionID        string          `json:"session_id"`
+	Message          *sdkMessageBody `json:"message"`
+	ToolUseResult    json.RawMessage `json:"tool_use_result"`
+	Result           string          `json:"result"`
+	Errors           []string        `json:"errors"`
+	IsError          bool            `json:"is_error"`
+	Error            string          `json:"error"`
+	Content          string          `json:"content"`
+	Model            string          `json:"model"`
+	IsCompactSummary bool            `json:"isCompactSummary"`
 	// ParentToolUseID is non-null on a frame a subagent produced inside the
 	// Task/Agent call with that tool_use id. The SDK's own message type
 	// documents it; the main conversation leaves it null.

@@ -117,12 +117,16 @@ func botSceneText(snap BotRunSnapshot) string {
 
 	b.WriteString("\nActive chats:\n")
 	chats := botSceneChats(snap)
+	totalProjectChats := botSceneProjectChatCount(snap)
 	if len(chats) == 0 {
 		b.WriteString("- none\n")
 	}
 	for _, chat := range chats {
 		fmt.Fprintf(&b, "- %s (chat %s, %s turns, %s)\n",
 			chat.Title, chat.ID, botSceneCount(chat.Turns), botSceneChatStatus(chat))
+	}
+	if totalProjectChats > len(chats) {
+		fmt.Fprintf(&b, "- ... showing %d of %d project chats; call chat_list for all chats\n", len(chats), totalProjectChats)
 	}
 
 	if len(snap.Terminals) > 0 {
@@ -159,6 +163,22 @@ func botSceneText(snap BotRunSnapshot) string {
 		b.WriteString(line + ")\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// botSceneProjectChatCount counts all non-bot chats in the snapshot's project,
+// including unstarted ones and chats beyond botSceneChatLimit.
+func botSceneProjectChatCount(snap BotRunSnapshot) int {
+	total := 0
+	for _, chat := range snap.Chats {
+		if strings.TrimSpace(chat.ProjectID) != snap.ProjectID {
+			continue
+		}
+		if NormalizeChatRole(chat.Role) == ChatRoleBot {
+			continue
+		}
+		total++
+	}
+	return total
 }
 
 // botSceneChats is the chats the scene lists: this project's chats that are

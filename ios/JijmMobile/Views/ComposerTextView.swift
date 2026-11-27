@@ -17,6 +17,8 @@ struct ComposerTextView: UIViewRepresentable {
     var identifier: String = "chat.composer.field"
     var accessibilityLabel: String = "回复编排器"
     var isEditable = true
+    var onHistorySwipe: ((Bool) -> Void)? = nil
+    var allowsMultilineHistorySwipe = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -25,6 +27,11 @@ struct ComposerTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> ComposerUITextView {
         let view = ComposerUITextView()
         view.delegate = context.coordinator
+        view.returnKeyType = .send
+        let swipe = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.historySwiped))
+        swipe.delegate = context.coordinator
+        swipe.cancelsTouchesInView = false
+        view.addGestureRecognizer(swipe)
         view.onPasteImages = { [weak coordinator = context.coordinator] data in
             coordinator?.parent.onPasteImages(data)
         }
@@ -32,6 +39,7 @@ struct ComposerTextView: UIViewRepresentable {
             coordinator?.parent.onSend()
         }
         view.font = Self.font
+        view.adjustsFontForContentSizeCategory = true
         view.textColor = UIColor(Theme.text)
         view.tintColor = UIColor(Theme.accent)
         view.backgroundColor = .clear
@@ -101,9 +109,37 @@ struct ComposerTextView: UIViewRepresentable {
         return CGSize(width: width, height: uiView.fittingHeight(for: width))
     }
 
-    private static let font = UIFont.systemFont(ofSize: 15)
+    private static let font = UIFont.preferredFont(forTextStyle: .body)
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard parent.onHistorySwipe != nil, parent.isEditable,
+                  let pan = recognizer as? UIPanGestureRecognizer,
+                  let view = recognizer.view as? ComposerUITextView,
+                  view.markedTextRange == nil,
+                  view.selectedRange.length == 0 else { return false }
+            let singleLineHeight = max(ComposerUITextView.minHeight,
+                (view.font?.lineHeight ?? 0) + ComposerUITextView.verticalInset * 2)
+            guard parent.allowsMultilineHistorySwipe || view.fittingHeight(for: view.bounds.width) <= singleLineHeight + 2
+            else { return false }
+            let velocity = pan.velocity(in: view)
+            return abs(velocity.y) > abs(velocity.x) * 1.4
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        @objc func historySwiped(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.state == .ended else { return }
+            let distance = gesture.translation(in: gesture.view).y
+            if distance <= -22 { parent.onHistorySwipe?(true) }
+            if distance >= 28 { parent.onHistorySwipe?(false) }
+        }
+
         var parent: ComposerTextView
         /// The most recent focus value SwiftUI asked for. Taps update the
         /// binding from the delegate, so only a change here is an external
@@ -153,9 +189,9 @@ struct ComposerTextView: UIViewRepresentable {
 
 /// A growing `UITextView` with an inset placeholder and image-aware paste.
 final class ComposerUITextView: UITextView {
-    static let minHeight: CGFloat = 42
+    static let minHeight: CGFloat = 40
     static let horizontalInset: CGFloat = 14
-    static let verticalInset: CGFloat = 10
+    static let verticalInset: CGFloat = 8
 
     var onPasteImages: (([Data]) -> Void)?
     var onSend: (() -> Void)?
@@ -172,7 +208,8 @@ final class ComposerUITextView: UITextView {
 
     init() {
         super.init(frame: .zero, textContainer: nil)
-        placeholderLabel.font = UIFont.systemFont(ofSize: 15)
+        placeholderLabel.font = UIFont.preferredFont(forTextStyle: .body)
+        placeholderLabel.adjustsFontForContentSizeCategory = true
         placeholderLabel.textColor = UIColor(Theme.faint)
         placeholderLabel.numberOfLines = 1
         placeholderLabel.lineBreakMode = .byTruncatingTail

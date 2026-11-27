@@ -31,6 +31,16 @@ struct KeyboardBlankTapCatcher: View {
 }
 
 extension View {
+    func jijmObserveKeyboard(isVisible: Binding<Bool>) -> some View {
+        onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            isVisible.wrappedValue = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            isVisible.wrappedValue = false
+        }
+        .onDisappear { isVisible.wrappedValue = false }
+    }
+
     /// Dismisses the keyboard when a tap lands anywhere in this view, without
     /// taking the tap from what is drawn inside it: links, buttons and
     /// pictures still receive the same tap, and the keyboard leaves as well.

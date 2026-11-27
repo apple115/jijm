@@ -47,17 +47,20 @@ const (
 	botRowSystem
 )
 
-func botRowKindOf(row chatRow) botRowKind {
+func (a *App) botRowKindOf(row chatRow) botRowKind {
 	if len(row.tools) > 0 {
 		return botRowSystem
 	}
 	switch row.item.Kind {
 	case ChatAssistant:
-		if isContextSummary(row.item.Text, false) {
+		if isContextSummary(row.item.Text, a.itemStreaming(row.item)) {
 			return botRowSystem
 		}
 		return botRowIncoming
 	case ChatUser:
+		if isContextSummary(row.item.Text, false) {
+			return botRowSystem
+		}
 		if _, ok := chatParkedEventOf(row.item.Text); ok {
 			return botRowSystem
 		}
@@ -127,10 +130,10 @@ func (a *App) botSystemMaxWidth(c *ui.Context) float32 {
 // itself keeps no gap of its own.
 func (a *App) botTranscriptRow(c *ui.Context, rows []chatRow, i int) {
 	row := rows[i]
-	kind := botRowKindOf(row)
+	kind := a.botRowKindOf(row)
 	gap := float32(0)
 	if i > 0 {
-		gap = botRowGap(kind, botRowKindOf(rows[i-1]))
+		gap = botRowGap(kind, a.botRowKindOf(rows[i-1]))
 	}
 	ui.Column(c).FillWidth().MaxWidth(chatContentWidth).Margin(0, ui.Auto).
 		Padding(gap, 0, 0, 0).Children(func() {
@@ -141,9 +144,9 @@ func (a *App) botTranscriptRow(c *ui.Context, rows []chatRow, i int) {
 		}
 		switch kind {
 		case botRowIncoming:
-			a.botIncomingRow(c, row.item, i == 0 || botRowKindOf(rows[i-1]) != botRowIncoming)
+			a.botIncomingRow(c, row.item, i == 0 || a.botRowKindOf(rows[i-1]) != botRowIncoming)
 		case botRowOutgoing:
-			a.botOutgoingRow(c, row.item, i == 0 || botRowKindOf(rows[i-1]) != botRowOutgoing)
+			a.botOutgoingRow(c, row.item, i == 0 || a.botRowKindOf(rows[i-1]) != botRowOutgoing)
 		default:
 			a.botSystemRow(c, rows, i)
 		}
@@ -301,6 +304,10 @@ func (a *App) botSystemRow(c *ui.Context, rows []chatRow, i int) {
 	case ChatNotice:
 		a.botSystemCapsule(c, "bot system row "+item.ID, func() { a.noticeMessage(c, item) })
 	case ChatUser:
+		if isContextSummary(item.Text, false) {
+			a.botSystemCapsule(c, "bot system row "+item.ID, func() { a.contextSummaryRow(c, item) })
+			return
+		}
 		if ev, ok := chatParkedEventOf(item.Text); ok {
 			a.botSystemCapsule(c, "bot system row "+item.ID, func() {
 				a.parkedEventRowBody(c, item, ev, textSize(textInterface, -1))

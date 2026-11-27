@@ -40,6 +40,24 @@ func (c *ClaudeEvents) Translate(m claude.Message) []Event {
 	return nil
 }
 
+func claudeContentText(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	var blocks []claudeBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return ""
+	}
+	parts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if block.Type == "text" && block.Text != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 func (c *ClaudeEvents) read(raw json.RawMessage) []Event {
 	var frame struct {
 		Type          string          `json:"type"`
@@ -48,10 +66,11 @@ func (c *ClaudeEvents) read(raw json.RawMessage) []Event {
 		Sidechain     bool            `json:"isSidechain"`
 		ToolUseResult json.RawMessage `json:"tool_use_result"`
 		Message       *struct {
-			ID      string        `json:"id"`
-			Content []claudeBlock `json:"content"`
+			ID      string          `json:"id"`
+			Content json.RawMessage `json:"content"`
 		} `json:"message"`
-		Event *struct {
+		IsCompactSummary bool `json:"isCompactSummary"`
+		Event            *struct {
 			Type    string `json:"type"`
 			Index   int    `json:"index"`
 			Message struct {
@@ -97,8 +116,19 @@ func (c *ClaudeEvents) read(raw json.RawMessage) []Event {
 		if frame.Message == nil {
 			return nil
 		}
+		if frame.IsCompactSummary {
+			text := claudeContentText(frame.Message.Content)
+			if text == "" {
+				return nil
+			}
+			return []Event{{Kind: TextFinal, ReplyID: claudeReplyID("", frame.UUID, 0), Text: text, Subagent: subagent}}
+		}
+		var blocks []claudeBlock
+		if json.Unmarshal(frame.Message.Content, &blocks) != nil {
+			return nil
+		}
 		var events []Event
-		for i, block := range frame.Message.Content {
+		for i, block := range blocks {
 			switch block.Type {
 			case "text":
 				if frame.Type == "assistant" {

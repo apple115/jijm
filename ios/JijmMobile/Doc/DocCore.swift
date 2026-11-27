@@ -79,6 +79,7 @@ struct Payload: Codable {
     var effort: String? = nil
     var mode: String? = nil
     var updatedAt: Int64? = nil
+    var archivedAt: Int64? = nil
     var sessionId: String? = nil
     var autoTitle: Bool? = nil
     var role: String? = nil
@@ -115,6 +116,7 @@ struct Payload: Codable {
         case effort
         case mode
         case updatedAt
+        case archivedAt
         case sessionId
         case autoTitle
         case role
@@ -154,6 +156,7 @@ extension Payload {
         effort = try container.decodeIfPresent(String.self, forKey: .effort)
         mode = try container.decodeIfPresent(String.self, forKey: .mode)
         updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt)
+        archivedAt = try container.decodeIfPresent(Int64.self, forKey: .archivedAt)
         sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId)
         autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle)
         role = try container.decodeIfPresent(String.self, forKey: .role)
@@ -220,6 +223,7 @@ struct ChatMeta: Codable {
     var sessionId: String = ""
     var createdAt: Int64 = 0
     var updatedAt: Int64 = 0
+    var archivedAt: Int64? = nil
     /// Written once by the host at creation; a row from before the field
     /// exists decodes as false. This device only carries it so a snapshot
     /// re-encode cannot drop the host's eligibility flag.
@@ -242,6 +246,7 @@ struct ChatMeta: Codable {
         case sessionId
         case createdAt
         case updatedAt
+        case archivedAt
         case autoTitle
         case role
         case deleted
@@ -264,6 +269,7 @@ extension ChatMeta {
         sessionId = try container.decode(String.self, forKey: .sessionId)
         createdAt = try container.decode(Int64.self, forKey: .createdAt)
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
+        archivedAt = try container.decodeIfPresent(Int64.self, forKey: .archivedAt)
         autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? false
         role = try container.decodeIfPresent(String.self, forKey: .role)
         deleted = try container.decode(Bool.self, forKey: .deleted)
@@ -512,6 +518,9 @@ struct WorkspaceDoc: Codable {
         }
         if let updatedAt = payload.updatedAt, setField(&fields, "updated_at", stamp) {
             chat.updatedAt = updatedAt
+        }
+        if let archivedAt = payload.archivedAt, setField(&fields, "archived_at", stamp) {
+            chat.archivedAt = archivedAt
         }
         if let autoTitle = payload.autoTitle, setField(&fields, "auto_title", stamp) {
             chat.autoTitle = autoTitle

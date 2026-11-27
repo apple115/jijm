@@ -191,3 +191,126 @@ func TestAgyClaimsTurnBeforeWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAgyThoughtChunkEmitsSingleHeartbeat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bin := fixtureCLI(t, `
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking 1"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking 2"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+      ;;
+  esac
+done
+`)
+	session, err := (AgyEngine{Path: bin}).Open(ctx, OpenOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	if err := session.Send(ctx, TurnInput{ID: "t1", Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	var heartbeats int
+	var text string
+	for {
+		select {
+		case event, ok := <-session.Events():
+			if !ok {
+				t.Fatal("events closed before TurnEnd")
+			}
+			switch event.Kind {
+			case TextFlush:
+				if event.ReplyID == "" {
+					heartbeats++
+				}
+			case TextDelta:
+				text += event.Text
+			case TurnEnd:
+				if heartbeats != 1 {
+					t.Fatalf("heartbeats = %d, want 1", heartbeats)
+				}
+				if text != "done" || event.Status != Completed {
+					t.Fatalf("text=%q end=%+v", text, event)
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+func TestAgyUnexpectedCancelReportsFailureAndStopReportsCanceled(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bin := fixtureCLI(t, `
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}'
+      ;;
+    *'"method":"session/prompt"'*'"text":"unexpected"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'
+      ;;
+    *'"method":"session/cancel"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled"}}'
+      ;;
+  esac
+done
+`)
+	session, err := (AgyEngine{Path: bin}).Open(ctx, OpenOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	waitTurnEnd := func() Event {
+		for {
+			select {
+			case event, ok := <-session.Events():
+				if !ok {
+					t.Fatal("events closed before TurnEnd")
+				}
+				if event.Kind == TurnEnd {
+					return event
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+
+	if err := session.Send(ctx, TurnInput{ID: "t1", Text: "unexpected"}); err != nil {
+		t.Fatal(err)
+	}
+	end1 := waitTurnEnd()
+	if end1.Status != Failed || end1.Error == "" {
+		t.Fatalf("unexpected cancel end = %+v, want Failed with error", end1)
+	}
+
+	if err := session.Send(ctx, TurnInput{ID: "t2", Text: "user-stop"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Stop(ctx, "t2"); err != nil {
+		t.Fatal(err)
+	}
+	end2 := waitTurnEnd()
+	if end2.Status != Canceled || end2.Error != "" {
+		t.Fatalf("user stop end = %+v, want Canceled without error", end2)
+	}
+}

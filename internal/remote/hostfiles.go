@@ -54,6 +54,18 @@ func hostFilesRead(c *conn, h host.Host, req request) {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
 		}
+		if result.Image {
+			result.Binary = true
+			if result.Path == "" {
+				result.Path = params.Path
+			}
+			if len(result.Data) > 0 && result.ImageErr == "" {
+				if mt, _, _, data, normErr := host.NormalizeWireImage(result.Data, MaxChatImageBytes); normErr == nil && len(data) <= MaxChatImageBytes {
+					result.ImageMediaType = mt
+					result.ImageData = data
+				}
+			}
+		}
 		c.respond(req.ID, clampFilesRead(result))
 	}()
 }

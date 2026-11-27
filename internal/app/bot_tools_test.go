@@ -838,3 +838,53 @@ func TestParseBotToolArgumentAliases(t *testing.T) {
 		t.Fatalf("history_search parsed = %+v", hist)
 	}
 }
+
+func TestHandleBotToolChatListIncludesAllProjectChats(t *testing.T) {
+	f := newBotToolFixture(t)
+	otherBotWork := f.app.freshChatState("Other bot work", "p1")
+	otherBotWork.meta.Role = ChatRoleWork
+	otherBotWork.meta.BotID = "other-bot"
+	archivedChat := f.app.freshChatState("Archived", "p1")
+	archivedChat.meta.ArchivedAt = 123456
+	f.app.chats = append(f.app.chats, otherBotWork, archivedChat)
+
+	raw, err := f.app.handleBotTool(f.bot.meta.ID, BotOpChatList, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, ok := raw.(botToolChatListResult)
+	if !ok {
+		t.Fatalf("result = %T", raw)
+	}
+	if res.ProjectID != "p1" || res.Total != 4 {
+		t.Fatalf("chat_list = %+v", res)
+	}
+	seen := map[string]bool{}
+	for _, c := range res.Chats {
+		seen[c.ChatID] = true
+		if c.ChatID == f.other.meta.ID {
+			t.Fatalf("chat_list leaked another project: %+v", c)
+		}
+		if c.ChatID == archivedChat.meta.ID {
+			t.Fatalf("chat_list included archived chat by default: %+v", c)
+		}
+	}
+	for _, want := range []string{f.bot.meta.ID, f.work.meta.ID, f.person.meta.ID, otherBotWork.meta.ID} {
+		if !seen[want] {
+			t.Fatalf("missing chat %q in chat_list: %+v", want, res.Chats)
+		}
+	}
+
+	rawAll, err := f.app.handleBotTool(f.bot.meta.ID, BotOpChatList, botToolJSON(t, map[string]any{
+		"include_archived": true,
+		"limit":            2,
+		"offset":           1,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paged := rawAll.(botToolChatListResult)
+	if paged.Total != 5 || len(paged.Chats) != 2 || !paged.HasMore || paged.Offset != 1 {
+		t.Fatalf("paged chat_list = %+v", paged)
+	}
+}

@@ -3,24 +3,48 @@ import SwiftUI
 struct PadSidebarView: View {
     @Environment(AppModel.self) private var model
 
+    let selectedProjectTerminal: SelectedProjectTerminal?
     let onSelectChat: (String) -> Void
     let onNewChat: (String?, String?) -> Void
+    let onSelectProjectTerminal: (String, String) -> Void
+    let onOpenShell: () -> Void
+    var onClosedProjectTerminal: ((String, String) -> Void)? = nil
     var onClose: (() -> Void)? = nil
 
     @State private var query = ""
     @State private var showSettings = false
+    @State private var terminalPendingRename: ProjectTerminal?
+    @State private var renameDraft = ""
+    @State private var terminalPendingClose: ProjectTerminal?
+
+    private var projectHostIDs: [String: String] {
+        var map: [String: String] = [:]
+        for project in model.projects where !project.id.isEmpty {
+            let hostID = model.projectHostID(for: project.id)
+            if !hostID.isEmpty {
+                map[project.id] = hostID
+            }
+        }
+        return map
+    }
 
     private var sections: [PadSidebarSection] {
         PadSidebarProjection.make(
             chats: model.chats,
             botProjects: model.botProjects,
             projects: model.projects,
+            projectTerminals: model.projectTerminals,
+            projectHostIDs: projectHostIDs,
             query: query
         )
     }
 
     private var projectSections: [PadSidebarSection] {
         sections.filter { $0.id != PadSidebarSection.unassignedID }
+    }
+
+    private var refreshTaskKey: String {
+        "\(projectSections.map(\.projectID).joined(separator: ","))|\(model.connection.isReady)"
     }
 
     private var unassigned: PadSidebarSection? {
@@ -69,6 +93,9 @@ struct PadSidebarView: View {
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
             }
+            .refreshable {
+                await model.refreshAllProjectTerminals(for: projectSections.map(\.projectID))
+            }
             footer
         }
         .background(Theme.surface)
@@ -78,6 +105,49 @@ struct PadSidebarView: View {
             SettingsView()
                 .jijmNoticeBanner()
                 .presentationDetents([.large])
+        }
+        .task(id: refreshTaskKey) {
+            await model.refreshAllProjectTerminals(for: projectSections.map(\.projectID))
+        }
+        .alert(
+            "重命名终端",
+            isPresented: Binding(
+                get: { terminalPendingRename != nil },
+                set: { if !$0 { terminalPendingRename = nil } }
+            ),
+            presenting: terminalPendingRename
+        ) { term in
+            TextField("名称", text: $renameDraft)
+            Button("取消", role: .cancel) {
+                terminalPendingRename = nil
+            }
+            Button("保存") {
+                let next = renameDraft
+                terminalPendingRename = nil
+                Task { await model.renameProjectTerminal(projectID: term.projectID, address: term.address, name: next) }
+            }
+        }
+        .confirmationDialog(
+            "关闭终端？",
+            isPresented: Binding(
+                get: { terminalPendingClose != nil },
+                set: { if !$0 { terminalPendingClose = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: terminalPendingClose
+        ) { term in
+            Button("关闭终端", role: .destructive) {
+                terminalPendingClose = nil
+                Task {
+                    await model.closeProjectTerminal(projectID: term.projectID, address: term.address)
+                    onClosedProjectTerminal?(term.projectID, term.address)
+                }
+            }
+            Button("取消", role: .cancel) {
+                terminalPendingClose = nil
+            }
+        } message: { _ in
+            Text("这会终止正在运行的终端进程。")
         }
     }
 
@@ -141,7 +211,7 @@ struct PadSidebarView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.faint)
 
-            TextField("过滤项目、会话、运行", text: $query)
+            TextField("过滤项目、会话、终端", text: $query)
                 .font(Theme.text(12))
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
@@ -176,24 +246,43 @@ struct PadSidebarView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button {
-                showSettings = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Theme.muted)
+            HStack(spacing: 12) {
+                Button {
+                    showSettings = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(Theme.muted)
 
-                    Text("设置")
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.muted)
+                        Text("设置")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
                 }
-                .frame(height: 44)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("pad.sidebar.settings")
+                .accessibilityLabel("设置")
+
+                Button(action: onOpenShell) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.muted)
+
+                        Text("Shell")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("pad.sidebar.shell")
+                .accessibilityLabel("个人 Shell")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("pad.sidebar.settings")
-            .accessibilityLabel("设置")
 
             Spacer(minLength: 4)
 
@@ -215,7 +304,7 @@ struct PadSidebarView: View {
             .accessibilityIdentifier("pad.sidebar.connection")
             .accessibilityLabel("连接状态，\(connectionLabel)")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .frame(height: 44)
         .overlay(alignment: .top) {
             Hairline()
@@ -261,6 +350,8 @@ struct PadSidebarView: View {
                 .foregroundStyle(Theme.faint)
                 .lineLimit(1)
 
+            newTerminalButton(section)
+
             Button {
                 onNewChat(section.projectID, section.hostID)
             } label: {
@@ -280,15 +371,53 @@ struct PadSidebarView: View {
     }
 
     @ViewBuilder
+    private func newTerminalButton(_ section: PadSidebarSection) -> some View {
+        if model.terminalPresets.isEmpty {
+            Button {
+                createAndSelectTerminal(projectID: section.projectID, preset: nil)
+            } label: {
+                Image(systemName: "terminal")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.faint)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("pad.sidebar.newTerminal.\(projectKey(section))")
+            .accessibilityLabel("在 \(section.title) 新建终端")
+        } else {
+            Menu {
+                Button("普通终端（Shell）") {
+                    createAndSelectTerminal(projectID: section.projectID, preset: nil)
+                }
+                ForEach(model.terminalPresets) { preset in
+                    Button("一键启动 · \(preset.name)") {
+                        createAndSelectTerminal(projectID: section.projectID, preset: preset)
+                    }
+                }
+            } label: {
+                Image(systemName: "terminal")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.faint)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("pad.sidebar.newTerminal.\(projectKey(section))")
+            .accessibilityLabel("在 \(section.title) 新建终端")
+        }
+    }
+
+    @ViewBuilder
     private func sectionRows(_ section: PadSidebarSection) -> some View {
         if let bot = section.bot {
             botRow(bot)
         }
         chatRows(section.chats)
+        terminalRows(section.terminals, projectID: section.projectID)
     }
 
     private func botRow(_ bot: PadSidebarBotRow) -> some View {
-        let active = model.currentChatID == bot.project.botChatID
+        let active = selectedProjectTerminal == nil && model.currentChatID == bot.project.botChatID
         let waiting = bot.chat?.needsApproval == true || bot.chat?.needsAnswer == true
 
         return Button {
@@ -338,7 +467,7 @@ struct PadSidebarView: View {
     }
 
     private func chatRow(_ chat: ChatSummary) -> some View {
-        let active = model.currentChatID == chat.id
+        let active = selectedProjectTerminal == nil && model.currentChatID == chat.id
 
         return Button {
             onSelectChat(chat.id)
@@ -378,6 +507,60 @@ struct PadSidebarView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("pad.sidebar.chat.\(chat.id)")
         .accessibilityLabel(accessibilityLabel(for: chat))
+    }
+
+    @ViewBuilder
+    private func terminalRows(_ terminals: [ProjectTerminal], projectID: String) -> some View {
+        ForEach(terminals) { term in
+            let active = selectedProjectTerminal == SelectedProjectTerminal(projectID: projectID, address: term.address)
+            Button {
+                onSelectProjectTerminal(projectID, term.address)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 12))
+                        .foregroundStyle(active ? Theme.text : Theme.muted)
+                        .frame(width: 16)
+
+                    Circle()
+                        .fill(term.status == "exited" ? Theme.faint : Theme.ok)
+                        .frame(width: 6, height: 6)
+
+                    Text(term.name)
+                        .font(Theme.text(13, weight: active ? .medium : .regular))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    if term.status == "exited" {
+                        Text("已退出")
+                            .font(Theme.mono(10))
+                            .foregroundStyle(Theme.faint)
+                    }
+                }
+                .padding(.leading, 26)
+                .padding(.trailing, 10)
+                .frame(height: 36)
+                .background(
+                    active ? Theme.selectedRow : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("pad.sidebar.terminal.\(projectID).\(term.address)")
+            .accessibilityLabel("项目终端 \(term.name)\(term.status == "exited" ? "，已退出" : "")")
+            .contextMenu {
+                Button("重命名") {
+                    renameDraft = term.name
+                    terminalPendingRename = term
+                }
+                Button("关闭终端", role: .destructive) {
+                    terminalPendingClose = term
+                }
+            }
+        }
     }
 
     private func runRow(_ run: Run) -> some View {
@@ -488,6 +671,14 @@ struct PadSidebarView: View {
     private func openRun(_ run: Run) {
         guard let chat = model.chats.first(where: { $0.runID == run.id && $0.hostID == run.hostID }) else { return }
         onSelectChat(chat.id)
+    }
+
+    private func createAndSelectTerminal(projectID: String, preset: TerminalPreset?) {
+        Task {
+            if let created = await model.createProjectTerminal(projectID: projectID, preset: preset) {
+                onSelectProjectTerminal(projectID, created.address)
+            }
+        }
     }
 
     private func projectKey(_ section: PadSidebarSection) -> String {

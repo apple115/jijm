@@ -529,3 +529,52 @@ func TestBotToolsImagesAreValidatedBeforeCreate(t *testing.T) {
 		t.Fatalf("a refused image still created/sent: %+v", f.sends)
 	}
 }
+
+func TestBotToolsChatListIncludesAllProjectChats(t *testing.T) {
+	f := newBotToolsFixture(t, nil)
+	userChat := core.Chat{ID: "user0001", Title: "User Chat", ProjectID: botToolsProjectID, Updated: 3000}
+	otherBotChat := core.Chat{ID: "bot2work", Title: "Other Bot Work", ProjectID: botToolsProjectID, Role: core.ChatRoleWork, BotID: "other-bot", Updated: 2000}
+	archivedChat := core.Chat{ID: "arch0001", Title: "Archived", ProjectID: botToolsProjectID, Updated: 1000}
+	for _, chat := range []core.Chat{userChat, otherBotChat, archivedChat} {
+		if err := f.docs.CreateChatRow(chat); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archRaw, err := f.handle(botOpChatArchive, map[string]any{"chat_ids": []string{archivedChat.ID}, "archived": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if archRes := archRaw.(botToolChatArchiveResult); archRes.Failed != 0 || !archRes.Results[0].Archived {
+		t.Fatalf("archive failed: %+v", archRes)
+	}
+
+	raw, err := f.handle(botOpChatList, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := raw.(botToolChatListResult)
+	seen := map[string]bool{}
+	for _, c := range res.Chats {
+		seen[c.ChatID] = true
+		if c.ChatID == botToolsOtherChatID {
+			t.Fatalf("chat_list leaked another project: %+v", c)
+		}
+		if c.ChatID == archivedChat.ID {
+			t.Fatalf("chat_list included archived chat by default: %+v", c)
+		}
+	}
+	for _, want := range []string{botToolsBotChatID, botToolsWorkChatID, userChat.ID, otherBotChat.ID} {
+		if !seen[want] {
+			t.Fatalf("missing chat %q in chat_list: %+v", want, res.Chats)
+		}
+	}
+
+	rawAll, err := f.handle(botOpChatList, map[string]any{"include_archived": true, "limit": 2, "offset": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paged := rawAll.(botToolChatListResult)
+	if paged.Total != 6 || len(paged.Chats) != 2 || !paged.HasMore || paged.Offset != 1 {
+		t.Fatalf("paged chat_list = %+v", paged)
+	}
+}

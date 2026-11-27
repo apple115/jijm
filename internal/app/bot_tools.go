@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 // (docs/project-bot.md 6, 7).
 const (
 	BotOpProjectBoard  = "project_board"
+	BotOpChatList      = "chat_list"
 	BotOpChatRead      = "chat_read"
 	BotOpChatNew       = "chat_new"
 	BotOpChatSend      = "chat_send"
@@ -37,6 +39,8 @@ const (
 // Tool limits. They mirror the sidecar schemas and are enforced again here:
 // the sidecar is a client and a model can send anything.
 const (
+	botToolChatListDefaultLimit = 50
+	botToolChatListMaxLimit     = 200
 	botToolChatReadDefaultLimit = 20
 	botToolChatReadMaxLimit     = 200
 	botToolHistoryDefaultLimit  = botHistoryDefaultLimit
@@ -106,6 +110,8 @@ func (a *App) handleBotToolImages(botChatID, op string, args json.RawMessage, im
 	switch op {
 	case BotOpProjectBoard:
 		return a.botToolProjectBoard(scope, args)
+	case BotOpChatList:
+		return a.botToolChatList(scope, args)
 	case BotOpChatRead:
 		return a.botToolChatRead(scope, args)
 	case BotOpChatNew:
@@ -577,6 +583,114 @@ func botToolBoardRun(r Run) BoardRun {
 		CreatedMS:  r.CreatedMS,
 		FinishedMS: r.FinishedMS,
 	}
+}
+
+// --- chat_list -------------------------------------------------------------
+
+type botToolChatListArgs struct {
+	IncludeArchived bool `json:"include_archived"`
+	Limit           int  `json:"limit"`
+	Offset          int  `json:"offset"`
+}
+
+type botToolChatListItem struct {
+	ChatID     string `json:"chat_id"`
+	Title      string `json:"title"`
+	Role       string `json:"role"`
+	BotID      string `json:"bot_id,omitempty"`
+	Archived   bool   `json:"archived,omitempty"`
+	Running    bool   `json:"running"`
+	Waiting    bool   `json:"waiting"`
+	WaitKind   string `json:"wait_kind,omitempty"`
+	Status     string `json:"status"`
+	Turns      int    `json:"turns"`
+	LastActive string `json:"last_active,omitempty"`
+}
+
+type botToolChatListResult struct {
+	ProjectID   string                `json:"project_id"`
+	ProjectName string                `json:"project_name,omitempty"`
+	Total       int                   `json:"total"`
+	Offset      int                   `json:"offset"`
+	Limit       int                   `json:"limit"`
+	HasMore     bool                  `json:"has_more"`
+	Chats       []botToolChatListItem `json:"chats"`
+}
+
+func parseBotToolChatListArgs(raw json.RawMessage) (botToolChatListArgs, error) {
+	var args botToolChatListArgs
+	if err := decodeBotToolArgs(raw, &args); err != nil {
+		return botToolChatListArgs{}, err
+	}
+	if args.Offset < 0 {
+		args.Offset = 0
+	}
+	args.Limit = normalizeBotToolLimit(args.Limit, botToolChatListDefaultLimit, botToolChatListMaxLimit)
+	return args, nil
+}
+
+// botToolChatList lists all chats in this bot's project, including user chats,
+// other bots' chats and unstarted chats.
+func (a *App) botToolChatList(scope botToolScope, raw json.RawMessage) (any, error) {
+	args, err := parseBotToolChatListArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	runs := botToolBoardRuns(a.runs)
+	type rankedChat struct {
+		item      botToolChatListItem
+		updatedMS int64
+	}
+	matched := make([]rankedChat, 0, len(a.chats))
+	for _, c := range a.chats {
+		if c == nil || strings.TrimSpace(c.meta.ProjectID) != scope.ProjectID {
+			continue
+		}
+		archived := chatArchived(c)
+		if archived && !args.IncludeArchived {
+			continue
+		}
+		board := botToolBoardChat(c)
+		updatedMS := chatUpdatedMS(c)
+		matched = append(matched, rankedChat{
+			item: botToolChatListItem{
+				ChatID:     c.meta.ID,
+				Title:      c.meta.Title,
+				Role:       ChatRoleOf(c.meta),
+				BotID:      strings.TrimSpace(c.meta.BotID),
+				Archived:   archived,
+				Running:    board.Running,
+				Waiting:    board.Waiting,
+				WaitKind:   board.WaitKind,
+				Status:     ChatStatusSubtitle(board, runs),
+				Turns:      board.Turns,
+				LastActive: botToolMillis(updatedMS),
+			},
+			updatedMS: updatedMS,
+		})
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].updatedMS != matched[j].updatedMS {
+			return matched[i].updatedMS > matched[j].updatedMS
+		}
+		return matched[i].item.ChatID < matched[j].item.ChatID
+	})
+	total := len(matched)
+	start := min(args.Offset, total)
+	end := min(start+args.Limit, total)
+	chats := make([]botToolChatListItem, 0, end-start)
+	for _, entry := range matched[start:end] {
+		chats = append(chats, entry.item)
+	}
+	return botToolChatListResult{
+		ProjectID:   scope.ProjectID,
+		ProjectName: scope.Project.Name,
+		Total:       total,
+		Offset:      start,
+		Limit:       args.Limit,
+		HasMore:     end < total,
+		Chats:       chats,
+	}, nil
 }
 
 // --- chat_read -------------------------------------------------------------

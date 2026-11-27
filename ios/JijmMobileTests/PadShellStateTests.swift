@@ -159,6 +159,72 @@ final class PadShellStateTests: XCTestCase {
         XCTAssertTrue(PadSidebarProjection.filteredRuns(runs, query: "zzz").isEmpty)
     }
 
+    func testSidebarIncludesProjectTerminalsAndFiltersByTerminalName() {
+        let t1 = ProjectTerminal(address: "t1", projectID: "p1", name: "agy")
+        let t2 = ProjectTerminal(address: "t2", projectID: "p1", name: "server")
+        let t3 = ProjectTerminal(address: "t3", projectID: "p3", name: "worker-shell")
+
+        let sections = PadSidebarProjection.make(
+            chats: fixtureChats(),
+            botProjects: [bot()],
+            projects: [
+                project("p1", "jijm"),
+                project("p2", "website"),
+                ProjectSummary(id: "p3", name: "infra", machine: "linux"),
+            ],
+            projectTerminals: [
+                "p1": [t1, t2],
+                "p3": [t3],
+            ],
+            projectHostIDs: [
+                "p1": "h1",
+                "p2": "h2",
+                "p3": "h3",
+            ]
+        )
+
+        XCTAssertEqual(sections.map(\.title), ["infra", "jijm", "website", "未分组"])
+        let infra = sections[0]
+        XCTAssertEqual(infra.projectID, "p3")
+        XCTAssertEqual(infra.host, "linux")
+        XCTAssertTrue(infra.chats.isEmpty)
+        XCTAssertEqual(infra.terminals.map(\.address), ["t3"])
+
+        let jijm = sections[1]
+        XCTAssertEqual(jijm.terminals.map(\.address), ["t1", "t2"])
+
+        // Query matching a terminal name keeps only that terminal inside the section.
+        let byTerm = PadSidebarProjection.make(
+            chats: fixtureChats(),
+            botProjects: [bot()],
+            projects: [
+                project("p1", "jijm"),
+                ProjectSummary(id: "p3", name: "infra", machine: "linux"),
+            ],
+            projectTerminals: [
+                "p1": [t1, t2],
+                "p3": [t3],
+            ],
+            projectHostIDs: ["p1": "h1", "p3": "h3"],
+            query: "agy"
+        )
+        XCTAssertEqual(byTerm.map(\.projectID), ["p1"])
+        XCTAssertEqual(byTerm[0].terminals.map(\.address), ["t1"])
+        XCTAssertTrue(byTerm[0].chats.isEmpty)
+
+        // Query matching the project title preserves all terminals of that project.
+        let byTitle = PadSidebarProjection.make(
+            chats: fixtureChats(),
+            botProjects: [bot()],
+            projects: [project("p1", "jijm")],
+            projectTerminals: ["p1": [t1, t2]],
+            projectHostIDs: ["p1": "h1"],
+            query: "jijm"
+        )
+        XCTAssertEqual(byTitle.map(\.projectID), ["p1"])
+        XCTAssertEqual(byTitle[0].terminals.map(\.address), ["t1", "t2"])
+    }
+
     private func fixtureChats() -> [ChatSummary] {
         [
             chat("bot-a", "jijm bot", project: "jijm", projectID: "p1",

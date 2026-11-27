@@ -7,6 +7,8 @@ struct PadRootView: View {
     @AppStorage("jijm.pad.lastChatID") private var lastChatID = ""
     @State private var sidebarOpen = false
     @State private var requestedChatID: String?
+    @State private var selectedProjectTerminal: SelectedProjectTerminal?
+    @State private var showPersonalShell = false
     @State private var notifications = AttentionNotifications.shared
     @State private var toolMemory = PadToolMemory()
     @State private var showBotSheet = false
@@ -83,6 +85,10 @@ struct PadRootView: View {
             PadBotRailView()
                 .presentationDetents([.large])
         }
+        .fullScreenCover(isPresented: $showPersonalShell) {
+            ShellView()
+                .jijmNoticeBanner()
+        }
         .task(id: model.notice) {
             guard let notice = model.notice else { return }
             let seconds = min(12, 5 + Double(notice.count) / 12)
@@ -150,44 +156,90 @@ struct PadRootView: View {
 
     private func sidebar(onClose: (() -> Void)? = nil) -> some View {
         PadSidebarView(
+            selectedProjectTerminal: selectedProjectTerminal,
             onSelectChat: selectChat,
             onNewChat: { projectID, hostID in
                 newChat(projectID: projectID, hostID: hostID)
+            },
+            onSelectProjectTerminal: { projectID, address in
+                selectProjectTerminal(projectID: projectID, address: address)
+            },
+            onOpenShell: {
+                closeSidebar()
+                showPersonalShell = true
+            },
+            onClosedProjectTerminal: { projectID, address in
+                if selectedProjectTerminal == SelectedProjectTerminal(projectID: projectID, address: address) {
+                    selectedProjectTerminal = nil
+                }
             },
             onClose: onClose
         )
     }
 
+    @ViewBuilder
     private func chatColumn(mode: PadLayoutMode) -> some View {
-        VStack(spacing: 0) {
-            PadChatHeader(
-                mode: mode,
-                sidebarOpen: sidebarOpen,
-                selectedTool: activeTool,
-                onToggleSidebar: {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        sidebarOpen.toggle()
+        if let selected = selectedProjectTerminal {
+            ZStack(alignment: .top) {
+                ProjectTerminalView(
+                    projectID: selected.projectID,
+                    address: selected.address,
+                    embedded: true,
+                    showSidebarButton: mode != .wide,
+                    sidebarOpen: sidebarOpen,
+                    onToggleSidebar: {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            sidebarOpen.toggle()
+                        }
+                    },
+                    onCloseTerminal: {
+                        selectedProjectTerminal = nil
                     }
-                },
-                onSelectTool: selectTool,
-                onOpenBot: {
-                    showBotSheet = true
-                }
-            )
+                )
+                .id("\(selected.projectID)|\(selected.address)")
 
-            if let notice = model.notice {
-                NoticeBar(text: notice) {
-                    model.dismissNotice()
+                if let notice = model.notice {
+                    NoticeBar(text: notice) {
+                        model.dismissNotice()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 50)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .transition(.opacity.combined(with: .move(edge: .top)))
             }
+            .background(Theme.terminalBackground)
+            .animation(.easeInOut(duration: 0.16), value: model.notice)
+        } else {
+            VStack(spacing: 0) {
+                PadChatHeader(
+                    mode: mode,
+                    sidebarOpen: sidebarOpen,
+                    selectedTool: activeTool,
+                    onToggleSidebar: {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            sidebarOpen.toggle()
+                        }
+                    },
+                    onSelectTool: selectTool,
+                    onOpenBot: {
+                        showBotSheet = true
+                    }
+                )
 
-            chatBody(mode: mode)
+                if let notice = model.notice {
+                    NoticeBar(text: notice) {
+                        model.dismissNotice()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                chatBody(mode: mode)
+            }
+            .background(Theme.background)
+            .animation(.easeInOut(duration: 0.16), value: model.notice)
         }
-        .background(Theme.background)
-        .animation(.easeInOut(duration: 0.16), value: model.notice)
     }
 
     @ViewBuilder
@@ -432,11 +484,17 @@ struct PadRootView: View {
     }
 
     private func selectChat(_ chatID: String) {
+        selectedProjectTerminal = nil
         closeSidebar()
         guard model.currentChatID != chatID else { return }
         requestedChatID = chatID
         lastChatID = chatID
         Task { await model.openChat(chatID) }
+    }
+
+    private func selectProjectTerminal(projectID: String, address: String) {
+        selectedProjectTerminal = SelectedProjectTerminal(projectID: projectID, address: address)
+        closeSidebar()
     }
 
     private func openChat(fromNotification chatID: String?) {
@@ -445,6 +503,7 @@ struct PadRootView: View {
     }
 
     private func newChat(projectID: String?, hostID: String?) {
+        selectedProjectTerminal = nil
         closeSidebar()
         Task {
             guard let chatID = await model.newChat(projectID: projectID, hostID: hostID) else {

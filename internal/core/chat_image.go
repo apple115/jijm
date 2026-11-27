@@ -1,6 +1,7 @@
 package core
 
 import (
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -14,11 +15,49 @@ const (
 
 var markdownImageRE = regexp.MustCompile(`!\[[^\]]*\]\(([^)]+)\)`)
 
+// ParseFileURL unwraps a local file:// URL into its decoded absolute filesystem
+// path and optional fragment. Remote hosts (other than localhost), query
+// strings, userinfo, control characters, and non-absolute paths are rejected.
+func ParseFileURL(raw string) (path, fragment string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if len(s) < len("file://") || !strings.EqualFold(s[:len("file://")], "file://") {
+		return "", "", false
+	}
+	if strings.ContainsAny(s, "\x00\r\n\t") {
+		return "", "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery {
+		return "", "", false
+	}
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return "", "", false
+	}
+	if !strings.HasPrefix(u.Path, "/") ||
+		strings.ContainsAny(u.Path, "\x00\r\n\t") ||
+		strings.ContainsAny(u.Fragment, "\x00\r\n\t") {
+		return "", "", false
+	}
+	return u.Path, u.Fragment, true
+}
+
 func MarkdownImageDestinations(text string) []string {
 	out := make([]string, 0, 2)
 	for _, match := range markdownImageRE.FindAllStringSubmatch(text, -1) {
 		dest := parseMarkdownImageDestination(match[1])
 		lower := strings.ToLower(dest)
+		if strings.HasPrefix(lower, "file://") {
+			path, _, ok := ParseFileURL(dest)
+			if !ok {
+				continue
+			}
+			dest = path
+			lower = strings.ToLower(dest)
+		}
 		if dest == "" || strings.HasPrefix(dest, "#") || strings.Contains(lower, "://") || strings.HasPrefix(lower, "data:") {
 			continue
 		}

@@ -878,23 +878,31 @@ struct FilesReadPayload: Codable, Equatable, Sendable {
     let binary: Bool
     let truncated: Bool
     let text: String
+    let imageMediaType: String?
+    let imageData: Data?
 
     init(
         path: String = "",
         size: Int64 = 0,
         binary: Bool = false,
         truncated: Bool = false,
-        text: String = ""
+        text: String = "",
+        imageMediaType: String? = nil,
+        imageData: Data? = nil
     ) {
         self.path = path
         self.size = size
         self.binary = binary
         self.truncated = truncated
         self.text = text
+        self.imageMediaType = imageMediaType
+        self.imageData = imageData
     }
 
     enum CodingKeys: String, CodingKey {
         case path, size, binary, truncated, text
+        case imageMediaType = "image_media_type"
+        case imageData = "image_data"
     }
 
     init(from decoder: Decoder) throws {
@@ -904,6 +912,101 @@ struct FilesReadPayload: Codable, Equatable, Sendable {
         binary = try container.decodeIfPresent(Bool.self, forKey: .binary) ?? false
         truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
         text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        imageMediaType = try container.decodeIfPresent(String.self, forKey: .imageMediaType)
+        imageData = try container.decodeIfPresent(Data.self, forKey: .imageData)
+    }
+}
+
+/// Answer to `files.search`.
+struct FilesSearchPayload: Codable, Equatable, Sendable {
+    let paths: [String]
+    let truncated: Bool
+
+    init(paths: [String] = [], truncated: Bool = false) {
+        self.paths = paths
+        self.truncated = truncated
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case paths, truncated
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        paths = try container.decodeIfPresent([String].self, forKey: .paths) ?? []
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+}
+
+/// Resolved file, directory, image, or candidate list from `chat.file`.
+struct ChatFilePayload: Codable, Equatable, Sendable {
+    let path: String
+    let dir: Bool
+    let entries: [FileEntryPayload]
+    let size: Int64
+    let binary: Bool
+    let truncated: Bool
+    let text: String
+    let imageMediaType: String?
+    let imageWidth: Int
+    let imageHeight: Int
+    let imageData: Data?
+    let candidates: [String]
+    let notice: String
+
+    init(
+        path: String = "",
+        dir: Bool = false,
+        entries: [FileEntryPayload] = [],
+        size: Int64 = 0,
+        binary: Bool = false,
+        truncated: Bool = false,
+        text: String = "",
+        imageMediaType: String? = nil,
+        imageWidth: Int = 0,
+        imageHeight: Int = 0,
+        imageData: Data? = nil,
+        candidates: [String] = [],
+        notice: String = ""
+    ) {
+        self.path = path
+        self.dir = dir
+        self.entries = entries
+        self.size = size
+        self.binary = binary
+        self.truncated = truncated
+        self.text = text
+        self.imageMediaType = imageMediaType
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
+        self.imageData = imageData
+        self.candidates = candidates
+        self.notice = notice
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path, dir, entries, size, binary, truncated, text, candidates, notice
+        case imageMediaType = "image_media_type"
+        case imageWidth = "image_width"
+        case imageHeight = "image_height"
+        case imageData = "image_data"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        dir = try container.decodeIfPresent(Bool.self, forKey: .dir) ?? false
+        entries = try container.decodeIfPresent([FileEntryPayload].self, forKey: .entries) ?? []
+        size = try container.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        binary = try container.decodeIfPresent(Bool.self, forKey: .binary) ?? false
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        imageMediaType = try container.decodeIfPresent(String.self, forKey: .imageMediaType)
+        imageWidth = try container.decodeIfPresent(Int.self, forKey: .imageWidth) ?? 0
+        imageHeight = try container.decodeIfPresent(Int.self, forKey: .imageHeight) ?? 0
+        imageData = try container.decodeIfPresent(Data.self, forKey: .imageData)
+        candidates = try container.decodeIfPresent([String].self, forKey: .candidates) ?? []
+        notice = try container.decodeIfPresent(String.self, forKey: .notice) ?? ""
     }
 }
 

@@ -6,29 +6,43 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Claude Code can record its compaction draft as an ordinary assistant
-// message. Match its wrapper and ordered headings since the tags alone
-// can also appear in a normal reply.
+const compactSummaryPreamble = "This session is being continued from a previous conversation that ran out of context."
+
 func isContextSummary(text string, streaming bool) bool {
 	text = strings.TrimSpace(text)
-	if !strings.HasPrefix(text, "<analysis>") {
-		return false
+	if strings.HasPrefix(text, "<analysis>") {
+		summary, ok := analysisSummary(text, streaming)
+		if !ok {
+			return false
+		}
+		return hasSummaryHeadings(summary, streaming, true)
 	}
+	if strings.HasPrefix(text, compactSummaryPreamble) {
+		return hasSummaryHeadings(text, streaming, false)
+	}
+	return false
+}
+
+func analysisSummary(text string, streaming bool) (string, bool) {
 	summary, ok := strings.CutSuffix(text, "</summary>")
 	if !ok {
 		if !streaming {
-			return false
+			return "", false
 		}
 		summary = text
 	}
 	_, summary, ok = strings.Cut(summary, "\n</analysis>")
 	if !ok {
-		return false
+		return "", false
 	}
 	summary, ok = strings.CutPrefix(strings.TrimSpace(summary), "<summary>")
 	if !ok {
-		return false
+		return "", false
 	}
+	return summary, true
+}
+
+func hasSummaryHeadings(text string, streaming, strictFirst bool) bool {
 	headings := [...]string{
 		"1. Primary Request and Intent",
 		"2. Key Technical Concepts",
@@ -41,13 +55,14 @@ func isContextSummary(text string, streaming bool) bool {
 		"9. Optional Next Step",
 	}
 	section := 0
-	for line := range strings.SplitSeq(strings.TrimSpace(summary), "\n") {
-		if strings.TrimSpace(line) == headings[section] {
+	for line := range strings.SplitSeq(strings.TrimSpace(text), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.EqualFold(line, headings[section]) {
 			section++
 			if section == len(headings) || (streaming && section == 2) {
 				return true
 			}
-		} else if section == 0 {
+		} else if section == 0 && strictFirst && line != "" {
 			return false
 		}
 	}

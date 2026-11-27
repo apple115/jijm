@@ -355,6 +355,34 @@ final class HostPool {
         return lastUsedClient()
     }
 
+    private func targetHostID(forChat chatID: String) -> String? {
+        hostID(forChat: chatID) ?? resolvedLastUsedID()
+    }
+
+    /// Whether the chat's host runs document sync for a non-empty workspace.
+    func hasDocSync(forChat chatID: String) -> Bool {
+        guard let id = targetHostID(forChat: chatID),
+              let connection = connections[id],
+              connection.syncCoordinator != nil,
+              syncTargetAllowed(connection),
+              let workspaceID = connection.pairing.workspaceID,
+              !workspaceID.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    /// Notifies the chat's host sync coordinator that local documents changed.
+    func localDocsDidChange(docIDs: Set<String>?, forChat chatID: String) {
+        guard let id = targetHostID(forChat: chatID),
+              let connection = connections[id],
+              let coordinator = connection.syncCoordinator,
+              syncTargetAllowed(connection) else {
+            return
+        }
+        coordinator.localDocsDidChange(docIDs: docIDs)
+    }
+
     /// Global operations (shell, computer, git, runs, new chat) go to the
     /// last-used host.
     func lastUsedClient() -> (any JijmClientProtocol & SyncClient)? {
@@ -362,14 +390,19 @@ final class HostPool {
         return connections[id]?.client
     }
 
+    /// A ready host id, preferring last-used. Nil while every host is down.
+    func readyHostID() -> String? {
+        if let id = resolvedLastUsedID(), state(for: id).isReady {
+            return id
+        }
+        return entries.first(where: { $0.state.isReady })?.id
+    }
+
     /// A ready client, preferring last-used. Used for the connection-path
     /// label; nil while every host is down.
     func readyClient() -> (any JijmClientProtocol & SyncClient)? {
-        if let id = resolvedLastUsedID(), state(for: id).isReady {
-            return connections[id]?.client
-        }
-        guard let entry = entries.first(where: { $0.state.isReady }) else { return nil }
-        return connections[entry.id]?.client
+        guard let id = readyHostID() else { return nil }
+        return connections[id]?.client
     }
 
     // MARK: - Internals

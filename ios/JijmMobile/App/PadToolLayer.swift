@@ -146,10 +146,8 @@ struct PadToolPage: View {
         switch tool {
         case .terminal:
             if let run {
-                RunTerminalPane(run: run)
+                PadRunTerminalPageView(run: run)
                     .id(run.key)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
             } else {
                 emptyPage(
                     icon: "terminal",
@@ -203,6 +201,157 @@ struct PadToolPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
+    }
+}
+
+/// Live worker run terminal embedded in the iPad full-page tool layer. Watches
+/// the run's plain-text fallback projection and mirrors live VT/ANSI streams
+/// directly inline without requiring a separate modal presentation.
+private struct PadRunTerminalPageView: View {
+    @Environment(AppModel.self) private var model
+
+    let run: Run
+
+    @AppStorage(TerminalFontSizing.storageKey) private var fontSize: Double = TerminalFontSizing.defaultSize
+    @State private var session = TerminalSessionHandle()
+    @State private var showInterruptConfirm = false
+
+    private var liveRun: Run {
+        model.runs.first(where: { $0.id == run.id && $0.hostID == run.hostID }) ?? run
+    }
+
+    private var isLive: Bool {
+        liveRun.status == .running || liveRun.status == .awaitingApproval
+    }
+
+    private var canInterrupt: Bool {
+        isLive && model.runHostReady(runID: liveRun.id, hostID: liveRun.hostID)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            statusHeader
+
+            Rectangle()
+                .fill(Theme.terminalHeaderLine)
+                .frame(height: 0.5)
+
+            RunTerminalLiveSurface(run: liveRun, session: session)
+        }
+        .background(Theme.terminalBackground)
+        .environment(\.colorScheme, .dark)
+        .task(id: liveRun.key) {
+            await model.watchTerminal(runID: liveRun.id, hostID: liveRun.hostID)
+        }
+        .onDisappear {
+            Task { await model.unwatchTerminal() }
+        }
+        .confirmationDialog(
+            "中断这次运行？",
+            isPresented: $showInterruptConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("中断运行", role: .destructive) {
+                Task { await model.interrupt(runID: liveRun.id, hostID: liveRun.hostID) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("运行中的 worker 会被要求停止。")
+        }
+    }
+
+    private var statusHeader: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+
+                Text(liveRun.status.label)
+                    .font(Theme.text(12, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .accessibilityIdentifier("run.status")
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(statusColor.opacity(0.16), in: Capsule())
+
+            Text(liveRun.name)
+                .font(Theme.text(13.5, weight: .semibold))
+                .foregroundStyle(Theme.terminalText)
+                .lineLimit(1)
+
+            Text(liveRun.terminalID)
+                .font(Theme.mono(10.5))
+                .foregroundStyle(Theme.terminalHeaderText)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Theme.terminalHeaderLine, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+            if !liveRun.elapsed.isEmpty {
+                Text(liveRun.elapsed)
+                    .font(Theme.mono(10.5))
+                    .foregroundStyle(Theme.terminalHeaderText)
+                    .accessibilityIdentifier("run.elapsed")
+            }
+
+            Spacer(minLength: 8)
+
+            if isLive {
+                Button {
+                    showInterruptConfirm = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "stop.circle")
+                            .font(.system(size: 12))
+                        Text("中断")
+                            .font(Theme.text(11.5, weight: .medium))
+                    }
+                    .foregroundStyle(canInterrupt ? Theme.danger : Theme.terminalDim)
+                    .padding(.horizontal, 9)
+                    .frame(height: 26)
+                    .background(Theme.terminalHeaderLine, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .frame(minHeight: 38)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canInterrupt)
+                .accessibilityIdentifier("run.interrupt")
+                .accessibilityLabel("中断运行")
+            }
+
+            Menu {
+                TerminalFontMenuSection(handle: session, fontSize: $fontSize)
+
+                if isLive {
+                    Divider()
+                    Button("重连终端") {
+                        Task { await session.reload() }
+                    }
+                    .disabled(!model.runHostReady(runID: liveRun.id, hostID: liveRun.hostID))
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.terminalText)
+                    .frame(width: 34, height: 38)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("run.terminal.menu")
+            .accessibilityLabel("终端菜单")
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .background(Theme.terminalBackground)
+    }
+
+    private var statusColor: Color {
+        switch liveRun.status {
+        case .running: return Theme.terminalAccent
+        case .awaitingApproval: return Theme.terminalYellow
+        case .completed: return Theme.terminalGreen
+        case .unknown: return Theme.terminalDim
+        }
     }
 }
 

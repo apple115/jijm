@@ -122,15 +122,17 @@ type DirListResult struct {
 // explains a picture whose bytes could not be recovered, so the panel can say
 // why the thumbnail is missing.
 type FilesReadResult struct {
-	Path      string `json:"path"`
-	Size      int64  `json:"size"`
-	Binary    bool   `json:"binary"`
-	Truncated bool   `json:"truncated"`
-	Text      string `json:"text"`
-	Revision  string `json:"revision,omitempty"`
-	Image     bool   `json:"-"`
-	Data      []byte `json:"-"`
-	ImageErr  string `json:"-"`
+	Path           string `json:"path"`
+	Size           int64  `json:"size"`
+	Binary         bool   `json:"binary"`
+	Truncated      bool   `json:"truncated"`
+	Text           string `json:"text"`
+	Revision       string `json:"revision,omitempty"`
+	ImageMediaType string `json:"image_media_type,omitempty"`
+	ImageData      []byte `json:"image_data,omitempty"`
+	Image          bool   `json:"-"`
+	Data           []byte `json:"-"`
+	ImageErr       string `json:"-"`
 }
 
 // FilesCommand is one command's answer from a FilesRunner. Code is nil when a

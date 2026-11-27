@@ -122,6 +122,25 @@ final class LocalDocsTests: XCTestCase {
 
     // MARK: - Project and chat metadata
 
+    func testRenameAndArchiveSurviveReopenWithoutChangingChatContent() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 1_000 })
+        try docs.upsertChat(id: "c1", title: "Original", updatedAt: 500)
+        try docs.appendChatItem("c1", kind: "user", text: "Keep this message")
+        try docs.updateChatPresentation(id: "c1", title: "Renamed", archivedAt: 1_100)
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 2_000 })
+        defer { try? reopened.close() }
+        XCTAssertEqual(reopened.workspaceSnapshot().chats["c1"]?.title, "Renamed")
+        XCTAssertEqual(reopened.workspaceSnapshot().chats["c1"]?.archivedAt, 1_100)
+        XCTAssertEqual(reopened.workspaceSnapshot().chats["c1"]?.updatedAt, 500)
+        XCTAssertEqual(try reopened.loadChatItems("c1").map(\.text), ["Keep this message"])
+        try reopened.updateChatPresentation(id: "c1", archivedAt: 0)
+        XCTAssertEqual(reopened.workspaceSnapshot().chats["c1"]?.archivedAt, 0)
+    }
+
     func testProjectAndChatMetadataRoundTripAndDelete() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

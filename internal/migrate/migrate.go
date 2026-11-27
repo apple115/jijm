@@ -456,7 +456,7 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools *transcript.Tool
 			// this device's id and stay inert: the executor only queues user
 			// rows another device authored (spec 8.4/9).
 			author := b.host
-			if it.Role == "user" {
+			if it.Role == "user" && !it.CompactSummary {
 				kind = "user"
 			}
 			if err := b.addItem(id, kind, author, unixMS(it.Time), hlc); err != nil {

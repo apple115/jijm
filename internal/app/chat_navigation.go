@@ -60,6 +60,9 @@ func navigationAnchors(rows []chatRow) []chatNavigationAnchor {
 		if _, ok := chatParkedEventOf(item.Text); ok {
 			continue
 		}
+		if isContextSummary(item.Text, false) {
+			continue
+		}
 		text := navigationQuestion(item.Text)
 		if text == "" && len(item.Images) == 0 {
 			continue

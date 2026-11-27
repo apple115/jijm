@@ -104,7 +104,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 	})
 	r.Terminals = mobilehost.NewTerminals(mobilehost.TerminalsConfig{
 		Context: ctx, Client: r.client, Post: r.post, Run: r.run, Active: r.activeTarget, Notice: r.notice,
-		Changed: r.mobileChanged,
+		Changed: r.mobileChanged, Wake: r.mobileWakePublish,
 	})
 	r.BotReadBackend = &mobilehost.BotReadBackend{Project: r.project, Chats: r.boardChats, Runs: r.boardRuns}
 	r.bot = mobilehost.NewBotRuntime(mobilehost.BotRuntimeConfig{
@@ -198,6 +198,12 @@ func (r *hostRuntime) documentChanged(docID string) {
 func (r *hostRuntime) mobileChanged() {
 	if r.mobile != nil {
 		r.mobile.PublishSoon()
+	}
+}
+
+func (r *hostRuntime) mobileWakePublish() {
+	if r.mobile != nil {
+		r.mobile.WakePublish()
 	}
 }
 

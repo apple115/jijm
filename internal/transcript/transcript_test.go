@@ -23,6 +23,28 @@ this is not json
 {"type":"user","uuid":"u2","message":{"role":"user","content":null}}
 `
 
+func TestParseCompactSummaryLine(t *testing.T) {
+	line := []byte(`{"type":"user","uuid":"c1","isCompactSummary":true,"timestamp":"2026-11-26T12:38:45.619Z","message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context.\n\nSummary:\n1. Primary Request and Intent"}}` + "\n")
+	items := ParseLine(line)
+	if len(items) != 1 {
+		t.Fatalf("items %+v", items)
+	}
+	if !items[0].CompactSummary || items[0].Role != "user" ||
+		!strings.HasPrefix(items[0].Text, "This session is being continued") {
+		t.Fatalf("compact summary item %+v", items[0])
+	}
+
+	blocks := ParseLine([]byte(`{"type":"user","uuid":"c2","isCompactSummary":true,"message":{"role":"user","content":[{"type":"text","text":"Summary:\n1. Primary Request and Intent"}]}}`))
+	if len(blocks) != 1 || !blocks[0].CompactSummary || blocks[0].Text != "Summary:\n1. Primary Request and Intent" {
+		t.Fatalf("block compact summary %+v", blocks)
+	}
+
+	plain := ParseLine([]byte(`{"type":"user","uuid":"c3","message":{"role":"user","content":"hello"}}`))
+	if len(plain) != 1 || plain[0].CompactSummary {
+		t.Fatalf("plain user item %+v", plain)
+	}
+}
+
 func TestParseSample(t *testing.T) {
 	items, err := Parse(strings.NewReader(sampleJSONL))
 	if err != nil {

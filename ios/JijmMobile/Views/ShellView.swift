@@ -2,19 +2,17 @@ import SwiftUI
 
 /// The personal shell in full screen. Mirrors the desktop's shell via live
 /// VT/ANSI frames (`shell.attach`) for full color and TUI support, falling back
-/// to the plain-text projection (`shell.watch`) when the host does not support
-/// VT mirroring or the shell is not yet running.
+/// to the plain-text projection (`shell.watch`) only when the host explicitly
+/// does not support VT mirroring or the shell is not yet running.
 struct ShellView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    @State private var command = ""
+    @AppStorage(TerminalFontSizing.storageKey) private var fontSize: Double = TerminalFontSizing.defaultSize
+
+    @State private var session = TerminalSessionHandle()
     @State private var followTail = true
     @State private var actionInFlight = false
-    @State private var terminalController = VTerminalController()
-    @State private var vtAttached = false
-    @State private var vtUnsupported = false
-    @FocusState private var inputFocused: Bool
 
     private let bottomID = "shell.bottom"
 
@@ -57,54 +55,74 @@ struct ShellView: View {
         return cwd
     }
 
-    private var submitEnabled: Bool {
-        canInput
-            && !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     var body: some View {
+        let currentHost = model.effectiveToolHostID
+
         VStack(spacing: 0) {
             topBar
             divider
             ToolHostBar()
             statusBar
             divider
-            output
-            divider
-            keyBar
-            inputBar
+
+            TerminalSessionView(
+                handle: session,
+                sessionKey: currentHost ?? "single",
+                readyEpoch: model.toolHostReadyEpoch,
+                isConnected: model.toolHostReady,
+                canAttach: canInput,
+                showVTView: canInput && !session.isUnsupported,
+                showStatusStrip: !session.isUnsupported,
+                showsFallbackDraftWhenUnattached: true,
+                accessibilityPrefix: "shell",
+                vtAccessibilityID: "shell.output",
+                vtAccessibilityLabel: "个人 Shell 输出",
+                vtAccessibilityValue: model.shellText.isEmpty ? " " : model.shellText,
+                draftFieldIdentifier: "shell.input.field",
+                draftSendIdentifier: "shell.input.send",
+                onAttach: { cols, rows, onFrame in
+                    await model.attachShell(cols: cols, rows: rows, onFrame: onFrame)
+                },
+                onRawInput: { data in
+                    guard model.effectiveToolHostID == currentHost else { return }
+                    await model.sendShellRaw(data)
+                },
+                onResize: { cols, rows in
+                    guard model.effectiveToolHostID == currentHost else { return }
+                    await model.resizeShell(cols: cols, rows: rows)
+                },
+                onDetach: {
+                    // `selectToolHost` already detaches the previous host and
+                    // updates `effectiveToolHostID`; scope this detach so a host
+                    // switch never tears down the newly selected host's stream.
+                    if model.effectiveToolHostID == currentHost {
+                        await model.detachShell()
+                    }
+                },
+                onFallbackKey: { key in
+                    await model.sendShellKeys([key])
+                },
+                onFallbackDraft: { text in
+                    await model.sendShellInput(text, enter: true)
+                },
+                onEpochWillReload: {
+                    await model.watchShell()
+                },
+                fallbackContent: {
+                    plainTextOutput
+                }
+            )
         }
         .background(Theme.terminalBackground.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .hostPreviewLinks { model.toolClient() }
         .onAppear {
-            Task {
-                await model.watchShell()
-                await attachVTIfPossible()
-            }
+            Task { await model.watchShell() }
         }
         .onChange(of: model.effectiveToolHostID) { _, _ in
-            Task {
-                vtAttached = false
-                await model.watchShell()
-                await attachVTIfPossible()
-            }
-        }
-        .onChange(of: canInput) { _, ready in
-            Task {
-                if ready {
-                    await attachVTIfPossible()
-                } else if vtAttached {
-                    vtAttached = false
-                    await model.detachShell()
-                }
-            }
+            Task { await model.watchShell() }
         }
         .onDisappear {
-            if vtAttached {
-                vtAttached = false
-                Task { await model.detachShell() }
-            }
             Task { await model.unwatchShell() }
         }
     }
@@ -160,6 +178,28 @@ struct ShellView: View {
             }
 
             Spacer(minLength: 0)
+
+            Menu {
+                TerminalFontMenuSection(handle: session, fontSize: $fontSize)
+
+                Divider()
+
+                Button("重连终端") {
+                    Task {
+                        await model.watchShell()
+                        await session.reload()
+                    }
+                }
+                .disabled(!canInput)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Theme.terminalText)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("shell.menu")
+            .accessibilityLabel("Shell 菜单")
         }
         .padding(.horizontal, 12)
         .frame(height: 52)
@@ -253,33 +293,7 @@ struct ShellView: View {
         .accessibilityLabel(title)
     }
 
-    // MARK: - Output
-
-    @ViewBuilder
-    private var output: some View {
-        if vtAttached {
-            VTerminalView(
-                controller: terminalController,
-                fontSize: 11.5,
-                onRawInput: { data in
-                    guard canInput else { return }
-                    Task { await model.sendShellRaw(data) }
-                },
-                onResize: { cols, rows in
-                    guard vtAttached else { return }
-                    Task { await model.resizeShell(cols: cols, rows: rows) }
-                }
-            )
-            .padding(.horizontal, 4)
-            .padding(.top, 4)
-            .background(Theme.terminalBackground)
-            .accessibilityIdentifier("shell.output")
-            .accessibilityLabel("个人 Shell 输出")
-            .accessibilityValue(model.shellText.isEmpty ? " " : model.shellText)
-        } else {
-            plainTextOutput
-        }
-    }
+    // MARK: - Plain-text fallback
 
     private var plainTextOutput: some View {
         ScrollViewReader { proxy in
@@ -324,143 +338,6 @@ struct ShellView: View {
             }
             .onAppear {
                 proxy.scrollTo(bottomID, anchor: .bottom)
-            }
-        }
-    }
-
-    // MARK: - Keys
-
-    private struct ShellKey: Identifiable {
-        /// Accessibility id, e.g. shell.key.ctrl-c.
-        let id: String
-        /// Wire token from the server's named-key allowlist, e.g. ctrl+c.
-        let key: String
-        let label: String
-        let accessibilityLabel: String
-    }
-
-    private static let keys: [ShellKey] = [
-        ShellKey(id: "esc", key: "esc", label: "esc", accessibilityLabel: "Esc 键"),
-        ShellKey(id: "tab", key: "tab", label: "tab", accessibilityLabel: "Tab 键"),
-        ShellKey(id: "up", key: "up", label: "↑", accessibilityLabel: "上方向键"),
-        ShellKey(id: "down", key: "down", label: "↓", accessibilityLabel: "下方向键"),
-        ShellKey(id: "left", key: "left", label: "←", accessibilityLabel: "左方向键"),
-        ShellKey(id: "right", key: "right", label: "→", accessibilityLabel: "右方向键"),
-        ShellKey(id: "ctrl-c", key: "ctrl+c", label: "⌃C", accessibilityLabel: "Ctrl+C")
-    ]
-
-    private var keyBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                ForEach(Self.keys) { key in
-                    Button {
-                        Task { await model.sendShellKeys([key.key]) }
-                    } label: {
-                        Text(key.label)
-                            .font(Theme.mono(12, weight: .medium))
-                            .foregroundStyle(Theme.terminalText)
-                            .padding(.horizontal, 9)
-                            .frame(minWidth: 42)
-                            .frame(height: 34)
-                            .background(
-                                Theme.terminalHeaderLine,
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(
-                                        Theme.terminalDim.opacity(0.25),
-                                        lineWidth: 0.5
-                                    )
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canInput)
-                    .opacity(canInput ? 1 : 0.35)
-                    .accessibilityIdentifier("shell.key.\(key.id)")
-                    .accessibilityLabel(key.accessibilityLabel)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-        }
-    }
-
-    // MARK: - Input
-
-    private var inputBar: some View {
-        HStack(spacing: 8) {
-            TextField("输入命令…", text: $command)
-                .font(Theme.mono(13))
-                .foregroundStyle(Theme.terminalText)
-                .tint(Theme.terminalAccent)
-                .textFieldStyle(.plain)
-                .submitLabel(.send)
-                .onSubmit(sendCommand)
-                .disabled(!canInput)
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-                .background(
-                    Theme.terminalHeaderLine,
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Theme.terminalDim.opacity(0.25), lineWidth: 0.5)
-                }
-                .focused($inputFocused)
-                .accessibilityIdentifier("shell.input.field")
-                .accessibilityLabel("输入命令")
-
-            Button(action: sendCommand) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        submitEnabled ? Theme.accent : Theme.terminalHeaderLine,
-                        in: Circle()
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(!submitEnabled)
-            .accessibilityIdentifier("shell.input.send")
-            .accessibilityLabel("发送")
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 7)
-        .padding(.bottom, 8)
-        .background(Theme.terminalBackground)
-    }
-
-    private func attachVTIfPossible() async {
-        guard canInput, !vtAttached, !vtUnsupported else { return }
-        let size = terminalController.gridSize
-        terminalController.reset()
-        let result = await model.attachShell(cols: size.cols, rows: size.rows) { frame in
-            if !frame.data.isEmpty {
-                terminalController.feed(frame.data)
-            }
-        }
-        if result != nil {
-            vtAttached = true
-            let settled = terminalController.gridSize
-            if settled.cols != size.cols || settled.rows != size.rows {
-                await model.resizeShell(cols: settled.cols, rows: settled.rows)
-            }
-        } else {
-            vtUnsupported = true
-        }
-    }
-
-    private func sendCommand() {
-        let text = command
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard canInput else { return }
-        Task {
-            if await model.sendShellInput(text, enter: true) {
-                command = ""
             }
         }
     }

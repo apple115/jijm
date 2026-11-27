@@ -76,6 +76,7 @@ Boundaries:
 
 Available tools (for the "calls" array):
 - project_board: args {} — read this project's board (running / waiting / done / anomaly).
+- chat_list: args {"include_archived":false, "limit":50, "offset":0} — list all chats in this project (including user chats, other bots' chats, and unstarted chats).
 - chat_read: args {"chat_id":"...", "limit":20} — read one chat's recent messages and run state.
 - chat_new: args {"title":"...", "brief":"...", "images":["/abs/path"]} — create a work chat with a complete brief (title and brief required; images optional); returns its chat_id.
 - chat_send: args {"chat_id":"...", "text":"...", "images":["/abs/path"]} — append an instruction to an existing work chat (chat_id and text required; images optional).

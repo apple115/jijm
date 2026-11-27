@@ -18,23 +18,38 @@ import (
 
 func TestChatFileDestinationBoundaries(t *testing.T) {
 	for _, tc := range []struct {
-		dest, path string
-		line       int
-		dir        bool
+		dest, path, anchor string
+		line               int
+		dir                bool
 	}{
-		{"src/main.go:12", "src/main.go", 12, false}, {"main.go:12:4", "main.go", 12, false},
-		{"</tmp/a b.go:23>", "/tmp/a b.go", 23, false}, {"src/a%20b.go#L9", "src/a b.go", 9, false},
-		{"./src/main.go#L2-L7", "src/main.go", 2, false}, {"README", "README", 0, false},
-		{"/tmp/a%23b.go", "/tmp/a#b.go", 0, false}, {"../other/main.go", "../other/main.go", 0, false},
-		{"src/", "src", 0, true}, {"/tmp/docs/", "/tmp/docs", 0, true},
-		{"./src/#L9", "src", 0, true},
+		{"src/main.go:12", "src/main.go", "", 12, false},
+		{"main.go:12:4", "main.go", "", 12, false},
+		{"a.go:12-20", "a.go", "", 12, false},
+		{"a.go:12:5-20:9", "a.go", "", 12, false},
+		{"</tmp/a b.go:23>", "/tmp/a b.go", "", 23, false},
+		{"src/a%20b.go#L9", "src/a b.go", "", 9, false},
+		{"./src/main.go#L2-L7", "src/main.go", "", 2, false},
+		{"a.go#L12C5", "a.go", "", 12, false},
+		{"a.go#L12C5-L20C10", "a.go", "", 12, false},
+		{"README", "README", "", 0, false},
+		{"/tmp/a%23b.go", "/tmp/a#b.go", "", 0, false},
+		{"../other/main.go", "../other/main.go", "", 0, false},
+		{"src/", "src", "", 0, true},
+		{"/tmp/docs/", "/tmp/docs", "", 0, true},
+		{"./src/#L9", "src", "", 0, true},
+		{"file:///tmp/a.go", "/tmp/a.go", "", 0, false},
+		{"file://localhost/tmp/a.go#L12", "/tmp/a.go", "", 12, false},
+		{"file:///tmp/my%20file.md#section-1", "/tmp/my file.md", "#section-1", 0, false},
+		{"a.go#word", "a.go", "#word", 0, false},
+		{"~/a.go", "~/a.go", "", 0, false},
+		{"~/docs/spec.md#overview", "~/docs/spec.md", "#overview", 0, false},
 	} {
 		ref, ok := chatFileDestination(tc.dest)
-		if !ok || ref.Path != tc.path || ref.Line != tc.line || ref.Dir != tc.dir {
-			t.Fatalf("%q = %+v %v", tc.dest, ref, ok)
+		if !ok || ref.Path != tc.path || ref.Line != tc.line || ref.Anchor != tc.anchor || ref.Dir != tc.dir {
+			t.Fatalf("%q = %+v %v, want path=%q anchor=%q line=%d dir=%v", tc.dest, ref, ok, tc.path, tc.anchor, tc.line, tc.dir)
 		}
 	}
-	for _, bad := range []string{"#heading", "https://host/a.go", "file:///tmp/a.go", "//host/a.go", "javascript:alert", "mailto:x@y", "main.go?raw=1", "a.go#word", "a%00.go", "~/a.go", "./", "../", "a/../", "a/.."} {
+	for _, bad := range []string{"#heading", "https://host/a.go", "file://other-host/a.go", "//host/a.go", "javascript:alert", "mailto:x@y", "main.go?raw=1", "a.go#", "a%00.go", "~", "~user/a.go", "./", "../", "a/../", "a/.."} {
 		if ref, ok := chatFileDestination(bad); ok {
 			t.Fatalf("accepted %q: %+v", bad, ref)
 		}
@@ -42,6 +57,51 @@ func TestChatFileDestinationBoundaries(t *testing.T) {
 	refs := chatTextFiles("prose main.go and +99/-5. `identifier` `go test ./a.go` `a.go:3` `docs/` [link](<src/a b.go#L4>) [same](a.go) ![picture](shot.png)\n\n```go\n[no](other.go)\n```\n")
 	if len(refs) != 3 || refs[0].Path != "a.go" || refs[0].Line != 3 || refs[1].Path != "docs" || !refs[1].Dir || refs[2].Path != "src/a b.go" {
 		t.Fatalf("refs %+v", refs)
+	}
+}
+
+func TestChatFileLocalHomeAndMarkdownAnchor(t *testing.T) {
+	home := t.TempDir()
+	proj := t.TempDir()
+	notePath := filepath.Join(home, "docs", "spec.md")
+	if err := os.MkdirAll(filepath.Dir(notePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const md = "# Spec\n\n## Overview\n\nbody\n"
+	if err := os.WriteFile(notePath, []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := New("")
+	a.homeDir = home
+	a.projects = []Project{{ID: "p", Path: proj}}
+	a.active().meta.ProjectID = "p"
+	a.appendAssistant("as:home", "[spec](~/docs/spec.md#overview)")
+	a.files.rpc = &fakeFilesRPC{execRes: okExec(filesMarkdownReply(md, "rev-1"))}
+	posted := make(chan func(), 16)
+	a.post = func(fn func()) { posted <- fn }
+	tt := ui.NewTester(a.View, 1200, 760)
+	tt.Frame()
+
+	link, ok := tt.Find("spec")
+	if !ok {
+		t.Fatal("Markdown file link missing")
+	}
+	tt.ClickAt(link.X+10, link.Y+link.H/2)
+	if a.files.req.file != notePath || a.files.req.anchor != "#overview" || a.files.req.linkRef != "" {
+		t.Fatalf("req = %+v, want file %q anchor #overview", a.files.req, notePath)
+	}
+	nextPost(t, posted)
+	tt.Frame()
+	if a.files.workspace.markdownAnchor != "#overview" || a.files.workspace.markdownAnchorVersion == 0 || a.files.workspace.markdownSource {
+		t.Fatalf("workspace = anchor %q ver %d source %v", a.files.workspace.markdownAnchor, a.files.workspace.markdownAnchorVersion, a.files.workspace.markdownSource)
+	}
+
+	// Same-document fast path updates anchor directly without reloading.
+	verBefore := a.files.workspace.markdownAnchorVersion
+	origin := a.chatFileOriginFor(a.active())
+	a.openChatFile(origin, chatFileRef{Path: "~/docs/spec.md", Anchor: "#details"}, nil)
+	if a.files.workspace.markdownAnchor != "#details" || a.files.workspace.markdownAnchorVersion != verBefore+1 || a.files.workspace.markdownSource {
+		t.Fatalf("same-doc anchor = %q ver %d (was %d) source %v", a.files.workspace.markdownAnchor, a.files.workspace.markdownAnchorVersion, verBefore, a.files.workspace.markdownSource)
 	}
 }
 

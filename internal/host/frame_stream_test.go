@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -400,5 +401,63 @@ func TestFrameStreamLatestResizeAfterDataBecomesSizeFrame(t *testing.T) {
 	frame, ok = s.Frame()
 	if !ok || frame.Cols != 120 || frame.Rows != 30 || len(frame.Data) != 0 {
 		t.Fatalf("size frame = %+v (ok=%v)", frame, ok)
+	}
+}
+
+func TestFrameStreamWakeHookFiresOnDataResizeAndClose(t *testing.T) {
+	conn := newFrameTestConn(80, 24)
+	s := newFrameStream(conn, 80, 24, 1<<10, 1<<10)
+	defer s.Close()
+
+	// Buffer bytes before registering SetWakeHook to verify immediate catch-up wake.
+	conn.push("pre")
+	frameEventually(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.pendingBytes == 3
+	})
+
+	var wakes atomic.Int32
+	woke := make(chan struct{}, 8)
+	s.SetWakeHook(func() {
+		// Call Frame inside wake to verify s.mu is never held when wake runs.
+		_, _ = s.Frame()
+		wakes.Add(1)
+		select {
+		case woke <- struct{}{}:
+		default:
+		}
+	})
+
+	awaitWake := func(label string) {
+		t.Helper()
+		select {
+		case <-woke:
+		case <-time.After(time.Second):
+			t.Fatalf("wake did not fire for %s", label)
+		}
+	}
+
+	awaitWake("buffered data on SetWakeHook")
+	before := wakes.Load()
+
+	conn.push("hello")
+	awaitWake("incoming data")
+	if wakes.Load() <= before {
+		t.Fatalf("wake count did not increment on data")
+	}
+
+	before = wakes.Load()
+	conn.fireResize(132, 42)
+	awaitWake("remote resize")
+	if wakes.Load() <= before {
+		t.Fatalf("wake count did not increment on resize")
+	}
+
+	before = wakes.Load()
+	conn.end(io.EOF)
+	awaitWake("stream EOF")
+	if wakes.Load() <= before {
+		t.Fatalf("wake count did not increment on EOF")
 	}
 }

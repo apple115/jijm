@@ -59,6 +59,7 @@ struct BotMemoryState: Equatable, Sendable {
 @Observable
 final class AppModel {
     private(set) var chats: [ChatSummary] = []
+    private(set) var mutedChatIDs: Set<String> = []
     private(set) var runs: [Run] = []
     private(set) var threads: [String: [ChatMessage]] = [:]
     /// The newest authoritative thread per chat. Event handlers update this
@@ -120,6 +121,7 @@ final class AppModel {
 
     private var shellHostStates: [String: ShellHostState] = [:]
     @ObservationIgnored private var shellFrameHandler: ((TerminalFramePayload) -> Void)?
+    private(set) var hostReadyEpoch: [String: Int] = [:]
 
     /// Latest personal-shell projection for the active tool host.
     var shellStatus: ShellStatusPayload? {
@@ -131,7 +133,21 @@ final class AppModel {
     var shellWatched: Bool {
         shellHostStates[activeToolKey]?.watched ?? false
     }
-    @ObservationIgnored private var terminalFrameHandlers: [String: (TerminalFramePayload) -> Void] = [:]
+    private struct TerminalFrameKey: Hashable {
+        let hostID: String
+        let runID: String
+    }
+    private struct ProjectTerminalSessionKey: Hashable {
+        let projectID: String
+        let runID: String
+    }
+    private struct RunTerminalSessionKey: Hashable {
+        let hostID: String
+        let runID: String
+    }
+    @ObservationIgnored private var terminalFrameHandlers: [TerminalFrameKey: (TerminalFramePayload) -> Void] = [:]
+    @ObservationIgnored private var attachedProjectTerminalHost: [ProjectTerminalSessionKey: String] = [:]
+    @ObservationIgnored private var attachedRunTerminalHost: [RunTerminalSessionKey: String] = [:]
     private(set) var notice: String?
     /// True when the local document directory could not be opened. Live
     /// events still project, but nothing is stored for offline use.
@@ -169,6 +185,9 @@ final class AppModel {
     /// Keys with a `chat.image` request in flight, so duplicate views join the
     /// first fetch instead of issuing another.
     private(set) var chatImagesLoading: Set<String> = []
+    /// Keys whose latest `chat.image` attempt failed without cached bytes, so a
+    /// tile can show tap-to-retry instead of an inert placeholder.
+    private(set) var chatImagesFailed: Set<String> = []
     /// Last thread version per chat, so a relaunch or reconnect can ask the
     /// desktop for a delta instead of the whole thread.
     private(set) var chatVersions: [String: UInt64] = [:]
@@ -409,6 +428,7 @@ final class AppModel {
         self.now = now
         self.calendar = calendar
         self.defaults = defaults
+        self.mutedChatIDs = Set(defaults.stringArray(forKey: "jijm.mutedChats") ?? [])
         // Tests and previews pass a client, pool or document store; only the
         // production initializer opts into the shared version cache. That
         // keeps parallel test cases from reading each other's file.
@@ -776,6 +796,11 @@ final class AppModel {
         return isHostReady(effectiveToolHostID)
     }
 
+    var toolHostReadyEpoch: Int {
+        let key = pool == nil ? "" : (effectiveToolHostID ?? "")
+        return hostReadyEpoch[key] ?? 0
+    }
+
     func toolClient() -> (any JijmClientProtocol)? {
         hostClient(effectiveToolHostID)
     }
@@ -1010,6 +1035,7 @@ final class AppModel {
                     runID: nil,
                     projectID: chat.projectId,
                     updatedMS: chat.updatedAt,
+                    archivedAt: chat.archivedAt ?? 0,
                     hostID: hostID,
                     hostName: host.name,
                     hostOnline: host.online
@@ -1108,6 +1134,9 @@ final class AppModel {
         chatImagesLoading = Set(chatImagesLoading.filter { key in
             !prefixes.contains { key.hasPrefix($0) }
         })
+        chatImagesFailed = Set(chatImagesFailed.filter { key in
+            !prefixes.contains { key.hasPrefix($0) }
+        })
         chatImageOrder.removeAll { key in
             prefixes.contains { key.hasPrefix($0) }
         }
@@ -1166,7 +1195,9 @@ final class AppModel {
             return
         }
         if case .state(let state) = hostEvent.event {
-            if !state.isReady {
+            if state.isReady {
+                bumpHostReadyEpoch(for: hostEvent.hostID)
+            } else {
                 screenCastHosts.remove(hostEvent.hostID)
                 screenCastControlHosts.remove(hostEvent.hostID)
                 computerHostStates[hostEvent.hostID]?.state = nil
@@ -1185,7 +1216,11 @@ final class AppModel {
     func handle(_ event: ClientEvent, from hostID: String? = nil) {
         switch event {
         case .state(let state):
-            if !state.isReady {
+            if state.isReady {
+                if pool == nil {
+                    bumpHostReadyEpoch(for: nil)
+                }
+            } else {
                 screenCastHosts.remove(hostID ?? "")
                 screenCastControlHosts.remove(hostID ?? "")
             }
@@ -1207,7 +1242,8 @@ final class AppModel {
         case .shellFrame(let frame):
             shellFrameHandler?(frame)
         case .terminalFrame(let frame):
-            terminalFrameHandlers[frame.runID]?(frame)
+            let key = TerminalFrameKey(hostID: hostID ?? "", runID: frame.runID)
+            terminalFrameHandlers[key]?(frame)
         case .hello(let payload):
             if payload.screenCast?.canControl == true {
                 screenCastControlHosts.insert(hostID ?? "")
@@ -1431,6 +1467,7 @@ final class AppModel {
                 runID: dto.runIDs?.first,
                 projectID: dto.projectID ?? "",
                 updatedMS: dto.updatedMS ?? 0,
+                archivedAt: initialChats[dto.id]?.archivedAt ?? 0,
                 hostID: rowHostID,
                 hostName: host.name,
                 hostOnline: host.online
@@ -1452,7 +1489,7 @@ final class AppModel {
         } else {
             // Even the single-client projection keeps retained rows: a host
             // payload cannot erase a local read-only copy.
-            let retainedRows = chats.filter(\.deletedRemotely)
+            let retainedRows = chats.filter { $0.deletedRemotely || $0.archivedAt > 0 }
             let missing = retainedRows.filter { row in
                 !mapped.contains { $0.id == row.id }
             }
@@ -1481,7 +1518,8 @@ final class AppModel {
         guard !appIsActive,
               defaults.bool(forKey: Self.notificationsKey) else { return }
         for chat in mapped {
-            guard let kind = current[chat.id], previous[chat.id] != kind else { continue }
+            guard !mutedChatIDs.contains(chat.id),
+                  let kind = current[chat.id], previous[chat.id] != kind else { continue }
             AttentionNotifications.shared.post(
                 chatID: chat.id,
                 title: chat.title,
@@ -2814,6 +2852,7 @@ final class AppModel {
         gitDiffs = [:]
         chatImages = [:]
         chatImagesLoading = []
+        chatImagesFailed = []
         chatImageOrder = []
         computerHostStates = [:]
     }
@@ -2844,6 +2883,43 @@ final class AppModel {
         return true
     }
 
+    func renameChat(id: String, title: String) {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let index = chats.firstIndex(where: { $0.id == id && !$0.deletedRemotely }),
+              let docs else { return }
+        let title = String(clean.prefix(128))
+        do {
+            try docs.updateChatPresentation(id: id, title: title)
+            chats[index].title = title
+            if isChatHostReady(id) { triggerDocSync(forChat: id, docIDs: [LocalDocs.syncWorkspaceDocID]) }
+        } catch {
+            setNotice("无法重命名对话")
+        }
+    }
+
+    func setChatArchived(id: String, archived: Bool) {
+        guard let index = chats.firstIndex(where: { $0.id == id && !$0.deletedRemotely }),
+              let docs else { return }
+        let chat = chats[index]
+        if archived, chat.needsAnswer || chat.needsApproval || chat.status == .running || loadedChatTurnRunning(id) {
+            setNotice("请先处理或结束当前运行")
+            return
+        }
+        let stamp = archived ? Int64(now().timeIntervalSince1970 * 1000) : 0
+        do {
+            try docs.updateChatPresentation(id: id, archivedAt: stamp)
+            chats[index].archivedAt = stamp
+            if isChatHostReady(id) { triggerDocSync(forChat: id, docIDs: [LocalDocs.syncWorkspaceDocID]) }
+        } catch {
+            setNotice("无法更新归档状态")
+        }
+    }
+
+    func toggleChatMuted(_ id: String) {
+        if mutedChatIDs.remove(id) == nil { mutedChatIDs.insert(id) }
+        defaults.set(mutedChatIDs.sorted(), forKey: "jijm.mutedChats")
+    }
+
     /// Deletes a chat through the local document's grow-only tombstone. The
     /// tombstone is the source of truth for the projection and travels to the
     /// host with the existing workspace sync, so this works offline as well as
@@ -2860,6 +2936,9 @@ final class AppModel {
         } catch {
             setNotice("无法删除对话")
             return false
+        }
+        if isChatHostReady(id) {
+            triggerDocSync(forChat: id, docIDs: [LocalDocs.syncWorkspaceDocID])
         }
         applyWorkspaceProjection()
         return true
@@ -2966,9 +3045,29 @@ final class AppModel {
             requiresLocalChat: !hostReady
         ) else { return false }
         if hostReady {
-            startQueuedFlushIfPending(chatID: chatID)
+            if hasDocSync(forChat: chatID) {
+                triggerDocSync(forChat: chatID)
+            } else {
+                startQueuedFlushIfPending(chatID: chatID)
+            }
         }
         return true
+    }
+
+    private func hasDocSync(forChat chatID: String) -> Bool {
+        if let pool {
+            return pool.hasDocSync(forChat: chatID)
+        }
+        return syncCoordinator != nil && !(pairing?.workspaceID ?? "").isEmpty
+    }
+
+    private func triggerDocSync(forChat chatID: String, docIDs: Set<String>? = nil) {
+        let targetDocs = docIDs ?? ["chat-\(chatID)", LocalDocs.syncWorkspaceDocID]
+        if let pool {
+            pool.localDocsDidChange(docIDs: targetDocs, forChat: chatID)
+        } else {
+            syncCoordinator?.localDocsDidChange(docIDs: targetDocs)
+        }
     }
 
     private func appendQueuedSend(
@@ -3199,6 +3298,9 @@ final class AppModel {
                     )
                     if Self.isRetryableFlushError(error) {
                         retryableFailure = true
+                        if (error as? JijmClientError)?.code == "not_ready" {
+                            triggerDocSync(forChat: chatID)
+                        }
                     } else if refusal == nil {
                         refusal = error
                     }
@@ -3331,6 +3433,9 @@ final class AppModel {
         let attempt = (item.exec?.attempt ?? 0) + 1
         do {
             try docs.retryChatItem(chatID, itemID: itemID, attempt: attempt)
+            if isChatHostReady(chatID) {
+                triggerDocSync(forChat: chatID, docIDs: ["chat-\(chatID)"])
+            }
         } catch {
             noteLocalDocsWriteFailure()
         }
@@ -3992,6 +4097,10 @@ final class AppModel {
 
     // MARK: - Project files
 
+    func project(id: String) -> ProjectSummary? {
+        projects.first { $0.id == id }
+    }
+
     /// One directory of a project's worktree. The pane owns the loading and
     /// error state, so a failure is thrown with the host's message intact.
     func filesList(projectID: String, dir: String) async throws -> FilesListPayload {
@@ -4008,6 +4117,108 @@ final class AppModel {
         return try await client.filesRead(projectID: projectID, path: path)
     }
 
+    /// Resolves and reads a file, directory, or image referenced from a chat
+    /// message via `chat.file`, falling back to `files.read`/`files.list`/
+    /// `files.search` for older hosts that answer `unsupported`.
+    func chatFile(
+        chatID: String,
+        projectID: String?,
+        path: String,
+        isDirectory: Bool = false
+    ) async throws -> ChatFilePayload {
+        let resolvedClient: (any JijmClientProtocol)?
+        if !chatID.isEmpty, isChatHostReady(chatID), let client = chatClient(chatID) {
+            resolvedClient = client
+        } else if let projectID, !projectID.isEmpty, projectHostReady(projectID),
+                  let client = projectClient(for: projectID) {
+            resolvedClient = client
+        } else {
+            resolvedClient = nil
+        }
+        guard let client = resolvedClient else {
+            throw JijmClientError.notConnected
+        }
+        do {
+            guard !chatID.isEmpty else {
+                throw JijmClientError(code: "unsupported", message: nil)
+            }
+            return try await client.chatFile(chatID: chatID, path: path)
+        } catch let err as JijmClientError where err.code == "unsupported" {
+            guard let pid = projectID, !pid.isEmpty else {
+                throw JijmClientError(code: "unsupported", message: "宿主机版本较旧，无法打开此文件")
+            }
+            guard let rel = ChatLinkDestination.projectRelativePath(
+                for: path,
+                projectRoot: project(id: pid)?.path
+            ) else {
+                throw JijmClientError(code: "unsupported", message: "文件在项目外，需要更新宿主机才能打开")
+            }
+            if isDirectory {
+                let list = try await client.filesList(projectID: pid, dir: rel)
+                return ChatFilePayload(
+                    path: list.path.isEmpty ? rel : list.path,
+                    dir: true,
+                    entries: list.entries
+                )
+            }
+            do {
+                let read = try await client.filesRead(projectID: pid, path: rel)
+                return Self.chatFilePayload(from: read, fallbackPath: rel)
+            } catch let readError {
+                if let clientErr = readError as? JijmClientError,
+                   ["not_connected", "disconnected", "timeout", "unknown_project"].contains(clientErr.code) {
+                    throw readError
+                }
+                if let list = try? await client.filesList(projectID: pid, dir: rel) {
+                    return ChatFilePayload(
+                        path: list.path.isEmpty ? rel : list.path,
+                        dir: true,
+                        entries: list.entries
+                    )
+                }
+                if !path.hasPrefix("/"), !path.hasPrefix("~"), !rel.isEmpty,
+                   let search = try? await client.filesSearch(projectID: pid, query: rel, limit: 20) {
+                    let hits = search.paths.filter { candidate in
+                        ("/" + candidate).hasSuffix("/" + rel)
+                    }
+                    if hits.count == 1, let only = hits.first,
+                       let read = try? await client.filesRead(projectID: pid, path: only) {
+                        return Self.chatFilePayload(
+                            from: read,
+                            fallbackPath: only,
+                            notice: "精确路径不存在，已匹配到 \(only)"
+                        )
+                    }
+                    if hits.count > 1 {
+                        return ChatFilePayload(
+                            path: rel,
+                            candidates: hits,
+                            notice: "精确路径不存在，找到 \(hits.count) 个匹配"
+                        )
+                    }
+                }
+                throw readError
+            }
+        }
+    }
+
+    private nonisolated static func chatFilePayload(
+        from read: FilesReadPayload,
+        fallbackPath: String,
+        notice: String = ""
+    ) -> ChatFilePayload {
+        ChatFilePayload(
+            path: read.path.isEmpty ? fallbackPath : read.path,
+            size: read.size,
+            binary: read.binary,
+            truncated: read.truncated,
+            text: read.text,
+            imageMediaType: read.imageMediaType,
+            imageData: read.imageData,
+            notice: notice
+        )
+    }
+
     // MARK: - Images
 
     nonisolated static func chatImageKey(chatID: String, itemID: String, index: Int) -> String {
@@ -4015,11 +4226,11 @@ final class AppModel {
     }
 
     /// Fetches one picture lazily. A cached or in-flight key returns at once;
-    /// a failure stays quiet and leaves the placeholder in place, and the next
-    /// view appearance retries.
+    /// a failure leaves the retryable placeholder and records the failed key.
     func loadChatImage(chatID: String, itemID: String, index: Int) async {
         let key = Self.chatImageKey(chatID: chatID, itemID: itemID, index: index)
         guard chatImages[key] == nil, !chatImagesLoading.contains(key) else { return }
+        chatImagesFailed.remove(key)
         // Local sources need no connection: a queued attachment's bytes are
         // in the chat document's blob store, and a picture fetched before is
         // in the durable LRU cache.
@@ -4034,17 +4245,21 @@ final class AppModel {
         defer { chatImagesLoading.remove(key) }
         do {
             let image = try await client.chatImage(chatID: chatID, itemID: itemID, index: index)
-            guard let data = image.data, !data.isEmpty else { return }
+            guard let data = image.data, !data.isEmpty else {
+                chatImagesFailed.insert(key)
+                return
+            }
             storeChatImage(data, key: key)
             if let docs {
                 try? docs.blobs.putCache(data, key: key)
                 trimBlobsSafely(docs: docs)
             }
         } catch {
-            // The thumbnail placeholder already communicates the failure; a
-            // durable copy from an earlier fetch may still be readable.
+            // A durable copy from an earlier fetch may still be readable.
             if let data = try? docs?.blobs.getCache(key) {
                 storeChatImage(data, key: key)
+            } else {
+                chatImagesFailed.insert(key)
             }
         }
     }
@@ -4067,6 +4282,7 @@ final class AppModel {
     }
 
     private func storeChatImage(_ data: Data, key: String) {
+        chatImagesFailed.remove(key)
         if chatImages[key] == nil {
             chatImageOrder.append(key)
         }
@@ -4094,6 +4310,120 @@ final class AppModel {
         let hostID = watchedTerminalHostID
         watchedTerminalHostID = nil
         try? await hostClient(hostID)?.unwatchTerminal()
+    }
+
+    // MARK: - Worker run VT stream
+
+    func runHostReady(runID: String, hostID: String?) -> Bool {
+        let owner = runHostID(runID: runID, hostID: hostID)
+        return isHostReady(owner)
+    }
+
+    func runHostReadyEpoch(runID: String, hostID: String?) -> Int {
+        hostReadyEpoch[resolvedRunHostID(runID: runID, hostID: hostID)] ?? 0
+    }
+
+    func runClient(runID: String, hostID: String?) -> (any JijmClientProtocol)? {
+        let owner = runHostID(runID: runID, hostID: hostID)
+        return hostClient(owner)
+    }
+
+    private func resolvedRunHostID(runID: String, hostID: String?) -> String {
+        guard let pool else { return "" }
+        if let owner = runHostID(runID: runID, hostID: hostID), !owner.isEmpty {
+            return owner
+        }
+        return pool.readyHostID() ?? pool.lastUsedID ?? ""
+    }
+
+    private func resolvedRunHost(runID: String, hostID: String?) -> (hostID: String, client: any JijmClientProtocol)? {
+        guard let pool else {
+            guard let client else { return nil }
+            return ("", client)
+        }
+        let resolvedID = resolvedRunHostID(runID: runID, hostID: hostID)
+        guard !resolvedID.isEmpty, let hostClient = pool.client(forHost: resolvedID) else {
+            return nil
+        }
+        return (resolvedID, hostClient)
+    }
+
+    private func runTerminalSessionTarget(runID: String, hostID: String?) -> (hostID: String, client: any JijmClientProtocol)? {
+        let sessionKey = RunTerminalSessionKey(hostID: hostID ?? "", runID: runID)
+        if let boundHostID = attachedRunTerminalHost[sessionKey] {
+            if let pool {
+                if let hostClient = pool.client(forHost: boundHostID) {
+                    return (boundHostID, hostClient)
+                }
+            } else if let client {
+                return (boundHostID, client)
+            }
+        }
+        return resolvedRunHost(runID: runID, hostID: hostID)
+    }
+
+    /// Attaches to a worker run's terminal as a live VT/ANSI byte stream via
+    /// `terminal.attach`. Distinguishes `.unsupported` (hosts lacking VT
+    /// mirroring) from transient `.failed` errors.
+    func attachRunTerminal(
+        runID: String,
+        hostID: String?,
+        cols: Int,
+        rows: Int,
+        onFrame: @escaping (TerminalFramePayload) -> Void
+    ) async -> TerminalAttachOutcome {
+        guard !runID.isEmpty,
+              runHostReady(runID: runID, hostID: hostID),
+              let resolved = resolvedRunHost(runID: runID, hostID: hostID) else {
+            return .failed("主机未连接")
+        }
+        let frameKey = TerminalFrameKey(hostID: resolved.hostID, runID: runID)
+        let sessionKey = RunTerminalSessionKey(hostID: hostID ?? "", runID: runID)
+        terminalFrameHandlers[frameKey] = onFrame
+        attachedRunTerminalHost[sessionKey] = resolved.hostID
+        do {
+            let payload = try await resolved.client.terminalAttach(runID: runID, cols: cols, rows: rows)
+            return .attached(payload)
+        } catch {
+            terminalFrameHandlers.removeValue(forKey: frameKey)
+            if attachedRunTerminalHost[sessionKey] == resolved.hostID {
+                attachedRunTerminalHost.removeValue(forKey: sessionKey)
+            }
+            if let clientError = error as? JijmClientError, clientError.code == "unsupported" {
+                return .unsupported
+            }
+            return .failed(errorText(error))
+        }
+    }
+
+    func sendRunTerminalRaw(runID: String, hostID: String?, data: Data) async {
+        guard !runID.isEmpty, !data.isEmpty,
+              let target = runTerminalSessionTarget(runID: runID, hostID: hostID) else {
+            return
+        }
+        try? await target.client.terminalRaw(runID: runID, data: data)
+    }
+
+    func resizeRunTerminal(runID: String, hostID: String?, cols: Int, rows: Int) async {
+        guard !runID.isEmpty, cols > 0, rows > 0,
+              let target = runTerminalSessionTarget(runID: runID, hostID: hostID) else {
+            return
+        }
+        try? await target.client.terminalResize(runID: runID, cols: cols, rows: rows)
+    }
+
+    func detachRunTerminal(runID: String, hostID: String?) async {
+        guard !runID.isEmpty else { return }
+        let sessionKey = RunTerminalSessionKey(hostID: hostID ?? "", runID: runID)
+        let target = runTerminalSessionTarget(runID: runID, hostID: hostID)
+        let boundHostID = attachedRunTerminalHost.removeValue(forKey: sessionKey) ?? target?.hostID ?? ""
+        terminalFrameHandlers.removeValue(forKey: TerminalFrameKey(hostID: boundHostID, runID: runID))
+        if let target {
+            terminalFrameHandlers.removeValue(forKey: TerminalFrameKey(hostID: target.hostID, runID: runID))
+            try? await target.client.terminalDetach(runID: runID)
+        } else {
+            try? await runClient(runID: runID, hostID: hostID)?.terminalDetach(runID: runID)
+        }
     }
 
     // MARK: - Personal shell
@@ -4136,21 +4466,31 @@ final class AppModel {
         try? await hostClient(hostID)?.shellUnwatch()
     }
 
+    private func bumpHostReadyEpoch(for hostID: String?) {
+        let key = hostID ?? ""
+        hostReadyEpoch[key, default: 0] += 1
+    }
+
     /// Attaches to the host's personal shell as a live VT/ANSI stream.
-    /// Returns nil when the host is offline or does not support VT mirroring
-    /// (older builds), allowing the caller to fall back to `shell.watch`.
+    /// Distinguish explicit `.unsupported` (older builds that lack VT mirroring)
+    /// from transient `.failed` errors so callers do not permanently degrade.
     func attachShell(
         cols: Int,
         rows: Int,
         onFrame: @escaping (TerminalFramePayload) -> Void
-    ) async -> TerminalAttachPayload? {
-        guard toolHostReady, let client = toolClient() else { return nil }
+    ) async -> TerminalAttachOutcome {
+        guard toolHostReady, let client = toolClient() else {
+            return .failed("主机未连接")
+        }
         shellFrameHandler = onFrame
         do {
-            return try await client.shellAttach(cols: cols, rows: rows)
+            return .attached(try await client.shellAttach(cols: cols, rows: rows))
         } catch {
             shellFrameHandler = nil
-            return nil
+            if let clientError = error as? JijmClientError, clientError.code == "unsupported" {
+                return .unsupported
+            }
+            return .failed(errorText(error))
         }
     }
 
@@ -4821,6 +5161,34 @@ final class AppModel {
         }
     }
 
+    /// Refreshes project terminal lists concurrently across all unique
+    /// non-empty project IDs (defaults to projects known across `projects`,
+    /// `botProjects`, `chats`, and cached `projectTerminals`).
+    func refreshAllProjectTerminals(for projectIDs: [String]? = nil) async {
+        var seen: Set<String> = []
+        var targetIDs: [String] = []
+        func add(_ id: String) {
+            guard !id.isEmpty, id != "local", seen.insert(id).inserted else { return }
+            targetIDs.append(id)
+        }
+        if let projectIDs {
+            for id in projectIDs { add(id) }
+        } else {
+            for project in projects { add(project.id) }
+            for bot in botProjects { add(bot.projectID) }
+            for chat in chats { add(chat.projectID) }
+            for id in projectTerminals.keys { add(id) }
+        }
+        guard !targetIDs.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for id in targetIDs {
+                group.addTask { @MainActor [weak self] in
+                    await self?.refreshProjectTerminals(projectID: id)
+                }
+            }
+        }
+    }
+
     @discardableResult
     func createProjectTerminal(projectID: String, preset: TerminalPreset?) async -> ProjectTerminal? {
         guard !projectID.isEmpty, let client = projectTerminalClient(for: projectID) else {
@@ -4856,41 +5224,109 @@ final class AppModel {
         }
     }
 
+    func projectHostReadyEpoch(for projectID: String) -> Int {
+        hostReadyEpoch[resolvedProjectHostID(for: projectID)] ?? 0
+    }
+
+    private func resolvedProjectHostID(for projectID: String) -> String {
+        guard let pool else { return "" }
+        let explicit = projectHostID(for: projectID)
+        if !explicit.isEmpty {
+            return explicit
+        }
+        return pool.readyHostID() ?? pool.lastUsedID ?? ""
+    }
+
+    private func resolvedProjectHost(for projectID: String) -> (hostID: String, client: any JijmClientProtocol)? {
+        guard let pool else {
+            guard let client else { return nil }
+            return ("", client)
+        }
+        let hostID = resolvedProjectHostID(for: projectID)
+        guard !hostID.isEmpty, let hostClient = pool.client(forHost: hostID) else {
+            return nil
+        }
+        return (hostID, hostClient)
+    }
+
+    private func projectTerminalSessionTarget(
+        projectID: String,
+        runID: String
+    ) -> (hostID: String, client: any JijmClientProtocol)? {
+        let sessionKey = ProjectTerminalSessionKey(projectID: projectID, runID: runID)
+        if let boundHostID = attachedProjectTerminalHost[sessionKey] {
+            if let pool {
+                if let hostClient = pool.client(forHost: boundHostID) {
+                    return (boundHostID, hostClient)
+                }
+            } else if let client {
+                return (boundHostID, client)
+            }
+        }
+        return resolvedProjectHost(for: projectID)
+    }
+
     /// Attaches to a project terminal as a live VT/ANSI byte stream using the
-    /// `term:<address>` run_id convention. Returns nil if the host does not
-    /// support VT mirroring, letting the view fall back to plain-text reads.
+    /// `term:<address>` run_id convention. Distinguishes `.unsupported` (older
+    /// hosts lacking VT mirroring) from transient `.failed` errors.
     func attachProjectTerminal(
         projectID: String,
         address: String,
         cols: Int,
         rows: Int,
         onFrame: @escaping (TerminalFramePayload) -> Void
-    ) async -> TerminalAttachPayload? {
-        guard let client = projectTerminalClient(for: projectID) else { return nil }
+    ) async -> TerminalAttachOutcome {
+        guard projectHostReady(projectID), let resolved = resolvedProjectHost(for: projectID) else {
+            return .failed("主机未连接")
+        }
         let runID = "term:\(address)"
-        terminalFrameHandlers[runID] = onFrame
+        let key = TerminalFrameKey(hostID: resolved.hostID, runID: runID)
+        let sessionKey = ProjectTerminalSessionKey(projectID: projectID, runID: runID)
+        terminalFrameHandlers[key] = onFrame
+        attachedProjectTerminalHost[sessionKey] = resolved.hostID
         do {
-            return try await client.terminalAttach(runID: runID, cols: cols, rows: rows)
+            let payload = try await resolved.client.terminalAttach(runID: runID, cols: cols, rows: rows)
+            return .attached(payload)
         } catch {
-            terminalFrameHandlers.removeValue(forKey: runID)
-            return nil
+            terminalFrameHandlers.removeValue(forKey: key)
+            if attachedProjectTerminalHost[sessionKey] == resolved.hostID {
+                attachedProjectTerminalHost.removeValue(forKey: sessionKey)
+            }
+            if let clientError = error as? JijmClientError, clientError.code == "unsupported" {
+                return .unsupported
+            }
+            return .failed(errorText(error))
         }
     }
 
     func sendProjectTerminalRaw(projectID: String, address: String, data: Data) async {
-        guard !data.isEmpty, let client = projectTerminalClient(for: projectID) else { return }
-        try? await client.terminalRaw(runID: "term:\(address)", data: data)
+        let runID = "term:\(address)"
+        guard !data.isEmpty, let target = projectTerminalSessionTarget(projectID: projectID, runID: runID) else {
+            return
+        }
+        try? await target.client.terminalRaw(runID: runID, data: data)
     }
 
     func resizeProjectTerminal(projectID: String, address: String, cols: Int, rows: Int) async {
-        guard cols > 0, rows > 0, let client = projectTerminalClient(for: projectID) else { return }
-        try? await client.terminalResize(runID: "term:\(address)", cols: cols, rows: rows)
+        let runID = "term:\(address)"
+        guard cols > 0, rows > 0, let target = projectTerminalSessionTarget(projectID: projectID, runID: runID) else {
+            return
+        }
+        try? await target.client.terminalResize(runID: runID, cols: cols, rows: rows)
     }
 
     func detachProjectTerminal(projectID: String, address: String) async {
         let runID = "term:\(address)"
-        terminalFrameHandlers.removeValue(forKey: runID)
-        try? await projectTerminalClient(for: projectID)?.terminalDetach(runID: runID)
+        let sessionKey = ProjectTerminalSessionKey(projectID: projectID, runID: runID)
+        let target = projectTerminalSessionTarget(projectID: projectID, runID: runID)
+        let boundHostID = attachedProjectTerminalHost.removeValue(forKey: sessionKey) ?? target?.hostID ?? ""
+        terminalFrameHandlers.removeValue(forKey: TerminalFrameKey(hostID: boundHostID, runID: runID))
+        if let target {
+            terminalFrameHandlers.removeValue(forKey: TerminalFrameKey(hostID: target.hostID, runID: runID))
+            try? await target.client.terminalDetach(runID: runID)
+        } else {
+            try? await projectTerminalClient(for: projectID)?.terminalDetach(runID: runID)
+        }
     }
 
     func sendProjectTerminal(projectID: String, address: String, text: String? = nil, keys: [String]? = nil) async {
@@ -4928,6 +5364,15 @@ final class AppModel {
             notice = "关闭终端失败：\(error.localizedDescription)"
         }
     }
+}
+
+/// Result of attempting to attach to a live VT/ANSI stream (`shell.attach` or
+/// `terminal.attach`). Distinguishes old hosts that lack VT mirroring from
+/// transient connection or timeout failures.
+enum TerminalAttachOutcome: Equatable, Sendable {
+    case attached(TerminalAttachPayload)
+    case unsupported
+    case failed(String)
 }
 
 /// Project row from the `projects` push.

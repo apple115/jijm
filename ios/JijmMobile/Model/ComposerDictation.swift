@@ -34,6 +34,9 @@ final class ComposerDictation {
 
     private(set) var phase: Phase = .idle
     private(set) var languageLabel = ""
+    private(set) var partialTranscript = ""
+    private(set) var isPushToTalk = false
+    private var commitTranscript: ((String) -> Void)?
     private var sessionID: UUID?
     private var draft: DictationDraft?
     private var recognizer: SFSpeechRecognizer?
@@ -52,12 +55,16 @@ final class ComposerDictation {
     func start(
         draft text: String,
         language: String,
+        pushToTalk: Bool = false,
         onTranscript: @escaping (String) -> Void
     ) {
         guard !isActive else { return }
         let id = UUID()
         sessionID = id
         draft = DictationDraft(text)
+        partialTranscript = ""
+        isPushToTalk = pushToTalk
+        commitTranscript = pushToTalk ? onTranscript : nil
         phase = .authorizing
 
         Task { [weak self] in
@@ -159,8 +166,9 @@ final class ComposerDictation {
             DispatchQueue.main.async {
                 guard let self, self.sessionID == id else { return }
                 if let transcript {
+                    self.partialTranscript = transcript
                     self.draft?.update(transcript)
-                    if let text = self.draft?.text {
+                    if !self.isPushToTalk, let text = self.draft?.text {
                         onTranscript(text)
                     }
                 }
@@ -184,12 +192,17 @@ final class ComposerDictation {
     }
 
     private func finish() {
-        reset(error: draft?.hasTranscription == true ? nil : "没有识别到语音")
+        let hasTranscription = draft?.hasTranscription == true
+        if hasTranscription, let text = draft?.text { commitTranscript?(text) }
+        reset(error: hasTranscription ? nil : "没有识别到语音")
     }
 
     private func reset(error: String? = nil) {
         sessionID = nil
         languageLabel = ""
+        partialTranscript = ""
+        isPushToTalk = false
+        commitTranscript = nil
         finishTimeout?.cancel()
         finishTimeout = nil
         stopCapture()

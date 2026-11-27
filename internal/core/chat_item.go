@@ -125,6 +125,7 @@ type ChatFileRef struct {
 	Path           string
 	Dir            bool
 	Line           int
+	Anchor         string
 	Tool           bool
 	Counted        bool
 	Added, Deleted int

@@ -1,29 +1,13 @@
 package mobilehost
 
 import (
-	"bytes"
-	"image"
-	_ "image/gif"
-	"image/jpeg"
-	_ "image/png"
 	"io"
-	"math"
 	"os"
-
-	xdraw "golang.org/x/image/draw"
-	_ "golang.org/x/image/webp"
 
 	"jijm/internal/core"
 	"jijm/internal/fsutil"
+	"jijm/internal/host"
 	"jijm/internal/remote"
-)
-
-const (
-	chatImageMaxEdge     = 1600
-	chatImageQuality     = 82
-	chatImageQualityStep = 10
-	chatImageMinQuality  = 30
-	chatImageMinEdge     = 64
 )
 
 type ImageRequest struct {
@@ -102,96 +86,14 @@ func (r ImageRequest) loadAssistant() (remote.ChatImageResult, error) {
 }
 
 func normalizeChatImage(raw []byte) (remote.ChatImageResult, error) {
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	mediaType, width, height, data, err := host.NormalizeWireImage(raw, remote.MaxChatImageBytes)
 	if err != nil {
 		return remote.ChatImageResult{}, remote.ErrUnsupported
 	}
-	actual, ok := chatImageMediaType(format)
-	if !ok || cfg.Width <= 0 || cfg.Height <= 0 {
-		return remote.ChatImageResult{}, remote.ErrUnsupported
-	}
-	if int64(cfg.Width)*int64(cfg.Height) > core.MaxImagePixels {
-		return remote.ChatImageResult{}, remote.ErrUnsupported
-	}
-	if len(raw) <= remote.MaxChatImageBytes {
-		return remote.ChatImageResult{
-			MediaType: actual,
-			Width:     cfg.Width,
-			Height:    cfg.Height,
-			Data:      raw,
-		}, nil
-	}
-	src, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return remote.ChatImageResult{}, remote.ErrUnsupported
-	}
-	w, h := fitChatImageEdge(src.Bounds().Dx(), src.Bounds().Dy(), chatImageMaxEdge)
-	scaled := scaleChatImage(src, w, h)
-	quality := chatImageQuality
-	for {
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, scaled, &jpeg.Options{Quality: quality}); err != nil {
-			return remote.ChatImageResult{}, remote.ErrUnsupported
-		}
-		if buf.Len() <= remote.MaxChatImageBytes {
-			return remote.ChatImageResult{
-				MediaType: "image/jpeg",
-				Width:     w,
-				Height:    h,
-				Data:      buf.Bytes(),
-			}, nil
-		}
-		if quality > chatImageMinQuality {
-			quality -= chatImageQualityStep
-			if quality < chatImageMinQuality {
-				quality = chatImageMinQuality
-			}
-			continue
-		}
-		if w <= chatImageMinEdge || h <= chatImageMinEdge {
-			return remote.ChatImageResult{
-				MediaType: "image/jpeg",
-				Width:     w,
-				Height:    h,
-				Data:      buf.Bytes(),
-			}, nil
-		}
-		w = max(1, w*3/4)
-		h = max(1, h*3/4)
-		scaled = scaleChatImage(src, w, h)
-		quality = chatImageQuality
-	}
-}
-
-func chatImageMediaType(format string) (string, bool) {
-	switch format {
-	case "png":
-		return "image/png", true
-	case "jpeg":
-		return "image/jpeg", true
-	case "gif":
-		return "image/gif", true
-	case "webp":
-		return "image/webp", true
-	}
-	return "", false
-}
-
-func fitChatImageEdge(w, h, edge int) (int, int) {
-	if w <= 0 || h <= 0 || (w <= edge && h <= edge) {
-		return w, h
-	}
-	if w >= h {
-		return edge, max(1, int(math.Round(float64(h)*float64(edge)/float64(w))))
-	}
-	return max(1, int(math.Round(float64(w)*float64(edge)/float64(h)))), edge
-}
-
-func scaleChatImage(src image.Image, w, h int) image.Image {
-	if src.Bounds().Dx() == w && src.Bounds().Dy() == h {
-		return src
-	}
-	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Src, nil)
-	return dst
+	return remote.ChatImageResult{
+		MediaType: mediaType,
+		Width:     width,
+		Height:    height,
+		Data:      data,
+	}, nil
 }

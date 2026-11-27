@@ -541,6 +541,26 @@ final class LocalDocs: @unchecked Sendable {
 
     // MARK: - Chat metadata
 
+    func updateChatPresentation(id: String, title: String? = nil, archivedAt: Int64? = nil) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard let chat = workspace.chats[id], !chat.deleted else {
+            throw LocalDocsError.invalidPayload("chat is unavailable")
+        }
+        var payload = Payload()
+        payload.id = id
+        if let title, title != chat.title {
+            payload.title = title
+            payload.autoTitle = false
+        }
+        if let archivedAt, archivedAt != (chat.archivedAt ?? 0) {
+            payload.archivedAt = archivedAt
+        }
+        guard payload.title != nil || payload.archivedAt != nil else { return }
+        try appendWorkspaceOp("chat.upsert", payload)
+    }
+
     /// Writes only the fields that changed. `host_id` and `created_at` are
     /// creation-time fields and are ignored on an existing chat.
     func upsertChat(
@@ -1552,7 +1572,7 @@ final class LocalDocs: @unchecked Sendable {
 
     // MARK: Sync internals
 
-    private static func syncChatID(_ docID: String) -> String? {
+    static func syncChatID(_ docID: String) -> String? {
         let prefix = "chat-"
         guard docID.hasPrefix(prefix) else { return nil }
         let id = String(docID.dropFirst(prefix.count))

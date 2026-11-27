@@ -667,3 +667,43 @@ func dumpItems(items []*doc.Item) string {
 	}
 	return b.String()
 }
+
+func TestBuildImportsCompactionSummaryAsAssistantRow(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.jsonl")
+	const summary = "This session is being continued from a previous conversation that ran out of context.\n\nSummary:\n1. Primary Request and Intent"
+	quoted, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{
+		`{"type":"user","uuid":"u1","timestamp":"2026-11-26T10:00:00Z","message":{"role":"user","content":"hello"}}`,
+		`{"type":"user","uuid":"c1","timestamp":"2026-11-26T10:00:01Z","isCompactSummary":true,"message":{"role":"user","content":` + string(quoted) + `}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := Input{
+		WorkspaceID:    "ws",
+		DeviceID:       "1111111111111111",
+		LegacyDeviceID: "2222222222222222",
+		NowMS:          1762300000000,
+		Chats:          []Chat{{ID: "c1", Title: "chat", Created: 1760000000}},
+		TranscriptPath: map[string]string{"c1": path},
+	}
+	res, err := Build(in)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	chat := applyChat(t, "c1", res.ChatOps["c1"])
+	kinds := map[string]string{}
+	for _, item := range chat.Items {
+		kinds[item.MaterializedText()] = item.Kind
+	}
+	if kinds["hello"] != "user" {
+		t.Fatalf("person's row kind = %q, want user", kinds["hello"])
+	}
+	if kinds[summary] != "assistant" {
+		t.Fatalf("compaction summary row kind = %q, want assistant", kinds[summary])
+	}
+}

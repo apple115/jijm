@@ -204,6 +204,7 @@ var (
 	newChatQuestionDraft = core.NewChatQuestionDraft
 	imageMime            = core.ImageMIME
 	markdownImageDest    = core.MarkdownImageDestinations
+	parseFileURL         = core.ParseFileURL
 	botSystemPrompt      = core.BotSystemPrompt
 	botFullPrompt        = core.BotFullPrompt
 	botEventsText        = core.BotEventsText

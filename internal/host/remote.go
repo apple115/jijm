@@ -107,6 +107,10 @@ func (f remoteFiles) Read(ctx context.Context, project ProjectRef, file string) 
 		}
 		return FilesReadResult{}, err
 	}
+	if len(result.ImageData) > 0 {
+		result.Image = true
+		result.Data = result.ImageData
+	}
 	return result, nil
 }
 

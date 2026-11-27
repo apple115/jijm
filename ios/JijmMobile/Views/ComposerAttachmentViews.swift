@@ -23,7 +23,9 @@ struct ComposerAttachButton: View {
             Image(systemName: "plus")
                 .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(isEnabled ? Theme.muted : Theme.faint)
-                .frame(width: 32, height: 32)
+                .frame(width: 36, height: 36)
+                .jijmThreadChromeSurface(in: Circle(), fillOpacity: 0.63, shadowOpacity: 0.105)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .disabled(!isEnabled)

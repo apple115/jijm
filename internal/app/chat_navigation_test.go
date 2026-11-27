@@ -46,6 +46,10 @@ func TestChatNavigationActualTurns(t *testing.T) {
 		anchors[1].key != "hist:user:two:0" || anchors[2].key != "hist:user:three:0" {
 		t.Fatalf("actual turns: %+v", anchors)
 	}
+	old := append(chatRows(items), chatRow{item: ChatItem{ID: "doc:old", Kind: ChatUser, Text: compactContextSummary}})
+	if got := navigationAnchors(old); len(got) != 3 {
+		t.Fatalf("a compaction record became a turn: %+v", got)
+	}
 	if got := navigationPreview(strings.Repeat("中文\n", 100)); len([]rune(got)) > 75 || strings.Contains(got, "\n") {
 		t.Fatalf("unbounded tooltip: %q", got)
 	}

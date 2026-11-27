@@ -58,7 +58,7 @@ func (a *App) CaptureChat(chatID string) (remote.ChatSnapshot, func([]remote.Cha
 	if c == nil {
 		return remote.ChatSnapshot{}, nil, remote.ErrUnknownChat
 	}
-	fallback := func() chatFileOrigin { return a.chatFileOriginFor(a.active()) }
+	fallback := func() chatFileOrigin { return a.chatFileOriginFor(c) }
 	snapshot, resolveImages := mobilehost.CaptureChat(uint64(c.itemsRev), c.items, fallback)
 	return snapshot, resolveImages, nil
 }
