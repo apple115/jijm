@@ -181,7 +181,7 @@ func scanChatRefURI(s string, at int) (chatRefTarget, int, bool) {
 			return chatRefTarget{}, 0, false
 		}
 		decoded, err := url.PathUnescape(entry)
-		if err != nil || decoded == "" {
+		if err != nil || decoded == "" || strings.Contains(decoded, "/") {
 			return chatRefTarget{}, 0, false
 		}
 		target.Item = decoded
