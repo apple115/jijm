@@ -1,10 +1,13 @@
 package claude
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -453,8 +456,10 @@ func FormatBotToolResults(results []BotToolCallResult, finalRound bool) string {
 func SynthesizeAssistantEvent(text, model string, images []string) json.RawMessage {
 	payload := struct {
 		Type       string   `json:"type"`
+		UUID       string   `json:"uuid"`
 		JijmImages []string `json:"jijm_images,omitempty"`
 		Message    struct {
+			ID      string `json:"id"`
 			Role    string `json:"role"`
 			Model   string `json:"model,omitempty"`
 			Content []struct {
@@ -463,6 +468,8 @@ func SynthesizeAssistantEvent(text, model string, images []string) json.RawMessa
 			} `json:"content"`
 		} `json:"message"`
 	}{Type: "assistant", JijmImages: images}
+	payload.UUID = syntheticAssistantID()
+	payload.Message.ID = payload.UUID
 	payload.Message.Role = "assistant"
 	payload.Message.Model = model
 	payload.Message.Content = []struct {
@@ -471,4 +478,12 @@ func SynthesizeAssistantEvent(text, model string, images []string) json.RawMessa
 	}{{Type: "text", Text: text}}
 	raw, _ := json.Marshal(payload)
 	return raw
+}
+
+func syntheticAssistantID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("bot-%d", time.Now().UnixNano())
+	}
+	return "bot-" + hex.EncodeToString(b[:])
 }
