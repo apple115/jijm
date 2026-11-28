@@ -172,7 +172,11 @@ func scanChatRefURI(s string, at int) (chatRefTarget, int, bool) {
 		if entry == "" {
 			return chatRefTarget{}, 0, false
 		}
-		target.Item = entry
+		decoded, err := url.PathUnescape(entry)
+		if err != nil || decoded == "" {
+			return chatRefTarget{}, 0, false
+		}
+		target.Item = decoded
 		end = start + len(entry)
 		if end < len(s) && !chatIDBoundaryAfter(s, end) {
 			return chatRefTarget{}, 0, false

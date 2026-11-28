@@ -127,6 +127,10 @@ func TestChatRefsLinkedBareURI(t *testing.T) {
 			"jijm://chat/a83c5d84/other/thing",
 			"jijm://chat/a83c5d84/other/thing",
 		},
+		{
+			"jijm://chat/a83c5d84/message/doc%3Au1",
+			"[jijm://chat/a83c5d84/message/doc%3Au1](jijm://chat/a83c5d84/message/doc:u1)",
+		},
 	}
 	for _, tc := range cases {
 		if got := chatRefsLinked(tc.src, known); got != tc.want {
