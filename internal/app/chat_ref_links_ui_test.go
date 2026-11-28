@@ -38,7 +38,7 @@ func clickChatRef(t *testing.T, tt *ui.Tester, label string) {
 }
 
 func TestChatRefUIClickSwitchesChat(t *testing.T) {
-	text := "`8dea3ed6`\n\n`a83c5d84`\n\njijm://chat/7ee7f716"
+	text := "给你三个：`8dea3ed6`、`a83c5d84` 和 jijm://chat/7ee7f716"
 	for _, tc := range []struct{ label, id string }{
 		{"8dea3ed6", "8dea3ed6"},
 		{"a83c5d84", "a83c5d84"},
