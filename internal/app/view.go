@@ -14,6 +14,7 @@ import (
 // data (a run's name, an address, a path, terminal output), never prose.
 // It draws only; side effects live in hc callbacks and Window.Update.
 func (a *App) View(c *ui.Context) {
+	a.applyPendingChatRef()
 	a.viewSerial++
 	a.applyTheme(c)
 	// Popup menus are the app's own, not the desktop's: every right-click in

@@ -35,6 +35,7 @@ func (a *App) chatMarkdownForChatItem(c *ui.Context, item ChatItem, origin chatF
 }
 
 func (a *App) chatMarkdownRow(c *ui.Context, text string, origin chatFileOrigin, itemID string, streaming bool) {
+	text = a.chatRefMarkdown(text)
 	box := ui.Column(c).FillWidth()
 	o := ui.Local(box, "image links", func() markdown.Options {
 		return markdown.Options{Theme: &markdown.Theme{
@@ -58,7 +59,10 @@ func (a *App) chatMarkdownRow(c *ui.Context, text string, origin chatFileOrigin,
 		}
 	}
 	o.OnLink = func(dest string) {
-		if path, ok := imageLinkPath(dest); ok {
+		if target, ok := parseChatRefDest(dest); ok {
+			a.chatRefPending = &target
+			c.After(0)
+		} else if path, ok := imageLinkPath(dest); ok {
 			a.openChatImageLinkFrom(path, origin)
 		} else if ref, ok := chatFileDestination(dest); ok {
 			if _, image := imageMime(ref.Path); image {

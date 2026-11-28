@@ -153,6 +153,7 @@ type App struct {
 	chatSearch     chatSearchState
 	chatNavigation chatNavigationState
 	chatFileEpoch  int
+	chatRefPending *chatRefTarget
 
 	// sidebarFilter narrows the chat list, the runs and the project list.
 	sidebarFilter string
