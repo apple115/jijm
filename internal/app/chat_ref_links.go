@@ -20,6 +20,32 @@ type chatRefEdit struct {
 	text       string
 }
 
+type chatRefKnown struct {
+	id     string
+	exists bool
+}
+
+type chatRefKnowns []chatRefKnown
+
+func (k *chatRefKnowns) add(id string, exists bool) {
+	for _, known := range *k {
+		if known.id == id {
+			return
+		}
+	}
+	*k = append(*k, chatRefKnown{id: id, exists: exists})
+}
+
+const (
+	chatRefCacheEntries   = 64
+	chatRefCacheTextLimit = 64 << 10
+)
+
+type chatRefCacheEntry struct {
+	linked string
+	known  []chatRefKnown
+}
+
 func parseChatRefDest(dest string) (chatRefTarget, bool) {
 	u, err := url.Parse(strings.TrimSpace(dest))
 	if err != nil || !strings.EqualFold(u.Scheme, "jijm") || !strings.EqualFold(u.Host, "chat") {
@@ -51,7 +77,7 @@ func canonicalChatRef(target chatRefTarget) string {
 }
 
 func hasChatRefToken(src string) bool {
-	if strings.Contains(strings.ToLower(src), "jijm://chat/") {
+	if hasChatRefPrefix(src) {
 		return true
 	}
 	for i := 0; i+8 <= len(src); i++ {
@@ -62,11 +88,33 @@ func hasChatRefToken(src string) bool {
 	return false
 }
 
+func hasChatRefPrefix(src string) bool {
+	const prefix = "jijm://chat/"
+	for i := 0; i+len(prefix) <= len(src); {
+		j := strings.IndexAny(src[i:], "jJ")
+		if j < 0 {
+			return false
+		}
+		i += j
+		if i+len(prefix) <= len(src) && strings.EqualFold(src[i:i+len(prefix)], prefix) {
+			return true
+		}
+		i++
+	}
+	return false
+}
+
 func chatRefsLinked(src string, known func(string) bool) string {
+	linked, _ := chatRefsLinkedKnown(src, known)
+	return linked
+}
+
+func chatRefsLinkedKnown(src string, known func(string) bool) (string, []chatRefKnown) {
 	if !hasChatRefToken(src) {
-		return src
+		return src, nil
 	}
 	doc := parser.Parse(src)
+	var refs chatRefKnowns
 	var edits []chatRefEdit
 	for i := 0; i < doc.Len(); i++ {
 		inlines := doc.Inlines(i)
@@ -74,9 +122,13 @@ func chatRefsLinked(src string, known func(string) bool) string {
 			in := inlines[at]
 			switch in.Kind {
 			case parser.Link:
-				if target, ok := parseChatRefDest(in.Dest); ok && !known(target.Chat) {
-					label := parser.PlainText(inlines[at:in.Next])
-					edits = append(edits, chatRefEdit{start: in.Start, end: in.End, text: label})
+				if target, ok := parseChatRefDest(in.Dest); ok {
+					exists := known(target.Chat)
+					refs.add(target.Chat, exists)
+					if !exists {
+						label := parser.PlainText(inlines[at:in.Next])
+						edits = append(edits, chatRefEdit{start: in.Start, end: in.End, text: label})
+					}
 				}
 				if in.Next > at+1 {
 					at = in.Next - 1
@@ -86,19 +138,19 @@ func chatRefsLinked(src string, known func(string) bool) string {
 					at = in.Next - 1
 				}
 			case parser.Code:
-				if text, ok := chatRefCodeLink(in.Text, known); ok {
+				if text, ok := chatRefCodeLink(in.Text, known, &refs); ok {
 					edits = append(edits, chatRefEdit{start: in.Start, end: in.End, text: text})
 				}
 			case parser.Text:
 				if in.Start >= in.End || in.End > len(src) {
 					continue
 				}
-				edits = append(edits, chatRefTextEdits(src[in.Start:in.End], in.Start, known)...)
+				edits = append(edits, chatRefTextEdits(src[in.Start:in.End], in.Start, known, &refs)...)
 			}
 		}
 	}
 	if len(edits) == 0 {
-		return src
+		return src, refs
 	}
 	sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
 	var b strings.Builder
@@ -113,25 +165,36 @@ func chatRefsLinked(src string, known func(string) bool) string {
 		last = e.end
 	}
 	b.WriteString(src[last:])
-	return b.String()
+	return b.String(), refs
 }
 
-func chatRefCodeLink(code string, known func(string) bool) (string, bool) {
+func chatRefCodeLink(code string, known func(string) bool, refs *chatRefKnowns) (string, bool) {
 	raw := strings.TrimSpace(code)
-	if validChatID(raw) && known(raw) {
-		return "[`" + raw + "`](jijm://chat/" + raw + ")", true
+	if validChatID(raw) {
+		exists := known(raw)
+		refs.add(raw, exists)
+		if exists {
+			return "[`" + raw + "`](jijm://chat/" + raw + ")", true
+		}
+		return "", false
 	}
-	if target, ok := parseChatRefDest(raw); ok && known(target.Chat) {
-		return "[" + raw + "](" + canonicalChatRef(target) + ")", true
+	if target, ok := parseChatRefDest(raw); ok {
+		exists := known(target.Chat)
+		refs.add(target.Chat, exists)
+		if exists {
+			return "[" + raw + "](" + canonicalChatRef(target) + ")", true
+		}
 	}
 	return "", false
 }
 
-func chatRefTextEdits(s string, base int, known func(string) bool) []chatRefEdit {
+func chatRefTextEdits(s string, base int, known func(string) bool, refs *chatRefKnowns) []chatRefEdit {
 	var edits []chatRefEdit
 	for i := 0; i < len(s); {
 		if target, end, ok := scanChatRefURI(s, i); ok {
-			if known(target.Chat) {
+			exists := known(target.Chat)
+			refs.add(target.Chat, exists)
+			if exists {
 				edits = append(edits, chatRefEdit{
 					start: base + i,
 					end:   base + end,
@@ -143,7 +206,9 @@ func chatRefTextEdits(s string, base int, known func(string) bool) []chatRefEdit
 		}
 		if i+8 <= len(s) && validChatID(s[i:i+8]) && chatIDBoundaryBefore(s, i) && chatIDBoundaryAfter(s, i+8) {
 			id := s[i : i+8]
-			if known(id) {
+			exists := known(id)
+			refs.add(id, exists)
+			if exists {
 				edits = append(edits, chatRefEdit{
 					start: base + i,
 					end:   base + i + 8,
@@ -228,7 +293,7 @@ func chatIDBoundaryAfter(s string, i int) bool {
 		return true
 	}
 	if r < utf8.RuneSelf {
-		if r == '.' {
+		if r == '.' || r == ':' {
 			if i+1 >= len(s) {
 				return true
 			}
@@ -249,5 +314,36 @@ func chatIDWordByte(c byte) bool {
 }
 
 func (a *App) chatRefMarkdown(text string) string {
-	return chatRefsLinked(text, func(id string) bool { return a.chatByID(id) != nil })
+	if !hasChatRefToken(text) {
+		return text
+	}
+	if entry, ok := a.chatRefCache[text]; ok && a.chatRefKnownValid(entry.known) {
+		return entry.linked
+	}
+	linked, known := chatRefsLinkedKnown(text, func(id string) bool { return a.chatByID(id) != nil })
+	if len(text) > chatRefCacheTextLimit {
+		return linked
+	}
+	if a.chatRefCache == nil {
+		a.chatRefCache = make(map[string]chatRefCacheEntry)
+	}
+	if _, ok := a.chatRefCache[text]; !ok {
+		a.chatRefOrder = append(a.chatRefOrder, text)
+		for len(a.chatRefOrder) > chatRefCacheEntries {
+			old := a.chatRefOrder[0]
+			a.chatRefOrder = a.chatRefOrder[1:]
+			delete(a.chatRefCache, old)
+		}
+	}
+	a.chatRefCache[text] = chatRefCacheEntry{linked: linked, known: known}
+	return linked
+}
+
+func (a *App) chatRefKnownValid(known []chatRefKnown) bool {
+	for _, ref := range known {
+		if (a.chatByID(ref.id) != nil) != ref.exists {
+			return false
+		}
+	}
+	return true
 }

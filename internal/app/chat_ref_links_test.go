@@ -53,6 +53,7 @@ func TestChatRefsLinkedCodeSpanAndBareID(t *testing.T) {
 		{"code span", "see `8dea3ed6` now", "see [`8dea3ed6`](jijm://chat/8dea3ed6) now"},
 		{"bare id", "see 8dea3ed6 now", "see [8dea3ed6](jijm://chat/8dea3ed6) now"},
 		{"chinese parens", "（8dea3ed6）。", "（[8dea3ed6](jijm://chat/8dea3ed6)）。"},
+		{"colon", "见 8dea3ed6: 这个", "见 [8dea3ed6](jijm://chat/8dea3ed6): 这个"},
 		{"unknown in code", "see `deadbee1` now", "see `deadbee1` now"},
 		{"unknown bare", "see deadbee1 now", "see deadbee1 now"},
 		{"dead explicit link", "[deadbee1](jijm://chat/deadbee1)", "deadbee1"},
@@ -91,6 +92,7 @@ func TestChatRefsLinkedBoundaries(t *testing.T) {
 		"https://example.com/8dea3ed6",
 		"x8dea3ed6",
 		"8dea3ed6x",
+		"8dea3ed6:8080",
 	} {
 		if got := chatRefsLinked(src, known); got != src {
 			t.Errorf("chatRefsLinked(%q) = %q, want unchanged", src, got)
@@ -163,5 +165,55 @@ func TestChatRefMarkdownResolvesChats(t *testing.T) {
 	want := "see [`8dea3ed6`](jijm://chat/8dea3ed6) and `deadbee1`"
 	if got != want {
 		t.Fatalf("chatRefMarkdown = %q, want %q", got, want)
+	}
+}
+
+func TestChatRefMarkdownCacheRevalidates(t *testing.T) {
+	a := New("")
+	if got := a.chatRefMarkdown("`8dea3ed6`"); got != "`8dea3ed6`" {
+		t.Fatalf("unresolved id = %q", got)
+	}
+	chat := newChatState("目标", "")
+	chat.meta.ID = "8dea3ed6"
+	a.chats = append(a.chats, chat)
+	want := "[`8dea3ed6`](jijm://chat/8dea3ed6)"
+	if got := a.chatRefMarkdown("`8dea3ed6`"); got != want {
+		t.Fatalf("cache kept a stale answer: %q, want %q", got, want)
+	}
+}
+
+func BenchmarkChatRefMarkdown(b *testing.B) {
+	a := New("")
+	chat := newChatState("目标", "")
+	chat.meta.ID = "8dea3ed6"
+	a.chats = append(a.chats, chat)
+	text := strings.Repeat("见 `8dea3ed6` 和 jijm://chat/8dea3ed6。", 400)
+	b.SetBytes(int64(len(text)))
+	b.ResetTimer()
+	for b.Loop() {
+		a.chatRefMarkdown(text)
+	}
+}
+
+func TestChatRefRowMatchesCitationShapes(t *testing.T) {
+	cases := []struct {
+		name string
+		row  chatRow
+		item string
+		want bool
+	}{
+		{"document row", chatRow{item: ChatItem{ID: "doc:abc", DocID: "abc"}}, "doc:abc", true},
+		{"live row", chatRow{item: ChatItem{ID: "as:3", DocID: "abc"}}, "doc:abc", true},
+		{"remote row", chatRow{item: ChatItem{ID: "remote:abc", DocID: "abc"}}, "doc:abc", true},
+		{"bare entry", chatRow{item: ChatItem{ID: "as:3", DocID: "abc"}}, "abc", true},
+		{"folded tool", chatRow{tools: []ChatItem{{ID: "tool:t1", DocID: "abc"}}}, "doc:abc", true},
+		{"miss", chatRow{item: ChatItem{ID: "as:3", DocID: "abc"}}, "doc:zzz", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := chatRefRowMatches(tc.row, tc.item); got != tc.want {
+				t.Fatalf("chatRefRowMatches(%+v, %q) = %v, want %v", tc.row, tc.item, got, tc.want)
+			}
+		})
 	}
 }

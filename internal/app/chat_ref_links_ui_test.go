@@ -138,6 +138,7 @@ func TestChatRefHoverShowsChatTitle(t *testing.T) {
 }
 
 func TestChatRefCitationScrollsToEntry(t *testing.T) {
+	const docID = "0123456789abcdef"
 	a := New("")
 	target := newChatState("引用目标", "")
 	target.meta.ID = "8dea3ed6"
@@ -146,12 +147,14 @@ func TestChatRefCitationScrollsToEntry(t *testing.T) {
 		id := "as:" + strconv.Itoa(i)
 		a.appendAssistantFor(target, id, "row "+strconv.Itoa(i))
 	}
-	target.items[40].DocID = "doc:cite"
-	a.appendAssistant("as:refs", "jijm://chat/8dea3ed6/message/doc:cite")
+	target.items[40].ID = docRowPrefix + docID
+	target.items[40].DocID = docID
+	citation := "jijm://chat/8dea3ed6/message/" + docRowPrefix + docID
+	a.appendAssistant("as:refs", citation)
 	a.post = func(func()) {}
 	tt := ui.NewTester(a.View, 1200, 760)
 	tt.Frame()
-	clickChatRef(t, tt, "jijm://chat/8dea3ed6/message/doc:cite")
+	clickChatRef(t, tt, citation)
 	tt.Frame()
 	if a.activeChatID != "8dea3ed6" {
 		t.Fatalf("citation did not open its chat: %q", a.activeChatID)
@@ -159,7 +162,7 @@ func TestChatRefCitationScrollsToEntry(t *testing.T) {
 	rows, _ := a.activeChatRowsAndKeys()
 	want := -1
 	for i, row := range rows {
-		if liveRowKey(row.item) == "doc:cite" {
+		if row.item.ID == docRowPrefix+docID {
 			want = i
 			break
 		}
@@ -253,5 +256,43 @@ func TestChatRefArchivedHeaderBadge(t *testing.T) {
 	clickChatRef(t, tt, "jijm://chat/7ee7f716")
 	if _, ok := tt.Find("已归档"); !ok {
 		t.Fatalf("archived chat has no header badge: %q", tt.Texts())
+	}
+}
+
+func TestChatRefCitationWaitsForHistory(t *testing.T) {
+	const docID = "0123456789abcdef"
+	a := New("")
+	target := newChatState("引用目标", "")
+	target.meta.ID = "8dea3ed6"
+	a.chats = append(a.chats, target)
+	citation := "jijm://chat/8dea3ed6/message/" + docRowPrefix + docID
+	a.appendAssistant("as:refs", citation)
+	a.post = func(func()) {}
+	tt := ui.NewTester(a.View, 1200, 760)
+	tt.Frame()
+	clickChatRef(t, tt, citation)
+	if a.activeChatID != "8dea3ed6" {
+		t.Fatalf("citation did not open its chat: %q", a.activeChatID)
+	}
+	for i := range 80 {
+		a.appendAssistantFor(target, "as:"+strconv.Itoa(i), "row "+strconv.Itoa(i))
+	}
+	target.items[40].ID = docRowPrefix + docID
+	target.items[40].DocID = docID
+	tt.Frame()
+	rows, _ := a.activeChatRowsAndKeys()
+	want := -1
+	for i, row := range rows {
+		if row.item.ID == docRowPrefix+docID {
+			want = i
+			break
+		}
+	}
+	if want < 0 {
+		t.Fatal("citation row missing after history arrived")
+	}
+	first, last := a.chatList.Visible()
+	if first > want || want > last {
+		t.Fatalf("history arrival did not scroll: cited row %d not in %d..%d", want, first, last)
 	}
 }
