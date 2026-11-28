@@ -54,7 +54,7 @@ func TestChatRefUIClickSwitchesChat(t *testing.T) {
 	}
 }
 
-func TestChatRefUIArchivedOpensWithNotice(t *testing.T) {
+func TestChatRefUIArchivedOpensWithBadge(t *testing.T) {
 	a := New("")
 	archived := newChatState("旧对话", "")
 	archived.meta.ID = "7ee7f716"
@@ -68,8 +68,8 @@ func TestChatRefUIArchivedOpensWithNotice(t *testing.T) {
 	if a.activeChatID != "7ee7f716" {
 		t.Fatalf("archived chat did not open: active %q", a.activeChatID)
 	}
-	if !tt.HasText("已归档") {
-		t.Fatalf("no archived hint on screen: %q", tt.Texts())
+	if _, ok := tt.Find("已归档"); !ok {
+		t.Fatalf("no archived badge on screen: %q", tt.Texts())
 	}
 }
 
