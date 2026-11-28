@@ -73,7 +73,15 @@ func chatRefsLinked(src string, known func(string) bool) string {
 		for at := 0; at < len(inlines); at++ {
 			in := inlines[at]
 			switch in.Kind {
-			case parser.Link, parser.Image:
+			case parser.Link:
+				if target, ok := parseChatRefDest(in.Dest); ok && !known(target.Chat) {
+					label := parser.PlainText(inlines[at:in.Next])
+					edits = append(edits, chatRefEdit{start: in.Start, end: in.End, text: label})
+				}
+				if in.Next > at+1 {
+					at = in.Next - 1
+				}
+			case parser.Image:
 				if in.Next > at+1 {
 					at = in.Next - 1
 				}

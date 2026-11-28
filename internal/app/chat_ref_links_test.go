@@ -55,6 +55,8 @@ func TestChatRefsLinkedCodeSpanAndBareID(t *testing.T) {
 		{"chinese parens", "（8dea3ed6）。", "（[8dea3ed6](jijm://chat/8dea3ed6)）。"},
 		{"unknown in code", "see `deadbee1` now", "see `deadbee1` now"},
 		{"unknown bare", "see deadbee1 now", "see deadbee1 now"},
+		{"dead explicit link", "[deadbee1](jijm://chat/deadbee1)", "deadbee1"},
+		{"live explicit link", "[去这里](jijm://chat/8dea3ed6)", "[去这里](jijm://chat/8dea3ed6)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
