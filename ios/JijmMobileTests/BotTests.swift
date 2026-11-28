@@ -261,6 +261,100 @@ final class BotTests: XCTestCase {
         XCTAssertTrue(harness.model.botBoardState(project).board == nil)
     }
 
+    // MARK: - Board layout
+
+    func testBoardSectionsOrderAnomalyBeforeDoneAndHideEmptyGroups() {
+        let board = BotBoardPayload(projectID: "jijm", groups: [
+            BotBoardGroupPayload(key: "running", title: "进行中", rows: [
+                BotBoardRowPayload(chatID: "run-1", title: "Refine", status: "进行中", lastActivityMS: 400)
+            ]),
+            BotBoardGroupPayload(key: "waiting", title: "等你", rows: []),
+            BotBoardGroupPayload(key: "done", title: "完成", rows: [
+                BotBoardRowPayload(chatID: "done-1", title: "Ship", status: "完成", lastActivityMS: 200)
+            ]),
+            BotBoardGroupPayload(key: "anomaly", title: "异常", rows: [
+                BotBoardRowPayload(chatID: "bad-1", title: "Deploy", status: "异常：worker 退出码 1", lastActivityMS: 300),
+                BotBoardRowPayload(chatID: "bad-2", title: "Sync", status: "异常：快照解析失败", lastActivityMS: 100)
+            ])
+        ])
+
+        let sections = BotBoardSectionPlan.sections(board, showAllDone: false)
+        XCTAssertEqual(sections.map(\.key), ["running", "anomaly", "done"])
+        XCTAssertEqual(sections.map(\.title), ["进行中", "异常", "完成"])
+        XCTAssertEqual(sections.map(\.totalCount), [1, 2, 1])
+        XCTAssertFalse(sections.contains { $0.showsToggle })
+    }
+
+    func testBoardSectionsKeepTheFullOrderWithEveryGroupFilled() {
+        let board = BotBoardPayload(projectID: "jijm", groups: [
+            BotBoardGroupPayload(key: "done", title: "完成", rows: [
+                BotBoardRowPayload(chatID: "done-1", title: "Ship", status: "完成", lastActivityMS: 100)
+            ]),
+            BotBoardGroupPayload(key: "waiting", title: "等你", rows: [
+                BotBoardRowPayload(chatID: "wait-1", title: "Approve", status: "等你批准", lastActivityMS: 200)
+            ]),
+            BotBoardGroupPayload(key: "anomaly", title: "异常", rows: [
+                BotBoardRowPayload(chatID: "bad-1", title: "Deploy", status: "异常：worker 退出码 1", lastActivityMS: 300)
+            ]),
+            BotBoardGroupPayload(key: "running", title: "进行中", rows: [
+                BotBoardRowPayload(chatID: "run-1", title: "Refine", status: "进行中", lastActivityMS: 400)
+            ])
+        ])
+
+        let sections = BotBoardSectionPlan.sections(board, showAllDone: false)
+        XCTAssertEqual(sections.map(\.key), ["running", "anomaly", "waiting", "done"])
+    }
+
+    func testBoardDoneGroupCapsAtFiveUntilExpanded() {
+        let rows = (0..<26).map { index in
+            BotBoardRowPayload(
+                chatID: "done-\(index)",
+                title: "完成 \(index)",
+                status: "完成",
+                lastActivityMS: Int64(1000 - index)
+            )
+        }
+        let board = BotBoardPayload(projectID: "jijm", groups: [
+            BotBoardGroupPayload(key: "done", title: "完成", rows: Array(rows.reversed()))
+        ])
+
+        let collapsed = BotBoardSectionPlan.sections(board, showAllDone: false)
+        XCTAssertEqual(collapsed.count, 1)
+        XCTAssertEqual(collapsed[0].totalCount, 26)
+        XCTAssertEqual(collapsed[0].rows.count, 5)
+        XCTAssertEqual(collapsed[0].hiddenCount, 21)
+        XCTAssertEqual(collapsed[0].rows.map(\.chatID), ["done-0", "done-1", "done-2", "done-3", "done-4"])
+        XCTAssertTrue(collapsed[0].showsToggle)
+
+        let expanded = BotBoardSectionPlan.sections(board, showAllDone: true)
+        XCTAssertEqual(expanded[0].rows.count, 26)
+        XCTAssertEqual(expanded[0].hiddenCount, 0)
+        XCTAssertEqual(expanded[0].totalCount, 26)
+        XCTAssertTrue(expanded[0].showsToggle)
+    }
+
+    func testBoardRelativeUsesMonthDayFromSevenDays() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let now = try! XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 12)))
+        func at(days: Int = 0, hours: Int = 0, minutes: Int = 0) -> Int64 {
+            let date = calendar.date(
+                byAdding: DateComponents(day: -days, hour: -hours, minute: -minutes),
+                to: now
+            )!
+            return Int64(date.timeIntervalSince1970 * 1000)
+        }
+
+        XCTAssertEqual(BotPresentation.relative(at(minutes: 2), now: now), "2 分钟前")
+        XCTAssertEqual(BotPresentation.relative(at(hours: 14), now: now), "14 小时前")
+        XCTAssertEqual(BotPresentation.relative(at(days: 1), now: now), "1 天前")
+        XCTAssertEqual(BotPresentation.relative(at(days: 5), now: now), "5 天前")
+        XCTAssertEqual(BotPresentation.relative(at(days: 6), now: now), "6 天前")
+        XCTAssertEqual(BotPresentation.relative(at(days: 7), now: now), "11月21日")
+        XCTAssertEqual(BotPresentation.relative(at(days: 30), now: now), "10月29日")
+        XCTAssertEqual(BotPresentation.relative(0, now: now), "")
+    }
+
     @MainActor
     func testBotGoalsAndMemoryLoadAndReportErrors() async {
         let harness = BotHarness()

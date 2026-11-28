@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -75,6 +76,66 @@ func fixtureBoard(projectID string, now time.Time) remote.BotBoardResult {
 		row("flaky-deploy", "Flaky deploy", "异常：worker 退出码 1", now.Add(-18*time.Minute)),
 	}
 	return remote.BotBoardResult{ProjectID: projectID, Groups: groups}
+}
+
+func denseFixtureBoard(now time.Time) remote.BotBoardResult {
+	ms := func(t time.Time) int64 { return t.UnixMilli() }
+	row := func(chatID, title, status string, at time.Time) remote.BotBoardRow {
+		return remote.BotBoardRow{ChatID: chatID, Title: title, Status: status, LastActivityMS: ms(at)}
+	}
+	doneTitles := []string{
+		"会话尾部持久化",
+		"图片附件归一化",
+		"流式回复尾段",
+		"侧栏项目归属",
+		"连接诊断导出",
+		"同步分歧合并",
+		"评审面板虚拟化",
+		"跨端文档导入",
+		"本地优先门禁",
+		"终端投影",
+		"文档渲染",
+		"图标审计",
+		"预览隧道重连",
+		"移动端配对",
+		"语音输入",
+		"电池诊断",
+		"工作区变更",
+		"文件浏览",
+		"diff 折叠",
+		"侧栏计数",
+		"Bot 记忆",
+		"目标面板",
+		"看板分组",
+		"运行卡片",
+		"审批卡片",
+		"多主机切换",
+	}
+	doneAges := []time.Duration{
+		30 * time.Minute,
+		14 * time.Hour,
+		26 * time.Hour,
+		3 * 24 * time.Hour,
+		5 * 24 * time.Hour,
+	}
+	for day := 8; day <= 28; day++ {
+		doneAges = append(doneAges, time.Duration(day)*24*time.Hour)
+	}
+	done := make([]remote.BotBoardRow, 0, len(doneTitles))
+	for index, title := range doneTitles {
+		done = append(done, row(fmt.Sprintf("done-%02d", index), title, "完成", now.Add(-doneAges[index])))
+	}
+	return remote.BotBoardResult{ProjectID: "jijm", Groups: []remote.BotBoardGroup{
+		{Key: "running", Title: "进行中", Rows: []remote.BotBoardRow{
+			row("refine-workspace", "iOS 聊天底部「新消息」提示与「编排器运行中/终止」胶囊重叠", "进行中", now.Add(-2*time.Minute)),
+		}},
+		{Key: "waiting", Title: "等你", Rows: nil},
+		{Key: "done", Title: "完成", Rows: done},
+		{Key: "anomaly", Title: "异常", Rows: []remote.BotBoardRow{
+			row("8dea3ed6", "看板刷新后丢行", "异常：快照解析失败", now.Add(-14*time.Hour)),
+			row("2122e914", "预览隧道断开重连", "异常：worker 退出码 1", now.Add(-26*time.Hour)),
+		}},
+	}}
 }
 
 // fixtureGoals is one project's canned goals, with a plan and progress so the
@@ -224,6 +285,9 @@ func (b *fixtureBackend) BotBoard(projectID string, _ ...string) (remote.BotBoar
 	projectID = strings.TrimSpace(projectID)
 	if !b.fixtureHasBotProject(projectID) {
 		return remote.BotBoardResult{}, remote.ErrUnknownProject
+	}
+	if b.denseBoard && projectID == "jijm" {
+		return denseFixtureBoard(time.Now()), nil
 	}
 	return fixtureBoard(projectID, time.Now()), nil
 }

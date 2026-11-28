@@ -45,6 +45,7 @@ func main() {
 	port := flag.Int("port", remote.DefaultPort, "loopback UDP port")
 	relayOnly := flag.Bool("relay-only", false, "pair without direct hosts so the phone can only reach the relay")
 	relayURL := flag.String("relay-url", "", "serve through this deployed relay base instead of a loopback stand-in")
+	denseBoard := flag.Bool("dense-board", false, "serve the jijm board at production density for the phone layout check")
 	flag.Parse()
 
 	certPEM, keyPEM, device, err := loadOrCreateState(*stateDir)
@@ -61,6 +62,7 @@ func main() {
 	}
 
 	backend := newFixtureBackend()
+	backend.denseBoard = *denseBoard
 	server := remote.New(remote.Config{
 		Addr:    fmt.Sprintf("127.0.0.1:%d", *port),
 		Port:    *port,
@@ -230,6 +232,7 @@ type fixtureBackend struct {
 	settings     fixtureSettings
 	images       map[fixtureImageKey]remote.ChatImageResult
 	shellText    string
+	denseBoard   bool
 }
 
 // fixtureShellPrompt is the prompt the canned personal shell shows and

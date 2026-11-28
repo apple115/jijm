@@ -2,12 +2,7 @@ import SwiftUI
 
 // MARK: - Presentation helpers
 
-/// The Bot surface's deterministic vocabulary. The host sends the group order
-/// and titles, but the phone keeps the same fixed words so a missing group
-/// still renders as one of the four headings instead of an empty page.
 enum BotPresentation {
-    static let groupKeys = ["running", "waiting", "done", "anomaly"]
-
     static func groupTitle(_ group: BotBoardGroupPayload) -> String {
         if !group.title.isEmpty && group.title != group.key { return group.title }
         switch group.key {
@@ -25,14 +20,8 @@ enum BotPresentation {
         switch key {
         case "waiting": return Theme.accent
         case "anomaly": return Theme.danger
-        default: return Theme.muted
+        default: return Theme.faint
         }
-    }
-
-    /// A row's status is the host's deterministic sentence; its colour follows
-    /// the group rather than re-deriving the state from the words.
-    static func rowStatusColor(_ key: String) -> Color {
-        groupColor(key)
     }
 
     static func chatStatus(_ status: ChatStatus) -> String {
@@ -61,7 +50,8 @@ enum BotPresentation {
             return "\(Int(seconds / 86_400)) 天前"
         default:
             let formatter = DateFormatter()
-            formatter.dateFormat = "MM-dd"
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "M月d日"
             return formatter.string(from: at)
         }
     }
@@ -337,116 +327,170 @@ struct BotHeader: View {
     }
 }
 
-/// The four board groups in host order. Every group keeps its heading even
-/// when it is empty, so the page does not change shape between refreshes.
+struct BotBoardSection: Identifiable, Equatable {
+    let key: String
+    let title: String
+    let rows: [BotBoardRowPayload]
+    let hiddenCount: Int
+
+    var id: String { key }
+    var totalCount: Int { rows.count + hiddenCount }
+    var showsToggle: Bool { key == "done" && totalCount > BotBoardSectionPlan.doneLimit }
+}
+
+enum BotBoardSectionPlan {
+    static let order = ["running", "anomaly", "waiting", "done"]
+    static let doneLimit = 5
+
+    static func sections(_ board: BotBoardPayload, showAllDone: Bool) -> [BotBoardSection] {
+        order.compactMap { key in
+            let group = board.group(key)
+            let sorted = group.rows.enumerated().sorted { left, right in
+                if left.element.lastActivityMS != right.element.lastActivityMS {
+                    return left.element.lastActivityMS > right.element.lastActivityMS
+                }
+                return left.offset < right.offset
+            }.map(\.element)
+            guard !sorted.isEmpty else { return nil }
+            let hidden = key == "done" && !showAllDone ? max(0, sorted.count - doneLimit) : 0
+            return BotBoardSection(
+                key: key,
+                title: BotPresentation.groupTitle(group),
+                rows: hidden > 0 ? Array(sorted.prefix(doneLimit)) : sorted,
+                hiddenCount: hidden
+            )
+        }
+    }
+}
+
 struct BotBoardSections: View {
     let board: BotBoardPayload
     let idPrefix: String
     let now: Date
     let onOpen: (String) -> Void
 
+    @State private var showAllDone = false
+
+    private var sections: [BotBoardSection] {
+        BotBoardSectionPlan.sections(board, showAllDone: showAllDone)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // The board's own identifier lives on this caption, never on the
-            // group container: an identifier on a container overrides every
-            // group and row id inside it.
-            Text("看板")
-                .font(Theme.text(11, weight: .semibold))
-                .foregroundStyle(Theme.faint)
-                .padding(.horizontal, 16)
+            Color.clear
+                .frame(width: 1, height: 1)
+                .accessibilityElement()
                 .accessibilityIdentifier("\(idPrefix).board")
 
-            ForEach(BotPresentation.groupKeys, id: \.self) { key in
-                let group = board.group(key)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(BotPresentation.groupTitle(group))
-                            .font(Theme.text(12, weight: .semibold))
-                            .foregroundStyle(
-                                key == "waiting" && !group.rows.isEmpty
-                                    ? Theme.accent
-                                    : Theme.faint
-                            )
-                        Text("\(group.rows.count)")
-                            .font(Theme.mono(10))
-                            .foregroundStyle(Theme.faint)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 16)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("\(idPrefix).group.\(key)")
-                    .accessibilityLabel("\(BotPresentation.groupTitle(group))，\(group.rows.count) 个")
-
-                    if group.rows.isEmpty {
-                        Text("—")
-                            .font(Theme.text(12))
-                            .foregroundStyle(Theme.faint)
-                            .padding(.horizontal, 16)
-                    } else {
-                        VStack(spacing: 0) {
-                            ForEach(group.rows) { row in
-                                BotBoardRowView(
-                                    row: row,
-                                    groupKey: key,
-                                    idPrefix: idPrefix,
-                                    now: now,
-                                    onOpen: onOpen
-                                )
-                                if row.id != group.rows.last?.id {
-                                    Hairline().padding(.leading, 12)
-                                }
-                            }
-                        }
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .strokeBorder(Theme.line, lineWidth: 0.5)
-                        }
-                        .padding(.horizontal, 16)
-                    }
-                }
+            ForEach(sections) { section in
+                group(section)
             }
         }
     }
+
+    private func group(_ section: BotBoardSection) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(section.title)
+                    .font(Theme.text(12, weight: .semibold))
+                    .foregroundStyle(BotPresentation.groupColor(section.key))
+                Text("\(section.totalCount)")
+                    .font(Theme.mono(10))
+                    .foregroundStyle(Theme.faint)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("\(idPrefix).group.\(section.key)")
+            .accessibilityLabel("\(section.title)，\(section.totalCount) 个")
+
+            VStack(spacing: 0) {
+                ForEach(Array(section.rows.enumerated()), id: \.element.id) { index, row in
+                    BotBoardRowView(
+                        row: row,
+                        idPrefix: idPrefix,
+                        now: now,
+                        onOpen: onOpen
+                    )
+                    if index < section.rows.count - 1 || section.showsToggle {
+                        Hairline().padding(.leading, 12)
+                    }
+                }
+                if section.showsToggle {
+                    doneToggle(total: section.totalCount)
+                }
+            }
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(Theme.line, lineWidth: 0.5)
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func doneToggle(total: Int) -> some View {
+        Button {
+            showAllDone.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Text(showAllDone ? "收起" : "展开全部 \(total) 条")
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 0)
+                Image(systemName: showAllDone ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.faint)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("\(idPrefix).board.done.toggle")
+        .accessibilityLabel(showAllDone ? "收起" : "展开全部 \(total) 条")
+    }
 }
 
-/// One board line: title, deterministic status and relative last activity.
 struct BotBoardRowView: View {
     let row: BotBoardRowPayload
-    let groupKey: String
     let idPrefix: String
     let now: Date
     let onOpen: (String) -> Void
+
+    private var title: String { row.title.isEmpty ? row.chatID : row.title }
+
+    private var label: String {
+        row.status.isEmpty ? title : "\(title)，\(row.status)"
+    }
 
     var body: some View {
         Button {
             onOpen(row.chatID)
         } label: {
-            HStack(spacing: 10) {
-                Text(row.title.isEmpty ? row.chatID : row.title)
+            HStack(alignment: .top, spacing: 10) {
+                Text(title)
                     .font(Theme.text(13))
                     .foregroundStyle(Theme.text)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text(row.status)
-                    .font(Theme.text(12))
-                    .foregroundStyle(BotPresentation.rowStatusColor(groupKey))
-                    .lineLimit(1)
 
                 Text(BotPresentation.relative(row.lastActivityMS, now: now))
                     .font(Theme.mono(10))
                     .foregroundStyle(Theme.faint)
                     .lineLimit(1)
+                    .padding(.top, 2)
                     .frame(minWidth: 44, alignment: .trailing)
             }
             .padding(.horizontal, 12)
-            .frame(height: 40)
+            .padding(.vertical, 10)
+            .frame(minHeight: 40)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("\(idPrefix).row.\(row.chatID)")
-        .accessibilityLabel("\(row.title)，\(row.status)")
+        .accessibilityLabel(label)
         .accessibilityHint("打开这个对话")
     }
 }
