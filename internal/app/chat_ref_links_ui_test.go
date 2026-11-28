@@ -125,6 +125,9 @@ func TestChatRefHoverShowsChatTitle(t *testing.T) {
 		t.Fatalf("no link to hover: %q", tt.Texts())
 	}
 	tt.Move(rect.X+10, rect.Y+rect.H/2)
+	if got := tt.Cursor(); got != ui.CursorPointer {
+		t.Fatalf("pointer over a chat link = %v, want the link cursor", got)
+	}
 	for range 12 {
 		tt.Advance(100 * time.Millisecond)
 		tt.Frame()
