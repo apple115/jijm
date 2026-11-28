@@ -120,161 +120,166 @@ struct ChatView: View {
             }
 
             ScrollViewReader { proxy in
-                ScrollView {
-                    // Lazy rows: a long conversation builds only what is on
-                    // screen, so a streaming publish does not rebuild the
-                    // whole thread.
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(rows) { row in
-                            rowView(row)
-                        }
+                VStack(spacing: 0) {
+                    ScrollView {
+                        // Lazy rows: a long conversation builds only what is on
+                        // screen, so a streaming publish does not rebuild the
+                        // whole thread.
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            ForEach(rows) { row in
+                                rowView(row)
+                            }
 
-                        Color.clear
-                            .frame(height: 1)
-                            .id("thread.bottom")
+                            Color.clear
+                                .frame(height: 1)
+                                .id("thread.bottom")
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 16)
+                        .padding(.bottom, 8)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 16)
-                    .padding(.bottom, 8)
-                }
-                // The cached thread paints before `messages.count` can change,
-                // so a listener alone never lands on the latest message. Anchor
-                // the initial offset only: growing image tiles must not pull a
-                // reader who is browsing history (sizeChanges stays off).
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .contentMargins(.top, sizeClass == .compact ? 48 : 0, for: .scrollContent)
-                .contentMargins(.bottom, isRetainedChat ? 0 : 32, for: .scrollContent)
-                .scrollDismissesKeyboard(.interactively)
-                .jijmDismissKeyboardOnTap()
-                .onScrollGeometryChange(for: ThreadGeometry.self) { geometry in
-                    ThreadGeometry(
-                        distanceFromBottom: max(
-                            0,
-                            geometry.contentSize.height - geometry.visibleRect.maxY
-                        ),
-                        contentHeight: geometry.contentSize.height
-                    )
-                } action: { old, new in
-                    scrollMetrics.distanceFromBottom = new.distanceFromBottom
-                    if new.distanceFromBottom < 32, showNewMessages {
-                        withAnimation(.easeOut(duration: 0.12)) {
-                            showNewMessages = false
+                    // The cached thread paints before `messages.count` can change,
+                    // so a listener alone never lands on the latest message. Anchor
+                    // the initial offset only: growing image tiles must not pull a
+                    // reader who is browsing history (sizeChanges stays off).
+                    .defaultScrollAnchor(.bottom, for: .initialOffset)
+                    .jijmThreadScrollEdges(top: sizeClass == .compact ? 48 : 0,
+                                           bottom: isRetainedChat ? 0 : 32,
+                                           enabled: sizeClass == .compact)
+                    .scrollDismissesKeyboard(.interactively)
+                    .jijmDismissKeyboardOnTap()
+                    .onScrollGeometryChange(for: ThreadGeometry.self) { geometry in
+                        ThreadGeometry(
+                            distanceFromBottom: max(
+                                0,
+                                geometry.contentSize.height - geometry.visibleRect.maxY
+                            ),
+                            contentHeight: geometry.contentSize.height
+                        )
+                    } action: { old, new in
+                        scrollMetrics.distanceFromBottom = new.distanceFromBottom
+                        if new.distanceFromBottom < 32, showNewMessages {
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                showNewMessages = false
+                            }
+                        }
+                        // Content can grow without a new message (a lazy row
+                        // materializes, images decode, a run snapshot fills in
+                        // the approval card). Follow that growth only when the
+                        // reader was already near the bottom. Never scroll from
+                        // inside this callback though: it runs during scroll-view
+                        // layout, and scrolling here re-dirties the graph being
+                        // measured, so the lazy list never settles (pegged CPU,
+                        // empty accessibility snapshots). Defer one tick instead.
+                        if !scrollMetrics.userPaused,
+                           new.contentHeight > old.contentHeight + 1,
+                           old.distanceFromBottom < ThreadScroll.nearBottom {
+                            scheduleGrowthFollow(proxy)
                         }
                     }
-                    // Content can grow without a new message (a lazy row
-                    // materializes, images decode, a run snapshot fills in
-                    // the approval card). Follow that growth only when the
-                    // reader was already near the bottom. Never scroll from
-                    // inside this callback though: it runs during scroll-view
-                    // layout, and scrolling here re-dirties the graph being
-                    // measured, so the lazy list never settles (pegged CPU,
-                    // empty accessibility snapshots). Defer one tick instead.
-                    if !scrollMetrics.userPaused,
-                       new.contentHeight > old.contentHeight + 1,
-                       old.distanceFromBottom < ThreadScroll.nearBottom {
-                        scheduleGrowthFollow(proxy)
+                    .onScrollPhaseChange { _, phase in
+                        switch phase {
+                        case .interacting, .decelerating:
+                            scrollMetrics.userPaused = true
+                        case .idle:
+                            if scrollMetrics.distanceFromBottom < 4 {
+                                scrollMetrics.userPaused = false
+                            }
+                        default:
+                            break
+                        }
                     }
-                }
-                .onScrollPhaseChange { _, phase in
-                    switch phase {
-                    case .interacting, .decelerating:
-                        scrollMetrics.userPaused = true
-                    case .idle:
-                        if scrollMetrics.distanceFromBottom < 4 {
+                    .overlay {
+                        if rows.isEmpty && isLoadingThread {
+                            VStack(spacing: 10) {
+                                ProgressView()
+                                    .tint(Theme.muted)
+                                Text("正在加载对话…")
+                                    .font(Theme.text(12.5))
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .accessibilityIdentifier("chat.loading")
+                        }
+                    }
+                    .onAppear {
+                        model.prewarmThread(chatID)
+                        lastMessageCount = messages.count
+                        if !messages.isEmpty {
+                            landOnThreadBottom(proxy)
+                        }
+                    }
+                    .onDisappear {
+                        didLandOnThread = false
+                    }
+                    .onChange(of: chatID) { _, newChatID in
+                        didLandOnThread = false
+                        model.prewarmThread(newChatID)
+                        let count = model.loadedMessages(for: newChatID).count
+                        lastMessageCount = count
+                        if count > 0 {
+                            landOnThreadBottom(proxy)
+                        }
+                    }
+                    .onChange(of: messages.isEmpty) { _, isEmpty in
+                        if !isEmpty {
+                            landOnThreadBottom(proxy)
+                        }
+                    }
+                    // A cheap revision instead of an Equatable compare of the
+                    // whole message array on every update.
+                    .onChange(of: threadRevision) { _, _ in
+                        let newMessages = messages
+                        let grew = newMessages.count > lastMessageCount
+                        lastMessageCount = newMessages.count
+                        guard !newMessages.isEmpty else { return }
+                        if ThreadScroll.shouldFollow(
+                            distanceFromBottom: scrollMetrics.distanceFromBottom,
+                            justSent: justSent,
+                            userPaused: scrollMetrics.userPaused
+                        ) {
+                            justSent = false
                             scrollMetrics.userPaused = false
-                        }
-                    default:
-                        break
-                    }
-                }
-                .overlay {
-                    if rows.isEmpty && isLoadingThread {
-                        VStack(spacing: 10) {
-                            ProgressView()
-                                .tint(Theme.muted)
-                            Text("正在加载对话…")
-                                .font(Theme.text(12.5))
-                                .foregroundStyle(Theme.muted)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityIdentifier("chat.loading")
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    if showNewMessages {
-                        newMessagesPill(proxy)
-                    }
-                }
-                .onAppear {
-                    model.prewarmThread(chatID)
-                    lastMessageCount = messages.count
-                    if !messages.isEmpty {
-                        landOnThreadBottom(proxy)
-                    }
-                }
-                .onDisappear {
-                    didLandOnThread = false
-                }
-                .onChange(of: chatID) { _, newChatID in
-                    didLandOnThread = false
-                    model.prewarmThread(newChatID)
-                    let count = model.loadedMessages(for: newChatID).count
-                    lastMessageCount = count
-                    if count > 0 {
-                        landOnThreadBottom(proxy)
-                    }
-                }
-                .onChange(of: messages.isEmpty) { _, isEmpty in
-                    if !isEmpty {
-                        landOnThreadBottom(proxy)
-                    }
-                }
-                // A cheap revision instead of an Equatable compare of the
-                // whole message array on every update.
-                .onChange(of: threadRevision) { _, _ in
-                    let newMessages = messages
-                    let grew = newMessages.count > lastMessageCount
-                    lastMessageCount = newMessages.count
-                    guard !newMessages.isEmpty else { return }
-                    if ThreadScroll.shouldFollow(
-                        distanceFromBottom: scrollMetrics.distanceFromBottom,
-                        justSent: justSent,
-                        userPaused: scrollMetrics.userPaused
-                    ) {
-                        justSent = false
-                        scrollMetrics.userPaused = false
-                        showNewMessages = false
-                        // Deferred like the growth follow: scrolling from
-                        // inside this update (a send also dismisses the
-                        // keyboard and grows the thread) parks the lazy list
-                        // in an endless measuring pass on iOS 26.5.
-                        scheduleFollow(proxy)
-                    } else if grew {
-                        withAnimation(.easeOut(duration: 0.12)) {
-                            showNewMessages = true
+                            showNewMessages = false
+                            // Deferred like the growth follow: scrolling from
+                            // inside this update (a send also dismisses the
+                            // keyboard and grows the thread) parks the lazy list
+                            // in an endless measuring pass on iOS 26.5.
+                            scheduleFollow(proxy)
+                        } else if grew {
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                showNewMessages = true
+                            }
                         }
                     }
-                }
-                .onChange(of: isSending) { _, sending in
-                    if sending {
-                        scrollMetrics.userPaused = false
-                        // Same deferral as the send follow: an animated scroll
-                        // started from inside this update runs while the
-                        // keyboard goes away and the thread grows, which parks
-                        // the lazy list in a measuring pass it never leaves.
-                        scheduleFollow(proxy)
+                    .onChange(of: isSending) { _, sending in
+                        if sending {
+                            scrollMetrics.userPaused = false
+                            // Same deferral as the send follow: an animated scroll
+                            // started from inside this update runs while the
+                            // keyboard goes away and the thread grows, which parks
+                            // the lazy list in a measuring pass it never leaves.
+                            scheduleFollow(proxy)
+                        }
                     }
-                }
-            }
-            .padding(.top, sizeClass == .compact ? -48 : 0)
-            .padding(.bottom, isRetainedChat ? 0 : -32)
+                    .padding(.top, sizeClass == .compact ? -48 : 0)
+                    .padding(.bottom, isRetainedChat ? 0 : -32)
 
-            if !isRetainedChat {
-                if isSending {
-                    sendingRow.padding(.horizontal, 16).padding(.vertical, 4)
+                    if !isRetainedChat {
+                        VStack(spacing: 0) {
+                            if showNewMessages {
+                                newMessagesPill(proxy)
+                                    .frame(height: 0, alignment: .bottom)
+                            }
+                            if isSending {
+                                sendingRow.padding(.horizontal, 16).padding(.vertical, 4)
+                            }
+                            if let btw = model.chatBtw(for: chatID), btw.open { btwBanner(btw) }
+                            composer
+                        }
+                        .zIndex(1)
+                    }
                 }
-                if let btw = model.chatBtw(for: chatID), btw.open { btwBanner(btw) }
-                composer.zIndex(1)
             }
             }
         }
@@ -285,9 +290,7 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
         .jijmObserveKeyboard(isVisible: $keyboardVisible)
-        .leadingEdgeBackGesture(isEnabled: activePicker == nil && !composerFocused) {
-            dismiss()
-        }
+        .jijmInteractiveBack(isEnabled: activePicker == nil)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
@@ -491,7 +494,7 @@ struct ChatView: View {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
                     .frame(width: 44, height: 44)
-                    .jijmThreadChromeSurface(in: Circle())
+                    .jijmThreadChromeSurface(in: Circle(), interactive: true)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -504,7 +507,7 @@ struct ChatView: View {
             NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
                 Image(systemName: "ellipsis")
                     .frame(width: 44, height: 44)
-                    .jijmThreadChromeSurface(in: Circle())
+                    .jijmThreadChromeSurface(in: Circle(), interactive: true)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -516,8 +519,11 @@ struct ChatView: View {
         .foregroundStyle(Theme.muted)
         .padding(.horizontal, 14)
         .padding(.vertical, 5)
+        .jijmGlassGroup()
         .background {
-            Rectangle().fill(.ultraThinMaterial).opacity(0.44).allowsHitTesting(false)
+            if #unavailable(iOS 26.0) {
+                Rectangle().fill(.ultraThinMaterial).opacity(0.44).allowsHitTesting(false)
+            }
         }
     }
 
@@ -581,7 +587,7 @@ struct ChatView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: 46)
-        .jijmFloatingSurface(in: Capsule())
+        .jijmFloatingSurface(in: Capsule(), interactive: switchableChats != nil)
         .accessibilityElement(children: .combine)
     }
 
@@ -1036,8 +1042,9 @@ struct ChatView: View {
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
 
-                if let status = message.itemStatus {
-                    statusRow(status, messageID: message.id)
+                if let status = message.itemStatus,
+                   let label = model.userRowStatusText(status, chatID: chatID) {
+                    statusRow(label, messageID: message.id, retryable: status.canRetry)
                 }
             }
         }
@@ -1059,13 +1066,12 @@ struct ChatView: View {
 
     /// The phone's honest progress under a sent bubble. Only a failed or
     /// interrupted host execution offers retry; nothing animates.
-    private func statusRow(_ status: ItemSyncStatus, messageID: String) -> some View {
-        let label = model.userRowStatusText(status, chatID: chatID)
-        return HStack(spacing: 2) {
+    private func statusRow(_ label: String, messageID: String, retryable: Bool) -> some View {
+        HStack(spacing: 2) {
             Text(label)
                 .accessibilityIdentifier("chat.message.status")
 
-            if status.canRetry && !isRetainedChat {
+            if retryable && !isRetainedChat {
                 Button {
                     model.retryMessage(chatID: chatID, itemID: messageID)
                 } label: {
@@ -1169,7 +1175,7 @@ struct ChatView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 17))
                         .frame(width: 36, height: 36)
-                        .jijmThreadChromeSurface(in: Circle())
+                        .jijmThreadChromeSurface(in: Circle(), interactive: true)
                         .frame(width: 44, height: 44)
                 }
                 .foregroundStyle(Theme.text)
@@ -1217,10 +1223,15 @@ struct ChatView: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 7)
+            .jijmGlassGroup()
         }
         .padding(.top, 5)
         .background {
-            Rectangle().fill(.ultraThinMaterial).opacity(0.44).allowsHitTesting(false)
+            if #available(iOS 26.0, *), sizeClass == .compact {
+                EmptyView()
+            } else {
+                Rectangle().fill(.ultraThinMaterial).opacity(0.44).allowsHitTesting(false)
+            }
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoPickerItems,
                       maxSelectionCount: max(1, ComposerImage.maxCount - attachmentCount), matching: .images)

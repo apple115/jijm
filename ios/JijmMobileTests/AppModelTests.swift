@@ -3243,18 +3243,18 @@ final class AppModelTests: XCTestCase {
         // row labels move with it exactly like the panels' host status.
         XCTAssertEqual(model.chatHostHealth("chat-a"), .offline(lastError: nil))
         XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a"), "等待 host")
-        XCTAssertEqual(model.userRowStatusText(.running, chatID: "chat-a"), "等待 host")
-        XCTAssertEqual(model.userRowStatusText(.done, chatID: "chat-a"), "完成")
+        XCTAssertNil(model.userRowStatusText(.running, chatID: "chat-a"))
+        XCTAssertNil(model.userRowStatusText(.done, chatID: "chat-a"))
 
         model.handle(.state(.reconnecting(attempt: 1)))
         XCTAssertEqual(model.chatHostHealth("chat-a"), .connecting(lastError: nil))
-        XCTAssertEqual(model.userRowStatusText(.queued, chatID: "chat-a"), "连接中")
+        XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a"), "连接中")
+        XCTAssertNil(model.userRowStatusText(.queued, chatID: "chat-a"))
 
         model.handle(.state(.ready))
         XCTAssertEqual(model.chatHostHealth("chat-a"), .online)
-        XCTAssertEqual(model.userRowStatusText(.queued, chatID: "chat-a"), "排队中")
-        XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a"), "待同步")
-        XCTAssertEqual(model.userRowStatusText(.failed, chatID: "chat-a"), "失败")
+        XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a"), "未同步")
+        XCTAssertEqual(model.userRowStatusText(.failed, chatID: "chat-a"), "需要重试")
     }
 
     func testWatchTerminalCallsClient() async {

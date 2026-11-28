@@ -36,20 +36,23 @@ enum ChatHostHealth: Equatable, Sendable {
     }
 }
 
-/// The line under one of the person's own rows. This is the desktop's
-/// `chatUserExecLabel` rule: a recorded result stays true while its host is
-/// away, and everything else reads as 连接中 or 等待 host instead of claiming
-/// the host is executing a row it has not reached yet.
+/// The line under one of the person's own rows. Live progress is the
+/// composer's stop pill, so only a row the host has not stored and a result
+/// a retry can re-queue raise their own line.
 enum ChatUserExecLabel {
     static func text(for status: ItemSyncStatus?, health: ChatHostHealth) -> String? {
         guard let status else { return nil }
-        if health.isOnline { return status.label }
         switch status {
-        case .done, .failed, .interrupted:
-            // A recorded result is history, not a live claim.
-            return status.label
-        case .pendingSync, .queued, .waitingAttachment, .running:
-            return health.isConnecting ? "连接中" : "等待 host"
+        case .pendingSync:
+            switch health {
+            case .online: return "未同步"
+            case .connecting: return "连接中"
+            case .offline: return "等待 host"
+            }
+        case .failed, .interrupted:
+            return "需要重试"
+        case .queued, .waitingAttachment, .running, .done:
+            return nil
         }
     }
 

@@ -1,60 +1,42 @@
 import XCTest
 @testable import JijmMobile
 
-/// The row label rule from the desktop's `chatUserExecLabel`: while the bound
-/// host is away, only a recorded result may claim anything about execution.
+/// The row label rule under a person's own bubble: undelivered work names
+/// itself, a retryable result asks for the retry, and live progress stays on
+/// the composer's stop pill instead of duplicating itself under the message.
 final class ChatUserExecLabelTests: XCTestCase {
-    func testOfflinePendingRowsWaitForTheHost() {
-        for status in [ItemSyncStatus.pendingSync, .queued, .waitingAttachment, .running] {
-            XCTAssertEqual(
-                ChatUserExecLabel.text(for: status, health: .offline(lastError: nil)),
-                "等待 host",
-                "\(status) must read as waiting for an offline host"
-            )
-        }
-    }
+    func testOnlyUndeliveredAndRetryableRowsRaiseALine() {
+        XCTAssertEqual(ChatUserExecLabel.text(for: .pendingSync, health: .online), "未同步")
+        XCTAssertEqual(ChatUserExecLabel.text(for: .failed, health: .online), "需要重试")
+        XCTAssertEqual(ChatUserExecLabel.text(for: .interrupted, health: .online), "需要重试")
 
-    func testConnectingPendingRowsSayConnecting() {
-        for status in [ItemSyncStatus.pendingSync, .queued, .waitingAttachment, .running] {
-            XCTAssertEqual(
-                ChatUserExecLabel.text(for: status, health: .connecting(lastError: nil)),
-                "连接中",
-                "\(status) must read as connecting, not offline"
-            )
-        }
-    }
-
-    func testOfflineKeepsRecordedResults() {
-        XCTAssertEqual(
-            ChatUserExecLabel.text(for: .done, health: .offline(lastError: nil)),
-            "完成"
-        )
-        XCTAssertEqual(
-            ChatUserExecLabel.text(for: .failed, health: .offline(lastError: "boom")),
-            "失败"
-        )
-        XCTAssertEqual(
-            ChatUserExecLabel.text(for: .interrupted, health: .offline(lastError: nil)),
-            "已中断"
-        )
-    }
-
-    func testOnlineKeepsEveryExistingLabel() {
-        let expected: [(ItemSyncStatus, String)] = [
-            (.pendingSync, "待同步"),
-            (.queued, "排队中"),
-            (.waitingAttachment, "等待附件"),
-            (.running, "运行中"),
-            (.done, "完成"),
-            (.failed, "失败"),
-            (.interrupted, "已中断")
-        ]
-        for (status, label) in expected {
-            XCTAssertEqual(
+        for status in [ItemSyncStatus.queued, .waitingAttachment, .running, .done] {
+            XCTAssertNil(
                 ChatUserExecLabel.text(for: status, health: .online),
-                label,
-                "an online host keeps \(status)'s own label"
+                "\(status) must not draw a row while the stop pill owns progress"
             )
+        }
+    }
+
+    func testAnUndeliveredRowNamesTheHostState() {
+        XCTAssertEqual(
+            ChatUserExecLabel.text(for: .pendingSync, health: .offline(lastError: nil)),
+            "等待 host"
+        )
+        XCTAssertEqual(
+            ChatUserExecLabel.text(for: .pendingSync, health: .connecting(lastError: nil)),
+            "连接中"
+        )
+    }
+
+    func testARecordedFailureKeepsItsRetryWhileTheHostIsAway() {
+        for health in [
+            ChatHostHealth.offline(lastError: "reset"),
+            .connecting(lastError: nil),
+            .online
+        ] {
+            XCTAssertEqual(ChatUserExecLabel.text(for: .failed, health: health), "需要重试")
+            XCTAssertEqual(ChatUserExecLabel.text(for: .interrupted, health: health), "需要重试")
         }
     }
 

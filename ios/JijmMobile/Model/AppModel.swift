@@ -867,11 +867,10 @@ final class AppModel {
         return ChatHostHealth.from(pool.state(for: hostID))
     }
 
-    /// The label under one of the person's own rows: its exec state, or the
-    /// bound host's status while that state is not a recorded result yet.
-    func userRowStatusText(_ status: ItemSyncStatus, chatID: String) -> String {
+    /// The label under one of the person's own rows, or nil when the row has
+    /// nothing beyond live progress to report.
+    func userRowStatusText(_ status: ItemSyncStatus, chatID: String) -> String? {
         ChatUserExecLabel.text(for: status, health: chatHostHealth(chatID))
-            ?? status.label
     }
 
     // MARK: - Hosts
@@ -2603,15 +2602,15 @@ final class AppModel {
 
     func connectEmbeddedTailscale() {
         EmbeddedTailscale.shared.start { [weak self] in
-            await self?.preferEmbeddedTailscale()
+            await self?.preferEmbeddedTailscale(preserveHealthyConnection: false)
         }
     }
 
-    private func preferEmbeddedTailscale() async {
+    private func preferEmbeddedTailscale(preserveHealthyConnection: Bool) async {
         if let pool {
-            await pool.preferEmbeddedTailscale()
+            await pool.preferEmbeddedTailscale(preserveHealthyConnection: preserveHealthyConnection)
         } else if let client = client as? JijmClient {
-            await client.preferEmbeddedTailscale()
+            await client.preferEmbeddedTailscale(preserveHealthyConnection: preserveHealthyConnection)
         }
         refreshHostState()
         refreshConnectionPath()
@@ -2619,7 +2618,7 @@ final class AppModel {
 
     func connect() {
         EmbeddedTailscale.shared.startIfEnabled { [weak self] in
-            await self?.preferEmbeddedTailscale()
+            await self?.preferEmbeddedTailscale(preserveHealthyConnection: true)
         }
         Task { [weak self] in
             await self?.refresh()
