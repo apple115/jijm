@@ -1507,6 +1507,17 @@ func (a *App) applyEngineEventFor(c *chatState, ev *model.ChatEvent, _ string) {
 		c.orchWorking = true
 		id := a.claimStreamRowFor(c, ev.ReplyID, "", 0)
 		a.appendAssistantItemFor(c, id, ev.Text, ev.Subagent)
+		if s := c.stream; s != nil {
+			if block := s.blocks[streamBlockKey(ev.ReplyID, 0)]; block != nil {
+				text := strings.TrimSpace(ev.Text)
+				if text != "" && block.saved != text {
+					if item, ok := c.chatItemByID(id); ok {
+						block.savedAt, block.saved = time.Now(), text
+						a.persistChatText(c, item, text)
+					}
+				}
+			}
+		}
 	case model.ToolStart:
 		c.orchWorking = true
 		a.appendToolItemFor(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
