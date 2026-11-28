@@ -236,3 +236,19 @@ func TestChatRefStreamingRowLinks(t *testing.T) {
 		t.Fatalf("streaming link did not switch chat: %q", a.activeChatID)
 	}
 }
+
+func TestChatRefArchivedHeaderBadge(t *testing.T) {
+	a := New("")
+	archived := newChatState("旧对话", "")
+	archived.meta.ID = "7ee7f716"
+	archived.meta.ArchivedAt = 1
+	a.chats = append(a.chats, archived)
+	a.appendAssistant("as:refs", "jijm://chat/7ee7f716")
+	a.post = func(func()) {}
+	tt := ui.NewTester(a.View, 1200, 760)
+	tt.Frame()
+	clickChatRef(t, tt, "jijm://chat/7ee7f716")
+	if _, ok := tt.Find("已归档"); !ok {
+		t.Fatalf("archived chat has no header badge: %q", tt.Texts())
+	}
+}

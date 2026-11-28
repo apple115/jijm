@@ -20,9 +20,6 @@ func (a *App) openChatRef(target chatRefTarget) {
 	if a.activeChatID != chat.meta.ID {
 		return
 	}
-	if chatArchived(chat) {
-		a.notify("该对话已归档，可在「归档」中恢复", false)
-	}
 	if target.Item != "" {
 		a.scrollChatToItem(target.Item)
 	}

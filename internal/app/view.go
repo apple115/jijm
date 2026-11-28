@@ -432,6 +432,10 @@ func (a *App) chatHeader(c *ui.Context) {
 			title := sidebarChatTitle(chat.meta.Title)
 			ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 				SingleLine().Shrink(1).MaxWidth(230).Tooltip(title)
+			if chatArchived(chat) {
+				ui.Text(c, "已归档").FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
+					SingleLine().Shrink(0).Tooltip("该对话已归档，可在「归档」中恢复")
+			}
 			ui.Spacer(c)
 		} else {
 			ui.Spacer(c)
