@@ -64,10 +64,10 @@ type agySession struct {
 	stopping     bool
 	turnActivity bool
 	replySeq     int
-	replyActive bool
-	replyBuf    strings.Builder
-	toolStarted map[string]bool
-	toolDone    map[string]bool
+	replyActive  bool
+	replyBuf     strings.Builder
+	toolStarted  map[string]bool
+	toolDone     map[string]bool
 }
 
 func (e AgyEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
