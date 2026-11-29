@@ -81,6 +81,7 @@ type runtimeSession struct {
 	sshPending      bool
 	botWait         *runtimeBotWait
 	replyAttention  *remote.ChatReplyAttention
+	lastActivity    time.Time
 }
 
 type runtimePending struct {
@@ -175,8 +176,10 @@ var startRuntimeSession = func(ctx context.Context, start runtimeStart) (chatSes
 }
 
 var (
-	runtimeTurnTimeout = 10 * time.Second
-	runtimeBtwIdle     = 15 * time.Minute
+	runtimeTurnTimeout   = 10 * time.Second
+	runtimeBtwIdle       = 15 * time.Minute
+	runtimeIdleHibernate = time.Hour
+	runtimeIdleEvery     = 30 * time.Second
 )
 
 func NewChatRuntime(cfg SessionConfig) *ChatRuntime {
@@ -229,6 +232,7 @@ func (r *ChatRuntime) Start() {
 		return
 	}
 	r.started = true
+	go r.idleLoop()
 	if candidates, err := r.cfg.Docs.StartupChatExecScan(); err == nil {
 		for _, chatID := range candidates {
 			r.execIDs[chatID] = true
@@ -1032,6 +1036,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	layerFSProject := c.meta.LayerFSProject
 	c.starting = true
 	c.modelsErr = ""
+	c.lastActivity = time.Now()
 	r.changed()
 	go func() {
 		var session chatSession
@@ -1288,6 +1293,7 @@ func (r *ChatRuntime) onMessage(c *runtimeSession, gen int, m claude.Message) {
 	if r == nil || r.stopped || c == nil || c.gen != gen {
 		return
 	}
+	c.lastActivity = time.Now()
 	switch m.Type {
 	case "ready":
 		c.ready = true
@@ -1588,8 +1594,49 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 		c.ready = false
 		c.gen++
 	}
+	c.lastActivity = time.Time{}
 	r.closeSSH(c)
 	r.changed()
+}
+
+func (r *ChatRuntime) idleLoop() {
+	ticker := time.NewTicker(runtimeIdleEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-ticker.C:
+			r.post(func() { r.sweepIdleSessions(time.Now()) })
+		}
+	}
+}
+
+func (r *ChatRuntime) sweepIdleSessions(now time.Time) {
+	if r == nil || r.stopped {
+		return
+	}
+	for _, c := range r.chats {
+		if r.sessionIdleDue(c, now) {
+			r.restartIdle(c)
+		}
+	}
+}
+
+func (r *ChatRuntime) sessionIdleDue(c *runtimeSession, now time.Time) bool {
+	if c == nil || c.orch == nil || c.lastActivity.IsZero() {
+		return false
+	}
+	if c.starting || c.sending || c.working || len(c.pending) != 0 {
+		return false
+	}
+	if core.ChatRoleOf(c.meta) == core.ChatRoleBot || runtimeEngine(c.meta) != chatengine.Claude {
+		return false
+	}
+	if pendingPermission(c.items) || pendingQuestion(c.items) {
+		return false
+	}
+	return now.Sub(c.lastActivity) >= runtimeIdleHibernate
 }
 
 func (r *ChatRuntime) restart(c *runtimeSession) {

@@ -663,6 +663,7 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 	a.startPower()
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
+	go a.idleLoop(ctx)
 }
 
 // loadConfig installs the saved settings. A damaged file falls back to

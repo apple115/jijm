@@ -52,9 +52,10 @@ type chatState struct {
 	chatViewState
 	// panel is this chat's inspector column while another chat is active.
 	// The app-level git.open and inspector.tab mirror the active chat only.
-	panel      chatPanelState
-	seq        int
-	generation int
+	panel        chatPanelState
+	seq          int
+	generation   int
+	lastActivity time.Time
 
 	// orchProjectID is the project whose prompt the live sidecar carries.
 	orchProjectID string

@@ -1170,6 +1170,7 @@ func (a *App) detachChatUI(c *chatState) engineSession {
 	c.pending = nil
 	c.orchQueued = 0
 	c.orchProjectID = ""
+	c.lastActivity = time.Time{}
 	a.mirrorActive(c)
 	return old
 }

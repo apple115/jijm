@@ -123,6 +123,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	c.orchStarting = true
 	c.orchErr = ""
 	c.orchClosed = false
+	a.noteChatActivity(c)
 
 	prompt, cwd, project := a.chatPromptBase(c)
 	// The chat scope is captured here so the goroutine never reads a.meta of
@@ -1088,6 +1089,7 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 }
 
 func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string) {
+	a.noteChatActivity(c)
 	if frameDisarmsTurnWatchdog(m.Type) {
 		a.disarmTurnWatchdog(c)
 	}
