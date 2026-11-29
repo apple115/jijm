@@ -188,11 +188,13 @@ final class HostPool {
         }
     }
 
-    func preferEmbeddedTailscale() async {
+    func preferEmbeddedTailscale(preserveHealthyConnection: Bool) async {
         let clients = connections.values.compactMap { $0.client as? JijmClient }
         await withTaskGroup(of: Void.self) { group in
             for client in clients {
-                group.addTask { await client.preferEmbeddedTailscale() }
+                group.addTask {
+                    await client.preferEmbeddedTailscale(preserveHealthyConnection: preserveHealthyConnection)
+                }
             }
         }
     }

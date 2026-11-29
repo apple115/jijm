@@ -1006,6 +1006,46 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testTailscaleRecoveryKeepsHealthyDirectConnection() async throws {
+        var pairing = makePairing()
+        pairing.hosts = ["100.64.0.1"]
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let transport = try XCTUnwrap(counter.transports.first { !$0.isClosed })
+        let transportCount = counter.count
+
+        await client.preferEmbeddedTailscale(preserveHealthyConnection: true)
+
+        XCTAssertEqual(counter.count, transportCount)
+        XCTAssertFalse(transport.isClosed)
+        XCTAssertEqual(transport.capturedRequests.map(\.method), ["ping"])
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready)
+        await client.disconnect()
+    }
+
+    func testTailscaleRecoveryLeavesInFlightRequestOnDirectConnection() async throws {
+        var pairing = makePairing()
+        pairing.hosts = ["100.64.0.1"]
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let transport = try XCTUnwrap(counter.transports.first { !$0.isClosed })
+        let transportCount = counter.count
+        transport.beginGatingSends()
+        let inFlight = Task { try await client.interrupt(runID: "run-1") }
+        let sendEntry = await transport.waitForSendEntry(after: 0, timeout: 1)
+        XCTAssertEqual(sendEntry, 1)
+        await client.preferEmbeddedTailscale(preserveHealthyConnection: true)
+        transport.releaseSends()
+        try await inFlight.value
+
+        XCTAssertEqual(counter.count, transportCount)
+        XCTAssertEqual(transport.capturedRequests.map(\.method), ["run.interrupt"])
+        await client.disconnect()
+    }
+
     func testForegroundWakeSkipsRemainingRetryBackoffAndResetsAttempt() async throws {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)
