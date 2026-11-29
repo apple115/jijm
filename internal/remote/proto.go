@@ -1019,6 +1019,7 @@ type request struct {
 	ID     int64           `json:"id"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+	Trace  string          `json:"trace,omitempty"`
 }
 
 type response struct {
@@ -1175,6 +1176,21 @@ type tunnelAck struct {
 	T     string `json:"t"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+}
+
+// PreviewOpenParams names a loopback web server on the host to expose on its
+// Tailscale (or LAN) address.
+type PreviewOpenParams struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+}
+
+// PreviewOpenResult returns the host-side reverse proxy origin for preview.open.
+type PreviewOpenResult struct {
+	URL       string `json:"url"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	Tailscale bool   `json:"tailscale,omitempty"`
 }
 
 func normalizeTunnelTarget(host string) (string, bool) {
