@@ -37,7 +37,7 @@ var findChatEngine = func(id chatengine.ID, configured string) error {
 	return err
 }
 
-var chatEngineChoices = []chatengine.ID{chatengine.Claude, chatengine.Agy, chatengine.Codex}
+var chatEngineChoices = []chatengine.ID{chatengine.Claude, chatengine.Agy, chatengine.Codex, chatengine.Pi}
 
 // chatEngineRef is one engine's native session for one chat, and the row up
 // to which that session has already seen the conversation.
@@ -182,12 +182,17 @@ func chatEngineID(meta Chat) chatengine.ID {
 		return chatengine.Agy
 	case chatengine.Codex:
 		return chatengine.Codex
+	case chatengine.Pi:
+		return chatengine.Pi
 	}
 	return chatengine.Claude
 }
 
-func isCodexChat(meta Chat) bool {
-	return chatEngineID(meta) == chatengine.Codex
+// isCatalogEngine reports an engine whose model catalog comes from the
+// engine itself and whose empty model value means that engine's default.
+func isCatalogEngine(meta Chat) bool {
+	id := chatEngineID(meta)
+	return id == chatengine.Codex || id == chatengine.Pi
 }
 
 // chatEngineReference reads one engine's saved native session for a chat.
@@ -362,7 +367,7 @@ func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error
 		return errors.New("没有打开的聊天")
 	}
 	switch id {
-	case chatengine.Claude, chatengine.Agy, chatengine.Codex:
+	case chatengine.Claude, chatengine.Agy, chatengine.Codex, chatengine.Pi:
 	default:
 		return fmt.Errorf("未知引擎 %q", string(id))
 	}

@@ -58,6 +58,34 @@ func TestChatEngineSwitchPreservesNativeSessionsAndHandsOffMissingText(t *testin
 	}
 }
 
+func TestChatEngineSwitchSupportsPi(t *testing.T) {
+	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
+	oldFind := findChatEngine
+	t.Cleanup(func() { findChatEngine = oldFind })
+	findChatEngine = func(chatengine.ID, string) error { return nil }
+	a := New("")
+	c := newChatState("Pi chat", "")
+	a.chats = []*chatState{c}
+	if err := a.switchChatEngine(c, chatengine.Pi, true); err != nil {
+		t.Fatal(err)
+	}
+	if chatEngineID(c.meta) != chatengine.Pi || c.meta.Engine != "pi" {
+		t.Fatalf("pi switch = %+v", c.meta)
+	}
+	if chatEngineDisplayName(chatengine.Pi) != "Pi" {
+		t.Fatalf("pi label = %q", chatEngineDisplayName(chatengine.Pi))
+	}
+	found := false
+	for _, id := range chatEngineChoices {
+		if id == chatengine.Pi {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("pi missing from engine choices: %v", chatEngineChoices)
+	}
+}
+
 func TestChatEngineSwitchLeavesBusyAndUnavailableChatInPlace(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	oldFind := findChatEngine

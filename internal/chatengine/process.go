@@ -15,7 +15,7 @@ import (
 )
 
 func Find(id ID) (string, error) {
-	if id != Agy && id != Codex {
+	if id != Agy && id != Codex && id != Pi {
 		return "", fmt.Errorf("unknown executable for %s", id.Name())
 	}
 	return fsutil.FindExecutable(fsutil.ExecutableSpec{Name: string(id), LookPath: exec.LookPath, UserHomeDir: os.UserHomeDir, FileExists: func(path string) bool {

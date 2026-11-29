@@ -14,9 +14,9 @@ import (
 	"jijm/internal/claude"
 )
 
-// CodexEffortChoices returns the advertised choices for the selected model.
+// CatalogEffortChoices returns the advertised choices for the selected model.
 // An empty model uses the catalog default when no effective ID is known.
-func CodexEffortChoices(models []claude.ModelInfo, model string) []string {
+func CatalogEffortChoices(models []claude.ModelInfo, model string) []string {
 	for _, entry := range models {
 		if entry.Reasoning != nil && ((model != "" && entry.Value == model) || (model == "" && entry.Reasoning.IsDefault)) {
 			return append([]string{""}, entry.Reasoning.Efforts...)
@@ -43,6 +43,10 @@ func OpenNativeSession(ctx context.Context, id ID, opts claude.Options, resume, 
 		open.Model = opts.Model
 		open.Effort = opts.Effort
 		engine = CodexEngine{}
+	case Pi:
+		open.Model = opts.Model
+		open.Effort = opts.Effort
+		engine = PiEngine{}
 	default:
 		return nil, fmt.Errorf("unsupported chat engine %q", string(id))
 	}
@@ -187,7 +191,10 @@ func (o *MessageSession) Interrupt(ctx context.Context) error {
 func (o *MessageSession) SetModel(string, int) error { return nil }
 
 func (o *MessageSession) RefreshModels() {
-	if session, ok := o.session.(*codexSession); ok {
+	switch session := o.session.(type) {
+	case *codexSession:
+		session.loadModels()
+	case *piSession:
 		session.loadModels()
 	}
 }

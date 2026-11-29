@@ -559,8 +559,8 @@ func (r *ChatRuntime) SetChatModel(chatID, value string) error {
 		return remote.ErrUnknownChat
 	}
 	value = strings.TrimSpace(value)
-	if runtimeEngine(c.meta) == chatengine.Codex {
-		if choices := chatengine.CodexEffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
+	if runtimeCatalogEngine(c.meta) {
+		if choices := chatengine.CatalogEffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
 			c.meta.Effort = ""
 		}
 	}
@@ -585,14 +585,14 @@ func (r *ChatRuntime) SetChatEffort(chatID, value string) error {
 }
 
 func runtimeEffortChoices(c *runtimeSession) []string {
-	if runtimeEngine(c.meta) != chatengine.Codex {
+	if !runtimeCatalogEngine(c.meta) {
 		return core.EffortChoices
 	}
 	model := c.meta.Model
 	if model == "" {
 		model = c.modelName
 	}
-	if choices := chatengine.CodexEffortChoices(c.models, model); choices != nil {
+	if choices := chatengine.CatalogEffortChoices(c.models, model); choices != nil {
 		return choices
 	}
 	return []string{""}
@@ -619,7 +619,7 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	}
 	id := chatengine.ID(strings.ToLower(strings.TrimSpace(value)))
 	switch id {
-	case "", chatengine.Claude, chatengine.Agy, chatengine.Codex:
+	case "", chatengine.Claude, chatengine.Agy, chatengine.Codex, chatengine.Pi:
 	default:
 		return remote.ErrUnsupported
 	}
@@ -811,7 +811,7 @@ func (r *ChatRuntime) RefreshChatCommands(chatID string) error {
 	c.cmdStart = time.Now()
 	if c.orch == nil {
 		r.flush(c)
-	} else if session, ok := c.orch.(*chatengine.MessageSession); ok && runtimeEngine(c.meta) == chatengine.Codex {
+	} else if session, ok := c.orch.(*chatengine.MessageSession); ok && runtimeCatalogEngine(c.meta) {
 		go session.RefreshModels()
 	}
 	return nil
@@ -1121,7 +1121,7 @@ func (r *ChatRuntime) options(c *runtimeSession, engine chatengine.ID) (claude.O
 			effort = strings.TrimSpace(snap.Bot.Effort)
 		}
 	}
-	if model == "" {
+	if model == "" && engine == chatengine.Claude {
 		model = strings.TrimSpace(r.cfg.Model)
 	}
 	resume, handoff := "", ""
@@ -1311,7 +1311,7 @@ func (r *ChatRuntime) onMessage(c *runtimeSession, gen int, m claude.Message) {
 		c.models = append([]claude.ModelInfo(nil), m.Models...)
 		c.modelsOK = true
 		c.modelsErr = ""
-		if runtimeEngine(c.meta) == chatengine.Codex {
+		if runtimeCatalogEngine(c.meta) {
 			c.cmdBusy = false
 		}
 		r.changed()
@@ -1343,7 +1343,7 @@ func (r *ChatRuntime) onMessage(c *runtimeSession, gen int, m claude.Message) {
 				c.cmdRev++
 			} else if m.Scope == "models" {
 				c.modelsErr = strings.TrimSpace(m.Error)
-				if runtimeEngine(c.meta) == chatengine.Codex {
+				if runtimeCatalogEngine(c.meta) {
 					c.cmdBusy = false
 				}
 			} else {
@@ -1576,7 +1576,7 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 		return
 	}
 	if c.sending || c.working || c.starting {
-		if runtimeEngine(c.meta) == chatengine.Codex {
+		if runtimeCatalogEngine(c.meta) {
 			c.settingsPending = true
 		}
 		return
@@ -1971,7 +1971,7 @@ func (s *runtimeEngineStore) record(chatID string) *runtimeEngineRecord {
 	return record
 }
 
-var runtimeEngineChoices = []chatengine.ID{chatengine.Claude, chatengine.Agy, chatengine.Codex}
+var runtimeEngineChoices = []chatengine.ID{chatengine.Claude, chatengine.Agy, chatengine.Codex, chatengine.Pi}
 var runtimePermissionChoices = []string{"auto", "bypassPermissions"}
 
 func runtimeEngine(meta core.Chat) chatengine.ID {
@@ -1980,8 +1980,15 @@ func runtimeEngine(meta core.Chat) chatengine.ID {
 		return chatengine.Agy
 	case chatengine.Codex:
 		return chatengine.Codex
+	case chatengine.Pi:
+		return chatengine.Pi
 	}
 	return chatengine.Claude
+}
+
+func runtimeCatalogEngine(meta core.Chat) bool {
+	id := runtimeEngine(meta)
+	return id == chatengine.Codex || id == chatengine.Pi
 }
 
 func runtimeProjectLocal(project core.Project, deviceID string) bool {

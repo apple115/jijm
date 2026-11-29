@@ -981,10 +981,11 @@ func (a *App) syncChatModel(c *chatState) {
 	if c == nil || c.orch == nil || a.runCtx == nil || a.stopping {
 		return
 	}
-	// Claude, agy and Codex all honor per-chat model, effort and permission
-	// mode on their live sessions; other engines wait for their next start.
+	// Claude, agy, Codex and Pi all honor per-chat model, effort and
+	// permission mode on their live sessions; other engines wait for their
+	// next start.
 	engineID := chatEngineID(c.meta)
-	if engineID != chatengine.Claude && engineID != chatengine.Agy && engineID != chatengine.Codex {
+	if engineID != chatengine.Claude && engineID != chatengine.Agy && engineID != chatengine.Codex && engineID != chatengine.Pi {
 		return
 	}
 	if c.orchWorking || c.orchStarting || c.orchActing || c.sending {
@@ -1122,7 +1123,7 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 	case "models":
 		c.models = append([]claude.ModelInfo(nil), m.Models...)
 		c.modelsLoaded = true
-		if chatEngineID(c.meta) == chatengine.Codex {
+		if isCatalogEngine(c.meta) {
 			c.modelError = ""
 		}
 	case "context_snapshot":
@@ -1210,7 +1211,7 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 				c.commandsLoaded = true
 			}
 			if m.Scope == "models" {
-				if chatEngineID(c.meta) == chatengine.Codex {
+				if isCatalogEngine(c.meta) {
 					c.modelError = m.Error
 				} else {
 					c.modelsLoaded = true

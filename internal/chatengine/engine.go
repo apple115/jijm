@@ -14,6 +14,7 @@ const (
 	Claude = model.Claude
 	Agy    = model.Agy
 	Codex  = model.Codex
+	Pi     = model.Pi
 )
 
 type Capabilities struct {

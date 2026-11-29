@@ -157,7 +157,7 @@ func (a *App) refreshChatCommands(chat *chatState) error {
 		}
 		return errors.New("Claude 编排器未连接")
 	}
-	if session, ok := chat.orch.(*chatengine.MessageSession); ok && chatEngineID(chat.meta) == chatengine.Codex {
+	if session, ok := chat.orch.(*chatengine.MessageSession); ok && isCatalogEngine(chat.meta) {
 		chat.modelError = ""
 		go session.RefreshModels()
 		return nil

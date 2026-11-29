@@ -144,7 +144,7 @@ func (a *App) composerModelName(chat *chatState) string {
 			return model.DisplayName
 		}
 	}
-	if value != "" && chatEngineID(chat.meta) == chatengine.Codex {
+	if value != "" && isCatalogEngine(chat.meta) {
 		return value
 	}
 	configured := a.chatModel(chat)
@@ -159,7 +159,7 @@ func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
 	if len(base) == 0 && !a.chatIsRemote(chat) && chatEngineID(chat.meta) == chatengine.Claude {
 		base = claude.LocalModels()
 	}
-	if chat.meta.Model == "" && chatEngineID(chat.meta) != chatengine.Codex {
+	if chat.meta.Model == "" && !isCatalogEngine(chat.meta) {
 		return base
 	}
 	models := make([]claude.ModelInfo, 0, len(base)+1)
@@ -175,7 +175,7 @@ func (a *App) composerModelsFailure(chat *chatState) string {
 		return chat.modelError
 	}
 	if !a.chatIsRemote(chat) {
-		if chatEngineID(chat.meta) == chatengine.Codex {
+		if isCatalogEngine(chat.meta) {
 			return chat.orchErr
 		}
 		return ""
@@ -184,7 +184,7 @@ func (a *App) composerModelsFailure(chat *chatState) string {
 }
 
 func (a *App) loadComposerModels(chat *chatState) {
-	if a.chatIsRemote(chat) && chatEngineID(chat.meta) == chatengine.Codex {
+	if a.chatIsRemote(chat) && isCatalogEngine(chat.meta) {
 		a.retryRemoteChatCommands(chat)
 		return
 	}
@@ -204,6 +204,8 @@ func chatEngineDisplayName(id chatengine.ID) string {
 		return "agy"
 	case chatengine.Codex:
 		return "Codex"
+	case chatengine.Pi:
+		return "Pi"
 	}
 	return "Claude Code"
 }

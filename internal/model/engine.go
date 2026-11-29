@@ -9,6 +9,7 @@ const (
 	Claude EngineID = "claude"
 	Agy    EngineID = "agy"
 	Codex  EngineID = "codex"
+	Pi     EngineID = "pi"
 )
 
 // Name is the engine's display name.
@@ -18,6 +19,8 @@ func (id EngineID) Name() string {
 		return "agy"
 	case Codex:
 		return "Codex"
+	case Pi:
+		return "Pi"
 	case Claude, "":
 		return "Claude Code"
 	default:

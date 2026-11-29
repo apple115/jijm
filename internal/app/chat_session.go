@@ -121,7 +121,7 @@ func (s localChatSession) Caps() chatSessionCaps {
 			LivePermission: true,
 			Commands:       true,
 		}
-	case chatengine.Agy, chatengine.Codex:
+	case chatengine.Agy, chatengine.Codex, chatengine.Pi:
 		return chatSessionCaps{
 			LiveModel:      true,
 			LiveEffort:     true,

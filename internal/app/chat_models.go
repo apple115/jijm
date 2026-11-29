@@ -91,8 +91,8 @@ func (a *App) setChatModel(c *chatState, value string) {
 		return
 	}
 	value = strings.TrimSpace(value)
-	if chatEngineID(c.meta) == chatengine.Codex {
-		if choices := chatengine.CodexEffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
+	if isCatalogEngine(c.meta) {
+		if choices := chatengine.CatalogEffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
 			c.meta.Effort = ""
 		}
 	}

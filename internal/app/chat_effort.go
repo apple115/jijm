@@ -15,7 +15,7 @@ func effortName(value string) string {
 }
 
 func (a *App) chatEffortChoices(c *chatState) []string {
-	if chatEngineID(c.meta) == chatengine.Codex {
+	if isCatalogEngine(c.meta) {
 		if a.chatIsRemote(c) && len(c.remoteEfforts) != 0 {
 			return c.remoteEfforts
 		}
@@ -23,7 +23,7 @@ func (a *App) chatEffortChoices(c *chatState) []string {
 		if model == "" {
 			model = c.currentModel
 		}
-		if choices := chatengine.CodexEffortChoices(c.models, model); choices != nil {
+		if choices := chatengine.CatalogEffortChoices(c.models, model); choices != nil {
 			return choices
 		}
 		return []string{""}
