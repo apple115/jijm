@@ -41,7 +41,8 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/model":      LayerDomain,
 
 	// L1: UseCase / business core (mygo-free; UI shell asks it for data)
-	"jijm/internal/core": LayerUseCase,
+	"jijm/internal/core":          LayerUseCase,
+	"jijm/internal/core/bottools": LayerUseCase,
 
 	// L2: Infrastructure / Adapters (OS, subprocesses, transports, external CLIs)
 	"jijm/internal/fsutil":     LayerInfra,
