@@ -113,7 +113,11 @@ type gitDiffRequest struct {
 // explanation of a change with nothing to show, as a binary file or a
 // pure rename.
 type gitDiffSection struct {
-	label     string
+	label string
+	// path is the file the section shows, as the patch header named it.
+	path string
+	// fold is the .gitattributes mark that starts this section closed.
+	fold      string
 	note      string
 	raw       string
 	hunks     int
@@ -138,6 +142,10 @@ type gitPanelState struct {
 	// remote is the remote-chat loader's bookkeeping. It lives beside the
 	// local fields because the panel shows one target at a time.
 	remote remoteGitPanel
+	// folds is the whole-tree diff's unfolded sections, keyed by section
+	// label. A marked section starts closed, so opening one is the only
+	// state worth remembering.
+	folds map[string]bool
 
 	gitPanelViewState
 
@@ -847,6 +855,11 @@ func (a *App) applyGitCommitUnsupported(seq int) {
 func (a *App) applyGitDiffResult(seq int, fd git.FileDiff, errText string) {
 	if seq != a.git.diffSeq || !a.gitTargetCurrent(a.git.diffReq.runID) {
 		return
+	}
+	// Only a whole-tree read has file sections to fold. A file the person
+	// opened, or a commit they chose, is exactly what they asked to read.
+	if a.git.allChanges {
+		fd.Folds = a.gitFoldMarks()
 	}
 	a.git.diff = fd
 	a.git.commitDiff = git.Diff{}
@@ -1910,6 +1923,46 @@ func gitSectionLabel(section *gitDiffSection, title string) (string, bool) {
 		}
 	}
 	return label, mono
+}
+
+// gitFoldMarks maps the status page's changed paths to the attribute that
+// keeps a patch folded. The host put the mark on each row; the whole-tree
+// diff joins its sections to those rows here.
+func (a *App) gitFoldMarks() map[string]string {
+	var marks map[string]string
+	for _, entry := range a.git.data.Status.Entries {
+		if entry.Fold == "" {
+			continue
+		}
+		if marks == nil {
+			marks = make(map[string]string)
+		}
+		marks[entry.Path] = entry.Fold
+		if entry.Orig != "" {
+			marks[entry.Orig] = entry.Fold
+		}
+	}
+	return marks
+}
+
+// gitDiffFoldLabel is one folded section's control id, stable across a
+// reload so the opened state survives a refresh.
+func gitDiffFoldLabel(section *gitDiffSection) string {
+	return "git diff fold " + section.label
+}
+
+// gitDiffFoldText names the attribute behind a folded section.
+func gitDiffFoldText(fold string) string {
+	switch fold {
+	case git.FoldVendored:
+		return "依赖文件"
+	case git.FoldGenerated:
+		return "生成文件"
+	case git.FoldBinary:
+		return "二进制"
+	default:
+		return fold
+	}
 }
 
 // clearGitSelection closes the inline patch and returns the page to its

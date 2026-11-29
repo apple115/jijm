@@ -2357,7 +2357,7 @@ final class JijmClientTests: XCTestCase {
             "untracked": 1,
             "truncated": true,
             "entries": [
-                ["x": " ", "y": "M", "path": "internal/remote/server.go"],
+                ["x": " ", "y": "M", "path": "internal/remote/server.go", "fold": "vendored"],
                 ["x": "?", "y": "?", "path": "new-file.swift"]
             ],
             "stat": [
@@ -2403,6 +2403,8 @@ final class JijmClientTests: XCTestCase {
         XCTAssertTrue(status.truncated)
         XCTAssertEqual(status.entries.count, 2)
         XCTAssertEqual(status.entries[0].y, "M")
+        XCTAssertEqual(status.entries[0].fold, "vendored")
+        XCTAssertNil(status.entries[1].fold)
         XCTAssertEqual(status.entries[1].x, "?")
         XCTAssertEqual(status.stat.note, "只统计已跟踪文件")
         XCTAssertFalse(status.stat.truncated)
@@ -2410,6 +2412,19 @@ final class JijmClientTests: XCTestCase {
         XCTAssertEqual(status.log.first?.timeMS, 123456)
         XCTAssertEqual(status.error, "warning text")
         await client.disconnect()
+    }
+
+    func testGitFileFoldSplitsMarkedRows() {
+        let shown = GitEntryPayload(x: " ", y: "M", path: "src/app.go")
+        let vendored = GitEntryPayload(x: " ", y: "M", path: "vendor/lib.js", fold: "vendored")
+        let generated = GitEntryPayload(x: "?", y: "?", path: "gen/api.swift", fold: "generated")
+
+        let split = GitFileFold.split([shown, vendored, generated])
+
+        XCTAssertEqual(split.shown.map(\.path), ["src/app.go"])
+        XCTAssertEqual(split.folded.map(\.path), ["vendor/lib.js", "gen/api.swift"])
+        XCTAssertTrue(GitFileFold.isFolded(vendored))
+        XCTAssertFalse(GitFileFold.isFolded(shown))
     }
 
     func testGitDiffRequestSendsEntryObject() async throws {

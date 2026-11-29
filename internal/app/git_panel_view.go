@@ -31,12 +31,12 @@ var iconGitSync = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 
 func buildGitDiffSections(fd model.FileDiff) ([]gitDiffSection, error) {
 	var sections []gitDiffSection
 	if fd.Untracked {
-		return appendGitDiffSections(sections, "new file", fd.Path, fd.Staged), nil
+		return appendGitDiffSections(sections, "new file", fd.Path, fd.Staged, fd.Folds), nil
 	}
-	sections = appendGitDiffSections(sections, "staged", "", fd.Staged)
-	sections = appendGitDiffSections(sections, "working tree", "", fd.Work)
+	sections = appendGitDiffSections(sections, "staged", "", fd.Staged, fd.Folds)
+	sections = appendGitDiffSections(sections, "working tree", "", fd.Work, fd.Folds)
 	for _, u := range fd.UntrackedEntries {
-		sections = appendGitDiffSections(sections, "untracked", u.Path, u.Diff)
+		sections = appendGitDiffSections(sections, "untracked", u.Path, u.Diff, fd.Folds)
 	}
 	if fd.Truncated {
 		// The transport kept only part of the whole-tree read. Say so once,
@@ -54,7 +54,7 @@ func buildGitDiffSections(fd model.FileDiff) ([]gitDiffSection, error) {
 // each under the file's name. Every hunk keeps its own @@ header; binary
 // files and pure renames or mode changes become a note.
 func buildGitCommitSections(d model.Diff) ([]gitDiffSection, error) {
-	return appendGitDiffSections(nil, "", "", d), nil
+	return appendGitDiffSections(nil, "", "", d, nil), nil
 }
 
 // appendGitDiffSections splits one diff text at its diff --git boundaries
@@ -62,7 +62,7 @@ func buildGitCommitSections(d model.Diff) ([]gitDiffSection, error) {
 // the hunks that did parse still show and the incomplete tail is dropped;
 // a file nothing could be parsed from keeps its raw text, so a truncated
 // patch never turns into nothing but an error.
-func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string, d model.Diff) []gitDiffSection {
+func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string, d model.Diff, folds map[string]string) []gitDiffSection {
 	if d.Text == "" {
 		if d.Note == "" {
 			return sections
@@ -88,7 +88,7 @@ func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string
 				continue
 			}
 			sections = append(sections, sectionForPatch(
-				partLabel(label, patchTitle(p)), p, cut || err != nil))
+				partLabel(label, patchTitle(p)), p, cut || err != nil, folds))
 			emitted = true
 		}
 		if !emitted {
@@ -101,12 +101,34 @@ func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string
 					break
 				}
 			}
+			path := fallbackPath
+			if path == "" && len(patches) > 0 {
+				path = patches[0].NewName
+				if path == "" {
+					path = patches[0].OldName
+				}
+			}
 			sections = append(sections, gitDiffSection{
-				label: partLabel(label, name), raw: segment, truncated: d.Truncated,
+				label: partLabel(label, name), path: path, fold: foldMark(folds, path),
+				raw: segment, truncated: d.Truncated,
 			})
 		}
 	}
 	return sections
+}
+
+// foldMark resolves one section's mark from the paths its patch names. A
+// rename keeps the mark either side carries.
+func foldMark(folds map[string]string, paths ...string) string {
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if mark := folds[path]; mark != "" {
+			return mark
+		}
+	}
+	return ""
 }
 
 // splitDiffSegments cuts a unified diff at each diff --git line. Output
@@ -129,8 +151,15 @@ func splitDiffSegments(text string) []string {
 
 // sectionForPatch is one file's viewer, or a note when the file has no
 // lines to show.
-func sectionForPatch(label string, p editor.FilePatch, truncated bool) gitDiffSection {
-	section := gitDiffSection{label: label, hunks: len(p.Hunks), truncated: truncated}
+func sectionForPatch(label string, p editor.FilePatch, truncated bool, folds map[string]string) gitDiffSection {
+	path := p.NewName
+	if path == "" {
+		path = p.OldName
+	}
+	section := gitDiffSection{
+		label: label, path: path, fold: foldMark(folds, p.NewName, p.OldName),
+		hunks: len(p.Hunks), truncated: truncated,
+	}
 	switch {
 	case p.Binary:
 		section.note = "binary"
@@ -1676,17 +1705,31 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 	contextPlaced := false
 	for i := range a.git.sections {
 		section := &a.git.sections[i]
+		// A marked section starts closed; anything without a body to hide
+		// stays a one-line note and needs no disclosure.
+		folded := section.fold != "" && (section.state != nil || section.raw != "")
+		open := true
+		if folded {
+			open = a.git.folds[gitDiffFoldLabel(section)]
+		}
 		if section.label != "" || section.truncated {
 			firstBand := !contextPlaced
 			contextPlaced = true
 			ui.Row(c).FillWidth().Height(26).Padding(0, 12).Gap(6).AlignItems(ui.Center).
 				Background(gitSubsurface(t)).BorderWidth(0, 0, 0.5, 0).
 				BorderColor(t.Border).Children(func() {
+				if folded {
+					a.gitDiffFoldControl(c, section, open)
+				}
 				label, mono := gitSectionLabel(section, title)
 				text := ui.Text(c, label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 					SingleLine().Grow(1).MinWidth(0)
 				if mono {
 					text.Font("monospace").FontSize(textSize(textCode, -0.5))
+				}
+				if folded && !open {
+					ui.Text(c, gitDiffFoldText(section.fold)).FontSize(textSize(textInterface, -1)).
+						TextColor(t.TextMuted).Shrink(0)
 				}
 				if section.truncated {
 					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
@@ -1696,6 +1739,9 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 					a.gitDiffContextSelector(c)
 				}
 			})
+		}
+		if folded && !open {
+			continue
 		}
 		if section.state != nil {
 			// FitContent makes the viewer as high as its file, so the page's
@@ -1714,6 +1760,34 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 		}
 		ui.Text(c, section.note).Font("monospace").FontSize(textSize(textCode, -0.5)).
 			TextColor(t.TextMuted).Selectable().FillWidth().Padding(6, 12)
+	}
+}
+
+// gitDiffFoldControl is a folded section's disclosure: the same leading
+// chevron the chat folds draw, opening and closing the patch below it. It is
+// a CollapsibleBase, so Enter and Space toggle it while focused and assistive
+// technology sees the expanded state.
+func (a *App) gitDiffFoldControl(c *ui.Context, section *gitDiffSection, open bool) {
+	t := c.Theme()
+	key := gitDiffFoldLabel(section)
+	tip := "展开" + gitDiffFoldText(section.fold)
+	if open {
+		tip = "收起" + gitDiffFoldText(section.fold)
+	}
+	parts := ui.CollapsibleBase(c.Key(key), &open)
+	trigger := parts.Trigger.Padding(3).Radius(4).Label(key).Tooltip(tip).Shrink(0).
+		Children(func() {
+			ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).
+				Rotate(chatDisclosureAngle(open))
+		})
+	if trigger.Hovered() {
+		trigger.Background(t.SurfaceHover)
+	}
+	if trigger.Changed() {
+		if a.git.folds == nil {
+			a.git.folds = make(map[string]bool)
+		}
+		a.git.folds[key] = open
 	}
 }
 

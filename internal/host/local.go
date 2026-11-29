@@ -405,6 +405,7 @@ func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, c
 		result.Truncated = status.Truncated
 		if len(status.Entries) > 0 {
 			result.Entries = status.Entries
+			foldStatusEntries(ctx, working, result.Entries)
 		}
 	}
 	if stat, statErr := working.DiffStat(ctx); statErr != nil {
@@ -437,6 +438,30 @@ func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, c
 		result.Error = first.Error()
 	}
 	return result
+}
+
+// foldStatusEntries marks each changed path whose .gitattributes keeps its
+// patch folded. It is display metadata, so a failed attribute read leaves the
+// rows unmarked instead of becoming the status error.
+func foldStatusEntries(ctx context.Context, repo *git.Repo, entries []Entry) {
+	paths := make([]string, 0, len(entries)*2)
+	for _, entry := range entries {
+		paths = append(paths, entry.Path)
+		if entry.Orig != "" {
+			paths = append(paths, entry.Orig)
+		}
+	}
+	marks, err := repo.FoldMarks(ctx, paths)
+	if err != nil {
+		return
+	}
+	for i := range entries {
+		if mark := marks[entries[i].Path]; mark != "" {
+			entries[i].Fold = mark
+		} else if entries[i].Orig != "" {
+			entries[i].Fold = marks[entries[i].Orig]
+		}
+	}
 }
 
 // clampLogLimit keeps a requested history page inside the panel's own bounds:

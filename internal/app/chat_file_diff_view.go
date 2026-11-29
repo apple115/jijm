@@ -39,7 +39,7 @@ func (a *App) chatFileDiffView(c *ui.Context) {
 			return []gitDiffSection{{raw: req.diff.patch}}
 		}
 		if !req.diff.workspace {
-			return appendGitDiffSections(nil, "", req.file, data.patch.Work)
+			return appendGitDiffSections(nil, "", req.file, data.patch.Work, nil)
 		}
 		s, _ := buildGitDiffSections(data.patch)
 		return s

@@ -1,3 +1,8 @@
 # Vendored mermaid bundle: minified template literals embed significant trailing
 # spaces, so the repository whitespace check must not flag it.
 resources/mermaid/mermaid.min.js whitespace=-blank-at-eol
+
+# Vendored bundles: the diff panel folds their patches by default.
+ios/Vendor/** linguist-vendored
+resources/mermaid/** linguist-vendored
+resources/pele/** linguist-vendored

@@ -139,6 +139,37 @@ enum GitStatParser {
     }
 }
 
+// MARK: - Folded rows
+
+/// Splits changed rows into the ones the list shows and the ones
+/// .gitattributes marks as vendored, generated or binary. Marked rows fold
+/// into one collapsed group, since reading their patches is rarely the point;
+/// each is still a tap away in the group and its own diff sheet.
+enum GitFileFold {
+    static func isFolded(_ entry: GitEntryPayload) -> Bool {
+        !(entry.fold ?? "").isEmpty
+    }
+
+    static func split(
+        _ entries: [GitEntryPayload]
+    ) -> (shown: [GitEntryPayload], folded: [GitEntryPayload]) {
+        var shown: [GitEntryPayload] = []
+        var folded: [GitEntryPayload] = []
+        for entry in entries {
+            if isFolded(entry) {
+                folded.append(entry)
+            } else {
+                shown.append(entry)
+            }
+        }
+        return (shown, folded)
+    }
+
+    static func label(_ folded: [GitEntryPayload]) -> String {
+        "\(folded.count) 个生成/依赖文件"
+    }
+}
+
 // MARK: - Changes pane
 
 struct GitChangesView: View {
@@ -147,6 +178,7 @@ struct GitChangesView: View {
     let projectID: String
 
     @State private var diffTarget: GitDiffTarget?
+    @State private var foldedFilesOpen = false
 
     private var state: GitProjectState? {
         model.gitStates[projectID]
@@ -333,13 +365,27 @@ struct GitChangesView: View {
         let stats = GitStatParser.perFile(status.stat.text)
         let totals = GitStatParser.totals(status.stat.text)
             ?? summedTotals(status.entries, stats: stats)
+        let groups = GitFileFold.split(status.entries)
         return PanelCard {
             VStack(spacing: 0) {
-                ForEach(Array(status.entries.enumerated()), id: \.element.path) { index, entry in
+                ForEach(Array(groups.shown.enumerated()), id: \.element.path) { index, entry in
                     if index > 0 {
                         Hairline()
                     }
                     fileRow(entry, stats: stats)
+                }
+
+                if !groups.folded.isEmpty {
+                    if !groups.shown.isEmpty {
+                        Hairline()
+                    }
+                    foldedFilesRow(groups.folded)
+                    if foldedFilesOpen {
+                        ForEach(Array(groups.folded.enumerated()), id: \.element.path) { _, entry in
+                            Hairline()
+                            fileRow(entry, stats: stats)
+                        }
+                    }
                 }
 
                 if let totals {
@@ -348,6 +394,33 @@ struct GitChangesView: View {
                 }
             }
         }
+    }
+
+    private func foldedFilesRow(_ folded: [GitEntryPayload]) -> some View {
+        let label = GitFileFold.label(folded)
+        return Button {
+            foldedFilesOpen.toggle()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.faint)
+                    .rotationEffect(.degrees(foldedFilesOpen ? 90 : 0))
+
+                Text(label)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.muted)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("git.folded")
+        .accessibilityLabel(label)
+        .accessibilityValue(foldedFilesOpen ? "已展开" : "已收起")
     }
 
     private func fileRow(_ entry: GitEntryPayload, stats: [String: GitLineCounts]) -> some View {

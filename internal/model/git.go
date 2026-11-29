@@ -24,6 +24,9 @@ type Entry struct {
 	Y    string `json:"y"` // working-tree status, one character
 	Path string `json:"path"`
 	Orig string `json:"orig,omitempty"` // previous path for a rename or copy, otherwise empty
+	// Fold names the .gitattributes reason a diff panel keeps this path's
+	// patch folded: "vendored", "generated" or "binary". Empty shows it.
+	Fold string `json:"fold,omitempty"`
 }
 
 // Diff is a unified diff or a diff --stat summary.
@@ -53,6 +56,11 @@ type FileDiff struct {
 	// Truncated says a transport or caller cut the whole result, not one
 	// section's text. A panel shows a quiet "not every change is shown" note.
 	Truncated bool `json:"truncated,omitempty"`
+	// Folds maps a changed path to the attribute that keeps its patch
+	// folded. It is display metadata for the panel: the host marks the
+	// status entries, and the whole-tree read joins the two by path here
+	// rather than sending the marks twice.
+	Folds map[string]string `json:"-"`
 }
 
 // UntrackedEntry is one untracked path of a whole-working-tree read. A

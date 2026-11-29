@@ -19,6 +19,8 @@ type fixtureRunner struct {
 	// was cut.
 	statusTruncated bool
 	logTruncated    bool
+	// foldFail makes the attribute read fail, which must stay best effort.
+	foldFail bool
 }
 
 func (f *fixtureRunner) Exec(_ context.Context, on, cwd string, argv []string) (git.Result, error) {
@@ -27,6 +29,12 @@ func (f *fixtureRunner) Exec(_ context.Context, on, cwd string, argv []string) (
 	switch {
 	case strings.Contains(line, " status "):
 		return git.Result{Truncated: f.statusTruncated, Stdout: "## feat/parity...origin/feat/parity [ahead 2]\x00 M src/app.go\x00?? notes.md\x00"}, nil
+	case strings.Contains(line, " check-attr "):
+		if f.foldFail {
+			return git.Result{Stderr: "fatal: attribute read failed\n", Code: 128}, nil
+		}
+		return git.Result{Stdout: "src/app.go\x00linguist-vendored\x00set\x00" +
+			"notes.md\x00linguist-generated\x00true\x00"}, nil
 	case strings.Contains(line, " diff --stat "):
 		return git.Result{Stdout: " src/app.go | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"}, nil
 	case strings.Contains(line, " log "):
@@ -332,6 +340,46 @@ func TestStatusKeepsLogTruncationSeparate(t *testing.T) {
 	}
 	if res.LogTruncated {
 		t.Fatal("a truncated status made the log read claim truncation")
+	}
+}
+
+// TestStatusMarksFoldedEntries pins the attribute read on the host: a status
+// row whose path .gitattributes marks as vendored or generated carries the
+// reason, so every client can keep its patch folded without reading files.
+func TestStatusMarksFoldedEntries(t *testing.T) {
+	ctx := context.Background()
+	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{})
+	res, err := local.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Entries) != 2 {
+		t.Fatalf("entries = %+v, want the two fixture rows", res.Entries)
+	}
+	if res.Entries[0].Fold != git.FoldVendored {
+		t.Errorf("src/app.go fold = %q, want vendored", res.Entries[0].Fold)
+	}
+	if res.Entries[1].Fold != git.FoldGenerated {
+		t.Errorf("notes.md fold = %q, want generated", res.Entries[1].Fold)
+	}
+}
+
+// TestStatusIgnoresFoldReadFailure keeps the mark a display nicety: when the
+// attribute command fails, the status still answers with no fold and no error.
+func TestStatusIgnoresFoldReadFailure(t *testing.T) {
+	ctx := context.Background()
+	local := NewLocalHost("local", &fixtureRunner{foldFail: true}, nil, Caps{})
+	res, err := local.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Error != "" {
+		t.Fatalf("status error = %q, want none", res.Error)
+	}
+	for _, e := range res.Entries {
+		if e.Fold != "" {
+			t.Errorf("%s fold = %q, want no mark", e.Path, e.Fold)
+		}
 	}
 }
 

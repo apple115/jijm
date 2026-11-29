@@ -619,18 +619,27 @@ struct ChatSettingsPayload: Codable, Equatable, Sendable {
 // MARK: - Git (remote protocol)
 
 /// One porcelain v1 status row. `orig` is the previous path of a rename or
-/// copy and is omitted otherwise.
+/// copy and is omitted otherwise. `fold` names the .gitattributes reason the
+/// diff list keeps the row folded: vendored, generated or binary.
 struct GitEntryPayload: Codable, Equatable, Sendable {
     let x: String
     let y: String
     let path: String
     let orig: String?
+    let fold: String?
 
-    init(x: String = " ", y: String = " ", path: String, orig: String? = nil) {
+    init(
+        x: String = " ",
+        y: String = " ",
+        path: String,
+        orig: String? = nil,
+        fold: String? = nil
+    ) {
         self.x = x
         self.y = y
         self.path = path
         self.orig = orig
+        self.fold = fold
     }
 
     init(from decoder: Decoder) throws {
@@ -639,10 +648,11 @@ struct GitEntryPayload: Codable, Equatable, Sendable {
         y = try container.decodeIfPresent(String.self, forKey: .y) ?? " "
         path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
         orig = try container.decodeIfPresent(String.self, forKey: .orig)
+        fold = try container.decodeIfPresent(String.self, forKey: .fold)
     }
 
     enum CodingKeys: String, CodingKey {
-        case x, y, path, orig
+        case x, y, path, orig, fold
     }
 }
 
