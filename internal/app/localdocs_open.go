@@ -4,6 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+
+	"jijm/internal/core"
+	"jijm/internal/localstore"
+	"jijm/internal/remote"
 )
 
 type localDocumentsOpen struct {
@@ -11,6 +15,9 @@ type localDocumentsOpen struct {
 	err           error
 	notices       []notice
 	migrationDone bool
+	// endpoint is this machine's host discovery when the service is the
+	// GUI's replica rather than the host's own documents.
+	endpoint *remote.LocalEndpoint
 }
 
 func (opened localDocumentsOpen) close() {
@@ -23,7 +30,10 @@ func (a *App) localDocumentsOpener() func() localDocumentsOpen {
 	if a.localDocs != nil || a.docsOverride != nil {
 		return func() localDocumentsOpen { return localDocumentsOpen{} }
 	}
-	dir, open := localDocsDir(), openLocalDocs
+	dir, open, gui := a.docsDir(), openLocalDocs, a.guiClient
+	if gui {
+		open = localstore.OpenReplica
+	}
 	return func() localDocumentsOpen {
 		if dir == "" {
 			return localDocumentsOpen{
@@ -40,6 +50,25 @@ func (a *App) localDocumentsOpener() func() localDocumentsOpen {
 			return localDocumentsOpen{err: err, notices: []notice{{text: text, isErr: true}}}
 		}
 		opened := localDocumentsOpen{service: service, migrationDone: service.MigrationDone()}
+		if gui {
+			ep, err := remote.ReadLocalEndpoint(core.LocalEndpointPath())
+			if err == nil {
+				if err := joinGUIWorkspace(service, ep); err != nil {
+					opened.notices = append(opened.notices, notice{text: "加入本机 host 工作区失败：" + err.Error(), isErr: true})
+				} else {
+					opened.endpoint = &ep
+					if err := remote.WriteLocalEndpoint(guiEndpointCache(dir), ep); err != nil {
+						opened.notices = append(opened.notices, notice{text: "保存本机 host 地址失败：" + err.Error(), isErr: true})
+					}
+					return opened
+				}
+			}
+			ep, err = remote.ReadLocalEndpoint(guiEndpointCache(dir))
+			if err == nil && ep.WorkspaceID == service.WorkspaceID() && ep.HostID != service.DeviceID() {
+				opened.endpoint = &ep
+			}
+			return opened
+		}
 		if repaired, err := service.RepairChatProjectBindings(); err != nil {
 			opened.notices = append(opened.notices, notice{text: "恢复会话的项目归属失败：" + err.Error(), isErr: true})
 		} else if repaired > 0 {
@@ -78,7 +107,12 @@ func (a *App) installLocalDocuments(opened localDocumentsOpen) error {
 	}
 	a.localDocs = service
 	a.localDocsFailed = false
-	if !opened.migrationDone {
+	if opened.endpoint != nil {
+		ep := *opened.endpoint
+		a.localHostEndpoint = &ep
+		service.SetReplicaHost(ep.HostID)
+	}
+	if !a.guiClient && !opened.migrationDone {
 		a.holdStartupChatForMigration()
 	}
 	service.SetBlobPruneLogf(func(format string, args ...any) {
@@ -92,8 +126,11 @@ func (a *App) installLocalDocuments(opened localDocumentsOpen) error {
 			a.notify("本地文档写入失败："+err.Error(), true)
 		})
 	})
-	a.installChatExecutorAtStart(service, nil)
-	go a.scanStartupChatExec(service)
+	if !a.guiClient {
+		// The host executes chats; the GUI replica must never claim a turn.
+		a.installChatExecutorAtStart(service, nil)
+		go a.scanStartupChatExec(service)
+	}
 	service.SweepOrphanBlobsAsync(blobOrphanGrace, func(err error) {
 		a.submit(func() {
 			if !a.stopping {

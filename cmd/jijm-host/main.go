@@ -176,7 +176,9 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		// The saved switch was on but the listener never bound. This host is
 		// not serving phones, so the process fails instead of idling.
 		fmt.Fprintf(stderr, "jijm-host: mobile listener failed: %s\n", state.LastError)
-		return 1
+		if os.Getenv("JIJM_MANAGED_DESKTOP") != "1" || runtime.local == nil {
+			return 1
+		}
 	case state.LastError != "":
 		fmt.Fprintf(stderr, "jijm-host: not listening: %s, %d paired device(s)\n",
 			state.LastError, len(state.Devices))

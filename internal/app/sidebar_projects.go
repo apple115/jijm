@@ -851,7 +851,7 @@ func (a *App) newChatHostPanel(c *ui.Context) {
 // are not refused.
 func (a *App) hostPickerPanel(c *ui.Context, picker hostPickerConfig) {
 	t := c.Theme()
-	localID := a.localDeviceID()
+	localID := a.localExecutionHostID()
 	panel := ui.Column(c).Label(picker.panel).Width(228).Padding(6).Radius(10).
 		Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
 		Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
@@ -926,7 +926,7 @@ func (a *App) hostRebindPopover(c *ui.Context, anchor ui.Element, kind, id strin
 			panel:     "host rebind picker",
 			heading:   heading,
 			checkedID: current,
-			options:   chatHostOptions(current, a.localDeviceID(), a.remoteHostStates()),
+			options:   a.chatHostOptions(current),
 			onChoose: func(hostID string) {
 				a.closeHostRebind()
 				if kind == hostRebindProject {

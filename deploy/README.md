@@ -7,9 +7,7 @@
 
 - **Linux / VPS**：用 [jijm-host.service](jijm-host.service)（systemd）常驻，
   是本文的主路径。
-- **macOS 无窗口**：[com.jijm.host.plist](com.jijm.host.plist)（launchd）是
-  **可选**的。桌面 jijm 应用运行时就充当 macOS host，只有无人值守的 Mac
-  才需要这个 agent。
+- **macOS**：桌面版会在首次打开时为当前登录会话启动随包签名的 `jijm-host`。纯无窗口的 Mac 可以手动配置 [com.jijm.host.plist](com.jijm.host.plist)；同一文档目录由一个 host 进程独占。
 
 ## 1. 前置条件
 

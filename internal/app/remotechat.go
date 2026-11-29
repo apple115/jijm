@@ -149,10 +149,14 @@ func (a *App) newRemoteChatLink(record remoteHostRecord) *remoteChatLink {
 
 // remoteChatLinkForHost returns hostID's live link, if the host has one.
 func (a *App) remoteChatLinkForHost(hostID string) *remoteChatLink {
+	hostID = strings.TrimSpace(hostID)
+	if a.guiClient && (hostID == "" || hostID == a.localDeviceID()) {
+		hostID = a.localExecutionHostID()
+	}
 	if a.remoteChats == nil {
 		return nil
 	}
-	return a.remoteChats[strings.TrimSpace(hostID)]
+	return a.remoteChats[hostID]
 }
 
 // remoteChatLink returns the active chat's live link; nil when the active
@@ -197,7 +201,7 @@ func (a *App) syncRemoteChatLink() {
 	}
 	var active *remoteChatLink
 	if c := a.active(); c != nil && a.chatIsRemote(c) {
-		if record, ok := a.remoteHosts.registry.get(strings.TrimSpace(c.meta.HostID)); ok {
+		if record, ok := a.remoteHosts.registry.get(a.chatHostID(c)); ok {
 			active = a.remoteChats[record.HostID]
 			if active == nil {
 				active = a.newRemoteChatLink(record)
@@ -693,6 +697,9 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		l.hasVersion = false
 		l.snapshot = remote.ChatSnapshot{}
 		l.client.Store(client)
+		if l.record.Local && l.app.settingsOpen {
+			l.app.refreshLocalMobile()
+		}
 		// A chip choice made while the host was offline waits for this
 		// connection. Retry it now, before the next reconcile tick.
 		l.app.flushRemoteChatPermissionModes()

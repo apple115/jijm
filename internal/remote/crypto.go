@@ -133,6 +133,14 @@ func validDirection(direction int) bool {
 	return direction == DirectionC2S || direction == DirectionS2C
 }
 
+// frameCoder seals and opens the length-prefixed frames of one connection.
+// FrameCodec is the paired (AEAD) implementation; plainFrameCodec serves a
+// same-user local socket, where the kernel already authenticated both ends.
+type frameCoder interface {
+	Seal(direction int, plaintext []byte) []byte
+	Open(direction int, frame []byte) ([]byte, error)
+}
+
 // FrameCodec seals and opens length-prefixed encrypted frames. Each codec owns
 // independent send and receive counters per direction, so peers must open
 // frames in the order they were sealed. A failed Open does not advance the

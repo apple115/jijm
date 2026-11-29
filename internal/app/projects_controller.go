@@ -83,6 +83,9 @@ func (a *App) machineSummary(machine string) string {
 // empty for this device and for a legacy hc-machine row: a named machine
 // describes where the path lives, so it keeps the hc flow.
 func (a *App) remoteProjectHostID(machine, hostID string) string {
+	if a.guiClient && (strings.TrimSpace(hostID) == "" || hostID == a.localDeviceID()) {
+		hostID = a.localExecutionHostID()
+	}
 	return projectHostBinding(machine, hostID, a.localDeviceID())
 }
 
@@ -1190,8 +1193,12 @@ func (a *App) projectFormTargetKey() string {
 // missing is not offered, and hosts keep their pairing identity rather than
 // becoming machine names.
 func (a *App) projectTargetOptions() []projectTargetOption {
-	opts := []projectTargetOption{{key: "local", label: "本机"}}
-	seen := map[string]bool{"local": true}
+	local := projectTargetOption{key: "local", label: "本机"}
+	if id := a.localExecutionHostID(); a.guiClient && id != "" {
+		local.key, local.hostID = "host:"+id, id
+	}
+	opts := []projectTargetOption{local}
+	seen := map[string]bool{local.key: true}
 	for _, state := range a.remoteHostStates() {
 		id := strings.TrimSpace(state.HostID)
 		if id == "" || id == a.localDeviceID() {

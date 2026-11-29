@@ -35,8 +35,8 @@ const (
 	// app switch or kill the old connection lingers for the full idle window
 	// (up to two minutes), and the connect race opens one connection per
 	// candidate host, so 16 slots can fill up across devices or rapid relaunches.
-	maxConnections       = 32
-	sendQueueSize        = 256
+	maxConnections = 32
+	sendQueueSize  = 256
 	// maxHandshakeAttempts must accommodate iOS racing all candidate hosts
 	// (LAN, Tailscale, IPv6, relay) on every reconnect within a minute.
 	maxHandshakeAttempts = 30
@@ -778,9 +778,13 @@ type Server struct {
 	backend Backend
 	post    func(func())
 
-	mu          sync.Mutex
-	ln          *quic.Listener
-	addr        net.Addr
+	mu   sync.Mutex
+	ln   *quic.Listener
+	addr net.Addr
+	// localLn is the same-user Unix socket listener, independent of the QUIC
+	// listener so a host can serve its GUI while mobile access is disabled.
+	localLn     *localListener
+	localUID    atomic.Uint32
 	conns       map[*conn]struct{}
 	connChanges chan struct{}
 	// quicConns are the live QUIC connections. Streams close themselves, so
@@ -996,10 +1000,15 @@ func (s *Server) Stop() {
 		tunnels = append(tunnels, t)
 	}
 	s.tunnels = nil
+	localLn := s.localLn
+	s.localLn = nil
 	s.mu.Unlock()
 	s.logf("stop: closing listener, %d connections and %d transports", len(conns), len(transports))
 	if ln != nil {
 		_ = ln.Close()
+	}
+	if localLn != nil {
+		_ = localLn.Close()
 	}
 	for _, c := range conns {
 		c.close()
@@ -1963,7 +1972,13 @@ type conn struct {
 	castOnly        atomic.Bool
 	castSourceQuery atomic.Bool
 	relayed         bool // arrived over the WSS relay
-	codec           *FrameCodec
+	// local marks a same-user Unix socket connection. It skips the PSK
+	// handshake and uses a plain frame codec.
+	local bool
+	// peerUID is the local socket's verified peer uid, zero for network
+	// connections.
+	peerUID uint32
+	codec   frameCoder
 
 	deviceID   string
 	deviceName string
@@ -2040,7 +2055,7 @@ const maxBlobChunksPerTransfer = MaxBlobBytes/MaxBlobPutChunkBytes + 16
 // so four uploads cannot multiply the per-transfer map overhead.
 const maxBlobChunksPerConn = maxBlobTransfers * maxBlobChunksPerTransfer
 
-// ServeStream runs the mobile handshake and frame loop over an arbitrary byte
+// ServeStream runs the paired handshake and frame loop over an arbitrary byte
 // stream. The relay client calls it once per virtual stream; QUIC connections
 // reach the same path through serveQUICConn. closeFn tears the underlying
 // transport down when the connection ends; it may be nil.
@@ -2322,6 +2337,12 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		s.logf("conn %s ip=%s: unsupported hello type=%q version=%d", id, remoteAddr, hello.T, hello.V)
 		return
 	}
+	// A local hello has no PSK proof. Only the Unix acceptor, which checked
+	// the peer uid, may serve one.
+	if hello.Local {
+		s.logf("conn %s ip=%s: local hello on a paired transport", id, remoteAddr)
+		return
+	}
 	if hello.Tunnel != nil {
 		s.removeConn(c)
 		s.serveTunnelStream(c, hello, deadline)
@@ -2398,6 +2419,13 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		return
 	}
 
+	s.logf("conn %s ip=%s: authenticated device=%q name=%q conns=%d", id, remoteAddr, device.ID, deviceName, s.Connected())
+	s.startServing(c, deviceName)
+}
+
+// startServing announces the host contract and runs the frame loop. Every
+// authenticated connection ends here, whatever its transport.
+func (s *Server) startServing(c *conn, deviceName string) {
 	go c.writeLoop()
 	version := s.cfg.Version
 	if version == "" {
@@ -2432,17 +2460,24 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		helloEv.Hosts = s.cfg.Hosts()
 	}
 	c.pushEvent("hello", helloEv)
-	s.logf("conn %s ip=%s: authenticated device=%q name=%q conns=%d", id, remoteAddr, device.ID, deviceName, s.Connected())
+	if c.local && s.cfg.OnPublishInterest != nil {
+		s.cfg.OnPublishInterest()
+	}
+	s.readFrames(c)
+}
 
+// readFrames runs one connection's request loop until the stream ends.
+func (s *Server) readFrames(c *conn) {
+	stream := c.stream
 	for {
 		frame, err := readWireFrame(stream)
 		if err != nil {
-			s.logf("conn %s ip=%s: read frame: %v", id, remoteAddr, err)
+			s.logf("conn %s ip=%s: read frame: %v", c.id, c.remoteAddr, err)
 			return
 		}
 		plaintext, err := c.codec.Open(DirectionC2S, frame)
 		if err != nil {
-			s.logf("conn %s ip=%s: frame authentication: %v", id, remoteAddr, err)
+			s.logf("conn %s ip=%s: frame open: %v", c.id, c.remoteAddr, err)
 			return
 		}
 		var req request
@@ -2514,6 +2549,13 @@ func (c *conn) pushRaw(raw []byte) {
 func (c *conn) setCodec(c2s, s2c []byte) {
 	c.sendMu.Lock()
 	c.codec = NewFrameCodec(c2s, s2c)
+	c.sendMu.Unlock()
+}
+
+// setPlainCodec installs the unencrypted codec of a same-user local socket.
+func (c *conn) setPlainCodec() {
+	c.sendMu.Lock()
+	c.codec = plainFrameCodec{}
 	c.sendMu.Unlock()
 }
 
@@ -3385,6 +3427,9 @@ func (c *conn) handleRequest(req request) {
 		return
 	}
 	switch req.Method {
+	case LocalMobileMethod:
+		c.handleLocalMobile(req)
+
 	case "screen_cast.windows":
 		c.respondScreenCastWindows(req.ID)
 

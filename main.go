@@ -7,6 +7,8 @@ import (
 	"context"
 	"log"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -39,7 +41,15 @@ func main() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	shell := app.New(hc.FindPath())
+	hostBinary := bundledHostBinary()
+	shell := app.NewDesktop(hc.FindPath(), hostBinary != "")
+	if hostBinary != "" {
+		go func() {
+			if err := startBundledHost(ctx, hostBinary); err != nil && ctx.Err() == nil {
+				log.Print(err)
+			}
+		}()
+	}
 
 	// Register before Run so notification clicks that launch the app also
 	// return to the originating chat, project or worker.
@@ -60,4 +70,19 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func bundledHostBinary() string {
+	if runtime.GOOS != "darwin" || strings.EqualFold(strings.TrimSpace(os.Getenv("JIJM_ROLE")), "desktop") {
+		return ""
+	}
+	resources, err := mygo.App.Path(mygo.PathResources)
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(resources, "jijm-host")
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+		return path
+	}
+	return ""
 }

@@ -22,6 +22,7 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/hc"
 	"jijm/internal/mobilehost"
+	"jijm/internal/remote"
 	"jijm/internal/transcript"
 	"jijm/internal/workflow"
 )
@@ -378,6 +379,13 @@ type App struct {
 	// localDocs is the private workspace document service. Start opens it
 	// before hc; a test leaves it nil and injects docsOverride instead.
 	localDocs *localDocsService
+	// guiClient marks this process as the desktop UI only (JIJM_ROLE=gui): a
+	// separate host owns the documents and executes chats.
+	guiClient bool
+	// localHostEndpoint is this machine's host discovery, read at startup.
+	// Only GUI mode uses it.
+	localHostEndpoint *remote.LocalEndpoint
+	localMobile       localMobileClient
 	// remoteHosts is the client-side manager for paired remote hosts
 	// (remotehosts.go). Start creates it after localDocs opens; Stop ends
 	// every session before localDocs closes.
@@ -543,6 +551,13 @@ func New(hcPath string) *App {
 	a.git.logList.Label = func(i int) string { return a.git.data.Log.Commits[i].Subject }
 
 	a.mobileHost = newMobileHost(a)
+	a.guiClient = guiClientMode()
+	return a
+}
+
+func NewDesktop(hcPath string, bundledHost bool) *App {
+	a := New(hcPath)
+	a.guiClient = a.guiClient || bundledHost
 	return a
 }
 
@@ -642,11 +657,14 @@ func (a *App) startContext(parent context.Context) context.Context {
 func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg settingsState, cfgErr error) {
 	a.runCtx = ctx
 	a.applyConfig(cfg, cfgErr)
-	a.loadMobileConfig()
+	if !a.guiClient {
+		a.loadMobileConfig()
+	}
 	_ = a.installLocalDocuments(opened)
 	// From here on, a project or chat load also makes sure each project has
 	// its bot chat and starts the lazy crash recovery for its bot runtime.
-	a.botsLive = true
+	// The GUI client runs neither: its host owns both.
+	a.botsLive = !a.guiClient
 	// A picture stored by a phone upload or a sync fetch must appear in the
 	// frame that is already drawing its placeholder.
 	a.installChatBlobImageHook()
@@ -657,9 +675,13 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 	a.loadChats()
 	// A turn typed before Start installed the run context is still pending;
 	// start the sidecars that can now deliver it.
-	a.startPendingChatOrchestrators()
+	if !a.guiClient {
+		a.startPendingChatOrchestrators()
+	}
 	a.startHCClient(ctx)
-	a.startMobileIfEnabled()
+	if !a.guiClient {
+		a.startMobileIfEnabled()
+	}
 	a.startPower()
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
@@ -755,7 +777,7 @@ func (a *App) startHCClient(ctx context.Context) {
 	})
 	a.hc = client
 	a.workflows.Close()
-	if a.localDocs != nil {
+	if !a.guiClient && a.localDocs != nil {
 		root, err := workflowDirForDocs(a.localDocs.Dir())
 		if err != nil {
 			a.notify("编排目录不可用："+err.Error(), true)
@@ -1384,6 +1406,9 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	}
 	if chat.sending {
 		return false, "上一条消息还在处理，稍后再发送"
+	}
+	if a.guiClient && (a.localDocs == nil || a.chatHostID(chat) == "") {
+		return false, "等待工作区连接后再发送"
 	}
 	if a.chatIsRemote(chat) {
 		// The bound host executes this chat. A draft with text or pictures

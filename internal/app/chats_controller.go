@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -540,7 +541,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	// Upgrade from the single-chat settings: only the default chat made
 	// from an empty document inherits selected_project. A chat already in
 	// the document keeps its own (possibly empty) binding.
-	if emptyDoc && c.meta.ProjectID == "" && legacyProject != "" {
+	if !a.guiClient && emptyDoc && c.meta.ProjectID == "" && legacyProject != "" {
 		c.meta.ProjectID = legacyProject
 		a.selectedProjectID = legacyProject
 		// The project's host now owns this chat; bind before the row is
@@ -550,7 +551,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	}
 	// A project chosen while loading may have made another chat active.
 	// The legacy session belongs only to the original startup chat.
-	if initial := a.chatByID(a.startupChatID); emptyDoc && initial != nil &&
+	if initial := a.chatByID(a.startupChatID); !a.guiClient && emptyDoc && initial != nil &&
 		initial.meta.SessionID == "" && a.restoreSessionID != "" {
 		initial.meta.SessionID = a.restoreSessionID
 		// That conversation predates automatic titles: adopting it must not
@@ -620,7 +621,7 @@ func (a *App) saveChats() {
 	held := false
 	kept := chats[:0]
 	for _, meta := range chats {
-		if c := a.chatByID(meta.ID); c != nil && c.migrationHold {
+		if c := a.chatByID(meta.ID); c != nil && (c.migrationHold || a.guiClient && c.placeholder) {
 			held = true
 			continue
 		}
@@ -795,17 +796,46 @@ func (a *App) newChat() {
 	if a.stopping {
 		return
 	}
-	if len(a.remoteHostStates()) == 0 {
-		a.newChatWithHost("", a.localDeviceID())
-		return
+	options := a.newChatHostOptions()
+	switch len(options) {
+	case 0:
+		a.notify("正在连接本机 host", true)
+	case 1:
+		a.newChatWithHost("", options[0].HostID)
+	default:
+		a.newChatHostPicker = true
 	}
-	a.newChatHostPicker = true
 }
 
 // newChatHostOptions is the picker's list: the default host first, then
 // this machine, then every paired host.
 func (a *App) newChatHostOptions() []chatHostOption {
-	return chatHostOptions(a.defaultChatHostID(), a.localDeviceID(), a.remoteHostStates())
+	return a.chatHostOptions(a.defaultChatHostID())
+}
+
+func (a *App) chatHostOptions(defaultID string) []chatHostOption {
+	states := a.remoteHostStates()
+	localID := a.localExecutionHostID()
+	options := chatHostOptions(defaultID, localID, states)
+	if !a.guiClient {
+		return options
+	}
+	for i, opt := range options {
+		if !opt.Local {
+			continue
+		}
+		if localID == "" {
+			return slices.Delete(options, i, i+1)
+		}
+		for _, state := range states {
+			if state.HostID == localID {
+				options[i].Online = state.Connected
+				return options
+			}
+		}
+		options[i].Online = false
+	}
+	return options
 }
 
 // chooseNewChatHost creates the projectless chat on the chosen host. An
@@ -847,6 +877,10 @@ func (a *App) newChatWithHost(projectID, hostID string) {
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), projectID)
 	a.bindNewChatHost(c, projectID, hostID)
+	if a.guiClient && (a.localDocs == nil || c.meta.HostID == "") {
+		a.notify("等待工作区连接后再创建会话", true)
+		return
+	}
 	a.openNewChat(c)
 }
 
@@ -930,7 +964,7 @@ func (a *App) rebindProjectHost(projectID, hostID string) {
 func (a *App) rebindHostID(hostID string) string {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
-		return a.localDeviceID()
+		return a.localExecutionHostID()
 	}
 	return hostID
 }
@@ -974,7 +1008,7 @@ func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 func (a *App) chatHostChanged(before, after string) bool {
 	before = strings.TrimSpace(before)
 	if before == "" {
-		before = a.localDeviceID()
+		before = a.localExecutionHostID()
 	}
 	return before != strings.TrimSpace(after)
 }
@@ -993,8 +1027,9 @@ func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
 		if a.localDocs != nil {
 			hostID, name = a.localDocs.ChatHostBinding(projectID)
 		}
-		if hostID == "" {
-			hostID = a.localDeviceID()
+		if hostID == "" || a.guiClient && hostID == a.localDeviceID() {
+			hostID = a.localExecutionHostID()
+			name = a.hostDisplayName(hostID)
 		}
 	case hostID == "":
 		hostID = a.defaultChatHostID()
@@ -1012,7 +1047,7 @@ func (a *App) chatIsRemote(c *chatState) bool {
 		return false
 	}
 	hostID := strings.TrimSpace(c.meta.HostID)
-	return hostID != "" && hostID != a.localDeviceID()
+	return a.guiClient || hostID != "" && hostID != a.localDeviceID()
 }
 
 // localDeviceID is this install's host id; empty when the document service
@@ -1063,12 +1098,12 @@ func (a *App) defaultChatHostID() string {
 		}
 	}
 	if newest != nil {
-		return newest.meta.HostID
+		return a.chatHostID(newest)
 	}
-	if a.lastNewChatHostID != "" {
-		return a.lastNewChatHostID
+	if id := a.lastNewChatHostID; id != "" && (!a.guiClient || id != a.localDeviceID()) {
+		return id
 	}
-	return a.localDeviceID()
+	return a.localExecutionHostID()
 }
 
 // deleteChat closes one chat's sidecar and removes its metadata. Workers
@@ -1266,6 +1301,13 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
 	if c == nil || (strings.TrimSpace(text) == "" && len(images) == 0) {
 		return
+	}
+	if a.guiClient && (c.meta.HostID == "" || c.meta.HostID == a.localDeviceID()) {
+		a.bindNewChatHost(c, c.meta.ProjectID, a.localExecutionHostID())
+		if c.meta.HostID == "" {
+			a.notify("正在连接本机 host", true)
+			return
+		}
 	}
 	c.noteUsed()
 	// A host turn is a continuation too: the chat returns to the visible

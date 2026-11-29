@@ -557,6 +557,9 @@ type mobilePairingState struct {
 // a listen failure inline (spec 8.4). It is a ruling recorded in the
 // ledger: unlike Backend calls, this is a user action, not connection I/O.
 func (a *App) startMobile() error {
+	if err := a.guiHostOwned(); err != nil {
+		return err
+	}
 	err := a.mobileHost.Start()
 	a.syncPowerAwake()
 	return err
@@ -571,18 +574,54 @@ func (a *App) stopMobile() {
 }
 
 func (a *App) setMobileEnabled(on bool) error {
+	if a.guiClient {
+		return a.changeLocalMobile(remote.LocalMobileRequest{Action: "enabled", Enabled: &on}, func(msg string) {
+			a.settingsForm.mobileErr = msg
+		})
+	}
 	err := a.mobileHost.SetEnabled(on)
 	a.syncPowerAwake()
 	return err
 }
 
-func (a *App) setMobilePort(port int) error { return a.mobileHost.SetPort(port) }
+func (a *App) setMobilePort(port int) error {
+	if a.guiClient {
+		if err := validateMobilePort(port); err != nil {
+			return err
+		}
+		return a.changeLocalMobile(remote.LocalMobileRequest{Action: "port", Port: port}, func(msg string) {
+			a.settingsForm.mobileErr = msg
+		})
+	}
+	return a.mobileHost.SetPort(port)
+}
 
-func (a *App) setMobileRelayURL(raw string) error { return a.mobileHost.SetRelayURL(raw) }
+func (a *App) setMobileRelayURL(raw string) error {
+	if a.guiClient {
+		return a.changeLocalMobile(remote.LocalMobileRequest{Action: "relay.url", URL: raw}, func(msg string) {
+			a.settingsForm.mobileRelayErr = msg
+		})
+	}
+	return a.mobileHost.SetRelayURL(raw)
+}
 
-func (a *App) setMobileRelayEnabled(on bool) error { return a.mobileHost.SetRelayEnabled(on) }
+func (a *App) setMobileRelayEnabled(on bool) error {
+	if a.guiClient {
+		return a.changeLocalMobile(remote.LocalMobileRequest{Action: "relay.enabled", Enabled: &on}, func(msg string) {
+			a.settingsForm.mobileRelayErr = msg
+		})
+	}
+	return a.mobileHost.SetRelayEnabled(on)
+}
 
-func (a *App) regenerateMobileRelayRoom() error { return a.mobileHost.RegenerateRelayRoom() }
+func (a *App) regenerateMobileRelayRoom() error {
+	if a.guiClient {
+		return a.changeLocalMobile(remote.LocalMobileRequest{Action: "relay.regenerate"}, func(msg string) {
+			a.settingsForm.mobileRelayErr = msg
+		})
+	}
+	return a.mobileHost.RegenerateRelayRoom()
+}
 
 func (a *App) mobileNotice(text string, isError bool) { a.mobileHost.Notice(text, isError) }
 
@@ -591,9 +630,19 @@ func (a *App) startMobileIfEnabled() {
 	a.syncPowerAwake()
 }
 
-func (a *App) mobileListening() bool { return a.mobileHost.Listening() }
+func (a *App) mobileListening() bool {
+	if a.guiClient {
+		return a.localMobile.state.Listening
+	}
+	return a.mobileHost.Listening()
+}
 
-func (a *App) mobileConnectedCount() int { return a.mobileHost.ConnectedCount() }
+func (a *App) mobileConnectedCount() int {
+	if a.guiClient {
+		return a.localMobile.state.Connected
+	}
+	return a.mobileHost.ConnectedCount()
+}
 
 func (a *App) syncMobileLastSeen() bool { return a.mobileHost.SyncLastSeen() }
 
@@ -634,6 +683,17 @@ func (a *App) openMobilePairing() {
 	}
 	p.resetOpen = false
 	p.err = ""
+	if a.guiClient {
+		p.uri = ""
+		p.clearQR()
+		devices := a.localMobile.state.Devices
+		if a.mobileListening() && len(devices) > 0 {
+			_ = a.requestLocalPairing(remote.LocalMobileRequest{Action: "pair", DeviceID: devices[len(devices)-1].ID})
+		} else {
+			a.refreshLocalMobile()
+		}
+		return
+	}
 	a.pruneExpiredMobileDevices()
 	if a.mobileHost.Server == nil {
 		p.err = "先启用移动端连接"
@@ -649,12 +709,19 @@ func (a *App) openMobilePairing() {
 
 var pendingPairingExpired = mobilehost.PendingPairingExpired
 
-func (a *App) pruneExpiredMobileDevices() { a.mobileHost.PruneExpiredDevices() }
+func (a *App) pruneExpiredMobileDevices() {
+	if !a.guiClient {
+		a.mobileHost.PruneExpiredDevices()
+	}
+}
 
 // newMobileDevice creates the device that the current QR will pair. The
 // device record exists on the server before the phone connects, so the PSK
 // in the URI is already trusted.
 func (a *App) newMobileDevice() error {
+	if a.guiClient {
+		return a.requestLocalPairing(remote.LocalMobileRequest{Action: "pair", Name: a.mobilePairing.deviceName})
+	}
 	name := strings.TrimSpace(a.mobilePairing.deviceName)
 	if name == "" {
 		name = "iPhone"
@@ -739,6 +806,9 @@ func (a *App) mobilePairingDevice(id string) (remote.Device, bool) {
 // removeMobileDevice forgets one paired phone; SetDevices closes its live
 // connections immediately.
 func (a *App) removeMobileDevice(id string) error {
+	if a.guiClient {
+		return a.requestLocalPairing(remote.LocalMobileRequest{Action: "remove", DeviceID: id})
+	}
 	kept := make([]remote.Device, 0, len(a.mobileHost.Config.Devices))
 	for _, d := range a.mobileHost.Config.Devices {
 		if d.ID != id {
@@ -762,6 +832,12 @@ func (a *App) removeMobileDevice(id string) error {
 // resetMobilePairing removes every device. The modal asks for confirmation
 // before calling this.
 func (a *App) resetMobilePairing() {
+	if a.guiClient {
+		if a.requestLocalPairing(remote.LocalMobileRequest{Action: "reset"}) == nil {
+			a.mobilePairing.resetOpen = false
+		}
+		return
+	}
 	a.mobileHost.Config.Devices = []remote.Device{}
 	if a.mobileHost.Server != nil {
 		a.mobileHost.Server.SetDevices(nil)

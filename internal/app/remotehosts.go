@@ -170,7 +170,13 @@ func (a *App) startRemoteHosts() {
 	if a.localDocs == nil || a.remoteHosts != nil {
 		return
 	}
-	mgr := newRemoteHostManager(newRemoteHostRegistry(remoteHostsPath()), a.localDocs, remoteHostManagerConfig{
+	reg := newRemoteHostRegistry(remoteHostsPath())
+	if a.guiClient && a.localHostEndpoint != nil {
+		if err := reg.upsert(localHostRecord(*a.localHostEndpoint, a.localDocs.DeviceID())); err != nil {
+			a.notify("登记本机 host 失败："+err.Error(), true)
+		}
+	}
+	mgr := newRemoteHostManager(reg, a.localDocs, remoteHostManagerConfig{
 		Notice: func(text string, isErr bool) {
 			a.submit(func() { a.notify(text, isErr) })
 		},
@@ -180,6 +186,9 @@ func (a *App) startRemoteHosts() {
 	_ = mgr.start(a.runCtx)
 	a.remoteHosts = mgr
 	a.installRemoteHostsDocHook()
+	if a.guiClient && a.localHostEndpoint == nil && a.runCtx != nil {
+		go a.watchLocalHost(a.runCtx, a.localDocs, mgr)
+	}
 	// A restored active chat bound to a paired host opens its live link
 	// now, without waiting for the person to switch away and back.
 	a.syncRemoteChatLink()

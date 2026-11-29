@@ -40,27 +40,29 @@ type hostRuntime struct {
 	*mobilehost.BotReadBackend
 	mobilehost.StoreBackend
 
-	ctx         context.Context
-	cancel      context.CancelFunc
-	loop        *core.Loop
-	logger      *log.Logger
-	docs        *localstore.Service
-	client      *hc.Client
-	mobile      *mobilehost.Host
-	bot         *mobilehost.BotRuntime
-	workflows   *workflow.Service
-	peers       *mobilehost.PairedHostManager
-	localHost   *host.LocalHost
-	projTerms   *host.HCProjectTerminals
-	botTools    *mobilehost.BotTools
-	projectRows *projectTerminalRows
-	settings    runtimeSettings
-	cwd         string
-	state       hc.State
-	runsMu      sync.RWMutex
-	runs        []core.Run
-	migrating   bool
-	migration   sync.WaitGroup
+	ctx               context.Context
+	cancel            context.CancelFunc
+	loop              *core.Loop
+	logger            *log.Logger
+	docs              *localstore.Service
+	client            *hc.Client
+	mobile            *mobilehost.Host
+	local             *mobilehost.Host
+	localEndpointPath string
+	bot               *mobilehost.BotRuntime
+	workflows         *workflow.Service
+	peers             *mobilehost.PairedHostManager
+	localHost         *host.LocalHost
+	projTerms         *host.HCProjectTerminals
+	botTools          *mobilehost.BotTools
+	projectRows       *projectTerminalRows
+	settings          runtimeSettings
+	cwd               string
+	state             hc.State
+	runsMu            sync.RWMutex
+	runs              []core.Run
+	migrating         bool
+	migration         sync.WaitGroup
 }
 
 func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, mobilehost.State, error) {
@@ -122,7 +124,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		CancelTimer:   r.bot.CancelTimer,
 	})
 	r.peers = mobilehost.NewPairedHostManager(mobilehost.NewHostRegistry(mobilehost.HostsPath()), docs,
-		mobilehost.PairedHostManagerConfig{Notice: r.notice})
+		mobilehost.PairedHostManagerConfig{Notice: r.notice, ReadOnlyRegistry: true})
 	r.StoreBackend.Configure(func() *localstore.Service { return docs }, r.documentChanged)
 	exec := func() host.ExecCaller { return r.client }
 	r.localHost = host.NewServerHost(host.ServerConfig{
@@ -143,13 +145,18 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 	r.mobile.LoadConfig()
 	r.mobile.StartIfEnabled()
 	state := r.mobile.State()
-	if ctx.Err() == nil && !(state.Enabled && state.LastError != "" && !state.Listening) {
+	if ctx.Err() == nil && (os.Getenv("JIJM_MANAGED_DESKTOP") == "1" || !(state.Enabled && state.LastError != "" && !state.Listening)) {
 		_ = r.peers.Start(ctx)
 		r.ChatRuntime.Start()
 		if err := r.bot.Start(); err != nil {
 			r.notice("Bot 运行时启动失败："+err.Error(), true)
 		}
 		r.startHC()
+	}
+	if ctx.Err() == nil {
+		if err := r.startLocalGUI(); err != nil {
+			r.notice("本机 GUI socket 启动失败："+err.Error(), true)
+		}
 	}
 	go r.loop.Run()
 	return r, state, nil
@@ -201,17 +208,28 @@ func (r *hostRuntime) mobileChanged() {
 	if r.mobile != nil {
 		r.mobile.PublishSoon()
 	}
+	if r.local != nil {
+		r.local.WakePublish()
+	}
 }
 
 func (r *hostRuntime) mobileWakePublish() {
 	if r.mobile != nil {
 		r.mobile.WakePublish()
 	}
+	if r.local != nil {
+		r.local.WakePublish()
+	}
 }
 
 func (r *hostRuntime) blobWanted(author string, ids []string) {
 	if srv, ok := r.mobile.Server.(interface{ PushBlobWanted(string, []string) }); ok {
 		srv.PushBlobWanted(author, ids)
+	}
+	if r.local != nil {
+		if srv, ok := r.local.Server.(*remote.Server); ok {
+			srv.PushBlobWanted(author, ids)
+		}
 	}
 }
 
@@ -259,6 +277,7 @@ func (r *hostRuntime) reconcileHC() {
 			return
 		case <-ticker.C:
 		}
+		_ = r.peers.ReloadRegistry()
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 		result, err := r.client.List(ctx)
 		cancel()
@@ -457,6 +476,7 @@ func (r *hostRuntime) stop() {
 		defer close(done)
 		r.mobile.SyncLastSeen()
 		r.mobile.Stop()
+		r.stopLocalGUI()
 		r.ChatRuntime.Stop()
 		r.Terminals.Stop()
 	}) {

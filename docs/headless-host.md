@@ -110,12 +110,17 @@ docs/blobs/          # 图片内容地址存储
 写入 `~/Library/Logs/jijm/mobile.log`（当前两个平台都用这个路径）并镜像到
 stderr。
 
+## macOS 桌面版
+
+安装包内的 `jijm-host` 在首次打开桌面时由当前 macOS 登录会话的 `launchd` 启动。退出 GUI 后，它继续运行。host 继续使用现有的 `docs/`、工作区 ID、会话和手机配对。GUI 使用 `gui-docs/` 保存自己的文档副本，可在暂时离线时查看已同步的历史和排队发消息。
+
+GUI 通过 Unix socket 同步和控制本机 host。两端用内核返回的用户 ID 验证对方身份。聊天、事件和文档同步与远端连接共用协议和处理逻辑，移动端连接的开关、配对、端口与中转设置通过本机 socket 交给 host 处理。调试可用 `JIJM_LOCAL_SOCKET`、`JIJM_LOCAL_ENDPOINT` 和 `JIJM_GUI_DOCS` 分别指定 socket、发现文件及副本位置。打包版 host 日志位于设置目录下的 `host-runtime/host.log`。
+
 ## 作为 VPS host
 
 Linux/VPS 用 systemd 单元 [deploy/jijm-host.service](../deploy/jijm-host.service)
-常驻；macOS 无窗口场景有一个可选的 launchd agent
-[deploy/com.jijm.host.plist](../deploy/com.jijm.host.plist)（GUI 版运行时通常
-已经承担 macOS host 角色）。安装、配对、升级、备份和故障排查见
+常驻。纯无窗口的 Mac 可以使用手动配置的
+[deploy/com.jijm.host.plist](../deploy/com.jijm.host.plist)。安装、配对、升级、备份和故障排查见
 [deploy/README.md](../deploy/README.md)。建议以专用用户运行，并把登录 home
 放在数据目录（`/var/lib/jijm`），让 `claude` CLI 的 `~/.claude` 与文档一起可写；
 单元默认只放开数据目录，agent 需要写的项目目录要另外加进 `ReadWritePaths`。
@@ -143,9 +148,7 @@ Linux/VPS 用 systemd 单元 [deploy/jijm-host.service](../deploy/jijm-host.serv
   重置或重新配对。
 - 手机必须在 LAN/Tailscale 内，或启用 relay。headless 没有 relay 开关：只有
   `mobile.json` 里已经有完整 `relay.url/room/host_key` 时，配对链接才会带 relay。
-- 本地文档目录有进程级文件锁：同一个配置目录不能同时跑 GUI 和 `jijm-host`。
-  第二个进程会打开失败并拒绝保存聊天，`pair` 也会拒绝并提示先退出另一个进程；
-  需要切换时先退出其中一个。
+- 每个文档目录有独占进程锁。打包版 GUI 使用单独的副本目录，可与 `jijm-host` 同时运行。`pair` 命令需要独占 host 的文档目录，运行中的 macOS host 可通过桌面设置配对。
 - 默认端口 47800。端口被占用时 `run` 打印失败原因并以 1 退出；`pair` 不绑定
   端口，所以仍可生成配对链接。端口当前只能在 GUI 设置或 `mobile.json` 里改，
   改后已配对设备要用新链接重新配对。
