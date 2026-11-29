@@ -3,6 +3,7 @@ package bot
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -104,6 +105,46 @@ func (t *Timers) AddFollowUp(chatID string, at time.Time, payload json.RawMessag
 	return t.Add(Timer{ChatID: chatID, FireAt: at, Payload: payload})
 }
 
+func (t *Timers) Upsert(timer Timer) (Timer, error) {
+	if timer.FireAt.IsZero() {
+		return Timer{}, errors.New("bot: timer fire time is required")
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.clock.Now()
+	if timer.ID == "" {
+		timer.ID = eventID("timer", now, runtimeSeq.Add(1))
+	}
+	if timer.EventType == "" {
+		timer.EventType = timerEventType
+	}
+	if timer.CreatedAt.IsZero() {
+		timer.CreatedAt = now
+	}
+	timer = timer.clone()
+	next := make([]Timer, 0, len(t.timers)+1)
+	replaced := false
+	for _, existing := range t.timers {
+		if existing.ID == timer.ID {
+			next = append(next, timer)
+			replaced = true
+			continue
+		}
+		next = append(next, existing)
+	}
+	if !replaced {
+		next = append(next, timer)
+	}
+	old := t.timers
+	t.timers = next
+	t.sortLocked()
+	if err := t.saveLocked(); err != nil {
+		t.timers = old
+		return Timer{}, err
+	}
+	return timer.clone(), nil
+}
+
 // Cancel removes a timer. It reports whether the timer existed.
 func (t *Timers) Cancel(id string) (bool, error) {
 	t.mu.Lock()
@@ -186,7 +227,7 @@ func (t *Timers) FireDue(now time.Time, in *Inbox) ([]Timer, error) {
 			ChatID:    timer.ChatID,
 			Payload:   payload,
 			At:        now,
-			DedupeKey: "timer:" + timer.ID,
+			DedupeKey: fmt.Sprintf("timer:%s:%d", timer.ID, timer.FireAt.UnixNano()),
 			State:     "due",
 		}
 		if _, _, err := in.Append(event); err != nil {

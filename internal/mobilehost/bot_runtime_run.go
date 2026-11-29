@@ -2,6 +2,7 @@ package mobilehost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -93,6 +94,30 @@ func (r *BotRuntime) runtimeFor(projectID, botID string) (*core.BotRuntime, erro
 	}
 	r.runtimes[key] = rt
 	return rt, nil
+}
+
+func (r *BotRuntime) UpsertTimer(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error {
+	rt, err := r.runtimeFor(projectID, botID)
+	if err != nil {
+		return err
+	}
+	_, err = rt.Engine().Timers().Upsert(bot.Timer{
+		ID:        timerID,
+		ChatID:    chatID,
+		EventType: eventType,
+		FireAt:    at,
+		Payload:   payload,
+	})
+	return err
+}
+
+func (r *BotRuntime) CancelTimer(projectID, botID, timerID string) error {
+	rt, err := r.runtimeFor(projectID, botID)
+	if err != nil {
+		return err
+	}
+	_, err = rt.Engine().Timers().Cancel(timerID)
+	return err
 }
 
 func (r *BotRuntime) turn(ctx context.Context, snap core.BotRunSnapshot, text string) (core.BotTurnResult, error) {

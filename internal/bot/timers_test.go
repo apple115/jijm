@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -55,8 +56,8 @@ func TestFollowUpTimerFiresIntoInbox(t *testing.T) {
 	if event.Type != timerEventType || event.ChatID != "c1" || event.State != "due" {
 		t.Fatalf("timer event = %+v", event)
 	}
-	if event.DedupeKey != "timer:"+timer.ID {
-		t.Fatalf("timer event dedupe key = %q", event.DedupeKey)
+	if want := fmt.Sprintf("timer:%s:%d", timer.ID, timer.FireAt.UnixNano()); event.DedupeKey != want {
+		t.Fatalf("timer event dedupe key = %q, want %q", event.DedupeKey, want)
 	}
 	var payload timerEventPayload
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
@@ -76,6 +77,87 @@ func TestFollowUpTimerFiresIntoInbox(t *testing.T) {
 	}
 	if len(reopened.Timers().All()) != 0 {
 		t.Fatalf("timers after restart = %+v", reopened.Timers().All())
+	}
+}
+
+func TestTimerUpsertReplacesThePendingWake(t *testing.T) {
+	root := t.TempDir()
+	clock := newFakeClock(testNow)
+	engine, err := Open(root, nil, WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Timers().Upsert(Timer{
+		ID: "wake-c1", ChatID: "c1", FireAt: testNow.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Timers().Upsert(Timer{
+		ID: "goal-g1", ChatID: "c2", FireAt: testNow.Add(3 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Timers().Upsert(Timer{
+		ID: "wake-c1", ChatID: "c1", FireAt: testNow.Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	timers := engine.Timers().All()
+	if len(timers) != 2 {
+		t.Fatalf("timers after upsert = %+v", timers)
+	}
+	byID := map[string]Timer{}
+	for _, timer := range timers {
+		byID[timer.ID] = timer
+	}
+	if !byID["wake-c1"].FireAt.Equal(testNow.Add(10*time.Minute)) || !byID["goal-g1"].FireAt.Equal(testNow.Add(3*time.Minute)) {
+		t.Fatalf("timers after upsert = %+v", timers)
+	}
+	if due := engine.Due(testNow.Add(8 * time.Minute)); len(due) != 1 || due[0].ID != "goal-g1" {
+		t.Fatalf("old fire time still due = %+v", due)
+	}
+}
+
+func TestSameTimerIDFiresAgainAfterUpsert(t *testing.T) {
+	root := t.TempDir()
+	clock := newFakeClock(testNow)
+	runner := &recordingRunner{}
+	engine, err := Open(root, runner, WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Timers().Upsert(Timer{
+		ID: "wake-c1", ChatID: "c1", FireAt: testNow.Add(5 * time.Minute),
+		Payload: []byte(`{"reason":"first"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(5 * time.Minute)
+	result, err := engine.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Ran || result.TimersFired != 1 {
+		t.Fatalf("first firing = %+v", result)
+	}
+
+	if _, err := engine.Timers().Upsert(Timer{
+		ID: "wake-c1", ChatID: "c1", FireAt: clock.Now().Add(5 * time.Minute),
+		Payload: []byte(`{"reason":"second"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(5 * time.Minute)
+	result, err = engine.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Ran || result.TimersFired != 1 {
+		t.Fatalf("second firing = %+v", result)
+	}
+	if runner.count() != 2 {
+		t.Fatalf("runs = %d, want 2", runner.count())
 	}
 }
 

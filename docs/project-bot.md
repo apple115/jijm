@@ -236,7 +236,8 @@ bot 的手不多，但每只都必须准。工具集刻意做小，是因为每�
 | `remember` | 写一条记忆（显式） | 只能写本 bot 可写的 scope；不写能查到的状态 |
 | `history_search` | 搜索 bot 自己 chat 的原始历史：关键词、时间范围、chat 过滤，返回带 citation 的片段 | 只读，只限本项目、只限 bot 自己的 chat；只给片段，下钻原文用 `chat_read` |
 | `memory_search` | 检索 curated memory：条目正文与索引 | 只读；跨项目只允许 global scope |
-| `goal_update` | 新建或更新 Goal 的状态、计划、进度、关联 chat 或 run | 只限本项目；完成状态需要一次汇报作为依据 |
+| `goal_update` | 新建或更新 Goal 的状态、计划、进度、关联 chat 或 run | 只限本项目；完成状态需要一次汇报作为依据；active 且有未完成 plan step 时自动续一次 `goal.check` |
+| `wait` | 安排一次未来的自我唤醒：`in_minutes`（1–1440）、`reason`，可选 `chat_id`；到期后以 `timer.follow_up` 事件回到下一轮 | 同一 chat 只保留一个待唤醒，后一次替换前一次；timer 落盘，应用关闭时下次启动补跑 |
 
 问「上次」「为什么」「以前怎么做的」，默认先用 `history_search`，再用 `chat_read` 下钻，不要先读 curated 摘要：摘要只是原文的指针，先把原文读到手，再决定要不要相信那份总结。
 
@@ -283,6 +284,8 @@ sequenceDiagram
 ```
 
 **主动消息。** bot 的每一次主动开口都要有理由和归因：它由哪个项目、哪个 chat、哪个事件触发。出站统一进 outbox，由 dispatcher 合并同类消息、限制频率、按 `proactive_level` 过滤。v1 默认 `quiet`：只在「等你」「异常」和用户自己要求的汇报时说话；普通的「已完成」只在看板上变一下，不发消息。
+
+**自我唤醒。** bot 用 `wait` 安排下一次 run：timer 落盘，到期后由 30 秒 reconcile 转成 `timer.follow_up` 事件；应用关闭时不会跑，下次启动补跑。Goal 的 `plan` 有未完成 step 且状态为 active 时，`goal_update` 自动续一个 `goal.check` timer（30 分钟），完成、暂停或丢弃时取消。每次 run 都必须留下一个下一步：汇报、`wait`、`chat_watch` 或「等你」，不允许无下一步结束。
 
 ## 7. 架构落点
 

@@ -54,6 +54,9 @@ func TestHostRuntimeWiresBotToolsAndPrompt(t *testing.T) {
 	if _, err := rt.botTools.Handle(ctx, botChat.ID, "project_board", nil); err != nil {
 		t.Fatalf("project_board: %v", err)
 	}
+	if _, err := rt.botTools.Handle(ctx, botChat.ID, "wait", json.RawMessage(`{"in_minutes":10,"reason":"check the build"}`)); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
 
 	createdRaw, err := rt.botTools.Handle(ctx, botChat.ID, "chat_new", json.RawMessage(`{"title":"Work","message":"hello"}`))
 	if err != nil {

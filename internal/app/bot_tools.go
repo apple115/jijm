@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"jijm/internal/bot"
 	"jijm/internal/host"
 	"jijm/internal/memory"
 )
@@ -34,6 +35,7 @@ const (
 	BotOpMemorySearch  = "memory_search"
 	BotOpGoalUpdate    = "goal_update"
 	BotOpTerminalRead  = "terminal_read"
+	BotOpWait          = "wait"
 )
 
 // Tool limits. They mirror the sidecar schemas and are enforced again here:
@@ -49,6 +51,11 @@ const (
 	botToolMemoryMaxLimit       = 100
 	botToolMessageMaxRunes      = 4000
 	botToolQueryTimeout         = 15 * time.Second
+	botToolWaitMinMinutes       = 1
+	botToolWaitMaxMinutes       = 24 * 60
+	botToolWaitReasonRunes      = 500
+	botGoalCheckEvery           = 30 * time.Minute
+	botGoalCheckEvent           = "goal.check"
 )
 
 // Errors a bot tool call can name. They are sentinels so the frame handler can
@@ -136,6 +143,8 @@ func (a *App) handleBotToolImages(botChatID, op string, args json.RawMessage, im
 		return a.botToolGoalUpdate(scope, args)
 	case BotOpTerminalRead:
 		return a.botToolTerminalRead(scope, args)
+	case BotOpWait:
+		return a.botToolWait(scope, args)
 	}
 	return nil, fmt.Errorf("%w: %q", ErrBotToolUnknownOp, op)
 }
@@ -1427,6 +1436,78 @@ func (a *App) botToolChatWatch(scope botToolScope, raw json.RawMessage) (any, er
 	return result, nil
 }
 
+type botToolWaitArgs struct {
+	InMinutes int    `json:"in_minutes"`
+	Reason    string `json:"reason"`
+	ChatID    string `json:"chat_id,omitempty"`
+}
+
+type botToolWaitResult struct {
+	TimerID   string `json:"timer_id"`
+	ChatID    string `json:"chat_id"`
+	FireAt    string `json:"fire_at"`
+	InMinutes int    `json:"in_minutes"`
+}
+
+func parseBotToolWaitArgs(raw json.RawMessage) (botToolWaitArgs, error) {
+	var args botToolWaitArgs
+	if err := decodeBotToolArgs(raw, &args); err != nil {
+		return botToolWaitArgs{}, err
+	}
+	if args.InMinutes < botToolWaitMinMinutes || args.InMinutes > botToolWaitMaxMinutes {
+		return botToolWaitArgs{}, fmt.Errorf("%w: in_minutes must be between %d and %d",
+			ErrBotToolPolicy, botToolWaitMinMinutes, botToolWaitMaxMinutes)
+	}
+	args.ChatID = strings.TrimSpace(args.ChatID)
+	args.Reason = strings.TrimSpace(args.Reason)
+	if args.Reason == "" {
+		return botToolWaitArgs{}, fmt.Errorf("%w: reason is required", ErrBotToolPolicy)
+	}
+	if runes := []rune(args.Reason); len(runes) > botToolWaitReasonRunes {
+		args.Reason = string(runes[:botToolWaitReasonRunes])
+	}
+	return args, nil
+}
+
+func (a *App) botToolWait(scope botToolScope, raw json.RawMessage) (any, error) {
+	args, err := parseBotToolWaitArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	target := scope.BotChatID
+	if args.ChatID != "" {
+		c, err := a.botToolChat(scope, args.ChatID)
+		if err != nil {
+			return nil, err
+		}
+		target = c.meta.ID
+	}
+	rt, err := a.botRuntimeFor(scope.ProjectID, scope.BotID)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(map[string]string{"kind": "wait", "reason": args.Reason})
+	if err != nil {
+		return nil, err
+	}
+	at := time.Now().Add(time.Duration(args.InMinutes) * time.Minute)
+	timer, err := rt.Engine().Timers().Upsert(bot.Timer{
+		ID:      "wake-" + target,
+		ChatID:  target,
+		FireAt:  at,
+		Payload: payload,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return botToolWaitResult{
+		TimerID:   timer.ID,
+		ChatID:    timer.ChatID,
+		FireAt:    botToolTime(timer.FireAt),
+		InMinutes: args.InMinutes,
+	}, nil
+}
+
 // --- remember --------------------------------------------------------------
 
 // botToolRememberArgs is the decoded remember argument object.
@@ -1944,6 +2025,7 @@ type botToolGoalResult struct {
 	Created     string            `json:"created"`
 	Updated     string            `json:"updated"`
 	CreatedNew  bool              `json:"created_new"`
+	NextCheck   string            `json:"next_check,omitempty"`
 }
 
 // parseBotToolGoalArgs decodes goal_update.
@@ -2106,6 +2188,7 @@ func (a *App) botToolGoalUpdate(scope botToolScope, raw json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
+	nextCheck, _ := a.syncBotGoalCheck(scope, saved, now)
 	out := botToolGoalResult{
 		GoalID:      saved.ID,
 		ProjectID:   saved.ProjectID,
@@ -2126,5 +2209,41 @@ func (a *App) botToolGoalUpdate(scope botToolScope, raw json.RawMessage) (any, e
 	for _, progress := range saved.Progress {
 		out.Progress = append(out.Progress, progress.Conclusion)
 	}
+	if !nextCheck.IsZero() {
+		out.NextCheck = botToolTime(nextCheck)
+	}
 	return out, nil
+}
+
+func (a *App) syncBotGoalCheck(scope botToolScope, goal memory.Goal, now time.Time) (time.Time, error) {
+	id := "goal-" + goal.ID
+	rt, err := a.botRuntimeFor(scope.ProjectID, scope.BotID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !goal.IsActive() || len(goal.OpenSteps()) == 0 {
+		if _, err := rt.Engine().Timers().Cancel(id); err != nil {
+			return time.Time{}, err
+		}
+		return time.Time{}, nil
+	}
+	payload, err := json.Marshal(map[string]string{
+		"kind":    "goal",
+		"goal_id": goal.ID,
+		"title":   goal.Title,
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	timer, err := rt.Engine().Timers().Upsert(bot.Timer{
+		ID:        id,
+		ChatID:    scope.BotChatID,
+		EventType: botGoalCheckEvent,
+		FireAt:    now.Add(botGoalCheckEvery),
+		Payload:   payload,
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	return timer.FireAt, nil
 }

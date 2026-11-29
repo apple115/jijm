@@ -378,6 +378,139 @@ func TestBotToolsRemembersRealProjectMemory(t *testing.T) {
 	}
 }
 
+func TestBotToolsWaitSchedulesAndReplaces(t *testing.T) {
+	type timerCall struct {
+		projectID string
+		botID     string
+		chatID    string
+		timerID   string
+		eventType string
+		at        time.Time
+		payload   json.RawMessage
+	}
+	var upserts []timerCall
+	var cancels []string
+	f := newBotToolsFixture(t, func(cfg *BotToolConfig) {
+		cfg.UpsertTimer = func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error {
+			upserts = append(upserts, timerCall{projectID, botID, chatID, timerID, eventType, at, payload})
+			return nil
+		}
+		cfg.CancelTimer = func(projectID, botID, timerID string) error {
+			cancels = append(cancels, projectID+"/"+botID+"/"+timerID)
+			return nil
+		}
+	})
+
+	raw, err := f.handle("wait", map[string]any{"in_minutes": 10, "reason": "回来看 CI"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := raw.(botToolWaitResult)
+	if result.TimerID != "wake-"+botToolsBotChatID || result.ChatID != botToolsBotChatID || result.InMinutes != 10 {
+		t.Fatalf("wait result = %+v", result)
+	}
+	if len(upserts) != 1 || upserts[0].timerID != result.TimerID ||
+		upserts[0].projectID != botToolsProjectID || upserts[0].botID != botToolsProjectID ||
+		upserts[0].chatID != botToolsBotChatID || upserts[0].eventType != "" {
+		t.Fatalf("upserts = %+v", upserts)
+	}
+	if d := upserts[0].at.Sub(time.Now()); d < 9*time.Minute || d > 11*time.Minute {
+		t.Fatalf("fire time is %v away", d)
+	}
+	if !strings.Contains(string(upserts[0].payload), "回来看 CI") {
+		t.Fatalf("payload = %s", upserts[0].payload)
+	}
+
+	if _, err := f.handle("wait", map[string]any{"in_minutes": 5, "reason": "再看", "chat_id": botToolsWorkChatID}); err != nil {
+		t.Fatal(err)
+	}
+	if len(upserts) != 2 || upserts[1].timerID != "wake-"+botToolsWorkChatID || upserts[1].chatID != botToolsWorkChatID {
+		t.Fatalf("upserts after work wait = %+v", upserts)
+	}
+	if _, err := f.handle("wait", map[string]any{"in_minutes": 20, "reason": "再看一次"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(upserts) != 3 || upserts[2].timerID != "wake-"+botToolsBotChatID || upserts[2].chatID != botToolsBotChatID {
+		t.Fatalf("upserts after replacing wait = %+v", upserts)
+	}
+	if _, err := f.handle("wait", map[string]any{"in_minutes": 5, "reason": "越界", "chat_id": botToolsOtherChatID}); !errors.Is(err, ErrBotToolScope) {
+		t.Fatalf("foreign chat err = %v, want ErrBotToolScope", err)
+	}
+	if _, err := f.handle("wait", map[string]any{"in_minutes": 0, "reason": "太短"}); !errors.Is(err, ErrBotToolPolicy) {
+		t.Fatalf("zero minutes err = %v, want ErrBotToolPolicy", err)
+	}
+	if _, err := f.handle("wait", map[string]any{"in_minutes": 5}); !errors.Is(err, ErrBotToolPolicy) {
+		t.Fatalf("missing reason err = %v, want ErrBotToolPolicy", err)
+	}
+	if len(cancels) != 0 {
+		t.Fatalf("unexpected cancels = %v", cancels)
+	}
+}
+
+func TestBotToolsGoalUpdateSchedulesAndCancelsCheck(t *testing.T) {
+	var upserts []string
+	var cancels []string
+	f := newBotToolsFixture(t, func(cfg *BotToolConfig) {
+		cfg.UpsertTimer = func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error {
+			upserts = append(upserts, timerID+"|"+eventType+"|"+string(payload))
+			return nil
+		}
+		cfg.CancelTimer = func(projectID, botID, timerID string) error {
+			cancels = append(cancels, timerID)
+			return nil
+		}
+	})
+
+	raw, err := f.handle(botOpGoalUpdate, map[string]any{
+		"title": "Ship auth",
+		"plan":  []map[string]any{{"text": "write tests"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := raw.(botToolGoalResult)
+	if len(upserts) != 1 || !strings.HasPrefix(upserts[0], "goal-"+created.GoalID+"|goal.check|") ||
+		!strings.Contains(upserts[0], created.GoalID) {
+		t.Fatalf("upserts after active goal = %v", upserts)
+	}
+	if created.NextCheck == "" {
+		t.Fatalf("goal result has no next_check: %+v", created)
+	}
+
+	if _, err := f.handle(botOpGoalUpdate, map[string]any{
+		"goal_id": created.GoalID, "status": "done", "progress": "tests pass",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(cancels) != 1 || cancels[0] != "goal-"+created.GoalID {
+		t.Fatalf("cancels after done = %v", cancels)
+	}
+}
+
+func TestBotRuntimeUpsertAndCancelTimer(t *testing.T) {
+	f := newBotToolsFixture(t, nil)
+	br := NewBotRuntime(BotRuntimeConfig{Docs: f.docs})
+	at := time.Now().Add(10 * time.Minute).Round(time.Second)
+	if err := br.UpsertTimer(botToolsProjectID, botToolsProjectID, botToolsBotChatID, "wake-x", "", at, json.RawMessage(`{"reason":"x"}`)); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := br.runtimeFor(botToolsProjectID, botToolsProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timers := rt.Engine().Timers().All()
+	if len(timers) != 1 || timers[0].ID != "wake-x" || timers[0].ChatID != botToolsBotChatID ||
+		!timers[0].FireAt.Equal(at) || timers[0].EventType != "timer.follow_up" {
+		t.Fatalf("timers = %+v", timers)
+	}
+	if err := br.CancelTimer(botToolsProjectID, botToolsProjectID, "wake-x"); err != nil {
+		t.Fatal(err)
+	}
+	if timers = rt.Engine().Timers().All(); len(timers) != 0 {
+		t.Fatalf("timers after cancel = %+v", timers)
+	}
+}
+
 func TestBotToolsGoalUpdatePersistsPerBot(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
 	raw, err := f.handle(botOpGoalUpdate, map[string]any{"title": "Ship auth", "plan": []map[string]any{{"text": "write tests", "done": false}}})

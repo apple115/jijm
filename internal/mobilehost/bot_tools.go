@@ -41,6 +41,7 @@ const (
 	botOpMemorySearch  = "memory_search"
 	botOpGoalUpdate    = "goal_update"
 	botOpTerminalRead  = "terminal_read"
+	botOpWait          = "wait"
 )
 
 const (
@@ -55,6 +56,11 @@ const (
 	botToolMaxImages            = 8
 	botToolMaxImagesBytes       = 10 << 20
 	botToolChatTitleRunes       = 64
+	botToolWaitMinMinutes       = 1
+	botToolWaitMaxMinutes       = 24 * 60
+	botToolWaitReasonRunes      = 500
+	botGoalCheckEvery           = 30 * time.Minute
+	botGoalCheckEvent           = "goal.check"
 )
 
 var (
@@ -81,6 +87,8 @@ type BotToolConfig struct {
 	Memory        func() (*memory.Store, error)
 	Now           func() time.Time
 	Stopping      func() bool
+	UpsertTimer   func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error
+	CancelTimer   func(projectID, botID, timerID string) error
 }
 
 type BotTools struct {
@@ -145,6 +153,8 @@ func (t *BotTools) Handle(ctx context.Context, botChatID, op string, args json.R
 		return t.goalUpdate(scope, args)
 	case botOpTerminalRead:
 		return t.terminalRead(ctx, scope, args)
+	case botOpWait:
+		return t.wait(scope, args)
 	}
 	return nil, fmt.Errorf("%w: %q", ErrBotToolUnknownOp, op)
 }
@@ -1471,6 +1481,7 @@ type botToolGoalResult struct {
 	Created     string            `json:"created"`
 	Updated     string            `json:"updated"`
 	CreatedNew  bool              `json:"created_new"`
+	NextCheck   string            `json:"next_check,omitempty"`
 }
 
 func (t *BotTools) goalUpdate(scope botToolScope, raw json.RawMessage) (any, error) {
@@ -1537,6 +1548,7 @@ func (t *BotTools) goalUpdate(scope botToolScope, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
+	nextCheck, _ := t.syncGoalCheck(scope, saved, now)
 	out := botToolGoalResult{
 		GoalID:      saved.ID,
 		ProjectID:   saved.ProjectID,
@@ -1557,7 +1569,38 @@ func (t *BotTools) goalUpdate(scope botToolScope, raw json.RawMessage) (any, err
 	for _, progress := range saved.Progress {
 		out.Progress = append(out.Progress, progress.Conclusion)
 	}
+	if !nextCheck.IsZero() {
+		out.NextCheck = botToolTime(nextCheck)
+	}
 	return out, nil
+}
+
+func (t *BotTools) syncGoalCheck(scope botToolScope, goal memory.Goal, now time.Time) (time.Time, error) {
+	id := "goal-" + goal.ID
+	if !goal.IsActive() || len(goal.OpenSteps()) == 0 {
+		if t.cfg.CancelTimer != nil {
+			if err := t.cfg.CancelTimer(scope.ProjectID, scope.BotID, id); err != nil {
+				return time.Time{}, err
+			}
+		}
+		return time.Time{}, nil
+	}
+	if t.cfg.UpsertTimer == nil {
+		return time.Time{}, nil
+	}
+	payload, err := json.Marshal(map[string]string{
+		"kind":    "goal",
+		"goal_id": goal.ID,
+		"title":   goal.Title,
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	at := now.Add(botGoalCheckEvery)
+	if err := t.cfg.UpsertTimer(scope.ProjectID, scope.BotID, scope.BotChatID, id, botGoalCheckEvent, at, payload); err != nil {
+		return time.Time{}, err
+	}
+	return at, nil
 }
 
 func botToolApplyGoal(goal memory.Goal, args botToolGoalArgs, projectID, source string, now time.Time) (memory.Goal, error) {
@@ -1613,6 +1656,71 @@ func botToolApplyGoal(goal memory.Goal, args botToolGoalArgs, projectID, source 
 		return memory.Goal{}, fmt.Errorf("%w: a new goal needs a title", ErrBotToolPolicy)
 	}
 	return goal, nil
+}
+
+type botToolWaitArgs struct {
+	InMinutes int    `json:"in_minutes"`
+	Reason    string `json:"reason"`
+	ChatID    string `json:"chat_id,omitempty"`
+}
+
+type botToolWaitResult struct {
+	TimerID   string `json:"timer_id"`
+	ChatID    string `json:"chat_id"`
+	FireAt    string `json:"fire_at"`
+	InMinutes int    `json:"in_minutes"`
+}
+
+func parseBotToolWaitArgs(raw json.RawMessage) (botToolWaitArgs, error) {
+	var args botToolWaitArgs
+	if err := decodeBotToolArgs(raw, &args); err != nil {
+		return botToolWaitArgs{}, err
+	}
+	if args.InMinutes < botToolWaitMinMinutes || args.InMinutes > botToolWaitMaxMinutes {
+		return botToolWaitArgs{}, fmt.Errorf("%w: in_minutes must be between %d and %d",
+			ErrBotToolPolicy, botToolWaitMinMinutes, botToolWaitMaxMinutes)
+	}
+	args.ChatID = strings.TrimSpace(args.ChatID)
+	args.Reason = strings.TrimSpace(args.Reason)
+	if args.Reason == "" {
+		return botToolWaitArgs{}, fmt.Errorf("%w: reason is required", ErrBotToolPolicy)
+	}
+	if runes := []rune(args.Reason); len(runes) > botToolWaitReasonRunes {
+		args.Reason = string(runes[:botToolWaitReasonRunes])
+	}
+	return args, nil
+}
+
+func (t *BotTools) wait(scope botToolScope, raw json.RawMessage) (any, error) {
+	args, err := parseBotToolWaitArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	target := scope.BotChatID
+	if args.ChatID != "" {
+		c, err := t.chatInScope(scope, args.ChatID)
+		if err != nil {
+			return nil, err
+		}
+		target = c.ID
+	}
+	if t.cfg.UpsertTimer == nil {
+		return nil, ErrBotToolUnavailable
+	}
+	payload, err := json.Marshal(map[string]string{"kind": "wait", "reason": args.Reason})
+	if err != nil {
+		return nil, err
+	}
+	at := t.now().Add(time.Duration(args.InMinutes) * time.Minute)
+	if err := t.cfg.UpsertTimer(scope.ProjectID, scope.BotID, target, "wake-"+target, "", at, payload); err != nil {
+		return nil, err
+	}
+	return botToolWaitResult{
+		TimerID:   "wake-" + target,
+		ChatID:    target,
+		FireAt:    botToolTime(at),
+		InMinutes: args.InMinutes,
+	}, nil
 }
 
 type botToolTerminalReadResult struct {

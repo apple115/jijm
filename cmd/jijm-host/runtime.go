@@ -118,6 +118,8 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		ReadTerminal:  r.botReadTerminal,
 		WorkChatState: r.botWorkChatState,
 		Stopping:      func() bool { return r.ctx.Err() != nil },
+		UpsertTimer:   r.bot.UpsertTimer,
+		CancelTimer:   r.bot.CancelTimer,
 	})
 	r.peers = mobilehost.NewPairedHostManager(mobilehost.NewHostRegistry(mobilehost.HostsPath()), docs,
 		mobilehost.PairedHostManagerConfig{Notice: r.notice})
