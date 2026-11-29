@@ -676,9 +676,6 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded bool, chats i
 			if m.Item("新建聊天").Disabled(a.stopping).Chosen() {
 				a.newChatForProject(p.ID)
 			}
-			if m.Item("新建聊天（LayerFS Beta）").Disabled(!a.canCreateLayerFSChat(p)).Tooltip("从项目的 Git 基线创建独立工作区").Chosen() {
-				a.newLayerFSChat(p)
-			}
 			if m.Item("新建终端（Shell）").Disabled(a.stopping).Chosen() {
 				state.collapsed[p.ID] = false
 				a.newProjectTerminal(p, nil)
@@ -1061,10 +1058,7 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState, projectHostID strin
 			if m.Item("重命名").Chosen() {
 				a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
 			}
-			if chat.meta.LayerFSProject != "" && m.Item("保存 LayerFS 工作区").Disabled(!a.canSaveLayerFSChat(chat)).Chosen() {
-				a.saveLayerFSChat(chat)
-			}
-			if m.Item("更换 host…").Disabled(chat.meta.LayerFSProject != "").Chosen() {
+			if m.Item("更换 host…").Chosen() {
 				a.openHostRebind(hostRebindChat, chat.meta.ID)
 			}
 			// Archiving is a person's reversible hide. The project's bot
