@@ -892,41 +892,43 @@ private struct ChatFilePage: View {
         let digits = max(2, String(lines.count).count)
         let gutterWidth = CGFloat(digits) * 7.5 + 14
 
-        return ScrollViewReader { proxy in
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { idx, lineText in
-                        let lineNumber = idx + 1
-                        let isHighlighted = lineNumber == clampedLine
-                        HStack(alignment: .top, spacing: 8) {
-                            Text("\(lineNumber)")
-                                .font(Theme.mono(10.5))
-                                .monospacedDigit()
-                                .foregroundStyle(isHighlighted ? Theme.accent : Theme.faint)
-                                .frame(width: gutterWidth, alignment: .trailing)
+        return ScrollView(.horizontal) {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { idx, lineText in
+                            let lineNumber = idx + 1
+                            let isHighlighted = lineNumber == clampedLine
+                            HStack(alignment: .top, spacing: 8) {
+                                Text("\(lineNumber)")
+                                    .font(Theme.mono(10.5))
+                                    .monospacedDigit()
+                                    .foregroundStyle(isHighlighted ? Theme.accent : Theme.faint)
+                                    .frame(width: gutterWidth, alignment: .trailing)
 
-                            Text(lineText.isEmpty ? " " : lineText)
-                                .font(.system(.footnote, design: .monospaced))
-                                .foregroundStyle(Theme.text)
-                                .fixedSize(horizontal: true, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
+                                Text(lineText.isEmpty ? " " : lineText)
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .foregroundStyle(Theme.text)
+                                    .fixedSize(horizontal: true, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 2)
+                            .background(isHighlighted ? Theme.accentSoft : Color.clear)
+                            .id(lineNumber)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 2)
-                        .background(isHighlighted ? Theme.accentSoft : Color.clear)
-                        .id(lineNumber)
                     }
+                    .padding(.vertical, 10)
+                    .accessibilityIdentifier("file.text")
                 }
-                .padding(.vertical, 10)
-                .accessibilityIdentifier("file.text")
-            }
-            .defaultScrollAnchor(.topLeading, for: .alignment)
-            .task(id: "\(text.count)|\(clampedLine ?? 0)") {
-                guard let clampedLine else { return }
-                try? await Task.sleep(for: .milliseconds(40))
-                if !Task.isCancelled {
-                    proxy.scrollTo(clampedLine, anchor: .center)
+                .defaultScrollAnchor(.topLeading, for: .alignment)
+                .task(id: "\(text.count)|\(clampedLine ?? 0)") {
+                    guard let clampedLine else { return }
+                    try? await Task.sleep(for: .milliseconds(40))
+                    if !Task.isCancelled {
+                        proxy.scrollTo(clampedLine, anchor: UnitPoint(x: 0, y: 0.5))
+                    }
                 }
             }
         }
