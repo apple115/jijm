@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/remote"
 )
 
 // writeTestPNG writes a solid picture and returns its path.
@@ -249,6 +251,64 @@ func TestAssistantMessagePreviewsAMachineImage(t *testing.T) {
 	if len(fake.execSpecs) != 1 || fake.execSpecs[0].On != "box" ||
 		!slices.Equal(fake.execSpecs[0].Argv, []string{"base64", path}) {
 		t.Fatalf("image reads = %+v, want one read of %s on box", fake.execSpecs, path)
+	}
+}
+
+func TestRemoteChatAssistantImageLoadsFromTheHost(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	const itemID = "aaaabbbbccccdddd"
+	f.backend.setChatImage(remote.ChatImageResult{MediaType: "image/png", Data: pngBytes(t)})
+	f.backend.setChatSnapshot(remote.ChatSnapshot{Version: 1, Items: []remote.ChatItem{{
+		ID: itemID, Kind: "assistant", Text: "见 ![shot](shots/shot.png)",
+	}}})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.projects = []Project{{
+			ID: remoteGitFilesProjectID, Name: "Work",
+			HostID: f.hostSvc.DeviceID(), Path: "/host/work",
+		}}
+		f.app.projectsLoaded = true
+		f.app.files.rpc = &forbiddenFilesRPC{t: t}
+	})
+	waitFor(t, "the host reply to reach the chat", 10*time.Second, func() bool {
+		reached := false
+		f.ui.do(t, func() {
+			for _, item := range f.app.chat {
+				if item.Text == "见 ![shot](shots/shot.png)" {
+					reached = true
+				}
+			}
+		})
+		return reached
+	})
+
+	var tt *ui.Tester
+	f.ui.do(t, func() { tt = ui.NewTester(f.app.View, 1100, 720) })
+	waitFor(t, "the host picture to render", 10*time.Second, func() bool {
+		var found bool
+		f.ui.do(t, func() {
+			tt.Frame()
+			_, found = tt.Find("image shots/shot.png")
+		})
+		return found
+	})
+	var clickErr error
+	var open bool
+	var src ui.ImageSource
+	f.ui.do(t, func() {
+		clickErr = tt.Click("image shots/shot.png")
+		tt.Frame()
+		open, src = f.app.imagePreview.open, f.app.imagePreview.src
+	})
+	if clickErr != nil {
+		t.Fatal(clickErr)
+	}
+	if !open || src == nil {
+		t.Fatal("the host picture did not open in the preview")
+	}
+	want := []remoteGitFilesImageCall{{ChatID: remoteGitFilesChatID, ItemID: itemID, Index: 0}}
+	if got := f.backend.imageRequests(); !slices.Equal(got, want) {
+		t.Fatalf("chat.image calls = %+v, want %+v", got, want)
 	}
 }
 

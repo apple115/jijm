@@ -516,13 +516,12 @@ func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
 		return
 	}
 	origin := a.messageFileOrigin(item)
-	dirs, remote := []string{origin.Target.Root}, origin.Target.On != "" || origin.Err != ""
 	ui.Row(c).Children(func() {
 		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Gap(8).Children(func() {
 			a.chatMarkdownForChatItem(c, item, origin)
 			a.assistantFileRows(c, item)
 			a.assistantLinkRows(c, item)
-			a.assistantImages(c, item, dirs, remote)
+			a.assistantImages(c, item, origin)
 		})
 	})
 }

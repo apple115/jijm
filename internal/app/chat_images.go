@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,8 +27,9 @@ const (
 	// imageRetryDelay is how long a failed decode is remembered. A worker
 	// writes the file before it mentions it, but a streaming reply can
 	// name a picture mid-write; the next frames retry once it settles.
-	imageRetryDelay  = time.Second
-	chatImageStatTTL = 2 * time.Second
+	imageRetryDelay       = time.Second
+	chatImageStatTTL      = 2 * time.Second
+	remoteImageRetryDelay = 5 * time.Second
 
 	// chatImageCacheMaxEntries and chatImageCacheMaxBytes bound the
 	// decoded pictures kept for chat views. A long conversation can name
@@ -344,18 +347,27 @@ func fitChatImage(src ui.ImageSource, maxW, maxH float32) (float32, float32) {
 	return w * scale, h * scale
 }
 
-// assistantImages draws the pictures a reply names below its Markdown. A
-// path that does not resolve leaves nothing behind. A remote project shows
-// only a glyph and the path, since the file is not on this machine.
-func (a *App) assistantImages(c *ui.Context, item ChatItem, dirs []string, remote bool) {
+// assistantImages draws the pictures a reply names below its Markdown,
+// reading them from the machine the reply ran on. A path that does not
+// resolve leaves nothing behind; a row whose workspace is unknown keeps a
+// glyph instead of guessing a machine.
+func (a *App) assistantImages(c *ui.Context, item ChatItem, origin chatFileOrigin) {
 	t := c.Theme()
-	for _, dest := range a.partsForItem(item).imageDests() {
-		if remote {
+	for index, dest := range a.partsForItem(item).imageDests() {
+		var src ui.ImageSource
+		var path string
+		switch {
+		case origin.Err != "":
 			ui.Icon(c, iconImage).FontSize(20).TextColor(t.TextMuted).
 				Label("image " + dest).Tooltip(dest)
 			continue
+		case isRemoteFilesTarget(origin.Target):
+			src, path = a.loadHostChatImage(item, dest, index)
+		case origin.Target.On != "":
+			src, path = a.loadMachineChatImage(dest, origin)
+		default:
+			src, path = a.loadChatImageDest(dest, []string{origin.Target.Root})
 		}
-		src, path := a.loadChatImageDest(dest, dirs)
 		if src == nil {
 			continue
 		}
@@ -365,6 +377,57 @@ func (a *App) assistantImages(c *ui.Context, item ChatItem, dirs []string, remot
 				Label("image " + path).Tooltip(path)
 		})
 	}
+}
+
+func (a *App) loadMachineChatImage(dest string, origin chatFileOrigin) (ui.ImageSource, string) {
+	paths := imageLinkCandidates(dest, []string{origin.Target.Root})
+	client := a.filesClient()
+	if len(paths) == 0 || client == nil {
+		return nil, ""
+	}
+	on, path := origin.Target.On, paths[0]
+	key := imageLinkCacheKey(on, path)
+	return a.loadRemoteChatImage(key, path, func(ctx context.Context) ([]byte, string) {
+		return readRemoteImage(ctx, client, on, path)
+	})
+}
+
+func (a *App) loadHostChatImage(item ChatItem, dest string, index int) (ui.ImageSource, string) {
+	c, l, itemID := a.active(), a.remoteChatLink(), remoteWireItemID(item)
+	if c == nil || l == nil || itemID == "" {
+		return nil, ""
+	}
+	chatID, key := c.meta.ID, hostChatImageKey(c.meta.HostID, c.meta.ID, itemID, index)
+	return a.loadRemoteChatImage(key, dest, func(ctx context.Context) ([]byte, string) {
+		return fetchHostChatImage(ctx, l, chatID, itemID, index)
+	})
+}
+
+func remoteWireItemID(row ChatItem) string {
+	if row.DocID != "" {
+		return row.DocID
+	}
+	return strings.TrimPrefix(row.ID, remoteRowPrefix)
+}
+
+func hostChatImageKey(hostID, chatID, itemID string, index int) string {
+	return "host:" + hostID + "\x00" + chatID + "\x00" + itemID + "\x00" + strconv.Itoa(index)
+}
+
+func (a *App) loadRemoteChatImage(key, path string, fetch func(context.Context) ([]byte, string)) (ui.ImageSource, string) {
+	if e, ok := a.chatImageCache[key]; ok {
+		switch {
+		case e.err == nil && e.src != nil:
+			a.touchChatImageCache(key)
+			return e.src, path
+		case errors.Is(e.err, errImagePixels):
+			return nil, ""
+		case time.Since(e.at) < remoteImageRetryDelay:
+			return nil, ""
+		}
+	}
+	a.startRemoteChatImageLoad(key, path, fetch)
+	return nil, ""
 }
 
 // toolImage draws the picture a tool row names, below the row. It is

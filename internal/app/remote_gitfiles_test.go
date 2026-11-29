@@ -65,6 +65,16 @@ type remoteGitFilesTestBackend struct {
 
 	saves   []remoteGitFilesSaveCall
 	saveErr error
+
+	imageResult remote.ChatImageResult
+	imageErr    error
+	imageCalls  []remoteGitFilesImageCall
+}
+
+type remoteGitFilesImageCall struct {
+	ChatID string
+	ItemID string
+	Index  int
 }
 
 type remoteGitFilesStatusCall struct {
@@ -566,6 +576,32 @@ func (b *remoteGitFilesTestBackend) listRequests() []remoteGitFilesListCall {
 	b.panelMu.Lock()
 	defer b.panelMu.Unlock()
 	return append([]remoteGitFilesListCall(nil), b.listCalls...)
+}
+
+func (b *remoteGitFilesTestBackend) setChatImage(result remote.ChatImageResult) {
+	b.panelMu.Lock()
+	b.imageResult = result
+	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) ChatImage(chatID, itemID string, index int) (remote.ChatImageResult, error) {
+	b.panelMu.Lock()
+	b.imageCalls = append(b.imageCalls, remoteGitFilesImageCall{ChatID: chatID, ItemID: itemID, Index: index})
+	result, err := b.imageResult, b.imageErr
+	b.panelMu.Unlock()
+	if err != nil {
+		return remote.ChatImageResult{}, err
+	}
+	if len(result.Data) == 0 {
+		return remote.ChatImageResult{}, remote.ErrUnknownImage
+	}
+	return result, nil
+}
+
+func (b *remoteGitFilesTestBackend) imageRequests() []remoteGitFilesImageCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesImageCall(nil), b.imageCalls...)
 }
 
 func (b *remoteGitFilesTestBackend) readRequests() []remoteGitFilesReadCall {

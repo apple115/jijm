@@ -1,10 +1,13 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"time"
+
+	"jijm/internal/remote"
 )
 
 func readChatImageRaw(dest string, dirs []string) (path string, size int64, mod time.Time, data []byte, err error) {
@@ -90,6 +93,54 @@ func chatImageErrReason(err error, remote bool) string {
 	default:
 		return "无法解码图片"
 	}
+}
+
+const remoteChatImageFetchTimeout = 15 * time.Second
+
+func (a *App) startRemoteChatImageLoad(key, label string, fetch func(context.Context) ([]byte, string)) {
+	if a.chatImageLoading[key] {
+		return
+	}
+	if a.chatImageLoading == nil {
+		a.chatImageLoading = make(map[string]bool)
+	}
+	if a.chatImageSem == nil {
+		a.chatImageSem = make(chan struct{}, chatImageDecodeWorkers)
+	}
+	sem := a.chatImageSem
+	a.chatImageLoading[key] = true
+	gen := a.chatImageGen
+	go func() {
+		sem <- struct{}{}
+		ctx, cancel := context.WithTimeout(context.Background(), remoteChatImageFetchTimeout)
+		data, reason := fetch(ctx)
+		cancel()
+		<-sem
+		entry := chatImageEntry{path: label, at: time.Now(), checkedAt: time.Now()}
+		if reason != "" {
+			entry.err = errors.New(reason)
+		} else {
+			entry.src, entry.err = decodePicture(data)
+			entry.bytes = chatImageEntryBytes(data, entry.src)
+		}
+		a.submit(func() { a.installChatImageLoad(key, gen, entry) })
+	}()
+}
+
+func fetchHostChatImage(ctx context.Context, l *remoteChatLink, chatID, itemID string, index int) ([]byte, string) {
+	var result remote.ChatImageResult
+	if err := l.Call(ctx, "chat.image", map[string]any{
+		"chat_id": chatID, "item_id": itemID, "index": index,
+	}, &result); err != nil {
+		return nil, "远程图片读取失败：" + err.Error()
+	}
+	switch {
+	case len(result.Data) == 0:
+		return nil, "远程图片读取失败：图片为空"
+	case len(result.Data) > maxImageBytes:
+		return nil, errImageLarge.Error()
+	}
+	return result.Data, ""
 }
 
 func (a *App) startChatImageLoad(key, dest string, dirs []string) {
