@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"sort"
 	"strings"
 	"time"
 
 	"jijm/internal/bot"
-	"jijm/internal/host"
+	"jijm/internal/core/bottools"
 	"jijm/internal/memory"
 )
 
@@ -41,21 +39,11 @@ const (
 // Tool limits. They mirror the sidecar schemas and are enforced again here:
 // the sidecar is a client and a model can send anything.
 const (
-	botToolChatListDefaultLimit = 50
-	botToolChatListMaxLimit     = 200
-	botToolChatReadDefaultLimit = 20
-	botToolChatReadMaxLimit     = 200
-	botToolHistoryDefaultLimit  = botHistoryDefaultLimit
-	botToolHistoryMaxLimit      = botHistoryMaxLimit
-	botToolMemoryDefaultLimit   = 20
-	botToolMemoryMaxLimit       = 100
-	botToolMessageMaxRunes      = 4000
-	botToolQueryTimeout         = 15 * time.Second
-	botToolWaitMinMinutes       = 1
-	botToolWaitMaxMinutes       = 24 * 60
-	botToolWaitReasonRunes      = 500
-	botGoalCheckEvery           = 30 * time.Minute
-	botGoalCheckEvent           = "goal.check"
+	botToolWaitMinMinutes  = 1
+	botToolWaitMaxMinutes  = 24 * 60
+	botToolWaitReasonRunes = 500
+	botGoalCheckEvery      = 30 * time.Minute
+	botGoalCheckEvent      = "goal.check"
 )
 
 // Errors a bot tool call can name. They are sentinels so the frame handler can
@@ -77,17 +65,7 @@ var (
 // botToolScope is everything a tool call may rely on after the seam resolved
 // the bot chat. BotID is the value work chats carry in Chat.BotID; Project is
 // the bot's one project and is the only project any tool may touch.
-type botToolScope struct {
-	BotChatID string
-	BotID     string
-	ProjectID string
-	Project   Project
-	Bot       Bot
-	// Turn is the bot chat's current turn, used to stamp a memory source.
-	// The seam has no turn argument, so the bot chat's own settled turns
-	// name it.
-	Turn int
-}
+type botToolScope = bottools.Scope
 
 // handleBotTool is the one entry point every project-bot tool call goes
 // through. It resolves botChatID to a bot chat and that chat's project, then
@@ -282,75 +260,15 @@ func botToolTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-// botToolMillis renders unix milliseconds the same way.
-func botToolMillis(ms int64) string {
-	if ms <= 0 {
-		return ""
-	}
-	return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
-}
-
 // --- project_board ---------------------------------------------------------
 
-// botToolBoardRow is one JSON board line: the jump target, what to call it,
-// the deterministic status line and when it last moved.
-type botToolBoardRow struct {
-	ChatID         string `json:"chat_id"`
-	Title          string `json:"title"`
-	Status         string `json:"status"`
-	LastActivityMS int64  `json:"last_activity_ms"`
-	LastActivity   string `json:"last_activity,omitempty"`
-}
+type botToolBoardResult = bottools.BoardResult
 
-// botToolBoardGroup is one heading and its rows, in display order.
-type botToolBoardGroup struct {
-	Key   string            `json:"key"`
-	Title string            `json:"title"`
-	Rows  []botToolBoardRow `json:"rows"`
-}
-
-// botToolBoardResult is the project_board payload.
-type botToolBoardResult struct {
-	ProjectID   string              `json:"project_id"`
-	ProjectName string              `json:"project_name,omitempty"`
-	Groups      []botToolBoardGroup `json:"groups"`
-	Rows        int                 `json:"rows"`
-	Terminals   []BotBoardTerminal  `json:"terminals,omitempty"`
-}
-
-// botToolProjectBoard reads this project's board. It is read-only and builds
-// the same deterministic groups the UI draws from chat and run state alone.
 func (a *App) botToolProjectBoard(scope botToolScope, args json.RawMessage) (any, error) {
-	var empty map[string]json.RawMessage
-	if err := decodeBotToolArgs(args, &empty); err != nil {
-		return nil, err
+	out, err := bottools.ProjectBoard(a, scope, args)
+	if err != nil {
+		return nil, botToolError(err)
 	}
-	chats := make([]BoardChat, 0, len(a.chats))
-	for _, c := range a.chats {
-		if c == nil {
-			continue
-		}
-		chats = append(chats, botToolBoardChat(c))
-	}
-	board := BuildBoard(scope.ProjectID, scope.BotID, chats, botToolBoardRuns(a.runs))
-	out := botToolBoardResult{ProjectID: board.ProjectID, ProjectName: scope.Project.Name,
-		Groups: make([]botToolBoardGroup, 0, len(board.Groups))}
-	for _, group := range board.Groups {
-		wire := botToolBoardGroup{Key: group.Key, Title: group.Title,
-			Rows: make([]botToolBoardRow, 0, len(group.Rows))}
-		for _, row := range group.Rows {
-			wire.Rows = append(wire.Rows, botToolBoardRow{
-				ChatID:         row.ChatID,
-				Title:          row.Title,
-				Status:         row.Status,
-				LastActivityMS: row.LastActivity,
-				LastActivity:   botToolMillis(row.LastActivity),
-			})
-		}
-		out.Rows += len(wire.Rows)
-		out.Groups = append(out.Groups, wire)
-	}
-	out.Terminals = a.botProjectTerminals(scope.Project)
 	return out, nil
 }
 
@@ -429,93 +347,14 @@ func (a *App) botProjectTerminals(project Project) []BotBoardTerminal {
 	return out
 }
 
-type botToolTerminalReadResult struct {
-	Terminal  string `json:"terminal"`
-	Name      string `json:"name,omitempty"`
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated,omitempty"`
-}
+type botToolTerminalReadResult = bottools.TerminalReadResult
 
-// botToolTerminalRead reads a project-scoped terminal's screen + scrollback
-// history. Strictly read-only and project-scoped.
 func (a *App) botToolTerminalRead(scope botToolScope, args json.RawMessage) (any, error) {
-	var in struct {
-		Terminal string `json:"terminal"`
-		Lines    int    `json:"lines"`
+	out, err := bottools.TerminalRead(context.Background(), a, scope, args)
+	if err != nil {
+		return nil, botToolError(err)
 	}
-	if err := decodeBotToolArgs(args, &in); err != nil {
-		return nil, err
-	}
-	addr := strings.TrimSpace(in.Terminal)
-	if addr == "" {
-		return nil, fmt.Errorf("%w: terminal address is required", ErrBotToolPolicy)
-	}
-	if in.Lines < 0 {
-		return nil, fmt.Errorf("%w: lines must be non-negative", ErrBotToolPolicy)
-	}
-	lines := normalizeBotToolLimit(in.Lines, projectTerminalReadDefaultLines, projectTerminalReadMaxLines)
-
-	// Verify ownership inside scope.ProjectID (never cross-project).
-	var matched *BotBoardTerminal
-	for _, bt := range a.botProjectTerminals(scope.Project) {
-		if bt.Address == addr {
-			cp := bt
-			matched = &cp
-			break
-		}
-	}
-	if matched == nil {
-		return nil, fmt.Errorf("%w: terminal %q is not in project %q", ErrBotToolScope, addr, scope.ProjectID)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), botToolQueryTimeout)
-	defer cancel()
-
-	var text string
-	var truncated bool
-	if a.botTerminalRead != nil {
-		var err error
-		text, truncated, err = a.botTerminalRead(ctx, scope.Project, addr, lines)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		hostID := strings.TrimSpace(scope.Project.HostID)
-		localID := strings.TrimSpace(a.localDeviceID())
-		if hostID != "" && hostID != localID {
-			h := a.hostForProject(scope.Project)
-			if h == nil {
-				return nil, fmt.Errorf("remote host offline for project %q", scope.ProjectID)
-			}
-			if !h.ProjectTerminals().Supported() {
-				return nil, fmt.Errorf("remote host is too old to read project terminals")
-			}
-			res, err := h.ProjectTerminals().Read(ctx, host.ProjectRef{ProjectID: scope.ProjectID}, addr, lines)
-			if err != nil {
-				return nil, err
-			}
-			text, truncated = res.Text, res.Truncated
-		} else {
-			if a.hc == nil {
-				return nil, errors.New("hc not connected")
-			}
-			res, err := a.hc.Read(ctx, addr, lines)
-			if err != nil {
-				return nil, err
-			}
-			text = res.Text
-		}
-	}
-	if len(text) > projectTerminalReadMaxBytes {
-		text = truncateUTF8Tail(text, projectTerminalReadMaxBytes)
-		truncated = true
-	}
-	return botToolTerminalReadResult{
-		Terminal:  addr,
-		Name:      matched.Name,
-		Text:      text,
-		Truncated: truncated,
-	}, nil
+	return out, nil
 }
 
 // botToolBoardChat projects one live chat into the board's plain-data input.
@@ -596,264 +435,36 @@ func botToolBoardRun(r Run) BoardRun {
 
 // --- chat_list -------------------------------------------------------------
 
-type botToolChatListArgs struct {
-	IncludeArchived bool `json:"include_archived"`
-	Limit           int  `json:"limit"`
-	Offset          int  `json:"offset"`
-}
+type botToolChatListResult = bottools.ChatListResult
 
-type botToolChatListItem struct {
-	ChatID     string `json:"chat_id"`
-	Title      string `json:"title"`
-	Role       string `json:"role"`
-	BotID      string `json:"bot_id,omitempty"`
-	Archived   bool   `json:"archived,omitempty"`
-	Running    bool   `json:"running"`
-	Waiting    bool   `json:"waiting"`
-	WaitKind   string `json:"wait_kind,omitempty"`
-	Status     string `json:"status"`
-	Turns      int    `json:"turns"`
-	LastActive string `json:"last_active,omitempty"`
-}
-
-type botToolChatListResult struct {
-	ProjectID   string                `json:"project_id"`
-	ProjectName string                `json:"project_name,omitempty"`
-	Total       int                   `json:"total"`
-	Offset      int                   `json:"offset"`
-	Limit       int                   `json:"limit"`
-	HasMore     bool                  `json:"has_more"`
-	Chats       []botToolChatListItem `json:"chats"`
-}
-
-func parseBotToolChatListArgs(raw json.RawMessage) (botToolChatListArgs, error) {
-	var args botToolChatListArgs
-	if err := decodeBotToolArgs(raw, &args); err != nil {
-		return botToolChatListArgs{}, err
-	}
-	if args.Offset < 0 {
-		args.Offset = 0
-	}
-	args.Limit = normalizeBotToolLimit(args.Limit, botToolChatListDefaultLimit, botToolChatListMaxLimit)
-	return args, nil
-}
-
-// botToolChatList lists all chats in this bot's project, including user chats,
-// other bots' chats and unstarted chats.
 func (a *App) botToolChatList(scope botToolScope, raw json.RawMessage) (any, error) {
-	args, err := parseBotToolChatListArgs(raw)
+	out, err := bottools.ChatList(a, scope, raw)
 	if err != nil {
-		return nil, err
+		return nil, botToolError(err)
 	}
-	runs := botToolBoardRuns(a.runs)
-	type rankedChat struct {
-		item      botToolChatListItem
-		updatedMS int64
-	}
-	matched := make([]rankedChat, 0, len(a.chats))
-	for _, c := range a.chats {
-		if c == nil || strings.TrimSpace(c.meta.ProjectID) != scope.ProjectID {
-			continue
-		}
-		archived := chatArchived(c)
-		if archived && !args.IncludeArchived {
-			continue
-		}
-		board := botToolBoardChat(c)
-		updatedMS := chatUpdatedMS(c)
-		matched = append(matched, rankedChat{
-			item: botToolChatListItem{
-				ChatID:     c.meta.ID,
-				Title:      c.meta.Title,
-				Role:       ChatRoleOf(c.meta),
-				BotID:      strings.TrimSpace(c.meta.BotID),
-				Archived:   archived,
-				Running:    board.Running,
-				Waiting:    board.Waiting,
-				WaitKind:   board.WaitKind,
-				Status:     ChatStatusSubtitle(board, runs),
-				Turns:      board.Turns,
-				LastActive: botToolMillis(updatedMS),
-			},
-			updatedMS: updatedMS,
-		})
-	}
-	sort.SliceStable(matched, func(i, j int) bool {
-		if matched[i].updatedMS != matched[j].updatedMS {
-			return matched[i].updatedMS > matched[j].updatedMS
-		}
-		return matched[i].item.ChatID < matched[j].item.ChatID
-	})
-	total := len(matched)
-	start := min(args.Offset, total)
-	end := min(start+args.Limit, total)
-	chats := make([]botToolChatListItem, 0, end-start)
-	for _, entry := range matched[start:end] {
-		chats = append(chats, entry.item)
-	}
-	return botToolChatListResult{
-		ProjectID:   scope.ProjectID,
-		ProjectName: scope.Project.Name,
-		Total:       total,
-		Offset:      start,
-		Limit:       args.Limit,
-		HasMore:     end < total,
-		Chats:       chats,
-	}, nil
+	return out, nil
 }
 
 // --- chat_read -------------------------------------------------------------
 
-// botToolChatMessage is one recent message in a chat_read result.
-type botToolChatMessage struct {
-	ID              string `json:"id,omitempty"`
-	Kind            string `json:"kind"`
-	Text            string `json:"text,omitempty"`
-	Time            string `json:"time,omitempty"`
-	Tool            string `json:"tool,omitempty"`
-	ToolDetail      string `json:"tool_detail,omitempty"`
-	ToolDone        bool   `json:"tool_done,omitempty"`
-	ToolOK          bool   `json:"tool_ok,omitempty"`
-	IsError         bool   `json:"is_error,omitempty"`
-	PermissionState string `json:"permission_state,omitempty"`
-}
+type botToolChatReadResult = bottools.ChatReadResult
 
-// botToolRunState is the current run status of one chat.
-type botToolRunState struct {
-	ID         string `json:"id"`
-	Terminal   string `json:"terminal,omitempty"`
-	State      string `json:"state"`
-	Status     string `json:"status,omitempty"`
-	StatusKind string `json:"status_kind,omitempty"`
-	Message    string `json:"message,omitempty"`
-	CreatedMS  uint64 `json:"created_ms,omitempty"`
-	FinishedMS uint64 `json:"finished_ms,omitempty"`
-}
+type botToolChatReadArgs = bottools.ChatReadArgs
 
-// botToolChatSummary is the chat header in a chat_read result.
-type botToolChatSummary struct {
-	ChatID     string `json:"chat_id"`
-	Title      string `json:"title"`
-	Role       string `json:"role"`
-	ProjectID  string `json:"project_id"`
-	Running    bool   `json:"running"`
-	Waiting    bool   `json:"waiting"`
-	WaitKind   string `json:"wait_kind,omitempty"`
-	Status     string `json:"status"`
-	LastActive string `json:"last_active,omitempty"`
-}
-
-// botToolChatReadResult is the chat_read payload.
-type botToolChatReadResult struct {
-	Chat     botToolChatSummary   `json:"chat"`
-	Messages []botToolChatMessage `json:"messages"`
-	Runs     []botToolRunState    `json:"runs"`
-}
-
-// botToolChatReadArgs is the decoded chat_read argument object.
-type botToolChatReadArgs struct {
-	ChatID string `json:"chat_id"`
-	Limit  int    `json:"limit"`
-}
-
-// parseBotToolChatReadArgs decodes and bounds chat_read. It is pure so the
-// argument rules can be tested without an App.
 func parseBotToolChatReadArgs(raw json.RawMessage) (botToolChatReadArgs, error) {
-	var args botToolChatReadArgs
-	if err := decodeBotToolArgs(raw, &args); err != nil {
-		return botToolChatReadArgs{}, err
+	args, err := bottools.ParseChatReadArgs(raw)
+	if err != nil {
+		return botToolChatReadArgs{}, botToolError(err)
 	}
-	args.ChatID = strings.TrimSpace(args.ChatID)
-	if args.ChatID == "" {
-		return botToolChatReadArgs{}, fmt.Errorf("%w: chat_id is required", ErrBotToolPolicy)
-	}
-	args.Limit = normalizeBotToolLimit(args.Limit, botToolChatReadDefaultLimit, botToolChatReadMaxLimit)
 	return args, nil
 }
 
-// botToolChatRead reads one chat's recent messages and current run status.
-// It is read-only and only resolves chats in this bot's project.
 func (a *App) botToolChatRead(scope botToolScope, raw json.RawMessage) (any, error) {
-	args, err := parseBotToolChatReadArgs(raw)
+	out, err := bottools.ChatRead(a, scope, raw)
 	if err != nil {
-		return nil, err
+		return nil, botToolError(err)
 	}
-	c, err := a.botToolChat(scope, args.ChatID)
-	if err != nil {
-		return nil, err
-	}
-	board := botToolBoardChat(c)
-	summary := botToolChatSummary{
-		ChatID:     c.meta.ID,
-		Title:      c.meta.Title,
-		Role:       ChatRoleOf(c.meta),
-		ProjectID:  strings.TrimSpace(c.meta.ProjectID),
-		Running:    board.Running,
-		Waiting:    board.Waiting,
-		WaitKind:   board.WaitKind,
-		Status:     ChatStatusSubtitle(board, botToolBoardRuns(a.runs)),
-		LastActive: botToolMillis(chatUpdatedMS(c)),
-	}
-	return botToolChatReadResult{
-		Chat:     summary,
-		Messages: botToolChatMessages(c.items, args.Limit),
-		Runs:     botToolRunStates(a.runs, c.meta.ID),
-	}, nil
-}
-
-// botToolChatMessages keeps the last limit conversation rows. Run cards are
-// left out: runs are reported separately as state, not as messages.
-func botToolChatMessages(items []ChatItem, limit int) []botToolChatMessage {
-	limit = normalizeBotToolLimit(limit, botToolChatReadDefaultLimit, botToolChatReadMaxLimit)
-	rows := make([]botToolChatMessage, 0, limit)
-	for i := len(items) - 1; i >= 0 && len(rows) < limit; i-- {
-		item := items[i]
-		if item.Kind == ChatRun {
-			continue
-		}
-		rows = append(rows, botToolChatMessage{
-			ID:              item.ID,
-			Kind:            string(item.Kind),
-			Text:            truncateRunes(item.Text, botToolMessageMaxRunes),
-			Time:            botToolTime(item.Time),
-			Tool:            item.ToolName,
-			ToolDetail:      truncateRunes(item.ToolDetail, botToolMessageMaxRunes),
-			ToolDone:        item.ToolDone,
-			ToolOK:          item.ToolOK,
-			IsError:         item.IsErr || (item.Kind == ChatTool && item.ToolDone && !item.ToolOK),
-			PermissionState: item.PermissionState,
-		})
-	}
-	// The rows were gathered newest-first; a reader expects oldest-first.
-	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
-		rows[i], rows[j] = rows[j], rows[i]
-	}
-	if rows == nil {
-		rows = []botToolChatMessage{}
-	}
-	return rows
-}
-
-// botToolRunStates projects the runs of one chat, newest first.
-func botToolRunStates(runs []Run, chatID string) []botToolRunState {
-	out := make([]botToolRunState, 0, 2)
-	for i := len(runs) - 1; i >= 0; i-- {
-		r := runs[i]
-		if strings.TrimSpace(r.ChatID) != chatID {
-			continue
-		}
-		out = append(out, botToolRunState{
-			ID:         r.ID,
-			Terminal:   r.Terminal,
-			State:      r.State,
-			Status:     r.Status,
-			StatusKind: r.StatusKind,
-			Message:    truncateRunes(r.StatusMsg, botToolMessageMaxRunes),
-			CreatedMS:  r.CreatedMS,
-			FinishedMS: r.FinishedMS,
-		})
-	}
-	return out
+	return out, nil
 }
 
 // --- chat_new --------------------------------------------------------------
@@ -1510,484 +1121,74 @@ func (a *App) botToolWait(scope botToolScope, raw json.RawMessage) (any, error) 
 
 // --- remember --------------------------------------------------------------
 
-// botToolRememberArgs is the decoded remember argument object.
-type botToolRememberArgs struct {
-	Scope   string   `json:"scope"`
-	Kind    string   `json:"kind"`
-	Text    string   `json:"text"`
-	Content string   `json:"content,omitempty"`
-	Tags    []string `json:"tags"`
-}
+type botToolRememberArgs = bottools.RememberArgs
 
-// botToolRememberResult reports the entry that was written or folded into an
-// existing one.
-type botToolRememberResult struct {
-	ID         string   `json:"id"`
-	Scope      string   `json:"scope"`
-	ProjectID  string   `json:"project_id,omitempty"`
-	Kind       string   `json:"kind"`
-	Body       string   `json:"text"`
-	Tags       []string `json:"tags,omitempty"`
-	Source     string   `json:"source"`
-	Confidence string   `json:"confidence"`
-	Created    string   `json:"created"`
-	Updated    string   `json:"updated"`
-	CreatedNew bool     `json:"created_new"`
-}
+type botToolRememberResult = bottools.RememberResult
 
-// parseBotToolRememberArgs decodes remember's fields without applying scope
-// policy: that needs the bot record and stays in botToolRememberEntry.
 func parseBotToolRememberArgs(raw json.RawMessage) (botToolRememberArgs, error) {
-	var args botToolRememberArgs
-	if err := decodeBotToolArgs(raw, &args); err != nil {
-		return botToolRememberArgs{}, err
-	}
-	args.Scope = strings.TrimSpace(args.Scope)
-	args.Kind = strings.TrimSpace(args.Kind)
-	args.Text = strings.TrimSpace(args.Text)
-	if args.Text == "" {
-		args.Text = strings.TrimSpace(args.Content)
-	}
-	if args.Text == "" {
-		return botToolRememberArgs{}, fmt.Errorf("%w: text is required", ErrBotToolPolicy)
-	}
-	if strings.TrimSpace(args.Kind) == "" {
-		return botToolRememberArgs{}, fmt.Errorf("%w: kind is required", ErrBotToolPolicy)
+	args, err := bottools.ParseRememberArgs(raw)
+	if err != nil {
+		return botToolRememberArgs{}, botToolError(err)
 	}
 	return args, nil
 }
 
-// botDefaultMemoryScope is the scope remember and memory_search use when the
-// call omits one. A project bot writes project memory by default; a bot whose
-// record says global writes global memory.
 func botDefaultMemoryScope(memoryScope string) memory.Scope {
-	if normalizeBotMemoryScope(memoryScope) == BotMemoryScopeGlobal {
-		return memory.ScopeGlobal
-	}
-	return memory.ScopeProject
+	return bottools.DefaultMemoryScope(memoryScope)
 }
 
-// botMayWriteMemoryScope is the remember boundary. A bot may always write its
-// own project's memory; global memory is cross-project, so only a bot whose
-// record grants global memory may write it. Project memory is never promoted
-// to global by a tool call.
 func botMayWriteMemoryScope(memoryScope string, scope memory.Scope) bool {
-	switch scope {
-	case memory.ScopeProject:
-		return true
-	case memory.ScopeGlobal:
-		return normalizeBotMemoryScope(memoryScope) == BotMemoryScopeGlobal
-	}
-	return false
+	return bottools.MayWriteMemoryScope(memoryScope, scope)
 }
 
-// botRememberStoresState reports whether a proposed memory is a snapshot the
-// board or chat_read can answer. The rule is deliberately narrow: a chat or
-// run reference together with a status word, or a raw jijm label. A decision
-// that mentions a chat without claiming its status stays writable.
 func botRememberStoresState(text string) bool {
-	lower := strings.ToLower(strings.Join(strings.Fields(text), " "))
-	if lower == "" {
-		return false
-	}
-	if strings.Contains(lower, "jijm.chat=") || strings.Contains(lower, "jijm.run=") {
-		return true
-	}
-	statusWord := false
-	for _, word := range []string{"状态", "status", "进行中", "等你", "已完成", "running", "blocked", "waiting", "done", "error", "异常"} {
-		if strings.Contains(lower, word) {
-			statusWord = true
-			break
-		}
-	}
-	if !statusWord {
-		return false
-	}
-	// A chat reference is "chat <id>", "chat/<id>", "会话 <id>" or a run
-	// reference; require an 8-hex-looking id so ordinary prose about "the
-	// chat" does not trip the rule.
-	for _, prefix := range []string{"chat", "会话", "run", "worker", "chat/", "聊天"} {
-		at := strings.Index(lower, prefix)
-		for at >= 0 {
-			rest := strings.TrimLeft(lower[at+len(prefix):], " :：/-")
-			if len(rest) >= 8 && isHexPrefix(rest[:8]) {
-				return true
-			}
-			next := strings.Index(lower[at+len(prefix):], prefix)
-			if next < 0 {
-				break
-			}
-			at += len(prefix) + next
-		}
-	}
-	return false
+	return bottools.RememberStoresState(text)
 }
 
-// isHexPrefix reports whether s is exactly 8 lowercase hex characters.
-func isHexPrefix(s string) bool {
-	if len(s) != 8 {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-// botToolRememberEntry turns a remember call into the entry to write. Go
-// stamps created, updated, confidence=explicit and the source pointer; the
-// memory store stamps the id (and keeps it when it folds the text into a
-// near-identical current entry).
-func botToolRememberEntry(scope botToolScope, args botToolRememberArgs, now time.Time) (memory.Entry, error) {
-	entryScope := botDefaultMemoryScope(scope.Bot.MemoryScope)
-	if args.Scope != "" {
-		parsed, err := memory.ParseScope(args.Scope)
-		if err != nil {
-			return memory.Entry{}, err
-		}
-		entryScope = parsed
-	}
-	if !botMayWriteMemoryScope(scope.Bot.MemoryScope, entryScope) {
-		return memory.Entry{}, fmt.Errorf("%w: this bot may not write %s memory", ErrBotToolPolicy, entryScope)
-	}
-	kind, err := memory.ParseKind(args.Kind)
-	if err != nil {
-		return memory.Entry{}, err
-	}
-	if botRememberStoresState(args.Text) {
-		return memory.Entry{}, fmt.Errorf("%w: remember keeps conclusions, not queryable state; use project_board or chat_read", ErrBotToolPolicy)
-	}
-	entry := memory.Entry{
-		Scope:      entryScope,
-		Kind:       kind,
-		Body:       args.Text,
-		Tags:       args.Tags,
-		Source:     botMemorySource(scope.BotChatID, scope.Turn),
-		Confidence: memory.ConfidenceExplicit,
-		Created:    now.UTC(),
-		Updated:    now.UTC(),
-	}
-	if entryScope == memory.ScopeProject {
-		entry.ProjectID = scope.ProjectID
-		entry.BotID = scope.BotID
-	}
-	if err := entry.Validate(); err != nil {
-		return memory.Entry{}, err
-	}
-	return entry, nil
-}
-
-// botToolRemember writes one explicit curated memory.
 func (a *App) botToolRemember(scope botToolScope, raw json.RawMessage) (any, error) {
-	args, err := parseBotToolRememberArgs(raw)
+	out, err := bottools.Remember(a, scope, raw, time.Now())
 	if err != nil {
-		return nil, err
+		return nil, botToolError(err)
 	}
-	entry, err := botToolRememberEntry(scope, args, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	root, err := BotMemoryRoot()
-	if err != nil {
-		return nil, err
-	}
-	store, err := memory.Open(root)
-	if err != nil {
-		return nil, err
-	}
-	result, err := store.Remember(entry)
-	if err != nil {
-		return nil, err
-	}
-	written := result.Entry
-	return botToolRememberResult{
-		ID:         written.ID,
-		Scope:      string(written.Scope),
-		ProjectID:  written.ProjectID,
-		Kind:       string(written.Kind),
-		Body:       written.Body,
-		Tags:       written.Tags,
-		Source:     written.Source,
-		Confidence: string(written.Confidence),
-		Created:    botToolTime(written.Created),
-		Updated:    botToolTime(written.Updated),
-		CreatedNew: result.Created,
-	}, nil
+	return out, nil
 }
 
 // --- history_search --------------------------------------------------------
 
-// botToolHistoryArgs is the decoded history_search argument object.
-type botToolHistoryArgs struct {
-	Terms  string `json:"terms"`
-	Query  string `json:"query,omitempty"`
-	From   string `json:"from"`
-	To     string `json:"to"`
-	ChatID string `json:"chat_id"`
-	Limit  int    `json:"limit"`
-}
+type botToolHistoryArgs = bottools.HistoryArgs
 
-// botToolHistoryHit is one snippet with the citation needed to drill into the
-// original turn.
-type botToolHistoryHit struct {
-	ChatID   string  `json:"chat_id"`
-	EntryID  string  `json:"entry_id"`
-	Time     string  `json:"time"`
-	Role     string  `json:"role,omitempty"`
-	Seq      int     `json:"seq"`
-	Score    float64 `json:"score"`
-	Snippet  string  `json:"snippet"`
-	Citation string  `json:"citation"`
-}
+type botToolHistoryResult = bottools.HistoryResult
 
-// botToolHistoryResult is the history_search payload.
-type botToolHistoryResult struct {
-	Terms  string              `json:"terms"`
-	Count  int                 `json:"count"`
-	Hits   []botToolHistoryHit `json:"hits"`
-	ChatID string              `json:"chat_id,omitempty"`
-	From   string              `json:"from,omitempty"`
-	To     string              `json:"to,omitempty"`
-}
-
-// parseBotToolHistoryArgs decodes history_search and turns the RFC3339 bounds
-// into a botHistoryQuery. The chat filter is validated against the project by
-// the caller, which has the App.
 func parseBotToolHistoryArgs(raw json.RawMessage) (botHistoryQuery, botToolHistoryArgs, error) {
-	var args botToolHistoryArgs
-	if err := decodeBotToolArgs(raw, &args); err != nil {
-		return botHistoryQuery{}, botToolHistoryArgs{}, err
-	}
-	args.Terms = strings.TrimSpace(args.Terms)
-	if args.Terms == "" {
-		args.Terms = strings.TrimSpace(args.Query)
-	}
-	args.From = strings.TrimSpace(args.From)
-	args.To = strings.TrimSpace(args.To)
-	args.ChatID = normalizeChatRef(args.ChatID)
-	if args.Terms == "" {
-		return botHistoryQuery{}, botToolHistoryArgs{}, fmt.Errorf("%w: terms is required", ErrBotToolPolicy)
-	}
-	query := botHistoryQuery{
-		Terms:  args.Terms,
-		ChatID: args.ChatID,
-		Limit:  normalizeBotToolLimit(args.Limit, botToolHistoryDefaultLimit, botToolHistoryMaxLimit),
-	}
-	if args.From != "" {
-		at, err := time.Parse(time.RFC3339, args.From)
-		if err != nil {
-			return botHistoryQuery{}, botToolHistoryArgs{}, fmt.Errorf("%w: from must be RFC3339: %v", ErrBotToolPolicy, err)
-		}
-		query.From = at
-	}
-	if args.To != "" {
-		at, err := time.Parse(time.RFC3339, args.To)
-		if err != nil {
-			return botHistoryQuery{}, botToolHistoryArgs{}, fmt.Errorf("%w: to must be RFC3339: %v", ErrBotToolPolicy, err)
-		}
-		query.To = at
-	}
-	if !query.From.IsZero() && !query.To.IsZero() && query.From.After(query.To) {
-		return botHistoryQuery{}, botToolHistoryArgs{}, fmt.Errorf("%w: from is after to", ErrBotToolPolicy)
+	query, args, err := bottools.ParseHistoryArgs(raw)
+	if err != nil {
+		return botHistoryQuery{}, botToolHistoryArgs{}, botToolError(err)
 	}
 	return query, args, nil
 }
 
-// botToolHistorySearch searches this project's raw history. It reads the bot's
-// chat documents, which already hold the conversation, so the search needs no
-// derived index: nothing is ingested, rebuilt or written. Only the chats this
-// bot owns are searched (its own chat and the work chats it opened), and the
-// answer keeps the shape it always had: snippets with a citation, best match
-// first, for chat_read to drill into.
 func (a *App) botToolHistorySearch(scope botToolScope, raw json.RawMessage) (any, error) {
-	query, args, err := parseBotToolHistoryArgs(raw)
+	out, err := bottools.HistorySearch(context.Background(), a, scope, raw)
 	if err != nil {
-		return nil, err
-	}
-	if query.ChatID != "" {
-		if _, err := a.botToolChat(scope, query.ChatID); err != nil {
-			return nil, err
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), botToolQueryTimeout)
-	defer cancel()
-	rows, err := a.botHistoryRows(scope)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	hits, err := searchBotHistory(rows, query)
-	if err != nil {
-		if errors.Is(err, errBotHistoryEmptyQuery) {
-			return nil, fmt.Errorf("%w: terms has no searchable characters", ErrBotToolPolicy)
-		}
-		return nil, err
-	}
-	out := botToolHistoryResult{Terms: args.Terms, Count: len(hits), ChatID: args.ChatID,
-		From: args.From, To: args.To, Hits: make([]botToolHistoryHit, 0, len(hits))}
-	for _, hit := range hits {
-		out.Hits = append(out.Hits, botToolHistoryHit{
-			ChatID:   hit.ChatID,
-			EntryID:  hit.ItemID,
-			Time:     botToolTime(hit.Time),
-			Role:     hit.Role,
-			Seq:      hit.Seq,
-			Score:    hit.Score,
-			Snippet:  hit.Snippet,
-			Citation: botHistoryCitation(hit),
-		})
+		return nil, botToolError(err)
 	}
 	return out, nil
 }
 
-// botHistoryRows reads the rows this bot may search. A window with no document
-// layer (a headless runtime, a test without local docs) has no history, which
-// reads as no hits rather than as an error.
-func (a *App) botHistoryRows(scope botToolScope) ([]botHistoryRow, error) {
-	if a.localDocs == nil {
-		return nil, nil
-	}
-	return a.localDocs.BotHistoryRows(scope.ProjectID, scope.BotID)
-}
-
-// botHistoryCitation is the jump-back target of one hit:
-// jijm://chat/<chat>/message/<item>. The item id is the chat document's own id,
-// which is also what chat_read reports, so the citation names the row the bot
-// would open.
 func botHistoryCitation(hit botHistoryHit) string {
-	return "jijm://chat/" + url.PathEscape(hit.ChatID) + "/message/" + url.PathEscape(hit.ItemID)
+	return bottools.HistoryCitation(hit)
 }
 
 // --- memory_search ---------------------------------------------------------
 
-// botToolMemoryArgs is the decoded memory_search argument object.
-type botToolMemoryArgs struct {
-	Scope string `json:"scope"`
-	Query string `json:"query"`
-	Limit int    `json:"limit"`
-}
+type botToolMemoryResult = bottools.MemoryResult
 
-// botToolMemoryHit is one curated memory entry in a search result. Summary is
-// the index line; Body is the entry itself.
-type botToolMemoryHit struct {
-	ID           string   `json:"id"`
-	Scope        string   `json:"scope"`
-	ProjectID    string   `json:"project_id,omitempty"`
-	Kind         string   `json:"kind"`
-	Body         string   `json:"text"`
-	Summary      string   `json:"summary"`
-	Tags         []string `json:"tags,omitempty"`
-	Source       string   `json:"source"`
-	Confidence   string   `json:"confidence"`
-	Created      string   `json:"created"`
-	Updated      string   `json:"updated"`
-	Active       bool     `json:"active"`
-	ValidTo      string   `json:"valid_to,omitempty"`
-	SupersededBy string   `json:"superseded_by,omitempty"`
-}
-
-// botToolMemoryResult is the memory_search payload.
-type botToolMemoryResult struct {
-	Scope   string             `json:"scope"`
-	Query   string             `json:"query"`
-	Count   int                `json:"count"`
-	Entries []botToolMemoryHit `json:"entries"`
-}
-
-// botToolMemorySearchOptions applies the memory_search scope rule: project by
-// default, project scope stays in this project, and global scope is the only
-// cross-project read.
-func botToolMemorySearchOptions(scope botToolScope, args botToolMemoryArgs) (memory.SearchOptions, error) {
-	searchScope := botDefaultMemoryScope(scope.Bot.MemoryScope)
-	if args.Scope != "" {
-		parsed, err := memory.ParseScope(args.Scope)
-		if err != nil {
-			return memory.SearchOptions{}, err
-		}
-		searchScope = parsed
-	}
-	opts := memory.SearchOptions{
-		Scope: searchScope,
-		Query: strings.TrimSpace(args.Query),
-		Limit: normalizeBotToolLimit(args.Limit, botToolMemoryDefaultLimit, botToolMemoryMaxLimit),
-	}
-	if opts.Query == "" {
-		return memory.SearchOptions{}, fmt.Errorf("%w: query is required", ErrBotToolPolicy)
-	}
-	if searchScope == memory.ScopeProject {
-		opts.ProjectID = scope.ProjectID
-		opts.BotID = scope.BotID
-	}
-	return opts, nil
-}
-
-// parseBotToolMemoryArgs decodes memory_search.
-func parseBotToolMemoryArgs(raw json.RawMessage) (botToolMemoryArgs, error) {
-	var args botToolMemoryArgs
-	if err := decodeBotToolArgs(raw, &args); err != nil {
-		return botToolMemoryArgs{}, err
-	}
-	args.Scope = strings.TrimSpace(args.Scope)
-	args.Query = strings.TrimSpace(args.Query)
-	return args, nil
-}
-
-// botToolMemorySearch searches curated memory. It is read-only; global scope
-// is the only search that may see another project's context.
 func (a *App) botToolMemorySearch(scope botToolScope, raw json.RawMessage) (any, error) {
-	args, err := parseBotToolMemoryArgs(raw)
+	out, err := bottools.MemorySearch(a, scope, raw)
 	if err != nil {
-		return nil, err
-	}
-	opts, err := botToolMemorySearchOptions(scope, args)
-	if err != nil {
-		return nil, err
-	}
-	root, err := BotMemoryRoot()
-	if err != nil {
-		return nil, err
-	}
-	store, err := memory.Open(root)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := store.Search(opts)
-	if err != nil {
-		return nil, err
-	}
-	out := botToolMemoryResult{Scope: string(opts.Scope), Query: opts.Query,
-		Count: len(entries), Entries: make([]botToolMemoryHit, 0, len(entries))}
-	for _, entry := range entries {
-		out.Entries = append(out.Entries, botToolMemoryHit{
-			ID:           entry.ID,
-			Scope:        string(entry.Scope),
-			ProjectID:    entry.ProjectID,
-			Kind:         string(entry.Kind),
-			Body:         entry.Body,
-			Summary:      entry.Summary(160),
-			Tags:         entry.Tags,
-			Source:       entry.Source,
-			Confidence:   string(entry.Confidence),
-			Created:      botToolTime(entry.Created),
-			Updated:      botToolTime(entry.Updated),
-			Active:       entry.Active(),
-			ValidTo:      botToolTimePtr(entry.ValidTo),
-			SupersededBy: entry.SupersededBy,
-		})
+		return nil, botToolError(err)
 	}
 	return out, nil
-}
-
-// botToolTimePtr renders an optional time.
-func botToolTimePtr(t *time.Time) string {
-	if t == nil {
-		return ""
-	}
-	return botToolTime(*t)
 }
 
 // --- goal_update -----------------------------------------------------------
