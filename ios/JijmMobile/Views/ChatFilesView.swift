@@ -332,12 +332,63 @@ private struct ChatFileTarget: Identifiable {
 /// One file, directory, Markdown document, or image opened either from the
 /// workbench Files pane or from a clickable chat/Markdown link.
 struct ChatFileSheet: View {
-    struct Location: Equatable {
+    struct Location: Hashable {
         let path: String
         let line: Int?
         let anchor: String?
         let isDirectory: Bool
     }
+
+    private struct Entry: Identifiable, Hashable {
+        let id = UUID()
+        let location: Location
+        let cachedPayload: ChatFilePayload?
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var path: [Entry] = []
+    private let root: Location
+    private let chatID: String
+    private let projectID: String?
+
+    init(projectID: String, path: String) {
+        root = Location(path: path, line: nil, anchor: nil, isDirectory: false)
+        chatID = ""
+        self.projectID = projectID
+    }
+
+    init(link: ChatFileLinkTarget) {
+        root = Location(path: link.path, line: link.line, anchor: link.anchor, isDirectory: link.isDirectory)
+        chatID = link.chatID
+        projectID = link.projectID
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            page(at: root)
+                .navigationDestination(for: Entry.self) { entry in
+                    page(at: entry.location, cachedPayload: entry.cachedPayload, canGoBack: true)
+                }
+        }
+    }
+
+    private func page(at location: Location, cachedPayload: ChatFilePayload? = nil, canGoBack: Bool = false) -> some View {
+        ChatFilePage(chatID: chatID, projectID: projectID, location: location,
+                     cachedPayload: cachedPayload, canGoBack: canGoBack,
+                     goBack: { if !path.isEmpty { path.removeLast() } },
+                     close: { dismiss() }) { next, payload in
+            path.append(Entry(location: next, cachedPayload: payload))
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .jijmInteractiveBack(isEnabled: canGoBack)
+    }
+}
+
+private struct ChatFilePage: View {
+    typealias Location = ChatFileSheet.Location
 
     private struct ImageSelection: Identifiable {
         let id = UUID()
@@ -346,13 +397,15 @@ struct ChatFileSheet: View {
     }
 
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
 
     private let chatID: String
     private let projectID: String?
 
-    @State private var current: Location
-    @State private var history: [Location] = []
+    let current: ChatFileSheet.Location
+    let canGoBack: Bool
+    let goBack: () -> Void
+    let close: () -> Void
+    let open: (ChatFileSheet.Location, ChatFilePayload?) -> Void
     @State private var payload: ChatFilePayload?
     @State private var loading = false
     @State private var error: String?
@@ -362,25 +415,18 @@ struct ChatFileSheet: View {
     @State private var enlargedMermaid: MermaidDiagramBlock?
     @State private var previewRequest: HostPreviewRequest?
 
-    init(projectID: String, path: String) {
-        let initial = Location(path: path, line: nil, anchor: nil, isDirectory: false)
-        self.chatID = ""
+    init(chatID: String, projectID: String?, location: Location, cachedPayload: ChatFilePayload?,
+         canGoBack: Bool, goBack: @escaping () -> Void, close: @escaping () -> Void,
+         open: @escaping (Location, ChatFilePayload?) -> Void) {
+        self.chatID = chatID
         self.projectID = projectID
-        self._current = State(initialValue: initial)
-        self._showSource = State(initialValue: false)
-    }
-
-    init(link: ChatFileLinkTarget) {
-        let initial = Location(
-            path: link.path,
-            line: link.line,
-            anchor: link.anchor,
-            isDirectory: link.isDirectory
-        )
-        self.chatID = link.chatID
-        self.projectID = link.projectID
-        self._current = State(initialValue: initial)
-        self._showSource = State(initialValue: link.line != nil)
+        current = location
+        self.canGoBack = canGoBack
+        self.goBack = goBack
+        self.close = close
+        self.open = open
+        _payload = State(initialValue: cachedPayload)
+        _showSource = State(initialValue: location.line != nil)
     }
 
     private var displayPath: String {
@@ -440,7 +486,7 @@ struct ChatFileSheet: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .task(id: loadKey) {
-            await load()
+            if payload == nil || attempt > 0 { await load() }
         }
         .fullScreenCover(item: $zoomImage) { image in
             ChatImageViewer(
@@ -478,7 +524,7 @@ struct ChatFileSheet: View {
         let directory = (displayPath as NSString).deletingLastPathComponent
         return HStack(spacing: 10) {
             Button {
-                if history.isEmpty { dismiss() } else { goBack() }
+                if canGoBack { goBack() } else { close() }
             } label: {
                 Image(systemName: "chevron.left")
                     .frame(width: 44, height: 44)
@@ -486,8 +532,8 @@ struct ChatFileSheet: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(history.isEmpty ? "返回文件列表" : "返回上一级")
-            .accessibilityIdentifier(history.isEmpty ? "file.close" : "file.back")
+            .accessibilityLabel(!canGoBack ? "返回文件列表" : "返回上一级")
+            .accessibilityIdentifier(!canGoBack ? "file.close" : "file.back")
 
             VStack(spacing: 3) {
                 Text(filename).font(.headline).lineLimit(1)
@@ -524,7 +570,7 @@ struct ChatFileSheet: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            if !history.isEmpty {
+            if canGoBack {
                 Button {
                     goBack()
                 } label: {
@@ -578,7 +624,7 @@ struct ChatFileSheet: View {
             }
 
             Button {
-                dismiss()
+                close()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .semibold))
@@ -590,7 +636,7 @@ struct ChatFileSheet: View {
             .accessibilityIdentifier("file.close")
             .accessibilityLabel("关闭文件")
         }
-        .padding(.leading, history.isEmpty ? 16 : 8)
+        .padding(.leading, !canGoBack ? 16 : 8)
         .padding(.trailing, 8)
         .frame(height: 44)
         .background(Theme.surface)
@@ -919,28 +965,7 @@ struct ChatFileSheet: View {
 
     private func navigate(to next: Location) {
         let sameFile = next.path == current.path && next.isDirectory == current.isDirectory
-        history.append(current)
-        current = next
-        if !sameFile {
-            payload = nil
-        } else if payload == nil && error != nil {
-            attempt += 1
-        }
-        error = nil
-        showSource = next.line != nil
-    }
-
-    private func goBack() {
-        guard let prev = history.popLast() else { return }
-        let sameFile = prev.path == current.path && prev.isDirectory == current.isDirectory
-        current = prev
-        if !sameFile {
-            payload = nil
-        } else if payload == nil && error != nil {
-            attempt += 1
-        }
-        error = nil
-        showSource = prev.line != nil
+        open(next, sameFile ? payload : nil)
     }
 
     private func noteLine(_ text: String, identifier: String) -> some View {
