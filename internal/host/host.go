@@ -15,7 +15,7 @@ import (
 	"jijm/internal/git"
 )
 
-const HostAPIVersion = 9
+const HostAPIVersion = 10
 
 // HostReadAPIVersion is the oldest host interface this client can read. A
 // host below it is told once to upgrade instead of being probed feature by
@@ -48,6 +48,10 @@ const HostChatBtwAPIVersion = 8
 // terminal RPCs (terminal.project.list/create/read/send/rename/close) and
 // terminal.attach targeting project terminal addresses.
 const HostProjectTerminalsAPIVersion = 9
+
+// HostPreviewProxyAPIVersion is the version that added the preview.open RPC
+// serving a host-side Tailscale/LAN HTTP+WebSocket reverse proxy.
+const HostPreviewProxyAPIVersion = 10
 
 // Domain bits name the panels a host serves. A same-version host may omit a
 // domain (a host without gh has no GitHub); its panels show one disabled state
@@ -121,6 +125,8 @@ func (c Caps) HasFilesSearch() bool { return c.Version >= HostFilesSearchAPIVers
 func (c Caps) HasChatBtw() bool { return c.Version >= HostChatBtwAPIVersion }
 
 func (c Caps) HasProjectTerminals() bool { return c.Version >= HostProjectTerminalsAPIVersion }
+
+func (c Caps) HasPreviewProxy() bool { return c.Version >= HostPreviewProxyAPIVersion }
 
 // Has reports whether the host serves one domain. A host that advertises no
 // domains at all is treated as serving every domain: omitting the field is

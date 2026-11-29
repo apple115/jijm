@@ -159,11 +159,14 @@ func TestLocalHostSearchFilesResolvesProject(t *testing.T) {
 }
 
 func TestHostParityVersions(t *testing.T) {
-	if HostAPIVersion != 9 {
-		t.Fatalf("HostAPIVersion = %d, want 9", HostAPIVersion)
+	if HostAPIVersion != 10 {
+		t.Fatalf("HostAPIVersion = %d, want 10", HostAPIVersion)
 	}
 	if HostProjectTerminalsAPIVersion != 9 {
 		t.Fatalf("HostProjectTerminalsAPIVersion = %d, want 9", HostProjectTerminalsAPIVersion)
+	}
+	if HostPreviewProxyAPIVersion != 10 {
+		t.Fatalf("HostPreviewProxyAPIVersion = %d, want 10", HostPreviewProxyAPIVersion)
 	}
 	if HostReadAPIVersion != 3 || HostWriteAPIVersion != 4 || HostChatCommandsAPIVersion != 5 || HostTunnelAPIVersion != 6 {
 		t.Fatalf("older versions moved: read=%d write=%d commands=%d tunnel=%d",
@@ -188,8 +191,12 @@ func TestHostParityVersions(t *testing.T) {
 	if v7.HasChatBtw() {
 		t.Fatal("v7 host should not claim HasChatBtw")
 	}
+	v9 := Caps{Version: HostProjectTerminalsAPIVersion}
+	if v9.HasPreviewProxy() {
+		t.Fatal("v9 host should not claim HasPreviewProxy")
+	}
 	current := Caps{Version: HostAPIVersion}
-	if !current.HasChatRestart() || !current.HasFilesSearch() || !current.HasChatBtw() {
+	if !current.HasChatRestart() || !current.HasFilesSearch() || !current.HasChatBtw() || !current.HasPreviewProxy() {
 		t.Fatal("this build does not announce its capabilities")
 	}
 	if (Caps{Version: HostReadAPIVersion}).Outdated() {

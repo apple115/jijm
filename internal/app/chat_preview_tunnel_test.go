@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -363,5 +364,128 @@ func TestPreviewTunnelAnswersBadGatewayWhenTheStreamFails(t *testing.T) {
 func TestPreviewTunnelWithoutAConnectionFails(t *testing.T) {
 	if _, err := openPreviewTunnelStream(t.Context(), nil, "0123456789abcdef", "localhost", 45913); err == nil {
 		t.Fatal("openPreviewTunnelStream(nil) returned no error")
+	}
+}
+
+type fakePreviewProxyCaller struct {
+	caps host.Caps
+	call func(method string, params, result any) error
+}
+
+func (f *fakePreviewProxyCaller) Caps() host.Caps { return f.caps }
+
+func (f *fakePreviewProxyCaller) Call(_ context.Context, method string, params, result any) error {
+	return f.call(method, params, result)
+}
+
+func TestPreviewURLWithOrigin(t *testing.T) {
+	got := previewURLWithOrigin("http://localhost:5173/app?key=x%2By#frag", "http://100.85.189.110:49152")
+	want := "http://100.85.189.110:49152/app?key=x%2By#frag"
+	if got != want {
+		t.Fatalf("previewURLWithOrigin(ipv4) = %q, want %q", got, want)
+	}
+	got6 := previewURLWithOrigin("http://localhost:5173/app?x=1#frag", "http://[fd7a:115c:a1e0::1]:5173")
+	want6 := "http://[fd7a:115c:a1e0::1]:5173/app?x=1#frag"
+	if got6 != want6 {
+		t.Fatalf("previewURLWithOrigin(ipv6) = %q, want %q", got6, want6)
+	}
+	if gotBad := previewURLWithOrigin("http://localhost:5173/", "not-a-url"); gotBad != "" {
+		t.Fatalf("previewURLWithOrigin(bad) = %q, want empty", gotBad)
+	}
+}
+
+func TestOpenRemotePreviewWithProxyUsesPreviewOpenOnV10AndFallsBackOnV9(t *testing.T) {
+	notified := make(chan string, 1)
+	var a *App
+	a = &App{
+		post: func(fn func()) {
+			fn()
+			if len(a.notices) > 0 {
+				notified <- a.notices[len(a.notices)-1].text
+			}
+		},
+	}
+	t.Cleanup(a.closePreviewTunnels)
+
+	opened := make(chan string, 2)
+	originalOpenLocalPath := openLocalPath
+	openLocalPath = func(path string) error {
+		opened <- path
+		return nil
+	}
+	t.Cleanup(func() { openLocalPath = originalOpenLocalPath })
+
+	opener := &fakePreviewOpener{open: func(previewOpenCall) (remote.StreamConn, error) {
+		return nil, errors.New("tunnel should not be dialed for v10")
+	}}
+
+	var calledMethod string
+	var calledParams remote.PreviewOpenParams
+	v10Caller := &fakePreviewProxyCaller{
+		caps: host.Caps{Version: host.HostPreviewProxyAPIVersion},
+		call: func(method string, params, result any) error {
+			calledMethod = method
+			calledParams = params.(remote.PreviewOpenParams)
+			*result.(*remote.PreviewOpenResult) = remote.PreviewOpenResult{
+				URL:       "http://100.85.189.110:5173",
+				Host:      "100.85.189.110",
+				Port:      5173,
+				Tailscale: true,
+			}
+			return nil
+		},
+	}
+
+	a.openRemotePreviewWithProxy(v10Caller, opener, "0123456789abcdef", "vps", "http://localhost:5173/app?x=1#top", previewTarget{host: "localhost", port: 5173})
+
+	select {
+	case gotURL := <-opened:
+		if gotURL != "http://100.85.189.110:5173/app?x=1#top" {
+			t.Fatalf("opened URL = %q, want http://100.85.189.110:5173/app?x=1#top", gotURL)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for preview.open URL")
+	}
+	if calledMethod != "preview.open" || calledParams != (remote.PreviewOpenParams{Host: "localhost", Port: 5173}) {
+		t.Fatalf("RPC = %s %+v", calledMethod, calledParams)
+	}
+	if calls := opener.opened(); len(calls) != 0 {
+		t.Fatalf("v10 unexpectedly dialed tunnel opener: %+v", calls)
+	}
+
+	// RPC error on v10 notifies without falling back to tunnel opener.
+	errCaller := &fakePreviewProxyCaller{
+		caps: host.Caps{Version: host.HostPreviewProxyAPIVersion},
+		call: func(string, any, any) error {
+			return errors.New("target_unavailable")
+		},
+	}
+	a.openRemotePreviewWithProxy(errCaller, opener, "0123456789abcdef", "vps", "http://localhost:5173/", previewTarget{host: "localhost", port: 5173})
+	select {
+	case noticeText := <-notified:
+		if !strings.Contains(noticeText, "target_unavailable") {
+			t.Fatalf("notice = %q, want target_unavailable", noticeText)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for error notice")
+	}
+
+	// v9 host falls back to the tunnel opener path.
+	v9Caller := &fakePreviewProxyCaller{
+		caps: host.Caps{Version: host.HostProjectTerminalsAPIVersion},
+		call: func(string, any, any) error {
+			t.Fatal("v9 should not call preview.open")
+			return nil
+		},
+	}
+	a.openRemotePreviewWithProxy(v9Caller, opener, "0123456789abcdef", "vps", "http://localhost:45919/legacy", previewTarget{host: "localhost", port: 45919})
+	select {
+	case gotURL := <-opened:
+		u, err := url.Parse(gotURL)
+		if err != nil || u.Hostname() != "127.0.0.1" || u.Path != "/legacy" {
+			t.Fatalf("v9 fallback URL = %q (err=%v)", gotURL, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for v9 fallback URL")
 	}
 }
