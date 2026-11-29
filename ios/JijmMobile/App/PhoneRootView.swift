@@ -9,23 +9,7 @@ struct PhoneRootView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ChatsView(
-                onOpenChat: { chatID in
-                    path.append(.chat(chatID))
-                },
-                onOpenBot: { projectID in
-                    beginBotEntry(projectID)
-                    path.append(.bot(projectID))
-                },
-                onOpenSettings: {
-                    path.append(.settings)
-                },
-                onOpenScreenCast: { showScreenCast = true },
-                onOpenShell: { showShell = true },
-                onOpenProjectTerminal: { projectID, address in
-                    path.append(.projectTerminal(projectID: projectID, address: address))
-                }
-            )
+            chats()
             .navigationDestination(for: AppRoute.self) { route in
                 destination(for: route)
             }
@@ -72,23 +56,48 @@ struct PhoneRootView: View {
         }
     }
 
+    private func chats(projectHistory: ChatFilter? = nil) -> some View {
+        ChatsView(
+            onOpenChat: { chatID in
+                path.append(.chat(chatID))
+            },
+            onOpenBot: { projectID in
+                beginBotEntry(projectID)
+                path.append(.bot(projectID))
+            },
+            onOpenSettings: {
+                path.append(.settings)
+            },
+            onOpenScreenCast: { showScreenCast = true },
+            onOpenShell: { showShell = true },
+            onOpenProjectTerminal: { projectID, address in
+                path.append(.projectTerminal(projectID: projectID, address: address))
+            },
+            projectHistory: projectHistory,
+            onOpenProjectHistory: { path.append(.projectHistory($0)) }
+        )
+    }
+
     @ViewBuilder
     private func destination(for route: AppRoute) -> some View {
         switch route {
         case .chat(let chatID):
             ChatView(chatID: chatID) { nextID in
-                path = [.chat(nextID)]
+                if case .chat = path.last { path[path.count - 1] = .chat(nextID) }
             }
         case .workbench(let chatID):
             WorkbenchView(chatID: chatID)
         case .projectTerminal(let projectID, let address):
             ProjectTerminalView(projectID: projectID, address: address)
+                .jijmInteractiveBack()
         case .bot(let projectID):
             PhoneBotView(projectID: projectID) {
                 pop()
             } onOpenChat: { chatID in
                 path.append(.chat(chatID))
             }
+        case .projectHistory(let project):
+            chats(projectHistory: project)
         case .settings:
             SettingsView {
                 pop()

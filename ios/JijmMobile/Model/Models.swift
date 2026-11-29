@@ -392,6 +392,7 @@ enum AppRoute: Hashable {
     case workbench(chatID: String)
     case projectTerminal(projectID: String, address: String)
     case bot(String)
+    case projectHistory(ChatFilter)
     case settings
 }
 

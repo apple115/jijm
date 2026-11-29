@@ -1,21 +1,30 @@
+import AudioToolbox
 import SwiftUI
+import UIKit
 
 struct ChatsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     let onOpenChat: (String) -> Void
     let onOpenBot: (String) -> Void
     let onOpenSettings: () -> Void
     var onOpenScreenCast: (() -> Void)? = nil
     var onOpenShell: (() -> Void)? = nil
     var onOpenProjectTerminal: ((String, String) -> Void)? = nil
+    var projectHistory: ChatFilter? = nil
+    var onOpenProjectHistory: ((ChatFilter) -> Void)? = nil
 
     @State private var filter: ChatFilter = .bots
     @State private var searchText = ""
-    @State private var showingHistory = false
+    private var showingHistory: Bool { projectHistory != nil }
     @State private var historyFilter = HistoryFilter.all
+    @State private var displayedHistoryFilter = HistoryFilter.all
+    @State private var historyReveal = 1.0
     @State private var chatPendingRename: ChatSummary?
     @State private var renameDraft = ""
     @State private var previewedChatID: String?
+    @State private var previewExpanded = false
+    @State private var previewMenuVisible = false
     @State private var showHomeActions = false
     @State private var showBotAvatars = false
     @AccessibilityFocusState private var previewFocused: Bool
@@ -78,13 +87,13 @@ struct ChatsView: View {
     }
 
     private var effectiveFilter: ChatFilter {
-        displayedFilters.first { $0.id == filter.id } ?? .bots
+        projectHistory ?? displayedFilters.first { $0.id == filter.id } ?? .bots
     }
 
     private var visibleChats: [ChatSummary] {
         model.visibleChats(searchText: searchText, filter: effectiveFilter).filter { chat in
             guard showingHistory else { return chat.archivedAt == 0 }
-            switch historyFilter {
+            switch displayedHistoryFilter {
             case .all: return true
             case .active: return chat.archivedAt == 0 && activityRank(chat) < 4
             case .archived: return chat.archivedAt > 0
@@ -195,26 +204,39 @@ struct ChatsView: View {
                 .padding(.bottom, 10)
                 .jijmDismissKeyboardOnBlankTap()
             }
+            .mask {
+                if showingHistory && !reduceMotion {
+                    HistoryContentReveal(progress: historyReveal)
+                } else {
+                    Rectangle()
+                }
+            }
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await model.refreshAllProjectTerminals(for: allProjectIDs)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .jijmBottomBar {
             if !showingHistory { filterBar }
         }
         .background(Theme.background.ignoresSafeArea())
         .accessibilityHidden(showHomeActions || previewedChatID.flatMap { model.chat(id: $0) } != nil)
-        .overlay {
+        .overlayPreferenceValue(ChatRowBounds.self) { rows in
             if showHomeActions {
                 homeActions
             } else if let id = previewedChatID, let chat = model.chat(id: id) {
-                sessionPreview(chat)
-                    .transition(.opacity)
+                GeometryReader { geometry in
+                    sessionPreview(chat, size: geometry.size, source: rows[id].map { geometry[$0] })
+                }
+                .transition(.opacity)
             }
+        }
+        .task(id: historyFilter) {
+            await applyHistoryFilter(historyFilter)
         }
         .onDisappear { previewedChatID = nil; showHomeActions = false }
         .toolbar(.hidden, for: .navigationBar)
+        .jijmInteractiveBack(isEnabled: showingHistory && previewedChatID == nil)
         .sheet(isPresented: $showBotAvatars) {
             BotAvatarGallery()
         }
@@ -555,13 +577,11 @@ struct ChatsView: View {
         HStack(spacing: 8) {
             if showingHistory {
                 Button {
-                    showingHistory = false
-                    searchText = ""
-                    searchFocused = false
+                    dismiss()
                 } label: {
                     Image(systemName: "chevron.left")
                         .frame(width: 44, height: 44)
-                        .jijmFloatingSurface(in: Circle())
+                        .jijmFloatingSurface(in: Circle(), interactive: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回首页")
@@ -589,6 +609,19 @@ struct ChatsView: View {
 
             if !showingHistory {
                 HStack(spacing: 0) {
+                    if let projectID = effectiveFilter.project,
+                       let onOpenProjectHistory,
+                       model.count(for: effectiveFilter) > 0 {
+                        Button {
+                            onOpenProjectHistory(effectiveFilter)
+                        } label: {
+                            Image(systemName: "clock.arrow.circlepath").frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("项目历史与搜索")
+                        .accessibilityIdentifier("chats.history.\(projectID)")
+                    }
+
                     Button { showHomeActions = true } label: {
                         Image(systemName: "ellipsis").frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -654,6 +687,22 @@ struct ChatsView: View {
         }
     }
 
+    private func applyHistoryFilter(_ selection: HistoryFilter) async {
+        if reduceMotion {
+            displayedHistoryFilter = selection
+            historyReveal = 1
+            return
+        }
+        if displayedHistoryFilter != selection {
+            withAnimation(.easeIn(duration: 0.13)) { historyReveal = 0 }
+            do { try await Task.sleep(for: .milliseconds(135)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            displayedHistoryFilter = selection
+        }
+        withAnimation(.easeOut(duration: 0.18)) { historyReveal = 1 }
+    }
+
     private func historyBuckets(_ chats: [ChatSummary]) -> [(title: String, chats: [ChatSummary])] {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
@@ -699,35 +748,6 @@ struct ChatsView: View {
             if !recent.isEmpty {
                 sectionTitle("最近", count: min(6, recent.count))
                 chatRows(Array(recent.prefix(6)))
-            }
-            let historyCount = model.visibleChats(searchText: "", filter: effectiveFilter)
-                .filter { ($0.projectID.isEmpty ? $0.project : $0.projectID) == group.id }.count
-            if historyCount > 0 {
-                Button {
-                    if let candidate = displayedFilters.first(where: { $0.project == group.id }) {
-                        filter = candidate
-                    }
-                    historyFilter = .all
-                    showingHistory = true
-                } label: {
-                    HStack {
-                        Label("查看全部历史", systemImage: "magnifyingglass")
-                        Spacer()
-                        Text("\(historyCount)")
-                            .foregroundStyle(Theme.muted)
-                        Image(systemName: "chevron.right")
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 44)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1) }
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .accessibilityIdentifier("chats.history.\(group.id)")
             }
         }
     }
@@ -814,9 +834,7 @@ struct ChatsView: View {
                                         .contextMenu {
                                             if let projectID = candidate.project {
                                                 Button("项目历史与搜索", systemImage: "clock.arrow.circlepath") {
-                                                    filter = candidate
-                                                    historyFilter = .all
-                                                    showingHistory = true
+                                                    onOpenProjectHistory?(candidate)
                                                 }
                                                 Button("新建对话", systemImage: "plus") {
                                                     filter = candidate
@@ -853,6 +871,7 @@ struct ChatsView: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 6)
+        .jijmGlassGroup()
     }
 
     @ViewBuilder
@@ -914,32 +933,31 @@ struct ChatsView: View {
     private func chatRows(_ chats: [ChatSummary]) -> some View {
         VStack(spacing: 0) {
             ForEach(chats) { chat in
-                HStack(spacing: 2) {
+                Button {
+                    // A press that already opened the preview can end
+                    // over the same row; it must not also open the chat.
+                    guard previewedChatID == nil else { return }
+                    onOpenChat(chat.id)
+                } label: {
                     chatRow(chat)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(minHeight: 44)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 56)
                         .contentShape(Rectangle())
-                        .gesture(
-                            LongPressGesture().exclusively(before: TapGesture()).onEnded { result in
-                                switch result {
-                                case .first: openPreview(chat)
-                                case .second: onOpenChat(chat.id)
-                                }
-                            }
-                        )
-                        .accessibilityIdentifier("chats.row.\(chat.id)")
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { onOpenChat(chat.id) }
-                        .accessibilityAction(named: Text("预览与操作")) { openPreview(chat) }
-
-                    chatRowMenu(chat)
                 }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 56)
+                .buttonStyle(ChatRowPressStyle(reduceMotion: reduceMotion))
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.46, maximumDistance: 10)
+                        .onEnded { success in
+                            if success { openPreview(chat) }
+                        }
+                )
+                .accessibilityIdentifier("chats.row.\(chat.id)")
+                .accessibilityAction(named: Text("预览与操作")) { openPreview(chat) }
                 .background(
                     chat.needsAnswer && !isWaitingForHost(chat) ? Theme.warnSoft : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
+                .anchorPreference(key: ChatRowBounds.self, value: .bounds) { [chat.id: $0] }
                 .padding(.horizontal, 16)
             }
         }
@@ -1037,7 +1055,10 @@ struct ChatsView: View {
 
     private func openPreview(_ chat: ChatSummary) {
         guard previewedChatID == nil else { return }
+        ChatHoldFeedback.play()
         KeyboardDismiss.resign()
+        previewExpanded = reduceMotion
+        previewMenuVisible = reduceMotion
         updatePreview(chat.id)
     }
 
@@ -1047,85 +1068,102 @@ struct ChatsView: View {
         }
     }
 
-    private func chatRowMenu(_ chat: ChatSummary) -> some View {
-        Button { openPreview(chat) } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Theme.faint)
-                .frame(width: 36, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("chats.row.menu.\(chat.id)")
-        .accessibilityLabel("对话操作")
-    }
-
-    private func sessionPreview(_ chat: ChatSummary) -> some View {
-        ZStack {
+    private func sessionPreview(_ chat: ChatSummary, size: CGSize, source: CGRect?) -> some View {
+        let width = min(470, max(1, size.width - 36))
+        let top = min(max(12, source?.minY ?? 95), max(12, size.height - 390))
+        let startY = (source?.minY ?? top) - top
+        let scaleX = min(1.04, (source?.width ?? width) / width)
+        let scaleY = min(0.85, max(0.48, (source?.height ?? 56) / 105))
+        return ZStack {
             Rectangle().fill(.ultraThinMaterial)
                 .overlay { Color.black.opacity(0.12) }
                 .ignoresSafeArea()
+                .opacity(previewExpanded ? 1 : 0)
                 .onTapGesture { updatePreview(nil) }
                 .accessibilityHidden(true)
 
-            GeometryReader { geometry in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 9) {
-                                if let badge = activityBadge(chat) { activityIcon(badge) }
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(chat.title).font(.headline).foregroundStyle(Theme.text)
-                                        .accessibilityFocused($previewFocused)
-                                    let badge = activityBadge(chat)
-                                    Text([badge?.title, relativeTime(chat), chat.hostName.isEmpty ? nil : chat.hostName]
-                                        .compactMap { $0 }.joined(separator: " · "))
-                                        .font(.footnote)
-                                        .foregroundStyle(badge?.tint ?? Theme.muted)
-                                }
-                                Spacer(minLength: 4)
-                                Button("关闭预览", systemImage: "xmark") { updatePreview(nil) }
-                                    .labelStyle(.iconOnly)
-                                    .foregroundStyle(Theme.muted)
-                                    .frame(width: 44, height: 44)
-                                    .buttonStyle(.plain)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 9) {
+                            if let badge = activityBadge(chat) { activityIcon(badge) }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(chat.title).font(.headline).foregroundStyle(Theme.text)
+                                    .accessibilityFocused($previewFocused)
+                                let badge = activityBadge(chat)
+                                Text([badge?.title, relativeTime(chat), chat.hostName.isEmpty ? nil : chat.hostName]
+                                    .compactMap { $0 }.joined(separator: " · "))
+                                    .font(.footnote)
+                                    .foregroundStyle(badge?.tint ?? Theme.muted)
                             }
-                            if !chat.preview.isEmpty {
-                                Text(chat.preview)
-                                    .font(.body)
-                                    .foregroundStyle(Theme.text)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
+                            Spacer(minLength: 4)
                         }
-                        .padding(14)
-                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 16))
-                        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.line, lineWidth: 1) }
-                        .shadow(color: .black.opacity(0.10), radius: 14, y: 6)
-
-                        VStack(spacing: 0) {
-                            previewAction("进入对话", icon: "arrow.right") {
-                                onOpenChat(chat.id)
-                            }
-                            Divider()
-                            previewActions(chat)
+                        if !chat.preview.isEmpty {
+                            Text(chat.preview)
+                                .font(.body)
+                                .foregroundStyle(Theme.text)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .frame(maxWidth: 254, alignment: .leading)
-                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 14))
-                        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1) }
-                        .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
                     }
-                    .frame(width: min(470, max(1, geometry.size.width - 36)))
-                    .padding(.vertical, 24)
-                    .frame(width: geometry.size.width)
+                    .padding(14)
+                    .background(Theme.field, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.line, lineWidth: 1) }
+                    .shadow(color: .black.opacity(0.10), radius: 14, y: 6)
+                    .scaleEffect(x: previewExpanded ? 1 : scaleX,
+                                 y: previewExpanded ? 1 : scaleY, anchor: .top)
+                    .offset(y: previewExpanded ? 0 : startY)
+
+                    VStack(spacing: 0) {
+                        previewAction("进入对话", icon: "arrow.right") {
+                            onOpenChat(chat.id)
+                        }
+                        Divider()
+                        previewActions(chat)
+                    }
+                    .frame(maxWidth: 254, alignment: .leading)
+                    .background(Theme.field, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1) }
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
+                    .mask(alignment: .top) {
+                        Rectangle().scaleEffect(y: previewMenuVisible ? 1 : 0, anchor: .top)
+                    }
+                    .opacity(previewMenuVisible ? 1 : 0)
+                    .offset(y: previewMenuVisible ? 0 : -5)
+                    .allowsHitTesting(previewMenuVisible)
+                    .accessibilityHidden(!previewMenuVisible)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .defaultScrollAnchor(.center, for: .alignment)
+                .frame(width: width)
+                .padding(.top, top)
+                .padding(.bottom, 24)
+                .frame(width: size.width)
+                .frame(minHeight: size.height, alignment: .top)
+                .background {
+                    // The scroll view covers the scrim, including the gaps
+                    // before, beside and below its preview content.
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { updatePreview(nil) }
+                        .accessibilityHidden(true)
+                }
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chats.preview")
         .accessibilityAction(.escape) { updatePreview(nil) }
-        .onAppear { previewFocused = true }
+        .task(id: chat.id) {
+            if !reduceMotion {
+                do {
+                    try await Task.sleep(for: .milliseconds(20))
+                    withAnimation(.spring(response: 0.27, dampingFraction: 0.76)) {
+                        previewExpanded = true
+                    }
+                    try await Task.sleep(for: .milliseconds(105))
+                    withAnimation(.easeOut(duration: 0.20)) { previewMenuVisible = true }
+                } catch { return }
+            }
+            previewFocused = true
+        }
     }
 
     private func previewActionLabel(_ title: String, icon: String, destructive: Bool = false) -> some View {
@@ -1517,5 +1555,64 @@ private struct RemoteDeletedTag: View {
         .padding(.vertical, 3)
         .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .accessibilityLabel("远端已删除")
+    }
+}
+
+private struct ChatRowBounds: PreferenceKey {
+    static let defaultValue: [String: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, later in later })
+    }
+}
+
+private struct ChatRowPressStyle: ButtonStyle {
+    var reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { ChatHoldFeedback.prepare() }
+            }
+    }
+}
+
+private struct HistoryContentReveal: View, Animatable {
+    var progress: Double
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            LinearGradient(stops: [.init(color: .clear, location: 0.42),
+                                   .init(color: .black, location: 0.57)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: geometry.size.height * 2.5)
+                .offset(y: -geometry.size.height * 1.5 * progress)
+        }
+    }
+}
+
+@MainActor
+private enum ChatHoldFeedback {
+    private static let impact = UIImpactFeedbackGenerator(style: .medium)
+    private static let sound: SystemSoundID? = {
+        guard let url = Bundle.main.url(forResource: "ChatHold", withExtension: "wav") else { return nil }
+        var id: SystemSoundID = 0
+        return AudioServicesCreateSystemSoundID(url as CFURL, &id) == kAudioServicesNoError ? id : nil
+    }()
+
+    static func prepare() {
+        impact.prepare()
+    }
+
+    static func play() {
+        impact.impactOccurred(intensity: 1)
+        if let sound { AudioServicesPlaySystemSound(sound) }
     }
 }
