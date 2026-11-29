@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,10 @@ func (s *Store) saveWorkspace(w *Workspace, backupNew bool) error {
 	data, err := json.MarshalIndent(&cp, "", "  ")
 	if err != nil {
 		return fmt.Errorf("doc: marshal workspace: %w", err)
+	}
+	data, err = encodeSnapshot(data)
+	if err != nil {
+		return fmt.Errorf("doc: compress workspace snapshot: %w", err)
 	}
 	return writeSnapshot(s.workspaceSnapshotPath(), data, backupNew)
 }
@@ -236,6 +241,10 @@ func (s *Store) saveChat(c *ChatDoc, backupNew bool) error {
 	if err != nil {
 		return fmt.Errorf("doc: marshal chat %s: %w", c.ChatID, err)
 	}
+	data, err = encodeSnapshot(data)
+	if err != nil {
+		return fmt.Errorf("doc: compress chat %s snapshot: %w", c.ChatID, err)
+	}
 	return writeSnapshot(s.chatSnapshotPath(c.ChatID), data, backupNew)
 }
 
@@ -352,16 +361,25 @@ func (s *Store) CompactChatWithPending(c *ChatDoc, pending []Op) error {
 // corrupt primary with a readable backup is renamed to .corrupt before the
 // backup is used, so the next save cannot copy it over the good backup.
 func (s *Store) loadSnapshot(path string, decode func([]byte) error) (bool, error) {
+	decodeFile := func(data []byte) error {
+		plain, err := decodeSnapshot(data)
+		if err != nil {
+			return err
+		}
+		return decode(plain)
+	}
 	primary, err := os.ReadFile(path)
 	if err == nil {
-		if decode(primary) == nil {
+		primaryErr := decodeFile(primary)
+		if primaryErr == nil {
 			return true, nil
 		}
 		bak, bakErr := os.ReadFile(path + ".bak")
-		if bakErr == nil && decode(bak) == nil {
+		if bakErr == nil && decodeFile(bak) == nil {
 			if err := preserveCorrupt(path); err != nil {
 				return false, err
 			}
+			log.Printf("doc: %s: %v; recovered from backup", path, primaryErr)
 			return true, nil
 		}
 		return false, fmt.Errorf("doc: %s: %w", path, ErrCorrupt)
@@ -371,7 +389,8 @@ func (s *Store) loadSnapshot(path string, decode func([]byte) error) (bool, erro
 	}
 	bak, bakErr := os.ReadFile(path + ".bak")
 	if bakErr == nil {
-		if decode(bak) == nil {
+		if decodeFile(bak) == nil {
+			log.Printf("doc: %s: snapshot missing; recovered from backup", path)
 			return true, nil
 		}
 		return false, fmt.Errorf("doc: %s: %w", path, ErrCorrupt)
