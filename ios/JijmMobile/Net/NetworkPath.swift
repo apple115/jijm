@@ -23,14 +23,27 @@ struct NetworkPathSignature: Equatable, Sendable {
     /// Sorted and de-duplicated so equality does not depend on callback order.
     let interfaces: [Interface]
     let isExpensive: Bool
+    /// Sorted interface names (e.g. `en0`, `utun3`) and gateway endpoints so
+    /// VPN toggles or switching between two Wi-Fi networks are not treated as
+    /// identical paths.
+    let interfaceNames: [String]
+    let gatewayEndpoints: [String]
 
-    init(status: Status, interfaces: [Interface], isExpensive: Bool) {
+    init(
+        status: Status,
+        interfaces: [Interface],
+        isExpensive: Bool,
+        interfaceNames: [String] = [],
+        gatewayEndpoints: [String] = []
+    ) {
         self.status = status
         var seen = Set<Interface>()
         self.interfaces = interfaces
             .filter { seen.insert($0).inserted }
             .sorted { $0.rawValue < $1.rawValue }
         self.isExpensive = isExpensive
+        self.interfaceNames = Array(Set(interfaceNames)).sorted()
+        self.gatewayEndpoints = Array(Set(gatewayEndpoints)).sorted()
     }
 
     var isSatisfied: Bool {
@@ -124,6 +137,14 @@ private extension NetworkPathSignature {
                 return .other
             }
         }
-        self.init(status: status, interfaces: interfaces, isExpensive: path.isExpensive)
+        let interfaceNames = path.availableInterfaces.map(\.name)
+        let gatewayEndpoints = path.gateways.map { "\($0)" }
+        self.init(
+            status: status,
+            interfaces: interfaces,
+            isExpensive: path.isExpensive,
+            interfaceNames: interfaceNames,
+            gatewayEndpoints: gatewayEndpoints
+        )
     }
 }

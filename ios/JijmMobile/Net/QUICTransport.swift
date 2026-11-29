@@ -104,10 +104,13 @@ final class QUICTransport: @unchecked Sendable {
                     gate.finish(.success(()))
                 case .failed(let error):
                     ConnectionLog.shared.error("QUIC state failed error=\(String(describing: error))")
-                    gate.finish(.failure(TransportError.connectionFailed("\(error)")))
+                    let failure = TransportError.connectionFailed("\(error)")
+                    gate.finish(.failure(failure))
+                    self?.finishStream(throwing: failure)
                 case .cancelled:
                     ConnectionLog.shared.debug("QUIC state cancelled")
                     gate.finish(.failure(TransportError.closed))
+                    self?.finishStream(throwing: nil)
                 case .setup:
                     ConnectionLog.shared.debug("QUIC state setup")
                 case .preparing:
@@ -116,10 +119,13 @@ final class QUICTransport: @unchecked Sendable {
                     // `.waiting` is often transient (local network
                     // permission), but a refused connection or a recorded
                     // pin mismatch will never resolve; do not spend the
-                    // whole timeout on them.
+                    // whole timeout on them. After `.ready`, a definitive
+                    // path failure (ENETDOWN/ENETUNREACH/EHOSTUNREACH/ECONNREFUSED)
+                    // also means this connection cannot recover.
                     if let failure = self?.definitiveFailure(for: error) {
                         ConnectionLog.shared.error("QUIC state waiting definitive error=\(String(describing: error)) failure=\(String(describing: failure))")
                         gate.finish(.failure(failure))
+                        self?.finishStream(throwing: failure)
                         self?.connection.cancel()
                     } else {
                         ConnectionLog.shared.debug("QUIC state waiting error=\(String(describing: error))")
@@ -208,7 +214,15 @@ final class QUICTransport: @unchecked Sendable {
     func close() {
         ConnectionLog.shared.debug("QUIC transport close")
         connection.cancel()
-        chunkContinuation.finish()
+        finishStream(throwing: nil)
+    }
+
+    private func finishStream(throwing error: Error?) {
+        if let error {
+            chunkContinuation.finish(throwing: error)
+        } else {
+            chunkContinuation.finish()
+        }
     }
 
     private func startReceiving() {

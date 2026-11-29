@@ -461,6 +461,7 @@ protocol JijmClientProtocol: Sendable {
     func computerKeys(_ keys: [String]) async throws
 
     func ping() async throws -> Int
+    func openPreview(host: String, port: Int) async throws -> PreviewOpenPayload
 }
 
 extension JijmClientProtocol {
@@ -540,6 +541,10 @@ extension JijmClientProtocol {
 
     func chatFile(chatID: String, path: String) async throws -> ChatFilePayload {
         throw JijmClientError(code: "unsupported", message: nil)
+    }
+
+    func openPreview(host: String, port: Int) async throws -> PreviewOpenPayload {
+        throw JijmClientError(code: "unsupported", message: "preview proxy unavailable")
     }
 }
 
@@ -654,6 +659,8 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     /// candidate if the value moved while an await was suspended.
     private var generation: UInt64 = 0
     private var attemptInFlight = false
+    private var attemptStartedAt: ContinuousClock.Instant?
+    private var attemptTask: Task<Void, Never>?
     /// Coalesces overlapping scene-activation probes into one ping.
     private var healthCheckInFlight = false
 
@@ -787,17 +794,46 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             await verifyReadyConnection()
             return
         }
+        // If a previous attempt has been in flight for >= 2s (e.g. suspended
+        // in the background), cancel it so foreground recovery starts fresh
+        // instead of waiting out stale sockets.
+        if attemptInFlight,
+           let started = attemptStartedAt,
+           started.duration(to: .now) >= .seconds(2) {
+            ConnectionLog.shared.info("connect superseding stale in-flight attempt")
+            generation &+= 1
+            attemptTask?.cancel()
+            attemptTask = nil
+            attemptInFlight = false
+            attemptStartedAt = nil
+        }
         // Foreground wake-up resets the backoff ladder so the first retry is
         // not delayed by attempts that failed before the app was suspended.
         attempt = 0
         await performAttempt()
     }
 
-    func preferEmbeddedTailscale() async {
+    func preferEmbeddedTailscale(preserveHealthyConnection: Bool) async {
         guard wantsConnection, pairing?.hosts.contains(where: { ConnectionPath.kind(of: $0) == .tailscale }) == true else {
             return
         }
         if case .embeddedTailscale = connectionPathValue { return }
+        if preserveHealthyConnection {
+            guard stateValue == .ready else {
+                ConnectionLog.shared.debug("tailscale ready: leaving current reconnect in progress client=\(requestLogClient)")
+                return
+            }
+            guard pending.isEmpty else {
+                // The host reads RPCs serially. A probe queued behind work in
+                // flight would mistake a busy host for a dead transport.
+                ConnectionLog.shared.info("tailscale ready: keeping active connection client=\(requestLogClient) connection=\(connectionID) pending=\(pending.count)")
+                return
+            }
+            // The node can finish rebuilding after foreground recovery has
+            // already found a healthy route. Probe that route before replacing it.
+            await verifyReadyConnection(reason: "tailscale_ready")
+            return
+        }
         await disconnect()
         await connect()
     }
@@ -805,28 +841,31 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     /// Foreground health check for a `.ready` connection. A live ping keeps
     /// the connection; a failure closes the zombie and starts a fresh race
     /// with the retry counter reset.
-    private func verifyReadyConnection() async {
+    private func verifyReadyConnection(reason: String = "foreground") async {
+        let currentConnection = connectionID
+        let context = "health check reason=\(reason) client=\(requestLogClient) connection=\(currentConnection)"
         guard !healthCheckInFlight else {
-            ConnectionLog.shared.debug("foreground health check already in flight")
+            ConnectionLog.shared.debug("\(context) status=already_in_flight")
             return
         }
         let gen = generation
         healthCheckInFlight = true
         defer { healthCheckInFlight = false }
 
-        let start = Date()
+        let start = ContinuousClock.now
         do {
             _ = try await request("ping", timeout: Self.foregroundPingTimeout)
-            let elapsedMS = Int(Date().timeIntervalSince(start) * 1000)
-            ConnectionLog.shared.info("foreground health check ok elapsed_ms=\(elapsedMS)")
+            let elapsedMS = Int((ContinuousClock.now - start) / .milliseconds(1))
+            ConnectionLog.shared.info("\(context) status=kept elapsed_ms=\(elapsedMS)")
             return
         } catch {
-            ConnectionLog.shared.error("foreground health check failed error=\(String(describing: error))")
+            ConnectionLog.shared.error("\(context) status=failed code=\(ConnectionLog.errorCode(error))")
         }
 
-        guard gen == generation, !intentionalDisconnect else { return }
+        guard gen == generation, currentConnection == connectionID,
+              stateValue == .ready, !intentionalDisconnect else { return }
 
-        ConnectionLog.shared.info("foreground health check replacing dead connection")
+        ConnectionLog.shared.info("\(context) status=replacing")
         retryTask?.cancel()
         retryTask = nil
         closeTransport()
@@ -905,7 +944,10 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
     func disconnect() async {
         generation &+= 1
+        attemptTask?.cancel()
+        attemptTask = nil
         attemptInFlight = false
+        attemptStartedAt = nil
         intentionalDisconnect = true
         wantsConnection = false
         wakeRequested = false
@@ -966,12 +1008,19 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             return
         }
         attemptInFlight = true
+        attemptStartedAt = .now
+        let task = Task<Void, Never> { [weak self] in
+            await self?.attemptConnection(generation: gen)
+        }
+        attemptTask = task
         defer {
             if gen == generation {
                 attemptInFlight = false
+                attemptStartedAt = nil
+                attemptTask = nil
             }
         }
-        await attemptConnection(generation: gen)
+        await task.value
     }
 
     /// The loopback address is the Mac when running in the simulator, but the
@@ -1077,7 +1126,14 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
         await withTaskGroup(of: RaceEvent.self) { group in
             for spec in directSpecs {
-                let delayFallback = !embeddedSpecs.isEmpty && !embeddedLabels.contains(spec.label)
+                let isLocalOrLAN: Bool
+                if case .direct(let host, _) = spec.kind {
+                    let kind = ConnectionPath.kind(of: host)
+                    isLocalOrLAN = kind == .lan || kind == .local
+                } else {
+                    isLocalOrLAN = false
+                }
+                let delayFallback = !embeddedSpecs.isEmpty && !embeddedLabels.contains(spec.label) && !isLocalOrLAN
                 group.addTask { [self] in
                     if delayFallback {
                         do {
@@ -1708,15 +1764,17 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     private func request(
         _ method: String,
         params: [String: JSONValue]? = nil,
-        timeout: TimeInterval = JijmClient.requestTimeout
+        timeout: TimeInterval = JijmClient.requestTimeout,
+        syncPhase: String? = nil
     ) async throws -> JSONValue {
         let id = nextRequestID
         nextRequestID += 1
-        let context = "rpc method=\(method) client=\(requestLogClient) connection=\(connectionID) id=\(id)"
+        var context = "rpc method=\(method) client=\(requestLogClient) connection=\(connectionID) id=\(id)"
+        if let syncPhase { context += " phase=\(syncPhase)" }
         let start = ContinuousClock.now
         do {
             let result = try await performRequest(
-                RequestMessage(id: id, method: method, params: params),
+                RequestMessage(id: id, method: method, params: params, trace: requestLogClient),
                 timeout: timeout
             )
             let elapsedMS = (ContinuousClock.now - start) / .milliseconds(1)
@@ -2654,6 +2712,17 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         return Int(serverMS)
     }
 
+    func openPreview(host: String, port: Int) async throws -> PreviewOpenPayload {
+        let result = try await request(
+            "preview.open",
+            params: [
+                "host": .string(host),
+                "port": .int(port)
+            ]
+        )
+        return try result.decode(PreviewOpenPayload.self)
+    }
+
     // MARK: - Document sync
 
     /// One logical round trip of the M3 sync protocol. The host handles every
@@ -2672,7 +2741,10 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             while true {
                 let result = try await request(
                     "sync",
-                    params: ["messages": .array(outbound.map(\.jsonValue))]
+                    params: ["messages": .array(outbound.map(\.jsonValue))],
+                    syncPhase: outbound.isEmpty
+                        ? "reply_page"
+                        : outbound.map(\.type).joined(separator: ",")
                 )
                 let reply = try result.decode(SyncPageResult.self)
                 collected.append(contentsOf: reply.messages)

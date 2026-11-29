@@ -33,9 +33,10 @@ const (
 	relayReceiveBuffer    = 1 << 20
 	relaySendQueueSize    = 256
 	relayCoalesceWindow   = 50 * time.Millisecond
-	relayWriteTimeout     = 10 * time.Second
+	relayWriteTimeout     = 20 * time.Second
 	relayDialTimeout      = 15 * time.Second
 	relayPingInterval     = 25 * time.Second
+	relayPingTimeout      = 10 * time.Second
 	relayReadLimit        = relayMaxBinaryMessage + 4 + 1024
 	relayRoomPrefixLen    = 8
 )
@@ -626,19 +627,27 @@ func writeRelayFrame(ctx context.Context, ws *websocket.Conn, typ websocket.Mess
 	return ws.Write(writeCtx, typ, data)
 }
 
-// pingLoop notices a silently dead socket; the read loop cannot.
+// pingLoop notices a silently dead socket; the read loop cannot. Two
+// consecutive failures are required so a single transient blip does not drop
+// the host socket and kick every device out of the relay room.
 func (r *Relay) pingLoop(ctx context.Context, ws *websocket.Conn) {
 	ticker := time.NewTicker(relayPingInterval)
 	defer ticker.Stop()
+	consecutiveFailures := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pingCtx, cancel := context.WithTimeout(ctx, relayWriteTimeout)
+			pingCtx, cancel := context.WithTimeout(ctx, relayPingTimeout)
 			err := ws.Ping(pingCtx)
 			cancel()
-			if err != nil {
+			if err == nil {
+				consecutiveFailures = 0
+				continue
+			}
+			consecutiveFailures++
+			if consecutiveFailures >= 2 {
 				_ = ws.CloseNow()
 				return
 			}

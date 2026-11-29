@@ -45,8 +45,8 @@ final class URLSessionRelayWebSocketTask: RelayWebSocketTask, @unchecked Sendabl
 /// pairing fingerprint only applies to direct QUIC candidates.
 final class RelayTransport: @unchecked Sendable {
     static let maxMessageSize = 64 * 1024
-    static let defaultPingInterval: TimeInterval = 25
-    static let pingTimeout: TimeInterval = 10
+    static let defaultPingInterval: TimeInterval = 15
+    static let pingTimeout: TimeInterval = 5
 
     let chunks: AsyncThrowingStream<Data, Error>
 

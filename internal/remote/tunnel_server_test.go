@@ -281,7 +281,7 @@ func TestInvalidTunnelProofStillCountsStrictBudget(t *testing.T) {
 	srv, _ := newTestSrv(t)
 	_, port := startTunnelEcho(t)
 	conn := dialTunnelQUIC(t, srv.srv, srv.certPEM)
-	for i := 0; i < 10; i++ {
+	for i := 0; i < maxHandshakeAttempts; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		stream, err := conn.OpenStreamSync(ctx)
 		cancel()

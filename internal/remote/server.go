@@ -34,10 +34,12 @@ const (
 	// maxConnections leaves room for stale authenticated connections: after an
 	// app switch or kill the old connection lingers for the full idle window
 	// (up to two minutes), and the connect race opens one connection per
-	// candidate host, so 8 slots can fill up during rapid relaunches.
-	maxConnections       = 16
+	// candidate host, so 16 slots can fill up across devices or rapid relaunches.
+	maxConnections       = 32
 	sendQueueSize        = 256
-	maxHandshakeAttempts = 10
+	// maxHandshakeAttempts must accommodate iOS racing all candidate hosts
+	// (LAN, Tailscale, IPv6, relay) on every reconnect within a minute.
+	maxHandshakeAttempts = 30
 	handshakeWindow      = time.Minute
 
 	maxIncomingStreams  = 64
@@ -789,6 +791,8 @@ type Server struct {
 	tunnelStreamLimit    int
 	tunnelHandshakeLimit int
 	incomingStreamLimit  int
+	previewProxies       *previewProxyManager
+	previewBindIP        string
 	devices              []Device
 	handshakeTimes       map[string][]time.Time
 	nonces               map[string][]nonceRecord
@@ -876,6 +880,7 @@ func New(cfg Config, backend Backend, post func(func())) *Server {
 		post:           post,
 		conns:          map[*conn]struct{}{},
 		connChanges:    make(chan struct{}, 1),
+		previewProxies: newPreviewProxyManager(),
 		devices:        append([]Device(nil), cfg.Devices...),
 		handshakeTimes: map[string][]time.Time{},
 		nonces:         map[string][]nonceRecord{},
@@ -1008,6 +1013,7 @@ func (s *Server) Stop() {
 	for _, t := range tunnels {
 		t.close()
 	}
+	s.previewProxies.Close()
 }
 
 // Addr reports the bound address, or nil before Start.
@@ -1082,6 +1088,9 @@ func (s *Server) SetDevices(devices []Device) {
 	}
 	for _, t := range droppedTunnels {
 		t.close()
+	}
+	if len(next) == 0 {
+		s.previewProxies.CloseAll()
 	}
 }
 
@@ -3158,6 +3167,42 @@ func (s *Server) callUI(fn func()) bool {
 	}
 }
 
+// callSyncUI measures both parts of a sync-related UI call. A timed-out
+// callback can still run later, so log completion inside the callback.
+func (c *conn) callSyncUI(req request, messages int, fn func() error) (bool, error) {
+	const slow = 250 * time.Millisecond
+	trace := "-"
+	if len(req.Trace) == 8 {
+		if _, err := hex.DecodeString(req.Trace); err == nil {
+			trace = req.Trace
+		}
+	}
+	queued := time.Now()
+	var started atomic.Bool
+	var callErr error
+	ok := c.srv.callUI(func() {
+		start := time.Now()
+		started.Store(true)
+		callErr = fn()
+		elapsed := time.Since(start)
+		wait := start.Sub(queued)
+		if wait+elapsed >= slow || callErr != nil {
+			code := "ok"
+			if callErr != nil {
+				code = errorCode(callErr)
+			}
+			c.srv.logf("rpc method=%s client=%s id=%d conn=%s messages=%d params_bytes=%d status=completed code=%s ui_queue_ms=%d ui_exec_ms=%d",
+				req.Method, trace, req.ID, c.id, messages, len(req.Params), code, wait.Milliseconds(), elapsed.Milliseconds())
+		}
+	})
+	if !ok {
+		c.srv.logf("rpc method=%s client=%s id=%d conn=%s messages=%d params_bytes=%d status=timeout code=not_ready ui_started=%t ui_wait_ms=%d",
+			req.Method, trace, req.ID, c.id, messages, len(req.Params), started.Load(), time.Since(queued).Milliseconds())
+		return false, nil
+	}
+	return true, callErr
+}
+
 // blobChunkCount reports the chunk-map entries held across every in-progress
 // transfer on this connection.
 func (c *conn) blobChunkCount() int {
@@ -3411,8 +3456,10 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "bad_request", msg)
 			return
 		}
-		var callErr error
-		if !s.callUI(func() { callErr = s.backend.Send(params.ChatID, params.Text, params.ItemID, params.Images) }) {
+		ok, callErr := c.callSyncUI(req, 0, func() error {
+			return s.backend.Send(params.ChatID, params.Text, params.ItemID, params.Images)
+		})
+		if !ok {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}
@@ -4238,8 +4285,12 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var out []localsync.Message
-		var callErr error
-		if !s.callUI(func() { out, callErr = s.backend.Sync(deviceID, params.Messages) }) {
+		ok, callErr := c.callSyncUI(req, len(params.Messages), func() error {
+			var err error
+			out, err = s.backend.Sync(deviceID, params.Messages)
+			return err
+		})
+		if !ok {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}
@@ -4356,11 +4407,53 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, result)
 
+	case "preview.open":
+		var params PreviewOpenParams
+		if err := decodeParams(req.Params, &params); err != nil {
+			c.respondError(req.ID, "bad_request", "malformed params")
+			return
+		}
+		result, err := s.openPreviewProxy(params.Host, params.Port)
+		if err != nil {
+			c.respondError(req.ID, previewErrorCode(err), err.Error())
+			return
+		}
+		s.logf("conn %s ip=%s: preview.open target=%s:%d url=%s tailscale=%v", c.id, c.remoteAddr, params.Host, params.Port, result.URL, result.Tailscale)
+		c.respond(req.ID, result)
+
 	case "ping":
 		c.respond(req.ID, map[string]any{"server_ms": time.Now().UnixMilli()})
 
 	default:
 		c.respondError(req.ID, "bad_request", "unknown method")
+	}
+}
+
+func (s *Server) openPreviewProxy(host string, port int) (PreviewOpenResult, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return PreviewOpenResult{}, errors.New("remote: server closed")
+	}
+	if s.previewProxies == nil {
+		s.previewProxies = newPreviewProxyManager()
+	}
+	mgr := s.previewProxies
+	bindOverride := s.previewBindIP
+	s.mu.Unlock()
+	return mgr.open(context.Background(), host, port, bindOverride)
+}
+
+func previewErrorCode(err error) string {
+	switch {
+	case errors.Is(err, errPreviewBadTarget):
+		return "bad_request"
+	case errors.Is(err, errPreviewNoAddress):
+		return "no_preview_address"
+	case errors.Is(err, errPreviewTargetUnavailable):
+		return "target_unavailable"
+	default:
+		return "internal"
 	}
 }
 
