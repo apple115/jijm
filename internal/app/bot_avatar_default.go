@@ -103,11 +103,11 @@ func (a *App) defaultBotAvatar(t *ui.Theme) ui.ImageSource {
 }
 
 // botAvatarSource resolves the picture one bot draws: its own file when it
-// has a readable one, else the theme's default robot. The bool reports
+// has a readable one, else the artboard's pixel robot. The bool reports
 // whether the picture is the bot's own. UI thread only.
 func (a *App) botAvatarSource(t *ui.Theme, projectID, botID string) (ui.ImageSource, bool) {
 	if src, _ := a.customBotAvatar(projectID, botID); src != nil {
 		return src, true
 	}
-	return a.defaultBotAvatar(t), false
+	return a.pixelBotAvatar(t), false
 }

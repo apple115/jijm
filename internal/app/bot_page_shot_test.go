@@ -80,17 +80,16 @@ func TestBotPageShots(t *testing.T) {
 				t.Fatalf("bot page is missing %q: %q", label, tt.Texts())
 			}
 		}
-		// The header now carries the default robot instead of the old stroke
-		// glyph: a body of the raised surface in light, one raised step of it
-		// in dark, and neither of them the hairline the glyph was drawn in.
+		// The header carries the artboard's pixel robot: its face is the
+		// theme's surface in both appearances, never the hairline glyph.
 		avatar, ok := tt.Find("bot header avatar")
 		if !ok {
 			t.Fatalf("the header lost its avatar: %q", tt.Texts())
 		}
 		lightBody := shotPixel(tt, avatar)
-		if !shotSame(lightBody, raisedSurface(lightAppearance)) {
-			t.Fatalf("the light header avatar body = %v, want the raised white %v",
-				lightBody, raisedSurface(lightAppearance))
+		if !shotSame(lightBody, lightAppearance.Surface) {
+			t.Fatalf("the light header avatar face = %v, want the paper %v",
+				lightBody, lightAppearance.Surface)
 		}
 		saveShot(t, filepath.Join(dir, "bot-page.png"), tt)
 		saveShot(t, filepath.Join(dir, "bot-page-light.png"), tt)
@@ -101,8 +100,8 @@ func TestBotPageShots(t *testing.T) {
 		if darkBody == lightBody {
 			t.Fatalf("the avatar body is the same in light %v and dark %v", lightBody, darkBody)
 		}
-		if !shotSame(darkBody, raisedSurface(darkAppearance)) {
-			t.Fatalf("the dark header avatar body = %v, want %v", darkBody, raisedSurface(darkAppearance))
+		if !shotSame(darkBody, darkAppearance.Surface) {
+			t.Fatalf("the dark header avatar face = %v, want %v", darkBody, darkAppearance.Surface)
 		}
 		if shotSame(darkBody, darkAppearance.Border) || shotSame(darkBody, darkAppearance.TextMuted) {
 			t.Fatalf("the dark header avatar is the old hairline glyph: %v", darkBody)

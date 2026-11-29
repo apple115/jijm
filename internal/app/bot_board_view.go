@@ -664,7 +664,7 @@ func (a *App) sidebarBotCard(c *ui.Context, projectID string, entries []sidebarB
 		av := ui.Row(c).Width(36).Height(36).Radius(10).Center().Shrink(0).
 			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Label("bot card avatar")
 		av.Children(func() {
-			if src := a.sidebarBotAvatar(t, projectID, bot.Key()); src != nil {
+			if src, _ := a.botAvatarSource(t, projectID, bot.Key()); src != nil {
 				ui.Image(c, src).Width(24).Height(24).Fit(ui.Cover).Radius(6)
 				return
 			}

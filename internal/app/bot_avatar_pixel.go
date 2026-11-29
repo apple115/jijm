@@ -73,12 +73,3 @@ func (a *App) pixelBotAvatar(t *ui.Theme) ui.ImageSource {
 	a.botAvatarThemes[key] = src
 	return src
 }
-
-// sidebarBotAvatar is the card's picture: the bot's own avatar when it has
-// one, else the pixel robot.
-func (a *App) sidebarBotAvatar(t *ui.Theme, projectID, botID string) ui.ImageSource {
-	if src, _ := a.customBotAvatar(projectID, botID); src != nil {
-		return src
-	}
-	return a.pixelBotAvatar(t)
-}

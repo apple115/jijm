@@ -81,13 +81,13 @@ func TestBotAvatarDefaultFollowsTheme(t *testing.T) {
 	if lightPx == darkPx {
 		t.Fatalf("the header avatar is identical in light %v and dark %v", lightPx, darkPx)
 	}
-	if !sidebarSameColor(lightPx, raisedSurface(lightAppearance)) {
-		t.Fatalf("the light header avatar body = %v, want the raised white %v",
-			lightPx, raisedSurface(lightAppearance))
+	if !sidebarSameColor(lightPx, lightAppearance.Surface) {
+		t.Fatalf("the light header avatar face = %v, want the paper %v",
+			lightPx, lightAppearance.Surface)
 	}
-	if !sidebarSameColor(darkPx, raisedSurface(darkAppearance)) {
-		t.Fatalf("the dark header avatar body = %v, want %v",
-			darkPx, raisedSurface(darkAppearance))
+	if !sidebarSameColor(darkPx, darkAppearance.Surface) {
+		t.Fatalf("the dark header avatar face = %v, want %v",
+			darkPx, darkAppearance.Surface)
 	}
 	if sidebarSameColor(lightPx, lightAppearance.Border) {
 		t.Fatalf("the light header avatar is still the hairline %v", lightPx)
