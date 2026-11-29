@@ -370,7 +370,6 @@ func auditTerminalTab(t *testing.T) auditResult {
 	auditRailHas(t, railLocal, "rail tool terminal")
 	localPanel := f.render(f.local, func() {
 		f.app.git.open = true
-		f.app.inspector.docked = true
 		f.app.inspector.tab = inspectorTerminal
 	})
 	localBlocked := localPanel.HasText("此会话在")
@@ -378,7 +377,6 @@ func auditTerminalTab(t *testing.T) auditResult {
 	auditRailHas(t, railRemote, "rail tool terminal")
 	remotePanel := f.render(f.remote, func() {
 		f.app.git.open = true
-		f.app.inspector.docked = true
 		f.app.inspector.tab = inspectorTerminal
 	})
 	remoteBlocked := remotePanel.HasText("此会话在 audit-host 上运行") && remotePanel.HasText("host 未配对")
@@ -398,7 +396,6 @@ func auditFilesPanel(t *testing.T) auditResult {
 	auditRailHas(t, localRail, "rail files")
 	local := f.render(f.local, func() {
 		f.app.git.open = true
-		f.app.inspector.docked = true
 		f.app.inspector.tab = inspectorFiles
 	})
 	localBlocked := local.HasText("此会话在")
@@ -406,7 +403,6 @@ func auditFilesPanel(t *testing.T) auditResult {
 	auditRailHas(t, remoteRail, "rail files")
 	remote := f.render(f.remote, func() {
 		f.app.git.open = true
-		f.app.inspector.docked = true
 		f.app.inspector.tab = inspectorFiles
 	})
 	remoteBlocked := remote.HasText("此会话在 audit-host 上运行") && remote.HasText("host 未配对")
@@ -426,7 +422,6 @@ func auditGitPanel(t *testing.T) auditResult {
 	auditRailHas(t, localRail, "rail changes", "rail history")
 	local := f.render(f.local, func() {
 		f.app.git.open = true
-		f.app.inspector.docked = true
 		f.app.inspector.tab = inspectorGit
 	})
 	localBlocked := local.HasText("此会话在")
@@ -434,7 +429,6 @@ func auditGitPanel(t *testing.T) auditResult {
 	auditRailHas(t, remoteRail, "rail changes", "rail history")
 	remote := f.render(f.remote, func() {
 		f.app.git.open = true
-		f.app.inspector.docked = true
 		f.app.inspector.tab = inspectorGit
 	})
 	remoteBlocked := remote.HasText("此会话在 audit-host 上运行") && remote.HasText("host 未配对")
@@ -454,7 +448,6 @@ func auditGitHubPanel(t *testing.T) auditResult {
 	auditRailHas(t, remoteRail, "rail tool github")
 	remote := f.render(f.remote, func() {
 		f.app.git.open = true
-		f.app.inspector.docked = true
 		f.app.inspector.tab = inspectorGitHub
 	})
 	remoteActive := f.app.remoteGitHubActive()
@@ -464,7 +457,6 @@ func auditGitHubPanel(t *testing.T) auditResult {
 	auditRailHas(t, localRail, "rail tool github")
 	local := f.render(f.local, func() {
 		f.app.git.open = true
-		f.app.inspector.docked = true
 		f.app.inspector.tab = inspectorGitHub
 	})
 	localRemote := f.app.remoteGitHubActive()

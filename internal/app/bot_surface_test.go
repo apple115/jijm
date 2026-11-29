@@ -46,9 +46,6 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 	// Entering a bot chat opens its board card; loadActiveMirror is the
 	// switch that applies that default to the first chat on screen.
 	a.loadActiveMirror(bot)
-	// Most cases below exercise the floating card; the launch default and
-	// the docked shape are pinned by their own assertions.
-	a.inspector.docked = false
 	a.selectedProjectID = "p1"
 	a.runs = []Run{{
 		ID: "run-wait", ChatID: waiting.meta.ID, Terminal: "t1", Name: "tests",
@@ -58,20 +55,17 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 	return a, tt, bot, running, waiting, done
 }
 
-// TestBotBoardShowsFourGroupsInOrderAndJumps pins the board inside the
-// floating card: the bot page opens on it, the four groups follow the
+// TestBotBoardShowsFourGroupsInOrderAndJumps pins the board in the open
+// inspector column: the bot page opens on it, the four groups follow the
 // design's order with one row whose columns share the line, and a click opens
 // the row's chat. The old left-hand board column is gone, so the conversation
-// takes the page's full width.
+// takes the page's width.
 func TestBotBoardShowsFourGroupsInOrderAndJumps(t *testing.T) {
 	a, tt, _, _, waiting, _ := botSurfaceFixture(t)
 
-	card, ok := tt.Find("tool card")
+	pane, ok := tt.Find("inspector pane")
 	if !ok {
-		t.Fatalf("floating card missing: %q", tt.Texts())
-	}
-	if card.W < toolCardWidth-0.5 || card.W > toolCardWidth+0.5 {
-		t.Fatalf("card width = %.1f, want %.1f", card.W, toolCardWidth)
+		t.Fatalf("inspector pane missing: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("bot page"); ok {
 		t.Fatalf("the bot page still draws its old page split: %q", tt.Texts())
@@ -83,8 +77,8 @@ func TestBotBoardShowsFourGroupsInOrderAndJumps(t *testing.T) {
 	if !ok {
 		t.Fatalf("board card missing: %q", tt.Texts())
 	}
-	if board.W < toolCardContentWidth-2 || board.W > toolCardContentWidth+2 {
-		t.Fatalf("board card width = %.1f, want about %.1f", board.W, toolCardContentWidth)
+	if board.X < pane.X || board.X+board.W > pane.X+pane.W+1 {
+		t.Fatalf("board card %+v is outside the inspector pane %+v", board, pane)
 	}
 	conversation, ok := tt.Find("bot conversation")
 	if !ok {
@@ -181,9 +175,9 @@ func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
 	if bot == nil || bot.meta.ID != "abcdef01" {
 		t.Fatalf("the restored bot chat is not active: %+v", bot)
 	}
-	if !a.git.open || !a.inspector.docked || a.inspector.tab != inspectorBoard {
-		t.Fatalf("restored bot chat did not open its docked board: open=%v docked=%v tab=%v",
-			a.git.open, a.inspector.docked, a.inspector.tab)
+	if !a.git.open || a.inspector.tab != inspectorBoard {
+		t.Fatalf("restored bot chat did not open its board: open=%v tab=%v",
+			a.git.open, a.inspector.tab)
 	}
 
 	other := New("")
@@ -193,31 +187,27 @@ func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
 		t.Fatalf("the restored work chat is not active: %+v", other.active())
 	}
 	if other.git.open {
-		t.Fatalf("a restored ordinary chat opened the card: tab=%v", other.inspector.tab)
+		t.Fatalf("a restored ordinary chat opened the inspector: tab=%v", other.inspector.tab)
 	}
 }
 
-// TestBotBoardSurvivesThreeInspectorStates pins the board in all three rail
-// states: the folded rail, the rail beside the docked column, and the
-// floating card. A board chosen from the folded rail opens docked; the card
-// is entered only from the rail's shape button.
-func TestBotBoardSurvivesThreeInspectorStates(t *testing.T) {
+// TestBotBoardSurvivesBothInspectorStates pins the board in both rail states:
+// the folded rail and the rail beside the open column. A board chosen from
+// the folded rail opens the column.
+func TestBotBoardSurvivesBothInspectorStates(t *testing.T) {
 	a, tt, _, _, waiting, _ := botSurfaceFixture(t)
 	if _, ok := tt.Find("bot board card"); !ok {
-		t.Fatalf("the floating card lost the board: %q", tt.Texts())
+		t.Fatalf("the open column lost the board: %q", tt.Texts())
 	}
 
-	// State 3: fold the card by clicking its shown board icon. The whole
-	// rail stays, the board content goes, and the shape resets to docked.
+	// State 3: fold the panel by clicking its shown board icon. The whole
+	// rail stays and the board content goes.
 	if err := tt.Click("rail board"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.git.open {
 		t.Fatal("clicking the shown board did not fold the panel")
-	}
-	if !a.inspector.docked {
-		t.Fatal("closing the floating card did not reset the docked shape")
 	}
 	if rail, ok := tt.Find("tool rail"); !ok || rail.W != toolRailWidth {
 		t.Fatalf("state 3 rail = %+v", rail)
@@ -229,17 +219,13 @@ func TestBotBoardSurvivesThreeInspectorStates(t *testing.T) {
 		t.Fatalf("state 3 rail lost the board icon: %q", tt.Texts())
 	}
 
-	// A tool chosen from state 3 opens the docked column.
+	// A tool chosen from state 3 opens the column.
 	if err := tt.Click("rail board"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.git.open || !a.inspector.docked || a.inspector.tab != inspectorBoard {
-		t.Fatalf("state 3 board click = open %v docked %v tab %v",
-			a.git.open, a.inspector.docked, a.inspector.tab)
-	}
-	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("state 3 opened the floating card: %q", tt.Texts())
+	if !a.git.open || a.inspector.tab != inspectorBoard {
+		t.Fatalf("state 3 board click = open %v tab %v", a.git.open, a.inspector.tab)
 	}
 	if _, ok := tt.Find("inspector pane"); !ok {
 		t.Fatalf("state 3 did not open the column: %q", tt.Texts())
@@ -273,20 +259,11 @@ func TestBotBoardSurvivesThreeInspectorStates(t *testing.T) {
 	if _, ok := tt.Find("board row " + waiting.meta.ID); !ok {
 		t.Fatalf("rail board did not restore the rows: %q", tt.Texts())
 	}
-
-	// The shape button is the only way into the floating card.
-	if err := tt.Click("rail float"); err != nil {
-		t.Fatal(err)
+	if _, ok := tt.Find("rail float"); ok {
+		t.Fatalf("the open rail still offers a float button: %q", tt.Texts())
 	}
-	tt.Frame()
-	if a.inspector.docked || !a.git.open || a.inspector.tab != inspectorBoard {
-		t.Fatalf("floating lost the board: docked=%v open=%v tab=%v", a.inspector.docked, a.git.open, a.inspector.tab)
-	}
-	if _, ok := tt.Find("tool card"); !ok {
-		t.Fatalf("the floating board did not return: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("bot board card"); !ok {
-		t.Fatalf("the floating card lost its board content: %q", tt.Texts())
+	if _, ok := tt.Find("rail dock"); ok {
+		t.Fatalf("the open rail still offers a shape button: %q", tt.Texts())
 	}
 }
 
@@ -455,8 +432,12 @@ func TestBotConversationRendersChatBubbles(t *testing.T) {
 			system, botSystemMaxFrac*100, conversation)
 	}
 	composer, _ := tt.Find("composer")
-	if math.Abs(float64(centerX(system)-centerX(composer))) > 1 {
-		t.Fatalf("system row %+v is not centered on the message column %+v", system, composer)
+	// The message column stops short of the floating rail; the composer may
+	// run wider under it, so its center is shifted by half the rail's room.
+	columnCenter := centerX(composer) - (toolRailWidth+toolRailInset+8)/2
+	if math.Abs(float64(centerX(system)-columnCenter)) > 1 {
+		t.Fatalf("system row %+v is not centered on the message column (%.1f vs composer %+v)",
+			system, columnCenter, composer)
 	}
 
 	for _, label := range []string{"bot composer attach", "bot composer send", "bot composer capability"} {
@@ -470,11 +451,10 @@ func TestBotConversationRendersChatBubbles(t *testing.T) {
 	}
 }
 
-// TestBotOutgoingRunMarksOnlyItsFirstBubble pins the person's own avatar: the
-// first bubble of a run of outgoing messages carries the 24 DIP circle on its
-// right, and a following bubble keeps an empty slot of the same width so both
-// bubbles end on the same edge.
-func TestBotOutgoingRunMarksOnlyItsFirstBubble(t *testing.T) {
+// TestBotOutgoingRowsKeepOneRightEdge pins the bot transcript's person side:
+// no account avatar on either edge, and every outgoing bubble ends on the
+// same right edge whether it opens a run or follows one.
+func TestBotOutgoingRowsKeepOneRightEdge(t *testing.T) {
 	a, tt, bot, _, _, _ := botSurfaceFixture(t)
 	now := time.Now()
 	bot.items = []ChatItem{
@@ -492,43 +472,14 @@ func TestBotOutgoingRunMarksOnlyItsFirstBubble(t *testing.T) {
 	a.loadActiveMirror(bot)
 	tt.Frame()
 
-	conversation := requireSidebarRect(t, tt, "bot conversation")
+	if _, ok := tt.Find("apple115"); ok || tt.HasText("a115") {
+		t.Fatalf("the person's avatar is still drawn: %q", tt.Texts())
+	}
 	first := requireSidebarRect(t, tt, "bot bubble outgoing bot-user-1")
 	second := requireSidebarRect(t, tt, "bot bubble outgoing bot-user-2")
 	next := requireSidebarRect(t, tt, "bot bubble outgoing bot-user-3")
-
-	avatar, ok := tt.Find(botUserFullName)
-	if !ok {
-		t.Fatalf("the first outgoing bubble has no avatar: %q", tt.Texts())
-	}
-	if math.Abs(float64(avatar.W-botAvatarSize)) > 0.5 || math.Abs(float64(avatar.H-botAvatarSize)) > 0.5 {
-		t.Fatalf("user avatar %+v is not the %.0f DIP circle", avatar, botAvatarSize)
-	}
-	if avatar.X+avatar.W > conversation.X+conversation.W+1 {
-		t.Fatalf("user avatar %+v leaves the conversation %+v", avatar, conversation)
-	}
-	if math.Abs(float64(avatar.Y-first.Y)) > 0.5 {
-		t.Fatalf("user avatar %+v is not aligned with the bubble top %+v", avatar, first)
-	}
-	if gap := avatar.X - (first.X + first.W); math.Abs(float64(gap-8)) > 0.5 {
-		t.Fatalf("bubble/avatar gap = %.1f, want 8", gap)
-	}
 	if first.X+first.W != second.X+second.W || first.X+first.W != next.X+next.W {
-		t.Fatalf("outgoing bubbles do not share the avatar edge: %+v %+v %+v", first, second, next)
-	}
-	if _, ok := tt.Find("a115"); !ok {
-		t.Fatalf("the user avatar is missing its short mark: %q", tt.Texts())
-	}
-	// The tool row closes the first run, so user-3 opens a new run and gets
-	// its own avatar; user-2 keeps only the slot.
-	avatars := 0
-	for _, node := range tt.AccessAll() {
-		if node.Name == botUserFullName {
-			avatars++
-		}
-	}
-	if avatars != 2 {
-		t.Fatalf("accessible user avatars = %d, want 2 (the first of each run)", avatars)
+		t.Fatalf("outgoing bubbles do not share a right edge: %+v %+v %+v", first, second, next)
 	}
 }
 
@@ -627,55 +578,28 @@ func TestSidebarBotsSectionListsProjectBots(t *testing.T) {
 	a.activeChatID = running.meta.ID
 	tt.Frame()
 
-	header := requireSidebarRect(t, tt, "bots section row")
-	entry := requireSidebarRect(t, tt, botEntryLabel(bot.meta.ID, "Bot"))
-	projects := requireSidebarRect(t, tt, "project section row")
+	card := requireSidebarRect(t, tt, "bot card")
 	work := requireSidebarRect(t, tt, "chat row "+running.meta.Title)
-	if !tt.HasText("BOTS") {
-		t.Fatalf("the Bots section has no label: %q", tt.Texts())
+	if tt.HasText("BOTS") {
+		t.Fatalf("the Bots section caption survived: %q", tt.Texts())
 	}
-	if header.H != sidebarSectionHeight {
-		t.Fatalf("Bots header height = %.1f, want %.0f", header.H, sidebarSectionHeight)
+	if card.Y+card.H > work.Y {
+		t.Fatalf("the Bot card %+v is not above the chat list %+v", card, work)
 	}
-	if entry.Y < header.Y+header.H-1 || entry.Y+entry.H > projects.Y+1 {
-		t.Fatalf("bot entry %+v is not between the Bots header %+v and 项目 %+v",
-			entry, header, projects)
+	if _, ok := tt.Find("bot card avatar"); !ok {
+		t.Fatal("the Bot card has no avatar")
 	}
-	if work.Y <= entry.Y {
-		t.Fatalf("work chat %+v is not below the Bots section entry %+v", work, entry)
+	if _, ok := tt.Find("bot card dot"); !ok {
+		t.Fatal("the Bot card has no state dot")
 	}
-	// The total moved from the section caption into the segmented control.
-	if !tt.HasText("Bots 1") {
-		t.Fatalf("the Bots total is not in the segmented control: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("bot entry name " + bot.meta.ID + " Bot"); !ok {
-		t.Fatalf("the bot entry does not show the record's name: %q", tt.Texts())
-	}
-	// The row's only glyph is its 6 DIP state dot; a second line would make
-	// it a card, which the design keeps for the transcript, not the sidebar.
-	if _, ok := tt.Find("bot entry dot " + bot.meta.ID); !ok {
-		t.Fatal("the bot entry has no state dot")
-	}
-	if _, ok := tt.Find("bot entry subtitle " + bot.meta.ID + " jijm · 空闲"); ok {
-		t.Fatal("the idle bot entry still prints a second line")
-	}
-	if _, ok := tt.Find("bot section p1"); ok {
-		t.Fatal("the project group still draws its old Bot area")
-	}
-	if _, ok := tt.Find("bot section label p1"); ok {
-		t.Fatal("the project group still draws its old Bot caption")
+	if !tt.HasText("空闲") && !tt.HasText("运行中") {
+		t.Fatalf("the Bot card does not state its status: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("chat row " + bot.meta.Title); ok {
 		t.Fatal("the bot chat is also drawn as a work chat row")
 	}
-	if _, ok := tt.Find("chat status " + bot.meta.ID); ok {
-		t.Fatal("the Bots row is drawn like a work chat with a worker slot")
-	}
 }
 
-// TestSidebarBotsListsEveryLoadedProject proves the section's coverage: a
-// project whose bot chat is not loaded yet still gets a row, and the header
-// count follows the rows.
 func TestSidebarBotsListsEveryLoadedProject(t *testing.T) {
 	a, tt, _, _, _, _ := botSurfaceFixture(t)
 	p2bot := DefaultBot("p2", time.Unix(200, 0))
@@ -683,17 +607,12 @@ func TestSidebarBotsListsEveryLoadedProject(t *testing.T) {
 		Bots: []Bot{p2bot}})
 	tt.Frame()
 
-	label := botEntryLabel(p2bot.Key(), p2bot.Name)
-	if _, ok := tt.Find(label); !ok {
-		t.Fatalf("a loaded project's bot without a chat has no Bots row: %q", tt.Texts())
+	switchSidebarProjectAnyWidth(t, tt, "p2")
+	if _, ok := tt.Find("bot card"); !ok {
+		t.Fatalf("a loaded project's bot without a chat has no Bot card: %q", tt.Texts())
 	}
-	// A bot row is one line: the bot names itself, and the project itself
-	// lives in the row's tooltip. The click creates the missing chat.
-	ux2HoverTip(t, tt, label, "项目：docs")
-	if !tt.HasText("Bots 2") {
-		t.Fatalf("the segmented control does not count both bots: %q", tt.Texts())
-	}
-	if err := tt.Click(label); err != nil {
+	// The click creates the missing chat and opens it.
+	if err := tt.Click("bot card"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -703,9 +622,6 @@ func TestSidebarBotsListsEveryLoadedProject(t *testing.T) {
 	}
 }
 
-// TestSidebarBotsFilterClickAndNavOrder pins the section's interactions: the
-// project name reaches its bot row, an unmatched filter empties the count,
-// arrow navigation walks Bots before 项目 chats, and a click opens the bot.
 func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 	a, tt, bot, running, waiting, done := botSurfaceFixture(t)
 	a.loadActiveMirror(running)
@@ -714,82 +630,67 @@ func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 	for _, query := range []string{"Bot", "jijm", "local", "/code/jijm"} {
 		a.sidebarFilter = query
 		tt.Frame()
-		if _, ok := tt.Find(botEntryLabel(bot.meta.ID, "Bot")); !ok {
-			t.Fatalf("filter %q hid its bot: %q", query, tt.Texts())
-		}
-		if !tt.HasText("Bots 1") {
-			t.Fatalf("filter %q lost the Bots count: %q", query, tt.Texts())
+		if _, ok := tt.Find("bot card"); !ok {
+			t.Fatalf("filter %q hid the Bot card: %q", query, tt.Texts())
 		}
 	}
-	a.sidebarFilter = "Bot"
-	tt.Frame()
-	if tt.HasText("sidebar project jijm") {
-		t.Fatalf("a bot-name match still shows the project group: %q", tt.Texts())
-	}
-	a.sidebarFilter = "jijm"
-	tt.Frame()
-	if !tt.HasText("sidebar project jijm") {
-		t.Fatalf("the project-name filter hid the project group: %q", tt.Texts())
-	}
-
 	a.sidebarFilter = "no-such-bot"
 	tt.Frame()
-	if _, ok := tt.Find(botEntryLabel(bot.meta.ID, "Bot")); ok {
-		t.Fatalf("the unmatched filter kept the bot row: %q", tt.Texts())
-	}
-	if !tt.HasText("Bots 0") {
-		t.Fatalf("the segmented control does not count zero: %q", tt.Texts())
+	// The card is the project's fixed context, not a search hit.
+	if _, ok := tt.Find("bot card"); !ok {
+		t.Fatalf("the unmatched filter hid the Bot card: %q", tt.Texts())
 	}
 
 	a.sidebarFilter = ""
 	tt.Frame()
-	want := []string{bot.meta.ID, running.meta.ID, waiting.meta.ID, done.meta.ID}
 	nav := a.sidebarView().nav
-	if len(nav) != len(want) {
-		t.Fatalf("nav rows = %+v, want %v", nav, want)
+	for _, chat := range []*chatState{running, waiting, done} {
+		found := false
+		for _, item := range nav {
+			if item.chatID == chat.meta.ID {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("nav lacks chat %q: %+v", chat.meta.ID, nav)
+		}
 	}
-	for i := range want {
-		if nav[i].chatID != want[i] {
-			t.Fatalf("nav[%d] = %q, want %q (Bots first, then 项目 chats): %+v",
-				i, nav[i].chatID, want[i], nav)
+	for _, item := range nav {
+		if item.chatID == bot.meta.ID {
+			t.Fatal("the Bot card is in the chat arrow list")
 		}
 	}
 
-	if err := tt.Click(botEntryLabel(bot.meta.ID, "Bot")); err != nil {
+	if err := tt.Click("bot card"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.activeChatID != bot.meta.ID {
-		t.Fatalf("the Bots row opened %q, want %q", a.activeChatID, bot.meta.ID)
+		t.Fatalf("the Bot card opened %q, want %q", a.activeChatID, bot.meta.ID)
 	}
 }
 
-// TestSidebarBotsRowHighlightsItsActiveChat pins the active fill: the bot row
-// sits flat on the sidebar's paper while its chat is elsewhere, and takes the
-// selected step of paper once that chat is active.
 func TestSidebarBotsRowHighlightsItsActiveChat(t *testing.T) {
 	a, tt, bot, running, _, _ := botSurfaceFixture(t)
 	a.loadActiveMirror(running)
 	a.activeChatID = running.meta.ID
 	tt.Frame()
 
-	row := requireSidebarRect(t, tt, botEntryLabel(bot.meta.ID, "Bot"))
-	rest := sidebarAppearance(lightAppearance).Background
-	if px := sidebarPixel(tt, row); !sidebarSameColor(px, rest) {
-		t.Fatalf("inactive Bots row fill = %v, want the sidebar paper %v", px, rest)
+	if _, ok := tt.Find("bot card"); !ok {
+		t.Fatalf("the Bot card is missing: %q", tt.Texts())
 	}
-	if err := tt.Click(botEntryLabel(bot.meta.ID, "Bot")); err != nil {
+	if err := tt.Click("bot card"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	row = requireSidebarRect(t, tt, botEntryLabel(bot.meta.ID, "Bot"))
-	if px := sidebarPixel(tt, row); !sidebarSameColor(px, lightAppearance.SurfacePressed) {
-		t.Fatalf("active Bots row fill = %v, want the selected paper %v", px, lightAppearance.SurfacePressed)
+	if a.activeChatID != bot.meta.ID {
+		t.Fatalf("the Bot card opened %q, want %q", a.activeChatID, bot.meta.ID)
+	}
+	if !tt.HasText("空闲") && !tt.HasText("运行中") {
+		t.Fatalf("the open bot's card lost its state: %q", tt.Texts())
 	}
 }
 
-// TestBotEntryNamePrefersRecordThenChat pins the Bots section's name rule:
-// the record names the bot, the chat title is the fallback, the default is last.
 func TestBotEntryNamePrefersRecordThenChat(t *testing.T) {
 	chat := newChatState("chat title", "p1")
 	record := Bot{ID: "p1", ProjectID: "p1", Name: "Relay"}
@@ -805,43 +706,26 @@ func TestBotEntryNamePrefersRecordThenChat(t *testing.T) {
 	}
 }
 
-// TestSidebarChatRowsStayOneLine pins the session row as the design draws
-// it: one line — the title, and the age at the far edge — with the state on
-// the leading dot and in the tooltip rather than a second line of prose.
 func TestSidebarChatRowsStayOneLine(t *testing.T) {
 	_, tt, _, running, waiting, done := botSurfaceFixture(t)
 
 	for _, chat := range []*chatState{running, waiting, done} {
 		row := requireSidebarRect(t, tt, "chat row "+chat.meta.Title)
-		if row.H != sidebarRowHeight {
-			t.Fatalf("chat %q row = %+v, want one %v DIP line",
-				chat.meta.Title, row, sidebarRowHeight)
-		}
-		if subtitle, ok := tt.Find("chat subtitle " + chat.meta.ID); ok {
-			t.Fatalf("chat %q still prints a second line: %+v", chat.meta.Title, subtitle)
+		if row.H != sidebarChatRowHeight {
+			t.Fatalf("chat %q row = %+v, want the artboard's %v DIP two-line row",
+				chat.meta.Title, row, sidebarChatRowHeight)
 		}
 	}
 	// The state is not lost: the running row spins, and a waiting one keeps
-	// the attention dot the header and the board use.
+	// its tinted activity tile in 动态.
 	if _, ok := tt.Find("chat working " + running.meta.Title); !ok {
 		t.Fatalf("the running row lost its state: %q", tt.Texts())
 	}
-	attention := false
-	for _, text := range tt.Texts() {
-		if strings.HasPrefix(text, "chat needs answer ") ||
-			strings.HasPrefix(text, "chat needs approval ") ||
-			strings.HasPrefix(text, "chat blocked ") {
-			attention = true
-			break
-		}
-	}
-	if !attention {
-		t.Fatalf("the waiting row lost its attention dot: %q", tt.Texts())
+	if _, ok := tt.Find("chat blocked " + waiting.meta.Title); !ok {
+		t.Fatalf("the waiting row lost its attention glyph: %q", tt.Texts())
 	}
 }
 
-// TestBotBoardHelpers pins the pure parts of the board layout: the prominent
-// group, the three columns' formatters, and the per-group counts.
 func TestBotBoardHelpers(t *testing.T) {
 	if !botBoardGroupProminent(BoardGroupWaiting) {
 		t.Fatal("等你 must be the prominent group")
@@ -1063,78 +947,58 @@ func TestSidebarBotsShowsEveryBotOfAProject(t *testing.T) {
 	f := newBotIsolationFixture(t)
 	tt := ui.NewTester(f.app.View, 1200, 800)
 
-	primaryLabel := botEntryLabel(f.primary.meta.ID, "Bot")
-	secondLabel := botEntryLabel(f.second.meta.ID, "Bot 2")
-	for _, label := range []string{primaryLabel, secondLabel} {
-		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("two-bot fixture is missing %q: %q", label, tt.Texts())
-		}
+	if _, ok := tt.Find("bot card"); !ok {
+		t.Fatalf("the Bot card is missing: %q", tt.Texts())
 	}
-	if !tt.HasText("Bots 2") {
-		t.Fatalf("the segmented control does not count both bots: %q", tt.Texts())
+	if err := tt.RightClick("bot card"); err != nil {
+		t.Fatal(err)
 	}
-	ux2HoverTip(t, tt, "bots section row", "共 2 个 bot · 1 个项目")
-
-	for _, sample := range []struct {
-		label, name string
-	}{
-		{primaryLabel, "Bot"},
-		{secondLabel, "Bot 2"},
-	} {
-		info, ok := tt.Access(sample.label)
-		if !ok {
-			t.Fatalf("row %q is not in the accessibility tree", sample.label)
+	menu := tt.Menu()
+	for _, want := range []string{"打开 · Bot", "打开 · Bot 2", "新建 Bot…"} {
+		found := false
+		for _, item := range menu {
+			if item == want {
+				found = true
+			}
 		}
-		if !strings.Contains(info.Value, "jijm") || !strings.Contains(info.Value, "空闲") {
-			t.Fatalf("row %q value = %q, want the project and state", sample.label, info.Value)
-		}
-		if strings.Contains(info.Value, "Bot 2") && sample.name == "Bot" {
-			t.Fatalf("the primary row carries another bot's value: %q", info.Value)
+		if !found {
+			t.Fatalf("the Bot card menu lacks %q: %v", want, menu)
 		}
 	}
 }
 
-// TestBotRowsOpenTheirOwnChatAndHeader pins the per-bot click: each row opens
-// its own bot chat and the page header names the bot that chat belongs to,
-// never the project's first record.
 func TestBotRowsOpenTheirOwnChatAndHeader(t *testing.T) {
 	f := newBotIsolationFixture(t)
+	f.app.activeChatID = f.primary.meta.ID
+	f.app.loadActiveMirror(f.primary)
 	tt := ui.NewTester(f.app.View, 1200, 800)
+	tt.Frame()
 
-	if err := tt.Click(botEntryLabel(f.primary.meta.ID, "Bot")); err != nil {
+	if err := tt.Click("bot card"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if f.app.activeChatID != f.primary.meta.ID {
-		t.Fatalf("primary row opened %q, want %q", f.app.activeChatID, f.primary.meta.ID)
+		t.Fatalf("the card opened %q, want %q", f.app.activeChatID, f.primary.meta.ID)
 	}
 	if _, ok := tt.Find("bot header name Bot"); !ok {
 		t.Fatalf("primary header does not name its bot: %q", tt.Texts())
 	}
 
-	if err := tt.Click(botEntryLabel(f.second.meta.ID, "Bot 2")); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	openBotFromCard(t, tt, "Bot 2")
 	if f.app.activeChatID != f.second.meta.ID {
-		t.Fatalf("second row opened %q, want %q", f.app.activeChatID, f.second.meta.ID)
+		t.Fatalf("the card menu opened %q, want %q", f.app.activeChatID, f.second.meta.ID)
 	}
 	if _, ok := tt.Find("bot header name Bot 2"); !ok {
 		t.Fatalf("second header does not name its bot: %q", tt.Texts())
 	}
 }
 
-// TestBotRowsCarryTheirOwnGoalAndMemoryScope pins the header icons on the
-// second bot: Goals and Memory open the (project, bot) pair of the chat on
-// screen, not the primary.
 func TestBotRowsCarryTheirOwnGoalAndMemoryScope(t *testing.T) {
 	f := newBotIsolationFixture(t)
 	tt := ui.NewTester(f.app.View, 1200, 800)
 
-	if err := tt.Click(botEntryLabel(f.second.meta.ID, "Bot 2")); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	openBotFromCard(t, tt, "Bot 2")
 	if err := tt.Click("open goals"); err != nil {
 		t.Fatal(err)
 	}
@@ -1156,17 +1020,11 @@ func TestBotRowsCarryTheirOwnGoalAndMemoryScope(t *testing.T) {
 	}
 }
 
-// TestBotPageBoardFollowsTheOpenBot pins the board as the open bot's board:
-// the second bot's page shows only its work chat, and switching to the
-// primary swaps the rows instead of merging them.
 func TestBotPageBoardFollowsTheOpenBot(t *testing.T) {
 	f := newBotIsolationFixture(t)
 	tt := ui.NewTester(f.app.View, 1200, 800)
 
-	if err := tt.Click(botEntryLabel(f.second.meta.ID, "Bot 2")); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	openBotFromCard(t, tt, "Bot 2")
 	if _, ok := tt.Find("board row " + f.secondWork.meta.ID); !ok {
 		t.Fatalf("second bot's board is missing its work chat: %q", tt.Texts())
 	}
@@ -1174,10 +1032,7 @@ func TestBotPageBoardFollowsTheOpenBot(t *testing.T) {
 		t.Fatalf("second bot's board shows the primary's work chat: %q", tt.Texts())
 	}
 
-	if err := tt.Click(botEntryLabel(f.primary.meta.ID, "Bot")); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	openBotFromCard(t, tt, "Bot")
 	if _, ok := tt.Find("board row " + f.primaryWork.meta.ID); !ok {
 		t.Fatalf("primary board is missing its work chat: %q", tt.Texts())
 	}
@@ -1186,9 +1041,6 @@ func TestBotPageBoardFollowsTheOpenBot(t *testing.T) {
 	}
 }
 
-// TestBotSectionPlusCreatesABot pins the Bots header's create control: the
-// button is tab reachable, names itself and its hint, creates in the selected
-// project, and selects the new chat.
 func TestBotSectionPlusCreatesABot(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -1199,21 +1051,17 @@ func TestBotSectionPlusCreatesABot(t *testing.T) {
 	a.selectedProjectID = "p1"
 	tt := ui.NewTester(a.View, 1200, 800)
 
-	info, ok := tt.Access("新建 Bot")
-	if !ok {
-		t.Fatalf("the Bots header has no create button: %q", tt.Texts())
+	if err := tt.RightClick("bot card"); err != nil {
+		t.Fatal(err)
 	}
-	if !info.Focusable || !strings.Contains(info.Description, "在当前项目创建一个新 bot") {
-		t.Fatalf("create button access = %+v", info)
-	}
-	if err := tt.Click("新建 Bot"); err != nil {
+	if err := tt.ChooseMenuItem("新建 Bot…"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	project, _ := a.projectByID("p1")
 	bots := ProjectBots(project)
 	if len(bots) != 2 || bots[1].Name != "Bot 2" {
-		t.Fatalf("the + button did not create Bot 2: %+v", bots)
+		t.Fatalf("the card menu did not create Bot 2: %+v", bots)
 	}
 	if a.active() == nil || a.active().meta.Role != ChatRoleBot ||
 		a.active().meta.BotID != bots[1].Key() {
@@ -1221,8 +1069,6 @@ func TestBotSectionPlusCreatesABot(t *testing.T) {
 	}
 }
 
-// TestProjectMenuCreatesABot pins the second create entry: a project row's
-// context menu creates in that project and selects the new chat.
 func TestProjectMenuCreatesABot(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -1232,9 +1078,7 @@ func TestProjectMenuCreatesABot(t *testing.T) {
 	a := f.app
 	tt := ui.NewTester(a.View, 1200, 800)
 
-	if err := tt.RightClick("sidebar project One"); err != nil {
-		t.Fatal(err)
-	}
+	openProjectActions(t, tt, "p1")
 	if err := tt.ChooseMenuItem("新建 Bot…"); err != nil {
 		t.Fatal(err)
 	}
@@ -1249,10 +1093,7 @@ func TestProjectMenuCreatesABot(t *testing.T) {
 	}
 }
 
-// TestBotSectionPlusAsksForProjectWhenNoneSelected pins the + control's
-// second mode: without a selected project it opens the project chooser, and
-// choosing one creates the bot there.
-func TestBotSectionPlusAsksForProjectWhenNoneSelected(t *testing.T) {
+func TestBotSectionPlusCreatesInActiveProject(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
 	chats := []Chat{{ID: "bbbb0001", Title: "PM", ProjectID: "p1",
@@ -1262,26 +1103,15 @@ func TestBotSectionPlusAsksForProjectWhenNoneSelected(t *testing.T) {
 	a.selectedProjectID = ""
 	tt := ui.NewTester(a.View, 1200, 800)
 
-	if err := tt.Click("新建 Bot"); err != nil {
+	if err := tt.RightClick("bot card"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("新建 Bot…"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.sidebarView().botCreatePicker {
-		t.Fatal("the + button did not ask which project")
-	}
 	project, _ := a.projectByID("p1")
-	if len(ProjectBots(project)) != 1 {
-		t.Fatalf("the chooser created a bot before a project was chosen: %+v", ProjectBots(project))
-	}
-	if err := tt.Click("bot project One"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	project, _ = a.projectByID("p1")
 	if len(ProjectBots(project)) != 2 {
-		t.Fatalf("choosing the project did not create a bot: %+v", ProjectBots(project))
-	}
-	if a.sidebarView().botCreatePicker {
-		t.Fatal("the project chooser stayed open after a choice")
+		t.Fatalf("the card did not create a bot in the active project: %+v", ProjectBots(project))
 	}
 }

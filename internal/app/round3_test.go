@@ -101,25 +101,6 @@ func TestRound3NavigationSearchAndInspectorShareViewport(t *testing.T) {
 				end = r.X + r.W
 			}
 		}
-		if card, ok := tt.Find("tool card"); ok {
-			// The search controls and the composer keep clear of the card.
-			if query.X+query.W > card.X+1 {
-				t.Fatalf("%s: search bar %+v runs under the card %+v", stage, query, card)
-			}
-			labels := []string{"next match", "close search"}
-			if chat.W >= toolCardMinPane {
-				// A narrow pane lets the card float over the composer, so
-				// only a pane wide enough to reserve the card's room keeps
-				// the send control clear of it.
-				labels = append(labels, "send")
-			}
-			for _, label := range labels {
-				r := round3Rect(t, tt, label)
-				if r.X+r.W > card.X+1 {
-					t.Fatalf("%s: %q %+v runs under the card %+v", stage, label, r, card)
-				}
-			}
-		}
 		if nav {
 			if err := tt.Click("chat turn user:3"); err != nil {
 				t.Fatal(err)
@@ -129,17 +110,13 @@ func TestRound3NavigationSearchAndInspectorShareViewport(t *testing.T) {
 				t.Fatalf("%s: navigation or search state lost: visible=%d..%d search=%+v", stage, first, last, a.chatSearch)
 			}
 		}
-		question := round3Rect(t, tt, "Question 3 — 检查聊天布局")
-		if card, ok := tt.Find("tool card"); ok && question.X+question.W > card.X+1 {
-			t.Fatalf("%s: message text crosses the card: text=%+v card=%+v", stage, question, card)
-		}
 	}
 	check("closed", true)
 	if err := tt.Click("toggle inspector"); err != nil {
 		t.Fatal(err)
 	}
-	// The expanded card owns the ruler's corner, so the marks yield; the
-	// search bar and the composer keep their own room beside it.
+	// The open column takes its width; the search bar and the composer keep
+	// the chat's remaining room.
 	check("open", false)
 	tt.SetSize(820, 520)
 	check("small window", false)

@@ -10,103 +10,15 @@ import (
 func inspectorLayoutFixture() (*App, *ui.Tester) {
 	a := New("")
 	a.git.open = true
-	// These cases are the floating card; the docked column has its own
-	// fixture and the launch default is covered separately.
-	a.inspector.docked = false
 	a.inspector.tab = inspectorMemory
 	a.appendUser("请检查这个页面在窄窗口下是否仍然可以操作。")
 	a.appendAssistant("layout-preview", "聊天内容应当随检查器宽度重新排版。右侧展开后，可以继续阅读消息并编辑输入框。\n\nThe conversation wraps into the available space as the inspector grows.")
 	return a, ui.NewTester(a.View, 1400, 800)
 }
 
-// TestToolCardGeometry pins the floating card's two shapes at the thread's
-// top-right corner: collapsed it is only the 44 DIP tool strip, expanded it
-// adds the 252 DIP panel beside it. The chat pane keeps its full width in
-// both shapes.
-func TestToolCardGeometry(t *testing.T) {
-	_, tt := inspectorLayoutFixture()
-	tt.Frame()
-	card, ok := tt.Find("tool card")
-	if !ok {
-		t.Fatalf("tool card missing: %q", tt.Texts())
-	}
-	if math.Abs(float64(card.W-toolCardWidth)) > 0.5 {
-		t.Fatalf("expanded card = %+v, want %v wide", card, toolCardWidth)
-	}
-	// A workspace page keeps the compact floating card, not a full-height
-	// column; the page scrolls inside it.
-	if math.Abs(float64(card.H-toolCardCompactHeight)) > 0.5 {
-		t.Fatalf("expanded card = %+v, want %v high", card, toolCardCompactHeight)
-	}
-	pane, _ := tt.Find("inspector pane")
-	if math.Abs(float64(pane.W-toolCardContentWidth)) > 1 {
-		t.Fatalf("card content = %+v, want about %v wide", pane, toolCardContentWidth)
-	}
-	rail, ok := tt.Find("tool rail")
-	if !ok || math.Abs(float64(rail.W-toolRailWidth)) > 0.5 {
-		t.Fatalf("tool strip = %+v, want %v wide", rail, toolRailWidth)
-	}
-	chat, _ := tt.Find("chat pane")
-	if math.Abs(float64(card.X+card.W-(chat.X+chat.W-toolRailInset))) > 0.5 {
-		t.Fatalf("card %+v is not %v in from the chat pane %+v", card, toolRailInset, chat)
-	}
-	header, _ := tt.Find("chat header")
-	if math.Abs(float64(card.Y-(header.Y+header.H+toolRailInset))) > 0.5 {
-		t.Fatalf("card %+v is not %v below the chat header %+v", card, toolRailInset, header)
-	}
-	if thread, ok := tt.Find("chat thread"); !ok || math.Abs(float64(thread.W-chat.W)) > 0.5 {
-		t.Fatalf("chat thread %+v no longer keeps the pane width %+v", thread, chat)
-	}
-
-	// Clicking the arrow folds the card to its strip; the strip keeps every
-	// tool and the pane keeps its width.
-	if err := tt.Click("rail collapse"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("the folded state still draws a card: %q", tt.Texts())
-	}
-	rail, ok = tt.Find("tool rail")
-	if !ok || math.Abs(float64(rail.W-toolRailWidth)) > 0.5 {
-		t.Fatalf("folded rail = %+v, want %v wide", rail, toolRailWidth)
-	}
-	if _, ok := tt.Find("inspector pane"); ok {
-		t.Fatalf("the folded rail still draws its panel: %q", tt.Texts())
-	}
-	for _, label := range []string{"rail changes", "rail files", "rail tool terminal"} {
-		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("the folded rail lost %q: %q", label, tt.Texts())
-		}
-	}
-	chat, _ = tt.Find("chat pane")
-	if math.Abs(float64(rail.X+rail.W-(chat.X+chat.W-toolRailInset))) > 0.5 {
-		t.Fatalf("folded rail %+v is not at the pane's top-right corner %+v", rail, chat)
-	}
-	// Opening from the folded rail lands in the docked column; the card is
-	// reached from the docked rail's shape button.
-	if err := tt.Click("rail expand"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find("inspector pane"); !ok {
-		t.Fatalf("the chevron did not open the docked column: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("the chevron opened the floating card: %q", tt.Texts())
-	}
-	if err := tt.Click("rail float"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if card, ok = tt.Find("tool card"); !ok || math.Abs(float64(card.W-toolCardWidth)) > 0.5 {
-		t.Fatalf("the shape button did not restore the card: %+v", card)
-	}
-}
-
-// TestToolCardActiveIconFolds pins the strip's one toggle rule: the icon of
-// the tab already shown folds the card, any other icon opens it there.
-func TestToolCardActiveIconFolds(t *testing.T) {
+// TestInspectorActiveIconFolds pins the strip's one toggle rule: the icon of
+// the tab already shown folds the panel, any other icon opens it there.
+func TestInspectorActiveIconFolds(t *testing.T) {
 	a, tt := inspectorLayoutFixture()
 	tt.Frame()
 	if err := tt.Click("rail tool memory"); err != nil {
@@ -114,45 +26,42 @@ func TestToolCardActiveIconFolds(t *testing.T) {
 	}
 	tt.Frame()
 	if a.git.open {
-		t.Fatal("clicking the shown tool did not fold the card")
+		t.Fatal("clicking the shown tool did not fold the panel")
 	}
 	if err := tt.Click("rail tool terminal"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
-		t.Fatalf("a folded card did not open on another tool: open=%v tab=%v", a.git.open, a.inspector.tab)
+		t.Fatalf("a folded panel did not open on another tool: open=%v tab=%v", a.git.open, a.inspector.tab)
 	}
 }
 
-// TestInspectorCardNeverLeavesThePane pins the card at small windows: it
-// floats over the conversation inside the chat pane instead of taking a
-// column, so the chat and the composer keep their own room.
-func TestInspectorCardNeverLeavesThePane(t *testing.T) {
-	for _, width := range []float32{1600, 1400, 1200, 1000, 820, 640, 480, 360, 240} {
-		a, tt := inspectorLayoutFixture()
-		tt.SetSize(int(width), 600)
-		tt.Frame()
-		tt.Frame()
-		card, _ := tt.Find("tool card")
-		chat, _ := tt.Find("chat pane")
-		composer, _ := tt.Find("composer")
-		if chat.W < 0 || composer.W < 0 || card.W > toolCardWidth+0.5 {
-			t.Fatalf("window=%v card=%+v chat=%+v composer=%+v sidebar=%v", width, card, chat, composer, a.sidebarWidth)
-		}
-		if card.X < chat.X || card.X+card.W > chat.X+chat.W+1 || card.Y < chat.Y {
-			t.Fatalf("window=%v card %+v is outside the chat pane %+v", width, card, chat)
-		}
+func TestInspectorRailHasNoFloatButton(t *testing.T) {
+	a, tt := inspectorLayoutFixture()
+	tt.Frame()
+	if !a.git.open {
+		t.Fatal("fixture has no open inspector")
 	}
+	if _, ok := tt.Find("rail float"); ok {
+		t.Fatalf("the rail still draws the float button: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("rail dock"); ok {
+		t.Fatalf("the rail still draws a shape button: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("tool card"); ok {
+		t.Fatalf("the rail drew the floating card: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("inspector pane"); !ok {
+		t.Fatalf("the fixture lost its inspector column: %q", tt.Texts())
+	}
+	captureRenderEvidence(t, renderEvidenceDir(t), "inspector-rail-after-float-removal.png", tt)
 }
 
-// dockedInspectorFixture is the old right-hand column: open, the Browser
-// page, and the column's separate width. The default presentation stays the
-// floating card; these tests opt into the docked shape explicitly.
+// dockedInspectorFixture is the right-hand column with its separate width.
 func dockedInspectorFixture(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	a, tt := inspectorLayoutFixture()
-	a.inspector.docked = true
 	a.inspector.width = gitPanelWidth
 	return a, tt
 }
@@ -259,26 +168,22 @@ func TestInspectorSmallWindowNeverOverlapsChat(t *testing.T) {
 	}
 }
 
-// TestInspectorThreeStates pins the rail's three shapes and the one button
-// that switches two of them: the folded rail, the rail beside the docked
-// column, and the floating card. Open and tab survive every switch.
-func TestInspectorThreeStates(t *testing.T) {
+// TestInspectorRailAndColumnStates pins the rail's two shapes: the folded
+// rail and the rail beside the open column. Open and tab survive the switch.
+func TestInspectorRailAndColumnStates(t *testing.T) {
 	a := New("")
 	a.git.open = true
 	a.inspector.tab = inspectorTerminal
 	tt := ui.NewTester(a.View, 1400, 800)
 	tt.Frame()
 	// State 2 is the launch default: rail over the conversation plus the
-	// docked column beside it.
-	if !a.inspector.docked || !a.git.open || a.inspector.tab != inspectorTerminal {
-		t.Fatalf("default state = docked %v open %v tab %v", a.inspector.docked, a.git.open, a.inspector.tab)
+	// column beside it.
+	if !a.git.open || a.inspector.tab != inspectorTerminal {
+		t.Fatalf("default state = open %v tab %v", a.git.open, a.inspector.tab)
 	}
 	rail, ok := tt.Find("tool rail")
 	if !ok || math.Abs(float64(rail.W-toolRailWidth)) > 0.5 {
 		t.Fatalf("state 2 rail = %+v, want %v wide", rail, toolRailWidth)
-	}
-	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("state 2 drew the floating card: %q", tt.Texts())
 	}
 	pane, ok := tt.Find("inspector pane")
 	if !ok || math.Abs(float64(pane.W-gitPanelWidth)) > 1 {
@@ -295,39 +200,11 @@ func TestInspectorThreeStates(t *testing.T) {
 			t.Fatalf("state 2 rail lost %q: %q", label, tt.Texts())
 		}
 	}
-
-	// The rail's shape button switches to the floating card without losing
-	// open or tab.
-	if err := tt.Click("rail float"); err != nil {
-		t.Fatal(err)
+	if _, ok := tt.Find("rail float"); ok {
+		t.Fatalf("state 2 drew a float button: %q", tt.Texts())
 	}
-	tt.Frame()
-	if a.inspector.docked || !a.git.open || a.inspector.tab != inspectorTerminal {
-		t.Fatalf("floating state = docked %v open %v tab %v", a.inspector.docked, a.git.open, a.inspector.tab)
-	}
-	if card, ok := tt.Find("tool card"); !ok || math.Abs(float64(card.W-toolCardWidth)) > 0.5 {
-		t.Fatalf("state 1 card = %+v", card)
-	}
-	if _, ok := tt.Find("inspector pane"); !ok {
-		t.Fatalf("the card lost its panel: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("resize inspector"); ok {
-		t.Fatalf("the floating card drew a docked divider: %q", tt.Texts())
-	}
-
-	// And back to the docked column.
-	if err := tt.Click("rail dock"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !a.inspector.docked || !a.git.open || a.inspector.tab != inspectorTerminal {
-		t.Fatalf("docking lost the panel: docked %v open %v tab %v", a.inspector.docked, a.git.open, a.inspector.tab)
-	}
-	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("the docked state still drew the card: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("inspector pane"); !ok {
-		t.Fatalf("the docked state lost its column: %q", tt.Texts())
+	if _, ok := tt.Find("rail dock"); ok {
+		t.Fatalf("state 2 drew a shape button: %q", tt.Texts())
 	}
 
 	// Clicking the shown tool folds to state 3: the whole rail stays, the
@@ -342,9 +219,6 @@ func TestInspectorThreeStates(t *testing.T) {
 	rail, ok = tt.Find("tool rail")
 	if !ok || math.Abs(float64(rail.W-toolRailWidth)) > 0.5 {
 		t.Fatalf("state 3 rail = %+v, want %v wide", rail, toolRailWidth)
-	}
-	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("state 3 still draws a card: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("inspector pane"); ok {
 		t.Fatalf("state 3 still draws the column: %q", tt.Texts())
@@ -361,163 +235,54 @@ func TestInspectorThreeStates(t *testing.T) {
 		}
 	}
 
-	// A tool icon opens the last shape: docked, at that tab.
+	// A tool icon opens the column at that tab.
 	if err := tt.Click("rail tool terminal"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.git.open || !a.inspector.docked || a.inspector.tab != inspectorTerminal {
-		t.Fatalf("state 3 tool click = open %v docked %v tab %v", a.git.open, a.inspector.docked, a.inspector.tab)
+	if !a.git.open || a.inspector.tab != inspectorTerminal {
+		t.Fatalf("state 3 tool click = open %v tab %v", a.git.open, a.inspector.tab)
 	}
-
-	// Even if the folded rail's shape button was left on floating, a tool
-	// click opens the docked column: the card is entered only from state 2.
-	a.git.open = false
-	a.inspector.docked = false
-	tt.Frame()
+	if _, ok := tt.Find("inspector pane"); !ok {
+		t.Fatalf("a tool click did not open the column: %q", tt.Texts())
+	}
 	if err := tt.Click("rail files"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.git.open || !a.inspector.docked || a.inspector.tab != inspectorFiles {
-		t.Fatalf("state 3 tool click did not choose docked: open %v docked %v tab %v",
-			a.git.open, a.inspector.docked, a.inspector.tab)
+	if !a.git.open || a.inspector.tab != inspectorFiles {
+		t.Fatalf("rail files = open %v tab %v", a.git.open, a.inspector.tab)
 	}
-	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("a tool click opened the floating card: %q", tt.Texts())
+}
+
+// TestInspectorShortcutsOpenAndResetColumn pins Cmd+1..8 opening the tab in
+// the column, and a close resetting the panel for the next open.
+func TestInspectorShortcutsOpenAndResetColumn(t *testing.T) {
+	a := New("")
+	tt := ui.NewTester(a.View, 1400, 800)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.Key2)
+	tt.Frame()
+	if !a.git.open || a.inspector.tab != inspectorTerminal {
+		t.Fatalf("Cmd+2 = open %v tab %v", a.git.open, a.inspector.tab)
 	}
 	if _, ok := tt.Find("inspector pane"); !ok {
-		t.Fatalf("a tool click did not open the docked column: %q", tt.Texts())
+		t.Fatalf("Cmd+2 did not open the column: %q", tt.Texts())
 	}
-}
-
-// TestInspectorShortcutsRespectCurrentShape pins Cmd+1..8 opening the tab in
-// whichever shape the panel is currently in, and a close resetting the
-// presentation to docked for the next open.
-func TestInspectorShortcutsRespectCurrentShape(t *testing.T) {
-	for _, docked := range []bool{true, false} {
-		a := New("")
-		a.inspector.docked = docked
-		tt := ui.NewTester(a.View, 1400, 800)
-		tt.Frame()
-		tt.Key(ui.Cmd, ui.Key2)
-		tt.Frame()
-		if !a.git.open || a.inspector.tab != inspectorTerminal || a.inspector.docked != docked {
-			t.Fatalf("docked=%v: Cmd+2 = open %v tab %v docked %v",
-				docked, a.git.open, a.inspector.tab, a.inspector.docked)
-		}
-		if docked {
-			if _, ok := tt.Find("inspector pane"); !ok {
-				t.Fatalf("docked=true: Cmd+2 did not open the column: %q", tt.Texts())
-			}
-		} else if card, ok := tt.Find("tool card"); !ok || card.W != toolCardWidth {
-			t.Fatalf("docked=false: Cmd+2 did not open the card: %+v", card)
-		}
-		// Switching tabs while open keeps the same shape.
-		tt.Key(ui.Cmd, ui.Key3)
-		tt.Frame()
-		if !a.git.open || a.inspector.tab != inspectorFiles || a.inspector.docked != docked {
-			t.Fatalf("docked=%v: Cmd+3 = open %v tab %v docked %v",
-				docked, a.git.open, a.inspector.tab, a.inspector.docked)
-		}
-		// Closing folds to the rail and resets the presentation.
-		tt.Key(ui.Cmd|ui.Shift, ui.KeyI)
-		tt.Frame()
-		if a.git.open || !a.inspector.docked {
-			t.Fatalf("docked=%v: close = open %v docked %v", docked, a.git.open, a.inspector.docked)
-		}
-		tt.Key(ui.Cmd, ui.Key2)
-		tt.Frame()
-		if !a.git.open || a.inspector.tab != inspectorTerminal || !a.inspector.docked {
-			t.Fatalf("docked=%v: reopen = open %v tab %v docked %v",
-				docked, a.git.open, a.inspector.tab, a.inspector.docked)
-		}
-	}
-}
-
-// TestFloatingCardReservesOnlyInCardShape pins the 306 DIP reservation to
-// the floating shape. The docked column takes its width out of the chat pane
-// instead, so the message column keeps its ordinary padding.
-func TestFloatingCardReservesOnlyInCardShape(t *testing.T) {
-	a := New("")
-	a.git.open = true
-	a.inspector.docked = false
-	a.inspector.tab = inspectorTerminal
-	var reserve float32
-	tt := ui.NewTester(func(c *ui.Context) {
-		reserve = a.toolCardReserve(c)
-		ui.Column(c)
-	}, 1400, 800)
+	tt.Key(ui.Cmd, ui.Key3)
 	tt.Frame()
-	if reserve != toolCardReserve {
-		t.Fatalf("floating reserve = %v, want %v", reserve, toolCardReserve)
+	if !a.git.open || a.inspector.tab != inspectorFiles {
+		t.Fatalf("Cmd+3 = open %v tab %v", a.git.open, a.inspector.tab)
 	}
-	a.inspector.docked = true
-	a.inspector.width = gitPanelWidth
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyI)
 	tt.Frame()
-	if reserve != 0 {
-		t.Fatalf("docked reserve = %v, want 0", reserve)
+	if a.git.open {
+		t.Fatal("close left the panel open")
+	}
+	tt.Key(ui.Cmd, ui.Key2)
+	tt.Frame()
+	if !a.git.open || a.inspector.tab != inspectorTerminal {
+		t.Fatalf("reopen = open %v tab %v", a.git.open, a.inspector.tab)
 	}
 }
 
-// TestFloatingDockButtonRendersTheColumn is the regression for the real
-// click that did not switch shapes: it presses the button at its rendered
-// centre, then asserts the docked column appeared and the card disappeared,
-// and that the reverse click works from the docked rail.
-func TestFloatingDockButtonRendersTheColumn(t *testing.T) {
-	for _, bot := range []bool{false, true} {
-		name := "chat"
-		if bot {
-			name = "bot"
-		}
-		t.Run(name, func(t *testing.T) {
-			var a *App
-			var tt *ui.Tester
-			if bot {
-				a, tt, _, _, _, _ = botSurfaceFixture(t)
-			} else {
-				a = New("")
-				a.git.open, a.inspector.tab = true, inspectorTerminal
-				a.inspector.docked = false
-				tt = ui.NewTester(a.View, 1400, 800)
-			}
-			tt.Frame()
-			if _, ok := tt.Find("tool card"); !ok {
-				t.Fatalf("no floating card to start from: %q", tt.Texts())
-			}
-			dock, ok := tt.Find("rail dock")
-			if !ok {
-				t.Fatalf("the card rail has no dock button: %q", tt.Texts())
-			}
-			// A real press/release on the rendered button, not a relayout
-			// shortcut.
-			x, y := dock.X+dock.W/2, dock.Y+dock.H/2
-			tt.Press(x, y)
-			tt.Release(x, y)
-			tt.Frame()
-			if a.inspector.docked != true || !a.git.open {
-				t.Fatalf("dock click did not take: docked=%v open=%v", a.inspector.docked, a.git.open)
-			}
-			if _, ok := tt.Find("tool card"); ok {
-				t.Fatalf("the card stayed after docking: %q", tt.Texts())
-			}
-			if _, ok := tt.Find("inspector pane"); !ok {
-				t.Fatalf("the docked column did not appear: %q", tt.Texts())
-			}
-
-			float, ok := tt.Find("rail float")
-			if !ok {
-				t.Fatalf("the docked rail has no float button: %q", tt.Texts())
-			}
-			tt.Press(float.X+float.W/2, float.Y+float.H/2)
-			tt.Release(float.X+float.W/2, float.Y+float.H/2)
-			tt.Frame()
-			if a.inspector.docked || !a.git.open {
-				t.Fatalf("float click did not take: docked=%v open=%v", a.inspector.docked, a.git.open)
-			}
-			if card, ok := tt.Find("tool card"); !ok || card.W != toolCardWidth {
-				t.Fatalf("the card did not return: %+v", card)
-			}
-		})
-	}
-}

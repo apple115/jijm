@@ -10,7 +10,6 @@ func TestInspectorRailRenderWithoutCapabilities(t *testing.T) {
 	outDir := renderEvidenceDir(t)
 	a := New("")
 	a.git.open = true
-	a.inspector.docked = true
 	tt := ui.NewTester(a.View, 1400, 860)
 	tt.Frame()
 	if _, ok := tt.Find("rail tool capabilities"); ok {

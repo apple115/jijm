@@ -83,7 +83,7 @@ func TestTerminalSidebarShots(t *testing.T) {
 		tt.Frame()
 		tt.Advance(time.Second)
 		tt.Frame()
-		for _, label := range []string{"terminals section row", "sidebar terminal 终端 1", "sidebar terminal 构建", "terminal page header"} {
+		for _, label := range []string{"sidebar section 运行", "sidebar terminal 终端 1", "sidebar terminal 构建", "terminal page header"} {
 			if _, ok := tt.Find(label); !ok {
 				t.Fatalf("the frame is missing %q: %q", label, tt.Texts())
 			}
@@ -97,10 +97,10 @@ func TestTerminalSidebarShots(t *testing.T) {
 		tt.Frame()
 		tt.Advance(time.Second)
 		tt.Frame()
-		if _, ok := tt.Find("terminals section row"); !ok {
+		if _, ok := tt.Find("sidebar section 运行"); !ok {
 			t.Fatalf("the section head is missing: %q", tt.Texts())
 		}
-		if !tt.HasText("终端") || !tt.HasText("还没有终端") {
+		if !tt.HasText("运行") || !tt.HasText("还没有终端") {
 			t.Fatalf("the empty state is missing: %q", tt.Texts())
 		}
 		saveShot(t, filepath.Join(dir, "after-sidebar-terminals-empty.png"), tt)

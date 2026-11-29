@@ -8,74 +8,78 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestSidebarChatStatusSlotLeadsTheRow pins the chosen chat row structure:
-// the leading 16 DIP slot is the worker state, the title follows, the right
-// end is the last-activity age, and no close button shares the row.
 func TestSidebarChatStatusSlotLeadsTheRow(t *testing.T) {
 	cases := []struct {
 		name  string
 		apply func(a *App, chat *chatState)
 		label string
 		quiet bool
+		tile  bool
 	}{
 		{"question", func(a *App, chat *chatState) {
 			chat.items = []ChatItem{{ID: "q", Kind: ChatPermission, PermissionState: permissionPending,
 				Questions: []ChatQuestion{{Header: "范围", Question: "改哪里？"}}}}
 			chat.touchItems()
-		}, "chat needs answer beta", false},
+		}, "", false, true},
 		{"approval", func(a *App, chat *chatState) {
 			chat.items = []ChatItem{{ID: "p", Kind: ChatPermission, PermissionState: permissionPending}}
 			chat.touchItems()
-		}, "chat needs approval beta", false},
+		}, "", false, true},
 		{"error", func(a *App, chat *chatState) {
 			chat.orchErr = "sidecar failed"
-		}, "chat error beta", false},
+		}, "chat error beta", false, false},
 		{"blocked", func(a *App, chat *chatState) {
 			a.runs = append(a.runs, Run{ID: "blocked-run", ChatID: chat.meta.ID, Terminal: "t8",
 				State: "live", Status: "blocked", StatusMsg: "needs approval"})
-		}, "chat blocked beta", false},
+		}, "chat blocked beta", false, false},
 		{"working", func(a *App, chat *chatState) {
 			a.runs = append(a.runs, Run{ID: "working-run", ChatID: chat.meta.ID, Terminal: "t9",
 				State: "live", Status: "working"})
-		}, "chat working beta", false},
-		{"idle", func(a *App, chat *chatState) {}, "", true},
+		}, "chat working beta", false, false},
+		{"idle", func(a *App, chat *chatState) {}, "", true, false},
 		// A restored conversation has history but no sidecar yet: the
 		// orchestrator starts on the next message, so the row stays quiet
 		// instead of reporting every older chat as failed after a restart.
 		{"history at rest", func(a *App, chat *chatState) {
 			chat.items = []ChatItem{{ID: "u", Kind: ChatUser, Text: "hello"}}
 			chat.touchItems()
-		}, "", true},
+		}, "", true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a, tt, _, beta := sidebarUXFixture(t)
+			switchSidebarProject(t, tt, "p2")
 			tc.apply(a, beta)
 			tt.Frame()
+			row := requireSidebarRect(t, tt, "chat row beta")
+			if tc.tile {
+				tile, ok := tt.Find("activity tile " + beta.meta.ID)
+				if !ok {
+					t.Fatalf("%s activity tile missing: %q", tc.name, tt.Texts())
+				}
+				if tile.W != 26 || tile.H != 26 {
+					t.Fatalf("%s tile = %vx%v, want 26x26", tc.name, tile.W, tile.H)
+				}
+				if tile.X < row.X || tile.X+tile.W > row.X+row.W {
+					t.Fatalf("%s tile %+v is outside the row %+v", tc.name, tile, row)
+				}
+				return
+			}
 			label := tc.label
 			if tc.quiet {
 				label = "chat status " + beta.meta.ID
 			}
-			status, ok := tt.Find(label)
-			if !ok {
-				t.Fatalf("%s status missing: %q", tc.name, tt.Texts())
-			}
-			row := requireSidebarRect(t, tt, "chat row beta")
-			if status.W != sidebarIconCell || status.H != sidebarIconCell {
-				t.Fatalf("%s status = %vx%v, want %vx%v", tc.name, status.W, status.H,
-					sidebarIconCell, sidebarIconCell)
-			}
-			if status.X < row.X || status.X+status.W > row.X+row.W {
-				t.Fatalf("%s status %+v is outside the row %+v", tc.name, status, row)
-			}
-			if tc.quiet {
-				for _, glyph := range []string{
-					"chat needs answer ", "chat needs approval ", "chat error ",
-					"chat blocked ", "chat working ",
-				} {
-					if _, ok := tt.Find(glyph + beta.meta.Title); ok {
-						t.Fatalf("%s draws %q in its quiet slot", tc.name, glyph)
-					}
+			if !tc.quiet {
+				status, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("%s status missing: %q", tc.name, tt.Texts())
+				}
+				if status.W != sidebarIconCell || status.H != sidebarIconCell {
+					t.Fatalf("%s status = %vx%v, want %vx%v", tc.name, status.W, status.H,
+						sidebarIconCell, sidebarIconCell)
+				}
+				if status.X < row.X || status.X+status.W > row.X+row.W {
+					t.Fatalf("%s status %+v is outside the row %+v", tc.name, status, row)
 				}
 			}
 			if _, ok := tt.Find("chat icon " + beta.meta.ID); ok {
@@ -90,6 +94,7 @@ func TestSidebarChatStatusSlotLeadsTheRow(t *testing.T) {
 
 func TestSidebarChatRowShowsRealLastActivity(t *testing.T) {
 	_, tt, _, beta := sidebarUXFixture(t)
+	switchSidebarProject(t, tt, "p2")
 	now := time.Now()
 	beta.meta.Updated = now.Add(-2 * time.Hour).UnixMilli()
 	tt.Frame()
@@ -128,6 +133,7 @@ func TestSidebarChatRowShowsRealLastActivity(t *testing.T) {
 func TestSidebarFilterClearIsAWord(t *testing.T) {
 	a, tt, _, _ := sidebarUXFixture(t)
 	a.sidebarFilter = "a"
+	a.openSidebarSearch()
 	tt.Frame()
 	if !tt.HasText("清空") {
 		t.Fatalf("filter clear is not a word button: %q", tt.Texts())

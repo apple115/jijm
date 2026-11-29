@@ -66,9 +66,8 @@ func reviewUIFixture(t *testing.T) (*App, *review.ReviewSnapshot, *review.Result
 }
 
 func reviewUITester(a *App, width float32) *ui.Tester {
-	// The review page in the docked column: its width picks the narrow file
+	// The review page in the column: its width picks the narrow file
 	// picker or the wide list and split.
-	a.inspector.docked = true
 	a.inspector.width = width
 	return ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Width(width).FillHeight().Children(func() {

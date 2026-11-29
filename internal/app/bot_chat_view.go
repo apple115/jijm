@@ -17,12 +17,6 @@ const (
 	botBubbleRadius      float32 = 14
 	botBubbleMaxFraction float32 = 0.68
 
-	// The person's own avatar mirrors the bot's: the circle is too small
-	// for the full account name, so it carries a short mark while the full
-	// name stays the tooltip and the accessibility label.
-	botUserMonogram = "a115"
-	botUserFullName = "apple115"
-
 	// A run of messages from one sender closes up; a new sender opens the
 	// conversation again.
 	botBubbleGroupGap  float32 = 4
@@ -146,7 +140,7 @@ func (a *App) botTranscriptRow(c *ui.Context, rows []chatRow, i int) {
 		case botRowIncoming:
 			a.botIncomingRow(c, row.item, i == 0 || a.botRowKindOf(rows[i-1]) != botRowIncoming)
 		case botRowOutgoing:
-			a.botOutgoingRow(c, row.item, i == 0 || a.botRowKindOf(rows[i-1]) != botRowOutgoing)
+			a.botOutgoingRow(c, row.item)
 		default:
 			a.botSystemRow(c, rows, i)
 		}
@@ -193,19 +187,6 @@ func botAvatarSlot(c *ui.Context) {
 	ui.Box(c).Size(botAvatarSize, botAvatarSize).Shrink(0)
 }
 
-// botUserAvatar is the person's own circular mark at the top of a run of
-// outgoing bubbles, mirroring the bot avatar on the other side. The circle
-// holds a short account mark; the full name is its tooltip and accessibility
-// label.
-func (a *App) botUserAvatar(c *ui.Context) {
-	t := c.Theme()
-	ui.Box(c).Size(botAvatarSize, botAvatarSize).Radius(botAvatarSize / 2).Shrink(0).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Center().
-		Label(botUserFullName).Tooltip(botUserFullName).Children(func() {
-		ui.Text(c, botUserMonogram).FontSize(9).TextColor(t.Accent).SingleLine().Shrink(0)
-	})
-}
-
 func (a *App) botIncomingRow(c *ui.Context, item ChatItem, first bool) {
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
 		if first {
@@ -235,7 +216,7 @@ func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 	})
 }
 
-func (a *App) botOutgoingRow(c *ui.Context, item ChatItem, first bool) {
+func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Justify(ui.End).Gap(8).AlignItems(ui.Start).Children(func() {
 		ui.Column(c).AlignItems(ui.End).MaxWidth(a.botBubbleMaxWidth(c)).Children(func() {
@@ -258,11 +239,6 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem, first bool) {
 			})
 			a.userMessageStateRows(c, item, ui.End)
 		})
-		if first {
-			a.botUserAvatar(c)
-		} else {
-			botAvatarSlot(c)
-		}
 	})
 }
 
@@ -458,4 +434,63 @@ func (a *App) botComposerCapabilityLine(c *ui.Context, chat *chatState) {
 				TextColor(t.TextMuted).SingleLine().Shrink(0).Tooltip(hostTip)
 		}
 	})
+}
+
+// botLaunchRow is the bot page's one row of launch actions above the
+// composer: the project's terminal presets, a plain terminal when it has
+// none, and the worker form. It sits on the conversation column's edge, so
+// it reads as part of the composer block.
+func (a *App) botLaunchRow(c *ui.Context, chat *chatState) {
+	if chat == nil {
+		return
+	}
+	projectID := strings.TrimSpace(chat.meta.ProjectID)
+	project, ok := a.projectByID(projectID)
+	if !ok {
+		return
+	}
+	t := c.Theme()
+	ui.Row(c).Label("bot launch row").Width(a.chatColumnWidth(c)).
+		Margin(a.chatColumnMargin(c, 6)...).Shrink(0).Gap(6).AlignItems(ui.Center).
+		Children(func() {
+			ui.Text(c, "启动").FontSize(textSize(textInterface, -1)).
+				TextColor(inkTertiaryColor(t)).Shrink(0)
+			presets := a.terminalPresets()
+			if len(presets) > 4 {
+				presets = presets[:4]
+			}
+			for i := range presets {
+				preset := presets[i]
+				a.botLaunchChip(c, "bot launch preset "+preset.Name, preset.Name, iconTerminal,
+					preset.ResolveCommand(project.HostID), func() {
+						a.newProjectTerminal(project, &preset)
+					})
+			}
+			if len(presets) == 0 {
+				a.botLaunchChip(c, "bot launch terminal", "新建终端", iconTerminal,
+					"在项目目录打开一个终端", func() {
+						a.newProjectTerminal(project, nil)
+					})
+			}
+			a.botLaunchChip(c, "bot launch worker", "新建 worker", iconPlus,
+				"新建一个 worker", a.openNewWorker)
+		})
+}
+
+// botLaunchChip is one launch action: a quiet pill with an icon and a word.
+func (a *App) botLaunchChip(c *ui.Context, label, text string, glyph *ui.SVG, tip string, onClick func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Height(24).Radius(999).Padding(0, 9).Gap(5).
+		Label(label).Tooltip(tip).AlignItems(ui.Center).
+		BorderWidth(0.5).BorderColor(t.Border).Background(raisedSurface(t)).
+		Children(func() {
+			ui.Icon(c, glyph).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, text).FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).SingleLine()
+		})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		onClick()
+	}
 }

@@ -213,8 +213,10 @@ func TestRemoteChatUnopenedChatSpinsFromHostChats(t *testing.T) {
 	if _, ok := tt.Find(label); ok {
 		t.Fatalf("an idle summary still spins the unopened chat: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("chat status " + secondID); !ok {
-		t.Fatalf("the idle row lost its quiet status slot: %q", tt.Texts())
+	for _, prefix := range []string{"chat working ", "chat needs answer ", "chat needs approval ", "chat error ", "chat blocked "} {
+		if _, ok := tt.Find(prefix + second.meta.Title); ok {
+			t.Fatalf("the idle row still draws %q: %q", prefix, tt.Texts())
+		}
 	}
 
 	// A running list again, then the connection dies: the last summaries said

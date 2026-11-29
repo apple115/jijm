@@ -38,7 +38,7 @@ func TestGitReviewActionBelongsToHeader(t *testing.T) {
 
 	// The body alone draws no review action: the change list leads it.
 	body := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(toolCardContentWidth).FillHeight().Children(func() { a.gitPanelBody(c) })
+		ui.Column(c).Width(minInspectorWidth).FillHeight().Children(func() { a.gitPanelBody(c) })
 	}, 1800, 760)
 	body.Frame()
 	if _, ok := body.Find("open git review"); ok {

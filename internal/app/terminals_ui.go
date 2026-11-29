@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -23,73 +22,6 @@ func (a *App) terminalsAvailable() bool {
 	return len(a.terminalOnlineOptions()) > 0
 }
 
-// sidebarTerminalsSection draws the section head with its + control, the empty
-// state, and one row per terminal.
-func (a *App) sidebarTerminalsSection(c *ui.Context) {
-	t := c.Theme()
-	state := a.terminalsView()
-	available := a.terminalsAvailable()
-	globals := a.globalTerminals()
-	count := len(globals)
-	tip := fmt.Sprintf("自己的终端 · %d 个", count)
-	if !available {
-		tip = "hc 未连接，无法新建终端"
-	}
-	ui.Row(c).FillWidth().Height(sidebarSectionHeight).Padding(0, 8).
-		AlignItems(ui.Center).Shrink(0).Label("terminals section row").Tooltip(tip).Children(func() {
-		ui.Text(c, "终端").FontSize(textSize(textInterface, -2)).FontWeight(600).
-			TextColor(inkTertiaryColor(t)).SingleLine().Grow(1).Tooltip(tip)
-		if count > 0 {
-			ui.Text(c, fmt.Sprint(count)).Font("monospace").
-				FontSize(textSize(textCode, -1)).TextColor(inkTertiaryColor(t)).Shrink(0).Tooltip(tip)
-		}
-		b := ui.ButtonBase(c).Width(20).Height(18).Radius(4).Center().
-			Label("new terminal").Tooltip("新建终端（⌘T）").Disabled(!available).Children(func() {
-			ui.Text(c, "+").FontSize(textSize(textInterface, 1)).FontWeight(500).TextColor(t.TextMuted)
-		})
-		if !available {
-			b.Opacity(0.35)
-		} else if b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() && available {
-			a.newTerminalFromSidebar()
-		}
-		ui.Popover(c, b, &state.picker, func() {
-			a.terminalHostPickerPanel(c)
-		})
-	})
-	if !available {
-		// An outage disables the + control and says why, but the rows stay:
-		// their last known state is still the person's own record of what is
-		// running.
-		ui.Text(c, "hc 未连接").FontSize(textSize(textInterface, -1)).
-			TextColor(t.TextMuted).Padding(2, 8, 4, 8).Tooltip("在终端运行 hc server start 后重启 jijm")
-	}
-	if count == 0 {
-		if available {
-			a.sidebarTerminalsEmpty(c)
-		}
-		return
-	}
-	// The Cmd+K filter reaches the terminals too: a name or a machine that
-	// matches keeps its row, and an empty result says so rather than looking
-	// like a list that lost its terminals.
-	shown := 0
-	for _, item := range globals {
-		if !filterMatch(a.sidebarFilter, item.name, item.machineLabel()) {
-			continue
-		}
-		a.sidebarTerminalRow(c, item, available)
-		shown++
-	}
-	if shown == 0 {
-		ui.Text(c, "无匹配终端").
-			FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Padding(2, 8, 4, 8)
-	}
-}
-
-// sidebarTerminalsEmpty is the section's quiet empty state and its one way in.
 func (a *App) sidebarTerminalsEmpty(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Gap(2).Padding(2, 8, 6, 8).Label("terminals empty").Children(func() {

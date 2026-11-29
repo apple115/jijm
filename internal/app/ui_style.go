@@ -25,38 +25,24 @@ const (
 	// inspectorHeaderHeight is the one header row every inspector page
 	// shares, aligned with the chat header at the window's top edge.
 	inspectorHeaderHeight float32 = 42
-	// toolRailWidth is the chat pane's floating tool card and the turn
-	// ruler below it: one vertical column at the thread's right edge. The
-	// design's rail is 44 wide — a 28 DIP glyph with 8 DIP of air on either
-	// side, so the card floats at the seam instead of touching the pane's
-	// border.
-	toolRailWidth float32 = 44
+	// toolRailWidth is the chat pane's tool rail and the turn ruler below it:
+	// one vertical column at the thread's right edge. The design's rail is 33
+	// wide — 75% of the original 44, a 21 DIP glyph with 6 DIP of air on
+	// either side.
+	toolRailWidth float32 = 33
 	// toolRailInset is that column's distance from the pane's edges.
 	toolRailInset float32 = 10
-	// toolRailCardMinHeight is the floating strip's shortest height: the
-	// collapse and dock rows plus the ten tools, 28 DIP each, six DIP
-	// between them, and 7 DIP padding above and below (the 1 DIP border on
-	// either side makes 44 wide). The bot page adds its board row.
-	toolRailCardMinHeight float32 = 12*28 + 11*6 + 2*7
-	// toolCardWidth is the floating card's expanded width: the 252 DIP
-	// panel on the left and the 44 DIP tool strip on its right edge.
-	toolCardWidth float32 = 296
-	// toolCardContentWidth is the panel inside the card. Every inspector
-	// page draws in this width; the card is never wide.
-	toolCardContentWidth float32 = 252
-	// toolCardMinPane is the narrowest chat pane that still gives the card
-	// its own room. Below it the card floats over the conversation instead
-	// of shrinking the message column.
-	toolCardMinPane float32 = 900
-	// toolCardCompactHeight is a workspace page's card height: a compact
-	// floating card like the design's terminal, not a full-height column.
-	// The page scrolls inside it; a short window clamps it further.
-	toolCardCompactHeight float32 = 440
-	// toolCardReserve is the horizontal room the expanded card needs in the
-	// conversation: its width plus the inset it floats at.
-	toolCardReserve = toolCardWidth + toolRailInset
+	// toolRailMinHeight is the strip's shortest height: the chevron and the
+	// tools at the rail's button size, with the rail's own gap and padding.
+	// The bot page adds its board row.
+	toolRailMinHeight float32 = 10*toolRailButtonSize + 9*toolRailGap + 2*toolRailPad
+	// The rail keeps its 75% proportions: 21 DIP buttons with a 10 DIP
+	// glyph, 4.5 DIP between them, 5 DIP padding (a 33 DIP column).
+	toolRailButtonSize float32 = 21
+	toolRailGap        float32 = 4.5
+	toolRailPad        float32 = 5
 	// chatSearchBarHeight is the search bar's one row; the ruler inside the
-	// list subtracts it so it still starts under the card when the bar is up.
+	// list subtracts it so it still starts under the rail when the bar is up.
 	chatSearchBarHeight float32 = 40
 	// rowHeightList is one line of a list a person scans: a title, its data
 	// and air above and below, matching the sidebar's own rows.
@@ -75,19 +61,30 @@ var (
 // and one ink. Colour is reserved for meaning — crimson only for something
 // that runs or something that cannot be undone, jade only for what landed.
 const (
-	paperCanvas    = "#FDFCFA" // canvas: the conversation, the terminal, the document
-	paperInspector = "#F8F6F2" // inspector pages (memory, GitHub, Skills, Git)
-	paperSidebar   = "#F4F2ED" // the sidebar's washi, and the face of a control
-	sandSubtle     = "#EAE7E1" // hover, fields, segmented tracks
-	sandSelected   = "#E5E2DA" // the selected row, the active rail glyph
-	inkPrimary     = "#1F1E1C" // text, and the one filled action
-	inkSecondary   = "#6E6A63" // secondary text, code output, hairline labels
-	inkTertiary    = "#A39E95" // ages, counts, shortcuts
-	hairlineSand   = "#E4E0D8" // every 1px rule
-	crimsonMuji    = "#7F0019" // failure, and an action that cannot be undone
-	jadeApple      = "#2E9E4F" // a green dot, an added line
-	amberWarn      = "#8A5A00" // a warning that is not yet a failure
+	paperCanvas     = "#FDFCFA" // canvas: the conversation, the terminal, the document
+	paperInspector  = "#F8F6F2" // inspector pages (memory, GitHub, Skills, Git)
+	paperSidebar    = "#F4F2ED" // the app surface, and the face of a control
+	sidebarPaper    = "#F8F6F2" // the sidebar's paper, as the artboard draws it
+	sandSubtle      = "#EAE7E1" // hover, fields, segmented tracks
+	sandSelected    = "#E5E2DA" // the pressed control, the active rail glyph
+	sandRowSelected = "#EFECE5" // the selected list row, as the artboard draws it
+	inkPrimary      = "#1F1E1C" // text, and the one filled action
+	inkSecondary    = "#6E6A63" // secondary text, code output, hairline labels
+	inkTertiary     = "#A39E95" // ages, counts, shortcuts
+	hairlineSand    = "#E4E0D8" // every 1px rule
+	crimsonMuji     = "#7F0019" // failure, and an action that cannot be undone
+	jadeApple       = "#2E9E4F" // a green dot, an added line
+	amberWarn       = "#8A5A00" // a warning that is not yet a failure
 )
+
+// sidebarSelectedFill is the selected list row: the artboard's soft sand in
+// the light appearance, and the theme's pressed surface in the dark one.
+func sidebarSelectedFill(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return t.SurfacePressed
+	}
+	return ui.Hex(sandRowSelected)
+}
 
 // inkTertiaryColor is the muted ink one step lighter than TextMuted: ages,
 // counts and shortcut glyphs sit on it and never compete with a sentence.
@@ -155,7 +152,7 @@ func inspectorSurface(t *ui.Theme) ui.Color {
 // raisedSurface is the surface that sits above the page: white in the light
 // appearance, and the theme's own surface in dark where it already reads
 // raised against the background. A card on the inspector's paper uses it;
-// so does the composer and the floating tool rail.
+// so does the composer and the tool rail.
 func raisedSurface(t *ui.Theme) ui.Color {
 	if t.Dark {
 		return t.Surface
@@ -199,7 +196,13 @@ func hairline(c *ui.Context, color ui.Color, vertical bool) ui.Element {
 func sidebarAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
 	t.Background = base.Surface
-	// A selected sidebar row is one step of paper darker, never a hue.
-	t.Accent, t.AccentText = base.SurfacePressed, base.Text
+	if !base.Dark {
+		// The artboard's paper belongs to the sidebar alone; the rest of the
+		// app keeps the shared surface it had.
+		t.Background = ui.Hex(sidebarPaper)
+		t.Surface = ui.Hex(sidebarPaper)
+	}
+	// A selected sidebar row is the artboard's soft sand, never a hue.
+	t.Accent, t.AccentText = sidebarSelectedFill(base), base.Text
 	return &t
 }

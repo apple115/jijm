@@ -75,7 +75,6 @@ func composerBotFixture(t *testing.T) (*App, *ui.Tester, *chatState) {
 	bot.meta.Updated = 5_000
 	a.chats = []*chatState{bot}
 	a.loadActiveMirror(bot)
-	a.inspector.docked = false
 	a.selectedProjectID = "p1"
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.SetScale(composerScale)

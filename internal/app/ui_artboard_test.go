@@ -14,7 +14,6 @@ import (
 func artboardSidebarFixture(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	a, chat, tt := composerFixture(t)
-	a.inspector.docked = false
 	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
 	chat.meta.ProjectID = "p1"
 	a.runs = []Run{{ID: "r1", Terminal: "t7", State: "working", Project: "p1", ChatID: chat.meta.ID}}
@@ -22,8 +21,8 @@ func artboardSidebarFixture(t *testing.T) (*App, *ui.Tester) {
 }
 
 func TestSidebarUsesCalmWidth(t *testing.T) {
-	if defaultSidebarWidth != 200 {
-		t.Fatalf("default sidebar width = %v, want 200", defaultSidebarWidth)
+	if defaultSidebarWidth != 284 {
+		t.Fatalf("default sidebar width = %v, want the artboard's 284", defaultSidebarWidth)
 	}
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
@@ -36,15 +35,14 @@ func TestSidebarUsesCalmWidth(t *testing.T) {
 	}
 }
 
-// TestSidebarSectionsAreCaptioned pins the section head as the design draws
-// it: one uppercase word in the quietest ink, its total at the far edge, and
-// no glyph mark of any kind.
 func TestSidebarSectionsAreCaptioned(t *testing.T) {
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
+	if _, ok := tt.Find("bot card"); !ok {
+		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+	}
 	for _, section := range []struct{ row, label string }{
-		{"project section row", "PROJECTS"},
-		{"chats section row", "CHATS"},
+		{"sidebar section 最近", "最近"},
 	} {
 		row, ok := tt.Find(section.row)
 		if !ok {
@@ -58,9 +56,9 @@ func TestSidebarSectionsAreCaptioned(t *testing.T) {
 			t.Fatalf("section label %q at %+v is not on its row %+v", section.label, label, row)
 		}
 	}
-	for _, gone := range []string{"project section icon", "chats section"} {
+	for _, gone := range []string{"project section icon", "chats section", "BOTS", "CHATS"} {
 		if _, ok := tt.Find(gone); ok {
-			t.Fatalf("the section still draws its old glyph %q: %q", gone, tt.Texts())
+			t.Fatalf("the sidebar still draws %q: %q", gone, tt.Texts())
 		}
 	}
 }
@@ -125,8 +123,8 @@ func TestSidebarRowsUseArtboardHeight(t *testing.T) {
 		label string
 		want  float32
 	}{
-		{"sidebar project jijm", sidebarProjectRowHeight},
-		{"chat row chat 1", sidebarRowHeight},
+		{"bot card", 56},
+		{"chat row chat 1", sidebarChatRowHeight},
 	} {
 		rect, ok := tt.Find(row.label)
 		if !ok || rect.H != row.want {
@@ -159,16 +157,21 @@ func TestChatUsesCalmRhythm(t *testing.T) {
 func TestSidebarFilterIsAControl(t *testing.T) {
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
+	// Search lives behind the band's icon: the field takes no row until the
+	// person asks for it.
+	if _, ok := tt.Find("filter field"); ok {
+		t.Fatalf("the filter row is visible before search opens: %q", tt.Texts())
+	}
+	if err := tt.Click("sidebar search"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	field, ok := tt.Find("filter field")
 	if !ok || field.H != rowHeightDense {
 		t.Fatalf("filter field = %+v, want %v high: %q", field, rowHeightDense, tt.Texts())
 	}
 	if _, ok := tt.Find("filter"); !ok {
 		t.Fatalf("filter input missing: %q", tt.Texts())
-	}
-	// An empty, unfocused field shows the ⌘K shortcut at its right end.
-	if _, ok := tt.Find("filter shortcut"); !ok {
-		t.Fatalf("idle filter shortcut missing: %q", tt.Texts())
 	}
 }
 
@@ -186,9 +189,9 @@ func TestInspectorPageHeadersShareOneHeight(t *testing.T) {
 	if !ok || header.H != inspectorHeaderHeight {
 		t.Fatalf("git header = %+v, want %v high: %q", header, inspectorHeaderHeight, tt.Texts())
 	}
-	card, ok := tt.Find("tool card")
-	if !ok || header.Y < card.Y || header.X < card.X {
-		t.Fatalf("git header = %+v is not inside the card = %+v", header, card)
+	pane, ok := tt.Find("inspector pane")
+	if !ok || header.Y < pane.Y || header.X < pane.X {
+		t.Fatalf("git header = %+v is not inside the inspector pane = %+v", header, pane)
 	}
 	chatHeader, ok := tt.Find("chat header")
 	if !ok || chatHeader.Y != 0 || chatHeader.H != bandHeight {
@@ -197,27 +200,25 @@ func TestInspectorPageHeadersShareOneHeight(t *testing.T) {
 }
 
 func TestToolRailUsesArtboardMetrics(t *testing.T) {
-	// The design's rail is a 44 DIP pill: a 28 DIP glyph with 8 DIP of air.
-	if toolRailWidth != 44 {
-		t.Fatalf("tool rail width = %v, want 44", toolRailWidth)
+	// The rail is 75% of the original design: a 33 DIP pill with a 21 DIP
+	// glyph and 6 DIP of air on either side.
+	if toolRailWidth != 33 {
+		t.Fatalf("tool rail width = %v, want 33", toolRailWidth)
 	}
 	a, tt := artboardSidebarFixture(t)
 	a.git.open = true
 	tt.Frame()
-	card, ok := tt.Find("tool card")
-	if !ok || card.W != toolCardWidth {
-		t.Fatalf("tool card = %+v, want %v wide: %q", card, toolCardWidth, tt.Texts())
-	}
+	chat, _ := tt.Find("chat pane")
 	rail, ok := tt.Find("tool rail")
 	if !ok || rail.W != toolRailWidth {
 		t.Fatalf("tool rail = %+v, want %v wide: %q", rail, toolRailWidth, tt.Texts())
 	}
-	if rail.X < card.X || rail.X+rail.W > card.X+card.W+0.5 {
-		t.Fatalf("the strip %+v is not the card's right edge %+v", rail, card)
+	if rail.X < chat.X || rail.X+rail.W > chat.X+chat.W+0.5 {
+		t.Fatalf("the strip %+v is outside the chat pane %+v", rail, chat)
 	}
 	button, ok := tt.Find("rail changes")
-	if !ok || button.W != 28 || button.H != 28 {
-		t.Fatalf("rail button = %+v, want 28x28: %q", button, tt.Texts())
+	if !ok || button.W != toolRailButtonSize || button.H != toolRailButtonSize {
+		t.Fatalf("rail button = %+v, want %vx%v: %q", button, toolRailButtonSize, toolRailButtonSize, tt.Texts())
 	}
 	for _, label := range []string{
 		"rail changes", "rail history", "rail review", "rail files",
@@ -264,17 +265,13 @@ func TestWindowBandHoldsLightsWordmarkAndHeaders(t *testing.T) {
 	if !ok || header.Y != 0 || header.H != bandHeight {
 		t.Fatalf("chat header = %+v, want the top %v: %q", header, bandHeight, tt.Texts())
 	}
-	card, ok := tt.Find("tool card")
-	if !ok || card.Y < bandHeight+toolRailInset-0.5 {
-		t.Fatalf("card = %+v, want to start below the band's header: %q", card, tt.Texts())
-	}
 	pane, ok := tt.Find("inspector pane")
-	if !ok || pane.Y < card.Y {
-		t.Fatalf("inspector pane = %+v, want to start inside the card %+v: %q", pane, card, tt.Texts())
+	if !ok || pane.Y != 0 {
+		t.Fatalf("inspector pane = %+v, want to start at the window's top edge: %q", pane, tt.Texts())
 	}
 	gitHeader, ok := tt.Find("git panel header")
-	if !ok || gitHeader.H != inspectorHeaderHeight || gitHeader.Y < card.Y {
-		t.Fatalf("git header = %+v, want %v high inside the card: %q", gitHeader, inspectorHeaderHeight, tt.Texts())
+	if !ok || gitHeader.H != inspectorHeaderHeight || gitHeader.Y != 0 {
+		t.Fatalf("git header = %+v, want %v high at the top edge: %q", gitHeader, inspectorHeaderHeight, tt.Texts())
 	}
 	for _, label := range []string{"git tabs", "inspector toolbar"} {
 		if _, ok := tt.Find(label); ok {
@@ -290,13 +287,13 @@ func TestWindowBandHoldsLightsWordmarkAndHeaders(t *testing.T) {
 	tt.SetSize(820, 520)
 	tt.Frame()
 	header, _ = tt.Find("chat header")
-	card, _ = tt.Find("tool card")
+	pane, _ = tt.Find("inspector pane")
 	chatPane, _ := tt.Find("chat pane")
 	composer, _ := tt.Find("composer")
-	if card.X+card.W > chatPane.X+chatPane.W+1 || card.X < chatPane.X ||
+	if pane.X < chatPane.X+chatPane.W-1 ||
 		composer.X < header.X || composer.X+composer.W > chatPane.X+chatPane.W+1 {
-		t.Fatalf("band crowds the columns: header=%+v card=%+v chat=%+v composer=%+v",
-			header, card, chatPane, composer)
+		t.Fatalf("band crowds the columns: header=%+v pane=%+v chat=%+v composer=%+v",
+			header, pane, chatPane, composer)
 	}
 
 	// A toolbar button inside the drag handle still takes its click.

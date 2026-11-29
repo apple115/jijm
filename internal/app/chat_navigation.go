@@ -152,10 +152,10 @@ func currentNavigationAnchor(anchors []chatNavigationAnchor, first, last int, at
 // Long histories keep a bounded window around the current turn plus both
 // ends. Clicking toward either edge reveals the adjacent turns as well.
 // chatNavigationMinPane is the shortest window that keeps both halves of the
-// thread's right column: the tool card, its inset above and below, three
-// marks and the composer's block. Below it the card keeps the column.
+// thread's right column: the tool rail, its inset above and below, three
+// marks and the composer's block. Below it the rail keeps the column.
 func chatNavigationMinPane() float32 {
-	return bandHeight + toolRailCardMinHeight + 2*toolRailInset + 3*14 + 16 + 96
+	return bandHeight + toolRailMinHeight + 2*toolRailInset + 3*14 + 16 + 96
 }
 
 func navigationWindow(count, current int) []int {
@@ -196,13 +196,6 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	if len(anchors) < 2 {
 		return
 	}
-	// The expanded floating card owns this corner: its panel covers the
-	// ruler's column and would take the clicks meant for a turn. Folding
-	// the card brings the marks back. The docked inspector is beside the
-	// chat, so the ruler keeps its own column there.
-	if a.git.open && !a.inspector.docked {
-		return
-	}
 	t := c.Theme()
 	first, last := a.chatList.Visible()
 	current := currentNavigationAnchor(anchors, first, last, a.chatList.AtEnd())
@@ -225,19 +218,18 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 		}
 	}
 	chatID := a.activeChatID
-	// The ruler shares the floating tool card's column and continues right
-	// under it, so the two read as one stack at the thread's right edge. It
-	// lives inside the list, whose top is the search bar's bottom when that
-	// bar is open. The card's strip is always the same height, so the marks
-	// start under it whether the card shows its panel or not.
-	top := toolRailInset + a.toolRailCardHeight() + toolRailInset
+	// The ruler shares the tool rail's column and continues right under it,
+	// so the two read as one stack at the thread's right edge. It lives
+	// inside the list, whose top is the search bar's bottom when that bar is
+	// open. The rail is always the same height, so the marks start under it.
+	top := toolRailInset + a.toolRailHeight() + toolRailInset
 	if a.chatSearch.open {
 		top -= chatSearchBarHeight
 	}
-	// A pane too short for the card plus three marks drops the ruler
-	// instead of squeezing it to nothing: the card is the switcher and
-	// wins the room. The estimate uses the window height, because the
-	// list's own height is not available while it is being built.
+	// A pane too short for the rail plus three marks drops the ruler instead
+	// of squeezing it to nothing: the rail is the switcher and wins the
+	// room. The estimate uses the window height, because the list's own
+	// height is not available while it is being built.
 	if _, winH := c.Size(); winH > 0 && float32(winH) < chatNavigationMinPane() {
 		return
 	}

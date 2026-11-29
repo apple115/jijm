@@ -27,7 +27,9 @@ import (
 )
 
 const (
-	defaultSidebarWidth = 200
+	// defaultSidebarWidth is the artboard's sidebar: wide enough for the
+	// three project segments and the Bot card without squeezing either.
+	defaultSidebarWidth = 284
 	reconcileEvery      = 30 * time.Second
 	pollEvery           = time.Second
 	listTimeout         = 5 * time.Second
@@ -134,8 +136,12 @@ type App struct {
 	holdChatList bool
 	fileMore     map[string]bool
 	sidebarWidth float32
-	viewSerial   int
-	sidebarMemo  sidebarFrameMemo
+	// sidebarCollapsed hides the sidebar for a full-width conversation; the
+	// width it had is kept for the next reveal.
+	sidebarCollapsed    bool
+	sidebarRestoreWidth float32
+	viewSerial          int
+	sidebarMemo         sidebarFrameMemo
 	// sidebarState is the tree's transient state: folded projects, the
 	// filter's keyboard handoff and its arrow-key choice. It is rebuilt
 	// each frame, so it lives here rather than in a document.
@@ -481,9 +487,9 @@ func New(hcPath string) *App {
 		toolGroups:   make(map[string]bool),
 		fileMore:     make(map[string]bool),
 		sidebarWidth: defaultSidebarWidth,
-		// The docked inspector is the launch presentation; the tool rail
-		// folds to itself and remembers a person's choice of card.
-		inspector:        inspectorState{docked: true, width: gitPanelWidth},
+		// The inspector is the launch presentation; the tool rail folds to
+		// itself.
+		inspector:        inspectorState{width: gitPanelWidth},
 		outputs:          make(map[string]*TerminalOutput),
 		reading:          make(map[string]bool),
 		readKeys:         make(map[string]string),

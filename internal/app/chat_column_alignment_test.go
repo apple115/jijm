@@ -62,7 +62,7 @@ func TestComposerAlignsWithChatColumn(t *testing.T) {
 		t.Fatalf("chat list missing: %q", tt.Texts())
 	}
 	columnX := list.X + chatMessagePadding
-	columnW := list.W - 2*chatMessagePadding
+	columnW := list.W - 2*chatMessagePadding - (toolRailWidth + toolRailInset + 8)
 	if diff := composer.X - columnX; diff < -0.01 || diff > 0.01 {
 		t.Fatalf("composer X %.1f is off the message column X %.1f", composer.X, columnX)
 	}
@@ -97,8 +97,8 @@ func TestComposerAlignsWithChatColumn(t *testing.T) {
 	if !ok {
 		t.Fatalf("turn navigation missing: %q", tt.Texts())
 	}
-	// The turn ruler shares the floating tool card's column at the thread's
-	// right edge instead of owning a second strip beside it.
+	// The turn ruler shares the tool rail's column at the thread's right
+	// edge instead of owning a second strip beside it.
 	if edge := pane.X + pane.W; nav.X+nav.W > edge-toolRailInset+0.5 || nav.X+nav.W < edge-toolRailInset-0.5 {
 		t.Fatalf("turn navigation %+v is not %v in from the pane ending at %.1f", nav, toolRailInset, edge)
 	}

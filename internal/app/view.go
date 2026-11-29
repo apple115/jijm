@@ -37,11 +37,13 @@ func (a *App) View(c *ui.Context) {
 	c.OnShortcut(ui.Cmd, ui.KeyV, a.pasteClipboardImageKey)
 	// Cmd+F opens the conversation's find bar, wherever the focus is.
 	c.OnShortcut(ui.Cmd, ui.KeyF, a.openChatSearch)
-	// Cmd+K hands the keyboard to the sidebar filter, and Cmd+N starts a
-	// conversation in the active chat's project from wherever the focus is.
-	// A waiting approval keeps Cmd+N as its deny key. Neither chord is
-	// claimed by an editor, a prompt, or the inspector.
-	c.OnShortcut(ui.Cmd, ui.KeyK, func() { a.sidebarView().filterFocus = true })
+	// Cmd+K opens the sidebar's filter row and hands it the keyboard; Cmd+N
+	// starts a conversation in the active chat's project from wherever the
+	// focus is. A waiting approval keeps Cmd+N as its deny key. Neither chord
+	// is claimed by an editor, a prompt, or the inspector.
+	c.OnShortcut(ui.Cmd, ui.KeyK, a.openSidebarSearch)
+	// Cmd+, opens Settings, as every Mac app does.
+	c.OnShortcut(ui.Cmd, ui.KeyComma, a.openSettings)
 	c.OnShortcut(ui.Cmd, ui.KeyN, a.newChatOrDeny)
 	// Cmd+T opens a new terminal on the default machine; the terminal page
 	// takes the same chord from inside a terminal, as every Command key on
@@ -64,18 +66,12 @@ func (a *App) View(c *ui.Context) {
 		c.OnShortcut(0, ui.KeyEscape, a.closeArchive)
 	}
 	width, height := c.Size()
-	a.constrainSidebar(width)
-	ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() {
-		if a.settingsOpen {
-			a.settingsFrame(c)
-			return
-		}
-		if a.archive.open {
-			a.archiveFrame(c)
-			return
-		}
-		a.chatArea(c)
-	}).Fill()
+	if a.sidebarCollapsed {
+		a.chatAreaOrFrame(c)
+	} else {
+		a.constrainSidebar(width)
+		ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() { a.chatAreaOrFrame(c) }).Fill()
+	}
 	a.templatesView(c)
 	a.botGoalsView(c)
 	a.pathPickerView(c)
@@ -86,6 +82,35 @@ func (a *App) View(c *ui.Context) {
 	a.workerSendView(c)
 	a.diagramView(c)
 	a.imagePreviewView(c)
+}
+
+// chatAreaOrFrame is the right side of the split: Settings and the archive
+// replace the conversation, everything else is the chat itself. A collapsed
+// sidebar hands this side the whole window.
+func (a *App) chatAreaOrFrame(c *ui.Context) {
+	if a.settingsOpen {
+		a.settingsFrame(c)
+		return
+	}
+	if a.archive.open {
+		a.archiveFrame(c)
+		return
+	}
+	a.chatArea(c)
+}
+
+// toggleSidebar folds the sidebar away, or brings back the width it had.
+func (a *App) toggleSidebar() {
+	if a.sidebarCollapsed {
+		a.sidebarCollapsed = false
+		if a.sidebarRestoreWidth > 0 {
+			a.sidebarWidth = a.sidebarRestoreWidth
+		}
+		return
+	}
+	a.sidebarRestoreWidth = a.sidebarWidth
+	a.sidebarCollapsed = true
+	a.sidebarWidth = 0
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued
@@ -108,7 +133,8 @@ func (a *App) sidebar(c *ui.Context) {
 	a.sidebarAccent = t.Accent
 	ui.Themed(c, sidebarAppearance(t)).Fill().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
 		a.windowCell(c)
-		a.sidebarFilterPane(c)
+		a.sidebarTopControls(c)
+		a.sidebarBotPanel(c)
 		// One scroll owns the whole list: projects and chats follow each
 		// other in normal flow, as the artboard lays the sidebar out. The
 		// project pane now carries its own section header.
@@ -122,10 +148,10 @@ func (a *App) sidebar(c *ui.Context) {
 }
 
 // windowCell is the sidebar's first row, at the window's top edge: the
-// traffic lights float over its left end and the new chat button sits at its
-// right, lining up with the filter field's edge. The whole cell drags the
-// window, and it keeps no border, so the sidebar reads as one surface under
-// the title bar.
+// traffic lights float over its left end and the search and new chat buttons
+// sit at its right, on the switcher's edge. The whole cell drags the window,
+// and it keeps no border, so the sidebar reads as one surface under the title
+// bar.
 func (a *App) windowCell(c *ui.Context) {
 	// Keep clear of the window controls. In full screen they hide and
 	// TitleBar is zero; the row then takes the plain inset.
@@ -135,17 +161,50 @@ func (a *App) windowCell(c *ui.Context) {
 		left = 16
 	}
 	ui.Row(c).Label("window cell").Height(bandHeight).Padding(0, 14, 0, left).
-		Shrink(0).AlignItems(ui.Center).DragWindow().Children(func() {
+		Shrink(0).AlignItems(ui.Center).Gap(6).DragWindow().Children(func() {
 		// The band clears the window controls and nothing else: the app's
 		// name lives in the menu bar and the Dock, so the sidebar keeps this
 		// row as the drag handle it already is.
+		hide := ui.ButtonBase(c).Width(24).Height(24).Radius(6).Center().
+			Label("hide sidebar").Tooltip("隐藏侧边栏").Children(func() {
+			ui.Icon(c, iconPanelLeft).FontSize(13).TextColor(c.Theme().TextMuted)
+		})
+		if hide.Hovered() {
+			hide.Background(c.Theme().SurfaceHover)
+		}
+		if hide.Clicked() {
+			a.toggleSidebar()
+		}
 		ui.Spacer(c)
+		// Search lives behind this icon; the filter row opens under the band
+		// only when asked for, so the sidebar's list keeps the space.
+		search := a.sidebarBandButton(c, "sidebar search", "搜索（⌘K）", func() {
+			ui.Icon(c, iconSearch).FontSize(13).TextColor(c.Theme().Text)
+		})
+		if search.Clicked() {
+			a.openSidebarSearch()
+		}
 		// The one always-present way to start a conversation. Cmd+N carries
 		// the same action; newChatForProject hands the composer the keyboard
 		// once the row exists. The button also anchors the host picker a
 		// projectless new chat opens when remote hosts are paired.
 		a.newChatButton(c)
 	})
+}
+
+// sidebarBandButton is one top-band icon button: the artboard's white circle
+// with a hairline and a soft shadow, 28 DIP across, sized to the plus.
+func (a *App) sidebarBandButton(c *ui.Context, label, tip string, glyph func()) ui.Element {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Width(28).Height(28).Radius(999).Center().
+		Label(label).Tooltip(tip).Background(raisedSurface(t)).
+		BorderWidth(0.5).BorderColor(t.Border).
+		Shadow(0, 3, 10, 0, ui.RGBA(31, 30, 28, 0.09))
+	b.Children(glyph)
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	return b
 }
 
 // sidebarFooter is the design's one 36 DIP row at the bottom edge: 归档 at
@@ -162,6 +221,7 @@ func (a *App) sidebarFooter(c *ui.Context) {
 			a.archivePane(c)
 			ui.Spacer(c)
 			if !narrow {
+				a.sidebarSettingsEntry(c)
 				a.connDot(c)
 			}
 			if a.updateCheck.available != "" {
@@ -169,6 +229,42 @@ func (a *App) sidebarFooter(c *ui.Context) {
 			}
 		})
 	})
+}
+
+// sidebarBotPanel keeps the project's Bot card out of the scroll: the card is
+// project context, so a long chat list scrolls under it instead of taking it
+// away.
+func (a *App) sidebarBotPanel(c *ui.Context) {
+	pid := a.sidebarProjectID()
+	if pid == "" {
+		return
+	}
+	bots := a.sidebarBotEntriesForProject(pid)
+	ui.Column(c).FillWidth().Shrink(0).Padding(4, 10, 2, 10).Children(func() {
+		a.sidebarBotCard(c, pid, bots)
+	})
+}
+
+// sidebarSettingsEntry is the footer's way into Settings: the gear and the
+// word at the default width, the gear alone when the sidebar is squeezed,
+// and the chord it answers to in the tooltip.
+func (a *App) sidebarSettingsEntry(c *ui.Context) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Height(24).Radius(6).Padding(0, 6).Gap(5).
+		Label("sidebar settings").Tooltip("设置（⌘,）").Children(func() {
+		ui.Icon(c, iconGear).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+		if a.sidebarWidth >= 180 {
+			ui.Text(c, "设置").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, "⌘,").Font("monospace").FontSize(textSize(textCode, -1)).
+				TextColor(inkTertiaryColor(t)).SingleLine()
+		}
+	})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.openSettings()
+	}
 }
 
 // connDot is the footer's connection mark: the same state the old plug row
@@ -242,9 +338,8 @@ func (a *App) chatArea(c *ui.Context) {
 			a.chatHeader(c)
 			a.chatColumnContent(c)
 		})
-		// The docked inspector is a real column beside the conversation;
-		// the floating card instead draws itself inside the thread.
-		if a.inspector.docked && a.git.open {
+		// The inspector is a real column beside the conversation.
+		if a.git.open {
 			a.inspectorDivider(c)
 			a.inspectorColumn(c)
 		}
@@ -254,26 +349,22 @@ func (a *App) chatArea(c *ui.Context) {
 
 // chatColumnContent is the conversation, unless the bot page's Memory page is
 // open. The project board is no longer a left column: it lives in the
-// floating tool card, so the conversation keeps the page's full width.
+// inspector column, so the conversation keeps the page's width.
 func (a *App) chatColumnContent(c *ui.Context) {
 	if chat := a.activeBotChat(); chat != nil {
 		if a.botMemoryVisible(chat) {
-			// The card stays at the page's corner: a board row is still one
+			// The rail stays at the page's corner: a board row is still one
 			// click away while the memory page is open.
 			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).Label("bot memory column").Grow(1).MinWidth(0).FillHeight().
 					Children(func() { a.botMemoryPage(c) })
-				if a.git.open && !a.inspector.docked {
-					a.toolCard(c)
-				} else {
-					a.toolRail(c)
-				}
+				a.toolRail(c)
 			})
 			return
 		}
-		// The conversation keeps the page's full width; the board is in the
-		// floating card, not beside it. The label stays for the tests and
-		// for the one page identity the header names.
+		// The conversation keeps the page's width; the board is in the
+		// inspector column. The label stays for the tests and for the one
+		// page identity the header names.
 		ui.Column(c).Label("bot conversation").FillWidth().Grow(1).MinHeight(0).Children(func() {
 			a.conversationColumn(c)
 		})
@@ -323,7 +414,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 						a.botTranscriptRow(c, rows, i)
 						return
 					}
-					ui.Column(c).FillWidth().MaxWidth(chatContentWidth).Margin(0, ui.Auto).Children(func() {
+					ui.Column(c).FillWidth().Children(func() {
 						row := rows[i]
 						if len(row.tools) > 0 {
 							a.toolGroup(c, row)
@@ -348,7 +439,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 						}
 					})
 				}).Label("chat messages").Grow(1).FillWidth().
-					Padding(14, chatMessagePadding+a.toolCardReserve(c), 8, chatMessagePadding)
+					Padding(14, chatMessagePadding+toolRailWidth+toolRailInset+8, 8, chatMessagePadding)
 				if bot {
 					// The bot row carries its own sender rhythm below the
 					// bubble, so the list itself adds no gap.
@@ -365,11 +456,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 				messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold(c) })
 			}
 		})
-		if a.git.open && !a.inspector.docked {
-			a.toolCard(c)
-		} else {
-			a.toolRail(c)
-		}
+		a.toolRail(c)
 	})
 	a.pendingPromptStrip(c)
 	a.outboxStrip(c)
@@ -378,6 +465,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 		a.chatBtwCard(c)
 	}
 	if bot {
+		a.botLaunchRow(c, a.active())
 		a.botComposer(c)
 	} else {
 		a.composer(c)
@@ -416,9 +504,30 @@ func (a *App) chatHeader(c *ui.Context) {
 	} else if a.orch != nil {
 		restartTip = "强制重启编排器"
 	}
+	leftPad := float32(14)
+	if a.sidebarCollapsed {
+		// The header now owns the window's left edge; clear the controls.
+		bar := c.TitleBar()
+		leftPad = bar.Left + 10
+		if bar == (ui.TitleBar{}) {
+			leftPad = 16
+		}
+	}
 	ui.Row(c).Label("chat header").Height(chatHeaderHeight).Shrink(0).FillWidth().
-		Gap(8).Padding(0, 14).AlignItems(ui.Center).Background(t.Background).
+		Gap(8).Padding(0, 14, 0, leftPad).AlignItems(ui.Center).Background(t.Background).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).DragWindow().Children(func() {
+		if a.sidebarCollapsed {
+			show := ui.ButtonBase(c).Width(24).Height(24).Radius(6).Center().
+				Label("show sidebar").Tooltip("显示侧边栏").Children(func() {
+				ui.Icon(c, iconPanelLeft).FontSize(13).TextColor(t.TextMuted)
+			})
+			if show.Hovered() {
+				show.Background(t.SurfaceHover)
+			}
+			if show.Clicked() {
+				a.toggleSidebar()
+			}
+		}
 		a.orchIcon(c)
 		if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
 			// The bot page names the bot and its project instead of repeating
@@ -441,7 +550,6 @@ func (a *App) chatHeader(c *ui.Context) {
 		} else {
 			ui.Spacer(c)
 		}
-		a.chatContextButton(c, chat)
 		inspectorColor := t.TextMuted
 		if a.git.open {
 			inspectorColor = t.Accent

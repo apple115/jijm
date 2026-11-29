@@ -476,8 +476,16 @@ func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
 		t.Fatalf("the paired box row does not name the host plainly: host=%+v row=%+v texts=%q",
 			live, liveRow, tt.Texts())
 	}
-	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "未配对"); n != 1 {
-		t.Fatalf("未配对 appears %d times, want only on the unpaired row: %q", n, tt.Texts())
+	// The sidebar's Bot card carries its own labelled copy; the modal's row
+	// is the one plain text.
+	deadLines := 0
+	for _, text := range tt.Texts() {
+		if text == "workspace · 未配对" {
+			deadLines++
+		}
+	}
+	if deadLines != 1 {
+		t.Fatalf("未配对 appears %d times as a row, want once: %q", deadLines, tt.Texts())
 	}
 }
 
@@ -487,16 +495,20 @@ func TestProjectPaneShowsTheActiveProject(t *testing.T) {
 	a.selectedProjectID = "abcdef02"
 
 	tt := ui.NewTester(a.View, 1100, 720)
-	if !tt.HasText("docs") || !tt.HasText("local") {
-		t.Fatalf("project row missing: %q", tt.Texts())
+	switchSidebarProjectAnyWidth(t, tt, "abcdef02")
+	if !tt.HasText("docs") {
+		t.Fatalf("the active project is not named: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bot card"); !ok {
+		t.Fatalf("the active project has no Bot card: %q", tt.Texts())
 	}
 }
 
 func TestProjectPaneIsAlwaysPresent(t *testing.T) {
 	a := New("")
 	tt := ui.NewTester(a.View, 1100, 720)
-	if !tt.HasText("project") {
-		t.Fatalf("the project glyph is missing: %q", tt.Texts())
+	if _, ok := tt.Find("sidebar project switcher"); !ok {
+		t.Fatalf("the project switcher is missing: %q", tt.Texts())
 	}
 }
 

@@ -354,6 +354,10 @@ func TestSidebarFilterNarrowsChatsAndEscClears(t *testing.T) {
 	if !tt.HasText("chat row alpha chat") || !tt.HasText("chat row beta chat") {
 		t.Fatalf("both chats missing: %q", tt.Texts())
 	}
+	if err := tt.Click("sidebar search"); err != nil {
+		t.Fatalf("search icon: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("filter"); err != nil {
 		t.Fatalf("filter box: %v", err)
 	}
@@ -381,6 +385,10 @@ func TestSidebarFilterShowsEmptyStatesAndFiltersProjects(t *testing.T) {
 	a.runs = []Run{{ID: "r1", Terminal: "t7", Name: "fix-auth", State: "live"}}
 	tt := ui.NewTester(a.View, 1100, 720)
 
+	if err := tt.Click("sidebar search"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("filter"); err != nil {
 		t.Fatal(err)
 	}
@@ -666,14 +674,16 @@ func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
 	a.selectedProjectID = "p1"
 	tt := ui.NewTester(a.View, 1200, 800)
 
-	if err := tt.RightClick(botEntryLabel("bbbb0002", "Bot 2")); err != nil {
+	// The card follows the open bot: open Bot 2 first, then rename it.
+	openBotFromCard(t, tt, "Bot 2")
+	if err := tt.RightClick("bot card"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("重命名"); err != nil {
+	if err := tt.ChooseMenuItem("重命名 Bot"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.renameDialog.open || a.renameDialog.kind != renameBotKind {
-		t.Fatalf("the bot menu did not open the bot rename form: %+v", a.renameDialog)
+		t.Fatalf("the card menu did not open the bot rename form: %+v", a.renameDialog)
 	}
 	if err := tt.Click("rename name"); err != nil {
 		t.Fatal(err)
@@ -699,15 +709,11 @@ func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
 	if a.chatByID("bbbb0002").meta.Title != "Relay" {
 		t.Fatalf("the renamed bot's chat title = %q", a.chatByID("bbbb0002").meta.Title)
 	}
-	if _, ok := tt.Find(botEntryLabel("bbbb0002", "Relay")); !ok {
-		t.Fatalf("the Bots row did not adopt the new name: %q", tt.Texts())
+	if !tt.HasText("Relay") {
+		t.Fatalf("the Bot card did not adopt the new name: %q", tt.Texts())
 	}
 }
 
-// TestBotRowDeleteDisablesPrimaryAndArchivesSecond pins the delete path:
-// the primary item is disabled with a reason, and deleting the second bot
-// archives its bot chat and work chats, removes the record, and leaves the
-// person's chat visible.
 func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -728,18 +734,22 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 	a.loadActiveMirror(a.chatByID("bbbb0002"))
 	tt := ui.NewTester(a.View, 1200, 800)
 
-	if err := tt.RightClick(botEntryLabel("bbbb0001", "PM")); err != nil {
+	// The primary card's delete is disabled with its reason.
+	openBotFromCard(t, tt, "PM")
+	if err := tt.RightClick("bot card"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("删除"); err == nil || !strings.Contains(err.Error(), "disabled") {
+	if err := tt.ChooseMenuItem("删除 Bot"); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("deleting the primary bot was not disabled: %v", err)
 	}
 	tt.CloseMenu()
 
-	if err := tt.RightClick(botEntryLabel("bbbb0002", "Bot 2")); err != nil {
+	// The second bot's card deletes it after asking.
+	openBotFromCard(t, tt, "Bot 2")
+	if err := tt.RightClick("bot card"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("删除"); err != nil {
+	if err := tt.ChooseMenuItem("删除 Bot"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.confirmDialog.open || a.confirmDialog.kind != deleteBotKind {
@@ -774,7 +784,7 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 		t.Fatalf("after deleting the open bot, active chat = %q, want the project's most recent session",
 			a.activeChatID)
 	}
-	if _, ok := tt.Find(botEntryLabel("bbbb0002", "Bot 2")); ok {
-		t.Fatalf("the deleted bot still has a Bots row: %q", tt.Texts())
+	if tt.HasText("Bot 2") {
+		t.Fatalf("the deleted bot is still drawn: %q", tt.Texts())
 	}
 }

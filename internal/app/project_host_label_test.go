@@ -146,16 +146,10 @@ func TestHostDisplayNamePrefersPairingName(t *testing.T) {
 	}
 }
 
-// TestSidebarRemoteBoundProjectShowsHostName renders the reported row: a
-// project bound to a paired host with no machine must show that host's name
-// as plain text, never the local chip.
 func TestSidebarRemoteBoundProjectShowsHostName(t *testing.T) {
 	settingsFile(t)
 	a := New("")
 	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "workspace"))
-	// Work is first so a wrong local chip on it is the first "local" text
-	// the frame records; the local project below still proves the chip
-	// itself renders.
 	a.projects = []Project{
 		{ID: "p2", Name: "Work", HostID: remoteHostTestID, Path: "/home/apple115/Work"},
 		{ID: "p1", Name: "jijm", Path: "/code/jijm"},
@@ -164,21 +158,19 @@ func TestSidebarRemoteBoundProjectShowsHostName(t *testing.T) {
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.Frame()
 
-	row, ok := tt.Find("sidebar project Work")
+	card, ok := tt.Find("bot card")
 	if !ok {
-		t.Fatalf("the Work row is missing: %q", tt.Texts())
+		t.Fatalf("the Bot card is missing: %q", tt.Texts())
 	}
-	host, ok := tt.Find("workspace")
+	host, ok := tt.Find("bot card host workspace")
 	if !ok {
 		t.Fatalf("the remote host name is missing: %q", tt.Texts())
 	}
-	if host.Y < row.Y-0.5 || host.Y+host.H > row.Y+row.H+0.5 {
-		t.Fatalf("host text %+v is outside the Work row %+v", host, row)
+	if host.Y < card.Y-0.5 || host.Y+host.H > card.Y+card.H+0.5 {
+		t.Fatalf("host text %+v is outside the Bot card %+v", host, card)
 	}
-	// The local project still carries its chip; the remote row must not.
-	chip, ok := tt.Find("local")
-	if ok && chip.X >= row.X && chip.X+chip.W <= row.X+row.W &&
-		chip.Y >= row.Y && chip.Y+chip.H <= row.Y+row.H {
+	// The local project says nothing: the card never prints a local chip.
+	if chip, ok := tt.Find("local"); ok && chip.Y >= card.Y && chip.Y+chip.H <= card.Y+card.H {
 		t.Fatalf("the remote-bound project renders the local chip: %+v", chip)
 	}
 }
@@ -224,10 +216,6 @@ func TestSidebarProjectChatOmitsSharedHost(t *testing.T) {
 	}
 }
 
-// TestSidebarUnpairedRemoteProjectSaysSo is the dead-binding signal: Work's
-// host id survived a reinstall but is gone from hosts.json, so its row must
-// say 未配对 beside the name. A project on the paired live host keeps the
-// plain name, identical to today.
 func TestSidebarUnpairedRemoteProjectSaysSo(t *testing.T) {
 	settingsFile(t)
 	svc := mustOpenLocalDocs(t, t.TempDir())
@@ -241,30 +229,32 @@ func TestSidebarUnpairedRemoteProjectSaysSo(t *testing.T) {
 	}
 	a.projectsLoaded = true
 	tt := ui.NewTester(a.View, 1100, 720)
-	tt.Frame()
+	switchSidebarProjectAnyWidth(t, tt, "p2")
 
-	workRow, ok := tt.Find("sidebar project Work")
+	card, ok := tt.Find("bot card")
 	if !ok {
-		t.Fatalf("the Work row is missing: %q", tt.Texts())
+		t.Fatalf("the Bot card is missing: %q", tt.Texts())
 	}
-	dead, ok := tt.Find("workspace · 未配对")
-	if !ok || dead.X < workRow.X || dead.X+dead.W > workRow.X+workRow.W ||
-		dead.Y < workRow.Y || dead.Y+dead.H > workRow.Y+workRow.H {
-		t.Fatalf("the unpaired Work row does not say 未配对: host=%+v row=%+v texts=%q",
-			dead, workRow, tt.Texts())
-	}
-
-	liveRow, ok := tt.Find("sidebar project VPS")
-	if !ok {
-		t.Fatalf("the VPS row is missing: %q", tt.Texts())
-	}
-	live, ok := tt.Find("workspace")
-	if !ok || live.X < liveRow.X || live.X+live.W > liveRow.X+liveRow.W ||
-		live.Y < liveRow.Y || live.Y+live.H > liveRow.Y+liveRow.H {
-		t.Fatalf("the paired VPS row does not name the host plainly: host=%+v row=%+v texts=%q",
-			live, liveRow, tt.Texts())
+	dead, ok := tt.Find("bot card host workspace · 未配对")
+	if !ok || dead.Y < card.Y || dead.Y+dead.H > card.Y+card.H {
+		t.Fatalf("the unpaired Work card does not say 未配对: host=%+v card=%+v texts=%q",
+			dead, card, tt.Texts())
 	}
 	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "未配对"); n != 1 {
-		t.Fatalf("未配对 appears %d times, want only on the unpaired row: %q", n, tt.Texts())
+		t.Fatalf("未配对 appears %d times, want only on the unpaired card: %q", n, tt.Texts())
+	}
+
+	switchSidebarProjectAnyWidth(t, tt, "p3")
+	card, ok = tt.Find("bot card")
+	if !ok {
+		t.Fatalf("the VPS Bot card is missing: %q", tt.Texts())
+	}
+	live, ok := tt.Find("bot card host workspace")
+	if !ok || live.Y < card.Y || live.Y+live.H > card.Y+card.H {
+		t.Fatalf("the paired VPS card does not name the host plainly: host=%+v card=%+v texts=%q",
+			live, card, tt.Texts())
+	}
+	if tt.HasText("未配对") {
+		t.Fatalf("the paired project still reports 未配对: %q", tt.Texts())
 	}
 }

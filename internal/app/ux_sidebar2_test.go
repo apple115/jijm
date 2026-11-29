@@ -35,8 +35,18 @@ func sidebarUXFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState) {
 		CreatedMS: uint64(time.Now().Add(-5 * time.Minute).UnixMilli()),
 	}}
 	a.machines = []Machine{{Name: "local", Local: true, State: "connected"}}
+	// The artboard's sidebar width: the three-segment switcher only exists
+	// above 236 DIP.
+	a.sidebarWidth = 280
 	tt := ui.NewTester(a.View, 1100, 720)
 	return a, tt, alpha, beta
+}
+
+// switchSidebarProject hands the sidebar to one project through the
+// switcher, which is the only way another project's rows can be reached.
+func switchSidebarProject(t *testing.T, tt *ui.Tester, id string) {
+	t.Helper()
+	switchSidebarProjectAnyWidth(t, tt, id)
 }
 
 func sidebarPixel(tt *ui.Tester, r ui.Rect) color.RGBA {
@@ -95,9 +105,7 @@ func TestSidebarUXNewSessionEntryStartsAndFocuses(t *testing.T) {
 }
 
 func TestSidebarUXFilterKeyboardWalksChats(t *testing.T) {
-	a, tt, alpha, beta := sidebarUXFixture(t)
-	a.activeChatID = beta.meta.ID
-	a.loadActiveMirror(beta)
+	a, tt, alpha, _ := sidebarUXFixture(t)
 	a.sidebarFilter = "a"
 	tt.Frame()
 
@@ -149,73 +157,41 @@ func TestSidebarUXEmptyFilterKeepsArrowKeys(t *testing.T) {
 func TestSidebarUXSectionLabelsAndCounts(t *testing.T) {
 	_, tt, _, _ := sidebarUXFixture(t)
 	tt.Frame()
-	for _, text := range []string{"PROJECTS", "CHATS"} {
-		if !tt.HasText(text) {
-			t.Fatalf("section label %q missing: %q", text, tt.Texts())
-		}
+	if _, ok := tt.Find("bot card"); !ok {
+		t.Fatalf("the Bot card is missing: %q", tt.Texts())
 	}
-	for _, label := range []string{"project section row", "chats section row"} {
-		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("%s missing: %q", label, tt.Texts())
-		}
+	if !tt.HasText("最近") {
+		t.Fatalf("section label 最近 missing: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("machines section"); ok || tt.HasText("机器") {
-		t.Fatalf("the retired machines section is still drawn: %q", tt.Texts())
+	if _, ok := tt.Find("sidebar section 最近"); !ok {
+		t.Fatalf("最近 section row missing: %q", tt.Texts())
+	}
+	for _, gone := range []string{"BOTS", "CHATS", "机器"} {
+		if tt.HasText(gone) {
+			t.Fatalf("the retired section %q is still drawn: %q", gone, tt.Texts())
+		}
 	}
 }
 
 func TestSidebarUXProjectFoldsFromContextMenuAndAlignsChats(t *testing.T) {
 	a, tt, alpha, _ := sidebarUXFixture(t)
 	tt.Frame()
-	if !tt.HasText("chat row alpha") {
-		t.Fatalf("projects start folded: %q", tt.Texts())
-	}
-	selected := a.selectedProjectID
-	if err := tt.RightClick("sidebar project jijm"); err != nil {
-		t.Fatal(err)
-	}
-	menu := tt.Menu()
-	for _, item := range []string{"折叠项目", "删除"} {
-		found := false
-		for _, label := range menu {
-			if label == item {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("project context menu lacks %q: %v", item, menu)
-		}
-	}
-	if err := tt.ChooseMenuItem("折叠项目"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if tt.HasText("chat row alpha") {
-		t.Fatal("the context menu did not fold the project")
-	}
-	if a.selectedProjectID != selected {
-		t.Fatal("folding a project changed the selection")
-	}
-	if !tt.HasText("chat row beta") {
-		t.Fatal("folding one project hid another")
-	}
-	tt.Frame()
-	if tt.HasText("chat row alpha") {
-		t.Fatal("folded state did not persist across frames")
-	}
-	if _, ok := tt.Find("toggle project jijm"); ok {
-		t.Fatal("the project row regained a chevron")
-	}
-	if _, ok := tt.Find("project icon p1"); ok {
-		t.Fatal("the project row regained a folder glyph")
-	}
 
-	if err := tt.Click("sidebar project jijm"); err != nil {
-		t.Fatal(err)
+	// The switcher hands the sidebar one project at a time and the project
+	// row no longer exists; every project action lives in the segment menu.
+	if _, ok := tt.Find("sidebar project jijm"); ok {
+		t.Fatalf("the removed project row is still drawn: %q", tt.Texts())
 	}
-	tt.Frame()
+	switchSidebarProjectAnyWidth(t, tt, "p2")
+	if !tt.HasText("chat row beta") {
+		t.Fatalf("the switcher did not reach the other project: %q", tt.Texts())
+	}
+	if tt.HasText("chat row alpha") {
+		t.Fatalf("the previous project's rows stayed: %q", tt.Texts())
+	}
+	switchSidebarProjectAnyWidth(t, tt, "p1")
 	if !tt.HasText("chat row alpha") || a.selectedProjectID != "p1" {
-		t.Fatal("clicking the project row did not select and expand it")
+		t.Fatalf("the switcher did not return to p1: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("chat icon " + alpha.meta.ID); ok {
 		t.Fatal("the chat row regained its conversation glyph")
@@ -224,21 +200,15 @@ func TestSidebarUXProjectFoldsFromContextMenuAndAlignsChats(t *testing.T) {
 
 func TestSidebarUXSelectionUsesOneLook(t *testing.T) {
 	a, tt, _, beta := sidebarUXFixture(t)
-	a.selectedRun = "run-1"
-	tt.Frame()
-	project := requireSidebarRect(t, tt, "sidebar project jijm")
 	chat := requireSidebarRect(t, tt, "chat row alpha")
-	pc, cc := sidebarPixel(tt, project), sidebarPixel(tt, chat)
-	chatSel, projectSel := lightAppearance.SurfacePressed, lightAppearance.SurfaceHover
-	if !sidebarSameColor(pc, projectSel) || !sidebarSameColor(cc, chatSel) {
-		t.Fatalf("selected rows do not use their own fills: project=%v (want %v) chat=%v (want %v)",
-			sidebarSameColor(pc, projectSel), projectSel,
-			sidebarSameColor(cc, chatSel), chatSel)
-	}
-	if sidebarSameColor(pc, chatSel) {
-		t.Fatal("the selected project is as heavy as the selected chat")
+	chatSel := sidebarSelectedFill(lightAppearance)
+	if px := sidebarPixel(tt, chat); !sidebarSameColor(px, chatSel) {
+		t.Fatalf("selected row fill = %v, want %v", px, chatSel)
 	}
 
+	switchSidebarProject(t, tt, "p2")
+	a.activeChatID = ""
+	tt.Frame()
 	r := requireSidebarRect(t, tt, "chat row "+beta.meta.Title)
 	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
@@ -295,35 +265,28 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 		label string
 		want  float32
 	}{
-		{"project section row", sidebarSectionHeight},
-		{"chats section row", sidebarSectionHeight},
-		{"sidebar project jijm", sidebarProjectRowHeight},
-		{"chat row alpha", sidebarRowHeight},
+		{"bot card", 56},
+		{"sidebar section 最近", sidebarSectionHeight},
+		{"chat row alpha", sidebarChatRowHeight},
 	} {
 		r := requireSidebarRect(t, tt, row.label)
 		if math.Abs(float64(r.H-row.want)) > 0.01 {
 			t.Fatalf("%s height = %v, want %v", row.label, r.H, row.want)
 		}
 	}
-	// The section caps share one left edge; the design insets a chat row's
-	// content two DIP past it, and the working glyph keeps its own icon cell
-	// on that line.
-	base := requireSidebarRect(t, tt, "PROJECTS").X
-	if x := requireSidebarRect(t, tt, "CHATS").X; x != base {
-		t.Fatalf("chats cap starts at %.1f, projects cap at %.1f", x, base)
-	}
+	// The working glyph keeps its own icon cell inside the chat row.
 	working := requireSidebarRect(t, tt, "chat working alpha")
 	if working.W != sidebarIconCell || working.H != sidebarIconCell {
 		t.Fatalf("working glyph = %vx%v, want %vx%v", working.W, working.H, sidebarIconCell, sidebarIconCell)
 	}
-	if working.X != base+2 {
-		t.Fatalf("working glyph starts at %.1f, the caps at %.1f, want the 2 DIP row inset", working.X, base)
+	row := requireSidebarRect(t, tt, "chat row alpha")
+	if working.X < row.X || working.X+working.W > row.X+row.W {
+		t.Fatalf("working glyph %+v is outside the row %+v", working, row)
 	}
 }
 
 func TestSidebarUXFilterFindsPromptAndProjectDetails(t *testing.T) {
 	a, tt, alpha, beta := sidebarUXFixture(t)
-	a.sidebarView().collapsed["p1"] = true
 	alpha.items = []ChatItem{{ID: "u1", Kind: ChatUser, Text: "a needle prompt"}}
 	alpha.touchItems()
 	a.loadActiveMirror(alpha)
@@ -331,18 +294,21 @@ func TestSidebarUXFilterFindsPromptAndProjectDetails(t *testing.T) {
 	a.sidebarFilter = "needle"
 	tt.Frame()
 	if !tt.HasText("chat row alpha") {
-		t.Fatalf("a prompt match stayed hidden in the folded project: %q", tt.Texts())
+		t.Fatalf("a prompt match stayed hidden: %q", tt.Texts())
 	}
 
+	a.sidebarFilter = ""
+	tt.Frame()
+	switchSidebarProject(t, tt, "p2")
 	a.sidebarFilter = "box"
 	tt.Frame()
-	if !tt.HasText("sidebar project web") || !tt.HasText("chat row beta") {
+	if !tt.HasText("box") || !tt.HasText("chat row beta") {
 		t.Fatalf("project host did not match: %q", tt.Texts())
 	}
 
 	a.sidebarFilter = "/srv/web"
 	tt.Frame()
-	if !tt.HasText("sidebar project web") {
+	if !tt.HasText("chat row beta") {
 		t.Fatalf("project path did not match: %q", tt.Texts())
 	}
 	if beta.meta.Title != "beta" {

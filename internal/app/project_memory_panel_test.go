@@ -378,7 +378,6 @@ func TestProjectMemoryPanelWideShowsListAndDocument(t *testing.T) {
 		},
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	a.inspector.docked = true
 	a.inspector.width = inspectorWideWidth
 	tt.Key(ui.Cmd, ui.Key4)
 	waitProjectMemory(t, a, posted)
@@ -546,7 +545,6 @@ func TestProjectMemoryPanelShowsTheErrorMessageOnAReadFailure(t *testing.T) {
 		},
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	a.inspector.docked = true
 	a.inspector.width = inspectorWideWidth
 	tt.Key(ui.Cmd, ui.Key4)
 	waitProjectMemory(t, a, posted)
@@ -585,7 +583,6 @@ func TestProjectMemoryPanelDrawsIndexCardsInWide(t *testing.T) {
 		read:    func(string) hc.ExecResult { return okExec("JIJM_SIZE=120\n" + index) },
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	a.inspector.docked = true
 	a.inspector.width = inspectorWideWidth
 	tt.Key(ui.Cmd, ui.Key4)
 	waitProjectMemory(t, a, posted)

@@ -120,8 +120,10 @@ func TestRemoteChatSidebarShowsHostWorking(t *testing.T) {
 	if _, ok := tt.Find(label); ok {
 		t.Fatalf("a finished remote turn still spins: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("chat status " + chat.meta.ID); !ok {
-		t.Fatalf("the finished row lost its quiet status slot: %q", tt.Texts())
+	for _, prefix := range []string{"chat working ", "chat needs answer ", "chat needs approval ", "chat error ", "chat blocked "} {
+		if _, ok := tt.Find(prefix + chat.meta.Title); ok {
+			t.Fatalf("the finished row still draws %q: %q", prefix, tt.Texts())
+		}
 	}
 
 	// Waiting rows are not working yet: queueing must not claim the host

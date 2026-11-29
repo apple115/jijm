@@ -14,8 +14,8 @@ import (
 func workspaceHarness(t *testing.T) *terminalHarness {
 	h := newTerminalHarness(t)
 	a := h.app
-	a.inspector.docked = false
 	a.inspector.tab = inspectorTerminal
+	a.inspector.width = inspectorWideWidth
 	a.runs = []Run{
 		{ID: "a", Terminal: "t1", ChatID: a.activeChatID, State: "live"},
 		{ID: "b", Terminal: "t2", ChatID: a.activeChatID, State: "live"},

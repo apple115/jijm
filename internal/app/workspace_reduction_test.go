@@ -15,10 +15,9 @@ import (
 func TestWorkspaceTopRowsShareHeaderHeight(t *testing.T) {
 	a := gitWideFixture()
 	a.git.open = true
-	a.inspector.docked = false
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	for _, label := range []string{"window cell", "chat header"} {
+	for _, label := range []string{"window cell", "chat header", "git panel header"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("%s missing: %q", label, tt.Texts())
@@ -27,61 +26,37 @@ func TestWorkspaceTopRowsShareHeaderHeight(t *testing.T) {
 			t.Fatalf("%s = %+v, want y=0 h=%v", label, r, bandHeight)
 		}
 	}
-	// The tool pane is no longer a column beside the chat: its header is
-	// the first row inside the floating card, under the chat's band.
-	card, ok := tt.Find("tool card")
-	if !ok {
-		t.Fatalf("tool card missing: %q", tt.Texts())
-	}
-	header, ok := tt.Find("git panel header")
-	if !ok || header.H != bandHeight || header.Y < card.Y {
-		t.Fatalf("git panel header = %+v, want %v high inside the card %+v", header, bandHeight, card)
-	}
 }
 
-// TestToolCardSwitchesGitViews pins the floating card at the chat pane's
-// top-right corner: 296 DIP wide, 10 in from the edge and below the header,
-// above the conversation so the thread keeps the pane's full width. Its 44
-// DIP right edge is the only home of the changes, history, review, files and
-// tool switchers.
-func TestToolCardSwitchesGitViews(t *testing.T) {
+// TestInspectorColumnSwitchesGitViews pins the open column beside the chat,
+// its rail at the chat pane's right edge, and the rail's view switchers.
+func TestInspectorColumnSwitchesGitViews(t *testing.T) {
 	a := gitWideFixture()
 	a.git.open = true
-	a.inspector.docked = false
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 
-	card, ok := tt.Find("tool card")
-	if !ok {
-		t.Fatalf("tool card missing: %q", tt.Texts())
-	}
-	if card.W != toolCardWidth {
-		t.Fatalf("tool card = %+v, want %v wide", card, toolCardWidth)
+	pane, ok := tt.Find("inspector pane")
+	if !ok || pane.W != gitPanelWidth {
+		t.Fatalf("inspector pane = %+v, want %v wide: %q", pane, gitPanelWidth, tt.Texts())
 	}
 	chat, _ := tt.Find("chat pane")
-	if right := chat.X + chat.W - toolRailInset; card.X+card.W < right-0.5 || card.X+card.W > right+0.5 {
-		t.Fatalf("card %+v is not %v in from the chat pane's right edge %+v", card, toolRailInset, chat)
-	}
-	header, _ := tt.Find("chat header")
-	if top := header.Y + header.H + toolRailInset; card.Y < top-0.5 || card.Y > top+0.5 {
-		t.Fatalf("card %+v is not %v below the chat header %+v", card, toolRailInset, header)
+	if pane.X < chat.X+chat.W-0.5 {
+		t.Fatalf("inspector pane %+v is not beside the chat pane %+v", pane, chat)
 	}
 	rail, ok := tt.Find("tool rail")
 	if !ok || rail.W != toolRailWidth {
-		t.Fatalf("tool strip = %+v, want %v wide", rail, toolRailWidth)
+		t.Fatalf("tool rail = %+v, want %v wide", rail, toolRailWidth)
 	}
-	if rail.X < card.X || rail.X+rail.W > card.X+card.W+0.5 {
-		t.Fatalf("tool strip %+v is not the card's right edge %+v", rail, card)
+	if rail.X < chat.X || rail.X+rail.W > chat.X+chat.W+0.5 {
+		t.Fatalf("tool rail %+v is outside the chat pane %+v", rail, chat)
 	}
 	thread, ok := tt.Find("chat thread")
 	if !ok {
 		t.Fatalf("chat thread missing: %q", tt.Texts())
 	}
-	if thread.W != chat.W {
-		t.Fatalf("chat thread = %+v does not keep the pane width %+v beside the floating card", thread, chat)
-	}
-	if bottom := chat.Y + chat.H - toolRailInset; card.Y+card.H > bottom+0.5 {
-		t.Fatalf("card %+v runs past the chat pane's bottom edge %+v", card, chat)
+	if thread.X < chat.X || thread.X+thread.W > chat.X+chat.W+0.5 {
+		t.Fatalf("chat thread %+v is outside the chat pane %+v", thread, chat)
 	}
 
 	if err := tt.Click("rail history"); err != nil {
@@ -109,28 +84,24 @@ func TestToolCardSwitchesGitViews(t *testing.T) {
 		"rail tool terminal", "rail tool memory", "rail tool github",
 	} {
 		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("tool card is missing %q: %q", label, tt.Texts())
+			t.Fatalf("the rail is missing %q: %q", label, tt.Texts())
 		}
 	}
 }
 
-// TestToolRailFoldsToStateThree pins the folded rail: closing the card
-// returns the whole 44 DIP rail, never a single replacement button.
+// TestToolRailFoldsToStateThree pins the folded rail: closing the panel
+// returns the whole rail, never a single replacement button.
 func TestToolRailFoldsToStateThree(t *testing.T) {
 	a := gitWideFixture()
 	a.git.open = false
-	a.inspector.docked = false
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	rail, ok := tt.Find("tool rail")
 	if !ok || math.Abs(float64(rail.W-toolRailWidth)) > 0.5 {
 		t.Fatalf("state 3 rail = %+v, want %v wide", rail, toolRailWidth)
 	}
-	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("state 3 drew a tool card: %q", tt.Texts())
-	}
 	if _, ok := tt.Find("inspector pane"); ok {
-		t.Fatalf("state 3 drew the docked column: %q", tt.Texts())
+		t.Fatalf("state 3 drew the column: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("tool panel button"); ok {
 		t.Fatalf("state 3 replaced the rail with one button: %q", tt.Texts())
@@ -141,24 +112,13 @@ func TestToolRailFoldsToStateThree(t *testing.T) {
 		}
 	}
 
-	// Opening from the folded rail uses the docked column; the card comes
-	// from the docked rail's shape button.
+	// Opening from the folded rail uses the column.
 	if err := tt.Click("rail expand"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if _, ok := tt.Find("inspector pane"); !ok {
-		t.Fatalf("the rail did not open the docked column: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("the rail opened the floating card: %q", tt.Texts())
-	}
-	if err := tt.Click("rail float"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if card, ok := tt.Find("tool card"); !ok || card.W != toolCardWidth {
-		t.Fatalf("the shape button did not open the card: %+v", card)
+		t.Fatalf("the rail did not open the column: %q", tt.Texts())
 	}
 	if err := tt.Click("rail collapse"); err != nil {
 		t.Fatal(err)

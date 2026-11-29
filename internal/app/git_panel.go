@@ -280,10 +280,6 @@ func (a *App) toggleGitPanel() {
 		a.loadFiles()
 		return
 	}
-	// Folded is always the rail state: closing a floating card resets the
-	// presentation, so the next tool opens the docked column instead of
-	// reviving the card.
-	a.inspector.docked = true
 	a.closeGitReview()
 	a.resetGitRepositories()
 	a.git.seq++

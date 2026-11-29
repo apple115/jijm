@@ -207,12 +207,9 @@ func (a *App) refreshChatSearch(rows []chatRow) {
 func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 	t := c.Theme()
 	s := &a.chatSearch
-	// The bar's controls stop left of the floating tool card, which sits over
-	// the thread's top-right corner: its inset, its width and one gap.
+	// The bar's controls stop left of the tool rail at the thread's
+	// top-right corner: its inset, its width and one gap.
 	barRight := toolRailInset + toolRailWidth + 8
-	if a.git.open && !a.inspector.docked {
-		barRight = toolRailInset + toolCardWidth + 8
-	}
 	bar := ui.Row(c).Gap(6).Height(chatSearchBarHeight).Padding(6, barRight, 6, 16).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border)
 	bar.Children(func() {

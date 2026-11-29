@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestChatContextHistoryAndInspector(t *testing.T) {
+func TestChatContextHistoryRecording(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	const chatID = "12345678"
 	chat := &chatState{meta: Chat{ID: chatID}}
@@ -23,37 +23,16 @@ func TestChatContextHistoryAndInspector(t *testing.T) {
 	if snapshots := chat.contextUsage.snapshots; len(snapshots) != 2 || snapshots[1].Round != 2 {
 		t.Fatalf("persisted history = %+v", snapshots)
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(252).FillHeight().Children(func() { a.chatContextView(c) })
-	}, 252, 440)
-	tester.Frame()
-	free, ok := tester.Find("上下文 剩余空间")
-	if !ok || free.W < 150 {
-		t.Fatalf("free space tile = %+v, want about 75%% of the panel", free)
+}
+
+func TestChatHeaderHasNoContextButton(t *testing.T) {
+	a, _, _ := composerFixture(t)
+	tt := ui.NewTester(a.chatHeader, 900, int(chatHeaderHeight))
+	tt.Frame()
+	if _, ok := tt.Access("chat context"); ok {
+		t.Fatalf("chat header still has the context button: %q", tt.Texts())
 	}
-	tool, ok := tester.Find("上下文 工具结果")
-	if !ok || tool.W <= 0 || tool.H <= 0 {
-		t.Fatalf("tool result tile = %+v", tool)
-	}
-	if _, ok := tester.Find("缓存 80%"); !ok {
-		t.Fatalf("cache hit not rendered: %v", tester.Texts())
-	}
-	if err := tester.Click("图例 工具结果"); err != nil {
-		t.Fatal(err)
-	}
-	tester.Frame()
-	if _, ok := tester.Find("工具结果 · 15000 tokens（Claude Code 估算）"); !ok {
-		t.Fatalf("tool detail not rendered: %v", tester.Texts())
-	}
-	if err := tester.Click("查看请求轮次"); err != nil {
-		t.Fatal(err)
-	}
-	tester.Frame()
-	if err := tester.Click("第 1 轮"); err != nil {
-		t.Fatal(err)
-	}
-	tester.Frame()
-	if _, ok := tester.Find("10K"); !ok {
-		t.Fatalf("first snapshot not rendered: %v", tester.Texts())
+	if tt.HasText("上下文") {
+		t.Fatalf("chat header still shows 上下文: %q", tt.Texts())
 	}
 }

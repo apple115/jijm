@@ -109,9 +109,9 @@ func TestSidebarProjectClicksCreateExactlyOnceAndRestoreSource(t *testing.T) {
 	a.inspector.tab = inspectorFiles
 	a.refreshInspectorBinding()
 	tt.Frame()
-	if err := tt.RightClick("sidebar project B"); err != nil {
-		t.Fatal(err)
-	}
+	switchSidebarProjectAnyWidth(t, tt, "project-b")
+	tt.Frame()
+	openProjectActions(t, tt, "project-b")
 	if err := tt.ChooseMenuItem("新建聊天"); err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +132,8 @@ func TestSidebarProjectClicksCreateExactlyOnceAndRestoreSource(t *testing.T) {
 		t.Fatal("new chat interrupted the busy source")
 	}
 	tt.Frame()
+	switchSidebarProjectAnyWidth(t, tt, "project-a")
+	tt.Frame()
 	if err := tt.Click("chat row A conversation"); err != nil {
 		t.Fatal(err)
 	}
@@ -139,9 +141,7 @@ func TestSidebarProjectClicksCreateExactlyOnceAndRestoreSource(t *testing.T) {
 	if a.active() != first || a.draft != "unsent A draft" || a.sessionID != "session-a" || restored != position || a.chatList.AtEnd() {
 		t.Fatalf("child click did not restore its session, draft and navigation: position=%d restored=%d", position, restored)
 	}
-	if err := tt.Click("sidebar project B"); err != nil {
-		t.Fatal(err)
-	}
+	switchSidebarProjectAnyWidth(t, tt, "project-b")
 	if a.active() != second || len(a.chats) != 2 || len(started) != 0 {
 		t.Fatal("project row recreated an existing project's chat")
 	}
@@ -150,27 +150,32 @@ func TestSidebarProjectClicksCreateExactlyOnceAndRestoreSource(t *testing.T) {
 func TestSidebarEmptyProjectSelectionAndFilteredNewChat(t *testing.T) {
 	a, _, _, _ := projectSwitchFixture(t)
 	a.runCtx = nil
-	a.sidebarFilter = "B"
 	tt := ui.NewTester(a.View, 1100, 720)
-	if err := tt.Click("sidebar project B"); err != nil {
+	// The switcher reaches the empty project without creating anything.
+	switchSidebarProjectAnyWidth(t, tt, "project-b")
+	tt.Frame()
+	if len(a.chats) != 1 {
+		t.Fatal("switching to an empty project created a chat")
+	}
+	// Its own row now offers the new-chat action.
+	openProjectActions(t, tt, "project-b")
+	if err := tt.ChooseMenuItem("新建聊天"); err != nil {
 		t.Fatal(err)
 	}
 	second := a.active()
 	if len(a.chats) != 2 || second.meta.ProjectID != "project-b" || !tt.HasText("chat row "+second.meta.Title) {
-		t.Fatal("empty project could not select its own chat under the filter")
+		t.Fatal("empty project could not create exactly one chat")
 	}
-	if err := tt.Click("sidebar project B"); err != nil {
-		t.Fatal(err)
-	}
+	// Reselecting does not create another chat.
+	switchSidebarProjectAnyWidth(t, tt, "project-b")
+	tt.Frame()
 	if len(a.chats) != 2 {
 		t.Fatal("reselecting the empty project created another chat")
 	}
-	// A title-only filter would otherwise conceal the newly created chat.
+	// A title-only filter still keeps the new chat reachable.
 	a.sidebarFilter = second.meta.Title
 	tt.Frame()
-	if err := tt.RightClick("sidebar project B"); err != nil {
-		t.Fatal(err)
-	}
+	openProjectActions(t, tt, "project-b")
 	if err := tt.ChooseMenuItem("新建聊天"); err != nil {
 		t.Fatal(err)
 	}
@@ -188,36 +193,44 @@ func TestSidebarProjectFilterKeepsParentsAndLegacyChats(t *testing.T) {
 	a.loadActiveMirror(first)
 	a.runs = []Run{{ID: "legacy-run", Name: "old worker", Terminal: "t7", State: "live"}}
 	tt := ui.NewTester(a.View, 1100, 720)
-	project, _ := tt.Find("sidebar project jijm")
 	child, _ := tt.Find("chat row alpha")
-	next, _ := tt.Find("sidebar project Work")
-	if child.Y < project.Y+project.H || child.Y+child.H > next.Y {
-		t.Fatalf("chat is not visibly below its own project: parent=%+v child=%+v next=%+v", project, child, next)
+	if child.H == 0 {
+		t.Fatalf("the active project's chat is missing: %q", tt.Texts())
 	}
-	for _, sample := range []struct {
-		query string
-		show  []string
-		hide  []string
-	}{
-		{"beta", []string{"sidebar project Work", "chat row beta"}, []string{"sidebar project jijm", "chat row alpha"}},
-		{"jijm", []string{"sidebar project jijm", "chat row alpha"}, []string{"sidebar project Work"}},
-		{"legacy", []string{"CHATS", "chat row legacy chat"}, []string{"sidebar project jijm", "sidebar project Work"}},
-	} {
-		if err := tt.Click("filter"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Command("selectAll")
-		tt.Type(sample.query)
-		for _, label := range sample.show {
-			if !tt.HasText(label) {
-				t.Fatalf("filter %q hid %q", sample.query, label)
-			}
-		}
-		for _, label := range sample.hide {
-			if tt.HasText(label) {
-				t.Fatalf("filter %q retained %q", sample.query, label)
-			}
-		}
+	// The active project owns the list: the other project is reached through
+	// the switcher, not by scrolling past rows from another context.
+	if tt.HasText("chat row beta") {
+		t.Fatal("another project's rows leaked into the active project's list")
+	}
+	if err := tt.Click("sidebar search"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("filter"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Command("selectAll")
+	tt.Type("alpha")
+	if !tt.HasText("chat row alpha") {
+		t.Fatal("filter hid the active project's matching chat")
+	}
+	tt.Key(0, ui.KeyEscape)
+	switchSidebarProjectAnyWidth(t, tt, "p2")
+	tt.Frame()
+	if tt.HasText("chat row alpha") || !tt.HasText("chat row beta") {
+		t.Fatal("the switcher did not hand the list to Work")
+	}
+	if err := tt.Click("sidebar search"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("filter"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Command("selectAll")
+	tt.Type("legacy")
+	if !tt.HasText("未分组") || !tt.HasText("chat row legacy chat") {
+		t.Fatal("filter hid the ungrouped chats")
 	}
 	tt.Key(0, ui.KeyEscape)
 	if !tt.HasText("chat row legacy chat") || a.sidebarFilter != "" {
@@ -240,13 +253,7 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.runs = []Run{{ID: "legacy", Name: "legacy worker", Terminal: "t7", State: "live"}}
 	tt := ui.NewTester(a.View, 1400, 800)
-	// Every loaded project also has a bot row in the Bots section above the
-	// project tree, so the first project starts below the fold. Bring it into
-	// the viewport before measuring it; the single scroll still reaches it.
-	scroll, _ := tt.Find("sidebar scroll")
-	tt.Scroll(scroll.X+scroll.W/2, scroll.Y+scroll.H/2, 0, 700)
-	for _, label := range []string{"sidebar project Project p0", "chat row Conversation p0",
-		"chat status " + a.chats[0].meta.ID} {
+	for _, label := range []string{"bot card", "chat row Conversation p0"} {
 		r, ok := tt.Find(label)
 		if !ok || r.W <= 0 || r.X < 0 || r.X+r.W > minSidebarWidth+1 {
 			t.Fatalf("minimum sidebar cannot fit %q: %+v", label, r)
@@ -258,22 +265,26 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	if chat.W < 400 || chat.W > 1600 || pane.W != gitPanelWidth || composer.X < chat.X || composer.X+composer.W > pane.X {
 		t.Fatalf("docked layout changed: chat=%+v pane=%+v composer=%+v", chat, pane, composer)
 	}
-	scroll, _ = tt.Find("sidebar scroll")
-	chatsSection, _ := tt.Find("chats section row")
+	scroll, _ := tt.Find("sidebar scroll")
+	chatsSection, _ := tt.Find("sidebar section 最近")
 	if scroll.H <= 0 || chatsSection.Y <= scroll.Y {
-		t.Fatalf("chats do not follow the project tree in one scroll: scroll=%+v chats=%+v",
+		t.Fatalf("chats do not follow the Bot card in one scroll: scroll=%+v section=%+v",
 			scroll, chatsSection)
 	}
-	tt.Scroll(scroll.X+scroll.W/2, scroll.Y+scroll.H/2, 0, 5000)
-	if err := tt.Click("sidebar project Project p23"); err != nil {
+	// The last project is reached through the switcher's ⋯ menu, then its
+	// own menu can start a chat.
+	if err := tt.Click("sidebar all projects"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
+	if err := tt.Click("project picker p23"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if a.active() != a.chats[23] || a.selectedProjectID != "p23" {
-		t.Fatal("last project is not selectable after scrolling")
+		t.Fatal("last project is not selectable from the switcher menu")
 	}
-	if err := tt.RightClick("sidebar project Project p23"); err != nil {
-		t.Fatal(err)
-	}
+	openProjectActions(t, tt, "p23")
 	if err := tt.ChooseMenuItem("新建聊天"); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +298,11 @@ func TestSidebarProjectManagementEntries(t *testing.T) {
 	a := New("")
 	a.projects, a.projectsLoaded = testProjects(), true
 	tt := ui.NewTester(a.View, 1100, 720)
-	if err := tt.Click("project section row"); err != nil {
+	if err := tt.Click("sidebar all projects"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("manage projects"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -304,9 +319,7 @@ func TestSidebarProjectManagementEntries(t *testing.T) {
 	if err := tt.Click("close settings"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.RightClick("sidebar project jijm"); err != nil {
-		t.Fatal(err)
-	}
+	openProjectActions(t, tt, "abcdef01")
 	if err := tt.ChooseMenuItem("编辑路径"); err != nil {
 		t.Fatal(err)
 	}
@@ -316,9 +329,7 @@ func TestSidebarProjectManagementEntries(t *testing.T) {
 	if err := tt.Click("close settings"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.RightClick("sidebar project jijm"); err != nil {
-		t.Fatal(err)
-	}
+	openProjectActions(t, tt, "abcdef01")
 	if err := tt.ChooseMenuItem("重命名"); err != nil {
 		t.Fatal(err)
 	}
@@ -330,9 +341,7 @@ func TestSidebarProjectManagementEntries(t *testing.T) {
 	active.meta.ProjectID, active.orchWorking = "abcdef01", true
 	a.mirrorActive(active)
 	tt.Frame()
-	if err := tt.RightClick("sidebar project jijm"); err != nil {
-		t.Fatal(err)
-	}
+	openProjectActions(t, tt, "abcdef01")
 	if err := tt.ChooseMenuItem("删除"); err != nil {
 		t.Fatal(err)
 	}

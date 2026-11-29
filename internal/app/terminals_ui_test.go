@@ -29,10 +29,10 @@ func TestSidebarTerminalsEmptyStateStartsOne(t *testing.T) {
 	h, tt := terminalsUIFixture(t)
 	a := h.app
 	tt.Frame()
-	if _, ok := tt.Find("terminals section row"); !ok {
+	if _, ok := tt.Find("sidebar section 运行"); !ok {
 		t.Fatalf("the 终端 section is missing: %q", tt.Texts())
 	}
-	if !tt.HasText("终端") || !tt.HasText("还没有终端") {
+	if !tt.HasText("运行") || !tt.HasText("还没有终端") {
 		t.Fatalf("the empty state is missing: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("new terminal"); !ok {
@@ -440,7 +440,7 @@ func TestSidebarFilterReachesTerminals(t *testing.T) {
 	if !tt.HasText("无匹配终端") {
 		t.Fatalf("an empty result does not say so: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("terminals section row"); !ok {
+	if _, ok := tt.Find("sidebar section 运行"); !ok {
 		t.Fatalf("the section head went away with the filter: %q", tt.Texts())
 	}
 }

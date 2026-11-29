@@ -183,7 +183,6 @@ func TestChatNavigationHairlinesRemainVisible(t *testing.T) {
 
 func TestChatNavigationLayoutAndEmpty(t *testing.T) {
 	a := navigationFixture(18)
-	a.inspector.docked = false
 	tt := ui.NewTester(a.View, 1400, 800)
 	for _, sample := range []struct {
 		width, height int
@@ -196,7 +195,7 @@ func TestChatNavigationLayoutAndEmpty(t *testing.T) {
 		rail, ok := tt.Find("chat navigation")
 		if !ok || rail.H <= 0 {
 			// The shared column needs room for the tool strip plus three
-			// marks; a pane shorter than that keeps the card alone.
+			// marks; a pane shorter than that keeps the rail alone.
 			if float32(sample.height) >= chatNavigationMinPane() {
 				t.Fatalf("%+v: the ruler is missing though the pane has room: %+v ok=%v", sample, rail, ok)
 			}
@@ -215,18 +214,17 @@ func TestChatNavigationLayoutAndEmpty(t *testing.T) {
 			t.Fatalf("%+v: narrowed click missed row 9: %d..%d", sample, first, last)
 		}
 	}
-	// The expanded card owns the corner, so the ruler yields to it instead
-	// of drawing under the panel or stealing its clicks.
+	// The open column narrows the chat but keeps the ruler and its clicks.
 	a.git.open = true
 	tt.SetSize(1400, 800)
 	tt.Frame()
-	if _, ok := tt.Find("chat navigation"); ok {
-		t.Fatal("the ruler still draws under the expanded card")
+	if _, ok := tt.Find("chat navigation"); !ok {
+		t.Fatal("the open column dropped the ruler")
 	}
-	card, _ := tt.Find("tool card")
 	pane, _ := tt.Find("chat pane")
-	if card.X+card.W > pane.X+pane.W || card.X < pane.X {
-		t.Fatalf("card %+v left the chat pane %+v", card, pane)
+	navigation, _ := tt.Find("chat navigation")
+	if navigation.X < pane.X || navigation.X+navigation.W > pane.X+pane.W+1 {
+		t.Fatalf("ruler %+v left the chat pane %+v", navigation, pane)
 	}
 	a.git.open = false
 	tt.Frame()

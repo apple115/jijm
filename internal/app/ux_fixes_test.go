@@ -1,7 +1,6 @@
 package app
 
 import (
-	"math"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -80,32 +79,27 @@ func TestSelectProjectChatChoosesMostRecent(t *testing.T) {
 	}
 }
 
-// TestProjectSectionIconIsLeftAligned keeps the project header's folder
-// glyph on the same left edge as the Runs header; the add button stays on
-// the right.
 func TestProjectSectionIconIsLeftAligned(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()
 	a.runs = []Run{{ID: "r1", Terminal: "t7", Name: "worker", State: "live", Status: "done"}}
 	tt := ui.NewTester(a.View, 1100, 720)
 
-	// The section caps share one left edge, and the projects cap sits inside
-	// its own button.
-	projects, ok := tt.Find("PROJECTS")
+	// The one caption left is left-aligned inside its own row, and the Bot
+	// card carries the project context above it.
+	caption, ok := tt.Find("最近")
 	if !ok {
-		t.Fatalf("project cap missing: %q", tt.Texts())
+		t.Fatalf("最近 cap missing: %q", tt.Texts())
 	}
-	chats, ok := tt.Find("CHATS")
+	captionRow, ok := tt.Find("sidebar section 最近")
 	if !ok {
-		t.Fatal("chats cap missing")
+		t.Fatal("最近 section row missing")
 	}
-	if math.Abs(float64(projects.X-chats.X)) > 0.5 {
-		t.Fatalf("project cap at %.1f, chats cap at %.1f: the headers do not share a left edge",
-			projects.X, chats.X)
+	if caption.X < captionRow.X || caption.X > captionRow.X+captionRow.W/2 {
+		t.Fatalf("the cap is not left-aligned in its row: cap=%+v row=%+v", caption, captionRow)
 	}
-	button, _ := tt.Find("project section row")
-	if projects.X > button.X+button.W/2 {
-		t.Fatalf("project cap is not left-aligned in its button: cap=%+v button=%+v", projects, button)
+	if _, ok := tt.Find("bot card"); !ok {
+		t.Fatalf("the Bot card is missing: %q", tt.Texts())
 	}
 	// The manager owns the one create action; the sidebar header must not
 	// repeat it as another sheet icon.
@@ -114,8 +108,6 @@ func TestProjectSectionIconIsLeftAligned(t *testing.T) {
 	}
 }
 
-// TestProjectModalClearsSidebarFilter opens the manager on the full list:
-// a query typed in the sidebar must not make projects look deleted.
 func TestProjectModalClearsSidebarFilter(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()
