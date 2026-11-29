@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -313,6 +314,43 @@ func writeFakeClaude(t *testing.T, script string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestChatStdoutResultSurvivesScannerRefills(t *testing.T) {
+	const result = `{"type":"result","subtype":"error_during_execution","session_id":"session-one","is_error":true,"errors":["first error","second error"]}`
+	padding := `{"type":"user","message":{"content":"` + strings.Repeat("x", 12<<10) + `"}}` + "\n"
+	s := &ClaudeModel{cmd: new(exec.Cmd), events: make(chan Message, 32), doneCh: make(chan struct{})}
+	s.readChatStdout(strings.NewReader(result + "\n" + strings.Repeat(padding, 12)))
+
+	event, end := <-s.events, <-s.events
+	if event.Type != "event" || string(event.Event) != result {
+		t.Fatalf("first event = %s %q", event.Type, event.Event)
+	}
+	if end.Type != "turn_end" || end.SessionID != "session-one" || end.Subtype != "error_during_execution" ||
+		!end.IsError || !slices.Equal(end.Errors, []string{"first error", "second error"}) {
+		t.Fatalf("turn end = %+v", end)
+	}
+	if got := s.SessionID(); got != "session-one" {
+		t.Fatalf("session ID = %q, want session-one", got)
+	}
+}
+
+func BenchmarkReadChatStdoutMixed(b *testing.B) {
+	const delta = `{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}}` + "\n"
+	tool := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"` +
+		strings.Repeat("output ", 3500) + `"}]}}` + "\n"
+	const batches, deltas = 24, 12
+	const frames = batches * (deltas + 1)
+	input := strings.Repeat(strings.Repeat(delta, deltas)+tool, batches)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(input)))
+	for b.Loop() {
+		s := &ClaudeModel{cmd: new(exec.Cmd), events: make(chan Message, frames+8), doneCh: make(chan struct{})}
+		s.readChatStdout(strings.NewReader(input))
+		if got := len(s.events); got != frames {
+			b.Fatalf("got %d events, want %d", got, frames)
+		}
+	}
 }
 
 func TestClaudeModelChatStream(t *testing.T) {

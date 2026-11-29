@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	moegojson "github.com/MoeForge/moego/json"
+
 	"jijm/internal/fsutil"
 )
 
@@ -189,7 +191,7 @@ func (s *Store) ReadWorkspaceOpsTail(maxBytes int64) ([]Op, error) {
 			continue
 		}
 		var op Op
-		if err := json.Unmarshal(line, &op); err != nil {
+		if err := moegojson.Unmarshal(line, &op); err != nil {
 			continue
 		}
 		ops = append(ops, op)
@@ -460,7 +462,7 @@ func appendOps(path string, ops []Op) error {
 }
 
 func readOps(path string) ([]Op, error) {
-	ops, err := fsutil.ReadJSONLines[Op](path, fsutil.TailTruncate)
+	ops, err := fsutil.ReadJSONLinesWithDecoder[Op](path, fsutil.TailTruncate, moegojson.Unmarshal)
 	if err != nil {
 		return nil, fmt.Errorf("doc: %w", err)
 	}

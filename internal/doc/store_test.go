@@ -3,10 +3,36 @@ package doc
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func BenchmarkReadChatOps(b *testing.B) {
+	store, err := OpenStore(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	const count = 2048
+	var log strings.Builder
+	value := strings.Repeat("output ", 70)
+	for seq := 1; seq <= count; seq++ {
+		fmt.Fprintf(&log, `{"v":1,"doc":"chat-bench","device":"local-device","seq":%d,"hlc":{"ms":100,"counter":0},"type":"item.field","payload":{"id":"row","field":"tool_summary","value":%q}}`+"\n", seq, value)
+	}
+	if err := os.WriteFile(store.chatOpsPath("bench"), []byte(log.String()), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(log.Len()))
+	for b.Loop() {
+		ops, err := store.ReadChatOps("bench")
+		if err != nil || len(ops) != count || ops[count-1].Seq != count {
+			b.Fatalf("ReadChatOps: got %d ops, err %v", len(ops), err)
+		}
+	}
+}
 
 func TestStoreSnapshotOpsAndCompaction(t *testing.T) {
 	t.Run("workspace", func(t *testing.T) {

@@ -1,3 +1,5 @@
+github.com/MoeForge/moego v0.1.0-alpha.5.0.20261121110745-1efd2e2f1346 h1:RdzFs5jGCzf1w9WG3bAcFJrm1VcKF5+37Z4Hq6YJa8o=
+github.com/MoeForge/moego v0.1.0-alpha.5.0.20261121110745-1efd2e2f1346/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=

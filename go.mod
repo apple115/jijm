@@ -3,6 +3,7 @@ module jijm
 go 1.27.3
 
 require (
+	github.com/MoeForge/moego v0.1.0-alpha.5.0.20261121110745-1efd2e2f1346
 	github.com/coder/websocket v1.8.15
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v0.8.4-0.20261108100945-698082b1dd4a

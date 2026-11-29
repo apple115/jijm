@@ -28,6 +28,8 @@ import (
 	"sync"
 	"time"
 
+	moegojson "github.com/MoeForge/moego/json"
+
 	"jijm/internal/fsutil"
 	"jijm/internal/model"
 )
@@ -68,26 +70,26 @@ type Message struct {
 	SessionID   string           `json:"session_id,omitempty"`
 	Event       json.RawMessage  `json:"event,omitempty"`
 	EngineEvent *model.ChatEvent `json:"engine_event,omitempty"`
-	Subtype   string          `json:"subtype,omitempty"`
-	Errors    []string        `json:"errors,omitempty"`
-	IsError   bool            `json:"is_error,omitempty"`
-	Error     string          `json:"error,omitempty"`
-	Title     string          `json:"title,omitempty"`
-	Source    string          `json:"source,omitempty"`
-	Queued    *int            `json:"count,omitempty"`
-	Commands  []SlashCommand  `json:"commands,omitempty"`
-	Models    []ModelInfo     `json:"models,omitempty"`
-	Model     string          `json:"model,omitempty"`
-	Scope     string          `json:"scope,omitempty"`
-	RequestID int             `json:"request_id,omitempty"`
-	Selected  *string         `json:"selected,omitempty"`
-	Known     bool            `json:"known,omitempty"`
-	Effective *string         `json:"effective,omitempty"`
-	Mode      string          `json:"mode,omitempty"`
-	Op        string          `json:"op,omitempty"`
-	Args      json.RawMessage `json:"args,omitempty"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
-	OK        bool            `json:"ok,omitempty"`
+	Subtype     string           `json:"subtype,omitempty"`
+	Errors      []string         `json:"errors,omitempty"`
+	IsError     bool             `json:"is_error,omitempty"`
+	Error       string           `json:"error,omitempty"`
+	Title       string           `json:"title,omitempty"`
+	Source      string           `json:"source,omitempty"`
+	Queued      *int             `json:"count,omitempty"`
+	Commands    []SlashCommand   `json:"commands,omitempty"`
+	Models      []ModelInfo      `json:"models,omitempty"`
+	Model       string           `json:"model,omitempty"`
+	Scope       string           `json:"scope,omitempty"`
+	RequestID   int              `json:"request_id,omitempty"`
+	Selected    *string          `json:"selected,omitempty"`
+	Known       bool             `json:"known,omitempty"`
+	Effective   *string          `json:"effective,omitempty"`
+	Mode        string           `json:"mode,omitempty"`
+	Op          string           `json:"op,omitempty"`
+	Args        json.RawMessage  `json:"args,omitempty"`
+	Payload     json.RawMessage  `json:"payload,omitempty"`
+	OK          bool             `json:"ok,omitempty"`
 }
 
 // Image is one image attached to a user turn.
@@ -548,8 +550,8 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	pendingContext := make(map[string]struct{})
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || line[0] != '{' {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 || line[0] != '{' {
 			continue
 		}
 		var env struct {
@@ -567,12 +569,13 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 				Model string `json:"model"`
 			} `json:"message"`
 		}
-		if err := json.Unmarshal([]byte(line), &env); err != nil {
+		if err := moegojson.UnmarshalNoCopy(line, &env); err != nil {
 			continue
 		}
-		raw := json.RawMessage(append([]byte(nil), line...))
+		raw := json.RawMessage(bytes.Clone(line))
 
 		if env.SessionID != "" {
+			env.SessionID = strings.Clone(env.SessionID)
 			s.noteSessionID(env.SessionID)
 		}
 
@@ -586,14 +589,14 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 					s.emit(Message{Type: "commands", Commands: cmds})
 				}
 				if env.Model != "" {
-					s.noteModel(env.Model)
+					s.noteModel(strings.Clone(env.Model))
 				}
 			}
 			s.emit(Message{Type: "event", Event: raw})
 
 		case "assistant":
 			if env.Message != nil && env.Message.Model != "" && env.Message.Model != "<synthetic>" {
-				s.noteModel(env.Message.Model)
+				s.noteModel(strings.Clone(env.Message.Model))
 			}
 			s.emit(Message{Type: "event", Event: raw})
 
@@ -622,15 +625,18 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 			}
 			s.emit(Message{Type: "event", Event: raw})
 			isErr := env.IsError || (env.Subtype != "" && env.Subtype != "success")
+			for i, message := range env.Errors {
+				env.Errors[i] = strings.Clone(message)
+			}
 			s.emit(Message{
 				Type:      "turn_end",
 				SessionID: env.SessionID,
-				Subtype:   env.Subtype,
+				Subtype:   strings.Clone(env.Subtype),
 				IsError:   isErr,
 				Errors:    env.Errors,
 			})
-			if !isErr {
-				s.maybeGenerateTitle(env.SessionID, env.Result)
+			if !isErr && s.opts.AutoTitle {
+				s.maybeGenerateTitle(env.SessionID, strings.Clone(env.Result))
 			}
 
 		default:

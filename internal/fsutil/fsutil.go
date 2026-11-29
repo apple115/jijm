@@ -205,6 +205,10 @@ func RepairTail(path string, strategy TailRepairStrategy) error {
 //   - TailTruncate ignores a malformed final line only when the file does not
 //     end with '\n', and returns an error on any other malformed line.
 func ReadJSONLines[T any](path string, strategy TailRepairStrategy) ([]T, error) {
+	return ReadJSONLinesWithDecoder[T](path, strategy, json.Unmarshal)
+}
+
+func ReadJSONLinesWithDecoder[T any](path string, strategy TailRepairStrategy, decode func([]byte, any) error) ([]T, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -233,7 +237,7 @@ func ReadJSONLines[T any](path string, strategy TailRepairStrategy) ([]T, error)
 			continue
 		}
 		var v T
-		if err := json.Unmarshal(trimmed, &v); err != nil {
+		if err := decode(trimmed, &v); err != nil {
 			if strategy == TailIsolate {
 				continue
 			}

@@ -131,6 +131,35 @@ func TestParseLine(t *testing.T) {
 	}
 }
 
+func TestParseLineItemsSurviveInputReuse(t *testing.T) {
+	line := []byte(`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"ready"},{"type":"tool_use","id":"t1","name":"Read","input":{"path":"notes.txt"}},{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"one line"}]}]}}`)
+	items := ParseLine(line)
+	clear(line)
+	want := []Item{
+		{UUID: "a1", Role: "assistant", Text: "ready"},
+		{UUID: "a1", Role: "assistant", ToolID: "t1", ToolName: "Read", ToolInput: `{"path":"notes.txt"}`},
+		{UUID: "a1", Role: "assistant", ToolID: "t1", ToolResult: "one line", ToolOK: true},
+	}
+	if !reflect.DeepEqual(items, want) {
+		t.Fatalf("items after input reuse = %+v, want %+v", items, want)
+	}
+}
+
+func BenchmarkParseImageHistory(b *testing.B) {
+	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` +
+		strings.Repeat("A", 48<<10) + `"}},{"type":"text","text":"what is this?"}]}}` + "\n"
+	const lines = 12
+	input := strings.Repeat(line, lines)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(input)))
+	for b.Loop() {
+		items, err := Parse(strings.NewReader(input))
+		if err != nil || len(items) != 2*lines || items[0].Images != 1 || items[1].Text != "what is this?" {
+			b.Fatalf("Parse: got %d items, err %v", len(items), err)
+		}
+	}
+}
+
 func TestParseEmpty(t *testing.T) {
 	items, err := Parse(strings.NewReader(""))
 	if err != nil {

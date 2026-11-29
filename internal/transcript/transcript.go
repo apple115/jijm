@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	moegojson "github.com/MoeForge/moego/json"
 )
 
 // maxLineBytes is the largest JSONL line the parser accepts, excluding the
@@ -123,7 +125,7 @@ func ParseLine(line []byte) []Item {
 		return nil
 	}
 	var l rawLine
-	if json.Unmarshal(line, &l) != nil {
+	if moegojson.UnmarshalNoCopy(line, &l) != nil {
 		return nil
 	}
 	return l.items()
@@ -140,7 +142,11 @@ func readLine(br *bufio.Reader) (line []byte, tooLong bool, err error) {
 	var buf []byte
 	for {
 		frag, rerr := br.ReadSlice('\n')
-		buf = append(buf, frag...)
+		if buf != nil || rerr == bufio.ErrBufferFull {
+			buf = append(buf, frag...)
+		} else {
+			buf = frag
+		}
 		switch rerr {
 		case nil:
 			if len(buf)-1 > maxLineBytes {
@@ -232,7 +238,7 @@ func (l rawLine) items() []Item {
 		if text == "" {
 			return nil
 		}
-		return []Item{{UUID: l.UUID, Role: "system", Text: text, Time: l.time()}}
+		return []Item{{UUID: strings.Clone(l.UUID), Role: "system", Text: text, Time: l.time()}}
 	default:
 		// Unknown lines (api-request, attachment, mode, ...) are not messages.
 		return nil
@@ -246,16 +252,17 @@ func (l rawLine) messageItems(role string) []Item {
 		return nil
 	}
 	at := l.time()
+	id, role := strings.Clone(l.UUID), strings.Clone(role)
 	if raw[0] == '"' {
 		var text string
-		if json.Unmarshal(raw, &text) != nil || text == "" {
+		if moegojson.UnmarshalNoCopy(raw, &text) != nil || text == "" {
 			return nil
 		}
-		return []Item{{UUID: l.UUID, Role: role, Text: text, CompactSummary: l.IsCompactSummary, Time: at}}
+		return []Item{{UUID: id, Role: role, Text: strings.Clone(text), CompactSummary: l.IsCompactSummary, Time: at}}
 	}
 
 	var blocks []rawBlock
-	if json.Unmarshal(raw, &blocks) != nil {
+	if moegojson.UnmarshalNoCopy(raw, &blocks) != nil {
 		return nil
 	}
 	items := make([]Item, 0, len(blocks))
@@ -265,29 +272,29 @@ func (l rawLine) messageItems(role string) []Item {
 			if b.Text == "" {
 				continue
 			}
-			items = append(items, Item{UUID: l.UUID, Role: role, Text: b.Text, CompactSummary: l.IsCompactSummary, Time: at})
+			items = append(items, Item{UUID: id, Role: role, Text: strings.Clone(b.Text), CompactSummary: l.IsCompactSummary, Time: at})
 		case "tool_use":
 			items = append(items, Item{
-				UUID:      l.UUID,
+				UUID:      id,
 				Role:      role,
-				ToolName:  b.Name,
+				ToolName:  strings.Clone(b.Name),
 				ToolInput: jsonText(b.Input),
-				ToolID:    b.ID,
+				ToolID:    strings.Clone(b.ID),
 				Time:      at,
 			})
 		case "tool_result":
 			items = append(items, Item{
-				UUID:       l.UUID,
+				UUID:       id,
 				Role:       role,
 				ToolResult: extractText(b.Content),
 				ToolOK:     !b.IsError,
-				ToolID:     b.ToolUseID,
+				ToolID:     strings.Clone(b.ToolUseID),
 				Time:       at,
 			})
 		case "image":
 			// Keep only the fact of the picture: its base64 payload can be
 			// megabytes and the chat shows a placeholder anyway.
-			items = append(items, Item{UUID: l.UUID, Role: role, Images: 1, Time: at})
+			items = append(items, Item{UUID: id, Role: role, Images: 1, Time: at})
 		}
 	}
 	return items
@@ -303,16 +310,16 @@ func extractText(raw json.RawMessage) string {
 	}
 	if raw[0] == '"' {
 		var s string
-		if json.Unmarshal(raw, &s) != nil {
+		if moegojson.UnmarshalNoCopy(raw, &s) != nil {
 			return ""
 		}
-		return s
+		return strings.Clone(s)
 	}
 	if raw[0] != '[' {
 		return ""
 	}
 	var blocks []rawBlock
-	if json.Unmarshal(raw, &blocks) != nil {
+	if moegojson.UnmarshalNoCopy(raw, &blocks) != nil {
 		return ""
 	}
 	parts := make([]string, 0, len(blocks))
@@ -320,6 +327,9 @@ func extractText(raw json.RawMessage) string {
 		if b.Type == "text" && b.Text != "" {
 			parts = append(parts, b.Text)
 		}
+	}
+	if len(parts) == 1 {
+		return strings.Clone(parts[0])
 	}
 	return strings.Join(parts, "\n")
 }
