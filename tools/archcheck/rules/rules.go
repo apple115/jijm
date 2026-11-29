@@ -58,6 +58,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/localstore": LayerInfra,
 	"jijm/internal/mobilehost": LayerInfra,
 	"jijm/internal/screencast": LayerInfra,
+	"jijm/internal/layerfs":    LayerInfra,
 
 	// L3: Delivery / Wiring (entrypoints and GUI shell)
 	"jijm":                         LayerDelivery,

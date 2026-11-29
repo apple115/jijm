@@ -556,16 +556,25 @@ type mobilePairingState struct {
 // and binding one socket are short, and the spec asks the toggle to report
 // a listen failure inline (spec 8.4). It is a ruling recorded in the
 // ledger: unlike Backend calls, this is a user action, not connection I/O.
-func (a *App) startMobile() error { return a.mobileHost.Start() }
+func (a *App) startMobile() error {
+	err := a.mobileHost.Start()
+	a.syncPowerAwake()
+	return err
+}
 
 func (a *App) stopMobile() {
 	a.mobileHost.Stop()
 	a.mobilePairing.open = false
 	a.mobilePairing.uri = ""
 	a.mobilePairing.clearQR()
+	a.syncPowerAwake()
 }
 
-func (a *App) setMobileEnabled(on bool) error { return a.mobileHost.SetEnabled(on) }
+func (a *App) setMobileEnabled(on bool) error {
+	err := a.mobileHost.SetEnabled(on)
+	a.syncPowerAwake()
+	return err
+}
 
 func (a *App) setMobilePort(port int) error { return a.mobileHost.SetPort(port) }
 
@@ -577,7 +586,10 @@ func (a *App) regenerateMobileRelayRoom() error { return a.mobileHost.Regenerate
 
 func (a *App) mobileNotice(text string, isError bool) { a.mobileHost.Notice(text, isError) }
 
-func (a *App) startMobileIfEnabled() { a.mobileHost.StartIfEnabled() }
+func (a *App) startMobileIfEnabled() {
+	a.mobileHost.StartIfEnabled()
+	a.syncPowerAwake()
+}
 
 func (a *App) mobileListening() bool { return a.mobileHost.Listening() }
 

@@ -80,6 +80,7 @@ type App struct {
 	sshResources    sshResourcePanel
 	win             *mygo.Window
 	frames          *frameLoop
+	power           powerState
 	resizeTimer     *time.Timer // debounces window size saves
 	hcPath          string
 	// hcResolveErr explains an empty hcPath: the locations searched and how
@@ -653,6 +654,7 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 	a.startPendingChatOrchestrators()
 	a.startHCClient(ctx)
 	a.startMobileIfEnabled()
+	a.startPower()
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
 }
@@ -761,6 +763,7 @@ func (a *App) startHCClient(ctx context.Context) {
 // running in hc.
 func (a *App) Stop() {
 	a.stopping = true
+	a.stopPower()
 	if a.updateUnwatch != nil {
 		a.updateUnwatch()
 		a.updateUnwatch = nil
@@ -930,6 +933,7 @@ func (a *App) reconcileTick(ctx context.Context) {
 		a.refreshProjects()
 		a.refreshChats()
 		a.flushRemoteChatPermissionModes()
+		a.syncPowerAwake()
 	})
 }
 
@@ -1009,6 +1013,7 @@ func (a *App) refresh() {
 		}
 	}
 	a.hasWorkingRun.Store(working)
+	a.syncPowerAwake()
 	a.syncChats()
 	a.refreshMachines()
 
