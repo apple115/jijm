@@ -33,6 +33,35 @@ func testHostRecord(hostID, name string) HostRecord {
 	}
 }
 
+func TestHostReloadsPairingsChangedByDesktop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.json")
+	manager := NewPairedHostManager(NewHostRegistry(path), nil, PairedHostManagerConfig{ReadOnlyRegistry: true})
+	if err := manager.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Stop()
+	desktop := NewHostRegistry(path)
+	record := testHostRecord("0123456789abcdef", "VPS")
+	if err := desktop.Upsert(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ReloadRegistry(); err != nil {
+		t.Fatal(err)
+	}
+	if states := manager.States(); len(states) != 1 || states[0].HostID != record.HostID {
+		t.Fatalf("host did not pick up the desktop pairing: %+v", states)
+	}
+	if err := desktop.Remove(record.HostID); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ReloadRegistry(); err != nil {
+		t.Fatal(err)
+	}
+	if states := manager.States(); len(states) != 0 {
+		t.Fatalf("host kept a pairing the desktop removed: %+v", states)
+	}
+}
+
 func TestHostRegistryKeepsHostsJSONShape(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hosts.json")
 	reg := NewHostRegistry(path)

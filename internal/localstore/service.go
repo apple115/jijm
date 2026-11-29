@@ -74,11 +74,13 @@ var ErrLocked = errors.New("app: local documents are open in another jijm instan
 // chat document. It is the single writer: UI code submits through DocGet and
 // DocSet, and every method is safe for concurrent use. It never talks to hc.
 type Service struct {
-	mu        sync.Mutex
-	store     *doc.Store
-	dir       string
-	deviceID  string
-	workspace *doc.Workspace
+	mu          sync.Mutex
+	store       *doc.Store
+	dir         string
+	deviceID    string
+	replica     bool
+	replicaHost string
+	workspace   *doc.Workspace
 	// joinedWorkspace reports that the current workspace id was adopted from
 	// a peer (spec 7.2). A joined host never adopts another id, even while
 	// its document still has no project or chat rows.
@@ -153,7 +155,11 @@ type Service struct {
 // the workspace, and makes sure this device is in the host list. Chat
 // documents load on demand; StartupChatExecScan touches each of them once
 // for startup recovery.
-func OpenService(dir string) (*Service, error) {
+func OpenService(dir string) (*Service, error) { return openService(dir, false) }
+
+func OpenReplica(dir string) (*Service, error) { return openService(dir, true) }
+
+func openService(dir string, replica bool) (*Service, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("app: empty local docs directory")
 	}
@@ -179,6 +185,7 @@ func OpenService(dir string) (*Service, error) {
 		store:       store,
 		dir:         dir,
 		deviceID:    deviceID,
+		replica:     replica,
 		blobs:       blobs,
 		chats:       make(map[string]*doc.ChatDoc),
 		docUse:      make(map[string]uint64),
@@ -199,9 +206,11 @@ func OpenService(dir string) (*Service, error) {
 		_ = lock.Close()
 		return nil, err
 	}
-	_, _ = s.RepairLostBotNames()
-	if _, err := s.RepairClientHostBindings(); err != nil {
-		log.Printf("jijm host bindings: %v", err)
+	if !s.replica {
+		_, _ = s.RepairLostBotNames()
+		if _, err := s.RepairClientHostBindings(); err != nil {
+			log.Printf("jijm host bindings: %v", err)
+		}
 	}
 	_ = s.Flush(context.Background())
 	return s, nil
@@ -277,8 +286,10 @@ func (s *Service) load() error {
 	// Refresh, not just insert: the machine name, host kind and last-seen
 	// time are this host's own row, and a start is a chance to correct them
 	// after an OS upgrade or rename.
-	if err := s.RefreshLocalHost(); err != nil {
-		return fmt.Errorf("app: record local host: %w", err)
+	if !s.replica {
+		if err := s.RefreshLocalHost(); err != nil {
+			return fmt.Errorf("app: record local host: %w", err)
+		}
 	}
 	if newWorkspace {
 		// Persist the identity now, not only at Close: a crash before the
@@ -572,6 +583,21 @@ func (s *Service) WorkspaceID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.workspace.WorkspaceID
+}
+
+func (s *Service) SetReplicaHost(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.replica {
+		s.replicaHost = id
+	}
+}
+
+func (s *Service) defaultHostLocked() string {
+	if s.replica {
+		return s.replicaHost
+	}
+	return s.deviceID
 }
 
 func (s *Service) Dir() string {
@@ -1348,7 +1374,10 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 		// no paired host can own an id derived from a machine name.
 		hostID := strings.TrimSpace(project.HostID)
 		if hostID == "" {
-			hostID = s.deviceID
+			hostID = s.defaultHostLocked()
+		}
+		if hostID == "" {
+			return false, errors.New("本机 host 尚未就绪，无法创建项目")
 		}
 		name, path := project.Name, project.Path
 		createdAt := project.Created * 1000
@@ -1963,7 +1992,7 @@ func (s *Service) chatHostLocked(projectID string) string {
 			return project.HostID
 		}
 	}
-	return s.deviceID
+	return s.defaultHostLocked()
 }
 
 // newChatHostLocked picks the host for a chat row that does not exist yet.
@@ -1978,11 +2007,11 @@ func (s *Service) newChatHostLocked(projectID, hostID string) string {
 			if host := strings.TrimSpace(project.HostID); host != "" {
 				return host
 			}
-			return s.deviceID
+			return s.defaultHostLocked()
 		}
 	}
 	hostID = strings.TrimSpace(hostID)
-	if hostID == "" {
+	if hostID == "" || s.replica && hostID == s.deviceID {
 		hostID = s.chatHostLocked(projectID)
 	}
 	return hostID

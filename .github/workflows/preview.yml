@@ -259,6 +259,10 @@ jobs:
             exit 1
           fi
 
+          host="$app/Contents/Resources/jijm-host"
+          test "$(lipo -archs "$host")" = arm64
+          test "$("$host" version)" = "jijm-host $APP_VERSION"
+          codesign --verify --strict "$host"
           codesign --verify --deep --strict "$app"
           if ! codesign -dv --verbose=4 "$app" 2>&1 | grep -q '^Authority=Apple Development: '; then
             echo "::error::the app is not signed by an Apple Development certificate"

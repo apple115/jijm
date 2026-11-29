@@ -112,12 +112,16 @@ func (a *App) settingsMobile(c *ui.Context) {
 					iconButton(c, iconKey, "pair devices", pairTip, false, a.openMobilePairing)
 				})
 				if f.mobileOffConfirm {
+					title, button, consequence := "关闭本机 host？", "关闭 host", hostRoleOffWarning
+					if a.guiClient {
+						title, button, consequence = "关闭移动端连接？", "关闭连接", "已连接的手机会断开，本机会话继续由 host 执行。"
+					}
 					ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
 						Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
-						ui.Text(c, "关闭本机 host？").FontSize(textSize(textInterface, 1)).Bold().FillWidth()
-						ui.Text(c, hostRoleOffWarning).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
-						destructiveFooter(c, "cancel disable host", "关闭 host", "confirm disable host",
-							"关闭本机 host 角色", "", false, a.cancelHostRoleOff, a.confirmHostRoleOff)
+						ui.Text(c, title).FontSize(textSize(textInterface, 1)).Bold().FillWidth()
+						ui.Text(c, consequence).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
+						destructiveFooter(c, "cancel disable host", button, "confirm disable host",
+							title, "", false, a.cancelHostRoleOff, a.confirmHostRoleOff)
 					})
 				}
 			})
@@ -146,8 +150,12 @@ func (a *App) settingsMobile(c *ui.Context) {
 						TextColor(t.Danger).FillWidth()
 				}
 			})
-			a.screenCastSettings(c)
-			settingsFormHelp(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开")
+			if a.guiClient {
+				settingsFormHelp(c, "手机用系统相机扫码。退出桌面后，本机 host 继续提供连接。")
+			} else {
+				a.screenCastSettings(c)
+				settingsFormHelp(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开")
+			}
 		})
 
 		ui.Column(c).FillWidth().Gap(16).Label("relay settings").Children(func() {
@@ -240,6 +248,19 @@ func (a *App) mobileRelayStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
 	if !a.mobileHost.Config.Relay.Enabled {
 		return "未启用", t.TextMuted, iconDot
 	}
+	if a.guiClient {
+		state := a.localMobile.state
+		if state.RelayConnected {
+			return "已连接", t.Success, iconDot
+		}
+		if state.RelayError != "" {
+			return "连接失败", t.Danger, iconAlert
+		}
+		if state.Listening {
+			return "连接中", t.Warning, iconDot
+		}
+		return "未启用", t.TextMuted, iconDot
+	}
 	if a.mobileHost.Relay == nil {
 		if a.mobileHost.RelayErr != "" {
 			return "连接失败", t.Danger, iconAlert
@@ -258,6 +279,15 @@ func (a *App) mobileRelayStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
 // mobileStatusText is the settings row's one-line state: off, listening on
 // the first LAN address, or how many phones are connected.
 func (a *App) mobileStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
+	if a.guiClient {
+		link := a.remoteChatLinkForHost(a.localExecutionHostID())
+		if link == nil || link.State() != remoteChatOnline {
+			return "本机 host 未连接", t.Warning, iconAlert
+		}
+		if a.localMobile.state.Port == 0 {
+			return "正在读取设置", t.TextMuted, iconDot
+		}
+	}
 	if !a.mobileListening() {
 		if a.mobileHost.Config.Enabled {
 			return "未监听", t.Warning, iconAlert
@@ -347,7 +377,7 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 					})
 				}
 
-				ui.Text(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开").
+				ui.Text(c, "手机用系统相机扫码。直连需要同一局域网或 Tailscale。").
 					FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).SingleLine().
 					MinWidth(0).Grow(1).Tooltip("配对链接包含密钥，不要发送给他人")
 				if p.resetOpen && len(a.mobileHost.Config.Devices) > 0 {

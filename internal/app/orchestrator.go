@@ -95,7 +95,7 @@ func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
 // is delivered once the orchestrator can run. Each chat keeps its pending
 // turns; the ordinary ready flush delivers them exactly once.
 func (a *App) startPendingChatOrchestrators() {
-	if a.runCtx == nil || a.stopping {
+	if a.guiClient || a.runCtx == nil || a.stopping {
 		return
 	}
 	for _, c := range a.chats {

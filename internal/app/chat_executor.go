@@ -145,6 +145,15 @@ func (a *App) onLocalDocumentChanged(docID string) {
 		if a.localDocs == nil || a.stopping {
 			return
 		}
+		if a.guiClient {
+			if docID == "" || docID == syncWorkspaceDoc {
+				a.refreshProjects()
+				a.refreshChats()
+			} else if chatID, ok := syncChatID(docID); ok {
+				a.refreshChatDocProjection(chatID)
+			}
+			return
+		}
 		a.mobileStateChanged()
 		if docID == "" || docID == syncWorkspaceDoc {
 			// A synced row may carry a host binding a replica invented while it
@@ -186,7 +195,7 @@ func (a *App) pumpAllChatExec() {
 // idle. Later items stay in the document queue: only one turn is active per
 // chat, and the next pump comes from turn_end or another document change.
 func (a *App) pumpChatExec(chatID string) {
-	if a.localDocs == nil || a.stopping || a.runCtx == nil {
+	if a.guiClient || a.localDocs == nil || a.stopping || a.runCtx == nil {
 		return
 	}
 	if a.chatExec.Active[chatID] != nil {

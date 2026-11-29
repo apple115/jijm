@@ -1,29 +1,25 @@
 # jijm (极简)
 
-Chat 形式的原生 GUI（[mygo](https://github.com/egoist/mygo)），内置 Claude Code 编排器（官方 Claude Agent SDK，随包 sidecar），通过 [herdr-core](https://github.com/herdrdev/herdr-core)（`hc`）管理本机与 Tailscale 远端上长期存活的 `claude` / `codex` / `pi` TUI。
+jijm 是 Chat 形式的原生桌面应用。macOS 安装包包含独立的 `jijm-host`，桌面通过 Unix socket 连接本机 host，host 执行聊天和 Bot，并通过 [herdr-core](https://github.com/herdrdev/herdr-core)（`hc`）管理终端。退出桌面后，host 继续执行任务并服务已连接的手机。
 
-- 架构与决策：[docs/architecture.md](docs/architecture.md)
+- 本机与远端 host：[docs/headless-host.md](docs/headless-host.md)
 - Pi 聊天引擎接入与验证：[docs/pi-agent-integration.md](docs/pi-agent-integration.md)
 - 原则：hc 负责执行、状态与持久化；GUI 只做 Chat、观察和人工介入；右侧检查器里的 Git / Terminal（可交互）/ Files / Browser（WebView）跟随当前项目或 Run，Shell（自己的终端）按项目/聊天作用域各自保活，都是辅助面板而不是另一个应用。
 - UI 语言：**布局 + 图标**。文字只保留数据（run 名、地址、cwd、worker 输出）；状态和操作全部用图标 + 颜色 + tooltip 表达。
 - UI 只用 mygo 组件（Markdown、编辑器、DiffView、Tree、Table、终端、WebView…）；Browser 也用 mygo 自带的 WebView。
 
-```
-Chat  ←→  Claude Code orchestrator (官方 Agent SDK)  ←→  hc (herdr-core)  ←→  claude / codex / pi TUI
-                                                                  └── SSH / Tailscale ── 远端机器
-```
-
 ## 开发运行
 
-需要 Go、Node（sidecar 运行 `@anthropic-ai/claude-agent-sdk`）和 `hc`：
+用 Go、`hc` 和要使用的聊天引擎 CLI，在两个终端启动双进程开发模式。
 
 ```sh
-npm --prefix sidecar install
-go run .
+# 终端一
+go run ./cmd/jijm-host run
+# 终端二
+JIJM_ROLE=gui go run .
 ```
 
-- `hc` / Node 解析：`JIJM_HC` / `JIJM_NODE` → 设置里保存的路径 → `PATH` → 固定目录（`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`、`~/bin`、`/usr/bin`）→ Node 的 nvm/fnm 版本目录（新的优先）。sidecar 解析：`JIJM_SIDECAR` → 设置里的路径 → `os.Executable()` 推导的 `.app` `Contents/Resources/sidecar/main.mjs` → 开发树（从 cwd 向上找 `sidecar/main.mjs`）。Finder/launchd 启动没有登录 shell 的 `PATH`，所以固定目录和开发树兜底；仍找不到时错误会列出所有搜索过的位置，可在设置里用文件选择器指定。
-- 打包：先 `npm --prefix sidecar install`，再 `mygo build`（配置见 `mygo.config.ts`）。`sidecar/` 整个目录作为资源随包进入 `.app` 的 `Contents/Resources/sidecar/`（`main.mjs` + `node_modules`）；没装依赖时 `mygo build` 在配置求值阶段按 `sidecar/main.mjs` 的 import 找到 SDK 包，检查包目录和 `package.json` 声明的入口文件，缺失（包括安装中断留下的空壳目录）即报错并停止，不会产出缺 SDK 的包；产物目录 `build/` 已 gitignore。不捆 Node runtime，运行时用解析到的系统 Node。
+`mygo build` 会编译 `jijm-host`，放入 `jijm.app/Contents/Resources/` 并一起签名。打包版第一次打开时，由当前登录会话的 `launchd` 启动本机 host。
 - 模型、主题、字体、通知开关、hc 路径、Node 路径和 sidecar 路径存在 `~/Library/Application Support/jijm/settings.json`（原子写）；每个 chat 的 session id 存在 `jijm.chats`，settings 保留活动 session 的兼容回退，重启后按 chat resume。通知开关同时约束编排器 turn 结束和 worker 状态通知。hc 路径改动在运行中立即重连（启动前或停止中提示重启）；Node/sidecar 是已启动的子进程，改动保存后提示重启 jijm 生效。
 - 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 不加载用户级 CLAUDE.md、hooks、plugins，只加载项目级 `.claude/settings.json`（项目插件及其 hooks、项目 CLAUDE.md 因此生效，可用来给编排器添加插件），以及 jijm 中明确启用的指令型 Skills 快照。
 - composer 的 `/` 命令列表使用 SDK 实际返回值，按聊天及项目/机器/运行环境保留缓存；加载超过 8 秒显示超时，可通过刷新图标调用 `RefreshCapabilities` 重试，不发送聊天消息或打断当前 turn。`@文件` 在聊天所属项目的机器上搜索（需 Python 3），选中后将真实绝对路径及远端机器信息插入草稿；不读取文件内容、不自动发送。

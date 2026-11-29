@@ -132,6 +132,7 @@ func (a *App) openSettings() {
 	a.resetSettingsHostsForm()
 	f.openLastFrame = true
 	a.refreshNotificationStatus()
+	a.refreshLocalMobile()
 }
 
 // modelSelection turns a stored model id into the Select's choice and
@@ -308,6 +309,9 @@ func (a *App) closeSettingsFromEscape() {
 
 // mobileRelayError is the tooltip behind a failed relay row.
 func (a *App) mobileRelayError() string {
+	if a.guiClient {
+		return a.localMobile.state.RelayError
+	}
 	if a.mobileHost.RelayErr != "" {
 		return a.mobileHost.RelayErr
 	}
@@ -336,7 +340,9 @@ func (a *App) applyMobilePort() {
 		return
 	}
 	f.mobileErr = ""
-	f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
+	if !a.guiClient {
+		f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
+	}
 }
 
 // applyMobileRelayURL parses the relay URL field and saves it. An invalid
@@ -352,7 +358,9 @@ func (a *App) applyMobileRelayURL() {
 		return
 	}
 	f.mobileRelayErr = ""
-	f.mobileRelayURL = a.mobileHost.Config.Relay.URL
+	if !a.guiClient {
+		f.mobileRelayURL = a.mobileHost.Config.Relay.URL
+	}
 }
 
 // validatePathTarget checks one settings file before it is written. The

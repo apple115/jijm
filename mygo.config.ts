@@ -3,7 +3,7 @@
 // jijm drives the local Claude Code CLI binary directly (JIJM_CLAUDE, settings,
 // PATH, or standard Homebrew/local install directories) with no bundled Node
 // sidecar or SDK dependency.
-export default () => ({
+const config = {
   name: "jijm",
   identifier: "dev.jijm.app",
   version: "0.1.1-preview.25",
@@ -28,4 +28,9 @@ export default () => ({
     publicKey: "ATE3mcpSWiielGMWry6wtI46qanOwBr7QHUbxdXArT8=",
     github: "apple115/jijm-releases",
   },
+};
+
+export default () => ({
+  ...config,
+  buildCommand: `sh scripts/build-bundled-host.sh ${config.version}`,
 });

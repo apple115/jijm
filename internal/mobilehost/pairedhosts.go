@@ -59,6 +59,11 @@ type HostRecord struct {
 	DeviceID        string   `json:"device_id"`
 	PairedAtMS      int64    `json:"paired_at_ms"`
 	LastSeenMS      int64    `json:"last_seen_ms,omitempty"`
+	// Local marks this machine's own host, reached over a same-user Unix
+	// socket instead of a pairing. A local record has no certificate and no
+	// PSK; Socket is the path its host published.
+	Local  bool   `json:"local,omitempty"`
+	Socket string `json:"socket,omitempty"`
 }
 
 func (r HostRecord) clone() HostRecord {
@@ -91,6 +96,21 @@ func (r HostRecord) validate() error {
 	case "macos", "linux", "vps":
 	default:
 		return fmt.Errorf("app: remote host kind %q is not macos, linux or vps", r.Kind)
+	}
+	if r.Local {
+		if strings.TrimSpace(r.Socket) == "" {
+			return errors.New("app: local host has no socket")
+		}
+		if r.WorkspaceID == "" {
+			return errors.New("app: local host has no workspace id")
+		}
+		if strings.TrimSpace(r.DeviceID) == "" {
+			return errors.New("app: local host has no device id")
+		}
+		if len(r.Addrs) != 0 || r.CertFingerprint != "" || r.PSK != "" || r.RelayURL != "" || r.Room != "" {
+			return errors.New("app: local host carries network pairing fields")
+		}
+		return nil
 	}
 	if fp, err := hex.DecodeString(strings.ToLower(strings.TrimSpace(r.CertFingerprint))); err != nil || len(fp) != 32 {
 		return errors.New("app: remote host fingerprint is not a sha-256 hex digest")
@@ -188,6 +208,7 @@ type HostRegistry struct {
 	path  string
 	mu    sync.Mutex
 	hosts map[string]HostRecord
+	local *HostRecord
 }
 
 func NewHostRegistry(path string) *HostRegistry {
@@ -220,6 +241,9 @@ func (r *HostRegistry) load() error {
 	}
 	hosts := make(map[string]HostRecord, len(file.Hosts))
 	for i, rec := range file.Hosts {
+		if rec.Local {
+			continue
+		}
 		if err := rec.validate(); err != nil {
 			return fmt.Errorf("app: remote hosts %s host %d: %w", r.path, i, err)
 		}
@@ -233,13 +257,19 @@ func (r *HostRegistry) load() error {
 func (r *HostRegistry) list() []HostRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.listLocked()
+	return r.listLocked(true)
 }
 
-func (r *HostRegistry) listLocked() []HostRecord {
+func (r *HostRegistry) listLocked(includeLocal bool) []HostRecord {
 	out := make([]HostRecord, 0, len(r.hosts))
 	for _, rec := range r.hosts {
+		if includeLocal && r.local != nil && rec.HostID == r.local.HostID {
+			continue
+		}
 		out = append(out, rec.clone())
+	}
+	if includeLocal && r.local != nil {
+		out = append(out, r.local.clone())
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
@@ -254,6 +284,9 @@ func (r *HostRegistry) listLocked() []HostRecord {
 func (r *HostRegistry) get(hostID string) (HostRecord, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.local != nil && r.local.HostID == hostID {
+		return r.local.clone(), true
+	}
 	rec, ok := r.hosts[hostID]
 	return rec.clone(), ok
 }
@@ -267,6 +300,14 @@ func (r *HostRegistry) upsert(rec HostRecord) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if rec.Local {
+		local := rec.clone()
+		r.local = &local
+		return nil
+	}
+	if r.local != nil && r.local.HostID == rec.HostID {
+		return errors.New("本机 host 已通过本地连接接入")
+	}
 	if r.hosts == nil {
 		r.hosts = make(map[string]HostRecord)
 	}
@@ -291,6 +332,9 @@ func (r *HostRegistry) remove(hostID string) error {
 func (r *HostRegistry) touch(hostID string, atMS int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.local != nil && r.local.HostID == hostID {
+		return nil
+	}
 	rec, ok := r.hosts[hostID]
 	if !ok || atMS <= rec.LastSeenMS {
 		return nil
@@ -304,7 +348,7 @@ func (r *HostRegistry) saveLocked() error {
 	if r.path == "" {
 		return errors.New("app: no config directory for hosts.json")
 	}
-	file := hostsFile{Version: hostsVersion, Hosts: r.listLocked()}
+	file := hostsFile{Version: hostsVersion, Hosts: r.listLocked(false)}
 	if err := fsutil.WriteJSONAtomicWithOptions(r.path, file, fsutil.AtomicWriteOptions{
 		Perm:    0o600,
 		DirPerm: 0o755,
@@ -321,8 +365,11 @@ type PairedHostState struct {
 	Kind        string
 	Addrs       []string
 	WorkspaceID string
-	PairedAt    time.Time
-	Connected   bool
+	// Local marks this machine's own host record. Socket is its Unix path.
+	Local     bool
+	Socket    string
+	PairedAt  time.Time
+	Connected bool
 	// LastError is the most recent dial or session failure, cleared by the
 	// next successful session.
 	LastError string
@@ -339,11 +386,12 @@ type PairedHostState struct {
 type ManagerConfig = PairedHostManagerConfig
 
 type PairedHostManagerConfig struct {
-	Dial           func(context.Context, remote.ClientConfig) (*remote.Client, error)
-	InitialBackoff time.Duration
-	MaxBackoff     time.Duration
-	ReconcileEvery time.Duration
-	TriggerDelay   time.Duration
+	Dial             func(context.Context, remote.ClientConfig) (*remote.Client, error)
+	InitialBackoff   time.Duration
+	MaxBackoff       time.Duration
+	ReconcileEvery   time.Duration
+	TriggerDelay     time.Duration
+	ReadOnlyRegistry bool
 	// transport opens one host's shared transport. Nil builds it from the
 	// record: a relay link group when the record has a relay (so the sync
 	// connection and the live chat connection hold one relay slot), otherwise
@@ -398,6 +446,9 @@ func (c PairedHostManagerConfig) withDefaults() PairedHostManagerConfig {
 func (c PairedHostManagerConfig) openTransport(ctx context.Context, record HostRecord) (remote.Transport, error) {
 	if c.Transport != nil {
 		return c.Transport(ctx, record)
+	}
+	if record.Local {
+		return remote.NewLocalTransport(record.Socket), nil
 	}
 	if relay, ok := remoteRelayConfig(record, c.DialTimeout); ok {
 		return remote.NewRelayTransport(relay, c.Dial), nil
@@ -578,9 +629,15 @@ func (m *PairedHostManager) startWorker(rec HostRecord) {
 // replaces) its worker. Re-pairing the same host id replaces the old record
 // and secret before the new worker dials.
 func (m *PairedHostManager) addHost(uri string) (HostRecord, error) {
+	if m.cfg.ReadOnlyRegistry {
+		return HostRecord{}, errors.New("app: the peer registry is read-only")
+	}
 	rec, err := HostRecordFromURI(uri, m.cfg.Now())
 	if err != nil {
 		return HostRecord{}, err
+	}
+	if current, ok := m.registry.get(rec.HostID); ok && current.Local {
+		return HostRecord{}, errors.New("本机 host 已通过本地连接接入")
 	}
 	m.stopWorker(rec.HostID)
 	if err := m.registry.upsert(rec); err != nil {
@@ -590,8 +647,26 @@ func (m *PairedHostManager) addHost(uri string) (HostRecord, error) {
 	return rec, nil
 }
 
+func (m *PairedHostManager) AddLocalHost(rec HostRecord) error {
+	if !rec.Local {
+		return errors.New("app: expected a local host record")
+	}
+	if err := m.registry.upsert(rec); err != nil {
+		return err
+	}
+	m.stopWorker(rec.HostID)
+	m.startWorker(rec)
+	return nil
+}
+
 // removeHost stops the worker and forgets the record.
 func (m *PairedHostManager) removeHost(hostID string) error {
+	if m.cfg.ReadOnlyRegistry {
+		return errors.New("app: the peer registry is read-only")
+	}
+	if current, ok := m.registry.get(hostID); ok && current.Local {
+		return errors.New("本机 host 由桌面应用自动连接")
+	}
 	m.stopWorker(hostID)
 	return m.registry.remove(hostID)
 }
@@ -686,6 +761,8 @@ func (m *PairedHostManager) states() []PairedHostState {
 			Kind:        rec.Kind,
 			Addrs:       append([]string(nil), rec.Addrs...),
 			WorkspaceID: rec.WorkspaceID,
+			Local:       rec.Local,
+			Socket:      rec.Socket,
 		}
 		if rec.PairedAtMS > 0 {
 			state.PairedAt = time.UnixMilli(rec.PairedAtMS)
@@ -1025,6 +1102,19 @@ func (w *PairedHostWorker) clientConfig() (remote.ClientConfig, error) {
 // relay is not part of it — remoteRelayConfig carries it and the transport (or
 // remoteDialConfig, for a single-connection dial) decides when to try it.
 func remoteClientConfig(record HostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
+	if record.Local {
+		cfg := remote.ClientConfig{
+			Addrs:      []string{strings.TrimSpace(record.Socket)},
+			DeviceID:   record.DeviceID,
+			DeviceName: core.LocalHostname(),
+			Local:      true,
+		}
+		if dialTimeout > 0 {
+			cfg.ConnectTimeout = dialTimeout
+			cfg.HandshakeTimeout = dialTimeout
+		}
+		return cfg, nil
+	}
 	psk, err := record.pairingPSK()
 	if err != nil {
 		return remote.ClientConfig{}, err
@@ -1049,7 +1139,7 @@ func remoteClientConfig(record HostRecord, dialTimeout time.Duration) (remote.Cl
 // and Room is refused earlier by validate, so both-or-neither is the shape
 // here.
 func remoteRelayConfig(record HostRecord, dialTimeout time.Duration) (remote.RelayClientConfig, bool) {
-	if record.RelayURL == "" || record.Room == "" {
+	if record.Local || record.RelayURL == "" || record.Room == "" {
 		return remote.RelayClientConfig{}, false
 	}
 	relay := remote.RelayClientConfig{
@@ -1159,9 +1249,9 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 		w.setError(nil)
 		now := cfg.Now()
 		w.setLastSeen(now)
-		// The registry write is best-effort; a read-only config directory
-		// must not stop a session.
-		_ = w.mgr.registry.touch(w.record.HostID, now.UnixMilli())
+		if !cfg.ReadOnlyRegistry {
+			_ = w.mgr.registry.touch(w.record.HostID, now.UnixMilli())
+		}
 
 		// Attachment work follows this connection, never the next host: the
 		// pump and the pass share one transfer object, so their chunks are
@@ -1297,6 +1387,36 @@ func StartPairedHosts(ctx context.Context, svc *localstore.Service, notice func(
 // Start is the exported lifecycle entry. It loads hosts.json and starts one
 // worker per record. Calling Start twice is a no-op.
 func (m *PairedHostManager) Start(ctx context.Context) error { return m.start(ctx) }
+
+func (m *PairedHostManager) ReloadRegistry() error {
+	if !m.cfg.ReadOnlyRegistry {
+		return errors.New("app: reload requires a read-only peer registry")
+	}
+	next := NewHostRegistry(m.registry.path)
+	if err := next.load(); err != nil {
+		return err
+	}
+	m.registry.mu.Lock()
+	previous := m.registry.hosts
+	m.registry.hosts = next.hosts
+	m.registry.mu.Unlock()
+	for id, old := range previous {
+		record := next.hosts[id]
+		old.LastSeenMS = record.LastSeenMS
+		if !reflect.DeepEqual(old, record) {
+			m.stopWorker(id)
+			if record.HostID != "" {
+				m.startWorker(record)
+			}
+		}
+	}
+	for id, record := range next.hosts {
+		if _, existed := previous[id]; !existed {
+			m.startWorker(record)
+		}
+	}
+	return nil
+}
 
 // Stop cancels every worker, waits for its session to end, and stops the
 // document-change debounce. It is safe to call more than once.

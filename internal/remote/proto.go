@@ -1165,6 +1165,10 @@ type helloMessage struct {
 	Proof      string           `json:"proof"`
 	Tunnel     *tunnelHello     `json:"tunnel,omitempty"`
 	ScreenCast *screenCastHello `json:"screen_cast,omitempty"`
+	// Local marks a same-user Unix socket hello. Only the local acceptor
+	// serves it; a paired transport (QUIC, relay) rejects it even though it
+	// arrives on an otherwise valid stream.
+	Local bool `json:"local,omitempty"`
 }
 
 type tunnelHello struct {

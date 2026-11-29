@@ -59,6 +59,10 @@ type ClientConfig struct {
 	DeviceName string
 	// PSK is the 32-byte pairing secret.
 	PSK []byte
+	// Local marks a same-user Unix socket connection. A local client has no
+	// certificate and no PSK: the host authenticates the socket's peer uid.
+	// Addrs names the socket path.
+	Local bool
 	// ConnectTimeout bounds one candidate's QUIC dial. Zero uses 5s.
 	ConnectTimeout time.Duration
 	// HandshakeTimeout bounds writing hello and reading welcome. Zero uses 5s.
@@ -133,7 +137,7 @@ type ServerHello struct {
 type Client struct {
 	cfg    ClientConfig
 	stream StreamConn
-	codec  *FrameCodec
+	codec  frameCoder
 
 	// sendMu covers Seal and the frame write together, so frame nonce order
 	// equals wire order even when callers race.
@@ -217,7 +221,11 @@ func (c ClientConfig) withDefaults() ClientConfig {
 		c.RequestTimeout = defaultClientRequestTimeout
 	}
 	if c.Dialer == nil {
-		c.Dialer = dialQUIC
+		if c.Local {
+			c.Dialer = dialUnix
+		} else {
+			c.Dialer = dialQUIC
+		}
 	}
 	c.CertFingerprint = strings.ToLower(strings.TrimSpace(c.CertFingerprint))
 	return c
@@ -232,11 +240,14 @@ func (c ClientConfig) validate() error {
 			return errors.New("remote: client has an empty candidate address")
 		}
 	}
-	if !validFingerprint(c.CertFingerprint) {
-		return errors.New("remote: client fingerprint is not a sha-256 hex digest")
-	}
 	if c.DeviceID == "" {
 		return errors.New("remote: client has no device id")
+	}
+	if c.Local {
+		return nil
+	}
+	if !validFingerprint(c.CertFingerprint) {
+		return errors.New("remote: client fingerprint is not a sha-256 hex digest")
 	}
 	if len(c.PSK) != PSKSize {
 		return fmt.Errorf("remote: client psk is %d bytes, want %d", len(c.PSK), PSKSize)
@@ -276,6 +287,9 @@ func dialCandidate(ctx context.Context, cfg ClientConfig, addr string, owner str
 // the same exchange for a fresh QUIC connection's first stream and for a
 // second stream a Transport opened on an existing connection.
 func handshakeStream(stream StreamConn, cfg ClientConfig) (*Client, error) {
+	if cfg.Local {
+		return handshakeLocalStream(stream, cfg)
+	}
 	cNonce, err := randomToken(32)
 	if err != nil {
 		return nil, fmt.Errorf("%w: client nonce: %v", ErrHandshake, err)

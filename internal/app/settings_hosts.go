@@ -180,8 +180,10 @@ func (a *App) settingsRemoteHostRow(c *ui.Context, state RemoteHostState, now ti
 				TextColor(t.TextMuted).SingleLine().Shrink(0)
 			iconButton(c, iconRefresh, "sync remote host "+state.HostID, "立即同步", false,
 				func() { a.syncRemoteHostNow(state.HostID) })
-			iconButton(c, iconTrash, "remove remote host "+state.HostID, "移除配对", false,
-				func() { a.requestRemoveRemoteHost(state.HostID) })
+			if !state.Local {
+				iconButton(c, iconTrash, "remove remote host "+state.HostID, "移除配对", false,
+					func() { a.requestRemoveRemoteHost(state.HostID) })
+			}
 		})
 		line, lineColor, tip := remoteHostSyncLine(state.LastSync, now), t.TextMuted, ""
 		if state.LastError != "" {

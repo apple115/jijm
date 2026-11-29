@@ -40,6 +40,30 @@ func LocalDocsDir() string {
 	return ""
 }
 
+// LocalSocketPath is the same-user Unix socket a host serves its GUI on.
+// JIJM_LOCAL_SOCKET overrides it for tests and side-by-side instances.
+func LocalSocketPath() string {
+	if path := strings.TrimSpace(os.Getenv("JIJM_LOCAL_SOCKET")); path != "" {
+		return path
+	}
+	if path := SettingsPath(); path != "" {
+		return filepath.Join(filepath.Dir(path), "host.sock")
+	}
+	return ""
+}
+
+// LocalEndpointPath is the discovery file naming the local socket and the
+// document identity its GUI must adopt. JIJM_LOCAL_ENDPOINT overrides it.
+func LocalEndpointPath() string {
+	if path := strings.TrimSpace(os.Getenv("JIJM_LOCAL_ENDPOINT")); path != "" {
+		return path
+	}
+	if path := SettingsPath(); path != "" {
+		return filepath.Join(filepath.Dir(path), "host.local.json")
+	}
+	return ""
+}
+
 func WorkflowDir() (string, error) {
 	return workflowDirForDocs(LocalDocsDir())
 }
