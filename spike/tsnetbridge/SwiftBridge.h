@@ -17,3 +17,7 @@ static inline int jijm_ts_swift_connect(const char *host, int port,
 static inline int jijm_ts_swift_write(int id, const void *buffer, int count) {
     return jijm_ts_write(id, (void *)buffer, count);
 }
+
+static inline int jijm_ts_swift_preview_start(const char *host, int port, int *out_port) {
+    return jijm_ts_preview_start((char *)host, port, out_port);
+}

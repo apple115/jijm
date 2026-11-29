@@ -63,6 +63,9 @@ targets:
           - CFBundleURLName: dev.jijm.mobile.pair
             CFBundleURLSchemes:
               - jijm
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
+          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.jijm.mobile

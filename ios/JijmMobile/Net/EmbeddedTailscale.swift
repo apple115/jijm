@@ -233,4 +233,35 @@ final class EmbeddedTailscaleTransport: JijmTransport, @unchecked Sendable {
         }
     }
 }
+
+final class EmbeddedTailscalePreviewBridge: @unchecked Sendable {
+    let localPort: Int
+    private let lock = NSLock()
+    private var id: Int32?
+
+    init(host: String, port: Int) throws {
+        var outPort: Int32 = 0
+        let handle = jijm_ts_swift_preview_start(host, Int32(port), &outPort)
+        guard handle > 0, outPort > 0 else {
+            throw HostPreviewError.requestFailed(BridgeStrings.errorMessage())
+        }
+        self.id = handle
+        self.localPort = Int(outPort)
+    }
+
+    deinit { close() }
+
+    func close() {
+        let handle = lock.withLock {
+            let current = id
+            id = nil
+            return current
+        }
+        if let handle {
+            DispatchQueue.global(qos: .userInitiated).async {
+                jijm_ts_preview_stop(handle)
+            }
+        }
+    }
+}
 #endif

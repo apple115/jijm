@@ -20,6 +20,8 @@ for sym in \
   jijm_ts_read \
   jijm_ts_write \
   jijm_ts_close_conn \
+  jijm_ts_preview_start \
+  jijm_ts_preview_stop \
   jijm_ts_stop \
   jijm_ts_errmsg \
   jijm_ts_free; do

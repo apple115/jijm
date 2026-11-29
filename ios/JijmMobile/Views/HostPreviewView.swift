@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 extension View {
@@ -96,9 +97,21 @@ struct HostPreviewView: View {
     @Environment(\.dismiss) private var dismiss
     let target: HostPreviewTarget
     let client: (any JijmClientProtocol)?
-    @State private var proxy: HostPreviewProxy?
+    @State private var session: HostPreviewSession?
     @State private var error: String?
     @State private var attempt = 0
+    @State private var reloadToken = 0
+
+    private var formattedTitle: String {
+        if let session {
+            let host = session.displayHost.contains(":") && !session.displayHost.hasPrefix("[")
+                ? "[\(session.displayHost)]"
+                : session.displayHost
+            return "\(host):\(session.port)"
+        }
+        let host = target.host == "::1" ? "[::1]" : target.host
+        return "\(host):\(target.port)"
+    }
 
     var body: some View {
         NavigationStack {
@@ -110,55 +123,75 @@ struct HostPreviewView: View {
                         Text(error)
                     } actions: {
                         Button("重试") {
-                            proxy?.stop()
-                            proxy = nil
+                            session?.stop()
+                            session = nil
                             self.error = nil
                             attempt += 1
                         }
                     }
-                } else if proxy != nil {
-                    PreviewWebView(url: target.url) { error in
-                        self.error = error.localizedDescription
+                } else if let session {
+                    PreviewWebView(url: session.url, reloadToken: reloadToken) { errorMessage in
+                        session.stop()
+                        self.session = nil
+                        self.error = errorMessage
                     }
                 } else {
                     ProgressView("正在连接宿主机…")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(Text(verbatim: "\(target.host == "::1" ? "[::1]" : target.host):\(target.port)"))
+            .navigationTitle(Text(verbatim: formattedTitle))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                         .accessibilityIdentifier("hostPreview.close")
                 }
+                if let session {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button {
+                            reloadToken += 1
+                        } label: {
+                            Label("刷新", systemImage: "arrow.clockwise")
+                        }
+                        .accessibilityIdentifier("hostPreview.reload")
+
+                        Button {
+                            UIApplication.shared.open(session.externalURL)
+                        } label: {
+                            Label("在 Safari 中打开", systemImage: "safari")
+                        }
+                        .accessibilityIdentifier("hostPreview.openSafari")
+                    }
+                }
             }
         }
         .task(id: attempt) {
             do {
-                let started = try await HostPreviewProxy.start(target: target, client: client)
+                let resolved = try await HostPreviewResolver.open(target: target, client: client)
                 if Task.isCancelled {
-                    started.stop()
+                    resolved.stop()
                 } else {
-                    proxy = started
+                    session = resolved
                 }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
         .onDisappear {
-            proxy?.stop()
-            proxy = nil
+            session?.stop()
+            session = nil
         }
     }
 }
 
 private struct PreviewWebView: UIViewRepresentable {
     let url: URL
-    var onError: (Error) -> Void
+    let reloadToken: Int
+    var onError: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onError: onError)
+        Coordinator(url: url, reloadToken: reloadToken, onError: onError)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -172,13 +205,22 @@ private struct PreviewWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.url = url
         context.coordinator.onError = onError
+        if context.coordinator.lastReloadToken != reloadToken {
+            context.coordinator.lastReloadToken = reloadToken
+            webView.reload()
+        }
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-        var onError: (Error) -> Void
+        var url: URL
+        var lastReloadToken: Int
+        var onError: (String) -> Void
 
-        init(onError: @escaping (Error) -> Void) {
+        init(url: URL, reloadToken: Int, onError: @escaping (String) -> Void) {
+            self.url = url
+            self.lastReloadToken = reloadToken
             self.onError = onError
         }
 
@@ -192,11 +234,27 @@ private struct PreviewWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            if (error as? URLError)?.code != .cancelled { onError(error) }
-        }
-
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            if (error as? URLError)?.code != .cancelled { onError(error) }
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled {
+                return
+            }
+            if nsError.domain == "WebKitErrorDomain", nsError.code == 102 {
+                return
+            }
+            if nsError.domain == NSURLErrorDomain {
+                switch nsError.code {
+                case NSURLErrorCannotConnectToHost,
+                     NSURLErrorTimedOut,
+                     NSURLErrorNetworkConnectionLost,
+                     NSURLErrorNotConnectedToInternet,
+                     NSURLErrorCannotFindHost:
+                    onError("\(error.localizedDescription)\n(\(url.absoluteString))\n请确认手机已开启 Tailscale，且宿主机防火墙放行了 Tailscale 网卡。")
+                    return
+                default:
+                    break
+                }
+            }
+            onError(error.localizedDescription)
         }
     }
 }

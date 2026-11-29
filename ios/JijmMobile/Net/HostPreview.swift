@@ -1,5 +1,4 @@
 import Foundation
-import Network
 
 struct HostPreviewTarget: Sendable {
     let url: URL
@@ -26,294 +25,161 @@ struct HostPreviewTarget: Sendable {
         self.port = port
     }
 
-    static func makeListener(host: String, port: NWEndpoint.Port) throws -> NWListener {
-        let parameters = NWParameters.tcp
-        parameters.requiredInterfaceType = .loopback
-        if host == "localhost" {
-            return try NWListener(using: parameters, on: port)
+    func applying(origin: String) -> URL? {
+        guard let originComponents = URLComponents(string: origin),
+              let scheme = originComponents.scheme, !scheme.isEmpty,
+              let encodedHost = originComponents.encodedHost, !encodedHost.isEmpty,
+              var targetComponents = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return nil
         }
-        parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host), port: port)
-        return try NWListener(using: parameters)
-    }
-
-    static func isLoopbackPeer(_ endpoint: NWEndpoint) -> Bool {
-        guard case .hostPort(let host, _) = endpoint else { return false }
-        switch host {
-        case .ipv4(let address): return address.isLoopback
-        case .ipv6(let address): return address.isLoopback
-        case .name: return false
-        @unknown default: return false
-        }
-    }
-
-    func hello(pairing: JijmPairing, nonce: String) throws -> Data {
-        let version = JijmProtocol.version
-        let proof = JijmCrypto.hmacSHA256(key: pairing.psk, parts: [
-            "jijm-tunnel-hello/1", String(version), pairing.deviceID, nonce, host, String(port),
-        ])
-        let payload: [String: JSONValue] = [
-            "t": .string("hello"),
-            "v": .int(version),
-            "device_id": .string(pairing.deviceID),
-            "c_nonce": .string(nonce),
-            "proof": .string(proof.base64URLEncodedString),
-            "tunnel": .object(["host": .string(host), "port": .int(Int(port))]),
-        ]
-        return try JSONEncoder().encode(payload)
+        targetComponents.scheme = scheme
+        targetComponents.encodedHost = encodedHost
+        targetComponents.port = originComponents.port
+        return targetComponents.url
     }
 }
 
-enum HostPreviewError: LocalizedError {
+enum HostPreviewError: LocalizedError, Equatable {
     case hostOffline
-    case directUnavailable
-    case handshakeFailed
+    case hostOutdated
+    case noPreviewAddress
     case targetUnavailable
-    case localPortUnavailable(UInt16)
+    case requestFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .hostOffline: return "请先连接这个对话或终端的宿主机。"
-        case .directUnavailable: return "预览需要直连宿主机。请检查局域网或 Tailscale 连接。"
-        case .handshakeFailed: return "宿主机未能建立预览连接。请检查桌面 jijm 是否需要更新。"
-        case .targetUnavailable: return "宿主机打不开这个端口。请确认网页服务仍在运行。"
-        case .localPortUnavailable(let port): return "此设备无法监听端口 \(port)，请检查端口是否已被占用。"
+        case .hostOffline:
+            return "请先连接这个对话或终端的宿主机。"
+        case .hostOutdated:
+            return "宿主机版本较旧，尚未支持 Tailscale 直连预览。请先更新宿主机上的 jijm / jijm-host。"
+        case .noPreviewAddress:
+            return "宿主机没有可用的 Tailscale 或局域网地址，无法建立直连预览。"
+        case .targetUnavailable:
+            return "宿主机打不开这个端口。请确认网页服务仍在运行。"
+        case .requestFailed(let message):
+            return message.isEmpty ? "无法打开宿主机预览。" : message
         }
     }
 }
 
-private struct HostPreviewRoute: Sendable {
-    let pairing: JijmPairing
-    let address: String
-    let port: UInt16
-    var embedded = false
+final class HostPreviewSession: @unchecked Sendable {
+    let url: URL
+    let externalURL: URL
+    let displayHost: String
+    let port: Int
+    let isTailscale: Bool
 
-    static func open(
-        _ target: HostPreviewTarget,
-        client: (any JijmClientProtocol)?
-    ) async throws -> (Self, HostPreviewStream) {
-        guard let client, await client.currentState().isReady,
-              let pairing = await client.currentPairing(),
-              let port = UInt16(exactly: pairing.port) else { throw HostPreviewError.hostOffline }
-        var candidates = JijmClient.candidateHosts(from: pairing.hosts, includeLoopback: false)
-        let path = await client.currentConnectionPath()
-        #if JIJM_EMBEDDED_TS
-        if case .embeddedTailscale(let address, _) = path {
-            let route = Self(pairing: pairing, address: address, port: port, embedded: true)
-            do {
-                return (route, try await route.open(target))
-            } catch let error as HostPreviewError {
-                throw error
-            } catch {
-                try Task.checkCancellation()
-            }
-        }
-        #endif
-        if case .direct(let address, _) = path {
-            candidates.removeAll { $0 == address }
-            candidates.insert(address, at: 0)
-        }
-        for address in candidates {
-            try Task.checkCancellation()
-            let route = Self(pairing: pairing, address: address, port: port)
-            do {
-                return (route, try await route.open(target))
-            } catch let error as HostPreviewError {
-                throw error
-            } catch {
-                try Task.checkCancellation()
-            }
-        }
-        throw HostPreviewError.directUnavailable
+    private let lock = NSLock()
+    private var onStop: (@Sendable () -> Void)?
+
+    init(
+        url: URL,
+        externalURL: URL,
+        displayHost: String,
+        port: Int,
+        isTailscale: Bool,
+        onStop: (@Sendable () -> Void)? = nil
+    ) {
+        self.url = url
+        self.externalURL = externalURL
+        self.displayHost = displayHost
+        self.port = port
+        self.isTailscale = isTailscale
+        self.onStop = onStop
     }
 
-    func open(_ target: HostPreviewTarget) async throws -> HostPreviewStream {
-        let transport: any JijmTransport
-        #if JIJM_EMBEDDED_TS
-        if embedded {
-            transport = EmbeddedTailscaleTransport(host: address, port: port, fingerprint: pairing.certFingerprint)
-        } else {
-            transport = try QUICTransport(host: address, port: port, certFingerprint: pairing.certFingerprint)
-        }
-        #else
-        transport = try QUICTransport(host: address, port: port, certFingerprint: pairing.certFingerprint)
-        #endif
-        return try await withTaskCancellationHandler {
-            do {
-                try Task.checkCancellation()
-                let chunks: AsyncThrowingStream<Data, Error>
-                if let native = transport as? QUICTransport {
-                    try await native.connectSocket(timeout: 3)
-                    chunks = AsyncThrowingStream(unfolding: { try await native.receiveBytes() })
-                } else {
-                    try await transport.connect(timeout: 3)
-                    chunks = transport.chunks
-                }
-                let stream = HostPreviewStream(transport: transport, reader: JijmByteReader(chunks: chunks))
-                let hello = try target.hello(pairing: pairing, nonce: JijmCrypto.randomBytes(32).base64URLEncodedString)
-                try await transport.sendLine(hello)
-                try await stream.readAck()
-                return stream
-            } catch {
-                transport.close()
-                throw error
-            }
-        } onCancel: {
-            transport.close()
-        }
-    }
-}
-
-private struct HostPreviewStream: Sendable {
-    let transport: any JijmTransport
-    let reader: JijmByteReader
-
-    func readAck() async throws {
-        struct Ack: Decodable {
-            let t: String
-            let ok: Bool
-        }
-        let ack: Ack
-        do {
-            ack = try await withThrowingTaskGroup(of: Ack.self) { group in
-                group.addTask {
-                    let line = try await reader.readLine()
-                    return try JSONDecoder().decode(Ack.self, from: line)
-                }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(12))
-                    transport.close()
-                    throw HostPreviewError.handshakeFailed
-                }
-                defer { group.cancelAll() }
-                guard let ack = try await group.next() else { throw HostPreviewError.handshakeFailed }
-                return ack
-            }
-        } catch {
-            try Task.checkCancellation()
-            throw HostPreviewError.handshakeFailed
-        }
-        guard ack.t == "tunnel" else { throw HostPreviewError.handshakeFailed }
-        guard ack.ok else { throw HostPreviewError.targetUnavailable }
-    }
-
-    func bridge(_ browser: NWConnection) async {
-        await withTaskCancellationHandler {
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask {
-                    do {
-                        while let bytes = try await browser.receiveBytes() {
-                            try await transport.sendFrame(bytes)
-                        }
-                    } catch {}
-                }
-                group.addTask {
-                    do {
-                        while let bytes = try await reader.readChunk() {
-                            try await browser.sendBytes(bytes)
-                        }
-                    } catch {}
-                }
-                await group.next()
-                browser.cancel()
-                transport.close()
-                group.cancelAll()
-            }
-        } onCancel: {
-            browser.cancel()
-            transport.close()
-        }
-    }
-}
-
-@MainActor
-final class HostPreviewProxy {
-    private let target: HostPreviewTarget
-    private let route: HostPreviewRoute
-    private var firstStream: HostPreviewStream?
-    private var listener: NWListener?
-    private var connections: [UUID: Task<Void, Never>] = [:]
-
-    private init(target: HostPreviewTarget, route: HostPreviewRoute, firstStream: HostPreviewStream) {
-        self.target = target
-        self.route = route
-        self.firstStream = firstStream
-    }
-
-    static func start(target: HostPreviewTarget, client: (any JijmClientProtocol)?) async throws -> HostPreviewProxy {
-        let (route, stream) = try await HostPreviewRoute.open(target, client: client)
-        let proxy = HostPreviewProxy(target: target, route: route, firstStream: stream)
-        do {
-            try Task.checkCancellation()
-            try await proxy.listen()
-            return proxy
-        } catch {
-            proxy.stop()
-            throw error
-        }
-    }
+    deinit { stop() }
 
     func stop() {
-        listener?.cancel()
-        listener = nil
-        firstStream?.transport.close()
-        firstStream = nil
-        connections.values.forEach { $0.cancel() }
-        connections.removeAll()
+        let stopAction = lock.withLock {
+            let current = onStop
+            onStop = nil
+            return current
+        }
+        stopAction?()
     }
+}
 
-    private func listen() async throws {
-        let listener: NWListener
+enum HostPreviewResolver {
+    static func open(
+        target: HostPreviewTarget,
+        client: (any JijmClientProtocol)?
+    ) async throws -> HostPreviewSession {
+        guard let client, await client.currentState().isReady else {
+            throw HostPreviewError.hostOffline
+        }
+        let reply: PreviewOpenPayload
         do {
-            listener = try HostPreviewTarget.makeListener(host: target.host, port: NWEndpoint.Port(integerLiteral: target.port))
+            reply = try await client.openPreview(host: target.host, port: Int(target.port))
+        } catch let error as JijmClientError {
+            switch error.code {
+            case "target_unavailable":
+                throw HostPreviewError.targetUnavailable
+            case "no_preview_address":
+                throw HostPreviewError.noPreviewAddress
+            case "unsupported":
+                throw HostPreviewError.hostOutdated
+            case "bad_request" where (error.message ?? "").localizedCaseInsensitiveContains("unknown method"):
+                throw HostPreviewError.hostOutdated
+            case "not_connected", "disconnected":
+                throw HostPreviewError.hostOffline
+            default:
+                throw HostPreviewError.requestFailed(error.message ?? error.code)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            throw HostPreviewError.localPortUnavailable(target.port)
+            throw HostPreviewError.requestFailed(error.localizedDescription)
         }
-        self.listener = listener
-        let (states, events) = AsyncStream.makeStream(of: NWListener.State.self)
-        listener.stateUpdateHandler = { events.yield($0) }
-        listener.newConnectionHandler = { [weak self] connection in
-            Task { @MainActor in
-                guard let self else { connection.cancel(); return }
-                self.accept(connection)
-            }
-        }
-        listener.start(queue: .main)
-        defer {
-            listener.stateUpdateHandler = nil
-            events.finish()
-        }
-        for await state in states {
-            switch state {
-            case .ready: return
-            case .failed, .waiting: throw HostPreviewError.localPortUnavailable(target.port)
-            case .cancelled: throw CancellationError()
-            default: break
-            }
-        }
-        throw CancellationError()
-    }
 
-    private func accept(_ connection: NWConnection) {
-        guard listener != nil, connections.count < 16, HostPreviewTarget.isLoopbackPeer(connection.endpoint) else {
-            connection.cancel()
-            return
+        guard let remoteURL = target.applying(origin: reply.url) else {
+            throw HostPreviewError.requestFailed("宿主机返回了无效的预览地址")
         }
-        let id = UUID()
-        let stream = firstStream
-        firstStream = nil
-        connections[id] = Task { [weak self, route, target] in
-            defer {
-                connection.cancel()
-                self?.connections.removeValue(forKey: id)
+        let displayHost = reply.host.isEmpty ? (remoteURL.host(percentEncoded: false) ?? target.host) : reply.host
+        let port = reply.port > 0 ? reply.port : Int(target.port)
+        let isTailscale = reply.tailscale ?? false
+
+        #if JIJM_EMBEDDED_TS
+        if case .embeddedTailscale = await client.currentConnectionPath() {
+            let bridge: EmbeddedTailscalePreviewBridge = try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        let created = try EmbeddedTailscalePreviewBridge(host: displayHost, port: port)
+                        continuation.resume(returning: created)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
             }
-            do {
-                let tunnel: HostPreviewStream
-                if let stream { tunnel = stream } else { tunnel = try await route.open(target) }
-                connection.start(queue: .main)
-                await tunnel.bridge(connection)
-            } catch {
-                stream?.transport.close()
+            if Task.isCancelled {
+                bridge.close()
+                throw CancellationError()
             }
+            guard let webViewURL = target.applying(origin: "http://127.0.0.1:\(bridge.localPort)") else {
+                bridge.close()
+                throw HostPreviewError.requestFailed("无法构造内嵌 Tailscale 本地预览地址")
+            }
+            ConnectionLog.shared.info(
+                "preview open ok (embedded ts) target=\(target.host):\(target.port) remote=\(reply.url) local_port=\(bridge.localPort)"
+            )
+            return HostPreviewSession(
+                url: webViewURL,
+                externalURL: remoteURL,
+                displayHost: displayHost,
+                port: port,
+                isTailscale: isTailscale,
+                onStop: { bridge.close() }
+            )
         }
+        #endif
+
+        ConnectionLog.shared.info("preview open ok target=\(target.host):\(target.port) url=\(reply.url) tailscale=\(isTailscale)")
+        return HostPreviewSession(
+            url: remoteURL,
+            externalURL: remoteURL,
+            displayHost: displayHost,
+            port: port,
+            isTailscale: isTailscale
+        )
     }
 }

@@ -70,6 +70,7 @@ struct RequestMessage: Encodable, Sendable {
     let id: Int
     let method: String
     let params: [String: JSONValue]?
+    let trace: String
 }
 
 struct RPCErrorBody: Codable, Equatable, Sendable {
@@ -2237,4 +2238,11 @@ struct BotRenamePayload: Codable, Equatable, Sendable {
         chatID = try container.decodeIfPresent(String.self, forKey: .chatID) ?? ""
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
     }
+}
+
+struct PreviewOpenPayload: Codable, Equatable, Sendable {
+    let url: String
+    let host: String
+    let port: Int
+    let tailscale: Bool?
 }

@@ -29,6 +29,7 @@ type startManager struct {
 	stopping bool
 	ctx      context.Context
 	conns    map[C.int]*tsnetbridge.Stream
+	previews map[C.int]*tsnetbridge.PreviewProxy
 	nextID   C.int
 	loginURL string
 	cancel   context.CancelFunc
@@ -124,12 +125,17 @@ func (m *startManager) stop() {
 	m.node = nil
 	streams := m.conns
 	m.conns = nil
+	previews := m.previews
+	m.previews = nil
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	for _, stream := range streams {
 		_ = stream.Close()
+	}
+	for _, proxy := range previews {
+		_ = proxy.Close()
 	}
 	if n != nil {
 		_ = n.Close()
@@ -168,6 +174,36 @@ func (m *startManager) dial(host string, port int, fingerprint, alpn string, tim
 	m.conns[id] = stream
 	m.mu.Unlock()
 	return id
+}
+
+func (m *startManager) startPreview(host string, port int) (C.int, C.int) {
+	m.mu.Lock()
+	n, gen := m.node, m.gen
+	m.mu.Unlock()
+	if n == nil {
+		setErr(errors.New("jijm_ts_preview_start: node is not started"))
+		return -1, 0
+	}
+	proxy, err := n.StartPreviewProxy(host, port)
+	if err != nil {
+		setErr(err)
+		return -1, 0
+	}
+	m.mu.Lock()
+	if gen != m.gen {
+		m.mu.Unlock()
+		_ = proxy.Close()
+		setErr(context.Canceled)
+		return -1, 0
+	}
+	if m.previews == nil {
+		m.previews = make(map[C.int]*tsnetbridge.PreviewProxy)
+	}
+	m.nextID++
+	id := m.nextID
+	m.previews[id] = proxy
+	m.mu.Unlock()
+	return id, C.int(proxy.Port())
 }
 
 func recordErr(message string) {
@@ -285,6 +321,30 @@ func jijm_ts_close_conn(id C.int) {
 	mgr.mu.Unlock()
 	if stream != nil {
 		_ = stream.Close()
+	}
+}
+
+//export jijm_ts_preview_start
+func jijm_ts_preview_start(host *C.char, port C.int, outPort *C.int) C.int {
+	if host == nil || outPort == nil {
+		return setErr(errors.New("jijm_ts_preview_start: nil argument"))
+	}
+	id, localPort := mgr.startPreview(C.GoString(host), int(port))
+	if id <= 0 {
+		return -1
+	}
+	*outPort = localPort
+	return id
+}
+
+//export jijm_ts_preview_stop
+func jijm_ts_preview_stop(id C.int) {
+	mgr.mu.Lock()
+	proxy := mgr.previews[id]
+	delete(mgr.previews, id)
+	mgr.mu.Unlock()
+	if proxy != nil {
+		_ = proxy.Close()
 	}
 }
 
