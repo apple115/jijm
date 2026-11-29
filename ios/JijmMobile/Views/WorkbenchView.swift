@@ -83,9 +83,7 @@ struct WorkbenchView: View {
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .leadingEdgeBackGesture {
-            dismiss()
-        }
+        .jijmInteractiveBack()
         .onAppear {
             segment = model.workbenchSegment(for: chatID)
         }

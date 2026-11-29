@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Chrome
 
@@ -172,37 +173,220 @@ struct RunningTag: View {
 
 // MARK: - Navigation
 
-/// Pops the screen on a rightward drag that begins near the left screen edge.
-///
-/// SwiftUI turns the navigation controller's interactive-pop gesture off
-/// together with the system back button, and on iOS 26 the system edge-pan no
-/// longer recognizes synthetic drags reliably. This explicit leading-edge
-/// gesture is attached simultaneously so the thread keeps its own scrolling
-/// and buttons; it only reacts to drags that start within 24pt of the left
-/// edge and are predominantly horizontal.
-private struct LeadingEdgeBackGestureModifier: ViewModifier {
+/// Drives a UIKit pop with an edge-limited pan. The same navigation stack
+/// remains in charge of both pages and only removes a route on completion.
+private struct InteractiveBackBridge: UIViewControllerRepresentable {
     let isEnabled: Bool
-    let action: () -> Void
 
-    func body(content: Content) -> some View {
-        content.simultaneousGesture(
-            DragGesture(minimumDistance: 12, coordinateSpace: .local)
-                .onEnded { value in
-                    guard isEnabled else { return }
-                    guard value.startLocation.x <= 24 else { return }
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    guard dx > 90, abs(dy) <= dx * 0.6 else { return }
-                    action()
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.isEnabled = isEnabled
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.isEnabled = isEnabled
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.detachPan()
+    }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate, UINavigationControllerDelegate {
+        var isEnabled = true
+        private weak var host: UINavigationController?
+        private weak var originalDelegate: (any UINavigationControllerDelegate)?
+        private var interaction: UIPercentDrivenInteractiveTransition?
+        private var nativeEdgeWasEnabled = false
+        private lazy var pan: UIPanGestureRecognizer = {
+            let gesture = UIPanGestureRecognizer(target: self, action: #selector(dragged))
+            gesture.maximumNumberOfTouches = 1
+            gesture.delegate = self
+            return gesture
+        }()
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let navigationController,
+                  navigationController.viewControllers.count > 1,
+                  ownsTopScreen(in: navigationController),
+                  host == nil else { return }
+            host = navigationController
+            let nativeEdge = navigationController.interactivePopGestureRecognizer
+            nativeEdgeWasEnabled = nativeEdge?.isEnabled ?? false
+            nativeEdge?.isEnabled = false
+            navigationController.view.addGestureRecognizer(pan)
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            detachPan()
+        }
+
+        func detachPan() {
+            guard let host else { return }
+            host.view.removeGestureRecognizer(pan)
+            if ownsTopScreen(in: host) || host.viewControllers.count <= 1 {
+                host.interactivePopGestureRecognizer?.isEnabled = nativeEdgeWasEnabled
+            }
+            self.host = nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard isEnabled, let host, let view = gestureRecognizer.view else { return false }
+            let x = touch.location(in: view).x
+            return direction(in: host) == 1 ? x <= 24 : x >= view.bounds.width - 24
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard isEnabled, let host, host.viewControllers.count > 1,
+                  host.transitionCoordinator == nil, host.presentedViewController == nil,
+                  interaction == nil, ownsTopScreen(in: host)
+            else { return false }
+            let velocity = pan.velocity(in: host.view)
+            return velocity.x * direction(in: host) > abs(velocity.y)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other is UIPanGestureRecognizer
+        }
+
+        @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
+            guard let host else { return }
+            let sign = direction(in: host)
+            let width = max(host.view.bounds.width, 1)
+            let distance = gesture.translation(in: host.view).x * sign
+            let progress = min(max(distance / width, 0), 1)
+            switch gesture.state {
+            case .began:
+                let driver = UIPercentDrivenInteractiveTransition()
+                driver.completionCurve = .easeOut
+                interaction = driver
+                originalDelegate = host.delegate
+                host.delegate = self
+                if host.popViewController(animated: true) == nil {
+                    restoreNavigationDelegate(on: host)
                 }
-        )
+            case .changed:
+                interaction?.update(progress)
+            case .ended:
+                let speed = gesture.velocity(in: host.view).x * sign
+                if speed > -600 && (progress >= 0.46 || (progress >= 0.07 && speed > 600)) {
+                    interaction?.finish()
+                } else {
+                    interaction?.cancel()
+                }
+            case .cancelled, .failed:
+                interaction?.cancel()
+            default:
+                break
+            }
+        }
+
+        private func ownsTopScreen(in navigationController: UINavigationController) -> Bool {
+            guard let top = navigationController.topViewController else { return false }
+            var ancestor = parent
+            while let controller = ancestor {
+                if controller === top { return true }
+                ancestor = controller.parent
+            }
+            return false
+        }
+
+        private func direction(in navigationController: UINavigationController) -> CGFloat {
+            navigationController.view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+        }
+
+        private func restoreNavigationDelegate(on navigationController: UINavigationController) {
+            if navigationController.delegate === self { navigationController.delegate = originalDelegate }
+            originalDelegate = nil
+            interaction = nil
+        }
+
+        func navigationController(_ navigationController: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
+                                  from fromVC: UIViewController, to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
+            guard operation == .pop, interaction != nil else {
+                return originalDelegate?.navigationController?(navigationController, animationControllerFor: operation, from: fromVC, to: toVC)
+            }
+            return BackSlideAnimator(direction: direction(in: navigationController)) { [weak navigationController] in
+                guard let navigationController else { return }
+                self.restoreNavigationDelegate(on: navigationController)
+            }
+        }
+
+        func navigationController(_ navigationController: UINavigationController,
+                                  interactionControllerFor animationController: any UIViewControllerAnimatedTransitioning) -> (any UIViewControllerInteractiveTransitioning)? {
+            if animationController is BackSlideAnimator { return interaction }
+            return originalDelegate?.navigationController?(navigationController, interactionControllerFor: animationController)
+        }
+
+        override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || originalDelegate?.responds(to: selector) == true
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? {
+            if originalDelegate?.responds(to: selector) == true { return originalDelegate }
+            return super.forwardingTarget(for: selector)
+        }
+    }
+}
+
+private final class BackSlideAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    let direction: CGFloat
+    let finished: () -> Void
+
+    init(direction: CGFloat, finished: @escaping () -> Void) {
+        self.direction = direction
+        self.finished = finished
+    }
+
+    func transitionDuration(using transitionContext: (any UIViewControllerContextTransitioning)?) -> TimeInterval {
+        0.32
+    }
+
+    func animateTransition(using context: any UIViewControllerContextTransitioning) {
+        guard let departing = context.view(forKey: .from),
+              let returning = context.view(forKey: .to),
+              let destination = context.viewController(forKey: .to) else {
+            context.completeTransition(false)
+            finished()
+            return
+        }
+        let container = context.containerView
+        let distance = container.bounds.width * direction
+        returning.frame = context.finalFrame(for: destination)
+        returning.transform = CGAffineTransform(translationX: -distance * 0.28, y: 0)
+        container.insertSubview(returning, belowSubview: departing)
+        UIView.animate(withDuration: transitionDuration(using: context), delay: 0, options: .curveLinear) {
+            returning.transform = .identity
+            departing.transform = CGAffineTransform(translationX: distance, y: 0)
+        } completion: { _ in
+            let cancelled = context.transitionWasCancelled
+            if cancelled { returning.removeFromSuperview() }
+            departing.transform = .identity
+            returning.transform = .identity
+            context.completeTransition(!cancelled)
+            self.finished()
+            if cancelled {
+                UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            }
+        }
     }
 }
 
 extension View {
-    /// See `LeadingEdgeBackGestureModifier`.
-    func leadingEdgeBackGesture(isEnabled: Bool = true, perform action: @escaping () -> Void) -> some View {
-        modifier(LeadingEdgeBackGestureModifier(isEnabled: isEnabled, action: action))
+    func jijmInteractiveBack(isEnabled: Bool = true) -> some View {
+        background {
+            InteractiveBackBridge(isEnabled: isEnabled)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -409,10 +593,51 @@ struct ToolHostBar: View {
 }
 
 extension View {
-    func jijmFloatingSurface<S: Shape>(in shape: S) -> some View {
-        background(Theme.field, in: shape)
-            .overlay { shape.stroke(Theme.line, lineWidth: 0.5) }
-            .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
+    @ViewBuilder
+    func jijmFloatingSurface<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular.interactive(interactive), in: shape)
+        } else {
+            background(Theme.field, in: shape)
+                .overlay { shape.stroke(Theme.line, lineWidth: 0.5).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
+        }
+    }
+
+    @ViewBuilder
+    func jijmGlassGroup() -> some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) { self }
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func jijmBottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectStyle(.soft, for: .bottom)
+                .safeAreaBar(edge: .bottom, spacing: 0, content: bar)
+        } else {
+            safeAreaInset(edge: .bottom, spacing: 0, content: bar)
+        }
+    }
+
+    @ViewBuilder
+    func jijmThreadScrollEdges(top: CGFloat, bottom: CGFloat, enabled: Bool = true) -> some View {
+        if #available(iOS 26.0, *), enabled {
+            // Match the existing overlap with the sibling header and composer.
+            scrollEdgeEffectStyle(.soft, for: .vertical)
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    Color.clear.frame(height: top).allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    Color.clear.frame(height: bottom).allowsHitTesting(false).accessibilityHidden(true)
+                }
+        } else {
+            contentMargins(.top, top, for: .scrollContent)
+                .contentMargins(.bottom, bottom, for: .scrollContent)
+        }
     }
 }
 
@@ -445,7 +670,7 @@ struct ComposerStopPill: View {
         .font(.footnote.weight(.medium))
         .padding(.horizontal, 11)
         .frame(minHeight: 44)
-        .jijmFloatingSurface(in: Capsule())
+        .jijmFloatingSurface(in: Capsule(), interactive: true)
         .contentShape(Capsule())
         .gesture(
             LongPressGesture(minimumDuration: 0.8, maximumDistance: 16)
@@ -568,17 +793,23 @@ struct ChatEngineGlyph: View {
 }
 
 extension View {
+    @ViewBuilder
     func jijmThreadChromeSurface<S: InsettableShape>(
         in shape: S,
         fillOpacity: Double = 0.65,
-        shadowOpacity: Double = 0.12
+        shadowOpacity: Double = 0.12,
+        interactive: Bool = false
     ) -> some View {
-        background {
-            shape.fill(.ultraThinMaterial)
-                .overlay { shape.fill(Theme.field.opacity(fillOpacity)) }
-                .overlay { shape.strokeBorder(Theme.line, lineWidth: 0.5) }
-                .shadow(color: .black.opacity(shadowOpacity), radius: 6, y: 3)
-                .allowsHitTesting(false)
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular.interactive(interactive), in: shape)
+        } else {
+            background {
+                shape.fill(.ultraThinMaterial)
+                    .overlay { shape.fill(Theme.field.opacity(fillOpacity)) }
+                    .overlay { shape.strokeBorder(Theme.line, lineWidth: 0.5) }
+                    .shadow(color: .black.opacity(shadowOpacity), radius: 6, y: 3)
+                    .allowsHitTesting(false)
+            }
         }
     }
 }

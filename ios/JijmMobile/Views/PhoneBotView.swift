@@ -153,9 +153,7 @@ struct PhoneBotView: View {
                 recentlyEditedDraft = false
             }
         }
-        .leadingEdgeBackGesture {
-            onBack()
-        }
+        .jijmInteractiveBack()
         .toolbar(.hidden, for: .navigationBar)
         .chatLinks(
             chatID: botChatID ?? "",
@@ -258,7 +256,7 @@ struct PhoneBotView: View {
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(Theme.muted)
                     .frame(width: 44, height: 44)
-                    .jijmThreadChromeSurface(in: Circle(), fillOpacity: 0.44, shadowOpacity: 0.075)
+                    .jijmThreadChromeSurface(in: Circle(), fillOpacity: 0.44, shadowOpacity: 0.075, interactive: true)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -291,9 +289,7 @@ struct PhoneBotView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Theme.field, in: Capsule())
-                .overlay { Capsule().strokeBorder(Theme.line, lineWidth: 0.5) }
-                .shadow(color: .black.opacity(0.075), radius: 5, y: 3)
+                .jijmThreadChromeSurface(in: Capsule(), fillOpacity: 1, shadowOpacity: 0.075)
             }
             .frame(maxWidth: .infinity)
 
@@ -305,7 +301,7 @@ struct PhoneBotView: View {
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Theme.muted)
                     .frame(width: 44, height: 44)
-                    .jijmThreadChromeSurface(in: Circle(), fillOpacity: 0.44, shadowOpacity: 0.075)
+                    .jijmThreadChromeSurface(in: Circle(), fillOpacity: 0.44, shadowOpacity: 0.075, interactive: true)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -314,17 +310,20 @@ struct PhoneBotView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
+        .jijmGlassGroup()
         .background {
-            Rectangle().fill(.ultraThinMaterial)
-                .opacity(0.28)
-                .mask {
-                    LinearGradient(stops: [
-                        .init(color: .black.opacity(0.70), location: 0),
-                        .init(color: .black, location: 0.38),
-                        .init(color: .clear, location: 1)
-                    ], startPoint: .top, endPoint: .bottom)
-                }
-                .allowsHitTesting(false)
+            if #unavailable(iOS 26.0) {
+                Rectangle().fill(.ultraThinMaterial)
+                    .opacity(0.28)
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .black.opacity(0.70), location: 0),
+                            .init(color: .black, location: 0.38),
+                            .init(color: .clear, location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -420,8 +419,7 @@ struct PhoneBotView: View {
                 .padding(.vertical, 12)
             }
             .defaultScrollAnchor(.bottom, for: .alignment)
-            .contentMargins(.top, Self.composerOverlap, for: .scrollContent)
-            .contentMargins(.bottom, Self.headerOverlap, for: .scrollContent)
+            .jijmThreadScrollEdges(top: Self.composerOverlap, bottom: Self.headerOverlap)
             .scaleEffect(x: 1, y: -1)
             .scrollDismissesKeyboard(.interactively)
             // A tap anywhere in the history (bubble or gap) means the person
@@ -641,7 +639,7 @@ struct PhoneBotView: View {
             }
             .messageCopyAction(text: text)
 
-            Spacer(minLength: 56)
+            Spacer(minLength: 28)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -725,14 +723,17 @@ struct PhoneBotView: View {
             .padding(.horizontal, 14)
             .padding(.top, 4)
             .padding(.bottom, 2)
+            .jijmGlassGroup()
         }
         .background {
-            Rectangle().fill(.ultraThinMaterial)
-                .opacity(0.28)
-                .mask {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                }
-                .allowsHitTesting(false)
+            if #unavailable(iOS 26.0) {
+                Rectangle().fill(.ultraThinMaterial)
+                    .opacity(0.28)
+                    .mask {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                    }
+                    .allowsHitTesting(false)
+            }
         }
         .alert("中断这次运行？", isPresented: $showStopConfirm) {
             Button("中断运行", role: .destructive) {

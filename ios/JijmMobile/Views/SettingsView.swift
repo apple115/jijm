@@ -48,9 +48,7 @@ struct SettingsView: View {
             }
         }
         .background(Theme.background.ignoresSafeArea())
-        .leadingEdgeBackGesture(isEnabled: onBack != nil) {
-            onBack?()
-        }
+        .jijmInteractiveBack(isEnabled: onBack != nil)
         .toolbar(.hidden, for: .navigationBar)
         .task {
             await refreshNotificationAuthorization()
