@@ -15,6 +15,7 @@ struct ChatsView: View {
     var onOpenProjectHistory: ((ChatFilter) -> Void)? = nil
 
     @State private var filter: ChatFilter = .bots
+    @State private var pageID = ChatFilter.bots.id
     @State private var searchText = ""
     private var showingHistory: Bool { projectHistory != nil }
     @State private var historyFilter = HistoryFilter.all
@@ -86,12 +87,16 @@ struct ChatsView: View {
         return result
     }
 
+    private var pagerFilters: [ChatFilter] {
+        [.bots] + displayedFilters.filter { $0.kind == .projects }
+    }
+
     private var effectiveFilter: ChatFilter {
         projectHistory ?? displayedFilters.first { $0.id == filter.id } ?? .bots
     }
 
-    private var visibleChats: [ChatSummary] {
-        model.visibleChats(searchText: searchText, filter: effectiveFilter).filter { chat in
+    private func visibleChats(for filter: ChatFilter) -> [ChatSummary] {
+        model.visibleChats(searchText: searchText, filter: filter).filter { chat in
             guard showingHistory else { return chat.archivedAt == 0 }
             switch displayedHistoryFilter {
             case .all: return true
@@ -101,13 +106,13 @@ struct ChatsView: View {
         }
     }
 
-    private var projectGroups: [ProjectGroup] {
-        var built = Self.group(visibleChats)
-        guard effectiveFilter.kind == .projects else { return built }
+    private func projectGroups(for filter: ChatFilter) -> [ProjectGroup] {
+        var built = Self.group(visibleChats(for: filter))
+        guard filter.kind == .projects else { return built }
 
         var existingIDs = Set(built.map(\.id))
         let candidateIDs: [String] = {
-            if let filteredProject = effectiveFilter.project, !filteredProject.isEmpty {
+            if let filteredProject = filter.project, !filteredProject.isEmpty {
                 return [filteredProject]
             }
             return allProjectIDs
@@ -140,18 +145,21 @@ struct ChatsView: View {
         model.visibleBots(searchText: searchText)
     }
 
-    private var showsBots: Bool {
-        effectiveFilter.kind == .bots && !visibleBots.isEmpty
+    private func showsBots(_ filter: ChatFilter) -> Bool {
+        filter.kind == .bots && !visibleBots.isEmpty
     }
 
-    private var showsChatRows: Bool {
-        effectiveFilter.kind != .bots
-    }
-
-    private var noListContent: Bool {
-        switch effectiveFilter.kind {
-        case .projects: return projectGroups.isEmpty
+    private func noListContent(for filter: ChatFilter) -> Bool {
+        switch filter.kind {
+        case .projects: return projectGroups(for: filter).isEmpty
         case .bots: return visibleBots.isEmpty
+        }
+    }
+
+    private func pageHasNoContent(_ filter: ChatFilter) -> Bool {
+        if filter.kind == .bots { return visibleBots.isEmpty }
+        return projectGroups(for: filter).allSatisfy { group in
+            group.chats.isEmpty && visibleTerminals(for: group).isEmpty
         }
     }
 
@@ -174,47 +182,20 @@ struct ChatsView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
+                historyList
+            } else {
+                pager
             }
-
-            ScrollView {
-                VStack(spacing: 0) {
-                    if showsBots {
-                        botSectionHeader
-                        botRows(visibleBots)
-                    }
-
-                    if showsChatRows {
-                        ForEach(projectGroups) { group in
-                            if showingHistory {
-                                ForEach(historyBuckets(group.chats), id: \.title) { bucket in
-                                    sectionTitle(bucket.title, count: bucket.chats.count)
-                                    chatRows(bucket.chats)
-                                }
-                            } else {
-                                sessionSections(group)
-                                projectTerminalRows(group)
-                            }
-                        }
-                    }
-
-                    if noListContent {
-                        emptyContent
-                    }
-                }
-                .padding(.bottom, 10)
-                .jijmDismissKeyboardOnBlankTap()
+        }
+        .onChange(of: pageID) { _, id in
+            guard let next = pagerFilters.first(where: { $0.id == id }),
+                  next.id != effectiveFilter.id else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                filter = next
             }
-            .mask {
-                if showingHistory && !reduceMotion {
-                    HistoryContentReveal(progress: historyReveal)
-                } else {
-                    Rectangle()
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable {
-                await model.refreshAllProjectTerminals(for: allProjectIDs)
-            }
+        }
+        .onChange(of: effectiveFilter) { _, next in
+            if pageID != next.id { pageID = next.id }
         }
         .jijmBottomBar {
             if !showingHistory { filterBar }
@@ -251,7 +232,7 @@ struct ChatsView: View {
         ) {
             ForEach(model.newChatHostOptions) { host in
                 Button(hostOptionLabel(host)) {
-                    createChat(hostID: host.id)
+                    createChat(filter: effectiveFilter, hostID: host.id)
                 }
                 .disabled(!host.isOnline)
                 .accessibilityIdentifier("chats.hostPicker.\(host.id)")
@@ -334,6 +315,69 @@ struct ChatsView: View {
             }
         } message: { _ in
             Text("这份对话只存在本机，清除后无法恢复。")
+        }
+    }
+
+    private var pager: some View {
+        ChatsPager(filters: pagerFilters, selectionID: $pageID) { page in
+            pageList(page)
+                .accessibilityHidden(page.id != effectiveFilter.id)
+        }
+    }
+
+    private func pageList(_ filter: ChatFilter) -> some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                if showsBots(filter) {
+                    botSectionHeader
+                    botRows(visibleBots)
+                }
+
+                if filter.kind != .bots {
+                    ForEach(projectGroups(for: filter)) { group in
+                        sessionSections(group)
+                        projectTerminalRows(group)
+                    }
+                }
+
+                if pageHasNoContent(filter) {
+                    emptyContent(for: filter)
+                }
+            }
+            .padding(.bottom, 10)
+        }
+        .refreshable {
+            await model.refreshAllProjectTerminals(for: allProjectIDs)
+        }
+    }
+
+    private var historyList: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(projectGroups(for: effectiveFilter)) { group in
+                    ForEach(historyBuckets(group.chats), id: \.title) { bucket in
+                        sectionTitle(bucket.title, count: bucket.chats.count)
+                        chatRows(bucket.chats)
+                    }
+                }
+
+                if noListContent(for: effectiveFilter) {
+                    emptyContent(for: effectiveFilter)
+                }
+            }
+            .padding(.bottom, 10)
+            .jijmDismissKeyboardOnBlankTap()
+        }
+        .mask {
+            if !reduceMotion {
+                HistoryContentReveal(progress: historyReveal)
+            } else {
+                Rectangle()
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable {
+            await model.refreshAllProjectTerminals(for: allProjectIDs)
         }
     }
 
@@ -599,10 +643,12 @@ struct ChatsView: View {
                 .accessibilityHidden(true)
             }
 
-            Text(showingHistory ? "\(effectiveFilter.label) · 项目历史" : effectiveFilter.kind == .bots ? "Bot" : "jijm")
+            Text(showingHistory ? "\(effectiveFilter.label) · 项目历史" : effectiveFilter.label)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
+                .contentTransition(.opacity)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: effectiveFilter.id)
                 .accessibilityIdentifier("chats.title")
 
             Spacer(minLength: 8)
@@ -629,7 +675,7 @@ struct ChatsView: View {
                     .accessibilityLabel("更多")
                     .accessibilityIdentifier("chats.more")
 
-                    Button(action: createChatPressed) {
+                    Button { createChatPressed(filter: effectiveFilter) } label: {
                         Group {
                             if isCreatingChat {
                                 ProgressView().controlSize(.small)
@@ -838,7 +884,7 @@ struct ChatsView: View {
                                                 }
                                                 Button("新建对话", systemImage: "plus") {
                                                     filter = candidate
-                                                    createChatPressed()
+                                                    createChatPressed(filter: candidate)
                                                 }
                                                 Button("新建项目终端", systemImage: "terminal") {
                                                     if model.terminalPresets.isEmpty {
@@ -1260,10 +1306,10 @@ struct ChatsView: View {
     }
 
     @ViewBuilder
-    private var emptyContent: some View {
+    private func emptyContent(for filter: ChatFilter) -> some View {
         if model.visibleChats(searchText: "", filter: .allChats).isEmpty && model.botProjects.isEmpty {
             if model.connection.isReady {
-                noChatsState
+                noChatsState(filter)
             } else {
                 disconnectedState
             }
@@ -1281,20 +1327,20 @@ struct ChatsView: View {
             .accessibilityIdentifier("chats.empty.search")
         } else if !model.connection.isReady {
             disconnectedState
-        } else if effectiveFilter.kind == .bots {
+        } else if filter.kind == .bots {
             emptyListState(
                 icon: "sparkles",
                 title: "还没有 Bot",
                 detail: "在 Mac 的 Bot 页面创建后，会同步到这里。"
             )
             .accessibilityIdentifier("chats.empty.bots")
-        } else if let project = effectiveFilter.project, !project.isEmpty {
+        } else if let project = filter.project, !project.isEmpty {
             emptyListState(
                 icon: "bubble.left",
                 title: "这个项目还没有对话",
                 detail: "新建的对话会继承当前项目和机器。",
                 actionTitle: isCreatingChat ? "正在新建…" : "新建对话",
-                action: createChatPressed
+                action: { createChatPressed(filter: filter) }
             )
             .accessibilityIdentifier("chats.empty.project")
         } else {
@@ -1419,7 +1465,7 @@ struct ChatsView: View {
 
     /// Reached only when the connection is live and the desktop really has no
     /// chats; this is a normal empty list, not a disconnected Mac.
-    private var noChatsState: some View {
+    private func noChatsState(_ filter: ChatFilter) -> some View {
         VStack(spacing: 10) {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.system(size: 24, weight: .light))
@@ -1437,7 +1483,7 @@ struct ChatsView: View {
                 .padding(.horizontal, 32)
 
             Button {
-                createChatPressed()
+                createChatPressed(filter: filter)
             } label: {
                 HStack(spacing: 7) {
                     if isCreatingChat {
@@ -1468,23 +1514,23 @@ struct ChatsView: View {
     /// A project's chats belong to the project's host. Only a projectless
     /// chat asks: one host keeps the one-tap flow; more than one opens the
     /// picker with the last-used host first (spec 11.1).
-    private func createChatPressed() {
+    private func createChatPressed(filter: ChatFilter) {
         guard !isCreatingChat, model.connection.isReady else { return }
-        let projectID = effectiveFilter.project ?? ""
+        let projectID = filter.project ?? ""
         if !projectID.isEmpty || model.newChatHostOptions.isEmpty {
-            createChat(hostID: nil)
+            createChat(filter: filter, hostID: nil)
         } else {
             showHostPicker = true
         }
     }
 
-    private func createChat(hostID: String?) {
+    private func createChat(filter: ChatFilter, hostID: String?) {
         guard !isCreatingChat, model.connection.isReady else { return }
         isCreatingChat = true
         Task {
             defer { isCreatingChat = false }
             if let chatID = await model.newChat(
-                projectID: effectiveFilter.project,
+                projectID: filter.project,
                 hostID: hostID
             ) {
                 onOpenChat(chatID)
@@ -1594,6 +1640,61 @@ private struct HistoryContentReveal: View, Animatable {
                            startPoint: .top, endPoint: .bottom)
                 .frame(height: geometry.size.height * 2.5)
                 .offset(y: -geometry.size.height * 1.5 * progress)
+        }
+    }
+}
+
+private struct ChatsPager<Page: View>: View {
+    let filters: [ChatFilter]
+    @Binding var selectionID: String
+    let page: (ChatFilter) -> Page
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settledID: String?
+
+    init(
+        filters: [ChatFilter],
+        selectionID: Binding<String>,
+        @ViewBuilder page: @escaping (ChatFilter) -> Page
+    ) {
+        self.filters = filters
+        _selectionID = selectionID
+        self.page = page
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(filters) { filter in
+                        page(filter)
+                            .id(filter.id)
+                            .containerRelativeFrame(.horizontal)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $settledID)
+            .onChange(of: settledID) { _, id in
+                guard let id, id != selectionID else { return }
+                selectionID = id
+            }
+            .onChange(of: selectionID) { _, id in
+                guard id != settledID else { return }
+                if reduceMotion {
+                    proxy.scrollTo(id, anchor: .center)
+                } else {
+                    withAnimation(.easeOut(duration: 0.24)) {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
+                }
+            }
+            .onChange(of: filters.map(\.id), initial: true) { _, _ in
+                guard filters.contains(where: { $0.id == selectionID }) else { return }
+                proxy.scrollTo(selectionID, anchor: .center)
+            }
         }
     }
 }
