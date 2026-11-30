@@ -218,6 +218,31 @@ final class MultiHostTests: XCTestCase {
         try docs.close()
     }
 
+    func testNewChatAddsItsRowToTheProjectionBeforeTheHostListArrives() async throws {
+        let docs = try makeDocs()
+        let studio = pairing(
+            host: studioID, device: "device-1", name: "Studio",
+            workspace: docs.workspaceID
+        )
+        let (pool, _, clients) = makePool([studio], docs: docs, lastUsed: studio.hostKey)
+        clients.client(studio.hostKey)?.newChatID = "chat-fresh"
+        await pool.connect()
+
+        let model = AppModel(pool: pool, docs: docs)
+        model.handle(hostEvent: HostEvent(hostID: studio.hostKey, event: .state(.ready)))
+
+        let chatID = await model.newChat(projectID: nil, hostID: nil)
+
+        XCTAssertEqual(chatID, "chat-fresh")
+        let row = try XCTUnwrap(
+            model.chat(id: "chat-fresh"),
+            "the chat view must resolve the row it was opened for before any host list arrives"
+        )
+        XCTAssertEqual(row.hostID, studio.hostKey)
+        XCTAssertEqual(row.title, "未命名对话")
+        try docs.close()
+    }
+
     func testHostEntriesProjectNameKindAndStateInVaultOrder() async throws {
         let studio = pairing(host: studioID, device: "device-1", name: "Studio")
         let vps = pairing(host: vpsID, device: "device-2", name: "VPS", kind: "vps")

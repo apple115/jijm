@@ -3627,6 +3627,7 @@ final class AppModel {
                         projectID: projectID,
                         hostID: targetID
                     )
+                    restoreFromDocs()
                 } catch {
                     noteLocalDocsWriteFailure()
                 }
