@@ -111,6 +111,11 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 
 	t.Run("git", func(t *testing.T) {
 		a := gitWideFixture()
+		a.git.historyTab = true
+		if len(a.git.data.Log.Commits) > 0 {
+			a.git.selectedCommit = a.git.data.Log.Commits[0]
+			a.git.selectedCommitRow = 0
+		}
 		a.workbenchShell = true
 		a.workbenchPage = pageGit
 		a.sidebarWidth = workbenchRailWidth

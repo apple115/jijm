@@ -40,6 +40,13 @@ func workbenchWindowAppearance(base *ui.Theme) *ui.Theme {
 	return &t
 }
 
+func workbenchPageAppearance(base *ui.Theme) *ui.Theme {
+	t := *base
+	t.Scrollbar = base.Border.Mix(base.Background, 0.35)
+	t.ScrollbarWidth = 4
+	return &t
+}
+
 func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
 	if !base.Dark {
@@ -85,6 +92,7 @@ func (a *App) setWorkbenchPage(p workbenchPage) {
 	a.workbenchPage = p
 	if p == pageGit {
 		a.git.open = true
+		a.git.historyTab = true
 		a.loadGit()
 		a.loadFiles()
 	} else {

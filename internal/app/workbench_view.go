@@ -29,7 +29,7 @@ func (a *App) workbenchView(c *ui.Context) {
 				a.workbenchRail(c)
 			}
 			ui.Column(c).Grow(1).FillHeight().Padding(workbenchSurfaceInset).Children(func() {
-				ui.Column(c).Label("workbench surface").Grow(1).FillHeight().
+				ui.Themed(c, workbenchPageAppearance(t)).Label("workbench surface").Grow(1).FillHeight().
 					Background(t.Background).Radius(12).Clip().
 					BorderWidth(0.5).BorderColor(t.Border).
 					Shadow(0, 8, 24, 0, ui.RGBA(31, 30, 28, 0.05)).
@@ -188,10 +188,12 @@ func (a *App) workbenchRailFooter(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Label("workbench rail footer").FillWidth().Shrink(0).
 		Gap(1).Padding(8, 0, 0, 0).Children(func() {
-		ui.Row(c).Height(28).FillWidth().AlignItems(ui.Center).Children(func() {
-			a.archivePane(c).FillWidth()
+		ui.Row(c).Height(28).FillWidth().Justify(ui.Start).AlignItems(ui.Center).Children(func() {
+			a.archivePane(c)
 		})
-		a.sidebarSettingsEntry(c)
+		ui.Row(c).Height(28).FillWidth().Justify(ui.Start).AlignItems(ui.Center).Children(func() {
+			a.sidebarSettingsEntry(c)
+		})
 		ui.Row(c).Height(22).FillWidth().AlignItems(ui.Center).Gap(6).Padding(0, 4).Children(func() {
 			a.connDot(c)
 			ui.Text(c, "本机").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
@@ -316,7 +318,7 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
 			ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
 		}
 		title := sidebarChatTitle(chat.meta.Title)
-		ui.Text(c, title).FontSize(textSize(textInterface, -0.5)).FontWeight(400).
+		ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(400).
 			TextColor(t.Text).SingleLine().Grow(1).MinWidth(0).Tooltip(title)
 		if age := sidebarChatAge(chat, time.Now()); age != "" {
 			ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -2)).
@@ -532,14 +534,34 @@ func (a *App) workbenchGitPage(c *ui.Context) {
 				Padding(12, 16).Children(func() {
 				if a.git.historyTab {
 					commits := a.git.data.Log.Commits
-					switch {
-					case len(commits) == 0:
+					if len(commits) == 0 {
 						ui.Text(c, "没有历史").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-					case a.git.selectedCommit.Hash != "":
-						a.gitCommitInlinePatch(c, a.git.selectedCommit)
-					default:
-						a.gitCommitInlinePatch(c, commits[0])
+						return
 					}
+					commit := a.git.selectedCommit
+					if commit.Hash == "" {
+						commit = commits[0]
+					}
+					ui.Column(c).FillWidth().Gap(8).Children(func() {
+						ui.Text(c, commit.Subject).FontSize(textSize(textInterface, 3)).FontWeight(600).
+							TextColor(t.Text).FillWidth().Tooltip(commit.Subject)
+						ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, commit.Short).Font("monospace").FontSize(textSize(textCode, -1)).
+								TextColor(inkTertiaryColor(t)).SingleLine()
+							ui.Text(c, gitAuthor(commit)).FontSize(textSize(textInterface, -1)).
+								TextColor(t.TextMuted).SingleLine()
+							if commit.Time > 0 {
+								ui.Text(c, time.Unix(commit.Time, 0).Format("2006-01-02 15:04")).
+									Font("monospace").FontSize(textSize(textCode, -1)).
+									TextColor(inkTertiaryColor(t)).SingleLine()
+							}
+							if commit.Refs != "" {
+								ui.Text(c, commit.Refs).FontSize(textSize(textInterface, -1)).
+									TextColor(t.TextMuted).SingleLine()
+							}
+						})
+						a.gitPatchSections(c, "")
+					})
 					return
 				}
 				entries := a.git.data.Status.Entries
@@ -735,6 +757,16 @@ func (a *App) workbenchFilesPathBar(c *ui.Context) {
 			ui.Text(c, "/").FontSize(textSize(textInterface, 0)).TextColor(inkTertiaryColor(t)).Shrink(0)
 			ui.Text(c, name).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 				SingleLine().Shrink(1).MinWidth(0).Tooltip(path)
+			ui.Spacer(c)
+			w := &a.files.workspace
+			if w.document.revision != "" {
+				if w.dirty() {
+					ui.Text(c, "未保存").FontSize(textSize(textInterface, -1.5)).TextColor(t.Warning).SingleLine()
+				} else {
+					ui.Text(c, "已保存").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
+				}
+				iconButton(c, iconCheck, "save file", "保存", !w.dirty() || w.saving, a.saveFilesDocument)
+			}
 		})
 }
 
@@ -760,7 +792,6 @@ func (a *App) workbenchFilesEditor(c *ui.Context) {
 		return
 	}
 	a.workbenchFilesPathBar(c)
-	a.filesDocumentBar(c)
 	a.filesNotices(c)
 	if a.files.data.diff != nil {
 		a.chatFileDiffView(c)

@@ -1551,9 +1551,28 @@ func (a *App) composer(c *ui.Context) {
 				ui.Icon(c, iconLock).FontSize(10).TextColor(t.TextMuted).
 					Label("send unavailable").Tooltip(tip)
 			}
-			primaryIconButton(c, iconSend, "send", tip,
-				!ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || len(a.draftImages) == 0)),
-				func() { a.send(a.draft) })
+			disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || len(a.draftImages) == 0))
+			if a.workbenchShell {
+				b := ui.ButtonBase(c).Size(26, 26).Radius(13).Center().Label("send").Tooltip(tip).
+					Disabled(disabled)
+				b.Children(func() {
+					color := t.Background
+					ui.Icon(c, iconSend).FontSize(12).TextColor(color)
+				})
+				if disabled {
+					b.Background(t.Text)
+				} else {
+					b.Background(t.Text)
+					if b.Hovered() {
+						b.Background(t.AccentHover)
+					}
+				}
+				if !disabled && b.Clicked() {
+					a.send(a.draft)
+				}
+			} else {
+				primaryIconButton(c, iconSend, "send", tip, disabled, func() { a.send(a.draft) })
+			}
 		})
 	})
 }

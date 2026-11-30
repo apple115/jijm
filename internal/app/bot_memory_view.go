@@ -659,7 +659,7 @@ func (a *App) botMemoryPage(c *ui.Context) {
 				ui.Column(c).Label("memory list pane").Width(botMemoryListWidth).Shrink(0).
 					FillHeight().Children(func() {
 					ui.Scroll(c).Label("memory list scroll").FillWidth().Grow(1).MinHeight(0).Children(func() {
-						ui.Column(c).FillWidth().Padding(10, 8).Gap(2).Children(func() {
+						ui.Column(c).FillWidth().Padding(10, 8).Gap(8).Children(func() {
 							for _, group := range a.botMemoryGroups() {
 								a.botMemoryGroupView(c, group)
 							}
@@ -667,16 +667,19 @@ func (a *App) botMemoryPage(c *ui.Context) {
 					})
 				})
 				hairline(c, t.Border, true)
-				ui.Scroll(c).Label("memory detail scroll").Grow(1).MinWidth(0).
-					FillHeight().Children(func() {
-					ui.Column(c).FillWidth().Padding(18, 24).Gap(8).Children(func() {
-						if s.memoryEditing {
-							a.botMemoryEditForm(c)
-						} else {
-							a.botMemoryDetail(c)
-						}
+				if s.memoryEditing {
+					ui.Column(c).Label("memory edit pane").Grow(1).MinWidth(0).FillHeight().
+						Padding(18, 24).Children(func() {
+						a.botMemoryEditForm(c)
 					})
-				})
+				} else {
+					ui.Scroll(c).Label("memory detail scroll").Grow(1).MinWidth(0).
+						FillHeight().Children(func() {
+						ui.Column(c).FillWidth().Padding(18, 24).Gap(8).Children(func() {
+							a.botMemoryDetail(c)
+						})
+					})
+				}
 			})
 		}
 	})
@@ -702,7 +705,7 @@ func (a *App) botMemoryEditForm(c *ui.Context) {
 	if s.memoryEditID != "" {
 		title = "编辑记忆"
 	}
-	ui.Column(c).FillWidth().Gap(12).Label("memory edit form").Children(func() {
+	ui.Column(c).FillWidth().FillHeight().Gap(12).Label("memory edit form").Children(func() {
 		ui.Text(c, title).FontSize(textSize(textInterface, 2)).FontWeight(600).TextColor(t.Text)
 		botMemoryFormRow(c, "类型", func() {
 			ui.Row(c).Padding(2).Radius(7).Background(t.SurfaceHover).Gap(2).Shrink(0).
@@ -713,7 +716,7 @@ func (a *App) botMemoryEditForm(c *ui.Context) {
 						b := ui.ButtonBase(c).Padding(3, 10).Height(26).Radius(5).
 							Label("memory edit kind " + label)
 						b.Children(func() {
-							ui.Text(c, label).FontSize(textSize(textInterface, -1)).SingleLine()
+							ui.Text(c, label).FontSize(textSize(textInterface, -0.5)).FontWeight(400).SingleLine()
 						})
 						if active {
 							b.Background(raisedSurface(t)).TextColor(t.Text)
@@ -748,6 +751,7 @@ func (a *App) botMemoryEditForm(c *ui.Context) {
 			ui.Text(c, s.memoryEditErr).Label("memory edit error").FontSize(textSize(textInterface, 0)).
 				TextColor(t.Danger).FillWidth()
 		}
+		ui.Spacer(c)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			if s.memoryEditID != "" {
 				actionButton(c, actionDanger, "删除", "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
@@ -864,7 +868,7 @@ func (a *App) botMemoryFilterChip(c *ui.Context, key, label string) {
 			ui.Text(c, label).FontSize(textSize(textInterface, -1)).SingleLine()
 		})
 	if active {
-		b.Background(t.SurfaceHover).TextColor(t.Text)
+		b.Background(t.SurfacePressed).TextColor(t.Text)
 	} else {
 		b.TextColor(t.TextMuted)
 	}
