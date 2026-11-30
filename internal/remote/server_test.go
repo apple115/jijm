@@ -547,6 +547,14 @@ func (g fakeBackendGit) Branches(_ context.Context, _ host.ProjectRef, _ string)
 	return host.BranchesResult{}, ErrUnsupported
 }
 
+func (g fakeBackendGit) Stashes(_ context.Context, _ host.ProjectRef, _ string) ([]host.Stash, error) {
+	return nil, ErrUnsupported
+}
+
+func (g fakeBackendGit) LogSearch(_ context.Context, _ host.ProjectRef, _ string, _ host.LogQuery) ([]host.CommitSummary, error) {
+	return nil, ErrUnsupported
+}
+
 func (g fakeBackendGit) FileDiff(_ context.Context, project host.ProjectRef, repo string, entry host.Entry, _ int) (host.FileDiffResult, error) {
 	if repo != "" {
 		return g.b.GitDiffRepo(project.ProjectID, repo, entry)

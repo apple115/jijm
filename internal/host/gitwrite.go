@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"jijm/internal/git"
@@ -48,6 +49,16 @@ const (
 	WritePull = "pull"
 	// WritePush publishes the current branch to its upstream.
 	WritePush = "push"
+	// WriteStashApply applies one stash entry and keeps it in the list.
+	WriteStashApply = "stash_apply"
+	// WriteStashPop applies one stash entry and drops it.
+	WriteStashPop = "stash_pop"
+	// WriteStashDrop drops one stash entry without touching the worktree.
+	WriteStashDrop = "stash_drop"
+	// WriteCherryPick applies Commit onto the current branch.
+	WriteCherryPick = "cherry_pick"
+	// WriteCherryPickAbort abandons a conflicted cherry-pick.
+	WriteCherryPickAbort = "cherry_pick_abort"
 )
 
 // WriteOp is one repository mutation. Paths are repository-relative and
@@ -62,6 +73,10 @@ type WriteOp struct {
 	Branch   string `json:"branch,omitempty"`
 	Create   bool   `json:"create,omitempty"`
 	Force    bool   `json:"force,omitempty"`
+	// Ref names a stash entry (stash@{n}); Commit names a commit for
+	// cherry-pick or the base of a new branch.
+	Ref    string `json:"ref,omitempty"`
+	Commit string `json:"commit,omitempty"`
 }
 
 // WriteResult is one write's answer. Error carries git's own refusal text, as
@@ -92,8 +107,22 @@ func (op WriteOp) validate() error {
 		return nil
 	case WriteStash:
 		return nil
-	case WriteSwitchBranch, WriteCreateBranch, WriteDeleteBranch:
+	case WriteSwitchBranch, WriteDeleteBranch:
 		return validateWriteBranch(op.Name)
+	case WriteCreateBranch:
+		if err := validateWriteBranch(op.Name); err != nil {
+			return err
+		}
+		if strings.TrimSpace(op.Commit) != "" {
+			return validateCommitHash(op.Commit)
+		}
+		return nil
+	case WriteStashApply, WriteStashPop, WriteStashDrop:
+		return validateStashRef(op.Ref)
+	case WriteCherryPick:
+		return validateCommitHash(op.Commit)
+	case WriteCherryPickAbort:
+		return nil
 	case WriteAddWorktree:
 		if err := validateWriteBranch(op.Branch); err != nil {
 			return err
@@ -110,6 +139,28 @@ func (op WriteOp) validate() error {
 	default:
 		return invalid("unknown write kind %q", op.Kind)
 	}
+}
+
+var (
+	stashRefPattern   = regexp.MustCompile(`^stash@\{[0-9]+\}$`)
+	commitHashPattern = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
+)
+
+// validateStashRef confines a stash operation to a stash entry name.
+func validateStashRef(ref string) error {
+	if !stashRefPattern.MatchString(ref) {
+		return fmt.Errorf("%w: stash ref %q", ErrGitPathInvalid, ref)
+	}
+	return nil
+}
+
+// validateCommitHash confines a commit argument to a hexadecimal id, so it
+// can never reach argv as an option.
+func validateCommitHash(commit string) error {
+	if !commitHashPattern.MatchString(commit) {
+		return fmt.Errorf("%w: commit %q", ErrGitPathInvalid, commit)
+	}
+	return nil
 }
 
 // validateWriteBranch refuses a branch name git must not receive as an option
@@ -170,12 +221,26 @@ func (g localGit) Write(ctx context.Context, project ProjectRef, repo string, op
 		runErr = working.Commit(ctx, op.Message)
 	case WriteStash:
 		runErr = working.Stash(ctx, op.Message)
+	case WriteStashApply:
+		runErr = working.StashApply(ctx, op.Ref)
+	case WriteStashPop:
+		runErr = working.StashPop(ctx, op.Ref)
+	case WriteStashDrop:
+		runErr = working.StashDrop(ctx, op.Ref)
+	case WriteCherryPick:
+		runErr = working.CherryPick(ctx, op.Commit)
+	case WriteCherryPickAbort:
+		runErr = working.CherryPickAbort(ctx)
 	case WriteDiscard:
 		runErr = working.Discard(ctx, op.Path)
 	case WriteSwitchBranch:
 		runErr = working.SwitchBranch(ctx, op.Name)
 	case WriteCreateBranch:
-		runErr = working.CreateBranch(ctx, op.Name)
+		if op.Commit != "" {
+			runErr = working.CreateBranchAt(ctx, op.Name, op.Commit)
+		} else {
+			runErr = working.CreateBranch(ctx, op.Name)
+		}
 	case WriteDeleteBranch:
 		runErr = working.DeleteBranch(ctx, op.Name, op.Force)
 	case WriteAddWorktree:

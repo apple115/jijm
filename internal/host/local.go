@@ -308,6 +308,45 @@ func (g localGit) Branches(ctx context.Context, project ProjectRef, repo string)
 
 // FileDiff reads one status entry's patch, split into its staged and
 // working-tree parts like the Git panel.
+// Stashes lists this machine's stash entries for one repository.
+func (g localGit) Stashes(ctx context.Context, project ProjectRef, repo string) ([]Stash, error) {
+	target, runner, err := g.host.repoCwd(ctx, project, repo)
+	if err != nil {
+		return nil, err
+	}
+	stashes, err := git.New(runner, target.On, target.Cwd).Stashes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Stash, 0, len(stashes))
+	for _, stash := range stashes {
+		out = append(out, Stash{Ref: stash.Ref, Message: stash.Message, TimeMS: stash.Time * 1000})
+	}
+	return out, nil
+}
+
+// LogSearch searches this machine's whole history, not one loaded page.
+func (g localGit) LogSearch(ctx context.Context, project ProjectRef, repo string, q LogQuery) ([]CommitSummary, error) {
+	target, runner, err := g.host.repoCwd(ctx, project, repo)
+	if err != nil {
+		return nil, err
+	}
+	log, err := git.New(runner, target.On, target.Cwd).LogSearch(ctx, git.LogQuery{
+		Text: q.Text, Author: q.Author, Limit: q.Limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CommitSummary, 0, len(log.Commits))
+	for _, commit := range log.Commits {
+		out = append(out, CommitSummary{
+			Hash: commit.Hash, Short: commit.Short, Subject: commit.Subject,
+			Author: commit.Author, TimeMS: commit.Time * 1000,
+		})
+	}
+	return out, nil
+}
+
 func (g localGit) FileDiff(ctx context.Context, project ProjectRef, repo string, entry Entry, contextLines int) (FileDiffResult, error) {
 	// A wire-supplied entry names paths git will read. Validate them before
 	// any command runs, so an untracked entry cannot turn git diff --no-index

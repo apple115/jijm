@@ -36,6 +36,10 @@ func (r *hostGitRunner) Exec(_ context.Context, _, cwd string, argv []string) (g
 		return git.Result{Stdout: cwd + "\n"}, nil
 	case strings.Contains(line, " add -A "), strings.Contains(line, " commit -m "):
 		return git.Result{}, nil
+	case strings.Contains(line, "stash list"):
+		return git.Result{Stdout: "stash@{0}\x00On main: wip\x001700000000\n"}, nil
+	case strings.Contains(line, "stash apply"):
+		return git.Result{}, nil
 	case strings.HasPrefix(line, "ls "):
 		return git.Result{Stdout: ".git\n"}, nil
 	default:
@@ -134,6 +138,33 @@ func TestServerServesHostGitTable(t *testing.T) {
 		t.Fatalf("branches = %+v", branchResult)
 	}
 
+	stashes := client.request(t, "git.stashes", map[string]any{"project_id": "proj-1", "repo": "/work"})
+	if !stashes.OK {
+		t.Fatalf("git.stashes failed: %+v", stashes.Error)
+	}
+	var stashResult host.StashesResult
+	if err := json.Unmarshal(stashes.Result, &stashResult); err != nil {
+		t.Fatal(err)
+	}
+	if len(stashResult.Stashes) != 1 || stashResult.Stashes[0].Ref != "stash@{0}" ||
+		stashResult.Stashes[0].TimeMS != 1700000000000 {
+		t.Fatalf("stashes = %+v", stashResult)
+	}
+
+	logSearch := client.request(t, "git.log", map[string]any{
+		"project_id": "proj-1", "repo": "/work", "text": "fix", "author": "Ada", "limit": 10,
+	})
+	if !logSearch.OK {
+		t.Fatalf("git.log failed: %+v", logSearch.Error)
+	}
+	var logResult host.LogSearchResult
+	if err := json.Unmarshal(logSearch.Result, &logResult); err != nil {
+		t.Fatal(err)
+	}
+	if len(logResult.Commits) != 1 || logResult.Commits[0].Subject != "fix auth" {
+		t.Fatalf("git.log = %+v", logResult)
+	}
+
 	diff := client.request(t, "git.diff", map[string]any{
 		"project_id": "proj-1",
 		"entry":      map[string]any{"x": "M", "y": " ", "path": "src/app.go"},
@@ -194,6 +225,17 @@ func TestServerServesHostGitTable(t *testing.T) {
 		t.Fatalf("git.write ran %q", last)
 	}
 
+	apply := client.request(t, "git.write", map[string]any{
+		"project_id": "proj-1",
+		"op":         map[string]any{"kind": "stash_apply", "ref": "stash@{0}"},
+	})
+	if !apply.OK {
+		t.Fatalf("stash apply failed: %+v", apply.Error)
+	}
+	if last := backend.runner.last(); !strings.Contains(last, "stash apply stash@{0}") {
+		t.Fatalf("stash apply ran %q", last)
+	}
+
 	// A path that escapes the project is refused before git runs, exactly as
 	// the read side refuses it.
 	before := len(backend.runner.calls)
@@ -215,6 +257,7 @@ func TestHostGitTableCoversTheDomain(t *testing.T) {
 	for _, method := range []string{
 		"git.repos", "git.status", "git.worktrees", "git.branches",
 		"git.diff", "git.commit", "git.worktree", "git.write",
+		"git.stashes", "git.log",
 		"files.list", "files.read", "files.save", "dir.list", "github.snapshot",
 	} {
 		if hostMethods[method] == nil {

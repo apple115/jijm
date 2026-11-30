@@ -269,6 +269,14 @@ func (g remotePanelTestGit) Worktrees(_ context.Context, _ host.ProjectRef, _ st
 func (g remotePanelTestGit) Branches(_ context.Context, _ host.ProjectRef, _ string) (host.BranchesResult, error) {
 	return host.BranchesResult{}, remote.ErrUnsupported
 }
+
+func (g remotePanelTestGit) Stashes(_ context.Context, _ host.ProjectRef, _ string) ([]host.Stash, error) {
+	return nil, remote.ErrUnsupported
+}
+
+func (g remotePanelTestGit) LogSearch(_ context.Context, _ host.ProjectRef, _ string, _ host.LogQuery) ([]host.CommitSummary, error) {
+	return nil, remote.ErrUnsupported
+}
 func (g remotePanelTestGit) FileDiff(_ context.Context, project host.ProjectRef, _ string, entry host.Entry, _ int) (host.FileDiffResult, error) {
 	return g.b.GitDiff(project.ProjectID, entry)
 }

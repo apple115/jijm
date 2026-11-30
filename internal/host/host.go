@@ -17,6 +17,10 @@ import (
 
 const HostAPIVersion = 10
 
+// HostGitExtrasAPIVersion is the version that added stash listing,
+// full-history search and the stash/cherry-pick write kinds.
+const HostGitExtrasAPIVersion = 11
+
 // HostReadAPIVersion is the oldest host interface this client can read. A
 // host below it is told once to upgrade instead of being probed feature by
 // feature. A host at or above it but below HostAPIVersion still serves every
@@ -114,6 +118,10 @@ func (c Caps) Outdated() bool { return c.Version < HostReadAPIVersion }
 // write version keeps every read and its panels show the read-only badge.
 func (c Caps) HasWrites() bool { return c.Version >= HostWriteAPIVersion }
 
+// HasGitExtras reports whether the host serves stash listing, full-history
+// search and the extra write kinds.
+func (c Caps) HasGitExtras() bool { return c.Version >= HostGitExtrasAPIVersion }
+
 func (c Caps) HasTunnel() bool { return c.Version >= HostTunnelAPIVersion }
 
 func (c Caps) HasChatRestart() bool {
@@ -173,6 +181,8 @@ type Git interface {
 	Status(ctx context.Context, project ProjectRef, repo string, limit int) (StatusResult, error)
 	Worktrees(ctx context.Context, project ProjectRef, repo string) (WorktreesResult, error)
 	Branches(ctx context.Context, project ProjectRef, repo string) (BranchesResult, error)
+	Stashes(ctx context.Context, project ProjectRef, repo string) ([]Stash, error)
+	LogSearch(ctx context.Context, project ProjectRef, repo string, q LogQuery) ([]CommitSummary, error)
 	FileDiff(ctx context.Context, project ProjectRef, repo string, entry Entry, contextLines int) (FileDiffResult, error)
 	CommitDiff(ctx context.Context, project ProjectRef, repo, hash string, contextLines int) (DiffResult, error)
 	WorktreeDiff(ctx context.Context, project ProjectRef, repo string, contextLines int) (FileDiffResult, error)
@@ -197,6 +207,31 @@ type CommitSummary struct {
 	Subject string `json:"subject"`
 	Author  string `json:"author"`
 	TimeMS  int64  `json:"time_ms"`
+}
+
+// Stash is one git stash entry. Ref is "stash@{n}"; TimeMS is Unix
+// milliseconds, the wire's unit.
+type Stash struct {
+	Ref     string `json:"ref"`
+	Message string `json:"message"`
+	TimeMS  int64  `json:"time_ms"`
+}
+
+// StashesResult is one stash list read.
+type StashesResult struct {
+	Stashes []Stash `json:"stashes"`
+}
+
+// LogQuery narrows a full-history search.
+type LogQuery struct {
+	Text   string `json:"text,omitempty"`
+	Author string `json:"author,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+// LogSearchResult is one search page.
+type LogSearchResult struct {
+	Commits []CommitSummary `json:"commits"`
 }
 
 // StatusResult is one project's working-tree state with one page of history.

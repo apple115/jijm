@@ -35,6 +35,8 @@ var hostMethods = map[string]hostMethod{
 	"git.worktree":            hostGitWorktree,
 	"git.worktrees":           hostGitWorktrees,
 	"git.branches":            hostGitBranches,
+	"git.stashes":             hostGitStashes,
+	"git.log":                 hostGitLog,
 	"git.write":               hostGitWrite,
 	"files.list":              hostFilesList,
 	"files.read":              hostFilesRead,
@@ -259,6 +261,57 @@ func hostGitWrite(c *conn, h host.Host, req request) {
 			return
 		}
 		c.respond(req.ID, result)
+	}()
+}
+
+// hostGitStashes serves git.stashes: the repository's stash entries.
+func hostGitStashes(c *conn, h host.Host, req request) {
+	var params gitRepoParams
+	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
+		defer cancel()
+		result, err := h.Git().Stashes(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo)
+		if err != nil {
+			c.respondError(req.ID, errorCode(err), err.Error())
+			return
+		}
+		if result == nil {
+			result = []host.Stash{}
+		}
+		c.respond(req.ID, host.StashesResult{Stashes: result})
+	}()
+}
+
+// hostGitLog serves git.log: a whole-history search.
+func hostGitLog(c *conn, h host.Host, req request) {
+	var params struct {
+		ProjectID string `json:"project_id"`
+		Repo      string `json:"repo"`
+		Text      string `json:"text"`
+		Author    string `json:"author"`
+		Limit     int    `json:"limit"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
+		defer cancel()
+		result, err := h.Git().LogSearch(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo,
+			host.LogQuery{Text: params.Text, Author: params.Author, Limit: params.Limit})
+		if err != nil {
+			c.respondError(req.ID, errorCode(err), err.Error())
+			return
+		}
+		if result == nil {
+			result = []host.CommitSummary{}
+		}
+		c.respond(req.ID, host.LogSearchResult{Commits: result})
 	}()
 }
 

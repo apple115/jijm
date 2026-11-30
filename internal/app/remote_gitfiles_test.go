@@ -372,6 +372,14 @@ func (g remoteGitFilesGit) Branches(_ context.Context, _ host.ProjectRef, _ stri
 	return host.BranchesResult{}, remote.ErrUnsupported
 }
 
+func (g remoteGitFilesGit) Stashes(_ context.Context, _ host.ProjectRef, _ string) ([]host.Stash, error) {
+	return nil, remote.ErrUnsupported
+}
+
+func (g remoteGitFilesGit) LogSearch(_ context.Context, _ host.ProjectRef, _ string, _ host.LogQuery) ([]host.CommitSummary, error) {
+	return nil, remote.ErrUnsupported
+}
+
 func (g remoteGitFilesGit) FileDiff(_ context.Context, project host.ProjectRef, repo string, entry host.Entry, _ int) (host.FileDiffResult, error) {
 	if repo != "" {
 		return g.b.GitDiffRepo(project.ProjectID, repo, entry)

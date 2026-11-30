@@ -173,6 +173,9 @@ func (g remoteGit) CanWrite() bool {
 
 // Write runs one repository mutation on the host through git.write.
 func (g remoteGit) Write(ctx context.Context, project ProjectRef, repo string, op WriteOp) (WriteResult, error) {
+	if gitExtrasWrite(op.Kind) && (g.host == nil || !g.host.caps.HasGitExtras()) {
+		return WriteResult{}, ErrOutdated
+	}
 	params := map[string]any{
 		"project_id": project.ProjectID,
 		"op":         op,
@@ -253,6 +256,59 @@ func (g remoteGit) Branches(ctx context.Context, project ProjectRef, repo string
 		result.Branches = []Branch{}
 	}
 	return result, nil
+}
+
+// Stashes lists the repository's stash entries on the host.
+func (g remoteGit) Stashes(ctx context.Context, project ProjectRef, repo string) ([]Stash, error) {
+	if g.host == nil || !g.host.caps.HasGitExtras() {
+		return nil, ErrOutdated
+	}
+	params := map[string]any{"project_id": project.ProjectID}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result StashesResult
+	if err := g.call(ctx, "git.stashes", params, &result); err != nil {
+		return nil, err
+	}
+	if result.Stashes == nil {
+		result.Stashes = []Stash{}
+	}
+	return result.Stashes, nil
+}
+
+// LogSearch searches the host's whole history.
+func (g remoteGit) LogSearch(ctx context.Context, project ProjectRef, repo string, q LogQuery) ([]CommitSummary, error) {
+	if g.host == nil || !g.host.caps.HasGitExtras() {
+		return nil, ErrOutdated
+	}
+	params := map[string]any{
+		"project_id": project.ProjectID,
+		"text":       q.Text,
+		"author":     q.Author,
+		"limit":      q.Limit,
+	}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result LogSearchResult
+	if err := g.call(ctx, "git.log", params, &result); err != nil {
+		return nil, err
+	}
+	if result.Commits == nil {
+		result.Commits = []CommitSummary{}
+	}
+	return result.Commits, nil
+}
+
+// gitExtrasWrite reports whether kind is one of the writes added with the
+// Git extras version.
+func gitExtrasWrite(kind string) bool {
+	switch kind {
+	case WriteStashApply, WriteStashPop, WriteStashDrop, WriteCherryPick, WriteCherryPickAbort:
+		return true
+	}
+	return false
 }
 
 // FileDiff reads one status entry's patch on the host.

@@ -1215,6 +1215,14 @@ func (g fixtureGit) Branches(_ context.Context, _ host.ProjectRef, _ string) (ho
 	return host.BranchesResult{}, remote.ErrUnsupported
 }
 
+func (g fixtureGit) Stashes(_ context.Context, _ host.ProjectRef, _ string) ([]host.Stash, error) {
+	return nil, remote.ErrUnsupported
+}
+
+func (g fixtureGit) LogSearch(_ context.Context, _ host.ProjectRef, _ string, _ host.LogQuery) ([]host.CommitSummary, error) {
+	return nil, remote.ErrUnsupported
+}
+
 func (g fixtureGit) FileDiff(_ context.Context, project host.ProjectRef, repo string, entry host.Entry, _ int) (host.FileDiffResult, error) {
 	if repo != "" {
 		return host.FileDiffResult{}, remote.ErrUnsupported
