@@ -129,7 +129,6 @@ func FindGit() (string, error) {
 	})
 }
 
-
 // ParseRemote reads the three remote spellings jijm supports:
 // https://github.com/owner/repo.git, git@github.com:owner/repo.git and
 // ssh://git@ssh.github.com:443/owner/repo.git. Anything else, including a
@@ -181,7 +180,6 @@ func splitRemotePath(rest string) (string, string) {
 	}
 	return parts[0], parts[1]
 }
-
 
 // InspectRepo reads one checkout's origin URL and current branch. Missing
 // git or a failed command leaves the field empty instead of hiding the
@@ -250,7 +248,6 @@ func DiscoverRepos(ctx context.Context, c *Client, root string) ([]Repo, error) 
 	return c.DiscoverRepos(ctx, root)
 }
 
-
 // Client runs gh and git through one Runner with one command timeout.
 // GHPath and GitPath are absolute executables; a missing GitPath only
 // disables the branch-pushed check.
@@ -299,7 +296,6 @@ type Snapshot struct {
 	IssuesErr string
 	PushErr   string
 }
-
 
 // Login returns the account gh authenticated as. A failed command is
 // classified: authentication text becomes ErrNotLoggedIn, anything else
@@ -477,16 +473,17 @@ func firstLine(text string) string {
 }
 
 type pullRequestJSON struct {
-	Number      int         `json:"number"`
-	Title       string      `json:"title"`
-	State       string      `json:"state"`
-	IsDraft     bool        `json:"isDraft"`
-	Author      authorJSON  `json:"author"`
-	URL         string      `json:"url"`
-	UpdatedAt   string      `json:"updatedAt"`
-	HeadRefName string      `json:"headRefName"`
-	BaseRefName string      `json:"baseRefName"`
-	Rollup      []checkJSON `json:"statusCheckRollup"`
+	Number         int         `json:"number"`
+	Title          string      `json:"title"`
+	State          string      `json:"state"`
+	IsDraft        bool        `json:"isDraft"`
+	Author         authorJSON  `json:"author"`
+	URL            string      `json:"url"`
+	UpdatedAt      string      `json:"updatedAt"`
+	HeadRefName    string      `json:"headRefName"`
+	BaseRefName    string      `json:"baseRefName"`
+	ReviewDecision string      `json:"reviewDecision"`
+	Rollup         []checkJSON `json:"statusCheckRollup"`
 }
 
 type authorJSON struct {
@@ -566,17 +563,23 @@ func ParsePullRequests(raw []byte) ([]PullRequest, error) {
 	}
 	out := make([]PullRequest, 0, len(rows))
 	for _, row := range rows {
-		pr := PullRequest{
-			Number: row.Number, Title: row.Title, State: row.State, IsDraft: row.IsDraft,
-			Author: row.Author.Login, URL: row.URL, HeadRefName: row.HeadRefName,
-			BaseRefName: row.BaseRefName, UpdatedAt: parseTime(row.UpdatedAt),
-		}
-		for _, check := range row.Rollup {
-			pr.Checks = append(pr.Checks, check.model())
-		}
-		out = append(out, pr)
+		out = append(out, row.model())
 	}
 	return out, nil
+}
+
+// model maps one gh PR row onto the shared model.
+func (row pullRequestJSON) model() PullRequest {
+	pr := PullRequest{
+		Number: row.Number, Title: row.Title, State: row.State, IsDraft: row.IsDraft,
+		Author: row.Author.Login, URL: row.URL, HeadRefName: row.HeadRefName,
+		BaseRefName: row.BaseRefName, UpdatedAt: parseTime(row.UpdatedAt),
+		ReviewDecision: row.ReviewDecision,
+	}
+	for _, check := range row.Rollup {
+		pr.Checks = append(pr.Checks, check.model())
+	}
+	return pr
 }
 
 // ParseChecks reads gh pr checks --json.
