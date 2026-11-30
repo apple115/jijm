@@ -210,6 +210,14 @@ func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 	bubble := ui.Column(c).Label("bot bubble incoming "+item.ID).
 		MaxWidth(a.botBubbleMaxWidth(c)).Padding(10, 14).Radius(botBubbleRadius).
 		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Gap(6)
+	if a.workbenchShell {
+		bg := ui.Hex("#F8F6F2")
+		if t.Dark {
+			bg = t.Surface
+		}
+		bubble.Padding(8, 11).Radius(10).Background(bg).
+			BorderColor(t.Border.Mix(t.Background, 0.5))
+	}
 	bubble.Children(func() {
 		if strings.TrimSpace(item.Text) != "" {
 			a.chatMarkdownForChatItem(c, item, origin)
@@ -233,8 +241,12 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 			}
 			bubble.Children(func() {
 				if item.Text != "" {
+					weight := 500
+					if a.workbenchShell {
+						weight = 400
+					}
 					ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(textSize(textBody, 0)).
-						FontWeight(500).Selectable().TextColor(t.AccentText)
+						FontWeight(weight).Selectable().TextColor(t.AccentText)
 				}
 				if len(item.Images) > 0 {
 					ui.ScrollHorizontal(c).Gap(6).Children(func() {

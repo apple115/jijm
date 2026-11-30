@@ -493,7 +493,7 @@ func (a *App) workbenchBotPage(c *ui.Context) {
 			a.chatColumnContent(c)
 		})
 		ui.Column(c).Label("bot board column").Width(workbenchBotBoardWidth).Shrink(0).FillHeight().
-			Background(inspectorSurface(t)).BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).
+			Background(inspectorSurface(t)).BorderWidth(0, 0, 0, 0.5).BorderColor(t.Border).
 			Children(func() {
 				a.workbenchBotBoard(c, chat)
 			})
