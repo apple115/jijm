@@ -977,8 +977,10 @@ func (a *App) botMemoryEntryDetail(c *ui.Context, row botMemoryRow) {
 				actionButton(c, actionDanger, "删除", "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
 			})
 		}
-		ui.Text(c, e.Body).FontSize(textSize(textBody, 0)).
-			TextColor(c.Theme().Text).FillWidth()
+		if body := botMemoryEntryRest(e.Body); body != "" {
+			ui.Text(c, body).FontSize(textSize(textBody, 0)).
+				TextColor(c.Theme().Text).FillWidth()
+		}
 		botMemorySourceLine(c, e.Source)
 		botMemoryMetaLine(c, "置信 · "+botMemoryConfidenceLabel(e.Confidence))
 		botMemoryMetaLine(c, "创建 "+botMemoryTime(e.Created)+" · 更新 "+botMemoryTime(e.Updated))
