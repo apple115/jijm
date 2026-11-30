@@ -46,10 +46,6 @@ func (a *App) workbenchView(c *ui.Context) {
 			})
 		})
 	}
-	if !workbenchHeadless(c) {
-		body()
-		return
-	}
 	ui.Themed(c, workbenchDeskAppearance(t)).Label("workbench desk").FillWidth().FillHeight().
 		Padding(workbenchOuterInset).Children(func() {
 		ui.Themed(c, workbenchWindowAppearance(t)).Label("workbench window").

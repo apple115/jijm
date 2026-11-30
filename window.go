@@ -19,7 +19,7 @@ func openMainWindow(shell *app.App) {
 		// chat and inspector columns. Y centers the 14px buttons in the
 		// 42 DIP band (14 + 2*14 = 42).
 		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: 8, Y: 14},
+		TrafficLightPosition: &mygo.Point{X: 24, Y: 32},
 		Content:              ui.View(shell.View),
 	})
 	// A binary started from a shell is not frontmost on macOS until it
