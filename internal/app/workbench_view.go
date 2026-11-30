@@ -24,27 +24,24 @@ func (a *App) workbenchView(c *ui.Context) {
 	}
 	t := c.Theme()
 	body := func() {
-		ui.Themed(c, workbenchRailAppearance(t)).Label("workbench base").
-			FillWidth().FillHeight().Children(func() {
-			ui.Row(c).FillWidth().FillHeight().Children(func() {
-				if !a.sidebarCollapsed {
-					a.workbenchRail(c)
-				}
-				ui.Column(c).Grow(1).FillHeight().Padding(workbenchSurfaceInset, workbenchSurfaceInset, workbenchSurfaceInset, 0).Children(func() {
-					ui.Themed(c, workbenchPageAppearance(t)).Label("workbench surface").Grow(1).FillHeight().
-						Background(t.Background).Radius(12).Clip().
-						Children(func() {
-							if a.settingsOpen {
-								a.settingsFrame(c)
-								return
-							}
-							if a.archive.open {
-								a.archiveFrame(c)
-								return
-							}
-							a.workbenchPageView(c)
-						})
-				})
+		ui.Row(c).FillWidth().FillHeight().Children(func() {
+			if !a.sidebarCollapsed {
+				a.workbenchRail(c)
+			}
+			ui.Column(c).Grow(1).FillHeight().Padding(workbenchSurfaceInset, workbenchSurfaceInset, workbenchSurfaceInset, 0).Children(func() {
+				ui.Themed(c, workbenchPageAppearance(t)).Label("workbench surface").Grow(1).FillHeight().
+					Background(t.Background).Radius(12).Clip().
+					Children(func() {
+						if a.settingsOpen {
+							a.settingsFrame(c)
+							return
+						}
+						if a.archive.open {
+							a.archiveFrame(c)
+							return
+						}
+						a.workbenchPageView(c)
+					})
 			})
 		})
 	}
