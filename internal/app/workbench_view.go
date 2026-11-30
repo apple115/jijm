@@ -441,7 +441,11 @@ func (a *App) workbenchBotBoard(c *ui.Context, chat *chatState) {
 									TextColor(botBoardStatusColor(t, group.Key)).SingleLine().Shrink(0)
 							})
 							if botBoardGroupProminent(group.Key) {
-								b.Background(ui.Hex("#F7F0E1"))
+								bg := ui.Hex("#F7F0E1")
+								if t.Dark {
+									bg = t.Warning.Mix(t.Background, 0.90)
+								}
+								b.Background(bg)
 							}
 							if b.Hovered() {
 								b.Background(t.SurfaceHover)
@@ -715,6 +719,25 @@ func (a *App) workbenchFilesTree(c *ui.Context) {
 	_ = current
 }
 
+func (a *App) workbenchFilesPathBar(c *ui.Context) {
+	t := c.Theme()
+	path := a.files.req.file
+	if path == "" {
+		return
+	}
+	dir := filepath.Dir(path)
+	name := filepath.Base(path)
+	ui.Row(c).Label("files document head").Height(44).FillWidth().Padding(0, 14).
+		Gap(6).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Children(func() {
+			ui.Text(c, filepath.Base(dir)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
+				SingleLine().Shrink(1).MinWidth(0).Tooltip(dir)
+			ui.Text(c, "/").FontSize(textSize(textInterface, 0)).TextColor(inkTertiaryColor(t)).Shrink(0)
+			ui.Text(c, name).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
+				SingleLine().Shrink(1).MinWidth(0).Tooltip(path)
+		})
+}
+
 func (a *App) workbenchFilesEditor(c *ui.Context) {
 	t := c.Theme()
 	if a.files.req.target.Root == "" {
@@ -736,6 +759,7 @@ func (a *App) workbenchFilesEditor(c *ui.Context) {
 		})
 		return
 	}
+	a.workbenchFilesPathBar(c)
 	a.filesDocumentBar(c)
 	a.filesNotices(c)
 	if a.files.data.diff != nil {

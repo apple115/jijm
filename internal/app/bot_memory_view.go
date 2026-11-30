@@ -704,24 +704,42 @@ func (a *App) botMemoryEditForm(c *ui.Context) {
 	}
 	ui.Column(c).FillWidth().Gap(12).Label("memory edit form").Children(func() {
 		ui.Text(c, title).FontSize(textSize(textInterface, 2)).FontWeight(600).TextColor(t.Text)
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, "类型").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
-			ui.Select(c, &s.memoryEditKindLabel, botMemoryEditKinds).Label("memory edit kind").
-				FontSize(textSize(textInterface, 0)).BorderWidth(0.5).FillWidth().Height(30)
+		botMemoryFormRow(c, "类型", func() {
+			ui.Row(c).Padding(2).Radius(7).Background(t.SurfaceHover).Gap(2).Shrink(0).
+				Children(func() {
+					for _, label := range botMemoryEditKinds {
+						label := label
+						active := s.memoryEditKindLabel == label
+						b := ui.ButtonBase(c).Padding(3, 10).Height(26).Radius(5).
+							Label("memory edit kind " + label)
+						b.Children(func() {
+							ui.Text(c, label).FontSize(textSize(textInterface, -1)).SingleLine()
+						})
+						if active {
+							b.Background(raisedSurface(t)).TextColor(t.Text)
+						} else {
+							b.TextColor(t.TextMuted)
+						}
+						if b.Hovered() && !active {
+							b.Background(t.SurfaceHover)
+						}
+						if b.Clicked() {
+							s.memoryEditKindLabel = label
+						}
+					}
+				})
 		})
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, "标题").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+		botMemoryFormRow(c, "标题", func() {
 			ui.TextInput(c, &s.memoryEditTitle).Label("memory edit title").
-				FontSize(textSize(textInterface, 0)).BorderWidth(0.5).FillWidth().
-				Height(32).Placeholder("一句话标题").AutoFocus()
+				FontSize(textSize(textInterface, 0)).BorderWidth(0.5).Grow(1).MinWidth(0).
+				Height(34).Placeholder("一句话标题").AutoFocus()
 		})
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, "内容").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+		botMemoryFormRow(c, "内容", func() {
 			ui.TextArea(c, &s.memoryEditBody).Label("memory edit body").
-				FontSize(textSize(textBody, 0)).FillWidth().Height(168).MinHeight(0)
+				FontSize(textSize(textBody, 0)).Grow(1).MinWidth(0).Height(168).MinHeight(0)
 		})
 		ui.Text(c, "标题会作为列表里的第一行；保存后立即写入 memory/。").
-			FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted)
+			FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).Padding(0, 0, 0, 56)
 		if e, ok := a.botMemoryEntryByID(s.memoryEditID); ok && s.memoryEditID != "" {
 			botMemoryMetaLine(c, "来源 "+e.Source)
 			botMemoryMetaLine(c, "置信 · "+botMemoryConfidenceLabel(e.Confidence))
@@ -740,6 +758,15 @@ func (a *App) botMemoryEditForm(c *ui.Context) {
 			actionButton(c, actionPrimary, "保存", "memory edit save",
 				"保存并重新读取记忆", strings.TrimSpace(s.memoryEditTitle) == "", a.botMemorySaveEdit)
 		})
+	})
+}
+
+func botMemoryFormRow(c *ui.Context, label string, field func()) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
+		ui.Text(c, label).Width(44).Shrink(0).Padding(8, 0, 0, 0).
+			FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
+		ui.Column(c).Grow(1).MinWidth(0).Children(field)
 	})
 }
 

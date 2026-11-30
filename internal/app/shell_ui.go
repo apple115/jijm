@@ -81,7 +81,7 @@ func (a *App) terminalPageHeader(c *ui.Context, item *terminalItem) {
 		if msg := a.shellCleanupError(); msg != "" {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(msg)
 		}
-		iconButton(c, iconRefresh, "restart terminal", "重启终端", a.stopping || a.hcReconnecting,
+		terminalHeaderIcon(c, iconRefresh, "restart terminal", "重启终端", a.stopping || a.hcReconnecting,
 			func() { a.restartShell(item) })
 		closeTip := "关闭终端（结束进程）"
 		if item.jijmHost != "" {
@@ -89,9 +89,22 @@ func (a *App) terminalPageHeader(c *ui.Context, item *terminalItem) {
 			// only the view.
 			closeTip = "关闭这个终端视图（host 上的终端继续运行）"
 		}
-		iconButton(c, iconTrash, "close terminal", closeTip, a.stopping,
+		terminalHeaderIcon(c, iconTrash, "close terminal", closeTip, a.stopping,
 			func() { a.closeShell(item) })
 	})
+}
+
+func terminalHeaderIcon(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Size(24, 24).Radius(5).Center().Label(label).Tooltip(tip).Children(func() {
+		ui.Icon(c, ic).FontSize(12).TextColor(t.TextMuted)
+	})
+	if b.Hovered() && !disabled {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() && !disabled {
+		fn()
+	}
 }
 
 // terminalStatusMark is the header's state dot and word, in the list's own
