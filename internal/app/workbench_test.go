@@ -291,3 +291,32 @@ func TestWorkbenchMemoryCreatesEditsAndDeletes(t *testing.T) {
 		t.Fatalf("no tombstone for %s: %+v", created.ID, tombs)
 	}
 }
+
+func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
+	a, chat, _ := composerFixture(t)
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
+	chat.meta.ProjectID = "p1"
+	a.selectedProjectID = "p1"
+	a.workbenchShell = true
+	a.workbenchPage = pageChat
+	a.sidebarWidth = workbenchRailWidth
+	tt := ui.NewTester(a.View, 1512, 960)
+	tt.Frame()
+	rail, ok := tt.Find("workbench rail")
+	if !ok {
+		t.Fatalf("rail missing: %q", tt.Texts())
+	}
+	surface, ok := tt.Find("workbench surface")
+	if !ok {
+		t.Fatalf("surface missing: %q", tt.Texts())
+	}
+	if surface.X != rail.X+rail.W {
+		t.Fatalf("surface X = %v, want the rail edge %v", surface.X, rail.X+rail.W)
+	}
+	if surface.Y != 10 || surface.Y+surface.H != 950 || surface.X+surface.W != 1502 {
+		t.Fatalf("surface = %+v, want 10px top/right/bottom insets", surface)
+	}
+	if px := tt.Image().RGBAAt(500, 955); !sidebarSameColor(px, ui.Hex(workbenchCanvas)) {
+		t.Fatalf("the base under the surface = %v, want the rail color %s", px, workbenchCanvas)
+	}
+}
