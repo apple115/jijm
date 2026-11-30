@@ -411,7 +411,7 @@ func (a *App) botComposerSendButton(c *ui.Context, chat *chatState) {
 		if enabled {
 			color = t.AccentText
 		}
-		ui.Icon(c, iconUp).FontSize(15).TextColor(color)
+		ui.Icon(c, iconSend).FontSize(12).TextColor(color)
 	})
 	if !enabled {
 		b.Background(t.SurfaceHover)
