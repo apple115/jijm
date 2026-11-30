@@ -1277,6 +1277,22 @@ func (fixtureGitHub) Snapshot(_ context.Context, _ host.ProjectRef, _ string) (h
 	return host.GitHubSnapshotResult{}, remote.ErrUnsupported
 }
 
+func (fixtureGitHub) SearchPullRequests(context.Context, host.ProjectRef, string, host.PullRequestQuery) ([]host.GitHubPullRequest, error) {
+	return nil, remote.ErrUnsupported
+}
+
+func (fixtureGitHub) PullRequestChecks(context.Context, host.ProjectRef, string, int) ([]host.GitHubCheck, error) {
+	return nil, remote.ErrUnsupported
+}
+
+func (fixtureGitHub) PullRequestForCommit(context.Context, host.ProjectRef, string, string) (*host.GitHubPullRequest, error) {
+	return nil, remote.ErrUnsupported
+}
+
+func (fixtureGitHub) PullRequestActivity(context.Context, host.ProjectRef, string, int) (host.GitHubActivity, error) {
+	return host.GitHubActivity{}, remote.ErrUnsupported
+}
+
 type fixtureTerminal struct{}
 
 func (fixtureTerminal) Attach(_ context.Context, _ host.ProjectRef, _, _ int) (host.Conn, error) {

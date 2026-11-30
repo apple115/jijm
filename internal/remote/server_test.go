@@ -612,6 +612,22 @@ func (gh fakeBackendGitHub) Snapshot(_ context.Context, project host.ProjectRef,
 	return gh.b.GitHubSnapshot(project.ProjectID, repo)
 }
 
+func (gh fakeBackendGitHub) SearchPullRequests(context.Context, host.ProjectRef, string, host.PullRequestQuery) ([]host.GitHubPullRequest, error) {
+	return nil, ErrUnsupported
+}
+
+func (gh fakeBackendGitHub) PullRequestChecks(context.Context, host.ProjectRef, string, int) ([]host.GitHubCheck, error) {
+	return nil, ErrUnsupported
+}
+
+func (gh fakeBackendGitHub) PullRequestForCommit(context.Context, host.ProjectRef, string, string) (*host.GitHubPullRequest, error) {
+	return nil, ErrUnsupported
+}
+
+func (gh fakeBackendGitHub) PullRequestActivity(context.Context, host.ProjectRef, string, int) (host.GitHubActivity, error) {
+	return host.GitHubActivity{}, ErrUnsupported
+}
+
 type fakeBackendTerminal struct{}
 
 func (fakeBackendTerminal) Attach(_ context.Context, _ host.ProjectRef, _, _ int) (host.Conn, error) {

@@ -434,6 +434,22 @@ func (gh remoteGitFilesGitHub) Snapshot(_ context.Context, project host.ProjectR
 	return gh.b.GitHubSnapshot(project.ProjectID, repo)
 }
 
+func (remoteGitFilesGitHub) SearchPullRequests(context.Context, host.ProjectRef, string, host.PullRequestQuery) ([]host.GitHubPullRequest, error) {
+	return nil, remote.ErrUnsupported
+}
+
+func (remoteGitFilesGitHub) PullRequestChecks(context.Context, host.ProjectRef, string, int) ([]host.GitHubCheck, error) {
+	return nil, remote.ErrUnsupported
+}
+
+func (remoteGitFilesGitHub) PullRequestForCommit(context.Context, host.ProjectRef, string, string) (*host.GitHubPullRequest, error) {
+	return nil, remote.ErrUnsupported
+}
+
+func (remoteGitFilesGitHub) PullRequestActivity(context.Context, host.ProjectRef, string, int) (host.GitHubActivity, error) {
+	return host.GitHubActivity{}, remote.ErrUnsupported
+}
+
 type remoteGitFilesTerminal struct{}
 
 func (remoteGitFilesTerminal) Attach(_ context.Context, _ host.ProjectRef, _, _ int) (host.Conn, error) {

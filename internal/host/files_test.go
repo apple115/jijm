@@ -51,6 +51,30 @@ func (l *wireLink) Call(ctx context.Context, method string, params, result any) 
 	case "github.snapshot":
 		repo, _ := p["repo"].(string)
 		out, err = l.local.GitHub().Snapshot(ctx, ref, repo)
+	case "github.prs":
+		repo, _ := p["repo"].(string)
+		scope, _ := p["scope"].(string)
+		state, _ := p["state"].(string)
+		limit, _ := p["limit"].(int)
+		var prs []GitHubPullRequest
+		prs, err = l.local.GitHub().SearchPullRequests(ctx, ref, repo, PullRequestQuery{Scope: scope, State: state, Limit: limit})
+		out = GitHubPullRequestsResult{PRs: prs}
+	case "github.checks":
+		repo, _ := p["repo"].(string)
+		number, _ := p["number"].(int)
+		var checks []GitHubCheck
+		checks, err = l.local.GitHub().PullRequestChecks(ctx, ref, repo, number)
+		out = GitHubChecksResult{Checks: checks}
+	case "github.prCommit":
+		repo, _ := p["repo"].(string)
+		hash, _ := p["hash"].(string)
+		var pr *GitHubPullRequest
+		pr, err = l.local.GitHub().PullRequestForCommit(ctx, ref, repo, hash)
+		out = GitHubPRCommitResult{PR: pr}
+	case "github.prActivity":
+		repo, _ := p["repo"].(string)
+		number, _ := p["number"].(int)
+		out, err = l.local.GitHub().PullRequestActivity(ctx, ref, repo, number)
 	default:
 		return ErrNotReady
 	}

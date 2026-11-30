@@ -31,7 +31,7 @@ func (fixtureGitHub) Run(_ context.Context, dir string, argv []string) (githubpk
 		return ok(`[{"number":12,"title":"Fix the thing","state":"OPEN","isDraft":false,` +
 			`"author":{"login":"ada"},"url":"https://github.com/o/repoA/pull/12",` +
 			`"updatedAt":"2026-11-13T10:00:00Z","headRefName":"feat/gh","baseRefName":"main",` +
-			`"statusCheckRollup":[]}]`)
+			`"statusCheckRollup":[],"reviewDecision":"REVIEW_REQUIRED"}]`)
 	case strings.Contains(line, " pr checks "):
 		return ok(`[{"name":"CI","state":"SUCCESS","bucket":"pass","event":"push",` +
 			`"workflow":"ci","link":"https://ci.example/1"}]`)
@@ -44,6 +44,21 @@ func (fixtureGitHub) Run(_ context.Context, dir string, argv []string) (githubpk
 		return ok(`[{"number":7,"title":"Crash on empty sync",` +
 			`"url":"https://github.com/o/repoA/issues/7","labels":[{"name":"bug"}],` +
 			`"comments":3,"updatedAt":"2026-11-11T08:00:00Z"}]`)
+	case strings.Contains(line, " api repos/o/repoA/commits/abc1234/pulls"):
+		return ok(`[{"number":142,"title":"Fix the thing","state":"open","draft":false,` +
+			`"user":{"login":"ada"},"html_url":"https://github.com/o/repoA/pull/142",` +
+			`"updated_at":"2026-11-13T10:00:00Z","head":{"ref":"feat/gh"},` +
+			`"base":{"ref":"main"},"merged_at":null}]`)
+	case strings.Contains(line, " pr view "):
+		return ok(`{"number":142,"title":"Fix the thing","state":"OPEN","isDraft":false,` +
+			`"author":{"login":"ada"},"url":"https://github.com/o/repoA/pull/142",` +
+			`"updatedAt":"2026-11-13T10:00:00Z","headRefName":"feat/gh","baseRefName":"main",` +
+			`"reviewDecision":"REVIEW_REQUIRED",` +
+			`"statusCheckRollup":[{"name":"CI","state":"SUCCESS","bucket":"pass"}],` +
+			`"reviews":[{"author":{"login":"z"},"state":"CHANGES_REQUESTED","body":"fix",` +
+			`"submittedAt":"2026-11-13T10:01:00Z"}],` +
+			`"comments":[{"author":{"login":"ada"},"body":"done",` +
+			`"createdAt":"2026-11-13T10:02:00Z"}]}`)
 	}
 	return githubpkg.Result{Code: 1, Stderr: "unexpected " + line}, nil
 }

@@ -159,8 +159,11 @@ func TestLocalHostSearchFilesResolvesProject(t *testing.T) {
 }
 
 func TestHostParityVersions(t *testing.T) {
-	if HostAPIVersion != 10 {
-		t.Fatalf("HostAPIVersion = %d, want 10", HostAPIVersion)
+	if HostAPIVersion != 11 {
+		t.Fatalf("HostAPIVersion = %d, want 11", HostAPIVersion)
+	}
+	if HostGitExtrasAPIVersion != 11 || HostGitHubSearchAPIVersion != 11 {
+		t.Fatalf("extras versions = %d/%d, want 11", HostGitExtrasAPIVersion, HostGitHubSearchAPIVersion)
 	}
 	if HostProjectTerminalsAPIVersion != 9 {
 		t.Fatalf("HostProjectTerminalsAPIVersion = %d, want 9", HostProjectTerminalsAPIVersion)
@@ -198,6 +201,9 @@ func TestHostParityVersions(t *testing.T) {
 	current := Caps{Version: HostAPIVersion}
 	if !current.HasChatRestart() || !current.HasFilesSearch() || !current.HasChatBtw() || !current.HasPreviewProxy() {
 		t.Fatal("this build does not announce its capabilities")
+	}
+	if !current.HasGitExtras() || !current.HasGitHubSearch() {
+		t.Fatal("this build does not announce the Git/GitHub extras")
 	}
 	if (Caps{Version: HostReadAPIVersion}).Outdated() {
 		t.Fatal("HostReadAPIVersion reports itself outdated")

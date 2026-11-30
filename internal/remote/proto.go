@@ -1227,9 +1227,15 @@ type welcomeMessage struct {
 }
 
 func errorCode(err error) string {
-	switch {
-	case err == nil:
+	if err == nil {
 		return ""
+	}
+	if coded, ok := err.(interface{ ErrorCode() string }); ok {
+		if code := coded.ErrorCode(); code != "" {
+			return code
+		}
+	}
+	switch {
 	case errors.Is(err, ErrUnknownChat):
 		return "unknown_chat"
 	case errors.Is(err, ErrUnknownProject):

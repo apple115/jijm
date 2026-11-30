@@ -15,11 +15,15 @@ import (
 	"jijm/internal/git"
 )
 
-const HostAPIVersion = 10
+const HostAPIVersion = 11
 
 // HostGitExtrasAPIVersion is the version that added stash listing,
 // full-history search and the stash/cherry-pick write kinds.
 const HostGitExtrasAPIVersion = 11
+
+// HostGitHubSearchAPIVersion is the version that added repo-level PR
+// search, checks, commit→PR and activity reads.
+const HostGitHubSearchAPIVersion = 11
 
 // HostReadAPIVersion is the oldest host interface this client can read. A
 // host below it is told once to upgrade instead of being probed feature by
@@ -121,6 +125,10 @@ func (c Caps) HasWrites() bool { return c.Version >= HostWriteAPIVersion }
 // HasGitExtras reports whether the host serves stash listing, full-history
 // search and the extra write kinds.
 func (c Caps) HasGitExtras() bool { return c.Version >= HostGitExtrasAPIVersion }
+
+// HasGitHubSearch reports whether the host serves repo-level PR search,
+// checks, commit mapping and activity.
+func (c Caps) HasGitHubSearch() bool { return c.Version >= HostGitHubSearchAPIVersion }
 
 func (c Caps) HasTunnel() bool { return c.Version >= HostTunnelAPIVersion }
 

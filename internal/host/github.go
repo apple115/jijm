@@ -23,6 +23,83 @@ const (
 // Error, which a panel turns into an actionable state.
 type GitHub interface {
 	Snapshot(ctx context.Context, project ProjectRef, repo string) (GitHubSnapshotResult, error)
+	SearchPullRequests(ctx context.Context, project ProjectRef, repo string, q PullRequestQuery) ([]GitHubPullRequest, error)
+	PullRequestChecks(ctx context.Context, project ProjectRef, repo string, number int) ([]GitHubCheck, error)
+	PullRequestForCommit(ctx context.Context, project ProjectRef, repo, hash string) (*GitHubPullRequest, error)
+	PullRequestActivity(ctx context.Context, project ProjectRef, repo string, number int) (GitHubActivity, error)
+}
+
+// PullRequestQuery names one repo-level PR list. Scope is
+// review_requested or authored; State is open (default) or all.
+type PullRequestQuery struct {
+	Scope string `json:"scope,omitempty"`
+	State string `json:"state,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+// GitHubReview is one submitted review on a PR. AtMS is Unix milliseconds.
+type GitHubReview struct {
+	Author string `json:"author"`
+	State  string `json:"state"`
+	Body   string `json:"body,omitempty"`
+	AtMS   int64  `json:"at_ms,omitempty"`
+}
+
+// GitHubComment is one conversation comment on a PR. AtMS is Unix
+// milliseconds.
+type GitHubComment struct {
+	Author string `json:"author"`
+	Body   string `json:"body"`
+	AtMS   int64  `json:"at_ms,omitempty"`
+}
+
+// GitHubActivity is one PR with its checks, reviews and comments.
+type GitHubActivity struct {
+	PR       GitHubPullRequest `json:"pr"`
+	Checks   []GitHubCheck     `json:"checks,omitempty"`
+	Reviews  []GitHubReview    `json:"reviews,omitempty"`
+	Comments []GitHubComment   `json:"comments,omitempty"`
+}
+
+// GitHubPullRequestsResult is one PR search page.
+type GitHubPullRequestsResult struct {
+	PRs []GitHubPullRequest `json:"prs,omitempty"`
+}
+
+// GitHubChecksResult is one PR's detailed checks.
+type GitHubChecksResult struct {
+	Checks []GitHubCheck `json:"checks,omitempty"`
+}
+
+// GitHubPRCommitResult is the PR one commit belongs to, if any.
+type GitHubPRCommitResult struct {
+	PR *GitHubPullRequest `json:"pr,omitempty"`
+}
+
+// GitHubError is a fatal GitHub read state with the wire code Snapshot
+// already uses (gh_missing, not_logged_in, no_remote, project_missing,
+// git_missing). Callers read ErrorCode without importing the wire package.
+type GitHubError struct {
+	Code    string
+	Message string
+}
+
+func (e *GitHubError) Error() string {
+	if e == nil {
+		return "github: error"
+	}
+	if e.Message == "" {
+		return "github: " + e.Code
+	}
+	return e.Message
+}
+
+// ErrorCode names the wire code.
+func (e *GitHubError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return e.Code
 }
 
 // GitHubRepo is the checkout the host inspected: its name and path on the
@@ -41,16 +118,17 @@ type GitHubCheck = githubpkg.Check
 // GitHubPullRequest is one branch's pull request with the checks rollup gh
 // returned in the same read. UpdatedAtMS is Unix milliseconds.
 type GitHubPullRequest struct {
-	Number      int           `json:"number"`
-	Title       string        `json:"title"`
-	State       string        `json:"state"`
-	IsDraft     bool          `json:"is_draft,omitempty"`
-	Author      string        `json:"author,omitempty"`
-	URL         string        `json:"url,omitempty"`
-	HeadRefName string        `json:"head_ref_name,omitempty"`
-	BaseRefName string        `json:"base_ref_name,omitempty"`
-	UpdatedAtMS int64         `json:"updated_at_ms,omitempty"`
-	Checks      []GitHubCheck `json:"checks,omitempty"`
+	Number         int           `json:"number"`
+	Title          string        `json:"title"`
+	State          string        `json:"state"`
+	IsDraft        bool          `json:"is_draft,omitempty"`
+	Author         string        `json:"author,omitempty"`
+	URL            string        `json:"url,omitempty"`
+	HeadRefName    string        `json:"head_ref_name,omitempty"`
+	BaseRefName    string        `json:"base_ref_name,omitempty"`
+	UpdatedAtMS    int64         `json:"updated_at_ms,omitempty"`
+	ReviewDecision string        `json:"review_decision,omitempty"`
+	Checks         []GitHubCheck `json:"checks,omitempty"`
 }
 
 // GitHubRun is one recent Actions run. CreatedAtMS is Unix milliseconds.
@@ -261,6 +339,206 @@ func (g localGitHub) Snapshot(ctx context.Context, project ProjectRef, repo stri
 	return result, nil
 }
 
+// githubRead resolves one checkout's client, path and remote for the
+// repo-level reads. It mirrors Snapshot's resolution; a fatal state is a
+// coded GitHubError so the caller gets the same code a snapshot carries.
+func (g localGitHub) githubRead(ctx context.Context, project ProjectRef, repo string) (*githubpkg.Client, string, githubpkg.Remote, error) {
+	deps := g.host.github
+	target, err := g.host.githubTarget(ctx, project)
+	if err != nil {
+		return nil, "", githubpkg.Remote{}, err
+	}
+	timeout := deps.Timeout
+	if timeout <= 0 {
+		timeout = GitHubCommandTimeout
+	}
+	runner := githubpkg.Runner(githubpkg.ExecRunner{})
+	if deps.Runner != nil {
+		if built := deps.Runner(target.On); built != nil {
+			runner = built
+		}
+	}
+	findGit := deps.FindGit
+	if findGit == nil {
+		findGit = githubpkg.FindGit
+	}
+	findGH := deps.FindGH
+	if findGH == nil {
+		findGH = githubpkg.FindGH
+	}
+	root := target.Cwd
+	remoteTarget := strings.TrimSpace(target.On) != ""
+
+	gitPath := "git"
+	if remoteTarget {
+		if !hostGitHubRunOK(ctx, runner, "git", "--version") {
+			return nil, "", githubpkg.Remote{}, &GitHubError{
+				Code:    "git_missing",
+				Message: hostGitHubText(target.On, "未找到 git；请在该主机安装 git，并让 git 出现在 PATH 中"),
+			}
+		}
+	} else {
+		gitPath, err = findGit()
+		if err != nil {
+			return nil, "", githubpkg.Remote{}, &GitHubError{
+				Code:    "git_missing",
+				Message: hostGitHubText(target.On, "未找到 git；请在该主机安装 git，并让 git 出现在 PATH 中"),
+			}
+		}
+	}
+
+	cwd := root
+	if strings.TrimSpace(repo) != "" {
+		gitRunner := g.host.runner
+		if gitRunner == nil {
+			gitRunner = target.Runner
+		}
+		if gitRunner == nil {
+			return nil, "", githubpkg.Remote{}, ErrNotReady
+		}
+		cwd, err = validateRepo(ctx, gitRunner, target.On, root, repo)
+		if err != nil {
+			if errors.Is(err, ErrGitRepoInvalid) {
+				return nil, "", githubpkg.Remote{}, err
+			}
+			if !hostGitHubDirReadable(ctx, runner, gitPath, root) {
+				return nil, "", githubpkg.Remote{}, &GitHubError{
+					Code:    "project_missing",
+					Message: hostGitHubText(target.On, "无法读取项目目录 "+root+"；请检查该路径是否存在且可读"),
+				}
+			}
+			return nil, "", githubpkg.Remote{}, err
+		}
+	}
+
+	client := &githubpkg.Client{GitPath: gitPath, Runner: runner, Timeout: timeout}
+	inspected := client.InspectRepo(ctx, cwd)
+	if inspected.Remote.String() == "" {
+		if !hostGitHubDirReadable(ctx, runner, gitPath, root) {
+			return nil, "", githubpkg.Remote{}, &GitHubError{
+				Code:    "project_missing",
+				Message: hostGitHubText(target.On, "无法读取项目目录 "+root+"；请检查该路径是否存在且可读"),
+			}
+		}
+		return nil, "", githubpkg.Remote{}, &GitHubError{
+			Code:    "no_remote",
+			Message: hostGitHubText(target.On, "的仓库没有 origin，或 origin 不是 github.com"),
+		}
+	}
+
+	ghPath := "gh"
+	if remoteTarget {
+		if !hostGitHubRunOK(ctx, runner, "gh", "--version") {
+			return nil, "", githubpkg.Remote{}, &GitHubError{
+				Code:    "gh_missing",
+				Message: hostGitHubText(target.On, "未找到 gh；请在该主机安装 GitHub CLI，并让 gh 出现在 PATH 中"),
+			}
+		}
+	} else {
+		ghPath, err = findGH("")
+		if err != nil || strings.TrimSpace(ghPath) == "" {
+			return nil, "", githubpkg.Remote{}, &GitHubError{
+				Code:    "gh_missing",
+				Message: hostGitHubText(target.On, "未找到 gh；请在该主机安装 GitHub CLI，并让 gh 出现在 PATH 中"),
+			}
+		}
+	}
+	client.GHPath = ghPath
+	return client, cwd, inspected.Remote, nil
+}
+
+// SearchPullRequests lists one repository's PRs for a review queue.
+func (g localGitHub) SearchPullRequests(ctx context.Context, project ProjectRef, repo string, q PullRequestQuery) ([]GitHubPullRequest, error) {
+	client, cwd, remote, err := g.githubRead(ctx, project, repo)
+	if err != nil {
+		return nil, err
+	}
+	prs, err := client.SearchPullRequests(ctx, cwd, remote, githubpkg.PullRequestQuery{
+		Scope: q.Scope, State: q.State, Limit: q.Limit,
+	})
+	if err != nil {
+		return nil, githubExtrasError(err)
+	}
+	out := make([]GitHubPullRequest, 0, len(prs))
+	for _, pr := range prs {
+		if mapped := hostGitHubPullRequest(&pr); mapped != nil {
+			out = append(out, *mapped)
+		}
+	}
+	return out, nil
+}
+
+// PullRequestChecks reads one PR's detailed checks.
+func (g localGitHub) PullRequestChecks(ctx context.Context, project ProjectRef, repo string, number int) ([]GitHubCheck, error) {
+	client, cwd, remote, err := g.githubRead(ctx, project, repo)
+	if err != nil {
+		return nil, err
+	}
+	checks, err := client.PullRequestChecks(ctx, cwd, remote, number)
+	if err != nil {
+		return nil, githubExtrasError(err)
+	}
+	return hostGitHubChecks(checks), nil
+}
+
+// PullRequestForCommit finds the PR one commit belongs to.
+func (g localGitHub) PullRequestForCommit(ctx context.Context, project ProjectRef, repo, hash string) (*GitHubPullRequest, error) {
+	client, cwd, remote, err := g.githubRead(ctx, project, repo)
+	if err != nil {
+		return nil, err
+	}
+	pr, err := client.PullRequestForCommit(ctx, cwd, remote, hash)
+	if err != nil {
+		return nil, githubExtrasError(err)
+	}
+	return hostGitHubPullRequest(pr), nil
+}
+
+// PullRequestActivity reads one PR's checks, reviews and comments.
+func (g localGitHub) PullRequestActivity(ctx context.Context, project ProjectRef, repo string, number int) (GitHubActivity, error) {
+	client, cwd, remote, err := g.githubRead(ctx, project, repo)
+	if err != nil {
+		return GitHubActivity{}, err
+	}
+	activity, err := client.PullRequestActivity(ctx, cwd, remote, number)
+	if err != nil {
+		return GitHubActivity{}, githubExtrasError(err)
+	}
+	out := GitHubActivity{
+		Checks: hostGitHubChecks(activity.Checks),
+	}
+	if pr := hostGitHubPullRequest(&activity.PR); pr != nil {
+		out.PR = *pr
+	}
+	for _, review := range activity.Reviews {
+		out.Reviews = append(out.Reviews, GitHubReview{
+			Author: review.Author, State: review.State, Body: review.Body,
+			AtMS: hostGitHubTimeMS(review.At),
+		})
+	}
+	for _, comment := range activity.Comments {
+		out.Comments = append(out.Comments, GitHubComment{
+			Author: comment.Author, Body: comment.Body, AtMS: hostGitHubTimeMS(comment.At),
+		})
+	}
+	return out, nil
+}
+
+// githubExtrasError maps the client's fatal states onto the same codes a
+// snapshot carries.
+func githubExtrasError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, githubpkg.ErrNotLoggedIn) {
+		return &GitHubError{Code: "not_logged_in", Message: err.Error()}
+	}
+	if hostGitHubToolMissing(err) {
+		return &GitHubError{Code: "gh_missing", Message: err.Error()}
+	}
+	return err
+}
+
 // hostGitHubLabel names the machine a read ran on for error text: the
 // project's machine, or the host itself. This process is the host a client
 // reads, so its own projects still speak as "主机", never as "本机": that is
@@ -335,7 +613,8 @@ func hostGitHubPullRequest(pr *githubpkg.PullRequest) *GitHubPullRequest {
 		Number: pr.Number, Title: pr.Title, State: pr.State, IsDraft: pr.IsDraft,
 		Author: pr.Author, URL: pr.URL, HeadRefName: pr.HeadRefName,
 		BaseRefName: pr.BaseRefName, UpdatedAtMS: hostGitHubTimeMS(pr.UpdatedAt),
-		Checks: hostGitHubChecks(pr.Checks),
+		ReviewDecision: pr.ReviewDecision,
+		Checks:         hostGitHubChecks(pr.Checks),
 	}
 }
 

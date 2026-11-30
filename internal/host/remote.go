@@ -160,6 +160,82 @@ func (g remoteGitHub) Snapshot(ctx context.Context, project ProjectRef, repo str
 	return result, nil
 }
 
+// SearchPullRequests lists one repository's PRs on the host.
+func (g remoteGitHub) SearchPullRequests(ctx context.Context, project ProjectRef, repo string, q PullRequestQuery) ([]GitHubPullRequest, error) {
+	if g.host == nil || !g.host.caps.HasGitHubSearch() {
+		return nil, ErrOutdated
+	}
+	params := map[string]any{
+		"project_id": project.ProjectID,
+		"scope":      q.Scope,
+		"state":      q.State,
+		"limit":      q.Limit,
+	}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result GitHubPullRequestsResult
+	if err := g.host.call(ctx, "github.prs", params, &result); err != nil {
+		return nil, err
+	}
+	if result.PRs == nil {
+		result.PRs = []GitHubPullRequest{}
+	}
+	return result.PRs, nil
+}
+
+// PullRequestChecks reads one PR's checks on the host.
+func (g remoteGitHub) PullRequestChecks(ctx context.Context, project ProjectRef, repo string, number int) ([]GitHubCheck, error) {
+	if g.host == nil || !g.host.caps.HasGitHubSearch() {
+		return nil, ErrOutdated
+	}
+	params := map[string]any{"project_id": project.ProjectID, "number": number}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result GitHubChecksResult
+	if err := g.host.call(ctx, "github.checks", params, &result); err != nil {
+		return nil, err
+	}
+	if result.Checks == nil {
+		result.Checks = []GitHubCheck{}
+	}
+	return result.Checks, nil
+}
+
+// PullRequestForCommit finds the PR one commit belongs to on the host.
+func (g remoteGitHub) PullRequestForCommit(ctx context.Context, project ProjectRef, repo, hash string) (*GitHubPullRequest, error) {
+	if g.host == nil || !g.host.caps.HasGitHubSearch() {
+		return nil, ErrOutdated
+	}
+	params := map[string]any{"project_id": project.ProjectID, "hash": hash}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result GitHubPRCommitResult
+	if err := g.host.call(ctx, "github.prCommit", params, &result); err != nil {
+		return nil, err
+	}
+	return result.PR, nil
+}
+
+// PullRequestActivity reads one PR's checks, reviews and comments on the
+// host.
+func (g remoteGitHub) PullRequestActivity(ctx context.Context, project ProjectRef, repo string, number int) (GitHubActivity, error) {
+	if g.host == nil || !g.host.caps.HasGitHubSearch() {
+		return GitHubActivity{}, ErrOutdated
+	}
+	params := map[string]any{"project_id": project.ProjectID, "number": number}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result GitHubActivity
+	if err := g.host.call(ctx, "github.prActivity", params, &result); err != nil {
+		return GitHubActivity{}, err
+	}
+	return result, nil
+}
+
 type remoteGit struct {
 	host *RemoteHost
 }

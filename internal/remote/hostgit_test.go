@@ -258,6 +258,7 @@ func TestHostGitTableCoversTheDomain(t *testing.T) {
 		"git.repos", "git.status", "git.worktrees", "git.branches",
 		"git.diff", "git.commit", "git.worktree", "git.write",
 		"git.stashes", "git.log",
+		"github.prs", "github.checks", "github.prCommit", "github.prActivity",
 		"files.list", "files.read", "files.save", "dir.list", "github.snapshot",
 	} {
 		if hostMethods[method] == nil {
