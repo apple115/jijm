@@ -276,11 +276,23 @@ func (a *App) composerEngineView(c *ui.Context, chat *chatState, box ui.Element)
 	}
 	t, s := c.Theme(), &chat.composer
 	current := chatEngineID(chat.meta)
+	tip := "切换聊天引擎；历史与每个引擎的会话都保留"
+	if chat.enginePending {
+		tip += "；等待 host 确认"
+	}
+	if chat.engineError != "" {
+		tip += "；" + chat.engineError
+	}
 	chip := ui.ButtonBase(c.Key("engine chip")).KeepFocus().Label("chat engine").
-		Tooltip("切换聊天引擎；历史与每个引擎的会话都保留").Padding(0).Radius(0).Gap(3)
+		Tooltip(tip).Padding(0).Radius(0).Gap(3)
 	chip.Children(func() {
 		ui.Text(c, chatEngineDisplayName(current)).FontSize(textSize(textInterface, -1.5)).
 			TextColor(inkTertiaryColor(t)).SingleLine()
+		if chat.enginePending {
+			a.spinner(c, "engine pending", t.TextMuted)
+		} else if chat.engineError != "" {
+			ui.Icon(c, iconAlert).FontSize(9).TextColor(t.Danger)
+		}
 	})
 	if chip.Clicked() {
 		s.engineOpen = !s.engineOpen
@@ -316,22 +328,26 @@ func (a *App) composerEngineView(c *ui.Context, chat *chatState, box ui.Element)
 					a.chooseComposerEngine(chat, choice)
 				}
 			}
-			carry := a.chatEngineCarry(chat)
-			toggle := ui.ButtonBase(c.Key("engine carry")).KeepFocus().FillWidth().Padding(9, 10).
-				Radius(6).Label("carry recent turns").Gap(8)
-			if toggle.Hovered() {
-				toggle.Background(t.SurfaceHover)
-			}
-			toggle.Children(func() {
-				ui.Text(c, "切换时携带近期对话").Grow(1).
-					FontSize(textSize(textInterface, 0)).SingleLine()
-				if carry {
-					ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent).Label("carry on")
+			// A host chat switches with the host's own carry setting; this
+			// client's toggle would write its local store and change nothing.
+			if !a.chatIsRemote(chat) {
+				carry := a.chatEngineCarry(chat)
+				toggle := ui.ButtonBase(c.Key("engine carry")).KeepFocus().FillWidth().Padding(9, 10).
+					Radius(6).Label("carry recent turns").Gap(8)
+				if toggle.Hovered() {
+					toggle.Background(t.SurfaceHover)
 				}
-			})
-			if toggle.Clicked() {
-				a.setChatEngineCarry(chat, !carry)
-				a.mirrorActive(chat)
+				toggle.Children(func() {
+					ui.Text(c, "切换时携带近期对话").Grow(1).
+						FontSize(textSize(textInterface, 0)).SingleLine()
+					if carry {
+						ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent).Label("carry on")
+					}
+				})
+				if toggle.Clicked() {
+					a.setChatEngineCarry(chat, !carry)
+					a.mirrorActive(chat)
+				}
 			}
 		})
 		if panel.OverlayShortcut(0, ui.KeyEscape) || panel.PressedOutside() {

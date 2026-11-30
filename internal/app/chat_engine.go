@@ -14,6 +14,7 @@ import (
 	"jijm/internal/claude"
 	"jijm/internal/fsutil"
 	"jijm/internal/localstore"
+	"jijm/internal/remote"
 )
 
 // The chat engine controller. A chat belongs to jijm; each engine keeps its
@@ -23,8 +24,6 @@ import (
 var errChatEngineBusy = errors.New("聊天还在处理上一轮，停稳后再切换引擎")
 
 var errChatEngineBot = errors.New("Bot 与 Work 聊天首版固定使用 Claude")
-
-var errChatEngineRemote = errors.New("远程聊天暂不支持切换引擎")
 
 // findChatEngine is the availability probe for one engine. Tests replace it
 // so a switch decision never depends on installed software.
@@ -186,6 +185,15 @@ func chatEngineID(meta Chat) chatengine.ID {
 		return chatengine.Pi
 	}
 	return chatengine.Claude
+}
+
+// storedChatEngine is the chat document's value for an engine: Claude Code is
+// the empty string, every other engine its own name.
+func storedChatEngine(id chatengine.ID) string {
+	if id == chatengine.Claude {
+		return ""
+	}
+	return string(id)
 }
 
 // isCatalogEngine reports an engine whose model catalog comes from the
@@ -375,7 +383,10 @@ func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error
 		return errChatEngineBot
 	}
 	if a.chatIsRemote(c) {
-		return errChatEngineRemote
+		if id == chatEngineID(c.meta) {
+			return nil
+		}
+		return a.writeRemoteChatEngine(c, id)
 	}
 	a.adoptLegacyOrch(c)
 	current := chatEngineID(c.meta)
@@ -411,11 +422,7 @@ func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error
 	if err := saveChatEngineStore(store); err != nil {
 		return fmt.Errorf("保存引擎状态失败：%w", err)
 	}
-	if id == chatengine.Claude {
-		c.meta.Engine = ""
-	} else {
-		c.meta.Engine = string(id)
-	}
+	c.meta.Engine = storedChatEngine(id)
 	c.meta.Model = record.Engines[string(id)].Model
 	c.models = nil
 	c.modelsLoaded = false
@@ -428,6 +435,52 @@ func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error
 		a.forceRestartChatOrchestrator(c)
 	}
 	a.mirrorActive(c)
+	return nil
+}
+
+// writeRemoteChatEngine asks the host to switch engines. The host owns the
+// handoff, the engine probe and the chat document; this side only marks the
+// choice pending until the reply's settings projection reports the engine the
+// host now runs.
+func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
+	l, why := a.liveChatLink(c)
+	if l == nil {
+		return errors.New(why + "，无法切换引擎")
+	}
+	c.engineSeq++
+	seq, chatID, gen := c.engineSeq, c.meta.ID, c.generation
+	c.enginePending, c.engineError, c.engineTarget = true, "", string(id)
+	a.mirrorActive(c)
+	previous := c.engineWriteDone
+	done := make(chan struct{})
+	c.engineWriteDone = done
+	go func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
+		defer cancel()
+		var settings remote.ChatSettings
+		err := l.Call(ctx, "chat.set_engine", map[string]any{
+			"chat_id": chatID,
+			"value":   string(id),
+		}, &settings)
+		a.submit(func() {
+			if c.meta.ID != chatID || c.generation != gen || c.engineSeq != seq {
+				return
+			}
+			c.enginePending = false
+			if err != nil {
+				c.engineError = err.Error()
+				a.notify("切换引擎失败："+err.Error(), true)
+				a.mirrorActive(c)
+				return
+			}
+			applyChatSettingsProjection(c, settings)
+			a.mirrorActive(c)
+		})
+	}()
 	return nil
 }
 

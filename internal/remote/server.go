@@ -420,7 +420,7 @@ func validPermissionModeValue(value string) bool {
 
 func validEngineValue(value string) bool {
 	switch value {
-	case "claude", "agy", "codex":
+	case "claude", "agy", "codex", "pi":
 		return true
 	default:
 		return false

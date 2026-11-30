@@ -62,6 +62,7 @@ type remoteHostTestBackend struct {
 	permissions  []string
 	models       []string
 	efforts      []string
+	engineSets   []string
 	approvalErr  error
 	questionErr  error
 	// syncErr makes every Sync call fail with err. It fails the session while
@@ -218,7 +219,13 @@ func (b *remoteHostTestBackend) SetChatPermission(chatID, value string) error {
 	return nil
 }
 
+// SetChatEngine records the live engine choice and reports it as current,
+// the way the real backend persists the switch before answering.
 func (b *remoteHostTestBackend) SetChatEngine(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.engineSets = append(b.engineSets, value)
+	b.chatSettings.Engine = value
 	return nil
 }
 
@@ -286,6 +293,12 @@ func (b *remoteHostTestBackend) effortCalls() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.efforts...)
+}
+
+func (b *remoteHostTestBackend) engineCalls() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.engineSets...)
 }
 
 func (b *remoteHostTestBackend) setChatSettings(settings remote.ChatSettings) {

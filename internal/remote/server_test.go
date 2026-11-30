@@ -96,6 +96,7 @@ type fakeBackend struct {
 	modelSets      []string
 	effortSets     []string
 	permissionSets []string
+	engineSets     []string
 
 	gitStatus     GitStatusResult
 	gitStatusErr  error
@@ -505,6 +506,7 @@ func (b *fakeBackend) SetChatEngine(chatID, value string) error {
 	}
 	settings.Engine = value
 	b.settings[chatID] = settings
+	b.engineSets = append(b.engineSets, value)
 	return nil
 }
 
@@ -778,6 +780,12 @@ func (b *fakeBackend) settingsWrites() (models, efforts, permissions []string) {
 	defer b.mu.Unlock()
 	return append([]string(nil), b.modelSets...), append([]string(nil), b.effortSets...),
 		append([]string(nil), b.permissionSets...)
+}
+
+func (b *fakeBackend) engineWrites() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.engineSets...)
 }
 
 func (b *fakeBackend) setSendErr(err error) {

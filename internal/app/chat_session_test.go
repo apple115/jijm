@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/host"
 	"jijm/internal/remote"
@@ -111,6 +112,54 @@ func TestRemoteChatSessionOfflineModelAndEffortError(t *testing.T) {
 	}
 	if calls := f.backend.effortCalls(); len(calls) != 0 {
 		t.Fatalf("offline effort change reached the host: %v", calls)
+	}
+}
+
+// TestRemoteChatSessionEngineUsesHostRPC covers the remote half of agent
+// switching: the choice goes to the host as chat.set_engine, and the reply's
+// settings projection is what settles the chip and names the engine.
+func TestRemoteChatSessionEngineUsesHostRPC(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+
+	var err error
+	f.ui.do(t, func() {
+		err = f.app.switchChatEngine(f.app.chatByID(f.chatID), chatengine.Codex, true)
+	})
+	if err != nil {
+		t.Fatalf("switchChatEngine: %v", err)
+	}
+
+	waitFor(t, "the host to receive the engine choice", 10*time.Second, func() bool {
+		calls := f.backend.engineCalls()
+		return len(calls) == 1 && calls[0] == "codex"
+	})
+	waitFor(t, "the reply to settle the engine chip", 10*time.Second, func() bool {
+		var pending bool
+		var engine, engineErr string
+		f.ui.do(t, func() {
+			c := f.app.chatByID(f.chatID)
+			pending, engine, engineErr = c.enginePending, c.meta.Engine, c.engineError
+		})
+		return !pending && engine == "codex" && engineErr == ""
+	})
+}
+
+// TestRemoteChatEngineSwitchNeedsTheLiveLink covers a host with no live link:
+// the switch is refused with a readable reason, and the host receives nothing.
+func TestRemoteChatEngineSwitchNeedsTheLiveLink(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	// No syncRemoteChatLink: the chat has no live link at all.
+	var err error
+	f.ui.do(t, func() {
+		err = f.app.switchChatEngine(f.app.chatByID(f.chatID), chatengine.Codex, true)
+	})
+	if err == nil || !strings.Contains(err.Error(), "host 未连接") {
+		t.Fatalf("switch error = %v, want an unconnected-host message", err)
+	}
+	if calls := f.backend.engineCalls(); len(calls) != 0 {
+		t.Fatalf("offline engine change reached the host: %v", calls)
 	}
 }
 

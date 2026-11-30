@@ -1502,7 +1502,7 @@ func (a *App) composer(c *ui.Context) {
 					TextColor(t.TextMuted).SingleLine().Shrink(0)
 			} else if a.workbenchShell {
 				if chat != nil {
-					if ChatRoleOf(chat.meta) == ChatRoleUser && !a.chatIsRemote(chat) {
+					if ChatRoleOf(chat.meta) == ChatRoleUser {
 						a.composerEngineView(c, chat, box)
 						composerMetaDot(c)
 					}

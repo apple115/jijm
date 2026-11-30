@@ -86,6 +86,15 @@ type chatState struct {
 	effortEffective *string
 	effortError     string
 	effortWriteDone <-chan struct{}
+	// engineSeq is the latest remote chat.set_engine request; enginePending
+	// says its acknowledgement has not arrived. engineTarget is the engine the
+	// host was asked for, so a settings push for another engine cannot clear a
+	// newer request.
+	engineSeq       int
+	enginePending   bool
+	engineError     string
+	engineTarget    string
+	engineWriteDone <-chan struct{}
 	// modeSeq is the latest set_permission_mode request; modePending says its
 	// acknowledgement has not arrived. Only a matching ack clears pending.
 	modeSeq       int

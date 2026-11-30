@@ -158,11 +158,17 @@ type remoteChatSession struct {
 // link returns the chat's live link only while it watches this exact chat
 // and is online. The second result is the readable reason otherwise.
 func (s remoteChatSession) link() (*remoteChatLink, string) {
-	if s.chat == nil {
+	return s.app.liveChatLink(s.chat)
+}
+
+// liveChatLink is the remote-session link check every control shares: a link
+// that watches another chat, or is not online, cannot carry a live write.
+func (a *App) liveChatLink(c *chatState) (*remoteChatLink, string) {
+	if c == nil {
 		return nil, "没有打开的聊天"
 	}
-	l := s.app.remoteChatLinkForHost(s.chat.meta.HostID)
-	if l == nil || l.ChatID() != s.chat.meta.ID || l.State() != remoteChatOnline {
+	l := a.remoteChatLinkForHost(c.meta.HostID)
+	if l == nil || l.ChatID() != c.meta.ID || l.State() != remoteChatOnline {
 		return nil, "host 未连接"
 	}
 	return l, ""

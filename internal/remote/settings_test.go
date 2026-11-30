@@ -88,6 +88,8 @@ func TestServerChatSetters(t *testing.T) {
 		{"chat.set_model", "", func(s ChatSettings) bool { return s.Model == "" && s.ModelPending }},
 		{"chat.set_effort", "max", func(s ChatSettings) bool { return s.Effort == "max" && s.EffortPending }},
 		{"chat.set_permission", "plan", func(s ChatSettings) bool { return s.Mode == "plan" && s.ModePending }},
+		{"chat.set_engine", "codex", func(s ChatSettings) bool { return s.Engine == "codex" }},
+		{"chat.set_engine", "pi", func(s ChatSettings) bool { return s.Engine == "pi" }},
 	}
 	for _, tc := range cases {
 		resp := client.request(t, tc.method, map[string]any{"chat_id": "chat-1", "value": tc.value})
@@ -112,6 +114,9 @@ func TestServerChatSetters(t *testing.T) {
 	if !reflect.DeepEqual(permissions, []string{"plan"}) {
 		t.Fatalf("permission writes = %v", permissions)
 	}
+	if engines := backend.engineWrites(); !reflect.DeepEqual(engines, []string{"codex", "pi"}) {
+		t.Fatalf("engine writes = %v", engines)
+	}
 }
 
 func TestServerChatSettersRejectUnknownValues(t *testing.T) {
@@ -126,6 +131,8 @@ func TestServerChatSettersRejectUnknownValues(t *testing.T) {
 		{"chat.set_effort", "HIGH"},
 		{"chat.set_permission", "turbo"},
 		{"chat.set_permission", ""},
+		{"chat.set_engine", "turbo"},
+		{"chat.set_engine", ""},
 	}
 	for _, tc := range cases {
 		resp := client.request(t, tc.method, map[string]any{"chat_id": "chat-1", "value": tc.value})
@@ -135,6 +142,9 @@ func TestServerChatSettersRejectUnknownValues(t *testing.T) {
 	}
 	if models, efforts, permissions := backend.settingsWrites(); len(models)+len(efforts)+len(permissions) != 0 {
 		t.Fatalf("rejected values reached the backend: %v %v %v", models, efforts, permissions)
+	}
+	if engines := backend.engineWrites(); len(engines) != 0 {
+		t.Fatalf("rejected engine values reached the backend: %v", engines)
 	}
 
 	resp := client.request(t, "chat.set_model", map[string]any{"chat_id": "missing", "value": "opus"})

@@ -832,6 +832,21 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 		strings.TrimSpace(c.meta.HostID) != l.record.HostID {
 		return
 	}
+	applyChatSettingsProjection(c, settings)
+	l.app.mirrorActive(c)
+}
+
+// applyChatSettingsProjection copies the host's settings projection onto one
+// remote chat. The engine line is read back too: the host owns the switch, so
+// the chip shows the engine the host reports, never the last click.
+func applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
+	if settings.Engine != "" {
+		engine := chatEngineID(Chat{Engine: settings.Engine})
+		c.meta.Engine = storedChatEngine(engine)
+		if c.enginePending && c.engineTarget == string(engine) {
+			c.enginePending, c.engineError = false, ""
+		}
+	}
 	c.modelsLoaded = settings.ModelsLoaded
 	c.remoteEfforts = c.remoteEfforts[:0]
 	for _, choice := range settings.Efforts {
@@ -861,7 +876,6 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 	if settings.ModeError != "" {
 		c.modeError = settings.ModeError
 	}
-	l.app.mirrorActive(c)
 }
 
 func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink, refresh bool) {

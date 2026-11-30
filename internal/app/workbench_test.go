@@ -62,6 +62,28 @@ func TestWorkbenchComposerKeepsAgentModelEffortPermission(t *testing.T) {
 	}
 }
 
+// A host-bound chat still offers engine switching. The desktop runs as a GUI
+// client with a bundled host, so every chat is remote to this process; hiding
+// the chip there left the control unreachable everywhere.
+func TestWorkbenchComposerEngineChipOnHostChat(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	a.active().meta.HostID = "host-1"
+	tt.Frame()
+	if _, ok := tt.Find("chat engine"); !ok {
+		t.Fatalf("host chat has no engine chip: %q", tt.Texts())
+	}
+	if err := tt.Click("chat engine"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("engine palette"); !ok {
+		t.Fatalf("the engine palette did not open for a host chat: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("carry recent turns"); ok {
+		t.Fatalf("the host chat still offers this client's carry toggle: %q", tt.Texts())
+	}
+}
+
 func TestWorkbenchChatRowKeepsItsStatusDot(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	tt.Frame()
