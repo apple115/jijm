@@ -31,7 +31,6 @@ func (a *App) workbenchView(c *ui.Context) {
 			ui.Column(c).Grow(1).FillHeight().Padding(workbenchSurfaceInset).Children(func() {
 				ui.Themed(c, workbenchPageAppearance(t)).Label("workbench surface").Grow(1).FillHeight().
 					Background(t.Background).Radius(12).Clip().
-					BorderWidth(0.5).BorderColor(t.Border).
 					Shadow(0, 8, 24, 0, ui.RGBA(31, 30, 28, 0.05)).
 					Children(func() {
 						if a.settingsOpen {
