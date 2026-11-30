@@ -1,6 +1,10 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"sync"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // botAvatarEntry is one cached avatar. loaded distinguishes "not looked up
 // yet" from a resolved missing or corrupt file: exists reports the file's
@@ -15,6 +19,7 @@ type botAvatarEntry struct {
 
 // botAvatarStore is the decoded-avatar cache keyed by resolved path.
 type botAvatarStore struct {
+	mu    sync.Mutex
 	files map[string]botAvatarEntry
 }
 
@@ -41,7 +46,9 @@ func (a *App) invalidateBotAvatar(projectID, botID string) {
 	if err != nil {
 		return
 	}
+	a.botAvatars.mu.Lock()
 	delete(a.botAvatars.files, path)
+	a.botAvatars.mu.Unlock()
 }
 
 // loadBotAvatar resolves one path and reads it at most once. With a UI thread
@@ -53,7 +60,9 @@ func (a *App) loadBotAvatar(projectID, botID string) botAvatarEntry {
 	if err != nil {
 		return botAvatarEntry{loaded: true}
 	}
+	a.botAvatars.mu.Lock()
 	if e, ok := a.botAvatars.files[path]; ok && (e.loaded || e.loading) {
+		a.botAvatars.mu.Unlock()
 		return e
 	}
 	if a.botAvatars.files == nil {
@@ -62,8 +71,10 @@ func (a *App) loadBotAvatar(projectID, botID string) botAvatarEntry {
 	if a.post == nil && a.frames == nil && a.win == nil {
 		e := botAvatarEntryFor(path)
 		a.botAvatars.files[path] = e
+		a.botAvatars.mu.Unlock()
 		return e
 	}
+	a.botAvatars.mu.Unlock()
 	a.startBotAvatarLoad(path)
 	return botAvatarEntry{}
 }

@@ -48,13 +48,17 @@ func (a *App) pickBotAvatar(projectID, botID string) {
 // installs the result through submit. One load per path is in flight at a
 // time.
 func (a *App) startBotAvatarLoad(path string) {
+	a.botAvatars.mu.Lock()
 	a.botAvatars.files[path] = botAvatarEntry{loading: true}
+	a.botAvatars.mu.Unlock()
 	go func() {
 		e := botAvatarEntryFor(path)
 		a.submit(func() {
+			a.botAvatars.mu.Lock()
 			if cur, ok := a.botAvatars.files[path]; ok && cur.loading {
 				a.botAvatars.files[path] = e
 			}
+			a.botAvatars.mu.Unlock()
 		})
 	}()
 }
