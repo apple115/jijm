@@ -3,7 +3,7 @@ package app
 import "github.com/egoist/mygo/ui"
 
 const (
-	chatContentWidth float32 = 560
+	chatContentWidth float32 = 680
 	// bandHeight is the window's one top row: the sidebar's first cell with
 	// the traffic lights and the wordmark, the chat header, and the tool
 	// pane's header all share it. It is 42 DIP — the design's header height,
