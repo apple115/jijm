@@ -46,13 +46,7 @@ func (a *App) workbenchView(c *ui.Context) {
 			})
 		})
 	}
-	ui.Themed(c, workbenchDeskAppearance(t)).Label("workbench desk").FillWidth().FillHeight().
-		Padding(workbenchOuterInset).Children(func() {
-		ui.Themed(c, workbenchWindowAppearance(t)).Label("workbench window").
-			FillWidth().FillHeight().Radius(22).Clip().
-			Shadow(0, 18, 60, 0, ui.RGBA(31, 30, 28, 0.22)).
-			Children(body)
-	})
+	body()
 }
 
 func (a *App) workbenchRail(c *ui.Context) {
