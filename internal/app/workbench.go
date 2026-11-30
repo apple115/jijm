@@ -9,7 +9,46 @@ const (
 	workbenchRailWidth     float32 = 224
 	workbenchChatListWidth float32 = 272
 	workbenchBotBoardWidth float32 = 330
+	workbenchOuterInset    float32 = 12
+	workbenchSurfaceInset  float32 = 10
 )
+
+const (
+	workbenchDesk   = "#D8D3C9"
+	workbenchCanvas = "#E9E5DD"
+)
+
+func workbenchHeadless(c *ui.Context) bool {
+	return c.TitleBar() == (ui.TitleBar{})
+}
+
+func workbenchDeskAppearance(base *ui.Theme) *ui.Theme {
+	t := *base
+	if !base.Dark {
+		t.Background = ui.Hex(workbenchDesk)
+		t.Surface = ui.Hex(workbenchDesk)
+	}
+	return &t
+}
+
+func workbenchWindowAppearance(base *ui.Theme) *ui.Theme {
+	t := *base
+	if !base.Dark {
+		t.Background = ui.Hex(workbenchCanvas)
+		t.Surface = ui.Hex(workbenchCanvas)
+	}
+	return &t
+}
+
+func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
+	t := *base
+	if !base.Dark {
+		t.Background = ui.Hex(workbenchCanvas)
+		t.Surface = ui.Hex(workbenchCanvas)
+	}
+	t.Accent, t.AccentText = base.SurfacePressed, base.Text
+	return &t
+}
 
 type workbenchPage uint8
 

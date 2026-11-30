@@ -136,7 +136,7 @@ func (a *App) gitHistoryList(c *ui.Context) {
 			if row.Clicked() {
 				a.selectGitCommit(commit)
 			}
-			if open {
+			if open && !a.git.split {
 				a.gitCommitInlinePatch(c, commit)
 			}
 		})

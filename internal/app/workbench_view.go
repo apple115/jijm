@@ -1,7 +1,10 @@
 package app
 
 import (
+	"path/filepath"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -19,62 +22,208 @@ func (a *App) workbenchView(c *ui.Context) {
 	case a.workbenchPage == pageBot && a.active() != nil && a.activeBotChat() == nil:
 		a.workbenchPage = pageChat
 	}
-	ui.Row(c).FillWidth().FillHeight().Children(func() {
-		if !a.sidebarCollapsed {
-			a.workbenchRail(c)
-		}
-		ui.Column(c).Label("workbench page area").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
-			if a.settingsOpen {
-				a.settingsFrame(c)
-				return
+	t := c.Theme()
+	body := func() {
+		ui.Row(c).FillWidth().FillHeight().Children(func() {
+			if !a.sidebarCollapsed {
+				a.workbenchRail(c)
 			}
-			if a.archive.open {
-				a.archiveFrame(c)
-				return
-			}
-			a.workbenchPageView(c)
+			ui.Column(c).Grow(1).FillHeight().Padding(workbenchSurfaceInset).Children(func() {
+				ui.Column(c).Label("workbench surface").Grow(1).FillHeight().
+					Background(t.Background).Radius(12).Clip().
+					BorderWidth(0.5).BorderColor(t.Border).
+					Shadow(0, 8, 24, 0, ui.RGBA(31, 30, 28, 0.05)).
+					Children(func() {
+						if a.settingsOpen {
+							a.settingsFrame(c)
+							return
+						}
+						if a.archive.open {
+							a.archiveFrame(c)
+							return
+						}
+						a.workbenchPageView(c)
+					})
+			})
 		})
+	}
+	if !workbenchHeadless(c) {
+		body()
+		return
+	}
+	ui.Themed(c, workbenchDeskAppearance(t)).Label("workbench desk").FillWidth().FillHeight().
+		Padding(workbenchOuterInset).Children(func() {
+		ui.Themed(c, workbenchWindowAppearance(t)).Label("workbench window").
+			FillWidth().FillHeight().Radius(22).Clip().
+			Shadow(0, 18, 60, 0, ui.RGBA(31, 30, 28, 0.22)).
+			Children(body)
 	})
 }
 
 func (a *App) workbenchRail(c *ui.Context) {
 	t := c.Theme()
-	ui.Themed(c, sidebarAppearance(t)).Label("workbench rail").Width(workbenchRailWidth).Shrink(0).
-		FillHeight().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
-		a.windowCell(c)
-		ui.Column(c).Padding(2, 8, 4, 8).Children(func() {
-			a.sidebarProjectSwitcher(c)
+	ui.Themed(c, workbenchRailAppearance(t)).Label("workbench rail").
+		Width(workbenchRailWidth).Shrink(0).FillHeight().Padding(10).
+		Children(func() {
+			a.workbenchRailTop(c)
+			ui.Column(c).Padding(12, 0, 0, 0).Children(func() {
+				a.workbenchProjectCard(c)
+			})
+			ui.Scroll(c).Grow(1).MinHeight(0).Padding(14, 0, 0, 0).
+				Label("workbench rail nav").Children(func() {
+				a.workbenchRailNav(c)
+			})
+			a.workbenchRailFooter(c)
 		})
-		ui.Scroll(c).Grow(1).MinHeight(0).Padding(2, 8).Label("workbench rail nav").Children(func() {
-			a.workbenchRailNav(c)
+}
+
+func (a *App) workbenchRailTop(c *ui.Context) {
+	t := c.Theme()
+	bar := c.TitleBar()
+	headless := workbenchHeadless(c)
+	left := float32(2)
+	if !headless {
+		left = bar.Left + 6
+	}
+	ui.Row(c).Label("rail top").Height(32).FillWidth().
+		Padding(0, 2, 0, left).AlignItems(ui.Center).Gap(2).DragWindow().Children(func() {
+		if headless {
+			ui.Row(c).Gap(9).Shrink(0).Children(func() {
+				for _, def := range []struct {
+					label string
+					color ui.Color
+				}{
+					{"window close", ui.Hex("#FF5F57")},
+					{"window minimize", ui.Hex("#FEBC2E")},
+					{"window zoom", ui.Hex("#28C840")},
+				} {
+					ui.Box(c).Size(11, 11).Radius(5.5).Background(def.color).
+						BorderWidth(0.5).BorderColor(ui.RGBA(31, 30, 28, 0.12)).Label(def.label)
+				}
+			})
+		}
+		ui.Spacer(c)
+		search := ui.ButtonBase(c).Size(24, 24).Radius(5).Center().
+			Label("sidebar search").Tooltip("搜索（⌘K）").Children(func() {
+			ui.Icon(c, iconSearch).FontSize(15).TextColor(t.TextMuted)
 		})
-		a.sidebarFooter(c)
+		if search.Hovered() {
+			search.Background(t.SurfaceHover)
+		}
+		if search.Clicked() {
+			a.openSidebarSearch()
+		}
+		compose := ui.ButtonBase(c).Size(24, 24).Radius(5).Center().
+			Label("new chat").Tooltip("新建会话（⌘N）").Background(raisedSurface(t)).
+			Shadow(0, 1, 2, 0, ui.RGBA(31, 30, 28, 0.07)).Children(func() {
+			ui.Icon(c, iconPencil).FontSize(14).TextColor(t.Text)
+		})
+		if compose.Hovered() {
+			compose.Background(t.SurfaceHover)
+		}
+		if compose.Clicked() {
+			a.newChat()
+		}
+	})
+}
+
+func (a *App) workbenchProjectCard(c *ui.Context) {
+	t := c.Theme()
+	state := a.sidebarView()
+	project, ok := a.selectedProject()
+	name := "未分组"
+	sub := ""
+	count := 0
+	if ok {
+		name = project.Name
+		count = len(a.workbenchChats())
+		host := strings.TrimSpace(project.Machine)
+		if host == "" {
+			host = "本机"
+		}
+		base := filepath.Base(strings.TrimSpace(project.Path))
+		if base == "." || base == "/" {
+			base = ""
+		}
+		sub = host
+		if base != "" {
+			sub += " · " + base
+		}
+	}
+	b := ui.ButtonBase(c).Label("workbench project card").FillWidth().Height(40).
+		Radius(8).Padding(5, 8).Gap(8).AlignItems(ui.Center).
+		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
+		Shadow(0, 1, 2, 0, ui.RGBA(31, 30, 28, 0.05))
+	b.Children(func() {
+		ui.Box(c).Size(28, 28).Radius(7).Background(t.Text).Center().Shrink(0).
+			Children(func() {
+				ui.Icon(c, iconCode).FontSize(15).TextColor(t.Background)
+			})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, name).FontSize(textSize(textInterface, 0)).FontWeight(600).
+					TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
+				if count > 0 {
+					ui.Text(c, strconv.Itoa(count)).FontSize(textSize(textInterface, -1)).
+						TextColor(inkTertiaryColor(t)).Shrink(0)
+				}
+			})
+			if sub != "" {
+				ui.Text(c, sub).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
+					SingleLine().MinWidth(0).Tooltip(project.Path)
+			}
+		})
+		ui.Icon(c, iconChevronDown).FontSize(11).TextColor(inkTertiaryColor(t)).Shrink(0)
+	})
+	if b.Hovered() || state.projectPicker {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		state.projectPicker = !state.projectPicker
+	}
+	ui.Popover(c, b, &state.projectPicker, func() { a.sidebarProjectPickerPanel(c) })
+}
+
+func (a *App) workbenchRailFooter(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Label("workbench rail footer").FillWidth().Shrink(0).
+		Gap(1).Padding(8, 0, 0, 0).Children(func() {
+		ui.Row(c).Height(28).FillWidth().AlignItems(ui.Center).Children(func() {
+			a.archivePane(c).FillWidth()
+		})
+		a.sidebarSettingsEntry(c)
+		ui.Row(c).Height(22).FillWidth().AlignItems(ui.Center).Gap(6).Padding(0, 4).Children(func() {
+			a.connDot(c)
+			ui.Text(c, "本机").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
+		})
 	})
 }
 
 func (a *App) workbenchRailNav(c *ui.Context) {
-	a.workbenchRailRow(c, "rail bot", iconBot, "Bot", 0,
-		a.workbenchPage == pageBot, func() { a.setWorkbenchPage(pageBot) })
+	project, hasProject := a.selectedProject()
+	botDot := hasProject && len(ProjectBots(project)) > 0
+	a.workbenchRailRow(c, "rail bot", iconBot, "Bot", 0, a.workbenchPage == pageBot,
+		botDot, true, func() { a.setWorkbenchPage(pageBot) })
 	a.workbenchRailRow(c, "rail chat", iconChat, "Chat", len(a.workbenchChats()),
-		a.workbenchPage == pageChat, func() { a.setWorkbenchPage(pageChat) })
+		a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
 	a.workbenchRailRow(c, "rail git", iconGit, "Git", len(a.git.data.Status.Entries),
-		a.workbenchPage == pageGit, func() { a.setWorkbenchPage(pageGit) })
+		a.workbenchPage == pageGit, false, true, func() { a.setWorkbenchPage(pageGit) })
 	a.workbenchRailRow(c, "rail terminal", iconTerminal, "终端", len(a.terminals.items),
-		a.workbenchPage == pageTerminal, func() { a.setWorkbenchPage(pageTerminal) })
-	a.workbenchRailRow(c, "rail files", iconFolder, "文件", 0,
-		a.workbenchPage == pageFiles, func() { a.setWorkbenchPage(pageFiles) })
-
+		a.workbenchPage == pageTerminal, false, true, func() { a.setWorkbenchPage(pageTerminal) })
 	if len(a.terminals.items) > 0 {
-		ui.Column(c).Padding(2, 0, 2, 14).Gap(1).Label("rail terminals").Children(func() {
+		ui.Column(c).Padding(2, 0, 2, 8).Gap(1).Label("rail terminals").Children(func() {
 			for _, item := range a.terminals.items {
 				a.sidebarTerminalRow(c, item, a.hc != nil)
 			}
 			a.workbenchNewTerminalRow(c)
 		})
 	}
+	a.workbenchRailRow(c, "rail files", iconFolder, "文件", 0,
+		a.workbenchPage == pageFiles, false, false, func() { a.setWorkbenchPage(pageFiles) })
 }
 
-func (a *App) workbenchRailRow(c *ui.Context, label string, ic *ui.SVG, text string, count int, active bool, fn func()) {
+func (a *App) workbenchRailRow(c *ui.Context, label string, ic *ui.SVG, text string, count int,
+	active, dot, chevron bool, fn func()) {
 	t := c.Theme()
 	color := t.TextMuted
 	weight := 400
@@ -82,23 +231,29 @@ func (a *App) workbenchRailRow(c *ui.Context, label string, ic *ui.SVG, text str
 		color, weight = t.Text, 600
 	}
 	b := ui.ButtonBase(c).Label(label).FillWidth().Height(30).Radius(6).Padding(0, 8).
-		Gap(8).AlignItems(ui.Center)
+		Gap(9).AlignItems(ui.Center)
 	b.Children(func() {
-		ui.Icon(c, ic).FontSize(15).TextColor(color).Shrink(0)
+		ui.Icon(c, ic).FontSize(16).TextColor(color).Shrink(0)
 		ui.Text(c, text).FontSize(textSize(textInterface, 0)).FontWeight(weight).
 			TextColor(color).SingleLine().Grow(1).MinWidth(0)
+		if dot {
+			ui.Box(c).Size(6, 6).Radius(3).Background(t.Success).Shrink(0)
+		}
 		if count > 0 {
 			ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(textSize(textCode, -1)).
-				TextColor(t.TextMuted).SingleLine().Shrink(0)
+				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+		}
+		if chevron {
+			ui.Icon(c, iconChevronRight).FontSize(9).TextColor(inkTertiaryColor(t)).Shrink(0)
 		}
 	})
 	switch {
 	case active:
-		b.Background(sidebarSelectedFill(t))
+		b.Background(t.SurfacePressed)
 	case b.Hovered():
 		b.Background(t.SurfaceHover)
 	}
-	if b.Clicked() {
+	if b.Clicked() && !active {
 		fn()
 	}
 }
@@ -135,6 +290,49 @@ func (a *App) workbenchPageView(c *ui.Context) {
 	}
 }
 
+// workbenchChatRow is the Chat page's one-line row: the state dot, the
+// title, and the age. The state word lives in the dot, not a second line.
+func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
+	t := c.Theme()
+	active := a.active() == chat
+	b := ui.ButtonBase(c).Label("chat row "+chat.meta.ID).FillWidth().Height(32).
+		Radius(7).Padding(0, 8).Gap(7).AlignItems(ui.Center)
+	b.Children(func() {
+		activity, _ := a.chatActivityFor(chat)
+		var dot ui.Color
+		switch activity {
+		case chatRowWorking:
+			dot = t.Success
+		case chatRowBlocked, chatRowApproval:
+			dot = t.Warning
+		case chatRowQuestion:
+			dot = t.Danger
+		}
+		if tip, lost := chatOrchAlert(chat); lost {
+			dot = t.Danger
+			_ = tip
+		}
+		if dot != (ui.Color{}) {
+			ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
+		}
+		title := sidebarChatTitle(chat.meta.Title)
+		ui.Text(c, title).FontSize(textSize(textInterface, -0.5)).FontWeight(400).
+			TextColor(t.Text).SingleLine().Grow(1).MinWidth(0).Tooltip(title)
+		if age := sidebarChatAge(chat, time.Now()); age != "" {
+			ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -2)).
+				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+		}
+	})
+	if active {
+		b.Background(sidebarSelectedFill(t))
+	} else if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.selectChat(chat.meta.ID)
+	}
+}
+
 func (a *App) workbenchChatPage(c *ui.Context) {
 	t := c.Theme()
 	chats := a.workbenchChats()
@@ -158,13 +356,111 @@ func (a *App) workbenchChatPage(c *ui.Context) {
 						return
 					}
 					for _, chat := range chats {
-						a.sidebarChatRow(c, chat, "")
+						a.workbenchChatRow(c, chat)
 					}
 				})
 		})
 		ui.Column(c).Label("chat pane").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
 			a.chatHeader(c)
 			a.chatColumnContent(c)
+		})
+	})
+}
+
+func (a *App) workbenchBotBoard(c *ui.Context, chat *chatState) {
+	projectID := strings.TrimSpace(chat.meta.ProjectID)
+	if projectID == "" {
+		return
+	}
+	botID := botChatScopeID(chat)
+	project, _ := a.projectByID(projectID)
+	projectName := botHeaderProjectName(project, projectID)
+	board := a.botProjectBoard(projectID, botID)
+	now := time.Now()
+	t := c.Theme()
+	rows := board.Rows()
+	latest := int64(0)
+	for _, row := range rows {
+		if row.LastActivity > latest {
+			latest = row.LastActivity
+		}
+	}
+	ui.Column(c).Label("bot board card").FillWidth().FillHeight().MinHeight(0).Children(func() {
+		ui.Row(c).Label("bot board head").FillWidth().Height(52).Padding(0, 14).
+			Gap(7).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+			Children(func() {
+				ui.Text(c, "看板").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
+				ui.Text(c, projectName).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
+					SingleLine().Grow(1).MinWidth(0)
+				iconButton(c, iconRefresh, "refresh board", "刷新看板", false, a.refreshBotBoard)
+				iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
+			})
+		ui.Row(c).Label("bot board sub").FillWidth().Height(24).Padding(0, 14).
+			AlignItems(ui.Center).Children(func() {
+			ui.Text(c, strconv.Itoa(len(rows))+" 项").FontSize(textSize(textInterface, -2)).
+				TextColor(t.TextMuted).SingleLine()
+			ui.Spacer(c)
+			if latest > 0 {
+				ui.Text(c, "更新于 "+time.UnixMilli(latest).Local().Format("15:04")).
+					FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).SingleLine()
+			}
+		})
+		ui.Scroll(c).Label("bot board scroll").FillWidth().Grow(1).MinHeight(0).
+			Padding(4, 10, 8, 10).Children(func() {
+			ui.Column(c).FillWidth().Gap(10).Children(func() {
+				for _, group := range board.Groups {
+					ui.Column(c).FillWidth().Children(func() {
+						ui.Row(c).Height(24).Padding(0, 4).Gap(6).AlignItems(ui.Center).
+							Label("board group " + group.Key).Children(func() {
+							ui.Text(c, group.Title).FontSize(textSize(textInterface, -1.5)).
+								TextColor(t.TextMuted).SingleLine()
+							ui.Text(c, strconv.Itoa(len(group.Rows))).FontSize(textSize(textInterface, -1.5)).
+								TextColor(inkTertiaryColor(t)).SingleLine()
+						})
+						if len(group.Rows) == 0 {
+							ui.Row(c).Height(24).Padding(0, 9).Label("board group empty " + group.Key).
+								Children(func() {
+									ui.Text(c, "—").FontSize(textSize(textInterface, -1.5)).
+										TextColor(inkTertiaryColor(t)).SingleLine()
+								})
+							return
+						}
+						for _, row := range group.Rows {
+							b := ui.ButtonBase(c).FillWidth().Height(38).Radius(7).
+								Padding(0, 9).Gap(7).Label("board row " + row.ChatID).
+								Tooltip(botBoardRowTip(row, now)).Children(func() {
+								ui.Box(c).Size(6, 6).Radius(3).Shrink(0).
+									Background(botBoardDotColor(t, group.Key)).Label("board dot " + row.ChatID)
+								ui.Text(c, row.Title).FontSize(textSize(textInterface, -0.5)).TextColor(t.Text).
+									SingleLine().Grow(1).MinWidth(0).Tooltip(row.Title)
+								state := row.Status
+								if age := botBoardActivityLabel(row.LastActivity, now); age != "" {
+									state += " · " + age
+								}
+								ui.Text(c, state).FontSize(textSize(textInterface, -1.5)).
+									TextColor(botBoardStatusColor(t, group.Key)).SingleLine().Shrink(0)
+							})
+							if botBoardGroupProminent(group.Key) {
+								b.Background(ui.Hex("#F7F0E1"))
+							}
+							if b.Hovered() {
+								b.Background(t.SurfaceHover)
+							}
+							if b.Clicked() {
+								a.selectChat(row.ChatID)
+							}
+						}
+					})
+				}
+			})
+		})
+		ui.Row(c).Label("bot board foot").FillWidth().Height(42).Shrink(0).
+			Padding(0, 14).Gap(7).AlignItems(ui.Center).
+			BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
+			ui.Icon(c, iconTarget).FontSize(13).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, "目标").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
+			ui.Spacer(c)
+			ui.Icon(c, iconChevronRight).FontSize(9).TextColor(inkTertiaryColor(t)).Shrink(0)
 		})
 	})
 }
@@ -191,25 +487,266 @@ func (a *App) workbenchBotPage(c *ui.Context) {
 			a.chatColumnContent(c)
 		})
 		ui.Column(c).Label("bot board column").Width(workbenchBotBoardWidth).Shrink(0).FillHeight().
-			BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
-			a.botBoardCard(c, chat)
-		})
+			Background(inspectorSurface(t)).BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).
+			Children(func() {
+				a.workbenchBotBoard(c, chat)
+			})
 	})
 }
 
 func (a *App) workbenchGitPage(c *ui.Context) {
 	a.git.open = true
-	ui.Column(c).Label("workbench git page").FillWidth().FillHeight().Clip().Children(func() {
-		a.gitPanelHeader(c)
-		a.gitPanelBody(c)
+	t := c.Theme()
+	opsWidth := float32(336)
+	ui.Row(c).Label("workbench git page").FillWidth().FillHeight().Children(func() {
+		ui.Column(c).Label("git ops").Width(opsWidth).Shrink(0).FillHeight().
+			BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).
+			Background(inspectorSurface(t)).Children(func() {
+			a.workbenchGitTabs(c)
+			a.git.split = true
+			switch {
+			case a.git.review.open:
+				ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(10, 12).Children(func() {
+					ui.Text(c, "审查").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
+					ui.Text(c, "右侧查看 PR、检查与差异。").FontSize(textSize(textInterface, -1.5)).
+						TextColor(t.TextMuted)
+				})
+			case a.git.historyTab:
+				a.gitLogView(c)
+			default:
+				a.gitChangesView(c)
+			}
+			a.git.split = false
+		})
+		ui.Column(c).Label("git main").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
+			if a.git.review.open {
+				a.gitReviewView(c)
+				return
+			}
+			a.gitPanelHeader(c)
+			ui.Scroll(c).Label("git main scroll").FillWidth().Grow(1).MinHeight(0).
+				Padding(12, 16).Children(func() {
+				if a.git.historyTab {
+					commits := a.git.data.Log.Commits
+					switch {
+					case len(commits) == 0:
+						ui.Text(c, "没有历史").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+					case a.git.selectedCommit.Hash != "":
+						a.gitCommitInlinePatch(c, a.git.selectedCommit)
+					default:
+						a.gitCommitInlinePatch(c, commits[0])
+					}
+					return
+				}
+				entries := a.git.data.Status.Entries
+				switch {
+				case a.git.allChanges:
+					a.gitChangeInlinePatch(c, "全部改动", "")
+				case a.git.selectedPath != "":
+					a.gitChangeInlinePatch(c, a.git.selectedPath, a.git.selectedPath)
+				case len(entries) == 0:
+					ui.Text(c, "没有变更").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+				default:
+					a.gitChangeInlinePatch(c, entries[0].Path, entries[0].Path)
+				}
+			})
+		})
 	})
+}
+
+func (a *App) workbenchGitTabs(c *ui.Context) {
+	t := c.Theme()
+	entries := len(a.git.data.Status.Entries)
+	ui.Row(c).Label("git ops tabs").Height(38).FillWidth().Padding(6, 8).
+		Gap(2).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Children(func() {
+			ui.Row(c).FillWidth().Height(28).Padding(2).Radius(7).
+				Background(t.SurfaceHover).Gap(2).Children(func() {
+				tab := func(label, text string, count int, selected bool, fn func()) {
+					b := ui.ButtonBase(c).Label(label).Grow(1).Height(24).Radius(5).
+						Center().Padding(0, 6)
+					b.Children(func() {
+						ui.Text(c, text).FontSize(textSize(textInterface, -1.5)).SingleLine()
+						if count > 0 {
+							ui.Text(c, " "+strconv.Itoa(count)).FontSize(textSize(textInterface, -1.5)).
+								TextColor(inkTertiaryColor(t)).SingleLine()
+						}
+					})
+					if selected {
+						b.Background(raisedSurface(t)).TextColor(t.Text)
+					} else {
+						b.TextColor(t.TextMuted)
+					}
+					if b.Hovered() && !selected {
+						b.Background(t.SurfaceHover)
+					}
+					if b.Clicked() {
+						fn()
+					}
+				}
+				tab("git tab changes", "变更", entries, !a.git.historyTab && !a.git.review.open, func() {
+					a.closeGitReview()
+					a.git.historyTab = false
+				})
+				tab("git tab history", "历史", 0, a.git.historyTab && !a.git.review.open, func() {
+					a.closeGitReview()
+					a.git.historyTab = true
+				})
+				tab("git tab review", "审查", 0, a.git.review.open, func() {
+					a.openGitReview()
+				})
+			})
+		})
 }
 
 func (a *App) workbenchFilesPage(c *ui.Context) {
 	a.ensureFilesLoaded()
-	ui.Column(c).Label("workbench files page").FillWidth().FillHeight().Clip().Children(func() {
-		a.filesPanelView(c)
+	t := c.Theme()
+	ui.Column(c).Label("workbench files page").FillWidth().FillHeight().Children(func() {
+		ui.Row(c).Label("files panel").FillWidth().FillHeight().Children(func() {
+			ui.Column(c).Label("files tree").Width(260).Shrink(0).FillHeight().
+				BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
+				a.workbenchFilesTreeHeader(c)
+				a.workbenchFilesSearch(c)
+				a.workbenchFilesTree(c)
+			})
+			ui.Column(c).Label("files editor pane").Grow(1).MinWidth(0).FillHeight().Clip().
+				Children(func() {
+					a.workbenchFilesEditor(c)
+				})
+		})
 	})
+}
+
+func (a *App) workbenchFilesTreeHeader(c *ui.Context) {
+	t := c.Theme()
+	target := a.files.req.target
+	root := filepath.Base(target.Root)
+	if root == "." || root == "/" {
+		root = target.Root
+	}
+	ui.Row(c).Label("files tree header").Height(44).FillWidth().Padding(0, 14).
+		Gap(6).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Children(func() {
+			ui.Text(c, "文件").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
+			if root != "" {
+				ui.Text(c, root).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
+					SingleLine().MinWidth(0).Shrink(1).Tooltip(target.Root)
+			}
+			ui.Spacer(c)
+			if a.files.loading {
+				a.spinner(c, "files tree", t.TextMuted)
+			}
+			iconButton(c, iconRefresh, "refresh files", "刷新", false, a.retryFiles)
+		})
+}
+
+func (a *App) workbenchFilesSearch(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Height(38).Shrink(0).Padding(6, 10).Children(func() {
+		box := ui.Row(c).FillWidth().Height(26).Radius(6).Background(t.SurfaceHover).
+			Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, "快速定位文件…").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
+				SingleLine().Grow(1)
+		})
+		if box.Hovered() {
+			box.Background(t.SurfacePressed)
+		}
+	})
+}
+
+func (a *App) workbenchFilesTree(c *ui.Context) {
+	t := c.Theme()
+	entries := a.files.data.entries
+	dir := a.files.data.dir
+	if a.files.data.file != "" && a.files.navigation.dir != "" {
+		dir = a.files.navigation.dir
+		entries = a.files.navigation.entries
+	}
+	if dir == "" {
+		return
+	}
+	current := filepath.Dir(a.files.req.file)
+	rows := make([]pathEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name == ".." {
+			continue
+		}
+		rows = append(rows, entry)
+	}
+	ui.Scroll(c).Label("files tree scroll").FillWidth().Grow(1).MinHeight(0).
+		Padding(4, 6).Children(func() {
+		ui.Column(c).FillWidth().Gap(1).Children(func() {
+			for _, entry := range rows {
+				entry := entry
+				path := filepath.Join(dir, entry.Name)
+				active := !entry.Dir && path == a.files.req.file
+				b := ui.ButtonBase(c).Label("files tree row "+entry.Name).FillWidth().
+					Height(26).Radius(5).Padding(0, 8).Gap(7).AlignItems(ui.Center).
+					Tooltip(path)
+				b.Children(func() {
+					if entry.Dir {
+						ui.Icon(c, iconChevronRight).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+						ui.Icon(c, iconFolder).FontSize(13).TextColor(t.TextMuted).Shrink(0)
+					} else {
+						ui.Box(c).Width(9).Shrink(0)
+						ui.Icon(c, iconFile).FontSize(13).TextColor(t.TextMuted).Shrink(0)
+					}
+					ui.Text(c, entry.Name).Font("monospace").FontSize(textSize(textCode, -0.5)).
+						TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+				})
+				switch {
+				case active:
+					b.Background(sidebarSelectedFill(t))
+				case b.Hovered():
+					b.Background(t.SurfaceHover)
+				}
+				if b.Clicked() {
+					if entry.Dir {
+						a.enterFilesDir(entry.Name)
+					} else {
+						a.openFilesFile(entry.Name)
+					}
+				}
+			}
+		})
+	})
+	_ = current
+}
+
+func (a *App) workbenchFilesEditor(c *ui.Context) {
+	t := c.Theme()
+	if a.files.req.target.Root == "" {
+		a.filesEmptyState(c)
+		return
+	}
+	if a.files.loading {
+		a.filesLoadingView(c)
+		return
+	}
+	if a.files.data.err != "" {
+		a.filesErrorState(c)
+		return
+	}
+	if a.files.req.file == "" || a.files.data.file == "" {
+		ui.Column(c).FillWidth().FillHeight().Center().Gap(6).Children(func() {
+			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Label("files editor empty")
+			ui.Text(c, "选择一个文件").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+		})
+		return
+	}
+	a.filesDocumentBar(c)
+	a.filesNotices(c)
+	if a.files.data.diff != nil {
+		a.chatFileDiffView(c)
+		return
+	}
+	if a.files.workspace.document.revision != "" {
+		a.filesDocumentView(c)
+		return
+	}
+	a.filesPreviewView(c)
 }
 
 func (a *App) workbenchTerminalPage(c *ui.Context) {

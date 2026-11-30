@@ -131,6 +131,7 @@ type gitPanelState struct {
 	review       gitReviewState
 	repositories gitRepositories
 	historyTab   bool
+	split        bool
 	moreOpen     bool // the header's overflow menu is open
 	open         bool
 	loading      bool

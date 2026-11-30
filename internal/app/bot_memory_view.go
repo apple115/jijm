@@ -854,7 +854,7 @@ func (a *App) botMemoryGroupView(c *ui.Context, group botMemoryGroup) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(8, 8, 4, 8).
 		Label("memory group " + group.title + " " + strconv.Itoa(len(group.rows))).Children(func() {
-		ui.Text(c, group.title).FontSize(textSize(textInterface, 0)).FontWeight(600).
+		ui.Text(c, group.title).FontSize(textSize(textInterface, -1.5)).FontWeight(400).
 			TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0)
 		ui.Text(c, strconv.Itoa(len(group.rows))).Font("monospace").
 			FontSize(textSize(textCode, -2)).TextColor(t.TextMuted).Shrink(0)
@@ -877,7 +877,7 @@ func (a *App) botMemoryRowView(c *ui.Context, row botMemoryRow) {
 		Tooltip(tip).Children(func() {
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, row.title).FontSize(textSize(textInterface, 0)).TextColor(t.Text).
+				ui.Text(c, row.title).FontSize(textSize(textInterface, -0.5)).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0).Tooltip(row.title)
 				ui.Text(c, row.tag).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 					SingleLine().Shrink(0)
@@ -952,6 +952,16 @@ func botMemoryMetaLine(c *ui.Context, text string) {
 		FillWidth().MinWidth(0)
 }
 
+func botMemoryMetaRow(c *ui.Context, label, value string) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
+		ui.Text(c, label).Width(56).Shrink(0).FontSize(textSize(textInterface, -1)).
+			TextColor(inkTertiaryColor(t)).SingleLine()
+		ui.Text(c, value).FontSize(textSize(textInterface, -1)).TextColor(t.Text).
+			SingleLine().Grow(1).MinWidth(0).Tooltip(value)
+	})
+}
+
 // botMemorySourceLine is the mono source pointer every curated record carries.
 func botMemorySourceLine(c *ui.Context, source string) {
 	if strings.TrimSpace(source) == "" {
@@ -969,21 +979,27 @@ func botMemorySourceLine(c *ui.Context, source string) {
 // source, confidence and the two timestamps.
 func (a *App) botMemoryEntryDetail(c *ui.Context, row botMemoryRow) {
 	e := row.entry
-	ui.Column(c).FillWidth().Gap(8).Label("memory detail " + row.key).Children(func() {
-		botMemoryDetailHeader(c, botMemoryEntryTitle(e), botMemoryEntryTag(e))
-		if a.botMemoryEntryEditable(e) {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(12).Label("memory detail " + row.key).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, botMemoryEntryTitle(e)).FontSize(textSize(textInterface, 2)).FontWeight(600).
+				TextColor(t.Text).SingleLine().Grow(1).MinWidth(0).Tooltip(botMemoryEntryTitle(e))
+			if a.botMemoryEntryEditable(e) {
 				actionButton(c, actionNeutral, "编辑", "memory edit", "编辑这条记忆", false, a.botMemoryStartEdit)
-				actionButton(c, actionDanger, "删除", "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
-			})
-		}
+				iconButton(c, iconTrash, "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
+			}
+		})
 		if body := botMemoryEntryRest(e.Body); body != "" {
 			ui.Text(c, body).FontSize(textSize(textBody, 0)).
-				TextColor(c.Theme().Text).FillWidth()
+				TextColor(t.Text).FillWidth().MaxWidth(680)
 		}
-		botMemorySourceLine(c, e.Source)
-		botMemoryMetaLine(c, "置信 · "+botMemoryConfidenceLabel(e.Confidence))
-		botMemoryMetaLine(c, "创建 "+botMemoryTime(e.Created)+" · 更新 "+botMemoryTime(e.Updated))
+		ui.Column(c).FillWidth().Gap(7).Padding(12, 0, 0, 0).
+			BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
+			botMemoryMetaRow(c, "来源", e.Source)
+			botMemoryMetaRow(c, "置信", botMemoryConfidenceLabel(e.Confidence))
+			botMemoryMetaRow(c, "创建", botMemoryTime(e.Created))
+			botMemoryMetaRow(c, "更新", botMemoryTime(e.Updated))
+		})
 	})
 }
 

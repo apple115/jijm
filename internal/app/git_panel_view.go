@@ -1536,7 +1536,7 @@ func (a *App) gitChangesView(c *ui.Context) {
 			e := entries[i-1]
 			selected := !a.git.allChanges && e.Path == a.git.selectedPath
 			a.gitChangeRow(c, e, selected)
-			if selected {
+			if selected && !a.git.split {
 				a.gitChangeInlinePatch(c, e.Path, e.Path)
 			}
 		})

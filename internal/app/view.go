@@ -517,7 +517,15 @@ func (a *App) chatHeader(c *ui.Context) {
 			leftPad = 16
 		}
 	}
-	ui.Row(c).Label("chat header").Height(chatHeaderHeight).Shrink(0).FillWidth().
+	headerHeight := chatHeaderHeight
+	if a.workbenchShell {
+		if chat != nil && (ChatRoleOf(chat.meta) == ChatRoleBot) {
+			headerHeight = 52
+		} else {
+			headerHeight = 44
+		}
+	}
+	ui.Row(c).Label("chat header").Height(headerHeight).Shrink(0).FillWidth().
 		Gap(8).Padding(0, 14, 0, leftPad).AlignItems(ui.Center).Background(t.Background).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).DragWindow().Children(func() {
 		if a.sidebarCollapsed {
@@ -532,7 +540,9 @@ func (a *App) chatHeader(c *ui.Context) {
 				a.toggleSidebar()
 			}
 		}
-		a.orchIcon(c)
+		if !a.workbenchShell {
+			a.orchIcon(c)
+		}
 		if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
 			// The bot page names the bot and its project instead of repeating
 			// the chat title, and carries its two page pills; its Memory page
@@ -563,10 +573,14 @@ func (a *App) chatHeader(c *ui.Context) {
 		if !a.workbenchShell {
 			iconButtonTinted(c, iconPanelRight, "toggle inspector", "右侧检查器", inspectorColor,
 				false, a.toggleGitPanel)
+			iconButton(c, iconRefresh, "restart orchestrator", restartTip, restartDisabled, a.forceRestartOrchestrator)
+			iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
+			iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
+		} else if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
+			iconButton(c, iconSearch, "chat search", "搜索对话", false, a.openChatSearch)
+			iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
+			iconButton(c, iconPlus, "new chat", "新建会话", false, a.newChat)
 		}
-		iconButton(c, iconRefresh, "restart orchestrator", restartTip, restartDisabled, a.forceRestartOrchestrator)
-		iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
-		iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
 	})
 	if restartHint != "" {
 		a.chatRestartHint(c, chat, restartState, restartHint)
@@ -984,6 +998,37 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 		return
 	}
 	t := c.Theme()
+	if a.workbenchShell {
+		ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+			ui.Column(c).AlignItems(ui.End).MaxWidth(600).Gap(3).Children(func() {
+				row := ui.Row(c).MinHeight(36).Radius(10).Label("user turn").
+					Background(inspectorSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
+					Gap(12).Padding(8, 11).AlignItems(ui.Center)
+				row.Children(func() {
+					if item.Text != "" {
+						ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(textSize(textBody, 0)).
+							FontWeight(400).Selectable().TextColor(t.Text).Shrink(1).MinWidth(0)
+					}
+					ui.Spacer(c)
+					if age := chatHeaderAge(item.Time, time.Now()); age != "" {
+						ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -1)).
+							TextColor(inkTertiaryColor(t)).SingleLine().
+							Shrink(0).Tooltip(chatAgeTip(item.Time))
+					}
+				})
+				if len(item.Images) > 0 {
+					ui.ScrollHorizontal(c).Gap(6).Padding(8, 0, 0, 0).Children(func() {
+						for i := range item.Images {
+							img := &item.Images[i]
+							a.messageImageThumb(c, img).Tooltip(img.Name)
+						}
+					})
+				}
+				a.userMessageStateRows(c, item, ui.End)
+			})
+		})
+		return
+	}
 	ui.Column(c).FillWidth().Children(func() {
 		// The person's turn is a card of washi laid on the page: the column's
 		// width, 36 DIP tall, 8 DIP corners, the words in the body ink and the
@@ -1452,6 +1497,10 @@ func (a *App) composer(c *ui.Context) {
 				})
 				ui.Text(c, "追问当前旁白 · Esc 退出").FontSize(textSize(textInterface, -1)).
 					TextColor(t.TextMuted).SingleLine().Shrink(0)
+			} else if a.workbenchShell {
+				if chat != nil && !btwOpen {
+					a.composerFileButton(c, chat)
+				}
 			} else {
 				// The settings and host read as metadata beside the input.
 				showEngine := chat != nil && ChatRoleOf(chat.meta) == ChatRoleUser && !a.chatIsRemote(chat)
@@ -1475,7 +1524,7 @@ func (a *App) composer(c *ui.Context) {
 				}
 			}
 			ui.Spacer(c)
-			if !btwOpen {
+			if !btwOpen && !a.workbenchShell {
 				if label, tip := a.composerHostLabel(chat); label != "" {
 					ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).
 						SingleLine().Shrink(0).Tooltip(tip)

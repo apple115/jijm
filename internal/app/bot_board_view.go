@@ -286,10 +286,16 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 		}
 		subtitle += projectName
 	}
+	status, statusColor := a.sidebarBotCardState(t, project, chat)
 	ui.Column(c).Gap(1).MinWidth(0).Shrink(1).Children(func() {
-		ui.Text(c, name).Label("bot header name " + name).
-			FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
-			SingleLine().Tooltip(name)
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, name).Label("bot header name " + name).
+				FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
+				SingleLine().Tooltip(name)
+			if a.workbenchShell {
+				ui.Text(c, status).FontSize(textSize(textInterface, -1.5)).TextColor(statusColor).SingleLine()
+			}
+		})
 		if subtitle != "" {
 			tip := hostTip
 			if projectName != "" {
@@ -299,11 +305,29 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 				tip += "项目：" + projectName
 			}
 			ui.Text(c, subtitle).Label("bot header subtitle " + subtitle).
-				FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
+				FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
 				SingleLine().Tooltip(tip)
 		}
 	})
 	ui.Spacer(c)
+	if a.workbenchShell {
+		mem := ui.ButtonBase(c).Height(24).Radius(200).Padding(0, 9).Gap(5).
+			Label("open memory").Tooltip("查看项目记忆").Background(t.SurfaceHover).
+			Children(func() {
+				ui.Icon(c, iconMemory).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, "记忆").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
+			})
+		if mem.Hovered() {
+			mem.Background(t.SurfacePressed)
+		}
+		if mem.Clicked() {
+			a.openBotMemory(projectID, botID)
+		}
+		iconButton(c, iconRefresh, "restart orchestrator", "重启编排器", false, a.forceRestartOrchestrator)
+		iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
+		iconButton(c, iconPlus, "new bot", "新建 Bot", false, func() { a.createBotInProject(projectID) })
+		return
+	}
 	a.botHeaderIconButton(c, iconTarget, "open goals", "查看项目目标", func() {
 		a.openBotGoals(projectID, botID)
 	})
@@ -331,6 +355,13 @@ func (a *App) botMemoryHeaderContent(c *ui.Context, chat *chatState, projectName
 	ui.Text(c, "记忆").FontSize(textSize(textInterface, 0)).
 		FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
 	a.botMemoryTabControl(c)
+	if a.workbenchShell {
+		ui.Spacer(c)
+		iconButton(c, iconRefresh, "refresh memory", "重新读取记忆", false, func() {
+			a.loadBotMemory(a.botSurface.memoryProjectID, a.botSurface.memoryBotID)
+		})
+		return
+	}
 	ui.Text(c, "·").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
 	ui.Text(c, projectName).FontSize(textSize(textInterface, 0)).
 		TextColor(t.TextMuted).SingleLine().MinWidth(0).Shrink(1).Tooltip(projectName)

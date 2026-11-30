@@ -90,12 +90,12 @@ func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem, hcActions bo
 // colours every terminal surface uses: green live, quiet exited, red failed.
 func (a *App) sidebarTerminalStatusDot(c *ui.Context, item *terminalItem) {
 	t := c.Theme()
-	icon, color, size := iconDot, t.TextMuted, float32(6)
+	icon, color, size := iconDot, t.TextMuted, float32(7)
 	switch item.phase {
 	case shellStarting, shellReconnecting:
 		icon, color, size = iconLoader, t.Warning, 11
 	case shellLive:
-		icon, color, size = iconDot, t.Success, 6
+		icon, color, size = iconDot, t.Success, 7
 	case shellExited:
 		icon, color = iconDot, t.TextMuted
 	case shellFailed:

@@ -188,6 +188,12 @@ func botAvatarSlot(c *ui.Context) {
 }
 
 func (a *App) botIncomingRow(c *ui.Context, item ChatItem, first bool) {
+	if a.workbenchShell {
+		ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
+			a.botIncomingBubble(c, item)
+		})
+		return
+	}
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
 		if first {
 			a.botAvatar(c, item.ID)
@@ -222,6 +228,9 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 		ui.Column(c).AlignItems(ui.End).MaxWidth(a.botBubbleMaxWidth(c)).Children(func() {
 			bubble := ui.Column(c).Label("bot bubble outgoing "+item.ID).
 				Padding(10, 14).Radius(botBubbleRadius).Background(t.Accent).Gap(6)
+			if a.workbenchShell {
+				bubble.Padding(8, 11).Radius(10)
+			}
 			bubble.Children(func() {
 				if item.Text != "" {
 					ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(textSize(textBody, 0)).
@@ -235,8 +244,15 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 						}
 					})
 				}
-				botBubbleTime(c, item, t.AccentText.Alpha(0.7))
+				if !a.workbenchShell {
+					botBubbleTime(c, item, t.AccentText.Alpha(0.7))
+				}
 			})
+			if a.workbenchShell && !item.Time.IsZero() {
+				ui.Text(c, item.Time.Local().Format("15:04")).Label("bot time " + item.ID).
+					FontSize(textSize(textInterface, -2)).TextColor(inkTertiaryColor(t)).
+					SingleLine().Shrink(0).Tooltip(chatAgeTip(item.Time))
+			}
 			a.userMessageStateRows(c, item, ui.End)
 		})
 	})
@@ -415,6 +431,9 @@ func (a *App) botComposerSendButton(c *ui.Context, chat *chatState) {
 // no permission setting of its own: it always runs with the auto mode, so
 // the line never offers a mode that the conversation cannot change.
 func (a *App) botComposerCapabilityLine(c *ui.Context, chat *chatState) {
+	if a.workbenchShell {
+		return
+	}
 	t := c.Theme()
 	var labels, tips []string
 	if label, tip := a.modelStatus(chat); label != "" {

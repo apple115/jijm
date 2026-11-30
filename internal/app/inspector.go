@@ -631,7 +631,13 @@ func (a *App) inspectorDivider(c *ui.Context) {
 func (a *App) chatPaneWidth(c *ui.Context) float32 {
 	if a.workbenchShell {
 		width, _ := c.Size()
-		width -= workbenchRailWidth + 1
+		if workbenchHeadless(c) {
+			width -= 2 * workbenchOuterInset
+		}
+		width -= 2 * workbenchSurfaceInset
+		if !a.sidebarCollapsed {
+			width -= workbenchRailWidth
+		}
 		if a.workbenchPage == pageChat {
 			width -= workbenchChatListWidth
 		}
