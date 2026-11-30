@@ -129,8 +129,11 @@ func (a *App) botTranscriptRow(c *ui.Context, rows []chatRow, i int) {
 	if i > 0 {
 		gap = botRowGap(kind, a.botRowKindOf(rows[i-1]))
 	}
-	ui.Column(c).FillWidth().MaxWidth(chatContentWidth).Margin(0, ui.Auto).
-		Padding(gap, 0, 0, 0).Children(func() {
+	col := ui.Column(c).FillWidth().Padding(gap, 0, 0, 0)
+	if !a.workbenchShell {
+		col.MaxWidth(chatContentWidth).Margin(0, ui.Auto)
+	}
+	col.Children(func() {
 		if i == 0 {
 			if label := botDayLabel(botRowTime(row), time.Now()); label != "" {
 				a.botDayCapsule(c, label)

@@ -442,6 +442,9 @@ func (a *App) conversationColumn(c *ui.Context) {
 					})
 				}).Label("chat messages").Grow(1).FillWidth().
 					Padding(14, a.chatMessagesRightPadding(), 8, chatMessagePadding)
+				if bot && a.workbenchShell {
+					messages.Padding(14, 28, 8, 28)
+				}
 				if bot {
 					// The bot row carries its own sender rhythm below the
 					// bubble, so the list itself adds no gap.

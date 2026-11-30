@@ -500,6 +500,84 @@ func (a *App) workbenchBotPage(c *ui.Context) {
 	})
 }
 
+func (a *App) workbenchGitHeader(c *ui.Context) {
+	t := c.Theme()
+	st := a.git.data.Status
+	branch := strings.TrimSpace(st.Branch)
+	if branch == "" {
+		branch = "main"
+	}
+	ui.Row(c).Label("git panel header").Height(44).FillWidth().Padding(0, 16).
+		Gap(8).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Children(func() {
+			ui.Icon(c, iconBranch).FontSize(13).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, branch).FontSize(textSize(textInterface, 0)).FontWeight(600).
+				TextColor(t.Text).SingleLine().Tooltip("当前分支")
+			if st.Ahead > 0 || st.Behind > 0 {
+				ui.Text(c, "↑"+strconv.Itoa(st.Ahead)+" ↓"+strconv.Itoa(st.Behind)).
+					Font("monospace").FontSize(textSize(textCode, -1.5)).TextColor(t.TextMuted).
+					SingleLine().Shrink(0)
+			}
+			ui.Spacer(c)
+			iconButton(c, iconRefresh, "refresh git", "刷新", false, a.loadGit)
+			more := ui.ButtonBase(c).Size(26, 26).Radius(5).Center().Label("git more").
+				Tooltip("更多 Git 操作")
+			more.Children(func() { ui.Icon(c, iconMore).FontSize(13).TextColor(t.TextMuted) })
+			if more.Hovered() || a.git.moreOpen {
+				more.Background(t.SurfaceHover)
+			}
+			if more.Clicked() {
+				a.git.moreOpen = !a.git.moreOpen
+			}
+			ui.Popover(c, more, &a.git.moreOpen, func() { a.gitMorePanel(c) })
+		})
+}
+
+func (a *App) workbenchGitHistory(c *ui.Context) {
+	t := c.Theme()
+	commits := a.git.data.Log.Commits
+	if len(commits) == 0 {
+		ui.Text(c, "没有历史").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Padding(10, 12)
+		return
+	}
+	now := time.Now()
+	ui.Scroll(c).Label("workbench git log").FillWidth().Grow(1).MinHeight(0).
+		Padding(6, 8).Children(func() {
+		ui.Column(c).FillWidth().Children(func() {
+			for i, commit := range commits {
+				if day := commitDayLabel(commit.Time, now); day != "" &&
+					(i == 0 || day != commitDayLabel(commits[i-1].Time, now)) {
+					gitDayCaption(c, day)
+				}
+				selected := commit.Hash == a.git.selectedCommit.Hash
+				row := ui.ButtonBase(c).FillWidth().Height(44).Radius(7).Padding(6, 9).
+					Gap(8).AlignItems(ui.Center).Label("commit " + commit.Hash).
+					Tooltip(commit.Hash + "\n" + commitTimeTip(commit)).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, commit.Subject).FontSize(textSize(textInterface, -0.5)).
+							TextColor(t.Text).SingleLine().MinWidth(0).Tooltip(commit.Subject)
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, commit.Short).Font("monospace").
+								FontSize(textSize(textCode, -1.5)).TextColor(inkTertiaryColor(t)).SingleLine()
+							ui.Text(c, relativeTime(commit.Time, now)).FontSize(textSize(textInterface, -2)).
+								TextColor(inkTertiaryColor(t)).SingleLine()
+						})
+					})
+				})
+				switch {
+				case selected:
+					row.Background(sidebarSelectedFill(t))
+				case row.Hovered():
+					row.Background(t.SurfaceHover)
+				}
+				if row.Clicked() {
+					a.selectGitCommit(commit)
+				}
+			}
+		})
+	})
+}
+
 func (a *App) workbenchGitPage(c *ui.Context) {
 	a.git.open = true
 	t := c.Theme()
@@ -518,7 +596,7 @@ func (a *App) workbenchGitPage(c *ui.Context) {
 						TextColor(t.TextMuted)
 				})
 			case a.git.historyTab:
-				a.gitLogView(c)
+				a.workbenchGitHistory(c)
 			default:
 				a.gitChangesView(c)
 			}
@@ -529,7 +607,7 @@ func (a *App) workbenchGitPage(c *ui.Context) {
 				a.gitReviewView(c)
 				return
 			}
-			a.gitPanelHeader(c)
+			a.workbenchGitHeader(c)
 			ui.Scroll(c).Label("git main scroll").FillWidth().Grow(1).MinHeight(0).
 				Padding(12, 16).Children(func() {
 				if a.git.historyTab {
