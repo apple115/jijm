@@ -43,13 +43,22 @@ struct ComposerAttachmentStrip: View {
     /// `chat.composer.attachment` or `bot.composer.attachment`.
     let idPrefix: String
     let onRemove: (String) -> Void
+    var onOpen: ((ComposerImage.Attachment, ImageZoomSource) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
                     ForEach(Array(attachments.enumerated()), id: \.element.id) { index, attachment in
-                        thumbnail(attachment, index: index)
+                        ComposerAttachmentThumbnail(
+                            attachment: attachment,
+                            index: index,
+                            idPrefix: idPrefix,
+                            onOpen: onOpen.map { open in
+                                { source in open(attachment, source) }
+                            },
+                            onRemove: { onRemove(attachment.id) }
+                        )
                     }
 
                     ForEach(0..<preparingCount, id: \.self) { _ in
@@ -88,52 +97,83 @@ struct ComposerAttachmentStrip: View {
             }
         }
     }
+}
 
-    private func thumbnail(
-        _ attachment: ComposerImage.Attachment,
-        index: Int
-    ) -> some View {
+private struct ComposerAttachmentThumbnail: View {
+    let attachment: ComposerImage.Attachment
+    let index: Int
+    let idPrefix: String
+    let onOpen: ((ImageZoomSource) -> Void)?
+    let onRemove: () -> Void
+
+    @State private var zoomSource = ImageZoomSource()
+
+    var body: some View {
         ZStack(alignment: .topTrailing) {
-            Group {
-                if let picture = UIImage(data: attachment.data) {
-                    Image(uiImage: picture)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 44, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                } else {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Theme.raise)
-                        .frame(width: 44, height: 44)
-                }
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Theme.lineStrong, lineWidth: 0.5)
-            }
-            .accessibilityIdentifier("\(idPrefix).\(index)")
-            .accessibilityLabel(attachment.name)
-
-            Button {
-                onRemove(attachment.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 16, height: 16)
-                    .background(Color.black.opacity(0.62), in: Circle())
-                    .overlay {
-                        Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.5)
-                    }
-                    // Visual stays 16 pt; the tappable area meets 44 pt.
-                    .frame(width: 44, height: 44, alignment: .topTrailing)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .offset(x: 2, y: -2)
-            .accessibilityIdentifier("\(idPrefix).remove.\(index)")
-            .accessibilityLabel("移除图片 \(index + 1)")
+            picture
+            removeButton
         }
         .frame(width: 44, height: 44)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { rect in
+            zoomSource.rect = rect
+        }
+    }
+
+    @ViewBuilder
+    private var picture: some View {
+        let content = Group {
+            if let ui = UIImage(data: attachment.data) {
+                Image(uiImage: ui)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Theme.raise)
+                    .frame(width: 44, height: 44)
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.lineStrong, lineWidth: 0.5)
+        }
+
+        if let onOpen {
+            Button {
+                onOpen(zoomSource)
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("\(idPrefix).\(index)")
+            .accessibilityLabel(attachment.name)
+        } else {
+            content
+                .accessibilityIdentifier("\(idPrefix).\(index)")
+                .accessibilityLabel(attachment.name)
+        }
+    }
+
+    private var removeButton: some View {
+        Button(action: onRemove) {
+            Image(systemName: "xmark")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 16, height: 16)
+                .background(Color.black.opacity(0.62), in: Circle())
+                .overlay {
+                    Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.5)
+                }
+                .frame(width: 24, height: 24, alignment: .topTrailing)
+                .contentShape(Rectangle())
+                .frame(width: 44, height: 44, alignment: .topTrailing)
+        }
+        .buttonStyle(.plain)
+        .offset(x: 2, y: -2)
+        .accessibilityIdentifier("\(idPrefix).remove.\(index)")
+        .accessibilityLabel("移除图片 \(index + 1)")
     }
 }

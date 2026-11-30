@@ -1204,7 +1204,7 @@ simu tap --point "$photo_point" >/dev/null || fail "could not select the seeded 
 sleep 0.8
 simu tap --point "$done_point" >/dev/null || fail "could not confirm the photo selection"
 
-wait_for_role "chat.composer.attachment.0" "Image"
+wait_for_role "chat.composer.attachment.0" "Button"
 describe
 assert_id "chat.composer.attachment.0"
 assert_label "chat.composer.attachment.0" "图片 1.jpg"

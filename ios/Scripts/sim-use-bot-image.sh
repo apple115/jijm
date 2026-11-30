@@ -490,7 +490,7 @@ simu tap --point "$photo_point" >/dev/null || fail "could not select the seeded 
 sleep 0.8
 simu tap --point "$done_point" >/dev/null || fail "could not confirm the photo selection"
 
-wait_for_role "bot.composer.attachment.0" "Image"
+wait_for_role "bot.composer.attachment.0" "Button"
 describe
 assert_id "bot.composer.attachment.0"
 assert_label "bot.composer.attachment.0" "图片 1.jpg"
@@ -540,7 +540,7 @@ fi
 simu tap --point "${picker% *}" >/dev/null || fail "could not select the seeded photo"
 sleep 0.8
 simu tap --point "${picker#* }" >/dev/null || fail "could not confirm the photo selection"
-wait_for_role "bot.composer.attachment.0" "Image"
+wait_for_role "bot.composer.attachment.0" "Button"
 describe
 assert_value_contains "bot.composer" "123 bot with photo"
 tap_id "bot.composer.send"

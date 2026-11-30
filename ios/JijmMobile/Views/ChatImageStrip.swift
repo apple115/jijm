@@ -13,7 +13,7 @@ struct ChatImageStrip: View {
     /// screen drew them: `chat.message.image.` or `bot.message.image.`.
     var idPrefix: String = "chat.message.image."
     /// Nil draws plain pictures with no viewer behind them.
-    var onOpen: ((ChatImageRefPayload) -> Void)?
+    var onOpen: ((ChatImageRefPayload, ImageZoomSource) -> Void)?
 
     private let maxWidth: CGFloat = 260
     private let spacing: CGFloat = 6
@@ -71,9 +71,9 @@ struct ChatImageStrip: View {
         }
     }
 
-    private func tap(_ image: ChatImageRefPayload) -> (() -> Void)? {
+    private func tap(_ image: ChatImageRefPayload) -> ((ImageZoomSource) -> Void)? {
         guard let onOpen else { return nil }
-        return { onOpen(image) }
+        return { onOpen(image, $0) }
     }
 }
 
@@ -92,7 +92,9 @@ struct ChatImageTile: View {
     let placeholderWidth: CGFloat?
     let placeholderHeight: CGFloat
     /// Nil keeps the picture inert; there is no viewer on this surface.
-    let onTap: (() -> Void)?
+    let onTap: ((ImageZoomSource) -> Void)?
+
+    @State private var zoomSource = ImageZoomSource()
 
     private var key: String {
         AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: image.index)
@@ -122,7 +124,7 @@ struct ChatImageTile: View {
         Group {
             if let picture {
                 if let onTap {
-                    Button(action: onTap) {
+                    Button { onTap(zoomSource) } label: {
                         thumbnail(picture)
                     }
                     .buttonStyle(.plain)
@@ -146,6 +148,11 @@ struct ChatImageTile: View {
         // reconnect retries as soon as the connection is ready again.
         .task(id: "\(key)|\(model.connection.isReady)") {
             await model.loadChatImage(chatID: chatID, itemID: itemID, index: image.index)
+        }
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { rect in
+            zoomSource.rect = rect
         }
         .accessibilityIdentifier("\(idPrefix)\(itemID).\(image.index)")
         .accessibilityLabel(image.name.isEmpty ? "图片" : image.name)
@@ -201,6 +208,9 @@ struct ChatImageSelection: Identifiable {
     let index: Int
     let count: Int
     let name: String
+    let data: Data?
+    let source: ImageZoomSource
+    let cornerRadius: CGFloat
 
     var id: String {
         AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: index)
@@ -274,10 +284,7 @@ struct ChatImageViewer: View {
     var onRetry: (() -> Void)? = nil
     let onClose: () -> Void
 
-    @State private var scale: CGFloat = 1
-    @State private var gestureScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var dragTranslation: CGSize = .zero
+    @State private var resetToken = 0
 
     private var image: UIImage? {
         data.flatMap(UIImage.init(data:))
@@ -285,10 +292,6 @@ struct ChatImageViewer: View {
 
     private var showsCounter: Bool {
         count > 1 && position >= 1 && position <= count
-    }
-
-    private var effectiveScale: CGFloat {
-        min(max(scale * gestureScale, 1), 6)
     }
 
     var body: some View {
@@ -307,88 +310,13 @@ struct ChatImageViewer: View {
                     .accessibilityAddTraits(.isButton)
 
                 if let image {
-                    let size = fittedSize(image.size, in: available)
-                    let currentOffset = clampedOffset(
-                        CGSize(
-                            width: offset.width + dragTranslation.width,
-                            height: offset.height + dragTranslation.height
-                        ),
-                        fittedSize: size,
-                        available: proxy.size,
-                        scale: effectiveScale
+                    ZoomablePicture(
+                        image: image,
+                        fittedSize: imageViewerFittedSize(image.size, in: available),
+                        containerSize: proxy.size,
+                        accessibilityName: name,
+                        resetToken: resetToken
                     )
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: size.width, height: size.height)
-                        .scaleEffect(effectiveScale)
-                        .offset(currentOffset)
-                        .contentShape(Rectangle())
-                        // Double-tap zooms; single-tap is swallowed so the backdrop
-                        // behind the fitted image never treats it as a dismissal.
-                        .gesture(
-                            TapGesture(count: 2)
-                                .onEnded {
-                                    withAnimation(.easeOut(duration: 0.2)) {
-                                        if scale > 1.05 {
-                                            scale = 1
-                                            offset = .zero
-                                        } else {
-                                            scale = 2.5
-                                        }
-                                    }
-                                }
-                                .exclusively(before: TapGesture(count: 1).onEnded {})
-                        )
-                        .simultaneousGesture(
-                            MagnifyGesture()
-                                .onChanged { value in
-                                    gestureScale = value.magnification
-                                }
-                                .onEnded { value in
-                                    let targetScale = min(max(scale * value.magnification, 1), 6)
-                                    scale = targetScale
-                                    gestureScale = 1
-                                    if targetScale <= 1.01 {
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            scale = 1
-                                            offset = .zero
-                                        }
-                                    } else {
-                                        offset = clampedOffset(
-                                            offset,
-                                            fittedSize: size,
-                                            available: proxy.size,
-                                            scale: targetScale
-                                        )
-                                    }
-                                }
-                        )
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 6)
-                                .onChanged { value in
-                                    guard effectiveScale > 1.01 else { return }
-                                    dragTranslation = value.translation
-                                }
-                                .onEnded { value in
-                                    guard scale > 1.01 else {
-                                        dragTranslation = .zero
-                                        return
-                                    }
-                                    offset = clampedOffset(
-                                        CGSize(
-                                            width: offset.width + value.translation.width,
-                                            height: offset.height + value.translation.height
-                                        ),
-                                        fittedSize: size,
-                                        available: proxy.size,
-                                        scale: scale
-                                    )
-                                    dragTranslation = .zero
-                                }
-                        )
-                        .accessibilityIdentifier("chat.image.viewer.image")
-                        .accessibilityLabel(name.isEmpty ? "图片" : name)
                 } else if isLoading {
                     VStack(spacing: 10) {
                         ProgressView()
@@ -421,87 +349,26 @@ struct ChatImageViewer: View {
                     .accessibilityIdentifier("chat.image.viewer.error")
                 }
             }
-            .overlay(alignment: .top) { topBar }
+            .overlay(alignment: .top) {
+                ViewerTopBar(name: name, onClose: onClose)
+            }
             .overlay(alignment: .bottom) {
                 if showsCounter {
-                    counterBar
+                    ViewerCounterBar(position: position, count: count)
                 }
             }
         }
         .background(Color.black.ignoresSafeArea())
         .statusBarHidden(true)
         .onChange(of: data) { _, _ in
-            scale = 1
-            gestureScale = 1
-            offset = .zero
-            dragTranslation = .zero
+            resetToken += 1
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.image.viewer")
     }
-
-    private var topBar: some View {
-        HStack(spacing: 10) {
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.16), in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(PressScaleStyle())
-            .accessibilityIdentifier("chat.image.viewer.close")
-            .accessibilityLabel("关闭图片")
-
-            Text(name.isEmpty ? "图片" : name)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .accessibilityLabel(name.isEmpty ? "图片" : name)
-
-            Spacer(minLength: 8)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 52)
-        .background(ViewerBarBackground(edge: .top))
-    }
-
-    private var counterBar: some View {
-        Text("\(position) / \(count)")
-            .font(.system(size: 11, weight: .medium))
-            .monospacedDigit()
-            .foregroundStyle(.white.opacity(0.94))
-            .frame(maxWidth: .infinity)
-            .frame(height: 40)
-            .background(ViewerBarBackground(edge: .bottom))
-            .accessibilityIdentifier("chat.image.viewer.counter")
-            .accessibilityLabel("第 \(position) 张，共 \(count) 张")
-    }
-
-    private func fittedSize(_ imageSize: CGSize, in available: CGSize) -> CGSize {
-        guard imageSize.width > 0, imageSize.height > 0 else { return available }
-        let scale = min(available.width / imageSize.width, available.height / imageSize.height)
-        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
-    }
-
-    private func clampedOffset(
-        _ proposed: CGSize,
-        fittedSize: CGSize,
-        available: CGSize,
-        scale: CGFloat
-    ) -> CGSize {
-        let maxX = max(0, (fittedSize.width * scale - available.width) / 2)
-        let maxY = max(0, (fittedSize.height * scale - available.height) / 2)
-        return CGSize(
-            width: min(max(proposed.width, -maxX), maxX),
-            height: min(max(proposed.height, -maxY), maxY)
-        )
-    }
 }
 
-private struct ViewerBarBackground: View {
+struct ViewerBarBackground: View {
     enum Edge {
         case top
         case bottom

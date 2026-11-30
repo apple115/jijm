@@ -153,7 +153,7 @@ struct PhoneBotView: View {
                 recentlyEditedDraft = false
             }
         }
-        .jijmInteractiveBack()
+        .jijmInteractiveBack(isEnabled: viewerImage == nil)
         .toolbar(.hidden, for: .navigationBar)
         .chatLinks(
             chatID: botChatID ?? "",
@@ -168,18 +168,22 @@ struct PhoneBotView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
-        .fullScreenCover(item: $viewerImage) { selection in
-            ChatImageViewer(
-                data: model.chatImages[selection.id],
-                name: selection.name,
-                position: selection.index + 1,
-                count: selection.count,
-                onClose: { viewerImage = nil }
-            )
-        }
         .fullScreenCover(item: $linkImageTarget) { target in
             ChatImageLinkViewer(target: target) {
                 linkImageTarget = nil
+            }
+        }
+        .overlay {
+            if let selection = viewerImage {
+                ChatImageZoomViewer(
+                    data: selection.data,
+                    name: selection.name,
+                    position: selection.index + 1,
+                    count: selection.count,
+                    source: selection.source,
+                    sourceCornerRadius: selection.cornerRadius,
+                    onClose: { viewerImage = nil }
+                )
             }
         }
         .fullScreenCover(item: $enlargedMermaid) { diagram in
@@ -531,11 +535,12 @@ struct PhoneBotView: View {
                             itemID: message.id,
                             images: message.images,
                             idPrefix: "bot.message.image.",
-                            onOpen: { image in
+                            onOpen: { image, source in
                                 openViewer(
                                     itemID: message.id,
                                     image: image,
-                                    count: message.images.count
+                                    count: message.images.count,
+                                    source: source
                                 )
                             }
                         )
@@ -605,11 +610,12 @@ struct PhoneBotView: View {
                         itemID: message.id,
                         images: message.images,
                         idPrefix: "bot.message.image.",
-                        onOpen: { image in
+                        onOpen: { image, source in
                             openViewer(
                                 itemID: message.id,
                                 image: image,
-                                count: message.images.count
+                                count: message.images.count,
+                                source: source
                             )
                         }
                     )
@@ -646,16 +652,33 @@ struct PhoneBotView: View {
 
     // MARK: - Avatars
 
-    private func openViewer(itemID: String, image: ChatImageRefPayload, count: Int) {
+    private func openViewer(itemID: String, image: ChatImageRefPayload, count: Int, source: ImageZoomSource) {
         guard let chatID = botChatID, !chatID.isEmpty else { return }
         let key = AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: image.index)
-        guard model.chatImages[key] != nil else { return }
+        guard let data = model.chatImages[key] else { return }
         viewerImage = ChatImageSelection(
             chatID: chatID,
             itemID: itemID,
             index: image.index,
             count: count,
-            name: image.name
+            name: image.name,
+            data: data,
+            source: source,
+            cornerRadius: 10
+        )
+    }
+
+    private func openComposerViewer(_ attachment: ComposerImage.Attachment, source: ImageZoomSource) {
+        guard UIImage(data: attachment.data) != nil else { return }
+        viewerImage = ChatImageSelection(
+            chatID: botChatID ?? "",
+            itemID: "composer.\(attachment.id)",
+            index: 0,
+            count: 1,
+            name: attachment.name,
+            data: attachment.data,
+            source: source,
+            cornerRadius: 8
         )
     }
 
@@ -669,7 +692,10 @@ struct PhoneBotView: View {
                     preparingCount: preparingCount,
                     error: attachmentError,
                     idPrefix: "bot.composer.attachment",
-                    onRemove: removeAttachment
+                    onRemove: removeAttachment,
+                    onOpen: { attachment, source in
+                        openComposerViewer(attachment, source: source)
+                    }
                 )
                 .padding(.horizontal, 14)
                 .padding(.top, 7)

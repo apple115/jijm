@@ -290,7 +290,7 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
         .jijmObserveKeyboard(isVisible: $keyboardVisible)
-        .jijmInteractiveBack(isEnabled: activePicker == nil)
+        .jijmInteractiveBack(isEnabled: activePicker == nil && viewerImage == nil)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
@@ -351,15 +351,6 @@ struct ChatView: View {
                 linkImageTarget = nil
             }
         }
-        .fullScreenCover(item: $viewerImage) { selection in
-            ChatImageViewer(
-                data: model.chatImages[selection.id],
-                name: selection.name,
-                position: selection.index + 1,
-                count: selection.count,
-                onClose: { viewerImage = nil }
-            )
-        }
         .fullScreenCover(item: $enlargedMermaid) { diagram in
             MermaidDiagramFullScreenView(diagram: diagram) {
                 enlargedMermaid = nil
@@ -367,6 +358,19 @@ struct ChatView: View {
         }
         .overlay {
             composerPickerOverlay
+        }
+        .overlay {
+            if let selection = viewerImage {
+                ChatImageZoomViewer(
+                    data: selection.data,
+                    name: selection.name,
+                    position: selection.index + 1,
+                    count: selection.count,
+                    source: selection.source,
+                    sourceCornerRadius: selection.cornerRadius,
+                    onClose: { viewerImage = nil }
+                )
+            }
         }
         .onPreferenceChange(ComposerHeightPreferenceKey.self) { composerHeight = $0 }
         .alert("清除本地副本？", isPresented: $showClearRetainedAlert) {
@@ -395,6 +399,7 @@ struct ChatView: View {
         }
         .onChange(of: chatID) { _, _ in
             dictation.cancel()
+            viewerImage = nil
         }
         .sheet(isPresented: $showBtwSheet, onDismiss: { btwReference = nil }) {
             ChatBtwSheet(chatID: chatID, reference: btwReference)
@@ -935,7 +940,9 @@ struct ChatView: View {
                         chatID: chatID,
                         itemID: message.id,
                         images: message.images,
-                        onOpen: { openViewer(itemID: message.id, image: $0, count: message.images.count) }
+                        onOpen: { image, source in
+                            openViewer(itemID: message.id, image: image, count: message.images.count, source: source)
+                        }
                     )
                     .padding(.top, 1)
                 }
@@ -1017,7 +1024,9 @@ struct ChatView: View {
                             chatID: chatID,
                             itemID: message.id,
                             images: message.images,
-                            onOpen: { openViewer(itemID: message.id, image: $0, count: message.images.count) }
+                            onOpen: { image, source in
+                                openViewer(itemID: message.id, image: image, count: message.images.count, source: source)
+                            }
                         )
                     }
 
@@ -1090,17 +1099,34 @@ struct ChatView: View {
         .foregroundStyle(Theme.faint)
     }
 
-    private func openViewer(itemID: String, image: ChatImageRefPayload, count: Int) {
+    private func openViewer(itemID: String, image: ChatImageRefPayload, count: Int, source: ImageZoomSource) {
         let key = AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: image.index)
         // Only a decoded thumbnail can fill the viewer; a failed fetch keeps
         // its quiet placeholder and stays put.
-        guard model.chatImages[key] != nil else { return }
+        guard let data = model.chatImages[key] else { return }
         viewerImage = ChatImageSelection(
             chatID: chatID,
             itemID: itemID,
             index: image.index,
             count: count,
-            name: image.name
+            name: image.name,
+            data: data,
+            source: source,
+            cornerRadius: 10
+        )
+    }
+
+    private func openComposerViewer(_ attachment: ComposerImage.Attachment, source: ImageZoomSource) {
+        guard UIImage(data: attachment.data) != nil else { return }
+        viewerImage = ChatImageSelection(
+            chatID: chatID,
+            itemID: "composer.\(attachment.id)",
+            index: 0,
+            count: 1,
+            name: attachment.name,
+            data: attachment.data,
+            source: source,
+            cornerRadius: 8
         )
     }
 
@@ -1115,7 +1141,10 @@ struct ChatView: View {
                     preparingCount: preparingCount,
                     error: attachmentError,
                     idPrefix: "chat.composer.attachment",
-                    onRemove: removeAttachment
+                    onRemove: removeAttachment,
+                    onOpen: { attachment, source in
+                        openComposerViewer(attachment, source: source)
+                    }
                 )
                 .padding(.horizontal, 16)
             }
