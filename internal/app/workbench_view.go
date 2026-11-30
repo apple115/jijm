@@ -28,10 +28,9 @@ func (a *App) workbenchView(c *ui.Context) {
 			if !a.sidebarCollapsed {
 				a.workbenchRail(c)
 			}
-			ui.Column(c).Grow(1).FillHeight().Padding(workbenchSurfaceInset).Children(func() {
+			ui.Column(c).Grow(1).FillHeight().Padding(workbenchSurfaceInset, workbenchSurfaceInset, workbenchSurfaceInset, 0).Children(func() {
 				ui.Themed(c, workbenchPageAppearance(t)).Label("workbench surface").Grow(1).FillHeight().
 					Background(t.Background).Radius(12).Clip().
-					Shadow(0, 8, 24, 0, ui.RGBA(31, 30, 28, 0.05)).
 					Children(func() {
 						if a.settingsOpen {
 							a.settingsFrame(c)

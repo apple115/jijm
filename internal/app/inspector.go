@@ -631,7 +631,7 @@ func (a *App) inspectorDivider(c *ui.Context) {
 func (a *App) chatPaneWidth(c *ui.Context) float32 {
 	if a.workbenchShell {
 		width, _ := c.Size()
-		width -= 2 * workbenchSurfaceInset
+		width -= workbenchSurfaceInset
 		if !a.sidebarCollapsed {
 			width -= workbenchRailWidth
 		}
