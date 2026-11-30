@@ -7,7 +7,7 @@ import "github.com/egoist/mygo/ui"
 // is selected by NewDesktop.
 const (
 	workbenchRailWidth     float32 = 224
-	workbenchChatListWidth float32 = 272
+	workbenchChatListWidth float32 = 288
 	workbenchBotBoardWidth float32 = 330
 	workbenchOuterInset    float32 = 12
 	workbenchSurfaceInset  float32 = 10

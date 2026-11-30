@@ -41,6 +41,36 @@ func TestWorkbenchShellRendersRailAndChat(t *testing.T) {
 	}
 }
 
+func TestWorkbenchChatRowKeepsItsStatusDot(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	tt.Frame()
+	chat := a.active()
+	label := "chat status " + chat.meta.ID
+	idle, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("the idle chat row has no status dot: %q", tt.Texts())
+	}
+	if idle.W != 6 || idle.H != 6 {
+		t.Fatalf("status dot = %vx%v, want 6x6", idle.W, idle.H)
+	}
+	row, ok := tt.Find("chat row " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the chat row is missing: %q", tt.Texts())
+	}
+	if idle.X < row.X || idle.X+idle.W > row.X+row.W {
+		t.Fatalf("status dot %+v is outside the row %+v", idle, row)
+	}
+	chat.orchWorking = true
+	tt.Frame()
+	working, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("the working chat row lost its status dot: %q", tt.Texts())
+	}
+	if working != idle {
+		t.Fatalf("the status dot moved when the chat started working: %+v -> %+v", idle, working)
+	}
+}
+
 func TestWorkbenchRailSwitchesPages(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	tt.Frame()

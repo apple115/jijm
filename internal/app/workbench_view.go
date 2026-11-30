@@ -283,8 +283,6 @@ func (a *App) workbenchPageView(c *ui.Context) {
 	}
 }
 
-// workbenchChatRow is the Chat page's one-line row: the state dot, the
-// title, and the age. The state word lives in the dot, not a second line.
 func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
 	t := c.Theme()
 	active := a.active() == chat
@@ -292,7 +290,7 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
 		Radius(7).Padding(0, 8).Gap(7).AlignItems(ui.Center)
 	b.Children(func() {
 		activity, _ := a.chatActivityFor(chat)
-		var dot ui.Color
+		dot := inkTertiaryColor(t)
 		switch activity {
 		case chatRowWorking:
 			dot = t.Success
@@ -301,13 +299,11 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
 		case chatRowQuestion:
 			dot = t.Danger
 		}
-		if tip, lost := chatOrchAlert(chat); lost {
+		if _, lost := chatOrchAlert(chat); lost {
 			dot = t.Danger
-			_ = tip
 		}
-		if dot != (ui.Color{}) {
-			ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
-		}
+		ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0).
+			Label("chat status " + chat.meta.ID)
 		title := sidebarChatTitle(chat.meta.Title)
 		ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(400).
 			TextColor(t.Text).SingleLine().Grow(1).MinWidth(0).Tooltip(title)
