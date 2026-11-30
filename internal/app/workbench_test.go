@@ -169,6 +169,68 @@ func TestWorkbenchRailSwitchesPages(t *testing.T) {
 	}
 }
 
+func TestWorkbenchTerminalEmptyStateStartsATerminal(t *testing.T) {
+	h, tt := terminalsFocusFixture(t)
+	a := h.app
+	a.workbenchShell = true
+	a.workbenchPage = pageTerminal
+	a.sidebarWidth = workbenchRailWidth
+	tt.Frame()
+	rail, ok := tt.Find("workbench rail")
+	if !ok {
+		t.Fatalf("rail missing: %q", tt.Texts())
+	}
+	plus, ok := tt.Find("rail new terminal")
+	if !ok {
+		t.Fatalf("the rail has no + control: %q", tt.Texts())
+	}
+	if plus.X < rail.X || plus.X+plus.W > rail.X+rail.W {
+		t.Fatalf("the + control %+v is outside the rail %+v", plus, rail)
+	}
+	empty, ok := tt.Find("terminal page empty")
+	if !ok {
+		t.Fatalf("the empty terminal page is missing: %q", tt.Texts())
+	}
+	if plus.X >= empty.X {
+		t.Fatalf("the + control %+v sits on the terminal page %+v, want the rail", plus, empty)
+	}
+	if err := tt.Click("rail new terminal"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("the terminal is live", func() bool { return selectedPhase(a) == shellLive })
+	tt.Frame()
+	if _, ok := tt.Find("terminal page"); !ok {
+		t.Fatalf("the terminal page did not open: %q", tt.Texts())
+	}
+}
+
+func TestWorkbenchNewTerminalAsksWhichMachineWhenSeveralAreOnline(t *testing.T) {
+	h, tt := terminalsFocusFixture(t)
+	a := h.app
+	a.workbenchShell = true
+	a.workbenchPage = pageTerminal
+	a.sidebarWidth = workbenchRailWidth
+	a.machines = []Machine{{Name: "local", Local: true}, {Name: "box", State: "connected"}}
+	tt.Frame()
+	if err := tt.Click("rail new terminal"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.terminals.picker {
+		t.Fatal("the + did not open the host picker")
+	}
+	if _, ok := tt.Find("terminal host chooser"); !ok {
+		t.Fatalf("the host picker is not drawn: %q", tt.Texts())
+	}
+	if err := tt.Click("terminal host box"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("the box terminal is live", func() bool { return selectedPhase(a) == shellLive })
+	if a.terminals.picker {
+		t.Fatal("choosing a machine left the host picker open")
+	}
+}
+
 func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 	a, _, bot, _, _, _ := botSurfaceFixture(t)
 	a.workbenchShell = true

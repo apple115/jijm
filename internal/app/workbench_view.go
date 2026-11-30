@@ -201,14 +201,12 @@ func (a *App) workbenchRailNav(c *ui.Context) {
 		a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
 	a.workbenchRailRow(c, "rail git", iconGit, "Git", len(a.git.data.Status.Entries),
 		a.workbenchPage == pageGit, false, true, func() { a.setWorkbenchPage(pageGit) })
-	a.workbenchRailRow(c, "rail terminal", iconTerminal, "终端", len(a.terminals.items),
-		a.workbenchPage == pageTerminal, false, true, func() { a.setWorkbenchPage(pageTerminal) })
+	a.workbenchTerminalRailRow(c)
 	if len(a.terminals.items) > 0 {
 		ui.Column(c).Padding(2, 0, 2, 8).Gap(1).Label("rail terminals").Children(func() {
 			for _, item := range a.terminals.items {
 				a.sidebarTerminalRow(c, item, a.hc != nil)
 			}
-			a.workbenchNewTerminalRow(c)
 		})
 	}
 	a.workbenchRailRow(c, "rail files", iconFolder, "文件", 0,
@@ -251,21 +249,51 @@ func (a *App) workbenchRailRow(c *ui.Context, label string, ic *ui.SVG, text str
 	}
 }
 
-func (a *App) workbenchNewTerminalRow(c *ui.Context) {
+func (a *App) workbenchTerminalRailRow(c *ui.Context) {
 	t := c.Theme()
-	b := ui.ButtonBase(c).Label("rail new terminal").FillWidth().Height(26).Radius(6).
-		Padding(0, 8).Gap(7).AlignItems(ui.Center).Tooltip("新建终端（⌘T）")
-	b.Children(func() {
-		ui.Icon(c, iconPlus).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, "新建终端").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
-			SingleLine().Grow(1)
+	active := a.workbenchPage == pageTerminal
+	color := t.TextMuted
+	weight := 400
+	if active {
+		color, weight = t.Text, 600
+	}
+	row := ui.Row(c).Label("rail terminal row").FillWidth().Height(30).Radius(6).
+		AlignItems(ui.Center).Gap(2)
+	if active {
+		row.Background(t.SurfacePressed)
+	}
+	row.Children(func() {
+		b := ui.ButtonBase(c).Label("rail terminal").Grow(1).Height(30).Radius(6).
+			Padding(0, 8).Gap(9).AlignItems(ui.Center)
+		b.Children(func() {
+			ui.Icon(c, iconTerminal).FontSize(16).TextColor(color).Shrink(0)
+			ui.Text(c, "终端").FontSize(textSize(textInterface, 0)).FontWeight(weight).
+				TextColor(color).SingleLine().Grow(1).MinWidth(0)
+			if count := len(a.terminals.items); count > 0 {
+				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(textSize(textCode, -1)).
+					TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+			}
+			ui.Icon(c, iconChevronRight).FontSize(9).TextColor(inkTertiaryColor(t)).Shrink(0)
+		})
+		if b.Hovered() && !active {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() && !active {
+			a.setWorkbenchPage(pageTerminal)
+		}
+		plus := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().
+			Label("rail new terminal").Tooltip("新建终端（⌘T）")
+		plus.Children(func() {
+			ui.Icon(c, iconPlus).FontSize(12).TextColor(t.TextMuted)
+		})
+		if plus.Hovered() {
+			plus.Background(t.SurfaceHover)
+		}
+		if plus.Clicked() {
+			a.newTerminalFromSidebar()
+		}
+		ui.Popover(c, plus, &a.terminalsView().picker, func() { a.terminalHostPickerPanel(c) })
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		a.newTerminalFromSidebar()
-	}
 }
 
 func (a *App) workbenchPageView(c *ui.Context) {
@@ -882,7 +910,6 @@ func (a *App) workbenchTerminalPage(c *ui.Context) {
 			Children(func() {
 				ui.Icon(c, iconTerminal).FontSize(24).TextColor(t.TextMuted).Label("no terminal")
 				ui.Text(c, "选择一个终端").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-				a.workbenchNewTerminalRow(c)
 			})
 		return
 	}
