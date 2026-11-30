@@ -1501,8 +1501,18 @@ func (a *App) composer(c *ui.Context) {
 				ui.Text(c, "追问当前旁白 · Esc 退出").FontSize(textSize(textInterface, -1)).
 					TextColor(t.TextMuted).SingleLine().Shrink(0)
 			} else if a.workbenchShell {
-				if chat != nil && !btwOpen {
-					a.composerFileButton(c, chat)
+				if chat != nil {
+					if ChatRoleOf(chat.meta) == ChatRoleUser && !a.chatIsRemote(chat) {
+						a.composerEngineView(c, chat, box)
+						composerMetaDot(c)
+					}
+					a.composerModelView(c, chat, box)
+					composerMetaDot(c)
+					a.composerEffortView(c, chat, box)
+					if ChatRoleOf(chat.meta) != ChatRoleBot {
+						composerMetaDot(c)
+						a.composerPermissionView(c, chat, box)
+					}
 				}
 			} else {
 				// The settings and host read as metadata beside the input.

@@ -2,7 +2,6 @@ package app
 
 import (
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -203,24 +202,4 @@ func (a *App) chooseComposerFile(chat *chatState, hit filesHit) {
 	a.draft, chat.draft = draft, draft
 	chat.composer.caret, chat.composer.setCaret, chat.composer.restoreFocus = caret, true, true
 	s.dismiss(draft)
-}
-
-// Used by the toolbar as well as typing @; no path needs to be typed manually.
-func (a *App) composerFileButton(c *ui.Context, chat *chatState) {
-	if chat == nil {
-		return
-	}
-	b := ui.ButtonBase(c.Key("reference file")).KeepFocus().Padding(5).Radius(6).Label("reference file").Tooltip("引用项目文件（@）")
-	b.Children(func() { ui.Icon(c, iconFile).FontSize(13).TextColor(c.Theme().TextMuted) })
-	if b.Hovered() {
-		b.Background(c.Theme().SurfaceHover)
-	}
-	if b.Clicked() {
-		if a.draft != "" && !strings.HasSuffix(a.draft, " ") && !strings.HasSuffix(a.draft, "\n") {
-			a.draft += " "
-		}
-		a.draft += "@"
-		chat.draft = a.draft
-		chat.composer.caretEnd, chat.composer.restoreFocus = true, true
-	}
 }

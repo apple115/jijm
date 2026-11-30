@@ -42,6 +42,26 @@ func TestWorkbenchShellRendersRailAndChat(t *testing.T) {
 	}
 }
 
+// The workbench composer keeps the turn's agent, model, effort and permission
+// controls on the Chat page: the inspector shell's meta row is the only place
+// they were drawn, and the new shell removed the inspector.
+func TestWorkbenchComposerKeepsAgentModelEffortPermission(t *testing.T) {
+	_, tt := workbenchFixture(t)
+	tt.Frame()
+	for _, label := range []string{"chat engine", "chat model", "chat effort", "chat permission"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("%s missing from the workbench composer: %q", label, tt.Texts())
+		}
+	}
+	if err := tt.Click("chat effort"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("effort palette"); !ok {
+		t.Fatalf("the effort palette did not open from the workbench composer: %q", tt.Texts())
+	}
+}
+
 func TestWorkbenchChatRowKeepsItsStatusDot(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	tt.Frame()
