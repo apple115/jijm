@@ -330,6 +330,7 @@ func (a *App) botMemoryHeaderContent(c *ui.Context, chat *chatState, projectName
 	ui.Icon(c, iconMemory).FontSize(13).TextColor(t.TextMuted).Label("memory header icon")
 	ui.Text(c, "记忆").FontSize(textSize(textInterface, 0)).
 		FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
+	a.botMemoryTabControl(c)
 	ui.Text(c, "·").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
 	ui.Text(c, projectName).FontSize(textSize(textInterface, 0)).
 		TextColor(t.TextMuted).SingleLine().MinWidth(0).Shrink(1).Tooltip(projectName)

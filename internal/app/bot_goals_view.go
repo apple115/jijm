@@ -39,6 +39,7 @@ type botSurfaceState struct {
 	memoryErr        string
 	memoryFilter     string
 	memorySelected   string
+	memoryTab        string
 
 	memoryEditing       bool
 	memoryEditID        string

@@ -29,9 +29,9 @@ const (
 
 	// botMemoryListWidth is the page's left list pane. The detail takes the
 	// rest, with one hairline between them.
-	botMemoryListWidth float32 = 300
+	botMemoryListWidth float32 = 380
 	// botMemoryFilterHeight is the filter chip row above the list.
-	botMemoryFilterHeight float32 = 36
+	botMemoryFilterHeight float32 = 38
 	// botMemoryFooterHeight is the read-only note under both panes.
 	botMemoryFooterHeight float32 = 32
 )
@@ -73,6 +73,7 @@ func (a *App) openBotMemory(projectID, botID string) {
 	a.botSurface.memoryBotID = normalizeChatRef(botID)
 	a.botSurface.memoryFilter = botMemoryFilterAll
 	a.botSurface.memorySelected = ""
+	a.botSurface.memoryTab = "bot"
 	a.botSurface.memoryEditing = false
 	a.botSurface.memoryEditErr = ""
 	a.botMemoryCloseDelete()
@@ -86,18 +87,43 @@ func (a *App) closeBotMemory() {
 	a.botMemoryCloseDelete()
 }
 
-// botMemoryEditKinds are the kinds the manual form offers. Goals are written
-// by the goal surface, not here.
-var botMemoryEditKinds = []string{"指令", "笔记", "决策"}
+var botMemoryEditKinds = []string{"指令", "事实", "决策", "目标"}
 
-func (a *App) botMemoryKindForEditLabel(label string) memory.Kind {
+func (a *App) botMemoryKindForEditLabel(label string) (memory.Kind, bool) {
 	switch label {
 	case "指令":
-		return memory.KindInstruction
+		return memory.KindInstruction, false
 	case "决策":
-		return memory.KindDecision
+		return memory.KindDecision, false
+	case "目标":
+		return memory.KindGoal, false
 	}
-	return memory.KindNote
+	return memory.KindNote, true
+}
+
+func botMemoryFormKindLabel(e memory.Entry) string {
+	if e.Kind == memory.KindNote {
+		return "事实"
+	}
+	return botMemoryKindLabel(e.Kind)
+}
+
+func botMemorySetFactTag(tags []string, fact bool) []string {
+	out := make([]string, 0, len(tags)+1)
+	seen := false
+	for _, tag := range tags {
+		if strings.EqualFold(strings.TrimSpace(tag), memory.TagFact) {
+			if !fact {
+				continue
+			}
+			seen = true
+		}
+		out = append(out, tag)
+	}
+	if fact && !seen {
+		out = append(out, memory.TagFact)
+	}
+	return out
 }
 
 // botMemoryEntryEditable confines edits to the selected project and bot. The
@@ -122,7 +148,7 @@ func (a *App) botMemoryStartNew() {
 	s := &a.botSurface
 	s.memoryEditing = true
 	s.memoryEditID = ""
-	s.memoryEditKindLabel = "笔记"
+	s.memoryEditKindLabel = "指令"
 	s.memoryEditTitle = ""
 	s.memoryEditBody = ""
 	s.memoryEditErr = ""
@@ -136,7 +162,7 @@ func (a *App) botMemoryStartEdit() {
 	s := &a.botSurface
 	s.memoryEditing = true
 	s.memoryEditID = row.entry.ID
-	s.memoryEditKindLabel = botMemoryKindLabel(row.entry.Kind)
+	s.memoryEditKindLabel = botMemoryFormKindLabel(row.entry)
 	s.memoryEditTitle = botMemoryEntryTitle(row.entry)
 	s.memoryEditBody = botMemoryEntryRest(row.entry.Body)
 	s.memoryEditErr = ""
@@ -167,7 +193,7 @@ func (a *App) botMemorySaveEdit() {
 	if body != "" {
 		stored += "\n\n" + body
 	}
-	kind := a.botMemoryKindForEditLabel(s.memoryEditKindLabel)
+	kind, fact := a.botMemoryKindForEditLabel(s.memoryEditKindLabel)
 	store, err := a.botMemoryStore()
 	if err != nil {
 		s.memoryEditErr = err.Error()
@@ -180,6 +206,7 @@ func (a *App) botMemorySaveEdit() {
 			Scope: memory.ScopeProject, ProjectID: s.memoryProjectID, BotID: s.memoryBotID,
 			Kind: kind, Body: stored, Source: "manual",
 			Confidence: memory.ConfidenceExplicit, Created: now, Updated: now,
+			Tags: botMemorySetFactTag(nil, fact),
 		}
 	} else {
 		existing, ok := a.botMemoryEntryByID(s.memoryEditID)
@@ -190,6 +217,7 @@ func (a *App) botMemorySaveEdit() {
 		e = existing
 		e.Kind = kind
 		e.Body = stored
+		e.Tags = botMemorySetFactTag(e.Tags, fact)
 		e.Updated = now
 	}
 	got, err := store.WriteEntry(e)
@@ -239,6 +267,7 @@ func (a *App) botMemoryConfirmDelete() {
 		return
 	}
 	a.botMemoryCloseDelete()
+	s.memoryEditing = false
 	a.loadBotMemory(s.memoryProjectID, s.memoryBotID)
 }
 
@@ -601,12 +630,9 @@ func botMemoryTime(at time.Time) string {
 
 // --- page ------------------------------------------------------------------
 
-// botMemoryPage is the Memory page's body: the filter chips and grouped
-// list on the left, the selected record on the right, and the read-only note
-// under both. It renders inside the bot page's conversation column.
+// botMemoryPage is the Memory page's body: the filter chips across the page,
+// then the grouped list and the selected record or form.
 func (a *App) botMemoryPage(c *ui.Context) {
-	// Escape belongs to the page while the page is drawn; a dialog above it
-	// still owns the key first.
 	c.OnWindowShortcut(0, ui.KeyEscape, a.closeBotMemory)
 	t := c.Theme()
 	s := &a.botSurface
@@ -627,14 +653,13 @@ func (a *App) botMemoryPage(c *ui.Context) {
 				a.spinner(c, "memory", t.TextMuted)
 			})
 		default:
+			a.botMemoryFilterRow(c)
+			hairline(c, t.Border, false)
 			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).Label("memory list pane").Width(botMemoryListWidth).Shrink(0).
 					FillHeight().Children(func() {
-					a.botMemoryToolbar(c)
-					a.botMemoryFilterRow(c)
-					hairline(c, t.Border, false)
 					ui.Scroll(c).Label("memory list scroll").FillWidth().Grow(1).MinHeight(0).Children(func() {
-						ui.Column(c).FillWidth().Padding(4, 8, 8, 8).Gap(2).Children(func() {
+						ui.Column(c).FillWidth().Padding(10, 8).Gap(2).Children(func() {
 							for _, group := range a.botMemoryGroups() {
 								a.botMemoryGroupView(c, group)
 							}
@@ -644,7 +669,7 @@ func (a *App) botMemoryPage(c *ui.Context) {
 				hairline(c, t.Border, true)
 				ui.Scroll(c).Label("memory detail scroll").Grow(1).MinWidth(0).
 					FillHeight().Children(func() {
-					ui.Column(c).FillWidth().Padding(16).Gap(8).Children(func() {
+					ui.Column(c).FillWidth().Padding(18, 24).Gap(8).Children(func() {
 						if s.memoryEditing {
 							a.botMemoryEditForm(c)
 						} else {
@@ -658,13 +683,14 @@ func (a *App) botMemoryPage(c *ui.Context) {
 	a.botMemoryDeleteDialog(c)
 }
 
-// botMemoryToolbar is the list's one action: a new project entry.
-func (a *App) botMemoryToolbar(c *ui.Context) {
-	ui.Row(c).Label("memory toolbar").FillWidth().Height(34).Padding(0, 8).
-		Shrink(0).AlignItems(ui.Center).Children(func() {
-		ui.Spacer(c)
-		actionButton(c, actionNeutral, "+ 新建", "memory new", "新建一条记忆", false, a.botMemoryStartNew)
-	})
+// botMemorySubview switches the memory subpage between the curated Bot
+// memory and the project's read-only memory files.
+func (a *App) botMemorySubview(c *ui.Context) {
+	if a.botSurface.memoryTab == "project" {
+		a.projectMemoryPanelView(c)
+		return
+	}
+	a.botMemoryPage(c)
 }
 
 // botMemoryEditForm is the one form for new and edit: type, title, body, save
@@ -676,8 +702,8 @@ func (a *App) botMemoryEditForm(c *ui.Context) {
 	if s.memoryEditID != "" {
 		title = "编辑记忆"
 	}
-	ui.Column(c).FillWidth().Gap(10).Label("memory edit form").Children(func() {
-		ui.Text(c, title).FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
+	ui.Column(c).FillWidth().Gap(12).Label("memory edit form").Children(func() {
+		ui.Text(c, title).FontSize(textSize(textInterface, 2)).FontWeight(600).TextColor(t.Text)
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Text(c, "类型").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 			ui.Select(c, &s.memoryEditKindLabel, botMemoryEditKinds).Label("memory edit kind").
@@ -687,18 +713,28 @@ func (a *App) botMemoryEditForm(c *ui.Context) {
 			ui.Text(c, "标题").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 			ui.TextInput(c, &s.memoryEditTitle).Label("memory edit title").
 				FontSize(textSize(textInterface, 0)).BorderWidth(0.5).FillWidth().
-				Height(30).Placeholder("一句话标题").AutoFocus()
+				Height(32).Placeholder("一句话标题").AutoFocus()
 		})
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, "正文").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+			ui.Text(c, "内容").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 			ui.TextArea(c, &s.memoryEditBody).Label("memory edit body").
-				FontSize(textSize(textBody, 0)).FillWidth().Height(180).MinHeight(0)
+				FontSize(textSize(textBody, 0)).FillWidth().Height(168).MinHeight(0)
 		})
+		ui.Text(c, "标题会作为列表里的第一行；保存后立即写入 memory/。").
+			FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted)
+		if e, ok := a.botMemoryEntryByID(s.memoryEditID); ok && s.memoryEditID != "" {
+			botMemoryMetaLine(c, "来源 "+e.Source)
+			botMemoryMetaLine(c, "置信 · "+botMemoryConfidenceLabel(e.Confidence))
+		}
 		if s.memoryEditErr != "" {
 			ui.Text(c, s.memoryEditErr).Label("memory edit error").FontSize(textSize(textInterface, 0)).
 				TextColor(t.Danger).FillWidth()
 		}
-		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if s.memoryEditID != "" {
+				actionButton(c, actionDanger, "删除", "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
+			}
+			ui.Spacer(c)
 			actionButton(c, actionNeutral, "取消", "memory edit cancel",
 				"放弃这次修改", false, a.botMemoryCancelEdit)
 			actionButton(c, actionPrimary, "保存", "memory edit save",
@@ -748,15 +784,48 @@ func (a *App) botMemoryDeleteDialog(c *ui.Context) {
 	})
 }
 
-// botMemoryFilterRow is the page's single-select chip row.
+// botMemoryTabControl switches the memory subpage between the bot's curated
+// memory and the project's memory files.
+func (a *App) botMemoryTabControl(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Label("memory tabs").Padding(2).Radius(7).Background(t.SurfaceHover).
+		Gap(2).Shrink(0).Children(func() {
+		for _, def := range []struct{ key, label string }{
+			{"bot", "Bot 记忆"},
+			{"project", "项目记忆"},
+		} {
+			active := a.botSurface.memoryTab == def.key
+			b := ui.ButtonBase(c).Padding(3, 8).Radius(5).Shrink(0).
+				Label("memory tab " + def.key)
+			b.Children(func() {
+				ui.Text(c, def.label).FontSize(textSize(textInterface, -1)).SingleLine()
+			})
+			if active {
+				b.Background(raisedSurface(t)).TextColor(t.Text)
+			} else {
+				b.TextColor(t.TextMuted)
+			}
+			if b.Hovered() && !active {
+				b.Background(t.SurfaceHover)
+			}
+			if b.Clicked() {
+				a.botSurface.memoryTab = def.key
+			}
+		}
+	})
+}
+
+// botMemoryFilterRow is the page's single-select chip row and its new action.
 func (a *App) botMemoryFilterRow(c *ui.Context) {
-	ui.ScrollHorizontal(c).Label("memory filters").FillWidth().Height(botMemoryFilterHeight).
-		Shrink(0).Children(func() {
-		ui.Row(c).Gap(4).Padding(4, 8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Label("memory filters").FillWidth().Height(botMemoryFilterHeight).
+		Padding(0, 14).Shrink(0).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			for _, def := range botMemoryFilterDefs {
 				a.botMemoryFilterChip(c, def.key, def.label)
 			}
 		})
+		ui.Spacer(c)
+		actionButton(c, actionNeutral, "+ 新建", "memory new", "新建一条记忆", false, a.botMemoryStartNew)
 	})
 }
 

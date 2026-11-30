@@ -126,6 +126,26 @@ func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 	if _, ok := tt.Find("memory filters"); !ok {
 		t.Fatalf("memory filters missing: %q", tt.Texts())
 	}
+	if _, ok := tt.Find("tool rail"); ok {
+		t.Fatalf("the new shell still draws the tool rail")
+	}
+	if _, ok := tt.Find("memory tab project"); !ok {
+		t.Fatalf("the memory tabs are missing: %q", tt.Texts())
+	}
+	if err := tt.Click("memory tab project"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("project memory header"); !ok {
+		t.Fatalf("the project memory tab did not open the project memory panel: %q", tt.Texts())
+	}
+	if err := tt.Click("memory tab bot"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("memory filters"); !ok {
+		t.Fatalf("the bot memory tab did not return: %q", tt.Texts())
+	}
 	if _, ok := tt.Find("bot board column"); ok {
 		t.Fatalf("memory subpage still draws the board")
 	}

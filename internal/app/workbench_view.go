@@ -178,7 +178,9 @@ func (a *App) workbenchBotPage(c *ui.Context) {
 	if a.botMemoryVisible(chat) {
 		ui.Column(c).Label("bot page").FillWidth().FillHeight().Clip().Children(func() {
 			a.chatHeader(c)
-			a.chatColumnContent(c)
+			ui.Column(c).Label("bot memory body").Grow(1).MinHeight(0).Children(func() {
+				a.botMemorySubview(c)
+			})
 		})
 		return
 	}

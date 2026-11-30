@@ -359,7 +359,7 @@ func (a *App) chatColumnContent(c *ui.Context) {
 			// click away while the memory page is open.
 			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).Label("bot memory column").Grow(1).MinWidth(0).FillHeight().
-					Children(func() { a.botMemoryPage(c) })
+					Children(func() { a.botMemorySubview(c) })
 				a.toolRail(c)
 			})
 			return
