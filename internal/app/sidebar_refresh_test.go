@@ -278,11 +278,11 @@ func TestSidebarFooterShowsSettingsAndArtboardTone(t *testing.T) {
 		t.Fatalf("the settings entry lacks its word or chord: %q", tt.Texts())
 	}
 	img := tt.Image()
-	if px := img.RGBAAt(100, 500); !sidebarSameColor(px, ui.Hex("#F8F6F2")) {
-		t.Fatalf("sidebar paper = %v, want #F8F6F2", px)
+	if px := img.RGBAAt(100, 500); !sidebarSameColor(px, ui.Hex("#F9F9F8")) {
+		t.Fatalf("sidebar paper = %v, want #F9F9F8", px)
 	}
 	row := requireSidebarRect(t, tt, "chat row alpha")
-	if px := sidebarPixel(tt, row); !sidebarSameColor(px, ui.Hex("#EFECE5")) {
+	if px := sidebarPixel(tt, row); !sidebarSameColor(px, ui.Hex("#F1F0EF")) {
 		t.Fatalf("selected row = %v, want #EFECE5", px)
 	}
 	if err := tt.Click("sidebar settings"); err != nil {
@@ -340,11 +340,11 @@ func TestSidebarCardMenuKeepsEveryProjectAction(t *testing.T) {
 }
 
 func TestSidebarPaperStaysInsideTheSidebar(t *testing.T) {
-	if lightAppearance.Surface != ui.Hex("#F4F2ED") {
+	if lightAppearance.Surface != ui.Hex("#F1F0EF") {
 		t.Fatalf("the app surface moved with the sidebar: %v", lightAppearance.Surface)
 	}
-	if got := sidebarAppearance(lightAppearance).Background; got != ui.Hex("#F8F6F2") {
-		t.Fatalf("the sidebar paper = %v, want #F8F6F2", got)
+	if got := sidebarAppearance(lightAppearance).Background; got != ui.Hex("#F9F9F8") {
+		t.Fatalf("the sidebar paper = %v, want #F9F9F8", got)
 	}
 }
 

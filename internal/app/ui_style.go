@@ -61,20 +61,20 @@ var (
 // and one ink. Colour is reserved for meaning — crimson only for something
 // that runs or something that cannot be undone, jade only for what landed.
 const (
-	paperCanvas     = "#FDFCFA" // canvas: the conversation, the terminal, the document
-	paperInspector  = "#F8F6F2" // inspector pages (memory, GitHub, Skills, Git)
-	paperSidebar    = "#F4F2ED" // the app surface, and the face of a control
-	sidebarPaper    = "#F8F6F2" // the sidebar's paper, as the artboard draws it
-	sandSubtle      = "#EAE7E1" // hover, fields, segmented tracks
-	sandSelected    = "#E5E2DA" // the pressed control, the active rail glyph
-	sandRowSelected = "#EFECE5" // the selected list row, as the artboard draws it
-	inkPrimary      = "#1F1E1C" // text, and the one filled action
-	inkSecondary    = "#6E6A63" // secondary text, code output, hairline labels
-	inkTertiary     = "#A39E95" // ages, counts, shortcuts
-	hairlineSand    = "#E4E0D8" // every 1px rule
-	crimsonMuji     = "#7F0019" // failure, and an action that cannot be undone
-	jadeApple       = "#2E9E4F" // a green dot, an added line
-	amberWarn       = "#8A5A00" // a warning that is not yet a failure
+	paperCanvas     = "#FDFDFC" // Radix Sand 1
+	paperInspector  = "#F9F9F8" // Radix Sand 2
+	paperSidebar    = "#F1F0EF" // Radix Sand 3
+	sidebarPaper    = "#F9F9F8" // Radix Sand 2
+	sandSubtle      = "#E9E8E6" // Radix Sand 4
+	sandSelected    = "#E2E1DE" // Radix Sand 5
+	sandRowSelected = "#F1F0EF" // Radix Sand 3
+	inkPrimary      = "#21201C" // Radix Sand 12
+	inkSecondary    = "#63635E" // Radix Sand 11
+	inkTertiary     = "#8D8D86" // Radix Sand 9
+	hairlineSand    = "#DAD9D6" // Radix Sand 6
+	crimsonMuji     = "#CE2C31" // Radix Red 11
+	jadeApple       = "#218358" // Radix Green 11
+	amberWarn       = "#AB6400" // Radix Amber 11
 )
 
 // sidebarSelectedFill is the selected list row: the artboard's soft sand in
@@ -100,22 +100,22 @@ func appAppearance(base *ui.Theme) *ui.Theme {
 		// The dark appearance keeps the roles rather than inverting them:
 		// paper becomes graphite, the hairline stays one step above it, and
 		// the ink action becomes the paper one.
-		t.Background = ui.Hex("#131315")
-		t.Surface = ui.Hex("#1B1B1E")
-		t.SurfaceHover = ui.Hex("#242428")
-		t.SurfacePressed = ui.Hex("#2D2D32")
-		t.Border = ui.Hex("#2D2D32")
-		t.Text = ui.Hex("#F1F1F3")
-		t.TextMuted = ui.Hex("#A7A7AF")
-		t.Accent = ui.Hex("#E8E5DE")
-		t.AccentHover = ui.Hex("#D6D2C9")
-		t.AccentPressed = ui.Hex("#C2BEB4")
-		t.AccentText = ui.Hex("#17171A")
-		t.Danger = ui.Hex("#EF7A70")
-		t.Warning = ui.Hex("#E0B36A")
-		t.Success = ui.Hex("#62C98F")
-		t.Selection = ui.RGBA(232, 229, 222, 0.20)
-		t.Focus = ui.RGBA(232, 229, 222, 0.28)
+		t.Background = ui.Hex("#111110") // Radix Sand 1
+		t.Surface = ui.Hex("#191918")    // Radix Sand 2
+		t.SurfaceHover = ui.Hex("#222221")
+		t.SurfacePressed = ui.Hex("#2A2A28")
+		t.Border = ui.Hex("#31312E")
+		t.Text = ui.Hex("#EEEEEC") // Radix Sand 12
+		t.TextMuted = ui.Hex("#B5B3AD")
+		t.Accent = ui.Hex("#EEEEEC")
+		t.AccentHover = ui.Hex("#B5B3AD")
+		t.AccentPressed = ui.Hex("#7C7B74")
+		t.AccentText = ui.Hex("#111110")
+		t.Danger = ui.Hex("#FF9592")  // Radix Red 11
+		t.Warning = ui.Hex("#FFCA16") // Radix Amber 11
+		t.Success = ui.Hex("#3DD68C") // Radix Green 11
+		t.Selection = ui.RGBA(238, 238, 236, 0.20)
+		t.Focus = ui.RGBA(238, 238, 236, 0.28)
 	} else {
 		t.Background = ui.Hex(paperCanvas)
 		t.Surface = ui.Hex(paperSidebar)
@@ -127,8 +127,8 @@ func appAppearance(base *ui.Theme) *ui.Theme {
 		// The one action is ink, not a hue: the accent exists for focus and
 		// for the selected tab's rule, and it is the same ink.
 		t.Accent = ui.Hex(inkPrimary)
-		t.AccentHover = ui.Hex("#3B3833")
-		t.AccentPressed = ui.Hex("#4A463F")
+		t.AccentHover = ui.Hex(inkSecondary)
+		t.AccentPressed = ui.Hex(inkTertiary)
 		t.AccentText = ui.Hex(paperCanvas)
 		t.Danger = ui.Hex(crimsonMuji)
 		t.Warning = ui.Hex(amberWarn)
@@ -157,7 +157,7 @@ func raisedSurface(t *ui.Theme) ui.Color {
 	if t.Dark {
 		return t.Surface
 	}
-	return ui.Hex("#ffffff")
+	return ui.Hex(paperCanvas)
 }
 
 // chatGuideColor is the light neutral rule behind tool rows and worker

@@ -14,8 +14,8 @@ const (
 )
 
 const (
-	workbenchDesk   = "#D8D3C9"
-	workbenchCanvas = "#E9E5DD"
+	workbenchDesk   = "#DAD9D6" // Radix Sand 6
+	workbenchCanvas = "#E9E8E6" // Radix Sand 4
 )
 
 func workbenchHeadless(c *ui.Context) bool {

@@ -214,7 +214,7 @@ func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 		MaxWidth(a.botBubbleMaxWidth(c)).Padding(10, 14).Radius(botBubbleRadius).
 		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Gap(6)
 	if a.workbenchShell {
-		bg := ui.Hex("#F8F6F2")
+		bg := ui.Hex("#F9F9F8")
 		if t.Dark {
 			bg = t.Surface
 		}

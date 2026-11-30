@@ -443,7 +443,7 @@ func (a *App) workbenchBotBoard(c *ui.Context, chat *chatState) {
 									TextColor(botBoardStatusColor(t, group.Key)).SingleLine().Shrink(0)
 							})
 							if botBoardGroupProminent(group.Key) {
-								bg := ui.Hex("#F7F0E1")
+								bg := ui.Hex("#FEFBE9")
 								if t.Dark {
 									bg = t.Warning.Mix(t.Background, 0.90)
 								}
