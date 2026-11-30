@@ -137,6 +137,11 @@ type App struct {
 	holdChatList bool
 	fileMore     map[string]bool
 	sidebarWidth float32
+	// workbenchShell selects the rail + pages shell. NewDesktop turns it on;
+	// New leaves it off so the legacy sidebar and inspector tests keep
+	// covering that shell while the new one is built.
+	workbenchShell bool
+	workbenchPage  workbenchPage
 	// sidebarCollapsed hides the sidebar for a full-width conversation; the
 	// width it had is kept for the next reveal.
 	sidebarCollapsed    bool
@@ -558,6 +563,8 @@ func New(hcPath string) *App {
 func NewDesktop(hcPath string, bundledHost bool) *App {
 	a := New(hcPath)
 	a.guiClient = a.guiClient || bundledHost
+	a.workbenchShell = true
+	a.sidebarWidth = workbenchRailWidth
 	return a
 }
 

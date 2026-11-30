@@ -629,6 +629,14 @@ func (a *App) inspectorDivider(c *ui.Context) {
 }
 
 func (a *App) chatPaneWidth(c *ui.Context) float32 {
+	if a.workbenchShell {
+		width, _ := c.Size()
+		width -= workbenchRailWidth + 1
+		if a.workbenchPage == pageChat {
+			width -= workbenchChatListWidth
+		}
+		return max(0, width)
+	}
 	// The chat side is built whether the inspector shows or not, so its
 	// width helper is where the inspector's window chords stay live.
 	a.registerInspectorShortcuts(c)
@@ -638,6 +646,15 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 		width -= a.inspectorWidth(c) + inspectorDividerWidth
 	}
 	return max(0, width)
+}
+
+// chatMessagesRightPadding keeps the transcript clear of the legacy tool
+// rail; the new shell has no rail, so the text meets its normal margin.
+func (a *App) chatMessagesRightPadding() float32 {
+	if a.workbenchShell {
+		return chatMessagePadding
+	}
+	return chatMessagePadding + toolRailWidth + toolRailInset + 8
 }
 
 // chatColumnWidth is the message column's width. The list insets the column

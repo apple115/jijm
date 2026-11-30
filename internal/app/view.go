@@ -66,7 +66,9 @@ func (a *App) View(c *ui.Context) {
 		c.OnShortcut(0, ui.KeyEscape, a.closeArchive)
 	}
 	width, height := c.Size()
-	if a.sidebarCollapsed {
+	if a.workbenchShell {
+		a.workbenchView(c)
+	} else if a.sidebarCollapsed {
 		a.chatAreaOrFrame(c)
 	} else {
 		a.constrainSidebar(width)
@@ -439,7 +441,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 						}
 					})
 				}).Label("chat messages").Grow(1).FillWidth().
-					Padding(14, chatMessagePadding+toolRailWidth+toolRailInset+8, 8, chatMessagePadding)
+					Padding(14, a.chatMessagesRightPadding(), 8, chatMessagePadding)
 				if bot {
 					// The bot row carries its own sender rhythm below the
 					// bubble, so the list itself adds no gap.
@@ -456,7 +458,9 @@ func (a *App) conversationColumn(c *ui.Context) {
 				messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold(c) })
 			}
 		})
-		a.toolRail(c)
+		if !a.workbenchShell {
+			a.toolRail(c)
+		}
 	})
 	a.pendingPromptStrip(c)
 	a.outboxStrip(c)
@@ -556,8 +560,10 @@ func (a *App) chatHeader(c *ui.Context) {
 		}
 		// The inspector also holds the Browser, which needs no hc; Git and
 		// Files show their own error or empty state when it is absent.
-		iconButtonTinted(c, iconPanelRight, "toggle inspector", "右侧检查器", inspectorColor,
-			false, a.toggleGitPanel)
+		if !a.workbenchShell {
+			iconButtonTinted(c, iconPanelRight, "toggle inspector", "右侧检查器", inspectorColor,
+				false, a.toggleGitPanel)
+		}
 		iconButton(c, iconRefresh, "restart orchestrator", restartTip, restartDisabled, a.forceRestartOrchestrator)
 		iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
 		iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)

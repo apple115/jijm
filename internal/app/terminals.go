@@ -954,6 +954,9 @@ func (a *App) selectTerminal(item *terminalItem) {
 	}
 	a.terminalsView().picker = false
 	a.leaveTerminalPanel()
+	if a.workbenchShell {
+		a.workbenchPage = pageTerminal
+	}
 	if a.terminals.selected == item {
 		a.shell.wantFocus = true
 		a.openTerminalStream(item)

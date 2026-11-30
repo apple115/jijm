@@ -1,0 +1,94 @@
+package app
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func workbenchFixture(t *testing.T) (*App, *ui.Tester) {
+	t.Helper()
+	a, chat, _ := composerFixture(t)
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
+	chat.meta.ProjectID = "p1"
+	a.selectedProjectID = "p1"
+	a.workbenchShell = true
+	a.workbenchPage = pageChat
+	a.sidebarWidth = workbenchRailWidth
+	tt := ui.NewTester(a.View, 1512, 960)
+	return a, tt
+}
+
+func TestWorkbenchShellRendersRailAndChat(t *testing.T) {
+	_, tt := workbenchFixture(t)
+	tt.Frame()
+	for _, label := range []string{
+		"workbench rail", "rail bot", "rail chat", "rail git", "rail terminal", "rail files",
+		"workbench chat list", "chat pane",
+	} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("%s missing: %q", label, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("tool rail"); ok {
+		t.Fatalf("the new shell still draws the chat tool rail: %q", tt.Texts())
+	}
+	if !tt.HasText("最近会话") {
+		t.Fatalf("the Chat page has no recent-chat heading: %q", tt.Texts())
+	}
+}
+
+func TestWorkbenchRailSwitchesPages(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	tt.Frame()
+
+	if err := tt.Click("rail git"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageGit || !a.git.open {
+		t.Fatalf("page = %v git.open = %v", a.workbenchPage, a.git.open)
+	}
+	if _, ok := tt.Find("git panel header"); !ok {
+		t.Fatalf("Git page has no panel header: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("workbench chat list"); ok {
+		t.Fatalf("Git page still draws the chat list")
+	}
+
+	if err := tt.Click("rail files"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageFiles {
+		t.Fatalf("page = %v, want files", a.workbenchPage)
+	}
+	if _, ok := tt.Find("files panel"); !ok {
+		t.Fatalf("Files page has no panel: %q", tt.Texts())
+	}
+
+	item := &terminalItem{name: "zsh"}
+	a.terminals.items = []*terminalItem{item}
+	a.terminals.selected = item
+	if err := tt.Click("rail terminal"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageTerminal {
+		t.Fatalf("page = %v, want terminal", a.workbenchPage)
+	}
+	if _, ok := tt.Find("terminal page"); !ok {
+		t.Fatalf("Terminal page has no page: %q", tt.Texts())
+	}
+
+	if err := tt.Click("rail chat"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageChat {
+		t.Fatalf("page = %v, want chat", a.workbenchPage)
+	}
+	if _, ok := tt.Find("workbench chat list"); !ok {
+		t.Fatalf("Chat page has no chat list: %q", tt.Texts())
+	}
+}
