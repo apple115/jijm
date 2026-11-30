@@ -151,3 +151,16 @@ func TestPullRequestActivityParse(t *testing.T) {
 		t.Fatalf("argv = %q", line)
 	}
 }
+
+func TestPullRequestForCommitRejectsNonHex(t *testing.T) {
+	fake := &fakeRunner{answer: func(argv []string) (Result, error) { return result("[]"), nil }}
+	client := &Client{GHPath: "gh", Runner: fake}
+	remote, _ := ParseRemote("https://github.com/o/r.git")
+
+	if _, err := client.PullRequestForCommit(context.Background(), "/work", remote, "abc/../x"); err == nil {
+		t.Fatal("non-hex hash was sent to gh")
+	}
+	if len(fake.calls) != 0 {
+		t.Fatalf("gh was called with %v", fake.calls)
+	}
+}

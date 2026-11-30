@@ -91,6 +91,10 @@ func hostGitHubPRCommit(c *conn, h host.Host, req request) {
 		c.respondError(req.ID, "bad_request", "project_id and hash required")
 		return
 	}
+	if !gitCommitHashOK(params.Hash) {
+		c.respondError(req.ID, "bad_request", "hash must be a commit id")
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), host.GitHubLoadTimeout)
 		defer cancel()

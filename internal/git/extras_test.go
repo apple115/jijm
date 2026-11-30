@@ -180,3 +180,27 @@ func readFile(t *testing.T, dir, name string) string {
 	}
 	return string(out)
 }
+
+func TestLogSearchTreatsTextLiterally(t *testing.T) {
+	requireGit(t)
+	dir := t.TempDir()
+	localGit(t, dir, "init", "-q", "-b", "main")
+	for _, subject := range []string{"base", "[WIP] notes", "v1.2.3", "v1x2x3"} {
+		writeFile(t, dir, "f.txt", subject+"\n")
+		localGit(t, dir, "add", "f.txt")
+		localGit(t, dir, "commit", "-qm", subject)
+	}
+	repo := New(execRunner{}, "", dir)
+	ctx := context.Background()
+
+	literal, err := repo.LogSearch(ctx, LogQuery{Text: "v1.2.3"})
+	if err != nil {
+		t.Fatalf("literal search: %v", err)
+	}
+	if len(literal.Commits) != 1 || literal.Commits[0].Subject != "v1.2.3" {
+		t.Fatalf("literal search = %+v", literal.Commits)
+	}
+	if _, err := repo.LogSearch(ctx, LogQuery{Text: "["}); err != nil {
+		t.Fatalf("unbalanced bracket errored: %v", err)
+	}
+}

@@ -38,7 +38,7 @@ func TestLocalAndRemoteGitHubExtrasAgree(t *testing.T) {
 	if !reflect.DeepEqual(localPRs, remotePRs) {
 		t.Fatalf("prs differ:\nlocal  = %+v\nremote = %+v", localPRs, remotePRs)
 	}
-	if len(localPRs) != 1 || localPRs[0].ReviewDecision != "REVIEW_REQUIRED" {
+	if len(localPRs) != 1 || localPRs[0].ReviewDecision != "REVIEW_REQUIRED" || !localPRs[0].ReviewRequested {
 		t.Fatalf("prs = %+v", localPRs)
 	}
 
@@ -124,5 +124,30 @@ func TestLocalGitHubExtrasReportsHostStates(t *testing.T) {
 	var coded interface{ ErrorCode() string }
 	if !errors.As(err, &coded) || coded.ErrorCode() != "gh_missing" {
 		t.Fatalf("err = %v, want a gh_missing code", err)
+	}
+}
+
+func TestLocalGitHubSharedResolutionStates(t *testing.T) {
+	deps := GitHubDeps{
+		Runner:  func(string) githubpkg.Runner { return fixtureGitHub{} },
+		FindGH:  func(string) (string, error) { return "", errMissingGH },
+		FindGit: func() (string, error) { return "/usr/bin/git", nil },
+		Timeout: time.Second,
+	}
+	local := NewLocalHost("local", nil, nil, Caps{}).WithGitHub(deps)
+	ctx := context.Background()
+	ref := ProjectRef{ProjectID: "proj", Cwd: "/work/repoA"}
+
+	snap, err := local.GitHub().Snapshot(ctx, ref, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = local.GitHub().SearchPullRequests(ctx, ref, "", PullRequestQuery{Scope: "authored"})
+	var coded interface{ ErrorCode() string }
+	if !errors.As(err, &coded) {
+		t.Fatalf("err = %v, want a coded error", err)
+	}
+	if snap.ErrCode != "gh_missing" || coded.ErrorCode() != snap.ErrCode || err.Error() != snap.Error {
+		t.Fatalf("snapshot state %q %q vs extras %q %q", snap.ErrCode, snap.Error, coded.ErrorCode(), err.Error())
 	}
 }

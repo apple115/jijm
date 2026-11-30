@@ -83,7 +83,7 @@ func (r *Repo) LogSearch(ctx context.Context, q LogQuery) (Log, error) {
 	author := strings.TrimSpace(q.Author)
 
 	args := []string{"log", "-n", strconv.Itoa(limit), "--no-color",
-		"--regexp-ignore-case", "--exclude=refs/stash", "--all", "--format=" + logFormat}
+		"--regexp-ignore-case", "--fixed-strings", "--exclude=refs/stash", "--all", "--format=" + logFormat}
 	if text != "" {
 		args = append(args, "--grep="+text)
 	}

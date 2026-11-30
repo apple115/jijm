@@ -118,17 +118,18 @@ type GitHubCheck = githubpkg.Check
 // GitHubPullRequest is one branch's pull request with the checks rollup gh
 // returned in the same read. UpdatedAtMS is Unix milliseconds.
 type GitHubPullRequest struct {
-	Number         int           `json:"number"`
-	Title          string        `json:"title"`
-	State          string        `json:"state"`
-	IsDraft        bool          `json:"is_draft,omitempty"`
-	Author         string        `json:"author,omitempty"`
-	URL            string        `json:"url,omitempty"`
-	HeadRefName    string        `json:"head_ref_name,omitempty"`
-	BaseRefName    string        `json:"base_ref_name,omitempty"`
-	UpdatedAtMS    int64         `json:"updated_at_ms,omitempty"`
-	ReviewDecision string        `json:"review_decision,omitempty"`
-	Checks         []GitHubCheck `json:"checks,omitempty"`
+	Number          int           `json:"number"`
+	Title           string        `json:"title"`
+	State           string        `json:"state"`
+	IsDraft         bool          `json:"is_draft,omitempty"`
+	Author          string        `json:"author,omitempty"`
+	URL             string        `json:"url,omitempty"`
+	HeadRefName     string        `json:"head_ref_name,omitempty"`
+	BaseRefName     string        `json:"base_ref_name,omitempty"`
+	UpdatedAtMS     int64         `json:"updated_at_ms,omitempty"`
+	ReviewDecision  string        `json:"review_decision,omitempty"`
+	ReviewRequested bool          `json:"review_requested,omitempty"`
+	Checks          []GitHubCheck `json:"checks,omitempty"`
 }
 
 // GitHubRun is one recent Actions run. CreatedAtMS is Unix milliseconds.
@@ -613,8 +614,9 @@ func hostGitHubPullRequest(pr *githubpkg.PullRequest) *GitHubPullRequest {
 		Number: pr.Number, Title: pr.Title, State: pr.State, IsDraft: pr.IsDraft,
 		Author: pr.Author, URL: pr.URL, HeadRefName: pr.HeadRefName,
 		BaseRefName: pr.BaseRefName, UpdatedAtMS: hostGitHubTimeMS(pr.UpdatedAt),
-		ReviewDecision: pr.ReviewDecision,
-		Checks:         hostGitHubChecks(pr.Checks),
+		ReviewDecision:  pr.ReviewDecision,
+		ReviewRequested: pr.ReviewRequested,
+		Checks:          hostGitHubChecks(pr.Checks),
 	}
 }
 

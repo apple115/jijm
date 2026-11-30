@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"strings"
 )
 
 // Link is the request side of a live host connection. The app's remote chat
@@ -249,7 +250,7 @@ func (g remoteGit) CanWrite() bool {
 
 // Write runs one repository mutation on the host through git.write.
 func (g remoteGit) Write(ctx context.Context, project ProjectRef, repo string, op WriteOp) (WriteResult, error) {
-	if gitExtrasWrite(op.Kind) && (g.host == nil || !g.host.caps.HasGitExtras()) {
+	if writeNeedsGitExtras(op) && (g.host == nil || !g.host.caps.HasGitExtras()) {
 		return WriteResult{}, ErrOutdated
 	}
 	params := map[string]any{
@@ -377,12 +378,15 @@ func (g remoteGit) LogSearch(ctx context.Context, project ProjectRef, repo strin
 	return result.Commits, nil
 }
 
-// gitExtrasWrite reports whether kind is one of the writes added with the
-// Git extras version.
-func gitExtrasWrite(kind string) bool {
-	switch kind {
+// writeNeedsGitExtras reports whether op is one of the writes added with
+// the Git extras version. CreateBranch is an older kind that carries a new
+// capability when Commit is set, so it is gated on the field, not the kind.
+func writeNeedsGitExtras(op WriteOp) bool {
+	switch op.Kind {
 	case WriteStashApply, WriteStashPop, WriteStashDrop, WriteCherryPick, WriteCherryPickAbort:
 		return true
+	case WriteCreateBranch:
+		return strings.TrimSpace(op.Commit) != ""
 	}
 	return false
 }

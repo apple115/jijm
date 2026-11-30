@@ -100,6 +100,10 @@ func TestRemoteGitExtrasRefusesOldHost(t *testing.T) {
 		WriteOp{Kind: WriteStashApply, Ref: "stash@{0}"}); !errors.Is(err, ErrOutdated) {
 		t.Fatalf("stash write on old host = %v", err)
 	}
+	if _, err := old.Git().Write(ctx, ProjectRef{ProjectID: "proj-1"}, "",
+		WriteOp{Kind: WriteCreateBranch, Name: "feat", Commit: "abc1234"}); !errors.Is(err, ErrOutdated) {
+		t.Fatalf("branch-at-commit on old host = %v", err)
+	}
 	if len(link.calls) != 0 {
 		t.Fatalf("old host was probed with %v", link.calls)
 	}

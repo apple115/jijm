@@ -193,3 +193,15 @@ func TestServerGitHubSnapshotUnsupportedBackend(t *testing.T) {
 		t.Fatalf("snapshot response = %+v, want unsupported", resp)
 	}
 }
+
+func TestServerGitHubPRCommitValidatesHash(t *testing.T) {
+	srv, _, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "github.prCommit", map[string]any{
+		"project_id": "proj-1", "hash": "abc/../x",
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("bad hash = %+v, want bad_request", resp)
+	}
+}

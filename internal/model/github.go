@@ -73,17 +73,18 @@ func sortRepos(repos []Repo) {
 // returned in the same read. Checks from the rollup are a fallback when
 // the detailed checks read fails.
 type PullRequest struct {
-	Number         int
-	Title          string
-	State          string
-	IsDraft        bool
-	Author         string
-	URL            string
-	HeadRefName    string
-	BaseRefName    string
-	UpdatedAt      time.Time
-	ReviewDecision string
-	Checks         []Check
+	Number          int
+	Title           string
+	State           string
+	IsDraft         bool
+	Author          string
+	URL             string
+	HeadRefName     string
+	BaseRefName     string
+	UpdatedAt       time.Time
+	ReviewDecision  string
+	ReviewRequested bool
+	Checks          []Check
 }
 
 // Check is one CI check or status context.

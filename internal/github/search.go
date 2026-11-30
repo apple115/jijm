@@ -84,7 +84,15 @@ func (c *Client) SearchPullRequests(ctx context.Context, dir string, remote Remo
 	if err != nil {
 		return nil, err
 	}
-	return ParsePullRequests([]byte(raw))
+	prs, err := ParsePullRequests([]byte(raw))
+	if err != nil {
+		return nil, err
+	}
+	requested := q.Scope == PullRequestReviewRequested
+	for i := range prs {
+		prs[i].ReviewRequested = requested
+	}
+	return prs, nil
 }
 
 // PullRequestChecks reads one PR's detailed check rows.
@@ -99,8 +107,8 @@ func (c *Client) PullRequestChecks(ctx context.Context, dir string, remote Remot
 // commits/{sha}/pulls API. No PR is nil, not an error.
 func (c *Client) PullRequestForCommit(ctx context.Context, dir string, remote Remote, hash string) (*PullRequest, error) {
 	hash = strings.TrimSpace(hash)
-	if hash == "" {
-		return nil, errors.New("github: empty commit")
+	if !isHexHash(hash) {
+		return nil, errors.New("github: invalid commit")
 	}
 	raw, err := c.gh(ctx, dir, "api", "repos/"+remote.String()+"/commits/"+hash+"/pulls")
 	if err != nil {
@@ -197,4 +205,20 @@ type commentJSON struct {
 	Author    authorJSON `json:"author"`
 	Body      string     `json:"body"`
 	CreatedAt string     `json:"createdAt"`
+}
+
+func isHexHash(hash string) bool {
+	if len(hash) < 4 || len(hash) > 64 {
+		return false
+	}
+	for _, r := range hash {
+		switch {
+		case r >= '0' && r <= '9':
+		case r >= 'a' && r <= 'f':
+		case r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }
