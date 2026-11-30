@@ -8,6 +8,7 @@ import "github.com/egoist/mygo/ui"
 const (
 	workbenchRailWidth     float32 = 224
 	workbenchChatListWidth float32 = 272
+	workbenchBotBoardWidth float32 = 330
 )
 
 type workbenchPage uint8

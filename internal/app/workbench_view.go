@@ -170,13 +170,28 @@ func (a *App) workbenchChatPage(c *ui.Context) {
 }
 
 func (a *App) workbenchBotPage(c *ui.Context) {
-	if a.activeBotChat() == nil {
+	chat := a.activeBotChat()
+	if chat == nil {
 		chatEmptyState(c, "没有 Bot")
 		return
 	}
-	ui.Column(c).Label("bot page").FillWidth().FillHeight().Clip().Children(func() {
-		a.chatHeader(c)
-		a.chatColumnContent(c)
+	if a.botMemoryVisible(chat) {
+		ui.Column(c).Label("bot page").FillWidth().FillHeight().Clip().Children(func() {
+			a.chatHeader(c)
+			a.chatColumnContent(c)
+		})
+		return
+	}
+	t := c.Theme()
+	ui.Row(c).FillWidth().FillHeight().Children(func() {
+		ui.Column(c).Label("bot conversation").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
+			a.chatHeader(c)
+			a.chatColumnContent(c)
+		})
+		ui.Column(c).Label("bot board column").Width(workbenchBotBoardWidth).Shrink(0).FillHeight().
+			BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
+			a.botBoardCard(c, chat)
+		})
 	})
 }
 

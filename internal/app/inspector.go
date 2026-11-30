@@ -635,6 +635,9 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 		if a.workbenchPage == pageChat {
 			width -= workbenchChatListWidth
 		}
+		if a.workbenchPage == pageBot && !a.botMemoryVisible(a.activeBotChat()) {
+			width -= workbenchBotBoardWidth
+		}
 		return max(0, width)
 	}
 	// The chat side is built whether the inspector shows or not, so its

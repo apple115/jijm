@@ -92,3 +92,46 @@ func TestWorkbenchRailSwitchesPages(t *testing.T) {
 		t.Fatalf("Chat page has no chat list: %q", tt.Texts())
 	}
 }
+
+func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
+	a, _, bot, _, _, _ := botSurfaceFixture(t)
+	a.workbenchShell = true
+	a.workbenchPage = pageBot
+	a.sidebarWidth = workbenchRailWidth
+	a.selectedProjectID = "p1"
+	a.loadActiveMirror(bot)
+	tt := ui.NewTester(a.View, 1512, 960)
+	tt.Frame()
+
+	if _, ok := tt.Find("bot board column"); !ok {
+		t.Fatalf("Bot page has no board column: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bot board card"); !ok {
+		t.Fatalf("Bot page has no board card: %q", tt.Texts())
+	}
+	if !tt.HasText("进行中") {
+		t.Fatalf("the board groups are not drawn: %q", tt.Texts())
+	}
+
+	if err := tt.Click("open memory"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("bot memory page"); !ok {
+		t.Fatalf("memory subpage missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("memory filters"); !ok {
+		t.Fatalf("memory filters missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bot board column"); ok {
+		t.Fatalf("memory subpage still draws the board")
+	}
+
+	if err := tt.Click("memory back"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("bot board column"); !ok {
+		t.Fatalf("board did not return: %q", tt.Texts())
+	}
+}
