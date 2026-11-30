@@ -285,7 +285,8 @@ func (a *App) workbenchPageView(c *ui.Context) {
 
 func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
 	t := c.Theme()
-	active := a.active() == chat
+	deleting := a.chatDeleting(chat.meta.ID)
+	active := !deleting && a.active() == chat
 	b := ui.ButtonBase(c).Label("chat row "+chat.meta.ID).FillWidth().Height(32).
 		Radius(7).Padding(0, 8).Gap(7).AlignItems(ui.Center)
 	b.Children(func() {
@@ -317,6 +318,11 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
 	} else if b.Hovered() {
 		b.Background(t.SurfaceHover)
 	}
+	if deleting {
+		return
+	}
+	b.ContextMenu(func(m *ui.Menu) { a.sidebarChatMenuItems(m, chat) })
+	a.hostRebindPopover(c, b, hostRebindChat, chat.meta.ID)
 	if b.Clicked() {
 		a.selectChat(chat.meta.ID)
 	}

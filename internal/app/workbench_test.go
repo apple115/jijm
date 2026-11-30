@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -348,5 +349,60 @@ func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
 	}
 	if px := tt.Image().RGBAAt(500, 955); !sidebarSameColor(px, ui.Hex(workbenchCanvas)) {
 		t.Fatalf("the base under the surface = %v, want the rail color %s", px, workbenchCanvas)
+	}
+}
+func TestWorkbenchChatRowContextMenuDeletes(t *testing.T) {
+	a := New("")
+	a.deleteDwell = 0
+	chats := loadedChats(a, "workbench alpha", "workbench beta")
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
+	base := time.UnixMilli(1_763_400_000_000)
+	for i, c := range chats {
+		c.meta.ProjectID = "p1"
+		c.meta.Updated = base.Add(time.Duration(i) * time.Minute).UnixMilli()
+	}
+	a.selectedProjectID = "p1"
+	a.workbenchShell = true
+	a.workbenchPage = pageChat
+	a.sidebarWidth = workbenchRailWidth
+	tt := ui.NewTester(a.View, 1512, 960)
+	tt.Frame()
+
+	row := "chat row " + chats[1].meta.ID
+	if err := tt.RightClick(row); err != nil {
+		t.Fatal(err)
+	}
+	menu := tt.Menu()
+	for _, item := range []string{"重命名", "归档", "删除"} {
+		if !hasMenuItem(menu, item) {
+			t.Fatalf("the workbench chat menu has no %s item: %q", item, menu)
+		}
+	}
+	if err := tt.ChooseMenuItem("删除"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.confirmDialog.open {
+		t.Fatal("delete did not ask first")
+	}
+	if err := tt.Click("confirm delete action"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.chats) != 1 || a.chats[0].meta.ID != chats[0].meta.ID {
+		t.Fatalf("chats after delete %+v", a.chats)
+	}
+
+	if err := tt.RightClick(row); err == nil {
+		t.Fatal("the deleted row still takes a right-click")
+	}
+	if err := tt.RightClick("chat row " + chats[0].meta.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("更换 host…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("host rebind picker"); !ok {
+		t.Fatalf("the rebind picker is not anchored on the workbench row: %q", tt.Texts())
 	}
 }
