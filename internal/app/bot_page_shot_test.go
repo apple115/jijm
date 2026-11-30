@@ -144,7 +144,7 @@ func TestBotPageShots(t *testing.T) {
 		tt.Frame()
 		tt.Advance(time.Second)
 		tt.Frame()
-		for _, label := range []string{"memory filter all", "memory readonly", "memory detail entry:" + instruction.ID} {
+		for _, label := range []string{"memory filter all", "memory new", "memory detail entry:" + instruction.ID} {
 			if _, ok := tt.Find(label); !ok {
 				t.Fatalf("memory page is missing %q: %q", label, tt.Texts())
 			}

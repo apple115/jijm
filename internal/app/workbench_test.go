@@ -1,9 +1,12 @@
 package app
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/memory"
 )
 
 func workbenchFixture(t *testing.T) (*App, *ui.Tester) {
@@ -133,5 +136,138 @@ func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("bot board column"); !ok {
 		t.Fatalf("board did not return: %q", tt.Texts())
+	}
+}
+
+func TestWorkbenchMemoryCreatesEditsAndDeletes(t *testing.T) {
+	f := newBotMemoryFixture(t)
+	a := f.app
+	a.workbenchShell = true
+	a.workbenchPage = pageBot
+	a.sidebarWidth = workbenchRailWidth
+	a.selectedProjectID = "p1"
+	a.openBotMemory("p1", "p1")
+	tt := ui.NewTester(a.View, 1512, 960)
+	tt.Frame()
+
+	if err := tt.Click("memory new"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("memory edit form"); !ok {
+		t.Fatalf("the new form is missing: %q", tt.Texts())
+	}
+	if err := tt.Click("memory edit title"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("手动标题")
+	if err := tt.Click("memory edit body"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("手动正文")
+	tt.Frame()
+	if err := tt.Click("memory edit save"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	store, err := a.botMemoryStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := store.ListEntries(memory.ScopeProject, "p1", "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created memory.Entry
+	for _, e := range entries {
+		if e.Source == "manual" && e.Summary(80) == "手动标题" {
+			created = e
+		}
+	}
+	if created.ID == "" {
+		t.Fatalf("the new memory was not stored: %+v", entries)
+	}
+	if created.Body != "手动标题\n\n手动正文" {
+		t.Fatalf("stored body = %q", created.Body)
+	}
+	if created.Confidence != memory.ConfidenceExplicit {
+		t.Fatalf("confidence = %q", created.Confidence)
+	}
+
+	if err := tt.Click("memory back"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("open memory"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("memory row entry:" + created.ID); !ok {
+		t.Fatalf("the reopened page does not list the new memory: %q", tt.Texts())
+	}
+	if !tt.HasText("手动标题") {
+		t.Fatalf("the new title is not on the page: %q", tt.Texts())
+	}
+
+	if err := tt.Click("memory row entry:" + created.ID); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("memory edit"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("memory edit title"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("改过的标题")
+	if err := tt.Click("memory edit body"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("改过的正文")
+	tt.Frame()
+	if err := tt.Click("memory edit save"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	edited, err := store.GetEntry(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edited.Summary(80) != "改过的标题" || !strings.Contains(edited.Body, "改过的正文") {
+		t.Fatalf("the edit did not reach the store: %+v", edited)
+	}
+
+	if err := tt.Click("memory delete"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("memory delete dialog"); !ok {
+		t.Fatalf("the delete confirmation is missing: %q", tt.Texts())
+	}
+	if err := tt.Click("memory delete confirm"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if _, err := store.GetEntry(created.ID); err == nil {
+		t.Fatal("the deleted memory is still in the store")
+	}
+	tombs, err := store.Tombstones()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tomb := range tombs {
+		if tomb.ID == created.ID && tomb.Reason != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no tombstone for %s: %+v", created.ID, tombs)
 	}
 }

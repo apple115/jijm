@@ -11,11 +11,10 @@ import (
 	"jijm/internal/memory"
 )
 
-// The project bot's Memory page is read-only in this version. It reads the
-// same curated files the bot writes under <settings>/memory — project entries,
-// the global entries the core draws from, goals, pending candidates and
-// tombstones — and shows them without editing anything
-// (docs/project-bot.md 5.2, 9).
+// The project bot's Memory page reads the same curated files the bot writes
+// under <settings>/memory — project entries, the global entries the core draws
+// from, goals, pending candidates and tombstones — and lets the person add,
+// edit and delete project entries (docs/project-bot.md 5.2, 9).
 const (
 	// The filter keys are the page's internal vocabulary; the labels are its
 	// copy. 事实 and 决策 overlap by design: decisions are data too, so the
@@ -74,12 +73,173 @@ func (a *App) openBotMemory(projectID, botID string) {
 	a.botSurface.memoryBotID = normalizeChatRef(botID)
 	a.botSurface.memoryFilter = botMemoryFilterAll
 	a.botSurface.memorySelected = ""
+	a.botSurface.memoryEditing = false
+	a.botSurface.memoryEditErr = ""
+	a.botMemoryCloseDelete()
 	a.loadBotMemory(projectID, botID)
 }
 
 // closeBotMemory returns the page to the conversation.
 func (a *App) closeBotMemory() {
 	a.botSurface.memoryOpen = false
+	a.botSurface.memoryEditing = false
+	a.botMemoryCloseDelete()
+}
+
+// botMemoryEditKinds are the kinds the manual form offers. Goals are written
+// by the goal surface, not here.
+var botMemoryEditKinds = []string{"指令", "笔记", "决策"}
+
+func (a *App) botMemoryKindForEditLabel(label string) memory.Kind {
+	switch label {
+	case "指令":
+		return memory.KindInstruction
+	case "决策":
+		return memory.KindDecision
+	}
+	return memory.KindNote
+}
+
+// botMemoryEntryEditable confines edits to the selected project and bot. The
+// global entries the page shows stay read-only here.
+func (a *App) botMemoryEntryEditable(e memory.Entry) bool {
+	s := &a.botSurface
+	return e.Scope == memory.ScopeProject &&
+		strings.TrimSpace(e.ProjectID) == strings.TrimSpace(s.memoryProjectID) &&
+		normalizeBotScope(e.ProjectID, e.BotID) == normalizeBotScope(s.memoryProjectID, s.memoryBotID)
+}
+
+func (a *App) botMemoryEntryByID(id string) (memory.Entry, bool) {
+	for _, e := range a.botSurface.memoryEntries {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return memory.Entry{}, false
+}
+
+func (a *App) botMemoryStartNew() {
+	s := &a.botSurface
+	s.memoryEditing = true
+	s.memoryEditID = ""
+	s.memoryEditKindLabel = "笔记"
+	s.memoryEditTitle = ""
+	s.memoryEditBody = ""
+	s.memoryEditErr = ""
+}
+
+func (a *App) botMemoryStartEdit() {
+	row, ok := a.botMemorySelectedRow()
+	if !ok || row.kind != botMemoryRowEntry || !a.botMemoryEntryEditable(row.entry) {
+		return
+	}
+	s := &a.botSurface
+	s.memoryEditing = true
+	s.memoryEditID = row.entry.ID
+	s.memoryEditKindLabel = botMemoryKindLabel(row.entry.Kind)
+	s.memoryEditTitle = botMemoryEntryTitle(row.entry)
+	s.memoryEditBody = botMemoryEntryRest(row.entry.Body)
+	s.memoryEditErr = ""
+}
+
+func (a *App) botMemoryCancelEdit() {
+	a.botSurface.memoryEditing = false
+	a.botSurface.memoryEditErr = ""
+}
+
+// botMemoryEntryRest drops the title line, which the form edits separately.
+func botMemoryEntryRest(body string) string {
+	if idx := strings.IndexByte(body, '\n'); idx >= 0 {
+		return strings.TrimSpace(body[idx+1:])
+	}
+	return ""
+}
+
+func (a *App) botMemorySaveEdit() {
+	s := &a.botSurface
+	title := strings.TrimSpace(s.memoryEditTitle)
+	if title == "" {
+		s.memoryEditErr = "标题不能为空"
+		return
+	}
+	body := strings.TrimSpace(s.memoryEditBody)
+	stored := title
+	if body != "" {
+		stored += "\n\n" + body
+	}
+	kind := a.botMemoryKindForEditLabel(s.memoryEditKindLabel)
+	store, err := a.botMemoryStore()
+	if err != nil {
+		s.memoryEditErr = err.Error()
+		return
+	}
+	now := time.Now()
+	var e memory.Entry
+	if s.memoryEditID == "" {
+		e = memory.Entry{
+			Scope: memory.ScopeProject, ProjectID: s.memoryProjectID, BotID: s.memoryBotID,
+			Kind: kind, Body: stored, Source: "manual",
+			Confidence: memory.ConfidenceExplicit, Created: now, Updated: now,
+		}
+	} else {
+		existing, ok := a.botMemoryEntryByID(s.memoryEditID)
+		if !ok || !a.botMemoryEntryEditable(existing) {
+			s.memoryEditErr = "找不到要编辑的记忆"
+			return
+		}
+		e = existing
+		e.Kind = kind
+		e.Body = stored
+		e.Updated = now
+	}
+	got, err := store.WriteEntry(e)
+	if err != nil {
+		s.memoryEditErr = err.Error()
+		return
+	}
+	s.memoryEditing = false
+	s.memoryEditErr = ""
+	s.memoryFilter = botMemoryFilterAll
+	a.loadBotMemory(s.memoryProjectID, s.memoryBotID)
+	s.memorySelected = "entry:" + got.ID
+}
+
+func (a *App) botMemoryRequestDelete() {
+	row, ok := a.botMemorySelectedRow()
+	if !ok || row.kind != botMemoryRowEntry || !a.botMemoryEntryEditable(row.entry) {
+		return
+	}
+	s := &a.botSurface
+	s.memoryDeleteID = row.entry.ID
+	s.memoryDeleteErr = ""
+	s.memoryDeleteOpen = true
+}
+
+func (a *App) botMemoryCloseDelete() {
+	s := &a.botSurface
+	s.memoryDeleteOpen = false
+	s.memoryDeleteID = ""
+	s.memoryDeleteErr = ""
+}
+
+func (a *App) botMemoryConfirmDelete() {
+	s := &a.botSurface
+	e, ok := a.botMemoryEntryByID(s.memoryDeleteID)
+	if !ok || !a.botMemoryEntryEditable(e) {
+		s.memoryDeleteErr = "找不到要删除的记忆"
+		return
+	}
+	store, err := a.botMemoryStore()
+	if err != nil {
+		s.memoryDeleteErr = err.Error()
+		return
+	}
+	if err := store.DeleteWithReason(e.ID, "手动删除"); err != nil {
+		s.memoryDeleteErr = err.Error()
+		return
+	}
+	a.botMemoryCloseDelete()
+	a.loadBotMemory(s.memoryProjectID, s.memoryBotID)
 }
 
 // loadBotMemory reads every surface the page shows: the project's entries,
@@ -470,6 +630,7 @@ func (a *App) botMemoryPage(c *ui.Context) {
 			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).Label("memory list pane").Width(botMemoryListWidth).Shrink(0).
 					FillHeight().Children(func() {
+					a.botMemoryToolbar(c)
 					a.botMemoryFilterRow(c)
 					hairline(c, t.Border, false)
 					ui.Scroll(c).Label("memory list scroll").FillWidth().Grow(1).MinHeight(0).Children(func() {
@@ -484,16 +645,105 @@ func (a *App) botMemoryPage(c *ui.Context) {
 				ui.Scroll(c).Label("memory detail scroll").Grow(1).MinWidth(0).
 					FillHeight().Children(func() {
 					ui.Column(c).FillWidth().Padding(16).Gap(8).Children(func() {
-						a.botMemoryDetail(c)
+						if s.memoryEditing {
+							a.botMemoryEditForm(c)
+						} else {
+							a.botMemoryDetail(c)
+						}
 					})
 				})
 			})
 		}
-		hairline(c, t.Border, false)
-		ui.Row(c).Label("memory readonly").FillWidth().Height(botMemoryFooterHeight).
-			Padding(0, 16).Shrink(0).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "只读 · 编辑与删除在下一版").FontSize(textSize(textInterface, -1)).
-				TextColor(t.TextMuted).SingleLine()
+	})
+	a.botMemoryDeleteDialog(c)
+}
+
+// botMemoryToolbar is the list's one action: a new project entry.
+func (a *App) botMemoryToolbar(c *ui.Context) {
+	ui.Row(c).Label("memory toolbar").FillWidth().Height(34).Padding(0, 8).
+		Shrink(0).AlignItems(ui.Center).Children(func() {
+		ui.Spacer(c)
+		actionButton(c, actionNeutral, "+ 新建", "memory new", "新建一条记忆", false, a.botMemoryStartNew)
+	})
+}
+
+// botMemoryEditForm is the one form for new and edit: type, title, body, save
+// and cancel.
+func (a *App) botMemoryEditForm(c *ui.Context) {
+	s := &a.botSurface
+	t := c.Theme()
+	title := "新建记忆"
+	if s.memoryEditID != "" {
+		title = "编辑记忆"
+	}
+	ui.Column(c).FillWidth().Gap(10).Label("memory edit form").Children(func() {
+		ui.Text(c, title).FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Text(c, "类型").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+			ui.Select(c, &s.memoryEditKindLabel, botMemoryEditKinds).Label("memory edit kind").
+				FontSize(textSize(textInterface, 0)).BorderWidth(0.5).FillWidth().Height(30)
+		})
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Text(c, "标题").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+			ui.TextInput(c, &s.memoryEditTitle).Label("memory edit title").
+				FontSize(textSize(textInterface, 0)).BorderWidth(0.5).FillWidth().
+				Height(30).Placeholder("一句话标题").AutoFocus()
+		})
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Text(c, "正文").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+			ui.TextArea(c, &s.memoryEditBody).Label("memory edit body").
+				FontSize(textSize(textBody, 0)).FillWidth().Height(180).MinHeight(0)
+		})
+		if s.memoryEditErr != "" {
+			ui.Text(c, s.memoryEditErr).Label("memory edit error").FontSize(textSize(textInterface, 0)).
+				TextColor(t.Danger).FillWidth()
+		}
+		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			actionButton(c, actionNeutral, "取消", "memory edit cancel",
+				"放弃这次修改", false, a.botMemoryCancelEdit)
+			actionButton(c, actionPrimary, "保存", "memory edit save",
+				"保存并重新读取记忆", strings.TrimSpace(s.memoryEditTitle) == "", a.botMemorySaveEdit)
+		})
+	})
+}
+
+// botMemoryDeleteDialog confirms one project entry's deletion.
+func (a *App) botMemoryDeleteDialog(c *ui.Context) {
+	s := &a.botSurface
+	if !s.memoryDeleteOpen {
+		return
+	}
+	e, ok := a.botMemoryEntryByID(s.memoryDeleteID)
+	if !ok {
+		return
+	}
+	t := c.Theme()
+	ui.DialogBase(c, &s.memoryDeleteOpen, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(dialogScrim(t))
+		panel.Width(min(float32(420), w-32)).MaxHeight(min(float32(360), h-32)).
+			Padding(18).Gap(10).Radius(12).Background(raisedSurface(t)).
+			BorderWidth(0.5).BorderColor(t.Border).Label("memory delete dialog")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Warning)
+				ui.Text(c, "删除这条记忆？").FontSize(textSize(textInterface, 1)).FontWeight(600).
+					TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+			})
+			ui.Text(c, botMemoryEntryTitle(e)).FontSize(textSize(textInterface, 0)).
+				TextColor(t.Text).SingleLine().Tooltip(botMemoryEntryTitle(e))
+			ui.Text(c, "删除后会写入「已删除」，正文不再出现在列表里。").FontSize(textSize(textInterface, 0)).
+				TextColor(t.TextMuted)
+			if s.memoryDeleteErr != "" {
+				ui.Text(c, s.memoryDeleteErr).Label("memory delete error").FontSize(textSize(textInterface, 0)).
+					TextColor(t.Danger).FillWidth()
+			}
+			dialogActions(c, "esc 关闭", func() {
+				actionButton(c, actionNeutral, "取消", "cancel memory delete",
+					"保留这条记忆", false, a.botMemoryCloseDelete).AutoFocus()
+				actionButton(c, actionDanger, "删除", "memory delete confirm",
+					"删除并写入记录", false, a.botMemoryConfirmDelete)
+			})
 		})
 	})
 }
@@ -652,6 +902,12 @@ func (a *App) botMemoryEntryDetail(c *ui.Context, row botMemoryRow) {
 	e := row.entry
 	ui.Column(c).FillWidth().Gap(8).Label("memory detail " + row.key).Children(func() {
 		botMemoryDetailHeader(c, botMemoryEntryTitle(e), botMemoryEntryTag(e))
+		if a.botMemoryEntryEditable(e) {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				actionButton(c, actionNeutral, "编辑", "memory edit", "编辑这条记忆", false, a.botMemoryStartEdit)
+				actionButton(c, actionDanger, "删除", "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
+			})
+		}
 		ui.Text(c, e.Body).FontSize(textSize(textBody, 0)).
 			TextColor(c.Theme().Text).FillWidth()
 		botMemorySourceLine(c, e.Source)

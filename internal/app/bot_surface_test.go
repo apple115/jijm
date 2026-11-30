@@ -323,8 +323,8 @@ func TestBotPageHeaderNamesTheBotAndOpensItsPages(t *testing.T) {
 	if !tt.HasText("记忆") || !tt.HasText("jijm") || !tt.HasText("本机 · jijm") {
 		t.Fatalf("the memory header is incomplete: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("memory readonly"); !ok {
-		t.Fatalf("the memory page has no read-only line: %q", tt.Texts())
+	if _, ok := tt.Find("memory new"); !ok {
+		t.Fatalf("the memory page has no new-memory action: %q", tt.Texts())
 	}
 
 	if err := tt.Click("memory back"); err != nil {

@@ -39,6 +39,16 @@ type botSurfaceState struct {
 	memoryErr        string
 	memoryFilter     string
 	memorySelected   string
+
+	memoryEditing       bool
+	memoryEditID        string
+	memoryEditKindLabel string
+	memoryEditTitle     string
+	memoryEditBody      string
+	memoryEditErr       string
+	memoryDeleteOpen    bool
+	memoryDeleteID      string
+	memoryDeleteErr     string
 }
 
 // openBotGoals opens the project's Goals dialog and reads goals.md once. The

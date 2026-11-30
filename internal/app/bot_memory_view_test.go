@@ -229,8 +229,11 @@ func TestBotMemoryPageShowsListAndSelectedDetail(t *testing.T) {
 			t.Fatalf("the entry detail is missing %q: %q", want, tt.Texts())
 		}
 	}
-	if _, ok := tt.Find("memory readonly"); !ok {
-		t.Fatalf("the page has no read-only line: %q", tt.Texts())
+	if _, ok := tt.Find("memory new"); !ok {
+		t.Fatalf("the page has no new-memory action: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("memory edit"); !ok {
+		t.Fatalf("the page has no edit action: %q", tt.Texts())
 	}
 
 	if err := tt.Click("memory filter decision"); err != nil {
