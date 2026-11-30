@@ -149,6 +149,7 @@ final class AppModel {
     @ObservationIgnored private var attachedProjectTerminalHost: [ProjectTerminalSessionKey: String] = [:]
     @ObservationIgnored private var attachedRunTerminalHost: [RunTerminalSessionKey: String] = [:]
     private(set) var notice: String?
+    private(set) var recentOperations: [RecentOperation] = []
     /// True when the local document directory could not be opened. Live
     /// events still project, but nothing is stored for offline use.
     private(set) var localDocsUnavailable = false
@@ -2870,6 +2871,7 @@ final class AppModel {
             setNotice("本地文档不可用，无法清除")
             return false
         }
+        let cleared = chats.first { $0.id == id }
         do {
             try docs.clearRetainedChat(id: id)
         } catch {
@@ -2878,7 +2880,13 @@ final class AppModel {
         }
         if currentChatID == id { currentChatID = nil }
         applyWorkspaceProjection()
-        setNotice("已清除本地副本")
+        if let cleared {
+            recordRecentOperation(
+                text: "已清除本地副本",
+                detail: cleared.title,
+                projectID: cleared.projectKey
+            )
+        }
         return true
     }
 
@@ -4977,6 +4985,22 @@ final class AppModel {
 
     private func setNotice(_ text: String) {
         notice = text
+    }
+
+    private func recordRecentOperation(text: String, detail: String, projectID: String) {
+        recentOperations.insert(
+            RecentOperation(
+                id: UUID().uuidString,
+                projectID: projectID,
+                text: text,
+                detail: detail,
+                date: now()
+            ),
+            at: 0
+        )
+        if recentOperations.count > 8 {
+            recentOperations.removeLast(recentOperations.count - 8)
+        }
     }
 
     private func errorText(_ error: Error) -> String {

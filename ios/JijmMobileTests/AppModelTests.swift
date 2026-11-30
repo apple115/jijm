@@ -1195,7 +1195,12 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertTrue(model.clearRetainedChat(id: "chat-old"))
         XCTAssertFalse(model.chats.contains { $0.id == "chat-old" })
-        XCTAssertEqual(model.notice, "已清除本地副本")
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.recentOperations.count, 1)
+        let operation = try XCTUnwrap(model.recentOperations.first)
+        XCTAssertEqual(operation.text, "已清除本地副本")
+        XCTAssertEqual(operation.detail, "Old chat")
+        XCTAssertEqual(operation.projectID, "local")
     }
 
     // MARK: - Runs
@@ -1907,6 +1912,12 @@ final class AppModelTests: XCTestCase {
             model.canSend(chatID: "chat-x", hasText: true, hasImages: false)
         )
         XCTAssertEqual(try docs.loadChatItems("chat-x").map(\.id), ["cached-row"])
+    }
+
+    func testClearingRetainedChatErrorStaysInNotice() throws {
+        XCTAssertFalse(model.clearRetainedChat(id: "."))
+        XCTAssertEqual(model.notice, "无法清除本地副本")
+        XCTAssertTrue(model.recentOperations.isEmpty)
     }
 
     // MARK: - Local chat deletion

@@ -391,7 +391,7 @@ struct ChatsView: View {
         var order: [String] = []
         var rows: [String: [ChatSummary]] = [:]
         for chat in chats {
-            let key = chat.projectID.isEmpty ? chat.project : chat.projectID
+            let key = chat.projectKey
             if rows[key] == nil { order.append(key) }
             rows[key, default: []].append(chat)
         }
@@ -399,7 +399,7 @@ struct ChatsView: View {
             let members = rows[key] ?? []
             let title = members.first?.project ?? key
             return ProjectGroup(
-                id: key.isEmpty ? "local" : key,
+                id: key,
                 title: title.isEmpty ? "项目" : title,
                 chats: members
             )
@@ -773,11 +773,15 @@ struct ChatsView: View {
                 return left == right ? lhs.updatedMS > rhs.updatedMS : left < right
             }
         let recent = ordered.filter { activityRank($0) == 4 }
+        let operations = model.recentOperations.filter { $0.projectID == group.id }
         let collapsed = active.count > 4 && !expandedProjects.contains(group.id)
         return VStack(spacing: 0) {
-            if !active.isEmpty {
-                sectionTitle("动态 · \(group.title)", count: active.count)
-                chatRows(collapsed ? Array(active.prefix(3)) : active)
+            if !active.isEmpty || !operations.isEmpty {
+                sectionTitle("动态 · \(group.title)", count: active.count + operations.count)
+                ForEach(operations) { recentOperationRow($0) }
+                if !active.isEmpty {
+                    chatRows(collapsed ? Array(active.prefix(3)) : active)
+                }
                 if active.count > 4 {
                     Button(collapsed ? "还有 \(active.count - 3) 条动态" : "收起动态") {
                         if collapsed {
@@ -1071,6 +1075,56 @@ struct ChatsView: View {
         if seconds < 86_400 { return "\(Int(seconds / 3600))h" }
         if seconds < 604_800 { return "\(Int(seconds / 86_400))d" }
         return chat.time
+    }
+
+    private func recentOperationRow(_ operation: RecentOperation) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.ok)
+                .frame(width: 28, height: 28)
+                .background(Theme.okSoft, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(operation.text)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                if !operation.detail.isEmpty {
+                    Text(operation.detail)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            Text(relativeTime(operation.date))
+                .font(Theme.mono(11))
+                .foregroundStyle(Theme.faint)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 56)
+        .padding(.horizontal, 16)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            [operation.text, operation.detail, relativeTime(operation.date)]
+                .filter { !$0.isEmpty }
+                .joined(separator: "，")
+        )
+        .accessibilityIdentifier("chats.operation.\(operation.id)")
+    }
+
+    private func relativeTime(_ date: Date) -> String {
+        let seconds = Date().timeIntervalSince(date)
+        if seconds < 45 { return "now" }
+        if seconds < 3600 { return "\(max(1, Int(seconds / 60)))m" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600))h" }
+        return "\(Int(seconds / 86_400))d"
     }
 
     private struct ActivityBadge {

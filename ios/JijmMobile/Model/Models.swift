@@ -73,6 +73,21 @@ struct ChatSummary: Identifiable, Hashable {
     var deletedByName: String? = nil
 }
 
+extension ChatSummary {
+    var projectKey: String {
+        let key = projectID.isEmpty ? project : projectID
+        return key.isEmpty ? "local" : key
+    }
+}
+
+struct RecentOperation: Identifiable, Hashable {
+    let id: String
+    let projectID: String
+    let text: String
+    let detail: String
+    let date: Date
+}
+
 // MARK: - Runs
 
 enum RunStatus: String, CaseIterable, Hashable {
