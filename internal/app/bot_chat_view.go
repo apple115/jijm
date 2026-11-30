@@ -210,25 +210,33 @@ func (a *App) botIncomingRow(c *ui.Context, item ChatItem, first bool) {
 func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 	t := c.Theme()
 	origin := a.messageFileOrigin(item)
-	bubble := ui.Column(c).Label("bot bubble incoming "+item.ID).
-		MaxWidth(a.botBubbleMaxWidth(c)).Padding(10, 14).Radius(botBubbleRadius).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Gap(6)
+	body := func() {
+		if strings.TrimSpace(item.Text) != "" {
+			a.chatMarkdownForChatItem(c, item, origin)
+		}
+		a.assistantImages(c, item, origin)
+	}
 	if a.workbenchShell {
 		bg := ui.Hex("#F9F9F8")
 		if t.Dark {
 			bg = t.Surface
 		}
-		bubble.Padding(8, 11).Radius(10).Background(bg).
-			BorderColor(t.Border.Mix(t.Background, 0.5))
+		ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
+			ui.Column(c).MaxWidth(a.botBubbleMaxWidth(c)).Shrink(1).Children(func() {
+				ui.Column(c).Label("bot bubble incoming "+item.ID).
+					Padding(8, 11).Radius(10).Background(bg).
+					BorderWidth(0.5).BorderColor(t.Border.Mix(t.Background, 0.5)).
+					Gap(6).Children(body)
+				botBubbleTime(c, item, t.TextMuted)
+			})
+		})
+		return
 	}
+	bubble := ui.Column(c).Label("bot bubble incoming "+item.ID).
+		MaxWidth(a.botBubbleMaxWidth(c)).Padding(10, 14).Radius(botBubbleRadius).
+		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Gap(6)
 	bubble.Children(func() {
-		if strings.TrimSpace(item.Text) != "" {
-			a.chatMarkdownForChatItem(c, item, origin)
-		}
-		// The bot's words are prose, not a work log: a path-shaped token in
-		// its inline code (a branch, a version, an app bundle) is never a
-		// document the person can open, so no file rows are drawn here.
-		a.assistantImages(c, item, origin)
+		body()
 		botBubbleTime(c, item, t.TextMuted)
 	})
 }
