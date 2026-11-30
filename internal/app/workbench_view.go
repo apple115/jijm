@@ -76,7 +76,7 @@ func (a *App) workbenchRailTop(c *ui.Context) {
 	ui.Row(c).Label("rail top").Height(32).FillWidth().
 		Padding(0, 2, 0, left).AlignItems(ui.Center).Gap(2).DragWindow().Children(func() {
 		if headless {
-			ui.Row(c).Gap(9).Shrink(0).Children(func() {
+			ui.Row(c).Gap(8).Shrink(0).Children(func() {
 				for _, def := range []struct {
 					label string
 					color ui.Color
@@ -85,7 +85,7 @@ func (a *App) workbenchRailTop(c *ui.Context) {
 					{"window minimize", ui.Hex("#FEBC2E")},
 					{"window zoom", ui.Hex("#28C840")},
 				} {
-					ui.Box(c).Size(11, 11).Radius(5.5).Background(def.color).
+					ui.Box(c).Size(12, 12).Radius(6).Background(def.color).
 						BorderWidth(0.5).BorderColor(ui.RGBA(31, 30, 28, 0.12)).Label(def.label)
 				}
 			})
