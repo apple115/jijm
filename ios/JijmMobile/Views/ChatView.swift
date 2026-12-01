@@ -1233,7 +1233,7 @@ struct ChatView: View {
                         isEnabled: !isSending
                     )
                 }
-                .jijmThreadChromeSurface(in: Capsule(), fillOpacity: 0.84)
+                .jijmThreadChromeSurface(in: ComposerFieldShape(), fillOpacity: 0.84)
 
                 if !keyboardVisible, !composerFocused, canSend || isSending {
                     Button(action: sendDraft) {

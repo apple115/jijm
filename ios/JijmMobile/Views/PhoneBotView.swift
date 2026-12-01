@@ -740,7 +740,7 @@ struct PhoneBotView: View {
                         isEnabled: !isSending
                     )
                 }
-                .jijmThreadChromeSurface(in: Capsule(), fillOpacity: 0.76, shadowOpacity: 0.095)
+                .jijmThreadChromeSurface(in: ComposerFieldShape(), fillOpacity: 0.76, shadowOpacity: 0.095)
                 .accessibilityAction(named: Text("发送")) {
                     if canSend { send() }
                 }

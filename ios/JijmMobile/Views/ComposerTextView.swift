@@ -98,8 +98,6 @@ struct ComposerTextView: UIViewRepresentable {
         }
     }
 
-    /// The field grows from one to four lines; past four it scrolls. The
-    /// composer returns `nil` when SwiftUI has no width to measure against.
     func sizeThatFits(
         _ proposal: ProposedViewSize,
         uiView: ComposerUITextView,
@@ -274,8 +272,6 @@ final class ComposerUITextView: UITextView {
         }
     }
 
-    /// Four lines of the composer font plus its insets. Below that the field
-    /// grows; above it the text scrolls inside the capsule.
     func fittingHeight(for width: CGFloat) -> CGFloat {
         guard width > 0 else { return Self.minHeight }
         let measured = sizeThatFits(
@@ -324,6 +320,27 @@ final class ComposerUITextView: UITextView {
 
     private var maxHeight: CGFloat {
         let lineHeight = (font ?? UIFont.systemFont(ofSize: 15)).lineHeight
-        return ceil(lineHeight * 4) + Self.verticalInset * 2
+        return ceil(lineHeight * 6) + Self.verticalInset * 2
+    }
+}
+
+struct ComposerFieldShape: InsettableShape {
+    var insetAmount: CGFloat = 0
+
+    static func cornerRadius(for height: CGFloat) -> CGFloat {
+        min(height / 2, 22)
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let box = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        let radius = Self.cornerRadius(for: box.height)
+        let style: RoundedCornerStyle = radius * 2 >= box.height ? .circular : .continuous
+        return Path(roundedRect: box, cornerRadius: radius, style: style)
+    }
+
+    func inset(by amount: CGFloat) -> ComposerFieldShape {
+        var shape = self
+        shape.insetAmount += amount
+        return shape
     }
 }
