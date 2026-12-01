@@ -13,6 +13,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/fsutil"
+	"jijm/internal/hc"
 	"jijm/internal/remote"
 )
 
@@ -86,11 +87,18 @@ func startDesktopHost(ctx context.Context, binary string, launch func(context.Co
 	for _, key := range []string{
 		"JIJM_DOCS", "JIJM_MOBILE", "JIJM_HOSTS", "JIJM_LOCAL_SOCKET", "JIJM_LOCAL_ENDPOINT",
 		"JIJM_HC", "JIJM_CLAUDE", "JIJM_CODEX", "JIJM_PI", "JIJM_AGY", "CLAUDE_CONFIG_DIR", "PATH",
+		"LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "CLICOLOR",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"http_proxy", "https_proxy", "all_proxy", "no_proxy", "GODEBUG",
 	} {
 		if value := os.Getenv(key); value != "" {
 			fmt.Fprintf(&plist, "<key>%s</key>", key)
 			writePlistString(&plist, value)
 		}
+	}
+	if shell := hc.DefaultShell(); shell != "" {
+		plist.WriteString(`<key>SHELL</key>`)
+		writePlistString(&plist, shell)
 	}
 	plist.WriteString(`</dict></dict></plist>`)
 	if err := fsutil.WriteFileAtomic(path, plist.Bytes(), fsutil.AtomicWriteOptions{Perm: 0o600}); err != nil {

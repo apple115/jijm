@@ -314,3 +314,62 @@ done
 		t.Fatalf("user stop end = %+v, want Canceled without error", end2)
 	}
 }
+
+func TestAgySuppressesTransientStreamRetryNotices(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bin := fixtureCLI(t, `
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-retry"}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-retry","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"⚠ API error (attempt 1): request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": EOF\n"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-retry","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"⚠ The stream was interrupted. Please continue the task you were working on.\n"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-retry","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"clean answer"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+      ;;
+  esac
+done
+`)
+	session, err := (AgyEngine{Path: bin}).Open(ctx, OpenOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	if err := session.Send(ctx, TurnInput{ID: "t1", Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotText string
+	var gotFlush bool
+	for {
+		select {
+		case event, ok := <-session.Events():
+			if !ok {
+				t.Fatal("events closed before TurnEnd")
+			}
+			switch event.Kind {
+			case TextFlush:
+				gotFlush = true
+			case TextDelta:
+				gotText += event.Text
+			case TurnEnd:
+				if !gotFlush {
+					t.Fatal("expected heartbeat TextFlush for transient notice")
+				}
+				if gotText != "clean answer" {
+					t.Fatalf("gotText = %q, want %q", gotText, "clean answer")
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}

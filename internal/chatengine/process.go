@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +50,9 @@ func startProcess(ctx context.Context, id ID, path string, args []string, opts O
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = opts.Cwd
 	cmd.Stderr = opts.Stderr
+	if id == Agy {
+		cmd.Env = agyEnv(os.Environ())
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -131,4 +135,29 @@ func (p *process) Close() error {
 		}()
 	})
 	return nil
+}
+
+// agyEnv forces Go's net/http client in agy onto HTTP/1.1 unless http2client is
+// already configured, avoiding single-connection HTTP/2 multiplexing drops over
+// transparent proxies.
+func agyEnv(base []string) []string {
+	env := make([]string, 0, len(base)+1)
+	hasGoDebug := false
+	for _, entry := range base {
+		if value, ok := strings.CutPrefix(entry, "GODEBUG="); ok {
+			hasGoDebug = true
+			if !strings.Contains(value, "http2client=") {
+				if value == "" {
+					entry = "GODEBUG=http2client=0"
+				} else {
+					entry = "GODEBUG=" + value + ",http2client=0"
+				}
+			}
+		}
+		env = append(env, entry)
+	}
+	if !hasGoDebug {
+		env = append(env, "GODEBUG=http2client=0")
+	}
+	return env
 }

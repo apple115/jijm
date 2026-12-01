@@ -88,6 +88,8 @@ func TestDesktopHostAgentUsesTheCurrentWorkspace(t *testing.T) {
 	t.Setenv("JIJM_LOCAL_SOCKET", filepath.Join(dir, "host.sock"))
 	t.Setenv("JIJM_DOCS", filepath.Join(dir, "host data"))
 	t.Setenv("JIJM_CLAUDE", filepath.Join(dir, "fixture"))
+	t.Setenv("HTTPS_PROXY", "http://192.168.1.1:7890")
+	t.Setenv("GODEBUG", "http2client=0")
 	bin := filepath.Join(dir, "the app", "jijm-host")
 	var bootstrapped string
 	launchctl := func(_ context.Context, args ...string) error {
@@ -118,7 +120,8 @@ func TestDesktopHostAgentUsesTheCurrentWorkspace(t *testing.T) {
 		t.Fatalf("launchd command = %q", plist.ProgramArguments)
 	}
 	for k, value := range map[string]string{"JIJM_SETTINGS": settings, "JIJM_DOCS": core.LocalDocsDir(),
-		"JIJM_LOCAL_SOCKET": core.LocalSocketPath(), "JIJM_CLAUDE": os.Getenv("JIJM_CLAUDE")} {
+		"JIJM_LOCAL_SOCKET": core.LocalSocketPath(), "JIJM_CLAUDE": os.Getenv("JIJM_CLAUDE"),
+		"HTTPS_PROXY": "http://192.168.1.1:7890", "GODEBUG": "http2client=0"} {
 		if got := plist.EnvironmentVariables[k]; got != value {
 			t.Fatalf("launchd %s = %q, want %q", k, got, value)
 		}

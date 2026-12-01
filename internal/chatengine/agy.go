@@ -532,6 +532,10 @@ func (s *agySession) handleUpdate(raw json.RawMessage) {
 		if json.Unmarshal(u.Content, &chunk) != nil || chunk.Type != "text" || chunk.Text == "" {
 			return
 		}
+		if isAgyTransientStreamNotice(chunk.Text) {
+			s.emitTurnHeartbeat(turnID)
+			return
+		}
 		s.mu.Lock()
 		if s.turnID != turnID {
 			s.mu.Unlock()
@@ -613,6 +617,12 @@ func (s *agySession) emitTurnHeartbeat(turnID string) {
 	s.turnActivity = true
 	s.mu.Unlock()
 	s.emit(Event{Kind: TextFlush, TurnID: turnID})
+}
+
+func isAgyTransientStreamNotice(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return strings.HasPrefix(trimmed, "⚠ API error (attempt ") ||
+		trimmed == "⚠ The stream was interrupted. Please continue the task you were working on."
 }
 
 func (s *agySession) markToolStarted(turnID, toolID string) bool {
