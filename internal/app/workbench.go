@@ -1,6 +1,10 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // The workbench shell: one 224 rail and one page. The legacy sidebar and
 // inspector stay reachable through New for their tests while the new shell
@@ -57,12 +61,25 @@ func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
 	return &t
 }
 
+func pickerAppearance(base *ui.Theme) *ui.Theme {
+	t := *base
+	t.Background = raisedSurface(base)
+	return &t
+}
+
+func workbenchPopover(c *ui.Context, anchor ui.Element, open *bool, build func()) {
+	ui.Themed(c, pickerAppearance(c.Theme())).Children(func() {
+		ui.Popover(c, anchor, open, build)
+	})
+}
+
 type workbenchPage uint8
 
 const (
 	pageChat workbenchPage = iota
 	pageBot
 	pageGit
+	pageGitHub
 	pageTerminal
 	pageFiles
 )
@@ -73,6 +90,8 @@ func (p workbenchPage) label() string {
 		return "Bot"
 	case pageGit:
 		return "Git"
+	case pageGitHub:
+		return "GitHub"
 	case pageTerminal:
 		return "终端"
 	case pageFiles:
@@ -83,8 +102,8 @@ func (p workbenchPage) label() string {
 }
 
 // setWorkbenchPage switches the page and runs the side effects its panel
-// expects: Git opens its load, Files ensures a read, Terminal checks its
-// panel, Chat and Bot settle on a compatible selection.
+// expects: Git opens its load, GitHub ensures its load, Files ensures a read,
+// Terminal checks its panel, Chat and Bot settle on a compatible selection.
 func (a *App) setWorkbenchPage(p workbenchPage) {
 	if a.workbenchPage == p {
 		return
@@ -103,10 +122,45 @@ func (a *App) setWorkbenchPage(p workbenchPage) {
 		a.ensureWorkbenchChat()
 	case pageBot:
 		a.ensureWorkbenchBot()
+	case pageGitHub:
+		a.ensureGitHubLoaded()
 	case pageFiles:
 		a.ensureFilesLoaded()
 	case pageTerminal:
+		a.syncWorkbenchTerminalSelection()
 		a.syncTerminalPanel()
+	}
+}
+
+// workbenchTerminals returns the terminals belonging to the active workbench
+// project, or global terminals when no project is selected.
+func (a *App) workbenchTerminals() []*terminalItem {
+	if pid := strings.TrimSpace(a.selectedProjectID); pid != "" {
+		return a.projectTerminalsFor(pid)
+	}
+	return a.globalTerminals()
+}
+
+// terminalInWorkbenchProject reports whether item belongs to the active
+// workbench project.
+func (a *App) terminalInWorkbenchProject(item *terminalItem) bool {
+	if item == nil {
+		return false
+	}
+	return strings.TrimSpace(item.projectID) == strings.TrimSpace(a.selectedProjectID)
+}
+
+// syncWorkbenchTerminalSelection keeps the selected terminal scoped to the
+// active project: leaving another project's terminal on switch, and selecting
+// the active project's first terminal when entering pageTerminal.
+func (a *App) syncWorkbenchTerminalSelection() {
+	if a.terminals.selected != nil && !a.terminalInWorkbenchProject(a.terminals.selected) {
+		a.leaveTerminalPage()
+	}
+	if a.workbenchPage == pageTerminal && a.terminals.selected == nil {
+		if terms := a.workbenchTerminals(); len(terms) > 0 {
+			a.selectTerminal(terms[0])
+		}
 	}
 }
 

@@ -172,7 +172,7 @@ func (a *App) workbenchProjectCard(c *ui.Context) {
 	if b.Clicked() {
 		state.projectPicker = !state.projectPicker
 	}
-	ui.Popover(c, b, &state.projectPicker, func() { a.sidebarProjectPickerPanel(c) })
+	workbenchPopover(c, b, &state.projectPicker, func() { a.sidebarProjectPickerPanel(c) })
 }
 
 func (a *App) workbenchRailFooter(c *ui.Context) {
@@ -200,11 +200,18 @@ func (a *App) workbenchRailNav(c *ui.Context) {
 	a.workbenchRailRow(c, "rail chat", iconChat, "Chat", len(a.workbenchChats()),
 		a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
 	a.workbenchGitRail(c)
+	a.workbenchRailRow(c, "rail github", iconGitHub, "GitHub", 0,
+		a.workbenchPage == pageGitHub, false, true, func() { a.setWorkbenchPage(pageGitHub) })
 	a.workbenchTerminalRailRow(c)
-	if len(a.terminals.items) > 0 {
+	if terms := a.workbenchTerminals(); len(terms) > 0 {
+		keys := make([]string, len(terms))
+		for i, item := range terms {
+			keys[i] = "sidebar-term:" + terminalRowKey(item)
+		}
+		tr := a.listExitTransition(c, "rail-terminals:"+a.selectedProjectID, keys, listRowExitTransition)
 		ui.Column(c).Padding(2, 0, 2, 8).Gap(1).Label("rail terminals").Children(func() {
-			for _, item := range a.terminals.items {
-				a.sidebarTerminalRow(c, item, a.hc != nil)
+			for _, item := range terms {
+				a.sidebarTerminalRow(c, item, a.hc != nil || item.jijmHost != "", tr)
 			}
 		})
 	}
@@ -405,7 +412,7 @@ func (a *App) workbenchTerminalRailRow(c *ui.Context) {
 			ui.Icon(c, iconTerminal).FontSize(16).TextColor(color).Shrink(0)
 			ui.Text(c, "终端").FontSize(textSize(textInterface, 0)).FontWeight(weight).
 				TextColor(color).SingleLine().Grow(1).MinWidth(0)
-			if count := len(a.terminals.items); count > 0 {
+			if count := len(a.workbenchTerminals()); count > 0 {
 				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(textSize(textCode, -1)).
 					TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
 			}
@@ -428,7 +435,7 @@ func (a *App) workbenchTerminalRailRow(c *ui.Context) {
 		if plus.Clicked() {
 			a.newTerminalFromSidebar()
 		}
-		ui.Popover(c, plus, &a.terminalsView().picker, func() { a.terminalHostPickerPanel(c) })
+		workbenchPopover(c, plus, &a.terminalsView().picker, func() { a.terminalHostPickerPanel(c) })
 	})
 }
 
@@ -438,6 +445,8 @@ func (a *App) workbenchPageView(c *ui.Context) {
 		a.workbenchBotPage(c)
 	case pageGit:
 		a.workbenchGitPage(c)
+	case pageGitHub:
+		a.workbenchGitHubPage(c)
 	case pageTerminal:
 		a.workbenchTerminalPage(c)
 	case pageFiles:
@@ -447,11 +456,16 @@ func (a *App) workbenchPageView(c *ui.Context) {
 	}
 }
 
-func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
+func (a *App) workbenchChatRow(c *ui.Context, chat *chatState, tr ui.ElementTransition) {
 	t := c.Theme()
 	deleting := a.chatDeleting(chat.meta.ID)
 	active := !deleting && a.active() == chat
-	b := ui.ButtonBase(c).Label("chat row "+chat.meta.ID).FillWidth().Height(32).
+	label := "chat row " + chat.meta.ID
+	if deleting {
+		label = "chat deleting " + chat.meta.ID
+	}
+	b := ui.ButtonBase(c.Key("wb-chat:"+chat.meta.ID)).Transition(tr).
+		Label(label).FillWidth().Height(32).
 		Radius(7).Padding(0, 8).Gap(7).AlignItems(ui.Center)
 	b.Children(func() {
 		activity, _ := a.chatActivityFor(chat)
@@ -473,20 +487,28 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
 		ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0).
 			Label("chat status " + chat.meta.ID)
 		title := sidebarChatTitle(chat.meta.Title)
+		titleColor := t.Text
+		if deleting {
+			titleColor = t.TextMuted
+		}
 		ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(400).
-			TextColor(t.Text).SingleLine().Grow(1).MinWidth(0).Tooltip(title)
-		if age := sidebarChatAge(chat, time.Now()); age != "" {
+			TextColor(titleColor).SingleLine().Grow(1).MinWidth(0).Tooltip(title)
+		if deleting {
+			ui.Text(c, "删除中").Font("monospace").FontSize(textSize(textCode, -2)).
+				TextColor(t.TextMuted).SingleLine().Shrink(0)
+		} else if age := sidebarChatAge(chat, time.Now()); age != "" {
 			ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -2)).
 				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
 		}
 	})
+	if deleting {
+		b.Opacity(0.55)
+		return
+	}
 	if active {
 		b.Background(sidebarSelectedFill(t))
 	} else if b.Hovered() {
 		b.Background(t.SurfaceHover)
-	}
-	if deleting {
-		return
 	}
 	b.ContextMenu(func(m *ui.Menu) { a.sidebarChatMenuItems(m, chat) })
 	a.hostRebindPopover(c, b, hostRebindChat, chat.meta.ID)
@@ -517,9 +539,16 @@ func (a *App) workbenchChatPage(c *ui.Context) {
 							TextColor(t.TextMuted).Padding(8, 8)
 						return
 					}
-					for _, chat := range chats {
-						a.workbenchChatRow(c, chat)
+					keys := make([]string, len(chats))
+					for i, chat := range chats {
+						keys[i] = "wb-chat:" + chat.meta.ID
 					}
+					tr := a.listExitTransition(c, "wb-chat-list:"+a.selectedProjectID, keys, listRowExitTransition)
+					ui.Column(c.Key("wb-chat-list:" + a.selectedProjectID)).FillWidth().Children(func() {
+						for _, chat := range chats {
+							a.workbenchChatRow(c, chat, tr)
+						}
+					})
 				})
 		})
 		ui.Column(c).Label("chat pane").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
@@ -670,16 +699,25 @@ func (a *App) workbenchGitHeader(c *ui.Context) {
 	ui.Row(c).Label("git panel header").Height(44).FillWidth().Padding(0, 16).
 		Gap(8).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
 		Children(func() {
-			ui.Icon(c, iconBranch).FontSize(13).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, branch).FontSize(textSize(textInterface, 0)).FontWeight(600).
-				TextColor(t.Text).SingleLine().Tooltip("当前分支")
+			if len(a.git.data.Branches) > 0 {
+				a.gitBranchSelector(c)
+			} else {
+				ui.Icon(c, iconBranch).FontSize(13).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, branch).FontSize(textSize(textInterface, 0)).FontWeight(600).
+					TextColor(t.Text).SingleLine().Tooltip("当前分支")
+			}
+			if len(a.git.data.Worktrees) > 1 {
+				a.gitWorktreeSelector(c)
+			}
 			if st.Ahead > 0 || st.Behind > 0 {
 				ui.Text(c, "↑"+strconv.Itoa(st.Ahead)+" ↓"+strconv.Itoa(st.Behind)).
 					Font("monospace").FontSize(textSize(textCode, -1.5)).TextColor(t.TextMuted).
 					SingleLine().Shrink(0)
 			}
 			ui.Spacer(c)
-			iconButton(c, iconRefresh, "refresh git", "刷新", false, a.loadGit)
+			a.workbenchGitViewControls(c)
+			a.gitSyncControl(c)
+			iconButton(c, iconRefresh, "refresh git", "刷新 (⌘R)", false, a.refreshGitPanel)
 			more := ui.ButtonBase(c).Size(26, 26).Radius(5).Center().Label("git more").
 				Tooltip("更多 Git 操作")
 			more.Children(func() { ui.Icon(c, iconMore).FontSize(13).TextColor(t.TextMuted) })
@@ -695,9 +733,25 @@ func (a *App) workbenchGitHeader(c *ui.Context) {
 
 func (a *App) workbenchGitHistory(c *ui.Context) {
 	t := c.Theme()
-	commits := a.git.data.Log.Commits
-	if len(commits) == 0 {
+	allCommits := a.git.data.Log.Commits
+	if len(allCommits) == 0 {
 		ui.Text(c, "没有历史").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Padding(10, 12)
+		return
+	}
+	ui.Row(c).FillWidth().Height(34).Padding(4, 10).Gap(6).AlignItems(ui.Center).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		ui.Row(c).Grow(1).MinWidth(0).Height(24).Padding(0, 7).Gap(5).AlignItems(ui.Center).
+			Radius(5).Background(t.SurfaceHover).Children(func() {
+			ui.Icon(c, iconSearch).FontSize(11).TextColor(inkTertiaryColor(t)).Shrink(0)
+			ui.TextInputBase(c, &a.git.historyFilter).Grow(1).MinWidth(0).
+				FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).
+				Placeholder("搜索提交…").Label("git history filter")
+		})
+	})
+	commits := a.filteredGitCommits(allCommits)
+	if len(commits) == 0 {
+		ui.Text(c, "没有匹配的提交").FontSize(textSize(textInterface, -1)).
+			TextColor(t.TextMuted).Padding(12, 12)
 		return
 	}
 	now := time.Now()
@@ -738,8 +792,16 @@ func (a *App) workbenchGitHistory(c *ui.Context) {
 	})
 }
 
+func (a *App) workbenchGitHubPage(c *ui.Context) {
+	a.ensureGitHubLoaded()
+	ui.Column(c).Label("workbench github page").FillWidth().FillHeight().MinHeight(0).Children(func() {
+		a.githubPanelView(c)
+	})
+}
+
 func (a *App) workbenchGitPage(c *ui.Context) {
 	a.git.open = true
+	a.workbenchGitShortcuts(c)
 	t := c.Theme()
 	opsWidth := float32(336)
 	ui.Row(c).Label("workbench git page").FillWidth().FillHeight().Children(func() {
@@ -752,13 +814,13 @@ func (a *App) workbenchGitPage(c *ui.Context) {
 			case a.git.review.open:
 				ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(10, 12).Children(func() {
 					ui.Text(c, "审查").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
-					ui.Text(c, "右侧查看 PR、检查与差异。").FontSize(textSize(textInterface, -1.5)).
+					ui.Text(c, "右侧查看代码讲解、问题与依赖关系。").FontSize(textSize(textInterface, -1.5)).
 						TextColor(t.TextMuted)
 				})
 			case a.git.historyTab:
 				a.workbenchGitHistory(c)
 			default:
-				a.gitChangesView(c)
+				a.workbenchGitChangesPane(c)
 			}
 			a.git.split = false
 		})
@@ -768,6 +830,8 @@ func (a *App) workbenchGitPage(c *ui.Context) {
 				return
 			}
 			a.workbenchGitHeader(c)
+			a.gitActionNotice(c)
+			a.workbenchGitFindBar(c)
 			ui.Scroll(c).Label("git main scroll").FillWidth().Grow(1).MinHeight(0).
 				Padding(12, 16).Children(func() {
 				if a.git.historyTab {
@@ -1043,7 +1107,7 @@ func (a *App) workbenchFilesEditor(c *ui.Context) {
 }
 
 func (a *App) workbenchTerminalPage(c *ui.Context) {
-	if a.terminals.selected == nil {
+	if a.terminals.selected == nil || !a.terminalInWorkbenchProject(a.terminals.selected) {
 		t := c.Theme()
 		ui.Column(c).Label("terminal page empty").FillWidth().FillHeight().Center().Gap(8).
 			Children(func() {

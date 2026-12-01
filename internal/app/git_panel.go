@@ -275,6 +275,22 @@ type gitPanelState struct {
 	// commit patch, as when the host predates git.commit. It is muted text,
 	// not the patch's error band, and the next selection clears it.
 	commitNote string
+
+	// Godiff-style viewer preferences, filtering, viewed tracking, inline
+	// review comments, and sidebar commit composer.
+	diffSplit           bool
+	diffNoWrap          bool
+	viewed              map[string]bool
+	fileFilter          string
+	fileFilterOpen      bool
+	historyFilter       string
+	diffFindOpen        bool
+	diffFindQuery       string
+	comments            []gitReviewComment
+	commentDraft        *gitCommentDraft
+	activeHunk          int
+	inlineCommitSubject string
+	inlineCommitBody    string
 }
 
 // toggleGitPanel opens or closes the inspector. Opening returns to the

@@ -409,11 +409,17 @@ func (a *App) gitMoreWorktrees(c *ui.Context, busy bool) {
 		return
 	}
 	t := c.Theme()
+	keys := make([]string, len(a.git.data.Worktrees))
+	for i, w := range a.git.data.Worktrees {
+		keys[i] = "git-wt:" + w.Path
+	}
+	tr := a.listExitTransition(c, "git-worktrees", keys, listRowExitTransition)
 	for _, w := range a.git.data.Worktrees {
 		w := w
 		selected := samePath(w.Path, current.Path)
 		label := "worktree " + w.Path
-		ui.Row(c).FillWidth().Gap(1).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Key("git-wt:" + w.Path).Transition(tr).
+			FillWidth().Gap(1).AlignItems(ui.Center).Children(func() {
 			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(6, 8).Radius(4).Gap(7).
 				Label(label).Tooltip(w.Path).Disabled(selected || busy)
 			b.Children(func() {
@@ -1600,6 +1606,10 @@ func (a *App) gitChangeRow(c *ui.Context, e model.Entry, selected bool) {
 			Text: name, Font: "monospace", Size: textSize(textCode, -0.5), Color: t.Text,
 		})
 		ui.RichText(c, spans...).SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
+		if a.isGitViewed(e.Path) {
+			ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Success).Shrink(0).
+				Label("git viewed " + e.Path).Tooltip("已读")
+		}
 		if !a.gitCanWrite() {
 			// An old host's row is a reading row: its actions would all run
 			// against a local path or a local repository.
@@ -1707,15 +1717,23 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 		section := &a.git.sections[i]
 		// A marked section starts closed; anything without a body to hide
 		// stays a one-line note and needs no disclosure.
-		folded := section.fold != "" && (section.state != nil || section.raw != "")
+		foldKind := section.fold
+		if foldKind == "" && a.workbenchPage == pageGit && isGeneratedGitFile(section.path) {
+			foldKind = "generated"
+		}
+		folded := foldKind != "" && (section.state != nil || section.raw != "")
 		open := true
 		if folded {
 			open = a.git.folds[gitDiffFoldLabel(section)]
 		}
+		viewed := section.path != "" && a.isGitViewed(section.path)
+		if viewed {
+			open = false
+		}
 		if section.label != "" || section.truncated {
 			firstBand := !contextPlaced
 			contextPlaced = true
-			ui.Row(c).FillWidth().Height(26).Padding(0, 12).Gap(6).AlignItems(ui.Center).
+			ui.Row(c).FillWidth().Height(28).Padding(0, 12).Gap(6).AlignItems(ui.Center).
 				Background(gitSubsurface(t)).BorderWidth(0, 0, 0.5, 0).
 				BorderColor(t.Border).Children(func() {
 				if folded {
@@ -1728,22 +1746,48 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 					text.Font("monospace").FontSize(textSize(textCode, -0.5))
 				}
 				if folded && !open {
-					ui.Text(c, gitDiffFoldText(section.fold)).FontSize(textSize(textInterface, -1)).
+					foldText := gitDiffFoldText(section.fold)
+					if foldKind == "generated" && section.fold == "" {
+						foldText = "生成文件"
+					}
+					ui.Text(c, foldText).FontSize(textSize(textInterface, -1)).
 						TextColor(t.TextMuted).Shrink(0)
 				}
 				if section.truncated {
 					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
 						Tooltip("diff 输出已截断")
 				}
+				if section.path != "" && a.workbenchPage == pageGit {
+					vBtn := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(4).Gap(3).
+						AlignItems(ui.Center).Label("toggle viewed " + section.path).
+						Tooltip("标记为已读并折叠")
+					if viewed {
+						vBtn.Background(t.SurfacePressed)
+					} else if vBtn.Hovered() {
+						vBtn.Background(t.SurfaceHover)
+					}
+					vBtn.Children(func() {
+						fg := t.TextMuted
+						if viewed {
+							fg = t.Success
+						}
+						ui.Icon(c, iconCheck).FontSize(10).TextColor(fg)
+						ui.Text(c, "已读").FontSize(textSize(textInterface, -2)).TextColor(fg).SingleLine()
+					})
+					if vBtn.Clicked() {
+						a.toggleGitViewed(section.path)
+					}
+				}
 				if firstBand {
 					a.gitDiffContextSelector(c)
 				}
 			})
 		}
-		if folded && !open {
+		if (folded || viewed) && !open {
 			continue
 		}
 		if section.state != nil {
+			a.applyGitDiffPrefs(c, section)
 			// FitContent makes the viewer as high as its file, so the page's
 			// one scroll carries the patch, not a viewer inside a viewer.
 			editor.DiffView(c, section.state).FillWidth()

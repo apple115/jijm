@@ -1,0 +1,201 @@
+package app
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
+	"jijm/internal/git"
+)
+
+func TestWorkbenchSeparatesGitAndGitHub(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	tt.Frame()
+
+	if err := tt.Click("rail github"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageGitHub {
+		t.Fatalf("page = %v, want pageGitHub", a.workbenchPage)
+	}
+	if _, ok := tt.Find("workbench github page"); !ok {
+		t.Fatalf("GitHub page missing workbench github page")
+	}
+
+	if err := tt.Click("rail git"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageGit {
+		t.Fatalf("page = %v, want pageGit", a.workbenchPage)
+	}
+	if _, ok := tt.Find("workbench git page"); !ok {
+		t.Fatalf("Git page missing workbench git page")
+	}
+}
+
+func TestWorkbenchGitSplitWrapFindAndViewed(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	a.workbenchPage = pageGit
+	a.git.open = true
+	a.git.historyTab = false
+	a.git.data = gitData{
+		Status: git.Status{
+			Branch: "main",
+			Entries: []git.Entry{
+				{Path: "main.go", X: " ", Y: "M"},
+				{Path: "go.sum", X: " ", Y: "M"},
+			},
+		},
+	}
+	sections, err := buildGitDiffSections(git.FileDiff{
+		Work: git.Diff{Text: `diff --git a/main.go b/main.go
+--- a/main.go
++++ b/main.go
+@@ -1,2 +1,2 @@
+-oldLine := 1
++newLine := 2
+` + "\n" + `diff --git a/go.sum b/go.sum
+--- a/go.sum
++++ b/go.sum
+@@ -1 +1 @@
+-a v1
++a v2
+`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.git.sections = sections
+	a.git.allChanges = true
+	tt.Frame()
+
+	if a.git.sections[0].state.Layout != editor.DiffUnified {
+		t.Fatalf("initial layout = %v, want DiffUnified", a.git.sections[0].state.Layout)
+	}
+	if !a.git.sections[0].state.Wrap {
+		t.Fatalf("initial wrap = false, want true")
+	}
+
+	if err := tt.Click("git diff split"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.git.sections[0].state.Layout != editor.DiffSplit {
+		t.Fatalf("after split click layout = %v, want DiffSplit", a.git.sections[0].state.Layout)
+	}
+
+	if err := tt.Click("toggle diff wrap"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.git.sections[0].state.Wrap {
+		t.Fatalf("after wrap toggle Wrap = true, want false")
+	}
+
+	if err := tt.Click("toggle diff find"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("git diff find bar"); !ok {
+		t.Fatalf("find bar did not open")
+	}
+
+	if err := tt.Click("toggle viewed main.go"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.isGitViewed("main.go") {
+		t.Fatalf("main.go should be marked viewed")
+	}
+	if v, total := a.gitViewedCounts(); v != 1 || total != 2 {
+		t.Fatalf("viewed counts = %d/%d, want 1/2", v, total)
+	}
+}
+
+func TestWorkbenchGitReviewCommentsCopyMarkdown(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	a.workbenchPage = pageGit
+	a.git.open = true
+	a.git.historyTab = false
+	a.git.data = gitData{
+		Status: git.Status{
+			Branch:  "main",
+			Entries: []git.Entry{{Path: "app.go", X: " ", Y: "M"}},
+		},
+	}
+	sections, err := buildGitDiffSections(git.FileDiff{
+		Work: git.Diff{Text: `diff --git a/app.go b/app.go
+--- a/app.go
++++ b/app.go
+@@ -1,2 +1,2 @@
+-return false
++return true
+`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.git.sections = sections
+	a.git.selectedPath = "app.go"
+	tt.Frame()
+
+	a.openGitCommentDraft("app.go", a.git.sections[0].state, editor.DiffLineRange{
+		Side:  editor.DiffNew,
+		Start: 0,
+		End:   0,
+	})
+	a.git.commentDraft.text = "Handle error before returning true"
+	a.submitGitCommentDraft()
+	tt.Frame()
+
+	if len(a.git.comments) != 1 {
+		t.Fatalf("comments = %d, want 1", len(a.git.comments))
+	}
+	if err := tt.Click("copy git comments"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	got := tt.Clipboard()
+	if !strings.Contains(got, "# Address these Review Comments") ||
+		!strings.Contains(got, "`app.go`") ||
+		!strings.Contains(got, "Handle error before returning true") {
+		t.Fatalf("unexpected clipboard markdown:\n%s", got)
+	}
+}
+
+func TestGitFiltersAndTheme(t *testing.T) {
+	a := &App{}
+	entries := []git.Entry{
+		{Path: "internal/app/git_godiff.go"},
+		{Path: "README.md"},
+	}
+	a.git.fileFilter = "godiff"
+	got := a.filteredGitEntries(entries)
+	if len(got) != 1 || got[0].Path != "internal/app/git_godiff.go" {
+		t.Fatalf("filtered entries = %+v", got)
+	}
+
+	commits := []git.Commit{
+		{Short: "abc1234", Subject: "feat: split github", Author: "alice"},
+		{Short: "def5678", Subject: "fix: typo", Author: "bob"},
+	}
+	a.git.historyFilter = "github"
+	gotCommits := a.filteredGitCommits(commits)
+	if len(gotCommits) != 1 || gotCommits[0].Short != "abc1234" {
+		t.Fatalf("filtered commits = %+v", gotCommits)
+	}
+
+	light := gitDiffTheme(appAppearance(&ui.Theme{}))
+	dark := gitDiffTheme(appAppearance(&ui.Theme{Dark: true}))
+	if light.Added != ui.Hex(jadeApple) || light.Deleted != ui.Hex(crimsonMuji) {
+		t.Fatalf("light diff theme colors mismatch: %+v", light)
+	}
+	if dark.Background == light.Background {
+		t.Fatalf("dark and light diff backgrounds should differ")
+	}
+}
