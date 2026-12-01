@@ -816,25 +816,14 @@ func (a *App) workbenchGitPage(c *ui.Context) {
 			Background(inspectorSurface(t)).Children(func() {
 			a.workbenchGitTabs(c)
 			a.git.split = true
-			switch {
-			case a.git.review.open:
-				ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(10, 12).Children(func() {
-					ui.Text(c, "审查").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
-					ui.Text(c, "右侧查看代码讲解、问题与依赖关系。").FontSize(textSize(textInterface, -1.5)).
-						TextColor(t.TextMuted)
-				})
-			case a.git.historyTab:
+			if a.git.historyTab {
 				a.workbenchGitHistory(c)
-			default:
+			} else {
 				a.workbenchGitChangesPane(c)
 			}
 			a.git.split = false
 		})
 		ui.Column(c).Label("git main").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
-			if a.git.review.open {
-				a.gitReviewView(c)
-				return
-			}
 			a.workbenchGitHeader(c)
 			a.gitActionNotice(c)
 			a.workbenchGitFindBar(c)
@@ -918,16 +907,13 @@ func (a *App) workbenchGitTabs(c *ui.Context) {
 						fn()
 					}
 				}
-				tab("git tab changes", "变更", entries, !a.git.historyTab && !a.git.review.open, func() {
+				tab("git tab changes", "变更", entries, !a.git.historyTab, func() {
 					a.closeGitReview()
 					a.git.historyTab = false
 				})
-				tab("git tab history", "历史", 0, a.git.historyTab && !a.git.review.open, func() {
+				tab("git tab history", "历史", 0, a.git.historyTab, func() {
 					a.closeGitReview()
 					a.git.historyTab = true
-				})
-				tab("git tab review", "审查", 0, a.git.review.open, func() {
-					a.openGitReview()
 				})
 			})
 		})
