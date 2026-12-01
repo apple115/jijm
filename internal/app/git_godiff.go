@@ -106,10 +106,10 @@ func (a *App) applyGitDiffPrefs(c *ui.Context, section *gitDiffSection) {
 	st.RenderAnnotation = func(ctx *ui.Context, ann editor.DiffAnnotation) {
 		a.renderGitDiffAnnotation(ctx, sectionPath, ann)
 	}
-	if a.git.diffFindOpen && strings.TrimSpace(a.git.diffFindQuery) != "" {
-		st.Find(strings.TrimSpace(a.git.diffFindQuery))
-	} else {
-		st.Find("")
+	if a.git.diffFindOpen {
+		if q := strings.TrimSpace(a.git.diffFindQuery); q != "" {
+			st.Find(q)
+		}
 	}
 }
 
