@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"jijm/internal/git"
 	"jijm/internal/host"
 )
 
@@ -167,6 +168,27 @@ func (a *App) isLinkedWorktreePath(path, baseCwd string, remote bool) bool {
 		}
 	}
 	return false
+}
+
+// gitRailWorktrees returns all linked worktrees belonging to the active
+// repository, excluding the main repository checkout itself.
+func (a *App) gitRailWorktrees() []git.Worktree {
+	base, ok := a.gitBaseTarget()
+	if !ok {
+		return nil
+	}
+	mainPath := base.cwd
+	if len(a.git.data.Worktrees) > 0 && a.git.data.Worktrees[0].Path != "" {
+		mainPath = a.git.data.Worktrees[0].Path
+	}
+	var out []git.Worktree
+	for _, w := range a.git.data.Worktrees {
+		if w.Path == "" || samePath(w.Path, mainPath) || samePath(w.Path, base.cwd) {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 func (a *App) ensureRailGitRepositories() {

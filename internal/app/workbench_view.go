@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/git"
 )
 
 // workbenchView is the new shell's root: a rail and one page. Settings and
@@ -258,14 +260,32 @@ func (a *App) workbenchRailRow(c *ui.Context, label string, ic *ui.SVG, text str
 func (a *App) workbenchGitRail(c *ui.Context) {
 	a.ensureRailGitRepositories()
 	repos := a.gitRailRepositories()
-	multiple := len(repos) > 1
+	worktrees := a.gitRailWorktrees()
+	hasWorktrees := len(worktrees) > 0
+	multiple := len(repos) > 1 || hasWorktrees
 	folded := multiple && a.gitRailFolded()
 	a.workbenchGitRailRow(c, multiple, folded)
 	if !multiple || folded {
 		return
 	}
-	for _, path := range repos {
-		a.workbenchGitRepoRailRow(c, path)
+	if len(repos) > 1 {
+		for _, path := range repos {
+			a.workbenchGitRepoRailRow(c, path, hasWorktrees && samePath(path, a.git.repositories.base.cwd))
+			if hasWorktrees && samePath(path, a.git.repositories.base.cwd) {
+				a.workbenchGitWorktreeTree(c, worktrees)
+			}
+		}
+		return
+	}
+	if hasWorktrees {
+		mainPath := a.git.repositories.base.cwd
+		if mainPath == "" {
+			if base, ok := a.gitBaseTarget(); ok {
+				mainPath = base.cwd
+			}
+		}
+		a.workbenchGitRepoRailRow(c, mainPath, true)
+		a.workbenchGitWorktreeTree(c, worktrees)
 	}
 }
 
@@ -335,32 +355,115 @@ func (a *App) workbenchGitRailRow(c *ui.Context, multiple, folded bool) {
 	})
 }
 
-func (a *App) workbenchGitRepoRailRow(c *ui.Context, path string) {
+func (a *App) workbenchGitRepoRailRow(c *ui.Context, path string, hasWorktrees bool) {
 	t := c.Theme()
-	active := a.workbenchPage == pageGit && a.git.repositories.selected == path
+	curWt, hasCurWt := a.currentWorktree()
+	inLinkedWt := hasCurWt && !samePath(curWt.Path, path)
+	active := a.workbenchPage == pageGit && !inLinkedWt &&
+		(a.git.repositories.selected == "" || samePath(a.git.repositories.selected, path))
 	color := t.TextMuted
 	weight := 400
 	if active {
 		color, weight = t.Text, 600
 	}
-	b := ui.ButtonBase(c).Label("rail repo "+path).FillWidth().Height(26).Radius(6).
-		Padding(0, 8, 0, 26).Gap(7).AlignItems(ui.Center).Tooltip(path)
-	b.Children(func() {
-		ui.Icon(c, iconFolder).FontSize(13).TextColor(color).Shrink(0)
-		ui.Text(c, gitRailRepoLabel(a.git.repositories.base.cwd, path)).
-			FontSize(textSize(textInterface, -0.5)).FontWeight(weight).
-			TextColor(color).SingleLine().Grow(1).MinWidth(0)
+	row := ui.Row(c).FillWidth().Height(26).Radius(6).AlignItems(ui.Center).Gap(2)
+	if active {
+		row.Background(sidebarSelectedFill(t))
+	}
+	row.Children(func() {
+		b := ui.ButtonBase(c).Label("rail repo "+path).Grow(1).Height(26).Radius(6).
+			Padding(0, 8, 0, 22).Gap(7).AlignItems(ui.Center).Tooltip(path)
+		b.Children(func() {
+			ui.Icon(c, iconGitRepo).FontSize(14).TextColor(color).Shrink(0)
+			ui.Text(c, gitRailRepoLabel(a.git.repositories.base.cwd, path)).
+				FontSize(textSize(textInterface, -0.5)).FontWeight(weight).
+				TextColor(color).SingleLine().Grow(1).MinWidth(0)
+		})
+		if b.Hovered() && !active {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() {
+			a.selectGitRepository(path)
+			a.setWorkbenchPage(pageGit)
+		}
+		if !hasWorktrees {
+			return
+		}
+		wtFolded := a.gitWorktreesFolded()
+		fold := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().Label("rail worktrees fold").
+			Tooltip("展开或收起 worktree")
+		fold.Children(func() {
+			ic := iconChevronDown
+			if wtFolded {
+				ic = iconChevronRight
+			}
+			ui.Icon(c, ic).FontSize(9).TextColor(inkTertiaryColor(t))
+		})
+		if fold.Hovered() {
+			fold.Background(t.SurfaceHover)
+		}
+		if fold.Clicked() {
+			a.toggleGitWorktreesFold()
+		}
 	})
-	switch {
-	case active:
-		b.Background(sidebarSelectedFill(t))
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
+}
+
+func (a *App) workbenchGitWorktreeTree(c *ui.Context, worktrees []git.Worktree) {
+	if a.gitWorktreesFolded() {
+		return
 	}
-	if b.Clicked() {
-		a.selectGitRepository(path)
-		a.setWorkbenchPage(pageGit)
+	t := c.Theme()
+	curWt, hasCurWt := a.currentWorktree()
+	ui.Row(c).Label("rail worktree tree").FillWidth().Padding(2, 0, 2, 28).Gap(6).Children(func() {
+		ui.Box(c).Width(1).FillHeight().Background(t.Border).Shrink(0)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			for _, w := range worktrees {
+				w := w
+				active := a.workbenchPage == pageGit && hasCurWt && samePath(curWt.Path, w.Path)
+				color := t.TextMuted
+				weight := 400
+				if active {
+					color, weight = t.Text, 600
+				}
+				label := strings.TrimSpace(w.Branch)
+				if label == "" {
+					label = worktreeName(w)
+				}
+				b := ui.ButtonBase(c).Label("rail worktree "+w.Path).FillWidth().Height(26).Radius(6).
+					Padding(0, 8).Gap(7).AlignItems(ui.Center).Tooltip(w.Path)
+				b.Children(func() {
+					ui.Icon(c, iconBranch).FontSize(13).TextColor(color).Shrink(0)
+					ui.Text(c, label).FontSize(textSize(textInterface, -0.5)).FontWeight(weight).
+						TextColor(color).SingleLine().Grow(1).MinWidth(0)
+				})
+				switch {
+				case active:
+					b.Background(sidebarSelectedFill(t))
+				case b.Hovered():
+					b.Background(t.SurfaceHover)
+				}
+				if b.Clicked() {
+					a.selectGitWorktree(w.Path)
+					a.setWorkbenchPage(pageGit)
+				}
+			}
+		})
+	})
+}
+
+func (a *App) gitWorktreesFolded() bool {
+	return a.git.worktreesFolded[gitRailFoldKey(a)]
+}
+
+func (a *App) toggleGitWorktreesFold() {
+	key := gitRailFoldKey(a)
+	if key == "" {
+		return
 	}
+	if a.git.worktreesFolded == nil {
+		a.git.worktreesFolded = map[string]bool{}
+	}
+	a.git.worktreesFolded[key] = !a.git.worktreesFolded[key]
 }
 
 func gitRailRepoLabel(root, path string) string {

@@ -288,3 +288,51 @@ func TestGitRailHidesWorktreesAndBranchClickSwitchesWorktree(t *testing.T) {
 		t.Fatalf("worktreePath = %q, want %q", a.git.worktreePath, base.cwd+"/.worktrees/cron-schedules")
 	}
 }
+
+func TestWorkbenchRailShowsNestedFoldableWorktrees(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	base, ok := a.gitBaseTarget()
+	if !ok {
+		t.Fatal("missing gitBaseTarget")
+	}
+	a.git.req = base
+	wtPath := base.cwd + "/.worktrees/cron-schedules"
+	a.git.data = gitData{
+		Status: git.Status{Branch: "master"},
+		Worktrees: []git.Worktree{
+			{Path: base.cwd, Branch: "master"},
+			{Path: wtPath, Branch: "feat/cron-schedules"},
+		},
+	}
+	a.git.repositories = gitRepositories{
+		base:     base,
+		paths:    []string{base.cwd},
+		selected: base.cwd,
+	}
+	tt.Frame()
+
+	if _, ok := tt.Find("rail worktree tree"); !ok {
+		t.Fatalf("missing nested worktree tree")
+	}
+	if _, ok := tt.Find("rail worktree " + wtPath); !ok {
+		t.Fatalf("missing worktree row %q", wtPath)
+	}
+	if err := tt.Click("rail worktrees fold"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("rail worktree tree"); ok {
+		t.Fatalf("worktree tree should be hidden when folded")
+	}
+	if err := tt.Click("rail worktrees fold"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("rail worktree " + wtPath); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageGit || a.git.worktreePath != wtPath {
+		t.Fatalf("page=%v worktreePath=%q, want pageGit/%q", a.workbenchPage, a.git.worktreePath, wtPath)
+	}
+}
