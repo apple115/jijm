@@ -784,11 +784,30 @@ func readWorktreeFileText(repoDir, relPath string) (string, bool) {
 	return string(data), true
 }
 
+func resolveGitTopLevel(ctx context.Context, dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
+	out, err := cmd.Output()
+	if err == nil {
+		if top := strings.TrimSpace(string(out)); top != "" {
+			return top
+		}
+	}
+	return dir
+}
+
 // loadGitFullSectionTexts reads full Old/New file contents for local diffs so
 // editor.DiffState can collapse unchanged lines into clickable expand-up /
 // expand-down separators (just like godiff).
 func loadGitFullSectionTexts(ctx context.Context, repoDir string, req gitDiffRequest, fd git.FileDiff, d git.Diff) map[string]gitSectionFullText {
-	if strings.TrimSpace(req.on) != "" || strings.TrimSpace(repoDir) == "" {
+	if strings.TrimSpace(req.on) != "" {
+		return nil
+	}
+	repoDir = resolveGitTopLevel(ctx, repoDir)
+	if repoDir == "" {
 		return nil
 	}
 	out := make(map[string]gitSectionFullText)

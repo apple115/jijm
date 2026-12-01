@@ -820,13 +820,17 @@ func (a *App) startGitDiffLoad() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
+		repoDir := strings.TrimSpace(req.repo)
+		if repoDir == "" {
+			repoDir = strings.TrimSpace(req.cwd)
+		}
 		if req.commit != "" {
 			res, err := gitHost.CommitDiff(ctx, ref, req.repo, req.commit, req.context)
 			d, msg := gitCommitDiffFromHost(res, err)
 			unsupported := remoteUnsupported(err)
 			var fullTexts map[string]gitSectionFullText
 			if !unsupported && msg == "" {
-				fullTexts = loadGitFullSectionTexts(ctx, req.repo, req, git.FileDiff{}, d)
+				fullTexts = loadGitFullSectionTexts(ctx, repoDir, req, git.FileDiff{}, d)
 			}
 			a.submit(func() {
 				a.git.diffBusy = false
@@ -855,7 +859,7 @@ func (a *App) startGitDiffLoad() {
 		fd, msg := gitFileDiffFromHost(res, req.entry, err)
 		var fullTexts map[string]gitSectionFullText
 		if msg == "" {
-			fullTexts = loadGitFullSectionTexts(ctx, req.repo, req, fd, git.Diff{})
+			fullTexts = loadGitFullSectionTexts(ctx, repoDir, req, fd, git.Diff{})
 		}
 		a.submit(func() {
 			a.git.diffBusy = false
