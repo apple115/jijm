@@ -33,6 +33,10 @@ struct ChatView: View {
     @State private var attachmentError: String?
     @State private var nextAttachmentNumber = 1
     @State private var photoPickerItems: [PhotosPickerItem] = []
+    @State private var photoCardHeight: CGFloat = 0
+    @State private var photoBottomInset: CGFloat = 0
+    @State private var photoLibrary = ComposerPhotoLibrary()
+    @State private var preparingPhotoIDs: Set<String> = []
     /// Expansion is per message, so one tool row never opens another.
     @State private var expandedTools: Set<String> = []
     /// A folded run is keyed by its first tool id. Groups stay collapsed
@@ -105,6 +109,19 @@ struct ChatView: View {
 
     private var canAttach: Bool {
         attachmentCount < ComposerImage.maxCount
+    }
+
+    private var attachedPhotoIDs: Set<String> {
+        Set(attachments.compactMap(\.assetID))
+    }
+
+    /// The home-indicator inset the photo card takes out of its detents. The
+    /// card is laid out inside the safe area, so a reader there reports zero;
+    /// ask the window the chat is showing in.
+    private static var windowBottomInset: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return scene?.keyWindow?.safeAreaInsets.bottom ?? 0
     }
 
     var body: some View {
@@ -289,6 +306,11 @@ struct ChatView: View {
         .frame(maxWidth: columnWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
+        .onAppear {
+            if photoBottomInset == 0 {
+                photoBottomInset = Self.windowBottomInset
+            }
+        }
         .jijmObserveKeyboard(isVisible: $keyboardVisible)
         .jijmInteractiveBack(isEnabled: activePicker == nil && viewerImage == nil)
         .navigationBarTitleDisplayMode(.inline)
@@ -391,6 +413,9 @@ struct ChatView: View {
             photoPickerItems = []
             Task { await addPickedPhotos(picked) }
         }
+        .onChange(of: composerFocused) { _, focused in
+            if focused { closePhotoCard() }
+        }
         .onChange(of: model.connection.isReady) { _, ready in
             if !ready { activePicker = nil }
         }
@@ -400,6 +425,7 @@ struct ChatView: View {
         .onChange(of: chatID) { _, _ in
             dictation.cancel()
             viewerImage = nil
+            closePhotoCard()
         }
         .sheet(isPresented: $showBtwSheet, onDismiss: { btwReference = nil }) {
             ChatBtwSheet(chatID: chatID, reference: btwReference)
@@ -1178,8 +1204,6 @@ struct ChatView: View {
 
             HStack(alignment: .bottom, spacing: 7) {
                 Menu {
-                    Button("照片", systemImage: "photo") { showPhotoPicker = true }
-                        .disabled(!canAttach || dictation.isActive)
                     Button("文件", systemImage: "doc") { showAttachmentFiles = true }
                         .disabled(!canAttach || dictation.isActive)
                     if UIPasteboard.general.hasImages {
@@ -1203,13 +1227,21 @@ struct ChatView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 17))
+                        .rotationEffect(.degrees(photoCardHeight > 0 ? 45 : 0))
                         .frame(width: 36, height: 36)
                         .jijmThreadChromeSurface(in: Circle(), interactive: true)
                         .frame(width: 44, height: 44)
+                } primaryAction: {
+                    if photoCardHeight > 0 {
+                        closePhotoCard()
+                    } else {
+                        openPhotoCard()
+                    }
                 }
                 .foregroundStyle(Theme.text)
+                .animation(.snappy(duration: 0.24), value: photoCardHeight > 0)
                 .accessibilityIdentifier("chat.composer.attach")
-                .accessibilityLabel("附件与配置")
+                .accessibilityLabel("照片与更多")
 
                 HStack(alignment: .bottom, spacing: 0) {
                     ComposerTextView(
@@ -1253,13 +1285,28 @@ struct ChatView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 7)
             .jijmGlassGroup()
+
+            ComposerPhotoCardView(
+                height: $photoCardHeight,
+                geometry: ComposerPhotoCardGeometry(bottomInset: photoBottomInset),
+                library: photoLibrary,
+                attachedIDs: attachedPhotoIDs,
+                preparingIDs: preparingPhotoIDs,
+                canAddMore: canAttach,
+                onTapItem: togglePhotoItem,
+                onOpenAll: { showPhotoPicker = true }
+            )
         }
         .padding(.top, 5)
         .background {
             if #available(iOS 26.0, *), sizeClass == .compact {
                 EmptyView()
             } else {
-                Rectangle().fill(.ultraThinMaterial).opacity(0.44).allowsHitTesting(false)
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .opacity(photoCardHeight > 0 ? 0 : 0.44)
+                    .animation(.easeOut(duration: 0.25), value: photoCardHeight > 0)
+                    .allowsHitTesting(false)
             }
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoPickerItems,
@@ -1334,6 +1381,48 @@ struct ChatView: View {
         }
     }
 
+    // MARK: - Photo card
+
+    private func openPhotoCard() {
+        guard !dictation.isActive else { return }
+        composerFocused = false
+        KeyboardDismiss.resign()
+        Task { await photoLibrary.loadIfNeeded() }
+        withAnimation(.snappy(duration: 0.3)) {
+            photoCardHeight = ComposerPhotoCardGeometry(bottomInset: photoBottomInset).compactHeight
+        }
+    }
+
+    private func closePhotoCard() {
+        guard photoCardHeight > 0 else { return }
+        withAnimation(.snappy(duration: 0.3)) {
+            photoCardHeight = 0
+        }
+    }
+
+    /// A tap on a recent picture attaches it — the same path as a picked or
+    /// pasted image — and a tap on an attached one takes it back out.
+    private func togglePhotoItem(_ item: ComposerPhotoItem) {
+        if let attachment = attachments.first(where: { $0.assetID == item.id }) {
+            removeAttachment(attachment.id)
+            return
+        }
+        guard !preparingPhotoIDs.contains(item.id) else { return }
+        guard canAttach, !dictation.isActive else {
+            if !canAttach { attachmentError = "最多只能添加 4 张图片" }
+            return
+        }
+        preparingPhotoIDs.insert(item.id)
+        Task {
+            defer { preparingPhotoIDs.remove(item.id) }
+            guard let data = await photoLibrary.imageData(for: item.id) else {
+                attachmentError = "无法读取这张照片"
+                return
+            }
+            await addImageData(data, assetID: item.id)
+        }
+    }
+
     private func addPickedPhotos(_ items: [PhotosPickerItem]) async {
         attachmentError = nil
         for item in items {
@@ -1354,7 +1443,7 @@ struct ChatView: View {
             attachmentError = "无法读取所选图片"
             return
         }
-        await addImageData(data)
+        await addImageData(data, assetID: item.itemIdentifier)
     }
 
     /// Paste delivers raw bytes instead of a `PhotosPickerItem`. Each one
@@ -1376,7 +1465,7 @@ struct ChatView: View {
 
     /// Compresses one picture off the main actor and appends it when the
     /// remaining send budget still covers the result.
-    private func addImageData(_ data: Data) async {
+    private func addImageData(_ data: Data, assetID: String? = nil) async {
         let used = attachments.reduce(0) { $0 + $1.data.count }
         let budget = ComposerImage.maxTotalBytes - used
         guard budget > 0 else {
@@ -1409,7 +1498,8 @@ struct ChatView: View {
         attachments.append(ComposerImage.Attachment(
             id: UUID().uuidString,
             name: ComposerImage.displayName(nextAttachmentNumber),
-            data: prepared.data
+            data: prepared.data,
+            assetID: assetID
         ))
         nextAttachmentNumber += 1
     }
@@ -1527,10 +1617,11 @@ struct ChatView: View {
         // A pick still being compressed must not be silently dropped from a
         // text send; keep the draft and say why.
         guard !isSending, !dictation.isActive else { return }
-        guard preparingCount == 0 else {
+        guard preparingCount == 0, preparingPhotoIDs.isEmpty else {
             attachmentError = "图片还在处理中"
             return
         }
+        closePhotoCard()
         let text = draft
         let images = attachments.map {
             ChatImageUpload(name: $0.name, mediaType: ComposerImage.mediaType, data: $0.data)

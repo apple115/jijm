@@ -45,6 +45,10 @@ enum ComposerImage {
         let id: String
         let name: String
         let data: Data
+        /// The photo-library asset this picture came from, when it has one.
+        /// The photo card checks the tiles that are already attached and
+        /// removes them by the same identity.
+        var assetID: String? = nil
     }
 
     static func displayName(_ number: Int) -> String {

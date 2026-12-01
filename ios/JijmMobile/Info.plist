@@ -44,6 +44,8 @@
 	<string>jijm 连接同一局域网内的 Mac，用来读取聊天、运行状态和终端输出。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>在聊天里使用麦克风进行语音输入。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>在聊天里选择最近的照片和截图发送给编排器。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>使用 Apple 语音识别，把你说的话转成聊天草稿。</string>
 	<key>UIApplicationSceneManifest</key>
