@@ -594,18 +594,6 @@ func (a *App) workbenchGitInlineCommitBox(c *ui.Context) {
 			}
 			ui.Text(c, status).FontSize(textSize(textInterface, -1.5)).
 				TextColor(t.TextMuted).SingleLine().Grow(1)
-			if len(staged) == 0 && len(a.git.data.Status.Entries) > 0 {
-				stageAll := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(4).Center().
-					Label("inline stage all").Children(func() {
-					ui.Text(c, "全部暂存").FontSize(textSize(textInterface, -2)).TextColor(t.Text)
-				})
-				if stageAll.Hovered() {
-					stageAll.Background(t.SurfaceHover)
-				}
-				if stageAll.Clicked() && !busy {
-					a.stageAllGit()
-				}
-			}
 		})
 		ui.Row(c).FillWidth().Height(30).Padding(0, 8).AlignItems(ui.Center).
 			Radius(6).BorderWidth(0.5).BorderColor(t.Border).Background(t.Background).
