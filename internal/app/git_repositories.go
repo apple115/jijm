@@ -92,7 +92,7 @@ func (a *App) ensureGitRepositories(force bool) {
 func (a *App) applyGitRepositories(seq int, base gitRequest, result gitDiscovery) {
 	r := &a.git.repositories
 	current, ok := a.gitBaseTarget()
-	if !a.git.open || seq != r.seq || !ok || !sameGitBase(current, base) {
+	if seq != r.seq || !ok || !sameGitBase(current, base) || (!a.git.open && !a.workbenchShell) {
 		return
 	}
 	r.paths, r.limited, r.err, r.loading = result.paths, result.limited, result.err, false
@@ -121,6 +121,59 @@ func (a *App) resetGitRepositories() {
 		r.cancel()
 	}
 	*r = gitRepositories{seq: r.seq + 1}
+}
+
+func (a *App) gitRailRepositories() []string {
+	r := &a.git.repositories
+	if a.chatIsRemote(a.active()) {
+		target, ok := a.remoteGitPanelTarget()
+		if !ok || !a.git.remote.online || a.git.remote.target != target ||
+			r.base.runID != remoteGitRunID(target) || r.base.on != target.host {
+			return nil
+		}
+	} else {
+		base, ok := a.gitBaseTarget()
+		if !ok || !sameGitBase(r.base, base) {
+			return nil
+		}
+	}
+	if len(r.paths) <= 1 {
+		return nil
+	}
+	return r.paths
+}
+
+func (a *App) ensureRailGitRepositories() {
+	if !a.workbenchShell {
+		return
+	}
+	if !a.chatIsRemote(a.active()) {
+		a.ensureGitRepositories(false)
+		return
+	}
+	target, ok := a.remoteGitPanelTarget()
+	if !ok {
+		return
+	}
+	if !a.git.remote.known || a.git.remote.target != target {
+		a.resetRemoteGitData()
+		a.resetRemoteGitRepositories()
+	}
+	a.git.remote.target = target
+	a.git.remote.known = true
+	a.git.remote.online = target.link.State() == remoteChatOnline
+	if !a.git.remote.online {
+		if a.git.remote.reposLoaded || a.git.remote.reposBusy || len(a.git.repositories.paths) > 0 {
+			a.resetRemoteGitRepositories()
+		}
+		a.git.remote.started = false
+		a.git.remote.loaded = false
+		return
+	}
+	if a.git.remote.reposLoaded {
+		return
+	}
+	a.startRemoteGitReposLoad()
 }
 
 func (a *App) selectGitRepository(path string) {

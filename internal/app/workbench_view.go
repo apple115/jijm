@@ -199,8 +199,7 @@ func (a *App) workbenchRailNav(c *ui.Context) {
 		botDot, true, func() { a.setWorkbenchPage(pageBot) })
 	a.workbenchRailRow(c, "rail chat", iconChat, "Chat", len(a.workbenchChats()),
 		a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
-	a.workbenchRailRow(c, "rail git", iconGit, "Git", len(a.git.data.Status.Entries),
-		a.workbenchPage == pageGit, false, true, func() { a.setWorkbenchPage(pageGit) })
+	a.workbenchGitRail(c)
 	a.workbenchTerminalRailRow(c)
 	if len(a.terminals.items) > 0 {
 		ui.Column(c).Padding(2, 0, 2, 8).Gap(1).Label("rail terminals").Children(func() {
@@ -247,6 +246,132 @@ func (a *App) workbenchRailRow(c *ui.Context, label string, ic *ui.SVG, text str
 	if b.Clicked() && !active {
 		fn()
 	}
+}
+
+func (a *App) workbenchGitRail(c *ui.Context) {
+	a.ensureRailGitRepositories()
+	repos := a.gitRailRepositories()
+	multiple := len(repos) > 1
+	folded := multiple && a.gitRailFolded()
+	a.workbenchGitRailRow(c, multiple, folded)
+	if !multiple || folded {
+		return
+	}
+	for _, path := range repos {
+		a.workbenchGitRepoRailRow(c, path)
+	}
+}
+
+func (a *App) workbenchGitRailRow(c *ui.Context, multiple, folded bool) {
+	t := c.Theme()
+	active := a.workbenchPage == pageGit
+	color := t.TextMuted
+	weight := 400
+	if active {
+		color, weight = t.Text, 600
+	}
+	row := ui.Row(c).Label("rail git row").FillWidth().Height(30).Radius(6).
+		AlignItems(ui.Center).Gap(2)
+	if active {
+		row.Background(t.SurfacePressed)
+	}
+	row.Children(func() {
+		b := ui.ButtonBase(c).Label("rail git").Grow(1).Height(30).Radius(6).
+			Padding(0, 8).Gap(9).AlignItems(ui.Center)
+		b.Children(func() {
+			ui.Icon(c, iconGit).FontSize(16).TextColor(color).Shrink(0)
+			ui.Text(c, "Git").FontSize(textSize(textInterface, 0)).FontWeight(weight).
+				TextColor(color).SingleLine().Grow(1).MinWidth(0)
+			if count := len(a.git.data.Status.Entries); count > 0 {
+				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(textSize(textCode, -1)).
+					TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+			}
+			if !multiple {
+				ui.Icon(c, iconChevronRight).FontSize(9).TextColor(inkTertiaryColor(t)).Shrink(0)
+			}
+		})
+		if b.Hovered() && !active {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() && !active {
+			a.setWorkbenchPage(pageGit)
+		}
+		if !multiple {
+			return
+		}
+		fold := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().Label("rail git fold").
+			Tooltip("展开或收起仓库列表")
+		fold.Children(func() {
+			icon := iconChevronRight
+			if !folded {
+				icon = iconChevronDown
+			}
+			ui.Icon(c, icon).FontSize(9).TextColor(inkTertiaryColor(t))
+		})
+		if fold.Hovered() {
+			fold.Background(t.SurfaceHover)
+		}
+		if fold.Clicked() {
+			a.toggleGitRailFold()
+		}
+	})
+}
+
+func (a *App) workbenchGitRepoRailRow(c *ui.Context, path string) {
+	t := c.Theme()
+	active := a.workbenchPage == pageGit && a.git.repositories.selected == path
+	color := t.TextMuted
+	weight := 400
+	if active {
+		color, weight = t.Text, 600
+	}
+	b := ui.ButtonBase(c).Label("rail repo "+path).FillWidth().Height(26).Radius(6).
+		Padding(0, 8, 0, 26).Gap(7).AlignItems(ui.Center).Tooltip(path)
+	b.Children(func() {
+		ui.Icon(c, iconFolder).FontSize(13).TextColor(color).Shrink(0)
+		ui.Text(c, gitRailRepoLabel(a.git.repositories.base.cwd, path)).
+			FontSize(textSize(textInterface, -0.5)).FontWeight(weight).
+			TextColor(color).SingleLine().Grow(1).MinWidth(0)
+	})
+	switch {
+	case active:
+		b.Background(sidebarSelectedFill(t))
+	case b.Hovered():
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.selectGitRepository(path)
+		a.setWorkbenchPage(pageGit)
+	}
+}
+
+func gitRailRepoLabel(root, path string) string {
+	if rel, err := filepath.Rel(root, path); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	return filepath.Base(path)
+}
+
+func (a *App) gitRailFolded() bool {
+	return a.git.railFolded[gitRailFoldKey(a)]
+}
+
+func (a *App) toggleGitRailFold() {
+	key := gitRailFoldKey(a)
+	if key == "" {
+		return
+	}
+	if a.git.railFolded == nil {
+		a.git.railFolded = map[string]bool{}
+	}
+	a.git.railFolded[key] = !a.git.railFolded[key]
+}
+
+func gitRailFoldKey(a *App) string {
+	if a.selectedProjectID != "" {
+		return a.selectedProjectID
+	}
+	return a.git.repositories.base.runID
 }
 
 func (a *App) workbenchTerminalRailRow(c *ui.Context) {

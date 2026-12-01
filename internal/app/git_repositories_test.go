@@ -178,6 +178,19 @@ func TestGitDiscoveryDropsStaleAndClosedResults(t *testing.T) {
 	}
 }
 
+func TestGitDiscoveryReachesTheWorkbenchRailWhileClosed(t *testing.T) {
+	a := gitAppWithEntries()
+	a.workbenchShell = true
+	gitFixtureProject(a)
+	base, _ := a.gitBaseTarget()
+	a.git.open = false
+	a.git.repositories = gitRepositories{base: base, seq: 2}
+	a.applyGitRepositories(2, base, gitDiscovery{paths: []string{base.cwd, base.cwd + "/nested"}})
+	if len(a.git.repositories.paths) != 2 || a.git.repositories.selected != base.cwd {
+		t.Fatalf("repositories = %+v", a.git.repositories)
+	}
+}
+
 func TestGitWorktreeSwitchInvalidatesDiffAndLog(t *testing.T) {
 	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "same.go"})
 	gitFixtureProject(a)

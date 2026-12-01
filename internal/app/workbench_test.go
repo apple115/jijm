@@ -134,6 +134,96 @@ func TestWorkbenchChatRowDotTurnsGreenForAHostRun(t *testing.T) {
 	}
 }
 
+func TestWorkbenchRailGitListsRepositoriesAndFolds(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	base, ok := a.gitBaseTarget()
+	if !ok {
+		t.Fatal("no git base")
+	}
+	a.git.repositories = gitRepositories{
+		base:     base,
+		paths:    []string{base.cwd, base.cwd + "/nested"},
+		selected: base.cwd,
+	}
+	tt.Frame()
+	child := "rail repo " + base.cwd + "/nested"
+	if _, ok := tt.Find(child); !ok {
+		t.Fatalf("the rail does not list the project's repositories: %q", tt.Texts())
+	}
+	if err := tt.Click(child); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageGit || a.git.repositories.selected != base.cwd+"/nested" {
+		t.Fatalf("page = %v repository = %q", a.workbenchPage, a.git.repositories.selected)
+	}
+
+	if err := tt.Click("rail git fold"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find(child); ok {
+		t.Fatalf("the folded group still lists its repositories: %q", tt.Texts())
+	}
+	if err := tt.Click("rail git fold"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find(child); !ok {
+		t.Fatalf("the unfolded group lost its repositories: %q", tt.Texts())
+	}
+}
+
+func TestWorkbenchRailGitSingleRepositoryHasNoFold(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	base, ok := a.gitBaseTarget()
+	if !ok {
+		t.Fatal("no git base")
+	}
+	a.git.repositories = gitRepositories{base: base, paths: []string{base.cwd}, selected: base.cwd}
+	tt.Frame()
+	if _, ok := tt.Find("rail git fold"); ok {
+		t.Fatalf("the rail offers a repository fold for one repository: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("rail repo " + base.cwd); ok {
+		t.Fatalf("the rail lists a single repository as a child: %q", tt.Texts())
+	}
+	if err := tt.Click("rail git"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageGit {
+		t.Fatalf("page = %v, want git", a.workbenchPage)
+	}
+}
+
+func TestWorkbenchRailGitListsRemoteRepositories(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	chat := a.active()
+	chat.meta.HostID = "host-1"
+	a.remoteChats = map[string]*remoteChatLink{"host-1": {
+		app: a, chatID: chat.meta.ID, state: remoteChatOnline,
+	}}
+	target, ok := a.remoteGitPanelTarget()
+	if !ok {
+		t.Fatal("no remote target")
+	}
+	a.git.remote = remoteGitPanel{target: target, known: true, online: true, reposLoaded: true}
+	base := gitRequest{runID: remoteGitRunID(target), on: target.host, cwd: "/host/proj"}
+	a.git.repositories = gitRepositories{
+		base:     base,
+		paths:    []string{"/host/proj", "/host/proj/apps/api"},
+		selected: "/host/proj",
+	}
+	tt.Frame()
+	if _, ok := tt.Find("rail repo /host/proj/apps/api"); !ok {
+		t.Fatalf("the rail does not list the host's repositories: %q", tt.Texts())
+	}
+	if !tt.HasText("apps/api") {
+		t.Fatalf("the child is not named by its path under the project: %q", tt.Texts())
+	}
+}
+
 func TestWorkbenchRailSwitchesPages(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	tt.Frame()
@@ -475,6 +565,7 @@ func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
 		t.Fatalf("the base under the surface = %v, want the rail color %s", px, workbenchCanvas)
 	}
 }
+
 func TestWorkbenchChatRowContextMenuDeletes(t *testing.T) {
 	a := New("")
 	a.deleteDwell = 0

@@ -146,7 +146,8 @@ type gitPanelState struct {
 	// folds is the whole-tree diff's unfolded sections, keyed by section
 	// label. A marked section starts closed, so opening one is the only
 	// state worth remembering.
-	folds map[string]bool
+	folds      map[string]bool
+	railFolded map[string]bool
 
 	gitPanelViewState
 

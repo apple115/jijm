@@ -130,6 +130,33 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		saveShot(t, filepath.Join(dir, "git.png"), tt)
 	})
 
+	t.Run("git repositories in the rail", func(t *testing.T) {
+		a := gitWideFixture()
+		a.workbenchShell = true
+		a.workbenchPage = pageGit
+		a.sidebarWidth = workbenchRailWidth
+		tt := ui.NewTester(a.View, 1512, 960)
+		tt.SetScale(shotScale)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		if _, ok := tt.Find("rail repo /workspace/services/api"); !ok {
+			t.Fatalf("the rail does not list the project's repositories: %q", tt.Texts())
+		}
+		saveShot(t, filepath.Join(dir, "git-repos-expanded.png"), tt)
+		saveShotCrop(t, filepath.Join(dir, "git-repos-rail.png"), tt,
+			image.Rect(0, 0, int(workbenchRailWidth)*shotScale, 430*shotScale))
+		if err := tt.Click("rail git fold"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if _, ok := tt.Find("rail repo /workspace/services/api"); ok {
+			t.Fatalf("the folded rail still lists repositories: %q", tt.Texts())
+		}
+		saveShotCrop(t, filepath.Join(dir, "git-repos-rail-folded.png"), tt,
+			image.Rect(0, 0, int(workbenchRailWidth)*shotScale, 430*shotScale))
+	})
+
 	t.Run("files", func(t *testing.T) {
 		a := filesWorkspaceFixture()
 		a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/srv/workspace"}}
