@@ -331,6 +331,9 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState) {
 		if _, lost := chatOrchAlert(chat); lost {
 			dot = t.Danger
 		}
+		if activity == chatRowIdle && a.remoteChatWorking(chat) {
+			dot = t.Success
+		}
 		ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0).
 			Label("chat status " + chat.meta.ID)
 		title := sidebarChatTitle(chat.meta.Title)

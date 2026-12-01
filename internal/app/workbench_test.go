@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/memory"
+	"jijm/internal/remote"
 )
 
 func workbenchFixture(t *testing.T) (*App, *ui.Tester) {
@@ -111,6 +112,25 @@ func TestWorkbenchChatRowKeepsItsStatusDot(t *testing.T) {
 	}
 	if working != idle {
 		t.Fatalf("the status dot moved when the chat started working: %+v -> %+v", idle, working)
+	}
+}
+
+func TestWorkbenchChatRowDotTurnsGreenForAHostRun(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	chat := a.active()
+	chat.meta.HostID = "host-1"
+	a.remoteChats = map[string]*remoteChatLink{"host-1": {
+		app: a, state: remoteChatOnline, chatID: "watched-elsewhere",
+		hostChats: map[string]remote.ChatSummary{chat.meta.ID: {Status: "running"}},
+	}}
+	tt.Frame()
+	dot, ok := tt.Find("chat status " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the host chat row has no status dot: %q", tt.Texts())
+	}
+	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
+	if !sidebarSameColor(px, ui.Hex(jadeApple)) {
+		t.Fatalf("host run dot = %v, want %v", px, ui.Hex(jadeApple))
 	}
 }
 
