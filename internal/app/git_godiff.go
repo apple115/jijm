@@ -803,7 +803,8 @@ func resolveGitTopLevel(ctx context.Context, dir string) string {
 // editor.DiffState can collapse unchanged lines into clickable expand-up /
 // expand-down separators (just like godiff).
 func loadGitFullSectionTexts(ctx context.Context, repoDir string, req gitDiffRequest, fd git.FileDiff, d git.Diff) map[string]gitSectionFullText {
-	if strings.TrimSpace(req.on) != "" {
+	on := strings.TrimSpace(req.on)
+	if (on != "" && on != "local") || strings.HasPrefix(req.runID, "remote:") {
 		return nil
 	}
 	repoDir = resolveGitTopLevel(ctx, repoDir)

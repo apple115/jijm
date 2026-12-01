@@ -1740,6 +1740,13 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 					a.gitDiffFoldControl(c, section, open)
 				}
 				label, mono := gitSectionLabel(section, title)
+				if a.workbenchPage == pageGit {
+					if title != "" && len(a.git.sections) == 1 && !section.truncated {
+						label = ""
+					} else if idx := strings.Index(label, " · "); idx >= 0 {
+						label = label[:idx]
+					}
+				}
 				text := ui.Text(c, label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 					SingleLine().Grow(1).MinWidth(0)
 				if mono {
