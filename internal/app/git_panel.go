@@ -284,6 +284,7 @@ type gitPanelState struct {
 	fileFilter          string
 	fileFilterOpen      bool
 	historyFilter       string
+	historyFilterOpen   bool
 	diffFindOpen        bool
 	diffFindQuery       string
 	comments            []gitReviewComment

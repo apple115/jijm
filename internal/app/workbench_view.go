@@ -738,16 +738,22 @@ func (a *App) workbenchGitHistory(c *ui.Context) {
 		ui.Text(c, "没有历史").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Padding(10, 12)
 		return
 	}
-	ui.Row(c).FillWidth().Height(34).Padding(4, 10).Gap(6).AlignItems(ui.Center).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).Grow(1).MinWidth(0).Height(24).Padding(0, 7).Gap(5).AlignItems(ui.Center).
-			Radius(5).Background(t.SurfaceHover).Children(func() {
-			ui.Icon(c, iconSearch).FontSize(11).TextColor(inkTertiaryColor(t)).Shrink(0)
-			ui.TextInputBase(c, &a.git.historyFilter).Grow(1).MinWidth(0).
-				FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).
-				Placeholder("搜索提交…").Label("git history filter")
+	if a.git.historyFilterOpen || a.git.historyFilter != "" {
+		ui.Row(c).FillWidth().Height(34).Padding(4, 10).Gap(6).AlignItems(ui.Center).
+			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).Height(24).Padding(0, 7).Gap(5).AlignItems(ui.Center).
+				Radius(5).Background(t.SurfaceHover).Children(func() {
+				ui.Icon(c, iconSearch).FontSize(11).TextColor(inkTertiaryColor(t)).Shrink(0)
+				ui.TextInputBase(c, &a.git.historyFilter).Grow(1).MinWidth(0).
+					FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).
+					Placeholder("搜索提交 (⌘P)").Label("git history filter").AutoFocus()
+			})
+			gitRowAction(c, iconEsc, "close history filter", "关闭搜索", false, func() {
+				a.git.historyFilter = ""
+				a.git.historyFilterOpen = false
+			})
 		})
-	})
+	}
 	commits := a.filteredGitCommits(allCommits)
 	if len(commits) == 0 {
 		ui.Text(c, "没有匹配的提交").FontSize(textSize(textInterface, -1)).

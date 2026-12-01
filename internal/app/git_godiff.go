@@ -442,6 +442,10 @@ func (a *App) workbenchGitShortcuts(c *ui.Context) {
 		a.git.diffFindOpen = !a.git.diffFindOpen
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyP, func() {
+		if a.git.historyTab {
+			a.git.historyFilterOpen = !a.git.historyFilterOpen
+			return
+		}
 		a.git.fileFilterOpen = !a.git.fileFilterOpen
 	})
 	c.OnWindowShortcut(ui.Alt, ui.KeyZ, func() {
@@ -506,22 +510,38 @@ func (a *App) workbenchGitChangesPane(c *ui.Context) {
 	filtered := a.filteredGitEntries(entries)
 
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		// Filter + bulk staging bar
-		ui.Row(c).FillWidth().Height(34).Padding(4, 10).Gap(6).AlignItems(ui.Center).
-			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Height(24).Padding(0, 7).Gap(5).AlignItems(ui.Center).
-				Radius(5).Background(t.SurfaceHover).Children(func() {
-				ui.Icon(c, iconSearch).FontSize(11).TextColor(inkTertiaryColor(t)).Shrink(0)
-				ui.TextInputBase(c, &a.git.fileFilter).Grow(1).MinWidth(0).
-					FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).
-					Placeholder("筛选文件 (⌘P)").Label("git file filter")
+		// Optional file filter bar (toggled via ⌘P or search icon)
+		if a.git.fileFilterOpen || a.git.fileFilter != "" {
+			ui.Row(c).FillWidth().Height(34).Padding(4, 10).Gap(6).AlignItems(ui.Center).
+				BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+				ui.Row(c).Grow(1).MinWidth(0).Height(24).Padding(0, 7).Gap(5).AlignItems(ui.Center).
+					Radius(5).Background(t.SurfaceHover).Children(func() {
+					ui.Icon(c, iconSearch).FontSize(11).TextColor(inkTertiaryColor(t)).Shrink(0)
+					ui.TextInputBase(c, &a.git.fileFilter).Grow(1).MinWidth(0).
+						FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).
+						Placeholder("筛选文件 (⌘P)").Label("git file filter").AutoFocus()
+				})
+				gitRowAction(c, iconEsc, "close file filter", "关闭筛选", false, func() {
+					a.git.fileFilter = ""
+					a.git.fileFilterOpen = false
+				})
 			})
-			if a.gitCanWrite() && len(entries) > 0 {
-				busy := a.git.write.busy || a.git.branchSwitching
+		}
+
+		// Compact bulk staging + filter toggle bar
+		if a.gitCanWrite() && len(entries) > 0 {
+			busy := a.git.write.busy || a.git.branchSwitching
+			ui.Row(c).FillWidth().Height(28).Padding(0, 10).Gap(4).AlignItems(ui.Center).
+				BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+				ui.Text(c, fmt.Sprintf("%d 个变更", len(entries))).FontSize(textSize(textInterface, -1.5)).
+					TextColor(t.TextMuted).SingleLine().Grow(1)
+				gitRowAction(c, iconSearch, "toggle file filter", "筛选文件 (⌘P)", false, func() {
+					a.git.fileFilterOpen = !a.git.fileFilterOpen
+				})
 				gitRowAction(c, iconPlus, "stage all", "全部暂存", busy, a.stageAllGit)
 				gitRowAction(c, iconMinus, "unstage all", "全部取消暂存", busy, a.unstageAllGit)
-			}
-		})
+			})
+		}
 
 		if len(entries) == 0 {
 			ui.Column(c).FillWidth().Grow(1).Center().Gap(4).Padding(16).Children(func() {
