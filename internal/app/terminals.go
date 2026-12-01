@@ -730,6 +730,9 @@ func (a *App) terminalHostOptions() []terminalHostOption {
 	}
 	if a.remoteHosts != nil {
 		for _, rec := range a.remoteHosts.registry.list() {
+			if rec.Local {
+				continue
+			}
 			label := strings.TrimSpace(rec.Name)
 			if label == "" {
 				label = rec.HostID
