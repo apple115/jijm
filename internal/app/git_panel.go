@@ -291,7 +291,6 @@ type gitPanelState struct {
 	commentDraft        *gitCommentDraft
 	activeHunk          int
 	inlineCommitSubject string
-	inlineCommitBody    string
 }
 
 // toggleGitPanel opens or closes the inspector. Opening returns to the

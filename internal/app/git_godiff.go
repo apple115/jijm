@@ -391,13 +391,9 @@ func (a *App) filteredGitCommits(commits []git.Commit) []git.Commit {
 }
 
 func (a *App) submitInlineGitCommit() {
-	subject := strings.TrimSpace(a.git.inlineCommitSubject)
-	if subject == "" || len(a.stagedGitEntries()) == 0 {
+	msg := strings.TrimSpace(a.git.inlineCommitSubject)
+	if msg == "" || len(a.stagedGitEntries()) == 0 {
 		return
-	}
-	msg := subject
-	if body := strings.TrimSpace(a.git.inlineCommitBody); body != "" {
-		msg = subject + "\n\n" + body
 	}
 	a.runGitWrite(host.WriteOp{Kind: host.WriteCommit, Message: msg},
 		func(ctx context.Context, repo *git.Repo) error {
@@ -405,7 +401,6 @@ func (a *App) submitInlineGitCommit() {
 		}, true, func(errText string) {
 			if errText == "" {
 				a.git.inlineCommitSubject = ""
-				a.git.inlineCommitBody = ""
 			}
 		})
 }
@@ -612,22 +607,15 @@ func (a *App) workbenchGitInlineCommitBox(c *ui.Context) {
 				}
 			}
 		})
-		ui.Row(c).FillWidth().Height(28).Padding(0, 8).AlignItems(ui.Center).
+		ui.Row(c).FillWidth().Height(30).Padding(0, 8).AlignItems(ui.Center).
 			Radius(6).BorderWidth(0.5).BorderColor(t.Border).Background(t.Background).
 			Children(func() {
 				in := ui.TextInputBase(c, &a.git.inlineCommitSubject).Grow(1).MinWidth(0).
 					FontSize(textSize(textInterface, -0.5)).TextColor(t.Text).
-					Placeholder("提交摘要…").Label("inline commit subject")
+					Placeholder("提交信息…").Label("inline commit message")
 				if in.Submitted() && canCommit {
 					a.submitInlineGitCommit()
 				}
-			})
-		ui.Row(c).FillWidth().Height(26).Padding(0, 8).AlignItems(ui.Center).
-			Radius(6).BorderWidth(0.5).BorderColor(t.Border).Background(t.Background).
-			Children(func() {
-				ui.TextInputBase(c, &a.git.inlineCommitBody).Grow(1).MinWidth(0).
-					FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).
-					Placeholder("详细说明（可选）…").Label("inline commit body")
 			})
 		btn := ui.ButtonBase(c).FillWidth().Height(28).Radius(6).Center().
 			Label("inline commit submit").Tooltip("提交已暂存的改动")
