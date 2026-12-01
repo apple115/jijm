@@ -376,7 +376,7 @@ func (a *App) syncGitPanel() {
 // loadGit starts or queues one load for the current selection. Only one
 // request is in flight; a newer selection replaces the queued one.
 func (a *App) loadGit() {
-	if !a.git.open {
+	if !a.git.open && !a.workbenchShell {
 		return
 	}
 	// A remote chat's repository lives on its host; this machine must not
@@ -386,8 +386,10 @@ func (a *App) loadGit() {
 		return
 	}
 	a.ensureGitRepositories(false)
-	a.syncGitReview()
-	a.checkGitReview()
+	if a.git.open {
+		a.syncGitReview()
+		a.checkGitReview()
+	}
 	a.git.seq++
 	// A refresh of the same target keeps its data on screen while the new
 	// read runs; another target must not show the previous repository.
@@ -467,7 +469,7 @@ func (a *App) loadGit() {
 // implementation behind host.Git differs. It never holds a ui.Element; the
 // result comes back as plain data through submit.
 func (a *App) startGitLoad() {
-	if !a.git.open || a.git.busy {
+	if (!a.git.open && !a.workbenchShell) || a.git.busy {
 		return
 	}
 	req := a.git.req
@@ -525,6 +527,9 @@ func (a *App) applyGitResult(seq int, data gitData) {
 	a.git.loading = false
 	if a.chatIsRemote(a.active()) {
 		a.git.remote.loaded = true
+	}
+	if !a.git.open {
+		return
 	}
 	if a.git.selectedCommit.Hash != "" {
 		// A refresh reads the commit patch again, as it does a file's.

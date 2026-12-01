@@ -296,6 +296,17 @@ func (a *App) workbenchGitRailRow(c *ui.Context, multiple, folded bool) {
 		if b.Clicked() && !active {
 			a.setWorkbenchPage(pageGit)
 		}
+		refresh := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().Label("rail git refresh").
+			Tooltip("刷新 Git")
+		refresh.Children(func() {
+			ui.Icon(c, iconRefresh).FontSize(12).TextColor(t.TextMuted)
+		})
+		if refresh.Hovered() {
+			refresh.Background(t.SurfaceHover)
+		}
+		if refresh.Clicked() {
+			a.refreshGitPanel()
+		}
 		if !multiple {
 			return
 		}

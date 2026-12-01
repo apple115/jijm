@@ -72,11 +72,12 @@ func (a *App) remoteGitPanelTarget() (remotePanelTarget, bool) {
 	return remotePanelTarget{link: l, chatID: c.meta.ID, projectID: projectID, host: remoteHostName(c)}, true
 }
 
-// remoteGitRunID is the panel request's target id for one remote chat. The
-// local loader compares it like a run id, so a refresh of the same remote
-// chat keeps its data on screen while another chat starts clean.
 func remoteGitRunID(target remotePanelTarget) string {
-	return "remote:" + target.chatID + "\x00" + target.projectID
+	return "remote:" + target.projectID
+}
+
+func sameRemoteGitTarget(a, b remotePanelTarget) bool {
+	return a.link == b.link && a.projectID == b.projectID
 }
 
 // loadRemoteGit starts or queues one host read for the active remote chat.
@@ -91,8 +92,7 @@ func (a *App) loadRemoteGit() {
 		a.dropRemoteGitData()
 		return
 	}
-	if !a.git.remote.known || a.git.remote.target != target {
-		// Another chat or project has nothing in common with this one.
+	if !a.git.remote.known || !sameRemoteGitTarget(a.git.remote.target, target) {
 		a.resetRemoteGitData()
 		a.resetRemoteGitRepositories()
 	}
@@ -203,7 +203,7 @@ func (a *App) startRemoteGitReposLoad() {
 		return
 	}
 	target, ok := a.remoteGitPanelTarget()
-	if !ok || target != a.git.remote.target || target.link.State() != remoteChatOnline {
+	if !ok || !sameRemoteGitTarget(target, a.git.remote.target) || target.link.State() != remoteChatOnline {
 		a.git.loading = false
 		return
 	}
@@ -242,7 +242,7 @@ func (a *App) applyRemoteGitReposResult(seq int, target remotePanelTarget, res h
 		return
 	}
 	current, ok := a.remoteGitPanelTarget()
-	if !ok || current != target || target.link.State() != remoteChatOnline {
+	if !ok || !sameRemoteGitTarget(current, target) || target.link.State() != remoteChatOnline {
 		a.git.remote.reposBusy = false
 		r.loading = false
 		a.git.loading = false
@@ -288,7 +288,7 @@ func (a *App) applyRemoteGitReposResult(seq int, target remotePanelTarget, res h
 	if r.selected == "" && len(r.paths) > 0 {
 		r.selected = r.paths[0]
 	}
-	if a.git.open {
+	if a.git.open || a.workbenchShell {
 		a.loadRemoteGit()
 	}
 }
@@ -333,7 +333,7 @@ func (a *App) syncRemoteGitPanel() {
 		return
 	}
 	online := target.link.State() == remoteChatOnline
-	same := a.git.remote.known && a.git.remote.target == target
+	same := a.git.remote.known && sameRemoteGitTarget(a.git.remote.target, target)
 	wasOnline := a.git.remote.known && a.git.remote.online
 	a.git.remote.target, a.git.remote.known, a.git.remote.online = target, true, online
 	if !online {

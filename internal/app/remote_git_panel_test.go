@@ -471,6 +471,65 @@ func TestRemoteGitPanelDropsReplyFromAnotherChat(t *testing.T) {
 	}
 }
 
+func TestRemoteGitRailKeepsRepositoriesAcrossChatsOfOneProject(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.workbenchShell = true
+		f.app.ensureRailGitRepositories()
+	})
+	f.waitGit("the host's repository list", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2
+	})
+
+	f.ui.do(t, func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
+			ID: "botchat", Title: "bot", ProjectID: remoteGitFilesProjectID,
+			HostID: f.hostSvc.DeviceID(), Host: "host",
+		}})
+		f.app.selectChat("botchat")
+		f.app.ensureRailGitRepositories()
+	})
+
+	var rail []string
+	var selected string
+	f.ui.do(t, func() {
+		rail = f.app.gitRailRepositories()
+		selected = f.app.git.repositories.selected
+	})
+	if len(rail) != 2 || selected != "/work/repoA" {
+		t.Fatalf("rail = %v selected = %q, want the project's repositories kept across chats", rail, selected)
+	}
+	if calls := f.backend.reposRequests(); len(calls) != 1 {
+		t.Fatalf("git.repos calls = %v, want one read for the project", calls)
+	}
+}
+
+func TestRemoteGitRailRefreshReadsWhileTheGitPageIsClosed(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	})
+	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.workbenchShell = true
+		f.app.git.open = false
+		f.app.refreshGitPanel()
+	})
+	f.waitGit("the host's status while the Git page is closed", func(a *App) bool {
+		return a.git.data.Status.Branch == "main"
+	})
+	if calls := f.backend.statusRequests(); len(calls) != 1 || calls[0].Repo != "/work/repoA" {
+		t.Fatalf("git.status calls = %+v, want the selected repository", calls)
+	}
+}
+
 // TestRemoteGitPanelExpandsCommit is the history page's contract: clicking a
 // commit row on a remote target reads its patch over the link and draws it
 // under the row, exactly where the local panel draws one.

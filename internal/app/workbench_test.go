@@ -188,6 +188,9 @@ func TestWorkbenchRailGitSingleRepositoryHasNoFold(t *testing.T) {
 	if _, ok := tt.Find("rail repo " + base.cwd); ok {
 		t.Fatalf("the rail lists a single repository as a child: %q", tt.Texts())
 	}
+	if _, ok := tt.Find("rail git refresh"); !ok {
+		t.Fatalf("the single-repository rail has no refresh: %q", tt.Texts())
+	}
 	if err := tt.Click("rail git"); err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +224,25 @@ func TestWorkbenchRailGitListsRemoteRepositories(t *testing.T) {
 	}
 	if !tt.HasText("apps/api") {
 		t.Fatalf("the child is not named by its path under the project: %q", tt.Texts())
+	}
+	refresh, ok := tt.Find("rail git refresh")
+	if !ok {
+		t.Fatalf("the rail has no Git refresh: %q", tt.Texts())
+	}
+	fold, ok := tt.Find("rail git fold")
+	if !ok {
+		t.Fatal("the rail has no repository fold")
+	}
+	if refresh.X+refresh.W > fold.X || refresh.Y != fold.Y || refresh.H != fold.H {
+		t.Fatalf("refresh %+v is not left of the fold %+v", refresh, fold)
+	}
+	seq := a.git.repositories.seq
+	if err := tt.Click("rail git refresh"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.git.repositories.seq == seq {
+		t.Fatalf("the rail refresh did not re-read the repositories: seq %d", seq)
 	}
 }
 

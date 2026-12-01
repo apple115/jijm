@@ -127,7 +127,7 @@ func (a *App) gitRailRepositories() []string {
 	r := &a.git.repositories
 	if a.chatIsRemote(a.active()) {
 		target, ok := a.remoteGitPanelTarget()
-		if !ok || !a.git.remote.online || a.git.remote.target != target ||
+		if !ok || !a.git.remote.online || !sameRemoteGitTarget(a.git.remote.target, target) ||
 			r.base.runID != remoteGitRunID(target) || r.base.on != target.host {
 			return nil
 		}
@@ -155,7 +155,7 @@ func (a *App) ensureRailGitRepositories() {
 	if !ok {
 		return
 	}
-	if !a.git.remote.known || a.git.remote.target != target {
+	if !a.git.remote.known || !sameRemoteGitTarget(a.git.remote.target, target) {
 		a.resetRemoteGitData()
 		a.resetRemoteGitRepositories()
 	}
@@ -191,7 +191,9 @@ func (a *App) selectGitRepository(path string) {
 	r.selected = path
 	a.git.worktreePath, a.git.worktreeID = "", ""
 	a.clearGitSelection()
-	a.loadGit()
+	if a.git.open {
+		a.loadGit()
+	}
 }
 
 func (a *App) refreshGitRepositories() { a.ensureGitRepositories(true); a.loadGit() }

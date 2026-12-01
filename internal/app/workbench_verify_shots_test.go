@@ -157,6 +157,67 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 			image.Rect(0, 0, int(workbenchRailWidth)*shotScale, 430*shotScale))
 	})
 
+	t.Run("git refresh in the rail", func(t *testing.T) {
+		a := gitWideFixture()
+		a.workbenchShell = true
+		a.workbenchPage = pageGit
+		a.sidebarWidth = workbenchRailWidth
+		tt := ui.NewTester(a.View, 1512, 960)
+		tt.SetScale(shotScale)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		if _, ok := tt.Find("rail git refresh"); !ok {
+			t.Fatalf("the rail has no Git refresh: %q", tt.Texts())
+		}
+		saveShotCrop(t, filepath.Join(dir, "git-repos-refresh.png"), tt,
+			image.Rect(0, 0, int(workbenchRailWidth)*shotScale, 430*shotScale))
+	})
+
+	t.Run("git repositories stay when the bot chat opens", func(t *testing.T) {
+		a, _ := workbenchFixture(t)
+		chat := a.active()
+		chat.meta.HostID, chat.meta.Host = "host-1", "box"
+		a.remoteChats = map[string]*remoteChatLink{"host-1": {
+			app: a, chatID: chat.meta.ID, state: remoteChatOnline,
+		}}
+		target, ok := a.remoteGitPanelTarget()
+		if !ok {
+			t.Fatal("no remote target")
+		}
+		a.git.remote = remoteGitPanel{target: target, known: true, online: true, reposLoaded: true, started: true}
+		a.git.repositories = gitRepositories{
+			base: gitRequest{runID: remoteGitRunID(target), on: target.host, cwd: "/home/apple115/Work"},
+			paths: []string{
+				"/home/apple115/Work/Tool/oneKey", "/home/apple115/Work/common",
+				"/home/apple115/Work/game-server",
+			},
+			selected: "/home/apple115/Work/game-server",
+		}
+		bot := &chatState{meta: Chat{
+			ID: "botchat", Title: "努力工作", ProjectID: "p1",
+			HostID: "host-1", Host: "box", Role: ChatRoleBot,
+		}}
+		a.chats = append(a.chats, bot)
+		a.activeChatID = bot.meta.ID
+		a.remoteChats["host-1"].chatID = bot.meta.ID
+		a.workbenchShell = true
+		a.workbenchPage = pageBot
+		a.sidebarWidth = workbenchRailWidth
+		a.ensureRailGitRepositories()
+
+		tt := ui.NewTester(a.View, 1512, 960)
+		tt.SetScale(shotScale)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		if _, ok := tt.Find("rail repo /home/apple115/Work/game-server"); !ok {
+			t.Fatalf("the rail dropped the project's repositories: %q", tt.Texts())
+		}
+		saveShotCrop(t, filepath.Join(dir, "git-repos-bot-chat.png"), tt,
+			image.Rect(0, 0, int(workbenchRailWidth)*shotScale, 430*shotScale))
+	})
+
 	t.Run("files", func(t *testing.T) {
 		a := filesWorkspaceFixture()
 		a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/srv/workspace"}}
