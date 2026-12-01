@@ -863,7 +863,7 @@ func applyGitFullSectionTexts(sections []gitDiffSection, fullTexts map[string]gi
 		}
 		oldBuf := editor.NewBuffer(ft.oldText)
 		newBuf := editor.NewBuffer(ft.newText)
-		if lang := editor.LanguageFor(sec.path); lang != nil {
+		if lang := limnEditorLanguage(sec.path); lang != nil {
 			oldBuf.SetLanguage(lang)
 			newBuf.SetLanguage(lang)
 		}

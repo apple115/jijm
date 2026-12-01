@@ -108,7 +108,7 @@ func gitReviewEvidenceSource(snapshot *review.ReviewSnapshot, e review.EvidenceR
 		Font: ui.Font{Family: "monospace", Size: textSize(textCode, 0)}, NoFolding: true,
 		Label: string(e.Side) + " snapshot " + v.Path,
 	}
-	if language := editor.LanguageFor(v.Path); language != nil {
+	if language := limnEditorLanguage(v.Path); language != nil {
 		state.Buffer.SetLanguage(language)
 	}
 	start, end, line := 0, len(v.Content), 1

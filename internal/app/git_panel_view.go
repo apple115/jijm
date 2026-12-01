@@ -171,10 +171,9 @@ func sectionForPatch(label string, p editor.FilePatch, truncated bool, folds map
 		// as high as its file instead of scrolling inside another scroll.
 		section.state.FitContent = true
 		section.state.SetPatch(p)
-		// The calm artboard reads a patch as one color, the + and - tints
-		// carrying the change; syntax colors fight the list beside it.
-		section.state.Old.SetLanguage(nil)
-		section.state.New.SetLanguage(nil)
+		language := limnEditorLanguage(path)
+		section.state.Old.SetLanguage(language)
+		section.state.New.SetLanguage(language)
 	}
 	return section
 }

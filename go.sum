@@ -6,6 +6,8 @@ github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6Xe
 github.com/ebitengine/purego v0.11.1/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/egoist/mygo v0.8.4-0.20261108100945-698082b1dd4a h1:42B4MLnR8ODRNit/BX1D363FhQ18oQohmrJV79idiRE=
 github.com/egoist/mygo v0.8.4-0.20261108100945-698082b1dd4a/go.mod h1:M9l8H3dNtckOTlEpDp8JrLNL5mXOYMpYqv3tLuyPylI=
+github.com/ekesti/limn v0.4.0 h1:6HE3TfI2fgXeCzdH82HgDz/vFVe5SABzHMeoncchsmE=
+github.com/ekesti/limn v0.4.0/go.mod h1:c0wd7hCO74/XSr+D9FlufkEFa+9dZxYfV02iVuWbYt4=
 github.com/go-quicktest/qt v1.102.0 h1:HSQxCeh5YZH3EL3W39ixjtyaEhcWSXQHtHnMBzSs474=
 github.com/go-quicktest/qt v1.102.0/go.mod h1:p4lGIVX+8Wa6ZPNDvqcxq36XpUDLh42FLetFU7odllI=
 github.com/go-text/typesetting v0.3.5 h1:XZPUooClHY0Vf/rFyUyuPRNEkawARaFzLMQcXLSEyPk=

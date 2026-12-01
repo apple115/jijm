@@ -214,7 +214,7 @@ func (a *App) filesEditorView(c *ui.Context, path, text string, readOnly bool, l
 			Theme:          filesEditorTheme(t),
 			OnInput:        a.filesEditorKeys,
 		}
-		if language := editor.LanguageFor(path); language != nil {
+		if language := limnEditorLanguage(path); language != nil {
 			st.Buffer.SetLanguage(language)
 		}
 		es.state, es.key, es.text = st, key, incoming
