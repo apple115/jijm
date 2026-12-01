@@ -1360,13 +1360,19 @@ func (a *App) gitBranchName() string {
 // section as it was and puts git's stderr in the notice under the header. A
 // remote target switches on its host through git.write.
 func (a *App) switchGitBranch(name string) {
-	if !a.gitCanWrite() {
-		return
-	}
 	if !a.git.open || name == "" || a.git.branchSwitching || a.git.write.busy {
 		return
 	}
 	if name == a.gitBranchName() {
+		return
+	}
+	for _, w := range a.git.data.Worktrees {
+		if w.Branch == name && w.Path != "" {
+			a.selectGitWorktree(w.Path)
+			return
+		}
+	}
+	if !a.gitCanWrite() {
 		return
 	}
 	target, ok := a.gitWriteTarget()

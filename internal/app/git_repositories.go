@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 
 	"jijm/internal/host"
@@ -137,10 +138,35 @@ func (a *App) gitRailRepositories() []string {
 			return nil
 		}
 	}
-	if len(r.paths) <= 1 {
+	remote := a.chatIsRemote(a.active())
+	filtered := make([]string, 0, len(r.paths))
+	for _, p := range r.paths {
+		if a.isLinkedWorktreePath(p, r.base.cwd, remote) {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	if len(filtered) <= 1 {
 		return nil
 	}
-	return r.paths
+	return filtered
+}
+
+func (a *App) isLinkedWorktreePath(path, baseCwd string, remote bool) bool {
+	if samePath(path, baseCwd) {
+		return false
+	}
+	for _, w := range a.git.data.Worktrees {
+		if w.Path != "" && samePath(w.Path, path) {
+			return true
+		}
+	}
+	if !remote {
+		if info, err := os.Stat(filepath.Join(path, ".git")); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) ensureRailGitRepositories() {

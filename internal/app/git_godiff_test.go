@@ -253,3 +253,38 @@ func TestWorkbenchGitFullTextsEnableExpandableSeparatorsAndHideContextDropdown(t
 		t.Fatalf("unexpected context/expansion = %d/%d", a.git.sections[0].state.ContextLines, a.git.sections[0].state.ExpansionLines)
 	}
 }
+
+func TestGitRailHidesWorktreesAndBranchClickSwitchesWorktree(t *testing.T) {
+	a, _ := workbenchFixture(t)
+	base, ok := a.gitBaseTarget()
+	if !ok {
+		t.Fatal("missing gitBaseTarget")
+	}
+	a.git.open = true
+	a.git.req = base
+	a.git.data = gitData{
+		Status: git.Status{Branch: "master"},
+		Worktrees: []git.Worktree{
+			{Path: base.cwd, Branch: "master"},
+			{Path: base.cwd + "/wt/goccy-bench", Branch: "feat/bench"},
+			{Path: base.cwd + "/.worktrees/cron-schedules", Branch: "feat/cron-schedules"},
+		},
+		Branches: []git.Branch{
+			{Name: "master", Current: true},
+			{Name: "feat/cron-schedules"},
+		},
+	}
+	a.git.repositories = gitRepositories{
+		base:  base,
+		paths: []string{base.cwd, base.cwd + "/wt/goccy-bench"},
+	}
+
+	if repos := a.gitRailRepositories(); len(repos) != 0 {
+		t.Fatalf("gitRailRepositories = %v, want nil when extra paths are worktrees", repos)
+	}
+
+	a.switchGitBranch("feat/cron-schedules")
+	if a.git.worktreePath != base.cwd+"/.worktrees/cron-schedules" {
+		t.Fatalf("worktreePath = %q, want %q", a.git.worktreePath, base.cwd+"/.worktrees/cron-schedules")
+	}
+}
