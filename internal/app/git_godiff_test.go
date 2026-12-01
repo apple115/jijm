@@ -199,3 +199,57 @@ func TestGitFiltersAndTheme(t *testing.T) {
 		t.Fatalf("dark and light diff backgrounds should differ")
 	}
 }
+
+func TestWorkbenchGitFullTextsEnableExpandableSeparatorsAndHideContextDropdown(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	a.workbenchPage = pageGit
+	a.git.open = true
+	a.git.historyTab = false
+	a.git.data = gitData{
+		Status: git.Status{
+			Branch:  "main",
+			Entries: []git.Entry{{Path: "long.go", X: " ", Y: "M"}},
+		},
+	}
+	var oldLines, newLines []string
+	for i := 0; i < 40; i++ {
+		line := "line"
+		oldLines = append(oldLines, line)
+		if i == 20 {
+			newLines = append(newLines, "changed")
+		} else {
+			newLines = append(newLines, line)
+		}
+	}
+	sections, err := buildGitDiffSections(git.FileDiff{
+		Work: git.Diff{Text: `diff --git a/long.go b/long.go
+--- a/long.go
++++ b/long.go
+@@ -18,5 +18,5 @@
+ line
+ line
+-line
++changed
+ line
+`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyGitFullSectionTexts(sections, map[string]gitSectionFullText{
+		"working tree: long.go\x00long.go": {
+			oldText: strings.Join(oldLines, "\n"),
+			newText: strings.Join(newLines, "\n"),
+		},
+	})
+	a.git.sections = sections
+	a.git.selectedPath = "long.go"
+	tt.Frame()
+
+	if tt.HasText("上下文 3") {
+		t.Fatalf("workbench Git page should not show 上下文 3 dropdown")
+	}
+	if a.git.sections[0].state.ContextLines != 3 || a.git.sections[0].state.ExpansionLines != 100 {
+		t.Fatalf("unexpected context/expansion = %d/%d", a.git.sections[0].state.ContextLines, a.git.sections[0].state.ExpansionLines)
+	}
+}

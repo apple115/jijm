@@ -1778,7 +1778,7 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 						a.toggleGitViewed(section.path)
 					}
 				}
-				if firstBand {
+				if firstBand && a.workbenchPage != pageGit {
 					a.gitDiffContextSelector(c)
 				}
 			})

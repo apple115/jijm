@@ -823,12 +823,19 @@ func (a *App) startGitDiffLoad() {
 			res, err := gitHost.CommitDiff(ctx, ref, req.repo, req.commit, req.context)
 			d, msg := gitCommitDiffFromHost(res, err)
 			unsupported := remoteUnsupported(err)
+			var fullTexts map[string]gitSectionFullText
+			if !unsupported && msg == "" {
+				fullTexts = loadGitFullSectionTexts(ctx, req.repo, req, git.FileDiff{}, d)
+			}
 			a.submit(func() {
 				a.git.diffBusy = false
 				if unsupported {
 					a.applyGitCommitUnsupported(req.seq)
 				} else {
 					a.applyGitCommitResult(req.seq, d, msg)
+					if req.seq == a.git.diffSeq && a.gitTargetCurrent(req.runID) {
+						applyGitFullSectionTexts(a.git.sections, fullTexts)
+					}
 				}
 				if a.git.diffPending {
 					a.git.diffPending = false
@@ -845,9 +852,16 @@ func (a *App) startGitDiffLoad() {
 			res, err = gitHost.FileDiff(ctx, ref, req.repo, host.Entry(req.entry), req.context)
 		}
 		fd, msg := gitFileDiffFromHost(res, req.entry, err)
+		var fullTexts map[string]gitSectionFullText
+		if msg == "" {
+			fullTexts = loadGitFullSectionTexts(ctx, req.repo, req, fd, git.Diff{})
+		}
 		a.submit(func() {
 			a.git.diffBusy = false
 			a.applyGitDiffResult(req.seq, fd, msg)
+			if req.seq == a.git.diffSeq && a.gitTargetCurrent(req.runID) {
+				applyGitFullSectionTexts(a.git.sections, fullTexts)
+			}
 			if a.git.diffPending {
 				a.git.diffPending = false
 				a.startGitDiffLoad()

@@ -1,8 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -720,5 +723,140 @@ func (a *App) workbenchGitViewControls(c *ui.Context) {
 			c.WriteClipboard(a.formatGitCommentsMarkdown())
 			a.notify(fmt.Sprintf("已复制 %d 条评审评论", n), false)
 		}
+	}
+}
+
+const (
+	gitFullTextMaxBytes = 512 << 10
+	gitFullTextMaxFiles = 40
+)
+
+type gitSectionFullText struct {
+	oldText string
+	newText string
+}
+
+func readGitObjectText(ctx context.Context, repoDir, spec string) (string, bool) {
+	if strings.TrimSpace(repoDir) == "" || strings.TrimSpace(spec) == "" {
+		return "", false
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "show", spec)
+	out, err := cmd.Output()
+	if err != nil || len(out) > gitFullTextMaxBytes || bytes.IndexByte(out, 0) >= 0 {
+		return "", false
+	}
+	return string(out), true
+}
+
+func readWorktreeFileText(repoDir, relPath string) (string, bool) {
+	if strings.TrimSpace(repoDir) == "" || strings.TrimSpace(relPath) == "" {
+		return "", false
+	}
+	full := filepath.Join(repoDir, filepath.FromSlash(relPath))
+	info, err := os.Stat(full)
+	if err != nil || info.IsDir() || info.Size() > gitFullTextMaxBytes {
+		return "", false
+	}
+	data, err := os.ReadFile(full)
+	if err != nil || len(data) > gitFullTextMaxBytes || bytes.IndexByte(data, 0) >= 0 {
+		return "", false
+	}
+	return string(data), true
+}
+
+// loadGitFullSectionTexts reads full Old/New file contents for local diffs so
+// editor.DiffState can collapse unchanged lines into clickable expand-up /
+// expand-down separators (just like godiff).
+func loadGitFullSectionTexts(ctx context.Context, repoDir string, req gitDiffRequest, fd git.FileDiff, d git.Diff) map[string]gitSectionFullText {
+	if strings.TrimSpace(req.on) != "" || strings.TrimSpace(repoDir) == "" {
+		return nil
+	}
+	out := make(map[string]gitSectionFullText)
+	if req.commit != "" {
+		sections, err := buildGitCommitSections(d)
+		if err != nil {
+			return nil
+		}
+		loaded := 0
+		for _, sec := range sections {
+			if sec.state == nil || sec.path == "" || loaded >= gitFullTextMaxFiles {
+				continue
+			}
+			loaded++
+			oldText, _ := readGitObjectText(ctx, repoDir, req.commit+"~1:"+sec.path)
+			newText, _ := readGitObjectText(ctx, repoDir, req.commit+":"+sec.path)
+			if oldText != "" || newText != "" {
+				out[sec.label+"\x00"+sec.path] = gitSectionFullText{oldText: oldText, newText: newText}
+			}
+		}
+		return out
+	}
+
+	sections, err := buildGitDiffSections(fd)
+	if err != nil {
+		return nil
+	}
+	loaded := 0
+	for _, sec := range sections {
+		if sec.state == nil || sec.path == "" || loaded >= gitFullTextMaxFiles {
+			continue
+		}
+		loaded++
+		var oldText, newText string
+		var ok bool
+		switch {
+		case strings.HasPrefix(sec.label, "staged:"):
+			oldText, _ = readGitObjectText(ctx, repoDir, "HEAD:"+sec.path)
+			newText, ok = readGitObjectText(ctx, repoDir, ":"+sec.path)
+			if !ok {
+				continue
+			}
+		case strings.HasPrefix(sec.label, "untracked:") || strings.HasPrefix(sec.label, "new file:"):
+			oldText = ""
+			newText, ok = readWorktreeFileText(repoDir, sec.path)
+			if !ok {
+				continue
+			}
+		default:
+			var oldOK bool
+			oldText, oldOK = readGitObjectText(ctx, repoDir, ":"+sec.path)
+			if !oldOK {
+				oldText, _ = readGitObjectText(ctx, repoDir, "HEAD:"+sec.path)
+			}
+			newText, _ = readWorktreeFileText(repoDir, sec.path)
+		}
+		if oldText != newText {
+			out[sec.label+"\x00"+sec.path] = gitSectionFullText{oldText: oldText, newText: newText}
+		}
+	}
+	return out
+}
+
+func applyGitFullSectionTexts(sections []gitDiffSection, fullTexts map[string]gitSectionFullText) {
+	if len(fullTexts) == 0 {
+		return
+	}
+	for i := range sections {
+		sec := &sections[i]
+		if sec.state == nil || sec.path == "" {
+			continue
+		}
+		ft, ok := fullTexts[sec.label+"\x00"+sec.path]
+		if !ok || ft.oldText == ft.newText {
+			continue
+		}
+		oldBuf := editor.NewBuffer(ft.oldText)
+		newBuf := editor.NewBuffer(ft.newText)
+		if lang := editor.LanguageFor(sec.path); lang != nil {
+			oldBuf.SetLanguage(lang)
+			newBuf.SetLanguage(lang)
+		}
+		st := newGitDiffState()
+		st.FitContent = true
+		st.Old = oldBuf
+		st.New = newBuf
+		st.ContextLines = 3
+		st.ExpansionLines = 100
+		sec.state = st
 	}
 }
