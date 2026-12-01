@@ -852,9 +852,7 @@ func (a *App) newChatHostPanel(c *ui.Context) {
 func (a *App) hostPickerPanel(c *ui.Context, picker hostPickerConfig) {
 	t := c.Theme()
 	localID := a.localExecutionHostID()
-	panel := ui.Column(c).Label(picker.panel).Width(228).Padding(6).Radius(10).
-		Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
-		Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
+	panel := ui.Column(c).Label(picker.panel).Width(228).Padding(6)
 	panel.Children(func() {
 		ui.Text(c, picker.heading).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 			Padding(6, 8, 4, 8)
@@ -1509,9 +1507,7 @@ func (a *App) sidebarProjectPickerPanel(c *ui.Context) {
 	for _, group := range groups {
 		counts[group.project.ID] = len(group.chats)
 	}
-	panel := ui.Column(c).Label("project picker").Width(228).Padding(6).Radius(10).
-		Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
-		Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
+	panel := ui.Column(c).Label("project picker").Width(228).Padding(6)
 	panel.Children(func() {
 		ui.Text(c, "项目").Label("project picker heading").FontSize(textSize(textInterface, 0)).
 			TextColor(t.TextMuted).Padding(6, 8, 4, 8)

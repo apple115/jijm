@@ -113,9 +113,7 @@ func (a *App) sidebarTerminalStatusDot(c *ui.Context, item *terminalItem) {
 // pickers use, in the same ink and rhythm.
 func (a *App) terminalHostPickerPanel(c *ui.Context) {
 	t := c.Theme()
-	panel := ui.Column(c).Label("terminal host chooser").Width(228).Padding(6).Radius(10).
-		Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
-		Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
+	panel := ui.Column(c).Label("terminal host chooser").Width(228).Padding(6)
 	panel.Children(func() {
 		ui.Text(c, "在哪个机器新建终端").Label("terminal host chooser heading").
 			FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Padding(6, 8, 4, 8)
