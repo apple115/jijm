@@ -414,6 +414,7 @@ private struct ChatFilePage: View {
     @State private var zoomImage: ImageSelection?
     @State private var enlargedMermaid: MermaidDiagramBlock?
     @State private var previewRequest: HostPreviewRequest?
+    @State private var codeTokens: [CodeToken] = []
 
     init(chatID: String, projectID: String?, location: Location, cachedPayload: ChatFilePayload?,
          canGoBack: Bool, goBack: @escaping () -> Void, close: @escaping () -> Void,
@@ -473,13 +474,13 @@ private struct ChatFilePage: View {
     var body: some View {
         VStack(spacing: 0) {
             if chatID.isEmpty {
-                workbenchFileHeader
+                fileHeader
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.surface)
                     .overlay(alignment: .top) { Hairline() }
             } else {
-                header
+                fileHeader
                 Hairline()
                 content
             }
@@ -519,75 +520,18 @@ private struct ChatFilePage: View {
         return "doc.text"
     }
 
-    private var workbenchFileHeader: some View {
-        let filename = (displayPath as NSString).lastPathComponent
-        let directory = (displayPath as NSString).deletingLastPathComponent
-        return HStack(spacing: 10) {
-            Button {
-                if canGoBack { goBack() } else { close() }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .frame(width: 44, height: 44)
-                    .jijmGlass(in: Circle(), interactive: true)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(!canGoBack ? "返回文件列表" : "返回上一级")
-            .accessibilityIdentifier(!canGoBack ? "file.close" : "file.back")
-
-            VStack(spacing: 3) {
-                Text(filename).font(.headline).lineLimit(1)
-                if !directory.isEmpty {
-                    Text(directory)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("file.path")
-            .accessibilityLabel(displayPath)
-
-            if canToggleMarkdown {
-                Button(showSource ? "预览" : "源码") { showSource.toggle() }
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .buttonStyle(.plain)
-                    .jijmGlass(in: Circle(), interactive: true)
-                    .contentShape(Circle())
-                    .accessibilityIdentifier("file.modeToggle")
-            } else {
-                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
-            }
-        }
-        .foregroundStyle(Theme.text)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
+    private var fileHeader: some View {
+        HStack(spacing: 10) {
             if canGoBack {
-                Button {
+                circleControl("chevron.left", label: "返回上一级", id: "file.back") {
                     goBack()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 28, height: 32)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("file.back")
-                .accessibilityLabel("返回上一级")
             }
 
             Image(systemName: headerIcon)
-                .font(.system(size: 13))
+                .font(.system(size: 15))
                 .foregroundStyle((payload?.dir == true || current.isDirectory) ? Theme.accent : Theme.muted)
+                .frame(width: 20)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text((displayPath as NSString).lastPathComponent)
@@ -603,9 +547,10 @@ private struct ChatFilePage: View {
                         .truncationMode(.head)
                 }
             }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("file.path")
-                .accessibilityLabel(displayPath)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("file.path")
+            .accessibilityLabel(displayPath)
 
             if canToggleMarkdown {
                 Button {
@@ -623,23 +568,31 @@ private struct ChatFilePage: View {
                 .accessibilityLabel(showSource ? "切换为 Markdown 预览" : "切换为源码")
             }
 
-            Button {
+            circleControl("xmark", label: "关闭文件", id: "file.close") {
                 close()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("file.close")
-            .accessibilityLabel("关闭文件")
         }
-        .padding(.leading, !canGoBack ? 16 : 8)
+        .foregroundStyle(Theme.text)
+        .padding(.leading, canGoBack ? 8 : 16)
         .padding(.trailing, 8)
-        .frame(height: 44)
+        .frame(height: 56)
         .background(Theme.surface)
+    }
+
+    private func circleControl(_ systemName: String, label: String, id: String,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 30, height: 30)
+                .background(Theme.raise, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder
@@ -887,10 +840,22 @@ private struct ChatFilePage: View {
     }
 
     private func lineNumberedCodeView(text: String, targetLine: Int?) -> some View {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let displayText = text.replacingOccurrences(of: "\t", with: "    ")
+        let lines = displayText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let lineStarts: [Int] = {
+            var starts: [Int] = []
+            starts.reserveCapacity(lines.count)
+            var offset = 0
+            for line in lines {
+                starts.append(offset)
+                offset += line.utf8.count + 1
+            }
+            return starts
+        }()
         let clampedLine = targetLine.map { min(max($0, 1), max(lines.count, 1)) }
         let digits = max(2, String(lines.count).count)
         let gutterWidth = CGFloat(digits) * 7.5 + 14
+        let contentWidth = Self.codeContentWidth(lines, gutterWidth: gutterWidth)
 
         return ScrollView(.horizontal) {
             ScrollViewReader { proxy in
@@ -906,7 +871,11 @@ private struct ChatFilePage: View {
                                     .foregroundStyle(isHighlighted ? Theme.accent : Theme.faint)
                                     .frame(width: gutterWidth, alignment: .trailing)
 
-                                Text(lineText.isEmpty ? " " : lineText)
+                                Text(CodeHighlighter.attributed(
+                                    lineText.isEmpty ? " " : lineText,
+                                    byteStart: lineStarts[idx],
+                                    tokens: codeTokens
+                                ))
                                     .font(.system(.footnote, design: .monospaced))
                                     .foregroundStyle(Theme.text)
                                     .fixedSize(horizontal: true, vertical: true)
@@ -923,6 +892,7 @@ private struct ChatFilePage: View {
                     .accessibilityIdentifier("file.text")
                 }
                 .defaultScrollAnchor(.topLeading, for: .alignment)
+                .frame(width: contentWidth)
                 .task(id: "\(text.count)|\(clampedLine ?? 0)") {
                     guard let clampedLine else { return }
                     try? await Task.sleep(for: .milliseconds(40))
@@ -931,6 +901,46 @@ private struct ChatFilePage: View {
                     }
                 }
             }
+        }
+        .task(id: displayText) {
+            codeTokens = []
+            guard let language = CodeHighlighter.language(forPath: displayPath) else { return }
+            let tokens = await Task.detached(priority: .userInitiated) {
+                CodeHighlighter.tokenize(displayText, language: language)
+            }.value
+            if !Task.isCancelled {
+                codeTokens = tokens
+            }
+        }
+    }
+
+    private static func codeContentWidth(_ lines: [String], gutterWidth: CGFloat) -> CGFloat {
+        let font = UIFont.monospacedSystemFont(
+            ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize,
+            weight: .regular
+        )
+        let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+        var maxCells = 1
+        for line in lines {
+            var cells = 0
+            for scalar in line.unicodeScalars {
+                cells += codeWideScalar(scalar) ? 2 : 1
+            }
+            if cells > maxCells { maxCells = cells }
+        }
+        let textWidth = CGFloat(maxCells + 2) * advance + 12
+        return ceil(gutterWidth + 8 + 24 + textWidth)
+    }
+
+    private static func codeWideScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x1100...0x115F, 0x2E80...0x303E, 0x3041...0x33FF, 0x3400...0x4DBF,
+             0x4E00...0x9FFF, 0xA000...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF,
+             0xFE30...0xFE4F, 0xFF00...0xFF60, 0xFFE0...0xFFE6,
+             0x1F300...0x1FAFF, 0x20000...0x3FFFD:
+            return true
+        default:
+            return false
         }
     }
 

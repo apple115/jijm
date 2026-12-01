@@ -10,8 +10,8 @@ settings:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "0.1.74"
-    CURRENT_PROJECT_VERSION: "78"
+    MARKETING_VERSION: "0.1.75"
+    CURRENT_PROJECT_VERSION: "79"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
@@ -36,6 +36,8 @@ targets:
     dependencies:
       - package: Textual
       - package: SwiftTerm
+      - framework: Vendor/limn.xcframework
+        embed: false
     info:
       path: JijmMobile/Info.plist
       properties:
@@ -74,6 +76,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_USER_SCRIPT_SANDBOXING: YES
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Vendor/limn/include
         "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": "$(inherited) $(JIJM_TSNET_CONDITIONS)"
         "SWIFT_OBJC_BRIDGING_HEADER[sdk=iphoneos*]": "$(JIJM_TSNET_HEADER)"
         "OTHER_LDFLAGS[sdk=iphoneos*]": "$(inherited) $(JIJM_TSNET_LDFLAGS)"
@@ -89,10 +92,13 @@ targets:
         buildPhase: resources
     dependencies:
       - target: JijmMobile
+      - framework: Vendor/limn.xcframework
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.jijm.mobile.tests
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Vendor/limn/include
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/JijmMobile.app/JijmMobile"
         BUNDLE_LOADER: "$(TEST_HOST)"
 

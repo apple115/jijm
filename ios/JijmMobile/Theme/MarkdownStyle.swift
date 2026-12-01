@@ -21,11 +21,37 @@ enum MarkdownStyle {
         .strong(.fontWeight(.semibold))
         .link(.foregroundColor(Theme.signal))
 
-    /// A plain syntax theme so fenced blocks stay the app's text colour rather
-    /// than the default keyword/string palette.
     static let codeTheme = StructuredText.HighlighterTheme(
         foregroundColor: DynamicColor(Theme.text),
-        backgroundColor: DynamicColor(Theme.raise)
+        backgroundColor: DynamicColor(Theme.raise),
+        tokenProperties: [
+            .keyword: AnyTextProperty(.foregroundColor(Theme.signal)),
+            .builtin: AnyTextProperty(.foregroundColor(Theme.signal)),
+            .important: AnyTextProperty(.foregroundColor(Theme.signal)),
+            .directive: AnyTextProperty(.foregroundColor(Theme.signal)),
+            .otherDirective: AnyTextProperty(.foregroundColor(Theme.signal)),
+            .atrule: AnyTextProperty(.foregroundColor(Theme.signal)),
+            .nil: AnyTextProperty(.foregroundColor(Theme.signal)),
+            .deleted: AnyTextProperty(.foregroundColor(Theme.signal)),
+            .string: AnyTextProperty(.foregroundColor(Theme.ok)),
+            .char: AnyTextProperty(.foregroundColor(Theme.ok)),
+            .regex: AnyTextProperty(.foregroundColor(Theme.ok)),
+            .url: AnyTextProperty(.foregroundColor(Theme.ok)),
+            .attributeValue: AnyTextProperty(.foregroundColor(Theme.ok)),
+            .interpolation: AnyTextProperty(.foregroundColor(Theme.ok)),
+            .inserted: AnyTextProperty(.foregroundColor(Theme.ok)),
+            .number: AnyTextProperty(.foregroundColor(Theme.warn)),
+            .boolean: AnyTextProperty(.foregroundColor(Theme.warn)),
+            .literal: AnyTextProperty(.foregroundColor(Theme.warn)),
+            .constant: AnyTextProperty(.foregroundColor(Theme.warn)),
+            .className: AnyTextProperty(.foregroundColor(Theme.muted)),
+            .tag: AnyTextProperty(.foregroundColor(Theme.muted)),
+            .namespace: AnyTextProperty(.foregroundColor(Theme.muted)),
+            .entity: AnyTextProperty(.foregroundColor(Theme.muted)),
+            .comment: AnyTextProperty(.foregroundColor(Theme.faint)),
+            .blockComment: AnyTextProperty(.foregroundColor(Theme.faint)),
+            .docComment: AnyTextProperty(.foregroundColor(Theme.faint))
+        ]
     )
 
     /// Block styles for assistant messages.
