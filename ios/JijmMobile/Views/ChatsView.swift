@@ -15,7 +15,8 @@ struct ChatsView: View {
     var onOpenProjectHistory: ((ChatFilter) -> Void)? = nil
 
     @State private var filter: ChatFilter = .bots
-    @State private var pageID = ChatFilter.bots.id
+    @State private var pageID = ""
+    @State private var showingProjectBots = false
     @State private var searchText = ""
     private var showingHistory: Bool { projectHistory != nil }
     @State private var historyFilter = HistoryFilter.all
@@ -40,13 +41,30 @@ struct ChatsView: View {
     }
 
     private func selectFilter(_ next: ChatFilter) {
-        guard next.id != effectiveFilter.id else { return }
+        if next.kind == .bots {
+            let nextShow = !showingProjectBots
+            Haptics.selection()
+            if reduceMotion {
+                showingProjectBots = nextShow
+            } else {
+                withAnimation(filterSwitchAnimation) {
+                    showingProjectBots = nextShow
+                    filterPillPhase += 1
+                }
+            }
+            return
+        }
+        guard showingProjectBots || next.id != effectiveFilter.id else { return }
         Haptics.selection()
         if reduceMotion {
+            showingProjectBots = false
             filter = next
+            pageID = next.id
         } else {
             withAnimation(filterSwitchAnimation) {
+                showingProjectBots = false
                 filter = next
+                pageID = next.id
                 filterPillPhase += 1
             }
         }
@@ -108,12 +126,27 @@ struct ChatsView: View {
         return result
     }
 
+    private var projectFilters: [ChatFilter] {
+        displayedFilters.filter { $0.kind == .projects }
+    }
+
     private var pagerFilters: [ChatFilter] {
-        [.bots] + displayedFilters.filter { $0.kind == .projects }
+        projectFilters
+    }
+
+    private var activeProjectFilter: ChatFilter? {
+        if let projectHistory { return projectHistory }
+        if filter.kind == .projects,
+           let match = projectFilters.first(where: { $0.id == filter.id }) {
+            return match
+        }
+        return projectFilters.first
     }
 
     private var effectiveFilter: ChatFilter {
-        projectHistory ?? displayedFilters.first { $0.id == filter.id } ?? .bots
+        if let projectHistory { return projectHistory }
+        if showingProjectBots { return .bots }
+        return activeProjectFilter ?? .bots
     }
 
     private func visibleChats(for filter: ChatFilter) -> [ChatSummary] {
@@ -121,7 +154,7 @@ struct ChatsView: View {
             guard showingHistory else { return chat.archivedAt == 0 }
             switch displayedHistoryFilter {
             case .all: return true
-            case .active: return chat.archivedAt == 0 && activityRank(chat) < 4
+            case .active: return chat.archivedAt == 0 && chat.activityRank < 4
             case .archived: return chat.archivedAt > 0
             }
         }
@@ -166,19 +199,40 @@ struct ChatsView: View {
         model.visibleBots(searchText: searchText)
     }
 
+    private var activeProjectBots: [BotProject] {
+        guard let projectID = activeProjectFilter?.project, !projectID.isEmpty else {
+            return visibleBots
+        }
+        return visibleBots.filter { $0.projectID == projectID }
+    }
+
+    private var activeProjectBotPhase: PhoneBotPhase {
+        if activeProjectBots.contains(where: { botRunning($0) }) {
+            return .working
+        }
+        return .idle
+    }
+
+    private var activeProjectHasBotAttention: Bool {
+        activeProjectBots.contains { bot in
+            guard let chat = model.chat(id: bot.botChatID) else { return false }
+            return chat.activityRank < 3
+        }
+    }
+
     private func showsBots(_ filter: ChatFilter) -> Bool {
-        filter.kind == .bots && !visibleBots.isEmpty
+        filter.kind == .bots && !activeProjectBots.isEmpty
     }
 
     private func noListContent(for filter: ChatFilter) -> Bool {
         switch filter.kind {
         case .projects: return projectGroups(for: filter).isEmpty
-        case .bots: return visibleBots.isEmpty
+        case .bots: return activeProjectBots.isEmpty
         }
     }
 
     private func pageHasNoContent(_ filter: ChatFilter) -> Bool {
-        if filter.kind == .bots { return visibleBots.isEmpty }
+        if filter.kind == .bots { return activeProjectBots.isEmpty }
         return projectGroups(for: filter).allSatisfy { group in
             group.chats.isEmpty && visibleTerminals(for: group).isEmpty
         }
@@ -204,6 +258,8 @@ struct ChatsView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
                 historyList
+            } else if showingProjectBots || pagerFilters.isEmpty {
+                pageList(.bots)
             } else {
                 pager
             }
@@ -212,8 +268,9 @@ struct ChatsView: View {
             guard let next = pagerFilters.first(where: { $0.id == id }) else { return }
             selectFilter(next)
         }
-        .onChange(of: effectiveFilter) { _, next in
-            if pageID != next.id { pageID = next.id }
+        .onChange(of: activeProjectFilter?.id, initial: true) { _, nextID in
+            guard let nextID, pageID != nextID else { return }
+            pageID = nextID
         }
         .jijmBottomBar {
             if !showingHistory { filterBar }
@@ -370,7 +427,7 @@ struct ChatsView: View {
             VStack(spacing: 0) {
                 if showsBots(filter) {
                     botSectionHeader
-                    botRows(visibleBots)
+                    botRows(activeProjectBots)
                 }
 
                 if filter.kind != .bots {
@@ -450,13 +507,13 @@ struct ChatsView: View {
 
     private var botSectionHeader: some View {
         HStack(spacing: 8) {
-            Text("全部 Bot")
+            Text(activeProjectFilter.map { "\($0.label) · Bot" } ?? "Bot")
                 .font(Theme.text(10, weight: .semibold))
                 .foregroundStyle(Theme.faint)
 
             Spacer(minLength: 4)
 
-            Text("\(visibleBots.count)")
+            Text("\(activeProjectBots.count)")
                 .font(Theme.mono(10))
                 .foregroundStyle(Theme.faint)
         }
@@ -688,7 +745,7 @@ struct ChatsView: View {
                 .accessibilityHidden(true)
             }
 
-            Text(showingHistory ? "\(effectiveFilter.label) · 项目历史" : effectiveFilter.label)
+            Text(showingHistory ? "\(effectiveFilter.label) · 项目历史" : (showingProjectBots ? (activeProjectFilter.map { "\($0.label) · Bot" } ?? "Bot") : effectiveFilter.label))
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
@@ -817,13 +874,13 @@ struct ChatsView: View {
 
     private func sessionSections(_ group: ProjectGroup) -> some View {
         let ordered = group.chats.sorted { $0.updatedMS > $1.updatedMS }
-        let active = ordered.filter { activityRank($0) < 4 }
+        let active = ordered.filter { $0.activityRank < 4 }
             .sorted { lhs, rhs in
-                let left = activityRank(lhs)
-                let right = activityRank(rhs)
+                let left = lhs.activityRank
+                let right = rhs.activityRank
                 return left == right ? lhs.updatedMS > rhs.updatedMS : left < right
             }
-        let recent = ordered.filter { activityRank($0) == 4 }
+        let recent = ordered.filter { $0.activityRank == 4 }
         let operations = model.recentOperations.filter { $0.projectID == group.id }
         let collapsed = active.count > 4 && !expandedProjects.contains(group.id)
         return VStack(spacing: 0) {
@@ -863,14 +920,6 @@ struct ChatsView: View {
         .padding(.horizontal, 20)
         .frame(minHeight: 30)
         .accessibilityAddTraits(.isHeader)
-    }
-
-    private func activityRank(_ chat: ChatSummary) -> Int {
-        guard !chat.deletedRemotely, !isWaitingForHost(chat) else { return 4 }
-        if chat.needsAnswer { return 0 }
-        if chat.needsApproval { return 1 }
-        if chat.status == .blocked { return 2 }
-        return chat.status == .running ? 3 : 4
     }
 
     private var searchBar: some View {
@@ -985,16 +1034,16 @@ struct ChatsView: View {
     }
 
     private func filterSegment(_ candidate: ChatFilter) -> some View {
-        let isOn = effectiveFilter.id == candidate.id
-        let count = model.count(for: candidate)
         let isBot = candidate.kind == .bots
+        let isOn = isBot ? (showingProjectBots || pagerFilters.isEmpty) : (!showingProjectBots && effectiveFilter.id == candidate.id)
+        let count = isBot ? activeProjectBots.count : model.count(for: candidate)
 
         return Button {
             selectFilter(candidate)
         } label: {
             HStack(spacing: 4) {
                 if isBot {
-                    PhoneBotAvatar(phase: .idle, size: 23, glyphSize: 16)
+                    PhoneBotAvatar(phase: activeProjectBotPhase, size: 23, glyphSize: 16)
                 }
                 Text(candidate.label)
                     .lineLimit(1)
@@ -1003,8 +1052,11 @@ struct ChatsView: View {
                     .font(Theme.mono(11))
                     .opacity(0.7)
 
-                if !isOn, let projectID = candidate.project,
-                   model.chats.contains(where: { $0.projectID == projectID && activityRank($0) < 3 }) {
+                if !isOn && isBot && activeProjectHasBotAttention {
+                    Circle().fill(Theme.signal).frame(width: 5, height: 5)
+                        .accessibilityLabel("需要处理")
+                } else if !isOn, let projectID = candidate.project,
+                   model.chats.contains(where: { $0.projectID == projectID && $0.activityRank < 3 }) {
                     Circle().fill(Theme.signal).frame(width: 5, height: 5)
                         .accessibilityLabel("需要处理")
                 }
@@ -1188,7 +1240,10 @@ struct ChatsView: View {
     }
 
     private func activityBadge(_ chat: ChatSummary) -> ActivityBadge? {
-        switch activityRank(chat) {
+        // While the host is away the row shows the clock instead of a
+        // last-known activity badge that may no longer be current.
+        guard !isWaitingForHost(chat) else { return nil }
+        switch chat.activityRank {
         case 0: return .init(icon: "questionmark.bubble", title: "等你回答", tint: Theme.warn, background: Theme.warnSoft)
         case 1: return .init(icon: "shield", title: "待审批", tint: Theme.warn, background: Theme.warnSoft)
         case 2: return .init(icon: "exclamationmark.triangle", title: "运行受阻", tint: Theme.danger, background: Theme.dangerSoft)
