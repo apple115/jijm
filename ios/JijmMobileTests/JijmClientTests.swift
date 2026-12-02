@@ -1006,6 +1006,44 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    /// The host serves one connection's RPCs serially, so a foreground ping
+    /// queued behind slow in-flight work times out while the transport is
+    /// still alive. That must not replace the connection.
+    func testForegroundHealthCheckLeavesInFlightRequestOnDirectConnection() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let transport = try XCTUnwrap(counter.transports.first { !$0.isClosed })
+        let transportCount = counter.count
+
+        transport.dropRequests(method: "run.interrupt")
+        transport.dropRequests(method: "ping")
+        let inFlight = Task { try await client.interrupt(runID: "run-1") }
+        let deadline = Date().addingTimeInterval(1)
+        while Date() < deadline,
+              !transport.capturedRequests.contains(where: { $0.method == "run.interrupt" }) {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(
+            transport.capturedRequests.contains { $0.method == "run.interrupt" },
+            "the slow request must be in flight before the health check"
+        )
+
+        await client.connect()
+
+        XCTAssertEqual(
+            counter.count,
+            transportCount,
+            "a busy host must not cost the live connection"
+        )
+        XCTAssertFalse(transport.isClosed)
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready)
+        await client.disconnect()
+        _ = try? await inFlight.value
+    }
+
     func testTailscaleRecoveryKeepsHealthyDirectConnection() async throws {
         var pairing = makePairing()
         pairing.hosts = ["100.64.0.1"]

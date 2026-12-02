@@ -330,9 +330,7 @@ final class AppModel {
     /// one timer runs at a time; a new failure doubles the wait up to the cap.
     private var flushRetryTask: Task<Void, Never>?
     private var flushRetryAttempt = 0
-    /// Whether the persistent-failure notice was already shown for the
-    /// current failure streak.
-    private var flushFailureNoticed = false
+    private var queuedSendRefusals: [String: [String: String]] = [:]
     /// Base delay for a retryable flush failure. Production starts at 3 s and
     /// doubles up to 48 s; tests shorten it.
     @ObservationIgnored var flushRetryBaseDelay: TimeInterval = 3
@@ -875,8 +873,13 @@ final class AppModel {
 
     /// The label under one of the person's own rows, or nil when the row has
     /// nothing beyond live progress to report.
-    func userRowStatusText(_ status: ItemSyncStatus, chatID: String, itemID: String = "") -> String? {
-        ChatUserExecLabel.text(for: status, health: chatHostHealth(chatID))
+    func userRowStatusText(_ status: ItemSyncStatus, chatID: String, itemID: String? = nil) -> String? {
+        let health = chatHostHealth(chatID)
+        if status == .pendingSync, health.isOnline, let itemID,
+           let refusal = queuedSendRefusals[chatID]?[itemID] {
+            return "未送达 · \(refusal)"
+        }
+        return ChatUserExecLabel.text(for: status, health: health)
     }
 
     // MARK: - Hosts
@@ -1015,17 +1018,27 @@ final class AppModel {
                 )
             }
 
+        // The workspace document carries no live activity: the status,
+        // attention flags and run id come from the host's chats frame. A
+        // projection rebuild keeps them by chat, or a sync session that
+        // applied any workspace change drops every active row out of 动态
+        // until the next live frame.
+        let liveRows = Dictionary(uniqueKeysWithValues: chats.map { ($0.id, $0) })
         let mapped = snapshot.chats
             .filter { !$0.value.deleted }
             .map { (id, chat) -> ChatSummary in
-                let updated = Date(timeIntervalSince1970: Double(chat.updatedAt) / 1000)
+                let hostID = chat.hostId == docs.deviceID ? "" : chat.hostId
+                let live = liveRows[id].flatMap { previous in
+                    previous.hostID == hostID && !previous.deletedRemotely ? previous : nil
+                }
+                let updatedMS = chat.updatedAt
+                let updated = Date(timeIntervalSince1970: Double(updatedMS) / 1000)
                 let projectName: String
                 if let project = snapshot.projects[chat.projectId], !project.name.isEmpty {
                     projectName = project.name
                 } else {
                     projectName = chat.projectId
                 }
-                let hostID = chat.hostId == docs.deviceID ? "" : chat.hostId
                 let host = hostInfo(hostID)
                 return ChatSummary(
                     id: id,
@@ -1034,12 +1047,13 @@ final class AppModel {
                     time: timeText(for: updated),
                     preview: previewCache[id]
                         ?? (defersChatDocumentLoad ? "" : Self.preview(chatID: id, docs: docs)),
-                    status: .idle,
+                    status: live?.status ?? .idle,
                     day: dayGroup(for: updated),
-                    needsApproval: false,
-                    runID: nil,
+                    needsApproval: live?.needsApproval ?? false,
+                    needsAnswer: live?.needsAnswer ?? false,
+                    runID: live?.runID,
                     projectID: chat.projectId,
-                    updatedMS: chat.updatedAt,
+                    updatedMS: updatedMS,
                     archivedAt: chat.archivedAt ?? 0,
                     hostID: hostID,
                     hostName: host.name,
@@ -1106,6 +1120,7 @@ final class AppModel {
         for chatID in dropped {
             threads.removeValue(forKey: chatID)
             threadContents.removeValue(forKey: chatID)
+            queuedSendRefusals.removeValue(forKey: chatID)
             threadRevisions.removeValue(forKey: chatID)
             threadContentRevisions.removeValue(forKey: chatID)
             threadProjections.removeValue(forKey: chatID)
@@ -1868,6 +1883,13 @@ final class AppModel {
         for chatID: String,
         immediate: Bool
     ) {
+        if let refusals = queuedSendRefusals[chatID] {
+            let pendingIDs = Set(items.lazy.filter { $0.itemStatus == .pendingSync }.map(\.id))
+            let remaining = refusals.filter { pendingIDs.contains($0.key) }
+            if remaining != refusals {
+                queuedSendRefusals[chatID] = remaining.isEmpty ? nil : remaining
+            }
+        }
         threadContents[chatID] = items
         threadContentRevisions[chatID, default: 0] &+= 1
         if immediate {
@@ -3262,21 +3284,14 @@ final class AppModel {
             // The write is the chat's newest activity; the list row must show
             // it now and after a relaunch, not only the thread.
             let sentAt = Int64(now().timeIntervalSince1970 * 1000)
-            var rowStored = true
             do {
                 try docs.upsertChat(id: chatID, updatedAt: sentAt)
             } catch {
-                // The message is stored; only the list row's time and preview
-                // are stale. Say so instead of claiming a clean save.
-                rowStored = false
                 noteLocalDocsWriteFailure()
             }
             _ = docs.flushChatIndex()
             refreshChatRow(chatID: chatID, preview: Self.previewLine(text), updatedMS: sentAt)
             trimBlobsSafely(docs: docs)
-            if rowStored, requiresLocalChat {
-                setNotice("已保存在本地，等待 host")
-            }
             return true
         } catch {
             // The append failed, so nothing was stored; the old disconnected
@@ -3358,7 +3373,6 @@ final class AppModel {
         guard let docs else { return }
         queuedFlushPasses += 1
         var retryableFailure = false
-        var refusal: Error?
         let chatIDs: [String]
         if let requestedChatIDs {
             chatIDs = requestedChatIDs.sorted()
@@ -3415,6 +3429,7 @@ final class AppModel {
                         images: uploads
                     )
                     flushedItemIDs.insert(item.id)
+                    clearQueuedSendRefusal(chatID: chatID, itemID: item.id)
                     lastSync = now()
                     ConnectionLog.shared.info(
                         "chat send accepted chat=\(chatID) item=\(item.id)"
@@ -3424,12 +3439,18 @@ final class AppModel {
                         "flush queued message failed chat=\(chatID) item=\(item.id) code=\(ConnectionLog.errorCode(error))"
                     )
                     if Self.isRetryableFlushError(error) {
+                        clearQueuedSendRefusal(chatID: chatID, itemID: item.id)
                         retryableFailure = true
                         if (error as? JijmClientError)?.code == "not_ready" {
                             triggerDocSync(forChat: chatID)
                         }
-                    } else if refusal == nil {
-                        refusal = error
+                    } else {
+                        let reason = (error as? JijmClientError)?.code == "bad_request"
+                            ? "主机拒绝了这条消息"
+                            : errorText(error)
+                        if queuedSendRefusals[chatID]?[item.id] != reason {
+                            queuedSendRefusals[chatID, default: [:]][item.id] = reason
+                        }
                     }
                     break
                 }
@@ -3444,14 +3465,17 @@ final class AppModel {
         if attemptedSend {
             trimBlobsSafely(docs: docs)
         }
-        if let refusal {
-            setNotice(errorText(refusal))
-        }
         if retryableFailure {
             scheduleFlushRetry()
         } else {
             resetFlushRetry()
         }
+    }
+
+    private func clearQueuedSendRefusal(chatID: String, itemID: String) {
+        guard var refusals = queuedSendRefusals[chatID],
+              refusals.removeValue(forKey: itemID) != nil else { return }
+        queuedSendRefusals[chatID] = refusals.isEmpty ? nil : refusals
     }
 
     /// Host refusals that mean "not yet", not "never": the document row has
@@ -3475,12 +3499,6 @@ final class AppModel {
         flushRetryAttempt += 1
         let exponent = Double(max(flushRetryAttempt - 1, 0))
         let delay = min(flushRetryBaseDelay * pow(2, exponent), 48)
-        if flushRetryAttempt >= 3, !flushFailureNoticed {
-            flushFailureNoticed = true
-            // Once is enough: the row itself already shows 待同步, and the
-            // log carries every individual failure. Say why it is stuck.
-            setNotice("消息仍未送达 host，正在自动重试")
-        }
         ConnectionLog.shared.info(
             "flush retry scheduled attempt=\(flushRetryAttempt) delay=\(Int(delay))s"
         )
@@ -3493,13 +3511,11 @@ final class AppModel {
         }
     }
 
-    /// A clean pass (or a lost connection) ends the failure streak, so a new
-    /// episode can notify again and starts again from the shortest wait.
+    /// A clean pass or a lost connection restarts the backoff at its shortest wait.
     private func resetFlushRetry() {
         flushRetryTask?.cancel()
         flushRetryTask = nil
         flushRetryAttempt = 0
-        flushFailureNoticed = false
     }
 
     /// Loads a queued row's picture bytes. Nil means at least one blob is

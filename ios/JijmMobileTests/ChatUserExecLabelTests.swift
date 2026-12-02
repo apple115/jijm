@@ -59,6 +59,55 @@ final class ChatUserExecLabelTests: XCTestCase {
         XCTAssertEqual(ChatHostHealth.from(.failed("")), .offline(lastError: nil))
     }
 
+    /// A reconnect moves a chat's host to “connecting”; the row must keep
+    /// its live rank instead of jumping out of the activity section and back.
+    func testActivityRankKeepsItsLiveStatusWhileHostIsAway() {
+        func chat(
+            _ status: ChatStatus,
+            needsApproval: Bool = false,
+            needsAnswer: Bool = false,
+            online: Bool
+        ) -> ChatSummary {
+            ChatSummary(
+                id: "chat-a",
+                title: "A",
+                project: "p1",
+                time: "now",
+                preview: "",
+                status: status,
+                day: .today,
+                needsApproval: needsApproval,
+                needsAnswer: needsAnswer,
+                runID: nil,
+                projectID: "p1",
+                hostID: "host-1",
+                hostName: "Mac",
+                hostOnline: online
+            )
+        }
+
+        XCTAssertEqual(chat(.running, online: false).activityRank, 3)
+        XCTAssertEqual(chat(.running, online: true).activityRank, 3)
+        XCTAssertEqual(
+            chat(.blocked, needsApproval: true, online: false).activityRank,
+            1
+        )
+        XCTAssertEqual(
+            chat(.blocked, needsApproval: true, needsAnswer: true, online: false).activityRank,
+            0
+        )
+        XCTAssertEqual(chat(.idle, online: false).activityRank, 4)
+        XCTAssertEqual(chat(.done, online: false).activityRank, 4)
+
+        var deleted = chat(.running, online: true)
+        deleted.deletedRemotely = true
+        XCTAssertEqual(deleted.activityRank, 4)
+
+        var local = chat(.running, online: false)
+        local.hostID = ""
+        XCTAssertEqual(local.activityRank, 3)
+    }
+
     func testTipsNameTheLastError() {
         XCTAssertNil(ChatUserExecLabel.tip(for: .running, health: .online))
         XCTAssertNil(ChatUserExecLabel.tip(for: .done, health: .offline(lastError: "x")))

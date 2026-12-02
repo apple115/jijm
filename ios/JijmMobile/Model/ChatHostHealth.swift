@@ -36,6 +36,20 @@ enum ChatHostHealth: Equatable, Sendable {
     }
 }
 
+extension ChatSummary {
+    /// Rank in the activity section: 0 needs an answer, 1 needs approval,
+    /// 2 blocked, 3 running, 4 quiet. Connectivity is deliberately not part
+    /// of the rank: a host reconnecting for a moment must not move every row
+    /// out of 动态 and back. The row itself shows “等待 host”.
+    var activityRank: Int {
+        guard !deletedRemotely else { return 4 }
+        if needsAnswer { return 0 }
+        if needsApproval { return 1 }
+        if status == .blocked { return 2 }
+        return status == .running ? 3 : 4
+    }
+}
+
 /// The line under one of the person's own rows. Live progress is the
 /// composer's stop pill, so only a row the host has not stored and a result
 /// a retry can re-queue raise their own line.

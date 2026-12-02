@@ -1086,7 +1086,7 @@ struct ChatView: View {
                 )
 
                 if let status = message.itemStatus,
-                   let label = model.userRowStatusText(status, chatID: chatID) {
+                   let label = model.userRowStatusText(status, chatID: chatID, itemID: message.id) {
                     statusRow(label, messageID: message.id, retryable: status.canRetry)
                 }
             }

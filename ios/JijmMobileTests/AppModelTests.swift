@@ -1203,6 +1203,54 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(operation.projectID, "local")
     }
 
+    /// A workspace sync re-reads rows from the document, and the document
+    /// carries no live status. The projection must keep the status, attention
+    /// flags and run the last host chats frame established, or every row
+    /// leaves the activity section until the next host frame restores it.
+    func testWorkspaceProjectionKeepsLiveChatStatusFields() async throws {
+        let updated = millis(date(hoursAgo: 1))
+        try docs.upsertChat(
+            id: "chat-a", title: "A", projectID: "p1",
+            createdAt: millis(date(hoursAgo: 2)), updatedAt: updated
+        )
+        NotificationCenter.default.post(
+            name: .jijmSyncSessionAppliedWorkspace, object: nil
+        )
+        await waitUntil("the document row is projected") {
+            self.model.chat(id: "chat-a") != nil
+        }
+
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: updated + 60_000, preview: "等待审批",
+                status: "blocked", needsApproval: true, needsAnswer: true,
+                runIDs: ["t9"]
+            )
+        ])))
+        XCTAssertEqual(model.chat(id: "chat-a")?.status, .blocked)
+
+        // A later sync session applies a newer workspace row (a rename here).
+        try docs.updateChatPresentation(id: "chat-a", title: "A renamed")
+        NotificationCenter.default.post(
+            name: .jijmSyncSessionAppliedWorkspace, object: nil
+        )
+        await waitUntil("the renamed row is projected") {
+            self.model.chat(id: "chat-a")?.title == "A renamed"
+        }
+
+        let row = try XCTUnwrap(model.chat(id: "chat-a"))
+        XCTAssertEqual(row.status, .blocked)
+        XCTAssertTrue(row.needsApproval)
+        XCTAssertTrue(row.needsAnswer)
+        XCTAssertEqual(row.runID, "t9")
+        XCTAssertEqual(
+            row.updatedMS,
+            updated + 60_000,
+            "a live row newer than the document must not move backwards"
+        )
+    }
+
     // MARK: - Runs
 
     func testRunsEventFillsRunsAndElapsed() {
@@ -2026,7 +2074,7 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertTrue(accepted)
         XCTAssertTrue(fake.sent.isEmpty, "offline sends must not reach the client")
-        XCTAssertEqual(model.notice, "已保存在本地，等待 host")
+        XCTAssertNil(model.notice)
         let messages = model.messages(for: "chat-a")
         XCTAssertEqual(messages.map(\.kind), [.user("离线消息")])
         XCTAssertEqual(messages.first?.itemStatus, .pendingSync)
@@ -2126,7 +2174,7 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertTrue(accepted)
         XCTAssertTrue(fake.sent.isEmpty)
-        XCTAssertEqual(model.notice, "已保存在本地，等待 host")
+        XCTAssertNil(model.notice)
         let queued = try XCTUnwrap(model.messages(for: "chat-a").first)
         XCTAssertEqual(queued.itemStatus, .pendingSync)
         XCTAssertEqual(queued.images.count, 1)
@@ -2734,6 +2782,41 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(client.sent.first?.itemID, itemID)
         XCTAssertEqual(client.sent.first?.text, "没看懂这个 讲解一下")
         XCTAssertEqual(try docs.loadChatItems("chat-a").first { $0.id == itemID }?.exec, nil)
+    }
+
+    func testQueuedFlushRepeatedFailuresStayOnTheMessage() async throws {
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let itemID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID, text: "queued"
+        )
+        model.flushRetryBaseDelay = 60
+        fake.nextError = .timeout
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+        for _ in 0..<2 {
+            fake.nextError = .timeout
+            await model.flushQueuedMessages()
+        }
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .pendingSync)
+
+        for _ in 0..<2 {
+            fake.nextError = JijmClientError(code: "unknown_chat")
+            await model.flushQueuedMessages()
+            XCTAssertNil(model.notice)
+            XCTAssertEqual(
+                model.userRowStatusText(.pendingSync, chatID: "chat-a", itemID: itemID),
+                "未送达 · 找不到这个对话"
+            )
+            XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a", itemID: "other"), "未同步")
+        }
+
+        await model.flushQueuedMessages()
+        XCTAssertEqual(fake.sent.map(\.itemID), [itemID])
+        XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a", itemID: itemID), "未同步")
     }
 
     /// A completed document sync is the signal the host now holds the row;
