@@ -38,8 +38,8 @@ func TestSidebarUsesCalmWidth(t *testing.T) {
 func TestSidebarSectionsAreCaptioned(t *testing.T) {
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
-	if _, ok := tt.Find("bot card"); !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+	if _, ok := tt.Find("sidebar bots section"); !ok {
+		t.Fatalf("the BOTS section is missing: %q", tt.Texts())
 	}
 	for _, section := range []struct{ row, label string }{
 		{"sidebar section 最近", "最近"},
@@ -56,7 +56,7 @@ func TestSidebarSectionsAreCaptioned(t *testing.T) {
 			t.Fatalf("section label %q at %+v is not on its row %+v", section.label, label, row)
 		}
 	}
-	for _, gone := range []string{"project section icon", "chats section", "BOTS", "CHATS"} {
+	for _, gone := range []string{"project section icon", "chats section", "CHATS"} {
 		if _, ok := tt.Find(gone); ok {
 			t.Fatalf("the sidebar still draws %q: %q", gone, tt.Texts())
 		}
@@ -123,7 +123,6 @@ func TestSidebarRowsUseArtboardHeight(t *testing.T) {
 		label string
 		want  float32
 	}{
-		{"bot card", 56},
 		{"chat row chat 1", sidebarChatRowHeight},
 	} {
 		rect, ok := tt.Find(row.label)

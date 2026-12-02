@@ -65,6 +65,7 @@ const (
 	globalDirName        = "global"
 	projectsDirName      = "projects"
 	botsDirName          = "bots"
+	sharedDirName        = "shared"
 	pendingDirName       = "pending"
 	tombstonesDirName    = "tombstones"
 	entriesDirName       = "entries"
@@ -238,6 +239,27 @@ func validateBotID(botID string) error {
 	return nil
 }
 
+func (s *Store) projectSharedDir(projectID string) string {
+	return filepath.Join(s.projectsDir(), projectID, sharedDirName)
+}
+
+func (s *Store) projectSharedEntriesDir(projectID string) string {
+	return filepath.Join(s.projectSharedDir(projectID), entriesDirName)
+}
+
+func (s *Store) ensureProjectSharedLayout(projectID string) error {
+	if err := validateProjectID(projectID); err != nil {
+		return err
+	}
+	dir := s.projectSharedDir(projectID)
+	for _, d := range []string{dir, s.projectSharedEntriesDir(projectID)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return fmt.Errorf("memory: create %s: %w", d, err)
+		}
+	}
+	return nil
+}
+
 // projectDir resolves one (project, bot) scope. The primary keeps the legacy
 // projects/<project_id> directory; a new bot lives under its bots/ subtree.
 func (s *Store) projectDir(projectID, botID string) string {
@@ -280,6 +302,11 @@ func (s *Store) entriesDir(scope Scope, projectID, botID string) (string, error)
 			return "", err
 		}
 		return s.projectEntriesDir(projectID, botID), nil
+	case ScopeProjectShared:
+		if err := validateProjectID(projectID); err != nil {
+			return "", err
+		}
+		return s.projectSharedEntriesDir(projectID), nil
 	default:
 		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}
@@ -299,6 +326,11 @@ func (s *Store) indexPath(scope Scope, projectID, botID string) (string, error) 
 			return "", err
 		}
 		return filepath.Join(s.projectDir(projectID, botID), indexFileName), nil
+	case ScopeProjectShared:
+		if err := validateProjectID(projectID); err != nil {
+			return "", err
+		}
+		return filepath.Join(s.projectSharedDir(projectID), indexFileName), nil
 	default:
 		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}

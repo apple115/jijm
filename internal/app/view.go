@@ -80,6 +80,7 @@ func (a *App) View(c *ui.Context) {
 	a.settingsView(c)
 	a.mobilePairingView(c, width, height)
 	a.renameView(c)
+	a.newBotDialogView(c)
 	a.confirmDeleteView(c)
 	a.workerSendView(c)
 	a.diagramView(c)
@@ -136,10 +137,8 @@ func (a *App) sidebar(c *ui.Context) {
 	ui.Themed(c, sidebarAppearance(t)).Fill().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
 		a.windowCell(c)
 		a.sidebarTopControls(c)
-		a.sidebarBotPanel(c)
-		// One scroll owns the whole list: projects and chats follow each
-		// other in normal flow, as the artboard lays the sidebar out. The
-		// project pane now carries its own section header.
+		// One scroll owns the whole list: BOTS, projects and chats follow each
+		// other in normal flow.
 		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Label("sidebar scroll").Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 0, 8, 0).Children(func() {
 				a.projectChatsPane(c)
@@ -230,20 +229,6 @@ func (a *App) sidebarFooter(c *ui.Context) {
 				a.sidebarUpdateHint(c)
 			}
 		})
-	})
-}
-
-// sidebarBotPanel keeps the project's Bot card out of the scroll: the card is
-// project context, so a long chat list scrolls under it instead of taking it
-// away.
-func (a *App) sidebarBotPanel(c *ui.Context) {
-	pid := a.sidebarProjectID()
-	if pid == "" {
-		return
-	}
-	bots := a.sidebarBotEntriesForProject(pid)
-	ui.Column(c).FillWidth().Shrink(0).Padding(4, 10, 2, 10).Children(func() {
-		a.sidebarBotCard(c, pid, bots)
 	})
 }
 
@@ -797,10 +782,9 @@ func (a *App) toolFoldRow(c *ui.Context, item ChatItem, lineSize float32) {
 		Label("tool row " + line).Tooltip(tip).Children(func() {
 		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
 			Rotate(chatDisclosureAngle(open)).Label("tool row disclosure")
+		live := a.liveToolID() == item.ID
 		switch {
-		case !item.ToolDone && item.ToolUnknown:
-			// A replayed call with no recorded result never finishes;
-			// show an unknown state instead of an endless spinner.
+		case !item.ToolDone && (item.ToolUnknown || !live):
 			ui.Icon(c, iconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
 		case !item.ToolDone:
 			a.spinner(c, "tool:"+item.ID, t.TextMuted)
@@ -855,10 +839,12 @@ func (a *App) toolGroupBody(c *ui.Context, row chatRow, lineSize float32) {
 		// header reads the same open and closed.
 		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
 			Rotate(chatDisclosureAngle(open)).Label("tool group disclosure")
+		last := tools[len(tools)-1]
+		live := a.liveToolID() == last.ID
 		switch {
-		case running > 0:
+		case live && !last.ToolDone && !last.ToolUnknown:
 			a.spinner(c, "tools:"+key, t.TextMuted)
-		case unknown > 0:
+		case running > 0 || unknown > 0:
 			ui.Icon(c, iconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
 		}
 		ui.Text(c, line).FontSize(lineSize).Font("monospace").
@@ -932,7 +918,7 @@ func (a *App) toolDetail(c *ui.Context, item ChatItem) {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, chatToolVerbName(item)).FontSize(textSize(textCode, -1)).Font("monospace").
 				TextColor(t.TextMuted).SingleLine().Shrink(0)
-			if state := chatToolStateLabel(item); state != "" {
+			if state := chatToolStateLabel(item, a.liveToolID() == item.ID); state != "" {
 				ui.Icon(c, iconDot).FontSize(5).TextColor(chatToolStateColor(t, item))
 				ui.Text(c, state).FontSize(textSize(textInterface, -1)).TextColor(chatToolStateColor(t, item)).SingleLine()
 			}

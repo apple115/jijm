@@ -174,6 +174,7 @@ type App struct {
 	// sidebarFilter narrows the chat list, the runs and the project list.
 	sidebarFilter string
 	renameDialog  renameDialogState
+	newBotDialog  newBotDialogState
 	confirmDialog confirmDialogState
 
 	// chatImageCache holds decoded pictures named by a reply or a tool

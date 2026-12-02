@@ -123,39 +123,35 @@ func TestSidebarBotCardReplacesBotsSection(t *testing.T) {
 	alpha.touchItems()
 	a.loadActiveMirror(alpha)
 	tt.Frame()
-	if tt.HasText("BOTS") {
-		t.Fatalf("the BOTS caption is still in the sidebar: %q", tt.Texts())
+	if !tt.HasText("BOTS") {
+		t.Fatalf("the BOTS section caption is missing: %q", tt.Texts())
 	}
-	card, ok := tt.Find("bot card")
+	row, ok := tt.Find("bot row Bot")
 	if !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+		t.Fatalf("the Bot row is missing: %q", tt.Texts())
 	}
-	if card.H < 56 {
-		t.Fatalf("Bot card = %+v, want at least 56 high", card)
+	if row.H < 40 {
+		t.Fatalf("Bot row = %+v, want at least 40 high", row)
 	}
 	if !tt.HasText("空闲") {
-		t.Fatalf("the Bot card does not state its status: %q", tt.Texts())
+		t.Fatalf("the Bot row does not state its status: %q", tt.Texts())
 	}
 	if !tt.HasText("看板") {
-		t.Fatalf("the Bot card lacks its board summary: %q", tt.Texts())
+		t.Fatalf("the Bot row lacks its board summary: %q", tt.Texts())
 	}
-	if err := tt.Click("bot card"); err != nil {
+	if err := tt.Click("bot row Bot"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.activeChatID != botChat.meta.ID {
-		t.Fatalf("clicking the Bot card opened %q, want the bot chat", a.activeChatID)
+		t.Fatalf("clicking the Bot row opened %q, want the bot chat", a.activeChatID)
 	}
 }
 
-// openBotFromCard reaches one of the project's bots through the card's
-// menu: the card itself always opens the bot it shows.
+// openBotFromCard opens one of the project's bots directly from its BOTS row.
 func openBotFromCard(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
-	if err := tt.RightClick("bot card"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.ChooseMenuItem("打开 · " + name); err != nil {
+	if err := tt.Click("bot row " + name); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -218,13 +214,16 @@ func TestSidebarProjectRowLeavesTheSidebar(t *testing.T) {
 	}
 }
 
-// openProjectActions opens one project's action menu on its Bot card. The
-// card is the project context at every width, so the same actions stay
-// reachable where the switcher has no segments.
-func openProjectActions(t *testing.T, tt *ui.Tester, _ string) {
+// openProjectActions opens one project's action menu on its switcher segment,
+// or on the compact project button when the sidebar is narrow.
+func openProjectActions(t *testing.T, tt *ui.Tester, projectID string) {
 	t.Helper()
 	tt.Frame()
-	if err := tt.RightClick("bot card"); err != nil {
+	target := "sidebar project segment " + projectID
+	if _, ok := tt.Find(target); !ok {
+		target = "sidebar all projects"
+	}
+	if err := tt.RightClick(target); err != nil {
 		t.Fatalf("%v: %q", err, tt.Texts())
 	}
 }
@@ -304,24 +303,24 @@ func TestSidebarBotCardSurvivesAChatOnlyFilter(t *testing.T) {
 	if tt.HasText("还没有 Bot") {
 		t.Fatalf("a chat-only filter turned the Bot card into its empty state: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("bot card"); !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+	if _, ok := tt.Find("bot row Bot"); !ok {
+		t.Fatalf("the Bot row is missing: %q", tt.Texts())
 	}
-	if err := tt.Click("bot card"); err != nil {
+	if err := tt.Click("bot row Bot"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.activeChatID != botChat.meta.ID {
-		t.Fatalf("the filtered card opened %q, want the bot chat", a.activeChatID)
+		t.Fatalf("the filtered row opened %q, want the bot chat", a.activeChatID)
 	}
 	if project, ok := a.projectByID("p1"); !ok || len(ProjectBots(project)) != 1 {
-		t.Fatalf("clicking the filtered card created a bot: %+v", ProjectBots(project))
+		t.Fatalf("clicking the filtered row created a bot: %+v", ProjectBots(project))
 	}
 }
 
 func TestSidebarCardMenuKeepsEveryProjectAction(t *testing.T) {
 	_, tt, _, _, _ := sidebarRefreshFixture(t)
-	if err := tt.RightClick("bot card"); err != nil {
+	if err := tt.RightClick("sidebar project segment p1"); err != nil {
 		t.Fatal(err)
 	}
 	menu := tt.Menu()
@@ -334,7 +333,7 @@ func TestSidebarCardMenuKeepsEveryProjectAction(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Fatalf("the card menu lacks %q: %v", want, menu)
+			t.Fatalf("the project segment menu lacks %q: %v", want, menu)
 		}
 	}
 }
@@ -354,12 +353,12 @@ func TestBotCardStaysAboveTheScroll(t *testing.T) {
 	if !ok {
 		t.Fatalf("the sidebar scroll is missing: %q", tt.Texts())
 	}
-	card, ok := tt.Find("bot card")
+	bots, ok := tt.Find("sidebar bots section")
 	if !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+		t.Fatalf("the BOTS section is missing: %q", tt.Texts())
 	}
-	if card.Y+card.H > scroll.Y {
-		t.Fatalf("the Bot card %+v sits inside the scroll %+v; it must stay fixed", card, scroll)
+	if bots.Y < scroll.Y-1 {
+		t.Fatalf("the BOTS section %+v sits outside the scroll %+v", bots, scroll)
 	}
 }
 

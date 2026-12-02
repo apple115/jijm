@@ -674,12 +674,10 @@ func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
 	a.selectedProjectID = "p1"
 	tt := ui.NewTester(a.View, 1200, 800)
 
-	// The card follows the open bot: open Bot 2 first, then rename it.
-	openBotFromCard(t, tt, "Bot 2")
-	if err := tt.RightClick("bot card"); err != nil {
+	if err := tt.RightClick("bot row Bot 2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("重命名 Bot"); err != nil {
+	if err := tt.ChooseMenuItem("重命名 Bot…"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.renameDialog.open || a.renameDialog.kind != renameBotKind {
@@ -734,9 +732,8 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 	a.loadActiveMirror(a.chatByID("bbbb0002"))
 	tt := ui.NewTester(a.View, 1200, 800)
 
-	// The primary card's delete is disabled with its reason.
-	openBotFromCard(t, tt, "PM")
-	if err := tt.RightClick("bot card"); err != nil {
+	// The primary row's delete is disabled with its reason.
+	if err := tt.RightClick("bot row PM"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.ChooseMenuItem("删除 Bot"); err == nil || !strings.Contains(err.Error(), "disabled") {
@@ -744,9 +741,8 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 	}
 	tt.CloseMenu()
 
-	// The second bot's card deletes it after asking.
-	openBotFromCard(t, tt, "Bot 2")
-	if err := tt.RightClick("bot card"); err != nil {
+	// The second bot's row deletes it after asking.
+	if err := tt.RightClick("bot row Bot 2"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.ChooseMenuItem("删除 Bot"); err != nil {

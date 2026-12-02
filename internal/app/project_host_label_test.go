@@ -158,9 +158,9 @@ func TestSidebarRemoteBoundProjectShowsHostName(t *testing.T) {
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.Frame()
 
-	card, ok := tt.Find("bot card")
+	card, ok := tt.Find("sidebar bots section")
 	if !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+		t.Fatalf("the BOTS section is missing: %q", tt.Texts())
 	}
 	host, ok := tt.Find("bot card host workspace")
 	if !ok {
@@ -231,9 +231,9 @@ func TestSidebarUnpairedRemoteProjectSaysSo(t *testing.T) {
 	tt := ui.NewTester(a.View, 1100, 720)
 	switchSidebarProjectAnyWidth(t, tt, "p2")
 
-	card, ok := tt.Find("bot card")
+	card, ok := tt.Find("sidebar bots section")
 	if !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+		t.Fatalf("the BOTS section is missing: %q", tt.Texts())
 	}
 	dead, ok := tt.Find("bot card host workspace · 未配对")
 	if !ok || dead.Y < card.Y || dead.Y+dead.H > card.Y+card.H {
@@ -245,9 +245,9 @@ func TestSidebarUnpairedRemoteProjectSaysSo(t *testing.T) {
 	}
 
 	switchSidebarProjectAnyWidth(t, tt, "p3")
-	card, ok = tt.Find("bot card")
+	card, ok = tt.Find("sidebar bots section")
 	if !ok {
-		t.Fatalf("the VPS Bot card is missing: %q", tt.Texts())
+		t.Fatalf("the VPS BOTS section is missing: %q", tt.Texts())
 	}
 	live, ok := tt.Find("bot card host workspace")
 	if !ok || live.Y < card.Y || live.Y+live.H > card.Y+card.H {

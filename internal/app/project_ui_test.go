@@ -499,8 +499,8 @@ func TestProjectPaneShowsTheActiveProject(t *testing.T) {
 	if !tt.HasText("docs") {
 		t.Fatalf("the active project is not named: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("bot card"); !ok {
-		t.Fatalf("the active project has no Bot card: %q", tt.Texts())
+	if _, ok := tt.Find("sidebar bots section"); !ok {
+		t.Fatalf("the active project has no BOTS section: %q", tt.Texts())
 	}
 }
 

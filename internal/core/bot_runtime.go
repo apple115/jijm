@@ -84,6 +84,7 @@ type BotRunSnapshot struct {
 	ProjectID   string
 	ProjectName string
 	Bot         Bot
+	PeerBots    []Bot
 	BotChat     Chat
 	// Cwd is the local working directory the sidecar runs in and the
 	// directory Claude Code names its transcript project after.

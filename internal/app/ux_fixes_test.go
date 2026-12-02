@@ -98,8 +98,8 @@ func TestProjectSectionIconIsLeftAligned(t *testing.T) {
 	if caption.X < captionRow.X || caption.X > captionRow.X+captionRow.W/2 {
 		t.Fatalf("the cap is not left-aligned in its row: cap=%+v row=%+v", caption, captionRow)
 	}
-	if _, ok := tt.Find("bot card"); !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+	if _, ok := tt.Find("sidebar bots section"); !ok {
+		t.Fatalf("the BOTS section is missing: %q", tt.Texts())
 	}
 	// The manager owns the one create action; the sidebar header must not
 	// repeat it as another sheet icon.

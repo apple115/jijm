@@ -319,10 +319,18 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 		cwd = r.cfg.Docs.Dir()
 	}
 	memoryCore, goals := headlessMemorySnapshot(projectID, botID)
+	var peers []core.Bot
+	for _, candidate := range core.ProjectBots(project) {
+		if core.NormalizeChatRef(candidate.Key()) == core.NormalizeChatRef(record.Key()) {
+			continue
+		}
+		peers = append(peers, candidate)
+	}
 	return core.BotRunSnapshot{
 		ProjectID:      projectID,
 		ProjectName:    project.Name,
 		Bot:            record,
+		PeerBots:       peers,
 		BotChat:        botChat,
 		Cwd:            cwd,
 		Model:          model,

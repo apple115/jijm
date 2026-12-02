@@ -578,22 +578,16 @@ func TestSidebarBotsSectionListsProjectBots(t *testing.T) {
 	a.activeChatID = running.meta.ID
 	tt.Frame()
 
-	card := requireSidebarRect(t, tt, "bot card")
+	row := requireSidebarRect(t, tt, "bot row Bot")
 	work := requireSidebarRect(t, tt, "chat row "+running.meta.Title)
-	if tt.HasText("BOTS") {
-		t.Fatalf("the Bots section caption survived: %q", tt.Texts())
+	if !tt.HasText("BOTS") {
+		t.Fatalf("the BOTS section caption is missing: %q", tt.Texts())
 	}
-	if card.Y+card.H > work.Y {
-		t.Fatalf("the Bot card %+v is not above the chat list %+v", card, work)
-	}
-	if _, ok := tt.Find("bot card avatar"); !ok {
-		t.Fatal("the Bot card has no avatar")
-	}
-	if _, ok := tt.Find("bot card dot"); !ok {
-		t.Fatal("the Bot card has no state dot")
+	if row.Y+row.H > work.Y {
+		t.Fatalf("the Bot row %+v is not above the chat list %+v", row, work)
 	}
 	if !tt.HasText("空闲") && !tt.HasText("运行中") {
-		t.Fatalf("the Bot card does not state its status: %q", tt.Texts())
+		t.Fatalf("the Bot row does not state its status: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("chat row " + bot.meta.Title); ok {
 		t.Fatal("the bot chat is also drawn as a work chat row")
@@ -608,11 +602,11 @@ func TestSidebarBotsListsEveryLoadedProject(t *testing.T) {
 	tt.Frame()
 
 	switchSidebarProjectAnyWidth(t, tt, "p2")
-	if _, ok := tt.Find("bot card"); !ok {
-		t.Fatalf("a loaded project's bot without a chat has no Bot card: %q", tt.Texts())
+	if _, ok := tt.Find("bot row Bot"); !ok {
+		t.Fatalf("a loaded project's bot without a chat has no Bot row: %q", tt.Texts())
 	}
 	// The click creates the missing chat and opens it.
-	if err := tt.Click("bot card"); err != nil {
+	if err := tt.Click("bot row Bot"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -630,15 +624,14 @@ func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 	for _, query := range []string{"Bot", "jijm", "local", "/code/jijm"} {
 		a.sidebarFilter = query
 		tt.Frame()
-		if _, ok := tt.Find("bot card"); !ok {
-			t.Fatalf("filter %q hid the Bot card: %q", query, tt.Texts())
+		if _, ok := tt.Find("bot row Bot"); !ok {
+			t.Fatalf("filter %q hid the Bot row: %q", query, tt.Texts())
 		}
 	}
 	a.sidebarFilter = "no-such-bot"
 	tt.Frame()
-	// The card is the project's fixed context, not a search hit.
-	if _, ok := tt.Find("bot card"); !ok {
-		t.Fatalf("the unmatched filter hid the Bot card: %q", tt.Texts())
+	if _, ok := tt.Find("bot row Bot"); !ok {
+		t.Fatalf("the unmatched filter hid the Bot row: %q", tt.Texts())
 	}
 
 	a.sidebarFilter = ""
@@ -657,16 +650,16 @@ func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 	}
 	for _, item := range nav {
 		if item.chatID == bot.meta.ID {
-			t.Fatal("the Bot card is in the chat arrow list")
+			t.Fatal("the Bot row is in the chat arrow list")
 		}
 	}
 
-	if err := tt.Click("bot card"); err != nil {
+	if err := tt.Click("bot row Bot"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.activeChatID != bot.meta.ID {
-		t.Fatalf("the Bot card opened %q, want %q", a.activeChatID, bot.meta.ID)
+		t.Fatalf("the Bot row opened %q, want %q", a.activeChatID, bot.meta.ID)
 	}
 }
 
@@ -676,18 +669,18 @@ func TestSidebarBotsRowHighlightsItsActiveChat(t *testing.T) {
 	a.activeChatID = running.meta.ID
 	tt.Frame()
 
-	if _, ok := tt.Find("bot card"); !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+	if _, ok := tt.Find("bot row Bot"); !ok {
+		t.Fatalf("the Bot row is missing: %q", tt.Texts())
 	}
-	if err := tt.Click("bot card"); err != nil {
+	if err := tt.Click("bot row Bot"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.activeChatID != bot.meta.ID {
-		t.Fatalf("the Bot card opened %q, want %q", a.activeChatID, bot.meta.ID)
+		t.Fatalf("the Bot row opened %q, want %q", a.activeChatID, bot.meta.ID)
 	}
 	if !tt.HasText("空闲") && !tt.HasText("运行中") {
-		t.Fatalf("the open bot's card lost its state: %q", tt.Texts())
+		t.Fatalf("the open bot's row lost its state: %q", tt.Texts())
 	}
 }
 
@@ -947,23 +940,14 @@ func TestSidebarBotsShowsEveryBotOfAProject(t *testing.T) {
 	f := newBotIsolationFixture(t)
 	tt := ui.NewTester(f.app.View, 1200, 800)
 
-	if _, ok := tt.Find("bot card"); !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+	if _, ok := tt.Find("bot row Bot"); !ok {
+		t.Fatalf("primary bot row is missing: %q", tt.Texts())
 	}
-	if err := tt.RightClick("bot card"); err != nil {
-		t.Fatal(err)
+	if _, ok := tt.Find("bot row Bot 2"); !ok {
+		t.Fatalf("second bot row is missing: %q", tt.Texts())
 	}
-	menu := tt.Menu()
-	for _, want := range []string{"打开 · Bot", "打开 · Bot 2", "新建 Bot…"} {
-		found := false
-		for _, item := range menu {
-			if item == want {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("the Bot card menu lacks %q: %v", want, menu)
-		}
+	if _, ok := tt.Find("sidebar new bot"); !ok {
+		t.Fatalf("sidebar new bot button is missing: %q", tt.Texts())
 	}
 }
 
@@ -974,12 +958,12 @@ func TestBotRowsOpenTheirOwnChatAndHeader(t *testing.T) {
 	tt := ui.NewTester(f.app.View, 1200, 800)
 	tt.Frame()
 
-	if err := tt.Click("bot card"); err != nil {
+	if err := tt.Click("bot row Bot"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if f.app.activeChatID != f.primary.meta.ID {
-		t.Fatalf("the card opened %q, want %q", f.app.activeChatID, f.primary.meta.ID)
+		t.Fatalf("the row opened %q, want %q", f.app.activeChatID, f.primary.meta.ID)
 	}
 	if _, ok := tt.Find("bot header name Bot"); !ok {
 		t.Fatalf("primary header does not name its bot: %q", tt.Texts())
@@ -987,7 +971,7 @@ func TestBotRowsOpenTheirOwnChatAndHeader(t *testing.T) {
 
 	openBotFromCard(t, tt, "Bot 2")
 	if f.app.activeChatID != f.second.meta.ID {
-		t.Fatalf("the card menu opened %q, want %q", f.app.activeChatID, f.second.meta.ID)
+		t.Fatalf("the second row opened %q, want %q", f.app.activeChatID, f.second.meta.ID)
 	}
 	if _, ok := tt.Find("bot header name Bot 2"); !ok {
 		t.Fatalf("second header does not name its bot: %q", tt.Texts())
@@ -1051,17 +1035,20 @@ func TestBotSectionPlusCreatesABot(t *testing.T) {
 	a.selectedProjectID = "p1"
 	tt := ui.NewTester(a.View, 1200, 800)
 
-	if err := tt.RightClick("bot card"); err != nil {
+	if err := tt.Click("sidebar new bot"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("新建 Bot…"); err != nil {
-		t.Fatal(err)
+	tt.Frame()
+	if !a.newBotDialog.open {
+		t.Fatal("the new bot button did not open the create dialog")
 	}
+	a.newBotDialog.name = "Bot 2"
+	a.confirmNewBotDialog()
 	tt.Frame()
 	project, _ := a.projectByID("p1")
 	bots := ProjectBots(project)
 	if len(bots) != 2 || bots[1].Name != "Bot 2" {
-		t.Fatalf("the card menu did not create Bot 2: %+v", bots)
+		t.Fatalf("the new bot dialog did not create Bot 2: %+v", bots)
 	}
 	if a.active() == nil || a.active().meta.Role != ChatRoleBot ||
 		a.active().meta.BotID != bots[1].Key() {
@@ -1083,6 +1070,12 @@ func TestProjectMenuCreatesABot(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if !a.newBotDialog.open {
+		t.Fatal("the project menu did not open the new bot dialog")
+	}
+	a.newBotDialog.name = "Bot 2"
+	a.confirmNewBotDialog()
+	tt.Frame()
 	project, _ := a.projectByID("p1")
 	bots := ProjectBots(project)
 	if len(bots) != 2 {
@@ -1103,15 +1096,15 @@ func TestBotSectionPlusCreatesInActiveProject(t *testing.T) {
 	a.selectedProjectID = ""
 	tt := ui.NewTester(a.View, 1200, 800)
 
-	if err := tt.RightClick("bot card"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.ChooseMenuItem("新建 Bot…"); err != nil {
+	if err := tt.Click("sidebar new bot"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	a.newBotDialog.name = "Bot 2"
+	a.confirmNewBotDialog()
+	tt.Frame()
 	project, _ := a.projectByID("p1")
 	if len(ProjectBots(project)) != 2 {
-		t.Fatalf("the card did not create a bot in the active project: %+v", ProjectBots(project))
+		t.Fatalf("the BOTS section plus did not create a bot in the active project: %+v", ProjectBots(project))
 	}
 }

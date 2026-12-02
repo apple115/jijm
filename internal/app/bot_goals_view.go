@@ -43,6 +43,7 @@ type botSurfaceState struct {
 
 	memoryEditing       bool
 	memoryEditID        string
+	memoryEditScope     memory.Scope
 	memoryEditKindLabel string
 	memoryEditTitle     string
 	memoryEditBody      string

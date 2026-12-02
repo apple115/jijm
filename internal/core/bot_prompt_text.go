@@ -87,9 +87,9 @@ Available tools (for the "calls" array):
 - chat_archive: args {"chat_ids":["..."], "archived":true} — archive or restore finished chats (never deletes; archived defaults to true).
 - chat_interrupt: args {"chat_id":"..."} — stop a turn in a work chat you created.
 - chat_watch: args {"chat_id":"..."} — register event watching on a chat.
-- remember: args {"kind":"instruction|note|decision|goal", "text":"...", "scope":"project|global", "tags":["..."]} — write one curated memory entry (kind and text required; scope and tags optional).
+- remember: args {"kind":"instruction|note|decision|goal", "text":"...", "scope":"project|project_shared|global", "tags":["..."]} — write one curated memory entry (kind and text required; scope defaults to "project" for your own private memory; use "project_shared" ONLY for project-wide conventions/decisions shared across all bots in this project).
 - history_search: args {"terms":"...", "from":"RFC3339", "to":"RFC3339", "chat_id":"...", "limit":10} — search raw history of your bot chat and work chats (terms required; other fields optional).
-- memory_search: args {"query":"...", "scope":"project|global", "limit":20} — search curated memory entries (query required; scope and limit optional).
+- memory_search: args {"query":"...", "scope":"project|project_shared|global", "limit":20} — search curated memory entries (query required; scope defaults to your private "project" memory; pass "project_shared" to search shared project memory).
 - goal_update: args {"goal_id":"...", "title":"...", "status":"active|paused|done|dropped", "plan":[{"text":"...","done":false}], "progress":"...", "linked_chats":["..."], "linked_runs":["..."]} — create or update a project Goal.
 - terminal_read: args {"terminal":"<address>", "lines":120} — read a project terminal's current screen and scrollback history (read-only).
 - wait: args {"in_minutes":10,"reason":"...","chat_id":"..."} — schedule one durable wake-up for yourself. The host writes a timer and, when it fires, the next run receives a timer.follow_up event. Use it when the work is not finished but nothing can be done until later (slow CI, a retry, a deadline). chat_id defaults to your own bot chat; one pending wait per chat replaces the previous one.

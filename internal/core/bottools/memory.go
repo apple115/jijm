@@ -26,7 +26,7 @@ func DefaultMemoryScope(memoryScope string) memory.Scope {
 // global by a tool call.
 func MayWriteMemoryScope(memoryScope string, scope memory.Scope) bool {
 	switch scope {
-	case memory.ScopeProject:
+	case memory.ScopeProject, memory.ScopeProjectShared:
 		return true
 	case memory.ScopeGlobal:
 		return core.NormalizeBotMemoryScope(memoryScope) == core.BotMemoryScopeGlobal
@@ -122,9 +122,13 @@ func RememberEntry(scope Scope, args RememberArgs, now time.Time) (memory.Entry,
 		Created:    now.UTC(),
 		Updated:    now.UTC(),
 	}
-	if entryScope == memory.ScopeProject {
+	switch entryScope {
+	case memory.ScopeProject:
 		entry.ProjectID = scope.ProjectID
 		entry.BotID = scope.BotID
+	case memory.ScopeProjectShared:
+		entry.ProjectID = scope.ProjectID
+		entry.BotID = ""
 	}
 	if err := entry.Validate(); err != nil {
 		return memory.Entry{}, err
@@ -186,9 +190,13 @@ func MemorySearchOptions(scope Scope, args MemoryArgs) (memory.SearchOptions, er
 	if opts.Query == "" {
 		return memory.SearchOptions{}, fmt.Errorf("%w: query is required", ErrPolicy)
 	}
-	if searchScope == memory.ScopeProject {
+	switch searchScope {
+	case memory.ScopeProject:
 		opts.ProjectID = scope.ProjectID
 		opts.BotID = scope.BotID
+	case memory.ScopeProjectShared:
+		opts.ProjectID = scope.ProjectID
+		opts.BotID = ""
 	}
 	return opts, nil
 }

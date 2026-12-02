@@ -180,7 +180,7 @@ func TestBotChatIsNotOfferedArchive(t *testing.T) {
 	if _, ok := tt.Find("chat row 项目 bot"); ok {
 		t.Fatalf("the bot chat drew as an ordinary chat row: %q", tt.Texts())
 	}
-	if err := tt.RightClick("bot card"); err != nil {
+	if err := tt.RightClick("bot row Bot"); err != nil {
 		t.Fatal(err)
 	}
 	if menu := tt.Menu(); hasMenuItem(menu, "归档") {

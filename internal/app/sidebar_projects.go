@@ -62,6 +62,8 @@ type sidebarViewState struct {
 	// expandedChats names projects whose whole chat list the "展开其余"
 	// row has opened.
 	expandedChats map[string]bool
+	// collapsedBots names projects whose BOTS section has been collapsed.
+	collapsedBots map[string]bool
 	// rebind names the row whose context menu asked for a new host; the
 	// picker is anchored to that row's button.
 	rebind hostRebindState
@@ -87,6 +89,9 @@ func (a *App) sidebarView() *sidebarViewState {
 	}
 	if a.sidebarState.expandedChats == nil {
 		a.sidebarState.expandedChats = make(map[string]bool)
+	}
+	if a.sidebarState.collapsedBots == nil {
+		a.sidebarState.collapsedBots = make(map[string]bool)
 	}
 	return &a.sidebarState
 }
@@ -310,6 +315,7 @@ func (a *App) projectChatsPane(c *ui.Context) {
 			ui.Text(c, "还没有项目").Label("empty projects").
 				FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Padding(2, 8, 4, 8)
 		} else {
+			a.sidebarBotsSection(c, pid)
 			if len(waiting) > 0 {
 				a.sidebarActivitySection(c, waiting, tr)
 			}
@@ -1033,6 +1039,27 @@ func (a *App) hostRebindPopover(c *ui.Context, anchor ui.Element, kind, id strin
 	})
 }
 
+// sidebarChatBotLabel returns the owning bot's display name for a work chat
+// spawned by a bot, or empty for user-created chats and bot chats themselves.
+func (a *App) sidebarChatBotLabel(chat *chatState) string {
+	if chat == nil || ChatRoleOf(chat.meta) == ChatRoleBot {
+		return ""
+	}
+	botID := normalizeChatRef(chat.meta.BotID)
+	if botID == "" {
+		return ""
+	}
+	projectID := strings.TrimSpace(chat.meta.ProjectID)
+	if project, ok := a.projectByID(projectID); ok {
+		if bot, found := botByKeyFold(project, botID); found {
+			if name := strings.TrimSpace(bot.Name); name != "" {
+				return name
+			}
+		}
+	}
+	return BotDefaultName
+}
+
 // sidebarChatRow is one conversation in 最近: the artboard's two-line row —
 // the title and its age on the first line, the deterministic status under
 // it, and the leading state glyph only when the chat has a state to show.
@@ -1119,12 +1146,24 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState, projectHostID strin
 							})
 						}
 					})
+					botTag := a.sidebarChatBotLabel(chat)
 					if deleting {
 						ui.Text(c, "正在删除").FontSize(textSize(textInterface, -1)).
 							TextColor(t.TextMuted).SingleLine()
-					} else if subtitle != "" {
-						ui.Text(c, subtitle).FontSize(textSize(textInterface, -1)).
-							TextColor(a.chatStatusSubtitleColor(t, subtitle)).SingleLine().MinWidth(0)
+					} else if subtitle != "" || botTag != "" {
+						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+							if botTag != "" {
+								ui.Row(c).Padding(1, 5).Radius(4).Background(t.SurfaceHover).Shrink(0).
+									Label("chat bot tag " + botTag).Children(func() {
+									ui.Text(c, botTag).FontSize(textSize(textInterface, -2)).
+										TextColor(t.TextMuted).SingleLine()
+								})
+							}
+							if subtitle != "" {
+								ui.Text(c, subtitle).FontSize(textSize(textInterface, -1)).
+									TextColor(a.chatStatusSubtitleColor(t, subtitle)).SingleLine().Grow(1).MinWidth(0)
+							}
+						})
 					}
 				})
 			})
@@ -1452,6 +1491,12 @@ func (a *App) selectSidebarProject(id string) {
 	state.projectPicker = false
 	state.navOn, state.navIdx = false, -1
 	a.selectedProjectID = id
+	if a.workbenchShell {
+		a.syncWorkbenchTerminalSelection()
+	}
+	if project, ok := a.projectByID(id); ok && a.projectOnRemoteHost(project) {
+		a.refreshRemoteProjectTerminals(project)
+	}
 	var target *chatState
 	for _, chat := range a.chats {
 		if strings.TrimSpace(chat.meta.ProjectID) != id ||
@@ -1484,6 +1529,11 @@ func (a *App) sidebarProjectSwitcher(c *ui.Context) {
 	t := c.Theme()
 	state := a.sidebarView()
 	active := a.sidebarProjectID()
+	groups := a.sidebarGroupsForFrame()
+	counts := make(map[string]int, len(groups))
+	for _, group := range groups {
+		counts[group.project.ID] = len(group.chats)
+	}
 	if a.sidebarWidth < 236 {
 		// Too narrow for three readable segments: one button carries the
 		// active project and opens the same menu.
@@ -1499,6 +1549,11 @@ func (a *App) sidebarProjectSwitcher(c *ui.Context) {
 				SingleLine().Grow(1).MinWidth(0)
 			ui.Text(c, "⋯").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
+		if project, ok := a.projectByID(active); ok {
+			b.ContextMenu(func(m *ui.Menu) {
+				a.sidebarProjectMenuItems(m, project, true, counts[active] > 0, false)
+			})
+		}
 		if b.Hovered() || state.projectPicker {
 			b.Background(t.Surface)
 		}
@@ -1507,11 +1562,6 @@ func (a *App) sidebarProjectSwitcher(c *ui.Context) {
 		}
 		ui.Popover(c, b, &state.projectPicker, func() { a.sidebarProjectPickerPanel(c) })
 		return
-	}
-	groups := a.sidebarGroupsForFrame()
-	counts := make(map[string]int, len(groups))
-	for _, group := range groups {
-		counts[group.project.ID] = len(group.chats)
 	}
 	ids := make([]string, 0, len(a.projects))
 	names := make(map[string]string, len(a.projects))

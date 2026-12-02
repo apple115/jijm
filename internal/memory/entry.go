@@ -17,17 +17,21 @@ import (
 type Scope string
 
 const (
-	ScopeGlobal  Scope = "global"
-	ScopeProject Scope = "project"
+	ScopeGlobal        Scope = "global"
+	ScopeProject       Scope = "project"
+	ScopeProjectShared Scope = "project_shared"
 )
 
-// ParseScope parses a scope name.
+// ParseScope parses a scope name. "bot" is accepted as an alias for
+// ScopeProject (the calling bot's own private project memory).
 func ParseScope(raw string) (Scope, error) {
-	switch Scope(strings.ToLower(strings.TrimSpace(raw))) {
-	case ScopeGlobal:
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(ScopeGlobal):
 		return ScopeGlobal, nil
-	case ScopeProject:
+	case string(ScopeProject), "bot":
 		return ScopeProject, nil
+	case string(ScopeProjectShared), "shared":
+		return ScopeProjectShared, nil
 	default:
 		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", raw)}
 	}
@@ -157,18 +161,25 @@ func (e Entry) Summary(limit int) string {
 // curated conclusion that cannot be traced back to the transcript is just the
 // model's opinion at that moment, not a project fact.
 func (e Entry) Validate() error {
-	if e.Scope != ScopeGlobal && e.Scope != ScopeProject {
+	if e.Scope != ScopeGlobal && e.Scope != ScopeProject && e.Scope != ScopeProjectShared {
 		return &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", e.Scope)}
 	}
-	if e.Scope == ScopeProject {
+	switch e.Scope {
+	case ScopeProject:
 		if err := validateProjectID(e.ProjectID); err != nil {
 			return err
 		}
 		if err := validateBotID(normalizeBotID(e.ProjectID, e.BotID)); err != nil {
 			return err
 		}
-	} else if e.ProjectID != "" {
-		return &ValidationError{Field: "project_id", Reason: "global entries carry no project id"}
+	case ScopeProjectShared:
+		if err := validateProjectID(e.ProjectID); err != nil {
+			return err
+		}
+	case ScopeGlobal:
+		if e.ProjectID != "" {
+			return &ValidationError{Field: "project_id", Reason: "global entries carry no project id"}
+		}
 	}
 	switch e.Kind {
 	case KindInstruction, KindNote, KindDecision, KindGoal:
@@ -203,10 +214,14 @@ func (e *Entry) normalize(now time.Time) {
 	if e.Scope == "" {
 		e.Scope = ScopeGlobal
 	}
-	if e.Scope == ScopeGlobal {
+	switch e.Scope {
+	case ScopeGlobal:
 		e.ProjectID = ""
 		e.BotID = ""
-	} else {
+	case ScopeProjectShared:
+		e.ProjectID = strings.TrimSpace(e.ProjectID)
+		e.BotID = ""
+	default:
 		e.ProjectID = strings.TrimSpace(e.ProjectID)
 		e.BotID = normalizeBotID(e.ProjectID, e.BotID)
 	}
@@ -445,7 +460,7 @@ func renderEntry(e Entry) []byte {
 	writeField(&b, "id", encodeValue(e.ID))
 	writeField(&b, "scope", encodeValue(string(e.Scope)))
 	projectID := ""
-	if e.Scope == ScopeProject {
+	if e.Scope == ScopeProject || e.Scope == ScopeProjectShared {
 		projectID = e.ProjectID
 	}
 	writeField(&b, "project_id", encodeValue(projectID))

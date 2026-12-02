@@ -66,3 +66,29 @@ func TestBotEventsTextIncludesLiveChatStatus(t *testing.T) {
 		t.Fatalf("event turn missing background framing: %s", turn)
 	}
 }
+
+func TestBotSceneIsolatesActiveChatsAndListsPeerBots(t *testing.T) {
+	iosBot := Bot{ID: "bot-ios", ProjectID: "p1", Name: "iOS Bot", Instructions: "负责 iOS 客户端和 TestFlight"}
+	beBot := Bot{ID: "bot-be", ProjectID: "p1", Name: "后端 Bot", Instructions: "负责 Go API 和数据库"}
+	snap := BotRunSnapshot{
+		ProjectID:   "p1",
+		ProjectName: "jijm",
+		Bot:         iosBot,
+		PeerBots:    []Bot{beBot},
+		Chats: []BoardChat{
+			{ID: "c1", Title: "修 iOS 列表卡顿", ProjectID: "p1", Role: ChatRoleWork, BotID: "bot-ios", Turns: 3, Running: true},
+			{ID: "c2", Title: "改后端鉴权", ProjectID: "p1", Role: ChatRoleWork, BotID: "bot-be", Turns: 4, Running: true},
+			{ID: "c3", Title: "用户自建对话", ProjectID: "p1", Role: ChatRoleWork, BotID: "", Turns: 2},
+		},
+	}
+	scene := BotPromptPartsFor(snap, bot.RunRequest{}).Scene
+	if !strings.Contains(scene, "Other bots in this project") || !strings.Contains(scene, "后端 Bot: 负责 Go API 和数据库") {
+		t.Fatalf("scene missing peer bot directory:\n%s", scene)
+	}
+	if !strings.Contains(scene, "修 iOS 列表卡顿") {
+		t.Fatalf("scene missing own active chat:\n%s", scene)
+	}
+	if strings.Contains(scene, "改后端鉴权") || strings.Contains(scene, "用户自建对话") {
+		t.Fatalf("scene leaked other bot or unowned chats into Active chats:\n%s", scene)
+	}
+}

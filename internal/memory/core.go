@@ -23,18 +23,25 @@ const coreHeader = `# Memory core
 // goals of the named bot are added on top; nothing from another project or
 // another bot is ever included.
 func (s *Store) Core(scope Scope, projectID, botID string) (string, error) {
-	if scope != ScopeGlobal && scope != ScopeProject {
+	if scope != ScopeGlobal && scope != ScopeProject && scope != ScopeProjectShared {
 		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}
 	global, err := s.Current(ScopeGlobal, "", "")
 	if err != nil {
 		return "", err
 	}
+	var shared []Entry
 	var project []Entry
-	if scope == ScopeProject {
+	if scope == ScopeProject || scope == ScopeProjectShared {
 		if err := validateProjectID(projectID); err != nil {
 			return "", err
 		}
+		shared, err = s.Current(ScopeProjectShared, projectID, "")
+		if err != nil {
+			return "", err
+		}
+	}
+	if scope == ScopeProject {
 		project, err = s.Current(ScopeProject, projectID, botID)
 		if err != nil {
 			return "", err
@@ -60,6 +67,9 @@ func (s *Store) Core(scope Scope, projectID, botID string) (string, error) {
 		{title: "Global instructions", entries: global, wantKinds: []Kind{KindInstruction}},
 		{title: "Preferences", entries: global, wantKinds: []Kind{KindNote}, allowNotes: true},
 		{title: "Open commitments", entries: global, wantKinds: []Kind{KindGoal}},
+		{title: "Shared project instructions", entries: shared, wantKinds: []Kind{KindInstruction}},
+		{title: "Shared project preferences", entries: shared, wantKinds: []Kind{KindNote}, allowNotes: true},
+		{title: "Shared project commitments", entries: shared, wantKinds: []Kind{KindGoal}},
 		{title: "Project instructions", entries: project, wantKinds: []Kind{KindInstruction}},
 		{title: "Project preferences", entries: project, wantKinds: []Kind{KindNote}, allowNotes: true},
 		{title: "Project commitments", entries: project, wantKinds: []Kind{KindGoal}},

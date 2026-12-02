@@ -555,16 +555,180 @@ func (a *App) sidebarBotEntries() []sidebarBotEntry {
 }
 
 func (a *App) createBotInProject(projectID string) {
+	a.openNewBotDialog(projectID)
+}
+
+// sidebarBotsSection renders the collapsible BOTS group inside the scrollable
+// project sidebar so all domain bots of the selected project are visible at a
+// glance with one-click switching and a direct "+ 新建 Bot" button.
+func (a *App) sidebarBotsSection(c *ui.Context, projectID string) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return
 	}
-	_, chat, err := a.CreateBot(projectID, "")
-	if err != nil {
-		a.notify("新建 Bot 失败："+err.Error(), true)
-		return
+	t := c.Theme()
+	entries := a.sidebarBotEntriesForProject(projectID)
+	state := a.sidebarView()
+	collapsed := state.collapsedBots[projectID]
+	chevron := iconChevronDown
+	if collapsed {
+		chevron = iconChevronRight
 	}
-	a.selectChat(chat.ID)
+	ui.Column(c).FillWidth().Gap(2).Padding(2, 0, 4, 0).Label("sidebar bots section").Children(func() {
+		ui.Row(c).FillWidth().Height(24).Padding(0, 4, 0, 6).Gap(4).AlignItems(ui.Center).Children(func() {
+			toggle := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(22).Radius(6).Padding(0, 4).Gap(5).
+				AlignItems(ui.Center).Label("bots section toggle").Tooltip("展开/折叠 Bot 列表").
+				Children(func() {
+					ui.Icon(c, chevron).FontSize(10).TextColor(inkTertiaryColor(t)).Shrink(0)
+					ui.Text(c, "BOTS").FontSize(textSize(textInterface, -2)).FontWeight(600).
+						TextColor(inkTertiaryColor(t)).SingleLine()
+					if len(entries) > 0 {
+						ui.Text(c, fmt.Sprintf("%d", len(entries))).Font("monospace").
+							FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine()
+					}
+				})
+			if toggle.Hovered() {
+				toggle.Background(t.SurfaceHover)
+			}
+			if toggle.Clicked() {
+				state.collapsedBots[projectID] = !collapsed
+			}
+			addBtn := ui.ButtonBase(c).Size(20, 20).Radius(5).Center().
+				Label("sidebar new bot").Tooltip("新建 Bot").Disabled(a.projectSaving).
+				Children(func() {
+					ui.Icon(c, iconPlus).FontSize(11).TextColor(t.TextMuted)
+				})
+			if addBtn.Hovered() {
+				addBtn.Background(t.SurfaceHover)
+			}
+			if addBtn.Clicked() {
+				a.openNewBotDialog(projectID)
+			}
+		})
+		if collapsed {
+			return
+		}
+		if len(entries) == 0 {
+			project, _ := a.projectByID(projectID)
+			hostText := a.sidebarBotCardHost(project)
+			empty := ui.ButtonBase(c).FillWidth().Height(36).Radius(8).Padding(0, 10).Gap(8).
+				AlignItems(ui.Center).Label("bot empty create").Tooltip("在这个项目新建 Bot").
+				Children(func() {
+					ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted).Shrink(0)
+					ui.Text(c, "还没有 Bot · 点击新建").FontSize(textSize(textInterface, -1)).
+						TextColor(inkTertiaryColor(t)).SingleLine().Grow(1).MinWidth(0)
+					if hostText != "" {
+						ui.Text(c, hostText).Label("bot card host " + hostText).
+							FontSize(textSize(textInterface, -1.5)).
+							TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+					}
+				})
+			if empty.Hovered() {
+				empty.Background(t.SurfaceHover)
+			}
+			if empty.Clicked() {
+				a.openNewBotDialog(projectID)
+			}
+			return
+		}
+		for _, entry := range entries {
+			a.sidebarBotRow(c, projectID, entry)
+		}
+	})
+}
+
+func (a *App) sidebarBotRow(c *ui.Context, projectID string, entry sidebarBotEntry) {
+	t := c.Theme()
+	bot := entry.bot
+	chat := entry.chat
+	name := entry.name
+	active := chat != nil && chat.meta.ID == a.activeChatID
+	status, statusInk := a.sidebarBotCardState(t, entry.project, chat)
+	hostText := a.sidebarBotCardHost(entry.project)
+	summary := a.sidebarBotCardSummary(projectID, bot)
+	if summary == "" {
+		if instr := strings.TrimSpace(strings.Join(strings.Fields(bot.Instructions), " ")); instr != "" {
+			summary = botCapRunes(instr, 36)
+		}
+	}
+	tip := name
+	if status != "" {
+		tip += " · " + status
+	}
+	if hostText != "" {
+		tip += " · " + hostText
+	}
+	if summary != "" {
+		tip += "\n" + summary
+	}
+
+	b := ui.ButtonBase(c).Key("sidebar-bot:"+bot.Key()).FillWidth().Height(42).Radius(9).
+		Padding(5, 8).Gap(8).AlignItems(ui.Center).
+		Label("bot row "+name).Tooltip(tip)
+	b.Children(func() {
+		av := ui.Row(c).Width(26).Height(26).Radius(8).Center().Shrink(0).
+			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border)
+		av.Children(func() {
+			if src, _ := a.botAvatarSource(t, projectID, bot.Key()); src != nil {
+				ui.Image(c, src).Width(25).Height(25).Fit(ui.Cover).Radius(7)
+				return
+			}
+			ui.Icon(c, iconBot).FontSize(13).TextColor(t.TextMuted)
+		})
+		_, weight := sidebarRowLook(t, active, false)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, name).FontSize(textSize(textInterface, 0)).FontWeight(weight).
+					TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+				if status != "" {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+						ui.Box(c).Size(6, 6).Radius(3).Background(statusInk).Shrink(0)
+						ui.Text(c, status).FontSize(textSize(textInterface, -2)).
+							TextColor(statusInk).SingleLine()
+					})
+				}
+			})
+			if summary != "" || hostText != "" {
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					if summary != "" {
+						ui.Text(c, summary).FontSize(textSize(textInterface, -1.5)).
+							TextColor(inkTertiaryColor(t)).SingleLine().Grow(1).MinWidth(0)
+					}
+					if hostText != "" {
+						ui.Text(c, hostText).Label("bot card host " + hostText).
+							FontSize(textSize(textInterface, -1.5)).
+							TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+					}
+				})
+			}
+		})
+	})
+	bg, _ := sidebarRowLook(t, active, b.Hovered())
+	if bg != ui.Transparent {
+		b.Background(bg)
+	}
+	b.ContextMenu(func(m *ui.Menu) {
+		if m.Item("打开").Chosen() {
+			a.openBot(projectID, bot.Key())
+		}
+		if m.Item("新建 Bot…").Disabled(a.projectSaving).Chosen() {
+			a.openNewBotDialog(projectID)
+		}
+		m.Separator()
+		if m.Item("重命名 Bot…").Disabled(a.projectSaving).Chosen() {
+			a.openBotRename(projectID, bot.Key(), name)
+		}
+		delBot := m.Item("删除 Bot").Danger().Disabled(a.projectSaving || bot.Key() == normalizeChatRef(projectID))
+		if bot.Key() == normalizeChatRef(projectID) {
+			delBot.Tooltip("项目默认 Bot 不能删除")
+		}
+		if delBot.Chosen() {
+			a.requestDeleteBot(projectID, bot.Key())
+		}
+	})
+	if b.Clicked() {
+		a.openBot(projectID, bot.Key())
+	}
 }
 
 func (a *App) openBot(projectID, botID string) {
@@ -617,195 +781,7 @@ func (a *App) sidebarBotEntriesForProject(projectID string) []sidebarBotEntry {
 	return entries
 }
 
-// sidebarBotCard is the sidebar's fixed Bot entry: the selected project's
-// primary bot, with its picture, its state and the board's own summary. It
-// replaces the old BOTS section; the card's menu reaches the project's other
-// bots and the create action.
-func (a *App) sidebarBotCard(c *ui.Context, projectID string, entries []sidebarBotEntry) {
-	t := c.Theme()
-	project, _ := a.projectByID(projectID)
-	// The card follows the open bot when the active chat is one of this
-	// project's bot chats; otherwise it settles on the primary record.
-	var entry *sidebarBotEntry
-	for i := range entries {
-		if entries[i].chat != nil && entries[i].chat.meta.ID == a.activeChatID {
-			entry = &entries[i]
-			break
-		}
-	}
-	if entry == nil && len(entries) > 0 {
-		entry = &entries[0]
-	}
-	if entry == nil {
-		b := ui.ButtonBase(c).FillWidth().Height(56).Radius(12).Padding(0, 12).Gap(10).
-			Label("bot card").Tooltip("在这个项目新建 Bot").Background(raisedSurface(t)).
-			BorderWidth(0.5).BorderColor(t.Border)
-		b.Children(func() {
-			av := ui.Row(c).Width(36).Height(36).Radius(10).Center().Shrink(0).
-				Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Label("bot card avatar")
-			av.Children(func() {
-				ui.Icon(c, iconBot).FontSize(16).TextColor(t.TextMuted)
-			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, "Bot").FontSize(textSize(textInterface, 0.5)).FontWeight(600).
-					TextColor(t.Text).SingleLine()
-				line := ui.Row(c).Gap(4).AlignItems(ui.Center).MinWidth(0)
-				line.Children(func() {
-					ui.Text(c, "还没有 Bot · 点击新建").FontSize(textSize(textInterface, -1.5)).
-						TextColor(inkTertiaryColor(t)).SingleLine().MinWidth(0)
-					if hostText := a.sidebarBotCardHost(project); hostText != "" {
-						ui.Text(c, hostText).Label("bot card host " + hostText).
-							FontSize(textSize(textInterface, -1.5)).
-							TextColor(inkTertiaryColor(t)).SingleLine().MinWidth(0)
-					}
-				})
-			})
-		})
-		if b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-		b.ContextMenu(func(m *ui.Menu) {
-			a.sidebarProjectSectionMenuItems(m, project)
-		})
-		if b.Clicked() {
-			a.createBotInProject(projectID)
-		}
-		return
-	}
-	bot, name, chat := entry.bot, entry.name, entry.chat
-	status, statusInk := a.sidebarBotCardState(t, project, chat)
-	summary := a.sidebarBotCardSummary(projectID, bot)
-	hostText := a.sidebarBotCardHost(project)
-	active := chat != nil && chat.meta.ID == a.activeChatID
-	tip := name
-	if project.Name != "" {
-		tip += "\n项目：" + project.Name
-	}
-	if chat != nil {
-		if extra := a.sidebarChatStatusSubtitle(chat); extra != "" && extra != status {
-			tip += "\n" + extra
-		}
-	}
-	b := ui.ButtonBase(c).FillWidth().Height(56).Radius(12).Padding(0, 12).Gap(10).
-		Label("bot card").Tooltip(tip).Background(raisedSurface(t)).
-		BorderWidth(0.5).BorderColor(t.Border)
-	if active {
-		b.Shadow(0, 3, 10, 0, ui.RGBA(31, 30, 28, 0.07))
-	}
-	b.Children(func() {
-		av := ui.Row(c).Width(36).Height(36).Radius(10).Center().Shrink(0).
-			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Label("bot card avatar")
-		av.Children(func() {
-			if src, _ := a.botAvatarSource(t, projectID, bot.Key()); src != nil {
-				ui.Image(c, src).Width(24).Height(24).Fit(ui.Cover).Radius(6)
-				return
-			}
-			ui.Icon(c, iconBot).FontSize(16).TextColor(t.TextMuted)
-		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, name).FontSize(textSize(textInterface, 0.5)).FontWeight(600).
-					TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
-				state := ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Label("bot card state")
-				state.Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Shrink(0).Background(statusInk).
-						Label("bot card dot")
-					ui.Text(c, status).FontSize(textSize(textInterface, -1.5)).
-						TextColor(t.TextMuted).SingleLine()
-				})
-			})
-			line := ui.Row(c).Gap(4).AlignItems(ui.Center).MinWidth(0)
-			line.Children(func() {
-				if summary != "" {
-					ui.Text(c, summary).FontSize(textSize(textInterface, -1.5)).
-						TextColor(inkTertiaryColor(t)).SingleLine().MinWidth(0)
-				}
-				if hostText != "" {
-					// The label carries the words too: the settings dialog
-					// prints the same host name, and each copy keeps its own
-					// handle.
-					ui.Text(c, hostText).Label("bot card host " + hostText).
-						FontSize(textSize(textInterface, -1.5)).
-						TextColor(inkTertiaryColor(t)).SingleLine().MinWidth(0)
-				}
-			})
-		})
-		ui.Icon(c, iconChevronRight).FontSize(12).TextColor(inkTertiaryColor(t)).Shrink(0)
-	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	b.ContextMenu(func(m *ui.Menu) {
-		for _, e := range entries {
-			if m.Item("打开 · " + e.name).Chosen() {
-				a.openBot(projectID, e.bot.Key())
-			}
-		}
-		if m.Item("新建 Bot…").Disabled(a.projectSaving).Chosen() {
-			a.createBotInProject(projectID)
-		}
-		m.Separator()
-		if m.Item("重命名 Bot").Disabled(a.projectSaving).Chosen() {
-			a.openBotRename(projectID, bot.Key(), name)
-		}
-		delBot := m.Item("删除 Bot").Danger().Disabled(a.projectSaving || bot.Key() == normalizeChatRef(projectID))
-		if bot.Key() == normalizeChatRef(projectID) {
-			delBot.Tooltip("主 bot 不能删除：旧聊天都指向它")
-		}
-		if delBot.Chosen() {
-			a.requestDeleteBot(projectID, bot.Key())
-		}
-		// The card is the project's context at every width, so its menu also
-		// carries the project actions the switcher segment offers.
-		a.sidebarProjectSectionMenuItems(m, project)
-	})
-	if b.Clicked() {
-		a.openBot(projectID, bot.Key())
-	}
-}
-
-// sidebarProjectSectionMenuItems is the project's action block on the Bot
-// card's menu: the same actions the switcher segment offers, reachable at
-// every sidebar width.
-func (a *App) sidebarProjectSectionMenuItems(m *ui.Menu, project Project) {
-	projectID := strings.TrimSpace(project.ID)
-	if projectID == "" {
-		return
-	}
-	m.Separator()
-	if m.Item("新建聊天").Disabled(a.stopping).Chosen() {
-		a.newChatForProject(projectID)
-	}
-	if m.Item("新建聊天（LayerFS Beta）").Disabled(!a.canCreateLayerFSChat(project)).Tooltip("从项目的 Git 基线创建独立工作区").Chosen() {
-		a.newLayerFSChat(project)
-	}
-	if m.Item("新建终端（Shell）").Disabled(a.stopping).Chosen() {
-		a.newProjectTerminal(project, nil)
-	}
-	for _, preset := range a.terminalPresets() {
-		pr := preset
-		if m.Item("一键启动 · " + pr.Name).Disabled(a.stopping).Tooltip(pr.ResolveCommand(project.HostID)).Chosen() {
-			a.newProjectTerminal(project, &pr)
-		}
-	}
-	m.Separator()
-	if m.Item("编辑路径").Disabled(a.projectSaving).Chosen() {
-		a.openSettingsProjects()
-		a.openProjectPathEdit(project)
-	}
-	if m.Item("重命名").Disabled(a.projectSaving).Chosen() {
-		a.openRename(renameProjectKind, projectID, project.Name)
-	}
-	if m.Item("更换 host…").Disabled(a.projectSaving).Chosen() {
-		a.openHostRebind(hostRebindProject, projectID)
-	}
-	m.Separator()
-	if m.Item("删除").Disabled(a.projectSaving).Chosen() {
-		a.requestDeleteProject(projectID)
-	}
-}
-
-// sidebarBotCardState is the card's one status word and dot: jade while the
+// sidebarBotCardState is the bot row's one status word and dot: jade while the
 // bot is idle, crimson while it works, amber when it waits on a person, and
 // faint when the project's host cannot be reached at all.
 func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState) (string, ui.Color) {

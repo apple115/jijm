@@ -157,8 +157,8 @@ func TestSidebarUXEmptyFilterKeepsArrowKeys(t *testing.T) {
 func TestSidebarUXSectionLabelsAndCounts(t *testing.T) {
 	_, tt, _, _ := sidebarUXFixture(t)
 	tt.Frame()
-	if _, ok := tt.Find("bot card"); !ok {
-		t.Fatalf("the Bot card is missing: %q", tt.Texts())
+	if _, ok := tt.Find("sidebar bots section"); !ok {
+		t.Fatalf("the BOTS section is missing: %q", tt.Texts())
 	}
 	if !tt.HasText("最近") {
 		t.Fatalf("section label 最近 missing: %q", tt.Texts())
@@ -166,7 +166,7 @@ func TestSidebarUXSectionLabelsAndCounts(t *testing.T) {
 	if _, ok := tt.Find("sidebar section 最近"); !ok {
 		t.Fatalf("最近 section row missing: %q", tt.Texts())
 	}
-	for _, gone := range []string{"BOTS", "CHATS", "机器"} {
+	for _, gone := range []string{"CHATS", "机器"} {
 		if tt.HasText(gone) {
 			t.Fatalf("the retired section %q is still drawn: %q", gone, tt.Texts())
 		}
@@ -265,7 +265,6 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 		label string
 		want  float32
 	}{
-		{"bot card", 56},
 		{"sidebar section 最近", sidebarSectionHeight},
 		{"chat row alpha", sidebarChatRowHeight},
 	} {

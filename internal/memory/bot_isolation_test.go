@@ -452,3 +452,64 @@ func TestDeleteGoalRecordsBotTombstoneAndAddProgressStaysInBot(t *testing.T) {
 		t.Fatalf("tombstone = %+v", tombs[0])
 	}
 }
+
+func TestProjectSharedMemoryVisibleToAllBotsInProjectOnly(t *testing.T) {
+	s := openStore(t)
+
+	// Shared project convention written by one bot.
+	mustWrite(t, s, Entry{
+		Scope:     ScopeProjectShared,
+		ProjectID: botTestProject,
+		Kind:      KindInstruction,
+		Source:    "chat/primary turn 1",
+		Body:      "Shared convention: always run go test before releasing.",
+	})
+	// Private entry owned only by primary bot.
+	mustWrite(t, s, Entry{
+		Scope:     ScopeProject,
+		ProjectID: botTestProject,
+		BotID:     "",
+		Kind:      KindInstruction,
+		Source:    "chat/primary turn 2",
+		Body:      "Primary-only private note.",
+	})
+	// Private entry owned only by second bot.
+	mustWrite(t, s, Entry{
+		Scope:     ScopeProject,
+		ProjectID: botTestProject,
+		BotID:     botTestBot,
+		Kind:      KindInstruction,
+		Source:    "chat/second turn 1",
+		Body:      "Second-bot-only iOS signing note.",
+	})
+
+	primaryCore, err := s.Core(ScopeProject, botTestProject, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(primaryCore, "Shared convention: always run go test before releasing.") {
+		t.Fatalf("primary core missing shared project memory:\n%s", primaryCore)
+	}
+	if !strings.Contains(primaryCore, "Primary-only private note.") || strings.Contains(primaryCore, "Second-bot-only iOS signing note.") {
+		t.Fatalf("primary core private isolation broken:\n%s", primaryCore)
+	}
+
+	secondCore, err := s.Core(ScopeProject, botTestProject, botTestBot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(secondCore, "Shared convention: always run go test before releasing.") {
+		t.Fatalf("second bot core missing shared project memory:\n%s", secondCore)
+	}
+	if !strings.Contains(secondCore, "Second-bot-only iOS signing note.") || strings.Contains(secondCore, "Primary-only private note.") {
+		t.Fatalf("second bot core private isolation broken:\n%s", secondCore)
+	}
+
+	otherProjectCore, err := s.Core(ScopeProject, "other-proj", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(otherProjectCore, "Shared convention") {
+		t.Fatalf("shared project memory leaked into another project:\n%s", otherProjectCore)
+	}
+}

@@ -253,7 +253,7 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.runs = []Run{{ID: "legacy", Name: "legacy worker", Terminal: "t7", State: "live"}}
 	tt := ui.NewTester(a.View, 1400, 800)
-	for _, label := range []string{"bot card", "chat row Conversation p0"} {
+	for _, label := range []string{"bot row Bot", "chat row Conversation p0"} {
 		r, ok := tt.Find(label)
 		if !ok || r.W <= 0 || r.X < 0 || r.X+r.W > minSidebarWidth+1 {
 			t.Fatalf("minimum sidebar cannot fit %q: %+v", label, r)

@@ -560,10 +560,18 @@ func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnap
 		model = strings.TrimSpace(botChat.meta.Model)
 	}
 	cwd := chatSidecarCwd(a.cwd, &project, a.localDeviceID())
+	var peers []Bot
+	for _, candidate := range ProjectBots(project) {
+		if normalizeChatRef(candidate.Key()) == normalizeChatRef(bot.Key()) {
+			continue
+		}
+		peers = append(peers, candidate)
+	}
 	return BotRunSnapshot{
 		ProjectID:      projectID,
 		ProjectName:    project.Name,
 		Bot:            bot,
+		PeerBots:       peers,
 		BotChat:        botChat.meta,
 		Cwd:            cwd,
 		Model:          model,

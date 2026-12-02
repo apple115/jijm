@@ -91,6 +91,21 @@ func botSceneText(snap BotRunSnapshot) string {
 	if botName := strings.TrimSpace(snap.Bot.Name); botName != "" {
 		fmt.Fprintf(&b, "Bot: %s\n", botName)
 	}
+	if len(snap.PeerBots) > 0 {
+		b.WriteString("\nOther bots in this project (peer domain bots; stay within your own scope and suggest the matching bot if a request belongs to them):\n")
+		for _, peer := range snap.PeerBots {
+			peerName := strings.TrimSpace(peer.Name)
+			if peerName == "" {
+				peerName = peer.Key()
+			}
+			summary := strings.TrimSpace(strings.Join(strings.Fields(peer.Instructions), " "))
+			if summary != "" {
+				fmt.Fprintf(&b, "- %s: %s\n", peerName, BotCapRunes(summary, 120))
+			} else {
+				fmt.Fprintf(&b, "- %s\n", peerName)
+			}
+		}
+	}
 	// No clock in the scene: this is the system prompt prefix, and a date
 	// here both missed the provider cache (perf/measure RESULTS 4.1) and went
 	// stale in a long-lived sidecar. Every bot turn, typed or claimed, carries
@@ -115,9 +130,9 @@ func botSceneText(snap BotRunSnapshot) string {
 		}
 	}
 
-	b.WriteString("\nActive chats:\n")
+	b.WriteString("\nActive chats (owned by this bot; call chat_list to inspect other project chats):\n")
 	chats := botSceneChats(snap)
-	totalProjectChats := botSceneProjectChatCount(snap)
+	totalOwnedChats := botSceneProjectChatCount(snap)
 	if len(chats) == 0 {
 		b.WriteString("- none\n")
 	}
@@ -125,8 +140,8 @@ func botSceneText(snap BotRunSnapshot) string {
 		fmt.Fprintf(&b, "- %s (chat %s, %s turns, %s)\n",
 			chat.Title, chat.ID, botSceneCount(chat.Turns), botSceneChatStatus(chat))
 	}
-	if totalProjectChats > len(chats) {
-		fmt.Fprintf(&b, "- ... showing %d of %d project chats; call chat_list for all chats\n", len(chats), totalProjectChats)
+	if totalOwnedChats > len(chats) {
+		fmt.Fprintf(&b, "- ... showing %d of %d chats owned by this bot; call chat_list for all chats\n", len(chats), totalOwnedChats)
 	}
 
 	if len(snap.Terminals) > 0 {
@@ -165,12 +180,24 @@ func botSceneText(snap BotRunSnapshot) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// botSceneProjectChatCount counts all non-bot chats in the snapshot's project,
-// including unstarted ones and chats beyond botSceneChatLimit.
+func botSceneOwnerID(snap BotRunSnapshot) string {
+	if id := NormalizeChatRef(snap.Bot.Key()); id != "" {
+		return id
+	}
+	return NormalizeChatRef(snap.ProjectID)
+}
+
+// botSceneProjectChatCount counts all non-bot chats owned by this bot in the
+// snapshot's project, including unstarted ones and chats beyond
+// botSceneChatLimit.
 func botSceneProjectChatCount(snap BotRunSnapshot) int {
+	ownerID := botSceneOwnerID(snap)
 	total := 0
 	for _, chat := range snap.Chats {
 		if strings.TrimSpace(chat.ProjectID) != snap.ProjectID {
+			continue
+		}
+		if NormalizeChatRef(chat.BotID) != ownerID {
 			continue
 		}
 		if NormalizeChatRole(chat.Role) == ChatRoleBot {
@@ -181,12 +208,16 @@ func botSceneProjectChatCount(snap BotRunSnapshot) int {
 	return total
 }
 
-// botSceneChats is the chats the scene lists: this project's chats that are
-// not the bot's own, running or waiting first, then the most recently active.
+// botSceneChats is the chats the scene lists: this bot's own work chats in the
+// project, running or waiting first, then the most recently active.
 func botSceneChats(snap BotRunSnapshot) []BoardChat {
+	ownerID := botSceneOwnerID(snap)
 	out := make([]BoardChat, 0, len(snap.Chats))
 	for _, chat := range snap.Chats {
 		if strings.TrimSpace(chat.ProjectID) != snap.ProjectID {
+			continue
+		}
+		if NormalizeChatRef(chat.BotID) != ownerID {
 			continue
 		}
 		if NormalizeChatRole(chat.Role) == ChatRoleBot {

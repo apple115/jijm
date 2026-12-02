@@ -233,6 +233,10 @@ func validateBotName(name string) (string, error) {
 // because a name is not an identity. The record is written first and the chat
 // second: a chat that cannot be created rolls the saved list back.
 func (a *App) CreateBot(projectID, name string) (Bot, Chat, error) {
+	return a.CreateBotWithOptions(projectID, name, "", "")
+}
+
+func (a *App) CreateBotWithOptions(projectID, name, instructions, model string) (Bot, Chat, error) {
 	projectID = strings.TrimSpace(projectID)
 	if err := validateBotProjectID(projectID); err != nil {
 		return Bot{}, Chat{}, err
@@ -257,9 +261,16 @@ func (a *App) CreateBot(projectID, name string) (Bot, Chat, error) {
 	if err != nil {
 		return Bot{}, Chat{}, err
 	}
-	record := Bot{ID: id, ProjectID: projectID, Name: name,
-		MemoryScope: BotMemoryScopeProject, ProactiveLevel: BotProactiveQuiet,
-		Created: time.Now().Unix()}
+	record := Bot{
+		ID:             id,
+		ProjectID:      projectID,
+		Name:           name,
+		Instructions:   strings.TrimSpace(instructions),
+		Model:          strings.TrimSpace(model),
+		MemoryScope:    BotMemoryScopeProject,
+		ProactiveLevel: BotProactiveQuiet,
+		Created:        time.Now().Unix(),
+	}
 	if err := record.Validate(); err != nil {
 		return Bot{}, Chat{}, err
 	}
