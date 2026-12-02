@@ -154,7 +154,7 @@ struct ChatsView: View {
             guard showingHistory else { return chat.archivedAt == 0 }
             switch displayedHistoryFilter {
             case .all: return true
-            case .active: return chat.archivedAt == 0 && chat.activityRank < 4
+            case .active: return chat.archivedAt == 0 && isActiveRow(chat)
             case .archived: return chat.archivedAt > 0
             }
         }
@@ -882,13 +882,13 @@ struct ChatsView: View {
 
     private func sessionSections(_ group: ProjectGroup) -> some View {
         let ordered = group.chats.sorted { $0.updatedMS > $1.updatedMS }
-        let active = ordered.filter { $0.activityRank < 4 }
+        let active = ordered.filter { isActiveRow($0) }
             .sorted { lhs, rhs in
-                let left = lhs.activityRank
-                let right = rhs.activityRank
+                let left = chatSortRank(lhs)
+                let right = chatSortRank(rhs)
                 return left == right ? lhs.updatedMS > rhs.updatedMS : left < right
             }
-        let recent = ordered.filter { $0.activityRank == 4 }
+        let recent = ordered.filter { !isActiveRow($0) }
         let operations = model.recentOperations.filter { $0.projectID == group.id }
         let collapsed = active.count > 4 && !expandedProjects.contains(group.id)
         return VStack(spacing: 0) {
@@ -1063,10 +1063,14 @@ struct ChatsView: View {
                 if !isOn && isBot && activeProjectHasBotAttention {
                     Circle().fill(Theme.signal).frame(width: 5, height: 5)
                         .accessibilityLabel("需要处理")
-                } else if !isOn, let projectID = candidate.project,
-                   model.chats.contains(where: { $0.projectID == projectID && $0.activityRank < 3 }) {
-                    Circle().fill(Theme.signal).frame(width: 5, height: 5)
-                        .accessibilityLabel("需要处理")
+                } else if !isOn, let projectID = candidate.project {
+                    if model.chats.contains(where: { $0.projectID == projectID && $0.archivedAt == 0 && $0.activityRank < 3 }) {
+                        Circle().fill(Theme.signal).frame(width: 5, height: 5)
+                            .accessibilityLabel("需要处理")
+                    } else if model.chats.contains(where: { $0.projectID == projectID && $0.archivedAt == 0 && !$0.deletedRemotely && model.isChatUnread($0.id) }) {
+                        Circle().fill(Theme.unread).frame(width: 5, height: 5)
+                            .accessibilityLabel("未读")
+                    }
                 }
             }
             .font(.subheadline.weight(isOn ? .semibold : .regular))
@@ -1127,10 +1131,13 @@ struct ChatsView: View {
     }
 
     private func chatRow(_ chat: ChatSummary) -> some View {
-        HStack(alignment: .center, spacing: 9) {
-            if let badge = activityBadge(chat) {
-                activityIcon(badge)
-            }
+        let status = rowStatus(for: chat)
+        return HStack(alignment: .center, spacing: 10) {
+            Circle()
+                .fill(status.color)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(chat.title)
@@ -1152,11 +1159,7 @@ struct ChatsView: View {
             Spacer(minLength: 6)
 
             HStack(spacing: 5) {
-                if needsAttention(chat), !isWaitingForHost(chat) {
-                    Circle()
-                        .fill(Theme.signal)
-                        .frame(width: 5, height: 5)
-                } else if isWaitingForHost(chat) {
+                if isWaitingForHost(chat) {
                     Image(systemName: "clock")
                         .font(.system(size: 9))
                         .foregroundStyle(Theme.faint)
@@ -1173,11 +1176,6 @@ struct ChatsView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rowLabel(for: chat))
-    }
-
-    private func needsAttention(_ chat: ChatSummary) -> Bool {
-        guard !chat.deletedRemotely else { return false }
-        return chat.needsAnswer || chat.needsApproval || chat.status == .running
     }
 
     private func relativeTime(_ chat: ChatSummary) -> String {
@@ -1240,33 +1238,46 @@ struct ChatsView: View {
         return "\(Int(seconds / 86_400))d"
     }
 
-    private struct ActivityBadge {
-        let icon: String
-        let title: String
-        let tint: Color
-        let background: Color
+    private struct RowStatus {
+        let title: String?
+        let color: Color
     }
 
-    private func activityBadge(_ chat: ChatSummary) -> ActivityBadge? {
-        // While the host is away the row shows the clock instead of a
-        // last-known activity badge that may no longer be current.
-        guard !isWaitingForHost(chat) else { return nil }
-        switch chat.activityRank {
-        case 0: return .init(icon: "questionmark.bubble", title: "等你回答", tint: Theme.warn, background: Theme.warnSoft)
-        case 1: return .init(icon: "shield", title: "待审批", tint: Theme.warn, background: Theme.warnSoft)
-        case 2: return .init(icon: "exclamationmark.triangle", title: "运行受阻", tint: Theme.danger, background: Theme.dangerSoft)
-        case 3: return .init(icon: "bolt", title: "运行中", tint: Theme.signal, background: Theme.signalSoft)
-        default: return nil
+    private func isActiveRow(_ chat: ChatSummary) -> Bool {
+        chatSortRank(chat) < 5
+    }
+
+    private func chatSortRank(_ chat: ChatSummary) -> Int {
+        if chat.activityRank < 4 {
+            return chat.activityRank
         }
+        if !chat.deletedRemotely && model.isChatUnread(chat.id) {
+            return 4
+        }
+        return 5
     }
 
-    private func activityIcon(_ badge: ActivityBadge) -> some View {
-        Image(systemName: badge.icon)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(badge.tint)
-            .frame(width: 28, height: 28)
-            .background(badge.background, in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityHidden(true)
+    private func rowStatus(for chat: ChatSummary) -> RowStatus {
+        guard !chat.deletedRemotely else {
+            return RowStatus(title: nil, color: Theme.idleDot)
+        }
+        if isWaitingForHost(chat) {
+            if model.isChatUnread(chat.id) {
+                return RowStatus(title: "未读", color: Theme.unread)
+            }
+            return RowStatus(title: nil, color: Theme.idleDot)
+        }
+        switch chat.activityRank {
+        case 0: return RowStatus(title: "等你回答", color: Theme.danger)
+        case 1: return RowStatus(title: "待审批", color: Theme.warn)
+        case 2: return RowStatus(title: "运行受阻", color: Theme.warn)
+        case 3: return RowStatus(title: "运行中", color: Theme.ok)
+        default:
+            if model.isChatUnread(chat.id) {
+                return RowStatus(title: "未读", color: Theme.unread)
+            }
+            return RowStatus(title: nil, color: Theme.idleDot)
+        }
     }
 
     private func openPreview(_ chat: ChatSummary) {
@@ -1302,15 +1313,18 @@ struct ChatsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 9) {
-                            if let badge = activityBadge(chat) { activityIcon(badge) }
+                            let status = rowStatus(for: chat)
+                            Circle()
+                                .fill(status.color)
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(chat.title).font(.headline).foregroundStyle(Theme.text)
                                     .accessibilityFocused($previewFocused)
-                                let badge = activityBadge(chat)
-                                Text([badge?.title, relativeTime(chat), chat.hostName.isEmpty ? nil : chat.hostName]
+                                Text([status.title, relativeTime(chat), chat.hostName.isEmpty ? nil : chat.hostName]
                                     .compactMap { $0 }.joined(separator: " · "))
                                     .font(.footnote)
-                                    .foregroundStyle(badge?.tint ?? Theme.muted)
+                                    .foregroundStyle(status.title != nil ? status.color : Theme.muted)
                             }
                             Spacer(minLength: 4)
                         }
@@ -1473,6 +1487,9 @@ struct ChatsView: View {
         }
         if chat.needsApproval && !chat.needsAnswer && chat.status != .blocked {
             parts.append("待审批")
+        }
+        if model.isChatUnread(chat.id), chat.activityRank == 4 {
+            parts.append("未读")
         }
         return parts.joined(separator: "，")
     }

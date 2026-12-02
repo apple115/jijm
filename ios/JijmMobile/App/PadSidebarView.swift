@@ -504,6 +504,10 @@ struct PadSidebarView: View {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(Theme.muted)
+                } else if model.isChatUnread(chat.id) {
+                    Circle()
+                        .fill(Theme.unread)
+                        .frame(width: 6, height: 6)
                 }
             }
             .padding(.leading, 26)
@@ -711,6 +715,8 @@ struct PadSidebarView: View {
             parts.append("等你")
         } else if chat.status == .running {
             parts.append("运行中")
+        } else if model.isChatUnread(chat.id) {
+            parts.append("未读")
         }
         return parts.joined(separator: "，")
     }

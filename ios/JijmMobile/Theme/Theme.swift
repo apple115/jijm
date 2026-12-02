@@ -30,6 +30,7 @@ enum Theme {
     static let dangerSoft = Color(light: 0xF8E9EA, dark: 0x3A2220)
     static let warn = Color(light: 0xA86200, dark: 0xE0B36A)
     static let warnSoft = Color(light: 0xFBF2E4, dark: 0x332818)
+    static let unread = Color(light: 0x0D74CE, dark: 0x70B8FF)
 
     static let idleDot = Color(light: 0xC4BFB5, dark: 0x55514A)
     static let bubble = Color(light: 0xF0EEE7, dark: 0x242320)

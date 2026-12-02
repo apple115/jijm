@@ -4314,6 +4314,159 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.chatImagesFailed.contains(imgKey))
         XCTAssertEqual(model.chatImages[imgKey], Data([9, 8, 7]))
     }
+
+    func testChatCompletionMarksUnreadUntilOpened() async throws {
+        let suiteName = "jijm.unread.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let unreadModel = AppModel(
+            client: fake,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs,
+            defaults: defaults
+        )
+
+        func sendStatuses(_ items: [(id: String, status: String, needsApproval: Bool)]) {
+            let payload = items.map { item in
+                ChatSummaryPayload(
+                    id: item.id,
+                    title: item.id,
+                    projectID: "p1",
+                    projectName: "jijm",
+                    updatedMS: millis(now),
+                    preview: "",
+                    status: item.status,
+                    needsApproval: item.needsApproval
+                )
+            }
+            unreadModel.handle(.chats(ChatsEventPayload(version: 1, chats: payload)))
+        }
+
+        // Initial settled chats are never marked unread.
+        sendStatuses([
+            ("c-done", "done", false),
+            ("c-run-done", "running", false),
+            ("c-run-idle", "running", false),
+            ("c-blocked", "blocked", true),
+            ("c-new-turn", "done", false),
+        ])
+        XCTAssertTrue(unreadModel.unreadChatIDs.isEmpty)
+
+        // Transition to done/idle marks unread; settled or newly running stays read.
+        sendStatuses([
+            ("c-done", "done", false),
+            ("c-run-done", "done", false),
+            ("c-run-idle", "idle", false),
+            ("c-blocked", "done", false),
+            ("c-new-turn", "running", false),
+        ])
+        XCTAssertFalse(unreadModel.isChatUnread("c-done"))
+        XCTAssertTrue(unreadModel.isChatUnread("c-run-done"))
+        XCTAssertTrue(unreadModel.isChatUnread("c-run-idle"))
+        XCTAssertTrue(unreadModel.isChatUnread("c-blocked"))
+        XCTAssertFalse(unreadModel.isChatUnread("c-new-turn"))
+
+        // Unread persists across relaunch.
+        let relaunched = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs,
+            defaults: defaults
+        )
+        XCTAssertTrue(relaunched.isChatUnread("c-run-done"))
+        XCTAssertTrue(relaunched.isChatUnread("c-run-idle"))
+
+        // Opening clears unread and persists removal.
+        await unreadModel.openChat("c-run-done")
+        XCTAssertFalse(unreadModel.isChatUnread("c-run-done"))
+        XCTAssertTrue(unreadModel.isChatUnread("c-run-idle"))
+
+        let afterOpen = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs,
+            defaults: defaults
+        )
+        XCTAssertFalse(afterOpen.isChatUnread("c-run-done"))
+        XCTAssertTrue(afterOpen.isChatUnread("c-run-idle"))
+    }
+
+    func testWatchedChatCompletionMarksUnreadOnlyWhenBackgrounded() async throws {
+        let suiteName = "jijm.unread.watch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let unreadModel = AppModel(
+            client: fake,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs,
+            defaults: defaults
+        )
+
+        func sendChat(status: String) {
+            unreadModel.handle(.chats(ChatsEventPayload(version: 1, chats: [
+                ChatSummaryPayload(
+                    id: "chat-a",
+                    title: "A",
+                    projectID: "p1",
+                    projectName: "jijm",
+                    updatedMS: millis(now),
+                    status: status
+                )
+            ])))
+        }
+
+        sendChat(status: "running")
+        await unreadModel.openChat("chat-a")
+        sendChat(status: "done")
+        XCTAssertFalse(unreadModel.isChatUnread("chat-a"))
+
+        unreadModel.setAppActive(false)
+        sendChat(status: "running")
+        sendChat(status: "done")
+        XCTAssertTrue(unreadModel.isChatUnread("chat-a"))
+
+        unreadModel.setAppActive(true)
+        XCTAssertFalse(unreadModel.isChatUnread("chat-a"))
+    }
+
+    func testArchiveAndDeleteClearUnread() {
+        let suiteName = "jijm.unread.cleanup.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let unreadModel = AppModel(
+            client: fake,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs,
+            defaults: defaults
+        )
+
+        func sendChats(_ status: String) {
+            unreadModel.handle(.chats(ChatsEventPayload(version: 1, chats: [
+                ChatSummaryPayload(id: "c-arch", title: "Arch", projectID: "p1", projectName: "jijm", updatedMS: millis(now), status: status),
+                ChatSummaryPayload(id: "c-del", title: "Del", projectID: "p1", projectName: "jijm", updatedMS: millis(now), status: status),
+            ])))
+        }
+
+        sendChats("running")
+        sendChats("done")
+        XCTAssertTrue(unreadModel.isChatUnread("c-arch"))
+        XCTAssertTrue(unreadModel.isChatUnread("c-del"))
+
+        unreadModel.setChatArchived(id: "c-arch", archived: true)
+        XCTAssertFalse(unreadModel.isChatUnread("c-arch"))
+        XCTAssertTrue(unreadModel.isChatUnread("c-del"))
+
+        XCTAssertTrue(unreadModel.deleteChat(id: "c-del"))
+        XCTAssertFalse(unreadModel.isChatUnread("c-del"))
+    }
 }
 
 /// The chat view only follows an incoming thread while the reader is already
