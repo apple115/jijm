@@ -220,13 +220,14 @@ struct ChatsView: View {
         .background(Theme.background.ignoresSafeArea())
         .accessibilityHidden(showHomeActions || previewedChatID.flatMap { model.chat(id: $0) } != nil)
         .overlayPreferenceValue(ChatRowBounds.self) { rows in
-            if showHomeActions {
-                homeActions
-            } else if let id = previewedChatID, let chat = model.chat(id: id) {
-                GeometryReader { geometry in
-                    sessionPreview(chat, size: geometry.size, source: rows[id].map { geometry[$0] })
+            ZStack {
+                if !showHomeActions, let id = previewedChatID, let chat = model.chat(id: id) {
+                    GeometryReader { geometry in
+                        sessionPreview(chat, size: geometry.size, source: rows[id].map { geometry[$0] })
+                    }
+                    .transition(.opacity)
                 }
-                .transition(.opacity)
+                homeActions
             }
         }
         .task(id: historyFilter) {
@@ -685,7 +686,7 @@ struct ChatsView: View {
                         .accessibilityIdentifier("chats.history.\(projectID)")
                     }
 
-                    Button { showHomeActions = true } label: {
+                    Button { setHomeActions(true) } label: {
                         Image(systemName: "ellipsis").frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -716,11 +717,17 @@ struct ChatsView: View {
         .padding(.vertical, 4)
     }
 
+    private func setHomeActions(_ shown: Bool) {
+        withAnimation(PhoneActionsMenuMotion.animation(reduceMotion: reduceMotion)) {
+            showHomeActions = shown
+        }
+    }
+
     private var homeActions: some View {
-        PhoneActionsMenu(title: "更多", onDismiss: { showHomeActions = false }) {
+        PhoneActionsMenu(title: "更多", isPresented: showHomeActions, onDismiss: { setHomeActions(false) }) {
             if effectiveFilter.kind == .bots {
                 PhoneMenuAction(title: "头像预览", icon: "square.grid.3x3") {
-                    showHomeActions = false
+                    setHomeActions(false)
                     showBotAvatars = true
                 }
                 .accessibilityIdentifier("chats.bot.avatars")
@@ -728,7 +735,7 @@ struct ChatsView: View {
             }
             if model.screenCastHostID != nil, let onOpenScreenCast {
                 PhoneMenuAction(title: "投屏", icon: "display") {
-                    showHomeActions = false
+                    setHomeActions(false)
                     onOpenScreenCast()
                 }
                 .accessibilityIdentifier("chats.screenCast")
@@ -736,14 +743,14 @@ struct ChatsView: View {
             }
             if let onOpenShell, model.pairing != nil || !model.hostEntries.isEmpty {
                 PhoneMenuAction(title: "个人 Shell", icon: "terminal") {
-                    showHomeActions = false
+                    setHomeActions(false)
                     onOpenShell()
                 }
                 .accessibilityIdentifier("chats.shell")
                 Divider()
             }
             PhoneMenuAction(title: "设置", icon: "gearshape") {
-                showHomeActions = false
+                setHomeActions(false)
                 onOpenSettings()
             }
             .accessibilityIdentifier("chats.settings")

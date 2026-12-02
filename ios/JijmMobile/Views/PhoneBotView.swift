@@ -8,6 +8,7 @@ import Textual
 /// board-first surface.
 struct PhoneBotView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let projectID: String?
     let onBack: () -> Void
     let onOpenChat: (String) -> Void
@@ -119,26 +120,24 @@ struct PhoneBotView: View {
         .background(Theme.background)
         .accessibilityHidden(showBotActions)
         .overlay {
-            if showBotActions {
-                PhoneActionsMenu(title: "Bot 功能", onDismiss: { showBotActions = false }) {
-                    PhoneMenuAction(title: "看板", icon: "rectangle.grid.2x2") {
-                        showBotActions = false
-                        showBoard = true
-                    }
-                    .accessibilityIdentifier("bot.board.open")
-                    Divider()
-                    PhoneMenuAction(title: "目标", icon: "target") {
-                        showBotActions = false
-                        showGoals = true
-                    }
-                    .accessibilityIdentifier("bot.goals")
-                    Divider()
-                    PhoneMenuAction(title: "记忆", icon: "books.vertical") {
-                        showBotActions = false
-                        showMemory = true
-                    }
-                    .accessibilityIdentifier("bot.memory")
+            PhoneActionsMenu(title: "Bot 功能", isPresented: showBotActions, onDismiss: { setBotActions(false) }) {
+                PhoneMenuAction(title: "看板", icon: "rectangle.grid.2x2") {
+                    setBotActions(false)
+                    showBoard = true
                 }
+                .accessibilityIdentifier("bot.board.open")
+                Divider()
+                PhoneMenuAction(title: "目标", icon: "target") {
+                    setBotActions(false)
+                    showGoals = true
+                }
+                .accessibilityIdentifier("bot.goals")
+                Divider()
+                PhoneMenuAction(title: "记忆", icon: "books.vertical") {
+                    setBotActions(false)
+                    showMemory = true
+                }
+                .accessibilityIdentifier("bot.memory")
             }
         }
         .task(id: draft) {
@@ -246,6 +245,12 @@ struct PhoneBotView: View {
         }
     }
 
+    private func setBotActions(_ shown: Bool) {
+        withAnimation(PhoneActionsMenuMotion.animation(reduceMotion: reduceMotion)) {
+            showBotActions = shown
+        }
+    }
+
     private func openSelectedChat() {
         guard let botChatID else { return }
         Task { await model.openChat(botChatID) }
@@ -299,7 +304,7 @@ struct PhoneBotView: View {
 
             Button {
                 KeyboardDismiss.resign()
-                showBotActions = true
+                setBotActions(true)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .medium))

@@ -703,43 +703,104 @@ extension View {
     }
 }
 
+enum PhoneActionsMenuMotion {
+    static let duration: Double = 0.36
+
+    static func animation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .timingCurve(0.32, 0.72, 0, 1, duration: duration)
+    }
+}
+
 struct PhoneActionsMenu<Actions: View>: View {
     let title: String
+    var isPresented: Bool = true
     let onDismiss: () -> Void
     @ViewBuilder let actions: () -> Actions
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var itemsRevealed = false
+
+    private var panelTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .scale(scale: 0.82, anchor: .topTrailing)
+                .combined(with: .offset(x: 4, y: -8))
+                .combined(with: .opacity),
+            removal: .scale(scale: 0.86, anchor: .topTrailing)
+                .combined(with: .offset(x: 4, y: -6))
+                .combined(with: .opacity)
+        )
+    }
+
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            Rectangle().fill(.ultraThinMaterial)
-                .overlay { Color.black.opacity(0.08) }
-                .ignoresSafeArea()
-                .onTapGesture(perform: onDismiss)
-                .accessibilityHidden(true)
+            if isPresented {
+                Rectangle().fill(.ultraThinMaterial)
+                    .overlay { Color.black.opacity(0.08) }
+                    .ignoresSafeArea()
+                    .onTapGesture(perform: onDismiss)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
 
-            VStack(spacing: 0) {
-                HStack {
-                    Text(title).font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                    Spacer()
-                    Button("关闭菜单", systemImage: "xmark", action: onDismiss)
-                        .labelStyle(.iconOnly)
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 44, height: 44)
-                        .buttonStyle(.plain)
+                VStack(spacing: 0) {
+                    HStack {
+                        Text(title).font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                        Spacer()
+                        Button("关闭菜单", systemImage: "xmark", action: onDismiss)
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 44, height: 44)
+                            .buttonStyle(.plain)
+                    }
+                    .padding(.leading, 14)
+                    Divider()
+                    Group(subviews: actions()) { subviews in
+                        ForEach(Array(subviews.enumerated()), id: \.element.id) { index, subview in
+                            subview
+                                .opacity(itemsRevealed || reduceMotion ? 1 : 0)
+                                .offset(y: itemsRevealed || reduceMotion ? 0 : -4)
+                                .animation(
+                                    reduceMotion
+                                        ? nil
+                                        : .easeOut(duration: 0.16)
+                                            .delay(0.16 + Double(min(index / 2, 6)) * 0.025),
+                                    value: itemsRevealed
+                                )
+                        }
+                    }
                 }
-                .padding(.leading, 14)
-                Divider()
-                actions()
+                .frame(width: 242)
+                .background(Theme.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Theme.line, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+                .padding(.top, 54)
+                .padding(.trailing, 16)
+                .transition(panelTransition)
+                .zIndex(1)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("phone.actions")
+                .accessibilityAction(.escape, onDismiss)
+                .task {
+                    if reduceMotion {
+                        itemsRevealed = true
+                        return
+                    }
+                    itemsRevealed = false
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    itemsRevealed = true
+                }
             }
-            .frame(width: 242)
-            .background(Theme.field, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
-            .padding(.top, 54)
-            .padding(.trailing, 16)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("phone.actions")
-        .accessibilityAction(.escape, onDismiss)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .allowsHitTesting(isPresented)
+        .onChange(of: isPresented) { _, shown in
+            if !shown { itemsRevealed = false }
+        }
     }
 }
 
