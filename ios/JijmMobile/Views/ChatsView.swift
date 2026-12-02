@@ -1853,6 +1853,9 @@ private struct ChatsPager<Page: View>: View {
                   filters.indices.contains(new.pageIndex) else { return }
             let id = filters[new.pageIndex].id
             if id != selectionID {
+                if scrollPhase != .idle {
+                    Haptics.selection()
+                }
                 selectionID = id
             }
         }
