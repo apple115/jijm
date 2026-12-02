@@ -8,10 +8,15 @@ import SwiftUI
 struct WorkbenchView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let chatID: String
 
     @State private var segment: WorkbenchSegment = .terminal
+    @State private var previousSegment: WorkbenchSegment = .terminal
+    @State private var transitionProgress: CGFloat = 1
+    @State private var slideDirection: Int = 1
+    @State private var segmentFrames: [WorkbenchSegment: CGRect] = [:]
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
 
@@ -35,18 +40,30 @@ struct WorkbenchView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
 
-            switch segment {
-            case .terminal:
-                if let run {
-                    RunTerminalPane(run: run)
-                } else {
-                    emptyTerminal
+            ZStack {
+                switch segment {
+                case .terminal:
+                    Group {
+                        if let run {
+                            RunTerminalPane(run: run)
+                        } else {
+                            emptyTerminal
+                        }
+                    }
+                    .id(WorkbenchSegment.terminal)
+                    .transition(paneTransition)
+                case .changes:
+                    GitChangesView(projectID: projectID)
+                        .id(WorkbenchSegment.changes)
+                        .transition(paneTransition)
+                case .files:
+                    ChatFilesPane(projectID: projectID)
+                        .id(WorkbenchSegment.files)
+                        .transition(paneTransition)
                 }
-            case .changes:
-                GitChangesView(projectID: projectID)
-            case .files:
-                ChatFilesPane(projectID: projectID)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
         }
         .background(Theme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
@@ -85,7 +102,10 @@ struct WorkbenchView: View {
         .toolbar(.hidden, for: .tabBar)
         .jijmInteractiveBack()
         .onAppear {
-            segment = model.workbenchSegment(for: chatID)
+            let restored = model.workbenchSegment(for: chatID)
+            segment = restored
+            previousSegment = restored
+            transitionProgress = 1
         }
         .task(id: run?.key) {
             guard let runID = run?.id else { return }
@@ -96,14 +116,41 @@ struct WorkbenchView: View {
         }
     }
 
+    private var paneTransition: AnyTransition {
+        guard !reduceMotion else { return .identity }
+        let insertEdge: Edge = slideDirection >= 0 ? .trailing : .leading
+        let removeEdge: Edge = slideDirection >= 0 ? .leading : .trailing
+        return .asymmetric(
+            insertion: .move(edge: insertEdge).combined(with: .opacity),
+            removal: .move(edge: removeEdge).combined(with: .opacity)
+        )
+    }
+
+    private func selectSegment(_ item: WorkbenchSegment) {
+        guard item != segment else { return }
+        let cases = WorkbenchSegment.allCases
+        let oldIndex = cases.firstIndex(of: segment) ?? 0
+        let newIndex = cases.firstIndex(of: item) ?? 0
+        slideDirection = newIndex >= oldIndex ? 1 : -1
+        previousSegment = segment
+        if reduceMotion {
+            segment = item
+            transitionProgress = 1
+        } else {
+            transitionProgress = 0
+            withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.42)) {
+                segment = item
+                transitionProgress = 1
+            }
+        }
+        model.rememberWorkbenchSegment(item, chatID: chatID)
+    }
+
     private var segmentControl: some View {
         HStack(spacing: 2) {
             ForEach(WorkbenchSegment.allCases) { item in
                 Button {
-                    withAnimation(.easeOut(duration: 0.12)) {
-                        segment = item
-                    }
-                    model.rememberWorkbenchSegment(item, chatID: chatID)
+                    selectSegment(item)
                 } label: {
                     Text(item.title)
                         .font(Theme.text(13, weight: segment == item ? .semibold : .regular))
@@ -111,13 +158,12 @@ struct WorkbenchView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 30)
                         .background(
-                            segment == item ? Theme.surface : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                        .shadow(
-                            color: segment == item ? Theme.selectedShadow : .clear,
-                            radius: 2,
-                            y: 1
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: WorkbenchSegmentFrameKey.self,
+                                    value: [item: proxy.frame(in: .named("workbench.segmentBar"))]
+                                )
+                            }
                         )
                         // Visual stays 30 pt; the row gives every segment a
                         // full 44 pt touch target.
@@ -127,6 +173,24 @@ struct WorkbenchView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier(item.accessibilityID)
                 .accessibilityAddTraits(segment == item ? .isSelected : [])
+            }
+        }
+        .coordinateSpace(name: "workbench.segmentBar")
+        .onPreferenceChange(WorkbenchSegmentFrameKey.self) { frames in
+            segmentFrames = frames
+        }
+        .background(alignment: .topLeading) {
+            if let toRect = segmentFrames[segment] {
+                let fromRect = segmentFrames[previousSegment] ?? toRect
+                Color.clear
+                    .modifier(
+                        WorkbenchSegmentPillModifier(
+                            fromRect: fromRect,
+                            toRect: toRect,
+                            progress: reduceMotion ? 1 : transitionProgress
+                        )
+                    )
+                    .allowsHitTesting(false)
             }
         }
         .padding(2)
@@ -529,5 +593,57 @@ private struct FullScreenTerminal: View {
         }
         .background(Theme.terminalBackground.ignoresSafeArea())
         .preferredColorScheme(.dark)
+    }
+}
+
+private struct WorkbenchSegmentFrameKey: PreferenceKey {
+    static var defaultValue: [WorkbenchSegment: CGRect] = [:]
+
+    static func reduce(value: inout [WorkbenchSegment: CGRect], nextValue: () -> [WorkbenchSegment: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct WorkbenchSegmentPillModifier: Animatable, ViewModifier {
+    let fromRect: CGRect
+    let toRect: CGRect
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let p = max(0, min(1, progress))
+        let movingRight = toRect.minX >= fromRect.minX
+        let sameTarget = abs(toRect.minX - fromRect.minX) < 0.5 && abs(toRect.width - fromRect.width) < 0.5
+
+        let lead = pow(p, 0.65)
+        let trail = pow(p, 1.45)
+
+        let minX: CGFloat = sameTarget
+            ? toRect.minX
+            : (movingRight
+                ? fromRect.minX + (toRect.minX - fromRect.minX) * trail
+                : fromRect.minX + (toRect.minX - fromRect.minX) * lead)
+        let maxX: CGFloat = sameTarget
+            ? toRect.maxX
+            : (movingRight
+                ? fromRect.maxX + (toRect.maxX - fromRect.maxX) * lead
+                : fromRect.maxX + (toRect.maxX - fromRect.maxX) * trail)
+
+        let currentWidth = max(1, maxX - minX)
+        let scaleX = toRect.width > 0 ? currentWidth / toRect.width : 1
+        let scaleY: CGFloat = sameTarget ? 1 : (1 - 0.15 * sin(.pi * p))
+        let centerX = (minX + maxX) / 2
+        let centerY = toRect.midY
+
+        return RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(Theme.surface)
+            .shadow(color: Theme.selectedShadow, radius: 2, y: 1)
+            .frame(width: max(1, toRect.width), height: max(1, toRect.height))
+            .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
+            .offset(x: centerX - toRect.width / 2, y: centerY - toRect.height / 2)
     }
 }
