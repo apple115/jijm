@@ -1167,17 +1167,27 @@ func (r *ChatRuntime) options(c *runtimeSession, engine chatengine.ID) (claude.O
 			handoff = runtimeHandoff(c.items, ref.Through, record.CarryOff)
 		}
 	}
+	botChat := core.ChatRoleOf(c.meta) == core.ChatRoleBot
+	var botContextProvider func() string
+	if botChat {
+		metaCopy := c.meta
+		botContextProvider = func() string {
+			fresh, _ := r.prompt(metaCopy)
+			return fresh
+		}
+	}
 	return claude.Options{
-		Cwd:            cwd,
-		Resume:         resume,
-		SystemPrompt:   prompt,
-		Model:          model,
-		Effort:         effort,
-		PermissionMode: claude.NormalizePermissionMode(c.meta.Mode),
-		AutoTitle:      c.meta.AutoTitle,
-		ChatID:         c.meta.ID,
-		BotChat:        core.ChatRoleOf(c.meta) == core.ChatRoleBot,
-		ClaudePath:     r.cfg.ClaudePath,
+		Cwd:                cwd,
+		Resume:             resume,
+		SystemPrompt:       prompt,
+		Model:              model,
+		Effort:             effort,
+		PermissionMode:     claude.NormalizePermissionMode(c.meta.Mode),
+		AutoTitle:          c.meta.AutoTitle,
+		ChatID:             c.meta.ID,
+		BotChat:            botChat,
+		BotContextProvider: botContextProvider,
+		ClaudePath:         r.cfg.ClaudePath,
 	}, resume, handoff
 }
 

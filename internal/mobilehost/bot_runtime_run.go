@@ -21,9 +21,16 @@ func (r *BotRuntime) Prompt(meta core.Chat) (string, string) {
 	if botID == "" {
 		botID = core.NormalizeChatRef(projectID)
 	}
+	var recentHistory string
+	if r != nil && r.cfg.Docs != nil && strings.TrimSpace(meta.ID) != "" {
+		if items, err := r.cfg.Docs.LoadChatItems(meta.ID); err == nil {
+			recentHistory = core.FormatBotRecentHistory(items, claude.StripDSML)
+		}
+	}
 	if r != nil && r.cfg.Docs != nil {
 		if snap, err := r.snapshot(projectID, botID); err == nil {
 			parts := core.BotPromptPartsFor(snap, bot.RunRequest{})
+			parts.RecentHistory = recentHistory
 			return core.BotSystemPrompt(snap, parts), snap.Cwd
 		}
 	}
@@ -46,7 +53,7 @@ func (r *BotRuntime) Prompt(meta core.Chat) (string, string) {
 			}
 		}
 	}
-	return core.BotSystemPrompt(snap, core.BotPromptScene{}), snap.Cwd
+	return core.BotSystemPrompt(snap, core.BotPromptScene{RecentHistory: recentHistory}), snap.Cwd
 }
 
 func (r *BotRuntime) runtimeFor(projectID, botID string) (*core.BotRuntime, error) {

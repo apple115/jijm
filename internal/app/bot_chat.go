@@ -107,47 +107,13 @@ func (a *App) botChatPromptBase(c *chatState) (string, string, *Project) {
 }
 
 // botRecentConversationText renders the tail of a bot chat's own local
-// messages so a fresh --no-session-persistence bot process rebuilds recent
-// context after a restart.
+// messages so each isolated bot turn sees fresh, structured recent context
+// without intermediate progress chatter crowding out real messages.
 func botRecentConversationText(c *chatState) string {
 	if c == nil || len(c.items) == 0 {
 		return ""
 	}
-	const maxItems = 20
-	const maxRunes = 800
-	var lines []string
-	for i := len(c.items) - 1; i >= 0 && len(lines) < maxItems; i-- {
-		item := c.items[i]
-		text := strings.TrimSpace(item.Text)
-		if text == "" {
-			continue
-		}
-		var role string
-		switch item.Kind {
-		case ChatUser:
-			role = "User"
-		case ChatAssistant:
-			role = "Assistant"
-			text = claude.StripDSML(text)
-			if text == "" {
-				continue
-			}
-		default:
-			continue
-		}
-		runes := []rune(text)
-		if len(runes) > maxRunes {
-			text = string(runes[:maxRunes]) + "…"
-		}
-		lines = append(lines, role+": "+text)
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
-		lines[i], lines[j] = lines[j], lines[i]
-	}
-	return strings.Join(lines, "\n\n")
+	return formatBotRecentHistory(c.items, claude.StripDSML)
 }
 
 // botTurnText is the model-facing text of one turn typed into a bot chat. The

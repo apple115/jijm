@@ -128,6 +128,12 @@ type Options struct {
 	ChatID string
 	// BotChat runs the isolated brain.ts-style bot protocol instead of chat mode.
 	BotChat bool
+	// BotContextProvider, when set in BotChat mode, is called right before each
+	// turn spawns its isolated claude -p process so the bot receives fresh
+	// dynamic context (latest project scene, memory core, recent conversation)
+	// instead of a stale snapshot frozen at StartBot time. Returning empty keeps
+	// the initial SystemPrompt.
+	BotContextProvider func() string
 	// IncludePartial controls --include-partial-messages in chat mode (default true).
 	IncludePartial *bool
 	// ClaudePath is the explicit path to the local claude CLI binary; empty

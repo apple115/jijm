@@ -248,13 +248,33 @@ func (r *BotRunner) writeUserMessage(text string, images []Image) error {
 	return err
 }
 
+func (r *BotRunner) turnArgs() []string {
+	args := r.botArgs
+	if r.opts.BotContextProvider == nil {
+		return args
+	}
+	fresh := strings.TrimSpace(r.opts.BotContextProvider())
+	if fresh == "" {
+		return args
+	}
+	out := make([]string, len(args))
+	copy(out, args)
+	for i := 0; i < len(out)-1; i++ {
+		if out[i] == "--system-prompt" {
+			out[i+1] = fresh
+			return out
+		}
+	}
+	return append(out, "--system-prompt", fresh)
+}
+
 func (r *BotRunner) executeTurn(turn botQueuedTurn) bool {
 	if r.isClosed() {
 		return false
 	}
 
 	turnCtx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(turnCtx, r.claudeBin, r.botArgs...)
+	cmd := exec.CommandContext(turnCtx, r.claudeBin, r.turnArgs()...)
 	if r.botTempDir != "" {
 		cmd.Dir = r.botTempDir
 	}

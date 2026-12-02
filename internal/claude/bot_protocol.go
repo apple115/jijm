@@ -443,9 +443,9 @@ func FormatBotToolResults(results []BotToolCallResult, finalRound bool) string {
 	b.WriteString("Tool results (JSON):\n")
 	b.Write(raw)
 	if finalRound {
-		b.WriteString("\n\nMaximum tool rounds reached. Do not issue more calls; respond now with {\"calls\":[],\"reply\":\"...\"}.")
+		b.WriteString("\n\nMaximum tool rounds reached. Do not issue more calls; respond now with {\"calls\":[],\"reply\":\"...\"} giving one complete final reply.")
 	} else {
-		b.WriteString("\n\nContinue with the JSON protocol: return {\"calls\":[...],\"reply\":\"...\"}.")
+		b.WriteString("\n\nTool results received (the user cannot see tool calls or these results). If you need more tool calls, return {\"calls\":[...],\"reply\":\"\"} with an empty reply so you do not send extra fragmented bubbles; only fill \"reply\" when you have an important mid-run update or are ready to finish with {\"calls\":[],\"reply\":\"...\"}.")
 	}
 	return b.String()
 }

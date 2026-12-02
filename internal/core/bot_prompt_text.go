@@ -11,9 +11,11 @@ const BotMemoryCoreLimit = 8 << 10
 
 const botMemoryTruncated = "\n[memory core truncated at 8192 bytes]"
 
-// BotThinkFirstRule makes the bot emit a brief acknowledgement in reply when
-// dispatching tool calls so the person sees immediate feedback.
-const BotThinkFirstRule = "【先确认再动手】在需要调用工具时，把 calls 填好并在同一条 JSON 的 reply 里写一句简短的中文确认你已经收到请求并说明接下来要查什么（例如「收到，我先看一下项目板，确认谁在等。」）；等工具结果返回后，再输出 {\"calls\":[],\"reply\":\"...\"} 给出最终答案。"
+// BotThinkFirstRule explains how reply bubbles map to tool rounds: a brief
+// acknowledgement on the first tool round of a user request is helpful, while
+// subsequent internal tool rounds and background events should stay silent
+// until the final complete reply.
+const BotThinkFirstRule = "【先确认再动手，但不要碎碎念】每一条非空的 reply 都会立即作为一条独立气泡发到用户聊天流里。当用户发来请求且需要调工具时，只在第 1 轮调用工具时在 reply 里写一句简短的中文确认（说明收到并准备查什么）；后续所有工具轮次（包括重试、降级、查看板、写记忆、归档等内部动作）请把 reply 留空 \"\" 静默执行，等工具全部完成后，再用 {\"calls\":[],\"reply\":\"...\"} 一次性给出完整答复。如果是定时检查或后台系统事件触发的回合，不要先发“收到”，全程把中间轮的 reply 留空 \"\"，最后有需要同步用户的结论时再发 1 条汇报。"
 
 type BotPromptParts struct {
 	BotName       string
@@ -55,8 +57,9 @@ Output protocol (STRICT JSON):
   {"calls":[{"tool":"<tool_name>","args":{...}}],"reply":"<markdown text for the user>","images":["/abs/path.png"]}
 - Never wrap the JSON in extra prose. Do not emit anything outside the JSON object.
 - Never emit XML, DSML (<｜DSML｜...>), or native tool-call markup; use ONLY the JSON object above.
-- To run tools, put one or more items in "calls" (you may also put a brief acknowledgement in "reply"). The host will execute them and send back "Tool results (JSON): ...".
-- When you are ready to finish the turn, set "calls": [] and put your complete answer in "reply".
+- Every non-empty "reply" is immediately delivered as a separate chat bubble to the user.
+- To run tools, put one or more items in "calls". Only put a brief acknowledgement in "reply" on the first tool round of a user request; on subsequent tool rounds (retries, follow-up reads, memory writes, archiving) or background/timer runs, set "reply": "" so you do not spam intermediate bubbles. The host will execute the tools and send back "Tool results (JSON): ...".
+- When you are ready to finish the turn, set "calls": [] and put your complete, self-contained answer in "reply".
 - "images" is optional and belongs on that final envelope, next to "reply". Use local absolute paths to PNG, JPEG, GIF or WebP files, at most 8, each at most 5 MB and 10 MB in total. The pictures are shown as part of the same message as the reply text. A bad path never cancels the reply: every valid picture still appears, and the rejected ones are named in a note after the text.
 
 Boundaries:
@@ -151,6 +154,7 @@ func BotEventsTurn(events string) string {
 	if events == "" {
 		return "This run has no pending events. Check the board and end the turn."
 	}
-	return "Events for this run (from the project's event inbox):\n\n" + events +
-		"\n\nHandle these events, then end the turn. Do not wait for the next one."
+	return "Events for this run (from the project's event inbox — background wakeup, NOT a user message; the user cannot see these raw events or your tool calls):\n\n" + events +
+		"\n\nHandle these events, then end the turn. Do not wait for the next one.\n" +
+		"Keep intermediate tool rounds silent (\"reply\":\"\"). Only send a final \"reply\" when there is a meaningful update, conclusion, or question for the user, and name the specific task/chat at the start instead of opening with \"收到\"."
 }

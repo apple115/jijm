@@ -208,8 +208,9 @@ var (
 	botSystemPrompt      = core.BotSystemPrompt
 	botFullPrompt        = core.BotFullPrompt
 	botEventsText        = core.BotEventsText
-	botPromptPartsFor    = core.BotPromptPartsFor
-	botCapRunes          = core.BotCapRunes
+	botPromptPartsFor      = core.BotPromptPartsFor
+	botCapRunes            = core.BotCapRunes
+	formatBotRecentHistory = core.FormatBotRecentHistory
 )
 
 var botWatchLimit = BotWatchLimit

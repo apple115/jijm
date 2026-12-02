@@ -296,8 +296,11 @@ func BotEventsText(snap BotRunSnapshot, req bot.RunRequest) string {
 		chatID := strings.TrimSpace(group.ChatID)
 		if chatID != "" {
 			fmt.Fprintf(&b, "\n### chat %s", chatID)
-			if title := botChatTitle(snap.Chats, chatID); title != "" {
-				fmt.Fprintf(&b, " — %s", title)
+			if chat, ok := botChatByID(snap.Chats, chatID); ok {
+				if title := strings.TrimSpace(chat.Title); title != "" {
+					fmt.Fprintf(&b, " — %s", title)
+				}
+				fmt.Fprintf(&b, " [%s, %s turns]", botSceneChatStatus(chat), botSceneCount(chat.Turns))
 			}
 			b.WriteString("\n")
 		} else {
@@ -330,14 +333,119 @@ func botEventLine(event bot.Event) string {
 	return line
 }
 
-// botChatTitle finds a chat's title in the snapshot.
-func botChatTitle(chats []BoardChat, chatID string) string {
+// botChatByID finds a chat in the snapshot.
+func botChatByID(chats []BoardChat, chatID string) (BoardChat, bool) {
 	for _, chat := range chats {
 		if chat.ID == chatID {
-			return chat.Title
+			return chat, true
 		}
 	}
-	return ""
+	return BoardChat{}, false
+}
+
+// FormatBotRecentHistory renders the tail of a bot chat's own messages as
+// structured, timestamped turns. Consecutive assistant bubbles with no
+// intervening user message are collapsed into a single logical entry (keeping
+// the trailing conclusion when capped) so intermediate progress chatter neither
+// crowds out real user messages nor teaches the model to imitate fragmented
+// replies.
+func FormatBotRecentHistory(items []ChatItem, cleanAssistant func(string) string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	const maxEntries = 20
+	const maxRunes = 800
+
+	type histEntry struct {
+		role  string
+		at    time.Time
+		parts []string // collected newest-first for consecutive assistant bubbles
+	}
+
+	var entries []histEntry
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Subagent {
+			continue
+		}
+		text := strings.TrimSpace(item.Text)
+		if text == "" {
+			continue
+		}
+		var role string
+		switch item.Kind {
+		case ChatUser:
+			role = "User"
+		case ChatAssistant:
+			role = "Assistant"
+			if cleanAssistant != nil {
+				text = strings.TrimSpace(cleanAssistant(text))
+			}
+			if text == "" {
+				continue
+			}
+		default:
+			continue
+		}
+		if role == "Assistant" && len(entries) > 0 && entries[len(entries)-1].role == "Assistant" {
+			// Collapse consecutive assistant messages into one logical turn.
+			// Keep the newest timestamp (already stored on entries[last].at).
+			entries[len(entries)-1].parts = append(entries[len(entries)-1].parts, text)
+			continue
+		}
+		if len(entries) >= maxEntries {
+			break
+		}
+		entries = append(entries, histEntry{
+			role:  role,
+			at:    item.Time,
+			parts: []string{text},
+		})
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+
+	lines := make([]string, 0, len(entries))
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		var body string
+		if len(e.parts) == 1 {
+			body = BotCapRunes(e.parts[0], maxRunes)
+		} else {
+			// Reverse parts to chronological order, prioritizing the newest
+			// trailing messages (final conclusion) if the combined burst
+			// exceeds maxRunes.
+			var kept []string
+			used := 0
+			for j := 0; j < len(e.parts); j++ {
+				part := e.parts[j]
+				partLen := utf8.RuneCountInString(part)
+				sep := 0
+				if len(kept) > 0 {
+					sep = 1
+				}
+				if used+sep+partLen > maxRunes {
+					if len(kept) == 0 {
+						kept = append(kept, BotCapRunes(part, maxRunes))
+					}
+					break
+				}
+				kept = append(kept, part)
+				used += sep + partLen
+			}
+			for a, b := 0, len(kept)-1; a < b; a, b = a+1, b-1 {
+				kept[a], kept[b] = kept[b], kept[a]
+			}
+			body = strings.Join(kept, "\n")
+		}
+		label := e.role
+		if !e.at.IsZero() {
+			label = fmt.Sprintf("[%s %s]", e.role, e.at.Local().Format("15:04"))
+		}
+		lines = append(lines, label+": "+body)
+	}
+	return strings.Join(lines, "\n\n")
 }
 
 // botCapRunes cuts text at a rune count and marks the cut.

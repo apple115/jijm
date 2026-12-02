@@ -259,20 +259,51 @@ func (a *App) startChatOrchestrator(c *chatState) {
 				}
 			}
 		}
+		var botContextProvider func() string
+		if botChat {
+			botContextProvider = func() string {
+				if ctx.Err() != nil {
+					return ""
+				}
+				done := make(chan string, 1)
+				a.submit(func() {
+					if a.stopping {
+						done <- ""
+						return
+					}
+					cur := a.chatByID(chatID)
+					if cur == nil || cur.generation != gen {
+						done <- ""
+						return
+					}
+					fresh, _, _ := a.botChatPromptBase(cur)
+					done <- fresh
+				})
+				select {
+				case fresh := <-done:
+					return fresh
+				case <-ctx.Done():
+					return ""
+				case <-time.After(3 * time.Second):
+					return ""
+				}
+			}
+		}
 		options := claude.Options{
-			Cwd:              cwd,
-			SSHLogsMCPConfig: sshLogsConfig,
-			Resume:           resume,
-			SystemPrompt:     sidecarPrompt,
-			Model:            model,
-			Effort:           effort,
-			PermissionMode:   permissionMode,
-			AutoTitle:        autoTitle,
-			ChatID:           chatID,
-			BotChat:          botChat,
-			ClaudePath:       claudePath,
-			HCPath:           hcPath,
-			Stderr:           a.orchLog,
+			Cwd:                cwd,
+			SSHLogsMCPConfig:   sshLogsConfig,
+			Resume:             resume,
+			SystemPrompt:       sidecarPrompt,
+			Model:              model,
+			Effort:             effort,
+			PermissionMode:     permissionMode,
+			AutoTitle:          autoTitle,
+			ChatID:             chatID,
+			BotChat:            botChat,
+			BotContextProvider: botContextProvider,
+			ClaudePath:         claudePath,
+			HCPath:             hcPath,
+			Stderr:             a.orchLog,
 		}
 		var session engineSession
 		var err error
