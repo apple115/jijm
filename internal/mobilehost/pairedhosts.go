@@ -1371,6 +1371,7 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 			if knownHostVV != nil && !forceFull && len(dirtyDocs) > 0 {
 				docs, sessErr = w.runDirtySession(ctx, client, dirtyDocs, knownHostVV)
 			} else {
+				dirtyDocs = nil
 				knownHostVV = make(map[string]doc.VV)
 				docs, sessErr = w.runFullSession(ctx, client, knownHostVV)
 				if sessErr != nil {
@@ -1408,11 +1409,13 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 				break
 			}
 			backoff = cfg.InitialBackoff
-			// One sequential attachment pass after a successful session. It
-			// records its own failures and returns without failing the sync;
-			// LastSync is stamped after it so a reader that sees the session
-			// complete also knows the pass finished.
-			blobs.RunPass(ctx, client)
+			// One sequential attachment pass after a successful session. For a
+			// dirty-doc fast push, scope the pass to only those dirty docs.
+			if len(dirtyDocs) > 0 {
+				blobs.RunPassForDocs(ctx, client, dirtyDocs)
+			} else {
+				blobs.RunPass(ctx, client)
+			}
 			w.setSynced(docs)
 			ok, periodic := w.waitForReconcile(ctx, cfg.ReconcileEvery)
 			if !ok {

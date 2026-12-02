@@ -66,6 +66,64 @@ func SyncChatID(docID string) (string, bool) {
 	return id, true
 }
 
+// SyncBlobRef is one attachment reference inside a chat document along with
+// the row metadata the blob sync pass filters on.
+type SyncBlobRef struct {
+	ID     string
+	Kind   string
+	Author string
+	State  string
+}
+
+// SyncChatBlobRefs returns every attachment reference in one chat document
+// directly from the in-memory ChatDoc without marshaling or unmarshaling JSON.
+func (s *Service) SyncChatBlobRefs(docID string) ([]SyncBlobRef, doc.VV, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, nil, ErrClosed
+	}
+	chatID, ok := SyncChatID(docID)
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
+	}
+	if err := s.syncChatMetaLocked(chatID); err != nil {
+		return nil, nil, err
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := make([]string, 0, len(chat.Items))
+	for id := range chat.Items {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var refs []SyncBlobRef
+	for _, id := range ids {
+		item := chat.Items[id]
+		if item == nil || len(item.Blobs) == 0 {
+			continue
+		}
+		state := ""
+		if item.Exec != nil {
+			state = item.Exec.State
+		}
+		for _, blob := range item.Blobs {
+			if blob.BlobID == "" {
+				continue
+			}
+			refs = append(refs, SyncBlobRef{
+				ID:     blob.BlobID,
+				Kind:   item.Kind,
+				Author: item.Author,
+				State:  state,
+			})
+		}
+	}
+	return refs, cloneSyncVV(chat.VV), nil
+}
+
 // SyncVV returns the version vector of one document without marshaling its
 // snapshot payload or loading an indexed cold chat from disk.
 func (s *Service) SyncVV(docID string) (doc.VV, error) {

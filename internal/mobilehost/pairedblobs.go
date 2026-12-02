@@ -42,15 +42,20 @@ type BlobTransfer struct {
 	// the bytes is repaired by the next session's proactive blob.check,
 	// which does not consult this set.
 	uploaded map[string]bool
-	lastErr  error
+	// scannedVV records the version vector at which each chat document was
+	// last cleanly scanned for blob references so unchanged chats are skipped
+	// in O(1) without loading or re-scanning them on every sync cycle.
+	scannedVV map[string]doc.VV
+	lastErr   error
 }
 
 func NewBlobTransfer(svc *localstore.Service, hostID string) *BlobTransfer {
 	return &BlobTransfer{
-		svc:      svc,
-		hostID:   hostID,
-		inFlight: make(map[string]bool),
-		uploaded: make(map[string]bool),
+		svc:       svc,
+		hostID:    hostID,
+		inFlight:  make(map[string]bool),
+		uploaded:  make(map[string]bool),
+		scannedVV: make(map[string]doc.VV),
 	}
 }
 
@@ -136,7 +141,24 @@ func (b *BlobTransfer) RunPass(ctx context.Context, client *remote.Client) {
 		b.noteError(err)
 		return
 	}
-	refs := b.scanChatBlobRefs(docs)
+	b.runPassDocs(ctx, client, docs)
+}
+
+// RunPassForDocs runs the blob pass scoped only to the named documents (e.g.
+// after a dirty-document fast-path push), avoiding a full scan of every chat.
+func (b *BlobTransfer) RunPassForDocs(ctx context.Context, client *remote.Client, docs []string) {
+	if client == nil || b.svc == nil || len(docs) == 0 {
+		return
+	}
+	b.runPassDocs(ctx, client, docs)
+}
+
+func (b *BlobTransfer) runPassDocs(ctx context.Context, client *remote.Client, docs []string) {
+	b.mu.Lock()
+	b.lastErr = nil
+	b.mu.Unlock()
+
+	refs, scanned := b.scanChatBlobRefs(docs)
 
 	// Fetch first: the host is the durable side, and the bytes it holds are
 	// what the person is waiting to see.
@@ -185,26 +207,57 @@ func (b *BlobTransfer) RunPass(ctx context.Context, client *remote.Client) {
 			b.uploadHeld(ctx, client, id)
 		}
 	}
+
+	b.mu.Lock()
+	clean := b.lastErr == nil
+	if clean && len(scanned) > 0 {
+		if b.scannedVV == nil {
+			b.scannedVV = make(map[string]doc.VV, len(scanned))
+		}
+		for docID, vv := range scanned {
+			b.scannedVV[docID] = cloneSyncVV(vv)
+		}
+	}
+	b.mu.Unlock()
 }
 
-// scanChatBlobRefs reads the materialized chat snapshots for this connection's
-// document set and returns every attachment reference with the row facts the
-// proactive pass filters on. A damaged document is skipped; it must not stop
-// the rest.
-func (b *BlobTransfer) scanChatBlobRefs(docs []string) []remoteBlobRef {
+// scanChatBlobRefs reads attachment references directly from localstore without
+// marshaling or unmarshaling JSON snapshots, skipping chats whose version
+// vector has not changed since the last clean pass.
+func (b *BlobTransfer) scanChatBlobRefs(docs []string) ([]remoteBlobRef, map[string]doc.VV) {
 	var refs []remoteBlobRef
+	scanned := make(map[string]doc.VV)
 	for _, docID := range docs {
 		if !strings.HasPrefix(docID, "chat-") {
 			continue
 		}
-		raw, _, err := b.svc.SyncSnapshot(docID)
+		curVV, err := b.svc.SyncVV(docID)
 		if err != nil {
 			b.noteError(err)
 			continue
 		}
-		refs = append(refs, chatSnapshotBlobRefs(raw)...)
+		b.mu.Lock()
+		prevVV, alreadyScanned := b.scannedVV[docID]
+		b.mu.Unlock()
+		if alreadyScanned && sameSyncVV(curVV, prevVV) {
+			continue
+		}
+		docRefs, vv, err := b.svc.SyncChatBlobRefs(docID)
+		if err != nil {
+			b.noteError(err)
+			continue
+		}
+		scanned[docID] = vv
+		for _, r := range docRefs {
+			refs = append(refs, remoteBlobRef{
+				id:     r.ID,
+				kind:   r.Kind,
+				author: r.Author,
+				state:  r.State,
+			})
+		}
 	}
-	return refs
+	return refs, scanned
 }
 
 // remoteBlobRef is one attachment reference plus the row facts the pass uses
