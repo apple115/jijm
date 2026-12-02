@@ -764,6 +764,15 @@ type BotRenameResult struct {
 	Name   string `json:"name"`
 }
 
+// BotCreateResult is bot.create's reply: the new bot id, its project, its
+// dedicated bot chat id and its effective name.
+type BotCreateResult struct {
+	BotID     string `json:"bot_id"`
+	ProjectID string `json:"project_id"`
+	ChatID    string `json:"chat_id"`
+	Name      string `json:"name"`
+}
+
 // botClip cuts text to at most max bytes on a rune boundary and marks the cut,
 // so a clipped body never splits a rune and never pretends to be whole.
 func botClip(text string, max int) string {

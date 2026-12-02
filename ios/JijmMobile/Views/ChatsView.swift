@@ -777,7 +777,13 @@ struct ChatsView: View {
                     .accessibilityLabel("更多")
                     .accessibilityIdentifier("chats.more")
 
-                    Button { createChatPressed(filter: activeProjectFilter ?? effectiveFilter) } label: {
+                    Button {
+                        if showingProjectBots || pagerFilters.isEmpty {
+                            createBotPressed(projectID: activeProjectFilter?.project)
+                        } else {
+                            createChatPressed(filter: activeProjectFilter ?? effectiveFilter)
+                        }
+                    } label: {
                         Group {
                             if isCreatingChat {
                                 ProgressView().controlSize(.small)
@@ -790,7 +796,9 @@ struct ChatsView: View {
                     }
                     .disabled(!model.connection.isReady || isCreatingChat)
                     .accessibilityIdentifier("chats.new")
-                    .accessibilityLabel(isCreatingChat ? "正在新建对话" : "新建对话")
+                    .accessibilityLabel(isCreatingChat
+                        ? (showingProjectBots ? "正在新建 Bot" : "正在新建对话")
+                        : (showingProjectBots ? "新建 Bot" : "新建对话"))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.text)
@@ -1678,6 +1686,21 @@ struct ChatsView: View {
     /// A project's chats belong to the project's host. Only a projectless
     /// chat asks: one host keeps the one-tap flow; more than one opens the
     /// picker with the last-used host first (spec 11.1).
+    private func createBotPressed(projectID: String?) {
+        guard !isCreatingChat, model.connection.isReady, let projectID, !projectID.isEmpty else { return }
+        isCreatingChat = true
+        Task {
+            defer { isCreatingChat = false }
+            if let created = await model.createBot(projectID: projectID) {
+                if let bot = model.botProjects.first(where: { $0.botChatID == created.chatID }) {
+                    onOpenBot(bot.id)
+                } else {
+                    onOpenChat(created.chatID)
+                }
+            }
+        }
+    }
+
     private func createChatPressed(filter: ChatFilter) {
         guard !isCreatingChat, model.connection.isReady else { return }
         let projectID = filter.project ?? ""

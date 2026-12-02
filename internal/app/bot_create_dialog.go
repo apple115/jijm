@@ -34,10 +34,6 @@ func (a *App) cancelNewBotDialog() {
 func (a *App) confirmNewBotDialog() {
 	d := &a.newBotDialog
 	name := cleanName(d.name)
-	if name == "" {
-		d.err = "名称不能为空"
-		return
-	}
 	if len([]rune(name)) > botNameMaxRunes {
 		d.err = fmt.Sprintf("名称最多 %d 个字符", botNameMaxRunes)
 		return
@@ -59,9 +55,9 @@ func (a *App) newBotDialogView(c *ui.Context) {
 			dialogHeader(c, iconBot, "新建 Bot", "为当前项目创建一个独立分工与记忆的 Bot", "cancel new bot", a.cancelNewBotDialog)
 
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, "名称").FontSize(textSize(textInterface, -0.5)).FontWeight(500).TextColor(t.TextMuted)
+				ui.Text(c, "名称（可选）").FontSize(textSize(textInterface, -0.5)).FontWeight(500).TextColor(t.TextMuted)
 				in := ui.TextInput(c, &d.name).Label("new bot name").
-					Placeholder("例如：iOS Bot / 后端 Bot / 发版 Bot").FillWidth().AutoFocus()
+					Placeholder("留空则自动命名为 Bot 2 / Bot 3…").FillWidth().AutoFocus()
 				in.OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyEnter {
 						a.confirmNewBotDialog()

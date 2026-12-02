@@ -507,6 +507,10 @@ func (r *hostRuntime) RenameBot(chatID, name string) (remote.BotRenameResult, er
 	return r.bot.RenameBot(chatID, name)
 }
 
+func (r *hostRuntime) CreateProjectBot(projectID, name, instructions, model string) (remote.BotCreateResult, error) {
+	return r.bot.CreateProjectBot(projectID, name, instructions, model)
+}
+
 func (r *hostRuntime) Snapshot() remote.Snapshot {
 	return mobilehost.WorkspaceSnapshot(r.state.Seq, r.docs.ProjectList(), r.runsSnapshot(), r.ListState())
 }

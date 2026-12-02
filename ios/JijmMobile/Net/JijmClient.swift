@@ -444,6 +444,7 @@ protocol JijmClientProtocol: Sendable {
     func botGoals(projectID: String) async throws -> BotGoalsPayload
     func botMemory(projectID: String) async throws -> BotMemoryPayload
     func renameBot(chatID: String, name: String) async throws -> BotRenamePayload
+    func createBot(projectID: String, name: String, instructions: String, model: String) async throws -> BotCreatePayload
 
     func projectTerminalList(projectID: String) async throws -> [ProjectTerminal]
     func projectTerminalCreate(projectID: String, name: String?, command: String?, presetID: String?) async throws -> ProjectTerminal
@@ -533,6 +534,10 @@ extension JijmClientProtocol {
     /// read-only surface, rejects the rename instead of pretending it worked.
     func renameBot(chatID: String, name: String) async throws -> BotRenamePayload {
         throw JijmClientError(code: "unsupported", message: "此主机不支持重命名 bot")
+    }
+
+    func createBot(projectID: String, name: String = "", instructions: String = "", model: String = "") async throws -> BotCreatePayload {
+        throw JijmClientError(code: "unsupported", message: "此主机不支持新建 bot")
     }
 
     func filesSearch(projectID: String, query: String, limit: Int) async throws -> FilesSearchPayload {
@@ -663,6 +668,10 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     private var attemptTask: Task<Void, Never>?
     /// Coalesces overlapping scene-activation probes into one ping.
     private var healthCheckInFlight = false
+    /// A busy host reads RPCs serially: a health ping queued behind
+    /// in-flight work times out on a live transport. The probe is re-run
+    /// after the queue drains instead of replacing the connection.
+    private var healthCheckRecheckTask: Task<Void, Never>?
 
     private let requestLogClient = String(UUID().uuidString.prefix(8))
     private var nextRequestID = 1
@@ -682,6 +691,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
     private static let requestTimeout: TimeInterval = 10
     private static let foregroundPingTimeout: TimeInterval = 2
+    private static let healthCheckRecheckDelay: TimeInterval = 2
     private static let connectTimeout: TimeInterval = 5
     private static let backoff: [TimeInterval] = [0.5, 1, 2, 4, 8]
     /// The relay dials after the direct candidates had a head start, so a
@@ -846,8 +856,9 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     }
 
     /// Foreground health check for a `.ready` connection. A live ping keeps
-    /// the connection; a failure closes the zombie and starts a fresh race
-    /// with the retry counter reset.
+    /// the connection; a failure on an idle queue closes the zombie and
+    /// starts a fresh race with the retry counter reset. A failure with work
+    /// in flight proves nothing on a serial host and re-probes instead.
     private func verifyReadyConnection(reason: String = "foreground") async {
         let currentConnection = connectionID
         let context = "health check reason=\(reason) client=\(requestLogClient) connection=\(currentConnection)"
@@ -864,6 +875,8 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             _ = try await request("ping", timeout: Self.foregroundPingTimeout)
             let elapsedMS = Int((ContinuousClock.now - start) / .milliseconds(1))
             ConnectionLog.shared.info("\(context) status=kept elapsed_ms=\(elapsedMS)")
+            healthCheckRecheckTask?.cancel()
+            healthCheckRecheckTask = nil
             return
         } catch {
             ConnectionLog.shared.error("\(context) status=failed code=\(ConnectionLog.errorCode(error))")
@@ -871,6 +884,15 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
         guard gen == generation, currentConnection == connectionID,
               stateValue == .ready, !intentionalDisconnect else { return }
+
+        // The host reads one connection's RPCs serially, so the ping can sit
+        // behind slow in-flight work and time out on a healthy transport.
+        // Wait for the queue to drain and probe again before replacing it.
+        if !pending.isEmpty {
+            ConnectionLog.shared.info("\(context) status=deferred pending=\(pending.count)")
+            scheduleHealthCheckRecheck(reason: reason)
+            return
+        }
 
         ConnectionLog.shared.info("\(context) status=replacing")
         retryTask?.cancel()
@@ -880,6 +902,34 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         attempt = 0
         setState(.reconnecting(attempt: 0))
         await performAttempt()
+    }
+
+    private func scheduleHealthCheckRecheck(reason: String) {
+        healthCheckRecheckTask?.cancel()
+        let gen = generation
+        let connection = connectionID
+        healthCheckRecheckTask = Task { [weak self] in
+            try? await Task.sleep(
+                nanoseconds: UInt64(Self.healthCheckRecheckDelay * 1_000_000_000)
+            )
+            guard !Task.isCancelled, let self else { return }
+            await self.recheckReadyConnection(
+                generation: gen,
+                connection: connection,
+                reason: reason
+            )
+        }
+    }
+
+    private func recheckReadyConnection(
+        generation gen: UInt64,
+        connection: UInt64,
+        reason: String
+    ) async {
+        guard gen == generation, connection == connectionID,
+              stateValue == .ready, !intentionalDisconnect else { return }
+        healthCheckRecheckTask = nil
+        await verifyReadyConnection(reason: "\(reason) recheck")
     }
 
     // MARK: Network path
@@ -1465,6 +1515,8 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     }
 
     private func closeTransport() {
+        healthCheckRecheckTask?.cancel()
+        healthCheckRecheckTask = nil
         receiveTask?.cancel()
         receiveTask = nil
         stopSendLoop()
@@ -2573,6 +2625,19 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             ]
         )
         return try result.decode(BotRenamePayload.self)
+    }
+
+    func createBot(projectID: String, name: String = "", instructions: String = "", model: String = "") async throws -> BotCreatePayload {
+        let result = try await request(
+            "bot.create",
+            params: [
+                "project_id": .string(projectID),
+                "name": .string(name),
+                "instructions": .string(instructions),
+                "model": .string(model)
+            ]
+        )
+        return try result.decode(BotCreatePayload.self)
     }
 
     func watchScreen(windowID: UInt32, onFrame: @Sendable (ComputerFrameEvent) -> Void) async throws {

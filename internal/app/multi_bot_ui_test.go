@@ -83,6 +83,19 @@ func TestMultiBotSidebarSectionDialogAndWorkChatTags(t *testing.T) {
 	if a.active() == nil || a.active().meta.BotID != created.Key() {
 		t.Fatalf("new bot chat was not opened: %+v", a.active())
 	}
+
+	// Submitting the dialog with all fields empty creates a default-named Bot 4.
+	a.openNewBotDialog("p1")
+	a.confirmNewBotDialog()
+	tt.Frame()
+	if a.newBotDialog.open {
+		t.Fatalf("empty new bot dialog stayed open with err=%q", a.newBotDialog.err)
+	}
+	project, _ = a.projectByID("p1")
+	bots = ProjectBots(project)
+	if len(bots) != 4 || bots[3].Name != "Bot 4" {
+		t.Fatalf("expected default-named Bot 4, got %+v", bots)
+	}
 }
 
 func TestBotMemoryPageShowsAndWritesProjectSharedMemory(t *testing.T) {

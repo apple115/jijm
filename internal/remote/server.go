@@ -295,6 +295,12 @@ type BotRenamer interface {
 	RenameBot(chatID, name string) (BotRenameResult, error)
 }
 
+// BotCreator is implemented by a Backend that can create a new bot in a project.
+// Empty name/instructions/model are valid and use the host's defaults.
+type BotCreator interface {
+	CreateProjectBot(projectID, name, instructions, model string) (BotCreateResult, error)
+}
+
 // ChatCommandsBackend is implemented by a Backend that can project and
 // refresh one chat's slash-command discovery. It is optional: an older or
 // minimal backend answers chat.commands with unsupported, and a lockstep
@@ -4490,6 +4496,28 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, result)
 
+	case "bot.create":
+		backend, ok := s.backend.(BotCreator)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host cannot create project bots")
+			return
+		}
+		projectID, name, instructions, model, ok := c.botCreateParam(req)
+		if !ok {
+			return
+		}
+		var result BotCreateResult
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.CreateProjectBot(projectID, name, instructions, model) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, result)
+
 	case "preview.open":
 		var params PreviewOpenParams
 		if err := decodeParams(req.Params, &params); err != nil {
@@ -4563,6 +4591,25 @@ func (c *conn) botProjectParam(req request) (string, bool) {
 // bad_request and reports false. An empty name is deliberately allowed through:
 // the backend knows whether the chat is the bot chat and gives the precise
 // reason (invalid_bot_rename), which one generic message here could not.
+func (c *conn) botCreateParam(req request) (projectID, name, instructions, model string, ok bool) {
+	var params struct {
+		ProjectID    string `json:"project_id"`
+		Name         string `json:"name"`
+		Instructions string `json:"instructions"`
+		Model        string `json:"model"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil {
+		c.respondError(req.ID, "bad_request", "malformed params")
+		return "", "", "", "", false
+	}
+	projectID = strings.TrimSpace(params.ProjectID)
+	if projectID == "" {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return "", "", "", "", false
+	}
+	return projectID, params.Name, params.Instructions, params.Model, true
+}
+
 func (c *conn) botRenameParam(req request) (chatID, name string, ok bool) {
 	var params struct {
 		ChatID string `json:"chat_id"`

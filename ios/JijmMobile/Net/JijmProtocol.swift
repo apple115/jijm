@@ -2256,3 +2256,25 @@ struct PreviewOpenPayload: Codable, Equatable, Sendable {
     let port: Int
     let tailscale: Bool?
 }
+
+/// `bot.create`'s reply: the newly created project bot and its dedicated chat.
+struct BotCreatePayload: Codable, Equatable, Sendable {
+    let botID: String
+    let projectID: String
+    let chatID: String
+    let name: String
+
+    init(botID: String = "", projectID: String = "", chatID: String = "", name: String = "") {
+        self.botID = botID
+        self.projectID = projectID
+        self.chatID = chatID
+        self.name = name
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case botID = "bot_id"
+        case projectID = "project_id"
+        case chatID = "chat_id"
+        case name
+    }
+}

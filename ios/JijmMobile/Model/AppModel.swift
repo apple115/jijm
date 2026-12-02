@@ -17,7 +17,9 @@ struct BotProject: Identifiable, Hashable, Sendable {
     /// The name of the host that owns the bot; empty when the host is unknown.
     let hostName: String
 
-    var id: String { AppModel.botKey(hostID: hostID, projectID: projectID) }
+    var id: String {
+        botChatID.isEmpty ? AppModel.botKey(hostID: hostID, projectID: projectID) : botChatID
+    }
 }
 
 /// One project's board plus its load state. The board itself is kept when a
@@ -870,7 +872,7 @@ final class AppModel {
 
     /// The label under one of the person's own rows, or nil when the row has
     /// nothing beyond live progress to report.
-    func userRowStatusText(_ status: ItemSyncStatus, chatID: String) -> String? {
+    func userRowStatusText(_ status: ItemSyncStatus, chatID: String, itemID: String = "") -> String? {
         ChatUserExecLabel.text(for: status, health: chatHostHealth(chatID))
     }
 
@@ -3869,6 +3871,78 @@ final class AppModel {
             }
         } catch {
             setNotice(errorText(error))
+        }
+    }
+
+    /// Creates a new bot in `projectID` on the project's bound host. Empty
+    /// name/instructions/model let the host assign defaults (`Bot 2`, `Bot 3`, …).
+    func createBot(projectID: String, name: String = "", instructions: String = "", model: String = "") async -> BotCreatePayload? {
+        let pid = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty else {
+            setNotice("请先选择一个项目")
+            return nil
+        }
+        let targetClient: (any JijmClientProtocol)?
+        var boundHostID = ""
+        if let pool {
+            boundHostID = projectHostID(for: pid)
+            let hostID = boundHostID.isEmpty ? (lastUsedHostID ?? "") : boundHostID
+            guard let entry = pool.entries.first(where: { $0.id == hostID }), entry.state.isReady else {
+                setNotice("主机当前离线，无法新建 Bot")
+                return nil
+            }
+            targetClient = pool.client(forHost: hostID)
+            boundHostID = hostID
+        } else {
+            guard connection.isReady else {
+                setNotice("未连接 Mac，无法新建 Bot")
+                return nil
+            }
+            targetClient = client
+        }
+        guard let targetClient else {
+            setNotice("未连接 Mac，无法新建 Bot")
+            return nil
+        }
+        do {
+            let result = try await targetClient.createBot(
+                projectID: pid,
+                name: name,
+                instructions: instructions,
+                model: model
+            )
+            let projectName = projects.first(where: { $0.id == result.projectID })?.name ?? result.projectID
+            let summary = ChatSummary(
+                id: result.chatID,
+                title: result.name,
+                project: projectName,
+                time: "刚刚",
+                preview: "",
+                status: .idle,
+                day: .today,
+                needsApproval: false,
+                projectID: result.projectID,
+                hostID: boundHostID
+            )
+            botChatIDs.insert(result.chatID)
+            if !chats.contains(where: { $0.id == result.chatID }) {
+                chats.insert(summary, at: 0)
+            }
+            do {
+                try docs?.upsertChat(
+                    id: result.chatID,
+                    title: result.name,
+                    projectID: result.projectID,
+                    hostID: boundHostID
+                )
+                localDocsWriteFailed = false
+            } catch {
+                noteLocalDocsWriteFailure()
+            }
+            return result
+        } catch {
+            setNotice(errorText(error))
+            return nil
         }
     }
 

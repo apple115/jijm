@@ -444,6 +444,20 @@ func (a *App) RenameBot(chatID, name string) (remote.BotRenameResult, error) {
 	return a.RenameBotByID(projectID, botID, name)
 }
 
+// CreateProjectBot implements remote.BotCreator.
+func (a *App) CreateProjectBot(projectID, name, instructions, model string) (remote.BotCreateResult, error) {
+	bot, chat, err := a.CreateBotWithOptions(projectID, name, instructions, model)
+	if err != nil {
+		return remote.BotCreateResult{}, err
+	}
+	return remote.BotCreateResult{
+		BotID:     bot.Key(),
+		ProjectID: bot.ProjectID,
+		ChatID:    chat.ID,
+		Name:      bot.Name,
+	}, nil
+}
+
 // DeleteBot removes one bot from its project. It is not a hard delete: the
 // bot's own chat and every work chat it created are archived through the
 // explicit delete path, then the record is removed. The bot's goals, memory
