@@ -14,6 +14,7 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let chatID: String
     var columnWidth: CGFloat = ChatLayout.maxColumnWidth
@@ -44,6 +45,7 @@ struct ChatView: View {
     @State private var expandedToolGroups: Set<String> = []
     @State private var activePicker: ComposerChipKind?
     @State private var composerHeight: CGFloat = 0
+    @State private var composerChipFrames: [ComposerChipKind: CGRect] = [:]
     @State private var viewerImage: ChatImageSelection?
     @State private var linkFileTarget: ChatFileLinkTarget?
     @State private var linkImageTarget: ChatImageLinkTarget?
@@ -395,6 +397,7 @@ struct ChatView: View {
             }
         }
         .onPreferenceChange(ComposerHeightPreferenceKey.self) { composerHeight = $0 }
+        .onPreferenceChange(ComposerChipFrameKey.self) { composerChipFrames = $0 }
         .alert("清除本地副本？", isPresented: $showClearRetainedAlert) {
             Button("清除", role: .destructive) {
                 if model.clearRetainedChat(id: chatID) {
@@ -1521,6 +1524,12 @@ struct ChatView: View {
         }
     }
 
+    private static let pickerMotionDuration: Double = 0.38
+
+    private var pickerAnimation: Animation? {
+        reduceMotion ? nil : .timingCurve(0.32, 0.72, 0, 1, duration: Self.pickerMotionDuration)
+    }
+
     private func chip(_ kind: ComposerChipKind, settings: ChatSettingsPayload?) -> some View {
         let name = kind.name(in: settings)
         let active = activePicker == kind
@@ -1529,7 +1538,7 @@ struct ChatView: View {
         return Button {
             guard model.connection.isReady else { return }
             composerFocused = false
-            withAnimation(.easeOut(duration: 0.12)) {
+            withAnimation(pickerAnimation) {
                 activePicker = active ? nil : kind
             }
         } label: {
@@ -1562,6 +1571,14 @@ struct ChatView: View {
                 active ? Theme.selectedRow : Theme.raise,
                 in: Capsule()
             )
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: ComposerChipFrameKey.self,
+                        value: [kind: proxy.frame(in: .global)]
+                    )
+                }
+            )
             .frame(minWidth: 44, minHeight: 30)
             .contentShape(Rectangle())
         }
@@ -1571,29 +1588,59 @@ struct ChatView: View {
         .accessibilityLabel("\(kind.title)，\(name)")
     }
 
-    @ViewBuilder
-    private var composerPickerOverlay: some View {
-        if let kind = activePicker {
-            ZStack(alignment: .bottom) {
-                Theme.scrim
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { closePicker() }
-
-                ComposerPickerPanel(
-                    kind: kind,
-                    settings: model.chatSettings[chatID],
-                    onSelect: { value in select(kind: kind, value: value) }
-                )
-                .padding(.horizontal, 16)
-                .padding(.bottom, composerHeight)
-                .transition(.opacity)
-            }
+    private func pickerPanelAnchor(for kind: ComposerChipKind, in overlayFrame: CGRect) -> UnitPoint {
+        guard let chipRect = composerChipFrames[kind] else {
+            return UnitPoint(x: 0.25, y: 1.0)
         }
+        let panelMinX = overlayFrame.minX + 16
+        let panelWidth = max(1, overlayFrame.width - 32)
+        let normalizedX = (chipRect.midX - panelMinX) / panelWidth
+        return UnitPoint(x: min(0.88, max(0.12, normalizedX)), y: 1.0)
+    }
+
+    private func pickerPanelTransition(anchor: UnitPoint) -> AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .scale(scale: 0.84, anchor: anchor)
+                .combined(with: .offset(y: 12))
+                .combined(with: .opacity),
+            removal: .scale(scale: 0.88, anchor: anchor)
+                .combined(with: .offset(y: 10))
+                .combined(with: .opacity)
+        )
+    }
+
+    private var composerPickerOverlay: some View {
+        GeometryReader { proxy in
+            let overlayFrame = proxy.frame(in: .global)
+            ZStack(alignment: .bottom) {
+                if let kind = activePicker {
+                    let anchor = pickerPanelAnchor(for: kind, in: overlayFrame)
+                    Theme.scrim
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { closePicker() }
+                        .transition(.opacity)
+
+                    ComposerPickerPanel(
+                        kind: kind,
+                        settings: model.chatSettings[chatID],
+                        reduceMotion: reduceMotion,
+                        onSelect: { value in select(kind: kind, value: value) }
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, composerHeight)
+                    .transition(pickerPanelTransition(anchor: anchor))
+                    .zIndex(1)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+        .allowsHitTesting(activePicker != nil)
     }
 
     private func closePicker() {
-        withAnimation(.easeOut(duration: 0.12)) {
+        withAnimation(pickerAnimation) {
             activePicker = nil
         }
     }
@@ -2706,10 +2753,22 @@ private struct ComposerPickerOption: Identifiable {
     var id: String { value }
 }
 
+private struct ComposerChipFrameKey: PreferenceKey {
+    static var defaultValue: [ComposerChipKind: CGRect] = [:]
+
+    static func reduce(value: inout [ComposerChipKind: CGRect], nextValue: () -> [ComposerChipKind: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 private struct ComposerPickerPanel: View {
     let kind: ComposerChipKind
     let settings: ChatSettingsPayload?
+    let reduceMotion: Bool
     let onSelect: (String) -> Void
+
+    @State private var rowsRevealed = false
+    @Namespace private var selectionNamespace
 
     private var options: [ComposerPickerOption] {
         kind.options(in: settings)
@@ -2754,6 +2813,14 @@ private struct ComposerPickerPanel: View {
                                 row(option, selected: option.value == kind.selectedValue(in: settings))
                             }
                             .buttonStyle(.plain)
+                            .opacity(rowsRevealed || reduceMotion ? 1 : 0)
+                            .offset(y: rowsRevealed || reduceMotion ? 0 : 6)
+                            .animation(
+                                reduceMotion
+                                    ? nil
+                                    : .easeOut(duration: 0.18).delay(0.16 + Double(min(index, 8)) * 0.025),
+                                value: rowsRevealed
+                            )
                             .accessibilityIdentifier("chat.composer.\(kind.rawValue).\(option.value)")
                             .accessibilityLabel(option.name)
                         }
@@ -2772,6 +2839,16 @@ private struct ComposerPickerPanel: View {
                 .strokeBorder(Theme.line, lineWidth: 0.5)
         }
         .shadow(color: Theme.panelShadow, radius: 28, y: 10)
+        .task(id: kind) {
+            if reduceMotion {
+                rowsRevealed = true
+                return
+            }
+            rowsRevealed = false
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            rowsRevealed = true
+        }
     }
 
     private func row(_ option: ComposerPickerOption, selected: Bool) -> some View {
@@ -2801,10 +2878,13 @@ private struct ComposerPickerPanel: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
-        .background(
-            selected ? Theme.accentSoft : Color.clear,
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
+        .background {
+            if selected {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Theme.accentSoft)
+                    .matchedGeometryEffect(id: "composer.picker.selected", in: selectionNamespace)
+            }
+        }
         .contentShape(Rectangle())
     }
 }
