@@ -457,3 +457,177 @@ func TestImageLinkPairedRemoteChatFileAndFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestSplitChatMarkdownSegments(t *testing.T) {
+	t.Run("prose_only_not_split", func(t *testing.T) {
+		src := "# 标题\n\n一段正文，没有表格也没有图表。\n\n- 列表项"
+		got := splitChatMarkdownSegments(src)
+		if len(got) != 1 || got[0].wide || got[0].text != src {
+			t.Fatalf("got = %+v", got)
+		}
+	})
+
+	t.Run("heading_table_prose", func(t *testing.T) {
+		src := "#### 4.2 系统已有 / 不建议加\n\n| 场景 | 文件:行号 | 现状 |\n| --- | --- | --- |\n| 消息长按菜单 | `Views/ChatView.swift:1094` | 系统已有 |\n\n补充说明。"
+		got := splitChatMarkdownSegments(src)
+		if len(got) != 3 {
+			t.Fatalf("len(segments) = %d, want 3: %+v", len(got), got)
+		}
+		if got[0].wide || got[0].topEm != 0 || got[0].text != "#### 4.2 系统已有 / 不建议加" {
+			t.Fatalf("seg[0] = %+v", got[0])
+		}
+		if !got[1].wide || got[1].topEm != 0.55 || !strings.HasPrefix(got[1].text, "| 场景") {
+			t.Fatalf("seg[1] = %+v", got[1])
+		}
+		if got[2].wide || got[2].topEm != 0.75 || got[2].text != "补充说明。" {
+			t.Fatalf("seg[2] = %+v", got[2])
+		}
+	})
+
+	t.Run("repeated_mermaid_distinct_block_index", func(t *testing.T) {
+		diag := "```mermaid\nflowchart TD\n  A-->B\n```"
+		src := "说明\n\n" + diag + "\n\n中间\n\n" + diag
+		got := splitChatMarkdownSegments(src)
+		if len(got) != 4 {
+			t.Fatalf("len(segments) = %d, want 4: %+v", len(got), got)
+		}
+		if !got[1].wide || !got[3].wide {
+			t.Fatalf("expected wide mermaid segments: %+v", got)
+		}
+		if got[1].blockIndex == got[3].blockIndex {
+			t.Fatalf("duplicate blockIndex %d across two mermaid blocks", got[1].blockIndex)
+		}
+	})
+
+	t.Run("table_inside_list_stays_in_prose", func(t *testing.T) {
+		src := "- 项目一：\n\n  | A | B |\n  | - | - |\n  | 1 | 2 |"
+		got := splitChatMarkdownSegments(src)
+		if len(got) != 1 || got[0].wide {
+			t.Fatalf("nested table should stay in prose segment: %+v", got)
+		}
+	})
+}
+
+func TestAssistantTableUsesFullChatWidthWhileProseStaysCapped(t *testing.T) {
+	a := New("")
+	a.workbenchShell = true
+	a.sidebarCollapsed = true
+	prose := strings.Repeat("这是一段足够长的正文说明，用来验证普通段落依然保持在舒适的阅读宽度之内不会整行铺满大屏幕。", 6)
+	tail := strings.Repeat("这是表格后面的补充正文，同样应该保持在标准阅读栏宽度内折行显示。", 5)
+	md := "#### 4.2 系统已有 / 不建议加\n\n" +
+		prose + "\n\n" +
+		"| 场景分类与触发条件说明 | 源码路径与行号位置索引 | 当前实现状态与详细说明 |\n" +
+		"| --- | --- | --- |\n" +
+		"| 自定义长按预览交互场景（消息与胶囊） | `ios/JijmMobile/Views/ChatsView.swift:1006-1011` | 最右列状态说明完整展示在这里不会被截断 |\n\n" +
+		tail
+	a.chat = []ChatItem{{ID: "as:table", Kind: ChatAssistant, Text: md}}
+	tt := ui.NewTester(a.View, 1400, 800)
+	tt.Frame()
+
+	proseRect, ok := tt.Find(prose)
+	if !ok {
+		t.Fatalf("prose missing: %q", tt.Texts())
+	}
+	if proseRect.W > chatContentWidth+1 {
+		t.Fatalf("prose width = %.1f, want <= %.1f", proseRect.W, chatContentWidth)
+	}
+	tailRect, ok := tt.Find(tail)
+	if !ok {
+		t.Fatalf("tail prose missing: %q", tt.Texts())
+	}
+	if tailRect.W > chatContentWidth+1 {
+		t.Fatalf("tail prose width = %.1f, want <= %.1f", tailRect.W, chatContentWidth)
+	}
+
+	tableInfo, ok := tt.AccessByRole(ui.RoleTable, "")
+	if !ok {
+		t.Fatalf("table access node missing")
+	}
+	rightCell, ok := tt.Find("最右列状态说明完整展示在这里不会被截断")
+	if !ok {
+		t.Fatalf("rightmost cell missing: %q", tt.Texts())
+	}
+	if rightEdge := rightCell.X + rightCell.W; rightEdge <= proseRect.X+chatContentWidth+40 {
+		t.Fatalf("rightmost table cell ends at %.1f, expected past prose right edge %.1f (table=%.1f+%.1f)",
+			rightEdge, proseRect.X+chatContentWidth, tableInfo.Bounds.X, tableInfo.Bounds.W)
+	}
+	if tableInfo.Bounds.W <= chatContentWidth+40 {
+		t.Fatalf("table width = %.1f, want > %.1f", tableInfo.Bounds.W, chatContentWidth+40)
+	}
+}
+
+func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
+	a := New("")
+	a.workbenchShell = true
+	a.sidebarCollapsed = true
+	a.diagrams.pagePath = "mermaid.html"
+	var panes []*fakeDiagramPane
+	a.diagrams.factory = func() (diagramPane, error) {
+		p := &fakeDiagramPane{}
+		panes = append(panes, p)
+		return p, nil
+	}
+	posted := make(chan func(), 16)
+	a.post = func(fn func()) { posted <- fn }
+	prose := strings.Repeat("这是一段足够长的正文说明，用来验证普通段落依然保持在舒适的阅读宽度之内。", 6)
+	a.chat = []ChatItem{{
+		ID:   "as:diag",
+		Kind: ChatAssistant,
+		Text: prose + "\n\n```mermaid\nflowchart LR\n  A-->B\n```\n",
+	}}
+	tt := ui.NewTester(a.View, 1400, 800)
+	tt.Frame()
+	nextPost(t, posted)
+	if len(panes) != 1 {
+		t.Fatalf("panes = %d, want 1", len(panes))
+	}
+	panes[0].finishLoad()
+	nextPost(t, posted)
+	nextPost(t, posted)
+	tt.Frame()
+
+	proseRect, ok := tt.Find(prose)
+	if !ok {
+		t.Fatalf("prose missing: %q", tt.Texts())
+	}
+	if proseRect.W > chatContentWidth+1 {
+		t.Fatalf("prose width = %.1f, want <= %.1f", proseRect.W, chatContentWidth)
+	}
+	diagRect, ok := tt.Find("Mermaid diagram")
+	if !ok {
+		t.Fatalf("mermaid diagram missing: %q", tt.Texts())
+	}
+	if diagRect.W <= chatContentWidth+200 {
+		t.Fatalf("mermaid diagram width = %.1f, want full chat column width > %.1f", diagRect.W, chatContentWidth+200)
+	}
+}
+
+func TestAssistantTableStreamingTransitionsCleanly(t *testing.T) {
+	a := New("")
+	a.workbenchShell = true
+	a.sidebarCollapsed = true
+	chat := a.active()
+	chat.stream = &chatStream{live: map[string]bool{"as:stream": true}}
+	item := ChatItem{ID: "as:stream", Kind: ChatAssistant, Text: "4.2 列表\n\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |"}
+	a.chat = []ChatItem{item}
+	tt := ui.NewTester(a.View, 1200, 700)
+	tt.Frame()
+
+	steps := []string{
+		"4.2 列表\n\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |\n| 一号非常长的文本用来撑开列宽 | `ios/JijmMobile/Views/ChatView.swift:1094` | 最右列内容在这里 |",
+		"4.2 列表\n\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |\n| 一号非常长的文本用来撑开列宽 | `ios/JijmMobile/Views/ChatView.swift:1094` | 最右列内容在这里 |\n\n收尾正文。",
+	}
+	for _, s := range steps {
+		a.chat[0].Text = s
+		tt.Frame()
+	}
+	chat.stream.live["as:stream"] = false
+	tt.Frame()
+
+	if _, ok := tt.Find("最右列内容在这里"); !ok {
+		t.Fatalf("table cell missing after stream: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("收尾正文。"); !ok {
+		t.Fatalf("trailing prose missing after stream: %q", tt.Texts())
+	}
+}

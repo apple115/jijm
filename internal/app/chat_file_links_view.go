@@ -134,10 +134,15 @@ func (a *App) assistantFileRows(c *ui.Context, item ChatItem) {
 	refs = mergeChatFileRefs(refs, references, origin.Target.Root)
 	open := a.fileMore[item.ID]
 	shown, hidden := chatFileRowWindow(refs, open)
-	a.chatFileRows(c, origin, shown)
-	if hidden > 0 {
-		a.chatFileRowsMore(c, item.ID, hidden, open)
+	if len(shown) == 0 && hidden <= 0 {
+		return
 	}
+	ui.Column(c).FillWidth().MaxWidth(chatContentWidth).Gap(8).Children(func() {
+		a.chatFileRows(c, origin, shown)
+		if hidden > 0 {
+			a.chatFileRowsMore(c, item.ID, hidden, open)
+		}
+	})
 }
 
 var iconChatDiff = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 3h10l4 4v14H5zM8 9h6M11 6v6M8 16h6"/></svg>`)

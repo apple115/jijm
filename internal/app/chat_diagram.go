@@ -140,6 +140,10 @@ func (a *App) attachDiagrams(w *mygo.Window) {
 // code block. A cache miss draws the code too and asks for a page after the
 // frame.
 func (a *App) chatDiagram(c *ui.Context, b *markdown.CodeBlockView, origin chatFileOrigin, itemID string) {
+	a.chatDiagramAt(c, b, origin, itemID, b.Index)
+}
+
+func (a *App) chatDiagramAt(c *ui.Context, b *markdown.CodeBlockView, origin chatFileOrigin, itemID string, blockIndex int) {
 	code := strings.TrimRight(b.Code(), "\n")
 	if b.Open || len(code) > diagramMaxCode || a.diagrams.factory == nil || a.diagrams.pagePath == "" {
 		markdown.DefaultCodeBlock(c, b)
@@ -154,7 +158,7 @@ func (a *App) chatDiagram(c *ui.Context, b *markdown.CodeBlockView, origin chatF
 	key := diagramKey{
 		chatID: origin.ChatID,
 		itemID: itemID,
-		block:  b.Index,
+		block:  blockIndex,
 		code:   sha256.Sum256([]byte(code)),
 		dark:   c.Theme().Dark,
 		width:  int(width / diagramWidthBucket),

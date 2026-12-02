@@ -115,7 +115,7 @@ func (a *App) assistantLinkRows(c *ui.Context, item ChatItem) {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Label("chat links").Children(func() {
+	ui.Row(c).FillWidth().MaxWidth(chatContentWidth).Wrap().Gap(6).AlignItems(ui.Center).Label("chat links").Children(func() {
 		for _, ref := range refs {
 			chip := ui.ButtonBase(c).Height(20).Padding(0, 7).Radius(4).Gap(5).
 				Background(t.SurfaceHover).MaxWidth(240).

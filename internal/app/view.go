@@ -647,13 +647,11 @@ func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
 		return
 	}
 	origin := a.messageFileOrigin(item)
-	ui.Row(c).Children(func() {
-		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Gap(8).Children(func() {
-			a.chatMarkdownForChatItem(c, item, origin)
-			a.assistantFileRows(c, item)
-			a.assistantLinkRows(c, item)
-			a.assistantImages(c, item, origin)
-		})
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		a.chatMarkdownForAssistantItem(c, item, origin)
+		a.assistantFileRows(c, item)
+		a.assistantLinkRows(c, item)
+		a.assistantImages(c, item, origin)
 	})
 }
 
