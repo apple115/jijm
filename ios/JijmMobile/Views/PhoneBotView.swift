@@ -17,6 +17,7 @@ struct PhoneBotView: View {
     @State private var showGoals = false
     @State private var showMemory = false
     @State private var showBotActions = false
+    @Namespace private var botSheetNamespace
     /// A board row tapped inside the sheet: the push waits for the dismiss.
     @State private var boardChatID: String?
     @State private var draft = ""
@@ -225,16 +226,19 @@ struct PhoneBotView: View {
                     boardChatID = chatID
                     showBoard = false
                 }
+                .navigationTransition(.zoom(sourceID: "bot.tools.source", in: botSheetNamespace))
             }
         }
         .sheet(isPresented: $showGoals) {
             if let selected {
                 BotGoalsSheet(project: selected, idPrefix: "bot")
+                    .navigationTransition(.zoom(sourceID: "bot.tools.source", in: botSheetNamespace))
             }
         }
         .sheet(isPresented: $showMemory) {
             if let selected {
                 BotMemorySheet(project: selected, idPrefix: "bot")
+                    .navigationTransition(.zoom(sourceID: "bot.tools.source", in: botSheetNamespace))
             }
         }
         .onChange(of: photoPickerItems) { _, items in
@@ -314,6 +318,11 @@ struct PhoneBotView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .matchedTransitionSource(id: "bot.tools.source", in: botSheetNamespace) { config in
+                config
+                    .background(Theme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }
             .accessibilityIdentifier("bot.menu")
             .accessibilityLabel("看板、目标与记忆")
         }
