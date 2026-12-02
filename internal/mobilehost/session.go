@@ -137,8 +137,9 @@ type ChatRuntime struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	exec       core.ChatExecState
-	chats      map[string]*runtimeSession
-	started    bool
+	chats        map[string]*runtimeSession
+	engineModels map[chatengine.ID][]claude.ModelInfo
+	started      bool
 	stopped    bool
 	execIDs    map[string]bool
 	toolCtx    context.Context
@@ -659,9 +660,31 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	c.meta.Model = next.Model
 	c.models = nil
 	c.modelsOK = false
+	c.modelsErr = ""
+	c.commands = nil
+	c.cmdLoaded = false
+	c.cmdBusy = false
+	c.cmdErr = ""
+	r.seedEngineModels(c)
 	r.saveChat(c)
 	r.restartIdle(c)
+	if !c.modelsOK && !c.sending && !c.working && !c.starting {
+		_ = r.RefreshChatCommands(chatID)
+	}
 	return nil
+}
+
+func (r *ChatRuntime) seedEngineModels(c *runtimeSession) {
+	if r == nil || c == nil || len(r.engineModels) == 0 {
+		return
+	}
+	cached := r.engineModels[runtimeEngine(c.meta)]
+	if len(cached) == 0 {
+		return
+	}
+	c.models = append([]claude.ModelInfo(nil), cached...)
+	c.modelsOK = true
+	c.modelsErr = ""
 }
 
 func (r *ChatRuntime) ResolveApproval(chatID string, permissionID int, allow bool) error {
@@ -805,7 +828,7 @@ func (r *ChatRuntime) RefreshChatCommands(chatID string) error {
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	if c.cmdLoaded || c.cmdBusy {
+	if (c.cmdLoaded && c.modelsOK) || c.cmdBusy {
 		return nil
 	}
 	c.cmdBusy = true
@@ -895,6 +918,7 @@ func (r *ChatRuntime) chat(chatID string) *runtimeSession {
 		return nil
 	}
 	c := &runtimeSession{meta: meta, docIDs: map[string]string{}, rev: 1, dirty: true}
+	r.seedEngineModels(c)
 	r.chats[chatID] = c
 	return c
 }
@@ -1317,6 +1341,12 @@ func (r *ChatRuntime) onMessage(c *runtimeSession, gen int, m claude.Message) {
 		c.models = append([]claude.ModelInfo(nil), m.Models...)
 		c.modelsOK = true
 		c.modelsErr = ""
+		if len(m.Models) > 0 {
+			if r.engineModels == nil {
+				r.engineModels = make(map[chatengine.ID][]claude.ModelInfo)
+			}
+			r.engineModels[runtimeEngine(c.meta)] = append([]claude.ModelInfo(nil), m.Models...)
+		}
 		if runtimeCatalogEngine(c.meta) {
 			c.cmdBusy = false
 		}

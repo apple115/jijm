@@ -184,8 +184,10 @@ func (a *App) composerModelsFailure(chat *chatState) string {
 }
 
 func (a *App) loadComposerModels(chat *chatState) {
-	if a.chatIsRemote(chat) && isCatalogEngine(chat.meta) {
-		a.retryRemoteChatCommands(chat)
+	if a.chatIsRemote(chat) {
+		if a.composerModelsFailure(chat) == "" {
+			a.retryRemoteChatCommands(chat)
+		}
 		return
 	}
 	a.startChatOrchestrator(chat)
