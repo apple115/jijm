@@ -179,6 +179,7 @@ struct GitChangesView: View {
 
     @State private var diffTarget: GitDiffTarget?
     @State private var foldedFilesOpen = false
+    @Namespace private var diffTransitionNamespace
 
     private var state: GitProjectState? {
         model.gitStates[projectID]
@@ -244,6 +245,7 @@ struct GitChangesView: View {
                 .jijmNoticeBanner()
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+                .navigationTransition(.zoom(sourceID: target.entry.path, in: diffTransitionNamespace))
         }
     }
 
@@ -457,6 +459,11 @@ struct GitChangesView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .matchedTransitionSource(id: entry.path, in: diffTransitionNamespace) { config in
+            config
+                .background(Theme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
         .accessibilityIdentifier("git.row.\(entry.path)")
         .accessibilityLabel("\(entry.path)，查看差异")
     }
