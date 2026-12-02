@@ -1747,8 +1747,17 @@ private struct ChatsPager<Page: View>: View {
     @Binding var selectionID: String
     let page: (ChatFilter) -> Page
 
+    private struct ScrollMetrics: Equatable {
+        var width: CGFloat
+        var pageIndex: Int
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var settledID: String?
+    @State private var scrollPosition = ScrollPosition(idType: String.self)
+    @State private var scrollPhase: ScrollPhase = .idle
+    @State private var pageWidth: CGFloat = 0
+    @State private var visibleIndex: Int = 0
+    @State private var programmaticTargetID: String?
 
     init(
         filters: [ChatFilter],
@@ -1761,38 +1770,122 @@ private struct ChatsPager<Page: View>: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 0) {
-                    ForEach(filters) { filter in
-                        page(filter)
-                            .id(filter.id)
-                            .containerRelativeFrame(.horizontal)
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(filters) { filter in
+                    page(filter)
+                        .id(filter.id)
+                        .containerRelativeFrame(.horizontal)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.paging)
+        .scrollPosition($scrollPosition)
+        .onScrollPhaseChange { _, newPhase in
+            scrollPhase = newPhase
+            switch newPhase {
+            case .tracking, .interacting:
+                programmaticTargetID = nil
+            case .idle:
+                if let targetID = programmaticTargetID {
+                    programmaticTargetID = nil
+                    if let targetIndex = filters.firstIndex(where: { $0.id == targetID }),
+                       targetIndex != visibleIndex {
+                        scrollTo(id: targetID, animated: false)
+                    }
+                } else if filters.indices.contains(visibleIndex) {
+                    let settledID = filters[visibleIndex].id
+                    if selectionID != settledID {
+                        selectionID = settledID
                     }
                 }
-                .scrollTargetLayout()
+            case .decelerating, .animating:
+                break
             }
-            .scrollIndicators(.hidden)
-            .scrollTargetBehavior(.paging)
-            .scrollPosition(id: $settledID)
-            .onChange(of: settledID) { _, id in
-                guard let id, id != selectionID else { return }
+        }
+        .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
+            let width = geometry.containerSize.width
+            let offsetX = geometry.contentOffset.x + geometry.contentInsets.leading
+            let index: Int
+            if width > 0, !filters.isEmpty {
+                let raw = Int((offsetX / width).rounded())
+                index = min(max(raw, 0), filters.count - 1)
+            } else {
+                index = 0
+            }
+            return ScrollMetrics(width: width, pageIndex: index)
+        } action: { _, new in
+            let widthChanged = abs(new.width - pageWidth) > 0.5
+            pageWidth = new.width
+            visibleIndex = new.pageIndex
+
+            if widthChanged, new.width > 0 {
+                if let targetIndex = filters.firstIndex(where: { $0.id == selectionID }),
+                   targetIndex != new.pageIndex {
+                    scrollTo(id: selectionID, animated: false)
+                }
+                return
+            }
+
+            if let targetID = programmaticTargetID {
+                if let targetIndex = filters.firstIndex(where: { $0.id == targetID }),
+                   targetIndex == new.pageIndex,
+                   scrollPhase == .idle {
+                    programmaticTargetID = nil
+                }
+                return
+            }
+
+            guard scrollPhase != .animating,
+                  filters.indices.contains(new.pageIndex) else { return }
+            let id = filters[new.pageIndex].id
+            if id != selectionID {
                 selectionID = id
             }
-            .onChange(of: selectionID) { _, id in
-                guard id != settledID else { return }
-                if reduceMotion {
-                    proxy.scrollTo(id, anchor: .center)
-                } else {
-                    withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.42)) {
-                        proxy.scrollTo(id, anchor: .center)
-                    }
+        }
+        .onChange(of: selectionID) { _, id in
+            guard let targetIndex = filters.firstIndex(where: { $0.id == id }) else { return }
+            guard targetIndex != visibleIndex || programmaticTargetID != nil else { return }
+            scrollTo(id: id, animated: true)
+        }
+        .onChange(of: filters.map(\.id), initial: true) { _, _ in
+            guard let targetIndex = filters.firstIndex(where: { $0.id == selectionID }),
+                  targetIndex != visibleIndex else { return }
+            scrollTo(id: selectionID, animated: false)
+        }
+        .task(id: programmaticTargetID) {
+            guard let targetID = programmaticTargetID else { return }
+            let delayMS = reduceMotion ? 120 : 520
+            try? await Task.sleep(for: .milliseconds(delayMS))
+            guard !Task.isCancelled, programmaticTargetID == targetID else { return }
+            if scrollPhase == .idle {
+                if let targetIndex = filters.firstIndex(where: { $0.id == targetID }),
+                   targetIndex != visibleIndex {
+                    scrollTo(id: targetID, animated: false)
                 }
+                programmaticTargetID = nil
             }
-            .onChange(of: filters.map(\.id), initial: true) { _, _ in
-                guard filters.contains(where: { $0.id == selectionID }) else { return }
-                proxy.scrollTo(selectionID, anchor: .center)
+        }
+    }
+
+    private func scrollTo(id: String, animated: Bool) {
+        guard let index = filters.firstIndex(where: { $0.id == id }) else { return }
+        programmaticTargetID = id
+        let move = {
+            if pageWidth > 0 {
+                scrollPosition.scrollTo(x: CGFloat(index) * pageWidth)
+            } else {
+                scrollPosition.scrollTo(id: id, anchor: .center)
             }
+        }
+        if animated, !reduceMotion {
+            withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.42)) {
+                move()
+            }
+        } else {
+            move()
         }
     }
 }
