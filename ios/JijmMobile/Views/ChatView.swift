@@ -1332,6 +1332,7 @@ struct ChatView: View {
         }
         .alert("中断这次运行？", isPresented: $showStopConfirm) {
             Button("中断运行", role: .destructive) {
+                Haptics.warning()
                 Task { await model.interruptChat(chatID: chatID) }
             }
             Button("取消", role: .cancel) {}
@@ -1694,8 +1695,10 @@ struct ChatView: View {
                 attachments = []
                 attachmentError = nil
                 composerFocused = false
+                Haptics.impact(.light, intensity: 0.6)
             } else {
                 justSent = false
+                Haptics.error()
             }
         }
     }
@@ -1707,12 +1710,13 @@ struct ChatView: View {
         }
         resolvingApprovals.insert(permissionID)
         Task {
-            await model.resolveApproval(
+            let resolved = await model.resolveApproval(
                 chatID: chatID,
                 permissionID: permissionID,
                 allow: allow
             )
             resolvingApprovals.remove(permissionID)
+            if !resolved { Haptics.error() }
         }
     }
 
@@ -2210,6 +2214,12 @@ private struct ApprovalCard: View {
         }
         .onDisappear {
             copyResetTask?.cancel()
+        }
+        .sensoryFeedback(.success, trigger: decision) { _, new in
+            new == ApprovalDecision.allowed
+        }
+        .sensoryFeedback(.warning, trigger: decision) { _, new in
+            new == ApprovalDecision.denied
         }
     }
 

@@ -678,8 +678,11 @@ struct ComposerStopPill: View {
                 .exclusively(before: TapGesture())
                 .onEnded { result in
                     switch result {
-                    case .first: onHold()
-                    case .second: onTap()
+                    case .first:
+                        Haptics.impact(.medium)
+                        onHold()
+                    case .second:
+                        onTap()
                     }
                 }
         )

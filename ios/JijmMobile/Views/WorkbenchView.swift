@@ -128,6 +128,7 @@ struct WorkbenchView: View {
 
     private func selectSegment(_ item: WorkbenchSegment) {
         guard item != segment else { return }
+        Haptics.selection()
         let cases = WorkbenchSegment.allCases
         let oldIndex = cases.firstIndex(of: segment) ?? 0
         let newIndex = cases.firstIndex(of: item) ?? 0
@@ -293,6 +294,7 @@ struct RunTerminalPane: View {
             titleVisibility: .visible
         ) {
             Button("中断运行", role: .destructive) {
+                Haptics.warning()
                 Task { await model.interrupt(runID: run.id, hostID: run.hostID) }
             }
             Button("取消", role: .cancel) {}

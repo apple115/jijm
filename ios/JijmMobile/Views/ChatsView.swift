@@ -41,6 +41,7 @@ struct ChatsView: View {
 
     private func selectFilter(_ next: ChatFilter) {
         guard next.id != effectiveFilter.id else { return }
+        Haptics.selection()
         if reduceMotion {
             filter = next
         } else {

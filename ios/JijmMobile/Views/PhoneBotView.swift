@@ -777,6 +777,7 @@ struct PhoneBotView: View {
         }
         .alert("中断这次运行？", isPresented: $showStopConfirm) {
             Button("中断运行", role: .destructive) {
+                Haptics.warning()
                 if let botChatID {
                     Task { await model.interruptChat(chatID: botChatID) }
                 }
@@ -823,9 +824,13 @@ struct PhoneBotView: View {
             if sent {
                 attachments = []
                 attachmentError = nil
-            } else if draft.isEmpty {
-                // A refused send hands the words back; the pictures stay too.
-                draft = text
+                Haptics.impact(.light, intensity: 0.6)
+            } else {
+                if draft.isEmpty {
+                    // A refused send hands the words back; the pictures stay too.
+                    draft = text
+                }
+                Haptics.error()
             }
             isSending = false
         }

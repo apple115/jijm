@@ -394,6 +394,7 @@ struct ConnectionView: View {
     private func handleScannedCode(_ code: String) {
         guard let url = URL(string: code) else {
             errorText = "二维码内容不是有效的配对链接"
+            Haptics.error()
             return
         }
         link = code
@@ -404,6 +405,7 @@ struct ConnectionView: View {
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed) else {
             errorText = "配对链接无效"
+            Haptics.error()
             return
         }
         pair(url: url)
@@ -413,8 +415,9 @@ struct ConnectionView: View {
         errorText = nil
         isPairingRequested = true
         Task {
-            _ = await model.handlePairingURL(url)
+            let connected = await model.handlePairingURL(url)
             isPairingRequested = false
+            if !connected { Haptics.error() }
             evaluateState()
         }
     }
@@ -428,6 +431,7 @@ struct ConnectionView: View {
                 return
             }
             succeeded = true
+            Haptics.success()
             dismissTask?.cancel()
             dismissTask = Task {
                 try? await Task.sleep(nanoseconds: 700_000_000)

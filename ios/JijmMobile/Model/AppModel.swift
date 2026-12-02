@@ -3480,14 +3480,15 @@ final class AppModel {
         }
     }
 
-    func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async {
+    @discardableResult
+    func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async -> Bool {
         guard !isRetainedChat(chatID) else {
             setNotice("对话已在其他设备删除，只能查看")
-            return
+            return false
         }
         guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法审批")
-            return
+            return false
         }
         do {
             try await client.resolveApproval(
@@ -3496,8 +3497,10 @@ final class AppModel {
                 allow: allow
             )
             lastSync = now()
+            return true
         } catch {
             setNotice(errorText(error))
+            return false
         }
     }
 
