@@ -944,6 +944,7 @@ struct ChatView: View {
                     markdown: text,
                     accessibilityIdentifier: message.accessibilityID ?? "chat.message.orchestrator",
                     bodyFont: .body,
+                    isStreaming: message.itemStatus == .running,
                     onOpenDiagram: { enlargedMermaid = $0 }
                 )
 

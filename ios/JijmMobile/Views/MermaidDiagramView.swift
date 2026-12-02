@@ -1,3 +1,4 @@
+import MarkdownView
 import SwiftUI
 import Textual
 import UIKit
@@ -105,7 +106,46 @@ struct MermaidMarkdownText: View {
     let markdown: String
     let accessibilityIdentifier: String
     var bodyFont: Font = Theme.text(13)
+    var isStreaming = false
     var onOpenDiagram: (MermaidDiagramBlock) -> Void = { _ in }
+
+    private static let markdownTheme: MarkdownTheme = {
+        var theme = MarkdownTheme.default
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        theme.fonts.body = body
+        theme.fonts.bold = UIFont.systemFont(ofSize: body.pointSize, weight: .semibold)
+        theme.fonts.italic = UIFont.italicSystemFont(ofSize: body.pointSize)
+        theme.fonts.code = UIFont.monospacedSystemFont(
+            ofSize: ceil(body.pointSize * 0.85),
+            weight: .regular
+        )
+        theme.fonts.codeInline = UIFont.monospacedSystemFont(
+            ofSize: body.pointSize,
+            weight: .regular
+        )
+        theme.fonts.largeTitle = UIFont.systemFont(ofSize: body.pointSize, weight: .bold)
+        theme.fonts.title = UIFont.systemFont(ofSize: body.pointSize, weight: .bold)
+        theme.fonts.footnote = UIFont.preferredFont(forTextStyle: .footnote)
+        theme.colors.body = UIColor(Theme.text)
+        theme.colors.highlight = UIColor(Theme.signal)
+        theme.colors.emphasis = UIColor(Theme.signal)
+        theme.colors.code = UIColor(Theme.text)
+        theme.colors.codeBackground = UIColor(Theme.raise)
+        theme.colors.codeBlockBackground = UIColor(Theme.raise)
+        theme.colors.codeBlockBarBackground = UIColor(Theme.raise)
+        theme.colors.selectionBackground = UIColor(Theme.signal).withAlphaComponent(0.2)
+        theme.spacings.paragraph = 8
+        theme.spacings.headingBefore = 10
+        theme.spacings.general = 6
+        theme.spacings.list = 4
+        theme.spacings.cell = 24
+        theme.spacings.final = 8
+        theme.table.borderColor = UIColor(Theme.line)
+        theme.table.headerBackgroundColor = UIColor(Theme.raise)
+        theme.table.cellBackgroundColor = .clear
+        theme.table.stripeCellBackgroundColor = UIColor(Theme.raise).withAlphaComponent(0.4)
+        return theme
+    }()
 
     private var segments: [MermaidMarkdownSegment] {
         MermaidMarkdownSplitter.split(markdown)
@@ -169,20 +209,15 @@ struct MermaidMarkdownText: View {
             .accessibilityIdentifier(accessibilityIdentifier)
         } else {
             markdownText(markdown)
-                .accessibilityIdentifier(accessibilityIdentifier)
         }
     }
 
     private func markdownText(_ text: String) -> some View {
-        StructuredText(markdown: text)
-            .textual.structuredTextStyle(MarkdownStyle.structured)
-            .textual.highlighterTheme(MarkdownStyle.codeTheme)
-            .textual.textSelection(.enabled)
-            .textual.copyAllText(markdown)
-            .font(bodyFont)
-            .lineSpacing(3)
-            .foregroundStyle(Theme.text)
-            .fixedSize(horizontal: false, vertical: true)
+        MarkdownView(text, theme: Self.markdownTheme)
+            .streaming(isStreaming)
+            .accessibilityElement(children: .ignore)
+            .accessibilityIdentifier(accessibilityIdentifier)
+            .accessibilityLabel(text)
     }
 }
 
