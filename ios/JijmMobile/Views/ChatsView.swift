@@ -308,7 +308,7 @@ struct ChatsView: View {
         ) {
             ForEach(model.newChatHostOptions) { host in
                 Button(hostOptionLabel(host)) {
-                    createChat(filter: effectiveFilter, hostID: host.id)
+                    createChat(filter: activeProjectFilter ?? effectiveFilter, hostID: host.id)
                 }
                 .disabled(!host.isOnline)
                 .accessibilityIdentifier("chats.hostPicker.\(host.id)")
@@ -777,7 +777,7 @@ struct ChatsView: View {
                     .accessibilityLabel("更多")
                     .accessibilityIdentifier("chats.more")
 
-                    Button { createChatPressed(filter: effectiveFilter) } label: {
+                    Button { createChatPressed(filter: activeProjectFilter ?? effectiveFilter) } label: {
                         Group {
                             if isCreatingChat {
                                 ProgressView().controlSize(.small)
