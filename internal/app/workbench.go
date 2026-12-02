@@ -130,6 +130,9 @@ func (a *App) setWorkbenchPage(p workbenchPage) {
 		a.syncWorkbenchTerminalSelection()
 		a.syncTerminalPanel()
 	}
+	if p == pageChat {
+		a.clearVisibleChatUnread()
+	}
 }
 
 // workbenchTerminals returns the terminals belonging to the active workbench

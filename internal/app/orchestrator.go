@@ -1449,6 +1449,7 @@ func (a *App) applySDKForImages(c *chatState, raw json.RawMessage, imageText str
 		// The turn is over: nothing else claims the streaming rows.
 		c.stream = nil
 		c.orchWorking = false
+		a.markChatUnread(c.meta.ID)
 		a.logTurnUsage(c, msg)
 		if msg.IsError {
 			c.resultErrorShown = true
@@ -2471,6 +2472,9 @@ type settingsState struct {
 	GitHubRecent []string `json:"github_recent,omitempty"`
 	// GitHubChatRepo maps a chat id to the repository it last showed.
 	GitHubChatRepo map[string]string `json:"github_chat_repo,omitempty"`
+	// UnreadChats names chats whose latest turn ended while this machine was
+	// not showing them.
+	UnreadChats map[string]bool `json:"unread_chats,omitempty"`
 
 	// TerminalNames remembers a personal terminal's display name. hc has no
 	// call that updates a terminal's labels, so a rename lives on this

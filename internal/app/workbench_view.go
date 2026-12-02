@@ -573,19 +573,28 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState, tr ui.ElementTran
 	b.Children(func() {
 		activity, _ := a.chatActivityFor(chat)
 		dot := inkTertiaryColor(t)
+		attention := false
 		switch activity {
 		case chatRowWorking:
 			dot = t.Success
 		case chatRowBlocked, chatRowApproval:
 			dot = t.Warning
+			attention = true
 		case chatRowQuestion:
 			dot = t.Danger
+			attention = true
 		}
 		if _, lost := chatOrchAlert(chat); lost {
 			dot = t.Danger
+			attention = true
 		}
-		if activity == chatRowIdle && a.remoteChatWorking(chat) {
-			dot = t.Success
+		if activity == chatRowIdle && !attention {
+			switch {
+			case a.remoteChatWorking(chat):
+				dot = t.Success
+			case a.chatUnread(chat.meta.ID):
+				dot = unreadDotColor(t)
+			}
 		}
 		ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0).
 			Label("chat status " + chat.meta.ID)

@@ -172,6 +172,13 @@ func inkTertiaryColor(t *ui.Theme) ui.Color {
 	return t.TextMuted.Mix(t.Background, 0.45)
 }
 
+func unreadDotColor(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return ui.Hex("#70B8FF")
+	}
+	return ui.Hex("#0D74CE")
+}
+
 // Keep the system font and native spacing, with a 13px control baseline.
 func appAppearance(base *ui.Theme) *ui.Theme {
 	t := *base

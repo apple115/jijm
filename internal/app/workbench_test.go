@@ -134,6 +134,109 @@ func TestWorkbenchChatRowDotTurnsGreenForAHostRun(t *testing.T) {
 	}
 }
 
+func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	chat := a.active()
+	chat.meta.HostID = "host-1"
+	a.remoteChats = map[string]*remoteChatLink{"host-1": {
+		app: a, state: remoteChatOnline, chatID: chat.meta.ID,
+		hasVersion: true, projectedChatID: chat.meta.ID,
+		snapshot: remote.ChatSnapshot{Items: []remote.ChatItem{{ID: "u-1", Kind: "user", ExecState: "running"}}},
+	}}
+	tt.Frame()
+	dot, ok := tt.Find("chat status " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the open host chat row has no status dot: %q", tt.Texts())
+	}
+	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
+	if !sidebarSameColor(px, ui.Hex(jadeApple)) {
+		t.Fatalf("open host chat dot = %v, want %v", px, ui.Hex(jadeApple))
+	}
+}
+
+func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
+	settingsFile(t)
+	a, tt := workbenchFixture(t)
+	chat := a.active()
+	tt.Frame()
+	dot, ok := tt.Find("chat status " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
+	}
+	idle := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
+
+	a.setChatUnread(chat.meta.ID, true)
+	tt.Frame()
+	blue := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
+	if !sidebarSameColor(blue, ui.Hex("#0D74CE")) {
+		t.Fatalf("unread dot = %v, want the unread blue %v", blue, ui.Hex("#0D74CE"))
+	}
+	waitSettings()
+	if !loadSettings().UnreadChats[chat.meta.ID] {
+		t.Fatal("the unread mark did not reach the settings file")
+	}
+
+	a.selectChat(chat.meta.ID)
+	tt.Frame()
+	read := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
+	if read != idle {
+		t.Fatalf("opened dot = %v, want the idle gray %v", read, idle)
+	}
+	waitSettings()
+	if loadSettings().UnreadChats[chat.meta.ID] {
+		t.Fatal("the read chat is still unread on disk")
+	}
+}
+
+func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
+	settingsFile(t)
+	a, tt := workbenchFixture(t)
+	chat := a.active()
+	a.setChatUnread(chat.meta.ID, true)
+	chat.orchWorking = true
+	tt.Frame()
+	dot, ok := tt.Find("chat status " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
+	}
+	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
+	if !sidebarSameColor(px, ui.Hex(jadeApple)) {
+		t.Fatalf("running dot = %v, want the running green %v", px, ui.Hex(jadeApple))
+	}
+}
+
+func TestHostChatCompletionMarksUnreadOnlyWhenUnseen(t *testing.T) {
+	cases := []struct {
+		name   string
+		before string
+		after  string
+		front  bool
+		want   bool
+	}{
+		{"finished in the background", "running", "done", false, true},
+		{"finished in a plain chat", "running", "idle", false, true},
+		{"approval resolved", "blocked", "done", false, true},
+		{"finished while the row was watched", "running", "done", true, false},
+		{"already settled", "done", "done", false, false},
+		{"a new turn started", "done", "running", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			settingsFile(t)
+			a, _ := workbenchFixture(t)
+			chat := a.active()
+			chat.meta.HostID = "host-1"
+			a.windowActive = func() bool { return tc.front }
+			l := &remoteChatLink{app: a, state: remoteChatOnline,
+				hostChats: map[string]remote.ChatSummary{chat.meta.ID: {ID: chat.meta.ID, Status: tc.before}}}
+			l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: tc.after}})
+			if got := a.chatUnread(chat.meta.ID); got != tc.want {
+				t.Fatalf("unread = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWorkbenchRailGitListsRepositoriesAndFolds(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	base, ok := a.gitBaseTarget()

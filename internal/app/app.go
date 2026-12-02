@@ -461,6 +461,7 @@ type App struct {
 	cfg          settingsState
 	settingsOpen bool
 	settingsForm settingsFormState
+	unread       map[string]bool
 	// updateCheck is the feed's update state, mirrored by WatchUpdates and
 	// shared by the sidebar hint and Settings → About. updateUnwatch drops the
 	// feed subscription on Stop. UI thread only.
@@ -620,6 +621,7 @@ func (a *App) StartDesktop(parent context.Context, attachWindow func()) {
 	if ctx == nil {
 		return
 	}
+	mygo.App.OnDidBecomeActive(func() { a.submit(a.clearVisibleChatUnread) })
 	open := a.localDocumentsOpener()
 	post := mygo.RunOnMain
 	if a.post != nil {
@@ -696,6 +698,9 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
 	go a.idleLoop(ctx)
+	if a.windowInFront() {
+		a.clearVisibleChatUnread()
+	}
 }
 
 // loadConfig installs the saved settings. A damaged file falls back to
@@ -711,6 +716,15 @@ func (a *App) applyConfig(cfg settingsState, err error) {
 		a.notify("设置文件损坏，已使用默认值", true)
 	}
 	a.cfg = cfg
+	a.unread = nil
+	if len(cfg.UnreadChats) > 0 {
+		a.unread = make(map[string]bool, len(cfg.UnreadChats))
+		for id, unread := range cfg.UnreadChats {
+			if unread {
+				a.unread[id] = true
+			}
+		}
+	}
 	// JIJM_HC is an explicit override, then the saved path. With neither,
 	// keep the autodetected path (hc.FindPath) that New received.
 	switch {

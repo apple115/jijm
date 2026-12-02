@@ -1005,9 +1005,25 @@ func (l *remoteChatLink) applyHostChats(chats []remote.ChatSummary) {
 		next[chat.ID] = chat
 		if live {
 			l.notifyHostChatAttention(l.hostChats[chat.ID], chat)
+			if previous, ok := l.hostChats[chat.ID]; ok && hostChatFinished(previous.Status, chat.Status) {
+				l.app.markChatUnread(chat.ID)
+			}
 		}
 	}
 	l.hostChats = next
+}
+
+func hostChatFinished(previous, current string) bool {
+	switch current {
+	case "done", "idle":
+	default:
+		return false
+	}
+	switch previous {
+	case "running", "blocked":
+		return true
+	}
+	return false
 }
 
 func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSummary) {

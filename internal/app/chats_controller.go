@@ -738,6 +738,7 @@ func (a *App) selectChat(id string) {
 	if c == nil || a.chatDeleting(id) {
 		return
 	}
+	a.clearChatUnread(id)
 	// Choosing a conversation from the live sidebar leaves the archive page,
 	// the same way it returns from any other page into the conversation.
 	if a.archive.open {
