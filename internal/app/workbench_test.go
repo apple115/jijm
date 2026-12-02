@@ -378,7 +378,7 @@ func TestWorkbenchRailSwitchesPages(t *testing.T) {
 		t.Fatalf("Files page has no panel: %q", tt.Texts())
 	}
 
-	item := &terminalItem{name: "zsh"}
+	item := &terminalItem{name: "zsh", projectID: "p1"}
 	a.terminals.items = []*terminalItem{item}
 	a.terminals.selected = item
 	if err := tt.Click("rail terminal"); err != nil {
@@ -463,6 +463,73 @@ func TestWorkbenchNewTerminalAsksWhichMachineWhenSeveralAreOnline(t *testing.T) 
 	h.waitFor("the box terminal is live", func() bool { return selectedPhase(a) == shellLive })
 	if a.terminals.picker {
 		t.Fatal("choosing a machine left the host picker open")
+	}
+}
+
+func TestWorkbenchTerminalsAreIsolatedPerProject(t *testing.T) {
+	h, tt := terminalsFocusFixture(t)
+	a := h.app
+	a.guiClient = true
+	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "local-host-1"}
+	a.projects = []Project{
+		{ID: "p1", Name: "jijm", Path: "/code/jijm", HostID: "local-host-1"},
+		{ID: "p2", Name: "other", Path: "/code/other", HostID: "local-host-1"},
+	}
+	a.chats = []*chatState{
+		{meta: Chat{ID: "c1", Title: "c1", ProjectID: "p1"}},
+		{meta: Chat{ID: "c2", Title: "c2", ProjectID: "p2"}},
+	}
+	a.selectedProjectID = "p1"
+	a.workbenchShell = true
+	a.workbenchPage = pageTerminal
+	a.sidebarWidth = workbenchRailWidth
+	tt.Frame()
+
+	if err := tt.Click("rail new terminal"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("p1 terminal is live", func() bool { return selectedPhase(a) == shellLive })
+	tt.Frame()
+	p1Term := a.terminals.selected
+	if p1Term == nil || p1Term.projectID != "p1" || p1Term.cwd != "/code/jijm" {
+		t.Fatalf("p1 terminal = %+v, want projectID=p1 cwd=/code/jijm", p1Term)
+	}
+	if _, ok := tt.Find("sidebar terminal " + p1Term.name); !ok {
+		t.Fatalf("p1 terminal row missing from rail: %q", tt.Texts())
+	}
+
+	// Switch to p2: p1's terminal disappears from rail and terminal page clears.
+	a.selectSidebarProject("p2")
+	tt.Frame()
+	if _, ok := tt.Find("sidebar terminal " + p1Term.name); ok {
+		t.Fatalf("p1 terminal leaked into p2 rail: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("terminal page empty"); !ok {
+		t.Fatalf("p2 did not clear p1 terminal page: %q", tt.Texts())
+	}
+
+	// Creating a terminal in p2 binds to p2 and opens in /code/other.
+	if err := tt.Click("rail new terminal"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("p2 terminal is live", func() bool { return selectedPhase(a) == shellLive })
+	tt.Frame()
+	p2Term := a.terminals.selected
+	if p2Term == nil || p2Term.projectID != "p2" || p2Term.cwd != "/code/other" {
+		t.Fatalf("p2 terminal = %+v, want projectID=p2 cwd=/code/other", p2Term)
+	}
+	if _, ok := tt.Find("sidebar terminal " + p1Term.name); ok {
+		t.Fatalf("p1 terminal appeared in p2 rail: %q", tt.Texts())
+	}
+
+	// Switch back to p1: p1's terminal returns and p2's terminal is hidden.
+	a.selectSidebarProject("p1")
+	tt.Frame()
+	if _, ok := tt.Find("sidebar terminal " + p1Term.name); !ok {
+		t.Fatalf("p1 terminal missing after switching back: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("sidebar terminal " + p2Term.name); ok {
+		t.Fatalf("p2 terminal leaked into p1 rail: %q", tt.Texts())
 	}
 }
 

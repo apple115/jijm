@@ -947,7 +947,7 @@ func TestTerminalStopWhileStartingWaitsAndPreserves(t *testing.T) {
 }
 
 // TestTerminalLocalUsesLocalShell: without a remote target, the local $SHELL
-// is still the right program.
+// is still the right program, started as a login shell with color env.
 func TestTerminalLocalUsesLocalShell(t *testing.T) {
 	h := newShellHarness(t)
 	t.Setenv("SHELL", "/bin/fish")
@@ -955,8 +955,12 @@ func TestTerminalLocalUsesLocalShell(t *testing.T) {
 	a.cwd = "/local/work"
 	openTerminal(t, h)
 	_, _, _, specs := h.runner.snapshot()
-	if len(specs) != 1 || !slices.Equal(specs[0].Argv, []string{"/bin/fish"}) {
-		t.Fatalf("argv %q, want the local $SHELL", specs[0].Argv)
+	if len(specs) != 1 || !slices.Equal(specs[0].Argv, []string{"/bin/fish", "-l"}) {
+		t.Fatalf("argv %q, want the local login $SHELL", specs[0].Argv)
+	}
+	if specs[0].Env["TERM"] != "xterm-256color" || specs[0].Env["COLORTERM"] != "truecolor" ||
+		specs[0].Env["CLICOLOR"] != "1" || specs[0].Env["SHELL"] != "/bin/fish" {
+		t.Fatalf("env = %+v, want color and SHELL defaults", specs[0].Env)
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -276,19 +275,16 @@ func (a *App) shellPost(fn func()) {
 	a.submit(fn)
 }
 
-// shellArgv is the person's login shell, as $SHELL names it.
+// shellArgv is the person's login shell, as $SHELL or the OS user shell names it.
 func shellArgv() []string {
-	if s := strings.TrimSpace(os.Getenv("SHELL")); s != "" {
-		return []string{s}
-	}
-	return []string{"/bin/zsh"}
+	return hc.LocalShellArgv("")
 }
 
 // remoteShellArgv lets a remote machine resolve its own login shell. The
 // local $SHELL is a path on this machine, so sending it would fail there or
 // start the wrong program.
 func remoteShellArgv() []string {
-	return []string{"sh", "-lc", `exec "${SHELL:-/bin/sh}" -l`}
+	return hc.RemoteShellArgv()
 }
 
 // shellSize is the grid a start or a reattach asks for: the size the page
@@ -336,13 +332,15 @@ func (a *App) startShell(item *terminalItem) {
 	start.mu.Unlock()
 	item.start = start
 
-	argv := shellArgv()
-	if item.host != "" && item.host != "local" {
-		argv = remoteShellArgv()
-	}
 	on := item.host
 	if on == "local" {
 		on = ""
+	}
+	argv := shellArgv()
+	localShell := argv[0]
+	if on != "" {
+		argv = remoteShellArgv()
+		localShell = ""
 	}
 	cols, rows := a.shellSize()
 	// hc refuses the display name (and any name shaped like an address), so
@@ -364,6 +362,7 @@ func (a *App) startShell(item *terminalItem) {
 	}
 	launchCmd := strings.TrimSpace(item.launchCommand)
 	spec := hc.RunSpec{
+		Env:      hc.ShellEnv(localShell),
 		Argv:     argv,
 		Cwd:      item.cwd,
 		On:       on,

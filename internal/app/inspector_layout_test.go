@@ -285,4 +285,3 @@ func TestInspectorShortcutsOpenAndResetColumn(t *testing.T) {
 		t.Fatalf("reopen = open %v tab %v", a.git.open, a.inspector.tab)
 	}
 }
-

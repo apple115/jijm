@@ -182,6 +182,9 @@ func (t *terminalItem) key() string {
 		return ""
 	}
 	if t.jijmHost != "" {
+		if t.remoteAddress != "" {
+			return "jijm:" + t.jijmHost + ":" + t.remoteAddress
+		}
 		return "jijm:" + t.jijmHost
 	}
 	return t.address
@@ -682,11 +685,25 @@ func (a *App) terminalHomeDir() string {
 	return a.cwd
 }
 
+// isLocalHostID reports whether hostID refers to this machine (either the local
+// process or its bundled local host in guiClient mode).
+func (a *App) isLocalHostID(hostID string) bool {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || hostID == strings.TrimSpace(a.localDeviceID()) {
+		return true
+	}
+	if a.guiClient {
+		if execID := strings.TrimSpace(a.localExecutionHostID()); execID != "" && hostID == execID {
+			return true
+		}
+	}
+	return false
+}
+
 // projectOnRemoteHost reports whether a project is bound to another jijm
 // host, whose paths mean nothing on this machine.
 func (a *App) projectOnRemoteHost(p Project) bool {
-	hostID := strings.TrimSpace(p.HostID)
-	return hostID != "" && hostID != a.localDeviceID()
+	return !a.isLocalHostID(p.HostID)
 }
 
 // terminalDefaultTarget is the machine and directory a new terminal opens
@@ -782,6 +799,12 @@ func (a *App) terminalOnlineOptions() []terminalHostOption {
 // a paired host whose personal shell the row follows.
 func (a *App) newTerminalTarget(option terminalHostOption) {
 	if hostShellMachine(option) {
+		if a.workbenchShell {
+			if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) && strings.TrimSpace(p.HostID) == option.HostID {
+				a.newProjectTerminal(p, nil)
+				return
+			}
+		}
 		a.newHostTerminal(option)
 		return
 	}
@@ -829,6 +852,12 @@ func (a *App) terminalCwdFor(on string) string {
 // no hc client, a paired host is the only target.
 func (a *App) newTerminalFromSidebar() {
 	a.terminalsView().picker = false
+	if a.workbenchShell {
+		if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) {
+			a.newProjectTerminal(p, nil)
+			return
+		}
+	}
 	online := a.terminalOnlineOptions()
 	switch {
 	case len(online) > 1:
@@ -860,6 +889,12 @@ func (a *App) localTerminalClient() bool {
 // paired host is the only machine that can run one.
 func (a *App) newTerminalKey() {
 	a.terminalsView().picker = false
+	if a.workbenchShell {
+		if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) {
+			a.newProjectTerminal(p, nil)
+			return
+		}
+	}
 	on, host, ok := a.newTerminalTargetFor()
 	if !ok {
 		a.notify("hc 未连接，无法新建终端", true)
@@ -913,7 +948,20 @@ func (a *App) createTerminal(on string) *terminalItem {
 	}
 	cwd := a.terminalCwdFor(on)
 	name := a.nextTerminalName()
-	item := &terminalItem{name: name, label: name, hcName: a.nextTerminalHcName(), host: on, cwd: cwd}
+	projectID := ""
+	if a.workbenchShell {
+		if p, ok := a.selectedProject(); ok {
+			projectID = strings.TrimSpace(p.ID)
+		}
+	}
+	item := &terminalItem{
+		name:      name,
+		label:     name,
+		hcName:    a.nextTerminalHcName(),
+		host:      on,
+		projectID: projectID,
+		cwd:       cwd,
+	}
 	a.terminals.items = append(a.terminals.items, item)
 	return item
 }
@@ -1037,6 +1085,10 @@ func (a *App) closeShell(item *terminalItem) {
 		return
 	}
 	if item.jijmHost != "" {
+		if item.remoteAddress != "" {
+			a.closeProjectTerminal(item)
+			return
+		}
 		// The terminal belongs to the host: closing the view must not end a
 		// program this app never started.
 		a.closeHostTerminal(item)
@@ -1088,6 +1140,10 @@ func (a *App) restartShell(item *terminalItem) {
 		return
 	}
 	if item.jijmHost != "" {
+		if item.remoteAddress != "" {
+			a.restartProjectTerminal(item)
+			return
+		}
 		// A paired host's terminal does not run through hc, so an hc client
 		// swap never blocks its restart.
 		a.restartHostShell(item)

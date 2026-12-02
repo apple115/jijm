@@ -3,7 +3,6 @@ package mobilehost
 import (
 	"context"
 	"errors"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -447,8 +446,10 @@ func (t *Terminals) startShell(gen int, restart bool) {
 	t.mu.Unlock()
 
 	argv := shellArgv(t.cfg.Shell)
+	localShell := argv[0]
 	if on != "" {
 		argv = remoteShellArgv()
+		localShell = ""
 	}
 	labels := map[string]string{
 		terminalLabel:       "1",
@@ -456,6 +457,7 @@ func (t *Terminals) startShell(gen int, restart bool) {
 		terminalHCNameLabel: hcName,
 	}
 	spec := hc.RunSpec{
+		Env:      hc.ShellEnv(localShell),
 		Argv:     argv,
 		Cwd:      cwd,
 		On:       on,
@@ -673,17 +675,11 @@ func shellStatusText(shell shellTerminal) string {
 }
 
 func shellArgv(configured string) []string {
-	if s := strings.TrimSpace(configured); s != "" {
-		return []string{s}
-	}
-	if s := strings.TrimSpace(os.Getenv("SHELL")); s != "" {
-		return []string{s}
-	}
-	return []string{"/bin/zsh"}
+	return hc.LocalShellArgv(configured)
 }
 
 func remoteShellArgv() []string {
-	return []string{"sh", "-lc", `exec "${SHELL:-/bin/sh}" -l`}
+	return hc.RemoteShellArgv()
 }
 
 func (t *Terminals) post(fn func()) {

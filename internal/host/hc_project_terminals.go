@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -291,12 +290,9 @@ func (b *HCProjectTerminals) loginArgv(on string) []string {
 		return b.cfg.LoginArgv(on)
 	}
 	if strings.TrimSpace(on) != "" {
-		return []string{"sh", "-lc", `exec "${SHELL:-/bin/sh}" -l`}
+		return hc.RemoteShellArgv()
 	}
-	if shell := strings.TrimSpace(os.Getenv("SHELL")); shell != "" {
-		return []string{shell}
-	}
-	return []string{"/bin/zsh"}
+	return hc.LocalShellArgv("")
 }
 
 func (b *HCProjectTerminals) launchCommand(address, command string) {
@@ -459,8 +455,14 @@ func (b *HCProjectTerminals) CreateProjectTerminal(ctx context.Context, project 
 	if presetID != "" {
 		labels[l.Preset] = presetID
 	}
+	argv := b.loginArgv(proj.On)
+	localShell := ""
+	if strings.TrimSpace(proj.On) == "" && len(argv) > 0 {
+		localShell = argv[0]
+	}
 	runRes, err := client.Run(ctx, hc.RunSpec{
-		Argv:     b.loginArgv(proj.On),
+		Env:      hc.ShellEnv(localShell),
+		Argv:     argv,
 		Cwd:      proj.Cwd,
 		On:       proj.On,
 		Name:     hcName,

@@ -103,7 +103,13 @@ func (a *App) createHostTerminal(option terminalHostOption) *terminalItem {
 		return nil
 	}
 	name := a.nextTerminalName()
-	item := &terminalItem{name: name, label: name, jijmHost: option.HostID, hostName: option.Label}
+	projectID := ""
+	if a.workbenchShell {
+		if p, ok := a.selectedProject(); ok {
+			projectID = strings.TrimSpace(p.ID)
+		}
+	}
+	item := &terminalItem{name: name, label: name, jijmHost: option.HostID, hostName: option.Label, projectID: projectID}
 	a.terminals.items = append(a.terminals.items, item)
 	return item
 }

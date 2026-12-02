@@ -43,13 +43,10 @@ func (r *hostRuntime) projectTerminals() *host.HCProjectTerminals {
 			return label
 		},
 		LoginArgv: func(on string) []string {
-			if on != "" {
-				return []string{"sh", "-lc", `exec "${SHELL:-/bin/sh}" -l`}
+			if strings.TrimSpace(on) != "" {
+				return hc.RemoteShellArgv()
 			}
-			if shell := strings.TrimSpace(os.Getenv("SHELL")); shell != "" {
-				return []string{shell}
-			}
-			return []string{"/bin/sh"}
+			return hc.LocalShellArgv("")
 		},
 	})
 }

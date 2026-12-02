@@ -69,11 +69,10 @@ func (a *App) sendTerminalLaunchCommand(address, command string) {
 // hostForProject returns the Host implementation serving project: LocalHost for
 // local projects, or a RemoteHost for paired remote projects whose link is online.
 func (a *App) hostForProject(project Project) host.Host {
-	hostID := strings.TrimSpace(project.HostID)
-	localID := strings.TrimSpace(a.localDeviceID())
-	if hostID == "" || hostID == localID {
+	if a.isLocalHostID(project.HostID) {
 		return a.Host()
 	}
+	hostID := strings.TrimSpace(project.HostID)
 	link := a.remoteChatLinkForHost(hostID)
 	if link == nil || link.State() != remoteChatOnline {
 		return nil
@@ -123,8 +122,7 @@ func (a *App) newProjectTerminal(project Project, preset *TerminalPreset) {
 		return
 	}
 	hostID := strings.TrimSpace(project.HostID)
-	localID := strings.TrimSpace(a.localDeviceID())
-	isRemote := hostID != "" && hostID != localID
+	isRemote := !a.isLocalHostID(hostID)
 
 	name := a.nextTerminalName()
 	presetID := ""
@@ -242,11 +240,10 @@ func (a *App) upsertRemoteProjectTerminalItem(project Project, info host.Project
 // refreshRemoteProjectTerminals fetches project terminals from a paired remote
 // host and updates the sidebar rows for project.
 func (a *App) refreshRemoteProjectTerminals(project Project) {
-	hostID := strings.TrimSpace(project.HostID)
-	localID := strings.TrimSpace(a.localDeviceID())
-	if hostID == "" || hostID == localID {
+	if a.isLocalHostID(project.HostID) {
 		return
 	}
+	hostID := strings.TrimSpace(project.HostID)
 	h := a.hostForProject(project)
 	if h == nil || !h.ProjectTerminals().Supported() {
 		return

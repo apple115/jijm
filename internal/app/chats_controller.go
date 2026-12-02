@@ -1833,11 +1833,36 @@ func chatToolFailureTime(tools []ChatItem) time.Time {
 	return time.Time{}
 }
 
-// chatToolStateLabel is the expanded row's state word. Success says
-// nothing: a quiet row is the success signal.
-func chatToolStateLabel(item ChatItem) string {
+func chatLiveToolID(items []ChatItem, working bool) string {
+	if !working {
+		return ""
+	}
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Subagent {
+			continue
+		}
+		switch item.Kind {
+		case ChatTool:
+			return item.ID
+		case ChatPermission:
+			if item.PermissionState == permissionPending {
+				return ""
+			}
+		case ChatUser, ChatAssistant:
+			return ""
+		}
+	}
+	return ""
+}
+
+func (a *App) liveToolID() string {
+	return chatLiveToolID(a.chat, a.orchWorking || a.remoteChatWorking(a.active()))
+}
+
+func chatToolStateLabel(item ChatItem, live bool) string {
 	switch {
-	case !item.ToolDone && item.ToolUnknown:
+	case !item.ToolDone && (item.ToolUnknown || !live):
 		return "状态未知"
 	case !item.ToolDone:
 		return "运行中"
