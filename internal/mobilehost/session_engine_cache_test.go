@@ -97,3 +97,122 @@ func TestSetChatEngineCachesModelsAndResetsCommands(t *testing.T) {
 		t.Fatalf("new AGY chat did not inherit cached models: %+v", settings2)
 	}
 }
+
+func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := localstore.OpenService(dir)
+	if err != nil {
+		t.Fatalf("OpenService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	chatID := "c-model"
+	meta := core.Chat{ID: chatID, Title: "model test", Engine: string(chatengine.Agy), Created: 1000, Updated: 1000}
+	if err := svc.CreateChatRow(meta); err != nil {
+		t.Fatalf("CreateChatRow: %v", err)
+	}
+	if err := svc.UpdateChatFields(meta); err != nil {
+		t.Fatalf("UpdateChatFields: %v", err)
+	}
+
+	rt := NewChatRuntime(SessionConfig{
+		Docs:     svc,
+		Settings: filepath.Join(dir, "settings.json"),
+		Post:     func(fn func()) { fn() },
+	})
+	rt.ctx = t.Context()
+
+	c := rt.chat(chatID)
+	fake := newFakeRuntimeChat("sess-agy")
+	c.orch = fake
+	c.ready = true
+
+	rt.onMessage(c, c.gen, claude.Message{
+		Type: "models",
+		Models: []claude.ModelInfo{
+			{Value: "gemini-4-neon", DisplayName: "Gemini 4 Neon"},
+			{Value: "gemini-4-hydrogen", DisplayName: "Gemini 4 Hydrogen"},
+		},
+	})
+	rt.onMessage(c, c.gen, claude.Message{
+		Type:  "model",
+		Model: "gemini-4-neon",
+	})
+
+	settings, err := rt.ChatSettings(chatID)
+	if err != nil {
+		t.Fatalf("ChatSettings(initial): %v", err)
+	}
+	if settings.ModelName != "Gemini 4 Neon" {
+		t.Fatalf("initial ModelName = %q, want Gemini 4 Neon", settings.ModelName)
+	}
+
+	// Switching while idle must close the live session, clear the stale live
+	// model name, and resolve the new selection's display name immediately.
+	if err := rt.SetChatModel(chatID, "gemini-4-hydrogen"); err != nil {
+		t.Fatalf("SetChatModel(hydrogen): %v", err)
+	}
+	settings, err = rt.ChatSettings(chatID)
+	if err != nil {
+		t.Fatalf("ChatSettings(after idle switch): %v", err)
+	}
+	if settings.Model != "gemini-4-hydrogen" || settings.ModelName != "Gemini 4 Hydrogen" || settings.ModelPending {
+		t.Fatalf("after idle switch = %+v, want model=gemini-4-hydrogen model_name=Gemini 4 Hydrogen pending=false", settings)
+	}
+
+	// Switching to default ("") must show "默认" instead of an empty string or stale model.
+	if err := rt.SetChatModel(chatID, ""); err != nil {
+		t.Fatalf("SetChatModel(default): %v", err)
+	}
+	settings, err = rt.ChatSettings(chatID)
+	if err != nil {
+		t.Fatalf("ChatSettings(default): %v", err)
+	}
+	if settings.Model != "" || settings.ModelName != "默认" {
+		t.Fatalf("after default switch = %+v, want model=\"\" model_name=默认", settings)
+	}
+
+	// Switching while a turn is running keeps the live model with ModelPending=true,
+	// then clears the stale live model once the turn finishes and closes the old session.
+	fake2 := newFakeRuntimeChat("sess-agy-2")
+	c.orch = fake2
+	c.ready = true
+	c.working = true
+	c.turn = &runtimeTurn{}
+	rt.onMessage(c, c.gen, claude.Message{
+		Type:  "model",
+		Model: "gemini-4-neon",
+	})
+	if err := rt.SetChatModel(chatID, "gemini-4-hydrogen"); err != nil {
+		t.Fatalf("SetChatModel(busy): %v", err)
+	}
+	settings, err = rt.ChatSettings(chatID)
+	if err != nil {
+		t.Fatalf("ChatSettings(while busy): %v", err)
+	}
+	if settings.Model != "gemini-4-hydrogen" || settings.ModelName != "Gemini 4 Neon" || !settings.ModelPending {
+		t.Fatalf("while busy = %+v, want model=gemini-4-hydrogen model_name=Gemini 4 Neon pending=true", settings)
+	}
+
+	rt.finishTurn(c, claude.Message{Type: "turn_end"})
+	settings, err = rt.ChatSettings(chatID)
+	if err != nil {
+		t.Fatalf("ChatSettings(after turn_end): %v", err)
+	}
+	if settings.Model != "gemini-4-hydrogen" || settings.ModelName != "Gemini 4 Hydrogen" || settings.ModelPending {
+		t.Fatalf("after turn_end = %+v, want model=gemini-4-hydrogen model_name=Gemini 4 Hydrogen pending=false", settings)
+	}
+
+	// Switching engines must also drop any leftover live model from the previous engine.
+	rt.onMessage(c, c.gen, claude.Message{Type: "model", Model: "gemini-4-neon"})
+	if err := rt.SetChatEngine(chatID, string(chatengine.Claude)); err != nil {
+		t.Fatalf("SetChatEngine(claude): %v", err)
+	}
+	settings, err = rt.ChatSettings(chatID)
+	if err != nil {
+		t.Fatalf("ChatSettings(after engine switch): %v", err)
+	}
+	if settings.ModelName != "默认" {
+		t.Fatalf("after engine switch ModelName = %q, want 默认", settings.ModelName)
+	}
+}

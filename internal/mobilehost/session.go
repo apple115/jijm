@@ -71,6 +71,7 @@ type runtimeSession struct {
 	starting        bool
 	sending         bool
 	settingsPending bool
+	modelPending    bool
 	gen             int
 	orch            chatSession
 	turn            *runtimeTurn
@@ -133,18 +134,18 @@ type runtimeBtwTurn struct {
 }
 
 type ChatRuntime struct {
-	cfg        SessionConfig
-	ctx        context.Context
-	cancel     context.CancelFunc
-	exec       core.ChatExecState
+	cfg          SessionConfig
+	ctx          context.Context
+	cancel       context.CancelFunc
+	exec         core.ChatExecState
 	chats        map[string]*runtimeSession
 	engineModels map[chatengine.ID][]claude.ModelInfo
 	started      bool
-	stopped    bool
-	execIDs    map[string]bool
-	toolCtx    context.Context
-	toolCancel context.CancelFunc
-	toolWG     sync.WaitGroup
+	stopped      bool
+	execIDs      map[string]bool
+	toolCtx      context.Context
+	toolCancel   context.CancelFunc
+	toolWG       sync.WaitGroup
 }
 
 type runtimeStart struct {
@@ -284,7 +285,11 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 			c := r.chat(meta.ID)
 			if c.meta.Updated != meta.Updated || c.meta.Title != meta.Title ||
 				c.meta.SessionID != meta.SessionID || c.meta.Model != meta.Model {
+				modelChanged := c.meta.Model != meta.Model
 				c.meta = meta
+				if modelChanged {
+					r.restartIdle(c)
+				}
 			}
 			c.dirty = true
 		}
@@ -522,7 +527,7 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		Engine:       string(engineID),
 		EngineName:   engineID.Name(),
 		Model:        c.meta.Model,
-		ModelName:    runtimeModelName(c),
+		ModelName:    r.runtimeModelName(c),
 		ModelsLoaded: c.modelsOK,
 		Models:       []remote.ChatSettingsChoice{{Name: "默认"}},
 		Effort:       c.meta.Effort,
@@ -532,7 +537,7 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		ModeName:     runtimePermissionName(mode),
 		Modes:        make([]remote.ChatSettingsMode, 0, len(runtimePermissionChoices)),
 		ModelError:   c.modelsErr,
-		ModelPending: c.starting || (c.orch == nil && c.sending),
+		ModelPending: c.starting || (c.orch == nil && c.sending) || c.modelPending,
 	}
 	if core.ChatRoleOf(c.meta) == core.ChatRoleUser {
 		settings.Engines = make([]remote.ChatSettingsChoice, 0, len(runtimeEngineChoices))
@@ -570,6 +575,9 @@ func (r *ChatRuntime) SetChatModel(chatID, value string) error {
 		}
 	}
 	c.meta.Model = value
+	if c.sending || c.working || c.starting {
+		c.modelPending = true
+	}
 	r.saveChat(c)
 	r.restartIdle(c)
 	return nil
@@ -658,6 +666,8 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	}
 	next := record.Engines[string(id)]
 	c.meta.Model = next.Model
+	c.modelName = ""
+	c.modelPending = false
 	c.models = nil
 	c.modelsOK = false
 	c.modelsErr = ""
@@ -1410,6 +1420,9 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 		_ = c.orch.Close()
 	}
 	c.orch = nil
+	c.modelName = ""
+	c.modelPending = false
+	c.settingsPending = false
 	r.closeSSH(c)
 	c.ready = false
 	c.starting = false
@@ -1502,6 +1515,7 @@ func (r *ChatRuntime) recoverExec(c *runtimeSession, turn *core.ChatExecTurn) {
 		c.ready = false
 		c.gen++
 	}
+	c.modelName = ""
 	r.closeSSH(c)
 	c.rev++
 	r.changed()
@@ -1622,18 +1636,18 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 		return
 	}
 	if c.sending || c.working || c.starting {
-		if runtimeCatalogEngine(c.meta) {
-			c.settingsPending = true
-		}
+		c.settingsPending = true
 		return
 	}
 	c.settingsPending = false
+	c.modelPending = false
 	if c.orch != nil {
 		_ = c.orch.Close()
 		c.orch = nil
 		c.ready = false
 		c.gen++
 	}
+	c.modelName = ""
 	c.lastActivity = time.Time{}
 	r.closeSSH(c)
 	r.changed()
@@ -2713,14 +2727,26 @@ func (r *ChatRuntime) setPhoneExec(c *runtimeSession, itemID, state string, atte
 	r.changed()
 }
 
-func runtimeModelName(c *runtimeSession) string {
+func (r *ChatRuntime) runtimeModelName(c *runtimeSession) string {
 	if c == nil {
 		return ""
 	}
-	if c.modelName != "" {
-		return c.modelName
+	value := strings.TrimSpace(c.modelName)
+	if value == "" {
+		value = strings.TrimSpace(c.meta.Model)
 	}
-	return strings.TrimSpace(c.meta.Model)
+	if value == "" && r != nil && runtimeEngine(c.meta) == chatengine.Claude {
+		value = strings.TrimSpace(r.cfg.Model)
+	}
+	if value != "" {
+		for _, model := range c.models {
+			if model.DisplayName != "" && (model.Value == value || (model.ResolvedModel != "" && model.ResolvedModel == value)) {
+				return model.DisplayName
+			}
+		}
+		return value
+	}
+	return "默认"
 }
 
 func withRuntimeBtwCommand(commands []claude.SlashCommand) []claude.SlashCommand {

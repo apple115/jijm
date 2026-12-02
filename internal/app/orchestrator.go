@@ -174,6 +174,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	c.commandsLoaded = false
 	c.modelsLoaded = false
 	c.currentModel = ""
+	c.orchModel = ""
 	c.modelWriteDone = nil
 	c.modelPending = false
 	c.effortWriteDone = nil
@@ -1300,6 +1301,7 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	c.orchClosed = true
 	a.disarmTurnWatchdog(c)
 	c.orch = nil
+	c.orchModel = ""
 	c.orchWorking = false
 	c.orchStarting = false
 	c.orchActing = false

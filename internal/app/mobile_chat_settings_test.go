@@ -180,3 +180,22 @@ func TestSetChatSettingsThroughBackend(t *testing.T) {
 		t.Fatalf("SetChatPermission err = %v", err)
 	}
 }
+
+func TestChatSettingsClearsStaleOrchModelOnClose(t *testing.T) {
+	a, c := mobileTestApp(t)
+	c.meta.Model = "gemini-4-hydrogen"
+	c.orchModel = "gemini-4-neon"
+	c.models = []claude.ModelInfo{
+		{Value: "gemini-4-neon", DisplayName: "Gemini 4 Neon"},
+		{Value: "gemini-4-hydrogen", DisplayName: "Gemini 4 Hydrogen"},
+	}
+	a.onChatOrchestratorClosed(c)
+
+	settings, err := a.ChatSettings(c.meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.Model != "gemini-4-hydrogen" || settings.ModelName != "Gemini 4 Hydrogen" {
+		t.Fatalf("settings after close = %+v, want gemini-4-hydrogen / Gemini 4 Hydrogen", settings)
+	}
+}
