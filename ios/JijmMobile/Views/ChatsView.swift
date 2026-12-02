@@ -30,6 +30,26 @@ struct ChatsView: View {
     @State private var showBotAvatars = false
     @AccessibilityFocusState private var previewFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var filterPillNamespace
+    @State private var filterPillPhase: CGFloat = 0
+
+    private static let filterSwitchDuration: Double = 0.42
+
+    private var filterSwitchAnimation: Animation? {
+        reduceMotion ? nil : .timingCurve(0.32, 0.72, 0, 1, duration: Self.filterSwitchDuration)
+    }
+
+    private func selectFilter(_ next: ChatFilter) {
+        guard next.id != effectiveFilter.id else { return }
+        if reduceMotion {
+            filter = next
+        } else {
+            withAnimation(filterSwitchAnimation) {
+                filter = next
+                filterPillPhase += 1
+            }
+        }
+    }
 
     private enum HistoryFilter: String, CaseIterable, Identifiable {
         case all = "全部"
@@ -188,11 +208,8 @@ struct ChatsView: View {
             }
         }
         .onChange(of: pageID) { _, id in
-            guard let next = pagerFilters.first(where: { $0.id == id }),
-                  next.id != effectiveFilter.id else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                filter = next
-            }
+            guard let next = pagerFilters.first(where: { $0.id == id }) else { return }
+            selectFilter(next)
         }
         .onChange(of: effectiveFilter) { _, next in
             if pageID != next.id { pageID = next.id }
@@ -648,7 +665,7 @@ struct ChatsView: View {
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .contentTransition(.opacity)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: effectiveFilter.id)
+                .animation(filterSwitchAnimation, value: effectiveFilter.id)
                 .accessibilityIdentifier("chats.title")
 
             Spacer(minLength: 8)
@@ -907,7 +924,7 @@ struct ChatsView: View {
                         .scrollIndicators(.hidden)
                         .onChange(of: effectiveFilter, initial: true) { _, selection in
                             guard selection.kind == .projects else { return }
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.17)) {
+                            withAnimation(filterSwitchAnimation) {
                                 proxy.scrollTo(selection.id, anchor: .center)
                             }
                         }
@@ -939,9 +956,7 @@ struct ChatsView: View {
         let isBot = candidate.kind == .bots
 
         return Button {
-            withAnimation(.easeOut(duration: 0.16)) {
-                filter = candidate
-            }
+            selectFilter(candidate)
         } label: {
             HStack(spacing: 4) {
                 if isBot {
@@ -966,7 +981,10 @@ struct ChatsView: View {
             .frame(minHeight: 44)
             .background {
                 if isOn {
-                    Capsule().fill(isBot ? Theme.accent : Theme.selectedRow)
+                    Capsule()
+                        .fill(isBot ? Theme.accent : Theme.selectedRow)
+                        .matchedGeometryEffect(id: "chats.filter.pill", in: filterPillNamespace)
+                        .modifier(FilterPillSquishModifier(phase: reduceMotion ? 0 : filterPillPhase))
                 }
             }
             .contentShape(.interaction, Capsule())
@@ -1740,7 +1758,7 @@ private struct ChatsPager<Page: View>: View {
                 if reduceMotion {
                     proxy.scrollTo(id, anchor: .center)
                 } else {
-                    withAnimation(.easeOut(duration: 0.24)) {
+                    withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.42)) {
                         proxy.scrollTo(id, anchor: .center)
                     }
                 }
@@ -1769,5 +1787,20 @@ private enum ChatHoldFeedback {
     static func play() {
         impact.impactOccurred(intensity: 1)
         if let sound { AudioServicesPlaySystemSound(sound) }
+    }
+}
+
+private struct FilterPillSquishModifier: Animatable, ViewModifier {
+    var phase: CGFloat
+
+    var animatableData: CGFloat {
+        get { phase }
+        set { phase = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let progress = phase - floor(phase)
+        let scaleY = 1 - 0.15 * sin(.pi * progress)
+        return content.scaleEffect(x: 1, y: scaleY, anchor: .center)
     }
 }
