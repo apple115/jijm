@@ -165,6 +165,7 @@ struct SketchPanelView: View {
             if controller.tool == .pen {
                 showPenWidths = true
             } else {
+                Haptics.selection()
                 controller.select(.pen)
             }
         } label: {
@@ -184,6 +185,8 @@ struct SketchPanelView: View {
 
     private func toolButton(_ tool: SketchTool) -> some View {
         Button {
+            guard controller.tool != tool else { return }
+            Haptics.selection()
             controller.select(tool)
         } label: {
             toolIcon(tool)

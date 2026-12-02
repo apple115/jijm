@@ -85,6 +85,7 @@ struct SettingsView: View {
         ) { host in
             Button("移除 host", role: .destructive) {
                 hostToRemove = nil
+                Haptics.warning()
                 Task { await model.removeHost(id: host.id) }
             }
             Button("保留", role: .cancel) { hostToRemove = nil }
@@ -101,6 +102,7 @@ struct SettingsView: View {
         ) { host in
             Button("重新开始", role: .destructive) {
                 hostToReset = nil
+                Haptics.warning()
                 Task { await model.resetLocalWorkspace(forHost: host.id) }
             }
             .accessibilityIdentifier("settings.host.reset.confirm")

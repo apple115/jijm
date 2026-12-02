@@ -404,7 +404,10 @@ struct ChatView: View {
                     model.clearRetainedChat(id: chatID)
                 }
                 if cleared {
+                    Haptics.warning()
                     dismiss()
+                } else {
+                    Haptics.error()
                 }
             }
             .accessibilityIdentifier("chat.clearLocal.confirm")
@@ -743,7 +746,10 @@ struct ChatView: View {
                     model.deleteChat(id: chatID)
                 }
                 if deleted {
+                    Haptics.warning()
                     dismiss()
+                } else {
+                    Haptics.error()
                 }
             }
             .accessibilityIdentifier("chat.delete.confirm")
@@ -1386,6 +1392,7 @@ struct ChatView: View {
 
     /// Drops one ready picture; an empty strip clears its inline note.
     private func removeAttachment(_ id: String) {
+        Haptics.selection()
         withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
             attachments.removeAll { $0.id == id }
             if attachments.isEmpty {
@@ -1425,6 +1432,7 @@ struct ChatView: View {
             if !canAttach { attachmentError = "最多只能添加 4 张图片" }
             return
         }
+        Haptics.selection()
         preparingPhotoIDs.insert(item.id)
         Task {
             defer { preparingPhotoIDs.remove(item.id) }

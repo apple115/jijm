@@ -839,6 +839,7 @@ struct PhoneBotView: View {
     // MARK: - Attachments
 
     private func removeAttachment(_ id: String) {
+        Haptics.selection()
         withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
             attachments.removeAll { $0.id == id }
             if attachments.isEmpty {

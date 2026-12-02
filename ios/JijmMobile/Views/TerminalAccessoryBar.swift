@@ -268,7 +268,7 @@ struct TerminalAccessoryBar: View {
     }
 
     private func playHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
-        UIImpactFeedbackGenerator(style: style).impactOccurred(intensity: 0.65)
+        Haptics.impact(style, intensity: 0.65)
     }
 }
 

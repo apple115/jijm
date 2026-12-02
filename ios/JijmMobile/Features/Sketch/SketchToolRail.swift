@@ -78,6 +78,7 @@ struct SketchToolRail: View {
             if controller.tool == .pen {
                 showPenWidths = true
             } else {
+                Haptics.selection()
                 controller.select(.pen)
             }
         } label: {
@@ -100,6 +101,8 @@ struct SketchToolRail: View {
 
     private func toolButton(_ tool: SketchTool) -> some View {
         Button {
+            guard controller.tool != tool else { return }
+            Haptics.selection()
             controller.select(tool)
         } label: {
             toolIcon(tool)
@@ -159,6 +162,7 @@ struct SketchToolRail: View {
 
     private var undoButton: some View {
         Button {
+            Haptics.impact(.light, intensity: 0.4)
             controller.undo()
         } label: {
             Image(systemName: "arrow.uturn.backward")
@@ -176,6 +180,7 @@ struct SketchToolRail: View {
 
     private var redoButton: some View {
         Button {
+            Haptics.impact(.light, intensity: 0.4)
             controller.redo()
         } label: {
             Image(systemName: "arrow.uturn.forward")
@@ -243,7 +248,10 @@ struct SketchPenWidthPicker: View {
         HStack(spacing: 2) {
             ForEach(SketchPenWidth.allCases) { width in
                 Button {
-                    controller.penWidth = width
+                    if controller.penWidth != width {
+                        Haptics.selection()
+                        controller.penWidth = width
+                    }
                     onPick()
                 } label: {
                     VStack(spacing: 6) {

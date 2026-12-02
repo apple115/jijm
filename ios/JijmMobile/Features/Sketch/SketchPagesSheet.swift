@@ -67,7 +67,12 @@ struct SketchPagesSheet: View {
             Button("删除草图", role: .destructive) {
                 guard let page = deleteTarget else { return }
                 Task {
-                    _ = await store.deletePage(page.id)
+                    let deleted = await store.deletePage(page.id)
+                    if deleted {
+                        Haptics.warning()
+                    } else {
+                        Haptics.error()
+                    }
                 }
             }
             Button("取消", role: .cancel) {}
@@ -250,6 +255,7 @@ struct SketchPagesSheet: View {
         Task {
             let page = await store.createPage()
             if page != nil {
+                Haptics.impact(.light, intensity: 0.5)
                 dismiss()
             }
         }

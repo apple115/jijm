@@ -305,8 +305,13 @@ struct ChatsView: View {
         ) { chat in
             Button("删除", role: .destructive) {
                 chatPendingDelete = nil
-                withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
-                    _ = model.deleteChat(id: chat.id)
+                let deleted = withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+                    model.deleteChat(id: chat.id)
+                }
+                if deleted {
+                    Haptics.warning()
+                } else {
+                    Haptics.error()
                 }
             }
             .accessibilityIdentifier("chats.delete.confirm")
@@ -327,8 +332,13 @@ struct ChatsView: View {
         ) { chat in
             Button("清除", role: .destructive) {
                 chatPendingClear = nil
-                withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
-                    _ = model.clearRetainedChat(id: chat.id)
+                let cleared = withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+                    model.clearRetainedChat(id: chat.id)
+                }
+                if cleared {
+                    Haptics.warning()
+                } else {
+                    Haptics.error()
                 }
             }
             .accessibilityIdentifier("chats.clearLocal.confirm")
