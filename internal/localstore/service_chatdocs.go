@@ -176,12 +176,11 @@ func chatItemFromDoc(id string, item *doc.Item) core.ChatItem {
 // returned id is the document item id; item.DocID is reused when set.
 func (s *Service) AppendChatItem(chatID string, item core.ChatItem) (string, error) {
 	s.mu.Lock()
-	docID, stored, err := s.appendChatItemLocked(chatID, item)
+	docID, _, err := s.appendChatItemLocked(chatID, item)
 	s.mu.Unlock()
-	if err == nil && stored {
-		// The bytes may complete an item the executor left in waiting_blob.
-		// Append stores pictures before any document op, so the rescan runs
-		// after the row that carries them is durable.
+	if err == nil {
+		// Notify listeners (both the local executor and paired-host sync) that
+		// this chat document has new local ops ready to push immediately.
 		s.docChanged("chat-" + chatID)
 	}
 	return docID, err
@@ -289,56 +288,73 @@ func (s *Service) Blob(blobID string) ([]byte, error) {
 // text_override field, so a rewritten assistant block is not duplicated.
 func (s *Service) SetChatItemText(chatID, itemID, text string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	changed, err := s.setChatItemTextLocked(chatID, itemID, text)
+	s.mu.Unlock()
+	if err == nil && changed {
+		s.docChanged("chat-" + chatID)
+	}
+	return err
+}
+
+func (s *Service) setChatItemTextLocked(chatID, itemID, text string) (bool, error) {
 	if s.closed {
-		return ErrClosed
+		return false, ErrClosed
 	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	item := chat.Items[itemID]
 	if item == nil {
-		return fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
+		return false, fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
 	}
 	current := core.DocItemText(item)
 	if text == current {
-		return nil
+		return false, nil
 	}
 	_, overridden := item.Fields["text_override"]
 	if !overridden && strings.HasPrefix(text, current) {
 		if suffix := text[len(current):]; suffix != "" {
-			return s.appendChatOpWithUrgencyLocked(chatID, "item.text", chatTextChunk{
+			err := s.appendChatOpWithUrgencyLocked(chatID, "item.text", chatTextChunk{
 				ID:     itemID,
 				Device: s.deviceID,
 				Seq:    nextChatTextSeq(item, s.deviceID),
 				Text:   suffix,
 			}, false)
+			return err == nil, err
 		}
 	}
-	return s.appendChatOpWithUrgencyLocked(chatID, "item.field", chatFieldPayload{
+	err = s.appendChatOpWithUrgencyLocked(chatID, "item.field", chatFieldPayload{
 		ID:    itemID,
 		Field: "text_override",
 		Value: text,
 	}, false)
+	return err == nil, err
 }
 
 // SetChatItemFields updates several LWW fields in one batch: one lock and
 // one goroutine-free call, not one write per field.
 func (s *Service) SetChatItemFields(chatID, itemID string, fields map[string]any) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return ErrClosed
 	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	if chat.Items[itemID] == nil {
+		s.mu.Unlock()
 		return fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
 	}
-	return s.appendChatItemFieldsLocked(chatID, itemID, fields)
+	err = s.appendChatItemFieldsLocked(chatID, itemID, fields)
+	s.mu.Unlock()
+	if err == nil && len(fields) > 0 {
+		s.docChanged("chat-" + chatID)
+	}
+	return err
 }
 
 // chatExecPayload is the item.exec payload the document core decodes.
@@ -361,20 +377,27 @@ type chatRetryPayload struct {
 // item.exec; the phone projects the state onto the row.
 func (s *Service) SetChatItemExec(chatID, itemID, state, hostID string, attempt int, errText string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return ErrClosed
 	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	if chat.Items[itemID] == nil {
+		s.mu.Unlock()
 		return fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
 	}
-	return s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
+	err = s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
 		ItemID: itemID, State: state, HostID: hostID, Attempt: attempt, Error: errText,
 	})
+	s.mu.Unlock()
+	if err == nil {
+		s.docChanged("chat-" + chatID)
+	}
+	return err
 }
 
 // RetryChatItem writes an explicit item.retry for one person's row, which is

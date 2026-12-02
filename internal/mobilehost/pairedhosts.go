@@ -530,13 +530,13 @@ type PairedHostManager struct {
 	// applying its own remote ops is not new local work.
 	applying atomic.Int32
 
-	dirtyMu      sync.Mutex
-	dirtyPending bool
-	dirtyTimer   *time.Timer
-	dirtyDocs    map[string]struct{}
-	dirtyFull    bool
-	lastFlush    time.Time
-	loadErr      error
+	dirtyMu        sync.Mutex
+	dirtyPending   bool
+	dirtyTimer     *time.Timer
+	dirtyDocs      map[string]struct{}
+	dirtyFull      bool
+	lastFlushByDoc map[string]time.Time
+	loadErr        error
 }
 
 func NewPairedHostManager(reg *HostRegistry, svc *localstore.Service, cfg PairedHostManagerConfig) *PairedHostManager {
@@ -609,7 +609,7 @@ func (m *PairedHostManager) stop() {
 	m.dirtyPending = false
 	m.dirtyDocs = nil
 	m.dirtyFull = false
-	m.lastFlush = time.Time{}
+	m.lastFlushByDoc = nil
 	m.dirtyMu.Unlock()
 }
 
@@ -817,23 +817,34 @@ func (m *PairedHostManager) documentChanged(docID string) {
 	}
 	now := m.cfg.Now()
 	m.dirtyMu.Lock()
+	key := docID
 	if docID == "" {
 		m.dirtyFull = true
+		key = "*"
 	} else {
 		if m.dirtyDocs == nil {
 			m.dirtyDocs = make(map[string]struct{})
 		}
 		m.dirtyDocs[docID] = struct{}{}
 	}
-	elapsed := now.Sub(m.lastFlush)
-	if m.lastFlush.IsZero() || elapsed >= m.cfg.TriggerDelay {
+	last := m.lastFlushByDoc[key]
+	elapsed := now.Sub(last)
+	if last.IsZero() || elapsed >= m.cfg.TriggerDelay {
 		if m.dirtyTimer != nil {
 			m.dirtyTimer.Stop()
 			m.dirtyTimer = nil
 		}
 		m.dirtyPending = false
-		m.lastFlush = now
+		if m.lastFlushByDoc == nil {
+			m.lastFlushByDoc = make(map[string]time.Time)
+		}
 		docs, full := m.drainDirtyLocked()
+		for _, id := range docs {
+			m.lastFlushByDoc[id] = now
+		}
+		if full {
+			m.lastFlushByDoc["*"] = now
+		}
 		m.dirtyMu.Unlock()
 		m.notifyWorkers(docs, full)
 		return
@@ -863,11 +874,20 @@ func (m *PairedHostManager) drainDirtyLocked() ([]string, bool) {
 }
 
 func (m *PairedHostManager) flushDirty() {
+	now := m.cfg.Now()
 	m.dirtyMu.Lock()
 	m.dirtyPending = false
 	m.dirtyTimer = nil
-	m.lastFlush = m.cfg.Now()
 	docs, full := m.drainDirtyLocked()
+	if m.lastFlushByDoc == nil {
+		m.lastFlushByDoc = make(map[string]time.Time)
+	}
+	for _, id := range docs {
+		m.lastFlushByDoc[id] = now
+	}
+	if full {
+		m.lastFlushByDoc["*"] = now
+	}
 	m.dirtyMu.Unlock()
 	m.notifyWorkers(docs, full)
 }
