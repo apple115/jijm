@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/git"
 )
 
 // workbenchView is the new shell's root: a rail and one page. Settings and
@@ -260,7 +258,7 @@ func (a *App) workbenchRailRow(c *ui.Context, label string, ic *ui.SVG, text str
 func (a *App) workbenchGitRail(c *ui.Context) {
 	a.ensureRailGitRepositories()
 	repos := a.gitRailRepositories()
-	worktrees := a.gitRailWorktrees()
+	worktrees := workbenchWorktrees(a.gitRailWorktrees())
 	hasWorktrees := len(worktrees) > 0
 	multiple := len(repos) > 1 || hasWorktrees
 	folded := multiple && a.gitRailFolded()
@@ -408,7 +406,7 @@ func (a *App) workbenchGitRepoRailRow(c *ui.Context, path string, hasWorktrees b
 	})
 }
 
-func (a *App) workbenchGitWorktreeTree(c *ui.Context, worktrees []git.Worktree) {
+func (a *App) workbenchGitWorktreeTree(c *ui.Context, worktrees []workbenchWorktree) {
 	if a.gitWorktreesFolded() {
 		return
 	}
@@ -427,7 +425,7 @@ func (a *App) workbenchGitWorktreeTree(c *ui.Context, worktrees []git.Worktree) 
 				}
 				label := strings.TrimSpace(w.Branch)
 				if label == "" {
-					label = worktreeName(w)
+					label = filepath.Base(filepath.Clean(w.Path))
 				}
 				b := ui.ButtonBase(c).Label("rail worktree "+w.Path).FillWidth().Height(26).Radius(6).
 					Padding(0, 8).Gap(7).AlignItems(ui.Center).Tooltip(w.Path)
