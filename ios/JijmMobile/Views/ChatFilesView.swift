@@ -14,6 +14,7 @@ struct ChatFilesPane: View {
     @State private var loading = false
     @State private var error: String?
     @State private var openFile: ChatFileTarget?
+    @Namespace private var fileTransitionNamespace
 
     private var loadKey: String { "\(projectID)\u{1F}\(dir)" }
 
@@ -73,6 +74,7 @@ struct ChatFilesPane: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .jijmNoticeBanner()
+                .navigationTransition(.zoom(sourceID: target.path, in: fileTransitionNamespace))
         }
     }
 
@@ -170,6 +172,11 @@ struct ChatFilesPane: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .matchedTransitionSource(id: entry.path, in: fileTransitionNamespace) { config in
+            config
+                .background(Theme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
         .accessibilityIdentifier("files.row.\(entry.name)")
         .accessibilityLabel(entry.dir ? "\(entry.name)，文件夹" : "\(entry.name)，\(Self.sizeText(entry.size))")
     }
