@@ -76,6 +76,14 @@ type DocLister interface {
 	Docs() ([]string, error)
 }
 
+// VVReader is an optional Store capability that returns a document's version
+// vector without materializing or marshaling its snapshot payload. When
+// implemented, the engine uses it for hello, plan, ack, and delta checks,
+// falling back to Snapshot only when a full snapshot payload must be sent.
+type VVReader interface {
+	VV(docID string) (doc.VV, error)
+}
+
 // SnapshotImporter is an optional Store capability. It replaces a document
 // with a complete snapshot. The engine only calls it after checking that the
 // snapshot's version vector covers the local vector.
@@ -154,7 +162,7 @@ func (e *Engine) buildHello() (Hello, error) {
 	}
 	docs := make(map[string]doc.VV, len(ids))
 	for _, id := range ids {
-		_, vv, err := e.store.Snapshot(id)
+		vv, err := e.docVV(id)
 		if err != nil {
 			// A document this store cannot read must not block the rest of
 			// the session. It stays out of the hello until it is readable.
@@ -267,7 +275,7 @@ func (e *Engine) buildPlan(peer Hello) (Plan, error) {
 	plan := Plan{Docs: make([]PlanDoc, 0, len(ids))}
 	for _, id := range ids {
 		peerVV, peerHas := peer.Docs[id]
-		_, localVV, err := e.store.Snapshot(id)
+		localVV, err := e.docVV(id)
 		localHas := true
 		if errors.Is(err, ErrDocNotFound) {
 			localHas = false
@@ -294,6 +302,11 @@ func (e *Engine) buildPlan(peer Hello) (Plan, error) {
 			// cover its vector and would be rejected.
 			pd.VV = cloneVV(localVV)
 			pd.Mode = ModeSnapshot
+		case sameVV(localVV, peerVV):
+			// Both sides already hold the exact same version vector; no ops
+			// are needed and reading the op log would be wasted I/O.
+			pd.VV = cloneVV(localVV)
+			pd.Mode = ModeUpdates
 		default:
 			_, complete, err := e.store.OpsSince(id, peerVV)
 			if err != nil {
@@ -319,15 +332,12 @@ func (e *Engine) handlePull(msg Message) ([]Message, error) {
 	if pull.Doc == "" {
 		return nil, errors.New("localsync: pull missing document id")
 	}
-	data, localVV, err := e.store.Snapshot(pull.Doc)
+	localVV, err := e.docVV(pull.Doc)
 	if docGone(err) {
 		return ackEmpty(pull.Doc)
 	}
 	if err != nil {
 		return nil, err
-	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("localsync: store returned an empty snapshot for %s", pull.Doc)
 	}
 
 	// A requester with an empty vector has no state for this document, so a
@@ -346,6 +356,17 @@ func (e *Engine) handlePull(msg Message) ([]Message, error) {
 			}
 			return e.respond(response, pull.MaxBytes)
 		}
+	}
+
+	data, localVV, err := e.store.Snapshot(pull.Doc)
+	if docGone(err) {
+		return ackEmpty(pull.Doc)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("localsync: store returned an empty snapshot for %s", pull.Doc)
 	}
 
 	response, err := NewMessage(TypeSnapshot, Snapshot{
@@ -386,7 +407,7 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 			snap.Doc, probe.VV, snap.VV)
 	}
 
-	_, localVV, err := e.store.Snapshot(snap.Doc)
+	localVV, err := e.docVV(snap.Doc)
 	if docGone(err) {
 		localVV = doc.VV{}
 	} else if err != nil {
@@ -449,7 +470,7 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 			// store's import. The store rejected the snapshot and left state
 			// untouched; reject it like any stale snapshot so the sender
 			// pushes the ops the current vector lacks.
-			_, currentVV, readErr := e.store.Snapshot(snap.Doc)
+			currentVV, readErr := e.docVV(snap.Doc)
 			if docGone(readErr) {
 				currentVV = doc.VV{}
 			} else if readErr != nil {
@@ -505,7 +526,7 @@ func (e *Engine) applyAndAck(docID string, ops []doc.Op) ([]Message, error) {
 	}
 	e.track(docID)
 
-	_, vv, err := e.store.Snapshot(docID)
+	vv, err := e.docVV(docID)
 	if docGone(err) {
 		vv = doc.VV{}
 	} else if err != nil {
@@ -615,6 +636,14 @@ func sortDocIDs(ids []string) {
 		}
 		return ids[i] < ids[j]
 	})
+}
+
+func (e *Engine) docVV(docID string) (doc.VV, error) {
+	if reader, ok := e.store.(VVReader); ok {
+		return reader.VV(docID)
+	}
+	_, vv, err := e.store.Snapshot(docID)
+	return vv, err
 }
 
 func (e *Engine) track(docID string) {

@@ -54,6 +54,7 @@ func NewClientSyncStore(svc *Service, hostID string, before, after func()) *Loca
 var (
 	_ localsync.Store            = (*LocalSyncStore)(nil)
 	_ localsync.DocLister        = (*LocalSyncStore)(nil)
+	_ localsync.VVReader         = (*LocalSyncStore)(nil)
 	_ localsync.SnapshotImporter = (*LocalSyncStore)(nil)
 	_ localsync.SnapshotMerger   = (*LocalSyncStore)(nil)
 )
@@ -82,6 +83,14 @@ func (s *LocalSyncStore) outOfScopeChat(docID string) bool {
 // host's chat is never served and never written here.
 func syncUnboundChatError(docID string) error {
 	return fmt.Errorf("%w: chat document %s is bound to another host", localsync.ErrDocNotFound, docID)
+}
+
+// VV returns the document's version vector without marshaling its snapshot.
+func (s *LocalSyncStore) VV(docID string) (doc.VV, error) {
+	if s.outOfScopeChat(docID) {
+		return nil, syncUnboundChatError(docID)
+	}
+	return s.svc.SyncVV(docID)
 }
 
 // Snapshot returns the complete materialized document and its version vector.

@@ -1893,6 +1893,21 @@ func (a *App) appendAssistantFor(c *chatState, id, text string) {
 	a.appendAssistantItemFor(c, id, text, false)
 }
 
+func (a *App) activeReplyTo(c *chatState) string {
+	if a == nil || c == nil {
+		return ""
+	}
+	if active := a.chatExec.Active[c.meta.ID]; active != nil && active.ItemID != "" {
+		return active.ItemID
+	}
+	for i := len(c.items) - 1; i >= 0; i-- {
+		if c.items[i].Kind == ChatUser && c.items[i].DocID != "" {
+			return c.items[i].DocID
+		}
+	}
+	return ""
+}
+
 // appendAssistantItemFor is appendAssistantFor with the row's origin: a
 // subagent's narration is kept and tagged, never dropped.
 func (a *App) appendAssistantItemFor(c *chatState, id, text string, subagent bool) {
@@ -1928,7 +1943,7 @@ func (a *App) appendAssistantItemFor(c *chatState, id, text string, subagent boo
 			return
 		}
 	}
-	a.appendChatItem(c, ChatItem{ID: id, Kind: ChatAssistant, Text: text, Subagent: subagent})
+	a.appendChatItem(c, ChatItem{ID: id, Kind: ChatAssistant, Text: text, Subagent: subagent, ReplyTo: a.activeReplyTo(c)})
 }
 
 func (a *App) appendTool(id, name string, input json.RawMessage) {
@@ -1966,6 +1981,7 @@ func (a *App) appendToolItemFor(c *chatState, id, name string, input json.RawMes
 		ToolInput:  input,
 		Files:      chatToolFiles(name, input),
 		Subagent:   subagent,
+		ReplyTo:    a.activeReplyTo(c),
 	})
 }
 

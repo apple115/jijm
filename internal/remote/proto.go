@@ -368,8 +368,9 @@ type BlobPutResult struct {
 // sync request with an empty messages array. The tail is per connection and
 // in order, so the concatenation of every page is the backend's logical reply.
 type SyncResult struct {
-	Messages []localsync.Message `json:"messages"`
-	More     bool                `json:"more"`
+	Messages     []localsync.Message `json:"messages"`
+	MessagesZstd []byte              `json:"messages_zstd,omitempty"`
+	More         bool                `json:"more"`
 }
 
 // BlobGetResult is one page of a blob. Data is raw bytes; encoding/json

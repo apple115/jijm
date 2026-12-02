@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/doc"
 	"jijm/internal/fsutil"
 	"jijm/internal/localstore"
 	"jijm/internal/localsync"
@@ -532,6 +533,9 @@ type PairedHostManager struct {
 	dirtyMu      sync.Mutex
 	dirtyPending bool
 	dirtyTimer   *time.Timer
+	dirtyDocs    map[string]struct{}
+	dirtyFull    bool
+	lastFlush    time.Time
 	loadErr      error
 }
 
@@ -603,6 +607,9 @@ func (m *PairedHostManager) stop() {
 		m.dirtyTimer = nil
 	}
 	m.dirtyPending = false
+	m.dirtyDocs = nil
+	m.dirtyFull = false
+	m.lastFlush = time.Time{}
 	m.dirtyMu.Unlock()
 }
 
@@ -794,9 +801,10 @@ func (m *PairedHostManager) stateFor(hostID string) PairedHostState {
 	return PairedHostState{HostID: hostID}
 }
 
-// documentChanged debounces local document writes into one session trigger.
-// Writes this manager is itself importing are ignored: they are remote state
-// arriving, not local work to push.
+// documentChanged routes local document writes into a leading-edge immediate
+// sync trigger followed by a trailing throttle window for bursts. Writes this
+// manager is itself importing are ignored: they are remote state arriving, not
+// local work to push.
 func (m *PairedHostManager) documentChanged(docID string) {
 	if m.applying.Load() > 0 {
 		return
@@ -807,21 +815,64 @@ func (m *PairedHostManager) documentChanged(docID string) {
 	if !running {
 		return
 	}
+	now := m.cfg.Now()
 	m.dirtyMu.Lock()
+	if docID == "" {
+		m.dirtyFull = true
+	} else {
+		if m.dirtyDocs == nil {
+			m.dirtyDocs = make(map[string]struct{})
+		}
+		m.dirtyDocs[docID] = struct{}{}
+	}
+	elapsed := now.Sub(m.lastFlush)
+	if m.lastFlush.IsZero() || elapsed >= m.cfg.TriggerDelay {
+		if m.dirtyTimer != nil {
+			m.dirtyTimer.Stop()
+			m.dirtyTimer = nil
+		}
+		m.dirtyPending = false
+		m.lastFlush = now
+		docs, full := m.drainDirtyLocked()
+		m.dirtyMu.Unlock()
+		m.notifyWorkers(docs, full)
+		return
+	}
 	if m.dirtyPending {
 		m.dirtyMu.Unlock()
 		return
 	}
 	m.dirtyPending = true
-	m.dirtyTimer = time.AfterFunc(m.cfg.TriggerDelay, m.flushDirty)
+	wait := m.cfg.TriggerDelay - elapsed
+	m.dirtyTimer = time.AfterFunc(wait, m.flushDirty)
 	m.dirtyMu.Unlock()
+}
+
+func (m *PairedHostManager) drainDirtyLocked() ([]string, bool) {
+	full := m.dirtyFull
+	m.dirtyFull = false
+	var docs []string
+	if len(m.dirtyDocs) > 0 {
+		docs = make([]string, 0, len(m.dirtyDocs))
+		for id := range m.dirtyDocs {
+			docs = append(docs, id)
+		}
+		m.dirtyDocs = nil
+	}
+	return docs, full
 }
 
 func (m *PairedHostManager) flushDirty() {
 	m.dirtyMu.Lock()
 	m.dirtyPending = false
 	m.dirtyTimer = nil
+	m.lastFlush = m.cfg.Now()
+	docs, full := m.drainDirtyLocked()
 	m.dirtyMu.Unlock()
+	m.notifyWorkers(docs, full)
+}
+
+func (m *PairedHostManager) notifyWorkers(docs []string, full bool) {
 	m.mu.Lock()
 	workers := make([]*PairedHostWorker, 0, len(m.workers))
 	for _, w := range m.workers {
@@ -829,7 +880,7 @@ func (m *PairedHostManager) flushDirty() {
 	}
 	m.mu.Unlock()
 	for _, w := range workers {
-		w.wake()
+		w.wakeDirty(docs, full)
 	}
 }
 
@@ -844,6 +895,10 @@ type PairedHostWorker struct {
 	trigger chan struct{}
 	done    chan struct{}
 	cancel  context.CancelFunc
+
+	dirtyMu   sync.Mutex
+	dirtyDocs map[string]struct{}
+	forceFull bool
 
 	mu              sync.Mutex
 	connected       bool
@@ -971,10 +1026,48 @@ func (w *PairedHostWorker) directTunnelTransport() (remote.Transport, error) {
 }
 
 func (w *PairedHostWorker) wake() {
+	w.dirtyMu.Lock()
+	w.forceFull = true
+	w.dirtyMu.Unlock()
 	select {
 	case w.trigger <- struct{}{}:
 	default:
 	}
+}
+
+func (w *PairedHostWorker) wakeDirty(docs []string, full bool) {
+	w.dirtyMu.Lock()
+	if full || len(docs) == 0 {
+		w.forceFull = true
+	} else {
+		if w.dirtyDocs == nil {
+			w.dirtyDocs = make(map[string]struct{}, len(docs))
+		}
+		for _, id := range docs {
+			w.dirtyDocs[id] = struct{}{}
+		}
+	}
+	w.dirtyMu.Unlock()
+	select {
+	case w.trigger <- struct{}{}:
+	default:
+	}
+}
+
+func (w *PairedHostWorker) takeDirty() ([]string, bool) {
+	w.dirtyMu.Lock()
+	defer w.dirtyMu.Unlock()
+	full := w.forceFull
+	w.forceFull = false
+	var docs []string
+	if len(w.dirtyDocs) > 0 {
+		docs = make([]string, 0, len(w.dirtyDocs))
+		for id := range w.dirtyDocs {
+			docs = append(docs, id)
+		}
+		w.dirtyDocs = nil
+	}
+	return docs, full
 }
 
 func (w *PairedHostWorker) stop() {
@@ -1268,8 +1361,22 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 			<-pumpDone
 		}
 
+		var knownHostVV map[string]doc.VV
 		for {
-			docs, sessErr := w.runSession(ctx, client)
+			dirtyDocs, forceFull := w.takeDirty()
+			var (
+				docs    int
+				sessErr error
+			)
+			if knownHostVV != nil && !forceFull && len(dirtyDocs) > 0 {
+				docs, sessErr = w.runDirtySession(ctx, client, dirtyDocs, knownHostVV)
+			} else {
+				knownHostVV = make(map[string]doc.VV)
+				docs, sessErr = w.runFullSession(ctx, client, knownHostVV)
+				if sessErr != nil {
+					knownHostVV = nil
+				}
+			}
 			if ctx.Err() != nil {
 				stopBlobPump()
 				_ = client.Close()
@@ -1307,11 +1414,17 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 			// complete also knows the pass finished.
 			blobs.RunPass(ctx, client)
 			w.setSynced(docs)
-			if !w.waitFor(ctx, cfg.ReconcileEvery) {
+			ok, periodic := w.waitForReconcile(ctx, cfg.ReconcileEvery)
+			if !ok {
 				stopBlobPump()
 				_ = client.Close()
 				w.setConnected(false)
 				return
+			}
+			if periodic {
+				w.dirtyMu.Lock()
+				w.forceFull = true
+				w.dirtyMu.Unlock()
 			}
 		}
 	}
@@ -1320,27 +1433,47 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 // waitFor sleeps for d, wakes early on a trigger, and reports false when the
 // worker is stopping.
 func (w *PairedHostWorker) waitFor(ctx context.Context, d time.Duration) bool {
+	ok, _ := w.waitForReconcile(ctx, d)
+	return ok
+}
+
+func (w *PairedHostWorker) waitForReconcile(ctx context.Context, d time.Duration) (ok bool, periodic bool) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return false
+		return false, false
 	case <-w.trigger:
-		return true
+		return true, false
 	case <-timer.C:
-		return true
+		return true, true
 	}
 }
 
-// runSession performs one hello/plan/pull/push exchange over an established
-// client. It returns the number of plan documents processed.
-func (w *PairedHostWorker) runSession(ctx context.Context, client *remote.Client) (int, error) {
+// runFullSession performs one hello/plan/pull/push exchange over an established
+// client and records the host's version vectors in knownHostVV.
+func (w *PairedHostWorker) runFullSession(ctx context.Context, client *remote.Client, knownHostVV map[string]doc.VV) (int, error) {
 	if w.mgr.svc == nil {
 		return 0, ErrLocalDocumentsUnavailable
 	}
 	store := localstore.NewClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
-	return NewSyncSession(client, engine, store).Run(ctx)
+	session := NewSyncSession(client, engine, store)
+	session.SetKnownHostVV(knownHostVV)
+	return session.Run(ctx)
+}
+
+// runDirtySession pushes only the locally changed documents over an established
+// client using the connection's knownHostVV map.
+func (w *PairedHostWorker) runDirtySession(ctx context.Context, client *remote.Client, docIDs []string, knownHostVV map[string]doc.VV) (int, error) {
+	if w.mgr.svc == nil {
+		return 0, ErrLocalDocumentsUnavailable
+	}
+	store := localstore.NewClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
+	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
+	session := NewSyncSession(client, engine, store)
+	session.SetKnownHostVV(knownHostVV)
+	return session.PushDirty(ctx, docIDs)
 }
 
 // isRemoteWorkspaceMismatch reports a workspace refusal from either side.

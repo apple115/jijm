@@ -10,7 +10,12 @@ type ChatItem struct {
 	// DocID is the row's id in the chat document. It is empty for run cards
 	// and transcript-replay rows, which are not persisted.
 	DocID string
-	Kind  ChatKind
+	// ReplyTo is the DocID of the user item whose turn produced this agent row
+	// (assistant, tool, or permission). LoadChatItems groups rows with ReplyTo
+	// under their owning user turn so a concurrent follow-up user message never
+	// splices into an earlier turn's output.
+	ReplyTo string
+	Kind    ChatKind
 	Text  string
 	RunID string // only for ChatRun
 	// Time is when the transcript recorded the row. A live row is stamped

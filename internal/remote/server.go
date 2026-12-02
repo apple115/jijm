@@ -3370,11 +3370,39 @@ func takeSyncPage(q []queuedSyncMessage, budget int) ([]localsync.Message, []que
 	return page, q[n:]
 }
 
+// wrapSyncResult optionally zstd-compresses a sync reply page when the client
+// advertised accept_zstd and compression reduces the wire size.
+func wrapSyncResult(page []localsync.Message, more bool, acceptZstd bool) SyncResult {
+	if acceptZstd {
+		if compressed, ok, err := EncodeSyncMessagesZstd(page); err == nil && ok {
+			return SyncResult{
+				Messages:     []localsync.Message{},
+				MessagesZstd: compressed,
+				More:         more,
+			}
+		}
+	}
+	return SyncResult{Messages: page, More: more}
+}
+
 // queueSyncReply pages out a backend reply. The first page is returned now
 // and the tail is queued for the empty-batch drain; a tail beyond
 // syncReplyQueueBytes is refused so one connection cannot pin unbounded
-// memory.
-func (c *conn) queueSyncReply(messages []localsync.Message) (SyncResult, error) {
+// memory. When acceptZstd is true and the whole reply compresses within one
+// frame budget, it is returned in a single compressed response without paging.
+func (c *conn) queueSyncReply(messages []localsync.Message, acceptZstd bool) (SyncResult, error) {
+	if acceptZstd && len(messages) > 0 {
+		if compressed, ok, err := EncodeSyncMessagesZstd(messages); err == nil && ok {
+			c.mu.Lock()
+			c.syncPending = nil
+			c.mu.Unlock()
+			return SyncResult{
+				Messages:     []localsync.Message{},
+				MessagesZstd: compressed,
+				More:         false,
+			}, nil
+		}
+	}
 	encoded, err := encodeSyncMessages(messages)
 	if err != nil {
 		return SyncResult{}, err
@@ -3391,16 +3419,16 @@ func (c *conn) queueSyncReply(messages []localsync.Message) (SyncResult, error) 
 	c.mu.Lock()
 	c.syncPending = rest
 	c.mu.Unlock()
-	return SyncResult{Messages: page, More: len(rest) > 0}, nil
+	return wrapSyncResult(page, len(rest) > 0, acceptZstd), nil
 }
 
 // drainSyncPage returns the next queued page of the current reply, if any.
-func (c *conn) drainSyncPage() SyncResult {
+func (c *conn) drainSyncPage(acceptZstd bool) SyncResult {
 	c.mu.Lock()
 	page, rest := takeSyncPage(c.syncPending, syncReplyPageBytes)
 	c.syncPending = rest
 	c.mu.Unlock()
-	return SyncResult{Messages: page, More: len(rest) > 0}
+	return wrapSyncResult(page, len(rest) > 0, acceptZstd)
 }
 
 // syncReplyPending reports whether an undrained tail is waiting.
@@ -4306,11 +4334,21 @@ func (c *conn) handleRequest(req request) {
 		// backend calls; the app keeps one engine per device and serializes
 		// Handle (Engine is not goroutine-safe).
 		var params struct {
-			Messages []localsync.Message `json:"messages"`
+			Messages     []localsync.Message `json:"messages"`
+			MessagesZstd []byte              `json:"messages_zstd"`
+			AcceptZstd   bool                `json:"accept_zstd"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil {
 			c.respondError(req.ID, "bad_request", "messages must be an array of sync messages")
 			return
+		}
+		if len(params.MessagesZstd) > 0 {
+			decoded, err := DecodeSyncMessagesZstd(params.MessagesZstd)
+			if err != nil {
+				c.respondError(req.ID, "bad_request", err.Error())
+				return
+			}
+			params.Messages = decoded
 		}
 		deviceID := c.authenticatedDeviceID()
 		if deviceID == "" {
@@ -4321,8 +4359,8 @@ func (c *conn) handleRequest(req request) {
 		// without calling the backend; with nothing queued it is a no-op. A
 		// request with no messages field keeps the old empty-batch behavior
 		// (a backend call), so a legacy client is never silently skipped.
-		if params.Messages != nil && len(params.Messages) == 0 {
-			c.respond(req.ID, c.drainSyncPage())
+		if len(params.MessagesZstd) == 0 && params.Messages != nil && len(params.Messages) == 0 {
+			c.respond(req.ID, c.drainSyncPage(params.AcceptZstd))
 			return
 		}
 		if c.syncReplyPending() {
@@ -4357,7 +4395,7 @@ func (c *conn) handleRequest(req request) {
 			c.docDeviceID = hello.DeviceID
 			c.mu.Unlock()
 		}
-		result, err := c.queueSyncReply(out)
+		result, err := c.queueSyncReply(out, params.AcceptZstd)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return

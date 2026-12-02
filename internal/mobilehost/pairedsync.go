@@ -31,10 +31,25 @@ type SyncSession struct {
 	engine      *localsync.Engine
 	store       *localstore.LocalSyncStore
 	reassembler localsync.Reassembler
+	knownHostVV map[string]doc.VV
 }
 
 func NewSyncSession(client *remote.Client, engine *localsync.Engine, store *localstore.LocalSyncStore) *SyncSession {
 	return &SyncSession{client: client, engine: engine, store: store}
+}
+
+// SetKnownHostVV attaches a connection-scoped map of the host's last observed
+// version vector per document so subsequent dirty-document pushes can skip the
+// hello/plan round trip.
+func (s *SyncSession) SetKnownHostVV(known map[string]doc.VV) {
+	s.knownHostVV = known
+}
+
+func (s *SyncSession) recordHostVV(docID string, vv doc.VV) {
+	if s.knownHostVV == nil || docID == "" {
+		return
+	}
+	s.knownHostVV[docID] = cloneSyncVV(vv)
 }
 
 type pullOutcome int
@@ -49,6 +64,15 @@ const (
 // rounds is enough for one local write landing between the coverage check and
 // the import; a fourth means the documents keep diverging.
 const maxRemoteSyncSnapshotRounds = 3
+
+// maxSyncPullBatch bounds how many chat pull requests travel in one RPC batch.
+const maxSyncPullBatch = 32
+
+type pullBatchItem struct {
+	planDoc localsync.PlanDoc
+	localVV doc.VV
+	exists  bool
+}
 
 // run performs one complete session and returns how many plan documents it
 // processed.
@@ -68,8 +92,208 @@ func (s *SyncSession) Run(ctx context.Context) (int, error) {
 
 	docs := 0
 	var firstErr error
+	var pullBatch []pullBatchItem
+
+	recordErr := func(err error) bool {
+		if err == nil {
+			return false
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		return sessionDead(s.client)
+	}
+
+	flushPullBatch := func() bool {
+		if len(pullBatch) == 0 {
+			return false
+		}
+		batch := pullBatch
+		pullBatch = nil
+		n, err := s.exchangePullBatch(ctx, batch)
+		docs += n
+		return recordErr(err)
+	}
+
 	for _, planDoc := range orderedSyncPlan(plan) {
-		processed, err := s.exchangeDocument(ctx, planDoc)
+		docID := planDoc.Doc
+		if docID == "" {
+			continue
+		}
+		// Workspace must always settle first so its chat metadata rows exist
+		// before any chat document is imported.
+		if docID == localstore.SyncWorkspaceDoc || len(planDoc.VV) == 0 {
+			if flushPullBatch() {
+				return docs, firstErr
+			}
+			processed, err := s.exchangeDocument(ctx, planDoc)
+			if processed {
+				docs++
+			}
+			if recordErr(err) {
+				return docs, firstErr
+			}
+			continue
+		}
+
+		localVV, exists, err := s.localVV(docID)
+		if err != nil {
+			if recordErr(err) {
+				return docs, firstErr
+			}
+			continue
+		}
+		if exists && sameSyncVV(localVV, planDoc.VV) {
+			s.recordHostVV(docID, planDoc.VV)
+			docs++
+			continue
+		}
+		if exists && localVV.Covers(planDoc.VV) {
+			// Local is strictly ahead: push directly without pulling.
+			processed, err := s.exchangeDocument(ctx, planDoc)
+			if processed {
+				docs++
+			}
+			if recordErr(err) {
+				return docs, firstErr
+			}
+			continue
+		}
+
+		pullBatch = append(pullBatch, pullBatchItem{
+			planDoc: planDoc,
+			localVV: localVV,
+			exists:  exists,
+		})
+		if len(pullBatch) >= maxSyncPullBatch {
+			if flushPullBatch() {
+				return docs, firstErr
+			}
+		}
+	}
+	if flushPullBatch() {
+		return docs, firstErr
+	}
+	return docs, firstErr
+}
+
+// exchangePullBatch sends multiple sync.pull requests in a single RPC batch
+// and applies each document's replies, falling back to single-document
+// exchangeDocument only if a snapshot is rejected by a concurrent local write.
+func (s *SyncSession) exchangePullBatch(ctx context.Context, batch []pullBatchItem) (int, error) {
+	pulls := make([]localsync.Message, 0, len(batch))
+	for _, item := range batch {
+		msg, err := localsync.NewMessage(localsync.TypePull, localsync.Pull{
+			Doc: item.planDoc.Doc,
+			VV:  item.localVV,
+		})
+		if err != nil {
+			return 0, err
+		}
+		pulls = append(pulls, msg)
+	}
+	replies, err := s.Call(ctx, pulls)
+	if err != nil {
+		return 0, err
+	}
+
+	byDoc := make(map[string][]localsync.Message, len(batch))
+	for _, msg := range replies {
+		inner, err := s.resolveMessage(msg)
+		if err != nil {
+			return 0, err
+		}
+		if inner.Type == "" {
+			continue
+		}
+		if docID := syncMessageDocID(inner); docID != "" {
+			byDoc[docID] = append(byDoc[docID], inner)
+		}
+	}
+
+	docs := 0
+	var firstErr error
+	for _, item := range batch {
+		docID := item.planDoc.Doc
+		outcome, nextHostVV, err := s.applyResolvedPullReplies(docID, byDoc[docID], item.planDoc.VV, item.exists)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		switch outcome {
+		case pullGone:
+			s.recordHostVV(docID, doc.VV{})
+			docs++
+		case pullApplied:
+			curLocalVV, curExists, err := s.localVV(docID)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if !curExists || nextHostVV.Covers(curLocalVV) {
+				s.recordHostVV(docID, nextHostVV)
+				docs++
+				continue
+			}
+			ackVV, err := s.pushLocalOps(ctx, docID, nextHostVV)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				if sessionDead(s.client) {
+					return docs, err
+				}
+				continue
+			}
+			s.recordHostVV(docID, ackVV)
+			docs++
+		case pullRejected:
+			// Local write raced with the host snapshot; settle this document
+			// with the standard multi-round push-then-pull handshake.
+			processed, err := s.exchangeDocument(ctx, item.planDoc)
+			if processed {
+				docs++
+			}
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				if sessionDead(s.client) {
+					return docs, err
+				}
+			}
+		}
+	}
+	return docs, firstErr
+}
+
+func syncMessageDocID(msg localsync.Message) string {
+	var envelope struct {
+		Doc string `json:"doc"`
+	}
+	if err := msg.Decode(&envelope); err != nil {
+		return ""
+	}
+	return envelope.Doc
+}
+
+// PushDirty pushes only the named locally changed documents using the host
+// version vectors remembered on this connection, avoiding a full hello/plan
+// sweep. When the host's ack reveals concurrent host writes that our local
+// vector does not cover, it immediately pulls those ops for that document.
+func (s *SyncSession) PushDirty(ctx context.Context, docIDs []string) (int, error) {
+	ordered := orderedDocIDs(docIDs)
+	docs := 0
+	var firstErr error
+	for _, docID := range ordered {
+		if docID == "" {
+			continue
+		}
+		processed, err := s.pushDirtyDocument(ctx, docID)
 		if processed {
 			docs++
 		}
@@ -85,6 +309,65 @@ func (s *SyncSession) Run(ctx context.Context) (int, error) {
 	return docs, firstErr
 }
 
+func (s *SyncSession) pushDirtyDocument(ctx context.Context, docID string) (bool, error) {
+	localVV, exists, err := s.localVV(docID)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	var (
+		hostVV doc.VV
+		known  bool
+	)
+	if s.knownHostVV != nil {
+		hostVV, known = s.knownHostVV[docID]
+	}
+	if !known || len(hostVV) == 0 {
+		return s.pushSnapshotIfPresent(ctx, docID)
+	}
+	if sameSyncVV(localVV, hostVV) {
+		return false, nil
+	}
+	ackVV, err := s.pushLocalOps(ctx, docID, hostVV)
+	if err != nil {
+		return false, err
+	}
+	s.recordHostVV(docID, ackVV)
+	curLocalVV, curExists, err := s.localVV(docID)
+	if err != nil {
+		return true, err
+	}
+	if curExists && !curLocalVV.Covers(ackVV) {
+		return s.exchangeDocument(ctx, localsync.PlanDoc{Doc: docID, VV: ackVV})
+	}
+	return true, nil
+}
+
+func orderedDocIDs(ids []string) []string {
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		left, right := out[i], out[j]
+		if (left == localstore.SyncWorkspaceDoc) != (right == localstore.SyncWorkspaceDoc) {
+			return left == localstore.SyncWorkspaceDoc
+		}
+		return left < right
+	})
+	return out
+}
+
 // remoteSyncPageBytes bounds the encoded messages in one outbound sync
 // request. A chunk message (~683 KiB encoded) is over the budget and travels
 // alone, which still fits one frame; a message is never split across pages
@@ -94,9 +377,9 @@ const remoteSyncPageBytes = 512 << 10
 // call sends one logical batch of sync messages and returns the host's whole
 // logical reply. A message whose encoded form exceeds the protocol's chunk
 // ceiling travels as sync.chunk frames; the frames are then packed into
-// request pages that each fit one encrypted frame. Every response page is
-// drained before the next request, so the concatenation of all pages is the
-// backend's reply array.
+// request pages that each fit one encrypted frame (zstd-compressed when
+// beneficial). Every response page is drained before the next request, so the
+// concatenation of all pages is the backend's reply array.
 func (s *SyncSession) Call(ctx context.Context, messages []localsync.Message) ([]localsync.Message, error) {
 	outbound, err := ChunkSyncMessages(messages)
 	if err != nil {
@@ -127,12 +410,30 @@ func (s *SyncSession) Call(ctx context.Context, messages []localsync.Message) ([
 // callPage performs one sync request and reports whether the host still holds
 // a queued tail.
 func (s *SyncSession) callPage(ctx context.Context, messages []localsync.Message) ([]localsync.Message, bool, error) {
-	var result struct {
-		Messages []localsync.Message `json:"messages"`
-		More     bool                `json:"more"`
+	params := map[string]any{"accept_zstd": true}
+	if len(messages) > 0 {
+		if compressed, ok, err := remote.EncodeSyncMessagesZstd(messages); err == nil && ok {
+			params["messages_zstd"] = compressed
+		} else {
+			params["messages"] = messages
+		}
+	} else {
+		params["messages"] = messages
 	}
-	if err := s.client.Call(ctx, "sync", map[string]any{"messages": messages}, &result); err != nil {
+	return s.callPageParams(ctx, params)
+}
+
+func (s *SyncSession) callPageParams(ctx context.Context, params map[string]any) ([]localsync.Message, bool, error) {
+	var result remote.SyncResult
+	if err := s.client.Call(ctx, "sync", params, &result); err != nil {
 		return nil, false, err
+	}
+	if len(result.MessagesZstd) > 0 {
+		decoded, err := remote.DecodeSyncMessagesZstd(result.MessagesZstd)
+		if err != nil {
+			return nil, false, err
+		}
+		return decoded, result.More, nil
 	}
 	return result.Messages, result.More, nil
 }
@@ -243,7 +544,9 @@ func orderedSyncPlan(plan localsync.Plan) []localsync.PlanDoc {
 	return docs
 }
 
-// exchangeDocument syncs one planned document in both directions.
+// exchangeDocument syncs one planned document in both directions, skipping
+// documents whose version vectors already match and eliding unnecessary pull
+// or push round trips when one side strictly covers the other.
 func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.PlanDoc) (bool, error) {
 	docID := planDoc.Doc
 	if docID == "" {
@@ -256,6 +559,33 @@ func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.Pl
 	}
 
 	hostVV := planDoc.VV
+	localVV, exists, err := s.localVV(docID)
+	if err != nil {
+		return false, err
+	}
+	if exists && sameSyncVV(localVV, hostVV) {
+		s.recordHostVV(docID, hostVV)
+		return true, nil
+	}
+	if exists && localVV.Covers(hostVV) {
+		// Local state strictly covers the host's planned vector: push directly
+		// without a redundant pull. If the host's ack reveals concurrent writes
+		// that landed after hello, fall through to pull them immediately.
+		ackVV, err := s.pushLocalOps(ctx, docID, hostVV)
+		if err != nil {
+			return false, err
+		}
+		s.recordHostVV(docID, ackVV)
+		curLocalVV, curExists, err := s.localVV(docID)
+		if err != nil {
+			return false, err
+		}
+		if curExists && curLocalVV.Covers(ackVV) {
+			return true, nil
+		}
+		hostVV = ackVV
+	}
+
 	for round := 0; round < maxRemoteSyncSnapshotRounds; round++ {
 		localVV, exists, err := s.localVV(docID)
 		if err != nil {
@@ -276,11 +606,22 @@ func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.Pl
 		hostVV = nextHostVV
 		switch outcome {
 		case pullGone:
+			s.recordHostVV(docID, doc.VV{})
 			return true, nil
 		case pullApplied:
-			if _, err := s.pushLocalOps(ctx, docID, hostVV); err != nil {
+			curLocalVV, curExists, err := s.localVV(docID)
+			if err != nil {
 				return false, err
 			}
+			if !curExists || hostVV.Covers(curLocalVV) {
+				s.recordHostVV(docID, hostVV)
+				return true, nil
+			}
+			ackVV, err := s.pushLocalOps(ctx, docID, hostVV)
+			if err != nil {
+				return false, err
+			}
+			s.recordHostVV(docID, ackVV)
 			return true, nil
 		case pullRejected:
 			// Our local writes kept the snapshot from covering us. The host
@@ -290,6 +631,7 @@ func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.Pl
 				return false, err
 			}
 			hostVV = next
+			s.recordHostVV(docID, hostVV)
 			if !exists {
 				return true, nil
 			}
@@ -302,7 +644,7 @@ func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.Pl
 // localVV returns the local version vector and whether the document exists.
 // A tombstoned or absent chat is not a session failure.
 func (s *SyncSession) localVV(docID string) (doc.VV, bool, error) {
-	_, vv, err := s.store.Snapshot(docID)
+	vv, err := s.store.VV(docID)
 	if err != nil {
 		if syncDocGone(err) {
 			return doc.VV{}, false, nil
@@ -317,17 +659,25 @@ func (s *SyncSession) localVV(docID string) (doc.VV, bool, error) {
 // snapshot envelope before the engine imports it; that is what separates a
 // covering snapshot (applied) from a stale one (rejected, push and re-pull).
 func (s *SyncSession) applyPullReplies(docID string, replies []localsync.Message, hostVV doc.VV, exists bool) (pullOutcome, doc.VV, error) {
-	outcome := pullGone
-	sawPayload := false
+	resolved := make([]localsync.Message, 0, len(replies))
 	for _, msg := range replies {
 		inner, err := s.resolveMessage(msg)
 		if err != nil {
-			return outcome, hostVV, err
+			return pullGone, hostVV, err
 		}
 		if inner.Type == "" {
 			// Not the last chunk of a transfer yet.
 			continue
 		}
+		resolved = append(resolved, inner)
+	}
+	return s.applyResolvedPullReplies(docID, resolved, hostVV, exists)
+}
+
+func (s *SyncSession) applyResolvedPullReplies(docID string, resolved []localsync.Message, hostVV doc.VV, exists bool) (pullOutcome, doc.VV, error) {
+	outcome := pullGone
+	sawPayload := false
+	for _, inner := range resolved {
 		switch inner.Type {
 		case localsync.TypeOps:
 			var ops localsync.Ops
@@ -440,9 +790,11 @@ func (s *SyncSession) pushSnapshotIfPresent(ctx context.Context, docID string) (
 	if err != nil {
 		return false, err
 	}
-	if err := s.checkReplies(docID, replies); err != nil {
+	ackVV, err := s.ackVV(docID, replies, vv)
+	if err != nil {
 		return false, err
 	}
+	s.recordHostVV(docID, ackVV)
 	return true, nil
 }
 
@@ -451,7 +803,7 @@ func (s *SyncSession) pushSnapshotIfPresent(ctx context.Context, docID string) (
 // the host's acknowledged vector, or a local best guess when the host sent no
 // ack.
 func (s *SyncSession) pushLocalOps(ctx context.Context, docID string, hostVV doc.VV) (doc.VV, error) {
-	data, localVV, err := s.store.Snapshot(docID)
+	localVV, err := s.store.VV(docID)
 	if err != nil {
 		if syncDocGone(err) {
 			return hostVV, nil
@@ -463,8 +815,15 @@ func (s *SyncSession) pushLocalOps(ctx context.Context, docID string, hostVV doc
 		return hostVV, err
 	}
 	if !complete {
+		data, snapVV, err := s.store.Snapshot(docID)
+		if err != nil {
+			if syncDocGone(err) {
+				return hostVV, nil
+			}
+			return hostVV, err
+		}
 		msg, err := localsync.NewMessage(localsync.TypeSnapshot, localsync.Snapshot{
-			Doc: docID, VV: localVV, Data: data, SenderComplete: false,
+			Doc: docID, VV: snapVV, Data: data, SenderComplete: false,
 		})
 		if err != nil {
 			return hostVV, err
@@ -473,7 +832,7 @@ func (s *SyncSession) pushLocalOps(ctx context.Context, docID string, hostVV doc
 		if err != nil {
 			return hostVV, err
 		}
-		return s.ackVV(docID, replies, localVV)
+		return s.ackVV(docID, replies, snapVV)
 	}
 	if len(ops) == 0 {
 		return localVV, nil
@@ -538,4 +897,24 @@ func sessionDead(client *remote.Client) bool {
 	default:
 		return false
 	}
+}
+
+func sameSyncVV(a, b doc.VV) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for device, seq := range a {
+		if b[device] != seq {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneSyncVV(v doc.VV) doc.VV {
+	out := make(doc.VV, len(v))
+	for device, seq := range v {
+		out[device] = seq
+	}
+	return out
 }

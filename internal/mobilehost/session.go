@@ -1703,6 +1703,22 @@ func (r *ChatRuntime) adoptRow(c *runtimeSession, itemID string) {
 	}
 }
 
+func (c *runtimeSession) activeReplyTo() string {
+	if c == nil || c.turn == nil {
+		return ""
+	}
+	if c.turn.exec != nil && c.turn.exec.ItemID != "" {
+		return c.turn.exec.ItemID
+	}
+	if c.turn.pending.id != "" {
+		if docID := c.docIDs[c.turn.pending.id]; docID != "" {
+			return docID
+		}
+		return c.turn.pending.id
+	}
+	return ""
+}
+
 func (r *ChatRuntime) appendAssistant(c *runtimeSession, id, text string, subagent bool) {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -1725,7 +1741,7 @@ func (r *ChatRuntime) appendAssistant(c *runtimeSession, id, text string, subage
 		r.changed()
 		return
 	}
-	row := core.ChatItem{ID: id, Kind: core.ChatAssistant, Text: text, Subagent: subagent, Time: time.Now()}
+	row := core.ChatItem{ID: id, Kind: core.ChatAssistant, Text: text, Subagent: subagent, ReplyTo: c.activeReplyTo(), Time: time.Now()}
 	docID, err := r.cfg.Docs.AppendChatItem(c.meta.ID, row)
 	if err != nil {
 		r.notice("保存聊天记录失败："+err.Error(), true)
@@ -1750,7 +1766,7 @@ func (r *ChatRuntime) appendTool(c *runtimeSession, id, name string, input []byt
 	}
 	row := core.ChatItem{
 		ID: itemID, Kind: core.ChatTool, ToolName: name, ToolDetail: runtimeToolCommand(name, input),
-		ToolInput: input, Subagent: subagent, Time: time.Now(),
+		ToolInput: input, Subagent: subagent, ReplyTo: c.activeReplyTo(), Time: time.Now(),
 	}
 	docID, err := r.cfg.Docs.AppendChatItem(c.meta.ID, row)
 	if err != nil {
@@ -1817,7 +1833,7 @@ func (r *ChatRuntime) addPermission(c *runtimeSession, m claude.Message) {
 		ID: id, Kind: core.ChatPermission, ToolName: tool,
 		ToolDetail:   runtimeToolCommand(tool, payload.Input),
 		PermissionID: m.RequestID, PermissionState: core.PermissionPending,
-		PermissionNote: note, Time: time.Now(),
+		PermissionNote: note, ReplyTo: c.activeReplyTo(), Time: time.Now(),
 	}
 	docID, err := r.cfg.Docs.AppendChatItem(c.meta.ID, row)
 	if err != nil {

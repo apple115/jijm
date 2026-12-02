@@ -66,6 +66,39 @@ func SyncChatID(docID string) (string, bool) {
 	return id, true
 }
 
+// SyncVV returns the version vector of one document without marshaling its
+// snapshot payload or loading an indexed cold chat from disk.
+func (s *Service) SyncVV(docID string) (doc.VV, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	if docID == SyncWorkspaceDoc {
+		return cloneSyncVV(s.workspace.VV), nil
+	}
+	chatID, ok := SyncChatID(docID)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
+	}
+	if err := s.syncChatMetaLocked(chatID); err != nil {
+		return nil, err
+	}
+	if chat := s.chats[chatID]; chat != nil {
+		return cloneSyncVV(chat.VV), nil
+	}
+	if s.index != nil {
+		if entry, valid := s.index.ValidEntry(s.store, chatID); valid {
+			return cloneSyncVV(entry.VV), nil
+		}
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return nil, err
+	}
+	return cloneSyncVV(chat.VV), nil
+}
+
 // SyncSnapshot returns the complete materialized state of one document as the
 // JSON of doc.Workspace.Snapshot or doc.ChatDoc.Snapshot, plus its version
 // vector. The vector is a copy: callers may compare or send it without

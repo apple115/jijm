@@ -48,9 +48,41 @@ func (s *Service) LoadChatItems(chatID string) ([]core.ChatItem, error) {
 		}
 		return left.id < right.id
 	})
-	out := make([]core.ChatItem, 0, len(entries))
+	userIDs := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		out = append(out, chatItemFromDoc(entry.id, entry.item))
+		if core.ChatKind(entry.item.Kind) == core.ChatUser {
+			userIDs[entry.id] = struct{}{}
+		}
+	}
+	var (
+		children map[string][]core.ChatItem
+		topLevel []core.ChatItem
+	)
+	topLevel = make([]core.ChatItem, 0, len(entries))
+	for _, entry := range entries {
+		row := chatItemFromDoc(entry.id, entry.item)
+		if row.Kind != core.ChatUser && row.ReplyTo != "" {
+			if _, ok := userIDs[row.ReplyTo]; ok {
+				if children == nil {
+					children = make(map[string][]core.ChatItem)
+				}
+				children[row.ReplyTo] = append(children[row.ReplyTo], row)
+				continue
+			}
+		}
+		topLevel = append(topLevel, row)
+	}
+	if len(children) == 0 {
+		return topLevel, nil
+	}
+	out := make([]core.ChatItem, 0, len(entries))
+	for _, row := range topLevel {
+		out = append(out, row)
+		if row.Kind == core.ChatUser {
+			if kids := children[row.DocID]; len(kids) > 0 {
+				out = append(out, kids...)
+			}
+		}
 	}
 	return out, nil
 }
@@ -100,6 +132,9 @@ func chatItemFromDoc(id string, item *doc.Item) core.ChatItem {
 	}
 	if value, ok := core.DocBoolField(item, "subagent"); ok {
 		out.Subagent = value
+	}
+	if value, ok := core.DocStringField(item, "reply_to"); ok {
+		out.ReplyTo = value
 	}
 	if item.Exec != nil {
 		out.ExecState = item.Exec.State
@@ -608,6 +643,9 @@ func chatItemDocFields(item core.ChatItem) map[string]any {
 		// The row is kept; the tag tells every view it belongs to a
 		// subagent's conversation.
 		fields["subagent"] = true
+	}
+	if item.ReplyTo != "" {
+		fields["reply_to"] = item.ReplyTo
 	}
 	return fields
 }
