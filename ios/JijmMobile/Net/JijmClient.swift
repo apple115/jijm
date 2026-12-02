@@ -838,6 +838,13 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         await connect()
     }
 
+    func leaveEmbeddedTailscale() async {
+        guard wantsConnection else { return }
+        guard case .embeddedTailscale = connectionPathValue else { return }
+        await disconnect()
+        await connect()
+    }
+
     /// Foreground health check for a `.ready` connection. A live ping keeps
     /// the connection; a failure closes the zombie and starts a fresh race
     /// with the retry counter reset.
@@ -1095,7 +1102,10 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         }
         var embeddedSpecs: [TransportCandidateSpec] = []
         #if JIJM_EMBEDDED_TS
-        if await EmbeddedTailscale.shared.state == .ready {
+        let embeddedReady = await MainActor.run {
+            EmbeddedTailscale.shared.mode == .embedded && EmbeddedTailscale.shared.state == .ready
+        }
+        if embeddedReady {
             embeddedSpecs = hosts.filter { ConnectionPath.kind(of: $0) == .tailscale }.map { host in
                 TransportCandidateSpec(label: "tsnet:\(host)", kind: .embeddedTailscale(host: host, port: port))
             }

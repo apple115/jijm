@@ -2601,6 +2601,21 @@ final class AppModel {
 
     // MARK: - Actions
 
+    func setTailscaleMode(_ mode: TailscaleMode) {
+        switch mode {
+        case .embedded:
+            EmbeddedTailscale.shared.setMode(.embedded)
+            if EmbeddedTailscale.isSupported {
+                connectEmbeddedTailscale()
+            }
+        case .system:
+            Task { [weak self] in
+                await EmbeddedTailscale.shared.stop()
+                await self?.leaveEmbeddedTailscale()
+            }
+        }
+    }
+
     func connectEmbeddedTailscale() {
         EmbeddedTailscale.shared.start { [weak self] in
             await self?.preferEmbeddedTailscale(preserveHealthyConnection: false)
@@ -2612,6 +2627,16 @@ final class AppModel {
             await pool.preferEmbeddedTailscale(preserveHealthyConnection: preserveHealthyConnection)
         } else if let client = client as? JijmClient {
             await client.preferEmbeddedTailscale(preserveHealthyConnection: preserveHealthyConnection)
+        }
+        refreshHostState()
+        refreshConnectionPath()
+    }
+
+    private func leaveEmbeddedTailscale() async {
+        if let pool {
+            await pool.leaveEmbeddedTailscale()
+        } else if let client = client as? JijmClient {
+            await client.leaveEmbeddedTailscale()
         }
         refreshHostState()
         refreshConnectionPath()

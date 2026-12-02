@@ -30,6 +30,9 @@ struct SettingsView: View {
                     section("连接")
                     connectionCard
 
+                    section("Tailscale")
+                    tailscaleCard
+
                     section("外观")
                     appearanceCard
 
@@ -144,46 +147,20 @@ struct SettingsView: View {
 
     // MARK: - Connection
 
-    @ViewBuilder
-    private var embeddedTailscaleRow: some View {
-        switch EmbeddedTailscale.shared.state {
-        case .idle, .failed:
-            Button("连接 Tailscale", action: model.connectEmbeddedTailscale)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .accessibilityIdentifier("settings.tailscale.connect")
-            if case .failed(let error) = EmbeddedTailscale.shared.state {
-                infoRow("Tailscale", error, identifier: "settings.tailscale.error")
-            }
-        case .starting:
-            infoRow("Tailscale", "正在连接", identifier: "settings.tailscale.status")
-        case .authorizing(let url):
-            Button("打开 Tailscale 授权", action: { openURL(url) })
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .accessibilityIdentifier("settings.tailscale.authorize")
-        case .ready:
-            infoRow("Tailscale", "节点已连接", identifier: "settings.tailscale.status")
-        }
-    }
-
     private var connectionCard: some View {
         PanelCard {
             VStack(spacing: 0) {
-                aggregateRow
-                if EmbeddedTailscale.isSupported {
-                    Hairline().padding(.leading, 14)
-                    embeddedTailscaleRow
-                }
-
-                ForEach(model.hostEntries) { host in
-                    Hairline().padding(.leading, 14)
-                    hostRow(host)
-                }
-
                 if model.hostEntries.isEmpty {
+                    unpairedRow
                     Hairline().padding(.leading, 14)
                     emptyHostsRow
+                } else {
+                    ForEach(Array(model.hostEntries.enumerated()), id: \.element.id) { index, host in
+                        if index > 0 {
+                            Hairline().padding(.leading, 14)
+                        }
+                        hostRow(host)
+                    }
                 }
 
                 if model.pairingInFlight {
@@ -248,42 +225,40 @@ struct SettingsView: View {
         }
     }
 
-    /// The aggregate connection is the card's first line; the host rows below
-    /// carry each machine's own state.
-    private var aggregateRow: some View {
+    private var unpairedRow: some View {
         HStack(spacing: 11) {
             ZStack {
                 Circle()
-                    .fill(model.connection.isReady ? Theme.okSoft : Theme.raise)
+                    .fill(Theme.raise)
                     .frame(width: 32, height: 32)
-                Image(systemName: aggregateIcon)
+                Image(systemName: "desktopcomputer")
                     .font(.system(size: 15))
-                    .foregroundStyle(model.connection.isReady ? Theme.ok : Theme.muted)
+                    .foregroundStyle(Theme.muted)
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(aggregateHost?.name ?? "远端 host")
+                Text("远端 host")
                     .font(Theme.text(15, weight: .medium))
                     .foregroundStyle(Theme.text)
 
-                Text(connectionDetail)
+                Text("未连接 host")
                     .font(Theme.text(12))
                     .foregroundStyle(Theme.faint)
                     .lineLimit(1)
                     .accessibilityIdentifier("settings.connection.detail")
-                    .accessibilityLabel(connectionDetail)
+                    .accessibilityLabel("未连接 host")
             }
 
             Spacer(minLength: 4)
 
-            Text(stateLabel)
+            Text("未配对")
                 .font(Theme.text(11))
-                .foregroundStyle(stateColor)
+                .foregroundStyle(Theme.muted)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(stateSoftColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .accessibilityIdentifier("settings.connection.state")
-                .accessibilityLabel(stateLabel)
+                .accessibilityLabel("未配对")
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 58)
@@ -310,7 +285,7 @@ struct SettingsView: View {
                         .lineLimit(1)
                         .accessibilityIdentifier("settings.host.\(host.id).name")
 
-                    if host.id == model.lastUsedHostID {
+                    if model.hostEntries.count > 1, host.id == model.lastUsedHostID {
                         Text("上次使用")
                             .font(Theme.text(10.5, weight: .medium))
                             .foregroundStyle(Theme.faint)
@@ -432,42 +407,6 @@ struct SettingsView: View {
         .padding(.vertical, 11)
     }
 
-    private var primaryHost: HostEntry? {
-        model.hostEntries.first { $0.id == model.lastUsedHostID }
-            ?? model.hostEntries.first
-    }
-
-    /// The host the summary row describes: the last-used host while it is
-    /// online, otherwise the first online host, otherwise the last-used row.
-    private var aggregateHost: HostEntry? {
-        if let id = model.lastUsedHostID,
-           let host = model.hostEntries.first(where: { $0.id == id }),
-           host.isOnline {
-            return host
-        }
-        return model.hostEntries.first(where: { $0.isOnline }) ?? primaryHost
-    }
-
-    /// The icon follows the transport that won, not a generic "connected"
-    /// glyph: Wi-Fi only for a LAN dial, and a cloud only for the relay.
-    private var aggregateIcon: String {
-        guard model.connection.isReady, let path = model.connectionPath else {
-            return "desktopcomputer"
-        }
-        switch path {
-        case .direct, .embeddedTailscale:
-            guard let kind = path.directKind else { return "desktopcomputer" }
-            switch kind {
-            case .lan: return "wifi"
-            case .tailscale: return "network"
-            case .local: return "link"
-            case .internet: return "globe"
-            }
-        case .relay:
-            return "cloud"
-        }
-    }
-
     /// The endpoint actually carrying the connection; before one is known we
     /// fall back to the first address the pairing will dial. A ready relay has
     /// no direct endpoint, so the row disappears instead of naming an address
@@ -505,65 +444,201 @@ struct SettingsView: View {
         return Theme.raise
     }
 
-    private var stateLabel: String {
-        switch model.connection {
-        case .ready: return "已连接"
-        case .connecting, .authenticating: return "连接中"
-        case .reconnecting: return "重试中"
-        case .failed: return "未连接"
-        case .disconnected: return "未连接"
-        case .unpaired: return "未配对"
-        }
-    }
-
-    private var stateColor: Color {
-        switch model.connection {
-        case .ready: return Theme.ok
-        case .connecting, .authenticating, .reconnecting: return Theme.accent
-        case .failed: return Theme.danger
-        case .disconnected, .unpaired: return Theme.muted
-        }
-    }
-
-    private var stateSoftColor: Color {
-        switch model.connection {
-        case .ready: return Theme.okSoft
-        case .connecting, .authenticating, .reconnecting: return Theme.accentSoft
-        case .failed: return Theme.dangerSoft
-        case .disconnected, .unpaired: return Theme.raise
-        }
-    }
-
-    private var connectionDetail: String {
-        guard let pairing = model.pairing else {
-            return "未连接 host"
-        }
-        let host = pairing.hosts.first ?? "—"
-        switch model.connection {
-        case .ready:
-            if let path = model.connectionPath {
-                return path.displayLabel
-            }
-            return "\(host):\(pairing.port)"
-        case .reconnecting(let attempt):
-            return "未连接 · 正在重试（第 \(attempt) 次）"
-        case .failed(let message):
-            return message
-        case .connecting, .authenticating:
-            return "正在连接 \(host):\(pairing.port)"
-        case .disconnected:
-            return "未连接"
-        case .unpaired:
-            return "未配对"
-        }
-    }
-
     private var lastSyncText: String {
         guard let lastSync = model.lastSync else { return "—" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "HH:mm:ss"
         return formatter.string(from: lastSync)
+    }
+
+    // MARK: - Tailscale
+
+    private var tailscaleModeBinding: Binding<TailscaleMode> {
+        Binding(
+            get: { EmbeddedTailscale.shared.mode },
+            set: { newMode in
+                guard newMode != EmbeddedTailscale.shared.mode else { return }
+                model.setTailscaleMode(newMode)
+            }
+        )
+    }
+
+    private var tailscaleCard: some View {
+        let embedded = EmbeddedTailscale.shared
+        return PanelCard {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 11) {
+                        ZStack {
+                            Circle()
+                                .fill(tailscaleIconBackground(embedded))
+                                .frame(width: 32, height: 32)
+                            Image(systemName: "network")
+                                .font(.system(size: 15))
+                                .foregroundStyle(tailscaleIconColor(embedded))
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Tailscale")
+                                .font(Theme.text(15, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                            Text("跨网连接方式")
+                                .font(Theme.text(12))
+                                .foregroundStyle(Theme.faint)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        Picker("Tailscale", selection: tailscaleModeBinding) {
+                            ForEach(TailscaleMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .tint(Theme.text)
+                        .accessibilityIdentifier("settings.tailscale.mode")
+                    }
+
+                    Text(tailscaleModeDescription(embedded))
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.faint)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.tailscale.description")
+                }
+                .padding(14)
+
+                if embedded.mode == .embedded, EmbeddedTailscale.isSupported {
+                    Hairline().padding(.leading, 14)
+                    embeddedTailscaleStatusRow(embedded.state)
+                }
+            }
+        }
+    }
+
+    private func tailscaleIconBackground(_ embedded: EmbeddedTailscale) -> Color {
+        guard embedded.mode == .embedded, EmbeddedTailscale.isSupported else {
+            return Theme.raise
+        }
+        switch embedded.state {
+        case .ready: return Theme.okSoft
+        case .starting, .authorizing: return Theme.accentSoft
+        case .failed: return Theme.dangerSoft
+        case .idle: return Theme.raise
+        }
+    }
+
+    private func tailscaleIconColor(_ embedded: EmbeddedTailscale) -> Color {
+        guard embedded.mode == .embedded, EmbeddedTailscale.isSupported else {
+            return Theme.muted
+        }
+        switch embedded.state {
+        case .ready: return Theme.ok
+        case .starting, .authorizing: return Theme.accent
+        case .failed: return Theme.danger
+        case .idle: return Theme.muted
+        }
+    }
+
+    private func tailscaleModeDescription(_ embedded: EmbeddedTailscale) -> String {
+        switch embedded.mode {
+        case .system:
+            return "通过系统 Tailscale 应用的 VPN 隧道连接宿主机"
+        case .embedded:
+            if !EmbeddedTailscale.isSupported {
+                return "当前构建未包含内置 Tailscale（需真机构建后可用）"
+            }
+            return "使用应用内置节点直连，不占用系统 VPN 槽位，可与其他代理共存"
+        }
+    }
+
+    @ViewBuilder
+    private func embeddedTailscaleStatusRow(_ state: EmbeddedTailscale.State) -> some View {
+        switch state {
+        case .idle:
+            HStack(spacing: 10) {
+                Text("内置节点未启动")
+                    .font(Theme.text(13))
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 8)
+                Button("连接", action: model.connectEmbeddedTailscale)
+                    .buttonStyle(SettingsButtonStyle(prominent: true))
+                    .accessibilityIdentifier("settings.tailscale.connect")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+        case .starting:
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(Theme.muted)
+                Text("正在启动内置节点…")
+                    .font(Theme.text(13))
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("settings.tailscale.status")
+
+        case .authorizing(let url):
+            HStack(spacing: 10) {
+                Text("等待浏览器完成授权")
+                    .font(Theme.text(13))
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 8)
+                Button("打开授权") { openURL(url) }
+                    .buttonStyle(SettingsButtonStyle(prominent: true))
+                    .accessibilityIdentifier("settings.tailscale.authorize")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+        case .ready:
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Theme.ok)
+                    .frame(width: 7, height: 7)
+                Text("内置节点已在线")
+                    .font(Theme.text(13))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 8)
+                Text("已连接")
+                    .font(Theme.text(11))
+                    .foregroundStyle(Theme.ok)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        Theme.okSoft,
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("settings.tailscale.status")
+
+        case .failed(let error):
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("内置节点连接失败")
+                        .font(Theme.text(13, weight: .medium))
+                        .foregroundStyle(Theme.danger)
+                    Text(error)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.faint)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.tailscale.error")
+                }
+                Spacer(minLength: 8)
+                Button("重试", action: model.connectEmbeddedTailscale)
+                    .buttonStyle(SettingsButtonStyle(prominent: false))
+                    .accessibilityIdentifier("settings.tailscale.connect")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
     }
 
     // MARK: - Appearance, notifications, about

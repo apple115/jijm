@@ -1638,23 +1638,21 @@ step "Settings page"
 tap_id "chats.settings"
 describe
 assert_label "settings.title" "设置"
-assert_id "settings.connection.detail"
+assert_any_label "在线"
 # Once the client knows its transport the card names the network it won on
 # (本机 / 局域网 / Tailscale 直连 / 中转). In relay-only mode there is no
 # direct host, so the server row is absent and the relay host is the only
 # path the app can report.
 if [[ "$RELAY_ONLY" == "1" ]]; then
-    assert_label "settings.connection.detail" "中转：$RELAY_HOST"
     assert_label "settings.connection.path" "中转：$RELAY_HOST"
     assert_absent "settings.connection.server"
 else
     # The simulator dials loopback; the server row carries that winner.
-    assert_label_matches "settings.connection.detail" "本机直连|127\\.0\\.0\\.1:$FIXTURE_PORT"
     assert_label "settings.connection.path" "本机直连"
     assert_label "settings.connection.server" "127.0.0.1:$FIXTURE_PORT"
 fi
-assert_label "settings.connection.state" "已连接"
 assert_id "settings.connection.sync"
+assert_id "settings.tailscale.mode"
 simu swipe --from 200,600 --to 200,300 --duration 0.35 >/dev/null \
     || fail "could not scroll the settings page"
 sleep 0.4

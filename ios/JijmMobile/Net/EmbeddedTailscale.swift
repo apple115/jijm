@@ -1,6 +1,20 @@
 import Foundation
 import Observation
 
+enum TailscaleMode: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case embedded
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "系统 Tailscale"
+        case .embedded: return "内置 Tailscale"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class EmbeddedTailscale {
@@ -21,11 +35,36 @@ final class EmbeddedTailscale {
         #endif
     }
 
+    private(set) var mode: TailscaleMode
     private(set) var state: State = .idle
     private var backgroundedAt: ContinuousClock.Instant?
+    private var startGeneration = 0
+    private var pollTask: Task<Void, Never>?
+    private static let modeKey = "jijm.tailscale.mode"
     private static let enabledKey = "jijm.embeddedTailscale.enabled"
 
-    private init() {}
+    private init() {
+        let defaults = UserDefaults.standard
+        if let raw = defaults.string(forKey: Self.modeKey),
+           let stored = TailscaleMode(rawValue: raw) {
+            mode = stored
+        } else if defaults.bool(forKey: Self.enabledKey) {
+            mode = .embedded
+        } else {
+            mode = .system
+        }
+    }
+
+    func setMode(_ newMode: TailscaleMode) {
+        mode = newMode
+        persistMode(newMode)
+    }
+
+    private func persistMode(_ newMode: TailscaleMode) {
+        let defaults = UserDefaults.standard
+        defaults.set(newMode.rawValue, forKey: Self.modeKey)
+        defaults.set(newMode == .embedded, forKey: Self.enabledKey)
+    }
 
     func didEnterBackground() {
         if state == .ready {
@@ -36,7 +75,7 @@ final class EmbeddedTailscale {
     func startIfEnabled(onReady: @escaping @MainActor () async -> Void) {
         let backgroundDuration = backgroundedAt?.duration(to: .now)
         backgroundedAt = nil
-        guard UserDefaults.standard.bool(forKey: Self.enabledKey) else { return }
+        guard mode == .embedded, Self.isSupported else { return }
         if state == .ready, let backgroundDuration, backgroundDuration >= .seconds(20) {
             start(rebuildingSockets: true, onReady: onReady)
         } else if state == .idle {
@@ -44,7 +83,26 @@ final class EmbeddedTailscale {
         }
     }
 
+    func stop() async {
+        startGeneration += 1
+        pollTask?.cancel()
+        pollTask = nil
+        backgroundedAt = nil
+        setMode(.system)
+        state = .idle
+        #if JIJM_EMBEDDED_TS
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                ConnectionLog.shared.info("embedded Tailscale stopping")
+                jijm_ts_stop()
+                continuation.resume()
+            }
+        }
+        #endif
+    }
+
     func start(rebuildingSockets: Bool = false, onReady: @escaping @MainActor () async -> Void) {
+        setMode(.embedded)
         #if JIJM_EMBEDDED_TS
         switch state {
         case .starting, .authorizing: return
@@ -63,14 +121,18 @@ final class EmbeddedTailscale {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try directory.setResourceValues(values)
+            startGeneration += 1
+            let gen = startGeneration
             state = .starting
-            UserDefaults.standard.set(true, forKey: Self.enabledKey)
 
-            let poll = Task { [weak self] in
+            pollTask?.cancel()
+            pollTask = Task { [weak self] in
                 while !Task.isCancelled {
                     if let link = BridgeStrings.read(jijm_ts_login_url),
                        let url = URL(string: link), url.scheme == "https" {
-                        self?.state = .authorizing(url)
+                        if let self, self.startGeneration == gen, self.mode == .embedded {
+                            self.state = .authorizing(url)
+                        }
                     }
                     try? await Task.sleep(for: .milliseconds(400))
                 }
@@ -86,7 +148,9 @@ final class EmbeddedTailscale {
                         continuation.resume(returning: jijm_ts_swift_start(statePath, "jijm-ios"))
                     }
                 }
-                poll.cancel()
+                guard startGeneration == gen, mode == .embedded else { return }
+                pollTask?.cancel()
+                pollTask = nil
                 guard rc == 0 else {
                     let error = BridgeStrings.errorMessage()
                     ConnectionLog.shared.error("embedded Tailscale node start failed")
