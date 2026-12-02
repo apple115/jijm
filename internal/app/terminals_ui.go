@@ -44,7 +44,7 @@ func (a *App) sidebarTerminalsEmpty(c *ui.Context) {
 // sidebarTerminalRow is one terminal: its state point, its name and, on
 // another machine, that machine. hcActions is false while hc is unreachable:
 // the row stays readable but restart and close cannot pretend to reach it.
-func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem, hcActions bool) {
+func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem, hcActions bool, tr ui.ElementTransition) {
 	t := c.Theme()
 	status := terminalStatusText(item)
 	tip := item.name + "\n" + item.machineLabel()
@@ -53,7 +53,8 @@ func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem, hcActions bo
 	}
 	tip += "\n" + status
 	selected := a.terminals.selected == item
-	b := ui.ButtonBase(c).FillWidth().Height(sidebarRowHeight).Padding(0, 8).Radius(6).
+	b := ui.ButtonBase(c.Key("sidebar-term:"+terminalRowKey(item))).Transition(tr).
+		FillWidth().Height(sidebarRowHeight).Padding(0, 8).Radius(6).
 		Gap(7).AlignItems(ui.Center).Shrink(0).Label("sidebar terminal " + item.name).Tooltip(tip).
 		Children(func() {
 			a.sidebarTerminalStatusDot(c, item)

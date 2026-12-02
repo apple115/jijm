@@ -173,6 +173,7 @@ func (a *App) clearActiveChat() {
 	a.sending = false
 	a.draft = ""
 	a.draftImages = nil
+	a.draftImageKeys = nil
 	a.sessionID = ""
 	a.resetChatList()
 	queueSettings(func(s *settingsState) { s.ActiveChat = "" })

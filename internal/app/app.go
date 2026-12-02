@@ -252,8 +252,11 @@ type App struct {
 	// (mobile_runterm.go).
 	runTerminals map[string]*runTerminalHost
 
-	draft       string
-	draftImages []ChatImage // attached to the active chat's composer
+	draft             string
+	draftImages       []ChatImage // attached to the active chat's composer
+	draftImageKeys    []uint64
+	nextDraftImageKey uint64
+	listExits         map[string]*listExitTrack
 	// clipboardBusy guards the background read of a pasteboard picture, so
 	// a held paste key does not start a helper per repeat.
 	clipboardBusy bool

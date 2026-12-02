@@ -659,9 +659,18 @@ func (a *App) botMemoryPage(c *ui.Context) {
 				ui.Column(c).Label("memory list pane").Width(botMemoryListWidth).Shrink(0).
 					FillHeight().Children(func() {
 					ui.Scroll(c).Label("memory list scroll").FillWidth().Grow(1).MinHeight(0).Children(func() {
-						ui.Column(c).FillWidth().Padding(10, 8).Gap(8).Children(func() {
-							for _, group := range a.botMemoryGroups() {
-								a.botMemoryGroupView(c, group)
+						groups := a.botMemoryGroups()
+						var keys []string
+						for _, group := range groups {
+							keys = append(keys, "memory-group:"+group.title)
+							for _, row := range group.rows {
+								keys = append(keys, "memory-row:"+row.key)
+							}
+						}
+						tr := a.listExitTransition(c, "memory-list:"+s.memoryFilter, keys, listRowExitTransition)
+						ui.Column(c.Key("memory-list:"+s.memoryFilter)).FillWidth().Padding(10, 8).Gap(8).Children(func() {
+							for _, group := range groups {
+								a.botMemoryGroupView(c, group, tr)
 							}
 						})
 					})
@@ -881,9 +890,10 @@ func (a *App) botMemoryFilterChip(c *ui.Context, key, label string) {
 }
 
 // botMemoryGroupView is one heading with its count, then its rows.
-func (a *App) botMemoryGroupView(c *ui.Context, group botMemoryGroup) {
+func (a *App) botMemoryGroupView(c *ui.Context, group botMemoryGroup, tr ui.ElementTransition) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(8, 8, 4, 8).
+	ui.Row(c).Key("memory-group:"+group.title).Transition(tr).
+		FillWidth().Gap(6).AlignItems(ui.Center).Padding(8, 8, 4, 8).
 		Label("memory group " + group.title + " " + strconv.Itoa(len(group.rows))).Children(func() {
 		ui.Text(c, group.title).FontSize(textSize(textInterface, -1.5)).FontWeight(400).
 			TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0)
@@ -891,20 +901,21 @@ func (a *App) botMemoryGroupView(c *ui.Context, group botMemoryGroup) {
 			FontSize(textSize(textCode, -2)).TextColor(t.TextMuted).Shrink(0)
 	})
 	for _, row := range group.rows {
-		a.botMemoryRowView(c, row)
+		a.botMemoryRowView(c, row, tr)
 	}
 }
 
 // botMemoryRowView is one list line: a one-line title, its type tag and a
 // mono source line. Selecting a row drives the detail pane.
-func (a *App) botMemoryRowView(c *ui.Context, row botMemoryRow) {
+func (a *App) botMemoryRowView(c *ui.Context, row botMemoryRow, tr ui.ElementTransition) {
 	t := c.Theme()
 	selected := a.botSurface.memorySelected == row.key
 	tip := row.title + "\n" + row.tag
 	if row.source != "" {
 		tip += "\n" + row.source
 	}
-	b := ui.ButtonBase(c).FillWidth().Padding(4, 8).Radius(5).Label("memory row " + row.key).
+	b := ui.ButtonBase(c.Key("memory-row:"+row.key)).Transition(tr).
+		FillWidth().Padding(4, 8).Radius(5).Label("memory row " + row.key).
 		Tooltip(tip).Children(func() {
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {

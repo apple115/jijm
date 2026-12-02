@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sort"
 	"strconv"
@@ -184,6 +185,24 @@ func (t *terminalItem) key() string {
 		return "jijm:" + t.jijmHost
 	}
 	return t.address
+}
+
+// terminalRowKey returns a UI transition key unique across every terminal row,
+// including multiple remote project terminals on the same paired host.
+func terminalRowKey(t *terminalItem) string {
+	if t == nil {
+		return ""
+	}
+	if t.jijmHost != "" {
+		if t.remoteAddress != "" {
+			return "jijm:" + t.jijmHost + ":" + t.remoteAddress
+		}
+		return fmt.Sprintf("jijm:%s:%p", t.jijmHost, t)
+	}
+	if t.address != "" {
+		return t.address
+	}
+	return fmt.Sprintf("ptr:%p", t)
 }
 
 // terminalByKey finds the entry one row key belongs to.

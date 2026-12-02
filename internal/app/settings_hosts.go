@@ -137,8 +137,13 @@ func (a *App) settingsRemoteHosts(c *ui.Context) {
 			})
 			return
 		}
+		keys := make([]string, len(states))
+		for i, state := range states {
+			keys[i] = "remote host " + state.HostID
+		}
+		tr := a.listExitTransition(c, "settings-remote-hosts", keys, listRowExitTransition)
 		for _, state := range states {
-			a.settingsRemoteHostRow(c, state, now)
+			a.settingsRemoteHostRow(c, state, now, tr)
 		}
 		ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 			a.addRemoteHostButton(c)
@@ -154,7 +159,7 @@ func (a *App) addRemoteHostButton(c *ui.Context) {
 // settingsRemoteHostRow is one host: status, name, kind and the two
 // actions, then the last sync or the last failure. Removal asks in place
 // and only forgets this machine's pairing record.
-func (a *App) settingsRemoteHostRow(c *ui.Context, state RemoteHostState, now time.Time) {
+func (a *App) settingsRemoteHostRow(c *ui.Context, state RemoteHostState, now time.Time, tr ui.ElementTransition) {
 	t, f := c.Theme(), &a.settingsForm
 	name := strings.TrimSpace(state.Name)
 	if name == "" {
@@ -167,7 +172,8 @@ func (a *App) settingsRemoteHostRow(c *ui.Context, state RemoteHostState, now ti
 	case remoteHostFailed:
 		glyph, color, statusTip = iconAlert, t.Danger, "连接出错"
 	}
-	row := ui.Column(c).Key("remote host "+state.HostID).FillWidth().Gap(3).Padding(0, 0, 2, 0)
+	row := ui.Column(c).Key("remote host "+state.HostID).Transition(tr).
+		FillWidth().Gap(3).Padding(0, 0, 2, 0)
 	if f.hosts.revealHostID == state.HostID {
 		row.ScrollIntoView()
 		f.hosts.revealHostID = ""

@@ -110,9 +110,15 @@ func (a *App) settingsTerminalPresetsSection(c *ui.Context) {
 			ui.Text(c, "还没有配置快捷启动预设。").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 		}
 
+		presetKeys := make([]string, len(presets))
+		for i, pr := range presets {
+			presetKeys[i] = "terminal-preset:" + pr.ID
+		}
+		presetTr := a.listExitTransition(c, "terminal-presets", presetKeys, listRowExitTransition)
 		for _, preset := range presets {
 			pr := preset
-			ui.Row(c).FillWidth().Padding(8, 10).Radius(8).Gap(8).AlignItems(ui.Center).
+			ui.Row(c).Key("terminal-preset:"+pr.ID).Transition(presetTr).
+				FillWidth().Padding(8, 10).Radius(8).Gap(8).AlignItems(ui.Center).
 				BorderWidth(0.5).BorderColor(t.Border).Label("terminal preset row " + pr.Name).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Text(c, pr.Name).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).SingleLine()

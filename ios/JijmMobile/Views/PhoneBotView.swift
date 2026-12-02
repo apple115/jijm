@@ -825,9 +825,11 @@ struct PhoneBotView: View {
     // MARK: - Attachments
 
     private func removeAttachment(_ id: String) {
-        attachments.removeAll { $0.id == id }
-        if attachments.isEmpty {
-            attachmentError = nil
+        withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+            attachments.removeAll { $0.id == id }
+            if attachments.isEmpty {
+                attachmentError = nil
+            }
         }
     }
 

@@ -158,8 +158,13 @@ func (a *App) projectList(c *ui.Context, t *ui.Theme) {
 			})
 			return
 		}
+		keys := make([]string, len(projects))
+		for i, p := range projects {
+			keys[i] = "settings-project:" + p.ID
+		}
+		tr := a.listExitTransition(c, "settings-projects:"+cleanName(a.sidebarFilter), keys, listRowExitTransition)
 		for _, p := range projects {
-			a.projectSettingsRow(c, p)
+			a.projectSettingsRow(c, p, tr)
 		}
 	})
 }
@@ -344,7 +349,7 @@ func (a *App) projectTargetChooser(c *ui.Context, t *ui.Theme) {
 // row itself selects the project; the glyphs are siblings so the clicks
 // never nest. The path is shown read-only, and a remote project names its
 // machine.
-func (a *App) projectSettingsRow(c *ui.Context, p Project) {
+func (a *App) projectSettingsRow(c *ui.Context, p Project, tr ui.ElementTransition) {
 	t := c.Theme()
 	selected := p.ID == a.selectedProjectID
 	color := t.TextMuted
@@ -372,7 +377,8 @@ func (a *App) projectSettingsRow(c *ui.Context, p Project) {
 	}
 	rowTip += "\n" + p.Path
 
-	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(4).Children(func() {
+	ui.Row(c).Key("settings-project:" + p.ID).Transition(tr).
+		FillWidth().Gap(4).AlignItems(ui.Center).Padding(4).Children(func() {
 		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(6, 4).Radius(4).Gap(10).
 			Label("project row " + p.Name).Tooltip(rowTip).Children(func() {
 			glyph := iconFolder

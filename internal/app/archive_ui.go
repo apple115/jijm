@@ -116,7 +116,13 @@ func (a *App) archiveFrame(c *ui.Context) {
 					return
 				}
 				a.archiveSearchField(c)
-				shown := 0
+				type archiveSection struct {
+					key   string
+					name  string
+					chats []*chatState
+				}
+				var sections []archiveSection
+				var keys []string
 				for _, group := range a.archiveGroups() {
 					chats := make([]*chatState, 0, len(group.Chats))
 					for _, chat := range group.Chats {
@@ -127,13 +133,21 @@ func (a *App) archiveFrame(c *ui.Context) {
 					if len(chats) == 0 {
 						continue
 					}
-					shown += len(chats)
-					archiveGroupHeader(c, group.Name, len(chats))
+					groupKey := group.Project.ID + ":" + group.Name
+					keys = append(keys, "archive-group:"+groupKey)
 					for _, chat := range chats {
-						a.archiveChatRow(c, group.Name, chat)
+						keys = append(keys, "archive-row:"+chat.meta.ID)
+					}
+					sections = append(sections, archiveSection{key: groupKey, name: group.Name, chats: chats})
+				}
+				tr := a.listExitTransition(c, "archive:"+cleanName(a.archive.query), keys, listRowExitTransition)
+				for _, sec := range sections {
+					archiveGroupHeader(c, sec.key, sec.name, len(sec.chats), tr)
+					for _, chat := range sec.chats {
+						a.archiveChatRow(c, sec.name, chat, tr)
 					}
 				}
-				if shown == 0 {
+				if len(sections) == 0 {
 					archiveEmptyState(c, "没有匹配的归档对话")
 				}
 			})
@@ -195,9 +209,10 @@ func (a *App) archiveSearchField(c *ui.Context) {
 	}
 }
 
-func archiveGroupHeader(c *ui.Context, name string, count int) {
+func archiveGroupHeader(c *ui.Context, groupKey, name string, count int, tr ui.ElementTransition) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(4, 0, 0, 0).
+	ui.Row(c).Key("archive-group:"+groupKey).Transition(tr).
+		FillWidth().Gap(6).AlignItems(ui.Center).Padding(4, 0, 0, 0).
 		Label("archive group " + name).Children(func() {
 		ui.Text(c, name).FontSize(textSize(textInterface, 0)).FontWeight(600).
 			TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1)
@@ -209,7 +224,7 @@ func archiveGroupHeader(c *ui.Context, name string, count int) {
 // archiveChatRow is one archived conversation: title, project and archive
 // time, a click that opens it, and the one 恢复 action. The archived time is
 // absolute, matching the sidebar's age tooltip.
-func (a *App) archiveChatRow(c *ui.Context, projectName string, chat *chatState) {
+func (a *App) archiveChatRow(c *ui.Context, projectName string, chat *chatState, tr ui.ElementTransition) {
 	t := c.Theme()
 	title := sidebarChatTitle(chat.meta.Title)
 	if strings.TrimSpace(title) == "" {
@@ -217,7 +232,8 @@ func (a *App) archiveChatRow(c *ui.Context, projectName string, chat *chatState)
 	}
 	archivedAt := time.UnixMilli(chat.meta.ArchivedAt)
 	meta := fmt.Sprintf("%s · 归档于 %s", projectName, archivedAt.Local().Format("2006-01-02 15:04"))
-	row := ui.Row(c).FillWidth().Height(44).Gap(8).AlignItems(ui.Center).
+	row := ui.Row(c).Key("archive-row:" + chat.meta.ID).Transition(tr).
+		FillWidth().Height(44).Gap(8).AlignItems(ui.Center).
 		Label("archive row line " + chat.meta.ID)
 	var open ui.Element
 	row.Children(func() {

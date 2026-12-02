@@ -274,22 +274,52 @@ func (a *App) projectChatsPane(c *ui.Context) {
 	if pid != "" {
 		project, _ = a.projectByID(pid)
 	}
-	ui.Column(c).FillWidth().Gap(2).Padding(0, 10, 8, 10).Children(func() {
+	var waiting, recent []*chatState
+	var recentLimit int
+	var recentOpen bool
+	if pid != "" {
+		waiting, recent = a.sidebarChatsBySection(chats)
+		recentLimit, recentOpen = a.sidebarRecentLimit(project.ID, recent)
+	}
+	runsData := a.sidebarRunsFor(project)
+	keys := make([]string, 0, len(waiting)+recentLimit+len(runsData.runs)+len(runsData.projectTerms)+len(runsData.globals)+len(ungrouped))
+	for _, chat := range waiting {
+		keys = append(keys, "sidebar-chat:"+chat.meta.ID)
+	}
+	if recentLimit > 0 {
+		for _, chat := range recent[:recentLimit] {
+			keys = append(keys, "sidebar-chat:"+chat.meta.ID)
+		}
+	}
+	for i, r := range runsData.runs {
+		keys = append(keys, "sidebar-run:"+sidebarRunKey(r, i))
+	}
+	for _, term := range runsData.projectTerms {
+		keys = append(keys, "sidebar-pterm:"+terminalRowKey(term))
+	}
+	for _, item := range runsData.globals {
+		keys = append(keys, "sidebar-term:"+terminalRowKey(item))
+	}
+	for _, chat := range ungrouped {
+		keys = append(keys, "sidebar-chat:"+chat.meta.ID)
+	}
+	tr := a.listExitTransition(c, "project-pane:"+pid+":"+cleanName(a.sidebarFilter), keys, listRowExitTransition)
+
+	ui.Column(c.Key("project-pane:"+pid)).FillWidth().Gap(2).Padding(0, 10, 8, 10).Children(func() {
 		if pid == "" {
 			ui.Text(c, "还没有项目").Label("empty projects").
 				FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Padding(2, 8, 4, 8)
 		} else {
-			waiting, recent := a.sidebarChatsBySection(chats)
 			if len(waiting) > 0 {
-				a.sidebarActivitySection(c, waiting)
+				a.sidebarActivitySection(c, waiting, tr)
 			}
-			a.sidebarRecentSection(c, project, recent)
+			a.sidebarRecentSection(c, project, recent, recentLimit, recentOpen, tr)
 		}
-		a.sidebarRunsSection(c, project)
+		a.sidebarRunsSection(c, runsData, tr)
 		if len(ungrouped) > 0 {
 			a.sidebarSectionCaption(c, "未分组", len(ungrouped))
 			for _, chat := range ungrouped {
-				a.sidebarChatRow(c, chat, "")
+				a.sidebarChatRow(c, chat, "", tr)
 			}
 		}
 	})
@@ -325,16 +355,16 @@ func (a *App) sidebarSectionCaption(c *ui.Context, text string, count int) {
 
 // sidebarActivitySection is 动态: the chats that cannot move until the
 // person answers or approves.
-func (a *App) sidebarActivitySection(c *ui.Context, chats []*chatState) {
+func (a *App) sidebarActivitySection(c *ui.Context, chats []*chatState, tr ui.ElementTransition) {
 	a.sidebarSectionCaption(c, "动态", len(chats))
 	for _, chat := range chats {
-		a.sidebarActivityRow(c, chat)
+		a.sidebarActivityRow(c, chat, tr)
 	}
 }
 
 // sidebarActivityRow is one waiting chat: the artboard's tinted tile, the
 // title with its age, and the state line that says what it waits for.
-func (a *App) sidebarActivityRow(c *ui.Context, chat *chatState) {
+func (a *App) sidebarActivityRow(c *ui.Context, chat *chatState, tr ui.ElementTransition) {
 	t := c.Theme()
 	state := a.sidebarView()
 	deleting := a.chatDeleting(chat.meta.ID)
@@ -357,38 +387,61 @@ func (a *App) sidebarActivityRow(c *ui.Context, chat *chatState) {
 	if status != "" {
 		tip += "\n" + status
 	}
-	row := ui.Row(c).FillWidth().Radius(10).Height(sidebarChatRowHeight).AlignItems(ui.Center)
+	row := ui.Row(c).Key("sidebar-chat:" + chat.meta.ID).Transition(tr).
+		FillWidth().Radius(10).Height(sidebarChatRowHeight).AlignItems(ui.Center)
 	row.Children(func() {
+		label := "chat row " + title
+		if deleting {
+			label = "chat deleting " + chat.meta.Title
+		}
 		b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(sidebarChatRowHeight).
-			Padding(7, 8).Radius(10).Gap(10).Label("chat row " + title).Tooltip(tip).
+			Padding(7, 8).Radius(10).Gap(10).Label(label).Tooltip(tip).
 			Children(func() {
-				tile := ui.Row(c).Width(26).Height(26).Radius(8).Center().Shrink(0).
-					Background(tileBg).Label("activity tile " + chat.meta.ID)
-				tile.Children(func() {
-					ui.Icon(c, glyph).FontSize(14).TextColor(tileInk)
-				})
+				if deleting {
+					sidebarWorkingGlyph(c, sbWorking, 16, 26,
+						t.TextMuted, "chat status "+chat.meta.ID, "正在删除", "del:"+chat.meta.ID)
+				} else {
+					tile := ui.Row(c).Width(26).Height(26).Radius(8).Center().Shrink(0).
+						Background(tileBg).Label("activity tile " + chat.meta.ID)
+					tile.Children(func() {
+						ui.Icon(c, glyph).FontSize(14).TextColor(tileInk)
+					})
+				}
+				titleColor := t.Text
+				if deleting {
+					titleColor = t.TextMuted
+				}
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(600).
-							TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
-						if age != "" {
+							TextColor(titleColor).SingleLine().Grow(1).MinWidth(0)
+						if deleting {
+							ui.Text(c, "删除中").FontSize(textSize(textCode, -1)).Font("monospace").
+								TextColor(t.TextMuted).SingleLine().Shrink(0)
+						} else if age != "" {
 							ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -1)).
 								TextColor(inkTertiaryColor(t)).Shrink(0)
 						}
 					})
-					if status != "" {
+					if deleting {
+						ui.Text(c, "正在删除").FontSize(textSize(textInterface, -1)).
+							TextColor(t.TextMuted).SingleLine()
+					} else if status != "" {
 						ui.Text(c, status).FontSize(textSize(textInterface, -1)).
 							TextColor(a.chatStatusSubtitleColor(t, status)).SingleLine().MinWidth(0)
 					}
 				})
 			})
-		bg, _ := sidebarRowLook(t, active, b.Hovered())
+		bg, _ := sidebarRowLook(t, active, !deleting && b.Hovered())
 		if bg != ui.Transparent {
 			row.Background(bg)
 		}
 		if navCursor {
 			row.BorderWidth(0.5).BorderColor(a.sidebarNavInk(t))
 			ui.Box(c).Absolute().Width(1).Height(1).Opacity(0).Label("sidebar nav cursor")
+		}
+		if deleting {
+			return
 		}
 		b.ContextMenu(func(m *ui.Menu) { a.sidebarChatMenuItems(m, chat) })
 		a.hostRebindPopover(c, b, hostRebindChat, chat.meta.ID)
@@ -398,11 +451,25 @@ func (a *App) sidebarActivityRow(c *ui.Context, chat *chatState) {
 	})
 }
 
+func (a *App) sidebarRecentLimit(projectID string, chats []*chatState) (limit int, open bool) {
+	limit = len(chats)
+	open = cleanName(a.sidebarFilter) != "" || a.sidebarView().expandedChats[projectID]
+	if !open && len(chats) > sidebarChatExpandLimit {
+		limit = sidebarChatExpandLimit
+		// The open conversation never hides behind the fold.
+		for i := sidebarChatExpandLimit; i < len(chats); i++ {
+			if chats[i].meta.ID == a.activeChatID {
+				return len(chats), true
+			}
+		}
+	}
+	return limit, open
+}
+
 // sidebarRecentSection is 最近: every other chat of the project in recency
 // order, with the quiet fold for a long list.
-func (a *App) sidebarRecentSection(c *ui.Context, project Project, chats []*chatState) {
+func (a *App) sidebarRecentSection(c *ui.Context, project Project, chats []*chatState, limit int, open bool, tr ui.ElementTransition) {
 	t := c.Theme()
-	state := a.sidebarView()
 	a.sidebarSectionCaption(c, "最近", len(chats))
 	if len(chats) == 0 {
 		label, text := "no chats", "没有会话"
@@ -413,33 +480,26 @@ func (a *App) sidebarRecentSection(c *ui.Context, project Project, chats []*chat
 			TextColor(t.TextMuted).Padding(2, 8, 4, 8)
 		return
 	}
-	limit := len(chats)
-	open := cleanName(a.sidebarFilter) != "" || state.expandedChats[project.ID]
-	if !open && len(chats) > sidebarChatExpandLimit {
-		limit = sidebarChatExpandLimit
-		// The open conversation never hides behind the fold.
-		for i := sidebarChatExpandLimit; i < len(chats); i++ {
-			if chats[i].meta.ID == a.activeChatID {
-				open, limit = true, len(chats)
-				break
-			}
-		}
-	}
 	for _, chat := range chats[:limit] {
-		a.sidebarChatRow(c, chat, project.HostID)
+		a.sidebarChatRow(c, chat, project.HostID, tr)
 	}
 	if !open && limit < len(chats) {
-		a.sidebarChatExpandRow(c, project, len(chats)-limit)
+		expandTr := tr
+		expandTr.Exit = nil
+		a.sidebarChatExpandRow(c, project, len(chats)-limit, expandTr)
 	}
 }
 
-// sidebarRunsSection is 运行: the project's workers, then its own terminals
-// and the person's shared ones. The + starts a terminal; an unreachable hc
-// says so instead of pretending a row can be opened.
-func (a *App) sidebarRunsSection(c *ui.Context, project Project) {
-	t := c.Theme()
-	state := a.terminalsView()
-	available := a.terminalsAvailable()
+type sidebarRunsData struct {
+	runs         []Run
+	projectTerms []*terminalItem
+	globals      []*terminalItem
+	total        int
+	filtered     bool
+	available    bool
+}
+
+func (a *App) sidebarRunsFor(project Project) sidebarRunsData {
 	filtered := cleanName(a.sidebarFilter) != ""
 	projectMatches := filterMatch(a.sidebarFilter, project.Name, project.Host(), project.Path)
 	var runs []Run
@@ -453,9 +513,54 @@ func (a *App) sidebarRunsSection(c *ui.Context, project Project) {
 		runs = append(runs, r)
 	}
 	runs = sidebarRuns(runs)
-	projectTerms := a.projectTerminalsFor(project.ID)
-	globals := a.globalTerminals()
-	total := len(runs) + len(projectTerms) + len(globals)
+	allProjectTerms := a.projectTerminalsFor(project.ID)
+	allGlobals := a.globalTerminals()
+	projectTerms := make([]*terminalItem, 0, len(allProjectTerms))
+	for _, term := range allProjectTerms {
+		presetName := ""
+		if term.presetID != "" {
+			if pr, ok := a.terminalPresetByID(term.presetID); ok {
+				presetName = pr.Name
+			}
+		}
+		if filtered && !projectMatches && !filterMatch(a.sidebarFilter, term.name, presetName, term.machineLabel()) {
+			continue
+		}
+		projectTerms = append(projectTerms, term)
+	}
+	globals := make([]*terminalItem, 0, len(allGlobals))
+	for _, item := range allGlobals {
+		if !filterMatch(a.sidebarFilter, item.name, item.machineLabel()) {
+			continue
+		}
+		globals = append(globals, item)
+	}
+	return sidebarRunsData{
+		runs:         runs,
+		projectTerms: projectTerms,
+		globals:      globals,
+		total:        len(runs) + len(allProjectTerms) + len(allGlobals),
+		filtered:     filtered,
+		available:    a.terminalsAvailable(),
+	}
+}
+
+func sidebarRunKey(r Run, idx int) string {
+	if r.ID != "" {
+		return r.ID
+	}
+	return fmt.Sprintf("%s:%s:%d", r.Host, r.Terminal, idx)
+}
+
+// sidebarRunsSection is 运行: the project's workers, then its own terminals
+// and the person's shared ones. The + starts a terminal; an unreachable hc
+// says so instead of pretending a row can be opened.
+func (a *App) sidebarRunsSection(c *ui.Context, data sidebarRunsData, tr ui.ElementTransition) {
+	t := c.Theme()
+	state := a.terminalsView()
+	available := data.available
+	filtered := data.filtered
+	total := data.total
 	// The artboard's caption, with the one create control the section owns.
 	ui.Row(c).FillWidth().Height(sidebarSectionHeight).Margin(10, 0, 2, 0).
 		Padding(0, 8).AlignItems(ui.Center).Shrink(0).
@@ -481,28 +586,16 @@ func (a *App) sidebarRunsSection(c *ui.Context, project Project) {
 		})
 	})
 	shown := 0
-	for _, r := range runs {
-		a.sidebarRunRow(c, r)
+	for i, r := range data.runs {
+		a.sidebarRunRow(c, r, i, tr)
 		shown++
 	}
-	for _, term := range projectTerms {
-		presetName := ""
-		if term.presetID != "" {
-			if pr, ok := a.terminalPresetByID(term.presetID); ok {
-				presetName = pr.Name
-			}
-		}
-		if filtered && !projectMatches && !filterMatch(a.sidebarFilter, term.name, presetName, term.machineLabel()) {
-			continue
-		}
-		a.sidebarProjectTerminalRow(c, term, available)
+	for _, term := range data.projectTerms {
+		a.sidebarProjectTerminalRow(c, term, available, tr)
 		shown++
 	}
-	for _, item := range globals {
-		if !filterMatch(a.sidebarFilter, item.name, item.machineLabel()) {
-			continue
-		}
-		a.sidebarTerminalRow(c, item, available)
+	for _, item := range data.globals {
+		a.sidebarTerminalRow(c, item, available, tr)
 		shown++
 	}
 	if !available {
@@ -526,10 +619,11 @@ func (a *App) sidebarRunsSection(c *ui.Context, project Project) {
 
 // sidebarRunRow is one worker in 运行: its state glyph, its name and the
 // host · terminal line the artboard prints under it.
-func (a *App) sidebarRunRow(c *ui.Context, r Run) {
+func (a *App) sidebarRunRow(c *ui.Context, r Run, idx int, tr ui.ElementTransition) {
 	t := c.Theme()
 	title := r.Title()
-	b := ui.ButtonBase(c).FillWidth().Height(38).Padding(0, 8).Radius(8).Gap(8).
+	b := ui.ButtonBase(c.Key("sidebar-run:"+sidebarRunKey(r, idx))).Transition(tr).
+		FillWidth().Height(38).Padding(0, 8).Radius(8).Gap(8).
 		AlignItems(ui.Center).Label("sidebar run " + r.ID).Tooltip(statusTip(r))
 	b.Children(func() {
 		cell := ui.Box(c).Width(14).Height(14).Center().Shrink(0).Label("sidebar run mark " + r.ID)
@@ -578,7 +672,7 @@ func runHostLine(r Run) string {
 	}
 	return host
 }
-func (a *App) sidebarProjectTerminalRow(c *ui.Context, item *terminalItem, hcActions bool) {
+func (a *App) sidebarProjectTerminalRow(c *ui.Context, item *terminalItem, hcActions bool, tr ui.ElementTransition) {
 	t := c.Theme()
 	selected := a.terminals.selected == item
 	status := terminalStatusText(item)
@@ -587,7 +681,8 @@ func (a *App) sidebarProjectTerminalRow(c *ui.Context, item *terminalItem, hcAct
 		tip += "\n" + item.cwd
 	}
 	tip += "\n" + status
-	b := ui.ButtonBase(c).FillWidth().Height(38).Padding(0, 8).
+	b := ui.ButtonBase(c.Key("sidebar-pterm:"+terminalRowKey(item))).Transition(tr).
+		FillWidth().Height(38).Padding(0, 8).
 		Radius(8).Gap(8).AlignItems(ui.Center).
 		Label("sidebar project terminal " + item.name).Tooltip(tip).Children(func() {
 		a.sidebarTerminalStatusDot(c, item)
@@ -629,9 +724,10 @@ func (a *App) sidebarProjectTerminalRow(c *ui.Context, item *terminalItem, hcAct
 }
 
 // sidebarChatExpandRow is the quiet row under a capped project group.
-func (a *App) sidebarChatExpandRow(c *ui.Context, p Project, rest int) {
+func (a *App) sidebarChatExpandRow(c *ui.Context, p Project, rest int, tr ui.ElementTransition) {
 	t := c.Theme()
-	b := ui.ButtonBase(c).FillWidth().Height(24).Padding(0, 10).Radius(6).
+	b := ui.ButtonBase(c.Key("expand-chats:"+p.ID)).Transition(tr).
+		FillWidth().Height(24).Padding(0, 10).Radius(6).
 		Label("expand chats " + p.ID).Tooltip(fmt.Sprintf("展开 %s 的其余 %d 条会话", p.Name, rest)).
 		Children(func() {
 			ui.Text(c, fmt.Sprintf("展开其余 %d 条…", rest)).FontSize(textSize(textInterface, -1)).
@@ -940,7 +1036,7 @@ func (a *App) hostRebindPopover(c *ui.Context, anchor ui.Element, kind, id strin
 // sidebarChatRow is one conversation in 最近: the artboard's two-line row —
 // the title and its age on the first line, the deterministic status under
 // it, and the leading state glyph only when the chat has a state to show.
-func (a *App) sidebarChatRow(c *ui.Context, chat *chatState, projectHostID string) {
+func (a *App) sidebarChatRow(c *ui.Context, chat *chatState, projectHostID string, tr ui.ElementTransition) {
 	t := c.Theme()
 	state := a.sidebarView()
 	deleting := a.chatDeleting(chat.meta.ID)
@@ -964,7 +1060,8 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState, projectHostID strin
 	}
 	var status sidebarGlyphLayers
 	statusFade := false
-	row := ui.Row(c).FillWidth().Radius(10).Height(sidebarChatRowHeight).AlignItems(ui.Center)
+	row := ui.Row(c).Key("sidebar-chat:" + chat.meta.ID).Transition(tr).
+		FillWidth().Radius(10).Height(sidebarChatRowHeight).AlignItems(ui.Center)
 	row.Children(func() {
 		label := "chat row " + chat.meta.Title
 		if deleting {

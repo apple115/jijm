@@ -92,3 +92,34 @@ extension UIColor {
         )
     }
 }
+
+/// Shared exit motion for list rows, grid cards and attachment chips so removed
+/// items fade and settle cleanly instead of snapping out in 0 ms.
+enum ListExitMotion {
+    static let duration: Double = 0.20
+
+    static func animation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: duration)
+    }
+
+    static func rowTransition(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .identity : .asymmetric(
+            insertion: .identity,
+            removal: .opacity.combined(with: .scale(scale: 0.96))
+        )
+    }
+
+    static func cardTransition(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .identity : .asymmetric(
+            insertion: .identity,
+            removal: .opacity.combined(with: .scale(scale: 0.92))
+        )
+    }
+
+    static func chipTransition(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .identity : .asymmetric(
+            insertion: .identity,
+            removal: .opacity.combined(with: .scale(scale: 0.88))
+        )
+    }
+}

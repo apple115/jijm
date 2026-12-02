@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onBack: (() -> Void)? = nil
     @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
     @AppStorage(DictationLanguage.storageKey) private var dictationLanguage =
@@ -156,10 +157,13 @@ struct SettingsView: View {
                     emptyHostsRow
                 } else {
                     ForEach(Array(model.hostEntries.enumerated()), id: \.element.id) { index, host in
-                        if index > 0 {
-                            Hairline().padding(.leading, 14)
+                        VStack(spacing: 0) {
+                            if index > 0 {
+                                Hairline().padding(.leading, 14)
+                            }
+                            hostRow(host)
                         }
-                        hostRow(host)
+                        .transition(ListExitMotion.rowTransition(reduceMotion: reduceMotion))
                     }
                 }
 
@@ -222,6 +226,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("settings.connection.log")
             }
+            .animation(ListExitMotion.animation(reduceMotion: reduceMotion), value: model.hostEntries.map(\.id))
         }
     }
 

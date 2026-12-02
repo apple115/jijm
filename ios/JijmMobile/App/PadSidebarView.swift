@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PadSidebarView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let selectedProjectTerminal: SelectedProjectTerminal?
     let onSelectChat: (String) -> Void
@@ -59,6 +60,14 @@ struct PadSidebarView: View {
         model.currentChatID.flatMap { model.chat(id: $0) }
     }
 
+    private var listMembershipKey: [String] {
+        model.chats.map { "\($0.id):\($0.archivedAt > 0)" }
+            + model.projectTerminals.keys.sorted().flatMap { pid in
+                (model.projectTerminals[pid] ?? []).map { "\(pid):\($0.address)" }
+            }
+            + model.runs.map(\.key)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             topRow
@@ -92,6 +101,7 @@ struct PadSidebarView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
+                .animation(ListExitMotion.animation(reduceMotion: reduceMotion), value: listMembershipKey)
             }
             .refreshable {
                 await model.refreshAllProjectTerminals(for: projectSections.map(\.projectID))
@@ -463,6 +473,7 @@ struct PadSidebarView: View {
     private func chatRows(_ chats: [ChatSummary]) -> some View {
         ForEach(chats) { chat in
             chatRow(chat)
+                .transition(ListExitMotion.rowTransition(reduceMotion: reduceMotion))
         }
     }
 
@@ -560,6 +571,7 @@ struct PadSidebarView: View {
                     terminalPendingClose = term
                 }
             }
+            .transition(ListExitMotion.rowTransition(reduceMotion: reduceMotion))
         }
     }
 

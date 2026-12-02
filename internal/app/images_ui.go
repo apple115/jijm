@@ -121,12 +121,33 @@ func (a *App) addImagePaths(paths []string) {
 	a.installImageLoads(loads)
 }
 
+func (a *App) nextDraftKey() uint64 {
+	a.nextDraftImageKey++
+	return a.nextDraftImageKey
+}
+
+func (a *App) syncDraftImageKeys() {
+	n := len(a.draftImages)
+	if n == 0 {
+		a.draftImageKeys = nil
+		return
+	}
+	if len(a.draftImageKeys) > n {
+		a.draftImageKeys = a.draftImageKeys[:n]
+		return
+	}
+	for len(a.draftImageKeys) < n {
+		a.draftImageKeys = append(a.draftImageKeys, a.nextDraftKey())
+	}
+}
+
 // installImageLoads puts decoded files into the composer under the
 // per-image and total limits. Rejected files each leave one toast; valid
 // ones become chips. It runs on the UI thread, where ChatImage.Source is
 // written.
 func (a *App) installImageLoads(loads []imageLoad) {
 	c := a.active()
+	a.syncDraftImageKeys()
 	total := totalImageBytes(a.draftImages)
 
 	for _, load := range loads {
@@ -144,6 +165,7 @@ func (a *App) installImageLoads(loads []imageLoad) {
 			Data:      load.data,
 			Source:    load.src,
 		})
+		a.draftImageKeys = append(a.draftImageKeys, a.nextDraftKey())
 		total += len(load.data)
 	}
 	if c != nil {
@@ -155,6 +177,7 @@ func (a *App) installImageLoads(loads []imageLoad) {
 // tests and by any future clipboard path. It applies the same limits.
 func (a *App) addDraftImages(images []ChatImage) {
 	c := a.active()
+	a.syncDraftImageKeys()
 	total := totalImageBytes(a.draftImages)
 	for _, img := range images {
 		if len(img.Data) > maxImageBytes {
@@ -166,6 +189,7 @@ func (a *App) addDraftImages(images []ChatImage) {
 			continue
 		}
 		a.draftImages = append(a.draftImages, img)
+		a.draftImageKeys = append(a.draftImageKeys, a.nextDraftKey())
 		total += len(img.Data)
 	}
 	if c != nil {
@@ -178,7 +202,9 @@ func (a *App) removeDraftImage(i int) {
 	if i < 0 || i >= len(a.draftImages) {
 		return
 	}
+	a.syncDraftImageKeys()
 	a.draftImages = append(a.draftImages[:i], a.draftImages[i+1:]...)
+	a.draftImageKeys = append(a.draftImageKeys[:i], a.draftImageKeys[i+1:]...)
 	if c := a.active(); c != nil {
 		c.images = a.draftImages
 	}
@@ -188,6 +214,7 @@ func (a *App) removeDraftImage(i int) {
 func (a *App) clearDraft(c *chatState) {
 	a.draft = ""
 	a.draftImages = nil
+	a.draftImageKeys = nil
 	if c != nil {
 		c.draft = ""
 		c.images = nil
@@ -199,28 +226,45 @@ func (a *App) draftImageView(c *ui.Context) {
 	if len(a.draftImages) == 0 {
 		return
 	}
-	ui.ScrollHorizontal(c).Padding(4, 4, 8, 4).Gap(8).Children(func() {
+	a.syncDraftImageKeys()
+	keys := make([]string, len(a.draftImageKeys))
+	for i, k := range a.draftImageKeys {
+		keys[i] = fmt.Sprintf("draft-img:%d", k)
+	}
+	stripTr := exitOnlyTransition(listRowExitTransition)
+	chipTr := a.listExitTransition(c, "draft-images:"+a.activeChatID, keys, chipExitTransition)
+	removeIdx := -1
+	ui.ScrollHorizontal(c.Key("draft-images:"+a.activeChatID)).Transition(stripTr).
+		Padding(4, 4, 8, 4).Gap(8).Children(func() {
 		for i := range a.draftImages {
-			a.draftImageChip(c, i)
+			if a.draftImageChip(c, i, keys[i], chipTr) {
+				removeIdx = i
+			}
 		}
 	})
+	if removeIdx >= 0 {
+		a.removeDraftImage(removeIdx)
+	}
 }
 
 // draftImageChip is one picture waiting in the composer. A decoded one
 // opens the same preview as a sent picture; the button beside it is the
 // separate way to drop the attachment.
-func (a *App) draftImageChip(c *ui.Context, i int) {
+func (a *App) draftImageChip(c *ui.Context, i int, key string, tr ui.ElementTransition) bool {
 	t := c.Theme()
 	img := &a.draftImages[i]
 	label := fmt.Sprintf("attachment %d %s", i+1, img.Name)
-	ui.Row(c).Gap(2).Padding(3).Radius(6).Background(t.Background).AlignItems(ui.Center).Children(func() {
+	removed := false
+	ui.Row(c).Key(key).Transition(tr).
+		Gap(2).Padding(3).Radius(6).Background(t.Background).AlignItems(ui.Center).Children(func() {
 		a.previewableImage(c, chatImageSourceOf(img), "image preview "+img.Name, func() {
 			a.imageThumb(c, img, imageChipPixels).Label(label).Tooltip(img.Name)
 		})
 		iconButton(c, iconEsc, "remove image "+label, img.Name, false, func() {
-			a.removeDraftImage(i)
+			removed = true
 		})
 	})
+	return removed
 }
 
 // chatImageSource resolves the picture one sent row draws. A draft row or a

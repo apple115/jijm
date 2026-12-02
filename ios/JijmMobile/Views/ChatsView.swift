@@ -304,7 +304,9 @@ struct ChatsView: View {
         ) { chat in
             Button("删除", role: .destructive) {
                 chatPendingDelete = nil
-                model.deleteChat(id: chat.id)
+                withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+                    _ = model.deleteChat(id: chat.id)
+                }
             }
             .accessibilityIdentifier("chats.delete.confirm")
             .accessibilityLabel("删除")
@@ -324,7 +326,9 @@ struct ChatsView: View {
         ) { chat in
             Button("清除", role: .destructive) {
                 chatPendingClear = nil
-                model.clearRetainedChat(id: chat.id)
+                withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+                    _ = model.clearRetainedChat(id: chat.id)
+                }
             }
             .accessibilityIdentifier("chats.clearLocal.confirm")
             .accessibilityLabel("清除本地副本")
@@ -341,6 +345,13 @@ struct ChatsView: View {
             pageList(page)
                 .accessibilityHidden(page.id != effectiveFilter.id)
         }
+    }
+
+    private var listMembershipKey: [String] {
+        model.chats.map { "\($0.id):\($0.archivedAt > 0)" }
+            + model.projectTerminals.keys.sorted().flatMap { pid in
+                (model.projectTerminals[pid] ?? []).map { "\(pid):\($0.address)" }
+            }
     }
 
     private func pageList(_ filter: ChatFilter) -> some View {
@@ -363,6 +374,7 @@ struct ChatsView: View {
                 }
             }
             .padding(.bottom, 10)
+            .animation(ListExitMotion.animation(reduceMotion: reduceMotion), value: listMembershipKey)
         }
         .refreshable {
             await model.refreshAllProjectTerminals(for: allProjectIDs)
@@ -384,6 +396,7 @@ struct ChatsView: View {
                 }
             }
             .padding(.bottom, 10)
+            .animation(ListExitMotion.animation(reduceMotion: reduceMotion), value: listMembershipKey)
             .jijmDismissKeyboardOnBlankTap()
         }
         .mask {
@@ -528,36 +541,39 @@ struct ChatsView: View {
         if !terms.isEmpty {
             VStack(spacing: 0) {
                 ForEach(terms) { term in
-                    NavigationLink(value: AppRoute.projectTerminal(projectID: group.id, address: term.address)) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.faint)
-                                .frame(width: 16)
+                    VStack(spacing: 0) {
+                        NavigationLink(value: AppRoute.projectTerminal(projectID: group.id, address: term.address)) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.faint)
+                                    .frame(width: 16)
 
-                            Circle()
-                                .fill(term.status == "exited" ? Theme.faint : Theme.ok)
-                                .frame(width: 6, height: 6)
+                                Circle()
+                                    .fill(term.status == "exited" ? Theme.faint : Theme.ok)
+                                    .frame(width: 6, height: 6)
 
-                            Text(term.name)
-                                .font(Theme.text(13.5, weight: .medium))
-                                .foregroundStyle(Theme.text)
-                                .lineLimit(1)
+                                Text(term.name)
+                                    .font(Theme.text(13.5, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
 
-                            Spacer(minLength: 8)
+                                Spacer(minLength: 8)
 
-                            Text(term.status == "exited" ? "已退出" : "终端")
-                                .font(Theme.mono(10.5))
-                                .foregroundStyle(Theme.faint)
+                                Text(term.status == "exited" ? "已退出" : "终端")
+                                    .font(Theme.mono(10.5))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                            .padding(.horizontal, 20)
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 20)
-                        .frame(height: 44)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chats.projectTerminal.\(group.id).\(term.address)")
+                        Hairline()
+                            .padding(.leading, 46)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chats.projectTerminal.\(group.id).\(term.address)")
-                    Hairline()
-                        .padding(.leading, 46)
+                    .transition(ListExitMotion.rowTransition(reduceMotion: reduceMotion))
                 }
             }
         }
@@ -1034,6 +1050,7 @@ struct ChatsView: View {
                 )
                 .anchorPreference(key: ChatRowBounds.self, value: .bounds) { [chat.id: $0] }
                 .padding(.horizontal, 16)
+                .transition(ListExitMotion.rowTransition(reduceMotion: reduceMotion))
             }
         }
     }
@@ -1337,7 +1354,9 @@ struct ChatsView: View {
             }
             Divider()
             previewAction(chat.archivedAt > 0 ? "恢复到首页" : "归档会话", icon: "archivebox") {
-                model.setChatArchived(id: chat.id, archived: chat.archivedAt == 0)
+                withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+                    model.setChatArchived(id: chat.id, archived: chat.archivedAt == 0)
+                }
             }
             Divider()
             previewAction("删除对话", icon: "trash", destructive: true) {

@@ -7,6 +7,7 @@ struct SketchPagesSheet: View {
     let store: SketchStore
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renameTarget: SketchPage?
     @State private var renameText = ""
     @State private var deleteTarget: SketchPage?
@@ -31,9 +32,11 @@ struct SketchPagesSheet: View {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
                         ForEach(store.pages) { page in
                             pageCell(page)
+                                .transition(ListExitMotion.cardTransition(reduceMotion: reduceMotion))
                         }
                     }
                     .padding(16)
+                    .animation(ListExitMotion.animation(reduceMotion: reduceMotion), value: store.pages.map(\.id))
                 }
             }
         }

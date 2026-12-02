@@ -87,6 +87,10 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.sending = c.sending
 	a.draft = c.draft
 	a.draftImages = c.images
+	if switched {
+		a.draftImageKeys = nil
+	}
+	a.syncDraftImageKeys()
 	a.sessionID = c.meta.SessionID
 	a.selectedProjectID = c.meta.ProjectID
 	a.chatList = c.list

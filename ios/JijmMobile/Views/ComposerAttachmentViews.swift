@@ -37,6 +37,7 @@ struct ComposerAttachButton: View {
 /// Ready thumbnails plus one quiet spinner per pick still being decoded. It
 /// scrolls horizontally so four 44 pt tiles never squeeze the text field.
 struct ComposerAttachmentStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let attachments: [ComposerImage.Attachment]
     let preparingCount: Int
     let error: String?
@@ -59,6 +60,7 @@ struct ComposerAttachmentStrip: View {
                             },
                             onRemove: { onRemove(attachment.id) }
                         )
+                        .transition(ListExitMotion.chipTransition(reduceMotion: reduceMotion))
                     }
 
                     ForEach(0..<preparingCount, id: \.self) { _ in

@@ -400,7 +400,10 @@ struct ChatView: View {
         .onPreferenceChange(ComposerChipFrameKey.self) { composerChipFrames = $0 }
         .alert("清除本地副本？", isPresented: $showClearRetainedAlert) {
             Button("清除", role: .destructive) {
-                if model.clearRetainedChat(id: chatID) {
+                let cleared = withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+                    model.clearRetainedChat(id: chatID)
+                }
+                if cleared {
                     dismiss()
                 }
             }
@@ -736,7 +739,10 @@ struct ChatView: View {
         .accessibilityIdentifier("chat.missing")
         .alert("删除对话", isPresented: $showDeleteMissingAlert) {
             Button("删除", role: .destructive) {
-                if model.deleteChat(id: chatID) {
+                let deleted = withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+                    model.deleteChat(id: chatID)
+                }
+                if deleted {
                     dismiss()
                 }
             }
@@ -1379,9 +1385,11 @@ struct ChatView: View {
 
     /// Drops one ready picture; an empty strip clears its inline note.
     private func removeAttachment(_ id: String) {
-        attachments.removeAll { $0.id == id }
-        if attachments.isEmpty {
-            attachmentError = nil
+        withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+            attachments.removeAll { $0.id == id }
+            if attachments.isEmpty {
+                attachmentError = nil
+            }
         }
     }
 
