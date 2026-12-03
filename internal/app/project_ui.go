@@ -410,7 +410,8 @@ func (a *App) projectSettingsRow(c *ui.Context, p Project, tr ui.ElementTransiti
 				a.openProjectRename(p)
 			}
 			m.Separator()
-			if m.Item("删除").Chosen() {
+			del := m.Item("删除").Icon(iconTrashMenu).Danger()
+			if del.Chosen() {
 				a.requestDeleteProject(p.ID)
 			}
 		})

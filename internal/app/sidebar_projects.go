@@ -432,7 +432,8 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 		}
 	}
 	m.Separator()
-	if m.Item("删除").Chosen() {
+	del := m.Item("删除").Icon(iconTrashMenu).Danger()
+	if del.Chosen() {
 		a.requestDeleteChat(chat.meta.ID)
 	}
 }

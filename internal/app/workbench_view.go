@@ -352,7 +352,8 @@ func (a *App) workbenchBotRow(c *ui.Context, projectID string, entry sidebarBotE
 		if m.Item("重命名 Bot…").Disabled(a.projectSaving).Chosen() {
 			a.openBotRename(projectID, bot.Key(), name)
 		}
-		delBot := m.Item("删除 Bot").Danger().Disabled(a.projectSaving || bot.Key() == normalizeChatRef(projectID))
+		m.Separator()
+		delBot := m.Item("删除 Bot").Icon(iconTrashMenu).Danger().Disabled(a.projectSaving || bot.Key() == normalizeChatRef(projectID))
 		if bot.Key() == normalizeChatRef(projectID) {
 			delBot.Tooltip("项目默认 Bot 不能删除")
 		}
@@ -842,7 +843,7 @@ func (a *App) workbenchChatPage(c *ui.Context) {
 				ui.Text(c, strconv.Itoa(len(chats))).Font("monospace").
 					FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).SingleLine()
 			})
-			ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 8).Label("workbench chat list scroll").
+			ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 8, 0, 8).Margin(0, 0, 6, 0).Label("workbench chat list scroll").
 				Children(func() {
 					if len(chats) == 0 {
 						ui.Text(c, "没有会话").FontSize(textSize(textInterface, 0)).
