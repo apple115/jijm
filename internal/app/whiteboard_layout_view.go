@@ -75,15 +75,15 @@ func whiteboardBody(c *ui.Context, layout *whiteboardLayout, content whiteboardC
 		whiteboardNarrowBody(c, layout, content)
 		return
 	}
-	if git, ok := layout.gitTool(); ok {
+	tools := layout.visibleTools()
+	if len(tools) == 1 && tools[0].Kind == whiteboardToolGit {
 		ui.Row(c).FillWidth().Grow(1).MinHeight(0).Padding(whiteboardBodyInset).
 			Gap(whiteboardCardGap).Children(func() {
 			whiteboardChatCard(c, layout, content, whiteboardGitChatWidth)
-			whiteboardToolCard(c, layout, git, content, true, true)
+			whiteboardToolCard(c, layout, tools[0], content, true, true)
 		})
 		return
 	}
-	tools := layout.visibleTools()
 	chatWidth := whiteboardChatCardWidth
 	if len(tools) > 0 {
 		width, _ := c.Size()
@@ -124,7 +124,7 @@ func whiteboardChatCard(c *ui.Context, layout *whiteboardLayout, content whitebo
 		Clip().Radius(whiteboardCardRadius).Background(raisedSurface(t)).
 		BorderWidth(0.5).BorderColor(t.Border).Children(func() {
 		whiteboardChatHeader(c, layout, content)
-		ui.Scroll(c).Label("whiteboard chat body").FillWidth().Grow(1).MinHeight(0).Children(func() {
+		ui.Column(c).Label("whiteboard chat body").FillWidth().Grow(1).MinHeight(0).Children(func() {
 			if content.Chat != nil {
 				content.Chat(c, layout.chatID())
 			}
@@ -173,7 +173,7 @@ func whiteboardToolCard(c *ui.Context, layout *whiteboardLayout, tool whiteboard
 	}
 	card.Children(func() {
 		whiteboardToolHeader(c, layout, tool, content)
-		ui.Scroll(c).Label("whiteboard tool body " + tool.key()).FillWidth().Grow(1).MinHeight(0).
+		ui.Column(c).Label("whiteboard tool body " + tool.key()).FillWidth().Grow(1).MinHeight(0).
 			Children(func() {
 				if content.Tool != nil {
 					content.Tool(c, tool)
@@ -189,10 +189,10 @@ func whiteboardToolHeader(c *ui.Context, layout *whiteboardLayout, tool whiteboa
 		Height(whiteboardCardHeaderHeight).Shrink(0).Padding(0, 14).Gap(8).
 		AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, whiteboardToolIcon(tool.Kind)).FontSize(13).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, tool.displayTitle()).FontSize(textSize(textInterface, 0.5)).FontWeight(600).
-			TextColor(t.Text).SingleLine().MaxWidth(200).Shrink(0)
-		ui.Text(c, "· "+tool.Target).Font("monospace").FontSize(textSize(textCode, -1.5)).
-			TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1).Tooltip(tool.Target)
+		ui.Text(c, tool.commandLabel()).Font("monospace").FontSize(textSize(textCode, 0.5)).
+			FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0).Tooltip(tool.headerTip())
+		ui.Text(c, "· "+tool.displayTarget()).Font("monospace").FontSize(textSize(textCode, -1.5)).
+			TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1).Tooltip(tool.headerTip())
 		if layout.narrow() {
 			whiteboardBackButton(c, "返回群聊", content.OnBack)
 		}

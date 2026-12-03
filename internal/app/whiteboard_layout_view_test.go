@@ -153,6 +153,58 @@ func TestWhiteboardLightToolsFitAtWideThreshold(t *testing.T) {
 	whiteboardNear(t, "tool right inset at threshold", 1000-(card.X+card.W), whiteboardBodyInset)
 }
 
+func TestWhiteboardNewestLightLayerCoversGit(t *testing.T) {
+	var layout whiteboardLayout
+	terminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1"}
+	git := whiteboardTool{Kind: whiteboardToolGit, Target: "repo-jijm"}
+	files := whiteboardTool{Kind: whiteboardToolFiles, Target: "/code/a.go"}
+	layout.openTool(terminal)
+	layout.openTool(git)
+	layout.openTool(files)
+	tt := whiteboardFrame(t, &layout, 1200, 800)
+
+	filesCard := whiteboardRect(t, tt, "whiteboard tool card "+files.key())
+	whiteboardNoRect(t, tt, "whiteboard tool card "+git.key())
+	whiteboardNoRect(t, tt, "whiteboard tool card "+terminal.key())
+	whiteboardNear(t, "file layer width", filesCard.W, whiteboardToolColumnWidth)
+
+	layout.escape()
+	tt.Frame()
+	gitCard := whiteboardRect(t, tt, "whiteboard tool card "+git.key())
+	whiteboardNoRect(t, tt, "whiteboard tool card "+files.key())
+	whiteboardNoRect(t, tt, "whiteboard tool card "+terminal.key())
+	whiteboardNear(t, "git layer width", gitCard.W, 1200-whiteboardGitChatWidth-2*whiteboardBodyInset-whiteboardCardGap)
+
+	layout.escape()
+	tt.Frame()
+	whiteboardRect(t, tt, "whiteboard tool card "+terminal.key())
+	whiteboardNoRect(t, tt, "whiteboard tool card "+git.key())
+	whiteboardNoRect(t, tt, "whiteboard tool card "+files.key())
+}
+
+func TestWhiteboardToolHeadersUseCompactCommandLabels(t *testing.T) {
+	var layout whiteboardLayout
+	terminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1"}
+	files := whiteboardTool{Kind: whiteboardToolFiles, Target: "/code/a.go"}
+	layout.openTool(terminal)
+	layout.openTool(files)
+	tt := whiteboardFrame(t, &layout, 1200, 800)
+	for _, want := range []string{"/term", "pty-1", "/files", "/code/a.go"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing compact label %q: %q", want, tt.Texts())
+		}
+	}
+
+	var gitLayout whiteboardLayout
+	gitLayout.openTool(whiteboardTool{Kind: whiteboardToolGit, Target: "repo-jijm"})
+	gitTT := whiteboardFrame(t, &gitLayout, 1200, 800)
+	for _, want := range []string{"/git-history", "repo-jijm"} {
+		if !gitTT.HasText(want) {
+			t.Fatalf("missing compact label %q: %q", want, gitTT.Texts())
+		}
+	}
+}
+
 func TestWhiteboardNarrowShowsOneSurfaceAtATime(t *testing.T) {
 	var layout whiteboardLayout
 	terminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1", Title: "zsh"}

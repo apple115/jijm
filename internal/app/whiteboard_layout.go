@@ -46,20 +46,32 @@ func (t whiteboardTool) isLight() bool {
 	return t.Kind == whiteboardToolTerminal || t.Kind == whiteboardToolFiles
 }
 
-func (t whiteboardTool) displayTitle() string {
+func (t whiteboardTool) commandLabel() string {
+	switch t.Kind {
+	case whiteboardToolGit:
+		return "/git-history"
+	case whiteboardToolTerminal:
+		return "/term"
+	case whiteboardToolFiles:
+		return "/files"
+	default:
+		return "/tool"
+	}
+}
+
+func (t whiteboardTool) displayTarget() string {
 	if t.Title != "" {
 		return t.Title
 	}
-	switch t.Kind {
-	case whiteboardToolGit:
-		return "Git"
-	case whiteboardToolTerminal:
-		return "终端"
-	case whiteboardToolFiles:
-		return "文件"
-	default:
-		return "工具"
+	return t.Target
+}
+
+func (t whiteboardTool) headerTip() string {
+	label := t.commandLabel()
+	if t.Title != "" {
+		return label + " · " + t.Title
 	}
+	return label + " · " + t.Target
 }
 
 type whiteboardEscape uint8
@@ -76,16 +88,20 @@ const (
 //
 //   - whiteboardView renders it and records the window width each frame.
 //   - /git-history, /term and /files resolve a target and call openTool with
-//     the stable identity (Kind, Target) and an optional Title.
+//     the stable identity (Kind, Target); Title is the human target shown
+//     after the command label.
 //   - Esc calls escape. While a terminal owns the keyboard, leave Esc to the
 //     PTY instead. The returned layer reports what closed.
 //   - /visit calls openVisit, which drops every temporary card and remembers
 //     the chat identity. Back controls call OnBack, which should call escape.
 //   - A card's close control calls OnCloseTool; close exactly that tool.
 //
-// Tool bodies keep their app state keyed by Target. Git suppresses light tools
-// but keeps their order, so closing Git restores the same cards. Below
-// whiteboardNarrowWidth only the most recently opened visible tool is shown.
+// Tool bodies keep their app state keyed by Target. The stack is ordered by
+// open recency: the newest light layer above Git is the only visible surface;
+// Esc reveals the next older light layer or Git, then the light tools below
+// it. Git opened after light tools suppresses them but keeps their order, so
+// closing Git restores the same cards. Without Git, light tools stay stacked.
+// Below whiteboardNarrowWidth only the most recent visible tool shows.
 //
 // whiteboardContent supplies the app-owned children: the top composer, the
 // chat/visit body and each tool body. Chat receives the visit chat ID, or ""
@@ -195,18 +211,33 @@ func (l *whiteboardLayout) gitTool() (whiteboardTool, bool) {
 }
 
 func (l *whiteboardLayout) visibleTools() []whiteboardTool {
-	if git, ok := l.gitTool(); ok {
-		return []whiteboardTool{git}
-	}
-	if l.narrow() {
-		for i := len(l.tools) - 1; i >= 0; i-- {
-			if l.tools[i].isLight() {
-				return []whiteboardTool{l.tools[i]}
-			}
+	gitAt := -1
+	for i := len(l.tools) - 1; i >= 0; i-- {
+		if l.tools[i].Kind == whiteboardToolGit {
+			gitAt = i
+			break
 		}
-		return nil
 	}
-	return append([]whiteboardTool(nil), l.tools...)
+	if gitAt < 0 {
+		if l.narrow() {
+			for i := len(l.tools) - 1; i >= 0; i-- {
+				if l.tools[i].isLight() {
+					return []whiteboardTool{l.tools[i]}
+				}
+			}
+			return nil
+		}
+		return append([]whiteboardTool(nil), l.tools...)
+	}
+	if gitAt == len(l.tools)-1 {
+		return []whiteboardTool{l.tools[gitAt]}
+	}
+	for i := len(l.tools) - 1; i > gitAt; i-- {
+		if l.tools[i].isLight() {
+			return []whiteboardTool{l.tools[i]}
+		}
+	}
+	return nil
 }
 
 func (l *whiteboardLayout) visibleTool() (whiteboardTool, bool) {

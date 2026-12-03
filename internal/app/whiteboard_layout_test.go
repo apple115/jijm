@@ -54,6 +54,65 @@ func TestWhiteboardLayoutEscPopsOneToolAtATime(t *testing.T) {
 	}
 }
 
+func TestWhiteboardLayoutEscRevealsGitThenOlderLightTool(t *testing.T) {
+	var layout whiteboardLayout
+	layout.resize(1200)
+	terminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1"}
+	git := whiteboardTool{Kind: whiteboardToolGit, Target: "repo-jijm"}
+	files := whiteboardTool{Kind: whiteboardToolFiles, Target: "/code/a.go"}
+	layout.openTool(terminal)
+	layout.openTool(git)
+	layout.openTool(files)
+
+	if got := whiteboardToolKeys(layout.visibleTools()); !slices.Equal(got, []string{files.key()}) {
+		t.Fatalf("visible after file open = %v, want files only", got)
+	}
+	if got := layout.escape(); got != whiteboardEscapeTool {
+		t.Fatalf("first escape = %v, want tool", got)
+	}
+	if got := whiteboardToolKeys(layout.visibleTools()); !slices.Equal(got, []string{git.key()}) {
+		t.Fatalf("visible after first escape = %v, want git", got)
+	}
+	if got := layout.escape(); got != whiteboardEscapeTool {
+		t.Fatalf("second escape = %v, want tool", got)
+	}
+	if got := whiteboardToolKeys(layout.visibleTools()); !slices.Equal(got, []string{terminal.key()}) {
+		t.Fatalf("visible after second escape = %v, want terminal", got)
+	}
+}
+
+func TestWhiteboardLayoutOnlyNewestLightAboveGit(t *testing.T) {
+	var layout whiteboardLayout
+	layout.resize(1200)
+	terminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1"}
+	git := whiteboardTool{Kind: whiteboardToolGit, Target: "repo-jijm"}
+	files := whiteboardTool{Kind: whiteboardToolFiles, Target: "/code/a.go"}
+	secondTerminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-2"}
+	for _, tool := range []whiteboardTool{terminal, git, files, secondTerminal} {
+		layout.openTool(tool)
+	}
+
+	steps := []struct {
+		want   []whiteboardTool
+		closed whiteboardTool
+	}{
+		{[]whiteboardTool{secondTerminal}, secondTerminal},
+		{[]whiteboardTool{files}, files},
+		{[]whiteboardTool{git}, git},
+	}
+	for i, step := range steps {
+		if got := whiteboardToolKeys(layout.visibleTools()); !slices.Equal(got, whiteboardToolKeys(step.want)) {
+			t.Fatalf("step %d visible = %v, want %v", i, got, whiteboardToolKeys(step.want))
+		}
+		if got := layout.escape(); got != whiteboardEscapeTool {
+			t.Fatalf("step %d escape = %v", i, got)
+		}
+	}
+	if got := whiteboardToolKeys(layout.openTools()); !slices.Equal(got, []string{terminal.key()}) {
+		t.Fatalf("remaining tools = %v", got)
+	}
+}
+
 func TestWhiteboardLayoutNarrowKeepsLastOpenedTool(t *testing.T) {
 	var layout whiteboardLayout
 	layout.resize(1200)
