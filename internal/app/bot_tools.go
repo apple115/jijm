@@ -581,6 +581,7 @@ func (a *App) botToolChatNewImages(scope botToolScope, raw json.RawMessage, imag
 	} else {
 		a.sendTurnFor(c, args.Brief, images, "")
 	}
+	a.noteMainGroupWorkChat(scope.BotChatID, c.meta.ID, c.meta.Title)
 	return botToolChatNewResult{
 		ChatID:      c.meta.ID,
 		Title:       c.meta.Title,

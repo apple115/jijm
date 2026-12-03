@@ -204,6 +204,8 @@ func (a *App) workbenchRailFooter(c *ui.Context) {
 func (a *App) workbenchRailNav(c *ui.Context) {
 	project, hasProject := a.selectedProject()
 	a.workbenchBotRailSection(c, project, hasProject)
+	a.workbenchRailRow(c, "rail group", iconGroup, "主群组", len(a.group.items),
+		a.workbenchPage == pageGroup, false, false, func() { a.setWorkbenchPage(pageGroup) })
 	a.workbenchRailRow(c, "rail chat", iconChat, "Chat", len(a.workbenchChats()),
 		a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
 	if hasProject {
@@ -692,6 +694,8 @@ func (a *App) workbenchPageView(c *ui.Context) {
 	switch a.workbenchPage {
 	case pageBot:
 		a.workbenchBotPage(c)
+	case pageGroup:
+		a.workbenchGroupPage(c)
 	case pageGit:
 		a.workbenchGitPage(c)
 	case pageGitHub:

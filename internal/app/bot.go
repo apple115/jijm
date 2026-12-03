@@ -411,6 +411,9 @@ func (a *App) ensureProjectBotChats() {
 		return
 	}
 	go a.recoverProjectBotRuntimes(refs)
+	// The main group's recovered outbox needs the same project and bot-chat
+	// state this pass just ensured.
+	a.pumpMainGroup()
 }
 
 // recoverProjectBotRuntimes opens each bot's runtime once. Opening runs the

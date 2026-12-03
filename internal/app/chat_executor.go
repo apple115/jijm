@@ -141,6 +141,12 @@ func (a *App) onRemoteChatDeleted(chatID string) {
 // the open-time call scans every locally bound chat; a chat document scans
 // just that chat.
 func (a *App) onLocalDocumentChanged(docID string) {
+	if docID != "" {
+		if chatID, ok := syncChatID(docID); ok && isMainGroupChatID(chatID) {
+			a.submit(func() { a.onMainGroupDocumentChanged() })
+			return
+		}
+	}
 	a.submit(func() {
 		if a.localDocs == nil || a.stopping {
 			return
@@ -394,6 +400,7 @@ func (a *App) settleChatExecTurn(c *chatState, turn *chatExecTurn, state, errTex
 		return
 	}
 	a.chatExec.Settle(c.meta.ID, turn, state, errText)
+	a.projectMainGroupTurn(c, turn, state, errText)
 }
 
 // writeChatExec persists one executor-owned state and records it so a stale

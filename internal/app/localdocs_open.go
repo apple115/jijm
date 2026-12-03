@@ -131,6 +131,9 @@ func (a *App) installLocalDocuments(opened localDocumentsOpen) error {
 		a.installChatExecutorAtStart(service, nil)
 		go a.scanStartupChatExec(service)
 	}
+	// The main group is one document per workspace. On the host it owns
+	// dispatch; on the GUI it is a read/write replica of the same feed.
+	a.startMainGroup(service)
 	service.SweepOrphanBlobsAsync(blobOrphanGrace, func(err error) {
 		a.submit(func() {
 			if !a.stopping {

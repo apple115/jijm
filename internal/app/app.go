@@ -338,6 +338,9 @@ type App struct {
 	// transient state (bot_board_view.go, bot_goals_view.go,
 	// bot_memory_view.go). UI thread only.
 	botSurface botSurfaceState
+	// group is the main group page's feed projection and composer
+	// (maingroup.go, maingroup_view.go). UI thread only.
+	group mainGroupUIState
 
 	// chats is the tab list. Only the active chat is mirrored into the
 	// legacy chat/orch fields above; a background chat keeps its runtime

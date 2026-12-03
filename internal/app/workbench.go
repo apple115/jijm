@@ -60,6 +60,7 @@ type workbenchPage uint8
 const (
 	pageChat workbenchPage = iota
 	pageBot
+	pageGroup
 	pageGit
 	pageGitHub
 	pageTerminal
@@ -92,6 +93,8 @@ func (a *App) setWorkbenchPage(p workbenchPage) {
 		a.ensureWorkbenchChat()
 	case pageBot:
 		a.ensureWorkbenchBot()
+	case pageGroup:
+		a.ensureMainGroupLoaded()
 	case pageGitHub:
 		a.ensureGitHubLoaded()
 	case pageFiles:
@@ -178,5 +181,6 @@ func (a *App) registerWorkbenchShortcuts(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.Key3, func() { a.setWorkbenchPage(pageGit) })
 	c.OnWindowShortcut(ui.Cmd, ui.Key4, func() { a.setWorkbenchPage(pageTerminal) })
 	c.OnWindowShortcut(ui.Cmd, ui.Key5, func() { a.setWorkbenchPage(pageFiles) })
+	c.OnWindowShortcut(ui.Cmd, ui.Key6, func() { a.setWorkbenchPage(pageGroup) })
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleSidebar)
 }

@@ -29,6 +29,12 @@ func (s *Service) execUserItemLocked(item *doc.Item) bool {
 // host id is a legacy row created before host binding existed and belongs to
 // the local host (spec 7.6/8.4).
 func (s *Service) chatExecBoundLocked(chatID string) bool {
+	if IsMainGroupChatID(chatID) {
+		// The main group feed is a document of messages, never a chat. Its
+		// user rows must not reach the executor even when the workspace row is
+		// missing and the startup scan would otherwise adopt the document.
+		return false
+	}
 	meta := s.workspace.Chats[chatID]
 	if meta == nil || meta.Deleted {
 		return false
@@ -42,6 +48,9 @@ func (s *Service) chatExecBoundLocked(chatID string) bool {
 // after the document, so a crash in between leaves an orphan doc only this
 // device could have been running.
 func (s *Service) chatExecRecoverableLocked(chatID string) bool {
+	if IsMainGroupChatID(chatID) {
+		return false
+	}
 	meta := s.workspace.Chats[chatID]
 	if meta == nil {
 		return true
@@ -215,7 +224,7 @@ func (s *Service) ExecChatIDs() []string {
 	}
 	out := make([]string, 0, len(s.workspace.Chats))
 	for id, meta := range s.workspace.Chats {
-		if meta == nil || meta.Deleted {
+		if meta == nil || meta.Deleted || IsMainGroupChatID(id) {
 			continue
 		}
 		if meta.HostID != "" && meta.HostID != s.deviceID {
@@ -241,6 +250,11 @@ func (s *Service) StartupChatExecScan() ([]string, error) {
 	var unreadable []string
 	var firstErr error
 	for _, chatID := range chatIDs {
+		if IsMainGroupChatID(chatID) {
+			// A feed document has no workspace row by design; it must not be
+			// recovered as an orphan chat and executed.
+			continue
+		}
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
