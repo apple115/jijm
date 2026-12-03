@@ -10,6 +10,7 @@ import (
 
 	"jijm/internal/host"
 	"jijm/internal/maingroup"
+	"jijm/internal/remote"
 )
 
 func whiteboardTestApp(t *testing.T) *App {
@@ -35,7 +36,8 @@ func whiteboardTestApp(t *testing.T) *App {
 	}
 	a.selectedProjectID = "p1"
 	a.whiteboard.projectID = "p1"
-	a.group.loaded = true
+	a.group.projectID = "p1"
+	a.group.loaded = map[string]bool{"p1": true}
 	a.active().meta.ProjectID = "p1"
 	a.execOverride = &fakeExecClient{}
 	a.files.rpc = whiteboardTestFilesRPC{}
@@ -47,6 +49,37 @@ func whiteboardTestFrame(t *testing.T, a *App, width, height int) *ui.Tester {
 	tt := ui.NewTester(a.View, width, height)
 	tt.Frame()
 	return tt
+}
+
+// installWhiteboardFeed installs one project's host-backed feed, the same
+// shape the host process owns, so the whiteboard never relies on a
+// workspace-wide list in tests either.
+func installWhiteboardFeed(t *testing.T, a *App, projectID string, items []maingroup.Item) *maingroup.Service {
+	t.Helper()
+	store := newAppGroupStore()
+	for _, item := range items {
+		if err := store.Append(nil, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc, err := maingroup.Open(maingroup.Config{
+		WorkspaceID: "ws", ProjectID: projectID, DeviceID: "dev",
+		Store: store, Dispatch: false,
+		Async: func(fn func()) { fn() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.group.services == nil {
+		a.group.services = make(map[string]*maingroup.Service)
+	}
+	a.group.services[projectID] = svc
+	if a.whiteboardProjectID() == projectID {
+		a.group.projectID = projectID
+		a.group.svc = svc
+		a.group.items = svc.Items()
+	}
+	return svc
 }
 
 func wbTestRect(t *testing.T, tt *ui.Tester, label string) ui.Rect {
@@ -134,7 +167,7 @@ func TestWhiteboardStartsOnOneProjectCard(t *testing.T) {
 			items[i].ChatID = aChat.meta.ID
 		}
 	}
-	a.group.items = items
+	installWhiteboardFeed(t, a, "p1", items[:2])
 	tt := whiteboardTestFrame(t, a, 1200, 800)
 
 	for _, label := range []string{
@@ -157,7 +190,7 @@ func TestWhiteboardStartsOnOneProjectCard(t *testing.T) {
 		t.Fatalf("project history missing: %q", tt.Texts())
 	}
 	if tt.HasText("项目 B 的消息") || tt.HasText("无来源的旧消息") {
-		t.Fatalf("another project's or unscoped row leaked: %q", tt.Texts())
+		t.Fatalf("another project's row leaked: %q", tt.Texts())
 	}
 
 	chat := wbTestRect(t, tt, "whiteboard chat card")
@@ -172,7 +205,7 @@ func TestWhiteboardStartsOnOneProjectCard(t *testing.T) {
 		t.Fatalf("composer %+v overlaps the card %+v", slot, chat)
 	}
 
-	a.group.items = nil
+	installWhiteboardFeed(t, a, "p1", nil)
 	tt.Frame()
 	if !tt.HasText("还没有消息。输入内容，或 @Bot 开始。") {
 		t.Fatalf("empty project state missing: %q", tt.Texts())
@@ -232,12 +265,15 @@ func TestWhiteboardCommandDiscoveryAndTypedPaths(t *testing.T) {
 		t.Fatalf("command palette missing: %q", tt.Texts())
 	}
 	for _, want := range []string{
-		"/create-bot [名称]", "/visit [任务、对话 ID 或 Bot]", "/git-history",
-		"/term", "/files <路径>[:行号]",
+		"打开任务", "文件", "Git 历史", "终端", "切换项目", "命令帮助",
+		"/visit [任务、对话 ID 或 Bot]", "/files <路径>[:行号]", "/git-history",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing command %q: %q", want, tt.Texts())
 		}
+	}
+	if tt.HasText("/create-bot [名称]") {
+		t.Fatalf("bare palette is not the small context list: %q", tt.Texts())
 	}
 
 	tt.Type("git")
@@ -501,21 +537,29 @@ func TestWhiteboardVisitAmbiguityKeepsDraft(t *testing.T) {
 
 func TestWhiteboardProjectScrollIsSeparate(t *testing.T) {
 	a := whiteboardTestApp(t)
-	svc, _ := appTestGroupService(t, false, nil)
 	p1 := maingroup.Target{ProjectID: "p1", BotID: "p1", BotName: "jijm-host", ProjectName: "jijm"}
 	p2 := maingroup.Target{ProjectID: "p2", BotID: "p2", BotName: "wechat-bot", ProjectName: "wechat"}
+	var itemsP1, itemsP2 []maingroup.Item
 	for i := 0; i < 24; i++ {
-		svc.SubmitID("a"+string(rune('a'+i)), "A 消息 "+string(rune('a'+i)), &p1)
-		svc.SubmitID("b"+string(rune('a'+i)), "B 消息 "+string(rune('a'+i)), &p2)
+		itemsP1 = append(itemsP1, maingroup.Item{
+			ID: "a" + string(rune('a'+i)), Kind: maingroup.ItemKindUser,
+			Text: "A 消息 " + string(rune('a'+i)), Target: p1,
+			Time: time.Unix(int64(1000+i), 0),
+		})
+		itemsP2 = append(itemsP2, maingroup.Item{
+			ID: "b" + string(rune('a'+i)), Kind: maingroup.ItemKindUser,
+			Text: "B 消息 " + string(rune('a'+i)), Target: p2,
+			Time: time.Unix(int64(1000+i), 0),
+		})
 	}
-	a.group.svc = svc
-	a.group.items = svc.Items()
+	installWhiteboardFeed(t, a, "p1", itemsP1)
+	installWhiteboardFeed(t, a, "p2", itemsP2)
 	tt := whiteboardTestFrame(t, a, 900, 700)
 
 	wbState(a).draft = "A 最新"
 	a.sendWhiteboardMainGroup()
 	tt.Frame()
-	items := svc.Items()
+	items := a.mainGroupItemsFor("p1")
 	newest := ""
 	for _, item := range items {
 		if item.Text == "A 最新" {
@@ -551,11 +595,11 @@ func TestWhiteboardSourceLinkOpensVisitLayer(t *testing.T) {
 	b.meta.Role = ChatRoleWork
 	b.items = []ChatItem{{ID: "b1", Kind: ChatAssistant, Text: "整理好了"}}
 	a.chats = append(a.chats, b)
-	a.group.items = []maingroup.Item{{
+	installWhiteboardFeed(t, a, "p1", []maingroup.Item{{
 		ID: "reply-m1", Kind: maingroup.ItemKindReply, Text: "正在整理。",
 		ReplyTo: "m1", ChatID: b.meta.ID, ChatTitle: "发布说明", RowID: "row-1",
 		State: maingroup.StateDone,
-	}}
+	}})
 	tt := whiteboardTestFrame(t, a, 1200, 800)
 	if err := tt.Click("group open chat " + b.meta.ID); err != nil {
 		t.Fatalf("source link click: %v; texts %q", err, tt.Texts())
@@ -578,6 +622,7 @@ func TestWhiteboardMainGroupDraftAndScrollSurviveTools(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	a.group.services["p1"] = svc
 	a.group.svc = svc
 	a.group.items = svc.Items()
 	tt := whiteboardTestFrame(t, a, 900, 700)
@@ -836,6 +881,7 @@ func TestWhiteboardCreateBotUsesScopedProject(t *testing.T) {
 func TestWhiteboardMainGroupSendIsProjectQualified(t *testing.T) {
 	a := whiteboardTestApp(t)
 	svc, _ := appTestGroupService(t, false, nil)
+	a.group.services["p1"] = svc
 	a.group.svc = svc
 	a.group.items = svc.Items()
 	tt := whiteboardTestFrame(t, a, 1200, 800)
@@ -864,28 +910,22 @@ func TestWhiteboardMainGroupSendIsProjectQualified(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("plain send items = %+v", items)
 	}
-	found := false
-	for _, assoc := range items[1].Associations {
-		if assoc.Kind == whiteboardProjectScopeKind && assoc.ChatID == "p1" {
-			found = true
-		}
+	if items[1].Target.Valid() || items[1].Text != "普通消息" {
+		t.Fatalf("plain message gained authority: %+v", items[1])
 	}
-	if !found {
-		t.Fatalf("plain message has no project scope: %+v", items[1].Associations)
+	if svc.ProjectID() != "p1" {
+		t.Fatalf("service project = %q", svc.ProjectID())
 	}
 }
 
 func TestWhiteboardProjectFeedAndToolsAreIsolated(t *testing.T) {
 	a := whiteboardTestApp(t)
 	items := whiteboardGroupItems()
-	items = append(items, maingroup.Item{
-		ID: "m4", Kind: maingroup.ItemKindUser, Text: "带项目关联的普通消息",
-		Associations: []maingroup.Association{{ChatID: "p1", Kind: whiteboardProjectScopeKind}},
-	})
-	a.group.items = items
+	installWhiteboardFeed(t, a, "p1", items[:2])
+	installWhiteboardFeed(t, a, "p2", items[2:3])
 	tt := whiteboardTestFrame(t, a, 1200, 800)
-	if !tt.HasText("带项目关联的普通消息") {
-		t.Fatalf("project-scoped plain message missing: %q", tt.Texts())
+	if !tt.HasText("@jijm-host 把发布说明写一下") {
+		t.Fatalf("project one message missing: %q", tt.Texts())
 	}
 	if tt.HasText("项目 B 的消息") {
 		t.Fatalf("project B leaked into p1: %q", tt.Texts())
@@ -1021,14 +1061,14 @@ func TestWhiteboardSourceLinkSwitchesProjectFirst(t *testing.T) {
 	a := whiteboardTestApp(t)
 	_, bChat := whiteboardProjectChats(a)
 	wbState(a).draft = "A 草稿"
-	a.group.items = []maingroup.Item{
+	installWhiteboardFeed(t, a, "p1", []maingroup.Item{
 		{ID: "m-x", Kind: maingroup.ItemKindUser, Text: "项目 B 的任务",
 			Target: maingroup.Target{ProjectID: "p1", BotID: "p1", BotName: "jijm-host", ProjectName: "jijm"},
 			State:  maingroup.StateRunning},
 		{ID: "reply-x", Kind: maingroup.ItemKindReply, Text: "项目 B 的结果",
 			ReplyTo: "m-x", ChatID: bChat.meta.ID, ChatTitle: "发布说明", RowID: "row-b",
 			State: maingroup.StateDone},
-	}
+	})
 	tt := whiteboardTestFrame(t, a, 1200, 800)
 	if err := tt.Click("group open chat " + bChat.meta.ID); err != nil {
 		t.Fatalf("source link click: %v; texts %q", err, tt.Texts())
@@ -1109,6 +1149,354 @@ func TestWhiteboardProjectChipSwitchesProject(t *testing.T) {
 	}
 	if !tt.HasText("wechat") {
 		t.Fatalf("chip did not update: %q", tt.Texts())
+	}
+}
+
+// whiteboardGUIFixture makes the app the desktop replica: every feed read
+// and acceptance goes through the host RPC seam, never an in-process service.
+func whiteboardGUIFixture(t *testing.T, a *App) (*fakeMainGroupRPC, *guiGroupQueue) {
+	t.Helper()
+	a.guiClient = true
+	queue := &guiGroupQueue{}
+	a.post = queue.post
+	rpc := newFakeMainGroupRPC()
+	a.groupRPC = rpc.Call
+	a.group.projectID = "p1"
+	a.group.loaded["p1"] = true
+	return rpc, queue
+}
+
+func TestWhiteboardGUIFeedUsesPerProjectHostSnapshots(t *testing.T) {
+	a := whiteboardTestApp(t)
+	rpc, queue := whiteboardGUIFixture(t, a)
+	rpc.mu.Lock()
+	rpc.snapshots = map[string]remote.MainGroupSnapshotResult{
+		"p1": {ProjectID: "p1", Entries: []remote.MainGroupEntry{{
+			ID: "m1", CreatedMS: 1000, Kind: "user", Text: "项目一的消息",
+			ProjectID: "p1", BotID: "p1", BotName: "jijm-host", State: maingroup.StateDone,
+		}}},
+		"p2": {ProjectID: "p2", Entries: []remote.MainGroupEntry{{
+			ID: "m2", CreatedMS: 2000, Kind: "user", Text: "项目二的消息",
+			ProjectID: "p2", BotID: "p2", BotName: "wechat-bot", State: maingroup.StateDone,
+		}}},
+	}
+	rpc.mu.Unlock()
+
+	a.refreshMainGroupRemote(true)
+	waitGroupPredicate(t, queue, func() bool { return len(a.mainGroupItemsFor("p1")) == 1 })
+	tt := whiteboardTestFrame(t, a, 1200, 800)
+	if !tt.HasText("项目一的消息") || tt.HasText("项目二的消息") {
+		t.Fatalf("p1 feed = %q", tt.Texts())
+	}
+
+	if !a.switchWhiteboardProject("p2") {
+		t.Fatal("switch to p2 failed")
+	}
+	waitGroupPredicate(t, queue, func() bool { return len(a.mainGroupItemsFor("p2")) == 1 })
+	tt.Frame()
+	if !tt.HasText("项目二的消息") || tt.HasText("项目一的消息") {
+		t.Fatalf("p2 feed = %q", tt.Texts())
+	}
+
+	rpc.mu.Lock()
+	calls := append([]string(nil), rpc.snapCalls...)
+	rpc.mu.Unlock()
+	for _, call := range calls {
+		if call == "" {
+			t.Fatalf("a snapshot was requested without a project key: %v", calls)
+		}
+	}
+}
+
+func TestWhiteboardGUITwoRapidSendsWhileTheFirstIsBlocked(t *testing.T) {
+	a := whiteboardTestApp(t)
+	rpc, queue := whiteboardGUIFixture(t, a)
+	gate := make(chan struct{})
+	rpc.mu.Lock()
+	rpc.sendGate = gate
+	rpc.snapshot = remote.MainGroupSnapshotResult{ProjectID: "p1"}
+	rpc.mu.Unlock()
+
+	state := wbState(a)
+	state.draft = "第一条"
+	a.sendWhiteboardMainGroup()
+	if state.draft != "" {
+		t.Fatalf("first draft not cleared: %q", state.draft)
+	}
+	state.draft = "第二条"
+	a.sendWhiteboardMainGroup()
+	if state.draft != "" {
+		t.Fatalf("second draft not cleared: %q", state.draft)
+	}
+
+	var sent []remote.MainGroupSendParams
+	for len(sent) < 2 {
+		select {
+		case params := <-rpc.sent:
+			sent = append(sent, params)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("only %d sends reached the host while the first was blocked", len(sent))
+		}
+	}
+	byText := make(map[string]remote.MainGroupSendParams)
+	for _, params := range sent {
+		byText[params.Text] = params
+	}
+	first, okFirst := byText["第一条"]
+	second, okSecond := byText["第二条"]
+	if !okFirst || !okSecond || first.ID == second.ID {
+		t.Fatalf("rapid sends = %+v", sent)
+	}
+	for _, params := range sent {
+		if params.ProjectID != "p1" {
+			t.Fatalf("send left its project: %+v", params)
+		}
+	}
+
+	close(gate)
+	waitGroupPredicate(t, queue, func() bool {
+		pending := a.group.pending["p1"]
+		return len(pending) == 2 && pending[0].State == maingroup.StateQueued &&
+			pending[1].State == maingroup.StateQueued
+	})
+}
+
+func TestWhiteboardProjectKeyOutranksABackgroundChatSelection(t *testing.T) {
+	a := whiteboardTestApp(t)
+	rpc, queue := whiteboardGUIFixture(t, a)
+	rpc.mu.Lock()
+	rpc.snapshot = remote.MainGroupSnapshotResult{ProjectID: "p1", Entries: []remote.MainGroupEntry{{
+		ID: "m1", CreatedMS: 1000, Kind: "user", Text: "白板仍在项目一",
+		ProjectID: "p1", BotID: "p1", BotName: "jijm-host",
+	}}}
+	rpc.mu.Unlock()
+	a.refreshMainGroupRemote(true)
+	waitGroupPredicate(t, queue, func() bool { return len(a.mainGroupItemsFor("p1")) == 1 })
+
+	// A background chat from another project moves the legacy selection, but
+	// the whiteboard's own key must keep the view, the target and the RPC on
+	// project one.
+	a.selectedProjectID = "p2"
+	state := wbState(a)
+	state.draft = "只发给项目一"
+	a.sendWhiteboardMainGroup()
+	select {
+	case params := <-rpc.sent:
+		if params.ProjectID != "p1" {
+			t.Fatalf("send followed the background selection: %+v", params)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("send never reached the host")
+	}
+	tt := whiteboardTestFrame(t, a, 1200, 800)
+	if !tt.HasText("白板仍在项目一") {
+		t.Fatalf("background selection moved the feed: %q", tt.Texts())
+	}
+}
+
+func TestWhiteboardGUIExplainsAnOlderHost(t *testing.T) {
+	a := whiteboardTestApp(t)
+	rpc, queue := whiteboardGUIFixture(t, a)
+	rpc.mu.Lock()
+	rpc.snapErr = &remote.ProtocolError{Code: "unsupported", Message: "main-group.snapshot"}
+	rpc.mu.Unlock()
+	a.refreshMainGroupRemote(true)
+	waitGroupPredicate(t, queue, func() bool { return a.group.err != "" })
+	tt := whiteboardTestFrame(t, a, 1200, 800)
+	if !tt.HasText("本机 host 版本过旧，不支持项目主群组；请更新 host 后重试") {
+		t.Fatalf("older-host reason missing: %q", tt.Texts())
+	}
+}
+
+func TestWhiteboardGUIMemoryOutcomeIsVisible(t *testing.T) {
+	a := whiteboardTestApp(t)
+	rpc, queue := whiteboardGUIFixture(t, a)
+	rpc.mu.Lock()
+	rpc.snapshot = remote.MainGroupSnapshotResult{ProjectID: "p1", Entries: []remote.MainGroupEntry{{
+		ID: "m1", CreatedMS: 1000, Kind: "user", Text: "记住这条",
+		ProjectID: "p1", BotID: "p1", BotName: "jijm-host",
+		MemoryScope: "project", MemoryState: maingroup.MemoryFailed,
+		MemoryError: "该 Bot 不能写入这个范围的记忆",
+	}}}
+	rpc.mu.Unlock()
+	a.refreshMainGroupRemote(true)
+	waitGroupPredicate(t, queue, func() bool { return len(a.mainGroupItemsFor("p1")) == 1 })
+	tt := whiteboardTestFrame(t, a, 1200, 800)
+	if !tt.HasText("记忆：Bot 私有 · 写入失败 · 该 Bot 不能写入这个范围的记忆") {
+		t.Fatalf("failed memory missing: %q", tt.Texts())
+	}
+
+	rpc.mu.Lock()
+	rpc.snapshot = remote.MainGroupSnapshotResult{ProjectID: "p1", Entries: []remote.MainGroupEntry{{
+		ID: "m1", CreatedMS: 1000, Kind: "user", Text: "记住这条",
+		ProjectID: "p1", BotID: "p1", BotName: "jijm-host",
+		MemoryScope: "project", MemoryState: maingroup.MemoryCommitted,
+	}}}
+	rpc.mu.Unlock()
+	a.refreshMainGroupRemote(true)
+	waitGroupPredicate(t, queue, func() bool {
+		items := a.mainGroupItemsFor("p1")
+		return len(items) == 1 && items[0].MemoryState == maingroup.MemoryCommitted
+	})
+	tt.Frame()
+	if !tt.HasText("记忆：Bot 私有 · 已写入") {
+		t.Fatalf("committed memory missing: %q", tt.Texts())
+	}
+}
+
+func TestWhiteboardCommandAliasesAndRealizableRoutes(t *testing.T) {
+	cases := map[string]string{
+		"/g": "git-history", "/git": "git-history", "/history": "git-history",
+		"/v": "visit", "/task": "visit", "/f": "files", "/file": "files",
+		"/t": "term", "/shell": "term", "/p": "project", "/proj": "project",
+		"/h": "home", "/main": "home", "/?": "help", "/bot": "create-bot",
+	}
+	for draft, want := range cases {
+		name, _, ok := parseWhiteboardCommand(draft)
+		if !ok || name != want {
+			t.Fatalf("%s resolved to %q, ok=%v, want %q", draft, name, ok, want)
+		}
+	}
+
+	a := whiteboardTestApp(t)
+	installWhiteboardFeed(t, a, "p1", nil)
+	installWhiteboardFeed(t, a, "p2", nil)
+	a.setWhiteboardDraft("/project p2")
+	a.submitWhiteboardDraft()
+	if a.whiteboardProjectID() != "p2" {
+		t.Fatalf("/project did not switch: %q", a.whiteboardProjectID())
+	}
+	if a.whiteboardDraftValue() != "" {
+		t.Fatalf("/project left its command in the draft: %q", a.whiteboardDraftValue())
+	}
+
+	a.setWhiteboardDraft("/help")
+	a.submitWhiteboardDraft()
+	if !a.whiteboard.palette.open || a.whiteboard.palette.mode != whiteboardPaletteHelp {
+		t.Fatalf("/help palette = %+v", a.whiteboard.palette)
+	}
+	if len(a.whiteboard.palette.rows) != len(whiteboardCommandSpecs) {
+		t.Fatalf("/help rows = %d", len(a.whiteboard.palette.rows))
+	}
+	tt := whiteboardTestFrame(t, a, 1200, 800)
+	for _, want := range []string{"创建 Bot", "打开任务", "Git 历史", "终端", "文件", "切换项目", "回到主群", "命令帮助"} {
+		if !tt.HasText(want) {
+			t.Fatalf("/help missing %q: %q", want, tt.Texts())
+		}
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	a.setWhiteboardDraft("/home")
+	if !a.runWhiteboardCommand("home", "") {
+		t.Fatal("/home failed")
+	}
+	if a.whiteboardProject().layout.inVisit() || len(a.whiteboardProject().layout.openTools()) != 0 {
+		t.Fatalf("/home left a layer open: %+v", a.whiteboardProject().layout.openTools())
+	}
+}
+
+func TestWhiteboardDrilldownKeysAndPinnedTargets(t *testing.T) {
+	a := whiteboardTestApp(t)
+	aChat, _ := whiteboardProjectChats(a)
+	installWhiteboardFeed(t, a, "p1", nil)
+
+	a.setWhiteboardDraft("/visit ")
+	tt := whiteboardTestFrame(t, a, 1200, 800)
+	if !a.whiteboard.palette.open || a.whiteboard.palette.mode != whiteboardPaletteVisits {
+		t.Fatalf("visit drilldown = %+v", a.whiteboard.palette)
+	}
+	found := false
+	for _, candidate := range a.whiteboard.palette.visits {
+		if candidate.chatID == aChat.meta.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("visit drilldown omitted the project chat: %+v", a.whiteboard.palette.visits)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.whiteboard.palette.open || a.whiteboardDraftValue() != "/visit " {
+		t.Fatalf("dismissed drilldown: open=%v draft=%q", a.whiteboard.palette.open, a.whiteboardDraftValue())
+	}
+
+	files := &whiteboardTestFiles{reads: map[string]host.FilesReadResult{
+		"dir/a.go": {Text: "one\n"},
+	}}
+	target, ok := whiteboardFilesTargetFromInput(files, host.ProjectRef{ProjectID: "p1", Cwd: "/repo-a"}, "local", "/repo-a", "dir/a.go")
+	if !ok {
+		t.Fatal("files target failed")
+	}
+	state := wbState(a)
+	tool, ok := state.tools.openFiles(target)
+	if !ok {
+		t.Fatal("open files failed")
+	}
+	state.layout.openTool(tool)
+	if !a.switchWhiteboardProject("p2") {
+		t.Fatal("switch failed")
+	}
+	if entry := state.tools.files[tool.Target]; entry == nil || entry.target.ProjectID != "p1" ||
+		entry.target.Root != "/repo-a" {
+		t.Fatalf("pinned files target moved: %+v", entry)
+	}
+}
+
+func TestWhiteboardFileDrilldownReadsThroughCapturedHost(t *testing.T) {
+	a := whiteboardTestApp(t)
+	queue := &guiGroupQueue{}
+	a.post = queue.post
+	files := &whiteboardListingFiles{entries: map[string][]host.FileEntry{
+		"":        {{Name: "dir", Path: "dir", Dir: true}},
+		"dir":     {{Name: "a.go", Path: "dir/a.go"}},
+		"dir/sub": {},
+	}}
+	a.whiteboard.palette = whiteboardPaletteState{
+		open: true, mode: whiteboardPaletteFiles, filesHost: files,
+		filesRef: host.ProjectRef{ProjectID: "p1", Cwd: "/repo-a"},
+	}
+	a.startWhiteboardFileList("dir/a")
+	waitGroupPredicate(t, queue, func() bool { return !a.whiteboard.palette.filesLoading })
+	if len(a.whiteboard.palette.files) != 1 || a.whiteboard.palette.files[0].path != "dir/a.go" {
+		t.Fatalf("drilldown rows = %+v", a.whiteboard.palette.files)
+	}
+	a.whiteboard.palette.cursor = 0
+	a.chooseWhiteboardFile()
+	if tool, ok := whiteboardHasTool(a, whiteboardToolFiles); !ok ||
+		stateToolProject(a, tool) != "p1" {
+		t.Fatalf("chosen file tool = %+v", tool)
+	}
+}
+
+func stateToolProject(a *App, tool whiteboardTool) string {
+	entry := wbState(a).tools.files[tool.Target]
+	if entry == nil {
+		return ""
+	}
+	return entry.target.ProjectID
+}
+
+type whiteboardListingFiles struct {
+	host.Files
+	entries map[string][]host.FileEntry
+}
+
+func (f *whiteboardListingFiles) List(_ context.Context, _ host.ProjectRef, dir string) (host.FilesListResult, error) {
+	return host.FilesListResult{Path: dir, Entries: f.entries[dir]}, nil
+}
+
+func TestNewDesktopStartsOnTheHostBackedWhiteboard(t *testing.T) {
+	settingsFile(t)
+	a := NewDesktop("", true)
+	if !a.whiteboard.active {
+		t.Fatal("the desktop did not open on the whiteboard")
+	}
+	if !a.guiClient {
+		t.Fatal("the bundled desktop is not the GUI replica")
+	}
+	if a.mainGroupServiceFor("p1") != nil {
+		t.Fatal("the GUI replica opened an in-process group service")
 	}
 }
 

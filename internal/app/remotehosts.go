@@ -180,6 +180,19 @@ func (a *App) startRemoteHosts() {
 		Notice: func(text string, isErr bool) {
 			a.submit(func() { a.notify(text, isErr) })
 		},
+		Applied: func() {
+			a.submit(func() {
+				if a.stopping || !a.guiClient {
+					return
+				}
+				// The replica may have read jijm.projects before the first
+				// session imported the host's rows. Reload both projections
+				// so the whiteboard opens on a real project without a restart.
+				a.reloadProjects()
+				a.refreshChats()
+				a.refresh()
+			})
+		},
 	})
 	// A corrupt file has already produced its one notice; the manager stays
 	// usable so a new pairing can replace it.

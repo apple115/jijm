@@ -316,27 +316,61 @@ func TestWhiteboardHeadersAreCompact(t *testing.T) {
 	whiteboardNear(t, "dark tool header height", toolHeader.H, whiteboardCardHeaderHeight)
 }
 
-func TestWhiteboardMainGroupCardFollowsContent(t *testing.T) {
-	var shortLayout, longLayout whiteboardLayout
-	short := whiteboardFrame(t, &shortLayout, whiteboardTestContentLong(false), 1200, 800)
-	shortCard := whiteboardRect(t, short, "whiteboard chat card")
-	if shortCard.H >= 800-whiteboardTopBarHeight {
-		t.Fatalf("short card fills the board: %+v", shortCard)
+// The main group card always spans the board between its top and bottom
+// gutters. Empty and short histories leave white space inside the card.
+func TestWhiteboardMainGroupCardFillsTheBoard(t *testing.T) {
+	emptyContent := whiteboardTestContentLong(false)
+	emptyContent.Chat = func(c *ui.Context, chatID string, fill bool, available float32) {
+		ui.Column(c).FillWidth().FillHeight().Label("whiteboard test empty body")
 	}
-	body := whiteboardRect(t, short, "whiteboard test second body")
-	if body.Y+body.H > shortCard.Y+shortCard.H {
-		t.Fatalf("short body %+v overflows card %+v", body, shortCard)
+	cases := []struct {
+		width, height int
+	}{
+		{1200, 800},
+		{1200, 1100},
+		{900, 700},
 	}
-
-	long := whiteboardFrame(t, &longLayout, whiteboardTestContentLong(true), 1200, 800)
-	longCard := whiteboardRect(t, long, "whiteboard chat card")
-	if longCard.H <= shortCard.H {
-		t.Fatalf("long card %+v is not taller than short %+v", longCard, shortCard)
-	}
-	if longCard.H > 800-whiteboardTopBarHeight {
-		t.Fatalf("long card %+v exceeds the board", longCard)
-	}
-	if longCard.Y < whiteboardTopBarHeight {
-		t.Fatalf("long card %+v starts inside the top bar", longCard)
+	for _, tc := range cases {
+		for _, populated := range []bool{false, true} {
+			content := emptyContent
+			if populated {
+				content = whiteboardTestContentLong(true)
+			}
+			var layout whiteboardLayout
+			tt := whiteboardFrame(t, &layout, content, tc.width, tc.height)
+			card := whiteboardRect(t, tt, "whiteboard chat card")
+			header := whiteboardRect(t, tt, "whiteboard chat header")
+			topInset := whiteboardBodyTopInset
+			bottomInset := whiteboardBodyBottomInset
+			sideInset := whiteboardBodySideInset
+			if tc.width < int(whiteboardNarrowWidth) {
+				bottomInset = 20
+				sideInset = whiteboardNarrowInset
+			}
+			wantWidth := min(whiteboardChatCardWidth, float32(tc.width)-2*sideInset)
+			if math.Abs(float64(card.W-wantWidth)) > 1.5 {
+				t.Fatalf("%dx%d populated=%v: card width %.1f, want %.1f",
+					tc.width, tc.height, populated, card.W, wantWidth)
+			}
+			if math.Abs(float64(card.X+card.W/2-float32(tc.width)/2)) > 1.5 {
+				t.Fatalf("%dx%d populated=%v: card centre %.1f, want %.1f",
+					tc.width, tc.height, populated, card.X+card.W/2, float32(tc.width)/2)
+			}
+			if math.Abs(float64(card.Y-(whiteboardTopBarHeight+topInset))) > 1.5 {
+				t.Fatalf("%dx%d populated=%v: card top %.1f, want %.1f",
+					tc.width, tc.height, populated, card.Y, whiteboardTopBarHeight+topInset)
+			}
+			wantBottom := float32(tc.height) - bottomInset
+			if math.Abs(float64(card.Y+card.H-wantBottom)) > 1.5 {
+				t.Fatalf("%dx%d populated=%v: card bottom %.1f, want %.1f",
+					tc.width, tc.height, populated, card.Y+card.H, wantBottom)
+			}
+			if math.Abs(float64(header.Y-card.Y)) > 0.5 || math.Abs(float64(header.H-whiteboardCardHeaderHeight)) > 0.5 {
+				t.Fatalf("%dx%d: header %+v is not the card's fixed one-line title", tc.width, tc.height, header)
+			}
+			if header.Y+header.H > card.Y+card.H {
+				t.Fatalf("%dx%d: header %+v escapes card %+v", tc.width, tc.height, header, card)
+			}
+		}
 	}
 }

@@ -12,18 +12,11 @@ import (
 	"jijm/internal/maingroup"
 )
 
-// whiteboardProjectScopeKind is the durable association kind this desktop
-// branch writes for a main-group row that has no Bot target. The workspace
-// group service is still workspace-keyed; a targeted row carries its project
-// in Target.ProjectID, while a plain row carries it in this association. The
-// host worker should replace both with one project field when it keys the
-// main group per project; the UI only depends on whiteboardItemProject.
-const whiteboardProjectScopeKind = "whiteboard-project"
-
 // whiteboardProjectState is everything the whiteboard keeps per project:
 // its layer stack, captured tool adapters, composer draft, mention target and
 // scroll anchor. Names may repeat across projects; the map key is the stable
-// project ID.
+// project ID. The feed itself is the host-backed per-project main group, not
+// a filtered workspace-wide list.
 type whiteboardProjectState struct {
 	id         string
 	ready      bool
@@ -42,12 +35,15 @@ func (a *App) whiteboardProject() *whiteboardProjectState {
 	id := a.whiteboardProjectID()
 	state := a.whiteboard.projects[id]
 	if state == nil {
-		state = &whiteboardProjectState{id: id}
+		state = &whiteboardProjectState{id: id, draft: a.group.drafts[id]}
 		a.whiteboard.projects[id] = state
 	}
 	if !state.ready {
 		state.tools = newWhiteboardTools(a.whiteboardToolRuntime())
 		state.ready = true
+	}
+	if state.id != id {
+		state.id = id
 	}
 	return state
 }
@@ -120,6 +116,10 @@ func (a *App) switchWhiteboardProject(id string) bool {
 	a.whiteboard.commandError = ""
 	a.whiteboard.commandErrorDraft = ""
 	a.whiteboard.ignoreChat = ""
+	// The feed view, the composer's Bot resolution and the host RPC all read
+	// this one project key. Syncing here makes the switch durable before the
+	// next frame draws or the next message is accepted.
+	a.syncMainGroupProject()
 	state := a.whiteboardProject()
 	if state.layout.inVisit() {
 		if chat := a.chatByID(state.layout.chatID()); chat != nil &&
@@ -139,63 +139,11 @@ func (a *App) switchWhiteboardProject(id string) bool {
 	return true
 }
 
-// whiteboardScopedItems is the current project's slice of the workspace
-// group feed. A row is scoped by its Bot target, its project association, or
-// the row it replies to. Rows with no verifiable source stay out of every
-// project and remain reachable in the legacy group page.
+// whiteboardScopedItems is the active project's own host-backed feed. The
+// host service is keyed by project, so nothing here filters another project's
+// rows: they live in another service (or another GUI snapshot) entirely.
 func (a *App) whiteboardScopedItems(projectID string) []maingroup.Item {
-	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
-		return nil
-	}
-	byID := make(map[string]maingroup.Item, len(a.group.items))
-	for _, item := range a.group.items {
-		byID[item.ID] = item
-	}
-	out := make([]maingroup.Item, 0, len(a.group.items))
-	for _, item := range a.group.items {
-		if a.whiteboardItemProject(item, byID, nil) == projectID {
-			out = append(out, item)
-		}
-	}
-	return out
-}
-
-func (a *App) whiteboardItemProject(item maingroup.Item, byID map[string]maingroup.Item, seen map[string]bool) string {
-	if id := strings.TrimSpace(a.whiteboard.localScopes[item.ID]); id != "" {
-		return id
-	}
-	if id := strings.TrimSpace(item.Target.ProjectID); id != "" {
-		return id
-	}
-	for _, assoc := range item.Associations {
-		if assoc.Kind == whiteboardProjectScopeKind {
-			if id := strings.TrimSpace(assoc.ChatID); id != "" {
-				return id
-			}
-		}
-	}
-	if item.ReplyTo != "" {
-		if seen == nil {
-			seen = make(map[string]bool)
-		}
-		if !seen[item.ID] {
-			seen[item.ID] = true
-			if parent, ok := byID[item.ReplyTo]; ok {
-				if id := a.whiteboardItemProject(parent, byID, seen); id != "" {
-					return id
-				}
-			}
-		}
-	}
-	if item.ChatID != "" {
-		if chat := a.chatByID(item.ChatID); chat != nil {
-			if id := strings.TrimSpace(chat.meta.ProjectID); id != "" {
-				return id
-			}
-		}
-	}
-	return ""
+	return a.mainGroupItemsFor(projectID)
 }
 
 // --- project chip ---------------------------------------------------------
@@ -284,18 +232,47 @@ func (a *App) whiteboardProjectPicker(c *ui.Context) {
 
 // --- project-qualified targets -------------------------------------------
 
+// whiteboardProjectHost resolves the host that owns the project's files and
+// Git. In the desktop replica that is the authenticated local host link, not
+// an hc connection the GUI may not have. The project id, machine and path are
+// captured together so a later switch cannot retarget the tool.
+func (a *App) whiteboardProjectHost(project Project) (host.Host, host.ProjectRef, bool) {
+	if !a.guiClient {
+		local := a.localGitHost()
+		if local == nil {
+			return nil, host.ProjectRef{}, false
+		}
+		return local, host.ProjectRef{
+			ProjectID: project.ID, Machine: strings.TrimSpace(project.Machine), Cwd: project.Path,
+		}, true
+	}
+	link := a.mainGroupHostLink()
+	if link == nil {
+		return nil, host.ProjectRef{}, false
+	}
+	hostID := strings.TrimSpace(project.HostID)
+	if hostID == "" {
+		hostID = a.localExecutionHostID()
+	}
+	if hostID == "" {
+		hostID = strings.TrimSpace(project.Machine)
+	}
+	return host.NewRemoteHost(hostID, link, link.Caps()), host.ProjectRef{
+		ProjectID: project.ID, Machine: strings.TrimSpace(project.Machine), Cwd: project.Path,
+	}, true
+}
+
 func (a *App) whiteboardGitTarget() (whiteboardGitTarget, bool) {
 	project, ok := a.whiteboardCurrentProject()
 	if !ok || strings.TrimSpace(project.Path) == "" {
 		return whiteboardGitTarget{}, false
 	}
-	local := a.localGitHost()
-	if local == nil {
+	h, ref, ok := a.whiteboardProjectHost(project)
+	if !ok || h.Git() == nil {
 		return whiteboardGitTarget{}, false
 	}
 	on := strings.TrimSpace(project.Machine)
-	ref := host.ProjectRef{ProjectID: project.ID, Machine: on, Cwd: project.Path}
-	return newWhiteboardGitTarget(local.Git(), ref, on, project.Path, "")
+	return newWhiteboardGitTarget(h.Git(), ref, on, project.Path, "")
 }
 
 func (a *App) whiteboardFilesBase() (filesTarget, host.Files, host.ProjectRef, bool) {
@@ -306,6 +283,13 @@ func (a *App) whiteboardFilesBase() (filesTarget, host.Files, host.ProjectRef, b
 	target := filesTarget{
 		Key: "project:" + project.ID, On: strings.TrimSpace(project.Machine),
 		Root: filepath.Clean(project.Path),
+	}
+	if a.guiClient {
+		h, ref, ok := a.whiteboardProjectHost(project)
+		if !ok || h.Files() == nil {
+			return filesTarget{}, nil, host.ProjectRef{}, false
+		}
+		return target, h.Files(), ref, true
 	}
 	source, ok := a.filesSourceFor(target)
 	if !ok {

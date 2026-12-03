@@ -26,9 +26,15 @@ const (
 
 var errMainGroupHostOffline = errors.New("本机 host 未连接，主群组消息不会发送")
 
-// mainGroupProjectID is the project whose feed the page shows. The group page
-// always belongs to one project; it never falls back to a workspace-wide feed.
+// mainGroupProjectID is the project whose feed the page shows. The whiteboard
+// owns an explicit project while it is open; elsewhere the selected project
+// decides. A project group never falls back to a workspace-wide feed.
 func (a *App) mainGroupProjectID() string {
+	if a.whiteboard.active {
+		if id := a.whiteboardProjectID(); id != "" {
+			return id
+		}
+	}
 	return strings.TrimSpace(a.selectedProjectID)
 }
 
@@ -227,19 +233,38 @@ func mainGroupPendingOutranksSnapshot(item maingroup.Item) bool {
 	return item.State == maingroup.StateError || item.State == maingroup.StateInterrupted
 }
 
-// rebuildMainGroupItems merges the current project's host snapshot with its
-// local optimistic rows. No other project's rows can enter this view.
-func (a *App) rebuildMainGroupItems() {
-	projectID := a.group.projectID
+// mainGroupItemsFor returns one project's durable feed without changing the
+// visible page. A host-backed launch reads the project's service; a GUI
+// replica merges that project's host snapshot with its own optimistic rows.
+// No other project's rows can enter the result.
+func (a *App) mainGroupItemsFor(projectID string) []maingroup.Item {
+	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
-		a.group.items = nil
-		return
+		return nil
 	}
-	remoteItems := a.group.remoteItems[projectID]
-	pending := a.group.pending[projectID]
+	if !a.guiClient {
+		if svc := a.mainGroupServiceFor(projectID); svc != nil {
+			return svc.Items()
+		}
+		if a.group.svc != nil && a.group.svc.ProjectID() == projectID {
+			return a.group.svc.Items()
+		}
+		return nil
+	}
+	return mergeMainGroupItems(a.group.remoteItems[projectID], a.group.pending[projectID], projectID)
+}
+
+// mergeMainGroupItems overlays one project's optimistic rows on its host
+// snapshot and orders the result. It is pure so the visible page and the
+// whiteboard project both use the same merge.
+func mergeMainGroupItems(remoteItems, pending []maingroup.Item, projectID string) []maingroup.Item {
 	out := make([]maingroup.Item, 0, len(remoteItems)+len(pending))
 	index := make(map[string]int, len(remoteItems)+len(pending))
 	for _, item := range remoteItems {
+		if item.Target.Valid() && strings.TrimSpace(item.Target.ProjectID) != "" &&
+			item.Target.ProjectID != projectID {
+			continue
+		}
 		index[item.ID] = len(out)
 		out = append(out, item)
 	}
@@ -260,7 +285,18 @@ func (a *App) rebuildMainGroupItems() {
 		}
 		return out[i].ID < out[j].ID
 	})
-	a.group.items = out
+	return out
+}
+
+// rebuildMainGroupItems merges the current project's host snapshot with its
+// local optimistic rows. No other project's rows can enter this view.
+func (a *App) rebuildMainGroupItems() {
+	projectID := a.group.projectID
+	if projectID == "" {
+		a.group.items = nil
+		return
+	}
+	a.group.items = mergeMainGroupItems(a.group.remoteItems[projectID], a.group.pending[projectID], projectID)
 }
 
 func (a *App) mainGroupItem(id string) (maingroup.Item, bool) {
@@ -296,13 +332,14 @@ func (a *App) mainGroupHostLink() *remoteChatLink {
 
 // sendMainGroupRemote inserts one optimistic row into its project and submits
 // the stable id. The draft is already cleared, so a second message can be sent
-// while the first is on the wire.
-func (a *App) sendMainGroupRemote(projectID, text string, target *maingroup.Target) {
+// while the first is on the wire. It returns the optimistic row id, or "" when
+// the target belongs to another project and the message was kept.
+func (a *App) sendMainGroupRemote(projectID, text string, target *maingroup.Target) string {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		a.group.draft = text
 		a.notify("先选择一个项目，主群组消息只属于该项目", true)
-		return
+		return ""
 	}
 	item := maingroup.Item{
 		ID:     newMainGroupID(),
@@ -316,7 +353,7 @@ func (a *App) sendMainGroupRemote(projectID, text string, target *maingroup.Targ
 		if strings.TrimSpace(target.ProjectID) != projectID {
 			a.group.draft = text
 			a.notify("目标 Bot 属于另一个项目，已保留草稿", true)
-			return
+			return ""
 		}
 		item.Target = target.Clone()
 	}
@@ -327,6 +364,7 @@ func (a *App) sendMainGroupRemote(projectID, text string, target *maingroup.Targ
 		a.refresh()
 	}
 	go a.submitMainGroupRemote(projectID, item)
+	return item.ID
 }
 
 // submitMainGroupRemote is used for both a first send and a retry. The id and

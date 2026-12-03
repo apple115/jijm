@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -8,24 +10,67 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/host"
+)
+
+// whiteboardCommandArg names a command whose first argument has a visible
+// drilldown in the palette.
+type whiteboardCommandArg uint8
+
+const (
+	whiteboardArgNone whiteboardCommandArg = iota
+	whiteboardArgVisit
+	whiteboardArgFiles
+	whiteboardArgProject
 )
 
 // whiteboardCommandSpec is one workspace command the top input understands.
 // Every command is scoped to the active project; none accepts another
-// project as an argument.
+// project as an argument. This is the one registry: the visible palette, the
+// typed route and the short aliases all resolve through it.
 type whiteboardCommandSpec struct {
-	name   string
-	usage  string
-	hint   string
-	insert bool
+	name    string
+	title   string
+	aliases []string
+	usage   string
+	hint    string
+	insert  bool
+	arg     whiteboardCommandArg
 }
 
 var whiteboardCommandSpecs = []whiteboardCommandSpec{
-	{name: "create-bot", usage: "/create-bot [名称]", hint: "在当前项目打开 Bot 创建表单", insert: true},
-	{name: "visit", usage: "/visit [任务、对话 ID 或 Bot]", hint: "打开当前项目的已有任务", insert: true},
-	{name: "git-history", usage: "/git-history", hint: "查看当前项目的提交与 Diff"},
-	{name: "term", usage: "/term", hint: "在当前项目打开个人 Shell"},
-	{name: "files", usage: "/files <路径>[:行号]", hint: "只读预览当前项目中的文件", insert: true},
+	{name: "create-bot", title: "创建 Bot", aliases: []string{"bot", "new-bot", "create"},
+		usage: "/create-bot [名称]", hint: "在当前项目打开 Bot 创建表单", insert: true},
+	{name: "visit", title: "打开任务", aliases: []string{"v", "task", "chat"},
+		usage: "/visit [任务、对话 ID 或 Bot]", hint: "打开当前项目的已有任务", insert: true, arg: whiteboardArgVisit},
+	{name: "git-history", title: "Git 历史", aliases: []string{"git", "history", "g"},
+		usage: "/git-history", hint: "查看当前项目的提交与 Diff"},
+	{name: "term", title: "终端", aliases: []string{"terminal", "shell", "t"},
+		usage: "/term", hint: "在当前项目打开个人 Shell"},
+	{name: "files", title: "文件", aliases: []string{"file", "f"},
+		usage: "/files <路径>[:行号]", hint: "只读预览当前项目中的文件", insert: true, arg: whiteboardArgFiles},
+	{name: "project", title: "切换项目", aliases: []string{"proj", "p"},
+		usage: "/project [项目]", hint: "切换白板当前项目与主群组", insert: true, arg: whiteboardArgProject},
+	{name: "home", title: "回到主群", aliases: []string{"main", "group", "h"},
+		usage: "/home", hint: "关闭任务与工具，回到当前项目的主群"},
+	{name: "help", title: "命令帮助", aliases: []string{"?", "commands"},
+		usage: "/help", hint: "查看全部可用命令与说明"},
+}
+
+func whiteboardCommandByName(name string) (whiteboardCommandSpec, bool) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	for _, spec := range whiteboardCommandSpecs {
+		if spec.name == name {
+			return spec, true
+		}
+		for _, alias := range spec.aliases {
+			if alias == name {
+				return spec, true
+			}
+		}
+	}
+	return whiteboardCommandSpec{}, false
 }
 
 type whiteboardPaletteMode uint8
@@ -34,15 +79,26 @@ const (
 	whiteboardPaletteCommands whiteboardPaletteMode = iota
 	whiteboardPaletteVisits
 	whiteboardPaletteMentions
+	whiteboardPaletteFiles
+	whiteboardPaletteProjects
+	whiteboardPaletteHelp
 )
 
 type whiteboardPaletteRow struct {
 	key       string
 	name      string
+	title     string
 	usage     string
 	hint      string
 	workspace bool
 	insert    bool
+}
+
+type whiteboardFileCandidate struct {
+	name string
+	path string
+	dir  bool
+	size int64
 }
 
 type whiteboardMentionRow struct {
@@ -74,11 +130,28 @@ type whiteboardPaletteState struct {
 	mentions  []whiteboardMentionRow
 	mentionAt int
 	dismiss   string
-	// source* remember the /visit command a picker consumed, so dismissing
-	// the picker can give the text back.
+	// source* remember the /visit or /project command a picker consumed, so
+	// dismissing the picker can give the text back.
 	sourceVisit bool
 	sourceChat  string
 	sourceDraft string
+	// pinned marks a picker opened by executing an argument command. It keeps
+	// its rows until dismissal; a live drilldown follows the typed text.
+	pinned bool
+
+	// files is the live /files argument drilldown. The listing is read from
+	// the captured project's host; filesSeq drops a late answer.
+	files        []whiteboardFileCandidate
+	filesQuery   string
+	filesDir     string
+	filesLoading bool
+	filesErr     string
+	filesSeq     int
+	filesTarget  filesTarget
+	filesHost    host.Files
+	filesRef     host.ProjectRef
+
+	projects []Project
 }
 
 // --- composer --------------------------------------------------------------
@@ -87,14 +160,23 @@ func (a *App) whiteboardDraftValue() string {
 	if a.whiteboardProject().layout.inVisit() {
 		return a.draft
 	}
-	return a.whiteboardProject().draft
+	state := a.whiteboardProject()
+	if state.draft == "" {
+		// The legacy group page shares the same per-project draft workspace.
+		state.draft = a.group.drafts[state.id]
+	}
+	return state.draft
 }
 
 func (a *App) whiteboardDraftPointer() *string {
 	if a.whiteboardProject().layout.inVisit() {
 		return &a.draft
 	}
-	return &a.whiteboardProject().draft
+	state := a.whiteboardProject()
+	if state.draft == "" {
+		state.draft = a.group.drafts[state.id]
+	}
+	return &state.draft
 }
 
 func (a *App) setWhiteboardDraft(text string) {
@@ -105,7 +187,9 @@ func (a *App) setWhiteboardDraft(text string) {
 		}
 		return
 	}
-	a.whiteboardProject().draft = text
+	state := a.whiteboardProject()
+	state.draft = text
+	a.group.drafts[state.id] = text
 }
 
 func (a *App) clearWhiteboardDraft() {
@@ -264,6 +348,17 @@ func (a *App) submitWhiteboardDraft() {
 		return
 	}
 	if name, arg, ok := parseWhiteboardCommand(draft); ok {
+		// A drilldown command with no argument completes to its empty
+		// argument instead of running with a blank target.
+		if arg == "" {
+			if spec, found := whiteboardCommandByName(name); found && spec.arg != whiteboardArgNone &&
+				strings.TrimSpace(a.whiteboardDraftValue()) == "/"+spec.name {
+				a.setWhiteboardDraft("/" + spec.name + " ")
+				a.whiteboard.caretEnd = true
+				a.whiteboard.restoreFocus = true
+				return
+			}
+		}
 		a.runWhiteboardCommand(name, arg)
 		return
 	}
@@ -290,13 +385,30 @@ func parseWhiteboardCommand(draft string) (name, arg string, ok bool) {
 	if i := strings.IndexFunc(body, unicode.IsSpace); i >= 0 {
 		name, arg = body[:i], strings.TrimSpace(body[i:])
 	}
-	name = strings.ToLower(name)
-	for _, spec := range whiteboardCommandSpecs {
-		if spec.name == name {
-			return name, arg, true
-		}
+	spec, found := whiteboardCommandByName(name)
+	if !found {
+		return "", "", false
 	}
-	return "", "", false
+	return spec.name, arg, true
+}
+
+// whiteboardCommandArgument reports the argument being typed after a
+// drilldown command. It is deliberately empty until whitespace separates the
+// name, so "/visit" still offers the command row.
+func whiteboardCommandArgument(draft string) (whiteboardCommandSpec, string, bool) {
+	if !strings.HasPrefix(draft, "/") || strings.ContainsAny(draft, "\r\n") {
+		return whiteboardCommandSpec{}, "", false
+	}
+	body := strings.TrimPrefix(draft, "/")
+	i := strings.IndexFunc(body, unicode.IsSpace)
+	if i <= 0 {
+		return whiteboardCommandSpec{}, "", false
+	}
+	spec, ok := whiteboardCommandByName(body[:i])
+	if !ok || spec.arg == whiteboardArgNone {
+		return whiteboardCommandSpec{}, "", false
+	}
+	return spec, strings.TrimLeftFunc(body[i:], unicode.IsSpace), true
 }
 
 func (a *App) runWhiteboardCommand(name, arg string) bool {
@@ -325,6 +437,7 @@ func (a *App) clearWhiteboardSourceDraft(sourceVisit bool, sourceChatID, sourceD
 		state := a.whiteboardProject()
 		if strings.TrimSpace(state.draft) == sourceDraft {
 			state.draft = ""
+			a.group.drafts[state.id] = ""
 		}
 		return
 	}
@@ -379,13 +492,14 @@ func (a *App) runWhiteboardCommandNow(name, arg string) bool {
 		return true
 	case "files":
 		arg = strings.TrimSpace(arg)
-		if arg == "" {
-			a.setWhiteboardCommandError("用法：/files <路径>[:行号]")
-			return false
-		}
-		if _, _, _, ok := a.whiteboardFilesBase(); !ok {
+		base, _, _, ok := a.whiteboardFilesBase()
+		if !ok {
 			a.setWhiteboardCommandError("当前项目没有可读的文件目录")
 			return false
+		}
+		if arg == "" {
+			a.openWhiteboardFilePicker("", base)
+			return true
 		}
 		target, ok := a.resolveWhiteboardFilesInput(arg)
 		if !ok {
@@ -400,8 +514,265 @@ func (a *App) runWhiteboardCommandNow(name, arg string) bool {
 		}
 		state.layout.openTool(tool)
 		return true
+	case "project":
+		return a.runWhiteboardProject(arg)
+	case "home":
+		return a.whiteboardHome()
+	case "help":
+		return a.openWhiteboardHelp()
 	}
 	return false
+}
+
+// whiteboardHome closes every temporary layer and returns to the current
+// project's main group without touching its draft or scroll anchor.
+func (a *App) whiteboardHome() bool {
+	state := a.whiteboardProject()
+	state.tools.closeAll(state.layout.openTools())
+	for {
+		if _, ok := state.layout.closeActive(); !ok {
+			break
+		}
+	}
+	state.layout.closeVisit()
+	a.whiteboard.palette = whiteboardPaletteState{}
+	a.whiteboard.commandError = ""
+	a.whiteboard.commandErrorDraft = ""
+	a.whiteboard.restoreFocus = true
+	return true
+}
+
+// runWhiteboardProject switches the one active project. An exact id or name
+// switches at once; anything else opens the visible project drilldown.
+func (a *App) runWhiteboardProject(arg string) bool {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		a.openWhiteboardProjectPicker("", "")
+		return true
+	}
+	if exact, ok := a.whiteboardExactProject(arg); ok {
+		return a.switchWhiteboardProject(exact.ID)
+	}
+	candidates := a.whiteboardProjectCandidates(arg)
+	if len(candidates) == 1 {
+		return a.switchWhiteboardProject(candidates[0].ID)
+	}
+	if len(candidates) == 0 {
+		a.setWhiteboardCommandError("找不到匹配的项目：" + arg)
+		return false
+	}
+	a.openWhiteboardProjectPicker(arg, "")
+	return true
+}
+
+func (a *App) whiteboardExactProject(arg string) (Project, bool) {
+	arg = strings.TrimSpace(arg)
+	for _, project := range a.projects {
+		if strings.EqualFold(strings.TrimSpace(project.ID), arg) ||
+			strings.EqualFold(strings.TrimSpace(project.Name), arg) {
+			return project, true
+		}
+	}
+	return Project{}, false
+}
+
+func (a *App) whiteboardProjectCandidates(query string) []Project {
+	query = strings.ToLower(strings.TrimSpace(query))
+	var out []Project
+	for _, project := range a.projects {
+		if query == "" ||
+			strings.Contains(strings.ToLower(project.ID), query) ||
+			strings.Contains(strings.ToLower(project.Name), query) ||
+			strings.Contains(strings.ToLower(project.Path), query) {
+			out = append(out, project)
+		}
+	}
+	return out
+}
+
+func (a *App) openWhiteboardProjectPicker(query, sourceDraft string) {
+	candidates := a.whiteboardProjectCandidates(query)
+	if len(candidates) == 0 {
+		a.setWhiteboardCommandError("找不到匹配的项目：" + strings.TrimSpace(query))
+		return
+	}
+	a.whiteboard.palette = whiteboardPaletteState{
+		open: true, mode: whiteboardPaletteProjects, query: strings.TrimSpace(query),
+		draft: a.whiteboardDraftValue(), projects: candidates, reveal: true,
+		sourceDraft: sourceDraft, pinned: true,
+	}
+}
+
+// openWhiteboardHelp shows the full registry with its Chinese names. Nothing
+// is invented: every row is a command this build can run.
+func (a *App) openWhiteboardHelp() bool {
+	rows := make([]whiteboardPaletteRow, 0, len(whiteboardCommandSpecs))
+	for _, spec := range whiteboardCommandSpecs {
+		rows = append(rows, whiteboardPaletteRow{
+			key: "whiteboard help " + spec.name, name: spec.name, title: spec.title,
+			usage: spec.usage, hint: spec.hint, workspace: true, insert: spec.insert,
+		})
+	}
+	a.whiteboard.palette = whiteboardPaletteState{
+		open: true, mode: whiteboardPaletteHelp, draft: a.whiteboardDraftValue(),
+		rows: rows, reveal: true,
+	}
+	return true
+}
+
+// openWhiteboardFilePicker starts the /files argument drilldown. The host and
+// project root are captured here, so a later project switch cannot list
+// another project's directory into this palette.
+func (a *App) openWhiteboardFilePicker(query string, base filesTarget) bool {
+	source, ok := a.filesSourceFor(base)
+	if !ok {
+		a.setWhiteboardCommandError("当前项目没有可读的文件目录")
+		return false
+	}
+	a.whiteboard.palette = whiteboardPaletteState{
+		open: true, mode: whiteboardPaletteFiles, query: query, draft: a.whiteboardDraftValue(),
+		filesTarget: base, filesHost: source.files, filesRef: source.ref, reveal: true, pinned: true,
+	}
+	a.startWhiteboardFileList(query)
+	return true
+}
+
+func splitWhiteboardFileQuery(query string) (dir, prefix string) {
+	query = strings.TrimSpace(strings.ReplaceAll(query, "\\", "/"))
+	if query == "" {
+		return "", ""
+	}
+	if strings.HasSuffix(query, "/") {
+		return filepathCleanSlash(query), ""
+	}
+	if i := strings.LastIndex(query, "/"); i >= 0 {
+		return filepathCleanSlash(query[:i]), query[i+1:]
+	}
+	return "", query
+}
+
+func filepathCleanSlash(path string) string {
+	path = strings.Trim(path, "/")
+	for strings.Contains(path, "//") {
+		path = strings.ReplaceAll(path, "//", "/")
+	}
+	return path
+}
+
+// startWhiteboardFileList reads one project directory through the captured
+// host. A stale answer is dropped by sequence and by the palette still being
+// the same files drilldown.
+func (a *App) startWhiteboardFileList(query string) {
+	p := &a.whiteboard.palette
+	if p.mode != whiteboardPaletteFiles || p.filesHost == nil {
+		return
+	}
+	dir, prefix := splitWhiteboardFileQuery(query)
+	p.filesSeq++
+	seq := p.filesSeq
+	p.filesQuery, p.filesDir, p.filesLoading, p.filesErr = query, dir, true, ""
+	projectID := a.whiteboardProjectID()
+	files, ref := p.filesHost, p.filesRef
+	a.submit(func() {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
+			defer cancel()
+			res, err := files.List(ctx, ref, dir)
+			a.submit(func() {
+				p := &a.whiteboard.palette
+				if p.mode != whiteboardPaletteFiles || p.filesSeq != seq ||
+					p.filesQuery != query || a.whiteboardProjectID() != projectID {
+					return
+				}
+				p.filesLoading = false
+				if err != nil {
+					p.filesErr = err.Error()
+					p.files = nil
+					return
+				}
+				p.files = whiteboardFileCandidates(res.Entries, prefix)
+			})
+		}()
+	})
+}
+
+func whiteboardFileCandidates(entries []host.FileEntry, prefix string) []whiteboardFileCandidate {
+	prefix = strings.ToLower(strings.TrimSpace(prefix))
+	out := make([]whiteboardFileCandidate, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name == "" {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(strings.ToLower(entry.Name), prefix) {
+			continue
+		}
+		out = append(out, whiteboardFileCandidate{
+			name: entry.Name, path: entry.Path, dir: entry.Dir, size: entry.Size,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].dir != out[j].dir {
+			return out[i].dir
+		}
+		return strings.ToLower(out[i].name) < strings.ToLower(out[j].name)
+	})
+	if len(out) > 24 {
+		out = out[:24]
+	}
+	return out
+}
+
+func (a *App) chooseWhiteboardFile() {
+	p := &a.whiteboard.palette
+	if p.cursor < 0 || p.cursor >= len(p.files) {
+		return
+	}
+	candidate := p.files[p.cursor]
+	if candidate.dir {
+		a.setWhiteboardDraft("/files " + strings.TrimSuffix(candidate.path, "/") + "/")
+		a.whiteboard.caretEnd = true
+		a.whiteboard.restoreFocus = true
+		a.startWhiteboardFileList(candidate.path + "/")
+		return
+	}
+	a.runWhiteboardCommand("files", candidate.path)
+}
+
+func (a *App) chooseWhiteboardProject() {
+	p := &a.whiteboard.palette
+	if p.cursor < 0 || p.cursor >= len(p.projects) {
+		return
+	}
+	draft := a.whiteboardDraftValue()
+	if spec, _, ok := whiteboardCommandArgument(draft); ok && spec.name == "project" {
+		a.clearWhiteboardSourceDraft(false, "", draft)
+	}
+	a.switchWhiteboardProject(p.projects[p.cursor].ID)
+}
+
+// whiteboardFilesTypedTarget lets a complete path:line typed after /files
+// run directly on Enter. A partial name still selects the drilldown row.
+func (a *App) whiteboardFilesTypedTarget() bool {
+	spec, arg, ok := whiteboardCommandArgument(a.whiteboardDraftValue())
+	if !ok || spec.arg != whiteboardArgFiles || strings.TrimSpace(arg) == "" ||
+		!strings.ContainsAny(arg, "/.:") {
+		return false
+	}
+	return a.runWhiteboardCommand("files", arg)
+}
+
+// whiteboardProjectTypedTarget switches when the typed argument names a
+// project exactly, instead of taking whichever row happens to be first.
+func (a *App) whiteboardProjectTypedTarget() bool {
+	spec, arg, ok := whiteboardCommandArgument(a.whiteboardDraftValue())
+	if !ok || spec.arg != whiteboardArgProject || strings.TrimSpace(arg) == "" {
+		return false
+	}
+	project, ok := a.whiteboardExactProject(arg)
+	if !ok {
+		return false
+	}
+	return a.runWhiteboardCommand("project", project.ID)
 }
 
 func (a *App) runWhiteboardCreateBot(arg string) bool {
@@ -469,7 +840,7 @@ func (a *App) openWhiteboardVisitPicker(query, sourceDraft string, sourceVisit b
 	}
 	a.whiteboard.palette = whiteboardPaletteState{
 		open: true, mode: whiteboardPaletteVisits, query: strings.TrimSpace(query),
-		draft: a.whiteboardDraftValue(), visits: candidates, reveal: true,
+		draft: a.whiteboardDraftValue(), visits: candidates, reveal: true, pinned: true,
 		sourceVisit: sourceVisit, sourceChat: sourceChatID, sourceDraft: sourceDraft,
 	}
 }
@@ -564,9 +935,6 @@ func (a *App) whiteboardVisitCandidates(query string) []whiteboardVisitCandidate
 			item: row, last: last, archived: archived,
 		}, score)
 		for _, assoc := range item.Associations {
-			if assoc.Kind == whiteboardProjectScopeKind {
-				continue
-			}
 			linked := a.chatByID(assoc.ChatID)
 			if linked == nil || a.chatDeleting(linked.meta.ID) {
 				continue
@@ -668,18 +1036,74 @@ func (a *App) whiteboardChatMeta(chat *chatState) (title, project, bot string, l
 func (a *App) refreshWhiteboardPalette() {
 	p := &a.whiteboard.palette
 	draft := a.whiteboardDraftValue()
-	if p.open && p.mode == whiteboardPaletteVisits {
-		if draft != p.draft {
-			p.open = false
-		}
+	if p.dismiss != "" && p.dismiss != draft {
+		p.dismiss = ""
+	}
+	if p.dismiss != "" && p.dismiss == draft {
+		p.open = false
 		return
 	}
+
+	// A live argument drilldown follows the text as the person types.
+	if spec, arg, ok := whiteboardCommandArgument(draft); ok {
+		switch spec.arg {
+		case whiteboardArgVisit:
+			rows := a.whiteboardVisitCandidates(arg)
+			if p.mode != whiteboardPaletteVisits || p.query != arg {
+				p.cursor, p.reveal = 0, true
+			}
+			p.open, p.mode, p.query, p.visits, p.draft = true, whiteboardPaletteVisits, arg, rows, draft
+			p.pinned = false
+			if p.cursor >= len(rows) {
+				p.cursor = max(0, len(rows)-1)
+			}
+			return
+		case whiteboardArgFiles:
+			if p.mode != whiteboardPaletteFiles || p.filesQuery != arg {
+				if p.mode != whiteboardPaletteFiles {
+					p.cursor, p.reveal = 0, true
+					p.files, p.filesErr = nil, ""
+				}
+				a.startWhiteboardFileList(arg)
+			}
+			p.open, p.mode, p.query, p.draft = true, whiteboardPaletteFiles, arg, draft
+			p.pinned = false
+			if p.cursor >= len(p.files) {
+				p.cursor = max(0, len(p.files)-1)
+			}
+			return
+		case whiteboardArgProject:
+			rows := a.whiteboardProjectCandidates(arg)
+			if p.mode != whiteboardPaletteProjects || p.query != arg {
+				p.cursor, p.reveal = 0, true
+			}
+			p.open, p.mode, p.query, p.projects, p.draft = true, whiteboardPaletteProjects, arg, rows, draft
+			p.pinned = false
+			if p.cursor >= len(rows) {
+				p.cursor = max(0, len(rows)-1)
+			}
+			return
+		}
+	}
+
+	// A picker opened by executing a command keeps its rows until it is
+	// dismissed or the person types something else.
+	if p.open && p.pinned {
+		if draft == p.draft {
+			return
+		}
+		p.open = false
+	}
+	if p.open && p.mode == whiteboardPaletteHelp {
+		return
+	}
+
 	if query, ok := slashQuery(draft); ok {
 		if p.dismiss == draft {
 			p.open = false
 			return
 		}
-		rows := whiteboardCommandRows(query)
+		rows := a.whiteboardCommandRows(query)
 		if a.whiteboardProject().layout.inVisit() {
 			rows = append(rows, a.whiteboardEngineRows(query)...)
 		}
@@ -728,16 +1152,42 @@ func whiteboardMentionRows(project Project, query string) []whiteboardMentionRow
 	return rows
 }
 
-func whiteboardCommandRows(query string) []whiteboardPaletteRow {
-	var rows []whiteboardPaletteRow
-	for _, spec := range whiteboardCommandSpecs {
-		fields := []string{spec.name, spec.usage, spec.hint}
-		if !whiteboardRowMatches(query, fields...) {
-			continue
+// whiteboardDefaultCommands is the small, context-first list shown on a bare
+// "/": what the person can do from the layer they are on right now. Typing
+// narrows the whole registry, whose functions are available by name, alias or
+// Chinese title.
+func (a *App) whiteboardDefaultCommands() []string {
+	state := a.whiteboardProject()
+	if state.layout.inVisit() {
+		return []string{"home", "visit", "files", "git-history", "term", "help"}
+	}
+	if _, ok := state.layout.visibleTool(); ok {
+		return []string{"home", "project", "files", "git-history", "term", "help"}
+	}
+	return []string{"visit", "files", "git-history", "term", "project", "help"}
+}
+
+func (a *App) whiteboardCommandRows(query string) []whiteboardPaletteRow {
+	var specs []whiteboardCommandSpec
+	if query == "" {
+		for _, name := range a.whiteboardDefaultCommands() {
+			if spec, ok := whiteboardCommandByName(name); ok {
+				specs = append(specs, spec)
+			}
 		}
+	} else {
+		for _, spec := range whiteboardCommandSpecs {
+			fields := append([]string{spec.name, spec.title, spec.usage, spec.hint}, spec.aliases...)
+			if whiteboardRowMatches(query, fields...) {
+				specs = append(specs, spec)
+			}
+		}
+	}
+	rows := make([]whiteboardPaletteRow, 0, len(specs))
+	for _, spec := range specs {
 		rows = append(rows, whiteboardPaletteRow{
-			key: "whiteboard command " + spec.name, name: spec.name, usage: spec.usage,
-			hint: spec.hint, workspace: true, insert: spec.insert,
+			key: "whiteboard command " + spec.name, name: spec.name, title: spec.title,
+			usage: spec.usage, hint: spec.hint, workspace: true, insert: spec.insert,
 		})
 	}
 	return rows
@@ -818,6 +1268,57 @@ func (a *App) whiteboardPaletteKey(k ui.TextKey) bool {
 			return true
 		}
 		return false
+	case whiteboardPaletteFiles:
+		switch k.Key {
+		case ui.KeyEscape:
+			a.dismissWhiteboardPalette()
+			return true
+		case ui.KeyUp, ui.KeyDown:
+			p.cursor = stepComposerCursor(p.cursor, len(p.files), k.Key)
+			p.reveal = true
+			return true
+		case ui.KeyEnter:
+			if a.whiteboardFilesTypedTarget() {
+				return true
+			}
+			a.chooseWhiteboardFile()
+			return true
+		case ui.KeyTab:
+			a.chooseWhiteboardFile()
+			return true
+		}
+		return false
+	case whiteboardPaletteProjects:
+		switch k.Key {
+		case ui.KeyEscape:
+			a.dismissWhiteboardPalette()
+			return true
+		case ui.KeyUp, ui.KeyDown:
+			p.cursor = stepComposerCursor(p.cursor, len(p.projects), k.Key)
+			p.reveal = true
+			return true
+		case ui.KeyEnter:
+			if a.whiteboardProjectTypedTarget() {
+				return true
+			}
+			a.chooseWhiteboardProject()
+			return true
+		case ui.KeyTab:
+			a.chooseWhiteboardProject()
+			return true
+		}
+		return false
+	case whiteboardPaletteHelp:
+		switch k.Key {
+		case ui.KeyEscape, ui.KeyEnter, ui.KeyTab:
+			a.dismissWhiteboardPalette()
+			return true
+		case ui.KeyUp, ui.KeyDown:
+			p.cursor = stepComposerCursor(p.cursor, len(p.rows), k.Key)
+			p.reveal = true
+			return true
+		}
+		return false
 	}
 	switch k.Key {
 	case ui.KeyEscape:
@@ -831,8 +1332,8 @@ func (a *App) whiteboardPaletteKey(k ui.TextKey) bool {
 		a.chooseWhiteboardPaletteRow()
 		return true
 	case ui.KeyEnter:
-		if name, arg, ok := parseWhiteboardCommand(a.whiteboardDraftValue()); ok {
-			a.runWhiteboardCommand(name, arg)
+		if _, _, ok := parseWhiteboardCommand(a.whiteboardDraftValue()); ok {
+			a.submitWhiteboardDraft()
 			return true
 		}
 		a.chooseWhiteboardPaletteRow()
@@ -848,7 +1349,13 @@ func (a *App) chooseWhiteboardPaletteRow() {
 	}
 	row := p.rows[p.cursor]
 	if row.insert || !row.workspace {
-		a.setWhiteboardDraft(row.usage)
+		draft := row.usage
+		if row.workspace {
+			// A workspace command completes to its name and one space; the
+			// argument itself is typed or drilled down, never a placeholder.
+			draft = "/" + row.name + " "
+		}
+		a.setWhiteboardDraft(draft)
 		a.whiteboard.caretEnd = true
 		p.open = false
 		a.whiteboard.restoreFocus = true
@@ -880,14 +1387,20 @@ func (a *App) chooseWhiteboardVisit() {
 		return
 	}
 	candidate := p.visits[p.cursor]
+	draft := a.whiteboardDraftValue()
+	if spec, _, ok := whiteboardCommandArgument(draft); ok && spec.name == "visit" {
+		a.clearWhiteboardSourceDraft(false, "", draft)
+	}
 	a.openWhiteboardVisit(candidate.chatID, candidate.item)
 }
 
 func (a *App) dismissWhiteboardPalette() {
 	p := &a.whiteboard.palette
-	if p.mode == whiteboardPaletteVisits {
+	switch p.mode {
+	case whiteboardPaletteVisits, whiteboardPaletteFiles, whiteboardPaletteProjects:
 		a.restoreWhiteboardPickerDraft(p)
 		p.open = false
+		p.dismiss = a.whiteboardDraftValue()
 		a.whiteboard.restoreFocus = true
 		return
 	}
@@ -909,7 +1422,9 @@ func (a *App) restoreWhiteboardPickerDraft(p *whiteboardPaletteState) {
 		}
 		return
 	}
-	a.whiteboardProject().draft = p.sourceDraft
+	state := a.whiteboardProject()
+	state.draft = p.sourceDraft
+	a.group.drafts[state.id] = p.sourceDraft
 }
 
 func (a *App) whiteboardPaletteView(c *ui.Context, box ui.Element) {
@@ -927,14 +1442,30 @@ func (a *App) whiteboardPaletteView(c *ui.Context, box ui.Element) {
 			hint := "↑ ↓ 选择 · Enter 确认"
 			switch p.mode {
 			case whiteboardPaletteVisits:
-				query = p.query
-				if query == "" {
-					query = "选择一个任务"
+				query = "/visit " + p.query
+				if strings.TrimSpace(p.query) == "" {
+					query = "/visit · 选择一个任务"
 				}
 				status = strconv.Itoa(len(p.visits))
 			case whiteboardPaletteMentions:
 				query = "@" + p.query
 				status = strconv.Itoa(len(p.mentions))
+			case whiteboardPaletteFiles:
+				query = "/files " + p.query
+				if strings.TrimSpace(p.query) == "" {
+					query = "/files · 选择文件"
+				}
+				status = strconv.Itoa(len(p.files))
+			case whiteboardPaletteProjects:
+				query = "/project " + p.query
+				if strings.TrimSpace(p.query) == "" {
+					query = "/project · 选择项目"
+				}
+				status = strconv.Itoa(len(p.projects))
+			case whiteboardPaletteHelp:
+				query = "/help · 全部命令"
+				hint = "↑ ↓ 浏览 · Esc 关闭"
+				status = strconv.Itoa(len(p.rows))
 			}
 			ui.Row(c).FillWidth().Height(30).Shrink(0).Padding(2, 8).Gap(8).
 				AlignItems(ui.Center).Children(func() {
@@ -952,6 +1483,12 @@ func (a *App) whiteboardPaletteView(c *ui.Context, box ui.Element) {
 						a.whiteboardVisitPaletteRows(c, p)
 					case whiteboardPaletteMentions:
 						a.whiteboardMentionPaletteRows(c, p)
+					case whiteboardPaletteFiles:
+						a.whiteboardFilePaletteRows(c, p)
+					case whiteboardPaletteProjects:
+						a.whiteboardProjectPaletteRows(c, p)
+					case whiteboardPaletteHelp:
+						a.whiteboardHelpPaletteRows(c, p)
 					default:
 						a.whiteboardCommandPaletteRows(c, p)
 					}
@@ -973,14 +1510,20 @@ func (a *App) whiteboardCommandPaletteRows(c *ui.Context, p *whiteboardPaletteSt
 	}
 	for i, row := range p.rows {
 		i, row := i, row
-		b := ui.ButtonBase(c).Key(row.key).FillWidth().Height(36).Radius(7).
+		b := ui.ButtonBase(c).Key(row.key).FillWidth().Height(38).Radius(7).
 			Padding(4, 9).Gap(8).AlignItems(ui.Center).Label(row.key).
 			Tooltip(row.hint)
 		b.Children(func() {
-			ui.Text(c, row.usage).Font("monospace").FontSize(textSize(textCode, -0.5)).
-				TextColor(t.Text).SingleLine().Shrink(0)
-			ui.Text(c, row.hint).FontSize(textSize(textInterface, -1.5)).
-				TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, row.title).FontSize(textSize(textInterface, -0.5)).
+						TextColor(t.Text).SingleLine().Shrink(0)
+					ui.Text(c, row.usage).Font("monospace").FontSize(textSize(textCode, -1.5)).
+						TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1)
+				})
+				ui.Text(c, row.hint).FontSize(textSize(textInterface, -1.8)).
+					TextColor(t.TextMuted).SingleLine()
+			})
 		})
 		if i == p.cursor {
 			b.Background(t.SurfaceHover)
@@ -994,6 +1537,121 @@ func (a *App) whiteboardCommandPaletteRows(c *ui.Context, p *whiteboardPaletteSt
 			p.cursor = i
 			a.chooseWhiteboardPaletteRow()
 		}
+	}
+}
+
+// whiteboardFilePaletteRows is the /files argument drilldown: one directory
+// at a time, read through the captured project's host.
+func (a *App) whiteboardFilePaletteRows(c *ui.Context, p *whiteboardPaletteState) {
+	t := c.Theme()
+	if p.filesLoading && len(p.files) == 0 {
+		ui.Text(c, "正在读取目录…").FontSize(textSize(textInterface, 0)).
+			TextColor(t.TextMuted).Padding(10, 10)
+		return
+	}
+	if p.filesErr != "" {
+		ui.Text(c, p.filesErr).Font("monospace").FontSize(textSize(textCode, -1)).
+			TextColor(t.Danger).Padding(10, 10).Tooltip(p.filesErr)
+		return
+	}
+	if len(p.files) == 0 {
+		ui.Text(c, "这个目录里没有匹配的文件").FontSize(textSize(textInterface, 0)).
+			TextColor(t.TextMuted).Padding(10, 10)
+		return
+	}
+	for i, file := range p.files {
+		i, file := i, file
+		key := "whiteboard file " + file.path
+		b := ui.ButtonBase(c).Key(key).FillWidth().Height(32).Radius(7).
+			Padding(4, 9).Gap(8).AlignItems(ui.Center).Label(key).Tooltip(file.path)
+		b.Children(func() {
+			icon := iconFile
+			if file.dir {
+				icon = iconFolder
+			}
+			ui.Icon(c, icon).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, file.name).Font("monospace").FontSize(textSize(textCode, -0.5)).
+				TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
+			detail := formatBytes(int(file.size))
+			if file.dir {
+				detail = "目录"
+			}
+			ui.Text(c, detail).Font("monospace").FontSize(textSize(textCode, -1.5)).
+				TextColor(t.TextMuted).SingleLine().Shrink(0)
+		})
+		if i == p.cursor {
+			b.Background(t.SurfaceHover)
+			if p.reveal {
+				b.ScrollIntoView()
+			}
+		} else if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() {
+			p.cursor = i
+			a.chooseWhiteboardFile()
+		}
+	}
+}
+
+func (a *App) whiteboardProjectPaletteRows(c *ui.Context, p *whiteboardPaletteState) {
+	t := c.Theme()
+	if len(p.projects) == 0 {
+		ui.Text(c, "没有匹配的项目").FontSize(textSize(textInterface, 0)).
+			TextColor(t.TextMuted).Padding(10, 10)
+		return
+	}
+	active := a.whiteboardProjectID()
+	for i, project := range p.projects {
+		i, project := i, project
+		selected := strings.TrimSpace(project.ID) == active
+		key := "whiteboard project row " + project.ID
+		b := ui.ButtonBase(c).Key(key).FillWidth().Height(38).Radius(7).
+			Padding(4, 9).Gap(8).AlignItems(ui.Center).Label(key)
+		b.Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				ui.Text(c, firstNonEmpty(project.Name, project.ID)).
+					FontSize(textSize(textInterface, -0.5)).TextColor(t.Text).SingleLine()
+				ui.Text(c, project.Path).Font("monospace").FontSize(textSize(textCode, -1.5)).
+					TextColor(t.TextMuted).SingleLine().Tooltip(project.Path)
+			})
+			if selected {
+				ui.Icon(c, iconCheck).FontSize(12).TextColor(t.Success).Shrink(0)
+			}
+		})
+		if selected {
+			b.Background(sidebarSelectedFill(t))
+		} else if i == p.cursor {
+			b.Background(t.SurfaceHover)
+		} else if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if i == p.cursor && p.reveal {
+			b.ScrollIntoView()
+		}
+		if b.Clicked() {
+			p.cursor = i
+			a.chooseWhiteboardProject()
+		}
+	}
+}
+
+// whiteboardHelpPaletteRows lists the whole registry. Rows are readable, not
+// runnable: Enter closes help and leaves the draft alone.
+func (a *App) whiteboardHelpPaletteRows(c *ui.Context, p *whiteboardPaletteState) {
+	t := c.Theme()
+	for _, row := range p.rows {
+		key := "whiteboard help row " + row.name
+		ui.Column(c).Key(key).FillWidth().Padding(5, 9).Gap(1).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, row.title).FontSize(textSize(textInterface, -0.5)).
+					TextColor(t.Text).SingleLine().Shrink(0)
+				ui.Text(c, row.usage).Font("monospace").FontSize(textSize(textCode, -1.5)).
+					TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1)
+			})
+			ui.Text(c, row.hint).FontSize(textSize(textInterface, -1.8)).
+				TextColor(t.TextMuted).SingleLine()
+		})
 	}
 }
 

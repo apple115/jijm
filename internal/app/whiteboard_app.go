@@ -18,7 +18,6 @@ type whiteboardUIState struct {
 	projectID string
 
 	projects      map[string]*whiteboardProjectState
-	localScopes   map[string]string
 	projectPicker bool
 	menuOpen      bool
 	restoreFocus  bool
@@ -35,9 +34,6 @@ type whiteboardUIState struct {
 func (a *App) initWhiteboard() {
 	if a.whiteboard.projects == nil {
 		a.whiteboard.projects = make(map[string]*whiteboardProjectState)
-	}
-	if a.whiteboard.localScopes == nil {
-		a.whiteboard.localScopes = make(map[string]string)
 	}
 	a.whiteboardProject()
 }
@@ -158,7 +154,7 @@ func (a *App) whiteboardChatDetail(chatID string) string {
 	}
 	if chatID == "" {
 		detail := project.Name
-		if n := len(a.whiteboardScopedItems(project.ID)); n > 0 {
+		if n := len(a.mainGroupItemsFor(project.ID)); n > 0 {
 			detail += " · " + strconv.Itoa(n) + " 条"
 		}
 		return detail
@@ -196,8 +192,9 @@ func whiteboardUnavailableState(c *ui.Context, text string) {
 	})
 }
 
-// whiteboardMainGroupBody is the active project's group feed. A short feed
-// lets the card follow its content; a long one is capped and scrolls.
+// whiteboardMainGroupBody is the active project's group feed. The card always
+// fills the board's height; a short or empty feed leaves that white space
+// inside the card instead of shrinking it, and only the message list scrolls.
 func (a *App) whiteboardMainGroupBody(c *ui.Context, fill bool, available float32) {
 	a.ensureMainGroupLoaded()
 	t := c.Theme()
@@ -213,40 +210,28 @@ func (a *App) whiteboardMainGroupBody(c *ui.Context, fill bool, available float3
 		return
 	}
 	state := a.whiteboardProject()
-	items := a.whiteboardScopedItems(project.ID)
+	items := a.mainGroupItemsFor(project.ID)
 	if a.group.err != "" {
 		ui.Row(c).FillWidth().Shrink(0).Padding(6, 2).Gap(6).AlignItems(ui.Center).
 			Label("whiteboard main error").Children(func() {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger).Shrink(0)
 			ui.Text(c, a.group.err).FontSize(textSize(textInterface, -1.5)).TextColor(t.Danger).
 				SingleLine().Grow(1).MinWidth(0).Tooltip(a.group.err)
-			ui.ButtonBase(c).Label("whiteboard refresh group").Padding(2, 6).Radius(5).
-				Children(func() {
-					ui.Text(c, "重试").FontSize(textSize(textInterface, -1.5)).TextColor(t.Text)
-				})
+			refresh := ui.ButtonBase(c).Label("whiteboard refresh group").Padding(2, 6).Radius(5)
+			refresh.Children(func() {
+				ui.Text(c, "重试").FontSize(textSize(textInterface, -1.5)).TextColor(t.Text)
+			})
+			if refresh.Clicked() {
+				a.onMainGroupDocumentChanged()
+			}
 		})
 	}
 	scroll := ui.Scroll(c).Key("whiteboard-main-feed:"+project.ID).
 		TrackScroll(&state.scroll).Label("whiteboard main feed").
-		FillWidth().MinHeight(0).Padding(2, 20, 18, 20)
-	if fill {
-		scroll.Grow(1)
-	} else {
-		feedHeight := float32(180)
-		if len(items) > 0 {
-			feedHeight = whiteboardFeedHeight(items, available)
-		}
-		scroll.Height(feedHeight)
-	}
+		FillWidth().Grow(1).MinHeight(0).Padding(2, 20, 18, 20)
 	scroll.Children(func() {
 		if len(items) == 0 {
-			empty := ui.Column(c).FillWidth().Center().Gap(8)
-			if fill {
-				empty.FillHeight()
-			} else {
-				empty.Height(180)
-			}
-			empty.Children(func() {
+			ui.Column(c).FillWidth().FillHeight().Center().Gap(8).Children(func() {
 				ui.Icon(c, iconGroup).FontSize(26).TextColor(t.TextMuted).Label("empty main group")
 				ui.Text(c, "还没有消息。输入内容，或 @Bot 开始。").
 					FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
@@ -270,10 +255,11 @@ func (a *App) whiteboardMainGroupBody(c *ui.Context, fill bool, available float3
 }
 
 // whiteboardTopActions is the top bar's right slot: the real hc connection
-// mark and the menu that keeps the workbench, settings, projects and archive
-// reachable.
+// mark, the local host's project-feed state and the menu that keeps the
+// workbench, settings, projects and archive reachable.
 func (a *App) whiteboardTopActions(c *ui.Context) {
 	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+		a.whiteboardHostDot(c)
 		a.connDot(c)
 		b := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().
 			Label("whiteboard menu").Tooltip("工作台、设置、项目与归档")
@@ -288,6 +274,26 @@ func (a *App) whiteboardTopActions(c *ui.Context) {
 		}
 		workbenchPopover(c, b, &a.whiteboard.menuOpen, func() { a.whiteboardMenu(c) })
 	})
+}
+
+// whiteboardHostDot advertises the host that actually serves this project's
+// feed. A local in-process launch has no separate host to show.
+func (a *App) whiteboardHostDot(c *ui.Context) {
+	if !a.guiClient {
+		return
+	}
+	t := c.Theme()
+	projectID := a.whiteboardProjectID()
+	color, tip := inkTertiaryColor(t), "主群组尚未同步"
+	switch {
+	case a.group.hostDown[projectID]:
+		color, tip = t.Danger, "本机 host 未连接，主群组不可用"
+	case a.group.refreshing[projectID]:
+		color, tip = t.Warning, "正在从本机 host 同步主群组"
+	case !a.group.lastRefresh[projectID].IsZero():
+		color, tip = t.TextMuted, "主群组来自本机 host"
+	}
+	ui.Box(c).Size(6, 6).Radius(3).Background(color).Tooltip(tip).Label("whiteboard host status")
 }
 
 func (a *App) whiteboardMenu(c *ui.Context) {
@@ -546,13 +552,15 @@ func (a *App) clearWhiteboardCommandError() {
 
 // sendWhiteboardMainGroup records one message in the active project. A
 // single project Bot mention addresses it; no mention leaves it a plain
-// project message.
+// project message. The project key is captured before the request starts, so
+// a later switch cannot move the message to another feed.
 func (a *App) sendWhiteboardMainGroup() {
 	project, ok := a.whiteboardCurrentProject()
 	if !ok {
 		a.setWhiteboardCommandError("请先选择一个项目")
 		return
 	}
+	projectID := strings.TrimSpace(project.ID)
 	state := a.whiteboardProject()
 	text := strings.TrimSpace(state.draft)
 	if text == "" {
@@ -563,36 +571,38 @@ func (a *App) sendWhiteboardMainGroup() {
 		a.setWhiteboardCommandError(err.Error())
 		return
 	}
-	svc := a.mainGroupService()
-	if svc == nil {
-		a.setWhiteboardCommandError("主群组不可用：" + a.group.err)
-		return
-	}
 	var pointer *maingroup.Target
 	if target.Valid() {
 		copied := target
 		pointer = &copied
 	}
-	item, err := svc.Submit(text, pointer)
-	if err != nil {
-		a.setWhiteboardCommandError("主群组发送失败：" + err.Error())
-		return
-	}
-	if a.whiteboard.localScopes == nil {
-		a.whiteboard.localScopes = make(map[string]string)
-	}
-	a.whiteboard.localScopes[item.ID] = project.ID
-	if !target.Valid() {
-		if err := svc.AddAssociation(item.ID, maingroup.Association{
-			ChatID: project.ID, Kind: whiteboardProjectScopeKind,
-		}); err != nil {
-			a.setWhiteboardCommandError("消息已记录，但项目归属写入失败：" + err.Error())
+	var itemID string
+	if a.guiClient {
+		itemID = a.sendMainGroupRemote(projectID, text, pointer)
+		if itemID == "" {
+			return
 		}
+	} else {
+		svc := a.mainGroupServiceFor(projectID)
+		if svc == nil {
+			a.setWhiteboardCommandError("主群组不可用：" + a.group.err)
+			return
+		}
+		item, err := svc.Submit(text, pointer)
+		if err != nil {
+			a.setWhiteboardCommandError("主群组发送失败：" + err.Error())
+			return
+		}
+		itemID = item.ID
+		a.group.projectID = projectID
+		a.group.svc = svc
+		a.group.items = svc.Items()
+		a.pumpMainGroup()
 	}
 	state.draft = ""
+	a.group.drafts[projectID] = ""
 	state.target = target
-	state.anchorItem = item.ID
-	a.group.items = svc.Items()
+	state.anchorItem = itemID
 	a.refresh()
 	a.whiteboard.restoreFocus = true
 }

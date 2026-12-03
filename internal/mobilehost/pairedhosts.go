@@ -406,6 +406,10 @@ type PairedHostManagerConfig struct {
 	DialTimeout time.Duration
 	Now         func() time.Time
 	Notice      func(text string, isErr bool)
+	// Applied runs after a full sync session imported remote documents. A
+	// GUI replica that read its project list before joining the host uses
+	// this to read the new rows without a restart.
+	Applied func()
 }
 
 func (c PairedHostManagerConfig) withDefaults() PairedHostManagerConfig {
@@ -1483,7 +1487,11 @@ func (w *PairedHostWorker) runFullSession(ctx context.Context, client *remote.Cl
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	session := NewSyncSession(client, engine, store)
 	session.SetKnownHostVV(knownHostVV)
-	return session.Run(ctx)
+	applied, err := session.Run(ctx)
+	if err == nil && applied > 0 && w.mgr.cfg.Applied != nil {
+		w.mgr.cfg.Applied()
+	}
+	return applied, err
 }
 
 // runDirtySession pushes only the locally changed documents over an established

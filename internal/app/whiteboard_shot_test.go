@@ -80,7 +80,7 @@ func whiteboardShotFixture(t *testing.T) *App {
 	aChat := newChatState("发布说明", "p1")
 	aChat.meta.Role = ChatRoleWork
 	a.chats = append(a.chats, aChat)
-	a.group.items = []maingroup.Item{
+	installWhiteboardFeed(t, a, "p1", []maingroup.Item{
 		{ID: "m1", Kind: maingroup.ItemKindUser,
 			Text:   "@jijm-host 把启动时 socket 版本校验补上，跑完把结果发群里。",
 			Target: maingroup.Target{ProjectID: "p1", BotID: "p1", BotName: "jijm-host", ProjectName: "jijm"},
@@ -92,7 +92,7 @@ func whiteboardShotFixture(t *testing.T) *App {
 		{ID: "m2", Kind: maingroup.ItemKindUser, Text: "移动端详情页适配也一起看一下。",
 			Target: maingroup.Target{ProjectID: "p1", BotID: "p1", BotName: "jijm-host", ProjectName: "jijm"},
 			Time:   time.Unix(1_700_000_600, 0), State: maingroup.StateRunning},
-	}
+	})
 	return a
 }
 

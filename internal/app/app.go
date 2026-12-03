@@ -411,8 +411,12 @@ type App struct {
 	// calls the local host's live link; tests inject a fake. groupLink is the
 	// local host link published for background main-group calls, because the
 	// link map itself is UI-thread only.
-	groupRPC       func(context.Context, string, any, any) error
-	groupLink      atomic.Pointer[remoteChatLink]
+	groupRPC  func(context.Context, string, any, any) error
+	groupLink atomic.Pointer[remoteChatLink]
+	// groupLive is the local host's watch-free link for main-group RPC. It
+	// is deliberately separate from the chat links: a chat the host does not
+	// know (a fresh replica placeholder) must not take the project feed down.
+	groupLive      *remoteChatLink
 	previewTunnels previewTunnelsState
 	// chatExec is the document-fed host executor (chat_executor.go). It is
 	// UI-thread only: document hooks post their scans through submit.

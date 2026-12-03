@@ -17,6 +17,8 @@ type fakeMainGroupRPC struct {
 	sends     []remote.MainGroupSendParams
 	remembers []remote.MainGroupRememberParams
 	snapshot  remote.MainGroupSnapshotResult
+	snapshots map[string]remote.MainGroupSnapshotResult
+	snapCalls []string
 	sendRes   remote.MainGroupSendResult
 	sendErr   error
 	remRes    remote.MainGroupRememberResult
@@ -38,8 +40,14 @@ func (f *fakeMainGroupRPC) Call(_ context.Context, method string, params, result
 	switch method {
 	case "main-group.snapshot":
 		defer f.mu.Unlock()
+		params := params.(remote.MainGroupSnapshotParams)
+		f.snapCalls = append(f.snapCalls, params.ProjectID)
 		if f.snapErr != nil {
 			return f.snapErr
+		}
+		if snapshot, ok := f.snapshots[params.ProjectID]; ok {
+			*result.(*remote.MainGroupSnapshotResult) = snapshot
+			return nil
 		}
 		*result.(*remote.MainGroupSnapshotResult) = f.snapshot
 		return nil

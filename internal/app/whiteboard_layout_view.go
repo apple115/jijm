@@ -120,13 +120,13 @@ func whiteboardBody(c *ui.Context, layout *whiteboardLayout, content whiteboardC
 		return
 	}
 	if len(tools) == 0 {
-		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Justify(ui.Center).AlignItems(ui.Center).
+		ui.Row(c).FillWidth().Grow(1).MinHeight(0).Justify(ui.Center).AlignItems(ui.Stretch).
 			Padding(whiteboardBodyTopInset, whiteboardBodySideInset,
 				whiteboardBodyBottomInset, whiteboardBodySideInset).
 			Children(func() {
 				whiteboardChatCard(c, layout, content,
 					min(whiteboardChatCardWidth, float32(width)-2*whiteboardBodySideInset),
-					false, bodyHeight)
+					true, bodyHeight)
 			})
 		return
 	}
@@ -166,11 +166,12 @@ func whiteboardNarrowBody(c *ui.Context, layout *whiteboardLayout, content white
 			whiteboardToolCard(c, layout, tool, content, false, true, bodyHeight)
 			return
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			whiteboardChatCard(c, layout, content,
-				min(whiteboardChatCardWidth, float32(width)-2*whiteboardNarrowInset),
-				false, bodyHeight)
-		})
+		ui.Row(c).Grow(1).MinWidth(0).Justify(ui.Center).AlignItems(ui.Stretch).
+			Children(func() {
+				whiteboardChatCard(c, layout, content,
+					min(whiteboardChatCardWidth, float32(width)-2*whiteboardNarrowInset),
+					true, bodyHeight)
+			})
 	})
 }
 

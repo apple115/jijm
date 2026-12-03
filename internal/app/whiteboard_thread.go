@@ -2,35 +2,11 @@ package app
 
 import (
 	"strings"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/maingroup"
 )
-
-// whiteboardFeedHeight sizes a short feed to its content and caps a long one
-// at the room the card has. The estimate only decides the card's height; the
-// rows themselves are never invented.
-func whiteboardFeedHeight(items []maingroup.Item, available float32) float32 {
-	total := float32(10)
-	for _, item := range items {
-		lines := float32(utf8.RuneCountInString(strings.TrimSpace(item.Text)) / 46)
-		if lines < 0 {
-			lines = 0
-		}
-		switch item.Kind {
-		case maingroup.ItemKindReply:
-			total += 76 + lines*20
-		case maingroup.ItemKindNotice:
-			total += 30
-		default:
-			total += 50 + lines*20
-		}
-		total += 16
-	}
-	return max(120, min(available, total))
-}
 
 // whiteboardThreadRow is the project feed's quiet reading rhythm. A user
 // turn is a soft fill bubble; a Bot reply is plain text under its avatar.
@@ -201,9 +177,6 @@ func (a *App) whiteboardLinkRows(c *ui.Context, item maingroup.Item) {
 				})
 		}
 		for _, assoc := range item.Associations {
-			if assoc.Kind == whiteboardProjectScopeKind {
-				continue
-			}
 			assoc := assoc
 			title := firstNonEmpty(assoc.Title, assoc.ChatID)
 			a.whiteboardSourceLink(c, "group assoc "+assoc.ChatID, iconBot,
