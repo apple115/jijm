@@ -332,24 +332,24 @@ func (a *App) workbenchBotRow(c *ui.Context, projectID string, entry sidebarBotE
 		b.Background(t.SurfaceHover)
 	}
 	b.ContextMenu(func(m *ui.Menu) {
-		if m.Item("打开").Chosen() {
+		if m.Item("打开").Icon(iconBotMenu).Chosen() {
 			a.openBot(projectID, bot.Key())
 			a.setWorkbenchPage(pageBot)
 		}
-		if m.Item("新建 Bot…").Disabled(a.projectSaving).Chosen() {
+		if m.Item("新建 Bot…").Icon(iconPlusMenu).Disabled(a.projectSaving).Chosen() {
 			a.openNewBotDialog(projectID)
 		}
 		m.Separator()
-		if m.Item(botAvatarPickLabel).Chosen() {
+		if m.Item(botAvatarPickLabel).Icon(iconImageMenu).Chosen() {
 			a.pickBotAvatar(projectID, bot.Key())
 		}
 		if a.botAvatarFileExists(projectID, bot.Key()) {
-			if m.Item(botAvatarResetLabel).Chosen() {
+			if m.Item(botAvatarResetLabel).Icon(iconRefreshMenu).Chosen() {
 				a.resetBotAvatar(projectID, bot.Key())
 			}
 		}
 		m.Separator()
-		if m.Item("重命名 Bot…").Disabled(a.projectSaving).Chosen() {
+		if m.Item("重命名 Bot…").Icon(iconPencilMenu).Disabled(a.projectSaving).Chosen() {
 			a.openBotRename(projectID, bot.Key(), name)
 		}
 		m.Separator()

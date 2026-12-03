@@ -403,10 +403,10 @@ func (a *App) projectSettingsRow(c *ui.Context, p Project, tr ui.ElementTransiti
 			})
 		})
 		b.ContextMenu(func(m *ui.Menu) {
-			if m.Item("编辑路径").Chosen() {
+			if m.Item("编辑路径").Icon(iconFolderMenu).Chosen() {
 				a.openProjectPathEdit(p)
 			}
-			if m.Item("重命名").Chosen() {
+			if m.Item("重命名").Icon(iconPencilMenu).Chosen() {
 				a.openProjectRename(p)
 			}
 			m.Separator()

@@ -412,10 +412,10 @@ func (a *App) sidebarChatBotLabel(chat *chatState) string {
 // sidebarChatMenuItems is one chat's context menu: rename, host rebind,
 // archive and delete. The waiting row and the recent row share it.
 func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
-	if m.Item("重命名").Chosen() {
+	if m.Item("重命名").Icon(iconPencilMenu).Chosen() {
 		a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
 	}
-	if m.Item("更换 host…").Chosen() {
+	if m.Item("更换 host…").Icon(iconServerMenu).Chosen() {
 		a.openHostRebind(hostRebindChat, chat.meta.ID)
 	}
 	// Archiving is a person's reversible hide. The project's bot chat has its
@@ -423,7 +423,7 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 	// move on its own stays visible.
 	if ChatRoleOf(chat.meta) != ChatRoleBot {
 		reason := a.chatArchiveBlockedReason(chat)
-		item := m.Item("归档").Disabled(reason != "")
+		item := m.Item("归档").Icon(iconArchiveMenu).Disabled(reason != "")
 		if reason != "" {
 			item.Trailing(chatArchiveReasonLabel(reason))
 		}
