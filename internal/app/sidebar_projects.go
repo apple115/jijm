@@ -538,11 +538,11 @@ func (a *App) selectSidebarProject(id string) {
 	}
 }
 
-// sidebarProjectPickerPanel is the switcher's ⋯ menu: every project with
-// its chat count, then the project manager.
+// sidebarProjectPickerPanel is the switcher's menu: every project with its
+// chat count, and a blue dot when the project holds something the person
+// still has to read or handle.
 func (a *App) sidebarProjectPickerPanel(c *ui.Context) {
 	t := c.Theme()
-	state := a.sidebarView()
 	active := a.sidebarProjectID()
 	groups := a.sidebarGroupsForFrame()
 	counts := make(map[string]int, len(groups))
@@ -551,16 +551,19 @@ func (a *App) sidebarProjectPickerPanel(c *ui.Context) {
 	}
 	panel := ui.Column(c).Label("project picker").Width(228).Padding(6)
 	panel.Children(func() {
-		ui.Text(c, "项目").Label("project picker heading").FontSize(textSize(textInterface, 0)).
-			TextColor(t.TextMuted).Padding(6, 8, 4, 8)
 		for _, project := range a.projects {
 			id := strings.TrimSpace(project.ID)
 			if id == "" {
 				continue
 			}
-			row := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(6).
-				Label("project picker " + id)
+			row := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(6).Gap(7).
+				AlignItems(ui.Center).Label("project picker " + id)
 			row.Children(func() {
+				status := ui.Box(c).Size(6, 6).Radius(3).Shrink(0).
+					Label("project reading status " + id)
+				if a.projectNeedsReading(id) {
+					status.Background(unreadDotColor(t)).Tooltip("有需要你阅读或处理的消息")
+				}
 				ui.Text(c, project.Name).FontSize(textSize(textInterface, 0)).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 				ui.Text(c, fmt.Sprint(counts[id])).Font("monospace").
@@ -576,17 +579,26 @@ func (a *App) sidebarProjectPickerPanel(c *ui.Context) {
 				a.selectSidebarProject(id)
 			}
 		}
-		hairline(c, t.SurfacePressed, false).Margin(4, 0, 2, 0)
-		manage := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(6).
-			Label("manage projects").Children(func() {
-			ui.Text(c, "管理项目…").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		})
-		if manage.Hovered() {
-			manage.Background(t.SurfaceHover)
-		}
-		if manage.Clicked() {
-			state.projectPicker = false
-			a.openSettingsProjects()
-		}
 	})
+}
+
+// projectNeedsReading reports whether any chat in the project holds
+// something the person still has to look at: an unread reply, a blocked
+// worker, a pending question or an approval. Archived chats stay quiet.
+func (a *App) projectNeedsReading(projectID string) bool {
+	if projectID == "" {
+		return false
+	}
+	for _, chat := range a.chats {
+		if strings.TrimSpace(chat.meta.ProjectID) != projectID || chatArchived(chat) {
+			continue
+		}
+		if a.chatUnread(chat.meta.ID) {
+			return true
+		}
+		if attention, _ := a.chatAttention(chat); attention {
+			return true
+		}
+	}
+	return false
 }

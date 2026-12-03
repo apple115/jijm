@@ -10,8 +10,8 @@ import (
 )
 
 // The project picker's evidence frame: the real workbench view offscreen,
-// cropped to the popup and its anchor. It writes into the repository, so it
-// runs only when JIJM_SHOTS=1.
+// cropped to the popup and its anchor, with one project marked unread. It
+// writes into the repository, so it runs only when JIJM_SHOTS=1.
 func TestProjectPickerShot(t *testing.T) {
 	if os.Getenv(shotEnv) != "1" {
 		t.Skip("set " + shotEnv + "=1 to write the project picker screenshot")
@@ -26,11 +26,9 @@ func TestProjectPickerShot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, tt, _, _, _ := sidebarRefreshFixture(t)
+	a, tt := workbenchPickerHoverFixture(t)
+	a.setChatUnread(a.active().meta.ID, true)
 	tt.SetScale(shotScale)
-	if err := tt.Click("sidebar all projects"); err != nil {
-		t.Fatal(err)
-	}
 	tt.Frame()
 	panel, ok := tt.Find("project picker")
 	if !ok {
