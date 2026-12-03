@@ -653,8 +653,9 @@ struct ComposerStopPill: View {
             Circle().fill(Theme.signal).frame(width: 6, height: 6)
             Text(title).foregroundStyle(Theme.text)
             Label("终止", systemImage: "stop.fill")
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(Theme.danger)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 5)
                 .background {
                     GeometryReader { proxy in
