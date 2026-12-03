@@ -145,13 +145,13 @@ func (g *hostMainGroups) importLegacy(projectID string, svc *maingroup.Service) 
 			if hostID := strings.TrimSpace(item.Target.HostID); hostID != "" && hostID != g.r.docs.DeviceID() {
 				continue
 			}
-			if !g.legacySourceLocal(item) {
+			if !g.legacySourceLocal(projectID, item) {
 				continue
 			}
 			_, _ = svc.Import(item)
 			continue
 		}
-		if strings.TrimSpace(item.ReplyTo) != "" && g.legacySourceLocal(item) {
+		if strings.TrimSpace(item.ReplyTo) != "" && g.legacySourceLocal(projectID, item) {
 			replies = append(replies, item)
 		}
 	}
@@ -161,8 +161,8 @@ func (g *hostMainGroups) importLegacy(projectID string, svc *maingroup.Service) 
 }
 
 // legacySourceLocal keeps a legacy row whose source chat belongs to another
-// host out of this host's project feed.
-func (g *hostMainGroups) legacySourceLocal(item maingroup.Item) bool {
+// project or host out of this host's project feed.
+func (g *hostMainGroups) legacySourceLocal(projectID string, item maingroup.Item) bool {
 	chatID := strings.TrimSpace(item.ChatID)
 	if chatID == "" || g.r == nil || g.r.docs == nil {
 		return true
@@ -170,6 +170,9 @@ func (g *hostMainGroups) legacySourceLocal(item maingroup.Item) bool {
 	meta, ok := g.r.docs.ChatMeta(chatID)
 	if !ok {
 		return true
+	}
+	if metaProject := strings.TrimSpace(meta.ProjectID); metaProject != "" && metaProject != projectID {
+		return false
 	}
 	hostID := strings.TrimSpace(meta.HostID)
 	return hostID == "" || hostID == g.r.docs.DeviceID()
@@ -590,6 +593,9 @@ func (r *hostRuntime) MainGroupSnapshot(params remote.MainGroupSnapshotParams) (
 		result.Truncated = true
 	}
 	for _, item := range items {
+		if !r.mainGroupSourceVisible(svc.ProjectID(), item) {
+			continue
+		}
 		result.Entries = append(result.Entries, mainGroupEntry(item, byID))
 	}
 	if result.Truncated && len(result.Entries) > 0 {
@@ -597,6 +603,28 @@ func (r *hostRuntime) MainGroupSnapshot(params remote.MainGroupSnapshotParams) (
 	}
 	result.Members = r.mainGroupMembers(svc.ProjectID())
 	return result, nil
+}
+
+// mainGroupSourceVisible drops a row whose source chat belongs to another
+// project or host. A reference is never rewritten to point at a different
+// record.
+func (r *hostRuntime) mainGroupSourceVisible(projectID string, item maingroup.Item) bool {
+	if item.Target.Valid() && strings.TrimSpace(item.Target.ProjectID) != projectID {
+		return false
+	}
+	chatID := strings.TrimSpace(item.ChatID)
+	if chatID == "" || r.docs == nil {
+		return true
+	}
+	meta, ok := r.docs.ChatMeta(chatID)
+	if !ok {
+		return true
+	}
+	if metaProject := strings.TrimSpace(meta.ProjectID); metaProject != "" && metaProject != projectID {
+		return false
+	}
+	hostID := strings.TrimSpace(meta.HostID)
+	return hostID == "" || hostID == r.docs.DeviceID()
 }
 
 func mainGroupEntry(item maingroup.Item, byID map[string]maingroup.Item) remote.MainGroupEntry {

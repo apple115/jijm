@@ -119,13 +119,13 @@ func (a *App) importLegacyMainGroup(projectID string, svc *maingroup.Service) {
 			if hostID := strings.TrimSpace(item.Target.HostID); hostID != "" && hostID != a.localDocs.DeviceID() {
 				continue
 			}
-			if !a.legacySourceLocal(item) {
+			if !a.legacySourceLocal(projectID, item) {
 				continue
 			}
 			_, _ = svc.Import(item)
 			continue
 		}
-		if strings.TrimSpace(item.ReplyTo) != "" && a.legacySourceLocal(item) {
+		if strings.TrimSpace(item.ReplyTo) != "" && a.legacySourceLocal(projectID, item) {
 			replies = append(replies, item)
 		}
 	}
@@ -134,7 +134,7 @@ func (a *App) importLegacyMainGroup(projectID string, svc *maingroup.Service) {
 	}
 }
 
-func (a *App) legacySourceLocal(item maingroup.Item) bool {
+func (a *App) legacySourceLocal(projectID string, item maingroup.Item) bool {
 	chatID := strings.TrimSpace(item.ChatID)
 	if chatID == "" || a.localDocs == nil {
 		return true
@@ -142,6 +142,9 @@ func (a *App) legacySourceLocal(item maingroup.Item) bool {
 	meta, ok := a.localDocs.ChatMeta(chatID)
 	if !ok {
 		return true
+	}
+	if metaProject := strings.TrimSpace(meta.ProjectID); metaProject != "" && metaProject != projectID {
+		return false
 	}
 	hostID := strings.TrimSpace(meta.HostID)
 	return hostID == "" || hostID == a.localDocs.DeviceID()
