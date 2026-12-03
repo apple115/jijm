@@ -1,0 +1,176 @@
+import SwiftUI
+import UIKit
+
+struct ScreenCastTrackpad: UIViewRepresentable {
+    let picture: CGRect
+    let pointer: CGPoint
+    let controlling: Bool
+    let forwardsDoubleClick: Bool
+    let send: (ScreenCastInput) -> Void
+    let moved: (CGPoint) -> Void
+    let zoomed: (CGFloat, CGPoint, CGPoint, CGSize) -> Void
+    let panned: (CGPoint, CGSize) -> Void
+
+    func makeUIView(context: Context) -> InputView { InputView() }
+
+    func updateUIView(_ view: InputView, context: Context) {
+        view.trackpad = self
+        if !controlling { view.releasingDrag = false }
+    }
+
+    final class InputView: UIView, UIGestureRecognizerDelegate {
+        var trackpad: ScreenCastTrackpad?
+        var releasingDrag = false
+        private var lastMove = TimeInterval.zero
+        private var lastPinch = CGPoint.zero
+        private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(zoom))
+        private lazy var scroll = UIPanGestureRecognizer(target: self, action: #selector(scrollBy))
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isMultipleTouchEnabled = true
+            let tap = UITapGestureRecognizer(target: self, action: #selector(click))
+            let double = UITapGestureRecognizer(target: self, action: #selector(click))
+            double.numberOfTapsRequired = 2
+            let right = UITapGestureRecognizer(target: self, action: #selector(click))
+            right.numberOfTouchesRequired = 2
+            tap.require(toFail: double)
+            tap.require(toFail: right)
+            double.require(toFail: right)
+
+            let move = UIPanGestureRecognizer(target: self, action: #selector(pan))
+            move.maximumNumberOfTouches = 1
+            let drag = UILongPressGestureRecognizer(target: self, action: #selector(drag))
+            drag.minimumPressDuration = 0.35
+            move.require(toFail: drag)
+
+            scroll.minimumNumberOfTouches = 2
+            scroll.maximumNumberOfTouches = 2
+            for recognizer in [tap, double, right, move, scroll, drag, pinch] {
+                recognizer.delegate = self
+                addGestureRecognizer(recognizer)
+            }
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let trackpad else { return false }
+            if gesture === pinch { return true }
+            if gesture is UITapGestureRecognizer || gesture is UILongPressGestureRecognizer {
+                return trackpad.controlling
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            (gesture === pinch && other === scroll) || (gesture === scroll && other === pinch)
+        }
+
+        @objc private func click(_ gesture: UITapGestureRecognizer) {
+            guard let trackpad, trackpad.controlling else { return }
+            if gesture.numberOfTouchesRequired == 2 {
+                emit("right", point: trackpad.pointer)
+            } else if gesture.numberOfTapsRequired == 2 {
+                emit(trackpad.forwardsDoubleClick ? "double" : "click", point: trackpad.pointer)
+            } else {
+                emit("click", point: trackpad.pointer)
+            }
+        }
+
+        @objc private func pan(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.state == .changed || gesture.state == .ended, let trackpad else { return }
+            let delta = gesture.translation(in: self)
+            if trackpad.controlling {
+                guard gesture.state == .ended || updateDue() else { return }
+                emit("move", point: movePointer(delta))
+            } else {
+                trackpad.panned(delta, bounds.size)
+            }
+            gesture.setTranslation(.zero, in: self)
+        }
+
+        @objc private func drag(_ gesture: UILongPressGestureRecognizer) {
+            guard let trackpad, trackpad.controlling else { return }
+            let point = gesture.location(in: self)
+            switch gesture.state {
+            case .began:
+                lastPinch = point
+                releasingDrag = true
+                emit("down", point: trackpad.pointer)
+            case .changed, .ended:
+                guard gesture.state == .ended || updateDue() else { return }
+                let pointer = movePointer(CGPoint(x: point.x - lastPinch.x, y: point.y - lastPinch.y))
+                lastPinch = point
+                emit(gesture.state == .ended ? "up" : "drag", point: pointer)
+                if gesture.state == .ended { releasingDrag = false }
+            case .cancelled, .failed:
+                if releasingDrag { emit("up", point: trackpad.pointer) }
+                releasingDrag = false
+            default: break
+            }
+        }
+
+        @objc private func scrollBy(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.state == .changed, let trackpad else { return }
+            if pinch.state == .began || pinch.state == .changed {
+                gesture.setTranslation(.zero, in: self)
+                return
+            }
+            guard updateDue() else { return }
+            let delta = gesture.translation(in: self)
+            gesture.setTranslation(.zero, in: self)
+            if trackpad.controlling {
+                trackpad.send(ScreenCastInput(action: "scroll", x: trackpad.pointer.x, y: trackpad.pointer.y,
+                                             dx: min(500, max(-500, delta.x)), dy: min(500, max(-500, delta.y))))
+            } else {
+                trackpad.panned(delta, bounds.size)
+            }
+        }
+
+        @objc private func zoom(_ gesture: UIPinchGestureRecognizer) {
+            let point = gesture.location(in: self)
+            if gesture.state == .began {
+                lastPinch = point
+            } else if gesture.state == .changed {
+                trackpad?.zoomed(gesture.scale, lastPinch, point, bounds.size)
+                lastPinch = point
+                gesture.scale = 1
+            }
+        }
+
+        private func movePointer(_ delta: CGPoint) -> CGPoint {
+            guard let trackpad, !trackpad.picture.isEmpty else { return .zero }
+            let point = CGPoint(
+                x: min(1, max(0, trackpad.pointer.x + delta.x / trackpad.picture.width)),
+                y: min(1, max(0, trackpad.pointer.y + delta.y / trackpad.picture.height))
+            )
+            trackpad.moved(point)
+            // With a zoomed picture, follow the pointer only at the edges.
+            let frame = trackpad.picture
+            let x = frame.minX + point.x * frame.width
+            let y = frame.minY + point.y * frame.height
+            let allowed = bounds.insetBy(dx: 14, dy: 14)
+            if !allowed.isEmpty {
+                let correction = CGPoint(
+                    x: min(allowed.maxX, max(allowed.minX, x)) - x,
+                    y: min(allowed.maxY, max(allowed.minY, y)) - y
+                )
+                if correction != .zero { trackpad.panned(correction, bounds.size) }
+            }
+            return point
+        }
+
+        private func emit(_ action: String, point: CGPoint) {
+            trackpad?.send(ScreenCastInput(action: action, x: point.x, y: point.y))
+        }
+
+        private func updateDue() -> Bool {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - lastMove >= 1.0 / 30 else { return false }
+            lastMove = now
+            return true
+        }
+    }
+}

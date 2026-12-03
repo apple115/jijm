@@ -126,6 +126,9 @@ type captureOutput struct {
 	wake    chan struct{}
 	failed  chan error
 	closed  bool
+	aspect  float64
+	region  *Region
+	crop    bool
 }
 
 var captureOutputs sync.Map // objc.ID -> *captureOutput
@@ -260,9 +263,13 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 	defer withPool(stop)
 
 	var encoder *h264Encoder
+	var cropper *windowCropper
 	defer func() {
 		if encoder != nil {
 			encoder.Close()
+		}
+		if cropper != nil {
+			cropper.close()
 		}
 	}()
 	for {
@@ -280,6 +287,20 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 		if frame.buffer == nil {
 			continue
 		}
+		region := output.region
+		captureBuffer := frame.buffer
+		if output.crop {
+			if cropper == nil {
+				cropper, err = newWindowCropper(api)
+			}
+			if err == nil {
+				frame, region, err = cropper.crop(frame, *output.region)
+			}
+			if err != nil {
+				api.release(captureBuffer)
+				return err
+			}
+		}
 		if encoder == nil || encoder.width != frame.width || encoder.height != frame.height {
 			if encoder != nil {
 				encoder.Close()
@@ -288,19 +309,20 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 				Width: frame.width, Height: frame.height, FPS: config.FPS, Bitrate: config.Bitrate,
 			})
 			if err != nil {
-				api.release(frame.buffer)
+				api.release(captureBuffer)
 				return err
 			}
 		}
 		data, keyframe, err := encoder.encode(frame.buffer)
-		api.release(frame.buffer)
+		api.release(captureBuffer)
 		if err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := deliver(ctx, Frame{Data: data, Width: frame.width, Height: frame.height, Keyframe: keyframe}); err != nil {
+		if err := deliver(ctx, Frame{Data: data, Width: frame.width, Height: frame.height,
+			Keyframe: keyframe, Region: region, SourceAspect: output.aspect}); err != nil {
 			return err
 		}
 	}
@@ -322,15 +344,52 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 	}
 	defer releaseObject(streamConfig)
 
+	// SCDisplay reports points, while the encoder and viewport budget use
+	// pixels. The requested source rectangle remains in display points.
+	pointWidth, pointHeight := width, height
+	if config.WindowID == 0 {
+		pointScale := objc.RegisterName("pointPixelScale")
+		if objc.Send[bool](filter, objc.RegisterName("respondsToSelector:"), pointScale) {
+			if scale := float64(objc.Send[float32](filter, pointScale)); scale > 0 {
+				width, height = width*scale, height*scale
+			}
+		}
+	}
+	output.aspect = width / height
 	scale := math.Min(1, float64(config.MaxWidth)/math.Max(width, height))
-	streamConfig.Send(objc.RegisterName("setWidth:"), max(16, int(width*scale)&^1))
-	streamConfig.Send(objc.RegisterName("setHeight:"), max(16, int(height*scale)&^1))
+	pixelsWide, pixelsHigh := max(16, int(width*scale)&^1), max(16, int(height*scale)&^1)
+	if viewport := config.Viewport; viewport != nil {
+		r := viewport.Region
+		output.region = &r
+		switch {
+		case r.IsFull():
+			pixelsWide, pixelsHigh = viewport.dimensions(width, height)
+		case config.WindowID == 0:
+			// ScreenCaptureKit's source rectangle is in display points.
+			streamConfig.Send(objc.RegisterName("setSourceRect:"), cgRect{
+				X: r.X * pointWidth, Y: r.Y * pointHeight,
+				Width: r.Width * pointWidth, Height: r.Height * pointHeight,
+			})
+			pixelsWide, pixelsHigh = viewport.dimensions(width*r.Width, height*r.Height)
+		default:
+			// The window filter always captures a whole isolated window.
+			// Cap the staging buffer and send only an NV12 crop to the encoder.
+			output.crop = true
+			scale := math.Min(1, math.Min(2560/math.Max(width, height),
+				math.Min(float64(viewport.PixelsWide)/(width*r.Width), float64(viewport.PixelsHigh)/(height*r.Height))))
+			pixelsWide, pixelsHigh = max(16, int(width*scale)&^1), max(16, int(height*scale)&^1)
+		}
+	}
+	streamConfig.Send(objc.RegisterName("setWidth:"), pixelsWide)
+	streamConfig.Send(objc.RegisterName("setHeight:"), pixelsHigh)
 	streamConfig.Send(objc.RegisterName("setMinimumFrameInterval:"), cmTime{Value: 1, Timescale: int32(config.FPS), Flags: cmTimeFlagsValid})
 	streamConfig.Send(objc.RegisterName("setQueueDepth:"), 5)
 	streamConfig.Send(objc.RegisterName("setPixelFormat:"), pixelFormatNV12)
 	streamConfig.Send(objc.RegisterName("setColorMatrix:"), objc.ID(objc.GetClass("NSString")).Send(
 		objc.RegisterName("stringWithUTF8String:"), "ITU_R_709_2"))
-	streamConfig.Send(objc.RegisterName("setShowsCursor:"), true)
+	// New viewers draw the touchpad cursor locally. Keep the old cursor for
+	// legacy viewers until they opt into viewport updates.
+	streamConfig.Send(objc.RegisterName("setShowsCursor:"), config.Viewport == nil && config.WindowID == 0)
 	if config.WindowID != 0 {
 		ignoreShadows := objc.RegisterName("setIgnoreShadowsSingleWindow:")
 		if objc.Send[bool](streamConfig, objc.RegisterName("respondsToSelector:"), ignoreShadows) {
@@ -460,7 +519,7 @@ func shareableContent[T any](ctx context.Context, read func(objc.ID) (T, error),
 	})
 	objc.ID(objc.GetClass("SCShareableContent")).Send(
 		objc.RegisterName("getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:"),
-		true, true, block)
+		true, false, block)
 	block.Release()
 	select {
 	case res := <-results:

@@ -3,7 +3,7 @@ import SwiftUI
 struct PhoneRootView: View {
     @Environment(AppModel.self) private var model
     @State private var path: [AppRoute] = []
-    @State private var showScreenCast = false
+    @State private var screenCastTarget: ScreenCastTarget?
     @State private var showShell = false
     @State private var gitPickerProject: ChatFilter?
     @State private var pendingGitRoute: AppRoute?
@@ -25,18 +25,14 @@ struct PhoneRootView: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: $showScreenCast) {
-            if let hostID = model.screenCastHostID {
-                ScreenCastView(hostID: hostID) { showScreenCast = false }
-                    .id(hostID)
+        .fullScreenCover(item: $screenCastTarget) { target in
+            ScreenCastView(hostID: target.id) {
+                screenCastTarget = nil
             }
         }
         .fullScreenCover(isPresented: $showShell) {
             ShellView()
                 .jijmNoticeBanner()
-        }
-        .onChange(of: model.screenCastHostID) { _, id in
-            if id == nil { showScreenCast = false }
         }
         .tint(Theme.accent)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -79,7 +75,10 @@ struct PhoneRootView: View {
             onOpenSettings: {
                 path.append(.settings)
             },
-            onOpenScreenCast: { showScreenCast = true },
+            onOpenScreenCast: {
+                guard let hostID = model.screenCastHostID else { return }
+                screenCastTarget = ScreenCastTarget(id: hostID)
+            },
             onOpenShell: { showShell = true },
             onOpenProjectTerminal: { projectID, address in
                 path.append(.projectTerminal(projectID: projectID, address: address))
@@ -132,6 +131,10 @@ struct PhoneRootView: View {
     private func pop() {
         guard !path.isEmpty else { return }
         path.removeLast()
+    }
+
+    private struct ScreenCastTarget: Identifiable {
+        let id: String
     }
 
     private func openChat(fromNotification chatID: String?) {

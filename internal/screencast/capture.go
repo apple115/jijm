@@ -4,6 +4,7 @@ package screencast
 import (
 	"context"
 	"errors"
+	"math"
 )
 
 // Config selects a capture source and an encoding budget. A zero WindowID
@@ -13,6 +14,37 @@ type Config struct {
 	FPS      int
 	MaxWidth int
 	Bitrate  int
+	Viewport *Viewport
+}
+
+// Region is expressed in fractions of the original source, from the top left.
+type Region struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+func (r Region) IsFull() bool {
+	return r == (Region{Width: 1, Height: 1})
+}
+
+type Viewport struct {
+	Region     Region `json:"region"`
+	PixelsWide int    `json:"pixels_wide"`
+	PixelsHigh int    `json:"pixels_high"`
+}
+
+func (v Viewport) Valid() bool {
+	r := v.Region
+	return r.X >= 0 && r.Y >= 0 && r.Width >= 0.15 && r.Height >= 0.15 &&
+		r.X+r.Width <= 1 && r.Y+r.Height <= 1 &&
+		v.PixelsWide >= 16 && v.PixelsWide <= 3840 && v.PixelsHigh >= 16 && v.PixelsHigh <= 3840
+}
+
+func (v Viewport) dimensions(width, height float64) (int, int) {
+	scale := math.Min(1, math.Min(float64(v.PixelsWide)/width, float64(v.PixelsHigh)/height))
+	return max(16, int(width*scale)&^1), max(16, int(height*scale)&^1)
 }
 
 // Frame is an H.264 AVCC access unit. Keyframes include SPS and PPS.
@@ -20,6 +52,8 @@ type Frame struct {
 	Data          []byte
 	Width, Height int
 	Keyframe      bool
+	Region        *Region
+	SourceAspect  float64
 }
 
 // Window is an on-screen window offered by the Mac GUI as a capture source.
@@ -40,11 +74,18 @@ func Capture(ctx context.Context, config Config, deliver func(context.Context, F
 	if config.FPS == 0 {
 		config.FPS = 30
 	}
+	if config.Viewport != nil && !config.Viewport.Valid() {
+		return errors.New("invalid screen cast viewport")
+	}
 	if config.MaxWidth == 0 {
 		config.MaxWidth = 1920
 	}
 	if config.Bitrate == 0 {
 		config.Bitrate = 4_000_000
+		if config.Viewport != nil {
+			pixels := config.Viewport.PixelsWide * config.Viewport.PixelsHigh
+			config.Bitrate = min(4_000_000, max(450_000, pixels*3))
+		}
 	}
 	if config.FPS < 1 || config.FPS > 60 || config.MaxWidth < 16 || config.MaxWidth > 3840 || config.Bitrate < 1 {
 		return errors.New("invalid screen cast encoding configuration")

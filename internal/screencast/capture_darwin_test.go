@@ -100,3 +100,55 @@ func TestEncodeNativeNV12Buffer(t *testing.T) {
 		t.Fatal("keyframe is missing its AVCC access unit")
 	}
 }
+
+func TestWindowViewportCropsNV12BeforeH264Encoding(t *testing.T) {
+	api, err := loadCapture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cropper, err := newWindowCropper(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cropper.close()
+	var source unsafe.Pointer
+	if code := cropper.api.create(nil, 128, 80, pixelFormatNV12, nil, &source); code != 0 || source == nil {
+		t.Fatalf("could not create source buffer: %d", code)
+	}
+	defer api.release(source)
+	if status := cropper.api.lock(source, 0); status != 0 {
+		t.Fatalf("could not write source buffer: %d", status)
+	}
+	stride := cropper.api.stride(source, 0)
+	for y := range 80 {
+		row := unsafe.Slice((*byte)(unsafe.Add(cropper.api.plane(source, 0), y*stride)), 128)
+		for x := range row {
+			row[x] = byte(x)
+		}
+	}
+	cropper.api.unlock(source, 0)
+
+	frame, actual, err := cropper.crop(pixelFrame{buffer: source, width: 128, height: 80},
+		Region{X: .25, Y: .25, Width: .5, Height: .5})
+	if err != nil || frame.width != 64 || frame.height != 40 ||
+		actual == nil || *actual != (Region{X: .25, Y: .25, Width: .5, Height: .5}) {
+		t.Fatalf("wrong crop: %+v %+v %v", frame, actual, err)
+	}
+	if status := cropper.api.lock(frame.buffer, 1); status != 0 {
+		t.Fatalf("could not read cropped buffer: %d", status)
+	}
+	first := *(*byte)(cropper.api.plane(frame.buffer, 0))
+	cropper.api.unlock(frame.buffer, 1)
+	if first != 32 {
+		t.Fatalf("crop begins at luma value %d, want source x=32", first)
+	}
+	encoder, err := newH264Encoder(h264Config{Width: frame.width, Height: frame.height, FPS: 30, Bitrate: 400_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	data, keyframe, err := encoder.encode(frame.buffer)
+	if err != nil || len(data) == 0 || !keyframe {
+		t.Fatalf("could not encode the crop as a keyframe: bytes=%d keyframe=%v err=%v", len(data), keyframe, err)
+	}
+}

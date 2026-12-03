@@ -1405,6 +1405,10 @@ struct ComputerFrameHeaderPayload: Codable, Equatable, Sendable {
     let atMS: Int64
     let mediaType: String
     let keyframe: Bool
+    let screenRegion: ScreenCastRegion?
+    let screenAspect: CGFloat?
+    let screenCanControl: Bool?
+    let screenCanType: Bool?
 
     init(
         seq: UInt64 = 0,
@@ -1412,7 +1416,11 @@ struct ComputerFrameHeaderPayload: Codable, Equatable, Sendable {
         height: Int = 0,
         atMS: Int64 = 0,
         mediaType: String = "image/jpeg",
-        keyframe: Bool = true
+        keyframe: Bool = true,
+        screenRegion: ScreenCastRegion? = nil,
+        screenAspect: CGFloat? = nil,
+        screenCanControl: Bool? = nil,
+        screenCanType: Bool? = nil
     ) {
         self.seq = seq
         self.width = width
@@ -1420,12 +1428,20 @@ struct ComputerFrameHeaderPayload: Codable, Equatable, Sendable {
         self.atMS = atMS
         self.mediaType = mediaType
         self.keyframe = keyframe
+        self.screenRegion = screenRegion
+        self.screenAspect = screenAspect
+        self.screenCanControl = screenCanControl
+        self.screenCanType = screenCanType
     }
 
     enum CodingKeys: String, CodingKey {
         case seq, width, height, keyframe
         case atMS = "at_ms"
         case mediaType = "media_type"
+        case screenRegion = "screen_region"
+        case screenAspect = "screen_aspect"
+        case screenCanControl = "screen_can_control"
+        case screenCanType = "screen_can_type"
     }
 
     init(from decoder: Decoder) throws {
@@ -1436,6 +1452,10 @@ struct ComputerFrameHeaderPayload: Codable, Equatable, Sendable {
         atMS = try container.decodeIfPresent(Int64.self, forKey: .atMS) ?? 0
         mediaType = try container.decodeIfPresent(String.self, forKey: .mediaType) ?? "image/jpeg"
         keyframe = try container.decodeIfPresent(Bool.self, forKey: .keyframe) ?? true
+        screenRegion = try container.decodeIfPresent(ScreenCastRegion.self, forKey: .screenRegion)
+        screenAspect = try container.decodeIfPresent(CGFloat.self, forKey: .screenAspect)
+        screenCanControl = try container.decodeIfPresent(Bool.self, forKey: .screenCanControl)
+        screenCanType = try container.decodeIfPresent(Bool.self, forKey: .screenCanType)
     }
 
     var isVideo: Bool {
@@ -1660,6 +1680,34 @@ struct ScreenCastInput: Encodable, Sendable {
     var dy: Double? = nil
     var text: String? = nil
     var key: String? = nil
+    var modifiers: UInt8? = nil
+    var viewport: ScreenCastViewport? = nil
+}
+
+struct ScreenCastRegion: Codable, Equatable, Sendable {
+    let x: CGFloat
+    let y: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+
+    static let full = Self(x: 0, y: 0, width: 1, height: 1)
+
+    func inImage(_ image: CGRect) -> CGRect {
+        CGRect(x: image.minX + x * image.width, y: image.minY + y * image.height,
+               width: width * image.width, height: height * image.height)
+    }
+}
+
+struct ScreenCastViewport: Encodable, Equatable, Sendable {
+    let region: ScreenCastRegion
+    let pixelsWide: Int
+    let pixelsHigh: Int
+
+    enum CodingKeys: String, CodingKey {
+        case region
+        case pixelsWide = "pixels_wide"
+        case pixelsHigh = "pixels_high"
+    }
 }
 
 struct HelloEventPayload: Decodable, Equatable, Sendable {

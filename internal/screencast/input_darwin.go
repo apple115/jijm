@@ -66,7 +66,7 @@ func RequestControl() bool {
 
 // NewController scopes pointer state and drag cleanup to one viewing session.
 func NewController(windowID uint32) Controller {
-	if windowID != 0 || !CanControl() {
+	if !CanControl() {
 		return nil
 	}
 	api, _ := loadInput()
@@ -74,34 +74,60 @@ func NewController(windowID uint32) Controller {
 	if err != nil {
 		return nil
 	}
-	return &displayController{api: api, capture: capture, display: capture.mainDisplayID()}
+	controller := &screenController{api: api, capture: capture, display: capture.mainDisplayID()}
+	if windowID != 0 {
+		controller.window = newWindowInput(windowID)
+		if controller.window == nil {
+			return nil
+		}
+	}
+	return controller
 }
 
-type displayController struct {
+type screenController struct {
 	api     *inputAPI
 	capture *captureAPI
 	display uint32
+	window  *windowInput
+	bounds  cgRect
 	pressed bool
 	last    screenPoint
 }
 
-func (c *displayController) Close() {
+func (c *screenController) KeyboardAvailable() bool {
+	return c.window == nil || c.window.acceptsKeys()
+}
+
+func (c *screenController) Close() {
 	if c.pressed {
-		_ = c.mouse(2, 0, c.last, true)
+		if c.window == nil || c.window.currentBounds() != (cgRect{}) {
+			_ = c.mouse(2, 0, c.last, 1)
+		}
 		c.pressed = false
 	}
 }
 
-func (c *displayController) Send(input Input) error {
+func (c *screenController) Send(input Input) error {
 	if err := input.validate(); err != nil {
 		return err
 	}
 	if !c.api.canPost() {
 		return errors.New("Mac GUI requires Accessibility permission")
 	}
+	bounds := c.api.bounds(c.display)
+	if c.window != nil {
+		bounds = c.window.currentBounds()
+		if (input.Action == "text" || input.Action == "key") && !c.window.acceptsKeys() {
+			return errors.New("the selected window is not its application's key window")
+		}
+	}
+	if bounds.Width <= 0 || bounds.Height <= 0 {
+		return errors.New("screen cast source is unavailable")
+	}
+	c.bounds = bounds
 	switch input.Action {
 	case "key":
-		key := screenKeys[input.Key]
+		key, _ := input.resolvedKey()
 		return c.key(key, nil)
 	case "text":
 		// Small Unicode batches preserve Chinese input while respecting
@@ -119,67 +145,71 @@ func (c *displayController) Send(input Input) error {
 		}
 		return nil
 	}
-	bounds := c.api.bounds(c.display)
-	if bounds.Width <= 0 || bounds.Height <= 0 {
-		return errors.New("Mac display is unavailable")
-	}
 	point := screenPoint{
 		X: bounds.X + input.X*(bounds.Width-1),
 		Y: bounds.Y + input.Y*(bounds.Height-1),
 	}
 	switch input.Action {
 	case "move":
-		return c.mouse(5, 0, point, false)
+		return c.mouse(5, 0, point, 0)
 	case "down":
-		if err := c.mouse(1, 0, point, true); err != nil {
+		if err := c.mouse(1, 0, point, 1); err != nil {
 			return err
 		}
 		c.pressed, c.last = true, point
 	case "drag":
 		if c.pressed {
 			c.last = point
-			return c.mouse(6, 0, point, true)
+			return c.mouse(6, 0, point, 1)
 		}
 	case "up":
 		if c.pressed {
-			if err := c.mouse(2, 0, point, true); err != nil {
+			if err := c.mouse(2, 0, point, 1); err != nil {
 				return err
 			}
 			c.pressed = false
 		}
-	case "click", "right":
+	case "click", "double", "right":
 		down, up, button := uint32(1), uint32(2), uint32(0)
 		if input.Action == "right" {
 			down, up, button = 3, 4, 1
 		}
-		if err := c.mouse(down, button, point, true); err != nil {
-			return err
+		clicks := int64(1)
+		if input.Action == "double" {
+			clicks = 2
 		}
-		return c.mouse(up, button, point, true)
+		for count := int64(1); count <= clicks; count++ {
+			if err := c.mouse(down, button, point, count); err != nil {
+				return err
+			}
+			if err := c.mouse(up, button, point, count); err != nil {
+				return err
+			}
+		}
 	case "scroll":
 		event := c.api.scroll(nil, 0, 2, int32(input.DY), int32(input.DX), 0)
 		if event == nil {
 			return errors.New("cannot create macOS scroll event")
 		}
 		c.api.setPoint(event, point)
-		c.post(event)
+		c.post(event, &point)
 	}
 	return nil
 }
 
-func (c *displayController) mouse(kind, button uint32, location screenPoint, click bool) error {
+func (c *screenController) mouse(kind, button uint32, location screenPoint, clicks int64) error {
 	event := c.api.mouse(nil, kind, location, button)
 	if event == nil {
 		return errors.New("cannot create macOS pointer event")
 	}
-	if click {
-		c.api.setInteger(event, 1, 1)
+	if clicks != 0 {
+		c.api.setInteger(event, 1, clicks)
 	}
-	c.post(event)
+	c.post(event, &location)
 	return nil
 }
 
-func (c *displayController) key(key keyEvent, text []uint16) error {
+func (c *screenController) key(key keyEvent, text []uint16) error {
 	for _, down := range []bool{true, false} {
 		event := c.api.keyboard(nil, key.code, down)
 		if event == nil {
@@ -189,12 +219,16 @@ func (c *displayController) key(key keyEvent, text []uint16) error {
 			c.api.setText(event, len(text), &text[0])
 		}
 		c.api.setFlags(event, key.flags)
-		c.post(event)
+		c.post(event, nil)
 	}
 	return nil
 }
 
-func (c *displayController) post(event unsafe.Pointer) {
-	c.api.post(0, event) // kCGHIDEventTap
+func (c *screenController) post(event unsafe.Pointer, point *screenPoint) {
+	if c.window != nil {
+		c.window.post(c.api, event, point, c.bounds)
+	} else {
+		c.api.post(0, event) // kCGHIDEventTap
+	}
 	c.capture.release(event)
 }

@@ -31,8 +31,7 @@ struct PadRootView: View {
     }
 
     private var activeTool: PadTool? {
-        guard let tool = selectedTool, let chat = currentChat,
-              tool != .computer || model.screenCastHostID != nil else { return nil }
+        guard let tool = selectedTool, let chat = currentChat else { return nil }
         return tool.isAvailable(projectID: chat.projectID, hasRun: currentRun != nil)
             ? tool
             : nil

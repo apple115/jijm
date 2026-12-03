@@ -40,12 +40,16 @@ type screenCastCapability struct {
 }
 
 type screenCastFrameHeader struct {
-	Seq       uint64 `json:"seq"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	AtMS      int64  `json:"at_ms"`
-	MediaType string `json:"media_type"`
-	Keyframe  bool   `json:"keyframe"`
+	Seq        uint64             `json:"seq"`
+	Width      int                `json:"width"`
+	Height     int                `json:"height"`
+	AtMS       int64              `json:"at_ms"`
+	MediaType  string             `json:"media_type"`
+	Keyframe   bool               `json:"keyframe"`
+	Region     *screencast.Region `json:"screen_region,omitempty"`
+	Aspect     float64            `json:"screen_aspect,omitempty"`
+	CanControl *bool              `json:"screen_can_control,omitempty"`
+	CanType    *bool              `json:"screen_can_type,omitempty"`
 }
 
 const screenCastWriteTimeout = 350 * time.Millisecond
@@ -82,6 +86,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 	if control, ok := backend.(screenCastControlBackend); ok {
 		controller = control.NewScreenController(params.WindowID)
 	}
+	viewports := make(chan screencast.Viewport, 1)
 	inputDone := make(chan struct{})
 	go func() {
 		defer close(inputDone)
@@ -102,6 +107,18 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 			if json.Unmarshal(data, &input) != nil || input.Action == "" {
 				return
 			}
+			if input.Action == "viewport" {
+				if input.Viewport != nil && input.Viewport.Valid() {
+					// Only the latest viewport matters if the encoder is still
+					// finishing a previous change.
+					select {
+					case <-viewports:
+					default:
+					}
+					viewports <- *input.Viewport
+				}
+				continue
+			}
 			if controller != nil {
 				if input.Action == "release" {
 					controller.Close()
@@ -117,31 +134,95 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 	}()
 
 	var seq uint64
-	var writeFailed bool
-	err := backend.CaptureScreen(ctx, screencast.Config{WindowID: params.WindowID}, func(ctx context.Context, frame screencast.Frame) error {
+	config := screencast.Config{WindowID: params.WindowID}
+	for ctx.Err() == nil {
+		runCtx, stop := context.WithCancel(ctx)
+		done := make(chan screenCaptureResult, 1)
+		go c.captureScreenCast(runCtx, backend, controller, config, &seq, done)
+		select {
+		case next := <-viewports:
+			for config.Viewport != nil && next == *config.Viewport {
+				select {
+				case next = <-viewports:
+				case result := <-done:
+					stop()
+					c.screenCastEnded(ctx, result)
+					return
+				case <-ctx.Done():
+					stop()
+					<-done
+					return
+				}
+			}
+			stop()
+			if result := <-done; result.writeFailed {
+				c.screenCastEnded(ctx, result)
+				return
+			}
+			config.Viewport = &next
+		case result := <-done:
+			stop()
+			if config.Viewport != nil && !result.wroteFrame && !result.writeFailed && ctx.Err() == nil {
+				// If this Mac rejects a capture configuration, keep the
+				// original stream and let the phone zoom locally.
+				c.srv.logf("screen cast viewport fallback: %v", result.err)
+				config.Viewport = nil
+				continue
+			}
+			c.screenCastEnded(ctx, result)
+			return
+		case <-ctx.Done():
+			stop()
+			<-done
+			return
+		}
+	}
+}
+
+type screenCaptureResult struct {
+	err         error
+	wroteFrame  bool
+	writeFailed bool
+}
+
+func (c *conn) captureScreenCast(ctx context.Context, backend ScreenCastBackend, controller screencast.Controller,
+	config screencast.Config, seq *uint64, done chan<- screenCaptureResult) {
+	result := screenCaptureResult{}
+	result.err = backend.CaptureScreen(ctx, config, func(ctx context.Context, frame screencast.Frame) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		seq++
+		*seq++
+		canControl := controller != nil
+		canType := canControl
+		if keys, ok := controller.(interface{ KeyboardAvailable() bool }); ok && frame.Keyframe {
+			canType = keys.KeyboardAvailable()
+		}
 		payload, err := packScreenCastFrame(screenCastFrameHeader{
-			Seq: seq, Width: frame.Width, Height: frame.Height, AtMS: time.Now().UnixMilli(),
-			MediaType: "video/h264", Keyframe: frame.Keyframe,
+			Seq: *seq, Width: frame.Width, Height: frame.Height, AtMS: time.Now().UnixMilli(),
+			MediaType: "video/h264", Keyframe: frame.Keyframe, Region: frame.Region, Aspect: frame.SourceAspect,
+			CanControl: &canControl, CanType: &canType,
 		}, frame.Data)
 		if err != nil {
 			return err
 		}
 		err = c.writeScreenCast(payload)
-		writeFailed = err != nil
+		result.writeFailed = err != nil
+		result.wroteFrame = result.wroteFrame || err == nil
 		return err
 	})
-	if err != nil && ctx.Err() == nil {
-		// A failed write may have left part of an AEAD frame on the stream.
-		// Reset the stream so the next handshake starts from an IDR.
-		if !writeFailed {
-			c.writeScreenCastStatus("Mac 投屏已停止")
-		}
-		c.srv.logf("screen cast ended: %v", err)
+	done <- result
+}
+
+func (c *conn) screenCastEnded(ctx context.Context, result screenCaptureResult) {
+	if result.err == nil || ctx.Err() != nil {
+		return
 	}
+	// A failed write may have left part of an AEAD frame on the stream.
+	if !result.writeFailed {
+		c.writeScreenCastStatus("Mac 投屏已停止")
+	}
+	c.srv.logf("screen cast ended: %v", result.err)
 }
 
 func (c *conn) acquireScreenCast() bool {

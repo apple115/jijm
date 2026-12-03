@@ -129,3 +129,91 @@ func TestScreenCastLocalPaths(t *testing.T) {
 		t.Error("public address admitted")
 	}
 }
+
+type viewportTestBackend struct {
+	testScreenCast
+	configs chan screencast.Config
+}
+
+func (b viewportTestBackend) CaptureScreen(ctx context.Context, cfg screencast.Config, send func(context.Context, screencast.Frame) error) error {
+	b.configs <- cfg
+	if err := send(ctx, screencast.Frame{Data: []byte{1}, Width: 480, Height: 360, Keyframe: true}); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestScreenCastUpdatesViewportOnTheSameConnection(t *testing.T) {
+	server, phone := net.Pipe()
+	defer server.Close()
+	defer phone.Close()
+	_ = phone.SetDeadline(time.Now().Add(time.Second))
+	backend := viewportTestBackend{
+		testScreenCast: testScreenCast{actions: make(chan screencast.Input, 1)},
+		configs:        make(chan screencast.Config, 2),
+	}
+	c := &conn{srv: &Server{backend: backend}, stream: server,
+		remoteAddr: "127.0.0.1", done: make(chan struct{}), deviceID: "phone"}
+	keys := make([]byte, keySize)
+	c.setCodec(keys, keys)
+	peer := NewFrameCodec(keys, keys)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.serveScreenCast(screenCastHello{WindowID: 14})
+	}()
+	readHeader := func() screenCastFrameHeader {
+		t.Helper()
+		wire, err := readWireFrame(phone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := peer.Open(DirectionS2C, wire)
+		if err != nil || len(data) < 6 || data[0] != 0 {
+			t.Fatalf("not a video frame: %x %v", data, err)
+		}
+		var env struct {
+			Data screenCastFrameHeader `json:"data"`
+		}
+		end := 5 + int(binary.BigEndian.Uint32(data[1:5]))
+		if err := json.Unmarshal(data[5:end], &env); err != nil {
+			t.Fatal(err)
+		}
+		return env.Data
+	}
+	if first := readHeader(); first.Seq != 1 {
+		t.Fatalf("unexpected first frame %+v", first)
+	}
+	if initial := <-backend.configs; initial.WindowID != 14 || initial.Viewport != nil {
+		t.Fatalf("unexpected initial configuration %+v", initial)
+	}
+	request := []byte(`{"action":"viewport","viewport":{"region":{"x":0.25,"y":0.25,"width":0.5,"height":0.5},"pixels_wide":768,"pixels_high":512}}`)
+	if _, err := phone.Write(peer.Seal(DirectionC2S, request)); err != nil {
+		t.Fatal(err)
+	}
+	if next := readHeader(); next.Seq != 2 || !next.Keyframe {
+		t.Fatalf("expected an in-order keyframe after reframing, got %+v", next)
+	}
+	if cfg := <-backend.configs; cfg.WindowID != 14 || cfg.Viewport == nil ||
+		cfg.Viewport.Region.X != .25 || cfg.Viewport.PixelsWide != 768 {
+		t.Fatalf("unexpected viewport configuration %+v", cfg)
+	}
+	if _, err := phone.Write(peer.Seal(DirectionC2S, []byte(`{"action":"key","key":"esc"}`))); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case input := <-backend.actions:
+		if input.Key != "esc" {
+			t.Fatalf("viewport was treated as input: %+v", input)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("input was lost after reframing")
+	}
+	_ = phone.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("reframed stream did not stop")
+	}
+}

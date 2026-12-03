@@ -47,6 +47,7 @@ struct PadDiffFloat: View {
 
 struct PadToolPage: View {
     @Environment(AppModel.self) private var model
+    @State private var screenCastTarget: String?
 
     let tool: PadTool
     let chat: ChatSummary?
@@ -63,13 +64,21 @@ struct PadToolPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            pageBar
+            if tool != .computer || (screenCastTarget ?? model.screenCastHostID) == nil {
+                pageBar
+            }
             pageContent
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pad.tool.page")
+        .onChange(of: tool, initial: true) { _, selected in
+            screenCastTarget = selected == .computer ? model.screenCastHostID : nil
+        }
+        .onChange(of: model.screenCastHostID) { _, host in
+            if tool == .computer && screenCastTarget == nil { screenCastTarget = host }
+        }
     }
 
     private var pageBar: some View {
@@ -169,9 +178,11 @@ struct PadToolPage: View {
             }
 
         case .computer:
-            if let hostID = model.screenCastHostID {
-                ScreenCastView(hostID: hostID)
+            if let hostID = screenCastTarget ?? model.screenCastHostID {
+                ScreenCastView(hostID: hostID, onClose: onBack)
                     .id(hostID)
+            } else {
+                emptyPage(icon: "display", title: "投屏不可用", detail: "连接支持投屏的 Mac 后再试。")
             }
 
         case .diff, .sketch:
