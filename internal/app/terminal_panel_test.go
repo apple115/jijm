@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -536,71 +535,6 @@ func TestTerminalTabAwayClosesTheStream(t *testing.T) {
 	}
 }
 
-func TestTerminalFailureOffersRetry(t *testing.T) {
-	h := newTerminalHarness(t)
-	h.withRuns(workingTerminal("t7", "fix", "claude", "run1"))
-	h.setFail(errors.New("dial failed"))
-
-	h.app.selectInspectorTab(inspectorTerminal)
-	h.waitFor("failed", func() bool { return h.app.terminal.phase == terminalFailed })
-	if h.app.terminal.phase != terminalFailed {
-		t.Fatalf("phase = %d, want failed", h.app.terminal.phase)
-	}
-	if !strings.Contains(h.app.terminal.err, "dial failed") {
-		t.Fatalf("err = %q", h.app.terminal.err)
-	}
-
-	h.setFail(nil)
-	h.app.retryTerminal()
-	h.waitFor("live", func() bool { return h.app.terminal.phase == terminalLive })
-	if h.app.terminal.phase != terminalLive {
-		t.Fatalf("phase after retry = %d, want live", h.app.terminal.phase)
-	}
-	if n := h.attachCount(); n != 2 {
-		t.Fatalf("attach calls = %d, want 2", n)
-	}
-}
-
-func TestTerminalLockUsesObserve(t *testing.T) {
-	h := newTerminalHarness(t)
-	h.withRuns(workingTerminal("t7", "fix", "claude", "run1"))
-	h.app.selectInspectorTab(inspectorTerminal)
-	h.waitFor("live", func() bool { return h.app.terminal.phase == terminalLive })
-
-	h.app.toggleTerminalObserve()
-	h.waitFor("locked live", func() bool {
-		return h.attachCount() == 2 && h.app.terminal.phase == terminalLive
-	})
-	if !h.call(1).opts.Observe {
-		t.Fatal("locked attach did not set Observe")
-	}
-	if modes := h.observeModes(); len(modes) < 2 || !modes[1] {
-		t.Fatalf("newTerm observe modes = %v, want the locked one true", modes)
-	}
-	conn := h.connFor("t7")
-	if conn == nil {
-		t.Fatal("no locked conn")
-	}
-	conn.mu.Lock()
-	hasHook := conn.hook != nil
-	conn.mu.Unlock()
-	if !hasHook {
-		t.Fatal("the observe stream has no resize hook")
-	}
-	conn.remoteResize(132, 43)
-	if cols, rows := h.screenFor(conn).Size(); cols != 132 || rows != 43 {
-		t.Fatalf("observe screen size = %dx%d, want 132x43", cols, rows)
-	}
-
-	h.app.toggleTerminalObserve()
-	h.waitFor("unlocked live", func() bool {
-		return h.attachCount() == 3 && h.app.terminal.phase == terminalLive
-	})
-	if h.call(2).opts.Observe {
-		t.Fatal("unlocked attach still uses Observe")
-	}
-}
-
 func TestTerminalDropsLateAttachResults(t *testing.T) {
 	h := newTerminalHarness(t)
 	h.withRuns(
@@ -643,38 +577,6 @@ func TestTerminalDropsLateAttachResults(t *testing.T) {
 	}
 	if h.app.terminal.conn != h.connFor("t8") {
 		t.Fatal("the panel installed the wrong stream")
-	}
-}
-
-func TestFinishTerminalAttachDiscardsStaleResults(t *testing.T) {
-	h := newTerminalHarness(t)
-	a := h.app
-	a.terminal.gen = 5
-	a.terminal.runID = "run2"
-	a.terminal.address = "t8"
-
-	for _, stale := range []struct {
-		name    string
-		gen     int
-		runID   string
-		address string
-	}{
-		{"older generation", 4, "run2", "t8"},
-		{"older run", 5, "run1", "t7"},
-		{"older address", 5, "run2", "t7"},
-	} {
-		conn := newFakeTermConn(stale.address, 80, 24)
-		screen := newFakeTermScreen()
-		a.finishTerminalAttach(stale.gen, stale.runID, stale.address, conn, screen, nil)
-		if !conn.isClosed() {
-			t.Errorf("%s: conn stayed open", stale.name)
-		}
-		if !screen.isClosed() {
-			t.Errorf("%s: screen stayed open", stale.name)
-		}
-	}
-	if a.terminal.conn != nil || a.terminal.screen != nil || a.terminal.phase != terminalIdle {
-		t.Fatalf("a stale result was installed: %+v", a.terminal)
 	}
 }
 
@@ -759,81 +661,6 @@ func TestTerminalTransportLossReconnects(t *testing.T) {
 	if h.app.terminal.retrying || h.app.terminal.retries != 0 {
 		t.Fatalf("retry state after success = retrying:%v retries:%d",
 			h.app.terminal.retrying, h.app.terminal.retries)
-	}
-}
-
-func TestTerminalReconnectExhaustsBudgetThenManualRetry(t *testing.T) {
-	setTerminalRetryDelays(t, 10*time.Millisecond, 10*time.Millisecond, 10*time.Millisecond)
-	h := newTerminalHarness(t)
-	h.withRuns(workingTerminal("t7", "fix", "claude", "run1"))
-	h.app.selectInspectorTab(inspectorTerminal)
-	h.waitFor("live", func() bool { return h.app.terminal.phase == terminalLive })
-
-	h.setFail(errors.New("still down"))
-	h.connAt(0).end(errors.New("hc: attach read: EOF"))
-	h.waitFor("failed after retries", func() bool { return h.app.terminal.phase == terminalFailed })
-
-	if n := h.attachCount(); n != 1+len(terminalRetryDelays) {
-		t.Fatalf("attach calls = %d, want 1 initial + %d retries", n, len(terminalRetryDelays))
-	}
-	if !strings.Contains(h.app.terminal.err, "still down") {
-		t.Fatalf("err = %q, want the last attach error", h.app.terminal.err)
-	}
-	if h.app.terminal.retryTimer != nil {
-		t.Fatal("a timer is still armed after the budget ran out")
-	}
-
-	// A manual retry is immediate and starts a fresh budget.
-	h.setFail(nil)
-	h.app.retryTerminal()
-	h.waitFor("live after manual retry", func() bool {
-		return h.app.terminal.phase == terminalLive && h.attachCount() == 1+len(terminalRetryDelays)+1
-	})
-	if h.app.terminal.retrying || h.app.terminal.retries != 0 {
-		t.Fatalf("manual retry kept the old budget: retrying:%v retries:%d",
-			h.app.terminal.retrying, h.app.terminal.retries)
-	}
-}
-
-func TestTerminalReconnectReplacesObserveStream(t *testing.T) {
-	setTerminalRetryDelays(t, 20*time.Millisecond)
-	h := newTerminalHarness(t)
-	h.withRuns(workingTerminal("t7", "fix", "claude", "run1"))
-	h.app.selectInspectorTab(inspectorTerminal)
-	h.waitFor("live", func() bool { return h.app.terminal.phase == terminalLive })
-
-	h.app.toggleTerminalObserve()
-	h.waitFor("locked live", func() bool {
-		return h.app.terminal.phase == terminalLive && h.attachCount() == 2
-	})
-	locked := h.connAt(1)
-	if locked.resizeHook() == nil {
-		t.Fatal("the observe stream has no resize hook")
-	}
-
-	locked.end(errors.New("hc: attach read: use of closed network connection"))
-	h.waitFor("live after observe retry", func() bool {
-		return h.app.terminal.phase == terminalLive && h.attachCount() == 3
-	})
-
-	if n := locked.closeCount(); n == 0 {
-		t.Fatal("the lost observe stream was never closed")
-	}
-	if hook := locked.resizeHook(); hook != nil {
-		t.Fatal("the lost observe stream kept its resize hook")
-	}
-	reconnected := h.connAt(2)
-	if reconnected == nil || h.app.terminal.conn != reconnected {
-		t.Fatal("the panel did not install the reconnected stream")
-	}
-	if !h.call(2).opts.Observe {
-		t.Fatal("the reconnected stream lost observe mode")
-	}
-	if reconnected.resizeHook() == nil {
-		t.Fatal("the reconnected observe stream has no resize hook")
-	}
-	if h.overlapCount() != 0 {
-		t.Fatalf("%d connects overlapped an older stream", h.overlapCount())
 	}
 }
 

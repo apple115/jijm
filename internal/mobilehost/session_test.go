@@ -980,3 +980,40 @@ func TestChatRuntimeBotEventTurnCanceledBeforeEnqueueCanRetry(t *testing.T) {
 		t.Fatal("retry returned no reply")
 	}
 }
+
+func TestChatRuntimeKeepsTurnOrderWhenSecondMessageArrivesBeforeReply(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createProjectChat(t, svc, "abababab", "", core.ChatRoleUser)
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		c := r.chat(meta.ID)
+		m1ID := r.appendUser(c, "first", nil)
+		m2ID := r.appendUser(c, "second", nil)
+		c.turn = &runtimeTurn{pending: runtimePending{id: m1ID}}
+		r.appendTool(c, "tool-1", "Read", []byte(`{"file_path":"a.go"}`), false)
+		r.appendAssistant(c, "as-1", "first reply", false)
+
+		if len(c.items) != 4 {
+			t.Fatalf("len(c.items) = %d, want 4: %+v", len(c.items), c.items)
+		}
+		if c.items[0].DocID != m1ID || c.items[1].Kind != core.ChatTool ||
+			c.items[2].Kind != core.ChatAssistant || c.items[3].DocID != m2ID {
+			t.Fatalf("live c.items out of turn order: %+v", c.items)
+		}
+
+		snap, _, err := r.CaptureChat(meta.ID)
+		if err != nil {
+			t.Fatalf("CaptureChat: %v", err)
+		}
+		if len(snap.Items) != 4 || snap.Items[0].ID != m1ID ||
+			snap.Items[1].ReplyTo != m1ID || snap.Items[2].ReplyTo != m1ID ||
+			snap.Items[3].ID != m2ID {
+			t.Fatalf("CaptureChat snapshot items = %+v", snap.Items)
+		}
+	})
+}

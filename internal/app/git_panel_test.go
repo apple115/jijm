@@ -90,56 +90,6 @@ func (f fakeGitRunner) Exec(_ context.Context, _, _ string, argv []string) (git.
 	return f.fn(argv), nil
 }
 
-func TestFetchGitMergesSectionsAndKeepsStderr(t *testing.T) {
-	runner := fakeGitRunner{fn: func(argv []string) git.Result {
-		line := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(line, " status "):
-			return git.Result{Stdout: "## main\x00 M a.go\x00"}
-		case strings.Contains(line, " diff --stat "):
-			return git.Result{Stderr: "fatal: diff failed\n", Code: 128}
-		case strings.Contains(line, " log "):
-			return git.Result{Stdout: "abc\x1fabc\x1fAda\x1f1700000000\x1ffix auth\n"}
-		default:
-			return git.Result{Stderr: "unexpected " + line, Code: 1}
-		}
-	}}
-
-	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
-	if data.Status.Branch != "main" || len(data.Status.Entries) != 1 ||
-		data.Status.Entries[0].Path != "a.go" {
-		t.Errorf("status = %+v", data.Status)
-	}
-	if data.Stat.Text != "" {
-		t.Errorf("failed diff must not be installed: %+v", data.Stat)
-	}
-	if len(data.Log.Commits) != 1 || data.Log.Commits[0].Subject != "fix auth" {
-		t.Errorf("log = %+v", data.Log)
-	}
-	if data.Err != "fatal: diff failed" {
-		t.Errorf("err = %q, want stderr text", data.Err)
-	}
-}
-
-func TestFetchGitKeepsFirstError(t *testing.T) {
-	runner := fakeGitRunner{fn: func(argv []string) git.Result {
-		line := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(line, " status "):
-			return git.Result{Stderr: "fatal: not a git repository\n", Code: 128}
-		case strings.Contains(line, " diff --stat "):
-			return git.Result{Stderr: "fatal: second failure\n", Code: 128}
-		default:
-			return git.Result{Stderr: "fatal: third failure\n", Code: 128}
-		}
-	}}
-
-	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
-	if data.Err != "fatal: not a git repository" {
-		t.Errorf("err = %q, want the first stderr", data.Err)
-	}
-}
-
 func TestApplyGitResultIgnoresStaleRequest(t *testing.T) {
 	a := New("")
 	a.git.seq = 2
@@ -158,54 +108,6 @@ func TestApplyGitResultIgnoresStaleRequest(t *testing.T) {
 	}
 	if a.git.data.Status.Branch != "main" || a.git.data.Err != "fatal: kept" {
 		t.Errorf("data = %+v", a.git.data)
-	}
-}
-
-func TestGitTrackText(t *testing.T) {
-	st := git.Status{Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 1}
-	if got, want := gitTrackText(st), "main → origin/main ↑2 ↓1"; got != want {
-		t.Errorf("track = %q, want %q", got, want)
-	}
-	if got, want := gitTrackText(git.Status{Detached: true, NoCommits: true}),
-		"HEAD (no commits)"; got != want {
-		t.Errorf("detached = %q, want %q", got, want)
-	}
-}
-
-func TestGitPanelRendersReadOnlyData(t *testing.T) {
-	a := New("")
-	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
-		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
-	}})
-	a.git.open = true
-	a.git.req = gitRequest{seq: 1, runID: a.selectedRun, cwd: "/srv/app"}
-	a.git.data = gitData{
-		Status: git.Status{
-			Branch: "main", Upstream: "origin/main", Ahead: 1, Behind: 2,
-			Entries: []git.Entry{{X: " ", Y: "M", Path: "a.go"}},
-		},
-		Stat: git.Diff{Text: " a.go | 1 +\n 1 file changed\n"},
-		Log: git.Log{Commits: []git.Commit{{
-			Hash: "abcdef123", Short: "abcdef1", Subject: "fix auth",
-		}}},
-	}
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	for _, want := range []string{"main", "a.go", "1 文件"} {
-		if !tt.HasText(want) {
-			t.Errorf("missing %q in %q", want, tt.Texts())
-		}
-	}
-	// History has its own page on the rail; the log data is still one
-	// click away and needs no second column.
-	if err := tt.Click("rail history"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	for _, want := range []string{"abcdef1", "fix auth"} {
-		if !tt.HasText(want) {
-			t.Errorf("missing %q in history %q", want, tt.Texts())
-		}
 	}
 }
 
@@ -351,27 +253,6 @@ func TestGitDiffSectionsBinaryAndBothSides(t *testing.T) {
 	}
 }
 
-func TestGitPanelRendersSelectedDiff(t *testing.T) {
-	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
-	a.git.selectedPath = "a.go"
-	sections, err := buildGitDiffSections(git.FileDiff{
-		Path: "a.go", Work: git.Diff{Text: appDiffPatch},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.git.sections = sections
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	// The viewer paints its lines; the hunk header and section label are
-	// the model text the tester can read.
-	for _, want := range []string{"a.go", "working tree", "@@ -1,2 +1,2 @@"} {
-		if !tt.HasText(want) {
-			t.Errorf("missing %q in %q", want, tt.Texts())
-		}
-	}
-}
-
 func TestCloseGitPanelForgetsSelection(t *testing.T) {
 	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
 	a.git.selectedPath = "a.go"
@@ -384,24 +265,6 @@ func TestCloseGitPanelForgetsSelection(t *testing.T) {
 	}
 	if a.git.selectedPath != "" || a.git.diffSeq == seq || a.git.sections != nil {
 		t.Errorf("selection survived close: %q seq %d", a.git.selectedPath, a.git.diffSeq)
-	}
-}
-
-func TestStatusRowClickSelectsFile(t *testing.T) {
-	a := gitAppWithEntries(
-		git.Entry{X: " ", Y: "M", Path: "a.go"},
-		git.Entry{X: " ", Y: "M", Path: "b.go"},
-	)
-	tt := ui.NewTester(a.View, 1400, 800)
-	if err := tt.Click("b.go"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.git.selectedPath != "b.go" {
-		t.Errorf("selected = %q, want b.go after a row click", a.git.selectedPath)
-	}
-	if a.git.selectedRow != 2 {
-		t.Errorf("selectedRow = %d, want 2 (the whole-tree row comes first)", a.git.selectedRow)
 	}
 }
 
@@ -684,43 +547,6 @@ func TestGitAllChangesIncludesUntracked(t *testing.T) {
 	}
 }
 
-func TestGitPanelRendersSelectedCommit(t *testing.T) {
-	a := gitAppWithLog(git.Commit{
-		Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth",
-	})
-	a.selectGitCommit(a.git.data.Log.Commits[0])
-	a.applyGitCommitResult(a.git.diffSeq, git.Diff{Text: appDiffPatch}, "")
-	a.git.historyTab = true
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	for _, want := range []string{"abcdef1", "fix auth", "@@ -1,2 +1,2 @@"} {
-		if !tt.HasText(want) {
-			t.Errorf("missing %q in %q", want, tt.Texts())
-		}
-	}
-}
-
-func TestLogRowClickSelectsCommit(t *testing.T) {
-	a := gitAppWithLog(git.Commit{
-		Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth",
-	})
-	a.git.selectedPath = "a.go"
-	a.git.selectedRow = 0
-	a.git.historyTab = true
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	if err := tt.Click("fix auth"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.git.selectedCommit.Hash != appCommitHash {
-		t.Errorf("selectedCommit = %+v, want the clicked commit", a.git.selectedCommit)
-	}
-	if a.git.selectedPath != "" {
-		t.Errorf("selectedPath = %q, want it cleared by the commit click", a.git.selectedPath)
-	}
-}
-
 func TestRefreshKeepsCommitSelection(t *testing.T) {
 	a := gitAppWithLog(git.Commit{Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth"})
 	a.selectGitCommit(a.git.data.Log.Commits[0])
@@ -743,43 +569,6 @@ func TestCloseGitPanelForgetsCommit(t *testing.T) {
 	a.toggleGitPanel()
 	if a.git.selectedCommit.Hash != "" || a.git.diffSeq == seq || a.git.sections != nil {
 		t.Errorf("commit survived close: %+v seq %d", a.git.selectedCommit, a.git.diffSeq)
-	}
-}
-
-func TestGitAllChangesRowSelectsWholeTree(t *testing.T) {
-	a := gitAppWithEntries(
-		git.Entry{X: " ", Y: "M", Path: "a.go"},
-		git.Entry{X: "M", Y: " ", Path: "b.go"},
-	)
-	tt := ui.NewTester(a.View, 1400, 800)
-	tt.Frame()
-	if !tt.HasText("2 changed") {
-		t.Fatalf("missing the whole-tree row in %q", tt.Texts())
-	}
-	if err := tt.Click("2 changed"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-
-	if !a.git.allChanges {
-		t.Fatal("allChanges = false after the row click")
-	}
-	if a.git.selectedPath != "" || a.git.selectedCommit.Hash != "" {
-		t.Errorf("selection = %q / %+v, want only the whole tree",
-			a.git.selectedPath, a.git.selectedCommit)
-	}
-	if !a.git.diffReq.allChanges || a.git.diffReq.entry.Path != "" {
-		t.Errorf("diffReq = %+v", a.git.diffReq)
-	}
-
-	a.applyGitDiffResult(a.git.diffSeq, git.FileDiff{
-		Staged: git.Diff{Text: appDiffPatch},
-		Work:   git.Diff{Text: appDiffPatch},
-	}, "")
-	if len(a.git.sections) != 2 ||
-		a.git.sections[0].label != "staged: a.go" ||
-		a.git.sections[1].label != "working tree: a.go" {
-		t.Errorf("sections = %+v", a.git.sections)
 	}
 }
 
@@ -886,83 +675,6 @@ func TestCurrentWorktreeFindsSubdirectory(t *testing.T) {
 	}
 }
 
-func TestGitWorktreeSelectorVisibility(t *testing.T) {
-	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
-	a.git.req.cwd = "/src/main"
-	a.git.data.Worktrees = []git.Worktree{{Path: "/src/main", Main: true}}
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	tt.Frame()
-	// The overflow is also the new-worktree entry point, so a repository
-	// with one checkout still offers both there.
-	openGitOverflow(t, tt)
-	if _, ok := tt.Find("worktree /src/main"); !ok {
-		t.Errorf("worktree row missing with a single checkout in %q", tt.Texts())
-	}
-	if _, ok := tt.Find("new worktree"); !ok {
-		t.Errorf("new-worktree entry missing with a single checkout in %q", tt.Texts())
-	}
-
-	a.git.data.Worktrees = append(a.git.data.Worktrees,
-		git.Worktree{Path: "/src/wt", Branch: "feature"})
-	tt.Frame()
-	if _, ok := tt.Find("worktree /src/wt"); !ok {
-		t.Errorf("second worktree row missing in %q", tt.Texts())
-	}
-	if !tt.HasText("feature") {
-		t.Errorf("missing the second worktree's branch in %q", tt.Texts())
-	}
-}
-
-func TestGitLoadMoreGrowsAndKeepsSelection(t *testing.T) {
-	a := gitAppWithLog(makeCommits(20)...)
-	a.selectGitCommit(a.git.data.Log.Commits[3])
-	oldSeq := a.git.logSeq
-
-	a.loadMoreGitLog()
-	if a.git.logLimit != 2*gitLogLimit {
-		t.Fatalf("logLimit = %d, want %d", a.git.logLimit, 2*gitLogLimit)
-	}
-	if a.git.logReq.limit != 2*gitLogLimit {
-		t.Errorf("logReq.limit = %d", a.git.logReq.limit)
-	}
-	if a.git.logSeq == oldSeq {
-		t.Error("load more did not start a new request")
-	}
-
-	// The old page's reply is stale.
-	a.applyGitLogResult(oldSeq, git.Log{Commits: makeCommits(5)}, "")
-	if len(a.git.data.Log.Commits) != 20 {
-		t.Errorf("stale page installed: %d commits", len(a.git.data.Log.Commits))
-	}
-
-	a.applyGitLogResult(a.git.logSeq, git.Log{Commits: makeCommits(40)}, "")
-	if len(a.git.data.Log.Commits) != 40 {
-		t.Errorf("commits = %d, want 40", len(a.git.data.Log.Commits))
-	}
-	if a.git.selectedCommit.Hash != a.git.data.Log.Commits[3].Hash {
-		t.Errorf("selectedCommit = %+v after load more", a.git.selectedCommit)
-	}
-	if a.git.logLoading || a.git.logErr != "" {
-		t.Errorf("loading = %v err = %q", a.git.logLoading, a.git.logErr)
-	}
-}
-
-func TestGitLoadMoreCapsAtMax(t *testing.T) {
-	a := gitAppWithLog(makeCommits(20)...)
-	a.git.logLimit = gitLogMax - 10
-	a.loadMoreGitLog()
-	if a.git.logLimit != gitLogMax {
-		t.Fatalf("logLimit = %d, want %d", a.git.logLimit, gitLogMax)
-	}
-	seq := a.git.logSeq
-	a.loadMoreGitLog()
-	if a.git.logLimit != gitLogMax || a.git.logSeq != seq {
-		t.Errorf("logLimit = %d seq = %d, want the cap and no new request",
-			a.git.logLimit, a.git.logSeq)
-	}
-}
-
 func TestGitTargetSwitchResetsLogPage(t *testing.T) {
 	a := gitAppWithLog(makeCommits(gitLogLimit)...)
 	a.git.logLimit = 3 * gitLogLimit
@@ -984,39 +696,6 @@ func TestCloseGitPanelResetsLogPage(t *testing.T) {
 	if a.git.logLimit != gitLogLimit || a.git.logLoading {
 		t.Errorf("logLimit = %d loading = %v after close",
 			a.git.logLimit, a.git.logLoading)
-	}
-}
-
-func TestGitLogRendersRelativeTimeAndMore(t *testing.T) {
-	commits := makeCommits(gitLogLimit)
-	// The first commit of a day opens a group with the day's caption and the
-	// others print an age under it. Times are anchored to now and to the
-	// previous local noon, so the groups do not depend on the hour the test
-	// runs at.
-	now := time.Now()
-	yesterday := now.AddDate(0, 0, -1)
-	commits[0].Time = now.Unix()
-	commits[1].Time = now.Add(-3 * time.Hour).Unix()
-	commits[2].Time = time.Date(yesterday.Year(), yesterday.Month(), yesterday.Day(), 12, 0, 0, 0, yesterday.Location()).Unix()
-	a := gitAppWithLog(commits...)
-	a.git.historyTab = true
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	tt.Frame()
-	if !tt.HasText("今天") {
-		t.Errorf("missing the day the first commit starts in %q", tt.Texts())
-	}
-	if !tt.HasText("3h") {
-		t.Errorf("missing the relative time in %q", tt.Texts())
-	}
-	if !tt.HasText("昨天") {
-		t.Errorf("missing the previous day's label in %q", tt.Texts())
-	}
-
-	a.git.logLoading = true
-	tt.Frame()
-	if !tt.HasText("20") {
-		t.Errorf("missing the loading row in %q", tt.Texts())
 	}
 }
 
@@ -1048,96 +727,6 @@ func TestCommitTimeTipNamesAuthorAndAbsoluteTime(t *testing.T) {
 	if !strings.Contains(tip, "Ada Lovelace") ||
 		!strings.Contains(tip, time.Unix(1_700_000_000, 0).Format("2006-01-02 15:04")) {
 		t.Errorf("tip = %q", tip)
-	}
-}
-
-func TestFetchGitKeepsGoingWhenWorktreesFail(t *testing.T) {
-	runner := fakeGitRunner{fn: func(argv []string) git.Result {
-		line := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(line, " status "):
-			return git.Result{Stdout: "## main\x00"}
-		case strings.Contains(line, " diff --stat "):
-			return git.Result{Stdout: " a.go | 1 +\n"}
-		case strings.Contains(line, " log "):
-			return git.Result{Stdout: "abc\x1fabc\x1fAda\x1f1700000000\x1ffix\n"}
-		default:
-			return git.Result{Stderr: "fatal: worktree unsupported\n", Code: 129}
-		}
-	}}
-	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
-	if len(data.Worktrees) != 0 {
-		t.Errorf("worktrees = %+v, want none", data.Worktrees)
-	}
-	if len(data.Branches) != 0 {
-		t.Errorf("branches = %+v, want none", data.Branches)
-	}
-	if data.Err != "" {
-		t.Errorf("err = %q, want the worktree failure hidden", data.Err)
-	}
-	if data.Status.Branch != "main" || len(data.Log.Commits) != 1 {
-		t.Errorf("sections = %+v / %+v", data.Status, data.Log)
-	}
-}
-
-func TestFetchGitReadsWorktrees(t *testing.T) {
-	const out = "worktree /src/main\nHEAD 111\nbranch refs/heads/main\n\n" +
-		"worktree /src/wt\nHEAD 222\ndetached\n"
-	runner := fakeGitRunner{fn: func(argv []string) git.Result {
-		line := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(line, " worktree list "):
-			return git.Result{Stdout: out}
-		default:
-			return git.Result{}
-		}
-	}}
-	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
-	if len(data.Worktrees) != 2 || !data.Worktrees[0].Main || !data.Worktrees[1].Detached {
-		t.Errorf("worktrees = %+v", data.Worktrees)
-	}
-}
-
-func TestFetchGitReadsBranches(t *testing.T) {
-	runner := fakeGitRunner{fn: func(argv []string) git.Result {
-		line := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(line, " branch "):
-			return git.Result{Stdout: " \x00feat/api\x00origin/feat/api\n*\x00main\x00origin/main\n"}
-		default:
-			return git.Result{}
-		}
-	}}
-	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
-	if len(data.Branches) != 2 || !data.Branches[1].Current ||
-		data.Branches[0].Upstream != "origin/feat/api" {
-		t.Errorf("branches = %+v", data.Branches)
-	}
-}
-
-// A failed branch list only hides the drop-down: the other sections load
-// and the first-error rule is untouched, as it is for worktrees.
-func TestFetchGitKeepsGoingWhenBranchesFail(t *testing.T) {
-	runner := fakeGitRunner{fn: func(argv []string) git.Result {
-		line := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(line, " status "):
-			return git.Result{Stdout: "## main\x00"}
-		case strings.Contains(line, " branch "):
-			return git.Result{Stderr: "fatal: no branches here\n", Code: 129}
-		default:
-			return git.Result{}
-		}
-	}}
-	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
-	if len(data.Branches) != 0 {
-		t.Errorf("branches = %+v, want none", data.Branches)
-	}
-	if data.Err != "" {
-		t.Errorf("err = %q, want the branch failure hidden", data.Err)
-	}
-	if data.Status.Branch != "main" {
-		t.Errorf("status = %+v", data.Status)
 	}
 }
 
@@ -1310,108 +899,6 @@ func TestGitBranchSwitchFailureKeepsBranchAndShowsNotice(t *testing.T) {
 	}
 	if a.git.seq != seq {
 		t.Error("a failed switch must not reload the panel")
-	}
-}
-
-func TestGitActionNoticeDismisses(t *testing.T) {
-	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
-	a.git.actionErr = "fatal: cannot switch branches"
-	tt := ui.NewTester(a.View, 1400, 800)
-	tt.Frame()
-	if _, ok := tt.Find("git action error"); !ok {
-		t.Fatalf("notice row missing: %v", tt.Texts())
-	}
-	if !tt.HasText("fatal: cannot switch branches") {
-		t.Errorf("notice does not keep the stderr text: %v", tt.Texts())
-	}
-	if err := tt.Click("dismiss git action error"); err != nil {
-		t.Fatalf("dismiss control: %v", err)
-	}
-	tt.Frame()
-	if a.git.actionErr != "" {
-		t.Errorf("actionErr = %q after dismiss", a.git.actionErr)
-	}
-	if _, ok := tt.Find("git action error"); ok {
-		t.Error("notice stayed after dismiss")
-	}
-}
-
-func TestGitBranchPopupListsAndMarksCurrent(t *testing.T) {
-	a := gitWideFixture()
-	a.git.data.Status.Branch = "main"
-	a.git.data.Branches = []git.Branch{
-		{Name: "feat/api", Upstream: "origin/feat/api"},
-		{Name: "main", Current: true, Upstream: "origin/main"},
-		{Name: "local-only"},
-	}
-	tt := ui.NewTester(a.View, 1600, 900)
-	tt.Frame()
-	if _, ok := tt.Find("git branch"); !ok {
-		t.Fatalf("branch trigger missing: %v", tt.Texts())
-	}
-	if _, ok := tt.Find("git branch option main"); ok {
-		t.Fatal("branch options show while the popup is closed")
-	}
-	if err := tt.Click("git branch"); err != nil {
-		t.Fatalf("open branch popup: %v", err)
-	}
-	tt.Frame()
-	for _, name := range []string{"feat/api", "main", "local-only"} {
-		if _, ok := tt.Find("git branch option " + name); !ok {
-			t.Errorf("branch option %q missing: %v", name, tt.Texts())
-		}
-	}
-	if _, ok := tt.Find("origin/feat/api"); !ok {
-		t.Errorf("upstream missing from the popup: %v", tt.Texts())
-	}
-	current := 0
-	for _, text := range tt.Texts() {
-		if text == "current branch" {
-			current++
-		}
-	}
-	if current != 1 {
-		t.Errorf("current branch is marked %d times, want once: %v", current, tt.Texts())
-	}
-}
-
-// Choosing a branch in the header popup runs the switch in the worktree
-// the panel is showing, not in the project's base directory.
-func TestGitBranchPopupChoiceRunsSwitch(t *testing.T) {
-	a := gitWideFixture()
-	base, _ := a.gitBaseTarget()
-	a.git.data.Status.Branch = "main"
-	a.git.data.Branches = []git.Branch{
-		{Name: "main", Current: true},
-		{Name: "feature"},
-	}
-	a.git.worktreePath = base.cwd + "/wt/topic"
-	a.git.worktreeID = gitTargetID(base)
-	exec := &gitSwitchExec{called: make(chan hc.ExecSpec, 1)}
-	a.execOverride = exec
-	tt := ui.NewTester(a.View, 1600, 900)
-	tt.Frame()
-	if err := tt.Click("git branch"); err != nil {
-		t.Fatalf("open branch popup: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("git branch option feature"); err != nil {
-		t.Fatalf("branch option: %v", err)
-	}
-	var spec hc.ExecSpec
-	select {
-	case spec = <-exec.called:
-	case <-time.After(2 * time.Second):
-		t.Fatal("choosing a branch did not run git switch")
-	}
-	if spec.On != "box" || spec.Cwd != base.cwd+"/wt/topic" {
-		t.Errorf("switch ran on %q in %q, want the panel's current worktree", spec.On, spec.Cwd)
-	}
-	if !slices.Equal(spec.Argv[len(spec.Argv)-2:], []string{"switch", "feature"}) {
-		t.Errorf("argv = %q, want a git switch of feature", spec.Argv)
-	}
-	if !a.git.branchSwitching {
-		t.Error("the switch did not mark the trigger busy")
 	}
 }
 

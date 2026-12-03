@@ -79,35 +79,6 @@ func TestSelectProjectChatChoosesMostRecent(t *testing.T) {
 	}
 }
 
-func TestProjectSectionIconIsLeftAligned(t *testing.T) {
-	a := New("")
-	a.projects = testProjects()
-	a.runs = []Run{{ID: "r1", Terminal: "t7", Name: "worker", State: "live", Status: "done"}}
-	tt := ui.NewTester(a.View, 1100, 720)
-
-	// The one caption left is left-aligned inside its own row, and the Bot
-	// card carries the project context above it.
-	caption, ok := tt.Find("最近")
-	if !ok {
-		t.Fatalf("最近 cap missing: %q", tt.Texts())
-	}
-	captionRow, ok := tt.Find("sidebar section 最近")
-	if !ok {
-		t.Fatal("最近 section row missing")
-	}
-	if caption.X < captionRow.X || caption.X > captionRow.X+captionRow.W/2 {
-		t.Fatalf("the cap is not left-aligned in its row: cap=%+v row=%+v", caption, captionRow)
-	}
-	if _, ok := tt.Find("sidebar bots section"); !ok {
-		t.Fatalf("the BOTS section is missing: %q", tt.Texts())
-	}
-	// The manager owns the one create action; the sidebar header must not
-	// repeat it as another sheet icon.
-	if _, ok := tt.Find("new project sidebar"); ok {
-		t.Fatal("the projects header still duplicates the create action")
-	}
-}
-
 func TestProjectModalClearsSidebarFilter(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()

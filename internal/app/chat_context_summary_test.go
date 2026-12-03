@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"jijm/internal/transcript"
+
+	"github.com/egoist/mygo/ui"
 )
 
 const legacyContextSummary = `<analysis>

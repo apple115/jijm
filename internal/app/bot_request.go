@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"jijm/internal/claude"
 )
@@ -31,6 +33,13 @@ func (a *App) onBotRequest(c *chatState, m claude.Message) {
 	chatID := ""
 	if c != nil {
 		chatID = c.meta.ID
+	}
+	if strings.EqualFold(strings.TrimSpace(m.Op), BotOpNotify) {
+		go func() {
+			value, err := a.botToolNotify(context.Background(), chatID, m.Args)
+			answerBot(session, m.RequestID, value, err)
+		}()
+		return
 	}
 	if !botToolNeedsImages(m.Op) {
 		value, err := a.handleBotToolImages(chatID, m.Op, m.Args, nil)

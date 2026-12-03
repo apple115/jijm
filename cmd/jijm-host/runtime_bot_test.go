@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -103,5 +106,70 @@ func TestHostRuntimeStopCancelsAndWaitsForBotTools(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("hostRuntime.stop hung")
+	}
+}
+
+func TestHostRuntimeNotifyReadsBarkConfigLive(t *testing.T) {
+	settings, mobile := tempHostPaths(t)
+	writeMobileFile(t, mobile, false, 0)
+
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"code":200,"message":"success"}`)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt, _, err := startHostRuntime(ctx, io.Discard)
+	if err != nil {
+		t.Fatalf("startHostRuntime: %v", err)
+	}
+	defer rt.stop()
+
+	project := core.Project{ID: "91dd6eaf", Name: "Demo", Path: t.TempDir()}
+	if err := rt.docs.UpsertProject(project); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	botChat := core.Chat{
+		ID:        mobilehost.BotChatID(project.ID, project.ID),
+		Title:     "Demo Bot",
+		ProjectID: project.ID,
+		Role:      core.ChatRoleBot,
+		BotID:     core.NormalizeChatRef(project.ID),
+		Mode:      "auto",
+		Created:   time.Now().Unix(),
+		Updated:   time.Now().UnixMilli(),
+	}
+	if err := rt.docs.CreateChatRow(botChat); err != nil {
+		t.Fatalf("CreateChatRow: %v", err)
+	}
+
+	raw, err := json.Marshal(map[string]any{
+		"bark": map[string]string{"key": "k1", "server": srv.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	value, err := rt.botTools.Handle(ctx, botChat.ID, "notify", json.RawMessage(`{"body":"部署完成"}`))
+	if err != nil {
+		t.Fatalf("notify: %v", err)
+	}
+	if value == nil {
+		t.Fatal("notify returned nil")
+	}
+	if got["device_key"] != "k1" || got["body"] != "部署完成" {
+		t.Fatalf("payload = %#v", got)
+	}
+	if got["title"] != "Demo Bot" || got["url"] != "jijm://chat/"+botChat.ID {
+		t.Fatalf("title/url = %#v", got)
 	}
 }

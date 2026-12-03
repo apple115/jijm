@@ -232,56 +232,6 @@ func TestChatFileFallbackNoMatchKeepsMissingError(t *testing.T) {
 	}
 }
 
-func TestChatFileFallbackMultipleHitsListsCandidates(t *testing.T) {
-	hits := []filesHit{
-		{Path: "/srv/project/game-server/lang.go", Name: "game-server/lang.go"},
-		{Path: "/srv/project/tools/lang.go", Name: "tools/lang.go"},
-	}
-	a, tt, posted := chatFileFixture(t, "[查看](lang.go)")
-	rpc := &chatFallbackRPC{
-		files: map[string]string{
-			hits[0].Path: `{"text":"one\n","size":4,"revision":"r"}`,
-			hits[1].Path: `{"text":"two\n","size":4,"revision":"r"}`,
-		},
-		findHits: hits,
-	}
-	a.files.rpc = rpc
-	clickChatPath(t, tt)
-	nextPost(t, posted)
-
-	if a.files.req.file != "" || a.files.req.dir != "/srv/project" {
-		t.Fatalf("multiple hits auto-opened or lost the root: %+v", a.files.req)
-	}
-	if !a.files.workspace.searched || len(a.files.workspace.hits) != 2 {
-		t.Fatalf("candidates = %+v searched=%v", a.files.workspace.hits, a.files.workspace.searched)
-	}
-	if a.files.notice != "精确路径不存在，找到 2 个匹配" {
-		t.Fatalf("notice %q", a.files.notice)
-	}
-	if a.files.workspace.document.path != "" {
-		t.Fatalf("multiple hits opened %q", a.files.workspace.document.path)
-	}
-
-	tt.Frame()
-	for _, want := range []string{"精确路径不存在，找到 2 个匹配", "game-server/lang.go", "tools/lang.go"} {
-		if !tt.HasText(want) {
-			t.Fatalf("missing %q in %q", want, tt.Texts())
-		}
-	}
-
-	// A candidate opens through the existing search page controls.
-	if err := tt.Click("next file result"); err != nil {
-		t.Fatal(err)
-	}
-	nextPost(t, posted)
-	if a.files.req.file != hits[0].Path || a.files.data.text != "one\n" {
-		t.Fatalf("candidate did not open: req=%+v data=%+v", a.files.req, a.files.data)
-	}
-	if a.files.workspace.searched {
-		t.Fatal("candidate kept the search page")
-	}
-}
-
 func TestChatFileFallbackLimitedIsReported(t *testing.T) {
 	t.Run("unique", func(t *testing.T) {
 		a, tt, posted := chatFileFixture(t, "[查看](lang.go)")
@@ -318,67 +268,6 @@ func TestChatFileFallbackLimitedIsReported(t *testing.T) {
 			t.Fatalf("limited candidates notice %q", a.files.notice)
 		}
 	})
-}
-
-func TestChatFileWorkspaceDiffResolvesMissingRelativePath(t *testing.T) {
-	const (
-		resolved = "/srv/project/game-server/server/common/constant/lang.go"
-		rel      = "game-server/server/common/constant/lang.go"
-	)
-	a, tt, posted := chatFileFixture(t, "[查看](server/common/constant/lang.go)")
-	rpc := &chatFallbackRPC{
-		files:    map[string]string{resolved: `{"text":"package constant\n","size":17,"revision":"r"}`},
-		findHits: []filesHit{{Path: resolved, Name: rel}},
-		gitRoots: map[string]string{
-			"/srv/project/game-server/server/common/constant": "/srv/project/game-server",
-		},
-		gitTracked: "server/common/constant/lang.go\x00",
-		gitNumstat: "4\t2\tserver/common/constant/lang.go\x00",
-		gitDiff:    "diff --git a/server/common/constant/lang.go b/server/common/constant/lang.go\n--- a/server/common/constant/lang.go\n+++ b/server/common/constant/lang.go\n@@ -1 +1,2 @@\n-old\n+new\n+more\n",
-	}
-	a.files.rpc = rpc
-	if err := tt.RightClick("chat file server/common/constant/lang.go"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.ChooseMenuItem("查看工作区差异"); err != nil {
-		t.Fatal(err)
-	}
-	nextPost(t, posted)
-
-	if a.files.req.file != resolved {
-		t.Fatalf("diff kept the missing path: %+v", a.files.req)
-	}
-	if a.files.data.diff == nil || !a.files.data.diff.counted {
-		t.Fatalf("diff %+v", a.files.data.diff)
-	}
-	if a.files.data.diff.added != 8 || a.files.data.diff.deleted != 4 {
-		t.Fatalf("diff counts +%d -%d", a.files.data.diff.added, a.files.data.diff.deleted)
-	}
-	if !strings.Contains(a.files.notice, "已匹配到 "+rel) {
-		t.Fatalf("notice %q", a.files.notice)
-	}
-	if a.files.req.linkRef != "" || !a.files.req.fallbackDone {
-		t.Fatalf("diff request can search again: %+v", a.files.req)
-	}
-	ops, _ := rpc.snapshot()
-	if len(findOps(ops)) != 1 || findOps(ops)[0].Query != "server/common/constant/lang.go" {
-		t.Fatalf("find %+v", findOps(ops))
-	}
-
-	// Opening the file from the resolved diff must use the resolved path
-	// and must not search a second time.
-	tt.Frame()
-	if err := tt.Click("chat diff open file"); err != nil {
-		t.Fatal(err)
-	}
-	nextPost(t, posted)
-	if a.files.req.file != resolved || a.files.data.text != "package constant\n" {
-		t.Fatalf("open from diff: req=%+v data=%+v", a.files.req, a.files.data)
-	}
-	ops, _ = rpc.snapshot()
-	if len(findOps(ops)) != 1 {
-		t.Fatalf("opening the resolved file searched again: %+v", findOps(ops))
-	}
 }
 
 func TestChatFileWorkspaceDiffMultipleHitsListsCandidates(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"jijm/internal/memory"
 )
 
-// The project bot's twelve tool entry points. Every one of them is a
+// The project bot's sixteen tool entry points. Every one of them is a
 // cross-scope action, so the only exported seam is handleBotTool: it resolves
 // the bot chat, derives the project from that chat and refuses anything
 // outside it. The sidecar never sends a project id, and no tool takes one
@@ -34,6 +34,7 @@ const (
 	BotOpGoalUpdate    = "goal_update"
 	BotOpTerminalRead  = "terminal_read"
 	BotOpWait          = "wait"
+	BotOpNotify        = "notify"
 )
 
 // Tool limits. They mirror the sidecar schemas and are enforced again here:
@@ -49,7 +50,7 @@ const (
 // Errors a bot tool call can name. They are sentinels so the frame handler can
 // map a refusal to a tool error without parsing strings.
 var (
-	// ErrBotToolUnknownOp means the op is not one of the twelve tools.
+	// ErrBotToolUnknownOp means the op is not one of the sixteen tools.
 	ErrBotToolUnknownOp = errors.New("app: unknown bot tool")
 	// ErrBotToolNotBotChat means the caller's chat is not a bot chat, so it
 	// has no project scope to act in.
@@ -69,7 +70,7 @@ type botToolScope = bottools.Scope
 
 // handleBotTool is the one entry point every project-bot tool call goes
 // through. It resolves botChatID to a bot chat and that chat's project, then
-// dispatches one of the twelve ops. Every op is scoped to that project; a
+// dispatches one of the sixteen ops. Every op is scoped to that project; a
 // caller cannot pass a different one. args is always a JSON object (nil is an
 // empty object).
 func (a *App) handleBotTool(botChatID, op string, args json.RawMessage) (any, error) {
@@ -123,6 +124,8 @@ func (a *App) handleBotToolImages(botChatID, op string, args json.RawMessage, im
 		return a.botToolTerminalRead(scope, args)
 	case BotOpWait:
 		return a.botToolWait(scope, args)
+	case BotOpNotify:
+		return a.botToolNotifySync(scope.BotChatID, args)
 	}
 	return nil, fmt.Errorf("%w: %q", ErrBotToolUnknownOp, op)
 }

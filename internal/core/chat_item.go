@@ -140,3 +140,34 @@ type ChatFileRef struct {
 	// the diff was not kept.
 	Truncated bool
 }
+
+// InsertTurnOrderedItem inserts row into items under its owning user turn
+// (when row.ReplyTo matches a ChatUser's DocID) so in-memory live projections
+// keep the same turn-grouped order as localstore.LoadChatItems.
+func InsertTurnOrderedItem(items []ChatItem, row ChatItem) []ChatItem {
+	if row.Kind == ChatUser || row.ReplyTo == "" {
+		return append(items, row)
+	}
+	userIdx := -1
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Kind == ChatUser && items[i].DocID == row.ReplyTo {
+			userIdx = i
+			break
+		}
+	}
+	if userIdx < 0 {
+		return append(items, row)
+	}
+	insertAt := userIdx + 1
+	for insertAt < len(items) && items[insertAt].Kind != ChatUser &&
+		(items[insertAt].ReplyTo == "" || items[insertAt].ReplyTo == row.ReplyTo) {
+		insertAt++
+	}
+	if insertAt == len(items) {
+		return append(items, row)
+	}
+	items = append(items, ChatItem{})
+	copy(items[insertAt+1:], items[insertAt:])
+	items[insertAt] = row
+	return items
+}

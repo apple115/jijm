@@ -762,13 +762,6 @@ func (a *App) githubBranchURL() string {
 	return a.githubRepoURL() + "/tree/" + a.github.selected.Branch
 }
 
-func (a *App) githubPRURL() string {
-	if a.github.data.pr == nil {
-		return ""
-	}
-	return a.github.data.pr.URL
-}
-
 func githubSegmentCount(tab githubTab, data githubData) int {
 	switch tab {
 	case githubTabPullRequests:

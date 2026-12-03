@@ -91,6 +91,9 @@ func (a *App) applyChatArchive(c *chatState, archived bool, now time.Time) (bool
 func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool, error) {
 	changed, err := a.applyChatArchive(c, archived, now)
 	if err == nil && changed {
+		if archived {
+			a.setChatUnread(c.meta.ID, false)
+		}
 		a.saveChats()
 	}
 	return changed, err

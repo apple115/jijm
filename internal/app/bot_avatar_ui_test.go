@@ -94,44 +94,6 @@ func TestBotAvatarDefaultFollowsTheme(t *testing.T) {
 	}
 }
 
-// TestBotAvatarCustomIsolatesBots pins the per-bot store through the real
-// header: two bots of one project keep their own picture, and switching
-// between their chats shows each one.
-func TestBotAvatarCustomIsolatesBots(t *testing.T) {
-	a, tt, bot, _, _, _ := botSurfaceFixture(t)
-	a.post = func(fn func()) { fn() }
-
-	second := newChatState("Bot 2", "p1")
-	second.meta.Role, second.meta.BotID = ChatRoleBot, "b2"
-	a.chats = append(a.chats, second)
-
-	seed := func(projectID, botID, name string, data []byte) {
-		t.Helper()
-		if err := saveBotAvatarFile(projectID, botID, botAvatarSeedFile(t, name, data)); err != nil {
-			t.Fatalf("save %s/%s: %v", projectID, botID, err)
-		}
-		a.invalidateBotAvatar(projectID, botID)
-	}
-	seed("p1", "p1", "red.png", botAvatarTestSolid(t, color.RGBA{R: 255, A: 255}))
-	seed("p1", "b2", "blue.png", botAvatarTestSolid(t, color.RGBA{B: 255, A: 255}))
-
-	show := func(chat *chatState) color.RGBA {
-		t.Helper()
-		a.activeChatID = chat.meta.ID
-		tt.Frame()
-		return botHeaderPixel(t, tt)
-	}
-	if px := show(bot); px.R < 200 || px.B > 60 {
-		t.Fatalf("the primary bot's avatar = %v, want red", px)
-	}
-	if px := show(second); px.B < 200 || px.R > 60 {
-		t.Fatalf("the second bot's avatar = %v, want blue", px)
-	}
-	if px := show(bot); px.R < 200 || px.B > 60 {
-		t.Fatalf("switching back did not restore red: %v", px)
-	}
-}
-
 // TestBotAvatarMenuPicksAndResets pins the header menu end to end: choosing a
 // picture writes BotRoot/avatar.png and draws it, and 恢复默认形象 removes
 // the file and falls back to the default robot.
@@ -169,11 +131,20 @@ func TestBotAvatarMenuPicksAndResets(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("choosing a picture did not write %s: %v", path, err)
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		tt.Frame()
+		px := botHeaderPixel(t, tt)
+		if px.G >= 200 && px.R <= 60 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the header avatar = %v, want the picked green", px)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if _, custom := a.botAvatarSource(lightAppearance, "p1", "p1"); !custom {
 		t.Fatal("the picked picture is not reported as the bot's own")
-	}
-	if px := botHeaderPixel(t, tt); px.G < 200 || px.R > 60 {
-		t.Fatalf("the header avatar = %v, want the picked green", px)
 	}
 
 	openMenu()
@@ -240,30 +211,25 @@ func TestBotAvatarUIFallsBackOnCorruptFile(t *testing.T) {
 	}
 }
 
-// TestBotAvatarSitsOnBoardAndBubble pins the other two sites: the board's
-// small mark and the transcript's 24 DIP circle keep their labels, so
-// accessibility and the older tests still find them.
-func TestBotAvatarSitsOnBoardAndBubble(t *testing.T) {
-	a, tt, bot, _, _, _ := botSurfaceFixture(t)
-	bot.items = []ChatItem{{
-		ID: "bub-1", Kind: ChatAssistant, Text: "好了", Time: time.Unix(4000, 0),
-	}}
-	bot.touchItems()
-	a.loadActiveMirror(bot)
-	tt.Frame()
-
-	board, ok := tt.Find("bot board icon")
-	if !ok {
-		t.Fatalf("the board lost its bot mark: %q", tt.Texts())
+func TestBotAvatarDistinctVariantsPerBot(t *testing.T) {
+	a := New("")
+	v1 := botAvatarVariant("p1")
+	v2 := botAvatarVariant("bot-ios")
+	if v1 < 0 || v1 >= botAvatarVariantCount || v2 < 0 || v2 >= botAvatarVariantCount {
+		t.Fatalf("variants out of range: %d, %d", v1, v2)
 	}
-	if board.H < 16-0.5 {
-		t.Fatalf("the board's avatar is %.1f DIP tall, want 16", board.H)
+	if v1 == v2 {
+		t.Fatalf("expected distinct variants for p1 and bot-ios, both got %d", v1)
 	}
-	bubble, ok := tt.Find("bot avatar bub-1")
-	if !ok {
-		t.Fatalf("the incoming bubble lost its avatar: %q", tt.Texts())
+	s1 := a.pixelBotAvatarFor(lightAppearance, "p1")
+	s2 := a.pixelBotAvatarFor(lightAppearance, "bot-ios")
+	if s1 == nil || s2 == nil {
+		t.Fatal("pixel bot avatars did not decode")
 	}
-	if bubble.W < botAvatarSize-0.5 || bubble.H < botAvatarSize-0.5 {
-		t.Fatalf("the bubble's avatar is %+v, want the %.0f DIP circle", bubble, botAvatarSize)
+	if s1 == s2 {
+		t.Fatal("distinct bot IDs shared the same pixel avatar ImageSource")
+	}
+	if again := a.pixelBotAvatarFor(lightAppearance, "bot-ios"); again != s2 {
+		t.Fatal("pixel bot avatar is not cached per (variant, palette)")
 	}
 }

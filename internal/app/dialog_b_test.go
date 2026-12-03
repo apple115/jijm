@@ -123,37 +123,6 @@ func TestDialogBTemplateSelectionAndBusyRules(t *testing.T) {
 	}
 }
 
-func TestDialogBWorkerReadOnlyPathAndNestedPicker(t *testing.T) {
-	a := dialogBFixture("new-worker")
-	tt := ui.NewTester(a.View, 1200, 800)
-	tt.Frame()
-	if !tt.Focused("name") {
-		t.Fatal("worker name lost initial keyboard focus")
-	}
-	if err := tt.Click("cwd"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("/typed")
-	if a.newWorker.Cwd != dialogBPath {
-		t.Fatal("read-only directory accepted typing")
-	}
-	// Exercise the real browse button with a disconnected, in-memory client.
-	// It can report a connection error but cannot reach any real service.
-	a.hc = hc.New(hc.Options{})
-	defer a.hc.Close()
-	tt.Frame()
-	if err := tt.Click("browse cwd"); err != nil {
-		t.Fatal(err)
-	}
-	if !a.pathPicker.open || a.pathPicker.on != "devbox" || !a.newWorkerOpen {
-		t.Fatalf("remote nested picker: %+v", a.pathPicker)
-	}
-	tt.Key(0, ui.KeyEscape)
-	if a.pathPicker.open || !a.newWorkerOpen || a.newWorker.Cwd != dialogBPath {
-		t.Fatal("picker cancellation changed or closed the worker form")
-	}
-}
-
 func TestDialogBPickerSelectionConfirmationAndNavigation(t *testing.T) {
 	a := dialogBFixture("picker")
 	a.newWorker.Cwd = "/old"

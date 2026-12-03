@@ -28,15 +28,12 @@ import (
 )
 
 const (
-	// defaultSidebarWidth is the artboard's sidebar: wide enough for the
-	// three project segments and the Bot card without squeezing either.
-	defaultSidebarWidth = 284
-	reconcileEvery      = 30 * time.Second
-	pollEvery           = time.Second
-	listTimeout         = 5 * time.Second
-	readTimeout         = 10 * time.Second
-	sendTimeout         = 20 * time.Second
-	historyLines        = 200
+	reconcileEvery = 30 * time.Second
+	pollEvery      = time.Second
+	listTimeout    = 5 * time.Second
+	readTimeout    = 10 * time.Second
+	sendTimeout    = 20 * time.Second
+	historyLines   = 200
 )
 
 // TerminalOutput is one terminal.read projection. It is keyed by address,
@@ -134,14 +131,10 @@ type App struct {
 	// holdChatList asks the next chat frame to keep the list's place
 	// instead of following its end, as a fold closing under the pointer
 	// removes rows above the footer.
-	holdChatList bool
-	fileMore     map[string]bool
-	sidebarWidth float32
-	// workbenchShell selects the rail + pages shell. NewDesktop turns it on;
-	// New leaves it off so the legacy sidebar and inspector tests keep
-	// covering that shell while the new one is built.
-	workbenchShell bool
-	workbenchPage  workbenchPage
+	holdChatList  bool
+	fileMore      map[string]bool
+	sidebarWidth  float32
+	workbenchPage workbenchPage
 	// sidebarCollapsed hides the sidebar for a full-width conversation; the
 	// width it had is kept for the next reveal.
 	sidebarCollapsed    bool
@@ -499,16 +492,14 @@ func New(hcPath string) *App {
 	cwd, _ := os.Getwd()
 	homeDir, _ := os.UserHomeDir()
 	a := &App{
-		hcPath:       hcPath,
-		state:        hc.EmptyState(),
-		selectedIdx:  -1,
-		openCards:    make(map[string]*bool),
-		toolGroups:   make(map[string]bool),
-		fileMore:     make(map[string]bool),
-		sidebarWidth: defaultSidebarWidth,
-		// The inspector is the launch presentation; the tool rail folds to
-		// itself.
-		inspector:        inspectorState{width: gitPanelWidth},
+		hcPath:           hcPath,
+		state:            hc.EmptyState(),
+		selectedIdx:      -1,
+		openCards:        make(map[string]*bool),
+		toolGroups:       make(map[string]bool),
+		fileMore:         make(map[string]bool),
+		sidebarWidth:     workbenchRailWidth,
+		inspector:        inspectorState{},
 		outputs:          make(map[string]*TerminalOutput),
 		reading:          make(map[string]bool),
 		readKeys:         make(map[string]string),
@@ -569,7 +560,6 @@ func New(hcPath string) *App {
 func NewDesktop(hcPath string, bundledHost bool) *App {
 	a := New(hcPath)
 	a.guiClient = a.guiClient || bundledHost
-	a.workbenchShell = true
 	a.sidebarWidth = workbenchRailWidth
 	return a
 }
@@ -623,7 +613,6 @@ func (a *App) StartDesktop(parent context.Context, attachWindow func()) {
 	if ctx == nil {
 		return
 	}
-	mygo.App.OnDidBecomeActive(func() { a.submit(a.clearVisibleChatUnread) })
 	open := a.localDocumentsOpener()
 	post := mygo.RunOnMain
 	if a.post != nil {
@@ -700,9 +689,6 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
 	go a.idleLoop(ctx)
-	if a.windowInFront() {
-		a.clearVisibleChatUnread()
-	}
 }
 
 // loadConfig installs the saved settings. A damaged file falls back to
@@ -1553,6 +1539,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 	// keep it out of the workspace document. It also ends an archive: work
 	// that moves again must be visible again.
 	c.noteUsed()
+	a.clearChatUnread(c.meta.ID)
 	a.unarchiveChatForTurn(c)
 	if text != "" {
 		a.deriveChatTitle(c, text)

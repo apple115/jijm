@@ -130,9 +130,6 @@ func (a *App) botTranscriptRow(c *ui.Context, rows []chatRow, i int) {
 		gap = botRowGap(kind, a.botRowKindOf(rows[i-1]))
 	}
 	col := ui.Column(c).FillWidth().Padding(gap, 0, 0, 0)
-	if !a.workbenchShell {
-		col.MaxWidth(chatContentWidth).Margin(0, ui.Auto)
-	}
 	col.Children(func() {
 		if i == 0 {
 			if label := botDayLabel(botRowTime(row), time.Now()); label != "" {
@@ -162,47 +159,8 @@ func (a *App) botDayCapsule(c *ui.Context, label string) {
 	})
 }
 
-// botAvatar is the bot's picture beside the first bubble of a run: its own
-// custom picture when it has one, else the theme's default robot. A
-// following bubble of the same run reserves the same box, so the bubbles
-// align under one another.
-func (a *App) botAvatar(c *ui.Context, itemID string) {
-	t := c.Theme()
-	projectID, botID := "", ""
-	if chat := a.activeBotChat(); chat != nil {
-		projectID = strings.TrimSpace(chat.meta.ProjectID)
-		botID = botChatScopeID(chat)
-	}
-	src, _ := a.botAvatarSource(t, projectID, botID)
-	ui.Box(c).Size(botAvatarSize, botAvatarSize).Radius(botAvatarSize / 2).Shrink(0).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Center().
-		Label("bot avatar " + itemID).Children(func() {
-		if src == nil {
-			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted)
-			return
-		}
-		ui.Image(c, src).Width(botAvatarSize - 1).Height(botAvatarSize - 1).
-			Fit(ui.Cover).Radius((botAvatarSize - 1) / 2)
-	})
-}
-
-func botAvatarSlot(c *ui.Context) {
-	ui.Box(c).Size(botAvatarSize, botAvatarSize).Shrink(0)
-}
-
 func (a *App) botIncomingRow(c *ui.Context, item ChatItem, first bool) {
-	if a.workbenchShell {
-		ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
-			a.botIncomingBubble(c, item)
-		})
-		return
-	}
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-		if first {
-			a.botAvatar(c, item.ID)
-		} else {
-			botAvatarSlot(c)
-		}
+	ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
 		a.botIncomingBubble(c, item)
 	})
 }
@@ -216,28 +174,18 @@ func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 		}
 		a.assistantImages(c, item, origin)
 	}
-	if a.workbenchShell {
-		bg := ui.Hex("#F9F9F8")
-		if t.Dark {
-			bg = t.Surface
-		}
-		ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
-			ui.Column(c).MaxWidth(a.botBubbleMaxWidth(c)).Shrink(1).Children(func() {
-				ui.Column(c).Label("bot bubble incoming "+item.ID).
-					Padding(8, 11).Radius(10).Background(bg).
-					BorderWidth(0.5).BorderColor(t.Border.Mix(t.Background, 0.5)).
-					Gap(6).Children(body)
-				botBubbleTime(c, item, t.TextMuted)
-			})
-		})
-		return
+	bg := ui.Hex("#F9F9F8")
+	if t.Dark {
+		bg = t.Surface
 	}
-	bubble := ui.Column(c).Label("bot bubble incoming "+item.ID).
-		MaxWidth(a.botBubbleMaxWidth(c)).Padding(10, 14).Radius(botBubbleRadius).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Gap(6)
-	bubble.Children(func() {
-		body()
-		botBubbleTime(c, item, t.TextMuted)
+	ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
+		ui.Column(c).MaxWidth(a.botBubbleMaxWidth(c)).Shrink(1).Children(func() {
+			ui.Column(c).Label("bot bubble incoming "+item.ID).
+				Padding(8, 11).Radius(10).Background(bg).
+				BorderWidth(0.5).BorderColor(t.Border.Mix(t.Background, 0.5)).
+				Gap(6).Children(body)
+			botBubbleTime(c, item, t.TextMuted)
+		})
 	})
 }
 
@@ -246,18 +194,11 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 	ui.Row(c).FillWidth().Justify(ui.End).Gap(8).AlignItems(ui.Start).Children(func() {
 		ui.Column(c).AlignItems(ui.End).MaxWidth(a.botBubbleMaxWidth(c)).Children(func() {
 			bubble := ui.Column(c).Label("bot bubble outgoing "+item.ID).
-				Padding(10, 14).Radius(botBubbleRadius).Background(t.Accent).Gap(6)
-			if a.workbenchShell {
-				bubble.Padding(8, 11).Radius(10)
-			}
+				Padding(8, 11).Radius(10).Background(t.Accent).Gap(6)
 			bubble.Children(func() {
 				if item.Text != "" {
-					weight := 500
-					if a.workbenchShell {
-						weight = 400
-					}
 					ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(textSize(textBody, 0)).
-						FontWeight(weight).Selectable().TextColor(t.AccentText)
+						FontWeight(400).Selectable().TextColor(t.AccentText)
 				}
 				if len(item.Images) > 0 {
 					ui.ScrollHorizontal(c).Gap(6).Children(func() {
@@ -267,11 +208,8 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 						}
 					})
 				}
-				if !a.workbenchShell {
-					botBubbleTime(c, item, t.AccentText.Alpha(0.7))
-				}
 			})
-			if a.workbenchShell && !item.Time.IsZero() {
+			if !item.Time.IsZero() {
 				ui.Text(c, item.Time.Local().Format("15:04")).Label("bot time " + item.ID).
 					FontSize(textSize(textInterface, -2)).TextColor(inkTertiaryColor(t)).
 					SingleLine().Shrink(0).Tooltip(chatAgeTip(item.Time))
@@ -406,11 +344,10 @@ func (a *App) botComposer(c *ui.Context) {
 			a.composerInput(c, chat, box, 36)
 			if a.orchWorking || a.remoteChatWorking(chat) {
 				ready, tip := a.composerStopReady(chat)
-				iconButton(c, iconStop, "stop", tip, !ready, a.stopOrchestrator)
+				workbenchStopButton(c, tip, !ready, a.stopOrchestrator)
 			}
 			a.botComposerSendButton(c, chat)
 		})
-		a.botComposerCapabilityLine(c, chat)
 	})
 }
 
@@ -434,17 +371,13 @@ func (a *App) botComposerSendButton(c *ui.Context, chat *chatState) {
 		if enabled {
 			color = t.AccentText
 		}
-		if a.workbenchShell && !enabled {
+		if !enabled {
 			color = t.Background
 		}
 		ui.Icon(c, iconSend).FontSize(12).TextColor(color)
 	})
 	if !enabled {
-		if a.workbenchShell {
-			b.Background(t.Text)
-		} else {
-			b.Background(t.SurfaceHover)
-		}
+		b.Background(t.Text)
 	} else {
 		b.Background(t.Accent)
 		if b.Hovered() {
@@ -454,35 +387,6 @@ func (a *App) botComposerSendButton(c *ui.Context, chat *chatState) {
 	if enabled && b.Clicked() {
 		a.send(a.draft)
 	}
-}
-
-// botComposerCapabilityLine is the composer's one line of metadata: the
-// model and effort in force, and the machine the bot runs on. The bot has
-// no permission setting of its own: it always runs with the auto mode, so
-// the line never offers a mode that the conversation cannot change.
-func (a *App) botComposerCapabilityLine(c *ui.Context, chat *chatState) {
-	if a.workbenchShell {
-		return
-	}
-	t := c.Theme()
-	var labels, tips []string
-	if label, tip := a.modelStatus(chat); label != "" {
-		labels, tips = append(labels, label), append(tips, tip)
-	}
-	if label, tip := effortStatus(chat); label != "" {
-		labels, tips = append(labels, label), append(tips, tip)
-	}
-	label, tip := strings.Join(labels, " · "), strings.Join(tips, "\n")
-	ui.Row(c).FillWidth().Padding(5, 2, 0, 2).Gap(6).AlignItems(ui.Center).
-		Label("bot composer capability").Children(func() {
-		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
-			SingleLine().Shrink(1).Tooltip(tip)
-		ui.Spacer(c)
-		if host, hostTip := a.composerHostLabel(chat); host != "" {
-			ui.Text(c, host).Font("monospace").FontSize(textSize(textCode, -2)).
-				TextColor(t.TextMuted).SingleLine().Shrink(0).Tooltip(hostTip)
-		}
-	})
 }
 
 // botLaunchRow is the bot page's one row of launch actions above the

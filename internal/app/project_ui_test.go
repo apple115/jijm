@@ -407,7 +407,6 @@ func TestProjectModalRowNamesRemoteHost(t *testing.T) {
 	// At the default width the sidebar row shows the same host name; a
 	// narrow sidebar keeps its copy out of the frame so these assertions
 	// see the modal rows alone.
-	a.sidebarWidth = minSidebarWidth
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.Frame()
 
@@ -451,7 +450,6 @@ func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
 	}
 	a.projectsLoaded = true
 	openProjectSettingsForTest(a)
-	a.sidebarWidth = minSidebarWidth
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.Frame()
 
@@ -486,29 +484,6 @@ func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
 	}
 	if deadLines != 1 {
 		t.Fatalf("未配对 appears %d times as a row, want once: %q", deadLines, tt.Texts())
-	}
-}
-
-func TestProjectPaneShowsTheActiveProject(t *testing.T) {
-	a := New("")
-	a.projects = testProjects()
-	a.selectedProjectID = "abcdef02"
-
-	tt := ui.NewTester(a.View, 1100, 720)
-	switchSidebarProjectAnyWidth(t, tt, "abcdef02")
-	if !tt.HasText("docs") {
-		t.Fatalf("the active project is not named: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("sidebar bots section"); !ok {
-		t.Fatalf("the active project has no BOTS section: %q", tt.Texts())
-	}
-}
-
-func TestProjectPaneIsAlwaysPresent(t *testing.T) {
-	a := New("")
-	tt := ui.NewTester(a.View, 1100, 720)
-	if _, ok := tt.Find("sidebar project switcher"); !ok {
-		t.Fatalf("the project switcher is missing: %q", tt.Texts())
 	}
 }
 

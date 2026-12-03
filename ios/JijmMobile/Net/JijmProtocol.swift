@@ -117,6 +117,8 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     /// Additive server field: a pending question card. Older servers omit it,
     /// so a missing key means “no answer card” rather than an error.
     let needsAnswer: Bool?
+    /// Additive server field: host-owned unread bit for the chat row dot.
+    let unread: Bool?
     let runIDs: [String]?
     /// Additive server fields: a chat's role (user, bot or work) and the
     /// project bot it belongs to. Older servers omit both, which reads as an
@@ -135,6 +137,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         status: String? = nil,
         needsApproval: Bool? = nil,
         needsAnswer: Bool? = nil,
+        unread: Bool? = nil,
         runIDs: [String]? = nil,
         role: String? = nil,
         botID: String? = nil,
@@ -149,6 +152,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         self.status = status
         self.needsApproval = needsApproval
         self.needsAnswer = needsAnswer
+        self.unread = unread
         self.runIDs = runIDs
         self.role = role
         self.botID = botID
@@ -156,7 +160,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, preview, status, role
+        case id, title, preview, status, role, unread
         case projectID = "project_id"
         case projectName = "project_name"
         case updatedMS = "updated_ms"

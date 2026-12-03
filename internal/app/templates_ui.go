@@ -4,26 +4,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// machineTemplateButton is a sidebar row's always-present template button:
-// warning or danger with the issue in its tooltip, and a muted template
-// glyph when the machine is clean, unchecked, or not connected. Clicking it
-// always opens the modal, where a precheck can be run by hand.
-func (a *App) machineTemplateButton(t *ui.Theme, m Machine) (ic *ui.SVG, color ui.Color, tip string) {
-	state := a.templates[machineTemplateKey(m)]
-	if state == nil {
-		return iconTemplate, t.TextMuted, "模板"
-	}
-	summary := summarizePrecheck(state.precheck, state.homeErr)
-	switch templateButtonStateFor(summary, state.checked) {
-	case templateButtonDanger:
-		return sbError.rest, t.Danger, templateIssueTip(summary)
-	case templateButtonWarning:
-		return sbError.rest, t.Warning, templateIssueTip(summary)
-	default:
-		return iconTemplate, t.TextMuted, "模板"
-	}
-}
-
 // templatesView separates the machine's template choices from the selected result.
 func (a *App) templatesView(c *ui.Context) {
 	key := a.templateModalOn
@@ -190,13 +170,6 @@ func (a *App) templateDetails(c *ui.Context, status TemplateStatus, state *templ
 	})
 }
 
-func (a *App) templateMachineLabel(key string) string {
-	if key == localTemplateKey {
-		return "local"
-	}
-	return key
-}
-
 func templateStatusAppearance(t *ui.Theme, status TemplateStatus, homeErr string) (*ui.SVG, ui.Color, string) {
 	ic, color, tip := iconCheck, t.TextMuted, status.Path
 	switch kindState(status, homeErr) {
@@ -213,19 +186,4 @@ func templateStatusAppearance(t *ui.Theme, status TemplateStatus, homeErr string
 		}
 	}
 	return ic, color, tip
-}
-
-func iconButtonTinted(c *ui.Context, ic *ui.SVG, label, tip string, color ui.Color, disabled bool, fn func()) {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).Disabled(disabled).Children(func() {
-		ui.Icon(c, ic).FontSize(13).TextColor(color)
-	})
-	if disabled {
-		b.Opacity(0.35)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		fn()
-	}
 }

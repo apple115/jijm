@@ -937,9 +937,7 @@ func (a *App) selectProject(id string) {
 	a.syncGitPanel()
 	a.syncFilesPanel()
 	a.syncProjectMemoryPanel()
-	if a.workbenchShell {
-		a.syncWorkbenchTerminalSelection()
-	}
+	a.syncWorkbenchTerminalSelection()
 }
 
 // projectsWithout copies projects without id. It is pure so the delete

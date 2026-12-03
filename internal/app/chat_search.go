@@ -209,7 +209,7 @@ func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 	s := &a.chatSearch
 	// The bar's controls stop left of the tool rail at the thread's
 	// top-right corner: its inset, its width and one gap.
-	barRight := toolRailInset + toolRailWidth + 8
+	barRight := chatNavigationInset + chatNavigationWidth + 8
 	bar := ui.Row(c).Gap(6).Height(chatSearchBarHeight).Padding(6, barRight, 6, 16).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border)
 	bar.Children(func() {

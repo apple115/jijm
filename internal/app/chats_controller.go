@@ -1132,6 +1132,7 @@ func (a *App) deleteChat(id string) {
 	if idx < 0 {
 		return
 	}
+	a.setChatUnread(id, false)
 	a.restoreChatID = ""
 	c := a.chats[idx]
 	a.localCloseBtw(c)
@@ -1257,7 +1258,7 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 			}
 		}
 	}
-	c.items = append(c.items, item)
+	c.items = core.InsertTurnOrderedItem(c.items, item)
 	// The chat list orders by last activity, including mobile snapshots.
 	c.meta.Updated = time.Now().UnixMilli()
 	c.touchItems()
@@ -1315,6 +1316,7 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
 		}
 	}
 	c.noteUsed()
+	a.clearChatUnread(c.meta.ID)
 	// A host turn is a continuation too: the chat returns to the visible
 	// list before its document writes the new row.
 	a.unarchiveChatForTurn(c)

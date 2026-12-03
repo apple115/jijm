@@ -14,6 +14,7 @@ type ChatListState struct {
 	Working         bool
 	PendingApproval bool
 	PendingQuestion bool
+	Unread          bool
 	ReplyAttention  *remote.ChatReplyAttention
 }
 
@@ -65,7 +66,7 @@ func WorkspaceSnapshot(version uint64, projects []core.Project, runs []core.Run,
 			ID: meta.ID, Title: meta.Title, ProjectID: meta.ProjectID, ProjectName: projectNames[meta.ProjectID],
 			UpdatedMS: updated, Preview: preview, Role: core.ChatRoleOf(meta), BotID: strings.TrimSpace(meta.BotID), HostID: meta.HostID,
 			Status:        core.ChatActivity(meta.ID, runs, chat.Working, chat.PendingApproval),
-			NeedsApproval: chat.PendingApproval, NeedsAnswer: chat.PendingQuestion, RunIDs: chatRunIDs(runs),
+			NeedsApproval: chat.PendingApproval, NeedsAnswer: chat.PendingQuestion, Unread: chat.Unread, RunIDs: chatRunIDs(runs),
 			ReplyAttention: chat.ReplyAttention,
 			Prompts:        prompts,
 		})

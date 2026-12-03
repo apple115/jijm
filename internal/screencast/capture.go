@@ -58,9 +58,70 @@ type Frame struct {
 
 // Window is an on-screen window offered by the Mac GUI as a capture source.
 type Window struct {
-	ID    uint32 `json:"id"`
-	Title string `json:"title"`
-	Owner string `json:"owner"`
+	ID      uint32 `json:"id"`
+	Title   string `json:"title"`
+	Owner   string `json:"owner"`
+	Preview []byte `json:"preview,omitempty"`
+}
+
+type windowCandidate struct {
+	ID     uint32
+	Title  string
+	Owner  string
+	Width  int
+	Height int
+}
+
+func selectWindowCandidates(candidates []windowCandidate, limit int) []windowCandidate {
+	selected := make([]windowCandidate, 0, min(len(candidates), limit))
+	seen := make(map[uint32]struct{}, len(candidates))
+	for _, candidate := range candidates {
+		if len(selected) >= limit {
+			break
+		}
+		if candidate.ID == 0 || !capturableWindow(candidate) {
+			continue
+		}
+		if _, exists := seen[candidate.ID]; exists {
+			continue
+		}
+		seen[candidate.ID] = struct{}{}
+		selected = append(selected, candidate)
+	}
+	return selected
+}
+
+func capturableWindow(candidate windowCandidate) bool {
+	title, owner := trimWindowLabel(candidate.Title), trimWindowLabel(candidate.Owner)
+	if title == "" || owner == "" || candidate.Width < 160 || candidate.Height < 90 {
+		return false
+	}
+	switch owner {
+	case "CursorUIViewService", "Universal Control", "ThemeWidgetControlViewService",
+		"Open and Save Panel Service", "Window Server", "Dock", "Control Center":
+		return false
+	}
+	for _, suffix := range []string{"ControlViewService", "Panel Service"} {
+		if len(owner) >= len(suffix) && owner[len(owner)-len(suffix):] == suffix {
+			return false
+		}
+	}
+	return true
+}
+
+func trimWindowLabel(value string) string {
+	start, end := 0, len(value)
+	for start < end && isWindowSpace(value[start]) {
+		start++
+	}
+	for end > start && isWindowSpace(value[end-1]) {
+		end--
+	}
+	return value[start:end]
+}
+
+func isWindowSpace(value byte) bool {
+	return value == ' ' || value == '\t' || value == '\n' || value == '\r'
 }
 
 var errUnsupported = errors.New("screen casting is unavailable on this platform")

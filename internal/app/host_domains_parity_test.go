@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	githubpkg "jijm/internal/github"
 	"jijm/internal/host"
 	"jijm/internal/remote"
@@ -266,65 +264,5 @@ func TestGitHubPanelLocalAndRemoteStateMatch(t *testing.T) {
 	}
 	if localData.pr.UpdatedAt.UnixMilli() != time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC).UnixMilli() {
 		t.Fatalf("pr time = %v, want Unix milliseconds", localData.pr.UpdatedAt)
-	}
-}
-
-// TestHostPanelDomainGates pins the domain bits: a same-version host without
-// Files or GitHub disables that panel as a whole with one reason, and an old
-// host gets the one upgrade prompt.
-func TestHostPanelDomainGates(t *testing.T) {
-	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
-	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{{Name: "main.go", Path: "main.go"}}})
-	f.online()
-	f.waitGit("the host hello", func(a *App) bool {
-		_, seen := a.remoteHostCaps()
-		return seen
-	})
-	f.ui.do(t, func() {
-		link := f.app.remoteChatLink()
-		link.hostDomains.Store(host.DomainGit | host.DomainTerminal)
-		f.app.git.open = true
-		f.app.inspector.tab = inspectorFiles
-	})
-	var filesMissing, githubMissing bool
-	f.ui.do(t, func() {
-		filesMissing = f.app.hostMissingDomain(host.DomainFiles)
-		githubMissing = f.app.hostMissingDomain(host.DomainGitHub)
-	})
-	if !filesMissing || !githubMissing {
-		t.Fatalf("domain gates files=%v github=%v, want both missing", filesMissing, githubMissing)
-	}
-	if f.app.hostMissingDomain(host.DomainGit) {
-		t.Fatal("the Git domain reads as missing")
-	}
-
-	filesTester := ui.NewTester(func(c *ui.Context) { f.app.filesPanelView(c) }, 700, 900)
-	filesTester.Frame()
-	if !filesTester.HasText("该主机未提供文件") {
-		t.Fatalf("files panel = %q, want the disabled domain state", filesTester.Texts())
-	}
-
-	// The upgrade prompt outranks a missing domain: one message, not two.
-	f.ui.do(t, func() { f.app.remoteChatLink().hostAPI.Store(-1) })
-	filesTester.Frame()
-	if !filesTester.HasText("host 版本过旧") {
-		t.Fatalf("files panel = %q, want the upgrade prompt", filesTester.Texts())
-	}
-}
-
-// TestFilesPanelUpgradePromptWhole pins the low-version gate on the Files tab
-// itself: an old host shows one upgrade prompt instead of reading files.
-func TestFilesPanelUpgradePromptWhole(t *testing.T) {
-	f := newRemoteGitFilesTestFixtureHostAPI(t, "127.0.0.1:0", -1)
-	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{{Name: "main.go", Path: "main.go"}}})
-	f.online()
-	f.ui.do(t, func() {
-		f.app.git.open = true
-		f.app.inspector.tab = inspectorFiles
-	})
-	tt := ui.NewTester(func(c *ui.Context) { f.app.filesPanelView(c) }, 700, 900)
-	tt.Frame()
-	if !tt.HasText("host 版本过旧") {
-		t.Fatalf("files panel = %q, want the upgrade prompt", tt.Texts())
 	}
 }

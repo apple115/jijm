@@ -108,7 +108,6 @@ func TestRemoteChatStatusSurfacesAgree(t *testing.T) {
 		name string
 		draw func(*ui.Context)
 	}{
-		{"inspector", func(ctx *ui.Context) { a.inspectorView(ctx) }},
 		{"terminal", func(ctx *ui.Context) { a.remoteTerminalPanelView(ctx) }},
 	}
 
@@ -139,38 +138,6 @@ func TestRemoteChatStatusSurfacesAgree(t *testing.T) {
 		texts := remoteSurfaceTexts(surface.draw)
 		if !strings.Contains(texts, "connection refused") {
 			t.Fatalf("%s hides the link error: %q", surface.name, texts)
-		}
-	}
-}
-
-// TestRemoteChatHeaderFollowsTheChatStatus pins the header glyph: a ready dot
-// when the chat's link is open, a spinner while it connects, and a warning
-// only after a failure — never the local orchestrator's disconnected alert.
-func TestRemoteChatHeaderFollowsTheChatStatus(t *testing.T) {
-	a, _, l := remoteStatusFixture(t)
-	find := func(label string) bool {
-		tt := ui.NewTester(a.orchIcon, 300, 100)
-		tt.Frame()
-		_, ok := tt.Find(label)
-		return ok
-	}
-	if !find("orch host connecting") {
-		t.Fatal("the header has no connecting spinner for a starting link")
-	}
-	l.state = remoteChatOnline
-	if !find("orch host online") {
-		t.Fatal("the header has no ready dot for an open link")
-	}
-	l.state = remoteChatOffline
-	l.lastErr = "dial: connection refused"
-	if !find("orch host offline") {
-		t.Fatal("the header has no warning for a failed link")
-	}
-	tt := ui.NewTester(a.orchIcon, 300, 100)
-	tt.Frame()
-	for _, text := range tt.Texts() {
-		if strings.Contains(text, "编排器未连接") || strings.Contains(text, "编排器未启动") {
-			t.Fatalf("a remote chat shows the local orchestrator state: %q", text)
 		}
 	}
 }

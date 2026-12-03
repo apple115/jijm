@@ -39,6 +39,29 @@ final class HostPreviewTests: XCTestCase {
         XCTAssertEqual(v6.absoluteString, "http://[fd7a:115c:a1e0::1]:5173/document/example?key=x%2By#section")
     }
 
+    func testTailscalePreviewAddressesAreDetectedEvenWithoutTheHostFlag() {
+        XCTAssertTrue(HostPreviewResolver.replyUsesTailscaleAddress(
+            host: "100.93.225.64",
+            tailscale: nil
+        ))
+        XCTAssertTrue(HostPreviewResolver.replyUsesTailscaleAddress(
+            host: "fd7a:115c:a1e0::1",
+            tailscale: false
+        ))
+        XCTAssertTrue(HostPreviewResolver.replyUsesTailscaleAddress(
+            host: "192.168.1.20",
+            tailscale: true
+        ))
+        XCTAssertFalse(HostPreviewResolver.replyUsesTailscaleAddress(
+            host: "192.168.1.20",
+            tailscale: nil
+        ))
+        XCTAssertFalse(HostPreviewResolver.replyUsesTailscaleAddress(
+            host: "10.0.0.5",
+            tailscale: false
+        ))
+    }
+
     func testResolverSuccessAndErrorMapping() async throws {
         let target = try XCTUnwrap(HostPreviewTarget(try XCTUnwrap(URL(string: "http://localhost:5173/app?a=1#frag"))))
 

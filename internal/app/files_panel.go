@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"jijm/internal/host"
 )
@@ -469,13 +468,6 @@ func (a *App) startPendingFilesLoad() {
 	}
 }
 
-// fetchFiles reads one directory or one file through this machine's
-// machine.exec caller. It is the local shorthand the loader's source builder
-// uses; a remote target builds its source from the chat's host.
-func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesData {
-	return fetchFilesFrom(ctx, localFilesSource(client, req.target), req)
-}
-
 // fetchFilesFrom reads one directory or one file through the target's host.
 // Panel paths stay rooted at the target, so every path sent is
 // project-relative and a remote read can never name a local file.
@@ -581,35 +573,6 @@ func previewImageResult(path string, reply host.FilesReadResult) filesData {
 	if imageErr := data.setImageBytes(reply.Data); imageErr != "" {
 		return filesData{file: path, binary: true, size: len(reply.Data), imageErr: imageErr}
 	}
-	return data
-}
-
-func (a *App) filesDomainMissing() bool {
-	return a.hostMissingDomain(host.DomainFiles)
-}
-
-// previewFile turns file.read's text into what the panel draws. A NUL
-// byte marks binary content, which is never rendered; past the limit only
-// the head is kept.
-func previewFile(path, text string) filesData {
-	data := filesData{file: path, size: len(text)}
-	if strings.IndexByte(text, 0) >= 0 {
-		data.binary = true
-		return data
-	}
-	if len(text) > filesPreviewLimit {
-		data.truncated = true
-		text = text[:filesPreviewLimit]
-		// Do not cut a UTF-8 rune in half at the boundary.
-		for len(text) > 0 {
-			r, size := utf8.DecodeLastRuneInString(text)
-			if r != utf8.RuneError || size > 1 {
-				break
-			}
-			text = text[:len(text)-1]
-		}
-	}
-	data.text = text
 	return data
 }
 
@@ -741,11 +704,6 @@ func (a *App) filesUp() {
 		return
 	}
 	a.beginFilesRequest(a.files.req.target, up, "")
-}
-
-func (a *App) filesCanGoUp() bool {
-	_, ok := filesUpPath(a.files.req.target.Root, a.filesCurrentPath())
-	return ok
 }
 
 // retryFiles repeats the last request; with no target it reloads the

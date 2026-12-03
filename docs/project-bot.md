@@ -238,6 +238,7 @@ bot 的手不多，但每只都必须准。工具集刻意做小，是因为每�
 | `memory_search` | 检索 curated memory：条目正文与索引 | 只读；跨项目只允许 global scope |
 | `goal_update` | 新建或更新 Goal 的状态、计划、进度、关联 chat 或 run | 只限本项目；完成状态需要一次汇报作为依据；active 且有未完成 plan step 时自动续一次 `goal.check` |
 | `wait` | 安排一次未来的自我唤醒：`in_minutes`（1–1440）、`reason`，可选 `chat_id`；到期后以 `timer.follow_up` 事件回到下一轮 | 同一 chat 只保留一个待唤醒，后一次替换前一次；timer 落盘，应用关闭时下次启动补跑 |
+| `notify` | 往用户手机发一条 Bark 推送：`title`（可选，默认 bot chat 名）、`body`（必填，≤800 字）、`url`（可选，默认 `jijm://chat/<bot chat id>`） | 只限本项目；Bark Key 只存在 host 本地 `settings.json`，不进聊天文档、不同步；用于需要用户立刻知道或行动的事，不报告日常进度 |
 
 问「上次」「为什么」「以前怎么做的」，默认先用 `history_search`，再用 `chat_read` 下钻，不要先读 curated 摘要：摘要只是原文的指针，先把原文读到手，再决定要不要相信那份总结。
 

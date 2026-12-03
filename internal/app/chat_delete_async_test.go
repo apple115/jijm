@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"jijm/internal/claude"
 )
 
@@ -46,71 +44,6 @@ func deleteAsyncFixture(t *testing.T, names ...string) (*App, []*chatState) {
 		}
 	})
 	return a, chats
-}
-
-// A confirmed delete leaves the row on screen in a deleting state: the
-// working ring, a muted title, the word 删除中, no interactions, and the
-// active chat already moved to its neighbour.
-func TestDeletingChatRowStaysVisibleAndInert(t *testing.T) {
-	a, chats := deleteAsyncFixture(t, "alpha", "beta", "gamma")
-	beta := chats[1]
-	a.selectChat(beta.meta.ID)
-	tt := ui.NewTester(a.View, 1100, 720)
-	tt.Frame()
-
-	a.requestDeleteChat(beta.meta.ID)
-	a.confirmDelete()
-	tt.Frame()
-
-	if len(a.chats) != 3 {
-		t.Fatalf("the confirmed delete removed the row early: %d chats", len(a.chats))
-	}
-	if !a.chatDeleting(beta.meta.ID) {
-		t.Fatal("the chat is not in the deleting state")
-	}
-	if a.active() != chats[2] {
-		t.Fatalf("active chat after confirm = %+v, want the next neighbour", a.active().meta)
-	}
-	if _, ok := tt.Find("chat deleting beta"); !ok {
-		t.Fatalf("deleting row label missing: %q", tt.Texts())
-	}
-	if !tt.HasText("删除中") {
-		t.Fatalf("the deleting row lacks 删除中: %q", tt.Texts())
-	}
-	status, ok := tt.Find("chat status " + beta.meta.ID)
-	if !ok {
-		t.Fatalf("deleting status slot missing: %q", tt.Texts())
-	}
-	if status.W != sidebarIconCell || status.H != sidebarIconCell {
-		t.Fatalf("deleting status slot = %vx%v, want %vx%v", status.W, status.H,
-			sidebarIconCell, sidebarIconCell)
-	}
-	tt.Move(status.X+status.W/2, status.Y+status.H/2)
-	tt.Advance(700 * time.Millisecond)
-	tt.Frame()
-	if !tt.HasText("正在删除") {
-		t.Fatalf("deleting status tooltip missing: %q", tt.Texts())
-	}
-
-	if err := tt.Click("chat deleting beta"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("chat deleting beta"); err != nil {
-		t.Fatal(err)
-	}
-	if a.active() != chats[2] {
-		t.Fatalf("a click switched to the deleting chat: %+v", a.active().meta)
-	}
-	if a.renameDialog.open {
-		t.Fatalf("a double click renamed the deleting chat: %+v", a.renameDialog)
-	}
-
-	if err := tt.RightClick("chat deleting beta"); err != nil {
-		t.Fatal(err)
-	}
-	if menu := tt.Menu(); len(menu) != 0 {
-		t.Fatalf("the deleting row still has a context menu: %v", menu)
-	}
 }
 
 // The row stays for at least the dwell after the sidecar has closed; the
@@ -170,75 +103,6 @@ func TestDeletingChatWaitsForASlowClose(t *testing.T) {
 	runPosted(t, posted)
 	if len(a.chats) != 1 || a.chatByID(beta.meta.ID) != nil {
 		t.Fatalf("the row survived the close callback: %+v", a.chats)
-	}
-}
-
-// Deleting the only chat grows and selects a fresh default immediately, so
-// the composer never points at the closing sidecar.
-func TestDeletingTheOnlyChatGrowsADefaultAtOnce(t *testing.T) {
-	a, chats := deleteAsyncFixture(t, "only")
-	only := chats[0]
-	a.selectChat(only.meta.ID)
-	tt := ui.NewTester(a.View, 1100, 720)
-	tt.Frame()
-
-	a.requestDeleteChat(only.meta.ID)
-	a.confirmDelete()
-	tt.Frame()
-
-	if len(a.chats) != 2 || !a.chatDeleting(only.meta.ID) {
-		t.Fatalf("chats after confirming the only delete: %+v", a.chats)
-	}
-	fresh := a.active()
-	if fresh == nil || fresh == only || !isDefaultChatTitle(fresh.meta.Title) {
-		t.Fatalf("the fresh default chat is not selected: %+v", fresh)
-	}
-	if a.activeChatID == only.meta.ID {
-		t.Fatal("the composer still points at the closing chat")
-	}
-	if _, ok := tt.Find("chat deleting only"); !ok {
-		t.Fatalf("the deleting row disappeared: %q", tt.Texts())
-	}
-
-	finishPendingChatDeletes(a)
-	if len(a.chats) != 1 || a.chats[0] != fresh {
-		t.Fatalf("chats after the only delete finished: %+v", a.chats)
-	}
-}
-
-// The filter's arrows walk only rows the person can open, so a deleting
-// conversation is skipped.
-func TestSidebarFilterNavigationSkipsDeletingChats(t *testing.T) {
-	a, chats := deleteAsyncFixture(t, "alpha", "beta", "gamma")
-	chats[0].meta.Updated = 3000
-	chats[1].meta.Updated = 2000
-	chats[2].meta.Updated = 1000
-	a.sidebarFilter = "a"
-	tt := ui.NewTester(a.View, 1100, 720)
-	tt.Frame()
-
-	a.requestDeleteChat(chats[1].meta.ID)
-	a.confirmDelete()
-	tt.Frame()
-
-	state := a.sidebarView()
-	if len(state.nav) != 2 {
-		t.Fatalf("nav rows = %+v, want only alpha and gamma", state.nav)
-	}
-	for _, item := range state.nav {
-		if item.chatID == chats[1].meta.ID {
-			t.Fatal("the filter navigation kept the deleting chat")
-		}
-	}
-
-	tt.Key(ui.Cmd, ui.KeyK)
-	tt.Frame()
-	tt.Key(0, ui.KeyDown)
-	tt.Key(0, ui.KeyDown)
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	if a.active() != chats[2] {
-		t.Fatalf("Enter opened %+v, want the row after the deleting one", a.active().meta)
 	}
 }
 

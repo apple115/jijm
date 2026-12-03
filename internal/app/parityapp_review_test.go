@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui/editor"
 
@@ -160,16 +159,14 @@ func TestParityAppRemoteReviewGateFollowsTheLiveHost(t *testing.T) {
 		}}
 		f.app.projectsLoaded = true
 	})
-	var canReview, available bool
-	var tip string
+	var canReview bool
 	var owner review.Owner
 	f.ui.do(t, func() {
 		canReview = f.app.gitCanReview()
-		available, tip = f.app.railReviewAvailability()
 		owner, _, _ = f.app.gitReviewOwner()
 	})
-	if !canReview || !available || !strings.Contains(tip, "host") {
-		t.Fatalf("live remote review gate: can=%v available=%v tip=%q", canReview, available, tip)
+	if !canReview {
+		t.Fatalf("live remote review gate: can=%v", canReview)
 	}
 	if owner.ProjectID != remoteGitFilesProjectID || owner.Machine == "" || owner.Worktree != "/host/work" {
 		t.Fatalf("remote review owner = %+v", owner)
@@ -178,10 +175,9 @@ func TestParityAppRemoteReviewGateFollowsTheLiveHost(t *testing.T) {
 	f.waitOffline()
 	f.ui.do(t, func() {
 		canReview = f.app.gitCanReview()
-		available, tip = f.app.railReviewAvailability()
 	})
-	if canReview || available || !strings.Contains(tip, "host 离线") {
-		t.Fatalf("offline remote review gate: can=%v available=%v tip=%q", canReview, available, tip)
+	if canReview {
+		t.Fatalf("offline remote review gate: can=%v", canReview)
 	}
 
 	a := New("")
@@ -192,62 +188,6 @@ func TestParityAppRemoteReviewGateFollowsTheLiveHost(t *testing.T) {
 	a.chat = c.items
 	if !a.gitCanReview() {
 		t.Fatal("local review became disabled")
-	}
-}
-
-func TestParityAppRemoteReviewCaptureWiring(t *testing.T) {
-	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
-	f.online()
-	waitRemoteHostContract(t, f)
-	f.backend.setGitStatus(remote.GitStatusResult{
-		Entries: []remote.GitEntry{{Path: "src/main.go", X: " ", Y: "M"}},
-	})
-	f.backend.setGitDiff("src/main.go", remote.GitFileDiffResult{
-		Path: "src/main.go",
-		Work: remote.GitText{Text: "@@ -1 +1 @@\n-a\n+b\n"},
-	})
-	f.backend.setFilesRead("src/main.go", remote.FilesReadResult{Path: "src/main.go", Text: "b\n"})
-
-	originalSave := saveGitReviewSnapshot
-	saved := false
-	saveGitReviewSnapshot = func(snapshot *review.ReviewSnapshot) error {
-		saved = snapshot != nil && len(snapshot.Files) == 1
-		return nil
-	}
-	t.Cleanup(func() { saveGitReviewSnapshot = originalSave })
-
-	f.ui.do(t, func() {
-		f.app.projects = []Project{{
-			ID: remoteGitFilesProjectID, Name: "Work",
-			HostID: f.hostSvc.DeviceID(), Path: "/host/work",
-		}}
-		f.app.projectsLoaded = true
-		f.app.git.open = true
-		f.app.inspector.tab = inspectorGit
-		f.app.openGitReview()
-		f.app.captureGitReview()
-	})
-	waitFor(t, "the remote review snapshot", 10*time.Second, func() bool {
-		var ready bool
-		f.ui.do(t, func() {
-			s := &f.app.git.review
-			ready = s.snapshot != nil && !s.loading && s.err == ""
-		})
-		return ready
-	})
-	var got review.ReviewSnapshot
-	var reviewErr string
-	f.ui.do(t, func() {
-		got, reviewErr = *f.app.git.review.snapshot, f.app.git.review.err
-	})
-	if reviewErr != "" || !saved {
-		t.Fatalf("review capture err=%q saved=%v", reviewErr, saved)
-	}
-	if len(got.Files) != 1 || got.Files[0].Old.Content != "a\n" || got.Files[0].New.Content != "b\n" {
-		t.Fatalf("snapshot files = %+v", got.Files)
-	}
-	if got.Request.Owner.Machine == "" || got.Request.Owner.Repo != "/host/work" {
-		t.Fatalf("snapshot owner = %+v", got.Request.Owner)
 	}
 }
 

@@ -15,6 +15,7 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var connectState: ConnectionState = .ready
     var pairing: JijmPairing?
     var openedChats: [String] = []
+    var markedReadChats: [String] = []
     var openChatRequests: [(chatID: String, haveVersion: UInt64?, syncEpoch: String?)] = []
     var closedChats = 0
     var sent: [(chatID: String, text: String, itemID: String?, images: [ChatImageUpload])] = []
@@ -176,6 +177,10 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     func closeChat() async throws {
         closedChats += 1
         desiredChatID = nil
+    }
+
+    func markChatRead(chatID: String) async throws {
+        markedReadChats.append(chatID)
     }
 
     func send(
@@ -4489,20 +4494,15 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.chatImages[imgKey], Data([9, 8, 7]))
     }
 
-    func testChatCompletionMarksUnreadUntilOpened() async throws {
-        let suiteName = "jijm.unread.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
+    func testHostUnreadStateDrivesUnreadDotAndClearsAcrossDevices() async throws {
         let unreadModel = AppModel(
             client: fake,
             now: { [unowned self] in self.now },
             calendar: calendar,
-            docs: docs,
-            defaults: defaults
+            docs: docs
         )
 
-        func sendStatuses(_ items: [(id: String, status: String, needsApproval: Bool)]) {
+        func sendChats(_ items: [(id: String, status: String, unread: Bool)]) {
             let payload = items.map { item in
                 ChatSummaryPayload(
                     id: item.id,
@@ -4512,77 +4512,48 @@ final class AppModelTests: XCTestCase {
                     updatedMS: millis(now),
                     preview: "",
                     status: item.status,
-                    needsApproval: item.needsApproval
+                    unread: item.unread
                 )
             }
             unreadModel.handle(.chats(ChatsEventPayload(version: 1, chats: payload)))
         }
 
-        // Initial settled chats are never marked unread.
-        sendStatuses([
-            ("c-done", "done", false),
-            ("c-run-done", "running", false),
-            ("c-run-idle", "running", false),
-            ("c-blocked", "blocked", true),
-            ("c-new-turn", "done", false),
+        // Host unread bit drives the blue dot directly even without an earlier
+        // running frame (covers turns that finished while the phone was offline).
+        sendChats([
+            ("c-read", "done", false),
+            ("c-unread-a", "done", true),
+            ("c-unread-b", "idle", true),
         ])
-        XCTAssertTrue(unreadModel.unreadChatIDs.isEmpty)
+        XCTAssertFalse(unreadModel.isChatUnread("c-read"))
+        XCTAssertTrue(unreadModel.isChatUnread("c-unread-a"))
+        XCTAssertTrue(unreadModel.isChatUnread("c-unread-b"))
 
-        // Transition to done/idle marks unread; settled or newly running stays read.
-        sendStatuses([
-            ("c-done", "done", false),
-            ("c-run-done", "done", false),
-            ("c-run-idle", "idle", false),
-            ("c-blocked", "done", false),
-            ("c-new-turn", "running", false),
+        // Explicit open clears locally and notifies the host.
+        await unreadModel.openChat("c-unread-a")
+        XCTAssertFalse(unreadModel.isChatUnread("c-unread-a"))
+        XCTAssertTrue(unreadModel.isChatUnread("c-unread-b"))
+        XCTAssertEqual(fake.markedReadChats, ["c-unread-a"])
+
+        // When another GUI reads c-unread-b on the host, the host pushes
+        // unread: false and the phone clears its blue dot too.
+        sendChats([
+            ("c-read", "done", false),
+            ("c-unread-a", "done", false),
+            ("c-unread-b", "idle", false),
         ])
-        XCTAssertFalse(unreadModel.isChatUnread("c-done"))
-        XCTAssertTrue(unreadModel.isChatUnread("c-run-done"))
-        XCTAssertTrue(unreadModel.isChatUnread("c-run-idle"))
-        XCTAssertTrue(unreadModel.isChatUnread("c-blocked"))
-        XCTAssertFalse(unreadModel.isChatUnread("c-new-turn"))
-
-        // Unread persists across relaunch.
-        let relaunched = AppModel(
-            client: FakeJijmClient(),
-            now: { [unowned self] in self.now },
-            calendar: calendar,
-            docs: docs,
-            defaults: defaults
-        )
-        XCTAssertTrue(relaunched.isChatUnread("c-run-done"))
-        XCTAssertTrue(relaunched.isChatUnread("c-run-idle"))
-
-        // Opening clears unread and persists removal.
-        await unreadModel.openChat("c-run-done")
-        XCTAssertFalse(unreadModel.isChatUnread("c-run-done"))
-        XCTAssertTrue(unreadModel.isChatUnread("c-run-idle"))
-
-        let afterOpen = AppModel(
-            client: FakeJijmClient(),
-            now: { [unowned self] in self.now },
-            calendar: calendar,
-            docs: docs,
-            defaults: defaults
-        )
-        XCTAssertFalse(afterOpen.isChatUnread("c-run-done"))
-        XCTAssertTrue(afterOpen.isChatUnread("c-run-idle"))
+        XCTAssertFalse(unreadModel.isChatUnread("c-unread-b"))
     }
 
-    func testWatchedChatCompletionMarksUnreadOnlyWhenBackgrounded() async throws {
-        let suiteName = "jijm.unread.watch.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
+    func testPassiveOpenAndForegroundReturnDoNotClearUnread() async throws {
         let unreadModel = AppModel(
             client: fake,
             now: { [unowned self] in self.now },
             calendar: calendar,
-            docs: docs,
-            defaults: defaults
+            docs: docs
         )
 
-        func sendChat(status: String) {
+        func sendChat(status: String, unread: Bool) {
             unreadModel.handle(.chats(ChatsEventPayload(version: 1, chats: [
                 ChatSummaryPayload(
                     id: "chat-a",
@@ -4590,47 +4561,46 @@ final class AppModelTests: XCTestCase {
                     projectID: "p1",
                     projectName: "jijm",
                     updatedMS: millis(now),
-                    status: status
+                    status: status,
+                    unread: unread
                 )
             ])))
         }
 
-        sendChat(status: "running")
-        await unreadModel.openChat("chat-a")
-        sendChat(status: "done")
-        XCTAssertFalse(unreadModel.isChatUnread("chat-a"))
-
-        unreadModel.setAppActive(false)
-        sendChat(status: "running")
-        sendChat(status: "done")
+        // Passive iPad startup open leaves the blue dot intact.
+        sendChat(status: "done", unread: true)
+        await unreadModel.openChat("chat-a", markRead: false)
         XCTAssertTrue(unreadModel.isChatUnread("chat-a"))
+        XCTAssertTrue(fake.markedReadChats.isEmpty)
 
+        // Returning from background without explicit interaction does not clear unread.
+        unreadModel.setAppActive(false)
         unreadModel.setAppActive(true)
+        XCTAssertTrue(unreadModel.isChatUnread("chat-a"))
+        XCTAssertTrue(fake.markedReadChats.isEmpty)
+
+        // Explicit interaction clears once and sends chat.mark_read to the host.
+        await unreadModel.markChatRead("chat-a")
         XCTAssertFalse(unreadModel.isChatUnread("chat-a"))
+        XCTAssertEqual(fake.markedReadChats, ["chat-a"])
+
+        // Repeated interaction on an already-read chat sends no extra RPC.
+        await unreadModel.markChatRead("chat-a")
+        XCTAssertEqual(fake.markedReadChats, ["chat-a"])
     }
 
     func testArchiveAndDeleteClearUnread() {
-        let suiteName = "jijm.unread.cleanup.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
         let unreadModel = AppModel(
             client: fake,
             now: { [unowned self] in self.now },
             calendar: calendar,
-            docs: docs,
-            defaults: defaults
+            docs: docs
         )
 
-        func sendChats(_ status: String) {
-            unreadModel.handle(.chats(ChatsEventPayload(version: 1, chats: [
-                ChatSummaryPayload(id: "c-arch", title: "Arch", projectID: "p1", projectName: "jijm", updatedMS: millis(now), status: status),
-                ChatSummaryPayload(id: "c-del", title: "Del", projectID: "p1", projectName: "jijm", updatedMS: millis(now), status: status),
-            ])))
-        }
-
-        sendChats("running")
-        sendChats("done")
+        unreadModel.handle(.chats(ChatsEventPayload(version: 1, chats: [
+            ChatSummaryPayload(id: "c-arch", title: "Arch", projectID: "p1", projectName: "jijm", updatedMS: millis(now), status: "done", unread: true),
+            ChatSummaryPayload(id: "c-del", title: "Del", projectID: "p1", projectName: "jijm", updatedMS: millis(now), status: "done", unread: true),
+        ])))
         XCTAssertTrue(unreadModel.isChatUnread("c-arch"))
         XCTAssertTrue(unreadModel.isChatUnread("c-del"))
 
@@ -4663,5 +4633,15 @@ final class ThreadScrollTests: XCTestCase {
 
     func testAlwaysFollowsAfterSending() {
         XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 1200, justSent: true, userPaused: true))
+    }
+}
+
+final class JijmDeepLinkTests: XCTestCase {
+    func testChatDeepLink() {
+        XCTAssertEqual(JijmDeepLink.chatID(from: URL(string: "jijm://chat/bbbb0001")!), "bbbb0001")
+        XCTAssertEqual(JijmDeepLink.chatID(from: URL(string: "jijm://chat/bbbb0001/")!), "bbbb0001")
+        XCTAssertNil(JijmDeepLink.chatID(from: URL(string: "jijm://pair?x=1")!))
+        XCTAssertNil(JijmDeepLink.chatID(from: URL(string: "https://chat/bbbb0001")!))
+        XCTAssertNil(JijmDeepLink.chatID(from: URL(string: "jijm://chat/")!))
     }
 }

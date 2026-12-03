@@ -93,6 +93,7 @@ Available tools (for the "calls" array):
 - goal_update: args {"goal_id":"...", "title":"...", "status":"active|paused|done|dropped", "plan":[{"text":"...","done":false}], "progress":"...", "linked_chats":["..."], "linked_runs":["..."]} — create or update a project Goal.
 - terminal_read: args {"terminal":"<address>", "lines":120} — read a project terminal's current screen and scrollback history (read-only).
 - wait: args {"in_minutes":10,"reason":"...","chat_id":"..."} — schedule one durable wake-up for yourself. The host writes a timer and, when it fires, the next run receives a timer.follow_up event. Use it when the work is not finished but nothing can be done until later (slow CI, a retry, a deadline). chat_id defaults to your own bot chat; one pending wait per chat replaces the previous one.
+- notify: args {"title":"...","body":"...","url":"..."} — push a notification to the person's phone through Bark (body required; title defaults to this bot chat's name; url defaults to opening this chat). Use it only when the person must know or act now, never for routine progress.
 
 Run contract:
 - Every run must end with a next step: a report, a scheduled wait, a watched chat, or a question in the "waiting for you" group. Never end a run with no next step.

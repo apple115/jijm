@@ -1,12 +1,9 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
 )
@@ -69,52 +66,6 @@ func TestHomeFromExec(t *testing.T) {
 		if home, err := homeFromExec(tc.result, tc.err); err == nil {
 			t.Errorf("%s: home %q, want error", tc.name, home)
 		}
-	}
-}
-
-func TestSummarizePrecheck(t *testing.T) {
-	readErr := errors.New("dial box")
-	precheck := TemplatePrecheck{Statuses: []TemplateStatus{
-		{Kind: TemplateClaude},
-		{Kind: TemplateCodex, Missing: true},
-		{Kind: TemplatePi, Err: readErr},
-	}}
-
-	summary := summarizePrecheck(precheck, "")
-	if len(summary.Installed) != 1 || summary.Installed[0] != TemplateClaude {
-		t.Fatalf("installed %v", summary.Installed)
-	}
-	if len(summary.Missing) != 1 || summary.Missing[0] != TemplateCodex {
-		t.Fatalf("missing %v", summary.Missing)
-	}
-	if len(summary.Failed) != 1 || summary.Failed[0] != TemplatePi {
-		t.Fatalf("failed %v", summary.Failed)
-	}
-	if !summary.hasIssue() {
-		t.Fatal("a missing template is not an issue")
-	}
-	// A failed read blocks install even when something is missing.
-	if summary.canInstall() {
-		t.Fatal("install offered after a read failure")
-	}
-
-	allMissing := summarizePrecheck(TemplatePrecheck{Statuses: []TemplateStatus{
-		{Kind: TemplateClaude, Missing: true},
-		{Kind: TemplateCodex, Missing: true},
-		{Kind: TemplatePi, Missing: true},
-	}}, "")
-	if !allMissing.canInstall() {
-		t.Fatalf("all missing: %+v", allMissing)
-	}
-
-	// A home failure makes every kind unreadable, with or without rows.
-	homeFailed := summarizePrecheck(TemplatePrecheck{}, "no home")
-	if len(homeFailed.Failed) != len(templateKinds) {
-		t.Fatalf("home failure failed %v", homeFailed.Failed)
-	}
-	homeFailed = summarizePrecheck(precheck, "no home")
-	if len(homeFailed.Failed) != 3 {
-		t.Fatalf("home failure over statuses: %+v", homeFailed)
 	}
 }
 
@@ -196,34 +147,6 @@ func TestEmptyPrecheckNamesEveryKind(t *testing.T) {
 	}
 }
 
-func TestTemplateButtonStateFor(t *testing.T) {
-	tests := []struct {
-		name    string
-		summary templateSummary
-		checked bool
-		want    templateButtonState
-	}{
-		{"unchecked", templateSummary{}, false, templateButtonClean},
-		{"clean", templateSummary{Installed: []TemplateKind{TemplateClaude}}, true, templateButtonClean},
-		{"missing", templateSummary{Missing: []TemplateKind{TemplateClaude}}, true, templateButtonWarning},
-		{"failed", templateSummary{Failed: []TemplateKind{TemplatePi}}, true, templateButtonDanger},
-		{
-			"both",
-			templateSummary{
-				Missing: []TemplateKind{TemplateClaude},
-				Failed:  []TemplateKind{TemplatePi},
-			},
-			true,
-			templateButtonDanger,
-		},
-	}
-	for _, tc := range tests {
-		if got := templateButtonStateFor(tc.summary, tc.checked); got != tc.want {
-			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestInstallResultText(t *testing.T) {
 	writeErr := errors.New("write template: disk full")
 	text, isErr := installResultText([]TemplateKind{TemplateClaude, TemplateCodex}, writeErr)
@@ -249,69 +172,6 @@ func TestInstallResultText(t *testing.T) {
 	text, isErr = installResultText(nil, nil)
 	if isErr || text == "" {
 		t.Fatalf("empty success text %q isErr %v", text, isErr)
-	}
-}
-
-func TestTemplateDetailsShowsReadContent(t *testing.T) {
-	ctx := context.Background()
-	custom := "---\ncommand: custom-claude --model custom\n---\nUser instructions.\n"
-	files := &fakeTemplateFiles{
-		files: map[string]string{
-			TemplatePath(testHome, TemplateClaude): custom,
-		},
-		execPaths: map[string]string{"codex": testCodexBin, "pi": testPiBin},
-	}
-	precheck := PrecheckTemplates(ctx, files, "", testHome)
-	if precheck.Statuses[0].Content != custom {
-		t.Fatalf("custom content lost: %+v", precheck.Statuses[0])
-	}
-	a := New("")
-	a.templateModalOn, a.templateModalOpen = localTemplateKey, true
-	state := a.templateState(localTemplateKey)
-	state.home, state.checked, state.precheck = testHome, true, precheck
-	tt := ui.NewTester(a.templatesView, 800, 600)
-	tt.Frame()
-	if !tt.HasText("未安装") {
-		t.Fatal("missing template needs an actionable installation hint")
-	}
-	if tt.HasText(TemplateCodexContent) {
-		t.Fatal("missing template displayed built-in content as installed")
-	}
-
-	installed, err := InstallTemplates(ctx, files, "", testHome)
-	if err != nil || len(installed) != 2 {
-		t.Fatalf("install missing templates: %v, %v", installed, err)
-	}
-	state.precheck = PrecheckTemplates(ctx, files, "", testHome)
-	if summary := summarizePrecheck(state.precheck, ""); summary.hasIssue() || len(summary.Installed) != 3 {
-		t.Fatalf("templates unavailable after install: %+v", summary)
-	}
-	for _, kind := range templateKinds {
-		if err := tt.Click("select template " + string(kind)); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-		want := files.files[TemplatePath(testHome, kind)]
-		if want == "" || !tt.HasText(want) || !tt.HasText(TemplatePath(testHome, kind)) {
-			t.Fatalf("%s details did not show file content and path (selected=%s): %q", kind, state.selected, tt.Texts())
-		}
-		if kind == TemplateClaude && (want != custom || tt.HasText(TemplateClaudeContent)) {
-			t.Fatal("custom template was replaced by built-in content")
-		}
-	}
-
-	files.files[TemplatePath(testHome, TemplatePi)] = ""
-	state.precheck = PrecheckTemplates(ctx, files, "", testHome)
-	tt.Frame()
-	if !tt.HasText("模板文件为空") || tt.HasText(TemplatePiContent) {
-		t.Fatal("empty user file must not fall back to built-in content")
-	}
-	readErr := errors.New("permission denied (EACCES)")
-	files.readErrs = map[string]error{TemplatePath(testHome, TemplatePi): readErr}
-	state.precheck = PrecheckTemplates(ctx, files, "", testHome)
-	tt.Frame()
-	if !tt.HasText(readErr.Error()) || tt.HasText("模板文件为空") {
-		t.Fatal("read failure must remain visible instead of content")
 	}
 }
 

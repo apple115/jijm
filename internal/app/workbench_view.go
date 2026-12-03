@@ -15,6 +15,13 @@ import (
 // the archive replace the page area; the rail stays.
 func (a *App) workbenchView(c *ui.Context) {
 	a.sidebarWidth = workbenchRailWidth
+	if a.holdChatList {
+		a.chatList.HoldPlace()
+		a.holdChatList = false
+	}
+	if chat := a.active(); chat != nil {
+		chat.composer.questionComposing = false
+	}
 	a.registerWorkbenchShortcuts(c)
 	// The page follows the conversation's kind, so a bot opened from a
 	// notification lands on the Bot page and a normal chat on Chat.
@@ -196,9 +203,7 @@ func (a *App) workbenchRailFooter(c *ui.Context) {
 
 func (a *App) workbenchRailNav(c *ui.Context) {
 	project, hasProject := a.selectedProject()
-	botDot := hasProject && len(ProjectBots(project)) > 0
-	a.workbenchRailRow(c, "rail bot", iconBot, "Bot", 0, a.workbenchPage == pageBot,
-		botDot, true, func() { a.setWorkbenchPage(pageBot) })
+	a.workbenchBotRailSection(c, project, hasProject)
 	a.workbenchRailRow(c, "rail chat", iconChat, "Chat", len(a.workbenchChats()),
 		a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
 	if hasProject {
@@ -222,6 +227,143 @@ func (a *App) workbenchRailNav(c *ui.Context) {
 	}
 	a.workbenchRailRow(c, "rail files", iconFolder, "文件", 0,
 		a.workbenchPage == pageFiles, false, false, func() { a.setWorkbenchPage(pageFiles) })
+}
+
+func (a *App) workbenchBotRailSection(c *ui.Context, project Project, hasProject bool) {
+	t := c.Theme()
+	var entries []sidebarBotEntry
+	if hasProject {
+		entries = a.sidebarBotEntriesForProject(project.ID)
+	}
+	active := a.workbenchPage == pageBot
+	color := t.TextMuted
+	weight := 400
+	if active {
+		color, weight = t.Text, 600
+	}
+	row := ui.Row(c).Label("rail bot row").FillWidth().Height(30).Radius(6).
+		AlignItems(ui.Center).Gap(2)
+	if active && len(entries) == 0 {
+		row.Background(t.SurfacePressed)
+	}
+	row.Children(func() {
+		b := ui.ButtonBase(c).Label("rail bot").Grow(1).Height(30).Radius(6).
+			Padding(0, 8).Gap(9).AlignItems(ui.Center)
+		b.Children(func() {
+			ui.Icon(c, iconBot).FontSize(16).TextColor(color).Shrink(0)
+			ui.Text(c, "Bot").FontSize(textSize(textInterface, 0)).FontWeight(weight).
+				TextColor(color).SingleLine().Grow(1).MinWidth(0)
+			if len(entries) > 0 {
+				ui.Text(c, strconv.Itoa(len(entries))).Font("monospace").
+					FontSize(textSize(textCode, -1)).TextColor(inkTertiaryColor(t)).
+					SingleLine().Shrink(0)
+			}
+			ui.Icon(c, iconChevronRight).FontSize(9).TextColor(inkTertiaryColor(t)).Shrink(0)
+		})
+		if b.Hovered() && !(active && len(entries) == 0) {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() && !active {
+			a.setWorkbenchPage(pageBot)
+		}
+		plus := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().
+			Label("rail new bot").Tooltip("新建 Bot").Disabled(a.projectSaving || !hasProject)
+		plus.Children(func() {
+			ui.Icon(c, iconPlus).FontSize(12).TextColor(t.TextMuted)
+		})
+		if plus.Hovered() && !a.projectSaving && hasProject {
+			plus.Background(t.SurfaceHover)
+		}
+		if plus.Clicked() {
+			a.openNewBotDialog(project.ID)
+		}
+	})
+	if len(entries) == 0 {
+		return
+	}
+	ui.Column(c).Padding(2, 0, 2, 8).Gap(1).Label("rail bots").Children(func() {
+		for _, entry := range entries {
+			a.workbenchBotRow(c, project.ID, entry)
+		}
+	})
+}
+
+func (a *App) workbenchBotRow(c *ui.Context, projectID string, entry sidebarBotEntry) {
+	t := c.Theme()
+	bot := entry.bot
+	chat := entry.chat
+	name := entry.name
+	active := a.workbenchPage == pageBot && chat != nil && chat.meta.ID == a.activeChatID
+	status, statusInk := a.sidebarBotCardState(t, entry.project, chat)
+	if chat != nil && status == "空闲" && a.chatUnread(chat.meta.ID) {
+		statusInk = unreadDotColor(t)
+	}
+	tip := name
+	if status != "" {
+		tip += " · " + status
+	}
+	if instr := strings.TrimSpace(strings.Join(strings.Fields(bot.Instructions), " ")); instr != "" {
+		tip += "\n" + botCapRunes(instr, 36)
+	}
+	nameColor := t.TextMuted
+	weight := 400
+	if active {
+		nameColor, weight = t.Text, 600
+	}
+	b := ui.ButtonBase(c.Key("wb-bot:"+bot.Key())).Label("bot row "+name).
+		FillWidth().Height(28).Radius(6).Padding(0, 8).Gap(7).
+		AlignItems(ui.Center).Tooltip(tip)
+	b.Children(func() {
+		ui.Box(c).Size(20, 20).Radius(6).Shrink(0).
+			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Center().
+			Label("bot row avatar " + bot.Key()).Children(func() {
+			src, custom := a.botAvatarSource(t, projectID, bot.Key())
+			botAvatarGlyph(c, 20, 6, 11, src, custom)
+		})
+		ui.Text(c, name).FontSize(textSize(textInterface, -0.5)).FontWeight(weight).
+			TextColor(nameColor).SingleLine().Grow(1).MinWidth(0)
+		if status != "" {
+			ui.Box(c).Size(6, 6).Radius(3).Background(statusInk).Shrink(0)
+		}
+	})
+	if active {
+		b.Background(sidebarSelectedFill(t))
+	} else if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	b.ContextMenu(func(m *ui.Menu) {
+		if m.Item("打开").Chosen() {
+			a.openBot(projectID, bot.Key())
+			a.setWorkbenchPage(pageBot)
+		}
+		if m.Item("新建 Bot…").Disabled(a.projectSaving).Chosen() {
+			a.openNewBotDialog(projectID)
+		}
+		m.Separator()
+		if m.Item(botAvatarPickLabel).Chosen() {
+			a.pickBotAvatar(projectID, bot.Key())
+		}
+		if a.botAvatarFileExists(projectID, bot.Key()) {
+			if m.Item(botAvatarResetLabel).Chosen() {
+				a.resetBotAvatar(projectID, bot.Key())
+			}
+		}
+		m.Separator()
+		if m.Item("重命名 Bot…").Disabled(a.projectSaving).Chosen() {
+			a.openBotRename(projectID, bot.Key(), name)
+		}
+		delBot := m.Item("删除 Bot").Danger().Disabled(a.projectSaving || bot.Key() == normalizeChatRef(projectID))
+		if bot.Key() == normalizeChatRef(projectID) {
+			delBot.Tooltip("项目默认 Bot 不能删除")
+		}
+		if delBot.Chosen() {
+			a.requestDeleteBot(projectID, bot.Key())
+		}
+	})
+	if b.Clicked() {
+		a.openBot(projectID, bot.Key())
+		a.setWorkbenchPage(pageBot)
+	}
 }
 
 func (a *App) workbenchRailRow(c *ui.Context, label string, ic *ui.SVG, text string, count int,
@@ -719,7 +861,8 @@ func (a *App) workbenchChatPage(c *ui.Context) {
 					})
 				})
 		})
-		ui.Column(c).Label("chat pane").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
+		ui.Column(c).Label("chat pane").Grow(1).MinWidth(0).FillHeight().Clip().
+			ObserveInput(a.observeActiveChatInput).Children(func() {
 			a.chatHeader(c)
 			a.chatColumnContent(c)
 		})
@@ -845,7 +988,8 @@ func (a *App) workbenchBotPage(c *ui.Context) {
 	}
 	t := c.Theme()
 	ui.Row(c).FillWidth().FillHeight().Children(func() {
-		ui.Column(c).Label("bot conversation").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
+		ui.Column(c).Label("bot conversation").Grow(1).MinWidth(0).FillHeight().Clip().
+			ObserveInput(a.observeActiveChatInput).Children(func() {
 			a.chatHeader(c)
 			a.chatColumnContent(c)
 		})

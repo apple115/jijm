@@ -116,6 +116,112 @@ func TestChoosePreviewBindIP(t *testing.T) {
 	}
 }
 
+func TestChoosePreviewBindIPFollowsTheClientNetwork(t *testing.T) {
+	up := net.FlagUp
+	both := []previewInterface{
+		{name: "en0", flags: up, addrs: []net.Addr{cidrAddr(t, "192.168.1.20/24")}},
+		{name: "utun4", flags: up, addrs: []net.Addr{cidrAddr(t, "100.85.189.110/32")}},
+	}
+	lanOnly := []previewInterface{
+		{name: "en0", flags: up, addrs: []net.Addr{cidrAddr(t, "10.1.2.3/8")}},
+	}
+	tailscaleOnly := []previewInterface{
+		{name: "utun4", flags: up, addrs: []net.Addr{cidrAddr(t, "100.85.189.110/32")}},
+	}
+
+	cases := []struct {
+		name          string
+		ifaces        []previewInterface
+		client        string
+		wantIP        string
+		wantTailscale bool
+	}{
+		{
+			name:   "a lan client gets the lan address",
+			ifaces: both,
+			client: "192.168.1.44",
+			wantIP: "192.168.1.20",
+		},
+		{
+			name:          "a tailscale client gets the tailscale address",
+			ifaces:        both,
+			client:        "100.64.0.7",
+			wantIP:        "100.85.189.110",
+			wantTailscale: true,
+		},
+		{
+			name:          "an unknown client keeps the auto order",
+			ifaces:        both,
+			client:        "203.0.113.9",
+			wantIP:        "100.85.189.110",
+			wantTailscale: true,
+		},
+		{
+			name:          "a relay client keeps the auto order",
+			ifaces:        both,
+			client:        "",
+			wantIP:        "100.85.189.110",
+			wantTailscale: true,
+		},
+		{
+			name: "a lan client prefers the host address on its own subnet",
+			ifaces: []previewInterface{
+				{name: "en0", flags: up, addrs: []net.Addr{cidrAddr(t, "192.168.1.20/24")}},
+				{name: "en1", flags: up, addrs: []net.Addr{cidrAddr(t, "10.1.2.3/8")}},
+			},
+			client: "10.5.6.7",
+			wantIP: "10.1.2.3",
+		},
+		{
+			name:          "a lan client falls back to tailscale when the host has no lan address",
+			ifaces:        tailscaleOnly,
+			client:        "192.168.1.44",
+			wantIP:        "100.85.189.110",
+			wantTailscale: true,
+		},
+		{
+			name:   "a tailscale client falls back to lan when the host has no tailscale address",
+			ifaces: lanOnly,
+			client: "100.64.0.7",
+			wantIP: "10.1.2.3",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ip, isTS, err := choosePreviewBindIPForClient(tc.ifaces, net.ParseIP(tc.client))
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if ip.String() != tc.wantIP || isTS != tc.wantTailscale {
+				t.Fatalf("got (%s, %v), want (%s, %v)", ip, isTS, tc.wantIP, tc.wantTailscale)
+			}
+		})
+	}
+}
+
+func TestPreviewClientIP(t *testing.T) {
+	cases := map[string]string{
+		"192.168.1.44:5000":        "192.168.1.44",
+		"[fd7a:115c:a1e0::7]:5000": "fd7a:115c:a1e0::7",
+		"100.93.225.10":            "100.93.225.10",
+		"relay":                    "",
+		"":                         "",
+	}
+	for input, want := range cases {
+		got := previewClientIP(input)
+		if want == "" {
+			if got != nil {
+				t.Errorf("previewClientIP(%q) = %v, want nil", input, got)
+			}
+			continue
+		}
+		if got == nil || got.String() != want {
+			t.Errorf("previewClientIP(%q) = %v, want %s", input, got, want)
+		}
+	}
+}
+
 func dialRPCClientForTest(t *testing.T, srv *Server, device Device, certPEM []byte) *Client {
 	t.Helper()
 	fp, err := CertificateFingerprint(certPEM)
@@ -401,7 +507,7 @@ func TestPreviewProxyIdleReaperAndActiveProtection(t *testing.T) {
 	mgr.reapInterval = 15 * time.Millisecond
 	t.Cleanup(mgr.Close)
 
-	res, err := mgr.open(context.Background(), "localhost", port, "127.0.0.1")
+	res, err := mgr.open(context.Background(), "localhost", port, "127.0.0.1", nil)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

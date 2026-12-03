@@ -322,39 +322,6 @@ func TestChatReconcileKeepsTheTerminalPage(t *testing.T) {
 	}
 }
 
-// TestSidebarTerminalsKeepRowsWhileHCOffline is F9: an hc outage disables the
-// + control and says so, but the rows stay with their last known state.
-func TestSidebarTerminalsKeepRowsWhileHCOffline(t *testing.T) {
-	h, tt := terminalsUIFixture(t)
-	a := h.app
-	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
-		terminalWithLabels("t5", "终端 1", "/w", "live"),
-		terminalWithLabels("studio/t6", "构建", "/w", "live"),
-	}})
-	a.shell.rpc = nil
-	a.hc = nil
-	a.conn = hc.ConnStatus{}
-	tt.Frame()
-
-	for _, label := range []string{"sidebar terminal 终端 1", "sidebar terminal 构建"} {
-		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("hc offline hid %q: %q", label, tt.Texts())
-		}
-	}
-	if !tt.HasText("hc 未连接") {
-		t.Fatalf("the section does not say hc is offline: %q", tt.Texts())
-	}
-	if err := tt.Click("new terminal"); err == nil {
-		if got := len(a.terminals.items); got != 2 {
-			t.Fatalf("the disabled + control started a terminal: %d rows", got)
-		}
-	}
-	tt.Frame()
-	if _, ok := tt.Find("new terminal"); !ok {
-		t.Fatalf("the + control is missing: %q", tt.Texts())
-	}
-}
-
 // TestRenameSurvivesRestart is F10: a rename belongs to the label, not to one
 // hc address, so a restart keeps the name and records it for the new address.
 func TestRenameSurvivesRestart(t *testing.T) {

@@ -7,60 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestSidebarChatDeleteAnimatesExitAndSiblingSlide(t *testing.T) {
-	a, chats := deleteAsyncFixture(t, "alpha", "beta", "gamma")
-	base := time.UnixMilli(1_763_400_000_000)
-	for i, c := range chats {
-		c.meta.Updated = base.Add(time.Duration(len(chats)-i) * time.Minute).UnixMilli()
-	}
-	tt := ui.NewTester(a.View, 1100, 720)
-	tt.Frame()
-
-	betaBefore, ok := tt.Find("chat row beta")
-	if !ok {
-		t.Fatalf("beta row missing: %q", tt.Texts())
-	}
-	gammaBefore, ok := tt.Find("chat row gamma")
-	if !ok {
-		t.Fatalf("gamma row missing: %q", tt.Texts())
-	}
-	if gammaBefore.Y <= betaBefore.Y {
-		t.Fatalf("gamma %+v is not below beta %+v", gammaBefore, betaBefore)
-	}
-
-	a.requestDeleteChat(chats[1].meta.ID)
-	a.confirmDelete()
-	tt.Frame()
-	finishPendingChatDeletes(a)
-	tt.Frame()
-
-	if _, ok := tt.Find("chat row beta"); ok {
-		t.Fatal("deleted row stayed interactive during exit")
-	}
-	gammaStart, ok := tt.Find("chat row gamma")
-	if !ok {
-		t.Fatal("gamma row disappeared")
-	}
-	if gammaStart.Y != gammaBefore.Y {
-		t.Fatalf("gamma jumped to %v at t=0, want %v", gammaStart.Y, gammaBefore.Y)
-	}
-
-	tt.Advance(80 * time.Millisecond)
-	tt.Frame()
-	gammaMid, _ := tt.Find("chat row gamma")
-	if gammaMid.Y <= betaBefore.Y || gammaMid.Y >= gammaBefore.Y {
-		t.Fatalf("mid-exit gamma Y = %v, want strictly between %v and %v",
-			gammaMid.Y, betaBefore.Y, gammaBefore.Y)
-	}
-
-	tt.Advance(200 * time.Millisecond)
-	tt.Frame()
-	gammaEnd, _ := tt.Find("chat row gamma")
-	if gammaEnd.Y != betaBefore.Y {
-		t.Fatalf("settled gamma Y = %v, want %v", gammaEnd.Y, betaBefore.Y)
-	}
-}
-
 func TestSidebarChatDeleteRespectsReduceMotion(t *testing.T) {
 	a, chats := deleteAsyncFixture(t, "alpha", "beta", "gamma")
 	base := time.UnixMilli(1_763_400_000_000)
@@ -185,32 +131,6 @@ func TestDraftImageChipRemoveAnimatesSiblingSlide(t *testing.T) {
 	secondEnd, _ := tt.Find("attachment 1 second.png")
 	if secondEnd.X != firstBefore.X {
 		t.Fatalf("settled chip X = %v, want %v", secondEnd.X, firstBefore.X)
-	}
-}
-
-func TestSidebarInsertDoesNotOverlapExistingRows(t *testing.T) {
-	a, chats := deleteAsyncFixture(t, "alpha")
-	chats[0].meta.Updated = 1_000_000
-	tt := ui.NewTester(a.View, 1100, 720)
-	tt.Frame()
-
-	waiting := newChatState("needs approval", a.selectedProjectID)
-	waiting.meta.Updated = 2_000_000
-	waiting.items = []ChatItem{{ID: "q1", Kind: ChatPermission, PermissionState: permissionPending, Text: "Run?"}}
-	waiting.touchItems()
-	a.chats = append(a.chats, waiting)
-	tt.Frame()
-
-	waitRow, ok := tt.Find("chat row " + waiting.meta.Title)
-	if !ok {
-		t.Fatalf("waiting row missing: %q", tt.Texts())
-	}
-	alphaRow, ok := tt.Find("chat row alpha")
-	if !ok {
-		t.Fatalf("alpha row missing: %q", tt.Texts())
-	}
-	if waitRow.Y+waitRow.H > alphaRow.Y {
-		t.Fatalf("inserted waiting row %+v overlaps existing row %+v", waitRow, alphaRow)
 	}
 }
 

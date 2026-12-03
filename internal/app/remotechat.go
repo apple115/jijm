@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"jijm/internal/claude"
+	"jijm/internal/core"
 	"jijm/internal/host"
 	"jijm/internal/remote"
 )
@@ -98,6 +99,7 @@ type remoteChatLink struct {
 	// connection: leaving online or closing the link clears it, so a dead
 	// link can never spin a row.
 	hostChats          map[string]remote.ChatSummary
+	readInFlight       map[string]int
 	closed             bool
 	restartUnsupported bool
 
@@ -1002,28 +1004,60 @@ func (l *remoteChatLink) applyHostChats(chats []remote.ChatSummary) {
 		if chat.ID == "" {
 			continue
 		}
+		if l.readInFlight[chat.ID] > 0 {
+			chat.Unread = false
+		}
 		next[chat.ID] = chat
 		if live {
 			l.notifyHostChatAttention(l.hostChats[chat.ID], chat)
-			if previous, ok := l.hostChats[chat.ID]; ok && hostChatFinished(previous.Status, chat.Status) {
-				l.app.markChatUnread(chat.ID)
-			}
 		}
 	}
 	l.hostChats = next
 }
 
-func hostChatFinished(previous, current string) bool {
-	switch current {
-	case "done", "idle":
-	default:
+func (a *App) remoteChatUnread(c *chatState) bool {
+	if !a.chatIsRemote(c) || chatArchived(c) {
 		return false
 	}
-	switch previous {
-	case "running", "blocked":
-		return true
+	l := a.remoteChatLinkForHost(c.meta.HostID)
+	if l == nil || l.state != remoteChatOnline {
+		return false
 	}
-	return false
+	summary, ok := l.hostChats[c.meta.ID]
+	return ok && summary.Unread
+}
+
+func (a *App) markRemoteChatRead(c *chatState) {
+	if !a.chatIsRemote(c) {
+		return
+	}
+	l := a.remoteChatLinkForHost(c.meta.HostID)
+	if l == nil || l.state != remoteChatOnline {
+		return
+	}
+	summary, ok := l.hostChats[c.meta.ID]
+	if !ok || !summary.Unread {
+		return
+	}
+	chatID := c.meta.ID
+	summary.Unread = false
+	l.hostChats[chatID] = summary
+	if l.readInFlight == nil {
+		l.readInFlight = make(map[string]int)
+	}
+	l.readInFlight[chatID]++
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
+		defer cancel()
+		_ = l.Call(ctx, "chat.mark_read", map[string]any{"chat_id": chatID}, nil)
+		a.submit(func() {
+			if n := l.readInFlight[chatID]; n > 1 {
+				l.readInFlight[chatID] = n - 1
+			} else {
+				delete(l.readInFlight, chatID)
+			}
+		})
+	}()
 }
 
 func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSummary) {
@@ -1105,31 +1139,60 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		}
 		return
 	}
-	if !truncated {
-		kept := c.items[:0]
-		for _, row := range c.items {
+	kept := make([]ChatItem, 0, len(c.items))
+	for _, row := range c.items {
+		if !truncated {
 			if key := liveRowKey(row); rows[key] && !incoming[key] {
 				l.app.dismissNotificationPrompt(c, row)
 				continue
 			}
-			kept = append(kept, row)
 		}
-		c.items = kept
+		kept = append(kept, row)
 	}
+	oldByKey := make(map[string]ChatItem, len(kept))
+	firstIncoming := -1
+	for i, row := range kept {
+		key := liveRowKey(row)
+		if incoming[key] && firstIncoming < 0 {
+			firstIncoming = i
+		}
+		if key == "" {
+			continue
+		}
+		if prev, exists := oldByKey[key]; exists {
+			oldByKey[key] = mergeLiveRow(prev, row)
+		} else {
+			oldByKey[key] = row
+		}
+	}
+	var prefix, suffix []ChatItem
+	for i, row := range kept {
+		key := liveRowKey(row)
+		if incoming[key] {
+			continue
+		}
+		if firstIncoming >= 0 {
+			if i < firstIncoming {
+				prefix = append(prefix, row)
+			} else {
+				suffix = append(suffix, row)
+			}
+			continue
+		}
+		if strings.HasPrefix(row.ID, docRowPrefix) || strings.HasPrefix(row.ID, remoteRowPrefix) {
+			prefix = append(prefix, row)
+		} else {
+			suffix = append(suffix, row)
+		}
+	}
+	out := make([]ChatItem, 0, len(prefix)+len(items)+len(suffix))
+	out = append(out, prefix...)
 	for _, item := range items {
 		row := l.remoteRow(item)
-		index := -1
-		for i := range c.items {
-			if liveRowKey(c.items[i]) == liveRowKey(row) {
-				index = i
-				break
-			}
+		if prev, ok := oldByKey[liveRowKey(row)]; ok {
+			row = mergeLiveRow(prev, row)
 		}
-		if index < 0 {
-			c.items = append(c.items, row)
-		} else {
-			c.items[index] = mergeLiveRow(c.items[index], row)
-		}
+		out = append(out, row)
 		if row.Kind == ChatPermission {
 			if row.PermissionState != permissionPending {
 				l.app.dismissNotificationPrompt(c, row)
@@ -1138,6 +1201,10 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 			}
 		}
 	}
+	for _, row := range suffix {
+		out = core.InsertTurnOrderedItem(out, row)
+	}
+	c.items = out
 	if truncated {
 		if rows == nil {
 			rows = make(map[string]bool)
@@ -1162,6 +1229,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 	row := ChatItem{
 		ID:              item.ID,
+		ReplyTo:         item.ReplyTo,
 		Kind:            ChatKind(item.Kind),
 		Text:            item.Text,
 		RunID:           item.RunID,
@@ -1208,6 +1276,18 @@ func mergeLiveRow(old, row ChatItem) ChatItem {
 	}
 	if len(row.Images) == 0 {
 		row.Images = old.Images
+	}
+	if row.ReplyTo == "" {
+		row.ReplyTo = old.ReplyTo
+	}
+	if len(row.ToolInput) == 0 {
+		row.ToolInput = old.ToolInput
+	}
+	if len(row.Files) == 0 && row.Text == old.Text && row.ToolDetail == old.ToolDetail {
+		row.Files = old.Files
+	}
+	if row.FileOrigin.ChatID == "" && row.FileOrigin.Target.Root == "" && row.FileOrigin.Err == "" {
+		row.FileOrigin = old.FileOrigin
 	}
 	if len(row.Questions) > 0 && old.PermissionID == row.PermissionID &&
 		len(old.QuestionDraft.Other) == len(row.Questions) {

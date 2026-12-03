@@ -26,24 +26,6 @@ func workbenchHeadless(c *ui.Context) bool {
 	return c.TitleBar() == (ui.TitleBar{})
 }
 
-func workbenchDeskAppearance(base *ui.Theme) *ui.Theme {
-	t := *base
-	if !base.Dark {
-		t.Background = ui.Hex(workbenchDesk)
-		t.Surface = ui.Hex(workbenchDesk)
-	}
-	return &t
-}
-
-func workbenchWindowAppearance(base *ui.Theme) *ui.Theme {
-	t := *base
-	if !base.Dark {
-		t.Background = ui.Hex(workbenchCanvas)
-		t.Surface = ui.Hex(workbenchCanvas)
-	}
-	return &t
-}
-
 func workbenchPageAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
 	t.Scrollbar = base.Border.Mix(base.Background, 0.35)
@@ -84,23 +66,6 @@ const (
 	pageFiles
 )
 
-func (p workbenchPage) label() string {
-	switch p {
-	case pageBot:
-		return "Bot"
-	case pageGit:
-		return "Git"
-	case pageGitHub:
-		return "GitHub"
-	case pageTerminal:
-		return "终端"
-	case pageFiles:
-		return "文件"
-	default:
-		return "Chat"
-	}
-}
-
 // setWorkbenchPage switches the page and runs the side effects its panel
 // expects: Git opens its load, GitHub ensures its load, Files ensures a read,
 // Terminal checks its panel, Chat and Bot settle on a compatible selection.
@@ -109,13 +74,18 @@ func (a *App) setWorkbenchPage(p workbenchPage) {
 		return
 	}
 	a.workbenchPage = p
+	a.git.open = p == pageGit || p == pageFiles || p == pageGitHub || p == pageTerminal
 	if p == pageGit {
-		a.git.open = true
+		a.inspector.tab = inspectorGit
 		a.git.historyTab = true
 		a.loadGit()
 		a.loadFiles()
-	} else {
-		a.git.open = false
+	} else if p == pageFiles {
+		a.inspector.tab = inspectorFiles
+	} else if p == pageGitHub {
+		a.inspector.tab = inspectorGitHub
+	} else if p == pageTerminal {
+		a.inspector.tab = inspectorTerminal
 	}
 	switch p {
 	case pageChat:
@@ -129,9 +99,6 @@ func (a *App) setWorkbenchPage(p workbenchPage) {
 	case pageTerminal:
 		a.syncWorkbenchTerminalSelection()
 		a.syncTerminalPanel()
-	}
-	if p == pageChat {
-		a.clearVisibleChatUnread()
 	}
 }
 

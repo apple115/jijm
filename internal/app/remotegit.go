@@ -199,7 +199,7 @@ func (a *App) resetRemoteGitRepositories() {
 // startRemoteGitReposLoad runs one repository discovery on the host. It never
 // holds a ui.Element; the result comes back as plain data through submit.
 func (a *App) startRemoteGitReposLoad() {
-	if (!a.git.open && !a.workbenchShell) || a.git.remote.reposBusy {
+	if !a.git.open || a.git.remote.reposBusy {
 		return
 	}
 	target, ok := a.remoteGitPanelTarget()
@@ -288,9 +288,7 @@ func (a *App) applyRemoteGitReposResult(seq int, target remotePanelTarget, res h
 	if r.selected == "" && len(r.paths) > 0 {
 		r.selected = r.paths[0]
 	}
-	if a.git.open || a.workbenchShell {
-		a.loadRemoteGit()
-	}
+	a.loadRemoteGit()
 }
 
 // dropRemoteGitData clears the panel when the live link is gone, so nothing

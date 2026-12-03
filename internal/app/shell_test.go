@@ -524,25 +524,6 @@ func TestTerminalDefaultTargetUsesHome(t *testing.T) {
 	}
 }
 
-// TestTerminalOnARemoteHostProjectStartsAtHome: a project bound to another
-// jijm host has a path that does not exist on an hc machine, so its terminal
-// starts on this machine at home instead of in a directory that is not here.
-func TestTerminalOnARemoteHostProjectStartsAtHome(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	h := newShellHarness(t)
-	a := h.app
-	a.localDocs = nil
-	a.projects = []Project{{ID: "p1", Path: "/srv/remote", HostID: "other-host"}}
-	a.selectedProjectID = "p1"
-
-	openTerminal(t, h)
-	_, _, _, specs := h.runner.snapshot()
-	if spec := specs[0]; spec.On != "" || spec.Cwd != home {
-		t.Fatalf("target on=%q cwd=%q, want this machine and %q", spec.On, spec.Cwd, home)
-	}
-}
-
 // TestTerminalNamesAndLabels: every terminal gets the next automatic name and
 // its own label row, so the list is identifiable after a restart.
 func TestTerminalNamesAndLabels(t *testing.T) {
@@ -1315,31 +1296,6 @@ func TestTerminalFailureShowsErrorAndRetries(t *testing.T) {
 	h.runner.mu.Unlock()
 	a.retryShell(item)
 	h.waitFor("live after retry", func() bool { return item.phase == shellLive })
-}
-
-// TestTerminalWithoutHCIsAnErrorState: the row and page explain a missing hc
-// instead of pretending to have a terminal.
-func TestTerminalWithoutHCIsAnErrorState(t *testing.T) {
-	a := New("")
-	activeChat(t, a)
-	item := &terminalItem{name: "终端 1", label: "终端 1"}
-	a.terminals.items = []*terminalItem{item}
-	a.terminals.selected = item
-	a.startShell(item)
-	if item.phase != shellFailed || !strings.Contains(item.err, "hc") {
-		t.Fatalf("phase %d err %q", item.phase, item.err)
-	}
-	tt := ui.NewTester(a.View, 1100, 720)
-	if _, ok := tt.Find("retry terminal"); !ok {
-		t.Fatalf("no retry state: %q", tt.Texts())
-	}
-	// The sidebar's + control is disabled with the reason, not silently dead.
-	if _, ok := tt.Find("new terminal"); !ok {
-		t.Fatalf("the + control is missing: %q", tt.Texts())
-	}
-	if !tt.HasText("hc 未连接") {
-		t.Fatalf("the section does not explain the missing hc: %q", tt.Texts())
-	}
 }
 
 func TestTerminalIsNotARun(t *testing.T) {

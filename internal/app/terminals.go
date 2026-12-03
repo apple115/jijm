@@ -151,16 +151,6 @@ func (a *App) terminalsView() *terminalsState {
 	return &a.terminals
 }
 
-// terminalPageOpen reports whether a terminal page replaces the chat column.
-func (a *App) terminalPageOpen() bool {
-	return a.terminals.selected != nil
-}
-
-// terminalSelected is the entry on view, or nil for the chat.
-func (a *App) terminalSelected() *terminalItem {
-	return a.terminals.selected
-}
-
 // terminalByAddress finds the entry one hc address belongs to.
 func (a *App) terminalByAddress(address string) *terminalItem {
 	if address == "" {
@@ -799,11 +789,9 @@ func (a *App) terminalOnlineOptions() []terminalHostOption {
 // a paired host whose personal shell the row follows.
 func (a *App) newTerminalTarget(option terminalHostOption) {
 	if hostShellMachine(option) {
-		if a.workbenchShell {
-			if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) && strings.TrimSpace(p.HostID) == option.HostID {
-				a.newProjectTerminal(p, nil)
-				return
-			}
+		if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) && strings.TrimSpace(p.HostID) == option.HostID {
+			a.newProjectTerminal(p, nil)
+			return
 		}
 		a.newHostTerminal(option)
 		return
@@ -852,11 +840,9 @@ func (a *App) terminalCwdFor(on string) string {
 // no hc client, a paired host is the only target.
 func (a *App) newTerminalFromSidebar() {
 	a.terminalsView().picker = false
-	if a.workbenchShell {
-		if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) {
-			a.newProjectTerminal(p, nil)
-			return
-		}
+	if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) {
+		a.newProjectTerminal(p, nil)
+		return
 	}
 	online := a.terminalOnlineOptions()
 	switch {
@@ -889,11 +875,9 @@ func (a *App) localTerminalClient() bool {
 // paired host is the only machine that can run one.
 func (a *App) newTerminalKey() {
 	a.terminalsView().picker = false
-	if a.workbenchShell {
-		if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) {
-			a.newProjectTerminal(p, nil)
-			return
-		}
+	if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) {
+		a.newProjectTerminal(p, nil)
+		return
 	}
 	on, host, ok := a.newTerminalTargetFor()
 	if !ok {
@@ -949,10 +933,8 @@ func (a *App) createTerminal(on string) *terminalItem {
 	cwd := a.terminalCwdFor(on)
 	name := a.nextTerminalName()
 	projectID := ""
-	if a.workbenchShell {
-		if p, ok := a.selectedProject(); ok {
-			projectID = strings.TrimSpace(p.ID)
-		}
+	if p, ok := a.selectedProject(); ok {
+		projectID = strings.TrimSpace(p.ID)
 	}
 	item := &terminalItem{
 		name:      name,
@@ -964,40 +946,6 @@ func (a *App) createTerminal(on string) *terminalItem {
 	}
 	a.terminals.items = append(a.terminals.items, item)
 	return item
-}
-
-func (a *App) newTerminalInPanel() {
-	a.terminalsView().picker = false
-	on, host, ok := a.newTerminalTargetFor()
-	if !ok {
-		a.notify("hc 未连接，无法新建终端", true)
-		return
-	}
-	if host.HostID != "" {
-		a.showTerminalInPanel(a.createHostTerminal(host))
-		return
-	}
-	a.showTerminalInPanel(a.createTerminal(on))
-}
-
-func (a *App) showTerminalInPanel(item *terminalItem) {
-	if item == nil || a.stopping {
-		return
-	}
-	if prev := a.terminals.panel; prev != nil && prev != item {
-		prev.observe = false
-		a.detachTerminal(prev)
-	}
-	if a.terminals.selected != nil {
-		a.leaveTerminalPage()
-	}
-	a.terminals.panel = item
-	item.observe = false
-	a.git.open = true
-	a.inspector.tab = inspectorTerminal
-	a.stopTerminal()
-	a.shell.wantFocus = true
-	a.openTerminalStream(item)
 }
 
 func (a *App) leaveTerminalPanel() {
@@ -1024,9 +972,7 @@ func (a *App) selectTerminal(item *terminalItem) {
 	}
 	a.terminalsView().picker = false
 	a.leaveTerminalPanel()
-	if a.workbenchShell {
-		a.workbenchPage = pageTerminal
-	}
+	a.workbenchPage = pageTerminal
 	if a.terminals.selected == item {
 		a.shell.wantFocus = true
 		a.openTerminalStream(item)

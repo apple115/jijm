@@ -32,9 +32,6 @@ const (
 // gitPanelState.open, because that is also the Git load's lifetime.
 type inspectorState struct {
 	tab inspectorTab
-	// width is the column's requested width; a small window only clamps the
-	// displayed column.
-	width float32
 }
 
 // chatPanelState is one chat's inspector column. remembered is false until
@@ -133,314 +130,12 @@ func (a *App) syncHostPanelsForActive() {
 	a.syncTerminalPanel()
 }
 
-// inspectorShortcutTabs is the order Cmd+1 through Cmd+5 selects.
-var inspectorShortcutTabs = [...]inspectorTab{
-	inspectorGit,
-	inspectorTerminal,
-	inspectorFiles,
-	inspectorMemory,
-	inspectorGitHub,
-}
-
-// registerInspectorShortcuts gives the inspector its window chords:
-// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+5 select a tab and
-// open the column when it is closed. The inspector's own view is built
-// only while it is open, so the chords ride the chat side's width helper,
-// which the window builds every frame. The chords carry Cmd: they never
-// type into a field, and text an input method composes keeps its keys.
-func (a *App) registerInspectorShortcuts(c *ui.Context) {
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleGitPanel)
-	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5}
-	for i, key := range keys {
-		tab := inspectorShortcutTabs[i]
-		c.OnWindowShortcut(ui.Cmd, key, func() { a.showInspectorTab(tab) })
-	}
-}
-
-// showInspectorTab selects a tab, opening the inspector first when it is
-// closed. Opening goes through toggleGitPanel, so the Git and Files reads
-// start exactly as the toolbar's own open does.
 func (a *App) showInspectorTab(tab inspectorTab) {
 	if !a.git.open {
 		a.toggleGitPanel()
 	}
 	a.selectInspectorTab(tab)
 }
-
-// inspectorView draws the active panel's content inside the column; a tester
-// may call it on its own. The panel keeps its own header.
-func (a *App) inspectorView(c *ui.Context) {
-	// A remote chat never attaches this machine's worker stream. The frame
-	// lifecycle releases one when the chat switches; stop it here too so a
-	// tab admitted below can never draw over a stray local stream.
-	if a.chatIsRemote(a.active()) {
-		a.stopTerminal()
-	}
-	// Git, Terminal and Files belong to the chat's host. While the
-	// chat's live link is online, all three draw their remote panels; an
-	// offline link shows where the chat runs instead.
-	if host, _, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
-		a.inspectorHostUnavailableView(c, host, a.remoteChatHealth())
-		return
-	}
-	switch a.inspector.tab {
-	case inspectorSSHResources:
-		a.sshResourceView(c)
-	case inspectorBoard:
-		if chat := a.activeBotChat(); chat != nil {
-			a.botBoardCard(c, chat)
-		}
-	case inspectorTerminal:
-		a.terminalPanelView(c)
-	case inspectorFiles:
-		a.filesPanelView(c)
-	case inspectorMemory:
-		a.projectMemoryPanelView(c)
-	case inspectorGitHub:
-		a.githubPanelView(c)
-	default:
-		a.gitPanelHeader(c)
-		a.gitPanelBody(c)
-	}
-}
-
-// railView is one of the four Git page switches the strip keeps on its face.
-// The remaining tools follow them on the rail.
-type railView uint8
-
-const (
-	railChanges railView = iota
-	railHistory
-	railReview
-	railFiles
-)
-
-// toolRail is the tool strip at the thread's top-right corner: the chevron,
-// the board on the bot page, and every tool. It is drawn when the inspector
-// is folded, and also beside the open column, so the person can switch tools
-// or fold without leaving the conversation.
-func (a *App) toolRail(c *ui.Context) {
-	const foldedRailRadius = 8
-	t := c.Theme()
-	rail := ui.Column(c).Label("tool rail").
-		Absolute().Top(toolRailInset).Right(toolRailInset).
-		Width(toolRailWidth).Gap(toolRailGap).Padding(toolRailPad, 0).AlignItems(ui.Center).
-		Background(raisedSurface(t)).BorderWidth(1).BorderColor(t.Border)
-	if a.git.open {
-		rail.Radius(9)
-	} else {
-		rail.Radius(foldedRailRadius).Clip()
-	}
-	rail.Children(func() { a.toolRailButtons(c) })
-}
-
-// toolRailButtons is the strip shared by the folded rail and the open
-// column. The chevron opens the last tab or folds the panel.
-func (a *App) toolRailButtons(c *ui.Context) {
-	chevron, chevronLabel, chevronTip := iconChevronRight, "rail expand", "打开工具面板"
-	if a.git.open {
-		chevron, chevronLabel, chevronTip = iconChevronLeft, "rail collapse", "收起工具面板"
-	}
-	a.railButton(c, chevron, chevronLabel, chevronTip, false, false, func() {
-		if a.git.open {
-			a.toggleGitPanel()
-			return
-		}
-		a.openInspector()
-	})
-	if a.activeBotChat() != nil {
-		a.railButton(c, iconBoard, "rail board", "项目看板",
-			a.git.open && a.inspector.tab == inspectorBoard, false,
-			func() { a.railPickTab(inspectorBoard) })
-	}
-	a.railButton(c, iconFile, "rail changes", "更改", a.railActive(railChanges), false,
-		func() { a.railPickGitView(railChanges) })
-	a.railButton(c, iconClock, "rail history", "历史", a.railActive(railHistory), false,
-		func() { a.railPickGitView(railHistory) })
-	available, tip := a.railReviewAvailability()
-	a.railButton(c, iconReview, "rail review", tip, a.railActive(railReview), !available,
-		func() { a.railPickGitView(railReview) })
-	a.railButton(c, iconFolder, "rail files", "文件", a.railActive(railFiles), false,
-		func() { a.railPickGitView(railFiles) })
-	// Every tool is on the strip: the set is small enough that hiding half
-	// of it behind an overflow costs more than it saves.
-	for _, tool := range []struct {
-		icon  *ui.SVG
-		label string
-		tip   string
-		tab   inspectorTab
-	}{
-		{iconTerminal, "rail tool terminal", "终端", inspectorTerminal},
-		{iconMemory, "rail tool memory", "项目记忆", inspectorMemory},
-		{iconGithub, "rail tool github", "GitHub", inspectorGitHub},
-		{iconServer, "rail tool ssh", "SSH 资源", inspectorSSHResources},
-	} {
-		active := a.git.open && a.inspector.tab == tool.tab
-		a.railButton(c, tool.icon, tool.label, tool.tip, active, false,
-			func() { a.railPickTab(tool.tab) })
-	}
-}
-
-// railPickTab opens a tool in the column, or folds the panel when that tool
-// is the one already shown.
-func (a *App) railPickTab(tab inspectorTab) {
-	if tab == inspectorBoard && a.activeBotChat() == nil {
-		return
-	}
-	if a.git.open && a.inspector.tab == tab {
-		a.toggleGitPanel()
-		return
-	}
-	a.showInspectorTab(tab)
-}
-
-// railPickGitView is railPickTab for the Git page's four switches: the one
-// already shown folds the panel, any other selects its view.
-func (a *App) railPickGitView(v railView) {
-	if a.railActive(v) {
-		a.toggleGitPanel()
-		return
-	}
-	switch v {
-	case railChanges:
-		a.showRailGitView(false)
-	case railHistory:
-		a.showRailGitView(true)
-	case railReview:
-		a.showRailReview()
-	case railFiles:
-		a.showInspectorTab(inspectorFiles)
-	}
-}
-
-// railButton is one 21 DIP glyph in the 33 DIP rail: 75% of the original
-// strip. The active view gets the selected step of paper; an inactive one
-// only washes on hover.
-func (a *App) railButton(c *ui.Context, ic *ui.SVG, label, tip string, active, disabled bool, fn func()) ui.Element {
-	t := c.Theme()
-	color := t.TextMuted
-	if active {
-		color = t.Text
-	}
-	b := ui.ButtonBase(c).Width(toolRailButtonSize).Height(toolRailButtonSize).Radius(5).Center().
-		Label(label).Tooltip(tip).Disabled(disabled)
-	b.Children(func() {
-		ui.Icon(c, ic).FontSize(10).TextColor(color)
-	})
-	switch {
-	case disabled:
-		b.Opacity(0.35)
-	case active:
-		b.Background(t.SurfacePressed)
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() && !disabled {
-		fn()
-	}
-	return b
-}
-
-func (a *App) railActive(v railView) bool {
-	if !a.git.open {
-		return false
-	}
-	switch v {
-	case railChanges:
-		return a.inspector.tab == inspectorGit && !a.git.historyTab && !a.git.review.open
-	case railHistory:
-		return a.inspector.tab == inspectorGit && a.git.historyTab && !a.git.review.open
-	case railReview:
-		return a.inspector.tab == inspectorGit && a.git.review.open
-	case railFiles:
-		return a.inspector.tab == inspectorFiles
-	}
-	return false
-}
-
-// railReviewAvailability is the review button's enabled state and the line
-// its tooltip gives when it cannot open.
-func (a *App) railReviewAvailability() (bool, string) {
-	if a.chatIsRemote(a.active()) {
-		switch {
-		case !a.gitHostOnline():
-			return false, "host 离线，无法审查"
-		case a.gitHostNeedsUpgrade():
-			return false, "host 版本过旧，无法审查"
-		case a.gitHostMissingDomain():
-			return false, "该主机未提供 Git，无法审查"
-		}
-	}
-	if !a.gitCanReview() {
-		return false, "选择项目后可审查"
-	}
-	if _, _, ok := a.gitReviewOwner(); !ok {
-		return false, "选择项目后可审查"
-	}
-	if a.chatIsRemote(a.active()) {
-		return true, "审查 host 上当前选择的固定快照"
-	}
-	return true, "审查当前选择的固定快照"
-}
-
-// showRailGitView switches the Git page between changes and history. It
-// opens the tool pane when it was closed and leaves review for the page.
-func (a *App) showRailGitView(history bool) {
-	a.showInspectorTab(inspectorGit)
-	a.git.historyTab = history
-	if a.git.review.open {
-		a.closeGitReview()
-	}
-}
-
-// showRailReview opens the review page for the current selection. An
-// already-open review keeps its scope instead of toggling it.
-func (a *App) showRailReview() {
-	a.showInspectorTab(inspectorGit)
-	if !a.git.review.open {
-		a.openGitReview()
-	}
-}
-
-// inspectorHostUnavailableView is the centered state a host-bound tab
-// draws for a remote chat: which host runs the conversation, and the one
-// status the chat has. A connecting host never reads as offline.
-func (a *App) inspectorHostUnavailableView(c *ui.Context, host string, health remoteChatHealth) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().FillHeight().Center().Gap(6).
-		Label("inspector host unavailable").Children(func() {
-		ui.Icon(c, iconMonitor).FontSize(20).TextColor(t.TextMuted).
-			Label("remote host panel")
-		ui.Text(c, "此会话在 "+host+" 上运行").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		color := t.Warning
-		switch {
-		case health.Online():
-			color = t.Success
-		case health.Connecting():
-			color = t.TextMuted
-		}
-		ui.Text(c, health.Word()).FontSize(textSize(textInterface, 0)).TextColor(color).Tooltip(health.Tip())
-		if !health.Online() && health.Err != "" {
-			ui.Text(c, health.Err).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().
-				MaxWidth(320).Tooltip(health.Err)
-		}
-	})
-}
-
-// inspectorColumn is the right-hand column with the active page only. Every
-// switcher lives on the rail, so the column carries no second, horizontal
-// tab row.
-func (a *App) inspectorColumn(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).
-		FillHeight().Clip().Background(inspectorSurface(t)).Children(func() {
-		a.inspectorView(c)
-	})
-}
-
-// selectInspectorTab switches the open column without reloading a tab
-// whose data already follows the current target. The Terminal tab follows
-// a worker, so leaving it stops the stream.
 func (a *App) selectInspectorTab(tab inspectorTab) {
 	if a.inspector.tab == tab {
 		return
@@ -534,64 +229,11 @@ func (a *App) followProjectPanel(wasOpen bool, tab inspectorTab) {
 	a.inspector.tab = tab
 }
 
-// showPanelForChat opens the inspector on the active chat, or records the
-// tab on a background chat whose panel should open when it is next visited.
-func (a *App) showPanelForChat(chatID string, tab inspectorTab) {
-	if chatID == a.activeChatID {
-		a.git.open = true
-		a.selectInspectorTab(tab)
-		return
-	}
-	if c := a.chatByID(chatID); c != nil {
-		c.panel = chatPanelState{open: true, tab: tab, remembered: true}
-	}
-}
+const inspectorWideWidth float32 = 480
 
-const (
-	minChatPaneWidth      float32 = 320
-	minInspectorWidth     float32 = 280
-	minSidebarWidth       float32 = 140
-	inspectorWideWidth    float32 = 480
-	inspectorDividerWidth float32 = 6
-)
-
-// openInspector opens the folded panel without changing its tab, so the one
-// button lands on whatever page was last shown.
-func (a *App) openInspector() {
-	if a.git.open {
-		return
-	}
-	a.git.open = true
-	if a.inspector.tab == inspectorGit {
-		a.loadGit()
-		a.loadFiles()
-	}
-	a.refreshInspectorBinding()
-}
-
-// Reserve the chat's controls before sharing the rest with auxiliary panes.
-// The inspector column needs its own room. Split also writes sidebarWidth
-// when dragged, so constrain it each frame.
-func (a *App) constrainSidebar(width float32) {
-	reserved := minChatPaneWidth + 1
-	if a.git.open {
-		reserved += minInspectorWidth + inspectorDividerWidth
-	}
-	limit := max(0, width-reserved)
-	a.sidebarWidth = min(max(a.sidebarWidth, min(minSidebarWidth, limit)), limit)
-}
-
+// inspectorWidth is the width of the workbench page a panel draws in.
 func (a *App) inspectorWidth(c *ui.Context) float32 {
-	width, _ := c.Size()
-	return a.fitInspectorWidth(width, a.inspector.width)
-}
-
-func (a *App) fitInspectorWidth(window, requested float32) float32 {
-	limit := max(0, min(window*0.6, window-a.sidebarWidth-1-inspectorDividerWidth-minChatPaneWidth))
-	if requested <= 0 {
-		requested = gitPanelWidth
-	}
-	return min(max(requested, minInspectorWidth), limit)
+	return a.chatPaneWidth(c)
 }
 
 // inspectorWide is shared by every tab: a wide column gets a page's
@@ -600,67 +242,19 @@ func (a *App) inspectorWide(c *ui.Context) bool {
 	return a.inspectorWidth(c) >= inspectorWideWidth
 }
 
-func (a *App) inspectorDivider(c *ui.Context) {
-	t := c.Theme()
-	d := ui.Box(c).Label("resize inspector").Width(inspectorDividerWidth).Shrink(0).FillHeight().
-		Cursor(ui.CursorResizeEW).Focusable().Tooltip("拖动调整检查器宽度；左右方向键微调")
-	dx, _, held := d.Dragged()
-	width, _ := c.Size()
-	current := a.inspectorWidth(c)
-	if held {
-		d.Focus()
-		if dx != 0 {
-			a.inspector.width = a.fitInspectorWidth(width, current-dx)
-		}
-	}
-	if d.Shortcut(0, ui.KeyLeft) {
-		a.inspector.width = a.fitInspectorWidth(width, current+10)
-	}
-	if d.Shortcut(0, ui.KeyRight) {
-		a.inspector.width = a.fitInspectorWidth(width, current-10)
-	}
-	color := t.Border
-	if held || d.Hovered() {
-		color = t.Accent
-	}
-	d.Background(t.Surface).Center().Children(func() {
-		hairline(c, color, true)
-	})
-}
-
 func (a *App) chatPaneWidth(c *ui.Context) float32 {
-	if a.workbenchShell {
-		width, _ := c.Size()
-		width -= workbenchSurfaceInset
-		if !a.sidebarCollapsed {
-			width -= workbenchRailWidth
-		}
-		if a.workbenchPage == pageChat {
-			width -= workbenchChatListWidth
-		}
-		if a.workbenchPage == pageBot && !a.botMemoryVisible(a.activeBotChat()) {
-			width -= workbenchBotBoardWidth
-		}
-		return max(0, width)
-	}
-	// The chat side is built whether the inspector shows or not, so its
-	// width helper is where the inspector's window chords stay live.
-	a.registerInspectorShortcuts(c)
 	width, _ := c.Size()
-	width -= a.sidebarWidth + 1
-	if a.git.open {
-		width -= a.inspectorWidth(c) + inspectorDividerWidth
+	width -= workbenchSurfaceInset
+	if !a.sidebarCollapsed {
+		width -= workbenchRailWidth
+	}
+	if a.workbenchPage == pageChat {
+		width -= workbenchChatListWidth
+	}
+	if a.workbenchPage == pageBot && !a.botMemoryVisible(a.activeBotChat()) {
+		width -= workbenchBotBoardWidth
 	}
 	return max(0, width)
-}
-
-// chatMessagesRightPadding keeps the transcript clear of the legacy tool
-// rail; the new shell has no rail, so the text meets its normal margin.
-func (a *App) chatMessagesRightPadding() float32 {
-	if a.workbenchShell {
-		return chatMessagePadding
-	}
-	return chatMessagePadding + toolRailWidth + toolRailInset + 8
 }
 
 // chatColumnWidth is the message column's width. The list insets the column
@@ -684,15 +278,4 @@ func (a *App) chatColumnMargin(c *ui.Context, bottom float32) []float32 {
 	left := chatMessagePadding
 	right := max(0, pane-left-width)
 	return []float32{0, right, bottom, left}
-}
-
-// toolRailHeight is the strip's natural height: the chevron and every tool,
-// plus the board row on the bot page. The turn ruler starts under it.
-func (a *App) toolRailHeight() float32 {
-	// Chevron and the eight tools; the bot page adds its board.
-	n := 9
-	if a.activeBotChat() != nil {
-		n++
-	}
-	return float32(n)*toolRailButtonSize + float32(n-1)*toolRailGap + 2*toolRailPad
 }

@@ -1,6 +1,10 @@
 package app
 
-import "strings"
+import (
+	"strings"
+
+	"jijm/internal/core"
+)
 
 // persistChatText records a changed row text in the chat document. It is a
 // no-op for a row that never reached a document (a run card, a transcript
@@ -147,7 +151,7 @@ func mergeDocRefreshRows(docRows, live []ChatItem) []ChatItem {
 	for _, docRow := range docRows {
 		if i, ok := liveByDocID[docRow.DocID]; ok && !used[i] {
 			used[i] = true
-			out = append(out, live[i])
+			out = append(out, mergeLiveRow(docRow, live[i]))
 			continue
 		}
 		out = append(out, docRow)
@@ -156,7 +160,7 @@ func mergeDocRefreshRows(docRows, live []ChatItem) []ChatItem {
 		if used[i] || strings.HasPrefix(it.ID, docRowPrefix) {
 			continue
 		}
-		out = append(out, it)
+		out = core.InsertTurnOrderedItem(out, it)
 	}
 	return out
 }

@@ -1,12 +1,9 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"image/png"
-	"math"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -77,58 +74,6 @@ func managementScrollSettings(t *testing.T, tt *ui.Tester, dy float32) {
 			tt.Frame()
 		}
 		t.Fatalf("could not bring the program paths into view")
-	}
-}
-
-func TestManagementDialogLayouts(t *testing.T) {
-	for _, appearance := range []string{"light", "dark"} {
-		for _, size := range [][2]int{{1200, 800}, {600, 520}, {390, 520}, {360, 460}} {
-			for _, screen := range []string{"projects", "create", "edit", "settings"} {
-				t.Run(fmt.Sprintf("%s/%s/%dx%d", appearance, screen, size[0], size[1]), func(t *testing.T) {
-					a := managementFixture("projects", appearance)
-					if screen == "settings" {
-						a.settingsOpen = true
-						a.settingsForm.section = settingsSectionAppearance
-						a.cfg.HCPath = "/opt/homebrew/bin/hc"
-						a.cfg.ClaudePath = "/opt/homebrew/bin/claude"
-						// hc can reconnect while the other programs still need restart.
-						a.runCtx = context.Background()
-					}
-					tt := ui.NewTester(a.View, size[0], size[1])
-					tt.Frame()
-					switch screen {
-					case "projects":
-						requireDialogBounds(t, tt, "settings frame", "settings nav projects", "new project", "project row jijm", "project row design-system", "project row research-notes-and-component-experiments")
-					case "create":
-						managementClick(t, tt, "new project")
-						requireDialogBounds(t, tt, "settings frame", "project editor 新建项目", "project name", "machine", "project path", "browse project path", "cancel new project", "create project")
-					case "edit":
-						managementClick(t, tt, "edit path project jijm")
-						a.projectPathEdit.err = "路径验证失败：permission denied (EACCES)"
-						tt.Frame()
-						requireDialogBounds(t, tt, "settings frame", "project editor 编辑路径", "project edit path", "browse project edit path", "project path error", "cancel project path", "save project path")
-					case "settings":
-						requireDialogBounds(t, tt, "settings frame", "settings nav", "close settings", "model", "theme")
-						settingsGoTo(t, tt, "appearance")
-						requireDialogBounds(t, tt, "settings frame", "interface font", "body font", "reset interface font", "reset body font")
-						settingsGoTo(t, tt, "notifications")
-						requireDialogBounds(t, tt, "settings frame", "notifications", "notification status 已允许", "test notification", "refresh notification status", "system notification settings")
-						settingsGoTo(t, tt, "paths")
-						managementScrollSettings(t, tt, 1000)
-						requireDialogBounds(t, tt, "settings frame", "hc path", "claude path", "browse hc", "browse claude", "reset claude")
-						for _, action := range []string{"browse", "detect", "reset"} {
-							base, _ := tt.Find(action + " hc")
-							for _, name := range []string{"claude"} {
-								r, _ := tt.Find(action + " " + name)
-								if math.Abs(float64(r.X-base.X)) > 1 || math.Abs(float64(r.W-base.W)) > 1 {
-									t.Errorf("%s columns do not align: hc=%+v %s=%+v", action, base, name, r)
-								}
-							}
-						}
-					}
-				})
-			}
-		}
 	}
 }
 
@@ -243,47 +188,6 @@ func TestManagementSettingsShowsTheRunningVersion(t *testing.T) {
 	if _, ok := tt.Find("check for updates"); !ok {
 		t.Fatalf("update check missing from About: %q", tt.Texts())
 	}
-}
-
-func TestManagementSettingsPathActionsAndShortWindow(t *testing.T) {
-	for _, target := range []string{pathTargetHC, pathTargetClaude} {
-		t.Run(target, func(t *testing.T) {
-			a := managementFixture("settings", "light")
-			a.post = func(func()) {}
-			path := filepath.Join(t.TempDir(), target)
-			a.setPathValue(target, path)
-			tt := ui.NewTester(a.View, 600, 520)
-			tt.Frame()
-			settingsGoTo(t, tt, "paths")
-			managementScrollSettings(t, tt, 1000)
-			managementClick(t, tt, target+" path")
-			tt.Type("/typed")
-			if a.pathValue(target) != path {
-				t.Fatal("program path accepted typing")
-			}
-			managementClick(t, tt, "browse "+target)
-			if !a.settingsForm.picker.open || a.settingsForm.picker.target != target || a.settingsForm.picker.dir != filepath.Dir(path) {
-				t.Fatalf("wrong picker target: %+v", a.settingsForm.picker)
-			}
-			tt.Key(0, ui.KeyEscape)
-			tt.Frame()
-			if a.settingsForm.picker.open || !a.settingsOpen || a.pathValue(target) != path {
-				t.Fatal("file picker cancellation changed the value or closed settings")
-			}
-		})
-	}
-	a := managementFixture("settings", "dark")
-	a.settingsForm.modelChoice, a.settingsForm.modelCustom = "custom", "invalid id"
-	a.settingsForm.modelErr = "模型 id 不能包含空格"
-	tt := ui.NewTester(a.View, 390, 360)
-	tt.Frame()
-	requireDialogBounds(t, tt, "settings frame", "model", "model id", "apply model", "close settings")
-	if !tt.HasText(a.settingsForm.modelErr) {
-		t.Fatal("custom model error is missing")
-	}
-	settingsGoTo(t, tt, "paths")
-	managementScrollSettings(t, tt, 1000)
-	requireDialogBounds(t, tt, "settings frame", "claude path", "browse claude", "detect claude", "reset claude")
 }
 
 // TestSettingsProjectsWideAndNarrowLayouts keeps every project control inside

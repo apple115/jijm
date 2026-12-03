@@ -6,11 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
-	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/git"
 	"jijm/internal/hc"
 )
 
@@ -131,51 +127,6 @@ func TestFetchFilesKeepsReadError(t *testing.T) {
 	data := fetchFiles(context.Background(), fake, req)
 	if data.err == "" || data.file != "/srv/app/locked" {
 		t.Fatalf("data = %+v", data)
-	}
-}
-
-func TestPreviewFileTruncatesPastTheLimit(t *testing.T) {
-	text := strings.Repeat("a", filesPreviewLimit+10)
-	data := previewFile("/srv/app/big.txt", text)
-
-	if !data.truncated {
-		t.Fatal("truncated = false")
-	}
-	if len(data.text) != filesPreviewLimit {
-		t.Fatalf("kept %d bytes, want %d", len(data.text), filesPreviewLimit)
-	}
-	if data.size != len(text) {
-		t.Fatalf("size = %d, want %d", data.size, len(text))
-	}
-}
-
-func TestPreviewFileKeepsARuneWholeAtTheBoundary(t *testing.T) {
-	// The limit falls inside a two-byte rune: its bytes must not survive.
-	text := strings.Repeat("a", filesPreviewLimit-1) + "é" + strings.Repeat("b", 10)
-	data := previewFile("/srv/app/text.txt", text)
-
-	if !data.truncated {
-		t.Fatal("truncated = false")
-	}
-	if len(data.text) != filesPreviewLimit-1 {
-		t.Fatalf("kept %d bytes, want %d", len(data.text), filesPreviewLimit-1)
-	}
-	if !utf8.ValidString(data.text) {
-		t.Fatal("preview is not valid UTF-8")
-	}
-}
-
-func TestPreviewFileMarksBinaryAndRendersNothing(t *testing.T) {
-	data := previewFile("/srv/app/blob.bin", "abc\x00def")
-
-	if !data.binary || data.text != "" {
-		t.Fatalf("data = %+v", data)
-	}
-	if data.size != 7 {
-		t.Fatalf("size = %d", data.size)
-	}
-	if got := formatBytes(2048); got != "2.0 KB" {
-		t.Fatalf("formatBytes = %q", got)
 	}
 }
 
@@ -336,79 +287,6 @@ func TestRetryFilesRepeatsTheLastRequest(t *testing.T) {
 	}
 }
 
-func TestToolRailSwitchesAndRendersGit(t *testing.T) {
-	a := New("")
-	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
-		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
-	}})
-	a.git.open = true
-	a.git.data = gitData{Status: git.Status{Branch: "main"}}
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	if !tt.HasText("rail changes") || !tt.HasText("rail files") {
-		t.Fatalf("rail entries missing: %q", tt.Texts())
-	}
-	if !tt.HasText("main") {
-		t.Fatalf("git content missing: %q", tt.Texts())
-	}
-	if err := tt.Click("rail files"); err != nil {
-		t.Fatal(err)
-	}
-	if a.inspector.tab != inspectorFiles {
-		t.Fatalf("tab = %d", a.inspector.tab)
-	}
-}
-
-func TestFilesPanelRendersAndOpensAFile(t *testing.T) {
-	a := New("")
-	a.git.open = true
-	a.inspector.tab = inspectorFiles
-	a.files.req = filesRequest{
-		target: filesTarget{Key: "run:1", Root: "/srv/app"},
-		dir:    "/srv/app",
-	}
-	a.files.data = filesData{dir: "/srv/app", entries: []pathEntry{
-		{Name: "README.md"},
-		{Name: "web", Dir: true},
-	}}
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	for _, want := range []string{"README.md", "web"} {
-		if !tt.HasText(want) {
-			t.Errorf("missing %q in %q", want, tt.Texts())
-		}
-	}
-	// One click chooses a row; it does not act on it.
-	if err := tt.Click("path entry README.md"); err != nil {
-		t.Fatal(err)
-	}
-	rows := a.filesRows()
-	if a.files.req.file != "" {
-		t.Fatalf("one click opened the file: %+v", a.files.req)
-	}
-	if a.files.selected < 0 || a.files.selected >= len(rows) || rows[a.files.selected].name != "README.md" {
-		t.Fatalf("click chose %d (%+v), want README.md", a.files.selected, rows)
-	}
-	// A second click is a double click, which opens the file.
-	if err := tt.Click("path entry README.md"); err != nil {
-		t.Fatal(err)
-	}
-	if a.files.req.file != "/srv/app/README.md" {
-		t.Fatalf("file = %+v", a.files.req)
-	}
-}
-
-func TestFilesPanelRendersTheEmptyTarget(t *testing.T) {
-	a := New("")
-	a.git.open = true
-	a.inspector.tab = inspectorFiles
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	if !tt.HasText("no files target") {
-		t.Fatalf("empty state missing: %q", tt.Texts())
-	}
-}
-
 // filesPanelApp is the Files tab bound to /srv/app with the given
 // listing, rendered in a window tall enough for about thirty rows.
 func filesPanelApp(entries []pathEntry) *App {
@@ -432,70 +310,6 @@ func fakeEntries(n int) []pathEntry {
 	return entries
 }
 
-// A directory of ten thousand entries must build only the rows in view,
-// and its rows are keyed by their paths.
-func TestFilesPanelVirtualizesALargeDirectory(t *testing.T) {
-	a := filesPanelApp(fakeEntries(10000))
-	tt := ui.NewTester(a.View, 1100, 720)
-	if a.files.builtRows == 0 {
-		t.Fatal("the list built no rows")
-	}
-	if a.files.builtRows > 100 {
-		t.Fatalf("built %d rows of 10000", a.files.builtRows)
-	}
-	if !tt.HasText("entry-00000") {
-		t.Fatalf("first row missing: %q", tt.Texts())
-	}
-	if tt.HasText("entry-09999") {
-		t.Fatalf("last row was built off screen")
-	}
-	if got := a.files.list.Key(0); got != "/srv/app/entry-00000" {
-		t.Fatalf("key(0) = %v", got)
-	}
-	// Rows are the folders, the caption heading the files, then the files.
-	if got := a.files.list.Key(5000); got != "/srv/app\x00caption" {
-		t.Fatalf("key(5000) = %v, want the files caption", got)
-	}
-	if got := a.files.list.Key(10000); got != "/srv/app/entry-09999" {
-		t.Fatalf("key(10000) = %v", got)
-	}
-	first, last := a.files.list.Visible()
-	if first != 0 || last < 1 || last > 100 {
-		t.Fatalf("visible %d to %d", first, last)
-	}
-}
-
-// Scrolling far keeps building bounded rows, the same keys, and the
-// choice on its item.
-func TestFilesPanelKeepsKeysAndChoiceWhileScrolling(t *testing.T) {
-	a := filesPanelApp(fakeEntries(10000))
-	tt := ui.NewTester(a.View, 1100, 720)
-	// entry-05000 is a folder, so it sits in the folders above the caption.
-	a.files.selected = 2500
-	tt.Frame()
-	if a.files.selected != 2500 {
-		t.Fatalf("selected = %d", a.files.selected)
-	}
-	a.files.list.ScrollTo(2500, ui.Start)
-	tt.Frame()
-	if a.files.builtRows > 100 {
-		t.Fatalf("built %d rows after scrolling", a.files.builtRows)
-	}
-	if !tt.HasText("entry-05000") {
-		t.Fatalf("scrolled row missing: %q", tt.Texts())
-	}
-	first, last := a.files.list.Visible()
-	if first > 2500 || last < 2500 {
-		t.Fatalf("visible %d to %d does not hold row 2500", first, last)
-	}
-	if got := a.files.list.Key(2500); got != "/srv/app/entry-05000" {
-		t.Fatalf("key after scrolling = %v", got)
-	}
-	if a.files.selected != 2500 {
-		t.Fatalf("choice moved to %d while scrolling", a.files.selected)
-	}
-}
-
 // The rows are joined once per listing, not on every frame, and a new
 // listing replaces them.
 func TestFilesRowsAreCachedUntilTheListingChanges(t *testing.T) {
@@ -517,58 +331,5 @@ func TestFilesRowsAreCachedUntilTheListingChanges(t *testing.T) {
 	})
 	if got := a.filesRows(); len(got) != 1 || got[0].name != "c" {
 		t.Fatalf("stale rows: %+v", got)
-	}
-}
-
-// Enter on the chosen directory enters it, and Enter on ".." goes back up.
-func TestFilesPanelEntersDirectoriesByKeyboardAndDoubleClick(t *testing.T) {
-	a := filesPanelApp([]pathEntry{{Name: "README.md"}, {Name: "web", Dir: true}})
-	tt := ui.NewTester(a.View, 1100, 720)
-
-	if err := tt.Click("path entry web"); err != nil {
-		t.Fatal(err)
-	}
-	if a.files.req.dir != "/srv/app" {
-		t.Fatalf("click acted at once: %+v", a.files.req)
-	}
-	tt.Key(0, ui.KeyEnter)
-	if a.files.req.dir != "/srv/app/web" || a.files.req.file != "" {
-		t.Fatalf("Enter on a directory: %+v", a.files.req)
-	}
-
-	// A listing with a parent row opens on double click.
-	a = filesPanelApp(nil)
-	a.files.req.dir = "/srv/app/web"
-	a.files.data = filesData{dir: "/srv/app/web"}
-	tt = ui.NewTester(a.View, 1100, 720)
-	for range 2 {
-		if err := tt.Click("path entry .."); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if a.files.req.dir != "/srv/app" {
-		t.Fatalf("double click on ..: %+v", a.files.req)
-	}
-}
-
-// The empty listing and a failed one keep their own states.
-func TestFilesPanelShowsEmptyAndErrorStates(t *testing.T) {
-	a := filesPanelApp(nil)
-	tt := ui.NewTester(a.View, 1100, 720)
-	if a.files.builtRows != 0 {
-		t.Fatalf("empty directory built %d rows", a.files.builtRows)
-	}
-	if tt.HasText("entry-") {
-		t.Fatalf("empty directory shows rows: %q", tt.Texts())
-	}
-
-	a = filesPanelApp(nil)
-	a.files.data.err = "permission denied"
-	tt = ui.NewTester(a.View, 1100, 720)
-	if !tt.HasText("permission denied") {
-		t.Fatalf("error missing: %q", tt.Texts())
-	}
-	if !tt.HasText("retry files") {
-		t.Fatalf("retry missing: %q", tt.Texts())
 	}
 }

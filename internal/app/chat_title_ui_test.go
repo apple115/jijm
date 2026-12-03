@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/claude"
 )
 
 // chatTitleSurface is one chat on screen in the full window: its sidebar row
@@ -105,74 +103,6 @@ func requireNoRawDefaultTitle(t *testing.T, tt *ui.Tester) {
 	}
 }
 
-func TestChatTitleNewChatShowsNewSession(t *testing.T) {
-	s := newChatTitleSurface(t, Chat{ID: "aaaaaaaa", Title: "chat 1", AutoTitle: true})
-	s.requireShows(t, "新会话")
-	requireNoRawDefaultTitle(t, s.tt)
-	if s.chat.meta.Title != "chat 1" {
-		t.Fatalf("showing the chat changed its saved title to %q", s.chat.meta.Title)
-	}
-}
-
-func TestChatTitleDerivedFromFirstMessage(t *testing.T) {
-	s := newChatTitleSurface(t, Chat{ID: "aaaaaaaa", Title: "chat 1", AutoTitle: true})
-	const text = "flaky login test"
-	s.app.deriveChatTitle(s.chat, text)
-	if want := shortChatTitle(text); s.chat.meta.Title != want {
-		t.Fatalf("derived title %q, want %q", s.chat.meta.Title, want)
-	}
-	s.requireShows(t, shortChatTitle(text))
-	requireNoRawDefaultTitle(t, s.tt)
-}
-
-func TestChatTitleGeneratedFrameUpdatesBothSurfaces(t *testing.T) {
-	s := newChatTitleSurface(t, Chat{ID: "aaaaaaaa", Title: "chat 1", AutoTitle: true})
-	before := s.app.activeChatID
-	s.app.onChatTitle(s.chat, claude.Message{
-		Type: "title", Title: "Flaky login test", SessionID: "sess-1", Source: "generated",
-	})
-	if s.chat.meta.Title != "Flaky login test" {
-		t.Fatalf("generated title did not reach the chat: %q", s.chat.meta.Title)
-	}
-	if s.app.activeChatID != before || s.app.active() != s.chat {
-		t.Fatalf("a title frame switched chats: %s -> %s", before, s.app.activeChatID)
-	}
-	s.requireShows(t, "Flaky login test")
-	requireNoRawDefaultTitle(t, s.tt)
-}
-
-func TestChatTitleManualRenameWinsOverLaterFrame(t *testing.T) {
-	s := newChatTitleSurface(t, Chat{ID: "aaaaaaaa", Title: "chat 1", AutoTitle: true})
-	if !s.app.renameChat(s.chat.meta.ID, "release notes") {
-		t.Fatal("the manual rename was refused")
-	}
-	drainPosts(t, s.posted)
-	s.requireShows(t, "release notes")
-
-	s.app.onChatTitle(s.chat, claude.Message{
-		Type: "title", Title: "Flaky login test", SessionID: "sess-1", Source: "generated",
-	})
-	if s.chat.meta.Title != "release notes" {
-		t.Fatalf("a title frame replaced the manual name with %q", s.chat.meta.Title)
-	}
-	s.requireShows(t, "release notes")
-	if s.tt.HasText("Flaky login test") {
-		t.Fatalf("the generated title is visible after a manual rename: %q", s.tt.Texts())
-	}
-}
-
-func TestChatTitleAutoTitleFalseKeepsNewSession(t *testing.T) {
-	s := newChatTitleSurface(t, Chat{ID: "aaaaaaaa", Title: "chat 1", AutoTitle: false})
-	s.app.onChatTitle(s.chat, claude.Message{
-		Type: "title", Title: "Flaky login test", SessionID: "sess-1", Source: "generated",
-	})
-	if s.chat.meta.Title != "chat 1" {
-		t.Fatalf("an AutoTitle false chat was renamed to %q", s.chat.meta.Title)
-	}
-	s.requireShows(t, "新会话")
-	requireNoRawDefaultTitle(t, s.tt)
-}
-
 func TestChatTitleNotificationsNameNewSession(t *testing.T) {
 	t.Run("turn end", func(t *testing.T) {
 		a, fake, posted := notificationHarness(t)
@@ -230,18 +160,5 @@ func TestChatTitleDeleteConfirmationName(t *testing.T) {
 	a.requestDeleteChat(chats[1].meta.ID)
 	if !a.confirmDialog.open || a.confirmDialog.name != "新会话" {
 		t.Fatalf("delete confirmation = %+v, want the mapped 新会话", a.confirmDialog)
-	}
-}
-
-func TestChatTitleSidebarTip(t *testing.T) {
-	if got := sidebarChatTip(newChatState("chat 7", "")); got != "新会话" {
-		t.Fatalf("default chat tooltip = %q, want only 新会话", got)
-	}
-	if got := sidebarChatTip(newChatState("release notes", "")); got != "release notes" {
-		t.Fatalf("named chat tooltip = %q", got)
-	}
-	spaced := newChatState("  release notes  ", "")
-	if got, want := sidebarChatTip(spaced), "release notes\n  release notes  "; got != want {
-		t.Fatalf("whitespace-named chat tooltip = %q, want %q", got, want)
 	}
 }

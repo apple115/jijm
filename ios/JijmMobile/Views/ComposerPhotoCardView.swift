@@ -14,6 +14,7 @@ struct ComposerPhotoCardView: View {
     let canAddMore: Bool
     let onTapItem: (ComposerPhotoItem) -> Void
     let onOpenAll: () -> Void
+    let onClose: () -> Void
 
     @State private var dragBase: CGFloat?
     @State private var searchExpanded = false
@@ -103,7 +104,10 @@ struct ComposerPhotoCardView: View {
                     }
                 }
                 dragBase = nil
-                if height <= 0 { resetSearch() }
+                if height <= 0 {
+                    resetSearch()
+                    onClose()
+                }
             }
     }
 

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -45,58 +44,6 @@ func TestChatRowsMemoReusesOneBuildPerChange(t *testing.T) {
 	}
 	if &first[0] == &third[0] {
 		t.Fatal("a stale rows slice survived an item change")
-	}
-}
-
-// TestChatRowsMemoInvalidatesOnItemChanges covers the places that change
-// items in place: an appended message, a streamed assistant text update, a
-// finished tool call, and a replayed history.
-func TestChatRowsMemoInvalidatesOnItemChanges(t *testing.T) {
-	a := New("")
-	c := loadedChats(a, "chat 1")[0]
-
-	a.appendUserFor(c, "first", nil)
-	rows, keys := a.activeChatRowsAndKeys()
-	if len(rows) != 1 || keys[0] != "msg:1" {
-		t.Fatalf("appended message rows %v keys %v", rows, keys)
-	}
-	rowsPointer := &rows[0]
-
-	a.appendAssistantFor(c, "as:1", "reply")
-	rows, keys = a.activeChatRowsAndKeys()
-	if len(rows) != 2 || keys[1] != "as:1" {
-		t.Fatalf("appended assistant rows %v keys %v", rows, keys)
-	}
-	if &rows[0] == rowsPointer {
-		t.Fatal("an append reused the old rows")
-	}
-
-	// A streamed reply replaces the same item's text; the cached row copy
-	// must be rebuilt or it would keep the old text.
-	a.appendAssistantFor(c, "as:1", "reply, extended")
-	rows, _ = a.activeChatRowsAndKeys()
-	if got := rows[1].item.Text; got != "reply, extended" {
-		t.Fatalf("streamed text stayed %q", got)
-	}
-
-	// Two consecutive calls fold into one row whose header state is
-	// gathered at build time.
-	c.items = append(c.items, toolItem("tool:t1", "ls", false, false), toolItem("tool:t2", "pwd", false, false))
-	c.touchItems()
-	a.mirrorActive(c)
-	rows, _ = a.activeChatRowsAndKeys()
-	if len(rows) != 3 || !rows[2].status.running {
-		t.Fatalf("group before finishing: %+v", rows)
-	}
-	a.finishToolFor(c, "t1", json.RawMessage(`"ok"`), false)
-	rows, _ = a.activeChatRowsAndKeys()
-	if !rows[2].status.running {
-		t.Fatalf("one call still running but the group is not: %+v", rows[2].status)
-	}
-	a.finishToolFor(c, "t2", json.RawMessage(`"ok"`), false)
-	rows, _ = a.activeChatRowsAndKeys()
-	if running, failed, _ := rows[2].status.result(); running || failed {
-		t.Fatalf("finished group still reads running=%v failed=%v", running, failed)
 	}
 }
 

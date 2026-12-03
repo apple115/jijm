@@ -32,15 +32,6 @@ type gitDiscovery struct {
 	err     string
 }
 
-// discoverGitRepositories walks one project for repositories. The walk lives
-// in the shared host implementation so a local panel, a remote host and a
-// paired client all bound the same way.
-func discoverGitRepositories(ctx context.Context, client execCaller, base gitRequest) gitDiscovery {
-	paths, limited, errText := host.DiscoverGitRepositories(ctx,
-		hcGitRunner{exec: client, timeout: gitExecTimeout}, base.on, base.cwd)
-	return gitDiscovery{paths: paths, limited: limited, err: errText}
-}
-
 func sameGitBase(a, b gitRequest) bool { return a.runID == b.runID && a.on == b.on && a.cwd == b.cwd }
 
 func (a *App) ensureGitRepositories(force bool) {
@@ -94,7 +85,7 @@ func (a *App) ensureGitRepositories(force bool) {
 func (a *App) applyGitRepositories(seq int, base gitRequest, result gitDiscovery) {
 	r := &a.git.repositories
 	current, ok := a.gitBaseTarget()
-	if seq != r.seq || !ok || !sameGitBase(current, base) || (!a.git.open && !a.workbenchShell) {
+	if seq != r.seq || !ok || !sameGitBase(current, base) || !a.git.open {
 		return
 	}
 	r.paths, r.limited, r.err, r.loading = result.paths, result.limited, result.err, false
@@ -192,9 +183,6 @@ func (a *App) gitRailWorktrees() []git.Worktree {
 }
 
 func (a *App) ensureRailGitRepositories() {
-	if !a.workbenchShell {
-		return
-	}
 	if !a.chatIsRemote(a.active()) {
 		a.ensureGitRepositories(false)
 		return
@@ -246,9 +234,6 @@ func (a *App) selectGitRepository(path string) {
 
 func (a *App) refreshGitRepositories() { a.ensureGitRepositories(true); a.loadGit() }
 
-// gitRepositoriesAreWorktrees reports whether discovery found exactly the
-// worktrees the header already lists. The worktree selector then names every
-// target once; the repository row would only repeat it.
 func (a *App) gitRepositoriesAreWorktrees() bool {
 	worktrees := a.git.data.Worktrees
 	if len(worktrees) < 2 || len(a.git.repositories.paths) == 0 {

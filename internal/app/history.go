@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"jijm/internal/chatengine"
+	"jijm/internal/core"
 	"jijm/internal/transcript"
 )
 
@@ -298,21 +299,31 @@ func mergeHistoryRows(replayed, live []ChatItem) []ChatItem {
 	for _, it := range replayed {
 		if at := matchingLiveRow(live, used, it); at >= 0 {
 			used[at] = true
-			merged = append(merged, live[at])
+			merged = append(merged, mergeLiveRow(it, live[at]))
 			continue
 		}
 		merged = append(merged, it)
 	}
 	for i, it := range live {
 		if !used[i] {
-			merged = append(merged, it)
+			merged = core.InsertTurnOrderedItem(merged, it)
 		}
 	}
 	return merged
 }
 
 // matchingLiveRow finds the first unused live row that already shows want.
+// When want comes from a chat document, matching by DocID prevents a live
+// remote row (which may omit images or truncate text) from duplicating it at
+// the end of the conversation.
 func matchingLiveRow(live []ChatItem, used []bool, want ChatItem) int {
+	if want.DocID != "" {
+		for i, it := range live {
+			if !used[i] && it.DocID == want.DocID {
+				return i
+			}
+		}
+	}
 	for i, it := range live {
 		if !used[i] && sameHistoryRow(it, want) {
 			return i

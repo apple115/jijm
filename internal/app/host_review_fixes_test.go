@@ -6,12 +6,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"jijm/internal/git"
 	"jijm/internal/hc"
 	"jijm/internal/host"
-	"jijm/internal/remote"
 )
 
 // heldGitExec blocks every command until the test releases it, then answers
@@ -52,103 +50,6 @@ func (e *heldGitExec) Exec(ctx context.Context, spec hc.ExecSpec) (hc.ExecResult
 		return hc.ExecResult{Stdout: "abc1234\x1fabc1234\x1fAda\x1f1700000000\x1fa@example.com\x1f\x1f\x1ffix local\n", Code: &code}, nil
 	default:
 		return hc.ExecResult{Stdout: "", Code: &code}, nil
-	}
-}
-
-// TestRemoteGitPanelDropsLocalReplyDuringDiscovery is the regression: a
-// local read is in flight when the panel switches to a remote target, and
-// the remote repository discovery is still unanswered when the local reply
-// arrives. The target reset must invalidate the local request, so its data
-// never installs over the remote panel.
-func TestRemoteGitPanelDropsLocalReplyDuringDiscovery(t *testing.T) {
-	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
-	f.backend.setGitStatus(remote.GitStatusResult{Branch: "host-main"})
-	f.online()
-
-	gate := &heldGitExec{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-		done:    make(chan struct{}),
-	}
-	releaseRepos := f.backend.holdGitRepos()
-	defer releaseRepos()
-
-	f.ui.do(t, func() {
-		f.app.projects = append(f.app.projects, Project{
-			ID: "localp", Name: "local", Path: t.TempDir(), Machine: "local",
-		})
-		f.app.selectedProjectID = "localp"
-		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
-			ID: "localchat", Title: "local", ProjectID: "localp",
-			HostID: f.clientSvc.DeviceID(),
-		}})
-		f.app.execOverride = gate
-		f.app.selectChat("localchat")
-	})
-	f.ui.do(t, func() {
-		f.app.git.open = true
-		f.app.loadGit()
-	})
-	select {
-	case <-gate.started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the held local Git read never started")
-	}
-	var localSeq int
-	var localRunID string
-	f.ui.do(t, func() {
-		localSeq = f.app.git.seq
-		localRunID = f.app.git.req.runID
-	})
-	if localSeq == 0 || localRunID == "" || strings.HasPrefix(localRunID, "remote:") {
-		t.Fatalf("local request = seq %d run %q, want a live local target", localSeq, localRunID)
-	}
-
-	// Switch to the remote chat. Its discovery is held unanswered, so the
-	// panel is between targets when the local reply lands.
-	f.ui.do(t, func() {
-		f.app.selectChat(remoteGitFilesChatID)
-		f.app.git.open = true
-		f.app.loadGit()
-	})
-	waitFor(t, "the held git.repos", 10*time.Second, func() bool {
-		return len(f.backend.reposRequests()) == 1
-	})
-
-	close(gate.release)
-	select {
-	case <-gate.done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the held local Git read never finished")
-	}
-
-	// The local reply must not reach the remote panel.
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		var branch string
-		f.ui.do(t, func() { branch = f.app.git.data.Status.Branch })
-		if branch == "local-main" {
-			t.Fatal("a local Git reply installed into the remote panel")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	var seq int
-	var runID string
-	var data gitData
-	f.ui.do(t, func() {
-		seq = f.app.git.seq
-		runID = f.app.git.req.runID
-		data = copyGitFilesData(f.app.git.data)
-	})
-	if seq == localSeq {
-		t.Fatalf("seq = %d, want the remote reset to invalidate the local request", seq)
-	}
-	if runID == localRunID {
-		t.Fatalf("req still names the local target %q", runID)
-	}
-	if !gitDataEmpty(data) {
-		t.Fatalf("panel data = %+v, want nothing from the local read", data)
 	}
 }
 

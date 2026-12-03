@@ -32,6 +32,10 @@ struct JijmMobileApp: App {
                 }
                 .onOpenURL { url in
                     guard url.scheme?.lowercased() == "jijm" else { return }
+                    if let chatID = JijmDeepLink.chatID(from: url) {
+                        AttentionNotifications.shared.openChat(chatID)
+                        return
+                    }
                     Task { _ = await model.handlePairingURL(url) }
                 }
                 .onChange(of: scenePhase) { oldPhase, phase in
@@ -44,6 +48,17 @@ struct JijmMobileApp: App {
                     }
                 }
         }
+    }
+}
+
+enum JijmDeepLink {
+    static func chatID(from url: URL) -> String? {
+        guard url.scheme?.lowercased() == "jijm",
+              url.host?.lowercased() == "chat" else { return nil }
+        let id = url.lastPathComponent.trimmingCharacters(
+            in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines)
+        )
+        return id.isEmpty ? nil : id
     }
 }
 

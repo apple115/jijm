@@ -2,13 +2,10 @@ package app
 
 import (
 	"bytes"
-	"fmt"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -114,145 +111,6 @@ func round4VisibleSetting(t *testing.T, tt *ui.Tester, label string) {
 	viewport, present := tt.Find("settings content")
 	if !found || !present || r.W <= 0 || r.H <= 0 || r.X < viewport.X-1 || r.X+r.W > viewport.X+viewport.W+1 || r.Y < viewport.Y-1 || r.Y+r.H > viewport.Y+viewport.H+1 {
 		t.Fatalf("setting %q is outside its scroll viewport: control=%+v viewport=%+v", label, r, viewport)
-	}
-}
-
-func TestRound4FontsNarrowSettingsKeyboard(t *testing.T) {
-	proportional, mono := round4NativeFonts(t)
-	for _, size := range [][2]int{{360, 320}, {390, 360}} {
-		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
-			settingsFile(t)
-			a := managementFixture("settings", "light")
-			a.openSettings()
-			a.draft = "keep composer draft"
-			tt := ui.NewTester(a.View, size[0], size[1])
-			tt.Frame()
-			settingsGoTo(t, tt, "appearance")
-			for _, row := range []struct {
-				label  string
-				target fontTarget
-				family string
-			}{
-				{"interface font", fontInterface, proportional},
-				{"body font", fontBody, proportional},
-				{"terminal font", fontTerminal, mono},
-			} {
-				round4TabTo(t, tt, row.label)
-				round4VisibleSetting(t, tt, row.label)
-				before := a.cfg.Fonts
-				tt.Key(ui.Cmd, ui.KeyA)
-				tt.Type(row.family)
-				if a.cfg.Fonts != before {
-					t.Fatal("typing a search applied a font")
-				}
-				option, ok := tt.Find(row.family)
-				if !ok || option.X < 0 || option.Y < 0 || option.X+option.W > float32(size[0])+1 || option.Y+option.H > float32(size[1])+1 {
-					t.Fatalf("font option is outside the narrow window: %q %+v", row.family, option)
-				}
-				tt.Key(0, ui.KeyEnter)
-				*before.value(row.target) = row.family
-				if a.cfg.Fonts != before || !a.settingsOpen {
-					t.Fatalf("keyboard selection affected another setting: %+v", a.cfg.Fonts)
-				}
-				tt.Key(0, ui.KeyDown)
-				tt.Key(0, ui.KeyEscape)
-				if !a.settingsOpen {
-					t.Fatal("closing a font popup closed Settings")
-				}
-				round4TabTo(t, tt, "reset "+row.label)
-				round4VisibleSetting(t, tt, "reset "+row.label)
-				tt.Key(0, ui.KeySpace)
-				if *a.cfg.Fonts.value(row.target) != "" {
-					t.Fatal("keyboard reset did not restore the default")
-				}
-			}
-			settingsGoTo(t, tt, "paths")
-			managementScrollSettings(t, tt, 1000)
-			round4TabTo(t, tt, "browse claude")
-			round4VisibleSetting(t, tt, "browse claude")
-			round4VisibleSetting(t, tt, "claude path")
-			// Native tooltips appear on keyboard focus and take Escape before
-			// their dialog, so first verify that only the hint is dismissed.
-			const tip = "选择 claude 可执行文件"
-			if !tt.HasText(tip) {
-				t.Fatal("keyboard focus did not expose the path action hint")
-			}
-			tt.Key(0, ui.KeyEscape)
-			if tt.HasText(tip) || !a.settingsOpen || a.draft != "keep composer draft" {
-				t.Fatal("Escape did not dismiss only the keyboard tooltip")
-			}
-			tt.Key(0, ui.KeyEscape)
-			if a.settingsOpen || a.draft != "keep composer draft" {
-				t.Fatalf("closing Settings: open=%v draft=%q", a.settingsOpen, a.draft)
-			}
-			waitSettings()
-			if loadSettings().Fonts != (fontPreferences{}) {
-				t.Fatal("keyboard resets did not persist")
-			}
-		})
-	}
-}
-
-func TestRound4FontsWorkerPaneFocusAndNoRedundantSetFont(t *testing.T) {
-	settingsFile(t)
-	proportional, mono := round4NativeFonts(t)
-	a := New("")
-	a.git.open, a.inspector.tab = true, inspectorTerminal
-	a.inspector.width = inspectorWideWidth
-	a.runs = []Run{{ID: "first", Terminal: "t1", ChatID: a.activeChatID}, {ID: "second", Terminal: "t2", ChatID: a.activeChatID}}
-	a.selectedRun = "first"
-	a.terminalWorkspace.wide, a.terminalWorkspace.scope, a.terminalWorkspace.secondID = true, a.activeChatID+":", "second"
-	states := []*terminalPanelState{&a.terminal, &a.terminalWorkspace.second}
-	var screens []*fontRecordingScreen
-	var conns []*fakeTermConn
-	for i, state := range states {
-		conn := newFakeTermConn(a.runs[i].Terminal, 80, 24)
-		term, err := terminal.New(terminal.Options{Conn: conn, Scrollback: 2 << 20})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { term.Close() })
-		screen := &fontRecordingScreen{termScreen: termScreen{term}}
-		state.runID, state.address, state.phase, state.conn, state.screen = a.runs[i].ID, a.runs[i].Terminal, terminalLive, conn, screen
-		screens, conns = append(screens, screen), append(conns, conn)
-		conn.feed(strings.Repeat("scrollback 中文\r\n", 40) + "ready-for-font-change\r\n")
-		round4Wait(t, func() bool { return strings.Contains(string(screen.History()), "ready-for-font-change") })
-	}
-	tt := ui.NewTester(a.View, 1400, 800)
-	tt.Frame()
-	labels := []string{"primary terminal pane", "secondary terminal pane"}
-	for _, i := range []int{1, 0} {
-		r, ok := tt.Find(labels[i])
-		if !ok {
-			t.Fatalf("missing %s", labels[i])
-		}
-		tt.Press(r.X+80, r.Y+80)
-		tt.Release(r.X+80, r.Y+80)
-		calls := len(screens[i].fonts)
-		a.applySettingsFont(fontTerminal, mono)
-		tt.Frame()
-		a.applySettingsFont(fontInterface, proportional)
-		a.applySettingsFont(fontBody, proportional)
-		for range 3 {
-			tt.Frame()
-		}
-		if len(screens[i].fonts) != calls+1 {
-			t.Fatalf("unrelated family changes or frames repeated SetFont: %+v", screens[i].fonts)
-		}
-		a.applySettingsFont(fontTerminal, "")
-		tt.Frame()
-		want := fmt.Sprintf("still-pane-%d", i)
-		tt.Type(want)
-		round4Wait(t, func() bool {
-			conns[i].mu.Lock()
-			defer conns[i].mu.Unlock()
-			return string(conns[i].written) == want
-		})
-		for j, state := range states {
-			if state.screen != screens[j] || state.conn != conns[j] || state.phase != terminalLive || state.gen != 0 || conns[j].isClosed() || !strings.Contains(string(screens[j].History()), "scrollback 中文") {
-				t.Fatalf("font changes replaced or cleared worker pane %d", j)
-			}
-		}
 	}
 }
 

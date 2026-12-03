@@ -1,8 +1,6 @@
 package app
 
 import (
-	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -70,43 +68,6 @@ func (a *App) botProjectBoard(projectID, botID string) ProjectBoard {
 	return BuildBoard(projectID, botID, chats, botToolBoardRuns(a.runs))
 }
 
-// sidebarChatStatusSubtitle is one chat's deterministic one-line status for
-// the sidebar row. It is exactly the board's status vocabulary; only the runs
-// belonging to this chat are handed to ChatStatusSubtitle so drawing a sidebar
-// costs one pass over this chat's work, not over every chat's.
-func (a *App) sidebarChatStatusSubtitle(chat *chatState) string {
-	if chat == nil || a.chatDeleting(chat.meta.ID) {
-		return ""
-	}
-	chatID := strings.TrimSpace(chat.meta.ID)
-	runs := make([]BoardRun, 0, 4)
-	for _, run := range a.runs {
-		if strings.TrimSpace(run.ChatID) != chatID {
-			continue
-		}
-		runs = append(runs, botToolBoardRun(run))
-	}
-	return ChatStatusSubtitle(botToolBoardChat(chat), runs)
-}
-
-// chatStatusSubtitleColor gives the status line its only emphasis: waiting is
-// the one state that asks the person to act, so it takes the accent; a broken
-// chat keeps the failure ink. Everything else stays secondary.
-func (a *App) chatStatusSubtitleColor(t *ui.Theme, subtitle string) ui.Color {
-	switch {
-	case strings.HasPrefix(subtitle, "异常"):
-		return t.Danger
-	case strings.HasPrefix(subtitle, "等你"):
-		// The sidebar remaps Accent to a neutral selection fill, so waiting
-		// ink reads the base accent recorded before that remap.
-		if a.sidebarAccent != (ui.Color{}) {
-			return a.sidebarAccent
-		}
-		return t.Accent
-	}
-	return t.TextMuted
-}
-
 // botBoardGroupProminent marks the group that must not be missed. 等你 is the
 // only group a person has to act on, so it is the one tinted and accented.
 func botBoardGroupProminent(key string) bool {
@@ -151,93 +112,6 @@ func botBoardRowTip(row BoardRow, now time.Time) string {
 		tip += "\n最近活动 " + at + "（" + botBoardActivityLabel(row.LastActivity, now) + "）"
 	}
 	return tip + "\n点击打开会话"
-}
-
-// botBoardCard is the project board page in the inspector column: the bot's
-// identity, the four groups in the design's order, and one summary line.
-func (a *App) botBoardCard(c *ui.Context, chat *chatState) {
-	projectID := strings.TrimSpace(chat.meta.ProjectID)
-	if projectID == "" {
-		return
-	}
-	botID := botChatScopeID(chat)
-	project, _ := a.projectByID(projectID)
-	bot, _ := botByKey(project, botID)
-	name := botEntryName(bot, chat)
-	projectName := botHeaderProjectName(project, projectID)
-	host, _ := a.botHeaderHostLabel(chat)
-	board := a.botProjectBoard(projectID, botID)
-	now := time.Now()
-	t := c.Theme()
-	_, winH := c.Size()
-	bodyMax := max(float32(120),
-		float32(winH)-bandHeight-2*toolRailInset-botBoardCardHeadHeight-botBoardCardFootHeight-14)
-	ui.Column(c).Label("bot board card").FillWidth().FillHeight().MinHeight(0).Children(func() {
-		ui.Row(c).Label("bot board head").FillWidth().Height(botBoardCardHeadHeight).
-			Padding(0, 8, 0, 12).Gap(7).AlignItems(ui.Center).
-			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-			src, _ := a.botAvatarSource(t, projectID, botID)
-			ui.Box(c).Size(16, 16).Shrink(0).Radius(8).Label("bot board icon").Children(func() {
-				if src == nil {
-					ui.Icon(c, iconBot).FontSize(11).TextColor(t.TextMuted)
-					return
-				}
-				ui.Image(c, src).Width(16).Height(16).Fit(ui.Cover).Radius(8)
-			})
-			ui.Text(c, name).Label("bot board name " + name).
-				FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
-				SingleLine().Tooltip(name)
-			sub := host
-			if projectName != "" {
-				if sub != "" {
-					sub += " · "
-				}
-				sub += projectName
-			}
-			if sub != "" {
-				ui.Text(c, sub).Label("bot board subtitle " + sub).
-					FontSize(textSize(textInterface, -2)).TextColor(inkTertiaryColor(t)).
-					SingleLine().Grow(1).MinWidth(0).Tooltip(sub)
-			} else {
-				ui.Spacer(c)
-			}
-		})
-		ui.Scroll(c).Label("bot board scroll").FillWidth().Grow(1).MaxHeight(bodyMax).MinHeight(0).
-			Padding(8, 8, 6, 8).Children(func() {
-			ui.Column(c).FillWidth().Children(func() {
-				for _, group := range board.Groups {
-					a.botBoardGroup(c, group, now)
-				}
-			})
-		})
-		a.botBoardCardFoot(c, board, now)
-	})
-}
-
-// botBoardCardFoot is the card's one summary line: when the board last
-// changed and how many items it carries.
-func (a *App) botBoardCardFoot(c *ui.Context, board ProjectBoard, now time.Time) {
-	rows := board.Rows()
-	latest := int64(0)
-	for _, row := range rows {
-		if row.LastActivity > latest {
-			latest = row.LastActivity
-		}
-	}
-	t := c.Theme()
-	ui.Row(c).Label("bot board foot").FillWidth().Height(botBoardCardFootHeight).
-		Shrink(0).Padding(0, 12).Gap(6).AlignItems(ui.Center).
-		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		if latest > 0 {
-			updated := "更新于 " + time.UnixMilli(latest).Local().Format("15:04")
-			ui.Text(c, updated).Label("bot board updated " + updated).
-				FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine()
-		}
-		ui.Spacer(c)
-		count := strconv.Itoa(len(rows)) + " 项"
-		ui.Text(c, count).Label("bot board count " + count).Font("monospace").
-			FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine()
-	})
 }
 
 // botHeaderProjectName is the name the bot page's header chip carries for a
@@ -292,9 +166,7 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 			ui.Text(c, name).Label("bot header name " + name).
 				FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 				SingleLine().Tooltip(name)
-			if a.workbenchShell {
-				ui.Text(c, status).FontSize(textSize(textInterface, -1.5)).TextColor(statusColor).SingleLine()
-			}
+			ui.Text(c, status).FontSize(textSize(textInterface, -1.5)).TextColor(statusColor).SingleLine()
 		})
 		if subtitle != "" {
 			tip := hostTip
@@ -310,30 +182,21 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 		}
 	})
 	ui.Spacer(c)
-	if a.workbenchShell {
-		mem := ui.ButtonBase(c).Height(24).Radius(200).Padding(0, 9).Gap(5).
-			Label("open memory").Tooltip("查看项目记忆").Background(t.SurfaceHover).
-			Children(func() {
-				ui.Icon(c, iconMemory).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, "记忆").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
-			})
-		if mem.Hovered() {
-			mem.Background(t.SurfacePressed)
-		}
-		if mem.Clicked() {
-			a.openBotMemory(projectID, botID)
-		}
-		iconButton(c, iconRefresh, "restart orchestrator", "重启编排器", false, a.forceRestartOrchestrator)
-		iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
-		iconButton(c, iconPlus, "new bot", "新建 Bot", false, func() { a.createBotInProject(projectID) })
-		return
+	mem := ui.ButtonBase(c).Height(24).Radius(200).Padding(0, 9).Gap(5).
+		Label("open memory").Tooltip("查看项目记忆").Background(t.SurfaceHover).
+		Children(func() {
+			ui.Icon(c, iconMemory).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, "记忆").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
+		})
+	if mem.Hovered() {
+		mem.Background(t.SurfacePressed)
 	}
-	a.botHeaderIconButton(c, iconTarget, "open goals", "查看项目目标", func() {
-		a.openBotGoals(projectID, botID)
-	})
-	a.botHeaderIconButton(c, iconMemory, "open memory", "查看项目记忆", func() {
+	if mem.Clicked() {
 		a.openBotMemory(projectID, botID)
-	})
+	}
+	iconButton(c, iconRefresh, "restart orchestrator", "重启编排器", false, a.forceRestartOrchestrator)
+	iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
+	iconButton(c, iconPlus, "new bot", "新建 Bot", false, func() { a.createBotInProject(projectID) })
 }
 
 // botMemoryHeaderContent is the Memory page's header row: the way back to the
@@ -355,119 +218,10 @@ func (a *App) botMemoryHeaderContent(c *ui.Context, chat *chatState, projectName
 	ui.Text(c, "记忆").FontSize(textSize(textInterface, 0)).
 		FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
 	a.botMemoryTabControl(c)
-	if a.workbenchShell {
-		ui.Spacer(c)
-		iconButton(c, iconRefresh, "refresh memory", "重新读取记忆", false, func() {
-			a.loadBotMemory(a.botSurface.memoryProjectID, a.botSurface.memoryBotID)
-		})
-		return
-	}
-	ui.Text(c, "·").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
-	ui.Text(c, projectName).FontSize(textSize(textInterface, 0)).
-		TextColor(t.TextMuted).SingleLine().MinWidth(0).Shrink(1).Tooltip(projectName)
-	a.botHeaderHostChip(c, chat, projectName)
 	ui.Spacer(c)
-}
-
-// botHeaderHostChip is the header's one quiet chip: where the bot runs and
-// which project it belongs to. It is data, not a control, so it carries a
-// tooltip instead of a click.
-func (a *App) botHeaderHostChip(c *ui.Context, chat *chatState, projectName string) {
-	label, tip := a.botHeaderHostLabel(chat)
-	if label == "" {
-		return
-	}
-	text := label
-	if projectName != "" {
-		text += " · " + projectName
-	}
-	t := c.Theme()
-	ui.Row(c).Label("bot header host").Padding(2, 8).Radius(5).
-		BorderWidth(0.5).BorderColor(t.Border).Shrink(0).AlignItems(ui.Center).
-		Tooltip(tip).Children(func() {
-		ui.Text(c, text).Font("monospace").FontSize(textSize(textCode, -2)).
-			TextColor(t.TextMuted).SingleLine()
+	iconButton(c, iconRefresh, "refresh memory", "重新读取记忆", false, func() {
+		a.loadBotMemory(a.botSurface.memoryProjectID, a.botSurface.memoryBotID)
 	})
-}
-
-// botHeaderIconButton is one quiet page control in the bot header. It is a
-// square icon target, not a second tab strip: the board and the conversation
-// stay the page's only split.
-func (a *App) botHeaderIconButton(c *ui.Context, ic *ui.SVG, label, tip string, fn func()) {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Width(28).Height(28).Radius(6).Center().
-		Label(label).Tooltip(tip).Children(func() {
-		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
-	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		fn()
-	}
-}
-
-// botBoardGroup draws one heading and its rows. An empty group still shows its
-// heading and a quiet dash, so the four-group shape is stable frame to frame.
-func (a *App) botBoardGroup(c *ui.Context, group BoardGroup, now time.Time) {
-	t := c.Theme()
-	prominent := botBoardGroupProminent(group.Key) && len(group.Rows) > 0
-	headingColor := t.TextMuted
-	if prominent {
-		headingColor = t.Accent
-	}
-	ui.Row(c).FillWidth().Height(botBoardGroupHeight).Padding(0, 7).Gap(6).
-		AlignItems(ui.Center).Label("board group " + group.Key).Children(func() {
-		ui.Text(c, group.Title).FontSize(textSize(textInterface, -1)).FontWeight(600).
-			TextColor(headingColor).SingleLine()
-		ui.Text(c, strconv.Itoa(len(group.Rows))).Font("monospace").
-			FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine()
-	})
-	if len(group.Rows) == 0 {
-		ui.Row(c).FillWidth().Height(botBoardGroupHeight).Padding(0, 13).
-			AlignItems(ui.Center).Label("board group empty " + group.Key).Children(func() {
-			ui.Text(c, "—").FontSize(textSize(textInterface, -1)).TextColor(inkTertiaryColor(t)).SingleLine()
-		})
-		return
-	}
-	for _, row := range group.Rows {
-		a.botBoardRow(c, group.Key, row, now)
-	}
-}
-
-// botBoardRow is one board line: a state dot, the title, its deterministic
-// status and last activity in three columns, the whole row a jump target for
-// its chat.
-func (a *App) botBoardRow(c *ui.Context, groupKey string, row BoardRow, now time.Time) {
-	t := c.Theme()
-	prominent := botBoardGroupProminent(groupKey)
-	b := ui.ButtonBase(c).FillWidth().Height(botBoardRowHeight).Padding(0, 7).
-		Radius(6).Gap(7).Label("board row " + row.ChatID).Tooltip(botBoardRowTip(row, now)).
-		Children(func() {
-			ui.Box(c).Width(6).Height(6).Radius(3).Shrink(0).
-				Background(botBoardDotColor(t, groupKey)).Label("board dot " + row.ChatID)
-			ui.Text(c, row.Title).Label("board title " + row.ChatID + " " + row.Title).
-				FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().
-				Grow(1).MinWidth(0).Tooltip(row.Title)
-			ui.Text(c, row.Status).Label("board status " + row.ChatID + " " + row.Status).
-				FontSize(textSize(textInterface, -1)).TextColor(botBoardStatusColor(t, groupKey)).
-				SingleLine().Width(botBoardStatusWidth).Shrink(0).Tooltip(row.Status)
-			if label := botBoardActivityLabel(row.LastActivity, now); label != "" {
-				ui.Text(c, label).Label("board activity " + row.ChatID + " " + label).Font("monospace").
-					FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine().
-					Width(botBoardActivityWidth).Shrink(0).
-					Tooltip(botBoardActivityTip(row.LastActivity))
-			}
-		})
-	if prominent {
-		b.Background(t.Accent.Mix(t.Background, 0.92))
-	}
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		a.selectChat(row.ChatID)
-	}
 }
 
 // botBoardDotColor is the row's leading 6 DIP state mark, following the
@@ -558,179 +312,6 @@ func (a *App) createBotInProject(projectID string) {
 	a.openNewBotDialog(projectID)
 }
 
-// sidebarBotsSection renders the collapsible BOTS group inside the scrollable
-// project sidebar so all domain bots of the selected project are visible at a
-// glance with one-click switching and a direct "+ 新建 Bot" button.
-func (a *App) sidebarBotsSection(c *ui.Context, projectID string) {
-	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
-		return
-	}
-	t := c.Theme()
-	entries := a.sidebarBotEntriesForProject(projectID)
-	state := a.sidebarView()
-	collapsed := state.collapsedBots[projectID]
-	chevron := iconChevronDown
-	if collapsed {
-		chevron = iconChevronRight
-	}
-	ui.Column(c).FillWidth().Gap(2).Padding(2, 0, 4, 0).Label("sidebar bots section").Children(func() {
-		ui.Row(c).FillWidth().Height(24).Padding(0, 4, 0, 6).Gap(4).AlignItems(ui.Center).Children(func() {
-			toggle := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(22).Radius(6).Padding(0, 4).Gap(5).
-				AlignItems(ui.Center).Label("bots section toggle").Tooltip("展开/折叠 Bot 列表").
-				Children(func() {
-					ui.Icon(c, chevron).FontSize(10).TextColor(inkTertiaryColor(t)).Shrink(0)
-					ui.Text(c, "BOTS").FontSize(textSize(textInterface, -2)).FontWeight(600).
-						TextColor(inkTertiaryColor(t)).SingleLine()
-					if len(entries) > 0 {
-						ui.Text(c, fmt.Sprintf("%d", len(entries))).Font("monospace").
-							FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine()
-					}
-				})
-			if toggle.Hovered() {
-				toggle.Background(t.SurfaceHover)
-			}
-			if toggle.Clicked() {
-				state.collapsedBots[projectID] = !collapsed
-			}
-			addBtn := ui.ButtonBase(c).Size(20, 20).Radius(5).Center().
-				Label("sidebar new bot").Tooltip("新建 Bot").Disabled(a.projectSaving).
-				Children(func() {
-					ui.Icon(c, iconPlus).FontSize(11).TextColor(t.TextMuted)
-				})
-			if addBtn.Hovered() {
-				addBtn.Background(t.SurfaceHover)
-			}
-			if addBtn.Clicked() {
-				a.openNewBotDialog(projectID)
-			}
-		})
-		if collapsed {
-			return
-		}
-		if len(entries) == 0 {
-			project, _ := a.projectByID(projectID)
-			hostText := a.sidebarBotCardHost(project)
-			empty := ui.ButtonBase(c).FillWidth().Height(36).Radius(8).Padding(0, 10).Gap(8).
-				AlignItems(ui.Center).Label("bot empty create").Tooltip("在这个项目新建 Bot").
-				Children(func() {
-					ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted).Shrink(0)
-					ui.Text(c, "还没有 Bot · 点击新建").FontSize(textSize(textInterface, -1)).
-						TextColor(inkTertiaryColor(t)).SingleLine().Grow(1).MinWidth(0)
-					if hostText != "" {
-						ui.Text(c, hostText).Label("bot card host " + hostText).
-							FontSize(textSize(textInterface, -1.5)).
-							TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
-					}
-				})
-			if empty.Hovered() {
-				empty.Background(t.SurfaceHover)
-			}
-			if empty.Clicked() {
-				a.openNewBotDialog(projectID)
-			}
-			return
-		}
-		for _, entry := range entries {
-			a.sidebarBotRow(c, projectID, entry)
-		}
-	})
-}
-
-func (a *App) sidebarBotRow(c *ui.Context, projectID string, entry sidebarBotEntry) {
-	t := c.Theme()
-	bot := entry.bot
-	chat := entry.chat
-	name := entry.name
-	active := chat != nil && chat.meta.ID == a.activeChatID
-	status, statusInk := a.sidebarBotCardState(t, entry.project, chat)
-	hostText := a.sidebarBotCardHost(entry.project)
-	summary := a.sidebarBotCardSummary(projectID, bot)
-	if summary == "" {
-		if instr := strings.TrimSpace(strings.Join(strings.Fields(bot.Instructions), " ")); instr != "" {
-			summary = botCapRunes(instr, 36)
-		}
-	}
-	tip := name
-	if status != "" {
-		tip += " · " + status
-	}
-	if hostText != "" {
-		tip += " · " + hostText
-	}
-	if summary != "" {
-		tip += "\n" + summary
-	}
-
-	b := ui.ButtonBase(c).Key("sidebar-bot:"+bot.Key()).FillWidth().Height(42).Radius(9).
-		Padding(5, 8).Gap(8).AlignItems(ui.Center).
-		Label("bot row "+name).Tooltip(tip)
-	b.Children(func() {
-		av := ui.Row(c).Width(26).Height(26).Radius(8).Center().Shrink(0).
-			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border)
-		av.Children(func() {
-			if src, _ := a.botAvatarSource(t, projectID, bot.Key()); src != nil {
-				ui.Image(c, src).Width(25).Height(25).Fit(ui.Cover).Radius(7)
-				return
-			}
-			ui.Icon(c, iconBot).FontSize(13).TextColor(t.TextMuted)
-		})
-		_, weight := sidebarRowLook(t, active, false)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, name).FontSize(textSize(textInterface, 0)).FontWeight(weight).
-					TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
-				if status != "" {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-						ui.Box(c).Size(6, 6).Radius(3).Background(statusInk).Shrink(0)
-						ui.Text(c, status).FontSize(textSize(textInterface, -2)).
-							TextColor(statusInk).SingleLine()
-					})
-				}
-			})
-			if summary != "" || hostText != "" {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					if summary != "" {
-						ui.Text(c, summary).FontSize(textSize(textInterface, -1.5)).
-							TextColor(inkTertiaryColor(t)).SingleLine().Grow(1).MinWidth(0)
-					}
-					if hostText != "" {
-						ui.Text(c, hostText).Label("bot card host " + hostText).
-							FontSize(textSize(textInterface, -1.5)).
-							TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
-					}
-				})
-			}
-		})
-	})
-	bg, _ := sidebarRowLook(t, active, b.Hovered())
-	if bg != ui.Transparent {
-		b.Background(bg)
-	}
-	b.ContextMenu(func(m *ui.Menu) {
-		if m.Item("打开").Chosen() {
-			a.openBot(projectID, bot.Key())
-		}
-		if m.Item("新建 Bot…").Disabled(a.projectSaving).Chosen() {
-			a.openNewBotDialog(projectID)
-		}
-		m.Separator()
-		if m.Item("重命名 Bot…").Disabled(a.projectSaving).Chosen() {
-			a.openBotRename(projectID, bot.Key(), name)
-		}
-		delBot := m.Item("删除 Bot").Danger().Disabled(a.projectSaving || bot.Key() == normalizeChatRef(projectID))
-		if bot.Key() == normalizeChatRef(projectID) {
-			delBot.Tooltip("项目默认 Bot 不能删除")
-		}
-		if delBot.Chosen() {
-			a.requestDeleteBot(projectID, bot.Key())
-		}
-	})
-	if b.Clicked() {
-		a.openBot(projectID, bot.Key())
-	}
-}
-
 func (a *App) openBot(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -750,12 +331,6 @@ func (a *App) openBot(projectID, botID string) {
 		return
 	}
 	a.selectChat(meta.ID)
-}
-
-// openProjectBot opens the project's primary bot chat. It is the
-// compatibility entry point for callers that predate per-bot rows.
-func (a *App) openProjectBot(projectID string) {
-	a.openBot(projectID, projectID)
 }
 
 // sidebarBotEntriesForProject is the Bot card's source: the project's bots
@@ -832,39 +407,4 @@ func (a *App) sidebarBotHostOffline(project Project) bool {
 		}
 	}
 	return false
-}
-
-// sidebarBotCardSummary is the card's board line. When the board is empty it
-// falls back to the project's name, so the card never shows a bare label.
-func (a *App) sidebarBotCardSummary(projectID string, bot Bot) string {
-	board := a.botProjectBoard(projectID, bot.Key())
-	if total := len(board.Rows()); total > 0 {
-		return fmt.Sprintf("看板 %d · %d 个异常", total, len(board.Group(BoardGroupAnomaly).Rows))
-	}
-	if project, ok := a.projectByID(projectID); ok {
-		return project.Name
-	}
-	return ""
-}
-
-// sidebarBotCardHost is the card's host note: the machine name only when the
-// project lives somewhere other than this device, with the unpaired warning
-// the old project row carried. A local project says nothing.
-func (a *App) sidebarBotCardHost(project Project) string {
-	if strings.TrimSpace(project.ID) == "" {
-		return ""
-	}
-	localID := a.localDeviceID()
-	remote := strings.TrimSpace(project.Machine) != "" && strings.TrimSpace(project.Machine) != "local"
-	if id := strings.TrimSpace(project.HostID); id != "" && id != localID {
-		remote = true
-	}
-	if !remote {
-		return ""
-	}
-	host := projectHostLabel(project, localID, a.hostDisplayName)
-	if projectHostUnpaired(project, localID, a.remoteHostStates()) {
-		host += projectHostUnpairedSuffix
-	}
-	return host
 }

@@ -92,51 +92,6 @@ func (f *fakeTemplateFiles) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecRe
 	return hc.ExecResult{Code: &code, Stdout: path + "\n"}, nil
 }
 
-func TestTemplatePathAndContent(t *testing.T) {
-	want := map[TemplateKind]string{
-		TemplateClaude: "/home/worker/.config/herdr-core/templates/jijm-claude.md",
-		TemplateCodex:  "/home/worker/.config/herdr-core/templates/jijm-codex.md",
-		TemplatePi:     "/home/worker/.config/herdr-core/templates/jijm-pi.md",
-	}
-	for kind, wantPath := range want {
-		got := TemplatePath(testHome, kind)
-		if got != wantPath {
-			t.Fatalf("%s path %q", kind, got)
-		}
-		// hc does not expand ~, so the path must already be absolute and
-		// stay under the home the caller supplied.
-		if !filepath.IsAbs(got) {
-			t.Fatalf("%s path %q is not absolute", kind, got)
-		}
-		if !strings.HasPrefix(got, testHome+string(filepath.Separator)) {
-			t.Fatalf("%s path %q is outside home", kind, got)
-		}
-		if strings.Contains(got, "~") {
-			t.Fatalf("%s path %q still contains ~", kind, got)
-		}
-	}
-	// A trailing separator is cleaned, not doubled.
-	if got, want := TemplatePath(testHome+"/", TemplateClaude), TemplatePath(testHome, TemplateClaude); got != want {
-		t.Fatalf("trailing slash path %q, want %q", got, want)
-	}
-	if !strings.Contains(TemplateClaudeContent, "command: claude") {
-		t.Fatalf("claude template %q", TemplateClaudeContent)
-	}
-	// codex must run in the foreground inside hc.
-	if !strings.Contains(TemplateCodexContent, "command: codex --no-daemon") {
-		t.Fatalf("codex template %q", TemplateCodexContent)
-	}
-	// pi must stay an interactive TUI.
-	if !strings.Contains(TemplatePiContent, "command: pi\n") || strings.Contains(TemplatePiContent, "pi -p") {
-		t.Fatalf("pi template %q", TemplatePiContent)
-	}
-	for _, kind := range templateKinds {
-		if TemplateContent(kind) == "" {
-			t.Fatalf("no content for %s", kind)
-		}
-	}
-}
-
 func TestPrecheckTemplates(t *testing.T) {
 	claudePath := TemplatePath(testHome, TemplateClaude)
 	piPath := TemplatePath(testHome, TemplatePi)

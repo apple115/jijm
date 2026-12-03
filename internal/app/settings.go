@@ -51,10 +51,16 @@ type settingsFormState struct {
 	modelFocused bool
 	// modelErr is why the last custom id was refused. The modal stays open
 	// and the applied model is untouched while it shows.
-	modelErr      string
-	theme         string
-	notifications bool
-	picker        filePickerState
+	modelErr       string
+	theme          string
+	notifications  bool
+	barkInput      string
+	barkErr        string
+	barkStatus     string
+	barkFocused    bool
+	barkTesting    bool
+	barkCompletion bool
+	picker         filePickerState
 	// mobilePort is the port field's draft; mobileErr is the last listen or
 	// validation failure shown under the mobile section. mobilePortFocused
 	// tells the frame the field lost the focus, which commits the draft
@@ -121,6 +127,12 @@ func (a *App) openSettings() {
 	f.modelErr = ""
 	f.theme = a.cfg.themePreference()
 	f.notifications = a.cfg.notificationsEnabled()
+	f.barkInput = barkInputValue(a.cfg.Bark)
+	f.barkErr = ""
+	f.barkStatus = ""
+	f.barkFocused = false
+	f.barkTesting = false
+	f.barkCompletion = a.cfg.Bark == nil || a.cfg.Bark.CompletionEnabled()
 	f.picker = filePickerState{}
 	f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
 	f.mobileErr = ""

@@ -1,0 +1,154 @@
+package app
+
+import (
+	"testing"
+	"time"
+
+	"jijm/internal/remote"
+)
+
+func TestRemoteChatApplyDataPreservesHostTurnOrder(t *testing.T) {
+	a := New("")
+	const chatID = "chat-order-1"
+	c := &chatState{meta: Chat{ID: chatID, Title: "order"}}
+	c.items = []ChatItem{
+		{ID: "msg:1", DocID: "1111111111111111", Kind: ChatUser, Text: "first", Time: time.Unix(1000, 0)},
+		{ID: "msg:2", DocID: "2222222222222222", Kind: ChatUser, Text: "second", Time: time.Unix(2000, 0)},
+	}
+	a.chats = []*chatState{c}
+	a.activeChatID = chatID
+	link := &remoteChatLink{
+		app:    a,
+		chatID: chatID,
+		state:  remoteChatOnline,
+	}
+
+	// Host replies to the first turn (with ReplyTo) while the second turn is
+	// already in c.items. applyChatData must respect the host's order rather
+	// than appending the new reply after the second user turn.
+	link.applyChatData(chatID, 1, []remote.ChatItem{
+		{ID: "1111111111111111", Kind: "user", Text: "first"},
+		{ID: "aaaaaaaaaaaaaaaa", ReplyTo: "1111111111111111", Kind: "tool", ToolName: "Edit", ToolDone: true},
+		{ID: "bbbbbbbbbbbbbbbb", ReplyTo: "1111111111111111", Kind: "assistant", Text: "done first"},
+		{ID: "2222222222222222", Kind: "user", Text: "second"},
+	}, false)
+
+	want := []string{"1111111111111111", "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "2222222222222222"}
+	if len(c.items) != len(want) {
+		t.Fatalf("len(c.items) = %d, want %d: %+v", len(c.items), len(want), c.items)
+	}
+	for i, docID := range want {
+		if c.items[i].DocID != docID {
+			t.Fatalf("c.items[%d].DocID = %q, want %q", i, c.items[i].DocID, docID)
+		}
+	}
+	if c.items[0].Time.Unix() != 1000 || c.items[3].Time.Unix() != 2000 {
+		t.Fatalf("timestamps lost on merge: first=%v second=%v", c.items[0].Time, c.items[3].Time)
+	}
+}
+
+func TestRemoteChatApplyDataKeepsOlderDocPrefixAndNewerLocalSuffix(t *testing.T) {
+	a := New("")
+	const chatID = "chat-order-2"
+	c := &chatState{meta: Chat{ID: chatID, Title: "window"}}
+	c.items = []ChatItem{
+		{ID: docRowPrefix + "0000000000000001", DocID: "0000000000000001", Kind: ChatUser, Text: "9h ago", Time: time.Unix(100, 0)},
+		{ID: remoteRowPrefix + "1111111111111111", DocID: "1111111111111111", Kind: ChatUser, Text: "1m ago", Time: time.Unix(200, 0)},
+		{ID: "msg:local", Kind: ChatUser, Text: "local unsynced", Time: time.Unix(300, 0)},
+	}
+	a.chats = []*chatState{c}
+	a.activeChatID = chatID
+	link := &remoteChatLink{
+		app:    a,
+		chatID: chatID,
+		state:  remoteChatOnline,
+	}
+
+	// Truncated tail starts at 1111... and inserts a new reply before a newly
+	// synced turn 2222..., while 0000... stays before the window and msg:local
+	// stays at the end.
+	link.applyChatData(chatID, 2, []remote.ChatItem{
+		{ID: "1111111111111111", Kind: "user", Text: "1m ago"},
+		{ID: "aaaaaaaaaaaaaaaa", ReplyTo: "1111111111111111", Kind: "assistant", Text: "reply 1m"},
+		{ID: "2222222222222222", Kind: "user", Text: "now"},
+	}, true)
+
+	want := []string{"doc:0000000000000001", "remote:1111111111111111", "remote:aaaaaaaaaaaaaaaa", "remote:2222222222222222", "msg:local"}
+	if len(c.items) != len(want) {
+		t.Fatalf("len(c.items) = %d, want %d: %+v", len(c.items), len(want), c.items)
+	}
+	for i, id := range want {
+		if c.items[i].ID != id {
+			t.Fatalf("c.items[%d].ID = %q, want %q", i, c.items[i].ID, id)
+		}
+	}
+}
+
+func TestMergeHistoryAndDocRefreshPreserveOrderAndFieldsByDocID(t *testing.T) {
+	t9h := time.Unix(1000, 0)
+	t1m := time.Unix(2000, 0)
+	docRows := []ChatItem{
+		{
+			ID:     docRowPrefix + "1111111111111111",
+			DocID:  "1111111111111111",
+			Kind:   ChatUser,
+			Text:   "with image",
+			Time:   t9h,
+			Images: []ChatImage{{Name: "shot.png", MediaType: "image/png", BlobID: "blob-1", Placeholder: true}},
+		},
+		{
+			ID:       docRowPrefix + "aaaaaaaaaaaaaaaa",
+			DocID:    "aaaaaaaaaaaaaaaa",
+			ReplyTo:  "1111111111111111",
+			Kind:     ChatTool,
+			ToolName: "Edit",
+		},
+		{
+			ID:    docRowPrefix + "2222222222222222",
+			DocID: "2222222222222222",
+			Kind:  ChatUser,
+			Text:  "latest",
+			Time:  t1m,
+		},
+	}
+
+	// Simulate remoteChatLink delivering live rows (with no image data or Time)
+	// before replayChatDocHistory finishes: mergeHistoryRows must match by DocID
+	// instead of duplicating the image message at the end.
+	live := []ChatItem{
+		{ID: remoteRowPrefix + "1111111111111111", DocID: "1111111111111111", Kind: ChatUser, Text: "with image", ExecState: "done"},
+		{ID: remoteRowPrefix + "aaaaaaaaaaaaaaaa", DocID: "aaaaaaaaaaaaaaaa", ReplyTo: "1111111111111111", Kind: ChatTool, ToolName: "Edit", ToolDone: true},
+		{ID: remoteRowPrefix + "2222222222222222", DocID: "2222222222222222", Kind: ChatUser, Text: "latest", ExecState: "running"},
+	}
+
+	merged := mergeHistoryRows(docRows, live)
+	if len(merged) != 3 {
+		t.Fatalf("mergeHistoryRows duplicated rows: len=%d, got=%+v", len(merged), merged)
+	}
+	if merged[0].Time != t9h || len(merged[0].Images) != 1 || merged[0].ExecState != "done" {
+		t.Fatalf("merged[0] did not combine doc and live fields: %+v", merged[0])
+	}
+
+	// mergeDocRefreshRows must also preserve docRow fields when live[i] lags,
+	// and insert an unsynced live reply with ReplyTo under its owning user turn.
+	liveWithUnsyncedReply := append(append([]ChatItem(nil), live...), ChatItem{
+		ID:      remoteRowPrefix + "bbbbbbbbbbbbbbbb",
+		DocID:   "bbbbbbbbbbbbbbbb",
+		ReplyTo: "1111111111111111",
+		Kind:    ChatAssistant,
+		Text:    "unsynced reply to 1111",
+	})
+	refreshed := mergeDocRefreshRows(docRows, liveWithUnsyncedReply)
+	wantDocIDs := []string{"1111111111111111", "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "2222222222222222"}
+	if len(refreshed) != len(wantDocIDs) {
+		t.Fatalf("len(refreshed) = %d, want %d", len(refreshed), len(wantDocIDs))
+	}
+	for i, docID := range wantDocIDs {
+		if refreshed[i].DocID != docID {
+			t.Fatalf("refreshed[%d].DocID = %q, want %q", i, refreshed[i].DocID, docID)
+		}
+	}
+	if refreshed[0].Time != t9h || len(refreshed[0].Images) != 1 {
+		t.Fatalf("refreshed[0] lost doc fields: %+v", refreshed[0])
+	}
+}

@@ -7,11 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
-
 	"jijm/internal/git"
 	"jijm/internal/host"
-	"jijm/internal/remote"
 )
 
 // parityGitRun answers the commands both hosts issue from one fixture, so a
@@ -161,55 +158,5 @@ func TestGitLocalAndRemotePanelStateMatch(t *testing.T) {
 	if !reflect.DeepEqual(localTreeState, remoteTreeState) || localTreeText != remoteTreeText {
 		t.Fatalf("worktree patch differs:\nlocal  = %+v %q\nremote = %+v %q",
 			localTreeState, localTreeText, remoteTreeState, remoteTreeText)
-	}
-}
-
-// TestRemoteGitLowHostVersionShowsOneUpgradePrompt pins the version gate: a
-// host that predates host_api gets one upgrade prompt, not a per-feature
-// guard, and every write stays refused by the capability gate.
-func TestRemoteGitLowHostVersionShowsOneUpgradePrompt(t *testing.T) {
-	f := newRemoteGitFilesTestFixtureHostAPI(t, "127.0.0.1:0", -1)
-	f.backend.setGitStatus(remote.GitStatusResult{
-		Branch:  "host-main",
-		Entries: []remote.GitEntry{{X: "M", Y: " ", Path: "src/app.go"}},
-	})
-	f.online()
-	f.waitGit("the host's hello contract", func(a *App) bool {
-		caps, seen := a.remoteGitCaps()
-		return seen && caps.Outdated()
-	})
-	f.ui.do(t, func() {
-		f.app.git.open = true
-		f.app.loadGit()
-	})
-	f.waitGit("the host's status despite the old contract", func(a *App) bool {
-		return a.git.data.Status.Branch == "host-main"
-	})
-
-	var canWrite bool
-	var needsUpgrade bool
-	f.ui.do(t, func() {
-		canWrite = f.app.gitCanWrite()
-		needsUpgrade = f.app.gitHostNeedsUpgrade()
-	})
-	if canWrite {
-		t.Fatal("an old remote host reports CanWrite true")
-	}
-	if !needsUpgrade {
-		t.Fatal("an old remote host is not marked for upgrade")
-	}
-
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).FillWidth().FillHeight().Children(func() {
-			f.app.gitPanelHeader(c)
-			f.app.gitPanelBody(c)
-		})
-	}, 700, 900)
-	tt.Frame()
-	if !tt.HasText("host 版本过旧") {
-		t.Fatalf("the old host shows no upgrade prompt: %q", tt.Texts())
-	}
-	if strings.Contains(strings.Join(tt.Texts(), "\n"), "不支持提交详情") {
-		t.Fatalf("the old host shows a per-feature guard as well: %q", tt.Texts())
 	}
 }

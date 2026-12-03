@@ -78,6 +78,7 @@ func (a *App) submitQuestionAnswer(c *chatState, item ChatItem) {
 func (a *App) answerQuestionCard(c *chatState, item ChatItem, session interface {
 	AnswerQuestion(int, map[string]string) error
 }, answers map[string]string) {
+	a.clearChatUnread(c.meta.ID)
 	gen := c.generation
 	a.setQuestionCardStateByID(c, item.ID, permissionAnswered, answers, "")
 	go func() {
@@ -111,6 +112,7 @@ func (a *App) answerRemoteQuestion(c *chatState, item ChatItem, answers map[stri
 		return
 	}
 	gen := c.generation
+	a.clearChatUnread(c.meta.ID)
 	a.setQuestionCardStateByIDLocal(c, item.ID, permissionAnswered, answers, "")
 	params := map[string]any{
 		"chat_id":       c.meta.ID,

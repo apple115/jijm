@@ -74,13 +74,6 @@ func TemplatePath(home string, kind TemplateKind) string {
 	return filepath.Join(home, ".config", "herdr-core", "templates", "jijm-"+string(kind)+".md")
 }
 
-// TemplateContent returns the built-in template for kind with its bare
-// command, or "" for a kind this milestone does not know. It is preview
-// and test content; install writes TemplateContentForCommand instead.
-func TemplateContent(kind TemplateKind) string {
-	return TemplateContentForCommand(kind, templateDefaultCommand(kind))
-}
-
 // TemplateContentForCommand returns the built-in template for kind with
 // command in its front matter. The description and body never change:
 // only the command line carries the resolved absolute agent path.
@@ -98,20 +91,6 @@ func templateAgent(kind TemplateKind) string {
 	switch kind {
 	case TemplateClaude, TemplateCodex, TemplatePi:
 		return string(kind)
-	default:
-		return ""
-	}
-}
-
-// templateDefaultCommand is the bare command the built-in preview uses.
-func templateDefaultCommand(kind TemplateKind) string {
-	switch kind {
-	case TemplateClaude:
-		return "claude"
-	case TemplateCodex:
-		return "codex --no-daemon"
-	case TemplatePi:
-		return "pi"
 	default:
 		return ""
 	}
@@ -329,10 +308,6 @@ type templateSummary struct {
 	Failed    []TemplateKind
 }
 
-func (s templateSummary) hasIssue() bool {
-	return len(s.Missing) > 0 || len(s.Failed) > 0
-}
-
 // canInstall is true only when there is something missing and no read
 // failure: InstallTemplates refuses to write after a failed read.
 func (s templateSummary) canInstall() bool {
@@ -396,20 +371,6 @@ const (
 	templateButtonWarning
 	templateButtonDanger
 )
-
-func templateButtonStateFor(summary templateSummary, checked bool) templateButtonState {
-	if !checked {
-		return templateButtonClean
-	}
-	switch {
-	case len(summary.Failed) > 0:
-		return templateButtonDanger
-	case len(summary.Missing) > 0:
-		return templateButtonWarning
-	default:
-		return templateButtonClean
-	}
-}
 
 // cleanHome turns what os.UserHomeDir or $HOME said into the absolute path
 // TemplatePath joins with. An empty or relative answer is an error; it is
@@ -606,16 +567,6 @@ func (a *App) precheckTemplates(key string) {
 			state.precheck = precheck
 		})
 	}()
-}
-
-// openTemplates shows one machine's modal and starts a precheck, including
-// for a machine that is not connected: the failure lands in the modal
-// instead of leaving it stale. Precheck only reads; it never writes.
-func (a *App) openTemplates(key string) {
-	a.templateModalOn = key
-	a.templateModalOpen = true
-	a.templateState(key).installErr = ""
-	a.precheckTemplates(key)
 }
 
 // installTemplates writes only the missing files, and only after this

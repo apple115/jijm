@@ -21,13 +21,6 @@ func (r chatRow) key() string {
 	return r.item.ID
 }
 
-// chatRows maps the conversation onto list rows. A lone tool call stays a
-// normal row; two or more consecutive ones become a group.
-func chatRows(items []ChatItem) []chatRow {
-	rows, _ := chatRowsAndKeys(items)
-	return rows
-}
-
 // rowItemVisit is a test seam: chatRowsAndKeys reports each item index it
 // looks at, so a test can prove the frame pass reads every item once.
 // Production leaves it nil, which costs one nil check per item.
@@ -217,29 +210,6 @@ func (s *toolRunStatus) add(tool ChatItem) {
 		return
 	}
 	s.running = true
-}
-
-// result is the header glyph's meaning. A failure anywhere wins, then a
-// call still running, then an unknown replayed call, and only a fully
-// successful group reads as success. Looking at every call keeps a failure
-// visible even when a later call is still working.
-func (s toolRunStatus) result() (running, failed, unknown bool) {
-	switch {
-	case s.failed:
-		return false, true, false
-	case s.running:
-		return true, false, false
-	default:
-		return false, false, s.unknown
-	}
-}
-
-func toolGroupStatus(tools []ChatItem) (running, failed, unknown bool) {
-	var s toolRunStatus
-	for _, tool := range tools {
-		s.add(tool)
-	}
-	return s.result()
 }
 
 // chatFoldKeys returns item IDs that can own a transcript fold.

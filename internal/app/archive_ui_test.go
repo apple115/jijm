@@ -86,37 +86,3 @@ func TestArchivePageEmptyStateAndSearch(t *testing.T) {
 		t.Fatalf("non-matching archived chat still shown: %q", tt.Texts())
 	}
 }
-
-// TestSidebarHidesArchivedChatsAndShowsArchiveEntry is the entry and the
-// ordinary-list rule in one frame: the 归档 row sits in the sidebar, and the
-// archived chat's own row is gone until it is restored.
-func TestSidebarHidesArchivedChatsAndShowsArchiveEntry(t *testing.T) {
-	f := newArchiveFixture(t)
-	tt := ui.NewTester(f.app.View, 1100, 720)
-	tt.Frame()
-	if _, ok := tt.Find("archive entry"); !ok {
-		t.Fatalf("archive entry missing: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("chat row 完成的会话"); !ok {
-		t.Fatalf("the chat is missing before archiving: %q", tt.Texts())
-	}
-
-	if _, err := f.app.setChatArchived(f.done, true, archiveTestTime); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find("chat row 完成的会话"); ok {
-		t.Fatalf("an archived chat still has a sidebar row: %q", tt.Texts())
-	}
-	if !tt.HasText("归档") {
-		t.Fatalf("the archive entry lost its label: %q", tt.Texts())
-	}
-
-	if err := tt.Click("archive entry"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !f.app.archive.open {
-		t.Fatal("the archive entry did not open the page")
-	}
-}

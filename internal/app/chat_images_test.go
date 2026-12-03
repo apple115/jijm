@@ -694,20 +694,3 @@ func TestChatImageDecodesAreBounded(t *testing.T) {
 		t.Fatalf("cache entries = %d, want %d", len(a.chatImageCache), total)
 	}
 }
-
-func TestFilesPanelImagePreviewRenders(t *testing.T) {
-	dir := t.TempDir()
-	path := writeTestPNG(t, dir, "shot.png", 40, 30)
-
-	a := New("")
-	a.git.open = true
-	a.inspector.tab = inspectorFiles
-	a.files.req = filesRequest{target: filesTarget{Key: "run:1", Root: dir}, file: path}
-	a.files.data = fetchFiles(context.Background(), &fakeFilesRPC{}, a.files.req)
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	tt.Frame()
-	if _, ok := tt.Find("image preview"); !ok {
-		t.Fatalf("preview missing; labels: %q", tt.Texts())
-	}
-}

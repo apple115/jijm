@@ -1,11 +1,9 @@
 package app
 
 import (
-	"fmt"
 	"math"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -238,87 +236,4 @@ type fontRecordingScreen struct {
 func (s *fontRecordingScreen) SetFont(font terminal.Font) {
 	s.fonts = append(s.fonts, font)
 	s.Terminal.SetFont(font)
-}
-
-func TestFontTerminalKeepsShellAndBothWorkerStreams(t *testing.T) {
-	settingsFile(t)
-	a := New("")
-	a.runs = []Run{{ID: "a", Terminal: "t1"}, {ID: "b", Terminal: "t2"}}
-	a.terminalWorkspace.secondID = "b"
-	var screens []*fontRecordingScreen
-	var conns []*fakeTermConn
-	for i := 0; i < 3; i++ {
-		conn := newFakeTermConn(fmt.Sprintf("test%d", i), 80, 24)
-		term, err := terminal.New(terminal.Options{Conn: conn, Scrollback: 2 << 20})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { term.Close() })
-		screens = append(screens, &fontRecordingScreen{termScreen: termScreen{term}})
-		conns = append(conns, conn)
-		conn.feed(fmt.Sprintf("history-%d 中文\r\n$ ", i))
-	}
-	shellItem := &terminalItem{address: "test0", name: "终端 1", phase: shellLive}
-	shellItem.screen, shellItem.conn = screens[0], conns[0]
-	a.terminals.items = []*terminalItem{shellItem}
-	a.terminals.selected = shellItem
-	a.terminal.screen, a.terminal.conn, a.terminal.phase = screens[1], conns[1], terminalLive
-	a.terminalWorkspace.second.screen, a.terminalWorkspace.second.conn, a.terminalWorkspace.second.phase = screens[2], conns[2], terminalLive
-	for i, screen := range screens {
-		deadline := time.Now().Add(time.Second)
-		for !strings.Contains(string(screen.History()), fmt.Sprintf("history-%d 中文", i)) {
-			if time.Now().After(deadline) {
-				t.Fatal("native emulator did not consume the fake stream")
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.applyTheme(c)
-		ui.Column(c).Fill().Children(func() {
-			ui.Column(c).Height(170).Label("font shell").Children(func() { a.terminalScreenView(c, shellItem, false) })
-			ui.Column(c).Height(170).Children(func() { a.terminalPaneView(c, &a.terminal) })
-			ui.Column(c).Height(170).Children(func() { a.terminalPaneView(c, &a.terminalWorkspace.second) })
-		})
-	}, 800, 600)
-	tt.Frame()
-	r, _ := tt.Find("font shell")
-	tt.Press(r.X+80, r.Y+50)
-	tt.Release(r.X+80, r.Y+50)
-	family := installedTestFont(t, fontTerminal, "Menlo")
-	a.applySettingsFont(fontTerminal, family)
-	tt.Frame()
-	tt.Type("keep-focus")
-	tt.Frame()
-	for i, screen := range screens {
-		if len(screen.fonts) != 2 || screen.fonts[1].Family != family || screen.fonts[1].Size != 13 {
-			t.Fatalf("screen %d font calls=%+v", i, screen.fonts)
-		}
-		if conns[i].isClosed() || !strings.Contains(string(screen.History()), fmt.Sprintf("history-%d 中文", i)) {
-			t.Fatalf("screen %d lost its connection or output", i)
-		}
-	}
-	deadline := time.Now().Add(time.Second)
-	for {
-		conns[0].mu.Lock()
-		written := string(conns[0].written)
-		conns[0].mu.Unlock()
-		if written == "keep-focus" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("font change lost terminal focus/input: %q", written)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if shellItem.screen != screens[0] || a.terminal.screen != screens[1] || a.terminalWorkspace.second.screen != screens[2] {
-		t.Fatal("font change replaced an emulator")
-	}
-	a.applySettingsFont(fontTerminal, "")
-	tt.Frame()
-	for i, screen := range screens {
-		if len(screen.fonts) != 3 || screen.fonts[2].Family != "monospace" || conns[i].isClosed() {
-			t.Fatalf("screen %d default reset=%+v", i, screen.fonts)
-		}
-	}
 }

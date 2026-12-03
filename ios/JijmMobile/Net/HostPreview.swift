@@ -101,6 +101,11 @@ final class HostPreviewSession: @unchecked Sendable {
 }
 
 enum HostPreviewResolver {
+    static func replyUsesTailscaleAddress(host: String, tailscale: Bool?) -> Bool {
+        if tailscale == true { return true }
+        return ConnectionPath.kind(of: host) == .tailscale
+    }
+
     static func open(
         target: HostPreviewTarget,
         client: (any JijmClientProtocol)?
@@ -138,9 +143,19 @@ enum HostPreviewResolver {
         let displayHost = reply.host.isEmpty ? (remoteURL.host(percentEncoded: false) ?? target.host) : reply.host
         let port = reply.port > 0 ? reply.port : Int(target.port)
         let isTailscale = reply.tailscale ?? false
+        let replyUsesTailscale = replyUsesTailscaleAddress(host: displayHost, tailscale: reply.tailscale)
 
         #if JIJM_EMBEDDED_TS
+        let connectionUsesEmbeddedTailscale: Bool
         if case .embeddedTailscale = await client.currentConnectionPath() {
+            connectionUsesEmbeddedTailscale = true
+        } else {
+            connectionUsesEmbeddedTailscale = false
+        }
+        let embeddedTailscaleReady = await MainActor.run {
+            EmbeddedTailscale.shared.mode == .embedded && EmbeddedTailscale.shared.state == .ready
+        }
+        if embeddedTailscaleReady, replyUsesTailscale || connectionUsesEmbeddedTailscale {
             let bridge: EmbeddedTailscalePreviewBridge = try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {

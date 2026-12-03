@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jijm 侧边栏 · 当前基线</title>
+<style>
+  :root{
+    --paper:#F8F6F2;
+    --canvas:#FDFCFA;
+    --hover:#EAE7E1;
+    --selected:#EFECE5;
+    --border:#E4E0D8;
+    --ink:#1F1E1C;
+    --muted:#6E6A63;
+    --tertiary:#ACA9A3;
+    --danger:#7F0019;
+    --jade:#2E9E4F;
+    --mono:"SF Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+    --sidebar-width:284px;
+    --band-height:42px;
+    --row-height:46px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  html{height:100%}
+  body{
+    height:100dvh;
+    overflow:hidden;
+    background:#E8E4DC;
+    color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
+    -webkit-font-smoothing:antialiased;
+    font-synthesis:none;
+  }
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:default}
+  svg{display:block}
+
+  .sidebar{
+    position:relative;
+    display:flex;
+    flex-direction:column;
+    width:var(--sidebar-width);
+    height:100%;
+    background:var(--paper);
+    border-right:.5px solid var(--border);
+    box-shadow:8px 0 32px rgba(31,30,28,.06);
+  }
+
+  /* window band */
+  .band{
+    position:relative;
+    display:flex;
+    align-items:center;
+    gap:6px;
+    height:var(--band-height);
+    flex:none;
+    padding:0 14px 0 84px;
+  }
+  .lights{
+    position:absolute;
+    left:8px;
+    top:14px;
+    display:flex;
+    gap:9px;
+  }
+  .light{width:14px;height:14px;border-radius:50%;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.1)}
+  .light.red{background:#FF5F57}
+  .light.yellow{background:#FEBC2E}
+  .light.green{background:#28C840}
+  .band-icon{
+    display:grid;
+    place-items:center;
+    width:24px;height:24px;
+    border-radius:6px;
+    color:var(--muted);
+    flex:none;
+  }
+  .band-icon:hover{background:var(--hover)}
+  .band-icon svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .band-spacer{flex:1}
+  .circle-btn{
+    display:grid;
+    place-items:center;
+    width:28px;height:28px;
+    border-radius:50%;
+    background:#fff;
+    border:.5px solid var(--border);
+    box-shadow:0 3px 10px rgba(31,30,28,.09);
+    color:var(--ink);
+    flex:none;
+  }
+  .circle-btn:hover{background:var(--paper)}
+  .circle-btn svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+  /* project switcher */
+  .top-controls{flex:none;padding:6px 12px}
+  .switcher{
+    display:flex;
+    align-items:center;
+    gap:2px;
+    height:32px;
+    padding:3px;
+    border-radius:9px;
+    background:var(--hover);
+  }
+  .segment{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    gap:3px;
+    flex:1;
+    min-width:0;
+    height:26px;
+    padding:0 6px;
+    border-radius:7px;
+    border:.5px solid transparent;
+    color:var(--muted);
+    font-size:10.5px;
+    font-weight:400;
+  }
+  .segment .name{
+    min-width:0;
+    overflow:hidden;
+    white-space:nowrap;
+    text-overflow:ellipsis;
+  }
+  .segment .count{
+    flex:none;
+    font-family:var(--mono);
+    font-size:10px;
+    font-weight:400;
+    color:var(--tertiary);
+  }
+  .segment.selected{
+    background:#fff;
+    border-color:var(--border);
+    box-shadow:0 1px 3px rgba(31,30,28,.08);
+    color:var(--ink);
+    font-weight:500;
+  }
+  .segment:not(.selected):hover{background:var(--paper)}
+  .switcher-more{
+    display:grid;
+    place-items:center;
+    width:22px;height:26px;
+    flex:none;
+    border-radius:6px;
+    color:var(--muted);
+    font-size:12px;
+  }
+  .switcher-more:hover{background:var(--paper)}
+
+  /* bot card */
+  .bot-panel{flex:none;padding:4px 10px 2px}
+  .bot-card{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    width:100%;
+    height:56px;
+    padding:0 12px;
+    border-radius:12px;
+    background:#fff;
+    border:.5px solid var(--border);
+    text-align:left;
+  }
+  .bot-card:hover{background:var(--paper)}
+  .bot-avatar{
+    display:grid;
+    place-items:center;
+    width:36px;height:36px;
+    flex:none;
+    border-radius:10px;
+    background:var(--paper);
+    border:.5px solid var(--border);
+  }
+  .bot-avatar svg{width:24px;height:24px;shape-rendering:crispEdges}
+  .bot-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+  .bot-line{display:flex;align-items:center;min-width:0}
+  .bot-line.one{gap:6px}
+  .bot-line.two{gap:4px}
+  .bot-name{
+    font-size:12.5px;
+    font-weight:600;
+    line-height:16px;
+    color:var(--ink);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    flex:0 1 auto;
+    min-width:0;
+  }
+  .bot-state{display:flex;align-items:center;gap:4px;flex:none;color:var(--muted);font-size:10.5px;line-height:13px}
+  .bot-dot{width:6px;height:6px;border-radius:50%;background:var(--jade);flex:none}
+  .bot-summary,.bot-host{
+    font-size:10.5px;
+    line-height:13px;
+    color:var(--tertiary);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    min-width:0;
+  }
+  .bot-host{flex:none}
+  .bot-chevron{flex:none;width:12px;height:12px;color:var(--tertiary)}
+  .bot-chevron svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+  /* conversation list */
+  .scroll{
+    flex:1;
+    min-height:0;
+    overflow-y:auto;
+    overflow-x:hidden;
+    scrollbar-width:none;
+  }
+  .scroll::-webkit-scrollbar{display:none}
+  .pane{
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+    padding:0 10px 8px;
+  }
+  .caption{
+    display:flex;
+    align-items:center;
+    height:22px;
+    margin:10px 0 2px;
+    padding:0 8px;
+    flex:none;
+  }
+  .caption-label{
+    flex:1;
+    font-size:11px;
+    font-weight:600;
+    color:var(--muted);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  .caption-count{flex:none;font-family:var(--mono);font-size:10px;color:var(--tertiary)}
+  .chat-row{
+    display:flex;
+    align-items:center;
+    gap:8px;
+    width:100%;
+    height:var(--row-height);
+    flex:none;
+    padding:7px 8px;
+    border-radius:10px;
+    text-align:left;
+  }
+  .chat-row:hover{background:var(--hover)}
+  .chat-row.selected{background:var(--selected)}
+  .chat-glyph{
+    display:grid;
+    place-items:center;
+    width:16px;height:16px;
+    flex:none;
+    color:var(--muted);
+  }
+  .chat-glyph svg{width:16px;height:16px}
+  .ring{
+    transform-box:view-box;
+    transform-origin:center;
+    animation:spin 1.6s linear infinite;
+  }
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion: reduce){.ring{animation:none}}
+  .chat-text{display:flex;flex-direction:column;gap:1px;flex:1;min-width:0}
+  .chat-line{display:flex;align-items:center;gap:8px;min-width:0}
+  .chat-title{
+    flex:1;
+    min-width:0;
+    font-size:12px;
+    font-weight:600;
+    line-height:15px;
+    color:var(--ink);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  .chat-row.selected .chat-title{font-weight:600}
+  .chat-age{
+    flex:none;
+    font-family:var(--mono);
+    font-size:10px;
+    line-height:15px;
+    color:var(--muted);
+    font-variant-numeric:tabular-nums;
+  }
+  .chat-status{
+    font-size:11px;
+    line-height:14px;
+    color:var(--muted);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    min-width:0;
+  }
+  .chat-status.danger{color:var(--danger)}
+
+  /* footer */
+  .footer{
+    display:flex;
+    align-items:center;
+    gap:8px;
+    height:36px;
+    flex:none;
+    padding:0 14px;
+    border-top:.5px solid var(--border);
+  }
+  .footer-archive{
+    display:flex;
+    align-items:center;
+    padding:2px 4px;
+    border-radius:5px;
+    font-size:11px;
+    color:var(--muted);
+  }
+  .footer-archive:hover{background:var(--hover)}
+  .footer-spacer{flex:1}
+  .footer-settings{
+    display:flex;
+    align-items:center;
+    gap:5px;
+    height:24px;
+    padding:0 6px;
+    border-radius:6px;
+    color:var(--muted);
+    font-size:11px;
+  }
+  .footer-settings:hover{background:var(--hover)}
+  .footer-settings svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  .footer-chord{font-family:var(--mono);font-size:10px;color:var(--tertiary)}
+  .footer-conn{
+    display:grid;
+    place-items:center;
+    width:16px;height:16px;
+    color:var(--muted);
+    border-radius:4px;
+    flex:none;
+  }
+  .footer-conn:hover{background:var(--hover)}
+  .footer-conn svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+
+  /* the mat, outside the app surface */
+  .note{
+    position:fixed;
+    left:calc(var(--sidebar-width) + 32px);
+    top:34px;
+    display:flex;
+    flex-direction:column;
+    gap:3px;
+    color:#6F6A61;
+  }
+  .note b{font-size:13px;font-weight:600;color:#3B3833;letter-spacing:-.01em}
+  .note span{font-size:11.5px;color:#8C877E}
+  @media (max-width:720px){.note{display:none}}
+</style>
+</head>
+<body>
+  <aside class="sidebar" aria-label="jijm 侧边栏">
+
+    <header class="band">
+      <div class="lights" aria-hidden="true">
+        <span class="light red"></span>
+        <span class="light yellow"></span>
+        <span class="light green"></span>
+      </div>
+      <button class="band-icon" type="button" aria-label="隐藏侧边栏" title="隐藏侧边栏">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+      </button>
+      <span class="band-spacer"></span>
+      <button class="circle-btn" type="button" aria-label="搜索" title="搜索（⌘K）">
+        <svg width="13" height="13" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      </button>
+      <button class="circle-btn" type="button" aria-label="新建会话" title="新建会话（⌘N）">
+        <svg width="14" height="14" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+      </button>
+    </header>
+
+    <div class="top-controls">
+      <div class="switcher" role="tablist" aria-label="项目">
+        <button class="segment selected" type="button" role="tab" aria-selected="true">
+          <span class="name">jijm</span><span class="count">16</span>
+        </button>
+        <button class="segment" type="button" role="tab" aria-selected="false">
+          <span class="name">wechat-game</span><span class="count">1</span>
+        </button>
+        <button class="segment" type="button" role="tab" aria-selected="false">
+          <span class="name">ShareCursor</span><span class="count">1</span>
+        </button>
+        <button class="switcher-more" type="button" aria-label="全部项目" title="全部项目">⋯</button>
+      </div>
+    </div>
+
+    <div class="bot-panel">
+      <button class="bot-card" type="button" aria-label="打开 Bot jijm迭代">
+        <span class="bot-avatar">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="7" y="1" width="2" height="2" fill="#7F0019"/>
+            <rect x="7" y="3" width="2" height="1" fill="#6E6A63"/>
+            <rect x="3" y="4" width="10" height="7" rx="1" fill="#1F1E1C"/>
+            <rect x="4" y="5" width="8" height="5" fill="#F8F6F2"/>
+            <rect x="5" y="6" width="2" height="3" fill="#1F1E1C"/>
+            <rect x="9" y="6" width="2" height="3" fill="#1F1E1C"/>
+            <rect x="2" y="7" width="1" height="2" fill="#6E6A63"/>
+            <rect x="13" y="7" width="1" height="2" fill="#6E6A63"/>
+            <rect x="5" y="12" width="6" height="3" fill="#1F1E1C"/>
+            <rect x="6" y="13" width="4" height="1" fill="#EAE7E1"/>
+          </svg>
+        </span>
+        <span class="bot-body">
+          <span class="bot-line one">
+            <span class="bot-name">jijm迭代</span>
+            <span class="bot-state"><span class="bot-dot"></span>空闲</span>
+          </span>
+          <span class="bot-line two">
+            <span class="bot-summary">看板 40 · 4 个异常</span>
+            <span class="bot-host">本机</span>
+          </span>
+        </span>
+        <span class="bot-chevron" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+        </span>
+      </button>
+    </div>
+
+    <div class="scroll">
+      <div class="pane">
+        <div class="caption">
+          <span class="caption-label">最近</span>
+          <span class="caption-count">16</span>
+        </div>
+
+        <button class="chat-row selected" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">新会话</span><span class="chat-age">now</span></span>
+            <span class="chat-status">空闲</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <g class="ring">
+                <circle cx="12" cy="12" r="7.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="31 13.6" transform="rotate(-90 12 12)"/>
+              </g>
+              <circle cx="12" cy="12" r="1.7" fill="currentColor"/>
+            </svg>
+          </span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">用户同意提交代码</span><span class="chat-age">5m</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">Commit changes the user has already applied</span><span class="chat-age">8m</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">新会话</span><span class="chat-age">9m</span></span>
+            <span class="chat-status">空闲</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <g class="ring">
+                <circle cx="12" cy="12" r="7.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="31 13.6" transform="rotate(-90 12 12)"/>
+              </g>
+              <circle cx="12" cy="12" r="1.7" fill="currentColor"/>
+            </svg>
+          </span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">尊重 .gitattributes，折叠 diff 中不需要的内容</span><span class="chat-age">13m</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">新会话</span><span class="chat-age">26m</span></span>
+            <span class="chat-status">空闲</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">iOS 切后台返回后页面刷新与连接断开问题</span><span class="chat-age">7h</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">清理 jijm 无用或已完成的分支与 worktree</span><span class="chat-age">8h</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">iOS端Tailscale连不上macOS</span><span class="chat-age">8h</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">更新 iOS 到最新 master 并重装 iPhone 12（续 cba3d88b）</span><span class="chat-age">9h</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">macOS界面优化分支链接查找</span><span class="chat-age">9h</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">iOS连接Mac与远程Host的判断逻辑</span><span class="chat-age">10h</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">用最新 master 重编 iOS Release 并装到 iPhone 12</span><span class="chat-age">10h</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">提交 master 主工作树里积压的未提交改动</span><span class="chat-age">10h</span></span>
+            <span class="chat-status">完成</span>
+          </span>
+        </button>
+
+        <button class="chat-row" type="button">
+          <span class="chat-glyph" aria-hidden="true"></span>
+          <span class="chat-text">
+            <span class="chat-line"><span class="chat-title">出 macOS 新版本 preview.23（master HEAD 装机 + dmg）</span><span class="chat-age">12h</span></span>
+            <span class="chat-status danger">异常：Claude 守护进程已退出</span>
+          </span>
+        </button>
+
+      </div>
+    </div>
+
+    <footer class="footer">
+      <button class="footer-archive" type="button" aria-label="归档">归档</button>
+      <span class="footer-spacer"></span>
+      <button class="footer-settings" type="button" aria-label="设置">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span>设置</span>
+        <span class="footer-chord">⌘,</span>
+      </button>
+      <button class="footer-conn" type="button" aria-label="hc 连接状态" title="hc 已连接">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8a2 2 0 0 1 2 2v2.4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V10a2 2 0 0 1 2-2z"/><path d="M9.6 8V4.8M14.4 8V4.8"/></svg>
+      </button>
+    </footer>
+
+  </aside>
+
+  <div class="note">
+    <b>jijm · macOS 侧边栏</b>
+    <span>当前基线 · 284 DIP · 2026-11-29</span>
+  </div>
+</body>
+</html>

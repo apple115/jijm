@@ -92,3 +92,12 @@ func TestBotSceneIsolatesActiveChatsAndListsPeerBots(t *testing.T) {
 		t.Fatalf("scene leaked other bot or unowned chats into Active chats:\n%s", scene)
 	}
 }
+
+func TestBotPromptDocumentsPhoneNotify(t *testing.T) {
+	prompt := BotPrompt(BotPromptParts{})
+	for _, want := range []string{"- notify: args", "Bark", "never for routine progress"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt does not contain %q", want)
+		}
+	}
+}

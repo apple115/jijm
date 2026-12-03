@@ -61,6 +61,7 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 	}
 	out := remote.ChatItem{
 		ID:              id,
+		ReplyTo:         item.ReplyTo,
 		Kind:            string(item.Kind),
 		Text:            TruncateUTF8(item.Text, chatTextLimit),
 		RunID:           item.RunID,

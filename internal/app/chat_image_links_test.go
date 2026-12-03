@@ -12,8 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"jijm/internal/remote"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // A paragraph containing only a link has the same plain text label as its
@@ -89,19 +90,6 @@ func TestMarkdownImageLinkOpensLargePNG(t *testing.T) {
 	tt.Frame()
 	if !a.imagePreview.open || a.imagePreview.src == nil {
 		t.Fatal("large PNG did not open")
-	}
-}
-
-func TestMarkdownNonImageLinksKeepDefaultBehavior(t *testing.T) {
-	_, tt, _ := imageLinkTester(t, t.TempDir(), "[网页](https://example.com/a.png) [邮件](mailto:test@example.com) [文件](notes.txt) [脚本](javascript:alert) [远程文件](file://other/a.png)")
-	for _, label := range []string{"网页", "邮件", "文件", "脚本", "远程文件"} {
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got := tt.OpenedURLs()
-	if len(got) != 2 || got[0] != "https://example.com/a.png" || got[1] != "mailto:test@example.com" {
-		t.Fatalf("opened URLs = %v", got)
 	}
 }
 
@@ -510,7 +498,6 @@ func TestSplitChatMarkdownSegments(t *testing.T) {
 
 func TestAssistantTableUsesFullChatWidthWhileProseStaysCapped(t *testing.T) {
 	a := New("")
-	a.workbenchShell = true
 	a.sidebarCollapsed = true
 	prose := strings.Repeat("这是一段足够长的正文说明，用来验证普通段落依然保持在舒适的阅读宽度之内不会整行铺满大屏幕。", 6)
 	tail := strings.Repeat("这是表格后面的补充正文，同样应该保持在标准阅读栏宽度内折行显示。", 5)
@@ -558,7 +545,6 @@ func TestAssistantTableUsesFullChatWidthWhileProseStaysCapped(t *testing.T) {
 
 func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
 	a := New("")
-	a.workbenchShell = true
 	a.sidebarCollapsed = true
 	a.diagrams.pagePath = "mermaid.html"
 	var panes []*fakeDiagramPane
@@ -604,7 +590,6 @@ func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
 
 func TestAssistantTableStreamingTransitionsCleanly(t *testing.T) {
 	a := New("")
-	a.workbenchShell = true
 	a.sidebarCollapsed = true
 	chat := a.active()
 	chat.stream = &chatStream{live: map[string]bool{"as:stream": true}}

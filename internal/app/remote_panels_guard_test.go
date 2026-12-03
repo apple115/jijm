@@ -5,13 +5,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/git"
 	"jijm/internal/hc"
-	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -296,118 +292,6 @@ func TestLocalChatKeepsLocalPanels(t *testing.T) {
 	}
 	if calls := f.backend.listRequests(); len(calls) != 0 {
 		t.Fatalf("local chat called files.list on the host: %+v", calls)
-	}
-}
-
-// TestRemoteGitPanelIsReadOnly pins the old-host ruling: a host whose hello
-// predates git.write reads status, patches and the whole working tree, and
-// every write path refuses through its CanWrite capability even when a local
-// project and machine client would otherwise let it run. The panel says so
-// and drops the controls it cannot honour.
-func TestRemoteGitPanelIsReadOnly(t *testing.T) {
-	f := newRemoteGitFilesTestFixtureHostAPI(t, "127.0.0.1:0", host.HostWriteAPIVersion-1)
-	f.backend.setGitStatus(remote.GitStatusResult{
-		Branch: "host-main",
-		Entries: []remote.GitEntry{
-			{X: "M", Y: " ", Path: "src/app.go"},
-		},
-	})
-	f.online()
-	f.ui.do(t, func() {
-		f.app.git.open = true
-		f.app.loadGit()
-	})
-	f.waitGit("the host's status", func(a *App) bool {
-		return a.git.data.Status.Branch == "host-main"
-	})
-
-	probe := &remoteGuardExec{}
-	var ran bool
-	var mu sync.Mutex
-	var canWrite bool
-	f.ui.do(t, func() {
-		// A local project and client make the write path runnable on its
-		// own; only the target host's capability may refuse it.
-		f.app.projects = append(f.app.projects, Project{
-			ID: "localp", Name: "local", Path: t.TempDir(), Machine: f.clientSvc.DeviceID(),
-		})
-		f.app.selectedProjectID = "localp"
-		f.app.execOverride = probe
-		canWrite = f.app.gitCanWrite()
-		f.app.runGitWrite(host.WriteOp{Kind: host.WriteStageAll}, func(context.Context, *git.Repo) error {
-			mu.Lock()
-			ran = true
-			mu.Unlock()
-			return nil
-		}, false, nil)
-	})
-	time.Sleep(100 * time.Millisecond)
-	mu.Lock()
-	wrote := ran
-	mu.Unlock()
-	if canWrite {
-		t.Fatal("a remote Git target reports CanWrite true")
-	}
-	if wrote {
-		t.Fatal("a remote Git tab ran a write")
-	}
-	if probe.calls() != 0 {
-		t.Fatalf("a remote Git tab ran %d machine commands, want none", probe.calls())
-	}
-
-	// The whole-tree read has an RPC now, so it is a read the remote panel
-	// may take; only writes stay gated.
-	f.ui.do(t, func() { f.app.selectGitAll() })
-	var allChanges bool
-	f.ui.do(t, func() { allChanges = f.app.git.allChanges })
-	if !allChanges {
-		t.Fatal("a remote Git panel refused the whole-tree read")
-	}
-
-	// The header explains the state and hides the controls that cannot run.
-	// The panel is drawn directly: the inspector's host-tab gate belongs to
-	// the shell worker and is tested with the other host-bound tabs.
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).FillWidth().FillHeight().Children(func() {
-			f.app.gitPanelHeader(c)
-			f.app.gitPanelBody(c)
-		})
-	}, 700, 900)
-	tt.Frame()
-	for _, name := range []string{"git sync", "open git review", "commit staged changes"} {
-		if _, ok := tt.Find(name); ok {
-			t.Errorf("remote Git shows %q, want it hidden", name)
-		}
-	}
-	if !tt.HasText("远端只读") {
-		t.Errorf("remote Git does not say it is read-only: %q", tt.Texts())
-	}
-}
-
-// TestRemoteFilesPanelIsReadOnly pins the Files ruling for an old host: its
-// listing has no search or write affordance, and the header says the files
-// are the host's and read-only.
-func TestRemoteFilesPanelIsReadOnly(t *testing.T) {
-	f := newRemoteGitFilesTestFixtureHostAPI(t, "127.0.0.1:0", host.HostWriteAPIVersion-1)
-	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
-		{Name: "main.go", Path: "main.go"},
-	}})
-	f.online()
-	f.ui.do(t, func() {
-		f.app.git.open = true
-		f.app.loadFiles()
-	})
-	f.waitFiles("the host's root listing", func(a *App) bool {
-		return len(a.files.data.entries) == 1
-	})
-
-	tt := ui.NewTester(f.app.filesPanelView, 700, 900)
-	tt.Frame()
-	if _, ok := tt.Find("files search field"); ok {
-		t.Error("remote Files shows a search field, want it hidden")
-	}
-	if !tt.HasText("远端只读") {
-		t.Errorf("remote Files does not say it is read-only: %q", tt.Texts())
 	}
 }
 

@@ -34,6 +34,12 @@ func randomChatItems(seed int64, n int) []ChatItem {
 	return items
 }
 
+// chatRows is the rows-only form tests assert against.
+func chatRows(items []ChatItem) []chatRow {
+	rows, _ := chatRowsAndKeys(items)
+	return rows
+}
+
 func TestChatRowsAndKeysMatchChatRowKey(t *testing.T) {
 	items := randomChatItems(7, 2000)
 	rows, keys := chatRowsAndKeys(items)
@@ -79,101 +85,6 @@ func TestChatRowsAndKeysReadsEachItemOnce(t *testing.T) {
 			t.Fatalf("visit %d read item %d", i, got)
 		}
 	}
-}
-
-// TestChatListKeysStayWithRowsAcrossInteraction drives the real list and
-// checks that each row keeps its key as the person chooses a row, opens
-// and closes a folded group, a tool finishes, and the list scrolls.
-func TestChatListKeysStayWithRowsAcrossInteraction(t *testing.T) {
-	a := New("")
-	const messages = 60
-	for i := 0; i < messages; i++ {
-		kind := ChatUser
-		if i%2 == 1 {
-			kind = ChatAssistant
-		}
-		a.chat = append(a.chat, ChatItem{
-			ID:   fmt.Sprintf("msg:%d", i),
-			Kind: kind,
-			Text: fmt.Sprintf("message %d", i),
-		})
-	}
-	a.chat = append(a.chat,
-		toolItem("tool:a", "git status", true, true),
-		toolItem("tool:b", "go test ./...", true, true),
-		ChatItem{ID: "msg:done", Kind: ChatAssistant, Text: "done"},
-	)
-
-	tt := ui.NewTester(a.View, 1100, 720)
-	tt.Frame()
-
-	_, stable := chatRowsAndKeys(a.chat)
-	for i := range stable {
-		if got := chatRowKey(a.chat, i); got != stable[i] {
-			t.Fatalf("key %d = %q, reference %q", i, stable[i], got)
-		}
-	}
-	check := func(step string) {
-		t.Helper()
-		for i, want := range stable {
-			got, ok := a.chatList.Key(i).(string)
-			if !ok {
-				t.Fatalf("%s: key %d has type %T", step, i, a.chatList.Key(i))
-			}
-			if got != want {
-				t.Fatalf("%s: key %d = %q, want %q", step, i, got, want)
-			}
-		}
-	}
-	check("first frame")
-
-	// Choosing a row follows its key rather than staying at an index.
-	sel := -1
-	a.chatList.Selected = &sel
-	tt.Frame()
-	// Click the row's empty right side, just past the selectable turn text
-	// and before the timestamp. A click on the text would start a selection
-	// instead of choosing the row.
-	r, ok := tt.Find("message 59")
-	if !ok {
-		t.Fatal("message 59 is not shown")
-	}
-	tt.ClickAt(r.X+r.W+8, r.Y+r.H/2)
-	tt.Frame()
-	if sel < 0 {
-		t.Fatalf("click did not choose a row: %d", sel)
-	}
-	check("row choice")
-
-	// Opening and closing a folded group redraws its row, not its identity.
-	group := "tool group go test ./... · 2 步"
-	if err := tt.Click(group); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !a.toolGroups["tool:a"] {
-		t.Fatalf("group did not open: %+v", a.toolGroups)
-	}
-	check("group open")
-	if err := tt.Click(group); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.toolGroups["tool:a"] {
-		t.Fatalf("group did not close: %+v", a.toolGroups)
-	}
-	check("group closed")
-
-	// A tool finishing changes the header glyph, not the row's key.
-	a.chat[messages].ToolDone = false
-	a.chat[messages].ToolOK = false
-	tt.Frame()
-	check("group running")
-
-	// Scrolling asks for the keys of other rows; they stay the same.
-	tt.Scroll(650, 400, 0, -600)
-	tt.Frame()
-	check("scrolled")
 }
 
 func toolItem(id, cmd string, done, ok bool) ChatItem {
@@ -364,61 +275,6 @@ func TestToolFoldFootersCollapseEachKind(t *testing.T) {
 			t.Fatalf("footer did not close the failure card: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
 		}
 	})
-}
-
-func TestToolGroupHeaderShowsWorkWhileCollapsed(t *testing.T) {
-	running, failed, unknown := toolGroupStatus([]ChatItem{
-		toolItem("tool:1", "ls", true, true),
-		toolItem("tool:2", "go test ./...", false, false),
-	})
-	if !running || failed || unknown {
-		t.Fatalf("a group whose last call runs should be running, failed=%v unknown=%v", failed, unknown)
-	}
-	running, failed, unknown = toolGroupStatus([]ChatItem{
-		toolItem("tool:1", "ls", true, true),
-		toolItem("tool:2", "go test ./...", true, false),
-	})
-	if running || !failed || unknown {
-		t.Fatalf("a group whose last call failed should be failed, running=%v unknown=%v", running, unknown)
-	}
-
-	// A failure anywhere wins, even when a later call is still running.
-	running, failed, unknown = toolGroupStatus([]ChatItem{
-		toolItem("tool:1", "ls", true, false),
-		toolItem("tool:2", "go test ./...", false, false),
-	})
-	if running || !failed || unknown {
-		t.Fatalf("an earlier failure must win: running=%v failed=%v unknown=%v", running, failed, unknown)
-	}
-
-	// A replayed call without a result is unknown, not running.
-	replayed := toolItem("hist:tool:u:0", "ls", false, false)
-	replayed.ToolUnknown = true
-	running, failed, unknown = toolGroupStatus([]ChatItem{
-		toolItem("tool:1", "git status", true, true),
-		replayed,
-	})
-	if running || failed || !unknown {
-		t.Fatalf("a replayed unfinished call must be unknown: running=%v failed=%v unknown=%v", running, failed, unknown)
-	}
-
-	running, failed, unknown = toolGroupStatus([]ChatItem{
-		toolItem("tool:1", "ls", true, true),
-		toolItem("tool:2", "pwd", true, true),
-	})
-	if running || failed || unknown {
-		t.Fatalf("a fully successful group is success: running=%v failed=%v unknown=%v", running, failed, unknown)
-	}
-
-	a := New("")
-	a.chat = []ChatItem{
-		toolItem("tool:1", "ls", true, true),
-		toolItem("tool:2", "go test ./...", false, false),
-	}
-	tt := ui.NewTester(a.View, 1100, 720)
-	if tt.HasText("git status") {
-		t.Fatalf("running group should still start collapsed: %q", tt.Texts())
-	}
 }
 
 func TestToolGroupOpenStateSurvivesChatSwitchAndReplay(t *testing.T) {

@@ -3,7 +3,6 @@ package app
 import (
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"jijm/internal/host"
 )
 
@@ -69,32 +68,6 @@ func TestProjectChatSwitchDirtyFilesReturnCancelsOldDestination(t *testing.T) {
 	a.applyFilesSave(doc, host.FilesSaveResult{Revision: "a-saved"}, nil)
 	if a.files.req.target != target || a.files.workspace.document.path != doc.path {
 		t.Fatalf("saving A navigated to abandoned B: request=%+v document=%+v", a.files.req, a.files.workspace.document)
-	}
-}
-
-func TestProjectChatSwitchDirtyFilesCancelKeepsOriginalTarget(t *testing.T) {
-	a, _, _, _ := projectSwitchFixture(t)
-	a.runCtx = nil
-	a.git.open, a.inspector.tab = true, inspectorFiles
-	target := filesTarget{Key: "project:project-a", On: "machine-a", Root: a.projects[0].Path}
-	doc := filesDocument{target: target, path: target.Root + "/draft.go", original: "original A", text: "unsaved A", revision: "a-revision"}
-	a.files.req = filesRequest{target: target, file: doc.path}
-	a.files.data = filesData{file: doc.path, text: doc.original, revision: doc.revision}
-	a.files.workspace.document = doc
-	a.selectProject("project-b")
-	tt := ui.NewTester(a.View, 1400, 800)
-	if !tt.HasText("B") || !tt.HasText("machine-a") || !tt.HasText("draft.go") {
-		t.Fatal("current project or retained document source is not identifiable")
-	}
-	if err := tt.Click("cancel file navigation"); err != nil {
-		t.Fatal(err)
-	}
-	if a.files.workspace.next != nil || a.files.workspace.document != doc || a.files.req.target != target {
-		t.Fatal("cancel changed the retained draft's machine/path")
-	}
-	a.applyFilesSave(doc, host.FilesSaveResult{Revision: "saved-a"}, nil)
-	if a.files.req.target != target || a.files.workspace.document.path != doc.path {
-		t.Fatal("saving after cancel replaced A's document with B")
 	}
 }
 

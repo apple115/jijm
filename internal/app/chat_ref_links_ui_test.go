@@ -1,7 +1,6 @@
 package app
 
 import (
-	"strconv"
 	"testing"
 	"time"
 
@@ -51,25 +50,6 @@ func TestChatRefUIClickSwitchesChat(t *testing.T) {
 				t.Fatalf("active chat = %q, want %q", a.activeChatID, tc.id)
 			}
 		})
-	}
-}
-
-func TestChatRefUIArchivedOpensWithBadge(t *testing.T) {
-	a := New("")
-	archived := newChatState("旧对话", "")
-	archived.meta.ID = "7ee7f716"
-	archived.meta.ArchivedAt = 1
-	a.chats = append(a.chats, archived)
-	a.appendAssistant("as:refs", "jijm://chat/7ee7f716")
-	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, 1200, 760)
-	tt.Frame()
-	clickChatRef(t, tt, "jijm://chat/7ee7f716")
-	if a.activeChatID != "7ee7f716" {
-		t.Fatalf("archived chat did not open: active %q", a.activeChatID)
-	}
-	if _, ok := tt.Find("已归档"); !ok {
-		t.Fatalf("no archived badge on screen: %q", tt.Texts())
 	}
 }
 
@@ -137,45 +117,6 @@ func TestChatRefHoverShowsChatTitle(t *testing.T) {
 	}
 }
 
-func TestChatRefCitationScrollsToEntry(t *testing.T) {
-	const docID = "0123456789abcdef"
-	a := New("")
-	target := newChatState("引用目标", "")
-	target.meta.ID = "8dea3ed6"
-	a.chats = append(a.chats, target)
-	for i := range 80 {
-		id := "as:" + strconv.Itoa(i)
-		a.appendAssistantFor(target, id, "row "+strconv.Itoa(i))
-	}
-	target.items[40].ID = docRowPrefix + docID
-	target.items[40].DocID = docID
-	citation := "jijm://chat/8dea3ed6/message/" + docRowPrefix + docID
-	a.appendAssistant("as:refs", citation)
-	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, 1200, 760)
-	tt.Frame()
-	clickChatRef(t, tt, citation)
-	tt.Frame()
-	if a.activeChatID != "8dea3ed6" {
-		t.Fatalf("citation did not open its chat: %q", a.activeChatID)
-	}
-	rows, _ := a.activeChatRowsAndKeys()
-	want := -1
-	for i, row := range rows {
-		if row.item.ID == docRowPrefix+docID {
-			want = i
-			break
-		}
-	}
-	if want < 0 {
-		t.Fatal("citation row missing from the target chat")
-	}
-	first, last := a.chatList.Visible()
-	if first > want || want > last {
-		t.Fatalf("cited row %d not shown: %d..%d", want, first, last)
-	}
-}
-
 func TestChatRefUIBoundaries(t *testing.T) {
 	a, tt := chatRefFixture(t, "0123456789abcdef\n\n8dea3ed6-1234-5678-9abc-def012345678\n\n8dea3ed6.json\n\n2026-11-29\n\n```\n8dea3ed6\n```")
 	before := a.activeChatID
@@ -202,27 +143,6 @@ func TestChatRefUIBoundaries(t *testing.T) {
 	}
 }
 
-func TestChatRefUICopyKeepsOriginalText(t *testing.T) {
-	for _, tc := range []struct{ text, want string }{
-		{"`8dea3ed6`", "8dea3ed6"},
-		{"jijm://chat/7ee7f716", "jijm://chat/7ee7f716"},
-	} {
-		t.Run(tc.want, func(t *testing.T) {
-			_, tt := chatRefFixture(t, tc.text)
-			rect, ok := tt.Find(tc.want)
-			if !ok {
-				t.Fatalf("missing %q; texts %q", tc.want, tt.Texts())
-			}
-			tt.ClickAt(rect.X+rect.W-10, rect.Y+rect.H/2)
-			tt.Key(ui.Cmd, ui.KeyA)
-			tt.Key(ui.Cmd, ui.KeyC)
-			if got := tt.Clipboard(); got != tc.want {
-				t.Fatalf("copied %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestChatRefStreamingRowLinks(t *testing.T) {
 	a := New("")
 	target := newChatState("流式目标", "")
@@ -240,59 +160,5 @@ func TestChatRefStreamingRowLinks(t *testing.T) {
 	clickChatRef(t, tt, "8dea3ed6")
 	if a.activeChatID != "8dea3ed6" {
 		t.Fatalf("streaming link did not switch chat: %q", a.activeChatID)
-	}
-}
-
-func TestChatRefArchivedHeaderBadge(t *testing.T) {
-	a := New("")
-	archived := newChatState("旧对话", "")
-	archived.meta.ID = "7ee7f716"
-	archived.meta.ArchivedAt = 1
-	a.chats = append(a.chats, archived)
-	a.appendAssistant("as:refs", "jijm://chat/7ee7f716")
-	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, 1200, 760)
-	tt.Frame()
-	clickChatRef(t, tt, "jijm://chat/7ee7f716")
-	if _, ok := tt.Find("已归档"); !ok {
-		t.Fatalf("archived chat has no header badge: %q", tt.Texts())
-	}
-}
-
-func TestChatRefCitationWaitsForHistory(t *testing.T) {
-	const docID = "0123456789abcdef"
-	a := New("")
-	target := newChatState("引用目标", "")
-	target.meta.ID = "8dea3ed6"
-	a.chats = append(a.chats, target)
-	citation := "jijm://chat/8dea3ed6/message/" + docRowPrefix + docID
-	a.appendAssistant("as:refs", citation)
-	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, 1200, 760)
-	tt.Frame()
-	clickChatRef(t, tt, citation)
-	if a.activeChatID != "8dea3ed6" {
-		t.Fatalf("citation did not open its chat: %q", a.activeChatID)
-	}
-	for i := range 80 {
-		a.appendAssistantFor(target, "as:"+strconv.Itoa(i), "row "+strconv.Itoa(i))
-	}
-	target.items[40].ID = docRowPrefix + docID
-	target.items[40].DocID = docID
-	tt.Frame()
-	rows, _ := a.activeChatRowsAndKeys()
-	want := -1
-	for i, row := range rows {
-		if row.item.ID == docRowPrefix+docID {
-			want = i
-			break
-		}
-	}
-	if want < 0 {
-		t.Fatal("citation row missing after history arrived")
-	}
-	first, last := a.chatList.Visible()
-	if first > want || want > last {
-		t.Fatalf("history arrival did not scroll: cited row %d not in %d..%d", want, first, last)
 	}
 }

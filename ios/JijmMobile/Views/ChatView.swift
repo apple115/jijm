@@ -195,7 +195,12 @@ struct ChatView: View {
                     }
                     .onScrollPhaseChange { _, phase in
                         switch phase {
-                        case .interacting, .decelerating:
+                        case .interacting:
+                            scrollMetrics.userPaused = true
+                            if model.isChatUnread(chatID) {
+                                Task { await model.markChatRead(chatID) }
+                            }
+                        case .decelerating:
                             scrollMetrics.userPaused = true
                         case .idle:
                             if scrollMetrics.distanceFromBottom < 4 {
@@ -205,6 +210,13 @@ struct ChatView: View {
                             break
                         }
                     }
+                    .simultaneousGesture(
+                        TapGesture().onEnded {
+                            if model.isChatUnread(chatID) {
+                                Task { await model.markChatRead(chatID) }
+                            }
+                        }
+                    )
                     .overlay {
                         if rows.isEmpty && isLoadingThread {
                             VStack(spacing: 10) {
@@ -415,7 +427,12 @@ struct ChatView: View {
             Task { await addPickedPhotos(picked) }
         }
         .onChange(of: composerFocused) { _, focused in
-            if focused { closePhotoCard() }
+            if focused {
+                closePhotoCard()
+                if model.isChatUnread(chatID) {
+                    Task { await model.markChatRead(chatID) }
+                }
+            }
         }
         .onChange(of: showSettingsSheet || showStopConfirm || showClearRetainedAlert) { _, shown in
             if shown { dictation.cancel() }
@@ -433,7 +450,7 @@ struct ChatView: View {
                 .jijmNoticeBanner()
         }
         .task {
-            await model.openChat(chatID)
+            await model.openChat(chatID, markRead: closesChatOnDisappear)
         }
         .onDisappear {
             guard closesChatOnDisappear else { return }
@@ -1248,6 +1265,10 @@ struct ChatView: View {
                 }
                 .foregroundStyle(Theme.text)
                 .animation(.snappy(duration: 0.24), value: photoCardHeight > 0)
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.3)
+                        .onEnded { _ in closePhotoCard() }
+                )
                 .accessibilityIdentifier("chat.composer.attach")
                 .accessibilityLabel("照片与更多")
 
@@ -1302,7 +1323,8 @@ struct ChatView: View {
                 preparingIDs: preparingPhotoIDs,
                 canAddMore: canAttach,
                 onTapItem: togglePhotoItem,
-                onOpenAll: { showPhotoPicker = true }
+                onOpenAll: { showPhotoPicker = true },
+                onClose: { photoLibrary.deactivate() }
             )
         }
         .padding(.top, 5)
@@ -1394,13 +1416,14 @@ struct ChatView: View {
         guard !dictation.isActive else { return }
         composerFocused = false
         KeyboardDismiss.resign()
-        Task { await photoLibrary.loadIfNeeded() }
+        Task { await photoLibrary.activate() }
         withAnimation(.snappy(duration: 0.3)) {
             photoCardHeight = ComposerPhotoCardGeometry(bottomInset: photoBottomInset).compactHeight
         }
     }
 
     private func closePhotoCard() {
+        photoLibrary.deactivate()
         guard photoCardHeight > 0 else { return }
         withAnimation(.snappy(duration: 0.3)) {
             photoCardHeight = 0

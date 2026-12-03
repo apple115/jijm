@@ -450,44 +450,6 @@ func TestRemoteChatSendWritesUserItemWithoutSidecar(t *testing.T) {
 	}
 }
 
-func TestSidebarRemoteHostLabel(t *testing.T) {
-	const (
-		localID = "bbbbbbbbbbbbbbbb"
-		vpsID   = "cccccccccccccccc"
-	)
-	remote := &chatState{meta: Chat{ID: "abcdef31", Title: "deploy", HostID: vpsID, Host: "VPS"}}
-	states := []RemoteHostState{{HostID: vpsID, Name: "VPS", Connected: true}}
-
-	if label, tip, offline := sidebarChatHostLabel(remote, "2h", localID, states); label != "VPS · 2h" ||
-		tip != "VPS · 在线" || offline {
-		t.Fatalf("online label = %q tip = %q offline %v", label, tip, offline)
-	}
-
-	states[0].Connected = false
-	if label, tip, offline := sidebarChatHostLabel(remote, "2h", localID, states); label != "VPS · 2h" ||
-		tip != "VPS · 离线" || !offline {
-		t.Fatalf("offline label = %q tip = %q offline %v", label, tip, offline)
-	}
-
-	// A chat whose pairing row is gone (or never synced) still names the
-	// host and reads offline rather than pretending it is healthy.
-	bare := &chatState{meta: Chat{ID: "abcdef32", Title: "gone", HostID: vpsID}}
-	if label, tip, offline := sidebarChatHostLabel(bare, "", localID, nil); label != vpsID ||
-		tip != vpsID+" · 离线" || !offline {
-		t.Fatalf("unpaired label = %q tip = %q offline %v", label, tip, offline)
-	}
-
-	// A local chat keeps today's look: no host label at all.
-	legacy := &chatState{meta: Chat{ID: "abcdef33", Title: "local"}}
-	if label, tip, _ := sidebarChatHostLabel(legacy, "2h", localID, states); label != "" || tip != "" {
-		t.Fatalf("local label = %q tip = %q", label, tip)
-	}
-	device := &chatState{meta: Chat{ID: "abcdef34", Title: "device", HostID: localID}}
-	if label, tip, _ := sidebarChatHostLabel(device, "2h", localID, states); label != "" || tip != "" {
-		t.Fatalf("device label = %q tip = %q", label, tip)
-	}
-}
-
 func TestInspectorDeclinesHostTabsForRemoteChat(t *testing.T) {
 	const localID = "bbbbbbbbbbbbbbbb"
 	remote := &chatState{meta: Chat{ID: "abcdef41", HostID: remoteHostTestID, Host: "VPS"}}

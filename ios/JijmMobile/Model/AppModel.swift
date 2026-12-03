@@ -400,9 +400,9 @@ final class AppModel {
     /// A failed batch makes that chat's version unsafe to advertise until a
     /// full snapshot succeeds; a relaunch then asks for the whole thread.
     @ObservationIgnored private var versionBlockedChats: Set<String> = []
+    @ObservationIgnored private var markReadInFlight: [String: Int] = [:]
 
     private static let threadPublishInterval: TimeInterval = 1.0 / 30.0
-    private static let unreadChatsKey = "jijm.unreadChats"
 
     static let chatImageLimit = 32
 
@@ -434,7 +434,6 @@ final class AppModel {
         self.calendar = calendar
         self.defaults = defaults
         self.mutedChatIDs = Set(defaults.stringArray(forKey: "jijm.mutedChats") ?? [])
-        self.unreadChatIDs = Set(defaults.stringArray(forKey: Self.unreadChatsKey) ?? [])
         // Tests and previews pass a client, pool or document store; only the
         // production initializer opts into the shared version cache. That
         // keeps parallel test cases from reading each other's file.
@@ -1053,6 +1052,7 @@ final class AppModel {
                     day: dayGroup(for: updated),
                     needsApproval: live?.needsApproval ?? false,
                     needsAnswer: live?.needsAnswer ?? false,
+                    unread: live?.unread ?? false,
                     runID: live?.runID,
                     projectID: chat.projectId,
                     role: chat.role ?? "",
@@ -1167,7 +1167,7 @@ final class AppModel {
         if let current = currentChatID, !live.contains(current) {
             currentChatID = nil
         }
-        pruneUnreadChats(dropped: dropped)
+        syncUnreadChatIDs()
         applyHostStatesToChats()
     }
 
@@ -1490,6 +1490,7 @@ final class AppModel {
                 day: dayGroup(for: updated),
                 needsApproval: dto.needsApproval ?? false,
                 needsAnswer: dto.needsAnswer ?? false,
+                unread: (markReadInFlight[dto.id, default: 0] > 0) ? false : (dto.unread ?? false),
                 runID: dto.runIDs?.first,
                 projectID: dto.projectID ?? "",
                 role: (dto.role ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
@@ -1501,7 +1502,6 @@ final class AppModel {
                 hostOnline: host.online
             )
         }
-        let previousByID = Dictionary(uniqueKeysWithValues: chats.map { ($0.id, $0) })
         notifyNewAttention(mapped)
         if pool != nil {
             // Each host owns its rows; merge so one host's list cannot erase
@@ -1524,7 +1524,7 @@ final class AppModel {
             }
             chats = (mapped + missing).sorted { $0.updatedMS > $1.updatedMS }
         }
-        updateUnreadChats(mapped: mapped, previousByID: previousByID)
+        syncUnreadChatIDs()
         for summary in mapped where !summary.preview.isEmpty {
             previewCache[summary.id] = summary.preview
         }
@@ -2714,9 +2714,7 @@ final class AppModel {
     /// notification while the person is not already looking at the app.
     func setAppActive(_ active: Bool) {
         appIsActive = active
-        if active {
-            clearVisibleChatUnread()
-        } else {
+        if !active {
             Task { [weak self] in
                 await self?.flushPendingWrites()
             }
@@ -2943,7 +2941,7 @@ final class AppModel {
             return false
         }
         if currentChatID == id { currentChatID = nil }
-        clearChatUnread(id)
+        clearLocalChatUnread(id)
         applyWorkspaceProjection()
         if let cleared {
             recordRecentOperation(
@@ -2981,7 +2979,7 @@ final class AppModel {
         do {
             try docs.updateChatPresentation(id: id, archivedAt: stamp)
             chats[index].archivedAt = stamp
-            if archived { clearChatUnread(id) }
+            if archived { clearLocalChatUnread(id) }
             if isChatHostReady(id) { triggerDocSync(forChat: id, docIDs: [LocalDocs.syncWorkspaceDocID]) }
         } catch {
             setNotice("无法更新归档状态")
@@ -2992,73 +2990,42 @@ final class AppModel {
         unreadChatIDs.contains(id)
     }
 
-    private func setChatUnread(_ id: String, unread: Bool) {
-        guard !id.isEmpty, unreadChatIDs.contains(id) != unread else { return }
-        if unread {
-            unreadChatIDs.insert(id)
-        } else {
+    private func syncUnreadChatIDs() {
+        let next = Set(chats.compactMap { chat -> String? in
+            guard chat.unread, chat.archivedAt == 0, !chat.deletedRemotely else { return nil }
+            return chat.id
+        })
+        if next != unreadChatIDs {
+            unreadChatIDs = next
+        }
+    }
+
+    private func clearLocalChatUnread(_ id: String) {
+        guard !id.isEmpty else { return }
+        if let index = chats.firstIndex(where: { $0.id == id }), chats[index].unread {
+            chats[index].unread = false
+        }
+        if unreadChatIDs.contains(id) {
             unreadChatIDs.remove(id)
         }
-        defaults.set(unreadChatIDs.sorted(), forKey: Self.unreadChatsKey)
     }
 
-    private func markChatUnread(_ id: String) {
-        guard let chat = chat(id: id),
-              chat.archivedAt == 0,
-              !chat.deletedRemotely,
-              !isChatReadNow(id) else { return }
-        setChatUnread(id, unread: true)
-    }
-
-    private func clearChatUnread(_ id: String) {
-        setChatUnread(id, unread: false)
-    }
-
-    private func isChatReadNow(_ id: String) -> Bool {
-        !id.isEmpty && id == currentChatID && appIsActive
-    }
-
-    private func clearVisibleChatUnread() {
-        if let id = currentChatID, isChatReadNow(id) {
-            clearChatUnread(id)
-        }
-    }
-
-    private func pruneUnreadChats(dropped: Set<String>) {
-        var next = unreadChatIDs.subtracting(dropped)
-        for chat in chats where chat.archivedAt > 0 || chat.deletedRemotely {
-            next.remove(chat.id)
-        }
-        next = next.filter { !isTombstoned($0) }
-        guard next != unreadChatIDs else { return }
-        unreadChatIDs = next
-        defaults.set(unreadChatIDs.sorted(), forKey: Self.unreadChatsKey)
-    }
-
-    private func updateUnreadChats(mapped: [ChatSummary], previousByID: [String: ChatSummary]) {
-        for summary in mapped {
-            if summary.deletedRemotely || summary.archivedAt > 0 {
-                clearChatUnread(summary.id)
-                continue
-            }
-            if let previous = previousByID[summary.id],
-               Self.didChatFinish(previous: previous, current: summary) {
-                markChatUnread(summary.id)
+    /// Marks a chat read on its host after an explicit user interaction.
+    /// Passive foreground presence never clears unread; only opening, tapping,
+    /// scrolling, focusing the composer, sending, or answering a prompt does.
+    func markChatRead(_ id: String) async {
+        guard !id.isEmpty, isChatUnread(id) else { return }
+        clearLocalChatUnread(id)
+        guard !isRetainedChat(id), let client = chatClient(id) else { return }
+        markReadInFlight[id, default: 0] += 1
+        defer {
+            if let remaining = markReadInFlight[id], remaining > 1 {
+                markReadInFlight[id] = remaining - 1
+            } else {
+                markReadInFlight.removeValue(forKey: id)
             }
         }
-    }
-
-    private static func didChatFinish(previous: ChatSummary, current: ChatSummary) -> Bool {
-        guard !current.deletedRemotely, current.archivedAt == 0 else { return false }
-        guard (current.status == .done || current.status == .idle),
-              !current.needsApproval,
-              !current.needsAnswer else {
-            return false
-        }
-        return previous.status == .running
-            || previous.status == .blocked
-            || previous.needsApproval
-            || previous.needsAnswer
+        try? await client.markChatRead(chatID: id)
     }
 
     func toggleChatMuted(_ id: String) {
@@ -3083,7 +3050,7 @@ final class AppModel {
             setNotice("无法删除对话")
             return false
         }
-        clearChatUnread(id)
+        clearLocalChatUnread(id)
         if isChatHostReady(id) {
             triggerDocSync(forChat: id, docIDs: [LocalDocs.syncWorkspaceDocID])
         }
@@ -3097,11 +3064,11 @@ final class AppModel {
         docs?.workspaceSnapshot().chats[chatID]?.deleted == true
     }
 
-    func openChat(_ chatID: String) async {
+    func openChat(_ chatID: String, markRead: Bool = true) async {
         // A retained copy has no live host row: opening it loads the local
         // document only, so no chat.open RPC is sent for a deleted chat.
         if isRetainedChat(chatID) {
-            clearChatUnread(chatID)
+            if markRead { clearLocalChatUnread(chatID) }
             currentChatID = chatID
             prewarmThread(chatID)
             BotEntryTrace.event("openChat.skip", ["chat": chatID, "reason": "retained"])
@@ -3111,7 +3078,9 @@ final class AppModel {
             BotEntryTrace.event("openChat.skip", ["chat": chatID, "reason": "tombstoned"])
             return
         }
-        clearChatUnread(chatID)
+        if markRead {
+            await markChatRead(chatID)
+        }
         currentChatID = chatID
         recordChatOpen(chatID)
         prewarmThread(chatID)
@@ -3187,6 +3156,7 @@ final class AppModel {
             }
         }
         let hostReady = isChatHostReady(chatID)
+        await markChatRead(chatID)
         guard appendQueuedSend(
             text,
             chatID: chatID,
@@ -3601,6 +3571,7 @@ final class AppModel {
             setNotice("未连接 Mac，无法审批")
             return false
         }
+        await markChatRead(chatID)
         do {
             try await client.resolveApproval(
                 chatID: chatID,
@@ -3630,6 +3601,7 @@ final class AppModel {
             setNotice("未连接 Mac，无法回答")
             return
         }
+        await markChatRead(chatID)
         do {
             try await client.answerQuestion(
                 chatID: chatID,

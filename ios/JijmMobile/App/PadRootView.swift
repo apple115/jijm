@@ -479,16 +479,19 @@ struct PadRootView: View {
         ) else { return }
         requestedChatID = chatID
         lastChatID = chatID
-        Task { await model.openChat(chatID) }
+        Task { await model.openChat(chatID, markRead: false) }
     }
 
     private func selectChat(_ chatID: String) {
         selectedProjectTerminal = nil
         closeSidebar()
-        guard model.currentChatID != chatID else { return }
+        if model.currentChatID == chatID {
+            Task { await model.markChatRead(chatID) }
+            return
+        }
         requestedChatID = chatID
         lastChatID = chatID
-        Task { await model.openChat(chatID) }
+        Task { await model.openChat(chatID, markRead: true) }
     }
 
     private func selectProjectTerminal(projectID: String, address: String) {

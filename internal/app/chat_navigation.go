@@ -155,7 +155,7 @@ func currentNavigationAnchor(anchors []chatNavigationAnchor, first, last int, at
 // thread's right column: the tool rail, its inset above and below, three
 // marks and the composer's block. Below it the rail keeps the column.
 func chatNavigationMinPane() float32 {
-	return bandHeight + toolRailMinHeight + 2*toolRailInset + 3*14 + 16 + 96
+	return bandHeight + chatNavigationMinHeight + 2*chatNavigationInset + 3*14 + 16 + 96
 }
 
 func navigationWindow(count, current int) []int {
@@ -218,28 +218,25 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 		}
 	}
 	chatID := a.activeChatID
-	// The ruler shares the tool rail's column and continues right under it,
-	// so the two read as one stack at the thread's right edge. It lives
-	// inside the list, whose top is the search bar's bottom when that bar is
-	// open. The rail is always the same height, so the marks start under it.
-	top := toolRailInset + a.toolRailHeight() + toolRailInset
+	// The ruler hugs the thread's right edge. It lives inside the list,
+	// whose top is the search bar's bottom when that bar is open.
+	top := chatNavigationInset
 	if a.chatSearch.open {
 		top -= chatSearchBarHeight
 	}
-	// A pane too short for the rail plus three marks drops the ruler instead
-	// of squeezing it to nothing: the rail is the switcher and wins the
-	// room. The estimate uses the window height, because the list's own
-	// height is not available while it is being built.
+	// A pane too short for three marks drops the ruler instead of squeezing
+	// it to nothing. The estimate uses the window height, because the list's
+	// own height is not available while it is being built.
 	if _, winH := c.Size(); winH > 0 && float32(winH) < chatNavigationMinPane() {
 		return
 	}
 	ui.Column(c.Key("chat-navigation:" + chatID)).Label("chat navigation").
-		Absolute().Right(toolRailInset).Top(top).Bottom(16).Width(toolRailWidth).MaxHeight(480).
+		Absolute().Right(chatNavigationInset).Top(top).Bottom(16).Width(chatNavigationWidth).MaxHeight(480).
 		AlignItems(ui.Center).Children(func() {
 		for _, index := range navigationWindow(len(anchors), current) {
 			anchor := anchors[index]
 			button := ui.ButtonBase(c.Key(anchor.key)).Label("chat turn " + anchor.key).
-				Tooltip(anchor.tip).FontSize(textSize(textInterface, 0)).Width(toolRailWidth).Height(14).MinHeight(0).Shrink(1).KeepFocus()
+				Tooltip(anchor.tip).FontSize(textSize(textInterface, 0)).Width(chatNavigationWidth).Height(14).MinHeight(0).Shrink(1).KeepFocus()
 			// The ruler is a rhythm, not a chart: one dash per person's turn,
 			// a 20 DIP hairline for the others and a 24 DIP ink dash where the
 			// viewport is. Width carries the only emphasis, so no colour is

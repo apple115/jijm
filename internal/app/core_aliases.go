@@ -200,14 +200,14 @@ var (
 	botHistoryTruncateOutput = core.BotHistoryTruncateOutput
 	errBotHistoryEmptyQuery  = core.ErrBotHistoryEmptyQuery
 
-	OpenBotRuntime       = core.OpenBotRuntime
-	newChatQuestionDraft = core.NewChatQuestionDraft
-	imageMime            = core.ImageMIME
-	markdownImageDest    = core.MarkdownImageDestinations
-	parseFileURL         = core.ParseFileURL
-	botSystemPrompt      = core.BotSystemPrompt
-	botFullPrompt        = core.BotFullPrompt
-	botEventsText        = core.BotEventsText
+	OpenBotRuntime         = core.OpenBotRuntime
+	newChatQuestionDraft   = core.NewChatQuestionDraft
+	imageMime              = core.ImageMIME
+	markdownImageDest      = core.MarkdownImageDestinations
+	parseFileURL           = core.ParseFileURL
+	botSystemPrompt        = core.BotSystemPrompt
+	botFullPrompt          = core.BotFullPrompt
+	botEventsText          = core.BotEventsText
 	botPromptPartsFor      = core.BotPromptPartsFor
 	botCapRunes            = core.BotCapRunes
 	formatBotRecentHistory = core.FormatBotRecentHistory

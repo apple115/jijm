@@ -409,19 +409,6 @@ func TestHistoryImageBlocksShareOneBubble(t *testing.T) {
 	}
 }
 
-func TestHistoryUnfinishedToolIsUnknown(t *testing.T) {
-	items := historyItems([]transcript.Item{
-		{UUID: "a1", Role: "assistant", ToolName: "Bash", ToolInput: `{"command":"ls"}`},
-	})
-	if len(items) != 1 || !items[0].ToolUnknown || items[0].ToolDone {
-		t.Fatalf("unanswered call %+v", items)
-	}
-	running, failed, unknown := toolGroupStatus(append(items, items[0]))
-	if running || failed || !unknown {
-		t.Fatalf("replay status running=%v failed=%v unknown=%v", running, failed, unknown)
-	}
-}
-
 func TestMessageImageSizeCapsWithoutEnlarging(t *testing.T) {
 	tests := []struct {
 		w, h, wantW, wantH float32

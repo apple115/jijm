@@ -35,17 +35,9 @@ func sbPathW(d string, width float64) string {
 		d, sbNum(width))
 }
 
-// sbSub is the secondary ink: the same currentColor at 55% opacity, so a dark
-// appearance gets a lighter copy of the same ink instead of a fixed gray.
-func sbSub(d string) string { return sbSubW(d, 1.4) }
-
 func sbSubW(d string, width float64) string {
 	return fmt.Sprintf(`<path d="%s" fill="none" stroke="currentColor" stroke-opacity="0.55" stroke-width="%s" stroke-linecap="round" stroke-linejoin="round"/>`,
 		d, sbNum(width))
-}
-
-func sbFill(d string) string {
-	return fmt.Sprintf(`<path d="%s" fill="currentColor" stroke="none"/>`, d)
 }
 
 func sbCircle(cx, cy, r, width float64) string {
@@ -195,21 +187,6 @@ var (
 	)
 )
 
-// sidebarRunStatusMark is the sidebar row's status mark. A run only earns a
-// glyph while it is active or needs a person; finished and idle runs leave
-// the slot empty, the same rule quiet chats follow. The run card inside the
-// conversation still draws the full mapping, where "done" is worth naming.
-func sidebarRunStatusMark(r Run) (sidebarIconFrames, bool) {
-	switch r.Status {
-	case "blocked":
-		return sbBlocked, true
-	case "error", "lost", "removed":
-		return sbError, true
-	default:
-		return sidebarIconFrames{}, false
-	}
-}
-
 func sidebarRunStatusIcon(r Run) sidebarIconFrames {
 	switch r.Status {
 	case "working":
@@ -230,93 +207,4 @@ func sidebarRunStatusIcon(r Run) sidebarIconFrames {
 // the row.
 type sidebarGlyphLayers struct {
 	box, rest, hover ui.Element
-}
-
-func sidebarGlyph(c *ui.Context, frames sidebarIconFrames, size, cell float32, color ui.Color,
-	label, tip string) sidebarGlyphLayers {
-	box := ui.Box(c).Width(cell).Height(cell).Shrink(0).Center()
-	if label != "" {
-		box.Label(label)
-	}
-	if tip != "" {
-		box.Tooltip(tip)
-	}
-	offset := (cell - size) / 2
-	var rest, hover ui.Element
-	box.Children(func() {
-		rest = ui.Icon(c, frames.rest).FontSize(size).TextColor(color).Absolute().Left(offset).Top(offset)
-		hover = ui.Icon(c, frames.hover).FontSize(size).TextColor(color).Absolute().Left(offset).Top(offset).Opacity(0)
-	})
-	return sidebarGlyphLayers{box: box, rest: rest, hover: hover}
-}
-
-// fade plays the hover frame over the rest frame, 190ms ease-out. Reduce
-// Motion snaps to the target, as Animate does for every motion.
-func (g sidebarGlyphLayers) fade(owner ui.Element, key any, active bool) {
-	p := owner.Animate(key, sidebarBool(active), sidebarIconHoverDuration)
-	g.rest.Opacity(1 - p)
-	g.hover.Opacity(p)
-}
-
-func sidebarBool(v bool) float32 {
-	if v {
-		return 1
-	}
-	return 0
-}
-
-// sidebarWorkingGlyph is the one looping glyph: the working ring turns
-// slowly. It is a single frame, so the caller does not crossfade it.
-func sidebarWorkingGlyph(c *ui.Context, frames sidebarIconFrames, size, cell float32, color ui.Color,
-	label, tip string, key any) ui.Element {
-	box := ui.Box(c).Width(cell).Height(cell).Shrink(0).Center()
-	if label != "" {
-		box.Label(label)
-	}
-	if tip != "" {
-		box.Tooltip(tip)
-	}
-	box.Children(func() {
-		ic := ui.Icon(c, frames.rest).FontSize(size).TextColor(color)
-		if !c.Preferences().ReduceMotion {
-			ic.Rotate(ic.Loop(key, sidebarWorkingPeriod, ui.Linear) * 360)
-		}
-	})
-	return box
-}
-
-// sidebarIconButton is the sidebar's small icon action. Unlike iconButton it
-// takes the glyph's size, so a 16 DIP "new" sits in a 22 DIP target, and its
-// own hover plays the two frames.
-func sidebarIconButton(c *ui.Context, frames sidebarIconFrames, size float32,
-	label, tip string, disabled bool, fn func()) ui.Element {
-	t := c.Theme()
-	var glyph sidebarGlyphLayers
-	b := ui.ButtonBase(c).Width(22).Height(22).Radius(5).Center().
-		Label(label).Tooltip(tip).Disabled(disabled).Children(func() {
-		glyph = sidebarGlyph(c, frames, size, size, t.TextMuted, "", "")
-	})
-	glyph.fade(b, "sidebar-icon", b.Hovered())
-	if disabled {
-		b.Opacity(0.35)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		fn()
-	}
-	return b
-}
-
-func sidebarStaticGlyph(c *ui.Context, frames sidebarIconFrames, size, cell float32,
-	color ui.Color, label, tip string) ui.Element {
-	box := ui.Box(c).Width(cell).Height(cell).Shrink(0).Center()
-	if label != "" {
-		box.Label(label)
-	}
-	if tip != "" {
-		box.Tooltip(tip)
-	}
-	box.Children(func() { ui.Icon(c, frames.rest).FontSize(size).TextColor(color) })
-	return box
 }

@@ -339,13 +339,6 @@ func (a *App) startTerminalAttemptFor(t *terminalPanelState, r Run) {
 	}()
 }
 
-// finishTerminalAttach installs a stream only when the panel still points
-// at the same run and generation; a late reply from an abandoned run is
-// closed instead of shown.
-func (a *App) finishTerminalAttach(gen int, runID, address string, conn terminalConn, screen terminalScreen, err error) {
-	a.finishTerminalAttachFor(&a.terminal, gen, runID, address, conn, screen, err)
-}
-
 func (a *App) finishTerminalAttachFor(t *terminalPanelState, gen int, runID, address string, conn terminalConn, screen terminalScreen, err error) {
 	if gen != t.gen || t.runID != runID || t.address != address {
 		if screen != nil {
@@ -390,10 +383,6 @@ func (a *App) watchTerminalDoneFor(t *terminalPanelState, gen int) {
 		err := conn.Err()
 		a.terminalPost(func() { a.finishTerminalExitFor(t, gen, err) })
 	}()
-}
-
-func (a *App) finishTerminalExit(gen int, err error) {
-	a.finishTerminalExitFor(&a.terminal, gen, err)
 }
 
 func (a *App) finishTerminalExitFor(t *terminalPanelState, gen int, err error) {
@@ -466,12 +455,6 @@ func (a *App) scheduleTerminalRetryFor(t *terminalPanelState) {
 	})
 }
 
-// terminalRetryFired runs one scheduled reconnect on the UI thread. A result
-// for a stream the panel already left is dropped by the generation check.
-func (a *App) terminalRetryFired(gen int, runID, address string) {
-	a.terminalRetryFiredFor(&a.terminal, gen, runID, address)
-}
-
 func (a *App) terminalRetryFiredFor(t *terminalPanelState, gen int, runID, address string) {
 	if gen != t.gen || t.runID != runID || t.address != address || t.phase != terminalRetrying {
 		return
@@ -524,96 +507,6 @@ func (a *App) stopTerminalFor(t *terminalPanelState) {
 	t.exitErr = nil
 }
 
-// retryTerminal re-attaches after a failure right away and starts a fresh
-// reconnect budget.
-func (a *App) retryTerminal() {
-	a.retryTerminalFor(&a.terminal)
-}
-
-func (a *App) retryTerminalFor(t *terminalPanelState) {
-	if !a.git.open || a.inspector.tab != inspectorTerminal {
-		return
-	}
-	r, ok := a.terminalTargetFor(t)
-	if !ok {
-		return
-	}
-	a.startTerminalFor(t, r)
-}
-
-// toggleTerminalObserve locks or unlocks the stream by re-attaching with
-// the other mode. Locked, the panel watches only.
-func (a *App) toggleTerminalObserve() {
-	a.toggleTerminalObserveFor(&a.terminal)
-}
-
-func (a *App) toggleTerminalObserveFor(t *terminalPanelState) {
-	t.observe = !t.observe
-	if !a.git.open || a.inspector.tab != inspectorTerminal {
-		return
-	}
-	r, ok := a.terminalTargetFor(t)
-	if !ok {
-		return
-	}
-	a.startTerminalFor(t, r)
-}
-
-func (a *App) refreshPanelTerminal(item *terminalItem) {
-	if item == nil {
-		return
-	}
-	if item.jijmHost != "" {
-		a.detachTerminal(item)
-		a.retryHostShell(item)
-		return
-	}
-	if item.address == "" {
-		if item.phase == shellStarting && item.start != nil {
-			return
-		}
-		item.phase = shellIdle
-		a.startShell(item)
-		return
-	}
-	a.detachTerminal(item)
-	item.retries = 0
-	item.phase = shellReconnecting
-	item.err = ""
-	a.reattachShell(item, item.gen)
-}
-
-func (a *App) togglePanelTerminalLock(item *terminalItem) {
-	if item == nil || item.jijmHost != "" {
-		return
-	}
-	item.observe = !item.observe
-	if item.address == "" || item.phase == shellStarting {
-		return
-	}
-	a.detachTerminal(item)
-	item.retries = 0
-	item.phase = shellReconnecting
-	item.err = ""
-	a.reattachShell(item, item.gen)
-}
-
-func (a *App) terminalNewButtonState() (available bool, tip string) {
-	if a.terminalsAvailable() {
-		return true, "在面板中新建终端"
-	}
-	return false, "hc 未连接，无法新建终端"
-}
-
-func terminalRunByID(runs []Run, id string) (Run, bool) {
-	for _, r := range runs {
-		if r.ID == id {
-			return r, true
-		}
-	}
-	return Run{}, false
-}
-
 func terminalExitSummary(err error) (clean bool, tip string) {
 	if err == nil {
 		return true, "连接已结束"
@@ -628,8 +521,6 @@ func terminalExitSummary(err error) (clean bool, tip string) {
 	return false, err.Error()
 }
 
-// terminalExitText names why the stream ended, including the exit code the
-// header glyph could only keep in its tooltip.
 func terminalExitText(err error) string {
 	if err == nil {
 		return "终端已结束"

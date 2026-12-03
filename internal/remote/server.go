@@ -346,6 +346,13 @@ type ChatFileBackend interface {
 	ChatFile(chatID, refPath string) (ChatFileResult, error)
 }
 
+// ChatReadBackend is optionally implemented by a Backend that owns per-chat
+// unread state across connected clients. Calling MarkChatRead clears the
+// chat's unread bit on the host so every connected client turns gray together.
+type ChatReadBackend interface {
+	MarkChatRead(chatID string) error
+}
+
 func captureChat(backend PublishSource, chatID string) (ChatSnapshot, func([]ChatItem), error) {
 	if capturer, ok := backend.(chatCaptureBackend); ok {
 		return capturer.CaptureChat(chatID)
@@ -2878,7 +2885,7 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 // chatItemsEqual compares two projections. ChatItem holds slices and a map,
 // so it is no longer comparable as a whole; every field is checked here.
 func chatItemsEqual(a, b ChatItem) bool {
-	if a.ID != b.ID || a.Kind != b.Kind || a.Text != b.Text || a.RunID != b.RunID ||
+	if a.ID != b.ID || a.ReplyTo != b.ReplyTo || a.Kind != b.Kind || a.Text != b.Text || a.RunID != b.RunID ||
 		a.ToolName != b.ToolName || a.ToolDetail != b.ToolDetail || a.ToolSummary != b.ToolSummary ||
 		a.ToolDone != b.ToolDone || a.ToolOK != b.ToolOK || a.ToolUnknown != b.ToolUnknown ||
 		a.PermissionID != b.PermissionID || a.PermissionState != b.PermissionState ||
@@ -3520,6 +3527,30 @@ func (c *conn) handleRequest(req request) {
 		c.setChat("", 0)
 		c.respond(req.ID, map[string]any{})
 		c.chatSendMu.Unlock()
+
+	case "chat.mark_read":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		reader, ok := s.backend.(ChatReadBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat read state is not supported")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = reader.MarkChatRead(params.ChatID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
 
 	case "chat.send":
 		var params struct {
@@ -4529,7 +4560,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "bad_request", "malformed params")
 			return
 		}
-		result, err := s.openPreviewProxy(params.Host, params.Port)
+		result, err := s.openPreviewProxy(params.Host, params.Port, c.remoteAddr)
 		if err != nil {
 			c.respondError(req.ID, previewErrorCode(err), err.Error())
 			return
@@ -4545,7 +4576,7 @@ func (c *conn) handleRequest(req request) {
 	}
 }
 
-func (s *Server) openPreviewProxy(host string, port int) (PreviewOpenResult, error) {
+func (s *Server) openPreviewProxy(host string, port int, clientAddr string) (PreviewOpenResult, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -4557,7 +4588,22 @@ func (s *Server) openPreviewProxy(host string, port int) (PreviewOpenResult, err
 	mgr := s.previewProxies
 	bindOverride := s.previewBindIP
 	s.mu.Unlock()
-	return mgr.open(context.Background(), host, port, bindOverride)
+	return mgr.open(context.Background(), host, port, bindOverride, previewClientIP(clientAddr))
+}
+
+func previewClientIP(remoteAddr string) net.IP {
+	trimmed := strings.TrimSpace(remoteAddr)
+	if trimmed == "" {
+		return nil
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		trimmed = host
+	}
+	ip := net.ParseIP(strings.Trim(trimmed, "[]"))
+	if ip4 := ip.To4(); ip4 != nil {
+		return ip4
+	}
+	return ip
 }
 
 func previewErrorCode(err error) string {

@@ -125,7 +125,7 @@ func TestRemoteSyncFastPathSkipsUnchangedAndPullsConcurrentHostWrites(t *testing
 	}
 	m2ID, err := clientSvc.AppendChatItem(targetChat, ChatItem{
 		Kind: ChatUser, Text: "second question while host busy", Time: time.UnixMilli(2250),
-	});
+	})
 	if err != nil {
 		t.Fatalf("client AppendChatItem m2: %v", err)
 	}

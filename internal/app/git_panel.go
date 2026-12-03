@@ -393,7 +393,7 @@ func (a *App) syncGitPanel() {
 // loadGit starts or queues one load for the current selection. Only one
 // request is in flight; a newer selection replaces the queued one.
 func (a *App) loadGit() {
-	if !a.git.open && !a.workbenchShell {
+	if !a.git.open {
 		return
 	}
 	// A remote chat's repository lives on its host; this machine must not
@@ -486,7 +486,7 @@ func (a *App) loadGit() {
 // implementation behind host.Git differs. It never holds a ui.Element; the
 // result comes back as plain data through submit.
 func (a *App) startGitLoad() {
-	if (!a.git.open && !a.workbenchShell) || a.git.busy {
+	if !a.git.open || a.git.busy {
 		return
 	}
 	req := a.git.req
@@ -520,18 +520,6 @@ func (a *App) startGitLoad() {
 			}
 		})
 	}()
-}
-
-// fetchGit reads the five sections in order, so one machine.exec is in
-// flight at a time. The first error wins and keeps git's stderr text; the
-// other sections still load. Worktrees and Branches are best effort: a
-// missing or unsupported command only hides its selector.
-func fetchGit(ctx context.Context, repo *git.Repo, logLimit int) gitData {
-	if repo == nil || repo.Runner == nil {
-		return gitData{Err: git.ErrNoRunner.Error()}
-	}
-	local := host.NewLocalHost("local", repo.Runner, nil, host.Caps{})
-	return fetchGitHost(ctx, local.Git(), host.ProjectRef{Machine: repo.On, Cwd: repo.Cwd}, "", logLimit)
 }
 
 // applyGitResult installs a result only when it belongs to the newest
@@ -664,7 +652,8 @@ func (a *App) openGitFileInFiles(e git.Entry) {
 	path := filepath.Join(target.cwd, e.Path)
 	binding := &gitFileBinding{on: target.on, root: filepath.Clean(target.cwd)}
 	a.files.gitFile = binding
-	a.inspector.tab = inspectorFiles
+	a.workbenchPage = pageFiles
+	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.stopTerminal()
 	a.beginFilesNavigation(filesRequest{target: binding.filesTarget(), file: path, git: binding})
 }
@@ -941,64 +930,6 @@ func (a *App) currentLogLimit() int {
 	return a.git.logLimit
 }
 
-// loadMoreGitLog asks for the next page: one gitLogLimit more, never past
-// gitLogMax. The rows already shown stay until the new page arrives. A
-// remote target pages the same way: the raised limit rides on the host's
-// next git.status, and its single-flight slot and seq drop a stale page.
-func (a *App) loadMoreGitLog() {
-	if !a.git.open {
-		return
-	}
-	if a.git.logErr != "" {
-		// Retry the page that failed, not a larger one.
-		a.loadGitLog()
-		return
-	}
-	limit := a.currentLogLimit()
-	if limit >= gitLogMax {
-		return
-	}
-	limit += gitLogLimit
-	if limit > gitLogMax {
-		limit = gitLogMax
-	}
-	a.git.logLimit = limit
-	a.loadGitLog()
-}
-
-// loadGitLog starts or queues one page of history on the panel's current
-// target. The page only replaces the log, so a selection and the rows
-// already shown survive the read. A remote host sends its page with
-// git.status, so the same read serves the larger limit.
-func (a *App) loadGitLog() {
-	if !a.git.open {
-		return
-	}
-	if a.git.req.runID == "" {
-		return
-	}
-	a.git.logSeq++
-	a.git.logLoading = true
-	a.git.logReq = gitLogRequest{
-		seq:   a.git.logSeq,
-		runID: a.git.req.runID,
-		on:    a.git.req.on,
-		cwd:   a.git.req.cwd,
-		repo:  a.git.req.repo,
-		limit: a.currentLogLimit(),
-	}
-	if _, _, ok := a.gitReadSource(a.git.logReq.runID, a.git.logReq.on, a.git.logReq.cwd, a.git.logReq.repo); !ok || a.git.logReq.runID == "" {
-		a.git.logPending = false
-		a.git.logLoading = false
-		return
-	}
-	if a.git.logBusy || a.git.busy {
-		a.git.logPending = true
-		return
-	}
-	a.startGitLogLoad()
-}
-
 // startGitLogLoad reads one page of history in one goroutine. It never
 // holds a ui.Element; the result comes back as plain data through submit.
 func (a *App) startGitLogLoad() {
@@ -1061,17 +992,6 @@ func (a *App) applyGitLogResult(seq int, log git.Log, errText string) {
 	}
 	a.git.logErr = ""
 	a.git.data.Log = log
-}
-
-// gitStatCounts reads the additions and deletions from git's closing
-// diffstat line. The file count comes from the status entries instead, so
-// a truncated stat never makes the header's total smaller than the list.
-func gitStatCounts(text string) (add, del string) {
-	m := gitStatLine.FindStringSubmatch(gitStatSummary(text))
-	if m == nil {
-		return "", ""
-	}
-	return m[2], m[3]
 }
 
 // gitPushHint names the upstream a push would land on.
@@ -1258,30 +1178,6 @@ func (a *App) openGitPushConfirm() {
 	a.git.pushConfirm = true
 }
 
-// confirmGitPull runs git pull --ff-only, so a diverged branch is refused
-// instead of leaving a merge in progress. git's stderr stays in the notice.
-func (a *App) confirmGitPull() {
-	if !a.git.pullConfirm || a.git.write.busy {
-		return
-	}
-	a.git.pullConfirm = false
-	a.runGitSync(gitSyncPull, host.WriteOp{Kind: host.WritePull}, func(ctx context.Context, repo *git.Repo) error {
-		return repo.Pull(ctx)
-	})
-}
-
-// confirmGitPush runs git push. A branch without an upstream is refused by
-// git itself; its stderr is what the notice shows.
-func (a *App) confirmGitPush() {
-	if !a.git.pushConfirm || a.git.write.busy {
-		return
-	}
-	a.git.pushConfirm = false
-	a.runGitSync(gitSyncPush, host.WriteOp{Kind: host.WritePush}, func(ctx context.Context, repo *git.Repo) error {
-		return repo.Push(ctx)
-	})
-}
-
 // runGitSync runs one network write through the panel's write machine and
 // marks which action is in flight, so its popup row can say so. The target
 // and client are checked here because runGitWrite would refuse silently and
@@ -1308,38 +1204,6 @@ func (a *App) runGitSync(action string, op host.WriteOp, run func(context.Contex
 // gitNewBranchChoice is the worktree dialog's branch choice that means "type
 // a new branch name"; no branch can be named with a leading NUL.
 const gitNewBranchChoice = "\x00new"
-
-// gitWorktreePathFor derives a new worktree's directory beside the base
-// repository: its parent, the repository's name, and the branch with each
-// slash turned into a dash. The path is never typed by hand.
-func gitWorktreePathFor(base, branch string) string {
-	base, branch = strings.TrimSpace(base), strings.TrimSpace(branch)
-	if base == "" || branch == "" {
-		return ""
-	}
-	clean := filepath.Clean(base)
-	name := filepath.Base(clean) + "-" + strings.ReplaceAll(branch, "/", "-")
-	return filepath.Join(filepath.Dir(clean), name)
-}
-
-// gitAvailableWorktreeBranches lists the local branches no existing
-// worktree has checked out: the ones a new worktree can take without first
-// detaching another checkout.
-func (a *App) gitAvailableWorktreeBranches() []git.Branch {
-	taken := make(map[string]bool, len(a.git.data.Worktrees))
-	for _, w := range a.git.data.Worktrees {
-		if w.Branch != "" {
-			taken[w.Branch] = true
-		}
-	}
-	var available []git.Branch
-	for _, b := range a.git.data.Branches {
-		if !taken[b.Name] {
-			available = append(available, b)
-		}
-	}
-	return available
-}
 
 // gitBranchName is the header's branch text: the status branch, or the
 // current entry of the branch list when the status did not load.
@@ -1433,30 +1297,6 @@ func (a *App) openGitBranchCreate() {
 	a.git.branchCreateErr = ""
 }
 
-// submitGitBranchCreate creates the trimmed name from HEAD and switches to
-// it with git switch -c in the working tree the panel shows. A failure keeps
-// the dialog open with git's stderr inside it; a success closes it and lets
-// the write's own reload carry the new branch into the header and the lists.
-func (a *App) submitGitBranchCreate() {
-	name := strings.TrimSpace(a.git.branchCreateName)
-	if !a.git.branchCreateOpen || name == "" || a.git.write.busy {
-		return
-	}
-	a.git.branchCreateErr = ""
-	a.runGitWrite(host.WriteOp{Kind: host.WriteCreateBranch, Name: name},
-		func(ctx context.Context, repo *git.Repo) error {
-			return repo.CreateBranch(ctx, name)
-		}, false, func(errText string) {
-			if errText != "" {
-				a.git.branchCreateErr = errText
-				a.git.branchCreateOpen = true
-				return
-			}
-			a.git.branchCreateOpen = false
-			a.git.branchCreateName = ""
-		})
-}
-
 // requestGitBranchDelete asks before a local branch leaves. The current
 // branch and one checked out in any worktree are never offered: neither can
 // be deleted from here.
@@ -1477,41 +1317,6 @@ func (a *App) requestGitBranchDelete(name string) {
 	a.git.branchDeleteNoForce = false
 }
 
-// confirmGitBranchDelete runs git branch -d, or -D when force. A refusal
-// keeps the dialog open with git's stderr; an unmerged branch then offers
-// the forced question, while a branch checked out elsewhere never does,
-// since -D cannot remove it either.
-func (a *App) confirmGitBranchDelete(force bool) {
-	name := strings.TrimSpace(a.git.branchDeleteName)
-	if !a.git.branchDeleteOpen || name == "" || a.git.write.busy {
-		return
-	}
-	if force && (!a.git.branchDeleteForce || a.git.branchDeleteNoForce) {
-		return
-	}
-	a.git.branchDeleteErr = ""
-	a.runGitWrite(host.WriteOp{Kind: host.WriteDeleteBranch, Name: name, Force: force},
-		func(ctx context.Context, repo *git.Repo) error {
-			return repo.DeleteBranch(ctx, name, force)
-		}, false, func(errText string) {
-			if errText != "" {
-				a.git.branchDeleteErr = errText
-				a.git.branchDeleteOpen = true
-				if !force && (a.gitBranchCheckedOut(name) ||
-					strings.Contains(strings.ToLower(errText), "checked out")) {
-					a.git.branchDeleteNoForce = true
-					a.git.branchDeleteForce = false
-				}
-				return
-			}
-			a.git.branchDeleteOpen = false
-			a.git.branchDeleteName = ""
-			a.git.branchDeleteErr = ""
-			a.git.branchDeleteForce = false
-			a.git.branchDeleteNoForce = false
-		})
-}
-
 // openGitWorktreeCreate opens the new worktree dialog on a fresh form: a new
 // branch, whose name the person types, and a path derived from it.
 func (a *App) openGitWorktreeCreate() {
@@ -1525,51 +1330,6 @@ func (a *App) openGitWorktreeCreate() {
 	a.git.worktreeCreateChoice = gitNewBranchChoice
 	a.git.worktreeCreateName = ""
 	a.git.worktreeCreateErr = ""
-}
-
-// submitGitWorktreeCreate runs git worktree add for the chosen branch, or
-// -b for a new one, at the derived path. A failure keeps the dialog open
-// with git's stderr inside it; a success closes it, clears the patch
-// selection and moves the panel onto the new worktree.
-func (a *App) submitGitWorktreeCreate() {
-	if !a.git.worktreeCreateOpen || a.git.write.busy {
-		return
-	}
-	create := a.git.worktreeCreateChoice == gitNewBranchChoice
-	branch := strings.TrimSpace(a.git.worktreeCreateName)
-	if !create {
-		branch = strings.TrimSpace(a.git.worktreeCreateChoice)
-	}
-	if branch == "" {
-		return
-	}
-	base, ok := a.gitBaseTarget()
-	if a.chatIsRemote(a.active()) {
-		// A remote panel derives the path from the host's repository root;
-		// the host then confines it to the project, as every write is.
-		base, ok = a.gitWriteTarget()
-	}
-	if !ok {
-		return
-	}
-	path := gitWorktreePathFor(base.cwd, branch)
-	if path == "" {
-		return
-	}
-	a.git.worktreeCreateErr = ""
-	a.runGitWrite(host.WriteOp{Kind: host.WriteAddWorktree, Name: branch, Worktree: path, Create: create},
-		func(ctx context.Context, repo *git.Repo) error {
-			return repo.AddWorktree(ctx, path, branch, create)
-		}, false, func(errText string) {
-			if errText != "" {
-				a.git.worktreeCreateErr = errText
-				a.git.worktreeCreateOpen = true
-				return
-			}
-			a.git.worktreeCreateOpen = false
-			a.clearGitSelection()
-			a.selectGitWorktree(path)
-		})
 }
 
 // requestGitWorktreeRemove asks before a linked worktree leaves. The main
@@ -1595,35 +1355,6 @@ func (a *App) requestGitWorktreeRemove(path string) {
 		a.git.worktreeRemoveForce = false
 		return
 	}
-}
-
-// confirmGitWorktreeRemove runs git worktree remove, with --force in the
-// second question. A refusal keeps the dialog open with git's stderr and
-// offers the forced question, since uncommitted changes are the usual
-// reason a removal is refused.
-func (a *App) confirmGitWorktreeRemove(force bool) {
-	path := strings.TrimSpace(a.git.worktreeRemovePath)
-	if !a.git.worktreeRemoveOpen || path == "" || a.git.write.busy {
-		return
-	}
-	if force && !a.git.worktreeRemoveForce {
-		return
-	}
-	a.git.worktreeRemoveErr = ""
-	a.runGitWrite(host.WriteOp{Kind: host.WriteRemoveWorktree, Worktree: path, Force: force},
-		func(ctx context.Context, repo *git.Repo) error {
-			return repo.RemoveWorktree(ctx, path, force)
-		}, false, func(errText string) {
-			if errText != "" {
-				a.git.worktreeRemoveErr = errText
-				a.git.worktreeRemoveOpen = true
-				return
-			}
-			a.git.worktreeRemoveOpen = false
-			a.git.worktreeRemovePath = ""
-			a.git.worktreeRemoveErr = ""
-			a.git.worktreeRemoveForce = false
-		})
 }
 
 // resetGitWrite drops a write reply still in flight and every write view
@@ -1788,31 +1519,6 @@ func (a *App) openGitCommit() {
 	a.git.commitErr = ""
 }
 
-// submitGitCommit is the dialog's confirmation: a trimmed message, a
-// non-empty index, and git commit -m in the current worktree. A failure
-// keeps the dialog open with git's stderr inside it.
-func (a *App) submitGitCommit() {
-	message := strings.TrimSpace(a.git.commitMessage)
-	if !a.git.commitOpen || message == "" || a.git.write.busy || len(a.stagedGitEntries()) == 0 {
-		return
-	}
-	a.git.commitErr = ""
-	a.runGitWrite(host.WriteOp{Kind: host.WriteCommit, Message: message},
-		func(ctx context.Context, repo *git.Repo) error {
-			return repo.Commit(ctx, message)
-		}, false, func(errText string) {
-			if errText != "" {
-				// The dialog stays the failure's home, even if a cancel closed
-				// it while the commit ran.
-				a.git.commitErr = errText
-				a.git.commitOpen = true
-				return
-			}
-			a.git.commitOpen = false
-			a.git.commitMessage = ""
-		})
-}
-
 // openGitStashConfirm asks before the tracked working-tree changes leave
 // for the stash.
 func (a *App) openGitStashConfirm() {
@@ -1823,20 +1529,6 @@ func (a *App) openGitStashConfirm() {
 		return
 	}
 	a.git.stashConfirm = true
-}
-
-// confirmGitStash runs the safe stash, named with the local time so the
-// entry says where it came from. Untracked files stay in the worktree.
-func (a *App) confirmGitStash() {
-	if !a.git.stashConfirm || a.git.write.busy {
-		return
-	}
-	message := "jijm: " + time.Now().Format("2006-01-02 15:04:05")
-	a.git.stashConfirm = false
-	a.runGitWrite(host.WriteOp{Kind: host.WriteStash, Message: message},
-		func(ctx context.Context, repo *git.Repo) error {
-			return repo.Stash(ctx, message)
-		}, true, nil)
 }
 
 // requestGitDiscard asks before one tracked file's working-tree content is
@@ -1858,29 +1550,6 @@ func (a *App) requestGitDiscard(path string) {
 	}
 }
 
-// confirmGitDiscard restores one path from the index, leaving staged
-// content alone. When the file was the open selection its patch is cleared
-// after the reload, since the content it showed is gone.
-func (a *App) confirmGitDiscard() {
-	path := a.git.discardPath
-	if !a.git.discardConfirm || path == "" || a.git.write.busy {
-		return
-	}
-	a.git.discardConfirm = false
-	a.git.discardPath = ""
-	a.runGitWrite(host.WriteOp{Kind: host.WriteDiscard, Path: path},
-		func(ctx context.Context, repo *git.Repo) error {
-			return repo.Discard(ctx, path)
-		}, true, func(errText string) {
-			if errText != "" || a.git.selectedPath != path {
-				return
-			}
-			a.git.selectedPath = ""
-			a.git.selectedRow = -1
-			a.clearGitDiff()
-		})
-}
-
 // gitActionErr is the one failure the notice speaks for: a branch switch's,
 // or a write's when no dialog keeps its own error.
 func (a *App) gitActionErr() string {
@@ -1888,14 +1557,6 @@ func (a *App) gitActionErr() string {
 		return a.git.actionErr
 	}
 	return a.git.write.err
-}
-
-// gitDataEmpty reports whether a load has nothing worth drawing. It is used
-// only while a read is in flight, when a blank body would otherwise say
-// nothing at all.
-func gitDataEmpty(d gitData) bool {
-	return d.Err == "" && d.Status.Branch == "" && len(d.Status.Entries) == 0 &&
-		d.Stat.Text == "" && d.Stat.Note == "" && len(d.Log.Commits) == 0
 }
 
 // gitEntryStaged reports whether the porcelain pair has an index change,
@@ -2049,69 +1710,6 @@ const (
 type gitTrackPart struct {
 	text string
 	tone gitTrackTone
-}
-
-// gitTrackParts is the header's branch line in its parts: the branch
-// itself, then where it tracks and how far it moved.
-func gitTrackParts(st git.Status) []gitTrackPart {
-	branch := st.Branch
-	if st.Detached {
-		branch = "HEAD"
-	}
-	parts := []gitTrackPart{{text: branch, tone: gitTrackBranch}}
-	if st.Upstream != "" {
-		parts = append(parts, gitTrackPart{text: " → " + st.Upstream, tone: gitTrackMuted})
-	}
-	if st.Ahead > 0 {
-		parts = append(parts, gitTrackPart{text: " ↑" + strconv.Itoa(st.Ahead), tone: gitTrackAhead})
-	}
-	if st.Behind > 0 {
-		parts = append(parts, gitTrackPart{text: " ↓" + strconv.Itoa(st.Behind), tone: gitTrackMuted})
-	}
-	if st.UpstreamGone {
-		parts = append(parts, gitTrackPart{text: " gone", tone: gitTrackMuted})
-	}
-	if st.NoCommits {
-		parts = append(parts, gitTrackPart{text: " (no commits)", tone: gitTrackMuted})
-	}
-	return parts
-}
-
-// gitTrackTailParts is the branch line after its name: where it tracks
-// and how far it moved. The name itself may already be the header's
-// drop-down trigger, so it is not repeated as text.
-func gitTrackTailParts(st git.Status) []gitTrackPart {
-	parts := gitTrackParts(st)
-	if len(parts) <= 1 {
-		return nil
-	}
-	return parts[1:]
-}
-
-func gitTrackText(st git.Status) string {
-	var b strings.Builder
-	for _, p := range gitTrackParts(st) {
-		b.WriteString(p.text)
-	}
-	return b.String()
-}
-
-// gitStatSummary keeps the diffstat's closing line. Per-file rows already
-// say what changed; repeating them here only competes with the change list.
-func gitStatSummary(text string) string {
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if strings.Contains(line, "changed") || strings.Contains(line, "insertion") || strings.Contains(line, "deletion") {
-			return line
-		}
-	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		if line := strings.TrimSpace(lines[i]); line != "" {
-			return line
-		}
-	}
-	return ""
 }
 
 // gitStatLine reads git's closing diffstat line: files changed, and the

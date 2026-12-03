@@ -30,22 +30,14 @@ const (
 	// inspectorHeaderHeight is the one header row every inspector page
 	// shares, aligned with the chat header at the window's top edge.
 	inspectorHeaderHeight float32 = 42
-	// toolRailWidth is the chat pane's tool rail and the turn ruler below it:
-	// one vertical column at the thread's right edge. The design's rail is 33
-	// wide — 75% of the original 44, a 21 DIP glyph with 6 DIP of air on
-	// either side.
-	toolRailWidth float32 = 33
-	// toolRailInset is that column's distance from the pane's edges.
-	toolRailInset float32 = 10
-	// toolRailMinHeight is the strip's shortest height: the chevron and the
-	// tools at the rail's button size, with the rail's own gap and padding.
-	// The bot page adds its board row.
-	toolRailMinHeight float32 = 10*toolRailButtonSize + 9*toolRailGap + 2*toolRailPad
-	// The rail keeps its 75% proportions: 21 DIP buttons with a 10 DIP
-	// glyph, 4.5 DIP between them, 5 DIP padding (a 33 DIP column).
-	toolRailButtonSize float32 = 21
-	toolRailGap        float32 = 4.5
-	toolRailPad        float32 = 5
+	// chatNavigationWidth is the turn ruler's column at the thread's right
+	// edge.
+	chatNavigationWidth float32 = 33
+	// chatNavigationInset is that column's distance from the pane's edges.
+	chatNavigationInset float32 = 10
+	// chatNavigationMinHeight is the ruler's shortest height that still
+	// leaves the composer its room.
+	chatNavigationMinHeight float32 = 260
 	// chatSearchBarHeight is the search bar's one row; the ruler inside the
 	// list subtracts it so it still starts under the rail when the bar is up.
 	chatSearchBarHeight float32 = 40

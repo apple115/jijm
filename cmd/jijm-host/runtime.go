@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"jijm/internal/bark"
 	"jijm/internal/core"
 	githubpkg "jijm/internal/github"
 	"jijm/internal/hc"
@@ -33,6 +34,7 @@ type runtimeSettings struct {
 	SelectedProject string                  `json:"selected_project"`
 	ActiveChat      string                  `json:"active_chat"`
 	TerminalNames   map[string]terminalName `json:"terminal_names"`
+	Bark            *bark.Config            `json:"bark,omitempty"`
 }
 
 type hostRuntime struct {
@@ -109,6 +111,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		ChatTurnEnded: func(meta core.Chat, turnID, state, sourceBotID string) {
 			r.bot.ChatTurnEnded(meta, turnID, state, sourceBotID)
 		},
+		TurnCompleted: r.turnCompleted,
 	})
 	r.Terminals = mobilehost.NewTerminals(mobilehost.TerminalsConfig{
 		Context: ctx, Client: r.client, Post: r.post, Run: r.run, Active: r.activeTarget, Notice: r.notice,
@@ -128,6 +131,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		Stopping:      func() bool { return r.ctx.Err() != nil },
 		UpsertTimer:   r.bot.UpsertTimer,
 		CancelTimer:   r.bot.CancelTimer,
+		Notify:        r.botNotify,
 	})
 	r.peers = mobilehost.NewPairedHostManager(mobilehost.NewHostRegistry(mobilehost.HostsPath()), docs,
 		mobilehost.PairedHostManagerConfig{Notice: r.notice, ReadOnlyRegistry: true})
@@ -186,6 +190,80 @@ func (r *hostRuntime) readSettings() runtimeSettings {
 		return runtimeSettings{}
 	}
 	return settings
+}
+
+func (r *hostRuntime) botNotify(ctx context.Context, title, body, url string) error {
+	path := core.SettingsPath()
+	if path == "" {
+		return fmt.Errorf("%w: 没有 settings.json 路径", bark.ErrNotConfigured)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%w: 读取 settings.json 失败: %v", bark.ErrNotConfigured, err)
+	}
+	var settings runtimeSettings
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		return fmt.Errorf("%w: settings.json 无法解析: %v", bark.ErrNotConfigured, err)
+	}
+	if settings.Bark == nil || !settings.Bark.Configured() {
+		return fmt.Errorf("%w: 运行 jijm-host bark --key <key> 配置", bark.ErrNotConfigured)
+	}
+	return (bark.Sender{}).Send(ctx, *settings.Bark, bark.Message{
+		Title: title, Body: body, URL: url, Group: "jijm",
+	})
+}
+
+func (r *hostRuntime) turnCompleted(meta core.Chat, _ string, state, lastText string, idle bool) {
+	if !idle {
+		return
+	}
+	cfg, ok := r.barkCompletionConfig()
+	if !ok {
+		return
+	}
+	title := strings.TrimSpace(meta.Title)
+	if title == "" {
+		title = "jijm"
+	}
+	body := "已完成"
+	if state == "error" {
+		body = "运行失败"
+	} else if text := strings.TrimSpace(lastText); text != "" {
+		body = barkLine(text)
+	}
+	go func() {
+		_ = (bark.Sender{}).Send(context.Background(), cfg, bark.Message{
+			Title: title, Body: body, URL: "jijm://chat/" + meta.ID, Group: "jijm",
+		})
+	}()
+}
+
+func (r *hostRuntime) barkCompletionConfig() (bark.Config, bool) {
+	path := core.SettingsPath()
+	if path == "" {
+		return bark.Config{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return bark.Config{}, false
+	}
+	var settings runtimeSettings
+	if err := json.Unmarshal(raw, &settings); err != nil || settings.Bark == nil {
+		return bark.Config{}, false
+	}
+	if !settings.Bark.Configured() || !settings.Bark.CompletionEnabled() {
+		return bark.Config{}, false
+	}
+	return *settings.Bark, true
+}
+
+func barkLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) <= 112 {
+		return s
+	}
+	return string(runes[:112]) + "…"
 }
 
 func (r *hostRuntime) notice(text string, isError bool) {

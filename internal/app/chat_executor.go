@@ -438,6 +438,7 @@ func (a *App) failPendingChatExec(c *chatState, closeErr string) {
 	}
 	a.settleChatExecTurn(c, turn, "error", closeErr)
 	dropPendingExecTurn(c, turn)
+	a.notifyTurnCompleted(c, true, closeErr, "")
 }
 
 // chatTurnInFlight reports whether the notification tracker believes a turn

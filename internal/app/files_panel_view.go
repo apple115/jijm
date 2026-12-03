@@ -2,8 +2,6 @@ package app
 
 import (
 	"errors"
-	"fmt"
-	"strconv"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -30,113 +28,6 @@ type filesPanelViewState struct {
 	list ui.ListState
 }
 
-// filesPanelView is the Files tab: one full-width page at a time, the
-// header and search row above it. Every action is a glyph with a tooltip;
-// paths and names are data.
-func (a *App) filesPanelView(c *ui.Context) {
-	// The remote tab follows the live link: a first sighting starts a read,
-	// an offline link drops the claim, and a returning link reloads once.
-	a.syncRemotePanels()
-	if a.remoteFilesActive() {
-		// One disabled state for the whole panel: an older host or a host
-		// that does not serve Files is not probed feature by feature.
-		if a.hostNeedsUpgrade() {
-			a.filesDisabledState(c, "host 版本过旧",
-				"对方主机的 jijm 版本过旧，升级后才能使用文件面板")
-			return
-		}
-		if a.filesDomainMissing() {
-			a.filesDisabledState(c, "该主机未提供文件", "对方主机没有提供文件面板")
-			return
-		}
-	}
-	a.files.workspace.searchWide = true
-	panel := ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files panel").Children(func() {
-		a.filesHeader(c)
-		if a.files.data.diff != nil && a.files.data.err == "" && !a.files.loading {
-			a.filesDocumentBar(c)
-			a.filesNotices(c)
-			a.chatFileDiffView(c)
-			return
-		}
-		if a.files.req.target.Root == "" {
-			a.filesDocumentBar(c)
-			a.filesNotices(c)
-			a.filesEmptyState(c)
-			return
-		}
-		if !a.remoteFilesActive() {
-			// The host protocol has no search RPC in this version; a remote
-			// project keeps the list and the preview only.
-			a.filesSearchRow(c)
-		}
-		a.filesWorkspaceView(c)
-	})
-	// Cmd-F reaches the Files search on every page. The editor takes it
-	// first and sets the same flag.
-	if panel.Shortcut(ui.Cmd, ui.KeyF) && !a.remoteFilesActive() {
-		a.files.workspace.focusSearch = true
-	}
-}
-
-func (a *App) filesHeader(c *ui.Context) {
-	t := c.Theme()
-	target := a.files.req.target
-
-	ui.Row(c).Label("files panel header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 16).
-		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		a.filesBreadcrumb(c)
-		if a.files.loading {
-			a.spinner(c, "files", t.TextMuted)
-		}
-		if a.files.data.truncated {
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
-				Tooltip(filesTruncationTip())
-		}
-		if n := len(a.files.data.entries); n > 0 && a.files.data.file == "" {
-			ui.Text(c, strconv.Itoa(n)+" 项").Font("monospace").FontSize(textSize(textCode, -1)).
-				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
-		}
-		if !a.filesCanWrite() {
-			a.remoteReadOnlyBadge(c, "files remote read-only",
-				"远端 host 的文件只读；搜索与写入在这里不可用")
-		}
-		upReason := ""
-		refreshReason := ""
-		switch {
-		case target.Root == "":
-			upReason, refreshReason = "选择一个运行或项目", "选择一个运行或项目"
-		case a.files.loading:
-			upReason, refreshReason = "正在加载", "正在加载"
-		case !a.filesCanGoUp():
-			upReason = "已在根目录"
-		}
-		filesIconButtonReason(c, iconUp, "files up", "上级目录", upReason,
-			target.Root == "" || !a.filesCanGoUp() || a.files.loading, a.filesUp)
-		filesIconButtonReason(c, iconRefresh, "refresh files", "刷新", refreshReason,
-			target.Root == "" || a.files.loading, a.retryFiles)
-	})
-}
-
-// filesTruncationTip derives the preview limit from the constant that
-// actually truncates the read.
-func filesTruncationTip() string {
-	return fmt.Sprintf("只读预览：超过 %d KiB", filesPreviewLimit/1024)
-}
-
-// filesDisabledState is the one body a host-bound Files tab draws when the
-// host cannot serve it: an older interface, or a host without the domain.
-func (a *App) filesDisabledState(c *ui.Context, title, hint string) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
-		ui.Icon(c, iconFolder).FontSize(26).TextColor(t.TextMuted).Label("files disabled").Tooltip(hint)
-		ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(hint)
-		if hint != "" {
-			ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(hint)
-		}
-	})
-}
-
 func (a *App) filesEmptyState(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
@@ -154,14 +45,6 @@ func (a *App) filesErrorState(c *ui.Context) {
 		ui.Text(c, a.files.data.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 			SingleLine().Grow(1).Tooltip(a.files.data.err)
 		iconButton(c, iconRefresh, "retry files", "重试", false, a.retryFiles)
-	})
-}
-
-// filesDirectoryPage is the directory page: the current directory's head,
-// then its rows filling the whole panel width.
-func (a *App) filesDirectoryPage(c *ui.Context) {
-	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files directory").Children(func() {
-		a.filesListBody(c, false)
 	})
 }
 

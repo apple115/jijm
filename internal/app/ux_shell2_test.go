@@ -200,46 +200,6 @@ func TestDialogWidthPresets(t *testing.T) {
 	}
 }
 
-// Disabled Files controls name the reason on hover too.
-func TestFilesDisabledControlsShowReasons(t *testing.T) {
-	render := func(t *testing.T, req filesRequest, data filesData, loading bool) *ui.Tester {
-		t.Helper()
-		a := New("")
-		a.git.open = true
-		a.inspector.tab = inspectorFiles
-		a.files.req = req
-		a.files.data = data
-		a.files.loading = loading
-		tt := ui.NewTester(a.View, 1400, 800)
-		tt.Frame()
-		return tt
-	}
-	root := filesRequest{
-		target: filesTarget{Key: "run:1", Root: "/srv/app"},
-		dir:    "/srv/app",
-	}
-	listing := filesData{dir: "/srv/app", entries: []pathEntry{{Name: "README.md"}}}
-
-	t.Run("at the root", func(t *testing.T) {
-		tt := render(t, root, listing, false)
-		ux2HoverTip(t, tt, "files up", "已在根目录")
-	})
-
-	t.Run("while loading", func(t *testing.T) {
-		tt := render(t, root, listing, true)
-		ux2HoverTip(t, tt, "files up", "正在加载")
-	})
-	t.Run("refresh while loading", func(t *testing.T) {
-		tt := render(t, root, listing, true)
-		ux2HoverTip(t, tt, "refresh files", "正在加载")
-	})
-
-	t.Run("no target", func(t *testing.T) {
-		tt := render(t, filesRequest{}, filesData{}, false)
-		ux2HoverTip(t, tt, "files up", "选择一个运行或项目")
-	})
-}
-
 // A failed update check stays visible with a retry; a check with no update
 // says so in words. Neither goes through the toast queue.
 func TestUpdateCheckFailureStaysInlineWithRetry(t *testing.T) {

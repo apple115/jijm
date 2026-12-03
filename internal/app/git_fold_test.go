@@ -3,8 +3,6 @@ package app
 import (
 	"testing"
 
-	"github.com/egoist/mygo/ui"
-
 	"jijm/internal/git"
 )
 
@@ -63,34 +61,6 @@ func TestGitDiffSectionsWithoutFoldMarks(t *testing.T) {
 	}
 	if len(sections) != 1 || sections[0].fold != "" {
 		t.Fatalf("sections = %+v, want no mark", sections)
-	}
-}
-
-func TestFoldedSectionStartsCollapsed(t *testing.T) {
-	const path = "vendor/lib.min.js"
-	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: path, Fold: git.FoldVendored})
-	a.git.allChanges = true
-	a.applyGitDiffResult(a.git.diffSeq, git.FileDiff{
-		Work: git.Diff{Text: appVendoredPatch},
-	}, "")
-	if len(a.git.sections) != 1 || a.git.sections[0].fold != git.FoldVendored {
-		t.Fatalf("sections = %+v, want the vendored mark from the status entry", a.git.sections)
-	}
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	tt.Frame()
-	if tt.HasText("@@ -1,2 +1,2 @@") {
-		t.Fatalf("a folded section painted its patch: %v", tt.Texts())
-	}
-	if !tt.HasText(path) {
-		t.Fatalf("the folded band lost its path: %v", tt.Texts())
-	}
-	if err := tt.Click(gitDiffFoldLabel(&a.git.sections[0])); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("@@ -1,2 +1,2 @@") {
-		t.Fatalf("the expanded section has no patch: %v", tt.Texts())
 	}
 }
 

@@ -213,11 +213,15 @@ struct MermaidMarkdownText: View {
     }
 
     private func markdownText(_ text: String) -> some View {
-        MarkdownView(text, theme: Self.markdownTheme)
-            .streaming(isStreaming)
-            .accessibilityElement(children: .ignore)
-            .accessibilityIdentifier(accessibilityIdentifier)
-            .accessibilityLabel(text)
+        ChatMarkdownTextView(
+            markdown: text,
+            theme: Self.markdownTheme,
+            isStreaming: isStreaming
+        )
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier(accessibilityIdentifier)
+        .accessibilityLabel(text)
     }
 }
 

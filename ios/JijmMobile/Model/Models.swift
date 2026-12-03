@@ -55,6 +55,9 @@ struct ChatSummary: Identifiable, Hashable {
     /// A pending permission row that asks questions. It also sets
     /// `needsApproval`; this flag only changes the wording to “需要你回答”.
     var needsAnswer: Bool = false
+    /// Host-owned unread flag: turns true when a turn finishes and clears
+    /// across all devices on the first explicit read interaction.
+    var unread: Bool = false
     var runID: String?
     var projectID: String = ""
     /// The host's role for the chat: user, bot or work. Empty reads as an

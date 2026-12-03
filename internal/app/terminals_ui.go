@@ -12,35 +12,6 @@ import (
 // not this one. Clicking a row opens the terminal's page in the chat column;
 // the row's menu renames, restarts or closes it.
 
-// terminalsAvailable reports whether the list can start a terminal: this
-// machine's hc is connected, a paired host's link is online, or a test drives
-// the section through its own client.
-func (a *App) terminalsAvailable() bool {
-	if a.stopping {
-		return false
-	}
-	return len(a.terminalOnlineOptions()) > 0
-}
-
-func (a *App) sidebarTerminalsEmpty(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(2).Padding(2, 8, 6, 8).Label("terminals empty").Children(func() {
-		ui.Text(c, "还没有终端").FontSize(textSize(textInterface, -1)).
-			TextColor(t.TextMuted).SingleLine()
-		b := ui.ButtonBase(c).Height(24).Radius(6).Padding(0, 6).Gap(5).
-			Label("new terminal empty").Tooltip("新建终端（⌘T）").Children(func() {
-			ui.Icon(c, iconPlus).FontSize(11).TextColor(t.TextMuted)
-			ui.Text(c, "新建终端").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
-		})
-		if b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() {
-			a.newTerminalFromSidebar()
-		}
-	})
-}
-
 // sidebarTerminalRow is one terminal: its state point, its name and, on
 // another machine, that machine. hcActions is false while hc is unreachable:
 // the row stays readable but restart and close cannot pretend to reach it.

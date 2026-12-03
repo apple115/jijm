@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"jijm/internal/bark"
 	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/core"
@@ -1183,6 +1184,7 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 	case "turn_end":
 		c.stream = nil
 		c.orchWorking = false
+		sourceBotID := a.peekBotTurnSource(c.meta.ID)
 		// This engine's native session now covers the rows through this
 		// reply; a later switch back needs only what came after it.
 		if !m.IsError {
@@ -1194,11 +1196,13 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 		// The result frame before this one already showed its error. The
 		// turn_end frame is the fallback for a sidecar that reported the
 		// failure only there (and a test feeds it on its own).
+		turnErrText := ""
 		if m.IsError {
+			turnErrText = sdkErrorText(chatEngineID(c.meta), m.Subtype, "", m.Errors)
 			if c.resultErrorShown {
 				c.resultErrorShown = false
 			} else {
-				a.appendOrchErrorFor(c, sdkErrorText(chatEngineID(c.meta), m.Subtype, "", m.Errors))
+				a.appendOrchErrorFor(c, turnErrText)
 			}
 		} else {
 			c.resultErrorShown = false
@@ -1210,6 +1214,16 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 		// A model changed during the turn was deferred; this is the first
 		// safe moment to replace the idle sidecar.
 		a.syncChatModel(c)
+		retrying := false
+		if m.IsError {
+			if turn := a.chatExec.Active[c.meta.ID]; turn != nil && turn.Attempt <= 1 &&
+				resumeFailure(c.meta.SessionID, turnErrText) {
+				retrying = true
+			}
+		}
+		if !retrying {
+			a.notifyTurnCompleted(c, m.IsError, turnErrText, sourceBotID)
+		}
 		a.notifyTurnEnd(c, m.IsError)
 		// A document executor turn ends here: settle done or error, then
 		// hand the chat to the next queued item. The tracker and orch flags
@@ -1797,7 +1811,7 @@ func (a *App) upsertStreamTextFor(c *chatState, block *streamBlock, subagent boo
 		}
 		return
 	}
-	a.appendChatItem(c, ChatItem{ID: block.id, Kind: ChatAssistant, Text: text, Subagent: subagent})
+	a.appendChatItem(c, ChatItem{ID: block.id, Kind: ChatAssistant, Text: text, Subagent: subagent, ReplyTo: a.activeReplyTo(c)})
 	block.savedAt, block.saved = now, text
 	a.mirrorActive(c)
 }
@@ -2515,6 +2529,9 @@ type settingsState struct {
 	// the guard: hc reuses addresses, and a record whose label no longer
 	// matches the terminal belongs to a different one.
 	TerminalNames map[string]settingsTerminalName `json:"terminal_names,omitempty"`
+
+	// Bark is the phone push configuration; nil means not configured.
+	Bark *bark.Config `json:"bark,omitempty"`
 }
 
 // settingsTerminalName is one persisted terminal rename.

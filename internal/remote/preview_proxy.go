@@ -42,7 +42,7 @@ type previewInterface struct {
 	addrs []net.Addr
 }
 
-func selectPreviewBindIP(override string) (net.IP, bool, error) {
+func selectPreviewBindIP(override string, clientIP net.IP) (net.IP, bool, error) {
 	if trimmed := strings.TrimSpace(override); trimmed != "" {
 		ip := net.ParseIP(strings.Trim(trimmed, "[]"))
 		if ip == nil {
@@ -69,14 +69,55 @@ func selectPreviewBindIP(override string) (net.IP, bool, error) {
 			addrs: addrs,
 		})
 	}
-	return choosePreviewBindIP(ifaces)
+	return choosePreviewBindIPForClient(ifaces, clientIP)
 }
 
 func choosePreviewBindIP(ifaces []previewInterface) (net.IP, bool, error) {
-	var bestIP net.IP
-	bestRank := 99
-	bestTailscale := false
+	return choosePreviewBindIPForClient(ifaces, nil)
+}
 
+type previewBindCandidate struct {
+	ip        net.IP
+	subnet    *net.IPNet
+	rank      int
+	tailscale bool
+}
+
+type previewNetworkPreference int
+
+const (
+	previewNetworkAuto previewNetworkPreference = iota
+	previewNetworkLAN
+	previewNetworkTailscale
+)
+
+func previewPreferenceForClient(clientIP net.IP) previewNetworkPreference {
+	if clientIP == nil {
+		return previewNetworkAuto
+	}
+	if isTailscalePreviewIP(clientIP) {
+		return previewNetworkTailscale
+	}
+	if isPrivateLANPreviewIP(clientIP) {
+		return previewNetworkLAN
+	}
+	return previewNetworkAuto
+}
+
+func isPrivateLANPreviewIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		return privateLAN192Net.Contains(ip4) ||
+			privateLAN10Net.Contains(ip4) ||
+			privateLAN172Net.Contains(ip4)
+	}
+	return false
+}
+
+func choosePreviewBindIPForClient(ifaces []previewInterface, clientIP net.IP) (net.IP, bool, error) {
+	var candidates []previewBindCandidate
 	for _, iface := range ifaces {
 		if shouldSkipPreviewInterface(iface.name, iface.flags) {
 			continue
@@ -94,20 +135,65 @@ func choosePreviewBindIP(ifaces []previewInterface) (net.IP, bool, error) {
 				continue
 			}
 			rank, tailscale := previewIPRank(ip)
-			if rank < bestRank {
-				bestRank = rank
-				bestIP = ip
-				bestTailscale = tailscale
-				if bestRank == 1 {
-					return bestIP, true, nil
-				}
+			if rank == 99 {
+				continue
 			}
+			candidate := previewBindCandidate{
+				ip:        ip,
+				rank:      rank,
+				tailscale: tailscale,
+			}
+			if subnet, ok := addr.(*net.IPNet); ok {
+				candidate.subnet = subnet
+			}
+			candidates = append(candidates, candidate)
 		}
 	}
-	if bestIP == nil {
+	if len(candidates) == 0 {
 		return nil, false, errPreviewNoAddress
 	}
-	return bestIP, bestTailscale, nil
+	preference := previewPreferenceForClient(clientIP)
+	if preference != previewNetworkAuto {
+		if best := bestPreviewBindCandidate(candidates, preference, clientIP); best != nil {
+			return best.ip, best.tailscale, nil
+		}
+	}
+	best := bestPreviewBindCandidate(candidates, previewNetworkAuto, nil)
+	return best.ip, best.tailscale, nil
+}
+
+func bestPreviewBindCandidate(
+	candidates []previewBindCandidate,
+	preference previewNetworkPreference,
+	clientIP net.IP,
+) *previewBindCandidate {
+	var best *previewBindCandidate
+	for index := range candidates {
+		candidate := &candidates[index]
+		if preference == previewNetworkLAN && candidate.tailscale {
+			continue
+		}
+		if preference == previewNetworkTailscale && !candidate.tailscale {
+			continue
+		}
+		if best == nil || previewBindCandidateBetter(candidate, best, clientIP) {
+			best = candidate
+		}
+	}
+	return best
+}
+
+func previewBindCandidateBetter(candidate, best *previewBindCandidate, clientIP net.IP) bool {
+	candidateSharesSubnet := sharesPreviewSubnet(candidate, clientIP)
+	bestSharesSubnet := sharesPreviewSubnet(best, clientIP)
+	if candidateSharesSubnet != bestSharesSubnet {
+		return candidateSharesSubnet
+	}
+	return candidate.rank < best.rank
+}
+
+func sharesPreviewSubnet(candidate *previewBindCandidate, clientIP net.IP) bool {
+	return candidate.subnet != nil && clientIP != nil && candidate.subnet.Contains(clientIP)
 }
 
 func shouldSkipPreviewInterface(name string, flags net.Flags) bool {
@@ -193,9 +279,14 @@ func probePreviewUpstream(ctx context.Context, candidates []string) (string, err
 	return "", errPreviewTargetUnavailable
 }
 
+type previewProxyKey struct {
+	targetPort int
+	bindIP     string
+}
+
 type previewProxyManager struct {
 	mu           sync.Mutex
-	proxies      map[int]*previewProxyEntry
+	proxies      map[previewProxyKey]*previewProxyEntry
 	closed       bool
 	stopCh       chan struct{}
 	reapStarted  bool
@@ -230,7 +321,7 @@ type previewProxyEntry struct {
 
 func newPreviewProxyManager() *previewProxyManager {
 	return &previewProxyManager{
-		proxies:      make(map[int]*previewProxyEntry),
+		proxies:      make(map[previewProxyKey]*previewProxyEntry),
 		idleTTL:      previewProxyIdleTTL,
 		reapInterval: previewProxyReapInterval,
 	}
@@ -303,12 +394,12 @@ func (e *previewProxyEntry) close() {
 	})
 }
 
-func (m *previewProxyManager) open(ctx context.Context, host string, port int, bindOverride string) (PreviewOpenResult, error) {
+func (m *previewProxyManager) open(ctx context.Context, host string, port int, bindOverride string, clientIP net.IP) (PreviewOpenResult, error) {
 	target, ok := normalizeTunnelTarget(host)
 	if !ok || !validTunnelPort(port) {
 		return PreviewOpenResult{}, errPreviewBadTarget
 	}
-	bindIP, isTailscale, err := selectPreviewBindIP(bindOverride)
+	bindIP, isTailscale, err := selectPreviewBindIP(bindOverride, clientIP)
 	if err != nil {
 		return PreviewOpenResult{}, err
 	}
@@ -327,29 +418,29 @@ func (m *previewProxyManager) open(ctx context.Context, host string, port int, b
 		}
 	}()
 
+	key := previewProxyKey{targetPort: port, bindIP: bindIP.String()}
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return PreviewOpenResult{}, errors.New("remote: server closed")
 	}
-	if existing := m.proxies[port]; existing != nil {
-		if existing.bindIP.Equal(bindIP) && existing.tailscale == isTailscale {
-			existing.setTarget(headerHost, upstreamOrigin, upstreamAddr)
-			existing.touch()
-			res := existing.result
-			m.mu.Unlock()
-			return res, nil
-		}
-		delete(m.proxies, port)
-		toClose = append(toClose, existing)
+	if existing := m.proxies[key]; existing != nil {
+		existing.setTarget(headerHost, upstreamOrigin, upstreamAddr)
+		existing.touch()
+		res := existing.result
+		m.mu.Unlock()
+		return res, nil
 	}
 
 	if len(m.proxies) >= maxPreviewProxies {
+		var oldestKey previewProxyKey
 		var oldest *previewProxyEntry
-		for _, candidate := range m.proxies {
+		for candidateKey, candidate := range m.proxies {
 			if candidate.active.Load() == 0 {
 				if oldest == nil || candidate.lastUsedTime().Before(oldest.lastUsedTime()) {
 					oldest = candidate
+					oldestKey = candidateKey
 				}
 			}
 		}
@@ -357,7 +448,7 @@ func (m *previewProxyManager) open(ctx context.Context, host string, port int, b
 			m.mu.Unlock()
 			return PreviewOpenResult{}, errors.New("too many active previews")
 		}
-		delete(m.proxies, oldest.targetPort)
+		delete(m.proxies, oldestKey)
 		toClose = append(toClose, oldest)
 	}
 
@@ -366,7 +457,7 @@ func (m *previewProxyManager) open(ctx context.Context, host string, port int, b
 		m.mu.Unlock()
 		return PreviewOpenResult{}, err
 	}
-	m.proxies[port] = entry
+	m.proxies[key] = entry
 	m.ensureReaperLocked()
 	res := entry.result
 	m.mu.Unlock()
@@ -552,9 +643,9 @@ func (m *previewProxyManager) reapExpired(now time.Time) {
 	if ttl <= 0 {
 		ttl = previewProxyIdleTTL
 	}
-	for port, entry := range m.proxies {
+	for key, entry := range m.proxies {
 		if entry.active.Load() == 0 && now.Sub(entry.lastUsedTime()) > ttl {
-			delete(m.proxies, port)
+			delete(m.proxies, key)
 			expired = append(expired, entry)
 		}
 	}
@@ -570,9 +661,9 @@ func (m *previewProxyManager) CloseAll() {
 	}
 	m.mu.Lock()
 	entries := make([]*previewProxyEntry, 0, len(m.proxies))
-	for port, entry := range m.proxies {
+	for key, entry := range m.proxies {
 		entries = append(entries, entry)
-		delete(m.proxies, port)
+		delete(m.proxies, key)
 	}
 	m.mu.Unlock()
 	for _, entry := range entries {
@@ -593,9 +684,9 @@ func (m *previewProxyManager) Close() {
 	stopCh := m.stopCh
 	m.stopCh = nil
 	entries := make([]*previewProxyEntry, 0, len(m.proxies))
-	for port, entry := range m.proxies {
+	for key, entry := range m.proxies {
 		entries = append(entries, entry)
-		delete(m.proxies, port)
+		delete(m.proxies, key)
 	}
 	m.mu.Unlock()
 	if stopCh != nil {

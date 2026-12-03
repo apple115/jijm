@@ -1,0 +1,922 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>jijm Agent Workbench — Git</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'light-primary': '#18181B',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#27272A',
+        'light-on-primary-container': '#F4F4F5',
+        'light-secondary': '#52525B',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#F4F4F5',
+        'light-on-secondary-container': '#27272A',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FEE2E2',
+        'light-on-error-container': '#991B1B',
+        'light-background': '#FFFFFF',
+        'light-on-background': '#18181B',
+        'light-surface': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#FAFAFA',
+        'light-surface-container': '#F4F4F5',
+        'light-surface-container-high': '#E4E4E7',
+        'light-surface-container-highest': '#D4D4D8',
+        'light-on-surface': '#18181B',
+        'light-on-surface-variant': '#52525B',
+        'light-outline': '#71717A',
+        'light-outline-variant': '#E4E4E7',
+        'dark-primary': '#F4F4F5',
+        'dark-on-primary': '#18181B',
+        'dark-primary-container': '#27272A',
+        'dark-on-primary-container': '#E4E4E7',
+        'dark-secondary': '#A1A1AA',
+        'dark-on-secondary': '#18181B',
+        'dark-secondary-container': '#27272A',
+        'dark-on-secondary-container': '#E4E4E7',
+        'dark-error': '#FCA5A5',
+        'dark-on-error': '#7F1D1D',
+        'dark-error-container': '#7F1D1D',
+        'dark-on-error-container': '#FEE2E2',
+        'dark-background': '#111113',
+        'dark-on-background': '#F4F4F5',
+        'dark-surface': '#111113',
+        'dark-surface-container-lowest': '#09090B',
+        'dark-surface-container-low': '#18181B',
+        'dark-surface-container': '#27272A',
+        'dark-surface-container-high': '#3F3F46',
+        'dark-surface-container-highest': '#52525B',
+        'dark-on-surface': '#F4F4F5',
+        'dark-on-surface-variant': '#A1A1AA',
+        'dark-outline': '#71717A',
+        'dark-outline-variant': '#27272A',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '6px',
+        'md': '8px',
+        'lg': '10px',
+        'xl': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '20px',
+      },
+      fontFamily: {
+        'headline': ['"Alata"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'headline-lg': ['20px', { lineHeight: '28px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-sm': ['13px', { lineHeight: '18px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '22px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', fontWeight: '400' }],
+        'label-md': ['12px', { lineHeight: '16px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', fontWeight: '400' }],
+        'mono-sm': ['12px', { lineHeight: '18px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Alata&amp;family=Instrument+Sans:wght@400;500;600&amp;family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    details > summary { list-style: none; }
+    details > summary::-webkit-details-marker { display: none; }
+    details[open] .tri-rotate { transform: rotate(90deg); }
+  </style>
+</head>
+<body class="bg-light-surface-container-low text-light-on-surface font-body antialiased">
+
+  <!-- Outer macOS Window Shell (16:9, identical shell to v4) -->
+  <div class="min-h-[1024px] flex bg-light-surface-container-low text-light-on-surface rounded-xl py-4 pr-4" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Layer 1: Linear-style Outer Left Sidebar -->
+    <nav aria-label="Workspace &amp; Tools" class="w-56 shrink-0 flex flex-col justify-between px-2.5">
+      <div class="flex flex-col gap-3 w-full">
+
+        <!-- Top Bar: Traffic Lights + Search & Compose -->
+        <div class="flex items-center justify-between px-1.5 pt-0.5">
+          <svg width="48" height="11" viewBox="0 0 52 12" fill="none" aria-label="Window controls">
+            <circle cx="6" cy="6" r="5.5" fill="#FF5F57" stroke="#E0443E" stroke-width="0.5"></circle>
+            <circle cx="26" cy="6" r="5.5" fill="#FEBC2E" stroke="#D89E24" stroke-width="0.5"></circle>
+            <circle cx="46" cy="6" r="5.5" fill="#28C840" stroke="#1AAB29" stroke-width="0.5"></circle>
+          </svg>
+          <div class="flex items-center gap-1">
+            <!-- COMPONENT: button-icon -->
+            <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="搜索" class="inline-flex items-center justify-center w-7 h-7 rounded text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[16px]">search</span>
+            </button>
+            <button type="button" aria-label="新建会话" class="inline-flex items-center justify-center w-7 h-7 rounded-md bg-light-surface text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[16px]">edit_square</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Project Switcher Trigger + Quick-Switch Popover -->
+        <div class="relative">
+          <button id="proj-switcher-btn" type="button" aria-expanded="false" aria-haspopup="listbox" class="w-full text-left flex items-center justify-between gap-2 px-2 py-2 rounded-lg bg-light-surface hover:bg-light-surface-container transition-colors duration-state-change">
+            <div class="flex items-center gap-2 min-w-0">
+              <div class="w-7 h-7 rounded-md bg-light-primary text-light-on-primary flex items-center justify-center shrink-0">
+                <span class="material-symbols-outlined text-[15px]">deployed_code</span>
+              </div>
+              <div class="flex flex-col min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span id="active-proj-name" class="font-title text-title-sm text-light-on-surface truncate" data-design-text-token="title-sm">jijm</span>
+                  <span id="active-proj-count" class="font-label text-label-sm text-light-on-surface-variant tabular-nums shrink-0" data-design-text-token="label-sm">16</span>
+                </div>
+                <span class="font-label text-label-sm text-light-on-surface-variant truncate" data-design-text-token="label-sm">3 个仓库 · 本机</span>
+              </div>
+            </div>
+            <span class="material-symbols-outlined text-[15px] text-light-on-surface-variant shrink-0">unfold_more</span>
+          </button>
+
+          <div id="proj-popover" role="listbox" aria-label="切换项目" class="hidden absolute left-0 right-0 top-full mt-1.5 z-30 rounded-lg bg-light-surface border border-light-surface-container shadow-lg p-1 flex flex-col gap-0.5">
+            <div class="px-2 py-1 font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">切换项目</div>
+            <button type="button" data-proj="jijm" data-count="16" class="proj-opt w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-light-surface-container text-light-on-surface">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="material-symbols-outlined text-[15px] shrink-0">deployed_code</span>
+                <span class="font-title text-title-sm truncate" data-design-text-token="title-sm">jijm</span>
+              </div>
+              <span class="font-label text-label-sm text-light-on-surface-variant tabular-nums" data-design-text-token="label-sm">3 仓库</span>
+            </button>
+            <button type="button" data-proj="wechat-..." data-count="1" class="proj-opt w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="material-symbols-outlined text-[15px] shrink-0">chat</span>
+                <span class="font-body text-body-sm truncate" data-design-text-token="body-sm">wechat-...</span>
+              </div>
+              <span class="font-label text-label-sm tabular-nums" data-design-text-token="label-sm">1 仓库</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Primary Tool Links (Bot above Chat; Git expanded for multi-repo project) -->
+        <div class="flex flex-col gap-0.5 w-full">
+          <!-- Bot (collapsed) -->
+          <details class="group">
+            <summary class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container cursor-pointer select-none transition-colors duration-state-change">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="material-symbols-outlined text-[16px] shrink-0">smart_toy</span>
+                <span class="font-body text-body-sm truncate" data-design-text-token="body-sm">Bot</span>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-success shrink-0" title="空闲"></span>
+                <svg width="7" height="7" viewBox="0 0 8 8" class="tri-rotate transition-transform duration-state-change" aria-hidden="true">
+                  <polygon points="2,1 7,4 2,7" fill="#000000"></polygon>
+                </svg>
+              </div>
+            </summary>
+            <div class="mt-0.5 ml-6 flex flex-col gap-0.5 py-0.5">
+              <span class="px-2 py-1 rounded font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">jijm迭代 · 空闲</span>
+            </div>
+          </details>
+
+          <!-- Chat (collapsed, with triangle) -->
+          <details class="group">
+            <summary class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container cursor-pointer select-none transition-colors duration-state-change">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="material-symbols-outlined text-[16px] shrink-0">forum</span>
+                <span class="font-body text-body-sm truncate" data-design-text-token="body-sm">Chat</span>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="font-label text-label-sm text-light-on-surface-variant tabular-nums" data-design-text-token="label-sm">16</span>
+                <svg width="7" height="7" viewBox="0 0 8 8" class="tri-rotate transition-transform duration-state-change" aria-hidden="true">
+                  <polygon points="2,1 7,4 2,7" fill="#000000"></polygon>
+                </svg>
+              </div>
+            </summary>
+            <div class="mt-0.5 ml-6 flex flex-col gap-0.5 py-0.5">
+              <span class="px-2 py-1 rounded font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">当前会话</span>
+            </div>
+          </details>
+
+          <!-- Git (ACTIVE; shows small black triangle because project has multiple Git repos) -->
+          <details open class="group">
+            <summary class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-light-surface-container text-light-on-surface cursor-pointer select-none transition-colors duration-state-change">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="material-symbols-outlined text-[16px] shrink-0">account_tree</span>
+                <span class="font-title text-title-sm truncate" data-design-text-token="title-sm">Git</span>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="font-label text-label-sm text-light-on-surface-variant tabular-nums" data-design-text-token="label-sm">4</span>
+                <svg width="7" height="7" viewBox="0 0 8 8" class="tri-rotate transition-transform duration-state-change" aria-hidden="true">
+                  <polygon points="2,1 7,4 2,7" fill="#000000"></polygon>
+                </svg>
+              </div>
+            </summary>
+            <div class="mt-0.5 ml-5 flex flex-col gap-0.5 py-0.5">
+              <button type="button" data-repo="jijm-host" class="repo-row w-full flex items-center justify-between gap-2 px-2 py-1 rounded bg-light-surface text-light-on-surface shadow-sm transition-colors duration-state-change">
+                <span class="font-title text-title-sm truncate" data-design-text-token="title-sm">jijm-host</span>
+                <span class="font-label text-label-sm text-light-on-surface-variant tabular-nums" data-design-text-token="label-sm">3</span>
+              </button>
+              <button type="button" data-repo="jijm-gui" class="repo-row w-full flex items-center justify-between gap-2 px-2 py-1 rounded text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change">
+                <span class="font-body text-body-sm truncate" data-design-text-token="body-sm">jijm-gui</span>
+                <span class="font-label text-label-sm tabular-nums" data-design-text-token="label-sm">1</span>
+              </button>
+              <button type="button" data-repo="jijm-ios" class="repo-row w-full flex items-center justify-between gap-2 px-2 py-1 rounded text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change">
+                <span class="font-body text-body-sm truncate" data-design-text-token="body-sm">jijm-ios</span>
+                <span class="font-label text-label-sm tabular-nums" data-design-text-token="label-sm">0</span>
+              </button>
+            </div>
+          </details>
+
+          <!-- 终端 (with triangle) -->
+          <details class="group">
+            <summary class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container cursor-pointer select-none transition-colors duration-state-change">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="material-symbols-outlined text-[16px] shrink-0">terminal</span>
+                <span class="font-body text-body-sm truncate" data-design-text-token="body-sm">终端</span>
+              </div>
+              <svg width="7" height="7" viewBox="0 0 8 8" class="tri-rotate transition-transform duration-state-change shrink-0" aria-hidden="true">
+                <polygon points="2,1 7,4 2,7" fill="#000000"></polygon>
+              </svg>
+            </summary>
+            <div class="mt-0.5 ml-6 flex flex-col gap-0.5 py-0.5">
+              <span class="px-2 py-1 rounded font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">zsh · master</span>
+            </div>
+          </details>
+
+          <!-- 文件 (no triangle) -->
+          <button type="button" class="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-md text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[16px] shrink-0">folder</span>
+            <span class="font-body text-body-sm truncate" data-design-text-token="body-sm">文件</span>
+          </button>
+        </div>
+
+      </div>
+
+      <!-- Bottom Utility Items -->
+      <div class="flex flex-col gap-0.5 w-full pt-2">
+        <!-- COMPONENT: button-with-icon -->
+        <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-md text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change ease-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">inventory_2</span>
+          <span data-design-text-token="label-md">归档</span>
+        </button>
+        <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-md text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change ease-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">settings</span>
+          <span data-design-text-token="label-md">设置 ⌘,</span>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Floating Main Window -->
+    <div class="flex-1 min-w-0 rounded-xl bg-light-surface shadow-sm flex overflow-hidden">
+
+      <!-- Layer 2: Git Operations List Pane (Changes / History / PR Reviews) -->
+      <aside class="w-76 shrink-0 border-r border-light-surface-container flex flex-col justify-between bg-light-surface">
+
+        <div class="flex flex-col gap-2.5 p-3">
+          <!-- Mode Tabs: 变更 | 历史 (Active) | 审查 -->
+          <!-- COMPONENT: tabs-horizontal -->
+          <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal">
+            <div role="tablist" aria-label="Git views" class="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-light-surface-container">
+              <button role="tab" data-git-tab="changes" aria-selected="false" tabindex="-1" class="git-tab inline-flex items-center justify-center gap-1 px-2 py-1 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md transition-colors duration-state-change">
+                <span data-design-text-token="label-md">变更 3</span>
+              </button>
+              <button role="tab" data-git-tab="history" aria-selected="true" tabindex="0" class="git-tab inline-flex items-center justify-center gap-1 px-2 py-1 rounded bg-light-surface text-light-on-surface font-label text-label-md shadow-sm transition-colors duration-state-change">
+                <span data-design-text-token="label-md">历史</span>
+              </button>
+              <button role="tab" data-git-tab="reviews" aria-selected="false" tabindex="-1" class="git-tab inline-flex items-center justify-center gap-1 px-2 py-1 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md transition-colors duration-state-change">
+                <span data-design-text-token="label-md">审查 3</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Panel 1: Changes (hidden by default; shown when clicking 变更 3) -->
+          <div id="panel-changes" class="git-panel hidden flex-col gap-2 pt-1">
+            <div class="flex items-center justify-between px-1.5 py-1">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked class="rounded-sm border-light-outline-variant text-light-primary focus:ring-0 w-3.5 h-3.5">
+                <span class="font-label text-label-md text-light-on-surface-variant tabular-nums" data-design-text-token="label-md">3 个已变更文件</span>
+              </label>
+              <button type="button" class="font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface" data-design-text-token="label-sm">全部暂存</button>
+            </div>
+
+            <ul class="flex flex-col gap-0.5">
+              <li>
+                <div role="button" tabindex="0" class="file-row flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-light-surface-container cursor-pointer">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <input type="checkbox" checked class="rounded-sm border-light-outline-variant text-light-primary focus:ring-0 w-3.5 h-3.5 shrink-0">
+                    <span class="font-mono text-mono-sm text-light-on-surface truncate" data-design-text-token="mono-sm">desktop_host_darwin.go</span>
+                  </div>
+                  <span class="font-mono text-mono-sm text-warning shrink-0" data-design-text-token="mono-sm">M</span>
+                </div>
+              </li>
+              <li>
+                <div role="button" tabindex="0" class="file-row flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-light-surface-container cursor-pointer">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <input type="checkbox" checked class="rounded-sm border-light-outline-variant text-light-primary focus:ring-0 w-3.5 h-3.5 shrink-0">
+                    <span class="font-mono text-mono-sm text-light-on-surface truncate" data-design-text-token="mono-sm">Info.plist</span>
+                  </div>
+                  <span class="font-mono text-mono-sm text-warning shrink-0" data-design-text-token="mono-sm">M</span>
+                </div>
+              </li>
+              <li>
+                <div role="button" tabindex="0" class="file-row flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-light-surface-container cursor-pointer">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <input type="checkbox" checked class="rounded-sm border-light-outline-variant text-light-primary focus:ring-0 w-3.5 h-3.5 shrink-0">
+                    <span class="font-mono text-mono-sm text-light-on-surface truncate" data-design-text-token="mono-sm">host_version.go</span>
+                  </div>
+                  <span class="font-mono text-mono-sm text-success shrink-0" data-design-text-token="mono-sm">A</span>
+                </div>
+              </li>
+            </ul>
+
+            <!-- Stashed Changes Row (borderless surface fill) -->
+            <button type="button" class="mt-2 flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-light-surface-container-low hover:bg-light-surface-container transition-colors duration-state-change">
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant">layers</span>
+                <span class="font-label text-label-md text-light-on-surface" data-design-text-token="label-md">储藏的变更 (Stashed)</span>
+              </div>
+              <div class="flex items-center gap-1 text-light-on-surface-variant">
+                <span class="font-label text-label-sm tabular-nums" data-design-text-token="label-sm">2</span>
+                <span class="material-symbols-outlined text-[15px]">chevron_right</span>
+              </div>
+            </button>
+          </div>
+
+          <!-- Panel 2: History (ACTIVE by default) -->
+          <div id="panel-history" class="git-panel flex flex-col gap-2.5 pt-0.5">
+            <!-- Lightweight borderless search -->
+            <div class="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-light-surface-container-low">
+              <span class="material-symbols-outlined text-[15px] text-light-on-surface-variant shrink-0">search</span>
+              <input type="text" placeholder="搜索提交、SHA 或作者..." class="w-full bg-transparent border-0 p-0 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0">
+            </div>
+
+            <!-- Date Group: 今天 -->
+            <div class="flex flex-col gap-1">
+              <div class="flex items-center justify-between px-1.5">
+                <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">今天 · master</span>
+                <span class="font-label text-label-sm text-light-on-surface-variant tabular-nums" data-design-text-token="label-sm">4 次提交</span>
+              </div>
+              <ul class="flex flex-col gap-0.5">
+                <li>
+                  <button type="button" class="commit-row w-full text-left px-2.5 py-2 rounded-lg bg-light-surface-container flex flex-col gap-1 cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-title text-title-sm text-light-on-surface truncate" data-design-text-token="title-sm">chore: bump preview.25 &amp; verify host socket</span>
+                      <span class="px-1.5 py-0.5 rounded bg-light-surface font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0" data-design-text-token="mono-sm">HEAD</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2 text-light-on-surface-variant">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="w-4 h-4 rounded-full bg-light-primary text-light-on-primary inline-flex items-center justify-center font-label text-label-sm shrink-0">Z</span>
+                        <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">e3c3f6a</span>
+                        <span class="font-label text-label-sm truncate" data-design-text-token="label-sm">· 4 文件</span>
+                      </div>
+                      <span class="font-label text-label-sm tabular-nums shrink-0" data-design-text-token="label-sm">22m</span>
+                    </div>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="commit-row w-full text-left px-2.5 py-2 rounded-lg hover:bg-light-surface-container-low flex flex-col gap-1 cursor-pointer transition-colors duration-state-change">
+                    <span class="font-body text-body-sm text-light-on-surface truncate" data-design-text-token="body-sm">fix: launchd socket reconnect on sleep wake</span>
+                    <div class="flex items-center justify-between gap-2 text-light-on-surface-variant">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="w-4 h-4 rounded-full bg-light-surface-container text-light-on-surface inline-flex items-center justify-center font-label text-label-sm shrink-0">B</span>
+                        <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">a81c042</span>
+                        <span class="font-label text-label-sm truncate" data-design-text-token="label-sm">· #142</span>
+                      </div>
+                      <span class="font-label text-label-sm tabular-nums shrink-0" data-design-text-token="label-sm">2h</span>
+                    </div>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="commit-row w-full text-left px-2.5 py-2 rounded-lg hover:bg-light-surface-container-low flex flex-col gap-1 cursor-pointer transition-colors duration-state-change">
+                    <span class="font-body text-body-sm text-light-on-surface truncate" data-design-text-token="body-sm">feat: respect .gitattributes binary diff collapse</span>
+                    <div class="flex items-center justify-between gap-2 text-light-on-surface-variant">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="w-4 h-4 rounded-full bg-light-surface-container text-light-on-surface inline-flex items-center justify-center font-label text-label-sm shrink-0">Z</span>
+                        <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">94b21d8</span>
+                        <span class="font-label text-label-sm truncate" data-design-text-token="label-sm">· #139</span>
+                      </div>
+                      <span class="font-label text-label-sm tabular-nums shrink-0" data-design-text-token="label-sm">5h</span>
+                    </div>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="commit-row w-full text-left px-2.5 py-2 rounded-lg hover:bg-light-surface-container-low flex flex-col gap-1 cursor-pointer transition-colors duration-state-change">
+                    <span class="font-body text-body-sm text-light-on-surface truncate" data-design-text-token="body-sm">refactor: unify macOS worktree branch lookup</span>
+                    <div class="flex items-center justify-between gap-2 text-light-on-surface-variant">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="w-4 h-4 rounded-full bg-light-surface-container text-light-on-surface inline-flex items-center justify-center font-label text-label-sm shrink-0">B</span>
+                        <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">7d03e11</span>
+                        <span class="font-label text-label-sm truncate" data-design-text-token="label-sm">· 2 文件</span>
+                      </div>
+                      <span class="font-label text-label-sm tabular-nums shrink-0" data-design-text-token="label-sm">8h</span>
+                    </div>
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <!-- Date Group: 昨天 -->
+            <div class="flex flex-col gap-1 pt-1">
+              <div class="flex items-center justify-between px-1.5">
+                <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">昨天</span>
+                <span class="font-label text-label-sm text-light-on-surface-variant tabular-nums" data-design-text-token="label-sm">3 次提交</span>
+              </div>
+              <ul class="flex flex-col gap-0.5">
+                <li>
+                  <button type="button" class="commit-row w-full text-left px-2.5 py-2 rounded-lg hover:bg-light-surface-container-low flex flex-col gap-1 cursor-pointer transition-colors duration-state-change">
+                    <span class="font-body text-body-sm text-light-on-surface truncate" data-design-text-token="body-sm">feat: add cron scheduled AI test runner</span>
+                    <div class="flex items-center justify-between gap-2 text-light-on-surface-variant">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="w-4 h-4 rounded-full bg-light-surface-container text-light-on-surface inline-flex items-center justify-center font-label text-label-sm shrink-0">Z</span>
+                        <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">4c19a05</span>
+                        <span class="font-label text-label-sm truncate" data-design-text-token="label-sm">· 6 文件</span>
+                      </div>
+                      <span class="font-label text-label-sm tabular-nums shrink-0" data-design-text-token="label-sm">1d</span>
+                    </div>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="commit-row w-full text-left px-2.5 py-2 rounded-lg hover:bg-light-surface-container-low flex flex-col gap-1 cursor-pointer transition-colors duration-state-change">
+                    <span class="font-body text-body-sm text-light-on-surface truncate" data-design-text-token="body-sm">fix: Tailscale host detection on iOS resume</span>
+                    <div class="flex items-center justify-between gap-2 text-light-on-surface-variant">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="w-4 h-4 rounded-full bg-light-surface-container text-light-on-surface inline-flex items-center justify-center font-label text-label-sm shrink-0">B</span>
+                        <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">2f88c90</span>
+                        <span class="font-label text-label-sm truncate" data-design-text-token="label-sm">· #135</span>
+                      </div>
+                      <span class="font-label text-label-sm tabular-nums shrink-0" data-design-text-token="label-sm">1d</span>
+                    </div>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="commit-row w-full text-left px-2.5 py-2 rounded-lg hover:bg-light-surface-container-low flex flex-col gap-1 cursor-pointer transition-colors duration-state-change">
+                    <span class="font-body text-body-sm text-light-on-surface truncate" data-design-text-token="body-sm">chore: clean merged worktree branches</span>
+                    <div class="flex items-center justify-between gap-2 text-light-on-surface-variant">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="w-4 h-4 rounded-full bg-light-surface-container text-light-on-surface inline-flex items-center justify-center font-label text-label-sm shrink-0">Z</span>
+                        <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">19e4b73</span>
+                        <span class="font-label text-label-sm truncate" data-design-text-token="label-sm">· 1 文件</span>
+                      </div>
+                      <span class="font-label text-label-sm tabular-nums shrink-0" data-design-text-token="label-sm">1d</span>
+                    </div>
+                  </button>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- Panel 3: Reviews / GitHub PRs (Linear Reviews style, hidden by default) -->
+          <div id="panel-reviews" class="git-panel hidden flex-col gap-2 pt-1">
+            <div class="flex items-center gap-1.5 px-1">
+              <span class="px-2 py-0.5 rounded-full bg-light-surface-container text-light-on-surface font-label text-label-sm" data-design-text-token="label-sm">待我审查 3</span>
+              <span class="px-2 py-0.5 rounded-full text-light-on-surface-variant hover:bg-light-surface-container font-label text-label-sm cursor-pointer" data-design-text-token="label-sm">我创建的</span>
+            </div>
+            <ul class="flex flex-col gap-1">
+              <li class="p-2.5 rounded-lg bg-light-surface-container flex flex-col gap-1 cursor-pointer">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-title text-title-sm text-light-on-surface truncate" data-design-text-token="title-sm">Fix launchd socket race</span>
+                  <span class="material-symbols-outlined text-[15px] text-success shrink-0">merge</span>
+                </div>
+                <div class="flex items-center justify-between text-light-on-surface-variant">
+                  <span class="font-label text-label-sm" data-design-text-token="label-sm">等待你的审查 · #142</span>
+                  <span class="font-label text-label-sm tabular-nums" data-design-text-token="label-sm">1h</span>
+                </div>
+              </li>
+              <li class="p-2.5 rounded-lg hover:bg-light-surface-container flex flex-col gap-1 cursor-pointer">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-body text-body-sm text-light-on-surface truncate" data-design-text-token="body-sm">Respect .gitattributes in diff</span>
+                  <span class="material-symbols-outlined text-[15px] text-success shrink-0">merge</span>
+                </div>
+                <div class="flex items-center justify-between text-light-on-surface-variant">
+                  <span class="font-label text-label-sm" data-design-text-token="label-sm">等待你的审查 · #139</span>
+                  <span class="font-label text-label-sm tabular-nums" data-design-text-token="label-sm">2h</span>
+                </div>
+              </li>
+              <li class="p-2.5 rounded-lg hover:bg-light-surface-container flex flex-col gap-1 cursor-pointer">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-body text-body-sm text-light-on-surface truncate" data-design-text-token="body-sm">Optimize macOS branch lookup</span>
+                  <span class="material-symbols-outlined text-[15px] text-light-error shrink-0">cancel</span>
+                </div>
+                <div class="flex items-center justify-between text-light-on-surface-variant">
+                  <span class="font-label text-label-sm" data-design-text-token="label-sm">已请求修改 · #135</span>
+                  <span class="font-label text-label-sm tabular-nums" data-design-text-token="label-sm">1d</span>
+                </div>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Bottom Commit Box (shown only when 变更 tab is active; hidden in 历史 / 审查) -->
+        <div id="commit-box" class="hidden p-gutter-md border-t border-light-surface-container flex-col gap-2 bg-light-surface">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">提交信息</span>
+            <button type="button" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[13px]">auto_awesome</span>
+              <span data-design-text-token="label-sm">AI 生成</span>
+            </button>
+          </div>
+          <input type="text" value="chore: bump macOS preview.26" class="w-full px-2.5 py-1.5 rounded-md border-0 bg-light-surface-container-low font-body text-body-sm text-light-on-surface focus:ring-1 focus:ring-light-primary">
+          <textarea rows="2" placeholder="补充提交说明 (可选)..." class="w-full resize-none px-2.5 py-1.5 rounded-md border-0 bg-light-surface-container-low font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary"></textarea>
+          <!-- COMPONENT: button-primary -->
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="w-full inline-flex items-center justify-center px-gutter-md py-2 rounded-md bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container transition-colors duration-state-change ease-state-change">
+            <span data-design-text-token="label-md">提交到 master</span>
+          </button>
+        </div>
+
+      </aside>
+
+      <!-- Layer 3: Git Main Content (Top Branch/Sync Bar + Commit Header + Diff) -->
+      <main class="flex-1 min-w-0 flex flex-col justify-between bg-light-surface">
+
+        <!-- Top Git Toolbar (borderless pills) -->
+        <header class="h-11 border-b border-light-surface-container px-gutter-lg flex items-center justify-between gap-4 sticky top-0 bg-light-surface z-10">
+          <div class="flex items-center gap-2 min-w-0">
+            <button type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-light-surface-container-low hover:bg-light-surface-container font-title text-title-sm text-light-on-surface transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[15px]">account_tree</span>
+              <span data-design-text-token="title-sm">master</span>
+              <span class="material-symbols-outlined text-[14px] text-light-on-surface-variant">expand_more</span>
+            </button>
+
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm tabular-nums" data-design-text-token="label-sm">#142 · 已合并</span>
+
+            <button type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-light-surface-container font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[15px]">sync</span>
+              <span class="tabular-nums" data-design-text-token="label-sm">推送 origin · ↑2</span>
+            </button>
+          </div>
+
+          <!-- Sub-view Switcher: Diff | 活动 | AI 导览 (borderless segmented pill) -->
+          <div class="flex items-center gap-2 shrink-0">
+            <div class="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-light-surface-container">
+              <button type="button" class="sub-tab px-2.5 py-1 rounded bg-light-surface text-light-on-surface font-label text-label-sm shadow-sm transition-colors duration-state-change" data-design-text-token="label-sm">Diff</button>
+              <button type="button" class="sub-tab px-2.5 py-1 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change" data-design-text-token="label-sm">活动</button>
+              <button type="button" class="sub-tab px-2.5 py-1 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change" data-design-text-token="label-sm">AI 导览</button>
+            </div>
+            <button type="button" aria-label="Git 设置" class="inline-flex items-center justify-center w-7 h-7 rounded text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[17px]">settings</span>
+            </button>
+          </div>
+        </header>
+
+        <!-- Commit Detail Summary + Changed Files Strip (for History View) -->
+        <div id="commit-detail-header" class="px-6 py-3 bg-light-surface-container-low/60 border-b border-light-surface-container flex flex-col gap-2.5">
+          <div class="flex items-start justify-between gap-4">
+            <div class="flex flex-col gap-1 min-w-0">
+              <h1 class="font-title text-title-md text-light-on-surface truncate" data-design-text-token="title-md">chore: bump preview.25 &amp; verify host socket</h1>
+              <div class="flex items-center flex-wrap gap-2 text-light-on-surface-variant">
+                <span class="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface" data-design-text-token="label-sm">
+                  <span class="w-4 h-4 rounded-full bg-light-primary text-light-on-primary inline-flex items-center justify-center font-label text-label-sm">Z</span>
+                  Zihan
+                </span>
+                <span class="font-label text-label-sm" data-design-text-token="label-sm">提交于 22 分钟前</span>
+                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-light-surface-container font-mono text-mono-sm text-light-on-surface" data-design-text-token="mono-sm">e3c3f6a</span>
+                <span class="font-label text-label-sm tabular-nums" data-design-text-token="label-sm">4 个文件</span>
+                <span class="font-mono text-mono-sm text-success tabular-nums" data-design-text-token="mono-sm">+48</span>
+                <span class="font-mono text-mono-sm text-light-error tabular-nums" data-design-text-token="mono-sm">-12</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-light-surface hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[14px]">splitscreen</span>
+                <span data-design-text-token="label-sm">统一视图</span>
+              </button>
+              <button type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-light-surface hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[14px]">open_in_new</span>
+                <span data-design-text-token="label-sm">在 GitHub 查看</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Commit Changed Files Selector Strip (borderless pills) -->
+          <div class="flex items-center gap-1.5 overflow-x-auto">
+            <button type="button" class="commit-file-pill inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-light-surface text-light-on-surface shadow-sm font-mono text-mono-sm shrink-0">
+              <span class="text-warning">M</span>
+              <span>desktop_host_darwin.go</span>
+              <span class="text-success tabular-nums">+11</span>
+              <span class="text-light-error tabular-nums">-3</span>
+            </button>
+            <button type="button" class="commit-file-pill inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-light-surface-container text-light-on-surface-variant font-mono text-mono-sm shrink-0 transition-colors duration-state-change">
+              <span class="text-warning">M</span>
+              <span>Info.plist</span>
+              <span class="text-success tabular-nums">+4</span>
+              <span class="text-light-error tabular-nums">-2</span>
+            </button>
+            <button type="button" class="commit-file-pill inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-light-surface-container text-light-on-surface-variant font-mono text-mono-sm shrink-0 transition-colors duration-state-change">
+              <span class="text-success">A</span>
+              <span>host_version.go</span>
+              <span class="text-success tabular-nums">+28</span>
+            </button>
+            <button type="button" class="commit-file-pill inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-light-surface-container text-light-on-surface-variant font-mono text-mono-sm shrink-0 transition-colors duration-state-change">
+              <span class="text-warning">M</span>
+              <span>Makefile</span>
+              <span class="text-success tabular-nums">+5</span>
+              <span class="text-light-error tabular-nums">-7</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Unified Code Diff Viewer -->
+        <div class="flex-1 overflow-x-auto font-mono text-mono-sm leading-relaxed">
+          <div class="min-w-full">
+            <!-- Hunk Header -->
+            <div class="flex items-center bg-light-surface-container-low text-light-on-surface-variant px-4 py-1 border-b border-light-surface-container">
+              <span class="w-16 shrink-0 tabular-nums select-none">···</span>
+              <span data-design-text-token="mono-sm">@@ -137,10 +137,18 @@ func ensureHostSocket(socketPath string) error {</span>
+            </div>
+
+            <!-- Context Lines -->
+            <div class="flex items-center px-4 py-0.5 hover:bg-light-surface-container-low">
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">137</span>
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">137</span>
+              <span class="text-light-on-surface whitespace-pre">  if _, err := os.Stat(socketPath); err == nil {</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 hover:bg-light-surface-container-low">
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">138</span>
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">138</span>
+              <span class="text-light-on-surface whitespace-pre">    if pingUnixSocket(socketPath, 150*time.Millisecond) == nil {</span>
+            </div>
+
+            <!-- Deleted Line -->
+            <div class="flex items-center px-4 py-0.5 bg-light-error-container text-light-on-error-container">
+              <span class="w-8 shrink-0 tabular-nums select-none">139</span>
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="whitespace-pre">-     return nil</span>
+            </div>
+
+            <!-- Added Lines -->
+            <div class="flex items-center px-4 py-0.5 bg-success-container text-on-success-container">
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="w-8 shrink-0 tabular-nums select-none">139</span>
+              <span class="whitespace-pre">+     // Verify embedded host version matches GUI build preview.26</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 bg-success-container text-on-success-container">
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="w-8 shrink-0 tabular-nums select-none">140</span>
+              <span class="whitespace-pre">+     if ver, _ := queryHostVersion(socketPath); ver == appBuildVersion {</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 bg-success-container text-on-success-container">
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="w-8 shrink-0 tabular-nums select-none">141</span>
+              <span class="whitespace-pre">+       return nil</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 bg-success-container text-on-success-container">
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="w-8 shrink-0 tabular-nums select-none">142</span>
+              <span class="whitespace-pre">+     }</span>
+            </div>
+
+            <!-- Context -->
+            <div class="flex items-center px-4 py-0.5 hover:bg-light-surface-container-low">
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">140</span>
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">143</span>
+              <span class="text-light-on-surface whitespace-pre">    }</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 hover:bg-light-surface-container-low">
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">141</span>
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">144</span>
+              <span class="text-light-on-surface whitespace-pre">    _ = os.Remove(socketPath)</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 hover:bg-light-surface-container-low">
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">142</span>
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">145</span>
+              <span class="text-light-on-surface whitespace-pre">  }</span>
+            </div>
+
+            <!-- Second Hunk -->
+            <div class="flex items-center bg-light-surface-container-low text-light-on-surface-variant px-4 py-1 border-y border-light-surface-container mt-2">
+              <span class="w-16 shrink-0 tabular-nums select-none">···</span>
+              <span data-design-text-token="mono-sm">@@ -184,6 +187,12 @@ func swapApplicationsBundle(stagedApp string) error {</span>
+            </div>
+
+            <div class="flex items-center px-4 py-0.5 hover:bg-light-surface-container-low">
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">184</span>
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">187</span>
+              <span class="text-light-on-surface whitespace-pre">  backupPath := &#34;/Applications/jijm.app.bak&#34;</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 bg-light-error-container text-light-on-error-container">
+              <span class="w-8 shrink-0 tabular-nums select-none">185</span>
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="whitespace-pre">- return os.Rename(stagedApp, &#34;/Applications/jijm.app&#34;)</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 bg-success-container text-on-success-container">
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="w-8 shrink-0 tabular-nums select-none">188</span>
+              <span class="whitespace-pre">+ if err := verifyCodeSign(stagedApp); err != nil {</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 bg-success-container text-on-success-container">
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="w-8 shrink-0 tabular-nums select-none">189</span>
+              <span class="whitespace-pre">+   return fmt.Errorf(&#34;codesign check failed: %w&#34;, err)</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 bg-success-container text-on-success-container">
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="w-8 shrink-0 tabular-nums select-none">190</span>
+              <span class="whitespace-pre">+ }</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 bg-success-container text-on-success-container">
+              <span class="w-8 shrink-0 tabular-nums select-none"></span>
+              <span class="w-8 shrink-0 tabular-nums select-none">191</span>
+              <span class="whitespace-pre">+ return atomicReplaceBundle(&#34;/Applications/jijm.app&#34;, stagedApp, backupPath)</span>
+            </div>
+            <div class="flex items-center px-4 py-0.5 hover:bg-light-surface-container-low">
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">186</span>
+              <span class="w-8 shrink-0 text-light-on-surface-variant tabular-nums select-none">192</span>
+              <span class="text-light-on-surface whitespace-pre">}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Contextual Action Bar (History View) -->
+        <div id="bottom-action-bar" class="px-6 py-2.5 border-t border-light-surface-container bg-light-surface flex items-center justify-between gap-4">
+          <div class="flex items-center gap-2 text-light-on-surface-variant min-w-0">
+            <span class="material-symbols-outlined text-[15px] shrink-0">auto_awesome</span>
+            <span id="bottom-ai-text" class="font-body text-body-sm truncate" data-design-text-token="body-sm">AI 变更摘要：补充宿主机版本校验与原子替换，未发现签名竞态风险。</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" id="bottom-sec-btn" class="px-3 py-1 rounded-md bg-light-surface-container-low hover:bg-light-surface-container font-label text-label-sm text-light-on-surface transition-colors duration-state-change">
+              <span data-design-text-token="label-sm">从此处创建分支</span>
+            </button>
+            <button type="button" id="bottom-pri-btn" class="px-3 py-1 rounded-md bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm transition-colors duration-state-change">
+              <span data-design-text-token="label-sm">Cherry-pick</span>
+            </button>
+          </div>
+        </div>
+
+      </main>
+    </div>
+
+  </div>
+
+  <script>
+    (function () {
+      const switcherBtn = document.getElementById('proj-switcher-btn');
+      const popover = document.getElementById('proj-popover');
+      if (switcherBtn && popover) {
+        switcherBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          const isHidden = popover.classList.contains('hidden');
+          popover.classList.toggle('hidden', !isHidden);
+          switcherBtn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
+        });
+        document.addEventListener('click', function () {
+          popover.classList.add('hidden');
+          switcherBtn.setAttribute('aria-expanded', 'false');
+        });
+      }
+
+      const repoRows = document.querySelectorAll('.repo-row');
+      repoRows.forEach(function (row) {
+        row.addEventListener('click', function () {
+          repoRows.forEach(function (r) {
+            r.classList.remove('bg-light-surface', 'text-light-on-surface', 'shadow-sm');
+            r.classList.add('text-light-on-surface-variant');
+          });
+          row.classList.add('bg-light-surface', 'text-light-on-surface', 'shadow-sm');
+          row.classList.remove('text-light-on-surface-variant');
+        });
+      });
+
+      const gitTabs = document.querySelectorAll('.git-tab');
+      const gitPanels = document.querySelectorAll('.git-panel');
+      const commitBox = document.getElementById('commit-box');
+      const commitDetailHeader = document.getElementById('commit-detail-header');
+      const bottomSecBtn = document.getElementById('bottom-sec-btn');
+      const bottomPriBtn = document.getElementById('bottom-pri-btn');
+
+      gitTabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          const target = tab.getAttribute('data-git-tab');
+          gitTabs.forEach(function (t) {
+            t.setAttribute('aria-selected', 'false');
+            t.setAttribute('tabindex', '-1');
+            t.classList.remove('bg-light-surface', 'text-light-on-surface', 'shadow-sm');
+            t.classList.add('text-light-on-surface-variant');
+          });
+          tab.setAttribute('aria-selected', 'true');
+          tab.setAttribute('tabindex', '0');
+          tab.classList.add('bg-light-surface', 'text-light-on-surface', 'shadow-sm');
+          tab.classList.remove('text-light-on-surface-variant');
+
+          gitPanels.forEach(function (p) {
+            p.classList.add('hidden');
+            p.classList.remove('flex');
+          });
+          const activePanel = document.getElementById('panel-' + target);
+          if (activePanel) {
+            activePanel.classList.remove('hidden');
+            activePanel.classList.add('flex');
+          }
+
+          if (commitBox) {
+            commitBox.classList.toggle('hidden', target !== 'changes');
+            commitBox.classList.toggle('flex', target === 'changes');
+          }
+          if (commitDetailHeader) {
+            commitDetailHeader.classList.toggle('hidden', target !== 'history');
+            commitDetailHeader.classList.toggle('flex', target === 'history');
+          }
+          if (bottomSecBtn && bottomPriBtn) {
+            if (target === 'history') {
+              bottomSecBtn.querySelector('span').textContent = '从此处创建分支';
+              bottomPriBtn.querySelector('span').textContent = 'Cherry-pick';
+            } else {
+              bottomSecBtn.querySelector('span').textContent = '交给 Agent 修复';
+              bottomPriBtn.querySelector('span').textContent = '批准 PR #142';
+            }
+          }
+        });
+      });
+
+      const commitRows = document.querySelectorAll('.commit-row');
+      commitRows.forEach(function (row) {
+        row.addEventListener('click', function () {
+          commitRows.forEach(function (r) {
+            r.classList.remove('bg-light-surface-container');
+            r.classList.add('hover:bg-light-surface-container-low');
+          });
+          row.classList.add('bg-light-surface-container');
+          row.classList.remove('hover:bg-light-surface-container-low');
+        });
+      });
+
+      const commitFilePills = document.querySelectorAll('.commit-file-pill');
+      commitFilePills.forEach(function (pill) {
+        pill.addEventListener('click', function () {
+          commitFilePills.forEach(function (p) {
+            p.classList.remove('bg-light-surface', 'text-light-on-surface', 'shadow-sm');
+            p.classList.add('text-light-on-surface-variant', 'hover:bg-light-surface-container');
+          });
+          pill.classList.add('bg-light-surface', 'text-light-on-surface', 'shadow-sm');
+          pill.classList.remove('text-light-on-surface-variant', 'hover:bg-light-surface-container');
+        });
+      });
+
+      const fileRows = document.querySelectorAll('.file-row');
+      fileRows.forEach(function (row) {
+        row.addEventListener('click', function () {
+          fileRows.forEach(function (r) {
+            r.classList.remove('bg-light-surface-container');
+          });
+          row.classList.add('bg-light-surface-container');
+        });
+      });
+
+      const subTabs = document.querySelectorAll('.sub-tab');
+      subTabs.forEach(function (st) {
+        st.addEventListener('click', function () {
+          subTabs.forEach(function (s) {
+            s.classList.remove('bg-light-surface', 'text-light-on-surface', 'shadow-sm');
+            s.classList.add('text-light-on-surface-variant');
+          });
+          st.classList.add('bg-light-surface', 'text-light-on-surface', 'shadow-sm');
+          st.classList.remove('text-light-on-surface-variant');
+        });
+      });
+    })();
+  </script>
+
+
+
+</body></html>

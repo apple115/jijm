@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/bark"
 )
 
 func TestNotificationSettingsControlsUseFakeService(t *testing.T) {
@@ -75,5 +77,30 @@ func TestNotificationSettingsStatusLayouts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNotificationSettingsShowBarkControls(t *testing.T) {
+	a, _, posted := notificationHarness(t)
+	a.cfg.Bark = &bark.Config{Key: "abc123", Server: "https://bark.example.com"}
+	a.openSettings()
+	notificationPost(t, posted)
+	tt := ui.NewTester(a.View, 820, 520)
+	tt.Frame()
+	settingsGoTo(t, tt, "notifications")
+	for _, label := range []string{"bark key or url", "test bark notification", "bark completion"} {
+		bounds, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing control %q", label)
+		}
+		if bounds.X < 0 || bounds.Y < 0 || bounds.X+bounds.W > 820 || bounds.Y+bounds.H > 520 {
+			t.Fatalf("control clipped: %s %+v", label, bounds)
+		}
+	}
+	if !tt.HasText("在 Bark app 首页复制地址，或只填 Key 使用官方服务器 api.day.app。") {
+		t.Fatalf("Bark help missing: %v", tt.Texts())
+	}
+	if !tt.HasText("只影响完成/失败提醒；bot 主动调用的 notify 不受这个开关影响。") {
+		t.Fatalf("Bark help missing: %v", tt.Texts())
 	}
 }

@@ -10,8 +10,8 @@ settings:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "0.1.84"
-    CURRENT_PROJECT_VERSION: "88"
+    MARKETING_VERSION: "0.1.85"
+    CURRENT_PROJECT_VERSION: "89"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
@@ -100,6 +100,8 @@ targets:
         buildPhase: resources
     dependencies:
       - target: JijmMobile
+      - package: MarkdownView
+        product: MarkdownView
       - framework: Vendor/limn.xcframework
         embed: false
     settings:

@@ -383,6 +383,7 @@ protocol JijmClientProtocol: Sendable {
 
     func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws
     func closeChat() async throws
+    func markChatRead(chatID: String) async throws
     /// `itemID` is the document item id of a queued phone write. The host
     /// stores its row under that id, so the phone's copy and the host's copy
     /// merge instead of duplicating the message; a nil id is a normal send.
@@ -543,6 +544,8 @@ extension JijmClientProtocol {
     func openChat(_ chatID: String) async throws {
         try await openChat(chatID, haveVersion: nil, syncEpoch: nil)
     }
+
+    func markChatRead(chatID: String) async throws {}
 
     /// Text-only sends keep the original call shape; the wire request carries
     /// no `images` key at all.
@@ -1992,6 +1995,11 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         openChatID = nil
         guard stateValue == .ready else { return }
         _ = try await request("chat.close")
+    }
+
+    func markChatRead(chatID: String) async throws {
+        guard stateValue == .ready else { return }
+        _ = try await request("chat.mark_read", params: ["chat_id": .string(chatID)])
     }
 
     func send(

@@ -630,6 +630,9 @@ func (a *App) noteBotChatSession(chatID, sessionID string) {
 // answer. handleBotTool reads and mutates chat and project state, which belongs
 // to the UI thread; the request frame itself arrives on a run goroutine.
 func (a *App) botToolOnUI(ctx context.Context, chatID, op string, args json.RawMessage) (any, error) {
+	if strings.EqualFold(strings.TrimSpace(op), BotOpNotify) {
+		return a.botToolNotify(ctx, chatID, args)
+	}
 	images, err := preloadBotToolImages(op, args)
 	if err != nil {
 		return nil, err

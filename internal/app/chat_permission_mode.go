@@ -490,6 +490,7 @@ func (a *App) decidePermission(c *chatState, item ChatItem, allow bool) {
 	if c == nil || item.Kind != ChatPermission || item.PermissionState != permissionPending {
 		return
 	}
+	a.clearChatUnread(c.meta.ID)
 	if a.chatIsRemote(c) {
 		a.decideRemotePermission(c, item, allow)
 		return

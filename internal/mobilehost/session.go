@@ -37,6 +37,7 @@ type SessionConfig struct {
 	BotPrompt     func(core.Chat) (string, string)
 	BotTool       func(context.Context, string, string, json.RawMessage) (any, error)
 	ChatTurnEnded func(meta core.Chat, turnID, state, sourceBotID string)
+	TurnCompleted func(meta core.Chat, turnID, state, lastText string, idle bool)
 }
 
 type chatSession interface {
@@ -139,6 +140,7 @@ type ChatRuntime struct {
 	cancel       context.CancelFunc
 	exec         core.ChatExecState
 	chats        map[string]*runtimeSession
+	unread       map[string]bool
 	engineModels map[chatengine.ID][]claude.ModelInfo
 	started      bool
 	stopped      bool
@@ -146,6 +148,8 @@ type ChatRuntime struct {
 	toolCtx      context.Context
 	toolCancel   context.CancelFunc
 	toolWG       sync.WaitGroup
+	completed    map[string]string
+	completedMu  sync.Mutex
 }
 
 type runtimeStart struct {
@@ -200,6 +204,7 @@ func NewChatRuntime(cfg SessionConfig) *ChatRuntime {
 		toolCtx:    toolCtx,
 		toolCancel: toolCancel,
 	}
+	rt.unread = loadRuntimeUnreadChats(rt.unreadPath())
 	rt.exec = core.NewChatExecState()
 	if cfg.Docs != nil {
 		rt.exec.Bind(cfg.Docs, core.ChatExecEffects{
@@ -281,7 +286,8 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 	}
 	docID = strings.TrimSpace(docID)
 	if docID == "" || docID == core.ChatsDoc || docID == "workspace" {
-		for _, meta := range r.cfg.Docs.ChatList() {
+		metas := r.cfg.Docs.ChatList()
+		for _, meta := range metas {
 			c := r.chat(meta.ID)
 			if c.meta.Updated != meta.Updated || c.meta.Title != meta.Title ||
 				c.meta.SessionID != meta.SessionID || c.meta.Model != meta.Model {
@@ -293,6 +299,7 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 			}
 			c.dirty = true
 		}
+		r.pruneUnreadChats(metas)
 		for _, chatID := range r.cfg.Docs.ExecChatIDs() {
 			r.execIDs[chatID] = true
 		}
@@ -341,6 +348,7 @@ func (r *ChatRuntime) ListState() []ChatListState {
 			Working:         c.working || c.sending || c.starting,
 			PendingApproval: pendingPermission(c.items),
 			PendingQuestion: pendingQuestion(c.items),
+			Unread:          r.unread[c.meta.ID],
 			ReplyAttention:  c.replyAttention,
 		})
 	}
@@ -476,6 +484,7 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 			return remote.ErrBusy
 		}
 		r.setPhoneExec(c, itemID, "queued", 0, "")
+		r.clearChatUnread(chatID)
 		r.enqueue(c, runtimePending{text: text, images: images, id: itemID, phone: true})
 		return nil
 	}
@@ -486,6 +495,7 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 	if id == "" {
 		return remote.ErrNotReady
 	}
+	r.clearChatUnread(chatID)
 	r.enqueue(c, runtimePending{text: text, images: images, id: id})
 	return nil
 }
@@ -750,6 +760,7 @@ func (r *ChatRuntime) ResolveApproval(chatID string, permissionID int, allow boo
 			r.persistItems(c)
 			r.notice("发送批准失败："+err.Error(), true)
 		}
+		r.clearChatUnread(chatID)
 		r.changed()
 		return nil
 	}
@@ -797,6 +808,7 @@ func (r *ChatRuntime) AnswerQuestion(chatID string, permissionID int, answers ma
 			r.persistItems(c)
 			r.notice("发送回答失败："+err.Error(), true)
 		}
+		r.clearChatUnread(chatID)
 		r.changed()
 		return nil
 	}
@@ -1510,6 +1522,7 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, m claude.Message) {
 	c.sending = false
 	c.working = false
 	c.rev++
+	r.markChatUnread(c.meta.ID)
 	r.changed()
 	r.syncSSH(c)
 	r.next(c)
@@ -1822,7 +1835,7 @@ func (r *ChatRuntime) appendAssistant(c *runtimeSession, id, text string, subage
 		return
 	}
 	row.DocID = docID
-	c.items = append(c.items, row)
+	c.items = core.InsertTurnOrderedItem(c.items, row)
 	c.docIDs[id] = docID
 	c.rev++
 	r.changed()
@@ -1847,7 +1860,7 @@ func (r *ChatRuntime) appendTool(c *runtimeSession, id, name string, input []byt
 		return
 	}
 	row.DocID = docID
-	c.items = append(c.items, row)
+	c.items = core.InsertTurnOrderedItem(c.items, row)
 	c.docIDs[itemID] = docID
 	c.rev++
 	r.changed()
@@ -1914,7 +1927,7 @@ func (r *ChatRuntime) addPermission(c *runtimeSession, m claude.Message) {
 		return
 	}
 	row.DocID = docID
-	c.items = append(c.items, row)
+	c.items = core.InsertTurnOrderedItem(c.items, row)
 	c.docIDs[id] = docID
 	c.rev++
 	r.changed()
@@ -3136,14 +3149,37 @@ func (r *ChatRuntime) CancelBotTools() {
 }
 
 func (r *ChatRuntime) chatTurnEnded(c *runtimeSession, itemID, state, sourceBotID string) {
-	if r == nil || c == nil || itemID == "" || core.ChatRoleOf(c.meta) == core.ChatRoleBot || r.cfg.ChatTurnEnded == nil {
+	if r == nil || c == nil || itemID == "" || core.ChatRoleOf(c.meta) == core.ChatRoleBot {
 		return
 	}
 	state = strings.TrimSpace(state)
 	if state == "" {
 		state = "error"
 	}
-	r.cfg.ChatTurnEnded(c.meta, itemID, state, core.NormalizeChatRef(sourceBotID))
+	if r.cfg.ChatTurnEnded != nil {
+		r.cfg.ChatTurnEnded(c.meta, itemID, state, core.NormalizeChatRef(sourceBotID))
+	}
+	r.turnCompleted(c, itemID, state, sourceBotID)
+}
+
+func (r *ChatRuntime) turnCompleted(c *runtimeSession, itemID, state, sourceBotID string) {
+	if r.cfg.TurnCompleted == nil || strings.TrimSpace(sourceBotID) != "" {
+		return
+	}
+	if pendingPermission(c.items) || pendingQuestion(c.items) {
+		return
+	}
+	r.completedMu.Lock()
+	if r.completed == nil {
+		r.completed = make(map[string]string)
+	}
+	if r.completed[c.meta.ID] == itemID {
+		r.completedMu.Unlock()
+		return
+	}
+	r.completed[c.meta.ID] = itemID
+	r.completedMu.Unlock()
+	r.cfg.TurnCompleted(c.meta, itemID, state, core.LastAssistantText(c.items), len(c.pending) == 0)
 }
 
 func (r *ChatRuntime) failPendingBot(c *runtimeSession, err error) {

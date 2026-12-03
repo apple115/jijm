@@ -18,7 +18,6 @@ func workbenchFixture(t *testing.T) (*App, *ui.Tester) {
 	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
 	chat.meta.ProjectID = "p1"
 	a.selectedProjectID = "p1"
-	a.workbenchShell = true
 	a.workbenchPage = pageChat
 	a.sidebarWidth = workbenchRailWidth
 	tt := ui.NewTester(a.View, 1512, 960)
@@ -283,35 +282,88 @@ func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
 	}
 }
 
-func TestHostChatCompletionMarksUnreadOnlyWhenUnseen(t *testing.T) {
-	cases := []struct {
-		name   string
-		before string
-		after  string
-		front  bool
-		want   bool
-	}{
-		{"finished in the background", "running", "done", false, true},
-		{"finished in a plain chat", "running", "idle", false, true},
-		{"approval resolved", "blocked", "done", false, true},
-		{"finished while the row was watched", "running", "done", true, false},
-		{"already settled", "done", "done", false, false},
-		{"a new turn started", "done", "running", false, false},
+func TestLocalChatCompletionMarksUnreadEvenWhenHangingInFront(t *testing.T) {
+	settingsFile(t)
+	a, _ := workbenchFixture(t)
+	chat := a.active()
+	a.windowActive = func() bool { return true }
+
+	a.markChatUnread(chat.meta.ID)
+	if !a.chatUnread(chat.meta.ID) {
+		t.Fatal("active foreground chat was not marked unread on turn completion")
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			settingsFile(t)
-			a, _ := workbenchFixture(t)
-			chat := a.active()
-			chat.meta.HostID = "host-1"
-			a.windowActive = func() bool { return tc.front }
-			l := &remoteChatLink{app: a, state: remoteChatOnline,
-				hostChats: map[string]remote.ChatSummary{chat.meta.ID: {ID: chat.meta.ID, Status: tc.before}}}
-			l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: tc.after}})
-			if got := a.chatUnread(chat.meta.ID); got != tc.want {
-				t.Fatalf("unread = %v, want %v", got, tc.want)
-			}
-		})
+	snap := a.Snapshot()
+	if len(snap.Chats) != 1 || !snap.Chats[0].Unread {
+		t.Fatalf("host snapshot chats = %+v, want Unread=true", snap.Chats)
+	}
+
+	// Passive hover or lone modifier press does not clear unread.
+	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerMove})
+	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyUnknown, Mods: ui.Cmd})
+	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputScroll, Momentum: true})
+	if !a.chatUnread(chat.meta.ID) {
+		t.Fatal("passive hover, lone modifier, or momentum scroll cleared unread")
+	}
+
+	// Explicit pointer press in the chat pane clears unread and updates snapshot.
+	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerDown})
+	if a.chatUnread(chat.meta.ID) {
+		t.Fatal("pointer press in chat pane did not clear unread")
+	}
+	snap = a.Snapshot()
+	if len(snap.Chats) != 1 || snap.Chats[0].Unread {
+		t.Fatalf("host snapshot after read = %+v, want Unread=false", snap.Chats)
+	}
+}
+
+func TestHostMarkChatReadClearsUnreadAcrossClients(t *testing.T) {
+	settingsFile(t)
+	a, _ := workbenchFixture(t)
+	chat := a.active()
+	a.markChatUnread(chat.meta.ID)
+	if !a.chatUnread(chat.meta.ID) {
+		t.Fatal("chat was not marked unread")
+	}
+	if err := a.MarkChatRead(chat.meta.ID); err != nil {
+		t.Fatalf("MarkChatRead failed: %v", err)
+	}
+	if a.chatUnread(chat.meta.ID) {
+		t.Fatal("MarkChatRead did not clear unread")
+	}
+	if err := a.MarkChatRead("missing-chat"); err != remote.ErrUnknownChat {
+		t.Fatalf("MarkChatRead unknown = %v, want ErrUnknownChat", err)
+	}
+}
+
+func TestRemoteChatUnreadFollowsHostSummary(t *testing.T) {
+	settingsFile(t)
+	a, _ := workbenchFixture(t)
+	chat := a.active()
+	chat.meta.HostID = "host-1"
+	l := &remoteChatLink{
+		app:       a,
+		state:     remoteChatOnline,
+		hostChats: map[string]remote.ChatSummary{},
+	}
+	a.remoteChats = map[string]*remoteChatLink{"host-1": l}
+
+	// Host announces unread directly (even without a preceding running frame).
+	l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: "idle", Unread: true}})
+	if !a.chatUnread(chat.meta.ID) {
+		t.Fatal("remote chat did not reflect host Unread=true")
+	}
+
+	// Another client reads it on the host; host pushes Unread=false.
+	l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: "idle", Unread: false}})
+	if a.chatUnread(chat.meta.ID) {
+		t.Fatal("remote chat stayed unread after host pushed Unread=false")
+	}
+
+	// Status transitions without host Unread=true do not invent local unread.
+	l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: "running", Unread: false}})
+	l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: "done", Unread: false}})
+	if a.chatUnread(chat.meta.ID) {
+		t.Fatal("remote chat invented client-side unread without host Unread=true")
 	}
 }
 
@@ -485,7 +537,6 @@ func TestWorkbenchRailSwitchesPages(t *testing.T) {
 func TestWorkbenchTerminalEmptyStateStartsATerminal(t *testing.T) {
 	h, tt := terminalsFocusFixture(t)
 	a := h.app
-	a.workbenchShell = true
 	a.workbenchPage = pageTerminal
 	a.sidebarWidth = workbenchRailWidth
 	tt.Frame()
@@ -520,7 +571,6 @@ func TestWorkbenchTerminalEmptyStateStartsATerminal(t *testing.T) {
 func TestWorkbenchNewTerminalAsksWhichMachineWhenSeveralAreOnline(t *testing.T) {
 	h, tt := terminalsFocusFixture(t)
 	a := h.app
-	a.workbenchShell = true
 	a.workbenchPage = pageTerminal
 	a.sidebarWidth = workbenchRailWidth
 	a.machines = []Machine{{Name: "local", Local: true}, {Name: "box", State: "connected"}}
@@ -558,7 +608,6 @@ func TestWorkbenchTerminalsAreIsolatedPerProject(t *testing.T) {
 		{meta: Chat{ID: "c2", Title: "c2", ProjectID: "p2"}},
 	}
 	a.selectedProjectID = "p1"
-	a.workbenchShell = true
 	a.workbenchPage = pageTerminal
 	a.sidebarWidth = workbenchRailWidth
 	tt.Frame()
@@ -613,7 +662,6 @@ func TestWorkbenchTerminalsAreIsolatedPerProject(t *testing.T) {
 
 func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 	a, _, bot, _, _, _ := botSurfaceFixture(t)
-	a.workbenchShell = true
 	a.workbenchPage = pageBot
 	a.sidebarWidth = workbenchRailWidth
 	a.selectedProjectID = "p1"
@@ -677,7 +725,6 @@ func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 func TestWorkbenchMemoryCreatesEditsAndDeletes(t *testing.T) {
 	f := newBotMemoryFixture(t)
 	a := f.app
-	a.workbenchShell = true
 	a.workbenchPage = pageBot
 	a.sidebarWidth = workbenchRailWidth
 	a.selectedProjectID = "p1"
@@ -812,7 +859,6 @@ func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
 	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
 	chat.meta.ProjectID = "p1"
 	a.selectedProjectID = "p1"
-	a.workbenchShell = true
 	a.workbenchPage = pageChat
 	a.sidebarWidth = workbenchRailWidth
 	tt := ui.NewTester(a.View, 1512, 960)
@@ -847,7 +893,6 @@ func TestWorkbenchChatRowContextMenuDeletes(t *testing.T) {
 		c.meta.Updated = base.Add(time.Duration(i) * time.Minute).UnixMilli()
 	}
 	a.selectedProjectID = "p1"
-	a.workbenchShell = true
 	a.workbenchPage = pageChat
 	a.sidebarWidth = workbenchRailWidth
 	tt := ui.NewTester(a.View, 1512, 960)
@@ -889,5 +934,54 @@ func TestWorkbenchChatRowContextMenuDeletes(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("host rebind picker"); !ok {
 		t.Fatalf("the rebind picker is not anchored on the workbench row: %q", tt.Texts())
+	}
+}
+
+func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "默认 Bot"
+	iosBot := Bot{
+		ID: "bot-ios", ProjectID: "p1", Name: "iOS Bot",
+		Instructions: "负责 iOS 客户端", Created: 101,
+	}
+	chats := []Chat{
+		{ID: "bbbb0001", Title: "默认 Bot", ProjectID: "p1", Role: ChatRoleBot, BotID: primary.Key()},
+		{ID: "bbbb0002", Title: "iOS Bot", ProjectID: "p1", Role: ChatRoleBot, BotID: iosBot.Key()},
+	}
+	f := newBotLifecycleFixture(t, []Bot{primary, iosBot}, chats)
+	a := f.app
+	a.workbenchPage = pageChat
+	a.sidebarWidth = workbenchRailWidth
+	a.selectedProjectID = "p1"
+	tt := ui.NewTester(a.View, 1512, 960)
+	tt.Frame()
+
+	for _, label := range []string{
+		"rail bot row", "rail bot", "rail new bot", "rail bots",
+		"bot row 默认 Bot", "bot row iOS Bot",
+		"bot row avatar " + primary.Key(), "bot row avatar " + iosBot.Key(),
+	} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("%s missing from workbench rail: %q", label, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("bot row iOS Bot"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageBot {
+		t.Fatalf("clicking bot row did not switch to pageBot: %v", a.workbenchPage)
+	}
+	if a.activeChatID != "bbbb0002" {
+		t.Fatalf("clicking iOS Bot row selected chat %q, want bbbb0002", a.activeChatID)
+	}
+
+	if err := tt.Click("rail new bot"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.newBotDialog.open {
+		t.Fatal("rail new bot button did not open new bot dialog")
 	}
 }

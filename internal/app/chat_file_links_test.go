@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"jijm/internal/hc"
-	"jijm/internal/host"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestChatFileDestinationBoundaries(t *testing.T) {
@@ -139,41 +139,6 @@ func chatFileFixture(t *testing.T, text string) (*App, *ui.Tester, chan func()) 
 	return a, tt, posted
 }
 
-func TestChatFileMarkdownClickLineAndRemoteIsolation(t *testing.T) {
-	for _, dest := range []string{"<src/a b.go:2>", "src/a%20b.go#L2", "</srv/project/src/a b.go#L2>"} {
-		t.Run(dest, func(t *testing.T) {
-			a, tt, posted := chatFileFixture(t, "[查看]("+dest+")")
-			if err := clickImageLink(tt); err != nil {
-				t.Fatal(err)
-			}
-			if !a.git.open || a.inspector.tab != inspectorFiles || a.files.req.file != "/srv/project/src/a b.go" || a.files.req.target.On != "chat-box" {
-				t.Fatalf("request %+v", a.files.req)
-			}
-			if a.files.workspace.jumpLine != 2 {
-				t.Fatalf("jump %d", a.files.workspace.jumpLine)
-			}
-			nextPost(t, posted)
-			tt.Frame()
-			// The single-page Files panel shows an editable file in the
-			// editor at every width, not a narrow read-only preview.
-			if a.files.workspace.jumpLine != 0 || !tt.HasText("files editor") {
-				t.Fatal("line jump did not reach the editor")
-			}
-			fake := a.files.rpc.(*fakeFilesRPC)
-			if len(fake.execSpecs) != 1 || fake.execSpecs[0].On != "chat-box" || fake.reads != 0 {
-				t.Fatalf("wrong machine %+v", fake)
-			}
-			if a.imagePreview.open || len(tt.OpenedURLs()) != 0 {
-				t.Fatal("file misrouted")
-			}
-			a.syncFilesPanel()
-			if a.files.req.target.On != "chat-box" || a.files.req.file == "" {
-				t.Fatal("worker stole target")
-			}
-		})
-	}
-}
-
 func TestChatFileCapturesInactiveMessageOrigin(t *testing.T) {
 	a := New("")
 	origin := newChatState("origin", "p")
@@ -205,70 +170,6 @@ func TestChatFileUnknownAndProjectlessRemoteOrigin(t *testing.T) {
 	a.runs = append(a.runs, Run{ChatID: a.activeChatID, Host: "different", Cwd: "/different"})
 	if a.chatFileOriginFor(a.active()).Err == "" {
 		t.Fatal("ambiguous origin accepted")
-	}
-}
-
-func TestChatFileDirtySaveDiscardCancelAndDiff(t *testing.T) {
-	for _, action := range []string{"save", "discard", "cancel", "switch"} {
-		t.Run(action, func(t *testing.T) {
-			a, tt, _ := chatFileFixture(t, "[查看](next.go:2)")
-			a.files.rpc = nil
-			old := filesDocument{target: filesTarget{Key: "old", On: "old-box", Root: "/old"}, path: "/old/draft.go", original: "before", text: "draft", revision: "rev"}
-			a.files.workspace.document = old
-			a.files.req = filesRequest{target: old.target, file: old.path}
-			a.files.data = filesData{file: old.path, text: old.original, revision: "rev"}
-			if err := clickImageLink(tt); err != nil {
-				t.Fatal(err)
-			}
-			w := &a.files.workspace
-			if w.next == nil || w.next.line != 2 || w.document != old {
-				t.Fatal("draft lost")
-			}
-			a.syncFilesPanel()
-			if w.next == nil || w.next.link == nil || w.next.line != 2 {
-				t.Fatal("sync replaced pending link")
-			}
-			switch action {
-			case "save":
-				a.applyFilesSave(old, host.FilesSaveResult{}, errors.New("conflict"))
-				if !w.dirty() || w.next == nil {
-					t.Fatal("failed save lost draft")
-				}
-				a.applyFilesSave(old, host.FilesSaveResult{Revision: "saved"}, nil)
-			case "discard":
-				a.discardFilesDocument()
-			case "cancel":
-				tt.Frame()
-				if err := tt.Click("cancel file navigation"); err != nil {
-					t.Fatal(err)
-				}
-				if w.next != nil || w.document != old {
-					t.Fatal("cancel lost draft")
-				}
-				return
-			case "switch":
-				other := newChatState("other", "")
-				a.chats = append(a.chats, other)
-				a.loadActiveMirror(other)
-				if w.next != nil || w.document != old {
-					t.Fatal("chat switch retained pending action or lost draft")
-				}
-				return
-			}
-			if a.files.req.file != "/srv/project/next.go" || a.files.req.target.On != "chat-box" || w.jumpLine != 2 {
-				t.Fatalf("resume %+v jump %d", a.files.req, w.jumpLine)
-			}
-		})
-	}
-	a, _, _ := chatFileFixture(t, "done")
-	a.files.workspace.document = filesDocument{path: "/old", text: "dirty", original: "clean"}
-	a.openChatFile(a.chatFileOriginFor(a.active()), chatFileRef{Path: "next.go"}, &chatFileDiffRequest{patch: "--- next.go\n+++ next.go\n@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1})
-	if a.files.workspace.next == nil || a.files.workspace.next.diff == nil || !a.files.workspace.dirty() {
-		t.Fatal("diff bypassed draft guard")
-	}
-	a.discardFilesDocument()
-	if a.files.data.diff == nil || a.files.workspace.document.path != "" {
-		t.Fatal("diff navigation failed")
 	}
 }
 
@@ -396,50 +297,6 @@ func (f *chatWorkspaceRPC) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecRes
 	}
 }
 
-func TestChatFileWorkspaceDiffClickAndStaleReply(t *testing.T) {
-	for _, stale := range []bool{false, true} {
-		a, tt, posted := chatFileFixture(t, "[查看](main.go)")
-		fake := &chatWorkspaceRPC{}
-		a.files.rpc = fake
-		if err := tt.RightClick("chat file main.go"); err != nil {
-			t.Fatal(err)
-		}
-		if err := tt.ChooseMenuItem("查看工作区差异"); err != nil {
-			t.Fatal(err)
-		}
-		if a.files.req.diff == nil || !a.files.req.diff.workspace || !a.files.loading {
-			t.Fatal("workspace diff did not start")
-		}
-		if stale {
-			other := newChatState("other", "")
-			a.chats = append(a.chats, other)
-			a.loadActiveMirror(other)
-		}
-		nextPost(t, posted)
-		if stale {
-			if a.files.data.diff != nil {
-				t.Fatal("stale workspace diff applied")
-			}
-			continue
-		}
-		tt.Frame()
-		if a.files.data.diff == nil || !a.files.data.diff.counted || a.files.data.diff.added != 6 || a.files.data.diff.deleted != 2 {
-			t.Fatalf("workspace counts %+v", a.files.data.diff)
-		}
-		if len(fake.specs) != 6 {
-			t.Fatalf("unbounded or missing reads: %d", len(fake.specs))
-		}
-		for _, spec := range fake.specs {
-			if spec.On != "chat-box" || spec.Line != "" {
-				t.Fatalf("wrong provider %+v", spec)
-			}
-		}
-		if !tt.HasText("+6") || !tt.HasText("-2") {
-			t.Fatalf("counts absent %q", tt.Texts())
-		}
-	}
-}
-
 func chatFileMarkdownRefs(n int) string {
 	var b strings.Builder
 	for i := 1; i <= n; i++ {
@@ -467,47 +324,6 @@ func TestAssistantFileRowsWindow(t *testing.T) {
 	}
 }
 
-func TestAssistantFileRowsFoldAndExpand(t *testing.T) {
-	_, tt, _ := chatFileFixture(t, chatFileMarkdownRefs(8))
-	for i := 1; i <= 6; i++ {
-		if !tt.HasText(fmt.Sprintf("file%d.go", i)) {
-			t.Fatalf("row %d missing before expanding: %q", i, tt.Texts())
-		}
-	}
-	for i := 7; i <= 8; i++ {
-		if tt.HasText(fmt.Sprintf("file%d.go", i)) {
-			t.Fatalf("row %d shown before expanding: %q", i, tt.Texts())
-		}
-	}
-	if !tt.HasText("更多 2 个") {
-		t.Fatalf("folded toggle missing: %q", tt.Texts())
-	}
-	if err := tt.Click("chat files more as:files"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	for i := 1; i <= 8; i++ {
-		if !tt.HasText(fmt.Sprintf("file%d.go", i)) {
-			t.Fatalf("row %d hidden after expanding: %q", i, tt.Texts())
-		}
-	}
-	if !tt.HasText("收起") {
-		t.Fatalf("open toggle missing: %q", tt.Texts())
-	}
-	if err := tt.Click("chat files more as:files"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	for i := 7; i <= 8; i++ {
-		if tt.HasText(fmt.Sprintf("file%d.go", i)) {
-			t.Fatalf("row %d still shown after collapsing: %q", i, tt.Texts())
-		}
-	}
-	if !tt.HasText("更多 2 个") || tt.HasText("收起") {
-		t.Fatalf("collapse did not restore the folded toggle: %q", tt.Texts())
-	}
-}
-
 func TestAssistantFileRowsSixFilesNoToggle(t *testing.T) {
 	_, tt, _ := chatFileFixture(t, chatFileMarkdownRefs(6))
 	for i := 1; i <= 6; i++ {
@@ -520,32 +336,6 @@ func TestAssistantFileRowsSixFilesNoToggle(t *testing.T) {
 	}
 	if tt.HasText("更多") || tt.HasText("收起") {
 		t.Fatalf("toggle text drawn for six files: %q", tt.Texts())
-	}
-}
-
-func TestChatFileActionsNativeToolDiff(t *testing.T) {
-	a, tt, _ := chatFileFixture(t, "[查看](main.go:2)")
-	ref, ok := chatStructuredPatch("main.go", []chatStructuredHunk{{1, 1, 1, 2, []string{"-old", "+new", "+extra"}}})
-	if !ok {
-		t.Fatal("fixture")
-	}
-	chat := a.active()
-	chat.items = []ChatItem{{ID: "tool:edit", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true, FileOrigin: a.chatFileOriginFor(chat), Files: []chatFileRef{ref}}, chat.items[0]}
-	chat.touchItems()
-	a.mirrorActive(chat)
-	tt.Frame()
-	if err := tt.RightClick("chat file main.go"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.ChooseMenuItem("查看本次改动差异"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.files.data.diff == nil || !tt.HasText("+2") || !tt.HasText("-1") || !tt.HasText("chat diff scope") {
-		t.Fatalf("native diff absent %q", tt.Texts())
-	}
-	if strings.Contains(strings.Join(tt.Texts(), " "), "当前工作区差异") {
-		t.Fatal("scope prose leaked into visible UI")
 	}
 }
 

@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"jijm/internal/git"
 	"jijm/internal/host"
 	"jijm/internal/remote"
@@ -787,23 +785,6 @@ func (f *remoteGitFilesTestFixture) waitGit(what string, cond func(*App) bool) {
 		f.ui.do(f.t, func() { ok = cond(f.app) })
 		return ok
 	})
-}
-
-// gitHistoryTester renders the Git panel's history page on the UI loop, so a
-// row click runs the production handler against the live host.
-func (f *remoteGitFilesTestFixture) gitHistoryTester() *ui.Tester {
-	f.t.Helper()
-	var tt *ui.Tester
-	f.ui.do(f.t, func() {
-		f.app.git.open = true
-		f.app.git.historyTab = true
-		tt = ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).FillWidth().FillHeight().Children(func() {
-				f.app.gitLogView(c)
-			})
-		}, 900, 700)
-	})
-	return tt
 }
 
 // waitFiles polls one condition against the Files panel on the UI loop.

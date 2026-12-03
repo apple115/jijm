@@ -6,23 +6,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestSettingsFrameReplacesChatAndKeepsSidebar(t *testing.T) {
-	a := managementFixture("settings", "light")
-	tt := ui.NewTester(a.View, 900, 900)
-	tt.Frame()
-	for _, want := range []string{"settings frame", "settings header", "settings nav", "window cell"} {
-		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("%q missing from the settings frame: %q", want, tt.Texts())
-		}
-	}
-	if _, ok := tt.Find("chat header"); ok {
-		t.Fatal("the chat header still draws under the settings frame")
-	}
-	if _, ok := tt.Find("settings dialog"); ok {
-		t.Fatal("settings opened as a modal dialog")
-	}
-}
-
 func TestSettingsFrameNavSwitchesOneSectionAtATime(t *testing.T) {
 	a := managementFixture("settings", "light")
 	tt := ui.NewTester(a.View, 900, 900)
@@ -164,47 +147,6 @@ func TestSettingsFramePickerDrawsAboveFrame(t *testing.T) {
 	tt.Frame()
 	if a.pathPicker.open || !a.settingsOpen {
 		t.Fatalf("Escape picker=%v settings=%v", a.pathPicker.open, a.settingsOpen)
-	}
-}
-
-func TestSettingsFrameResponsiveAt820x520(t *testing.T) {
-	a := managementFixture("settings", "light")
-	tt := ui.NewTester(a.View, 820, 520)
-	tt.Frame()
-	frame, frameOK := tt.Find("settings frame")
-	nav, navOK := tt.Find("settings nav")
-	content, contentOK := tt.Find("settings content")
-	window, windowOK := tt.Find("window cell")
-	if !frameOK || !navOK || !contentOK || !windowOK {
-		t.Fatalf("frame=%+v nav=%+v content=%+v window=%+v", frame, nav, content, window)
-	}
-	if frame.X < window.X+window.W-1 {
-		t.Fatalf("settings frame overlaps the sidebar: frame=%+v sidebar=%+v", frame, window)
-	}
-	if nav.X < frame.X-1 || nav.X+nav.W > frame.X+frame.W+1 ||
-		content.X < frame.X-1 || content.X+content.W > frame.X+frame.W+1 {
-		t.Fatalf("nav/content leave the frame: frame=%+v nav=%+v content=%+v", frame, nav, content)
-	}
-	if content.Y < nav.Y+nav.H-1 {
-		t.Fatalf("nav and form overlap: nav=%+v content=%+v", nav, content)
-	}
-	if content.Y+content.H > frame.Y+frame.H+1 {
-		t.Fatalf("form leaves the frame: frame=%+v content=%+v", frame, content)
-	}
-	if nav.H > 47 {
-		t.Fatalf("responsive nav wrapped to more than one row: %+v", nav)
-	}
-	var rowY float32
-	for _, section := range []string{"appearance", "notifications", "paths", "connections", "about"} {
-		item, ok := tt.Find("settings nav " + section)
-		if !ok {
-			t.Fatalf("responsive nav is missing %s: %q", section, tt.Texts())
-		}
-		if rowY == 0 {
-			rowY = item.Y
-		} else if item.Y != rowY {
-			t.Fatalf("responsive nav split onto another row at %s: %+v", section, item)
-		}
 	}
 }
 

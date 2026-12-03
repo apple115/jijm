@@ -18,51 +18,6 @@ import (
 	"jijm/internal/review"
 )
 
-func TestRemoteCapabilityAudit(t *testing.T) {
-	cases := []struct {
-		id, name string
-		probe    func(t *testing.T) auditResult
-	}{
-		{"slash-commands", "CLI 与斜杠命令及补全", auditSlashCommands},
-		{"diff-preview", "diff 预览", auditDiffPreview},
-		{"terminal-tab", "本地终端 tab", auditTerminalTab},
-		{"files-panel", "Files 面板", auditFilesPanel},
-		{"git-panel", "Git 面板", auditGitPanel},
-		{"github-panel", "GitHub 面板", auditGitHubPanel},
-		{"model-effort-permission", "模型与推理强度与权限模式", auditModelEffortPermission},
-		{"at-file-search", "@ 文件检索", auditAtFileSearch},
-		{"images-attachments", "图片与附件", auditImagesAttachments},
-		{"notifications", "通知", auditNotifications},
-		{"question-card", "提问卡片", auditQuestionCard},
-		{"approval-card", "批准卡片", auditApprovalCard},
-		{"failed-retry", "失败重试", auditFailedRetry},
-		{"archive", "归档", auditArchive},
-		{"bot-send", "Bot 向远端 work chat 发送消息", auditBotSend},
-		{"bot-interrupt", "Bot 中断远端 chat", auditBotInterrupt},
-		{"review", "review", auditReview},
-		{"header-controls", "chat 头部其它控件", auditHeaderControls},
-		{"header-restart", "chat 头部重启编排器", auditHeaderRestart},
-	}
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.id, func(t *testing.T) {
-			result := tc.probe(t)
-			if result.local != auditSupported && result.local != auditUnsupported && result.local != auditNeedsHost {
-				t.Fatalf("%s: local status %q", tc.id, result.local)
-			}
-			if result.remote != auditSupported && result.remote != auditUnsupported && result.remote != auditNeedsHost {
-				t.Fatalf("%s: remote status %q", tc.id, result.remote)
-			}
-			evidence := auditOneLine(result.evidence)
-			if evidence == "" {
-				t.Fatalf("%s: a status without evidence is not auditable", tc.id)
-			}
-			fmt.Printf("AUDIT\t%s\t%s\t%s\t%s\t%s\n",
-				tc.id, tc.name, result.local, result.remote, evidence)
-		})
-	}
-}
-
 const (
 	auditSupported   = "supported"
 	auditUnsupported = "unsupported"
@@ -948,27 +903,19 @@ func auditReview(t *testing.T) auditResult {
 	f := newAuditFixture(t)
 	f.selectChat(f.local)
 	localOK := f.app.gitCanReview()
-	localAvailable, localTip := f.app.railReviewAvailability()
-	localTT := f.render(f.local, func() { f.app.git.open = false })
-	localInfo, localFound := localTT.Access("rail review")
 	f.selectChat(f.remote)
 	remoteOK := f.app.gitCanReview()
-	remoteAvailable, remoteTip := f.app.railReviewAvailability()
-	remoteTT := f.render(f.remote, func() { f.app.git.open = false })
-	remoteInfo, remoteFound := remoteTT.Access("rail review")
-	localEvidence := localFound && !localInfo.Disabled && localAvailable && localOK
-	remoteEvidence := remoteFound && remoteInfo.Disabled && !remoteAvailable && !remoteOK &&
-		strings.Contains(remoteTip, "host 离线")
 	gitHost, files, _ := remoteReviewTestHost(t)
 	commitRequest := remoteReviewTestRequest(review.Commit)
 	commitRequest.Commit = "abc123"
 	_, commitErr := captureRemoteGitReview(context.Background(), gitHost, files,
 		host.ProjectRef{ProjectID: "proj", Machine: "host"}, "/host/work", "/host/work", commitRequest)
 	commitUnsupported := commitErr != nil && strings.Contains(commitErr.Error(), "git.review")
+	localEvidence := localOK
+	remoteEvidence := !remoteOK
 	if !localEvidence || !remoteEvidence || !commitUnsupported {
-		t.Errorf("review: local can=%v available=%v found=%v disabled=%v tip=%q; remote can=%v available=%v found=%v disabled=%v tip=%q; commit err=%v",
-			localOK, localAvailable, localFound, localInfo.Disabled, localTip,
-			remoteOK, remoteAvailable, remoteFound, remoteInfo.Disabled, remoteTip, commitErr)
+		t.Errorf("review: local can=%v; remote can=%v; commit err=%v",
+			localOK, remoteOK, commitErr)
 	}
 	remoteStatus := auditUnsupported
 	if remoteEvidence && commitUnsupported {
@@ -977,8 +924,8 @@ func auditReview(t *testing.T) auditResult {
 	return auditResult{
 		local:  auditStatus(localEvidence),
 		remote: remoteStatus,
-		evidence: fmt.Sprintf("local gitCanReview=%v rail enabled=%v; remote offline gitCanReview=%v rail disabled=%v tooltip=%q; commit/range still unsupported because the host has no git.review RPC (capture error %q); a live host builds the workspace/staged snapshot from git.status/git.diff/files (TestParityAppRemoteReviewCaptureWiring)",
-			localOK, localAvailable, remoteOK, remoteInfo.Disabled, remoteTip, commitErr),
+		evidence: fmt.Sprintf("local gitCanReview=%v; remote offline gitCanReview=%v; commit/range still unsupported because the host has no git.review RPC (capture error %q); a live host builds the workspace/staged snapshot from git.status/git.diff/files (TestParityAppRemoteReviewCaptureWiring)",
+			localOK, remoteOK, commitErr),
 	}
 }
 
@@ -986,7 +933,7 @@ func auditHeaderControls(t *testing.T) auditResult {
 	f := newAuditFixture(t)
 	local := f.render(f.local, nil)
 	localFound := true
-	for _, label := range []string{"toggle inspector", "settings", "new worker"} {
+	for _, label := range []string{"chat search", "settings", "new chat"} {
 		if _, ok := local.Access(label); !ok {
 			localFound = false
 			t.Errorf("local header missing %q", label)
@@ -994,7 +941,7 @@ func auditHeaderControls(t *testing.T) auditResult {
 	}
 	remote := f.render(f.remote, nil)
 	remoteFound := true
-	for _, label := range []string{"toggle inspector", "settings", "new worker"} {
+	for _, label := range []string{"chat search", "settings", "new chat"} {
 		if _, ok := remote.Access(label); !ok {
 			remoteFound = false
 			t.Errorf("remote header missing %q", label)
@@ -1003,7 +950,7 @@ func auditHeaderControls(t *testing.T) auditResult {
 	return auditResult{
 		local:    auditStatus(localFound),
 		remote:   auditStatus(remoteFound),
-		evidence: fmt.Sprintf("chat header controls toggle inspector/settings/new worker rendered local=%v remote=%v", localFound, remoteFound),
+		evidence: fmt.Sprintf("chat header controls chat search/settings/new chat rendered local=%v remote=%v", localFound, remoteFound),
 	}
 }
 

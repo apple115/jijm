@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	githubpkg "jijm/internal/github"
 	"jijm/internal/host"
 )
@@ -209,96 +207,9 @@ func TestGitHubRepoFilteringAndSelection(t *testing.T) {
 	}
 }
 
-func TestGitHubTabIsAvailableForRemoteChatsAndHasCmd5(t *testing.T) {
+func TestGitHubTabIsAvailableForRemoteChats(t *testing.T) {
 	if inspectorHostLocalTab(inspectorGitHub) {
 		t.Fatal("GitHub is account-level and must stay available for remote chats")
-	}
-	if len(inspectorShortcutTabs) != 5 || inspectorShortcutTabs[4] != inspectorGitHub {
-		t.Fatalf("shortcut tabs = %+v", inspectorShortcutTabs)
-	}
-}
-
-func TestGitHubPanelRendersPRChecksActionsAndIssues(t *testing.T) {
-	a := githubFixtureApp(t)
-	tt := ui.NewTester(a.View, 1200, 800)
-	tt.Frame()
-
-	for _, want := range []string{
-		"apple115/jijm",
-		"feat/local-first-sync",
-		"Pull Requests",
-		"feat: local-first sync",
-		"#128",
-		"CI",
-		"Preview",
-		"workflow_dispatch",
-		"全部通过",
-	} {
-		if !tt.HasText(want) {
-			t.Errorf("PR view is missing %q: %q", want, tt.Texts())
-		}
-	}
-
-	if err := tt.Click("github segment actions"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("fix sync") || !tt.HasText("feat/local-first-sync") {
-		t.Fatalf("Actions view = %q", tt.Texts())
-	}
-
-	if err := tt.Click("github segment issues"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("Crash on empty sync") || !tt.HasText("bug") || !tt.HasText("3") {
-		t.Fatalf("Issues view = %q", tt.Texts())
-	}
-	if err := tt.Click("github issue 7"); err != nil {
-		t.Fatal(err)
-	}
-	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://github.com/apple115/jijm/issues/7" {
-		t.Fatalf("opened urls = %v, want [https://github.com/apple115/jijm/issues/7]", got)
-	}
-}
-
-func TestGitHubPanelEmptyStates(t *testing.T) {
-	a := githubFixtureApp(t)
-	a.github.data = githubData{login: "apple115", branchPushed: false, pushChecked: true}
-	tt := ui.NewTester(a.View, 1200, 800)
-	tt.Frame()
-	if !tt.HasText("分支尚未推送") || !tt.HasText("git push -u origin feat/local-first-sync") {
-		t.Fatalf("unpushed state = %q", tt.Texts())
-	}
-
-	a.github.selected = githubpkg.Repo{Name: "local", Path: "/w/local", Branch: "main"}
-	a.github.data = githubData{login: "apple115"}
-	tt.Frame()
-	if !tt.HasText("没有 GitHub remote") {
-		t.Fatalf("no remote state = %q", tt.Texts())
-	}
-
-	a.github.ghErr = "未找到 gh；已搜索：/opt/homebrew/bin/gh"
-	a.github.selected = a.github.repos[0]
-	a.github.data = githubData{errKind: githubErrMissing, ghErr: a.github.ghErr}
-	tt.Frame()
-	if !tt.HasText("未找到 gh") || !tt.HasText("/opt/homebrew/bin/gh") {
-		t.Fatalf("missing gh state = %q", tt.Texts())
-	}
-
-	a.github.data = githubData{errKind: githubErrNotLoggedIn}
-	tt.Frame()
-	if !tt.HasText("gh auth login") || !tt.HasText("未登录") {
-		t.Fatalf("login state = %q", tt.Texts())
-	}
-}
-
-func TestGitHubBranchChipUsesTheSelectedRepo(t *testing.T) {
-	a := githubFixtureApp(t)
-	tt := ui.NewTester(a.View, 1200, 800)
-	tt.Frame()
-	if !tt.HasText("feat/local-first-sync") {
-		t.Fatalf("branch chip missing: %q", tt.Texts())
 	}
 }
 
@@ -349,79 +260,6 @@ func TestGitHubSelectionAndRecentPersistPerChat(t *testing.T) {
 	}
 	if got.GitHubReposDir != saved.GitHubReposDir || got.GitHubPath != saved.GitHubPath {
 		t.Fatalf("round trip = %+v", got)
-	}
-}
-
-func TestGitHubRepoSwitcherAndAllRepos(t *testing.T) {
-	a := githubFixtureApp(t)
-	a.github.recent = []string{"/w/jijm"}
-	tt := ui.NewTester(a.View, 1200, 800)
-	tt.Frame()
-
-	if err := tt.Click("github repo switcher"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	for _, want := range []string{"最近", "本地仓库", "全部仓库"} {
-		if !tt.HasText(want) {
-			t.Fatalf("repo picker is missing %q: %q", want, tt.Texts())
-		}
-	}
-	if err := tt.Click("github repo /w/local"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.github.selected.Path != "/w/local" {
-		t.Fatalf("selected = %+v", a.github.selected)
-	}
-	if !tt.HasText("没有 GitHub remote") {
-		t.Fatalf("local repo state = %q", tt.Texts())
-	}
-
-	if err := tt.Click("github repo switcher"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("github all repos"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	for _, want := range []string{"全部仓库", "GitHub", "仅本地", "jijm", "local", "main"} {
-		if !tt.HasText(want) {
-			t.Fatalf("All repos view is missing %q: %q", want, tt.Texts())
-		}
-	}
-	if err := tt.Click("github all repo /w/jijm"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.github.selected.Path != "/w/jijm" || a.github.allRepos {
-		t.Fatalf("all-repos selection = %+v all=%v", a.github.selected, a.github.allRepos)
-	}
-}
-
-func TestGitHubActionsIssuesAndPRDoNotInventRows(t *testing.T) {
-	a := githubFixtureApp(t)
-	a.github.data = githubData{login: "apple115", branchPushed: true, pushChecked: true}
-	tt := ui.NewTester(a.View, 1200, 800)
-	tt.Frame()
-	if !tt.HasText("当前没有打开的 Pull Request") || !tt.HasText("已推送") {
-		t.Fatalf("no-PR state = %q", tt.Texts())
-	}
-
-	if err := tt.Click("github segment actions"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("没有最近的 Actions 运行") {
-		t.Fatalf("empty Actions = %q", tt.Texts())
-	}
-	if err := tt.Click("github segment issues"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("没有打开的 Issues") {
-		t.Fatalf("empty Issues = %q", tt.Texts())
 	}
 }
 

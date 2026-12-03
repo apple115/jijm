@@ -711,3 +711,48 @@ func TestBotToolsChatListIncludesAllProjectChats(t *testing.T) {
 		t.Fatalf("paged chat_list = %+v", paged)
 	}
 }
+
+func TestBotToolNotifyUsesChatDefaults(t *testing.T) {
+	var got []string
+	f := newBotToolsFixture(t, func(cfg *BotToolConfig) {
+		cfg.Notify = func(_ context.Context, title, body, url string) error {
+			got = append(got, title, body, url)
+			return nil
+		}
+	})
+	value, err := f.handle(botOpNotify, map[string]any{"body": "部署完成"})
+	if err != nil {
+		t.Fatalf("notify: %v", err)
+	}
+	result, ok := value.(botToolNotifyResult)
+	if !ok || !result.Sent {
+		t.Fatalf("result = %#v", value)
+	}
+	want := []string{"Alpha Bot", "部署完成", "jijm://chat/" + botToolsBotChatID}
+	if len(got) != len(want) {
+		t.Fatalf("sender calls = %#v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("call = %#v, want %#v", got, want)
+		}
+	}
+}
+
+func TestBotToolNotifyReportsUnavailableWithoutSender(t *testing.T) {
+	f := newBotToolsFixture(t, nil)
+	if _, err := f.handle(botOpNotify, map[string]any{"body": "x"}); !errors.Is(err, ErrBotToolUnavailable) {
+		t.Fatalf("err = %v, want ErrBotToolUnavailable", err)
+	}
+}
+
+func TestBotToolNotifyReportsSenderError(t *testing.T) {
+	f := newBotToolsFixture(t, func(cfg *BotToolConfig) {
+		cfg.Notify = func(context.Context, string, string, string) error {
+			return errors.New("bark down")
+		}
+	})
+	if _, err := f.handle(botOpNotify, map[string]any{"body": "x"}); err == nil || !strings.Contains(err.Error(), "bark down") {
+		t.Fatalf("err = %v", err)
+	}
+}

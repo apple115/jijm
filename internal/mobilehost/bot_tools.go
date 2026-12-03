@@ -39,6 +39,7 @@ const (
 	botOpGoalUpdate    = "goal_update"
 	botOpTerminalRead  = "terminal_read"
 	botOpWait          = "wait"
+	botOpNotify        = "notify"
 )
 
 const (
@@ -78,6 +79,7 @@ type BotToolConfig struct {
 	Stopping      func() bool
 	UpsertTimer   func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error
 	CancelTimer   func(projectID, botID, timerID string) error
+	Notify        func(ctx context.Context, title, body, url string) error
 }
 
 type BotTools struct {
@@ -137,6 +139,8 @@ func (t *BotTools) Handle(ctx context.Context, botChatID, op string, args json.R
 		return t.terminalRead(ctx, scope, args)
 	case botOpWait:
 		return t.wait(scope, args)
+	case botOpNotify:
+		return t.notify(ctx, scope, args)
 	}
 	return nil, fmt.Errorf("%w: %q", ErrBotToolUnknownOp, op)
 }

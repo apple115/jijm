@@ -47,21 +47,33 @@ func (a *App) resetBotAvatar(projectID, botID string) {
 	a.invalidateBotAvatar(projectID, botID)
 }
 
-// botHeaderAvatar is the header's 26 DIP circular bot mark, larger than
+// botAvatarGlyph draws the decoded avatar (custom photo or pixel robot) inside
+// an already-styled container, falling back to the vector icon if decoding
+// failed.
+func botAvatarGlyph(c *ui.Context, size, radius, iconSize float32, src ui.ImageSource, custom bool) {
+	t := c.Theme()
+	if src == nil {
+		ui.Icon(c, iconBot).FontSize(iconSize).TextColor(t.TextMuted)
+		return
+	}
+	if custom {
+		ui.Image(c, src).Width(size - 1).Height(size - 1).Fit(ui.Cover).Radius(max(0, radius-0.5))
+		return
+	}
+	ui.Image(c, src).Width(size - 2).Height(size - 2).Fit(ui.Contain).Radius(max(0, radius-1))
+}
+
+// botHeaderAvatar is the header's 28 DIP rounded-square bot mark, larger than
 // the board and sidebar glyphs because it names the whole page. It is also
 // the one place the picture changes: a click opens the two menu items.
 func (a *App) botHeaderAvatar(c *ui.Context, projectID, botID string) {
 	t := c.Theme()
-	src, _ := a.botAvatarSource(t, projectID, botID)
-	b := ui.ButtonBase(c).Size(26, 26).Radius(13).Background(t.Surface).
+	src, custom := a.botAvatarSource(t, projectID, botID)
+	b := ui.ButtonBase(c).Size(28, 28).Radius(8.5).Background(t.Surface).
 		BorderWidth(0.5).BorderColor(t.Border).Center().
 		Label("bot header avatar").Tooltip(botAvatarPickTitle)
 	b.Children(func() {
-		if src == nil {
-			ui.Icon(c, iconBot).FontSize(13).TextColor(t.TextMuted)
-			return
-		}
-		ui.Image(c, src).Width(25).Height(25).Fit(ui.Cover).Radius(12.5)
+		botAvatarGlyph(c, 28, 8.5, 14, src, custom)
 	})
 	b.PopoverMenuButton(func(m *ui.Menu) {
 		if m.Item(botAvatarPickLabel).Chosen() {

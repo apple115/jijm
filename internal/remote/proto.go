@@ -197,7 +197,11 @@ type ChatSummary struct {
 	// NeedsAnswer marks a pending permission row that asks structured
 	// questions, so the phone can say “需要你回答” instead of “待审批”.
 	// It is additive: older clients ignore it and older servers omit it.
-	NeedsAnswer    bool                `json:"needs_answer,omitempty"`
+	NeedsAnswer bool `json:"needs_answer,omitempty"`
+	// Unread marks a chat whose newest turn finished without an explicit read
+	// on any client. The host owns this bit so reading on one device clears
+	// the dot everywhere.
+	Unread         bool                `json:"unread,omitempty"`
 	ReplyAttention *ChatReplyAttention `json:"reply_attention,omitempty"`
 	Prompts        []ChatPrompt        `json:"prompts,omitempty"`
 	RunIDs         []string            `json:"run_ids"`
@@ -262,6 +266,7 @@ type ChatSnapshot struct {
 // ChatItem is one transcript row.
 type ChatItem struct {
 	ID              string `json:"id"`
+	ReplyTo         string `json:"reply_to,omitempty"`
 	Kind            string `json:"kind"`
 	Text            string `json:"text"`
 	RunID           string `json:"run_id"`

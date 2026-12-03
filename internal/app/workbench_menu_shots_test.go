@@ -25,7 +25,6 @@ func TestWorkbenchChatMenuShots(t *testing.T) {
 		c.meta.Updated = base.Add(time.Duration(i) * time.Minute).UnixMilli()
 	}
 	a.selectedProjectID = "p1"
-	a.workbenchShell = true
 	a.workbenchPage = pageChat
 	a.sidebarWidth = workbenchRailWidth
 	a.selectChat(chats[1].meta.ID)

@@ -39,6 +39,7 @@ func (a *App) mobileChatListState() []mobilehost.ChatListState {
 		chats = append(chats, mobilehost.ChatListState{
 			Meta: c.meta, Items: c.items, Preview: mobilehost.ChatPreview(c.items), Working: c.sending || c.orchWorking,
 			PendingApproval: facts.hasPending, PendingQuestion: facts.hasPendingQuestion,
+			Unread:         a.unread[c.meta.ID],
 			ReplyAttention: c.replyAttention,
 		})
 	}
@@ -229,6 +230,15 @@ func (a *App) SubscribeChat(chatID string) error {
 	return nil
 }
 
+func (a *App) MarkChatRead(chatID string) error {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return remote.ErrUnknownChat
+	}
+	a.clearChatUnread(chatID)
+	return nil
+}
+
 // Send delivers a message from the phone. Uploads become in-memory
 // attachments; their bytes stay in RAM and user-row chat.image serves them
 // back. It never writes the desktop draft. itemID, when set, is the phone's
@@ -319,6 +329,7 @@ func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID s
 		// The row exists but never ran (for example the host restarted
 		// between syncing it and starting the turn): execute in place.
 		if !c.sending && (c.orch != nil || a.runCtx != nil) {
+			a.clearChatUnread(c.meta.ID)
 			c.pending = append(c.pending, pendingTurn{
 				text: text, images: images, id: itemID, phone: true,
 			})

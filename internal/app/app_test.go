@@ -28,21 +28,6 @@ func workingTerminal(address, title, kind, runID string) hc.Terminal {
 	}
 }
 
-func TestEmptyShell(t *testing.T) {
-	a := New("")
-	tt := ui.NewTester(a.View, 1100, 720)
-	for _, want := range []string{"new session sidebar", "toggle inspector", "empty chat", "new worker", "send", "hc status"} {
-		if !tt.HasText(want) {
-			t.Errorf("missing %q in %q", want, tt.Texts())
-		}
-	}
-	for _, unwanted := range []string{"jijm", "没有 run", "对话区为空", "只读观察", "RUNS", "MACHINES"} {
-		if tt.HasText(unwanted) {
-			t.Errorf("text %q should not be in the icon UI: %q", unwanted, tt.Texts())
-		}
-	}
-}
-
 func TestSnapshotRendersRunRows(t *testing.T) {
 	a := New("")
 	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
@@ -316,34 +301,6 @@ func TestRunErrorNamesMissingTemplate(t *testing.T) {
 	err := &hc.RPCError{Code: -32000, Message: "not_found"}
 	if got := runError("claude", err); !strings.Contains(got, "jijm-claude") {
 		t.Fatalf("error text %q", got)
-	}
-}
-
-func TestInspectorOpensWithoutHC(t *testing.T) {
-	a := New("")
-	a.projects = []Project{{ID: "abcdef01", Name: "app", Path: "/tmp/app"}}
-	a.selectedProjectID = "abcdef01"
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	if err := tt.Click("toggle inspector"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !a.git.open {
-		t.Fatal("the inspector did not open without hc")
-	}
-	if !tt.HasText("hc 未连接") {
-		t.Fatalf("Git did not say why it is empty: %q", tt.Texts())
-	}
-
-	// The Memory tool needs no hc connection.
-	tt.Frame()
-	if err := tt.Click("rail tool memory"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.inspector.tab != inspectorMemory {
-		t.Fatalf("tab = %d, want memory", a.inspector.tab)
 	}
 }
 

@@ -4,6 +4,8 @@
 //	jijm-host run        the same, explicitly
 //	jijm-host pair       enable mobile access, print one pairing URI and a QR
 //	jijm-host status     print the listener and paired devices
+//	jijm-host permissions request
+//	                     ask macOS for Screen Recording permission
 //	jijm-host update     replace the installed binary with the published release
 //	jijm-host version    print the build version
 package main
@@ -42,6 +44,14 @@ Commands:
   pair     enable mobile access, pair one device, print its jijm:// URI and
            a scannable QR (stderr)
   status   print enabled, port, listening and the paired devices
+  permissions status
+           print Screen Recording and input control permission state
+  permissions request
+           ask macOS for Screen Recording permission; approve the system
+           prompt to allow this exact jijm-host executable
+  bark     configure Bark phone push: --key KEY [--server URL]
+           [--completion on|off] [--test]; no flags shows the saved
+           configuration, --clear removes it
   update   replace the installed binary with the published release and
            restart the service (--check only reports)
   version  print the build version
@@ -87,6 +97,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return pairCommand(rest, stdout, stderr)
 	case "status":
 		return statusCommand(rest, stdout, stderr)
+	case "permissions":
+		return permissionsCommand(rest, stdout, stderr)
+	case "bark":
+		return barkCommand(ctx, rest, stdout, stderr)
 	case "update":
 		return updateCommand(rest, stdout, stderr)
 	case "version":
