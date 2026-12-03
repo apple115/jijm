@@ -1145,7 +1145,7 @@ struct ChatsView: View {
         .frame(height: 52)
         .padding(.horizontal, 16)
         .padding(.top, 4)
-        .padding(.bottom, 6)
+        .padding(.bottom, -18)
         .jijmGlassGroup()
     }
 
