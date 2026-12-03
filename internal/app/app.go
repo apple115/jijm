@@ -341,6 +341,10 @@ type App struct {
 	// group is the main group page's feed projection and composer
 	// (maingroup.go, maingroup_view.go). UI thread only.
 	group mainGroupUIState
+	// whiteboard is the native whiteboard root: its layer stack, captured
+	// tool adapters, top composer and command state (whiteboard_app.go).
+	// UI thread only.
+	whiteboard whiteboardUIState
 
 	// chats is the tab list. Only the active chat is mirrored into the
 	// legacy chat/orch fields above; a background chat keeps its runtime
@@ -571,6 +575,9 @@ func NewDesktop(hcPath string, bundledHost bool) *App {
 	a := New(hcPath)
 	a.guiClient = a.guiClient || bundledHost
 	a.sidebarWidth = workbenchRailWidth
+	// The native desktop window opens on the whiteboard. The rail shell
+	// stays one explicit action away.
+	a.whiteboard.active = true
 	return a
 }
 
@@ -827,6 +834,7 @@ func (a *App) Stop() {
 	// flag, so the phone reconnects on the next launch.
 	a.stopMobile()
 	a.stopTerminal()
+	a.stopWhiteboard()
 	a.closeRunTerminals()
 	a.stopDiagrams()
 	a.stopShell()

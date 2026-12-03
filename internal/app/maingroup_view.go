@@ -329,7 +329,14 @@ func (a *App) mainGroupAvatar(c *ui.Context, parent maingroup.Item) {
 }
 
 func (a *App) mainGroupLinkRows(c *ui.Context, item maingroup.Item) {
-	if item.ChatID == "" && len(item.Associations) == 0 {
+	associations := make([]maingroup.Association, 0, len(item.Associations))
+	for _, assoc := range item.Associations {
+		if assoc.Kind == whiteboardProjectScopeKind {
+			continue
+		}
+		associations = append(associations, assoc)
+	}
+	if item.ChatID == "" && len(associations) == 0 {
 		return
 	}
 	t := c.Theme()
@@ -345,7 +352,7 @@ func (a *App) mainGroupLinkRows(c *ui.Context, item maingroup.Item) {
 					a.openChatRef(chatRefTarget{Chat: item.ChatID, Item: row})
 				})
 		}
-		for _, assoc := range item.Associations {
+		for _, assoc := range associations {
 			assoc := assoc
 			title := firstNonEmpty(assoc.Title, assoc.ChatID)
 			a.mainGroupLinkChip(c, "group assoc "+assoc.ChatID, iconBot,

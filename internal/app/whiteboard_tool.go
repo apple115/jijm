@@ -23,11 +23,12 @@ type whiteboardTerminalRuntime struct {
 }
 
 type whiteboardGitTarget struct {
-	On   string
-	Cwd  string
-	Repo string
-	Host host.Git
-	Ref  host.ProjectRef
+	ProjectID string
+	On        string
+	Cwd       string
+	Repo      string
+	Host      host.Git
+	Ref       host.ProjectRef
 }
 
 func newWhiteboardGitTarget(g host.Git, ref host.ProjectRef, on, cwd, repo string) (whiteboardGitTarget, bool) {
@@ -35,11 +36,14 @@ func newWhiteboardGitTarget(g host.Git, ref host.ProjectRef, on, cwd, repo strin
 	if g == nil || (cwd == "" && repo == "") {
 		return whiteboardGitTarget{}, false
 	}
-	return whiteboardGitTarget{On: on, Cwd: cwd, Repo: repo, Host: g, Ref: ref}, true
+	return whiteboardGitTarget{
+		ProjectID: strings.TrimSpace(ref.ProjectID),
+		On:        on, Cwd: cwd, Repo: repo, Host: g, Ref: ref,
+	}, true
 }
 
 func (t whiteboardGitTarget) identity() string {
-	return "git:" + t.On + ":" + t.Cwd + ":" + t.Repo
+	return "git:" + t.ProjectID + ":" + t.On + ":" + t.Cwd + ":" + t.Repo
 }
 
 func (t whiteboardGitTarget) display() string {
@@ -54,13 +58,14 @@ func (t whiteboardGitTarget) display() string {
 }
 
 type whiteboardFilesTarget struct {
-	On    string
-	Root  string
-	Path  string
-	Rel   string
-	Line  int
-	Files host.Files
-	Ref   host.ProjectRef
+	ProjectID string
+	On        string
+	Root      string
+	Path      string
+	Rel       string
+	Line      int
+	Files     host.Files
+	Ref       host.ProjectRef
 }
 
 func newWhiteboardFilesTarget(files host.Files, ref host.ProjectRef, on, root, path string, line int) (whiteboardFilesTarget, bool) {
@@ -80,7 +85,8 @@ func newWhiteboardFilesTarget(files host.Files, ref host.ProjectRef, on, root, p
 		line = 0
 	}
 	return whiteboardFilesTarget{
-		On: on, Root: filepath.Clean(root), Path: path, Rel: rel,
+		ProjectID: strings.TrimSpace(ref.ProjectID),
+		On:        on, Root: filepath.Clean(root), Path: path, Rel: rel,
 		Line: line, Files: files, Ref: ref,
 	}, true
 }
@@ -104,7 +110,7 @@ func whiteboardFilesTargetFromInput(files host.Files, ref host.ProjectRef, on, r
 }
 
 func (t whiteboardFilesTarget) identity() string {
-	return "files:" + t.On + ":" + t.Root + ":" + t.Rel
+	return "files:" + t.ProjectID + ":" + t.On + ":" + t.Root + ":" + t.Rel
 }
 
 func (t whiteboardFilesTarget) display() string {
@@ -122,9 +128,10 @@ func (t whiteboardFilesTarget) display() string {
 }
 
 type whiteboardTerminalTarget struct {
-	Item     *terminalItem
-	Identity string
-	Display  string
+	ProjectID string
+	Item      *terminalItem
+	Identity  string
+	Display   string
 }
 
 func newWhiteboardTerminalTarget(item *terminalItem) (whiteboardTerminalTarget, bool) {
@@ -149,8 +156,13 @@ func newWhiteboardTerminalTarget(item *terminalItem) (whiteboardTerminalTarget, 
 	if machine := item.machineLabel(); machine != "" {
 		display += " · " + machine
 	}
+	if cwd := strings.TrimSpace(item.cwd); cwd != "" {
+		display += " · " + cwd
+	}
+	projectID := strings.TrimSpace(item.projectID)
 	return whiteboardTerminalTarget{
-		Item: item, Identity: "term:" + host + ":" + id, Display: display,
+		ProjectID: projectID, Item: item,
+		Identity: "term:" + projectID + ":" + host + ":" + id, Display: display,
 	}, true
 }
 

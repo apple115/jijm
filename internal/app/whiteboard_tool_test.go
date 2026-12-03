@@ -70,12 +70,13 @@ func whiteboardAdapterFrame(t *testing.T, tools *whiteboardTools, tool whiteboar
 	}
 	tt := ui.NewTester(func(c *ui.Context) {
 		whiteboardView(c, &layout, whiteboardContent{
-			Chat: func(c *ui.Context, _ string) {
+			Chat: func(c *ui.Context, _ string, _ bool, _ float32) {
 				ui.Text(c, "主群消息")
 			},
 			Tool: func(c *ui.Context, tool whiteboardTool) {
 				tools.view(c, tool)
 			},
+			FullTool: func(whiteboardTool) {},
 		})
 	}, width, height)
 	tt.Frame()
@@ -131,7 +132,7 @@ func TestWhiteboardGitToolLoadsHistoryAndDiff(t *testing.T) {
 	}
 
 	tt := whiteboardAdapterFrame(t, &tools, tool, 900, 800)
-	for _, want := range []string{"/git-history", "/repo", "历史", "改动", "main", "fix socket version"} {
+	for _, want := range []string{"/git-history", "/repo", "main", "工作区改动", "fix socket version"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q: %q", want, tt.Texts())
 		}
@@ -186,9 +187,6 @@ func TestWhiteboardFilesToolReadsPathLine(t *testing.T) {
 		t.Fatalf("files state = %+v", state)
 	}
 	tt := whiteboardAdapterFrame(t, &tools, tool, 900, 800)
-	if !tt.HasText("只读") {
-		t.Fatalf("missing read-only marker: %q", tt.Texts())
-	}
 	for _, want := range []string{"/files", "/repo/dir/a.go:2"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q: %q", want, tt.Texts())

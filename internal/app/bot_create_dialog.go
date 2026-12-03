@@ -14,6 +14,9 @@ type newBotDialogState struct {
 	instructions string
 	model        string
 	err          string
+	// returnToGroup keeps the whiteboard main group on screen after the Bot
+	// is created instead of opening the new Bot chat.
+	returnToGroup bool
 }
 
 func (a *App) openNewBotDialog(projectID string) {
@@ -43,7 +46,13 @@ func (a *App) confirmNewBotDialog() {
 		d.err = err.Error()
 		return
 	}
+	stay := d.returnToGroup
 	a.newBotDialog = newBotDialogState{}
+	if stay {
+		// The whiteboard keeps its main group on screen; the new Bot is
+		// available to @/target selection without a page switch.
+		return
+	}
 	a.selectChat(chat.ID)
 }
 
@@ -53,6 +62,14 @@ func (a *App) newBotDialogView(c *ui.Context) {
 		dialogBody(c, dialogWidthForm, func() {
 			t := c.Theme()
 			dialogHeader(c, iconBot, "新建 Bot", "为当前项目创建一个独立分工与记忆的 Bot", "cancel new bot", a.cancelNewBotDialog)
+
+			if project, ok := a.projectByID(d.projectID); ok {
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "项目").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
+					ui.Text(c, project.Name).FontSize(textSize(textInterface, -0.5)).
+						TextColor(t.Text).SingleLine().Tooltip(project.Path)
+				})
+			}
 
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
 				ui.Text(c, "名称（可选）").FontSize(textSize(textInterface, -0.5)).FontWeight(500).TextColor(t.TextMuted)

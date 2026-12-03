@@ -64,7 +64,11 @@ func (a *App) View(c *ui.Context) {
 		c.OnShortcut(0, ui.KeyEscape, a.closeArchive)
 	}
 	width, height := c.Size()
-	a.workbenchView(c)
+	if a.whiteboard.active {
+		a.whiteboardRootView(c)
+	} else {
+		a.workbenchView(c)
+	}
 	a.templatesView(c)
 	a.botGoalsView(c)
 	a.pathPickerView(c)
@@ -201,6 +205,24 @@ func (a *App) conversationColumn(c *ui.Context) {
 	// machine output centered between them. Every other chat keeps the
 	// shared transcript.
 	bot := a.activeBotChat() != nil
+	a.conversationThreadBody(c)
+	a.conversationStrips(c)
+	if bot {
+		a.botLaunchRow(c, a.active())
+		a.botComposer(c)
+	} else {
+		a.composer(c)
+	}
+}
+
+// conversationThreadBody is the transcript and its strips without any
+// composer. The whiteboard visit layer composes the same body under its own
+// top input.
+func (a *App) conversationThreadBody(c *ui.Context) {
+	if a.active() == nil {
+		return
+	}
+	bot := a.activeBotChat() != nil
 	ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).Label("chat thread").Grow(1).MinWidth(0).FillHeight().Children(func() {
 			// Rows and keys are one memoized pass (chat_rows.go), reused
@@ -272,17 +294,16 @@ func (a *App) conversationColumn(c *ui.Context) {
 			}
 		})
 	})
+}
+
+// conversationStrips is the pending prompt, outbox and worker line above the
+// composer, plus the ephemeral /btw card for ordinary chats.
+func (a *App) conversationStrips(c *ui.Context) {
 	a.pendingPromptStrip(c)
 	a.outboxStrip(c)
 	a.workerCountLine(c)
-	if !bot {
+	if a.activeBotChat() == nil {
 		a.chatBtwCard(c)
-	}
-	if bot {
-		a.botLaunchRow(c, a.active())
-		a.botComposer(c)
-	} else {
-		a.composer(c)
 	}
 }
 

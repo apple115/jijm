@@ -83,20 +83,19 @@ func (f *whiteboardFilesTool) applyLoad(seq int, res host.FilesReadResult, err e
 }
 
 func (f *whiteboardFilesTool) view(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		f.viewBar(c)
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(2, 14, 14, 14).Children(func() {
 		switch {
 		case f.err != "":
 			f.viewError(c)
 		case f.loading && f.data.text == "" && f.data.image == nil:
-			ui.Row(c).Padding(10, 12).Children(func() {
-				ui.Text(c, "正在读取文件…").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+			ui.Column(c).FillWidth().FillHeight().Center().Children(func() {
+				ui.Text(c, "正在读取文件…").FontSize(textSize(textInterface, -1)).
+					TextColor(c.Theme().TextMuted)
 			})
 		case f.data.image != nil:
-			ui.Column(c).Grow(1).FillWidth().Padding(10).Children(func() {
+			ui.Column(c).Grow(1).FillWidth().Children(func() {
 				ui.Image(c, f.data.image).FillWidth().Grow(1).Fit(ui.Contain).
-					Radius(4).Label("whiteboard files image")
+					Radius(6).Label("whiteboard files image")
 			})
 		case f.data.binary:
 			f.viewBinary(c)
@@ -104,29 +103,7 @@ func (f *whiteboardFilesTool) view(c *ui.Context) {
 			f.viewEmpty(c)
 		default:
 			f.viewEditor(c)
-			filesStatusBar(c, f.target.Path, f.data.text)
 		}
-	})
-}
-
-func (f *whiteboardFilesTool) viewBar(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Height(24).Shrink(0).Padding(0, 10).Gap(6).
-		AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "只读").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
-		if f.data.size > 0 {
-			ui.Text(c, formatBytes(f.data.size)).Font("monospace").
-				FontSize(textSize(textCode, -1.5)).TextColor(t.TextMuted).Shrink(0)
-		}
-		if f.data.truncated {
-			ui.Text(c, "已截断").FontSize(textSize(textInterface, -1.5)).
-				TextColor(t.Warning).Shrink(0)
-		}
-		ui.Spacer(c)
-		if f.loading {
-			ui.Text(c, "读取中…").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).Shrink(0)
-		}
-		whiteboardToolAction(c, iconRefresh, "whiteboard files refresh", "刷新", f.load)
 	})
 }
 

@@ -34,38 +34,12 @@ func (tool *whiteboardTerminalTool) view(c *ui.Context, runtime whiteboardTermin
 		return
 	}
 	item := tool.target.Item
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		tool.viewStatus(c, item, runtime)
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(2, 8, 8, 8).Children(func() {
 		if item.screen != nil {
 			tool.viewScreen(c, item, runtime)
 			return
 		}
 		tool.viewState(c, item)
-	})
-}
-
-func (tool *whiteboardTerminalTool) viewStatus(c *ui.Context, item *terminalItem, runtime whiteboardTerminalRuntime) {
-	theme := c.Theme()
-	status := terminalStatusText(item)
-	color, ic := theme.TextMuted, iconDot
-	switch item.phase {
-	case shellStarting, shellReconnecting:
-		color, ic = theme.Warning, iconLoader
-	case shellLive:
-		color, ic = theme.Success, iconDot
-	case shellFailed:
-		color, ic = theme.Danger, iconAlert
-	}
-	ui.Row(c).FillWidth().Height(24).Shrink(0).Padding(0, 10).Gap(6).
-		AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, ic).FontSize(9).TextColor(color).Shrink(0)
-		ui.Text(c, status).FontSize(textSize(textInterface, -1)).TextColor(color).Shrink(0)
-		ui.Text(c, item.machineLabel()).Font("monospace").FontSize(textSize(textCode, -1.5)).
-			TextColor(theme.TextMuted).SingleLine().MinWidth(0).Grow(1)
-		if runtime.FullView != nil {
-			whiteboardToolAction(c, iconExpand, "whiteboard terminal full view", "完整页",
-				func() { runtime.FullView(item) })
-		}
 	})
 }
 
