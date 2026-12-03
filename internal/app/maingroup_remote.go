@@ -166,18 +166,23 @@ func (a *App) refreshMainGroupRemote(force bool) {
 }
 
 // scheduleMainGroupRefresh keeps the visible feed current while it is the
-// active page. Leaving the page ends the chain after one tick.
+// active page or the whiteboard root. Leaving both ends the chain after one
+// tick.
 func (a *App) scheduleMainGroupRefresh() {
-	if a.stopping || !a.guiClient || a.workbenchPage != pageGroup || a.group.projectID == "" {
+	if a.stopping || !a.guiClient || !a.mainGroupVisible() || a.group.projectID == "" {
 		return
 	}
 	time.AfterFunc(mainGroupRPCRefreshEvery, func() {
 		a.submit(func() {
-			if a.workbenchPage == pageGroup && !a.stopping {
+			if a.mainGroupVisible() && !a.stopping {
 				a.refreshMainGroupRemote(false)
 			}
 		})
 	})
+}
+
+func (a *App) mainGroupVisible() bool {
+	return a.whiteboard.active || a.workbenchPage == pageGroup
 }
 
 // mainGroupRemoteError explains an unavailable feed without pretending the
