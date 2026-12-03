@@ -5,6 +5,8 @@ struct PhoneRootView: View {
     @State private var path: [AppRoute] = []
     @State private var showScreenCast = false
     @State private var showShell = false
+    @State private var gitPickerProject: ChatFilter?
+    @State private var pendingGitRoute: AppRoute?
     @State private var notifications = AttentionNotifications.shared
 
     var body: some View {
@@ -12,6 +14,15 @@ struct PhoneRootView: View {
             chats()
             .navigationDestination(for: AppRoute.self) { route in
                 destination(for: route)
+            }
+        }
+        .sheet(item: $gitPickerProject, onDismiss: openSelectedGit) { project in
+            if let projectID = project.project {
+                GitWorkspacePicker(projectID: projectID, title: project.label) { repo in
+                    guard pendingGitRoute == nil else { return }
+                    pendingGitRoute = .projectGit(projectID: projectID, repo: repo, title: project.label)
+                    gitPickerProject = nil
+                }
             }
         }
         .fullScreenCover(isPresented: $showScreenCast) {
@@ -73,6 +84,7 @@ struct PhoneRootView: View {
             onOpenProjectTerminal: { projectID, address in
                 path.append(.projectTerminal(projectID: projectID, address: address))
             },
+            onOpenProjectGit: { gitPickerProject = $0 },
             projectHistory: projectHistory,
             onOpenProjectHistory: { path.append(.projectHistory($0)) }
         )
@@ -90,6 +102,12 @@ struct PhoneRootView: View {
         case .projectTerminal(let projectID, let address):
             ProjectTerminalView(projectID: projectID, address: address)
                 .jijmInteractiveBack()
+        case .projectGit(let projectID, let repo, let title):
+            GitChangesView(projectID: projectID, repo: repo)
+                .background(Theme.background.ignoresSafeArea())
+                .navigationTitle("Git · \(title)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.visible, for: .navigationBar)
         case .bot(let projectID):
             PhoneBotView(projectID: projectID) {
                 pop()
@@ -103,6 +121,12 @@ struct PhoneRootView: View {
                 pop()
             }
         }
+    }
+
+    private func openSelectedGit() {
+        guard let route = pendingGitRoute else { return }
+        pendingGitRoute = nil
+        path.append(route)
     }
 
     private func pop() {

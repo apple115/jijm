@@ -430,6 +430,10 @@ protocol JijmClientProtocol: Sendable {
     func setChatEngine(chatID: String, value: String) async throws -> ChatSettingsPayload
     func gitStatus(projectID: String) async throws -> GitStatusPayload
     func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
+    func gitRepositories(projectID: String) async throws -> GitRepositoriesPayload
+    func gitWorktrees(projectID: String, repo: String) async throws -> GitWorktreesPayload
+    func gitStatus(projectID: String, repo: String) async throws -> GitStatusPayload
+    func gitDiff(projectID: String, repo: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
     func filesList(projectID: String, dir: String) async throws -> FilesListPayload
     func filesRead(projectID: String, path: String) async throws -> FilesReadPayload
     func filesSearch(projectID: String, query: String, limit: Int) async throws -> FilesSearchPayload
@@ -466,6 +470,22 @@ protocol JijmClientProtocol: Sendable {
 }
 
 extension JijmClientProtocol {
+    func gitRepositories(projectID: String) async throws -> GitRepositoriesPayload {
+        throw JijmClientError(code: "unsupported")
+    }
+
+    func gitWorktrees(projectID: String, repo: String) async throws -> GitWorktreesPayload {
+        throw JijmClientError(code: "unsupported")
+    }
+
+    func gitStatus(projectID: String, repo: String) async throws -> GitStatusPayload {
+        throw JijmClientError(code: "unsupported")
+    }
+
+    func gitDiff(projectID: String, repo: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload {
+        throw JijmClientError(code: "unsupported")
+    }
+
     func screenCastWindows() async throws -> [ScreenCastWindow] { [] }
 
     func sendScreenInput(_ input: ScreenCastInput) async {}
@@ -2444,15 +2464,38 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
     // MARK: Git
 
+    func gitRepositories(projectID: String) async throws -> GitRepositoriesPayload {
+        let result = try await request("git.repos", params: ["project_id": .string(projectID)])
+        return try result.decode(GitRepositoriesPayload.self)
+    }
+
+    func gitWorktrees(projectID: String, repo: String) async throws -> GitWorktreesPayload {
+        let result = try await request("git.worktrees", params: gitTargetParams(projectID: projectID, repo: repo))
+        return try result.decode(GitWorktreesPayload.self)
+    }
+
     func gitStatus(projectID: String) async throws -> GitStatusPayload {
-        let result = try await request(
-            "git.status",
-            params: ["project_id": .string(projectID)]
-        )
+        try await readGitStatus(projectID: projectID, repo: nil)
+    }
+
+    func gitStatus(projectID: String, repo: String) async throws -> GitStatusPayload {
+        try await readGitStatus(projectID: projectID, repo: repo)
+    }
+
+    private func readGitStatus(projectID: String, repo: String?) async throws -> GitStatusPayload {
+        let result = try await request("git.status", params: gitTargetParams(projectID: projectID, repo: repo))
         return try result.decode(GitStatusPayload.self)
     }
 
     func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload {
+        try await readGitDiff(projectID: projectID, repo: nil, entry: entry)
+    }
+
+    func gitDiff(projectID: String, repo: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload {
+        try await readGitDiff(projectID: projectID, repo: repo, entry: entry)
+    }
+
+    private func readGitDiff(projectID: String, repo: String?, entry: GitEntryPayload) async throws -> GitFileDiffPayload {
         var entryValue: [String: JSONValue] = [
             "x": .string(entry.x),
             "y": .string(entry.y),
@@ -2461,14 +2504,16 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         if let orig = entry.orig, !orig.isEmpty {
             entryValue["orig"] = .string(orig)
         }
-        let result = try await request(
-            "git.diff",
-            params: [
-                "project_id": .string(projectID),
-                "entry": .object(entryValue)
-            ]
-        )
+        var params = gitTargetParams(projectID: projectID, repo: repo)
+        params["entry"] = .object(entryValue)
+        let result = try await request("git.diff", params: params)
         return try result.decode(GitFileDiffPayload.self)
+    }
+
+    private func gitTargetParams(projectID: String, repo: String?) -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["project_id": .string(projectID)]
+        if let repo { params["repo"] = .string(repo) }
+        return params
     }
 
     // MARK: Project files

@@ -2452,6 +2452,38 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testGitWorktreeDiscoveryAndSelectedPathAreSentToHost() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let repo = "/work/project/nested"
+        let checkout = "/work/project/checkouts/feature"
+        transport.setResult(["root": "/work/project", "paths": [repo]], for: "git.repos")
+        transport.setResult(["worktrees": [["path": checkout, "branch": "feature"]]], for: "git.worktrees")
+        transport.setResult(gitStatusJSON(), for: "git.status")
+        transport.setResult(["path": "src/app.go"], for: "git.diff")
+
+        let repositories = try await client.gitRepositories(projectID: "p1")
+        let worktrees = try await client.gitWorktrees(projectID: "p1", repo: repo)
+        let selected = try XCTUnwrap(worktrees.worktrees.first)
+        _ = try await client.gitStatus(projectID: "p1", repo: selected.path)
+        _ = try await client.gitDiff(projectID: "p1", repo: selected.path, entry: .init(x: " ", y: "M", path: "src/app.go"))
+
+        XCTAssertEqual(repositories.paths, [repo])
+        XCTAssertEqual(selected.title, "feature")
+        for (method, path) in [("git.worktrees", repo), ("git.status", checkout), ("git.diff", checkout)] {
+            let request = try XCTUnwrap(transport.capturedRequests.first { $0.method == method })
+            XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+            XCTAssertEqual(request.params?["repo"] as? String, path)
+        }
+        XCTAssertNotEqual(AppModel.gitDiffKey(projectID: "p1", repo: repo, path: "src/app.go"),
+                          AppModel.gitDiffKey(projectID: "p1", repo: checkout, path: "src/app.go"))
+        await client.disconnect()
+    }
+
     func testGitFileFoldSplitsMarkedRows() {
         let shown = GitEntryPayload(x: " ", y: "M", path: "src/app.go")
         let vendored = GitEntryPayload(x: " ", y: "M", path: "vendor/lib.js", fold: "vendored")

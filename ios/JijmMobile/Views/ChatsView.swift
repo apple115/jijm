@@ -11,6 +11,7 @@ struct ChatsView: View {
     var onOpenScreenCast: (() -> Void)? = nil
     var onOpenShell: (() -> Void)? = nil
     var onOpenProjectTerminal: ((String, String) -> Void)? = nil
+    var onOpenProjectGit: ((ChatFilter) -> Void)? = nil
     var projectHistory: ChatFilter? = nil
     var onOpenProjectHistory: ((ChatFilter) -> Void)? = nil
 
@@ -28,6 +29,10 @@ struct ChatsView: View {
     @State private var previewExpanded = false
     @State private var previewMenuVisible = false
     @State private var showHomeActions = false
+    @State private var projectMenu: ChatFilter?
+    @State private var projectMenuRows: [ProjectMenuAction: CGRect] = [:]
+    @State private var highlightedProjectAction: ProjectMenuAction?
+    @GestureState private var trackingProjectMenu = false
     @State private var showBotAvatars = false
     @AccessibilityFocusState private var previewFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -76,6 +81,10 @@ struct ChatsView: View {
         case archived = "已归档"
 
         var id: Self { self }
+    }
+
+    private enum ProjectMenuAction: String {
+        case git, history, newChat, newTerminal
     }
     @State private var expandedProjects: Set<String> = []
     @State private var showConnection = false
@@ -276,7 +285,7 @@ struct ChatsView: View {
             if !showingHistory { filterBar }
         }
         .background(Theme.background.ignoresSafeArea())
-        .accessibilityHidden(showHomeActions || previewedChatID.flatMap { model.chat(id: $0) } != nil)
+        .accessibilityHidden(showHomeActions || projectMenu != nil || previewedChatID.flatMap { model.chat(id: $0) } != nil)
         .overlayPreferenceValue(ChatRowBounds.self) { rows in
             ZStack {
                 if !showHomeActions, let id = previewedChatID, let chat = model.chat(id: id) {
@@ -288,10 +297,25 @@ struct ChatsView: View {
                 homeActions
             }
         }
+        .overlayPreferenceValue(ProjectPillBounds.self) { pills in
+            if let projectMenu, let projectID = projectMenu.project {
+                GeometryReader { geometry in
+                    projectActions(projectMenu, projectID: projectID, source: pills[projectMenu.id].map { geometry[$0] }, size: geometry.size)
+                }
+                .transition(.opacity)
+            }
+        }
         .task(id: historyFilter) {
             await applyHistoryFilter(historyFilter)
         }
-        .onDisappear { previewedChatID = nil; showHomeActions = false }
+        .onDisappear {
+            previewedChatID = nil
+            showHomeActions = false
+            projectMenu = nil
+        }
+        .onChange(of: trackingProjectMenu) { _, tracking in
+            if !tracking { highlightedProjectAction = nil }
+        }
         .toolbar(.hidden, for: .navigationBar)
         .jijmInteractiveBack(isEnabled: showingHistory && previewedChatID == nil)
         .sheet(isPresented: $showBotAvatars) {
@@ -849,6 +873,119 @@ struct ChatsView: View {
         }
     }
 
+    private func setProjectMenu(_ project: ChatFilter?) {
+        projectMenuRows = [:]
+        highlightedProjectAction = nil
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            projectMenu = project
+        }
+    }
+
+    private func openProjectMenu(_ project: ChatFilter) {
+        guard projectMenu == nil, previewedChatID == nil, !showHomeActions else { return }
+        ChatHoldFeedback.play()
+        setProjectMenu(project)
+    }
+
+    private func projectActions(_ project: ChatFilter, projectID: String, source: CGRect?, size: CGSize) -> some View {
+        let width = min(264, max(0, size.width - 32))
+        let leading = min(max(16, source?.minX ?? 16), size.width - width - 16)
+        let menuGap: CGFloat = 28
+        let spaceBelowPillTop = source.map { size.height - $0.minY } ?? 54
+        let bottom = max(54, spaceBelowPillTop) + menuGap
+
+        return ZStack(alignment: .bottomLeading) {
+            Color.black.opacity(0.32)
+                .ignoresSafeArea()
+                .onTapGesture { setProjectMenu(nil) }
+                .accessibilityHidden(true)
+
+            VStack(spacing: 0) {
+                if onOpenProjectGit != nil {
+                    projectMenuRow(.git, title: "Git", icon: "arrow.triangle.branch", project: project, projectID: projectID)
+                    Divider()
+                }
+                if onOpenProjectHistory != nil {
+                    projectMenuRow(.history, title: "项目历史与搜索", icon: "clock.arrow.circlepath", project: project, projectID: projectID)
+                    Divider()
+                }
+                projectMenuRow(.newChat, title: "新建对话", icon: "plus", project: project, projectID: projectID)
+                Divider()
+                projectMenuRow(.newTerminal, title: "新建项目终端", icon: "terminal", project: project, projectID: projectID)
+            }
+            .padding(.vertical, 4)
+            .frame(width: width)
+            .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 22))
+            .padding(.leading, leading)
+            .padding(.bottom, bottom)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text(project.label + "项目操作"))
+            .accessibilityAction(.escape) { setProjectMenu(nil) }
+        }
+    }
+
+    private func projectMenuRow(_ action: ProjectMenuAction, title: String, icon: String, project: ChatFilter, projectID: String) -> some View {
+        PhoneMenuAction(title: title, icon: icon) {
+            performProjectAction(action, for: project)
+        }
+        .background {
+            if highlightedProjectAction == action {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Theme.selectedRow)
+                    .padding(.horizontal, 6)
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { frame in
+            if projectMenu?.id == project.id { projectMenuRows[action] = frame }
+        }
+        .accessibilityIdentifier("chats.project.\(projectID).\(action.rawValue)")
+    }
+
+    private func performProjectAction(_ action: ProjectMenuAction, for project: ChatFilter) {
+        guard projectMenu?.id == project.id, let projectID = project.project else { return }
+        setProjectMenu(nil)
+        switch action {
+        case .git:
+            onOpenProjectGit?(project)
+        case .history:
+            onOpenProjectHistory?(project)
+        case .newChat:
+            filter = project
+            createChatPressed(filter: project)
+        case .newTerminal:
+            if model.terminalPresets.isEmpty {
+                createAndOpenTerminal(projectID: projectID, preset: nil)
+            } else {
+                terminalLaunchProjectID = projectID
+            }
+        }
+    }
+
+    private func projectAction(at point: CGPoint) -> ProjectMenuAction? {
+        projectMenuRows.first { $0.value.contains(point) }?.key
+    }
+
+    private func projectMenuGesture(for project: ChatFilter) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.46, maximumDistance: 10)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .updating($trackingProjectMenu) { value, tracking, _ in
+                if case .second(true, _) = value { tracking = true }
+            }
+            .onChanged { value in
+                guard case .second(true, let drag) = value else { return }
+                if projectMenu == nil { openProjectMenu(project) }
+                guard projectMenu?.id == project.id else { return }
+                highlightedProjectAction = drag.flatMap { projectAction(at: $0.location) }
+            }
+            .onEnded { value in
+                guard case .second(true, let drag) = value,
+                      let drag, let action = projectAction(at: drag.location) else { return }
+                performProjectAction(action, for: project)
+            }
+    }
+
     private func applyHistoryFilter(_ selection: HistoryFilter) async {
         if reduceMotion {
             displayedHistoryFilter = selection
@@ -985,29 +1122,9 @@ struct ChatsView: View {
                         ScrollView(.horizontal) {
                             HStack(spacing: 2) {
                                 ForEach(displayedFilters.filter { $0.kind == .projects }) { candidate in
-                                    filterSegment(candidate)
+                                    projectFilterSegment(candidate)
                                         .fixedSize(horizontal: true, vertical: false)
                                         .id(candidate.id)
-                                        .contentShape(.contextMenuPreview, Capsule())
-                                        .contextMenu {
-                                            if let projectID = candidate.project {
-                                                Button("项目历史与搜索", systemImage: "clock.arrow.circlepath") {
-                                                    onOpenProjectHistory?(candidate)
-                                                }
-                                                Button("新建对话", systemImage: "plus") {
-                                                    filter = candidate
-                                                    createChatPressed(filter: candidate)
-                                                }
-                                                Button("新建项目终端", systemImage: "terminal") {
-                                                    if model.terminalPresets.isEmpty {
-                                                        createAndOpenTerminal(projectID: projectID, preset: nil)
-                                                    } else {
-                                                        terminalLaunchProjectID = projectID
-                                                    }
-                                                }
-                                                .accessibilityIdentifier("chats.project.\(projectID).newTerminal")
-                                            }
-                                        }
                                 }
                             }
                             .padding(.vertical, 4)
@@ -1033,6 +1150,18 @@ struct ChatsView: View {
     }
 
     @ViewBuilder
+    private func projectFilterSegment(_ candidate: ChatFilter) -> some View {
+        if candidate.project != nil {
+            filterSegment(candidate)
+                .simultaneousGesture(projectMenuGesture(for: candidate))
+                .accessibilityAction(named: Text("项目操作")) { openProjectMenu(candidate) }
+                .anchorPreference(key: ProjectPillBounds.self, value: .bounds) { [candidate.id: $0] }
+        } else {
+            filterSegment(candidate)
+        }
+    }
+
+    @ViewBuilder
     private func dockCapsule<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         if effectiveFilter.kind == .bots {
             content().jijmThreadChromeSurface(in: Capsule(), fillOpacity: 0.64, shadowOpacity: 0.095)
@@ -1044,9 +1173,11 @@ struct ChatsView: View {
     private func filterSegment(_ candidate: ChatFilter) -> some View {
         let isBot = candidate.kind == .bots
         let isOn = isBot ? (showingProjectBots || pagerFilters.isEmpty) : (!showingProjectBots && effectiveFilter.id == candidate.id)
+        let showingMenu = projectMenu?.id == candidate.id
         let count = isBot ? activeProjectBots.count : model.count(for: candidate)
 
         return Button {
+            guard projectMenu == nil else { return }
             selectFilter(candidate)
         } label: {
             HStack(spacing: 4) {
@@ -1083,10 +1214,12 @@ struct ChatsView: View {
                         .fill(isBot ? Theme.accent : Theme.selectedRow)
                         .matchedGeometryEffect(id: "chats.filter.pill", in: filterPillNamespace)
                         .modifier(FilterPillSquishModifier(phase: reduceMotion ? 0 : filterPillPhase))
+                } else if showingMenu {
+                    Capsule().fill(Theme.selectedRow)
                 }
             }
             .contentShape(.interaction, Capsule())
-            .contentShape(.contextMenuPreview, Capsule())
+            .scaleEffect(showingMenu && !reduceMotion ? 1.06 : 1)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(candidate.accessibilityID)
@@ -1809,6 +1942,14 @@ private struct RemoteDeletedTag: View {
 }
 
 private struct ChatRowBounds: PreferenceKey {
+    static let defaultValue: [String: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, later in later })
+    }
+}
+
+private struct ProjectPillBounds: PreferenceKey {
     static let defaultValue: [String: Anchor<CGRect>] = [:]
 
     static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {

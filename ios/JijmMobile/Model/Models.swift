@@ -406,6 +406,7 @@ enum AppRoute: Hashable {
     /// pushed from the chat, so the chat is always the screen behind it.
     case workbench(chatID: String)
     case projectTerminal(projectID: String, address: String)
+    case projectGit(projectID: String, repo: String?, title: String)
     case bot(String)
     case projectHistory(ChatFilter)
     case settings

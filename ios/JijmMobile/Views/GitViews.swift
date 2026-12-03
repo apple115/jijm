@@ -172,22 +172,180 @@ enum GitFileFold {
 
 // MARK: - Changes pane
 
+struct GitWorkspacePicker: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let projectID: String
+    let title: String
+    let onSelect: (String?) -> Void
+
+    @State private var root = ""
+    @State private var groups: [Repository] = []
+    @State private var scanNote: String?
+    @State private var legacyHost = false
+    @State private var loading = true
+    @State private var reload = 0
+
+    private struct Repository: Identifiable {
+        let path: String
+        let worktrees: [GitWorktreePayload]
+        let error: String?
+
+        var id: String { path }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section(title) {
+                    if legacyHost {
+                        Button("项目默认工作区", systemImage: "arrow.triangle.branch") {
+                            onSelect(nil)
+                        }
+                    }
+                    if let scanNote {
+                        Text(scanNote).foregroundStyle(Theme.muted)
+                    }
+                    if loading {
+                        ProgressView("正在查找 Git 工作区…")
+                    } else if groups.isEmpty && scanNote == nil && !legacyHost {
+                        Text("未找到 Git 仓库").foregroundStyle(Theme.muted)
+                    }
+                }
+
+                ForEach(groups) { repository in
+                    Section(relativePath(repository.path, rootLabel: title)) {
+                        ForEach(repository.worktrees) { worktree in
+                            workspaceRow(worktree)
+                        }
+                        if let error = repository.error {
+                            Text(error).foregroundStyle(Theme.muted)
+                        } else if repository.worktrees.isEmpty {
+                            Text("没有可用的工作区").foregroundStyle(Theme.muted)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("选择 Git 工作区")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("重新查找", systemImage: "arrow.clockwise") { reload += 1 }
+                        .labelStyle(.iconOnly)
+                        .disabled(loading)
+                }
+            }
+            .task(id: reload) { await loadRepositories() }
+            .onChange(of: model.projectHostReady(projectID)) { _, ready in
+                if ready { reload += 1 }
+            }
+        }
+    }
+
+    private func workspaceRow(_ worktree: GitWorktreePayload) -> some View {
+        let unavailable = !contains(worktree.path) || worktree.bare == true || worktree.prunable == true
+        return Button {
+            onSelect(worktree.path)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.branch")
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(worktree.title).font(.body.weight(.medium))
+                    Text(relativePath(worktree.path, rootLabel: "项目根目录"))
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(Theme.muted)
+                }
+                Spacer(minLength: 6)
+                if unavailable || worktree.main == true {
+                    Text(unavailable ? "不可用" : "主工作区")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .disabled(unavailable)
+    }
+
+    private func contains(_ path: String) -> Bool {
+        !root.isEmpty && (path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/"))
+    }
+
+    private func relativePath(_ path: String, rootLabel: String) -> String {
+        guard contains(path) else { return path }
+        if path == root { return rootLabel }
+        return String(path.dropFirst(root.hasSuffix("/") ? root.count : root.count + 1))
+    }
+
+    private func loadRepositories() async {
+        loading = true
+        groups = []
+        scanNote = nil
+        legacyHost = false
+        defer { if !Task.isCancelled { loading = false } }
+
+        do {
+            let result = try await model.gitRepositories(projectID: projectID)
+            try Task.checkCancellation()
+            root = result.root
+            scanNote = result.error ?? (result.limited == true ? "仓库查找结果可能不完整" : nil)
+            var seen: Set<String> = []
+            for path in result.paths where seen.insert(path).inserted {
+                do {
+                    let result = try await model.gitWorktrees(projectID: projectID, repo: path)
+                    try Task.checkCancellation()
+                    seen.formUnion(result.worktrees.map(\.path))
+                    let repository = result.worktrees.first(where: { $0.main == true && contains($0.path) })?.path ?? path
+                    groups.append(Repository(path: repository, worktrees: result.worktrees, error: result.error))
+                } catch {
+                    try Task.checkCancellation()
+                    groups.append(Repository(path: path, worktrees: [], error: model.gitReadError(error)))
+                }
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            if let error = error as? JijmClientError,
+               error.code == "unsupported" || error.message == "unknown method" {
+                legacyHost = true
+            } else {
+                scanNote = model.gitReadError(error)
+            }
+        }
+    }
+}
+
 struct GitChangesView: View {
     @Environment(AppModel.self) private var model
 
     let projectID: String
+    var repo: String? = nil
 
     @State private var diffTarget: GitDiffTarget?
     @State private var foldedFilesOpen = false
     @Namespace private var diffTransitionNamespace
 
     private var state: GitProjectState? {
-        model.gitStates[projectID]
+        model.gitStates[AppModel.gitStatusKey(projectID: projectID, repo: repo)]
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if let repo {
+                    Label(repo, systemImage: "folder")
+                        .font(Theme.mono(11.5))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .accessibilityIdentifier("git.worktree.path")
+                }
                 if projectID.isEmpty {
                     errorLine("这条运行没有关联项目")
                 } else if let state, state.status == nil, let error = state.error {
@@ -230,18 +388,18 @@ struct GitChangesView: View {
             .padding(.bottom, 10)
         }
         .refreshable {
-            await model.loadGit(projectID: projectID)
+            await model.loadGit(projectID: projectID, repo: repo)
         }
         .task {
-            await model.loadGit(projectID: projectID)
+            await model.loadGit(projectID: projectID, repo: repo)
         }
         .onChange(of: model.projectHostReady(projectID)) { _, ready in
             if ready {
-                Task { await model.loadGit(projectID: projectID) }
+                Task { await model.loadGit(projectID: projectID, repo: repo) }
             }
         }
         .sheet(item: $diffTarget) { target in
-            GitDiffSheet(projectID: target.projectID, entry: target.entry)
+            GitDiffSheet(projectID: projectID, entry: target.entry, repo: repo)
                 .jijmNoticeBanner()
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
@@ -428,7 +586,7 @@ struct GitChangesView: View {
     private func fileRow(_ entry: GitEntryPayload, stats: [String: GitLineCounts]) -> some View {
         let counts = GitStatParser.counts(for: entry.path, in: stats)
         return Button {
-            diffTarget = GitDiffTarget(projectID: projectID, entry: entry)
+            diffTarget = GitDiffTarget(entry: entry)
         } label: {
             HStack(spacing: 9) {
                 GitBadge(mark: gitMark(for: entry))
@@ -578,12 +736,9 @@ struct GitChangesView: View {
 }
 
 private struct GitDiffTarget: Identifiable {
-    let projectID: String
     let entry: GitEntryPayload
 
-    var id: String {
-        AppModel.gitDiffKey(projectID: projectID, path: entry.path)
-    }
+    var id: String { entry.path }
 }
 
 // MARK: - Diff sheet
@@ -594,9 +749,10 @@ struct GitDiffSheet: View {
 
     let projectID: String
     let entry: GitEntryPayload
+    var repo: String? = nil
 
     private var key: String {
-        AppModel.gitDiffKey(projectID: projectID, path: entry.path)
+        AppModel.gitDiffKey(projectID: projectID, repo: repo, path: entry.path)
     }
 
     private var state: GitDiffState? {
@@ -611,7 +767,7 @@ struct GitDiffSheet: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .task {
-            await model.loadGitDiff(projectID: projectID, entry: entry)
+            await model.loadGitDiff(projectID: projectID, repo: repo, entry: entry)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("git.diff.\(entry.path)")

@@ -4245,38 +4245,58 @@ final class AppModel {
 
     /// Reads one project's working-tree state. A second call while a read is
     /// in flight joins the first instead of queuing another git process.
-    func loadGit(projectID: String) async {
+    func gitRepositories(projectID: String) async throws -> GitRepositoriesPayload {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
+            throw JijmClientError.notConnected
+        }
+        return try await client.gitRepositories(projectID: projectID)
+    }
+
+    func gitWorktrees(projectID: String, repo: String) async throws -> GitWorktreesPayload {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
+            throw JijmClientError.notConnected
+        }
+        return try await client.gitWorktrees(projectID: projectID, repo: repo)
+    }
+
+    func loadGit(projectID: String, repo: String? = nil) async {
         guard !projectID.isEmpty else { return }
-        if gitStates[projectID]?.loading == true { return }
-        var state = gitStates[projectID] ?? GitProjectState()
+        let key = Self.gitStatusKey(projectID: projectID, repo: repo)
+        if gitStates[key]?.loading == true { return }
+        var state = gitStates[key] ?? GitProjectState()
         guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
             state.loading = false
             state.error = "未连接 Mac"
-            gitStates[projectID] = state
+            gitStates[key] = state
             return
         }
         state.loading = true
         state.error = nil
-        gitStates[projectID] = state
+        gitStates[key] = state
         do {
-            let status = try await client.gitStatus(projectID: projectID)
-            state = gitStates[projectID] ?? state
+            let status: GitStatusPayload
+            if let repo {
+                status = try await client.gitStatus(projectID: projectID, repo: repo)
+            } else {
+                status = try await client.gitStatus(projectID: projectID)
+            }
+            state = gitStates[key] ?? state
             state.status = status
             state.error = nil
             state.loading = false
-            gitStates[projectID] = state
+            gitStates[key] = state
         } catch {
-            state = gitStates[projectID] ?? state
-            state.error = errorText(error)
+            state = gitStates[key] ?? state
+            state.error = repo == nil ? errorText(error) : gitReadError(error)
             state.loading = false
-            gitStates[projectID] = state
+            gitStates[key] = state
         }
     }
 
     /// Reads one file's patch. The sheet calls this when it is presented.
-    func loadGitDiff(projectID: String, entry: GitEntryPayload) async {
+    func loadGitDiff(projectID: String, repo: String? = nil, entry: GitEntryPayload) async {
         guard !projectID.isEmpty else { return }
-        let key = Self.gitDiffKey(projectID: projectID, path: entry.path)
+        let key = Self.gitDiffKey(projectID: projectID, repo: repo, path: entry.path)
         if gitDiffs[key]?.loading == true { return }
         var state = gitDiffs[key] ?? GitDiffState(entry: entry)
         state.entry = entry
@@ -4290,16 +4310,32 @@ final class AppModel {
         state.loading = true
         gitDiffs[key] = state
         do {
-            state.diff = try await client.gitDiff(projectID: projectID, entry: entry)
+            if let repo {
+                state.diff = try await client.gitDiff(projectID: projectID, repo: repo, entry: entry)
+            } else {
+                state.diff = try await client.gitDiff(projectID: projectID, entry: entry)
+            }
         } catch {
-            state.error = errorText(error)
+            state.error = repo == nil ? errorText(error) : gitReadError(error)
         }
         state.loading = false
         gitDiffs[key] = state
     }
 
-    nonisolated static func gitDiffKey(projectID: String, path: String) -> String {
-        "\(projectID)\u{1F}\(path)"
+    nonisolated static func gitStatusKey(projectID: String, repo: String?) -> String {
+        guard let repo else { return projectID }
+        return "\u{1E}\(projectID.utf8.count):\(projectID)\(repo)"
+    }
+
+    nonisolated static func gitDiffKey(projectID: String, repo: String? = nil, path: String) -> String {
+        if let repo {
+            return "\u{1E}\(projectID.utf8.count):\(projectID)\(repo.utf8.count):\(repo)\(path)"
+        }
+        return "\(projectID)\u{1F}\(path)"
+    }
+
+    func gitReadError(_ error: Error) -> String {
+        (error as? JijmClientError)?.message ?? errorText(error)
     }
 
     // MARK: - Workbench

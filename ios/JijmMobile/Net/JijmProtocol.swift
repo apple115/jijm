@@ -618,6 +618,30 @@ struct ChatSettingsPayload: Codable, Equatable, Sendable {
 
 // MARK: - Git (remote protocol)
 
+struct GitRepositoriesPayload: Decodable, Sendable {
+    let root: String
+    let paths: [String]
+    let limited: Bool?
+    let error: String?
+}
+
+struct GitWorktreesPayload: Decodable, Sendable {
+    let worktrees: [GitWorktreePayload]
+    let error: String?
+}
+
+struct GitWorktreePayload: Decodable, Identifiable, Sendable {
+    let path: String
+    let branch: String?
+    let head: String?
+    let main: Bool?
+    let bare: Bool?
+    let prunable: Bool?
+
+    var id: String { path }
+    var title: String { branch ?? head.map { String($0.prefix(8)) } ?? (path as NSString).lastPathComponent }
+}
+
 /// One porcelain v1 status row. `orig` is the previous path of a rename or
 /// copy and is omitted otherwise. `fold` names the .gitattributes reason the
 /// diff list keeps the row folded: vendored, generated or binary.
