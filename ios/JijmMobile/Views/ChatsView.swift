@@ -215,20 +215,6 @@ struct ChatsView: View {
         return visibleBots.filter { $0.projectID == projectID }
     }
 
-    private var activeProjectBotPhase: PhoneBotPhase {
-        if activeProjectBots.contains(where: { botRunning($0) }) {
-            return .working
-        }
-        return .idle
-    }
-
-    private var activeProjectHasBotAttention: Bool {
-        activeProjectBots.contains { bot in
-            guard let chat = model.chat(id: bot.botChatID) else { return false }
-            return chat.activityRank < 3
-        }
-    }
-
     private func showsBots(_ filter: ChatFilter) -> Bool {
         filter.kind == .bots && !activeProjectBots.isEmpty
     }
@@ -456,7 +442,7 @@ struct ChatsView: View {
 
                 if filter.kind != .bots {
                     ForEach(projectGroups(for: filter)) { group in
-                        sessionSections(group)
+                        projectSessionRows(group)
                         projectTerminalRows(group)
                     }
                 }
@@ -531,7 +517,7 @@ struct ChatsView: View {
 
     private var botSectionHeader: some View {
         HStack(spacing: 8) {
-            Text(activeProjectFilter.map { "\($0.label) · Bot" } ?? "Bot")
+            Text(ChatFilter.bots.label)
                 .font(Theme.text(10, weight: .semibold))
                 .foregroundStyle(Theme.faint)
 
@@ -564,10 +550,11 @@ struct ChatsView: View {
 
     private func botRow(_ project: BotProject) -> some View {
         let chat = model.chat(id: project.botChatID)
-        let phase = PhoneBotPhase.resolved(online: model.botHostOnline(project), chat: chat,
-                                           running: model.loadedChatTurnRunning(project.botChatID))
-        let projectLabel = model.botShowsHostLabel && !project.hostName.isEmpty
-            ? "关注 · \(project.projectName) · \(project.hostName)" : "关注 · \(project.projectName)"
+        let phase = botPhase(project, chat: chat)
+        let projectLabel = [
+            activeProjectFilter?.project == nil ? project.projectName : "",
+            model.botShowsHostLabel ? project.hostName : "",
+        ].filter { !$0.isEmpty }.joined(separator: " · ")
         let summary = chat?.preview ?? ""
         return HStack(spacing: 12) {
             PhoneBotAvatar(variant: .matching(project.botChatID), phase: phase, size: 46, glyphSize: 32)
@@ -594,10 +581,12 @@ struct ChatsView: View {
                     }
                 }
 
-                Text(projectLabel)
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
+                if !projectLabel.isEmpty {
+                    Text(projectLabel)
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
 
                 if !summary.isEmpty {
                     Text(summary)
@@ -622,9 +611,9 @@ struct ChatsView: View {
         .accessibilityLabel([project.botName, phase.label, projectLabel, summary].filter { !$0.isEmpty }.joined(separator: "，"))
     }
 
-    private func botRunning(_ project: BotProject) -> Bool {
-        guard model.botHostOnline(project) else { return false }
-        return model.chat(id: project.botChatID)?.status == .running
+    private func botPhase(_ bot: BotProject, chat: ChatSummary?) -> PhoneBotPhase {
+        PhoneBotPhase.resolved(online: model.botHostOnline(bot), chat: chat,
+                               running: model.loadedChatTurnRunning(bot.botChatID))
     }
 
     @ViewBuilder
@@ -755,27 +744,15 @@ struct ChatsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回首页")
-            } else if let projectID = effectiveFilter.project {
-                let bots = model.botProjects.filter { $0.projectID == projectID }
-                HStack(spacing: -6) {
-                    ForEach(Array(bots.prefix(3))) { bot in
-                        Text(botRunning(bot) ? "•_•" : "−_−")
-                            .font(Theme.mono(10, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                            .frame(width: 26, height: 26)
-                            .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 8))
-                    }
-                }
-                .accessibilityHidden(true)
-            }
 
-            Text(showingHistory ? "\(effectiveFilter.label) · 项目历史" : (showingProjectBots ? (activeProjectFilter.map { "\($0.label) · Bot" } ?? "Bot") : effectiveFilter.label))
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .contentTransition(.opacity)
-                .animation(filterSwitchAnimation, value: effectiveFilter.id)
-                .accessibilityIdentifier("chats.title")
+                Text("\(effectiveFilter.label) · 项目历史")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("chats.title")
+            } else {
+                headerBotAvatars
+            }
 
             Spacer(minLength: 8)
 
@@ -831,6 +808,22 @@ struct ChatsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
+    }
+
+    private var headerBotAvatars: some View {
+        let bots = activeProjectBots.prefix(3)
+        return HStack(spacing: -10) {
+            ForEach(bots) { bot in
+                let phase = botPhase(bot, chat: model.chat(id: bot.botChatID))
+                PhoneBotAvatar(variant: .matching(bot.botChatID), phase: phase, size: 34, glyphSize: 26)
+            }
+        }
+        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+        .accessibilityRepresentation {
+            Text("对话")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("chats.title")
+        }
     }
 
     private func setHomeActions(_ shown: Bool) {
@@ -1017,7 +1010,7 @@ struct ChatsView: View {
         }
     }
 
-    private func sessionSections(_ group: ProjectGroup) -> some View {
+    private func projectSessionRows(_ group: ProjectGroup) -> some View {
         let ordered = group.chats.sorted { $0.updatedMS > $1.updatedMS }
         let active = ordered.filter { isActiveRow($0) }
             .sorted { lhs, rhs in
@@ -1028,29 +1021,21 @@ struct ChatsView: View {
         let recent = ordered.filter { !isActiveRow($0) }
         let operations = model.recentOperations.filter { $0.projectID == group.id }
         let collapsed = active.count > 4 && !expandedProjects.contains(group.id)
+        let visibleActive = collapsed ? Array(active.prefix(3)) : active
         return VStack(spacing: 0) {
-            if !active.isEmpty || !operations.isEmpty {
-                sectionTitle("动态 · \(group.title)", count: active.count + operations.count)
-                ForEach(operations) { recentOperationRow($0) }
-                if !active.isEmpty {
-                    chatRows(collapsed ? Array(active.prefix(3)) : active)
-                }
-                if active.count > 4 {
-                    Button(collapsed ? "还有 \(active.count - 3) 条动态" : "收起动态") {
-                        if collapsed {
-                            expandedProjects.insert(group.id)
-                        } else {
-                            expandedProjects.remove(group.id)
-                        }
+            ForEach(operations) { recentOperationRow($0) }
+            chatRows(visibleActive + recent.prefix(12))
+            if active.count > 4 {
+                Button(collapsed ? "再显示 \(active.count - 3) 个对话" : "收起") {
+                    if collapsed {
+                        expandedProjects.insert(group.id)
+                    } else {
+                        expandedProjects.remove(group.id)
                     }
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.accent)
-                    .frame(minHeight: 44)
                 }
-            }
-            if !recent.isEmpty {
-                sectionTitle("最近", count: min(6, recent.count))
-                chatRows(Array(recent.prefix(6)))
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.accent)
+                .frame(minHeight: 44)
             }
         }
     }
@@ -1181,9 +1166,6 @@ struct ChatsView: View {
             selectFilter(candidate)
         } label: {
             HStack(spacing: 4) {
-                if isBot {
-                    PhoneBotAvatar(phase: activeProjectBotPhase, size: 23, glyphSize: 16)
-                }
                 Text(candidate.label)
                     .lineLimit(1)
 
@@ -1191,10 +1173,7 @@ struct ChatsView: View {
                     .font(Theme.mono(11))
                     .opacity(0.7)
 
-                if !isOn && isBot && activeProjectHasBotAttention {
-                    Circle().fill(Theme.signal).frame(width: 5, height: 5)
-                        .accessibilityLabel("需要处理")
-                } else if !isOn, let projectID = candidate.project {
+                if !isOn, let projectID = candidate.project {
                     if model.chats.contains(where: { $0.projectID == projectID && $0.archivedAt == 0 && $0.activityRank < 3 }) {
                         Circle().fill(Theme.signal).frame(width: 5, height: 5)
                             .accessibilityLabel("需要处理")
@@ -1223,7 +1202,7 @@ struct ChatsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(candidate.accessibilityID)
-        .accessibilityLabel("\(candidate.label)，\(count) 个对话")
+        .accessibilityLabel(isBot ? "Bot，\(count) 个" : "\(candidate.label)，\(count) 个对话")
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
