@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -318,6 +319,50 @@ func TestWorkbenchGroupTargetPickerIsProjectScoped(t *testing.T) {
 	}
 	if tt.HasText("同名 · 项目二") {
 		t.Fatalf("another project's bot leaked into the picker: %q", tt.Texts())
+	}
+}
+
+// The host memory adapter writes the message as an explicit, scoped entry with
+// the main group message as its source.
+func TestMainGroupMemoryAdapterKeepsTheSourceAndScope(t *testing.T) {
+	settingsFile(t)
+	dir := t.TempDir()
+	a := New("")
+	a.localDocs = mustOpenLocalDocs(t, dir)
+	a.projectsLoaded, a.chatsLoaded = true, true
+	a.post = func(fn func()) { fn() }
+	a.projects = []Project{{
+		ID: "p1", Name: "P", Path: dir,
+		Bots: []Bot{{ID: "p1", ProjectID: "p1", Name: "PM", MemoryScope: BotMemoryScopeProject}},
+	}}
+	item := maingroup.Item{
+		ID: "m1", Kind: maingroup.ItemKindUser, Text: "发布前先跑完整测试",
+		Target: maingroup.Target{ProjectID: "p1", BotID: "p1"},
+	}
+	entryID, err := (appMainGroupMemory{a: a}).Remember(nil, item, string(memory.ScopeProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := BotMemoryRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := memory.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := store.GetEntry(entryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Scope != memory.ScopeProject || entry.ProjectID != "p1" || entry.Body != item.Text {
+		t.Fatalf("entry = %+v", entry)
+	}
+	if !strings.Contains(entry.Source, "maingroup/") || !strings.Contains(entry.Source, "m1") {
+		t.Fatalf("source = %q", entry.Source)
+	}
+	if _, err := (appMainGroupMemory{a: a}).Remember(nil, item, string(memory.ScopeGlobal)); err == nil {
+		t.Fatal("a project-scoped bot wrote global memory")
 	}
 }
 
