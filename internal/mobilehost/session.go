@@ -38,6 +38,11 @@ type SessionConfig struct {
 	BotTool       func(context.Context, string, string, json.RawMessage) (any, error)
 	ChatTurnEnded func(meta core.Chat, turnID, state, sourceBotID string)
 	TurnCompleted func(meta core.Chat, turnID, state, lastText string, idle bool)
+	// ExecStateWritten reports every durable executor state change for a
+	// person's row, including rows in Bot chats. The main group host uses it
+	// to mirror queued/running/done/error onto the feed and to project one
+	// reply when the delivered turn settles.
+	ExecStateWritten func(chatID, itemID, state string, attempt int, errText string)
 }
 
 type chatSession interface {
@@ -1616,6 +1621,9 @@ func (r *ChatRuntime) stateWritten(chatID, itemID, state string, attempt int, er
 	c := r.chat(chatID)
 	if c == nil {
 		return
+	}
+	if r.cfg.ExecStateWritten != nil {
+		r.cfg.ExecStateWritten(chatID, itemID, state, attempt, errText)
 	}
 	for i := range c.items {
 		item := &c.items[i]

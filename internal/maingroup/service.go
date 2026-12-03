@@ -32,6 +32,9 @@ type Config struct {
 	// OnChange runs after any item mutation. It is called without the service
 	// lock and may run on a background goroutine.
 	OnChange func()
+	// OnError reports a persistence or dispatch failure that could not be
+	// attached to a row. It is called without the service lock.
+	OnError func(error)
 }
 
 // Service is one workspace's main group.
@@ -46,13 +49,13 @@ type Service struct {
 	now         func() time.Time
 	newID       func() string
 	onChange    func()
+	onError     func(error)
 
-	mu      sync.Mutex
-	items   map[string]*Item
-	order   []string
-	queues  map[string]*botQueue
-	queued  map[string]bool
-	results map[string][]memoryOutcome
+	mu     sync.Mutex
+	items  map[string]*Item
+	order  []string
+	queues map[string]*botQueue
+	queued map[string]bool
 }
 
 type botQueue struct {
@@ -71,12 +74,6 @@ const (
 	opRemember = "remember"
 	opDeliver  = "deliver"
 )
-
-type memoryOutcome struct {
-	messageID string
-	entryID   string
-	errText   string
-}
 
 // Open loads the durable feed and prepares the service. Loaded rows left in a
 // transient state are recovered by the next Pump.
@@ -107,10 +104,10 @@ func Open(cfg Config) (*Service, error) {
 		now:         now,
 		newID:       newID,
 		onChange:    cfg.OnChange,
+		onError:     cfg.OnError,
 		items:       make(map[string]*Item),
 		queues:      make(map[string]*botQueue),
 		queued:      make(map[string]bool),
-		results:     make(map[string][]memoryOutcome),
 	}
 	items, err := cfg.Store.Load(nil)
 	if err != nil {
@@ -130,38 +127,46 @@ func randomID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// install replaces the in-memory feed. Store order is by time then id.
+// install replaces the in-memory feed. Store order is by time then id. A live
+// row that is further along than the snapshot is kept, so a reload racing the
+// delivery queue never moves work backwards or drops a message appended after
+// the snapshot was read.
 func (s *Service) install(items []Item) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.items = make(map[string]*Item, len(items))
-	s.order = s.order[:0]
+	return s.installLocked(items)
+}
+
+func (s *Service) installLocked(items []Item) error {
+	loaded := make(map[string]*Item, len(items)+len(s.items))
+	order := make([]string, 0, len(items)+len(s.items))
 	for _, item := range items {
 		if strings.TrimSpace(item.ID) == "" {
 			return fmt.Errorf("main group: item has no id")
 		}
-		if item.Kind == "" {
-			item.Kind = ItemKindUser
-		}
-		if item.Kind == ItemKindUser && item.Target.Valid() {
-			switch item.State {
-			case "":
-				item.State = StatePending
-			case StateDelivering, StateWaitingMemory:
-				// Delivery and memory waiting have no durable owner after a
-				// restart; the row is offered to the queue again.
-				item.State = StatePending
-			}
-		} else if item.State == "" {
-			item.State = StateRecorded
-		}
-		if item.MemoryState == MemoryWriting {
-			item.MemoryState = MemoryPending
-		}
-		stored := item.Clone()
-		s.items[stored.ID] = &stored
-		s.order = append(s.order, stored.ID)
+		normalized := normalizeLoadedItem(item)
+		stored := normalized.Clone()
+		loaded[stored.ID] = &stored
+		order = append(order, stored.ID)
 	}
+	// Rows this replica appended after Load returned are newer than the
+	// snapshot: keep them instead of discarding in-flight accepted work.
+	for id, live := range s.items {
+		if _, ok := loaded[id]; !ok {
+			loaded[id] = live
+			order = append(order, id)
+		}
+	}
+	for id, live := range s.items {
+		snapshot := loaded[id]
+		if snapshot == nil {
+			continue
+		}
+		merged := mergeItems(*snapshot, *live)
+		loaded[id] = &merged
+	}
+	s.items = loaded
+	s.order = order
 	sort.SliceStable(s.order, func(i, j int) bool {
 		left, right := s.items[s.order[i]], s.items[s.order[j]]
 		if !left.Time.Equal(right.Time) {
@@ -170,6 +175,99 @@ func (s *Service) install(items []Item) error {
 		return left.ID < right.ID
 	})
 	return nil
+}
+
+// normalizeLoadedItem repairs the transient states that have no owner after a
+// restart: delivery is offered to the queue again, and a memory write left in
+// "writing" is retried. A loaded row keeps its durable dependency list.
+func normalizeLoadedItem(item Item) Item {
+	if item.Kind == "" {
+		item.Kind = ItemKindUser
+	}
+	if item.Kind == ItemKindUser && item.Target.Valid() {
+		switch item.State {
+		case "":
+			item.State = StatePending
+		case StateDelivering, StateWaitingMemory:
+			item.State = StatePending
+		}
+	} else if item.State == "" {
+		item.State = StateRecorded
+	}
+	if item.MemoryState == MemoryWriting {
+		item.MemoryState = MemoryPending
+	}
+	return item
+}
+
+// mergeItems keeps the further-along state of a live row and unions the
+// dependency references. The durable snapshot supplies fields the live copy
+// has not reloaded yet; the live copy supplies state the snapshot predates.
+func mergeItems(durable, live Item) Item {
+	out := durable
+	if rank(live.State) >= rank(durable.State) {
+		out.State = live.State
+		out.Error = live.Error
+		if live.Attempt > out.Attempt {
+			out.Attempt = live.Attempt
+		}
+	}
+	if out.Attempt < live.Attempt {
+		out.Attempt = live.Attempt
+	}
+	if memoryRank(live.MemoryState) >= memoryRank(durable.MemoryState) {
+		out.MemoryScope = live.MemoryScope
+		out.MemoryState = live.MemoryState
+		out.MemoryID = live.MemoryID
+		out.MemoryError = live.MemoryError
+	}
+	if out.Sender == "" {
+		out.Sender = live.Sender
+	}
+	if out.ChatID == "" {
+		out.ChatID = live.ChatID
+	}
+	if out.ChatTitle == "" {
+		out.ChatTitle = live.ChatTitle
+	}
+	if out.RowID == "" {
+		out.RowID = live.RowID
+	}
+	out.MemoryIDs = appendUnique(out.MemoryIDs, live.MemoryIDs...)
+	out.Requires = appendUnique(out.Requires, live.Requires...)
+	out.Associations = mergeAssociations(out.Associations, live.Associations)
+	return out
+}
+
+func mergeAssociations(base, extra []Association) []Association {
+	out := append([]Association(nil), base...)
+	for _, candidate := range extra {
+		found := false
+		for _, existing := range out {
+			if existing.ChatID == candidate.ChatID && existing.RowID == candidate.RowID && existing.Kind == candidate.Kind {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+func memoryRank(state string) int {
+	switch state {
+	case MemoryPending:
+		return 1
+	case MemoryWriting:
+		return 2
+	case MemoryCommitted:
+		return 3
+	case MemoryFailed:
+		return 3
+	}
+	return 0
 }
 
 // WorkspaceID reports the feed's workspace.
@@ -232,33 +330,64 @@ func (s *Service) SubmitLocal(text string, target *Target) (Item, error) {
 
 // SubmitID is Submit with a caller-supplied stable id. A repeated id returns
 // the row already held, so a replay across a restart cannot duplicate a
-// message or its delivery.
+// message or its delivery. Reusing an id with a different sender, body or
+// destination is refused instead of silently aiming the old row somewhere
+// else.
 func (s *Service) SubmitID(id, text string, target *Target) (Item, error) {
+	return s.SubmitIDFrom("", id, text, target)
+}
+
+// SubmitIDFrom is SubmitID for a message that arrived over RPC. sender is the
+// authenticated device id and is part of the idempotency identity.
+func (s *Service) SubmitIDFrom(sender, id, text string, target *Target) (Item, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Item{}, ErrEmptyMessage
 	}
+	sender = strings.TrimSpace(sender)
 	id = strings.TrimSpace(id)
+
+	s.mu.Lock()
 	if id != "" {
-		if item, ok := s.Item(id); ok {
-			return item, nil
+		if existing := s.items[id]; existing != nil {
+			err := matchSubmission(*existing, sender, text, target)
+			item := existing.Clone()
+			s.mu.Unlock()
+			return item, err
 		}
-		// Another replica may already have written this id.
-		if err := s.Reload(nil); err != nil {
+		// Another replica may already have written this id. Load under the
+		// same lock and merge, so a concurrent local update is never replaced
+		// by the older snapshot.
+		items, err := s.store.Load(nil)
+		if err != nil {
+			s.mu.Unlock()
 			return Item{}, err
 		}
-		if item, ok := s.Item(id); ok {
-			return item, nil
+		if err := s.installLocked(items); err != nil {
+			s.mu.Unlock()
+			return Item{}, err
+		}
+		if existing := s.items[id]; existing != nil {
+			err := matchSubmission(*existing, sender, text, target)
+			item := existing.Clone()
+			s.mu.Unlock()
+			return item, err
 		}
 	}
 	if id == "" {
-		id = s.newID()
+		for {
+			id = s.newID()
+			if _, exists := s.items[id]; !exists {
+				break
+			}
+		}
 	}
 	item := Item{
 		ID:     id,
 		Kind:   ItemKindUser,
 		Text:   text,
 		Author: "local",
+		Sender: sender,
 		Time:   s.now(),
 		State:  StateRecorded,
 	}
@@ -267,9 +396,9 @@ func (s *Service) SubmitID(id, text string, target *Target) (Item, error) {
 		item.State = StatePending
 	}
 	if err := s.store.Append(nil, item); err != nil {
+		s.mu.Unlock()
 		return Item{}, err
 	}
-	s.mu.Lock()
 	stored := item.Clone()
 	s.items[stored.ID] = &stored
 	s.order = append(s.order, stored.ID)
@@ -279,14 +408,39 @@ func (s *Service) SubmitID(id, text string, target *Target) (Item, error) {
 	return item, nil
 }
 
+// matchSubmission decides whether a retry names the same request. The
+// original row is never reinterpreted: a different body, destination or
+// sender is a conflict.
+func matchSubmission(item Item, sender, text string, target *Target) error {
+	if item.Sender != sender {
+		return fmt.Errorf("%w: id %s belongs to another sender", ErrIDConflict, item.ID)
+	}
+	if strings.TrimSpace(item.Text) != text {
+		return fmt.Errorf("%w: id %s has a different body", ErrIDConflict, item.ID)
+	}
+	wantTarget := target != nil && target.Valid()
+	if wantTarget != item.Target.Valid() {
+		return fmt.Errorf("%w: id %s has a different destination", ErrIDConflict, item.ID)
+	}
+	if wantTarget && (item.Target.ProjectID != strings.TrimSpace(target.ProjectID) ||
+		item.Target.BotID != strings.TrimSpace(target.BotID)) {
+		return fmt.Errorf("%w: id %s has a different destination", ErrIDConflict, item.ID)
+	}
+	return nil
+}
+
 // Reload rereads the durable feed. Rows written by another replica become
-// visible; in-flight work keeps its queue slot by id.
+// visible; in-flight work keeps its queue slot by id. Load and install run
+// under one lock so a write that lands between them cannot be replaced by the
+// older snapshot.
 func (s *Service) Reload(ctx Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	items, err := s.store.Load(ctx)
 	if err != nil {
 		return err
 	}
-	return s.install(items)
+	return s.installLocked(items)
 }
 
 // Pump queues every actionable row. It is safe to call repeatedly: an id
@@ -341,7 +495,9 @@ func (s *Service) enqueueLocked(botKey, kind, id, scope string) bool {
 				if item := s.items[id]; item != nil && item.State == StatePending {
 					item.State = StateWaitingMemory
 					itemCopy := item.Clone()
-					s.store.Update(nil, itemCopy)
+					if err := s.store.Update(nil, itemCopy); err != nil {
+						s.reportError(err)
+					}
 				}
 				break
 			}
@@ -398,17 +554,21 @@ func (s *Service) drain(botKey string) {
 	}
 }
 
-func (s *Service) runRemember(botKey string, op operation) {
+func (s *Service) runRemember(_ string, op operation) {
 	item, ok := s.Item(op.id)
 	if !ok {
 		return
 	}
 	scope := strings.TrimSpace(op.scope)
 	if scope == "" {
-		s.finishMemory(op.id, "", "记忆范围未指定")
+		_ = s.finishMemory(op.id, "", "记忆范围未指定")
 		return
 	}
-	s.setMemory(item.ID, MemoryWriting, "", "", "")
+	if err := s.setMemory(item.ID, MemoryWriting, "", "", ""); err != nil {
+		// The write state could not be made durable. Do not claim a memory
+		// commit the feed cannot reproduce after a restart.
+		return
+	}
 	entryID := ""
 	errText := ""
 	if s.memory == nil {
@@ -424,100 +584,91 @@ func (s *Service) runRemember(botKey string, op operation) {
 			}
 		}
 	}
-	if errText != "" {
-		s.finishMemory(item.ID, "", errText)
-		s.mu.Lock()
-		s.results[botKey] = append(s.results[botKey], memoryOutcome{
-			messageID: item.ID, errText: errText,
-		})
-		s.mu.Unlock()
-		return
-	}
-	s.finishMemory(item.ID, entryID, "")
-	s.mu.Lock()
-	s.results[botKey] = append(s.results[botKey], memoryOutcome{
-		messageID: item.ID, entryID: entryID,
-	})
-	s.mu.Unlock()
+	_ = s.finishMemory(item.ID, entryID, errText)
+	// A deliver queued behind this write may be waiting for the durable
+	// outcome. Pump re-offers it now that the row has a terminal memory state.
+	s.Pump()
 }
 
-func (s *Service) finishMemory(messageID, entryID, errText string) {
-	s.mu.Lock()
-	if item := s.items[messageID]; item != nil {
+func (s *Service) finishMemory(messageID, entryID, errText string) error {
+	_, _, err := s.mutate(messageID, func(item *Item) {
 		if errText != "" {
 			item.MemoryState = MemoryFailed
 			item.MemoryError = errText
 			item.MemoryID = ""
-		} else {
-			item.MemoryState = MemoryCommitted
-			item.MemoryError = ""
-			item.MemoryID = entryID
+			return
 		}
-		stored := item.Clone()
-		s.mu.Unlock()
-		_ = s.store.Update(nil, stored)
-		s.changed()
-		return
-	}
-	s.mu.Unlock()
+		item.MemoryState = MemoryCommitted
+		item.MemoryError = ""
+		item.MemoryID = entryID
+	})
+	return err
 }
 
-func (s *Service) runDeliver(botKey string, op operation) {
+func (s *Service) runDeliver(_ string, op operation) {
 	item, ok := s.Item(op.id)
 	if !ok {
 		return
 	}
 	if !item.Target.Valid() {
-		s.setState(item.ID, StateRecorded, "", item.Attempt)
+		_ = s.setState(item.ID, StateRecorded, "", item.Attempt)
 		return
 	}
 
-	// Consume the memory outcomes produced before this task. A failed write is
-	// an unmet prerequisite: the task is never delivered, and unrelated Bots
-	// keep running because the outcomes are per Bot.
+	// The durable feed is the dependency record. Every earlier message to the
+	// same Bot that carries a memory write is a prerequisite: a failed write
+	// blocks this task, a pending one makes it wait, and a committed one
+	// contributes its entry id to the prompt. Nothing here depends on a
+	// transient in-memory outcome, so a restart preserves the barrier.
 	s.mu.Lock()
-	outcomes := s.results[botKey]
-	s.results[botKey] = nil
-	var failed []string
-	var memoryIDs []string
-	for _, outcome := range outcomes {
-		if outcome.errText != "" {
-			failed = append(failed, outcome.messageID)
-			continue
-		}
-		memoryIDs = append(memoryIDs, outcome.entryID)
-	}
-	if len(failed) > 0 {
-		blocked := s.items[op.id]
-		if blocked == nil {
-			s.mu.Unlock()
-			return
-		}
-		blocked.State = StateError
-		blocked.Error = "前置记忆写入失败，任务未投递：" + s.memoryFailureDetailLocked(failed)
-		blocked.Requires = append([]string(nil), failed...)
-		stored := blocked.Clone()
-		s.mu.Unlock()
-		_ = s.store.Update(nil, stored)
-		s.changed()
-		return
-	}
 	current := s.items[op.id]
 	if current == nil {
 		s.mu.Unlock()
 		return
 	}
-	current.MemoryIDs = appendUnique(current.MemoryIDs, memoryIDs...)
+	committed, failed, waiting := s.priorMemoryLocked(*current)
+	if len(failed) > 0 {
+		current.State = StateError
+		current.Error = "前置记忆写入失败，任务未投递：" + s.memoryFailureDetailLocked(failed)
+		current.Requires = append([]string(nil), failed...)
+		stored := current.Clone()
+		s.mu.Unlock()
+		if err := s.store.Update(nil, stored); err != nil {
+			s.reportError(err)
+		}
+		s.changed()
+		return
+	}
+	if waiting {
+		if current.State != StateWaitingMemory {
+			current.State = StateWaitingMemory
+			stored := current.Clone()
+			s.mu.Unlock()
+			if err := s.store.Update(nil, stored); err != nil {
+				s.reportError(err)
+			}
+			s.changed()
+			return
+		}
+		s.mu.Unlock()
+		return
+	}
+	current.MemoryIDs = appendUnique(current.MemoryIDs, committed...)
 	current.State = StateDelivering
 	current.Error = ""
 	stored := current.Clone()
 	previous := current.ChatID
 	s.mu.Unlock()
-	_ = s.store.Update(nil, stored)
+	if err := s.store.Update(nil, stored); err != nil {
+		// Without a durable "delivering" record a crash would replay the row
+		// as pending anyway; failing loudly is safer than an invisible retry.
+		_ = s.setState(op.id, StateError, "投递状态保存失败："+err.Error(), stored.Attempt)
+		return
+	}
 	s.changed()
 
 	if s.delivery == nil {
-		s.setState(op.id, StateError, "投递服务不可用", 0)
+		_ = s.setState(op.id, StateError, "投递服务不可用", 0)
 		return
 	}
 	var delivery Delivery
@@ -528,10 +679,43 @@ func (s *Service) runDeliver(botKey string, op operation) {
 		delivery, err = s.delivery.Deliver(nil, stored)
 	}
 	if err != nil {
-		s.setState(op.id, StateError, err.Error(), 0)
+		_ = s.setState(op.id, StateError, err.Error(), 0)
 		return
 	}
-	s.delivered(op.id, delivery)
+	if err := s.delivered(op.id, delivery); err != nil {
+		_ = s.setState(op.id, StateError, "投递确认保存失败："+err.Error(), stored.Attempt)
+	}
+}
+
+// priorMemoryLocked scans the feed before item for messages to the same Bot.
+// Only that Bot's scope participates, so one project's failed write never
+// blocks another project's queue.
+func (s *Service) priorMemoryLocked(item Item) (committed, failed []string, waiting bool) {
+	key := item.Target.Key()
+	for _, id := range s.order {
+		if id == item.ID {
+			break
+		}
+		other := s.items[id]
+		if other == nil || other.Kind != ItemKindUser || !other.Target.Valid() || other.Target.Key() != key {
+			continue
+		}
+		switch other.MemoryState {
+		case MemoryFailed:
+			failed = append(failed, other.ID)
+		case MemoryPending, MemoryWriting:
+			waiting = true
+		case MemoryCommitted:
+			if other.MemoryID != "" {
+				committed = append(committed, other.MemoryID)
+			}
+		default:
+			if strings.TrimSpace(other.MemoryScope) != "" {
+				waiting = true
+			}
+		}
+	}
+	return committed, failed, waiting
 }
 
 func (s *Service) memoryFailureDetailLocked(ids []string) string {
@@ -546,137 +730,164 @@ func (s *Service) memoryFailureDetailLocked(ids []string) string {
 	return strings.Join(parts, "；")
 }
 
-func (s *Service) delivered(messageID string, delivery Delivery) {
-	s.mu.Lock()
-	item := s.items[messageID]
-	if item == nil {
-		s.mu.Unlock()
-		return
-	}
-	item.ChatID = strings.TrimSpace(delivery.ChatID)
-	item.ChatTitle = strings.TrimSpace(delivery.ChatTitle)
-	item.RowID = strings.TrimSpace(delivery.RowID)
-	// The executor may already have claimed the row; never move a running or
-	// done item backwards.
-	if rank(item.State) <= rank(StateDelivering) {
-		item.State = StateQueued
-	}
-	stored := item.Clone()
-	s.mu.Unlock()
-	_ = s.store.Update(nil, stored)
-	s.changed()
+func (s *Service) delivered(messageID string, delivery Delivery) error {
+	_, _, err := s.mutate(messageID, func(item *Item) {
+		item.ChatID = strings.TrimSpace(delivery.ChatID)
+		item.ChatTitle = strings.TrimSpace(delivery.ChatTitle)
+		item.RowID = strings.TrimSpace(delivery.RowID)
+		// The executor may already have claimed the row; never move a running
+		// or done item backwards.
+		if rank(item.State) <= rank(StateDelivering) {
+			item.State = StateQueued
+		}
+	})
+	return err
 }
 
-func (s *Service) setState(messageID, state, errText string, attempt int) {
-	s.mu.Lock()
-	item := s.items[messageID]
-	if item == nil {
-		s.mu.Unlock()
-		return
-	}
-	item.State = state
-	item.Error = errText
-	if attempt > item.Attempt {
-		item.Attempt = attempt
-	}
-	stored := item.Clone()
-	s.mu.Unlock()
-	_ = s.store.Update(nil, stored)
-	s.changed()
+func (s *Service) setState(messageID, state, errText string, attempt int) error {
+	_, _, err := s.mutate(messageID, func(item *Item) {
+		item.State = state
+		item.Error = errText
+		if attempt > item.Attempt {
+			item.Attempt = attempt
+		}
+	})
+	return err
 }
 
-func (s *Service) setMemory(messageID, state, entryID, errText, scope string) {
+func (s *Service) setMemory(messageID, state, entryID, errText, scope string) error {
+	_, _, err := s.mutate(messageID, func(item *Item) {
+		item.MemoryState = state
+		if scope != "" {
+			item.MemoryScope = scope
+		}
+		if entryID != "" {
+			item.MemoryID = entryID
+		}
+		item.MemoryError = errText
+	})
+	return err
+}
+
+// mutate applies one change to the live row and persists it under the same
+// lock. Persisting inside the lock serializes writes with Reload, so a stale
+// snapshot can never replace a newer row, and a failed write restores the
+// in-memory value instead of pretending the change is durable.
+func (s *Service) mutate(messageID string, fn func(*Item)) (Item, bool, error) {
 	s.mu.Lock()
-	item := s.items[messageID]
+	item := s.items[strings.TrimSpace(messageID)]
 	if item == nil {
 		s.mu.Unlock()
-		return
+		return Item{}, false, nil
 	}
-	item.MemoryState = state
-	if scope != "" {
-		item.MemoryScope = scope
-	}
-	if entryID != "" {
-		item.MemoryID = entryID
-	}
-	item.MemoryError = errText
+	before := item.Clone()
+	fn(item)
 	stored := item.Clone()
+	if err := s.store.Update(nil, stored); err != nil {
+		*item = before
+		s.mu.Unlock()
+		s.reportError(err)
+		return Item{}, false, err
+	}
 	s.mu.Unlock()
-	_ = s.store.Update(nil, stored)
 	s.changed()
+	return stored, true, nil
+}
+
+func (s *Service) reportError(err error) {
+	if err != nil && s.onError != nil {
+		s.onError(err)
+	}
 }
 
 // MarkState applies a delivery or execution state reported by the host. It is
-// idempotent and never moves a done row backwards.
-func (s *Service) MarkState(messageID, state, errText string, attempt int) {
+// idempotent and never moves a done row backwards. A persistence failure
+// leaves the previous state in place and is reported to the caller's owner.
+func (s *Service) MarkState(messageID, state, errText string, attempt int) error {
 	state = strings.TrimSpace(state)
 	if state == "" {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	item := s.items[strings.TrimSpace(messageID)]
 	if item == nil {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	if item.State == StateDone && state != StateDone {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	if state == StateQueued && rank(item.State) > rank(StateQueued) {
 		s.mu.Unlock()
-		return
+		return nil
 	}
-	item.State = state
-	item.Error = strings.TrimSpace(errText)
-	if attempt > item.Attempt {
-		item.Attempt = attempt
-	}
-	stored := item.Clone()
 	s.mu.Unlock()
-	_ = s.store.Update(nil, stored)
-	s.changed()
+	_, _, err := s.mutate(messageID, func(item *Item) {
+		item.State = state
+		item.Error = strings.TrimSpace(errText)
+		if attempt > item.Attempt {
+			item.Attempt = attempt
+		}
+	})
+	return err
 }
 
 // AttachReply projects one assistant row back into the feed. A stable reply id
-// makes a replay idempotent.
+// makes a replay idempotent, and a replay also repairs a parent left running
+// by a crash between the reply append and the parent update.
 func (s *Service) AttachReply(reply Item) (Item, error) {
 	messageID := strings.TrimSpace(reply.ReplyTo)
 	if messageID == "" {
 		return Item{}, ErrMessageMissing
 	}
-	if _, ok := s.Item(messageID); !ok {
-		return Item{}, ErrMessageMissing
-	}
 	if strings.TrimSpace(reply.ID) == "" {
 		reply.ID = "reply-" + messageID
-	}
-	if existing, ok := s.Item(reply.ID); ok {
-		return existing, nil
 	}
 	reply.Kind = ItemKindReply
 	if reply.Time.IsZero() {
 		reply.Time = s.now()
 	}
 	reply.State = StateDone
+
+	s.mu.Lock()
+	parent := s.items[messageID]
+	if parent == nil {
+		s.mu.Unlock()
+		return Item{}, ErrMessageMissing
+	}
+	existing := s.items[reply.ID]
+	if existing != nil {
+		copied := existing.Clone()
+		s.mu.Unlock()
+		if _, _, err := s.mutate(messageID, func(item *Item) {
+			if item.State != StateDone {
+				item.State = StateDone
+				item.Error = ""
+			}
+		}); err != nil {
+			return Item{}, err
+		}
+		return copied, nil
+	}
 	if err := s.store.Append(nil, reply); err != nil {
+		s.mu.Unlock()
 		return Item{}, err
 	}
-	s.mu.Lock()
 	stored := reply.Clone()
 	s.items[stored.ID] = &stored
 	s.order = append(s.order, stored.ID)
-	if parent := s.items[messageID]; parent != nil {
-		if parent.State != StateDone {
-			parent.State = StateDone
-			parent.Error = ""
-			parentCopy := parent.Clone()
-			defer func() { _ = s.store.Update(nil, parentCopy) }()
-		}
-	}
 	s.mu.Unlock()
+	if _, _, err := s.mutate(messageID, func(item *Item) {
+		if item.State != StateDone {
+			item.State = StateDone
+			item.Error = ""
+		}
+	}); err != nil {
+		return Item{}, err
+	}
 	s.changed()
-	return reply, nil
+	return stored, nil
 }
 
 // AddAssociation records a chat or row a delivered message produced. Repeated
@@ -686,25 +897,20 @@ func (s *Service) AddAssociation(messageID string, assoc Association) error {
 	if assoc.ChatID == "" {
 		return nil
 	}
-	s.mu.Lock()
-	item := s.items[strings.TrimSpace(messageID)]
-	if item == nil {
-		s.mu.Unlock()
-		return ErrMessageMissing
-	}
-	for _, existing := range item.Associations {
-		if existing.ChatID == assoc.ChatID && existing.RowID == assoc.RowID && existing.Kind == assoc.Kind {
-			s.mu.Unlock()
-			return nil
+	_, found, err := s.mutate(messageID, func(item *Item) {
+		for _, existing := range item.Associations {
+			if existing.ChatID == assoc.ChatID && existing.RowID == assoc.RowID && existing.Kind == assoc.Kind {
+				return
+			}
 		}
-	}
-	item.Associations = append(item.Associations, assoc)
-	stored := item.Clone()
-	s.mu.Unlock()
-	if err := s.store.Update(nil, stored); err != nil {
+		item.Associations = append(item.Associations, assoc)
+	})
+	if err != nil {
 		return err
 	}
-	s.changed()
+	if !found {
+		return ErrMessageMissing
+	}
 	return nil
 }
 
@@ -715,39 +921,40 @@ func (s *Service) Remember(messageID, scope string) (Item, error) {
 	if scope == "" {
 		return Item{}, fmt.Errorf("main group: memory scope is required")
 	}
-	s.mu.Lock()
-	item := s.items[strings.TrimSpace(messageID)]
-	if item == nil {
-		s.mu.Unlock()
+	messageID = strings.TrimSpace(messageID)
+	item, ok := s.Item(messageID)
+	if !ok {
 		return Item{}, ErrMessageMissing
 	}
 	if item.Kind != ItemKindUser || strings.TrimSpace(item.Text) == "" {
-		s.mu.Unlock()
 		return Item{}, ErrSourceMissing
 	}
 	if item.MemoryState == MemoryCommitted {
-		copied := item.Clone()
-		s.mu.Unlock()
-		return copied, nil
+		return item, nil
 	}
-	item.MemoryScope = scope
-	item.MemoryState = MemoryPending
-	item.MemoryError = ""
-	stored := item.Clone()
-	s.mu.Unlock()
-	if err := s.store.Update(nil, stored); err != nil {
+	stored, found, err := s.mutate(messageID, func(item *Item) {
+		item.MemoryScope = scope
+		item.MemoryState = MemoryPending
+		item.MemoryError = ""
+	})
+	if err != nil {
 		return Item{}, err
 	}
-	s.changed()
+	if !found {
+		return Item{}, ErrMessageMissing
+	}
 	s.Pump()
 	return stored, nil
 }
 
 // Retry re-queues one failed message under its original id. A task blocked by
-// a failed memory write retries those writes first.
+// a failed memory write retries those writes first; the retry is refused when
+// a named prerequisite no longer exists, because the barrier cannot be
+// satisfied from memory alone.
 func (s *Service) Retry(messageID string) (Item, error) {
+	messageID = strings.TrimSpace(messageID)
 	s.mu.Lock()
-	item := s.items[strings.TrimSpace(messageID)]
+	item := s.items[messageID]
 	if item == nil {
 		s.mu.Unlock()
 		return Item{}, ErrMessageMissing
@@ -763,26 +970,47 @@ func (s *Service) Retry(messageID string) (Item, error) {
 		s.mu.Unlock()
 		return Item{}, ErrNotRetryable
 	}
-	for _, id := range requires {
-		if memory := s.items[id]; memory != nil {
+	// Collect every failed prerequisite, named or discovered from the durable
+	// feed, so one Retry either restores the whole barrier or changes nothing.
+	failed := append([]string(nil), requires...)
+	if item.Target.Valid() {
+		_, priorFailed, _ := s.priorMemoryLocked(*item)
+		failed = appendUnique(failed, priorFailed...)
+	}
+	for _, id := range failed {
+		memory := s.items[id]
+		if memory == nil {
+			s.mu.Unlock()
+			return Item{}, fmt.Errorf("%w: prerequisite %s", ErrSourceMissing, id)
+		}
+	}
+	for _, id := range failed {
+		memory := s.items[id]
+		if memory.MemoryState == MemoryFailed {
 			memory.MemoryState = MemoryPending
 			memory.MemoryError = ""
+			if err := s.store.Update(nil, memory.Clone()); err != nil {
+				s.mu.Unlock()
+				s.reportError(err)
+				return Item{}, err
+			}
 		}
 	}
 	if item.MemoryState == MemoryFailed {
 		item.MemoryState = MemoryPending
 		item.MemoryError = ""
 	}
-	delete(s.results, item.Target.Key())
 	item.Requires = nil
 	item.State = StatePending
 	item.Error = ""
 	item.Attempt++
 	stored := item.Clone()
-	s.mu.Unlock()
 	if err := s.store.Update(nil, stored); err != nil {
+		s.mu.Unlock()
+		s.reportError(err)
 		return Item{}, err
 	}
+	s.mu.Unlock()
 	s.changed()
 	s.Pump()
 	return stored, nil

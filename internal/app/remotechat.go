@@ -218,6 +218,24 @@ func (a *App) syncRemoteChatLink() {
 			l.unwatch()
 		}
 	}
+	a.publishMainGroupLink()
+}
+
+// publishMainGroupLink hands the local host's live link to background group
+// callers without letting them read the UI-thread-only link map.
+func (a *App) publishMainGroupLink() {
+	var link *remoteChatLink
+	if a.localHostEndpoint != nil {
+		link = a.remoteChats[strings.TrimSpace(a.localHostEndpoint.HostID)]
+	} else if a.remoteHosts != nil {
+		for _, record := range a.remoteHosts.Records() {
+			if record.Local {
+				link = a.remoteChats[record.HostID]
+				break
+			}
+		}
+	}
+	a.groupLink.Store(link)
 }
 
 // closeRemoteChatLink closes and forgets one host's link. A re-pairing uses

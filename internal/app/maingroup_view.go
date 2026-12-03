@@ -11,8 +11,13 @@ import (
 )
 
 // ensureMainGroupLoaded opens the feed on first use. The page is a normal
-// workbench page; nothing here starts a model turn.
+// workbench page; nothing here starts a model turn. A GUI client reads the
+// host's snapshot; an in-process runtime reads its own document.
 func (a *App) ensureMainGroupLoaded() {
+	if a.guiClient {
+		a.ensureMainGroupRemote()
+		return
+	}
 	if a.group.loaded {
 		return
 	}
@@ -43,7 +48,11 @@ func (a *App) mainGroupHeader(c *ui.Context) {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			ui.Text(c, "主群组").FontSize(textSize(textInterface, 1)).FontWeight(600).
 				TextColor(t.Text).SingleLine()
-			ui.Text(c, "本机工作区 · "+strconv.Itoa(len(a.group.items))+" 条消息").
+			subtitle := "本机工作区 · " + strconv.Itoa(len(a.group.items)) + " 条消息"
+			if a.guiClient && a.group.hostDown {
+				subtitle = "本机 host 未连接 · " + strconv.Itoa(len(a.group.items)) + " 条消息"
+			}
+			ui.Text(c, subtitle).
 				FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
 		})
 		if a.group.err != "" {

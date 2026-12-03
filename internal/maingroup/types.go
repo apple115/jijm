@@ -55,6 +55,9 @@ var (
 	ErrNoTarget = errors.New("main group: message has no Bot target")
 	// ErrNotRetryable means the message is not in a failed state.
 	ErrNotRetryable = errors.New("main group: message is not retryable")
+	// ErrIDConflict means a stable message id was reused with a different
+	// sender, body or destination. The original row is never reinterpreted.
+	ErrIDConflict = errors.New("main group: message id was reused with a different payload")
 )
 
 // Target is the stable identity captured when a Bot is selected. Names are a
@@ -119,6 +122,10 @@ type Item struct {
 	State   string `json:"state,omitempty"`
 	Error   string `json:"error,omitempty"`
 	Attempt int    `json:"attempt,omitempty"`
+	// Sender is the authenticated device that submitted a message over RPC.
+	// Local rows leave it empty. It is part of the idempotency key, so two
+	// devices cannot reinterpret each other's stable message id.
+	Sender string `json:"sender,omitempty"`
 
 	// ChatID, ChatTitle and RowID link an addressed message or a reply to the
 	// chat and row that owns it.

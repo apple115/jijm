@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"jijm/internal/core/bottools"
 	"jijm/internal/maingroup"
 	"jijm/internal/memory"
+	"jijm/internal/mobilehost"
 )
 
 // mainGroupUIState is the main group page's projection and composer. The
@@ -24,11 +24,24 @@ type mainGroupUIState struct {
 	targetUp bool
 	// rememberFor is the message whose scope popover is open.
 	rememberFor string
+	// pending is the GUI's optimistic copy of messages the host has accepted
+	// over RPC but the next snapshot has not returned yet. A pending row is
+	// never durable here; the host owns acceptance and dispatch.
+	pending     []maingroup.Item
+	remoteItems []maingroup.Item
+	refreshing  bool
+	lastRefresh time.Time
+	hostDown    bool
 }
 
-// mainGroupService opens the workspace feed once. A GUI replica does not
-// dispatch: its workspace host reads the same document and runs the work.
+// mainGroupService opens the workspace feed once for an in-process runtime.
+// A GUI client owns no feed service: it reads and writes the host's feed over
+// the authenticated local transport, so opening a local replica here would
+// create a second, non-authoritative record.
 func (a *App) mainGroupService() *maingroup.Service {
+	if a.guiClient {
+		return nil
+	}
 	if a.group.svc != nil {
 		return a.group.svc
 	}
@@ -67,10 +80,9 @@ func (a *App) startMainGroup(service *localDocsService) {
 		return
 	}
 	if a.guiClient {
-		// The GUI owns no executor. It still needs document changes to reach
-		// the feed projection; the host installs its own hook with the chat
-		// executor.
-		service.SetDocumentChangeHook(a.onLocalDocumentChanged)
+		// The GUI reads the host's snapshot over RPC. It installs no document
+		// hook here because the host owns the feed document.
+		return
 	}
 	if a.mainGroupService() == nil {
 		return
@@ -111,6 +123,10 @@ func (a *App) mainGroupChanged() {
 // reconciles executor state and restarts queued work; on a GUI the host is
 // doing that against the shared document.
 func (a *App) onMainGroupDocumentChanged() {
+	if a.guiClient {
+		a.refreshMainGroupRemote(true)
+		return
+	}
 	svc := a.mainGroupService()
 	if svc == nil {
 		return
@@ -144,92 +160,18 @@ func (s appMainGroupStore) Load(ctx maingroup.Context) ([]maingroup.Item, error)
 	}
 	out := make([]maingroup.Item, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, mainGroupItemFromRow(row))
+		out = append(out, mobilehost.MainGroupItemFromRow(row))
 	}
 	return out, nil
 }
 
 func (s appMainGroupStore) Append(ctx maingroup.Context, item maingroup.Item) error {
-	_, _, err := s.svc.AppendMainGroupRow(item.ID, item.Kind, item.Text, mainGroupItemFields(item))
+	_, _, err := s.svc.AppendMainGroupRow(item.ID, item.Kind, item.Text, mobilehost.MainGroupItemFields(item))
 	return err
 }
 
 func (s appMainGroupStore) Update(ctx maingroup.Context, item maingroup.Item) error {
-	return s.svc.UpdateMainGroupRow(item.ID, mainGroupItemFields(item))
-}
-
-// mainGroupItemFields is the durable shape of one feed row. Names are private
-// to this adapter; the document layer only stores values.
-func mainGroupItemFields(item maingroup.Item) map[string]any {
-	fields := map[string]any{
-		"main_state":   item.State,
-		"main_attempt": item.Attempt,
-	}
-	if item.Error != "" {
-		fields["main_error"] = item.Error
-	}
-	if item.ReplyTo != "" {
-		fields["main_reply_to"] = item.ReplyTo
-	}
-	if item.Target.Valid() {
-		fields["main_target"] = item.Target
-	}
-	if item.ChatID != "" {
-		fields["main_chat_id"] = item.ChatID
-	}
-	if item.ChatTitle != "" {
-		fields["main_chat_title"] = item.ChatTitle
-	}
-	if item.RowID != "" {
-		fields["main_row_id"] = item.RowID
-	}
-	if item.MemoryScope != "" {
-		fields["main_memory_scope"] = item.MemoryScope
-	}
-	if item.MemoryState != "" {
-		fields["main_memory_state"] = item.MemoryState
-	}
-	if item.MemoryID != "" {
-		fields["main_memory_id"] = item.MemoryID
-	}
-	if item.MemoryError != "" {
-		fields["main_memory_error"] = item.MemoryError
-	}
-	fields["main_memory_ids"] = item.MemoryIDs
-	fields["main_requires"] = item.Requires
-	fields["main_associations"] = item.Associations
-	return fields
-}
-
-func mainGroupItemFromRow(row localstoreMainGroupRow) maingroup.Item {
-	item := maingroup.Item{
-		ID:     row.ID,
-		Kind:   row.Kind,
-		Text:   row.Text,
-		Author: row.Author,
-	}
-	if row.CreatedMS != 0 {
-		item.Time = time.UnixMilli(row.CreatedMS)
-	}
-	item.State = docString(row.Fields, "main_state")
-	item.Error = docString(row.Fields, "main_error")
-	item.Attempt = docInt(row.Fields, "main_attempt")
-	item.ReplyTo = docString(row.Fields, "main_reply_to")
-	item.Target = docTarget(row.Fields["main_target"])
-	item.ChatID = docString(row.Fields, "main_chat_id")
-	item.ChatTitle = docString(row.Fields, "main_chat_title")
-	item.RowID = docString(row.Fields, "main_row_id")
-	item.MemoryScope = docString(row.Fields, "main_memory_scope")
-	item.MemoryState = docString(row.Fields, "main_memory_state")
-	item.MemoryID = docString(row.Fields, "main_memory_id")
-	item.MemoryError = docString(row.Fields, "main_memory_error")
-	item.MemoryIDs = docStrings(row.Fields["main_memory_ids"])
-	item.Requires = docStrings(row.Fields["main_requires"])
-	item.Associations = docAssociations(row.Fields["main_associations"])
-	if item.Kind == "" {
-		item.Kind = maingroup.ItemKindUser
-	}
-	return item
+	return s.svc.UpdateMainGroupRow(item.ID, mobilehost.MainGroupItemFields(item))
 }
 
 func docString(fields map[string]any, name string) string {
@@ -237,57 +179,6 @@ func docString(fields map[string]any, name string) string {
 		return value
 	}
 	return ""
-}
-
-func docInt(fields map[string]any, name string) int {
-	switch value := fields[name].(type) {
-	case float64:
-		return int(value)
-	case int:
-		return value
-	case json.Number:
-		n, err := value.Int64()
-		if err == nil {
-			return int(n)
-		}
-	}
-	return 0
-}
-
-func docStrings(value any) []string {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil
-	}
-	return out
-}
-
-func docTarget(value any) maingroup.Target {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return maingroup.Target{}
-	}
-	var out maingroup.Target
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return maingroup.Target{}
-	}
-	return out
-}
-
-func docAssociations(value any) []maingroup.Association {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil
-	}
-	var out []maingroup.Association
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil
-	}
-	return out
 }
 
 // --- delivery adapter ------------------------------------------------------
@@ -393,30 +284,14 @@ func (a *App) mainGroupDeliverNow(item maingroup.Item, retry bool) (maingroup.De
 }
 
 func mainGroupDeliveryFields(item maingroup.Item, workspace string) map[string]any {
-	if strings.TrimSpace(workspace) == "" {
-		workspace = "local"
-	}
-	return map[string]any{
-		"main_group_message_id": item.ID,
-		"main_group_workspace":  workspace,
-		"main_group_target":     item.Target,
-		"main_group_source":     "maingroup/" + workspace + "/" + item.ID,
-	}
+	return mobilehost.MainGroupDeliveryFields(item, workspace)
 }
 
 // mainGroupPromptText is the user turn the Bot receives. A committed memory
 // prerequisite is named explicitly; the Bot still owns reading it, and a
 // missing entry must be reported rather than guessed.
 func mainGroupPromptText(item maingroup.Item) string {
-	var b strings.Builder
-	b.WriteString("[主群组消息]\n")
-	b.WriteString(item.Text)
-	if len(item.MemoryIDs) > 0 {
-		b.WriteString("\n\n[主群组记忆前置] 已提交记忆条目：")
-		b.WriteString(strings.Join(item.MemoryIDs, "、"))
-		b.WriteString("。回答前请先用 memory_search 读取这些条目；如果读取不到，请明确说明前置记忆不可用，不要猜测。")
-	}
-	return b.String()
+	return mobilehost.MainGroupPromptText(item)
 }
 
 // --- memory adapter --------------------------------------------------------
@@ -510,17 +385,22 @@ func (a *App) sendMainGroup() {
 	if text == "" {
 		return
 	}
-	svc := a.mainGroupService()
-	if svc == nil {
-		a.notify("主群组不可用："+a.group.err, true)
-		return
-	}
 	target := a.group.target
 	a.group.draft = ""
 	var pointer *maingroup.Target
 	if target.Valid() {
 		copied := target
 		pointer = &copied
+	}
+	if a.guiClient {
+		a.sendMainGroupRemote(text, pointer)
+		return
+	}
+	svc := a.mainGroupService()
+	if svc == nil {
+		a.group.draft = text
+		a.notify("主群组不可用："+a.group.err, true)
+		return
 	}
 	item, err := svc.Submit(text, pointer)
 	if err != nil {
@@ -537,6 +417,14 @@ func (a *App) sendMainGroup() {
 
 // retryMainGroup re-queues one failed row under its original id.
 func (a *App) retryMainGroup(id string) {
+	if a.guiClient {
+		item, ok := a.mainGroupItem(id)
+		if !ok {
+			return
+		}
+		a.retryMainGroupRemote(item)
+		return
+	}
 	svc := a.group.svc
 	if svc == nil {
 		return
@@ -552,6 +440,10 @@ func (a *App) retryMainGroup(id string) {
 
 // rememberMainGroup attaches an explicit scoped memory write to one message.
 func (a *App) rememberMainGroup(id, scope string) {
+	if a.guiClient {
+		a.rememberMainGroupRemote(id, scope)
+		return
+	}
 	svc := a.group.svc
 	if svc == nil {
 		return
@@ -654,15 +546,17 @@ func (a *App) projectMainGroupReply(chatID, rowID, messageID, state, errText str
 	case maingroup.StateDone:
 		text, replyRow, title := a.mainGroupReplyFor(chatID, rowID)
 		if strings.TrimSpace(text) != "" {
-			_, _ = svc.AttachReply(maingroup.Item{
+			if _, err := svc.AttachReply(maingroup.Item{
 				ID:      "reply-" + messageID,
 				Text:    text,
 				Time:    time.Now(),
 				ReplyTo: messageID,
 				ChatID:  chatID, ChatTitle: title, RowID: replyRow,
-			})
+			}); err != nil {
+				a.notify("主群组结果保存失败："+err.Error(), true)
+			}
 		} else {
-			svc.MarkState(messageID, maingroup.StateDone, "", attempt)
+			_ = svc.MarkState(messageID, maingroup.StateDone, "", attempt)
 		}
 	case maingroup.StateError:
 		svc.MarkState(messageID, maingroup.StateError, errText, attempt)

@@ -19,6 +19,7 @@ import (
 	"jijm/internal/hc"
 	"jijm/internal/host"
 	"jijm/internal/localstore"
+	"jijm/internal/maingroup"
 	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 	"jijm/internal/schedule"
@@ -53,6 +54,7 @@ type hostRuntime struct {
 	local             *mobilehost.Host
 	localEndpointPath string
 	bot               *mobilehost.BotRuntime
+	group             *maingroup.Service
 	workflows         *workflow.Service
 	schedules         *schedule.Store
 	peers             *mobilehost.PairedHostManager
@@ -111,7 +113,8 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		ChatTurnEnded: func(meta core.Chat, turnID, state, sourceBotID string) {
 			r.bot.ChatTurnEnded(meta, turnID, state, sourceBotID)
 		},
-		TurnCompleted: r.turnCompleted,
+		TurnCompleted:    r.turnCompleted,
+		ExecStateWritten: r.mainGroupExecState,
 	})
 	r.Terminals = mobilehost.NewTerminals(mobilehost.TerminalsConfig{
 		Context: ctx, Client: r.client, Post: r.post, Run: r.run, Active: r.activeTarget, Notice: r.notice,
@@ -122,17 +125,21 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		Docs: docs, Context: ctx, Post: r.post, Turn: r.ChatRuntime.RunBotTurn, Notice: r.notice,
 	})
 	r.botTools = mobilehost.NewBotTools(docs, mobilehost.BotToolConfig{
-		Runs:          r.runsSnapshot,
-		Terminals:     r.botTerminals,
-		Send:          r.botSendWork,
-		Interrupt:     r.botInterruptChat,
-		ReadTerminal:  r.botReadTerminal,
-		WorkChatState: r.botWorkChatState,
-		Stopping:      func() bool { return r.ctx.Err() != nil },
-		UpsertTimer:   r.bot.UpsertTimer,
-		CancelTimer:   r.bot.CancelTimer,
-		Notify:        r.botNotify,
+		Runs:            r.runsSnapshot,
+		Terminals:       r.botTerminals,
+		Send:            r.botSendWork,
+		Interrupt:       r.botInterruptChat,
+		ReadTerminal:    r.botReadTerminal,
+		WorkChatState:   r.botWorkChatState,
+		WorkChatCreated: r.mainGroupWorkChat,
+		Stopping:        func() bool { return r.ctx.Err() != nil },
+		UpsertTimer:     r.bot.UpsertTimer,
+		CancelTimer:     r.bot.CancelTimer,
+		Notify:          r.botNotify,
 	})
+	// The main group is opened before the mobile and GUI servers so a phone
+	// that connects during launch already sees the durable feed.
+	r.startMainGroup()
 	r.peers = mobilehost.NewPairedHostManager(mobilehost.NewHostRegistry(mobilehost.HostsPath()), docs,
 		mobilehost.PairedHostManagerConfig{Notice: r.notice, ReadOnlyRegistry: true})
 	r.StoreBackend.Configure(func() *localstore.Service { return docs }, r.documentChanged)
@@ -164,6 +171,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		if err := r.bot.Start(); err != nil {
 			r.notice("Bot 运行时启动失败："+err.Error(), true)
 		}
+		r.mainGroupDocumentsChanged("")
 		r.startHC()
 	}
 	if ctx.Err() == nil {
@@ -287,6 +295,7 @@ func (r *hostRuntime) documentChanged(docID string) {
 	r.post(func() {
 		r.ChatRuntime.DocumentsChanged(docID)
 		r.bot.DocumentsChanged(docID)
+		r.mainGroupDocumentsChanged(docID)
 		r.mobileChanged()
 	})
 }

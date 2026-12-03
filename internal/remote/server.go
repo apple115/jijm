@@ -4560,6 +4560,9 @@ func (c *conn) handleRequest(req request) {
 	case "main-group.send":
 		c.handleMainGroupSend(req)
 
+	case "main-group.remember":
+		c.handleMainGroupRemember(req)
+
 	case "preview.open":
 		var params PreviewOpenParams
 		if err := decodeParams(req.Params, &params); err != nil {

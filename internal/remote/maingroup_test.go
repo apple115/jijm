@@ -22,11 +22,19 @@ type mainGroupTestBackend struct {
 	sendErr       error
 	snapshotCalls []MainGroupSnapshotParams
 	sendCalls     []mainGroupSendCall
+	rememberCalls []mainGroupRememberCall
+	rememberRes   MainGroupRememberResult
+	rememberErr   error
 }
 
 type mainGroupSendCall struct {
 	deviceID string
 	params   MainGroupSendParams
+}
+
+type mainGroupRememberCall struct {
+	deviceID string
+	params   MainGroupRememberParams
 }
 
 func (b *mainGroupTestBackend) MainGroupSnapshot(params MainGroupSnapshotParams) (MainGroupSnapshotResult, error) {
@@ -44,6 +52,16 @@ func (b *mainGroupTestBackend) MainGroupSend(deviceID string, params MainGroupSe
 		return MainGroupSendResult{}, b.sendErr
 	}
 	return b.sendResult, nil
+}
+
+func (b *mainGroupTestBackend) MainGroupRemember(deviceID string, params MainGroupRememberParams) (MainGroupRememberResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.rememberCalls = append(b.rememberCalls, mainGroupRememberCall{deviceID: deviceID, params: params})
+	if b.rememberErr != nil {
+		return MainGroupRememberResult{}, b.rememberErr
+	}
+	return b.rememberRes, nil
 }
 
 func (b *mainGroupTestBackend) calls() ([]MainGroupSnapshotParams, []mainGroupSendCall) {
@@ -605,5 +623,92 @@ func TestClientMainGroupMethods(t *testing.T) {
 	var protocolErr *ProtocolError
 	if !errors.As(err, &protocolErr) || protocolErr.Code != "unknown_project" {
 		t.Fatalf("MainGroupSend error = %v, want unknown_project", err)
+	}
+}
+
+func TestServerMainGroupRememberUsesAuthenticatedDevice(t *testing.T) {
+	backend := newMainGroupTestBackend()
+	backend.rememberRes = MainGroupRememberResult{Accepted: true}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "main-group.remember", map[string]any{
+		"id": "entry-1", "scope": "project", "device_id": "smuggled",
+	})
+	if !resp.OK {
+		t.Fatalf("main-group.remember failed: %+v", resp.Error)
+	}
+	var result MainGroupRememberResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Accepted || result.Error != nil {
+		t.Fatalf("remember result = %+v", result)
+	}
+	backend.mu.Lock()
+	calls := append([]mainGroupRememberCall(nil), backend.rememberCalls...)
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0].deviceID != device.ID ||
+		calls[0].params.ID != "entry-1" || calls[0].params.Scope != "project" {
+		t.Fatalf("remember calls = %+v", calls)
+	}
+
+	// A refusal is a normal result, and an invalid scope never reaches the
+	// backend.
+	backend.mu.Lock()
+	backend.rememberRes = MainGroupRememberResult{
+		Error: &MainGroupSendError{Code: "invalid_scope", Message: "not allowed"},
+	}
+	backend.mu.Unlock()
+	resp = client.request(t, "main-group.remember", map[string]any{"id": "entry-1", "scope": "global"})
+	if !resp.OK {
+		t.Fatalf("structured refusal became a transport error: %+v", resp.Error)
+	}
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Accepted || result.Error == nil || result.Error.Code != "invalid_scope" {
+		t.Fatalf("refusal = %+v", result)
+	}
+	bad := client.request(t, "main-group.remember", map[string]any{"id": "entry-1", "scope": "  "})
+	if bad.OK || bad.Error == nil || bad.Error.Code != "bad_request" {
+		t.Fatalf("blank scope = %+v", bad.Error)
+	}
+}
+
+func TestServerMainGroupRememberUnsupportedWithoutInterface(t *testing.T) {
+	srv, device, certPEM := newTestServerWith(t, noMainGroupBackend{newFakeBackend()})
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	resp := client.request(t, "main-group.remember", map[string]any{"id": "entry-1", "scope": "project"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
+		t.Fatalf("main-group.remember = %+v, want unsupported", resp.Error)
+	}
+}
+
+func TestServerMainGroupSnapshotCarriesAdditiveState(t *testing.T) {
+	backend := newMainGroupTestBackend()
+	backend.setSnapshot(MainGroupSnapshotResult{
+		Entries: []MainGroupEntry{{
+			ID: "reply-1", CreatedMS: 100, Kind: "bot", Text: "done",
+			ReplyTo: "entry-1", ChatTitle: "Work", Attempt: 2, Error: "",
+			MemoryScope: "project", MemoryState: "committed",
+			Associations: []MainGroupAssociation{{ChatID: "work-1", Title: "Work", Kind: "work"}},
+		}},
+	}, nil)
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	resp := client.request(t, "main-group.snapshot", nil)
+	if !resp.OK {
+		t.Fatalf("snapshot failed: %+v", resp.Error)
+	}
+	got := decodeMainGroupSnapshot(t, resp.Result)
+	if len(got.Entries) != 1 {
+		t.Fatalf("entries = %+v", got.Entries)
+	}
+	entry := got.Entries[0]
+	if entry.ReplyTo != "entry-1" || entry.ChatTitle != "Work" || entry.Attempt != 2 ||
+		entry.MemoryScope != "project" || entry.MemoryState != "committed" ||
+		len(entry.Associations) != 1 || entry.Associations[0].ChatID != "work-1" {
+		t.Fatalf("additive fields lost: %+v", entry)
 	}
 }

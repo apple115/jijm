@@ -67,7 +67,20 @@ const (
 	mainGroupErrorCodeMax = 64
 	// mainGroupErrorMessageMax bounds one structured rejection's message.
 	mainGroupErrorMessageMax = 512
+	// mainGroupEntryAssocMax bounds the links one entry may carry. The desktop
+	// shows a row of chips, not a directory.
+	mainGroupEntryAssocMax = 16
 )
+
+// MainGroupAssociation links an entry to another chat or row, such as the work
+// chat a Bot opened while answering. It is additive: an older client ignores
+// it and still opens the source chat.
+type MainGroupAssociation struct {
+	ChatID string `json:"chat_id"`
+	Title  string `json:"title,omitempty"`
+	RowID  string `json:"row_id,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+}
 
 // MainGroupEntry is one row of the host-owned group record. Kind is one of
 // user, bot or event; it stays a string so a newer host kind reaches the app
@@ -75,6 +88,10 @@ const (
 // stored it. ProjectID and BotID are absent for an unaddressed message.
 // SourceChatID and SourceItemID name the chat row a bot or event entry came
 // from, when it has one.
+//
+// The trailing fields are additive state a richer desktop replica uses. An
+// older client ignores unknown keys; a host that does not track them omits
+// them.
 type MainGroupEntry struct {
 	ID           string `json:"id"`
 	CreatedMS    int64  `json:"created_ms"`
@@ -86,6 +103,15 @@ type MainGroupEntry struct {
 	State        string `json:"state,omitempty"`
 	SourceChatID string `json:"source_chat_id,omitempty"`
 	SourceItemID string `json:"source_item_id,omitempty"`
+
+	ReplyTo      string                 `json:"reply_to,omitempty"`
+	ChatTitle    string                 `json:"chat_title,omitempty"`
+	Attempt      int                    `json:"attempt,omitempty"`
+	Error        string                 `json:"error,omitempty"`
+	MemoryScope  string                 `json:"memory_scope,omitempty"`
+	MemoryState  string                 `json:"memory_state,omitempty"`
+	MemoryError  string                 `json:"memory_error,omitempty"`
+	Associations []MainGroupAssociation `json:"associations,omitempty"`
 }
 
 // MainGroupMember is one addressable bot of the group: the project it belongs
@@ -153,6 +179,28 @@ type MainGroupSendError struct {
 type MainGroupSendResult struct {
 	Accepted bool                `json:"accepted"`
 	Error    *MainGroupSendError `json:"error,omitempty"`
+}
+
+// MainGroupRememberParams attaches an explicit scoped memory write to one
+// accepted feed message. The source is the message already in the host feed,
+// so a retry never invents a second memory entry from a different text.
+type MainGroupRememberParams struct {
+	ID    string `json:"id"`
+	Scope string `json:"scope"`
+}
+
+// MainGroupRememberResult is main-group.remember's reply. Accepted means the
+// host durably queued the write; a refusal carries the same structured error
+// shape as a send so the app can explain it beside the message.
+type MainGroupRememberResult struct {
+	Accepted bool                `json:"accepted"`
+	Error    *MainGroupSendError `json:"error,omitempty"`
+}
+
+// MainGroupRememberBackend is optional. A host that serves the feed may also
+// accept explicit memory writes; a host without it answers unsupported.
+type MainGroupRememberBackend interface {
+	MainGroupRemember(deviceID string, params MainGroupRememberParams) (MainGroupRememberResult, error)
 }
 
 // MainGroupBackend is implemented by a Backend that owns the host's main-group
@@ -272,6 +320,47 @@ func (c *conn) handleMainGroupSend(req request) {
 	c.respond(req.ID, normalizeMainGroupSendResult(result))
 }
 
+// handleMainGroupRemember serves main-group.remember. It validates only the
+// request shape and the authenticated sender; scope policy and Bot membership
+// belong to the backend that owns the feed and the Bot records.
+func (c *conn) handleMainGroupRemember(req request) {
+	backend, ok := c.srv.backend.(MainGroupRememberBackend)
+	if !ok {
+		c.respondError(req.ID, "unsupported", "the host does not serve main-group memory")
+		return
+	}
+	var params MainGroupRememberParams
+	if err := decodeParams(req.Params, &params); err != nil {
+		c.respondError(req.ID, "bad_request", "malformed main-group.remember params")
+		return
+	}
+	if !validChatItemID(params.ID) {
+		c.respondError(req.ID, "bad_request", "id must be a stable client id")
+		return
+	}
+	params.Scope = strings.TrimSpace(params.Scope)
+	if params.Scope == "" || len(params.Scope) > 64 {
+		c.respondError(req.ID, "bad_request", "scope required")
+		return
+	}
+	deviceID := c.authenticatedDeviceID()
+	if deviceID == "" {
+		c.respondError(req.ID, "not_ready", "connection is not authenticated")
+		return
+	}
+	var result MainGroupRememberResult
+	var callErr error
+	if !c.srv.callUI(func() { result, callErr = backend.MainGroupRemember(deviceID, params) }) {
+		c.respondError(req.ID, "not_ready", "desktop is busy")
+		return
+	}
+	if callErr != nil {
+		c.respondError(req.ID, errorCode(callErr), callErr.Error())
+		return
+	}
+	c.respond(req.ID, normalizeMainGroupSendResult(MainGroupSendResult(result)))
+}
+
 // normalizeMainGroupSendResult keeps the reply decodable for the app. A
 // refusal always carries a code, because the client's error body requires
 // one; an acceptance never carries a stray error.
@@ -334,6 +423,25 @@ func clampMainGroupSnapshot(result MainGroupSnapshotResult) MainGroupSnapshotRes
 			clamped.SourceChatID != strings.TrimSpace(entry.SourceChatID) ||
 			clamped.SourceItemID != strings.TrimSpace(entry.SourceItemID) {
 			out.Truncated = true
+		}
+		clamped.ReplyTo = mainGroupRef(entry.ReplyTo)
+		clamped.ChatTitle = botClip(strings.TrimSpace(entry.ChatTitle), mainGroupNameMax)
+		clamped.Attempt = entry.Attempt
+		clamped.Error = botClip(strings.TrimSpace(entry.Error), mainGroupErrorMessageMax)
+		clamped.MemoryScope = botClip(strings.TrimSpace(entry.MemoryScope), mainGroupKindMax)
+		clamped.MemoryState = botClip(strings.TrimSpace(entry.MemoryState), mainGroupKindMax)
+		clamped.MemoryError = botClip(strings.TrimSpace(entry.MemoryError), mainGroupErrorMessageMax)
+		for _, assoc := range entry.Associations {
+			if len(clamped.Associations) == mainGroupEntryAssocMax {
+				out.Truncated = true
+				break
+			}
+			clamped.Associations = append(clamped.Associations, MainGroupAssociation{
+				ChatID: mainGroupRef(assoc.ChatID),
+				Title:  botClip(strings.TrimSpace(assoc.Title), mainGroupNameMax),
+				RowID:  mainGroupRef(assoc.RowID),
+				Kind:   botClip(strings.TrimSpace(assoc.Kind), mainGroupKindMax),
+			})
 		}
 		out.Entries = append(out.Entries, clamped)
 	}
@@ -445,6 +553,16 @@ func (c *Client) MainGroupSend(ctx context.Context, params MainGroupSendParams) 
 	var result MainGroupSendResult
 	if err := c.Call(ctx, "main-group.send", params, &result); err != nil {
 		return MainGroupSendResult{}, err
+	}
+	return result, nil
+}
+
+// MainGroupRemember asks the host to attach one explicit scoped memory write
+// to an accepted feed message. Accepted means durably queued, never written.
+func (c *Client) MainGroupRemember(ctx context.Context, params MainGroupRememberParams) (MainGroupRememberResult, error) {
+	var result MainGroupRememberResult
+	if err := c.Call(ctx, "main-group.remember", params, &result); err != nil {
+		return MainGroupRememberResult{}, err
 	}
 	return result, nil
 }

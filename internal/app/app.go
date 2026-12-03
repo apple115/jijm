@@ -402,7 +402,13 @@ type App struct {
 	// remoteChats holds one live link per paired host (remotechat.go),
 	// keyed by host id. A link follows its host's active chat; links whose
 	// host has no active chat stay connected.
-	remoteChats    map[string]*remoteChatLink
+	remoteChats map[string]*remoteChatLink
+	// groupRPC is the GUI's main-group transport. Production leaves it nil and
+	// calls the local host's live link; tests inject a fake. groupLink is the
+	// local host link published for background main-group calls, because the
+	// link map itself is UI-thread only.
+	groupRPC       func(context.Context, string, any, any) error
+	groupLink      atomic.Pointer[remoteChatLink]
 	previewTunnels previewTunnelsState
 	// chatExec is the document-fed host executor (chat_executor.go). It is
 	// UI-thread only: document hooks post their scans through submit.

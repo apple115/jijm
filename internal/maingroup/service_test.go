@@ -520,4 +520,225 @@ func TestMarkStateNeverMovesDoneBackwards(t *testing.T) {
 	}
 }
 
+func TestFailedMemoryStaysBlockedAcrossRestartAndFollowUpSends(t *testing.T) {
+	store := newMemStore()
+	delivery := newFakeDelivery()
+	memory := newFakeMemory()
+	memory.setFail("m1", errors.New("disk full"))
+	open := func() *Service {
+		svc, err := Open(Config{
+			WorkspaceID: "ws1", DeviceID: "dev1",
+			Store: store, Delivery: delivery, Memory: memory, Dispatch: true,
+			Async: func(fn func()) { go fn() },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc
+	}
+	first := open()
+	if _, err := first.SubmitID("m1", "remember this", ptr(target("p1", "botA"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Remember("m1", "project"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.SubmitID("m2", "do the work", ptr(target("p1", "botA"))); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(2 * time.Second)
+	for {
+		item, ok := first.Item("m2")
+		if ok && item.State == StateError {
+			if len(item.Requires) != 1 || item.Requires[0] != "m1" {
+				t.Fatalf("m2 requires = %v, want [m1]", item.Requires)
+			}
+			break
+		}
+		select {
+		case <-time.After(5 * time.Millisecond):
+		case <-deadline:
+			t.Fatalf("m2 never blocked: %+v", item)
+		}
+	}
+
+	// A restart keeps the failed prerequisite in the durable feed, so a fresh
+	// service and further sends stay blocked without any transient outcome.
+	second := open()
+	second.Pump()
+	if _, err := second.SubmitID("m3", "another task", ptr(target("p1", "botA"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.SubmitID("m4", "a different bot", ptr(target("p1", "botB"))); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		item, ok := second.Item("m3")
+		if ok && item.State == StateError {
+			if len(item.Requires) != 1 || item.Requires[0] != "m1" {
+				t.Fatalf("m3 requires = %v, want [m1]", item.Requires)
+			}
+			break
+		}
+		select {
+		case <-time.After(5 * time.Millisecond):
+		case <-deadline:
+			t.Fatalf("m3 never blocked after restart: %+v", item)
+		}
+	}
+	for _, id := range []string{"m2", "m3"} {
+		if _, ok := delivery.delivered(id); ok {
+			t.Fatalf("%s was delivered despite a failed prerequisite", id)
+		}
+	}
+	// The other Bot is independent.
+	deadline = time.After(2 * time.Second)
+	for {
+		item, ok := second.Item("m4")
+		if ok && item.State == StateQueued {
+			break
+		}
+		select {
+		case <-time.After(5 * time.Millisecond):
+		case <-deadline:
+			t.Fatalf("m4 did not proceed: %+v", item)
+		}
+	}
+
+	// Retrying the blocked task re-runs the failed source first. Only after it
+	// commits does the task deliver with the durable entry id.
+	memory.setFail("m1", nil)
+	if _, err := second.Retry("m3"); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.After(2 * time.Second)
+	for {
+		item, ok := second.Item("m3")
+		if ok && item.State == StateQueued {
+			if len(item.MemoryIDs) != 1 || item.MemoryIDs[0] != "mem-m1" {
+				t.Fatalf("m3 memory ids = %v", item.MemoryIDs)
+			}
+			break
+		}
+		select {
+		case <-time.After(5 * time.Millisecond):
+		case <-deadline:
+			t.Fatalf("m3 did not deliver after retry: %+v", item)
+		}
+	}
+}
+
+func TestConcurrentSubmitIDIsAtomicAndRejectsMismatchedPayload(t *testing.T) {
+	f := newFixture(t, false)
+	const workers = 32
+	var wg sync.WaitGroup
+	items := make([]Item, workers)
+	errs := make([]error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			items[i], errs[i] = f.svc.SubmitID("same-id", "one body", ptr(target("p1", "botA")))
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d: %v", i, err)
+		}
+		if items[i].ID != "same-id" {
+			t.Fatalf("worker %d got %q", i, items[i].ID)
+		}
+	}
+	if got := f.store.count(); got != 1 {
+		t.Fatalf("store has %d rows, want 1", got)
+	}
+	if _, err := f.svc.SubmitID("same-id", "different body", ptr(target("p1", "botA"))); !errors.Is(err, ErrIDConflict) {
+		t.Fatalf("different body error = %v, want ErrIDConflict", err)
+	}
+	if _, err := f.svc.SubmitID("same-id", "one body", ptr(target("p1", "botB"))); !errors.Is(err, ErrIDConflict) {
+		t.Fatalf("different target error = %v, want ErrIDConflict", err)
+	}
+	if _, err := f.svc.SubmitIDFrom("other-device", "same-id", "one body", ptr(target("p1", "botA"))); !errors.Is(err, ErrIDConflict) {
+		t.Fatalf("different sender error = %v, want ErrIDConflict", err)
+	}
+}
+
+type staleStore struct {
+	*memStore
+	stale []Item
+	once  bool
+}
+
+func (s *staleStore) Load(ctx Context) ([]Item, error) {
+	if !s.once {
+		s.once = true
+		return append([]Item(nil), s.stale...), nil
+	}
+	return s.memStore.Load(ctx)
+}
+
+func TestReloadNeverDowngradesNewerLiveState(t *testing.T) {
+	store := &staleStore{memStore: newMemStore()}
+	svc, err := Open(Config{WorkspaceID: "ws1", Store: store, Dispatch: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := svc.SubmitID("m1", "hello", ptr(target("p1", "botA")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.MarkState(item.ID, StateDone, "", 1); err != nil {
+		t.Fatal(err)
+	}
+	// The next Load returns the row as it looked before MarkState.
+	store.stale = []Item{{ID: "m1", Kind: ItemKindUser, Text: "hello", Target: target("p1", "botA"), State: StatePending}}
+	if err := svc.Reload(nil); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := svc.Item("m1")
+	if !ok || got.State != StateDone {
+		t.Fatalf("reload downgraded live state: %+v", got)
+	}
+}
+
+type failingUpdateStore struct {
+	*memStore
+	fail bool
+}
+
+func (s *failingUpdateStore) Update(ctx Context, item Item) error {
+	if s.fail {
+		return errors.New("write refused")
+	}
+	return s.memStore.Update(ctx, item)
+}
+
+func TestPersistenceFailureIsReportedInsteadOfMarkedComplete(t *testing.T) {
+	store := &failingUpdateStore{memStore: newMemStore()}
+	var reported []error
+	svc, err := Open(Config{
+		WorkspaceID: "ws1", Store: store, Dispatch: false,
+		OnError: func(err error) { reported = append(reported, err) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := svc.SubmitID("m1", "hello", ptr(target("p1", "botA")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.fail = true
+	if err := svc.MarkState(item.ID, StateDone, "", 1); err == nil {
+		t.Fatal("MarkState swallowed a persistence failure")
+	}
+	if len(reported) == 0 {
+		t.Fatal("persistence failure was not reported")
+	}
+	got, _ := svc.Item("m1")
+	if got.State == StateDone {
+		t.Fatalf("state was marked done despite a failed write: %+v", got)
+	}
+}
+
 func ptr[T any](value T) *T { return &value }
