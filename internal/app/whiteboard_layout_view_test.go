@@ -1,0 +1,236 @@
+package app
+
+import (
+	"math"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func whiteboardTestContent() whiteboardContent {
+	return whiteboardContent{
+		Composer: func(c *ui.Context) {
+			ui.Box(c).Fill().Label("whiteboard test composer")
+		},
+		Sync: func(c *ui.Context) {
+			ui.Text(c, "已同步").Label("whiteboard test sync").SingleLine()
+		},
+		Chat: func(c *ui.Context, chatID string) {
+			if chatID == "" {
+				ui.Text(c, "主群消息").Label("whiteboard test main body")
+				return
+			}
+			ui.Text(c, "任务 "+chatID).Label("whiteboard test visit body " + chatID)
+		},
+		Tool: func(c *ui.Context, tool whiteboardTool) {
+			ui.Text(c, "工具内容 "+tool.Target).Label("whiteboard test tool body " + tool.key())
+		},
+	}
+}
+
+func whiteboardFrame(t *testing.T, layout *whiteboardLayout, width, height int) *ui.Tester {
+	t.Helper()
+	tt := ui.NewTester(func(c *ui.Context) {
+		whiteboardView(c, layout, whiteboardTestContent())
+	}, width, height)
+	tt.Frame()
+	return tt
+}
+
+func whiteboardRect(t *testing.T, tt *ui.Tester, label string) ui.Rect {
+	t.Helper()
+	r, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("%s missing: %q", label, tt.Texts())
+	}
+	return r
+}
+
+func whiteboardNoRect(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if r, ok := tt.Find(label); ok {
+		t.Fatalf("%s present at %+v: %q", label, r, tt.Texts())
+	}
+}
+
+func whiteboardNear(t *testing.T, name string, got, want float32) {
+	t.Helper()
+	if math.Abs(float64(got-want)) > 1.5 {
+		t.Fatalf("%s = %.2f, want %.2f", name, got, want)
+	}
+}
+
+func TestWhiteboardTopComposerStaysCentered(t *testing.T) {
+	for _, width := range []int{1200, 1000, 900} {
+		var layout whiteboardLayout
+		tt := whiteboardFrame(t, &layout, width, 800)
+		bar := whiteboardRect(t, tt, "whiteboard top bar")
+		whiteboardNear(t, "top bar height", bar.H, whiteboardTopBarHeight)
+		slot := whiteboardRect(t, tt, "whiteboard composer slot")
+		whiteboardNear(t, "composer centre", slot.X+slot.W/2, float32(width)/2)
+		if slot.Y < bar.Y || slot.Y+slot.H > bar.Y+bar.H {
+			t.Fatalf("width %d: composer %+v is outside the top bar %+v", width, slot, bar)
+		}
+		sync := whiteboardRect(t, tt, "whiteboard test sync")
+		if sync.X < slot.X+slot.W {
+			t.Fatalf("width %d: sync %+v is not right of composer %+v", width, sync, slot)
+		}
+		chat := whiteboardRect(t, tt, "whiteboard chat card")
+		if chat.Y < bar.Y+bar.H {
+			t.Fatalf("width %d: chat card %+v starts inside the top bar %+v", width, chat, bar)
+		}
+		whiteboardNear(t, "chat centre", chat.X+chat.W/2, float32(width)/2)
+		whiteboardNear(t, "chat width", chat.W, whiteboardChatCardWidth)
+
+		layout.openTool(whiteboardTool{Kind: whiteboardToolGit, Target: "repo-jijm"})
+		tt.Frame()
+		slot = whiteboardRect(t, tt, "whiteboard composer slot")
+		whiteboardNear(t, "composer centre with git", slot.X+slot.W/2, float32(width)/2)
+	}
+}
+
+func TestWhiteboardWideGitSitsBesideTheGroup(t *testing.T) {
+	var layout whiteboardLayout
+	terminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1", Title: "zsh"}
+	files := whiteboardTool{Kind: whiteboardToolFiles, Target: "/code/a.go", Title: "a.go"}
+	git := whiteboardTool{Kind: whiteboardToolGit, Target: "repo-jijm", Title: "jijm"}
+	layout.openTool(terminal)
+	layout.openTool(files)
+	layout.openTool(git)
+	tt := whiteboardFrame(t, &layout, 1200, 800)
+
+	chat := whiteboardRect(t, tt, "whiteboard chat card")
+	gitCard := whiteboardRect(t, tt, "whiteboard tool card "+git.key())
+	whiteboardNear(t, "git chat width", chat.W, whiteboardGitChatWidth)
+	whiteboardNear(t, "chat inset", chat.X, whiteboardBodyInset)
+	whiteboardNear(t, "git gap", gitCard.X-(chat.X+chat.W), whiteboardCardGap)
+	whiteboardNear(t, "git right inset", 1200-(gitCard.X+gitCard.W), whiteboardBodyInset)
+	whiteboardNear(t, "git top", gitCard.Y, chat.Y)
+	whiteboardNear(t, "git bottom", gitCard.Y+gitCard.H, chat.Y+chat.H)
+	whiteboardNoRect(t, tt, "whiteboard tool card "+terminal.key())
+	whiteboardNoRect(t, tt, "whiteboard tool card "+files.key())
+
+	layout.closeTool(git)
+	tt.Frame()
+	whiteboardRect(t, tt, "whiteboard tool card "+terminal.key())
+	whiteboardRect(t, tt, "whiteboard tool card "+files.key())
+	chat = whiteboardRect(t, tt, "whiteboard chat card")
+	whiteboardNear(t, "restored chat width", chat.W, whiteboardChatCardWidth)
+}
+
+func TestWhiteboardWideLightToolsStackBesideTheGroup(t *testing.T) {
+	var layout whiteboardLayout
+	terminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1", Title: "zsh"}
+	files := whiteboardTool{Kind: whiteboardToolFiles, Target: "/code/a.go", Title: "a.go"}
+	layout.openTool(terminal)
+	layout.openTool(files)
+	tt := whiteboardFrame(t, &layout, 1200, 800)
+
+	chat := whiteboardRect(t, tt, "whiteboard chat card")
+	terminalCard := whiteboardRect(t, tt, "whiteboard tool card "+terminal.key())
+	filesCard := whiteboardRect(t, tt, "whiteboard tool card "+files.key())
+	whiteboardNear(t, "chat width", chat.W, whiteboardChatCardWidth)
+	whiteboardNear(t, "tool width", terminalCard.W, whiteboardToolColumnWidth)
+	whiteboardNear(t, "stacked widths", filesCard.W, terminalCard.W)
+	whiteboardNear(t, "stacked left", terminalCard.X, filesCard.X)
+	whiteboardNear(t, "group centre", (chat.X+filesCard.X+filesCard.W)/2, 600)
+	whiteboardNear(t, "stack gap", filesCard.Y-(terminalCard.Y+terminalCard.H), whiteboardCardGap)
+	whiteboardNear(t, "chat top", terminalCard.Y, chat.Y)
+	whiteboardNear(t, "chat bottom", filesCard.Y+filesCard.H, chat.Y+chat.H)
+	whiteboardNear(t, "stack heights", terminalCard.H, filesCard.H)
+}
+
+func TestWhiteboardLightToolsFitAtWideThreshold(t *testing.T) {
+	var layout whiteboardLayout
+	tool := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1"}
+	layout.openTool(tool)
+	tt := whiteboardFrame(t, &layout, 1000, 800)
+	chat := whiteboardRect(t, tt, "whiteboard chat card")
+	card := whiteboardRect(t, tt, "whiteboard tool card "+tool.key())
+	whiteboardNear(t, "chat width at threshold", chat.W, 552)
+	whiteboardNear(t, "chat inset at threshold", chat.X, whiteboardBodyInset)
+	whiteboardNear(t, "tool gap at threshold", card.X-(chat.X+chat.W), whiteboardCardGap)
+	whiteboardNear(t, "tool right inset at threshold", 1000-(card.X+card.W), whiteboardBodyInset)
+}
+
+func TestWhiteboardNarrowShowsOneSurfaceAtATime(t *testing.T) {
+	var layout whiteboardLayout
+	terminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1", Title: "zsh"}
+	files := whiteboardTool{Kind: whiteboardToolFiles, Target: "/code/a.go", Title: "a.go"}
+	layout.openTool(terminal)
+	layout.openTool(files)
+	tt := whiteboardFrame(t, &layout, 900, 700)
+
+	whiteboardNoRect(t, tt, "whiteboard chat card")
+	whiteboardNoRect(t, tt, "whiteboard tool card "+terminal.key())
+	filesCard := whiteboardRect(t, tt, "whiteboard tool card "+files.key())
+	whiteboardNear(t, "narrow tool width", filesCard.W, 900-2*whiteboardNarrowInset)
+	whiteboardNear(t, "narrow tool inset", filesCard.X, whiteboardNarrowInset)
+	whiteboardRect(t, tt, "whiteboard back")
+
+	if got := layout.escape(); got != whiteboardEscapeTool {
+		t.Fatalf("escape = %v, want tool", got)
+	}
+	tt.Frame()
+	whiteboardRect(t, tt, "whiteboard tool card "+terminal.key())
+	whiteboardNoRect(t, tt, "whiteboard tool card "+files.key())
+	whiteboardNoRect(t, tt, "whiteboard chat card")
+	whiteboardRect(t, tt, "whiteboard back")
+
+	layout.escape()
+	tt.Frame()
+	chat := whiteboardRect(t, tt, "whiteboard chat card")
+	whiteboardNear(t, "narrow chat width", chat.W, whiteboardChatCardWidth)
+	whiteboardNear(t, "narrow chat centre", chat.X+chat.W/2, 450)
+	whiteboardNoRect(t, tt, "whiteboard back")
+}
+
+func TestWhiteboardVisitShowsBackAndKeepsChatIdentity(t *testing.T) {
+	var layout whiteboardLayout
+	layout.openVisit("chat-7")
+	tt := whiteboardFrame(t, &layout, 1200, 800)
+	whiteboardRect(t, tt, "whiteboard test visit body chat-7")
+	whiteboardRect(t, tt, "whiteboard back")
+
+	layout.openTool(whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1"})
+	tt.Frame()
+	whiteboardRect(t, tt, "whiteboard test visit body chat-7")
+	whiteboardRect(t, tt, "whiteboard back")
+	if layout.chatID() != "chat-7" {
+		t.Fatalf("chat identity = %q, want chat-7", layout.chatID())
+	}
+
+	layout.escape()
+	layout.escape()
+	tt.Frame()
+	whiteboardNoRect(t, tt, "whiteboard test visit body chat-7")
+	whiteboardNoRect(t, tt, "whiteboard back")
+	whiteboardRect(t, tt, "whiteboard test main body")
+}
+
+func TestWhiteboardHeadersAreCompact(t *testing.T) {
+	var layout whiteboardLayout
+	tt := whiteboardFrame(t, &layout, 1200, 800)
+	chat := whiteboardRect(t, tt, "whiteboard chat card")
+	header := whiteboardRect(t, tt, "whiteboard chat header")
+	whiteboardNear(t, "chat header height", header.H, whiteboardCardHeaderHeight)
+	whiteboardNear(t, "chat header top", header.Y, chat.Y)
+
+	layout.openVisit("chat-1")
+	tt.Frame()
+	header = whiteboardRect(t, tt, "whiteboard chat header")
+	whiteboardNear(t, "visit header height", header.H, whiteboardCardHeaderHeight)
+
+	tool := whiteboardTool{Kind: whiteboardToolGit, Target: "repo-jijm", Title: "jijm"}
+	layout.openTool(tool)
+	tt.Frame()
+	toolCard := whiteboardRect(t, tt, "whiteboard tool card "+tool.key())
+	toolHeader := whiteboardRect(t, tt, "whiteboard tool header "+tool.key())
+	whiteboardNear(t, "tool header height", toolHeader.H, whiteboardCardHeaderHeight)
+	whiteboardNear(t, "tool header top", toolHeader.Y, toolCard.Y)
+
+	tt.SetDark(true)
+	tt.Frame()
+	toolHeader = whiteboardRect(t, tt, "whiteboard tool header "+tool.key())
+	whiteboardNear(t, "dark tool header height", toolHeader.H, whiteboardCardHeaderHeight)
+}
