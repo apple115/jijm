@@ -614,12 +614,11 @@ extension View {
     }
 
     @ViewBuilder
-    func jijmBottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+    func jijmSoftBottomEdge() -> some View {
         if #available(iOS 26.0, *) {
             scrollEdgeEffectStyle(.soft, for: .bottom)
-                .safeAreaBar(edge: .bottom, spacing: 0, content: bar)
         } else {
-            safeAreaInset(edge: .bottom, spacing: 0, content: bar)
+            self
         }
     }
 
