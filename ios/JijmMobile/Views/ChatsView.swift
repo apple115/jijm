@@ -1215,12 +1215,16 @@ struct ChatsView: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
 
+                    if let bot = model.botSource(for: chat) {
+                        BotSourceTag(name: bot.botName, variant: .matching(bot.botChatID))
+                    }
+
                     if chat.deletedRemotely {
                         RemoteDeletedTag()
                     }
                 }
 
-                Text(chat.preview)
+                Text(chat.rowPreviewText)
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
@@ -1535,8 +1539,11 @@ struct ChatsView: View {
         if !chat.hostName.isEmpty {
             parts.append("host \(chat.hostName)")
         }
-        parts.append(chat.preview)
+        parts.append(chat.rowPreviewText)
         parts.append(chat.time)
+        if let bot = model.botSource(for: chat) {
+            parts.append("由 \(bot.botName) 开启")
+        }
         if chat.deletedRemotely {
             parts.append("远端已删除")
             return parts.joined(separator: "，")
@@ -1875,6 +1882,86 @@ private struct RemoteDeletedTag: View {
         .padding(.vertical, 3)
         .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .accessibilityLabel("远端已删除")
+    }
+}
+
+/// The source mark of a work chat the bot opened: the owning bot's face and
+/// name, small and neutral so it never competes with the status dot.
+private struct BotSourceTag: View {
+    let name: String
+    let variant: BotAvatarVariant
+
+    private var displayName: String {
+        name.count > 8 ? String(name.prefix(8)) + "…" : name
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            BotSourceFace(variant: variant)
+                .frame(width: 12, height: 12)
+            Text(displayName)
+                .font(Theme.text(10.5, weight: .medium))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .foregroundStyle(Theme.muted)
+        .padding(.horizontal, 5)
+        .frame(height: 18)
+        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+}
+
+/// A 12×12 face for the row tag: the bot avatar's head and eye style reduced
+/// to the few pixels that survive at tag size.
+private struct BotSourceFace: View {
+    let variant: BotAvatarVariant
+
+    var body: some View {
+        Canvas { context, size in
+            let cell = size.width / 12
+            let headWidth = variant.headIndex == 2 ? 8 : variant.headIndex == 3 ? 12 : 10
+            let baseX = (12 - headWidth) / 2
+
+            func px(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ color: Color) {
+                let rect = CGRect(
+                    x: CGFloat(x) * cell, y: CGFloat(y) * cell,
+                    width: CGFloat(w) * cell, height: CGFloat(h) * cell
+                )
+                context.fill(Path(rect), with: .color(color))
+            }
+
+            px(5, 0, 2, 1, Theme.signal)
+            px(5, 1, 2, 1, Theme.muted)
+            px(baseX, 2, headWidth, 6, Theme.text)
+            px(baseX + 1, 3, headWidth - 2, 4, Theme.surface)
+            if variant.headIndex != 3 && variant.headIndex != 8 {
+                px(baseX - 1, 4, 1, 2, Theme.muted)
+                px(baseX + headWidth, 4, 1, 2, Theme.muted)
+            }
+            switch variant.eyeIndex {
+            case 2:
+                px(5, 4, 2, 2, Theme.text)
+            case 3, 4:
+                px(3, 4, 6, 2, Theme.text)
+            case 7:
+                px(3, 4, 1, 2, Theme.text)
+                px(8, 4, 1, 2, Theme.text)
+            case 8:
+                px(3, 4, 2, 1, Theme.text)
+                px(7, 4, 2, 1, Theme.text)
+            default:
+                px(3, 4, 2, 2, Theme.text)
+                px(7, 4, 2, 2, Theme.text)
+            }
+            px(5, 6, 2, 1, Theme.muted)
+            px(3, 8, 6, 3, Theme.text)
+            px(4, 9, 4, 1, Theme.surface)
+            px(3, 11, 2, 1, Theme.text)
+            px(7, 11, 2, 1, Theme.text)
+        }
+        .accessibilityHidden(true)
     }
 }
 

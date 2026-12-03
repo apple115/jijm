@@ -57,6 +57,11 @@ struct ChatSummary: Identifiable, Hashable {
     var needsAnswer: Bool = false
     var runID: String?
     var projectID: String = ""
+    /// The host's role for the chat: user, bot or work. Empty reads as an
+    /// ordinary user chat, exactly as an unstored role does on the desktop.
+    var role: String = ""
+    /// The project bot a bot or work chat belongs to; empty when none does.
+    var botID: String = ""
     var updatedMS: Int64 = 0
     var archivedAt: Int64 = 0
     /// The host this chat is bound to, empty for a phone-local placeholder.
@@ -77,6 +82,12 @@ extension ChatSummary {
     var projectKey: String {
         let key = projectID.isEmpty ? project : projectID
         return key.isEmpty ? "local" : key
+    }
+
+    /// The row's second line. A chat with no text yet keeps the line with a
+    /// placeholder, so the two-line rhythm never collapses.
+    var rowPreviewText: String {
+        preview.isEmpty ? "还没有消息" : preview
     }
 }
 

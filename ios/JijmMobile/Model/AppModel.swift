@@ -14,6 +14,8 @@ struct BotProject: Identifiable, Hashable, Sendable {
     /// The bot's own name, from the chat's title. An untitled bot falls back to
     /// the project name so a row never shows a blank title.
     let botName: String
+    /// The bot record's id, the value a work chat carries in `botID`.
+    var botID: String = ""
     /// The name of the host that owns the bot; empty when the host is unknown.
     let hostName: String
 
@@ -1053,6 +1055,8 @@ final class AppModel {
                     needsAnswer: live?.needsAnswer ?? false,
                     runID: live?.runID,
                     projectID: chat.projectId,
+                    role: chat.role ?? "",
+                    botID: chat.botId ?? "",
                     updatedMS: updatedMS,
                     archivedAt: chat.archivedAt ?? 0,
                     hostID: hostID,
@@ -1435,6 +1439,7 @@ final class AppModel {
                     hostID: dto.hostID ?? hostID,
                     correctHostID: dto.hostID,
                     role: wireRole,
+                    botID: dto.botID,
                     updatedAt: dto.updatedMS
                 )
             }
@@ -1487,6 +1492,8 @@ final class AppModel {
                 needsAnswer: dto.needsAnswer ?? false,
                 runID: dto.runIDs?.first,
                 projectID: dto.projectID ?? "",
+                role: (dto.role ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                botID: dto.botID ?? "",
                 updatedMS: dto.updatedMS ?? 0,
                 archivedAt: initialChats[dto.id]?.archivedAt ?? 0,
                 hostID: rowHostID,
@@ -3907,6 +3914,7 @@ final class AppModel {
                 projectName: projectName,
                 botChatID: chat.id,
                 botName: botTitle.isEmpty ? projectName : botTitle,
+                botID: chat.botID,
                 hostName: hostInfo(chat.hostID).name
             )
             guard seen.insert(project.id).inserted else { continue }
@@ -3929,6 +3937,16 @@ final class AppModel {
 
     func botHostOnline(_ project: BotProject) -> Bool {
         project.hostID.isEmpty ? connection.isReady : isHostOnline(project.hostID)
+    }
+
+    /// The bot that opened a work chat, for the row's source tag. Bot chats
+    /// themselves and user chats have no source mark.
+    func botSource(for chat: ChatSummary) -> BotProject? {
+        guard chat.role == "work", !chat.botID.isEmpty else { return nil }
+        if let bot = botProjects.first(where: { !$0.botID.isEmpty && $0.botID == chat.botID }) {
+            return bot
+        }
+        return botProjects.first { $0.projectID == chat.botID }
     }
 
     func botBoardState(_ project: BotProject) -> BotBoardState {

@@ -84,6 +84,7 @@ struct Payload: Codable {
     var autoTitle: Bool? = nil
     var layerfsProject: String? = nil
     var role: String? = nil
+    var botId: String? = nil
     var kind: String? = nil
     var command: String? = nil
     var hostCommands: [String: String]? = nil
@@ -122,6 +123,7 @@ struct Payload: Codable {
         case autoTitle
         case layerfsProject
         case role
+        case botId
         case kind
         case author
         case hlc
@@ -162,6 +164,7 @@ extension Payload {
         sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId)
         autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle)
         role = try container.decodeIfPresent(String.self, forKey: .role)
+        botId = try container.decodeIfPresent(String.self, forKey: .botId)
         kind = try container.decodeIfPresent(String.self, forKey: .kind)
         author = try container.decodeIfPresent(String.self, forKey: .author)
         hlc = try container.decodeIfPresent(HLC.self, forKey: .hlc)
@@ -236,6 +239,7 @@ struct ChatMeta: Codable {
     /// of the ordinary list before the first live chats event. A missing
     /// key stays nil and encodes as absent, matching the host's omitempty.
     var role: String? = nil
+    var botId: String? = nil
     var deleted: Bool = false
     var fields: [String: Stamp]? = nil
 
@@ -253,6 +257,7 @@ struct ChatMeta: Codable {
         case autoTitle
         case layerfsProject
         case role
+        case botId
         case deleted
         case fields
     }
@@ -277,6 +282,7 @@ extension ChatMeta {
         autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? false
         layerfsProject = try container.decodeIfPresent(String.self, forKey: .layerfsProject)
         role = try container.decodeIfPresent(String.self, forKey: .role)
+        botId = try container.decodeIfPresent(String.self, forKey: .botId)
         deleted = try container.decode(Bool.self, forKey: .deleted)
         fields = try container.decodeIfPresent([String: Stamp].self, forKey: .fields)
     }
@@ -535,6 +541,9 @@ struct WorkspaceDoc: Codable {
         }
         if let role = payload.role, setField(&fields, "role", stamp) {
             chat.role = role
+        }
+        if let botId = payload.botId, setField(&fields, "bot_id", stamp) {
+            chat.botId = botId
         }
         if !fields.isEmpty {
             chat.fields = fields

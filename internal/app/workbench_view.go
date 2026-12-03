@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/mobilehost"
 )
 
 // workbenchView is the new shell's root: a rail and one page. Settings and
@@ -569,8 +571,8 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState, tr ui.ElementTran
 		label = "chat deleting " + chat.meta.ID
 	}
 	b := ui.ButtonBase(c.Key("wb-chat:"+chat.meta.ID)).Transition(tr).
-		Label(label).FillWidth().Height(32).
-		Radius(7).Padding(0, 8).Gap(7).AlignItems(ui.Center)
+		Label(label).FillWidth().Height(46).
+		Radius(7).Padding(5, 8).Gap(7).AlignItems(ui.Center)
 	b.Children(func() {
 		activity, _ := a.chatActivityFor(chat)
 		dot := inkTertiaryColor(t)
@@ -604,15 +606,31 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState, tr ui.ElementTran
 		if deleting {
 			titleColor = t.TextMuted
 		}
-		ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(400).
-			TextColor(titleColor).SingleLine().Grow(1).MinWidth(0).Tooltip(title)
-		if deleting {
-			ui.Text(c, "删除中").Font("monospace").FontSize(textSize(textCode, -2)).
-				TextColor(t.TextMuted).SingleLine().Shrink(0)
-		} else if age := sidebarChatAge(chat, time.Now()); age != "" {
-			ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -2)).
-				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
-		}
+		botTag := a.sidebarChatBotLabel(chat)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(400).
+					TextColor(titleColor).SingleLine().Shrink(1).MinWidth(0).Tooltip(title)
+				if botTag != "" && !deleting {
+					a.workbenchChatBotTag(c, chat, botTag)
+				}
+				ui.Box(c).Grow(1)
+				if deleting {
+					ui.Text(c, "删除中").Font("monospace").FontSize(textSize(textCode, -2)).
+						TextColor(t.TextMuted).SingleLine().Shrink(0)
+				} else if age := sidebarChatAge(chat, time.Now()); age != "" {
+					ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -2)).
+						TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+				}
+			})
+			if deleting {
+				ui.Text(c, "正在删除").FontSize(textSize(textInterface, -1)).
+					TextColor(t.TextMuted).SingleLine()
+			} else {
+				ui.Text(c, workbenchChatPreview(chat)).FontSize(textSize(textInterface, -1)).
+					TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0)
+			}
+		})
 	})
 	if deleting {
 		b.Opacity(0.55)
@@ -628,6 +646,43 @@ func (a *App) workbenchChatRow(c *ui.Context, chat *chatState, tr ui.ElementTran
 	if b.Clicked() {
 		a.selectChat(chat.meta.ID)
 	}
+}
+
+// workbenchChatPreview is the row's second line: the newest message. A chat
+// with no text yet keeps the line with a placeholder, so the two-line rhythm
+// never collapses.
+func workbenchChatPreview(chat *chatState) string {
+	if chat != nil {
+		if text := strings.TrimSpace(mobilehost.ChatPreview(chat.items)); text != "" {
+			return text
+		}
+	}
+	return "还没有消息"
+}
+
+// workbenchChatBotTag draws the source of a work chat the bot opened: the
+// owning bot's face and name, on the title line after the title.
+func (a *App) workbenchChatBotTag(c *ui.Context, chat *chatState, name string) {
+	t := c.Theme()
+	projectID := strings.TrimSpace(chat.meta.ProjectID)
+	botID := normalizeChatRef(chat.meta.BotID)
+	src, custom := a.botAvatarSource(t, projectID, botID)
+	ui.Row(c).Gap(4).Padding(1, 5).Radius(4).Background(t.SurfaceHover).Shrink(0).
+		AlignItems(ui.Center).Label("chat bot tag " + name).Children(func() {
+		face := ui.Row(c).Width(12).Height(12).Shrink(0)
+		face.Children(func() {
+			switch {
+			case src == nil:
+				ui.Icon(c, iconBot).FontSize(8).TextColor(t.TextMuted)
+			case custom:
+				ui.Image(c, src).Width(11).Height(11).Fit(ui.Cover).Radius(1.5)
+			default:
+				ui.Image(c, src).Width(10).Height(10).Fit(ui.Contain).Radius(1)
+			}
+		})
+		ui.Text(c, botCapRunes(name, 8)).FontSize(textSize(textInterface, -2)).
+			TextColor(t.TextMuted).SingleLine()
+	})
 }
 
 func (a *App) workbenchChatPage(c *ui.Context) {

@@ -912,6 +912,97 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.botProjects.map(\.botChatID), ["bot-jijm"])
     }
 
+    /// A work chat names the bot that opened it; the tag reads that bot's
+    /// name through the bot chat carrying the same bot id.
+    func testWorkChatResolvesItsBotSource() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "项目经理", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now), preview: "",
+                status: "idle", role: "bot", botID: "jijm"
+            ),
+            ChatSummaryPayload(
+                id: "work", title: "Refine", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now) - 1_000,
+                preview: "正在改测试夹具", status: "running",
+                role: "work", botID: "jijm"
+            ),
+            ChatSummaryPayload(
+                id: "plain", title: "Plain", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now) - 2_000,
+                preview: "自己开的", status: "idle"
+            )
+        ])))
+
+        let work = model.chats.first { $0.id == "work" }
+        XCTAssertEqual(work?.role, "work")
+        XCTAssertEqual(work?.botID, "jijm")
+        XCTAssertEqual(model.botSource(for: work!)?.botName, "项目经理")
+        XCTAssertEqual(model.botSource(for: work!)?.botChatID, "bot-jijm")
+
+        let plain = model.chats.first { $0.id == "plain" }
+        XCTAssertNil(model.botSource(for: plain!))
+
+        let bot = model.chats.first { $0.id == "bot-jijm" }
+        XCTAssertNil(model.botSource(for: bot!), "a bot's own chat needs no source tag")
+    }
+
+    /// The source mark survives a relaunch: the local document keeps the
+    /// work chat's role and bot id before any new host frame arrives.
+    func testWorkChatBotSourceSurvivesRelaunch() async throws {
+        let docs = try openDocs()
+        let first = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        first.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "项目经理", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now), preview: "",
+                status: "idle", role: "bot", botID: "jijm"
+            ),
+            ChatSummaryPayload(
+                id: "work", title: "Refine", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now) - 1_000,
+                preview: "正在改测试夹具", status: "running",
+                role: "work", botID: "jijm"
+            )
+        ])))
+        await first.flushPendingWrites()
+        try docs.close()
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        let work = restored.chats.first { $0.id == "work" }
+        XCTAssertEqual(work?.role, "work")
+        XCTAssertEqual(work?.botID, "jijm")
+        XCTAssertEqual(restored.botSource(for: work!)?.botName, "项目经理")
+    }
+
+    /// A chat with no messages still keeps the row's second line instead of
+    /// collapsing it to a single line.
+    func testChatRowPreviewKeepsItsLineWhenEmpty() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "empty", title: "New", updatedMS: millis(now),
+                preview: "", status: "idle"
+            ),
+            ChatSummaryPayload(
+                id: "full", title: "Full", updatedMS: millis(now),
+                preview: "hello", status: "idle"
+            )
+        ])))
+
+        XCTAssertEqual(model.chats.first { $0.id == "empty" }?.rowPreviewText, "还没有消息")
+        XCTAssertEqual(model.chats.first { $0.id == "full" }?.rowPreviewText, "hello")
+    }
+
     /// A relaunch restores the cached workspace before any chats event. The
     /// persisted role keeps the bot row out of the list, and the Bot tab can
     /// still resolve its conversation from the same cache.

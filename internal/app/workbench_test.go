@@ -44,6 +44,37 @@ func TestWorkbenchShellRendersRailAndChat(t *testing.T) {
 	}
 }
 
+// A work chat the bot opened carries its source on the title line and the
+// latest message on the second line; a chat with no text keeps that line.
+func TestWorkbenchChatRowShowsBotSourceAndPreview(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	iosBot := Bot{
+		ID: "bot-ios", ProjectID: "p1", Name: "iOS Bot",
+		MemoryScope: BotMemoryScopeProject, ProactiveLevel: BotProactiveQuiet, Created: 101,
+	}
+	a.projects[0].Bots = []Bot{iosBot}
+	chat := a.active()
+	chat.meta.Role = ChatRoleWork
+	chat.meta.BotID = iosBot.Key()
+	chat.items = []ChatItem{{ID: "i1", Kind: ChatUser, Text: "正在改测试夹具"}}
+	tt.Frame()
+
+	if !tt.HasText("chat bot tag iOS Bot") {
+		t.Fatalf("work chat is missing its bot source tag: %q", tt.Texts())
+	}
+	if !tt.HasText("正在改测试夹具") {
+		t.Fatalf("work chat row is missing its message preview: %q", tt.Texts())
+	}
+
+	empty := newChatState("empty chat", "")
+	empty.meta.ProjectID = "p1"
+	a.chats = append(a.chats, empty)
+	tt.Frame()
+	if !tt.HasText("还没有消息") {
+		t.Fatalf("a chat with no text collapsed its second line: %q", tt.Texts())
+	}
+}
+
 // The workbench composer keeps the turn's agent, model, effort and permission
 // controls on the Chat page: the inspector shell's meta row is the only place
 // they were drawn, and the new shell removed the inspector.

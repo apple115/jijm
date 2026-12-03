@@ -375,6 +375,7 @@ final class LocalDocs: @unchecked Sendable {
         var hostID: String?
         var correctHostID: String?
         var role: String?
+        var botID: String?
         var updatedAt: Int64?
     }
 
@@ -429,6 +430,7 @@ final class LocalDocs: @unchecked Sendable {
                 effort: nil,
                 mode: nil,
                 role: item.role,
+                botID: item.botID,
                 fallbackToProjectHost: false,
                 createdAt: nil,
                 updatedAt: item.updatedAt,
@@ -572,6 +574,7 @@ final class LocalDocs: @unchecked Sendable {
         effort: String? = nil,
         mode: String? = nil,
         role: String? = nil,
+        botID: String? = nil,
         fallbackToProjectHost: Bool = true,
         createdAt: Int64? = nil,
         updatedAt: Int64? = nil
@@ -581,7 +584,7 @@ final class LocalDocs: @unchecked Sendable {
         try ensureOpen()
         _ = try upsertChatLocked(
             id: id, title: title, projectID: projectID, hostID: hostID,
-            model: model, effort: effort, mode: mode, role: role,
+            model: model, effort: effort, mode: mode, role: role, botID: botID,
             fallbackToProjectHost: fallbackToProjectHost,
             createdAt: createdAt, updatedAt: updatedAt,
             buffered: false
@@ -598,6 +601,7 @@ final class LocalDocs: @unchecked Sendable {
         effort: String?,
         mode: String?,
         role: String?,
+        botID: String?,
         fallbackToProjectHost: Bool,
         createdAt: Int64?,
         updatedAt: Int64?,
@@ -634,6 +638,10 @@ final class LocalDocs: @unchecked Sendable {
                 payload.role = role
                 changed = true
             }
+            if let botID, botID != existing.botId {
+                payload.botId = botID
+                changed = true
+            }
             if let updatedAt, updatedAt != existing.updatedAt {
                 payload.updatedAt = updatedAt
                 changed = true
@@ -657,6 +665,7 @@ final class LocalDocs: @unchecked Sendable {
         payload.effort = effort ?? ""
         payload.mode = mode ?? ""
         payload.role = role
+        payload.botId = botID
         payload.createdAt = created
         payload.updatedAt = updatedAt ?? created
         try appendWorkspaceOp("chat.upsert", payload, buffered: buffered)
