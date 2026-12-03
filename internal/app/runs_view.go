@@ -113,6 +113,12 @@ func (a *App) runActionRow(c *ui.Context, r Run) {
 				a.requestRunRm(r)
 			}
 		})
+
+		if !live {
+			ui.Spacer(c)
+			runActionButton(c, iconTrash, "close worker record", "关闭并移除终端记录", reason, ops == nil || busy,
+				func() { a.requestRunRm(r) })
+		}
 	})
 
 	if a.worker.confirm.runID == r.ID {

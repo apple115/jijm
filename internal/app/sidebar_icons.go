@@ -193,7 +193,7 @@ func sidebarRunStatusIcon(r Run) sidebarIconFrames {
 		return sbWorking
 	case "blocked":
 		return sbBlocked
-	case "done":
+	case "done", "finished":
 		return sbDone
 	case "error", "lost", "removed":
 		return sbError

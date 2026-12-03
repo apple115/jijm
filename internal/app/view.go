@@ -1531,6 +1531,8 @@ func runStatusLabel(status string) string {
 		return "阻塞"
 	case "done":
 		return "已完成"
+	case "finished":
+		return "已结束"
 	case "error":
 		return "错误"
 	case "lost":

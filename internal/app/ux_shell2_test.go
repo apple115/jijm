@@ -242,3 +242,34 @@ func TestUpdateCheckFailureStaysInlineWithRetry(t *testing.T) {
 	}
 	ux2HoverTip(t, tt, "已是最新版本", "当前版本 0.1.0")
 }
+
+func TestRunActionRowOffersCloseForAnEndedWorker(t *testing.T) {
+	a := New("")
+	a.hcWorker = &fakeWorkerAPI{}
+	finished := Run{ID: "r2", Terminal: "t8", Name: "done", State: "finished"}
+
+	tt := ui.NewTester(func(c *ui.Context) { a.runActionRow(c, finished) }, 700, 160)
+	tt.Frame()
+	if _, ok := tt.Find("close worker record"); !ok {
+		t.Fatalf("an ended worker has no close control: %q", tt.Texts())
+	}
+	if err := tt.Click("close worker record"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.worker.confirm != (workerConfirmState{runID: "r2", kind: "rm"}) {
+		t.Fatalf("confirm = %+v, want rm r2", a.worker.confirm)
+	}
+}
+
+func TestRunActionRowHidesCloseWhileTheWorkerRuns(t *testing.T) {
+	a := New("")
+	a.hcWorker = &fakeWorkerAPI{}
+	live := Run{ID: "r1", Terminal: "t7", Name: "fix-auth", State: "live", Status: "working"}
+
+	tt := ui.NewTester(func(c *ui.Context) { a.runActionRow(c, live) }, 700, 160)
+	tt.Frame()
+	if _, ok := tt.Find("close worker record"); ok {
+		t.Fatalf("a running worker offers close: %q", tt.Texts())
+	}
+}

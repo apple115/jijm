@@ -1984,6 +1984,8 @@ func chatRunStateLabel(r Run) string {
 		return "运行中"
 	case "done":
 		return "完成"
+	case "finished":
+		return "已结束"
 	case "error":
 		return "失败"
 	case "lost":
