@@ -113,6 +113,31 @@ func TestWhiteboardTopComposerStaysCentered(t *testing.T) {
 	}
 }
 
+func TestWhiteboardTopLeadKeepsNativeControlsClear(t *testing.T) {
+	cases := []struct {
+		name     string
+		bar      ui.TitleBar
+		wantLead float32
+	}{
+		{"headless", ui.TitleBar{}, 0},
+		{"native", ui.TitleBar{Left: 72}, 64},
+		{"tight", ui.TitleBar{Left: 24}, 16},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := whiteboardTopLead(tc.bar)
+			whiteboardNear(t, "top lead", got, tc.wantLead)
+			if tc.bar == (ui.TitleBar{}) {
+				return
+			}
+			projectX := whiteboardTopInset + got
+			if gap := projectX - tc.bar.Left; math.Abs(float64(gap-whiteboardTopControlGap)) > 0.01 {
+				t.Fatalf("project control gap = %.2f, want %.2f", gap, whiteboardTopControlGap)
+			}
+		})
+	}
+}
+
 func TestWhiteboardWideGitSitsBesideTheGroup(t *testing.T) {
 	var layout whiteboardLayout
 	terminal := whiteboardTool{Kind: whiteboardToolTerminal, Target: "pty-1", Title: "zsh"}

@@ -5,6 +5,7 @@ import "github.com/egoist/mygo/ui"
 const (
 	whiteboardTopBarHeight       float32 = 56
 	whiteboardTopInset           float32 = 20
+	whiteboardTopControlGap      float32 = 12
 	whiteboardTopSideMin         float32 = 150
 	whiteboardComposerMaxWidth   float32 = 580
 	whiteboardComposerHeight     float32 = 38
@@ -65,10 +66,7 @@ func whiteboardTopBar(c *ui.Context, content whiteboardContent) {
 	bar := c.TitleBar()
 	width, _ := c.Size()
 	composerWidth := whiteboardComposerWidth(float32(width))
-	leftLead := float32(0)
-	if bar != (ui.TitleBar{}) {
-		leftLead = max(0, bar.Left+6-whiteboardTopInset)
-	}
+	leftLead := whiteboardTopLead(bar)
 	ui.Row(c).Label("whiteboard top bar").FillWidth().Height(whiteboardTopBarHeight).Shrink(0).
 		Padding(0, whiteboardTopInset).AlignItems(ui.Center).DragWindow().Children(func() {
 		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Children(func() {
@@ -92,6 +90,17 @@ func whiteboardTopBar(c *ui.Context, content whiteboardContent) {
 				}
 			})
 	})
+}
+
+// whiteboardTopLead keeps the live native controls clear of the project
+// control: the leading row already pads by whiteboardTopInset, so the spacer
+// adds whatever the traffic lights' live trailing edge leaves beyond it plus
+// the 12 DIP gap. A headless tester has no native controls and no lead.
+func whiteboardTopLead(bar ui.TitleBar) float32 {
+	if bar == (ui.TitleBar{}) {
+		return 0
+	}
+	return max(0, bar.Left+whiteboardTopControlGap-whiteboardTopInset)
 }
 
 func whiteboardComposerWidth(window float32) float32 {

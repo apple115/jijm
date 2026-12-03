@@ -14,12 +14,11 @@ func openMainWindow(shell *app.App) {
 		Height:    800,
 		MinWidth:  820,
 		MinHeight: 520,
-		// The view draws its own top band under the traffic lights: the
-		// sidebar runs to the window's top edge and one toolbar spans the
-		// chat and inspector columns. Y centers the 14px buttons in the
-		// 42 DIP band (14 + 2*14 = 42).
+		// The whiteboard draws its own 56 DIP top bar to the window's top
+		// edge. X matches the bar's 20 DIP side inset; Y centers the 14 DIP
+		// native buttons in that bar (21 + 14/2 = 28).
 		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: 24, Y: 32},
+		TrafficLightPosition: &mygo.Point{X: 20, Y: 21},
 		Content:              ui.View(shell.View),
 	})
 	// A binary started from a shell is not frontmost on macOS until it
