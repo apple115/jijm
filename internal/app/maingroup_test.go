@@ -104,7 +104,7 @@ func appTestGroupService(t *testing.T, dispatch bool, delivery *appGroupDelivery
 	var seq int
 	var mu sync.Mutex
 	svc, err := maingroup.Open(maingroup.Config{
-		WorkspaceID: "ws", DeviceID: "dev",
+		WorkspaceID: "ws", ProjectID: "p1", DeviceID: "dev",
 		Store: store, Delivery: delivery, Dispatch: dispatch,
 		Async: func(fn func()) { go fn() },
 		Now:   func() time.Time { return time.Unix(1000, 0) },
@@ -141,7 +141,9 @@ func TestMainGroupComposerClearsImmediatelyAndAcceptsASecondBot(t *testing.T) {
 	delivery := newAppGroupDelivery()
 	svc, _ := appTestGroupService(t, true, delivery)
 	a.group.svc = svc
-	a.group.loaded = true
+	a.group.services["p1"] = svc
+	a.group.projectID = "p1"
+	a.group.loaded["p1"] = true
 
 	firstGate := make(chan struct{})
 	delivery.mu.Lock()
@@ -180,6 +182,8 @@ func TestMainGroupReplyProjectsTheChatRowAndLink(t *testing.T) {
 	delivery := newAppGroupDelivery()
 	svc, _ := appTestGroupService(t, false, delivery)
 	a.group.svc = svc
+	a.group.services["p1"] = svc
+	a.group.projectID = "p1"
 	target := maingroup.Target{ProjectID: "p1", BotID: "p1", BotName: "PM"}
 	if _, err := svc.SubmitID("m1", "do the work", &target); err != nil {
 		t.Fatal(err)
@@ -217,10 +221,17 @@ func TestMainGroupFailureCarriesTheCauseAndNoFakeReply(t *testing.T) {
 	delivery := newAppGroupDelivery()
 	svc, _ := appTestGroupService(t, false, delivery)
 	a.group.svc = svc
+	a.group.services["p1"] = svc
+	a.group.projectID = "p1"
 	target := maingroup.Target{ProjectID: "p1", BotID: "p1"}
 	if _, err := svc.SubmitID("m1", "do the work", &target); err != nil {
 		t.Fatal(err)
 	}
+	botChat := newChatState("PM", "p1")
+	botChat.meta.ID = "chat-1"
+	botChat.meta.Role = ChatRoleBot
+	botChat.meta.BotID = "p1"
+	a.chats = []*chatState{botChat}
 	a.projectMainGroupReply("chat-1", "row-1", "m1", maingroup.StateError, "sidecar exited", 1)
 	item, _ := svc.Item("m1")
 	if item.State != maingroup.StateError || item.Error != "sidecar exited" {
@@ -254,7 +265,8 @@ func TestMainGroupMemoryPolicyIsPerBot(t *testing.T) {
 func TestWorkbenchGroupPageShowsFeedAndComposer(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	a.projects[0].Bots = []Bot{{ID: "botA", ProjectID: "p1", Name: "A"}}
-	a.group.loaded = true
+	a.group.projectID = "p1"
+	a.group.loaded["p1"] = true
 	a.group.items = []maingroup.Item{
 		{ID: "m1", Kind: maingroup.ItemKindUser, Text: "把发布说明写一下",
 			Target: maingroup.Target{ProjectID: "p1", BotID: "botA", BotName: "A", ProjectName: "jijm"},
@@ -284,13 +296,14 @@ func TestWorkbenchGroupPageShowsFeedAndComposer(t *testing.T) {
 	}
 }
 
-func TestWorkbenchGroupTargetPickerDisambiguatesProjects(t *testing.T) {
+func TestWorkbenchGroupTargetPickerIsProjectScoped(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	a.projects = []Project{
 		{ID: "p1", Name: "项目一", Bots: []Bot{{ID: "botA", ProjectID: "p1", Name: "同名"}}},
 		{ID: "p2", Name: "项目二", Bots: []Bot{{ID: "botB", ProjectID: "p2", Name: "同名"}}},
 	}
-	a.group.loaded = true
+	a.group.projectID = "p1"
+	a.group.loaded["p1"] = true
 	a.workbenchPage = pageGroup
 	tt.Frame()
 	if err := tt.Click("group target chip"); err != nil {
@@ -300,8 +313,11 @@ func TestWorkbenchGroupTargetPickerDisambiguatesProjects(t *testing.T) {
 	if _, ok := tt.Find("group target picker"); !ok {
 		t.Fatalf("target picker missing: %q", tt.Texts())
 	}
-	if !tt.HasText("同名 · 项目一") || !tt.HasText("同名 · 项目二") {
-		t.Fatalf("same-named bots are not disambiguated: %q", tt.Texts())
+	if !tt.HasText("同名 · 项目一") {
+		t.Fatalf("current project's bot missing: %q", tt.Texts())
+	}
+	if tt.HasText("同名 · 项目二") {
+		t.Fatalf("another project's bot leaked into the picker: %q", tt.Texts())
 	}
 }
 
@@ -320,7 +336,8 @@ func TestMainGroupDeliveryWritesTheBotChatDocument(t *testing.T) {
 		ID: "p1", Name: "P", Path: dir,
 		Bots: []Bot{{ID: "p1", ProjectID: "p1", Name: "PM", MemoryScope: BotMemoryScopeProject}},
 	}}
-	svc := a.mainGroupService()
+	a.selectedProjectID = "p1"
+	svc := a.mainGroupServiceFor("p1")
 	if svc == nil {
 		t.Fatalf("main group service: %s", a.group.err)
 	}

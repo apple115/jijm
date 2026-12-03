@@ -23,8 +23,26 @@ const (
 	MainGroupDeliveryAuthor = "maingroup-delivery"
 )
 
-// MainGroupChatID is the stable feed id of one workspace.
-func MainGroupChatID(workspaceID string) string {
+// MainGroupChatID is the stable feed id of one project in one workspace. The
+// project id is explicit so two projects never share history, even when they
+// use the same Bot name or message id.
+func MainGroupChatID(workspaceID, projectID string) string {
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		workspaceID = "local"
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return ""
+	}
+	return MainGroupChatPrefix + workspaceID + "-" + projectID
+}
+
+// LegacyMainGroupChatID is the one workspace-wide feed written before main
+// groups became project-scoped. It is read-only history: new rows never go
+// here, and a row without a verifiable project is never copied into a project
+// feed.
+func LegacyMainGroupChatID(workspaceID string) string {
 	workspaceID = strings.TrimSpace(workspaceID)
 	if workspaceID == "" {
 		workspaceID = "local"
@@ -49,21 +67,46 @@ type MainGroupRow struct {
 	Fields    map[string]any
 }
 
-// MainGroupChatID returns this workspace's feed id.
-func (s *Service) MainGroupChatID() string {
+// MainGroupChatID returns one project's feed id in this workspace.
+func (s *Service) MainGroupChatID(projectID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return MainGroupChatID(s.workspace.WorkspaceID)
+	return MainGroupChatID(s.workspace.WorkspaceID, projectID)
 }
 
-// MainGroupRows returns the workspace's feed in document order.
-func (s *Service) MainGroupRows() ([]MainGroupRow, error) {
+// LegacyMainGroupChatID returns the pre-project workspace feed id.
+func (s *Service) LegacyMainGroupChatID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return LegacyMainGroupChatID(s.workspace.WorkspaceID)
+}
+
+// MainGroupRows returns one project's feed in document order.
+func (s *Service) MainGroupRows(projectID string) ([]MainGroupRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, ErrClosed
 	}
-	chatID := MainGroupChatID(s.workspace.WorkspaceID)
+	chatID := MainGroupChatID(s.workspace.WorkspaceID, projectID)
+	if chatID == "" {
+		return nil, fmt.Errorf("app: main group project id is required")
+	}
+	return s.mainGroupRowsLocked(chatID)
+}
+
+// MainGroupLegacyRows returns the pre-project workspace feed. It is read-only
+// history used only by the explicit, provenance-checked import.
+func (s *Service) MainGroupLegacyRows() ([]MainGroupRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	return s.mainGroupRowsLocked(LegacyMainGroupChatID(s.workspace.WorkspaceID))
+}
+
+func (s *Service) mainGroupRowsLocked(chatID string) ([]MainGroupRow, error) {
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
 		return nil, err
@@ -109,7 +152,7 @@ func (s *Service) MainGroupRows() ([]MainGroupRow, error) {
 // AppendMainGroupRow records one feed row. A row with an existing id is not
 // appended twice; its fields are merged so a replayed write is a no-op rather
 // than a duplicate message.
-func (s *Service) AppendMainGroupRow(rowID, kind, text string, fields map[string]any) (string, bool, error) {
+func (s *Service) AppendMainGroupRow(projectID, rowID, kind, text string, fields map[string]any) (string, bool, error) {
 	rowID = strings.TrimSpace(rowID)
 	kind = strings.TrimSpace(kind)
 	if kind == "" {
@@ -120,7 +163,11 @@ func (s *Service) AppendMainGroupRow(rowID, kind, text string, fields map[string
 		s.mu.Unlock()
 		return "", false, ErrClosed
 	}
-	chatID := MainGroupChatID(s.workspace.WorkspaceID)
+	chatID := MainGroupChatID(s.workspace.WorkspaceID, projectID)
+	if chatID == "" {
+		s.mu.Unlock()
+		return "", false, fmt.Errorf("app: main group project id is required")
+	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
 		s.mu.Unlock()
@@ -147,7 +194,7 @@ func (s *Service) AppendMainGroupRow(rowID, kind, text string, fields map[string
 }
 
 // UpdateMainGroupRow merges fields into one existing feed row.
-func (s *Service) UpdateMainGroupRow(rowID string, fields map[string]any) error {
+func (s *Service) UpdateMainGroupRow(projectID, rowID string, fields map[string]any) error {
 	rowID = strings.TrimSpace(rowID)
 	if rowID == "" || len(fields) == 0 {
 		return nil
@@ -157,7 +204,11 @@ func (s *Service) UpdateMainGroupRow(rowID string, fields map[string]any) error 
 		s.mu.Unlock()
 		return ErrClosed
 	}
-	chatID := MainGroupChatID(s.workspace.WorkspaceID)
+	chatID := MainGroupChatID(s.workspace.WorkspaceID, projectID)
+	if chatID == "" {
+		s.mu.Unlock()
+		return fmt.Errorf("app: main group project id is required")
+	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
 		s.mu.Unlock()

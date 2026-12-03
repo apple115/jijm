@@ -14,15 +14,16 @@ import (
 // must interpret a feed row identically; the field names below are private to
 // this adapter and never leave the document layer.
 type MainGroupStore struct {
-	svc *localstore.Service
+	svc       *localstore.Service
+	projectID string
 }
 
-func NewMainGroupStore(svc *localstore.Service) *MainGroupStore {
-	return &MainGroupStore{svc: svc}
+func NewMainGroupStore(svc *localstore.Service, projectID string) *MainGroupStore {
+	return &MainGroupStore{svc: svc, projectID: strings.TrimSpace(projectID)}
 }
 
 func (s *MainGroupStore) Load(maingroup.Context) ([]maingroup.Item, error) {
-	rows, err := s.svc.MainGroupRows()
+	rows, err := s.svc.MainGroupRows(s.projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -34,20 +35,29 @@ func (s *MainGroupStore) Load(maingroup.Context) ([]maingroup.Item, error) {
 }
 
 func (s *MainGroupStore) Append(_ maingroup.Context, item maingroup.Item) error {
-	_, _, err := s.svc.AppendMainGroupRow(item.ID, item.Kind, item.Text, MainGroupItemFields(item))
+	_, _, err := s.svc.AppendMainGroupRow(s.projectID, item.ID, item.Kind, item.Text, MainGroupItemFields(item))
 	return err
 }
 
 func (s *MainGroupStore) Update(_ maingroup.Context, item maingroup.Item) error {
-	return s.svc.UpdateMainGroupRow(item.ID, MainGroupItemFields(item))
+	return s.svc.UpdateMainGroupRow(s.projectID, item.ID, MainGroupItemFields(item))
 }
 
-// MainGroupChatID names the feed document the workspace host writes.
-func MainGroupChatID(docs *localstore.Service) string {
+// MainGroupChatID names one project's feed document the workspace host writes.
+func MainGroupChatID(docs *localstore.Service, projectID string) string {
 	if docs == nil {
 		return ""
 	}
-	return docs.MainGroupChatID()
+	return docs.MainGroupChatID(projectID)
+}
+
+// LegacyMainGroupChatID names the pre-project workspace feed. It is read-only
+// history.
+func LegacyMainGroupChatID(docs *localstore.Service) string {
+	if docs == nil {
+		return ""
+	}
+	return docs.LegacyMainGroupChatID()
 }
 
 // MainGroupItemFields is the durable shape of one feed row.
@@ -134,11 +144,13 @@ func MainGroupDeliveryFields(item maingroup.Item, workspace string) map[string]a
 	if strings.TrimSpace(workspace) == "" {
 		workspace = "local"
 	}
+	projectID := strings.TrimSpace(item.Target.ProjectID)
 	return map[string]any{
 		"main_group_message_id": item.ID,
 		"main_group_workspace":  workspace,
+		"main_group_project_id": projectID,
 		"main_group_target":     item.Target,
-		"main_group_source":     "maingroup/" + workspace + "/" + item.ID,
+		"main_group_source":     "maingroup/" + workspace + "/" + projectID + "/" + item.ID,
 	}
 }
 

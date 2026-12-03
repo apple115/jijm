@@ -1,12 +1,12 @@
 // Package maingroup implements the single-host main group: one durable,
-// chronological feed per local workspace where a person can address a message
-// to a project Bot.
+// chronological feed per project in a local workspace where a person can
+// address a message to that project's Bot.
 //
 // The feed is not a chat. It never becomes a model turn by itself; an addressed
 // message is delivered as one durable user item in the Bot's own chat document,
 // where the existing chat executor runs it in order. An unaddressed message
-// stays in the feed. Delivery, memory writes and replies are recorded per
-// message, so a failure is visible and retryable with the original id.
+// stays in the project feed. Delivery, memory writes and replies are recorded
+// per message, so a failure is visible and retryable with the original id.
 package maingroup
 
 import (
@@ -58,6 +58,11 @@ var (
 	// ErrIDConflict means a stable message id was reused with a different
 	// sender, body or destination. The original row is never reinterpreted.
 	ErrIDConflict = errors.New("main group: message id was reused with a different payload")
+	// ErrProjectRequired means a feed or operation did not name its project.
+	ErrProjectRequired = errors.New("main group: project id is required")
+	// ErrForeignTarget means an addressed message names a Bot outside this
+	// project feed.
+	ErrForeignTarget = errors.New("main group: target belongs to another project")
 )
 
 // Target is the stable identity captured when a Bot is selected. Names are a

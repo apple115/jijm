@@ -563,6 +563,7 @@ func New(hcPath string) *App {
 
 	a.mobileHost = newMobileHost(a)
 	a.guiClient = guiClientMode()
+	a.group = newMainGroupUIState()
 	return a
 }
 

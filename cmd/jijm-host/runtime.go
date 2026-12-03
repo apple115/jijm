@@ -19,7 +19,6 @@ import (
 	"jijm/internal/hc"
 	"jijm/internal/host"
 	"jijm/internal/localstore"
-	"jijm/internal/maingroup"
 	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 	"jijm/internal/schedule"
@@ -54,7 +53,7 @@ type hostRuntime struct {
 	local             *mobilehost.Host
 	localEndpointPath string
 	bot               *mobilehost.BotRuntime
-	group             *maingroup.Service
+	group             *hostMainGroups
 	workflows         *workflow.Service
 	schedules         *schedule.Store
 	peers             *mobilehost.PairedHostManager
@@ -171,7 +170,8 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		if err := r.bot.Start(); err != nil {
 			r.notice("Bot 运行时启动失败："+err.Error(), true)
 		}
-		r.mainGroupDocumentsChanged("")
+		r.group.sync()
+		r.mainGroupReconcile()
 		r.startHC()
 	}
 	if ctx.Err() == nil {

@@ -10,23 +10,18 @@ import (
 	"jijm/internal/memory"
 )
 
-// ensureMainGroupLoaded opens the feed on first use. The page is a normal
-// workbench page; nothing here starts a model turn. A GUI client reads the
-// host's snapshot; an in-process runtime reads its own document.
+// ensureMainGroupLoaded switches to the selected project's feed and loads it.
+// The page is a normal workbench page; nothing here starts a model turn.
 func (a *App) ensureMainGroupLoaded() {
+	a.syncMainGroupProject()
 	if a.guiClient {
 		a.ensureMainGroupRemote()
 		return
 	}
-	if a.group.loaded {
+	if a.group.svc == nil {
 		return
 	}
-	svc := a.mainGroupService()
-	if svc == nil {
-		return
-	}
-	a.group.items = svc.Items()
-	a.group.loaded = true
+	a.group.items = a.group.svc.Items()
 	a.pumpMainGroup()
 }
 
@@ -39,6 +34,16 @@ func (a *App) workbenchGroupPage(c *ui.Context) {
 	})
 }
 
+func (a *App) mainGroupProjectName() string {
+	if project, ok := a.selectedProject(); ok && strings.TrimSpace(project.Name) != "" {
+		return project.Name
+	}
+	if id := a.group.projectID; id != "" {
+		return id
+	}
+	return "未选择项目"
+}
+
 func (a *App) mainGroupHeader(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Label("main group header").Height(52).Shrink(0).FillWidth().
@@ -48,9 +53,12 @@ func (a *App) mainGroupHeader(c *ui.Context) {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			ui.Text(c, "主群组").FontSize(textSize(textInterface, 1)).FontWeight(600).
 				TextColor(t.Text).SingleLine()
-			subtitle := "本机工作区 · " + strconv.Itoa(len(a.group.items)) + " 条消息"
-			if a.guiClient && a.group.hostDown {
-				subtitle = "本机 host 未连接 · " + strconv.Itoa(len(a.group.items)) + " 条消息"
+			projectName := a.mainGroupProjectName()
+			subtitle := projectName + " · " + strconv.Itoa(len(a.group.items)) + " 条消息"
+			if a.group.projectID == "" {
+				subtitle = "先选择项目"
+			} else if a.guiClient && a.group.hostDown[a.group.projectID] {
+				subtitle = projectName + " · 本机 host 未连接"
 			}
 			ui.Text(c, subtitle).
 				FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
@@ -478,32 +486,33 @@ type mainGroupTargetChoice struct {
 	bot    Bot
 }
 
-// mainGroupTargets lists every Bot across the workspace's projects. The
-// project name is part of the choice, so two Bots named the same are still
-// distinguishable before the stable ids are captured.
+// mainGroupTargets lists the current project's Bots. A project group never
+// offers another project's Bot, even when the display names collide.
 func (a *App) mainGroupTargets() []mainGroupTargetChoice {
 	var out []mainGroupTargetChoice
-	for _, project := range a.projects {
-		projectID := strings.TrimSpace(project.ID)
-		if projectID == "" {
+	projectID := strings.TrimSpace(a.group.projectID)
+	if projectID == "" {
+		return out
+	}
+	project, ok := a.projectByID(projectID)
+	if !ok {
+		return out
+	}
+	for _, bot := range ProjectBots(project) {
+		key := bot.Key()
+		if key == "" {
 			continue
 		}
-		for _, bot := range ProjectBots(project) {
-			key := bot.Key()
-			if key == "" {
-				continue
-			}
-			out = append(out, mainGroupTargetChoice{
-				bot: bot,
-				target: maingroup.Target{
-					ProjectID:   projectID,
-					BotID:       key,
-					BotName:     firstNonEmpty(bot.Name, BotDefaultName),
-					ProjectName: project.Name,
-					HostID:      strings.TrimSpace(project.HostID),
-				},
-			})
-		}
+		out = append(out, mainGroupTargetChoice{
+			bot: bot,
+			target: maingroup.Target{
+				ProjectID:   projectID,
+				BotID:       key,
+				BotName:     firstNonEmpty(bot.Name, BotDefaultName),
+				ProjectName: project.Name,
+				HostID:      strings.TrimSpace(project.HostID),
+			},
+		})
 	}
 	return out
 }

@@ -6,107 +6,244 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"jijm/internal/core"
 	"jijm/internal/core/bottools"
+	"jijm/internal/localstore"
 	"jijm/internal/maingroup"
 	"jijm/internal/memory"
 	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 )
 
-// startMainGroup opens the one authoritative group feed of this workspace.
-// The headless host dispatches: it writes each addressed message into the
-// target Bot's chat document, where the existing executor runs it in order.
-// The desktop GUI and iPhones read and write this same feed over RPC; the GUI
-// keeps its own replica only for the chat documents the host already syncs.
+// hostMainGroups owns one authoritative feed per project. A Bot, a message id
+// and a memory barrier are meaningful only inside one project, so the host
+// never keeps a workspace-wide group service.
+type hostMainGroups struct {
+	r      *hostRuntime
+	mu     sync.Mutex
+	groups map[string]*maingroup.Service
+}
+
+// startMainGroup installs the project-keyed owner before any server can accept
+// a phone or GUI request. Feeds themselves open lazily with their project.
 func (r *hostRuntime) startMainGroup() {
-	if r.docs == nil {
-		return
+	r.group = &hostMainGroups{r: r, groups: make(map[string]*maingroup.Service)}
+}
+
+// forProject returns the project's feed, opening it once. A project that this
+// host does not own is unknown here, including a plain unaddressed message.
+func (g *hostMainGroups) forProject(projectID string) (*maingroup.Service, error) {
+	if g == nil || g.r == nil || g.r.docs == nil {
+		return nil, remote.ErrNotReady
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, maingroup.ErrProjectRequired
+	}
+	if _, ok := g.r.bot.LocalProject(projectID); !ok {
+		return nil, remote.ErrUnknownProject
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if svc := g.groups[projectID]; svc != nil {
+		return svc, nil
 	}
 	svc, err := maingroup.Open(maingroup.Config{
-		WorkspaceID: r.docs.WorkspaceID(),
-		DeviceID:    r.docs.DeviceID(),
-		Store:       mobilehost.NewMainGroupStore(r.docs),
-		Delivery:    hostMainGroupDelivery{r: r},
-		Memory:      hostMainGroupMemory{r: r},
+		WorkspaceID: g.r.docs.WorkspaceID(),
+		ProjectID:   projectID,
+		DeviceID:    g.r.docs.DeviceID(),
+		Store:       mobilehost.NewMainGroupStore(g.r.docs, projectID),
+		Delivery:    hostMainGroupDelivery{r: g.r},
+		Memory:      hostMainGroupMemory{r: g.r},
 		Dispatch:    true,
-		OnChange:    r.mainGroupChanged,
+		OnChange:    g.r.mainGroupChanged,
 		OnError: func(err error) {
-			r.notice("主群组状态保存失败："+err.Error(), true)
+			g.r.notice("主群组状态保存失败："+err.Error(), true)
 		},
 	})
 	if err != nil {
-		r.notice("主群组打开失败："+err.Error(), true)
-		return
+		return nil, err
 	}
-	r.group = svc
+	g.groups[projectID] = svc
+	g.importLegacy(projectID, svc)
+	svc.Pump()
+	return svc, nil
 }
 
+func (g *hostMainGroups) existing(projectID string) (*maingroup.Service, bool) {
+	if g == nil {
+		return nil, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	svc := g.groups[strings.TrimSpace(projectID)]
+	return svc, svc != nil
+}
+
+func (g *hostMainGroups) all() []*maingroup.Service {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]*maingroup.Service, 0, len(g.groups))
+	for _, svc := range g.groups {
+		out = append(out, svc)
+	}
+	return out
+}
+
+// sync opens every local project's feed, applies any legacy provenance-checked
+// rows, then offers recovered work to each project's own queue. Two projects
+// keep independent queues and memory barriers.
+func (g *hostMainGroups) sync() {
+	if g == nil || g.r == nil || g.r.docs == nil {
+		return
+	}
+	for _, project := range g.r.docs.ProjectList() {
+		projectID := strings.TrimSpace(project.ID)
+		if projectID == "" {
+			continue
+		}
+		if _, ok := g.r.bot.LocalProject(projectID); !ok {
+			continue
+		}
+		svc, err := g.forProject(projectID)
+		if err != nil {
+			continue
+		}
+		g.importLegacy(projectID, svc)
+		_ = svc.Reload(context.Background())
+		svc.Pump()
+	}
+}
+
+// importLegacy copies only rows whose project is verifiable: an addressed row
+// naming this project, then a reply whose imported parent is already here.
+// Unexplained rows stay in the legacy document for recovery.
+func (g *hostMainGroups) importLegacy(projectID string, svc *maingroup.Service) {
+	if g.r == nil || g.r.docs == nil {
+		return
+	}
+	rows, err := g.r.docs.MainGroupLegacyRows()
+	if err != nil {
+		return
+	}
+	items := make([]maingroup.Item, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, mobilehost.MainGroupItemFromRow(row))
+	}
+	var replies []maingroup.Item
+	for _, item := range items {
+		if item.Target.Valid() {
+			if strings.TrimSpace(item.Target.ProjectID) != projectID {
+				continue
+			}
+			if hostID := strings.TrimSpace(item.Target.HostID); hostID != "" && hostID != g.r.docs.DeviceID() {
+				continue
+			}
+			if !g.legacySourceLocal(item) {
+				continue
+			}
+			_, _ = svc.Import(item)
+			continue
+		}
+		if strings.TrimSpace(item.ReplyTo) != "" && g.legacySourceLocal(item) {
+			replies = append(replies, item)
+		}
+	}
+	for _, reply := range replies {
+		_, _ = svc.Import(reply)
+	}
+}
+
+// legacySourceLocal keeps a legacy row whose source chat belongs to another
+// host out of this host's project feed.
+func (g *hostMainGroups) legacySourceLocal(item maingroup.Item) bool {
+	chatID := strings.TrimSpace(item.ChatID)
+	if chatID == "" || g.r == nil || g.r.docs == nil {
+		return true
+	}
+	meta, ok := g.r.docs.ChatMeta(chatID)
+	if !ok {
+		return true
+	}
+	hostID := strings.TrimSpace(meta.HostID)
+	return hostID == "" || hostID == g.r.docs.DeviceID()
+}
+
+// mainGroupChanged wakes the host projection without reading loop-owned
+// state from the service's queue goroutine.
 func (r *hostRuntime) mainGroupChanged() {
-	// The service mutates from its own queue goroutine; the host projection is
-	// loop-owned, so hand the publish wake over rather than reading it here.
 	r.post(r.mobileChanged)
 }
 
-// mainGroupDocumentsChanged reloads the feed when another replica (or this
-// host's own store adapter) wrote it, then offers recovered rows to the
-// delivery queue. It runs on the host loop.
+// mainGroupDocumentsChanged reloads project feeds when their own documents
+// changed. Bot chat writes are handled by the executor settle callback.
 func (r *hostRuntime) mainGroupDocumentsChanged(docID string) {
-	if r.group == nil || r.docs == nil {
+	if r.group == nil {
 		return
 	}
-	if docID != "" && docID != "chat-"+r.docs.MainGroupChatID() {
+	if docID == "" {
+		r.group.sync()
+		r.mainGroupReconcile()
 		return
 	}
-	_ = r.group.Reload(context.Background())
-	r.mainGroupReconcile()
-	r.group.Pump()
+	if !localstore.IsMainGroupChatID(strings.TrimPrefix(docID, "chat-")) {
+		return
+	}
+	for _, svc := range r.group.all() {
+		_ = svc.Reload(context.Background())
+		svc.Pump()
+	}
 }
 
 // mainGroupReconcile mirrors durable executor state onto rows left queued or
-// running by a previous host process. The turn-settled callback covers live
-// turns; this pass covers a restart and a document applied from another
-// replica.
+// running by a previous host process. Each row is projected only into the
+// feed of its own project.
 func (r *hostRuntime) mainGroupReconcile() {
 	if r.group == nil || r.docs == nil {
 		return
 	}
-	for _, item := range r.group.Items() {
-		if !item.Target.Valid() || item.ChatID == "" || item.RowID == "" {
-			continue
-		}
-		if item.State != maingroup.StateQueued && item.State != maingroup.StateRunning &&
-			item.State != maingroup.StateDelivering && item.State != maingroup.StatePending {
-			continue
-		}
-		state, found, err := r.docs.ChatItemExec(item.ChatID, item.RowID)
-		if err != nil {
-			continue
-		}
-		if !found {
-			_ = r.group.MarkState(item.ID, maingroup.StateError, "投递条目已不存在", item.Attempt)
-			continue
-		}
-		switch state {
-		case "", "queued", "waiting_blob":
-			_ = r.group.MarkState(item.ID, maingroup.StateQueued, "", item.Attempt)
-		case "running":
-			_ = r.group.MarkState(item.ID, maingroup.StateRunning, "", item.Attempt)
-		case "done":
-			r.mainGroupProjectReply(item.ChatID, item.RowID, item.ID, item.Attempt)
-		case "error":
-			_ = r.group.MarkState(item.ID, maingroup.StateError, "Bot 执行失败", item.Attempt)
-		case "interrupted":
-			_ = r.group.MarkState(item.ID, maingroup.StateInterrupted, "执行被中断，可重试", item.Attempt)
+	for _, svc := range r.group.all() {
+		for _, item := range svc.Items() {
+			if !item.Target.Valid() || item.Target.ProjectID != svc.ProjectID() ||
+				item.ChatID == "" || item.RowID == "" {
+				continue
+			}
+			if item.State != maingroup.StateQueued && item.State != maingroup.StateRunning &&
+				item.State != maingroup.StateDelivering && item.State != maingroup.StatePending {
+				continue
+			}
+			state, found, err := r.docs.ChatItemExec(item.ChatID, item.RowID)
+			if err != nil {
+				continue
+			}
+			if !found {
+				_ = svc.MarkState(item.ID, maingroup.StateError, "投递条目已不存在", item.Attempt)
+				continue
+			}
+			switch state {
+			case "", "queued", "waiting_blob":
+				_ = svc.MarkState(item.ID, maingroup.StateQueued, "", item.Attempt)
+			case "running":
+				_ = svc.MarkState(item.ID, maingroup.StateRunning, "", item.Attempt)
+			case "done":
+				r.mainGroupProjectReply(item.Target.ProjectID, item.ChatID, item.RowID, item.ID, item.Attempt)
+			case "error":
+				_ = svc.MarkState(item.ID, maingroup.StateError, "Bot 执行失败", item.Attempt)
+			case "interrupted":
+				_ = svc.MarkState(item.ID, maingroup.StateInterrupted, "执行被中断，可重试", item.Attempt)
+			}
 		}
 	}
 }
 
-// mainGroupExecState is the real executor's settle callback. It mirrors the
-// state of a delivered group row and projects the assistant reply exactly
-// once when the turn is done.
+// mainGroupExecState is the real executor's settle callback. It finds the
+// delivered row's project from the chat, never from a global current project.
 func (r *hostRuntime) mainGroupExecState(chatID, itemID, state string, attempt int, errText string) {
 	if r.group == nil || r.docs == nil || itemID == "" {
 		return
@@ -115,30 +252,45 @@ func (r *hostRuntime) mainGroupExecState(chatID, itemID, state string, attempt i
 	if err != nil || !found {
 		return
 	}
-	messageID, _ := fields["main_group_message_id"].(string)
-	messageID = strings.TrimSpace(messageID)
+	messageID := strings.TrimSpace(mobilehost.MainGroupMessageIDFromFields(fields))
 	if messageID == "" {
+		return
+	}
+	meta, ok := r.docs.ChatMeta(chatID)
+	if !ok {
+		return
+	}
+	projectID := strings.TrimSpace(meta.ProjectID)
+	svc, ok := r.group.existing(projectID)
+	if !ok {
+		return
+	}
+	item, ok := svc.Item(messageID)
+	if !ok || item.Target.ProjectID != projectID {
 		return
 	}
 	switch state {
 	case "queued", "waiting_blob":
-		_ = r.group.MarkState(messageID, maingroup.StateQueued, "", attempt)
+		_ = svc.MarkState(messageID, maingroup.StateQueued, "", attempt)
 	case "running":
-		_ = r.group.MarkState(messageID, maingroup.StateRunning, "", attempt)
+		_ = svc.MarkState(messageID, maingroup.StateRunning, "", attempt)
 	case "done":
-		r.mainGroupProjectReply(chatID, itemID, messageID, attempt)
+		r.mainGroupProjectReply(projectID, chatID, itemID, messageID, attempt)
 	case "error":
-		_ = r.group.MarkState(messageID, maingroup.StateError, errText, attempt)
+		_ = svc.MarkState(messageID, maingroup.StateError, errText, attempt)
 	case "interrupted":
-		_ = r.group.MarkState(messageID, maingroup.StateInterrupted, errText, attempt)
+		_ = svc.MarkState(messageID, maingroup.StateInterrupted, errText, attempt)
 	}
 }
 
 // mainGroupProjectReply copies the assistant rows of one settled turn into the
-// feed under a stable reply id. A replay returns the existing row, so a
-// duplicate settle callback cannot create a second acceptance message.
-func (r *hostRuntime) mainGroupProjectReply(chatID, rowID, messageID string, attempt int) {
+// feed belonging to the chat's project under a stable reply id.
+func (r *hostRuntime) mainGroupProjectReply(projectID, chatID, rowID, messageID string, attempt int) {
 	if r.group == nil || r.docs == nil {
+		return
+	}
+	svc, ok := r.group.existing(projectID)
+	if !ok {
 		return
 	}
 	items, err := r.docs.LoadChatItems(chatID)
@@ -162,14 +314,14 @@ func (r *hostRuntime) mainGroupProjectReply(chatID, rowID, messageID string, att
 		}
 	}
 	if len(parts) == 0 {
-		_ = r.group.MarkState(messageID, maingroup.StateDone, "", attempt)
+		_ = svc.MarkState(messageID, maingroup.StateDone, "", attempt)
 		return
 	}
 	title := ""
 	if meta, ok := r.docs.ChatMeta(chatID); ok {
 		title = meta.Title
 	}
-	if _, err := r.group.AttachReply(maingroup.Item{
+	if _, err := svc.AttachReply(maingroup.Item{
 		ID:        "reply-" + messageID,
 		Text:      strings.Join(parts, "\n\n"),
 		Time:      time.Now(),
@@ -183,24 +335,36 @@ func (r *hostRuntime) mainGroupProjectReply(chatID, rowID, messageID string, att
 }
 
 // mainGroupWorkChat links a work chat the Bot opened while answering a group
-// message. The association is the acceptance evidence the desktop opens.
+// message in the same project.
 func (r *hostRuntime) mainGroupWorkChat(botChatID, workChatID, title string) {
-	if r.group == nil {
+	if r.group == nil || r.docs == nil {
 		return
 	}
-	messageID := r.mainGroupActiveMessage(botChatID)
+	meta, ok := r.docs.ChatMeta(botChatID)
+	if !ok {
+		return
+	}
+	projectID := strings.TrimSpace(meta.ProjectID)
+	svc, ok := r.group.existing(projectID)
+	if !ok {
+		return
+	}
+	messageID := r.mainGroupActiveMessage(projectID, botChatID)
 	if messageID == "" {
 		return
 	}
-	_ = r.group.AddAssociation(messageID, maingroup.Association{
+	_ = svc.AddAssociation(messageID, maingroup.Association{
 		ChatID: workChatID, Title: title, Kind: "work",
 	})
 }
 
 // mainGroupActiveMessage names the group row whose delivered turn is running
-// in botChatID. The document row is authoritative; the feed is the fallback
-// when the exec record is already gone.
-func (r *hostRuntime) mainGroupActiveMessage(botChatID string) string {
+// in botChatID, scoped to that chat's project.
+func (r *hostRuntime) mainGroupActiveMessage(projectID, botChatID string) string {
+	svc, ok := r.group.existing(projectID)
+	if !ok {
+		return ""
+	}
 	if r.docs != nil {
 		if items, err := r.docs.LoadChatItems(botChatID); err == nil {
 			for i := len(items) - 1; i >= 0; i-- {
@@ -208,20 +372,19 @@ func (r *hostRuntime) mainGroupActiveMessage(botChatID string) string {
 					continue
 				}
 				if fields, found, err := r.docs.ChatItemFields(botChatID, items[i].DocID); err == nil && found {
-					if id, _ := fields["main_group_message_id"].(string); strings.TrimSpace(id) != "" {
-						return strings.TrimSpace(id)
+					if id := strings.TrimSpace(mobilehost.MainGroupMessageIDFromFields(fields)); id != "" {
+						if item, ok := svc.Item(id); ok && item.Target.ProjectID == projectID {
+							return id
+						}
 					}
 				}
 			}
 		}
 	}
-	if r.group == nil {
-		return ""
-	}
-	feed := r.group.Items()
+	feed := svc.Items()
 	for i := len(feed) - 1; i >= 0; i-- {
 		item := feed[i]
-		if item.ChatID != botChatID {
+		if item.ChatID != botChatID || item.Target.ProjectID != projectID {
 			continue
 		}
 		if item.State == maingroup.StateRunning || item.State == maingroup.StateQueued ||
@@ -275,18 +438,24 @@ func (r *hostRuntime) mainGroupDeliver(item maingroup.Item, retry bool, ctx main
 }
 
 // mainGroupDeliverNow writes the addressed prompt as one durable user row in
-// the Bot's own chat. The synthetic author is what the existing executor
-// claims; the stable row id makes a replay find the first write.
+// the Bot chat that belongs to the message's project.
 func (r *hostRuntime) mainGroupDeliverNow(item maingroup.Item, retry bool) (maingroup.Delivery, error) {
 	if r.docs == nil || r.bot == nil {
 		return maingroup.Delivery{}, fmt.Errorf("host 尚未就绪")
 	}
-	if _, ok := r.bot.LocalProject(item.Target.ProjectID); !ok {
-		return maingroup.Delivery{}, fmt.Errorf("项目 %q 不存在或不属于本机", item.Target.ProjectID)
+	projectID := strings.TrimSpace(item.Target.ProjectID)
+	if projectID == "" {
+		return maingroup.Delivery{}, maingroup.ErrProjectRequired
 	}
-	chat, _, err := r.bot.EnsureBotChat(item.Target.ProjectID, item.Target.BotID)
+	if _, ok := r.bot.LocalProject(projectID); !ok {
+		return maingroup.Delivery{}, fmt.Errorf("项目 %q 不存在或不属于本机", projectID)
+	}
+	chat, _, err := r.bot.EnsureBotChat(projectID, item.Target.BotID)
 	if err != nil {
 		return maingroup.Delivery{}, err
+	}
+	if strings.TrimSpace(chat.ProjectID) != projectID {
+		return maingroup.Delivery{}, maingroup.ErrForeignTarget
 	}
 	rowID := "mg-" + item.ID
 	if retry || strings.TrimSpace(item.ChatID) != "" {
@@ -329,11 +498,15 @@ func (m hostMainGroupMemory) Remember(_ maingroup.Context, item maingroup.Item, 
 	if m.r.bot == nil || m.r.docs == nil {
 		return "", fmt.Errorf("host 尚未就绪")
 	}
-	project, ok := m.r.bot.LocalProject(item.Target.ProjectID)
-	if !ok {
-		return "", fmt.Errorf("项目 %q 不存在或不属于本机", item.Target.ProjectID)
+	projectID := strings.TrimSpace(item.Target.ProjectID)
+	if projectID == "" {
+		return "", maingroup.ErrProjectRequired
 	}
-	bot, err := m.r.bot.BotRecord(item.Target.ProjectID, item.Target.BotID)
+	project, ok := m.r.bot.LocalProject(projectID)
+	if !ok {
+		return "", fmt.Errorf("项目 %q 不存在或不属于本机", projectID)
+	}
+	bot, err := m.r.bot.BotRecord(projectID, item.Target.BotID)
 	if err != nil {
 		return "", err
 	}
@@ -344,7 +517,11 @@ func (m hostMainGroupMemory) Remember(_ maingroup.Context, item maingroup.Item, 
 	if !bottools.MayWriteMemoryScope(bot.MemoryScope, parsed) {
 		return "", fmt.Errorf("该 Bot 不能写入 %s 记忆", parsed)
 	}
-	source := "maingroup/" + strings.TrimSpace(m.r.docs.WorkspaceID()) + "/" + item.ID
+	workspace := strings.TrimSpace(m.r.docs.WorkspaceID())
+	if workspace == "" {
+		workspace = "local"
+	}
+	source := "maingroup/" + workspace + "/" + projectID + "/" + item.ID
 	root, err := core.BotMemoryRoot()
 	if err != nil {
 		return "", err
@@ -384,8 +561,13 @@ func (r *hostRuntime) MainGroupSnapshot(params remote.MainGroupSnapshotParams) (
 	if r.group == nil {
 		return result, remote.ErrNotReady
 	}
-	result.WorkspaceID = r.group.WorkspaceID()
-	items := r.group.Items()
+	svc, err := r.group.forProject(params.ProjectID)
+	if err != nil {
+		return result, err
+	}
+	result.WorkspaceID = svc.WorkspaceID()
+	result.ProjectID = svc.ProjectID()
+	items := svc.Items()
 	byID := make(map[string]maingroup.Item, len(items))
 	for _, item := range items {
 		byID[item.ID] = item
@@ -413,7 +595,7 @@ func (r *hostRuntime) MainGroupSnapshot(params remote.MainGroupSnapshotParams) (
 	if result.Truncated && len(result.Entries) > 0 {
 		result.OldestCreatedMS = result.Entries[0].CreatedMS
 	}
-	result.Members = r.mainGroupMembers()
+	result.Members = r.mainGroupMembers(svc.ProjectID())
 	return result, nil
 }
 
@@ -457,36 +639,28 @@ func mainGroupEntry(item maingroup.Item, byID map[string]maingroup.Item) remote.
 	return entry
 }
 
-func (r *hostRuntime) mainGroupMembers() []remote.MainGroupMember {
+func (r *hostRuntime) mainGroupMembers(projectID string) []remote.MainGroupMember {
 	if r.docs == nil {
 		return []remote.MainGroupMember{}
 	}
 	out := []remote.MainGroupMember{}
-	for _, project := range r.docs.ProjectList() {
-		projectID := strings.TrimSpace(project.ID)
-		if projectID == "" {
+	project, ok := r.bot.LocalProject(projectID)
+	if !ok {
+		return out
+	}
+	for _, bot := range core.ProjectBots(project) {
+		key := strings.TrimSpace(bot.Key())
+		if key == "" {
 			continue
 		}
-		if _, ok := r.hostProject(projectID); !ok {
-			continue
-		}
-		for _, bot := range core.ProjectBots(project) {
-			key := strings.TrimSpace(bot.Key())
-			if key == "" {
-				continue
-			}
-			out = append(out, remote.MainGroupMember{
-				ProjectID:   projectID,
-				ProjectName: project.Name,
-				BotID:       key,
-				Name:        firstNonEmpty(bot.Name, core.BotDefaultName),
-			})
-		}
+		out = append(out, remote.MainGroupMember{
+			ProjectID:   projectID,
+			ProjectName: project.Name,
+			BotID:       key,
+			Name:        firstNonEmpty(bot.Name, core.BotDefaultName),
+		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].ProjectName != out[j].ProjectName {
-			return out[i].ProjectName < out[j].ProjectName
-		}
 		if out[i].Name != out[j].Name {
 			return out[i].Name < out[j].Name
 		}
@@ -499,45 +673,56 @@ func (r *hostRuntime) MainGroupSend(deviceID string, params remote.MainGroupSend
 	if r.group == nil {
 		return remote.MainGroupSendResult{}, remote.ErrNotReady
 	}
+	projectID := strings.TrimSpace(params.ProjectID)
+	if projectID == "" {
+		return mainGroupRefusal("bad_request", "project_id required"), nil
+	}
+	if _, ok := r.bot.LocalProject(projectID); !ok {
+		return mainGroupRefusal("unknown_project", "项目不存在或不属于本机"), nil
+	}
 	text := strings.TrimSpace(params.Text)
 	if text == "" {
 		return mainGroupRefusal("bad_request", "消息内容为空"), nil
 	}
-	projectID := strings.TrimSpace(params.ProjectID)
+	svc, err := r.group.forProject(projectID)
+	if err != nil {
+		return mainGroupRefusal("unknown_project", err.Error()), nil
+	}
 	botID := strings.TrimSpace(params.BotID)
 	var target *maingroup.Target
-	if projectID != "" {
+	if botID != "" {
 		target = &maingroup.Target{ProjectID: projectID, BotID: botID}
 		// A retry must resolve the captured ids, not today's names. Only a
-		// first submission needs a live project and Bot record.
-		if existing, ok := r.group.Item(params.ID); !ok || !existing.Target.Valid() {
-			project, ok := r.bot.LocalProject(projectID)
-			if !ok {
-				return mainGroupRefusal("unknown_project", "项目不存在或不属于本机"), nil
-			}
+		// first submission needs a live Bot record.
+		if existing, ok := svc.Item(params.ID); !ok || !existing.Target.Valid() {
 			bot, err := r.bot.BotRecord(projectID, botID)
 			if err != nil {
 				return mainGroupRefusal("unknown_bot", "Bot 不存在或已删除"), nil
 			}
 			target.BotID = bot.Key()
 			target.BotName = bot.Name
-			target.ProjectName = project.Name
-			target.HostID = project.HostID
+			if project, ok := r.bot.LocalProject(projectID); ok {
+				target.ProjectName = project.Name
+				target.HostID = project.HostID
+			}
 		}
 	}
-	item, err := r.group.SubmitIDFrom(deviceID, params.ID, text, target)
+	item, err := svc.SubmitIDFrom(deviceID, params.ID, text, target)
 	if err != nil {
 		code := "rejected"
-		if errors.Is(err, maingroup.ErrIDConflict) {
+		switch {
+		case errors.Is(err, maingroup.ErrIDConflict):
 			code = "conflict"
+		case errors.Is(err, maingroup.ErrForeignTarget):
+			code = "unknown_project"
+		case errors.Is(err, maingroup.ErrProjectRequired):
+			code = "bad_request"
 		}
 		return mainGroupRefusal(code, err.Error()), nil
 	}
-	// An exact replay of a failed row is the retry path. It reuses the
-	// original id, body and target; nothing new is appended.
 	if item.State == maingroup.StateError || item.State == maingroup.StateInterrupted ||
 		item.MemoryState == maingroup.MemoryFailed {
-		if _, err := r.group.Retry(item.ID); err != nil && !errors.Is(err, maingroup.ErrNotRetryable) {
+		if _, err := svc.Retry(item.ID); err != nil && !errors.Is(err, maingroup.ErrNotRetryable) {
 			return mainGroupRefusal("not_retryable", err.Error()), nil
 		}
 	}
@@ -548,9 +733,28 @@ func (r *hostRuntime) MainGroupRemember(deviceID string, params remote.MainGroup
 	if r.group == nil {
 		return remote.MainGroupRememberResult{}, remote.ErrNotReady
 	}
-	item, ok := r.group.Item(params.ID)
+	projectID := strings.TrimSpace(params.ProjectID)
+	if projectID == "" {
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "bad_request", Message: "project_id required"},
+		}, nil
+	}
+	svc, err := r.group.forProject(projectID)
+	if err != nil {
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "unknown_project", Message: err.Error()},
+		}, nil
+	}
+	item, ok := svc.Item(params.ID)
 	if !ok {
-		return remote.MainGroupRememberResult{}, maingroup.ErrMessageMissing
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "unknown_message", Message: "这条消息不在该项目主群组中"},
+		}, nil
+	}
+	if item.Target.ProjectID != projectID {
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "unknown_project", Message: "这条消息属于另一个项目"},
+		}, nil
 	}
 	if sender := strings.TrimSpace(item.Sender); sender != "" && sender != strings.TrimSpace(deviceID) {
 		return remote.MainGroupRememberResult{
@@ -562,13 +766,7 @@ func (r *hostRuntime) MainGroupRemember(deviceID string, params remote.MainGroup
 			Error: &remote.MainGroupSendError{Code: "no_target", Message: "这条消息没有 Bot 目标"},
 		}, nil
 	}
-	project, ok := r.bot.LocalProject(item.Target.ProjectID)
-	if !ok {
-		return remote.MainGroupRememberResult{
-			Error: &remote.MainGroupSendError{Code: "unknown_project", Message: "项目不存在或不属于本机"},
-		}, nil
-	}
-	bot, err := r.bot.BotRecord(item.Target.ProjectID, item.Target.BotID)
+	bot, err := r.bot.BotRecord(projectID, item.Target.BotID)
 	if err != nil {
 		return remote.MainGroupRememberResult{
 			Error: &remote.MainGroupSendError{Code: "unknown_bot", Message: "Bot 不存在或已删除"},
@@ -585,12 +783,11 @@ func (r *hostRuntime) MainGroupRemember(deviceID string, params remote.MainGroup
 			Error: &remote.MainGroupSendError{Code: "invalid_scope", Message: "该 Bot 不能写入这个范围的记忆"},
 		}, nil
 	}
-	if _, err := r.group.Remember(item.ID, string(scope)); err != nil {
+	if _, err := svc.Remember(item.ID, string(scope)); err != nil {
 		return remote.MainGroupRememberResult{
 			Error: &remote.MainGroupSendError{Code: "rejected", Message: err.Error()},
 		}, nil
 	}
-	_ = project
 	return remote.MainGroupRememberResult{Accepted: true}, nil
 }
 

@@ -13,7 +13,7 @@ func TestMainGroupIsNeverAChatExecCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
-	groupID := svc.MainGroupChatID()
+	groupID := svc.MainGroupChatID("p1")
 	if !IsMainGroupChatID(groupID) {
 		t.Fatalf("group id %q is not recognized", groupID)
 	}
@@ -65,7 +65,7 @@ func TestMainGroupRowsAndDeliveryRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rowID, created, err := svc.AppendMainGroupRow("m1", "user", "hello", map[string]any{
+	rowID, created, err := svc.AppendMainGroupRow("p1", "m1", "user", "hello", map[string]any{
 		"main_state": "pending",
 		"main_target": map[string]any{
 			"project_id": "p1", "bot_id": "botA", "bot_name": "A",
@@ -74,10 +74,10 @@ func TestMainGroupRowsAndDeliveryRoundTrip(t *testing.T) {
 	if err != nil || !created || rowID != "m1" {
 		t.Fatalf("AppendMainGroupRow = %q %v %v", rowID, created, err)
 	}
-	if _, created, err := svc.AppendMainGroupRow("m1", "user", "hello", map[string]any{"main_state": "queued"}); err != nil || created {
+	if _, created, err := svc.AppendMainGroupRow("p1", "m1", "user", "hello", map[string]any{"main_state": "queued"}); err != nil || created {
 		t.Fatalf("replay created a second row: created=%v err=%v", created, err)
 	}
-	rows, err := svc.MainGroupRows()
+	rows, err := svc.MainGroupRows("p1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestMainGroupRowsAndDeliveryRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
-	rows, err = reopened.MainGroupRows()
+	rows, err = reopened.MainGroupRows("p1")
 	if err != nil || len(rows) != 1 || rows[0].ID != "m1" {
 		t.Fatalf("reopened rows = %+v, %v", rows, err)
 	}
@@ -147,25 +147,25 @@ func TestMainGroupRowFieldsReachTheDoc(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
-	if _, _, err := svc.AppendMainGroupRow("m1", "user", "hello", map[string]any{
+	if _, _, err := svc.AppendMainGroupRow("p1", "m1", "user", "hello", map[string]any{
 		"main_state": "pending",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.UpdateMainGroupRow("m1", map[string]any{
+	if err := svc.UpdateMainGroupRow("p1", "m1", map[string]any{
 		"main_state": "error",
 		"main_error": "boom",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	fields, ok, err := svc.ChatItemFields(svc.MainGroupChatID(), "m1")
+	fields, ok, err := svc.ChatItemFields(svc.MainGroupChatID("p1"), "m1")
 	if err != nil || !ok {
 		t.Fatalf("ChatItemFields ok=%v err=%v", ok, err)
 	}
 	if fields["main_state"] != "error" || fields["main_error"] != "boom" {
 		t.Fatalf("fields = %+v", fields)
 	}
-	if err := svc.UpdateMainGroupRow("missing", map[string]any{"main_state": "error"}); err == nil {
+	if err := svc.UpdateMainGroupRow("p1", "missing", map[string]any{"main_state": "error"}); err == nil {
 		t.Fatal("updating a missing group row succeeded")
 	}
 }
@@ -173,16 +173,38 @@ func TestMainGroupRowFieldsReachTheDoc(t *testing.T) {
 // The group document is a chat document for storage purposes; keep its
 // explicit document id out of the executor's startup list even when it has
 // the same shape as one.
-func TestMainGroupDocIDIsStablePerWorkspace(t *testing.T) {
+func TestMainGroupDocIDIsStablePerProject(t *testing.T) {
 	svc, err := OpenService(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
-	if got, want := svc.MainGroupChatID(), MainGroupChatID(svc.WorkspaceID()); got != want {
+	if got, want := svc.MainGroupChatID("p1"), MainGroupChatID(svc.WorkspaceID(), "p1"); got != want {
 		t.Fatalf("group id = %q, want %q", got, want)
 	}
-	if !IsMainGroupChatID(svc.MainGroupChatID()) || IsMainGroupChatID("abcdef1234567890") {
+	if svc.MainGroupChatID("p1") == svc.MainGroupChatID("p2") {
+		t.Fatal("two projects share one feed document")
+	}
+	if svc.LegacyMainGroupChatID() == svc.MainGroupChatID("p1") {
+		t.Fatal("a project feed reused the legacy workspace document")
+	}
+	// The same row id in two projects is two independent rows.
+	if _, _, err := svc.AppendMainGroupRow("p1", "same", "user", "project one", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.AppendMainGroupRow("p2", "same", "user", "project two", nil); err != nil {
+		t.Fatal(err)
+	}
+	rowsOne, err := svc.MainGroupRows("p1")
+	if err != nil || len(rowsOne) != 1 || rowsOne[0].Text != "project one" {
+		t.Fatalf("project one rows = %+v, %v", rowsOne, err)
+	}
+	rowsTwo, err := svc.MainGroupRows("p2")
+	if err != nil || len(rowsTwo) != 1 || rowsTwo[0].Text != "project two" {
+		t.Fatalf("project two rows = %+v, %v", rowsTwo, err)
+	}
+	if !IsMainGroupChatID(svc.MainGroupChatID("p1")) || !IsMainGroupChatID(svc.LegacyMainGroupChatID()) ||
+		IsMainGroupChatID("abcdef1234567890") {
 		t.Fatal("main group id predicate is wrong")
 	}
 }

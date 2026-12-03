@@ -114,6 +114,7 @@ func TestServerMainGroupSnapshotRoundTrip(t *testing.T) {
 	backend := newMainGroupTestBackend()
 	backend.setSnapshot(MainGroupSnapshotResult{
 		WorkspaceID: "ws-1",
+		ProjectID:   "proj-1",
 		Entries: []MainGroupEntry{
 			{
 				ID: "entry-1", CreatedMS: 100, Kind: "user", Text: "大家好",
@@ -129,13 +130,16 @@ func TestServerMainGroupSnapshotRoundTrip(t *testing.T) {
 	srv, device, certPEM := newTestServerWith(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	resp := client.request(t, "main-group.snapshot", nil)
+	resp := client.request(t, "main-group.snapshot", map[string]any{"project_id": "proj-1"})
 	if !resp.OK {
 		t.Fatalf("main-group.snapshot failed: %+v", resp.Error)
 	}
 	result := decodeMainGroupSnapshot(t, resp.Result)
 	if result.WorkspaceID != "ws-1" {
 		t.Fatalf("workspace id = %q, want ws-1", result.WorkspaceID)
+	}
+	if result.ProjectID != "proj-1" {
+		t.Fatalf("project id = %q, want proj-1", result.ProjectID)
 	}
 	if len(result.Entries) != 2 {
 		t.Fatalf("entries = %+v", result.Entries)
@@ -183,7 +187,7 @@ func TestServerMainGroupSnapshotRoundTrip(t *testing.T) {
 	}
 
 	snapshotCalls, _ := backend.calls()
-	if len(snapshotCalls) != 1 || snapshotCalls[0] != (MainGroupSnapshotParams{Limit: MainGroupEntriesMax}) {
+	if len(snapshotCalls) != 1 || snapshotCalls[0] != (MainGroupSnapshotParams{ProjectID: "proj-1", Limit: MainGroupEntriesMax}) {
 		t.Fatalf("snapshot calls = %+v", snapshotCalls)
 	}
 }
@@ -196,30 +200,31 @@ func TestServerMainGroupSnapshotPages(t *testing.T) {
 	srv, device, certPEM := newTestServerWith(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	resp := client.request(t, "main-group.snapshot", map[string]any{"before_ms": 5000, "limit": 10})
+	resp := client.request(t, "main-group.snapshot", map[string]any{"project_id": "proj-1", "before_ms": 5000, "limit": 10})
 	if !resp.OK {
 		t.Fatalf("main-group.snapshot failed: %+v", resp.Error)
 	}
 	snapshotCalls, _ := backend.calls()
-	if len(snapshotCalls) != 1 || snapshotCalls[0] != (MainGroupSnapshotParams{BeforeMS: 5000, Limit: 10}) {
+	if len(snapshotCalls) != 1 || snapshotCalls[0] != (MainGroupSnapshotParams{ProjectID: "proj-1", BeforeMS: 5000, Limit: 10}) {
 		t.Fatalf("snapshot calls = %+v", snapshotCalls)
 	}
 
 	// A larger limit is clamped to the wire page size, and a zero limit means
 	// the default page.
-	resp = client.request(t, "main-group.snapshot", map[string]any{"limit": 10000})
+	resp = client.request(t, "main-group.snapshot", map[string]any{"project_id": "proj-1", "limit": 10000})
 	if !resp.OK {
 		t.Fatalf("main-group.snapshot failed: %+v", resp.Error)
 	}
 	snapshotCalls, _ = backend.calls()
-	if len(snapshotCalls) != 2 || snapshotCalls[1] != (MainGroupSnapshotParams{Limit: MainGroupEntriesMax}) {
+	if len(snapshotCalls) != 2 || snapshotCalls[1] != (MainGroupSnapshotParams{ProjectID: "proj-1", Limit: MainGroupEntriesMax}) {
 		t.Fatalf("snapshot calls = %+v", snapshotCalls)
 	}
 
 	for _, params := range []any{
+		map[string]any{"project_id": "proj-1", "before_ms": -1},
+		map[string]any{"project_id": "proj-1", "limit": -1},
+		map[string]any{"project_id": "proj-1", "before_ms": "yesterday"},
 		map[string]any{"before_ms": -1},
-		map[string]any{"limit": -1},
-		map[string]any{"before_ms": "yesterday"},
 	} {
 		bad := client.request(t, "main-group.snapshot", params)
 		if bad.OK || bad.Error == nil || bad.Error.Code != "bad_request" {
@@ -244,7 +249,7 @@ func TestServerMainGroupSnapshotKeepsNewestEntries(t *testing.T) {
 	srv, device, certPEM := newTestServerWith(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	resp := client.request(t, "main-group.snapshot", nil)
+	resp := client.request(t, "main-group.snapshot", map[string]any{"project_id": "proj-1"})
 	if !resp.OK {
 		t.Fatalf("main-group.snapshot failed: %+v", resp.Error)
 	}
@@ -286,7 +291,7 @@ func TestServerMainGroupSnapshotClipsAndBudgets(t *testing.T) {
 	srv, device, certPEM := newTestServerWith(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	resp := client.request(t, "main-group.snapshot", nil)
+	resp := client.request(t, "main-group.snapshot", map[string]any{"project_id": "proj-1"})
 	if !resp.OK {
 		t.Fatalf("main-group.snapshot failed: %+v", resp.Error)
 	}
@@ -319,7 +324,7 @@ func TestServerMainGroupSnapshotUnsupportedWithoutBackend(t *testing.T) {
 	srv, device, certPEM := newTestServerWith(t, noMainGroupBackend{newFakeBackend()})
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	resp := client.request(t, "main-group.snapshot", nil)
+	resp := client.request(t, "main-group.snapshot", map[string]any{"project_id": "proj-1"})
 	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
 		t.Fatalf("main-group.snapshot = %+v, want unsupported", resp.Error)
 	}
@@ -364,38 +369,37 @@ func TestServerMainGroupSendPermitsUnaddressed(t *testing.T) {
 	srv, device, certPEM := newTestServerWith(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	resp := client.request(t, "main-group.send", map[string]any{"id": "entry-1", "text": "大家好"})
+	resp := client.request(t, "main-group.send", map[string]any{"project_id": "proj-1", "id": "entry-1", "text": "大家好"})
 	if !resp.OK {
 		t.Fatalf("unaddressed send failed: %+v", resp.Error)
 	}
-	// Whitespace-only targets are the same as absent ones.
+	// A whitespace-only project is not a project.
 	resp = client.request(t, "main-group.send", map[string]any{
 		"id": "entry-2", "text": "大家好", "project_id": "  ", "bot_id": "\t",
 	})
-	if !resp.OK {
-		t.Fatalf("whitespace-target send failed: %+v", resp.Error)
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("whitespace project = %+v, want bad_request", resp.Error)
 	}
 	_, sendCalls := backend.calls()
-	if len(sendCalls) != 2 {
+	if len(sendCalls) != 1 {
 		t.Fatalf("send calls = %+v", sendCalls)
 	}
 	for i, call := range sendCalls {
-		if call.params.ProjectID != "" || call.params.BotID != "" {
-			t.Fatalf("call %d target = %q/%q, want a plain group message", i, call.params.ProjectID, call.params.BotID)
+		if call.params.ProjectID != "proj-1" || call.params.BotID != "" {
+			t.Fatalf("call %d target = %q/%q, want this project's plain message", i, call.params.ProjectID, call.params.BotID)
 		}
 	}
 }
 
-func TestServerMainGroupSendRequiresPairedTarget(t *testing.T) {
+func TestServerMainGroupSendRequiresProjectAndABotForTargets(t *testing.T) {
 	backend := newMainGroupTestBackend()
 	backend.setSend(MainGroupSendResult{Accepted: true}, nil)
 	srv, device, certPEM := newTestServerWith(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	for _, params := range []map[string]any{
-		{"id": "entry-1", "text": "hi", "project_id": "proj-1"},
 		{"id": "entry-2", "text": "hi", "bot_id": "bot-1"},
-		{"id": "entry-3", "text": "hi", "project_id": "proj-1", "bot_id": "  "},
+		{"id": "entry-4", "text": "hi"},
 	} {
 		resp := client.request(t, "main-group.send", params)
 		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
@@ -403,7 +407,7 @@ func TestServerMainGroupSendRequiresPairedTarget(t *testing.T) {
 		}
 	}
 	if _, sendCalls := backend.calls(); len(sendCalls) != 0 {
-		t.Fatalf("half a target reached the backend: %+v", sendCalls)
+		t.Fatalf("an invalid target reached the backend: %+v", sendCalls)
 	}
 }
 
@@ -413,14 +417,15 @@ func TestServerMainGroupSendValidatesIDAndText(t *testing.T) {
 		name   string
 		params map[string]any
 	}{
-		{"empty id", map[string]any{"id": "", "text": "hi"}},
-		{"blank id", map[string]any{"id": "   ", "text": "hi"}},
-		{"long id", map[string]any{"id": longID, "text": "hi"}},
-		{"unsafe id", map[string]any{"id": "entry/1", "text": "hi"}},
-		{"missing id", map[string]any{"text": "hi"}},
-		{"empty text", map[string]any{"id": "entry-1", "text": ""}},
-		{"blank text", map[string]any{"id": "entry-1", "text": " \n "}},
-		{"long text", map[string]any{"id": "entry-1", "text": strings.Repeat("x", MaxMainGroupTextBytes+1)}},
+		{"empty id", map[string]any{"project_id": "proj-1", "id": "", "text": "hi"}},
+		{"blank id", map[string]any{"project_id": "proj-1", "id": "   ", "text": "hi"}},
+		{"long id", map[string]any{"project_id": "proj-1", "id": longID, "text": "hi"}},
+		{"unsafe id", map[string]any{"project_id": "proj-1", "id": "entry/1", "text": "hi"}},
+		{"missing id", map[string]any{"project_id": "proj-1", "text": "hi"}},
+		{"empty text", map[string]any{"project_id": "proj-1", "id": "entry-1", "text": ""}},
+		{"blank text", map[string]any{"project_id": "proj-1", "id": "entry-1", "text": " \n "}},
+		{"long text", map[string]any{"project_id": "proj-1", "id": "entry-1", "text": strings.Repeat("x", MaxMainGroupTextBytes+1)}},
+		{"missing project", map[string]any{"id": "entry-1", "text": "hi"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -447,7 +452,7 @@ func TestServerMainGroupSendAcceptsTextAtTheBound(t *testing.T) {
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	text := strings.Repeat("x", MaxMainGroupTextBytes)
-	resp := client.request(t, "main-group.send", map[string]any{"id": "entry-1", "text": text})
+	resp := client.request(t, "main-group.send", map[string]any{"project_id": "proj-1", "id": "entry-1", "text": text})
 	if !resp.OK {
 		t.Fatalf("send at the bound failed: %+v", resp.Error)
 	}
@@ -465,7 +470,7 @@ func TestServerMainGroupSendRetainsIDAcrossRetries(t *testing.T) {
 
 	const id = "retry-01"
 	for i := 0; i < 2; i++ {
-		resp := client.request(t, "main-group.send", map[string]any{"id": id, "text": "重试"})
+		resp := client.request(t, "main-group.send", map[string]any{"project_id": "proj-1", "id": id, "text": "重试"})
 		if !resp.OK {
 			t.Fatalf("attempt %d failed: %+v", i, resp.Error)
 		}
@@ -506,7 +511,7 @@ func TestServerMainGroupSendRejectionAlwaysHasACode(t *testing.T) {
 	srv, device, certPEM := newTestServerWith(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	resp := client.request(t, "main-group.send", map[string]any{"id": "entry-1", "text": "hi"})
+	resp := client.request(t, "main-group.send", map[string]any{"project_id": "proj-1", "id": "entry-1", "text": "hi"})
 	if !resp.OK {
 		t.Fatalf("send failed: %+v", resp.Error)
 	}
@@ -522,7 +527,7 @@ func TestServerMainGroupSendMapsBackendError(t *testing.T) {
 	srv, device, certPEM := newTestServerWith(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	resp := client.request(t, "main-group.send", map[string]any{"id": "entry-1", "text": "hi"})
+	resp := client.request(t, "main-group.send", map[string]any{"project_id": "proj-1", "id": "entry-1", "text": "hi"})
 	if resp.OK || resp.Error == nil || resp.Error.Code != "unknown_project" {
 		t.Fatalf("send = %+v, want unknown_project", resp.Error)
 	}
@@ -535,7 +540,7 @@ func TestServerMainGroupSendUsesAuthenticatedDevice(t *testing.T) {
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	resp := client.request(t, "main-group.send", map[string]any{
-		"id": "entry-1", "text": "hi",
+		"project_id": "proj-1", "id": "entry-1", "text": "hi",
 		"device_id": "somebody-else", "sender": "somebody-else",
 	})
 	if !resp.OK {
@@ -589,15 +594,15 @@ func TestClientMainGroupMethods(t *testing.T) {
 	srv, device, fingerprint := newClientTestServer(t, backend)
 	client := dialClientForTest(t, clientTestConfig(srv, device, fingerprint))
 
-	snapshot, err := client.MainGroupSnapshot(context.Background(), MainGroupSnapshotParams{Limit: 5})
+	snapshot, err := client.MainGroupSnapshot(context.Background(), MainGroupSnapshotParams{ProjectID: "proj-1", Limit: 5})
 	if err != nil {
 		t.Fatalf("MainGroupSnapshot: %v", err)
 	}
 	if snapshot.WorkspaceID != "ws-1" || len(snapshot.Entries) != 1 || len(snapshot.Members) != 1 {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
-	if _, err := client.MainGroupSnapshot(context.Background(), MainGroupSnapshotParams{}); err != nil {
-		t.Fatalf("MainGroupSnapshot with empty params: %v", err)
+	if _, err := client.MainGroupSnapshot(context.Background(), MainGroupSnapshotParams{ProjectID: "proj-1"}); err != nil {
+		t.Fatalf("MainGroupSnapshot with empty page: %v", err)
 	}
 	send, err := client.MainGroupSend(context.Background(), MainGroupSendParams{
 		ID: "entry-1", Text: "hi", ProjectID: "proj-1", BotID: "bot-1",
@@ -610,8 +615,8 @@ func TestClientMainGroupMethods(t *testing.T) {
 	}
 
 	snapshotCalls, sendCalls := backend.calls()
-	if len(snapshotCalls) != 2 || snapshotCalls[0] != (MainGroupSnapshotParams{Limit: 5}) ||
-		snapshotCalls[1] != (MainGroupSnapshotParams{Limit: MainGroupEntriesMax}) {
+	if len(snapshotCalls) != 2 || snapshotCalls[0] != (MainGroupSnapshotParams{ProjectID: "proj-1", Limit: 5}) ||
+		snapshotCalls[1] != (MainGroupSnapshotParams{ProjectID: "proj-1", Limit: MainGroupEntriesMax}) {
 		t.Fatalf("snapshot calls = %+v", snapshotCalls)
 	}
 	if len(sendCalls) != 1 || sendCalls[0].deviceID != device.ID {
@@ -619,7 +624,7 @@ func TestClientMainGroupMethods(t *testing.T) {
 	}
 
 	backend.setSend(MainGroupSendResult{}, ErrUnknownProject)
-	_, err = client.MainGroupSend(context.Background(), MainGroupSendParams{ID: "entry-2", Text: "hi"})
+	_, err = client.MainGroupSend(context.Background(), MainGroupSendParams{ProjectID: "proj-1", ID: "entry-2", Text: "hi"})
 	var protocolErr *ProtocolError
 	if !errors.As(err, &protocolErr) || protocolErr.Code != "unknown_project" {
 		t.Fatalf("MainGroupSend error = %v, want unknown_project", err)
@@ -633,7 +638,7 @@ func TestServerMainGroupRememberUsesAuthenticatedDevice(t *testing.T) {
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	resp := client.request(t, "main-group.remember", map[string]any{
-		"id": "entry-1", "scope": "project", "device_id": "smuggled",
+		"project_id": "proj-1", "id": "entry-1", "scope": "project", "device_id": "smuggled",
 	})
 	if !resp.OK {
 		t.Fatalf("main-group.remember failed: %+v", resp.Error)
@@ -649,7 +654,7 @@ func TestServerMainGroupRememberUsesAuthenticatedDevice(t *testing.T) {
 	calls := append([]mainGroupRememberCall(nil), backend.rememberCalls...)
 	backend.mu.Unlock()
 	if len(calls) != 1 || calls[0].deviceID != device.ID ||
-		calls[0].params.ID != "entry-1" || calls[0].params.Scope != "project" {
+		calls[0].params.ProjectID != "proj-1" || calls[0].params.ID != "entry-1" || calls[0].params.Scope != "project" {
 		t.Fatalf("remember calls = %+v", calls)
 	}
 
@@ -660,7 +665,7 @@ func TestServerMainGroupRememberUsesAuthenticatedDevice(t *testing.T) {
 		Error: &MainGroupSendError{Code: "invalid_scope", Message: "not allowed"},
 	}
 	backend.mu.Unlock()
-	resp = client.request(t, "main-group.remember", map[string]any{"id": "entry-1", "scope": "global"})
+	resp = client.request(t, "main-group.remember", map[string]any{"project_id": "proj-1", "id": "entry-1", "scope": "global"})
 	if !resp.OK {
 		t.Fatalf("structured refusal became a transport error: %+v", resp.Error)
 	}
@@ -670,7 +675,7 @@ func TestServerMainGroupRememberUsesAuthenticatedDevice(t *testing.T) {
 	if result.Accepted || result.Error == nil || result.Error.Code != "invalid_scope" {
 		t.Fatalf("refusal = %+v", result)
 	}
-	bad := client.request(t, "main-group.remember", map[string]any{"id": "entry-1", "scope": "  "})
+	bad := client.request(t, "main-group.remember", map[string]any{"project_id": "proj-1", "id": "entry-1", "scope": "  "})
 	if bad.OK || bad.Error == nil || bad.Error.Code != "bad_request" {
 		t.Fatalf("blank scope = %+v", bad.Error)
 	}
@@ -697,7 +702,7 @@ func TestServerMainGroupSnapshotCarriesAdditiveState(t *testing.T) {
 	}, nil)
 	srv, device, certPEM := newTestServerWith(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
-	resp := client.request(t, "main-group.snapshot", nil)
+	resp := client.request(t, "main-group.snapshot", map[string]any{"project_id": "proj-1"})
 	if !resp.OK {
 		t.Fatalf("snapshot failed: %+v", resp.Error)
 	}

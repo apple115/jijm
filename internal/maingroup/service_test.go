@@ -212,14 +212,13 @@ func newFixture(t *testing.T, dispatch bool) *fixture {
 		changed:  make(chan struct{}, 1),
 	}
 	svc, err := Open(Config{
-		WorkspaceID: "ws1",
-		DeviceID:    "dev1",
-		Store:       f.store,
-		Delivery:    f.delivery,
-		Memory:      f.memory,
-		Dispatch:    dispatch,
-		Async:       func(fn func()) { go fn() },
-		Now:         func() time.Time { return time.Unix(1000, 0) },
+		WorkspaceID: "ws1", ProjectID: "p1", DeviceID: "dev1",
+		Store:    f.store,
+		Delivery: f.delivery,
+		Memory:   f.memory,
+		Dispatch: dispatch,
+		Async:    func(fn func()) { go fn() },
+		Now:      func() time.Time { return time.Unix(1000, 0) },
 		OnChange: func() {
 			select {
 			case f.changed <- struct{}{}:
@@ -409,7 +408,7 @@ func TestRestartAndDuplicateSubmissionDoNotDeliverTwice(t *testing.T) {
 	store := newMemStore()
 	delivery := newFakeDelivery()
 	first, err := Open(Config{
-		WorkspaceID: "ws1", Store: store, Delivery: delivery, Dispatch: false,
+		WorkspaceID: "ws1", ProjectID: "p1", Store: store, Delivery: delivery, Dispatch: false,
 		Async: func(fn func()) { go fn() },
 	})
 	if err != nil {
@@ -420,7 +419,7 @@ func TestRestartAndDuplicateSubmissionDoNotDeliverTwice(t *testing.T) {
 	}
 
 	second, err := Open(Config{
-		WorkspaceID: "ws1", Store: store, Delivery: delivery, Dispatch: true,
+		WorkspaceID: "ws1", ProjectID: "p1", Store: store, Delivery: delivery, Dispatch: true,
 		Async:    func(fn func()) { go fn() },
 		OnChange: func() {},
 	})
@@ -527,7 +526,7 @@ func TestFailedMemoryStaysBlockedAcrossRestartAndFollowUpSends(t *testing.T) {
 	memory.setFail("m1", errors.New("disk full"))
 	open := func() *Service {
 		svc, err := Open(Config{
-			WorkspaceID: "ws1", DeviceID: "dev1",
+			WorkspaceID: "ws1", ProjectID: "p1", DeviceID: "dev1",
 			Store: store, Delivery: delivery, Memory: memory, Dispatch: true,
 			Async: func(fn func()) { go fn() },
 		})
@@ -680,7 +679,7 @@ func (s *staleStore) Load(ctx Context) ([]Item, error) {
 
 func TestReloadNeverDowngradesNewerLiveState(t *testing.T) {
 	store := &staleStore{memStore: newMemStore()}
-	svc, err := Open(Config{WorkspaceID: "ws1", Store: store, Dispatch: false})
+	svc, err := Open(Config{WorkspaceID: "ws1", ProjectID: "p1", Store: store, Dispatch: false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -718,7 +717,7 @@ func TestPersistenceFailureIsReportedInsteadOfMarkedComplete(t *testing.T) {
 	store := &failingUpdateStore{memStore: newMemStore()}
 	var reported []error
 	svc, err := Open(Config{
-		WorkspaceID: "ws1", Store: store, Dispatch: false,
+		WorkspaceID: "ws1", ProjectID: "p1", Store: store, Dispatch: false,
 		OnError: func(err error) { reported = append(reported, err) },
 	})
 	if err != nil {
@@ -738,6 +737,79 @@ func TestPersistenceFailureIsReportedInsteadOfMarkedComplete(t *testing.T) {
 	got, _ := svc.Item("m1")
 	if got.State == StateDone {
 		t.Fatalf("state was marked done despite a failed write: %+v", got)
+	}
+}
+
+func TestProjectServicesKeepSameNamedBotsAndMessageIDsSeparate(t *testing.T) {
+	open := func(projectID string) *Service {
+		svc, err := Open(Config{
+			WorkspaceID: "ws1", ProjectID: projectID, DeviceID: "dev1",
+			Store: newMemStore(), Delivery: newFakeDelivery(), Dispatch: false,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc
+	}
+	one := open("p1")
+	two := open("p2")
+	if _, err := one.SubmitID("m1", "from project one", ptr(target("p1", "botA"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := two.SubmitID("m1", "from project two", ptr(target("p2", "botA"))); err != nil {
+		t.Fatal(err)
+	}
+	itemOne, _ := one.Item("m1")
+	itemTwo, _ := two.Item("m1")
+	if itemOne.Text != "from project one" || itemTwo.Text != "from project two" {
+		t.Fatalf("same id leaked across projects: %+v / %+v", itemOne, itemTwo)
+	}
+	if _, err := one.SubmitID("foreign", "x", ptr(target("p2", "botA"))); !errors.Is(err, ErrForeignTarget) {
+		t.Fatalf("foreign target error = %v, want ErrForeignTarget", err)
+	}
+	// Plain text belongs to the feed that received it.
+	note, err := one.Submit("project one note", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := two.Item(note.ID); ok {
+		t.Fatal("a plain message crossed project feeds")
+	}
+	if _, err := Open(Config{WorkspaceID: "ws1", Store: newMemStore(), Dispatch: false}); !errors.Is(err, ErrProjectRequired) {
+		t.Fatalf("Open without project = %v, want ErrProjectRequired", err)
+	}
+}
+
+func TestImportTakesOnlyVerifiableProjectRows(t *testing.T) {
+	f := newFixture(t, false)
+	parent := Item{
+		ID: "legacy-parent", Kind: ItemKindUser, Text: "project one task",
+		Time: time.Unix(100, 0), Target: target("p1", "botA"), State: StateDone,
+	}
+	imported, err := f.svc.Import(parent)
+	if err != nil || !imported {
+		t.Fatalf("import parent = %v, %v", imported, err)
+	}
+	if _, err := f.svc.Import(Item{
+		ID: "foreign", Kind: ItemKindUser, Text: "other project",
+		Target: target("p2", "botA"),
+	}); !errors.Is(err, ErrForeignTarget) {
+		t.Fatalf("foreign import = %v, want ErrForeignTarget", err)
+	}
+	if imported, err := f.svc.Import(Item{
+		ID: "unexplained", Kind: ItemKindUser, Text: "no project or parent",
+	}); err != nil || imported {
+		t.Fatalf("unexplained row imported = %v, %v", imported, err)
+	}
+	if imported, err := f.svc.Import(Item{
+		ID: "orphan-reply", Kind: ItemKindReply, Text: "reply", ReplyTo: "missing",
+	}); err != nil || imported {
+		t.Fatalf("orphan reply imported = %v, %v", imported, err)
+	}
+	if imported, err := f.svc.Import(Item{
+		ID: "legacy-reply", Kind: ItemKindReply, Text: "answer", ReplyTo: "legacy-parent",
+	}); err != nil || !imported {
+		t.Fatalf("reply after its parent imported = %v, %v", imported, err)
 	}
 }
 

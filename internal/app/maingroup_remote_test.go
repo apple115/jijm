@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ type fakeMainGroupRPC struct {
 	remRes    remote.MainGroupRememberResult
 	remErr    error
 	snapErr   error
+	sendGate  chan struct{}
 	sent      chan remote.MainGroupSendParams
 }
 
@@ -33,9 +35,9 @@ func newFakeMainGroupRPC() *fakeMainGroupRPC {
 
 func (f *fakeMainGroupRPC) Call(_ context.Context, method string, params, result any) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	switch method {
 	case "main-group.snapshot":
+		defer f.mu.Unlock()
 		if f.snapErr != nil {
 			return f.snapErr
 		}
@@ -48,12 +50,20 @@ func (f *fakeMainGroupRPC) Call(_ context.Context, method string, params, result
 		case f.sent <- send:
 		default:
 		}
+		gate := f.sendGate
+		if gate != nil {
+			f.mu.Unlock()
+			<-gate
+			f.mu.Lock()
+		}
+		defer f.mu.Unlock()
 		if f.sendErr != nil {
 			return f.sendErr
 		}
 		*result.(*remote.MainGroupSendResult) = f.sendRes
 		return nil
 	case "main-group.remember":
+		defer f.mu.Unlock()
 		f.remembers = append(f.remembers, params.(remote.MainGroupRememberParams))
 		if f.remErr != nil {
 			return f.remErr
@@ -61,6 +71,7 @@ func (f *fakeMainGroupRPC) Call(_ context.Context, method string, params, result
 		*result.(*remote.MainGroupRememberResult) = f.remRes
 		return nil
 	}
+	f.mu.Unlock()
 	return errors.New("unexpected method " + method)
 }
 
@@ -103,7 +114,9 @@ func guiGroupFixture(t *testing.T) (*App, *fakeMainGroupRPC, *guiGroupQueue) {
 	a.post = queue.post
 	rpc := newFakeMainGroupRPC()
 	a.groupRPC = rpc.Call
-	a.group.loaded = true
+	a.selectedProjectID = "p1"
+	a.group.projectID = "p1"
+	a.group.loaded["p1"] = true
 	return a, rpc, queue
 }
 
@@ -150,9 +163,11 @@ func TestGUISendIsOptimisticAndDurableAcceptanceComesFromTheHost(t *testing.T) {
 
 	// The host snapshot names the same id; the optimistic copy is dropped and
 	// the durable row wins, including a memory state the wire carried.
+	waitGroupPredicate(t, queue, func() bool { return !a.group.refreshing["p1"] })
 	rpc.mu.Lock()
 	rpc.snapshot = remote.MainGroupSnapshotResult{
 		WorkspaceID: "",
+		ProjectID:   "p1",
 		Entries: []remote.MainGroupEntry{{
 			ID: id, CreatedMS: time.Now().UnixMilli(), Kind: "user", Text: "first task",
 			ProjectID: "p1", BotID: "botA", BotName: "A", State: maingroup.StateRunning,
@@ -163,7 +178,7 @@ func TestGUISendIsOptimisticAndDurableAcceptanceComesFromTheHost(t *testing.T) {
 	a.refreshMainGroupRemote(true)
 	waitGroupPredicate(t, queue, func() bool {
 		item, ok := a.mainGroupItem(id)
-		return ok && item.State == maingroup.StateRunning && len(a.group.pending) == 0
+		return ok && item.State == maingroup.StateRunning && len(a.group.pending["p1"]) == 0
 	})
 }
 
@@ -188,7 +203,7 @@ func TestGUIReplayUsesTheSameIDAndShowsHostRefusal(t *testing.T) {
 	rpc.sendRes = remote.MainGroupSendResult{Accepted: true}
 	rpc.mu.Unlock()
 	item, _ := a.mainGroupItem(first.ID)
-	a.retryMainGroupRemote(item)
+	a.retryMainGroupRemote("p1", item)
 	select {
 	case replay := <-rpc.sent:
 		if replay.ID != first.ID || replay.Text != first.Text || replay.ProjectID != first.ProjectID {
@@ -203,6 +218,7 @@ func TestGUIRememberIsSentToTheHostAndFailureIsVisible(t *testing.T) {
 	a, rpc, queue := guiGroupFixture(t)
 	rpc.mu.Lock()
 	rpc.snapshot = remote.MainGroupSnapshotResult{
+		ProjectID: "p1",
 		Entries: []remote.MainGroupEntry{{
 			ID: "m1", CreatedMS: 1000, Kind: "user", Text: "remember this",
 			ProjectID: "p1", BotID: "botA", BotName: "A", State: maingroup.StateQueued,
@@ -210,12 +226,12 @@ func TestGUIRememberIsSentToTheHostAndFailureIsVisible(t *testing.T) {
 	}
 	rpc.mu.Unlock()
 	a.refreshMainGroupRemote(true)
-	waitGroupPredicate(t, queue, func() bool { return len(a.group.remoteItems) == 1 })
+	waitGroupPredicate(t, queue, func() bool { return len(a.group.remoteItems["p1"]) == 1 })
 
 	rpc.mu.Lock()
 	rpc.remRes = remote.MainGroupRememberResult{Accepted: true}
 	rpc.mu.Unlock()
-	a.rememberMainGroupRemote("m1", "project")
+	a.rememberMainGroupRemote("p1", "m1", "project")
 	waitGroupPredicate(t, queue, func() bool {
 		rpc.mu.Lock()
 		defer rpc.mu.Unlock()
@@ -225,11 +241,74 @@ func TestGUIRememberIsSentToTheHostAndFailureIsVisible(t *testing.T) {
 	rpc.mu.Lock()
 	rpc.remRes = remote.MainGroupRememberResult{Error: &remote.MainGroupSendError{Code: "invalid_scope", Message: "该 Bot 不能写入这个范围的记忆"}}
 	rpc.mu.Unlock()
-	a.rememberMainGroupRemote("m1", "global")
+	a.rememberMainGroupRemote("p1", "m1", "global")
 	waitGroupPredicate(t, queue, func() bool {
 		item, ok := a.mainGroupItem("m1")
 		return ok && item.MemoryState == maingroup.MemoryFailed && item.MemoryError != ""
 	})
+}
+
+func TestGUISendStaysInItsProjectWhenTheViewSwitches(t *testing.T) {
+	a, rpc, queue := guiGroupFixture(t)
+	gate := make(chan struct{})
+	rpc.mu.Lock()
+	rpc.sendGate = gate
+	rpc.snapshot = remote.MainGroupSnapshotResult{ProjectID: "p1"}
+	rpc.mu.Unlock()
+
+	a.group.target = maingroup.Target{ProjectID: "p1", BotID: "botA", BotName: "A"}
+	a.group.draft = "project one task"
+	a.sendMainGroup()
+	var sent remote.MainGroupSendParams
+	select {
+	case sent = <-rpc.sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("send never reached the host")
+	}
+
+	// The person switches projects while the request is still open.
+	a.selectedProjectID = "p2"
+	a.syncMainGroupProject()
+	if a.group.projectID != "p2" {
+		t.Fatalf("visible project = %q", a.group.projectID)
+	}
+	if len(a.group.items) != 0 {
+		t.Fatalf("project one's pending row leaked into project two: %+v", a.group.items)
+	}
+
+	close(gate)
+	waitGroupPredicate(t, queue, func() bool {
+		pending := a.group.pending["p1"]
+		return len(pending) == 1 && pending[0].ID == sent.ID && pending[0].State == maingroup.StateQueued
+	})
+	if len(a.group.pending["p2"]) != 0 || len(a.group.items) != 0 {
+		t.Fatalf("an in-flight project one send touched project two: %+v %+v", a.group.pending["p2"], a.group.items)
+	}
+
+	// Returning to project one restores its own feed and draft.
+	a.selectedProjectID = "p1"
+	a.syncMainGroupProject()
+	waitGroupPredicate(t, queue, func() bool {
+		item, ok := a.mainGroupItem(sent.ID)
+		return ok && item.State == maingroup.StateQueued
+	})
+}
+
+func TestGUIRejectsASnapshotForAnotherProject(t *testing.T) {
+	a, rpc, queue := guiGroupFixture(t)
+	rpc.mu.Lock()
+	rpc.snapshot = remote.MainGroupSnapshotResult{
+		ProjectID: "p2",
+		Entries:   []remote.MainGroupEntry{{ID: "other", Text: "should not appear", ProjectID: "p2"}},
+	}
+	rpc.mu.Unlock()
+	a.refreshMainGroupRemote(true)
+	waitGroupPredicate(t, queue, func() bool {
+		return a.group.err != "" && len(a.group.items) == 0 && len(a.group.remoteItems["p1"]) == 0
+	})
+	if !strings.Contains(a.group.err, "另一个项目") {
+		t.Fatalf("mismatched project error = %q", a.group.err)
+	}
 }
 
 func TestGUIReportsAnOfflineHostWithoutClaimingAcceptance(t *testing.T) {
@@ -238,7 +317,7 @@ func TestGUIReportsAnOfflineHostWithoutClaimingAcceptance(t *testing.T) {
 	rpc.snapErr = errors.New("host offline")
 	rpc.mu.Unlock()
 	a.refreshMainGroupRemote(true)
-	waitGroupPredicate(t, queue, func() bool { return a.group.hostDown && a.group.err != "" })
+	waitGroupPredicate(t, queue, func() bool { return a.group.hostDown["p1"] && a.group.err != "" })
 
 	rpc.mu.Lock()
 	rpc.sendErr = errors.New("host offline")

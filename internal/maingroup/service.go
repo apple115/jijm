@@ -15,6 +15,9 @@ type Config struct {
 	// WorkspaceID names the local workspace the group belongs to. It is part of
 	// every source pointer.
 	WorkspaceID string
+	// ProjectID names the one project this feed belongs to. It is required:
+	// two projects never share messages, drafts, memory barriers or results.
+	ProjectID string
 	// DeviceID names this replica. It is informational; delivery identity is
 	// the Bot's stable id.
 	DeviceID string
@@ -40,6 +43,7 @@ type Config struct {
 // Service is one workspace's main group.
 type Service struct {
 	workspaceID string
+	projectID   string
 	deviceID    string
 	store       Store
 	delivery    DeliveryPort
@@ -81,6 +85,10 @@ func Open(cfg Config) (*Service, error) {
 	if cfg.Store == nil {
 		return nil, fmt.Errorf("main group: store is required")
 	}
+	projectID := strings.TrimSpace(cfg.ProjectID)
+	if projectID == "" {
+		return nil, ErrProjectRequired
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -95,6 +103,7 @@ func Open(cfg Config) (*Service, error) {
 	}
 	s := &Service{
 		workspaceID: strings.TrimSpace(cfg.WorkspaceID),
+		projectID:   projectID,
 		deviceID:    strings.TrimSpace(cfg.DeviceID),
 		store:       cfg.Store,
 		delivery:    cfg.Delivery,
@@ -145,6 +154,10 @@ func (s *Service) installLocked(items []Item) error {
 			return fmt.Errorf("main group: item has no id")
 		}
 		normalized := normalizeLoadedItem(item)
+		if normalized.Target.Valid() && normalized.Target.ProjectID != s.projectID {
+			normalized.State = StateError
+			normalized.Error = "目标属于另一个项目，未投递"
+		}
 		stored := normalized.Clone()
 		loaded[stored.ID] = &stored
 		order = append(order, stored.ID)
@@ -273,6 +286,9 @@ func memoryRank(state string) int {
 // WorkspaceID reports the feed's workspace.
 func (s *Service) WorkspaceID() string { return s.workspaceID }
 
+// ProjectID reports the one project this feed belongs to.
+func (s *Service) ProjectID() string { return s.projectID }
+
 // Items returns the feed in chronological order.
 func (s *Service) Items() []Item {
 	s.mu.Lock()
@@ -312,7 +328,7 @@ func (s *Service) sourceFor(messageID string) string {
 	if workspace == "" {
 		workspace = "local"
 	}
-	return "maingroup/" + workspace + "/" + messageID
+	return "maingroup/" + workspace + "/" + s.projectID + "/" + messageID
 }
 
 // Submit records one message durably and, when it names a Bot, queues
@@ -346,6 +362,9 @@ func (s *Service) SubmitIDFrom(sender, id, text string, target *Target) (Item, e
 	}
 	sender = strings.TrimSpace(sender)
 	id = strings.TrimSpace(id)
+	if target != nil && target.Valid() && strings.TrimSpace(target.ProjectID) != s.projectID {
+		return Item{}, ErrForeignTarget
+	}
 
 	s.mu.Lock()
 	if id != "" {
@@ -454,6 +473,9 @@ func (s *Service) Pump() {
 	for _, id := range s.order {
 		item := s.items[id]
 		if item == nil || item.Kind != ItemKindUser || !item.Target.Valid() {
+			continue
+		}
+		if item.Target.ProjectID != s.projectID {
 			continue
 		}
 		key := item.Target.Key()
@@ -612,6 +634,10 @@ func (s *Service) runDeliver(_ string, op operation) {
 	}
 	if !item.Target.Valid() {
 		_ = s.setState(item.ID, StateRecorded, "", item.Attempt)
+		return
+	}
+	if item.Target.ProjectID != s.projectID {
+		_ = s.setState(item.ID, StateError, "目标属于另一个项目，未投递", item.Attempt)
 		return
 	}
 
@@ -888,6 +914,57 @@ func (s *Service) AttachReply(reply Item) (Item, error) {
 	}
 	s.changed()
 	return stored, nil
+}
+
+// Import moves one row from the pre-project workspace feed into this project
+// feed. It is deliberately conservative: an addressed row must name this
+// project, and an unaddressed row is imported only when its parent reply is
+// already here. Anything else stays in the legacy record instead of being
+// guessed into a project.
+func (s *Service) Import(item Item) (bool, error) {
+	item.ID = strings.TrimSpace(item.ID)
+	if item.ID == "" {
+		return false, fmt.Errorf("main group: imported item has no id")
+	}
+	if item.Target.Valid() && strings.TrimSpace(item.Target.ProjectID) != s.projectID {
+		return false, ErrForeignTarget
+	}
+	if !item.Target.Valid() && strings.TrimSpace(item.ReplyTo) == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	if s.items[item.ID] != nil {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if !item.Target.Valid() {
+		parent := s.items[strings.TrimSpace(item.ReplyTo)]
+		if parent == nil || !parent.Target.Valid() || parent.Target.ProjectID != s.projectID {
+			s.mu.Unlock()
+			return false, nil
+		}
+	}
+	normalized := normalizeLoadedItem(item)
+	if normalized.Kind == "" {
+		normalized.Kind = ItemKindUser
+	}
+	if err := s.store.Append(nil, normalized); err != nil {
+		s.mu.Unlock()
+		return false, err
+	}
+	stored := normalized.Clone()
+	s.items[stored.ID] = &stored
+	s.order = append(s.order, stored.ID)
+	sort.SliceStable(s.order, func(i, j int) bool {
+		left, right := s.items[s.order[i]], s.items[s.order[j]]
+		if !left.Time.Equal(right.Time) {
+			return left.Time.Before(right.Time)
+		}
+		return left.ID < right.ID
+	})
+	s.mu.Unlock()
+	s.changed()
+	return true, nil
 }
 
 // AddAssociation records a chat or row a delivered message produced. Repeated

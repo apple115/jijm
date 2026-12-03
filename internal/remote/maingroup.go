@@ -8,10 +8,11 @@ import (
 	"strings"
 )
 
-// The main-group surface is one host's own group feed: the messages people
-// wrote, the replies bots produced, and the events the host recorded. It is
-// deliberately small and read-mostly so an older host answers unsupported and
-// an older client never asks.
+// The main-group surface is one project's own feed: the messages people
+// wrote, the replies bots produced, and the events the host recorded. Every
+// request names a stable project id; the host resolves it against its own
+// projects before touching a feed, so two projects never share entries,
+// members or memory barriers.
 //
 // The wire says nothing about delivery or read state. An entry is either in
 // the host's durable record or it is not; "accepted" means the host stored the
@@ -70,6 +71,8 @@ const (
 	// mainGroupEntryAssocMax bounds the links one entry may carry. The desktop
 	// shows a row of chips, not a directory.
 	mainGroupEntryAssocMax = 16
+	// MainGroupProjectIDMax mirrors the core project id bound.
+	MainGroupProjectIDMax = 128
 )
 
 // MainGroupAssociation links an entry to another chat or row, such as the work
@@ -123,14 +126,15 @@ type MainGroupMember struct {
 	Name        string `json:"name"`
 }
 
-// MainGroupSnapshotParams is main-group.snapshot's request. An empty value is
-// what the current app sends: the newest MainGroupEntriesMax entries. BeforeMS
-// is an exclusive created_ms cursor for a later page of older entries, and
-// Limit is the page size the host should honour (the wire clamps it to
-// 1..MainGroupEntriesMax).
+// MainGroupSnapshotParams is main-group.snapshot's request. ProjectID is
+// required: every snapshot is one project's feed. An empty value is a request
+// error, never the old workspace-wide feed. BeforeMS is an exclusive created_ms
+// cursor for a later page of older entries, and Limit is the page size the
+// host should honour (the wire clamps it to 1..MainGroupEntriesMax).
 type MainGroupSnapshotParams struct {
-	BeforeMS int64 `json:"before_ms,omitempty"`
-	Limit    int   `json:"limit,omitempty"`
+	ProjectID string `json:"project_id"`
+	BeforeMS  int64  `json:"before_ms,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
 }
 
 // MainGroupSnapshotResult is main-group.snapshot's reply. Entries are ordered
@@ -143,17 +147,19 @@ type MainGroupSnapshotParams struct {
 // that row. The current app ignores both fields, so adding them is safe.
 type MainGroupSnapshotResult struct {
 	WorkspaceID     string            `json:"workspace_id"`
+	ProjectID       string            `json:"project_id"`
 	Entries         []MainGroupEntry  `json:"entries"`
 	Members         []MainGroupMember `json:"members"`
 	Truncated       bool              `json:"truncated,omitempty"`
 	OldestCreatedMS int64             `json:"oldest_created_ms,omitempty"`
 }
 
-// MainGroupSendParams is main-group.send's request. ID is the stable id the
-// client persisted for this message and repeats verbatim on every retry; the
-// host uses it as the idempotency key, so the wire never rewrites it. Text is
-// the message body. ProjectID and BotID are both set for an addressed message
-// and both absent for a plain group message.
+// MainGroupSendParams is main-group.send's request. ProjectID is required and
+// names the one feed this message belongs to, including a plain message with
+// no Bot. ID is the stable id the client persisted for this message and repeats
+// verbatim on every retry; the host uses it as the idempotency key inside the
+// project, so the wire never rewrites it. Text is the message body. BotID is
+// set only for an addressed message.
 type MainGroupSendParams struct {
 	ID        string `json:"id"`
 	Text      string `json:"text"`
@@ -185,8 +191,9 @@ type MainGroupSendResult struct {
 // accepted feed message. The source is the message already in the host feed,
 // so a retry never invents a second memory entry from a different text.
 type MainGroupRememberParams struct {
-	ID    string `json:"id"`
-	Scope string `json:"scope"`
+	ProjectID string `json:"project_id"`
+	ID        string `json:"id"`
+	Scope     string `json:"scope"`
 }
 
 // MainGroupRememberResult is main-group.remember's reply. Accepted means the
@@ -203,19 +210,19 @@ type MainGroupRememberBackend interface {
 	MainGroupRemember(deviceID string, params MainGroupRememberParams) (MainGroupRememberResult, error)
 }
 
-// MainGroupBackend is implemented by a Backend that owns the host's main-group
-// record. It is optional: a minimal or older backend answers main-group.* with
-// unsupported and the app keeps its existing experience without probing.
+// MainGroupBackend is implemented by a Backend that owns the host's
+// project-scoped main-group records. It is optional: a minimal or older backend
+// answers main-group.* with unsupported and the app keeps its existing
+// experience without probing.
 //
 // MainGroupSnapshot runs on the UI thread like the bot reads and must be cheap
-// and read-only. It returns entries oldest first; when BeforeMS is positive it
-// returns only entries strictly older than that created_ms cursor, and it
-// honours Limit. MainGroupSend also runs on the UI thread: it validates the
-// target, dedupes (deviceID, params.ID) across retries, and persists the
-// message before returning Accepted true. It must not wait for a bot or a
-// model result; dispatching the message is asynchronous. The deviceID comes
-// from the authenticated handshake, never from request fields, and the host
-// must not let a caller name a different sender.
+// and read-only. It resolves params.ProjectID to one project this host owns and
+// returns only that project's entries and members, oldest first. MainGroupSend
+// also runs on the UI thread: it validates the project and Bot membership,
+// dedupes (projectID, deviceID, params.ID) across retries, and persists the
+// message before returning Accepted true. It must not wait for a bot or a model
+// result; dispatching the message is asynchronous. The deviceID comes from the
+// authenticated handshake, never from request fields.
 type MainGroupBackend interface {
 	MainGroupSnapshot(params MainGroupSnapshotParams) (MainGroupSnapshotResult, error)
 	MainGroupSend(deviceID string, params MainGroupSendParams) (MainGroupSendResult, error)
@@ -233,6 +240,11 @@ func (c *conn) handleMainGroupSnapshot(req request) {
 	var params MainGroupSnapshotParams
 	if err := decodeParams(req.Params, &params); err != nil {
 		c.respondError(req.ID, "bad_request", "malformed main-group.snapshot params")
+		return
+	}
+	params.ProjectID = strings.TrimSpace(params.ProjectID)
+	if !validMainGroupProjectID(params.ProjectID) {
+		c.respondError(req.ID, "bad_request", "project_id required")
 		return
 	}
 	if params.BeforeMS < 0 || params.Limit < 0 {
@@ -294,11 +306,12 @@ func (c *conn) handleMainGroupSend(req request) {
 		return
 	}
 	// Both target fields or neither: an unaddressed message is a plain group
-	// message, while half a target would make the backend guess.
+	// message, while half a target would make the backend guess. The project
+	// is always required: even a plain message belongs to one project's feed.
 	projectID := strings.TrimSpace(params.ProjectID)
 	botID := strings.TrimSpace(params.BotID)
-	if (projectID == "") != (botID == "") {
-		c.respondError(req.ID, "bad_request", "project_id and bot_id must be given together")
+	if !validMainGroupProjectID(projectID) {
+		c.respondError(req.ID, "bad_request", "project_id required")
 		return
 	}
 	deviceID := c.authenticatedDeviceID()
@@ -338,6 +351,11 @@ func (c *conn) handleMainGroupRemember(req request) {
 		c.respondError(req.ID, "bad_request", "id must be a stable client id")
 		return
 	}
+	params.ProjectID = strings.TrimSpace(params.ProjectID)
+	if !validMainGroupProjectID(params.ProjectID) {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return
+	}
 	params.Scope = strings.TrimSpace(params.Scope)
 	if params.Scope == "" || len(params.Scope) > 64 {
 		c.respondError(req.ID, "bad_request", "scope required")
@@ -359,6 +377,23 @@ func (c *conn) handleMainGroupRemember(req request) {
 		return
 	}
 	c.respond(req.ID, normalizeMainGroupSendResult(MainGroupSendResult(result)))
+}
+
+// validMainGroupProjectID accepts the stable project ids the workspace stores.
+// It is stricter than a path and wider than a minted hex id.
+func validMainGroupProjectID(id string) bool {
+	if id == "" || len(id) > MainGroupProjectIDMax || strings.TrimSpace(id) != id {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-', r == '_', r == ':', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // normalizeMainGroupSendResult keeps the reply decodable for the app. A
@@ -389,6 +424,7 @@ func normalizeMainGroupSendResult(result MainGroupSendResult) MainGroupSendResul
 func clampMainGroupSnapshot(result MainGroupSnapshotResult) MainGroupSnapshotResult {
 	out := MainGroupSnapshotResult{
 		WorkspaceID: strings.TrimSpace(result.WorkspaceID),
+		ProjectID:   mainGroupRef(result.ProjectID),
 		Entries:     make([]MainGroupEntry, 0, len(result.Entries)),
 		Members:     make([]MainGroupMember, 0, len(result.Members)),
 		Truncated:   result.Truncated,

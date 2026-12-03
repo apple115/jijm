@@ -12,104 +12,176 @@ import (
 	"jijm/internal/mobilehost"
 )
 
-// mainGroupUIState is the main group page's projection and composer. The
-// domain service owns durability and dispatch; this state is UI-thread only.
+// mainGroupUIState is the current project's main group projection and
+// composer. Drafts, optimistic rows and cached snapshots are keyed by project,
+// so switching projects never moves a message or a result across feeds.
 type mainGroupUIState struct {
+	// projectID is the feed currently shown. selectedProjectID decides it.
+	projectID string
+	services  map[string]*maingroup.Service
+
 	svc      *maingroup.Service
 	err      string
 	items    []maingroup.Item
-	loaded   bool
+	loaded   map[string]bool
 	draft    string
 	target   maingroup.Target
 	targetUp bool
 	// rememberFor is the message whose scope popover is open.
 	rememberFor string
-	// pending is the GUI's optimistic copy of messages the host has accepted
-	// over RPC but the next snapshot has not returned yet. A pending row is
+
+	drafts map[string]string
+	// pending holds the GUI's optimistic copy of messages the host has
+	// accepted over RPC but the next snapshot has not returned yet. It is
 	// never durable here; the host owns acceptance and dispatch.
-	pending     []maingroup.Item
-	remoteItems []maingroup.Item
-	refreshing  bool
-	lastRefresh time.Time
-	hostDown    bool
+	pending     map[string][]maingroup.Item
+	remoteItems map[string][]maingroup.Item
+	refreshing  map[string]bool
+	lastRefresh map[string]time.Time
+	hostDown    map[string]bool
 }
 
-// mainGroupService opens the workspace feed once for an in-process runtime.
-// A GUI client owns no feed service: it reads and writes the host's feed over
-// the authenticated local transport, so opening a local replica here would
-// create a second, non-authoritative record.
-func (a *App) mainGroupService() *maingroup.Service {
+func newMainGroupUIState() mainGroupUIState {
+	return mainGroupUIState{
+		services:    make(map[string]*maingroup.Service),
+		loaded:      make(map[string]bool),
+		drafts:      make(map[string]string),
+		pending:     make(map[string][]maingroup.Item),
+		remoteItems: make(map[string][]maingroup.Item),
+		refreshing:  make(map[string]bool),
+		lastRefresh: make(map[string]time.Time),
+		hostDown:    make(map[string]bool),
+	}
+}
+
+// mainGroupServiceFor opens one project's feed for an in-process runtime. A
+// GUI client owns no feed service: it reads and writes the host's project feed
+// over the authenticated local transport.
+func (a *App) mainGroupServiceFor(projectID string) *maingroup.Service {
 	if a.guiClient {
 		return nil
 	}
-	if a.group.svc != nil {
-		return a.group.svc
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		a.group.err = "先选择一个项目，主群组按项目隔离"
+		return nil
+	}
+	if svc := a.group.services[projectID]; svc != nil {
+		return svc
 	}
 	if a.localDocs == nil {
 		return nil
 	}
-	workspaceID := a.localDocs.WorkspaceID()
 	cfg := maingroup.Config{
-		WorkspaceID: workspaceID,
+		WorkspaceID: a.localDocs.WorkspaceID(),
+		ProjectID:   projectID,
 		DeviceID:    a.localDocs.DeviceID(),
-		Store:       appMainGroupStore{svc: a.localDocs},
-		Dispatch:    !a.guiClient,
-		OnChange:    a.mainGroupChanged,
-	}
-	if !a.guiClient {
-		cfg.Delivery = appMainGroupDelivery{a: a}
-		cfg.Memory = appMainGroupMemory{a: a}
+		Store:       appMainGroupStore{svc: a.localDocs, projectID: projectID},
+		Dispatch:    true,
+		OnChange:    func() { a.mainGroupChanged(projectID) },
+		OnError: func(err error) {
+			a.submit(func() { a.notify("主群组状态保存失败："+err.Error(), true) })
+		},
+		Delivery: appMainGroupDelivery{a: a},
+		Memory:   appMainGroupMemory{a: a},
 	}
 	svc, err := maingroup.Open(cfg)
 	if err != nil {
 		a.group.err = err.Error()
 		return nil
 	}
-	a.group.svc = svc
-	a.group.items = svc.Items()
-	a.group.loaded = true
-	a.group.err = ""
+	if a.group.services == nil {
+		a.group.services = make(map[string]*maingroup.Service)
+	}
+	a.group.services[projectID] = svc
+	a.importLegacyMainGroup(projectID, svc)
 	return svc
 }
 
-// startMainGroup installs the feed after the local documents are open. A host
-// also recovers its outbox: any row left pending, delivering or waiting for a
-// memory write is offered to the queue again.
-func (a *App) startMainGroup(service *localDocsService) {
-	if service == nil {
+// importLegacyMainGroup copies only rows whose project is verifiable into the
+// matching project feed. Unexplained rows stay in the workspace-wide legacy
+// document for recovery.
+func (a *App) importLegacyMainGroup(projectID string, svc *maingroup.Service) {
+	if a.localDocs == nil || svc == nil {
 		return
 	}
-	if a.guiClient {
-		// The GUI reads the host's snapshot over RPC. It installs no document
-		// hook here because the host owns the feed document.
+	rows, err := a.localDocs.MainGroupLegacyRows()
+	if err != nil {
 		return
 	}
-	if a.mainGroupService() == nil {
-		return
+	var replies []maingroup.Item
+	for _, row := range rows {
+		item := mobilehost.MainGroupItemFromRow(row)
+		if item.Target.Valid() {
+			if strings.TrimSpace(item.Target.ProjectID) != projectID {
+				continue
+			}
+			if hostID := strings.TrimSpace(item.Target.HostID); hostID != "" && hostID != a.localDocs.DeviceID() {
+				continue
+			}
+			if !a.legacySourceLocal(item) {
+				continue
+			}
+			_, _ = svc.Import(item)
+			continue
+		}
+		if strings.TrimSpace(item.ReplyTo) != "" && a.legacySourceLocal(item) {
+			replies = append(replies, item)
+		}
 	}
-	// The first pump waits for projects and bot chats: a recovered message
-	// whose Bot is not loaded yet must stay pending, not become a failure.
-	a.pumpMainGroup()
+	for _, reply := range replies {
+		_, _ = svc.Import(reply)
+	}
 }
 
-// pumpMainGroup runs the host's recovered outbox once the project and chat
-// documents are ready. A GUI replica never pumps.
+func (a *App) legacySourceLocal(item maingroup.Item) bool {
+	chatID := strings.TrimSpace(item.ChatID)
+	if chatID == "" || a.localDocs == nil {
+		return true
+	}
+	meta, ok := a.localDocs.ChatMeta(chatID)
+	if !ok {
+		return true
+	}
+	hostID := strings.TrimSpace(meta.HostID)
+	return hostID == "" || hostID == a.localDocs.DeviceID()
+}
+
+// startMainGroup installs project feeds after the local documents are open.
+// Opening stays lazy so a project the person never visits costs nothing.
+func (a *App) startMainGroup(service *localDocsService) {
+	if service == nil || a.guiClient {
+		return
+	}
+}
+
+// pumpMainGroup runs every local project's recovered outbox once the project
+// and chat documents are ready. A GUI replica never pumps.
 func (a *App) pumpMainGroup() {
 	if a.guiClient || a.stopping || !a.projectsLoaded || !a.chatsLoaded {
 		return
 	}
-	svc := a.mainGroupService()
-	if svc == nil {
-		return
+	for _, project := range a.projects {
+		projectID := strings.TrimSpace(project.ID)
+		if projectID == "" {
+			continue
+		}
+		svc := a.mainGroupServiceFor(projectID)
+		if svc == nil {
+			continue
+		}
+		a.reconcileMainGroupExecFor(svc)
+		svc.Pump()
 	}
-	a.reconcileMainGroupExec()
-	svc.Pump()
 }
 
 // mainGroupChanged refreshes the projection after a background mutation. It
 // runs on the service's goroutine, so it hands the read to the UI thread.
-func (a *App) mainGroupChanged() {
+func (a *App) mainGroupChanged(projectID string) {
 	a.submit(func() {
+		if a.group.projectID != strings.TrimSpace(projectID) {
+			return
+		}
 		svc := a.group.svc
 		if svc == nil {
 			return
@@ -119,27 +191,26 @@ func (a *App) mainGroupChanged() {
 	})
 }
 
-// onMainGroupDocumentChanged reloads the feed. On a host the same pass
-// reconciles executor state and restarts queued work; on a GUI the host is
-// doing that against the shared document.
+// onMainGroupDocumentChanged reloads the current project feed. On a host the
+// same pass reconciles executor state and restarts queued work; on a GUI the
+// host is doing that against the shared document.
 func (a *App) onMainGroupDocumentChanged() {
 	if a.guiClient {
 		a.refreshMainGroupRemote(true)
 		return
 	}
-	svc := a.mainGroupService()
-	if svc == nil {
-		return
-	}
 	go func() {
-		_ = svc.Reload(context.Background())
+		for _, projectSvc := range a.group.services {
+			_ = projectSvc.Reload(context.Background())
+		}
 		a.submit(func() {
-			if a.group.svc != svc {
+			svc := a.group.svc
+			if svc == nil {
 				return
 			}
 			a.group.items = svc.Items()
 			if !a.guiClient && a.projectsLoaded && a.chatsLoaded {
-				a.reconcileMainGroupExec()
+				a.reconcileMainGroupExecFor(svc)
 				svc.Pump()
 			}
 			a.refresh()
@@ -150,11 +221,12 @@ func (a *App) onMainGroupDocumentChanged() {
 // --- store adapter ---------------------------------------------------------
 
 type appMainGroupStore struct {
-	svc *localDocsService
+	svc       *localDocsService
+	projectID string
 }
 
 func (s appMainGroupStore) Load(ctx maingroup.Context) ([]maingroup.Item, error) {
-	rows, err := s.svc.MainGroupRows()
+	rows, err := s.svc.MainGroupRows(s.projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -166,12 +238,12 @@ func (s appMainGroupStore) Load(ctx maingroup.Context) ([]maingroup.Item, error)
 }
 
 func (s appMainGroupStore) Append(ctx maingroup.Context, item maingroup.Item) error {
-	_, _, err := s.svc.AppendMainGroupRow(item.ID, item.Kind, item.Text, mobilehost.MainGroupItemFields(item))
+	_, _, err := s.svc.AppendMainGroupRow(s.projectID, item.ID, item.Kind, item.Text, mobilehost.MainGroupItemFields(item))
 	return err
 }
 
 func (s appMainGroupStore) Update(ctx maingroup.Context, item maingroup.Item) error {
-	return s.svc.UpdateMainGroupRow(item.ID, mobilehost.MainGroupItemFields(item))
+	return s.svc.UpdateMainGroupRow(s.projectID, item.ID, mobilehost.MainGroupItemFields(item))
 }
 
 func docString(fields map[string]any, name string) string {
@@ -336,12 +408,16 @@ func (m appMainGroupMemory) Remember(ctx maingroup.Context, item maingroup.Item,
 		return "", fmt.Errorf("该 Bot 不能写入 %s 记忆", parsed)
 	}
 	source := ""
+	projectID := strings.TrimSpace(item.Target.ProjectID)
+	if projectID == "" || resolved.project.ID != projectID {
+		return "", maingroup.ErrForeignTarget
+	}
 	if m.a.localDocs != nil {
 		workspace := m.a.localDocs.WorkspaceID()
 		if workspace == "" {
 			workspace = "local"
 		}
-		source = "maingroup/" + workspace + "/" + item.ID
+		source = "maingroup/" + workspace + "/" + projectID + "/" + item.ID
 	}
 	if source == "" {
 		return "", maingroup.ErrSourceMissing
@@ -385,7 +461,16 @@ func (a *App) sendMainGroup() {
 	if text == "" {
 		return
 	}
+	projectID := strings.TrimSpace(a.group.projectID)
+	if projectID == "" {
+		a.notify("先选择一个项目，主群组消息只属于该项目", true)
+		return
+	}
 	target := a.group.target
+	if target.Valid() && strings.TrimSpace(target.ProjectID) != projectID {
+		a.notify("目标 Bot 属于另一个项目，已保留草稿", true)
+		return
+	}
 	a.group.draft = ""
 	var pointer *maingroup.Target
 	if target.Valid() {
@@ -393,10 +478,10 @@ func (a *App) sendMainGroup() {
 		pointer = &copied
 	}
 	if a.guiClient {
-		a.sendMainGroupRemote(text, pointer)
+		a.sendMainGroupRemote(projectID, text, pointer)
 		return
 	}
-	svc := a.mainGroupService()
+	svc := a.mainGroupServiceFor(projectID)
 	if svc == nil {
 		a.group.draft = text
 		a.notify("主群组不可用："+a.group.err, true)
@@ -417,12 +502,13 @@ func (a *App) sendMainGroup() {
 
 // retryMainGroup re-queues one failed row under its original id.
 func (a *App) retryMainGroup(id string) {
+	projectID := strings.TrimSpace(a.group.projectID)
 	if a.guiClient {
 		item, ok := a.mainGroupItem(id)
 		if !ok {
 			return
 		}
-		a.retryMainGroupRemote(item)
+		a.retryMainGroupRemote(projectID, item)
 		return
 	}
 	svc := a.group.svc
@@ -440,8 +526,9 @@ func (a *App) retryMainGroup(id string) {
 
 // rememberMainGroup attaches an explicit scoped memory write to one message.
 func (a *App) rememberMainGroup(id, scope string) {
+	projectID := strings.TrimSpace(a.group.projectID)
 	if a.guiClient {
-		a.rememberMainGroupRemote(id, scope)
+		a.rememberMainGroupRemote(projectID, id, scope)
 		return
 	}
 	svc := a.group.svc
@@ -479,15 +566,15 @@ func (a *App) mainGroupCanRemember(item maingroup.Item, scope memory.Scope) (boo
 
 // --- executor reconciliation and reply projection --------------------------
 
-// reconcileMainGroupExec mirrors the Bot chat's durable executor state onto
-// the feed after a restart or a synced document change.
-func (a *App) reconcileMainGroupExec() {
-	svc := a.group.svc
+// reconcileMainGroupExecFor mirrors one project Bot chat's durable executor
+// state onto that project's feed after a restart or a synced change.
+func (a *App) reconcileMainGroupExecFor(svc *maingroup.Service) {
 	if svc == nil || a.localDocs == nil || a.guiClient {
 		return
 	}
 	for _, item := range svc.Items() {
-		if !item.Target.Valid() || item.ChatID == "" || item.RowID == "" {
+		if !item.Target.Valid() || item.Target.ProjectID != svc.ProjectID() ||
+			item.ChatID == "" || item.RowID == "" {
 			continue
 		}
 		if item.State != maingroup.StateQueued && item.State != maingroup.StateRunning {
@@ -498,25 +585,26 @@ func (a *App) reconcileMainGroupExec() {
 			continue
 		}
 		if !found {
-			svc.MarkState(item.ID, maingroup.StateError, "投递条目已不存在", item.Attempt)
+			_ = svc.MarkState(item.ID, maingroup.StateError, "投递条目已不存在", item.Attempt)
 			continue
 		}
 		switch state {
 		case "", "queued", "waiting_blob":
 			// Still the host's queued work.
 		case "running":
-			svc.MarkState(item.ID, maingroup.StateRunning, "", item.Attempt)
+			_ = svc.MarkState(item.ID, maingroup.StateRunning, "", item.Attempt)
 		case "done":
 			a.projectMainGroupReply(item.ChatID, item.RowID, item.ID, maingroup.StateDone, "", item.Attempt)
 		case "error":
-			svc.MarkState(item.ID, maingroup.StateError, "Bot 执行失败", item.Attempt)
+			_ = svc.MarkState(item.ID, maingroup.StateError, "Bot 执行失败", item.Attempt)
 		case "interrupted":
-			svc.MarkState(item.ID, maingroup.StateInterrupted, "执行被中断，可重试", item.Attempt)
+			_ = svc.MarkState(item.ID, maingroup.StateInterrupted, "执行被中断，可重试", item.Attempt)
 		}
 	}
 }
 
-// projectMainGroupTurn is called when one chat executor turn settles.
+// projectMainGroupTurn is called when one chat executor turn settles. The
+// chat's project selects the only feed this result may touch.
 func (a *App) projectMainGroupTurn(c *chatState, turn *chatExecTurn, state, errText string) {
 	if a.guiClient || a.localDocs == nil || c == nil || turn == nil {
 		return
@@ -536,10 +624,25 @@ func (a *App) projectMainGroupTurn(c *chatState, turn *chatExecTurn, state, errT
 }
 
 // projectMainGroupReply projects the assistant rows of one finished turn back
-// into the feed. A failure carries the cause instead of a fabricated reply.
+// into the feed of the chat's project. A result never lands in another
+// project's feed, and a failure carries its cause instead of a fake reply.
 func (a *App) projectMainGroupReply(chatID, rowID, messageID, state, errText string, attempt int) {
-	svc := a.group.svc
-	if svc == nil {
+	projectID := ""
+	if c := a.chatByID(chatID); c != nil {
+		projectID = strings.TrimSpace(c.meta.ProjectID)
+	} else if a.localDocs != nil {
+		if meta, ok := a.localDocs.ChatMeta(chatID); ok {
+			projectID = strings.TrimSpace(meta.ProjectID)
+		}
+	}
+	if projectID == "" {
+		return
+	}
+	svc := a.mainGroupServiceFor(projectID)
+	if svc == nil || svc.ProjectID() != projectID {
+		return
+	}
+	if item, ok := svc.Item(messageID); !ok || strings.TrimSpace(item.Target.ProjectID) != projectID {
 		return
 	}
 	switch state {
@@ -559,12 +662,14 @@ func (a *App) projectMainGroupReply(chatID, rowID, messageID, state, errText str
 			_ = svc.MarkState(messageID, maingroup.StateDone, "", attempt)
 		}
 	case maingroup.StateError:
-		svc.MarkState(messageID, maingroup.StateError, errText, attempt)
+		_ = svc.MarkState(messageID, maingroup.StateError, errText, attempt)
 	case maingroup.StateInterrupted:
-		svc.MarkState(messageID, maingroup.StateInterrupted, errText, attempt)
+		_ = svc.MarkState(messageID, maingroup.StateInterrupted, errText, attempt)
 	}
-	a.group.items = svc.Items()
-	a.refresh()
+	if a.group.projectID == projectID {
+		a.group.items = svc.Items()
+		a.refresh()
+	}
 }
 
 // mainGroupReplyFor collects the assistant text of one executor turn and its
@@ -602,8 +707,16 @@ func (a *App) mainGroupReplyFor(chatID, rowID string) (text, replyRow, title str
 // main group message. The feed links to it; the message association is the
 // acceptance evidence.
 func (a *App) noteMainGroupWorkChat(botChatID, workChatID, title string) {
-	svc := a.group.svc
-	if svc == nil || a.localDocs == nil || a.guiClient {
+	if a.localDocs == nil || a.guiClient {
+		return
+	}
+	meta, ok := a.localDocs.ChatMeta(botChatID)
+	if !ok {
+		return
+	}
+	projectID := strings.TrimSpace(meta.ProjectID)
+	svc := a.mainGroupServiceFor(projectID)
+	if svc == nil || svc.ProjectID() != projectID {
 		return
 	}
 	turn := a.chatExec.Active[botChatID]
@@ -616,6 +729,9 @@ func (a *App) noteMainGroupWorkChat(botChatID, workChatID, title string) {
 	}
 	messageID := docString(fields, "main_group_message_id")
 	if messageID == "" {
+		return
+	}
+	if item, ok := svc.Item(messageID); !ok || strings.TrimSpace(item.Target.ProjectID) != projectID {
 		return
 	}
 	_ = svc.AddAssociation(messageID, maingroup.Association{
