@@ -159,8 +159,8 @@ func TestLocalHostSearchFilesResolvesProject(t *testing.T) {
 }
 
 func TestHostParityVersions(t *testing.T) {
-	if HostAPIVersion != 11 {
-		t.Fatalf("HostAPIVersion = %d, want 11", HostAPIVersion)
+	if HostAPIVersion != 12 {
+		t.Fatalf("HostAPIVersion = %d, want 12", HostAPIVersion)
 	}
 	if HostGitExtrasAPIVersion != 11 || HostGitHubSearchAPIVersion != 11 {
 		t.Fatalf("extras versions = %d/%d, want 11", HostGitExtrasAPIVersion, HostGitHubSearchAPIVersion)

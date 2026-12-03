@@ -491,20 +491,40 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 }
 
 func (r *ChatRuntime) NewChat(projectID string) (string, error) {
+	return r.newChat(projectID, "", "")
+}
+
+func (r *ChatRuntime) OpenScheduledChat(projectID, title, message string, bypass bool) error {
+	mode := "auto"
+	if bypass {
+		mode = "bypassPermissions"
+	}
+	id, err := r.newChat(projectID, title, mode)
+	if err != nil {
+		return err
+	}
+	return r.Send(id, message, "", nil)
+}
+
+func (r *ChatRuntime) newChat(projectID, title, mode string) (string, error) {
 	if r == nil || r.stopped || r.cfg.Docs == nil {
 		return "", remote.ErrNotReady
 	}
 	projectID = strings.TrimSpace(projectID)
 	now := time.Now()
-	chats := r.cfg.Docs.ChatList()
+	autoTitle := title == ""
+	if autoTitle {
+		title = core.DefaultChatTitle(len(r.cfg.Docs.ChatList()) + 1)
+	}
 	meta := core.Chat{
 		ID:        core.NewChatID(),
-		Title:     core.DefaultChatTitle(len(chats) + 1),
+		Title:     title,
+		Mode:      mode,
 		ProjectID: projectID,
 		Created:   now.Unix(),
 		Updated:   now.UnixMilli(),
 		Role:      core.ChatRoleUser,
-		AutoTitle: true,
+		AutoTitle: autoTitle,
 	}
 	if err := r.cfg.Docs.CreateChatRow(meta); err != nil {
 		return "", err

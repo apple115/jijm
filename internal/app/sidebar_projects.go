@@ -316,6 +316,7 @@ func (a *App) projectChatsPane(c *ui.Context) {
 				FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Padding(2, 8, 4, 8)
 		} else {
 			a.sidebarBotsSection(c, pid)
+			a.scheduleEntry(c, project)
 			if len(waiting) > 0 {
 				a.sidebarActivitySection(c, waiting, tr)
 			}

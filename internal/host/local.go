@@ -51,6 +51,7 @@ type LocalHost struct {
 	github           GitHubDeps
 	terminal         TerminalConnector
 	projectTerminals ProjectTerminalsBackend
+	schedules        ScheduleHandler
 	resolve          Resolver
 	caps             Caps
 }

@@ -174,6 +174,7 @@ type App struct {
 	// sidebarFilter narrows the chat list, the runs and the project list.
 	sidebarFilter string
 	renameDialog  renameDialogState
+	schedules     *scheduleDialog
 	newBotDialog  newBotDialogState
 	confirmDialog confirmDialogState
 

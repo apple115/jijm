@@ -2465,6 +2465,11 @@ func (s *Server) startServing(c *conn, deviceName string) {
 	if s.cfg.Hosts != nil {
 		helloEv.Hosts = s.cfg.Hosts()
 	}
+	if backend, ok := s.backend.(HostBackend); ok {
+		if h := backend.Host(); h != nil {
+			helloEv.Domains |= h.Caps().Domains & host.DomainSchedules
+		}
+	}
 	c.pushEvent("hello", helloEv)
 	if c.local && s.cfg.OnPublishInterest != nil {
 		s.cfg.OnPublishInterest()

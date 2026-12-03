@@ -20,6 +20,7 @@ import (
 	"jijm/internal/localstore"
 	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
+	"jijm/internal/schedule"
 	"jijm/internal/workflow"
 )
 
@@ -51,6 +52,7 @@ type hostRuntime struct {
 	localEndpointPath string
 	bot               *mobilehost.BotRuntime
 	workflows         *workflow.Service
+	schedules         *schedule.Store
 	peers             *mobilehost.PairedHostManager
 	localHost         *host.LocalHost
 	projTerms         *host.HCProjectTerminals
@@ -78,6 +80,10 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		return nil, mobilehost.State{}, fmt.Errorf("open workspace: %w", err)
 	}
 	r.docs = docs
+	r.schedules, err = schedule.Open(filepath.Join(docs.Dir(), "schedules.json"))
+	if err != nil {
+		r.notice("读取定时任务失败："+err.Error(), true)
+	}
 	docs.SetWriteErrorHook(func(err error) { r.notice("本地文档写入失败："+err.Error(), true) })
 	if _, err := docs.RepairChatProjectBindings(); err != nil {
 		r.notice("恢复会话的项目归属失败："+err.Error(), true)
@@ -132,6 +138,9 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		GitHub:   host.HCGitHubDeps(exec, githubpkg.FindGH, githubpkg.FindGit, 20*time.Second),
 		Terminal: r.Terminals, ProjectTerminals: r.projTerms,
 	})
+	if r.schedules != nil {
+		r.localHost.WithSchedules(r.scheduleRequest)
+	}
 	r.mobile = mobilehost.NewHost(mobilehost.Deps{
 		Path: core.MobilePath, Backend: func() remote.Backend { return r },
 		Post: r.post, RunOnUI: r.post, Notice: r.notice, Identity: r.WorkspaceIdentity,
@@ -276,6 +285,9 @@ func (r *hostRuntime) reconcileHC() {
 		case <-r.ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		if r.schedules != nil {
+			r.post(func() { r.dispatchDueSchedules(time.Now()) })
 		}
 		_ = r.peers.ReloadRegistry()
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)

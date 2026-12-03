@@ -54,6 +54,12 @@ var hostMethods = map[string]hostMethod{
 	"terminal.project.send":   hostProjectTerminalSend,
 	"terminal.project.rename": hostProjectTerminalRename,
 	"terminal.project.close":  hostProjectTerminalClose,
+	"schedule.list":           hostSchedule,
+	"schedule.parse":          hostSchedule,
+	"schedule.preview":        hostSchedule,
+	"schedule.save":           hostSchedule,
+	"schedule.delete":         hostSchedule,
+	"schedule.run":            hostSchedule,
 }
 
 // handleHostMethod dispatches one request through the host method table. When

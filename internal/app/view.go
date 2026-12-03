@@ -80,6 +80,7 @@ func (a *App) View(c *ui.Context) {
 	a.settingsView(c)
 	a.mobilePairingView(c, width, height)
 	a.renameView(c)
+	a.scheduleView(c)
 	a.newBotDialogView(c)
 	a.confirmDeleteView(c)
 	a.workerSendView(c)

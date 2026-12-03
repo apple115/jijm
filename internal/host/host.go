@@ -15,7 +15,9 @@ import (
 	"jijm/internal/git"
 )
 
-const HostAPIVersion = 11
+const HostAPIVersion = 12
+
+const HostSchedulesAPIVersion = 12
 
 // HostGitExtrasAPIVersion is the version that added stash listing,
 // full-history search and the stash/cherry-pick write kinds.
@@ -69,6 +71,7 @@ const (
 	DomainFiles
 	DomainGitHub
 	DomainTerminal
+	DomainSchedules
 
 	// DomainsAll is every domain this build implements.
 	DomainsAll = DomainGit | DomainFiles | DomainGitHub | DomainTerminal
@@ -141,6 +144,10 @@ func (c Caps) HasFilesSearch() bool { return c.Version >= HostFilesSearchAPIVers
 func (c Caps) HasChatBtw() bool { return c.Version >= HostChatBtwAPIVersion }
 
 func (c Caps) HasProjectTerminals() bool { return c.Version >= HostProjectTerminalsAPIVersion }
+
+func (c Caps) HasSchedules() bool {
+	return c.Version >= HostSchedulesAPIVersion && c.Domains&DomainSchedules != 0
+}
 
 func (c Caps) HasPreviewProxy() bool { return c.Version >= HostPreviewProxyAPIVersion }
 

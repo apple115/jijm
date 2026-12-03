@@ -199,6 +199,9 @@ func (a *App) workbenchRailNav(c *ui.Context) {
 		botDot, true, func() { a.setWorkbenchPage(pageBot) })
 	a.workbenchRailRow(c, "rail chat", iconChat, "Chat", len(a.workbenchChats()),
 		a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
+	if hasProject {
+		a.scheduleEntry(c, project)
+	}
 	a.workbenchGitRail(c)
 	a.workbenchRailRow(c, "rail github", iconGitHub, "GitHub", 0,
 		a.workbenchPage == pageGitHub, false, true, func() { a.setWorkbenchPage(pageGitHub) })
