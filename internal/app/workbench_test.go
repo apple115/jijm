@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,52 @@ func TestWorkbenchComposerEngineChipOnHostChat(t *testing.T) {
 	}
 	if _, ok := tt.Find("carry recent turns"); ok {
 		t.Fatalf("the host chat still offers this client's carry toggle: %q", tt.Texts())
+	}
+}
+
+func TestWorkbenchComposerDrawsStopWhileRunning(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	tt.Frame()
+	if _, ok := tt.Find("stop"); ok {
+		t.Fatalf("an idle workbench chat drew a stop control: %q", tt.Texts())
+	}
+	chat := a.active()
+	orch := &gatedOrch{started: make(chan struct{}, 1), release: make(chan struct{})}
+	defer close(orch.release)
+	chat.orch, chat.orchWorking, a.orchWorking = orch, true, true
+	tt.Frame()
+	stop, ok := tt.Find("stop")
+	if !ok {
+		t.Fatalf("a running workbench chat has no stop control: %q", tt.Texts())
+	}
+	send, ok := tt.Find("send")
+	if !ok {
+		t.Fatalf("the workbench composer has no send control: %q", tt.Texts())
+	}
+	if stop.X+stop.W > send.X+1 {
+		t.Fatalf("stop %+v is not left of send %+v", stop, send)
+	}
+	if math.Abs(float64(stop.Y+stop.H/2-(send.Y+send.H/2))) > 1 {
+		t.Fatalf("stop centres at %.2f, send at %.2f",
+			stop.Y+stop.H/2, send.Y+send.H/2)
+	}
+	if err := tt.Click("stop"); err != nil {
+		t.Fatalf("clicking the workbench stop control: %v", err)
+	}
+	select {
+	case <-orch.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("clicking stop never interrupted the turn")
+	}
+	if !chat.orchActing {
+		t.Fatal("the workbench stop did not mark the interrupt as in flight")
+	}
+	tt.Frame()
+	if _, ok := tt.Find("stop"); !ok {
+		t.Fatalf("the stop control vanished while the interrupt was in flight: %q", tt.Texts())
+	}
+	if ready, _ := a.composerStopReady(chat); ready {
+		t.Fatal("the control stayed actionable while an interrupt was in flight")
 	}
 }
 

@@ -243,6 +243,30 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		saveShot(t, filepath.Join(dir, "files.png"), tt)
 	})
 
+	t.Run("stop control", func(t *testing.T) {
+		a, tt := workbenchFixture(t)
+		chat := a.active()
+		chat.orch, chat.orchWorking, a.orchWorking = &fakeOrch{}, true, true
+		tt.SetScale(shotScale)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		if _, ok := tt.Find("stop"); !ok {
+			t.Fatalf("the running chat has no stop control: %q", tt.Texts())
+		}
+		box, ok := tt.Find("composer")
+		if !ok {
+			t.Fatalf("the composer is missing: %q", tt.Texts())
+		}
+		r := image.Rect(
+			int((box.X-24)*shotScale), int((box.Y-24)*shotScale),
+			int((box.X+box.W+24)*shotScale), int((box.Y+box.H+24)*shotScale))
+		saveShotCrop(t, filepath.Join(dir, "stop-after.png"), tt, r)
+		chat.orchActing = true
+		tt.Frame()
+		saveShotCrop(t, filepath.Join(dir, "stop-acting.png"), tt, r)
+	})
+
 	t.Run("terminal", func(t *testing.T) {
 		h, _ := terminalShotFixture(t)
 		a := h.app

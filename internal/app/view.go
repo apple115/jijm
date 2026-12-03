@@ -1527,8 +1527,12 @@ func (a *App) composer(c *ui.Context) {
 					ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).
 						SingleLine().Shrink(0).Tooltip(tip)
 				}
-				if a.orchWorking || a.remoteChatWorking(chat) {
-					ready, tip := a.composerStopReady(chat)
+			}
+			if !btwOpen && (a.orchWorking || a.remoteChatWorking(chat)) {
+				ready, tip := a.composerStopReady(chat)
+				if a.workbenchShell {
+					workbenchStopButton(c, tip, !ready, a.stopOrchestrator)
+				} else {
 					iconButton(c, iconStop, "stop", tip, !ready, a.stopOrchestrator)
 				}
 			}
@@ -1836,6 +1840,26 @@ func primaryIconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bo
 		b.Background(t.Accent)
 		if b.Pressed() || b.Hovered() {
 			b.Background(t.AccentHover)
+		}
+	}
+	if b.Clicked() {
+		fn()
+	}
+}
+
+func workbenchStopButton(c *ui.Context, tip string, disabled bool, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Size(26, 26).Radius(13).Center().Label("stop").Tooltip(tip).
+		Disabled(disabled).Children(func() {
+		ui.Icon(c, iconStop).FontSize(12).TextColor(t.TextMuted)
+	})
+	if disabled {
+		b.Opacity(0.35)
+	} else {
+		press := b.Animate(buttonPressKey{}, pressTarget(b), 110*time.Millisecond)
+		b.Scale(1-0.06*press, 1-0.06*press)
+		if b.Pressed() || b.Hovered() {
+			b.Background(t.SurfaceHover)
 		}
 	}
 	if b.Clicked() {
