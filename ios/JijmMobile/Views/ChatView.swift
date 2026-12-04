@@ -110,6 +110,11 @@ struct ChatView: View {
         attachmentCount < ComposerImage.maxCount
     }
 
+    private var showsAttachmentStrip: Bool {
+        attachmentError != nil
+            || (photoCardHeight <= 0 && (!attachments.isEmpty || preparingCount > 0))
+    }
+
     private var attachedPhotoIDs: Set<String> {
         Set(attachments.compactMap(\.assetID))
     }
@@ -1185,11 +1190,12 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
-            if !attachments.isEmpty || preparingCount > 0 || attachmentError != nil {
+            if showsAttachmentStrip {
                 ComposerAttachmentStrip(
                     attachments: attachments,
                     preparingCount: preparingCount,
                     error: attachmentError,
+                    showsThumbnails: photoCardHeight <= 0,
                     idPrefix: "chat.composer.attachment",
                     onRemove: removeAttachment,
                     onOpen: { attachment, source in
