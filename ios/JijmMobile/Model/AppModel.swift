@@ -166,6 +166,18 @@ final class AppModel {
     /// Latest settings projection per chat, applied from `chat.settings`
     /// pushes and setter responses.
     private(set) var chatSettings: [String: ChatSettingsPayload] = [:]
+    /// Latest slash-command projection per chat, applied from `chat.commands`
+    /// pushes and looks. The palette stays quiet until someone types `/`.
+    private(set) var chatCommands: [String: ChatCommandsPayload] = [:]
+    /// Chats whose command snapshot is being fetched, so the palette can show
+    /// a spinner without repeating the request on every keystroke.
+    private(set) var chatCommandsLoading: Set<String> = []
+    /// Chats whose host answered `unsupported`; the palette shows that once
+    /// instead of offering a retry that can never succeed.
+    private(set) var chatCommandsUnsupported: Set<String> = []
+    /// Chats that already asked the host for discovery this connection, so a
+    /// palette reopened on a timeout does not wait again by itself.
+    @ObservationIgnored private var chatCommandsRequested: Set<String> = []
     /// The project bot's read-only projections, one per host and project. A
     /// successful answer survives a disconnect so the last board stays
     /// readable offline; unpairing the host clears it (spec: bot surface).
@@ -1145,6 +1157,11 @@ final class AppModel {
         chatSettings = Dictionary(uniqueKeysWithValues:
             chatSettings.filter { live.contains($0.key) }
         )
+        chatCommands = Dictionary(uniqueKeysWithValues:
+            chatCommands.filter { live.contains($0.key) }
+        )
+        chatCommandsUnsupported = chatCommandsUnsupported.filter { live.contains($0) }
+        chatCommandsRequested = chatCommandsRequested.filter { live.contains($0) }
         seenAttention = Dictionary(uniqueKeysWithValues:
             seenAttention.filter { live.contains($0.key) }
         )
@@ -1295,6 +1312,8 @@ final class AppModel {
             notice = payload.text
         case .chatSettings(let payload):
             applyChatSettings(payload.settings, chatID: payload.chatID)
+        case .chatCommands(let payload):
+            applyChatCommands(payload.state, chatID: payload.chatID)
         case .chatBtw(let payload):
             applyChatBtw(payload)
         case .computerState(let payload):
@@ -1326,6 +1345,10 @@ final class AppModel {
             // current while the connection is down. The last computer frame
             // and the chosen window stay for offline use.
             chatSettings.removeAll()
+            chatCommands.removeAll()
+            chatCommandsLoading.removeAll()
+            chatCommandsUnsupported.removeAll()
+            chatCommandsRequested.removeAll()
             gitStates.removeAll()
             gitDiffs.removeAll()
             for key in computerHostStates.keys {
@@ -1348,6 +1371,8 @@ final class AppModel {
         case .chatDelta(let payload):
             return chatBelongs(payload.chatID, to: hostID)
         case .chatSettings(let payload):
+            return chatBelongs(payload.chatID, to: hostID)
+        case .chatCommands(let payload):
             return chatBelongs(payload.chatID, to: hostID)
         case .chatBtw(let payload):
             return chatBelongs(payload.chatID, to: hostID)
@@ -3862,6 +3887,64 @@ final class AppModel {
 
     private func applyChatSettings(_ settings: ChatSettingsPayload, chatID: String) {
         chatSettings[chatID] = settings
+    }
+
+    // MARK: - Slash commands
+
+    /// Looks the chat's commands up the first time its palette opens. A
+    /// loaded host projection already answers, so no request is made.
+    func prepareChatCommands(chatID: String) async {
+        guard isChatHostReady(chatID), !chatCommandsUnsupported.contains(chatID) else { return }
+        if let state = chatCommands[chatID], state.loaded { return }
+        guard chatCommandsRequested.insert(chatID).inserted else { return }
+        await loadChatCommands(chatID: chatID, refresh: true)
+    }
+
+    /// The palette's retry. It always asks the host to rediscover, including
+    /// after an earlier timeout.
+    func retryChatCommands(chatID: String) async {
+        guard isChatHostReady(chatID) else { return }
+        chatCommandsUnsupported.remove(chatID)
+        chatCommandsRequested.insert(chatID)
+        await loadChatCommands(chatID: chatID, refresh: true)
+    }
+
+    private func loadChatCommands(chatID: String, refresh: Bool) async {
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else { return }
+        guard !chatCommandsLoading.contains(chatID) else { return }
+        chatCommandsLoading.insert(chatID)
+        defer { chatCommandsLoading.remove(chatID) }
+        do {
+            let state = try await client.chatCommands(chatID: chatID, refresh: refresh)
+            guard isChatHostReady(chatID) else { return }
+            chatCommandsUnsupported.remove(chatID)
+            applyChatCommands(state, chatID: chatID)
+        } catch {
+            if let clientError = error as? JijmClientError, clientError.code == "unsupported" {
+                chatCommandsUnsupported.insert(chatID)
+                chatCommands[chatID] = ChatCommandsPayload(
+                    commands: chatCommands[chatID]?.commands ?? [],
+                    loaded: false,
+                    error: "此宿主机版本较旧，暂不支持命令列表"
+                )
+                return
+            }
+            chatCommands[chatID] = ChatCommandsPayload(
+                commands: chatCommands[chatID]?.commands ?? [],
+                loaded: false,
+                error: errorText(error)
+            )
+        }
+    }
+
+    /// A slower answer must not replace a newer projection; an equal revision
+    /// never trades a loaded list for one that is still waiting.
+    private func applyChatCommands(_ state: ChatCommandsPayload, chatID: String) {
+        if let current = chatCommands[chatID] {
+            if state.revision < current.revision { return }
+            if state.revision == current.revision, current.loaded, !state.loaded { return }
+        }
+        chatCommands[chatID] = state
     }
 
     // MARK: - Project bot

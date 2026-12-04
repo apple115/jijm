@@ -277,6 +277,7 @@ enum ClientEvent: Equatable, Sendable {
     case hello(HelloEventPayload)
     case notice(NoticeEventPayload)
     case chatSettings(ChatSettingsEventPayload)
+    case chatCommands(ChatCommandsEventPayload)
     case chatBtw(ChatBtwStatePayload)
     case computerState(ComputerStatePayload)
     case computerFrame(ComputerFrameEvent)
@@ -425,6 +426,10 @@ protocol JijmClientProtocol: Sendable {
     func terminalDetach(runID: String) async throws
 
     func chatSettings(chatID: String) async throws -> ChatSettingsPayload
+    /// The chat's slash commands. `refresh` asks the host to rediscover and
+    /// may wait a few seconds for its sidecar; the answer is an ordinary
+    /// snapshot either way, so a timeout arrives as a readable `error`.
+    func chatCommands(chatID: String, refresh: Bool) async throws -> ChatCommandsPayload
     func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload
     func setChatEffort(chatID: String, value: String) async throws -> ChatSettingsPayload
     func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload
@@ -497,6 +502,10 @@ extension JijmClientProtocol {
 
     /// Test doubles that never dial a transport answer nil.
     func currentConnectionPath() async -> ConnectionPath? { nil }
+
+    func chatCommands(chatID: String, refresh: Bool) async throws -> ChatCommandsPayload {
+        throw JijmClientError(code: "unsupported", message: "chat commands unavailable")
+    }
 
     func projectTerminalList(projectID: String) async throws -> [ProjectTerminal] {
         throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
@@ -1777,6 +1786,8 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
                 emit(.notice(try data.decode(NoticeEventPayload.self)))
             case "chat.settings":
                 emit(.chatSettings(try data.decode(ChatSettingsEventPayload.self)))
+            case "chat.commands":
+                emit(.chatCommands(try data.decode(ChatCommandsEventPayload.self)))
             case "chat.btw":
                 emit(.chatBtw(try data.decode(ChatBtwStatePayload.self)))
             case "computer.state":
@@ -2273,6 +2284,15 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             params: ["chat_id": .string(chatID)]
         )
         return try result.decode(ChatSettingsPayload.self)
+    }
+
+    func chatCommands(chatID: String, refresh: Bool) async throws -> ChatCommandsPayload {
+        var params: [String: JSONValue] = ["chat_id": .string(chatID)]
+        if refresh {
+            params["refresh"] = .bool(true)
+        }
+        let result = try await request("chat.commands", params: params)
+        return try result.decode(ChatCommandsPayload.self)
     }
 
     func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload {

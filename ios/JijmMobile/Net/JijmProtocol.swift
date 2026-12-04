@@ -620,6 +620,112 @@ struct ChatSettingsPayload: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Chat commands (remote protocol)
+
+/// One slash command or skill the host's sidecar advertises for a chat.
+struct ChatCommandPayload: Codable, Equatable, Sendable, Identifiable {
+    let name: String
+    let description: String
+    let argumentHint: String
+    let aliases: [String]
+    let builtin: Bool
+
+    var id: String { name }
+
+    init(
+        name: String,
+        description: String = "",
+        argumentHint: String = "",
+        aliases: [String] = [],
+        builtin: Bool = false
+    ) {
+        self.name = name
+        self.description = description
+        self.argumentHint = argumentHint
+        self.aliases = aliases
+        self.builtin = builtin
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
+        argumentHint = try container.decodeIfPresent(String.self, forKey: .argumentHint) ?? ""
+        aliases = try container.decodeIfPresent([String].self, forKey: .aliases) ?? []
+        builtin = try container.decodeIfPresent(Bool.self, forKey: .builtin) ?? false
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, description, aliases, builtin
+        case argumentHint = "argument_hint"
+    }
+}
+
+/// One chat's slash-command discovery state, as answered by `chat.commands`
+/// and pushed with the same fields by the `chat.commands` event.
+struct ChatCommandsPayload: Codable, Equatable, Sendable {
+    let commands: [ChatCommandPayload]
+    let loaded: Bool
+    let error: String
+    let revision: UInt64
+
+    init(
+        commands: [ChatCommandPayload] = [],
+        loaded: Bool = false,
+        error: String = "",
+        revision: UInt64 = 0
+    ) {
+        self.commands = commands
+        self.loaded = loaded
+        self.error = error
+        self.revision = revision
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        commands = try container.decodeIfPresent([ChatCommandPayload].self, forKey: .commands) ?? []
+        loaded = try container.decodeIfPresent(Bool.self, forKey: .loaded) ?? false
+        error = try container.decodeIfPresent(String.self, forKey: .error) ?? ""
+        revision = try container.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case commands, loaded, error, revision
+    }
+}
+
+/// Pushed whenever the open chat's slash-command projection changes. The host
+/// embeds the result's fields at the top level next to `chat_id`.
+struct ChatCommandsEventPayload: Codable, Equatable, Sendable {
+    let chatID: String
+    let state: ChatCommandsPayload
+
+    init(chatID: String, state: ChatCommandsPayload) {
+        self.chatID = chatID
+        self.state = state
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        chatID = try container.decode(String.self, forKey: .chatID)
+        state = try ChatCommandsPayload(from: decoder)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(chatID, forKey: .chatID)
+        try container.encode(state.commands, forKey: .commands)
+        try container.encode(state.loaded, forKey: .loaded)
+        try container.encode(state.error, forKey: .error)
+        try container.encode(state.revision, forKey: .revision)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case chatID = "chat_id"
+        case commands, loaded, error, revision
+    }
+}
+
 // MARK: - Git (remote protocol)
 
 struct GitRepositoriesPayload: Decodable, Sendable {

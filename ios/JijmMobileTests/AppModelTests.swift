@@ -61,6 +61,8 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var nextError: JijmClientError?
     var chatSettingsPayload = ChatSettingsPayload()
     var settingsRequests: [String] = []
+    var chatCommandsPayload = ChatCommandsPayload()
+    var chatCommandsRequests: [(chatID: String, refresh: Bool)] = []
     var modelSets: [(chatID: String, value: String)] = []
     var effortSets: [(chatID: String, value: String)] = []
     var permissionSets: [(chatID: String, value: String)] = []
@@ -388,6 +390,15 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     func chatSettings(chatID: String) async throws -> ChatSettingsPayload {
         settingsRequests.append(chatID)
         return chatSettingsPayload
+    }
+
+    func chatCommands(chatID: String, refresh: Bool) async throws -> ChatCommandsPayload {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        chatCommandsRequests.append((chatID, refresh))
+        return chatCommandsPayload
     }
 
     func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload {
@@ -3682,6 +3693,78 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertEqual(model.notice, "未连接 Mac，无法切换模型")
         XCTAssertTrue(fake.modelSets.isEmpty)
+    }
+
+    // MARK: - Slash commands
+
+    private func makeCommands(loaded: Bool = true, revision: UInt64 = 1) -> ChatCommandsPayload {
+        ChatCommandsPayload(
+            commands: [
+                ChatCommandPayload(name: "compact", description: "压缩上下文"),
+                ChatCommandPayload(name: "review", description: "审查当前改动")
+            ],
+            loaded: loaded,
+            error: "",
+            revision: revision
+        )
+    }
+
+    func testChatCommandsEventAppliesByChatID() {
+        let state = makeCommands()
+
+        model.handle(.chatCommands(ChatCommandsEventPayload(chatID: "chat-a", state: state)))
+
+        XCTAssertEqual(model.chatCommands["chat-a"], state)
+        XCTAssertNil(model.chatCommands["chat-b"])
+    }
+
+    func testChatCommandsKeepTheNewerProjection() {
+        model.handle(.chatCommands(ChatCommandsEventPayload(chatID: "chat-a", state: makeCommands(revision: 2))))
+        model.handle(.chatCommands(ChatCommandsEventPayload(chatID: "chat-a", state: makeCommands(loaded: false, revision: 1))))
+
+        XCTAssertEqual(model.chatCommands["chat-a"]?.loaded, true)
+        XCTAssertEqual(model.chatCommands["chat-a"]?.revision, 2)
+    }
+
+    func testPrepareChatCommandsLoadsOnlyOnce() async {
+        model.handle(.state(.ready))
+        fake.chatCommandsPayload = makeCommands()
+
+        await model.prepareChatCommands(chatID: "chat-a")
+        await model.prepareChatCommands(chatID: "chat-a")
+
+        XCTAssertEqual(fake.chatCommandsRequests.map(\.chatID), ["chat-a"])
+        XCTAssertEqual(fake.chatCommandsRequests.map(\.refresh), [true])
+        XCTAssertEqual(model.chatCommands["chat-a"], fake.chatCommandsPayload)
+    }
+
+    func testPrepareChatCommandsSkipsAnAlreadyLoadedPush() async {
+        model.handle(.state(.ready))
+        let state = makeCommands()
+        model.handle(.chatCommands(ChatCommandsEventPayload(chatID: "chat-a", state: state)))
+
+        await model.prepareChatCommands(chatID: "chat-a")
+
+        XCTAssertTrue(fake.chatCommandsRequests.isEmpty)
+    }
+
+    func testRetryChatCommandsReportsUnsupported() async {
+        model.handle(.state(.ready))
+        fake.nextError = JijmClientError(code: "unsupported", message: nil)
+
+        await model.retryChatCommands(chatID: "chat-a")
+
+        XCTAssertTrue(model.chatCommandsUnsupported.contains("chat-a"))
+        XCTAssertEqual(model.chatCommands["chat-a"]?.error, "此宿主机版本较旧，暂不支持命令列表")
+    }
+
+    func testDisconnectClearsChatCommands() async {
+        model.handle(.state(.ready))
+        model.handle(.chatCommands(ChatCommandsEventPayload(chatID: "chat-a", state: makeCommands())))
+        model.handle(.state(.disconnected))
+
+        XCTAssertTrue(model.chatCommands.isEmpty)
+        XCTAssertTrue(model.chatCommandsUnsupported.isEmpty)
     }
 
     // MARK: - Git

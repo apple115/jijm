@@ -68,6 +68,7 @@ struct ChatView: View {
     @State private var showStopConfirm = false
     @State private var showBtwSheet = false
     @State private var btwReference: String?
+    @State private var composerCaretRequest = 0
     @FocusState private var composerFocused: Bool
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
@@ -108,6 +109,27 @@ struct ChatView: View {
 
     private var canAttach: Bool {
         attachmentCount < ComposerImage.maxCount
+    }
+
+    // MARK: - Slash commands
+
+    private var slashQuery: String? { SlashCommands.query(in: draft) }
+
+    private var slashState: ChatCommandsPayload? { model.chatCommands[chatID] }
+
+    private var slashMatches: [ChatCommandPayload] {
+        guard let query = slashQuery else { return [] }
+        return SlashCommands.matches(slashState?.commands ?? [], query: query)
+    }
+
+    private var showsSlashPalette: Bool {
+        // The draft alone decides: a half-typed command is unambiguous even
+        // when the field is not first responder (hardware keyboards and a
+        // restored draft both happen).
+        slashQuery != nil
+            && !dictation.isActive
+            && !isRetainedChat
+            && photoCardHeight == 0
     }
 
     private var showsAttachmentStrip: Bool {
@@ -1232,6 +1254,24 @@ struct ChatView: View {
             ComposerDictationStatus(dictation: dictation, idPrefix: "chat.composer")
                 .padding(.horizontal, 16)
 
+            if showsSlashPalette {
+                SlashCommandPalette(
+                    commands: slashMatches,
+                    query: slashQuery ?? "",
+                    loaded: slashState?.loaded ?? false,
+                    failure: slashState?.error ?? "",
+                    canRetry: !model.chatCommandsUnsupported.contains(chatID),
+                    idPrefix: "chat.composer",
+                    onChoose: chooseSlashCommand,
+                    onRetry: { Task { await model.retryChatCommands(chatID: chatID) } }
+                )
+                .padding(.horizontal, 12)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .task {
+                    await model.prepareChatCommands(chatID: chatID)
+                }
+            }
+
             HStack(alignment: .bottom, spacing: 7) {
                 Menu {
                     Button("文件", systemImage: "doc") { showAttachmentFiles = true }
@@ -1291,7 +1331,8 @@ struct ChatView: View {
                         accessibilityLabel: "回复编排器",
                         isEditable: !dictation.isActive,
                         onHistorySwipe: handleHistorySwipe,
-                        allowsMultilineHistorySwipe: historyIndex != nil
+                        allowsMultilineHistorySwipe: historyIndex != nil,
+                        caretRequest: composerCaretRequest
                     )
                     ComposerDictationButton(
                         draft: $draft,
@@ -1334,6 +1375,7 @@ struct ChatView: View {
             )
         }
         .padding(.top, 5)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: showsSlashPalette)
         .background {
             if #available(iOS 26.0, *), sizeClass == .compact {
                 EmptyView()
@@ -1542,6 +1584,12 @@ struct ChatView: View {
     }
 
     private func sendDraft() {
+        // With the palette open, Return commits the top command instead of
+        // sending a half-typed `/` as a user message.
+        if showsSlashPalette, let command = slashMatches.first {
+            chooseSlashCommand(command)
+            return
+        }
         // A pick still being compressed must not be silently dropped from a
         // text send; keep the draft and say why.
         guard !isSending, !dictation.isActive else { return }
@@ -1572,6 +1620,13 @@ struct ChatView: View {
                 Haptics.error()
             }
         }
+    }
+
+    private func chooseSlashCommand(_ command: ChatCommandPayload) {
+        draft = SlashCommands.insertion(for: command)
+        composerCaretRequest += 1
+        composerFocused = true
+        Haptics.selection()
     }
 
     private func resolve(_ message: ChatMessage, allow: Bool) {
