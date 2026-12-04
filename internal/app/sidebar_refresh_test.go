@@ -120,16 +120,27 @@ func TestSidebarTitlesShareOneLeftEdge(t *testing.T) {
 	a.runs = []Run{{ID: "r1", Terminal: "t7", Name: "work", State: "live",
 		Status: "working", Project: "p1", ChatID: alpha.meta.ID}}
 	tt.Frame()
-	working, ok := tt.Find("alpha")
+	// A title's text can now appear twice (the row and its tab), so compare
+	// the state slot that precedes each row's title instead.
+	working, ok := tt.Find("chat status " + alpha.meta.ID)
 	if !ok {
-		t.Fatalf("the working chat title is missing: %q", tt.Texts())
+		t.Fatalf("the working chat status is missing: %q", tt.Texts())
 	}
-	idle, ok := tt.Find("gamma")
+	var gamma *chatState
+	for _, c := range a.chats {
+		if c.meta.Title == "gamma" {
+			gamma = c
+		}
+	}
+	if gamma == nil {
+		t.Fatal("the gamma chat is missing from the fixture")
+	}
+	idle, ok := tt.Find("chat status " + gamma.meta.ID)
 	if !ok {
-		t.Fatalf("the idle chat title is missing: %q", tt.Texts())
+		t.Fatalf("the idle chat status is missing: %q", tt.Texts())
 	}
-	if working.X != idle.X {
-		t.Fatalf("titles start at %.1f and %.1f; the state slot must stay reserved", working.X, idle.X)
+	if working.X != idle.X || working.W != idle.W {
+		t.Fatalf("state slots start at %.1f/%.1f; the slot must stay reserved", working.X, idle.X)
 	}
 }
 

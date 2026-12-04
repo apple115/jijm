@@ -135,17 +135,17 @@ func TestSettingsTextSizeControlsApplyAndPersist(t *testing.T) {
 			t.Fatalf("missing text-size control %q: %v", label, tt.Texts())
 		}
 	}
-	managementClick(t, tt, "body text size 大")
+	managementClick(t, tt, "body text size Large")
 	if a.cfg.Sizes.Body != textSizePresetOffset(textSizeLarge) {
 		t.Fatalf("body size=%v", a.cfg.Sizes.Body)
 	}
-	managementClick(t, tt, "code text size 特大")
+	managementClick(t, tt, "code text size Extra large")
 	waitSettings()
 	got := loadSettings()
 	if got.Sizes.Body != textSizePresetOffset(textSizeLarge) || got.Sizes.Code != textSizePresetOffset(textSizeExtraLarge) {
 		t.Fatalf("saved sizes=%+v", got.Sizes)
 	}
-	managementClick(t, tt, "body text size 标准")
+	managementClick(t, tt, "body text size Standard")
 	waitSettings()
 	if loadSettings().Sizes.Body != 0 || a.cfg.Sizes.Body != 0 {
 		t.Fatal("standard did not clear the saved body offset")

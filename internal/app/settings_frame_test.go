@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -42,7 +43,7 @@ func TestSettingsFrameAppearanceShowsModelFontsAndSizes(t *testing.T) {
 	if _, ok := tt.Find("interface text size"); !ok {
 		t.Fatalf("text size rows missing: %q", tt.Texts())
 	}
-	for _, heading := range []string{"模型与主题", "字体", "文字大小"} {
+	for _, heading := range []string{"Model & theme", "Fonts", "Text size"} {
 		if !tt.HasText(heading) {
 			t.Fatalf("group heading %q missing: %q", heading, tt.Texts())
 		}
@@ -61,7 +62,7 @@ func TestSettingsFramePathsShowsProgramAndGitHub(t *testing.T) {
 			t.Fatalf("%q missing from the paths page: %q", want, tt.Texts())
 		}
 	}
-	for _, heading := range []string{"程序位置", "GitHub"} {
+	for _, heading := range []string{"Program paths", "GitHub"} {
 		if !tt.HasText(heading) {
 			t.Fatalf("group heading %q missing: %q", heading, tt.Texts())
 		}
@@ -73,12 +74,12 @@ func TestSettingsFrameConnectionsShowsMobileAndHosts(t *testing.T) {
 	tt := ui.NewTester(a.View, 900, 900)
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
-	for _, want := range []string{"mobile port", "远端 host", "还没有添加远端 host"} {
+	for _, want := range []string{"mobile port", "Remote hosts", "No remote hosts yet"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Fatalf("%q missing from the connections page: %q", want, tt.Texts())
 		}
 	}
-	for _, heading := range []string{"移动端", "远端 host"} {
+	for _, heading := range []string{"Mobile", "Remote hosts"} {
 		if !tt.HasText(heading) {
 			t.Fatalf("group heading %q missing: %q", heading, tt.Texts())
 		}
@@ -156,17 +157,16 @@ func TestSettingsFormStopsGrowingAtReadableWidth(t *testing.T) {
 	tt.Frame()
 	frame, frameOK := tt.Find("settings frame")
 	form, formOK := tt.Find("settings form")
-	content, contentOK := tt.Find("settings content")
-	if !frameOK || !formOK || !contentOK {
-		t.Fatalf("frame=%+v form=%+v content=%+v", frame, form, content)
+	if !frameOK || !formOK {
+		t.Fatalf("frame=%+v form=%+v", frame, form)
 	}
-	if form.W > settingsFormMaxWidth+0.5 {
-		t.Fatalf("form width=%v, want at most %v", form.W, settingsFormMaxWidth)
+	if form.W > settingsContentWidth+0.5 {
+		t.Fatalf("form width=%v, want at most %v", form.W, settingsContentWidth)
 	}
-	if form.X < content.X-1 || form.X > content.X+1 {
-		t.Fatalf("form is not left aligned in its scroll pane: form=%+v content=%+v", form, content)
+	if math.Abs(float64((form.X+form.W/2)-(frame.X+frame.W/2))) > 1 {
+		t.Fatalf("form is not centered in the page: form=%+v frame=%+v", form, frame)
 	}
-	if content.W <= form.W+100 {
-		t.Fatalf("the capped form left no empty space: form=%+v content=%+v", form, content)
+	if frame.W <= form.W+100 {
+		t.Fatalf("the capped form left no empty space: form=%+v frame=%+v", form, frame)
 	}
 }

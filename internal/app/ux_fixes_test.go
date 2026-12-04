@@ -142,7 +142,7 @@ func TestEmptyChatShowsGuidanceAndComposerPlaceholder(t *testing.T) {
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.Frame()
 
-	if !tt.HasText("输入消息开始，或用 / 查看命令") {
+	if !tt.HasText("Type a message to start, or / for commands") {
 		t.Fatalf("empty conversation has no guidance: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("empty chat"); !ok {
@@ -152,7 +152,7 @@ func TestEmptyChatShowsGuidanceAndComposerPlaceholder(t *testing.T) {
 	if !ok {
 		t.Fatal("composer field missing")
 	}
-	if field.Placeholder != "输入消息，Enter 发送，Shift+Enter 换行" {
+	if field.Placeholder != "Message jijm… Enter to send, Shift+Enter for a new line" {
 		t.Fatalf("composer placeholder = %q", field.Placeholder)
 	}
 }

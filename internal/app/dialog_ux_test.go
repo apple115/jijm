@@ -31,7 +31,7 @@ func TestDialogHeadersShowVisibleTitles(t *testing.T) {
 		a.post = func(func()) {}
 		tt := ui.NewTester(a.View, 1200, 800)
 		tt.Frame()
-		if !tt.HasText("设置") {
+		if !tt.HasText("Settings") {
 			t.Fatalf("settings header has no visible title: %q", tt.Texts())
 		}
 	})
@@ -286,7 +286,7 @@ func TestSettingsLabelsModelAndAppearance(t *testing.T) {
 	a.post = func(func()) {}
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
-	for _, want := range []string{"模型", "外观", "默认（CLI 默认模型）"} {
+	for _, want := range []string{"model", "theme", "Default (CLI default)"} {
 		if !tt.HasText(want) {
 			t.Errorf("settings row missing %q: %q", want, tt.Texts())
 		}

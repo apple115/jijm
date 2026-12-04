@@ -65,13 +65,13 @@ func TestSettingsHostLastSyncText(t *testing.T) {
 		lastSync time.Time
 		want     string
 	}{
-		{"never", time.Time{}, "从未同步"},
-		{"just now", now.Add(-20 * time.Second), "上次同步 刚刚"},
-		{"minutes", now.Add(-5 * time.Minute), "上次同步 5 分钟前"},
-		{"hours", now.Add(-3 * time.Hour), "上次同步 3 小时前"},
-		{"days", now.Add(-2 * 24 * time.Hour), "上次同步 2 天前"},
-		{"old", now.Add(-30 * 24 * time.Hour), "上次同步 " + now.Add(-30*24*time.Hour).Format("2006-01-02 15:04")},
-		{"future clamps", now.Add(time.Minute), "上次同步 刚刚"},
+		{"never", time.Time{}, "Never synced"},
+		{"just now", now.Add(-20 * time.Second), "Synced just now"},
+		{"minutes", now.Add(-5 * time.Minute), "Synced 5 min ago"},
+		{"hours", now.Add(-3 * time.Hour), "Synced 3 hr ago"},
+		{"days", now.Add(-2 * 24 * time.Hour), "Synced 2 days ago"},
+		{"old", now.Add(-30 * 24 * time.Hour), "Synced " + now.Add(-30*24*time.Hour).Format("2006-01-02 15:04")},
+		{"future clamps", now.Add(time.Minute), "Synced just now"},
 	}
 	for _, tt := range tests {
 		if got := remoteHostSyncLine(tt.lastSync, now); got != tt.want {
@@ -211,7 +211,7 @@ func TestSettingsHostSectionRendersEmptyState(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 2000)
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
-	for _, want := range []string{"远端 host", "还没有添加远端 host", "添加 host…"} {
+	for _, want := range []string{"Remote hosts", "No remote hosts yet", "Add host…"} {
 		if !tt.HasText(want) {
 			t.Errorf("%q missing from the host section: %q", want, tt.Texts())
 		}
@@ -232,7 +232,7 @@ func TestSettingsHostSectionRendersHostRow(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 2000)
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
-	for _, want := range []string{"远端 host", "VPS", "Linux", "从未同步"} {
+	for _, want := range []string{"Remote hosts", "VPS", "Linux", "Never synced"} {
 		if !tt.HasText(want) {
 			t.Errorf("%q missing from the host row: %q", want, tt.Texts())
 		}

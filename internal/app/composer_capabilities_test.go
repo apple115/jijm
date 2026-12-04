@@ -278,7 +278,7 @@ func TestComposerModelNamesAndDefaultChoice(t *testing.T) {
 			t.Fatalf("model choice %q missing: %q", label, tt.Texts())
 		}
 	}
-	if !tt.HasText("默认") || !tt.HasText("Sonnet") || !tt.HasText("Opus") {
+	if !tt.HasText("Default") || !tt.HasText("Sonnet") || !tt.HasText("Opus") {
 		t.Fatalf("model labels missing: %q", tt.Texts())
 	}
 	if err := tt.Click("chat model "); err != nil {

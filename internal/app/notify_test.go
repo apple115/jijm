@@ -369,7 +369,7 @@ func TestNotificationSettingsEnableTestAndRefresh(t *testing.T) {
 	if len(shown) != 1 || !requests[2] || shown[0].ID != "settings:notifications" || !a.notifications.tested {
 		t.Fatalf("explicit foreground test: %v, %+v, %+v", requests, shown, a.notifications)
 	}
-	if label, tip, _ := a.notificationStatusText(); label != "已提交" || !strings.Contains(tip, "专注模式") {
+	if label, tip, _ := a.notificationStatusText(); label != "Submitted" || !strings.Contains(tip, "Focus") {
 		t.Fatalf("test falsely claims visible delivery: %q %q", label, tip)
 	}
 	a.openNotificationSettings()

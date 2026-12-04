@@ -16,7 +16,7 @@ func TestNotificationSettingsControlsUseFakeService(t *testing.T) {
 	tt := ui.NewTester(a.View, 820, 520)
 	tt.Frame()
 	settingsGoTo(t, tt, "notifications")
-	for _, label := range []string{"notifications", "notification status 已允许", "test notification", "refresh notification status", "system notification settings"} {
+	for _, label := range []string{"notifications", "notification status Authorized", "test notification", "refresh notification status", "system notification settings"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("missing control %q", label)
 		}
@@ -26,7 +26,7 @@ func TestNotificationSettingsControlsUseFakeService(t *testing.T) {
 	}
 	notificationPost(t, posted)
 	tt.Frame()
-	if !tt.HasText("notification status 已提交") {
+	if !tt.HasText("notification status Submitted") {
 		t.Fatalf("test result not rendered: %v", tt.Texts())
 	}
 	_, shown := fake.snapshot()
@@ -39,7 +39,7 @@ func TestNotificationSettingsControlsUseFakeService(t *testing.T) {
 	}
 	notificationPost(t, posted)
 	tt.Frame()
-	if !tt.HasText("notification status 未允许") {
+	if !tt.HasText("notification status Not allowed") {
 		t.Fatalf("denial not rendered: %v", tt.Texts())
 	}
 }
@@ -97,10 +97,10 @@ func TestNotificationSettingsShowBarkControls(t *testing.T) {
 			t.Fatalf("control clipped: %s %+v", label, bounds)
 		}
 	}
-	if !tt.HasText("在 Bark app 首页复制地址，或只填 Key 使用官方服务器 api.day.app。") {
+	if !tt.HasText("Paste the address from the Bark app, or a key alone to use api.day.app.") {
 		t.Fatalf("Bark help missing: %v", tt.Texts())
 	}
-	if !tt.HasText("只影响完成/失败提醒；bot 主动调用的 notify 不受这个开关影响。") {
+	if !tt.HasText("Affects completion and failure alerts only; bot notify calls are unaffected.") {
 		t.Fatalf("Bark help missing: %v", tt.Texts())
 	}
 }

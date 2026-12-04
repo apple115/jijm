@@ -54,10 +54,10 @@ func TestWorkerLineSitsAboveTheComposer(t *testing.T) {
 	if _, ok := tt.Find("chat header tabs"); ok {
 		t.Fatalf("the chat header still draws its old tab pair: %q", tt.Texts())
 	}
-	if !tt.HasText("3 个 worker") {
+	if !tt.HasText("3 workers") {
 		t.Fatalf("worker count missing: %q", tt.Texts())
 	}
-	if tt.HasText("3 个 worker 运行中") {
+	if tt.HasText("3 workers 运行中") {
 		t.Fatalf("the line still says 运行中: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("runs section"); ok {
@@ -69,7 +69,7 @@ func TestWorkerLineSitsAboveTheComposer(t *testing.T) {
 // hover away, blocked workers first.
 func TestWorkerLineNamesItsWorkers(t *testing.T) {
 	_, tt := workerLineFixture(t)
-	count, ok := tt.Find("3 个 worker")
+	count, ok := tt.Find("3 workers")
 	if !ok {
 		t.Fatalf("worker count missing: %q", tt.Texts())
 	}
@@ -111,10 +111,10 @@ func TestWorkerLineCountsOnlyTheActiveChatsWorkers(t *testing.T) {
 		Run{ID: "r5", Terminal: "t11", Name: "unlabelled", State: "live", Status: "working"},
 	)
 	tt.Frame()
-	if !tt.HasText("3 个 worker") {
+	if !tt.HasText("3 workers") {
 		t.Fatalf("workers outside this chat changed the count: %q", tt.Texts())
 	}
-	count, ok := tt.Find("3 个 worker")
+	count, ok := tt.Find("3 workers")
 	if !ok {
 		t.Fatalf("worker count missing: %q", tt.Texts())
 	}
@@ -129,7 +129,7 @@ func TestWorkerLineCountsOnlyTheActiveChatsWorkers(t *testing.T) {
 
 	a.activeChatID = other.meta.ID
 	tt.Frame()
-	if !tt.HasText("1 个 worker") {
+	if !tt.HasText("1 worker") {
 		t.Fatalf("switching chats did not swap the line: %q", tt.Texts())
 	}
 }

@@ -38,7 +38,7 @@ func TestWorkbenchShellRendersRailAndChat(t *testing.T) {
 	if _, ok := tt.Find("tool rail"); ok {
 		t.Fatalf("the new shell still draws the chat tool rail: %q", tt.Texts())
 	}
-	if !tt.HasText("最近会话") {
+	if !tt.HasText("Recent") {
 		t.Fatalf("the Chat page has no recent-chat heading: %q", tt.Texts())
 	}
 }
@@ -69,7 +69,7 @@ func TestWorkbenchChatRowShowsBotSourceAndPreview(t *testing.T) {
 	empty.meta.ProjectID = "p1"
 	a.chats = append(a.chats, empty)
 	tt.Frame()
-	if !tt.HasText("还没有消息") {
+	if !tt.HasText("No messages yet") {
 		t.Fatalf("a chat with no text collapsed its second line: %q", tt.Texts())
 	}
 }
@@ -871,13 +871,13 @@ func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
 	if !ok {
 		t.Fatalf("surface missing: %q", tt.Texts())
 	}
-	if surface.X != rail.X+rail.W {
-		t.Fatalf("surface X = %v, want the rail edge %v", surface.X, rail.X+rail.W)
+	if surface.X != rail.X+rail.W+workbenchPageInset {
+		t.Fatalf("surface X = %v, want the rail edge plus %v", surface.X, workbenchPageInset)
 	}
-	if surface.Y != 10 || surface.Y+surface.H != 950 || surface.X+surface.W != 1502 {
-		t.Fatalf("surface = %+v, want 10px top/right/bottom insets", surface)
+	if surface.Y != workbenchBandHeight || surface.Y+surface.H != 956 || surface.X+surface.W != 1508 {
+		t.Fatalf("surface = %+v, want a 38px band and 4px right/bottom insets", surface)
 	}
-	if px := tt.Image().RGBAAt(500, 955); !sidebarSameColor(px, ui.Hex(workbenchCanvas)) {
+	if px := tt.Image().RGBAAt(500, 958); !sidebarSameColor(px, ui.Hex(workbenchCanvas)) {
 		t.Fatalf("the base under the surface = %v, want the rail color %s", px, workbenchCanvas)
 	}
 }

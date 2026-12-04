@@ -24,7 +24,7 @@ func TestSettingsChoicesSpeakLabels(t *testing.T) {
 	a.openSettings()
 	tt := ui.NewTester(a.View, 900, 900)
 	tt.Frame()
-	for _, want := range []string{"默认", "跟随系统"} {
+	for _, want := range []string{"Default (CLI default)", "Follow system"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing choice label %q: %q", want, tt.Texts())
 		}
@@ -64,7 +64,7 @@ func TestSettingsFontRowsShowLivePreview(t *testing.T) {
 	tt := ui.NewTester(a.View, 900, 900)
 	tt.Frame()
 	settingsGoTo(t, tt, "appearance")
-	for _, sample := range []string{"Aa 0123 · 界面", "正文预览：让聊天成为主角", "$ hc server start · ok"} {
+	for _, sample := range []string{"Aa 0123 · Interface", "Body preview: let the conversation lead", "$ hc server start · ok"} {
 		if !tt.HasText(sample) {
 			t.Fatalf("missing font preview %q: %q", sample, tt.Texts())
 		}

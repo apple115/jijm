@@ -65,12 +65,12 @@ func TestChatSettingsMapping(t *testing.T) {
 	if !reflect.DeepEqual(settings.Efforts, wantEfforts) {
 		t.Fatalf("efforts = %+v", settings.Efforts)
 	}
-	if settings.Efforts[0].Name != "继承" {
+	if settings.Efforts[0].Name != "Inherit" {
 		t.Fatalf("default effort name = %q", settings.Efforts[0].Name)
 	}
 
 	// An empty stored mode resolves to auto, the default mode.
-	if settings.Mode != "auto" || settings.ModeName != "自动" {
+	if settings.Mode != "auto" || settings.ModeName != "Auto" {
 		t.Fatalf("mode = %q/%q", settings.Mode, settings.ModeName)
 	}
 	if len(settings.Modes) != len(permissionModeChoices) {
