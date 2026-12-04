@@ -480,7 +480,7 @@ func (a *App) workbenchBotRow(c *ui.Context, projectID string, entry sidebarBotE
 	if instr := strings.TrimSpace(strings.Join(strings.Fields(bot.Instructions), " ")); instr != "" {
 		tip += "\n" + botCapRunes(instr, 36)
 	}
-	nameColor := t.TextMuted
+	nameColor := t.Text
 	weight := 400
 	if active {
 		nameColor, weight = t.Text, 600
@@ -628,8 +628,8 @@ func (a *App) workbenchGitRailRow(c *ui.Context, multiple, folded bool) {
 			Padding(0, 8).Gap(9).AlignItems(ui.Center)
 		b.Children(func() {
 			ui.Icon(c, iconGit).FontSize(16).TextColor(color).Shrink(0)
-			ui.Text(c, "Git").FontSize(textSize(textInterface, 0)).FontWeight(weight).
-				TextColor(color).SingleLine().Grow(1).MinWidth(0)
+			ui.Text(c, "Git").FontSize(13).FontWeight(weight).
+				TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
 			if count := len(a.git.data.Status.Entries); count > 0 {
 				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(textSize(textCode, -1)).
 					TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
@@ -755,7 +755,7 @@ func (a *App) workbenchGitWorktreeTree(c *ui.Context, worktrees []workbenchWorkt
 				b.Children(func() {
 					ui.Icon(c, iconBranch).FontSize(13).TextColor(color).Shrink(0)
 					ui.Text(c, label).FontSize(textSize(textInterface, -0.5)).FontWeight(weight).
-						TextColor(color).SingleLine().Grow(1).MinWidth(0)
+						TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
 				})
 				switch {
 				case active:
@@ -835,7 +835,7 @@ func (a *App) workbenchTerminalRailRow(c *ui.Context) {
 		b.Children(func() {
 			ui.Icon(c, iconTerminal).FontSize(16).TextColor(color).Shrink(0)
 			ui.Text(c, "Terminal").FontSize(13).FontWeight(weight).
-				TextColor(color).SingleLine().Grow(1).MinWidth(0)
+				TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
 			if count := len(a.workbenchTerminals()); count > 0 {
 				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(textSize(textCode, -1)).
 					TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
