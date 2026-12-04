@@ -218,10 +218,10 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 						ui.Text(c, failure).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).MinWidth(0).Grow(1).Tooltip(failure)
 					})
 					retry := ui.ButtonBase(c.Key("retry models")).KeepFocus().FillWidth().Padding(9, 10).Radius(6).
-						Gap(8).Label("retry models").Tooltip(failure + "\n重试")
+						Gap(8).Label("retry models").Tooltip(failure + "\nRetry")
 					retry.Children(func() {
 						ui.Icon(c, iconRefresh).FontSize(12).TextColor(t.TextMuted)
-						ui.Text(c, "重试").FontSize(textSize(textInterface, 0))
+						ui.Text(c, "Retry").FontSize(textSize(textInterface, 0))
 					})
 					if retry.Hovered() {
 						retry.Background(t.SurfaceHover)
@@ -276,9 +276,9 @@ func (a *App) composerEngineView(c *ui.Context, chat *chatState, box ui.Element)
 	}
 	t, s := c.Theme(), &chat.composer
 	current := chatEngineID(chat.meta)
-	tip := "切换聊天引擎；历史与每个引擎的会话都保留"
+	tip := "Switch chat engine; history and each engine's session are kept"
 	if chat.enginePending {
-		tip += "；等待 host 确认"
+		tip += "; waiting for the host"
 	}
 	if chat.engineError != "" {
 		tip += "；" + chat.engineError
@@ -338,7 +338,7 @@ func (a *App) composerEngineView(c *ui.Context, chat *chatState, box ui.Element)
 					toggle.Background(t.SurfaceHover)
 				}
 				toggle.Children(func() {
-					ui.Text(c, "切换时携带近期对话").Grow(1).
+					ui.Text(c, "Carry recent turns when switching").Grow(1).
 						FontSize(textSize(textInterface, 0)).SingleLine()
 					if carry {
 						ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent).Label("carry on")
@@ -405,9 +405,9 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 			}
 			s.effortCursor = min(s.effortCursor, len(choices)-1)
 			for i, value := range choices {
-				tip := "推理强度：" + effortName(value) + "；以会话实际值为准"
+				tip := "Reasoning effort: " + effortName(value) + "; the chat's live value wins"
 				if value == "" {
-					tip = "继承现有环境配置与模型默认值"
+					tip = "Inherit the current environment and the model's default"
 				}
 				row := ui.ButtonBase(c.Key("effort "+value)).KeepFocus().FillWidth().Padding(9, 10).Radius(6).
 					Label("chat effort " + effortName(value)).Tooltip(tip).Gap(8)

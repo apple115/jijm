@@ -244,7 +244,7 @@ func (a *App) inspectorWide(c *ui.Context) bool {
 
 func (a *App) chatPaneWidth(c *ui.Context) float32 {
 	width, _ := c.Size()
-	width -= workbenchSurfaceInset
+	width -= 2 * workbenchPageInset
 	if !a.sidebarCollapsed {
 		width -= workbenchRailWidth
 	}
@@ -261,18 +261,11 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 // by chatMessagePadding on both sides, and the composer and its strips share
 // that same guide, so their edges line up with the rows above them.
 func (a *App) chatColumnWidth(c *ui.Context) float32 {
-	// The conversation uses the room it has, left-aligned: the fixed memo
-	// The conversation uses the room it has, left-aligned: the fixed memo
-	// width left the page half empty and the thread centered with it. The
-	// thread keeps its own room for the tool rail; the composer under it
-	// may run wider, where the rail never reaches.
 	return max(0, a.chatPaneWidth(c)-2*chatMessagePadding)
 }
 
 // chatColumnMargin keeps the composer block on the message column's guide.
 func (a *App) chatColumnMargin(c *ui.Context, bottom float32) []float32 {
-	// The column fills the pane left of the inspector's room, so its one
-	// inset is the same on both sides; nothing centers it any more.
 	pane := a.chatPaneWidth(c)
 	width := a.chatColumnWidth(c)
 	left := chatMessagePadding

@@ -41,9 +41,9 @@ func permissionModeForChat(c Chat) string {
 func permissionModeName(value string) string {
 	switch value {
 	case "bypassPermissions":
-		return "跳过权限"
+		return "Bypass permissions"
 	default:
-		return "自动"
+		return "Auto"
 	}
 }
 
@@ -72,9 +72,9 @@ func permissionModeValue(label string) (string, bool) {
 func permissionModeDescription(value string) string {
 	switch value {
 	case "bypassPermissions":
-		return "跳过所有权限检查（仅在信任环境使用）"
+		return "skip every permission check (trusted environments only)"
 	default:
-		return "自动分类判断并允许安全操作（默认）"
+		return "classify and allow safe operations automatically (default)"
 	}
 }
 
@@ -86,11 +86,11 @@ func permissionModeStatus(c *chatState) (string, string) {
 	for _, choice := range permissionModeChoices {
 		meanings = append(meanings, permissionModeName(choice)+" = "+permissionModeDescription(choice))
 	}
-	tip := "权限模式：" + label + "。" + strings.Join(meanings, "；")
+	tip := "Permission mode: " + label + ". " + strings.Join(meanings, "; ")
 	if c.orch == nil && !c.orchStarting {
-		tip += "；下次会话启动时使用"
+		tip += "; used when the next session starts"
 	} else if c.orchMode != "" && c.orchMode != mode {
-		tip += "；当前回合结束后自动应用"
+		tip += "; applied after the current turn"
 	}
 	if c.modeError != "" {
 		tip += "；" + c.modeError

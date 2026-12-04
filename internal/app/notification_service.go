@@ -256,30 +256,30 @@ func (a *App) openNotificationSettings() {
 func (a *App) notificationStatusText() (label, tip string, problem bool) {
 	s := &a.notifications
 	if !a.cfg.notificationsEnabled() {
-		return "已关闭", "待验收和需要你处理的系统通知已关闭", false
+		return "Off", "System notifications for approvals and questions are off", false
 	}
 	if s.busy {
-		return "检查中", "正在读取系统通知权限或等待授权；不会阻塞聊天", false
+		return "Checking", "Reading notification permission or waiting for approval; chat is never blocked", false
 	}
 	if s.access == notificationDenied {
-		return "未允许", "macOS 未允许 jijm 通知。点击齿轮，在系统设置 → 通知 → jijm 中允许，再点击刷新或测试", true
+		return "Not allowed", "macOS has not allowed jijm notifications. Open System Settings → Notifications → jijm, then refresh or test", true
 	}
 	if s.err != nil {
-		return "通知失败", "系统通知失败：" + s.err.Error() + "。点击刷新或测试重试", true
+		return "Failed", "System notification failed: " + s.err.Error() + ". Refresh or test to retry", true
 	}
 	switch s.access {
 	case notificationUnavailable:
-		return "需应用包", "当前运行方式不支持系统通知。请使用 mygo dev 或 mygo build 生成的 jijm.app；go run / 裸二进制不支持", true
+		return "Needs app bundle", "This run cannot send system notifications. Use jijm.app from mygo dev or mygo build; go run and bare binaries cannot", true
 	case notificationNotDetermined:
-		return "未授权", "点击测试发送一条系统通知并请求 macOS 授权；后台事件不会弹出授权窗口", true
+		return "Not authorized", "Send a test to request macOS permission; background events never show the prompt", true
 	case notificationQuiet:
-		return "静默通知", "系统只允许静默通知或关闭了横幅。可在系统设置 → 通知 → jijm 中调整；专注模式也可能隐藏横幅", true
+		return "Quiet only", "The system allows quiet notifications only or banners are off. Adjust System Settings → Notifications → jijm; Focus can hide banners too", true
 	case notificationAuthorized:
 		if s.tested {
-			return "已提交", "测试通知已交给 macOS；是否显示横幅仍取决于系统通知设置与专注模式", false
+			return "Submitted", "The test notification was handed to macOS; banners still follow system settings and Focus", false
 		}
-		return "已允许", "待验收和需要你处理的事项仅在 jijm 处于后台时提醒。横幅仍受系统设置与专注模式影响", false
+		return "Authorized", "Approvals and questions only notify while jijm is in the background. Banners still follow system settings and Focus", false
 	default:
-		return "未检查", "点击刷新检查系统权限；点击测试可请求授权并发送系统通知", false
+		return "Not checked", "Refresh to check permission; Test asks for authorization and sends a notification", false
 	}
 }

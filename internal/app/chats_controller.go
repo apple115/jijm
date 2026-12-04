@@ -738,6 +738,17 @@ func (a *App) selectChat(id string) {
 	if c == nil || a.chatDeleting(id) {
 		return
 	}
+	// Choosing a conversation from the Chat page opens its tab or focuses
+	// the one it already owns. A background selection (a project switch, a
+	// worker event) leaves a tool page in front; a bot conversation lives on
+	// the Bot page's singleton tab.
+	if !a.tabActivating && a.workbenchFollowsChatSelection() {
+		if ChatRoleOf(c.meta) == ChatRoleBot {
+			a.focusWorkbenchToolTab(pageBot)
+		} else {
+			a.focusWorkbenchChatTab(c.meta.ID)
+		}
+	}
 	a.clearChatUnread(id)
 	// Choosing a conversation from the live sidebar leaves the archive page,
 	// the same way it returns from any other page into the conversation.
@@ -914,6 +925,7 @@ func (a *App) openNewChat(c *chatState) {
 	a.saveChats()
 	a.startChatOrchestrator(c)
 	a.syncHostPanelsForActive()
+	a.focusWorkbenchChatTab(c.meta.ID)
 }
 
 // rebindChatHost moves one chat to another host. The workspace row is

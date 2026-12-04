@@ -207,13 +207,12 @@ func (a *App) refreshChatSearch(rows []chatRow) {
 func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 	t := c.Theme()
 	s := &a.chatSearch
-	// The bar's controls stop left of the tool rail at the thread's
-	// top-right corner: its inset, its width and one gap.
-	barRight := chatNavigationInset + chatNavigationWidth + 8
+	// The bar's controls keep the chat column's 16 DIP edge.
+	barRight := float32(16)
 	bar := ui.Row(c).Gap(6).Height(chatSearchBarHeight).Padding(6, barRight, 6, 16).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border)
 	bar.Children(func() {
-		ui.Icon(c, iconSearch).FontSize(11).TextColor(t.TextMuted).Tooltip("聊天内搜索")
+		ui.Icon(c, iconSearch).FontSize(11).TextColor(t.TextMuted).Tooltip("Search chat")
 		in := ui.TextInput(c, &s.query).Label("chat search").Grow(1)
 		// The composer is built after the bar and its AutoFocus may claim
 		// the first frame the bar appears, so keep asking until the input

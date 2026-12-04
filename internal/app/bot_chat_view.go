@@ -406,7 +406,7 @@ func (a *App) botLaunchRow(c *ui.Context, chat *chatState) {
 	ui.Row(c).Label("bot launch row").Width(a.chatColumnWidth(c)).
 		Margin(a.chatColumnMargin(c, 6)...).Shrink(0).Gap(6).AlignItems(ui.Center).
 		Children(func() {
-			ui.Text(c, "启动").FontSize(textSize(textInterface, -1)).
+			ui.Text(c, "Launch").FontSize(textSize(textInterface, -1)).
 				TextColor(inkTertiaryColor(t)).Shrink(0)
 			presets := a.terminalPresets()
 			if len(presets) > 4 {
@@ -420,13 +420,13 @@ func (a *App) botLaunchRow(c *ui.Context, chat *chatState) {
 					})
 			}
 			if len(presets) == 0 {
-				a.botLaunchChip(c, "bot launch terminal", "新建终端", iconTerminal,
-					"在项目目录打开一个终端", func() {
+				a.botLaunchChip(c, "bot launch terminal", "New terminal", iconTerminal,
+					"Open a terminal in the project", func() {
 						a.newProjectTerminal(project, nil)
 					})
 			}
-			a.botLaunchChip(c, "bot launch worker", "新建 worker", iconPlus,
-				"新建一个 worker", a.openNewWorker)
+			a.botLaunchChip(c, "bot launch worker", "New worker", iconPlus,
+				"Start a new worker", a.openNewWorker)
 		})
 }
 

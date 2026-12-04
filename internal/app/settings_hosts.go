@@ -84,7 +84,7 @@ func remoteHostErrorLine(msg string) string {
 // data ("5 分钟前"); older ones keep the absolute time.
 func remoteHostSyncLine(lastSync, now time.Time) string {
 	if lastSync.IsZero() {
-		return "从未同步"
+		return "Never synced"
 	}
 	d := now.Sub(lastSync)
 	if d < 0 {
@@ -92,15 +92,15 @@ func remoteHostSyncLine(lastSync, now time.Time) string {
 	}
 	switch {
 	case d < time.Minute:
-		return "上次同步 刚刚"
+		return "Synced just now"
 	case d < time.Hour:
-		return fmt.Sprintf("上次同步 %d 分钟前", int(d/time.Minute))
+		return fmt.Sprintf("Synced %d min ago", int(d/time.Minute))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("上次同步 %d 小时前", int(d/time.Hour))
+		return fmt.Sprintf("Synced %d hr ago", int(d/time.Hour))
 	case d < 7*24*time.Hour:
-		return fmt.Sprintf("上次同步 %d 天前", int(d/(24*time.Hour)))
+		return fmt.Sprintf("Synced %d days ago", int(d/(24*time.Hour)))
 	default:
-		return "上次同步 " + lastSync.Format("2006-01-02 15:04")
+		return "Synced " + lastSync.Format("2006-01-02 15:04")
 	}
 }
 
@@ -131,7 +131,7 @@ func (a *App) settingsRemoteHosts(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(8).Label("remote hosts settings").Children(func() {
 		if len(states) == 0 {
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "还没有添加远端 host").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
+				ui.Text(c, "No remote hosts yet").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 					SingleLine().MinWidth(0).Grow(1)
 				a.addRemoteHostButton(c)
 			})
@@ -152,8 +152,8 @@ func (a *App) settingsRemoteHosts(c *ui.Context) {
 }
 
 func (a *App) addRemoteHostButton(c *ui.Context) {
-	actionButton(c, actionNeutral, "添加 host…", "add remote host",
-		"粘贴 host 生成的配对链接", false, a.openAddRemoteHost)
+	actionButton(c, actionNeutral, "Add host…", "add remote host",
+		"Paste the pairing link from the host", false, a.openAddRemoteHost)
 }
 
 // settingsRemoteHostRow is one host: status, name, kind and the two

@@ -115,6 +115,7 @@ type filePickerState struct {
 
 // openSettings shows the modal with the form filled from the live config.
 func (a *App) openSettings() {
+	a.retractWorkbenchPeek()
 	if a.settingsOpen {
 		a.leaveProjectSettings()
 	}
@@ -145,6 +146,7 @@ func (a *App) openSettings() {
 	f.openLastFrame = true
 	a.refreshNotificationStatus()
 	a.refreshLocalMobile()
+	a.openSettingsWorkbenchTab()
 }
 
 // modelSelection turns a stored model id into the Select's choice and
@@ -271,8 +273,26 @@ func (a *App) applySettingsNotifications() {
 // change.
 func (a *App) closeSettings() {
 	if a.commitMobilePortDraft() && a.commitMobileRelayURLDraft() {
+		index := a.workbenchTabIndex(settingsWorkbenchTab)
+		if index < 0 {
+			a.settingsOpen = false
+			a.leaveProjectSettings()
+			return
+		}
+		active := index == a.workbenchActiveTab
+		a.workbenchTabs = append(a.workbenchTabs[:index], a.workbenchTabs[index+1:]...)
+		if !active {
+			if index < a.workbenchActiveTab {
+				a.workbenchActiveTab--
+			}
+			a.settingsOpen = false
+			a.leaveProjectSettings()
+			return
+		}
 		a.settingsOpen = false
 		a.leaveProjectSettings()
+		a.workbenchActiveTab = -1
+		a.returnFromSettings()
 		return
 	}
 	err := a.settingsForm.mobileErr

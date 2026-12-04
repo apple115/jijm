@@ -27,10 +27,13 @@ type archiveGroup struct {
 // openArchive shows the 归档 page. It and Settings are pages of the same
 // column, so opening one closes the other.
 func (a *App) openArchive() {
+	a.retractWorkbenchPeek()
 	if a.settingsOpen {
-		a.leaveProjectSettings()
+		a.closeSettings()
+		if a.settingsOpen {
+			return
+		}
 	}
-	a.settingsOpen = false
 	a.archive.open = true
 }
 
@@ -48,7 +51,7 @@ func (a *App) openArchivedChat(chat *chatState) {
 		return
 	}
 	a.closeArchive()
-	a.selectChat(chat.meta.ID)
+	a.openChatInWorkbench(chat.meta.ID)
 }
 
 // restoreArchivedChat is the page's 恢复 action; the chat returns to its

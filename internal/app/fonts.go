@@ -20,7 +20,7 @@ const (
 	fontInterface fontTarget = iota
 	fontBody
 	fontTerminal
-	fontDefaultLabel = "系统默认"
+	fontDefaultLabel = "System default"
 )
 
 func (f *fontPreferences) value(target fontTarget) *string {
@@ -129,10 +129,9 @@ func (a *App) applyTerminalFontSizes() {
 
 func (a *App) settingsFonts(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(16).Label("font settings").Children(func() {
-		settingsGroupHeading(c, "字体")
-		a.settingsFontRow(c, fontInterface, "界面字体", "interface font")
-		a.settingsFontRow(c, fontBody, "正文字体", "body font")
-		a.settingsFontRow(c, fontTerminal, "终端字体", "terminal font")
+		a.settingsFontRow(c, fontInterface, "Interface font", "interface font")
+		a.settingsFontRow(c, fontBody, "Body font", "body font")
+		a.settingsFontRow(c, fontTerminal, "Terminal font", "terminal font")
 	})
 }
 
@@ -159,10 +158,11 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 			}
 			if ui.Combobox(c, &choice, options).Label(label).Tooltip(title).
 				FontSize(textSize(textInterface, 1)).TextColor(color).
-				BorderWidth(0.5).MinWidth(0).Grow(1).Height(30).Changed() {
+				BorderWidth(0.5).Background(t.Background).
+				MinWidth(0).Grow(1).Height(30).Changed() {
 				a.applySettingsFont(target, choice)
 			}
-			settingsIconButton(c, iconRefresh, "reset "+label, "恢复系统默认", value == "", func() {
+			settingsIconButton(c, iconRefresh, "reset "+label, "Reset to system default", value == "", func() {
 				a.applySettingsFont(target, "")
 			})
 		})
@@ -176,10 +176,10 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 			category = textTerminal
 		}
 		ui.Row(c).FillWidth().Height(30).Padding(0, 10).Gap(8).AlignItems(ui.Center).
-			Radius(6).Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
+			Radius(6).Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
 			ui.Text(c, fontSample(target)).FontSize(textSize(category, 0)).Font(a.fontFamily(target)).
 				TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
-			ui.Text(c, "预览").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, "Preview").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
 		})
 	})
 }
@@ -187,9 +187,9 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 func fontSample(target fontTarget) string {
 	switch target {
 	case fontInterface:
-		return "Aa 0123 · 界面"
+		return "Aa 0123 · Interface"
 	case fontBody:
-		return "正文预览：让聊天成为主角"
+		return "Body preview: let the conversation lead"
 	default:
 		return "$ hc server start · ok"
 	}

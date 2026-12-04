@@ -14,6 +14,18 @@ const (
 	// pane's header all share it. It is 42 DIP — the design's header height,
 	// and the band the traffic lights are centered in (see main.go).
 	bandHeight float32 = 42
+	// The workbench's own band is one continuous 38 DIP strip above the rail
+	// and the page. Tabs are 26 DIP, centered, so an active tab's bottom sits
+	// 6 DIP above the page surface.
+	workbenchBandHeight        float32 = 38
+	workbenchTabWidth          float32 = 170
+	workbenchTabHeight         float32 = 26
+	workbenchTabGap            float32 = 2
+	workbenchTabStart          float32 = 228
+	workbenchTabStartCollapsed float32 = 126
+	// workbenchPageInset is the air between the page surface and the
+	// window's right, bottom and left edges. The top edge is the band.
+	workbenchPageInset float32 = 4
 	// The calm reading rhythm: a little more air than the dense variant,
 	// enough that a long conversation keeps its structure at a glance.
 	chatHeaderHeight           = bandHeight
@@ -30,16 +42,7 @@ const (
 	// inspectorHeaderHeight is the one header row every inspector page
 	// shares, aligned with the chat header at the window's top edge.
 	inspectorHeaderHeight float32 = 42
-	// chatNavigationWidth is the turn ruler's column at the thread's right
-	// edge.
-	chatNavigationWidth float32 = 33
-	// chatNavigationInset is that column's distance from the pane's edges.
-	chatNavigationInset float32 = 10
-	// chatNavigationMinHeight is the ruler's shortest height that still
-	// leaves the composer its room.
-	chatNavigationMinHeight float32 = 260
-	// chatSearchBarHeight is the search bar's one row; the ruler inside the
-	// list subtracts it so it still starts under the rail when the bar is up.
+	// chatSearchBarHeight is the search bar's one row above the thread.
 	chatSearchBarHeight float32 = 40
 	// rowHeightList is one line of a list a person scans: a title, its data
 	// and air above and below, matching the sidebar's own rows.

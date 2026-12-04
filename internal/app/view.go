@@ -53,15 +53,26 @@ func (a *App) View(c *ui.Context) {
 	// A waiting prompt gets direct keys, so answering it never requires
 	// scrolling the transcript or fighting the composer for Enter.
 	a.pendingPromptShortcuts(c)
-	// The settings frame is not a modal dialog, so Escape is its one global
-	// close chord. An overlay above it owns Escape first.
+	// The settings tab is not a modal dialog, so Escape is its one global
+	// close chord. An overlay above it owns Escape first, and the collapsed
+	// rail's peek drawer retracts before anything else.
 	if a.settingsOpen {
-		c.OnShortcut(0, ui.KeyEscape, a.closeSettingsFromEscape)
+		c.OnShortcut(0, ui.KeyEscape, func() {
+			if !a.retractWorkbenchPeek() {
+				a.closeSettingsFromEscape()
+			}
+		})
+	} else if a.peek.open {
+		c.OnShortcut(0, ui.KeyEscape, func() { a.retractWorkbenchPeek() })
 	}
 	// The archive frame is the other page that replaces the chat area; Escape
 	// returns to the conversation.
 	if a.archive.open {
-		c.OnShortcut(0, ui.KeyEscape, a.closeArchive)
+		c.OnShortcut(0, ui.KeyEscape, func() {
+			if !a.retractWorkbenchPeek() {
+				a.closeArchive()
+			}
+		})
 	}
 	width, height := c.Size()
 	a.workbenchView(c)
@@ -193,7 +204,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 	// Archiving the last visible chat leaves no conversation. The window
 	// says so rather than reviving the hidden chat or its messages.
 	if a.active() == nil {
-		chatEmptyState(c, "没有可显示的对话")
+		chatEmptyState(c, "No conversation to show")
 		return
 	}
 	// The bot page keeps the same list, rail and strips, but its rows are a
@@ -209,7 +220,6 @@ func (a *App) conversationColumn(c *ui.Context) {
 			// while it looks for its anchor, and those lookups must see
 			// the rows drawn here, not a later chat event's.
 			rows, keys := a.activeChatRowsAndKeys()
-			anchors := a.chatNavigationAnchors(rows)
 			a.chatList.Key = func(i int) any { return keys[i] }
 			if a.chatSearch.open {
 				a.chatSearchBar(c, rows)
@@ -219,7 +229,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 				// start under its rows, so the guidance would hang from the
 				// top of the pane. A filling wrapper centers it in the space
 				// the conversation will occupy.
-				chatEmptyState(c, "输入消息开始，或用 / 查看命令")
+				chatEmptyState(c, "Type a message to start, or / for commands")
 			} else {
 				messages := ui.List(c.Key("chat-messages:"+a.activeChatID), &a.chatList, len(rows), func(i int) {
 					if bot {
@@ -262,9 +272,6 @@ func (a *App) conversationColumn(c *ui.Context) {
 				} else {
 					messages.Gap(chatMessageGap)
 				}
-				messages.Children(func() {
-					a.chatNavigationView(c, anchors)
-				})
 				// Escape belongs to the transcript while the focus is in
 				// it. Scoping it here, rather than to the window, leaves a
 				// text field elsewhere its own Escape handling.
@@ -297,10 +304,9 @@ func chatEmptyState(c *ui.Context, hint string) {
 	})
 }
 
-// chatHeader is the chat pane's one 36 DIP row: the orchestrator's state,
-// the active chat, its attention dot, and the actions that belong to the
-// column. The pane's top edge is the window's top edge, so this row lines
-// up with the sidebar's window cell and the tool pane's own header.
+// chatHeader is the chat pane's one 44 DIP row: the conversation's state dot,
+// its title, and the actions that belong to the column. The band above owns
+// the window controls and the sidebar toggle.
 func (a *App) chatHeader(c *ui.Context) {
 	t := c.Theme()
 	chat := a.active()
@@ -312,59 +318,46 @@ func (a *App) chatHeader(c *ui.Context) {
 			restartHint = restartState.hint(a.restartHostName(chat))
 		}
 	}
-	leftPad := float32(14)
-	if a.sidebarCollapsed {
-		// The header now owns the window's left edge; clear the controls.
-		bar := c.TitleBar()
-		leftPad = bar.Left + 10
-		if bar == (ui.TitleBar{}) {
-			leftPad = 16
-		}
-	}
 	headerHeight := float32(44)
 	if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
 		headerHeight = 52
 	}
 	ui.Row(c).Label("chat header").Height(headerHeight).Shrink(0).FillWidth().
-		Gap(8).Padding(0, 14, 0, leftPad).AlignItems(ui.Center).Background(t.Background).
+		Gap(8).Padding(0, 14).AlignItems(ui.Center).Background(t.Background).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).DragWindow().Children(func() {
-		if a.sidebarCollapsed {
-			show := ui.ButtonBase(c).Width(24).Height(24).Radius(6).Center().
-				Label("show sidebar").Tooltip("显示侧边栏").Children(func() {
-				ui.Icon(c, iconPanelLeft).FontSize(13).TextColor(t.TextMuted)
-			})
-			if show.Hovered() {
-				show.Background(t.SurfaceHover)
-			}
-			if show.Clicked() {
-				a.toggleSidebar()
-			}
-		}
 		if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
 			// The bot page names the bot and its project instead of repeating
 			// the chat title, and carries its two page pills; its Memory page
 			// swaps the same row for its own header.
 			a.botChatHeaderContent(c, chat)
 		} else if chat != nil {
-			if attention, tip := a.chatAttention(chat); attention {
-				ui.Icon(c, iconDot).FontSize(6).TextColor(t.Danger).
-					Label("chat needs attention").Tooltip(tip).Shrink(0)
+			color := inkTertiaryColor(t)
+			switch activity, _ := a.chatActivityFor(chat); activity {
+			case chatRowWorking:
+				color = t.Success
+			case chatRowBlocked, chatRowApproval, chatRowQuestion:
+				color = t.Danger
 			}
+			if _, lost := chatOrchAlert(chat); lost {
+				color = t.Danger
+			}
+			ui.Box(c).Size(6, 6).Radius(3).Background(color).Shrink(0).
+				Label("chat header status")
 			title := sidebarChatTitle(chat.meta.Title)
-			ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
-				SingleLine().Shrink(1).MaxWidth(230).Tooltip(title)
+			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(t.Text).
+				SingleLine().Shrink(1).MaxWidth(280).Tooltip(title)
 			if chatArchived(chat) {
-				ui.Text(c, "已归档").FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
-					SingleLine().Shrink(0).Tooltip("该对话已归档，可在「归档」中恢复")
+				ui.Text(c, "Archived").FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
+					SingleLine().Shrink(0).Tooltip("This chat is archived; restore it from Archive")
 			}
 			ui.Spacer(c)
 		} else {
 			ui.Spacer(c)
 		}
 		if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
-			iconButton(c, iconSearch, "chat search", "搜索对话", false, a.openChatSearch)
-			iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
-			iconButton(c, iconPlus, "new chat", "新建会话", false, a.newChat)
+			iconButton(c, iconSearch, "chat search", "Search chat", false, a.openChatSearch)
+			iconButton(c, iconGear, "settings", "Settings", false, a.openSettings)
+			iconButton(c, iconPlus, "new chat", "New chat", false, a.newChat)
 		}
 	})
 	if restartHint != "" {
@@ -1150,9 +1143,9 @@ func (a *App) pendingPromptStrip(c *ui.Context) {
 			icon := iconLock
 			label := item.ToolName
 			if question {
-				icon, label = iconHelp, "Claude 提问"
+				icon, label = iconHelp, "Claude question"
 			}
-			ui.Icon(c, icon).FontSize(12).Shrink(0).TextColor(t.Warning).Tooltip("等待你回答")
+			ui.Icon(c, icon).FontSize(12).Shrink(0).TextColor(t.Warning).Tooltip("Waiting for your answer")
 			ui.Text(c, label).FontSize(textSize(textInterface, 0)).Shrink(0).TextColor(t.TextMuted).SingleLine()
 			if summary != "" {
 				ui.Text(c, summary).FontSize(textSize(textInterface, 0)).Grow(1).MinWidth(0).TextColor(t.Text).SingleLine().
@@ -1164,9 +1157,9 @@ func (a *App) pendingPromptStrip(c *ui.Context) {
 				ready := item.QuestionsReady()
 				submit := ui.ButtonBase(c.Key("pending question submit "+item.ID)).KeepFocus().
 					Padding(3, 8).Radius(6).Label("pending question submit").
-					Tooltip("把这些回答发给 Claude（⌘↵）")
+					Tooltip("Send these answers to Claude (⌘↵)")
 				submit.Disabled(!ready)
-				submit.Children(func() { ui.Text(c, "提交").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
+				submit.Children(func() { ui.Text(c, "Submit").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
 				if submit.Hovered() && ready {
 					submit.Background(t.SurfaceHover)
 				}
@@ -1177,8 +1170,8 @@ func (a *App) pendingPromptStrip(c *ui.Context) {
 			}
 			allow := ui.ButtonBase(c.Key("pending permission allow "+item.ID)).KeepFocus().
 				Padding(3, 8).Radius(6).Label("pending permission allow").
-				Tooltip("仅允许这一次调用（⌘Y）")
-			allow.Children(func() { ui.Text(c, "允许").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
+				Tooltip("Allow this call once (⌘Y)")
+			allow.Children(func() { ui.Text(c, "Allow").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
 			if allow.Hovered() {
 				allow.Background(t.SurfaceHover)
 			}
@@ -1187,8 +1180,8 @@ func (a *App) pendingPromptStrip(c *ui.Context) {
 			}
 			deny := ui.ButtonBase(c.Key("pending permission deny "+item.ID)).KeepFocus().
 				Padding(3, 8).Radius(6).Label("pending permission deny").
-				Tooltip("拒绝这次调用，Claude 会收到拒绝原因（⌘N）")
-			deny.Children(func() { ui.Text(c, "拒绝").FontSize(textSize(textInterface, 0)).TextColor(t.Danger) })
+				Tooltip("Deny this call; Claude receives the reason (⌘N)")
+			deny.Children(func() { ui.Text(c, "Deny").FontSize(textSize(textInterface, 0)).TextColor(t.Danger) })
 			if deny.Hovered() {
 				deny.Background(t.SurfaceHover)
 			}
@@ -1293,9 +1286,9 @@ func (a *App) composer(c *ui.Context) {
 			// without a sidecar can still deliver when a run context can
 			// start one, and neither control pretends otherwise.
 			ready, note := a.composerSendReady(chat)
-			tip := "发送"
+			tip := "Send"
 			if btwOpen {
-				tip = "追问旁白"
+				tip = "Ask about the aside"
 			}
 			if note != "" {
 				tip = tip + "（" + note + "）"
@@ -1344,9 +1337,9 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 	// The vertical inset is what centres one line in the field's height, and
 	// its own horizontal inset is zero: the metadata row under the field sets
 	// the one edge both of them start on.
-	placeholder := "输入消息，Enter 发送，Shift+Enter 换行"
+	placeholder := "Message jijm… Enter to send, Shift+Enter for a new line"
 	if chat != nil && chat.btw.open {
-		placeholder = "继续追问当前旁白，Enter 追问，Esc 退出"
+		placeholder = "Ask about the aside… Enter to ask, Esc to leave"
 	}
 	in := ui.TextArea(c, &a.draft).Lines(1, 6).MinHeight(minHeight).Grow(1).
 		Padding(composerInputPadY, 0).BorderWidth(0).Background(ui.Transparent).FontSize(textSize(textBody, 0)).
@@ -1380,6 +1373,9 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 			return true
 		}
 		if a.composerKey(chat, k) {
+			return true
+		}
+		if k.Key == ui.KeyEscape && k.Mods == 0 && a.retractWorkbenchPeek() {
 			return true
 		}
 		if k.Key == ui.KeyEscape && k.Mods == 0 && a.handleBtwEscape(chat) {
@@ -1420,7 +1416,11 @@ func (a *App) workerCountLine(c *ui.Context) {
 	ui.Row(c).Width(a.chatColumnWidth(c)).Margin(a.chatColumnMargin(c, 4)...).Shrink(0).
 		Padding(0, 8).Gap(5).AlignItems(ui.Center).Label("worker line").Children(func() {
 		ui.Icon(c, iconTerminal).FontSize(11).TextColor(t.TextMuted)
-		ui.Text(c, fmt.Sprintf("%d 个 worker", len(runs))).FontSize(textSize(textInterface, 0)).
+		label := fmt.Sprintf("%d workers", len(runs))
+		if len(runs) == 1 {
+			label = "1 worker"
+		}
+		ui.Text(c, label).FontSize(textSize(textInterface, 0)).
 			TextColor(t.TextMuted).SingleLine().Tooltip(strings.Join(lines, "\n"))
 	})
 }
