@@ -273,6 +273,11 @@ func (a *App) returnFromSettings() {
 	}
 	a.settingsHasReturn = false
 	if len(a.workbenchTabs) == 0 {
+		if c := a.active(); c != nil && ChatRoleOf(c.meta) != ChatRoleBot {
+			a.workbenchTabsEmpty = false
+			a.focusWorkbenchChatTab(c.meta.ID)
+			return
+		}
 		a.workbenchActiveTab = -1
 		a.settingsOpen = false
 		a.workbenchTabsEmpty = true

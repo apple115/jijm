@@ -530,7 +530,7 @@ func (a *App) workbenchBotRow(c *ui.Context, projectID string, entry sidebarBotE
 		m.Separator()
 		delBot := m.Item("删除 Bot").Icon(iconTrashMenu).Danger().Disabled(a.projectSaving || bot.Key() == normalizeChatRef(projectID))
 		if bot.Key() == normalizeChatRef(projectID) {
-			delBot.Tooltip("项目默认 Bot 不能删除")
+			delBot.Tooltip("The project default Bot cannot be deleted")
 		}
 		if delBot.Chosen() {
 			a.requestDeleteBot(projectID, bot.Key())
@@ -849,7 +849,7 @@ func (a *App) workbenchTerminalRailRow(c *ui.Context) {
 			a.setWorkbenchPage(pageTerminal)
 		}
 		plus := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().
-			Label("rail new terminal").Tooltip("新建终端（⌘T）")
+			Label("rail new terminal").Tooltip("New terminal (⌘T)")
 		plus.Children(func() {
 			ui.Icon(c, iconPlus).FontSize(12).TextColor(t.TextMuted)
 		})
@@ -1133,19 +1133,19 @@ func (a *App) workbenchBotBoard(c *ui.Context, chat *chatState) {
 		ui.Row(c).Label("bot board head").FillWidth().Height(52).Padding(0, 14).
 			Gap(7).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
 			Children(func() {
-				ui.Text(c, "看板").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
+				ui.Text(c, "Board").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
 				ui.Text(c, projectName).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
 					SingleLine().Grow(1).MinWidth(0)
-				iconButton(c, iconRefresh, "refresh board", "刷新看板", false, a.refreshBotBoard)
-				iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
+				iconButton(c, iconRefresh, "refresh board", "Refresh board", false, a.refreshBotBoard)
+				iconButton(c, iconGear, "settings", "Settings", false, a.openSettings)
 			})
 		ui.Row(c).Label("bot board sub").FillWidth().Height(24).Padding(0, 14).
 			AlignItems(ui.Center).Children(func() {
-			ui.Text(c, strconv.Itoa(len(rows))+" 项").FontSize(textSize(textInterface, -2)).
+			ui.Text(c, strconv.Itoa(len(rows))+" items").FontSize(textSize(textInterface, -2)).
 				TextColor(t.TextMuted).SingleLine()
 			ui.Spacer(c)
 			if latest > 0 {
-				ui.Text(c, "更新于 "+time.UnixMilli(latest).Local().Format("15:04")).
+				ui.Text(c, "Updated "+time.UnixMilli(latest).Local().Format("15:04")).
 					FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).SingleLine()
 			}
 		})
@@ -1206,7 +1206,7 @@ func (a *App) workbenchBotBoard(c *ui.Context, chat *chatState) {
 			Padding(0, 14).Gap(7).AlignItems(ui.Center).
 			BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
 			ui.Icon(c, iconTarget).FontSize(13).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "目标").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, "Goals").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 			ui.Spacer(c)
 			ui.Icon(c, iconChevronRight).FontSize(9).TextColor(inkTertiaryColor(t)).Shrink(0)
 		})
