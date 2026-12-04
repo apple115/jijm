@@ -53,6 +53,32 @@ func TestWorkbenchSettingsTabCloseReturnsToThePreviousTab(t *testing.T) {
 	}
 }
 
+func TestWorkbenchSettingsReturnsToAToolTab(t *testing.T) {
+	a, tt := workbenchTabsFixture(t)
+	tt.Frame()
+	if err := tt.Click("rail git"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageGit {
+		t.Fatalf("page = %v, want git", a.workbenchPage)
+	}
+	if err := tt.Click("sidebar settings"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("close settings"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.settingsOpen || a.workbenchPage != pageGit {
+		t.Fatalf("Settings returned to page %v open=%v", a.workbenchPage, a.settingsOpen)
+	}
+	if tab, ok := a.activeWorkbenchTab(); !ok || tab.kind != workbenchTabTool || tab.page != pageGit {
+		t.Fatalf("active tab = %+v, want Git review", tab)
+	}
+}
+
 func TestWorkbenchSettingsPeekDrawerCarriesTheSettingsNav(t *testing.T) {
 	a, tt := workbenchTabsFixture(t)
 	tt.Frame()
