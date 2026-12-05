@@ -1250,15 +1250,22 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(fleet.studioClient.botRenameRequests.count, 1)
     }
 
-    /// A remote-deleted chat stays in the list as a read-only copy, cannot
-    /// send, and leaves only when the person clears the local copy.
-    func testRemoteDeletedChatStaysInListReadOnlyThenClears() async throws {
+    /// A chat deleted on another device leaves the list and the local store;
+    /// nothing stays behind for the person to clear on the phone.
+    func testRemoteDeletedChatLeavesTheList() async throws {
         try docs.upsertChat(
             id: "chat-old", title: "Old chat",
             createdAt: millis(date(hoursAgo: 2)),
             updatedAt: millis(date(hoursAgo: 1))
         )
         try docs.appendChatItem("chat-old", kind: "user", text: "kept offline")
+        NotificationCenter.default.post(
+            name: .jijmSyncSessionAppliedWorkspace, object: nil
+        )
+        await waitUntil("the live row is projected") {
+            self.model.chat(id: "chat-old") != nil
+        }
+
         var payload = Payload()
         payload.id = "chat-old"
         let delete = Op(
@@ -1271,43 +1278,15 @@ final class AppModelTests: XCTestCase {
             name: .jijmSyncSessionAppliedWorkspace, object: nil
         )
 
-        await waitUntil("the retained row appears") {
-            self.model.chats.contains { $0.id == "chat-old" }
+        await waitUntil("the deleted chat leaves the list") {
+            self.model.chat(id: "chat-old") == nil
         }
-        let row = try XCTUnwrap(model.chats.first { $0.id == "chat-old" })
-        XCTAssertTrue(row.deletedRemotely)
-        XCTAssertEqual(row.title, "Old chat")
-        XCTAssertEqual(row.preview, "kept offline")
-        XCTAssertEqual(row.status, .idle)
-        XCTAssertFalse(row.needsAnswer)
-        XCTAssertFalse(row.needsApproval)
+        XCTAssertFalse(model.chats.contains { $0.id == "chat-old" })
+        XCTAssertTrue(model.messages(for: "chat-old").isEmpty)
         XCTAssertFalse(
             model.canSend(chatID: "chat-old", hasText: true, hasImages: false)
         )
-        XCTAssertEqual(model.messages(for: "chat-old").map(\.kind), [.user("kept offline")])
-        let local = ChatFilter(id: "local", label: "项目", project: "")
-        XCTAssertTrue(model.visibleChats(searchText: "kept", filter: local)
-            .contains { $0.id == "chat-old" })
-
-        // A host chat list must not squeeze the read-only row out, even in the
-        // single-client projection.
-        model.handle(.chats(ChatsEventPayload(chats: [
-            ChatSummaryPayload(
-                id: "chat-live", title: "Live",
-                updatedMS: millis(now), preview: "live", status: "idle"
-            )
-        ])))
-        XCTAssertEqual(model.chats.map(\.id), ["chat-live", "chat-old"])
-        XCTAssertTrue(model.chat(id: "chat-old")?.deletedRemotely ?? false)
-
-        XCTAssertTrue(model.clearRetainedChat(id: "chat-old"))
-        XCTAssertFalse(model.chats.contains { $0.id == "chat-old" })
-        XCTAssertNil(model.notice)
-        XCTAssertEqual(model.recentOperations.count, 1)
-        let operation = try XCTUnwrap(model.recentOperations.first)
-        XCTAssertEqual(operation.text, "已清除本地副本")
-        XCTAssertEqual(operation.detail, "Old chat")
-        XCTAssertEqual(operation.projectID, "local")
+        XCTAssertTrue(try docs.loadChatItems("chat-old").isEmpty)
     }
 
     /// A workspace sync re-reads rows from the document, and the document
@@ -2012,10 +1991,9 @@ final class AppModelTests: XCTestCase {
 
     // MARK: - Remote workspace changes
 
-    /// A chat deleted on the host stays in the running app as a read-only
-    /// retained copy: the workspace tombstone no longer prunes the local
-    /// document, and the projection keeps the row and its cached thread.
-    func testRemoteChatDeleteKeepsRetainedProjectionAndThread() async throws {
+    /// A chat deleted on the host disappears from the running app together
+    /// with its cached thread and local document.
+    func testRemoteChatDeleteDropsProjectionAndThread() async throws {
         let host = try makeHostDocs()
         try host.upsertChat(
             id: "chat-x", title: "Deleted later", hostID: host.deviceID,
@@ -2053,26 +2031,12 @@ final class AppModelTests: XCTestCase {
         )
         await session.run()
 
-        await waitUntil("the deleted chat becomes a retained copy") {
-            self.model.chat(id: "chat-x")?.deletedRemotely == true
+        await waitUntil("the deleted chat leaves the model") {
+            self.model.chat(id: "chat-x") == nil
         }
-        let retained = try XCTUnwrap(model.chat(id: "chat-x"))
-        XCTAssertTrue(retained.deletedRemotely)
-        XCTAssertEqual(model.currentChatID, "chat-x")
-        XCTAssertEqual(
-            model.messages(for: "chat-x").map(\.id), ["cached-row"],
-            "the readable copy keeps its cached thread"
-        )
-        XCTAssertFalse(
-            model.canSend(chatID: "chat-x", hasText: true, hasImages: false)
-        )
-        XCTAssertEqual(try docs.loadChatItems("chat-x").map(\.id), ["cached-row"])
-    }
-
-    func testClearingRetainedChatErrorStaysInNotice() throws {
-        XCTAssertFalse(model.clearRetainedChat(id: "."))
-        XCTAssertEqual(model.notice, "无法清除本地副本")
-        XCTAssertTrue(model.recentOperations.isEmpty)
+        XCTAssertNil(model.currentChatID)
+        XCTAssertTrue(model.messages(for: "chat-x").isEmpty)
+        XCTAssertTrue(try docs.loadChatItems("chat-x").isEmpty)
     }
 
     // MARK: - Local chat deletion

@@ -711,7 +711,7 @@ final class AppModel {
     /// Records a chat open so the next launch's bounded prewarm loads the
     /// person's most recent non-bot conversations first.
     private func recordChatOpen(_ chatID: String) {
-        guard !botChatIDs.contains(chatID), !isRetainedChat(chatID) else { return }
+        guard !botChatIDs.contains(chatID) else { return }
         var updated = recentChatIDs.filter { $0 != chatID }
         updated.insert(chatID, at: 0)
         if updated.count > LocalCache.chatLimit {
@@ -1042,7 +1042,7 @@ final class AppModel {
             .map { (id, chat) -> ChatSummary in
                 let hostID = chat.hostId == docs.deviceID ? "" : chat.hostId
                 let live = liveRows[id].flatMap { previous in
-                    previous.hostID == hostID && !previous.deletedRemotely ? previous : nil
+                    previous.hostID == hostID ? previous : nil
                 }
                 let updatedMS = chat.updatedAt
                 let updated = Date(timeIntervalSince1970: Double(updatedMS) / 1000)
@@ -1076,45 +1076,9 @@ final class AppModel {
                     hostOnline: host.online
                 )
             }
-        // Remote-deleted chats stay in the list as read-only local copies.
-        // Their sidecar carries the display metadata; a live row with the
-        // same id always wins.
-        let liveIDs = Set(mapped.map(\.id))
-        let retainedRows = docs.retainedChats()
-            .filter { !liveIDs.contains($0.id) }
-            .map { retained -> ChatSummary in
-                let updated = Date(
-                    timeIntervalSince1970: Double(retained.updatedMs) / 1000
-                )
-                let projectName = retained.projectName.isEmpty
-                    ? retained.projectId
-                    : retained.projectName
-                let hostID = retained.hostId == docs.deviceID ? "" : retained.hostId
-                let host = hostInfo(hostID)
-                return ChatSummary(
-                    id: retained.id,
-                    title: retained.title.isEmpty ? "未命名对话" : retained.title,
-                    project: projectName,
-                    time: timeText(for: updated),
-                    preview: previewCache[retained.id]
-                        ?? (defersChatDocumentLoad
-                            ? ""
-                            : Self.preview(chatID: retained.id, docs: docs)),
-                    status: .idle,
-                    day: dayGroup(for: updated),
-                    needsApproval: false,
-                    needsAnswer: false,
-                    runID: nil,
-                    projectID: retained.projectId,
-                    updatedMS: retained.updatedMs,
-                    hostID: hostID,
-                    hostName: retained.hostName.isEmpty ? host.name : retained.hostName,
-                    hostOnline: host.online,
-                    deletedRemotely: true,
-                    deletedByName: retained.deletedByName
-                )
-            }
-        chats = (mapped + retainedRows).sorted { $0.updatedMS > $1.updatedMS }
+        // Remote deletions already left both the workspace and the local
+        // store, so the list is exactly the live rows.
+        chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
         rebuildFilters()
     }
 
@@ -1128,7 +1092,6 @@ final class AppModel {
         restoreFromDocs()
 
         let live = Set(snapshot.chats.filter { !$0.value.deleted }.map(\.key))
-            .union(docs.retainedChats().map(\.id))
         let dropped = Set(threads.keys)
             .union(threadContents.keys)
             .union(chatVersions.keys)
@@ -1541,10 +1504,9 @@ final class AppModel {
             }
             chats = merged.sorted { $0.updatedMS > $1.updatedMS }
         } else {
-            // Even the single-client projection keeps retained rows: a host
-            // payload cannot erase a local read-only copy.
-            let retainedRows = chats.filter { $0.deletedRemotely || $0.archivedAt > 0 }
-            let missing = retainedRows.filter { row in
+            // A host payload cannot erase a row the person archived locally.
+            let keptRows = chats.filter { $0.archivedAt > 0 }
+            let missing = keptRows.filter { row in
                 !mapped.contains { $0.id == row.id }
             }
             chats = (mapped + missing).sorted { $0.updatedMS > $1.updatedMS }
@@ -2165,7 +2127,7 @@ final class AppModel {
         for chatID in botChatIDs.sorted() where seen.insert(chatID).inserted {
             ids.append(chatID)
         }
-        let liveNonBot = chats.filter { !botChatIDs.contains($0.id) && !$0.deletedRemotely }
+        let liveNonBot = chats.filter { !botChatIDs.contains($0.id) }
         let liveNonBotSet = Set(liveNonBot.map(\.id))
         var recentCount = 0
         for chatID in recentChatIDs
@@ -2559,9 +2521,6 @@ final class AppModel {
     /// attachments is never sendable offline.
     func canSend(chatID: String, hasText: Bool, hasImages: Bool) -> Bool {
         guard hasText || hasImages else { return false }
-        // A retained remote-deleted copy is read-only: it has no live row on
-        // the host and no composer.
-        if isRetainedChat(chatID) { return false }
         if isChatHostReady(chatID) { return true }
         // Offline, text and pictures both queue into the local document; a
         // chat with no local row still has nowhere to store them.
@@ -2944,43 +2903,15 @@ final class AppModel {
         computerHostStates = [:]
     }
 
-    /// Whether this chat is a remote-deleted copy kept read-only on the phone.
-    func isRetainedChat(_ chatID: String) -> Bool {
-        docs?.isRetained(id: chatID) == true
-    }
-
-    /// The person's explicit clear of a retained remote-deleted copy: drop
-    /// the sidecar record and the local document. No new sync op is written;
-    /// the tombstone is already in the CRDT. The row leaves the list.
-    @discardableResult
-    func clearRetainedChat(id: String) -> Bool {
-        guard let docs else {
-            setNotice("本地文档不可用，无法清除")
-            return false
-        }
-        let cleared = chats.first { $0.id == id }
-        do {
-            try docs.clearRetainedChat(id: id)
-        } catch {
-            setNotice("无法清除本地副本")
-            return false
-        }
-        if currentChatID == id { currentChatID = nil }
-        clearLocalChatUnread(id)
-        applyWorkspaceProjection()
-        if let cleared {
-            recordRecentOperation(
-                text: "已清除本地副本",
-                detail: cleared.title,
-                projectID: cleared.projectKey
-            )
-        }
-        return true
+    /// Whether the local workspace already holds this chat's tombstone. A
+    /// late host snapshot or thread event must not revive it.
+    private func isTombstoned(_ chatID: String) -> Bool {
+        docs?.workspaceSnapshot().chats[chatID]?.deleted == true
     }
 
     func renameChat(id: String, title: String) {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, let index = chats.firstIndex(where: { $0.id == id && !$0.deletedRemotely }),
+        guard !clean.isEmpty, let index = chats.firstIndex(where: { $0.id == id }),
               let docs else { return }
         let title = String(clean.prefix(128))
         do {
@@ -2993,7 +2924,7 @@ final class AppModel {
     }
 
     func setChatArchived(id: String, archived: Bool) {
-        guard let index = chats.firstIndex(where: { $0.id == id && !$0.deletedRemotely }),
+        guard let index = chats.firstIndex(where: { $0.id == id }),
               let docs else { return }
         let chat = chats[index]
         if archived, chat.needsAnswer || chat.needsApproval || chat.status == .running || loadedChatTurnRunning(id) {
@@ -3017,7 +2948,7 @@ final class AppModel {
 
     private func syncUnreadChatIDs() {
         let next = Set(chats.compactMap { chat -> String? in
-            guard chat.unread, chat.archivedAt == 0, !chat.deletedRemotely else { return nil }
+            guard chat.unread, chat.archivedAt == 0 else { return nil }
             return chat.id
         })
         if next != unreadChatIDs {
@@ -3041,7 +2972,7 @@ final class AppModel {
     func markChatRead(_ id: String) async {
         guard !id.isEmpty, isChatUnread(id) else { return }
         clearLocalChatUnread(id)
-        guard !isRetainedChat(id), let client = chatClient(id) else { return }
+        guard let client = chatClient(id) else { return }
         markReadInFlight[id, default: 0] += 1
         defer {
             if let remaining = markReadInFlight[id], remaining > 1 {
@@ -3083,22 +3014,7 @@ final class AppModel {
         return true
     }
 
-    /// Whether the local workspace already holds this chat's tombstone. A
-    /// late host snapshot or thread event must not revive it.
-    private func isTombstoned(_ chatID: String) -> Bool {
-        docs?.workspaceSnapshot().chats[chatID]?.deleted == true
-    }
-
     func openChat(_ chatID: String, markRead: Bool = true) async {
-        // A retained copy has no live host row: opening it loads the local
-        // document only, so no chat.open RPC is sent for a deleted chat.
-        if isRetainedChat(chatID) {
-            if markRead { clearLocalChatUnread(chatID) }
-            currentChatID = chatID
-            prewarmThread(chatID)
-            BotEntryTrace.event("openChat.skip", ["chat": chatID, "reason": "retained"])
-            return
-        }
         guard !isTombstoned(chatID) else {
             BotEntryTrace.event("openChat.skip", ["chat": chatID, "reason": "tombstoned"])
             return
@@ -3155,7 +3071,6 @@ final class AppModel {
     func closeChat() async {
         let opened = currentChatID
         currentChatID = nil
-        if let opened, isRetainedChat(opened) { return }
         if let opened { try? await chatClient(opened)?.closeChat() }
     }
 
@@ -3166,10 +3081,6 @@ final class AppModel {
     ) async -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !images.isEmpty else { return false }
-        guard !isRetainedChat(chatID) else {
-            setNotice("对话已在其他设备删除，只能查看")
-            return false
-        }
         if images.isEmpty {
             let btw = Self.parseBtwCommand(text)
             if btw.matched {
@@ -3570,7 +3481,6 @@ final class AppModel {
     /// for the host to consume; the local projection keeps its status until a
     /// host writes a new exec state (M5).
     func retryMessage(chatID: String, itemID: String) {
-        guard !isRetainedChat(chatID) else { return }
         guard let docs else { return }
         guard let item = try? docs.loadChatItems(chatID).first(where: { $0.id == itemID }) else {
             return
@@ -3588,10 +3498,6 @@ final class AppModel {
 
     @discardableResult
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async -> Bool {
-        guard !isRetainedChat(chatID) else {
-            setNotice("对话已在其他设备删除，只能查看")
-            return false
-        }
         guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法审批")
             return false
@@ -3618,10 +3524,6 @@ final class AppModel {
         permissionID: Int,
         answers: [String: String]
     ) async {
-        guard !isRetainedChat(chatID) else {
-            setNotice("对话已在其他设备删除，只能查看")
-            return
-        }
         guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法回答")
             return
@@ -3642,7 +3544,6 @@ final class AppModel {
     /// Stops the chat's running turn on its host. The host settles the row
     /// and streams the new exec state back, so nothing is written locally.
     func interruptChat(chatID: String) async {
-        guard !isRetainedChat(chatID) else { return }
         guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法中断运行")
             return
@@ -3693,10 +3594,6 @@ final class AppModel {
     func sendChatBtw(chatID: String, text: String) async -> Bool {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return false }
-        guard !isRetainedChat(chatID) else {
-            setNotice("对话已在其他设备删除，只能查看")
-            return false
-        }
         guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法发送 /btw")
             return false
@@ -3712,7 +3609,6 @@ final class AppModel {
     }
 
     func interruptChatBtw(chatID: String) async {
-        guard !isRetainedChat(chatID) else { return }
         guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法中断 /btw")
             return
@@ -3726,7 +3622,6 @@ final class AppModel {
     }
 
     func closeChatBtw(chatID: String) async {
-        guard !isRetainedChat(chatID) else { return }
         guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             chatBtwStates.removeValue(forKey: chatID)
             return

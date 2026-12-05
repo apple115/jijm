@@ -42,7 +42,6 @@ extension ChatSummary {
     /// of the rank: a host reconnecting for a moment must not move every row
     /// out of 动态 and back. The row itself shows “等待 host”.
     var activityRank: Int {
-        guard !deletedRemotely else { return 4 }
         if needsAnswer { return 0 }
         if needsApproval { return 1 }
         if status == .blocked { return 2 }
