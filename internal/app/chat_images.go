@@ -434,7 +434,6 @@ func (a *App) loadRemoteChatImage(key, path string, fetch func(context.Context) 
 // silent when the path does not exist or does not decode.
 func (a *App) toolImage(c *ui.Context, item ChatItem) {
 	origin := a.messageFileOrigin(item)
-	a.chatFileRows(c, origin, completedChatFiles(item))
 	if origin.Err != "" || origin.Target.On != "" {
 		return
 	}

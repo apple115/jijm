@@ -297,45 +297,118 @@ func (f *chatWorkspaceRPC) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecRes
 	}
 }
 
-func chatFileMarkdownRefs(n int) string {
-	var b strings.Builder
-	for i := 1; i <= n; i++ {
-		fmt.Fprintf(&b, "[f%d](file%d.go) ", i, i)
+// chatChangeFixture puts a turn's tool items before the assistant row the
+// fixture created, the way the transcript holds them, and returns the origin
+// they share.
+func chatChangeFixture(t *testing.T, tools []ChatItem) (*App, *ui.Tester, chatFileOrigin, chan func()) {
+	t.Helper()
+	a, tt, posted := chatFileFixture(t, "done")
+	chat := a.active()
+	origin := a.chatFileOriginFor(chat)
+	for i := range tools {
+		tools[i].Kind = ChatTool
+		tools[i].FileOrigin = origin
 	}
-	return b.String()
+	chat.items = append(tools, chat.items[0])
+	chat.touchItems()
+	a.mirrorActive(chat)
+	tt.Frame()
+	return a, tt, origin, posted
 }
 
-func TestAssistantFileRowsWindow(t *testing.T) {
-	refs := make([]chatFileRef, 8)
-	for i := range refs {
-		refs[i] = chatFileRef{Path: fmt.Sprintf("file%d.go", i+1)}
+// TestAssistantChangeFilesKeepOnlyProjectChanges is the reported row: reads,
+// files outside the project, directories and failed calls never reach the
+// list; changed files are named relative to the project, sorted by path.
+func TestAssistantChangeFilesKeepOnlyProjectChanges(t *testing.T) {
+	tools := []ChatItem{
+		{ID: "tool:read", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{Path: "/srv/project/internal/app/read.go"}}},
+		{ID: "tool:view", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{Path: "/srv/project/internal/app/view.go", Tool: true, Counted: true, Added: 12, Deleted: 3, Patch: "p"}}},
+		{ID: "tool:style", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{Path: "internal/app/ui_style.go", Tool: true, Counted: true, Added: 2, Patch: "p"}}},
+		{ID: "tool:app", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{Path: "/Applications/jijm.app", Tool: true}}},
+		{ID: "tool:dir", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{Path: "/srv/project/internal", Tool: true, Dir: true}}},
+		{ID: "tool:failed", ToolDone: true, ToolOK: false,
+			Files: []chatFileRef{{Path: "/srv/project/internal/app/failed.go", Tool: true, Counted: true, Added: 9, Deleted: 9, Patch: "p"}}},
 	}
-	shown, hidden := chatFileRowWindow(refs, false)
-	if len(shown) != 6 || hidden != 2 || shown[0].Path != "file1.go" || shown[5].Path != "file6.go" {
-		t.Fatalf("folded window = %d shown, %d hidden: %+v", len(shown), hidden, shown)
+	a, _, origin, _ := chatChangeFixture(t, tools)
+	item := a.active().items[len(a.active().items)-1]
+	refs := a.assistantChangeFiles(item, origin)
+	if len(refs) != 2 || refs[0].Path != "internal/app/ui_style.go" || refs[1].Path != "internal/app/view.go" {
+		t.Fatalf("change refs = %+v", refs)
 	}
-	shown, hidden = chatFileRowWindow(refs, true)
-	if len(shown) != 8 || hidden != 2 {
-		t.Fatalf("open window = %d shown, %d hidden", len(shown), hidden)
-	}
-	shown, hidden = chatFileRowWindow(refs[:6], false)
-	if len(shown) != 6 || hidden != 0 {
-		t.Fatalf("six-file window = %d shown, %d hidden", len(shown), hidden)
+	if !refs[1].Counted || refs[1].Added != 12 || refs[1].Deleted != 3 {
+		t.Fatalf("relative view.go lost its counts: %+v", refs[1])
 	}
 }
 
-func TestAssistantFileRowsSixFilesNoToggle(t *testing.T) {
-	_, tt, _ := chatFileFixture(t, chatFileMarkdownRefs(6))
+// TestAssistantChangeListFoldsLongTurns draws the list: a long turn is one
+// summary line with the turn's totals, and opening it names every file
+// relative to the project, never by absolute location.
+func TestAssistantChangeListFoldsLongTurns(t *testing.T) {
+	var files []chatFileRef
+	for i := 1; i <= 7; i++ {
+		files = append(files, chatFileRef{
+			Path: fmt.Sprintf("/srv/project/f%d.go", i), Tool: true,
+			Counted: true, Added: i, Deleted: 1, Patch: "p",
+		})
+	}
+	a, tt, _, _ := chatChangeFixture(t, []ChatItem{{ID: "tool:batch", ToolDone: true, ToolOK: true, Files: files}})
+	if !tt.HasText("改动 7 个文件") || !tt.HasText("+28") || !tt.HasText("−7") {
+		t.Fatalf("summary missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("chat file f1.go"); ok {
+		t.Fatalf("closed list drew its rows: %q", tt.Texts())
+	}
+	const header = "chat changes as:files"
+	if err := tt.Click(header); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.fileMore["as:files"] {
+		t.Fatalf("click did not open: %v", a.fileMore)
+	}
+	if _, ok := tt.Find("chat file f1.go"); !ok {
+		t.Fatalf("open list lost its rows: %q", tt.Texts())
+	}
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "/srv/project") {
+			t.Fatalf("absolute path drawn: %q", text)
+		}
+	}
+}
+
+// TestAssistantChangeListSixFilesStayOpen keeps a short turn readable: six
+// changed files draw their rows without an extra click.
+func TestAssistantChangeListSixFilesStayOpen(t *testing.T) {
+	var files []chatFileRef
 	for i := 1; i <= 6; i++ {
-		if !tt.HasText(fmt.Sprintf("file%d.go", i)) {
+		files = append(files, chatFileRef{Path: fmt.Sprintf("file%d.go", i), Tool: true, Counted: true, Added: 1, Patch: "p"})
+	}
+	_, tt, _, _ := chatChangeFixture(t, []ChatItem{{ID: "tool:batch", ToolDone: true, ToolOK: true, Files: files}})
+	for i := 1; i <= 6; i++ {
+		if _, ok := tt.Find(fmt.Sprintf("chat file file%d.go", i)); !ok {
 			t.Fatalf("row %d missing: %q", i, tt.Texts())
 		}
 	}
-	if _, ok := tt.Find("chat files more as:files"); ok {
-		t.Fatalf("toggle drawn for six files: %q", tt.Texts())
+}
+
+// TestAssistantChangeListSingleFileRow is the common one-file turn: the row
+// is the file, with its counts, and no summary header above it.
+func TestAssistantChangeListSingleFileRow(t *testing.T) {
+	_, tt, _, _ := chatChangeFixture(t, []ChatItem{{ID: "tool:edit", ToolDone: true, ToolOK: true,
+		Files: []chatFileRef{{Path: "/srv/project/internal/app/view.go", Tool: true, Counted: true, Added: 12, Deleted: 3, Patch: "p"}}}})
+	if _, ok := tt.Find("chat file internal/app/view.go"); !ok {
+		t.Fatalf("single row missing: %q", tt.Texts())
 	}
-	if tt.HasText("更多") || tt.HasText("收起") {
-		t.Fatalf("toggle text drawn for six files: %q", tt.Texts())
+	if !tt.HasText("internal/app/view.go") || !tt.HasText("+12") || !tt.HasText("−3") {
+		t.Fatalf("single row lost its path or counts: %q", tt.Texts())
+	}
+	if tt.HasText("改动 1 个文件") {
+		t.Fatalf("single row kept a summary header: %q", tt.Texts())
 	}
 }
 

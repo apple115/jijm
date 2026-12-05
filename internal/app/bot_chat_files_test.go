@@ -70,27 +70,17 @@ func TestBotChatStreamedUpdateKeepsNoFileChips(t *testing.T) {
 	}
 }
 
-// TestUserChatStillDrawsFileRowsForInlineCode keeps the ordinary conversation
-// unchanged: the same words in a person's chat still chip a path-like inline
-// code reference and draw its row.
-func TestUserChatStillDrawsFileRowsForInlineCode(t *testing.T) {
+// TestUserChatFileRowsOnlyShowToolChanges keeps the ordinary conversation's
+// mined references on the row's data, but draws no file rows for them: the
+// list under a reply is the turn's changes, not every path the prose names.
+func TestUserChatFileRowsOnlyShowToolChanges(t *testing.T) {
 	a, tt, _ := chatFileFixture(t, botFileText)
 	tt.Frame()
 
 	if refs := a.active().items[0].Files; len(refs) == 0 || refs[0].Path != "origin/master" {
-		t.Fatalf("user chat lost its file chips: %+v", refs)
+		t.Fatalf("user chat lost its file refs: %+v", refs)
 	}
-	rows := fileRowLabels(tt.Texts())
-	if len(rows) == 0 || !tt.HasText("origin/master") {
-		t.Fatalf("user chat lost its file rows: %q", tt.Texts())
-	}
-	found := false
-	for _, row := range rows {
-		if row == "chat file origin/master" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("user chat file row for origin/master missing: %v", rows)
+	if rows := fileRowLabels(tt.Texts()); len(rows) != 0 {
+		t.Fatalf("prose references drew file rows: %v", rows)
 	}
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -456,33 +457,43 @@ func TestAssistantFileRowsShowTruncatedDiff(t *testing.T) {
 	}
 }
 
-// TestAssistantFileRowsFoldKeyboard drives the real widget: the fold header
-// takes focus, Enter and Space toggle it, and the stored state survives the
-// frame.
-func TestAssistantFileRowsFoldKeyboard(t *testing.T) {
-	a, tt, _ := chatFileFixture(t, chatFileMarkdownRefs(8))
-	const label = "chat files more as:files"
-	if !tt.HasText("更多 2 个") {
-		t.Fatalf("folded toggle missing: %q", tt.Texts())
+// TestAssistantChangeListFoldKeyboard drives the real widget: the summary
+// header takes focus, Enter and Space toggle it, and the stored state
+// survives the frame.
+func TestAssistantChangeListFoldKeyboard(t *testing.T) {
+	var files []chatFileRef
+	for i := 1; i <= 8; i++ {
+		files = append(files, chatFileRef{Path: fmt.Sprintf("file%d.go", i), Tool: true, Counted: true, Added: 1, Patch: "p"})
+	}
+	a, tt, _, _ := chatChangeFixture(t, []ChatItem{{ID: "tool:batch", ToolDone: true, ToolOK: true, Files: files}})
+	const label = "chat changes as:files"
+	if !tt.HasText("改动 8 个文件") {
+		t.Fatalf("summary missing: %q", tt.Texts())
 	}
 	if err := tt.Click(label); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.fileMore["as:files"] || !tt.HasText("收起") {
+	if !a.fileMore["as:files"] {
 		t.Fatalf("click did not open: open=%v texts=%q", a.fileMore["as:files"], tt.Texts())
+	}
+	if _, ok := tt.Find("chat file file1.go"); !ok {
+		t.Fatalf("open list lost its rows: %q", tt.Texts())
 	}
 	if !tt.Focused(label) {
 		t.Fatalf("fold header did not take focus: %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if a.fileMore["as:files"] || !tt.HasText("更多 2 个") {
+	if a.fileMore["as:files"] {
 		t.Fatalf("Enter did not close: open=%v texts=%q", a.fileMore["as:files"], tt.Texts())
+	}
+	if _, ok := tt.Find("chat file file1.go"); ok {
+		t.Fatalf("closed list drew its rows: %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
-	if !a.fileMore["as:files"] || !tt.HasText("收起") {
+	if !a.fileMore["as:files"] {
 		t.Fatalf("Space did not open: open=%v texts=%q", a.fileMore["as:files"], tt.Texts())
 	}
 }
