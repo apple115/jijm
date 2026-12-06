@@ -26,9 +26,28 @@ func (s *Service) LoadChatItems(chatID string) ([]core.ChatItem, error) {
 	if s.closed {
 		return nil, ErrClosed
 	}
+	_, loaded := s.chats[chatID]
+	if !loaded && s.index != nil {
+		if entry, ok := s.index.ValidEntry(s.store, chatID); ok {
+			if items, ok := s.index.LoadChatItems(chatID, entry.VV); ok {
+				return items, nil
+			}
+		}
+	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
 		return nil, err
+	}
+	items := chatItemsFromDoc(chat)
+	if !loaded && s.index != nil {
+		s.queueChatItemCache(chatID, items, chat.VV)
+	}
+	return items, nil
+}
+
+func chatItemsFromDoc(chat *doc.ChatDoc) []core.ChatItem {
+	if chat == nil {
+		return nil
 	}
 	type entry struct {
 		id   string
@@ -73,7 +92,7 @@ func (s *Service) LoadChatItems(chatID string) ([]core.ChatItem, error) {
 		topLevel = append(topLevel, row)
 	}
 	if len(children) == 0 {
-		return topLevel, nil
+		return topLevel
 	}
 	out := make([]core.ChatItem, 0, len(entries))
 	for _, row := range topLevel {
@@ -84,7 +103,7 @@ func (s *Service) LoadChatItems(chatID string) ([]core.ChatItem, error) {
 			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 // chatItemFromDoc maps one document item onto the UI row. A permission card
@@ -154,6 +173,9 @@ func chatItemFromDoc(id string, item *doc.Item) core.ChatItem {
 		out.PermissionID = value
 	}
 	out.ToolInput = docRawField(item, "tool_input")
+	if len(out.ToolInput) == 0 || string(out.ToolInput) == "null" {
+		out.ToolInput = nil
+	}
 	out.Files = docFilesField(item, "files")
 	out.Questions = docQuestionsField(item, "questions")
 	out.QuestionAnswers = docAnswersField(item, "question_answers")
@@ -538,6 +560,9 @@ func (s *Service) enqueueChatOpsLocked(chatID string, ops []doc.Op, urgent bool)
 	if len(ops) == 0 {
 		return nil
 	}
+	if s.index != nil {
+		_ = s.index.InvalidateChatItems(chatID)
+	}
 	if s.writer != nil {
 		s.writer.AppendChatOps(chatID, ops, urgent)
 	} else if err := s.store.AppendChatOps(chatID, ops); err != nil {
@@ -585,7 +610,13 @@ func (s *Service) AppendChatOpAt(chatID, typ string, payload any, hlc doc.HLC) e
 	if err := s.store.AppendChatOp(chatID, op); err != nil {
 		return err
 	}
-	return chat.Apply(op)
+	if err := chat.Apply(op); err != nil {
+		return err
+	}
+	if s.index != nil {
+		_ = s.index.InvalidateChatItems(chatID)
+	}
+	return nil
 }
 
 func (s *Service) ChatDoc(chatID string) (*doc.ChatDoc, error) {

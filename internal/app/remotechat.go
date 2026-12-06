@@ -93,6 +93,13 @@ type remoteChatLink struct {
 	// do.
 	liveRows map[string]map[string]bool
 	snapshot remote.ChatSnapshot
+	// appliedVersions is the last projection version applied per chat. Unlike
+	// version/hasVersion it survives a reconnect and a watch switch, so the
+	// next chat.open can ask the host to resume from the state this app
+	// actually holds. The connection loop reads it while the UI loop writes,
+	// so a mutex guards it.
+	appliedMu       sync.Mutex
+	appliedVersions map[string]uint64
 	// hostChats is the newest host chat list this connection pushed, keyed by
 	// chat id. The host broadcasts it on every ready connection, so it is the
 	// only evidence an unopened chat's turn runs. It dies with the
@@ -116,6 +123,11 @@ type remoteChatLink struct {
 	subs    map[int]func(remote.Event)
 	nextSub int
 
+	// ackUnsupported records that the host answered chat.ack with an unknown
+	// method, so this connection stops retrying it. A new connection resets
+	// it; the projection cursor still advances locally either way.
+	ackUnsupported atomic.Bool
+
 	// frameSubs are the open terminal attachments listening to this link's
 	// pushed screen frames. Unlike subs they are registered from the
 	// attachment's own goroutine and called on the connection's reader
@@ -136,14 +148,15 @@ func (a *App) newRemoteChatLink(record remoteHostRecord) *remoteChatLink {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	l := &remoteChatLink{
-		app:       a,
-		mgr:       a.remoteHosts,
-		record:    record,
-		watchWake: make(chan struct{}, 1),
-		ctx:       ctx,
-		cancel:    cancel,
-		state:     remoteChatConnecting,
-		liveRows:  make(map[string]map[string]bool),
+		app:             a,
+		mgr:             a.remoteHosts,
+		record:          record,
+		watchWake:       make(chan struct{}, 1),
+		ctx:             ctx,
+		cancel:          cancel,
+		state:           remoteChatConnecting,
+		liveRows:        make(map[string]map[string]bool),
+		appliedVersions: make(map[string]uint64),
 	}
 	go l.run(ctx)
 	return l
@@ -550,6 +563,13 @@ func (l *remoteChatLink) run(ctx context.Context) {
 		failed = false
 		gen++
 		l.postOpen(client, gen)
+		// The chat.open resume parameters need the hello's sync_epoch. It is
+		// the first frame the host sends, so a fresh open normally has it; the
+		// wait only happens when there is a cached version worth resuming and
+		// a host that never sends hello still gets a plain full-snapshot open.
+		if desired := l.desiredChat(); desired != "" && l.resumeVersion(desired) != 0 {
+			l.awaitHello(ctx, client)
+		}
 		opened := ""
 		if err := l.syncWatch(ctx, client, gen, &opened); err != nil {
 			_ = client.Close()
@@ -629,6 +649,11 @@ func (l *remoteChatLink) serve(ctx context.Context, client *remote.Client, gen i
 // for the newest target. It never dials. The loop re-reads the target after
 // every call, so a switch made while a call is in flight lands on the same
 // connection in order.
+//
+// chat.open carries the last projection version this app applied for the
+// chat, plus the host process epoch. The host may answer with a delta built
+// from that version; the ack this link sends after applying tells the host
+// when a delta went missing.
 func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, gen int, opened *string) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -654,8 +679,15 @@ func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, g
 		if desired == "" {
 			return nil
 		}
+		params := map[string]any{"chat_id": desired}
+		if version := l.resumeVersion(desired); version != 0 {
+			params["have_version"] = version
+		}
+		if hello, ok := client.Hello(); ok && hello.SyncEpoch != "" {
+			params["sync_epoch"] = hello.SyncEpoch
+		}
 		openCtx, cancel := context.WithTimeout(ctx, remoteChatOpenTimeout)
-		err := client.Call(openCtx, "chat.open", map[string]any{"chat_id": desired}, nil)
+		err := client.Call(openCtx, "chat.open", params, nil)
 		cancel()
 		if err != nil {
 			return err
@@ -665,6 +697,92 @@ func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, g
 		// fresh projection before its first pushed event lands.
 		l.postWatchReset(gen)
 	}
+}
+
+// awaitHello waits for the host's hello event, which carries the process
+// epoch chat.open echoes. The wait is bounded: a missing hello means the
+// connection is already broken, and the caller still opens without resume.
+func (l *remoteChatLink) awaitHello(ctx context.Context, client *remote.Client) {
+	if client == nil {
+		return
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		if _, ok := client.Hello(); ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-client.Done():
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// resumeVersion is the projection version this app applied for chatID,
+// preferring the in-memory cursor over the projection cache. It is read from
+// the connection loop while the UI loop applies events.
+func (l *remoteChatLink) resumeVersion(chatID string) uint64 {
+	if l == nil || chatID == "" {
+		return 0
+	}
+	l.appliedMu.Lock()
+	version := l.appliedVersions[chatID]
+	l.appliedMu.Unlock()
+	if version != 0 || l.app == nil || l.app.projection == nil {
+		return version
+	}
+	return l.app.projection.ChatVersion(chatID)
+}
+
+// recordAppliedVersion sets the in-memory resume cursor. A newer connection
+// can legitimately number from a smaller version (a restarted host), so the
+// last applied projection wins rather than the largest number seen. The
+// projection cache's copy is written with the rows it belongs to.
+func (l *remoteChatLink) recordAppliedVersion(chatID string, version uint64) {
+	if l == nil || chatID == "" || version == 0 {
+		return
+	}
+	l.appliedMu.Lock()
+	if l.appliedVersions == nil {
+		l.appliedVersions = make(map[string]uint64)
+	}
+	l.appliedVersions[chatID] = version
+	l.appliedMu.Unlock()
+}
+
+// acknowledgeChat tells the host which projection this app holds. It is a
+// best-effort background call: a lost ack only means the next chat.open
+// resumes from the older persisted version, which still answers correctly.
+func (l *remoteChatLink) acknowledgeChat(chatID string, version uint64) {
+	if l == nil || l.closed || chatID == "" || l.state != remoteChatOnline || l.ackUnsupported.Load() {
+		return
+	}
+	client := l.client.Load()
+	if client == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), remoteChatOpenTimeout)
+		defer cancel()
+		err := client.Call(ctx, "chat.ack", map[string]any{
+			"chat_id": chatID,
+			"version": version,
+		}, nil)
+		var protocolErr *remote.ProtocolError
+		if errors.As(err, &protocolErr) && protocolErr.Code == "bad_request" &&
+			strings.Contains(protocolErr.Message, "unknown method") {
+			// A host that predates chat.ack keeps the old resume rules; the
+			// next connection may be an upgraded host, so the flag resets
+			// with it.
+			l.ackUnsupported.Store(true)
+		}
+	}()
 }
 
 // closeWatch tells the host this connection no longer watches a chat. It is
@@ -693,6 +811,7 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		l.gen = gen
 		l.state = remoteChatOnline
 		l.restartUnsupported = false
+		l.ackUnsupported.Store(false)
 		l.lastErr = ""
 		l.projectedChatID = ""
 		l.version = 0
@@ -705,6 +824,7 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		// A chip choice made while the host was offline waits for this
 		// connection. Retry it now, before the next reconcile tick.
 		l.app.flushRemoteChatPermissionModes()
+		l.app.flushOutboxHost(l.record.HostID)
 	})
 }
 
@@ -783,6 +903,19 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			return
 		}
 		l.applyChatData(payload.ChatID, payload.Version, payload.Items, payload.Truncated)
+	case "chat.delta":
+		var payload struct {
+			ChatID      string            `json:"chat_id"`
+			BaseVersion uint64            `json:"base_version"`
+			Version     uint64            `json:"version"`
+			Upsert      []remote.ChatItem `json:"upsert"`
+			Remove      []string          `json:"remove"`
+			Reset       bool              `json:"reset"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		l.applyChatDeltaData(payload.ChatID, payload.BaseVersion, payload.Version, payload.Upsert, payload.Remove, payload.Reset)
 	case "chats":
 		var payload struct {
 			Chats []remote.ChatSummary `json:"chats"`
@@ -791,6 +924,14 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			return
 		}
 		l.applyHostChats(payload.Chats)
+	case "projects":
+		var payload struct {
+			Projects []remote.ProjectSummary `json:"projects"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		l.app.ingestHostProjects(l.record.HostID, payload.Projects)
 	case "chat.settings":
 		var payload struct {
 			ChatID   string              `json:"chat_id"`
@@ -998,6 +1139,7 @@ func (l *remoteChatLink) applyHostChats(chats []remote.ChatSummary) {
 	if l == nil {
 		return
 	}
+	l.app.ingestHostChats(l.record.HostID, chats)
 	live := l.hostChats != nil && l.State() == remoteChatOnline
 	next := make(map[string]remote.ChatSummary, len(chats))
 	for _, chat := range chats {
@@ -1139,6 +1281,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		}
 		return
 	}
+	echoRows := l.app.reconcileOutboxEcho(chatID, items)
 	kept := make([]ChatItem, 0, len(c.items))
 	for _, row := range c.items {
 		if !truncated {
@@ -1189,6 +1332,10 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	out = append(out, prefix...)
 	for _, item := range items {
 		row := l.remoteRow(item)
+		if old, ok := echoRows[item.ID]; ok {
+			row.Images = old.Images
+			row.Time = old.Time
+		}
 		if prev, ok := oldByKey[liveRowKey(row)]; ok {
 			row = mergeLiveRow(prev, row)
 		}
@@ -1217,10 +1364,225 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		l.liveRows[chatID] = incoming
 	}
 	c.touchItems()
+	l.app.persistProjectionChat(chatID, version, c.items)
+	l.recordAppliedVersion(chatID, version)
+	l.acknowledgeChat(chatID, version)
 	l.app.mirrorActive(c)
 	if target := l.app.notifications.pending; target != nil && target.Chat == chatID && target.Item != "" {
 		l.app.applyNotificationTarget()
 	}
+}
+
+// applyChatDeltaData merges one incremental projection. A delta is only valid
+// on top of the exact version it names: when the link holds a different one
+// (an event was missed, or a reconnect resumed from an older cache), the
+// delta is dropped and chat.ack reports the version the app actually holds,
+// which makes the host answer with a full snapshot. A reset delta carries the
+// whole window and replaces the thread instead.
+func (l *remoteChatLink) applyChatDeltaData(chatID string, baseVersion, version uint64, upsert []remote.ChatItem, remove []string, reset bool) {
+	if l == nil || chatID == "" || chatID != l.chatID {
+		return
+	}
+	if l.hasVersion && version <= l.version {
+		return
+	}
+	if reset {
+		l.applyChatData(chatID, version, upsert, false)
+		return
+	}
+	base := l.version
+	if !l.hasVersion {
+		base = l.resumeVersion(chatID)
+	}
+	if baseVersion != base {
+		// Do not merge a delta onto a projection it was not built for. The
+		// ack is the repair request: the host sees a version behind its send
+		// watermark and pushes the stored full projection.
+		l.acknowledgeChat(chatID, base)
+		return
+	}
+	l.mergeChatDelta(chatID, version, upsert, remove)
+}
+
+// mergeChatDelta applies upserts and removals to the visible rows without
+// assuming the delta carries the whole window, so it also works on a
+// projection restored from the cache. Existing rows keep their place, new
+// rows append in payload order, and removed rows leave the projection.
+func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []remote.ChatItem, remove []string) {
+	wasProjected := l.hasVersion
+	if l.liveRows == nil {
+		l.liveRows = make(map[string]map[string]bool)
+	}
+	removed := make(map[string]bool, len(remove))
+	for _, id := range remove {
+		removed[id] = true
+	}
+	previousRows := l.liveRows[chatID]
+	rows := make(map[string]bool, len(previousRows)+len(upsert))
+	for key := range previousRows {
+		rows[key] = true
+	}
+	for id := range removed {
+		delete(rows, id)
+	}
+	incomingRows := make([]ChatItem, 0, len(upsert))
+	incomingIndex := make(map[string]int, len(upsert))
+	wireIDs := make([]string, 0, len(upsert))
+	for _, item := range upsert {
+		if removed[item.ID] {
+			continue
+		}
+		row := l.remoteRow(item)
+		key := liveRowKey(row)
+		if _, exists := incomingIndex[key]; exists {
+			continue
+		}
+		incomingIndex[key] = len(incomingRows)
+		incomingRows = append(incomingRows, row)
+		wireIDs = append(wireIDs, item.ID)
+		rows[key] = true
+	}
+	l.liveRows[chatID] = rows
+	l.version, l.hasVersion, l.projectedChatID = version, true, chatID
+	c := l.app.chatByID(chatID)
+	base := l.snapshot.Items
+	if !wasProjected && len(base) == 0 {
+		// A reconnect can resume with a delta instead of a full snapshot.
+		// Rebuild the status-relevant wire projection from the cached rows so
+		// running-state and run detection still see the whole thread.
+		base = resumeSnapshotBase(c)
+	}
+	l.snapshot = remote.ChatSnapshot{
+		Version:   version,
+		Items:     mergeChatDeltaItems(base, upsert, remove),
+		Truncated: l.snapshot.Truncated,
+	}
+
+	if c == nil {
+		l.recordAppliedVersion(chatID, version)
+		return
+	}
+	live := wasProjected && l.State() == remoteChatOnline
+	echoRows := l.app.reconcileOutboxEcho(chatID, upsert)
+	applied := make(map[string]bool, len(incomingIndex))
+	out := make([]ChatItem, 0, len(c.items)+len(incomingRows))
+	for _, row := range c.items {
+		key := liveRowKey(row)
+		if key != "" && removed[key] {
+			if row.Kind == ChatPermission {
+				l.app.dismissNotificationPrompt(c, row)
+			}
+			continue
+		}
+		if key != "" {
+			if idx, ok := incomingIndex[key]; ok && !applied[key] {
+				merged := mergeLiveRow(row, incomingRows[idx])
+				if old, ok := echoRows[wireIDs[idx]]; ok {
+					merged.Images = old.Images
+					merged.Time = old.Time
+				}
+				out = append(out, merged)
+				applied[key] = true
+				continue
+			}
+		}
+		out = append(out, row)
+	}
+	for idx, row := range incomingRows {
+		key := liveRowKey(row)
+		if applied[key] || removed[key] {
+			continue
+		}
+		applied[key] = true
+		if old, ok := echoRows[wireIDs[idx]]; ok {
+			row.Images = old.Images
+			row.Time = old.Time
+		}
+		out = append(out, row)
+	}
+	for _, row := range incomingRows {
+		if row.Kind != ChatPermission {
+			continue
+		}
+		if row.PermissionState != permissionPending {
+			l.app.dismissNotificationPrompt(c, row)
+		} else if live && !previousRows[liveRowKey(row)] {
+			l.app.notifyPromptCard(c, row, "")
+		}
+	}
+	c.items = out
+	c.touchItems()
+	l.app.persistProjectionChat(chatID, version, c.items)
+	l.recordAppliedVersion(chatID, version)
+	l.acknowledgeChat(chatID, version)
+	l.app.mirrorActive(c)
+	if target := l.app.notifications.pending; target != nil && target.Chat == chatID && target.Item != "" {
+		l.app.applyNotificationTarget()
+	}
+}
+
+// resumeSnapshotBase rebuilds the status-relevant wire projection behind a
+// cached chat. It exists only so the first delta after a reconnect starts
+// from the whole thread: the working indicator and run lookup read the wire
+// snapshot, and a delta alone names just the rows that changed.
+func resumeSnapshotBase(c *chatState) []remote.ChatItem {
+	if c == nil || len(c.items) == 0 {
+		return nil
+	}
+	items := make([]remote.ChatItem, 0, len(c.items))
+	for _, row := range c.items {
+		id := row.DocID
+		if id == "" {
+			id = strings.TrimPrefix(row.ID, remoteRowPrefix)
+		}
+		if id == "" {
+			continue
+		}
+		items = append(items, remote.ChatItem{
+			ID:          id,
+			Kind:        string(row.Kind),
+			RunID:       row.RunID,
+			ExecState:   row.ExecState,
+			ExecAttempt: row.ExecAttempt,
+			ExecError:   row.ExecError,
+		})
+	}
+	return items
+}
+
+// mergeChatDeltaItems folds a delta into a wire projection: upserts replace
+// by ID, new IDs append in payload order, and removals drop IDs. The visible
+// rows merge independently; the projection is what running-state and run
+// lookup read.
+func mergeChatDeltaItems(prev, upsert []remote.ChatItem, remove []string) []remote.ChatItem {
+	out := make([]remote.ChatItem, 0, len(prev)+len(upsert))
+	index := make(map[string]int, len(prev)+len(upsert))
+	for _, item := range prev {
+		index[item.ID] = len(out)
+		out = append(out, item)
+	}
+	for _, item := range upsert {
+		if i, ok := index[item.ID]; ok {
+			out[i] = item
+			continue
+		}
+		index[item.ID] = len(out)
+		out = append(out, item)
+	}
+	if len(remove) == 0 {
+		return out
+	}
+	dropped := make(map[string]bool, len(remove))
+	for _, id := range remove {
+		dropped[id] = true
+	}
+	kept := out[:0]
+	for _, item := range out {
+		if !dropped[item.ID] {
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }
 
 // remoteRow projects one wire item into a chat row. The wire id is the row's
@@ -1252,6 +1614,13 @@ func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 	if isLocalHexID(item.ID) {
 		row.DocID = item.ID
 		row.ID = remoteRowPrefix + item.ID
+	}
+	if row.Kind == ChatUser {
+		for _, ref := range item.Images {
+			row.Images = append(row.Images, ChatImage{
+				Name: ref.Name, MediaType: ref.MediaType, Placeholder: true,
+			})
+		}
 	}
 	if len(row.Questions) > 0 {
 		row.QuestionDraft = newChatQuestionDraft(row.Questions)

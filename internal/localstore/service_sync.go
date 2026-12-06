@@ -427,6 +427,9 @@ func (s *Service) syncApplyChatLocked(chatID, docID string, ops []doc.Op) error 
 		s.noteChatOpLocked(chatID, op)
 	}
 	if len(applied) > 0 {
+		if s.index != nil {
+			_ = s.index.InvalidateChatItems(chatID)
+		}
 		if s.writer != nil {
 			s.writer.AppendChatOps(chatID, applied, true)
 		} else if err := s.store.AppendChatOps(chatID, applied); err != nil {
@@ -627,6 +630,7 @@ func (s *Service) syncImportChatLocked(chatID string, data json.RawMessage, merg
 	// and the resident set is evicted back to the limit (design 5.4).
 	s.registerChatDocLocked(chatID, &snapshot)
 	if s.index != nil {
+		_ = s.index.InvalidateChatItems(chatID)
 		s.index.UpdateFromDoc(s.store, chatID, &snapshot)
 		if s.writer != nil {
 			index := s.index

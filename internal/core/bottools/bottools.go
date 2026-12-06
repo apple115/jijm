@@ -123,6 +123,11 @@ type Reader interface {
 	TerminalTail(ctx context.Context, projectID, address string, lines int) (string, bool, error)
 }
 
+type HistoryChatSearcher interface {
+	SearchHistoryChatIDs(projectID, botID, terms string) ([]string, bool, error)
+	HistoryRowsForChats(chatIDs []string) ([]core.BotHistoryRow, error)
+}
+
 // ScopeOptions tunes scope resolution for one host.
 type ScopeOptions struct {
 	// Now stamps the default bot record of a project that has none.

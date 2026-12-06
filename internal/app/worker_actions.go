@@ -237,11 +237,9 @@ func (a *App) finishInterruptRun(runID, address string, result hc.InterruptResul
 		msg := err.Error()
 		a.setWorkerLine(runID, msg, true)
 		a.notify("中断失败："+msg, true)
-		a.mobileNotice("中断失败："+msg, true)
 	case result.Outcome == "still_working":
 		a.setWorkerLine(runID, "中断结果："+result.Outcome, true)
 		a.notify("仍在运行", true)
-		a.mobileNotice("仍在运行", true)
 	default:
 		a.setWorkerLine(runID, "中断结果："+result.Outcome, false)
 		a.notify("中断结果："+result.Outcome, false)
@@ -253,7 +251,7 @@ func (a *App) finishInterruptRun(runID, address string, result hc.InterruptResul
 // pressRunKeys types named keys into one run's terminal, as a person at
 // the keyboard would. It returns why the press could not be scheduled;
 // the desktop buttons ignore the value because workerUnavailable already
-// reports the missing hc, while the mobile path answers the phone with it.
+// reports the missing hc.
 func (a *App) pressRunKeys(r Run, keys ...string) error {
 	if r.State != "live" {
 		return remote.ErrUnknownRun
@@ -274,17 +272,6 @@ func (a *App) pressRunKeys(r Run, keys ...string) error {
 		a.submit(func() { a.finishRunKeys(runID, address, err) })
 	}()
 	return nil
-}
-
-// SendRunKeys is the phone's shortcut path: it types named keys into a live
-// run exactly like the run card's Enter and Esc buttons. The remote server
-// validates the names and the list length before this is called.
-func (a *App) SendRunKeys(runID string, keys []string) error {
-	r, ok := a.runByID(strings.TrimSpace(runID))
-	if !ok || r.State != "live" {
-		return remote.ErrUnknownRun
-	}
-	return a.pressRunKeys(r, keys...)
 }
 
 func (a *App) finishRunKeys(runID, address string, err error) {

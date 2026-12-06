@@ -17,6 +17,7 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var openedChats: [String] = []
     var markedReadChats: [String] = []
     var openChatRequests: [(chatID: String, haveVersion: UInt64?, syncEpoch: String?)] = []
+    var ackedChats: [(chatID: String, version: UInt64)] = []
     var closedChats = 0
     var sent: [(chatID: String, text: String, itemID: String?, images: [ChatImageUpload])] = []
     var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
@@ -174,6 +175,10 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         openedChats.append(chatID)
         openChatRequests.append((chatID, haveVersion, syncEpoch))
         desiredChatID = chatID
+    }
+
+    func ackChat(_ chatID: String, version: UInt64) async throws {
+        ackedChats.append((chatID, version))
     }
 
     func closeChat() async throws {
@@ -1250,93 +1255,6 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(fleet.studioClient.botRenameRequests.count, 1)
     }
 
-    /// A chat deleted on another device leaves the list and the local store;
-    /// nothing stays behind for the person to clear on the phone.
-    func testRemoteDeletedChatLeavesTheList() async throws {
-        try docs.upsertChat(
-            id: "chat-old", title: "Old chat",
-            createdAt: millis(date(hoursAgo: 2)),
-            updatedAt: millis(date(hoursAgo: 1))
-        )
-        try docs.appendChatItem("chat-old", kind: "user", text: "kept offline")
-        NotificationCenter.default.post(
-            name: .jijmSyncSessionAppliedWorkspace, object: nil
-        )
-        await waitUntil("the live row is projected") {
-            self.model.chat(id: "chat-old") != nil
-        }
-
-        var payload = Payload()
-        payload.id = "chat-old"
-        let delete = Op(
-            v: 1, doc: "workspace", device: "ffffffffffffffff", seq: 1,
-            hlc: HLC(ms: millis(now), counter: 0), type: "chat.delete",
-            payload: payload
-        )
-        try docs.syncApply(docID: "workspace", ops: [delete])
-        NotificationCenter.default.post(
-            name: .jijmSyncSessionAppliedWorkspace, object: nil
-        )
-
-        await waitUntil("the deleted chat leaves the list") {
-            self.model.chat(id: "chat-old") == nil
-        }
-        XCTAssertFalse(model.chats.contains { $0.id == "chat-old" })
-        XCTAssertTrue(model.messages(for: "chat-old").isEmpty)
-        XCTAssertFalse(
-            model.canSend(chatID: "chat-old", hasText: true, hasImages: false)
-        )
-        XCTAssertTrue(try docs.loadChatItems("chat-old").isEmpty)
-    }
-
-    /// A workspace sync re-reads rows from the document, and the document
-    /// carries no live status. The projection must keep the status, attention
-    /// flags and run the last host chats frame established, or every row
-    /// leaves the activity section until the next host frame restores it.
-    func testWorkspaceProjectionKeepsLiveChatStatusFields() async throws {
-        let updated = millis(date(hoursAgo: 1))
-        try docs.upsertChat(
-            id: "chat-a", title: "A", projectID: "p1",
-            createdAt: millis(date(hoursAgo: 2)), updatedAt: updated
-        )
-        NotificationCenter.default.post(
-            name: .jijmSyncSessionAppliedWorkspace, object: nil
-        )
-        await waitUntil("the document row is projected") {
-            self.model.chat(id: "chat-a") != nil
-        }
-
-        model.handle(.chats(ChatsEventPayload(chats: [
-            ChatSummaryPayload(
-                id: "chat-a", title: "A", projectID: "p1",
-                updatedMS: updated + 60_000, preview: "等待审批",
-                status: "blocked", needsApproval: true, needsAnswer: true,
-                runIDs: ["t9"]
-            )
-        ])))
-        XCTAssertEqual(model.chat(id: "chat-a")?.status, .blocked)
-
-        // A later sync session applies a newer workspace row (a rename here).
-        try docs.updateChatPresentation(id: "chat-a", title: "A renamed")
-        NotificationCenter.default.post(
-            name: .jijmSyncSessionAppliedWorkspace, object: nil
-        )
-        await waitUntil("the renamed row is projected") {
-            self.model.chat(id: "chat-a")?.title == "A renamed"
-        }
-
-        let row = try XCTUnwrap(model.chat(id: "chat-a"))
-        XCTAssertEqual(row.status, .blocked)
-        XCTAssertTrue(row.needsApproval)
-        XCTAssertTrue(row.needsAnswer)
-        XCTAssertEqual(row.runID, "t9")
-        XCTAssertEqual(
-            row.updatedMS,
-            updated + 60_000,
-            "a live row newer than the document must not move backwards"
-        )
-    }
-
     // MARK: - Runs
 
     func testRunsEventFillsRunsAndElapsed() {
@@ -1660,6 +1578,91 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(request.syncEpoch, "epoch-a")
     }
 
+    func testChatProjectionAcksTheAppliedVersion() async throws {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "assistant", text: "hello")
+        ])))
+
+        await waitForAck(fake, chatID: "chat-a", version: 4)
+        XCTAssertEqual(fake.ackedChats.last?.chatID, "chat-a")
+        XCTAssertEqual(fake.ackedChats.last?.version, 4)
+    }
+
+    func testChatDeltaAcksEachAppliedVersion() async throws {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "assistant", text: "hello")
+        ])))
+        await waitForAck(fake, chatID: "chat-a", version: 4)
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 4,
+            version: 5,
+            upsert: [ChatItemPayload(id: "i2", kind: "assistant", text: "done")],
+            remove: []
+        )))
+
+        await waitForAck(fake, chatID: "chat-a", version: 5)
+        XCTAssertEqual(model.chatVersions["chat-a"], 5)
+        XCTAssertEqual(model.messages(for: "chat-a").map(\.id), ["i1", "i2"])
+    }
+
+    /// A delta built on a projection this app never applied must not merge:
+    /// its removals and upserts would silently corrupt the thread. The app
+    /// reports the version it actually holds so the host repairs it.
+    func testChatDeltaWithUnknownBaseIsDroppedAndReported() async throws {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "assistant", text: "hello")
+        ])))
+        await waitForAck(fake, chatID: "chat-a", version: 4)
+        let acksBefore = fake.ackedChats.count
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 3,
+            version: 9,
+            upsert: [ChatItemPayload(id: "i9", kind: "user", text: "missed state")],
+            remove: ["i1"]
+        )))
+
+        await waitForAckCount(fake, above: acksBefore)
+        XCTAssertEqual(fake.ackedChats.last?.chatID, "chat-a")
+        XCTAssertEqual(fake.ackedChats.last?.version, 4, "the repair ack names the applied version")
+        XCTAssertEqual(model.messages(for: "chat-a").map(\.id), ["i1"])
+        XCTAssertEqual(model.chatVersions["chat-a"], 4)
+    }
+
+    private func waitForAck(
+        _ client: FakeJijmClient,
+        chatID: String,
+        version: UInt64,
+        timeout: TimeInterval = 2
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if client.ackedChats.contains(where: { $0.chatID == chatID && $0.version == version }) {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("no ack for \(chatID) at version \(version): \(client.ackedChats)")
+    }
+
+    private func waitForAckCount(
+        _ client: FakeJijmClient,
+        above count: Int,
+        timeout: TimeInterval = 2
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if client.ackedChats.count > count {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("no new ack after \(count): \(client.ackedChats)")
+    }
+
     // MARK: - Local docs
 
     func testDocsRestoreChatsProjectsAndThreadBeforeAnyEvent() throws {
@@ -1674,7 +1677,7 @@ final class AppModelTests: XCTestCase {
             createdAt: millis(date(hoursAgo: 30)),
             updatedAt: millis(date(hoursAgo: 0.166))
         )
-        try docs.appendChatItem("chat-a", kind: "user", text: "cached")
+        try docs.appendChatItem("chat-a", kind: "user", author: "host", text: "cached")
         try docs.appendChatItem("chat-a", kind: "assistant", text: "first line\nsecond line")
         try docs.close()
 
@@ -1907,138 +1910,6 @@ final class AppModelTests: XCTestCase {
         )
     }
 
-    // MARK: - Live rows from another device
-
-    /// A host row persisted from a live event must not add a phone chunk:
-    /// after the next document sync the host's chunk and the phone's chunk
-    /// would concatenate into "hellohello".
-    func testLiveHostRowTextDoesNotDuplicateAfterSync() async throws {
-        let host = try makeHostDocs()
-        try host.upsertChat(
-            id: "chat-live", title: "Live", hostID: host.deviceID,
-            createdAt: 1, updatedAt: 1
-        )
-        try host.appendChatItem(
-            "chat-live", id: "item-x", kind: "assistant",
-            author: host.deviceID, text: "hello"
-        )
-
-        try docs.resetWorkspace(workspaceId: host.workspaceID)
-        try docs.upsertChat(
-            id: "chat-live", title: "Live", hostID: host.deviceID,
-            createdAt: 1, updatedAt: 1
-        )
-        model.handle(.chat(ChatEventPayload(chatID: "chat-live", items: [
-            ChatItemPayload(id: "item-x", kind: "assistant", text: "hello")
-        ])))
-
-        let session = SyncSession(
-            transport: FakeSyncPeer(docs: host),
-            docs: docs,
-            workspaceID: host.workspaceID
-        )
-        await session.run()
-
-        XCTAssertEqual(try docs.loadChatItems("chat-live").first?.text, "hello")
-        XCTAssertEqual(try host.loadChatItems("chat-live").first?.text, "hello")
-    }
-
-    /// A live delta grows the host row on the phone. That growth must extend
-    /// the LWW override instead of appending a local text chunk.
-    func testLiveHostTextGrowthExtendsOverrideNotChunks() async throws {
-        let host = try makeHostDocs()
-        try host.upsertChat(
-            id: "chat-live", title: "Live", hostID: host.deviceID,
-            createdAt: 1, updatedAt: 1
-        )
-        try host.appendChatItem(
-            "chat-live", id: "item-x", kind: "assistant",
-            author: host.deviceID, text: "hello world"
-        )
-
-        try docs.resetWorkspace(workspaceId: host.workspaceID)
-        try docs.upsertChat(
-            id: "chat-live", title: "Live", hostID: host.deviceID,
-            createdAt: 1, updatedAt: 1
-        )
-        model.handle(.chat(ChatEventPayload(chatID: "chat-live", items: [
-            ChatItemPayload(id: "item-x", kind: "assistant", text: "hello")
-        ])))
-        model.handle(.chatDelta(ChatDeltaPayload(
-            chatID: "chat-live",
-            baseVersion: 1,
-            version: 2,
-            upsert: [ChatItemPayload(
-                id: "item-x", kind: "assistant", text: "hello world"
-            )]
-        )))
-
-        let session = SyncSession(
-            transport: FakeSyncPeer(docs: host),
-            docs: docs,
-            workspaceID: host.workspaceID
-        )
-        await session.run()
-
-        let stored = try XCTUnwrap(try docs.loadChatItems("chat-live").first)
-        XCTAssertEqual(stored.text, "hello world")
-        XCTAssertFalse(
-            stored.textChunks.contains { $0.device == docs.deviceID },
-            "a host row must not carry phone-authored text chunks"
-        )
-        XCTAssertEqual(try host.loadChatItems("chat-live").first?.text, "hello world")
-    }
-
-    // MARK: - Remote workspace changes
-
-    /// A chat deleted on the host disappears from the running app together
-    /// with its cached thread and local document.
-    func testRemoteChatDeleteDropsProjectionAndThread() async throws {
-        let host = try makeHostDocs()
-        try host.upsertChat(
-            id: "chat-x", title: "Deleted later", hostID: host.deviceID,
-            createdAt: 1, updatedAt: 2
-        )
-        try host.appendChatItem(
-            "chat-x", id: "host-row", kind: "assistant",
-            author: host.deviceID, text: "will vanish"
-        )
-
-        try docs.resetWorkspace(workspaceId: host.workspaceID)
-        try docs.upsertChat(
-            id: "chat-x", title: "Deleted later", hostID: host.deviceID,
-            createdAt: 1, updatedAt: 2
-        )
-        try docs.appendChatItem(
-            "chat-x", id: "cached-row", kind: "assistant",
-            author: host.deviceID, text: "cached"
-        )
-
-        model.handle(.chats(ChatsEventPayload(version: 1, chats: [
-            ChatSummaryPayload(id: "chat-x", title: "Deleted later", updatedMS: 2)
-        ])))
-        await model.openChat("chat-x")
-        XCTAssertEqual(model.chat(id: "chat-x")?.title, "Deleted later")
-        XCTAssertEqual(model.currentChatID, "chat-x")
-        XCTAssertEqual(model.messages(for: "chat-x").map(\.id), ["cached-row"])
-
-        try host.deleteChat(id: "chat-x")
-        let session = SyncSession(
-            transport: FakeSyncPeer(docs: host),
-            docs: docs,
-            workspaceID: host.workspaceID,
-            hostID: host.deviceID
-        )
-        await session.run()
-
-        await waitUntil("the deleted chat leaves the model") {
-            self.model.chat(id: "chat-x") == nil
-        }
-        XCTAssertNil(model.currentChatID)
-        XCTAssertTrue(model.messages(for: "chat-x").isEmpty)
-        XCTAssertTrue(try docs.loadChatItems("chat-x").isEmpty)
-    }
-
     // MARK: - Local chat deletion
 
     /// Deleting while the host is away still writes the grow-only tombstone:
@@ -2192,40 +2063,6 @@ final class AppModelTests: XCTestCase {
         )
         XCTAssertEqual(restored.chats.map(\.id), ["chat-a", "chat-b"])
         XCTAssertEqual(restored.chat(id: "chat-a")?.preview, "离线消息")
-    }
-
-    func testLocalDocsWriteFailureSurfacesOnce() async throws {
-        model.handle(.chats(ChatsEventPayload(chats: [
-            ChatSummaryPayload(
-                id: "chat-a", title: "A", projectID: "p1",
-                updatedMS: millis(now), status: "idle"
-            )
-        ])))
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o500], ofItemAtPath: docsURL.path
-        )
-        defer {
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o700], ofItemAtPath: docsURL.path
-            )
-        }
-
-        model.handle(.chat(ChatEventPayload(chatID: "chat-a", items: [
-            ChatItemPayload(id: "i1", kind: "assistant", text: "live")
-        ])))
-        // The batch runs off the main actor; the failure is reported when the
-        // writer drains.
-        await model.flushPendingWrites()
-
-        XCTAssertEqual(model.notice, "本地文档写入失败，离线内容可能丢失")
-        XCTAssertEqual(
-            model.messages(for: "chat-a").map(\.kind), [.orchestrator("live")],
-            "a failed disk write must not break the live projection"
-        )
-
-        let accepted = await model.send("失败", chatID: "chat-a")
-        XCTAssertFalse(accepted)
-        XCTAssertEqual(model.notice, "保存到本地失败，消息未发送")
     }
 
     func testOfflineSendWithImagesQueuesThemLocally() async throws {
@@ -2437,7 +2274,7 @@ final class AppModelTests: XCTestCase {
             id: "chat-a", title: "A",
             createdAt: millis(now), updatedAt: millis(now)
         )
-        try docs.appendChatItem("chat-a", kind: "user", text: "cached")
+        try docs.appendChatItem("chat-a", kind: "user", author: "host", text: "cached")
         try docs.close()
 
         let client = FakeJijmClient()
@@ -2530,24 +2367,6 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(client.sent.isEmpty)
     }
 
-    func testLocalDocsLoadWarningSurfacesOneNotice() throws {
-        let seed = try openDocs()
-        try seed.close()
-        try Data("not json\n".utf8).write(
-            to: docsURL.appendingPathComponent("chat-bad.ops.jsonl")
-        )
-
-        let docs = try openDocs()
-        let warning = try XCTUnwrap(docs.loadWarning)
-        let restored = AppModel(
-            client: FakeJijmClient(),
-            now: { [unowned self] in self.now },
-            calendar: calendar,
-            docs: docs
-        )
-        XCTAssertEqual(restored.notice, warning)
-    }
-
     func testOfflineSendQueuesImagesAndFlushesTheirBytes() async throws {
         let docs = try openDocs()
         try docs.upsertChat(
@@ -2574,7 +2393,8 @@ final class AppModelTests: XCTestCase {
         await model.awaitPendingFlush()
 
         XCTAssertEqual(client.sent.count, 1)
-        XCTAssertEqual(client.sent.first?.itemID, queued.id)
+        XCTAssertNil(client.sent.first?.itemID, "the host assigns the row id")
+        XCTAssertEqual(client.sent.first?.text, "看这张图")
         XCTAssertEqual(client.sent.first?.images.first?.data, data)
         XCTAssertEqual(client.sent.first?.images.first?.name, "a.jpg")
     }
@@ -2654,7 +2474,7 @@ final class AppModelTests: XCTestCase {
             docs: docs
         )
 
-        model.handle(.chat(ChatEventPayload(chatID: "chat-a", items: [
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 1, items: [
             ChatItemPayload(
                 id: "i1", kind: "user", text: "hi",
                 execState: "running", execAttempt: 1
@@ -2702,10 +2522,7 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertEqual(client.sent.count, 1)
         XCTAssertEqual(client.sent.first?.text, "offline ping")
-        XCTAssertEqual(
-            client.sent.first?.itemID, itemID,
-            "the host writes the row under the phone's document id"
-        )
+        XCTAssertNil(client.sent.first?.itemID, "the host assigns the row id")
         XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .pendingSync)
     }
 
@@ -2742,7 +2559,8 @@ final class AppModelTests: XCTestCase {
         await model.awaitPendingFlush()
 
         XCTAssertEqual(client.sent.count, 1)
-        XCTAssertEqual(client.sent.first?.itemID, queuedID)
+        XCTAssertEqual(client.sent.first?.text, "still queued")
+        XCTAssertNil(client.sent.first?.itemID)
     }
 
     /// A streamed delta or reset with no local write waiting must not start a
@@ -2808,8 +2626,8 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertEqual(model.messages(for: "chat-a").last?.itemStatus, .pendingSync)
         XCTAssertEqual(model.lastFlushScannedChatIDs, ["chat-a"])
-        XCTAssertEqual(fake.sent.compactMap(\.itemID), [queuedA])
-        XCTAssertFalse(fake.sent.contains { $0.itemID == queuedB })
+        XCTAssertEqual(fake.sent.map(\.text), ["queued a"])
+        XCTAssertFalse(fake.sent.contains { $0.text == "queued b" })
         XCTAssertNil(try docs.loadChatItems("chat-b").first?.exec)
     }
 
@@ -2850,7 +2668,7 @@ final class AppModelTests: XCTestCase {
         await waitUntil("the backoff retry delivers the queued item") {
             client.sent.count == 1
         }
-        XCTAssertEqual(client.sent.first?.itemID, itemID)
+        XCTAssertNil(client.sent.first?.itemID)
         XCTAssertEqual(client.sent.first?.text, "没看懂这个 讲解一下")
         XCTAssertEqual(try docs.loadChatItems("chat-a").first { $0.id == itemID }?.exec, nil)
     }
@@ -2885,21 +2703,22 @@ final class AppModelTests: XCTestCase {
             XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a", itemID: "other"), "未同步")
         }
 
+        fake.nextError = nil
+        model.retryMessage(chatID: "chat-a", itemID: itemID)
         await model.flushQueuedMessages()
-        XCTAssertEqual(fake.sent.map(\.itemID), [itemID])
+        XCTAssertEqual(fake.sent.map(\.text), ["queued"])
         XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a", itemID: itemID), "未同步")
     }
 
-    /// A completed document sync is the signal the host now holds the row;
-    /// it must trigger an immediate flush instead of waiting for the next
-    /// chat event or the backoff timer.
-    func testSyncCompletionNotificationFlushesQueuedRowsImmediately() async throws {
+    /// A chat event is the signal the host now holds the row; it must trigger
+    /// an immediate flush instead of waiting for the backoff timer.
+    func testChatEventFlushesQueuedRowsImmediately() async throws {
         let docs = try openDocs()
         try docs.upsertChat(
             id: "chat-a", title: "A",
             createdAt: millis(now), updatedAt: millis(now)
         )
-        let itemID = try docs.appendChatItem(
+        _ = try docs.appendChatItem(
             "chat-a", kind: "user", author: docs.deviceID,
             text: "没看懂这个 讲解一下"
         )
@@ -2911,23 +2730,23 @@ final class AppModelTests: XCTestCase {
             calendar: calendar,
             docs: docs
         )
-        // Keep the backoff far away, so only the notification can deliver.
+        // Keep the backoff far away, so only the chat event can deliver.
         model.flushRetryBaseDelay = 60
 
         model.handle(.state(.ready))
         await model.awaitPendingFlush()
         XCTAssertTrue(client.sent.isEmpty)
 
-        NotificationCenter.default.post(
-            name: .jijmSyncSessionCompleted,
-            object: nil,
-            userInfo: ["workspaceID": docs.workspaceID]
-        )
+        model.handle(.chat(ChatEventPayload(
+            chatID: "chat-a",
+            version: 1,
+            items: [ChatItemPayload(id: "host-row", kind: "assistant", text: "ok")]
+        )))
 
-        await waitUntil("the sync completion notification flushes the row") {
+        await waitUntil("the chat event flushes the queued message") {
             client.sent.count == 1
         }
-        XCTAssertEqual(client.sent.first?.itemID, itemID)
+        XCTAssertEqual(client.sent.first?.text, "没看懂这个 讲解一下")
     }
 
     func testRetryMessageWritesNextAttemptAndLeavesTheStatus() throws {
@@ -2952,14 +2771,15 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .failed)
 
         model.retryMessage(chatID: "chat-a", itemID: itemID)
+        model.flushThreadPresentation()
 
         XCTAssertEqual(
-            model.messages(for: "chat-a").first?.itemStatus, .failed,
-            "the local projection keeps the failed state until a host consumes the retry"
+            model.messages(for: "chat-a").first?.itemStatus, .pendingSync,
+            "a retry re-queues the row in the outbox"
         )
-        let stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
-        XCTAssertEqual(stored.exec?.state, "queued")
-        XCTAssertEqual(stored.exec?.attempt, 3)
+        let queued = try XCTUnwrap(docs.queuedMessages(chatIDs: ["chat-a"]).first)
+        XCTAssertEqual(queued.attempt, 3)
+        XCTAssertEqual(queued.text, "失败的消息")
         try docs.close()
     }
 
@@ -3266,7 +3086,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(fake.sent.count, 1)
         XCTAssertEqual(fake.sent.first?.chatID, "chat-a")
         XCTAssertEqual(fake.sent.first?.text, "你好")
-        XCTAssertEqual(fake.sent.first?.itemID, row.id)
+        XCTAssertNil(fake.sent.first?.itemID, "the host assigns the row id")
     }
 
     func testSendFailsHonestlyWhenNotConnected() async {
@@ -4058,33 +3878,6 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(fake.blobPutRequests.map(\.id), [held])
     }
 
-    func testFetchedBlobNotificationReloadsOpenChatImage() async throws {
-        try docs.upsertChat(
-            id: "c1", title: "C", hostID: "host-1", createdAt: 1, updatedAt: 1
-        )
-        let data = Data("fetched-picture".utf8)
-        let blobID = try docs.blobs.put(data)
-        let itemID = try docs.appendChatItem(
-            "c1", kind: "user", author: "phone", text: "看图",
-            blobs: [BlobRef(blobId: blobID)]
-        )
-        // The thread is already on screen before the bytes land.
-        XCTAssertEqual(model.messages(for: "c1").first?.images.count, 1)
-
-        NotificationCenter.default.post(
-            name: .jijmSyncSessionFetchedBlobs,
-            object: nil,
-            userInfo: ["hostID": "host-1"]
-        )
-
-        let key = AppModel.chatImageKey(chatID: "c1", itemID: itemID, index: 0)
-        let deadline = Date().addingTimeInterval(2)
-        while model.chatImages[key] == nil, Date() < deadline {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        XCTAssertEqual(model.chatImages[key], data)
-    }
-
     /// Polls a main-actor condition until it holds or the timeout expires.
     /// Used for work delivered through the main queue, where XCTest
     /// expectations alone do not guarantee the model observed it.
@@ -4153,7 +3946,7 @@ final class AppModelTests: XCTestCase {
         try seed.upsertChat(id: "queued-1", title: "Queued 1", createdAt: 3, updatedAt: 30)
         _ = try seed.appendChatItem("idle-1", kind: "assistant", author: "aaaaaaaaaaaaaaaa", text: "hi")
         _ = try seed.appendChatItem("idle-2", kind: "assistant", author: "aaaaaaaaaaaaaaaa", text: "yo")
-        let queuedID = try seed.appendChatItem("queued-1", kind: "user", author: seed.deviceID, text: "offline msg")
+        _ = try seed.appendChatItem("queued-1", kind: "user", author: seed.deviceID, text: "offline msg")
         try seed.close()
 
         let lazyDocs = try LocalDocs(
@@ -4179,8 +3972,9 @@ final class AppModelTests: XCTestCase {
         await testModel.awaitPendingFlush()
 
         XCTAssertEqual(testModel.lastFlushScannedChatIDs, ["queued-1"])
-        XCTAssertEqual(client.sent.compactMap(\.itemID), [queuedID])
-        XCTAssertEqual(lazyDocs.loadedChatIDs, ["queued-1"], "idle chats must remain unloaded")
+        XCTAssertEqual(client.sent.map(\.text), ["offline msg"])
+        XCTAssertTrue(client.sent.allSatisfy { $0.itemID == nil })
+        XCTAssertEqual(lazyDocs.loadedChatIDs, [], "a flush reads the outbox, not chat transcripts")
 
         // applyChat for idle-1 with no pending_local must NOT load idle-1 on main thread
         testModel.handle(.chat(ChatEventPayload(
@@ -4302,90 +4096,6 @@ final class AppModelTests: XCTestCase {
             buildsBeforeRead,
             "off-actor projection must be reused directly on main actor without rebuilding"
         )
-    }
-
-    /// Live `chats` and `projects` events must never fsync per row on the main
-    /// actor: updates land in memory immediately and coalesce into one
-    /// background workspace flush.
-    func testApplyChatsAndProjectsAvoidMainActorFsyncAndCoalesceIntoOneFlush() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("jijm-appmodel-wsbatch-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-
-        let lazyDocs = try LocalDocs(
-            directory: dir,
-            now: { [unowned self] in self.millis(self.now) },
-            loadChatsOnOpen: false
-        )
-        let testModel = AppModel(
-            client: FakeJijmClient(),
-            now: { [unowned self] in self.now },
-            calendar: calendar,
-            docs: lazyDocs
-        )
-        let flushesBefore = lazyDocs.workspaceDiskFlushCount
-
-        let projectPayloads = (0..<5).map { i in
-            ProjectSummaryPayload(id: "p-\(i)", name: "Project \(i)", path: "/tmp/p\(i)")
-        }
-        let chatPayloads = (0..<50).map { i in
-            ChatSummaryPayload(
-                id: "c-\(i)",
-                title: "Chat \(i)",
-                projectID: "p-\(i % 5)",
-                updatedMS: Int64(1_000 + i),
-                preview: "preview \(i)"
-            )
-        }
-
-        testModel.handle(.projects(ProjectsEventPayload(projects: projectPayloads)))
-        testModel.handle(.chats(ChatsEventPayload(chats: chatPayloads)))
-
-        // Zero disk fsyncs happened synchronously on the main actor!
-        XCTAssertEqual(
-            lazyDocs.workspaceDiskFlushCount,
-            flushesBefore,
-            "applyProjects/applyChats must not fsync on the main thread"
-        )
-        // Yet in-memory workspace state is immediately up to date!
-        let snap = lazyDocs.workspaceSnapshot()
-        XCTAssertEqual(snap.projects.count, 5)
-        XCTAssertEqual(snap.chats.count, 50)
-        XCTAssertEqual(snap.chats["c-49"]?.title, "Chat 49")
-
-        // Flush coalesces all 55 workspace upserts into ONE single disk flush!
-        await testModel.flushPendingWrites()
-        XCTAssertEqual(
-            lazyDocs.workspaceDiskFlushCount,
-            flushesBefore + 1,
-            "55 buffered workspace upserts must coalesce into one append + fsync"
-        )
-
-        // Re-sending identical chats produces 0 writes and 0 flushes
-        testModel.handle(.chats(ChatsEventPayload(chats: chatPayloads)))
-        await testModel.flushPendingWrites()
-        XCTAssertEqual(lazyDocs.workspaceDiskFlushCount, flushesBefore + 1)
-
-        // Interleaving buffered upsert + immediate delete preserves op order on disk
-        testModel.handle(.chats(ChatsEventPayload(chats: [
-            ChatSummaryPayload(id: "c-new", title: "Temp", projectID: "p-0", updatedMS: 9_999)
-        ])))
-        XCTAssertEqual(lazyDocs.workspaceDiskFlushCount, flushesBefore + 1)
-        try lazyDocs.deleteChat(id: "c-new")
-        XCTAssertEqual(lazyDocs.workspaceDiskFlushCount, flushesBefore + 2)
-
-        // Reopen from disk without calling close() and confirm every row survived
-        let reopened = try LocalDocs(
-            directory: dir,
-            now: { [unowned self] in self.millis(self.now) },
-            loadChatsOnOpen: false
-        )
-        defer { try? reopened.close() }
-        let diskSnap = reopened.workspaceSnapshot()
-        XCTAssertEqual(diskSnap.projects.count, 5)
-        XCTAssertEqual(diskSnap.chats["c-49"]?.title, "Chat 49")
-        XCTAssertTrue(diskSnap.chats["c-new"]?.deleted == true)
     }
 
     func testParseBtwCommandVariants() {

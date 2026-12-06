@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jijm/internal/doc"
+	"jijm/internal/localstore"
 	"jijm/internal/localsync"
 )
 
@@ -697,7 +698,7 @@ func TestSyncOpsSinceDetectsLogHole(t *testing.T) {
 
 	// The engine must plan a snapshot, not a delta, for a peer that has only
 	// the first op.
-	store := newLocalSyncStore(svc, false)
+	store := localstore.NewSyncStore(svc, false)
 	engine := localsync.New(store, svc.WorkspaceID(), svc.DeviceID())
 	hello := localsync.Hello{
 		Schema:      doc.Schema,
@@ -805,7 +806,7 @@ func TestSyncStoreKnownChatNeedsLiveWorkspaceRow(t *testing.T) {
 
 	// A peer that still plans the tombstoned chat must not kill the session:
 	// the engine acknowledges with an empty vector.
-	engine := localsync.New(newLocalSyncStore(svc, false), svc.WorkspaceID(), svc.DeviceID())
+	engine := localsync.New(localstore.NewSyncStore(svc, false), svc.WorkspaceID(), svc.DeviceID())
 	msg, err := localsync.NewMessage(localsync.TypePull, localsync.Pull{Doc: "chat-" + chatID})
 	if err != nil {
 		t.Fatalf("build pull: %v", err)
@@ -838,7 +839,7 @@ func TestSyncHelloAnnouncingUnknownChatCreatesNothing(t *testing.T) {
 	}})
 	appendChatText(t, svc, knownChat, "1111111111111111", ChatUser, "hello")
 
-	engine := localsync.New(newLocalSyncStore(svc, false), svc.WorkspaceID(), svc.DeviceID())
+	engine := localsync.New(localstore.NewSyncStore(svc, false), svc.WorkspaceID(), svc.DeviceID())
 	hello := localsync.Hello{
 		Schema:      doc.Schema,
 		WorkspaceID: svc.WorkspaceID(),
@@ -926,7 +927,7 @@ func TestSyncUnreadableChatDoesNotBlockSession(t *testing.T) {
 	if reopened.LoadWarning() == nil {
 		t.Fatal("the corrupt chat did not produce a load warning")
 	}
-	store := newLocalSyncStore(reopened, false)
+	store := localstore.NewSyncStore(reopened, false)
 	ids, err := store.Docs()
 	if err != nil {
 		t.Fatalf("Docs: %v", err)

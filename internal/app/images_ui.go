@@ -308,6 +308,23 @@ func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
 	})
 }
 
+func (a *App) userMessageImage(c *ui.Context, item ChatItem, index int) ui.Element {
+	img := &item.Images[index]
+	if a.chatIsRemote(a.active()) && len(img.Data) == 0 && img.BlobID == "" && img.Placeholder {
+		src, path := a.loadHostChatImage(item, img.Name, index)
+		label := "image " + img.Name
+		if src != nil {
+			w, h := ui.ImageSize(src)
+			w, h = messageImageSize(w, h)
+			return a.previewableImage(c, src, "image preview "+path, func() {
+				ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(4).Label(label)
+			})
+		}
+		return ui.Icon(c, iconImage).FontSize(24).TextColor(c.Theme().TextMuted).Label(label)
+	}
+	return a.messageImageThumb(c, img)
+}
+
 // chatBlobImageEntry is one decoded picture restored from a chat document.
 // bytes is what it costs the cache: the compressed bytes plus the RGBA
 // pixels they decoded to.
@@ -368,7 +385,7 @@ func (a *App) chatBlobImage(blobID string) ui.ImageSource {
 // readChatBlobImage reads and decodes one blob. It runs off the UI thread. A
 // read error is treated like a missing blob: the next hook or chat switch
 // retries it, so a transient store problem does not need a restart.
-func readChatBlobImage(svc *localDocsService, blobID string) chatBlobImageLoad {
+func readChatBlobImage(svc localDocsAPI, blobID string) chatBlobImageLoad {
 	data, missing, err := readChatBlobBytes(svc, blobID)
 	if missing {
 		return chatBlobImageLoad{missing: true}

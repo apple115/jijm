@@ -214,11 +214,6 @@ type shellRuntime struct {
 	// restart and a reattach keep the screen the size the person sees.
 	cols, rows int
 
-	// mirrors are the attached clients' mirrors of the selected screen,
-	// keyed by the remote connection id that asked for one. They live and die
-	// with the screen.
-	mirrors map[string]terminalMirror
-
 	// font is the font state already applied to the selected screen.
 	font terminalFontState
 
@@ -427,7 +422,7 @@ func (a *App) startShell(item *terminalItem) {
 			relay = &resizeRelay{}
 			conn.SetResizeHook(relay.apply)
 		}
-		screen, err := newTerm(publishWakeConn{terminalConn: conn, wake: a.mobileWakePublish}, observe)
+		screen, err := newTerm(conn, observe)
 		if err != nil {
 			_ = conn.Close()
 			address := result.Address
@@ -493,7 +488,6 @@ func (a *App) finishShellStart(item *terminalItem, gen int, start *shellStart, a
 		item.err, item.exitErr = "", nil
 		return
 	}
-	a.closeShellMirrors()
 	if item.screen != nil {
 		_ = item.screen.Close()
 	}
@@ -544,7 +538,6 @@ func (a *App) finishShellExit(item *terminalItem, gen int, err error) {
 	if gen != item.gen || item.phase != shellLive {
 		return
 	}
-	a.mobileStateChanged()
 	if shellExitedOnItsOwn(err) {
 		item.phase = shellExited
 		item.exitErr = err
@@ -694,7 +687,7 @@ func (a *App) reattachShell(item *terminalItem, gen int) {
 			relay = &resizeRelay{}
 			conn.SetResizeHook(relay.apply)
 		}
-		screen, err := newTerm(publishWakeConn{terminalConn: conn, wake: a.mobileWakePublish}, observe)
+		screen, err := newTerm(conn, observe)
 		if err != nil {
 			_ = conn.Close()
 			if ctx.Err() != nil {
@@ -737,7 +730,6 @@ func (a *App) finishShellReattach(item *terminalItem, gen int, conn terminalConn
 	}
 	// The old screen showed the dropped stream. Replace it with the one that
 	// speaks for the same terminal; address, name and target are kept.
-	a.closeShellMirrors()
 	if item.screen != nil {
 		_ = item.screen.Close()
 	}
@@ -828,7 +820,6 @@ func (a *App) detachTerminal(item *terminalItem) {
 		item.cancel()
 		item.cancel = nil
 	}
-	a.closeShellMirrors()
 	if item.screen != nil {
 		_ = item.screen.Close()
 	}

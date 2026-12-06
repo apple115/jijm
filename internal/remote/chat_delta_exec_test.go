@@ -33,7 +33,7 @@ func TestBuildChatDeltaCarriesExecOnlyChanges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prev := deviceChatSeen{
 				version: 4,
-				items:   map[string]ChatItem{tc.before.ID: tc.before},
+				items:   []ChatItem{tc.before},
 			}
 			chat := ChatSnapshot{Version: 5, Items: []ChatItem{tc.after}}
 
@@ -71,7 +71,7 @@ func TestBuildChatDeltaSkipsUnchangedRows(t *testing.T) {
 	row := ChatItem{ID: "row-1", Kind: "user", Text: "same", ExecState: "done", ExecAttempt: 1}
 	prev := deviceChatSeen{
 		version: 4,
-		items:   map[string]ChatItem{row.ID: row},
+		items:   []ChatItem{row},
 	}
 	chat := ChatSnapshot{Version: 5, Items: []ChatItem{row}}
 

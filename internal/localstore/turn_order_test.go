@@ -1,6 +1,9 @@
 package localstore
 
 import (
+	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +47,509 @@ func TestSyncVVUsesIndexForColdChats(t *testing.T) {
 	reopened.mu.Unlock()
 	if loaded {
 		t.Fatalf("SyncVV loaded cold chat %s into memory, want index-only read", chat.ID)
+	}
+}
+
+func TestChatItemsFTSSearch(t *testing.T) {
+	dir := t.TempDir()
+	idx := LoadChatIndex(dir)
+	defer func() { _ = idx.Close() }()
+	vv := doc.VV{"dev": 1}
+	items := []core.ChatItem{{ID: "doc:i1", Kind: core.ChatUser, Text: "fix the login flow"}}
+	if err := idx.StoreChatItems("c1", items, vv); err != nil {
+		t.Fatal(err)
+	}
+	hits, ok, err := idx.SearchChatItems("login", 10)
+	if err != nil || !ok || len(hits) != 1 || hits[0].ChatID != "c1" || hits[0].ItemID != "doc:i1" {
+		t.Fatalf("hits = %+v, ok=%v, err=%v", hits, ok, err)
+	}
+	if err := idx.InvalidateChatItems("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := idx.SearchChatItems("login", 10); ok {
+		t.Fatal("an FTS hit survived invalidation")
+	}
+}
+
+func TestChatItemsCacheIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	idx := LoadChatIndex(dir)
+	defer func() { _ = idx.Close() }()
+	vv := doc.VV{"dev": 1}
+	for i := 0; i < chatItemCacheMaxChats+1; i++ {
+		items := []core.ChatItem{{ID: fmt.Sprintf("doc:i%d", i), Text: fmt.Sprintf("needle%d", i)}}
+		if err := idx.StoreChatItems(fmt.Sprintf("c%03d", i), items, vv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := idx.LoadChatItems("c000", vv); ok {
+		t.Fatal("the oldest cache entry survived the bound")
+	}
+	if _, ok := idx.LoadChatItems(fmt.Sprintf("c%03d", chatItemCacheMaxChats), vv); !ok {
+		t.Fatal("the newest cache entry was evicted")
+	}
+	if hits, ok, _ := idx.SearchChatItems("needle0", 10); ok {
+		for _, hit := range hits {
+			if hit.ChatID == "c000" {
+				t.Fatal("an evicted chat survived in the FTS index")
+			}
+		}
+	}
+	if hits, ok, _ := idx.SearchChatItems(fmt.Sprintf("needle%d", chatItemCacheMaxChats), 10); !ok || len(hits) == 0 {
+		t.Fatal("the newest chat is missing from the FTS index")
+	}
+}
+
+func TestChatItemsCacheWriteIsOffTheLoadPath(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := OpenService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	chatID := "cache3"
+	if err := svc.CreateChatRow(core.Chat{ID: chatID, Title: "cache", Created: 1000, Updated: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	svc.mu.Lock()
+	real := svc.storeChatItemCache
+	var once sync.Once
+	svc.chatItemCache = func(chatID string, items []core.ChatItem, vv doc.VV, gen uint64) error {
+		once.Do(func() { close(started) })
+		<-release
+		return real(chatID, items, vv, gen)
+	}
+	svc.mu.Unlock()
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	svc.mu.Unlock()
+	loaded := make(chan struct{})
+	go func() {
+		defer close(loaded)
+		if _, err := svc.LoadChatItems(chatID); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-loaded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a cold load waited for the cache write")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the cache write never started")
+	}
+	close(release)
+	svc.flushChatItemCache()
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	svc.mu.Unlock()
+	if _, err := svc.LoadChatItems(chatID); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	loadedAgain := svc.chats[chatID] != nil
+	svc.mu.Unlock()
+	if loadedAgain {
+		t.Fatal("the flushed cache write was not served")
+	}
+}
+
+func TestChatItemsCacheDropsWriteAfterInvalidate(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := OpenService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	chatID := "cache4"
+	if err := svc.CreateChatRow(core.Chat{ID: chatID, Title: "cache", Created: 1000, Updated: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "oldonly"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	svc.mu.Unlock()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	svc.mu.Lock()
+	real := svc.storeChatItemCache
+	var once sync.Once
+	svc.chatItemCache = func(chatID string, items []core.ChatItem, vv doc.VV, gen uint64) error {
+		once.Do(func() { close(started) })
+		<-release
+		return real(chatID, items, vv, gen)
+	}
+	svc.mu.Unlock()
+	loaded := make(chan struct{})
+	go func() {
+		defer close(loaded)
+		if _, err := svc.LoadChatItems(chatID); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the cache write never started")
+	}
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "newonly"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-loaded
+	svc.flushChatItemCache()
+	if hits, ok, _ := svc.index.SearchChatItems("oldonly", 10); ok {
+		for _, hit := range hits {
+			if hit.ChatID == chatID {
+				t.Fatal("a cache write from before the invalidation re-added stale rows")
+			}
+		}
+	}
+}
+
+func TestChatItemsCacheClearsAWriteRacingInvalidation(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := OpenService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	chatID := "cache5"
+	if err := svc.CreateChatRow(core.Chat{ID: chatID, Title: "cache", Created: 1000, Updated: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "racing"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	svc.chatItemsCommitted = func() { svc.index.bumpChatItemsGeneration(chatID) }
+	svc.mu.Unlock()
+	if _, err := svc.LoadChatItems(chatID); err != nil {
+		t.Fatal(err)
+	}
+	svc.flushChatItemCache()
+	if svc.index.HasChatItems(chatID) {
+		t.Fatal("a write that raced an invalidation survived")
+	}
+}
+
+func TestChatItemsCacheOwnsItsRows(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := OpenService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	chatID := "cache6"
+	if err := svc.CreateChatRow(core.Chat{ID: chatID, Title: "cache", Created: 1000, Updated: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatTool, ToolName: "Bash", ToolDetail: "original"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	real := svc.storeChatItemCache
+	var once sync.Once
+	svc.chatItemCache = func(chatID string, items []core.ChatItem, vv doc.VV, gen uint64) error {
+		once.Do(func() { close(started) })
+		<-release
+		return real(chatID, items, vv, gen)
+	}
+	svc.mu.Unlock()
+	items, err := svc.LoadChatItems(chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the cache write never started")
+	}
+	for i := range items {
+		items[i].ToolDetail = "ui-mutated"
+		items[i].Files = append(items[i].Files, core.ChatFileRef{Path: "note.txt"})
+	}
+	close(release)
+	svc.flushChatItemCache()
+	chat, err := svc.ChatDoc(chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vv := chat.VV
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	svc.mu.Unlock()
+	cached, ok := svc.index.LoadChatItems(chatID, vv)
+	if !ok || len(cached) == 0 {
+		t.Fatal("the cache row set is missing")
+	}
+	for _, item := range cached {
+		if item.ToolDetail == "ui-mutated" {
+			t.Fatal("the cache stored rows mutated after the load")
+		}
+		for _, file := range item.Files {
+			if file.Path == "note.txt" {
+				t.Fatal("the cache stored files appended after the load")
+			}
+		}
+	}
+}
+
+func TestChatIndexEmptyRowsAreAMiss(t *testing.T) {
+	dir := t.TempDir()
+	idx := LoadChatIndex(dir)
+	defer func() { _ = idx.Close() }()
+	vv := doc.VV{"dev": 1}
+	if err := idx.StoreChatItems("c1", []core.ChatItem{{ID: "doc:i1", Text: "hello"}}, vv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.dbHandle().Exec(`DELETE FROM chat_items WHERE chat_id = ?`, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := idx.LoadChatItems("c1", vv); ok {
+		t.Fatal("a meta row with zero item rows was served as a cache hit")
+	}
+}
+
+func TestChatItemsCacheCloseWaitsForInFlightStore(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := OpenService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatID := "cache7"
+	if err := svc.CreateChatRow(core.Chat{ID: chatID, Title: "cache", Created: 1000, Updated: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "closing"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	svc.chatItemCache = func(string, []core.ChatItem, doc.VV, uint64) error {
+		once.Do(func() { close(started) })
+		<-release
+		return nil
+	}
+	svc.mu.Unlock()
+	if _, err := svc.LoadChatItems(chatID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the cache write never started")
+	}
+	closed := make(chan struct{})
+	go func() {
+		_ = svc.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a store was in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after the store finished")
+	}
+}
+
+func TestChatItemsCacheCloseDropsQueuedJobs(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := OpenService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatID := "cache8"
+	if err := svc.CreateChatRow(core.Chat{ID: chatID, Title: "cache", Created: 1000, Updated: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "queued"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	var mu sync.Mutex
+	calls := 0
+	svc.mu.Lock()
+	svc.chatItemCache = func(string, []core.ChatItem, doc.VV, uint64) error {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		once.Do(func() { close(started) })
+		<-release
+		return nil
+	}
+	svc.mu.Unlock()
+	for i := 0; i < 32; i++ {
+		svc.mu.Lock()
+		delete(svc.chats, chatID)
+		svc.mu.Unlock()
+		if _, err := svc.LoadChatItems(chatID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the cache write never started")
+	}
+	closed := make(chan struct{})
+	go func() {
+		_ = svc.Close()
+		close(closed)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		svc.mu.Lock()
+		stopping := svc.closed
+		svc.mu.Unlock()
+		if stopping || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	mu.Lock()
+	got := calls
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("queued jobs ran after stop: calls=%d, want 1", got)
+	}
+}
+
+func TestChatItemsCacheServesColdChats(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := OpenService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	chatID := "cache1"
+	if err := svc.CreateChatRow(core.Chat{ID: chatID, Title: "cache", Created: 1000, Updated: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	svc.mu.Unlock()
+	items, err := svc.LoadChatItems(chatID)
+	if err != nil || len(items) != 1 || items[0].Text != "hello" {
+		t.Fatalf("first load = %+v, %v", items, err)
+	}
+	svc.flushChatItemCache()
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	svc.mu.Unlock()
+	items, err = svc.LoadChatItems(chatID)
+	if err != nil || len(items) != 1 || items[0].Text != "hello" {
+		t.Fatalf("cached load = %+v, %v", items, err)
+	}
+	svc.mu.Lock()
+	loaded := svc.chats[chatID] != nil
+	svc.mu.Unlock()
+	if loaded {
+		t.Fatal("a cold chat was materialized instead of served from the cache")
+	}
+}
+
+func TestChatItemsCacheInvalidatedOnAppend(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := OpenService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	chatID := "cache2"
+	if err := svc.CreateChatRow(core.Chat{ID: chatID, Title: "cache", Created: 1000, Updated: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	svc.mu.Unlock()
+	if _, err := svc.LoadChatItems(chatID); err != nil {
+		t.Fatal(err)
+	}
+	svc.flushChatItemCache()
+	if _, err := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	delete(svc.chats, chatID)
+	svc.mu.Unlock()
+	items, err := svc.LoadChatItems(chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range items {
+		if item.Text == "second" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("items = %+v, want the appended row", items)
 	}
 }
 

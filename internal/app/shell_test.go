@@ -242,9 +242,6 @@ func (h *shellHarness) attach(_ context.Context, address string, opts hc.AttachO
 }
 
 func (h *shellHarness) newTerm(conn io.ReadWriteCloser, _ bool) (terminalScreen, error) {
-	if w, ok := conn.(publishWakeConn); ok {
-		conn = w.terminalConn
-	}
 	screen := newFakeTermScreen()
 	h.mu.Lock()
 	if fc, ok := conn.(*fakeTermConn); ok {

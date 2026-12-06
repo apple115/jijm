@@ -212,7 +212,6 @@ func (a *App) localSendBtw(c *chatState, text string) {
 	})
 	c.btw.version++
 	a.stopBtwIdleTimer(c)
-	a.publishBtwState()
 
 	if c.btw.orch == nil {
 		if err := a.startBtwSidecar(c); err != nil {
@@ -223,7 +222,6 @@ func (a *App) localSendBtw(c *chatState, text string) {
 				c.btw.turns[n-1].Error = err.Error()
 			}
 			c.btw.version++
-			a.publishBtwState()
 			return
 		}
 	}
@@ -246,7 +244,6 @@ func (a *App) localSendBtw(c *chatState, text string) {
 					c.btw.turns[n-1].Error = err.Error()
 				}
 				c.btw.version++
-				a.publishBtwState()
 			})
 		}
 	}()
@@ -309,7 +306,6 @@ func (a *App) readBtwEvents(c *chatState, sess engineSession, gen int) {
 				c.btw.turns[n-1].Working = false
 			}
 			c.btw.version++
-			a.publishBtwState()
 		}
 	})
 }
@@ -390,7 +386,6 @@ func (a *App) onBtwClaude(c *chatState, gen int, m claude.Message) {
 		}
 		if changed {
 			c.btw.version++
-			a.publishBtwState()
 		}
 	case "turn_end":
 		c.btw.working = false
@@ -405,7 +400,6 @@ func (a *App) onBtwClaude(c *chatState, gen int, m claude.Message) {
 		}
 		c.btw.version++
 		a.armBtwIdleTimer(c, gen)
-		a.publishBtwState()
 	case "error":
 		if strings.TrimSpace(m.Error) != "" {
 			c.btw.err = m.Error
@@ -413,7 +407,6 @@ func (a *App) onBtwClaude(c *chatState, gen int, m claude.Message) {
 				c.btw.turns[n-1].Error = m.Error
 			}
 			c.btw.version++
-			a.publishBtwState()
 		}
 	case "closed":
 		c.btw.orch = nil
@@ -423,7 +416,6 @@ func (a *App) onBtwClaude(c *chatState, gen int, m claude.Message) {
 				c.btw.turns[n-1].Working = false
 			}
 			c.btw.version++
-			a.publishBtwState()
 		}
 	}
 }
@@ -451,7 +443,6 @@ func (a *App) localInterruptBtw(c *chatState) {
 		c.btw.turns[n-1].Working = false
 	}
 	c.btw.version++
-	a.publishBtwState()
 	if sess != nil {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -475,7 +466,6 @@ func (a *App) localCloseBtw(c *chatState) {
 	c.btw.turns = nil
 	c.btw.expanded = false
 	c.btw.version++
-	a.publishBtwState()
 	if sess != nil {
 		go func() { _ = sess.Close() }()
 	}
@@ -513,65 +503,6 @@ func (a *App) closeAllBtwSessions() {
 			a.localCloseBtw(c)
 		}
 	}
-}
-
-func (a *App) publishBtwState() {
-	a.mobileStateChanged()
-}
-
-// --- Host remote.ChatBtwBackend implementation ---
-
-func (a *App) ChatBtwSnapshot(chatID string) (remote.ChatBtwState, error) {
-	c := a.chatByID(chatID)
-	if c == nil {
-		return remote.ChatBtwState{}, remote.ErrUnknownChat
-	}
-	turns := make([]remote.ChatBtwTurn, 0, len(c.btw.turns))
-	for _, t := range c.btw.turns {
-		turns = append(turns, remote.ChatBtwTurn{
-			ID:       t.ID,
-			Question: t.Question,
-			Answer:   t.Answer,
-			Tools:    append([]string(nil), t.Tools...),
-			Working:  t.Working,
-			Error:    t.Error,
-		})
-	}
-	return remote.ChatBtwState{
-		ChatID:  chatID,
-		Version: c.btw.version,
-		Open:    c.btw.open,
-		Working: c.btw.working,
-		Error:   c.btw.err,
-		Turns:   turns,
-	}, nil
-}
-
-func (a *App) SendChatBtw(chatID, text string) error {
-	c := a.chatByID(chatID)
-	if c == nil {
-		return remote.ErrUnknownChat
-	}
-	a.localSendBtw(c, text)
-	return nil
-}
-
-func (a *App) InterruptChatBtw(chatID string) error {
-	c := a.chatByID(chatID)
-	if c == nil {
-		return remote.ErrUnknownChat
-	}
-	a.localInterruptBtw(c)
-	return nil
-}
-
-func (a *App) CloseChatBtw(chatID string) error {
-	c := a.chatByID(chatID)
-	if c == nil {
-		return remote.ErrUnknownChat
-	}
-	a.localCloseBtw(c)
-	return nil
 }
 
 // --- Remote client /btw routing ---

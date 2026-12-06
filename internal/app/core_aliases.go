@@ -3,8 +3,6 @@ package app
 import "jijm/internal/core"
 
 const (
-	BotWatchLimit = core.BotWatchLimit
-
 	BotMemoryScopeProject  = core.BotMemoryScopeProject
 	BotMemoryScopeGlobal   = core.BotMemoryScopeGlobal
 	BotProactiveQuiet      = core.BotProactiveQuiet
@@ -44,8 +42,7 @@ const (
 	permissionPending = core.PermissionPending
 	permissionExpired = core.PermissionExpired
 
-	BotMemoryDirName  = core.BotMemoryDirName
-	BotRuntimeDirName = core.BotRuntimeDirName
+	BotMemoryDirName = core.BotMemoryDirName
 
 	BoardStatusClipRunes = core.BoardStatusClipRunes
 	BoardGroupRunning    = core.BoardGroupRunning
@@ -63,13 +60,11 @@ const (
 )
 
 type (
-	Bot            = core.Bot
-	Chat           = core.Chat
-	Machine        = core.Machine
-	Project        = core.Project
-	Run            = core.Run
-	botWatch       = core.BotWatch
-	botWatchResult = core.BotWatchResult
+	Bot     = core.Bot
+	Chat    = core.Chat
+	Machine = core.Machine
+	Project = core.Project
+	Run     = core.Run
 
 	ChatKind             = core.ChatKind
 	ChatImage            = core.ChatImage
@@ -90,12 +85,8 @@ type (
 	BoardGroup           = core.BoardGroup
 	ProjectBoard         = core.ProjectBoard
 	BotPaths             = core.BotPaths
-	BotRuntime           = core.BotRuntime
-	BotRuntimeConfig     = core.BotRuntimeConfig
 	BotRunSnapshot       = core.BotRunSnapshot
-	BotTurnResult        = core.BotTurnResult
 	BotBoardTerminal     = core.BotBoardTerminal
-	BotChatTurnFunc      = core.BotChatTurnFunc
 	botPromptParts       = core.BotPromptScene
 	botHistoryRow        = core.BotHistoryRow
 	botHistoryQuery      = core.BotHistoryQuery
@@ -118,10 +109,6 @@ var (
 	localDocsHostKind       = core.LocalDocsHostKind
 	localHostname           = core.LocalHostname
 	normalizeChatRef        = core.NormalizeChatRef
-	botWatchPath            = core.BotWatchPath
-	loadBotWatches          = core.LoadBotWatches
-	writeBotWatches         = core.WriteBotWatches
-	registerBotWatch        = core.RegisterBotWatch
 	effortChoices           = core.EffortChoices
 	validEffort             = core.ValidEffort
 	normalizeBotMemoryScope = core.NormalizeBotMemoryScope
@@ -200,17 +187,13 @@ var (
 	botHistoryTruncateOutput = core.BotHistoryTruncateOutput
 	errBotHistoryEmptyQuery  = core.ErrBotHistoryEmptyQuery
 
-	OpenBotRuntime         = core.OpenBotRuntime
 	newChatQuestionDraft   = core.NewChatQuestionDraft
 	imageMime              = core.ImageMIME
 	markdownImageDest      = core.MarkdownImageDestinations
 	parseFileURL           = core.ParseFileURL
 	botSystemPrompt        = core.BotSystemPrompt
 	botFullPrompt          = core.BotFullPrompt
-	botEventsText          = core.BotEventsText
 	botPromptPartsFor      = core.BotPromptPartsFor
 	botCapRunes            = core.BotCapRunes
 	formatBotRecentHistory = core.FormatBotRecentHistory
 )
-
-var botWatchLimit = BotWatchLimit

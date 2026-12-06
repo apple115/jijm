@@ -236,11 +236,6 @@ func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 				a.applyLoadedChats(chats, version)
 			case mode == loadAlways || version != a.chatsVersion:
 				a.applyReloadedChats(chats, version)
-			default:
-				// The installed list is this read's document. A project list
-				// that arrived while the read was in flight deferred its bot
-				// chats to here.
-				a.ensureProjectBotChatsIfPending()
 			}
 			a.finishChatsLoad(after)
 		})
@@ -343,10 +338,6 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	if changed {
 		a.saveChats()
 	}
-	// The document is installed now. A project list that landed while this
-	// read was in flight waits here, so a bot chat the document already holds
-	// is reused instead of a second one being created beside it.
-	a.ensureProjectBotChatsIfPending()
 }
 
 // adoptChatMetas installs merged metadata while preserving each chat's
@@ -396,7 +387,6 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 			continue
 		}
 		c := &chatState{meta: meta}
-		c.touch = a.mobileStateChanged
 		c.initChatFollowViewState()
 		states = append(states, c)
 		added = append(added, meta.ID)
@@ -505,7 +495,6 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		c := previous[meta.ID]
 		if c == nil {
 			c = &chatState{meta: meta}
-			c.touch = a.mobileStateChanged
 			c.initChatFollowViewState()
 		} else {
 			c.meta = meta
@@ -595,18 +584,12 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	// A notification click that arrived before the document could not find
 	// its chat; now that the chats are installed it can switch to it.
 	a.applyPendingReveal()
-	// The chats document is installed now, so a project that loaded first can
-	// have its bot chat created without risking a duplicate beside the one
-	// this document already holds.
-	a.botChatsPending = false
-	a.ensureProjectBotChats()
 }
 
 // saveChats serializes the metadata to jijm.chats in the background. One
 // save runs at a time; a change made meanwhile marks the list dirty and is
 // written by the next save.
 func (a *App) saveChats() {
-	a.mobileStateChanged()
 	client := a.docStore()
 	if !a.chatsLoaded || client == nil {
 		a.chatsDirty = true
@@ -1034,6 +1017,8 @@ func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
 		}
 		if hostID == "" || a.guiClient && hostID == a.localDeviceID() {
 			hostID = a.localExecutionHostID()
+		}
+		if name == "" {
 			name = a.hostDisplayName(hostID)
 		}
 	case hostID == "":
@@ -1245,6 +1230,9 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 		}
 	}
 	item.DocID = a.persistChatItem(c, item)
+	if a.guiClient && item.Kind == ChatUser && item.DocID != "" {
+		item.ID = item.DocID
+	}
 	// A persisted attachment now has a durable copy in the document's blob
 	// store. Its content address is what the view resolves once the UI-thread
 	// decode is gone; the live row keeps Data too, for the turn and for
@@ -1263,6 +1251,9 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	c.meta.Updated = time.Now().UnixMilli()
 	c.touchItems()
 	a.mirrorActive(c)
+	if a.guiClient && item.Kind == ChatUser {
+		a.kickChatOutbox(c)
+	}
 }
 
 // persistChatItem writes one new row to its chat document and returns the
@@ -1438,6 +1429,29 @@ func (a *App) retryRemoteUserItem(c *chatState, item ChatItem) {
 	}
 	if !a.remoteChatHealthForChat(c).Online() {
 		a.appendRemoteNotice(c, "host 未连接，无法重试", true)
+		return
+	}
+	if a.guiClient {
+		attempt, err := a.localDocs.RetryChatItem(c.meta.ID, item.DocID)
+		if err != nil {
+			a.appendRemoteNotice(c, "重试失败："+err.Error(), true)
+			return
+		}
+		if attempt == 0 {
+			a.appendRemoteNotice(c, "这条消息已由 host 执行；失败后请重新发送", true)
+			return
+		}
+		for i := range c.items {
+			if c.items[i].DocID != item.DocID {
+				continue
+			}
+			c.items[i].ExecState = ""
+			c.items[i].ExecError = ""
+			c.items[i].Undelivered = false
+		}
+		c.touchItems()
+		a.mirrorActive(c)
+		a.kickChatOutbox(c)
 		return
 	}
 	attempt, err := a.localDocs.RetryChatItem(c.meta.ID, item.DocID)

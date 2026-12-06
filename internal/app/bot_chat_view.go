@@ -203,8 +203,7 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 				if len(item.Images) > 0 {
 					ui.ScrollHorizontal(c).Gap(6).Children(func() {
 						for i := range item.Images {
-							img := &item.Images[i]
-							a.messageImageThumb(c, img).Tooltip(img.Name)
+							a.userMessageImage(c, item, i).Tooltip(item.Images[i].Name)
 						}
 					})
 				}

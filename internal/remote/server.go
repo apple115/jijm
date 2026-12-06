@@ -815,11 +815,12 @@ type Server struct {
 	nonces               map[string][]nonceRecord
 	closed               bool
 
-	// seen keeps the last chat projection pushed to each device per chat so a
-	// phone that comes back to a chat can receive a delta instead of the whole
-	// thread. touched orders the entries for eviction when a device has more
-	// than maxChatSeenChats known chats or more than maxChatSeenDevices
-	// devices connect.
+	// seen keeps the last chat projection pushed to each device per chat, and
+	// the version the device last acknowledged, so a phone that comes back to
+	// a chat can receive a delta instead of the whole thread only when it
+	// provably holds the state the delta is based on. touched orders the
+	// entries for eviction when a device has more than maxChatSeenChats known
+	// chats or more than maxChatSeenDevices devices connect.
 	seen      map[seenKey]deviceChatSeen
 	seenSeq   uint64
 	syncEpoch string
@@ -866,14 +867,21 @@ type seenKey struct {
 }
 
 // deviceChatSeen is the last chat projection pushed to one device for one
-// chat. delta is true once the device has identified itself as delta-aware by
-// sending a non-empty sync_epoch; devices that never do keep receiving full
-// snapshots.
+// chat. delta is true once the device has identified itself as delta-aware,
+// either by sending a non-empty sync_epoch or by acknowledging a projection;
+// devices that never do keep receiving full snapshots. version is the send
+// watermark, which says what the server pushed, not what the device holds.
+// acked is the last version the device confirmed applying through chat.ack,
+// and ackSeen separates a device that has never acked (an older client, whose
+// send watermark remains the resume rule) from one whose ack is simply behind.
 type deviceChatSeen struct {
-	version uint64
-	items   map[string]ChatItem
-	delta   bool
-	touched uint64
+	version   uint64
+	acked     uint64
+	ackSeen   bool
+	items     []ChatItem
+	truncated bool
+	delta     bool
+	touched   uint64
 }
 
 // New creates a server. Nothing is bound until Start.
@@ -2788,12 +2796,15 @@ func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID s
 
 // pushChatOpen answers a chat.open. A client that echoes the matching server
 // epoch and a version equal to the stored projection gets a delta; everyone
-// else gets the full snapshot exactly as before.
+// else gets the full snapshot exactly as before. A client that has acked
+// projections before must also have acked the version it claims: the send
+// watermark is not proof that the projection reached it.
 func (s *Server) pushChatOpen(c *conn, chatID string, chat ChatSnapshot, haveVersion uint64, epoch string) {
 	deviceID := c.authenticatedDeviceID()
 	prev, seen := s.chatSeen(deviceID, chatID)
 	capable := epoch != "" || (seen && prev.delta)
-	if haveVersion != 0 && epoch != "" && epoch == s.syncEpoch && seen && prev.version == haveVersion {
+	if haveVersion != 0 && epoch != "" && epoch == s.syncEpoch && seen && prev.version == haveVersion &&
+		(!prev.ackSeen || prev.acked == haveVersion) {
 		if s.pushChatDelta(c, chatID, prev, chat) {
 			s.rememberChat(deviceID, chatID, chat, true)
 			return
@@ -2849,11 +2860,15 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 		Version:     chat.Version,
 		Upsert:      []ChatItem{},
 	}
+	prevByID := make(map[string]ChatItem, len(prev.items))
+	for _, item := range prev.items {
+		prevByID[item.ID] = item
+	}
 	current := make(map[string]ChatItem, len(chat.Items))
 	overlap := 0
 	for _, item := range chat.Items {
 		current[item.ID] = item
-		if _, ok := prev.items[item.ID]; ok {
+		if _, ok := prevByID[item.ID]; ok {
 			overlap++
 		}
 	}
@@ -2866,13 +2881,13 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 		delta.Upsert = nonNilItems(chat.Items)
 	} else {
 		for _, item := range chat.Items {
-			if old, ok := prev.items[item.ID]; !ok || !chatItemsEqual(old, item) {
+			if old, ok := prevByID[item.ID]; !ok || !chatItemsEqual(old, item) {
 				delta.Upsert = append(delta.Upsert, item)
 			}
 		}
 	}
 	if !chat.Truncated || reset {
-		for id := range prev.items {
+		for id := range prevByID {
 			if _, ok := current[id]; !ok {
 				delta.Remove = append(delta.Remove, id)
 			}
@@ -2957,12 +2972,11 @@ func (s *Server) chatSeen(deviceID, chatID string) (deviceChatSeen, bool) {
 }
 
 // rememberChat stores the projection just sent. The map is capped so a long
-// tail of abandoned devices or chats cannot grow it without bound.
+// tail of abandoned devices or chats cannot grow it without bound. The ack
+// cursor survives a newer projection: it names what the device holds, and a
+// later ack can only move it forward.
 func (s *Server) rememberChat(deviceID, chatID string, chat ChatSnapshot, delta bool) {
-	items := make(map[string]ChatItem, len(chat.Items))
-	for _, item := range chat.Items {
-		items[item.ID] = item
-	}
+	items := append([]ChatItem(nil), chat.Items...)
 	key := seenKey{deviceID: deviceID, chatID: chatID}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2983,11 +2997,66 @@ func (s *Server) rememberChat(deviceID, chatID string, chat ChatSnapshot, delta 
 	delta = delta || old.delta
 	s.seenSeq++
 	s.seen[key] = deviceChatSeen{
-		version: chat.Version,
-		items:   items,
-		delta:   delta,
-		touched: s.seenSeq,
+		version:   chat.Version,
+		acked:     old.acked,
+		ackSeen:   old.ackSeen,
+		items:     items,
+		truncated: chat.Truncated,
+		delta:     delta,
+		touched:   s.seenSeq,
 	}
+}
+
+// ackChat records the version a device confirmed applying. A version behind
+// the send watermark means a pushed projection never reached the device: the
+// stored snapshot at the send watermark is pushed back as a full chat event,
+// so the next delta has a base the device actually holds. An ack for a chat
+// this connection no longer watches only moves the cursor; the next chat.open
+// sees the gap and answers with the full snapshot.
+func (s *Server) ackChat(c *conn, chatID string, version uint64) {
+	deviceID := c.authenticatedDeviceID()
+	key := seenKey{deviceID: deviceID, chatID: chatID}
+	s.mu.Lock()
+	prev, ok := s.seen[key]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	if version > prev.version {
+		// The device cannot hold more than was sent; a stale or hostile claim
+		// must not move the cursor past the projection the server can diff.
+		version = prev.version
+	}
+	if version > prev.acked || !prev.ackSeen {
+		prev.acked = version
+	}
+	prev.ackSeen = true
+	// A device that acknowledges a projection understands versioned
+	// projections, so later pushes may use the incremental form.
+	prev.delta = true
+	s.seenSeq++
+	prev.touched = s.seenSeq
+	s.seen[key] = prev
+	s.mu.Unlock()
+
+	if version >= prev.version {
+		return
+	}
+	// The repair shares chatSendMu with Publish so a full snapshot can never
+	// be queued after a delta built on a newer projection.
+	c.chatSendMu.Lock()
+	defer c.chatSendMu.Unlock()
+	if c.chatState().id != chatID {
+		return
+	}
+	latest, ok := s.chatSeen(deviceID, chatID)
+	if !ok || version >= latest.version {
+		return
+	}
+	c.pushEvent("chat", chatEvent{
+		ChatID: chatID, Version: latest.version,
+		Items: nonNilItems(latest.items), Truncated: latest.truncated,
+	})
 }
 
 func (s *Server) deviceChatCountLocked(deviceID string) int {
@@ -3527,6 +3596,18 @@ func (c *conn) handleRequest(req request) {
 		c.setChat("", 0)
 		c.respond(req.ID, map[string]any{})
 		c.chatSendMu.Unlock()
+
+	case "chat.ack":
+		var params struct {
+			ChatID  string `json:"chat_id"`
+			Version uint64 `json:"version"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+		s.ackChat(c, params.ChatID, params.Version)
 
 	case "chat.mark_read":
 		var params struct {

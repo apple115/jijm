@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode"
 
 	"jijm/internal/core"
 )
@@ -229,7 +230,7 @@ func HistorySearch(ctx context.Context, r Reader, scope Scope, raw json.RawMessa
 	}
 	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
 	defer cancel()
-	rows, err := r.HistoryRows(scope.ProjectID, scope.BotID)
+	rows, err := historyRowsForQuery(r, scope, args.Terms)
 	if err != nil {
 		return HistoryResult{}, err
 	}
@@ -264,6 +265,34 @@ func HistorySearch(ctx context.Context, r Reader, scope Scope, raw json.RawMessa
 		})
 	}
 	return out, nil
+}
+
+func historyRowsForQuery(r Reader, scope Scope, terms string) ([]core.BotHistoryRow, error) {
+	if searcher, ok := r.(HistoryChatSearcher); ok && ftsSafeTerms(terms) {
+		ids, narrowed, err := searcher.SearchHistoryChatIDs(scope.ProjectID, scope.BotID, terms)
+		if err == nil && narrowed {
+			return searcher.HistoryRowsForChats(ids)
+		}
+	}
+	return r.HistoryRows(scope.ProjectID, scope.BotID)
+}
+
+func ftsSafeTerms(terms string) bool {
+	fields := strings.Fields(terms)
+	if len(fields) == 0 {
+		return false
+	}
+	for _, term := range fields {
+		if len([]rune(term)) < 3 {
+			return false
+		}
+		for _, r := range term {
+			if r > unicode.MaxASCII || !(unicode.IsLetter(r) || unicode.IsDigit(r)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // HistoryCitation is the jump-back target of one hit:

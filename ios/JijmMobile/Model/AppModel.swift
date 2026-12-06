@@ -305,7 +305,7 @@ final class AppModel {
     /// The single injected client used by tests and previews. Production runs
     /// through `pool`, which owns one client per paired host.
     private let client: (any JijmClientProtocol)?
-    /// One client and one sync session per host (spec 8.1, 8.4).
+    /// One client per paired host (spec 8.1).
     private let pool: HostPool?
     private let now: () -> Date
     private let calendar: Calendar
@@ -321,9 +321,6 @@ final class AppModel {
     private let docs: LocalDocs?
     private let defaults: UserDefaults
     private var eventsTask: Task<Void, Never>?
-    /// Runs one document sync session per ready state in single-client mode.
-    /// The pool owns one coordinator per host in production.
-    private var syncCoordinator: SyncCoordinator?
     /// Last-seen sync epoch per host, so a chat opens with the right epoch.
     private var syncEpochByHost: [String: String] = [:]
     /// The in-flight flush of queued local writes. One at a time keeps the
@@ -348,10 +345,6 @@ final class AppModel {
     /// Base delay for a retryable flush failure. Production starts at 3 s and
     /// doubles up to 48 s; tests shorten it.
     @ObservationIgnored var flushRetryBaseDelay: TimeInterval = 3
-    /// Items this phone already sent during the current connection. The host
-    /// dedupes by item id anyway; the set keeps a chat event from re-sending
-    /// a row whose exec state has not reached this phone yet.
-    private var flushedItemIDs: Set<String> = []
     /// Threads already hydrated from `docs`, so repeated view calls do not
     /// re-read and re-sort a document they have seen.
     private var loadedThreadIDs: Set<String> = []
@@ -372,19 +365,6 @@ final class AppModel {
     /// keeps one connection to one transfer at a time: the host refuses more
     /// than four, and a burst would also starve the link.
     private var blobUploadTails: [String: Task<Void, Never>] = [:]
-    /// Holds the fetched-blob notification token so `deinit` can unregister
-    /// it without touching main-actor state.
-    private final class NotificationToken: @unchecked Sendable {
-        var value: NSObjectProtocol?
-    }
-    private let fetchedBlobsToken = NotificationToken()
-    /// Holds the workspace-applied notification token, so a remote delete
-    /// re-projects the running app instead of waiting for a relaunch.
-    private let workspaceSyncToken = NotificationToken()
-    /// Holds the sync-completed token. The host can only execute a queued
-    /// `chat.send` after document sync lands its row, so that is the moment
-    /// to retry the flush instead of waiting for another chat event.
-    private let syncCompletedToken = NotificationToken()
 
     private enum ChatAttention: Equatable {
         case approval
@@ -530,47 +510,6 @@ final class AppModel {
         } else {
             prewarmBotThreads()
         }
-        fetchedBlobsToken.value = NotificationCenter.default.addObserver(
-            forName: .jijmSyncSessionFetchedBlobs,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let hostID = note.userInfo?["hostID"] as? String
-            Task { @MainActor [weak self] in
-                self?.refreshFetchedBlobs(hostID: hostID)
-            }
-        }
-        workspaceSyncToken.value = NotificationCenter.default.addObserver(
-            forName: .jijmSyncSessionAppliedWorkspace,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.applyWorkspaceProjection()
-            }
-        }
-        syncCompletedToken.value = NotificationCenter.default.addObserver(
-            forName: .jijmSyncSessionCompleted,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.startQueuedFlush()
-            }
-        }
-        if resolvedPool == nil, let localDocs, let client,
-           let syncClient = client as? any SyncClient {
-            syncCoordinator = SyncCoordinator(
-                transport: syncClient,
-                docs: localDocs,
-                currentPairing: { [client] in await client.currentPairing() },
-                onNotice: { [weak self] notice in
-                    Task { @MainActor [weak self] in
-                        self?.setNotice(notice.text)
-                    }
-                }
-            )
-        }
         if resolvedPool == nil, let client {
             Task { [weak self, client] in
                 guard let self else { return }
@@ -587,17 +526,6 @@ final class AppModel {
         }
     }
 
-    deinit {
-        if let token = fetchedBlobsToken.value {
-            NotificationCenter.default.removeObserver(token)
-        }
-        if let token = workspaceSyncToken.value {
-            NotificationCenter.default.removeObserver(token)
-        }
-        if let token = syncCompletedToken.value {
-            NotificationCenter.default.removeObserver(token)
-        }
-    }
 
     // MARK: - Document writes and chat-version cache
 
@@ -648,6 +576,7 @@ final class AppModel {
         }
         recentChatIDs = cached.recentChatIDs.filter { live.contains($0) && !botChatIDs.contains($0) }
         pendingSendChatIDs = Set((cached.pendingSendChatIDs ?? []).filter { live.contains($0) })
+        pendingSendChatIDs.formUnion(docs.indexedPendingLocalChatIDs().filter { live.contains($0) })
     }
 
     private func applyDocWriteResult(
@@ -706,6 +635,16 @@ final class AppModel {
             pendingSendChatIDs: pendingSendChatIDs.isEmpty ? nil : pendingSendChatIDs.sorted()
         )
         localCache.scheduleSave(state)
+    }
+
+    /// Tells the chat's host which projection version the app applied. A
+    /// dropped delta never advances the cursor, so the host sees the gap and
+    /// answers with a full snapshot instead of another delta on an unseen
+    /// base. The call is best-effort: the persisted version still drives the
+    /// next chat.open when the ack cannot be sent.
+    private func acknowledgeChat(_ chatID: String, version: UInt64) {
+        guard let client = chatClient(chatID) else { return }
+        Task { try? await client.ackChat(chatID, version: version) }
     }
 
     /// Records a chat open so the next launch's bounded prewarm loads the
@@ -1033,9 +972,8 @@ final class AppModel {
 
         // The workspace document carries no live activity: the status,
         // attention flags and run id come from the host's chats frame. A
-        // projection rebuild keeps them by chat, or a sync session that
-        // applied any workspace change drops every active row out of 动态
-        // until the next live frame.
+        // projection rebuild keeps them by chat, or a workspace re-projection
+        // drops every active row out of 动态 until the next live frame.
         let liveRows = Dictionary(uniqueKeysWithValues: chats.map { ($0.id, $0) })
         let mapped = snapshot.chats
             .filter { !$0.value.deleted }
@@ -1082,8 +1020,8 @@ final class AppModel {
         rebuildFilters()
     }
 
-    /// Re-projects the workspace after a sync session applied remote snapshot
-    /// or ops. Rows that were deleted or are missing leave the list, their
+    /// Re-projects the workspace after a local reset or delete. Rows that
+    /// were deleted or are missing leave the list, their
     /// cached thread and per-chat state go, and a selection inside one of
     /// them is closed instead of leaving the reader in a dead chat.
     private func applyWorkspaceProjection() {
@@ -1296,11 +1234,7 @@ final class AppModel {
             lastSync = now()
             refreshConnectionPath()
             startQueuedFlush()
-            syncCoordinator?.connectionBecameReady()
         } else {
-            // A new connection is a new chance to deliver a row whose earlier
-            // reply was lost.
-            flushedItemIDs.removeAll()
             resetFlushRetry()
             connectionPath = nil
             hostPaths.removeAll()
@@ -1631,13 +1565,17 @@ final class AppModel {
         // not restore its thread or re-select it.
         guard !isTombstoned(payload.chatID) else { return }
         let traceStart = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
+        let echoed = docs?.reconcileOutboxEcho(
+            chatID: payload.chatID, items: payload.items
+        ) ?? []
         enqueuePersist(
             items: payload.items,
             chatID: payload.chatID,
-            version: payload.version
+            version: payload.version,
+            replace: payload.truncated != true
         )
         if payload.truncated == true {
-            mergeChatWindow(payload)
+            mergeChatWindow(payload, dropping: echoed)
         } else {
             var items = payload.items.map(Self.message(from:))
             // The snapshot is the host's document, which cannot hold a write it
@@ -1646,11 +1584,13 @@ final class AppModel {
                 chatID: payload.chatID,
                 excluding: Set(payload.items.map(\.id))
             ))
+            items.removeAll { echoed.contains($0.id) }
             setThreadContents(items, for: payload.chatID, immediate: false)
         }
         loadedThreadIDs.insert(payload.chatID)
         if let version = payload.version {
             chatVersions[payload.chatID] = version
+            acknowledgeChat(payload.chatID, version: version)
         }
         currentChatID = payload.chatID
         lastSync = now()
@@ -1669,7 +1609,7 @@ final class AppModel {
     /// A truncated chat event carries only the host's newest window, not the
     /// whole thread. Merge it into the restored history instead of replacing:
     /// the older rows stay readable and a relaunch does not lose them.
-    private func mergeChatWindow(_ payload: ChatEventPayload) {
+    private func mergeChatWindow(_ payload: ChatEventPayload, dropping: Set<String> = []) {
         if !loadedThreadIDs.contains(payload.chatID) {
             loadThread(payload.chatID)
         }
@@ -1691,6 +1631,7 @@ final class AppModel {
             chatID: payload.chatID,
             excluding: Set(items.map(\.id))
         ))
+        items.removeAll { dropping.contains($0.id) }
         setThreadContents(items, for: payload.chatID, immediate: false)
     }
 
@@ -1700,11 +1641,26 @@ final class AppModel {
     /// A reset replaces the thread with the payload's full snapshot.
     private func applyChatDelta(_ payload: ChatDeltaPayload) {
         guard !isTombstoned(payload.chatID) else { return }
+        if !payload.reset {
+            let applied = chatVersions[payload.chatID]
+            if payload.baseVersion != (applied ?? 0) {
+                // A delta may only merge onto the exact projection it was
+                // built from. Do not guess: report what this app holds so the
+                // host repairs the thread with a full snapshot.
+                acknowledgeChat(payload.chatID, version: applied ?? 0)
+                return
+            }
+        }
         let traceStart = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
+        let echoed = docs?.reconcileOutboxEcho(
+            chatID: payload.chatID, items: payload.upsert
+        ) ?? []
         enqueuePersist(
             items: payload.upsert,
             chatID: payload.chatID,
-            version: payload.version
+            version: payload.version,
+            replace: payload.reset,
+            removedIDs: payload.remove
         )
         let removed = Set(payload.remove)
         var items: [ChatMessage]
@@ -1743,9 +1699,11 @@ final class AppModel {
                 items.removeAll { removed.contains($0.id) }
             }
         }
+        items.removeAll { echoed.contains($0.id) }
         setThreadContents(items, for: payload.chatID, immediate: false)
         loadedThreadIDs.insert(payload.chatID)
         chatVersions[payload.chatID] = payload.version
+        acknowledgeChat(payload.chatID, version: payload.version)
         currentChatID = payload.chatID
         lastSync = now()
         startQueuedFlushIfPending(chatID: payload.chatID)
@@ -1817,53 +1775,24 @@ final class AppModel {
         "\(host)\u{0}\(id)"
     }
 
-    /// A sync session stored new attachment bytes. Re-project the affected
-    /// chats and reload their picture tiles through the existing BlobStore
-    /// fallback, so an already-open thread shows the image without a
-    /// reconnect.
-    private func refreshFetchedBlobs(hostID: String?) {
-        guard let docs else { return }
-        let snapshot = docs.workspaceSnapshot()
-        for (chatID, meta) in snapshot.chats where !meta.deleted {
-            if let hostID, !hostID.isEmpty, meta.hostId != hostID { continue }
-            // An unopened chat loads its pictures on first appearance; only
-            // an already-visible thread needs the projection rebuilt now.
-            guard loadedThreadIDs.contains(chatID) else { continue }
-            guard let items = try? docs.loadChatItems(chatID) else { continue }
-            var hasLocalImage = false
-            for item in items {
-                for (index, ref) in item.blobs.enumerated()
-                where (try? docs.blobs.has(ref.blobId)) == true {
-                    hasLocalImage = true
-                    Task { [weak self] in
-                        await self?.loadChatImage(
-                            chatID: chatID,
-                            itemID: item.id,
-                            index: index
-                        )
-                    }
-                }
-            }
-            if hasLocalImage {
-                loadThread(chatID)
-            }
-        }
-    }
-
     /// Hands the rows to the serial document writer. The in-memory thread is
     /// already updated; the disk write coalesces with other deltas and runs
     /// off the main actor in event order.
     private func enqueuePersist(
         items: [ChatItemPayload],
         chatID: String,
-        version: UInt64?
+        version: UInt64?,
+        replace: Bool = false,
+        removedIDs: [String] = []
     ) {
-        guard !items.isEmpty || version != nil else { return }
+        guard !items.isEmpty || version != nil || replace || !removedIDs.isEmpty else { return }
         chatPipeline?.enqueue(ChatDocPersistJob(
             chatID: chatID,
             items: items,
             version: version,
-            createdMs: Int64(now().timeIntervalSince1970 * 1000)
+            createdMs: Int64(now().timeIntervalSince1970 * 1000),
+            replace: replace,
+            removedIDs: removedIDs
         ))
     }
 
@@ -2156,8 +2085,8 @@ final class AppModel {
 
     /// Local user writes the host has not consumed yet: authored by this
     /// phone, no execution state, and absent from a snapshot or reset. They
-    /// stay appended after the payload in document (HLC) order so an open
-    /// thread never loses a queued message when the connection returns.
+    /// stay appended after the payload in outbox age order so an open thread
+    /// never loses a queued message when the connection returns.
     private func queuedLocalMessages(
         chatID: String,
         excluding payloadIDs: Set<String>
@@ -2191,7 +2120,7 @@ final class AppModel {
             .map { message(fromStored: $0) }
     }
 
-    /// Rebuilds a row from its chat document, with the same kind mapping as
+    /// Rebuilds a row from its cached projection, with the same kind mapping as
     /// the wire payload path and the host-owned execution status.
     private func message(fromStored item: LocalChatItem) -> ChatMessage {
         Self.message(fromStored: item, deviceID: docs?.deviceID)
@@ -2441,7 +2370,7 @@ final class AppModel {
         run(id: id, hostID: pool?.hostID(forChat: chatID))
     }
 
-    /// The thread, hydrated from the chat document on first access so stored
+    /// The thread, hydrated from the cached projection on first access so stored
     /// history is visible before any event. Reads return the authoritative
     /// contents immediately; touching `threads`/`threadRevisions` is what
     /// makes a view re-evaluate on each published display tick.
@@ -2768,7 +2697,7 @@ final class AppModel {
     /// The explicit recovery for a refused workspace mismatch on the phone's
     /// only host: back up and reset the local documents, then let that host's
     /// coordinator adopt its workspace again. Returns after the request; the
-    /// host's sync session fills the list back in.
+    /// host's live events fill the list back in.
     func resetLocalWorkspace(forHost id: String) async {
         guard let pool else { return }
         let name = hostEntries.first { $0.id == id }?.name ?? id
@@ -2917,7 +2846,6 @@ final class AppModel {
         do {
             try docs.updateChatPresentation(id: id, title: title)
             chats[index].title = title
-            if isChatHostReady(id) { triggerDocSync(forChat: id, docIDs: [LocalDocs.syncWorkspaceDocID]) }
         } catch {
             setNotice("无法重命名对话")
         }
@@ -2936,7 +2864,6 @@ final class AppModel {
             try docs.updateChatPresentation(id: id, archivedAt: stamp)
             chats[index].archivedAt = stamp
             if archived { clearLocalChatUnread(id) }
-            if isChatHostReady(id) { triggerDocSync(forChat: id, docIDs: [LocalDocs.syncWorkspaceDocID]) }
         } catch {
             setNotice("无法更新归档状态")
         }
@@ -2989,11 +2916,11 @@ final class AppModel {
         defaults.set(mutedChatIDs.sorted(), forKey: "jijm.mutedChats")
     }
 
-    /// Deletes a chat through the local document's grow-only tombstone. The
-    /// tombstone is the source of truth for the projection and travels to the
-    /// host with the existing workspace sync, so this works offline as well as
-    /// online. The cached thread, settings, pictures and an open selection all
-    /// leave with the row.
+    /// Deletes a chat from the local projection. The tombstone keeps the host's
+    /// live `chats` events from reviving it, so this works offline as well as
+    /// online; there is no host delete RPC, so the desktop copy stays. The
+    /// cached thread, settings, pictures and an open selection all leave with
+    /// the row.
     @discardableResult
     func deleteChat(id: String) -> Bool {
         guard let docs else {
@@ -3007,9 +2934,6 @@ final class AppModel {
             return false
         }
         clearLocalChatUnread(id)
-        if isChatHostReady(id) {
-            triggerDocSync(forChat: id, docIDs: [LocalDocs.syncWorkspaceDocID])
-        }
         applyWorkspaceProjection()
         return true
     }
@@ -3100,29 +3024,9 @@ final class AppModel {
             requiresLocalChat: !hostReady
         ) else { return false }
         if hostReady {
-            if hasDocSync(forChat: chatID) {
-                triggerDocSync(forChat: chatID)
-            } else {
-                startQueuedFlushIfPending(chatID: chatID)
-            }
+            startQueuedFlushIfPending(chatID: chatID)
         }
         return true
-    }
-
-    private func hasDocSync(forChat chatID: String) -> Bool {
-        if let pool {
-            return pool.hasDocSync(forChat: chatID)
-        }
-        return syncCoordinator != nil && !(pairing?.workspaceID ?? "").isEmpty
-    }
-
-    private func triggerDocSync(forChat chatID: String, docIDs: Set<String>? = nil) {
-        let targetDocs = docIDs ?? ["chat-\(chatID)", LocalDocs.syncWorkspaceDocID]
-        if let pool {
-            pool.localDocsDidChange(docIDs: targetDocs, forChat: chatID)
-        } else {
-            syncCoordinator?.localDocsDidChange(docIDs: targetDocs)
-        }
     }
 
     private func appendQueuedSend(
@@ -3221,9 +3125,7 @@ final class AppModel {
     /// local row is still waiting: scanning other chats here is a main-thread
     /// cost paid at the event rate.
     private func startQueuedFlushIfPending(chatID: String) {
-        guard threadContents[chatID]?.contains(where: {
-            $0.itemStatus == .pendingSync
-        }) == true else { return }
+        guard docs?.hasPendingLocal(chatID) == true else { return }
         startQueuedFlush(chatIDs: [chatID])
     }
 
@@ -3277,11 +3179,10 @@ final class AppModel {
         await flushTask?.value
     }
 
-    /// Delivers every queued local user row, oldest first, with its document
-    /// id. The host is idempotent by that id, so a retry after a lost reply
-    /// never duplicates the message. A failed send stops the pass and leaves
-    /// the row queued; a retryable refusal is retried on a bounded backoff,
-    /// while the row stays visibly waiting.
+    /// Delivers every queued outbox message, oldest first. `chat.send` assigns
+    /// the host row id; the local placeholder is reconciled when the host
+    /// echoes the row. A failed send stops the chat's pass and leaves the row
+    /// queued; a retryable refusal is retried on a bounded backoff.
     func flushQueuedMessages(chatIDs requestedChatIDs: Set<String>? = nil) async {
         guard let docs else { return }
         queuedFlushPasses += 1
@@ -3303,72 +3204,66 @@ final class AppModel {
         var attemptedSend = false
         var pendingRegistryChanged = false
         for chatID in chatIDs {
-            let chatReady = isChatHostReady(chatID)
-            let client = chatClient(chatID)
             // A chat whose host is offline leaves its rows queued; another
             // host's chat still flushes.
-            guard chatReady, let client else {
+            guard isChatHostReady(chatID), let client = chatClient(chatID) else {
                 continue
             }
-            let stored: [LocalChatItem]
-            do {
-                stored = try docs.loadChatItems(chatID)
-            } catch {
-                continue
-            }
-            var hasRemainingPending = false
-            for item in stored {
-                if item.kind != "user" || item.author != docs.deviceID || item.exec != nil {
-                    continue
-                }
-                hasRemainingPending = true
-                if flushedItemIDs.contains(item.id) {
-                    continue
-                }
-                guard isChatHostReady(chatID) else {
-                    break
-                }
+            let entries = docs.queuedMessages(chatIDs: [chatID])
+            for entry in entries {
+                guard isChatHostReady(chatID) else { break }
+                guard !entry.text.isEmpty || !entry.blobs.isEmpty else { continue }
                 // A queued picture whose bytes are gone must not turn into a
                 // silent text-only message: leave the row queued.
-                guard let uploads = queuedImageUploads(item, docs: docs) else {
+                guard let uploads = queuedImageUploads(
+                    blobs: entry.blobs, docs: docs
+                ) else {
                     continue
                 }
                 attemptedSend = true
                 do {
+                    try docs.markOutboxSending(entry.id)
+                } catch {
+                    break
+                }
+                do {
                     try await client.send(
-                        text: item.text,
+                        text: entry.text,
                         chatID: chatID,
-                        itemID: item.id,
+                        itemID: nil,
                         images: uploads
                     )
-                    flushedItemIDs.insert(item.id)
-                    clearQueuedSendRefusal(chatID: chatID, itemID: item.id)
+                    try? docs.markOutboxSent(entry.id)
+                    clearQueuedSendRefusal(chatID: chatID, itemID: entry.itemID)
                     lastSync = now()
                     ConnectionLog.shared.info(
-                        "chat send accepted chat=\(chatID) item=\(item.id)"
+                        "chat send accepted chat=\(chatID) outbox=\(entry.id)"
                     )
                 } catch {
                     ConnectionLog.shared.error(
-                        "flush queued message failed chat=\(chatID) item=\(item.id) code=\(ConnectionLog.errorCode(error))"
+                        "flush queued message failed chat=\(chatID) outbox=\(entry.id) code=\(ConnectionLog.errorCode(error))"
                     )
                     if Self.isRetryableFlushError(error) {
-                        clearQueuedSendRefusal(chatID: chatID, itemID: item.id)
+                        try? docs.markOutboxQueued(entry.id)
+                        clearQueuedSendRefusal(chatID: chatID, itemID: entry.itemID)
                         retryableFailure = true
-                        if (error as? JijmClientError)?.code == "not_ready" {
-                            triggerDocSync(forChat: chatID)
-                        }
                     } else {
                         let reason = (error as? JijmClientError)?.code == "bad_request"
                             ? "主机拒绝了这条消息"
                             : errorText(error)
-                        if queuedSendRefusals[chatID]?[item.id] != reason {
-                            queuedSendRefusals[chatID, default: [:]][item.id] = reason
+                        try? docs.markOutboxError(entry.id, error: reason)
+                        if queuedSendRefusals[chatID]?[entry.itemID] != reason {
+                            queuedSendRefusals[chatID, default: [:]][entry.itemID] = reason
                         }
+                        markQueuedMessageFailed(
+                            chatID: chatID, itemID: entry.itemID
+                        )
                     }
                     break
                 }
             }
-            if !hasRemainingPending && pendingSendChatIDs.remove(chatID) != nil {
+            if !(docs.hasPendingLocal(chatID) ?? false),
+               pendingSendChatIDs.remove(chatID) != nil {
                 pendingRegistryChanged = true
             }
         }
@@ -3385,14 +3280,28 @@ final class AppModel {
         }
     }
 
+    /// A non-retryable refusal settles the visible placeholder so the retry
+    /// control appears without waiting for a relaunch.
+    private func markQueuedMessageFailed(chatID: String, itemID: String) {
+        guard var items = threadContents[chatID],
+              let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        items[index].itemStatus = .failed
+        // Keep the refusal recorded for this row: `setThreadContents` prunes
+        // refusals whose row is no longer pending.
+        threadContents[chatID] = items
+        threadContentRevisions[chatID, default: 0] &+= 1
+        pendingThreadPublishes.insert(chatID)
+        scheduleThreadPublish()
+    }
+
     private func clearQueuedSendRefusal(chatID: String, itemID: String) {
         guard var refusals = queuedSendRefusals[chatID],
               refusals.removeValue(forKey: itemID) != nil else { return }
         queuedSendRefusals[chatID] = refusals.isEmpty ? nil : refusals
     }
 
-    /// Host refusals that mean "not yet", not "never": the document row has
-    /// not arrived, the desktop is busy, or the request timed out. The row is
+    /// Host refusals that mean "not yet", not "never": the desktop is busy, or
+    /// the request timed out. The row is
     /// still queued, so retrying cannot lose or duplicate a message.
     private static func isRetryableFlushError(_ error: Error) -> Bool {
         guard let error = error as? JijmClientError else { return false }
@@ -3431,14 +3340,14 @@ final class AppModel {
         flushRetryAttempt = 0
     }
 
-    /// Loads a queued row's picture bytes. Nil means at least one blob is
-    /// missing, so the whole row must wait rather than lose its picture.
+    /// Loads a queued message's picture bytes. Nil means at least one blob is
+    /// missing, so the whole message must wait rather than lose its picture.
     private func queuedImageUploads(
-        _ item: LocalChatItem,
+        blobs: [BlobRef],
         docs: LocalDocs
     ) -> [ChatImageUpload]? {
         var uploads: [ChatImageUpload] = []
-        for blob in item.blobs {
+        for blob in blobs {
             guard let data = try? docs.blobs.get(blob.blobId) else { return nil }
             uploads.append(ChatImageUpload(
                 name: blob.name ?? "",
@@ -3449,10 +3358,9 @@ final class AppModel {
         return uploads
     }
 
-    /// Trims the LRU blob cache without scanning chat documents. When the
-    /// local index is still incomplete (e.g. cold launch before the first sync
-    /// finishes), eviction is skipped rather than risking deleting an unindexed
-    /// chat's queued attachment.
+    /// Trims the LRU blob cache without scanning cached transcripts. The
+    /// outbox names every queued attachment, so eviction never drops bytes a
+    /// waiting message still needs.
     private func trimBlobsSafely(docs: LocalDocs) {
         guard docs.blobs.limitBytes > 0 else { return }
         guard let total = try? docs.blobs.totalBytes(),
@@ -3487,9 +3395,11 @@ final class AppModel {
         }
         let attempt = (item.exec?.attempt ?? 0) + 1
         do {
-            try docs.retryChatItem(chatID, itemID: itemID, attempt: attempt)
+            _ = try docs.retryChatItem(chatID, itemID: itemID, attempt: attempt)
+            loadedThreadIDs.remove(chatID)
+            loadThread(chatID)
             if isChatHostReady(chatID) {
-                triggerDocSync(forChat: chatID, docIDs: ["chat-\(chatID)"])
+                startQueuedFlushIfPending(chatID: chatID)
             }
         } catch {
             noteLocalDocsWriteFailure()

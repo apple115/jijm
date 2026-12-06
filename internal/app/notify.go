@@ -92,6 +92,15 @@ func (a *App) clearNotificationTurn(c *chatState) {
 	a.notifications.turns[c.meta.ID] = turn
 }
 
+// chatTurnInFlight reports whether the notification tracker believes a turn
+// is executing. It stays true from the first assistant/result frame until
+// turn_end, closing the gap between result (which clears orchWorking) and
+// turn_end. That gap must not start the next queued item.
+func (a *App) chatTurnInFlight(c *chatState) bool {
+	turn, ok := a.notifications.turns[c.meta.ID]
+	return ok && turn.generation == c.generation && turn.active
+}
+
 func (a *App) notifyTurnEnd(c *chatState, failed bool) {
 	if c == nil {
 		return
@@ -117,7 +126,6 @@ func (a *App) notifyTurnEnd(c *chatState, failed bool) {
 			target.Item = liveRowKey(item)
 			if item.DocID != "" {
 				c.replyAttention = &remote.ChatReplyAttention{ItemID: item.DocID, Kind: attention.Kind, Summary: attention.Summary}
-				a.mobileStateChanged()
 			}
 			break
 		}
@@ -215,11 +223,6 @@ func (a *App) watchNotifications(reset bool) {
 	for _, r := range a.runs {
 		a.notifications.runs[r.Terminal] = r
 		key := notifyKey(r)
-		// A watched or bot-owned chat reports its own worker state as a durable
-		// inbox event; a status the bot does not care about is ignored there.
-		if !seed {
-			a.botNotifyRunState(r)
-		}
 		if key == "" || a.notified[key] {
 			continue
 		}

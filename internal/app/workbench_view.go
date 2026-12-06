@@ -895,7 +895,7 @@ func (a *App) workbenchBotBoard(c *ui.Context, chat *chatState) {
 				ui.Text(c, "看板").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
 				ui.Text(c, projectName).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
 					SingleLine().Grow(1).MinWidth(0)
-				iconButton(c, iconRefresh, "refresh board", "刷新看板", false, a.refreshBotBoard)
+				iconButton(c, iconRefresh, "refresh board", "刷新看板", false, a.refresh)
 				iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
 			})
 		ui.Row(c).Label("bot board sub").FillWidth().Height(24).Padding(0, 14).

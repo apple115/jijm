@@ -103,24 +103,3 @@ func TestBotTypedTurnKeepsTheClockOffTheRow(t *testing.T) {
 	}
 	a.disarmTurnWatchdog(c)
 }
-
-// TestBotEventsTurnCarriesTheCurrentTime checks the trade that makes the system
-// prompt stable: the exact clock moves to the run user turn.
-func TestBotEventsTurnCarriesTheCurrentTime(t *testing.T) {
-	snap := botTestSnapshot(t)
-	snap.Now = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
-	req := bot.RunRequest{ID: "run-1", Groups: []bot.EventGroup{{
-		ChatID: "cccc0001",
-		Events: []bot.Event{{
-			ID: "evt-1", Type: "chat_state", ChatID: "cccc0001", State: "done",
-			At: time.Date(2026, 11, 16, 9, 59, 0, 0, time.UTC),
-		}},
-	}}}
-	turn := claude.BotEventsTurn(botEventsText(snap, req))
-	if !strings.Contains(turn, "Current time: 2026-11-16T10:00:00Z") {
-		t.Fatalf("the event turn lost the current time: %s", turn)
-	}
-	if !strings.Contains(turn, "chat_state") {
-		t.Fatalf("the event turn lost its batch: %s", turn)
-	}
-}

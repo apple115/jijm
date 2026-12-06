@@ -26,7 +26,6 @@ func (a *App) setChatUnread(id string, unread bool) {
 		next[key] = true
 	}
 	queueSettings(func(s *settingsState) { s.UnreadChats = next })
-	a.mobileWakePublish()
 }
 
 // markChatUnread marks a local host-owned chat unread when a turn finishes.

@@ -1,9 +1,7 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -126,82 +124,6 @@ func TestQueuedFrameKeepsTheSilenceWatchdog(t *testing.T) {
 	last := c.items[len(c.items)-1]
 	if last.Kind != ChatNotice || !strings.Contains(last.Text, "没有任何回应") {
 		t.Fatalf("no silence notice after queued: %+v", last)
-	}
-}
-
-// TestBotRunTimeoutReplacesTheSidecarAndFreesTheTurn covers the deadlock the
-// audit found: a sent event turn whose run timed out stayed on c.botEvent
-// forever, so every retry failed with "already queued". The timeout now
-// replaces the sidecar and clears the slot.
-func TestBotRunTimeoutReplacesTheSidecarAndFreesTheTurn(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
-		return nil, errors.New("stub start")
-	}
-
-	a := New("")
-	a.runCtx = context.Background()
-	c := newChatState("bot", "")
-	c.meta.Role = ChatRoleBot
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.loadActiveMirror(c)
-	oldSidecar := &closeRecorderSidecar{closed: make(chan struct{})}
-	c.orch = oldSidecar
-	c.orchWorking = true
-	turn := newBotEventTurn("events")
-	turn.sent = true
-	c.botEvent = turn
-
-	a.abandonBotEventTurn(c.meta.ID, turn, context.DeadlineExceeded)
-
-	select {
-	case out := <-turn.done:
-		if out.Err == nil {
-			t.Fatal("the timed-out run reported no error")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the timed-out run never finished")
-	}
-	if c.botEvent != nil {
-		t.Fatalf("the timed-out turn still occupies the bot slot: %+v", c.botEvent)
-	}
-	select {
-	case <-oldSidecar.closed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the wedged sidecar was not replaced")
-	}
-
-	// The next batch must be accepted instead of hitting "already queued".
-	next := newBotEventTurn("next")
-	a.queueBotEventTurn(c.meta.ID, next)
-	if c.botEvent != next {
-		t.Fatalf("the next event batch was refused: %+v", c.botEvent)
-	}
-}
-
-// TestCancelledBotRunLeavesASentTurnAlone: only the run timeout replaces a
-// sidecar; an ordinary cancellation waits for the turn end.
-func TestCancelledBotRunLeavesASentTurnAlone(t *testing.T) {
-	a := New("")
-	c := newChatState("bot", "")
-	c.meta.Role = ChatRoleBot
-	sidecar := &closeRecorderSidecar{closed: make(chan struct{})}
-	c.orch = sidecar
-	turn := newBotEventTurn("events")
-	turn.sent = true
-	c.botEvent = turn
-
-	a.abandonBotEventTurn(c.meta.ID, turn, context.Canceled)
-
-	if c.botEvent != turn {
-		t.Fatal("a cancellation released the written turn")
-	}
-	select {
-	case <-sidecar.closed:
-		t.Fatal("a cancellation replaced the sidecar")
-	default:
 	}
 }
 

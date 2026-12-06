@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -794,108 +793,6 @@ func auditArchive(t *testing.T) auditResult {
 		local:    auditStatus(localOK),
 		remote:   auditStatus(remoteOK),
 		evidence: fmt.Sprintf("applyChatArchive idle local changed=%v stamp=%d; remote changed=%v stamp=%d", localChanged, f.local.meta.ArchivedAt, remoteChanged, f.remote.meta.ArchivedAt),
-	}
-}
-
-func auditBotSend(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-	f.remote.meta.Role = ChatRoleWork
-	f.remote.meta.BotID = "bot-audit"
-	f.remote.draft = "bot hello remote"
-	scope := botToolScope{BotID: "bot-audit", ProjectID: auditRemoteProjID, BotChatID: "botchat"}
-	raw, _ := json.Marshal(map[string]string{"chat_id": auditRemoteChatID, "text": "bot hello remote"})
-	got, remoteErr := f.app.botToolChatSend(scope, raw)
-	remoteResult, _ := got.(botToolChatSendResult)
-	remoteRow := false
-	for _, item := range f.remote.items {
-		if item.Kind == ChatUser && item.Text == "bot hello remote" && item.DocID != "" {
-			remoteRow = true
-		}
-	}
-
-	localSession := &auditSession{}
-	f.local.meta.Role = ChatRoleWork
-	f.local.meta.BotID = "bot-audit"
-	f.local.orch = localSession
-	f.local.draft = "bot hello local"
-	localScope := botToolScope{BotID: "bot-audit", ProjectID: auditLocalProjID, BotChatID: "botchat"}
-	localRaw, _ := json.Marshal(map[string]string{"chat_id": auditLocalChatID, "text": "bot hello local"})
-	localGot, localErr := f.app.botToolChatSend(localScope, localRaw)
-	localResult, _ := localGot.(botToolChatSendResult)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		localSession.mu.Lock()
-		turns := localSession.turns
-		localSession.mu.Unlock()
-		if turns > 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	f.app.disarmTurnWatchdog(f.local)
-	localSession.mu.Lock()
-	localTurns := localSession.turns
-	localSession.mu.Unlock()
-	localOK := localErr == nil && localResult.Sent && localTurns == 1
-	remoteOK := remoteErr == nil && remoteResult.Sent && remoteRow
-	if !localOK || !remoteOK {
-		t.Errorf("bot send: local err=%v result=%+v turns=%d; remote err=%v result=%+v persisted=%v",
-			localErr, localResult, localTurns, remoteErr, remoteResult, remoteRow)
-	}
-	return auditResult{
-		local:    auditStatus(localOK),
-		remote:   auditStatus(remoteOK),
-		evidence: fmt.Sprintf("botToolChatSend local Sent=%v turns=%d; remote Sent=%v persisted user row=%v", localResult.Sent, localTurns, remoteResult.Sent, remoteRow),
-	}
-}
-
-func auditBotInterrupt(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-	scope := botToolScope{BotID: "bot-audit", ProjectID: auditRemoteProjID, BotChatID: "botchat"}
-	raw, _ := json.Marshal(map[string]string{"chat_id": auditRemoteChatID})
-	f.remote.meta.Role = ChatRoleWork
-	f.remote.meta.BotID = scope.BotID
-	f.app.runs = []Run{{ID: "run-audit", ChatID: auditRemoteChatID, State: "live"}}
-	remoteSession := &auditSession{}
-	f.remote.orch = remoteSession
-	_, remoteErr := f.app.botToolChatInterrupt(scope, raw)
-	remoteBlocked := remoteErr != nil && strings.Contains(remoteErr.Error(), "host 未连接，无法中断")
-	remoteUntouched := remoteSession.interrupts == 0
-	f.remote.orch = nil
-
-	localScope := botToolScope{BotID: "bot-audit", ProjectID: auditLocalProjID, BotChatID: "botchat"}
-	localRaw, _ := json.Marshal(map[string]string{"chat_id": auditLocalChatID})
-	f.local.meta.Role = ChatRoleWork
-	f.local.meta.BotID = localScope.BotID
-	localSession := &auditSession{}
-	f.local.orch = localSession
-	_, localErr := f.app.botToolChatInterrupt(localScope, localRaw)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		_, _, _, _, _, _ = localSession.counts()
-		if localSession.interrupts > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	localOK := localErr == nil && localSession.interrupts > 0
-	remoteOK := remoteBlocked && remoteUntouched
-	if !localOK || !remoteOK {
-		t.Errorf("bot interrupt: local err=%v interrupts=%d; remote err=%v remoteInterrupts=%d",
-			localErr, localSession.interrupts, remoteErr, remoteSession.interrupts)
-	}
-	remoteStatus := auditUnsupported
-	if remoteOK {
-		remoteStatus = auditNeedsHost
-	}
-	return auditResult{
-		local:  auditStatus(localOK),
-		remote: remoteStatus,
-		evidence: fmt.Sprintf("botToolChatInterrupt local err=%v interrupts=%d; remote without a link sent no local interrupt and answered %q; chat.interrupt over a live link is proven by TestParityAppBotInterruptRemoteReachesHost",
-			localErr, localSession.interrupts, fmt.Sprint(remoteErr)),
 	}
 }
 

@@ -33,6 +33,66 @@ func (s *Service) BotHistoryRows(projectID, botID string) ([]core.BotHistoryRow,
 	if s.closed {
 		return nil, ErrClosed
 	}
+	ids := s.botHistoryChatIDsLocked(projectID, botID)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return s.botHistoryRowsLocked(ids)
+}
+
+func (s *Service) BotHistoryRowsForChats(chatIDs []string) ([]core.BotHistoryRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	return s.botHistoryRowsLocked(chatIDs)
+}
+
+func (s *Service) SearchHistoryChatIDs(projectID, botID, terms string) ([]string, bool, error) {
+	projectID = strings.TrimSpace(projectID)
+	botID = strings.TrimSpace(botID)
+	if projectID == "" || botID == "" {
+		return nil, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, false, ErrClosed
+	}
+	if s.index == nil {
+		return nil, false, nil
+	}
+	ids := s.botHistoryChatIDsLocked(projectID, botID)
+	if len(ids) == 0 {
+		return nil, false, nil
+	}
+	for _, id := range ids {
+		if !s.index.HasChatItems(id) {
+			return nil, false, nil
+		}
+	}
+	hits, ok, err := s.index.SearchChatItems(terms, 200)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	allowed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		allowed[id] = true
+	}
+	seen := make(map[string]bool, len(hits))
+	out := make([]string, 0, len(hits))
+	for _, hit := range hits {
+		if !allowed[hit.ChatID] || seen[hit.ChatID] {
+			continue
+		}
+		seen[hit.ChatID] = true
+		out = append(out, hit.ChatID)
+	}
+	return out, len(out) > 0, nil
+}
+
+func (s *Service) botHistoryChatIDsLocked(projectID, botID string) []string {
 	ids := make([]string, 0, len(s.workspace.Chats))
 	for id, meta := range s.workspace.Chats {
 		if meta == nil || meta.Deleted {
@@ -46,15 +106,22 @@ func (s *Service) BotHistoryRows(projectID, botID string) ([]core.BotHistoryRow,
 		}
 		ids = append(ids, id)
 	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
 	sort.Strings(ids)
+	return ids
+}
+
+func (s *Service) botHistoryRowsLocked(chatIDs []string) ([]core.BotHistoryRow, error) {
 	var rows []core.BotHistoryRow
-	for _, id := range ids {
+	for _, id := range chatIDs {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
 		chat, err := s.chatDocLocked(id)
 		if err != nil {
 			continue
+		}
+		if s.index != nil {
+			s.queueChatItemCache(id, chatItemsFromDoc(chat), chat.VV)
 		}
 		rows = append(rows, core.BotHistoryRowsFromDoc(id, chat)...)
 	}

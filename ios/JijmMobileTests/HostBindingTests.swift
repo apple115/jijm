@@ -23,16 +23,7 @@ final class HostBindingTests: XCTestCase {
     }
 
     private func addHost(_ id: String, kind: String) throws {
-        var payload = Payload()
-        payload.id = id
-        payload.name = id
-        payload.kind = kind
-        payload.lastSeenMs = 1
-        let op = Op(
-            v: 1, doc: "workspace", device: id, seq: 1,
-            hlc: HLC(ms: 1_000, counter: 0), type: "host.upsert", payload: payload
-        )
-        try docs.syncApply(docID: "workspace", ops: [op])
+        try docs.upsertHost(id: id, name: id, kind: kind, lastSeenMs: 1)
     }
 
     private func projectHost(_ id: String) throws -> String {

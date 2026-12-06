@@ -292,10 +292,6 @@ func TestLocalChatCompletionMarksUnreadEvenWhenHangingInFront(t *testing.T) {
 	if !a.chatUnread(chat.meta.ID) {
 		t.Fatal("active foreground chat was not marked unread on turn completion")
 	}
-	snap := a.Snapshot()
-	if len(snap.Chats) != 1 || !snap.Chats[0].Unread {
-		t.Fatalf("host snapshot chats = %+v, want Unread=true", snap.Chats)
-	}
 
 	// Passive hover or lone modifier press does not clear unread.
 	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerMove})
@@ -305,33 +301,10 @@ func TestLocalChatCompletionMarksUnreadEvenWhenHangingInFront(t *testing.T) {
 		t.Fatal("passive hover, lone modifier, or momentum scroll cleared unread")
 	}
 
-	// Explicit pointer press in the chat pane clears unread and updates snapshot.
+	// Explicit pointer press in the chat pane clears unread.
 	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerDown})
 	if a.chatUnread(chat.meta.ID) {
 		t.Fatal("pointer press in chat pane did not clear unread")
-	}
-	snap = a.Snapshot()
-	if len(snap.Chats) != 1 || snap.Chats[0].Unread {
-		t.Fatalf("host snapshot after read = %+v, want Unread=false", snap.Chats)
-	}
-}
-
-func TestHostMarkChatReadClearsUnreadAcrossClients(t *testing.T) {
-	settingsFile(t)
-	a, _ := workbenchFixture(t)
-	chat := a.active()
-	a.markChatUnread(chat.meta.ID)
-	if !a.chatUnread(chat.meta.ID) {
-		t.Fatal("chat was not marked unread")
-	}
-	if err := a.MarkChatRead(chat.meta.ID); err != nil {
-		t.Fatalf("MarkChatRead failed: %v", err)
-	}
-	if a.chatUnread(chat.meta.ID) {
-		t.Fatal("MarkChatRead did not clear unread")
-	}
-	if err := a.MarkChatRead("missing-chat"); err != remote.ErrUnknownChat {
-		t.Fatalf("MarkChatRead unknown = %v, want ErrUnknownChat", err)
 	}
 }
 

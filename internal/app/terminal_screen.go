@@ -45,30 +45,6 @@ type termScreen struct{ *terminal.Terminal }
 
 func (s termScreen) View(c *ui.Context) ui.Element { return terminal.View(c, s.Terminal) }
 
-func (s termScreen) NewMirror() (terminalMirror, error) {
-	m, err := s.Terminal.NewMirror()
-	if err != nil {
-		return nil, err
-	}
-	return m, nil
-}
-
-// terminalMirror abstracts *terminal.Mirror so non-UI files do not import
-// mygo/plugins/terminal directly.
-type terminalMirror interface {
-	Frame() (frame []byte, due bool)
-	Reset()
-	Close()
-}
-
-// terminalMirrorer is a terminalScreen whose terminal can be mirrored to
-// another terminal: the remote host's shell or run stream.
-// The real emulator implements it by embedding *terminal.Terminal; a fake
-// screen does not, and a host with only fakes answers attach with unsupported.
-type terminalMirrorer interface {
-	NewMirror() (terminalMirror, error)
-}
-
 // terminalOptions is the one emulator configuration this app builds: the
 // inspector's Terminal tab and the person's own terminal page share the
 // scrollback and the light/dark theme pair, so the two surfaces never draw the

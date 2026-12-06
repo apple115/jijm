@@ -121,7 +121,7 @@ func readImageFileBytes(path string) (data []byte, mime string, err error) {
 	return data, mime, nil
 }
 
-func readChatBlobBytes(svc *localDocsService, blobID string) (data []byte, missing bool, err error) {
+func readChatBlobBytes(svc localDocsAPI, blobID string) (data []byte, missing bool, err error) {
 	data, _, eof, err := svc.BlobRange(blobID, 0, remote.MaxBlobBytes)
 	switch {
 	case errors.Is(err, blobstore.ErrNotFound):

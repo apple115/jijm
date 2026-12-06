@@ -129,6 +129,10 @@ type ServerHello struct {
 	HostAPI       int    `json:"host_api"`
 	Domains       uint32 `json:"domains"`
 	ChatRestart   *bool  `json:"chat_restart"`
+	// SyncEpoch identifies the host process. A client echoes it with a cached
+	// chat version to resume with a delta; a different epoch means the host
+	// restarted and the version numbering no longer applies.
+	SyncEpoch string `json:"sync_epoch"`
 }
 
 // Client is an authenticated connection to a remote jijm host. Call is safe

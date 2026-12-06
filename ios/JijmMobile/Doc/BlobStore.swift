@@ -1,9 +1,9 @@
 import CryptoKit
 import Foundation
 
-/// Durable, content-addressed bytes for pictures. The chat document stores
-/// only a SHA-256, so bytes and document must live in the same private
-/// directory. The cache is bounded and evicts the least recently used blob;
+/// Durable, content-addressed bytes for pictures. The projection stores only a
+/// SHA-256 reference, so bytes and rows live in the same private directory.
+/// The cache is bounded and evicts the least recently used blob;
 /// callers pass the ids a queued message still needs as `keeping` so an
 /// unsent attachment is never evicted before the host has it.
 final class BlobStore: @unchecked Sendable {

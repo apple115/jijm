@@ -298,15 +298,15 @@ func TestInterruptRunShowsOutcome(t *testing.T) {
 	runWorkerPost(t, posted) // reconcile
 }
 
-// TestSendRunKeysForwardsShortcutToLiveRun covers the phone's shortcut
+// TestPressRunKeysForwardsShortcutToLiveRun covers the run card's shortcut
 // buttons: the live run's worker receives exactly the named keys.
-func TestSendRunKeysForwardsShortcutToLiveRun(t *testing.T) {
+func TestPressRunKeysForwardsShortcutToLiveRun(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, fake, posted := workerTestApp(t, term)
 	runID := term.Labels["jijm.run"]
 
-	if err := a.SendRunKeys(runID, []string{"esc", "ctrl+c"}); err != nil {
-		t.Fatalf("SendRunKeys: %v", err)
+	if err := a.pressRunKeys(a.runs[0], "esc", "ctrl+c"); err != nil {
+		t.Fatalf("pressRunKeys: %v", err)
 	}
 	runWorkerPost(t, posted) // the keys' outcome
 
@@ -322,19 +322,16 @@ func TestSendRunKeysForwardsShortcutToLiveRun(t *testing.T) {
 	runWorkerPost(t, posted) // reconcile
 }
 
-// TestSendRunKeysRejectsNonLiveAndUnknownRun covers runs the phone can no
-// longer type into: hc must not be called.
-func TestSendRunKeysRejectsNonLiveAndUnknownRun(t *testing.T) {
+// TestPressRunKeysRejectsNonLiveRun covers runs that can no longer be typed
+// into: hc must not be called.
+func TestPressRunKeysRejectsNonLiveRun(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	term.State = "finished"
 	term.Status = nil
 	a, fake, _ := workerTestApp(t, term)
 
-	if err := a.SendRunKeys(term.Labels["jijm.run"], []string{"enter"}); !errors.Is(err, remote.ErrUnknownRun) {
+	if err := a.pressRunKeys(a.runs[0], "enter"); !errors.Is(err, remote.ErrUnknownRun) {
 		t.Fatalf("finished run error = %v, want remote.ErrUnknownRun", err)
-	}
-	if err := a.SendRunKeys("missing", []string{"enter"}); !errors.Is(err, remote.ErrUnknownRun) {
-		t.Fatalf("unknown run error = %v, want remote.ErrUnknownRun", err)
 	}
 	fake.mu.Lock()
 	calls := len(fake.keysCalls)

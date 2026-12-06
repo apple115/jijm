@@ -143,12 +143,26 @@ type Service struct {
 	chatPrunedHook func(chatID string)
 	// BlobStoredHook is the App's picture-arrival trigger. It runs without
 	// the service lock after PutBlob stores bytes the store did not hold.
-	BlobStoredHook func(blobID string)
-	writeErrHook   func(error)
-	writer         *OpWriter
-	index          *ChatIndex
-	wsView         *WorkspaceView
-	closed         bool
+	BlobStoredHook     func(blobID string)
+	writeErrHook       func(error)
+	writer             *OpWriter
+	index              *ChatIndex
+	wsView             *WorkspaceView
+	chatItemCache      func(chatID string, items []core.ChatItem, vv doc.VV, gen uint64) error
+	chatItemsCommitted func()
+	cacheJobs          chan chatItemsCacheJob
+	cacheStop          chan struct{}
+	cacheDone          chan struct{}
+	cacheMu            sync.Mutex
+	closed             bool
+}
+
+type chatItemsCacheJob struct {
+	chatID string
+	items  []core.ChatItem
+	vv     doc.VV
+	gen    uint64
+	done   chan struct{}
 }
 
 // OpenService opens (creating on first use) the document directory, loads
@@ -203,9 +217,13 @@ func openService(dir string, replica bool) (*Service, error) {
 	s.writer.SetFlushedHandler(s.handleFlushedChats)
 	if err := s.load(); err != nil {
 		_ = s.writer.Close(context.Background())
+		if s.index != nil {
+			_ = s.index.Close()
+		}
 		_ = lock.Close()
 		return nil, err
 	}
+	s.startChatItemCache()
 	if !s.replica {
 		_, _ = s.RepairLostBotNames()
 		if _, err := s.RepairClientHostBindings(); err != nil {
@@ -214,6 +232,154 @@ func openService(dir string, replica bool) (*Service, error) {
 	}
 	_ = s.Flush(context.Background())
 	return s, nil
+}
+
+func (s *Service) startChatItemCache() {
+	if s.index == nil {
+		return
+	}
+	s.chatItemCache = s.storeChatItemCache
+	s.cacheJobs = make(chan chatItemsCacheJob, 64)
+	s.cacheStop = make(chan struct{})
+	s.cacheDone = make(chan struct{})
+	go s.chatItemCacheLoop()
+}
+
+func (s *Service) chatItemCacheLoop() {
+	defer close(s.cacheDone)
+	stop, jobs := s.cacheStop, s.cacheJobs
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		select {
+		case <-stop:
+			return
+		case job, ok := <-jobs:
+			if !ok {
+				return
+			}
+			if job.done == nil {
+				s.mu.Lock()
+				store := s.chatItemCache
+				s.mu.Unlock()
+				if store != nil {
+					_ = store(job.chatID, job.items, job.vv, job.gen)
+				}
+			}
+			if job.done != nil {
+				close(job.done)
+			}
+		}
+	}
+}
+
+func (s *Service) storeChatItemCache(chatID string, items []core.ChatItem, vv doc.VV, gen uint64) error {
+	if s.index.ChatItemsGeneration(chatID) != gen {
+		return nil
+	}
+	err := s.index.StoreChatItems(chatID, items, vv)
+	s.mu.Lock()
+	committed := s.chatItemsCommitted
+	s.mu.Unlock()
+	if committed != nil {
+		committed()
+	}
+	if s.index.ChatItemsGeneration(chatID) != gen {
+		_ = s.index.clearChatItems(chatID)
+	}
+	return err
+}
+
+func (s *Service) queueChatItemCache(chatID string, items []core.ChatItem, vv doc.VV) {
+	if s.cacheJobs == nil || s.closed || chatID == "" || len(items) == 0 {
+		return
+	}
+	s.cacheMu.Lock()
+	select {
+	case s.cacheJobs <- chatItemsCacheJob{chatID: chatID, items: cloneChatItems(items), vv: cloneSyncVV(vv), gen: s.index.ChatItemsGeneration(chatID)}:
+	default:
+	}
+	s.cacheMu.Unlock()
+}
+
+func cloneChatItems(items []core.ChatItem) []core.ChatItem {
+	out := make([]core.ChatItem, len(items))
+	copy(out, items)
+	for i := range out {
+		if len(out[i].Images) > 0 {
+			out[i].Images = append([]core.ChatImage(nil), out[i].Images...)
+			for j := range out[i].Images {
+				out[i].Images[j].Data = append([]byte(nil), out[i].Images[j].Data...)
+			}
+		}
+		if len(out[i].Files) > 0 {
+			out[i].Files = append([]core.ChatFileRef(nil), out[i].Files...)
+		}
+		if len(out[i].ToolInput) > 0 {
+			out[i].ToolInput = append(json.RawMessage(nil), out[i].ToolInput...)
+		}
+		if len(out[i].Questions) > 0 {
+			questions := make([]core.ChatQuestion, len(out[i].Questions))
+			copy(questions, out[i].Questions)
+			for j := range questions {
+				if len(questions[j].Options) > 0 {
+					questions[j].Options = append([]core.ChatQuestionOption(nil), questions[j].Options...)
+				}
+			}
+			out[i].Questions = questions
+		}
+		if draft := &out[i].QuestionDraft; len(draft.Selected) > 0 || len(draft.Other) > 0 {
+			selected := make([][]string, len(draft.Selected))
+			for j := range draft.Selected {
+				selected[j] = append([]string(nil), draft.Selected[j]...)
+			}
+			draft.Selected = selected
+			draft.Other = append([]string(nil), draft.Other...)
+		}
+		if len(out[i].QuestionAnswers) > 0 {
+			answers := make(map[string]string, len(out[i].QuestionAnswers))
+			for key, value := range out[i].QuestionAnswers {
+				answers[key] = value
+			}
+			out[i].QuestionAnswers = answers
+		}
+	}
+	return out
+}
+
+func (s *Service) flushChatItemCache() {
+	s.mu.Lock()
+	jobs, done := s.cacheJobs, s.cacheDone
+	closed := s.closed
+	s.mu.Unlock()
+	if jobs == nil || closed {
+		return
+	}
+	ticket := make(chan struct{})
+	select {
+	case jobs <- chatItemsCacheJob{done: ticket}:
+		select {
+		case <-ticket:
+		case <-done:
+		}
+	case <-done:
+	}
+}
+
+func (s *Service) stopChatItemCache() {
+	s.mu.Lock()
+	jobs, stop, done := s.cacheJobs, s.cacheStop, s.cacheDone
+	s.mu.Unlock()
+	if jobs == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	close(stop)
+	s.cacheMu.Unlock()
+	<-done
 }
 
 // lockLocalDocs takes an exclusive advisory lock for the process lifetime.
@@ -279,6 +445,9 @@ func (s *Service) load() error {
 			// remove. An orphan without a workspace row is kept: it may be a
 			// chat written just before a crash and still waiting for its
 			// metadata row.
+			if s.index != nil {
+				s.index.Delete(id)
+			}
 			_ = s.store.DeleteChat(id)
 		}
 	}
@@ -439,6 +608,7 @@ func (s *Service) Close() error {
 			firstErr = err
 		}
 	}
+	s.stopChatItemCache()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -463,6 +633,7 @@ func (s *Service) Close() error {
 	}
 	if s.index != nil {
 		_ = s.index.Save()
+		_ = s.index.Close()
 	}
 	if s.lock != nil {
 		_ = s.lock.Close()
@@ -765,6 +936,9 @@ func (s *Service) ImportChatOps(chatID string, ops []doc.Op) error {
 		s.noteChatOpLocked(chatID, op)
 	}
 	if len(applied) > 0 {
+		if s.index != nil {
+			_ = s.index.InvalidateChatItems(chatID)
+		}
 		s.writer.AppendChatOps(chatID, applied, true)
 	}
 	s.maybeCompactChatLocked(chatID)

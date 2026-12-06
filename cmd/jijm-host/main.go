@@ -4,6 +4,7 @@
 //	jijm-host run        the same, explicitly
 //	jijm-host pair       enable mobile access, print one pairing URI and a QR
 //	jijm-host status     print the listener and paired devices
+//	jijm-host doctor     report dependencies, docs lock and chat index
 //	jijm-host permissions request
 //	                     ask macOS for Screen Recording permission
 //	jijm-host update     replace the installed binary with the published release
@@ -34,6 +35,7 @@ Usage:
   jijm-host [run] [--settings PATH] [--mobile PATH]
   jijm-host pair [--name NAME] [--settings PATH] [--mobile PATH]
   jijm-host status [--settings PATH] [--mobile PATH]
+  jijm-host doctor [--settings PATH] [--mobile PATH]
   jijm-host workflow submit [--settings PATH] PLAN.json
   jijm-host workflow status [--settings PATH] ID
   jijm-host update [--check]
@@ -44,6 +46,8 @@ Commands:
   pair     enable mobile access, pair one device, print its jijm:// URI and
            a scannable QR (stderr)
   status   print enabled, port, listening and the paired devices
+  doctor   report settings/docs, the docs lock, hc/claude/git/gh/python3,
+           the SQLite chat index and the relay switch
   permissions status
            print Screen Recording and input control permission state
   permissions request
@@ -97,6 +101,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return pairCommand(rest, stdout, stderr)
 	case "status":
 		return statusCommand(rest, stdout, stderr)
+	case "doctor":
+		return doctorCommand(rest, stdout, stderr)
 	case "permissions":
 		return permissionsCommand(rest, stdout, stderr)
 	case "bark":

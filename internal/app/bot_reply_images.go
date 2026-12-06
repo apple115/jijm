@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"jijm/internal/claude"
+	"jijm/internal/core/bottools"
 )
 
 func botReplyImageTextForMessage(m claude.Message) string {
@@ -26,7 +27,7 @@ func botReplyImageTextForMessage(m claude.Message) string {
 func botReplyImageText(raw []string) string {
 	paths, err := normalizeBotImagePaths(raw)
 	if err != nil {
-		reason := strings.TrimPrefix(err.Error(), ErrBotToolPolicy.Error()+": ")
+		reason := strings.TrimPrefix(err.Error(), bottools.ErrPolicy.Error()+": ")
 		return "\n\n（图片未能附加：" + reason + "）"
 	}
 	var out strings.Builder

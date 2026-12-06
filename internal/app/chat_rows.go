@@ -116,9 +116,6 @@ type chatRowsMemo struct {
 // old row.
 func (c *chatState) touchItems() {
 	c.itemsRev++
-	if c.touch != nil {
-		c.touch()
-	}
 }
 
 // rowsAndKeys returns this chat's rows and list keys, rebuilding them only

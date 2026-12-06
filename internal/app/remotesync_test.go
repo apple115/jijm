@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -10,11 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"jijm/internal/doc"
+	"jijm/internal/localstore"
 	"jijm/internal/localsync"
 	"jijm/internal/remote"
 )
@@ -65,6 +64,8 @@ type remoteHostTestBackend struct {
 	engineSets   []string
 	approvalErr  error
 	questionErr  error
+	sent         []string
+	newChats     []string
 	// syncErr makes every Sync call fail with err. It fails the session while
 	// leaving the transport and the connection healthy, so a test can tell a
 	// session error from a transport error.
@@ -147,6 +148,39 @@ func (b *remoteHostTestBackend) Chat(chatID string) (remote.ChatSnapshot, error)
 		<-gate
 	}
 	return snapshot, nil
+}
+
+func (b *remoteHostTestBackend) Send(chatID, text, itemID string, images []remote.ChatImageUpload) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sent = append(b.sent, text)
+	snapshot := b.chatSnapshot
+	snapshot.Version++
+	id := fmt.Sprintf("%016x", len(b.sent))
+	snapshot.Items = append(snapshot.Items, remote.ChatItem{
+		ID: id, Kind: "user", Text: text, HasImages: len(images) > 0,
+	})
+	b.chatSnapshot = snapshot
+	return nil
+}
+
+func (b *remoteHostTestBackend) NewChat(projectID string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.newChats = append(b.newChats, projectID)
+	return "abcdef31", nil
+}
+
+func (b *remoteHostTestBackend) sentTexts() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.sent...)
+}
+
+func (b *remoteHostTestBackend) newChatProjects() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.newChats...)
 }
 
 func (b *remoteHostTestBackend) ChatSettings(chatID string) (remote.ChatSettings, error) {
@@ -343,7 +377,7 @@ func (b *remoteHostTestBackend) Sync(deviceID string, messages []localsync.Messa
 	engine := b.engines[deviceID]
 	if engine == nil {
 		// The host role serves only the chats bound to it, like App.Sync.
-		engine = localsync.New(newLocalSyncStore(b.svc, true), b.svc.WorkspaceID(), b.svc.DeviceID())
+		engine = localsync.New(localstore.NewSyncStore(b.svc, true), b.svc.WorkspaceID(), b.svc.DeviceID())
 		b.engines[deviceID] = engine
 	}
 	var out []localsync.Message
@@ -471,103 +505,6 @@ func waitForRemoteHost(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// TestRemoteSyncConvergesWorkspaceAndChat is the client session's end-to-end
-// contract: a desktop client dials a real remote.Server over QUIC, syncs the
-// workspace and one chat in both directions, and reports connected state.
-func TestRemoteSyncConvergesWorkspaceAndChat(t *testing.T) {
-	hostSvc := mustOpenLocalDocs(t, t.TempDir())
-	const projectID = "1a2b3c4d"
-	const chatID = "9f8e7d6c"
-	writeLocalProjects(t, hostSvc, []Project{{
-		ID: projectID, Name: "jijm", Path: "/tmp/jijm", Created: 1762764000,
-	}})
-	writeLocalChats(t, hostSvc, []Chat{{
-		ID: chatID, Title: "shared", ProjectID: projectID,
-		Created: 1762764001, Updated: 1762764001000,
-	}})
-	appendChatText(t, hostSvc, chatID, "1111111111111111", ChatAssistant, "host reply")
-
-	clientSvc := mustOpenLocalDocs(t, t.TempDir())
-	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
-	// The client names the chat offline and queues a message. Its workspace
-	// has no project row; the sync must bring the host's. The chat already
-	// belongs to the host, so the offline row carries that binding: host_id
-	// is last-writer-wins, and an unbound local row would win the rebind and
-	// take the document out of the host's sync scope.
-	writeLocalChats(t, clientSvc, []Chat{{
-		ID: chatID, Title: "renamed on client", ProjectID: projectID,
-		HostID:  hostSvc.DeviceID(),
-		Created: 1762764001, Updated: 1762764002000,
-	}})
-	appendChatText(t, clientSvc, chatID, "2222222222222222", ChatUser, "offline ping")
-
-	device, err := remote.NewDevice("Mac client")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv, backend, certPEM := startRemoteHostTestServer(t, hostSvc, device)
-	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
-
-	notices := &noticeCollector{}
-	mgr := newRemoteHostTestManager(t, clientSvc, notices, remoteHostManagerConfig{})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := mgr.start(ctx); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(mgr.stop)
-	if _, err := mgr.addHost(uri); err != nil {
-		t.Fatalf("addHost: %v", err)
-	}
-
-	waitForRemoteHost(t, "both documents to converge", func() bool {
-		return chatHasText(t, hostSvc, chatID, "offline ping") &&
-			chatHasText(t, clientSvc, chatID, "host reply") &&
-			len(clientSvc.ProjectList()) == 1
-	})
-
-	// Workspace rows converged. The client's later rename wins the LWW field.
-	for _, svc := range []*localDocsService{hostSvc, clientSvc} {
-		chats := svc.ChatList()
-		if len(chats) != 1 || chats[0].Title != "renamed on client" || chats[0].ProjectID != projectID {
-			t.Fatalf("chats on %s = %+v, want the converged rename", svc.DeviceID(), chats)
-		}
-		projects := normalizedSyncProjects(svc.ProjectList())
-		if len(projects) != 1 || projects[0].Name != "jijm" {
-			t.Fatalf("projects on %s = %+v", svc.DeviceID(), projects)
-		}
-	}
-	for _, svc := range []*localDocsService{hostSvc, clientSvc} {
-		want := map[string]int{"host reply": 1, "offline ping": 1}
-		if got := chatTextCounts(t, svc, chatID); len(got) != len(want) {
-			t.Fatalf("chat texts on %s = %v, want %v", svc.DeviceID(), got, want)
-		}
-	}
-
-	if backend.syncCalls() == 0 {
-		t.Fatal("the host never received a sync call")
-	}
-	waitForRemoteHost(t, "the first session to finish", func() bool {
-		return !mgr.states()[0].LastSync.IsZero()
-	})
-	state := mgr.states()[0]
-	if !state.Connected {
-		t.Fatalf("host state = %+v, want connected", state)
-	}
-	if state.LastError != "" {
-		t.Fatalf("host last error = %q, want none", state.LastError)
-	}
-	if state.LastSync.IsZero() || state.LastSeen.IsZero() {
-		t.Fatalf("host state = %+v, want sync and seen times", state)
-	}
-	if state.DocsExchanged < 2 {
-		t.Fatalf("docs exchanged = %d, want the workspace and the chat", state.DocsExchanged)
-	}
-	if got := notices.snapshot(); len(got) != 0 {
-		t.Fatalf("unexpected notices: %v", got)
-	}
-}
-
 // chatHasText reports whether one chat's materialized rows contain text.
 func chatHasText(t *testing.T, svc *localDocsService, chatID, text string) bool {
 	t.Helper()
@@ -581,327 +518,6 @@ func chatHasText(t *testing.T, svc *localDocsService, chatID, text string) bool 
 		}
 	}
 	return false
-}
-
-// TestRemoteSyncWorkspaceMismatchNoticesOnce covers both mismatch shapes: a
-// non-empty local workspace that differs from the pairing (an empty one adopts
-// the host instead), and a host that answers workspace_mismatch. Neither syncs,
-// and the person sees one notice.
-func TestRemoteSyncWorkspaceMismatchNoticesOnce(t *testing.T) {
-	t.Run("local workspace differs", func(t *testing.T) {
-		hostSvc := mustOpenLocalDocs(t, t.TempDir())
-		appendChatText(t, hostSvc, "9f8e7d6c", "1111111111111111", ChatAssistant, "host only")
-		writeLocalChats(t, hostSvc, []Chat{{ID: "9f8e7d6c", Title: "host chat"}})
-
-		clientSvc := mustOpenLocalDocs(t, t.TempDir()) // its own workspace
-		writeLocalChats(t, clientSvc, []Chat{{ID: "7e7e7e7e", Title: "client chat"}})
-		device, err := remote.NewDevice("Mac client")
-		if err != nil {
-			t.Fatal(err)
-		}
-		srv, backend, certPEM := startRemoteHostTestServer(t, hostSvc, device)
-		uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
-
-		notices := &noticeCollector{}
-		mgr := newRemoteHostTestManager(t, clientSvc, notices, remoteHostManagerConfig{})
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		if err := mgr.start(ctx); err != nil {
-			t.Fatalf("start: %v", err)
-		}
-		t.Cleanup(mgr.stop)
-		if _, err := mgr.addHost(uri); err != nil {
-			t.Fatalf("addHost: %v", err)
-		}
-
-		waitForRemoteHost(t, "the mismatch notice", func() bool {
-			return len(notices.snapshot()) > 0
-		})
-		// Several reconcile periods must not repeat the notice or dial.
-		time.Sleep(300 * time.Millisecond)
-		if got := notices.snapshot(); len(got) != 1 {
-			t.Fatalf("notices = %v, want exactly one", got)
-		}
-		if got := backend.syncCalls(); got != 0 {
-			t.Fatalf("host got %d sync calls, want none", got)
-		}
-		if got := chatTextCounts(t, hostSvc, "9f8e7d6c"); len(got) != 1 {
-			t.Fatalf("host chat gained rows: %v", got)
-		}
-		if got := clientSvc.ChatList(); len(got) != 1 || got[0].ID != "7e7e7e7e" {
-			t.Fatalf("client workspace chats = %+v, want only its own", got)
-		}
-		if state := mgr.states()[0]; state.Connected {
-			t.Fatalf("mismatched host reports connected: %+v", state)
-		}
-	})
-
-	t.Run("host answers workspace_mismatch", func(t *testing.T) {
-		hostSvc := mustOpenLocalDocs(t, t.TempDir())
-		appendChatText(t, hostSvc, "9f8e7d6c", "1111111111111111", ChatAssistant, "host only")
-		writeLocalChats(t, hostSvc, []Chat{{ID: "9f8e7d6c", Title: "host chat"}})
-
-		clientSvc := mustOpenLocalDocs(t, t.TempDir()) // its own workspace
-		appendChatText(t, clientSvc, "9f8e7d6c", "2222222222222222", ChatUser, "client only")
-		writeLocalChats(t, clientSvc, []Chat{{ID: "9f8e7d6c", Title: "client chat"}})
-
-		device, err := remote.NewDevice("Mac client")
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The record claims the client's workspace, but the host belongs to
-		// another one: the local pre-check passes and the server itself must
-		// answer workspace_mismatch.
-		srv, _, certPEM := startRemoteHostTestServer(t, hostSvc, device)
-		uri := remoteHostURIParts(t, srv, certPEM, clientSvc.WorkspaceID(), hostSvc.DeviceID(), device)
-
-		notices := &noticeCollector{}
-		mgr := newRemoteHostTestManager(t, clientSvc, notices, remoteHostManagerConfig{
-			InitialBackoff: 10 * time.Millisecond,
-			MaxBackoff:     30 * time.Millisecond,
-			ReconcileEvery: 50 * time.Millisecond,
-			TriggerDelay:   5 * time.Millisecond,
-		})
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		if err := mgr.start(ctx); err != nil {
-			t.Fatalf("start: %v", err)
-		}
-		t.Cleanup(mgr.stop)
-		if _, err := mgr.addHost(uri); err != nil {
-			t.Fatalf("addHost: %v", err)
-		}
-
-		waitForRemoteHost(t, "the host's mismatch notice", func() bool {
-			return len(notices.snapshot()) > 0
-		})
-		time.Sleep(300 * time.Millisecond)
-		if got := notices.snapshot(); len(got) != 1 {
-			t.Fatalf("notices = %v, want exactly one", got)
-		}
-		// No document moved in either direction.
-		if got := chatTextCounts(t, clientSvc, "9f8e7d6c"); len(got) != 1 {
-			t.Fatalf("client chat gained rows: %v", got)
-		}
-		if got := chatTextCounts(t, hostSvc, "9f8e7d6c"); len(got) != 1 {
-			t.Fatalf("host chat gained rows: %v", got)
-		}
-	})
-}
-
-// TestRemoteSyncRetriesDialWithBackoff holds the host offline for two dial
-// attempts, then brings it up; the worker must retry with growing delays and
-// connect without another trigger.
-func TestRemoteSyncRetriesDialWithBackoff(t *testing.T) {
-	hostSvc := mustOpenLocalDocs(t, t.TempDir())
-	clientSvc := mustOpenLocalDocs(t, t.TempDir())
-	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
-	const projectID = "1a2b3c4d"
-	writeLocalProjects(t, hostSvc, []Project{{ID: projectID, Name: "remote", Path: "/remote", Created: 1762764000}})
-
-	device, err := remote.NewDevice("Mac client")
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM, keyPEM, err := remote.GenerateCertificate()
-	if err != nil {
-		t.Fatalf("GenerateCertificate: %v", err)
-	}
-	fingerprint, err := remote.CertificateFingerprint(certPEM)
-	if err != nil {
-		t.Fatalf("CertificateFingerprint: %v", err)
-	}
-	// Reserve a loopback port, then release it so nothing answers until the
-	// server is started on it.
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := pc.LocalAddr().(*net.UDPAddr).Port
-	_ = pc.Close()
-
-	srv := remote.New(remote.Config{
-		Addr:        net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
-		Port:        port,
-		CertPEM:     certPEM,
-		KeyPEM:      keyPEM,
-		Devices:     []remote.Device{device},
-		WorkspaceID: hostSvc.WorkspaceID(),
-		HostID:      hostSvc.DeviceID(),
-		HostKind:    "macos",
-	}, newRemoteHostTestBackend(hostSvc), func(fn func()) { fn() })
-	var started atomic.Bool
-	t.Cleanup(func() {
-		if started.Load() {
-			srv.Stop()
-		}
-	})
-
-	var dialMu sync.Mutex
-	var attempts []time.Time
-	dial := func(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
-		dialMu.Lock()
-		attempts = append(attempts, time.Now())
-		n := len(attempts)
-		dialMu.Unlock()
-		if n == 3 {
-			// The host comes up between the second failure and this attempt.
-			if err := srv.Start(); err != nil {
-				return nil, err
-			}
-			started.Store(true)
-		}
-		return remote.Dial(ctx, cfg)
-	}
-
-	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
-	if err := reg.load(); err != nil {
-		t.Fatalf("registry load: %v", err)
-	}
-	rec := testRemoteHostRecord("0123456789abcdef", "slow host")
-	rec.Kind = "macos"
-	rec.WorkspaceID = hostSvc.WorkspaceID()
-	rec.DeviceID = device.ID
-	rec.CertFingerprint = fingerprint
-	rec.PSK = base64.RawURLEncoding.EncodeToString(device.PSK)
-	rec.Addrs = []string{net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
-	if err := reg.upsert(rec); err != nil {
-		t.Fatalf("upsert: %v", err)
-	}
-
-	notices := &noticeCollector{}
-	mgr := newRemoteHostManager(reg, clientSvc, remoteHostManagerConfig{
-		Dial:           dial,
-		InitialBackoff: 40 * time.Millisecond,
-		MaxBackoff:     80 * time.Millisecond,
-		ReconcileEvery: time.Second,
-		TriggerDelay:   5 * time.Millisecond,
-		DialTimeout:    100 * time.Millisecond,
-		Notice:         notices.add,
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := mgr.start(ctx); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(mgr.stop)
-
-	deadline := time.Now().Add(10 * time.Second)
-	for len(clientSvc.ProjectList()) != 1 {
-		if time.Now().After(deadline) {
-			dialMu.Lock()
-			n := len(attempts)
-			dialMu.Unlock()
-			t.Fatalf("client did not pull the project; attempts=%d state=%+v", n, mgr.states()[0])
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	// The project arrives mid-session; wait for the session itself so the
-	// state assertions below see the completed counts, not a snapshot taken
-	// while the first sync is still applying documents.
-	waitForRemoteHost(t, "the host to report a completed session", func() bool {
-		return !mgr.states()[0].LastSync.IsZero()
-	})
-	if state := mgr.states()[0]; !state.Connected {
-		t.Fatalf("state = %+v, want connected after the successful session", state)
-	}
-
-	dialMu.Lock()
-	got := append([]time.Time(nil), attempts...)
-	dialMu.Unlock()
-	if len(got) < 3 {
-		t.Fatalf("dial attempts = %d, want at least 3", len(got))
-	}
-	if gap := got[1].Sub(got[0]); gap < 25*time.Millisecond {
-		t.Fatalf("first retry after %v, want about the 40ms initial backoff", gap)
-	}
-	if gap := got[2].Sub(got[1]); gap < 50*time.Millisecond {
-		t.Fatalf("second retry after %v, want about the 80ms doubled backoff", gap)
-	}
-	if state := mgr.states()[0]; state.LastError != "" {
-		t.Fatalf("state = %+v, want the error cleared after connecting", state)
-	} else if state.DocsExchanged < 1 || state.LastSync.IsZero() {
-		t.Fatalf("state = %+v, want a completed session", state)
-	}
-	if got := notices.snapshot(); len(got) != 0 {
-		t.Fatalf("unexpected notices: %v", got)
-	}
-}
-
-// TestRemoteSyncChunksLargeMessages covers the outbound half of the chunk
-// rule: a push too large for one encrypted frame leaves as sync.chunk frames
-// and reassembles into the same message.
-func TestRemoteSyncChunksLargeMessages(t *testing.T) {
-	big := strings.Repeat("x", localsync.MaxChunkSize)
-	op, err := doc.NewOp("chat-9f8e7d6c", "device", 1, doc.HLC{MS: 1}, "item.text", map[string]any{
-		"id": "1111111111111111", "device": "device", "seq": 1, "text": big,
-	})
-	if err != nil {
-		t.Fatalf("NewOp: %v", err)
-	}
-	msg, err := localsync.NewMessage(localsync.TypePush, localsync.Push{
-		Doc: "chat-9f8e7d6c", Ops: []doc.Op{op},
-	})
-	if err != nil {
-		t.Fatalf("NewMessage: %v", err)
-	}
-	chunked, err := chunkRemoteSyncMessages([]localsync.Message{msg})
-	if err != nil {
-		t.Fatalf("chunkRemoteSyncMessages: %v", err)
-	}
-	if len(chunked) < 2 {
-		t.Fatalf("large push produced %d frames, want chunks", len(chunked))
-	}
-	var reassembler localsync.Reassembler
-	var payload []byte
-	for i, frame := range chunked {
-		if frame.Type != localsync.TypeChunk {
-			t.Fatalf("frame %d type = %s, want sync.chunk", i, frame.Type)
-		}
-		var chunk localsync.Chunk
-		if err := frame.Decode(&chunk); err != nil {
-			t.Fatalf("decode chunk %d: %v", i, err)
-		}
-		next, complete, err := reassembler.Add(chunk)
-		if err != nil {
-			t.Fatalf("reassemble chunk %d: %v", i, err)
-		}
-		if complete {
-			payload = next
-		}
-	}
-	if payload == nil {
-		t.Fatal("chunks did not reassemble")
-	}
-	var got localsync.Message
-	if err := json.Unmarshal(payload, &got); err != nil {
-		t.Fatalf("decode reassembled message: %v", err)
-	}
-	if got.Type != localsync.TypePush {
-		t.Fatalf("reassembled type = %s, want sync.push", got.Type)
-	}
-	var push localsync.Push
-	if err := got.Decode(&push); err != nil {
-		t.Fatalf("decode push: %v", err)
-	}
-	if push.Doc != "chat-9f8e7d6c" || len(push.Ops) != 1 {
-		t.Fatalf("reassembled push = %+v", push)
-	}
-
-	// A small message is sent as itself.
-	small, err := localsync.NewMessage(localsync.TypeHello, localsync.Hello{
-		Schema: doc.Schema, WorkspaceID: "8f3a1c2d4e5f6071", DeviceID: "dev",
-	})
-	if err != nil {
-		t.Fatalf("NewMessage small: %v", err)
-	}
-	out, err := chunkRemoteSyncMessages([]localsync.Message{small})
-	if err != nil {
-		t.Fatalf("chunk small: %v", err)
-	}
-	if len(out) != 1 || out[0].Type != localsync.TypeHello {
-		t.Fatalf("small message became %v", out)
-	}
 }
 
 // TestRemoteSyncBackoffSchedule pins the doubling and the 30s ceiling.
@@ -938,60 +554,6 @@ func seedChatBoundToHost(t *testing.T, svc *localDocsService, device, hostID, pr
 	}
 	if err := svc.SyncApply(syncWorkspaceDoc, ops); err != nil {
 		t.Fatalf("seed chat %s bound to %s: %v", chatID, hostID, err)
-	}
-}
-
-// TestClientSyncStoreAnnouncesOnlyBoundChats is the client-side scope contract
-// (spec 5, 8.4): a store syncing one host announces the workspace and only the
-// live chats whose workspace row binds them to that host. Local chats (the
-// local device id, or an empty legacy row) and chats bound to another host
-// stay off the connection.
-func TestClientSyncStoreAnnouncesOnlyBoundChats(t *testing.T) {
-	svc := mustOpenLocalDocs(t, t.TempDir())
-	const (
-		targetHost = "1111111111111111"
-		otherHost  = "2222222222222222"
-	)
-	// A row written locally carries the local device id as its host.
-	writeLocalChats(t, svc, []Chat{{ID: "7d6c5b4a", Title: "local"}})
-	seedChatBoundToHost(t, svc, "aaaaaaaaaaaaaaaa", targetHost, "1a2b3c4d", "9f8e7d6c")
-	seedChatBoundToHost(t, svc, "bbbbbbbbbbbbbbbb", otherHost, "2b3c4d5e", "8e7d6c5b")
-	// A legacy row with no host field at all is local too.
-	if err := svc.SyncApply(syncWorkspaceDoc, []doc.Op{
-		mustWorkspaceOpForTest(t, "cccccccccccccccc", 1, "chat.upsert", map[string]any{
-			"id": "6c5b4a3f", "title": "legacy unbound",
-			"created_at": int64(1762764002000), "updated_at": int64(1762764002000),
-		}),
-	}); err != nil {
-		t.Fatalf("seed unbound chat: %v", err)
-	}
-
-	store := newClientSyncStore(svc, nil, targetHost)
-	docs, err := store.Docs()
-	if err != nil {
-		t.Fatalf("Docs: %v", err)
-	}
-	if got, want := strings.Join(docs, ","), syncWorkspaceDoc+",chat-9f8e7d6c"; got != want {
-		t.Fatalf("docs = %v, want [%s]", docs, want)
-	}
-}
-
-// TestClientSyncStoreKeepsBoundChatAfterWorkspaceSync covers the return path:
-// when the bound chat row itself arrived from the remote host, the client
-// still announces it, so the document syncs back instead of being dropped as
-// foreign.
-func TestClientSyncStoreKeepsBoundChatAfterWorkspaceSync(t *testing.T) {
-	svc := mustOpenLocalDocs(t, t.TempDir())
-	const targetHost = "1111111111111111"
-	seedChatBoundToHost(t, svc, "aaaaaaaaaaaaaaaa", targetHost, "1a2b3c4d", "9f8e7d6c")
-
-	store := newClientSyncStore(svc, nil, targetHost)
-	docs, err := store.Docs()
-	if err != nil {
-		t.Fatalf("Docs: %v", err)
-	}
-	if got, want := strings.Join(docs, ","), syncWorkspaceDoc+",chat-9f8e7d6c"; got != want {
-		t.Fatalf("docs = %v, want [%s]", docs, want)
 	}
 }
 
@@ -1132,191 +694,4 @@ func pagedSyncMessage(t *testing.T, size int, tag string) localsync.Message {
 		t.Fatalf("marshal %s message: %v", tag, err)
 	}
 	return localsync.Message{Type: localsync.TypeOps, Payload: raw}
-}
-
-// TestRemoteSyncSessionReassemblesPagedReply covers the client half of reply
-// paging: the host pages two 600 KiB messages, and the session drains every
-// page so the caller sees the whole logical reply.
-func TestRemoteSyncSessionReassemblesPagedReply(t *testing.T) {
-	first := pagedSyncMessage(t, 600<<10, "first")
-	second := pagedSyncMessage(t, 600<<10, "second")
-	backend := &fixedReplySyncBackend{reply: []localsync.Message{first, second}}
-	srv, certPEM, device := startRemoteSyncTestServer(t, backend)
-	client := dialRemoteTestClient(t, srv, certPEM, device, 3*time.Second)
-	session := &remoteSyncSession{client: client}
-
-	request, err := localsync.NewMessage(localsync.TypePull, localsync.Pull{Doc: "chat-1"})
-	if err != nil {
-		t.Fatalf("build pull: %v", err)
-	}
-	replies, err := session.call(context.Background(), []localsync.Message{request})
-	if err != nil {
-		t.Fatalf("call: %v", err)
-	}
-	if len(replies) != 2 {
-		t.Fatalf("replies = %d, want both paged messages", len(replies))
-	}
-	if len(replies[0].Payload) != len(first.Payload) || len(replies[1].Payload) != len(second.Payload) {
-		t.Fatalf("reply payloads = %d/%d bytes, want %d/%d",
-			len(replies[0].Payload), len(replies[1].Payload), len(first.Payload), len(second.Payload))
-	}
-	if got := len(backend.received()); got != 1 {
-		t.Fatalf("backend batches = %d, want the one logical batch", got)
-	}
-}
-
-// TestRemoteSyncSessionPagesOversizeBatch covers the outbound half: a logical
-// message whose chunk frames together exceed one encrypted frame leaves as
-// several sync requests, reaches the backend whole, and the reply returns
-// intact.
-func TestRemoteSyncSessionPagesOversizeBatch(t *testing.T) {
-	ack, err := localsync.NewMessage(localsync.TypeAck, localsync.Ack{Doc: "chat-big"})
-	if err != nil {
-		t.Fatalf("build ack: %v", err)
-	}
-	backend := &chunkAckSyncBackend{reply: []localsync.Message{ack}}
-	srv, certPEM, device := startRemoteSyncTestServer(t, backend)
-	client := dialRemoteTestClient(t, srv, certPEM, device, 10*time.Second)
-	session := &remoteSyncSession{client: client}
-
-	big := pagedSyncMessage(t, 1200<<10, "big")
-	replies, err := session.call(context.Background(), []localsync.Message{big})
-	if err != nil {
-		t.Fatalf("call: %v", err)
-	}
-	if len(replies) != 1 || replies[0].Type != localsync.TypeAck {
-		t.Fatalf("replies = %+v, want the host's ack", replies)
-	}
-
-	batches, payload, complete := backend.result()
-	if batches < 2 {
-		t.Fatalf("backend batches = %d, want the oversize batch paged", batches)
-	}
-	if !complete {
-		t.Fatal("the backend never received the complete logical message")
-	}
-	var got localsync.Message
-	if err := json.Unmarshal(payload, &got); err != nil {
-		t.Fatalf("decode reassembled message: %v", err)
-	}
-	if got.Type != big.Type || string(got.Payload) != string(big.Payload) {
-		t.Fatalf("reassembled %s (%d bytes), want %s (%d bytes)",
-			got.Type, len(got.Payload), big.Type, len(big.Payload))
-	}
-}
-
-// TestRemoteSyncPagesThreeMiBSnapshot is the end-to-end paging contract: a
-// chat snapshot far larger than one frame round-trips through a real
-// remote.Server and remote.Client over loopback, and the client applies it.
-func TestRemoteSyncPagesThreeMiBSnapshot(t *testing.T) {
-	hostSvc := mustOpenLocalDocs(t, t.TempDir())
-	const chatID = "9f8e7d6c"
-	writeLocalChats(t, hostSvc, []Chat{{
-		ID: chatID, Title: "big", Created: 1762764001, Updated: 1762764001000,
-	}})
-	bigText := strings.Repeat("x", 3<<20)
-	appendChatText(t, hostSvc, chatID, "1111111111111111", ChatAssistant, bigText)
-
-	device, err := remote.NewDevice("Mac client")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv, _, certPEM := startRemoteHostTestServer(t, hostSvc, device)
-
-	clientSvc := mustOpenLocalDocs(t, t.TempDir())
-	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
-	client := dialRemoteTestClient(t, srv, certPEM, device, 10*time.Second)
-	store := newClientSyncStore(clientSvc, nil, hostSvc.DeviceID())
-	engine := localsync.New(store, clientSvc.WorkspaceID(), clientSvc.DeviceID())
-	session := newRemoteSyncSession(nil, client, engine, store)
-
-	docs, err := session.run(context.Background())
-	if err != nil {
-		t.Fatalf("session: %v", err)
-	}
-	if docs == 0 {
-		t.Fatal("the session processed no documents")
-	}
-	if !chatHasText(t, clientSvc, chatID, bigText) {
-		t.Fatal("the client did not apply the 3 MiB snapshot")
-	}
-}
-
-// TestRemoteSyncSessionAnnouncesOnlyBoundChats drives a real client engine's
-// hello: the announcement a remote host receives carries the workspace and the
-// chats bound to that host, never a local or another host's chat document.
-func TestRemoteSyncSessionAnnouncesOnlyBoundChats(t *testing.T) {
-	svc := mustOpenLocalDocs(t, t.TempDir())
-	const (
-		targetHost = "1111111111111111"
-		otherHost  = "2222222222222222"
-	)
-	writeLocalChats(t, svc, []Chat{{ID: "7d6c5b4a", Title: "local"}})
-	seedChatBoundToHost(t, svc, "aaaaaaaaaaaaaaaa", targetHost, "1a2b3c4d", "9f8e7d6c")
-	seedChatBoundToHost(t, svc, "bbbbbbbbbbbbbbbb", otherHost, "2b3c4d5e", "8e7d6c5b")
-
-	store := newClientSyncStore(svc, nil, targetHost)
-	engine := localsync.New(store, svc.WorkspaceID(), svc.DeviceID())
-	msg, err := engine.HelloMessage()
-	if err != nil {
-		t.Fatalf("HelloMessage: %v", err)
-	}
-	var hello localsync.Hello
-	if err := msg.Decode(&hello); err != nil {
-		t.Fatalf("decode hello: %v", err)
-	}
-	for _, want := range []string{syncWorkspaceDoc, "chat-9f8e7d6c"} {
-		if _, ok := hello.Docs[want]; !ok {
-			t.Fatalf("hello docs = %v, want %s", hello.Docs, want)
-		}
-	}
-	if len(hello.Docs) != 2 {
-		t.Fatalf("hello docs = %v, want only the workspace and the bound chat", hello.Docs)
-	}
-}
-
-// TestPairingURIUsesAdoptedWorkspaceID covers a host that joined a peer's
-// workspace after its listener cached the original id at startup: a link
-// generated now must name the adopted workspace, or the phone would be sent
-// to the wrong document set.
-func TestPairingURIUsesAdoptedWorkspaceID(t *testing.T) {
-	svc := mustOpenLocalDocs(t, t.TempDir())
-	originalID := svc.WorkspaceID()
-	const adoptedID = "fedcba9876543210"
-	if err := svc.AdoptWorkspace(adoptedID); err != nil {
-		t.Fatalf("AdoptWorkspace: %v", err)
-	}
-
-	a := New("")
-	a.localDocs = svc
-	device, err := remote.NewDevice("iPhone")
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM, keyPEM, err := remote.GenerateCertificate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := remote.New(remote.Config{
-		Port:    remote.DefaultPort,
-		CertPEM: certPEM,
-		KeyPEM:  keyPEM,
-		Devices: []remote.Device{device},
-		// What the listener cached when it started, before the adoption.
-		WorkspaceID: originalID,
-		HostID:      svc.DeviceID(),
-		HostKind:    "macos",
-	}, a, func(fn func()) { fn() })
-
-	uri, err := srv.PairingURI(device.ID, device.Name, []string{"192.168.1.10"})
-	if err != nil {
-		t.Fatalf("PairingURI: %v", err)
-	}
-	pairing, err := remote.ParsePairingURI(uri)
-	if err != nil {
-		t.Fatalf("parse pairing uri: %v", err)
-	}
-	if pairing.WorkspaceID != adoptedID {
-		t.Fatalf("link workspace = %q, want the adopted %q", pairing.WorkspaceID, adoptedID)
-	}
 }

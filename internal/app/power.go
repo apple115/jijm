@@ -95,7 +95,7 @@ func (a *App) needsSystemAwake() bool {
 	if a.hasWorkingRun.Load() {
 		return true
 	}
-	if a.mobileHost != nil && a.mobileListening() {
+	if a.mobileListening() {
 		return true
 	}
 	for _, c := range a.chats {
@@ -133,7 +133,6 @@ func (a *App) handlePowerResume() {
 		return
 	}
 	a.workflows.Wake()
-	a.mobileWakePublish()
 	a.syncPowerAwake()
 	ctx := a.runCtx
 	a.runAsync(func() {

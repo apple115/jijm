@@ -24,7 +24,6 @@ type chatState struct {
 	// changes nothing reuses the previous rows (chat_rows.go).
 	itemsRev     int
 	rowsMemo     chatRowsMemo
-	touch        func()
 	facts        chatFacts
 	textParts    map[string]*chatTextParts
 	orch         engineSession
@@ -116,11 +115,6 @@ type chatState struct {
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
 	pending []pendingTurn
-	// botEvent is the bot chat's queued engine event run, or the one
-	// currently on the sidecar. A bot chat has one owner (its own sidecar),
-	// and this slot is how an event batch serializes with typed turns
-	// (bot_chat.go).
-	botEvent *botEventTurn
 	// orchQueued is the sidecar's own input queue depth, reported by its
 	// "queued" frames. A positive value means turns are already waiting
 	// there; the sidecar must not be restarted and lose them.
@@ -193,10 +187,6 @@ type pendingTurn struct {
 	// phone marks a row the phone queued under its document id (id is then
 	// the document item id). Only these rows carry item.exec state.
 	phone bool
-	// exec is set for a turn the document executor claimed. The claim
-	// already wrote item.exec=running; the turn's terminal state is settled
-	// from turn_end (or the write-failure path), never by the phone markers.
-	exec *chatExecTurn
 }
 
 // newChatState makes a chat with a fresh 8-hex id. Every chat this build
@@ -225,7 +215,6 @@ func (a *App) freshChatState(title, projectID string) *chatState {
 	for i := 0; i < 100; i++ {
 		c := newChatState(title, projectID)
 		if a.chatByID(c.meta.ID) == nil {
-			c.touch = a.mobileStateChanged
 			return c
 		}
 	}
@@ -238,7 +227,6 @@ func (a *App) freshChatState(title, projectID string) *chatState {
 		}
 		c := newChatState(title, projectID)
 		c.meta.ID = id
-		c.touch = a.mobileStateChanged
 		return c
 	}
 }

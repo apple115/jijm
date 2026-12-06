@@ -398,8 +398,7 @@ func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error
 	// A sidecar still holding queued turns would drop them in the restart,
 	// so the queue counts as busy even when no turn is running right now.
 	if c.sending || c.flushing || c.orchWorking || c.orchStarting || c.orchActing ||
-		c.orchQueued > 0 || len(c.pending) > 0 || a.chatExec.Active[c.meta.ID] != nil ||
-		a.chatTurnInFlight(c) {
+		c.orchQueued > 0 || len(c.pending) > 0 || a.chatTurnInFlight(c) {
 		return errChatEngineBusy
 	}
 	configured := ""

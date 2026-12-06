@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/claude"
-	"jijm/internal/remote"
 )
 
 type fakeBtwSession struct {
@@ -206,15 +205,6 @@ func TestChatBtwUIAndHostBackend(t *testing.T) {
 		{ID: "btw-2", Question: "退避时间多少？", Answer: "100ms 起步"},
 	}
 
-	// Host snapshot parity check.
-	snap, err := a.ChatBtwSnapshot(c.meta.ID)
-	if err != nil {
-		t.Fatalf("ChatBtwSnapshot: %v", err)
-	}
-	if !snap.Open || len(snap.Turns) != 2 || snap.Turns[1].Answer != "100ms 起步" {
-		t.Fatalf("unexpected snapshot: %+v", snap)
-	}
-
 	// Verify UI renders floating card, collapsed turn, expand button, and /btw composer mode.
 	tt := ui.NewTester(func(ctx *ui.Context) {
 		ui.Column(ctx).Fill().Children(func() {
@@ -241,7 +231,4 @@ func TestChatBtwUIAndHostBackend(t *testing.T) {
 	if c.btw.turns[0].Collapsed {
 		t.Fatal("expected turn #1 to expand on click")
 	}
-
-	// Remote projection preserves manual collapse toggle.
-	var _ remote.ChatBtwBackend = a
 }

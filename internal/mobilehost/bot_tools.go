@@ -54,7 +54,7 @@ const (
 )
 
 var (
-	ErrBotToolUnknownOp   = errors.New("mobilehost: unknown bot tool")
+	ErrBotToolUnknownOp   = bottools.ErrUnknownOp
 	ErrBotToolNotBotChat  = bottools.ErrNotBotChat
 	ErrBotToolScope       = bottools.ErrScope
 	ErrBotToolPolicy      = bottools.ErrPolicy
@@ -181,65 +181,10 @@ func (t *BotTools) memoryStore() (*memory.Store, error) {
 }
 
 func (t *BotTools) resolveScope(botChatID string) (botToolScope, error) {
-	id := core.NormalizeChatRef(botChatID)
-	if id == "" {
-		return botToolScope{}, fmt.Errorf("%w: bot chat id is empty", ErrBotToolNotBotChat)
-	}
-	meta, ok := t.docs.ChatMeta(id)
-	if !ok {
-		return botToolScope{}, fmt.Errorf("%w: chat %q is not loaded", ErrBotToolNotBotChat, botChatID)
-	}
-	if core.ChatRoleOf(meta) != core.ChatRoleBot {
-		return botToolScope{}, fmt.Errorf("%w: chat %q is %s", ErrBotToolNotBotChat, id, core.ChatRoleOf(meta))
-	}
-	projectID := strings.TrimSpace(meta.ProjectID)
-	if projectID == "" {
-		return botToolScope{}, fmt.Errorf("%w: bot chat %q has no project", ErrBotToolScope, id)
-	}
-	project, ok := t.project(projectID)
-	if !ok {
-		return botToolScope{}, fmt.Errorf("%w: bot project %q is not loaded", ErrBotToolScope, projectID)
-	}
-	deviceID := strings.TrimSpace(t.docs.DeviceID())
-	if !runtimeProjectLocal(project, deviceID) || !botToolLocalChat(meta, deviceID) {
-		return botToolScope{}, fmt.Errorf("%w: bot chat %q is bound to another host", ErrBotToolScope, id)
-	}
-	botID := core.NormalizeChatRef(meta.BotID)
-	if botID == "" {
-		botID = core.NormalizeChatRef(projectID)
-	}
-	bot, ok := botByKeyFold(project, botID)
-	if !ok {
-		if botID != core.NormalizeChatRef(projectID) {
-			return botToolScope{}, fmt.Errorf("%w: bot %q is not in project %q", ErrBotToolScope, botID, projectID)
-		}
-		bot = core.DefaultBot(projectID, t.now())
-	}
-	return botToolScope{
-		BotChatID: id,
-		BotID:     botID,
-		ProjectID: projectID,
-		Project:   project,
-		Bot:       bot,
-		Turn:      t.botTurn(id),
-	}, nil
-}
-
-func (t *BotTools) botTurn(chatID string) int {
-	items, err := t.docs.LoadChatItems(chatID)
-	if err != nil {
-		return 1
-	}
-	n := 0
-	for _, item := range items {
-		if item.Kind == core.ChatUser {
-			n++
-		}
-	}
-	if n < 1 {
-		n = 1
-	}
-	return n
+	return bottools.ResolveScope(t, botChatID, bottools.ScopeOptions{
+		Now:                 t.now(),
+		RequireLocalProject: true,
+	})
 }
 
 func (t *BotTools) chatInScope(scope botToolScope, raw string) (core.Chat, error) {
@@ -255,11 +200,6 @@ func (t *BotTools) chatInScope(scope botToolScope, raw string) (core.Chat, error
 		return core.Chat{}, fmt.Errorf("%w: chat %q belongs to project %q", ErrBotToolScope, id, strings.TrimSpace(meta.ProjectID))
 	}
 	return meta, nil
-}
-
-func botToolLocalChat(meta core.Chat, deviceID string) bool {
-	hostID := strings.TrimSpace(meta.HostID)
-	return hostID == "" || hostID == deviceID
 }
 
 func (t *BotTools) boardChat(meta core.Chat) core.BoardChat {
@@ -530,11 +470,8 @@ func (t *BotTools) chatSend(ctx context.Context, scope botToolScope, raw json.Ra
 	if err != nil {
 		return nil, err
 	}
-	if core.ChatRoleOf(meta) != core.ChatRoleWork {
-		return nil, fmt.Errorf("%w: chat_send only appends to a work chat, not a %s chat", ErrBotToolPolicy, core.ChatRoleOf(meta))
-	}
-	if owner := core.NormalizeChatRef(meta.BotID); owner != "" && owner != scope.BotID {
-		return nil, fmt.Errorf("%w: chat %q belongs to another bot", ErrBotToolPolicy, meta.ID)
+	if err := bottools.MaySend(scope, meta); err != nil {
+		return nil, err
 	}
 	if t.stopping() {
 		return nil, fmt.Errorf("%w: the app is shutting down", ErrBotToolPolicy)
@@ -569,8 +506,8 @@ func (t *BotTools) chatRename(scope botToolScope, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
-	if core.ChatRoleOf(meta) == core.ChatRoleBot {
-		return nil, fmt.Errorf("%w: the bot chat's title belongs to the project", ErrBotToolPolicy)
+	if err := bottools.MayRename(scope, meta); err != nil {
+		return nil, err
 	}
 	if meta.Title == title {
 		return struct {
@@ -666,30 +603,22 @@ func (t *BotTools) chatArchive(scope botToolScope, raw json.RawMessage) (any, er
 }
 
 func (t *BotTools) archiveChat(meta core.Chat, archived bool, now time.Time, runs []core.Run) (bool, error) {
-	if archived {
-		if meta.ArchivedAt > 0 {
-			return false, nil
-		}
-		if core.ChatRoleOf(meta) == core.ChatRoleBot {
-			return false, fmt.Errorf("%w: a bot chat cannot be archived", ErrBotToolPolicy)
-		}
-		board := t.boardChat(meta)
-		if board.Running {
-			return false, fmt.Errorf("%w: the chat is running", ErrBotToolPolicy)
-		}
-		if board.Waiting {
-			return false, fmt.Errorf("%w: the chat is waiting for the person", ErrBotToolPolicy)
-		}
-		if len(t.liveRuns(meta.ID, runs)) > 0 {
-			return false, fmt.Errorf("%w: a worker run is live", ErrBotToolPolicy)
-		}
-		meta.ArchivedAt = now.UnixMilli()
-		return true, t.docs.UpdateChatFields(meta)
+	state := bottools.ArchiveState{
+		Board:   t.boardChat(meta),
+		LiveRun: len(t.liveRuns(meta.ID, runs)) > 0,
 	}
-	if meta.ArchivedAt == 0 {
+	changed, err := bottools.PlanArchive(meta, state, archived)
+	if err != nil {
+		return false, err
+	}
+	if !changed {
 		return false, nil
 	}
-	meta.ArchivedAt = 0
+	if archived {
+		meta.ArchivedAt = now.UnixMilli()
+	} else {
+		meta.ArchivedAt = 0
+	}
 	return true, t.docs.UpdateChatFields(meta)
 }
 
@@ -717,18 +646,8 @@ func (t *BotTools) chatInterrupt(ctx context.Context, scope botToolScope, raw js
 	runs := t.runs()
 	board := t.boardChat(meta)
 	running := board.Running || len(t.liveRuns(meta.ID, runs)) > 0
-	if core.ChatRoleOf(meta) != core.ChatRoleWork {
-		return nil, fmt.Errorf("%w: a %s chat can never be interrupted by the bot", ErrBotToolPolicy, core.ChatRoleOf(meta))
-	}
-	owner := core.NormalizeChatRef(meta.BotID)
-	if owner == "" || owner != scope.BotID {
-		return nil, fmt.Errorf("%w: chat %q was not created by this bot", ErrBotToolPolicy, meta.ID)
-	}
-	if strings.TrimSpace(meta.ProjectID) != scope.ProjectID {
-		return nil, fmt.Errorf("%w: chat %q belongs to another project", ErrBotToolScope, meta.ID)
-	}
-	if !running {
-		return nil, fmt.Errorf("%w: chat %q is not running", ErrBotToolPolicy, meta.ID)
+	if err := bottools.MayInterrupt(scope, meta, running); err != nil {
+		return nil, err
 	}
 	if t.cfg.Interrupt == nil {
 		return nil, ErrBotToolUnavailable
@@ -758,10 +677,10 @@ func (t *BotTools) chatWatch(scope botToolScope, raw json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	if meta.ID == scope.BotChatID {
-		return nil, fmt.Errorf("%w: a bot chat cannot watch itself", ErrBotToolPolicy)
+	if err := bottools.MayWatch(scope, meta); err != nil {
+		return nil, err
 	}
-	root, err := core.BotRuntimeRootFor(scope.ProjectID, scope.BotID)
+	root, err := core.BotRuntimeRoot(scope.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -772,7 +691,7 @@ func (t *BotTools) chatWatch(scope botToolScope, raw json.RawMessage) (any, erro
 			return nil, err
 		}
 		return core.BotWatchResult{ChatID: meta.ID, Watching: true, Added: false,
-			Watched: len(watches), Limit: core.BotWatchLimit}, nil
+			Watched: core.CountBotWatches(watches, scope.ProjectID, scope.BotID), Limit: core.BotWatchLimit}, nil
 	}
 	result, err := core.RegisterBotWatch(root, scope.ProjectID, scope.BotID, meta.ID, t.now(), core.BotWatchLimit)
 	if err != nil {

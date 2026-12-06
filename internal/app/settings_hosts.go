@@ -119,7 +119,32 @@ func (a *App) remoteHostStates() []RemoteHostState {
 	if a.remoteHosts == nil {
 		return nil
 	}
-	return a.remoteHosts.states()
+	states := a.remoteHosts.states()
+	if !a.guiClient {
+		return states
+	}
+	for i := range states {
+		link := a.remoteChats[states[i].HostID]
+		if link == nil {
+			continue
+		}
+		switch link.State() {
+		case remoteChatOnline:
+			states[i].Connected = true
+			states[i].LastError = ""
+		case remoteChatConnecting:
+			states[i].Connected = false
+			if errText := link.LastError(); errText != "" {
+				states[i].LastError = errText
+			}
+		default:
+			states[i].Connected = false
+			if errText := link.LastError(); errText != "" {
+				states[i].LastError = errText
+			}
+		}
+	}
+	return states
 }
 
 // settingsRemoteHosts draws the 远端 host section: the empty state, one row
@@ -289,7 +314,7 @@ func (a *App) changeHostRole(on bool) {
 	if err := a.setMobileEnabled(true); err != nil {
 		f.mobileErr = err.Error()
 	}
-	f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
+	f.mobilePort = strconv.Itoa(a.mobile.Port)
 }
 
 func (a *App) cancelHostRoleOff() {
@@ -305,7 +330,7 @@ func (a *App) confirmHostRoleOff() {
 	if err := a.setMobileEnabled(false); err != nil {
 		f.mobileErr = err.Error()
 	}
-	f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
+	f.mobilePort = strconv.Itoa(a.mobile.Port)
 }
 
 // addRemoteHostView is the small add dialog: one field for the pasted link.

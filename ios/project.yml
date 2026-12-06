@@ -95,9 +95,6 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: JijmMobileTests
-      - path: ../internal/doc/testdata/conformance
-        type: folder
-        buildPhase: resources
     dependencies:
       - target: JijmMobile
       - package: MarkdownView

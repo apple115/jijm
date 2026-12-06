@@ -101,7 +101,9 @@ func TestRemoteChatEventFanout(t *testing.T) {
 		stop = link.onEvent(tap.add)
 	})
 
-	// A real host push reaches the subscriber through the fan-out.
+	// A real host push reaches the subscriber through the fan-out. The link
+	// acknowledges the first projection, so the host may send the change as
+	// a delta instead of the full snapshot.
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
 		Version: 2,
 		Items:   []remote.ChatItem{{ID: "1111111111111111", Kind: "assistant", Text: "two"}},
@@ -109,7 +111,7 @@ func TestRemoteChatEventFanout(t *testing.T) {
 	f.server.Publish()
 	waitFor(t, "the pushed chat event to reach the subscriber", 10*time.Second, func() bool {
 		for _, name := range tap.names() {
-			if name == "chat" {
+			if name == "chat" || name == "chat.delta" {
 				return true
 			}
 		}
