@@ -152,6 +152,14 @@ type Config struct {
 	// SyncEpoch overrides the random per-process epoch reported in hello.
 	// Tests use it to compare epochs deterministically.
 	SyncEpoch string
+	// TrustedDevice marks a paired device as an explicitly trusted
+	// host-to-host link for document sync. A trusted connection may relay ops
+	// authored by other devices, like the same-user Unix socket already may;
+	// every other paired connection may only push ops authored by the document
+	// device it announced in sync.hello. Nil trusts only the Unix socket. It
+	// may be called from connection goroutines and must be safe to call
+	// concurrently.
+	TrustedDevice func(deviceID string) bool
 	// Version is the desktop build's version reported in hello. When empty,
 	// hello reports ServerVersion, the constant used by callers that do not
 	// run a packaged app.
@@ -251,6 +259,17 @@ type Backend interface {
 	// the next offset and whether the blob ended. max is already clamped to
 	// MaxBlobGetBytes. A missing blob answers ErrUnknownBlob.
 	BlobGet(id string, offset int64, max int) (BlobGetResult, error)
+}
+
+// SyncPolicyBackend is an optional Backend capability. Document sync keeps one
+// engine per authenticated device, and the server sets that engine's policy
+// from the connection before every batch: the host epoch to stamp and require,
+// whether this is the same-user Unix socket or an explicitly trusted
+// host-to-host link, and whether authored ops must belong to the connection's
+// document device. A backend that does not implement it keeps the zero policy
+// (no epoch, authors unbound).
+type SyncPolicyBackend interface {
+	SetSyncPolicy(deviceID string, policy localsync.Policy)
 }
 
 // WorkspaceIdentityProvider is implemented by a Backend that can report its
@@ -4519,15 +4538,28 @@ func (c *conn) handleRequest(req request) {
 		// request with no messages field keeps the old empty-batch behavior
 		// (a backend call), so a legacy client is never silently skipped.
 		if len(params.MessagesZstd) == 0 && params.Messages != nil && len(params.Messages) == 0 {
-			c.respond(req.ID, c.drainSyncPage(params.AcceptZstd))
+			result := c.drainSyncPage(params.AcceptZstd)
+			result.SyncEpoch = s.syncEpoch
+			c.respond(req.ID, result)
 			return
 		}
 		if c.syncReplyPending() {
 			c.respondError(req.ID, "bad_request", "drain the previous sync reply first")
 			return
 		}
+		// A same-user Unix socket and an explicitly trusted host-to-host link
+		// may relay other devices' ops; every other paired connection may only
+		// push ops authored by the document device it announces in sync.hello.
+		trusted := c.local || (s.cfg.TrustedDevice != nil && s.cfg.TrustedDevice(deviceID))
 		var out []localsync.Message
 		ok, callErr := c.callSyncUI(req, len(params.Messages), func() error {
+			if policyBackend, ok := s.backend.(SyncPolicyBackend); ok {
+				policyBackend.SetSyncPolicy(deviceID, localsync.Policy{
+					Epoch:       s.syncEpoch,
+					Trusted:     trusted,
+					BindAuthors: !trusted,
+				})
+			}
 			var err error
 			out, err = s.backend.Sync(deviceID, params.Messages)
 			return err
@@ -4559,6 +4591,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
 		}
+		result.SyncEpoch = s.syncEpoch
 		c.respond(req.ID, result)
 
 	case "bot.board":

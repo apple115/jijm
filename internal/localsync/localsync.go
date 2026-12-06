@@ -60,6 +60,12 @@ const (
 type Message struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload"`
+	// Epoch is the workspace sync epoch the sender built this message under.
+	// It is the same token the host reports as sync_epoch in its hello event.
+	// The receiver rejects a non-empty epoch that differs from its own, which
+	// keeps a reset or re-paired device from replaying stale batches. Older
+	// peers omit it and stay compatible.
+	Epoch string `json:"sync_epoch,omitempty"`
 }
 
 // NewMessage builds a Message by marshaling payload.
@@ -121,11 +127,16 @@ type Pull struct {
 // vector. A receiver combines it with its own log state to tell a recoverable
 // rejection from a divergent one: if neither side can serve the ops the other
 // lacks, no snapshot exchange can merge them.
+//
+// DeviceID is the document device that authored the snapshot envelope. A
+// receiver bound to a peer device rejects a snapshot naming another one; an
+// older sender omits the field and is accepted unchanged.
 type Snapshot struct {
 	Doc            string          `json:"doc"`
 	VV             doc.VV          `json:"vv"`
 	Data           json.RawMessage `json:"data"`
 	SenderComplete bool            `json:"sender_complete,omitempty"`
+	DeviceID       string          `json:"device_id,omitempty"`
 }
 
 // Push carries ops for one document. Applying it is idempotent; duplicate and

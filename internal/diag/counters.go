@@ -12,6 +12,7 @@ const (
 	CounterSyncBatches     = "sync_batches"
 	CounterSyncMessages    = "sync_messages"
 	CounterSyncErrors      = "sync_errors"
+	CounterSyncClockSkew   = "sync_clock_skew_rejected"
 	CounterBlobChecks      = "blob_checks"
 	CounterBlobPuts        = "blob_puts"
 	CounterBlobGets        = "blob_gets"

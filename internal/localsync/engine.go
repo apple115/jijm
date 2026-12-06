@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"jijm/internal/doc"
 )
@@ -29,7 +30,103 @@ var (
 	// Store does not implement SnapshotMerger. Both sides compacted the ops
 	// needed to merge, so the workspace must be reset or re-paired.
 	ErrSnapshotDiverged = errors.New("localsync: snapshots diverged; both sides compacted the ops needed to merge, reset or re-pair the workspace")
+
+	// ErrEpochMismatch reports a message built under a different sync epoch
+	// than this engine's. It is a stale or re-paired sender, not a protocol
+	// failure: nothing in the message was applied.
+	ErrEpochMismatch = errors.New("localsync: sync epoch mismatch")
+
+	// ErrPeerDevice reports a message authored by a document device other than
+	// the one bound to this connection.
+	ErrPeerDevice = errors.New("localsync: peer document device mismatch")
+
+	// ErrForgedOp reports a pushed op whose author is not the connection's
+	// document device. A batch carrying one is refused before anything applies.
+	ErrForgedOp = errors.New("localsync: op author does not match the connection device")
+
+	// ErrClockSkew reports an op whose HLC is more than MaxClockSkew in the
+	// future of the receiver's clock. Applying it would let a device with a
+	// badly wrong clock win last-writer-wins indefinitely.
+	ErrClockSkew = errors.New("localsync: op timestamp is too far in the future")
 )
+
+// MaxClockSkew is the largest forward clock difference an op timestamp may
+// carry. Legitimate clock differences under it are accepted and observed.
+const MaxClockSkew = 15 * time.Minute
+
+// EpochError reports a sync message built under another workspace epoch.
+type EpochError struct {
+	Local  string
+	Remote string
+}
+
+func (e *EpochError) Error() string {
+	return fmt.Sprintf("localsync: sync epoch mismatch: local %q, message %q", e.Local, e.Remote)
+}
+
+// Unwrap reports ErrEpochMismatch for errors.Is.
+func (e *EpochError) Unwrap() error { return ErrEpochMismatch }
+
+// PeerDeviceError reports a message whose author is not the bound peer device.
+type PeerDeviceError struct {
+	Expected string
+	Got      string
+}
+
+func (e *PeerDeviceError) Error() string {
+	return fmt.Sprintf("localsync: peer document device mismatch: connection is %q, message is %q", e.Expected, e.Got)
+}
+
+// Unwrap reports ErrPeerDevice for errors.Is.
+func (e *PeerDeviceError) Unwrap() error { return ErrPeerDevice }
+
+// ForgedOpError reports one pushed op authored by a device other than the
+// peer device bound to this engine.
+type ForgedOpError struct {
+	Doc    string
+	Device string
+	Seq    uint64
+	Author string
+}
+
+func (e *ForgedOpError) Error() string {
+	return fmt.Sprintf("localsync: op for %s %s/%d is not authored by the connection device %q",
+		e.Doc, e.Author, e.Seq, e.Device)
+}
+
+// Unwrap reports ErrForgedOp for errors.Is.
+func (e *ForgedOpError) Unwrap() error { return ErrForgedOp }
+
+// ClockSkewError reports one op timestamp beyond MaxClockSkew.
+type ClockSkewError struct {
+	Doc    string
+	Device string
+	Seq    uint64
+	HLC    doc.HLC
+	Now    time.Time
+}
+
+func (e *ClockSkewError) Error() string {
+	skew := time.Duration(e.HLC.MS-e.Now.UnixMilli()) * time.Millisecond
+	return fmt.Sprintf("localsync: op %s/%d for %s is %s in the future (max %s)",
+		e.Device, e.Seq, e.Doc, skew.Round(time.Second), MaxClockSkew)
+}
+
+// Unwrap reports ErrClockSkew for errors.Is.
+func (e *ClockSkewError) Unwrap() error { return ErrClockSkew }
+
+// CheckOpsClock reports the first op whose HLC is more than MaxClockSkew
+// after now. Anything else, including a clock behind the receiver, is
+// accepted: a past stamp never wins last-writer-wins over current state.
+func CheckOpsClock(docID string, ops []doc.Op, now time.Time) error {
+	limit := now.Add(MaxClockSkew).UnixMilli()
+	for _, op := range ops {
+		if op.HLC.MS > limit {
+			return &ClockSkewError{Doc: docID, Device: op.Device, Seq: op.Seq, HLC: op.HLC, Now: now}
+		}
+	}
+	return nil
+}
 
 // WorkspaceDoc is the document id of the workspace document. Hello and plan
 // messages list it before chat documents so a peer applies new chat metadata
@@ -99,6 +196,32 @@ type SnapshotMerger interface {
 	MergeSnapshot(docID string, data json.RawMessage) (doc.VV, error)
 }
 
+// Policy is the authenticated connection context the transport hands to an
+// engine. The zero value keeps the pre-policy behavior: no epoch, no author
+// binding, every peer trusted, so a peer that omits the new fields keeps
+// working.
+type Policy struct {
+	// Epoch is the sync epoch this engine stamps on outgoing messages and
+	// requires on incoming ones. Empty disables both.
+	Epoch string
+	// Trusted marks a same-user Unix socket or an explicitly trusted
+	// host-to-host link. Authored ops are then not required to match the
+	// connection's document device: a trusted peer may relay other devices'
+	// ops.
+	Trusted bool
+	// BindAuthors requires every pushed op to be authored by the peer document
+	// device. The first hello (or, for a peer that pushes before hello, the
+	// first all-single-author batch) pins that device for the engine's life.
+	BindAuthors bool
+}
+
+// Watermark is the highest applied sequence and HLC seen for one author
+// device in one document. Sequences are per document and device.
+type Watermark struct {
+	Seq uint64
+	HLC doc.HLC
+}
+
 // Engine is one peer's protocol state. New panics on a nil store or empty
 // workspace or device id; those are wiring bugs.
 type Engine struct {
@@ -107,6 +230,10 @@ type Engine struct {
 	deviceID    string
 	docs        map[string]struct{}
 	reassembler *Reassembler
+
+	policy     Policy
+	peerDevice string
+	watermarks map[string]map[string]Watermark
 }
 
 // New returns an engine for one workspace and device. The engine performs no
@@ -128,6 +255,39 @@ func New(store Store, workspaceID, deviceID string) *Engine {
 		docs:        make(map[string]struct{}),
 		reassembler: &Reassembler{},
 	}
+}
+
+// SetPolicy replaces the connection policy. The pinned peer device is kept:
+// it is learned state, not connection configuration. Engine.Handle is not
+// safe for concurrent use, so callers set the policy under the same
+// serialization that handles messages.
+func (e *Engine) SetPolicy(policy Policy) {
+	e.policy = policy
+}
+
+// SetPeerDevice pins the document device this engine expects its peer to be.
+// The server leaves it empty until a hello binds it; a client that learned the
+// host's device id from its pairing record sets it up front.
+func (e *Engine) SetPeerDevice(deviceID string) {
+	e.peerDevice = deviceID
+}
+
+// PeerDevice returns the pinned peer document device, or "" while unbound.
+func (e *Engine) PeerDevice() string { return e.peerDevice }
+
+// DeviceID returns this engine's own document device id.
+func (e *Engine) DeviceID() string { return e.deviceID }
+
+// Watermarks returns a copy of the per-author applied watermark for docID.
+// The host uses it to report how far each device has reached without deleting
+// ops a client may still pull.
+func (e *Engine) Watermarks(docID string) map[string]Watermark {
+	per := e.watermarks[docID]
+	out := make(map[string]Watermark, len(per))
+	for device, mark := range per {
+		out[device] = mark
+	}
+	return out
 }
 
 // Hello returns the local hello payload. It is best-effort: a store error
@@ -152,7 +312,12 @@ func (e *Engine) HelloMessage() (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	return NewMessage(TypeHello, hello)
+	msg, err := NewMessage(TypeHello, hello)
+	if err != nil {
+		return Message{}, err
+	}
+	e.stamp(&msg)
+	return msg, nil
 }
 
 func (e *Engine) buildHello() (Hello, error) {
@@ -202,6 +367,20 @@ func (e *Engine) LocalOps(docID string, ops []doc.Op) ([]Message, error) {
 // Handle consumes one message and returns the messages to send back. Plan and
 // Ack are informational and produce no response.
 func (e *Engine) Handle(msg Message) ([]Message, error) {
+	if err := e.checkEpoch(msg); err != nil {
+		return nil, err
+	}
+	out, err := e.handle(msg)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		e.stamp(&out[i])
+	}
+	return out, nil
+}
+
+func (e *Engine) handle(msg Message) ([]Message, error) {
 	switch msg.Type {
 	case TypeHello:
 		return e.handleHello(msg)
@@ -237,6 +416,9 @@ func (e *Engine) handleHello(msg Message) ([]Message, error) {
 	}
 	if hello.DeviceID == "" {
 		return nil, errors.New("localsync: hello missing device id")
+	}
+	if err := e.notePeerDevice(hello.DeviceID); err != nil {
+		return nil, err
 	}
 	plan, err := e.buildPlan(hello)
 	if err != nil {
@@ -374,6 +556,7 @@ func (e *Engine) handlePull(msg Message) ([]Message, error) {
 		VV:             cloneVV(localVV),
 		Data:           data,
 		SenderComplete: senderComplete,
+		DeviceID:       e.deviceID,
 	})
 	if err != nil {
 		return nil, err
@@ -391,6 +574,13 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 	}
 	if len(snap.Data) == 0 {
 		return nil, errors.New("localsync: snapshot has no data")
+	}
+	// The envelope names its author. A sender that omits it predates author
+	// binding and is accepted so old peers keep working; a named author that
+	// differs from the bound peer device is a forged or confused snapshot and
+	// is refused before any state is touched.
+	if err := e.notePeerDevice(snap.DeviceID); err != nil {
+		return nil, err
 	}
 
 	// The snapshot data is a complete document. When it embeds a version
@@ -438,6 +628,7 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 						return nil, err
 					}
 					e.track(snap.Doc)
+					e.recordWatermarks(snap.Doc, nil, mergedVV)
 					response, err := NewMessage(TypeAck, Ack{Doc: snap.Doc, VV: cloneVV(mergedVV)})
 					if err != nil {
 						return nil, err
@@ -485,6 +676,7 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 		return nil, err
 	}
 	e.track(snap.Doc)
+	e.recordWatermarks(snap.Doc, nil, snap.VV)
 
 	response, err := NewMessage(TypeAck, Ack{Doc: snap.Doc, VV: cloneVV(snap.VV)})
 	if err != nil {
@@ -518,6 +710,14 @@ func (e *Engine) applyAndAck(docID string, ops []doc.Op) ([]Message, error) {
 			return nil, fmt.Errorf("localsync: op %d names document %q, want %q", i, op.Doc, docID)
 		}
 	}
+	// Reject the whole batch before anything applies: a partially applied push
+	// would let a forged or future-skewed op ride behind valid ones.
+	if err := CheckOpsClock(docID, ops, time.Now()); err != nil {
+		return nil, err
+	}
+	if err := e.checkPushAuthors(docID, ops); err != nil {
+		return nil, err
+	}
 	if err := e.store.Apply(docID, ops); err != nil {
 		if docGone(err) {
 			return ackEmpty(docID)
@@ -532,11 +732,106 @@ func (e *Engine) applyAndAck(docID string, ops []doc.Op) ([]Message, error) {
 	} else if err != nil {
 		return nil, err
 	}
+	e.recordWatermarks(docID, ops, vv)
 	response, err := NewMessage(TypeAck, Ack{Doc: docID, VV: cloneVV(vv)})
 	if err != nil {
 		return nil, err
 	}
 	return []Message{response}, nil
+}
+
+// checkEpoch refuses a message built under a different sync epoch. An empty
+// message epoch is an older peer and is accepted.
+func (e *Engine) checkEpoch(msg Message) error {
+	if e.policy.Epoch == "" || msg.Epoch == "" || msg.Epoch == e.policy.Epoch {
+		return nil
+	}
+	return &EpochError{Local: e.policy.Epoch, Remote: msg.Epoch}
+}
+
+// stamp tags an outgoing message with this engine's sync epoch.
+func (e *Engine) stamp(msg *Message) {
+	if e.policy.Epoch != "" {
+		msg.Epoch = e.policy.Epoch
+	}
+}
+
+// notePeerDevice validates a message's claimed author against the bound peer
+// device and pins the first author seen when this engine enforces author
+// binding. An empty claim is an older peer and changes nothing.
+func (e *Engine) notePeerDevice(deviceID string) error {
+	if deviceID == "" {
+		return nil
+	}
+	if e.peerDevice != "" {
+		if deviceID != e.peerDevice {
+			return &PeerDeviceError{Expected: e.peerDevice, Got: deviceID}
+		}
+		return nil
+	}
+	if e.policy.BindAuthors && !e.policy.Trusted {
+		e.peerDevice = deviceID
+	}
+	return nil
+}
+
+// checkPushAuthors enforces the host-side rule that a peer may only push ops
+// it authored itself. A trusted connection and a zero policy accept relays, as
+// does a receiver that does not host documents. The first batch from an
+// unbound peer pins its single author; a batch mixing authors is refused.
+func (e *Engine) checkPushAuthors(docID string, ops []doc.Op) error {
+	if !e.policy.BindAuthors || e.policy.Trusted || len(ops) == 0 {
+		return nil
+	}
+	if e.peerDevice == "" {
+		author := ops[0].Device
+		for _, op := range ops[1:] {
+			if op.Device != author {
+				return &ForgedOpError{Doc: docID, Device: author, Seq: op.Seq, Author: op.Device}
+			}
+		}
+		e.peerDevice = author
+	}
+	for _, op := range ops {
+		if op.Device != e.peerDevice {
+			return &ForgedOpError{Doc: docID, Device: e.peerDevice, Seq: op.Seq, Author: op.Device}
+		}
+	}
+	return nil
+}
+
+// recordWatermarks advances the per-device applied watermark. The ack vector
+// is authoritative for sequences (duplicates and buffered gap ops included);
+// ops contribute the highest HLC observed for their author.
+func (e *Engine) recordWatermarks(docID string, ops []doc.Op, vv doc.VV) {
+	if docID == "" {
+		return
+	}
+	if e.watermarks == nil {
+		e.watermarks = make(map[string]map[string]Watermark)
+	}
+	per := e.watermarks[docID]
+	if per == nil {
+		per = make(map[string]Watermark)
+		e.watermarks[docID] = per
+	}
+	for _, op := range ops {
+		mark := per[op.Device]
+		if op.Seq > mark.Seq {
+			mark.Seq = op.Seq
+		}
+		if op.HLC.Compare(mark.HLC) > 0 {
+			mark.HLC = op.HLC
+		}
+		per[op.Device] = mark
+	}
+	for device, seq := range vv {
+		mark := per[device]
+		if seq > mark.Seq {
+			mark.Seq = seq
+			per[device] = mark
+		}
+	}
 }
 
 // docGone reports a document this store cannot read because it is absent
@@ -579,6 +874,7 @@ func (e *Engine) handleChunk(msg Message) ([]Message, error) {
 // frames. maxBytes, when positive, caps the chunk size as well; the hard
 // ceiling is MaxChunkSize.
 func (e *Engine) respond(msg Message, maxBytes int) ([]Message, error) {
+	e.stamp(&msg)
 	payload, err := json.Marshal(msg)
 	if err != nil {
 		return nil, fmt.Errorf("localsync: marshal %s: %w", msg.Type, err)

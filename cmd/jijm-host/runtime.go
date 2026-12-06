@@ -397,6 +397,9 @@ func (r *hostRuntime) Sync(deviceID string, messages []localsync.Message) ([]loc
 	out, err := r.StoreBackend.Sync(deviceID, messages)
 	if err != nil {
 		r.counters.Inc(diag.CounterSyncErrors)
+		if errors.Is(err, localsync.ErrClockSkew) {
+			r.counters.Inc(diag.CounterSyncClockSkew)
+		}
 	}
 	return out, err
 }

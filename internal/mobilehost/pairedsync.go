@@ -32,10 +32,35 @@ type SyncSession struct {
 	store       *localstore.LocalSyncStore
 	reassembler localsync.Reassembler
 	knownHostVV map[string]doc.VV
+	// epoch is the host's document sync epoch, learned from its hello event or
+	// the first sync reply. Every outgoing message carries it; the host
+	// refuses a batch built under an older one.
+	epoch string
 }
 
 func NewSyncSession(client *remote.Client, engine *localsync.Engine, store *localstore.LocalSyncStore) *SyncSession {
 	return &SyncSession{client: client, engine: engine, store: store}
+}
+
+func (s *SyncSession) BindPeerDevice(deviceID string) {
+	s.engine.SetPeerDevice(deviceID)
+}
+
+// setEpoch records the host epoch and makes the engine stamp and require it.
+func (s *SyncSession) setEpoch(epoch string) {
+	if epoch == "" || epoch == s.epoch {
+		return
+	}
+	s.epoch = epoch
+	s.engine.SetPolicy(localsync.Policy{Epoch: epoch})
+}
+
+// learnEpoch takes the epoch from the hello event when it has already
+// arrived; the first sync reply carries it as a fallback.
+func (s *SyncSession) learnEpoch() {
+	if hello, ok := s.client.Hello(); ok {
+		s.setEpoch(hello.SyncEpoch)
+	}
 }
 
 // SetKnownHostVV attaches a connection-scoped map of the host's last observed
@@ -77,6 +102,7 @@ type pullBatchItem struct {
 // run performs one complete session and returns how many plan documents it
 // processed.
 func (s *SyncSession) Run(ctx context.Context) (int, error) {
+	s.learnEpoch()
 	hello, err := s.engine.HelloMessage()
 	if err != nil {
 		return 0, fmt.Errorf("app: remote sync hello: %w", err)
@@ -286,6 +312,7 @@ func syncMessageDocID(msg localsync.Message) string {
 // sweep. When the host's ack reveals concurrent host writes that our local
 // vector does not cover, it immediately pulls those ops for that document.
 func (s *SyncSession) PushDirty(ctx context.Context, docIDs []string) (int, error) {
+	s.learnEpoch()
 	ordered := orderedDocIDs(docIDs)
 	docs := 0
 	var firstErr error
@@ -381,6 +408,11 @@ const remoteSyncPageBytes = 512 << 10
 // beneficial). Every response page is drained before the next request, so the
 // concatenation of all pages is the backend's reply array.
 func (s *SyncSession) Call(ctx context.Context, messages []localsync.Message) ([]localsync.Message, error) {
+	for i := range messages {
+		if s.epoch != "" && messages[i].Epoch == "" {
+			messages[i].Epoch = s.epoch
+		}
+	}
 	outbound, err := ChunkSyncMessages(messages)
 	if err != nil {
 		return nil, err
@@ -428,6 +460,7 @@ func (s *SyncSession) callPageParams(ctx context.Context, params map[string]any)
 	if err := s.client.Call(ctx, "sync", params, &result); err != nil {
 		return nil, false, err
 	}
+	s.setEpoch(result.SyncEpoch)
 	if len(result.MessagesZstd) > 0 {
 		decoded, err := remote.DecodeSyncMessagesZstd(result.MessagesZstd)
 		if err != nil {
@@ -782,6 +815,7 @@ func (s *SyncSession) pushSnapshotIfPresent(ctx context.Context, docID string) (
 	}
 	msg, err := localsync.NewMessage(localsync.TypeSnapshot, localsync.Snapshot{
 		Doc: docID, VV: vv, Data: data, SenderComplete: senderComplete,
+		DeviceID: s.engine.DeviceID(),
 	})
 	if err != nil {
 		return false, err
@@ -824,6 +858,7 @@ func (s *SyncSession) pushLocalOps(ctx context.Context, docID string, hostVV doc
 		}
 		msg, err := localsync.NewMessage(localsync.TypeSnapshot, localsync.Snapshot{
 			Doc: docID, VV: snapVV, Data: data, SenderComplete: false,
+			DeviceID: s.engine.DeviceID(),
 		})
 		if err != nil {
 			return hostVV, err

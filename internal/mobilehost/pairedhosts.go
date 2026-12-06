@@ -1482,6 +1482,9 @@ func (w *PairedHostWorker) runFullSession(ctx context.Context, client *remote.Cl
 	store := localstore.NewClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	session := NewSyncSession(client, engine, store)
+	// The pairing link named the host's document device; a snapshot or hello
+	// naming another device is a different host and is refused.
+	session.BindPeerDevice(w.record.HostID)
 	session.SetKnownHostVV(knownHostVV)
 	return session.Run(ctx)
 }
@@ -1495,6 +1498,7 @@ func (w *PairedHostWorker) runDirtySession(ctx context.Context, client *remote.C
 	store := localstore.NewClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	session := NewSyncSession(client, engine, store)
+	session.BindPeerDevice(w.record.HostID)
 	session.SetKnownHostVV(knownHostVV)
 	return session.PushDirty(ctx, docIDs)
 }

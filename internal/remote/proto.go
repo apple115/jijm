@@ -376,6 +376,10 @@ type SyncResult struct {
 	Messages     []localsync.Message `json:"messages"`
 	MessagesZstd []byte              `json:"messages_zstd,omitempty"`
 	More         bool                `json:"more"`
+	// SyncEpoch is the host's current document sync epoch. A client stamps it
+	// on its sync messages; a batch built under an older epoch is refused.
+	// Older clients ignore the field.
+	SyncEpoch string `json:"sync_epoch,omitempty"`
 }
 
 // BlobGetResult is one page of a blob. Data is raw bytes; encoding/json
@@ -1288,6 +1292,14 @@ func errorCode(err error) string {
 		return "bad_request"
 	case errors.Is(err, ErrSyncBacklog):
 		return "sync_backlog"
+	case errors.Is(err, localsync.ErrClockSkew):
+		return "clock_skew"
+	case errors.Is(err, localsync.ErrForgedOp):
+		return "forged_op"
+	case errors.Is(err, localsync.ErrEpochMismatch):
+		return "sync_epoch_mismatch"
+	case errors.Is(err, localsync.ErrPeerDevice):
+		return "device_mismatch"
 	case errors.Is(err, ErrFileInvalid):
 		return "bad_request"
 	case errors.Is(err, ErrFileNotRegular):
