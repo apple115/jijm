@@ -2,9 +2,15 @@ package remote
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/hmac"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,49 +70,184 @@ func TestCryptoChaCha20Poly1305RFC8439(t *testing.T) {
 	}
 }
 
-func testSessionMaterial() ([]byte, string, string, string) {
-	psk := make([]byte, 32)
-	for i := range psk {
-		psk[i] = byte(i)
-	}
-	return psk, "dev-1", "Y05vbmNl", "czNub25jZQ"
+// handshakeVector is the shared Go/Swift fixture. Both implementations read
+// the same numbers, so a derivation tweak on one side cannot pass alone.
+type handshakeVector struct {
+	HandshakeVersion    int    `json:"handshake_version"`
+	PSKHex              string `json:"psk_hex"`
+	DeviceID            string `json:"device_id"`
+	CNonce              string `json:"c_nonce"`
+	SNonce              string `json:"s_nonce"`
+	ClientEphPrivateHex string `json:"client_eph_private_hex"`
+	ClientEphPublic     string `json:"client_eph_public"`
+	ServerEphPrivateHex string `json:"server_eph_private_hex"`
+	ServerEphPublic     string `json:"server_eph_public"`
+	SharedSecretHex     string `json:"shared_secret_hex"`
+	HelloProofHex       string `json:"hello_proof_hex"`
+	WelcomeProofHex     string `json:"welcome_proof_hex"`
+	KeyC2SHex           string `json:"key_c2s_hex"`
+	KeyS2CHex           string `json:"key_s2c_hex"`
 }
 
-func TestCryptoHandshakeProofVectors(t *testing.T) {
-	// Golden vectors shared with the iOS implementation. The transcript is
-	// literal concatenation of these UTF-8 strings (version as decimal):
-	//   hello   = "jijm/1 hello"   || v || device_id || c_nonce
-	//   welcome = "jijm/1 welcome" || v || device_id || c_nonce || s_nonce
-	psk, deviceID, cNonce, sNonce := testSessionMaterial()
-	hello := HelloProof(psk, 1, deviceID, cNonce)
-	wantHello := mustHex(t, "93e07696322a672e2f6cf964a5e8bc5d705fcdd1805bda2e754f1095cac5732e")
-	if !bytes.Equal(hello, wantHello) {
-		t.Fatalf("HelloProof = %x, want %x", hello, wantHello)
+func loadHandshakeVector(t *testing.T) handshakeVector {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "handshake_v2_vectors.json"))
+	if err != nil {
+		t.Fatalf("read handshake vectors: %v", err)
 	}
-	welcome := WelcomeProof(psk, 1, deviceID, cNonce, sNonce)
-	wantWelcome := mustHex(t, "12d5f74981fe9adbd2bdb92aa68f9c9d0079e138619c3614d2b2fa09036dbcca")
-	if !bytes.Equal(welcome, wantWelcome) {
-		t.Fatalf("WelcomeProof = %x, want %x", welcome, wantWelcome)
+	var v handshakeVector
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("decode handshake vectors: %v", err)
 	}
+	if v.HandshakeVersion != HandshakeVersion {
+		t.Fatalf("vector handshake version = %d, want %d", v.HandshakeVersion, HandshakeVersion)
+	}
+	return v
 }
 
-func TestCryptoSessionKeyVectors(t *testing.T) {
-	// Golden vectors shared with the iOS implementation.
-	//   salt   = SHA-256("jijm/1 key" || v || device_id || c_nonce || s_nonce)
-	//   keyC2S = HKDF-SHA256(psk, salt, "jijm/1 c2s", 32)
-	//   keyS2C = HKDF-SHA256(psk, salt, "jijm/1 s2c", 32)
-	psk, deviceID, cNonce, sNonce := testSessionMaterial()
-	c2s, s2c := SessionKeys(psk, 1, deviceID, cNonce, sNonce)
-	wantC2S := mustHex(t, "66cb89ca6891b97fd9c17e5b90d5c051956e4581e5bd8dd1e46136b15fb5bf40")
-	wantS2C := mustHex(t, "d7f8bd1ad6f3400d60ebda4791ebbdacb9ca50086216074e24059bf76d171056")
-	if !bytes.Equal(c2s, wantC2S) {
-		t.Fatalf("keyC2S = %x, want %x", c2s, wantC2S)
+func TestCryptoHandshakeV2Vectors(t *testing.T) {
+	v := loadHandshakeVector(t)
+	psk := mustHex(t, v.PSKHex)
+	clientKey, err := ecdh.X25519().NewPrivateKey(mustHex(t, v.ClientEphPrivateHex))
+	if err != nil {
+		t.Fatalf("client private key: %v", err)
 	}
-	if !bytes.Equal(s2c, wantS2C) {
-		t.Fatalf("keyS2C = %x, want %x", s2c, wantS2C)
+	serverKey, err := ecdh.X25519().NewPrivateKey(mustHex(t, v.ServerEphPrivateHex))
+	if err != nil {
+		t.Fatalf("server private key: %v", err)
+	}
+	if got := EphemeralPublicText(clientKey); got != v.ClientEphPublic {
+		t.Fatalf("client ephemeral public = %q, want %q", got, v.ClientEphPublic)
+	}
+	if got := EphemeralPublicText(serverKey); got != v.ServerEphPublic {
+		t.Fatalf("server ephemeral public = %q, want %q", got, v.ServerEphPublic)
+	}
+
+	shared, err := SharedSecret(clientKey, serverKey.PublicKey())
+	if err != nil {
+		t.Fatalf("client shared secret: %v", err)
+	}
+	peerShared, err := SharedSecret(serverKey, clientKey.PublicKey())
+	if err != nil {
+		t.Fatalf("server shared secret: %v", err)
+	}
+	if !bytes.Equal(shared, peerShared) {
+		t.Fatal("X25519 shared secrets differ by direction")
+	}
+	if !bytes.Equal(shared, mustHex(t, v.SharedSecretHex)) {
+		t.Fatalf("shared secret = %x, want %s", shared, v.SharedSecretHex)
+	}
+
+	hello := HelloProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.ClientEphPublic)
+	if !bytes.Equal(hello, mustHex(t, v.HelloProofHex)) {
+		t.Fatalf("HelloProof = %x, want %s", hello, v.HelloProofHex)
+	}
+	welcome := WelcomeProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.SNonce, v.ClientEphPublic, v.ServerEphPublic)
+	if !bytes.Equal(welcome, mustHex(t, v.WelcomeProofHex)) {
+		t.Fatalf("WelcomeProof = %x, want %s", welcome, v.WelcomeProofHex)
+	}
+
+	c2s, s2c := SessionKeys(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.SNonce, v.ClientEphPublic, v.ServerEphPublic, shared)
+	if !bytes.Equal(c2s, mustHex(t, v.KeyC2SHex)) {
+		t.Fatalf("keyC2S = %x, want %s", c2s, v.KeyC2SHex)
+	}
+	if !bytes.Equal(s2c, mustHex(t, v.KeyS2CHex)) {
+		t.Fatalf("keyS2C = %x, want %s", s2c, v.KeyS2CHex)
 	}
 	if bytes.Equal(c2s, s2c) {
 		t.Fatal("direction keys must differ")
+	}
+}
+
+func TestCryptoHandshakeV2ProofsBindTranscript(t *testing.T) {
+	v := loadHandshakeVector(t)
+	psk := mustHex(t, v.PSKHex)
+	hello := HelloProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.ClientEphPublic)
+	cases := []struct {
+		name  string
+		proof []byte
+	}{
+		{"version", HelloProof(psk, v.HandshakeVersion+1, v.DeviceID, v.CNonce, v.ClientEphPublic)},
+		{"device", HelloProof(psk, v.HandshakeVersion, v.DeviceID+"x", v.CNonce, v.ClientEphPublic)},
+		{"c_nonce", HelloProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce+"x", v.ClientEphPublic)},
+		{"client_eph", HelloProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.ServerEphPublic)},
+		{"psk", HelloProof(bytes.Repeat([]byte{0x42}, 32), v.HandshakeVersion, v.DeviceID, v.CNonce, v.ClientEphPublic)},
+	}
+	for _, tc := range cases {
+		if bytes.Equal(tc.proof, hello) {
+			t.Fatalf("HelloProof does not bind %s", tc.name)
+		}
+	}
+
+	welcome := WelcomeProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.SNonce, v.ClientEphPublic, v.ServerEphPublic)
+	welcomeCases := []struct {
+		name  string
+		proof []byte
+	}{
+		{"version", WelcomeProof(psk, v.HandshakeVersion+1, v.DeviceID, v.CNonce, v.SNonce, v.ClientEphPublic, v.ServerEphPublic)},
+		{"device", WelcomeProof(psk, v.HandshakeVersion, v.DeviceID+"x", v.CNonce, v.SNonce, v.ClientEphPublic, v.ServerEphPublic)},
+		{"c_nonce", WelcomeProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce+"x", v.SNonce, v.ClientEphPublic, v.ServerEphPublic)},
+		{"s_nonce", WelcomeProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.SNonce+"x", v.ClientEphPublic, v.ServerEphPublic)},
+		{"client_eph", WelcomeProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.SNonce, v.ServerEphPublic, v.ServerEphPublic)},
+		{"server_eph", WelcomeProof(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.SNonce, v.ClientEphPublic, v.ClientEphPublic)},
+	}
+	for _, tc := range welcomeCases {
+		if bytes.Equal(tc.proof, welcome) {
+			t.Fatalf("WelcomeProof does not bind %s", tc.name)
+		}
+	}
+}
+
+func TestCryptoHandshakeV2SessionKeysUseSharedSecret(t *testing.T) {
+	v := loadHandshakeVector(t)
+	psk := mustHex(t, v.PSKHex)
+	shared := mustHex(t, v.SharedSecretHex)
+	other := append([]byte(nil), shared...)
+	other[0] ^= 0xff
+	c2s, s2c := SessionKeys(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.SNonce, v.ClientEphPublic, v.ServerEphPublic, shared)
+	otherC2S, otherS2C := SessionKeys(psk, v.HandshakeVersion, v.DeviceID, v.CNonce, v.SNonce, v.ClientEphPublic, v.ServerEphPublic, other)
+	if bytes.Equal(c2s, otherC2S) || bytes.Equal(s2c, otherS2C) {
+		t.Fatal("session keys do not depend on the ephemeral shared secret")
+	}
+}
+
+func TestCryptoHandshakeV2RejectsMalformedKeys(t *testing.T) {
+	for _, text := range []string{"", "AAAA", strings.Repeat("A", 44), "not base64!!"} {
+		if _, err := ParseEphemeralPublic(text); err == nil {
+			t.Fatalf("ParseEphemeralPublic accepted %q", text)
+		}
+	}
+	key, err := NewEphemeralKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := EphemeralPublicText(key)
+	if _, err := ParseEphemeralPublic(valid); err != nil {
+		t.Fatalf("ParseEphemeralPublic rejected a valid key: %v", err)
+	}
+}
+
+func TestCryptoHandshakeV2RejectsLowOrderSharedSecret(t *testing.T) {
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zeroPub, err := ecdh.X25519().NewPublicKey(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SharedSecret(priv, zeroPub); err == nil {
+		t.Fatal("all-zero peer key produced a shared secret")
+	}
+	// The canonical low-order point 1 must be refused too.
+	one := make([]byte, 32)
+	one[0] = 1
+	lowOrder, err := ecdh.X25519().NewPublicKey(one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SharedSecret(priv, lowOrder); err == nil {
+		t.Fatal("low-order peer key produced a shared secret")
 	}
 }
 

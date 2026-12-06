@@ -92,14 +92,20 @@ struct InboundEnvelope: Decodable, Sendable {
 struct WelcomeMessage: Decodable, Sendable {
     let type: String?
     let version: Int?
+    let handshakeVersion: Int?
     let serverNonce: String?
+    let serverEphemeral: String?
     let proof: String?
+    let error: String?
 
     enum CodingKeys: String, CodingKey {
         case type = "t"
         case version = "v"
+        case handshakeVersion = "hv"
         case serverNonce = "s_nonce"
+        case serverEphemeral = "eph"
         case proof
+        case error
     }
 }
 

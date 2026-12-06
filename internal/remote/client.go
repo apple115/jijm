@@ -298,13 +298,20 @@ func handshakeStream(stream StreamConn, cfg ClientConfig) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: client nonce: %v", ErrHandshake, err)
 	}
+	ephKey, err := NewEphemeralKey()
+	if err != nil {
+		return nil, fmt.Errorf("%w: client ephemeral key: %v", ErrHandshake, err)
+	}
+	clientEph := EphemeralPublicText(ephKey)
 	hello, err := json.Marshal(helloMessage{
 		T:          "hello",
 		V:          ProtocolVersion,
+		HV:         HandshakeVersion,
 		DeviceID:   cfg.DeviceID,
 		DeviceName: cfg.DeviceName,
 		CNonce:     cNonce,
-		Proof:      base64.RawURLEncoding.EncodeToString(HelloProof(cfg.PSK, ProtocolVersion, cfg.DeviceID, cNonce)),
+		Eph:        clientEph,
+		Proof:      base64.RawURLEncoding.EncodeToString(HelloProof(cfg.PSK, HandshakeVersion, cfg.DeviceID, cNonce, clientEph)),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode hello: %v", ErrHandshake, err)
@@ -327,18 +334,35 @@ func handshakeStream(stream StreamConn, cfg ClientConfig) (*Client, error) {
 	if err := json.Unmarshal(line, &welcome); err != nil {
 		return nil, fmt.Errorf("%w: decode welcome: %v", ErrHandshake, err)
 	}
-	if welcome.T != "welcome" || welcome.V != ProtocolVersion || welcome.SNonce == "" {
+	if welcome.T != "welcome" || welcome.V != ProtocolVersion {
 		return nil, fmt.Errorf("%w: unexpected welcome", ErrHandshake)
+	}
+	if welcome.Error != "" {
+		return nil, fmt.Errorf("%w: host refused the handshake: %s", ErrHandshake, welcome.Error)
+	}
+	if welcome.HV != HandshakeVersion {
+		return nil, fmt.Errorf("%w: host handshake version %d, want %d", ErrHandshake, welcome.HV, HandshakeVersion)
+	}
+	if welcome.SNonce == "" || welcome.Eph == "" {
+		return nil, fmt.Errorf("%w: incomplete welcome", ErrHandshake)
+	}
+	serverPub, err := ParseEphemeralPublic(welcome.Eph)
+	if err != nil {
+		return nil, fmt.Errorf("%w: server ephemeral key: %v", ErrHandshake, err)
 	}
 	proof, err := base64.RawURLEncoding.DecodeString(welcome.Proof)
 	if err != nil || len(proof) != sha256.Size {
 		return nil, fmt.Errorf("%w: malformed welcome proof", ErrHandshake)
 	}
-	if !hmac.Equal(proof, WelcomeProof(cfg.PSK, ProtocolVersion, cfg.DeviceID, cNonce, welcome.SNonce)) {
+	if !hmac.Equal(proof, WelcomeProof(cfg.PSK, HandshakeVersion, cfg.DeviceID, cNonce, welcome.SNonce, clientEph, welcome.Eph)) {
 		return nil, fmt.Errorf("%w: welcome proof does not verify", ErrHandshake)
 	}
+	shared, err := SharedSecret(ephKey, serverPub)
+	if err != nil {
+		return nil, fmt.Errorf("%w: shared secret: %v", ErrHandshake, err)
+	}
 
-	c2s, s2c := SessionKeys(cfg.PSK, ProtocolVersion, cfg.DeviceID, cNonce, welcome.SNonce)
+	c2s, s2c := SessionKeys(cfg.PSK, HandshakeVersion, cfg.DeviceID, cNonce, welcome.SNonce, clientEph, welcome.Eph, shared)
 	client := &Client{
 		cfg:           cfg,
 		stream:        stream,

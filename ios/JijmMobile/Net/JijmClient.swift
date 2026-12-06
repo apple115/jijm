@@ -1484,18 +1484,23 @@ actor JijmClient: JijmClientProtocol {
         }
 
         let cNonce = JijmCrypto.randomBytes(32).base64URLEncodedString
+        let ephemeral = JijmCrypto.newEphemeralKey()
+        let clientEphemeral = ephemeral.publicKeyText
         let proof = JijmCrypto.helloProof(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
-            cNonce: cNonce
+            cNonce: cNonce,
+            clientEphemeral: clientEphemeral
         )
         var hello: [String: JSONValue] = [
             "t": .string("hello"),
             "v": .int(JijmPairing.protocolVersion),
+            "hv": .int(JijmCrypto.handshakeVersion),
             "device_id": .string(pairing.deviceID),
             "device_name": .string(pairing.deviceName),
             "c_nonce": .string(cNonce),
+            "eph": .string(clientEphemeral),
             "proof": .string(proof.base64URLEncodedString)
         ]
         if let screenWindowID {
@@ -1519,8 +1524,17 @@ actor JijmClient: JijmClientProtocol {
         }
 
         guard welcome.type == "welcome",
-              welcome.version == JijmPairing.protocolVersion,
-              let sNonce = welcome.serverNonce,
+              welcome.version == JijmPairing.protocolVersion else {
+            throw JijmClientError.authenticationFailed
+        }
+        // A v1 host answers with a missing handshake version or an explicit
+        // refusal. Never fall back to the static-PSK-only exchange.
+        if let refusal = welcome.error, !refusal.isEmpty {
+            throw JijmClientError(code: "auth_failed", message: "主机握手版本不兼容")
+        }
+        guard welcome.handshakeVersion == JijmCrypto.handshakeVersion,
+              let sNonce = welcome.serverNonce, !sNonce.isEmpty,
+              let serverEphemeral = welcome.serverEphemeral, !serverEphemeral.isEmpty,
               let proofText = welcome.proof,
               let receivedProof = Data(base64URLEncoded: proofText) else {
             throw JijmClientError.authenticationFailed
@@ -1528,21 +1542,35 @@ actor JijmClient: JijmClientProtocol {
 
         let expected = JijmCrypto.welcomeProof(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
             cNonce: cNonce,
-            sNonce: sNonce
+            sNonce: sNonce,
+            clientEphemeral: clientEphemeral,
+            serverEphemeral: serverEphemeral
         )
         guard JijmCrypto.constantTimeEquals(expected, receivedProof) else {
             throw JijmClientError.authenticationFailed
         }
 
+        let sharedSecret: Data
+        do {
+            sharedSecret = try JijmCrypto.sharedSecret(
+                privateKey: ephemeral.privateKey,
+                peerText: serverEphemeral
+            )
+        } catch {
+            throw JijmClientError.authenticationFailed
+        }
         let keys = JijmCrypto.sessionKeys(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
             cNonce: cNonce,
-            sNonce: sNonce
+            sNonce: sNonce,
+            clientEphemeral: clientEphemeral,
+            serverEphemeral: serverEphemeral,
+            sharedSecret: sharedSecret
         )
         return JijmFrameCodec(c2s: keys.c2s, s2c: keys.s2c)
     }

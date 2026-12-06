@@ -1172,11 +1172,16 @@ type noticeEvent struct {
 // Handshake lines (plaintext JSON inside TLS, before frames are encrypted).
 
 type helloMessage struct {
-	T          string           `json:"t"`
-	V          int              `json:"v"`
+	T string `json:"t"`
+	V int    `json:"v"`
+	// HV is the application handshake version. HandshakeVersion (2) is the
+	// only one this build accepts; a peer that omits it is an older one and
+	// is refused rather than served with the static-PSK-only v1 handshake.
+	HV         int              `json:"hv,omitempty"`
 	DeviceID   string           `json:"device_id"`
 	DeviceName string           `json:"device_name"`
 	CNonce     string           `json:"c_nonce"`
+	Eph        string           `json:"eph"`
 	Proof      string           `json:"proof"`
 	Tunnel     *tunnelHello     `json:"tunnel,omitempty"`
 	ScreenCast *screenCastHello `json:"screen_cast,omitempty"`
@@ -1229,10 +1234,18 @@ func normalizeTunnelTarget(host string) (string, bool) {
 func validTunnelPort(port int) bool { return port >= 1024 && port <= 65535 }
 
 type welcomeMessage struct {
-	T      string `json:"t"`
-	V      int    `json:"v"`
+	T string `json:"t"`
+	V int    `json:"v"`
+	// HV is the application handshake version. A client refuses a welcome
+	// that does not carry the version it asked for, so an older host cannot
+	// silently fall back to the static-PSK-only exchange.
+	HV     int    `json:"hv,omitempty"`
 	SNonce string `json:"s_nonce"`
+	Eph    string `json:"eph"`
 	Proof  string `json:"proof"`
+	// Error is set only when the host refuses the hello's handshake version;
+	// the field is additive so older clients simply reject the missing nonce.
+	Error string `json:"error,omitempty"`
 	// Streams says this host carries several logical connections on one QUIC
 	// connection, one per stream. It is a host capability, not a protocol
 	// version: a host that omits it is an older one, and the client then opens

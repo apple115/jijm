@@ -95,6 +95,8 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: JijmMobileTests
+      - path: ../internal/remote/testdata/handshake_v2_vectors.json
+        buildPhase: resources
     dependencies:
       - target: JijmMobile
       - package: MarkdownView

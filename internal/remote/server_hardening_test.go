@@ -3,7 +3,6 @@ package remote
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -251,38 +250,11 @@ func tryDialTestClient(t *testing.T, addr string, certPEM []byte, device Device)
 	if err != nil {
 		return fail(err)
 	}
-	nonce := randomNonce()
-	hello := map[string]any{
-		"t": "hello", "v": 1, "device_id": device.ID, "device_name": device.Name,
-		"c_nonce": nonce,
-		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(device.PSK, 1, device.ID, nonce)),
-	}
-	raw, err := json.Marshal(hello)
+	codec, err := testV2Handshake(stream, device.PSK, device.ID, device.Name, randomNonce())
 	if err != nil {
 		return fail(err)
 	}
-	_ = stream.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	if _, err := stream.Write(append(raw, '\n')); err != nil {
-		return fail(err)
-	}
-	_ = stream.SetReadDeadline(time.Now().Add(3 * time.Second))
-	line, err := readHandshakeLine(stream, maxHandshakeLine)
-	if err != nil {
-		return fail(err)
-	}
-	var welcome struct {
-		T      string `json:"t"`
-		SNonce string `json:"s_nonce"`
-		Proof  string `json:"proof"`
-	}
-	if err := json.Unmarshal(line, &welcome); err != nil {
-		return fail(err)
-	}
-	if welcome.T != "welcome" {
-		return fail(fmt.Errorf("unexpected handshake reply %q", welcome.T))
-	}
-	c2s, s2c := SessionKeys(device.PSK, 1, device.ID, nonce, welcome.SNonce)
-	client := &testClient{t: t, conn: conn, stream: stream, codec: NewFrameCodec(c2s, s2c)}
+	client := &testClient{t: t, conn: conn, stream: stream, codec: codec}
 	t.Cleanup(client.close)
 	return client, nil
 }

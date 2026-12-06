@@ -4,8 +4,12 @@
 package remote
 
 import (
+	"crypto/ecdh"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -36,7 +40,59 @@ var (
 	ErrFrameMalformed = errors.New("remote: malformed frame")
 	ErrFrameTooLarge  = errors.New("remote: frame exceeds 1 MiB")
 	ErrFrameAuth      = errors.New("remote: frame authentication failed")
+	// ErrHandshakeKey covers a malformed or all-zero X25519 handshake key.
+	ErrHandshakeKey = errors.New("remote: invalid handshake key")
 )
+
+const x25519KeySize = 32
+
+// NewEphemeralKey returns a fresh X25519 key pair for one handshake. Its
+// private half exists only on this connection, which is what makes a later
+// PSK leak unable to decrypt recorded traffic.
+func NewEphemeralKey() (*ecdh.PrivateKey, error) {
+	return ecdh.X25519().GenerateKey(rand.Reader)
+}
+
+// EphemeralPublicText renders a public key as the wire carries it: unpadded
+// base64url of the 32 raw bytes.
+func EphemeralPublicText(key *ecdh.PrivateKey) string {
+	return base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+}
+
+// ParseEphemeralPublic decodes a wire public key. Anything that is not an
+// unpadded base64url 32-byte X25519 key is rejected.
+func ParseEphemeralPublic(text string) (*ecdh.PublicKey, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(text)
+	if err != nil {
+		return nil, fmt.Errorf("%w: decode: %v", ErrHandshakeKey, err)
+	}
+	if len(raw) != x25519KeySize {
+		return nil, fmt.Errorf("%w: %d bytes, want %d", ErrHandshakeKey, len(raw), x25519KeySize)
+	}
+	key, err := ecdh.X25519().NewPublicKey(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrHandshakeKey, err)
+	}
+	return key, nil
+}
+
+// SharedSecret runs X25519 and rejects the all-zero output a low-order peer
+// point produces. x/crypto's X25519 already refuses one; the explicit check
+// keeps the guarantee a property of this function.
+func SharedSecret(priv *ecdh.PrivateKey, peer *ecdh.PublicKey) ([]byte, error) {
+	if priv == nil || peer == nil {
+		return nil, fmt.Errorf("%w: missing key", ErrHandshakeKey)
+	}
+	secret, err := priv.ECDH(peer)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrHandshakeKey, err)
+	}
+	zero := make([]byte, x25519KeySize)
+	if subtle.ConstantTimeCompare(secret, zero) == 1 {
+		return nil, fmt.Errorf("%w: all-zero shared secret", ErrHandshakeKey)
+	}
+	return secret, nil
+}
 
 // hmacSHA256 is HMAC-SHA256 over the literal UTF-8 concatenation of parts.
 func hmacSHA256(key []byte, parts ...string) []byte {
@@ -63,15 +119,18 @@ func transcript(prefix string, version int, fields ...string) []string {
 	return append(parts, fields...)
 }
 
-// HelloProof is HMAC-SHA256(psk, "jijm/1 hello" || v || device_id || c_nonce).
-func HelloProof(psk []byte, version int, deviceID, cNonce string) []byte {
-	return hmacSHA256(psk, transcript("jijm/1 hello", version, deviceID, cNonce)...)
+// HelloProof is HMAC-SHA256(psk, "jijm/2 hello" || hv || device_id ||
+// c_nonce || client_eph). Binding the client's ephemeral public key means a
+// peer cannot swap it for one whose private half it knows.
+func HelloProof(psk []byte, version int, deviceID, cNonce, clientEph string) []byte {
+	return hmacSHA256(psk, transcript("jijm/2 hello", version, deviceID, cNonce, clientEph)...)
 }
 
-// WelcomeProof is HMAC-SHA256(psk, "jijm/1 welcome" || v || device_id ||
-// c_nonce || s_nonce).
-func WelcomeProof(psk []byte, version int, deviceID, cNonce, sNonce string) []byte {
-	return hmacSHA256(psk, transcript("jijm/1 welcome", version, deviceID, cNonce, sNonce)...)
+// WelcomeProof is HMAC-SHA256(psk, "jijm/2 welcome" || hv || device_id ||
+// c_nonce || s_nonce || client_eph || server_eph). It covers the full
+// transcript, including both ephemeral keys, so neither side can be swapped.
+func WelcomeProof(psk []byte, version int, deviceID, cNonce, sNonce, clientEph, serverEph string) []byte {
+	return hmacSHA256(psk, transcript("jijm/2 welcome", version, deviceID, cNonce, sNonce, clientEph, serverEph)...)
 }
 
 func TunnelProof(psk []byte, version int, deviceID, cNonce, host string, port int) []byte {
@@ -80,14 +139,21 @@ func TunnelProof(psk []byte, version int, deviceID, cNonce, host string, port in
 
 // SessionKeys derives the per-direction frame keys from the handshake:
 //
-//	salt   = SHA-256("jijm/1 key" || v || device_id || c_nonce || s_nonce)
+//	salt   = SHA-256("jijm/1 key" || hv || device_id || c_nonce || s_nonce ||
+//	                 client_eph || server_eph || shared_secret)
 //	keyC2S = HKDF-SHA256(psk, salt, "jijm/1 c2s", 32)
 //	keyS2C = HKDF-SHA256(psk, salt, "jijm/1 s2c", 32)
-func SessionKeys(psk []byte, version int, deviceID, cNonce, sNonce string) (c2s, s2c []byte) {
-	saltInput := transcript("jijm/1 key", version, deviceID, cNonce, sNonce)
-	salt := sha256.Sum256([]byte(concat(saltInput)))
-	c2s, _ = hkdfSHA256(psk, salt[:], "jijm/1 c2s", keySize)
-	s2c, _ = hkdfSHA256(psk, salt[:], "jijm/1 s2c", keySize)
+//
+// The PSK remains the authenticating input; the ephemeral shared secret in
+// the salt is what a later PSK leak cannot recreate.
+func SessionKeys(psk []byte, version int, deviceID, cNonce, sNonce, clientEph, serverEph string, sharedSecret []byte) (c2s, s2c []byte) {
+	saltInput := transcript("jijm/1 key", version, deviceID, cNonce, sNonce, clientEph, serverEph)
+	hasher := sha256.New()
+	hasher.Write([]byte(concat(saltInput)))
+	hasher.Write(sharedSecret)
+	salt := hasher.Sum(nil)
+	c2s, _ = hkdfSHA256(psk, salt, "jijm/1 c2s", keySize)
+	s2c, _ = hkdfSHA256(psk, salt, "jijm/1 s2c", keySize)
 	return c2s, s2c
 }
 

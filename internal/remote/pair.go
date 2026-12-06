@@ -16,11 +16,19 @@ import (
 
 // Protocol and pairing constants.
 const (
+	// ProtocolVersion is the pairing-link version. It stays 1: the PSK is
+	// still the pairing credential.
 	ProtocolVersion = 1
-	DefaultPort     = 47800
-	MinPort         = 1024
-	MaxPort         = 65535
-	PSKSize         = 32
+	// HandshakeVersion is the application-layer hello/welcome version that
+	// both peers must announce. Version 2 adds one X25519 key pair per
+	// connection to the PSK proof, so recorded traffic stays undecryptable
+	// after the static PSK leaks. A peer that does not announce it is
+	// rejected, never downgraded to v1.
+	HandshakeVersion = 2
+	DefaultPort      = 47800
+	MinPort          = 1024
+	MaxPort          = 65535
+	PSKSize          = 32
 
 	// PendingPairingTTL is how long a freshly created pairing stays valid.
 	PendingPairingTTL = 10 * time.Minute

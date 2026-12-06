@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"sync"
@@ -1000,6 +1002,71 @@ func randomNonce() string {
 	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
+// testV2Handshake completes the v2 hello/welcome exchange over stream as a
+// paired client would: a fresh X25519 key, PSK proofs bound to the full
+// transcript, and the same per-direction frame keys the server derives.
+func testV2Handshake(stream StreamConn, psk []byte, deviceID, deviceName, nonce string) (*FrameCodec, error) {
+	clientKey, err := NewEphemeralKey()
+	if err != nil {
+		return nil, err
+	}
+	clientEph := EphemeralPublicText(clientKey)
+	hello := map[string]any{
+		"t": "hello", "v": ProtocolVersion, "hv": HandshakeVersion,
+		"device_id": deviceID, "device_name": deviceName,
+		"c_nonce": nonce, "eph": clientEph,
+		"proof": base64.RawURLEncoding.EncodeToString(
+			HelloProof(psk, HandshakeVersion, deviceID, nonce, clientEph)),
+	}
+	raw, err := json.Marshal(hello)
+	if err != nil {
+		return nil, err
+	}
+	_ = stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, err = stream.Write(append(raw, '\n'))
+	_ = stream.SetWriteDeadline(time.Time{})
+	if err != nil {
+		return nil, err
+	}
+
+	_ = stream.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := readHandshakeLine(stream, maxHandshakeLine)
+	_ = stream.SetReadDeadline(time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	var welcome welcomeMessage
+	if err := json.Unmarshal(line, &welcome); err != nil {
+		return nil, fmt.Errorf("decode welcome %q: %w", line, err)
+	}
+	if welcome.T != "welcome" || welcome.V != ProtocolVersion {
+		return nil, fmt.Errorf("unexpected welcome %+v", welcome)
+	}
+	if welcome.Error != "" {
+		return nil, fmt.Errorf("host refused the handshake: %s", welcome.Error)
+	}
+	if welcome.HV != HandshakeVersion {
+		return nil, fmt.Errorf("welcome handshake version %d, want %d", welcome.HV, HandshakeVersion)
+	}
+	serverPub, err := ParseEphemeralPublic(welcome.Eph)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := base64.RawURLEncoding.DecodeString(welcome.Proof)
+	if err != nil {
+		return nil, err
+	}
+	if want := WelcomeProof(psk, HandshakeVersion, deviceID, nonce, welcome.SNonce, clientEph, welcome.Eph); !hmac.Equal(proof, want) {
+		return nil, errors.New("welcome proof does not verify")
+	}
+	shared, err := SharedSecret(clientKey, serverPub)
+	if err != nil {
+		return nil, err
+	}
+	c2s, s2c := SessionKeys(psk, HandshakeVersion, deviceID, nonce, welcome.SNonce, clientEph, welcome.Eph, shared)
+	return NewFrameCodec(c2s, s2c), nil
+}
+
 func dialTestClient(t *testing.T, addr string, certPEM []byte, device Device) *testClient {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1013,36 +1080,13 @@ func dialTestClient(t *testing.T, addr string, certPEM []byte, device Device) *t
 		conn.CloseWithError(0, "")
 		t.Fatalf("open stream: %v", err)
 	}
-	client := &testClient{t: t, conn: conn, stream: stream}
-	t.Cleanup(client.close)
-	nonce := randomNonce()
-	hello := map[string]any{
-		"t": "hello", "v": 1, "device_id": device.ID, "device_name": device.Name,
-		"c_nonce": nonce,
-		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(device.PSK, 1, device.ID, nonce)),
-	}
-	client.writeLine(t, hello)
-	var welcome struct {
-		T      string `json:"t"`
-		V      int    `json:"v"`
-		SNonce string `json:"s_nonce"`
-		Proof  string `json:"proof"`
-	}
-	if err := json.Unmarshal(client.readLine(t), &welcome); err != nil {
-		t.Fatalf("welcome: %v", err)
-	}
-	if welcome.T != "welcome" || welcome.V != 1 {
-		t.Fatalf("welcome = %+v", welcome)
-	}
-	proof, err := base64.RawURLEncoding.DecodeString(welcome.Proof)
+	codec, err := testV2Handshake(stream, device.PSK, device.ID, device.Name, randomNonce())
 	if err != nil {
-		t.Fatalf("welcome proof: %v", err)
+		conn.CloseWithError(0, "")
+		t.Fatalf("handshake: %v", err)
 	}
-	if want := WelcomeProof(device.PSK, 1, device.ID, nonce, welcome.SNonce); !hmac.Equal(proof, want) {
-		t.Fatalf("welcome proof = %x, want %x", proof, want)
-	}
-	c2s, s2c := SessionKeys(device.PSK, 1, device.ID, nonce, welcome.SNonce)
-	client.codec = NewFrameCodec(c2s, s2c)
+	client := &testClient{t: t, conn: conn, stream: stream, codec: codec}
+	t.Cleanup(client.close)
 	return client
 }
 
@@ -1317,10 +1361,16 @@ func TestServerRejectsWrongPSK(t *testing.T) {
 	}
 	nonce := randomNonce()
 	wrongPSK := bytes.Repeat([]byte{0x42}, 32)
+	clientKey, err := NewEphemeralKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientEph := EphemeralPublicText(clientKey)
 	hello := map[string]any{
-		"t": "hello", "v": 1, "device_id": device.ID, "device_name": device.Name,
-		"c_nonce": nonce,
-		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(wrongPSK, 1, device.ID, nonce)),
+		"t": "hello", "v": ProtocolVersion, "hv": HandshakeVersion,
+		"device_id": device.ID, "device_name": device.Name,
+		"c_nonce": nonce, "eph": clientEph,
+		"proof": base64.RawURLEncoding.EncodeToString(HelloProof(wrongPSK, HandshakeVersion, device.ID, nonce, clientEph)),
 	}
 	raw, _ := json.Marshal(hello)
 	stream.SetWriteDeadline(time.Now().Add(5 * time.Second))

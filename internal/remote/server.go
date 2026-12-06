@@ -2369,6 +2369,24 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		s.serveTunnelStream(c, hello, deadline)
 		return
 	}
+	// The session handshake derives per-connection keys, so a peer that does
+	// not announce X25519 support is refused here, before any PSK proof is
+	// checked. Sending the refusal in a welcome line makes the reason visible
+	// to a v2 client instead of an unexplained close; older clients reject
+	// the missing nonce exactly as they reject any malformed welcome.
+	if hello.HV != HandshakeVersion {
+		s.logf("conn %s ip=%s: unsupported handshake version %d device=%q", id, remoteAddr, hello.HV, hello.DeviceID)
+		refusal, err := json.Marshal(welcomeMessage{
+			T: "welcome", V: ProtocolVersion, HV: HandshakeVersion,
+			Error: "unsupported handshake version",
+		})
+		if err == nil {
+			_ = stream.SetWriteDeadline(deadline)
+			_, _ = stream.Write(append(refusal, '\n'))
+			_ = stream.SetWriteDeadline(time.Time{})
+		}
+		return
+	}
 	device, ok, reason := s.device(hello.DeviceID)
 	if !ok {
 		s.logf("conn %s ip=%s: device %q rejected: %s", id, remoteAddr, hello.DeviceID, reason)
@@ -2384,7 +2402,7 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		s.logf("conn %s ip=%s: bad proof device=%q size=%d err=%v", id, remoteAddr, hello.DeviceID, len(proof), err)
 		return
 	}
-	if !hmac.Equal(proof, HelloProof(device.PSK, hello.V, hello.DeviceID, hello.CNonce)) {
+	if !hmac.Equal(proof, HelloProof(device.PSK, HandshakeVersion, hello.DeviceID, hello.CNonce, hello.Eph)) {
 		s.logf("conn %s ip=%s: proof mismatch device=%q", id, remoteAddr, hello.DeviceID)
 		return
 	}
@@ -2394,22 +2412,40 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		s.logf("conn %s ip=%s: replayed hello nonce device=%q", id, remoteAddr, hello.DeviceID)
 		return
 	}
+	clientPub, err := ParseEphemeralPublic(hello.Eph)
+	if err != nil {
+		s.logf("conn %s ip=%s: bad ephemeral key device=%q: %v", id, remoteAddr, hello.DeviceID, err)
+		return
+	}
 
 	sNonce, err := randomToken(32)
 	if err != nil {
 		s.logf("conn %s ip=%s: server nonce: %v", id, remoteAddr, err)
 		return
 	}
+	serverKey, err := NewEphemeralKey()
+	if err != nil {
+		s.logf("conn %s ip=%s: server ephemeral key: %v", id, remoteAddr, err)
+		return
+	}
+	serverEph := EphemeralPublicText(serverKey)
+	shared, err := SharedSecret(serverKey, clientPub)
+	if err != nil {
+		s.logf("conn %s ip=%s: shared secret device=%q: %v", id, remoteAddr, hello.DeviceID, err)
+		return
+	}
 	welcome, err := json.Marshal(welcomeMessage{
 		T:      "welcome",
 		V:      ProtocolVersion,
+		HV:     HandshakeVersion,
 		SNonce: sNonce,
+		Eph:    serverEph,
 		// This host accepts a second stream on the connection it just admitted,
 		// so a client may put its next logical connection there instead of
 		// dialing another one. Older peers ignore the field; older hosts omit
 		// it and the client keeps one connection per logical connection.
 		Streams: !s.legacySingleStream,
-		Proof:   base64.RawURLEncoding.EncodeToString(WelcomeProof(device.PSK, ProtocolVersion, hello.DeviceID, hello.CNonce, sNonce)),
+		Proof:   base64.RawURLEncoding.EncodeToString(WelcomeProof(device.PSK, HandshakeVersion, hello.DeviceID, hello.CNonce, sNonce, hello.Eph, serverEph)),
 	})
 	if err != nil {
 		s.logf("conn %s ip=%s: encode welcome: %v", id, remoteAddr, err)
@@ -2423,7 +2459,7 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		return
 	}
 
-	c2s, s2c := SessionKeys(device.PSK, ProtocolVersion, hello.DeviceID, hello.CNonce, sNonce)
+	c2s, s2c := SessionKeys(device.PSK, HandshakeVersion, hello.DeviceID, hello.CNonce, sNonce, hello.Eph, serverEph, shared)
 	deviceName := device.Name
 	if hello.DeviceName != "" {
 		deviceName = hello.DeviceName

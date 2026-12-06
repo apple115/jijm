@@ -232,21 +232,32 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         lock.unlock()
 
         guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
-              let cNonce = object["c_nonce"] as? String else {
+              let cNonce = object["c_nonce"] as? String,
+              let clientEphemeral = object["eph"] as? String else {
             return
         }
+        let serverKey = JijmCrypto.newEphemeralKey()
+        let serverEphemeral = serverKey.publicKeyText
+        guard let sharedSecret = try? JijmCrypto.sharedSecret(
+            privateKey: serverKey.privateKey,
+            peerText: clientEphemeral
+        ) else { return }
         let sNonce = Data(repeating: 0x42, count: 32).base64URLEncodedString
         let proof = JijmCrypto.welcomeProof(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
             cNonce: cNonce,
-            sNonce: sNonce
+            sNonce: sNonce,
+            clientEphemeral: clientEphemeral,
+            serverEphemeral: serverEphemeral
         )
         let welcome: [String: Any] = [
             "t": "welcome",
             "v": JijmPairing.protocolVersion,
+            "hv": JijmCrypto.handshakeVersion,
             "s_nonce": sNonce,
+            "eph": serverEphemeral,
             "proof": proof.base64URLEncodedString
         ]
         guard var data = try? JSONSerialization.data(withJSONObject: welcome) else { return }
@@ -255,10 +266,13 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
 
         let keys = JijmCrypto.sessionKeys(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
             cNonce: cNonce,
-            sNonce: sNonce
+            sNonce: sNonce,
+            clientEphemeral: clientEphemeral,
+            serverEphemeral: serverEphemeral,
+            sharedSecret: sharedSecret
         )
         let codec = JijmFrameCodec(c2s: keys.c2s, s2c: keys.s2c)
         lock.lock()

@@ -180,47 +180,187 @@ final class JijmCryptoTests: XCTestCase {
                                 plaintext: Data(repeating: 0x41, count: maxPlaintext + 1)))
     }
 
-    // MARK: - Handshake derivations
+    // MARK: - Handshake v2 (X25519) vectors
 
-    func testHelloAndWelcomeProofConcatenation() {
-        let psk = Data(repeating: 0x5a, count: 32)
-        let expectedHello = JijmCrypto.hmacSHA256(
-            key: psk,
-            data: Data("jijm/1 hello".utf8) + Data("1".utf8) + Data("device".utf8) + Data("nonce".utf8)
-        )
-        XCTAssertEqual(
-            JijmCrypto.helloProof(psk: psk, version: 1, deviceID: "device", cNonce: "nonce"),
-            expectedHello
-        )
+    /// The Go fixture at `internal/remote/testdata/handshake_v2_vectors.json`,
+    /// copied into this test bundle by `ios/project.yml`. Both implementations
+    /// derive from the same numbers, so a one-sided tweak cannot pass.
+    private struct HandshakeVectors: Decodable {
+        let handshakeVersion: Int
+        let pskHex: String
+        let deviceID: String
+        let cNonce: String
+        let sNonce: String
+        let clientEphPrivateHex: String
+        let clientEphPublic: String
+        let serverEphPrivateHex: String
+        let serverEphPublic: String
+        let sharedSecretHex: String
+        let helloProofHex: String
+        let welcomeProofHex: String
+        let keyC2SHex: String
+        let keyS2CHex: String
 
-        let expectedWelcome = JijmCrypto.hmacSHA256(
-            key: psk,
-            data: Data("jijm/1 welcome".utf8) + Data("1".utf8) + Data("device".utf8)
-                + Data("nonce".utf8) + Data("snonce".utf8)
-        )
-        XCTAssertEqual(
-            JijmCrypto.welcomeProof(psk: psk, version: 1, deviceID: "device",
-                                    cNonce: "nonce", sNonce: "snonce"),
-            expectedWelcome
-        )
+        enum CodingKeys: String, CodingKey {
+            case handshakeVersion = "handshake_version"
+            case pskHex = "psk_hex"
+            case deviceID = "device_id"
+            case cNonce = "c_nonce"
+            case sNonce = "s_nonce"
+            case clientEphPrivateHex = "client_eph_private_hex"
+            case clientEphPublic = "client_eph_public"
+            case serverEphPrivateHex = "server_eph_private_hex"
+            case serverEphPublic = "server_eph_public"
+            case sharedSecretHex = "shared_secret_hex"
+            case helloProofHex = "hello_proof_hex"
+            case welcomeProofHex = "welcome_proof_hex"
+            case keyC2SHex = "key_c2s_hex"
+            case keyS2CHex = "key_s2c_hex"
+        }
     }
 
-    func testSessionKeysMatchSaltConstruction() {
-        let psk = Data(repeating: 0x42, count: 32)
-        let saltInput = Data("jijm/1 key1devicenoncesnonce".utf8)
-        let salt = Data(SHA256.hash(data: saltInput))
-        let expectedC2S = JijmCrypto.hkdfSHA256(
-            ikm: psk, salt: salt, info: Data("jijm/1 c2s".utf8), outputByteCount: 32
+    private func handshakeVectors() throws -> HandshakeVectors {
+        let bundle = Bundle(for: JijmCryptoTests.self)
+        let url = try XCTUnwrap(
+            bundle.url(forResource: "handshake_v2_vectors", withExtension: "json"),
+            "handshake_v2_vectors.json missing from the test bundle"
         )
-        let expectedS2C = JijmCrypto.hkdfSHA256(
-            ikm: psk, salt: salt, info: Data("jijm/1 s2c".utf8), outputByteCount: 32
+        return try JSONDecoder().decode(HandshakeVectors.self, from: Data(contentsOf: url))
+    }
+
+    func testHandshakeV2VectorsMatchGo() throws {
+        let v = try handshakeVectors()
+        XCTAssertEqual(v.handshakeVersion, JijmCrypto.handshakeVersion)
+
+        let psk = data(hex: v.pskHex)
+        let clientKey = try Curve25519.KeyAgreement.PrivateKey(
+            rawRepresentation: data(hex: v.clientEphPrivateHex)
+        )
+        let serverKey = try Curve25519.KeyAgreement.PrivateKey(
+            rawRepresentation: data(hex: v.serverEphPrivateHex)
+        )
+        XCTAssertEqual(Data(clientKey.publicKey.rawRepresentation).base64URLEncodedString,
+                       v.clientEphPublic)
+        XCTAssertEqual(Data(serverKey.publicKey.rawRepresentation).base64URLEncodedString,
+                       v.serverEphPublic)
+
+        let shared = try JijmCrypto.sharedSecret(
+            privateKey: clientKey,
+            peerText: v.serverEphPublic
+        )
+        XCTAssertEqual(hex(shared), v.sharedSecretHex)
+        XCTAssertEqual(
+            try JijmCrypto.sharedSecret(privateKey: serverKey, peerText: v.clientEphPublic),
+            shared
         )
 
-        let keys = JijmCrypto.sessionKeys(psk: psk, version: 1, deviceID: "device",
-                                          cNonce: "nonce", sNonce: "snonce")
-        XCTAssertEqual(keys.c2s, expectedC2S)
-        XCTAssertEqual(keys.s2c, expectedS2C)
-        XCTAssertEqual(keys.c2s.count, 32)
-        XCTAssertEqual(keys.s2c.count, 32)
+        let hello = JijmCrypto.helloProof(
+            psk: psk,
+            version: v.handshakeVersion,
+            deviceID: v.deviceID,
+            cNonce: v.cNonce,
+            clientEphemeral: v.clientEphPublic
+        )
+        XCTAssertEqual(hex(hello), v.helloProofHex)
+
+        let welcome = JijmCrypto.welcomeProof(
+            psk: psk,
+            version: v.handshakeVersion,
+            deviceID: v.deviceID,
+            cNonce: v.cNonce,
+            sNonce: v.sNonce,
+            clientEphemeral: v.clientEphPublic,
+            serverEphemeral: v.serverEphPublic
+        )
+        XCTAssertEqual(hex(welcome), v.welcomeProofHex)
+
+        let keys = JijmCrypto.sessionKeys(
+            psk: psk,
+            version: v.handshakeVersion,
+            deviceID: v.deviceID,
+            cNonce: v.cNonce,
+            sNonce: v.sNonce,
+            clientEphemeral: v.clientEphPublic,
+            serverEphemeral: v.serverEphPublic,
+            sharedSecret: shared
+        )
+        XCTAssertEqual(hex(keys.c2s), v.keyC2SHex)
+        XCTAssertEqual(hex(keys.s2c), v.keyS2CHex)
+        XCTAssertNotEqual(keys.c2s, keys.s2c)
+    }
+
+    func testHandshakeV2ProofsBindTranscript() throws {
+        let v = try handshakeVectors()
+        let psk = data(hex: v.pskHex)
+        let hello = JijmCrypto.helloProof(
+            psk: psk, version: v.handshakeVersion, deviceID: v.deviceID,
+            cNonce: v.cNonce, clientEphemeral: v.clientEphPublic
+        )
+        XCTAssertNotEqual(hello, JijmCrypto.helloProof(
+            psk: psk, version: v.handshakeVersion + 1, deviceID: v.deviceID,
+            cNonce: v.cNonce, clientEphemeral: v.clientEphPublic
+        ))
+        XCTAssertNotEqual(hello, JijmCrypto.helloProof(
+            psk: psk, version: v.handshakeVersion, deviceID: v.deviceID + "x",
+            cNonce: v.cNonce, clientEphemeral: v.clientEphPublic
+        ))
+        XCTAssertNotEqual(hello, JijmCrypto.helloProof(
+            psk: psk, version: v.handshakeVersion, deviceID: v.deviceID,
+            cNonce: v.cNonce, clientEphemeral: v.serverEphPublic
+        ))
+
+        let welcome = JijmCrypto.welcomeProof(
+            psk: psk, version: v.handshakeVersion, deviceID: v.deviceID,
+            cNonce: v.cNonce, sNonce: v.sNonce,
+            clientEphemeral: v.clientEphPublic, serverEphemeral: v.serverEphPublic
+        )
+        XCTAssertNotEqual(welcome, JijmCrypto.welcomeProof(
+            psk: psk, version: v.handshakeVersion, deviceID: v.deviceID,
+            cNonce: v.cNonce, sNonce: v.sNonce + "x",
+            clientEphemeral: v.clientEphPublic, serverEphemeral: v.serverEphPublic
+        ))
+        XCTAssertNotEqual(welcome, JijmCrypto.welcomeProof(
+            psk: psk, version: v.handshakeVersion, deviceID: v.deviceID,
+            cNonce: v.cNonce, sNonce: v.sNonce,
+            clientEphemeral: v.serverEphPublic, serverEphemeral: v.serverEphPublic
+        ))
+        XCTAssertNotEqual(welcome, JijmCrypto.welcomeProof(
+            psk: psk, version: v.handshakeVersion, deviceID: v.deviceID,
+            cNonce: v.cNonce, sNonce: v.sNonce,
+            clientEphemeral: v.clientEphPublic, serverEphemeral: v.clientEphPublic
+        ))
+    }
+
+    func testHandshakeV2RoundTrip() throws {
+        let client = JijmCrypto.newEphemeralKey()
+        let server = JijmCrypto.newEphemeralKey()
+        let clientSecret = try JijmCrypto.sharedSecret(
+            privateKey: client.privateKey, peerText: server.publicKeyText
+        )
+        let serverSecret = try JijmCrypto.sharedSecret(
+            privateKey: server.privateKey, peerText: client.publicKeyText
+        )
+        XCTAssertEqual(clientSecret, serverSecret)
+        XCTAssertEqual(clientSecret.count, 32)
+        XCTAssertFalse(clientSecret.allSatisfy { $0 == 0 })
+    }
+
+    func testHandshakeV2RejectsMalformedKeys() throws {
+        for text in ["", "AAAA", String(repeating: "A", count: 44), "not base64!!"] {
+            XCTAssertThrowsError(try JijmCrypto.ephemeralPublicKey(from: text), text)
+        }
+        let key = JijmCrypto.newEphemeralKey()
+        let zero = Data(repeating: 0, count: 32).base64URLEncodedString
+        XCTAssertThrowsError(
+            try JijmCrypto.sharedSecret(privateKey: key.privateKey, peerText: zero)
+        )
+        var one = Data(repeating: 0, count: 32)
+        one[0] = 1
+        XCTAssertThrowsError(
+            try JijmCrypto.sharedSecret(
+                privateKey: key.privateKey,
+                peerText: one.base64URLEncodedString
+            )
+        )
     }
 }
