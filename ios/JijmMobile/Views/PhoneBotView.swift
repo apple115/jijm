@@ -549,12 +549,15 @@ struct PhoneBotView: View {
                             itemID: message.id,
                             images: message.images,
                             idPrefix: "bot.message.image.",
+                            cornerRadius: 10,
+                            tailCorner: text.isEmpty ? .bottomTrailing : nil,
                             onOpen: { image, source in
                                 openViewer(
                                     itemID: message.id,
                                     image: image,
                                     count: message.images.count,
-                                    source: source
+                                    source: source,
+                                    cornerRadius: 10
                                 )
                             }
                         )
@@ -624,12 +627,15 @@ struct PhoneBotView: View {
                         itemID: message.id,
                         images: message.images,
                         idPrefix: "bot.message.image.",
+                        cornerRadius: 3,
+                        tailCorner: text.isEmpty ? .bottomLeading : nil,
                         onOpen: { image, source in
                             openViewer(
                                 itemID: message.id,
                                 image: image,
                                 count: message.images.count,
-                                source: source
+                                source: source,
+                                cornerRadius: 3
                             )
                         }
                     )
@@ -666,7 +672,13 @@ struct PhoneBotView: View {
 
     // MARK: - Avatars
 
-    private func openViewer(itemID: String, image: ChatImageRefPayload, count: Int, source: ImageZoomSource) {
+    private func openViewer(
+        itemID: String,
+        image: ChatImageRefPayload,
+        count: Int,
+        source: ImageZoomSource,
+        cornerRadius: CGFloat
+    ) {
         guard let chatID = botChatID, !chatID.isEmpty else { return }
         let key = AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: image.index)
         guard let data = model.chatImages[key] else { return }
@@ -678,7 +690,7 @@ struct PhoneBotView: View {
             name: image.name,
             data: data,
             source: source,
-            cornerRadius: 10
+            cornerRadius: cornerRadius
         )
     }
 

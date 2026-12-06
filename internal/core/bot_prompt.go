@@ -359,7 +359,10 @@ func botEventLine(event bot.Event) string {
 		line += " at=" + event.At.UTC().Format(time.RFC3339)
 	}
 	if payload := strings.TrimSpace(string(event.Payload)); payload != "" && payload != "null" {
-		line += " payload=" + BotCapRunes(payload, botEventPayloadRunes)
+		if event.Type != bot.CronEventType {
+			payload = BotCapRunes(payload, botEventPayloadRunes)
+		}
+		line += " payload=" + payload
 	}
 	return line
 }

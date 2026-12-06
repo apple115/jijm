@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // chatSearchState is the in-conversation find bar (Cmd+F). The query is
@@ -248,11 +250,11 @@ func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 			a.chatSearchStep(delta)
 			s.focus = true
 		}
-		iconButton(c, iconUp, "previous match", "上一个匹配", none,
+		jui.IconButton(c, jui.IconUp, "previous match", "上一个匹配", none,
 			func() { step(-1) })
-		iconButton(c, iconDown, "next match", "下一个匹配", none,
+		jui.IconButton(c, jui.IconDown, "next match", "下一个匹配", none,
 			func() { step(1) })
-		iconButton(c, iconEsc, "close search", "关闭搜索", false, a.closeChatSearch)
+		jui.IconButton(c, jui.IconEsc, "close search", "关闭搜索", false, a.closeChatSearch)
 	})
 	if bar.OverlayShortcut(0, ui.KeyEscape) {
 		a.closeChatSearch()

@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The project bot's conversation reads as a chat with a person, not as a
@@ -172,7 +174,7 @@ func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 		if strings.TrimSpace(item.Text) != "" {
 			a.chatMarkdownForChatItem(c, item, origin)
 		}
-		a.assistantImages(c, item, origin)
+		a.assistantImages(c, item, origin, 0)
 	}
 	bg := ui.Hex("#F9F9F8")
 	if t.Dark {
@@ -203,15 +205,14 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 				if len(item.Images) > 0 {
 					ui.ScrollHorizontal(c).Gap(6).Children(func() {
 						for i := range item.Images {
-							img := &item.Images[i]
-							a.messageImageThumb(c, img).Tooltip(img.Name)
+							a.userMessageImage(c, item, i).Tooltip(item.Images[i].Name)
 						}
 					})
 				}
 			})
 			if !item.Time.IsZero() {
 				ui.Text(c, item.Time.Local().Format("15:04")).Label("bot time " + item.ID).
-					FontSize(textSize(textInterface, -2)).TextColor(inkTertiaryColor(t)).
+					FontSize(textSize(textInterface, -2)).TextColor(jui.InkTertiaryColor(t)).
 					SingleLine().Shrink(0).Tooltip(chatAgeTip(item.Time))
 			}
 			a.userMessageStateRows(c, item, ui.End)
@@ -319,7 +320,7 @@ func (a *App) botComposer(c *ui.Context) {
 	t := c.Theme()
 	chat := a.active()
 	box := ui.Column(c).Label("composer").Width(a.chatColumnWidth(c)).
-		Margin(a.chatColumnMargin(c, composerBottomInset)...).Shrink(0)
+		Margin(a.chatColumnMargin(c, jui.ComposerBottomInset)...).Shrink(0)
 	box.Children(func() {
 		a.draftImageView(c)
 		// The field and its round controls share one middle line: the input
@@ -333,7 +334,7 @@ func (a *App) botComposer(c *ui.Context) {
 				Radius(botComposerButton / 2).Center().Label("bot composer attach").
 				Tooltip("添加图片")
 			attach.Children(func() {
-				ui.Icon(c, iconPaperclip).FontSize(15).TextColor(t.TextMuted)
+				ui.Icon(c, jui.IconPaperclip).FontSize(15).TextColor(t.TextMuted)
 			})
 			if attach.Hovered() {
 				attach.Background(t.SurfaceHover)
@@ -374,7 +375,7 @@ func (a *App) botComposerSendButton(c *ui.Context, chat *chatState) {
 		if !enabled {
 			color = t.Background
 		}
-		ui.Icon(c, iconSend).FontSize(12).TextColor(color)
+		ui.Icon(c, jui.IconSend).FontSize(12).TextColor(color)
 	})
 	if !enabled {
 		b.Background(t.Text)
@@ -414,7 +415,7 @@ func (a *App) botLaunchRow(c *ui.Context, chat *chatState) {
 			}
 			for i := range presets {
 				preset := presets[i]
-				a.botLaunchChip(c, "bot launch preset "+preset.Name, preset.Name, iconTerminal,
+				a.botLaunchChip(c, "bot launch preset "+preset.Name, preset.Name, jui.IconTerminal,
 					preset.ResolveCommand(project.HostID), func() {
 						a.newProjectTerminal(project, &preset)
 					})
@@ -435,7 +436,7 @@ func (a *App) botLaunchChip(c *ui.Context, label, text string, glyph *ui.SVG, ti
 	t := c.Theme()
 	b := ui.ButtonBase(c).Height(24).Radius(999).Padding(0, 9).Gap(5).
 		Label(label).Tooltip(tip).AlignItems(ui.Center).
-		BorderWidth(0.5).BorderColor(t.Border).Background(raisedSurface(t)).
+		BorderWidth(0.5).BorderColor(t.Border).Background(jui.RaisedSurface(t)).
 		Children(func() {
 			ui.Icon(c, glyph).FontSize(11).TextColor(t.TextMuted).Shrink(0)
 			ui.Text(c, text).FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).SingleLine()

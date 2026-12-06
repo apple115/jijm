@@ -12,6 +12,10 @@ struct ChatImageStrip: View {
     /// Tiles stay in one namespace per surface, so a UI test can tell which
     /// screen drew them: `chat.message.image.` or `bot.message.image.`.
     var idPrefix: String = "chat.message.image."
+    /// The tile radius that matches the bubble's radius less its inset.
+    var cornerRadius: CGFloat = 10
+    /// The bubble's tight corner, when the strip is the bubble's last content.
+    var tailCorner: ChatImageTailCorner? = nil
     /// Nil draws plain pictures with no viewer behind them.
     var onOpen: ((ChatImageRefPayload, ImageZoomSource) -> Void)?
 
@@ -29,21 +33,23 @@ struct ChatImageStrip: View {
                 maxHeight: 200,
                 placeholderWidth: 220,
                 placeholderHeight: 150,
+                corners: corners(at: 0),
                 onTap: tap(image)
             )
         } else if images.count == 2 {
             HStack(alignment: .top, spacing: spacing) {
-                ForEach(images, id: \.index) { image in
+                ForEach(images.indices, id: \.self) { index in
                     ChatImageTile(
                         chatID: chatID,
                         itemID: itemID,
-                        image: image,
+                        image: images[index],
                         idPrefix: idPrefix,
                         maxWidth: (maxWidth - spacing) / 2,
                         maxHeight: 150,
                         placeholderWidth: nil,
                         placeholderHeight: 120,
-                        onTap: tap(image)
+                        corners: corners(at: index),
+                        onTap: tap(images[index])
                     )
                 }
             }
@@ -53,17 +59,18 @@ struct ChatImageStrip: View {
                 GridItem(.flexible(), spacing: spacing),
                 GridItem(.flexible(), spacing: spacing)
             ], spacing: spacing) {
-                ForEach(images, id: \.index) { image in
+                ForEach(images.indices, id: \.self) { index in
                     ChatImageTile(
                         chatID: chatID,
                         itemID: itemID,
-                        image: image,
+                        image: images[index],
                         idPrefix: idPrefix,
                         maxWidth: .infinity,
                         maxHeight: 120,
                         placeholderWidth: nil,
                         placeholderHeight: 100,
-                        onTap: tap(image)
+                        corners: corners(at: index),
+                        onTap: tap(images[index])
                     )
                 }
             }
@@ -71,10 +78,49 @@ struct ChatImageStrip: View {
         }
     }
 
+    private func corners(at index: Int) -> ChatImageCorners {
+        var corners = ChatImageCorners(
+            topLeading: cornerRadius,
+            topTrailing: cornerRadius,
+            bottomLeading: cornerRadius,
+            bottomTrailing: cornerRadius
+        )
+        guard let tailCorner, ownsTailCorner(at: index) else { return corners }
+        switch tailCorner {
+        case .bottomLeading: corners.bottomLeading = 0
+        case .bottomTrailing: corners.bottomTrailing = 0
+        }
+        return corners
+    }
+
+    private func ownsTailCorner(at index: Int) -> Bool {
+        guard let tailCorner else { return false }
+        let count = images.count
+        if count == 1 { return true }
+        switch tailCorner {
+        case .bottomLeading:
+            return index == (count.isMultiple(of: 2) ? count - 2 : count - 1)
+        case .bottomTrailing:
+            return count.isMultiple(of: 2) && index == count - 1
+        }
+    }
+
     private func tap(_ image: ChatImageRefPayload) -> ((ImageZoomSource) -> Void)? {
         guard let onOpen else { return nil }
         return { onOpen(image, $0) }
     }
+}
+
+enum ChatImageTailCorner {
+    case bottomLeading
+    case bottomTrailing
+}
+
+struct ChatImageCorners {
+    var topLeading: CGFloat
+    var topTrailing: CGFloat
+    var bottomLeading: CGFloat
+    var bottomTrailing: CGFloat
 }
 
 /// One picture of a strip. Its bytes arrive through `chat.image`, so the tile
@@ -91,6 +137,7 @@ struct ChatImageTile: View {
     let maxHeight: CGFloat
     let placeholderWidth: CGFloat?
     let placeholderHeight: CGFloat
+    let corners: ChatImageCorners
     /// Nil keeps the picture inert; there is no viewer on this surface.
     let onTap: ((ImageZoomSource) -> Void)?
 
@@ -159,18 +206,28 @@ struct ChatImageTile: View {
         .accessibilityValue(loadState)
     }
 
+    private var shape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: corners.topLeading,
+            bottomLeadingRadius: corners.bottomLeading,
+            bottomTrailingRadius: corners.bottomTrailing,
+            topTrailingRadius: corners.topTrailing,
+            style: .continuous
+        )
+    }
+
     private func thumbnail(_ picture: UIImage) -> some View {
         Image(uiImage: picture)
             .resizable()
             .scaledToFit()
             .frame(maxWidth: maxWidth, maxHeight: maxHeight)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(shape)
+            .contentShape(shape)
     }
 
     private var placeholder: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            shape
                 .fill(Theme.raise)
 
             if isLoading {
@@ -195,7 +252,7 @@ struct ChatImageTile: View {
         .frame(width: placeholderWidth, height: placeholderHeight)
         .frame(maxWidth: placeholderWidth == nil ? .infinity : nil)
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            shape
                 .strokeBorder(Theme.line, lineWidth: 0.5)
         }
     }

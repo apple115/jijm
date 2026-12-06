@@ -51,7 +51,7 @@ func TestTunnelProofBindsHostAndPort(t *testing.T) {
 	if bytes.Equal(base, TunnelProof(psk, ProtocolVersion, "device", "other", "127.0.0.1", 5173)) {
 		t.Fatal("TunnelProof does not bind the client nonce")
 	}
-	if bytes.Equal(base, HelloProof(psk, ProtocolVersion, "device", "nonce")) {
+	if bytes.Equal(base, HelloProof(psk, HandshakeVersion, "device", "nonce", "eph")) {
 		t.Fatal("TunnelProof equals HelloProof for different domain inputs")
 	}
 }

@@ -158,7 +158,9 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 	loop.do(t, func() {
 		if l := a.remoteChatLink(); l != nil {
 			l.onEvent(func(ev remote.Event) {
-				if ev.Name == "chat" {
+				// The link acks its first projection, so the host may send
+				// the change incrementally.
+				if ev.Name == "chat" || ev.Name == "chat.delta" {
 					seen.Add(1)
 				}
 			})

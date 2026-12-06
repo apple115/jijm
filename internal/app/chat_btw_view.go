@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 type chatBtwViewState struct {
@@ -49,7 +51,7 @@ func (a *App) chatBtwCard(c *ui.Context) {
 		targetMax = maxH
 	}
 
-	cardBg := inspectorSurface(t)
+	cardBg := jui.InspectorSurface(t)
 	headBg := t.Surface
 	borderColor := t.Border.Mix(t.TextMuted, 0.25)
 
@@ -185,7 +187,7 @@ func (a *App) chatBtwTurnView(c *ui.Context, chat *chatState, idx int) {
 		row.Children(func() {
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, fmt.Sprintf("#%d", idx+1)).Font("monospace").
-					FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).Shrink(0).SingleLine()
+					FontSize(textSize(textCode, -2)).TextColor(jui.InkTertiaryColor(t)).Shrink(0).SingleLine()
 				ui.Text(c, truncate(strings.Join(strings.Fields(turn.Question), " "), 64)).
 					FontSize(textSize(textInterface, -1)).TextColor(t.Text).
 					Grow(1).MinWidth(0).SingleLine()
@@ -194,7 +196,7 @@ func (a *App) chatBtwTurnView(c *ui.Context, chat *chatState, idx int) {
 					summary = strings.Join(turn.Tools, ", ") + " ▸"
 				}
 				ui.Text(c, summary).FontSize(textSize(textInterface, -2)).
-					TextColor(inkTertiaryColor(t)).Shrink(0).SingleLine()
+					TextColor(jui.InkTertiaryColor(t)).Shrink(0).SingleLine()
 			})
 		})
 		if row.Hovered() {
@@ -212,7 +214,7 @@ func (a *App) chatBtwTurnView(c *ui.Context, chat *chatState, idx int) {
 		qRow.Children(func() {
 			if len(chat.btw.turns) > 1 {
 				ui.Text(c, fmt.Sprintf("#%d", idx+1)).Font("monospace").
-					FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).Shrink(0).SingleLine()
+					FontSize(textSize(textCode, -2)).TextColor(jui.InkTertiaryColor(t)).Shrink(0).SingleLine()
 			}
 			ui.Text(c, turn.Question).FontSize(textSize(textInterface, 0)).Bold().
 				TextColor(t.Text).Grow(1).MinWidth(0)

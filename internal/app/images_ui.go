@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // decodePicture decodes image bytes after the pixel check. It is a
@@ -231,8 +233,8 @@ func (a *App) draftImageView(c *ui.Context) {
 	for i, k := range a.draftImageKeys {
 		keys[i] = fmt.Sprintf("draft-img:%d", k)
 	}
-	stripTr := exitOnlyTransition(listRowExitTransition)
-	chipTr := a.listExitTransition(c, "draft-images:"+a.activeChatID, keys, chipExitTransition)
+	stripTr := exitOnlyTransition(jui.ListRowExitTransition)
+	chipTr := a.listExitTransition(c, "draft-images:"+a.activeChatID, keys, jui.ChipExitTransition)
 	removeIdx := -1
 	ui.ScrollHorizontal(c.Key("draft-images:"+a.activeChatID)).Transition(stripTr).
 		Padding(4, 4, 8, 4).Gap(8).Children(func() {
@@ -260,7 +262,7 @@ func (a *App) draftImageChip(c *ui.Context, i int, key string, tr ui.ElementTran
 		a.previewableImage(c, chatImageSourceOf(img), "image preview "+img.Name, func() {
 			a.imageThumb(c, img, imageChipPixels).Label(label).Tooltip(img.Name)
 		})
-		iconButton(c, iconEsc, "remove image "+label, img.Name, false, func() {
+		jui.IconButton(c, jui.IconEsc, "remove image "+label, img.Name, false, func() {
 			removed = true
 		})
 	})
@@ -294,18 +296,35 @@ func (a *App) chatImageSource(img *ChatImage) ui.ImageSource {
 // reads the result, so a sending goroutine may copy the message
 // concurrently. A decoded picture opens its preview when clicked; a
 // placeholder whose bytes are not ready stays the muted icon.
-func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
+func (a *App) messageImageThumb(c *ui.Context, img *ChatImage, radius float32) ui.Element {
 	t := c.Theme()
 	src := a.chatImageSource(img)
 	w, h := ui.ImageSize(src)
 	w, h = messageImageSize(w, h)
 	if w == 0 || h == 0 {
-		return ui.Icon(c, iconImage).FontSize(24).TextColor(t.TextMuted).Label("image")
+		return ui.Icon(c, jui.IconImage).FontSize(24).TextColor(t.TextMuted).Label("image")
 	}
 	return a.previewableImage(c, src, "image preview "+img.Name, func() {
-		ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(4).
+		ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(radius).
 			Label("image " + img.Name)
 	})
+}
+
+func (a *App) userMessageImage(c *ui.Context, item ChatItem, index int) ui.Element {
+	img := &item.Images[index]
+	if a.chatIsRemote(a.active()) && len(img.Data) == 0 && img.BlobID == "" && img.Placeholder {
+		src, path := a.loadHostChatImage(item, img.Name, index)
+		label := "image " + img.Name
+		if src != nil {
+			w, h := ui.ImageSize(src)
+			w, h = messageImageSize(w, h)
+			return a.previewableImage(c, src, "image preview "+path, func() {
+				ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(4).Label(label)
+			})
+		}
+		return ui.Icon(c, jui.IconImage).FontSize(24).TextColor(c.Theme().TextMuted).Label(label)
+	}
+	return a.messageImageThumb(c, img, 4)
 }
 
 // chatBlobImageEntry is one decoded picture restored from a chat document.
@@ -368,7 +387,7 @@ func (a *App) chatBlobImage(blobID string) ui.ImageSource {
 // readChatBlobImage reads and decodes one blob. It runs off the UI thread. A
 // read error is treated like a missing blob: the next hook or chat switch
 // retries it, so a transient store problem does not need a restart.
-func readChatBlobImage(svc *localDocsService, blobID string) chatBlobImageLoad {
+func readChatBlobImage(svc localDocsAPI, blobID string) chatBlobImageLoad {
 	data, missing, err := readChatBlobBytes(svc, blobID)
 	if missing {
 		return chatBlobImageLoad{missing: true}
@@ -484,5 +503,5 @@ func (a *App) imageThumb(c *ui.Context, img *ChatImage, size float32) ui.Element
 	if src := chatImageSourceOf(img); src != nil {
 		return ui.Image(c, src).Width(size).Height(size).Fit(ui.Cover).Radius(4)
 	}
-	return ui.Icon(c, iconImage).FontSize(size * 0.55).TextColor(t.TextMuted).Label("image")
+	return ui.Icon(c, jui.IconImage).FontSize(size * 0.55).TextColor(t.TextMuted).Label("image")
 }

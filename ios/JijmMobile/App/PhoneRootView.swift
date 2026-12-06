@@ -76,7 +76,7 @@ struct PhoneRootView: View {
                 path.append(.settings)
             },
             onOpenScreenCast: {
-                guard let hostID = model.screenCastHostID else { return }
+                guard let hostID = model.screenCastMenuHostID else { return }
                 screenCastTarget = ScreenCastTarget(id: hostID)
             },
             onOpenShell: { showShell = true },

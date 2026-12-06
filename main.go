@@ -42,7 +42,7 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	hostBinary := bundledHostBinary()
-	shell := app.NewDesktop(hc.FindPath(), hostBinary != "")
+	shell := app.NewDesktop(hc.FindPath())
 	if hostBinary != "" {
 		go func() {
 			if err := startBundledHost(ctx, hostBinary); err != nil && ctx.Err() == nil {
@@ -73,7 +73,7 @@ func main() {
 }
 
 func bundledHostBinary() string {
-	if runtime.GOOS != "darwin" || strings.EqualFold(strings.TrimSpace(os.Getenv("JIJM_ROLE")), "desktop") {
+	if runtime.GOOS != "darwin" {
 		return ""
 	}
 	resources, err := mygo.App.Path(mygo.PathResources)

@@ -8,6 +8,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
+	jui "jijm/internal/ui"
 )
 
 // filesIconButton is the inspector's quiet glyph control: a 26px square,
@@ -84,22 +86,22 @@ func filesRow(c *ui.Context, row filesListRow, selected bool, t *ui.Theme) {
 		// The caption is a section head: it stays put while the files below
 		// scroll under it, so it paints the panel's own surface.
 		ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Label("files section caption").
-			Padding(0, 10).Background(inspectorSurface(t)).Children(func() {
+			Padding(0, 10).Background(jui.InspectorSurface(t)).Children(func() {
 			ui.Text(c, row.name).FontSize(textSize(textInterface, -2)).FontWeight(600).
-				TextColor(inkTertiaryColor(t)).SingleLine()
+				TextColor(jui.InkTertiaryColor(t)).SingleLine()
 		})
 		return
 	}
-	ic := iconFile
+	ic := jui.IconFile
 	iconColor := t.TextMuted.Mix(t.Background, 0.7)
 	nameColor := t.TextMuted
 	glyphSize := float32(11)
 	height := float32(24)
 	switch {
 	case row.up:
-		ic, glyphSize, height = iconArrowLeft, 11, 26
+		ic, glyphSize, height = jui.IconArrowLeft, 11, 26
 	case row.dir:
-		ic, glyphSize, height = iconChevronRight, 11, 26
+		ic, glyphSize, height = jui.IconChevronRight, 11, 26
 	}
 	if selected {
 		nameColor = t.Text
@@ -111,7 +113,7 @@ func filesRow(c *ui.Context, row filesListRow, selected bool, t *ui.Theme) {
 				Grow(1).MinWidth(0)
 			if !row.dir && !row.up {
 				ui.Text(c, filesSizeLabel(row.size)).Font("monospace").
-					FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).Shrink(0)
+					FontSize(textSize(textCode, -2)).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
 			}
 		})
 	})

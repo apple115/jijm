@@ -1,3 +1,5 @@
+import AVKit
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -26,6 +28,9 @@ struct ScreenCastView: View {
     @State private var showSources = false
     @State private var camera = ScreenCastCamera()
     @State private var pointer = CGPoint(x: 0.5, y: 0.5)
+    @State private var pictureInPicture = ScreenCastPictureInPicture()
+    @State private var pictureInPictureActive = false
+    @State private var pictureInPictureError: String?
     @FocusState private var hardwareFocused: Bool
 
     private var windowID: UInt32 { source?.id ?? 0 }
@@ -38,7 +43,16 @@ struct ScreenCastView: View {
         model.hostEntries.first { $0.id == hostID }?.name ?? "Mac"
     }
 
+    @ViewBuilder
     var body: some View {
+        if let unavailable = model.screenCastUnavailableMessage(hostID: hostID) {
+            unavailableView(unavailable)
+        } else {
+            castingBody
+        }
+    }
+
+    private var castingBody: some View {
         GeometryReader { proxy in
             let size = proxy.size
             let picture = camera.image(aspect: sourceAspect, in: size)
@@ -104,9 +118,15 @@ struct ScreenCastView: View {
                 .background(Theme.background)
             }
         }
-        .task(id: overviewRenderer != nil && detailRenderer != nil && scenePhase == .active ? surfaceID : nil) {
-            guard let overviewRenderer, let detailRenderer, scenePhase == .active else { return }
+        .task(id: overviewRenderer != nil && detailRenderer != nil &&
+              (scenePhase == .active || pictureInPictureActive) ? surfaceID : nil) {
+            guard let overviewRenderer, let detailRenderer,
+                  scenePhase == .active || pictureInPictureActive else { return }
             await play(overviewRenderer, detail: detailRenderer)
+        }
+        .onDisappear {
+            pictureInPicture.stop()
+            pictureInPictureActive = false
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -125,9 +145,47 @@ struct ScreenCastView: View {
             hardwareFocused = keyboardEnabled && !visible
         }
         .sheet(isPresented: $showSources) {
-            ScreenCastSources(hostID: hostID, selected: windowID, choose: selectSource)
+            ScreenCastSources(hostID: hostID, selected: receivedFrame ? windowID : nil, choose: selectSource)
                 .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.clear)
         }
+    }
+
+    private func unavailableView(_ message: String) -> some View {
+        VStack(spacing: 22) {
+            Spacer()
+            Image(systemName: "display.and.arrow.down")
+                .font(.system(size: 42, weight: .light))
+                .foregroundStyle(Theme.text)
+                .frame(width: 88, height: 88)
+                .jijmFloatingSurface(in: Circle())
+            VStack(spacing: 8) {
+                Text("投屏需要可用连接")
+                    .font(Theme.text(24, weight: .bold))
+                    .foregroundStyle(Theme.text)
+                Text(message)
+                    .font(Theme.text(14))
+                    .foregroundStyle(Theme.muted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: 340)
+            if let onClose {
+                Button("返回", action: onClose)
+                    .font(Theme.text(14, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 24)
+                    .frame(height: 44)
+                    .jijmFloatingSurface(in: Capsule(), interactive: true)
+                    .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background.ignoresSafeArea())
+        .accessibilityIdentifier("screenCast.unavailable")
     }
 
     private var anchorLabel: String { "正在连接 \(hostName)" }
@@ -137,7 +195,10 @@ struct ScreenCastView: View {
         let detail = detailRegion?.inImage(picture) ?? .zero
         return ZStack {
             ScreenCastSurface(onRenderer: {
-                if id == surfaceID { overviewRenderer = $0 }
+                if id == surfaceID {
+                    overviewRenderer = $0
+                    configurePictureInPicture(layer: $0.pictureInPictureLayer())
+                }
             }, onDisplay: {
                 if id == surfaceID { receivedFrame = true }
             })
@@ -214,7 +275,7 @@ struct ScreenCastView: View {
                 .accessibilityLabel("收起投屏控制")
             }
             HStack(spacing: 4) {
-                controlAction("桌面", "display", selected: source == nil) { selectSource(nil) }
+                controlAction("桌面", "display", selected: receivedFrame && source == nil) { selectSource(nil) }
                 controlAction("选择窗口", "macwindow", selected: source != nil) {
                     showControls = false
                     showSources = true
@@ -242,10 +303,27 @@ struct ScreenCastView: View {
                         if camera.zoom > 1 { camera.reset() }
                         else {
                             let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                            camera.pinch(scale: 1.5, from: center, to: center, aspect: sourceAspect, in: size)
+                            camera.pinch(scale: 2, from: center, to: center, aspect: sourceAspect, in: size)
                         }
                         showControls = false
                     }
+                }
+                HStack(spacing: 4) {
+                    controlAction(
+                        pictureInPictureActive ? "关闭画中画" : "画中画",
+                        "pip",
+                        selected: pictureInPictureActive
+                    ) {
+                        pictureInPicture.toggle()
+                    }
+                    .disabled(!pictureInPicture.isSupported)
+                    .accessibilityIdentifier("screenCast.pictureInPicture")
+                }
+                if let pictureInPictureError {
+                    Text(pictureInPictureError)
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if let onClose {
@@ -302,6 +380,8 @@ struct ScreenCastView: View {
     }
 
     private func resetSurface() {
+        pictureInPicture.stop()
+        pictureInPictureActive = false
         overviewRenderer = nil
         detailRenderer = nil
         receivedFrame = false
@@ -311,6 +391,14 @@ struct ScreenCastView: View {
         typingCapability = nil
         error = nil
         surfaceID = UUID()
+    }
+
+    private func configurePictureInPicture(layer: AVSampleBufferDisplayLayer?) {
+        pictureInPicture.onStateChanged = { active, error in
+            pictureInPictureActive = active
+            pictureInPictureError = error
+        }
+        pictureInPicture.attach(layer: layer)
     }
 
     private func play(_ overview: ComputerVideoRenderer, detail: ComputerVideoRenderer) async {
@@ -381,46 +469,302 @@ struct ScreenCastView: View {
 
 private struct ScreenCastSources: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     let hostID: String
-    let selected: UInt32
+    let selected: UInt32?
     let choose: (ScreenCastWindow?) -> Void
     @State private var windows: [ScreenCastWindow] = []
     @State private var loading = true
-    @State private var failed = false
+    @State private var error: String?
+    @State private var refreshID = UUID()
+
+    private let columns = [
+        GridItem(.flexible(minimum: 132), spacing: 10),
+        GridItem(.flexible(minimum: 132), spacing: 10),
+    ]
 
     var body: some View {
-        NavigationStack {
-            List {
-                source("桌面", icon: "display", id: 0) { choose(nil) }
-                Section("窗口") {
-                    ForEach(windows) { window in
-                        source(window.label, icon: "macwindow", id: window.id) { choose(window) }
-                    }
-                    if loading { ProgressView() }
-                    else if failed { Text("无法获取窗口列表").foregroundStyle(.secondary) }
-                    else if windows.isEmpty { Text("Mac 上没有可投屏的窗口").foregroundStyle(.secondary) }
-                }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                header
+                sectionTitle("屏幕", count: 1)
+                desktopCard
+                sectionTitle("窗口", count: windows.count)
+                windowContent
             }
-            .navigationTitle("投屏来源")
-            .task {
-                defer { loading = false }
-                do {
-                    guard let client = model.screenCastClient(hostID: hostID) else { throw CancellationError() }
-                    windows = try await client.screenCastWindows()
-                } catch {
-                    if !Task.isCancelled { failed = true }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
+        }
+        .scrollIndicators(.hidden)
+        .background(Theme.background.ignoresSafeArea())
+        .task(id: refreshID) {
+            loading = true
+            error = nil
+            do {
+                guard let client = model.screenCastClient(hostID: hostID) else {
+                    throw JijmClientError.notConnected
+                }
+                let listed = try await client.screenCastWindows()
+                guard !Task.isCancelled else { return }
+                windows = listed.filter { window in
+                    guard let preview = window.preview, !preview.isEmpty else {
+                        return false
+                    }
+                    return UIImage(data: preview) != nil
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                windows = []
+                self.error = (error as? JijmClientError)?.message ?? "无法获取可投屏的窗口"
+            }
+            loading = false
+        }
+        .accessibilityIdentifier("screenCast.sources")
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("投屏来源")
+                    .font(Theme.text(24, weight: .bold))
+                    .tracking(-0.4)
+                    .foregroundStyle(Theme.text)
+                Text("选择即开始投屏")
+                    .font(Theme.text(12.5))
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            Button {
+                refreshID = UUID()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 40, height: 40)
+                    .jijmFloatingSurface(in: Circle(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            .disabled(loading)
+            .opacity(loading ? 0.55 : 1)
+            .accessibilityLabel("刷新投屏来源")
+            .accessibilityIdentifier("screenCast.sources.refresh")
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 40, height: 40)
+                    .jijmFloatingSurface(in: Circle(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭")
+            .accessibilityIdentifier("screenCast.sources.close")
+        }
+    }
+
+    private func sectionTitle(_ title: String, count: Int) -> some View {
+        HStack(spacing: 7) {
+            Text(title)
+                .font(Theme.text(14, weight: .semibold))
+                .foregroundStyle(Theme.text)
+            Text("\(count)")
+                .font(Theme.text(10.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Theme.faint)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Theme.raise, in: Capsule())
+            Spacer()
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private var desktopCard: some View {
+        sourceCard(
+            title: "桌面",
+            detail: "当前 Mac 桌面",
+            symbol: "display",
+            id: 0,
+            preview: nil
+        ) {
+            choose(nil)
+        }
+        .accessibilityIdentifier("screenCast.source.desktop")
+    }
+
+    @ViewBuilder
+    private var windowContent: some View {
+        if loading && windows.isEmpty {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("正在查找可投屏的窗口…")
+                    .font(Theme.text(13))
+                    .foregroundStyle(Theme.muted)
+                Spacer()
+            }
+            .frame(minHeight: 74)
+            .padding(.horizontal, 14)
+            .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 20))
+            .accessibilityIdentifier("screenCast.sources.loading")
+        } else if let error {
+            statusCard(
+                title: "窗口列表暂时不可用",
+                detail: error,
+                symbol: "rectangle.slash",
+                tint: Theme.warn
+            )
+            .accessibilityIdentifier("screenCast.sources.error")
+        } else if windows.isEmpty {
+            statusCard(
+                title: "没有可投屏的窗口",
+                detail: "先打开一个应用窗口，再点右上角刷新。",
+                symbol: "macwindow",
+                tint: Theme.faint
+            )
+            .accessibilityIdentifier("screenCast.sources.empty")
+        } else {
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(windows) { window in
+                    sourceCard(
+                        title: window.title,
+                        detail: window.owner,
+                        symbol: "macwindow",
+                        id: window.id,
+                        preview: window.preview
+                    ) {
+                        choose(window)
+                    }
+                    .accessibilityIdentifier("screenCast.source.window.\(window.id)")
                 }
             }
         }
     }
 
-    private func source(_ name: String, icon: String, id: UInt32, action: @escaping () -> Void) -> some View {
+    private func sourceCard(
+        title: String,
+        detail: String,
+        symbol: String,
+        id: UInt32,
+        preview: Data?,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            HStack {
-                Label(name, systemImage: icon)
-                Spacer()
-                if selected == id { Image(systemName: "checkmark") }
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    LinearGradient(
+                        colors: [Color(hex: 0x303036), Color(hex: 0x17171A)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    if let preview,
+                       let image = UIImage(data: preview) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                    } else if symbol == "display" {
+                        desktopIllustration
+                    } else {
+                        Image(systemName: symbol)
+                            .font(.system(size: 30, weight: .light))
+                            .foregroundStyle(Theme.mirrorDim)
+                    }
+                }
+                .aspectRatio(16 / 10, contentMode: .fit)
+                .overlay(alignment: .topTrailing) {
+                    if selected == Optional(id) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 24, height: 24)
+                            .background(Theme.accent, in: Circle())
+                            .overlay { Circle().stroke(.white.opacity(0.8), lineWidth: 1) }
+                            .padding(8)
+                    }
+                }
+                .clipShape(UnevenRoundedRectangle(
+                    topLeadingRadius: 20,
+                    topTrailingRadius: 20
+                ))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(Theme.text(13.5, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Text(detail)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
             }
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(selected == Optional(id) ? Theme.text.opacity(0.7) : Theme.line,
+                            lineWidth: selected == Optional(id) ? 2 : 0.5)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title)，\(detail)\(selected == Optional(id) ? "，已选择" : "")")
+        .accessibilityAddTraits(selected == Optional(id) ? .isSelected : [])
+    }
+
+    private var desktopIllustration: some View {
+        VStack(spacing: 7) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.white.opacity(0.08))
+                HStack(spacing: 3) {
+                    Circle().fill(.white.opacity(0.3)).frame(width: 4, height: 4)
+                    Circle().fill(.white.opacity(0.2)).frame(width: 4, height: 4)
+                    Circle().fill(.white.opacity(0.15)).frame(width: 4, height: 4)
+                }
+                .padding(7)
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(LinearGradient(
+                        colors: [.white.opacity(0.20), .white.opacity(0.04)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ))
+                    .padding(.top, 18)
+                    .padding(.horizontal, 7)
+                    .padding(.bottom, 7)
+            }
+            .frame(width: 118, height: 70)
+            Capsule()
+                .fill(.white.opacity(0.18))
+                .frame(width: 66, height: 4)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func statusCard(title: String, detail: String, symbol: String, tint: Color) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 28, height: 28)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(Theme.text(13.5, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                Text(detail)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 20))
     }
 }

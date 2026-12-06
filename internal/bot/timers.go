@@ -7,6 +7,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"jijm/internal/cron"
 )
 
 const timerEventType = "timer.follow_up"
@@ -21,29 +23,36 @@ type timerEventPayload struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
-// Timers is the persisted follow-up timer set. v1 has no schedules: every
-// timer fires exactly once and only writes an inbox event.
+// Timers persists one-shot and recurring wake-ups for a single bot.
 type Timers struct {
-	mu     sync.Mutex
-	root   string
-	clock  Clock
-	timers []Timer
+	mu       sync.Mutex
+	store    store
+	clock    Clock
+	openedAt time.Time
+	timers   []Timer
 }
 
-// OpenTimers loads the timer file under root.
+// OpenTimers loads the file-backed timer set under root.
 func OpenTimers(root string, clock Clock) (*Timers, error) {
 	if err := ensureRoot(root); err != nil {
 		return nil, err
 	}
+	return openTimers(&fileStore{root: root}, clock)
+}
+
+func openTimers(s store, clock Clock) (*Timers, error) {
+	if s == nil {
+		return nil, errors.New("bot: missing store")
+	}
 	if clock == nil {
 		clock = SystemClock()
 	}
-	t := &Timers{root: root, clock: clock}
-	var file timersFile
-	if err := readJSONFile(timersPath(root), &file); err != nil {
+	t := &Timers{store: s, clock: clock, openedAt: clock.Now()}
+	timers, err := s.loadTimers()
+	if err != nil {
 		return nil, err
 	}
-	for _, timer := range file.Timers {
+	for _, timer := range timers {
 		t.timers = append(t.timers, timer.clone())
 	}
 	t.sortLocked()
@@ -63,7 +72,7 @@ func (t *Timers) saveLocked() error {
 	if t.timers == nil {
 		t.timers = []Timer{}
 	}
-	return writeJSONAtomic(timersPath(t.root), timersFile{Version: 1, Timers: t.timers})
+	return t.store.saveTimers(t.timers)
 }
 
 // Add stores a timer. Missing IDs, EventType and CreatedAt are filled in.
@@ -106,11 +115,15 @@ func (t *Timers) AddFollowUp(chatID string, at time.Time, payload json.RawMessag
 }
 
 func (t *Timers) Upsert(timer Timer) (Timer, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.upsertLocked(timer)
+}
+
+func (t *Timers) upsertLocked(timer Timer) (Timer, error) {
 	if timer.FireAt.IsZero() {
 		return Timer{}, errors.New("bot: timer fire time is required")
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	now := t.clock.Now()
 	if timer.ID == "" {
 		timer.ID = eventID("timer", now, runtimeSeq.Add(1))
@@ -149,7 +162,7 @@ func (t *Timers) Upsert(timer Timer) (Timer, error) {
 func (t *Timers) Cancel(id string) (bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := t.timers[:0]
+	out := make([]Timer, 0, len(t.timers))
 	found := false
 	for _, timer := range t.timers {
 		if timer.ID == id {
@@ -162,7 +175,7 @@ func (t *Timers) Cancel(id string) (bool, error) {
 		return false, nil
 	}
 	old := t.timers
-	t.timers = append([]Timer(nil), out...)
+	t.timers = out
 	if err := t.saveLocked(); err != nil {
 		t.timers = old
 		return false, err
@@ -194,7 +207,7 @@ func (t *Timers) Due(now time.Time) []Timer {
 	return out
 }
 
-// FireDue turns every due timer into an inbox event and removes the timer.
+// FireDue emits due inbox events and removes or advances their timers.
 // The event's dedupe key is derived from the timer id, so a crash between
 // appending the event and saving the timer file cannot fire it twice.
 func (t *Timers) FireDue(now time.Time, in *Inbox) ([]Timer, error) {
@@ -204,29 +217,55 @@ func (t *Timers) FireDue(now time.Time, in *Inbox) ([]Timer, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var fired []Timer
+	changed := false
 	remaining := make([]Timer, 0, len(t.timers))
 	for _, timer := range t.timers {
 		if timer.FireAt.After(now) {
 			remaining = append(remaining, timer)
 			continue
 		}
-		payload, err := json.Marshal(timerEventPayload{
-			TimerID: timer.ID,
-			Payload: timer.Payload,
-		})
+		var next time.Time
+		var payload json.RawMessage
+		var err error
+		at := now
+		eventType := timer.EventType
+		if timer.Cron != nil {
+			schedule, parseErr := cron.Parse(timer.Cron.Expression, timer.Cron.Zone)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			next = schedule.Next(now)
+			// Skip stale times from before startup. Keep one occurrence if a
+			// running bot was busy, and resume the regular cadence afterward.
+			if t.openedAt.Sub(timer.FireAt) >= time.Minute {
+				changed = true
+				if !next.IsZero() {
+					timer.FireAt = next
+					remaining = append(remaining, timer)
+				}
+				continue
+			}
+			payload, err = json.Marshal(CronEvent{
+				TimerID: timer.ID, ScheduledAt: timer.FireAt.UTC(),
+				Zone: timer.Cron.Zone, Title: timer.Cron.Title, Instruction: timer.Cron.Instruction,
+			})
+			eventType = CronEventType
+			at = timer.FireAt
+		} else {
+			payload, err = json.Marshal(timerEventPayload{TimerID: timer.ID, Payload: timer.Payload})
+			if eventType == "" {
+				eventType = timerEventType
+			}
+		}
 		if err != nil {
 			remaining = append(remaining, timer)
 			continue
-		}
-		eventType := timer.EventType
-		if eventType == "" {
-			eventType = timerEventType
 		}
 		event := Event{
 			Type:      eventType,
 			ChatID:    timer.ChatID,
 			Payload:   payload,
-			At:        now,
+			At:        at,
 			DedupeKey: fmt.Sprintf("timer:%s:%d", timer.ID, timer.FireAt.UnixNano()),
 			State:     "due",
 		}
@@ -235,10 +274,16 @@ func (t *Timers) FireDue(now time.Time, in *Inbox) ([]Timer, error) {
 			continue
 		}
 		fired = append(fired, timer.clone())
+		changed = true
+		if !next.IsZero() {
+			timer.FireAt = next
+			remaining = append(remaining, timer)
+		}
 	}
-	old := t.timers
-	t.timers = remaining
-	if len(fired) > 0 {
+	if changed {
+		old := t.timers
+		t.timers = remaining
+		t.sortLocked()
 		if err := t.saveLocked(); err != nil {
 			t.timers = old
 			return nil, err

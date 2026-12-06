@@ -8,11 +8,16 @@ final class ComputerProtocolTests: XCTestCase {
     func testScreenCastCapabilitySeparatesPlaybackAndInput() throws {
         let viewer = Data(#"{"screen_cast":{"available":true,"can_control":false}}"#.utf8)
         let controlling = Data(#"{"screen_cast":{"available":true,"can_control":true}}"#.utf8)
+        let relay = Data(#"{"screen_cast":{"available":false,"can_control":false,"reason":"direct_connection_required"}}"#.utf8)
         let legacy = Data(#"{"server_version":"old"}"#.utf8)
         let decoder = JSONDecoder()
         XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: viewer).screenCast?.available, true)
         XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: viewer).screenCast?.canControl, false)
         XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: controlling).screenCast?.canControl, true)
+        XCTAssertEqual(
+            try decoder.decode(HelloEventPayload.self, from: relay).screenCast?.reason,
+            "direct_connection_required"
+        )
         XCTAssertNil(try decoder.decode(HelloEventPayload.self, from: legacy).screenCast)
     }
 
@@ -341,6 +346,43 @@ final class ComputerAppModelTests: XCTestCase {
         XCTAssertEqual(model.computerSelection?.id, 9)
         XCTAssertTrue(model.computerWatching)
         XCTAssertEqual(model.computerState?.status, "正在镜像 Fixture · Window 9")
+    }
+
+    func testScreenCastCapabilityExplainsUnavailabilityAndRecoversAfterReconnect() {
+        ready()
+        model.handle(.hello(HelloEventPayload(screenCast: ScreenCastCapability(
+            available: false,
+            canControl: false,
+            reason: "direct_connection_required"
+        ))))
+
+        XCTAssertEqual(model.screenCastMenuHostID, "")
+        XCTAssertNil(model.screenCastHostID)
+        XCTAssertNotNil(model.screenCastUnavailableMessage(hostID: ""))
+        XCTAssertEqual(model.screenCastUnavailableDetail(hostID: ""), "网络连接受限")
+
+        model.handle(.hello(HelloEventPayload(screenCast: ScreenCastCapability(
+            available: true,
+            canControl: true,
+            reason: nil
+        ))))
+
+        XCTAssertEqual(model.screenCastHostID, "")
+        XCTAssertNil(model.screenCastUnavailableMessage(hostID: ""))
+        XCTAssertTrue(model.screenCastControlHosts.contains(""))
+
+        model.handle(.state(.disconnected))
+        XCTAssertNil(model.screenCastMenuHostID)
+        XCTAssertNil(model.screenCastHostID)
+
+        ready()
+        model.handle(.hello(HelloEventPayload(screenCast: ScreenCastCapability(
+            available: true,
+            canControl: false,
+            reason: nil
+        ))))
+        XCTAssertEqual(model.screenCastHostID, "")
+        XCTAssertFalse(model.screenCastControlHosts.contains(""))
     }
 
     func testDesktopWindowSwitchClearsTheOldFrameAndSeq() {

@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The right column is one inspector with icon tabs. Git keeps its own
@@ -268,7 +270,7 @@ func (a *App) chatColumnWidth(c *ui.Context) float32 {
 func (a *App) chatColumnMargin(c *ui.Context, bottom float32) []float32 {
 	pane := a.chatPaneWidth(c)
 	width := a.chatColumnWidth(c)
-	left := chatMessagePadding
+	left := jui.ChatMessagePadding
 	right := max(0, pane-left-width)
 	return []float32{0, right, bottom, left}
 }

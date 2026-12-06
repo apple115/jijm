@@ -134,7 +134,6 @@ private struct ScreenCastTypingField: UIViewRepresentable {
 @Observable
 final class ScreenCastKeyState {
     private(set) var modifiers: UInt8 = 0
-    var joystick = false
 
     func toggle(_ modifier: UInt8) { modifiers ^= modifier }
 
@@ -145,7 +144,6 @@ final class ScreenCastKeyState {
 
     func reset() {
         if modifiers != 0 { modifiers = 0 }
-        if joystick { joystick = false }
     }
 }
 
@@ -176,14 +174,8 @@ struct ScreenCastKeyBar: View {
             .jijmFloatingSurface(in: Capsule())
 
             HStack(spacing: 0) {
-                ZStack {
-                    if state.joystick {
-                        ScreenCastDirectionStick(state: state, send: key)
-                    } else {
-                        icon("dpad", label: "展开方向摇杆") { state.joystick = true }
-                    }
-                }
-                .frame(width: 56, height: 44)
+                ScreenCastDirectionStick(state: state, send: key)
+                    .frame(width: 56, height: 44)
                 icon("keyboard.chevron.compact.down", label: "收起键盘", action: close)
             }
             .padding(.trailing, 4)
@@ -243,58 +235,64 @@ private struct ScreenCastDirectionStick: View {
 
     var body: some View {
         Circle()
-            .fill(.clear)
-            .frame(width: 56, height: 56)
-            .jijmFloatingSurface(in: Circle(), interactive: true)
+            .fill(Color.secondary.opacity(touching ? 0.13 : 0))
+            .frame(width: 44, height: 44)
             .overlay {
-                Circle()
-                    .fill(direction == nil ? Color.secondary.opacity(0.28) : Color.accentColor)
-                    .frame(width: 20, height: 20)
-                    .overlay {
-                        if let direction {
-                            Image(systemName: direction.symbol)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.white)
+                ZStack {
+                    Image(systemName: "dpad")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .opacity(direction == nil ? 1 : 0)
+                    Circle()
+                        .fill(direction == nil ? Color.secondary.opacity(0.35) : Color.accentColor)
+                        .frame(width: 20, height: 20)
+                        .overlay {
+                            if let direction {
+                                Image(systemName: direction.symbol)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
                         }
-                    }
-                    .offset(offset)
-                    .allowsHitTesting(false)
+                        .offset(offset)
+                        .opacity(direction == nil ? 0 : 1)
+                        .allowsHitTesting(false)
+                }
+                .scaleEffect(touching ? 1.06 : 1)
+                .animation(.snappy(duration: 0.14), value: touching)
+                .animation(.snappy(duration: 0.12), value: direction)
             }
             .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .updating($touching) { _, active, _ in active = true }
                     .onChanged { update($0.location) }
-                    .onEnded { _ in
-                        let tappedCenter = heldModifiers == nil
-                        stop()
-                        if tappedCenter { state.joystick = false }
-                    }
+                    .onEnded { _ in stop() }
             )
             .onChange(of: touching) { _, active in
                 if !active { stop() }
             }
             .onDisappear { stop() }
-            .accessibilityLabel("方向摇杆")
+            .accessibilityLabel("方向键")
+            .accessibilityHint("按住后向任意方向滑动。轻扫一次移动一步，保持滑动方向可连续移动")
             .accessibilityAction(named: Text("上")) { send("up", nil) }
             .accessibilityAction(named: Text("下")) { send("down", nil) }
             .accessibilityAction(named: Text("左")) { send("left", nil) }
             .accessibilityAction(named: Text("右")) { send("right", nil) }
-            .accessibilityAction(named: Text("收起方向摇杆")) { state.joystick = false }
     }
 
     private func update(_ point: CGPoint) {
-        let x = point.x - 28
-        let y = point.y - 28
+        let x = point.x - 22
+        let y = point.y - 22
         let distance = hypot(x, y)
-        let scale = distance > 0 ? min(1, 13 / distance) : 1
+        let scale = distance > 0 ? min(1, 11 / distance) : 1
         offset = CGSize(width: x * scale, height: y * scale)
-        let next: Direction? = distance < 8 ? nil
+        let next: Direction? = distance < 6 ? nil
             : abs(x) > abs(y) ? (x < 0 ? .left : .right) : (y < 0 ? .up : .down)
         guard direction != next else { return }
         repetition?.cancel()
         direction = next
         guard let next else { return }
+        Haptics.selection()
         let modifiers = heldModifiers ?? state.consumeModifiers()
         heldModifiers = modifiers
         send(next.rawValue, modifiers)

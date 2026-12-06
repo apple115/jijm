@@ -91,6 +91,13 @@ final class ComputerVideoRenderer: @unchecked Sendable {
         lock.unlock()
     }
 
+    func pictureInPictureLayer() -> AVSampleBufferDisplayLayer? {
+        lock.lock()
+        let layer = self.layer
+        lock.unlock()
+        return layer
+    }
+
     func stop() {
         lock.lock()
         let session = self.session

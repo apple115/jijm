@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // inlineFieldError draws one field's failure directly under the field, so
@@ -16,7 +18,7 @@ func inlineFieldError(c *ui.Context, label, text string) {
 	}
 	t := c.Theme()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Label(label).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
+		ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
 		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().
 			MinWidth(0).Grow(1).Tooltip(text)
 	})
@@ -60,9 +62,9 @@ func (a *App) projectPathEditPanel(c *ui.Context) {
 
 	ui.Column(c).Gap(10).FillWidth().Shrink(0).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("编辑路径")
+			ui.Icon(c, jui.IconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("编辑路径")
 			ui.Text(c, p.Name).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1).Tooltip(p.Name)
-			ui.Icon(c, iconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0).Tooltip("机器")
+			ui.Icon(c, jui.IconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0).Tooltip("机器")
 			ui.Text(c, summary).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 				SingleLine().MaxWidth(160).Label("project path machine").
 				Tooltip(summaryTip)
@@ -70,15 +72,15 @@ func (a *App) projectPathEditPanel(c *ui.Context) {
 		a.projectDirectoryRow(c, "project edit path", "browse project edit path", d.machine, d.hostID, a.openProjectPathPicker)
 		if d.err != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
+				ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger)
 				ui.Text(c, d.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 					SingleLine().MinWidth(0).Grow(1).Label("project path error").Tooltip(d.err)
 			})
 		}
 		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-			iconButton(c, iconEsc, "cancel project path", "取消",
+			jui.IconButton(c, jui.IconEsc, "cancel project path", "取消",
 				a.projectSaving, a.closeProjectPathEdit)
-			iconButton(c, iconCheck, "save project path", "保存",
+			jui.IconButton(c, jui.IconCheck, "save project path", "保存",
 				a.projectSaving || !ready ||
 					strings.TrimSpace(a.projectForm.Path) == "",
 				a.saveProjectPath)
@@ -144,14 +146,14 @@ func (a *App) projectList(c *ui.Context, t *ui.Theme) {
 				case a.projectsLoading:
 					a.spinner(c, "projects", t.TextMuted)
 				case cleanName(a.sidebarFilter) != "":
-					ui.Icon(c, iconSearch).FontSize(20).TextColor(t.TextMuted).Label("no matching projects")
+					ui.Icon(c, jui.IconSearch).FontSize(20).TextColor(t.TextMuted).Label("no matching projects")
 					ui.Text(c, "没有匹配的项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 					if ui.Button(c, "清空过滤").Label("clear project filter").
 						FontSize(textSize(textInterface, 0)).Padding(3, 8).Radius(6).Clicked() {
 						a.sidebarFilter = ""
 					}
 				default:
-					ui.Icon(c, iconFolder).FontSize(20).TextColor(t.TextMuted).Label("empty projects")
+					ui.Icon(c, jui.IconFolder).FontSize(20).TextColor(t.TextMuted).Label("empty projects")
 					ui.Text(c, "还没有项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 					ui.Text(c, "点「新建项目」选一个目录开始").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 				}
@@ -162,7 +164,7 @@ func (a *App) projectList(c *ui.Context, t *ui.Theme) {
 		for i, p := range projects {
 			keys[i] = "settings-project:" + p.ID
 		}
-		tr := a.listExitTransition(c, "settings-projects:"+cleanName(a.sidebarFilter), keys, listRowExitTransition)
+		tr := a.listExitTransition(c, "settings-projects:"+cleanName(a.sidebarFilter), keys, jui.ListRowExitTransition)
 		for _, p := range projects {
 			a.projectSettingsRow(c, p, tr)
 		}
@@ -177,7 +179,7 @@ func (a *App) projectCreateForm(c *ui.Context, t *ui.Theme) {
 	ui.Column(c).Gap(10).FillWidth().Shrink(0).Label("new project form").Children(func() {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconHash).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("名称")
+				ui.Icon(c, jui.IconHash).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("名称")
 				nameInput := ui.TextInput(c, &a.projectForm.Name).Label("project name").
 					Tooltip("名称；留空时使用目录名").Placeholder("目录名").
 					FontSize(textSize(textInterface, 0)).BorderWidth(0.5).MinWidth(0).Grow(1).AutoFocus().Disabled(a.projectSaving)
@@ -190,7 +192,7 @@ func (a *App) projectCreateForm(c *ui.Context, t *ui.Theme) {
 			inlineFieldError(c, "project name error", a.projectCreateNameError())
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("机器")
+			ui.Icon(c, jui.IconServer).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("机器")
 			a.projectTargetChooser(c, t)
 			status, statusTip := a.projectTargetStatus(a.projectForm.Machine, a.projectForm.HostID)
 			ui.Text(c, status).FontSize(textSize(textInterface, 0)).
@@ -216,13 +218,13 @@ func (a *App) projectCreateForm(c *ui.Context, t *ui.Theme) {
 			} else {
 				ui.Spacer(c)
 			}
-			iconButton(c, iconEsc, "cancel new project", "取消新建", a.projectSaving,
+			jui.IconButton(c, jui.IconEsc, "cancel new project", "取消新建", a.projectSaving,
 				func() { a.projectCreating = false })
 			tip := "新建项目"
 			if reason != "" {
 				tip += "\n" + reason
 			}
-			iconButton(c, iconCheck, "create project", tip, reason != "", a.createProject)
+			jui.IconButton(c, jui.IconCheck, "create project", tip, reason != "", a.createProject)
 		})
 	})
 }
@@ -236,7 +238,7 @@ func (a *App) projectRenamePanel(c *ui.Context) {
 	ui.Column(c).Gap(10).FillWidth().Shrink(0).Label("rename project form").Children(func() {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("重命名")
+				ui.Icon(c, jui.IconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("重命名")
 				in := ui.TextInput(c, &st.renameName).Label("rename project name").
 					Tooltip("项目名称").FontSize(textSize(textInterface, 0)).BorderWidth(0.5).MinWidth(0).Grow(1).
 					AutoFocus().Disabled(a.projectSaving)
@@ -264,13 +266,13 @@ func (a *App) projectRenamePanel(c *ui.Context) {
 			} else {
 				ui.Spacer(c)
 			}
-			iconButton(c, iconEsc, "cancel project rename", "取消重命名", a.projectSaving,
+			jui.IconButton(c, jui.IconEsc, "cancel project rename", "取消重命名", a.projectSaving,
 				a.closeProjectRename)
 			tip := "保存名称"
 			if reason != "" {
 				tip += "\n" + reason
 			}
-			iconButton(c, iconCheck, "save project rename", tip, reason != "", a.saveProjectRename)
+			jui.IconButton(c, jui.IconCheck, "save project rename", tip, reason != "", a.saveProjectRename)
 		})
 	})
 }
@@ -281,7 +283,7 @@ func (a *App) projectRenamePanel(c *ui.Context) {
 func (a *App) projectDirectoryRow(c *ui.Context, label, browseLabel, machine, hostID string, browse func()) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Height(34).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconFolder).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0)
+		ui.Icon(c, jui.IconFolder).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0)
 		summary, summaryTip := a.projectTargetSummary(machine, hostID)
 		tip := strings.TrimSpace(a.projectForm.Path)
 		if tip == "" {
@@ -298,7 +300,7 @@ func (a *App) projectDirectoryRow(c *ui.Context, label, browseLabel, machine, ho
 		if reason != "" {
 			browseTip += "\n" + reason
 		}
-		iconButton(c, iconFolder, browseLabel, browseTip,
+		jui.IconButton(c, jui.IconFolder, browseLabel, browseTip,
 			a.projectSaving || !ready, browse)
 	})
 }
@@ -317,7 +319,7 @@ func (a *App) projectTargetChooser(c *ui.Context, t *ui.Theme) {
 	trigger.Children(func() {
 		ui.Text(c, a.projectTargetLabel(choice)).FontSize(textSize(textInterface, 0)).TextColor(t.Text).
 			SingleLine().MinWidth(0).Grow(1)
-		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(c, jui.IconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
 	})
 	if trigger.Hovered() && !a.projectSaving {
 		trigger.Background(t.SurfaceHover)
@@ -331,7 +333,7 @@ func (a *App) projectTargetChooser(c *ui.Context, t *ui.Theme) {
 				item.Background(t.SurfaceHover)
 			}
 			item.Children(func() {
-				ui.Icon(c, iconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+				ui.Icon(c, jui.IconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0)
 				ui.Text(c, opt.label).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().Grow(1)
 				if opt.hostID != "" {
 					word, _, _ := projectHostStatus(opt.hostID, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
@@ -381,9 +383,9 @@ func (a *App) projectSettingsRow(c *ui.Context, p Project, tr ui.ElementTransiti
 		FillWidth().Gap(4).AlignItems(ui.Center).Padding(4).Children(func() {
 		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(6, 4).Radius(4).Gap(10).
 			Label("project row " + p.Name).Tooltip(rowTip).Children(func() {
-			glyph := iconFolder
+			glyph := jui.IconFolder
 			if selected {
-				glyph = iconCheck
+				glyph = jui.IconCheck
 			}
 			ui.Icon(c, glyph).FontSize(14).TextColor(color).Shrink(0)
 			ui.Column(c).Gap(5).MinWidth(0).Grow(1).Children(func() {
@@ -403,14 +405,14 @@ func (a *App) projectSettingsRow(c *ui.Context, p Project, tr ui.ElementTransiti
 			})
 		})
 		b.ContextMenu(func(m *ui.Menu) {
-			if m.Item("编辑路径").Icon(iconFolderMenu).Chosen() {
+			if m.Item("编辑路径").Icon(jui.IconFolderMenu).Chosen() {
 				a.openProjectPathEdit(p)
 			}
-			if m.Item("重命名").Icon(iconPencilMenu).Chosen() {
+			if m.Item("重命名").Icon(jui.IconPencilMenu).Chosen() {
 				a.openProjectRename(p)
 			}
 			m.Separator()
-			del := m.Item("删除").Icon(iconTrashMenu).Danger()
+			del := m.Item("删除").Icon(jui.IconTrashMenu).Danger()
 			if del.Chosen() {
 				a.requestDeleteProject(p.ID)
 			}
@@ -421,11 +423,11 @@ func (a *App) projectSettingsRow(c *ui.Context, p Project, tr ui.ElementTransiti
 		if b.Clicked() {
 			a.selectProject(p.ID)
 		}
-		iconButton(c, iconFolder, "edit path project "+p.Name, "编辑路径",
+		jui.IconButton(c, jui.IconFolder, "edit path project "+p.Name, "编辑路径",
 			a.projectSaving, func() { a.openProjectPathEdit(p) })
-		iconButton(c, iconPencil, "rename project "+p.Name, "重命名项目",
+		jui.IconButton(c, jui.IconPencil, "rename project "+p.Name, "重命名项目",
 			a.projectSaving, func() { a.openProjectRename(p) })
-		iconButton(c, iconTrash, "delete project "+p.Name, "删除项目",
+		jui.IconButton(c, jui.IconTrash, "delete project "+p.Name, "删除项目",
 			a.projectSaving, func() { a.requestDeleteProject(p.ID) })
 	})
 }

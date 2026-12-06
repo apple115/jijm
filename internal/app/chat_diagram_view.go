@@ -6,6 +6,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // diagramViewMaxWidth bounds the layout width of the enlarged page. Past it
@@ -94,19 +96,19 @@ func (a *App) diagramView(c *ui.Context) {
 			Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
 			Label("Mermaid diagram")
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Icon(c, iconExpand).FontSize(15).TextColor(t.TextMuted)
+			ui.Icon(c, jui.IconExpand).FontSize(15).TextColor(t.TextMuted)
 			ui.Text(c, "Mermaid").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
 			if v.lang != "" && !strings.EqualFold(v.lang, "mermaid") {
 				ui.Text(c, v.lang).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 			}
 			ui.Spacer(c)
-			iconButton(c, iconClipboard, "copy diagram source", "复制源码", false, func() {
+			jui.IconButton(c, jui.IconClipboard, "copy diagram source", "复制源码", false, func() {
 				c.WriteClipboard(v.code)
 				c.Toast("已复制 Mermaid 源码")
 			})
-			iconButton(c, iconEsc, "close diagram", "关闭", false, func() { v.open = false })
+			jui.IconButton(c, jui.IconEsc, "close diagram", "关闭", false, func() { v.open = false })
 		})
-		dialogRule(c)
+		jui.DialogRule(c)
 		if !v.started && v.pane == nil && v.err == "" {
 			v.started = true
 			request, dark := v.request, t.Dark

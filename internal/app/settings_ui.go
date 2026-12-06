@@ -89,12 +89,12 @@ func (a *App) screenCastSettings(c *ui.Context) {
 // entry to the pairing modal (spec 8.4).
 func (a *App) settingsMobile(c *ui.Context) {
 	t, f := c.Theme(), &a.settingsForm
-	locked := len(a.mobileHost.Config.Devices) > 0
+	locked := len(a.mobile.Devices) > 0
 	ui.Column(c).FillWidth().Gap(24).Children(func() {
 		ui.Column(c).FillWidth().Gap(16).Label("mobile settings").Children(func() {
 			a.settingsFormRow(c, "mobile access row", "移动端", func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					enabled := a.mobileHost.Config.Enabled
+					enabled := a.mobile.Enabled
 					if ui.Switch(c, &enabled).Label("mobile access").
 						Tooltip("允许手机通过局域网或 Tailscale 连接").Changed() {
 						a.changeHostRole(enabled)
@@ -162,14 +162,14 @@ func (a *App) settingsMobile(c *ui.Context) {
 			settingsGroupHeading(c, "Cloudflare 中转")
 			a.settingsFormRow(c, "relay enabled row", "中转", func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					enabled := a.mobileHost.Config.Relay.Enabled
+					enabled := a.mobile.Relay.Enabled
 					if ui.Switch(c, &enabled).Label("relay enabled").
 						Tooltip("Cloudflare 中转：手机离开局域网和 Tailscale 时仍可连接").Changed() {
 						f.mobileRelayErr = ""
 						if err := a.setMobileRelayEnabled(enabled); err != nil {
 							f.mobileRelayErr = err.Error()
 						}
-						f.mobileRelayURL = a.mobileHost.Config.Relay.URL
+						f.mobileRelayURL = a.mobile.Relay.URL
 					}
 					label, color, glyph := a.mobileRelayStatusText(t)
 					ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
@@ -201,7 +201,7 @@ func (a *App) settingsMobile(c *ui.Context) {
 					iconButton(c, iconCheck, "apply relay url", "应用中转地址", false, a.applyMobileRelayURL)
 				})
 			})
-			if room := a.mobileHost.Config.Relay.Room; room != "" {
+			if room := a.mobile.Relay.Room; room != "" {
 				a.settingsFormRow(c, "relay room row", "房间", func() {
 					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.TextInputBase(c, &room).Label("relay room").ReadOnly(true).
@@ -245,51 +245,34 @@ func (a *App) settingsMobile(c *ui.Context) {
 // enabled but has no live client (the mobile listener is off) reads 未启用,
 // which is what the person can act on.
 func (a *App) mobileRelayStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
-	if !a.mobileHost.Config.Relay.Enabled {
+	if !a.mobile.Relay.Enabled {
 		return "未启用", t.TextMuted, iconDot
 	}
-	if a.guiClient {
-		state := a.localMobile.state
-		if state.RelayConnected {
-			return "已连接", t.Success, iconDot
-		}
-		if state.RelayError != "" {
-			return "连接失败", t.Danger, iconAlert
-		}
-		if state.Listening {
-			return "连接中", t.Warning, iconDot
-		}
-		return "未启用", t.TextMuted, iconDot
-	}
-	if a.mobileHost.Relay == nil {
-		if a.mobileHost.RelayErr != "" {
-			return "连接失败", t.Danger, iconAlert
-		}
-		return "未启用", t.TextMuted, iconDot
-	}
-	if a.mobileHost.Relay.Connected() {
+	state := a.localMobile.state
+	if state.RelayConnected {
 		return "已连接", t.Success, iconDot
 	}
-	if a.mobileHost.Relay.LastError() != "" || a.mobileHost.RelayErr != "" {
+	if state.RelayError != "" {
 		return "连接失败", t.Danger, iconAlert
 	}
-	return "连接中", t.Warning, iconDot
+	if state.Listening {
+		return "连接中", t.Warning, iconDot
+	}
+	return "未启用", t.TextMuted, iconDot
 }
 
 // mobileStatusText is the settings row's one-line state: off, listening on
 // the first LAN address, or how many phones are connected.
 func (a *App) mobileStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
-	if a.guiClient {
-		link := a.remoteChatLinkForHost(a.localExecutionHostID())
-		if link == nil || link.State() != remoteChatOnline {
-			return "本机 host 未连接", t.Warning, iconAlert
-		}
-		if a.localMobile.state.Port == 0 {
-			return "正在读取设置", t.TextMuted, iconDot
-		}
+	link := a.remoteChatLinkForHost(a.localExecutionHostID())
+	if link == nil || link.State() != remoteChatOnline {
+		return "本机 host 未连接", t.Warning, iconAlert
+	}
+	if a.localMobile.state.Port == 0 {
+		return "正在读取设置", t.TextMuted, iconDot
 	}
 	if !a.mobileListening() {
-		if a.mobileHost.Config.Enabled {
+		if a.mobile.Enabled {
 			return "未监听", t.Warning, iconAlert
 		}
 		return "未启用", t.TextMuted, iconDot
@@ -298,10 +281,10 @@ func (a *App) mobileStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
 		return fmt.Sprintf("已连接 %d 台", n), t.Success, iconDot
 	}
 	host := "127.0.0.1"
-	if len(a.mobileHost.HostAddrs) > 1 {
-		host = a.mobileHost.HostAddrs[0]
+	if len(a.mobile.Hosts) > 1 {
+		host = a.mobile.Hosts[0]
 	}
-	return fmt.Sprintf("监听中 · %s:%d", host, a.mobileHost.Config.Port), t.Success, iconDot
+	return fmt.Sprintf("监听中 · %s:%d", host, a.mobile.Port), t.Success, iconDot
 }
 
 // mobilePairingView is the pairing modal: QR, URI with copy, device name,
@@ -358,10 +341,10 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 					})
 				}
 
-				if len(a.mobileHost.Config.Devices) > 0 {
+				if len(a.mobile.Devices) > 0 {
 					dialogRule(c)
 					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						for _, device := range a.mobileHost.Config.Devices {
+						for _, device := range a.mobile.Devices {
 							d := device
 							ui.Row(c).Key("mobile device " + d.ID).FillWidth().Gap(8).
 								AlignItems(ui.Center).Children(func() {
@@ -380,11 +363,11 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 				ui.Text(c, "手机用系统相机扫码。直连需要同一局域网或 Tailscale。").
 					FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).SingleLine().
 					MinWidth(0).Grow(1).Tooltip("配对链接包含密钥，不要发送给他人")
-				if p.resetOpen && len(a.mobileHost.Config.Devices) > 0 {
+				if p.resetOpen && len(a.mobile.Devices) > 0 {
 					ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
 						Background(c.Theme().Surface).BorderWidth(0.5).
 						BorderColor(c.Theme().Border).Children(func() {
-						ui.Text(c, fmt.Sprintf("移除全部 %d 台设备？", len(a.mobileHost.Config.Devices))).
+						ui.Text(c, fmt.Sprintf("移除全部 %d 台设备？", len(a.mobile.Devices))).
 							FontSize(textSize(textInterface, 1)).Bold().FillWidth()
 						destructiveFooter(c, "cancel reset pairing", "重置", "confirm reset pairing",
 							"移除全部配对设备，旧连接立即断开",
@@ -395,7 +378,7 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 						ui.Spacer(c)
 						b := ui.Button(c, "重置配对").FontSize(textSize(textInterface, 0)).Padding(4, 9).Radius(6).
-							Label("reset pairing").Disabled(len(a.mobileHost.Config.Devices) == 0).
+							Label("reset pairing").Disabled(len(a.mobile.Devices) == 0).
 							Tooltip("移除全部配对设备，旧连接立即断开")
 						if b.Clicked() {
 							p.resetOpen = true

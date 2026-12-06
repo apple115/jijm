@@ -43,6 +43,11 @@ type piMessage struct {
 	ErrorMessage string          `json:"errorMessage"`
 }
 
+type piPendingUI struct {
+	requestID string
+	method    string
+}
+
 type piSession struct {
 	*process
 	mu        sync.Mutex
@@ -63,6 +68,10 @@ type piSession struct {
 	lastError   string
 	toolStarted map[string]bool
 	toolDone    map[string]bool
+
+	permissionMode string
+	permSeq        int
+	permPending    map[int]piPendingUI
 }
 
 func (e PiEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
@@ -87,10 +96,12 @@ func (e PiEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
 		return nil, err
 	}
 	s := &piSession{
-		process:     p,
-		waiting:     make(map[string]func(piRPC)),
-		toolStarted: make(map[string]bool),
-		toolDone:    make(map[string]bool),
+		process:        p,
+		waiting:        make(map[string]func(piRPC)),
+		permPending:    make(map[int]piPendingUI),
+		permissionMode: opts.PermissionMode,
+		toolStarted:    make(map[string]bool),
+		toolDone:       make(map[string]bool),
 	}
 	go p.run(s.read, s.finished)
 
@@ -368,12 +379,52 @@ func (s *piSession) answerExtensionUI(line []byte) {
 	}
 	switch request.Method {
 	case "select", "confirm", "input", "editor":
+		s.mu.Lock()
+		if s.permissionMode == "ask" {
+			if s.permPending == nil {
+				s.permPending = make(map[int]piPendingUI)
+			}
+			s.permSeq++
+			id := s.permSeq
+			s.permPending[id] = piPendingUI{requestID: request.ID, method: request.Method}
+			s.mu.Unlock()
+			s.emit(Event{
+				Kind:      PermissionRequest,
+				RequestID: id,
+				ToolName:  request.Method,
+				Data:      append(json.RawMessage(nil), line...),
+			})
+			return
+		}
+		s.mu.Unlock()
 		_ = s.write(map[string]any{
 			"type":      "extension_ui_response",
 			"id":        request.ID,
 			"cancelled": true,
 		})
 	}
+}
+
+func (s *piSession) DecidePermission(requestID int, allow bool) error {
+	s.mu.Lock()
+	pending, ok := s.permPending[requestID]
+	delete(s.permPending, requestID)
+	s.mu.Unlock()
+	if !ok {
+		return ErrUnsupported
+	}
+	if pending.method == "confirm" {
+		return s.write(map[string]any{
+			"type":      "extension_ui_response",
+			"id":        pending.requestID,
+			"confirmed": allow,
+		})
+	}
+	return s.write(map[string]any{
+		"type":      "extension_ui_response",
+		"id":        pending.requestID,
+		"cancelled": true,
+	})
 }
 
 func (s *piSession) handleEvent(line []byte) {
@@ -646,6 +697,7 @@ func (s *piSession) finished(err error) {
 	turnID, stopping := s.turnID, s.stopping
 	waiting := s.waiting
 	s.waiting = nil
+	s.permPending = nil
 	s.mu.Unlock()
 	for _, receive := range waiting {
 		receive(piRPC{Error: "Pi closed"})

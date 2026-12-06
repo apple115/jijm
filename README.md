@@ -15,9 +15,11 @@ jijm 是 Chat 形式的原生桌面应用。macOS 安装包包含独立的 `jijm
 ```sh
 # 终端一
 go run ./cmd/jijm-host run
-# 终端二
-JIJM_ROLE=gui go run .
+# 终端二（默认作为 host 的客户端）
+go run .
 ```
+
+`go run .` 默认以客户端模式启动，连本机 host；没有 host 时只显示缓存与待发队列。需要旧的进程内嵌运行时，用 `JIJM_ROLE=desktop` 或 `JIJM_ROLE=embedded`（仅开发用，会与 host 争用 `docs/` 锁）。
 
 `mygo build` 会编译 `jijm-host`，放入 `jijm.app/Contents/Resources/` 并一起签名。打包版第一次打开时，由当前登录会话的 `launchd` 启动本机 host。
 - 模型、主题、字体、通知开关、hc 路径、Node 路径和 sidecar 路径存在 `~/Library/Application Support/jijm/settings.json`（原子写）；每个 chat 的 session id 存在 `jijm.chats`，settings 保留活动 session 的兼容回退，重启后按 chat resume。通知开关同时约束编排器 turn 结束和 worker 状态通知。hc 路径改动在运行中立即重连（启动前或停止中提示重启）；Node/sidecar 是已启动的子进程，改动保存后提示重启 jijm 生效。

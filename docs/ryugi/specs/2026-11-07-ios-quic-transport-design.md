@@ -196,32 +196,37 @@ func (s *Server) Devices() []Device
 - 空闲超时 30s，keepalive 10s；最多 8 条并发连接；握手 5s 超时。
 - 配对链接：`jijm://pair?v=1&device_id=<id>&name=<b64url>&host=<ip>&host=<ip2>&port=47800&fp=<sha256-hex>&psk=<b64url32>`；`host` 可重复，手机按顺序尝试，最后回退到 `127.0.0.1`（模拟器）。
 
-### 9.2 握手（TLS 内明文 JSON 行，不含 PSK 本身）
+### 9.2 握手（TLS 内明文 JSON 行，不含 PSK 本身；应用握手 v2）
+
+配对链接仍是 `v=1`：PSK 仍是配对凭据，不因本版本改变。连接建好后双方各生成一对临时 X25519 密钥，用静态 PSK 认证完整握手 transcript；临时密钥为每条连接提供前向保密。
 
 1. 客户端 → 服务端：
 
 ```json
-{"t":"hello","v":1,"device_id":"<uuid>","device_name":"iPhone","c_nonce":"<b64url 32B>",
- "proof":"<b64url HMAC-SHA256(psk, \"jijm/1 hello\" || v || device_id || c_nonce)>"}
+{"t":"hello","v":1,"hv":2,"device_id":"<uuid>","device_name":"iPhone",
+ "c_nonce":"<b64url 32B>","eph":"<b64url 32B X25519 公钥>",
+ "proof":"<b64url HMAC-SHA256(psk, \"jijm/2 hello\" || hv || device_id || c_nonce || client_eph)>"}
 ```
 
 2. `device_id` 是配对链接里由桌面生成的 id；服务端按它找设备 PSK 校验，失败直接关闭（无重试提示）。
-3. 服务端 → 客户端：
+3. 服务端必须看到 `hv=2`；缺失或不同即显式拒绝（回一条带 `error` 的 welcome 后关闭），不降级到 v1。客户端同样拒绝没有 `hv`/`eph` 的 welcome。
+4. 服务端 → 客户端：
 
 ```json
-{"t":"welcome","v":1,"s_nonce":"<b64url 32B>",
- "proof":"<b64url HMAC-SHA256(psk, \"jijm/1 welcome\" || v || device_id || c_nonce || s_nonce)>"}
+{"t":"welcome","v":1,"hv":2,"s_nonce":"<b64url 32B>","eph":"<b64url 32B X25519 公钥>",
+ "proof":"<b64url HMAC-SHA256(psk, \"jijm/2 welcome\" || hv || device_id || c_nonce || s_nonce || client_eph || server_eph)>"}
 ```
 
-4. 双方计算：
+5. 双方计算：
 
 ```
-salt   = SHA-256("jijm/1 key" || v || device_id || c_nonce || s_nonce)
+shared = X25519(自己的临时私钥, 对方临时公钥)   // 全零/低阶点直接拒绝
+salt   = SHA-256("jijm/1 key" || hv || device_id || c_nonce || s_nonce || client_eph || server_eph || shared)
 keyC2S = HKDF-SHA256(psk, salt, "jijm/1 c2s", 32)
 keyS2C = HKDF-SHA256(psk, salt, "jijm/1 s2c", 32)
 ```
 
-5. 握手行上限 4 KiB；版本不一致关闭连接。
+6. 握手行上限 4 KiB；版本不一致关闭连接。临时公钥必须是 32 字节 base64url；共享密钥不能全零。
 
 ### 9.3 加密帧
 
@@ -377,12 +382,13 @@ private(set) var cachedThreads: [String: [ChatMessage]]
 ## 11. 安全模型
 
 - 服务器身份：配对二维码携带证书指纹；客户端只接受该证书。
-- 客户端身份：每设备 32 字节随机 PSK，仅存在于桌面 `mobile.json`（0600）和手机 Keychain；握手用 HMAC 证明持有，PSK 不上线。
+- 客户端身份：每设备 32 字节随机 PSK，仅存在于桌面 `mobile.json`（0600）和手机 Keychain；握手用 HMAC 证明持有，PSK 不上线。PSK 仍是配对凭据，配对 URI 不变。
+- 前向保密：每条连接交换临时 X25519 密钥，HMAC 覆盖完整 transcript（版本、设备 id、双方 nonce、双方临时公钥），共享密钥进入 HKDF salt。之后即使 PSK 泄漏，录下的旧流量也无法解密；全零/低阶共享密钥被拒绝。
 - 应用层加密：ChaChaPoly，独立方向密钥，计数器 nonce；重放/乱序/篡改即断开。
 - 授权：连接成功后只能操作已配对设备的聊天与运行；没有匿名模式。
 - 失败处理：握手失败立即关闭；每 IP 每分钟最多 10 次握手尝试；不返回“token 错误”细节。
-- 密钥轮换：移除设备或重置配对后旧 PSK 失效；连接立即断开。
-- 已知限制：PSK 是静态的，不提供前向保密；v1 接受。将来可加每连接临时 X25519 交换。
+- 密钥轮换：移除设备或重置配对后旧 PSK 失效；连接立即断开。临时 X25519 密钥只活一条连接。
+- 已知限制：应用握手 v2 要求两端都升级，缺少 `hv`/`eph` 的对端被明确拒绝，不回退 v1。配对链接仍是 `v=1`。
 - 不记录消息内容、PSK、配对链接到任何日志。
 
 ## 12. 可靠性与重连

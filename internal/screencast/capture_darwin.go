@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	pixelFormatNV12 uint32 = 0x34323076 // '420v'
-	captureTimeout         = 10 * time.Second
+	pixelFormatNV12      uint32 = 0x34323076 // '420v'
+	pixelFormatBGRA      uint32 = 0x42475241 // 'BGRA'
+	captureTimeout              = 10 * time.Second
+	windowPreviewTimeout        = 3 * time.Second
 )
 
 type captureAPI struct {
@@ -30,6 +32,8 @@ type captureAPI struct {
 	mainDisplayID func() uint32
 	canRecord     func() bool
 	requestRecord func() bool
+	imageWidth    func(objc.ID) int
+	imageHeight   func(objc.ID) int
 
 	frameStatusKey unsafe.Pointer
 	outputClass    objc.Class
@@ -75,7 +79,9 @@ var loadCapture = sync.OnceValues(func() (*captureAPI, error) {
 		{frameworkCoreGraphics, []binding{
 			{"CGMainDisplayID", &api.mainDisplayID}, {"CGPreflightScreenCaptureAccess", &api.canRecord},
 			{"CGRequestScreenCaptureAccess", &api.requestRecord},
+			{"CGImageGetWidth", &api.imageWidth}, {"CGImageGetHeight", &api.imageHeight},
 		}},
+		{frameworkAppKit, nil},
 		{"/usr/lib/libSystem.B.dylib", []binding{
 			{"dispatch_queue_create", &api.queueCreate},
 		}},
@@ -332,6 +338,11 @@ type cgRect struct {
 	X, Y, Width, Height float64
 }
 
+type windowSource struct {
+	candidate windowCandidate
+	filter    objc.ID
+}
+
 func (api *captureAPI) start(ctx context.Context, config Config, output *captureOutput) (func(), error) {
 	filter, width, height, err := api.contentFilter(ctx, config.WindowID)
 	if err != nil {
@@ -491,7 +502,13 @@ type captureSource struct {
 	width, height float64
 }
 
-func shareableContent[T any](ctx context.Context, read func(objc.ID) (T, error), release func(T)) (T, error) {
+func shareableContent[T any](
+	ctx context.Context,
+	excludingDesktopWindows bool,
+	onScreenWindowsOnly bool,
+	read func(objc.ID) (T, error),
+	release func(T),
+) (T, error) {
 	type result struct {
 		value T
 		err   error
@@ -519,7 +536,7 @@ func shareableContent[T any](ctx context.Context, read func(objc.ID) (T, error),
 	})
 	objc.ID(objc.GetClass("SCShareableContent")).Send(
 		objc.RegisterName("getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:"),
-		true, false, block)
+		excludingDesktopWindows, onScreenWindowsOnly, block)
 	block.Release()
 	select {
 	case res := <-results:
@@ -531,7 +548,7 @@ func shareableContent[T any](ctx context.Context, read func(objc.ID) (T, error),
 }
 
 func (api *captureAPI) contentFilter(ctx context.Context, windowID uint32) (objc.ID, float64, float64, error) {
-	source, err := shareableContent(ctx, func(content objc.ID) (captureSource, error) {
+	source, err := shareableContent(ctx, true, false, func(content objc.ID) (captureSource, error) {
 		filter, width, height, err := api.selectSource(content, windowID)
 		return captureSource{filter, width, height}, err
 	}, func(source captureSource) { releaseObject(source.filter) })
@@ -545,30 +562,202 @@ func Windows(ctx context.Context) ([]Window, error) {
 	var windows []Window
 	var err error
 	withPool(func() {
-		windows, err = shareableContent(ctx, func(content objc.ID) ([]Window, error) {
+		api, loadErr := loadCapture()
+		if loadErr != nil {
+			err = loadErr
+			return
+		}
+		windows, err = shareableContent(ctx, true, true, func(content objc.ID) ([]Window, error) {
 			items := content.Send(objc.RegisterName("windows"))
-			windowID := objc.RegisterName("windowID")
-			windowLayer := objc.RegisterName("windowLayer")
-			title := objc.RegisterName("title")
-			application := objc.RegisterName("owningApplication")
-			name := objc.RegisterName("applicationName")
-			at := objc.RegisterName("objectAtIndex:")
-			sources := make([]Window, 0)
-			for i, count := uint64(0), objc.Send[uint64](items, objc.RegisterName("count")); i < count && len(sources) < 100; i++ {
-				window := items.Send(at, i)
-				owner := window.Send(application)
-				if owner == 0 || objc.Send[int64](window, windowLayer) != 0 {
+			candidates := make([]windowCandidate, 0, objc.Send[uint64](items, objc.RegisterName("count")))
+			windowsByID := make(map[uint32]objc.ID)
+			for i, count := uint64(0), objc.Send[uint64](items, objc.RegisterName("count")); i < count; i++ {
+				window := items.Send(objc.RegisterName("objectAtIndex:"), i)
+				owner := window.Send(objc.RegisterName("owningApplication"))
+				if owner == 0 || objc.Send[int64](window, objc.RegisterName("windowLayer")) != 0 {
+					continue
+				}
+				frame := objc.Send[cgRect](window, objc.RegisterName("frame"))
+				if frame.Width <= 0 || frame.Height <= 0 {
+					continue
+				}
+				candidate := windowCandidate{
+					ID:    objc.Send[uint32](window, objc.RegisterName("windowID")),
+					Title: objcString(window.Send(objc.RegisterName("title"))),
+					Owner: objcString(owner.Send(objc.RegisterName("applicationName"))),
+					Width: int(frame.Width), Height: int(frame.Height),
+				}
+				if !capturableWindow(candidate) {
+					continue
+				}
+				candidate.Title = trimWindowLabel(candidate.Title)
+				candidate.Owner = trimWindowLabel(candidate.Owner)
+				candidates = append(candidates, candidate)
+				windowsByID[candidate.ID] = window
+			}
+			// Keep the source sheet responsive. A small fixed pool covers the
+			// normal desktop without attempting every system-owned window.
+			selected := selectWindowCandidates(candidates, 12)
+			filters := make(map[uint32]*windowSource, len(selected))
+			for _, candidate := range selected {
+				window := windowsByID[candidate.ID]
+				if window == 0 {
+					continue
+				}
+				filter := objc.ID(objc.GetClass("SCContentFilter")).Send(selAlloc)
+				filter = filter.Send(objc.RegisterName("initWithDesktopIndependentWindow:"), window)
+				if filter != 0 {
+					filters[candidate.ID] = &windowSource{candidate: candidate, filter: filter}
+				}
+			}
+			sources := make([]Window, 0, len(selected))
+			defer func() {
+				for _, source := range filters {
+					releaseObject(source.filter)
+				}
+			}()
+			for _, candidate := range selected {
+				source := filters[candidate.ID]
+				if source == nil {
 					continue
 				}
 				sources = append(sources, Window{
-					ID:    objc.Send[uint32](window, windowID),
-					Title: objcString(window.Send(title)), Owner: objcString(owner.Send(name)),
+					ID: candidate.ID, Title: candidate.Title, Owner: candidate.Owner,
 				})
 			}
-			return sources, nil
+			// Generate previews concurrently with one shared deadline. Only
+			// windows whose content can actually be rendered are offered as
+			// sources, so every visible card represents a selectable stream.
+			previewCtx, previewCancel := context.WithTimeout(ctx, windowPreviewTimeout)
+			defer previewCancel()
+			jobs := make(chan int)
+			var workers sync.WaitGroup
+			for range min(4, len(sources)) {
+				workers.Add(1)
+				go func() {
+					defer workers.Done()
+					for index := range jobs {
+						if previewCtx.Err() != nil {
+							return
+						}
+						source := filters[sources[index].ID]
+						if source == nil {
+							continue
+						}
+						withPool(func() {
+							sources[index].Preview = api.windowPreview(previewCtx, source.filter)
+						})
+					}
+				}()
+			}
+		queuePreviews:
+			for index := range sources {
+				select {
+				case jobs <- index:
+				case <-previewCtx.Done():
+					break queuePreviews
+				}
+			}
+			close(jobs)
+			workers.Wait()
+			return windowsWithPreview(sources), nil
 		}, nil)
 	})
 	return windows, err
+}
+
+func (api *captureAPI) windowPreview(ctx context.Context, filter objc.ID) []byte {
+	if err := ctx.Err(); err != nil {
+		return nil
+	}
+	configuration := objc.ID(objc.GetClass("SCStreamConfiguration")).Send(selNew)
+	if configuration == 0 {
+		return nil
+	}
+	defer releaseObject(configuration)
+	configuration.Send(objc.RegisterName("setWidth:"), 280)
+	configuration.Send(objc.RegisterName("setHeight:"), 176)
+	configuration.Send(objc.RegisterName("setScalesToFit:"), true)
+	configuration.Send(objc.RegisterName("setPreservesAspectRatio:"), true)
+	configuration.Send(objc.RegisterName("setPixelFormat:"), pixelFormatBGRA)
+	configuration.Send(objc.RegisterName("setShowsCursor:"), false)
+	if objc.Send[bool](configuration, objc.RegisterName("respondsToSelector:"),
+		objc.RegisterName("setIgnoreShadowsSingleWindow:")) {
+		configuration.Send(objc.RegisterName("setIgnoreShadowsSingleWindow:"), true)
+	}
+	return captureWindowImage(ctx, objc.GetClass("SCScreenshotManager"), filter, configuration, api)
+}
+
+func captureWindowImage(
+	ctx context.Context,
+	manager objc.Class,
+	filter objc.ID,
+	configuration objc.ID,
+	api *captureAPI,
+) []byte {
+	type result struct {
+		image objc.ID
+		err   error
+	}
+	ctx, cancel := context.WithTimeout(ctx, captureTimeout)
+	defer cancel()
+	results := make(chan result, 1)
+	block := objc.NewBlock(func(_ objc.Block, image, nsErr objc.ID) {
+		withPool(func() {
+			res := result{image: image, err: objcError(nsErr)}
+			if res.err == nil && image == 0 {
+				res.err = errors.New("ScreenCaptureKit returned no window image")
+			}
+			select {
+			case results <- res:
+			case <-ctx.Done():
+				releaseObject(res.image)
+			}
+		})
+	})
+	objc.ID(manager).Send(objc.RegisterName("captureImageWithFilter:configuration:completionHandler:"),
+		filter, configuration, block)
+	block.Release()
+	select {
+	case res := <-results:
+		if res.err != nil || res.image == 0 {
+			return nil
+		}
+		defer releaseObject(res.image)
+		return encodeWindowPreview(res.image, api)
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+func encodeWindowPreview(image objc.ID, api *captureAPI) []byte {
+	if image == 0 || api.imageWidth(image) < 16 || api.imageHeight(image) < 16 {
+		return nil
+	}
+	rep := objc.ID(objc.GetClass("NSBitmapImageRep")).Send(
+		objc.RegisterName("alloc")).Send(objc.RegisterName("initWithCGImage:"), image)
+	if rep == 0 {
+		return nil
+	}
+	defer releaseObject(rep)
+	data := rep.Send(
+		objc.RegisterName("representationUsingType:properties:"), uint64(3),
+		objc.ID(objc.GetClass("NSDictionary")).Send(objc.RegisterName("dictionary")),
+	)
+	if data == 0 {
+		return nil
+	}
+	length := objc.Send[uint64](data, objc.RegisterName("length"))
+	if length < 32 || length > 256*1024 {
+		return nil
+	}
+	ptr := data.Send(objc.RegisterName("bytes"))
+	if ptr == 0 {
+		return nil
+	}
+	preview := make([]byte, length)
+	copy(preview, goBytes(uintptr(ptr), int(length)))
+	return preview
 }
 
 func (api *captureAPI) selectSource(content objc.ID, windowID uint32) (objc.ID, float64, float64, error) {

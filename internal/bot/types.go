@@ -213,10 +213,9 @@ func outboundKey(m Outbound) string {
 	return strings.Join([]string{string(m.Class), m.ChatID}, "\x1f")
 }
 
-// Timer is a persisted follow-up. v1 has no schedules; a timer fires once and
-// becomes an inbox event, so the rest of the runtime only has to understand
-// events.
+// Timer is a persisted wake-up. Both one-shot and recurring timers emit inbox events.
 type Timer struct {
+	Cron      *CronSchedule   `json:"cron,omitempty"`
 	ID        string          `json:"id"`
 	ChatID    string          `json:"chat_id,omitempty"`
 	EventType string          `json:"event_type"`
@@ -226,6 +225,10 @@ type Timer struct {
 }
 
 func (t Timer) clone() Timer {
+	if t.Cron != nil {
+		cron := *t.Cron
+		t.Cron = &cron
+	}
 	if t.Payload != nil {
 		t.Payload = append(json.RawMessage(nil), t.Payload...)
 	}

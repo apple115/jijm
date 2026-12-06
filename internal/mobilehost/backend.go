@@ -14,6 +14,12 @@ import (
 
 var ErrLocalDocumentsUnavailable = errors.New("local documents unavailable: this jijm is not the document owner")
 
+var (
+	_ remote.SyncPolicyBackend = (*StoreBackend)(nil)
+)
+
+// StoreBackend is the document sync backend. Configure installs the local
+// service; engines are one per authenticated device.
 type StoreBackend struct {
 	configMu          sync.Mutex
 	getService        func() *localstore.Service
@@ -22,6 +28,7 @@ type StoreBackend struct {
 	syncService       *localstore.Service
 	syncWorkspaceID   string
 	engines           map[string]*localsync.Engine
+	policies          map[string]localsync.Policy
 }
 
 func (b *StoreBackend) Configure(getService func() *localstore.Service, onDocumentChanged func(string)) {
@@ -35,6 +42,7 @@ func (b *StoreBackend) ResetSync() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.engines = nil
+	b.policies = nil
 }
 
 func (b *StoreBackend) service() *localstore.Service {
@@ -66,9 +74,25 @@ func (b *StoreBackend) engineLocked(svc *localstore.Service, deviceID string) *l
 	engine := b.engines[deviceID]
 	if engine == nil {
 		engine = localsync.New(localstore.NewSyncStore(svc, true), workspaceID, svc.DeviceID())
+		engine.SetPolicy(b.policies[deviceID])
 		b.engines[deviceID] = engine
 	}
 	return engine
+}
+
+// SetSyncPolicy records the authenticated connection facts the server wants
+// enforced for one device's engine. The policy applies from the next batch;
+// the engine's pinned peer device is kept.
+func (b *StoreBackend) SetSyncPolicy(deviceID string, policy localsync.Policy) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.policies == nil {
+		b.policies = make(map[string]localsync.Policy)
+	}
+	b.policies[deviceID] = policy
+	if engine := b.engines[deviceID]; engine != nil {
+		engine.SetPolicy(policy)
+	}
 }
 
 func (b *StoreBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
@@ -83,6 +107,7 @@ func (b *StoreBackend) Sync(deviceID string, messages []localsync.Message) ([]lo
 	defer b.mu.Unlock()
 
 	engine := b.engineLocked(svc, deviceID)
+	engine.SetPolicy(b.policies[deviceID])
 
 	out := make([]localsync.Message, 0, len(messages))
 	joinTried := false

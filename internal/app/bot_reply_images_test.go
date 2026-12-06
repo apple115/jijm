@@ -2,6 +2,9 @@ package app
 
 import (
 	"encoding/json"
+	"image"
+	"image/png"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +13,27 @@ import (
 
 	"jijm/internal/claude"
 )
+
+// writeNoisePNG writes a large incompressible picture, so a test can exceed
+// the total attachment budget without relying on a fixed file.
+func writeNoisePNG(t *testing.T, dir, name string, w, h int) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	rnd := rand.New(rand.NewSource(int64(w*h) + 1))
+	if _, err := rnd.Read(img.Pix); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func applyReplyEvent(a *App, c *chatState, raw json.RawMessage) {
 	a.applySDKForImages(c, raw, botReplyImageTextForMessage(claude.Message{Type: "event", Event: raw}))
@@ -67,8 +91,8 @@ func TestBotReplyImageTextNamesEveryRejectedPicture(t *testing.T) {
 
 func TestBotReplyImageTextRefusesMoreThanEight(t *testing.T) {
 	dir := t.TempDir()
-	paths := make([]string, 0, botToolMaxImages+1)
-	for i := 0; i <= botToolMaxImages; i++ {
+	paths := make([]string, 0, botMaxImagePaths+1)
+	for i := 0; i <= botMaxImagePaths; i++ {
 		paths = append(paths, writeTestPNG(t, dir, "p"+string(rune('a'+i))+".png", 1, 1))
 	}
 	text := botReplyImageText(paths)

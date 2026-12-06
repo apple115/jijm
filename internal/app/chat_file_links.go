@@ -15,9 +15,10 @@ import (
 const chatFileLimit = 64
 const chatFileTextLimit = 128 * 1024
 
-// chatFileRowLimit is how many file rows an assistant message shows before
-// folding the rest behind one toggle row.
-const chatFileRowLimit = 6
+// chatChangeOpenLimit is how many changed files a reply draws expanded. A
+// longer turn starts as one summary line, so a big batch of edits never
+// pushes the conversation down the page.
+const chatChangeOpenLimit = 6
 
 type chatFileBinding struct {
 	origin    chatFileOrigin
@@ -287,21 +288,6 @@ func completedChatFiles(item ChatItem) []chatFileRef {
 		}
 	}
 	return refs
-}
-
-// chatFileRowWindow is the rows an assistant message's file list draws. Up
-// to chatFileRowLimit rows always show; beyond that the rest wait behind the
-// toggle unless it is open. hidden is the number folded away, whether or not
-// the list is open, so the toggle can still name it while the list is open.
-func chatFileRowWindow(refs []chatFileRef, open bool) (shown []chatFileRef, hidden int) {
-	if len(refs) <= chatFileRowLimit {
-		return refs, 0
-	}
-	hidden = len(refs) - chatFileRowLimit
-	if open {
-		return refs, hidden
-	}
-	return refs[:chatFileRowLimit], hidden
 }
 
 func (a *App) chatFileBindingValid(b *chatFileBinding) bool {

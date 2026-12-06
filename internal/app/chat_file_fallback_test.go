@@ -271,7 +271,8 @@ func TestChatFileFallbackLimitedIsReported(t *testing.T) {
 }
 
 func TestChatFileWorkspaceDiffMultipleHitsListsCandidates(t *testing.T) {
-	a, tt, posted := chatFileFixture(t, "[查看](lang.go)")
+	a, tt, _, posted := chatChangeFixture(t, []ChatItem{{ID: "tool:change", ToolDone: true, ToolOK: true,
+		Files: []chatFileRef{{Path: "lang.go", Tool: true}}}})
 	rpc := &chatFallbackRPC{findHits: []filesHit{
 		{Path: "/srv/project/a/lang.go", Name: "a/lang.go"},
 		{Path: "/srv/project/b/lang.go", Name: "b/lang.go"},

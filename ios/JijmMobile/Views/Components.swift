@@ -810,12 +810,27 @@ struct PhoneActionsMenu<Actions: View>: View {
 struct PhoneMenuAction: View {
     let title: String
     let icon: String
+    let detail: String?
     let action: () -> Void
+
+    init(title: String, icon: String, detail: String? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.icon = icon
+        self.detail = detail
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
             HStack {
-                Text(title)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    if let detail {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
                 Spacer()
                 Image(systemName: icon).foregroundStyle(Theme.muted)
                     .accessibilityHidden(true)

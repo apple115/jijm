@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"jijm/internal/chatengine"
-	"jijm/internal/claude"
 	"jijm/internal/core"
+	"jijm/internal/engine"
 	"jijm/internal/localstore"
 )
 
@@ -32,18 +32,12 @@ func TestSetChatEngineCachesModelsAndResetsCommands(t *testing.T) {
 
 	// Seed Claude models and commands as if Claude had already loaded.
 	c := rt.chat(chatID)
-	rt.onMessage(c, c.gen, claude.Message{
-		Type:     "commands",
-		Commands: []claude.SlashCommand{{Name: "compact"}},
-	})
-	rt.onMessage(c, c.gen, claude.Message{
-		Type: "models",
-		Models: []claude.ModelInfo{
-			{Value: "sonnet", DisplayName: "Sonnet 4.5"},
-		},
-	})
+	rt.onEvent(c, c.gen, engine.Event{Kind: engine.Commands, Commands: []engine.Command{{Name: "compact"}}})
+	rt.onEvent(c, c.gen, engine.Event{Kind: engine.Models, Models: []engine.Model{
+		{Value: "sonnet", DisplayName: "Sonnet 4.5"},
+	}})
 	// Pre-populate AGY cache as if another chat already discovered AGY models.
-	rt.engineModels[chatengine.Agy] = []claude.ModelInfo{
+	rt.engineModels[chatengine.Agy] = []engine.Model{
 		{Value: "gemini-pro", DisplayName: "Gemini Pro"},
 	}
 
@@ -127,17 +121,11 @@ func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T
 	c.orch = fake
 	c.ready = true
 
-	rt.onMessage(c, c.gen, claude.Message{
-		Type: "models",
-		Models: []claude.ModelInfo{
-			{Value: "gemini-4-neon", DisplayName: "Gemini 4 Neon"},
-			{Value: "gemini-4-hydrogen", DisplayName: "Gemini 4 Hydrogen"},
-		},
-	})
-	rt.onMessage(c, c.gen, claude.Message{
-		Type:  "model",
-		Model: "gemini-4-neon",
-	})
+	rt.onEvent(c, c.gen, engine.Event{Kind: engine.Models, Models: []engine.Model{
+		{Value: "gemini-4-neon", DisplayName: "Gemini 4 Neon"},
+		{Value: "gemini-4-hydrogen", DisplayName: "Gemini 4 Hydrogen"},
+	}})
+	rt.onEvent(c, c.gen, engine.Event{Kind: engine.ModelCurrent, Model: "gemini-4-neon"})
 
 	settings, err := rt.ChatSettings(chatID)
 	if err != nil {
@@ -179,10 +167,7 @@ func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T
 	c.ready = true
 	c.working = true
 	c.turn = &runtimeTurn{}
-	rt.onMessage(c, c.gen, claude.Message{
-		Type:  "model",
-		Model: "gemini-4-neon",
-	})
+	rt.onEvent(c, c.gen, engine.Event{Kind: engine.ModelCurrent, Model: "gemini-4-neon"})
 	if err := rt.SetChatModel(chatID, "gemini-4-hydrogen"); err != nil {
 		t.Fatalf("SetChatModel(busy): %v", err)
 	}
@@ -194,7 +179,7 @@ func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T
 		t.Fatalf("while busy = %+v, want model=gemini-4-hydrogen model_name=Gemini 4 Neon pending=true", settings)
 	}
 
-	rt.finishTurn(c, claude.Message{Type: "turn_end"})
+	rt.finishTurn(c, engine.Event{Kind: engine.Ended})
 	settings, err = rt.ChatSettings(chatID)
 	if err != nil {
 		t.Fatalf("ChatSettings(after turn_end): %v", err)
@@ -204,7 +189,7 @@ func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T
 	}
 
 	// Switching engines must also drop any leftover live model from the previous engine.
-	rt.onMessage(c, c.gen, claude.Message{Type: "model", Model: "gemini-4-neon"})
+	rt.onEvent(c, c.gen, engine.Event{Kind: engine.ModelCurrent, Model: "gemini-4-neon"})
 	if err := rt.SetChatEngine(chatID, string(chatengine.Claude)); err != nil {
 		t.Fatalf("SetChatEngine(claude): %v", err)
 	}

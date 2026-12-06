@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 func workbenchPickerHoverFixture(t *testing.T) (*App, *ui.Tester) {
@@ -32,14 +34,14 @@ func TestWorkbenchPickerRowHoverIsVisible(t *testing.T) {
 	img := tt.Image()
 	hover := img.RGBAAt(int(row.X+3), int(row.Y+row.H/2))
 	gutter := img.RGBAAt(int(row.X-3), int(row.Y+row.H/2))
-	if !sidebarSameColor(hover, lightAppearance.SurfaceHover) {
-		t.Fatalf("hovered row = %v, want the hover fill %v", hover, lightAppearance.SurfaceHover)
+	if !sidebarSameColor(hover, jui.LightAppearance.SurfaceHover) {
+		t.Fatalf("hovered row = %v, want the hover fill %v", hover, jui.LightAppearance.SurfaceHover)
 	}
 	if hover == gutter {
 		t.Fatalf("the hovered row and the popover around it are the same %v: no visible hover", hover)
 	}
-	if !sidebarSameColor(gutter, ui.Hex(paperCanvas)) {
-		t.Fatalf("popover background = %v, want the raised paper %v", gutter, ui.Hex(paperCanvas))
+	if !sidebarSameColor(gutter, ui.Hex(jui.PaperCanvas)) {
+		t.Fatalf("popover background = %v, want the raised paper %v", gutter, ui.Hex(jui.PaperCanvas))
 	}
 }
 

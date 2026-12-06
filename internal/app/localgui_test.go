@@ -29,13 +29,10 @@ func writeLocalEndpointForTest(t *testing.T, workspaceID string) remote.LocalEnd
 	return ep
 }
 
-// TestGUIDocumentsJoinTheHostWorkspace is the replica's first run: the GUI
-// opens its own directory, adopts the host's workspace id, and keeps its own
-// device id for authorship.
-func TestGUIDocumentsJoinTheHostWorkspace(t *testing.T) {
+func TestGUIOpensReadProjection(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
-	guiDocs := filepath.Join(t.TempDir(), "gui-docs")
-	t.Setenv("JIJM_GUI_DOCS", guiDocs)
+	cacheDir := filepath.Join(t.TempDir(), "gui-cache")
+	t.Setenv("JIJM_GUI_CACHE", cacheDir)
 
 	a := New("")
 	a.guiClient = true
@@ -44,16 +41,19 @@ func TestGUIDocumentsJoinTheHostWorkspace(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = a.localDocs.Close() })
 
+	if a.projection == nil || a.projection != a.localDocs {
+		t.Fatal("GUI did not install its projection cache")
+	}
 	if got := a.localDocs.WorkspaceID(); got != ep.WorkspaceID {
-		t.Fatalf("replica workspace = %q, want %q", got, ep.WorkspaceID)
+		t.Fatalf("projection workspace = %q, want %q", got, ep.WorkspaceID)
 	}
-	if got := a.localDocs.DeviceID(); got == ep.HostID {
-		t.Fatal("replica reused the host's device id")
+	if got := a.localDocs.DeviceID(); got == ep.HostID || got == "" {
+		t.Fatalf("projection device id = %q, want a stable client id", got)
 	}
-	if got := a.localDocs.Dir(); got != guiDocs {
-		t.Fatalf("replica dir = %q, want %q", got, guiDocs)
+	if got := a.localDocs.Dir(); got != cacheDir {
+		t.Fatalf("projection dir = %q, want %q", got, cacheDir)
 	}
-	project := Project{ID: "91dd6eaf", Name: "Project", Path: guiDocs}
+	project := Project{ID: "91dd6eaf", Name: "Project", Path: cacheDir}
 	if err := a.localDocs.UpsertProject(project); err != nil {
 		t.Fatal(err)
 	}
@@ -63,14 +63,26 @@ func TestGUIDocumentsJoinTheHostWorkspace(t *testing.T) {
 	if a.localHostEndpoint == nil || a.localHostEndpoint.HostID != ep.HostID {
 		t.Fatalf("local endpoint = %+v", a.localHostEndpoint)
 	}
+	deviceID := a.localDocs.DeviceID()
+	if err := a.localDocs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openProjectionStore(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.DeviceID() != deviceID {
+		t.Fatalf("device id changed across reopen: %q -> %q", deviceID, reopened.DeviceID())
+	}
+	if got := reopened.ProjectHostBinding(project.ID); got != ep.HostID {
+		t.Fatalf("project binding after reopen = %q, want %q", got, ep.HostID)
+	}
 }
 
-// TestStartRemoteHostsAddsThisMachineAsALocalHost wires the endpoint into the
-// same paired-host manager remote machines use, without a PSK or a network
-// address.
 func TestStartRemoteHostsAddsThisMachineAsALocalHost(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
-	t.Setenv("JIJM_GUI_DOCS", filepath.Join(t.TempDir(), "gui-docs"))
+	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_HOSTS", filepath.Join(t.TempDir(), "hosts.json"))
 
 	a := New("")
@@ -84,6 +96,9 @@ func TestStartRemoteHostsAddsThisMachineAsALocalHost(t *testing.T) {
 	t.Cleanup(a.stopRemoteHosts)
 	t.Cleanup(a.stopRemoteChatLinks)
 
+	if a.remoteHosts == nil || !a.remoteHosts.cacheOnly {
+		t.Fatal("GUI host manager must not carry document sync workers")
+	}
 	if _, err := os.Stat(remoteHostsPath()); !os.IsNotExist(err) {
 		t.Fatalf("GUI discovery must leave the shared peer registry alone: %v", err)
 	}
@@ -105,7 +120,7 @@ func TestStartRemoteHostsAddsThisMachineAsALocalHost(t *testing.T) {
 
 func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
-	t.Setenv("JIJM_GUI_DOCS", filepath.Join(t.TempDir(), "gui-docs"))
+	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	a := New("")
 	a.guiClient = true
@@ -132,10 +147,10 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	}
 }
 
-func TestGUIDiscoversHostAfterOpeningReplica(t *testing.T) {
+func TestGUIDiscoversHostAfterOpeningProjection(t *testing.T) {
 	endpointPath := filepath.Join(t.TempDir(), "host.local.json")
 	t.Setenv("JIJM_LOCAL_ENDPOINT", endpointPath)
-	t.Setenv("JIJM_GUI_DOCS", filepath.Join(t.TempDir(), "gui-docs"))
+	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_HOSTS", filepath.Join(t.TempDir(), "hosts.json"))
 	a := New("")
 	a.guiClient = true
@@ -172,7 +187,7 @@ func TestGUIDiscoversHostAfterOpeningReplica(t *testing.T) {
 
 func TestGUICreatesChatOnLocalHost(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
-	t.Setenv("JIJM_GUI_DOCS", filepath.Join(t.TempDir(), "gui-docs"))
+	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 
 	a := New("")
@@ -190,9 +205,9 @@ func TestGUICreatesChatOnLocalHost(t *testing.T) {
 	}
 }
 
-func TestGUIEmptyWorkspaceDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) {
+func TestGUIEmptyProjectionDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
-	t.Setenv("JIJM_GUI_DOCS", filepath.Join(t.TempDir(), "gui-docs"))
+	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 
 	a := New("")
@@ -204,7 +219,7 @@ func TestGUIEmptyWorkspaceDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) {
 	chat := a.active()
 	a.applyLoadedChats(nil, 1)
 	if a.chatsSaving {
-		t.Fatal("loading an empty replica started saving a placeholder chat")
+		t.Fatal("loading an empty projection started saving a placeholder chat")
 	}
 
 	a.draft = "hello"
@@ -213,18 +228,29 @@ func TestGUIEmptyWorkspaceDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) {
 	if !ok || meta.HostID != ep.HostID {
 		t.Fatalf("first message binding = %q, found=%v, want %q", meta.HostID, ok, ep.HostID)
 	}
+	entry, ok := a.projection.NextOutbox(ep.HostID)
+	if !ok || entry.ChatID != chat.meta.ID || entry.Text != "hello" {
+		t.Fatalf("outbox entry = %+v, found=%v", entry, ok)
+	}
 }
 
-// TestGUIDocsDirStaysApartFromTheHostDocs pins the process-lock boundary: the
-// GUI replica and the host's authoritative directory can never be the same.
-func TestGUIDocsDirStaysApartFromTheHostDocs(t *testing.T) {
+func TestGUICacheDirStaysApartFromTheHostDocs(t *testing.T) {
 	settings := filepath.Join(t.TempDir(), "settings.json")
 	t.Setenv("JIJM_SETTINGS", settings)
+	t.Setenv("JIJM_GUI_CACHE", "")
 	t.Setenv("JIJM_GUI_DOCS", "")
-	if got, want := guiDocsDir(), filepath.Join(filepath.Dir(settings), "gui-docs"); got != want {
-		t.Fatalf("gui docs dir = %q, want %q", got, want)
+	if got, want := guiCacheDir(), filepath.Join(filepath.Dir(settings), "gui-cache"); got != want {
+		t.Fatalf("gui cache dir = %q, want %q", got, want)
 	}
-	if guiDocsDir() == core.LocalDocsDir() {
-		t.Fatal("GUI replica reuses the host docs directory")
+	if guiCacheDir() == core.LocalDocsDir() {
+		t.Fatal("GUI cache reuses the host docs directory")
+	}
+}
+
+func TestDesktopDefaultsToClient(t *testing.T) {
+	t.Setenv("JIJM_ROLE", "")
+	t.Setenv("JIJM_LOCAL_ENDPOINT", "")
+	if a := NewDesktop(""); !a.guiClient {
+		t.Fatal("desktop did not default to client mode")
 	}
 }

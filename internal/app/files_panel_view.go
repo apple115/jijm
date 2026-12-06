@@ -4,6 +4,8 @@ import (
 	"errors"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 type filesDataViewState struct {
@@ -31,7 +33,7 @@ type filesPanelViewState struct {
 func (a *App) filesEmptyState(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
-		ui.Icon(c, iconFolder).FontSize(26).TextColor(t.TextMuted).
+		ui.Icon(c, jui.IconFolder).FontSize(26).TextColor(t.TextMuted).
 			Label("no files target").Tooltip("选择一个运行或项目")
 		ui.Text(c, "文件").FontSize(textSize(textInterface, 1)).TextColor(t.Text).Tooltip("选择一个运行或项目")
 		ui.Text(c, "选择一个运行或项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
@@ -41,10 +43,10 @@ func (a *App) filesEmptyState(c *ui.Context) {
 func (a *App) filesErrorState(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
+		ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger)
 		ui.Text(c, a.files.data.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 			SingleLine().Grow(1).Tooltip(a.files.data.err)
-		iconButton(c, iconRefresh, "retry files", "重试", false, a.retryFiles)
+		jui.IconButton(c, jui.IconRefresh, "retry files", "重试", false, a.retryFiles)
 	})
 }
 
@@ -56,7 +58,7 @@ func (a *App) filesListBody(c *ui.Context, loading bool) {
 	rows := a.filesRows()
 	if len(rows) == 0 {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(24).TextColor(t.TextMuted).Tooltip("空目录")
+			ui.Icon(c, jui.IconFolder).FontSize(24).TextColor(t.TextMuted).Tooltip("空目录")
 			ui.Text(c, "空目录").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
 		return
@@ -127,7 +129,7 @@ func (a *App) filesPreviewView(c *ui.Context) {
 	}
 	if data.binary {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-			ui.Icon(c, iconFile).FontSize(26).TextColor(t.TextMuted).
+			ui.Icon(c, jui.IconFile).FontSize(26).TextColor(t.TextMuted).
 				Tooltip("二进制文件（含 NUL 字节）")
 			ui.Text(c, formatBytes(data.size)).Font("monospace").FontSize(textSize(textCode, 0)).
 				TextColor(t.TextMuted)
@@ -144,7 +146,7 @@ func (a *App) filesPreviewView(c *ui.Context) {
 	}
 	if text == "" {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
+			ui.Icon(c, jui.IconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
 			ui.Text(c, "空文件").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
 		return

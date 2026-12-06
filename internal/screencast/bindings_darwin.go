@@ -13,6 +13,7 @@ const (
 	frameworkCoreMedia        = "/System/Library/Frameworks/CoreMedia.framework/CoreMedia"
 	frameworkCoreVideo        = "/System/Library/Frameworks/CoreVideo.framework/CoreVideo"
 	frameworkCoreGraphics     = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+	frameworkAppKit           = "/System/Library/Frameworks/AppKit.framework/AppKit"
 	frameworkScreenCaptureKit = "/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit"
 	cfStringEncodingUTF8      = 0x08000100
 )

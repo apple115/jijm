@@ -116,7 +116,7 @@ func TestSyncAppliedChatOpsRefreshOpenProjection(t *testing.T) {
 
 	ui := newTestUILoop(a)
 	t.Cleanup(ui.stop)
-	a.installChatExecutor(svc)
+	svc.SetDocumentChangeHook(a.onLocalDocumentChanged)
 
 	// The host finishes the turn: a new assistant row plus the item's exec
 	// state. These are exactly the ops a sync push delivers.

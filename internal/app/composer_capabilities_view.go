@@ -6,6 +6,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // composerKey is called only through OnTextKey. k sees text typed in the
@@ -179,11 +181,11 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 		chip := ui.ButtonBase(c).KeepFocus().MaxWidth(modelWidth).
 			Label("chat model").Tooltip(modelTip).Padding(0).Radius(0).Gap(3)
 		chip.Children(func() {
-			ui.Text(c, modelLabel).FontSize(textSize(textInterface, -1.5)).MinWidth(0).Grow(1).TextColor(inkTertiaryColor(t)).SingleLine()
+			ui.Text(c, modelLabel).FontSize(textSize(textInterface, -1.5)).MinWidth(0).Grow(1).TextColor(jui.InkTertiaryColor(t)).SingleLine()
 			if chat.modelPending {
 				a.spinner(c, "model pending", t.TextMuted)
 			} else if chat.modelError != "" {
-				ui.Icon(c, iconAlert).FontSize(9).Shrink(0).TextColor(t.Danger)
+				ui.Icon(c, jui.IconAlert).FontSize(9).Shrink(0).TextColor(t.Danger)
 			}
 		})
 		if chip.Clicked() {
@@ -214,7 +216,7 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 						return
 					}
 					ui.Row(c).FillWidth().Padding(10, 9).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, iconAlert).FontSize(12).Shrink(0).TextColor(t.Danger)
+						ui.Icon(c, jui.IconAlert).FontSize(12).Shrink(0).TextColor(t.Danger)
 						ui.Text(c, failure).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).MinWidth(0).Grow(1).Tooltip(failure)
 					})
 					retry := ui.ButtonBase(c.Key("retry models")).KeepFocus().FillWidth().Padding(9, 10).Radius(6).
@@ -247,7 +249,7 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 							}
 							ui.Text(c, name).Grow(1).FontSize(textSize(textInterface, 0)).SingleLine()
 							if model.Value == chat.meta.Model {
-								ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent)
+								ui.Icon(c, jui.IconCheck).FontSize(11).TextColor(t.Accent)
 							}
 						})
 						if i == s.modelCursor && s.modelReveal {
@@ -287,11 +289,11 @@ func (a *App) composerEngineView(c *ui.Context, chat *chatState, box ui.Element)
 		Tooltip(tip).Padding(0).Radius(0).Gap(3)
 	chip.Children(func() {
 		ui.Text(c, chatEngineDisplayName(current)).FontSize(textSize(textInterface, -1.5)).
-			TextColor(inkTertiaryColor(t)).SingleLine()
+			TextColor(jui.InkTertiaryColor(t)).SingleLine()
 		if chat.enginePending {
 			a.spinner(c, "engine pending", t.TextMuted)
 		} else if chat.engineError != "" {
-			ui.Icon(c, iconAlert).FontSize(9).TextColor(t.Danger)
+			ui.Icon(c, jui.IconAlert).FontSize(9).TextColor(t.Danger)
 		}
 	})
 	if chip.Clicked() {
@@ -321,7 +323,7 @@ func (a *App) composerEngineView(c *ui.Context, chat *chatState, box ui.Element)
 					ui.Text(c, chatEngineDisplayName(choice)).Grow(1).
 						FontSize(textSize(textInterface, 0)).SingleLine()
 					if choice == current {
-						ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent).Label("engine current")
+						ui.Icon(c, jui.IconCheck).FontSize(11).TextColor(t.Accent).Label("engine current")
 					}
 				})
 				if row.Clicked() {
@@ -341,7 +343,7 @@ func (a *App) composerEngineView(c *ui.Context, chat *chatState, box ui.Element)
 					ui.Text(c, "Carry recent turns when switching").Grow(1).
 						FontSize(textSize(textInterface, 0)).SingleLine()
 					if carry {
-						ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent).Label("carry on")
+						ui.Icon(c, jui.IconCheck).FontSize(11).TextColor(t.Accent).Label("carry on")
 					}
 				})
 				if toggle.Clicked() {
@@ -366,11 +368,11 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 	chip := ui.ButtonBase(c.Key("effort chip")).KeepFocus().Label("chat effort").
 		Tooltip(tip).Padding(0).Radius(0).Gap(3)
 	chip.Children(func() {
-		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(inkTertiaryColor(t)).SingleLine()
+		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(jui.InkTertiaryColor(t)).SingleLine()
 		if chat.effortPending {
 			a.spinner(c, "effort pending", t.TextMuted)
 		} else if chat.effortError != "" {
-			ui.Icon(c, iconAlert).FontSize(9).TextColor(t.Danger)
+			ui.Icon(c, jui.IconAlert).FontSize(9).TextColor(t.Danger)
 		}
 	})
 	if chip.Clicked() {
@@ -417,7 +419,7 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 				row.Children(func() {
 					ui.Text(c, effortName(value)).Grow(1).FontSize(textSize(textInterface, 0)).SingleLine()
 					if value == chat.meta.Effort {
-						ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent)
+						ui.Icon(c, jui.IconCheck).FontSize(11).TextColor(t.Accent)
 					}
 				})
 				if row.Clicked() {

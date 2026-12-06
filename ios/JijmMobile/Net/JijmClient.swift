@@ -305,14 +305,8 @@ protocol BlobClient: Sendable {
     func blobGet(id: String) async throws -> Data
 }
 
-/// A sync transport that can name the host it speaks to, so sync-side blob
-/// work can scope itself to that host's chats.
-protocol SyncHostIdentifying: Sendable {
-    func syncHostKey() async -> String?
-}
-
-/// The one upload path shared by `blob.wanted` and a sync session's
-/// proactive check. Callers own the in-flight deduplication and retry policy.
+/// The one upload path shared by `blob.wanted` and the outbox flush.
+/// Callers own the in-flight deduplication and retry policy.
 enum BlobUpload {
     /// Reads one locally stored attachment and uploads it. Returns the byte
     /// count for the caller's log line.
@@ -383,6 +377,10 @@ protocol JijmClientProtocol: Sendable {
     func unpair() async
 
     func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws
+    /// Reports the projection version this app applied. The host uses it as
+    /// the delta base instead of its own send watermark, and a version behind
+    /// what the host sent makes it repair the thread with a full snapshot.
+    func ackChat(_ chatID: String, version: UInt64) async throws
     func closeChat() async throws
     func markChatRead(chatID: String) async throws
     /// `itemID` is the document item id of a queued phone write. The host
@@ -476,6 +474,9 @@ protocol JijmClientProtocol: Sendable {
 }
 
 extension JijmClientProtocol {
+    /// Test doubles and hosts that predate acknowledgement do nothing.
+    func ackChat(_ chatID: String, version: UInt64) async throws {}
+
     func gitRepositories(projectID: String) async throws -> GitRepositoriesPayload {
         throw JijmClientError(code: "unsupported")
     }
@@ -647,7 +648,7 @@ private final class CandidateStore: @unchecked Sendable {
 
 /// QUIC client with PSK handshake, encrypted frames, request/response pairing
 /// and an event stream (spec §9, §10.1, §12).
-actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
+actor JijmClient: JijmClientProtocol {
     nonisolated let events: AsyncStream<ClientEvent>
 
     private let eventContinuation: AsyncStream<ClientEvent>.Continuation
@@ -715,9 +716,13 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     /// replays shell.watch, mirroring the terminal subscription.
     private(set) var shellWatched = false
 
-    /// Last thread version per chat, learned from chat and chat.delta events.
-    /// A reconnect replays chat.open with these so the desktop can diff.
+    /// Last thread version per chat, learned from ack events. A reconnect
+    /// replays chat.open with these so the desktop can diff.
     private(set) var chatVersions: [String: UInt64] = [:]
+    /// Set when the host answered chat.ack with an unknown method. Older
+    /// hosts keep their send-watermark resume rule; the next connection may
+    /// be an upgraded host, so hello clears it.
+    private var chatAckUnsupported = false
     /// Envelope key of the current desktop process, from hello.
     private(set) var syncEpoch: String?
 
@@ -791,10 +796,6 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
     func currentPairing() async -> JijmPairing? {
         pairing
-    }
-
-    func syncHostKey() async -> String? {
-        pairing?.hostKey
     }
 
     func currentConnectionPath() async -> ConnectionPath? {
@@ -1483,18 +1484,23 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         }
 
         let cNonce = JijmCrypto.randomBytes(32).base64URLEncodedString
+        let ephemeral = JijmCrypto.newEphemeralKey()
+        let clientEphemeral = ephemeral.publicKeyText
         let proof = JijmCrypto.helloProof(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
-            cNonce: cNonce
+            cNonce: cNonce,
+            clientEphemeral: clientEphemeral
         )
         var hello: [String: JSONValue] = [
             "t": .string("hello"),
             "v": .int(JijmPairing.protocolVersion),
+            "hv": .int(JijmCrypto.handshakeVersion),
             "device_id": .string(pairing.deviceID),
             "device_name": .string(pairing.deviceName),
             "c_nonce": .string(cNonce),
+            "eph": .string(clientEphemeral),
             "proof": .string(proof.base64URLEncodedString)
         ]
         if let screenWindowID {
@@ -1518,8 +1524,17 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         }
 
         guard welcome.type == "welcome",
-              welcome.version == JijmPairing.protocolVersion,
-              let sNonce = welcome.serverNonce,
+              welcome.version == JijmPairing.protocolVersion else {
+            throw JijmClientError.authenticationFailed
+        }
+        // A v1 host answers with a missing handshake version or an explicit
+        // refusal. Never fall back to the static-PSK-only exchange.
+        if let refusal = welcome.error, !refusal.isEmpty {
+            throw JijmClientError(code: "auth_failed", message: "主机握手版本不兼容")
+        }
+        guard welcome.handshakeVersion == JijmCrypto.handshakeVersion,
+              let sNonce = welcome.serverNonce, !sNonce.isEmpty,
+              let serverEphemeral = welcome.serverEphemeral, !serverEphemeral.isEmpty,
               let proofText = welcome.proof,
               let receivedProof = Data(base64URLEncoded: proofText) else {
             throw JijmClientError.authenticationFailed
@@ -1527,21 +1542,35 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
         let expected = JijmCrypto.welcomeProof(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
             cNonce: cNonce,
-            sNonce: sNonce
+            sNonce: sNonce,
+            clientEphemeral: clientEphemeral,
+            serverEphemeral: serverEphemeral
         )
         guard JijmCrypto.constantTimeEquals(expected, receivedProof) else {
             throw JijmClientError.authenticationFailed
         }
 
+        let sharedSecret: Data
+        do {
+            sharedSecret = try JijmCrypto.sharedSecret(
+                privateKey: ephemeral.privateKey,
+                peerText: serverEphemeral
+            )
+        } catch {
+            throw JijmClientError.authenticationFailed
+        }
         let keys = JijmCrypto.sessionKeys(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
             cNonce: cNonce,
-            sNonce: sNonce
+            sNonce: sNonce,
+            clientEphemeral: clientEphemeral,
+            serverEphemeral: serverEphemeral,
+            sharedSecret: sharedSecret
         )
         return JijmFrameCodec(c2s: keys.c2s, s2c: keys.s2c)
     }
@@ -1756,15 +1785,12 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             case "projects":
                 emit(.projects(try data.decode(ProjectsEventPayload.self)))
             case "chat":
-                let payload = try data.decode(ChatEventPayload.self)
-                if let version = payload.version {
-                    chatVersions[payload.chatID] = version
-                }
-                emit(.chat(payload))
+                // The resume cursor moves through ackChat, only after the
+                // projection was applied. Receiving an event is not proof
+                // that it reached the visible projection.
+                emit(.chat(try data.decode(ChatEventPayload.self)))
             case "chat.delta":
-                let payload = try data.decode(ChatDeltaPayload.self)
-                chatVersions[payload.chatID] = payload.version
-                emit(.chatDelta(payload))
+                emit(.chatDelta(try data.decode(ChatDeltaPayload.self)))
             case "terminal":
                 emit(.terminal(try data.decode(TerminalEventPayload.self)))
             case "shell":
@@ -1776,6 +1802,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             case "hello":
                 let payload = try data.decode(HelloEventPayload.self)
                 syncEpoch = payload.syncEpoch
+                chatAckUnsupported = false
                 applyPairingUpdate(
                     hosts: payload.hosts,
                     relay: payload.relay,
@@ -1985,6 +2012,32 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             "chat.open",
             params: Self.chatOpenParams(chatID: chatID, haveVersion: version, syncEpoch: epoch)
         )
+    }
+
+    /// Reports the projection version the app applied. A version at or above
+    /// the newest event is the normal case; a version behind what the host
+    /// pushed is a repair request for a dropped delta. The cursor advances
+    /// even while offline, because the next chat.open replay must ask for the
+    /// state the app actually holds. The call itself is best-effort.
+    func ackChat(_ chatID: String, version: UInt64) async throws {
+        guard !chatID.isEmpty else { return }
+        chatVersions[chatID] = version
+        guard stateValue == .ready, !chatAckUnsupported,
+              let encoded = Int(exactly: version) else { return }
+        do {
+            _ = try await request(
+                "chat.ack",
+                params: [
+                    "chat_id": .string(chatID),
+                    "version": .int(encoded)
+                ]
+            )
+        } catch let error as JijmClientError where error.code == "bad_request" {
+            // A host that predates chat.ack keeps its old resume rules.
+            chatAckUnsupported = true
+        } catch {
+            // Best-effort: the persisted cursor still drives the next open.
+        }
     }
 
     private static func chatOpenParams(
@@ -2776,7 +2829,7 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     }
 
     func screenCastWindows() async throws -> [ScreenCastWindow] {
-        let result = try await request("screen_cast.windows")
+        let result = try await request("screen_cast.windows", timeout: 18)
         return try result.decode([ScreenCastWindow].self)
     }
 
@@ -2870,75 +2923,9 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
         )
         return try result.decode(PreviewOpenPayload.self)
     }
-
-    // MARK: - Document sync
-
-    /// One logical round trip of the M3 sync protocol. The host handles every
-    /// message in order and returns the frames it produced; a workspace
-    /// mismatch is reported as the error code "workspace_mismatch".
-    ///
-    /// A logical exchange can exceed one encrypted frame in both directions:
-    /// outbound messages are split into request pages of whole messages, and
-    /// a reply that is too large arrives as several results linked by
-    /// `more`, each continuation carrying an empty messages array. Both are
-    /// folded back into one array so callers never see the paging.
-    func sync(messages: [SyncMessage]) async throws -> [SyncMessage] {
-        var collected: [SyncMessage] = []
-        for page in try syncRequestPages(for: messages) {
-            var outbound = page
-            while true {
-                let result = try await request(
-                    "sync",
-                    params: ["messages": .array(outbound.map(\.jsonValue))],
-                    syncPhase: outbound.isEmpty
-                        ? "reply_page"
-                        : outbound.map(\.type).joined(separator: ",")
-                )
-                let reply = try result.decode(SyncPageResult.self)
-                collected.append(contentsOf: reply.messages)
-                guard reply.more == true else { break }
-                outbound = []
-            }
-        }
-        return collected
-    }
-
-    /// Splits a batch so each request's encoded messages stay under a
-    /// conservative JSON budget; a single message larger than the budget
-    /// still travels alone, never split.
-    private func syncRequestPages(
-        for messages: [SyncMessage]
-    ) throws -> [[SyncMessage]] {
-        guard !messages.isEmpty else { return [[]] }
-        let budget = 512 * 1024
-        var pages: [[SyncMessage]] = []
-        var current: [SyncMessage] = []
-        var currentBytes = 0
-        for message in messages {
-            let size = try JSONEncoder().encode(message).count
-            if !current.isEmpty, currentBytes + size > budget {
-                pages.append(current)
-                current = []
-                currentBytes = 0
-            }
-            current.append(message)
-            currentBytes += size
-        }
-        pages.append(current)
-        return pages
-    }
 }
-
-/// One page of a `sync` result. `more` is absent on hosts that fit the whole
-/// reply in one frame.
-private struct SyncPageResult: Decodable {
-    var messages: [SyncMessage]
-    var more: Bool?
-}
-
-extension JijmClient: SyncClient {}
 
 /// The blob RPCs are a separate capability (spec 8.2/8.4); this nominal
-/// conformance is what makes the `any BlobClient` casts in AppModel and
-/// SyncSession succeed for the real transport.
+/// conformance is what makes the `any BlobClient` casts in AppModel succeed
+/// for the real transport.
 extension JijmClient: BlobClient {}

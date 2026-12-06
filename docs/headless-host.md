@@ -37,8 +37,9 @@ stdout 只有一行 `jijm://pair?...`，stderr 默认打印一个可直接用手
 静默区，在浅色和深色终端里都能扫。设备 PSK 只存在于这条 URI（以及由它生成的
 二维码）里，不会出现在日志或 `status` 输出中。
 
-`pair` 会打开配置目录里的本地文档（与 `run`/GUI 是同一个文档服务、同一把进程
-锁），因为配对链接要带上 workspace 和 host 身份。文档服务一直保持到进程退出；
+`pair` 会打开配置目录里的本地文档（与 `run` 是同一个文档服务、同一把进程锁；
+桌面 GUI 只读取自己的投影缓存，不占这把锁），因为配对链接要带上 workspace
+和 host 身份。文档服务一直保持到进程退出；
 如果另一个 jijm 进程正在使用这个配置目录，`pair` 会拒绝并提示先退出它，且不会
 改动 `mobile.json`——否则对方的整份配置保存会把刚配对的设备覆盖掉。
 
@@ -112,9 +113,9 @@ stderr。
 
 ## macOS 桌面版
 
-安装包内的 `jijm-host` 在首次打开桌面时由当前 macOS 登录会话的 `launchd` 启动。退出 GUI 后，它继续运行。host 继续使用现有的 `docs/`、工作区 ID、会话和手机配对。GUI 使用 `gui-docs/` 保存自己的文档副本，可在暂时离线时查看已同步的历史和排队发消息。
+安装包内的 `jijm-host` 在首次打开桌面时由当前 macOS 登录会话的 `launchd` 启动。退出 GUI 后，它继续运行。host 继续使用现有的 `docs/`、工作区 ID、会话和手机配对。GUI 不在本地写工作区文档：聊天列表、项目、聊天记录和待发消息保存在 `gui-cache/` 投影缓存里，断开时显示最后一次收到的内容，重连后通过 live 连接补齐；用户消息经 `chat.send` 送到绑定的 host，离线时排队在 outbox。
 
-GUI 通过 Unix socket 同步和控制本机 host。两端用内核返回的用户 ID 验证对方身份。聊天、事件和文档同步与远端连接共用协议和处理逻辑，移动端连接的开关、配对、端口与中转设置通过本机 socket 交给 host 处理。调试可用 `JIJM_LOCAL_SOCKET`、`JIJM_LOCAL_ENDPOINT` 和 `JIJM_GUI_DOCS` 分别指定 socket、发现文件及副本位置。打包版 host 日志位于设置目录下的 `host-runtime/host.log`。
+GUI 通过 Unix socket 同步和控制本机 host。两端用内核返回的用户 ID 验证对方身份。聊天、事件和列表更新与远端连接共用协议和处理逻辑，移动端连接的开关、配对、端口与中转设置通过本机 socket 交给 host 处理。调试可用 `JIJM_LOCAL_SOCKET`、`JIJM_LOCAL_ENDPOINT` 和 `JIJM_GUI_CACHE` 分别指定 socket、发现文件及投影缓存位置（旧的 `JIJM_GUI_DOCS` 仍作为缓存目录回退）。打包版 host 日志位于设置目录下的 `host-runtime/host.log`。
 
 ## 作为 VPS host
 
@@ -148,7 +149,7 @@ Linux/VPS 用 systemd 单元 [deploy/jijm-host.service](../deploy/jijm-host.serv
   重置或重新配对。
 - 手机必须在 LAN/Tailscale 内，或启用 relay。headless 没有 relay 开关：只有
   `mobile.json` 里已经有完整 `relay.url/room/host_key` 时，配对链接才会带 relay。
-- 每个文档目录有独占进程锁。打包版 GUI 使用单独的副本目录，可与 `jijm-host` 同时运行。`pair` 命令需要独占 host 的文档目录，运行中的 macOS host 可通过桌面设置配对。
+- 每个文档目录有独占进程锁。打包版 GUI 只使用自己的 `gui-cache/` 投影缓存，可与 `jijm-host` 同时运行。`pair` 命令需要独占 host 的文档目录，运行中的 macOS host 可通过桌面设置配对。
 - 默认端口 47800。端口被占用时 `run` 打印失败原因并以 1 退出；`pair` 不绑定
   端口，所以仍可生成配对链接。端口当前只能在 GUI 设置或 `mobile.json` 里改，
   改后已配对设备要用新链接重新配对。

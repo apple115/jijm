@@ -364,6 +364,7 @@ type PairedHostState struct {
 	HostID      string
 	Name        string
 	Kind        string
+	Version     string
 	Addrs       []string
 	WorkspaceID string
 	// Local marks this machine's own host record. Socket is its Unix path.
@@ -779,6 +780,7 @@ func (m *PairedHostManager) states() []PairedHostState {
 		}
 		if w := workers[rec.HostID]; w != nil {
 			state.Connected, state.LastError, state.LastSync, state.LastSeen, state.DocsExchanged = w.snapshot(state.LastSeen)
+			state.Version = w.hostVersion()
 		}
 		states = append(states, state)
 	}
@@ -926,6 +928,7 @@ type PairedHostWorker struct {
 	lastSync        time.Time
 	lastSeen        time.Time
 	docs            int
+	version         string
 	mismatchNoticed bool
 	// transport is the shared transport this host's logical connections ride.
 	// The worker builds it on first need and keeps it across session errors,
@@ -1137,6 +1140,19 @@ func (w *PairedHostWorker) setLastSeen(at time.Time) {
 	w.mu.Lock()
 	w.lastSeen = at
 	w.mu.Unlock()
+}
+
+func (w *PairedHostWorker) setVersion(version string) {
+	version = strings.TrimSpace(version)
+	w.mu.Lock()
+	w.version = version
+	w.mu.Unlock()
+}
+
+func (w *PairedHostWorker) hostVersion() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.version
 }
 
 // noticeMismatch says once per manager run that this host cannot sync. Later
@@ -1482,8 +1498,15 @@ func (w *PairedHostWorker) runFullSession(ctx context.Context, client *remote.Cl
 	store := localstore.NewClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	session := NewSyncSession(client, engine, store)
+	// The pairing link named the host's document device; a snapshot or hello
+	// naming another device is a different host and is refused.
+	session.BindPeerDevice(w.record.HostID)
 	session.SetKnownHostVV(knownHostVV)
-	return session.Run(ctx)
+	docs, err := session.Run(ctx)
+	if hello, ok := client.Hello(); ok {
+		w.setVersion(hello.ServerVersion)
+	}
+	return docs, err
 }
 
 // runDirtySession pushes only the locally changed documents over an established
@@ -1495,6 +1518,7 @@ func (w *PairedHostWorker) runDirtySession(ctx context.Context, client *remote.C
 	store := localstore.NewClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	session := NewSyncSession(client, engine, store)
+	session.BindPeerDevice(w.record.HostID)
 	session.SetKnownHostVV(knownHostVV)
 	return session.PushDirty(ctx, docIDs)
 }

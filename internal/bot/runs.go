@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -9,26 +10,33 @@ import (
 // Runs is the append-only run journal. The latest record for an id wins.
 type Runs struct {
 	mu      sync.Mutex
-	root    string
+	store   store
 	records []RunRecord
 	latest  map[string]RunRecord
 }
 
-// OpenRuns loads the run journal under root.
+// OpenRuns loads the file-backed run journal under root.
 func OpenRuns(root string) (*Runs, error) {
 	if err := ensureRoot(root); err != nil {
 		return nil, err
 	}
-	s := &Runs{root: root, latest: make(map[string]RunRecord)}
-	records, err := readJSONLines[RunRecord](runsPath(root))
+	return openRuns(&fileStore{root: root})
+}
+
+func openRuns(s store) (*Runs, error) {
+	if s == nil {
+		return nil, errors.New("bot: missing store")
+	}
+	runStore := &Runs{store: s, latest: make(map[string]RunRecord)}
+	records, err := s.loadRuns()
 	if err != nil {
 		return nil, err
 	}
-	s.records = records
+	runStore.records = records
 	for _, rec := range records {
-		s.latest[rec.ID] = rec
+		runStore.latest[rec.ID] = rec
 	}
-	return s, nil
+	return runStore, nil
 }
 
 // Append writes one run record. The journal is append-only; a run writes a
@@ -41,7 +49,7 @@ func (s *Runs) Append(rec RunRecord) error {
 	}
 	rec.EventIDs = append([]string(nil), rec.EventIDs...)
 	rec.ChatIDs = append([]string(nil), rec.ChatIDs...)
-	if err := appendJSONLine(runsPath(s.root), rec); err != nil {
+	if err := s.store.appendRun(rec); err != nil {
 		return err
 	}
 	s.records = append(s.records, rec)
@@ -92,7 +100,7 @@ func (s *Runs) MarkRunningInterrupted(now time.Time) ([]RunRecord, error) {
 		next.Status = RunStatusInterrupted
 		next.FinishedAt = &finished
 		next.Error = "process stopped before the run finished"
-		if err := appendJSONLine(runsPath(s.root), next); err != nil {
+		if err := s.store.appendRun(next); err != nil {
 			return out, err
 		}
 		s.records = append(s.records, next)

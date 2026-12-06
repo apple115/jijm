@@ -139,24 +139,31 @@ type outboxFile struct {
 type Outbox struct {
 	dispatchMu sync.Mutex
 	mu         sync.Mutex
-	root       string
+	store      store
 	clock      Clock
 	policy     RatePolicy
 	messages   []Outbound
 	rate       RateState
 }
 
-// OpenOutbox loads the outbox file under root.
+// OpenOutbox loads the file-backed outbox under root.
 func OpenOutbox(root string, clock Clock, policy RatePolicy) (*Outbox, error) {
 	if err := ensureRoot(root); err != nil {
 		return nil, err
 	}
+	return openOutbox(&fileStore{root: root}, clock, policy)
+}
+
+func openOutbox(s store, clock Clock, policy RatePolicy) (*Outbox, error) {
+	if s == nil {
+		return nil, errors.New("bot: missing store")
+	}
 	if clock == nil {
 		clock = SystemClock()
 	}
-	o := &Outbox{root: root, clock: clock, policy: policy}
-	var file outboxFile
-	if err := readJSONFile(outboxPath(root), &file); err != nil {
+	o := &Outbox{store: s, clock: clock, policy: policy}
+	file, err := s.loadOutbox()
+	if err != nil {
 		return nil, err
 	}
 	for _, msg := range file.Messages {
@@ -176,7 +183,7 @@ func (o *Outbox) saveLocked(messages []Outbound, rate RateState) error {
 	if messages == nil {
 		messages = []Outbound{}
 	}
-	return writeJSONAtomic(outboxPath(o.root), outboxFile{
+	return o.store.saveOutbox(outboxFile{
 		Version:  1,
 		Messages: messages,
 		Rate:     rate,

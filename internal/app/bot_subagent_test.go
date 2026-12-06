@@ -172,27 +172,3 @@ func TestSubagentTagSurvivesChatDocumentReplay(t *testing.T) {
 		t.Fatalf("loaded subagent rows = %d, want 1: %+v", subagentRows, loaded)
 	}
 }
-
-// TestBotEventReplySkipsSubagentText keeps a run's reported reply to the
-// Bot's own words: a subagent's narration must not become the run summary.
-func TestBotEventReplySkipsSubagentText(t *testing.T) {
-	a := New("")
-	c := a.active()
-	c.meta.Role = ChatRoleBot
-	turn := newBotEventTurn("check the tests")
-	turn.sent = true
-	c.botEvent = turn
-
-	a.captureBotEventReply(c, json.RawMessage(`{
-		"type":"assistant","uuid":"sub-1","parent_tool_use_id":"task-tool",
-		"message":{"role":"assistant","content":[{"type":"text","text":"Let me check tests."}]}
-	}`))
-	a.captureBotEventReply(c, json.RawMessage(`{
-		"type":"assistant","uuid":"main-1","parent_tool_use_id":null,
-		"message":{"role":"assistant","content":[{"type":"text","text":"测试已核对。"}]}
-	}`))
-
-	if got := turn.reply.String(); got != "测试已核对。" {
-		t.Fatalf("bot run reply = %q, want only the Bot's own text", got)
-	}
-}

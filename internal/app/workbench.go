@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The workbench shell: one 224 rail and one page. The legacy sidebar and
@@ -43,7 +45,7 @@ func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
 
 func pickerAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
-	t.Background = raisedSurface(base)
+	t.Background = jui.RaisedSurface(base)
 	return &t
 }
 

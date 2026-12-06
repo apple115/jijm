@@ -41,10 +41,10 @@ func (b *Batch) Events() []Event {
 	return out
 }
 
-// Inbox is an append-only JSONL log with a separately persisted cursor.
+// Inbox is an append-only event log with a separately persisted cursor.
 type Inbox struct {
 	mu          sync.Mutex
-	root        string
+	store       store
 	clock       Clock
 	maxAttempts int
 	events      []Event
@@ -53,11 +53,18 @@ type Inbox struct {
 	first       map[string]int
 }
 
-// OpenInbox loads (or creates) the inbox under root. maxAttempts bounds how
-// many failed runs may retry one event before it is escalated.
+// OpenInbox loads (or creates) the file-backed inbox under root. maxAttempts
+// bounds how many failed runs may retry one event before it is escalated.
 func OpenInbox(root string, clock Clock, maxAttempts int) (*Inbox, error) {
 	if err := ensureRoot(root); err != nil {
 		return nil, err
+	}
+	return openInbox(&fileStore{root: root}, clock, maxAttempts)
+}
+
+func openInbox(s store, clock Clock, maxAttempts int) (*Inbox, error) {
+	if s == nil {
+		return nil, errors.New("bot: missing store")
 	}
 	if clock == nil {
 		clock = SystemClock()
@@ -66,13 +73,13 @@ func OpenInbox(root string, clock Clock, maxAttempts int) (*Inbox, error) {
 		maxAttempts = 3
 	}
 	in := &Inbox{
-		root:        root,
+		store:       s,
 		clock:       clock,
 		maxAttempts: maxAttempts,
 		attempts:    make(map[string]int),
 		first:       make(map[string]int),
 	}
-	events, err := readJSONLines[Event](inboxPath(root))
+	events, state, err := s.loadInbox()
 	if err != nil {
 		return nil, err
 	}
@@ -89,10 +96,6 @@ func OpenInbox(root string, clock Clock, maxAttempts int) (*Inbox, error) {
 		}
 	}
 	in.events = events
-	var state inboxState
-	if err := readJSONFile(inboxStatePath(root), &state); err != nil {
-		return nil, err
-	}
 	if state.Cursor < 0 {
 		state.Cursor = 0
 	}
@@ -104,7 +107,7 @@ func OpenInbox(root string, clock Clock, maxAttempts int) (*Inbox, error) {
 		in.attempts = state.Attempts
 	}
 	// Attempts for records before the cursor, or records that no longer exist,
-	// can no longer affect a run. Dropping them keeps the state file small.
+	// can no longer affect a run. Dropping them keeps the state small.
 	for id := range in.attempts {
 		if in.indexLocked(id) < in.cursor {
 			delete(in.attempts, id)
@@ -127,7 +130,7 @@ func (in *Inbox) indexLocked(id string) int {
 
 func (in *Inbox) saveStateLocked() error {
 	state := inboxState{Cursor: in.cursor, Attempts: in.attempts}
-	return writeJSONAtomic(inboxStatePath(in.root), state)
+	return in.store.saveInboxState(state)
 }
 
 // Append durably appends an event. A duplicate dedupe key is not appended;
@@ -157,7 +160,7 @@ func (in *Inbox) appendLocked(e Event) (Event, bool, error) {
 		}
 		e.DedupeKey = key
 	}
-	if err := appendJSONLine(inboxPath(in.root), e); err != nil {
+	if err := in.store.appendEvent(e); err != nil {
 		return Event{}, false, err
 	}
 	in.events = append(in.events, e)

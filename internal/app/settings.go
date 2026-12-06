@@ -135,10 +135,10 @@ func (a *App) openSettings() {
 	f.barkTesting = false
 	f.barkCompletion = a.cfg.Bark == nil || a.cfg.Bark.CompletionEnabled()
 	f.picker = filePickerState{}
-	f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
+	f.mobilePort = strconv.Itoa(a.mobile.Port)
 	f.mobileErr = ""
 	f.mobilePortFocused = false
-	f.mobileRelayURL = a.mobileHost.Config.Relay.URL
+	f.mobileRelayURL = a.mobile.Relay.URL
 	f.mobileRelayErr = ""
 	f.mobileRelayFocused = false
 	f.relayResetOpen = false
@@ -296,7 +296,7 @@ func (a *App) closeSettings() {
 // live port. It reports whether nothing is left to apply.
 func (a *App) commitMobilePortDraft() bool {
 	f := &a.settingsForm
-	if strings.TrimSpace(f.mobilePort) == strconv.Itoa(a.mobileHost.Config.Port) {
+	if strings.TrimSpace(f.mobilePort) == strconv.Itoa(a.mobile.Port) {
 		return true
 	}
 	a.applyMobilePort()
@@ -306,7 +306,7 @@ func (a *App) commitMobilePortDraft() bool {
 // commitMobileRelayURLDraft applies the relay URL field on close or blur.
 func (a *App) commitMobileRelayURLDraft() bool {
 	f := &a.settingsForm
-	if strings.TrimSpace(f.mobileRelayURL) == a.mobileHost.Config.Relay.URL {
+	if strings.TrimSpace(f.mobileRelayURL) == a.mobile.Relay.URL {
 		return true
 	}
 	a.applyMobileRelayURL()
@@ -331,16 +331,7 @@ func (a *App) closeSettingsFromEscape() {
 
 // mobileRelayError is the tooltip behind a failed relay row.
 func (a *App) mobileRelayError() string {
-	if a.guiClient {
-		return a.localMobile.state.RelayError
-	}
-	if a.mobileHost.RelayErr != "" {
-		return a.mobileHost.RelayErr
-	}
-	if a.mobileHost.Relay != nil {
-		return a.mobileHost.Relay.LastError()
-	}
-	return ""
+	return a.localMobile.state.RelayError
 }
 
 // applyMobilePort parses the port field and applies it. The error stays in
@@ -348,7 +339,7 @@ func (a *App) mobileRelayError() string {
 // live port is already applied and does not restart the listener.
 func (a *App) applyMobilePort() {
 	f := &a.settingsForm
-	if strings.TrimSpace(f.mobilePort) == strconv.Itoa(a.mobileHost.Config.Port) {
+	if strings.TrimSpace(f.mobilePort) == strconv.Itoa(a.mobile.Port) {
 		f.mobileErr = ""
 		return
 	}
@@ -362,16 +353,13 @@ func (a *App) applyMobilePort() {
 		return
 	}
 	f.mobileErr = ""
-	if !a.guiClient {
-		f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
-	}
 }
 
 // applyMobileRelayURL parses the relay URL field and saves it. An invalid
 // draft stays in the form so the row can explain the refusal.
 func (a *App) applyMobileRelayURL() {
 	f := &a.settingsForm
-	if strings.TrimSpace(f.mobileRelayURL) == a.mobileHost.Config.Relay.URL {
+	if strings.TrimSpace(f.mobileRelayURL) == a.mobile.Relay.URL {
 		f.mobileRelayErr = ""
 		return
 	}
@@ -380,9 +368,6 @@ func (a *App) applyMobileRelayURL() {
 		return
 	}
 	f.mobileRelayErr = ""
-	if !a.guiClient {
-		f.mobileRelayURL = a.mobileHost.Config.Relay.URL
-	}
 }
 
 // validatePathTarget checks one settings file before it is written. The

@@ -13,6 +13,10 @@ import (
 	"jijm/internal/remote"
 )
 
+// remoteGitLoadTimeout bounds one host-side Git read for the callers that
+// still go through the older target helper.
+const remoteGitLoadTimeout = gitLoadTimeout
+
 // The GitHub tab's remote loader. A chat bound to another host has no local
 // checkout or gh: the tab discovers the host project's repositories through
 // git.repos and reads the selected one through github.snapshot. The host

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/core/bottools"
 	"jijm/internal/localstore"
 	"jijm/internal/memory"
 )
@@ -192,7 +193,7 @@ func TestBotToolsRequiresLocalBotProjectAndChat(t *testing.T) {
 		}
 	})
 	t.Run("legacy empty chat binding", func(t *testing.T) {
-		if !botToolLocalChat(core.Chat{}, "0123456789abcdef") {
+		if !bottools.LocalChat(core.Chat{}, "0123456789abcdef") {
 			t.Fatal("an empty legacy chat binding must count as local")
 		}
 	})
@@ -566,13 +567,55 @@ func TestBotToolsWatchWritesIntoBotRuntime(t *testing.T) {
 	if got := raw.(core.BotWatchResult); !got.Watching || !got.Added || got.Watched != 1 {
 		t.Fatalf("watch = %+v", got)
 	}
-	root, err := core.BotRuntimeRootFor(botToolsProjectID, botToolsProjectID)
+	root, err := core.BotRuntimeRoot(botToolsProjectID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	watches, err := core.LoadBotWatches(root)
 	if err != nil || len(watches) != 1 || watches[0].ChatID != botToolsPersonChat {
 		t.Fatalf("watches = %+v, err = %v", watches, err)
+	}
+}
+
+func TestBotToolsWatchUsesTheProjectRegistryForASecondaryBot(t *testing.T) {
+	f := newBotToolsFixture(t, nil)
+	projects := f.docs.ProjectList()
+	var project core.Project
+	for _, candidate := range projects {
+		if candidate.ID == botToolsProjectID {
+			project = candidate
+			break
+		}
+	}
+	secondary := core.Bot{ID: "d4d4d4d4", ProjectID: botToolsProjectID, Name: "Second"}
+	project.Bots = append(project.Bots, secondary)
+	if err := f.docs.UpsertProject(project); err != nil {
+		t.Fatal(err)
+	}
+	const secondaryBotChatID = "60606060"
+	if err := f.docs.CreateChatRow(core.Chat{ID: secondaryBotChatID, Title: "Second Bot",
+		ProjectID: botToolsProjectID, Role: core.ChatRoleBot, BotID: secondary.ID,
+		Mode: "auto", Created: timeNowMillis() / 1000, Updated: timeNowMillis()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.tools.Handle(context.Background(), secondaryBotChatID, botOpChatWatch,
+		json.RawMessage(`{"chat_id":"`+botToolsPersonChat+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	root, err := core.BotRuntimeRoot(botToolsProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watches, err := core.LoadBotWatches(root)
+	if err != nil || len(watches) != 1 || watches[0].ChatID != botToolsPersonChat || watches[0].BotID != secondary.ID {
+		t.Fatalf("project watches = %+v, err = %v", watches, err)
+	}
+	perBot, err := core.BotRuntimeRootFor(botToolsProjectID, secondary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if watches, err := core.LoadBotWatches(perBot); err != nil || len(watches) != 0 {
+		t.Fatalf("per-bot watches = %+v, err = %v", watches, err)
 	}
 }
 
@@ -754,5 +797,74 @@ func TestBotToolNotifyReportsSenderError(t *testing.T) {
 	})
 	if _, err := f.handle(botOpNotify, map[string]any{"body": "x"}); err == nil || !strings.Contains(err.Error(), "bark down") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestBotCronToolManagesOnlyItsOwnSchedules(t *testing.T) {
+	f := newBotToolsFixture(t, nil)
+	runtime := NewBotRuntime(BotRuntimeConfig{Docs: f.docs})
+	f.tools.cfg.CronTimers = runtime.CronTimers
+
+	set := json.RawMessage(`{"action":"save","title":"Brief","expression":"0 9 * * MON-FRI","zone":"Asia/Shanghai","instruction":"Check the project board."}`)
+	value, err := f.tools.Handle(context.Background(), botToolsBotChatID, "cron", set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		ID string `json:"id"`
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &saved); err != nil || saved.ID == "" {
+		t.Fatalf("saved rule = %s, error = %v", encoded, err)
+	}
+
+	list := json.RawMessage(`{"action":"list"}`)
+	cancel, err := json.Marshal(map[string]string{"action": "cancel", "id": saved.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.tools.Handle(context.Background(), botToolsBot2ChatID, "cron", cancel); err == nil {
+		t.Fatal("another bot could cancel the schedule")
+	}
+	if _, err := f.tools.Handle(context.Background(), botToolsWorkChatID, "cron", set); !errors.Is(err, ErrBotToolNotBotChat) {
+		t.Fatalf("work chat save error = %v, want ErrBotToolNotBotChat", err)
+	}
+	value, err = f.tools.Handle(context.Background(), botToolsBotChatID, "cron", list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(value)
+	if err != nil || !bytes.Contains(encoded, []byte(saved.ID)) {
+		t.Fatalf("owner list = %s, error = %v", encoded, err)
+	}
+	edit, err := json.Marshal(map[string]string{
+		"action": "save", "id": saved.ID, "title": "Brief",
+		"expression": "0 10 * * MON-FRI", "zone": "Asia/Shanghai",
+		"instruction": "Review today's open work.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err = f.tools.Handle(context.Background(), botToolsBotChatID, "cron", edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := value.(bottools.CronResult)
+	if updated.ID != saved.ID || updated.Expression != "0 10 * * MON-FRI" || updated.Next.Hour() != 2 {
+		t.Fatalf("updated rule = %+v", updated)
+	}
+	if _, err := f.tools.Handle(context.Background(), botToolsBotChatID, "cron", cancel); err != nil {
+		t.Fatal(err)
+	}
+	value, err = f.tools.Handle(context.Background(), botToolsBotChatID, "cron", list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(value)
+	if err != nil || bytes.Contains(encoded, []byte(saved.ID)) {
+		t.Fatalf("owner list after cancel = %s, error = %v", encoded, err)
 	}
 }

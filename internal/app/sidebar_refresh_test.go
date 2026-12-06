@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // sidebarRefreshFixture is the sidebar refresh acceptance fixture: three
@@ -107,10 +109,10 @@ func TestSidebarBotCardSurvivesAChatOnlyFilter(t *testing.T) {
 }
 
 func TestSidebarPaperStaysInsideTheSidebar(t *testing.T) {
-	if lightAppearance.Surface != ui.Hex("#F1F0EF") {
-		t.Fatalf("the app surface moved with the sidebar: %v", lightAppearance.Surface)
+	if jui.LightAppearance.Surface != ui.Hex("#F1F0EF") {
+		t.Fatalf("the app surface moved with the sidebar: %v", jui.LightAppearance.Surface)
 	}
-	if got := sidebarAppearance(lightAppearance).Background; got != ui.Hex("#F9F9F8") {
+	if got := jui.SidebarAppearance(jui.LightAppearance).Background; got != ui.Hex("#F9F9F8") {
 		t.Fatalf("the sidebar paper = %v, want #F9F9F8", got)
 	}
 }
@@ -152,8 +154,8 @@ func TestBotPageUsesTheWideColumn(t *testing.T) {
 	if !ok {
 		t.Fatalf("the bot composer is missing: %q", tt.Texts())
 	}
-	if composer.W <= chatContentWidth {
-		t.Fatalf("bot composer = %.1f wide, want more than the memo column %.1f", composer.W, chatContentWidth)
+	if composer.W <= jui.ChatContentWidth {
+		t.Fatalf("bot composer = %.1f wide, want more than the memo column %.1f", composer.W, jui.ChatContentWidth)
 	}
 }
 

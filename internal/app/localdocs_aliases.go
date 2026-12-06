@@ -5,7 +5,6 @@ import "jijm/internal/localstore"
 type (
 	localDocsService        = localstore.Service
 	localSyncStore          = localstore.LocalSyncStore
-	ChatExecItem            = localstore.ChatExecItem
 	localProjectUpsert      = localstore.LocalProjectUpsert
 	localChatUpsert         = localstore.LocalChatUpsert
 	chatSessionOp           = localstore.ChatSessionOp

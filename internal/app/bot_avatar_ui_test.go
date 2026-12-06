@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // This file pins the avatar the person actually sees: the default robot
@@ -60,15 +62,15 @@ func botAvatarStubPicker(t *testing.T, path string) {
 func TestBotAvatarDefaultFollowsTheme(t *testing.T) {
 	a, tt, _, _, _, _ := botSurfaceFixture(t)
 
-	light := a.defaultBotAvatar(lightAppearance)
-	dark := a.defaultBotAvatar(darkAppearance)
+	light := a.defaultBotAvatar(jui.LightAppearance)
+	dark := a.defaultBotAvatar(jui.DarkAppearance)
 	if light == nil || dark == nil {
 		t.Fatal("the default avatar did not decode")
 	}
 	if light == dark {
 		t.Fatal("light and dark share one default avatar")
 	}
-	if again := a.defaultBotAvatar(lightAppearance); again != light {
+	if again := a.defaultBotAvatar(jui.LightAppearance); again != light {
 		t.Fatal("the default avatar is not cached per palette")
 	}
 
@@ -81,15 +83,15 @@ func TestBotAvatarDefaultFollowsTheme(t *testing.T) {
 	if lightPx == darkPx {
 		t.Fatalf("the header avatar is identical in light %v and dark %v", lightPx, darkPx)
 	}
-	if !sidebarSameColor(lightPx, lightAppearance.Surface) {
+	if !sidebarSameColor(lightPx, jui.LightAppearance.Surface) {
 		t.Fatalf("the light header avatar face = %v, want the paper %v",
-			lightPx, lightAppearance.Surface)
+			lightPx, jui.LightAppearance.Surface)
 	}
-	if !sidebarSameColor(darkPx, darkAppearance.Surface) {
+	if !sidebarSameColor(darkPx, jui.DarkAppearance.Surface) {
 		t.Fatalf("the dark header avatar face = %v, want %v",
-			darkPx, darkAppearance.Surface)
+			darkPx, jui.DarkAppearance.Surface)
 	}
-	if sidebarSameColor(lightPx, lightAppearance.Border) {
+	if sidebarSameColor(lightPx, jui.LightAppearance.Border) {
 		t.Fatalf("the light header avatar is still the hairline %v", lightPx)
 	}
 }
@@ -143,7 +145,7 @@ func TestBotAvatarMenuPicksAndResets(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, custom := a.botAvatarSource(lightAppearance, "p1", "p1"); !custom {
+	if _, custom := a.botAvatarSource(jui.LightAppearance, "p1", "p1"); !custom {
 		t.Fatal("the picked picture is not reported as the bot's own")
 	}
 
@@ -159,7 +161,7 @@ func TestBotAvatarMenuPicksAndResets(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("reset did not remove %s: %v", path, err)
 	}
-	if _, custom := a.botAvatarSource(lightAppearance, "p1", "p1"); custom {
+	if _, custom := a.botAvatarSource(jui.LightAppearance, "p1", "p1"); custom {
 		t.Fatal("the removed picture is still reported as the bot's own")
 	}
 	if px := botHeaderPixel(t, tt); botPixelLuma(px) < 700 {
@@ -221,15 +223,15 @@ func TestBotAvatarDistinctVariantsPerBot(t *testing.T) {
 	if v1 == v2 {
 		t.Fatalf("expected distinct variants for p1 and bot-ios, both got %d", v1)
 	}
-	s1 := a.pixelBotAvatarFor(lightAppearance, "p1")
-	s2 := a.pixelBotAvatarFor(lightAppearance, "bot-ios")
+	s1 := a.pixelBotAvatarFor(jui.LightAppearance, "p1")
+	s2 := a.pixelBotAvatarFor(jui.LightAppearance, "bot-ios")
 	if s1 == nil || s2 == nil {
 		t.Fatal("pixel bot avatars did not decode")
 	}
 	if s1 == s2 {
 		t.Fatal("distinct bot IDs shared the same pixel avatar ImageSource")
 	}
-	if again := a.pixelBotAvatarFor(lightAppearance, "bot-ios"); again != s2 {
+	if again := a.pixelBotAvatarFor(jui.LightAppearance, "bot-ios"); again != s2 {
 		t.Fatal("pixel bot avatar is not cached per (variant, palette)")
 	}
 }

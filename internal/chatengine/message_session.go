@@ -26,6 +26,21 @@ func CatalogEffortChoices(models []claude.ModelInfo, model string) []string {
 }
 
 func OpenNativeSession(ctx context.Context, id ID, opts claude.Options, resume, handoff string) (*MessageSession, error) {
+	var engine Engine
+	switch id {
+	case Agy:
+		engine = AgyEngine{}
+	case Codex:
+		engine = CodexEngine{}
+	case Pi:
+		engine = PiEngine{}
+	default:
+		return nil, fmt.Errorf("unsupported chat engine %q", string(id))
+	}
+	return OpenNativeSessionEngine(ctx, id, engine, opts, resume, handoff)
+}
+
+func OpenNativeSessionEngine(ctx context.Context, id ID, engine Engine, opts claude.Options, resume, handoff string) (*MessageSession, error) {
 	open := OpenOptions{
 		Cwd:            opts.Cwd,
 		Resume:         resume,
@@ -33,20 +48,10 @@ func OpenNativeSession(ctx context.Context, id ID, opts claude.Options, resume, 
 		Instructions:   strings.TrimSpace(opts.SystemPrompt),
 		Stderr:         opts.Stderr,
 	}
-	var engine Engine
 	switch id {
-	case Agy:
+	case Agy, Codex, Pi:
 		open.Model = opts.Model
 		open.Effort = opts.Effort
-		engine = AgyEngine{}
-	case Codex:
-		open.Model = opts.Model
-		open.Effort = opts.Effort
-		engine = CodexEngine{}
-	case Pi:
-		open.Model = opts.Model
-		open.Effort = opts.Effort
-		engine = PiEngine{}
 	default:
 		return nil, fmt.Errorf("unsupported chat engine %q", string(id))
 	}
@@ -189,6 +194,22 @@ func (o *MessageSession) Interrupt(ctx context.Context) error {
 }
 
 func (o *MessageSession) SetModel(string, int) error { return nil }
+
+func (o *MessageSession) DecidePermission(requestID int, allow bool) error {
+	session, ok := o.session.(PermissionSession)
+	if !ok {
+		return ErrUnsupported
+	}
+	return session.DecidePermission(requestID, allow)
+}
+
+func (o *MessageSession) AnswerQuestion(requestID int, answers map[string]string) error {
+	session, ok := o.session.(QuestionSession)
+	if !ok {
+		return ErrUnsupported
+	}
+	return session.AnswerQuestion(requestID, answers)
+}
 
 func (o *MessageSession) RefreshModels() {
 	switch session := o.session.(type) {
@@ -461,6 +482,18 @@ func (o *MessageSession) translate(event Event) []claude.Message {
 			return nil
 		}
 		return []claude.Message{{Type: "model", Model: event.Model}}
+	case PermissionRequest:
+		payload, err := json.Marshal(map[string]any{
+			"tool_name": event.ToolName,
+			"input":     event.Data,
+			"note":      event.Note,
+		})
+		if err != nil {
+			return nil
+		}
+		return []claude.Message{{Type: "permission_request", RequestID: event.RequestID, Payload: payload}}
+	case PermissionExpired:
+		return []claude.Message{{Type: "permission_expired", RequestID: event.RequestID}}
 	case Failure:
 		return []claude.Message{{Type: "error", Scope: "engine_notice", Error: event.Error}}
 	}

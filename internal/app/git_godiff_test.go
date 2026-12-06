@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"jijm/internal/git"
+	jui "jijm/internal/ui"
 )
 
 func TestWorkbenchSeparatesGitAndGitHub(t *testing.T) {
@@ -190,9 +191,9 @@ func TestGitFiltersAndTheme(t *testing.T) {
 		t.Fatalf("filtered commits = %+v", gotCommits)
 	}
 
-	light := gitDiffTheme(appAppearance(&ui.Theme{}))
-	dark := gitDiffTheme(appAppearance(&ui.Theme{Dark: true}))
-	if light.Added != ui.Hex(jadeApple) || light.Deleted != ui.Hex(crimsonMuji) {
+	light := gitDiffTheme(jui.AppAppearance(&ui.Theme{}))
+	dark := gitDiffTheme(jui.AppAppearance(&ui.Theme{Dark: true}))
+	if light.Added != ui.Hex(jui.JadeApple) || light.Deleted != ui.Hex(jui.CrimsonMuji) {
 		t.Fatalf("light diff theme colors mismatch: %+v", light)
 	}
 	if dark.Background == light.Background {

@@ -1,0 +1,16 @@
+{
+  "c_nonce": "Y05vbmNl",
+  "client_eph_private_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "client_eph_public": "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw",
+  "device_id": "dev-1",
+  "handshake_version": 2,
+  "hello_proof_hex": "ec3e3535a8021a9692708190ea603ff89616037248f556f98d06e6a26fbe1fdd",
+  "key_c2s_hex": "a743c5302569a2e79632317c27e4c8996a777d06bae205af11fa4f6eb77940af",
+  "key_s2c_hex": "8f0dc0becd399d996f77dd240253c014b77f00f3a565c41ef23d24b5fd9d5bc5",
+  "psk_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "s_nonce": "czNub25jZQ",
+  "server_eph_private_hex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+  "server_eph_public": "WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns",
+  "shared_secret_hex": "a84dc7c3c8f058b1b2dc4cd1e9b5dc0a7987f88b6a9564cde3391fc421159e77",
+  "welcome_proof_hex": "3accd83a8204d7718dace87f717026751993e303187453da17d0340529ed6a5f"
+}

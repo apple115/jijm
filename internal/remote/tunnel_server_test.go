@@ -150,7 +150,7 @@ func TestTunnelStreamRejectsBadProof(t *testing.T) {
 	hello := map[string]any{
 		"t": "hello", "v": 1, "device_id": srv.device.ID,
 		"c_nonce": nonce,
-		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
+		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, HandshakeVersion, srv.device.ID, nonce, "eph")),
 		"tunnel":  map[string]any{"host": "127.0.0.1", "port": port},
 	}
 	raw, _ := json.Marshal(hello)
@@ -292,7 +292,7 @@ func TestInvalidTunnelProofStillCountsStrictBudget(t *testing.T) {
 		hello := map[string]any{
 			"t": "hello", "v": 1, "device_id": srv.device.ID,
 			"c_nonce": nonce,
-			"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
+			"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, HandshakeVersion, srv.device.ID, nonce, "eph")),
 			"tunnel":  map[string]any{"host": "127.0.0.1", "port": port},
 		}
 		raw, _ := json.Marshal(hello)
@@ -313,7 +313,7 @@ func TestInvalidTunnelProofStillCountsStrictBudget(t *testing.T) {
 	hello := map[string]any{
 		"t": "hello", "v": 1, "device_id": srv.device.ID,
 		"c_nonce": nonce,
-		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
+		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, HandshakeVersion, srv.device.ID, nonce, "eph")),
 	}
 	raw, _ := json.Marshal(hello)
 	_, _ = stream.Write(append(raw, '\n'))

@@ -15,14 +15,23 @@ enum JijmFrameError: Error, Equatable {
     case authenticationFailed
 }
 
+enum JijmCryptoError: Error, Equatable {
+    /// A handshake key was malformed, low-order, or produced an all-zero
+    /// shared secret.
+    case invalidHandshakeKey
+}
+
 /// Cryptographic primitives shared with the Go side of the protocol.
 ///
-/// Only standard constructions are used: HMAC-SHA256, HKDF-SHA256 and
-/// ChaChaPoly from CryptoKit. Handshake proof strings are the
-/// literal UTF-8 concatenation of their fields, matching
+/// Only standard constructions are used: HMAC-SHA256, HKDF-SHA256,
+/// ChaChaPoly and Curve25519 key agreement from CryptoKit. Handshake proof
+/// strings are the literal UTF-8 concatenation of their fields, matching
 /// `internal/remote/crypto.go`.
 enum JijmCrypto {
     static let keySize = 32
+    /// Application handshake version. The pairing link stays at version 1;
+    /// this is the hello/welcome exchange version that adds X25519.
+    static let handshakeVersion = 2
 
     // MARK: - HMAC
 
@@ -51,25 +60,98 @@ enum JijmCrypto {
         return derived.withUnsafeBytes { Data($0) }
     }
 
-    // MARK: - Handshake
+    // MARK: - X25519 handshake keys
 
-    /// HMAC-SHA256(psk, "jijm/1 hello" || v || device_id || c_nonce)
-    static func helloProof(psk: Data, version: Int, deviceID: String, cNonce: String) -> Data {
-        hmacSHA256(key: psk, parts: ["jijm/1 hello", String(version), deviceID, cNonce])
+    /// One connection's ephemeral key pair. The private half never leaves
+    /// this process, so a later PSK leak cannot decrypt recorded traffic.
+    struct EphemeralKey {
+        let privateKey: Curve25519.KeyAgreement.PrivateKey
+
+        var publicKeyText: String {
+            privateKey.publicKey.rawRepresentation.base64URLEncodedString
+        }
     }
 
-    /// HMAC-SHA256(psk, "jijm/1 welcome" || v || device_id || c_nonce || s_nonce)
+    static func newEphemeralKey() -> EphemeralKey {
+        EphemeralKey(privateKey: Curve25519.KeyAgreement.PrivateKey())
+    }
+
+    /// Decodes an unpadded base64url 32-byte X25519 public key. Anything else
+    /// is rejected before any key agreement runs.
+    static func ephemeralPublicKey(from text: String) throws -> Curve25519.KeyAgreement.PublicKey {
+        guard let raw = Data(base64URLEncoded: text), raw.count == keySize else {
+            throw JijmCryptoError.invalidHandshakeKey
+        }
+        do {
+            return try Curve25519.KeyAgreement.PublicKey(rawRepresentation: raw)
+        } catch {
+            throw JijmCryptoError.invalidHandshakeKey
+        }
+    }
+
+    /// X25519 between our ephemeral private key and the peer's wire key. A
+    /// low-order peer point makes CryptoKit fail, and an all-zero result is
+    /// rejected explicitly as the Go side does.
+    static func sharedSecret(
+        privateKey: Curve25519.KeyAgreement.PrivateKey,
+        peerText: String
+    ) throws -> Data {
+        try sharedSecret(privateKey: privateKey, peer: ephemeralPublicKey(from: peerText))
+    }
+
+    static func sharedSecret(
+        privateKey: Curve25519.KeyAgreement.PrivateKey,
+        peer: Curve25519.KeyAgreement.PublicKey
+    ) throws -> Data {
+        let secret: SharedSecret
+        do {
+            secret = try privateKey.sharedSecretFromKeyAgreement(with: peer)
+        } catch {
+            throw JijmCryptoError.invalidHandshakeKey
+        }
+        let data = secret.withUnsafeBytes { Data($0) }
+        guard data.count == keySize, data.contains(where: { $0 != 0 }) else {
+            throw JijmCryptoError.invalidHandshakeKey
+        }
+        return data
+    }
+
+    // MARK: - Handshake
+
+    /// HMAC-SHA256(psk, "jijm/2 hello" || hv || device_id || c_nonce ||
+    /// client_eph)
+    static func helloProof(
+        psk: Data,
+        version: Int,
+        deviceID: String,
+        cNonce: String,
+        clientEphemeral: String
+    ) -> Data {
+        hmacSHA256(key: psk, parts: ["jijm/2 hello", String(version), deviceID, cNonce, clientEphemeral])
+    }
+
+    /// HMAC-SHA256(psk, "jijm/2 welcome" || hv || device_id || c_nonce ||
+    /// s_nonce || client_eph || server_eph)
     static func welcomeProof(
         psk: Data,
         version: Int,
         deviceID: String,
         cNonce: String,
-        sNonce: String
+        sNonce: String,
+        clientEphemeral: String,
+        serverEphemeral: String
     ) -> Data {
-        hmacSHA256(key: psk, parts: ["jijm/1 welcome", String(version), deviceID, cNonce, sNonce])
+        hmacSHA256(
+            key: psk,
+            parts: [
+                "jijm/2 welcome", String(version), deviceID, cNonce, sNonce,
+                clientEphemeral, serverEphemeral
+            ]
+        )
     }
 
-    /// salt   = SHA-256("jijm/1 key" || v || device_id || c_nonce || s_nonce)
+    /// salt   = SHA-256("jijm/1 key" || hv || device_id || c_nonce ||
+    ///                  s_nonce || client_eph || server_eph || shared_secret)
     /// keyC2S = HKDF-SHA256(psk, salt, "jijm/1 c2s", 32)
     /// keyS2C = HKDF-SHA256(psk, salt, "jijm/1 s2c", 32)
     static func sessionKeys(
@@ -77,12 +159,19 @@ enum JijmCrypto {
         version: Int,
         deviceID: String,
         cNonce: String,
-        sNonce: String
+        sNonce: String,
+        clientEphemeral: String,
+        serverEphemeral: String,
+        sharedSecret: Data
     ) -> (c2s: Data, s2c: Data) {
         var saltInput = Data()
-        for part in ["jijm/1 key", String(version), deviceID, cNonce, sNonce] {
+        for part in [
+            "jijm/1 key", String(version), deviceID, cNonce, sNonce,
+            clientEphemeral, serverEphemeral
+        ] {
             saltInput.append(Data(part.utf8))
         }
+        saltInput.append(sharedSecret)
         let salt = Data(SHA256.hash(data: saltInput))
         let c2s = hkdfSHA256(ikm: psk, salt: salt, info: Data("jijm/1 c2s".utf8), outputByteCount: keySize)
         let s2c = hkdfSHA256(ikm: psk, salt: salt, info: Data("jijm/1 s2c".utf8), outputByteCount: keySize)

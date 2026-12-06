@@ -405,3 +405,15 @@ func TestToolGroupRenderSmoke(t *testing.T) {
 		t.Fatalf("chat rows missing: %q", tt.Texts())
 	}
 }
+
+func TestTouchItemsAdvancesTheRevision(t *testing.T) {
+	c := &chatState{}
+	c.touchItems()
+	if c.itemsRev != 1 {
+		t.Fatalf("itemsRev = %d, want 1", c.itemsRev)
+	}
+	c.touchItems()
+	if c.itemsRev != 2 {
+		t.Fatalf("itemsRev = %d, want 2", c.itemsRev)
+	}
+}

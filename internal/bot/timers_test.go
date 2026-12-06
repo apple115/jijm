@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -187,5 +188,106 @@ func TestTimerSurvivesRestartWhenNotDue(t *testing.T) {
 	due := reopened.Due(clock.Now())
 	if len(due) != 1 || !slices.Equal([]string{due[0].ID}, []string{timer.ID}) {
 		t.Fatalf("due after clock advance = %+v", due)
+	}
+}
+
+func TestCronTimerPersistsAndSkipsMissedOccurrences(t *testing.T) {
+	root := t.TempDir()
+	clock := newFakeClock(time.Date(2026, 12, 3, 0, 59, 30, 0, time.UTC))
+	runner := &recordingRunner{}
+	engine, err := Open(root, runner, WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	timer, err := engine.Timers().SaveCron("", "bot-chat", CronSchedule{
+		Title: "Daily brief", Expression: "0 9 * * *", Zone: "Asia/Shanghai", Instruction: "Read the board.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)
+	if !timer.FireAt.Equal(first) {
+		t.Fatalf("first time = %v, want %v", timer.FireAt, first)
+	}
+	clock.Advance(30 * time.Second)
+	if _, err := engine.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.reqs) != 1 {
+		t.Fatalf("runs = %d, want 1", len(runner.reqs))
+	}
+	events := runner.reqs[0].Events()
+	if len(events) != 1 || events[0].Type != "timer.cron" || events[0].ChatID != "bot-chat" {
+		t.Fatalf("events = %+v", events)
+	}
+
+	clock.Advance(2*24*time.Hour + 10*time.Minute)
+	engine, err = Open(root, runner, WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.reqs) != 1 {
+		t.Fatalf("missed times created %d extra runs", len(runner.reqs)-1)
+	}
+	wantNext := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	timers := engine.Timers().All()
+	if len(timers) != 1 || timers[0].ID != timer.ID || !timers[0].FireAt.Equal(wantNext) {
+		t.Fatalf("timers after restart = %+v, want next %v", timers, wantNext)
+	}
+}
+
+func TestCronTimerDoesNotRepeatAfterInboxWriteAndRestart(t *testing.T) {
+	root := t.TempDir()
+	clock := newFakeClock(time.Date(2026, 12, 3, 8, 59, 0, 0, time.UTC))
+	runner := &recordingRunner{}
+	engine, err := Open(root, runner, WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := engine.Timers().SaveCron("", "bot-chat", CronSchedule{
+		Title: "Daily brief", Expression: "0 9 * * *", Zone: "UTC", Instruction: "Read the board.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timerFile := timersPath(root)
+	before, err := os.ReadFile(timerFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Minute)
+	if _, err := engine.Timers().FireDue(clock.Now(), engine.Inbox()); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash after the inbox write and before the timer file update.
+	if err := os.WriteFile(timerFile, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	engine, err = Open(root, runner, WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.reqs) != 1 || len(runner.reqs[0].Events()) != 1 {
+		t.Fatalf("runs after restart = %+v, want one event", runner.reqs)
+	}
+	event := runner.reqs[0].Events()[0]
+	var payload CronEvent
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.TimerID != rule.ID || payload.Instruction != "Read the board." || !payload.ScheduledAt.Equal(rule.FireAt) {
+		t.Fatalf("event payload = %+v", payload)
+	}
+	if _, err := engine.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.reqs) != 1 {
+		t.Fatalf("repeated runs = %d", len(runner.reqs))
 	}
 }

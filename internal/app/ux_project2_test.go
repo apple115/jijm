@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
+	jui "jijm/internal/ui"
 )
 
 // uxProject2Dialog is the project page with hc present but disconnected:
@@ -317,7 +318,7 @@ func contrastRatio(a, b ui.Color) float64 {
 }
 
 func TestUxProject2SettingsActionContrast(t *testing.T) {
-	for name, theme := range map[string]*ui.Theme{"light": lightAppearance, "dark": darkAppearance} {
+	for name, theme := range map[string]*ui.Theme{"light": jui.LightAppearance, "dark": jui.DarkAppearance} {
 		idle := settingsActionInk(theme, false)
 		muted := theme.TextMuted
 		if got, want := contrastRatio(idle, theme.Background), contrastRatio(muted, theme.Background); got <= want {

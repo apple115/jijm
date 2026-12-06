@@ -1,10 +1,9 @@
 package mobilehost
 
 import (
-	"encoding/json"
 	"testing"
 
-	"jijm/internal/claude"
+	"jijm/internal/engine"
 )
 
 func TestChatRuntimeCompactionSummaryPersistsAsAssistantRow(t *testing.T) {
@@ -26,16 +25,7 @@ func TestChatRuntimeCompactionSummaryPersistsAsAssistantRow(t *testing.T) {
 	})
 
 	const summary = "This session is being continued from a previous conversation that ran out of context.\n\nSummary:\n1. Primary Request and Intent"
-	frame, err := json.Marshal(map[string]any{
-		"type":             "user",
-		"uuid":             "compact-1",
-		"isCompactSummary": true,
-		"message":          map[string]any{"role": "user", "content": summary},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	(*fakes)[0].events <- claude.Message{Type: "event", Event: frame}
+	(*fakes)[0].events <- engine.Event{Kind: engine.TextFinal, ReplyID: "compact:compact-1", Text: summary}
 	waitRuntime(t, loop, "compaction summary row", func() bool {
 		return hasAssistant(stateItems(t, r, meta.ID), summary)
 	})

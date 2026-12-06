@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/remote"
 )
 
 func TestSettingsFrameNavSwitchesOneSectionAtATime(t *testing.T) {
@@ -89,7 +91,14 @@ func TestSettingsFrameConnectionsShowsMobileAndHosts(t *testing.T) {
 func TestSettingsFrameBackCommitsMobileDraft(t *testing.T) {
 	settingsFile(t)
 	a := New("")
-	a.mobileHost.Config.Port = 47123
+	a.localMobile.answer = func(req remote.LocalMobileRequest) (remote.LocalMobileResult, error) {
+		state := remote.LocalMobileState{Enabled: true, Port: 47123}
+		if req.Action == "port" {
+			state.Port = req.Port
+		}
+		return remote.LocalMobileResult{State: state}, nil
+	}
+	a.mobile.Port = 47123
 	a.post = func(func()) {}
 	a.openSettings()
 	tt := ui.NewTester(a.View, 1200, 800)
@@ -101,15 +110,15 @@ func TestSettingsFrameBackCommitsMobileDraft(t *testing.T) {
 	tt.Command("selectAll")
 	tt.Type("47124")
 	tt.Frame()
-	if a.mobileHost.Config.Port != 47123 {
-		t.Fatalf("typing applied before commit: %d", a.mobileHost.Config.Port)
+	if a.mobile.Port != 47123 {
+		t.Fatalf("typing applied before commit: %d", a.mobile.Port)
 	}
 	if err := tt.Click("close settings"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.settingsOpen || a.mobileHost.Config.Port != 47124 {
-		t.Fatalf("Back open=%v port=%d", a.settingsOpen, a.mobileHost.Config.Port)
+	if a.settingsOpen || a.mobile.Port != 47124 {
+		t.Fatalf("Back open=%v port=%d", a.settingsOpen, a.mobile.Port)
 	}
 }
 

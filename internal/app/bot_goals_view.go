@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/memory"
+	jui "jijm/internal/ui"
 )
 
 // botSurfaceState is the bot page's transient state. The board reads live
@@ -103,7 +104,7 @@ func (a *App) loadBotGoals(projectID, botID string) {
 // botGoalsView is the Goals dialog. It is reachable from the board's one
 // control and has no other entry, so the bot's surface stays one place.
 func (a *App) botGoalsView(c *ui.Context) {
-	managementDialog(c, &a.botSurface.goalsOpen, "goals dialog",
+	jui.ManagementDialog(c, &a.botSurface.goalsOpen, "goals dialog",
 		func(width, height float32, panel ui.Element) {
 			if !a.botSurface.goalsOpen {
 				return
@@ -116,19 +117,19 @@ func (a *App) botGoalsView(c *ui.Context) {
 				name = projectID
 			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Icon(c, iconMemory).FontSize(17).TextColor(t.TextMuted).Label("goals")
+				ui.Icon(c, jui.IconMemory).FontSize(17).TextColor(t.TextMuted).Label("goals")
 				ui.Text(c, "目标").FontSize(textSize(textInterface, 1)).FontWeight(600).
 					TextColor(t.Text).SingleLine().Shrink(0)
 				ui.Text(c, name).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 					SingleLine().MinWidth(0).Grow(1).Tooltip(name)
-				iconButton(c, iconRefresh, "refresh goals", "重新读取目标", false, func() {
+				jui.IconButton(c, jui.IconRefresh, "refresh goals", "重新读取目标", false, func() {
 					a.loadBotGoals(projectID, a.botSurface.goalsBotID)
 				})
-				iconButton(c, iconEsc, "close goals", "关闭", false, func() {
+				jui.IconButton(c, jui.IconEsc, "close goals", "关闭", false, func() {
 					a.botSurface.goalsOpen = false
 				})
 			})
-			dialogRule(c)
+			jui.DialogRule(c)
 
 			switch {
 			case a.botSurface.goalsErr != "":
@@ -146,7 +147,7 @@ func (a *App) botGoalsView(c *ui.Context) {
 				})
 			case len(a.botSurface.goals) == 0:
 				ui.Column(c).FillWidth().Height(120).Center().Gap(6).Children(func() {
-					ui.Icon(c, iconMemory).FontSize(20).TextColor(t.TextMuted).
+					ui.Icon(c, jui.IconMemory).FontSize(20).TextColor(t.TextMuted).
 						Label("no goals")
 					ui.Text(c, "还没有目标").FontSize(textSize(textInterface, 0)).
 						TextColor(t.TextMuted)
@@ -174,7 +175,7 @@ func (a *App) botGoalCard(c *ui.Context, goal memory.Goal) {
 	now := time.Now()
 	done, total := goalPlanCounts(goal.Plan)
 	ui.Column(c).FillWidth().Gap(5).Padding(8, 10).Radius(8).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
+		Background(jui.RaisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, goal.Title).Label("goal title " + goal.ID + " " + goal.Title).
 				FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
@@ -195,7 +196,7 @@ func (a *App) botGoalCard(c *ui.Context, goal memory.Goal) {
 		for _, step := range goal.Plan {
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 				if step.Done {
-					ui.Icon(c, iconCheck).FontSize(10).TextColor(t.TextMuted).
+					ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(t.TextMuted).
 						Label("goal step done " + goal.ID)
 				} else {
 					ui.Box(c).Width(10).Height(10).Shrink(0).Radius(2).
@@ -258,7 +259,7 @@ func (a *App) botGoalChatChip(c *ui.Context, goalID, chatID string) {
 	}
 	b := ui.ButtonBase(c).Padding(2, 6).Radius(5).Label("goal chat " + goalID + " " + chatID).
 		Tooltip(tip).Children(func() {
-		ui.Icon(c, iconChat).FontSize(10).TextColor(t.TextMuted)
+		ui.Icon(c, jui.IconChat).FontSize(10).TextColor(t.TextMuted)
 		ui.Text(c, title).FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
 			SingleLine().MaxWidth(180)
 	})
@@ -286,7 +287,7 @@ func (a *App) botGoalRunChip(c *ui.Context, goalID, runID string) {
 	}
 	b := ui.ButtonBase(c).Padding(2, 6).Radius(5).Label("goal run " + goalID + " " + runID).
 		Tooltip(tip).Children(func() {
-		ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
+		ui.Icon(c, jui.IconTerminal).FontSize(10).TextColor(t.TextMuted)
 		ui.Text(c, title).FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
 			SingleLine().MaxWidth(180)
 	})

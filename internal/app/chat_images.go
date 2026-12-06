@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 const (
@@ -351,14 +353,14 @@ func fitChatImage(src ui.ImageSource, maxW, maxH float32) (float32, float32) {
 // reading them from the machine the reply ran on. A path that does not
 // resolve leaves nothing behind; a row whose workspace is unknown keeps a
 // glyph instead of guessing a machine.
-func (a *App) assistantImages(c *ui.Context, item ChatItem, origin chatFileOrigin) {
+func (a *App) assistantImages(c *ui.Context, item ChatItem, origin chatFileOrigin, radius float32) {
 	t := c.Theme()
 	for index, dest := range a.partsForItem(item).imageDests() {
 		var src ui.ImageSource
 		var path string
 		switch {
 		case origin.Err != "":
-			ui.Icon(c, iconImage).FontSize(20).TextColor(t.TextMuted).
+			ui.Icon(c, jui.IconImage).FontSize(20).TextColor(t.TextMuted).
 				Label("image " + dest).Tooltip(dest)
 			continue
 		case isRemoteFilesTarget(origin.Target):
@@ -373,7 +375,7 @@ func (a *App) assistantImages(c *ui.Context, item ChatItem, origin chatFileOrigi
 		}
 		w, h := fitChatImage(src, assistantImageMaxW, assistantImageMaxH)
 		a.previewableImage(c, src, "image preview "+path, func() {
-			ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(6).
+			ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(radius).
 				Label("image " + path).Tooltip(path)
 		})
 	}
@@ -434,7 +436,6 @@ func (a *App) loadRemoteChatImage(key, path string, fetch func(context.Context) 
 // silent when the path does not exist or does not decode.
 func (a *App) toolImage(c *ui.Context, item ChatItem) {
 	origin := a.messageFileOrigin(item)
-	a.chatFileRows(c, origin, completedChatFiles(item))
 	if origin.Err != "" || origin.Target.On != "" {
 		return
 	}

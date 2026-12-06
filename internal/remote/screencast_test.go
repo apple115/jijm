@@ -121,12 +121,57 @@ func TestScreenCastLocalPaths(t *testing.T) {
 			t.Errorf("local address rejected: %s", address)
 		}
 		connection.relayed = true
-		if connection.allowsScreenCast() {
-			t.Errorf("relay admitted: %s", address)
+		if !connection.allowsScreenCast() {
+			t.Errorf("authenticated relay rejected: %s", address)
 		}
 	}
 	if connection := (&conn{remoteAddr: "203.0.113.1"}); connection.allowsScreenCast() {
 		t.Error("public address admitted")
+	}
+}
+
+func TestScreenCastCapabilityExplainsUnavailableConnection(t *testing.T) {
+	backend := testScreenCast{actions: make(chan screencast.Input), stopped: make(chan struct{})}
+	tests := []struct {
+		name       string
+		connection *conn
+		available  bool
+		reason     string
+		control    bool
+	}{
+		{
+			name:       "direct and ready",
+			connection: &conn{srv: &Server{backend: backend}, remoteAddr: "192.168.1.20"},
+			available:  true,
+			control:    true,
+		},
+		{
+			name:       "authenticated relay is ready",
+			connection: &conn{srv: &Server{backend: backend}, remoteAddr: "192.168.1.20", relayed: true},
+			available:  true,
+			control:    true,
+		},
+		{
+			name:       "unsupported backend is omitted",
+			connection: &conn{srv: &Server{}, remoteAddr: "192.168.1.20"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := screenCastCapabilityFor(test.connection)
+			if test.name == "unsupported backend is omitted" {
+				if got != nil {
+					t.Fatalf("capability = %+v, want nil", got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatal("capability is missing")
+			}
+			if got.Available != test.available || got.Reason != test.reason || got.CanControl != test.control {
+				t.Fatalf("capability = %+v", got)
+			}
+		})
 	}
 }
 

@@ -10,8 +10,8 @@ settings:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "0.1.85"
-    CURRENT_PROJECT_VERSION: "89"
+    MARKETING_VERSION: "0.1.89"
+    CURRENT_PROJECT_VERSION: "93"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
@@ -74,6 +74,8 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsInWebContent: true
           NSAllowsLocalNetworking: true
+        UIBackgroundModes:
+          - audio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.jijm.mobile
@@ -95,8 +97,7 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: JijmMobileTests
-      - path: ../internal/doc/testdata/conformance
-        type: folder
+      - path: ../internal/remote/testdata/handshake_v2_vectors.json
         buildPhase: resources
     dependencies:
       - target: JijmMobile

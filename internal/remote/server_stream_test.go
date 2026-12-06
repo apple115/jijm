@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"crypto/hmac"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -45,38 +44,12 @@ func dialStream(t *testing.T, srv *Server, device Device, nonce string) (*stream
 		_ = serverSide.Close()
 		close(closed)
 	})
-	client := &streamTestClient{t: t, stream: clientSide}
 	t.Cleanup(func() { _ = clientSide.Close() })
-	client.writeLine(map[string]any{
-		"t": "hello", "v": 1, "device_id": device.ID, "device_name": device.Name,
-		"c_nonce": nonce,
-		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(device.PSK, 1, device.ID, nonce)),
-	})
-	line, err := client.readLine()
+	codec, err := testV2Handshake(clientSide, device.PSK, device.ID, device.Name, nonce)
 	if err != nil {
-		t.Fatalf("read welcome: %v", err)
+		t.Fatalf("handshake: %v", err)
 	}
-	var welcome struct {
-		T      string `json:"t"`
-		V      int    `json:"v"`
-		SNonce string `json:"s_nonce"`
-		Proof  string `json:"proof"`
-	}
-	if err := json.Unmarshal(line, &welcome); err != nil {
-		t.Fatalf("decode welcome %q: %v", line, err)
-	}
-	if welcome.T != "welcome" || welcome.V != 1 {
-		t.Fatalf("welcome = %+v", welcome)
-	}
-	proof, err := base64.RawURLEncoding.DecodeString(welcome.Proof)
-	if err != nil {
-		t.Fatalf("decode welcome proof: %v", err)
-	}
-	if want := WelcomeProof(device.PSK, 1, device.ID, nonce, welcome.SNonce); !hmac.Equal(proof, want) {
-		t.Fatalf("welcome proof does not verify")
-	}
-	c2s, s2c := SessionKeys(device.PSK, 1, device.ID, nonce, welcome.SNonce)
-	client.codec = NewFrameCodec(c2s, s2c)
+	client := &streamTestClient{t: t, stream: clientSide, codec: codec}
 	return client, closed
 }
 
@@ -242,10 +215,16 @@ func TestServeStreamRejectsRepeatedHello(t *testing.T) {
 	go srv.ServeStream(serverSide, "203.0.113.7", func() { _ = serverSide.Close() })
 	t.Cleanup(func() { _ = clientSide.Close() })
 	replay := &streamTestClient{t: t, stream: clientSide}
+	replayKey, err := NewEphemeralKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayEph := EphemeralPublicText(replayKey)
 	replay.writeLine(map[string]any{
-		"t": "hello", "v": 1, "device_id": device.ID, "device_name": device.Name,
-		"c_nonce": nonce,
-		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(device.PSK, 1, device.ID, nonce)),
+		"t": "hello", "v": ProtocolVersion, "hv": HandshakeVersion,
+		"device_id": device.ID, "device_name": device.Name,
+		"c_nonce": nonce, "eph": replayEph,
+		"proof": base64.RawURLEncoding.EncodeToString(HelloProof(device.PSK, HandshakeVersion, device.ID, nonce, replayEph)),
 	})
 	if line, err := replay.readLine(); err == nil {
 		t.Fatalf("replayed hello was welcomed: %q", line)

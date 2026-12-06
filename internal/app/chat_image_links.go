@@ -6,6 +6,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
+
+	jui "jijm/internal/ui"
 )
 
 // chatMarkdown preserves Markdown's default links while routing file images
@@ -30,7 +32,7 @@ func (a *App) chatMarkdownForChatItem(c *ui.Context, item ChatItem, origin chatF
 }
 
 func (a *App) chatMarkdownForAssistantItem(c *ui.Context, item ChatItem, origin chatFileOrigin) {
-	a.chatMarkdownForChatItemCapped(c, item, origin, chatContentWidth)
+	a.chatMarkdownForChatItemCapped(c, item, origin, jui.ChatContentWidth)
 }
 
 func (a *App) chatMarkdownForChatItemCapped(c *ui.Context, item ChatItem, origin chatFileOrigin, proseMaxWidth float32) {

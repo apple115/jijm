@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/model"
+	jui "jijm/internal/ui"
 )
 
 func (a *App) chooseComposerPermission(chat *chatState, value string) {
@@ -26,11 +27,11 @@ func (a *App) composerPermissionView(c *ui.Context, chat *chatState, box ui.Elem
 	chip := ui.ButtonBase(c.Key("permission chip")).KeepFocus().Label("chat permission").
 		Tooltip(tip).Padding(0).Radius(0).Gap(3)
 	chip.Children(func() {
-		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(inkTertiaryColor(t)).SingleLine()
+		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(jui.InkTertiaryColor(t)).SingleLine()
 		if chat.modePending {
 			a.spinner(c, "permission pending", t.TextMuted)
 		} else if chat.modeError != "" {
-			ui.Icon(c, iconAlert).FontSize(9).TextColor(t.Danger)
+			ui.Icon(c, jui.IconAlert).FontSize(9).TextColor(t.Danger)
 		}
 	})
 	if chip.Clicked() {
@@ -72,7 +73,7 @@ func (a *App) composerPermissionView(c *ui.Context, chat *chatState, box ui.Elem
 							TextColor(t.TextMuted).FillWidth()
 					})
 					if value == current {
-						ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent).Label("permission current")
+						ui.Icon(c, jui.IconCheck).FontSize(11).TextColor(t.Accent).Label("permission current")
 					}
 				})
 				if i == s.permissionCursor && s.permissionReveal {
@@ -116,10 +117,10 @@ func (a *App) permissionMessage(c *ui.Context, item ChatItem) {
 		}
 	}
 	ui.Row(c).Children(func() {
-		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Padding(10, 12).Radius(10).
+		ui.Column(c).Grow(1).MaxWidth(jui.ChatContentWidth).Padding(10, 12).Radius(10).
 			Background(t.Surface).BorderWidth(0.5).BorderColor(border).Gap(6).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconLock).FontSize(12).TextColor(t.Warning)
+				ui.Icon(c, jui.IconLock).FontSize(12).TextColor(t.Warning)
 				ui.Text(c, requester+" 请求权限").FontSize(textSize(textInterface, 0)).TextColor(t.Text).Grow(1).SingleLine()
 				ui.Text(c, permissionStateName(state)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 			})

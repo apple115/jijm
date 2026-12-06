@@ -5,9 +5,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The UI speaks in icons and layout, not sentences: every clickable glyph
-// has a Label for assistive technology and a Tooltip for the pointer.
-
 func icon(svg string) *ui.SVG { return ui.MustParseSVG([]byte(svg)) }
 
 func menuIcon(s *ui.SVG) ui.MenuIcon {

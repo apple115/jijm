@@ -232,21 +232,32 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         lock.unlock()
 
         guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
-              let cNonce = object["c_nonce"] as? String else {
+              let cNonce = object["c_nonce"] as? String,
+              let clientEphemeral = object["eph"] as? String else {
             return
         }
+        let serverKey = JijmCrypto.newEphemeralKey()
+        let serverEphemeral = serverKey.publicKeyText
+        guard let sharedSecret = try? JijmCrypto.sharedSecret(
+            privateKey: serverKey.privateKey,
+            peerText: clientEphemeral
+        ) else { return }
         let sNonce = Data(repeating: 0x42, count: 32).base64URLEncodedString
         let proof = JijmCrypto.welcomeProof(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
             cNonce: cNonce,
-            sNonce: sNonce
+            sNonce: sNonce,
+            clientEphemeral: clientEphemeral,
+            serverEphemeral: serverEphemeral
         )
         let welcome: [String: Any] = [
             "t": "welcome",
             "v": JijmPairing.protocolVersion,
+            "hv": JijmCrypto.handshakeVersion,
             "s_nonce": sNonce,
+            "eph": serverEphemeral,
             "proof": proof.base64URLEncodedString
         ]
         guard var data = try? JSONSerialization.data(withJSONObject: welcome) else { return }
@@ -255,10 +266,13 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
 
         let keys = JijmCrypto.sessionKeys(
             psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
+            version: JijmCrypto.handshakeVersion,
             deviceID: pairing.deviceID,
             cNonce: cNonce,
-            sNonce: sNonce
+            sNonce: sNonce,
+            clientEphemeral: clientEphemeral,
+            serverEphemeral: serverEphemeral,
+            sharedSecret: sharedSecret
         )
         let codec = JijmFrameCodec(c2s: keys.c2s, s2c: keys.s2c)
         lock.lock()
@@ -1958,6 +1972,25 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testAckChatRequestCarriesVersion() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        try await client.ackChat("chat-a", version: 7)
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let captured = transport.capturedRequests.first { $0.method == "chat.ack" }
+        let request = try XCTUnwrap(captured)
+        XCTAssertEqual(request.params?["chat_id"] as? String, "chat-a")
+        XCTAssertEqual(request.params?["version"] as? Int, 7)
+        let versions = await client.chatVersions
+        XCTAssertEqual(versions["chat-a"], 7)
+        await client.disconnect()
+    }
+
     func testInterruptChatWhileNotReadyThrowsNotConnected() async {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)
@@ -2974,132 +3007,6 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
-    // MARK: - Document sync paging
-
-    /// A large logical reply travels as several `sync` results with
-    /// `more: true`; the client follows the empty-message continuations and
-    /// returns one array whose payloads are byte-identical to the host's.
-    func testSyncReassemblesRepliesDeliveredInPages() async throws {
-        let pairing = makePairing()
-        let counter = TransportCounter(pairing: pairing, gated: false)
-        let client = makeClient(pairing: pairing, counter: counter)
-        await client.connect()
-        let startedTransport = await counter.firstTransport()
-        let transport = try XCTUnwrap(startedTransport)
-
-        let letters = ["A", "B", "C"]
-        let payloads = (0..<3).map { index in
-            String(repeating: letters[index], count: 1_046_000)
-        }
-        let pages: [[[String: Any]]] = payloads.map {
-            [["type": SyncMessageType.snapshot, "payload": ["text": $0]]]
-        }
-        let pageIndex = LockedPageIndex()
-        transport.setResponder(for: "sync") { _ in
-            let index = pageIndex.next()
-            guard index < pages.count else { return nil }
-            return .result([
-                "messages": pages[index],
-                "more": index < pages.count - 1,
-            ])
-        }
-
-        let reply = try await client.sync(messages: [
-            try SyncMessage.make(
-                SyncMessageType.hello,
-                SyncHello(schema: 1, workspaceId: "w", deviceId: "d", docs: [:])
-            )
-        ])
-
-        XCTAssertEqual(reply.count, 3)
-        XCTAssertEqual(
-            reply.map(\.payload),
-            payloads.map { .object(["text": .string($0)]) },
-            "each page's payload must survive the round trip byte-identically"
-        )
-        XCTAssertEqual(pageIndex.value, 3, "more:true was followed twice")
-
-        let requests = transport.capturedRequests.filter { $0.method == "sync" }
-        XCTAssertEqual(requests.count, 3)
-        for request in requests.dropFirst() {
-            let sent = try XCTUnwrap(
-                request.params?["messages"] as? [[String: Any]]
-            )
-            XCTAssertTrue(
-                sent.isEmpty,
-                "a reply-page continuation carries no messages"
-            )
-        }
-        await client.disconnect()
-    }
-
-    /// The whole batch cannot ride one request: each message over the page
-    /// budget travels in its own request, in order and never split.
-    func testSyncSplitsLargeOutboundBatchesIntoRequests() async throws {
-        let pairing = makePairing()
-        let counter = TransportCounter(pairing: pairing, gated: false)
-        let client = makeClient(pairing: pairing, counter: counter)
-        await client.connect()
-        let startedTransport = await counter.firstTransport()
-        let transport = try XCTUnwrap(startedTransport)
-        transport.setResponder(for: "sync") { _ in
-            .result(["messages": [], "more": false])
-        }
-
-        let body = String(repeating: "x", count: 600 * 1024)
-        let messages = (0..<4).map { _ in
-            SyncMessage(type: SyncMessageType.push, payload: .object([
-                "doc": .string("chat-c"),
-                "padding": .string(body),
-            ]))
-        }
-        let reply = try await client.sync(messages: messages)
-
-        XCTAssertTrue(reply.isEmpty)
-        let requests = transport.capturedRequests.filter { $0.method == "sync" }
-        XCTAssertEqual(
-            requests.count, 4,
-            "a batch over the request budget must be split"
-        )
-        for request in requests {
-            let sent = try XCTUnwrap(
-                request.params?["messages"] as? [[String: Any]]
-            )
-            XCTAssertEqual(sent.count, 1, "an oversized message travels alone")
-            XCTAssertEqual(sent[0]["type"] as? String, SyncMessageType.push)
-        }
-        await client.disconnect()
-    }
-
-    /// A small hello keeps its one logical reply: one request, one plan.
-    func testSyncSmallBatchStaysOneRequest() async throws {
-        let pairing = makePairing()
-        let counter = TransportCounter(pairing: pairing, gated: false)
-        let client = makeClient(pairing: pairing, counter: counter)
-        await client.connect()
-        let startedTransport = await counter.firstTransport()
-        let transport = try XCTUnwrap(startedTransport)
-        transport.setResponder(for: "sync") { _ in
-            .result(["messages": [
-                ["type": SyncMessageType.plan, "payload": ["docs": []]],
-            ]])
-        }
-
-        let reply = try await client.sync(messages: [
-            try SyncMessage.make(
-                SyncMessageType.hello,
-                SyncHello(schema: 1, workspaceId: "w", deviceId: "d", docs: [:])
-            )
-        ])
-
-        XCTAssertEqual(reply.map(\.type), [SyncMessageType.plan])
-        let requests = transport.capturedRequests.filter { $0.method == "sync" }
-        XCTAssertEqual(requests.count, 1)
-        let sent = try XCTUnwrap(requests[0].params?["messages"] as? [[String: Any]])
-        XCTAssertEqual(sent.count, 1)
-        await client.disconnect()
-    }
-
     // MARK: - Project bot
 
     /// The rename crosses the wire as `bot.rename` with the bot chat id and the
@@ -3219,26 +3126,6 @@ private final class NoRenameClient: JijmClientProtocol, @unchecked Sendable {
     func computerType(text: String, enter: Bool) async throws {}
     func computerKeys(_ keys: [String]) async throws {}
     func ping() async throws -> Int { 0 }
-}
-
-/// Advances once per scripted sync reply page.
-private final class LockedPageIndex: @unchecked Sendable {
-    private let lock = NSLock()
-    private var index = 0
-
-    var value: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return index
-    }
-
-    func next() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        let current = index
-        index += 1
-        return current
-    }
 }
 
 private final class BlobWantedCapture: @unchecked Sendable {

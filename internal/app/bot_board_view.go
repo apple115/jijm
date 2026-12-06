@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The project bot's native surfaces: the board pane on the left of its own
@@ -219,7 +221,7 @@ func (a *App) botMemoryHeaderContent(c *ui.Context, chat *chatState, projectName
 		FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
 	a.botMemoryTabControl(c)
 	ui.Spacer(c)
-	iconButton(c, iconRefresh, "refresh memory", "重新读取记忆", false, func() {
+	jui.IconButton(c, jui.IconRefresh, "refresh memory", "重新读取记忆", false, func() {
 		a.loadBotMemory(a.botSurface.memoryProjectID, a.botSurface.memoryBotID)
 	})
 }
@@ -235,7 +237,7 @@ func botBoardDotColor(t *ui.Theme, groupKey string) ui.Color {
 	case BoardGroupAnomaly:
 		return t.Danger
 	}
-	return inkTertiaryColor(t)
+	return jui.InkTertiaryColor(t)
 }
 
 // botEntryName is the name the sidebar shows for one bot: the stored record's
@@ -361,7 +363,7 @@ func (a *App) sidebarBotEntriesForProject(projectID string) []sidebarBotEntry {
 // faint when the project's host cannot be reached at all.
 func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState) (string, ui.Color) {
 	if a.sidebarBotHostOffline(project) {
-		return "离线", inkTertiaryColor(t)
+		return "离线", jui.InkTertiaryColor(t)
 	}
 	if chat != nil {
 		activity, _ := a.chatActivityFor(chat)

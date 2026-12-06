@@ -16,58 +16,6 @@ import (
 	"jijm/internal/memory"
 )
 
-// fakeBotSession is one scripted sidecar session. Frames are queued before the
-// run starts and consumed by the runtime's frame loop; the BotResult entries
-// record every tool answer the runtime wrote back.
-type fakeBotSession struct {
-	events  chan claude.Message
-	results chan botFrameAnswer
-	turns   chan string
-	turnErr error
-}
-
-type botFrameAnswer struct {
-	requestID int
-	ok        bool
-	payload   json.RawMessage
-	errText   string
-}
-
-func newFakeBotSession(frames ...claude.Message) *fakeBotSession {
-	events := make(chan claude.Message, len(frames)+4)
-	for _, frame := range frames {
-		events <- frame
-	}
-	s := &fakeBotSession{
-		events:  events,
-		results: make(chan botFrameAnswer, 8),
-		turns:   make(chan string, 8),
-	}
-	return s
-}
-
-func (*fakeBotSession) Interrupt(context.Context) error { return nil }
-func (*fakeBotSession) SetModel(string, int) error      { return nil }
-func (*fakeBotSession) Close() error                    { return nil }
-func (s *fakeBotSession) Events() <-chan claude.Message { return s.events }
-func (s *fakeBotSession) Turn(_ context.Context, text string, _ ...claude.Image) error {
-	s.turns <- text
-	return s.turnErr
-}
-
-func (s *fakeBotSession) BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
-	s.results <- botFrameAnswer{requestID: requestID, ok: ok,
-		payload: append(json.RawMessage(nil), payload...), errText: errText}
-	return nil
-}
-
-// botAssistantFrame builds the SDK assistant event the sidecar forwards.
-func botAssistantFrame(text string) claude.Message {
-	return claude.Message{Type: "event", Event: json.RawMessage(
-		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":` +
-			string(mustJSON(text)) + `}]}}`)}
-}
-
 func mustJSON(v any) json.RawMessage {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -233,12 +181,7 @@ func TestBotPromptAssemblyHasThreePartsAndCappedMemoryCore(t *testing.T) {
 	}
 }
 
-// botTestEvent is one event used by the runtime tests.
-func botTestEvent() bot.Event {
-	return bot.Event{Type: "chat_state", ChatID: "cccc0001", State: "done"}
-}
-
-// botTestSnapshot is the plain-data capture the runtime tests run against.
+// botTestSnapshot is the plain-data capture the prompt tests run against.
 func botTestSnapshot(t *testing.T) BotRunSnapshot {
 	t.Helper()
 	return BotRunSnapshot{
@@ -251,235 +194,6 @@ func botTestSnapshot(t *testing.T) BotRunSnapshot {
 		Cwd:            t.TempDir(),
 		PermissionMode: "dontAsk",
 		Now:            time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC),
-	}
-}
-
-// TestBotRuntimeSuccessfulRunAdvancesCursor checks one successful run end to
-// end: the batch reaches the bot chat's own turn driver, the cursor advances
-// and the session is recorded. The turn's rows are on the chat document, which
-// is what history_search reads, so the run has no separate index step.
-func TestBotRuntimeSuccessfulRunAdvancesCursor(t *testing.T) {
-	root := t.TempDir()
-	gotText := make(chan string, 1)
-	sessionSaved := make(chan string, 1)
-
-	rt, err := OpenBotRuntime(BotRuntimeConfig{
-		ProjectID: "p1",
-		Root:      root,
-		Turn: func(_ context.Context, _ BotRunSnapshot, text string) (BotTurnResult, error) {
-			gotText <- text
-			return BotTurnResult{Reply: "看板已更新", SessionID: "sess-bot-1"}, nil
-		},
-		OnSession: func(chatID, sessionID string) {
-			sessionSaved <- chatID + "|" + sessionID
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	snap := botTestSnapshot(t)
-	if _, appended, err := rt.Enqueue(botTestEvent()); err != nil || !appended {
-		t.Fatalf("enqueue appended=%v err=%v", appended, err)
-	}
-
-	result, err := rt.Tick(context.Background(), snap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Ran || result.Events != 1 || result.Groups != 1 || result.RunError != "" {
-		t.Fatalf("tick result = %+v", result)
-	}
-	if got := rt.Engine().Inbox().Cursor(); got != 1 {
-		t.Fatalf("cursor = %d, want 1", got)
-	}
-	if pending := rt.Engine().Inbox().Pending(10); len(pending) != 0 {
-		t.Fatalf("pending after success = %+v", pending)
-	}
-	select {
-	case got := <-sessionSaved:
-		if got != "bbbb0001|sess-bot-1" {
-			t.Fatalf("saved session = %q", got)
-		}
-	default:
-		t.Fatal("the session id was not recorded on the bot chat")
-	}
-	select {
-	case got := <-gotText:
-		if !strings.Contains(got, "Events for this run") || !strings.Contains(got, "chat_state") {
-			t.Fatalf("turn text = %q, want the event batch", got)
-		}
-	default:
-		t.Fatal("the run never reached the chat's turn driver")
-	}
-	// The turn already put the reply on the chat, so the run must not queue
-	// the same text in the outbox a second time.
-	if len(result.Dispatch.Delivered) != 0 {
-		t.Fatalf("dispatch = %+v, want no duplicate outbox message", result.Dispatch)
-	}
-	runs := rt.Engine().Runs().Latest()
-	if len(runs) != 1 || runs[0].Status != bot.RunStatusCompleted || runs[0].SessionID != "sess-bot-1" {
-		t.Fatalf("run journal = %+v", runs)
-	}
-}
-
-// TestBotRuntimeFailedRunLeavesBatchRetryable checks the failure rule: the
-// cursor does not move, the run is recorded as failed, and the same batch runs
-// again successfully.
-func TestBotRuntimeFailedRunLeavesBatchRetryable(t *testing.T) {
-	root := t.TempDir()
-	failTurn := true
-	rt, err := OpenBotRuntime(BotRuntimeConfig{
-		ProjectID: "p1",
-		Root:      root,
-		Turn: func(_ context.Context, _ BotRunSnapshot, _ string) (BotTurnResult, error) {
-			if failTurn {
-				return BotTurnResult{}, errors.New("sidecar unavailable")
-			}
-			return BotTurnResult{Reply: "我改完看板了", SessionID: "sess-bot-2"}, nil
-		},
-		OnSession: func(string, string) {},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	snap := botTestSnapshot(t)
-	event, appended, err := rt.Enqueue(botTestEvent())
-	if err != nil || !appended {
-		t.Fatalf("enqueue appended=%v err=%v", appended, err)
-	}
-
-	first, err := rt.Tick(context.Background(), snap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !first.Ran || first.RunError == "" {
-		t.Fatalf("failed tick result = %+v", first)
-	}
-	if got := rt.Engine().Inbox().Cursor(); got != 0 {
-		t.Fatalf("cursor after failure = %d, want it to stay behind", got)
-	}
-	pending := rt.Engine().Inbox().Pending(10)
-	if len(pending) != 1 || pending[0].ID != event.ID {
-		t.Fatalf("pending after failure = %+v", pending)
-	}
-	if got := rt.Engine().Inbox().Attempts(event.ID); got != 1 {
-		t.Fatalf("attempts = %d, want 1", got)
-	}
-
-	// The same batch is retryable: the second run succeeds and advances.
-	failTurn = false
-	second, err := rt.Tick(context.Background(), snap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !second.Ran || second.RunError != "" {
-		t.Fatalf("retry result = %+v", second)
-	}
-	if got := rt.Engine().Inbox().Cursor(); got != 1 {
-		t.Fatalf("cursor after retry = %d, want 1", got)
-	}
-	if pending := rt.Engine().Inbox().Pending(10); len(pending) != 0 {
-		t.Fatalf("pending after retry = %+v", pending)
-	}
-	runs := rt.Engine().Runs().Latest()
-	var statuses []string
-	for _, rec := range runs {
-		statuses = append(statuses, rec.Status)
-	}
-	if len(statuses) != 2 || statuses[0] != bot.RunStatusFailed ||
-		statuses[1] != bot.RunStatusCompleted {
-		t.Fatalf("run statuses = %v", statuses)
-	}
-}
-
-// TestBotRequestFrameDispatch checks the sidecar frame mapping: a successful
-// tool call answers ok=true with the result payload, and a refused call answers
-// ok=false with the error text.
-func TestBotRequestFrameDispatch(t *testing.T) {
-	f := newBotToolFixture(t)
-	session := newFakeBotSession()
-	f.bot.orch = session
-
-	f.app.onClaudeFor(f.bot, claude.Message{
-		Type: "bot_request", RequestID: 41, Op: BotOpProjectBoard,
-		Args: json.RawMessage(`{}`),
-	})
-	select {
-	case got := <-session.results:
-		if got.requestID != 41 {
-			t.Fatalf("request id = %d", got.requestID)
-		}
-		if !got.ok || got.errText != "" || len(got.payload) == 0 {
-			t.Fatalf("success answer = %+v", got)
-		}
-		var payload botToolBoardResult
-		if err := json.Unmarshal(got.payload, &payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload.ProjectID != "p1" {
-			t.Fatalf("payload project = %q", payload.ProjectID)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the bot_request was never answered")
-	}
-
-	f.app.onClaudeFor(f.bot, claude.Message{
-		Type: "bot_request", RequestID: 42, Op: "drop_everything",
-	})
-	select {
-	case got := <-session.results:
-		if got.requestID != 42 || got.ok || len(got.payload) != 0 {
-			t.Fatalf("error answer = %+v", got)
-		}
-		if !strings.Contains(got.errText, "unknown bot tool") {
-			t.Fatalf("error text = %q", got.errText)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the failing bot_request was never answered")
-	}
-}
-
-// TestEnsureProjectBotChatsForLoadedProjects checks the startup hook: each
-// loaded project gets exactly one bot chat, and a repeated load creates
-// nothing. Opening the runtime is what performs crash recovery, so the test
-// also proves the hook tolerates a cold runtime directory.
-func TestEnsureProjectBotChatsForLoadedProjects(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "conf", "settings.json"))
-	t.Setenv("JIJM_DOCS", "")
-
-	a := New("")
-	a.chatsLoaded = true
-	a.chats = nil
-	a.botsLive = true
-	a.projects = []Project{
-		{ID: "p1", Name: "One", Path: dir},
-		{ID: "p2", Name: "Two", Path: dir},
-	}
-	a.ensureProjectBotChats()
-	// The crash-recovery pass opens each project's runtime on a background
-	// goroutine. Wait for it to finish before the test returns, or its
-	// directory creation races the temporary directory cleanup.
-	waitForBotRuntimes(t, a, 2)
-	if n := len(a.chats); n != 2 {
-		t.Fatalf("chats = %d, want one bot chat per project", n)
-	}
-	seen := map[string]string{}
-	for _, c := range a.chats {
-		if ChatRoleOf(c.meta) != ChatRoleBot {
-			t.Fatalf("chat %+v is not a bot chat", c.meta)
-		}
-		if prior, ok := seen[c.meta.ProjectID]; ok && prior != c.meta.ID {
-			t.Fatalf("project %q has two bot chats", c.meta.ProjectID)
-		}
-		seen[c.meta.ProjectID] = c.meta.ID
-		if c.meta.Title != BotDefaultName {
-			t.Fatalf("bot chat title = %q", c.meta.Title)
-		}
-	}
-	a.ensureProjectBotChats()
-	if n := len(a.chats); n != 2 {
-		t.Fatalf("second load created chats: %d", n)
 	}
 }
 
@@ -771,25 +485,6 @@ func TestCreateBotDefaultsChatAndRecord(t *testing.T) {
 	if !botChats[second.Key()] || len(botChats) != 4 {
 		t.Fatalf("persisted bot chats = %+v", botChats)
 	}
-
-	root, err := BotRuntimeRootFor("p1", second.Key())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt, err := f.app.botRuntimeFor("p1", second.Key())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rt.Root() != root || rt.BotID() != second.Key() || rt.ProjectID() != "p1" {
-		t.Fatalf("second runtime = root %q bot %q project %q", rt.Root(), rt.BotID(), rt.ProjectID())
-	}
-	primaryRoot, err := BotRuntimeRoot("p1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rt.Root() == primaryRoot {
-		t.Fatal("the second bot shares the primary runtime directory")
-	}
 }
 
 // TestCreateBotCapAndIDGeneration checks the 16-bot cap and the id rules: an
@@ -889,8 +584,7 @@ func TestCreateBotRollsBackWhenChatCreationFails(t *testing.T) {
 }
 
 // TestRenameBotByIDOnlyTouchesItsBot checks the per-bot rename: record and
-// chat title move together, the old signature still works through the chat's
-// BotID, and no other bot is touched.
+// chat title move together, and no other bot is touched.
 func TestRenameBotByIDOnlyTouchesItsBot(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -927,15 +621,6 @@ func TestRenameBotByIDOnlyTouchesItsBot(t *testing.T) {
 		t.Fatalf("second record = %+v", secondRecord)
 	}
 
-	// The old chat-id entry point finds the record through Chat.BotID.
-	wrapped, err := f.app.RenameBot("bbbb0002", "阿二二")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if wrapped.Name != "阿二二" || wrapped.ChatID != "bbbb0002" {
-		t.Fatalf("RenameBot wrapper = %+v", wrapped)
-	}
-
 	drainPosts(t, f.posted)
 	bots, err := ListBots(f.ctx(), f.store, "p1")
 	if err != nil {
@@ -945,7 +630,7 @@ func TestRenameBotByIDOnlyTouchesItsBot(t *testing.T) {
 	for _, b := range bots {
 		names[b.Key()] = b.Name
 	}
-	if names["p1"] != "PM" || names[second.Key()] != "阿二二" {
+	if names["p1"] != "PM" || names[second.Key()] != "阿二" {
 		t.Fatalf("persisted names = %+v", names)
 	}
 	storedChats, _, err := LoadChats(f.ctx(), f.store)
@@ -953,7 +638,7 @@ func TestRenameBotByIDOnlyTouchesItsBot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, meta := range storedChats {
-		if meta.ID == "bbbb0002" && meta.Title != "阿二二" {
+		if meta.ID == "bbbb0002" && meta.Title != "阿二" {
 			t.Fatalf("persisted second title = %q", meta.Title)
 		}
 	}
@@ -1022,18 +707,8 @@ func TestDeleteBotArchivesItsChatsAndKeepsFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := OpenBotRuntime(BotRuntimeConfig{
-		ProjectID: "p1", BotID: second.Key(), Root: root,
-		Turn: func(context.Context, BotRunSnapshot, string) (BotTurnResult, error) {
-			return BotTurnResult{}, nil
-		},
-	})
-	if err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
-	}
-	f.app.bots.put(second.Key(), rt)
-	f.app.bots.triggers = map[string]*botTriggerState{
-		second.Key(): {running: false, projectID: "p1"},
 	}
 
 	archived, err := f.app.DeleteBot("p1", second.Key())
@@ -1070,12 +745,6 @@ func TestDeleteBotArchivesItsChatsAndKeepsFiles(t *testing.T) {
 	project, ok := f.app.projectByID("p1")
 	if !ok || len(ProjectBots(project)) != 1 {
 		t.Fatalf("loaded project after delete = %+v", project)
-	}
-	if _, ok := f.app.bots.get(second.Key()); ok {
-		t.Fatal("the deleted bot's runtime is still cached")
-	}
-	if _, ok := f.app.bots.triggers[second.Key()]; ok {
-		t.Fatal("the deleted bot can still be triggered")
 	}
 	if _, err := os.Stat(goalsPath); err != nil {
 		t.Fatalf("the deleted bot's goals file is gone: %v", err)
@@ -1275,24 +944,5 @@ func TestDeleteBotLeavesRecordWhenArchiveFails(t *testing.T) {
 	}
 	if len(bots) != 2 {
 		t.Fatalf("the record was removed despite the archive failure: %+v", bots)
-	}
-}
-
-// waitForBotRuntimes waits until the runtime store holds want bots, so a test
-// that triggers the background recovery pass does not race its cleanup.
-func waitForBotRuntimes(t *testing.T, a *App, want int) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		a.bots.mu.Lock()
-		got := len(a.bots.byBot)
-		a.bots.mu.Unlock()
-		if got >= want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("runtime recovery opened %d of %d bots", got, want)
-		}
-		time.Sleep(2 * time.Millisecond)
 	}
 }
