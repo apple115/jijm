@@ -296,7 +296,7 @@ func (a *App) chatImageSource(img *ChatImage) ui.ImageSource {
 // reads the result, so a sending goroutine may copy the message
 // concurrently. A decoded picture opens its preview when clicked; a
 // placeholder whose bytes are not ready stays the muted icon.
-func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
+func (a *App) messageImageThumb(c *ui.Context, img *ChatImage, radius float32) ui.Element {
 	t := c.Theme()
 	src := a.chatImageSource(img)
 	w, h := ui.ImageSize(src)
@@ -305,7 +305,7 @@ func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
 		return ui.Icon(c, jui.IconImage).FontSize(24).TextColor(t.TextMuted).Label("image")
 	}
 	return a.previewableImage(c, src, "image preview "+img.Name, func() {
-		ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(4).
+		ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(radius).
 			Label("image " + img.Name)
 	})
 }
@@ -324,7 +324,7 @@ func (a *App) userMessageImage(c *ui.Context, item ChatItem, index int) ui.Eleme
 		}
 		return ui.Icon(c, jui.IconImage).FontSize(24).TextColor(c.Theme().TextMuted).Label(label)
 	}
-	return a.messageImageThumb(c, img)
+	return a.messageImageThumb(c, img, 4)
 }
 
 // chatBlobImageEntry is one decoded picture restored from a chat document.

@@ -192,6 +192,58 @@ func TestRemoteChatRowOffersRetryForFailures(t *testing.T) {
 	}
 }
 
+// TestRemoteChatHidesNormalStateWords covers the quiet default: progress and
+// completion leave nothing under the message; only a failure earns a word.
+func TestRemoteChatHidesNormalStateWords(t *testing.T) {
+	for _, state := range []string{"queued", "waiting_blob", "running", "done"} {
+		t.Run(state, func(t *testing.T) {
+			a, _, _, itemID := newRetryUIFixture(t, remoteHostTestID, state)
+			tt := ui.NewTester(a.View, 1100, 720)
+			if _, found := tt.Find("message state " + docRowPrefix + itemID); found {
+				t.Fatalf("%s row still draws a state line: %q", state, tt.Texts())
+			}
+			for _, word := range []string{"完成", "排队中", "运行中", "等待附件", "待同步", "等待 host", "连接中"} {
+				if tt.HasText(word) {
+					t.Fatalf("%s row still shows %q: %q", state, word, tt.Texts())
+				}
+			}
+		})
+	}
+}
+
+// TestRemoteChatFailedWordIsTheRetry covers the one control: the failure word
+// itself is the button, and no separate 重试 is drawn.
+func TestRemoteChatFailedWordIsTheRetry(t *testing.T) {
+	a, _, _, _ := newRetryUIFixture(t, remoteHostTestID, "error")
+	tt := ui.NewTester(a.View, 1100, 720)
+	if _, ok := tt.Find("retry message"); !ok {
+		t.Fatalf("the failure word is not the retry control: %q", tt.Texts())
+	}
+	if !tt.HasText("失败") {
+		t.Fatalf("the failure word is missing: %q", tt.Texts())
+	}
+	if tt.HasText("重试") {
+		t.Fatalf("a separate retry word is still drawn: %q", tt.Texts())
+	}
+}
+
+// TestUndeliveredWordIsTheResend covers the same rule for a lost turn: 未送达
+// is the button and no separate 重发 is drawn.
+func TestUndeliveredWordIsTheResend(t *testing.T) {
+	a, _, _, _ := newRetryUIFixture(t, "", "queued")
+	a.chat[0].Undelivered = true
+	tt := ui.NewTester(a.View, 1100, 720)
+	if _, ok := tt.Find("resend message"); !ok {
+		t.Fatalf("the undelivered word is not the resend control: %q", tt.Texts())
+	}
+	if !tt.HasText("未送达") {
+		t.Fatalf("the undelivered word is missing: %q", tt.Texts())
+	}
+	if tt.HasText("重发") {
+		t.Fatalf("a separate resend word is still drawn: %q", tt.Texts())
+	}
+}
+
 // TestRemoteChatRetryOfflineHostSaysSo covers the offline host: the click
 // writes no retry and leaves a clear notice, like an approval the desktop
 // cannot deliver, instead of failing silently.

@@ -153,9 +153,8 @@ type App struct {
 	deleting map[string]*chatDeleteState
 
 	// chatSearch is the conversation's find bar (chat_search.go).
-	chatSearch     chatSearchState
-	chatNavigation chatNavigationState
-	chatFileEpoch  int
+	chatSearch    chatSearchState
+	chatFileEpoch int
 	chatRefPending *chatRefTarget
 	chatRefScroll  *chatRefScroll
 	chatRefCache   map[string]chatRefCacheEntry

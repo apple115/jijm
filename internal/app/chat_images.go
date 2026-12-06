@@ -353,7 +353,7 @@ func fitChatImage(src ui.ImageSource, maxW, maxH float32) (float32, float32) {
 // reading them from the machine the reply ran on. A path that does not
 // resolve leaves nothing behind; a row whose workspace is unknown keeps a
 // glyph instead of guessing a machine.
-func (a *App) assistantImages(c *ui.Context, item ChatItem, origin chatFileOrigin) {
+func (a *App) assistantImages(c *ui.Context, item ChatItem, origin chatFileOrigin, radius float32) {
 	t := c.Theme()
 	for index, dest := range a.partsForItem(item).imageDests() {
 		var src ui.ImageSource
@@ -375,7 +375,7 @@ func (a *App) assistantImages(c *ui.Context, item ChatItem, origin chatFileOrigi
 		}
 		w, h := fitChatImage(src, assistantImageMaxW, assistantImageMaxH)
 		a.previewableImage(c, src, "image preview "+path, func() {
-			ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(6).
+			ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(radius).
 				Label("image " + path).Tooltip(path)
 		})
 	}

@@ -174,7 +174,7 @@ func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 		if strings.TrimSpace(item.Text) != "" {
 			a.chatMarkdownForChatItem(c, item, origin)
 		}
-		a.assistantImages(c, item, origin)
+		a.assistantImages(c, item, origin, 0)
 	}
 	bg := ui.Hex("#F9F9F8")
 	if t.Dark {
@@ -205,7 +205,8 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 				if len(item.Images) > 0 {
 					ui.ScrollHorizontal(c).Gap(6).Children(func() {
 						for i := range item.Images {
-							a.userMessageImage(c, item, i).Tooltip(item.Images[i].Name)
+							img := &item.Images[i]
+							a.messageImageThumb(c, img, 0).Tooltip(img.Name)
 						}
 					})
 				}

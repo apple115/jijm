@@ -211,7 +211,6 @@ func (a *App) conversationColumn(c *ui.Context) {
 			// while it looks for its anchor, and those lookups must see
 			// the rows drawn here, not a later chat event's.
 			rows, keys := a.activeChatRowsAndKeys()
-			anchors := a.chatNavigationAnchors(rows)
 			a.chatList.Key = func(i int) any { return keys[i] }
 			if a.chatSearch.open {
 				a.chatSearchBar(c, rows)
@@ -264,9 +263,6 @@ func (a *App) conversationColumn(c *ui.Context) {
 				} else {
 					messages.Gap(jui.ChatMessageGap)
 				}
-				messages.Children(func() {
-					a.chatNavigationView(c, anchors)
-				})
 				// Escape belongs to the transcript while the focus is in
 				// it. Scoping it here, rather than to the window, leaves a
 				// text field elsewhere its own Escape handling.
@@ -435,7 +431,7 @@ func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
 		a.chatMarkdownForAssistantItem(c, item, origin)
 		a.assistantFileRows(c, item)
 		a.assistantLinkRows(c, item)
-		a.assistantImages(c, item, origin)
+		a.assistantImages(c, item, origin, 6)
 	})
 }
 
@@ -804,7 +800,8 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 			if len(item.Images) > 0 {
 				ui.ScrollHorizontal(c).Gap(6).Padding(8, 0, 0, 0).Children(func() {
 					for i := range item.Images {
-						a.userMessageImage(c, item, i).Tooltip(item.Images[i].Name)
+						img := &item.Images[i]
+						a.messageImageThumb(c, img, 4).Tooltip(img.Name)
 					}
 				})
 			}
@@ -813,62 +810,43 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 	})
 }
 
-// userMessageStateRows draws a person's delivery marks under the message:
-// the host execution state with its one retry, and the undelivered mark
-// with its resend. The bot page passes End so the marks sit under the
-// right-aligned bubble; every other chat keeps them at the divider's edge.
+// userMessageStateRows draws the one mark a person's row can carry: a failed
+// or interrupted host turn, whose state word is itself the retry, and an
+// undelivered turn, whose word is the resend. Progress and completion draw
+// nothing, so the transcript stays quiet unless the person must act.
 func (a *App) userMessageStateRows(c *ui.Context, item ChatItem, align ui.Align) {
 	t := c.Theme()
-	if label, tip := a.userMessageExecLabel(item); label != "" {
-		// A remote chat's row state is the host's execution state: compact
-		// and muted, with the failure detail in the tooltip. A failed or
-		// interrupted row also carries the one retry action, which writes
-		// item.retry for the host to consume.
-		health := a.remoteChatHealth()
-		retryable := a.chatIsRemote(a.active()) && chatUserRetryable(item)
-		if retryable {
-			if health.Online() {
-				tip += "\n重试：让 host 重新执行这条消息"
-			} else {
-				tip += "\n" + chatUserRetryBlockedTip(health)
-			}
-		}
-		alert := item.ExecState == "error" || item.ExecState == "interrupted"
-		color := t.TextMuted
-		if item.ExecState == "error" {
-			color = t.Danger
-		} else if item.ExecState == "interrupted" {
-			color = t.Warning
-		}
-		stateRow := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(6, 0, 0, 0).
-			Label("message state " + item.ID)
-		if align == ui.End {
-			stateRow.Justify(ui.End)
-		}
-		stateRow.Tooltip(tip)
-		stateRow.Children(func() {
-			if alert {
-				ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(color).Shrink(0)
-			}
-			state := ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(color).
-				SingleLine().Shrink(0)
-			if alert {
-				state.FontWeight(500)
-			}
-			if alert {
-				if reason := strings.Join(strings.Fields(item.ExecError), " "); reason != "" {
-					ui.Text(c, "· "+reason).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
-						SingleLine().Shrink(1).MaxWidth(420)
+	if item.ExecState == "error" || item.ExecState == "interrupted" {
+		if label, tip := a.userMessageExecLabel(item); label != "" {
+			health := a.remoteChatHealth()
+			retryable := a.chatIsRemote(a.active()) && chatUserRetryable(item)
+			if retryable {
+				if health.Online() {
+					tip += "\n点击重试：host 会重新执行这条消息，不会复制"
+				} else {
+					tip += "\n" + chatUserRetryBlockedTip(health)
 				}
 			}
-			if retryable {
+			row := ui.Row(c).Padding(6, 0, 0, 0).Label("message state " + item.ID)
+			if align == ui.End {
+				row.Justify(ui.End)
+			}
+			row.Tooltip(tip)
+			row.Children(func() {
+				if !retryable {
+					ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
+						SingleLine().Shrink(0)
+					return
+				}
 				retry := ui.ButtonBase(c.Key("retry message "+item.ID)).KeepFocus().
-					Padding(3, 9).Radius(6).Label("retry message").
-					Tooltip("重试这条消息：host 会重新执行同一项，不会复制")
-				retry.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
+					Padding(3, 6).Radius(5).Label("retry message").Tooltip(tip)
 				retry.Children(func() {
-					ui.Icon(c, jui.IconRefresh).FontSize(10).TextColor(t.Text)
-					ui.Text(c, "重试").FontSize(textSize(textInterface, 0)).TextColor(t.Text)
+					word := ui.Text(c, label).FontSize(textSize(textInterface, 0)).SingleLine().Shrink(0)
+					if retry.Hovered() {
+						word.TextColor(t.Text)
+					} else {
+						word.TextColor(t.TextMuted)
+					}
 				})
 				if retry.Hovered() {
 					retry.Background(t.SurfaceHover)
@@ -876,26 +854,26 @@ func (a *App) userMessageStateRows(c *ui.Context, item ChatItem, align ui.Align)
 				if retry.Clicked() {
 					a.retryRemoteUserItem(a.active(), item)
 				}
-			}
-		})
+			})
+		}
 	}
 	if item.Undelivered {
-		// The row stays so the message is not lost; the mark says the
-		// sidecar never accepted this turn, and the action sends the same
-		// text and pictures again.
-		row := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(6, 0, 0, 0)
+		row := ui.Row(c).Padding(6, 0, 0, 0)
 		if align == ui.End {
 			row.Justify(ui.End)
 		}
 		row.Children(func() {
-			ui.Icon(c, jui.IconAlert).FontSize(10).TextColor(t.Warning).
-				Label("undelivered message")
-			ui.Text(c, "未送达").FontSize(textSize(textInterface, 0)).TextColor(t.Warning).
-				Tooltip("未被编排器接收，可重发")
 			resend := ui.ButtonBase(c.Key("resend "+item.ID)).KeepFocus().
-				Padding(2, 6).Radius(4).Label("resend message").
-				Tooltip("重新发送这条消息及其图片")
-			resend.Children(func() { ui.Text(c, "重发").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
+				Padding(3, 6).Radius(5).Label("resend message").
+				Tooltip("点击重发：重新发送这条消息及其图片")
+			resend.Children(func() {
+				word := ui.Text(c, "未送达").FontSize(textSize(textInterface, 0)).SingleLine().Shrink(0)
+				if resend.Hovered() {
+					word.TextColor(t.Text)
+				} else {
+					word.TextColor(t.TextMuted)
+				}
+			})
 			if resend.Hovered() {
 				resend.Background(t.SurfaceHover)
 			}
