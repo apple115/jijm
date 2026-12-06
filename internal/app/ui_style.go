@@ -68,7 +68,6 @@ var chipExitTransition = ui.ElementTransition{
 	Exit:     &ui.Motion{Collapse: true, Opacity: 0, Scale: 0.9},
 }
 
-
 var (
 	lightAppearance = appAppearance(ui.LightTheme())
 	darkAppearance  = appAppearance(ui.DarkTheme())

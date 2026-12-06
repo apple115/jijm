@@ -14,7 +14,6 @@ import (
 	"jijm/internal/remote"
 )
 
-
 func (a *App) botReads() *mobilehost.BotReadBackend {
 	return &mobilehost.BotReadBackend{
 		Project: a.projectByID,
