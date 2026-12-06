@@ -204,6 +204,18 @@ type MainGroupRememberResult struct {
 	Error    *MainGroupSendError `json:"error,omitempty"`
 }
 
+type MainGroupRememberNoteParams struct {
+	ProjectID string `json:"project_id"`
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	BotID     string `json:"bot_id"`
+	Scope     string `json:"scope"`
+}
+
+type MainGroupRememberNoteBackend interface {
+	MainGroupRememberNote(deviceID string, params MainGroupRememberNoteParams) (MainGroupRememberResult, error)
+}
+
 // MainGroupRememberBackend is optional. A host that serves the feed may also
 // accept explicit memory writes; a host without it answers unsupported.
 type MainGroupRememberBackend interface {
@@ -369,6 +381,59 @@ func (c *conn) handleMainGroupRemember(req request) {
 	var result MainGroupRememberResult
 	var callErr error
 	if !c.srv.callUI(func() { result, callErr = backend.MainGroupRemember(deviceID, params) }) {
+		c.respondError(req.ID, "not_ready", "desktop is busy")
+		return
+	}
+	if callErr != nil {
+		c.respondError(req.ID, errorCode(callErr), callErr.Error())
+		return
+	}
+	c.respond(req.ID, normalizeMainGroupSendResult(MainGroupSendResult(result)))
+}
+
+func (c *conn) handleMainGroupRememberNote(req request) {
+	backend, ok := c.srv.backend.(MainGroupRememberNoteBackend)
+	if !ok {
+		c.respondError(req.ID, "unsupported", "the host does not serve main-group remember notes")
+		return
+	}
+	var params MainGroupRememberNoteParams
+	if err := decodeParams(req.Params, &params); err != nil {
+		c.respondError(req.ID, "bad_request", "malformed main-group.remember-note params")
+		return
+	}
+	if !validChatItemID(params.ID) {
+		c.respondError(req.ID, "bad_request", "id must be a stable client id")
+		return
+	}
+	params.ProjectID = strings.TrimSpace(params.ProjectID)
+	if !validMainGroupProjectID(params.ProjectID) {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return
+	}
+	params.BotID = strings.TrimSpace(params.BotID)
+	if params.BotID == "" || len(params.BotID) > mainGroupRefMax {
+		c.respondError(req.ID, "bad_request", "bot_id required")
+		return
+	}
+	params.Text = strings.TrimSpace(params.Text)
+	if params.Text == "" || len(params.Text) > MaxMainGroupTextBytes {
+		c.respondError(req.ID, "bad_request", "text required")
+		return
+	}
+	params.Scope = strings.TrimSpace(params.Scope)
+	if params.Scope == "" || len(params.Scope) > 64 {
+		c.respondError(req.ID, "bad_request", "scope required")
+		return
+	}
+	deviceID := c.authenticatedDeviceID()
+	if deviceID == "" {
+		c.respondError(req.ID, "not_ready", "connection is not authenticated")
+		return
+	}
+	var result MainGroupRememberResult
+	var callErr error
+	if !c.srv.callUI(func() { result, callErr = backend.MainGroupRememberNote(deviceID, params) }) {
 		c.respondError(req.ID, "not_ready", "desktop is busy")
 		return
 	}
@@ -598,6 +663,14 @@ func (c *Client) MainGroupSend(ctx context.Context, params MainGroupSendParams) 
 func (c *Client) MainGroupRemember(ctx context.Context, params MainGroupRememberParams) (MainGroupRememberResult, error) {
 	var result MainGroupRememberResult
 	if err := c.Call(ctx, "main-group.remember", params, &result); err != nil {
+		return MainGroupRememberResult{}, err
+	}
+	return result, nil
+}
+
+func (c *Client) MainGroupRememberNote(ctx context.Context, params MainGroupRememberNoteParams) (MainGroupRememberResult, error) {
+	var result MainGroupRememberResult
+	if err := c.Call(ctx, "main-group.remember-note", params, &result); err != nil {
 		return MainGroupRememberResult{}, err
 	}
 	return result, nil

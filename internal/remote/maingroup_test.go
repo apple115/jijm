@@ -25,6 +25,9 @@ type mainGroupTestBackend struct {
 	rememberCalls []mainGroupRememberCall
 	rememberRes   MainGroupRememberResult
 	rememberErr   error
+	noteCalls     []mainGroupRememberNoteCall
+	noteRes       MainGroupRememberResult
+	noteErr       error
 }
 
 type mainGroupSendCall struct {
@@ -35,6 +38,11 @@ type mainGroupSendCall struct {
 type mainGroupRememberCall struct {
 	deviceID string
 	params   MainGroupRememberParams
+}
+
+type mainGroupRememberNoteCall struct {
+	deviceID string
+	params   MainGroupRememberNoteParams
 }
 
 func (b *mainGroupTestBackend) MainGroupSnapshot(params MainGroupSnapshotParams) (MainGroupSnapshotResult, error) {
@@ -62,6 +70,16 @@ func (b *mainGroupTestBackend) MainGroupRemember(deviceID string, params MainGro
 		return MainGroupRememberResult{}, b.rememberErr
 	}
 	return b.rememberRes, nil
+}
+
+func (b *mainGroupTestBackend) MainGroupRememberNote(deviceID string, params MainGroupRememberNoteParams) (MainGroupRememberResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.noteCalls = append(b.noteCalls, mainGroupRememberNoteCall{deviceID: deviceID, params: params})
+	if b.noteErr != nil {
+		return MainGroupRememberResult{}, b.noteErr
+	}
+	return b.noteRes, nil
 }
 
 func (b *mainGroupTestBackend) calls() ([]MainGroupSnapshotParams, []mainGroupSendCall) {
@@ -678,6 +696,57 @@ func TestServerMainGroupRememberUsesAuthenticatedDevice(t *testing.T) {
 	bad := client.request(t, "main-group.remember", map[string]any{"project_id": "proj-1", "id": "entry-1", "scope": "  "})
 	if bad.OK || bad.Error == nil || bad.Error.Code != "bad_request" {
 		t.Fatalf("blank scope = %+v", bad.Error)
+	}
+}
+
+func TestServerMainGroupRememberNoteUsesAuthenticatedDevice(t *testing.T) {
+	backend := newMainGroupTestBackend()
+	backend.noteRes = MainGroupRememberResult{Accepted: true}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	resp := client.request(t, "main-group.remember-note", map[string]any{
+		"project_id": "proj-1", "id": "note-1", "text": "  keep releases in Chinese  ",
+		"bot_id": "bot-1", "scope": "project", "device_id": "smuggled",
+	})
+	if !resp.OK {
+		t.Fatalf("main-group.remember-note failed: %+v", resp.Error)
+	}
+	var result MainGroupRememberResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Accepted || result.Error != nil {
+		t.Fatalf("remember-note result = %+v", result)
+	}
+	backend.mu.Lock()
+	calls := append([]mainGroupRememberNoteCall(nil), backend.noteCalls...)
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0].deviceID != device.ID ||
+		calls[0].params.ProjectID != "proj-1" || calls[0].params.ID != "note-1" ||
+		calls[0].params.BotID != "bot-1" || calls[0].params.Scope != "project" ||
+		calls[0].params.Text != "keep releases in Chinese" {
+		t.Fatalf("remember-note calls = %+v", calls)
+	}
+	for _, params := range []map[string]any{
+		{"project_id": "proj-1", "id": "note-1", "bot_id": "bot-1", "scope": "project"},
+		{"project_id": "proj-1", "id": "note-1", "text": "x", "scope": "project"},
+		{"project_id": "proj-1", "id": "note-1", "text": "x", "bot_id": "bot-1"},
+	} {
+		bad := client.request(t, "main-group.remember-note", params)
+		if bad.OK || bad.Error == nil || bad.Error.Code != "bad_request" {
+			t.Fatalf("invalid remember-note %+v = %+v", params, bad.Error)
+		}
+	}
+}
+
+func TestServerMainGroupRememberNoteUnsupportedWithoutInterface(t *testing.T) {
+	srv, device, certPEM := newTestServerWith(t, noMainGroupBackend{newFakeBackend()})
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	resp := client.request(t, "main-group.remember-note", map[string]any{
+		"project_id": "proj-1", "id": "note-1", "text": "x", "bot_id": "bot-1", "scope": "project",
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
+		t.Fatalf("main-group.remember-note = %+v, want unsupported", resp.Error)
 	}
 }
 

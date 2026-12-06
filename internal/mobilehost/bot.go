@@ -127,12 +127,17 @@ func (b *BotReadBackend) BotMemory(projectID string, botID ...string) (remote.Bo
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
+	sharedEntries, err := store.ListEntries(memory.ScopeProjectShared, projectID, "")
+	if err != nil {
+		return remote.BotMemoryResult{}, err
+	}
 	globalEntries, err := store.ListEntries(memory.ScopeGlobal, "", "")
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
-	entries := make([]memory.Entry, 0, len(projectEntries)+len(globalEntries))
+	entries := make([]memory.Entry, 0, len(projectEntries)+len(sharedEntries)+len(globalEntries))
 	entries = append(entries, projectEntries...)
+	entries = append(entries, sharedEntries...)
 	for _, entry := range globalEntries {
 		if entry.IsBehavior() {
 			entries = append(entries, entry)
@@ -168,6 +173,7 @@ func (b *BotReadBackend) BotMemory(projectID string, botID ...string) (remote.Bo
 			Scope:     string(entry.Scope),
 			Kind:      string(entry.Kind),
 			Body:      entry.Body,
+			Source:    entry.Source,
 			Tags:      append([]string(nil), entry.Tags...),
 			Active:    entry.Active(),
 			Core:      entry.IsBehavior(),

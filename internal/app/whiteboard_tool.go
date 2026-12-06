@@ -190,8 +190,28 @@ func (t *whiteboardTools) openGit(target whiteboardGitTarget) (whiteboardTool, b
 		state = &whiteboardGitTool{historyTab: true}
 		t.git[key] = state
 	}
+	state.changesFirst = false
 	state.open(target, t.runtime.Submit)
 	return whiteboardTool{Kind: whiteboardToolGit, Target: key, Title: target.display()}, true
+}
+
+func (t *whiteboardTools) openGitChanges(target whiteboardGitTarget) (whiteboardTool, bool) {
+	tool, ok := t.openGit(target)
+	if !ok {
+		return whiteboardTool{}, false
+	}
+	state := t.git[tool.Target]
+	if state == nil {
+		return whiteboardTool{}, false
+	}
+	state.changesFirst = true
+	state.historyTab = false
+	state.selectedCommit = ""
+	state.selectedEntry = ""
+	if len(state.entries) > 0 {
+		state.selectEntry(state.entries[0].Path)
+	}
+	return tool, true
 }
 
 func (t *whiteboardTools) openFiles(target whiteboardFilesTarget) (whiteboardTool, bool) {

@@ -819,6 +819,68 @@ func (r *hostRuntime) MainGroupRemember(deviceID string, params remote.MainGroup
 	return remote.MainGroupRememberResult{Accepted: true}, nil
 }
 
+func (r *hostRuntime) MainGroupRememberNote(deviceID string, params remote.MainGroupRememberNoteParams) (remote.MainGroupRememberResult, error) {
+	if r.group == nil {
+		return remote.MainGroupRememberResult{}, remote.ErrNotReady
+	}
+	projectID := strings.TrimSpace(params.ProjectID)
+	if projectID == "" {
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "bad_request", Message: "project_id required"},
+		}, nil
+	}
+	project, ok := r.bot.LocalProject(projectID)
+	if !ok {
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "unknown_project", Message: "项目不存在或不属于本机"},
+		}, nil
+	}
+	bot, err := r.bot.BotRecord(projectID, strings.TrimSpace(params.BotID))
+	if err != nil {
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "unknown_bot", Message: "Bot 不存在或已删除"},
+		}, nil
+	}
+	scope, err := memory.ParseScope(params.Scope)
+	if err != nil {
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "invalid_scope", Message: err.Error()},
+		}, nil
+	}
+	if !bottools.MayWriteMemoryScope(bot.MemoryScope, scope) {
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "invalid_scope", Message: "该 Bot 不能写入这个范围的记忆"},
+		}, nil
+	}
+	svc, err := r.group.forProject(projectID)
+	if err != nil {
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: "unknown_project", Message: err.Error()},
+		}, nil
+	}
+	target := maingroup.Target{
+		ProjectID: projectID, BotID: bot.Key(), BotName: bot.Name,
+		ProjectName: project.Name, HostID: project.HostID,
+	}
+	if _, err := svc.RememberNote(deviceID, params.ID, params.Text, target, string(scope)); err != nil {
+		code := "rejected"
+		switch {
+		case errors.Is(err, maingroup.ErrIDConflict):
+			code = "conflict"
+		case errors.Is(err, maingroup.ErrForeignTarget):
+			code = "unknown_project"
+		case errors.Is(err, maingroup.ErrEmptyMessage):
+			code = "bad_request"
+		case errors.Is(err, maingroup.ErrNoTarget):
+			code = "unknown_bot"
+		}
+		return remote.MainGroupRememberResult{
+			Error: &remote.MainGroupSendError{Code: code, Message: err.Error()},
+		}, nil
+	}
+	return remote.MainGroupRememberResult{Accepted: true}, nil
+}
+
 func mainGroupRefusal(code, message string) remote.MainGroupSendResult {
 	return remote.MainGroupSendResult{Error: &remote.MainGroupSendError{Code: code, Message: message}}
 }

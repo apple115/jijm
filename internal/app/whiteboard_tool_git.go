@@ -29,6 +29,7 @@ type whiteboardGitTool struct {
 	commits []git.Commit
 
 	historyTab     bool
+	changesFirst   bool
 	selectedCommit string
 	selectedEntry  string
 	selectedFile   int
@@ -101,13 +102,20 @@ func (g *whiteboardGitTool) applyLoad(seq int, data gitData) {
 		g.selectedEntry = ""
 	}
 	if g.selectedCommit == "" && g.selectedEntry == "" {
-		switch {
-		case len(g.commits) > 0:
-			g.historyTab = true
-			g.selectCommit(g.commits[0].Hash)
-		case len(g.entries) > 0:
+		if g.changesFirst {
 			g.historyTab = false
-			g.selectEntry(g.entries[0].Path)
+			if len(g.entries) > 0 {
+				g.selectEntry(g.entries[0].Path)
+			}
+		} else {
+			switch {
+			case len(g.commits) > 0:
+				g.historyTab = true
+				g.selectCommit(g.commits[0].Hash)
+			case len(g.entries) > 0:
+				g.historyTab = false
+				g.selectEntry(g.entries[0].Path)
+			}
 		}
 	}
 }

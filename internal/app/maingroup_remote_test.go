@@ -13,19 +13,22 @@ import (
 )
 
 type fakeMainGroupRPC struct {
-	mu        sync.Mutex
-	sends     []remote.MainGroupSendParams
-	remembers []remote.MainGroupRememberParams
-	snapshot  remote.MainGroupSnapshotResult
-	snapshots map[string]remote.MainGroupSnapshotResult
-	snapCalls []string
-	sendRes   remote.MainGroupSendResult
-	sendErr   error
-	remRes    remote.MainGroupRememberResult
-	remErr    error
-	snapErr   error
-	sendGate  chan struct{}
-	sent      chan remote.MainGroupSendParams
+	mu            sync.Mutex
+	sends         []remote.MainGroupSendParams
+	remembers     []remote.MainGroupRememberParams
+	rememberNotes []remote.MainGroupRememberNoteParams
+	snapshot      remote.MainGroupSnapshotResult
+	snapshots     map[string]remote.MainGroupSnapshotResult
+	pages         map[int64]remote.MainGroupSnapshotResult
+	snapCalls     []string
+	snapParams    []remote.MainGroupSnapshotParams
+	sendRes       remote.MainGroupSendResult
+	sendErr       error
+	remRes        remote.MainGroupRememberResult
+	remErr        error
+	snapErr       error
+	sendGate      chan struct{}
+	sent          chan remote.MainGroupSendParams
 }
 
 func newFakeMainGroupRPC() *fakeMainGroupRPC {
@@ -42,8 +45,13 @@ func (f *fakeMainGroupRPC) Call(_ context.Context, method string, params, result
 		defer f.mu.Unlock()
 		params := params.(remote.MainGroupSnapshotParams)
 		f.snapCalls = append(f.snapCalls, params.ProjectID)
+		f.snapParams = append(f.snapParams, params)
 		if f.snapErr != nil {
 			return f.snapErr
+		}
+		if page, ok := f.pages[params.BeforeMS]; ok {
+			*result.(*remote.MainGroupSnapshotResult) = page
+			return nil
 		}
 		if snapshot, ok := f.snapshots[params.ProjectID]; ok {
 			*result.(*remote.MainGroupSnapshotResult) = snapshot
@@ -73,6 +81,14 @@ func (f *fakeMainGroupRPC) Call(_ context.Context, method string, params, result
 	case "main-group.remember":
 		defer f.mu.Unlock()
 		f.remembers = append(f.remembers, params.(remote.MainGroupRememberParams))
+		if f.remErr != nil {
+			return f.remErr
+		}
+		*result.(*remote.MainGroupRememberResult) = f.remRes
+		return nil
+	case "main-group.remember-note":
+		defer f.mu.Unlock()
+		f.rememberNotes = append(f.rememberNotes, params.(remote.MainGroupRememberNoteParams))
 		if f.remErr != nil {
 			return f.remErr
 		}

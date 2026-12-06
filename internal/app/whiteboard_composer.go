@@ -23,6 +23,7 @@ const (
 	whiteboardArgVisit
 	whiteboardArgFiles
 	whiteboardArgProject
+	whiteboardArgSearch
 )
 
 // whiteboardCommandSpec is one workspace command the top input understands.
@@ -44,6 +45,16 @@ var whiteboardCommandSpecs = []whiteboardCommandSpec{
 		usage: "/create-bot [名称]", hint: "在当前项目打开 Bot 创建表单", insert: true},
 	{name: "visit", title: "打开任务", aliases: []string{"v", "task", "chat"},
 		usage: "/visit [任务、对话 ID 或 Bot]", hint: "打开当前项目的已有任务", insert: true, arg: whiteboardArgVisit},
+	{name: "tasks", title: "任务状态", aliases: []string{"task-list", "todos"},
+		usage: "/tasks [等我|进行中|已完成]", hint: "查看当前项目 Bot 看板上的任务", insert: true},
+	{name: "search", title: "搜索", aliases: []string{"find", "s"},
+		usage: "/search [关键词]", hint: "搜索当前项目的主群组与任务历史", insert: true, arg: whiteboardArgSearch},
+	{name: "changes", title: "工作区改动", aliases: []string{"diff", "change"},
+		usage: "/changes [任务或仓库]", hint: "打开当前项目的工作区改动", insert: true},
+	{name: "memory", title: "记忆", aliases: []string{"mem"},
+		usage: "/memory [@Bot 或关键词]", hint: "查看当前项目 Bot 的记忆与来源", insert: true},
+	{name: "remember", title: "记住", aliases: []string{"memorize"},
+		usage: "/remember [内容]", hint: "把一段内容写入当前项目的 Bot 记忆", insert: true},
 	{name: "git-history", title: "Git 历史", aliases: []string{"git", "history", "g"},
 		usage: "/git-history", hint: "查看当前项目的提交与 Diff"},
 	{name: "term", title: "终端", aliases: []string{"terminal", "shell", "t"},
@@ -82,6 +93,11 @@ const (
 	whiteboardPaletteFiles
 	whiteboardPaletteProjects
 	whiteboardPaletteHelp
+	whiteboardPaletteTasks
+	whiteboardPaletteSearch
+	whiteboardPaletteMemoryBots
+	whiteboardPaletteMemory
+	whiteboardPaletteRemember
 )
 
 type whiteboardPaletteRow struct {
@@ -152,6 +168,37 @@ type whiteboardPaletteState struct {
 	filesRef     host.ProjectRef
 
 	projects []Project
+
+	tasks       []whiteboardTaskCandidate
+	taskFilter  string
+	taskProject string
+
+	searchHits      []whiteboardSearchHit
+	searchSeq       int
+	searchLoading   bool
+	searchErr       string
+	searchNote      string
+	searchProject   string
+	searchQuery     string
+	searchMainCount int
+	searchChatCount int
+	searchBounded   bool
+
+	memoryBots    []Bot
+	memoryRows    []whiteboardMemoryRow
+	memoryQuery   string
+	memoryProject string
+	memoryNotice  string
+
+	rememberText    string
+	rememberSource  whiteboardRememberSource
+	rememberProject string
+	rememberBots    []Bot
+	rememberBotKey  string
+	rememberScope   string
+	rememberRows    []whiteboardRememberRow
+	rememberErr     string
+	rememberSaving  bool
 }
 
 // --- composer --------------------------------------------------------------
@@ -455,6 +502,16 @@ func (a *App) runWhiteboardCommandNow(name, arg string) bool {
 		return a.runWhiteboardCreateBot(arg)
 	case "visit":
 		return a.runWhiteboardVisit(arg)
+	case "tasks":
+		return a.runWhiteboardTasks(arg)
+	case "search":
+		return a.runWhiteboardSearch(arg)
+	case "changes":
+		return a.runWhiteboardChanges(arg)
+	case "memory":
+		return a.runWhiteboardMemory(arg)
+	case "remember":
+		return a.runWhiteboardRemember(arg)
 	case "git-history":
 		if strings.TrimSpace(arg) != "" {
 			a.setWhiteboardCommandError("请先切换项目，再打开 Git")
@@ -1058,6 +1115,18 @@ func (a *App) refreshWhiteboardPalette() {
 				p.cursor = max(0, len(rows)-1)
 			}
 			return
+		case whiteboardArgSearch:
+			projectID := a.whiteboardProjectID()
+			if p.mode != whiteboardPaletteSearch || p.searchQuery != arg || p.searchProject != projectID {
+				p.cursor, p.reveal = 0, true
+				a.startWhiteboardSearch(arg)
+			}
+			p.open, p.mode, p.query, p.draft = true, whiteboardPaletteSearch, arg, draft
+			p.pinned = false
+			if p.cursor >= len(p.searchHits) {
+				p.cursor = max(0, len(p.searchHits)-1)
+			}
+			return
 		case whiteboardArgFiles:
 			if p.mode != whiteboardPaletteFiles || p.filesQuery != arg {
 				if p.mode != whiteboardPaletteFiles {
@@ -1159,12 +1228,12 @@ func whiteboardMentionRows(project Project, query string) []whiteboardMentionRow
 func (a *App) whiteboardDefaultCommands() []string {
 	state := a.whiteboardProject()
 	if state.layout.inVisit() {
-		return []string{"home", "visit", "files", "git-history", "term", "help"}
+		return []string{"home", "tasks", "search", "memory", "remember", "changes", "files", "git-history", "term", "help"}
 	}
 	if _, ok := state.layout.visibleTool(); ok {
-		return []string{"home", "project", "files", "git-history", "term", "help"}
+		return []string{"home", "project", "tasks", "search", "changes", "memory", "remember", "files", "help"}
 	}
-	return []string{"visit", "files", "git-history", "term", "project", "help"}
+	return []string{"tasks", "search", "changes", "memory", "remember", "visit", "files", "git-history", "term", "project", "help"}
 }
 
 func (a *App) whiteboardCommandRows(query string) []whiteboardPaletteRow {
@@ -1319,6 +1388,79 @@ func (a *App) whiteboardPaletteKey(k ui.TextKey) bool {
 			return true
 		}
 		return false
+	case whiteboardPaletteTasks:
+		switch k.Key {
+		case ui.KeyEscape:
+			a.dismissWhiteboardPalette()
+			return true
+		case ui.KeyUp, ui.KeyDown:
+			p.cursor = stepComposerCursor(p.cursor, len(p.tasks), k.Key)
+			p.reveal = true
+			return true
+		case ui.KeyLeft, ui.KeyRight:
+			a.stepWhiteboardTaskFilter(k.Key == ui.KeyRight)
+			return true
+		case ui.KeyEnter, ui.KeyTab:
+			a.chooseWhiteboardTask()
+			return true
+		}
+		return false
+	case whiteboardPaletteSearch:
+		switch k.Key {
+		case ui.KeyEscape:
+			a.dismissWhiteboardPalette()
+			return true
+		case ui.KeyUp, ui.KeyDown:
+			p.cursor = stepComposerCursor(p.cursor, len(p.searchHits), k.Key)
+			p.reveal = true
+			return true
+		case ui.KeyEnter, ui.KeyTab:
+			a.chooseWhiteboardSearch()
+			return true
+		}
+		return false
+	case whiteboardPaletteMemoryBots:
+		switch k.Key {
+		case ui.KeyEscape:
+			a.dismissWhiteboardPalette()
+			return true
+		case ui.KeyUp, ui.KeyDown:
+			p.cursor = stepComposerCursor(p.cursor, len(p.memoryBots), k.Key)
+			p.reveal = true
+			return true
+		case ui.KeyEnter, ui.KeyTab:
+			a.chooseWhiteboardMemoryBot()
+			return true
+		}
+		return false
+	case whiteboardPaletteMemory:
+		switch k.Key {
+		case ui.KeyEscape:
+			a.dismissWhiteboardPalette()
+			return true
+		case ui.KeyUp, ui.KeyDown:
+			p.cursor = stepComposerCursor(p.cursor, len(p.memoryRows), k.Key)
+			p.reveal = true
+			return true
+		case ui.KeyEnter, ui.KeyTab:
+			a.chooseWhiteboardMemory()
+			return true
+		}
+		return false
+	case whiteboardPaletteRemember:
+		switch k.Key {
+		case ui.KeyEscape:
+			a.dismissWhiteboardPalette()
+			return true
+		case ui.KeyUp, ui.KeyDown:
+			p.cursor = stepComposerCursor(p.cursor, len(p.rememberRows), k.Key)
+			p.reveal = true
+			return true
+		case ui.KeyEnter, ui.KeyTab:
+			a.chooseWhiteboardRemember()
+			return true
+		}
+		return false
 	}
 	switch k.Key {
 	case ui.KeyEscape:
@@ -1397,7 +1539,9 @@ func (a *App) chooseWhiteboardVisit() {
 func (a *App) dismissWhiteboardPalette() {
 	p := &a.whiteboard.palette
 	switch p.mode {
-	case whiteboardPaletteVisits, whiteboardPaletteFiles, whiteboardPaletteProjects:
+	case whiteboardPaletteVisits, whiteboardPaletteFiles, whiteboardPaletteProjects,
+		whiteboardPaletteTasks, whiteboardPaletteMemoryBots, whiteboardPaletteMemory,
+		whiteboardPaletteRemember:
 		a.restoreWhiteboardPickerDraft(p)
 		p.open = false
 		p.dismiss = a.whiteboardDraftValue()
@@ -1466,6 +1610,32 @@ func (a *App) whiteboardPaletteView(c *ui.Context, box ui.Element) {
 				query = "/help · 全部命令"
 				hint = "↑ ↓ 浏览 · Esc 关闭"
 				status = strconv.Itoa(len(p.rows))
+			case whiteboardPaletteTasks:
+				query = "/tasks · " + whiteboardTaskFilterLabel(p.taskFilter)
+				hint = "← → 切换 · Enter 打开"
+				status = strconv.Itoa(len(p.tasks))
+			case whiteboardPaletteSearch:
+				query = "/search " + p.query
+				if strings.TrimSpace(p.query) == "" {
+					query = "/search · 输入关键词"
+				}
+				hint = "↑ ↓ 选择 · Enter 打开"
+				status = strconv.Itoa(len(p.searchHits))
+			case whiteboardPaletteMemoryBots:
+				query = "/memory · 选择 Bot"
+				hint = "↑ ↓ 选择 · Enter 查看"
+				status = strconv.Itoa(len(p.memoryBots))
+			case whiteboardPaletteMemory:
+				query = "/memory " + p.memoryQuery
+				if strings.TrimSpace(p.memoryQuery) == "" {
+					query = "/memory · 当前项目"
+				}
+				hint = "↑ ↓ 选择 · Enter 打开来源"
+				status = strconv.Itoa(len(p.memoryRows))
+			case whiteboardPaletteRemember:
+				query = "/remember"
+				hint = "↑ ↓ 选择 · Enter 确认"
+				status = strconv.Itoa(len(p.rememberRows))
 			}
 			ui.Row(c).FillWidth().Height(30).Shrink(0).Padding(2, 8).Gap(8).
 				AlignItems(ui.Center).Children(func() {
@@ -1476,6 +1646,9 @@ func (a *App) whiteboardPaletteView(c *ui.Context, box ui.Element) {
 				ui.Text(c, status).Font("monospace").FontSize(textSize(textCode, -1.5)).
 					TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
 			})
+			if p.mode == whiteboardPaletteTasks {
+				a.whiteboardTaskFilterChips(c, p)
+			}
 			ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Label("whiteboard palette scroll").
 				Children(func() {
 					switch p.mode {
@@ -1489,6 +1662,16 @@ func (a *App) whiteboardPaletteView(c *ui.Context, box ui.Element) {
 						a.whiteboardProjectPaletteRows(c, p)
 					case whiteboardPaletteHelp:
 						a.whiteboardHelpPaletteRows(c, p)
+					case whiteboardPaletteTasks:
+						a.whiteboardTaskPaletteRows(c, p)
+					case whiteboardPaletteSearch:
+						a.whiteboardSearchPaletteRows(c, p)
+					case whiteboardPaletteMemoryBots:
+						a.whiteboardMemoryBotPaletteRows(c, p)
+					case whiteboardPaletteMemory:
+						a.whiteboardMemoryPaletteRows(c, p)
+					case whiteboardPaletteRemember:
+						a.whiteboardRememberPaletteRows(c, p)
 					default:
 						a.whiteboardCommandPaletteRows(c, p)
 					}

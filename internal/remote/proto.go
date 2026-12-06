@@ -728,6 +728,7 @@ type BotMemoryEntry struct {
 	Scope     string   `json:"scope"`
 	Kind      string   `json:"kind"`
 	Body      string   `json:"body"`
+	Source    string   `json:"source,omitempty"`
 	Tags      []string `json:"tags,omitempty"`
 	Active    bool     `json:"active"`
 	Core      bool     `json:"core"`

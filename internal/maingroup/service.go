@@ -427,10 +427,99 @@ func (s *Service) SubmitIDFrom(sender, id, text string, target *Target) (Item, e
 	return item, nil
 }
 
+func (s *Service) RememberNote(sender, id, text string, target Target, scope string) (Item, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return Item{}, ErrEmptyMessage
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return Item{}, fmt.Errorf("main group: memory scope is required")
+	}
+	if !target.Valid() {
+		return Item{}, ErrNoTarget
+	}
+	if strings.TrimSpace(target.ProjectID) != s.projectID {
+		return Item{}, ErrForeignTarget
+	}
+	sender = strings.TrimSpace(sender)
+	id = strings.TrimSpace(id)
+
+	s.mu.Lock()
+	if id != "" {
+		if existing := s.items[id]; existing != nil {
+			err := matchSubmissionScope(*existing, sender, text, &target, scope)
+			item := existing.Clone()
+			s.mu.Unlock()
+			return item, err
+		}
+		items, err := s.store.Load(nil)
+		if err != nil {
+			s.mu.Unlock()
+			return Item{}, err
+		}
+		if err := s.installLocked(items); err != nil {
+			s.mu.Unlock()
+			return Item{}, err
+		}
+		if existing := s.items[id]; existing != nil {
+			err := matchSubmissionScope(*existing, sender, text, &target, scope)
+			item := existing.Clone()
+			s.mu.Unlock()
+			return item, err
+		}
+	}
+	if id == "" {
+		for {
+			id = s.newID()
+			if _, exists := s.items[id]; !exists {
+				break
+			}
+		}
+	}
+	item := Item{
+		ID:          id,
+		Kind:        ItemKindUser,
+		Text:        text,
+		Author:      "local",
+		Sender:      sender,
+		Time:        s.now(),
+		State:       StateRecorded,
+		Target:      target.Clone(),
+		MemoryScope: scope,
+		MemoryState: MemoryPending,
+	}
+	if err := s.store.Append(nil, item); err != nil {
+		s.mu.Unlock()
+		return Item{}, err
+	}
+	stored := item.Clone()
+	s.items[stored.ID] = &stored
+	s.order = append(s.order, stored.ID)
+	s.mu.Unlock()
+	s.changed()
+	s.Pump()
+	return item, nil
+}
+
 // matchSubmission decides whether a retry names the same request. The
 // original row is never reinterpreted: a different body, destination or
 // sender is a conflict.
 func matchSubmission(item Item, sender, text string, target *Target) error {
+	return matchSubmissionScope(item, sender, text, target, "")
+}
+
+func matchSubmissionScope(item Item, sender, text string, target *Target, scope string) error {
+	if err := matchSubmissionBase(item, sender, text, target); err != nil {
+		return err
+	}
+	if scope != "" && strings.TrimSpace(item.MemoryScope) != scope {
+		return fmt.Errorf("%w: id %s has a different memory scope", ErrIDConflict, item.ID)
+	}
+	return nil
+}
+
+func matchSubmissionBase(item Item, sender, text string, target *Target) error {
 	if item.Sender != sender {
 		return fmt.Errorf("%w: id %s belongs to another sender", ErrIDConflict, item.ID)
 	}
@@ -1041,6 +1130,7 @@ func (s *Service) Retry(messageID string) (Item, error) {
 		return Item{}, ErrNotRetryable
 	}
 	retryMemory := item.MemoryState == MemoryFailed
+	rememberOnly := item.MemoryScope != "" && item.ChatID == "" && item.State == StateRecorded
 	requires := append([]string(nil), item.Requires...)
 	failedMemory := item.State == StateError && len(requires) > 0
 	if !retryMemory && !failedMemory && item.State != StateError && item.State != StateInterrupted {
@@ -1078,7 +1168,9 @@ func (s *Service) Retry(messageID string) (Item, error) {
 		item.MemoryError = ""
 	}
 	item.Requires = nil
-	item.State = StatePending
+	if !rememberOnly {
+		item.State = StatePending
+	}
 	item.Error = ""
 	item.Attempt++
 	stored := item.Clone()
