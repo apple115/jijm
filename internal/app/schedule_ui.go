@@ -10,6 +10,8 @@ import (
 	"jijm/internal/schedule"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 type scheduleDialog struct {
@@ -34,7 +36,7 @@ func (a *App) scheduleEntry(c *ui.Context, project Project) {
 	if link == nil || !link.Caps().HasSchedules() {
 		return
 	}
-	a.workbenchRailRow(c, "project schedules", iconClock, "定时任务", 0, false, false, false, func() {
+	a.workbenchRailRow(c, "project schedules", jui.IconClock, "定时任务", 0, false, false, false, func() {
 		d := &scheduleDialog{open: true, project: project, link: link}
 		a.schedules = d
 		a.scheduleAction(d, "schedule.list", schedule.Task{})
@@ -141,7 +143,7 @@ func (a *App) scheduleView(c *ui.Context) {
 				title = "新建定时任务"
 			}
 		}
-		dialogHeader(c, iconClock, title, d.project.Name, "close schedules", func() { d.open = false })
+		dialogHeader(c, jui.IconClock, title, d.project.Name, "close schedules", func() { d.open = false })
 		if d.err != "" {
 			ui.Text(c, d.err).TextColor(c.Theme().Danger).FontSize(textSize(textInterface, 0))
 		}

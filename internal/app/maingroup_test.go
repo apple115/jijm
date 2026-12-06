@@ -394,12 +394,12 @@ func TestMainGroupDeliveryWritesTheBotChatDocument(t *testing.T) {
 	for {
 		item, ok := svc.Item("m1")
 		if ok && item.ChatID != "" {
-			fields, found, err := a.localDocs.ChatItemFields(item.ChatID, "mg-m1")
+			fields, found, err := a.localStore().ChatItemFields(item.ChatID, "mg-m1")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if found && docString(fields, "main_group_message_id") == "m1" {
-				chat, err := a.localDocs.ChatDoc(item.ChatID)
+				chat, err := a.localStore().ChatDoc(item.ChatID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -408,7 +408,7 @@ func TestMainGroupDeliveryWritesTheBotChatDocument(t *testing.T) {
 				}
 				// The row is durable whether or not the workspace chat row has
 				// synced yet; the executor only needs the binding at claim time.
-				if _, _, err := a.localDocs.ChatItemExec(item.ChatID, "mg-m1"); err != nil {
+				if _, _, err := a.localStore().ChatItemExec(item.ChatID, "mg-m1"); err != nil {
 					t.Fatal(err)
 				}
 				return

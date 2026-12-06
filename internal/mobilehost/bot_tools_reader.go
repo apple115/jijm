@@ -9,6 +9,15 @@ import (
 )
 
 var _ bottools.Reader = (*BotTools)(nil)
+var _ bottools.HistoryChatSearcher = (*BotTools)(nil)
+
+func (t *BotTools) SearchHistoryChatIDs(projectID, botID, terms string) ([]string, bool, error) {
+	return t.docs.SearchHistoryChatIDs(projectID, botID, terms)
+}
+
+func (t *BotTools) HistoryRowsForChats(chatIDs []string) ([]core.BotHistoryRow, error) {
+	return t.docs.BotHistoryRowsForChats(chatIDs)
+}
 
 func (t *BotTools) DeviceID() string {
 	return t.docs.DeviceID()

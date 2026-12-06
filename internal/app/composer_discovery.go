@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 func composerDiscoveryPanel(c *ui.Context, label string, box ui.Element, height float32) ui.Element {
@@ -19,7 +21,7 @@ func composerDiscoveryPanel(c *ui.Context, label string, box ui.Element, height 
 func (a *App) composerDiscoveryHeader(c *ui.Context, query, status string, pending bool, failure, retryLabel string, retry func()) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Height(36).Shrink(0).Padding(3, 8).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Tooltip("↑ ↓ 选择；Enter / Tab 插入；Esc 关闭")
+		ui.Icon(c, jui.IconSearch).FontSize(12).TextColor(t.TextMuted).Tooltip("↑ ↓ 选择；Enter / Tab 插入；Esc 关闭")
 		ui.Text(c, query).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().MinWidth(0).Grow(1)
 		ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 		if pending {
@@ -31,7 +33,7 @@ func (a *App) composerDiscoveryHeader(c *ui.Context, query, status string, pendi
 				tip = failure + "\n重试"
 			}
 			b := ui.ButtonBase(c.Key(retryLabel)).KeepFocus().Padding(5).Radius(5).Label(retryLabel).Tooltip(tip)
-			b.Children(func() { ui.Icon(c, iconRefresh).FontSize(12).TextColor(t.TextMuted) })
+			b.Children(func() { ui.Icon(c, jui.IconRefresh).FontSize(12).TextColor(t.TextMuted) })
 			if b.Hovered() {
 				b.Background(t.SurfaceHover)
 			}
@@ -45,9 +47,9 @@ func (a *App) composerDiscoveryHeader(c *ui.Context, query, status string, pendi
 func composerEmptyState(c *ui.Context, status, failure string) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Padding(14, 10).Gap(8).Children(func() {
-		glyph, tint := iconSearch, t.TextMuted
+		glyph, tint := jui.IconSearch, t.TextMuted
 		if failure != "" {
-			glyph, tint, status = iconAlert, t.Danger, failure
+			glyph, tint, status = jui.IconAlert, t.Danger, failure
 		}
 		ui.Icon(c, glyph).FontSize(12).TextColor(tint)
 		ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(tint).MinWidth(0).Grow(1).SingleLine().Tooltip(status)
@@ -173,7 +175,7 @@ func (a *App) composerDiscoveryView(c *ui.Context, chat *chatState, in, box ui.E
 						row.Background(t.SurfaceHover)
 					}
 					row.Children(func() {
-						ui.Icon(c, iconFile).FontSize(12).TextColor(t.TextMuted)
+						ui.Icon(c, jui.IconFile).FontSize(12).TextColor(t.TextMuted)
 						ui.Text(c, hit.Name).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().MinWidth(0).Grow(1)
 					})
 					if i == s.cursor && s.reveal {

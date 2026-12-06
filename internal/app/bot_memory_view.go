@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/memory"
+	jui "jijm/internal/ui"
 )
 
 // The project bot's Memory page reads the same curated files the bot writes
@@ -678,7 +679,7 @@ func (a *App) botMemoryPage(c *ui.Context) {
 		switch {
 		case s.memoryErr != "":
 			ui.Column(c).FillWidth().Grow(1).Center().Gap(8).Padding(0, 24).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(20).TextColor(t.Danger)
+				ui.Icon(c, jui.IconAlert).FontSize(20).TextColor(t.Danger)
 				ui.Text(c, s.memoryErr).Label("memory error " + s.memoryErr).
 					FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 					FillWidth().Tooltip(s.memoryErr)
@@ -692,7 +693,7 @@ func (a *App) botMemoryPage(c *ui.Context) {
 			})
 		default:
 			a.botMemoryFilterRow(c)
-			hairline(c, t.Border, false)
+			jui.Hairline(c, t.Border, false)
 			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).Label("memory list pane").Width(botMemoryListWidth).Shrink(0).
 					FillHeight().Children(func() {
@@ -705,7 +706,7 @@ func (a *App) botMemoryPage(c *ui.Context) {
 								keys = append(keys, "memory-row:"+row.key)
 							}
 						}
-						tr := a.listExitTransition(c, "memory-list:"+s.memoryFilter, keys, listRowExitTransition)
+						tr := a.listExitTransition(c, "memory-list:"+s.memoryFilter, keys, jui.ListRowExitTransition)
 						ui.Column(c.Key("memory-list:"+s.memoryFilter)).FillWidth().Padding(10, 8).Gap(8).Children(func() {
 							for _, group := range groups {
 								a.botMemoryGroupView(c, group, tr)
@@ -713,7 +714,7 @@ func (a *App) botMemoryPage(c *ui.Context) {
 						})
 					})
 				})
-				hairline(c, t.Border, true)
+				jui.Hairline(c, t.Border, true)
 				if s.memoryEditing {
 					ui.Column(c).Label("memory edit pane").Grow(1).MinWidth(0).FillHeight().
 						Padding(18, 24).Children(func() {
@@ -773,7 +774,7 @@ func (a *App) botMemoryEditForm(c *ui.Context) {
 								ui.Text(c, opt.label).FontSize(textSize(textInterface, -0.5)).FontWeight(400).SingleLine()
 							})
 							if active {
-								b.Background(raisedSurface(t)).TextColor(t.Text)
+								b.Background(jui.RaisedSurface(t)).TextColor(t.Text)
 							} else {
 								b.TextColor(t.TextMuted)
 							}
@@ -799,7 +800,7 @@ func (a *App) botMemoryEditForm(c *ui.Context) {
 							ui.Text(c, label).FontSize(textSize(textInterface, -0.5)).FontWeight(400).SingleLine()
 						})
 						if active {
-							b.Background(raisedSurface(t)).TextColor(t.Text)
+							b.Background(jui.RaisedSurface(t)).TextColor(t.Text)
 						} else {
 							b.TextColor(t.TextMuted)
 						}
@@ -867,13 +868,13 @@ func (a *App) botMemoryDeleteDialog(c *ui.Context) {
 	t := c.Theme()
 	ui.DialogBase(c, &s.memoryDeleteOpen, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(dialogScrim(t))
+		back.Background(jui.DialogScrim(t))
 		panel.Width(min(float32(420), w-32)).MaxHeight(min(float32(360), h-32)).
-			Padding(18).Gap(10).Radius(12).Background(raisedSurface(t)).
+			Padding(18).Gap(10).Radius(12).Background(jui.RaisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("memory delete dialog")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Warning)
+				ui.Icon(c, jui.IconAlert).FontSize(14).TextColor(t.Warning)
 				ui.Text(c, "删除这条记忆？").FontSize(textSize(textInterface, 1)).FontWeight(600).
 					TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
 			})
@@ -912,7 +913,7 @@ func (a *App) botMemoryTabControl(c *ui.Context) {
 				ui.Text(c, def.label).FontSize(textSize(textInterface, -1)).SingleLine()
 			})
 			if active {
-				b.Background(raisedSurface(t)).TextColor(t.Text)
+				b.Background(jui.RaisedSurface(t)).TextColor(t.Text)
 			} else {
 				b.TextColor(t.TextMuted)
 			}
@@ -1069,7 +1070,7 @@ func botMemoryMetaRow(c *ui.Context, label, value string) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
 		ui.Text(c, label).Width(56).Shrink(0).FontSize(textSize(textInterface, -1)).
-			TextColor(inkTertiaryColor(t)).SingleLine()
+			TextColor(jui.InkTertiaryColor(t)).SingleLine()
 		ui.Text(c, value).FontSize(textSize(textInterface, -1)).TextColor(t.Text).
 			SingleLine().Grow(1).MinWidth(0).Tooltip(value)
 	})
@@ -1099,7 +1100,7 @@ func (a *App) botMemoryEntryDetail(c *ui.Context, row botMemoryRow) {
 				TextColor(t.Text).SingleLine().Grow(1).MinWidth(0).Tooltip(botMemoryEntryTitle(e))
 			if a.botMemoryEntryEditable(e) {
 				actionButton(c, actionNeutral, "编辑", "memory edit", "编辑这条记忆", false, a.botMemoryStartEdit)
-				iconButton(c, iconTrash, "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
+				jui.IconButton(c, jui.IconTrash, "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
 			}
 		})
 		if body := botMemoryEntryRest(e.Body); body != "" {
@@ -1141,7 +1142,7 @@ func (a *App) botMemoryGoalDetail(c *ui.Context, row botMemoryRow) {
 			for _, step := range goal.Plan {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					if step.Done {
-						ui.Icon(c, iconCheck).FontSize(11).TextColor(t.TextMuted).
+						ui.Icon(c, jui.IconCheck).FontSize(11).TextColor(t.TextMuted).
 							Label("memory goal step done " + goal.ID)
 					} else {
 						ui.Box(c).Width(11).Height(11).Shrink(0).Radius(2).
@@ -1214,7 +1215,7 @@ func (a *App) botMemoryEmpty(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Padding(0, 24).Gap(8).Center().
 		Label("memory empty " + a.botSurface.memoryFilter).Children(func() {
-		ui.Icon(c, iconMemory).FontSize(24).TextColor(t.TextMuted)
+		ui.Icon(c, jui.IconMemory).FontSize(24).TextColor(t.TextMuted)
 		ui.Text(c, title).FontSize(textSize(textInterface, 1)).TextColor(t.Text)
 		ui.Text(c, detail).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})

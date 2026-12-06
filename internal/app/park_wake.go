@@ -107,13 +107,6 @@ func (a *App) wakeParkedWait(ev hc.Event) {
 	if c == nil || a.chatIsRemote(c) {
 		return
 	}
-	// A work chat the bot opened, or any chat registered with chat_watch,
-	// receives a durable inbox event instead of an injected [event] turn. The
-	// bot's serial worker then decides when to read it (docs/project-bot.md 6,
-	// 7). Every other chat keeps the turn-injection behavior below.
-	if a.routeParkWakeToBot(c, t, turn, state, ev.Type) {
-		return
-	}
 	if ev.Type == "turn" {
 		a.sendTurnFor(c, parkTurnText(t, turn, state), nil, "")
 	} else {

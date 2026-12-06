@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/core/bottools"
 	"jijm/internal/doc"
 )
 
@@ -294,7 +295,7 @@ func TestBotHistoryRowsFromDocScope(t *testing.T) {
 	}
 	// A citation names the chat document's item, which is also the id
 	// chat_read reports for the row.
-	if got := botHistoryCitation(botHistoryHit{ChatID: "cccc0001", ItemID: "doc:u1"}); got != "jijm://chat/cccc0001/message/doc:u1" {
+	if got := bottools.HistoryCitation(botHistoryHit{ChatID: "cccc0001", ItemID: "doc:u1"}); got != "jijm://chat/cccc0001/message/doc:u1" {
 		t.Fatalf("citation = %q", got)
 	}
 }

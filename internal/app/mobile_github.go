@@ -3,7 +3,6 @@ package app
 import (
 	githubpkg "jijm/internal/github"
 	"jijm/internal/host"
-	"jijm/internal/remote"
 )
 
 // The host's GitHub read (spec: remote GitHub inspector). The read itself
@@ -18,8 +17,6 @@ var (
 	hostFindGH  = githubpkg.FindGH
 	hostFindGit = githubpkg.FindGit
 )
-
-var _ remote.Backend = (*App)(nil)
 
 // hostGitHubDeps is the machine the server's GitHub reads run on: the
 // project's own machine through machine.exec, with this host's executables

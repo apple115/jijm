@@ -1058,6 +1058,37 @@ func fixtureShellKeyMarker(key string) string {
 	return "<" + key + ">"
 }
 
+// ChatCommandsSnapshot implements remote.Backend's optional command surface,
+// so the phone's slash palette sees a loaded list without a real sidecar.
+func (b *fixtureBackend) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ChatCommandsResult{}, remote.ErrUnknownChat
+	}
+	return remote.ChatCommandsResult{
+		Commands: []remote.ChatCommand{
+			{Name: "compact", Description: "压缩上下文，继续当前对话"},
+			{Name: "review", Description: "审查当前改动", ArgumentHint: "<path>"},
+			{Name: "security-review", Description: "对未提交的改动做安全审查"},
+			{Name: "init", Description: "生成项目说明文件"},
+			{Name: "btw", Description: "开一个不打断当前对话的侧问", Builtin: true},
+		},
+		Loaded:   true,
+		Revision: 1,
+	}, nil
+}
+
+// RefreshChatCommands implements remote.ChatCommandsBackend.
+func (b *fixtureBackend) RefreshChatCommands(chatID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ErrUnknownChat
+	}
+	return nil
+}
+
 // ChatSettings implements remote.Backend with canned choices, so the phone
 // shows all three chips loaded.
 func (b *fixtureBackend) ChatSettings(chatID string) (remote.ChatSettings, error) {

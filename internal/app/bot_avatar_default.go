@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The default bot avatar: one tokenized robot derived from the theme at
@@ -54,7 +56,7 @@ func botAvatarPaletteOf(t *ui.Theme) botAvatarPalette {
 		warm = botAvatarWarmDark
 	}
 	return botAvatarPalette{
-		body:    botAvatarHex(raisedSurface(t)),
+		body:    botAvatarHex(jui.RaisedSurface(t)),
 		panel:   botAvatarHex(t.Surface),
 		ink:     botAvatarHex(t.Text),
 		outline: botAvatarHex(t.Border.Mix(t.TextMuted, 0.45)),

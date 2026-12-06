@@ -213,19 +213,31 @@ func testChatOps(t *testing.T, device, itemID, text string) []doc.Op {
 // the ordinary fake for the rest of the Backend surface.
 type syncTestBackend struct {
 	*fakeBackend
-	mu      sync.Mutex
-	engine  *localsync.Engine
-	devices []string
+	mu       sync.Mutex
+	engine   *localsync.Engine
+	policies map[string]localsync.Policy
+	devices  []string
+}
+
+func (b *syncTestBackend) SetSyncPolicy(deviceID string, policy localsync.Policy) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.policies == nil {
+		b.policies = make(map[string]localsync.Policy)
+	}
+	b.policies[deviceID] = policy
 }
 
 func (b *syncTestBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
 	b.mu.Lock()
 	b.devices = append(b.devices, deviceID)
 	engine := b.engine
+	policy := b.policies[deviceID]
 	b.mu.Unlock()
 	if engine == nil {
 		return nil, errors.New("test backend has no engine")
 	}
+	engine.SetPolicy(policy)
 	var out []localsync.Message
 	for _, msg := range messages {
 		replies, err := engine.Handle(msg)

@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The terminal page is the selected terminal's whole surface: one 42 DIP
@@ -67,21 +69,21 @@ func (a *App) terminalPageHeader(c *ui.Context, item *terminalItem) {
 		tip += "\n" + item.cwd
 	}
 	tip += "\n" + status
-	ui.Row(c).Label("terminal page header").Height(chatHeaderHeight).Shrink(0).FillWidth().
+	ui.Row(c).Label("terminal page header").Height(jui.ChatHeaderHeight).Shrink(0).FillWidth().
 		Gap(8).Padding(0, 14).AlignItems(ui.Center).Background(t.Background).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).DragWindow().Children(func() {
-		ui.Icon(c, iconPrompt).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(c, jui.IconPrompt).FontSize(12).TextColor(t.TextMuted).Shrink(0)
 		ui.Text(c, item.name).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 			SingleLine().Shrink(1).MaxWidth(220).Tooltip(tip).Label("terminal page name " + item.name)
-		hairline(c, t.Border, true).Height(14).Width(1).Margin(0, 2).Label("terminal title divider")
+		jui.Hairline(c, t.Border, true).Height(14).Width(1).Margin(0, 2).Label("terminal title divider")
 		ui.Text(c, item.machineLabel()).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 			SingleLine().Shrink(0).Tooltip(tip)
 		a.terminalStatusMark(c, item)
 		ui.Spacer(c)
 		if msg := a.shellCleanupError(); msg != "" {
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(msg)
+			ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(t.Warning).Tooltip(msg)
 		}
-		terminalHeaderIcon(c, iconRefresh, "restart terminal", "重启终端", a.stopping || a.hcReconnecting,
+		terminalHeaderIcon(c, jui.IconRefresh, "restart terminal", "重启终端", a.stopping || a.hcReconnecting,
 			func() { a.restartShell(item) })
 		closeTip := "关闭终端（结束进程）"
 		if item.jijmHost != "" {
@@ -89,7 +91,7 @@ func (a *App) terminalPageHeader(c *ui.Context, item *terminalItem) {
 			// only the view.
 			closeTip = "关闭这个终端视图（host 上的终端继续运行）"
 		}
-		terminalHeaderIcon(c, iconTrash, "close terminal", closeTip, a.stopping,
+		terminalHeaderIcon(c, jui.IconTrash, "close terminal", closeTip, a.stopping,
 			func() { a.closeShell(item) })
 	})
 }
@@ -112,18 +114,18 @@ func terminalHeaderIcon(c *ui.Context, ic *ui.SVG, label, tip string, disabled b
 func (a *App) terminalStatusMark(c *ui.Context, item *terminalItem) {
 	t := c.Theme()
 	text := terminalStatusText(item)
-	icon, color, size := iconDot, t.TextMuted, float32(6)
+	icon, color, size := jui.IconDot, t.TextMuted, float32(6)
 	switch item.phase {
 	case shellStarting:
-		icon, size = iconLoader, 11
+		icon, size = jui.IconLoader, 11
 	case shellReconnecting:
-		icon, color, size = iconLoader, t.Warning, 11
+		icon, color, size = jui.IconLoader, t.Warning, 11
 	case shellLive:
-		icon, color, size = iconDot, t.Success, 6
+		icon, color, size = jui.IconDot, t.Success, 6
 	case shellExited:
-		icon, color = iconDot, t.TextMuted
+		icon, color = jui.IconDot, t.TextMuted
 	case shellFailed:
-		icon, color, size = iconAlert, t.Danger, 11
+		icon, color, size = jui.IconAlert, t.Danger, 11
 	}
 	el := ui.Icon(c, icon).FontSize(size).TextColor(color).
 		Label("terminal status " + terminalPhaseWord(item.phase)).Tooltip(text)
@@ -199,16 +201,16 @@ func (a *App) terminalExitState(c *ui.Context, item *terminalItem) {
 	t := c.Theme()
 	text, ok := shellExitSummary(item.exitErr)
 	color := t.Danger
-	ic := iconAlert
+	ic := jui.IconAlert
 	if ok {
-		color, ic = t.Success, iconCheck
+		color, ic = t.Success, jui.IconCheck
 	}
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Shrink(0).
 		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color)
 		ui.Text(c, text).Font("monospace").FontSize(textSize(textCode, 0)).TextColor(color).
 			SingleLine().Grow(1).Tooltip(text)
-		iconButton(c, iconRefresh, "restart terminal", "重启", false,
+		jui.IconButton(c, jui.IconRefresh, "restart terminal", "重启", false,
 			func() { a.restartShell(item) })
 	})
 }
@@ -223,10 +225,10 @@ func (a *App) terminalLoadingState(c *ui.Context) {
 func (a *App) terminalFailedState(c *ui.Context, item *terminalItem) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
+		ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger)
 		ui.Text(c, item.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 			SingleLine().Grow(1).Tooltip(item.err)
-		iconButton(c, iconRefresh, "retry terminal", "重连原会话", a.stopping || a.hcReconnecting,
+		jui.IconButton(c, jui.IconRefresh, "retry terminal", "重连原会话", a.stopping || a.hcReconnecting,
 			func() { a.retryShell(item) })
 	})
 }
@@ -234,9 +236,9 @@ func (a *App) terminalFailedState(c *ui.Context, item *terminalItem) {
 func (a *App) terminalEmptyState(c *ui.Context, item *terminalItem) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Center().Children(func() {
-		ui.Icon(c, iconPrompt).FontSize(26).TextColor(t.TextMuted).
+		ui.Icon(c, jui.IconPrompt).FontSize(26).TextColor(t.TextMuted).
 			Label("no terminal").Tooltip(item.name)
-		iconButton(c, iconRefresh, "start terminal", "启动", a.stopping,
+		jui.IconButton(c, jui.IconRefresh, "start terminal", "启动", a.stopping,
 			func() { a.restartShell(item) })
 	})
 }

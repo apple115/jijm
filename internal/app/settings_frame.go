@@ -1,6 +1,8 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+)
 
 // settingsSection is the one settings page shown in the content frame.
 type settingsSection uint8
@@ -26,17 +28,17 @@ var settingsSections = [...]settingsSection{
 func (s settingsSection) title() string {
 	switch s {
 	case settingsSectionAppearance:
-		return "外观"
+		return "Appearance"
 	case settingsSectionNotifications:
-		return "通知"
+		return "Notifications"
 	case settingsSectionProjects:
-		return "项目"
+		return "Projects"
 	case settingsSectionPaths:
-		return "路径"
+		return "Paths"
 	case settingsSectionConnections:
-		return "连接"
+		return "Connections"
 	default:
-		return "关于"
+		return "About"
 	}
 }
 
@@ -60,45 +62,69 @@ func (s settingsSection) navLabel() string {
 func (s settingsSection) icon() *ui.SVG {
 	switch s {
 	case settingsSectionAppearance:
-		return iconMonitor
+		return iconSun
 	case settingsSectionNotifications:
 		return iconBell
 	case settingsSectionProjects:
-		return iconProjects
-	case settingsSectionPaths:
 		return iconFolder
+	case settingsSectionPaths:
+		return iconRoute
 	case settingsSectionConnections:
-		return iconGlobe
+		return iconPlug
 	default:
-		return iconHelp
+		return iconInfo
 	}
 }
 
 func (s settingsSection) description() string {
 	switch s {
 	case settingsSectionAppearance:
-		return "管理默认模型、窗口主题、字体与文字大小。"
+		return "Manage the default model, window theme, fonts and text size."
 	case settingsSectionNotifications:
-		return "jijm 在后台时通知 turn 完成和 worker 状态变化。"
+		return "System notifications and phone push. Automatic alerts only fire while jijm is in the background."
 	case settingsSectionProjects:
-		return "管理项目、所在机器与目录；新建和编辑都在这里完成。"
+		return "Manage projects, their machines and directories."
 	case settingsSectionPaths:
-		return "程序、GitHub 与仓库路径；留空会自动检测。"
+		return "Program, GitHub and repository paths; leave blank to auto-detect."
 	case settingsSectionConnections:
-		return "移动端访问与远端 host 连接。"
+		return "Mobile access and remote host connections."
 	default:
-		return "jijm 的版本与运行信息。"
+		return "jijm's version and runtime information."
+	}
+}
+
+func (s settingsSection) group() string {
+	switch s {
+	case settingsSectionAppearance, settingsSectionNotifications:
+		return "Personal"
+	case settingsSectionProjects, settingsSectionPaths:
+		return "Workspace"
+	case settingsSectionConnections:
+		return "Devices"
+	default:
+		return ""
 	}
 }
 
 const (
 	settingsNavWidth      float32 = 176
 	settingsFormLabelBase float32 = 116
-	settingsFormMaxWidth  float32 = 760
+	settingsContentWidth  float32 = 720
+	// settingsFormMaxWidth keeps the archive page's geometry beside the
+	// settings column.
+	settingsFormMaxWidth float32 = 760
 	// settingsProjectsMaxWidth lets the project rows and their forms use the
 	// extra width Settings has over the old projects dialog.
 	settingsProjectsMaxWidth float32 = 960
 )
+
+func settingsSectionHeader(c *ui.Context, title, description string) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Text(c, title).FontSize(16).FontWeight(600).TextColor(t.Text)
+		ui.Text(c, description).FontSize(12).TextColor(t.TextMuted)
+	})
+}
 
 func (a *App) settingsFormLabelWidth(c *ui.Context) float32 {
 	width, _ := c.Size()
@@ -108,80 +134,105 @@ func (a *App) settingsFormLabelWidth(c *ui.Context) float32 {
 	return settingsFormLabelBase
 }
 
-// settingsFrame replaces the chat/inspector area while Settings is open.
-func (a *App) settingsFrame(c *ui.Context) {
-	width, _ := c.Size()
-	frameWidth := float32(width) - a.sidebarWidth - 1
-	ui.Column(c).FillWidth().FillHeight().Label("settings frame").Children(func() {
-		a.settingsFrameHeader(c)
-		if frameWidth >= 640 {
-			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-				a.settingsNavColumn(c)
-				a.settingsFormPane(c, frameWidth)
+// settingsRail is the workbench rail while Settings is the active tab: the
+// same 224 DIP column, turned into settings navigation.
+func (a *App) settingsRail(c *ui.Context, base *ui.Theme) {
+	ui.Themed(c, workbenchRailAppearance(base)).Label("settings rail").
+		Width(workbenchRailWidth).Shrink(0).FillHeight().
+		Children(func() {
+			ui.Column(c).FillWidth().FillHeight().Padding(10).Children(func() {
+				a.settingsRailBody(c)
 			})
-			return
-		}
-		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			a.settingsNavRow(c)
-			a.settingsFormPane(c, frameWidth)
 		})
-	})
 }
 
-func (a *App) settingsFrameHeader(c *ui.Context) {
+// settingsRailBody is shared by the open rail and the collapsed peek drawer.
+func (a *App) settingsRailBody(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Label("settings header").Height(bandHeight).Shrink(0).FillWidth().
-		Gap(8).Padding(0, 12).AlignItems(ui.Center).Background(t.Background).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		iconButton(c, iconArrowLeft, "close settings", "返回", false, a.closeSettings)
-		ui.Icon(c, iconGear).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, "设置").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
-		ui.Spacer(c)
+	back := ui.ButtonBase(c).Label("close settings").FillWidth().Height(32).Radius(8).
+		Padding(0, 8).Gap(7).AlignItems(ui.Center).
+		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
+		Shadow(0, 1, 2, 0, ui.RGBA(31, 30, 28, 0.05)).Tooltip("Back to app (Esc)")
+	back.Children(func() {
+		ui.Icon(c, iconArrowLeft).FontSize(14).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(c, "Back to app").FontSize(12.5).TextColor(t.Text).SingleLine().Grow(1)
+		ui.Text(c, "esc").Font("monospace").FontSize(10).TextColor(inkTertiaryColor(t)).Shrink(0)
 	})
-}
+	if back.Hovered() {
+		back.Background(t.SurfaceHover)
+	}
+	if back.Clicked() {
+		a.closeSettings()
+	}
 
-func (a *App) settingsNavColumn(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Width(settingsNavWidth).Shrink(0).FillHeight().Padding(8).Gap(2).
-		BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Label("settings nav").Children(func() {
+	ui.Scroll(c).Label("settings nav").Grow(1).MinHeight(0).
+		Padding(16, 0, 0, 0).Children(func() {
+		var group string
 		for _, section := range settingsSections {
-			a.settingsNavButton(c, section, false)
+			if section == settingsSectionAbout {
+				continue
+			}
+			if g := section.group(); g != group {
+				group = g
+				ui.Text(c, group).FontSize(10.5).FontWeight(500).
+					TextColor(inkTertiaryColor(t)).Padding(14, 8, 4, 8)
+			}
+			a.settingsNavRow(c, section)
 		}
 	})
-}
 
-func (a *App) settingsNavRow(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Shrink(0).Padding(8, 12).Gap(2).Wrap().
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Label("settings nav").Children(func() {
-		for _, section := range settingsSections {
-			a.settingsNavButton(c, section, true)
+	ui.Column(c).Label("settings foot").FillWidth().Height(30).Shrink(0).Children(func() {
+		active := a.settingsForm.section == settingsSectionAbout
+		b := ui.ButtonBase(c).Label("settings nav about").FillWidth().Height(30).Shrink(0).Radius(6).
+			Padding(0, 8).Gap(9).AlignItems(ui.Center)
+		b.Children(func() {
+			iconColor := t.TextMuted
+			weight := 400
+			if active {
+				iconColor, weight = t.Text, 600
+			}
+			ui.Icon(c, iconInfo).FontSize(15).TextColor(iconColor).Shrink(0)
+			ui.Text(c, "About").FontSize(13).FontWeight(weight).TextColor(t.Text).SingleLine()
+			ui.Spacer(c)
+			ui.Text(c, "jijm "+a.runningVersion()).Font("monospace").FontSize(10).
+				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+		})
+		switch {
+		case active:
+			b.Background(t.SurfacePressed)
+		case b.Hovered():
+			b.Background(ui.RGBA(33, 32, 28, 0.055))
+		}
+		if b.Clicked() {
+			a.retractWorkbenchPeek()
+			a.settingsForm.section = settingsSectionAbout
 		}
 	})
+	ui.Box(c).FillWidth().Height(38).Shrink(0)
 }
 
-func (a *App) settingsNavButton(c *ui.Context, section settingsSection, compact bool) {
+func (a *App) settingsNavRow(c *ui.Context, section settingsSection) {
 	t := c.Theme()
 	active := a.settingsForm.section == section
-	b := ui.ButtonBase(c).Label("settings nav " + section.navLabel()).
-		Justify(ui.Start).Gap(7).Radius(6)
-	if compact {
-		b.Height(30).Padding(0, 8)
-	} else {
-		b.FillWidth().Height(34).Padding(0, 10)
-	}
-	color := t.TextMuted
-	if active {
-		color = t.Text
-		b.Background(t.Surface)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
+	b := ui.ButtonBase(c).Label("settings nav "+section.navLabel()).
+		FillWidth().Height(30).Radius(6).Padding(0, 8).Gap(9).AlignItems(ui.Center)
 	b.Children(func() {
-		ui.Icon(c, section.icon()).FontSize(14).TextColor(color).Shrink(0)
-		ui.Text(c, section.title()).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine()
+		iconColor := t.TextMuted
+		weight := 400
+		if active {
+			iconColor, weight = t.Text, 600
+		}
+		ui.Icon(c, section.icon()).FontSize(15).TextColor(iconColor).Shrink(0)
+		ui.Text(c, section.title()).FontSize(13).FontWeight(weight).TextColor(t.Text).SingleLine().Grow(1)
 	})
+	switch {
+	case active:
+		b.Background(t.SurfacePressed)
+	case b.Hovered():
+		b.Background(ui.RGBA(33, 32, 28, 0.055))
+	}
 	if b.Clicked() {
+		a.retractWorkbenchPeek()
 		if a.settingsForm.section == settingsSectionProjects && section != settingsSectionProjects {
 			a.leaveProjectSettings()
 		}
@@ -189,80 +240,83 @@ func (a *App) settingsNavButton(c *ui.Context, section settingsSection, compact 
 	}
 }
 
-func (a *App) settingsFormPane(c *ui.Context, frameWidth float32) {
-	padding := float32(24)
-	if frameWidth < 640 {
-		padding = 16
-	}
-	maxWidth := settingsFormMaxWidth
-	if a.settingsForm.section == settingsSectionProjects {
-		maxWidth = settingsProjectsMaxWidth
-	}
-	ui.Scroll(c).FillWidth().FillHeight().Grow(1).MinHeight(0).Label("settings content").Children(func() {
-		ui.Column(c).FillWidth().MaxWidth(maxWidth).
-			Padding(20, padding, 28, padding).Label("settings form").Children(func() {
-			a.settingsSectionView(c, a.settingsForm.section)
+// settingsFrame is the settings page's content: a 720 DIP centered column
+// with the section title and its cards. The old dialog header and its own nav
+// are gone; the band's tab and the rail carry those.
+func (a *App) settingsFrame(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Label("settings frame").FillWidth().FillHeight().Justify(ui.Center).Children(func() {
+		ui.Scroll(c).Label("settings content").FillHeight().FillWidth().MaxWidth(settingsContentWidth).
+			Shrink(0).Children(func() {
+			ui.Column(c).Label("settings form").FillWidth().Padding(26, 24, 28, 24).Gap(22).Children(func() {
+				section := a.settingsForm.section
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					ui.Text(c, section.title()).FontSize(16).FontWeight(600).TextColor(t.Text)
+					ui.Text(c, section.description()).FontSize(12).TextColor(t.TextMuted)
+				})
+				a.settingsSectionView(c, section)
+			})
 		})
 	})
 }
 
+// settingsCard groups one section's rows on the raised paper the artboard
+// uses for every settings surface.
+func settingsCard(c *ui.Context, build func()) {
+	t := c.Theme()
+	ui.Column(c).Label("settings card").FillWidth().Clip().
+		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(ui.Hex("#E4E2DE")).
+		Radius(12).Shadow(0, 1, 2, 0, ui.RGBA(31, 30, 28, 0.03)).
+		Padding(0, 16).Children(build)
+}
+
 func (a *App) settingsSectionView(c *ui.Context, section settingsSection) {
-	ui.Column(c).FillWidth().Gap(24).Children(func() {
-		settingsSectionHeader(c, section.title(), section.description())
+	ui.Column(c).FillWidth().Gap(22).Children(func() {
 		switch section {
 		case settingsSectionAppearance:
-			ui.Column(c).FillWidth().Gap(24).Children(func() {
-				ui.Column(c).FillWidth().Gap(16).Children(func() {
-					settingsGroupHeading(c, "模型与主题")
-					a.settingsChoices(c)
-				})
-				a.settingsFonts(c)
-				a.settingsTextSizes(c)
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				settingsGroupHeading(c, "Model & theme")
+				settingsCard(c, func() { a.settingsChoices(c) })
+			})
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				settingsGroupHeading(c, "Fonts")
+				settingsCard(c, func() { a.settingsFonts(c) })
+			})
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				settingsGroupHeading(c, "Text size")
+				settingsCard(c, func() { a.settingsTextSizes(c) })
 			})
 		case settingsSectionNotifications:
-			a.settingsNotifications(c)
+			settingsCard(c, func() { a.settingsNotifications(c) })
 		case settingsSectionProjects:
 			a.settingsProjects(c)
 		case settingsSectionPaths:
-			ui.Column(c).FillWidth().Gap(24).Children(func() {
-				ui.Column(c).FillWidth().Gap(16).Children(func() {
-					settingsGroupHeading(c, "程序位置")
-					a.settingsProgramPaths(c)
-				})
-				ui.Column(c).FillWidth().Gap(16).Children(func() {
-					settingsGroupHeading(c, "GitHub")
-					a.settingsGitHubPaths(c)
-				})
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				settingsGroupHeading(c, "Program paths")
+				settingsCard(c, func() { a.settingsProgramPaths(c) })
+			})
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				settingsGroupHeading(c, "GitHub")
+				settingsCard(c, func() { a.settingsGitHubPaths(c) })
 			})
 		case settingsSectionConnections:
-			ui.Column(c).FillWidth().Gap(24).Children(func() {
-				ui.Column(c).FillWidth().Gap(16).Children(func() {
-					settingsGroupHeading(c, "移动端")
-					a.settingsMobile(c)
-				})
-				ui.Column(c).FillWidth().Gap(16).Children(func() {
-					settingsGroupHeading(c, "远端 host")
-					a.settingsRemoteHosts(c)
-				})
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				settingsGroupHeading(c, "Mobile")
+				settingsCard(c, func() { a.settingsMobile(c) })
+			})
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				settingsGroupHeading(c, "Remote hosts")
+				settingsCard(c, func() { a.settingsRemoteHosts(c) })
 			})
 		case settingsSectionAbout:
-			a.settingsAbout(c)
+			settingsCard(c, func() { a.settingsAbout(c) })
 		}
-	})
-}
-
-func settingsSectionHeader(c *ui.Context, title, description string) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, title).FontSize(textSize(textInterface, 4)).FontWeight(600).TextColor(t.Text)
-		ui.Text(c, description).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})
 }
 
 func settingsGroupHeading(c *ui.Context, text string) {
 	t := c.Theme()
-	ui.Text(c, text).FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
-		Padding(0, 0, 2, 0)
+	ui.Text(c, text).FontSize(12.5).FontWeight(600).TextColor(t.Text)
 }
 
 // settingsFormRow is the one label/control grid every settings page uses.
@@ -271,29 +325,30 @@ func settingsGroupHeading(c *ui.Context, text string) {
 // taller than one control, as a font row with its sample does.
 func (a *App) settingsFormRow(c *ui.Context, id, label string, control func()) {
 	t := c.Theme()
-	row := ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).MinHeight(32).Children(func() {
-		ui.Text(c, label).Label(id + " label").FontSize(textSize(textInterface, 0)).
-			TextColor(t.TextMuted).Width(a.settingsFormLabelWidth(c)).Shrink(0).SingleLine()
+	row := ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).MinHeight(46).
+		Padding(8, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(ui.Hex("#EBE9E5")).Children(func() {
+		ui.Text(c, label).Label(id + " label").FontSize(13).FontWeight(500).
+			TextColor(t.Text).Width(a.settingsFormLabelWidth(c)).Shrink(0).SingleLine()
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(control)
 	})
 	row.Label(id)
 }
 
 func settingsFormHelp(c *ui.Context, text string) {
-	ui.Text(c, text).FontSize(textSize(textInterface, -1)).TextColor(c.Theme().TextMuted).FillWidth()
+	ui.Text(c, text).FontSize(11.5).TextColor(inkTertiaryColor(c.Theme())).FillWidth()
 }
 
 func (a *App) settingsAbout(c *ui.Context) {
 	version := a.runningVersion()
 	st := &a.updateCheck
-	a.settingsFormRow(c, "settings version "+version, "版本", func() {
-		ui.Text(c, version).FontSize(textSize(textInterface, 1)).TextColor(c.Theme().Text).
+	a.settingsFormRow(c, "settings version "+version, "Version", func() {
+		ui.Text(c, version).FontSize(13).TextColor(c.Theme().Text).
 			SingleLine().Label("settings version " + version)
 	})
-	a.settingsFormRow(c, "settings update", "更新", func() {
+	a.settingsFormRow(c, "settings update", "Update", func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			btn := actionButton(c, actionNeutral, "检查更新", "check for updates",
-				"检查更新 · 当前版本 "+version, st.checking || st.installing || st.installed, func() { a.checkUpdates(st) })
+			btn := actionButton(c, actionNeutral, "Check for updates", "check for updates",
+				"Check for updates · current version "+version, st.checking || st.installing || st.installed, func() { a.checkUpdates(st) })
 			btn.BorderWidth(0.5).BorderColor(c.Theme().Border)
 		})
 		a.updateStatusRow(c, st, version)

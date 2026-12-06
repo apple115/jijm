@@ -61,43 +61,6 @@ func (a *App) notePhoneItemRunning(c *chatState, rowID string) {
 	)
 }
 
-// beginPhoneTurn starts (or queues) a turn whose row already exists in the
-// document, so a re-sent item is executed without appending a second copy.
-func (a *App) beginPhoneTurn(c *chatState) {
-	if c == nil || len(c.pending) == 0 {
-		return
-	}
-	a.markPhoneItemQueued(c, c.pending[len(c.pending)-1].id)
-	c.resultErrorShown = false
-	c.orchWorking = true
-	c.orchErr = ""
-	c.sending = true
-	c.sendingGen = c.generation
-	a.mirrorActive(c)
-	if c.orch != nil {
-		a.flushChatPending(c, c.orch, c.generation)
-		return
-	}
-	a.startChatOrchestrator(c)
-	c.sendingGen = c.generation
-}
-
-// adoptPhoneRowID gives a document-restored phone row the document id as its
-// live id, the shape live phone sends already use. Without this, completion
-// markers look for a phone row, find only msg:<doc id>, and leave item.exec
-// at running.
-func adoptPhoneRowID(c *chatState, itemID string) {
-	if c == nil || itemID == "" {
-		return
-	}
-	for i := range c.items {
-		if c.items[i].DocID == itemID && c.items[i].ID != itemID {
-			c.items[i].ID = itemID
-			return
-		}
-	}
-}
-
 // phoneRow finds a row by its live id or document id. A desktop-typed row
 // has a document id after it is persisted, so the document id alone does not
 // make it a phone row; only rows the phone sent are given one before append.

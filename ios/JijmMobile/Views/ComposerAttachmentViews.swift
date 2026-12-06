@@ -41,6 +41,7 @@ struct ComposerAttachmentStrip: View {
     let attachments: [ComposerImage.Attachment]
     let preparingCount: Int
     let error: String?
+    var showsThumbnails: Bool = true
     /// `chat.composer.attachment` or `bot.composer.attachment`.
     let idPrefix: String
     let onRemove: (String) -> Void
@@ -48,37 +49,39 @@ struct ComposerAttachmentStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    ForEach(Array(attachments.enumerated()), id: \.element.id) { index, attachment in
-                        ComposerAttachmentThumbnail(
-                            attachment: attachment,
-                            index: index,
-                            idPrefix: idPrefix,
-                            onOpen: onOpen.map { open in
-                                { source in open(attachment, source) }
-                            },
-                            onRemove: { onRemove(attachment.id) }
-                        )
-                        .transition(ListExitMotion.chipTransition(reduceMotion: reduceMotion))
-                    }
-
-                    ForEach(0..<preparingCount, id: \.self) { _ in
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Theme.raise)
-
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(Theme.muted)
+            if showsThumbnails {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(Array(attachments.enumerated()), id: \.element.id) { index, attachment in
+                            ComposerAttachmentThumbnail(
+                                attachment: attachment,
+                                index: index,
+                                idPrefix: idPrefix,
+                                onOpen: onOpen.map { open in
+                                    { source in open(attachment, source) }
+                                },
+                                onRemove: { onRemove(attachment.id) }
+                            )
+                            .transition(ListExitMotion.chipTransition(reduceMotion: reduceMotion))
                         }
-                        .frame(width: 44, height: 44)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Theme.line, lineWidth: 0.5)
+
+                        ForEach(0..<preparingCount, id: \.self) { _ in
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Theme.raise)
+
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(Theme.muted)
+                            }
+                            .frame(width: 44, height: 44)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Theme.line, lineWidth: 0.5)
+                            }
+                            .accessibilityIdentifier("\(idPrefix).loading")
+                            .accessibilityLabel("正在处理图片")
                         }
-                        .accessibilityIdentifier("\(idPrefix).loading")
-                        .accessibilityLabel("正在处理图片")
                     }
                 }
             }

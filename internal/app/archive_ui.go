@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // archiveUIState is the 归档 page: whether it replaces the chat area and the
@@ -27,10 +29,13 @@ type archiveGroup struct {
 // openArchive shows the 归档 page. It and Settings are pages of the same
 // column, so opening one closes the other.
 func (a *App) openArchive() {
+	a.retractWorkbenchPeek()
 	if a.settingsOpen {
-		a.leaveProjectSettings()
+		a.closeSettings()
+		if a.settingsOpen {
+			return
+		}
 	}
-	a.settingsOpen = false
 	a.archive.open = true
 }
 
@@ -48,7 +53,7 @@ func (a *App) openArchivedChat(chat *chatState) {
 		return
 	}
 	a.closeArchive()
-	a.selectChat(chat.meta.ID)
+	a.openChatInWorkbench(chat.meta.ID)
 }
 
 // restoreArchivedChat is the page's 恢复 action; the chat returns to its
@@ -140,7 +145,7 @@ func (a *App) archiveFrame(c *ui.Context) {
 					}
 					sections = append(sections, archiveSection{key: groupKey, name: group.Name, chats: chats})
 				}
-				tr := a.listExitTransition(c, "archive:"+cleanName(a.archive.query), keys, listRowExitTransition)
+				tr := a.listExitTransition(c, "archive:"+cleanName(a.archive.query), keys, jui.ListRowExitTransition)
 				for _, sec := range sections {
 					archiveGroupHeader(c, sec.key, sec.name, len(sec.chats), tr)
 					for _, chat := range sec.chats {
@@ -160,11 +165,11 @@ func (a *App) archiveFrame(c *ui.Context) {
 func (a *App) archiveFrameHeader(c *ui.Context) {
 	t := c.Theme()
 	count := len(a.archivedChats())
-	ui.Row(c).Label("archive header").Height(bandHeight).Shrink(0).FillWidth().
+	ui.Row(c).Label("archive header").Height(jui.BandHeight).Shrink(0).FillWidth().
 		Gap(8).Padding(0, 12).AlignItems(ui.Center).Background(t.Background).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		iconButton(c, iconArrowLeft, "close archive", "返回", false, a.closeArchive)
-		ui.Icon(c, iconArchive).FontSize(13).TextColor(t.TextMuted)
+		jui.IconButton(c, jui.IconArrowLeft, "close archive", "返回", false, a.closeArchive)
+		ui.Icon(c, jui.IconArchive).FontSize(13).TextColor(t.TextMuted)
 		ui.Text(c, "归档").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
 		if count > 0 {
 			ui.Text(c, fmt.Sprint(count)).FontSize(textSize(textCode, -1)).Font("monospace").
@@ -174,7 +179,7 @@ func (a *App) archiveFrameHeader(c *ui.Context) {
 		// The chat header's settings entry is hidden while this page replaces
 		// the chat area, so the page carries the same gear for a one-click
 		// switch between the two pages.
-		iconButton(c, iconGear, "open settings from archive", "设置", false, a.openSettings)
+		jui.IconButton(c, jui.IconGear, "open settings from archive", "设置", false, a.openSettings)
 	})
 }
 
@@ -183,11 +188,11 @@ func (a *App) archiveFrameHeader(c *ui.Context) {
 func (a *App) archiveSearchField(c *ui.Context) {
 	t := c.Theme()
 	row := ui.Row(c).FillWidth().Height(30).Gap(7).Padding(0, 8).Radius(6).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
+		Background(jui.RaisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
 		AlignItems(ui.Center).Label("archive search row")
 	var in ui.Element
 	row.Children(func() {
-		ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted)
+		ui.Icon(c, jui.IconSearch).FontSize(12).TextColor(t.TextMuted)
 		in = ui.TextInput(c, &a.archive.query).Label("archive search").Grow(1).
 			BorderWidth(0).Background(ui.Transparent).Padding(2, 0).
 			FontSize(textSize(textInterface, 0)).Placeholder("搜索归档的对话")
@@ -286,7 +291,7 @@ func (a *App) archivePane(c *ui.Context) ui.Element {
 	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label("archive entry").Tooltip(tip)
 	b.Children(func() {
 		if narrow {
-			ui.Icon(c, iconArchive).FontSize(12).TextColor(t.TextMuted)
+			ui.Icon(c, jui.IconArchive).FontSize(12).TextColor(t.TextMuted)
 			return
 		}
 		ui.Text(c, "归档").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).

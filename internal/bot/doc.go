@@ -7,10 +7,12 @@
 // makes the v1 runtime boundary explicit: events survive a restart, but the
 // bot only does work while the application is running.
 //
-// All state lives under a caller-supplied root directory as human-readable
-// JSON, JSONL or Markdown. Writes go through a temporary file and a rename,
-// files are 0600 and directories 0700. JSONL readers ignore a truncated final
-// line, so a crash in the middle of an append cannot make the inbox unreadable.
+// Engine.Open keeps the historical JSON/JSONL layout under a caller-supplied
+// root directory; the host uses Engine.OpenSQLite, which persists the same
+// state in one SQLite database (WAL, transactions) and imports an older root's
+// files when the database is still empty. Files are 0600 and directories 0700.
+// JSONL readers ignore a truncated final line, so a crash in the middle of an
+// append cannot make a file-backed inbox unreadable.
 //
 // # Inbox semantics
 //

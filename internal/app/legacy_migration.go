@@ -35,11 +35,9 @@ func (a *App) legacyDocStore() DocStore {
 // attempt leaves the marker absent, so the next hc connection retries it.
 func (a *App) maybeMigrateLegacy() {
 	if a.guiClient {
-		// The host owns the authoritative documents and runs the one-time
-		// migration; the GUI replica joins already-migrated data through sync.
 		return
 	}
-	service := a.localDocs
+	service := a.localStore()
 	if service == nil || a.legacyMigrationRunning {
 		return
 	}

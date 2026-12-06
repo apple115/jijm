@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -114,6 +115,8 @@ func WriteBotWatches(root string, watches []BotWatch) error {
 	return nil
 }
 
+var botWatchMu sync.Mutex
+
 // RegisterBotWatch adds chatID to one bot's registry. It is idempotent per
 // chat: a second registration reports Watching with Added=false and writes
 // nothing. The cap is checked only for a new chat, so an existing watch never
@@ -132,6 +135,8 @@ func RegisterBotWatch(root, projectID, botID, chatID string, now time.Time, limi
 	if limit <= 0 {
 		limit = BotWatchLimit
 	}
+	botWatchMu.Lock()
+	defer botWatchMu.Unlock()
 	watches, err := LoadBotWatches(root)
 	if err != nil {
 		return BotWatchResult{}, err
@@ -174,6 +179,27 @@ func botWatchCount(watches []BotWatch, match func(BotWatch) bool) int {
 	n := 0
 	for _, w := range watches {
 		if match(w) {
+			n++
+		}
+	}
+	return n
+}
+
+func CountBotWatches(watches []BotWatch, projectID, botID string) int {
+	owner := NormalizeChatRef(botID)
+	if owner == "" {
+		owner = NormalizeChatRef(projectID)
+	}
+	n := 0
+	for _, w := range watches {
+		stored := NormalizeChatRef(w.BotID)
+		if stored == "" {
+			stored = NormalizeChatRef(w.ProjectID)
+		}
+		if stored == "" {
+			stored = NormalizeChatRef(projectID)
+		}
+		if stored == owner {
 			n++
 		}
 	}

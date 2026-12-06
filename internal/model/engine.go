@@ -50,6 +50,8 @@ const (
 	ModelList
 	ModelCurrent
 	Failure
+	PermissionRequest
+	PermissionExpired
 )
 
 // ChatEventStatus identifies the terminal state of a turn or tool call.
@@ -86,4 +88,6 @@ type ChatEvent struct {
 	Status     ChatEventStatus
 	Error      string
 	Models     []ChatModel
+	RequestID  int
+	Note       string
 }

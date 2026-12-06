@@ -1488,7 +1488,7 @@ func (f *whiteboardListingFiles) List(_ context.Context, _ host.ProjectRef, dir 
 
 func TestNewDesktopStartsOnTheHostBackedWhiteboard(t *testing.T) {
 	settingsFile(t)
-	a := NewDesktop("", true)
+	a := NewDesktop("")
 	if !a.whiteboard.active {
 		t.Fatal("the desktop did not open on the whiteboard")
 	}

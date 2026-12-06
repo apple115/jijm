@@ -68,16 +68,18 @@ type Session interface {
 type Kind = model.ChatEventKind
 
 const (
-	SessionReady = model.SessionReady
-	TextDelta    = model.TextDelta
-	TextFinal    = model.TextFinal
-	TextFlush    = model.TextFlush
-	ToolStart    = model.ToolStart
-	ToolEnd      = model.ToolEnd
-	TurnEnd      = model.TurnEnd
-	ModelList    = model.ModelList
-	ModelCurrent = model.ModelCurrent
-	Failure      = model.Failure
+	SessionReady      = model.SessionReady
+	TextDelta         = model.TextDelta
+	TextFinal         = model.TextFinal
+	TextFlush         = model.TextFlush
+	ToolStart         = model.ToolStart
+	ToolEnd           = model.ToolEnd
+	TurnEnd           = model.TurnEnd
+	ModelList         = model.ModelList
+	ModelCurrent      = model.ModelCurrent
+	Failure           = model.Failure
+	PermissionRequest = model.PermissionRequest
+	PermissionExpired = model.PermissionExpired
 )
 
 type Status = model.ChatEventStatus
@@ -91,6 +93,15 @@ const (
 type Event = model.ChatEvent
 
 var (
-	ErrClosed = errors.New("chat engine is closed")
-	ErrBusy   = errors.New("chat engine is already running a turn")
+	ErrClosed      = errors.New("chat engine is closed")
+	ErrBusy        = errors.New("chat engine is already running a turn")
+	ErrUnsupported = errors.New("chat engine does not support this operation")
 )
+
+type PermissionSession interface {
+	DecidePermission(requestID int, allow bool) error
+}
+
+type QuestionSession interface {
+	AnswerQuestion(requestID int, answers map[string]string) error
+}

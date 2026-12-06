@@ -1,6 +1,10 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
+)
 
 const (
 	// The secondary stream keeps a fixed slice of the wide inspector, below
@@ -17,7 +21,7 @@ var iconTerminalUnlock = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 func terminalExitIcon(t *ui.Theme, err error) (*ui.SVG, ui.Color, string) {
 	clean, tip := terminalExitSummary(err)
 	if clean {
-		return iconCheck, t.Success, tip
+		return jui.IconCheck, t.Success, tip
 	}
-	return iconAlert, t.Danger, tip
+	return jui.IconAlert, t.Danger, tip
 }

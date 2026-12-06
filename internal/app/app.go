@@ -19,9 +19,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"jijm/internal/chatengine"
-	"jijm/internal/core"
 	"jijm/internal/hc"
-	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 	"jijm/internal/transcript"
 	"jijm/internal/workflow"
@@ -116,7 +114,6 @@ type App struct {
 	selectedRun        string
 	pendingSelect      string
 	terminalPresetEdit *terminalPresetEditorState
-	botTerminalRead    func(ctx context.Context, project Project, address string, lines int) (string, bool, error)
 	pendingReveal      string // a notification click waiting for its run
 	restoringSelection bool   // pendingSelect came from the saved settings
 	savedSelection     string // the last run id written to disk
@@ -135,6 +132,20 @@ type App struct {
 	fileMore      map[string]bool
 	sidebarWidth  float32
 	workbenchPage workbenchPage
+	// The title band's tab model: one open work page per tab. A chat tab is
+	// one conversation, a tool tab is a singleton page, and Settings is a
+	// singleton tab that swaps the rail for its navigation.
+	workbenchTabs      []workbenchTab
+	workbenchActiveTab int
+	workbenchTabsInit  bool
+	workbenchTabsEmpty bool
+	tabActivating      bool
+	peek               workbenchPeekState
+	// workbenchChatFilter narrows the chat list without touching the rail's
+	// own filter; unreadOnly shows only chats waiting to be read.
+	workbenchChatFilter     string
+	workbenchChatFilterOpen bool
+	workbenchUnreadOnly     bool
 	// sidebarCollapsed hides the sidebar for a full-width conversation; the
 	// width it had is kept for the next reveal.
 	sidebarCollapsed    bool
@@ -157,7 +168,6 @@ type App struct {
 
 	// chatSearch is the conversation's find bar (chat_search.go).
 	chatSearch     chatSearchState
-	chatNavigation chatNavigationState
 	chatFileEpoch  int
 	chatRefPending *chatRefTarget
 	chatRefScroll  *chatRefScroll
@@ -208,8 +218,6 @@ type App struct {
 	chatBlobImageChat    string
 	chatBlobImageGen     uint64
 
-	botImageCalls map[string]bool
-
 	// outputs is the disposable text projection of terminal.read; the maps
 	// only exist on the UI thread. reading guards one request per address.
 	outputs  map[string]*TerminalOutput
@@ -242,10 +250,6 @@ type App struct {
 	github    githubPanelState
 	terminals terminalsState
 	shell     shellRuntime
-	// runTerminals are the screens this Mac streams to paired clients'
-	// run-terminal attachments, keyed by connection and run
-	// (mobile_runterm.go).
-	runTerminals map[string]*runTerminalHost
 
 	draft             string
 	draftImages       []ChatImage // attached to the active chat's composer
@@ -306,6 +310,7 @@ type App struct {
 	projectForm       projectForm
 	projectPathEdit   projectPathEditState
 	projectsLoading   bool
+	projectsLoadAgain bool
 	projectsLoaded    bool
 	projectSaving     bool
 	// projectsEpoch identifies the project document server. A reconnect
@@ -320,20 +325,6 @@ type App struct {
 	// projectsLoadErrShown dedupes the load-failure toast for one streak.
 	projectsLoadErrShown bool
 
-	// bots caches one BotRuntime per project (bot.go). A runtime is opened
-	// lazily on first use, which is also where the engine's crash recovery
-	// runs; the zero value is ready to use.
-	bots botRuntimeStore
-	// botsLive turns on the automatic bot-chat creation during project and
-	// chat loads. It is set by Start, so a test App that installs documents
-	// directly keeps them exactly as written and only the explicit
-	// EnsureProjectBotChat path runs.
-	botsLive bool
-	// botChatsPending records that a project apply skipped the bot-chat pass
-	// because the chat document was still being read (botChatsReady). The
-	// chat apply runs that pass once instead, after the list is installed.
-	// UI thread only.
-	botChatsPending bool
 	// botSurface is the project bot page's board, Goals and Memory surfaces'
 	// transient state (bot_board_view.go, bot_goals_view.go,
 	// bot_memory_view.go). UI thread only.
@@ -386,11 +377,15 @@ type App struct {
 	chatsLoadSeq int
 	chatsSaveSeq int
 
-	// localDocs is the private workspace document service. Start opens it
-	// before hc; a test leaves it nil and injects docsOverride instead.
-	localDocs *localDocsService
-	// guiClient marks this process as the desktop UI only (JIJM_ROLE=gui): a
-	// separate host owns the documents and executes chats.
+	// localDocs is the workspace document service. In host mode it is the
+	// writable local store; in GUI mode it is the read projection cache.
+	// Start opens it before hc; a test leaves it nil and injects
+	// docsOverride instead.
+	localDocs  localDocsAPI
+	projection *projectionStore
+	outboxBusy map[string]bool
+	// guiClient marks this process as the desktop UI only: a separate host
+	// owns the documents and executes chats.
 	guiClient bool
 	// localHostEndpoint is this machine's host discovery, read at startup.
 	// Only GUI mode uses it.
@@ -418,13 +413,6 @@ type App struct {
 	// know (a fresh replica placeholder) must not take the project feed down.
 	groupLive      *remoteChatLink
 	previewTunnels previewTunnelsState
-	// chatExec is the document-fed host executor (chat_executor.go). It is
-	// UI-thread only: document hooks post their scans through submit.
-	chatExec chatExecState
-	// syncHost holds one sync engine per authenticated phone. Its mutex
-	// serializes Handle calls, which the engine does not make safe itself
-	// (sync_handler.go).
-	syncHost mobilehost.StoreBackend
 	// localDocsFailed means the private document layer could not open. The
 	// app must then not write hc documents: local history would never read
 	// those writes back, and the spec keeps hc read-only after migration.
@@ -483,20 +471,8 @@ type App struct {
 	// in a.chats and the stamp lives in their metadata.
 	archive archiveUIState
 
-	// mobileHost owns the persisted listener config and its runtime
-	// (internal/mobilehost); mobilePairing is the pairing modal's UI state.
-	mobileHost    *mobilehost.Host
+	mobile        mobileSettings
 	mobilePairing mobilePairingState
-	// headlessLoop is the serial executor that stands in for the window's UI
-	// thread (headless.go). headlessOwnsPost records that StartHeadless
-	// installed a.post.
-	headlessLoop     *core.Loop
-	headlessOwnsPost bool
-	// headlessNotices is the stderr sink a windowless host installs before
-	// Start, so notices are not queued for a window that will never drain
-	// them (headless.go).
-	headlessNotices headlessNoticeSink
-
 	// Notification permission, delivery and turn tracking stay UI-owned.
 	notifications notificationState
 	windowActive  func() bool // fake foreground state in notification tests
@@ -509,32 +485,32 @@ func New(hcPath string) *App {
 	cwd, _ := os.Getwd()
 	homeDir, _ := os.UserHomeDir()
 	a := &App{
-		hcPath:           hcPath,
-		state:            hc.EmptyState(),
-		selectedIdx:      -1,
-		openCards:        make(map[string]*bool),
-		toolGroups:       make(map[string]bool),
-		fileMore:         make(map[string]bool),
-		sidebarWidth:     workbenchRailWidth,
-		inspector:        inspectorState{},
-		outputs:          make(map[string]*TerminalOutput),
-		reading:          make(map[string]bool),
-		readKeys:         make(map[string]string),
-		readAgain:        make(map[string]int),
-		notified:         make(map[string]bool),
-		parkWoken:        make(map[string]bool),
-		historyTried:     make(map[string]bool),
-		templates:        make(map[string]*templateCheckState),
-		newWorker:        newWorkerForm{Kind: "pi"},
-		projectForm:      projectForm{Machine: "local"},
-		chatImageCache:   make(map[string]chatImageEntry),
-		orchLog:          &sidecarLog{},
-		chatImageLoading: make(map[string]bool),
-		chatExec:         newChatExecState(),
-		cwd:              cwd,
-		homeDir:          homeDir,
-		deleteDwell:      260 * time.Millisecond,
-		deleting:         make(map[string]*chatDeleteState),
+		hcPath:             hcPath,
+		state:              hc.EmptyState(),
+		selectedIdx:        -1,
+		workbenchActiveTab: -1,
+		openCards:          make(map[string]*bool),
+		toolGroups:         make(map[string]bool),
+		fileMore:           make(map[string]bool),
+		sidebarWidth:       workbenchRailWidth,
+		inspector:          inspectorState{},
+		outputs:            make(map[string]*TerminalOutput),
+		reading:            make(map[string]bool),
+		readKeys:           make(map[string]string),
+		readAgain:          make(map[string]int),
+		notified:           make(map[string]bool),
+		parkWoken:          make(map[string]bool),
+		historyTried:       make(map[string]bool),
+		templates:          make(map[string]*templateCheckState),
+		newWorker:          newWorkerForm{Kind: "pi"},
+		projectForm:        projectForm{Machine: "local"},
+		chatImageCache:     make(map[string]chatImageEntry),
+		orchLog:            &sidecarLog{},
+		chatImageLoading:   make(map[string]bool),
+		cwd:                cwd,
+		homeDir:            homeDir,
+		deleteDwell:        260 * time.Millisecond,
+		deleting:           make(map[string]*chatDeleteState),
 	}
 
 	a.machinesList.Key = func(i int) any { return a.machines[i].Name }
@@ -569,15 +545,14 @@ func New(hcPath string) *App {
 	a.git.logList.Key = func(i int) any { return a.git.data.Log.Commits[i].Hash }
 	a.git.logList.Label = func(i int) string { return a.git.data.Log.Commits[i].Subject }
 
-	a.mobileHost = newMobileHost(a)
-	a.guiClient = guiClientMode()
+	a.guiClient = false
 	a.group = newMainGroupUIState()
 	return a
 }
 
-func NewDesktop(hcPath string, bundledHost bool) *App {
+func NewDesktop(hcPath string) *App {
 	a := New(hcPath)
-	a.guiClient = a.guiClient || bundledHost
+	a.guiClient = true
 	a.sidebarWidth = workbenchRailWidth
 	// The native desktop window opens on the whiteboard. The rail shell
 	// stays one explicit action away.
@@ -681,14 +656,7 @@ func (a *App) startContext(parent context.Context) context.Context {
 func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg settingsState, cfgErr error) {
 	a.runCtx = ctx
 	a.applyConfig(cfg, cfgErr)
-	if !a.guiClient {
-		a.loadMobileConfig()
-	}
 	_ = a.installLocalDocuments(opened)
-	// From here on, a project or chat load also makes sure each project has
-	// its bot chat and starts the lazy crash recovery for its bot runtime.
-	// The GUI client runs neither: its host owns both.
-	a.botsLive = !a.guiClient
 	// A picture stored by a phone upload or a sync fetch must appear in the
 	// frame that is already drawing its placeholder.
 	a.installChatBlobImageHook()
@@ -703,9 +671,6 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 		a.startPendingChatOrchestrators()
 	}
 	a.startHCClient(ctx)
-	if !a.guiClient {
-		a.startMobileIfEnabled()
-	}
 	a.startPower()
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
@@ -830,16 +795,8 @@ func (a *App) Stop() {
 		a.updateUnwatch()
 		a.updateUnwatch = nil
 	}
-	// A headless app owns no window, so its executor must stop before the
-	// resources its callbacks read are closed. Wait for the callback in
-	// flight; queued work is abandoned on shutdown.
-	a.stopHeadless()
-	// Quitting stops the listener without clearing mobile.json's enabled
-	// flag, so the phone reconnects on the next launch.
-	a.stopMobile()
 	a.stopTerminal()
 	a.stopWhiteboard()
-	a.closeRunTerminals()
 	a.stopDiagrams()
 	a.stopShell()
 	if a.chatsSaveTimer != nil {
@@ -879,7 +836,6 @@ func (a *App) Stop() {
 	flushCtx, flushCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	_ = flushChatEngineStore(flushCtx)
 	_ = flushChatContextStore(flushCtx)
-	_ = a.flushMobileConfig(flushCtx)
 	flushCancel()
 	a.frames.close()
 }
@@ -943,14 +899,6 @@ func (a *App) reconcileLoop(ctx context.Context) {
 // this list while the call was in flight. Either result is stale and must
 // not replace the newer state.
 func (a *App) reconcileTick(ctx context.Context) {
-	// The 30s reconcile is also the bot's low-frequency timer hook: a project
-	// whose follow-up became due (or whose inbox still has crash-recovered
-	// events) gets one tick. Reusing this loop avoids a second polling
-	// goroutine; event sources trigger their own tick immediately. The check
-	// runs before submitting, so an idle app queues no callback.
-	if a.botWorkDue(time.Now()) {
-		a.submit(func() { a.tickDueProjectBots(ctx) })
-	}
 	client := a.hc
 	if client == nil {
 		// A headless host may have no hc connection at all. Its document
@@ -1066,7 +1014,6 @@ func (a *App) applyEvent(ev hc.Event) {
 // refresh projects the hc state into what the window shows. It runs on
 // the UI thread.
 func (a *App) refresh() {
-	a.mobileStateChanged()
 	a.runs = runsFrom(a.state)
 	working := false
 	for _, r := range a.runs {
@@ -1455,6 +1402,12 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 		if strings.TrimSpace(text) == "" && len(images) == 0 {
 			return false, "输入消息后发送"
 		}
+		if len(images) > remote.MaxChatImages {
+			return false, fmt.Sprintf("host 一次最多接收 %d 张图片", remote.MaxChatImages)
+		}
+		if totalImageBytes(images) > remote.MaxChatUploadBytes {
+			return false, fmt.Sprintf("host 一次最多接收 %d KB 的图片", remote.MaxChatUploadBytes>>10)
+		}
 		return true, ""
 	}
 	if chat.orch != nil || a.orch != nil {
@@ -1629,7 +1582,6 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 					a.restorePendingFor(c, gen, []pendingTurn{{
 						text: text, images: images, id: id, phone: itemID != "",
 					}})
-					a.pumpChatExec(c.meta.ID)
 					return
 				}
 				a.clearSendingFor(c, gen)
@@ -1637,7 +1589,6 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 				a.markPhoneItemDone(c, id)
 				a.appendOrchErrorFor(c, "消息已送达，但会话已被重启，回复可能丢失")
 				a.mirrorActive(c)
-				a.pumpChatExec(c.meta.ID)
 				return
 			}
 			c.sending = false
@@ -1671,14 +1622,12 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 				if !busy {
 					a.startChatOrchestrator(c)
 				}
-				a.pumpChatExec(c.meta.ID)
 				return
 			}
 			c.meta.Updated = time.Now().UnixMilli()
 			a.markPhoneItemDone(c, id)
 			a.alignChatProject(c)
 			a.mirrorActive(c)
-			a.pumpChatExec(c.meta.ID)
 		})
 	}()
 }
@@ -1923,11 +1872,6 @@ func runError(kind string, err error) string {
 }
 
 func (a *App) notify(text string, isErr bool) {
-	// A headless host has no window to drain the toast queue: write the
-	// notice to its log instead of letting an unread queue grow.
-	if a.headlessNotices.write(text, isErr) {
-		return
-	}
 	a.notices = append(a.notices, notice{text: text, isErr: isErr})
 }
 

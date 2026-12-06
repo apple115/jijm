@@ -401,7 +401,7 @@ func TestRemoteChatSettingsEventLoadsModels(t *testing.T) {
 	if len(models) != len(want) || models[0] != want[0] || models[1] != want[1] {
 		t.Fatalf("remote models = %+v, want %+v", models, want)
 	}
-	if len(choices) != 3 || choices[0].DisplayName != "默认" || choices[1] != want[0] || choices[2] != want[1] {
+	if len(choices) != 3 || choices[0].DisplayName != "Default" || choices[1] != want[0] || choices[2] != want[1] {
 		t.Fatalf("composer choices = %+v, want one default plus the host models", choices)
 	}
 }

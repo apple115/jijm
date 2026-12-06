@@ -273,6 +273,31 @@ func (r *BotRuntime) chatOwners(meta core.Chat) []botRuntimeOwner {
 	if core.ChatRoleOf(meta) == core.ChatRoleWork {
 		add(projectID, meta.BotID)
 	}
+	scan := func(root, fallbackProject, fallbackBot string) {
+		watches, err := core.LoadBotWatches(root)
+		if err != nil {
+			return
+		}
+		for _, watch := range watches {
+			if strings.TrimSpace(watch.ChatID) != strings.TrimSpace(meta.ID) {
+				continue
+			}
+			watchProject := strings.TrimSpace(watch.ProjectID)
+			if watchProject == "" {
+				watchProject = fallbackProject
+			}
+			watchBot := core.NormalizeChatRef(watch.BotID)
+			if watchBot == "" {
+				watchBot = core.NormalizeChatRef(fallbackBot)
+			}
+			add(watchProject, watchBot)
+		}
+	}
+	if projectID != "" {
+		if root, err := core.BotRuntimeRoot(projectID); err == nil {
+			scan(root, projectID, projectID)
+		}
+	}
 	r.mu.Lock()
 	runtimes := make(map[string]string, len(r.runtimes))
 	for key, rt := range r.runtimes {
@@ -286,24 +311,7 @@ func (r *BotRuntime) chatOwners(meta core.Chat) []botRuntimeOwner {
 		if len(parts) != 2 {
 			continue
 		}
-		watches, err := core.LoadBotWatches(root)
-		if err != nil {
-			continue
-		}
-		for _, watch := range watches {
-			if strings.TrimSpace(watch.ChatID) != strings.TrimSpace(meta.ID) {
-				continue
-			}
-			watchProject := strings.TrimSpace(watch.ProjectID)
-			if watchProject == "" {
-				watchProject = parts[0]
-			}
-			watchBot := core.NormalizeChatRef(watch.BotID)
-			if watchBot == "" {
-				watchBot = parts[1]
-			}
-			add(watchProject, watchBot)
-		}
+		scan(root, parts[0], parts[1])
 	}
 	return out
 }

@@ -69,7 +69,10 @@ func (a *App) whiteboardRootView(c *ui.Context) {
 	if a.settingsOpen {
 		t := c.Theme()
 		ui.Column(c).Fill().Background(t.Background).Label("whiteboard settings").Children(func() {
-			a.settingsFrame(c)
+			ui.Row(c).Fill().Children(func() {
+				a.settingsRail(c, t)
+				a.settingsFrame(c)
+			})
 		})
 		return
 	}

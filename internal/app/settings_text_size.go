@@ -2,7 +2,7 @@ package app
 
 import "github.com/egoist/mygo/ui"
 
-var settingsTextSizeLabels = [...]string{"小", "标准", "大", "特大"}
+var settingsTextSizeLabels = [...]string{"Small", "Standard", "Large", "Extra large"}
 
 // applySettingsTextSize saves one category's preset. The next frame's
 // applyTheme installs it, which also reapplies the terminal font size.
@@ -17,11 +17,10 @@ func (a *App) applySettingsTextSize(category textCategory, preset textSizePreset
 
 func (a *App) settingsTextSizes(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(16).Label("text size settings").Children(func() {
-		settingsGroupHeading(c, "文字大小")
-		a.settingsTextSizeRow(c, textInterface, "界面", "interface")
-		a.settingsTextSizeRow(c, textBody, "正文", "body")
-		a.settingsTextSizeRow(c, textCode, "代码", "code")
-		a.settingsTextSizeRow(c, textTerminal, "终端", "terminal")
+		a.settingsTextSizeRow(c, textInterface, "Interface", "interface")
+		a.settingsTextSizeRow(c, textBody, "Body", "body")
+		a.settingsTextSizeRow(c, textCode, "Code", "code")
+		a.settingsTextSizeRow(c, textTerminal, "Terminal", "terminal")
 	})
 }
 
@@ -30,6 +29,7 @@ func (a *App) settingsTextSizeRow(c *ui.Context, category textCategory, title, l
 	selected := textSizePresetForOffset(a.cfg.Sizes.offset(category))
 	a.settingsFormRow(c, label+" text size", title, func() {
 		ui.Row(c).FillWidth().Gap(3).AlignItems(ui.Center).Children(func() {
+			ui.Spacer(c)
 			for preset, name := range settingsTextSizeLabels {
 				p := textSizePreset(preset)
 				b := ui.ButtonBase(c).Label(label+" text size "+name).
@@ -61,9 +61,9 @@ func (a *App) settingsTextSizeRow(c *ui.Context, category textCategory, title, l
 func textSizeSample(category textCategory) string {
 	switch category {
 	case textInterface:
-		return "界面 Aa 0123"
+		return "Interface Aa 0123"
 	case textBody:
-		return "正文预览：让聊天成为主角"
+		return "Body preview: let the conversation lead"
 	case textCode:
 		return "func main() { return 42 }"
 	default:

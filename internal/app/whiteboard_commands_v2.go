@@ -459,7 +459,7 @@ func (a *App) startWhiteboardSearch(query string) {
 			id: chat.meta.ID, title: firstNonEmpty(sidebarChatTitle(chat.meta.Title), chat.meta.ID),
 		})
 	}
-	docs := a.localDocs
+	docs := a.localStore()
 	call := a.mainGroupCall
 	gui := a.guiClient
 	a.submit(func() {

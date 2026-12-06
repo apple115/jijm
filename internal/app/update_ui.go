@@ -8,6 +8,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 const (
@@ -56,14 +58,14 @@ func (a *App) sidebarUpdateHint(c *ui.Context) ui.Element {
 	t := c.Theme()
 	st := &a.updateCheck
 	tip := "发现新版本 " + st.available + " · 点击更新"
-	ic := iconDownload
+	ic := jui.IconDownload
 	switch {
 	case st.installed:
-		tip, ic = "新版本已就绪 · 点击重启", iconCheck
+		tip, ic = "新版本已就绪 · 点击重启", jui.IconCheck
 	case st.installing:
 		tip = fmt.Sprintf("正在下载更新 %d%%", st.progress)
 	case st.installFailed != "":
-		tip, ic = "更新失败："+st.installFailed+" · 点击重试", iconAlert
+		tip, ic = "更新失败："+st.installFailed+" · 点击重试", jui.IconAlert
 	}
 	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label("sidebar update hint").Tooltip(tip)
 	b.Children(func() {
@@ -92,7 +94,7 @@ func (a *App) updateStatusRow(c *ui.Context, st *updateCheckState, version strin
 	}
 	t := c.Theme()
 	text, tip := "", ""
-	ic := iconCheck
+	ic := jui.IconCheck
 	color := t.TextMuted
 	switch {
 	case st.checking:
@@ -100,21 +102,21 @@ func (a *App) updateStatusRow(c *ui.Context, st *updateCheckState, version strin
 	case st.installing:
 		text = fmt.Sprintf("正在下载更新 %d%%", st.progress)
 		tip = text
-		ic, color = iconDownload, t.Accent
+		ic, color = jui.IconDownload, t.Accent
 	case st.installed:
 		text, tip = "新版本已就绪", "新版本 "+st.available+" 已就绪，重启后生效"
-		ic, color = iconCheck, t.Accent
+		ic, color = jui.IconCheck, t.Accent
 	case st.installFailed != "":
 		text, tip = "安装更新失败："+st.installFailed, "安装更新失败："+st.installFailed
-		ic, color = iconAlert, t.Danger
+		ic, color = jui.IconAlert, t.Danger
 	case st.failed:
 		text, tip = "暂时无法检查更新", "暂时无法检查更新："+st.err
-		ic, color = iconAlert, t.Danger
+		ic, color = jui.IconAlert, t.Danger
 	case st.upToDate:
 		text, tip = "已是最新版本", "当前版本 "+version+"，已是最新版本"
 	case st.available != "":
 		text, tip = "发现新版本 "+st.available, "发现新版本 "+st.available
-		ic, color = iconDownload, t.Accent
+		ic, color = jui.IconDownload, t.Accent
 	default:
 		return
 	}

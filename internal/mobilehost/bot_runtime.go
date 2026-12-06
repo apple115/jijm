@@ -113,10 +113,19 @@ func (r *BotRuntime) Stop() {
 	}
 	r.wg.Wait()
 	r.mu.Lock()
+	runtimes := r.runtimes
 	r.runtimes = nil
 	r.triggers = nil
 	r.observed = nil
 	r.mu.Unlock()
+	for _, rt := range runtimes {
+		if rt == nil {
+			continue
+		}
+		if err := rt.Close(); err != nil {
+			r.notice("Bot 运行时关闭失败："+err.Error(), true)
+		}
+	}
 }
 
 func (r *BotRuntime) post(fn func()) {

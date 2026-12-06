@@ -55,7 +55,7 @@ func (a *App) openChatRef(target chatRefTarget) {
 			return
 		}
 	}
-	a.selectChat(chat.meta.ID)
+	a.openChatInWorkbench(chat.meta.ID)
 	if a.activeChatID != chat.meta.ID {
 		return
 	}

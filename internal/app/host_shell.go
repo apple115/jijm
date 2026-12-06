@@ -278,7 +278,6 @@ func (a *App) finishHostShell(item *terminalItem, gen int, conn *hostShellConn, 
 		item.err = ""
 		return
 	}
-	a.closeShellMirrors()
 	if item.screen != nil {
 		_ = item.screen.Close()
 	}

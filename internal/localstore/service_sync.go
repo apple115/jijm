@@ -8,6 +8,7 @@ import (
 	"jijm/internal/core"
 	"sort"
 	"strings"
+	"time"
 
 	"jijm/internal/doc"
 	"jijm/internal/localsync"
@@ -295,12 +296,17 @@ func selectSyncOps(logOps []doc.Op, localVV, peerVV doc.VV) ([]doc.Op, bool) {
 // batch is safe. Ops are applied before they are appended: an op the core
 // rejects must never reach the log where it would poison the next load. A gap
 // op is validated on an empty document first because the core buffers it
-// without decoding its payload.
+// without decoding its payload. A batch whose timestamps run more than
+// MaxClockSkew ahead of this host is refused whole, before any op applies.
 func (s *Service) SyncApply(docID string, ops []doc.Op) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return ErrClosed
+	}
+	if err := localsync.CheckOpsClock(docID, ops, time.Now()); err != nil {
+		s.mu.Unlock()
+		return err
 	}
 	var (
 		err    error
@@ -427,6 +433,9 @@ func (s *Service) syncApplyChatLocked(chatID, docID string, ops []doc.Op) error 
 		s.noteChatOpLocked(chatID, op)
 	}
 	if len(applied) > 0 {
+		if s.index != nil {
+			_ = s.index.InvalidateChatItems(chatID)
+		}
 		if s.writer != nil {
 			s.writer.AppendChatOps(chatID, applied, true)
 		} else if err := s.store.AppendChatOps(chatID, applied); err != nil {
@@ -627,6 +636,7 @@ func (s *Service) syncImportChatLocked(chatID string, data json.RawMessage, merg
 	// and the resident set is evicted back to the limit (design 5.4).
 	s.registerChatDocLocked(chatID, &snapshot)
 	if s.index != nil {
+		_ = s.index.InvalidateChatItems(chatID)
 		s.index.UpdateFromDoc(s.store, chatID, &snapshot)
 		if s.writer != nil {
 			index := s.index

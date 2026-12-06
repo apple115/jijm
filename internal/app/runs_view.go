@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // runAgeLabel draws the run card's relative age, with the absolute time in
@@ -65,13 +67,13 @@ func (a *App) runActionRow(c *ui.Context, r Run) {
 	}
 
 	ui.Row(c).Gap(4).Padding(2, 0, 0, 0).Children(func() {
-		runActionButton(c, iconRefresh, "refresh worker screen", "读取屏幕", reason, ops == nil, func() {
+		runActionButton(c, jui.IconRefresh, "refresh worker screen", "读取屏幕", reason, ops == nil, func() {
 			delete(a.readKeys, r.ID)
 			a.readLater(r.Terminal, readLines(r))
 		})
-		runActionButton(c, iconSend, "send worker message", "发送消息", reason, !live || busy,
+		runActionButton(c, jui.IconSend, "send worker message", "发送消息", reason, !live || busy,
 			func() { a.openWorkerSend(r) })
-		runActionButton(c, iconStop, "interrupt worker", "中断 worker 当前任务", reason, !live || busy,
+		runActionButton(c, jui.IconStop, "interrupt worker", "中断 worker 当前任务", reason, !live || busy,
 			func() { a.interruptRun(r) })
 
 		more := ui.ButtonBase(c).Padding(5).Radius(6).
@@ -116,7 +118,7 @@ func (a *App) runActionRow(c *ui.Context, r Run) {
 
 		if !live {
 			ui.Spacer(c)
-			runActionButton(c, iconTrash, "close worker record", "关闭并移除终端记录", reason, ops == nil || busy,
+			runActionButton(c, jui.IconTrash, "close worker record", "关闭并移除终端记录", reason, ops == nil || busy,
 				func() { a.requestRunRm(r) })
 		}
 	})

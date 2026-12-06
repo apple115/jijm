@@ -189,6 +189,7 @@ struct SketchPagesSheet: View {
                 url: store.thumbnailURL(for: page.id),
                 token: "\(page.updatedMS)-\(thumbnailToken)"
             )
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .padding(2)
         }
         .aspectRatio(1, contentMode: .fit)

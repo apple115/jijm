@@ -2,20 +2,34 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"jijm/internal/bark"
 	"jijm/internal/core"
 )
 
-func (a *App) planTurnCompletion(c *chatState, failed bool, errText, sourceBotID string) (bark.Config, bark.Message, bool) {
+// botChatTurnID names one completed chat turn. The SDK result uuid is stable
+// across the result and turn_end frames, so a repeated turn_end dedupes. A
+// turn without a result falls back to the sidecar generation and the row
+// count, which still changes between two different turns.
+func (a *App) botChatTurnID(c *chatState) string {
+	if c == nil {
+		return ""
+	}
+	if turn, ok := a.notifications.turns[c.meta.ID]; ok {
+		if id := strings.TrimSpace(turn.resultID); id != "" {
+			return id
+		}
+	}
+	return fmt.Sprintf("g%d#%d", c.generation, c.seq)
+}
+
+func (a *App) planTurnCompletion(c *chatState, failed bool, errText string) (bark.Config, bark.Message, bool) {
 	if c == nil || a.stopping || chatArchived(c) {
 		return bark.Config{}, bark.Message{}, false
 	}
 	if core.ChatRoleOf(c.meta) == core.ChatRoleBot {
-		return bark.Config{}, bark.Message{}, false
-	}
-	if strings.TrimSpace(sourceBotID) != "" {
 		return bark.Config{}, bark.Message{}, false
 	}
 	if a.chatIsRemote(c) {
@@ -73,8 +87,8 @@ func (a *App) planTurnCompletion(c *chatState, failed bool, errText, sourceBotID
 	}, true
 }
 
-func (a *App) notifyTurnCompleted(c *chatState, failed bool, errText, sourceBotID string) {
-	cfg, msg, ok := a.planTurnCompletion(c, failed, errText, sourceBotID)
+func (a *App) notifyTurnCompleted(c *chatState, failed bool, errText string) {
+	cfg, msg, ok := a.planTurnCompletion(c, failed, errText)
 	if !ok {
 		return
 	}

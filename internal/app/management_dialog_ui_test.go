@@ -182,7 +182,7 @@ func TestManagementSettingsShowsTheRunningVersion(t *testing.T) {
 	tt.Frame()
 	settingsGoTo(t, tt, "about")
 	requireDialogBounds(t, tt, "settings frame", "settings version 1.2.3-test")
-	if !tt.HasText("版本") || !tt.HasText("1.2.3-test") {
+	if !tt.HasText("settings version 1.2.3-test label") || !tt.HasText("1.2.3-test") {
 		t.Fatalf("version row missing: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("check for updates"); !ok {
@@ -203,7 +203,8 @@ func TestSettingsProjectsWideAndNarrowLayouts(t *testing.T) {
 			if _, ok := tt.Find("projects dialog"); ok {
 				t.Fatalf("the old projects dialog is still drawn: %q", tt.Texts())
 			}
-			requireDialogBounds(t, tt, "settings frame", "settings nav projects", "close settings", "new project")
+			requireDialogBounds(t, tt, "settings rail", "settings nav projects", "close settings")
+			requireDialogBounds(t, tt, "settings frame", "new project")
 			requireDialogBounds(t, tt, "settings form", "project count", "project row jijm",
 				"project row design-system", "project row research-notes-and-component-experiments")
 

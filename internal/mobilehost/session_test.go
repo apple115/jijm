@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/doc"
+	"jijm/internal/engine"
 	"jijm/internal/localstore"
 	"jijm/internal/sshlogs"
 )
@@ -72,7 +72,7 @@ func (l *sessionLoop) stop() {
 }
 
 type fakeRuntimeChat struct {
-	events     chan claude.Message
+	events     chan engine.Event
 	mu         sync.Mutex
 	texts      []string
 	interrupts int
@@ -80,9 +80,10 @@ type fakeRuntimeChat struct {
 	hold       bool
 	ended      bool
 	failNext   bool
-	botRequest *claude.Message
+	botRequest *engine.Event
 	botReply   bool
 	botResults []fakeBotResult
+	decisions  []fakeDecision
 }
 
 type fakeBotResult struct {
@@ -92,13 +93,18 @@ type fakeBotResult struct {
 	errText string
 }
 
+type fakeDecision struct {
+	id    int
+	allow bool
+}
+
 func newFakeRuntimeChat(sessionID string) *fakeRuntimeChat {
-	f := &fakeRuntimeChat{events: make(chan claude.Message, 32)}
-	f.events <- claude.Message{Type: "ready", SessionID: sessionID}
+	f := &fakeRuntimeChat{events: make(chan engine.Event, 32)}
+	f.events <- engine.Event{Kind: engine.Started, SessionID: sessionID}
 	return f
 }
 
-func (f *fakeRuntimeChat) Turn(ctx context.Context, text string, images ...claude.Image) error {
+func (f *fakeRuntimeChat) Send(ctx context.Context, text string, images ...engine.Image) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -113,18 +119,9 @@ func (f *fakeRuntimeChat) Turn(ctx context.Context, text string, images ...claud
 		f.events <- *request
 		return nil
 	}
-	frame := map[string]any{
-		"type": "assistant",
-		"uuid": "msg-1",
-		"message": map[string]any{
-			"id": "msg-1", "role": "assistant",
-			"content": []any{map[string]any{"type": "text", "text": "reply to " + text}},
-		},
-	}
-	raw, _ := json.Marshal(frame)
-	f.events <- claude.Message{Type: "event", Event: raw}
+	f.events <- engine.Event{Kind: engine.TextFinal, ReplyID: "as:msg-1:0", Text: "reply to " + text}
 	if fail {
-		f.events <- claude.Message{Type: "turn_end", IsError: true, Subtype: "error", Errors: []string{"fake failure"}}
+		f.events <- engine.Event{Kind: engine.Ended, IsError: true, Subtype: "error", Errors: []string{"fake failure"}}
 		return nil
 	}
 	if hold {
@@ -133,12 +130,12 @@ func (f *fakeRuntimeChat) Turn(ctx context.Context, text string, images ...claud
 		f.mu.Unlock()
 		return nil
 	}
-	f.events <- claude.Message{Type: "turn_end"}
+	f.events <- engine.Event{Kind: engine.Ended}
 	return nil
 }
 
 func (f *fakeRuntimeChat) release() {
-	f.events <- claude.Message{Type: "turn_end"}
+	f.events <- engine.Event{Kind: engine.Ended}
 }
 
 func (f *fakeRuntimeChat) BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
@@ -147,16 +144,8 @@ func (f *fakeRuntimeChat) BotResult(requestID int, ok bool, payload json.RawMess
 	reply := f.botReply
 	f.mu.Unlock()
 	if reply {
-		frame := map[string]any{
-			"type": "assistant", "uuid": "msg-bot",
-			"message": map[string]any{
-				"id": "msg-bot", "role": "assistant",
-				"content": []any{map[string]any{"type": "text", "text": "bot handled"}},
-			},
-		}
-		raw, _ := json.Marshal(frame)
-		f.events <- claude.Message{Type: "event", Event: raw}
-		f.events <- claude.Message{Type: "turn_end"}
+		f.events <- engine.Event{Kind: engine.TextFinal, ReplyID: "as:msg-bot:0", Text: "bot handled"}
+		f.events <- engine.Event{Kind: engine.Ended}
 	}
 	return nil
 }
@@ -168,7 +157,14 @@ func (f *fakeRuntimeChat) Interrupt(context.Context) error {
 	return nil
 }
 
-func (f *fakeRuntimeChat) SetModel(string, int) error { return nil }
+func (f *fakeRuntimeChat) Decide(requestID int, allow bool) error {
+	f.mu.Lock()
+	f.decisions = append(f.decisions, fakeDecision{id: requestID, allow: allow})
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeRuntimeChat) Answer(int, map[string]string) error { return nil }
 
 func (f *fakeRuntimeChat) Close() error {
 	f.mu.Lock()
@@ -180,9 +176,7 @@ func (f *fakeRuntimeChat) Close() error {
 	return nil
 }
 
-func (f *fakeRuntimeChat) Events() <-chan claude.Message { return f.events }
-
-func (f *fakeRuntimeChat) DecidePermission(int, bool) error { return nil }
+func (f *fakeRuntimeChat) Events() <-chan engine.Event { return f.events }
 
 func (f *fakeRuntimeChat) textsSnapshot() []string {
 	f.mu.Lock()
@@ -399,8 +393,8 @@ func TestChatRuntimeCommandDiscoveryStartsSidecarForEmptyChat(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("RefreshChatCommands did not start the sidecar for an empty chat")
 	}
-	fake.events <- claude.Message{Type: "commands", Commands: []claude.SlashCommand{{Name: "review", Description: "review changes"}}}
-	fake.events <- claude.Message{Type: "models", Models: []claude.ModelInfo{{Value: "opus", DisplayName: "Opus"}}}
+	fake.events <- engine.Event{Kind: engine.Commands, Commands: []engine.Command{{Name: "review", Description: "review changes"}}}
+	fake.events <- engine.Event{Kind: engine.Models, Models: []engine.Model{{Value: "opus", DisplayName: "Opus"}}}
 
 	waitRuntime(t, loop, "host models after command discovery", func() bool {
 		settings, err := r.ChatSettings(chatID)
@@ -599,7 +593,7 @@ func TestChatRuntimeBotToolAnswersEveryResult(t *testing.T) {
 	var fake *fakeRuntimeChat
 	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
 		fake = newFakeRuntimeChat("sess-bot-tool")
-		fake.botRequest = &claude.Message{Type: "bot_request", RequestID: 7, Op: "project_board", Args: json.RawMessage(`{"project_id":"p1"}`)}
+		fake.botRequest = &engine.Event{Kind: engine.BotRequest, RequestID: 7, Op: "project_board", Args: json.RawMessage(`{"project_id":"p1"}`)}
 		fake.botReply = true
 		return fake, nil
 	}
@@ -631,7 +625,7 @@ func TestChatRuntimeBotToolAnswersEveryResult(t *testing.T) {
 	}
 
 	fake.mu.Lock()
-	fake.botRequest = &claude.Message{Type: "bot_request", RequestID: 8, Op: "fail", Args: json.RawMessage(`{}`)}
+	fake.botRequest = &engine.Event{Kind: engine.BotRequest, RequestID: 8, Op: "fail", Args: json.RawMessage(`{}`)}
 	fake.mu.Unlock()
 	if _, err := r.BotEventTurn(context.Background(), core.BotRunSnapshot{BotChat: meta}, "two"); err != nil {
 		t.Fatalf("second BotEventTurn: %v", err)
@@ -913,7 +907,7 @@ func TestChatRuntimeWaitBotToolsAfterCancel(t *testing.T) {
 	var fake *fakeRuntimeChat
 	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
 		fake = newFakeRuntimeChat("sess-tool-wait")
-		fake.botRequest = &claude.Message{Type: "bot_request", RequestID: 11, Op: "slow", Args: json.RawMessage(`{}`)}
+		fake.botRequest = &engine.Event{Kind: engine.BotRequest, RequestID: 11, Op: "slow", Args: json.RawMessage(`{}`)}
 		fake.botReply = true
 		return fake, nil
 	}

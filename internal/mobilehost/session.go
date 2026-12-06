@@ -11,14 +11,13 @@ import (
 	"sync"
 	"time"
 
-	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/doc"
+	"jijm/internal/engine"
 	"jijm/internal/fsutil"
 	"jijm/internal/layerfs"
 	"jijm/internal/localstore"
-	"jijm/internal/model"
 	"jijm/internal/remote"
 	"jijm/internal/sshlogs"
 )
@@ -45,13 +44,7 @@ type SessionConfig struct {
 	ExecStateWritten func(chatID, itemID, state string, attempt int, errText string)
 }
 
-type chatSession interface {
-	Turn(ctx context.Context, text string, images ...claude.Image) error
-	Interrupt(ctx context.Context) error
-	SetModel(model string, requestID int) error
-	Close() error
-	Events() <-chan claude.Message
-}
+type chatSession = engine.Turn
 
 type runtimeSession struct {
 	layerFSCwd      string
@@ -59,8 +52,8 @@ type runtimeSession struct {
 	items           []core.ChatItem
 	rev             uint64
 	docIDs          map[string]string
-	commands        []claude.SlashCommand
-	models          []claude.ModelInfo
+	commands        []engine.Command
+	models          []engine.Model
 	loaded          bool
 	cmdLoaded       bool
 	modelsOK        bool
@@ -146,7 +139,7 @@ type ChatRuntime struct {
 	exec         core.ChatExecState
 	chats        map[string]*runtimeSession
 	unread       map[string]bool
-	engineModels map[chatengine.ID][]claude.ModelInfo
+	engineModels map[engine.ID][]engine.Model
 	started      bool
 	stopped      bool
 	execIDs      map[string]bool
@@ -158,32 +151,12 @@ type ChatRuntime struct {
 }
 
 type runtimeStart struct {
-	id      chatengine.ID
-	opts    claude.Options
-	resume  string
-	handoff string
+	id   engine.ID
+	opts engine.Options
 }
 
 var startRuntimeSession = func(ctx context.Context, start runtimeStart) (chatSession, error) {
-	if start.id == chatengine.Claude || start.id == "" {
-		if start.opts.BotChat {
-			session, err := claude.StartBot(ctx, start.opts)
-			if session == nil {
-				return nil, err
-			}
-			return session, err
-		}
-		session, err := claude.Start(ctx, start.opts)
-		if session == nil {
-			return nil, err
-		}
-		return session, err
-	}
-	session, err := chatengine.OpenNativeSession(ctx, start.id, start.opts, start.resume, start.handoff)
-	if session == nil {
-		return nil, err
-	}
-	return session, err
+	return engine.Open(ctx, start.id, start.opts)
 }
 
 var (
@@ -605,7 +578,7 @@ func (r *ChatRuntime) SetChatModel(chatID, value string) error {
 	}
 	value = strings.TrimSpace(value)
 	if runtimeCatalogEngine(c.meta) {
-		if choices := chatengine.CatalogEffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
+		if choices := engine.EffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
 			c.meta.Effort = ""
 		}
 	}
@@ -640,7 +613,7 @@ func runtimeEffortChoices(c *runtimeSession) []string {
 	if model == "" {
 		model = c.modelName
 	}
-	if choices := chatengine.CatalogEffortChoices(c.models, model); choices != nil {
+	if choices := engine.EffortChoices(c.models, model); choices != nil {
 		return choices
 	}
 	return []string{""}
@@ -665,14 +638,14 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	id := chatengine.ID(strings.ToLower(strings.TrimSpace(value)))
+	id := engine.ID(strings.ToLower(strings.TrimSpace(value)))
 	switch id {
-	case "", chatengine.Claude, chatengine.Agy, chatengine.Codex, chatengine.Pi:
+	case "", engine.Claude, engine.Agy, engine.Codex, engine.Pi:
 	default:
 		return remote.ErrUnsupported
 	}
 	if id == "" {
-		id = chatengine.Claude
+		id = engine.Claude
 	}
 	if core.ChatRoleOf(c.meta) != core.ChatRoleUser {
 		return remote.ErrUnsupported
@@ -684,7 +657,7 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	store := loadRuntimeEngineStore(r.settingsPath())
 	record := store.record(chatID)
 	ref := record.Engines[string(current)]
-	if current == chatengine.Claude {
+	if current == engine.Claude {
 		ref.ID = c.meta.SessionID
 	}
 	ref.Through = lastAssistantID(c.items)
@@ -694,7 +667,7 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	if err := saveRuntimeEngineStore(r.settingsPath(), store); err != nil {
 		return err
 	}
-	if id == chatengine.Claude {
+	if id == engine.Claude {
 		c.meta.Engine = ""
 	} else {
 		c.meta.Engine = string(id)
@@ -727,7 +700,7 @@ func (r *ChatRuntime) seedEngineModels(c *runtimeSession) {
 	if len(cached) == 0 {
 		return
 	}
-	c.models = append([]claude.ModelInfo(nil), cached...)
+	c.models = append([]engine.Model(nil), cached...)
 	c.modelsOK = true
 	c.modelsErr = ""
 }
@@ -745,8 +718,7 @@ func (r *ChatRuntime) ResolveApproval(chatID string, permissionID int, allow boo
 		if len(item.Questions) > 0 {
 			return remote.ErrUnsupported
 		}
-		session, ok := c.orch.(interface{ DecidePermission(int, bool) error })
-		if !ok {
+		if c.orch == nil {
 			return remote.ErrUnsupported
 		}
 		state := "denied"
@@ -756,7 +728,7 @@ func (r *ChatRuntime) ResolveApproval(chatID string, permissionID int, allow boo
 		item.PermissionState = state
 		r.persistFields(c, item.DocID, map[string]any{"permission_state": state})
 		r.persistItems(c)
-		if err := session.DecidePermission(permissionID, allow); err != nil {
+		if err := c.orch.Decide(permissionID, allow); err != nil {
 			item.PermissionState = core.PermissionPending
 			item.PermissionError = err.Error()
 			r.persistFields(c, item.DocID, map[string]any{
@@ -792,10 +764,7 @@ func (r *ChatRuntime) AnswerQuestion(chatID string, permissionID int, answers ma
 		if !ok {
 			return remote.ErrStale
 		}
-		session, ok := c.orch.(interface {
-			AnswerQuestion(int, map[string]string) error
-		})
-		if !ok {
+		if c.orch == nil {
 			return remote.ErrUnsupported
 		}
 		item.PermissionState = "answered"
@@ -804,7 +773,7 @@ func (r *ChatRuntime) AnswerQuestion(chatID string, permissionID int, answers ma
 			"permission_state": "answered", "question_answers": valid,
 		})
 		r.persistItems(c)
-		if err := session.AnswerQuestion(permissionID, valid); err != nil {
+		if err := c.orch.Answer(permissionID, valid); err != nil {
 			item.PermissionState = core.PermissionPending
 			item.PermissionError = err.Error()
 			r.persistFields(c, item.DocID, map[string]any{
@@ -885,8 +854,8 @@ func (r *ChatRuntime) RefreshChatCommands(chatID string) error {
 	c.cmdStart = time.Now()
 	if c.orch == nil {
 		r.flush(c)
-	} else if session, ok := c.orch.(*chatengine.MessageSession); ok && runtimeCatalogEngine(c.meta) {
-		go session.RefreshModels()
+	} else if refresher, ok := c.orch.(engine.ModelRefresher); ok && runtimeCatalogEngine(c.meta) {
+		go refresher.RefreshModels()
 	}
 	return nil
 }
@@ -1096,11 +1065,12 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	if c == nil || c.starting || c.orch != nil || r.stopped || r.cfg.Docs == nil {
 		return
 	}
-	engine := runtimeEngine(c.meta)
+	engineID := runtimeEngine(c.meta)
 	if core.ChatRoleOf(c.meta) == core.ChatRoleBot {
-		engine = chatengine.Claude
+		engineID = engine.Claude
 	}
-	options, resume, handoff := r.options(c, engine)
+	options := r.options(c, engineID)
+	resume := options.Resume
 	c.gen++
 	gen := c.gen
 	sshProject, sshChat := c.meta.ProjectID, c.meta.ID
@@ -1125,7 +1095,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 		if err == nil {
 			sshConfig, sshClose = r.sshBridge(sshProject, sshChat, gen)
 			options.SSHLogsMCPConfig = sshConfig
-			session, err = startRuntimeSession(r.ctx, runtimeStart{id: engine, opts: options, resume: resume, handoff: handoff})
+			session, err = startRuntimeSession(r.ctx, runtimeStart{id: engineID, opts: options})
 		}
 		if err != nil && session != nil {
 			_ = session.Close()
@@ -1176,7 +1146,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	}()
 }
 
-func setRuntimeWorkspace(options *claude.Options, path string) {
+func setRuntimeWorkspace(options *engine.Options, path string) {
 	base := options.Cwd
 	prompt := strings.Replace(options.SystemPrompt, claude.EnvironmentPrompt(base), claude.EnvironmentPrompt(path), 1)
 	prompt = strings.Replace(prompt, "\nProject cwd: "+base+"\n", "\nProject cwd: "+path+"\n", 1)
@@ -1184,7 +1154,7 @@ func setRuntimeWorkspace(options *claude.Options, path string) {
 	options.Cwd = path
 }
 
-func (r *ChatRuntime) options(c *runtimeSession, engine chatengine.ID) (claude.Options, string, string) {
+func (r *ChatRuntime) options(c *runtimeSession, engineID engine.ID) engine.Options {
 	prompt, cwd := r.prompt(c.meta)
 	model := strings.TrimSpace(c.meta.Model)
 	effort := strings.TrimSpace(c.meta.Effort)
@@ -1197,18 +1167,18 @@ func (r *ChatRuntime) options(c *runtimeSession, engine chatengine.ID) (claude.O
 			effort = strings.TrimSpace(snap.Bot.Effort)
 		}
 	}
-	if model == "" && engine == chatengine.Claude {
+	if model == "" && engineID == engine.Claude {
 		model = strings.TrimSpace(r.cfg.Model)
 	}
 	resume, handoff := "", ""
-	if engine == chatengine.Claude {
+	if engineID == engine.Claude {
 		if core.ChatRoleOf(c.meta) != core.ChatRoleBot {
 			resume = strings.TrimSpace(c.meta.SessionID)
 		}
 	} else {
 		store := loadRuntimeEngineStore(r.settingsPath())
 		record := store.record(c.meta.ID)
-		ref := record.Engines[string(engine)]
+		ref := record.Engines[string(engineID)]
 		resume = ref.ID
 		if ref.ID == "" || ref.Through != "" {
 			handoff = runtimeHandoff(c.items, ref.Through, record.CarryOff)
@@ -1223,9 +1193,10 @@ func (r *ChatRuntime) options(c *runtimeSession, engine chatengine.ID) (claude.O
 			return fresh
 		}
 	}
-	return claude.Options{
+	return engine.Options{
 		Cwd:                cwd,
 		Resume:             resume,
+		Handoff:            handoff,
 		SystemPrompt:       prompt,
 		Model:              model,
 		Effort:             effort,
@@ -1235,7 +1206,7 @@ func (r *ChatRuntime) options(c *runtimeSession, engine chatengine.ID) (claude.O
 		BotChat:            botChat,
 		BotContextProvider: botContextProvider,
 		ClaudePath:         r.cfg.ClaudePath,
-	}, resume, handoff
+	}
 }
 
 func (r *ChatRuntime) prompt(meta core.Chat) (string, string) {
@@ -1327,11 +1298,11 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 	if pending.bot != nil {
 		pending.bot.sent = true
 	}
-	images := make([]claude.Image, 0, len(pending.images))
+	images := make([]engine.Image, 0, len(pending.images))
 	for _, image := range pending.images {
-		images = append(images, claude.Image{MediaType: image.MediaType, Data: image.Data})
+		images = append(images, engine.Image{MediaType: image.MediaType, Data: image.Data})
 	}
-	err := c.orch.Turn(r.ctx, pending.text, images...)
+	err := c.orch.Send(r.ctx, pending.text, images...)
 	if err != nil {
 		c.turn = nil
 		c.sending = false
@@ -1362,90 +1333,97 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 
 func (r *ChatRuntime) readEvents(c *runtimeSession, session chatSession, gen int) {
 	go func() {
-		for msg := range session.Events() {
-			m := msg
-			r.post(func() { r.onMessage(c, gen, m) })
+		for event := range session.Events() {
+			ev := event
+			r.post(func() { r.onEvent(c, gen, ev) })
 		}
 		r.post(func() { r.onClosed(c, gen) })
 	}()
 }
 
-func (r *ChatRuntime) onMessage(c *runtimeSession, gen int, m claude.Message) {
+func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 	if r == nil || r.stopped || c == nil || c.gen != gen {
 		return
 	}
 	c.lastActivity = time.Now()
-	switch m.Type {
-	case "ready":
+	switch ev.Kind {
+	case engine.Started:
 		c.ready = true
 		c.starting = false
-		if m.SessionID != "" {
-			r.noteClaudeSession(c, m.SessionID)
+		if ev.SessionID != "" {
+			if ev.EngineSession {
+				r.noteEngineSession(c, ev.SessionID)
+			} else {
+				r.noteClaudeSession(c, ev.SessionID)
+			}
 		}
 		r.flush(c)
-	case "engine_session":
-		if m.SessionID != "" {
-			r.noteEngineSession(c, m.SessionID)
-		}
-	case "commands":
-		c.commands = append([]claude.SlashCommand(nil), m.Commands...)
+	case engine.Commands:
+		c.commands = append([]engine.Command(nil), ev.Commands...)
 		c.cmdLoaded = true
 		c.cmdBusy = false
 		c.cmdErr = ""
 		c.cmdRev++
 		r.changed()
-	case "models":
-		c.models = append([]claude.ModelInfo(nil), m.Models...)
+	case engine.Models:
+		c.models = append([]engine.Model(nil), ev.Models...)
 		c.modelsOK = true
 		c.modelsErr = ""
-		if len(m.Models) > 0 {
+		if len(ev.Models) > 0 {
 			if r.engineModels == nil {
-				r.engineModels = make(map[chatengine.ID][]claude.ModelInfo)
+				r.engineModels = make(map[engine.ID][]engine.Model)
 			}
-			r.engineModels[runtimeEngine(c.meta)] = append([]claude.ModelInfo(nil), m.Models...)
+			r.engineModels[runtimeEngine(c.meta)] = append([]engine.Model(nil), ev.Models...)
 		}
 		if runtimeCatalogEngine(c.meta) {
 			c.cmdBusy = false
 		}
 		r.changed()
-	case "model":
-		c.modelName = m.Model
+	case engine.ModelCurrent:
+		c.modelName = ev.Model
 		r.changed()
-	case "title":
-		if strings.TrimSpace(m.Title) != "" && c.meta.AutoTitle {
-			c.meta.Title = strings.TrimSpace(m.Title)
+	case engine.Title:
+		if strings.TrimSpace(ev.Text) != "" && c.meta.AutoTitle {
+			c.meta.Title = strings.TrimSpace(ev.Text)
 			r.saveChat(c)
 		}
-	case "permission_request":
-		r.addPermission(c, m)
-	case "permission_expired":
-		r.expirePermission(c, m.RequestID)
-	case "bot_request":
-		r.handleBotRequest(c, gen, m)
-	case "event":
-		r.applyEvent(c, m.Event)
-	case "engine_event":
-		r.applyEngineEvent(c, m.EngineEvent)
-	case "turn_end":
-		r.finishTurn(c, m)
-	case "error":
-		if strings.TrimSpace(m.Error) != "" {
-			if m.Scope == "commands" {
+	case engine.PermissionRequest:
+		r.addPermission(c, ev)
+	case engine.PermissionExpired:
+		r.expirePermission(c, ev.RequestID)
+	case engine.BotRequest:
+		r.handleBotRequest(c, gen, ev)
+	case engine.TextDelta:
+	case engine.TextFinal:
+		r.applyText(c, ev)
+	case engine.ToolStart:
+		r.applyToolStart(c, ev)
+	case engine.ToolEnd:
+		r.applyToolEnd(c, ev)
+	case engine.Ended:
+		r.finishTurn(c, ev)
+	case engine.Error:
+		if strings.TrimSpace(ev.Error) != "" {
+			switch ev.Scope {
+			case "commands":
 				c.cmdBusy = false
-				c.cmdErr = strings.TrimSpace(m.Error)
+				c.cmdErr = strings.TrimSpace(ev.Error)
 				c.cmdRev++
-			} else if m.Scope == "models" {
-				c.modelsErr = strings.TrimSpace(m.Error)
+			case "models":
+				c.modelsErr = strings.TrimSpace(ev.Error)
 				if runtimeCatalogEngine(c.meta) {
 					c.cmdBusy = false
 				}
-			} else {
-				r.notice(strings.TrimSpace(m.Error), true)
+			default:
+				r.notice(strings.TrimSpace(ev.Error), true)
 			}
 			r.changed()
 		}
-	case "closed":
-		r.onClosed(c, gen)
+	case engine.Notice:
+		if strings.TrimSpace(ev.Text) != "" {
+			r.notice(strings.TrimSpace(ev.Text), ev.IsError)
+		}
+	case engine.Usage:
 	}
 }
 
@@ -1487,15 +1465,15 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	r.changed()
 }
 
-func (r *ChatRuntime) finishTurn(c *runtimeSession, m claude.Message) {
+func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
 	if c == nil || c.turn == nil {
 		return
 	}
 	turn := c.turn
 	state, errText := "done", ""
-	if m.IsError {
+	if ev.IsError {
 		state = "error"
-		errText = runtimeErrorText(runtimeEngine(c.meta), m.Subtype, "", m.Errors)
+		errText = runtimeErrorText(runtimeEngine(c.meta), ev.Subtype, "", ev.Errors)
 	}
 	if state == "done" && turn.replyAttention != nil && core.ChatRoleOf(c.meta) != core.ChatRoleBot {
 		c.replyAttention = turn.replyAttention
@@ -1725,7 +1703,7 @@ func (r *ChatRuntime) sessionIdleDue(c *runtimeSession, now time.Time) bool {
 	if c.starting || c.sending || c.working || len(c.pending) != 0 {
 		return false
 	}
-	if core.ChatRoleOf(c.meta) == core.ChatRoleBot || runtimeEngine(c.meta) != chatengine.Claude {
+	if core.ChatRoleOf(c.meta) == core.ChatRoleBot || runtimeEngine(c.meta) != engine.Claude {
 		return false
 	}
 	if pendingPermission(c.items) || pendingQuestion(c.items) {
@@ -1897,28 +1875,16 @@ func (r *ChatRuntime) finishTool(c *runtimeSession, toolUseID string, content []
 	}
 }
 
-func (r *ChatRuntime) addPermission(c *runtimeSession, m claude.Message) {
-	if m.RequestID <= 0 {
+func (r *ChatRuntime) addPermission(c *runtimeSession, ev engine.Event) {
+	if ev.RequestID <= 0 {
 		return
 	}
-	var payload struct {
-		ToolName string          `json:"tool_name"`
-		Input    json.RawMessage `json:"input"`
-		Note     string          `json:"note"`
-		Reason   string          `json:"reason"`
-	}
-	if len(m.Payload) > 0 {
-		_ = json.Unmarshal(m.Payload, &payload)
-	}
-	tool := strings.TrimSpace(payload.ToolName)
+	tool := strings.TrimSpace(ev.ToolName)
 	if tool == "" {
 		tool = "tool"
 	}
-	note := strings.TrimSpace(payload.Note)
-	if note == "" {
-		note = strings.TrimSpace(payload.Reason)
-	}
-	id := fmt.Sprintf("permission:%d:%d", c.gen, m.RequestID)
+	note := strings.TrimSpace(ev.Note)
+	id := fmt.Sprintf("permission:%d:%d", c.gen, ev.RequestID)
 	for i := range c.items {
 		if c.items[i].ID == id {
 			return
@@ -1926,8 +1892,8 @@ func (r *ChatRuntime) addPermission(c *runtimeSession, m claude.Message) {
 	}
 	row := core.ChatItem{
 		ID: id, Kind: core.ChatPermission, ToolName: tool,
-		ToolDetail:   runtimeToolCommand(tool, payload.Input),
-		PermissionID: m.RequestID, PermissionState: core.PermissionPending,
+		ToolDetail:   runtimeToolCommand(tool, ev.Data),
+		PermissionID: ev.RequestID, PermissionState: core.PermissionPending,
 		PermissionNote: note, ReplyTo: c.activeReplyTo(), Time: time.Now(),
 	}
 	docID, err := r.cfg.Docs.AppendChatItem(c.meta.ID, row)
@@ -2129,24 +2095,23 @@ func (s *runtimeEngineStore) record(chatID string) *runtimeEngineRecord {
 	return record
 }
 
-var runtimeEngineChoices = []chatengine.ID{chatengine.Claude, chatengine.Agy, chatengine.Codex, chatengine.Pi}
+var runtimeEngineChoices = []engine.ID{engine.Claude, engine.Agy, engine.Codex, engine.Pi}
 var runtimePermissionChoices = []string{"auto", "bypassPermissions"}
 
-func runtimeEngine(meta core.Chat) chatengine.ID {
-	switch chatengine.ID(strings.ToLower(strings.TrimSpace(meta.Engine))) {
-	case chatengine.Agy:
-		return chatengine.Agy
-	case chatengine.Codex:
-		return chatengine.Codex
-	case chatengine.Pi:
-		return chatengine.Pi
+func runtimeEngine(meta core.Chat) engine.ID {
+	switch engine.ID(strings.ToLower(strings.TrimSpace(meta.Engine))) {
+	case engine.Agy:
+		return engine.Agy
+	case engine.Codex:
+		return engine.Codex
+	case engine.Pi:
+		return engine.Pi
 	}
-	return chatengine.Claude
+	return engine.Claude
 }
 
 func runtimeCatalogEngine(meta core.Chat) bool {
-	id := runtimeEngine(meta)
-	return id == chatengine.Codex || id == chatengine.Pi
+	return engine.CapabilitiesFor(runtimeEngine(meta)).ModelCatalog
 }
 
 func runtimeProjectLocal(project core.Project, deviceID string) bool {
@@ -2246,8 +2211,8 @@ func runtimeResumeFailure(resume, text string) bool {
 		strings.Contains(text, "unable to resume")
 }
 
-func runtimeErrorText(engine chatengine.ID, subtype, result string, errs []string) string {
-	label := engine.ErrorLabel() + " 错误"
+func runtimeErrorText(id engine.ID, subtype, result string, errs []string) string {
+	label := id.ErrorLabel() + " 错误"
 	var parts []string
 	for _, s := range append([]string{result}, errs...) {
 		if s = strings.TrimSpace(s); s != "" {
@@ -2342,161 +2307,44 @@ func pendingQuestion(items []core.ChatItem) bool {
 	return false
 }
 
-func (r *ChatRuntime) applyEvent(c *runtimeSession, raw []byte) {
-	if c == nil || len(raw) == 0 || r.cfg.Docs == nil {
+func (r *ChatRuntime) applyText(c *runtimeSession, ev engine.Event) {
+	if c == nil || r.cfg.Docs == nil {
 		return
 	}
-	var msg runtimeSDKMessage
-	if json.Unmarshal(raw, &msg) != nil {
-		return
+	id := strings.TrimSpace(ev.ReplyID)
+	if c.turn != nil && c.turn.pending.bot != nil && !ev.Subagent {
+		if value := strings.TrimSpace(ev.Text); value != "" {
+			if c.turn.pending.bot.reply.Len() > 0 {
+				c.turn.pending.bot.reply.WriteString("\n\n")
+			}
+			c.turn.pending.bot.reply.WriteString(value)
+		}
 	}
-	switch msg.Type {
-	case "assistant":
-		if msg.Message == nil {
-			return
-		}
-		subagent := msg.IsSidechain || strings.TrimSpace(msg.ParentToolUseID) != ""
-		var blocks []runtimeSDKBlock
-		if json.Unmarshal(msg.Message.Content, &blocks) != nil {
-			return
-		}
+	r.appendAssistant(c, id, ev.Text, ev.Subagent)
+	if c.turn != nil && !ev.Subagent {
 		var attention *remote.ChatReplyAttention
-		deliverable := c.turn != nil && !subagent
-		for i, block := range blocks {
-			switch block.Type {
-			case "text":
-				messageID := strings.TrimSpace(msg.Message.ID)
-				if messageID == "" {
-					messageID = strings.TrimSpace(msg.UUID)
-				}
-				id := fmt.Sprintf("as:%s:%d", messageID, i)
-				if c.turn != nil && c.turn.pending.bot != nil && !subagent {
-					value := strings.TrimSpace(block.Text)
-					if value != "" {
-						if c.turn.pending.bot.reply.Len() > 0 {
-							c.turn.pending.bot.reply.WriteString("\n\n")
-						}
-						c.turn.pending.bot.reply.WriteString(value)
-					}
-				}
-				r.appendAssistant(c, id, block.Text, subagent)
-				if deliverable && attention == nil {
-					if intent, docID := core.ParseChatReplyAttention(block.Text), c.docIDs[id]; intent.Kind != "" && docID != "" {
-						attention = &remote.ChatReplyAttention{ItemID: docID, Kind: intent.Kind, Summary: intent.Summary}
-					}
-				}
-			case "tool_use":
-				deliverable, attention = false, nil
-				r.appendTool(c, block.ID, block.Name, block.Input, subagent)
-			}
+		if intent, docID := core.ParseChatReplyAttention(ev.Text), c.docIDs[id]; intent.Kind != "" && docID != "" {
+			attention = &remote.ChatReplyAttention{ItemID: docID, Kind: intent.Kind, Summary: intent.Summary}
 		}
-		if c.turn != nil && !subagent {
-			c.turn.replyAttention = attention
-		}
-	case "user":
-		if msg.Message == nil {
-			return
-		}
-		if msg.IsCompactSummary {
-			id := ""
-			if msg.UUID != "" {
-				id = "compact:" + msg.UUID
-			}
-			r.appendAssistant(c, id, runtimeSDKText(msg.Message.Content), false)
-			return
-		}
-		var blocks []runtimeSDKBlock
-		if json.Unmarshal(msg.Message.Content, &blocks) != nil {
-			return
-		}
-		for _, block := range blocks {
-			if block.Type == "tool_result" {
-				r.finishTool(c, block.ToolUseID, block.Content, block.IsError)
-			}
-		}
-	case "result":
-		if msg.IsError && strings.TrimSpace(msg.Result) != "" {
-			c.modelsErr = strings.TrimSpace(msg.Result)
-		}
+		c.turn.replyAttention = attention
 	}
 }
 
-func (r *ChatRuntime) applyEngineEvent(c *runtimeSession, ev *model.ChatEvent) {
-	if c == nil || ev == nil || r.cfg.Docs == nil {
+func (r *ChatRuntime) applyToolStart(c *runtimeSession, ev engine.Event) {
+	if c == nil || r.cfg.Docs == nil {
 		return
 	}
-	switch ev.Kind {
-	case model.TextFinal:
-		id := fmt.Sprintf("as:%s:0", strings.TrimSpace(ev.ReplyID))
-		if c.turn != nil && c.turn.pending.bot != nil && !ev.Subagent {
-			if value := strings.TrimSpace(ev.Text); value != "" {
-				if c.turn.pending.bot.reply.Len() > 0 {
-					c.turn.pending.bot.reply.WriteString("\n\n")
-				}
-				c.turn.pending.bot.reply.WriteString(value)
-			}
-		}
-		r.appendAssistant(c, id, ev.Text, ev.Subagent)
-		if c.turn != nil && !ev.Subagent {
-			var attention *remote.ChatReplyAttention
-			if intent, docID := core.ParseChatReplyAttention(ev.Text), c.docIDs[id]; intent.Kind != "" && docID != "" {
-				attention = &remote.ChatReplyAttention{ItemID: docID, Kind: intent.Kind, Summary: intent.Summary}
-			}
-			c.turn.replyAttention = attention
-		}
-	case model.ToolStart:
-		if c.turn != nil && !ev.Subagent {
-			c.turn.replyAttention = nil
-		}
-		r.appendTool(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
-	case model.ToolEnd:
-		r.finishTool(c, ev.ToolID, ev.Data, ev.Status == model.Failed)
+	if c.turn != nil && !ev.Subagent {
+		c.turn.replyAttention = nil
 	}
+	r.appendTool(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
 }
 
-type runtimeSDKMessage struct {
-	Type             string          `json:"type"`
-	UUID             string          `json:"uuid"`
-	Message          *runtimeSDKBody `json:"message"`
-	IsError          bool            `json:"is_error"`
-	Result           string          `json:"result"`
-	ParentToolUseID  string          `json:"parent_tool_use_id"`
-	IsSidechain      bool            `json:"isSidechain"`
-	IsCompactSummary bool            `json:"isCompactSummary"`
-}
-
-func runtimeSDKText(raw json.RawMessage) string {
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
+func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev engine.Event) {
+	if c == nil || r.cfg.Docs == nil {
+		return
 	}
-	var blocks []runtimeSDKBlock
-	if json.Unmarshal(raw, &blocks) != nil {
-		return ""
-	}
-	parts := make([]string, 0, len(blocks))
-	for _, block := range blocks {
-		if block.Type == "text" && block.Text != "" {
-			parts = append(parts, block.Text)
-		}
-	}
-	return strings.Join(parts, "\n")
-}
-
-type runtimeSDKBody struct {
-	ID      string          `json:"id"`
-	Content json.RawMessage `json:"content"`
-}
-
-type runtimeSDKBlock struct {
-	Type      string          `json:"type"`
-	Text      string          `json:"text"`
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Input     json.RawMessage `json:"input"`
-	ToolUseID string          `json:"tool_use_id"`
-	Content   json.RawMessage `json:"content"`
-	IsError   bool            `json:"is_error"`
+	r.finishTool(c, ev.ToolID, ev.Data, ev.Status == engine.Failed)
 }
 
 func (r *ChatRuntime) sendBtw(c *runtimeSession, text string) {
@@ -2537,7 +2385,7 @@ func (r *ChatRuntime) sendBtw(c *runtimeSession, text string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runtimeTurnTimeout)
 		defer cancel()
-		err := session.Turn(ctx, text)
+		err := session.Send(ctx, text)
 		if err == nil {
 			return
 		}
@@ -2562,7 +2410,7 @@ func (r *ChatRuntime) startBtw(c *runtimeSession) error {
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	options, _, _ := r.options(c, runtimeEngine(c.meta))
+	options := r.options(c, runtimeEngine(c.meta))
 	if c.meta.LayerFSProject != "" {
 		if c.layerFSCwd == "" {
 			return errors.New("LayerFS 工作区尚未打开")
@@ -2580,75 +2428,52 @@ func (r *ChatRuntime) startBtw(c *runtimeSession) error {
 	gen := c.btw.gen
 	c.btw.orch = session
 	go func() {
-		for msg := range session.Events() {
-			m := msg
-			r.post(func() { r.onBtwMessage(c, gen, m) })
+		for event := range session.Events() {
+			ev := event
+			r.post(func() { r.onBtwMessage(c, gen, ev) })
 		}
 		r.post(func() { r.onBtwClosed(c, gen) })
 	}()
 	return nil
 }
 
-func (r *ChatRuntime) onBtwMessage(c *runtimeSession, gen int, m claude.Message) {
+func (r *ChatRuntime) onBtwMessage(c *runtimeSession, gen int, ev engine.Event) {
 	if r == nil || r.stopped || c == nil || c.btw.gen != gen || !c.btw.open {
 		return
 	}
 	n := len(c.btw.turns)
-	switch m.Type {
-	case "event":
-		if n == 0 || len(m.Event) == 0 {
+	switch ev.Kind {
+	case engine.TextFinal:
+		if n == 0 || ev.Subagent {
 			return
 		}
-		var msg runtimeSDKMessage
-		if json.Unmarshal(m.Event, &msg) != nil || msg.IsSidechain || strings.TrimSpace(msg.ParentToolUseID) != "" {
+		value := ev.Text
+		if strings.TrimSpace(value) == "" {
 			return
 		}
 		turn := &c.btw.turns[n-1]
-		changed := false
-		switch msg.Type {
-		case "assistant":
-			if msg.Message != nil {
-				var blocks []runtimeSDKBlock
-				if json.Unmarshal(msg.Message.Content, &blocks) == nil {
-					var text strings.Builder
-					for _, block := range blocks {
-						switch block.Type {
-						case "text":
-							text.WriteString(block.Text)
-						case "tool_use":
-							runtimeBtwTool(turn, block.Name)
-							changed = true
-						}
-					}
-					if value := text.String(); value != "" {
-						if turn.answer != "" {
-							turn.answer += "\n\n"
-						}
-						turn.answer += value
-						changed = true
-					}
-				}
-			}
-		case "result":
-			if msg.IsError && msg.Result != "" {
-				turn.err = msg.Result
-				c.btw.err = msg.Result
-				changed = true
-			} else if msg.Result != "" && strings.TrimSpace(turn.answer) == "" {
-				turn.answer = msg.Result
-				changed = true
-			}
+		if turn.answer != "" {
+			turn.answer += "\n\n"
 		}
-		if changed {
-			c.btw.version++
-			r.changed()
+		turn.answer += value
+		c.btw.version++
+		r.changed()
+	case engine.ToolStart:
+		if n == 0 || ev.Subagent {
+			return
 		}
-	case "turn_end":
+		runtimeBtwTool(&c.btw.turns[n-1], ev.ToolName)
+		c.btw.version++
+		r.changed()
+	case engine.Ended:
 		c.btw.working = false
 		if n > 0 {
 			c.btw.turns[n-1].working = false
-			if m.IsError && len(m.Errors) > 0 {
-				text := strings.Join(m.Errors, "; ")
+			if strings.TrimSpace(c.btw.turns[n-1].answer) == "" && strings.TrimSpace(ev.Text) != "" {
+				c.btw.turns[n-1].answer = ev.Text
+			}
+			if ev.IsError && len(ev.Errors) > 0 {
+				text := strings.Join(ev.Errors, "; ")
 				c.btw.turns[n-1].err = text
 				c.btw.err = text
 			}
@@ -2656,17 +2481,24 @@ func (r *ChatRuntime) onBtwMessage(c *runtimeSession, gen int, m claude.Message)
 		c.btw.version++
 		r.armBtwTimer(c, gen)
 		r.changed()
-	case "error":
-		if strings.TrimSpace(m.Error) != "" {
-			c.btw.err = m.Error
+	case engine.Notice:
+		if strings.TrimSpace(ev.Text) != "" {
+			c.btw.err = ev.Text
 			if n > 0 {
-				c.btw.turns[n-1].err = m.Error
+				c.btw.turns[n-1].err = ev.Text
 			}
 			c.btw.version++
 			r.changed()
 		}
-	case "closed":
-		r.onBtwClosed(c, gen)
+	case engine.Error:
+		if strings.TrimSpace(ev.Error) != "" {
+			c.btw.err = ev.Error
+			if n > 0 {
+				c.btw.turns[n-1].err = ev.Error
+			}
+			c.btw.version++
+			r.changed()
+		}
 	}
 }
 
@@ -2776,7 +2608,7 @@ func (r *ChatRuntime) runtimeModelName(c *runtimeSession) string {
 	if value == "" {
 		value = strings.TrimSpace(c.meta.Model)
 	}
-	if value == "" && r != nil && runtimeEngine(c.meta) == chatengine.Claude {
+	if value == "" && r != nil && runtimeEngine(c.meta) == engine.Claude {
 		value = strings.TrimSpace(r.cfg.Model)
 	}
 	if value != "" {
@@ -2790,14 +2622,14 @@ func (r *ChatRuntime) runtimeModelName(c *runtimeSession) string {
 	return "默认"
 }
 
-func withRuntimeBtwCommand(commands []claude.SlashCommand) []claude.SlashCommand {
+func withRuntimeBtwCommand(commands []engine.Command) []engine.Command {
 	for _, command := range commands {
 		if strings.EqualFold(strings.TrimPrefix(command.Name, "/"), "btw") {
 			return commands
 		}
 	}
-	out := make([]claude.SlashCommand, 0, len(commands)+1)
-	out = append(out, claude.SlashCommand{
+	out := make([]engine.Command, 0, len(commands)+1)
+	out = append(out, engine.Command{
 		Name: "btw", Description: "临时旁白：基于当前上下文提问，不污染主对话",
 		ArgumentHint: "<问题>", Builtin: true,
 	})
@@ -3050,8 +2882,8 @@ type runtimeBotResultSession interface {
 	BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error
 }
 
-func (r *ChatRuntime) handleBotRequest(c *runtimeSession, gen int, m claude.Message) {
-	if c == nil || m.RequestID <= 0 {
+func (r *ChatRuntime) handleBotRequest(c *runtimeSession, gen int, ev engine.Event) {
+	if c == nil || ev.RequestID <= 0 {
 		return
 	}
 	if _, ok := c.orch.(runtimeBotResultSession); !ok {
@@ -3059,10 +2891,10 @@ func (r *ChatRuntime) handleBotRequest(c *runtimeSession, gen int, m claude.Mess
 	}
 	session := c.orch
 	if r.cfg.BotTool == nil {
-		r.answerBot(c, gen, session, m.RequestID, nil, errors.New("bot tools are unavailable"))
+		r.answerBot(c, gen, session, ev.RequestID, nil, errors.New("bot tools are unavailable"))
 		return
 	}
-	chatID, requestID, op, args := c.meta.ID, m.RequestID, m.Op, m.Args
+	chatID, requestID, op, args := c.meta.ID, ev.RequestID, ev.Op, ev.Args
 	r.toolWG.Add(1)
 	go func() {
 		defer r.toolWG.Done()

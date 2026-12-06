@@ -376,6 +376,7 @@ func (a *App) reloadProjects() { a.fetchProjects(loadAlways) }
 // version is installed anyway.
 func (a *App) fetchProjects(mode docLoadMode) {
 	if a.projectsLoading {
+		a.projectsLoadAgain = true
 		return
 	}
 	client := a.docStore()
@@ -396,6 +397,7 @@ func (a *App) fetchProjects(mode docLoadMode) {
 				return
 			}
 			a.projectsLoading = false
+			defer a.finishProjectsLoad()
 			if a.docStore() != client {
 				// The hc client changed while the read ran. This document
 				// and its version belong to the old server; installing
@@ -424,6 +426,14 @@ func (a *App) fetchProjects(mode docLoadMode) {
 	}()
 }
 
+func (a *App) finishProjectsLoad() {
+	if !a.projectsLoadAgain {
+		return
+	}
+	a.projectsLoadAgain = false
+	a.fetchProjects(loadOnChange)
+}
+
 // resetProjectDocuments forgets what was read from the previous document
 // server. A path change points hc at a different server with its own
 // jijm.projects; keeping projectsLoaded or the old version and merge base
@@ -434,6 +444,7 @@ func (a *App) resetProjectDocuments() {
 	a.projectsVersion = 0
 	a.projectsBaseline = nil
 	a.projectsLoading = false
+	a.projectsLoadAgain = false
 	a.projectSaving = false
 	a.projectsLoadErrShown = false
 	a.projectsEpoch++
@@ -534,20 +545,6 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 	a.syncGitPanel()
 	a.syncFilesPanel()
 	a.syncProjectMemoryPanel()
-	// Each loaded project gets its bot chat once, so the project group has its
-	// PM entry. This is idempotent and reads no transcript. A reconnect
-	// re-reads the projects and chats documents independently, and a project
-	// list that lands while the chat read is still in flight must not create
-	// chats: the document being read may already hold this project's bot chat,
-	// and the merge keeps both rows, leaving two same-named entries. The chat
-	// apply runs this once the list has landed (applyLoadedChats,
-	// applyReloadedChats, and the settled read in fetchChatsThen).
-	if a.botChatsReady() {
-		a.ensureProjectBotChats()
-	} else if a.chatsLoaded {
-		// The chat read is in flight; the chat apply runs the pass.
-		a.botChatsPending = true
-	}
 }
 
 // openSettingsProjects shows the project manager in Settings, loading the

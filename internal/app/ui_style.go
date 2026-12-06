@@ -1,7 +1,6 @@
 package app
 
 import (
-	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -14,6 +13,18 @@ const (
 	// pane's header all share it. It is 42 DIP — the design's header height,
 	// and the band the traffic lights are centered in (see main.go).
 	bandHeight float32 = 42
+	// The workbench's own band is one continuous 38 DIP strip above the rail
+	// and the page. Tabs are 26 DIP, centered, so an active tab's bottom sits
+	// 6 DIP above the page surface.
+	workbenchBandHeight        float32 = 38
+	workbenchTabWidth          float32 = 170
+	workbenchTabHeight         float32 = 26
+	workbenchTabGap            float32 = 2
+	workbenchTabStart          float32 = 228
+	workbenchTabStartCollapsed float32 = 126
+	// workbenchPageInset is the air between the page surface and the
+	// window's right, bottom and left edges. The top edge is the band.
+	workbenchPageInset float32 = 4
 	// The calm reading rhythm: a little more air than the dense variant,
 	// enough that a long conversation keeps its structure at a glance.
 	chatHeaderHeight           = bandHeight
@@ -26,20 +37,11 @@ const (
 	// composerBottomInset is the air under the composer block: the input and
 	// its capability line are the last thing in the chat column, so they
 	// keep this much room from the window's bottom edge.
-	composerBottomInset float32 = 14
+	composerBottomInset float32 = 24
 	// inspectorHeaderHeight is the one header row every inspector page
 	// shares, aligned with the chat header at the window's top edge.
 	inspectorHeaderHeight float32 = 42
-	// chatNavigationWidth is the turn ruler's column at the thread's right
-	// edge.
-	chatNavigationWidth float32 = 33
-	// chatNavigationInset is that column's distance from the pane's edges.
-	chatNavigationInset float32 = 10
-	// chatNavigationMinHeight is the ruler's shortest height that still
-	// leaves the composer its room.
-	chatNavigationMinHeight float32 = 260
-	// chatSearchBarHeight is the search bar's one row; the ruler inside the
-	// list subtracts it so it still starts under the rail when the bar is up.
+	// chatSearchBarHeight is the search bar's one row above the thread.
 	chatSearchBarHeight float32 = 40
 	// rowHeightList is one line of a list a person scans: a title, its data
 	// and air above and below, matching the sidebar's own rows.
@@ -66,63 +68,6 @@ var chipExitTransition = ui.ElementTransition{
 	Exit:     &ui.Motion{Collapse: true, Opacity: 0, Scale: 0.9},
 }
 
-type listExitTrack struct {
-	prevKeys []string
-	until    time.Time
-}
-
-// listExitTransition enables Position animations only when at least one key in
-// listID disappeared since the previous frame, so insertions and section moves
-// lay out immediately while deletions smoothly collapse and slide siblings up.
-func (a *App) listExitTransition(c *ui.Context, listID string, keys []string, base ui.ElementTransition) ui.ElementTransition {
-	now := c.Now()
-	if a.listExits == nil {
-		a.listExits = make(map[string]*listExitTrack)
-	}
-	tr, ok := a.listExits[listID]
-	if !ok {
-		a.listExits[listID] = &listExitTrack{prevKeys: slices.Clone(keys)}
-		return exitOnlyTransition(base)
-	}
-	if hasRemovedKey(tr.prevKeys, keys) {
-		dur := base.ExitDuration
-		if dur <= 0 {
-			dur = base.Duration
-		}
-		tr.until = now.Add(dur)
-	}
-	tr.prevKeys = append(tr.prevKeys[:0], keys...)
-	if now.Before(tr.until) {
-		return base
-	}
-	return exitOnlyTransition(base)
-}
-
-func exitOnlyTransition(base ui.ElementTransition) ui.ElementTransition {
-	t := base
-	t.Position = false
-	t.Size = false
-	t.Width = false
-	t.Height = false
-	t.Colors = false
-	t.Shadows = true
-	return t
-}
-
-func hasRemovedKey(prev, cur []string) bool {
-	if len(prev) == 0 {
-		return false
-	}
-	if len(cur) == 0 {
-		return true
-	}
-	for _, k := range prev {
-		if !slices.Contains(cur, k) {
-			return true
-		}
-	}
-	return false
-}
 
 var (
 	lightAppearance = appAppearance(ui.LightTheme())

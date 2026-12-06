@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 const compactSummaryPreamble = "This session is being continued from a previous conversation that ran out of context."
@@ -76,7 +78,7 @@ func (a *App) contextSummaryRow(c *ui.Context, item ChatItem) {
 	const label = "上下文摘要"
 	parts.Trigger.FillWidth().Gap(6).Padding(2, 0).AlignItems(ui.Center).
 		Label(label).Children(func() {
-		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
+		ui.Icon(c, jui.IconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
 			Rotate(chatDisclosureAngle(open))
 		ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 	})

@@ -72,11 +72,15 @@ func (a *App) mainGroupServiceFor(projectID string) *maingroup.Service {
 	if a.localDocs == nil {
 		return nil
 	}
+	store := a.localStore()
+	if store == nil {
+		return nil
+	}
 	cfg := maingroup.Config{
 		WorkspaceID: a.localDocs.WorkspaceID(),
 		ProjectID:   projectID,
 		DeviceID:    a.localDocs.DeviceID(),
-		Store:       appMainGroupStore{svc: a.localDocs, projectID: projectID},
+		Store:       appMainGroupStore{svc: store, projectID: projectID},
 		Dispatch:    true,
 		OnChange:    func() { a.mainGroupChanged(projectID) },
 		OnError: func(err error) {
@@ -105,7 +109,11 @@ func (a *App) importLegacyMainGroup(projectID string, svc *maingroup.Service) {
 	if a.localDocs == nil || svc == nil {
 		return
 	}
-	rows, err := a.localDocs.MainGroupLegacyRows()
+	store := a.localStore()
+	if store == nil {
+		return
+	}
+	rows, err := store.MainGroupLegacyRows()
 	if err != nil {
 		return
 	}
@@ -302,6 +310,10 @@ func (a *App) mainGroupDeliverNow(item maingroup.Item, retry bool) (maingroup.De
 	if a.localDocs == nil {
 		return maingroup.Delivery{}, fmt.Errorf("本地文档尚未打开")
 	}
+	store := a.localStore()
+	if store == nil {
+		return maingroup.Delivery{}, fmt.Errorf("本地文档尚未打开")
+	}
 	projectID := strings.TrimSpace(item.Target.ProjectID)
 	project, ok := a.projectByID(projectID)
 	if !ok {
@@ -332,7 +344,7 @@ func (a *App) mainGroupDeliverNow(item maingroup.Item, retry bool) (maingroup.De
 			return maingroup.Delivery{}, err
 		}
 		if attempt == 0 {
-			state, found, err := a.localDocs.ChatItemExec(c.meta.ID, rowID)
+			state, found, err := store.ChatItemExec(c.meta.ID, rowID)
 			if err != nil {
 				return maingroup.Delivery{}, err
 			}
@@ -340,20 +352,17 @@ func (a *App) mainGroupDeliverNow(item maingroup.Item, retry bool) (maingroup.De
 				return maingroup.Delivery{}, fmt.Errorf("投递条目已不存在，无法重试")
 			}
 			if state == "" {
-				if _, err := a.localDocs.AppendMainGroupDelivery(c.meta.ID, rowID,
+				if _, err := store.AppendMainGroupDelivery(c.meta.ID, rowID,
 					mainGroupPromptText(item), mainGroupDeliveryFields(item, a.localDocs.WorkspaceID())); err != nil {
 					return maingroup.Delivery{}, err
 				}
 			}
 		}
 	} else {
-		if _, err := a.localDocs.AppendMainGroupDelivery(c.meta.ID, rowID,
+		if _, err := store.AppendMainGroupDelivery(c.meta.ID, rowID,
 			mainGroupPromptText(item), mainGroupDeliveryFields(item, a.localDocs.WorkspaceID())); err != nil {
 			return maingroup.Delivery{}, err
 		}
-	}
-	if !a.guiClient {
-		a.pumpChatExec(c.meta.ID)
 	}
 	return maingroup.Delivery{ChatID: c.meta.ID, ChatTitle: c.meta.Title, RowID: rowID}, nil
 }
@@ -575,6 +584,10 @@ func (a *App) reconcileMainGroupExecFor(svc *maingroup.Service) {
 	if svc == nil || a.localDocs == nil || a.guiClient {
 		return
 	}
+	store := a.localStore()
+	if store == nil {
+		return
+	}
 	for _, item := range svc.Items() {
 		if !item.Target.Valid() || item.Target.ProjectID != svc.ProjectID() ||
 			item.ChatID == "" || item.RowID == "" {
@@ -583,7 +596,7 @@ func (a *App) reconcileMainGroupExecFor(svc *maingroup.Service) {
 		if item.State != maingroup.StateQueued && item.State != maingroup.StateRunning {
 			continue
 		}
-		state, found, err := a.localDocs.ChatItemExec(item.ChatID, item.RowID)
+		state, found, err := store.ChatItemExec(item.ChatID, item.RowID)
 		if err != nil {
 			continue
 		}
@@ -606,29 +619,6 @@ func (a *App) reconcileMainGroupExecFor(svc *maingroup.Service) {
 	}
 }
 
-// projectMainGroupTurn is called when one chat executor turn settles. The
-// chat's project selects the only feed this result may touch.
-func (a *App) projectMainGroupTurn(c *chatState, turn *chatExecTurn, state, errText string) {
-	if a.guiClient || a.localDocs == nil || c == nil || turn == nil {
-		return
-	}
-	if ChatRoleOf(c.meta) != ChatRoleBot {
-		return
-	}
-	fields, found, err := a.localDocs.ChatItemFields(c.meta.ID, turn.ItemID)
-	if err != nil || !found {
-		return
-	}
-	messageID := docString(fields, "main_group_message_id")
-	if messageID == "" {
-		return
-	}
-	a.projectMainGroupReply(c.meta.ID, turn.ItemID, messageID, state, errText, turn.Attempt)
-}
-
-// projectMainGroupReply projects the assistant rows of one finished turn back
-// into the feed of the chat's project. A result never lands in another
-// project's feed, and a failure carries its cause instead of a fake reply.
 func (a *App) projectMainGroupReply(chatID, rowID, messageID, state, errText string, attempt int) {
 	projectID := ""
 	if c := a.chatByID(chatID); c != nil {
@@ -704,42 +694,6 @@ func (a *App) mainGroupReplyFor(chatID, rowID string) (text, replyRow, title str
 		}
 	}
 	return strings.Join(parts, "\n\n"), replyRow, title
-}
-
-// noteMainGroupWorkChat records a work chat the Bot opened while answering a
-// main group message. The feed links to it; the message association is the
-// acceptance evidence.
-func (a *App) noteMainGroupWorkChat(botChatID, workChatID, title string) {
-	if a.localDocs == nil || a.guiClient {
-		return
-	}
-	meta, ok := a.localDocs.ChatMeta(botChatID)
-	if !ok {
-		return
-	}
-	projectID := strings.TrimSpace(meta.ProjectID)
-	svc := a.mainGroupServiceFor(projectID)
-	if svc == nil || svc.ProjectID() != projectID {
-		return
-	}
-	turn := a.chatExec.Active[botChatID]
-	if turn == nil || turn.ItemID == "" {
-		return
-	}
-	fields, found, err := a.localDocs.ChatItemFields(botChatID, turn.ItemID)
-	if err != nil || !found {
-		return
-	}
-	messageID := docString(fields, "main_group_message_id")
-	if messageID == "" {
-		return
-	}
-	if item, ok := svc.Item(messageID); !ok || strings.TrimSpace(item.Target.ProjectID) != projectID {
-		return
-	}
-	_ = svc.AddAssociation(messageID, maingroup.Association{
-		ChatID: workChatID, Title: title, Kind: "work",
-	})
 }
 
 func firstNonEmpty(values ...string) string {

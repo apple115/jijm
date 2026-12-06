@@ -10,6 +10,7 @@ import (
 
 	"jijm/internal/memory"
 	"jijm/internal/remote"
+	jui "jijm/internal/ui"
 )
 
 func workbenchFixture(t *testing.T) (*App, *ui.Tester) {
@@ -38,7 +39,7 @@ func TestWorkbenchShellRendersRailAndChat(t *testing.T) {
 	if _, ok := tt.Find("tool rail"); ok {
 		t.Fatalf("the new shell still draws the chat tool rail: %q", tt.Texts())
 	}
-	if !tt.HasText("最近会话") {
+	if !tt.HasText("Recent") {
 		t.Fatalf("the Chat page has no recent-chat heading: %q", tt.Texts())
 	}
 }
@@ -69,7 +70,7 @@ func TestWorkbenchChatRowShowsBotSourceAndPreview(t *testing.T) {
 	empty.meta.ProjectID = "p1"
 	a.chats = append(a.chats, empty)
 	tt.Frame()
-	if !tt.HasText("还没有消息") {
+	if !tt.HasText("No messages yet") {
 		t.Fatalf("a chat with no text collapsed its second line: %q", tt.Texts())
 	}
 }
@@ -206,8 +207,8 @@ func TestWorkbenchChatRowDotTurnsGreenForAHostRun(t *testing.T) {
 		t.Fatalf("the host chat row has no status dot: %q", tt.Texts())
 	}
 	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, ui.Hex(jadeApple)) {
-		t.Fatalf("host run dot = %v, want %v", px, ui.Hex(jadeApple))
+	if !sidebarSameColor(px, ui.Hex(jui.JadeApple)) {
+		t.Fatalf("host run dot = %v, want %v", px, ui.Hex(jui.JadeApple))
 	}
 }
 
@@ -226,8 +227,8 @@ func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
 		t.Fatalf("the open host chat row has no status dot: %q", tt.Texts())
 	}
 	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, ui.Hex(jadeApple)) {
-		t.Fatalf("open host chat dot = %v, want %v", px, ui.Hex(jadeApple))
+	if !sidebarSameColor(px, ui.Hex(jui.JadeApple)) {
+		t.Fatalf("open host chat dot = %v, want %v", px, ui.Hex(jui.JadeApple))
 	}
 }
 
@@ -277,8 +278,8 @@ func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
 		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
 	}
 	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, ui.Hex(jadeApple)) {
-		t.Fatalf("running dot = %v, want the running green %v", px, ui.Hex(jadeApple))
+	if !sidebarSameColor(px, ui.Hex(jui.JadeApple)) {
+		t.Fatalf("running dot = %v, want the running green %v", px, ui.Hex(jui.JadeApple))
 	}
 }
 
@@ -292,10 +293,6 @@ func TestLocalChatCompletionMarksUnreadEvenWhenHangingInFront(t *testing.T) {
 	if !a.chatUnread(chat.meta.ID) {
 		t.Fatal("active foreground chat was not marked unread on turn completion")
 	}
-	snap := a.Snapshot()
-	if len(snap.Chats) != 1 || !snap.Chats[0].Unread {
-		t.Fatalf("host snapshot chats = %+v, want Unread=true", snap.Chats)
-	}
 
 	// Passive hover or lone modifier press does not clear unread.
 	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerMove})
@@ -305,33 +302,10 @@ func TestLocalChatCompletionMarksUnreadEvenWhenHangingInFront(t *testing.T) {
 		t.Fatal("passive hover, lone modifier, or momentum scroll cleared unread")
 	}
 
-	// Explicit pointer press in the chat pane clears unread and updates snapshot.
+	// Explicit pointer press in the chat pane clears unread.
 	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerDown})
 	if a.chatUnread(chat.meta.ID) {
 		t.Fatal("pointer press in chat pane did not clear unread")
-	}
-	snap = a.Snapshot()
-	if len(snap.Chats) != 1 || snap.Chats[0].Unread {
-		t.Fatalf("host snapshot after read = %+v, want Unread=false", snap.Chats)
-	}
-}
-
-func TestHostMarkChatReadClearsUnreadAcrossClients(t *testing.T) {
-	settingsFile(t)
-	a, _ := workbenchFixture(t)
-	chat := a.active()
-	a.markChatUnread(chat.meta.ID)
-	if !a.chatUnread(chat.meta.ID) {
-		t.Fatal("chat was not marked unread")
-	}
-	if err := a.MarkChatRead(chat.meta.ID); err != nil {
-		t.Fatalf("MarkChatRead failed: %v", err)
-	}
-	if a.chatUnread(chat.meta.ID) {
-		t.Fatal("MarkChatRead did not clear unread")
-	}
-	if err := a.MarkChatRead("missing-chat"); err != remote.ErrUnknownChat {
-		t.Fatalf("MarkChatRead unknown = %v, want ErrUnknownChat", err)
 	}
 }
 
@@ -871,13 +845,13 @@ func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
 	if !ok {
 		t.Fatalf("surface missing: %q", tt.Texts())
 	}
-	if surface.X != rail.X+rail.W {
-		t.Fatalf("surface X = %v, want the rail edge %v", surface.X, rail.X+rail.W)
+	if surface.X != rail.X+rail.W+workbenchPageInset {
+		t.Fatalf("surface X = %v, want the rail edge plus %v", surface.X, workbenchPageInset)
 	}
-	if surface.Y != 10 || surface.Y+surface.H != 950 || surface.X+surface.W != 1502 {
-		t.Fatalf("surface = %+v, want 10px top/right/bottom insets", surface)
+	if surface.Y != workbenchBandHeight || surface.Y+surface.H != 956 || surface.X+surface.W != 1508 {
+		t.Fatalf("surface = %+v, want a 38px band and 4px right/bottom insets", surface)
 	}
-	if px := tt.Image().RGBAAt(500, 955); !sidebarSameColor(px, ui.Hex(workbenchCanvas)) {
+	if px := tt.Image().RGBAAt(500, 958); !sidebarSameColor(px, ui.Hex(workbenchCanvas)) {
 		t.Fatalf("the base under the surface = %v, want the rail color %s", px, workbenchCanvas)
 	}
 }

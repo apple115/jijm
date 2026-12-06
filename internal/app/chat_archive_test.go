@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"jijm/internal/core"
+	"jijm/internal/core/bottools"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -190,6 +192,15 @@ func TestArchivePolicyRefusesRunningWaitingAndBotChats(t *testing.T) {
 
 // TestArchiveStateSurvivesReload re-reads the chats document in a second App:
 // the state must come back from persistence, not from memory.
+func TestArchiveRefusalUsesTheSharedPolicySentinel(t *testing.T) {
+	f := newArchiveFixture(t)
+	if _, err := f.app.applyChatArchive(f.bot, true, archiveTestTime); !errors.Is(err, ErrChatArchiveRefused) {
+		t.Fatalf("error = %v, want ErrChatArchiveRefused", err)
+	} else if !errors.Is(err, bottools.ErrPolicy) {
+		t.Fatalf("error = %v, want the shared bottools.ErrPolicy", err)
+	}
+}
+
 func TestArchiveStateSurvivesReload(t *testing.T) {
 	f := newArchiveFixture(t)
 	if _, err := f.app.setChatArchived(f.done, true, archiveTestTime); err != nil {
@@ -249,155 +260,6 @@ func TestTurnStartUnarchivesChat(t *testing.T) {
 	}
 }
 
-// TestBotToolChatArchiveHidesRestoresAndPersists is the bot's archive path:
-// one done chat disappears from the ordinary lists, appears in the archive
-// list, persists to the chats document, and comes back on restore.
-func TestBotToolChatArchiveHidesRestoresAndPersists(t *testing.T) {
-	f := newArchiveFixture(t)
-	raw, err := f.app.handleBotTool(f.bot.meta.ID, BotOpChatArchive, botToolJSON(t, map[string]any{
-		"chat_ids": []string{f.done.meta.ID},
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, ok := raw.(botToolChatArchiveResult)
-	if !ok {
-		t.Fatalf("result %T", raw)
-	}
-	if !result.Archived || result.Succeeded != 1 || result.Failed != 0 || len(result.Results) != 1 {
-		t.Fatalf("result %+v", result)
-	}
-	item := result.Results[0]
-	if !item.OK || !item.Archived || !item.Changed || item.ChatID != f.done.meta.ID {
-		t.Fatalf("item %+v", item)
-	}
-	if !chatArchived(f.done) || groupChatIDs(f.app.sidebarProjectGroups())[f.done.meta.ID] {
-		t.Fatal("the archived chat is still in the ordinary list")
-	}
-	if ids := chatIDsOf(f.app.archivedChats()); len(ids) != 1 || ids[0] != f.done.meta.ID {
-		t.Fatalf("archive list %v", ids)
-	}
-	drainPosts(t, f.posted)
-	metas, _, err := LoadChats(context.Background(), f.store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	persisted := false
-	for _, meta := range metas {
-		if meta.ID == f.done.meta.ID && meta.ArchivedAt > 0 {
-			persisted = true
-		}
-	}
-	if !persisted {
-		t.Fatalf("archived_at is not in the document: %+v", metas)
-	}
-
-	// The same call is idempotent.
-	raw, err = f.app.handleBotTool(f.bot.meta.ID, BotOpChatArchive, botToolJSON(t, map[string]any{
-		"chat_ids": []string{f.done.meta.ID}, "archived": true,
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	item = raw.(botToolChatArchiveResult).Results[0]
-	if !item.OK || item.Changed {
-		t.Fatalf("second archive %+v", item)
-	}
-
-	raw, err = f.app.handleBotTool(f.bot.meta.ID, BotOpChatArchive, botToolJSON(t, map[string]any{
-		"chat_ids": []string{f.done.meta.ID}, "archived": false,
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	item = raw.(botToolChatArchiveResult).Results[0]
-	if !item.OK || item.Archived || !item.Changed {
-		t.Fatalf("restore %+v", item)
-	}
-	if chatArchived(f.done) || len(f.app.archivedChats()) != 0 {
-		t.Fatal("the chat stayed archived after restore")
-	}
-	if !groupChatIDs(f.app.sidebarProjectGroups())[f.done.meta.ID] {
-		t.Fatal("the restored chat did not return to the ordinary list")
-	}
-}
-
-// TestBotToolChatArchivePartialBatchReportsEachID checks that a batch is
-// validated one id at a time: the done chat is archived and the running and
-// bot chats each report their own refusal.
-func TestBotToolChatArchivePartialBatchReportsEachID(t *testing.T) {
-	f := newArchiveFixture(t)
-	raw, err := f.app.handleBotTool(f.bot.meta.ID, BotOpChatArchive, botToolJSON(t, map[string]any{
-		"chat_ids": []string{f.done.meta.ID, f.running.meta.ID, f.bot.meta.ID, "ffffffff"},
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, ok := raw.(botToolChatArchiveResult)
-	if !ok {
-		t.Fatalf("result %T", raw)
-	}
-	if result.Succeeded != 1 || result.Failed != 3 || len(result.Results) != 4 {
-		t.Fatalf("result %+v", result)
-	}
-	byID := make(map[string]botToolChatArchiveItem)
-	for _, item := range result.Results {
-		byID[item.ChatID] = item
-	}
-	if !byID[f.done.meta.ID].OK || !chatArchived(f.done) {
-		t.Fatalf("done chat %+v", byID[f.done.meta.ID])
-	}
-	if byID[f.running.meta.ID].OK || !strings.Contains(byID[f.running.meta.ID].Reason, "running") {
-		t.Fatalf("running chat %+v", byID[f.running.meta.ID])
-	}
-	if byID[f.bot.meta.ID].OK || !strings.Contains(byID[f.bot.meta.ID].Reason, "bot") {
-		t.Fatalf("bot chat %+v", byID[f.bot.meta.ID])
-	}
-	if byID["ffffffff"].OK || byID["ffffffff"].Reason == "" {
-		t.Fatalf("missing chat %+v", byID["ffffffff"])
-	}
-}
-
-// TestBotToolChatArchiveRefusalsAndArgs pins the remaining argument and scope
-// rules: ids are required, a never-archived chat stays a no-op on restore,
-// and another project's chat is outside the bot's scope.
-func TestBotToolChatArchiveRefusalsAndArgs(t *testing.T) {
-	f := newArchiveFixture(t)
-	if _, err := f.app.handleBotTool(f.bot.meta.ID, BotOpChatArchive, botToolJSON(t, map[string]any{
-		"chat_ids": []string{},
-	})); err == nil {
-		t.Fatal("an empty chat_ids list was accepted")
-	}
-	if _, err := f.app.handleBotTool(f.bot.meta.ID, BotOpChatArchive, botToolJSON(t, map[string]any{})); err == nil {
-		t.Fatal("a missing chat_ids field was accepted")
-	}
-
-	raw, err := f.app.handleBotTool(f.bot.meta.ID, BotOpChatArchive, botToolJSON(t, map[string]any{
-		"chat_ids": []string{f.done.meta.ID}, "archived": false,
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	item := raw.(botToolChatArchiveResult).Results[0]
-	if !item.OK || item.Changed || item.Archived {
-		t.Fatalf("restore of a visible chat %+v", item)
-	}
-
-	other := newChatState("别的项目", "p2")
-	other.meta.ID = "dddd0001"
-	f.app.chats = append(f.app.chats, other)
-	raw, err = f.app.handleBotTool(f.bot.meta.ID, BotOpChatArchive, botToolJSON(t, map[string]any{
-		"chat_ids": []string{other.meta.ID},
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	item = raw.(botToolChatArchiveResult).Results[0]
-	if item.OK || item.Reason == "" || chatArchived(other) {
-		t.Fatalf("other project chat %+v", item)
-	}
-}
-
 // TestArchivedChatStaysSilent covers the notification surfaces: a turn end,
 // a pending prompt and a worker state on an archived chat do not notify.
 func TestArchivedChatStaysSilent(t *testing.T) {
@@ -413,21 +275,6 @@ func TestArchivedChatStaysSilent(t *testing.T) {
 	noNotificationPost(t, posted)
 	if _, shown := fake.snapshot(); len(shown) != 0 {
 		t.Fatalf("archived chat delivered %d notifications", len(shown))
-	}
-}
-
-// TestMobileSnapshotOmitsArchivedChats is the phone rule: an archived chat is
-// not in the ordinary mobile chat list.
-func TestMobileSnapshotOmitsArchivedChats(t *testing.T) {
-	f := newArchiveFixture(t)
-	if _, err := f.app.setChatArchived(f.done, true, archiveTestTime); err != nil {
-		t.Fatal(err)
-	}
-	snapshot := f.app.Snapshot()
-	for _, chat := range snapshot.Chats {
-		if chat.ID == f.done.meta.ID {
-			t.Fatalf("the mobile snapshot still lists %s", chat.ID)
-		}
 	}
 }
 
@@ -478,11 +325,6 @@ func TestArchiveSurvivesRealDocumentRestart(t *testing.T) {
 	}
 	if ids := chatIDsOf(restarted.archivedChats()); len(ids) != 1 || ids[0] != f.done.meta.ID {
 		t.Fatalf("restarted archive list %v", ids)
-	}
-	for _, summary := range restarted.Snapshot().Chats {
-		if summary.ID == f.done.meta.ID {
-			t.Fatal("the restarted mobile snapshot lists an archived chat")
-		}
 	}
 }
 

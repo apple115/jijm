@@ -99,6 +99,10 @@ func (b pairedSyncBackend) Sync(deviceID string, messages []localsync.Message) (
 	return b.store.Sync(deviceID, messages)
 }
 
+func (b pairedSyncBackend) SetSyncPolicy(deviceID string, policy localsync.Policy) {
+	b.store.SetSyncPolicy(deviceID, policy)
+}
+
 func TestStartPairedHostsSyncsWorkspace(t *testing.T) {
 	hostSvc, err := localstore.OpenService(t.TempDir())
 	if err != nil {

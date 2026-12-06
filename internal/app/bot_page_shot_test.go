@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/memory"
+	jui "jijm/internal/ui"
 )
 
 // The screenshot test draws the Bot page and the Memory page offscreen and
@@ -87,9 +88,9 @@ func TestBotPageShots(t *testing.T) {
 			t.Fatalf("the header lost its avatar: %q", tt.Texts())
 		}
 		lightBody := shotPixel(tt, avatar)
-		if !shotSame(lightBody, lightAppearance.Surface) {
+		if !shotSame(lightBody, jui.LightAppearance.Surface) {
 			t.Fatalf("the light header avatar face = %v, want the paper %v",
-				lightBody, lightAppearance.Surface)
+				lightBody, jui.LightAppearance.Surface)
 		}
 		saveShot(t, filepath.Join(dir, "bot-page.png"), tt)
 		saveShot(t, filepath.Join(dir, "bot-page-light.png"), tt)
@@ -100,10 +101,10 @@ func TestBotPageShots(t *testing.T) {
 		if darkBody == lightBody {
 			t.Fatalf("the avatar body is the same in light %v and dark %v", lightBody, darkBody)
 		}
-		if !shotSame(darkBody, darkAppearance.Surface) {
-			t.Fatalf("the dark header avatar face = %v, want %v", darkBody, darkAppearance.Surface)
+		if !shotSame(darkBody, jui.DarkAppearance.Surface) {
+			t.Fatalf("the dark header avatar face = %v, want %v", darkBody, jui.DarkAppearance.Surface)
 		}
-		if shotSame(darkBody, darkAppearance.Border) || shotSame(darkBody, darkAppearance.TextMuted) {
+		if shotSame(darkBody, jui.DarkAppearance.Border) || shotSame(darkBody, jui.DarkAppearance.TextMuted) {
 			t.Fatalf("the dark header avatar is the old hairline glyph: %v", darkBody)
 		}
 		saveShot(t, filepath.Join(dir, "bot-page-dark.png"), tt)

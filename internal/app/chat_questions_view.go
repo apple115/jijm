@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // questionMessage is the in-chat AskUserQuestion card: a header chip, the
@@ -22,16 +24,16 @@ func (a *App) questionMessage(c *ui.Context, item ChatItem) {
 	}
 	chat := a.active()
 	ui.Row(c).Children(func() {
-		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Padding(10, 12).Radius(10).
+		ui.Column(c).Grow(1).MaxWidth(jui.ChatContentWidth).Padding(10, 12).Radius(10).
 			Background(t.Surface).BorderWidth(0.5).BorderColor(border).Gap(8).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconHelp).FontSize(12).TextColor(t.Accent)
+				ui.Icon(c, jui.IconHelp).FontSize(12).TextColor(t.Accent)
 				ui.Text(c, "Claude 提问").FontSize(textSize(textInterface, 0)).TextColor(t.Text).Grow(1).SingleLine()
 				ui.Text(c, permissionStateName(state)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 			})
 			for i, q := range item.Questions {
 				if i > 0 {
-					hairline(c, t.Border, false)
+					jui.Hairline(c, t.Border, false)
 				}
 				a.questionBlock(c, chat, item, i, q, state)
 			}
@@ -105,7 +107,7 @@ func (a *App) questionBlock(c *ui.Context, chat *chatState, item ChatItem, index
 				BorderWidth(0.5).BorderColor(t.Border).
 				Label(fmt.Sprintf("question option %s %s", item.ID, option.Label))
 			if selected {
-				row.BorderColor(t.Accent).Background(raisedSurface(t))
+				row.BorderColor(t.Accent).Background(jui.RaisedSurface(t))
 			} else if row.Hovered() {
 				row.Background(t.SurfaceHover)
 			}
@@ -162,9 +164,9 @@ func questionMark(c *ui.Context, selected, multi bool, t *ui.Theme) {
 	mark.BorderColor(t.Accent)
 	mark.Children(func() {
 		if multi {
-			ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent)
+			ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(t.Accent)
 			return
 		}
-		ui.Icon(c, iconDot).FontSize(7).TextColor(t.Accent)
+		ui.Icon(c, jui.IconDot).FontSize(7).TextColor(t.Accent)
 	})
 }

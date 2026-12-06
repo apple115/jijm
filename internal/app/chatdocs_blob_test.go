@@ -53,33 +53,4 @@ func TestUserImageBytesSurviveRestart(t *testing.T) {
 	if !bytes.Equal(stored, data) {
 		t.Fatalf("stored bytes changed: %d vs %d", len(stored), len(data))
 	}
-
-	a := New("")
-	a.localDocs = reopened
-	a.chats = []*chatState{{meta: Chat{ID: c.meta.ID}}}
-	a.chats[0].items = items
-	a.post = func(fn func()) { fn() }
-	got, err := a.ChatImage(c.meta.ID, items[0].ID, 0)
-	if err != nil {
-		t.Fatalf("ChatImage after restart: %v", err)
-	}
-	if len(got.Data) == 0 {
-		t.Fatal("ChatImage returned no bytes")
-	}
-}
-
-// TestPlaceholderRowWithoutBytesIsUnknown keeps migrated history honest: a
-// placeholder whose bytes were never imported must not pretend to be a
-// picture the host can serve.
-func TestPlaceholderRowWithoutBytesIsUnknown(t *testing.T) {
-	a := New("")
-	a.chats = []*chatState{{meta: Chat{ID: "chat-a"}}}
-	a.chats[0].items = []ChatItem{{
-		ID: "i1", Kind: ChatUser,
-		Images: []ChatImage{{Name: "old.png", MediaType: "image/png", Placeholder: true}},
-	}}
-	a.post = func(fn func()) { fn() }
-	if _, err := a.ChatImage("chat-a", "i1", 0); err == nil {
-		t.Fatal("a placeholder without bytes was served")
-	}
 }

@@ -108,9 +108,9 @@ func (a *App) modelStatus(chat *chatState) (string, string) {
 	label := a.composerModelName(chat)
 	selected := a.chatModel(chat)
 	if selected == "" {
-		selected = "默认"
+		selected = "Default"
 	}
-	tip := "模型：" + selected
+	tip := "Model: " + selected
 	confirmed := strings.TrimSpace(chat.currentModel)
 	if confirmed == "" {
 		confirmed = strings.TrimSpace(chat.orchModel)
@@ -149,7 +149,7 @@ func (a *App) composerModelName(chat *chatState) string {
 	}
 	configured := a.chatModel(chat)
 	if configured == "" {
-		return "默认"
+		return "Default"
 	}
 	return configured
 }
@@ -163,7 +163,7 @@ func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
 		return base
 	}
 	models := make([]claude.ModelInfo, 0, len(base)+1)
-	models = append(models, claude.ModelInfo{DisplayName: "默认"})
+	models = append(models, claude.ModelInfo{DisplayName: "Default"})
 	return append(models, base...)
 }
 

@@ -513,12 +513,12 @@ func TestHCPathFieldIsReadOnlyAndRenders(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
 
-	for _, want := range []string{"设置", "model", "theme", "settings nav paths"} {
+	for _, want := range []string{"Settings", "model", "theme", "settings nav paths"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("%q missing from the settings frame: %q", want, tt.Texts())
 		}
 	}
-	if !tt.HasText("默认") || !tt.HasText("跟随系统") {
+	if !tt.HasText("Default (CLI default)") || !tt.HasText("Follow system") {
 		t.Errorf("choices missing: %q", tt.Texts())
 	}
 

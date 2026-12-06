@@ -204,7 +204,7 @@ func TestSidebarBotsRowHighlightsItsActiveChat(t *testing.T) {
 	if a.activeChatID != bot.meta.ID {
 		t.Fatalf("the Bot row opened %q, want %q", a.activeChatID, bot.meta.ID)
 	}
-	if !tt.HasText("空闲") && !tt.HasText("运行中") {
+	if !tt.HasText("Idle") && !tt.HasText("Running") {
 		t.Fatalf("the open bot's row lost its state: %q", tt.Texts())
 	}
 }

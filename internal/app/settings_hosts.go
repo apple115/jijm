@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
+	settingspage "jijm/internal/ui/pages/settings"
 )
 
 // settingsHostsForm is the 远端 host section's editing state. It lives on
@@ -59,10 +62,19 @@ func remoteHostKindLabel(kind string) string {
 	return kind
 }
 
+func remoteHostVersionLabel(version string) string {
+	version = strings.TrimSpace(version)
+	version = strings.TrimPrefix(version, "v")
+	if version == "" {
+		return ""
+	}
+	return "v" + version
+}
+
 // hostRoleOffWarning is the exact consequence of disabling the local host
 // (spec 11.2): bound chats keep their data and queue, and v1 has no
 // migration to another host.
-const hostRoleOffWarning = "关闭后，绑定本机的会话会显示 host 离线；它们仍可读写，消息会排队，重新开启后继续执行。v1 不提供迁移。"
+const hostRoleOffWarning = settingspage.HostRoleOffWarning
 
 // remoteHostErrorLineMax is how much of a failure the row's second line
 // shows. The whole message stays in its tooltip.
@@ -84,7 +96,7 @@ func remoteHostErrorLine(msg string) string {
 // data ("5 分钟前"); older ones keep the absolute time.
 func remoteHostSyncLine(lastSync, now time.Time) string {
 	if lastSync.IsZero() {
-		return "从未同步"
+		return "Never synced"
 	}
 	d := now.Sub(lastSync)
 	if d < 0 {
@@ -92,15 +104,15 @@ func remoteHostSyncLine(lastSync, now time.Time) string {
 	}
 	switch {
 	case d < time.Minute:
-		return "上次同步 刚刚"
+		return "Synced just now"
 	case d < time.Hour:
-		return fmt.Sprintf("上次同步 %d 分钟前", int(d/time.Minute))
+		return fmt.Sprintf("Synced %d min ago", int(d/time.Minute))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("上次同步 %d 小时前", int(d/time.Hour))
+		return fmt.Sprintf("Synced %d hr ago", int(d/time.Hour))
 	case d < 7*24*time.Hour:
-		return fmt.Sprintf("上次同步 %d 天前", int(d/(24*time.Hour)))
+		return fmt.Sprintf("Synced %d days ago", int(d/(24*time.Hour)))
 	default:
-		return "上次同步 " + lastSync.Format("2006-01-02 15:04")
+		return "Synced " + lastSync.Format("2006-01-02 15:04")
 	}
 }
 
@@ -119,7 +131,32 @@ func (a *App) remoteHostStates() []RemoteHostState {
 	if a.remoteHosts == nil {
 		return nil
 	}
-	return a.remoteHosts.states()
+	states := a.remoteHosts.states()
+	if !a.guiClient {
+		return states
+	}
+	for i := range states {
+		link := a.remoteChats[states[i].HostID]
+		if link == nil {
+			continue
+		}
+		switch link.State() {
+		case remoteChatOnline:
+			states[i].Connected = true
+			states[i].LastError = ""
+		case remoteChatConnecting:
+			states[i].Connected = false
+			if errText := link.LastError(); errText != "" {
+				states[i].LastError = errText
+			}
+		default:
+			states[i].Connected = false
+			if errText := link.LastError(); errText != "" {
+				states[i].LastError = errText
+			}
+		}
+	}
+	return states
 }
 
 // settingsRemoteHosts draws the 远端 host section: the empty state, one row
@@ -131,7 +168,7 @@ func (a *App) settingsRemoteHosts(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(8).Label("remote hosts settings").Children(func() {
 		if len(states) == 0 {
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "还没有添加远端 host").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
+				ui.Text(c, "No remote hosts yet").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 					SingleLine().MinWidth(0).Grow(1)
 				a.addRemoteHostButton(c)
 			})
@@ -152,8 +189,8 @@ func (a *App) settingsRemoteHosts(c *ui.Context) {
 }
 
 func (a *App) addRemoteHostButton(c *ui.Context) {
-	actionButton(c, actionNeutral, "添加 host…", "add remote host",
-		"粘贴 host 生成的配对链接", false, a.openAddRemoteHost)
+	actionButton(c, actionNeutral, "Add host…", "add remote host",
+		"Paste the pairing link from the host", false, a.openAddRemoteHost)
 }
 
 // settingsRemoteHostRow is one host: status, name, kind and the two
@@ -289,7 +326,7 @@ func (a *App) changeHostRole(on bool) {
 	if err := a.setMobileEnabled(true); err != nil {
 		f.mobileErr = err.Error()
 	}
-	f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
+	f.mobilePort = strconv.Itoa(a.mobile.Port)
 }
 
 func (a *App) cancelHostRoleOff() {
@@ -305,7 +342,7 @@ func (a *App) confirmHostRoleOff() {
 	if err := a.setMobileEnabled(false); err != nil {
 		f.mobileErr = err.Error()
 	}
-	f.mobilePort = strconv.Itoa(a.mobileHost.Config.Port)
+	f.mobilePort = strconv.Itoa(a.mobile.Port)
 }
 
 // addRemoteHostView is the small add dialog: one field for the pasted link.
@@ -318,7 +355,7 @@ func (a *App) addRemoteHostView(c *ui.Context) {
 	dialogPanelWidth(c, &f.addOpen, "add remote host dialog", dialogWidthForm, 320,
 		func(width, height float32) {
 			t := c.Theme()
-			dialogHeader(c, iconServer, "添加远端 host", "", "close add remote host",
+			dialogHeader(c, jui.IconServer, "添加远端 host", "", "close add remote host",
 				func() { f.addOpen = false })
 			ui.Text(c, "在 host 上生成配对链接，粘贴到这里。").
 				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
@@ -333,7 +370,7 @@ func (a *App) addRemoteHostView(c *ui.Context) {
 			}
 			if f.addErr != "" {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Width(18).Shrink(0)
+					ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Width(18).Shrink(0)
 					ui.Text(c, f.addErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 						SingleLine().MinWidth(0).Grow(1).Tooltip(f.addErr)
 				})

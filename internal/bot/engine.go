@@ -3,6 +3,8 @@ package bot
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -91,6 +93,7 @@ type Engine struct {
 	root   string
 	clock  Clock
 	runner Runner
+	store  store
 	inbox  *Inbox
 	timers *Timers
 	outbox *Outbox
@@ -103,10 +106,38 @@ type Engine struct {
 	busy      atomic.Bool
 }
 
-// Open loads or creates all bot state under root. If a previous process
-// stopped in the middle of a run, that run is marked interrupted; its events
-// remain pending because the inbox cursor never advanced.
+// Open loads or creates all file-backed bot state under root. If a previous
+// process stopped in the middle of a run, that run is marked interrupted; its
+// events remain pending because the inbox cursor never advanced.
 func Open(root string, runner Runner, opts ...Option) (*Engine, error) {
+	cfg := newEngineConfig(runner, opts)
+	if err := ensureRoot(root); err != nil {
+		return nil, err
+	}
+	return openEngine(root, &fileStore{root: root}, cfg)
+}
+
+// OpenSQLite loads or creates all bot state in the SQLite database at dbPath.
+// It is the production backend: WAL, transactions and the same engine
+// semantics as Open. Engine.Root reports the database's directory.
+func OpenSQLite(dbPath string, runner Runner, opts ...Option) (*Engine, error) {
+	if strings.TrimSpace(dbPath) == "" {
+		return nil, errors.New("bot: empty SQLite path")
+	}
+	cfg := newEngineConfig(runner, opts)
+	st, err := openSQLiteStore(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	engine, err := openEngine(filepath.Dir(dbPath), st, cfg)
+	if err != nil {
+		_ = st.close()
+		return nil, err
+	}
+	return engine, nil
+}
+
+func newEngineConfig(runner Runner, opts []Option) engineConfig {
 	cfg := engineConfig{
 		clock:       SystemClock(),
 		runner:      runner,
@@ -132,22 +163,23 @@ func Open(root string, runner Runner, opts ...Option) (*Engine, error) {
 	if !cfg.level.valid() {
 		cfg.level = ProactiveQuiet
 	}
-	if err := ensureRoot(root); err != nil {
-		return nil, err
-	}
-	inbox, err := OpenInbox(root, cfg.clock, cfg.maxAttempts)
+	return cfg
+}
+
+func openEngine(root string, st store, cfg engineConfig) (*Engine, error) {
+	inbox, err := openInbox(st, cfg.clock, cfg.maxAttempts)
 	if err != nil {
 		return nil, err
 	}
-	timers, err := OpenTimers(root, cfg.clock)
+	timers, err := openTimers(st, cfg.clock)
 	if err != nil {
 		return nil, err
 	}
-	outbox, err := OpenOutbox(root, cfg.clock, cfg.ratePolicy)
+	outbox, err := openOutbox(st, cfg.clock, cfg.ratePolicy)
 	if err != nil {
 		return nil, err
 	}
-	runs, err := OpenRuns(root)
+	runs, err := openRuns(st)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +190,7 @@ func Open(root string, runner Runner, opts ...Option) (*Engine, error) {
 		root:      root,
 		clock:     cfg.clock,
 		runner:    cfg.runner,
+		store:     st,
 		inbox:     inbox,
 		timers:    timers,
 		outbox:    outbox,
@@ -171,6 +204,16 @@ func Open(root string, runner Runner, opts ...Option) (*Engine, error) {
 
 // Root returns the state directory.
 func (e *Engine) Root() string { return e.root }
+
+// Close releases the durable store. It does not flush anything for the file
+// backend, which writes every change synchronously; a SQLite engine closes
+// its database handle.
+func (e *Engine) Close() error {
+	if e == nil || e.store == nil {
+		return nil
+	}
+	return e.store.close()
+}
 
 // Inbox exposes the durable event log.
 func (e *Engine) Inbox() *Inbox { return e.inbox }

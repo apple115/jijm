@@ -64,25 +64,6 @@ func benchViewApp(projects, chatsPerProject, itemsPerChat int) (*App, *ui.Tester
 	return a, tt
 }
 
-func BenchmarkMobileSnapshotManyChats(b *testing.B) {
-	a, _ := benchViewApp(24, 16, 30)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = a.Snapshot()
-	}
-}
-
-func BenchmarkMobileChatProjection(b *testing.B) {
-	a, _ := benchViewApp(1, 1, 1200)
-	id := a.chats[0].meta.ID
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_, _ = a.Chat(id)
-	}
-}
-
 func BenchmarkViewFrameFewChats(b *testing.B) {
 	_, tt := benchViewApp(3, 4, 40)
 	b.ReportAllocs()

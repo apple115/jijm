@@ -66,7 +66,7 @@ func (a *App) applyNotificationTarget() {
 	}
 	if target.Chat != "" {
 		if c := a.chatByID(target.Chat); c != nil {
-			a.selectChat(c.meta.ID)
+			a.openChatInWorkbench(c.meta.ID)
 			if target.Item != "" && a.activeChatID == c.meta.ID {
 				rows, _ := a.activeChatRowsAndKeys()
 				found := false

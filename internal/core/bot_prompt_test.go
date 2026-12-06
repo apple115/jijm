@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -99,5 +100,19 @@ func TestBotPromptDocumentsPhoneNotify(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt does not contain %q", want)
 		}
+	}
+}
+
+func TestBotCronEventPreservesFullInstruction(t *testing.T) {
+	instruction := strings.Repeat("看", 1990) + "检查项目"
+	payload, err := json.Marshal(bot.CronEvent{Instruction: instruction})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := BotEventsText(BotRunSnapshot{}, bot.RunRequest{
+		Groups: []bot.EventGroup{{Events: []bot.Event{{Type: bot.CronEventType, Payload: payload}}}},
+	})
+	if !strings.Contains(got, instruction) {
+		t.Fatal("bot turn truncated the cron instruction")
 	}
 }

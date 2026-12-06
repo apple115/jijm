@@ -61,13 +61,12 @@ struct ChatView: View {
     @State private var justSent = false
     @State private var lastMessageCount = 0
     @State private var showDeleteMissingAlert = false
-    /// The retained copy's clear action is destructive; it asks first.
-    @State private var showClearRetainedAlert = false
     /// The stop button asks before it reaches the host; the running turn is
     /// already working, so a mis-tap should not silently end it.
     @State private var showStopConfirm = false
     @State private var showBtwSheet = false
     @State private var btwReference: String?
+    @State private var composerCaretRequest = 0
     @FocusState private var composerFocused: Bool
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
@@ -82,12 +81,6 @@ struct ChatView: View {
     private var run: Run? {
         guard let runID = chat?.runID else { return nil }
         return model.run(id: runID, chatID: chatID)
-    }
-
-    /// A chat kept read-only after another device deleted it. The thread is
-    /// still readable, but every live action is gated off.
-    private var isRetainedChat: Bool {
-        model.isRetainedChat(chatID)
     }
 
     private var canSend: Bool {
@@ -110,6 +103,31 @@ struct ChatView: View {
         attachmentCount < ComposerImage.maxCount
     }
 
+    // MARK: - Slash commands
+
+    private var slashQuery: String? { SlashCommands.query(in: draft) }
+
+    private var slashState: ChatCommandsPayload? { model.chatCommands[chatID] }
+
+    private var slashMatches: [ChatCommandPayload] {
+        guard let query = slashQuery else { return [] }
+        return SlashCommands.matches(slashState?.commands ?? [], query: query)
+    }
+
+    private var showsSlashPalette: Bool {
+        // The draft alone decides: a half-typed command is unambiguous even
+        // when the field is not first responder (hardware keyboards and a
+        // restored draft both happen).
+        slashQuery != nil
+            && !dictation.isActive
+            && photoCardHeight == 0
+    }
+
+    private var showsAttachmentStrip: Bool {
+        attachmentError != nil
+            || (photoCardHeight <= 0 && (!attachments.isEmpty || preparingCount > 0))
+    }
+
     private var attachedPhotoIDs: Set<String> {
         Set(attachments.compactMap(\.assetID))
     }
@@ -130,9 +148,6 @@ struct ChatView: View {
             } else {
             if sizeClass == .compact {
                 phoneHeader.zIndex(2)
-            }
-            if isRetainedChat {
-                retainedBanner
             }
 
             ScrollViewReader { proxy in
@@ -160,7 +175,7 @@ struct ChatView: View {
                     // reader who is browsing history (sizeChanges stays off).
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
                     .jijmThreadScrollEdges(top: sizeClass == .compact ? 48 : 0,
-                                           bottom: isRetainedChat ? 0 : 32,
+                                           bottom: 32,
                                            enabled: sizeClass == .compact)
                     .scrollDismissesKeyboard(.interactively)
                     .jijmDismissKeyboardOnTap()
@@ -291,22 +306,20 @@ struct ChatView: View {
                         }
                     }
                     .padding(.top, sizeClass == .compact ? -48 : 0)
-                    .padding(.bottom, isRetainedChat ? 0 : -32)
+                    .padding(.bottom, -32)
 
-                    if !isRetainedChat {
-                        VStack(spacing: 0) {
-                            if showNewMessages {
-                                newMessagesPill(proxy)
-                                    .frame(height: 0, alignment: .bottom)
-                            }
-                            if isSending {
-                                sendingRow.padding(.horizontal, 16).padding(.vertical, 4)
-                            }
-                            if let btw = model.chatBtw(for: chatID), btw.open { btwBanner(btw) }
-                            composer
+                    VStack(spacing: 0) {
+                        if showNewMessages {
+                            newMessagesPill(proxy)
+                                .frame(height: 0, alignment: .bottom)
                         }
-                        .zIndex(1)
+                        if isSending {
+                            sendingRow.padding(.horizontal, 16).padding(.vertical, 4)
+                        }
+                        if let btw = model.chatBtw(for: chatID), btw.open { btwBanner(btw) }
+                        composer
                     }
+                    .zIndex(1)
                 }
             }
             }
@@ -356,7 +369,7 @@ struct ChatView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(chat == nil || isRetainedChat)
+                .disabled(chat == nil)
                 .accessibilityIdentifier("chat.workbench")
                 .accessibilityLabel("工作区")
             }
@@ -402,24 +415,6 @@ struct ChatView: View {
                 )
             }
         }
-        .alert("清除本地副本？", isPresented: $showClearRetainedAlert) {
-            Button("清除", role: .destructive) {
-                let cleared = withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
-                    model.clearRetainedChat(id: chatID)
-                }
-                if cleared {
-                    Haptics.warning()
-                    dismiss()
-                } else {
-                    Haptics.error()
-                }
-            }
-            .accessibilityIdentifier("chat.clearLocal.confirm")
-            .accessibilityLabel("清除本地副本")
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("这份对话只存在本机，清除后无法恢复。")
-        }
         .onChange(of: photoPickerItems) { _, items in
             guard !items.isEmpty else { return }
             let picked = items
@@ -434,7 +429,7 @@ struct ChatView: View {
                 }
             }
         }
-        .onChange(of: showSettingsSheet || showStopConfirm || showClearRetainedAlert) { _, shown in
+        .onChange(of: showSettingsSheet || showStopConfirm) { _, shown in
             if shown { dictation.cancel() }
         }
         .sheet(isPresented: $showSettingsSheet) {
@@ -560,7 +555,6 @@ struct ChatView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .disabled(isRetainedChat)
             .accessibilityIdentifier("chat.workbench")
             .accessibilityLabel("工作区")
         }
@@ -603,7 +597,7 @@ struct ChatView: View {
     private var phoneTitleSurface: some View {
         let settings = model.chatSettings[chatID]
         let status: (Color, String) = {
-            if isRetainedChat || chat?.hostOnline == false { return (Theme.faint, "离线") }
+            if chat?.hostOnline == false { return (Theme.faint, "离线") }
             if chat?.needsAnswer == true || chat?.needsApproval == true || chat?.status == .blocked {
                 return (Theme.warn, "待处理")
             }
@@ -693,7 +687,7 @@ struct ChatView: View {
         guard onSwitchChat != nil else { return nil }
         let projectID = chat?.projectID ?? ""
         let candidates = model.chats.filter { candidate in
-            guard !model.isBotChat(candidate.id), !candidate.deletedRemotely else { return false }
+            guard !model.isBotChat(candidate.id) else { return false }
             guard !projectID.isEmpty else { return true }
             return candidate.projectID == projectID
         }
@@ -770,38 +764,6 @@ struct ChatView: View {
     }
 
     // MARK: - Context
-
-    /// The retained copy's only action. It sits directly under the context
-    /// strip so the read-only state is visible before the thread starts.
-    private var retainedBanner: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "icloud.slash")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.faint)
-
-            Text("已在其他设备删除 · 本机保留只读副本")
-                .font(Theme.text(11.5))
-                .foregroundStyle(Theme.muted)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            Button("清除") {
-                showClearRetainedAlert = true
-            }
-            .font(Theme.text(12, weight: .semibold))
-            .foregroundStyle(Theme.danger)
-            .accessibilityIdentifier("chat.clearLocal")
-            .accessibilityLabel("清除本地副本")
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 30)
-        .background(Theme.contextBackground)
-        .overlay(alignment: .top) { Hairline() }
-        .overlay(alignment: .bottom) { Hairline() }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.retained.banner")
-    }
 
     // MARK: - Thread
 
@@ -972,7 +934,7 @@ struct ChatView: View {
                     onOpenDiagram: { enlargedMermaid = $0 }
                 )
 
-                if !isRetainedChat, !text.isEmpty {
+                if !text.isEmpty {
                     Menu {
                         Button("针对这条 /btw 追问", systemImage: "text.bubble") {
                             btwReference = String(text.prefix(4_000))
@@ -1011,18 +973,12 @@ struct ChatView: View {
 
         case .runCard(let runID):
             if let cardRun = model.run(id: runID, chatID: chatID) {
-                if isRetainedChat {
+                NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
                     RunCard(run: cardRun)
-                        .accessibilityIdentifier("chat.run.card")
-                        .accessibilityLabel("运行 \(cardRun.name)，终端 \(cardRun.terminalID)，\(cardRun.status.label)，只读")
-                } else {
-                    NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
-                        RunCard(run: cardRun)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.run.card")
-                    .accessibilityLabel("运行 \(cardRun.name)，终端 \(cardRun.terminalID)，\(cardRun.status.label)，打开工作区")
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.run.card")
+                .accessibilityLabel("运行 \(cardRun.name)，终端 \(cardRun.terminalID)，\(cardRun.status.label)，打开工作区")
             }
 
         case .approval(let command, let hint):
@@ -1031,7 +987,7 @@ struct ChatView: View {
                 command: command,
                 hint: hint,
                 workingDirectory: run?.cwd,
-                isConnected: !isRetainedChat && model.connection.isReady,
+                isConnected: model.connection.isReady,
                 isResolving: message.permissionID.map { resolvingApprovals.contains($0) } ?? false,
                 onDeny: { resolve(message, allow: false) },
                 onAllow: { resolve(message, allow: true) }
@@ -1042,7 +998,7 @@ struct ChatView: View {
                 questions: message.questions,
                 state: message.permissionState,
                 answers: message.questionAnswers,
-                isConnected: !isRetainedChat && model.connection.isReady,
+                isConnected: model.connection.isReady,
                 isSubmitting: message.permissionID.map { submittingQuestions.contains($0) } ?? false,
                 onSubmit: { answers in submitAnswers(message, answers: answers) }
             )
@@ -1075,8 +1031,15 @@ struct ChatView: View {
                             chatID: chatID,
                             itemID: message.id,
                             images: message.images,
+                            cornerRadius: 6,
                             onOpen: { image, source in
-                                openViewer(itemID: message.id, image: image, count: message.images.count, source: source)
+                                openViewer(
+                                    itemID: message.id,
+                                    image: image,
+                                    count: message.images.count,
+                                    source: source,
+                                    cornerRadius: 6
+                                )
                             }
                         )
                     }
@@ -1110,7 +1073,7 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .contextMenu {
-            if !isRetainedChat, !text.isEmpty {
+            if !text.isEmpty {
                 Button("填入输入框重编", systemImage: "pencil") {
                     historyIndex = nil
                     savedDraft = ""
@@ -1131,7 +1094,7 @@ struct ChatView: View {
             Text(label)
                 .accessibilityIdentifier("chat.message.status")
 
-            if retryable && !isRetainedChat {
+            if retryable {
                 Button {
                     model.retryMessage(chatID: chatID, itemID: messageID)
                 } label: {
@@ -1150,7 +1113,13 @@ struct ChatView: View {
         .foregroundStyle(Theme.faint)
     }
 
-    private func openViewer(itemID: String, image: ChatImageRefPayload, count: Int, source: ImageZoomSource) {
+    private func openViewer(
+        itemID: String,
+        image: ChatImageRefPayload,
+        count: Int,
+        source: ImageZoomSource,
+        cornerRadius: CGFloat = 10
+    ) {
         let key = AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: image.index)
         // Only a decoded thumbnail can fill the viewer; a failed fetch keeps
         // its quiet placeholder and stays put.
@@ -1163,7 +1132,7 @@ struct ChatView: View {
             name: image.name,
             data: data,
             source: source,
-            cornerRadius: 10
+            cornerRadius: cornerRadius
         )
     }
 
@@ -1185,11 +1154,12 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
-            if !attachments.isEmpty || preparingCount > 0 || attachmentError != nil {
+            if showsAttachmentStrip {
                 ComposerAttachmentStrip(
                     attachments: attachments,
                     preparingCount: preparingCount,
                     error: attachmentError,
+                    showsThumbnails: photoCardHeight <= 0,
                     idPrefix: "chat.composer.attachment",
                     onRemove: removeAttachment,
                     onOpen: { attachment, source in
@@ -1225,6 +1195,24 @@ struct ChatView: View {
 
             ComposerDictationStatus(dictation: dictation, idPrefix: "chat.composer")
                 .padding(.horizontal, 16)
+
+            if showsSlashPalette {
+                SlashCommandPalette(
+                    commands: slashMatches,
+                    query: slashQuery ?? "",
+                    loaded: slashState?.loaded ?? false,
+                    failure: slashState?.error ?? "",
+                    canRetry: !model.chatCommandsUnsupported.contains(chatID),
+                    idPrefix: "chat.composer",
+                    onChoose: chooseSlashCommand,
+                    onRetry: { Task { await model.retryChatCommands(chatID: chatID) } }
+                )
+                .padding(.horizontal, 12)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .task {
+                    await model.prepareChatCommands(chatID: chatID)
+                }
+            }
 
             HStack(alignment: .bottom, spacing: 7) {
                 Menu {
@@ -1285,7 +1273,8 @@ struct ChatView: View {
                         accessibilityLabel: "回复编排器",
                         isEditable: !dictation.isActive,
                         onHistorySwipe: handleHistorySwipe,
-                        allowsMultilineHistorySwipe: historyIndex != nil
+                        allowsMultilineHistorySwipe: historyIndex != nil,
+                        caretRequest: composerCaretRequest
                     )
                     ComposerDictationButton(
                         draft: $draft,
@@ -1328,6 +1317,7 @@ struct ChatView: View {
             )
         }
         .padding(.top, 5)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: showsSlashPalette)
         .background {
             if #available(iOS 26.0, *), sizeClass == .compact {
                 EmptyView()
@@ -1536,6 +1526,12 @@ struct ChatView: View {
     }
 
     private func sendDraft() {
+        // With the palette open, Return commits the top command instead of
+        // sending a half-typed `/` as a user message.
+        if showsSlashPalette, let command = slashMatches.first {
+            chooseSlashCommand(command)
+            return
+        }
         // A pick still being compressed must not be silently dropped from a
         // text send; keep the draft and say why.
         guard !isSending, !dictation.isActive else { return }
@@ -1566,6 +1562,13 @@ struct ChatView: View {
                 Haptics.error()
             }
         }
+    }
+
+    private func chooseSlashCommand(_ command: ChatCommandPayload) {
+        draft = SlashCommands.insertion(for: command)
+        composerCaretRequest += 1
+        composerFocused = true
+        Haptics.selection()
     }
 
     private func resolve(_ message: ChatMessage, allow: Bool) {

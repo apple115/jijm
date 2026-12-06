@@ -56,18 +56,22 @@ type agySessionResult struct {
 
 type agySession struct {
 	*process
-	mu           sync.Mutex
-	requestID    int
-	waiting      map[string]func(agyRPC)
-	sessionID    string
-	turnID       string
-	stopping     bool
-	turnActivity bool
-	replySeq     int
-	replyActive  bool
-	replyBuf     strings.Builder
-	toolStarted  map[string]bool
-	toolDone     map[string]bool
+	mu             sync.Mutex
+	requestID      int
+	waiting        map[string]func(agyRPC)
+	sessionID      string
+	turnID         string
+	stopping       bool
+	turnActivity   bool
+	replySeq       int
+	replyActive    bool
+	replyBuf       strings.Builder
+	permissionMode string
+	permSeq        int
+	permPending    map[int]agyRPC
+	toolStarted    map[string]bool
+	toolDone       map[string]bool
+	optionSets     map[int][]agyPermissionOption
 }
 
 func (e AgyEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
@@ -80,10 +84,13 @@ func (e AgyEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) 
 		return nil, err
 	}
 	s := &agySession{
-		process:     p,
-		waiting:     make(map[string]func(agyRPC)),
-		toolStarted: make(map[string]bool),
-		toolDone:    make(map[string]bool),
+		process:        p,
+		waiting:        make(map[string]func(agyRPC)),
+		permPending:    make(map[int]agyRPC),
+		optionSets:     make(map[int][]agyPermissionOption),
+		permissionMode: opts.PermissionMode,
+		toolStarted:    make(map[string]bool),
+		toolDone:       make(map[string]bool),
 	}
 	go p.run(s.read, s.finished)
 
@@ -474,6 +481,14 @@ func (s *agySession) handleServerRequest(msg agyRPC) {
 		return
 	}
 	var params struct {
+		ToolCall struct {
+			ToolCallID string          `json:"toolCallId"`
+			Name       string          `json:"name"`
+			Title      string          `json:"title"`
+			Kind       string          `json:"kind"`
+			RawInput   json.RawMessage `json:"rawInput"`
+			Args       json.RawMessage `json:"args"`
+		} `json:"toolCall"`
 		Options []agyPermissionOption `json:"options"`
 	}
 	if json.Unmarshal(msg.Params, &params) != nil {
@@ -484,6 +499,30 @@ func (s *agySession) handleServerRequest(msg agyRPC) {
 		})
 		return
 	}
+	s.mu.Lock()
+	ask := s.permissionMode == "ask"
+	if ask {
+		if s.permPending == nil {
+			s.permPending = make(map[int]agyRPC)
+		}
+		if s.optionSets == nil {
+			s.optionSets = make(map[int][]agyPermissionOption)
+		}
+		s.permSeq++
+		id := s.permSeq
+		s.permPending[id] = msg
+		s.optionSets[id] = params.Options
+		s.mu.Unlock()
+		input := agyToolInput(params.ToolCall.RawInput, params.ToolCall.Args, params.ToolCall.Title)
+		s.emit(Event{
+			Kind:      PermissionRequest,
+			RequestID: id,
+			ToolName:  agyToolName(params.ToolCall.Name, params.ToolCall.Title, params.ToolCall.Kind),
+			Data:      input,
+		})
+		return
+	}
+	s.mu.Unlock()
 	optionID := pickAgyPermissionOption(params.Options, true)
 	result, err := json.Marshal(map[string]any{
 		"outcome": map[string]string{
@@ -495,6 +534,29 @@ func (s *agySession) handleServerRequest(msg agyRPC) {
 		return
 	}
 	_ = s.write(agyRPC{JSONRPC: "2.0", ID: msg.ID, Result: result})
+}
+
+func (s *agySession) DecidePermission(requestID int, allow bool) error {
+	s.mu.Lock()
+	msg, ok := s.permPending[requestID]
+	options := s.optionSets[requestID]
+	delete(s.permPending, requestID)
+	delete(s.optionSets, requestID)
+	s.mu.Unlock()
+	if !ok {
+		return ErrUnsupported
+	}
+	optionID := pickAgyPermissionOption(options, allow)
+	result, err := json.Marshal(map[string]any{
+		"outcome": map[string]string{
+			"outcome":  "selected",
+			"optionId": optionID,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return s.write(agyRPC{JSONRPC: "2.0", ID: msg.ID, Result: result})
 }
 
 func (s *agySession) handleUpdate(raw json.RawMessage) {
@@ -742,6 +804,8 @@ func (s *agySession) finished(err error) {
 	sessionID := s.sessionID
 	waiting := s.waiting
 	s.waiting = nil
+	s.permPending = nil
+	s.optionSets = nil
 	s.mu.Unlock()
 	for _, receive := range waiting {
 		receive(agyRPC{Error: json.RawMessage(`{"message":"agy closed"}`)})

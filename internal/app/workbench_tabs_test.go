@@ -1,0 +1,196 @@
+package app
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func workbenchTabsFixture(t *testing.T, size ...[2]int) (*App, *ui.Tester) {
+	t.Helper()
+	a, _, _ := composerFixture(t)
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
+	first := a.active()
+	first.meta.ProjectID = "p1"
+	first.meta.Updated = 3_000
+	second := newChatState("Second chat", "p1")
+	second.meta.Updated = 2_000
+	third := newChatState("Third chat", "p1")
+	third.meta.Updated = 1_000
+	a.chats = []*chatState{first, second, third}
+	a.activeChatID = first.meta.ID
+	a.selectedProjectID = "p1"
+	a.workbenchPage = pageChat
+	w, h := 1440, 900
+	if len(size) > 0 {
+		w, h = size[0][0], size[0][1]
+	}
+	tt := ui.NewTester(a.View, w, h)
+	return a, tt
+}
+
+func TestWorkbenchChatSelectionStaysInTheWindow(t *testing.T) {
+	a, tt := workbenchTabsFixture(t)
+	tt.Frame()
+	if len(a.workbenchTabs) != 1 {
+		t.Fatalf("tabs = %+v, want one window", a.workbenchTabs)
+	}
+	first, second := a.chats[0], a.chats[1]
+	if got := a.workbenchTabLabel(a.workbenchTabs[0]); got != sidebarChatTitle(first.meta.Title) {
+		t.Fatalf("initial tab label = %q, want %q", got, sidebarChatTitle(first.meta.Title))
+	}
+	if err := tt.Click("chat row " + second.meta.ID); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.workbenchTabs) != 1 {
+		t.Fatalf("selecting a chat opened another tab: %+v", a.workbenchTabs)
+	}
+	if a.activeChatID != second.meta.ID || a.workbenchTabs[0].chatID != second.meta.ID {
+		t.Fatalf("active chat = %q tab chat = %q, want %q", a.activeChatID, a.workbenchTabs[0].chatID, second.meta.ID)
+	}
+	if got := a.workbenchTabLabel(a.workbenchTabs[0]); got != sidebarChatTitle(second.meta.Title) {
+		t.Fatalf("tab label = %q, want %q", got, sidebarChatTitle(second.meta.Title))
+	}
+}
+
+func TestWorkbenchPlusOpensAFreshWindow(t *testing.T) {
+	a, tt := workbenchTabsFixture(t)
+	tt.Frame()
+	first := a.chats[0]
+	firstID := first.meta.ID
+	if err := tt.Click("new tab"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.workbenchTabs) != 2 {
+		t.Fatalf("tabs = %+v, want two windows", a.workbenchTabs)
+	}
+	if a.workbenchActiveTab != 1 {
+		t.Fatalf("active tab = %d, want 1", a.workbenchActiveTab)
+	}
+	if a.workbenchTabs[0].chatID != firstID {
+		t.Fatalf("first window chat = %q, want %q", a.workbenchTabs[0].chatID, firstID)
+	}
+	if a.workbenchTabs[1].chatID == "" || a.workbenchTabs[1].chatID == firstID {
+		t.Fatalf("new window did not start a fresh chat: %+v", a.workbenchTabs[1])
+	}
+	newID := a.workbenchTabs[1].chatID
+	tt.Move(10, 10)
+	tt.Frame()
+	label := sidebarChatTitle(first.meta.Title)
+	if err := tt.Click("workbench tab " + label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchActiveTab != 0 || a.activeChatID != firstID {
+		t.Fatalf("switching back active tab=%d chat=%q", a.workbenchActiveTab, a.activeChatID)
+	}
+	if a.workbenchTabs[1].chatID != newID {
+		t.Fatalf("new window lost its chat: %+v", a.workbenchTabs[1])
+	}
+}
+
+func TestWorkbenchToolPageStaysInTheWindow(t *testing.T) {
+	a, tt := workbenchTabsFixture(t)
+	tt.Frame()
+	first := a.chats[0]
+	if err := tt.Click("rail git"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.workbenchTabs) != 1 || a.workbenchPage != pageGit {
+		t.Fatalf("git page opened tabs=%+v page=%v", a.workbenchTabs, a.workbenchPage)
+	}
+	if got := a.workbenchTabLabel(a.workbenchTabs[0]); got != "Git review" {
+		t.Fatalf("tab label = %q, want Git review", got)
+	}
+	if err := tt.Click("rail chat"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.workbenchTabs) != 1 || a.workbenchPage != pageChat || a.activeChatID != first.meta.ID {
+		t.Fatalf("chat page tabs=%+v page=%v chat=%q", a.workbenchTabs, a.workbenchPage, a.activeChatID)
+	}
+	if got := a.workbenchTabLabel(a.workbenchTabs[0]); got != sidebarChatTitle(first.meta.Title) {
+		t.Fatalf("tab label = %q, want the chat", got)
+	}
+}
+
+func TestWorkbenchSettingsStaysInTheWindow(t *testing.T) {
+	a, tt := workbenchTabsFixture(t)
+	tt.Frame()
+	a.openSettings()
+	tt.Frame()
+	if len(a.workbenchTabs) != 1 || !a.settingsOpen {
+		t.Fatalf("settings opened tabs=%+v open=%v", a.workbenchTabs, a.settingsOpen)
+	}
+	if got := a.workbenchTabLabel(a.workbenchTabs[0]); got != "Settings" {
+		t.Fatalf("tab label = %q, want Settings", got)
+	}
+	a.closeSettings()
+	tt.Frame()
+	if len(a.workbenchTabs) != 1 || a.settingsOpen {
+		t.Fatalf("settings close tabs=%+v open=%v", a.workbenchTabs, a.settingsOpen)
+	}
+	if got := a.workbenchTabLabel(a.workbenchTabs[0]); got != sidebarChatTitle(a.chats[0].meta.Title) {
+		t.Fatalf("tab label after settings = %q, want the chat", got)
+	}
+}
+
+func TestWorkbenchCloseTabKeepsItsNeighbour(t *testing.T) {
+	a, tt := workbenchTabsFixture(t)
+	tt.Frame()
+	first := a.chats[0]
+	a.newWorkbenchTab()
+	tt.Frame()
+	if len(a.workbenchTabs) != 2 {
+		t.Fatalf("tabs = %+v, want two", a.workbenchTabs)
+	}
+	a.closeWorkbenchTab(1)
+	tt.Frame()
+	if len(a.workbenchTabs) != 1 || a.workbenchActiveTab != 0 {
+		t.Fatalf("after close tabs=%+v active=%d", a.workbenchTabs, a.workbenchActiveTab)
+	}
+	if a.activeChatID != first.meta.ID || a.workbenchTabs[0].chatID != first.meta.ID {
+		t.Fatalf("neighbour chat = %q, want %q", a.activeChatID, first.meta.ID)
+	}
+}
+
+func TestWorkbenchPeekDrawerAndSettingsNav(t *testing.T) {
+	a, tt := workbenchTabsFixture(t)
+	tt.Frame()
+	if err := tt.Click("workbench sidebar toggle"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	toggle, ok := tt.Find("workbench sidebar toggle")
+	if !ok {
+		t.Fatalf("toggle missing: %q", tt.Texts())
+	}
+	tt.Move(800, 500)
+	tt.Frame()
+	tt.Move(toggle.X+toggle.W/2, toggle.Y+toggle.H/2)
+	tt.Frame()
+	tt.Advance(130 * time.Millisecond)
+	tt.Advance(200 * time.Millisecond)
+	if _, ok := tt.Find("sidebar peek"); !ok {
+		t.Fatalf("peek drawer missing: %q", tt.Texts())
+	}
+	a.openSettings()
+	tt.Frame()
+	if _, ok := tt.Find("sidebar peek"); !ok {
+		t.Fatalf("settings peek drawer missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("settings nav notifications"); !ok {
+		t.Fatalf("settings peek nav missing: %q", tt.Texts())
+	}
+	if err := tt.Click("settings nav notifications"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.settingsForm.section != settingsSectionNotifications {
+		t.Fatalf("section = %v, want notifications", a.settingsForm.section)
+	}
+}

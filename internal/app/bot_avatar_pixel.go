@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 const botAvatarVariantCount = 100
@@ -38,7 +40,7 @@ type pixelBotPalette struct {
 
 func pixelBotPaletteOf(t *ui.Theme) pixelBotPalette {
 	return pixelBotPalette{
-		signal: botAvatarHex(unreadDotColor(t)),
+		signal: botAvatarHex(jui.UnreadDotColor(t)),
 		body:   botAvatarHex(t.Text),
 		face:   botAvatarHex(t.Surface),
 		muted:  botAvatarHex(t.TextMuted),

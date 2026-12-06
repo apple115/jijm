@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,13 +15,25 @@ const restartUpgradeHint = "更新主机「audit-host」上的 jijm host 后即�
 
 type chatRestartTestBackend struct {
 	*remoteHostTestBackend
+	app      *App
 	restarts chan string
 	err      error
 }
 
 func (b *chatRestartTestBackend) RestartChat(chatID string) error {
 	b.restarts <- chatID
-	return b.err
+	if b.err != nil {
+		return b.err
+	}
+	c := b.app.chatByID(strings.TrimSpace(chatID))
+	if c == nil || b.app.chatIsRemote(c) {
+		return remote.ErrUnknownChat
+	}
+	if b.app.runCtx == nil || b.app.stopping {
+		return remote.ErrNotReady
+	}
+	b.app.forceRestartChatOrchestrator(c)
+	return nil
 }
 
 func dialRestartTestHost(t *testing.T, svc *localDocsService, backend remote.Backend, hostAPI int) (*remote.Client, remote.Event) {
@@ -66,7 +79,8 @@ func TestRemoteChatRestartCrossesTheHost(t *testing.T) {
 	oldSidecar := &closeRecorderSidecar{closed: make(chan struct{})}
 	f.local.orch = oldSidecar
 	f.local.orchWorking = true
-	client, _ := dialRestartTestHost(t, f.app.localDocs, f.app, 0)
+	backend := &chatRestartTestBackend{remoteHostTestBackend: &remoteHostTestBackend{}, app: f.app, restarts: make(chan string, 4)}
+	client, _ := dialRestartTestHost(t, f.app.localStore(), backend, 0)
 	ctx := t.Context()
 	if err := client.Call(ctx, "chat.restart", map[string]string{"chat_id": f.local.meta.ID}, nil); err != nil {
 		t.Fatalf("the running host rejected a restart of its own chat: %v", err)

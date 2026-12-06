@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"jijm/internal/core/bottools"
 )
 
 // Archiving is a reversible hide, never a delete. The stamp lives in
@@ -29,30 +31,38 @@ func chatArchived(c *chatState) bool {
 // when it is done/idle. A live worker run, a running host turn and a pending
 // question all mean the conversation can still move on its own; hiding it
 // then would leave work running out of sight.
-func (a *App) chatArchiveBlockedReason(c *chatState) string {
+func (a *App) archiveState(c *chatState) bottools.ArchiveState {
+	var state bottools.ArchiveState
 	if c == nil {
-		return "the chat is not loaded"
+		return state
 	}
-	if ChatRoleOf(c.meta) == ChatRoleBot {
-		return "a bot chat cannot be archived"
-	}
-	if c.orchWorking || c.sending || len(c.pending) > 0 || c.orchQueued > 0 ||
-		a.chatExec.Active[c.meta.ID] != nil {
-		return "the chat is running"
-	}
+	state.Board.Running = c.orchWorking || c.sending || len(c.pending) > 0 || c.orchQueued > 0 ||
+		a.remoteChatWorking(c)
 	if _, ok := firstPendingPrompt(c); ok {
-		return "the chat is waiting for the person"
-	}
-	if a.remoteChatWorking(c) {
-		return "the chat is running on its host"
+		state.Board.Waiting = true
 	}
 	for _, r := range a.runs {
 		if strings.TrimSpace(r.ChatID) != c.meta.ID {
 			continue
 		}
 		if strings.ToLower(strings.TrimSpace(r.State)) == "live" {
-			return "a worker run is live"
+			state.LiveRun = true
+			break
 		}
+	}
+	return state
+}
+
+func (a *App) chatArchiveBlockedReason(c *chatState) string {
+	if c == nil {
+		return "the chat is not loaded"
+	}
+	if _, err := bottools.PlanArchive(c.meta, a.archiveState(c), true); err != nil {
+		msg := err.Error()
+		if i := strings.LastIndex(msg, ": "); i >= 0 {
+			msg = msg[i+2:]
+		}
+		return msg
 	}
 	return ""
 }
@@ -65,23 +75,18 @@ func (a *App) applyChatArchive(c *chatState, archived bool, now time.Time) (bool
 	if c == nil {
 		return false, fmt.Errorf("%w: chat is not loaded", ErrChatArchiveRefused)
 	}
-	if archived {
-		// Already archived is the idempotent answer, even if the chat has
-		// since picked up work: a repeat call must not fail on a state it
-		// already produced.
-		if chatArchived(c) {
-			return false, nil
-		}
-		if why := a.chatArchiveBlockedReason(c); why != "" {
-			return false, fmt.Errorf("%w: %s", ErrChatArchiveRefused, why)
-		}
-		c.meta.ArchivedAt = now.UnixMilli()
-		return true, nil
+	changed, err := bottools.PlanArchive(c.meta, a.archiveState(c), archived)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrChatArchiveRefused, err)
 	}
-	if !chatArchived(c) {
+	if !changed {
 		return false, nil
 	}
-	c.meta.ArchivedAt = 0
+	if archived {
+		c.meta.ArchivedAt = now.UnixMilli()
+	} else {
+		c.meta.ArchivedAt = 0
+	}
 	return true, nil
 }
 

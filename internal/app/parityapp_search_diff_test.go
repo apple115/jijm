@@ -120,66 +120,6 @@ func TestParityAppLocalComposerSearchStaysLocal(t *testing.T) {
 	}
 }
 
-func TestParityAppBotInterruptRemoteReachesHost(t *testing.T) {
-	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
-	f.backend.setChatSnapshot(remote.ChatSnapshot{
-		Version: 1,
-		Items: []remote.ChatItem{
-			{ID: "1111111111111111", Kind: "user", Text: "run it", ExecState: "running"},
-		},
-	})
-	f.ui.do(t, func() {
-		c := f.app.active()
-		c.meta.Role = ChatRoleWork
-		c.meta.BotID = "bot-parity"
-		f.app.runs = []Run{{ID: "run-parity", ChatID: f.chatID, State: "live"}}
-		f.app.syncRemoteChatLink()
-	})
-	link := f.waitOnline()
-	waitFor(t, "the host chat projection", 10*time.Second, func() bool {
-		var projected bool
-		f.ui.do(t, func() { projected = link.projected() })
-		return projected
-	})
-
-	scope := botToolScope{BotID: "bot-parity"}
-	raw := []byte(`{"chat_id":"` + f.chatID + `"}`)
-	var result botToolChatInterruptResult
-	var err error
-	f.ui.do(t, func() {
-		out, callErr := f.app.botToolChatInterrupt(scope, raw)
-		err = callErr
-		if callErr == nil {
-			result = out.(botToolChatInterruptResult)
-		}
-	})
-	if err != nil {
-		t.Fatalf("remote bot interrupt = %v, want a host RPC", err)
-	}
-	if !result.Interrupted || result.ChatID != f.chatID {
-		t.Fatalf("result = %+v", result)
-	}
-	waitFor(t, "chat.interrupt on the host", 10*time.Second, func() bool {
-		return len(f.backend.chatInterruptCalls()) == 1
-	})
-	if got := f.backend.chatInterruptCalls()[0]; got != f.chatID {
-		t.Fatalf("chat.interrupt = %q, want %q", got, f.chatID)
-	}
-}
-
-func TestParityAppBotInterruptRemoteOfflineSaysWhy(t *testing.T) {
-	a := New("")
-	c := &chatState{meta: Chat{ID: "c1", HostID: "remote-host", Role: ChatRoleWork, BotID: "bot-parity"}}
-	a.chats = []*chatState{c}
-	a.activeChatID = "c1"
-	a.chat = c.items
-	a.runs = []Run{{ID: "run-1", ChatID: "c1", State: "live"}}
-	_, err := a.botToolChatInterrupt(botToolScope{BotID: "bot-parity"}, []byte(`{"chat_id":"c1"}`))
-	if err == nil || !strings.Contains(err.Error(), "host 未连接") {
-		t.Fatalf("offline remote interrupt error = %v", err)
-	}
-}
-
 func remoteChatFileFixture(t *testing.T) (*remoteGitFilesTestFixture, chatFileOrigin) {
 	t.Helper()
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")

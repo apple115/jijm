@@ -37,6 +37,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/migrate":    LayerDomain,
 	"jijm/internal/blobstore":  LayerDomain,
 	"jijm/internal/bot":        LayerDomain,
+	"jijm/internal/cron":       LayerDomain,
 	"jijm/internal/memory":     LayerDomain,
 	"jijm/internal/model":      LayerDomain,
 
@@ -46,6 +47,7 @@ var PackageLayers = map[string]Layer{
 
 	// L2: Infrastructure / Adapters (OS, subprocesses, transports, external CLIs)
 	"jijm/internal/fsutil":     LayerInfra,
+	"jijm/internal/diag":       LayerInfra,
 	"jijm/internal/hc":         LayerInfra,
 	"jijm/internal/chatengine": LayerInfra,
 	"jijm/internal/claude":     LayerInfra,
@@ -59,13 +61,16 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/localstore": LayerInfra,
 	"jijm/internal/mobilehost": LayerInfra,
 	"jijm/internal/screencast": LayerInfra,
+	"jijm/internal/schedule":   LayerInfra,
 	"jijm/internal/layerfs":    LayerInfra,
 
 	// L3: Delivery / Wiring (entrypoints and GUI shell)
-	"jijm":                         LayerDelivery,
-	"jijm/internal/app":            LayerDelivery,
-	"jijm/cmd/jijm-host":           LayerDelivery,
-	"jijm/cmd/jijm-remote-fixture": LayerDelivery,
+	"jijm":                            LayerDelivery,
+	"jijm/internal/app":               LayerDelivery,
+	"jijm/internal/ui":                LayerDelivery,
+	"jijm/internal/ui/pages/settings": LayerDelivery,
+	"jijm/cmd/jijm-host":              LayerDelivery,
+	"jijm/cmd/jijm-remote-fixture":    LayerDelivery,
 }
 
 // DomainAllowedInfra lists the narrow set of shared utility packages that L0

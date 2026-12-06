@@ -3,6 +3,8 @@ package app
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
+	jui "jijm/internal/ui"
 )
 
 type filesEditorViewState struct {
@@ -25,20 +27,20 @@ func (a *App) filesNotices(c *ui.Context) {
 	w, t := &a.files.workspace, c.Theme()
 	if a.files.notice != "" {
 		ui.Row(c).Padding(5, 12).Gap(6).AlignItems(ui.Center).Label("files notice").Children(func() {
-			ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+			ui.Icon(c, jui.IconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
 			ui.Text(c, a.files.notice).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 				SingleLine().Grow(1).MinWidth(0).Tooltip(a.files.notice)
 		})
 	}
 	if w.next != nil {
 		ui.Row(c).Padding(5, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconAlert).FontSize(13).TextColor(t.Warning).Tooltip("当前文件未保存：保存或丢弃后继续，或取消切换")
+			ui.Icon(c, jui.IconAlert).FontSize(13).TextColor(t.Warning).Tooltip("当前文件未保存：保存或丢弃后继续，或取消切换")
 			path := w.next.file
 			if path == "" {
 				path = w.next.dir
 			}
 			ui.Text(c, path).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).MinWidth(0).Tooltip(w.next.target.On + ":" + path)
-			filesIconButton(c, iconEsc, "cancel file navigation", "取消切换并保留草稿", w.saving, func() { w.next = nil })
+			filesIconButton(c, jui.IconEsc, "cancel file navigation", "取消切换并保留草稿", w.saving, func() { w.next = nil })
 		})
 	}
 	if w.saveErr != "" {
@@ -62,7 +64,7 @@ func (a *App) filesDiscardConfirm(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Padding(5, 12).Gap(6).AlignItems(ui.Center).
 		Label("files discard confirm").Children(func() {
-		ui.Icon(c, iconAlert).FontSize(13).TextColor(t.Warning).Tooltip("未保存的修改将被丢弃")
+		ui.Icon(c, jui.IconAlert).FontSize(13).TextColor(t.Warning).Tooltip("未保存的修改将被丢弃")
 		ui.Text(c, "丢弃未保存的修改？").FontSize(textSize(textInterface, 0)).TextColor(t.Text).
 			SingleLine().Grow(1).MinWidth(0)
 		actionButton(c, actionNeutral, "取消", "cancel file discard", "保留草稿", false, a.cancelFilesDiscard).AutoFocus()

@@ -99,10 +99,6 @@ final class ChatUserExecLabelTests: XCTestCase {
         XCTAssertEqual(chat(.idle, online: false).activityRank, 4)
         XCTAssertEqual(chat(.done, online: false).activityRank, 4)
 
-        var deleted = chat(.running, online: true)
-        deleted.deletedRemotely = true
-        XCTAssertEqual(deleted.activityRank, 4)
-
         var local = chat(.running, online: false)
         local.hostID = ""
         XCTAssertEqual(local.activityRank, 3)

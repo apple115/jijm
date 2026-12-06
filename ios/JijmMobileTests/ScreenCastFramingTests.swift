@@ -35,4 +35,21 @@ final class ScreenCastFramingTests: XCTestCase {
         camera.reset()
         XCTAssertEqual(camera.viewport(aspect: 2, in: viewport, displayScale: 2).region, .full)
     }
+
+    func testZoomCanReachDetailedViewWithoutExceedingHostContract() {
+        var camera = ScreenCastCamera()
+        let viewport = CGSize(width: 400, height: 700)
+        let center = CGPoint(x: 200, y: 350)
+        camera.pinch(scale: 20, from: center, to: center, aspect: 2, in: viewport)
+
+        XCTAssertEqual(camera.zoom, ScreenCastCamera.maximumZoom)
+        XCTAssertTrue(camera.viewport(aspect: 2, in: viewport, displayScale: 2).region.isValidForHost)
+    }
+}
+
+private extension ScreenCastRegion {
+    var isValidForHost: Bool {
+        x >= 0 && y >= 0 && width >= 0.15 && height >= 0.15 &&
+            x + width <= 1 && y + height <= 1
+    }
 }

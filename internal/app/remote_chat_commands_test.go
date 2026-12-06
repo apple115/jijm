@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"testing"
 	"time"
 
@@ -210,106 +209,13 @@ func TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator(t *testing.T) {
 	})
 }
 
-func TestAppChatCommandsSnapshotAndRefresh(t *testing.T) {
-	a, chat, _ := composerFixture(t)
-
-	loaded, err := a.ChatCommandsSnapshot(chat.meta.ID)
-	if err != nil {
-		t.Fatalf("ChatCommandsSnapshot: %v", err)
-	}
-	if !loaded.Loaded || len(loaded.Commands) != 3 || loaded.Revision == 0 {
-		t.Fatalf("loaded snapshot = %+v", loaded)
-	}
-	if loaded.Commands[0].Name != "compact" || loaded.Commands[0].ArgumentHint != "[instructions]" ||
-		len(loaded.Commands[0].Aliases) != 1 || loaded.Commands[0].Aliases[0] != "summarize" {
-		t.Fatalf("snapshot lost a command field: %+v", loaded.Commands[0])
-	}
-	if _, err := a.ChatCommandsSnapshot("missing-chat"); !errors.Is(err, remote.ErrUnknownChat) {
-		t.Fatalf("unknown chat error = %v, want ErrUnknownChat", err)
-	}
-	if err := a.RefreshChatCommands("missing-chat"); !errors.Is(err, remote.ErrUnknownChat) {
-		t.Fatalf("unknown refresh error = %v, want ErrUnknownChat", err)
-	}
-
-	session := &composerRefreshSession{refreshed: make(chan struct{}, 4)}
-	chat.orch, chat.orchWorking = session, true
-	a.beginChatCommands(chat)
-	chat.commands, chat.commandsLoaded = nil, false
-	cached, err := a.ChatCommandsSnapshot(chat.meta.ID)
-	if err != nil {
-		t.Fatalf("cached snapshot: %v", err)
-	}
-	if cached.Loaded || len(cached.Commands) != 3 || cached.Revision < loaded.Revision {
-		t.Fatalf("restarting snapshot = %+v", cached)
-	}
-
-	if err := a.RefreshChatCommands(chat.meta.ID); err != nil {
-		t.Fatalf("pending refresh: %v", err)
-	}
-	select {
-	case <-session.refreshed:
-		t.Fatal("a pending discovery was started again")
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	fresh := a.chatCommands(chat)
-	fresh.pending = false
-	if err := a.RefreshChatCommands(chat.meta.ID); err != nil {
-		t.Fatalf("RefreshChatCommands: %v", err)
-	}
-	fresh.pending = false
-	select {
-	case <-session.refreshed:
-	case <-time.After(time.Second):
-		t.Fatal("RefreshChatCommands never reached the sidecar")
-	}
-	refreshing, err := a.ChatCommandsSnapshot(chat.meta.ID)
-	if err != nil {
-		t.Fatalf("refreshing snapshot: %v", err)
-	}
-	if refreshing.Loaded || refreshing.Revision <= cached.Revision {
-		t.Fatalf("refresh did not advance the revision: %+v", refreshing)
-	}
-
-	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: []claude.SlashCommand{
-		{Name: "deploy", Description: "Deploy"},
-	}})
-	answered, err := a.ChatCommandsSnapshot(chat.meta.ID)
-	if err != nil {
-		t.Fatalf("answered snapshot: %v", err)
-	}
-	if !answered.Loaded || answered.Error != "" || len(answered.Commands) != 1 ||
-		answered.Commands[0].Name != "deploy" || answered.Revision <= refreshing.Revision {
-		t.Fatalf("answered snapshot = %+v", answered)
-	}
-}
-
-func TestAppRefreshChatCommandsWithoutOrchestratorNamesTheReason(t *testing.T) {
-	a := New("")
-	chat := a.active()
-	chat.orch, chat.orchStarting, chat.orchErr = nil, false, ""
-	if err := a.RefreshChatCommands(chat.meta.ID); err == nil {
-		t.Fatal("RefreshChatCommands reported success with no sidecar to start")
-	}
-
-	chat.orchErr = "Node/sidecar 不可用：missing node"
-	snapshot, err := a.ChatCommandsSnapshot(chat.meta.ID)
-	if err != nil {
-		t.Fatalf("ChatCommandsSnapshot: %v", err)
-	}
-	if snapshot.Error != chat.orchErr || snapshot.Loaded {
-		t.Fatalf("failed-start snapshot = %+v, want the readable start error", snapshot)
-	}
-}
-
-func TestChatExecTurnKeepsSlashTextVerbatim(t *testing.T) {
+func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 	a := New("")
 	chat := a.active()
 	turns := make(chan string, 1)
 	chat.orch = &fakeOrch{turns: turns}
 	chat.orchWorking = false
-	turn := &chatExecTurn{ItemID: "0123456789abcdef", Attempt: 1}
-	a.beginChatExecTurn(chat, ChatExecItem{ItemID: "0123456789abcdef", Text: "/compact"}, turn)
+	a.sendTurn(chat, "/compact", nil)
 	select {
 	case got := <-turns:
 		if got != "/compact" {

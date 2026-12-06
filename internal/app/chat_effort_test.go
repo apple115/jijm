@@ -68,7 +68,7 @@ func TestEffortBusyDefersRestartToTurnEnd(t *testing.T) {
 	if c.orch != s || c.generation != 4 || !c.orchWorking {
 		t.Fatal("effort change interrupted busy chat")
 	}
-	if _, tip := effortStatus(c); !strings.Contains(tip, "当前回合结束后自动应用") {
+	if _, tip := effortStatus(c); !strings.Contains(tip, "applied after the current turn") {
 		t.Fatalf("busy effort tip = %q", tip)
 	}
 

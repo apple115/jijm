@@ -4,6 +4,8 @@ import (
 	"strconv"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // projectMemoryPanelView is the inspector's read-only Project memory tab.
@@ -14,16 +16,16 @@ func (a *App) projectMemoryPanelView(c *ui.Context) {
 	m := &a.projectMemory
 	target, hasProject := a.projectMemoryTarget()
 	a.projectMemoryHeader(c, target, hasProject)
-	hairline(c, c.Theme().Border, false)
+	jui.Hairline(c, c.Theme().Border, false)
 	switch {
 	case !hasProject:
-		projectMemoryNotice(c, iconMemory, "选择一个项目", "项目记忆跟随当前选中的项目")
+		projectMemoryNotice(c, jui.IconMemory, "选择一个项目", "项目记忆跟随当前选中的项目")
 		return
 	case m.data.err != "" && len(m.data.entries) == 0 && !m.loading:
 		a.projectMemoryError(c)
 		return
 	case m.data.empty:
-		projectMemoryNotice(c, iconMemory, "这个项目还没有记忆", "MEMORY.md 和 *.md 文件会显示在这里")
+		projectMemoryNotice(c, jui.IconMemory, "这个项目还没有记忆", "MEMORY.md 和 *.md 文件会显示在这里")
 		return
 	case m.loading && len(m.data.entries) == 0 && m.data.file == "":
 		t := c.Theme()
@@ -54,7 +56,7 @@ func (a *App) projectMemoryHeader(c *ui.Context, target projectMemoryTarget, has
 		}
 		where = projectMemoryHost(target) + ":" + dir
 	}
-	ui.Row(c).Label("project memory header").Description(where).Gap(7).Height(inspectorHeaderHeight).Padding(0, 16).
+	ui.Row(c).Label("project memory header").Description(where).Gap(7).Height(jui.InspectorHeaderHeight).Padding(0, 16).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Text(c, "项目记忆").FontSize(textSize(textInterface, 0)).FontWeight(600).
 			SingleLine().Shrink(0).Tooltip(where)
@@ -69,7 +71,7 @@ func (a *App) projectMemoryHeader(c *ui.Context, target projectMemoryTarget, has
 			a.spinner(c, "project memory", t.TextMuted)
 		}
 		if m.data.truncated {
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
+			ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(t.Warning).
 				Tooltip(projectMemoryTruncationTip())
 		}
 		reason := ""
@@ -79,7 +81,7 @@ func (a *App) projectMemoryHeader(c *ui.Context, target projectMemoryTarget, has
 		case m.loading:
 			reason = "正在加载"
 		}
-		filesIconButtonReason(c, iconRefresh, "refresh project memory", "刷新", reason,
+		filesIconButtonReason(c, jui.IconRefresh, "refresh project memory", "刷新", reason,
 			!hasProject || m.loading, a.refreshProjectMemory)
 	})
 }
@@ -88,9 +90,9 @@ func (a *App) projectMemoryError(c *ui.Context) {
 	t := c.Theme()
 	text := a.projectMemory.data.err
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
+		ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger)
 		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).Grow(1).MinWidth(0).Tooltip(text)
-		iconButton(c, iconRefresh, "retry project memory", "重试", false, a.retryProjectMemory)
+		jui.IconButton(c, jui.IconRefresh, "retry project memory", "重试", false, a.retryProjectMemory)
 	})
 }
 
@@ -110,7 +112,7 @@ func (a *App) projectMemoryWideView(c *ui.Context) {
 	list := min(float32(190), width*.38)
 	ui.Row(c).Gap(0).Grow(1).MinHeight(0).Children(func() {
 		ui.Scroll(c).Width(list).AlignSelf(ui.Stretch).Children(func() { a.projectMemoryList(c) })
-		hairline(c, t.Border, true)
+		jui.Hairline(c, t.Border, true)
 		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).AlignSelf(ui.Stretch).
 			Children(func() { a.projectMemoryDocument(c) })
 	})
@@ -125,7 +127,7 @@ func (a *App) projectMemoryNarrowView(c *ui.Context) {
 	}
 	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Padding(2, 8).Children(func() {
 		ui.Row(c).Padding(0, 0, 2, 0).Shrink(0).Children(func() {
-			iconButton(c, iconArrowLeft, "memory back", "返回列表", false, func() {
+			jui.IconButton(c, jui.IconArrowLeft, "memory back", "返回列表", false, func() {
 				m.showList = true
 			})
 		})
@@ -191,7 +193,7 @@ func (a *App) projectMemoryDocument(c *ui.Context) {
 				a.spinner(c, "project memory file", t.TextMuted)
 			}
 			if m.data.truncated {
-				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
+				ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(t.Warning).
 					Tooltip(projectMemoryTruncationTip())
 			}
 			if m.data.size > 0 {
@@ -202,10 +204,10 @@ func (a *App) projectMemoryDocument(c *ui.Context) {
 		switch {
 		case m.data.err != "":
 			ui.Row(c).Gap(6).Padding(6, 2).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
+				ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
 				ui.Text(c, m.data.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 					Grow(1).MinWidth(0).Tooltip(m.data.err)
-				iconButton(c, iconRefresh, "retry project memory file", "重试", false, a.retryProjectMemory)
+				jui.IconButton(c, jui.IconRefresh, "retry project memory file", "重试", false, a.retryProjectMemory)
 			})
 		case m.loading && m.data.text == "":
 			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
@@ -214,7 +216,7 @@ func (a *App) projectMemoryDocument(c *ui.Context) {
 			})
 		case m.data.text == "":
 			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-				ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
+				ui.Icon(c, jui.IconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
 				ui.Text(c, "空文件").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 			})
 		default:

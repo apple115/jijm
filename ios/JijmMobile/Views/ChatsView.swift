@@ -89,8 +89,6 @@ struct ChatsView: View {
     @State private var isCreatingChat = false
     /// The row whose destructive delete is waiting for confirmation.
     @State private var chatPendingDelete: ChatSummary?
-    /// The retained remote-deleted row waiting for its local clear.
-    @State private var chatPendingClear: ChatSummary?
     /// Project ID whose terminal/preset launch sheet is currently presented.
     @State private var terminalLaunchProjectID: String?
     @FocusState private var searchFocused: Bool
@@ -383,33 +381,6 @@ struct ChatsView: View {
             }
         } message: { _ in
             Text("删除后无法恢复，对话会从所有设备移除。")
-        }
-        .alert(
-            "清除本地副本？",
-            isPresented: Binding(
-                get: { chatPendingClear != nil },
-                set: { if !$0 { chatPendingClear = nil } }
-            ),
-            presenting: chatPendingClear
-        ) { chat in
-            Button("清除", role: .destructive) {
-                chatPendingClear = nil
-                let cleared = withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
-                    model.clearRetainedChat(id: chat.id)
-                }
-                if cleared {
-                    Haptics.warning()
-                } else {
-                    Haptics.error()
-                }
-            }
-            .accessibilityIdentifier("chats.clearLocal.confirm")
-            .accessibilityLabel("清除本地副本")
-            Button("取消", role: .cancel) {
-                chatPendingClear = nil
-            }
-        } message: { _ in
-            Text("这份对话只存在本机，清除后无法恢复。")
         }
     }
 
@@ -837,8 +808,12 @@ struct ChatsView: View {
                 .accessibilityIdentifier("chats.bot.avatars")
                 Divider()
             }
-            if model.screenCastHostID != nil, let onOpenScreenCast {
-                PhoneMenuAction(title: "投屏", icon: "display") {
+            if let hostID = model.screenCastMenuHostID, let onOpenScreenCast {
+                PhoneMenuAction(
+                    title: "投屏",
+                    icon: "display",
+                    detail: model.screenCastUnavailableDetail(hostID: hostID)
+                ) {
                     setHomeActions(false)
                     onOpenScreenCast()
                 }
@@ -1135,7 +1110,7 @@ struct ChatsView: View {
                     if model.chats.contains(where: { $0.projectID == projectID && $0.archivedAt == 0 && $0.activityRank < 3 }) {
                         Circle().fill(Theme.signal).frame(width: 5, height: 5)
                             .accessibilityLabel("需要处理")
-                    } else if model.chats.contains(where: { $0.projectID == projectID && $0.archivedAt == 0 && !$0.deletedRemotely && model.isChatUnread($0.id) }) {
+                    } else if model.chats.contains(where: { $0.projectID == projectID && $0.archivedAt == 0 && model.isChatUnread($0.id) }) {
                         Circle().fill(Theme.unread).frame(width: 5, height: 5)
                             .accessibilityLabel("未读")
                     }
@@ -1217,10 +1192,6 @@ struct ChatsView: View {
 
                     if let bot = model.botSource(for: chat) {
                         BotSourceTag(name: bot.botName, variant: .matching(bot.botChatID))
-                    }
-
-                    if chat.deletedRemotely {
-                        RemoteDeletedTag()
                     }
                 }
 
@@ -1325,16 +1296,13 @@ struct ChatsView: View {
         if chat.activityRank < 4 {
             return chat.activityRank
         }
-        if !chat.deletedRemotely && model.isChatUnread(chat.id) {
+        if model.isChatUnread(chat.id) {
             return 4
         }
         return 5
     }
 
     private func rowStatus(for chat: ChatSummary) -> RowStatus {
-        guard !chat.deletedRemotely else {
-            return RowStatus(title: nil, color: Theme.idleDot)
-        }
         if isWaitingForHost(chat) {
             if model.isChatUnread(chat.id) {
                 return RowStatus(title: "未读", color: Theme.unread)
@@ -1499,33 +1467,26 @@ struct ChatsView: View {
 
     @ViewBuilder
     private func previewActions(_ chat: ChatSummary) -> some View {
-        if chat.deletedRemotely {
-            previewAction("清除本地副本", icon: "trash.slash", destructive: true) {
-                chatPendingClear = chat
-            }
-            .accessibilityIdentifier("chats.clearLocal.\(chat.id)")
-        } else {
-            previewAction("重命名", icon: "pencil") {
-                renameDraft = chat.title
-                chatPendingRename = chat
-            }
-            Divider()
-            let muted = model.mutedChatIDs.contains(chat.id)
-            previewAction(muted ? "取消静音" : "静音", icon: muted ? "bell" : "bell.slash") {
-                model.toggleChatMuted(chat.id)
-            }
-            Divider()
-            previewAction(chat.archivedAt > 0 ? "恢复到首页" : "归档会话", icon: "archivebox") {
-                withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
-                    model.setChatArchived(id: chat.id, archived: chat.archivedAt == 0)
-                }
-            }
-            Divider()
-            previewAction("删除对话", icon: "trash", destructive: true) {
-                chatPendingDelete = chat
-            }
-            .accessibilityIdentifier("chats.delete.\(chat.id)")
+        previewAction("重命名", icon: "pencil") {
+            renameDraft = chat.title
+            chatPendingRename = chat
         }
+        Divider()
+        let muted = model.mutedChatIDs.contains(chat.id)
+        previewAction(muted ? "取消静音" : "静音", icon: muted ? "bell" : "bell.slash") {
+            model.toggleChatMuted(chat.id)
+        }
+        Divider()
+        previewAction(chat.archivedAt > 0 ? "恢复到首页" : "归档会话", icon: "archivebox") {
+            withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+                model.setChatArchived(id: chat.id, archived: chat.archivedAt == 0)
+            }
+        }
+        Divider()
+        previewAction("删除对话", icon: "trash", destructive: true) {
+            chatPendingDelete = chat
+        }
+        .accessibilityIdentifier("chats.delete.\(chat.id)")
     }
 
     /// A chat whose host is not connected has no live status to show: the
@@ -1543,10 +1504,6 @@ struct ChatsView: View {
         parts.append(chat.time)
         if let bot = model.botSource(for: chat) {
             parts.append("由 \(bot.botName) 开启")
-        }
-        if chat.deletedRemotely {
-            parts.append("远端已删除")
-            return parts.joined(separator: "，")
         }
         if isWaitingForHost(chat) {
             parts.append("等待 host")
@@ -1863,25 +1820,6 @@ private struct WaitingHostTag: View {
         .padding(.vertical, 3)
         .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .accessibilityLabel("等待 host")
-    }
-}
-
-/// A quiet marker for a chat kept read-only after another device deleted it.
-/// Same family as the other row tags: small, neutral, no warning color block.
-private struct RemoteDeletedTag: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "icloud.slash")
-                .font(.system(size: 9))
-            Text("远端已删除")
-                .font(Theme.text(10.5, weight: .medium))
-                .lineLimit(1)
-        }
-        .foregroundStyle(Theme.muted)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .accessibilityLabel("远端已删除")
     }
 }
 

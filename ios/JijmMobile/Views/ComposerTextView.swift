@@ -19,6 +19,9 @@ struct ComposerTextView: UIViewRepresentable {
     var isEditable = true
     var onHistorySwipe: ((Bool) -> Void)? = nil
     var allowsMultilineHistorySwipe = false
+    /// Bump to move the caret to the end after a programmatic insertion (the
+    /// slash palette replacing the draft). Typing never bumps it.
+    var caretRequest: Int = 0
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -78,6 +81,11 @@ struct ComposerTextView: UIViewRepresentable {
         view.placeholder = placeholder
         view.accessibilityValue = text
         view.refreshPlaceholder()
+
+        if context.coordinator.lastCaretRequest != caretRequest {
+            context.coordinator.lastCaretRequest = caretRequest
+            view.selectedRange = NSRange(location: (view.text as NSString).length, length: 0)
+        }
 
         // Only follow a real focus transition. A tap focuses the UITextView
         // before the delegate writes the binding, so resigning on every
@@ -143,10 +151,12 @@ struct ComposerTextView: UIViewRepresentable {
         /// binding from the delegate, so only a change here is an external
         /// focus request that should move the responder.
         var lastFocusValue: Bool
+        var lastCaretRequest: Int
 
         init(_ parent: ComposerTextView) {
             self.parent = parent
             self.lastFocusValue = parent.isFocused.wrappedValue
+            self.lastCaretRequest = parent.caretRequest
         }
 
         func textViewDidChange(_ textView: UITextView) {

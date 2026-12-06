@@ -1,6 +1,10 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
+)
 
 // Dialog widths: a confirmation asks one question and never needs the room
 // of a list, a form holds labeled fields in one column, and a content
@@ -22,16 +26,6 @@ func dialogPanel(c *ui.Context, open *bool, label string, height float32, body f
 	dialogPanelWidth(c, open, label, dialogWidthDefault, height, body)
 }
 
-// dialogScrim is the one dimming layer: the paper itself, one step darker,
-// rather than a grey veil over it. 12% ink keeps the conversation readable
-// behind the modal, which is the point of a native sheet.
-func dialogScrim(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return ui.RGBA(0, 0, 0, 0.45)
-	}
-	return ui.RGBA(31, 30, 28, 0.12)
-}
-
 // dialogPanelWidth is dialogPanel with the dialog's maximum width chosen
 // from one of the presets above. The width and the height still shrink to
 // the window, so a preset never opens a dialog bigger than the screen.
@@ -39,19 +33,15 @@ func dialogPanelWidth(c *ui.Context, open *bool, label string, maxWidth, maxHeig
 	ui.DialogBase(c, open, func(back, panel ui.Element) {
 		w, h := c.Size()
 		width, height := min(maxWidth, w-32), min(maxHeight, h-32)
-		back.Background(dialogScrim(c.Theme()))
+		back.Background(jui.DialogScrim(c.Theme()))
 		// One card of paper on the dimmed page: white, a 12 DIP corner and
 		// the hairline. No shadow is spread — at this contrast the rule is
 		// what separates the dialog from the page behind it.
 		panel.Width(width).Height(height).Padding(20).Gap(12).
-			Radius(12).Background(raisedSurface(c.Theme())).Label(label).
+			Radius(12).Background(jui.RaisedSurface(c.Theme())).Label(label).
 			BorderWidth(0.5).BorderColor(c.Theme().Border)
 		body(width-40, height-40)
 	})
-}
-
-func dialogRule(c *ui.Context) {
-	hairline(c, c.Theme().Border, false)
 }
 
 func dialogBody(c *ui.Context, width float32, body func()) {
@@ -68,14 +58,14 @@ func dialogHeader(c *ui.Context, glyph *ui.SVG, label, machine, closeLabel strin
 		ui.Icon(c, glyph).FontSize(17).TextColor(t.TextMuted)
 		ui.Text(c, label).FontSize(textSize(textInterface, 3)).FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
 		if machine != "" {
-			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
+			ui.Icon(c, jui.IconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
 			ui.Text(c, machine).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1).Tooltip(machine)
 		} else {
 			ui.Spacer(c)
 		}
-		iconButton(c, iconEsc, closeLabel, "关闭", false, close)
+		jui.IconButton(c, jui.IconEsc, closeLabel, "关闭", false, close)
 	})
-	dialogRule(c)
+	jui.DialogRule(c)
 }
 
 // actionKind is how a labeled dialog action reads: neutral for cancel, the
@@ -142,7 +132,7 @@ func dialogActionsHeight(c *ui.Context, hint string, height float32, actions fun
 		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		if hint != "" {
 			ui.Text(c, hint).FontSize(textSize(textInterface, -1)).
-				TextColor(inkTertiaryColor(t)).SingleLine()
+				TextColor(jui.InkTertiaryColor(t)).SingleLine()
 		}
 		ui.Spacer(c)
 		ui.Row(c).Gap(6).Justify(ui.End).Children(actions)
@@ -167,7 +157,7 @@ func dialogActionsAuto(c *ui.Context, hint string, actions func()) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 		if hint != "" {
 			ui.Text(c, hint).FontSize(textSize(textInterface, -1)).
-				TextColor(inkTertiaryColor(t)).SingleLine()
+				TextColor(jui.InkTertiaryColor(t)).SingleLine()
 		}
 		ui.Spacer(c)
 		ui.Row(c).Gap(6).Justify(ui.End).Children(actions)
@@ -178,9 +168,17 @@ func destructiveFooterAuto(c *ui.Context, cancelLabel, actionText, actionLabel, 
 	if reason != "" {
 		ui.Text(c, reason).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().Danger).FillWidth()
 	}
-	dialogRule(c)
+	jui.DialogRule(c)
 	dialogActionsAuto(c, "esc 关闭", func() {
 		actionButton(c, actionNeutral, "取消", cancelLabel, "取消并关闭", false, cancel).AutoFocus()
 		actionButton(c, actionDanger, actionText, actionLabel, actionTip, disabled, confirm)
 	})
+}
+
+func dialogRule(c *ui.Context) {
+	hairline(c, c.Theme().Border, false)
+}
+
+func managementDialog(c *ui.Context, open *bool, label string, body func(width, height float32, panel ui.Element)) {
+	jui.ManagementDialog(c, open, label, body)
 }

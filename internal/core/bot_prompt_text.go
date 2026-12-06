@@ -93,10 +93,12 @@ Available tools (for the "calls" array):
 - goal_update: args {"goal_id":"...", "title":"...", "status":"active|paused|done|dropped", "plan":[{"text":"...","done":false}], "progress":"...", "linked_chats":["..."], "linked_runs":["..."]} — create or update a project Goal.
 - terminal_read: args {"terminal":"<address>", "lines":120} — read a project terminal's current screen and scrollback history (read-only).
 - wait: args {"in_minutes":10,"reason":"...","chat_id":"..."} — schedule one durable wake-up for yourself. The host writes a timer and, when it fires, the next run receives a timer.follow_up event. Use it when the work is not finished but nothing can be done until later (slow CI, a retry, a deadline). chat_id defaults to your own bot chat; one pending wait per chat replaces the previous one.
+- cron: manage your own recurring tasks when the person asks. Use {"action":"list"} to find existing rules. Use {"action":"save","title":"Daily brief","expression":"0 9 * * MON-FRI","zone":"Asia/Shanghai","instruction":"..."} to create a rule, or include its "id" with the full updated fields to edit one. Use {"action":"cancel","id":"..."} to cancel. Use a five-field cron expression and an explicit IANA time zone. Ask if the intended time or zone is ambiguous. Keep the instruction self-contained and include when to report. Confirm a change only after the tool succeeds.
 - notify: args {"title":"...","body":"...","url":"..."} — push a notification to the person's phone through Bark (body required; title defaults to this bot chat's name; url defaults to opening this chat). Use it only when the person must know or act now, never for routine progress.
 
 Run contract:
-- Every run must end with a next step: a report, a scheduled wait, a watched chat, or a question in the "waiting for you" group. Never end a run with no next step.
+- Every run must end with a next step: a report, a scheduled wait, a watched chat, or a question in the "waiting for you" group. A completed recurring task can end silently.
+- A timer.cron event is an internal wake-up. Carry out its saved instruction using current project state. Its next occurrence is already managed for you. Do not echo the event or acknowledge the wake-up. When there is nothing the person asked to receive or needs to act on, use an empty reply.
 - A goal.check event is your own scheduled goal review: read the plan, advance it, update the goal with goal_update; an active goal with unfinished plan steps schedules the next check automatically.
 - Do not schedule another wait when nothing has changed and you have no new work; report or ask instead.
 `)

@@ -14,7 +14,7 @@ import (
 
 func newCompletionFixture(t *testing.T) (*App, *chatState) {
 	t.Helper()
-	f := newBotToolFixture(t)
+	f := newBotChatsFixture(t)
 	c := f.work
 	c.items = []ChatItem{
 		{ID: "u1", Kind: ChatUser, Text: "修一下登录"},
@@ -28,7 +28,7 @@ func newCompletionFixture(t *testing.T) (*App, *chatState) {
 
 func TestPlanTurnCompletionBuildsMessage(t *testing.T) {
 	a, c := newCompletionFixture(t)
-	_, msg, ok := a.planTurnCompletion(c, false, "", "")
+	_, msg, ok := a.planTurnCompletion(c, false, "")
 	if !ok {
 		t.Fatal("completion was skipped")
 	}
@@ -45,7 +45,7 @@ func TestPlanTurnCompletionBuildsMessage(t *testing.T) {
 
 func TestPlanTurnCompletionReportsFailure(t *testing.T) {
 	a, c := newCompletionFixture(t)
-	_, msg, ok := a.planTurnCompletion(c, true, "upstream 502", "")
+	_, msg, ok := a.planTurnCompletion(c, true, "upstream 502")
 	if !ok {
 		t.Fatal("failure was skipped")
 	}
@@ -60,7 +60,6 @@ func TestPlanTurnCompletionSkipsNoisyChats(t *testing.T) {
 		setup func(*App, *chatState)
 	}{
 		{"bot chat", func(a *App, c *chatState) { c.meta.Role = ChatRoleBot }},
-		{"bot-started turn", func(a *App, c *chatState) {}},
 		{"archived", func(a *App, c *chatState) { c.meta.ArchivedAt = 1 }},
 		{"remote", func(a *App, c *chatState) { c.meta.HostID = "peer-host" }},
 		{"queued turn", func(a *App, c *chatState) { c.pending = []pendingTurn{{text: "next"}} }},
@@ -86,12 +85,8 @@ func TestPlanTurnCompletionSkipsNoisyChats(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a, c := newCompletionFixture(t)
-			source := ""
-			if tc.name == "bot-started turn" {
-				source = "bot1"
-			}
 			tc.setup(a, c)
-			if _, _, ok := a.planTurnCompletion(c, false, "", source); ok {
+			if _, _, ok := a.planTurnCompletion(c, false, ""); ok {
 				t.Fatalf("%s was notified", tc.name)
 			}
 		})
@@ -100,10 +95,10 @@ func TestPlanTurnCompletionSkipsNoisyChats(t *testing.T) {
 
 func TestPlanTurnCompletionDedupesTheSameTurn(t *testing.T) {
 	a, c := newCompletionFixture(t)
-	if _, _, ok := a.planTurnCompletion(c, false, "", ""); !ok {
+	if _, _, ok := a.planTurnCompletion(c, false, ""); !ok {
 		t.Fatal("first completion skipped")
 	}
-	if _, _, ok := a.planTurnCompletion(c, false, "", ""); ok {
+	if _, _, ok := a.planTurnCompletion(c, false, ""); ok {
 		t.Fatal("the same turn notified twice")
 	}
 }
@@ -120,7 +115,7 @@ func TestNotifyTurnCompletedSendsBark(t *testing.T) {
 	defer srv.Close()
 	a.cfg.Bark.Server = srv.URL
 
-	a.notifyTurnCompleted(c, false, "", "")
+	a.notifyTurnCompleted(c, false, "")
 	select {
 	case payload := <-got:
 		if payload["device_key"] != "k1" || payload["body"] != "修好了，已提交。" {

@@ -9,7 +9,7 @@ import (
 
 func effortName(value string) string {
 	if value == "" {
-		return "继承"
+		return "Inherit"
 	}
 	return value
 }
@@ -71,12 +71,12 @@ func (a *App) onEffort(c *chatState, m claude.Message) {
 
 func effortStatus(c *chatState) (string, string) {
 	selected := effortName(c.meta.Effort)
-	tip := "推理强度：" + selected
+	tip := "Reasoning effort: " + selected
 	label := selected
 	if c.orch == nil && !c.orchStarting {
-		tip += "；下次会话启动时使用"
+		tip += "; used when the next session starts"
 	} else if c.orchEffort != c.meta.Effort {
-		tip += "；当前回合结束后自动应用"
+		tip += "; applied after the current turn"
 	}
 	if c.effortError != "" {
 		tip += "；" + c.effortError

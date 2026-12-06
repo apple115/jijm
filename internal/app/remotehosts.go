@@ -3,8 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
+	"sync"
 	"time"
 
+	"jijm/internal/localstore"
 	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 )
@@ -34,42 +38,270 @@ func (r *remoteHostRegistry) touch(hostID string, atMS int64) error {
 }
 
 // remoteHostManager is the App's thin lifecycle facade over the shared
-// paired-host manager. The worker, registry and sync state live in
-// internal/mobilehost.
+// paired-host manager and the live chat links.
 type remoteHostManager struct {
 	*mobilehost.PairedHostManager
-	registry *remoteHostRegistry
+	registry  *remoteHostRegistry
+	cfg       remoteHostManagerConfig
+	cacheOnly bool
+
+	tunnelMu sync.Mutex
+	tunnels  map[string]remote.Transport
 }
 
-func newRemoteHostManager(reg *remoteHostRegistry, svc *localDocsService, cfg remoteHostManagerConfig) *remoteHostManager {
+func newRemoteHostManager(reg *remoteHostRegistry, svc *localstore.Service, cfg remoteHostManagerConfig) *remoteHostManager {
 	if reg == nil {
 		reg = newRemoteHostRegistry("")
 	}
-	return &remoteHostManager{
-		PairedHostManager: mobilehost.NewPairedHostManager(reg.inner, svc, cfg),
-		registry:          reg,
+	m := &remoteHostManager{registry: reg, cfg: cfg}
+	if svc != nil {
+		m.PairedHostManager = mobilehost.NewPairedHostManager(reg.inner, svc, cfg)
+		return m
+	}
+	m.cacheOnly = true
+	m.tunnels = make(map[string]remote.Transport)
+	if m.cfg.Dial == nil {
+		m.cfg.Dial = remote.Dial
+	}
+	if m.cfg.InitialBackoff <= 0 {
+		m.cfg.InitialBackoff = time.Second
+	}
+	if m.cfg.MaxBackoff <= 0 {
+		m.cfg.MaxBackoff = 30 * time.Second
+	}
+	if m.cfg.ReconcileEvery <= 0 {
+		m.cfg.ReconcileEvery = 30 * time.Second
+	}
+	if m.cfg.TriggerDelay <= 0 {
+		m.cfg.TriggerDelay = 250 * time.Millisecond
+	}
+	if m.cfg.DialTimeout <= 0 {
+		m.cfg.DialTimeout = 5 * time.Second
+	}
+	if m.cfg.Now == nil {
+		m.cfg.Now = time.Now
+	}
+	if m.cfg.Notice == nil {
+		m.cfg.Notice = func(string, bool) {}
+	}
+	return m
+}
+
+func (m *remoteHostManager) Config() remoteHostManagerConfig {
+	if m.PairedHostManager != nil {
+		return m.PairedHostManager.Config()
+	}
+	return m.cfg
+}
+
+func (m *remoteHostManager) start(ctx context.Context) error {
+	if m.PairedHostManager != nil {
+		return m.Start(ctx)
+	}
+	if err := m.registry.load(); err != nil {
+		m.cfg.Notice("远端 host 列表损坏，已跳过："+err.Error(), true)
+		return err
+	}
+	return nil
+}
+
+func (m *remoteHostManager) stop() {
+	if m.PairedHostManager != nil {
+		m.Stop()
+		return
+	}
+	m.tunnelMu.Lock()
+	for id, transport := range m.tunnels {
+		_ = transport.Close()
+		delete(m.tunnels, id)
+	}
+	m.tunnelMu.Unlock()
+}
+
+func (m *remoteHostManager) states() []RemoteHostState {
+	if m.PairedHostManager != nil {
+		return m.States()
+	}
+	records := m.registry.list()
+	states := make([]RemoteHostState, 0, len(records))
+	for _, rec := range records {
+		state := RemoteHostState{
+			HostID: rec.HostID, Name: rec.Name, Kind: rec.Kind,
+			Addrs: append([]string(nil), rec.Addrs...), WorkspaceID: rec.WorkspaceID,
+			Local: rec.Local, Socket: rec.Socket,
+		}
+		if rec.PairedAtMS > 0 {
+			state.PairedAt = time.UnixMilli(rec.PairedAtMS)
+		}
+		if rec.LastSeenMS > 0 {
+			state.LastSeen = time.UnixMilli(rec.LastSeenMS)
+		}
+		states = append(states, state)
+	}
+	sort.Slice(states, func(i, j int) bool {
+		if states[i].Name != states[j].Name {
+			return states[i].Name < states[j].Name
+		}
+		return states[i].HostID < states[j].HostID
+	})
+	return states
+}
+
+func (m *remoteHostManager) stateFor(hostID string) RemoteHostState {
+	for _, state := range m.states() {
+		if state.HostID == hostID {
+			return state
+		}
+	}
+	return RemoteHostState{HostID: hostID}
+}
+
+func (m *remoteHostManager) addHost(uri string) (remoteHostRecord, error) {
+	if m.PairedHostManager != nil {
+		return m.AddHost(uri)
+	}
+	rec, err := mobilehost.HostRecordFromURI(uri, time.Now())
+	if err != nil {
+		return remoteHostRecord{}, err
+	}
+	if current, ok := m.registry.get(rec.HostID); ok && current.Local {
+		return remoteHostRecord{}, errors.New("本机 host 已通过本地连接接入")
+	}
+	if err := m.registry.upsert(rec); err != nil {
+		return rec, err
+	}
+	return rec, nil
+}
+
+func (m *remoteHostManager) addLocalHost(rec remoteHostRecord) error {
+	if m.PairedHostManager != nil {
+		return m.AddLocalHost(rec)
+	}
+	return m.registry.upsert(rec)
+}
+
+func (m *remoteHostManager) removeHost(hostID string) error {
+	if m.PairedHostManager != nil {
+		return m.RemoveHost(hostID)
+	}
+	if current, ok := m.registry.get(hostID); ok && current.Local {
+		return errors.New("本机 host 由桌面应用自动连接")
+	}
+	return m.registry.remove(hostID)
+}
+
+func (m *remoteHostManager) syncNow(hostID string) error {
+	if m.PairedHostManager != nil {
+		return m.SyncNow(hostID)
+	}
+	if _, ok := m.registry.get(hostID); !ok {
+		return fmt.Errorf("app: unknown remote host %q", hostID)
+	}
+	return nil
+}
+
+func (m *remoteHostManager) hostTransport(ctx context.Context, hostID string) (remote.Transport, bool, error) {
+	if m.PairedHostManager != nil {
+		return m.HostTransport(ctx, hostID)
+	}
+	rec, ok := m.registry.get(hostID)
+	if !ok {
+		return nil, false, nil
+	}
+	return m.tunnelTransport(rec), true, nil
+}
+
+func (m *remoteHostManager) openTunnel(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
+	if m.PairedHostManager != nil {
+		return m.OpenTunnel(ctx, hostID, host, port)
+	}
+	rec, ok := m.registry.get(hostID)
+	if !ok {
+		return nil, fmt.Errorf("app: unknown remote host %q", hostID)
+	}
+	cfg, err := remoteDialConfig(rec, m.cfg.DialTimeout)
+	if err != nil {
+		return nil, err
+	}
+	transport := m.tunnelTransport(rec)
+	if opener, ok := transport.(remote.TunnelOpener); ok {
+		stream, err := opener.OpenTunnel(ctx, cfg, host, port)
+		if !errors.Is(err, remote.ErrTunnelNeedsDirect) {
+			return stream, err
+		}
+	}
+	direct := m.directTunnelTransport(rec.HostID)
+	opener, ok := direct.(remote.TunnelOpener)
+	if !ok {
+		return nil, fmt.Errorf("app: host %q does not support tunnels", hostID)
+	}
+	return opener.OpenTunnel(ctx, cfg, host, port)
+}
+
+func (m *remoteHostManager) tunnelTransport(rec remoteHostRecord) remote.Transport {
+	m.tunnelMu.Lock()
+	defer m.tunnelMu.Unlock()
+	if m.tunnels == nil {
+		m.tunnels = make(map[string]remote.Transport)
+	}
+	if transport := m.tunnels[rec.HostID]; transport != nil {
+		return transport
+	}
+	var transport remote.Transport
+	switch {
+	case rec.Local:
+		transport = remote.NewLocalTransport(rec.Socket)
+	case rec.RelayURL != "" && rec.Room != "":
+		if relay, ok := remoteRelayConfig(rec, m.cfg.DialTimeout); ok {
+			transport = remote.NewRelayTransport(relay, remote.Dial)
+		}
+	}
+	if transport == nil {
+		transport = remote.NewDirectTransport()
+	}
+	m.tunnels[rec.HostID] = transport
+	return transport
+}
+
+func (m *remoteHostManager) directTunnelTransport(hostID string) remote.Transport {
+	m.tunnelMu.Lock()
+	defer m.tunnelMu.Unlock()
+	if m.tunnels == nil {
+		m.tunnels = make(map[string]remote.Transport)
+	}
+	key := "tunnel:" + hostID
+	if transport := m.tunnels[key]; transport != nil {
+		return transport
+	}
+	transport := remote.NewDirectTransport()
+	m.tunnels[key] = transport
+	return transport
+}
+
+func (m *remoteHostManager) transportFor(hostID string) remote.Transport {
+	if m.PairedHostManager != nil {
+		return m.TransportFor(hostID)
+	}
+	return nil
+}
+
+func (m *remoteHostManager) documentChanged(docID string) {
+	if m.PairedHostManager != nil {
+		m.DocumentChanged(docID)
 	}
 }
 
-func (m *remoteHostManager) start(ctx context.Context) error              { return m.Start(ctx) }
-func (m *remoteHostManager) stop()                                        { m.Stop() }
-func (m *remoteHostManager) states() []RemoteHostState                    { return m.States() }
-func (m *remoteHostManager) stateFor(hostID string) RemoteHostState       { return m.StateFor(hostID) }
-func (m *remoteHostManager) addHost(uri string) (remoteHostRecord, error) { return m.AddHost(uri) }
-func (m *remoteHostManager) removeHost(hostID string) error               { return m.RemoveHost(hostID) }
-func (m *remoteHostManager) syncNow(hostID string) error                  { return m.SyncNow(hostID) }
-func (m *remoteHostManager) hostTransport(ctx context.Context, hostID string) (remote.Transport, bool, error) {
-	return m.HostTransport(ctx, hostID)
+func (m *remoteHostManager) beginApply() {
+	if m.PairedHostManager != nil {
+		m.BeginApply()
+	}
 }
-func (m *remoteHostManager) openTunnel(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
-	return m.OpenTunnel(ctx, hostID, host, port)
+
+func (m *remoteHostManager) endApply() {
+	if m.PairedHostManager != nil {
+		m.EndApply()
+	}
 }
-func (m *remoteHostManager) transportFor(hostID string) remote.Transport {
-	return m.TransportFor(hostID)
-}
-func (m *remoteHostManager) documentChanged(docID string) { m.DocumentChanged(docID) }
-func (m *remoteHostManager) beginApply()                  { m.BeginApply() }
-func (m *remoteHostManager) endApply()                    { m.EndApply() }
 
 func remoteClientConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
 	return mobilehost.ClientConfig(record, dialTimeout)
@@ -171,12 +403,16 @@ func (a *App) startRemoteHosts() {
 		return
 	}
 	reg := newRemoteHostRegistry(remoteHostsPath())
+	var svc *localDocsService
+	if !a.guiClient {
+		svc = a.localStore()
+	}
 	if a.guiClient && a.localHostEndpoint != nil {
 		if err := reg.upsert(localHostRecord(*a.localHostEndpoint, a.localDocs.DeviceID())); err != nil {
 			a.notify("登记本机 host 失败："+err.Error(), true)
 		}
 	}
-	mgr := newRemoteHostManager(reg, a.localDocs, remoteHostManagerConfig{
+	mgr := newRemoteHostManager(reg, svc, remoteHostManagerConfig{
 		Notice: func(text string, isErr bool) {
 			a.submit(func() { a.notify(text, isErr) })
 		},
@@ -200,7 +436,7 @@ func (a *App) startRemoteHosts() {
 	a.remoteHosts = mgr
 	a.installRemoteHostsDocHook()
 	if a.guiClient && a.localHostEndpoint == nil && a.runCtx != nil {
-		go a.watchLocalHost(a.runCtx, a.localDocs, mgr)
+		go a.watchLocalHost(a.runCtx, mgr)
 	}
 	// A restored active chat bound to a paired host opens its live link
 	// now, without waiting for the person to switch away and back.
@@ -216,13 +452,17 @@ func (a *App) stopRemoteHosts() {
 	a.remoteHosts = nil
 }
 
-// installRemoteHostsDocHook chains the manager after the executor's scan
-// hook. The document service holds one callback and both consumers need every
-// write: the executor to run local chats, the manager to push local changes
-// to remote hosts.
+// installRemoteHostsDocHook chains the manager after the app's projection
+// refresh. The document service holds one callback and both consumers need
+// every write: the app to refresh open views, the manager to push local
+// changes to remote hosts.
 func (a *App) installRemoteHostsDocHook() {
 	svc, mgr := a.localDocs, a.remoteHosts
 	if svc == nil || mgr == nil {
+		return
+	}
+	if a.guiClient {
+		svc.SetDocumentChangeHook(a.onLocalDocumentChanged)
 		return
 	}
 	svc.SetDocumentChangeHook(func(docID string) {

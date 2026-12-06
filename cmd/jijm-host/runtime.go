@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,17 +14,22 @@ import (
 
 	"jijm/internal/bark"
 	"jijm/internal/core"
+	"jijm/internal/diag"
 	githubpkg "jijm/internal/github"
 	"jijm/internal/hc"
 	"jijm/internal/host"
 	"jijm/internal/localstore"
+	"jijm/internal/localsync"
 	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 	"jijm/internal/schedule"
 	"jijm/internal/workflow"
 )
 
-const hostReconcileEvery = 30 * time.Second
+const (
+	hostReconcileEvery = 30 * time.Second
+	hostMetricsEvery   = 30 * time.Second
+)
 
 type runtimeSettings struct {
 	HCPath          string                  `json:"hc_path"`
@@ -46,7 +50,11 @@ type hostRuntime struct {
 	ctx               context.Context
 	cancel            context.CancelFunc
 	loop              *core.Loop
-	logger            *log.Logger
+	logs              *diag.Logger
+	counters          *diag.Registry
+	metricsPath       string
+	startedAt         time.Time
+	metricsWG         sync.WaitGroup
 	docs              *localstore.Service
 	client            *hc.Client
 	mobile            *mobilehost.Host
@@ -73,9 +81,14 @@ type hostRuntime struct {
 func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, mobilehost.State, error) {
 	ctx, cancel := context.WithCancel(parent)
 	r := &hostRuntime{
-		ctx: ctx, cancel: cancel, loop: core.NewLoop(128), logger: log.New(stderr, "jijm-host: ", 0),
+		ctx: ctx, cancel: cancel, loop: core.NewLoop(128),
+		logs:      diag.NewLogger(stderr),
+		counters:  diag.NewRegistry(),
+		startedAt: time.Now(),
 	}
 	r.cwd, _ = os.Getwd()
+	r.metricsPath = diag.MetricsPath(core.SettingsPath())
+	r.logInfo("host starting", map[string]any{"settings": core.SettingsPath(), "docs": core.LocalDocsDir()})
 	r.settings = r.readSettings()
 	docs, err := localstore.OpenService(core.LocalDocsDir())
 	if err != nil {
@@ -110,6 +123,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 			return r.botTools.Handle(ctx, botChatID, op, args)
 		},
 		ChatTurnEnded: func(meta core.Chat, turnID, state, sourceBotID string) {
+			r.counters.Inc(diag.CounterBotEvents)
 			r.bot.ChatTurnEnded(meta, turnID, state, sourceBotID)
 		},
 		TurnCompleted:    r.turnCompleted,
@@ -121,7 +135,15 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 	})
 	r.BotReadBackend = &mobilehost.BotReadBackend{Project: r.project, Chats: r.boardChats, Runs: r.boardRuns}
 	r.bot = mobilehost.NewBotRuntime(mobilehost.BotRuntimeConfig{
-		Docs: docs, Context: ctx, Post: r.post, Turn: r.ChatRuntime.RunBotTurn, Notice: r.notice,
+		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice,
+		Turn: func(ctx context.Context, snap core.BotRunSnapshot, text string) (core.BotTurnResult, error) {
+			r.counters.Inc(diag.CounterBotRuns)
+			result, err := r.ChatRuntime.RunBotTurn(ctx, snap, text)
+			if err != nil {
+				r.counters.Inc(diag.CounterBotRunErrors)
+			}
+			return result, err
+		},
 	})
 	r.botTools = mobilehost.NewBotTools(docs, mobilehost.BotToolConfig{
 		Runs:            r.runsSnapshot,
@@ -132,9 +154,16 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		WorkChatState:   r.botWorkChatState,
 		WorkChatCreated: r.mainGroupWorkChat,
 		Stopping:        func() bool { return r.ctx.Err() != nil },
-		UpsertTimer:     r.bot.UpsertTimer,
-		CancelTimer:     r.bot.CancelTimer,
-		Notify:          r.botNotify,
+		UpsertTimer: func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error {
+			r.counters.Inc(diag.CounterBotTimerSets)
+			return r.bot.UpsertTimer(projectID, botID, chatID, timerID, eventType, at, payload)
+		},
+		CancelTimer: func(projectID, botID, timerID string) error {
+			r.counters.Inc(diag.CounterBotTimerCancels)
+			return r.bot.CancelTimer(projectID, botID, timerID)
+		},
+		CronTimers: r.bot.CronTimers,
+		Notify:     r.botNotify,
 	})
 	// The main group is opened before the mobile and GUI servers so a phone
 	// that connects during launch already sees the durable feed.
@@ -158,7 +187,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 	docs.SetDocumentChangeHook(r.documentChanged)
 	docs.SetChatPrunedHook(func(chatID string) { r.documentChanged("chat-" + chatID) })
 	docs.SetBlobStoredHook(func(blobID string) { r.post(func() { r.BlobStored(blobID) }) })
-	docs.SetBlobPruneLogf(r.logger.Printf)
+	docs.SetBlobPruneLogf(func(format string, args ...any) { r.logInfo(fmt.Sprintf(format, args...), nil) })
 	docs.SweepOrphanBlobsAsync(localstore.BlobOrphanGrace, func(err error) { r.notice("清理未引用图片失败："+err.Error(), true) })
 
 	r.mobile.LoadConfig()
@@ -179,6 +208,12 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 			r.notice("本机 GUI socket 启动失败："+err.Error(), true)
 		}
 	}
+	r.writeMetrics()
+	r.metricsWG.Add(1)
+	go func() {
+		defer r.metricsWG.Done()
+		r.metricsLoop()
+	}()
 	go r.loop.Run()
 	return r, state, nil
 }
@@ -221,7 +256,15 @@ func (r *hostRuntime) botNotify(ctx context.Context, title, body, url string) er
 	})
 }
 
-func (r *hostRuntime) turnCompleted(meta core.Chat, _ string, state, lastText string, idle bool) {
+func (r *hostRuntime) turnCompleted(meta core.Chat, turnID string, state, lastText string, idle bool) {
+	if state == "error" {
+		r.counters.Inc(diag.CounterTurnsError)
+	} else {
+		r.counters.Inc(diag.CounterTurnsDone)
+	}
+	r.logInfo("turn completed", map[string]any{
+		"chat_id": meta.ID, "turn_id": turnID, "state": state, "idle": idle,
+	})
 	if !idle {
 		return
 	}
@@ -275,11 +318,130 @@ func barkLine(s string) string {
 }
 
 func (r *hostRuntime) notice(text string, isError bool) {
-	if isError {
-		r.logger.Print("error: " + text)
+	if r == nil || r.logs == nil {
 		return
 	}
-	r.logger.Print(text)
+	if isError {
+		_ = r.logs.Error(text, nil)
+		return
+	}
+	_ = r.logs.Info(text, nil)
+}
+
+func (r *hostRuntime) logInfo(msg string, fields map[string]any) {
+	if r == nil || r.logs == nil {
+		return
+	}
+	_ = r.logs.Info(msg, fields)
+}
+
+func (r *hostRuntime) logError(msg string, fields map[string]any) {
+	if r == nil || r.logs == nil {
+		return
+	}
+	_ = r.logs.Error(msg, fields)
+}
+
+func (r *hostRuntime) metricsLoop() {
+	ticker := time.NewTicker(hostMetricsEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-ticker.C:
+			r.writeMetrics()
+		}
+	}
+}
+
+func (r *hostRuntime) metricsSnapshot() diag.Snapshot {
+	gauges := map[string]int64{}
+	if !r.startedAt.IsZero() {
+		gauges["uptime_seconds"] = int64(time.Since(r.startedAt) / time.Second)
+	}
+	if r.docs != nil {
+		chats := r.docs.ChatList()
+		botChats := 0
+		for _, chat := range chats {
+			if core.ChatRoleOf(chat) == core.ChatRoleBot {
+				botChats++
+			}
+		}
+		gauges["chats"] = int64(len(chats))
+		gauges["bot_chats"] = int64(botChats)
+		gauges["projects"] = int64(len(r.docs.ProjectList()))
+	}
+	return diag.NewSnapshot(r.counters.Snapshot(), gauges, time.Now())
+}
+
+func (r *hostRuntime) writeMetrics() {
+	if r == nil || r.metricsPath == "" {
+		return
+	}
+	if err := diag.WriteMetrics(r.metricsPath, r.metricsSnapshot()); err != nil {
+		r.logError("metrics write failed: "+err.Error(), map[string]any{"path": r.metricsPath})
+	}
+}
+
+func (r *hostRuntime) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload) error {
+	err := r.ChatRuntime.Send(chatID, text, itemID, uploads)
+	if err == nil && (strings.TrimSpace(text) != "" || len(uploads) > 0) {
+		r.counters.Inc(diag.CounterTurnsStarted)
+	}
+	return err
+}
+
+func (r *hostRuntime) OpenScheduledChat(projectID, title, message string, bypass bool) error {
+	err := r.ChatRuntime.OpenScheduledChat(projectID, title, message, bypass)
+	if err == nil && strings.TrimSpace(message) != "" {
+		r.counters.Inc(diag.CounterTurnsStarted)
+	}
+	return err
+}
+
+func (r *hostRuntime) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
+	r.counters.Inc(diag.CounterSyncBatches)
+	r.counters.Add(diag.CounterSyncMessages, int64(len(messages)))
+	out, err := r.StoreBackend.Sync(deviceID, messages)
+	if err != nil {
+		r.counters.Inc(diag.CounterSyncErrors)
+		if errors.Is(err, localsync.ErrClockSkew) {
+			r.counters.Inc(diag.CounterSyncClockSkew)
+		}
+	}
+	return out, err
+}
+
+func (r *hostRuntime) BlobCheck(ids []string) ([]string, error) {
+	r.counters.Inc(diag.CounterBlobChecks)
+	missing, err := r.StoreBackend.BlobCheck(ids)
+	if err != nil {
+		r.counters.Inc(diag.CounterBlobErrors)
+	}
+	return missing, err
+}
+
+func (r *hostRuntime) BlobPut(id string, data []byte) error {
+	r.counters.Inc(diag.CounterBlobPuts)
+	err := r.StoreBackend.BlobPut(id, data)
+	if err != nil {
+		r.counters.Inc(diag.CounterBlobErrors)
+		return err
+	}
+	r.counters.Add(diag.CounterBlobPutBytes, int64(len(data)))
+	return nil
+}
+
+func (r *hostRuntime) BlobGet(id string, offset int64, max int) (remote.BlobGetResult, error) {
+	r.counters.Inc(diag.CounterBlobGets)
+	result, err := r.StoreBackend.BlobGet(id, offset, max)
+	if err != nil {
+		r.counters.Inc(diag.CounterBlobErrors)
+		return result, err
+	}
+	r.counters.Add(diag.CounterBlobGetBytes, int64(len(result.Data)))
+	return result, nil
 }
 
 func (r *hostRuntime) post(fn func()) {
@@ -568,7 +730,9 @@ func (r *hostRuntime) migrateLegacy() {
 }
 
 func (r *hostRuntime) stop() {
+	r.logInfo("host stopping", nil)
 	r.cancel()
+	r.metricsWG.Wait()
 	r.ChatRuntime.CancelBotTools()
 	done := make(chan struct{})
 	if r.loop.Enqueue(func() {
@@ -590,6 +754,7 @@ func (r *hostRuntime) stop() {
 	r.client.Close()
 	r.peers.Stop()
 	r.migration.Wait()
+	r.writeMetrics()
 	if err := r.docs.Close(); err != nil {
 		r.notice("关闭本地文档失败："+err.Error(), true)
 	}
@@ -598,6 +763,7 @@ func (r *hostRuntime) stop() {
 	if err := r.mobile.FlushConfig(ctx); err != nil {
 		r.notice("保存移动端设置失败："+err.Error(), true)
 	}
+	r.logInfo("host stopped", nil)
 }
 
 func (r *hostRuntime) Host() host.Host { return r.localHost }

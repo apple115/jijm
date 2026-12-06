@@ -16,8 +16,8 @@ func TestSelectWindowCandidatesOnlyReturnsDisplayableWindows(t *testing.T) {
 	}
 
 	got := selectWindowCandidates(candidates, 8)
-	if len(got) != 3 {
-		t.Fatalf("got %d candidates, want 3: %+v", len(got), got)
+	if len(got) != 2 {
+		t.Fatalf("got %d candidates, want 2: %+v", len(got), got)
 	}
 	if got[0].ID != 7 || got[1].ID != 8 {
 		t.Fatalf("wrong candidates: %+v", got)
@@ -33,5 +33,18 @@ func TestSelectWindowCandidatesHonorsLimit(t *testing.T) {
 	got := selectWindowCandidates(candidates, 2)
 	if len(got) != 2 || got[0].ID != 1 || got[1].ID != 2 {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestWindowsWithPreviewOnlyReturnsRenderableWindows(t *testing.T) {
+	windows := []Window{
+		{ID: 1, Title: "No preview"},
+		{ID: 2, Title: "Empty preview", Preview: []byte{}},
+		{ID: 3, Title: "Visible", Preview: []byte{0x89, 0x50, 0x4e, 0x47}},
+	}
+
+	got := windowsWithPreview(windows)
+	if len(got) != 1 || got[0].ID != 3 {
+		t.Fatalf("got %+v, want only window 3", got)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 type newBotDialogState struct {
@@ -61,7 +63,7 @@ func (a *App) newBotDialogView(c *ui.Context) {
 	ui.Modal(c, &d.open, func() {
 		dialogBody(c, dialogWidthForm, func() {
 			t := c.Theme()
-			dialogHeader(c, iconBot, "新建 Bot", "为当前项目创建一个独立分工与记忆的 Bot", "cancel new bot", a.cancelNewBotDialog)
+			dialogHeader(c, jui.IconBot, "新建 Bot", "为当前项目创建一个独立分工与记忆的 Bot", "cancel new bot", a.cancelNewBotDialog)
 
 			if project, ok := a.projectByID(d.projectID); ok {
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
@@ -99,7 +101,7 @@ func (a *App) newBotDialogView(c *ui.Context) {
 
 			if d.err != "" {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
+					ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
 					ui.Text(c, d.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 						SingleLine().MinWidth(0).Grow(1)
 				})

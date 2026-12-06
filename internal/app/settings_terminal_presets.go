@@ -90,12 +90,12 @@ func (a *App) settingsTerminalPresetsSection(c *ui.Context) {
 		hairline(c, t.Border, false).Margin(4, 0, 4, 0)
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Icon(c, iconTerminal).FontSize(13).TextColor(t.TextMuted)
-			ui.Text(c, "终端快捷启动").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).Grow(1)
+			ui.Text(c, "Launch presets").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).Grow(1)
 			addBtn := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(6).Gap(4).AlignItems(ui.Center).
 				BorderWidth(0.5).BorderColor(t.Border).Label("add terminal preset").
 				Children(func() {
 					ui.Icon(c, iconPlus).FontSize(11).TextColor(t.Text)
-					ui.Text(c, "添加预设").FontSize(textSize(textInterface, -1)).TextColor(t.Text)
+					ui.Text(c, "Add preset").FontSize(textSize(textInterface, -1)).TextColor(t.Text)
 				})
 			if addBtn.Hovered() {
 				addBtn.Background(t.SurfaceHover)
@@ -104,10 +104,10 @@ func (a *App) settingsTerminalPresetsSection(c *ui.Context) {
 				a.openNewTerminalPresetEditor()
 			}
 		})
-		settingsFormHelp(c, "新建项目终端默认只开普通 Shell；在此添加 agy 等 CLI 工具后，本地和远程项目以及 iOS 均可一键启动。")
+		settingsFormHelp(c, "A new project terminal opens a plain shell; add CLI tools such as agy here to launch them from local and remote projects and iOS.")
 
 		if len(presets) == 0 && !ed.open {
-			ui.Text(c, "还没有配置快捷启动预设。").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+			ui.Text(c, "No launch presets yet.").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 		}
 
 		presetKeys := make([]string, len(presets))

@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The workbench shell: one 224 rail and one page. The legacy sidebar and
@@ -13,8 +15,6 @@ const (
 	workbenchRailWidth     float32 = 224
 	workbenchChatListWidth float32 = 288
 	workbenchBotBoardWidth float32 = 330
-	workbenchOuterInset    float32 = 12
-	workbenchSurfaceInset  float32 = 10
 )
 
 const (
@@ -45,7 +45,7 @@ func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
 
 func pickerAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
-	t.Background = raisedSurface(base)
+	t.Background = jui.RaisedSurface(base)
 	return &t
 }
 
@@ -67,10 +67,38 @@ const (
 	pageFiles
 )
 
-// setWorkbenchPage switches the page and runs the side effects its panel
-// expects: Git opens its load, GitHub ensures its load, Files ensures a read,
-// Terminal checks its panel, Chat and Bot settle on a compatible selection.
+// setWorkbenchPage switches the page through the tab model: tool pages open
+// or focus their singleton tab, and Chat returns to the active conversation's
+// tab (or the newest ordinary chat's).
 func (a *App) setWorkbenchPage(p workbenchPage) {
+	a.retractWorkbenchPeek()
+	if p == pageChat {
+		if c := a.active(); c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
+			a.ensureWorkbenchChat()
+		}
+		if c := a.active(); c != nil && ChatRoleOf(c.meta) != ChatRoleBot {
+			if tab, ok := a.activeWorkbenchTab(); ok {
+				tab.kind = workbenchTabChat
+				tab.page = pageChat
+				tab.settings = false
+				a.workbenchTabs[a.workbenchActiveTab] = tab
+			}
+			a.settingsOpen = false
+			a.applyWorkbenchPage(pageChat)
+			a.focusWorkbenchChatTab(c.meta.ID)
+			return
+		}
+		a.applyWorkbenchPage(pageChat)
+		return
+	}
+	a.focusWorkbenchToolTab(p)
+}
+
+// applyWorkbenchPage makes p the page shown and runs the side effects its
+// panel expects: Git opens its load, GitHub ensures its load, Files ensures a
+// read, Terminal checks its panel, Chat and Bot settle on a compatible
+// selection.
+func (a *App) applyWorkbenchPage(p workbenchPage) {
 	if a.workbenchPage == p {
 		return
 	}
@@ -173,14 +201,14 @@ func (a *App) ensureWorkbenchBot() {
 	}
 }
 
-// registerWorkbenchShortcuts maps the five pages and the rail fold. The old
-// inspector chords are not registered in this shell.
+// registerWorkbenchShortcuts maps the tab strip: Cmd+1–9 activate by
+// position and Cmd+W closes the active tab. Cmd+Shift+I folds the rail.
 func (a *App) registerWorkbenchShortcuts(c *ui.Context) {
-	c.OnWindowShortcut(ui.Cmd, ui.Key1, func() { a.setWorkbenchPage(pageChat) })
-	c.OnWindowShortcut(ui.Cmd, ui.Key2, func() { a.setWorkbenchPage(pageBot) })
-	c.OnWindowShortcut(ui.Cmd, ui.Key3, func() { a.setWorkbenchPage(pageGit) })
-	c.OnWindowShortcut(ui.Cmd, ui.Key4, func() { a.setWorkbenchPage(pageTerminal) })
-	c.OnWindowShortcut(ui.Cmd, ui.Key5, func() { a.setWorkbenchPage(pageFiles) })
-	c.OnWindowShortcut(ui.Cmd, ui.Key6, func() { a.setWorkbenchPage(pageGroup) })
+	for i := 1; i <= 9; i++ {
+		n := i
+		key := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}[i-1]
+		c.OnWindowShortcut(ui.Cmd, key, func() { a.activateWorkbenchTabNumber(n) })
+	}
+	c.OnWindowShortcut(ui.Cmd, ui.KeyW, a.closeActiveWorkbenchTab)
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleSidebar)
 }

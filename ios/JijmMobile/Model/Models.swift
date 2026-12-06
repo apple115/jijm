@@ -74,11 +74,6 @@ struct ChatSummary: Identifiable, Hashable {
     /// Whether the bound host is connected now. A row whose host is offline
     /// reads as “waiting for host” instead of a live status.
     var hostOnline: Bool = true
-    /// A chat deleted on another device and kept as a read-only local copy.
-    /// Such a row never carries a live status or needs attention.
-    var deletedRemotely: Bool = false
-    /// The device that wrote the remote delete, when its name is known.
-    var deletedByName: String? = nil
 }
 
 extension ChatSummary {

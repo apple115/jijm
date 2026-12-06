@@ -35,8 +35,9 @@ type screenCastHello struct {
 }
 
 type screenCastCapability struct {
-	Available  bool `json:"available"`
-	CanControl bool `json:"can_control"`
+	Available  bool   `json:"available"`
+	CanControl bool   `json:"can_control"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 type screenCastFrameHeader struct {
@@ -56,9 +57,17 @@ const screenCastWriteTimeout = 350 * time.Millisecond
 
 var tailnetIPv4 = netip.MustParsePrefix("100.64.0.0/10")
 
+const (
+	screenCastRequiresDirectConnection = "direct_connection_required"
+	screenCastRequiresPermission       = "screen_recording_permission_required"
+)
+
 func (c *conn) allowsScreenCast() bool {
 	if c.relayed {
-		return false
+		// The WSS relay has already completed the pairing handshake, so its
+		// authenticated stream may carry screen video just like LAN,
+		// Tailscale, loopback, or a direct private-network connection.
+		return true
 	}
 	ip, err := netip.ParseAddr(c.remoteAddr)
 	if err != nil {
@@ -68,10 +77,31 @@ func (c *conn) allowsScreenCast() bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || tailnetIPv4.Contains(ip)
 }
 
+func screenCastCapabilityFor(c *conn) *screenCastCapability {
+	backend, ok := c.srv.backend.(ScreenCastBackend)
+	if !ok {
+		return nil
+	}
+	capability := &screenCastCapability{}
+	if !c.allowsScreenCast() {
+		capability.Reason = screenCastRequiresDirectConnection
+		return capability
+	}
+	if !backend.ScreenCastAvailable() {
+		capability.Reason = screenCastRequiresPermission
+		return capability
+	}
+	capability.Available = true
+	if control, ok := backend.(screenCastControlBackend); ok {
+		capability.CanControl = control.CanControlScreen()
+	}
+	return capability
+}
+
 func (c *conn) serveScreenCast(params screenCastHello) {
 	backend, ok := c.srv.backend.(ScreenCastBackend)
 	if !c.allowsScreenCast() || !ok || !backend.ScreenCastAvailable() {
-		c.writeScreenCastStatus("投屏需要直连具备录屏权限的 Mac")
+		c.writeScreenCastStatus("当前连接或 Mac 录屏权限不允许投屏")
 		return
 	}
 	if !c.acquireScreenCast() {
@@ -306,10 +336,11 @@ func (c *conn) respondScreenCastWindows(id int64) {
 	}
 	go func() {
 		defer c.castSourceQuery.Store(false)
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		windows, err := backend.ScreenCastWindows(ctx)
 		if err != nil {
+			c.srv.logf("screen cast windows: %v", err)
 			c.respondError(id, "screen_cast", "无法获取 Mac 窗口")
 			return
 		}

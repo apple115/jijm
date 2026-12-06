@@ -89,12 +89,12 @@ func (a *App) screenCastSettings(c *ui.Context) {
 // entry to the pairing modal (spec 8.4).
 func (a *App) settingsMobile(c *ui.Context) {
 	t, f := c.Theme(), &a.settingsForm
-	locked := len(a.mobileHost.Config.Devices) > 0
+	locked := len(a.mobile.Devices) > 0
 	ui.Column(c).FillWidth().Gap(24).Children(func() {
 		ui.Column(c).FillWidth().Gap(16).Label("mobile settings").Children(func() {
 			a.settingsFormRow(c, "mobile access row", "移动端", func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					enabled := a.mobileHost.Config.Enabled
+					enabled := a.mobile.Enabled
 					if ui.Switch(c, &enabled).Label("mobile access").
 						Tooltip("允许手机通过局域网或 Tailscale 连接").Changed() {
 						a.changeHostRole(enabled)
@@ -162,14 +162,14 @@ func (a *App) settingsMobile(c *ui.Context) {
 			settingsGroupHeading(c, "Cloudflare 中转")
 			a.settingsFormRow(c, "relay enabled row", "中转", func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					enabled := a.mobileHost.Config.Relay.Enabled
+					enabled := a.mobile.Relay.Enabled
 					if ui.Switch(c, &enabled).Label("relay enabled").
 						Tooltip("Cloudflare 中转：手机离开局域网和 Tailscale 时仍可连接").Changed() {
 						f.mobileRelayErr = ""
 						if err := a.setMobileRelayEnabled(enabled); err != nil {
 							f.mobileRelayErr = err.Error()
 						}
-						f.mobileRelayURL = a.mobileHost.Config.Relay.URL
+						f.mobileRelayURL = a.mobile.Relay.URL
 					}
 					label, color, glyph := a.mobileRelayStatusText(t)
 					ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
@@ -201,7 +201,7 @@ func (a *App) settingsMobile(c *ui.Context) {
 					iconButton(c, iconCheck, "apply relay url", "应用中转地址", false, a.applyMobileRelayURL)
 				})
 			})
-			if room := a.mobileHost.Config.Relay.Room; room != "" {
+			if room := a.mobile.Relay.Room; room != "" {
 				a.settingsFormRow(c, "relay room row", "房间", func() {
 					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.TextInputBase(c, &room).Label("relay room").ReadOnly(true).
@@ -245,51 +245,34 @@ func (a *App) settingsMobile(c *ui.Context) {
 // enabled but has no live client (the mobile listener is off) reads 未启用,
 // which is what the person can act on.
 func (a *App) mobileRelayStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
-	if !a.mobileHost.Config.Relay.Enabled {
+	if !a.mobile.Relay.Enabled {
 		return "未启用", t.TextMuted, iconDot
 	}
-	if a.guiClient {
-		state := a.localMobile.state
-		if state.RelayConnected {
-			return "已连接", t.Success, iconDot
-		}
-		if state.RelayError != "" {
-			return "连接失败", t.Danger, iconAlert
-		}
-		if state.Listening {
-			return "连接中", t.Warning, iconDot
-		}
-		return "未启用", t.TextMuted, iconDot
-	}
-	if a.mobileHost.Relay == nil {
-		if a.mobileHost.RelayErr != "" {
-			return "连接失败", t.Danger, iconAlert
-		}
-		return "未启用", t.TextMuted, iconDot
-	}
-	if a.mobileHost.Relay.Connected() {
+	state := a.localMobile.state
+	if state.RelayConnected {
 		return "已连接", t.Success, iconDot
 	}
-	if a.mobileHost.Relay.LastError() != "" || a.mobileHost.RelayErr != "" {
+	if state.RelayError != "" {
 		return "连接失败", t.Danger, iconAlert
 	}
-	return "连接中", t.Warning, iconDot
+	if state.Listening {
+		return "连接中", t.Warning, iconDot
+	}
+	return "未启用", t.TextMuted, iconDot
 }
 
 // mobileStatusText is the settings row's one-line state: off, listening on
 // the first LAN address, or how many phones are connected.
 func (a *App) mobileStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
-	if a.guiClient {
-		link := a.remoteChatLinkForHost(a.localExecutionHostID())
-		if link == nil || link.State() != remoteChatOnline {
-			return "本机 host 未连接", t.Warning, iconAlert
-		}
-		if a.localMobile.state.Port == 0 {
-			return "正在读取设置", t.TextMuted, iconDot
-		}
+	link := a.remoteChatLinkForHost(a.localExecutionHostID())
+	if link == nil || link.State() != remoteChatOnline {
+		return "本机 host 未连接", t.Warning, iconAlert
+	}
+	if a.localMobile.state.Port == 0 {
+		return "正在读取设置", t.TextMuted, iconDot
 	}
 	if !a.mobileListening() {
-		if a.mobileHost.Config.Enabled {
+		if a.mobile.Enabled {
 			return "未监听", t.Warning, iconAlert
 		}
 		return "未启用", t.TextMuted, iconDot
@@ -298,10 +281,10 @@ func (a *App) mobileStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
 		return fmt.Sprintf("已连接 %d 台", n), t.Success, iconDot
 	}
 	host := "127.0.0.1"
-	if len(a.mobileHost.HostAddrs) > 1 {
-		host = a.mobileHost.HostAddrs[0]
+	if len(a.mobile.Hosts) > 1 {
+		host = a.mobile.Hosts[0]
 	}
-	return fmt.Sprintf("监听中 · %s:%d", host, a.mobileHost.Config.Port), t.Success, iconDot
+	return fmt.Sprintf("监听中 · %s:%d", host, a.mobile.Port), t.Success, iconDot
 }
 
 // mobilePairingView is the pairing modal: QR, URI with copy, device name,
@@ -358,10 +341,10 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 					})
 				}
 
-				if len(a.mobileHost.Config.Devices) > 0 {
+				if len(a.mobile.Devices) > 0 {
 					dialogRule(c)
 					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						for _, device := range a.mobileHost.Config.Devices {
+						for _, device := range a.mobile.Devices {
 							d := device
 							ui.Row(c).Key("mobile device " + d.ID).FillWidth().Gap(8).
 								AlignItems(ui.Center).Children(func() {
@@ -380,11 +363,11 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 				ui.Text(c, "手机用系统相机扫码。直连需要同一局域网或 Tailscale。").
 					FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).SingleLine().
 					MinWidth(0).Grow(1).Tooltip("配对链接包含密钥，不要发送给他人")
-				if p.resetOpen && len(a.mobileHost.Config.Devices) > 0 {
+				if p.resetOpen && len(a.mobile.Devices) > 0 {
 					ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
 						Background(c.Theme().Surface).BorderWidth(0.5).
 						BorderColor(c.Theme().Border).Children(func() {
-						ui.Text(c, fmt.Sprintf("移除全部 %d 台设备？", len(a.mobileHost.Config.Devices))).
+						ui.Text(c, fmt.Sprintf("移除全部 %d 台设备？", len(a.mobile.Devices))).
 							FontSize(textSize(textInterface, 1)).Bold().FillWidth()
 						destructiveFooter(c, "cancel reset pairing", "重置", "confirm reset pairing",
 							"移除全部配对设备，旧连接立即断开",
@@ -395,7 +378,7 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 						ui.Spacer(c)
 						b := ui.Button(c, "重置配对").FontSize(textSize(textInterface, 0)).Padding(4, 9).Radius(6).
-							Label("reset pairing").Disabled(len(a.mobileHost.Config.Devices) == 0).
+							Label("reset pairing").Disabled(len(a.mobile.Devices) == 0).
 							Tooltip("移除全部配对设备，旧连接立即断开")
 						if b.Clicked() {
 							p.resetOpen = true
@@ -410,21 +393,22 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 func (a *App) settingsChoices(c *ui.Context) {
 	f := &a.settingsForm
 	ui.Column(c).FillWidth().Gap(16).Children(func() {
-		a.settingsFormRow(c, "model", "模型", func() {
+		a.settingsFormRow(c, "model", "Model", func() {
 			label := settingsModelLabel(f.modelChoice)
 			color := c.Theme().Text
 			if f.modelChoice == "default" {
 				color = c.Theme().TextMuted
 			}
-			if ui.Select(c, &label, settingsModelLabels).Label("model").Tooltip("模型").
+			if ui.Select(c, &label, settingsModelLabels).Label("model").Tooltip("Model used for new chats").
 				FontSize(textSize(textInterface, 1)).TextColor(color).
-				BorderWidth(0.5).MinWidth(0).Grow(1).Height(30).Changed() {
+				BorderWidth(0.5).Background(c.Theme().Background).
+				MinWidth(0).Grow(1).Height(30).Changed() {
 				f.modelChoice = settingsModelValue(label)
 				a.onModelChoiceChanged()
 			}
 		})
 		if f.modelChoice == "custom" {
-			a.settingsFormRow(c, "model id row", "模型 id", func() {
+			a.settingsFormRow(c, "model id row", "Model ID", func() {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					in := ui.TextInput(c, &f.modelCustom).Label("model id").
 						FontSize(textSize(textInterface, 1)).BorderWidth(0.5).
@@ -440,7 +424,7 @@ func (a *App) settingsChoices(c *ui.Context) {
 						a.applySettingsModel()
 					}
 					f.modelFocused = in.Focused()
-					iconButton(c, iconCheck, "apply model", "应用模型", a.modelChoiceApplied(),
+					iconButton(c, iconCheck, "apply model", "Apply model", a.modelChoiceApplied(),
 						func() { a.applySettingsModel() })
 				})
 				if f.modelErr != "" {
@@ -448,10 +432,11 @@ func (a *App) settingsChoices(c *ui.Context) {
 				}
 			})
 		}
-		a.settingsFormRow(c, "theme", "外观", func() {
+		a.settingsFormRow(c, "theme", "Theme", func() {
 			label := settingsThemeLabel(f.theme)
-			if ui.Select(c, &label, settingsThemeLabels).Label("theme").Tooltip("外观").
+			if ui.Select(c, &label, settingsThemeLabels).Label("theme").Tooltip("Follow the system or pin light/dark").
 				FontSize(textSize(textInterface, 1)).BorderWidth(0.5).
+				Background(c.Theme().Background).
 				MinWidth(0).Grow(1).Height(30).Changed() {
 				f.theme = settingsThemeValue(label)
 				a.applySettingsTheme()
@@ -461,10 +446,10 @@ func (a *App) settingsChoices(c *ui.Context) {
 }
 
 var (
-	// The default option names what it defers to, so "默认" is not mistaken
+	// The default option names what it defers to, so "Default" is not mistaken
 	// for a jijm-chosen model.
-	settingsModelLabels = []string{"默认（CLI 默认模型）", "Haiku", "Sonnet", "Opus", "自定义"}
-	settingsThemeLabels = []string{"跟随系统", "浅色", "深色"}
+	settingsModelLabels = []string{"Default (CLI default)", "Haiku", "Sonnet", "Opus", "Custom"}
+	settingsThemeLabels = []string{"Follow system", "Light", "Dark"}
 )
 
 func settingsModelLabel(value string) string {
@@ -578,9 +563,9 @@ func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, target, fieldLabe
 	a.settingsFormRow(c, name+" path row", pathName(name)+" 路径", func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip(fieldLabel)
-			placeholder := "自动检测"
+			placeholder := "Auto-detect"
 			if target == pathTargetGitHubRepos {
-				placeholder = "默认 ~/Develop"
+				placeholder = "Default ~/Develop"
 			}
 			color := t.TextMuted
 			if configured {
@@ -596,13 +581,13 @@ func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, target, fieldLabe
 			settingsIconButton(c, iconFolder, "browse "+name, browseTip, false, func() {
 				a.openSettingsFilePicker(target)
 			})
-			settingsIconButton(c, iconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
-			settingsIconButton(c, iconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
+			settingsIconButton(c, iconRefresh, "detect "+name, "Auto-detect "+pathName(name), false, detect)
+			settingsIconButton(c, iconTrash, "reset "+name, "Reset "+pathName(name)+" to auto-detect", !configured, reset)
 		})
 		if restart {
-			settingsFormHelp(c, "修改后需重启 jijm 生效")
+			settingsFormHelp(c, "Applies after jijm restarts")
 		} else if !configured {
-			settingsFormHelp(c, "留空时自动检测")
+			settingsFormHelp(c, "Leave blank to auto-detect")
 		}
 	})
 }
@@ -610,13 +595,13 @@ func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, target, fieldLabe
 // settingsProgramPaths is the 程序位置 page.
 func (a *App) settingsProgramPaths(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(16).Label("program paths").Children(func() {
-		a.settingsPathRow(c, iconServer, "hc", pathTargetHC, "hc path", "选择 hc 可执行文件",
+		a.settingsPathRow(c, iconServer, "hc", pathTargetHC, "hc path", "Choose the hc executable",
 			&a.cfg.HCPath, a.detectHCPath, a.resetHCPath, a.runCtx == nil)
-		a.settingsPathRow(c, iconTerminal, "claude", pathTargetClaude, "claude path", "选择 claude 可执行文件",
+		a.settingsPathRow(c, iconTerminal, "claude", pathTargetClaude, "claude path", "Choose the claude executable",
 			&a.cfg.ClaudePath,
 			func() { a.detectPath(pathTargetClaude) },
 			func() { a.resetPath(pathTargetClaude) }, true)
-		settingsFormHelp(c, "路径会即时保存；claude CLI 的改动在重启 jijm 后生效")
+		settingsFormHelp(c, "Paths save immediately; claude CLI changes apply after jijm restarts")
 		a.settingsTerminalPresetsSection(c)
 	})
 }
@@ -624,15 +609,15 @@ func (a *App) settingsProgramPaths(c *ui.Context) {
 // settingsGitHubPaths is the GitHub page.
 func (a *App) settingsGitHubPaths(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(16).Label("github paths").Children(func() {
-		a.settingsPathRow(c, iconGithub, "gh", pathTargetGitHub, "gh path", "选择 gh 可执行文件",
+		a.settingsPathRow(c, iconGithub, "gh", pathTargetGitHub, "gh path", "Choose the gh executable",
 			&a.cfg.GitHubPath,
 			func() { a.detectPath(pathTargetGitHub) },
 			func() { a.resetPath(pathTargetGitHub) }, false)
-		a.settingsPathRow(c, iconRepo, "repos", pathTargetGitHubRepos, "github repos path", "选择仓库文件夹",
+		a.settingsPathRow(c, iconRepo, "repos", pathTargetGitHubRepos, "github repos path", "Choose the repos folder",
 			&a.cfg.GitHubReposDir,
 			func() { a.detectPath(pathTargetGitHubRepos) },
 			func() { a.resetPath(pathTargetGitHubRepos) }, false)
-		settingsFormHelp(c, "仓库文件夹中的一级子目录会被扫描；默认 ~/Develop")
+		settingsFormHelp(c, "First-level folders in the repos folder are scanned; ~/Develop by default")
 	})
 }
 

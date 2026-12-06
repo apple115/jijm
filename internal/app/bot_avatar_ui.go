@@ -3,6 +3,8 @@ package app
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The avatar's person-facing controls: the picker that replaces a bot's
@@ -53,7 +55,7 @@ func (a *App) resetBotAvatar(projectID, botID string) {
 func botAvatarGlyph(c *ui.Context, size, radius, iconSize float32, src ui.ImageSource, custom bool) {
 	t := c.Theme()
 	if src == nil {
-		ui.Icon(c, iconBot).FontSize(iconSize).TextColor(t.TextMuted)
+		ui.Icon(c, jui.IconBot).FontSize(iconSize).TextColor(t.TextMuted)
 		return
 	}
 	if custom {

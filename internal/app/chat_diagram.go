@@ -12,6 +12,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+
+	jui "jijm/internal/ui"
 )
 
 const (
@@ -301,7 +303,7 @@ func (a *App) diagramElement(c *ui.Context, b *markdown.CodeBlockView, e *diagra
 		head.Children(func() {
 			ui.Text(c, b.Language).FontSize(textSize(textInterface, 0) * 0.85).TextColor(t.TextMuted).Unselectable()
 			ui.Spacer(c)
-			iconButton(c, iconExpand, "expand diagram", "放大图表", false, func() {
+			jui.IconButton(c, jui.IconExpand, "expand diagram", "放大图表", false, func() {
 				a.openDiagramView(b.Code(), b.Language, e.key)
 			})
 			b.CopyButton(c)

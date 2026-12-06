@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The project bot's native surfaces: the board pane on the left of its own
@@ -128,7 +130,7 @@ func botHeaderProjectName(project Project, projectID string) string {
 func (a *App) botHeaderHostLabel(chat *chatState) (label, tip string) {
 	label, tip = a.composerHostLabel(chat)
 	if label == "local" {
-		label = "本机"
+		label = "Local"
 	}
 	return label, tip
 }
@@ -166,7 +168,7 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 			ui.Text(c, name).Label("bot header name " + name).
 				FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 				SingleLine().Tooltip(name)
-			ui.Text(c, status).FontSize(textSize(textInterface, -1.5)).TextColor(statusColor).SingleLine()
+			ui.Text(c, botStatusEnglish(status)).FontSize(textSize(textInterface, -1.5)).TextColor(statusColor).SingleLine()
 		})
 		if subtitle != "" {
 			tip := hostTip
@@ -183,10 +185,10 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 	})
 	ui.Spacer(c)
 	mem := ui.ButtonBase(c).Height(24).Radius(200).Padding(0, 9).Gap(5).
-		Label("open memory").Tooltip("查看项目记忆").Background(t.SurfaceHover).
+		Label("open memory").Tooltip("View project memory").Background(t.SurfaceHover).
 		Children(func() {
 			ui.Icon(c, iconMemory).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "记忆").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, "Memory").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
 		})
 	if mem.Hovered() {
 		mem.Background(t.SurfacePressed)
@@ -194,9 +196,9 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 	if mem.Clicked() {
 		a.openBotMemory(projectID, botID)
 	}
-	iconButton(c, iconRefresh, "restart orchestrator", "重启编排器", false, a.forceRestartOrchestrator)
-	iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
-	iconButton(c, iconPlus, "new bot", "新建 Bot", false, func() { a.createBotInProject(projectID) })
+	iconButton(c, iconRefresh, "restart orchestrator", "Restart orchestrator", false, a.forceRestartOrchestrator)
+	iconButton(c, iconGear, "settings", "Settings", false, a.openSettings)
+	iconButton(c, iconPlus, "new bot", "New Bot", false, func() { a.createBotInProject(projectID) })
 }
 
 // botMemoryHeaderContent is the Memory page's header row: the way back to the
@@ -204,9 +206,9 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 func (a *App) botMemoryHeaderContent(c *ui.Context, chat *chatState, projectName string) {
 	t := c.Theme()
 	back := ui.ButtonBase(c).Padding(3, 8).Radius(6).Gap(5).AlignItems(ui.Center).
-		Label("memory back").Tooltip("返回对话").Children(func() {
+		Label("memory back").Tooltip("Back to conversation").Children(func() {
 		ui.Icon(c, iconArrowLeft).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, "返回").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+		ui.Text(c, "Back").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})
 	if back.Hovered() {
 		back.Background(t.SurfaceHover)
@@ -215,11 +217,11 @@ func (a *App) botMemoryHeaderContent(c *ui.Context, chat *chatState, projectName
 		a.closeBotMemory()
 	}
 	ui.Icon(c, iconMemory).FontSize(13).TextColor(t.TextMuted).Label("memory header icon")
-	ui.Text(c, "记忆").FontSize(textSize(textInterface, 0)).
+	ui.Text(c, "Memory").FontSize(textSize(textInterface, 0)).
 		FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
 	a.botMemoryTabControl(c)
 	ui.Spacer(c)
-	iconButton(c, iconRefresh, "refresh memory", "重新读取记忆", false, func() {
+	jui.IconButton(c, jui.IconRefresh, "refresh memory", "重新读取记忆", false, func() {
 		a.loadBotMemory(a.botSurface.memoryProjectID, a.botSurface.memoryBotID)
 	})
 }
@@ -235,7 +237,7 @@ func botBoardDotColor(t *ui.Theme, groupKey string) ui.Color {
 	case BoardGroupAnomaly:
 		return t.Danger
 	}
-	return inkTertiaryColor(t)
+	return jui.InkTertiaryColor(t)
 }
 
 // botEntryName is the name the sidebar shows for one bot: the stored record's
@@ -361,7 +363,7 @@ func (a *App) sidebarBotEntriesForProject(projectID string) []sidebarBotEntry {
 // faint when the project's host cannot be reached at all.
 func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState) (string, ui.Color) {
 	if a.sidebarBotHostOffline(project) {
-		return "离线", inkTertiaryColor(t)
+		return "离线", jui.InkTertiaryColor(t)
 	}
 	if chat != nil {
 		activity, _ := a.chatActivityFor(chat)
@@ -378,6 +380,24 @@ func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState)
 		}
 	}
 	return "空闲", t.Success
+}
+
+// botStatusEnglish names the bot's state on the redesigned header. The
+// helper's own words stay available for the board and tooltips.
+func botStatusEnglish(status string) string {
+	switch status {
+	case "空闲":
+		return "Idle"
+	case "运行中":
+		return "Running"
+	case "等你":
+		return "Waiting"
+	case "被阻塞":
+		return "Blocked"
+	case "离线":
+		return "Offline"
+	}
+	return status
 }
 
 // sidebarBotHostOffline reports a project whose host cannot answer: an

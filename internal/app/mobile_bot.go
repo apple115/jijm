@@ -14,6 +14,7 @@ import (
 	"jijm/internal/remote"
 )
 
+
 func (a *App) botReads() *mobilehost.BotReadBackend {
 	return &mobilehost.BotReadBackend{
 		Project: a.projectByID,
@@ -30,14 +31,6 @@ func (a *App) botReads() *mobilehost.BotReadBackend {
 		Runs:   func() []BoardRun { return botToolBoardRuns(a.runs) },
 		Memory: a.botMemoryStore,
 	}
-}
-
-func (a *App) BotBoard(projectID string, botID ...string) (remote.BotBoardResult, error) {
-	return a.botReads().BotBoard(projectID, botID...)
-}
-
-func (a *App) BotGoals(projectID string, botID ...string) (remote.BotGoalsResult, error) {
-	return a.botReads().BotGoals(projectID, botID...)
 }
 
 func (a *App) BotMemory(projectID string, botID ...string) (remote.BotMemoryResult, error) {
@@ -405,69 +398,16 @@ func (a *App) RenameBotByID(projectID, botID, name string) (remote.BotRenameResu
 	return remote.BotRenameResult{ChatID: chatID, Name: updated.Name}, nil
 }
 
-// RenameBot implements remote.BotRenamer: it renames the bot behind one bot
-// chat. It is the compatibility wrapper for a client that only knows the chat
-// id: the chat's BotID names the record, and a chat with none falls back to
-// the primary. The name is validated before anything is written.
-func (a *App) RenameBot(chatID, name string) (remote.BotRenameResult, error) {
-	chatID = strings.TrimSpace(chatID)
-	c := a.chatByID(chatID)
-	if c == nil {
-		return remote.BotRenameResult{}, remote.ErrUnknownChat
-	}
-	if ChatRoleOf(c.meta) != ChatRoleBot {
-		return remote.BotRenameResult{}, fmt.Errorf("%w: chat %q is not a bot chat",
-			remote.ErrBotInvalid, chatID)
-	}
-	// Validate before the record lookup: an invalid name must not create a
-	// missing primary record as a side effect.
-	if _, err := validateBotName(name); err != nil {
-		return remote.BotRenameResult{}, err
-	}
-	projectID := strings.TrimSpace(c.meta.ProjectID)
-	project, ok := a.projectByID(projectID)
-	if !ok {
-		return remote.BotRenameResult{}, remote.ErrUnknownProject
-	}
-	botID := normalizeChatRef(c.meta.BotID)
-	if botID == "" {
-		botID = normalizeChatRef(projectID)
-	}
-	if _, ok := botByKeyFold(project, botID); !ok {
-		if botID != normalizeChatRef(projectID) {
-			return remote.BotRenameResult{}, fmt.Errorf("%w: bot %q is not in project %q",
-				remote.ErrBotInvalid, botID, projectID)
-		}
-		// Rare: the bot chat exists, so its project normally has a record.
-		a.ensureProjectBotRecord(project, projectID)
-	}
-	return a.RenameBotByID(projectID, botID, name)
-}
-
-// CreateProjectBot implements remote.BotCreator.
-func (a *App) CreateProjectBot(projectID, name, instructions, model string) (remote.BotCreateResult, error) {
-	bot, chat, err := a.CreateBotWithOptions(projectID, name, instructions, model)
-	if err != nil {
-		return remote.BotCreateResult{}, err
-	}
-	return remote.BotCreateResult{
-		BotID:     bot.Key(),
-		ProjectID: bot.ProjectID,
-		ChatID:    chat.ID,
-		Name:      bot.Name,
-	}, nil
-}
-
 // DeleteBot removes one bot from its project. It is not a hard delete: the
 // bot's own chat and every work chat it created are archived through the
 // explicit delete path, then the record is removed. The bot's goals, memory
 // and runtime files stay on disk, unread by any UI, and the other bots and the
 // person's chats are untouched.
 //
-// The order is deliberate: stop triggering, archive (and persist), remove the
-// record. A failed archive leaves the record; a failed record write restores
-// the archive flags. The primary bot cannot be deleted, because the old chats
-// and work chats all point at its key.
+// The order is deliberate: archive (and persist), then remove the record. A
+// failed archive leaves the record; a failed record write restores the
+// archive flags. The primary bot cannot be deleted, because the old chats and
+// work chats all point at its key.
 func (a *App) DeleteBot(projectID, botID string) ([]string, error) {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -495,10 +435,6 @@ func (a *App) DeleteBot(projectID, botID string) ([]string, error) {
 	if botID == normalizeChatRef(projectID) {
 		return nil, fmt.Errorf("%w: %q", ErrBotPrimaryUndeletable, botID)
 	}
-
-	// No later event may open this bot again or start another run. A run
-	// already in flight is allowed to finish and write its reply.
-	a.bots.drop(botID)
 
 	changed := a.archiveChatsForBot(projectID, botID, time.Now())
 	ids := make([]string, 0, len(changed))
