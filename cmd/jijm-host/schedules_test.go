@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/diag"
 	"jijm/internal/host"
 	"jijm/internal/localstore"
 	"jijm/internal/mobilehost"
@@ -33,7 +33,7 @@ func TestSchedulesDispatchNewProjectChatAndAdvance(t *testing.T) {
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	r := &hostRuntime{ctx: ctx, loop: core.NewLoop(128), logger: log.New(io.Discard, "", 0), docs: docs}
+	r := &hostRuntime{ctx: ctx, loop: core.NewLoop(128), logs: diag.NewLogger(io.Discard), counters: diag.NewRegistry(), docs: docs}
 	path := filepath.Join(root, "schedules.json")
 	r.schedules, err = schedule.Open(path)
 	if err != nil {

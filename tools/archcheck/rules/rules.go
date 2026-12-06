@@ -46,6 +46,7 @@ var PackageLayers = map[string]Layer{
 
 	// L2: Infrastructure / Adapters (OS, subprocesses, transports, external CLIs)
 	"jijm/internal/fsutil":     LayerInfra,
+	"jijm/internal/diag":       LayerInfra,
 	"jijm/internal/hc":         LayerInfra,
 	"jijm/internal/chatengine": LayerInfra,
 	"jijm/internal/claude":     LayerInfra,

@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/diag"
 	"jijm/internal/localstore"
 	"jijm/internal/mobilehost"
 	"jijm/internal/sshlogs"
@@ -34,7 +36,7 @@ const usageText = `jijm-host runs the jijm host without its window.
 Usage:
   jijm-host [run] [--settings PATH] [--mobile PATH]
   jijm-host pair [--name NAME] [--settings PATH] [--mobile PATH]
-  jijm-host status [--settings PATH] [--mobile PATH]
+  jijm-host status [--settings PATH] [--mobile PATH] [--json]
   jijm-host doctor [--settings PATH] [--mobile PATH]
   jijm-host workflow submit [--settings PATH] PLAN.json
   jijm-host workflow status [--settings PATH] ID
@@ -45,7 +47,8 @@ Commands:
   run      run headless until SIGINT/SIGTERM (the default)
   pair     enable mobile access, pair one device, print its jijm:// URI and
            a scannable QR (stderr)
-  status   print enabled, port, listening and the paired devices
+  status   print enabled, port, listening and the paired devices; --json
+           adds the last host-metrics.json snapshot
   doctor   report settings/docs, the docs lock, hc/claude/git/gh/python3,
            the SQLite chat index and the relay switch
   permissions status
@@ -190,21 +193,26 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defer runtime.stop()
 	switch {
 	case state.Listening:
-		fmt.Fprintf(stderr, "jijm-host: listening on UDP %s, %d paired device(s)\n",
-			state.Addr, len(state.Devices))
+		runtime.logInfo(fmt.Sprintf("listening on UDP %s, %d paired device(s)", state.Addr, len(state.Devices)), map[string]any{
+			"addr": state.Addr, "port": state.Port, "devices": len(state.Devices),
+		})
 	case state.Enabled && state.LastError != "":
 		// The saved switch was on but the listener never bound. This host is
 		// not serving phones, so the process fails instead of idling.
-		fmt.Fprintf(stderr, "jijm-host: mobile listener failed: %s\n", state.LastError)
+		runtime.logError("mobile listener failed: "+state.LastError, map[string]any{
+			"port": state.Port, "devices": len(state.Devices),
+		})
 		if os.Getenv("JIJM_MANAGED_DESKTOP") != "1" || runtime.local == nil {
 			return 1
 		}
 	case state.LastError != "":
-		fmt.Fprintf(stderr, "jijm-host: not listening: %s, %d paired device(s)\n",
-			state.LastError, len(state.Devices))
+		runtime.logInfo(fmt.Sprintf("not listening: %s, %d paired device(s)", state.LastError, len(state.Devices)), map[string]any{
+			"port": state.Port, "devices": len(state.Devices),
+		})
 	default:
-		fmt.Fprintf(stderr, "jijm-host: not listening (mobile access disabled), %d paired device(s)\n",
-			len(state.Devices))
+		runtime.logInfo(fmt.Sprintf("not listening (mobile access disabled), %d paired device(s)", len(state.Devices)), map[string]any{
+			"port": state.Port, "devices": len(state.Devices),
+		})
 	}
 
 	<-ctx.Done()
@@ -265,13 +273,46 @@ func pairMobileDevice(name string) (string, error) {
 // binding the port or starting hc.
 func statusCommand(args []string, stdout, stderr io.Writer) int {
 	var common commonFlags
+	asJSON := false
 	fs := newFlagSet("status", stderr, &common)
+	fs.BoolVar(&asJSON, "json", false, "print status as JSON with the last metrics snapshot")
 	if code, ok := parseCommon(fs, args, &common, stderr); !ok {
 		return code
 	}
 
 	h := mobilehost.NewHost(mobilehost.Deps{Path: core.MobilePath})
 	state := h.State()
+	if asJSON {
+		report := statusReport{
+			Enabled:   state.Enabled,
+			Port:      state.Port,
+			Listening: state.Listening,
+			Addr:      state.Addr,
+			LastError: state.LastError,
+			Devices:   make([]statusDevice, 0, len(state.Devices)),
+			Metrics:   diag.EmptySnapshot(),
+		}
+		for _, device := range state.Devices {
+			out := statusDevice{Name: device.Name}
+			if !device.LastSeen.IsZero() {
+				out.LastSeen = device.LastSeen.UTC().Format(time.RFC3339)
+			}
+			report.Devices = append(report.Devices, out)
+		}
+		if path := diag.MetricsPath(core.SettingsPath()); path != "" {
+			if snapshot, err := diag.ReadMetrics(path); err == nil {
+				report.Metrics = snapshot
+			}
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			fmt.Fprintf(stderr, "jijm-host: status: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	fmt.Fprintf(stdout, "enabled: %t\n", state.Enabled)
 	fmt.Fprintf(stdout, "port: %d\n", state.Port)
 	fmt.Fprintf(stdout, "listening: %t\n", state.Listening)
@@ -290,4 +331,19 @@ func statusCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  - %s (last seen: %s)\n", device.Name, lastSeen)
 	}
 	return 0
+}
+
+type statusDevice struct {
+	Name     string `json:"name"`
+	LastSeen string `json:"last_seen,omitempty"`
+}
+
+type statusReport struct {
+	Enabled   bool           `json:"enabled"`
+	Port      int            `json:"port"`
+	Listening bool           `json:"listening"`
+	Addr      string         `json:"addr,omitempty"`
+	LastError string         `json:"last_error,omitempty"`
+	Devices   []statusDevice `json:"devices"`
+	Metrics   diag.Snapshot  `json:"metrics"`
 }
