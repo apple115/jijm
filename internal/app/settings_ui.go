@@ -3,15 +3,12 @@ package app
 import (
 	"fmt"
 	"path/filepath"
-	"runtime"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
 )
 
-// filePickerViewState holds the list state for the settings file chooser.
 type filePickerViewState struct {
 	list ui.ListState
 }
@@ -22,8 +19,6 @@ func (s *filePickerViewState) initList(selected *int) {
 	}
 }
 
-// applyTheme installs the saved light or dark theme. With no choice the
-// frame keeps mygo's system theme.
 func (a *App) applyTheme(c *ui.Context) {
 	setTextSizePreferences(a.cfg.Sizes)
 	dark := c.Theme().Dark
@@ -38,23 +33,14 @@ func (a *App) applyTheme(c *ui.Context) {
 		theme = *jui.DarkAppearance
 	}
 	theme.Font = a.fontFamily(fontInterface)
-	// Body text is the window's baseline: Markdown headings and inherited
-	// text derive from it, while explicit interface tiers resolve on their
-	// own category.
 	theme.FontSize = textSize(textBody, 0)
 	c.SetTheme(&theme)
 	a.applyTerminalFontSizes()
 }
 
-// settingsView keeps the settings drafts and draws the overlays that sit
-// above the content frame. The frame itself is drawn by View in the chat
-// area, so the sidebar stays live while Settings is open.
 func (a *App) settingsView(c *ui.Context) {
 	f := &a.settingsForm
 	a.syncSettingsPickerMirror()
-	// A close the header did not see (Escape or a sidebar shortcut) still
-	// commits the port: the draft is a setting like every other field,
-	// never silently discarded.
 	if f.openLastFrame && !a.settingsOpen && !(a.commitMobilePortDraft() && a.commitMobileRelayURLDraft()) {
 		err := f.mobileErr
 		if err == "" {
@@ -65,232 +51,9 @@ func (a *App) settingsView(c *ui.Context) {
 	f.openLastFrame = a.settingsOpen
 	a.addRemoteHostView(c)
 	a.filePickerView(c)
-	// The settings file chooser is drawn after the frame, so it stays above
-	// the content it belongs to.
 	a.pathPickerInSettings(c)
 }
 
-func (a *App) screenCastSettings(c *ui.Context) {
-	if runtime.GOOS != "darwin" {
-		return
-	}
-	a.settingsFormRow(c, "screen cast permissions", "投屏", func() {
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, "录屏权限").Label("screen cast recording permission").Clicked() {
-				a.requestScreenRecording()
-			}
-			if ui.Button(c, "操控权限").Label("screen cast control permission").Clicked() {
-				a.requestScreenControl()
-			}
-		})
-		settingsFormHelp(c, "只允许通过局域网或 Tailscale 直连投屏")
-	})
-}
-
-// settingsMobile draws the mobile listener switch, status, port and the
-// entry to the pairing modal (spec 8.4).
-func (a *App) settingsMobile(c *ui.Context) {
-	t, f := c.Theme(), &a.settingsForm
-	locked := len(a.mobile.Devices) > 0
-	ui.Column(c).FillWidth().Gap(24).Children(func() {
-		ui.Column(c).FillWidth().Gap(16).Label("mobile settings").Children(func() {
-			a.settingsFormRow(c, "mobile access row", "移动端", func() {
-				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					enabled := a.mobile.Enabled
-					if ui.Switch(c, &enabled).Label("mobile access").
-						Tooltip("允许手机通过局域网或 Tailscale 连接").Changed() {
-						a.changeHostRole(enabled)
-					}
-					label, color, glyph := a.mobileStatusText(t)
-					ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0)
-						ui.Text(c, label).FontSize(textSize(textInterface, 1)).TextColor(color).SingleLine().
-							MinWidth(0).Grow(1).Label("mobile status " + label)
-					})
-					pairTip := "配对设备…"
-					if !a.mobileListening() {
-						pairTip = "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
-					}
-					jui.IconButton(c, jui.IconKey, "pair devices", pairTip, false, a.openMobilePairing)
-				})
-				if f.mobileOffConfirm {
-					title, button, consequence := "关闭本机 host？", "关闭 host", hostRoleOffWarning
-					if a.guiClient {
-						title, button, consequence = "关闭移动端连接？", "关闭连接", "已连接的手机会断开，本机会话继续由 host 执行。"
-					}
-					ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
-						Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
-						ui.Text(c, title).FontSize(textSize(textInterface, 1)).Bold().FillWidth()
-						ui.Text(c, consequence).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
-						destructiveFooter(c, "cancel disable host", button, "confirm disable host",
-							title, "", false, a.cancelHostRoleOff, a.confirmHostRoleOff)
-					})
-				}
-			})
-			a.settingsFormRow(c, "mobile port row", "端口", func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					in := ui.TextInput(c, &f.mobilePort).Label("mobile port").
-						FontSize(textSize(textInterface, 1)).BorderWidth(0.5).
-						MinWidth(0).Grow(1).Height(30)
-					if locked {
-						in.Disabled(true).Tooltip("先移除全部配对设备，再修改端口")
-					}
-					switch {
-					case in.Submitted():
-						a.applyMobilePort()
-					case f.mobilePortFocused && !in.Focused():
-						a.commitMobilePortDraft()
-					}
-					f.mobilePortFocused = in.Focused() && !locked
-					jui.IconButton(c, jui.IconCheck, "apply mobile port", "应用端口", locked, a.applyMobilePort)
-				})
-				if locked {
-					settingsFormHelp(c, "已配对设备时端口锁定；移除全部设备后可修改")
-				}
-				if f.mobileErr != "" {
-					ui.Text(c, f.mobileErr).FontSize(textSize(textInterface, -1)).
-						TextColor(t.Danger).FillWidth()
-				}
-			})
-			if a.guiClient {
-				settingsFormHelp(c, "手机用系统相机扫码。退出桌面后，本机 host 继续提供连接。")
-			} else {
-				a.screenCastSettings(c)
-				settingsFormHelp(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开")
-			}
-		})
-
-		ui.Column(c).FillWidth().Gap(16).Label("relay settings").Children(func() {
-			settingsGroupHeading(c, "Cloudflare 中转")
-			a.settingsFormRow(c, "relay enabled row", "中转", func() {
-				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					enabled := a.mobile.Relay.Enabled
-					if ui.Switch(c, &enabled).Label("relay enabled").
-						Tooltip("Cloudflare 中转：手机离开局域网和 Tailscale 时仍可连接").Changed() {
-						f.mobileRelayErr = ""
-						if err := a.setMobileRelayEnabled(enabled); err != nil {
-							f.mobileRelayErr = err.Error()
-						}
-						f.mobileRelayURL = a.mobile.Relay.URL
-					}
-					label, color, glyph := a.mobileRelayStatusText(t)
-					ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0)
-						status := ui.Text(c, label).FontSize(textSize(textInterface, 1)).TextColor(color).SingleLine().
-							MinWidth(0).Grow(1).Label("relay status " + label)
-						if msg := a.mobileRelayError(); msg != "" {
-							status.Tooltip(msg)
-						}
-					})
-				})
-			})
-			a.settingsFormRow(c, "relay url row", "中转地址", func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					in := ui.TextInput(c, &f.mobileRelayURL).Label("relay url").
-						FontSize(textSize(textInterface, 1)).
-						Placeholder("https://<name>.workers.dev").BorderWidth(0.5).
-						MinWidth(0).Grow(1).Height(30)
-					if in.Changed() {
-						f.mobileRelayErr = ""
-					}
-					switch {
-					case in.Submitted():
-						a.applyMobileRelayURL()
-					case f.mobileRelayFocused && !in.Focused():
-						a.commitMobileRelayURLDraft()
-					}
-					f.mobileRelayFocused = in.Focused()
-					jui.IconButton(c, jui.IconCheck, "apply relay url", "应用中转地址", false, a.applyMobileRelayURL)
-				})
-			})
-			if room := a.mobile.Relay.Room; room != "" {
-				a.settingsFormRow(c, "relay room row", "房间", func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.TextInputBase(c, &room).Label("relay room").ReadOnly(true).
-							FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.TextMuted).
-							BorderWidth(0.5).MinWidth(0).Grow(1).Height(30)
-						jui.IconButton(c, jui.IconClipboard, "copy relay room", "复制房间号", false, func() {
-							c.WriteClipboard(room)
-							c.Toast("已复制房间号")
-						})
-						jui.IconButton(c, jui.IconRefresh, "regenerate relay room", "重新生成房间", false, func() {
-							f.relayResetOpen = true
-						})
-					})
-				})
-				if f.relayResetOpen {
-					ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
-						Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
-						ui.Text(c, "重新生成房间？").FontSize(textSize(textInterface, 1)).Bold().FillWidth()
-						destructiveFooter(c, "cancel regenerate room", "重新生成", "confirm regenerate relay room",
-							"旧配对链接与已配对手机将无法再通过中转连接",
-							"房间与主机密钥都会轮换；直连配对不受影响", false,
-							func() { f.relayResetOpen = false },
-							func() {
-								f.relayResetOpen = false
-								if err := a.regenerateMobileRelayRoom(); err != nil {
-									f.mobileRelayErr = err.Error()
-								}
-							})
-					})
-				}
-			}
-			if f.mobileRelayErr != "" {
-				ui.Text(c, f.mobileRelayErr).FontSize(textSize(textInterface, -1)).
-					TextColor(t.Danger).FillWidth()
-			}
-		})
-	})
-}
-
-// mobileRelayStatusText is the relay row's one-line state. A relay that was
-// enabled but has no live client (the mobile listener is off) reads 未启用,
-// which is what the person can act on.
-func (a *App) mobileRelayStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
-	if !a.mobile.Relay.Enabled {
-		return "未启用", t.TextMuted, jui.IconDot
-	}
-	state := a.localMobile.state
-	if state.RelayConnected {
-		return "已连接", t.Success, jui.IconDot
-	}
-	if state.RelayError != "" {
-		return "连接失败", t.Danger, jui.IconAlert
-	}
-	if state.Listening {
-		return "连接中", t.Warning, jui.IconDot
-	}
-	return "未启用", t.TextMuted, jui.IconDot
-}
-
-// mobileStatusText is the settings row's one-line state: off, listening on
-// the first LAN address, or how many phones are connected.
-func (a *App) mobileStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
-	link := a.remoteChatLinkForHost(a.localExecutionHostID())
-	if link == nil || link.State() != remoteChatOnline {
-		return "本机 host 未连接", t.Warning, jui.IconAlert
-	}
-	if a.localMobile.state.Port == 0 {
-		return "正在读取设置", t.TextMuted, jui.IconDot
-	}
-	if !a.mobileListening() {
-		if a.mobile.Enabled {
-			return "未监听", t.Warning, jui.IconAlert
-		}
-		return "未启用", t.TextMuted, jui.IconDot
-	}
-	if n := a.mobileConnectedCount(); n > 0 {
-		return fmt.Sprintf("已连接 %d 台", n), t.Success, jui.IconDot
-	}
-	host := "127.0.0.1"
-	if len(a.mobile.Hosts) > 1 {
-		host = a.mobile.Hosts[0]
-	}
-	return fmt.Sprintf("监听中 · %s:%d", host, a.mobile.Port), t.Success, jui.IconDot
-}
-
-// mobilePairingView is the pairing modal: QR, URI with copy, device name,
-// paired device list and reset with a second confirmation (spec 8.4).
 func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 	p := &a.mobilePairing
 	jui.ManagementDialog(c, &p.open, "mobile pairing dialog", func(panelWidth, panelHeight float32, panel ui.Element) {
@@ -392,155 +155,6 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 	})
 }
 
-func (a *App) settingsChoices(c *ui.Context) {
-	f := &a.settingsForm
-	ui.Column(c).FillWidth().Gap(16).Children(func() {
-		a.settingsFormRow(c, "model", "模型", func() {
-			label := settingsModelLabel(f.modelChoice)
-			color := c.Theme().Text
-			if f.modelChoice == "default" {
-				color = c.Theme().TextMuted
-			}
-			if ui.Select(c, &label, settingsModelLabels).Label("model").Tooltip("模型").
-				FontSize(textSize(textInterface, 1)).TextColor(color).
-				BorderWidth(0.5).MinWidth(0).Grow(1).Height(30).Changed() {
-				f.modelChoice = settingsModelValue(label)
-				a.onModelChoiceChanged()
-			}
-		})
-		if f.modelChoice == "custom" {
-			a.settingsFormRow(c, "model id row", "模型 id", func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					in := ui.TextInput(c, &f.modelCustom).Label("model id").
-						FontSize(textSize(textInterface, 1)).BorderWidth(0.5).
-						MinWidth(0).Grow(1).Height(30)
-					// Typing only edits the draft. Enter, blur and the check commit it.
-					if in.Changed() {
-						f.modelErr = ""
-					}
-					switch {
-					case in.Submitted():
-						a.applySettingsModel()
-					case f.modelFocused && !in.Focused():
-						a.applySettingsModel()
-					}
-					f.modelFocused = in.Focused()
-					jui.IconButton(c, jui.IconCheck, "apply model", "应用模型", a.modelChoiceApplied(),
-						func() { a.applySettingsModel() })
-				})
-				if f.modelErr != "" {
-					settingsFormHelp(c, f.modelErr)
-				}
-			})
-		}
-		a.settingsFormRow(c, "theme", "外观", func() {
-			label := settingsThemeLabel(f.theme)
-			if ui.Select(c, &label, settingsThemeLabels).Label("theme").Tooltip("外观").
-				FontSize(textSize(textInterface, 1)).BorderWidth(0.5).
-				MinWidth(0).Grow(1).Height(30).Changed() {
-				f.theme = settingsThemeValue(label)
-				a.applySettingsTheme()
-			}
-		})
-	})
-}
-
-var (
-	// The default option names what it defers to, so "默认" is not mistaken
-	// for a jijm-chosen model.
-	settingsModelLabels = []string{"默认（CLI 默认模型）", "Haiku", "Sonnet", "Opus", "自定义"}
-	settingsThemeLabels = []string{"跟随系统", "浅色", "深色"}
-)
-
-func settingsModelLabel(value string) string {
-	switch value {
-	case "default":
-		return settingsModelLabels[0]
-	case "custom":
-		return settingsModelLabels[4]
-	case "haiku":
-		return settingsModelLabels[1]
-	case "sonnet":
-		return settingsModelLabels[2]
-	case "opus":
-		return settingsModelLabels[3]
-	}
-	return value
-}
-
-func settingsModelValue(label string) string {
-	switch label {
-	case settingsModelLabels[0]:
-		return "default"
-	case settingsModelLabels[4]:
-		return "custom"
-	case settingsModelLabels[1]:
-		return "haiku"
-	case settingsModelLabels[2]:
-		return "sonnet"
-	case settingsModelLabels[3]:
-		return "opus"
-	}
-	return label
-}
-
-func settingsThemeLabel(value string) string {
-	switch value {
-	case "system":
-		return settingsThemeLabels[0]
-	case "light":
-		return settingsThemeLabels[1]
-	case "dark":
-		return settingsThemeLabels[2]
-	}
-	return value
-}
-
-func settingsThemeValue(label string) string {
-	switch label {
-	case settingsThemeLabels[0]:
-		return "system"
-	case settingsThemeLabels[1]:
-		return "light"
-	case settingsThemeLabels[2]:
-		return "dark"
-	}
-	return label
-}
-
-// settingsActionInk is the glyph ink of a settings row action. TextMuted
-// alone is too faint for a lone 13px stroke on the dialog surface, so idle
-// icons sit closer to body text and hover reaches it outright.
-func settingsActionInk(t *ui.Theme, hovered bool) ui.Color {
-	if hovered {
-		return t.Text
-	}
-	return t.TextMuted.Mix(t.Text, 0.55)
-}
-
-// settingsIconButton is the settings rows' high-contrast glyph action, so
-// reset and detect stay legible without turning the row into a button bar.
-func settingsIconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).Disabled(disabled)
-	ink := settingsActionInk(t, b.Hovered())
-	b.Children(func() {
-		ui.Icon(c, ic).FontSize(13).TextColor(ink)
-	})
-	if disabled {
-		b.Opacity(0.35)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		fn()
-	}
-	return b
-}
-
-// openSettingsFilePicker opens the one path picker in file mode for a
-// settings target. The old local chooser's state is mirrored so callers
-// that inspect it see the same open, target and directory.
 func (a *App) openSettingsFilePicker(target string) {
 	a.openPathPicker(pathPickerField(target), "")
 	m := &a.settingsForm.picker
@@ -555,78 +169,8 @@ func (a *App) openSettingsFilePicker(target string) {
 	m.scrollTop = true
 }
 
-// Paths remain read-only and copyable, with the program and its actions
-// above the value so long locations have the same room on every row.
-func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, target, fieldLabel, browseTip string, value *string, detect, reset func(), restart bool) {
-	t := c.Theme()
-	configured := strings.TrimSpace(*value) != ""
-	a.settingsFormRow(c, name+" path row", pathName(name)+" 路径", func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip(fieldLabel)
-			placeholder := "自动检测"
-			if target == pathTargetGitHubRepos {
-				placeholder = "默认 ~/Develop"
-			}
-			color := t.TextMuted
-			if configured {
-				color = t.Text
-			}
-			field := ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder(placeholder).
-				FontSize(textSize(textInterface, 1)).Font("monospace").TextColor(color).
-				BorderWidth(0.5).BorderColor(t.Border).Radius(6).Padding(0, 8).
-				MinWidth(0).Grow(1).Height(30)
-			if path := strings.TrimSpace(*value); path != "" {
-				field.Tooltip(path)
-			}
-			settingsIconButton(c, jui.IconFolder, "browse "+name, browseTip, false, func() {
-				a.openSettingsFilePicker(target)
-			})
-			settingsIconButton(c, jui.IconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
-			settingsIconButton(c, jui.IconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
-		})
-		if restart {
-			settingsFormHelp(c, "修改后需重启 jijm 生效")
-		} else if !configured {
-			settingsFormHelp(c, "留空时自动检测")
-		}
-	})
-}
-
-// settingsProgramPaths is the 程序位置 page.
-func (a *App) settingsProgramPaths(c *ui.Context) {
-	ui.Column(c).FillWidth().Gap(16).Label("program paths").Children(func() {
-		a.settingsPathRow(c, jui.IconServer, "hc", pathTargetHC, "hc path", "选择 hc 可执行文件",
-			&a.cfg.HCPath, a.detectHCPath, a.resetHCPath, a.runCtx == nil)
-		a.settingsPathRow(c, jui.IconTerminal, "claude", pathTargetClaude, "claude path", "选择 claude 可执行文件",
-			&a.cfg.ClaudePath,
-			func() { a.detectPath(pathTargetClaude) },
-			func() { a.resetPath(pathTargetClaude) }, true)
-		settingsFormHelp(c, "路径会即时保存；claude CLI 的改动在重启 jijm 后生效")
-		a.settingsTerminalPresetsSection(c)
-	})
-}
-
-// settingsGitHubPaths is the GitHub page.
-func (a *App) settingsGitHubPaths(c *ui.Context) {
-	ui.Column(c).FillWidth().Gap(16).Label("github paths").Children(func() {
-		a.settingsPathRow(c, jui.IconGithub, "gh", pathTargetGitHub, "gh path", "选择 gh 可执行文件",
-			&a.cfg.GitHubPath,
-			func() { a.detectPath(pathTargetGitHub) },
-			func() { a.resetPath(pathTargetGitHub) }, false)
-		a.settingsPathRow(c, jui.IconRepo, "repos", pathTargetGitHubRepos, "github repos path", "选择仓库文件夹",
-			&a.cfg.GitHubReposDir,
-			func() { a.detectPath(pathTargetGitHubRepos) },
-			func() { a.resetPath(pathTargetGitHubRepos) }, false)
-		settingsFormHelp(c, "仓库文件夹中的一级子目录会被扫描；默认 ~/Develop")
-	})
-}
-
-// filePickerView is the local file chooser: directories open, a file is
-// selected with one click, and the check writes it to the target's path.
 func (a *App) filePickerView(c *ui.Context) {
 	p := &a.settingsForm.picker
-	// The shared picker draws every settings browse now; this local chooser
-	// remains the fallback the direct openFilePicker calls and tests drive.
 	if p.linked {
 		return
 	}
@@ -674,8 +218,6 @@ func (a *App) filePickerView(c *ui.Context) {
 					a.filePickerRow(c, row.name, row.dir,
 						!row.up && !row.dir && p.selected == row.path, row.enabled)
 				}).MaxHeight(260).FillWidth()
-				// A click chooses a row; only a file is the check button's
-				// target. Directories are entered by Enter or a double click.
 				if i := p.selectedRow; i >= 0 && i < len(rows) {
 					if row := rows[i]; row.dir {
 						p.selected = ""
@@ -711,8 +253,6 @@ func (a *App) filePickerView(c *ui.Context) {
 	})
 }
 
-// filePickerRow is one entry of the chooser's List. The List chooses the
-// row and reports the submit; the row only shows the entry.
 func (a *App) filePickerRow(c *ui.Context, name string, dir, selected, enabled bool) {
 	t := c.Theme()
 	ic := jui.IconFile
