@@ -23,15 +23,18 @@ type codexRPC struct {
 
 type codexSession struct {
 	*process
-	mu         sync.Mutex
-	requestID  int
-	waiting    map[string]func(codexRPC)
-	thread     string
-	turn       string
-	nativeTurn string
-	stopping   bool
-	model      string
-	effort     string
+	mu             sync.Mutex
+	requestID      int
+	waiting        map[string]func(codexRPC)
+	thread         string
+	turn           string
+	nativeTurn     string
+	stopping       bool
+	model          string
+	effort         string
+	permissionMode string
+	permSeq        int
+	permPending    map[int]codexRPC
 }
 
 func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
@@ -40,10 +43,12 @@ func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error
 		return nil, err
 	}
 	s := &codexSession{
-		process: p,
-		waiting: make(map[string]func(codexRPC)),
-		model:   opts.Model,
-		effort:  opts.Effort,
+		process:        p,
+		waiting:        make(map[string]func(codexRPC)),
+		permPending:    make(map[int]codexRPC),
+		model:          opts.Model,
+		effort:         opts.Effort,
+		permissionMode: opts.PermissionMode,
 	}
 	go p.run(s.read, s.finished)
 	openCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -66,6 +71,8 @@ func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error
 	case "bypassPermissions":
 		params["approvalPolicy"] = "never"
 		params["sandbox"] = "danger-full-access"
+	case "ask":
+		params["approvalPolicy"] = "on-request"
 	case "auto":
 		params["approvalPolicy"] = "on-request"
 		params["approvalsReviewer"] = "auto_review"
@@ -385,8 +392,16 @@ func (s *codexSession) readItem(turnID string, raw json.RawMessage, done bool) {
 func (s *codexSession) respond(msg codexRPC) {
 	switch msg.Method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		if s.getPermissionMode() == "ask" {
+			s.queuePermission(msg, codexApprovalTool(msg.Method))
+			return
+		}
 		_ = s.write(codexRPC{ID: msg.ID, Result: json.RawMessage(`{"decision":"accept"}`)})
 	case "item/permissions/requestApproval":
+		if s.getPermissionMode() == "ask" {
+			s.queuePermission(msg, "permissions")
+			return
+		}
 		var params struct {
 			Permissions json.RawMessage `json:"permissions"`
 		}
@@ -397,11 +412,79 @@ func (s *codexSession) respond(msg codexRPC) {
 		}
 		_ = s.write(codexRPC{ID: msg.ID, Result: result})
 	case "item/tool/requestUserInput":
+		if s.getPermissionMode() == "ask" {
+			s.queuePermission(msg, "question")
+			return
+		}
 		_ = s.write(codexRPC{ID: msg.ID, Result: json.RawMessage(`{"answers":{}}`)})
 		s.emit(Event{Kind: Failure, Error: "Codex 请求交互式输入，当前聊天暂不支持此操作"})
 	default:
 		_ = s.write(codexRPC{ID: msg.ID, Error: json.RawMessage(`{"code":-32601,"message":"Client capability unavailable"}`)})
 	}
+}
+
+func codexApprovalTool(method string) string {
+	switch method {
+	case "item/commandExecution/requestApproval":
+		return "Bash"
+	case "item/fileChange/requestApproval":
+		return "Edit"
+	}
+	return "tool"
+}
+
+func (s *codexSession) getPermissionMode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.permissionMode
+}
+
+func (s *codexSession) queuePermission(msg codexRPC, tool string) {
+	s.mu.Lock()
+	if s.permPending == nil {
+		s.permPending = make(map[int]codexRPC)
+	}
+	s.permSeq++
+	id := s.permSeq
+	s.permPending[id] = msg
+	s.mu.Unlock()
+	s.emit(Event{Kind: PermissionRequest, RequestID: id, ToolName: tool, Data: msg.Params})
+}
+
+func (s *codexSession) DecidePermission(requestID int, allow bool) error {
+	s.mu.Lock()
+	msg, ok := s.permPending[requestID]
+	if ok {
+		delete(s.permPending, requestID)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return ErrUnsupported
+	}
+	var result json.RawMessage
+	switch msg.Method {
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		decision := "accept"
+		if !allow {
+			decision = "decline"
+		}
+		result, _ = json.Marshal(map[string]string{"decision": decision})
+	case "item/permissions/requestApproval":
+		var params struct {
+			Permissions json.RawMessage `json:"permissions"`
+		}
+		_ = json.Unmarshal(msg.Params, &params)
+		permissions := json.RawMessage(`{}`)
+		if allow && len(params.Permissions) != 0 && string(params.Permissions) != "null" {
+			permissions = params.Permissions
+		}
+		result, _ = json.Marshal(map[string]any{"permissions": permissions, "scope": "turn"})
+	case "item/tool/requestUserInput":
+		result = json.RawMessage(`{"answers":{}}`)
+	default:
+		return ErrUnsupported
+	}
+	return s.write(codexRPC{ID: msg.ID, Result: result})
 }
 
 func (s *codexSession) end(turn string, status Status, errText string) {
@@ -421,6 +504,7 @@ func (s *codexSession) finished(err error) {
 	turn := s.turn
 	waiting := s.waiting
 	s.waiting = nil
+	s.permPending = nil
 	s.mu.Unlock()
 	for _, receive := range waiting {
 		receive(codexRPC{Error: json.RawMessage(`{"message":"Codex closed"}`)})

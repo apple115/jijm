@@ -801,6 +801,25 @@ func (s *ClaudeModel) Interrupt(ctx context.Context) error {
 	return nil
 }
 
+func (s *ClaudeModel) RespondControl(requestID string, response any) error {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return errors.New("claude: empty control request id")
+	}
+	frame, err := json.Marshal(map[string]any{
+		"type": "control_response",
+		"response": map[string]any{
+			"subtype":    "success",
+			"request_id": requestID,
+			"response":   response,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return s.writeStreamFrame(frame)
+}
+
 // SessionID returns the Claude CLI session id reported by system/init.
 func (s *ClaudeModel) SessionID() string {
 	s.mu.Lock()

@@ -1,0 +1,321 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+
+	"jijm/internal/claude"
+)
+
+type claudeEngine struct{}
+
+func (claudeEngine) ID() ID { return Claude }
+
+func (claudeEngine) Capabilities() Capabilities {
+	return Capabilities{Images: true}
+}
+
+func (claudeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
+	base := opts.claudeOptions()
+	translator := &claudeTranslator{current: map[string]string{}, control: map[int]claudeControl{}}
+	if opts.BotChat {
+		bot, err := claude.StartBot(ctx, base)
+		if err != nil {
+			return nil, err
+		}
+		turn := newMessageTurn(bot, translator.translate)
+		turn.decide = func(int, bool) error { return ErrUnsupported }
+		return &botTurn{messageTurn: turn, bot: bot}, nil
+	}
+	session, err := claude.Start(ctx, base)
+	if err != nil {
+		return nil, err
+	}
+	translator.model = session
+	turn := newMessageTurn(session, translator.translate)
+	turn.decide = translator.decide
+	return turn, nil
+}
+
+type botTurn struct {
+	*messageTurn
+	bot *claude.BotRunner
+}
+
+func (t *botTurn) BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
+	return t.bot.BotResult(requestID, ok, payload, errText)
+}
+
+type claudeControl struct {
+	requestID string
+	input     json.RawMessage
+}
+
+type claudeTranslator struct {
+	mu      sync.Mutex
+	model   *claude.ClaudeModel
+	current map[string]string
+	control map[int]claudeControl
+	seq     int
+	result  string
+}
+
+func (t *claudeTranslator) decide(requestID int, allow bool) error {
+	t.mu.Lock()
+	request, ok := t.control[requestID]
+	delete(t.control, requestID)
+	t.mu.Unlock()
+	if !ok {
+		return ErrUnsupported
+	}
+	if t.model == nil {
+		return ErrUnsupported
+	}
+	var response map[string]any
+	if allow {
+		input := request.input
+		if len(input) == 0 || string(input) == "null" {
+			input = json.RawMessage(`{}`)
+		}
+		response = map[string]any{"behavior": "allow", "updatedInput": input}
+	} else {
+		response = map[string]any{"behavior": "deny", "message": "User denied this tool call"}
+	}
+	return t.model.RespondControl(request.requestID, response)
+}
+
+func (t *claudeTranslator) translate(message claude.Message) []Event {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch message.Type {
+	case "ready":
+		return []Event{{Kind: Started, SessionID: message.SessionID}}
+	case "commands":
+		return []Event{{Kind: Commands, Commands: portCommands(message.Commands)}}
+	case "models":
+		return []Event{{Kind: Models, Models: portModels(message.Models)}}
+	case "model":
+		return []Event{{Kind: ModelCurrent, Model: message.Model}}
+	case "title":
+		return []Event{{Kind: Title, Text: message.Title}}
+	case "permission_request", "question_request":
+		return []Event{permissionEvent(message)}
+	case "permission_expired":
+		return []Event{{Kind: PermissionExpired, RequestID: message.RequestID}}
+	case "context_snapshot":
+		return []Event{{Kind: Usage, Usage: append(json.RawMessage(nil), message.Event...)}}
+	case "turn_end":
+		event := endedEvent(message)
+		event.Text = t.result
+		t.result = ""
+		return []Event{event}
+	case "bot_request":
+		return []Event{{Kind: BotRequest, RequestID: message.RequestID, Op: message.Op, Args: message.Args}}
+	case "error":
+		return []Event{errorEvent(message)}
+	case "event":
+		return t.event(message.Event)
+	}
+	return nil
+}
+
+type claudeBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
+type claudeFrame struct {
+	Type             string          `json:"type"`
+	UUID             string          `json:"uuid"`
+	IsError          bool            `json:"is_error"`
+	Result           string          `json:"result"`
+	ParentToolUseID  string          `json:"parent_tool_use_id"`
+	IsSidechain      bool            `json:"isSidechain"`
+	IsCompactSummary bool            `json:"isCompactSummary"`
+	ToolUseResult    json.RawMessage `json:"tool_use_result"`
+	Message          *struct {
+		ID      string          `json:"id"`
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+	Event *struct {
+		Type    string `json:"type"`
+		Index   int    `json:"index"`
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+		Delta claudeBlock `json:"delta"`
+	} `json:"event"`
+	RequestID string `json:"request_id"`
+	Request   *struct {
+		Subtype  string          `json:"subtype"`
+		ToolName string          `json:"tool_name"`
+		Input    json.RawMessage `json:"input"`
+	} `json:"request"`
+}
+
+func (t *claudeTranslator) event(raw json.RawMessage) []Event {
+	if len(raw) == 0 {
+		return nil
+	}
+	var frame claudeFrame
+	if json.Unmarshal(raw, &frame) != nil {
+		return nil
+	}
+	subagent := frame.IsSidechain || strings.TrimSpace(frame.ParentToolUseID) != ""
+	switch frame.Type {
+	case "control_request":
+		if frame.Request == nil || frame.Request.Subtype != "can_use_tool" {
+			return nil
+		}
+		t.seq++
+		requestID := t.seq
+		if t.control == nil {
+			t.control = map[int]claudeControl{}
+		}
+		t.control[requestID] = claudeControl{requestID: frame.RequestID, input: frame.Request.Input}
+		tool := strings.TrimSpace(frame.Request.ToolName)
+		if tool == "" {
+			tool = "tool"
+		}
+		return []Event{{
+			Kind:      PermissionRequest,
+			RequestID: requestID,
+			ToolName:  tool,
+			Data:      frame.Request.Input,
+		}}
+	case "stream_event":
+		event := frame.Event
+		if event == nil {
+			return nil
+		}
+		switch event.Type {
+		case "message_start":
+			if t.current == nil {
+				t.current = map[string]string{}
+			}
+			t.current[frame.ParentToolUseID] = event.Message.ID
+		case "message_stop":
+			delete(t.current, frame.ParentToolUseID)
+		case "content_block_delta":
+			messageID := t.current[frame.ParentToolUseID]
+			if messageID == "" || event.Delta.Type != "text_delta" || event.Delta.Text == "" {
+				return nil
+			}
+			return []Event{{
+				Kind:     TextDelta,
+				ReplyID:  fmt.Sprintf("as:%s:%d", messageID, event.Index),
+				Text:     event.Delta.Text,
+				Subagent: subagent,
+			}}
+		}
+	case "assistant", "user":
+		if frame.Message == nil {
+			return nil
+		}
+		if frame.IsCompactSummary {
+			text := claudeContentText(frame.Message.Content)
+			if text == "" {
+				return nil
+			}
+			return []Event{{Kind: TextFinal, ReplyID: "compact:" + frame.UUID, Text: text, Subagent: subagent}}
+		}
+		var blocks []claudeBlock
+		if json.Unmarshal(frame.Message.Content, &blocks) != nil {
+			return nil
+		}
+		messageID := strings.TrimSpace(frame.Message.ID)
+		if messageID == "" {
+			messageID = strings.TrimSpace(frame.UUID)
+		}
+		var events []Event
+		for i, block := range blocks {
+			switch block.Type {
+			case "text":
+				if frame.Type == "assistant" {
+					events = append(events, Event{
+						Kind:     TextFinal,
+						ReplyID:  fmt.Sprintf("as:%s:%d", messageID, i),
+						Text:     block.Text,
+						Subagent: subagent,
+					})
+				}
+			case "tool_use":
+				events = append(events, Event{
+					Kind:     ToolStart,
+					ToolID:   block.ID,
+					ToolName: block.Name,
+					Data:     block.Input,
+					Subagent: subagent,
+				})
+			case "tool_result":
+				status := Completed
+				if block.IsError {
+					status = Failed
+				}
+				events = append(events, Event{
+					Kind:       ToolEnd,
+					ToolID:     block.ToolUseID,
+					Data:       block.Content,
+					Status:     status,
+					Structured: frame.ToolUseResult,
+				})
+			}
+		}
+		return events
+	case "result":
+		if text := strings.TrimSpace(frame.Result); text != "" {
+			t.result = text
+			if frame.IsError {
+				return []Event{{Kind: Error, Scope: "models", Error: text, IsError: true}}
+			}
+		}
+	}
+	return nil
+}
+
+func claudeContentText(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	var blocks []claudeBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return ""
+	}
+	parts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if block.Type == "text" && block.Text != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (o Options) claudeOptions() claude.Options {
+	return claude.Options{
+		SSHLogsMCPConfig:     o.SSHLogsMCPConfig,
+		Cwd:                  o.Cwd,
+		Resume:               o.Resume,
+		ForkSession:          o.ForkSession,
+		NoSessionPersistence: o.NoSessionPersistence,
+		SystemPrompt:         o.SystemPrompt,
+		Model:                o.Model,
+		Effort:               o.Effort,
+		PermissionMode:       o.PermissionMode,
+		AutoTitle:            o.AutoTitle,
+		ChatID:               o.ChatID,
+		BotChat:              o.BotChat,
+		BotContextProvider:   o.BotContextProvider,
+		ClaudePath:           o.ClaudePath,
+		Stderr:               o.Stderr,
+	}
+}
