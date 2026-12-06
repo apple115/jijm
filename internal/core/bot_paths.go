@@ -20,6 +20,8 @@ const (
 	BotMemoryDirName = "memory"
 	// BotRuntimeDirName is the bot runtime root under the settings directory.
 	BotRuntimeDirName = "bot"
+	// BotRuntimeDBFileName is the SQLite database inside a bot runtime root.
+	BotRuntimeDBFileName = "bot.db"
 )
 
 // SettingsBaseDir is the directory the settings file lives in. It is the base

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -55,8 +56,12 @@ type BotRuntimeConfig struct {
 	// BotID is the bot's own identity, the value its chats carry in
 	// Chat.BotID. Defaults to ProjectID, which is the primary bot's id.
 	BotID string
-	// Root is the bot's runtime directory (inbox, timers, runs, outbox).
+	// Root is the bot's runtime directory; the SQLite database lives here
+	// unless DBPath overrides it.
 	Root string
+	// DBPath is the SQLite database that backs the runtime. Empty means
+	// <Root>/bot.db.
+	DBPath string
 	// Clock replaces the engine's time source in tests.
 	Clock bot.Clock
 	// ProactiveLevel selects the engine's notification policy.
@@ -130,10 +135,11 @@ type BotRuntime struct {
 	engine *bot.Engine
 }
 
-// OpenBotRuntime opens (or creates) the runtime state under cfg.Root. Opening
-// performs the engine's crash recovery: a run that the previous process left
-// running is marked interrupted, and its events stay pending because the
-// inbox cursor never advanced.
+// OpenBotRuntime opens (or creates) the runtime state in the SQLite database
+// at cfg.DBPath, or <cfg.Root>/bot.db when that is empty. Opening performs the
+// engine's crash recovery: a run that the previous process left running is
+// marked interrupted, and its events stay pending because the inbox cursor
+// never advanced.
 func OpenBotRuntime(cfg BotRuntimeConfig) (*BotRuntime, error) {
 	projectID := strings.TrimSpace(cfg.ProjectID)
 	if err := ValidateBotProjectID(projectID); err != nil {
@@ -165,7 +171,11 @@ func OpenBotRuntime(cfg BotRuntimeConfig) (*BotRuntime, error) {
 	if cfg.MaxEventsPerRun > 0 {
 		opts = append(opts, bot.WithMaxEventsPerRun(cfg.MaxEventsPerRun))
 	}
-	engine, err := bot.Open(root, bot.RunnerFunc(rt.run), opts...)
+	dbPath := strings.TrimSpace(cfg.DBPath)
+	if dbPath == "" {
+		dbPath = filepath.Join(root, BotRuntimeDBFileName)
+	}
+	engine, err := bot.OpenSQLite(dbPath, bot.RunnerFunc(rt.run), opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +195,14 @@ func (rt *BotRuntime) Root() string { return rt.root }
 // Engine exposes the durable primitives for callers that enqueue events,
 // schedule follow-ups or inspect the run journal.
 func (rt *BotRuntime) Engine() *bot.Engine { return rt.engine }
+
+// Close releases the runtime's SQLite store.
+func (rt *BotRuntime) Close() error {
+	if rt == nil || rt.engine == nil {
+		return nil
+	}
+	return rt.engine.Close()
+}
 
 // Enqueue appends one event before any run may consume it.
 func (rt *BotRuntime) Enqueue(event bot.Event) (bot.Event, bool, error) {

@@ -25,25 +25,32 @@ type timerEventPayload struct {
 // timer fires exactly once and only writes an inbox event.
 type Timers struct {
 	mu     sync.Mutex
-	root   string
+	store  store
 	clock  Clock
 	timers []Timer
 }
 
-// OpenTimers loads the timer file under root.
+// OpenTimers loads the file-backed timer set under root.
 func OpenTimers(root string, clock Clock) (*Timers, error) {
 	if err := ensureRoot(root); err != nil {
 		return nil, err
 	}
+	return openTimers(&fileStore{root: root}, clock)
+}
+
+func openTimers(s store, clock Clock) (*Timers, error) {
+	if s == nil {
+		return nil, errors.New("bot: missing store")
+	}
 	if clock == nil {
 		clock = SystemClock()
 	}
-	t := &Timers{root: root, clock: clock}
-	var file timersFile
-	if err := readJSONFile(timersPath(root), &file); err != nil {
+	t := &Timers{store: s, clock: clock}
+	timers, err := s.loadTimers()
+	if err != nil {
 		return nil, err
 	}
-	for _, timer := range file.Timers {
+	for _, timer := range timers {
 		t.timers = append(t.timers, timer.clone())
 	}
 	t.sortLocked()
@@ -63,7 +70,7 @@ func (t *Timers) saveLocked() error {
 	if t.timers == nil {
 		t.timers = []Timer{}
 	}
-	return writeJSONAtomic(timersPath(t.root), timersFile{Version: 1, Timers: t.timers})
+	return t.store.saveTimers(t.timers)
 }
 
 // Add stores a timer. Missing IDs, EventType and CreatedAt are filled in.
