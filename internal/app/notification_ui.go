@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 func (a *App) settingsNotifications(c *ui.Context) {
@@ -16,13 +18,13 @@ func (a *App) settingsNotifications(c *ui.Context) {
 				if ui.Switch(c, &a.settingsForm.notifications).Label("notifications").Changed() {
 					a.applySettingsNotifications()
 				}
-				color, glyph := t.TextMuted, iconCheck
+				color, glyph := t.TextMuted, jui.IconCheck
 				if problem {
-					color, glyph = t.Warning, iconAlert
+					color, glyph = t.Warning, jui.IconAlert
 				} else if a.notifications.busy {
-					glyph = iconLoader
+					glyph = jui.IconLoader
 				} else if !a.cfg.notificationsEnabled() || a.notifications.access == notificationUnknown {
-					glyph = iconHelp
+					glyph = jui.IconHelp
 				}
 				ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0).Tooltip(tip)
@@ -30,11 +32,11 @@ func (a *App) settingsNotifications(c *ui.Context) {
 						MinWidth(0).Grow(1).Label("notification status " + label).Tooltip(tip)
 				})
 				ui.Row(c).Gap(4).Shrink(0).Children(func() {
-					iconButton(c, iconSend, "test notification", "发送一条测试系统通知；首次会请求 macOS 授权",
+					jui.IconButton(c, jui.IconSend, "test notification", "发送一条测试系统通知；首次会请求 macOS 授权",
 						!a.cfg.notificationsEnabled() || a.notifications.busy, a.testNotification)
-					iconButton(c, iconRefresh, "refresh notification status", "重新检查系统通知权限（不会请求授权）",
+					jui.IconButton(c, jui.IconRefresh, "refresh notification status", "重新检查系统通知权限（不会请求授权）",
 						a.notifications.busy, a.refreshNotificationStatus)
-					iconButton(c, iconGear, "system notification settings", "系统设置 → 通知 → jijm",
+					jui.IconButton(c, jui.IconGear, "system notification settings", "系统设置 → 通知 → jijm",
 						a.notifications.access == notificationUnavailable, a.openNotificationSettings)
 				})
 			})
@@ -56,7 +58,7 @@ func (a *App) settingsNotifications(c *ui.Context) {
 					a.applySettingsBark()
 				}
 				f.barkFocused = in.Focused()
-				iconButton(c, iconSend, "test bark notification", "发送一条测试手机推送",
+				jui.IconButton(c, jui.IconSend, "test bark notification", "发送一条测试手机推送",
 					f.barkInput == "" || f.barkTesting, a.testBark)
 			})
 			switch {

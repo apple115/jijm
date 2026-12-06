@@ -4,6 +4,8 @@ import (
 	"math"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 const imagePreviewMaxZoom = 16
@@ -165,7 +167,7 @@ func (a *App) imagePreviewView(c *ui.Context) {
 			})
 		}
 		ui.Box(c).Absolute().Top(8).Right(8).Children(func() {
-			iconButton(c, iconEsc, "close image preview", "关闭图片 (Esc)", false, func() { p.open = false })
+			jui.IconButton(c, jui.IconEsc, "close image preview", "关闭图片 (Esc)", false, func() { p.open = false })
 		})
 	})
 }

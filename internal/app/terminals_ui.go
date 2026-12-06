@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The sidebar's 终端 section: one row per personal terminal, after the
@@ -62,16 +64,16 @@ func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem, hcActions bo
 // colours every terminal surface uses: green live, quiet exited, red failed.
 func (a *App) sidebarTerminalStatusDot(c *ui.Context, item *terminalItem) {
 	t := c.Theme()
-	icon, color, size := iconDot, t.TextMuted, float32(7)
+	icon, color, size := jui.IconDot, t.TextMuted, float32(7)
 	switch item.phase {
 	case shellStarting, shellReconnecting:
-		icon, color, size = iconLoader, t.Warning, 11
+		icon, color, size = jui.IconLoader, t.Warning, 11
 	case shellLive:
-		icon, color, size = iconDot, t.Success, 7
+		icon, color, size = jui.IconDot, t.Success, 7
 	case shellExited:
-		icon, color = iconDot, t.TextMuted
+		icon, color = jui.IconDot, t.TextMuted
 	case shellFailed:
-		icon, color, size = iconAlert, t.Danger, 11
+		icon, color, size = jui.IconAlert, t.Danger, 11
 	}
 	el := ui.Icon(c, icon).FontSize(size).TextColor(color).Shrink(0).
 		Label("terminal dot " + terminalPhaseWord(item.phase)).Tooltip(terminalStatusText(item))

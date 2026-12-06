@@ -2,6 +2,8 @@ package app
 
 import (
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // remoteTerminalPanelView is the Terminal tab for a remote chat: a head that
@@ -18,9 +20,9 @@ func (a *App) remoteTerminalHead(c *ui.Context) {
 	t := c.Theme()
 	st := &a.terminal.remote
 	hostName := a.remoteChatHostLabel(a.active())
-	ui.Row(c).Label("remote terminal header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
+	ui.Row(c).Label("remote terminal header").Gap(7).Height(jui.InspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted)
+		ui.Icon(c, jui.IconMonitor).FontSize(12).TextColor(t.TextMuted)
 		ui.Text(c, hostName).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().MaxWidth(150).
 			Label("remote terminal host " + hostName)
 		if st.runID != "" {
@@ -28,9 +30,9 @@ func (a *App) remoteTerminalHead(c *ui.Context) {
 		}
 		a.remoteTerminalStatusGlyph(c)
 		ui.Spacer(c)
-		iconButton(c, iconRefresh, "retry remote terminal", "重新连接终端", !st.started || st.link == nil,
+		jui.IconButton(c, jui.IconRefresh, "retry remote terminal", "重新连接终端", !st.started || st.link == nil,
 			a.retryRemoteTerminal)
-		iconButton(c, iconEsc, "close terminal", "收起检查器", false, a.toggleGitPanel)
+		jui.IconButton(c, jui.IconEsc, "close terminal", "收起检查器", false, a.toggleGitPanel)
 	})
 }
 
@@ -39,7 +41,7 @@ func (a *App) remoteTerminalStatusGlyph(c *ui.Context) {
 	theme := c.Theme()
 	switch {
 	case st.vtErr != "":
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(theme.Danger).Tooltip(st.vtErr)
+		ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(theme.Danger).Tooltip(st.vtErr)
 	case st.exitErr != nil:
 		ic, color, tip := terminalExitIcon(theme, st.exitErr)
 		ui.Icon(c, ic).FontSize(12).TextColor(color).Tooltip(tip)
@@ -70,7 +72,7 @@ func (a *App) remoteTerminalBody(c *ui.Context) {
 			color = t.TextMuted
 		}
 		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Label("remote terminal host status").Children(func() {
-			ui.Icon(c, iconTerminal).FontSize(22).TextColor(color)
+			ui.Icon(c, jui.IconTerminal).FontSize(22).TextColor(color)
 			ui.Text(c, "此会话在 "+hostName+" 上运行").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 			ui.Text(c, health.Word()).FontSize(textSize(textInterface, 0)).TextColor(color).Tooltip(health.Tip())
 			if health.Err != "" {
@@ -83,26 +85,26 @@ func (a *App) remoteTerminalBody(c *ui.Context) {
 	if a.hostNeedsUpgrade() {
 		// One prompt for the whole tab: an older host is not probed feature by
 		// feature and has no text projection to fall back on.
-		a.remoteShellState(c, iconTerminal, "host 版本过旧",
+		a.remoteShellState(c, jui.IconTerminal, "host 版本过旧",
 			"对方主机的 jijm 版本过旧，升级后才能使用终端")
 		return
 	}
 	if a.remoteTerminalDomainMissing() {
-		a.remoteShellState(c, iconTerminal, "该主机未提供终端", "对方主机没有提供终端面板")
+		a.remoteShellState(c, jui.IconTerminal, "该主机未提供终端", "对方主机没有提供终端面板")
 		return
 	}
 	if st.runID == "" {
 		// No worker runs in this chat yet; the tab waits for one instead of
 		// claiming there is no terminal at all.
-		a.remoteShellState(c, iconTerminal, "还没有运行中的 worker",
+		a.remoteShellState(c, jui.IconTerminal, "还没有运行中的 worker",
 			"这个会话开始工作后，这里会显示它的终端")
 		return
 	}
 	if st.vtErr != "" {
 		ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
+			ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger)
 			ui.Text(c, st.vtErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().Grow(1).Tooltip(st.vtErr)
-			iconButton(c, iconRefresh, "retry remote terminal", "重试", false, a.retryRemoteTerminal)
+			jui.IconButton(c, jui.IconRefresh, "retry remote terminal", "重试", false, a.retryRemoteTerminal)
 		})
 		return
 	}

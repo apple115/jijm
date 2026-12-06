@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // settingsHostsForm is the 远端 host section's editing state. It lives on
@@ -166,7 +168,7 @@ func (a *App) settingsRemoteHosts(c *ui.Context) {
 		for i, state := range states {
 			keys[i] = "remote host " + state.HostID
 		}
-		tr := a.listExitTransition(c, "settings-remote-hosts", keys, listRowExitTransition)
+		tr := a.listExitTransition(c, "settings-remote-hosts", keys, jui.ListRowExitTransition)
 		for _, state := range states {
 			a.settingsRemoteHostRow(c, state, now, tr)
 		}
@@ -190,12 +192,12 @@ func (a *App) settingsRemoteHostRow(c *ui.Context, state RemoteHostState, now ti
 	if name == "" {
 		name = state.HostID
 	}
-	glyph, color, statusTip := iconDot, t.TextMuted, "离线"
+	glyph, color, statusTip := jui.IconDot, t.TextMuted, "离线"
 	switch remoteHostStatusFor(state) {
 	case remoteHostConnected:
 		color, statusTip = t.Success, "已连接"
 	case remoteHostFailed:
-		glyph, color, statusTip = iconAlert, t.Danger, "连接出错"
+		glyph, color, statusTip = jui.IconAlert, t.Danger, "连接出错"
 	}
 	row := ui.Column(c).Key("remote host "+state.HostID).Transition(tr).
 		FillWidth().Gap(3).Padding(0, 0, 2, 0)
@@ -209,10 +211,10 @@ func (a *App) settingsRemoteHostRow(c *ui.Context, state RemoteHostState, now ti
 			ui.Text(c, name).FontSize(textSize(textInterface, 1)).SingleLine().MinWidth(0).Grow(1).Tooltip(state.HostID)
 			ui.Text(c, remoteHostKindLabel(state.Kind)).FontSize(textSize(textInterface, 0)).
 				TextColor(t.TextMuted).SingleLine().Shrink(0)
-			iconButton(c, iconRefresh, "sync remote host "+state.HostID, "立即同步", false,
+			jui.IconButton(c, jui.IconRefresh, "sync remote host "+state.HostID, "立即同步", false,
 				func() { a.syncRemoteHostNow(state.HostID) })
 			if !state.Local {
-				iconButton(c, iconTrash, "remove remote host "+state.HostID, "移除配对", false,
+				jui.IconButton(c, jui.IconTrash, "remove remote host "+state.HostID, "移除配对", false,
 					func() { a.requestRemoveRemoteHost(state.HostID) })
 			}
 		})
@@ -343,7 +345,7 @@ func (a *App) addRemoteHostView(c *ui.Context) {
 	dialogPanelWidth(c, &f.addOpen, "add remote host dialog", dialogWidthForm, 320,
 		func(width, height float32) {
 			t := c.Theme()
-			dialogHeader(c, iconServer, "添加远端 host", "", "close add remote host",
+			dialogHeader(c, jui.IconServer, "添加远端 host", "", "close add remote host",
 				func() { f.addOpen = false })
 			ui.Text(c, "在 host 上生成配对链接，粘贴到这里。").
 				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
@@ -358,7 +360,7 @@ func (a *App) addRemoteHostView(c *ui.Context) {
 			}
 			if f.addErr != "" {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Width(18).Shrink(0)
+					ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Width(18).Shrink(0)
 					ui.Text(c, f.addErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 						SingleLine().MinWidth(0).Grow(1).Tooltip(f.addErr)
 				})

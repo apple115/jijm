@@ -2,6 +2,8 @@ package app
 
 import (
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // templatesView separates the machine's template choices from the selected result.
@@ -9,7 +11,7 @@ func (a *App) templatesView(c *ui.Context) {
 	key := a.templateModalOn
 	dialogPanel(c, &a.templateModalOpen, "templates dialog", 450, func(width, height float32) {
 		t := c.Theme()
-		dialogHeader(c, iconTemplate, "模板", a.machineSummary(templateOn(key)), "close",
+		dialogHeader(c, jui.IconTemplate, "模板", a.machineSummary(templateOn(key)), "close",
 			func() { a.templateModalOpen = false })
 		state := a.templateState(key)
 		if len(state.precheck.Statuses) == 0 {
@@ -40,7 +42,7 @@ func (a *App) templatesView(c *ui.Context) {
 			if width < 560 || height < 300 {
 				ui.Column(c).Grow(1).MinHeight(0).Gap(12).Children(func() {
 					ui.Scroll(c).Height(132).Shrink(0).FillWidth().Children(func() { a.templateChoices(c, state) })
-					dialogRule(c)
+					jui.DialogRule(c)
 					ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() { a.templateDetails(c, selected, state) })
 				})
 			} else {
@@ -51,21 +53,21 @@ func (a *App) templatesView(c *ui.Context) {
 				})
 			}
 		}
-		dialogRule(c)
+		jui.DialogRule(c)
 		summary := summarizePrecheck(state.precheck, state.homeErr)
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if state.loading || state.installing {
 				a.spinner(c, "template-operation:"+key, t.TextMuted)
 			} else if tip := templateIssueTip(summary); tip != "" {
-				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.TextMuted).Tooltip(tip).Label("template issues")
+				ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.TextMuted).Tooltip(tip).Label("template issues")
 			}
 			ui.Spacer(c)
-			iconButton(c, iconRefresh, "refresh templates", "重新预检", state.loading || state.installing,
+			jui.IconButton(c, jui.IconRefresh, "refresh templates", "重新预检", state.loading || state.installing,
 				func() {
 					state.installErr = ""
 					a.precheckTemplates(key)
 				})
-			iconButton(c, iconDownload, "install templates", installTip(summary, state.loading, state.installing),
+			jui.IconButton(c, jui.IconDownload, "install templates", installTip(summary, state.loading, state.installing),
 				!installEnabled(summary, state.loading, state.installing), func() { a.installTemplates(key) })
 		})
 	})
@@ -139,7 +141,7 @@ func (a *App) templateDetails(c *ui.Context, status TemplateStatus, state *templ
 		})
 		if state.installErr != "" {
 			ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
+				ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
 				ui.Text(c, state.installErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).FillWidth().Selectable()
 			})
 		}
@@ -171,13 +173,13 @@ func (a *App) templateDetails(c *ui.Context, status TemplateStatus, state *templ
 }
 
 func templateStatusAppearance(t *ui.Theme, status TemplateStatus, homeErr string) (*ui.SVG, ui.Color, string) {
-	ic, color, tip := iconCheck, t.TextMuted, status.Path
+	ic, color, tip := jui.IconCheck, t.TextMuted, status.Path
 	switch kindState(status, homeErr) {
 	case templateMissing:
-		ic, color = iconAlert, t.Warning
+		ic, color = jui.IconAlert, t.Warning
 		tip = "缺失：" + status.Path
 	case templateFailed:
-		ic, color = iconAlert, t.Danger
+		ic, color = jui.IconAlert, t.Danger
 		switch {
 		case homeErr != "":
 			tip = homeErr

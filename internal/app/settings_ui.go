@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // filePickerViewState holds the list state for the settings file chooser.
@@ -31,9 +33,9 @@ func (a *App) applyTheme(c *ui.Context) {
 	case "dark":
 		dark = true
 	}
-	theme := *lightAppearance
+	theme := *jui.LightAppearance
 	if dark {
-		theme = *darkAppearance
+		theme = *jui.DarkAppearance
 	}
 	theme.Font = a.fontFamily(fontInterface)
 	// Body text is the window's baseline: Markdown headings and inherited
@@ -109,7 +111,7 @@ func (a *App) settingsMobile(c *ui.Context) {
 					if !a.mobileListening() {
 						pairTip = "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
 					}
-					iconButton(c, iconKey, "pair devices", pairTip, false, a.openMobilePairing)
+					jui.IconButton(c, jui.IconKey, "pair devices", pairTip, false, a.openMobilePairing)
 				})
 				if f.mobileOffConfirm {
 					title, button, consequence := "关闭本机 host？", "关闭 host", hostRoleOffWarning
@@ -140,7 +142,7 @@ func (a *App) settingsMobile(c *ui.Context) {
 						a.commitMobilePortDraft()
 					}
 					f.mobilePortFocused = in.Focused() && !locked
-					iconButton(c, iconCheck, "apply mobile port", "应用端口", locked, a.applyMobilePort)
+					jui.IconButton(c, jui.IconCheck, "apply mobile port", "应用端口", locked, a.applyMobilePort)
 				})
 				if locked {
 					settingsFormHelp(c, "已配对设备时端口锁定；移除全部设备后可修改")
@@ -198,7 +200,7 @@ func (a *App) settingsMobile(c *ui.Context) {
 						a.commitMobileRelayURLDraft()
 					}
 					f.mobileRelayFocused = in.Focused()
-					iconButton(c, iconCheck, "apply relay url", "应用中转地址", false, a.applyMobileRelayURL)
+					jui.IconButton(c, jui.IconCheck, "apply relay url", "应用中转地址", false, a.applyMobileRelayURL)
 				})
 			})
 			if room := a.mobile.Relay.Room; room != "" {
@@ -207,11 +209,11 @@ func (a *App) settingsMobile(c *ui.Context) {
 						ui.TextInputBase(c, &room).Label("relay room").ReadOnly(true).
 							FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.TextMuted).
 							BorderWidth(0.5).MinWidth(0).Grow(1).Height(30)
-						iconButton(c, iconClipboard, "copy relay room", "复制房间号", false, func() {
+						jui.IconButton(c, jui.IconClipboard, "copy relay room", "复制房间号", false, func() {
 							c.WriteClipboard(room)
 							c.Toast("已复制房间号")
 						})
-						iconButton(c, iconRefresh, "regenerate relay room", "重新生成房间", false, func() {
+						jui.IconButton(c, jui.IconRefresh, "regenerate relay room", "重新生成房间", false, func() {
 							f.relayResetOpen = true
 						})
 					})
@@ -246,19 +248,19 @@ func (a *App) settingsMobile(c *ui.Context) {
 // which is what the person can act on.
 func (a *App) mobileRelayStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
 	if !a.mobile.Relay.Enabled {
-		return "未启用", t.TextMuted, iconDot
+		return "未启用", t.TextMuted, jui.IconDot
 	}
 	state := a.localMobile.state
 	if state.RelayConnected {
-		return "已连接", t.Success, iconDot
+		return "已连接", t.Success, jui.IconDot
 	}
 	if state.RelayError != "" {
-		return "连接失败", t.Danger, iconAlert
+		return "连接失败", t.Danger, jui.IconAlert
 	}
 	if state.Listening {
-		return "连接中", t.Warning, iconDot
+		return "连接中", t.Warning, jui.IconDot
 	}
-	return "未启用", t.TextMuted, iconDot
+	return "未启用", t.TextMuted, jui.IconDot
 }
 
 // mobileStatusText is the settings row's one-line state: off, listening on
@@ -266,33 +268,33 @@ func (a *App) mobileRelayStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
 func (a *App) mobileStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
 	link := a.remoteChatLinkForHost(a.localExecutionHostID())
 	if link == nil || link.State() != remoteChatOnline {
-		return "本机 host 未连接", t.Warning, iconAlert
+		return "本机 host 未连接", t.Warning, jui.IconAlert
 	}
 	if a.localMobile.state.Port == 0 {
-		return "正在读取设置", t.TextMuted, iconDot
+		return "正在读取设置", t.TextMuted, jui.IconDot
 	}
 	if !a.mobileListening() {
 		if a.mobile.Enabled {
-			return "未监听", t.Warning, iconAlert
+			return "未监听", t.Warning, jui.IconAlert
 		}
-		return "未启用", t.TextMuted, iconDot
+		return "未启用", t.TextMuted, jui.IconDot
 	}
 	if n := a.mobileConnectedCount(); n > 0 {
-		return fmt.Sprintf("已连接 %d 台", n), t.Success, iconDot
+		return fmt.Sprintf("已连接 %d 台", n), t.Success, jui.IconDot
 	}
 	host := "127.0.0.1"
 	if len(a.mobile.Hosts) > 1 {
 		host = a.mobile.Hosts[0]
 	}
-	return fmt.Sprintf("监听中 · %s:%d", host, a.mobile.Port), t.Success, iconDot
+	return fmt.Sprintf("监听中 · %s:%d", host, a.mobile.Port), t.Success, jui.IconDot
 }
 
 // mobilePairingView is the pairing modal: QR, URI with copy, device name,
 // paired device list and reset with a second confirmation (spec 8.4).
 func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 	p := &a.mobilePairing
-	managementDialog(c, &p.open, "mobile pairing dialog", func(panelWidth, panelHeight float32, panel ui.Element) {
-		dialogHeader(c, iconPhone, "配对设备", "", "close pairing", func() { p.open = false })
+	jui.ManagementDialog(c, &p.open, "mobile pairing dialog", func(panelWidth, panelHeight float32, panel ui.Element) {
+		dialogHeader(c, jui.IconPhone, "配对设备", "", "close pairing", func() { p.open = false })
 		ui.Scroll(c).FillWidth().MaxHeight(panelHeight - 48).MinHeight(0).Label("pairing content").Children(func() {
 			ui.Column(c).FillWidth().Gap(12).Children(func() {
 				size := min(float32(220), max(float32(160), min(width, panelWidth)-90))
@@ -305,7 +307,7 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 					})
 				} else {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, iconPhone).FontSize(36).TextColor(c.Theme().TextMuted)
+						ui.Icon(c, jui.IconPhone).FontSize(36).TextColor(c.Theme().TextMuted)
 						ui.Text(c, "新建设备后显示二维码").FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted)
 					})
 				}
@@ -314,14 +316,14 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 					ui.TextInputBase(c, &p.uri).Label("pairing link").ReadOnly(true).
 						FontSize(textSize(textCode, -1)).Font("monospace").TextColor(c.Theme().TextMuted).
 						MinWidth(0).Grow(1).Height(26).Placeholder("先启用移动端连接")
-					iconButton(c, iconClipboard, "copy pairing link", "复制配对链接", p.uri == "", func() {
+					jui.IconButton(c, jui.IconClipboard, "copy pairing link", "复制配对链接", p.uri == "", func() {
 						c.WriteClipboard(p.uri)
 						c.Toast("已复制配对链接")
 					})
 				})
 
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconPhone).FontSize(13).TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
+					ui.Icon(c, jui.IconPhone).FontSize(13).TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
 					in := ui.TextInput(c, &p.deviceName).Label("device name").FontSize(textSize(textInterface, 0)).
 						Placeholder("设备名称").BorderWidth(0.5).MinWidth(0).Grow(1).Height(26)
 					if in.Submitted() {
@@ -335,25 +337,25 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 
 				if p.err != "" {
 					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, iconAlert).FontSize(12).TextColor(c.Theme().Danger).Width(18).Shrink(0)
+						ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(c.Theme().Danger).Width(18).Shrink(0)
 						ui.Text(c, p.err).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().Danger).
 							SingleLine().MinWidth(0).Grow(1).Tooltip(p.err)
 					})
 				}
 
 				if len(a.mobile.Devices) > 0 {
-					dialogRule(c)
+					jui.DialogRule(c)
 					ui.Column(c).FillWidth().Gap(6).Children(func() {
 						for _, device := range a.mobile.Devices {
 							d := device
 							ui.Row(c).Key("mobile device " + d.ID).FillWidth().Gap(8).
 								AlignItems(ui.Center).Children(func() {
-								ui.Icon(c, iconPhone).FontSize(12).
+								ui.Icon(c, jui.IconPhone).FontSize(12).
 									TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
 								ui.Text(c, d.Name).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1)
 								ui.Text(c, mobileLastSeenLabel(d.LastSeen)).FontSize(textSize(textInterface, 0)).
 									TextColor(c.Theme().TextMuted).Shrink(0)
-								iconButton(c, iconTrash, "remove device "+d.Name,
+								jui.IconButton(c, jui.IconTrash, "remove device "+d.Name,
 									"移除 "+d.Name, false, func() { _ = a.removeMobileDevice(d.ID) })
 							})
 						}
@@ -423,7 +425,7 @@ func (a *App) settingsChoices(c *ui.Context) {
 						a.applySettingsModel()
 					}
 					f.modelFocused = in.Focused()
-					iconButton(c, iconCheck, "apply model", "应用模型", a.modelChoiceApplied(),
+					jui.IconButton(c, jui.IconCheck, "apply model", "应用模型", a.modelChoiceApplied(),
 						func() { a.applySettingsModel() })
 				})
 				if f.modelErr != "" {
@@ -576,11 +578,11 @@ func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, target, fieldLabe
 			if path := strings.TrimSpace(*value); path != "" {
 				field.Tooltip(path)
 			}
-			settingsIconButton(c, iconFolder, "browse "+name, browseTip, false, func() {
+			settingsIconButton(c, jui.IconFolder, "browse "+name, browseTip, false, func() {
 				a.openSettingsFilePicker(target)
 			})
-			settingsIconButton(c, iconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
-			settingsIconButton(c, iconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
+			settingsIconButton(c, jui.IconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
+			settingsIconButton(c, jui.IconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
 		})
 		if restart {
 			settingsFormHelp(c, "修改后需重启 jijm 生效")
@@ -593,9 +595,9 @@ func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, target, fieldLabe
 // settingsProgramPaths is the 程序位置 page.
 func (a *App) settingsProgramPaths(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(16).Label("program paths").Children(func() {
-		a.settingsPathRow(c, iconServer, "hc", pathTargetHC, "hc path", "选择 hc 可执行文件",
+		a.settingsPathRow(c, jui.IconServer, "hc", pathTargetHC, "hc path", "选择 hc 可执行文件",
 			&a.cfg.HCPath, a.detectHCPath, a.resetHCPath, a.runCtx == nil)
-		a.settingsPathRow(c, iconTerminal, "claude", pathTargetClaude, "claude path", "选择 claude 可执行文件",
+		a.settingsPathRow(c, jui.IconTerminal, "claude", pathTargetClaude, "claude path", "选择 claude 可执行文件",
 			&a.cfg.ClaudePath,
 			func() { a.detectPath(pathTargetClaude) },
 			func() { a.resetPath(pathTargetClaude) }, true)
@@ -607,11 +609,11 @@ func (a *App) settingsProgramPaths(c *ui.Context) {
 // settingsGitHubPaths is the GitHub page.
 func (a *App) settingsGitHubPaths(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(16).Label("github paths").Children(func() {
-		a.settingsPathRow(c, iconGithub, "gh", pathTargetGitHub, "gh path", "选择 gh 可执行文件",
+		a.settingsPathRow(c, jui.IconGithub, "gh", pathTargetGitHub, "gh path", "选择 gh 可执行文件",
 			&a.cfg.GitHubPath,
 			func() { a.detectPath(pathTargetGitHub) },
 			func() { a.resetPath(pathTargetGitHub) }, false)
-		a.settingsPathRow(c, iconRepo, "repos", pathTargetGitHubRepos, "github repos path", "选择仓库文件夹",
+		a.settingsPathRow(c, jui.IconRepo, "repos", pathTargetGitHubRepos, "github repos path", "选择仓库文件夹",
 			&a.cfg.GitHubReposDir,
 			func() { a.detectPath(pathTargetGitHubRepos) },
 			func() { a.resetPath(pathTargetGitHubRepos) }, false)
@@ -634,7 +636,7 @@ func (a *App) filePickerView(c *ui.Context) {
 			t := c.Theme()
 
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconFile).FontSize(18).TextColor(t.Accent).Label(name + " file picker")
+				ui.Icon(c, jui.IconFile).FontSize(18).TextColor(t.Accent).Label(name + " file picker")
 				ui.Text(c, p.dir).FontSize(textSize(textCode, 0)).Font("monospace").SingleLine().Grow(1)
 			})
 			if p.selected != "" {
@@ -649,9 +651,9 @@ func (a *App) filePickerView(c *ui.Context) {
 				})
 			case p.err != "":
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
+					ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
 					ui.Text(c, p.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().Grow(1)
-					iconButton(c, iconRefresh, "retry "+name+" listing", "重试", false,
+					jui.IconButton(c, jui.IconRefresh, "retry "+name+" listing", "重试", false,
 						a.requestFilePickerListing)
 				})
 			default:
@@ -696,13 +698,13 @@ func (a *App) filePickerView(c *ui.Context) {
 			}
 
 			ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
-				iconButton(c, iconUp, "up "+name+" directory", "上一级",
+				jui.IconButton(c, jui.IconUp, "up "+name+" directory", "上一级",
 					filepath.Dir(p.dir) == p.dir || p.loading, a.filePickerUp)
-				iconButton(c, iconRefresh, "refresh "+name+" directory", "刷新",
+				jui.IconButton(c, jui.IconRefresh, "refresh "+name+" directory", "刷新",
 					p.loading, a.requestFilePickerListing)
-				iconButton(c, iconCheck, "choose "+name+" file", "选择",
+				jui.IconButton(c, jui.IconCheck, "choose "+name+" file", "选择",
 					p.loading || p.selected == "" || p.err != "", a.confirmFilePicker)
-				iconButton(c, iconEsc, "close "+name+" file picker", "关闭", false,
+				jui.IconButton(c, jui.IconEsc, "close "+name+" file picker", "关闭", false,
 					func() { p.open = false })
 			})
 		})
@@ -713,10 +715,10 @@ func (a *App) filePickerView(c *ui.Context) {
 // row and reports the submit; the row only shows the entry.
 func (a *App) filePickerRow(c *ui.Context, name string, dir, selected, enabled bool) {
 	t := c.Theme()
-	ic := iconFile
+	ic := jui.IconFile
 	color := t.TextMuted
 	if dir {
-		ic = iconFolder
+		ic = jui.IconFolder
 		color = t.Accent
 	}
 	b := ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Start).

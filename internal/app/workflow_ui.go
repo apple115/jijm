@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The project and multi-chat workflow: filtering the sidebar, renaming a
@@ -169,12 +171,12 @@ func (a *App) chatActivityFor(chat *chatState) (chatRowActivity, Run) {
 func (a *App) newWorkerView(c *ui.Context) {
 	dialogPanel(c, &a.newWorkerOpen, "new worker dialog", 500, func(width, height float32) {
 		f := &a.newWorker
-		dialogHeader(c, iconBot, "新建 worker", "", "cancel", func() { a.newWorkerOpen = false })
+		dialogHeader(c, jui.IconBot, "新建 worker", "", "cancel", func() { a.newWorkerOpen = false })
 		if width < 560 || height < 340 {
 			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 				ui.Column(c).Gap(12).FillWidth().Children(func() {
 					a.newWorkerConfig(c)
-					dialogRule(c)
+					jui.DialogRule(c)
 					a.newWorkerTask(c).Height(140)
 				})
 			})
@@ -422,9 +424,9 @@ func (a *App) renameView(c *ui.Context) {
 		dialogBody(c, dialogWidthForm, func() {
 			t := c.Theme()
 			limit := a.renameLimit()
-			dialogHeader(c, iconPencil, "重命名", "", "cancel rename", a.cancelRename)
+			dialogHeader(c, jui.IconPencil, "重命名", "", "cancel rename", a.cancelRename)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
+				ui.Icon(c, jui.IconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
 				in := ui.TextInput(c, &d.name).Label("rename name").Grow(1).AutoFocus()
 				in.OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyEnter {
@@ -437,7 +439,7 @@ func (a *App) renameView(c *ui.Context) {
 			count := len([]rune(cleanName(d.name)))
 			if d.err != "" {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
+					ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
 					ui.Text(c, d.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().MinWidth(0).Grow(1)
 				})
 			}
@@ -624,7 +626,7 @@ func (a *App) confirmDeleteView(c *ui.Context) {
 	ui.Modal(c, &d.open, func() {
 		t := c.Theme()
 		dialogBody(c, dialogWidthConfirm, func() {
-			ui.Icon(c, iconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
+			ui.Icon(c, jui.IconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
 			ui.Text(c, d.name).FontSize(textSize(textInterface, 1)).Bold().SingleLine()
 			if d.impact != "" {
 				ui.Text(c, d.impact).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)

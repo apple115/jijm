@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // View is the window's only view. It speaks in layout and icons: text is
@@ -114,11 +116,11 @@ func (a *App) sidebarSettingsEntry(c *ui.Context) {
 	t := c.Theme()
 	b := ui.ButtonBase(c).Height(24).Radius(6).Padding(0, 6).Gap(5).
 		Label("sidebar settings").Tooltip("设置（⌘,）").Children(func() {
-		ui.Icon(c, iconGear).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(c, jui.IconGear).FontSize(12).TextColor(t.TextMuted).Shrink(0)
 		if a.sidebarWidth >= 180 {
 			ui.Text(c, "设置").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
 			ui.Text(c, "⌘,").Font("monospace").FontSize(textSize(textCode, -1)).
-				TextColor(inkTertiaryColor(t)).SingleLine()
+				TextColor(jui.InkTertiaryColor(t)).SingleLine()
 		}
 	})
 	if b.Hovered() {
@@ -251,7 +253,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 						}
 					})
 				}).Label("chat messages").Grow(1).FillWidth().
-					Padding(14, chatMessagePadding, 8, chatMessagePadding)
+					Padding(14, jui.ChatMessagePadding, 8, jui.ChatMessagePadding)
 				if bot {
 					messages.Padding(14, 28, 8, 28)
 				}
@@ -260,7 +262,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 					// bubble, so the list itself adds no gap.
 					messages.Gap(0)
 				} else {
-					messages.Gap(chatMessageGap)
+					messages.Gap(jui.ChatMessageGap)
 				}
 				messages.Children(func() {
 					a.chatNavigationView(c, anchors)
@@ -292,7 +294,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 func chatEmptyState(c *ui.Context, hint string) {
 	ui.Column(c).Label("chat messages").Grow(1).FillWidth().MinHeight(0).
 		Center().Gap(10).Children(func() {
-		ui.Icon(c, iconChat).FontSize(28).TextColor(c.Theme().TextMuted).Label("empty chat")
+		ui.Icon(c, jui.IconChat).FontSize(28).TextColor(c.Theme().TextMuted).Label("empty chat")
 		ui.Text(c, hint).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted)
 	})
 }
@@ -331,7 +333,7 @@ func (a *App) chatHeader(c *ui.Context) {
 		if a.sidebarCollapsed {
 			show := ui.ButtonBase(c).Width(24).Height(24).Radius(6).Center().
 				Label("show sidebar").Tooltip("显示侧边栏").Children(func() {
-				ui.Icon(c, iconPanelLeft).FontSize(13).TextColor(t.TextMuted)
+				ui.Icon(c, jui.IconPanelLeft).FontSize(13).TextColor(t.TextMuted)
 			})
 			if show.Hovered() {
 				show.Background(t.SurfaceHover)
@@ -347,7 +349,7 @@ func (a *App) chatHeader(c *ui.Context) {
 			a.botChatHeaderContent(c, chat)
 		} else if chat != nil {
 			if attention, tip := a.chatAttention(chat); attention {
-				ui.Icon(c, iconDot).FontSize(6).TextColor(t.Danger).
+				ui.Icon(c, jui.IconDot).FontSize(6).TextColor(t.Danger).
 					Label("chat needs attention").Tooltip(tip).Shrink(0)
 			}
 			title := sidebarChatTitle(chat.meta.Title)
@@ -362,9 +364,9 @@ func (a *App) chatHeader(c *ui.Context) {
 			ui.Spacer(c)
 		}
 		if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
-			iconButton(c, iconSearch, "chat search", "搜索对话", false, a.openChatSearch)
-			iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
-			iconButton(c, iconPlus, "new chat", "新建会话", false, a.newChat)
+			jui.IconButton(c, jui.IconSearch, "chat search", "搜索对话", false, a.openChatSearch)
+			jui.IconButton(c, jui.IconGear, "settings", "设置", false, a.openSettings)
+			jui.IconButton(c, jui.IconPlus, "new chat", "新建会话", false, a.newChat)
 		}
 	})
 	if restartHint != "" {
@@ -400,7 +402,7 @@ func (a *App) chatAttention(chat *chatState) (bool, string) {
 
 // composerMetaDot is the quiet separator in the composer's one meta line.
 func composerMetaDot(c *ui.Context) {
-	ui.Text(c, "·").FontSize(textSize(textInterface, -2)).TextColor(inkTertiaryColor(c.Theme())).SingleLine().Shrink(0)
+	ui.Text(c, "·").FontSize(textSize(textInterface, -2)).TextColor(jui.InkTertiaryColor(c.Theme())).SingleLine().Shrink(0)
 }
 
 // composerHostLabel names where the active chat runs for the composer's
@@ -442,8 +444,8 @@ func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
 // subordinate to the person's prose.
 func machineGuide(c *ui.Context, fn func()) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Padding(1, 0, 1, chatGuideInset).
-		BorderWidth(0, 0, 0, chatGuideWidth).BorderColor(chatGuideColor(t)).
+	ui.Column(c).FillWidth().Padding(1, 0, 1, jui.ChatGuideInset).
+		BorderWidth(0, 0, 0, jui.ChatGuideWidth).BorderColor(jui.ChatGuideColor(t)).
 		Children(fn)
 }
 
@@ -534,7 +536,7 @@ func (a *App) toolFoldFooter(c *ui.Context, key string, kind toolFoldKind) {
 	b := ui.ButtonBase(c).FillWidth().Gap(5).Padding(4, 4).Radius(4).
 		Label(toolFoldFooterLabel(key, kind)).Tooltip("收起")
 	b.Children(func() {
-		ui.Icon(c, iconUp).FontSize(10).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(c, jui.IconUp).FontSize(10).TextColor(t.TextMuted).Shrink(0)
 		ui.Text(c, "收起").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 	})
 	if b.Hovered() {
@@ -577,12 +579,12 @@ func (a *App) toolFoldRow(c *ui.Context, item ChatItem, lineSize float32) {
 	parts := ui.CollapsibleBase(c.Key("tool:"+key), &open)
 	parts.Trigger.FillWidth().Gap(6).Padding(1, 0).AlignItems(ui.Center).
 		Label("tool row " + line).Tooltip(tip).Children(func() {
-		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
+		ui.Icon(c, jui.IconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
 			Rotate(chatDisclosureAngle(open)).Label("tool row disclosure")
 		live := a.liveToolID() == item.ID
 		switch {
 		case !item.ToolDone && (item.ToolUnknown || !live):
-			ui.Icon(c, iconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
+			ui.Icon(c, jui.IconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
 		case !item.ToolDone:
 			a.spinner(c, "tool:"+item.ID, t.TextMuted)
 		}
@@ -634,7 +636,7 @@ func (a *App) toolGroupBody(c *ui.Context, row chatRow, lineSize float32) {
 		Label("tool group " + line).Tooltip(tip).Children(func() {
 		// The one disclosure glyph turns rather than swapping, so the
 		// header reads the same open and closed.
-		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
+		ui.Icon(c, jui.IconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
 			Rotate(chatDisclosureAngle(open)).Label("tool group disclosure")
 		last := tools[len(tools)-1]
 		live := a.liveToolID() == last.ID
@@ -642,7 +644,7 @@ func (a *App) toolGroupBody(c *ui.Context, row chatRow, lineSize float32) {
 		case live && !last.ToolDone && !last.ToolUnknown:
 			a.spinner(c, "tools:"+key, t.TextMuted)
 		case running > 0 || unknown > 0:
-			ui.Icon(c, iconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
+			ui.Icon(c, jui.IconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
 		}
 		ui.Text(c, line).FontSize(lineSize).Font("monospace").
 			TextColor(t.TextMuted).SingleLine().Grow(1)
@@ -677,8 +679,8 @@ func (a *App) toolFailureRow(c *ui.Context, key string, tools []ChatItem, label 
 	tip += "\n点击查看完整命令与输出"
 	parts := ui.CollapsibleBase(c.Key("failure:"+key), &open)
 	parts.Trigger.FillWidth().Gap(8).Padding(8, 11).Radius(8).AlignItems(ui.Center).
-		Background(chatFailureSurface(t)).Label(label).Tooltip(tip).Children(func() {
-		ui.Icon(c, iconDot).FontSize(6).TextColor(t.Danger).Shrink(0)
+		Background(jui.ChatFailureSurface(t)).Label(label).Tooltip(tip).Children(func() {
+		ui.Icon(c, jui.IconDot).FontSize(6).TextColor(t.Danger).Shrink(0)
 		ui.Text(c, chatToolGroupFailureLabel(failed)).FontSize(textSize(textInterface, 0)).FontWeight(500).
 			TextColor(t.Danger).SingleLine().Shrink(0)
 		if line != "" {
@@ -716,7 +718,7 @@ func (a *App) toolDetail(c *ui.Context, item ChatItem) {
 			ui.Text(c, chatToolVerbName(item)).FontSize(textSize(textCode, -1)).Font("monospace").
 				TextColor(t.TextMuted).SingleLine().Shrink(0)
 			if state := chatToolStateLabel(item, a.liveToolID() == item.ID); state != "" {
-				ui.Icon(c, iconDot).FontSize(5).TextColor(chatToolStateColor(t, item))
+				ui.Icon(c, jui.IconDot).FontSize(5).TextColor(chatToolStateColor(t, item))
 				ui.Text(c, state).FontSize(textSize(textInterface, -1)).TextColor(chatToolStateColor(t, item)).SingleLine()
 			}
 		})
@@ -750,7 +752,7 @@ func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 		color = t.Danger
 	}
 	ui.Row(c).Gap(6).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(11).TextColor(color)
+		ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(color)
 		ui.Text(c, item.Text).FontSize(textSize(textInterface, 0)).TextColor(color).
 			Selectable().MaxWidth(640)
 		if item.IsErr {
@@ -758,10 +760,10 @@ func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 		}
 		switch item.Action {
 		case chatActionNewSession:
-			iconButton(c, iconPlus, "new session", "开始新会话（清除旧会话 id）",
+			jui.IconButton(c, jui.IconPlus, "new session", "开始新会话（清除旧会话 id）",
 				false, a.startNewSession)
 		case chatActionOpenLog:
-			iconButton(c, iconFolder, "open logs", "打开 sidecar 日志",
+			jui.IconButton(c, jui.IconFolder, "open logs", "打开 sidecar 日志",
 				false, a.openOrchestratorLog)
 		}
 	})
@@ -785,7 +787,7 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 		ui.Column(c).AlignItems(ui.End).MaxWidth(600).Gap(3).Children(func() {
 			row := ui.Row(c).MinHeight(36).Radius(10).Label("user turn").
-				Background(inspectorSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
+				Background(jui.InspectorSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
 				Gap(12).Padding(8, 11).AlignItems(ui.Center)
 			row.Children(func() {
 				if item.Text != "" {
@@ -795,7 +797,7 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 				ui.Spacer(c)
 				if age := chatHeaderAge(item.Time, time.Now()); age != "" {
 					ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -1)).
-						TextColor(inkTertiaryColor(t)).SingleLine().
+						TextColor(jui.InkTertiaryColor(t)).SingleLine().
 						Shrink(0).Tooltip(chatAgeTip(item.Time))
 				}
 			})
@@ -846,7 +848,7 @@ func (a *App) userMessageStateRows(c *ui.Context, item ChatItem, align ui.Align)
 		stateRow.Tooltip(tip)
 		stateRow.Children(func() {
 			if alert {
-				ui.Icon(c, iconAlert).FontSize(11).TextColor(color).Shrink(0)
+				ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(color).Shrink(0)
 			}
 			state := ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(color).
 				SingleLine().Shrink(0)
@@ -865,7 +867,7 @@ func (a *App) userMessageStateRows(c *ui.Context, item ChatItem, align ui.Align)
 					Tooltip("重试这条消息：host 会重新执行同一项，不会复制")
 				retry.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
 				retry.Children(func() {
-					ui.Icon(c, iconRefresh).FontSize(10).TextColor(t.Text)
+					ui.Icon(c, jui.IconRefresh).FontSize(10).TextColor(t.Text)
 					ui.Text(c, "重试").FontSize(textSize(textInterface, 0)).TextColor(t.Text)
 				})
 				if retry.Hovered() {
@@ -886,7 +888,7 @@ func (a *App) userMessageStateRows(c *ui.Context, item ChatItem, align ui.Align)
 			row.Justify(ui.End)
 		}
 		row.Children(func() {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
+			ui.Icon(c, jui.IconAlert).FontSize(10).TextColor(t.Warning).
 				Label("undelivered message")
 			ui.Text(c, "未送达").FontSize(textSize(textInterface, 0)).TextColor(t.Warning).
 				Tooltip("未被编排器接收，可重发")
@@ -920,7 +922,7 @@ func (a *App) parkedEventRowBody(c *ui.Context, item ChatItem, ev chatParkedEven
 	color := chatParkedEventColor(t, ev)
 	ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Padding(2, 0).
 		Label("worker event " + ev.Name).Tooltip(ev.Raw).Children(func() {
-		ui.Icon(c, iconDot).FontSize(6).TextColor(color).Shrink(0)
+		ui.Icon(c, jui.IconDot).FontSize(6).TextColor(color).Shrink(0)
 		ui.Text(c, ev.Name).FontSize(nameSize).TextColor(t.TextMuted).SingleLine().Shrink(0)
 		meta := ev.State
 		if age := chatHeaderAge(item.Time, time.Now()); age != "" {
@@ -962,10 +964,10 @@ func (a *App) runCardBody(c *ui.Context, r Run) {
 	attention := blocked || failed
 	card := ui.Column(c)
 	if failed {
-		card.Padding(8, 10).Radius(10).Gap(2).Background(chatFailureSurface(t))
+		card.Padding(8, 10).Radius(10).Gap(2).Background(jui.ChatFailureSurface(t))
 	} else if blocked {
 		card.Padding(8, 10).Radius(10).Gap(2).
-			Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
+			Background(jui.RaisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
 	} else {
 		card.Padding(6, 0).Gap(2).
 			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border)
@@ -985,7 +987,7 @@ func (a *App) runCardBody(c *ui.Context, r Run) {
 			ui.Spacer(c)
 			runAgeLabel(c, r, time.Now())
 			if p, mismatch := a.projectMismatch(r); mismatch {
-				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
+				ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(t.Warning).
 					Tooltip("不属于项目 " + p.Name)
 			}
 			if r.Terminal != "" {
@@ -1004,7 +1006,7 @@ func (a *App) runCardBody(c *ui.Context, r Run) {
 		if attention && !*open {
 			if r.Cwd != "" {
 				ui.Row(c).Gap(6).Children(func() {
-					ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
+					ui.Icon(c, jui.IconFolder).FontSize(10).TextColor(t.TextMuted)
 					ui.Text(c, r.Cwd).FontSize(textSize(textCode, 0)).Font("monospace").
 						TextColor(t.TextMuted).SingleLine()
 				})
@@ -1028,7 +1030,7 @@ func (a *App) runFacts(c *ui.Context, r Run) {
 	t := c.Theme()
 	if r.Cwd != "" {
 		ui.Row(c).Gap(6).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
+			ui.Icon(c, jui.IconFolder).FontSize(10).TextColor(t.TextMuted)
 			ui.Text(c, r.Cwd).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 		})
 	}
@@ -1060,13 +1062,13 @@ func (a *App) outputPane(c *ui.Context, r Run) {
 					a.spinner(c, "read:"+r.ID, t.TextMuted)
 				}
 				if out.Why != "" {
-					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
+					ui.Icon(c, jui.IconAlert).FontSize(10).TextColor(t.Warning).
 						Tooltip("仅当前屏幕：" + out.Why)
 				} else if !out.Complete {
-					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("输出可能不完整")
+					ui.Icon(c, jui.IconAlert).FontSize(10).TextColor(t.Warning).Tooltip("输出可能不完整")
 				}
 				if out.Err != "" {
-					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger)
+					ui.Icon(c, jui.IconAlert).FontSize(10).TextColor(t.Danger)
 					ui.Text(c, out.Err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger)
 				}
 				ui.Spacer(c)
@@ -1144,12 +1146,12 @@ func (a *App) pendingPromptStrip(c *ui.Context) {
 	}
 	ui.Row(c).Label("pending prompt").Width(a.chatColumnWidth(c)).
 		Margin(a.chatColumnMargin(c, 6)...).Padding(7, 10).Radius(10).Gap(8).Shrink(0).
-		AlignItems(ui.Center).Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Warning).
+		AlignItems(ui.Center).Background(jui.RaisedSurface(t)).BorderWidth(0.5).BorderColor(t.Warning).
 		Children(func() {
-			icon := iconLock
+			icon := jui.IconLock
 			label := item.ToolName
 			if question {
-				icon, label = iconHelp, "Claude 提问"
+				icon, label = jui.IconHelp, "Claude 提问"
 			}
 			ui.Icon(c, icon).FontSize(12).Shrink(0).TextColor(t.Warning).Tooltip("等待你回答")
 			ui.Text(c, label).FontSize(textSize(textInterface, 0)).Shrink(0).TextColor(t.TextMuted).SingleLine()
@@ -1247,8 +1249,8 @@ func (a *App) composer(c *ui.Context) {
 		borderCol = t.Accent
 	}
 	box := ui.Column(c).Label("composer").Width(a.chatColumnWidth(c)).
-		Margin(a.chatColumnMargin(c, composerBottomInset)...).Padding(12).Radius(10).Shrink(0).
-		Background(raisedSurface(t)).BorderWidth(borderW).BorderColor(borderCol)
+		Margin(a.chatColumnMargin(c, jui.ComposerBottomInset)...).Padding(12).Radius(10).Shrink(0).
+		Background(jui.RaisedSurface(t)).BorderWidth(borderW).BorderColor(borderCol)
 	box.Children(func() {
 		// Selected pictures sit above the input as removable thumbnails.
 		if !btwOpen {
@@ -1302,7 +1304,7 @@ func (a *App) composer(c *ui.Context) {
 			if !ready {
 				// A disabled button's own tooltip stays hidden, so this
 				// quiet glyph carries the reason the send cannot leave.
-				ui.Icon(c, iconLock).FontSize(10).TextColor(t.TextMuted).
+				ui.Icon(c, jui.IconLock).FontSize(10).TextColor(t.TextMuted).
 					Label("send unavailable").Tooltip(tip)
 			}
 			disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || len(a.draftImages) == 0))
@@ -1310,7 +1312,7 @@ func (a *App) composer(c *ui.Context) {
 				Disabled(disabled)
 			b.Children(func() {
 				color := t.Background
-				ui.Icon(c, iconSend).FontSize(12).TextColor(color)
+				ui.Icon(c, jui.IconSend).FontSize(12).TextColor(color)
 			})
 			if disabled {
 				b.Background(t.Text)
@@ -1349,7 +1351,7 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 	}
 	in := ui.TextArea(c, &a.draft).Lines(1, 6).MinHeight(minHeight).Grow(1).
 		Padding(composerInputPadY, 0).BorderWidth(0).Background(ui.Transparent).FontSize(textSize(textBody, 0)).
-		Placeholder(placeholder).PlaceholderColor(inkTertiaryColor(c.Theme())).
+		Placeholder(placeholder).PlaceholderColor(jui.InkTertiaryColor(c.Theme())).
 		Label("message").AutoFocus()
 	if chat != nil {
 		focusComposer(in, &chat.composer, a.draft)
@@ -1418,7 +1420,7 @@ func (a *App) workerCountLine(c *ui.Context) {
 	}
 	ui.Row(c).Width(a.chatColumnWidth(c)).Margin(a.chatColumnMargin(c, 4)...).Shrink(0).
 		Padding(0, 8).Gap(5).AlignItems(ui.Center).Label("worker line").Children(func() {
-		ui.Icon(c, iconTerminal).FontSize(11).TextColor(t.TextMuted)
+		ui.Icon(c, jui.IconTerminal).FontSize(11).TextColor(t.TextMuted)
 		ui.Text(c, fmt.Sprintf("%d 个 worker", len(runs))).FontSize(textSize(textInterface, 0)).
 			TextColor(t.TextMuted).SingleLine().Tooltip(strings.Join(lines, "\n"))
 	})
@@ -1449,12 +1451,12 @@ func (a *App) runEventMark(c *ui.Context, r Run, key string) {
 	case "blocked":
 		ui.Icon(c, statusIcon(r)).FontSize(12).TextColor(color).Tooltip(statusTip(r))
 	default:
-		ui.Icon(c, iconDot).FontSize(6).TextColor(color).Tooltip(statusTip(r))
+		ui.Icon(c, jui.IconDot).FontSize(6).TextColor(color).Tooltip(statusTip(r))
 	}
 }
 
 func (a *App) spinner(c *ui.Context, key string, color ui.Color) ui.Element {
-	ic := ui.Icon(c, iconLoader).FontSize(13).TextColor(color)
+	ic := ui.Icon(c, jui.IconLoader).FontSize(13).TextColor(color)
 	if !c.Preferences().ReduceMotion {
 		ic.Rotate(ic.Loop(key, time.Second, ui.Linear) * 360)
 	}
@@ -1466,50 +1468,20 @@ func (a *App) spinner(c *ui.Context, key string, color ui.Color) ui.Element {
 func terminalChip(c *ui.Context, text string) {
 	t := c.Theme()
 	ui.Text(c, text).FontSize(textSize(textCode, -1)).Font("monospace").TextColor(t.TextMuted).
-		Padding(3, 5).Radius(4).Background(raisedSurface(t)).
+		Padding(3, 5).Radius(4).Background(jui.RaisedSurface(t)).
 		BorderWidth(0.5).BorderColor(t.Border).SingleLine().Shrink(0)
-}
-
-func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).
-		Disabled(disabled).Children(func() {
-		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
-	})
-	if disabled {
-		b.Opacity(0.35)
-	} else {
-		press := b.Animate(buttonPressKey{}, pressTarget(b), 110*time.Millisecond)
-		b.Scale(1-0.06*press, 1-0.06*press)
-		if b.Pressed() || b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-	}
-	if b.Clicked() {
-		fn()
-	}
-	return b
-}
-
-type buttonPressKey struct{}
-
-func pressTarget(b ui.Element) float32 {
-	if b.Pressed() {
-		return 1
-	}
-	return 0
 }
 
 func workbenchStopButton(c *ui.Context, tip string, disabled bool, fn func()) {
 	t := c.Theme()
 	b := ui.ButtonBase(c).Size(26, 26).Radius(13).Center().Label("stop").Tooltip(tip).
 		Disabled(disabled).Children(func() {
-		ui.Icon(c, iconStop).FontSize(12).TextColor(t.TextMuted)
+		ui.Icon(c, jui.IconStop).FontSize(12).TextColor(t.TextMuted)
 	})
 	if disabled {
 		b.Opacity(0.35)
 	} else {
-		press := b.Animate(buttonPressKey{}, pressTarget(b), 110*time.Millisecond)
+		press := b.Animate(jui.ButtonPressKey{}, jui.PressTarget(b), 110*time.Millisecond)
 		b.Scale(1-0.06*press, 1-0.06*press)
 		if b.Pressed() || b.Hovered() {
 			b.Background(t.SurfaceHover)

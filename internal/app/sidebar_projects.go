@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 const sidebarRowHeight float32 = 28
@@ -190,7 +192,7 @@ type sidebarRunsData struct {
 func sidebarRowLook(t *ui.Theme, selected, hovered bool) (ui.Color, int) {
 	switch {
 	case selected:
-		return sidebarSelectedFill(t), 600
+		return jui.SidebarSelectedFill(t), 600
 	case hovered:
 		return t.SurfaceHover, 500
 	default:
@@ -316,7 +318,7 @@ func (a *App) hostPickerPanel(c *ui.Context, picker hostPickerConfig) {
 			}
 			row.Children(func() {
 				if chatHostOptionIsDefault(option, picker.checkedID, localID) {
-					ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent).Shrink(0)
+					ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(t.Accent).Shrink(0)
 				} else {
 					ui.Box(c).Width(12).Shrink(0)
 				}
@@ -412,10 +414,10 @@ func (a *App) sidebarChatBotLabel(chat *chatState) string {
 // sidebarChatMenuItems is one chat's context menu: rename, host rebind,
 // archive and delete. The waiting row and the recent row share it.
 func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
-	if m.Item("重命名").Icon(iconPencilMenu).Chosen() {
+	if m.Item("重命名").Icon(jui.IconPencilMenu).Chosen() {
 		a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
 	}
-	if m.Item("更换 host…").Icon(iconServerMenu).Chosen() {
+	if m.Item("更换 host…").Icon(jui.IconServerMenu).Chosen() {
 		a.openHostRebind(hostRebindChat, chat.meta.ID)
 	}
 	// Archiving is a person's reversible hide. The project's bot chat has its
@@ -423,7 +425,7 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 	// move on its own stays visible.
 	if ChatRoleOf(chat.meta) != ChatRoleBot {
 		reason := a.chatArchiveBlockedReason(chat)
-		item := m.Item("归档").Icon(iconArchiveMenu).Disabled(reason != "")
+		item := m.Item("归档").Icon(jui.IconArchiveMenu).Disabled(reason != "")
 		if reason != "" {
 			item.Trailing(chatArchiveReasonLabel(reason))
 		}
@@ -432,7 +434,7 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 		}
 	}
 	m.Separator()
-	del := m.Item("删除").Icon(iconTrashMenu).Danger()
+	del := m.Item("删除").Icon(jui.IconTrashMenu).Danger()
 	if del.Chosen() {
 		a.requestDeleteChat(chat.meta.ID)
 	}
@@ -563,7 +565,7 @@ func (a *App) sidebarProjectPickerPanel(c *ui.Context) {
 				status := ui.Box(c).Size(6, 6).Radius(3).Shrink(0).
 					Label("project reading status " + id)
 				if a.projectNeedsReading(id) {
-					status.Background(unreadDotColor(t)).Tooltip("有需要你阅读或处理的消息")
+					status.Background(jui.UnreadDotColor(t)).Tooltip("有需要你阅读或处理的消息")
 				}
 				ui.Text(c, project.Name).FontSize(textSize(textInterface, 0)).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)

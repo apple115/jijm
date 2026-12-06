@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 type terminalPresetEditorState struct {
@@ -87,14 +89,14 @@ func (a *App) settingsTerminalPresetsSection(c *ui.Context) {
 	presets := a.terminalPresets()
 
 	ui.Column(c).FillWidth().Gap(10).Label("terminal presets section").Children(func() {
-		hairline(c, t.Border, false).Margin(4, 0, 4, 0)
+		jui.Hairline(c, t.Border, false).Margin(4, 0, 4, 0)
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Icon(c, iconTerminal).FontSize(13).TextColor(t.TextMuted)
+			ui.Icon(c, jui.IconTerminal).FontSize(13).TextColor(t.TextMuted)
 			ui.Text(c, "终端快捷启动").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).Grow(1)
 			addBtn := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(6).Gap(4).AlignItems(ui.Center).
 				BorderWidth(0.5).BorderColor(t.Border).Label("add terminal preset").
 				Children(func() {
-					ui.Icon(c, iconPlus).FontSize(11).TextColor(t.Text)
+					ui.Icon(c, jui.IconPlus).FontSize(11).TextColor(t.Text)
 					ui.Text(c, "添加预设").FontSize(textSize(textInterface, -1)).TextColor(t.Text)
 				})
 			if addBtn.Hovered() {
@@ -114,7 +116,7 @@ func (a *App) settingsTerminalPresetsSection(c *ui.Context) {
 		for i, pr := range presets {
 			presetKeys[i] = "terminal-preset:" + pr.ID
 		}
-		presetTr := a.listExitTransition(c, "terminal-presets", presetKeys, listRowExitTransition)
+		presetTr := a.listExitTransition(c, "terminal-presets", presetKeys, jui.ListRowExitTransition)
 		for _, preset := range presets {
 			pr := preset
 			ui.Row(c).Key("terminal-preset:"+pr.ID).Transition(presetTr).
@@ -138,7 +140,7 @@ func (a *App) settingsTerminalPresetsSection(c *ui.Context) {
 				if editBtn.Clicked() {
 					a.openEditTerminalPresetEditor(pr)
 				}
-				settingsIconButton(c, iconTrash, "delete terminal preset "+pr.ID, "删除此预设", false, func() {
+				settingsIconButton(c, jui.IconTrash, "delete terminal preset "+pr.ID, "删除此预设", false, func() {
 					_ = a.deleteTerminalPreset(pr.ID)
 				})
 			})

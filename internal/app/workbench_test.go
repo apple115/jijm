@@ -10,6 +10,7 @@ import (
 
 	"jijm/internal/memory"
 	"jijm/internal/remote"
+	jui "jijm/internal/ui"
 )
 
 func workbenchFixture(t *testing.T) (*App, *ui.Tester) {
@@ -206,8 +207,8 @@ func TestWorkbenchChatRowDotTurnsGreenForAHostRun(t *testing.T) {
 		t.Fatalf("the host chat row has no status dot: %q", tt.Texts())
 	}
 	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, ui.Hex(jadeApple)) {
-		t.Fatalf("host run dot = %v, want %v", px, ui.Hex(jadeApple))
+	if !sidebarSameColor(px, ui.Hex(jui.JadeApple)) {
+		t.Fatalf("host run dot = %v, want %v", px, ui.Hex(jui.JadeApple))
 	}
 }
 
@@ -226,8 +227,8 @@ func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
 		t.Fatalf("the open host chat row has no status dot: %q", tt.Texts())
 	}
 	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, ui.Hex(jadeApple)) {
-		t.Fatalf("open host chat dot = %v, want %v", px, ui.Hex(jadeApple))
+	if !sidebarSameColor(px, ui.Hex(jui.JadeApple)) {
+		t.Fatalf("open host chat dot = %v, want %v", px, ui.Hex(jui.JadeApple))
 	}
 }
 
@@ -277,8 +278,8 @@ func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
 		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
 	}
 	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, ui.Hex(jadeApple)) {
-		t.Fatalf("running dot = %v, want the running green %v", px, ui.Hex(jadeApple))
+	if !sidebarSameColor(px, ui.Hex(jui.JadeApple)) {
+		t.Fatalf("running dot = %v, want the running green %v", px, ui.Hex(jui.JadeApple))
 	}
 }
 

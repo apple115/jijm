@@ -5,6 +5,8 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // terminalPanelTheme makes the emulator's surface follow the app's own
@@ -21,8 +23,8 @@ func terminalPanelTheme(base *ui.Theme) *terminal.Theme {
 }
 
 var (
-	terminalLightTheme = terminalPanelTheme(lightAppearance)
-	terminalDarkTheme  = terminalPanelTheme(darkAppearance)
+	terminalLightTheme = terminalPanelTheme(jui.LightAppearance)
+	terminalDarkTheme  = terminalPanelTheme(jui.DarkAppearance)
 )
 
 // terminalScreen is the emulator the panel shows. *terminal.Terminal

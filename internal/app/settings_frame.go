@@ -1,6 +1,10 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
+)
 
 // settingsSection is the one settings page shown in the content frame.
 type settingsSection uint8
@@ -60,17 +64,17 @@ func (s settingsSection) navLabel() string {
 func (s settingsSection) icon() *ui.SVG {
 	switch s {
 	case settingsSectionAppearance:
-		return iconMonitor
+		return jui.IconMonitor
 	case settingsSectionNotifications:
-		return iconBell
+		return jui.IconBell
 	case settingsSectionProjects:
-		return iconProjects
+		return jui.IconProjects
 	case settingsSectionPaths:
-		return iconFolder
+		return jui.IconFolder
 	case settingsSectionConnections:
-		return iconGlobe
+		return jui.IconGlobe
 	default:
-		return iconHelp
+		return jui.IconHelp
 	}
 }
 
@@ -130,11 +134,11 @@ func (a *App) settingsFrame(c *ui.Context) {
 
 func (a *App) settingsFrameHeader(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Label("settings header").Height(bandHeight).Shrink(0).FillWidth().
+	ui.Row(c).Label("settings header").Height(jui.BandHeight).Shrink(0).FillWidth().
 		Gap(8).Padding(0, 12).AlignItems(ui.Center).Background(t.Background).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		iconButton(c, iconArrowLeft, "close settings", "返回", false, a.closeSettings)
-		ui.Icon(c, iconGear).FontSize(13).TextColor(t.TextMuted)
+		jui.IconButton(c, jui.IconArrowLeft, "close settings", "返回", false, a.closeSettings)
+		ui.Icon(c, jui.IconGear).FontSize(13).TextColor(t.TextMuted)
 		ui.Text(c, "设置").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
 		ui.Spacer(c)
 	})

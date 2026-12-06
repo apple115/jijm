@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 const (
@@ -358,7 +360,7 @@ func (a *App) assistantImages(c *ui.Context, item ChatItem, origin chatFileOrigi
 		var path string
 		switch {
 		case origin.Err != "":
-			ui.Icon(c, iconImage).FontSize(20).TextColor(t.TextMuted).
+			ui.Icon(c, jui.IconImage).FontSize(20).TextColor(t.TextMuted).
 				Label("image " + dest).Tooltip(dest)
 			continue
 		case isRemoteFilesTarget(origin.Target):

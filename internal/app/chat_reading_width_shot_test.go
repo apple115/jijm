@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+
+	jui "jijm/internal/ui"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,5 +45,5 @@ func TestChatReadingWidthShots(t *testing.T) {
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
-	saveShot(t, filepath.Join(dir, fmt.Sprintf("reading-%d.png", int(chatContentWidth))), tt)
+	saveShot(t, filepath.Join(dir, fmt.Sprintf("reading-%d.png", int(jui.ChatContentWidth))), tt)
 }

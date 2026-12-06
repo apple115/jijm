@@ -15,6 +15,8 @@ import (
 	"jijm/internal/remote"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // A paragraph containing only a link has the same plain text label as its
@@ -515,15 +517,15 @@ func TestAssistantTableUsesFullChatWidthWhileProseStaysCapped(t *testing.T) {
 	if !ok {
 		t.Fatalf("prose missing: %q", tt.Texts())
 	}
-	if proseRect.W > chatContentWidth+1 {
-		t.Fatalf("prose width = %.1f, want <= %.1f", proseRect.W, chatContentWidth)
+	if proseRect.W > jui.ChatContentWidth+1 {
+		t.Fatalf("prose width = %.1f, want <= %.1f", proseRect.W, jui.ChatContentWidth)
 	}
 	tailRect, ok := tt.Find(tail)
 	if !ok {
 		t.Fatalf("tail prose missing: %q", tt.Texts())
 	}
-	if tailRect.W > chatContentWidth+1 {
-		t.Fatalf("tail prose width = %.1f, want <= %.1f", tailRect.W, chatContentWidth)
+	if tailRect.W > jui.ChatContentWidth+1 {
+		t.Fatalf("tail prose width = %.1f, want <= %.1f", tailRect.W, jui.ChatContentWidth)
 	}
 
 	tableInfo, ok := tt.AccessByRole(ui.RoleTable, "")
@@ -534,12 +536,12 @@ func TestAssistantTableUsesFullChatWidthWhileProseStaysCapped(t *testing.T) {
 	if !ok {
 		t.Fatalf("rightmost cell missing: %q", tt.Texts())
 	}
-	if rightEdge := rightCell.X + rightCell.W; rightEdge <= proseRect.X+chatContentWidth+40 {
+	if rightEdge := rightCell.X + rightCell.W; rightEdge <= proseRect.X+jui.ChatContentWidth+40 {
 		t.Fatalf("rightmost table cell ends at %.1f, expected past prose right edge %.1f (table=%.1f+%.1f)",
-			rightEdge, proseRect.X+chatContentWidth, tableInfo.Bounds.X, tableInfo.Bounds.W)
+			rightEdge, proseRect.X+jui.ChatContentWidth, tableInfo.Bounds.X, tableInfo.Bounds.W)
 	}
-	if tableInfo.Bounds.W <= chatContentWidth+40 {
-		t.Fatalf("table width = %.1f, want > %.1f", tableInfo.Bounds.W, chatContentWidth+40)
+	if tableInfo.Bounds.W <= jui.ChatContentWidth+40 {
+		t.Fatalf("table width = %.1f, want > %.1f", tableInfo.Bounds.W, jui.ChatContentWidth+40)
 	}
 }
 
@@ -576,15 +578,15 @@ func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
 	if !ok {
 		t.Fatalf("prose missing: %q", tt.Texts())
 	}
-	if proseRect.W > chatContentWidth+1 {
-		t.Fatalf("prose width = %.1f, want <= %.1f", proseRect.W, chatContentWidth)
+	if proseRect.W > jui.ChatContentWidth+1 {
+		t.Fatalf("prose width = %.1f, want <= %.1f", proseRect.W, jui.ChatContentWidth)
 	}
 	diagRect, ok := tt.Find("Mermaid diagram")
 	if !ok {
 		t.Fatalf("mermaid diagram missing: %q", tt.Texts())
 	}
-	if diagRect.W <= chatContentWidth+200 {
-		t.Fatalf("mermaid diagram width = %.1f, want full chat column width > %.1f", diagRect.W, chatContentWidth+200)
+	if diagRect.W <= jui.ChatContentWidth+200 {
+		t.Fatalf("mermaid diagram width = %.1f, want full chat column width > %.1f", diagRect.W, jui.ChatContentWidth+200)
 	}
 }
 

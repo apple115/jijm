@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // The right column is one inspector with icon tabs. Git keeps its own
@@ -266,7 +268,7 @@ func (a *App) chatColumnWidth(c *ui.Context) float32 {
 	// width left the page half empty and the thread centered with it. The
 	// thread keeps its own room for the tool rail; the composer under it
 	// may run wider, where the rail never reaches.
-	return max(0, a.chatPaneWidth(c)-2*chatMessagePadding)
+	return max(0, a.chatPaneWidth(c)-2*jui.ChatMessagePadding)
 }
 
 // chatColumnMargin keeps the composer block on the message column's guide.
@@ -275,7 +277,7 @@ func (a *App) chatColumnMargin(c *ui.Context, bottom float32) []float32 {
 	// inset is the same on both sides; nothing centers it any more.
 	pane := a.chatPaneWidth(c)
 	width := a.chatColumnWidth(c)
-	left := chatMessagePadding
+	left := jui.ChatMessagePadding
 	right := max(0, pane-left-width)
 	return []float32{0, right, bottom, left}
 }

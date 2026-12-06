@@ -4,6 +4,8 @@ import (
 	"jijm/internal/model"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 func gitAuthor(commit model.Commit) string {
@@ -39,9 +41,9 @@ const gitChevronLead = gitLogRowInset + gitChevronWidth + gitLogRowGap
 // gitChevron is the disclosure mark of a row with an inline patch: right
 // while closed, down while open.
 func gitChevron(c *ui.Context, open bool, color ui.Color) {
-	ic := iconChevronRight
+	ic := jui.IconChevronRight
 	if open {
-		ic = iconChevronDown
+		ic = jui.IconChevronDown
 	}
 	ui.Icon(c, ic).FontSize(10).TextColor(color).Width(gitChevronWidth).Shrink(0)
 }
@@ -53,6 +55,6 @@ func gitDayCaption(c *ui.Context, label string) {
 	ui.Row(c).FillWidth().Height(gitDayCapHeight).Padding(0, gitLogRowInset).
 		AlignItems(ui.End).Label("git day " + label).Children(func() {
 		ui.Text(c, label).FontSize(textSize(textInterface, -2)).FontWeight(600).
-			TextColor(inkTertiaryColor(t)).SingleLine()
+			TextColor(jui.InkTertiaryColor(t)).SingleLine()
 	})
 }

@@ -7,6 +7,8 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 func installedTestFont(t *testing.T, target fontTarget, preferred string) string {
@@ -155,7 +157,7 @@ func TestFontPickerSearchCommitCancelAndReset(t *testing.T) {
 func TestFontInterfaceThemeIsLocalAndBodyIsIndependent(t *testing.T) {
 	a := New("")
 	a.cfg.Fonts.Interface = installedTestFont(t, fontInterface, "Helvetica")
-	light, dark := *lightAppearance, *darkAppearance
+	light, dark := *jui.LightAppearance, *jui.DarkAppearance
 	var got ui.Theme
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.applyTheme(c)
@@ -169,7 +171,7 @@ func TestFontInterfaceThemeIsLocalAndBodyIsIndependent(t *testing.T) {
 			t.Fatalf("theme=%+v", got)
 		}
 	}
-	if *lightAppearance != light || *darkAppearance != dark || a.fontFamily(fontBody) != "system-ui" {
+	if *jui.LightAppearance != light || *jui.DarkAppearance != dark || a.fontFamily(fontBody) != "system-ui" {
 		t.Fatal("interface font mutated shared themes or the default body family")
 	}
 	a.cfg.Fonts.Interface = ""

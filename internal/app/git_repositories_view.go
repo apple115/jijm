@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 func (a *App) gitRepositorySelector(c *ui.Context) {
@@ -28,7 +30,7 @@ func (a *App) gitRepositorySelector(c *ui.Context) {
 		}
 		sel := ui.SelectBase(c, &choice)
 		sel.Trigger.Label("git repository").Tooltip(choice).Grow(1).Padding(3, 6).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(11).TextColor(t.TextMuted)
+			ui.Icon(c, jui.IconFolder).FontSize(11).TextColor(t.TextMuted)
 			label := filepath.Base(choice)
 			if rel, err := filepath.Rel(r.base.cwd, choice); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 				label = rel
@@ -56,7 +58,7 @@ func (a *App) gitRepositorySelector(c *ui.Context) {
 			if r.limited {
 				tip = fmt.Sprintf("仓库扫描上限：%d 层 / %d 目录 / %d 条目", gitDiscoverDepth, gitDiscoverDirs, gitDiscoverEntries) + "\n" + tip
 			}
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(tip)
+			ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(t.Warning).Tooltip(tip)
 		}
 	})
 }

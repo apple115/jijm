@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 func TestChatContextHistoryRecording(t *testing.T) {
@@ -27,7 +29,7 @@ func TestChatContextHistoryRecording(t *testing.T) {
 
 func TestChatHeaderHasNoContextButton(t *testing.T) {
 	a, _, _ := composerFixture(t)
-	tt := ui.NewTester(a.chatHeader, 900, int(chatHeaderHeight))
+	tt := ui.NewTester(a.chatHeader, 900, int(jui.ChatHeaderHeight))
 	tt.Frame()
 	if _, ok := tt.Access("chat context"); ok {
 		t.Fatalf("chat header still has the context button: %q", tt.Texts())

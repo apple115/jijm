@@ -8,6 +8,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
+
+	jui "jijm/internal/ui"
 )
 
 // chatInlineCodeExts are source/document extensions that inline code
@@ -184,7 +186,7 @@ func (a *App) assistantFileRows(c *ui.Context, item ChatItem) {
 	if len(refs) == 0 {
 		return
 	}
-	ui.Column(c).FillWidth().MaxWidth(chatContentWidth).Children(func() {
+	ui.Column(c).FillWidth().MaxWidth(jui.ChatContentWidth).Children(func() {
 		if len(refs) == 1 {
 			a.chatChangeRow(c, origin, refs[0])
 			return
@@ -208,7 +210,7 @@ func (a *App) chatChangeList(c *ui.Context, id string, origin chatFileOrigin, re
 	trigger := parts.Trigger.FillWidth().Gap(6).Padding(3, 6).Radius(6).
 		AlignItems(ui.Center).Label(key).Tooltip(tip)
 	trigger.Children(func() {
-		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
+		ui.Icon(c, jui.IconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
 			Rotate(chatDisclosureAngle(open)).Label("chat changes disclosure")
 		ui.Text(c, fmt.Sprintf("改动 %d 个文件", len(refs))).FontSize(textSize(textInterface, 0)).
 			TextColor(t.TextMuted).SingleLine().Shrink(0)

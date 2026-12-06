@@ -7,6 +7,8 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 const chatNavigationLimit = 40
@@ -155,7 +157,7 @@ func currentNavigationAnchor(anchors []chatNavigationAnchor, first, last int, at
 // thread's right column: the tool rail, its inset above and below, three
 // marks and the composer's block. Below it the rail keeps the column.
 func chatNavigationMinPane() float32 {
-	return bandHeight + chatNavigationMinHeight + 2*chatNavigationInset + 3*14 + 16 + 96
+	return jui.BandHeight + jui.ChatNavigationMinHeight + 2*jui.ChatNavigationInset + 3*14 + 16 + 96
 }
 
 func navigationWindow(count, current int) []int {
@@ -220,9 +222,9 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	chatID := a.activeChatID
 	// The ruler hugs the thread's right edge. It lives inside the list,
 	// whose top is the search bar's bottom when that bar is open.
-	top := chatNavigationInset
+	top := jui.ChatNavigationInset
 	if a.chatSearch.open {
-		top -= chatSearchBarHeight
+		top -= jui.ChatSearchBarHeight
 	}
 	// A pane too short for three marks drops the ruler instead of squeezing
 	// it to nothing. The estimate uses the window height, because the list's
@@ -231,12 +233,12 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 		return
 	}
 	ui.Column(c.Key("chat-navigation:" + chatID)).Label("chat navigation").
-		Absolute().Right(chatNavigationInset).Top(top).Bottom(16).Width(chatNavigationWidth).MaxHeight(480).
+		Absolute().Right(jui.ChatNavigationInset).Top(top).Bottom(16).Width(jui.ChatNavigationWidth).MaxHeight(480).
 		AlignItems(ui.Center).Children(func() {
 		for _, index := range navigationWindow(len(anchors), current) {
 			anchor := anchors[index]
 			button := ui.ButtonBase(c.Key(anchor.key)).Label("chat turn " + anchor.key).
-				Tooltip(anchor.tip).FontSize(textSize(textInterface, 0)).Width(chatNavigationWidth).Height(14).MinHeight(0).Shrink(1).KeepFocus()
+				Tooltip(anchor.tip).FontSize(textSize(textInterface, 0)).Width(jui.ChatNavigationWidth).Height(14).MinHeight(0).Shrink(1).KeepFocus()
 			// The ruler is a rhythm, not a chart: one dash per person's turn,
 			// a 20 DIP hairline for the others and a 24 DIP ink dash where the
 			// viewport is. Width carries the only emphasis, so no colour is
