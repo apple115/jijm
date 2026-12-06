@@ -61,7 +61,6 @@ type hostRuntime struct {
 	local             *mobilehost.Host
 	localEndpointPath string
 	bot               *mobilehost.BotRuntime
-	group             *hostMainGroups
 	workflows         *workflow.Service
 	schedules         *schedule.Store
 	peers             *mobilehost.PairedHostManager
@@ -126,8 +125,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 			r.counters.Inc(diag.CounterBotEvents)
 			r.bot.ChatTurnEnded(meta, turnID, state, sourceBotID)
 		},
-		TurnCompleted:    r.turnCompleted,
-		ExecStateWritten: r.mainGroupExecState,
+		TurnCompleted: r.turnCompleted,
 	})
 	r.Terminals = mobilehost.NewTerminals(mobilehost.TerminalsConfig{
 		Context: ctx, Client: r.client, Post: r.post, Run: r.run, Active: r.activeTarget, Notice: r.notice,
@@ -146,14 +144,13 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		},
 	})
 	r.botTools = mobilehost.NewBotTools(docs, mobilehost.BotToolConfig{
-		Runs:            r.runsSnapshot,
-		Terminals:       r.botTerminals,
-		Send:            r.botSendWork,
-		Interrupt:       r.botInterruptChat,
-		ReadTerminal:    r.botReadTerminal,
-		WorkChatState:   r.botWorkChatState,
-		WorkChatCreated: r.mainGroupWorkChat,
-		Stopping:        func() bool { return r.ctx.Err() != nil },
+		Runs:          r.runsSnapshot,
+		Terminals:     r.botTerminals,
+		Send:          r.botSendWork,
+		Interrupt:     r.botInterruptChat,
+		ReadTerminal:  r.botReadTerminal,
+		WorkChatState: r.botWorkChatState,
+		Stopping:      func() bool { return r.ctx.Err() != nil },
 		UpsertTimer: func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error {
 			r.counters.Inc(diag.CounterBotTimerSets)
 			return r.bot.UpsertTimer(projectID, botID, chatID, timerID, eventType, at, payload)
@@ -165,9 +162,6 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		CronTimers: r.bot.CronTimers,
 		Notify:     r.botNotify,
 	})
-	// The main group is opened before the mobile and GUI servers so a phone
-	// that connects during launch already sees the durable feed.
-	r.startMainGroup()
 	r.peers = mobilehost.NewPairedHostManager(mobilehost.NewHostRegistry(mobilehost.HostsPath()), docs,
 		mobilehost.PairedHostManagerConfig{Notice: r.notice, ReadOnlyRegistry: true})
 	r.StoreBackend.Configure(func() *localstore.Service { return docs }, r.documentChanged)
@@ -199,8 +193,6 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		if err := r.bot.Start(); err != nil {
 			r.notice("Bot 运行时启动失败："+err.Error(), true)
 		}
-		r.group.sync()
-		r.mainGroupReconcile()
 		r.startHC()
 	}
 	if ctx.Err() == nil {
@@ -457,7 +449,6 @@ func (r *hostRuntime) documentChanged(docID string) {
 	r.post(func() {
 		r.ChatRuntime.DocumentsChanged(docID)
 		r.bot.DocumentsChanged(docID)
-		r.mainGroupDocumentsChanged(docID)
 		r.mobileChanged()
 	})
 }

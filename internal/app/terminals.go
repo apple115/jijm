@@ -1198,20 +1198,3 @@ func (a *App) abandonTerminals() []string {
 	a.terminals.stale = true
 	return addresses
 }
-
-// reusableTerminal is the row the phone's Start and Restart fall back to when
-// nothing is selected: the most recent live one, else the most recent row. A
-// phone never makes the desktop pile up new terminals.
-func (a *App) reusableTerminal() *terminalItem {
-	var last, live *terminalItem
-	for _, item := range a.terminals.items {
-		last = item
-		if item.phase == shellLive || item.phase == shellStarting {
-			live = item
-		}
-	}
-	if live != nil {
-		return live
-	}
-	return last
-}

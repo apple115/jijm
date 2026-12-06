@@ -139,9 +139,6 @@ func (a *App) installLocalDocuments(opened localDocumentsOpen) error {
 			a.notify("本地文档写入失败："+err.Error(), true)
 		})
 	})
-	// The main group is one document per workspace. On the host it owns
-	// dispatch; on the GUI it is a read/write replica of the same feed.
-	a.startMainGroup(a.localStore())
 	service.SweepOrphanBlobsAsync(blobOrphanGrace, func(err error) {
 		a.submit(func() {
 			if !a.stopping {

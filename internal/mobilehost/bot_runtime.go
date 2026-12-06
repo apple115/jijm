@@ -300,23 +300,6 @@ func (r *BotRuntime) ensureBotChat(projectID, botID string) (core.Chat, bool, er
 	return chat, true, nil
 }
 
-// LocalProject resolves one project this host owns.
-func (r *BotRuntime) LocalProject(projectID string) (core.Project, bool) {
-	return r.localProject(projectID)
-}
-
-// BotRecord resolves one Bot record on a local project.
-func (r *BotRuntime) BotRecord(projectID, botID string) (core.Bot, error) {
-	return r.botRecord(projectID, botID)
-}
-
-// EnsureBotChat returns the Bot's chat, creating the durable chat row when the
-// Bot has never been opened. The main group delivery path uses it so a first
-// message always has the queue the executor already understands.
-func (r *BotRuntime) EnsureBotChat(projectID, botID string) (core.Chat, bool, error) {
-	return r.ensureBotChat(projectID, botID)
-}
-
 func (r *BotRuntime) RenameBot(chatID, name string) (remote.BotRenameResult, error) {
 	if r == nil || r.cfg.Docs == nil {
 		return remote.BotRenameResult{}, remote.ErrNotReady

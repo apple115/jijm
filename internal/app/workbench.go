@@ -60,7 +60,6 @@ type workbenchPage uint8
 const (
 	pageChat workbenchPage = iota
 	pageBot
-	pageGroup
 	pageGit
 	pageGitHub
 	pageTerminal
@@ -121,8 +120,6 @@ func (a *App) applyWorkbenchPage(p workbenchPage) {
 		a.ensureWorkbenchChat()
 	case pageBot:
 		a.ensureWorkbenchBot()
-	case pageGroup:
-		a.ensureMainGroupLoaded()
 	case pageGitHub:
 		a.ensureGitHubLoaded()
 	case pageFiles:

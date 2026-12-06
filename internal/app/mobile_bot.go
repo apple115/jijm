@@ -10,31 +10,8 @@ import (
 	"time"
 
 	"jijm/internal/memory"
-	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 )
-
-func (a *App) botReads() *mobilehost.BotReadBackend {
-	return &mobilehost.BotReadBackend{
-		Project: a.projectByID,
-		Chats: func() []BoardChat {
-			chats := make([]BoardChat, 0, len(a.chats))
-			for _, chat := range a.chats {
-				if chat == nil {
-					continue
-				}
-				chats = append(chats, botToolBoardChat(chat))
-			}
-			return chats
-		},
-		Runs:   func() []BoardRun { return botToolBoardRuns(a.runs) },
-		Memory: a.botMemoryStore,
-	}
-}
-
-func (a *App) BotMemory(projectID string, botID ...string) (remote.BotMemoryResult, error) {
-	return a.botReads().BotMemory(projectID, botID...)
-}
 
 // --- bot lifecycle ---------------------------------------------------------
 //

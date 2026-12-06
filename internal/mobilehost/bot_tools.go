@@ -78,13 +78,10 @@ type BotToolConfig struct {
 	Memory        func() (*memory.Store, error)
 	Now           func() time.Time
 	Stopping      func() bool
-	// WorkChatCreated runs after a Bot opens a work chat. It is how a main
-	// group delivery records the new chat as an acceptance association.
-	WorkChatCreated func(botChatID, workChatID, title string)
-	UpsertTimer     func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error
-	CancelTimer     func(projectID, botID, timerID string) error
-	CronTimers      func(projectID, botID string) (*bot.Timers, error)
-	Notify          func(ctx context.Context, title, body, url string) error
+	UpsertTimer   func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error
+	CancelTimer   func(projectID, botID, timerID string) error
+	CronTimers    func(projectID, botID string) (*bot.Timers, error)
+	Notify        func(ctx context.Context, title, body, url string) error
 }
 
 type BotTools struct {
@@ -435,9 +432,6 @@ func (t *BotTools) chatNew(ctx context.Context, scope botToolScope, raw json.Raw
 	}
 	if err := t.docs.CreateChatRow(meta); err != nil {
 		return nil, err
-	}
-	if t.cfg.WorkChatCreated != nil {
-		t.cfg.WorkChatCreated(scope.BotChatID, meta.ID, meta.Title)
 	}
 	if _, err := t.cfg.Send(ctx, meta.ID, scope.BotID, brief, images); err != nil {
 		return nil, err

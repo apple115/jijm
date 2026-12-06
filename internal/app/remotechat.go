@@ -231,54 +231,6 @@ func (a *App) syncRemoteChatLink() {
 			l.unwatch()
 		}
 	}
-	a.publishMainGroupLink()
-}
-
-// publishMainGroupLink hands the local host's watch-free live link to
-// background group callers without letting them read the UI-thread-only link
-// map. A chat link may be failing to open an unknown local chat; that must not
-// break the project feed, which needs no chat at all.
-func (a *App) publishMainGroupLink() {
-	if !a.guiClient || a.remoteHosts == nil {
-		a.closeMainGroupLink()
-		return
-	}
-	hostID := ""
-	if a.localHostEndpoint != nil {
-		hostID = strings.TrimSpace(a.localHostEndpoint.HostID)
-	} else {
-		for _, record := range a.remoteHosts.Records() {
-			if record.Local {
-				hostID = strings.TrimSpace(record.HostID)
-				break
-			}
-		}
-	}
-	if hostID == "" {
-		a.closeMainGroupLink()
-		return
-	}
-	record, ok := a.remoteHosts.registry.get(hostID)
-	if !ok {
-		a.closeMainGroupLink()
-		return
-	}
-	if a.groupLive == nil || a.groupLive.record.HostID != hostID || a.groupLive.closed ||
-		strings.TrimSpace(a.groupLive.record.Socket) != strings.TrimSpace(record.Socket) {
-		if a.groupLive != nil {
-			a.groupLive.close()
-		}
-		a.groupLive = a.newRemoteChatLink(record)
-	}
-	a.groupLink.Store(a.groupLive)
-}
-
-func (a *App) closeMainGroupLink() {
-	if a.groupLive != nil {
-		a.groupLive.close()
-		a.groupLive = nil
-	}
-	a.groupLink.Store(nil)
 }
 
 // closeRemoteChatLink closes and forgets one host's link. A re-pairing uses
@@ -300,7 +252,6 @@ func (a *App) stopRemoteChatLinks() {
 		delete(a.remoteChats, hostID)
 		l.close()
 	}
-	a.closeMainGroupLink()
 }
 
 // watch points the link at chatID. It must run on the UI loop. The

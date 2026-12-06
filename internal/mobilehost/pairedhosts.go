@@ -407,10 +407,6 @@ type PairedHostManagerConfig struct {
 	DialTimeout time.Duration
 	Now         func() time.Time
 	Notice      func(text string, isErr bool)
-	// Applied runs after a full sync session imported remote documents. A
-	// GUI replica that read its project list before joining the host uses
-	// this to read the new rows without a restart.
-	Applied func()
 }
 
 func (c PairedHostManagerConfig) withDefaults() PairedHostManagerConfig {
@@ -1509,9 +1505,6 @@ func (w *PairedHostWorker) runFullSession(ctx context.Context, client *remote.Cl
 	docs, err := session.Run(ctx)
 	if hello, ok := client.Hello(); ok {
 		w.setVersion(hello.ServerVersion)
-	}
-	if err == nil && docs > 0 && w.mgr.cfg.Applied != nil {
-		w.mgr.cfg.Applied()
 	}
 	return docs, err
 }

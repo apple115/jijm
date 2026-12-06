@@ -14,11 +14,9 @@ type (
 	localHostUpsert         = localstore.HostUpsert
 	chatItemAdd             = localstore.ChatItemAdd
 	chatTextChunk           = localstore.ChatTextChunk
-	localstoreMainGroupRow  = localstore.MainGroupRow
 )
 
 var (
-	isMainGroupChatID            = localstore.IsMainGroupChatID
 	openLocalDocs                = localstore.OpenService
 	errLocalDocsClosed           = localstore.ErrClosed
 	errLocalDocsLocked           = localstore.ErrLocked

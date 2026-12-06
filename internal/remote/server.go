@@ -4699,18 +4699,6 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, result)
 
-	case "main-group.snapshot":
-		c.handleMainGroupSnapshot(req)
-
-	case "main-group.send":
-		c.handleMainGroupSend(req)
-
-	case "main-group.remember":
-		c.handleMainGroupRemember(req)
-
-	case "main-group.remember-note":
-		c.handleMainGroupRememberNote(req)
-
 	case "preview.open":
 		var params PreviewOpenParams
 		if err := decodeParams(req.Params, &params); err != nil {

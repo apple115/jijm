@@ -77,11 +77,7 @@ func (a *App) View(c *ui.Context) {
 		})
 	}
 	width, height := c.Size()
-	if a.whiteboard.active {
-		a.whiteboardRootView(c)
-	} else {
-		a.workbenchView(c)
-	}
+	a.workbenchView(c)
 	a.templatesView(c)
 	a.botGoalsView(c)
 	a.pathPickerView(c)
@@ -217,17 +213,6 @@ func (a *App) conversationColumn(c *ui.Context) {
 	// person-to-person chat: aligned bubbles with a sender rhythm, and
 	// machine output centered between them. Every other chat keeps the
 	// shared transcript.
-	a.conversationThreadBody(c)
-	a.conversationStrips(c)
-}
-
-// conversationThreadBody is the transcript and its strips without any
-// composer. The whiteboard visit layer composes the same body under its own
-// top input.
-func (a *App) conversationThreadBody(c *ui.Context) {
-	if a.active() == nil {
-		return
-	}
 	bot := a.activeBotChat() != nil
 	ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).Label("chat thread").Grow(1).MinWidth(0).FillHeight().Children(func() {
@@ -296,18 +281,12 @@ func (a *App) conversationThreadBody(c *ui.Context) {
 			}
 		})
 	})
-}
-
-// conversationStrips is the pending prompt, outbox and worker line above the
-// composer, plus the ephemeral /btw card for ordinary chats.
-func (a *App) conversationStrips(c *ui.Context) {
 	a.pendingPromptStrip(c)
 	a.outboxStrip(c)
 	a.workerCountLine(c)
-	if a.activeBotChat() == nil {
+	if !bot {
 		a.chatBtwCard(c)
 	}
-	bot := a.activeBotChat() != nil
 	if bot {
 		a.botLaunchRow(c, a.active())
 		a.botComposer(c)

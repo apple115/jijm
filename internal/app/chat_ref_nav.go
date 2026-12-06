@@ -1,10 +1,6 @@
 package app
 
-import (
-	"strings"
-
-	"github.com/egoist/mygo/ui"
-)
+import "github.com/egoist/mygo/ui"
 
 type chatRefScroll struct {
 	Chat  string
@@ -42,18 +38,6 @@ func (a *App) openChatRef(target chatRefTarget) {
 	chat := a.chatByID(target.Chat)
 	if chat == nil {
 		return
-	}
-	// A source link followed from the whiteboard opens the visit layer rather
-	// than switching the rail shell's page behind it. A link into another
-	// project switches the visible project first.
-	if a.whiteboard.active {
-		if projectID := strings.TrimSpace(chat.meta.ProjectID); projectID != "" &&
-			projectID != a.whiteboardProjectID() {
-			a.switchWhiteboardProject(projectID)
-		}
-		if a.openWhiteboardVisit(chat.meta.ID, target.Item) {
-			return
-		}
 	}
 	a.openChatInWorkbench(chat.meta.ID)
 	if a.activeChatID != chat.meta.ID {

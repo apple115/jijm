@@ -329,13 +329,6 @@ type App struct {
 	// transient state (bot_board_view.go, bot_goals_view.go,
 	// bot_memory_view.go). UI thread only.
 	botSurface botSurfaceState
-	// group is the main group page's feed projection and composer
-	// (maingroup.go, maingroup_view.go). UI thread only.
-	group mainGroupUIState
-	// whiteboard is the native whiteboard root: its layer stack, captured
-	// tool adapters, top composer and command state (whiteboard_app.go).
-	// UI thread only.
-	whiteboard whiteboardUIState
 
 	// chats is the tab list. Only the active chat is mirrored into the
 	// legacy chat/orch fields above; a background chat keeps its runtime
@@ -401,17 +394,7 @@ type App struct {
 	// remoteChats holds one live link per paired host (remotechat.go),
 	// keyed by host id. A link follows its host's active chat; links whose
 	// host has no active chat stay connected.
-	remoteChats map[string]*remoteChatLink
-	// groupRPC is the GUI's main-group transport. Production leaves it nil and
-	// calls the local host's live link; tests inject a fake. groupLink is the
-	// local host link published for background main-group calls, because the
-	// link map itself is UI-thread only.
-	groupRPC  func(context.Context, string, any, any) error
-	groupLink atomic.Pointer[remoteChatLink]
-	// groupLive is the local host's watch-free link for main-group RPC. It
-	// is deliberately separate from the chat links: a chat the host does not
-	// know (a fresh replica placeholder) must not take the project feed down.
-	groupLive      *remoteChatLink
+	remoteChats    map[string]*remoteChatLink
 	previewTunnels previewTunnelsState
 	// localDocsFailed means the private document layer could not open. The
 	// app must then not write hc documents: local history would never read
@@ -546,7 +529,6 @@ func New(hcPath string) *App {
 	a.git.logList.Label = func(i int) string { return a.git.data.Log.Commits[i].Subject }
 
 	a.guiClient = false
-	a.group = newMainGroupUIState()
 	return a
 }
 
@@ -554,9 +536,6 @@ func NewDesktop(hcPath string) *App {
 	a := New(hcPath)
 	a.guiClient = true
 	a.sidebarWidth = workbenchRailWidth
-	// The native desktop window opens on the whiteboard. The rail shell
-	// stays one explicit action away.
-	a.whiteboard.active = true
 	return a
 }
 
@@ -796,7 +775,6 @@ func (a *App) Stop() {
 		a.updateUnwatch = nil
 	}
 	a.stopTerminal()
-	a.stopWhiteboard()
 	a.stopDiagrams()
 	a.stopShell()
 	if a.chatsSaveTimer != nil {
