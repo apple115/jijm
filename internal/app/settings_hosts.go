@@ -62,6 +62,15 @@ func remoteHostKindLabel(kind string) string {
 	return kind
 }
 
+func remoteHostVersionLabel(version string) string {
+	version = strings.TrimSpace(version)
+	version = strings.TrimPrefix(version, "v")
+	if version == "" {
+		return ""
+	}
+	return "v" + version
+}
+
 // hostRoleOffWarning is the exact consequence of disabling the local host
 // (spec 11.2): bound chats keep their data and queue, and v1 has no
 // migration to another host.

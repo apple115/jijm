@@ -181,6 +181,10 @@ func (a *App) settingsHostsModel(c *ui.Context) settingspage.Hosts {
 			SyncLine: remoteHostSyncLine(state.LastSync, now),
 			Local:    state.Local,
 		}
+		if version := remoteHostVersionLabel(state.Version); version != "" {
+			host.Version = version
+			host.VersionTip = "Host 版本 " + strings.TrimSpace(state.Version)
+		}
 		switch remoteHostStatusFor(state) {
 		case remoteHostConnected:
 			host.Status = settingspage.HostConnected

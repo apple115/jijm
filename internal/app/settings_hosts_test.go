@@ -58,6 +58,19 @@ func TestSettingsHostKindLabel(t *testing.T) {
 	}
 }
 
+func TestSettingsHostVersionLabel(t *testing.T) {
+	for version, want := range map[string]string{
+		"":                    "",
+		"   ":                 "",
+		"0.1.1-preview.26":    "v0.1.1-preview.26",
+		" v0.1.1-preview.26 ": "v0.1.1-preview.26",
+	} {
+		if got := remoteHostVersionLabel(version); got != want {
+			t.Errorf("remoteHostVersionLabel(%q) = %q, want %q", version, got, want)
+		}
+	}
+}
+
 func TestSettingsHostLastSyncText(t *testing.T) {
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.Local)
 	tests := []struct {

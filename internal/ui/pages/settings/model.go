@@ -236,14 +236,16 @@ const (
 )
 
 type RemoteHost struct {
-	ID        string
-	Name      string
-	Kind      string
-	Status    HostStatus
-	SyncLine  string
-	ErrorLine string
-	ErrorTip  string
-	Local     bool
+	ID         string
+	Name       string
+	Kind       string
+	Version    string
+	VersionTip string
+	Status     HostStatus
+	SyncLine   string
+	ErrorLine  string
+	ErrorTip   string
+	Local      bool
 }
 
 type Hosts struct {

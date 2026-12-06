@@ -276,6 +276,13 @@ func remoteHostRow(c *ui.Context, m Model, host RemoteHost, dispatch func(Comman
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0).Tooltip(statusTip)
 			ui.Text(c, name).FontSize(m.textSize(TextInterface, 1)).SingleLine().MinWidth(0).Grow(1).Tooltip(host.ID)
+			if host.Version != "" {
+				version := ui.Text(c, host.Version).FontSize(m.textSize(TextInterface, 0)).
+					TextColor(t.TextMuted).SingleLine().Shrink(0)
+				if host.VersionTip != "" {
+					version.Tooltip(host.VersionTip)
+				}
+			}
 			ui.Text(c, host.Kind).FontSize(m.textSize(TextInterface, 0)).
 				TextColor(t.TextMuted).SingleLine().Shrink(0)
 			jui.IconButton(c, jui.IconRefresh, "sync remote host "+host.ID, "立即同步", false, func() {
