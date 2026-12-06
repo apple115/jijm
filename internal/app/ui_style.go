@@ -38,7 +38,7 @@ const (
 	// composerBottomInset is the air under the composer block: the input and
 	// its capability line are the last thing in the chat column, so they
 	// keep this much room from the window's bottom edge.
-	composerBottomInset float32 = 14
+	composerBottomInset float32 = 24
 	// inspectorHeaderHeight is the one header row every inspector page
 	// shares, aligned with the chat header at the window's top edge.
 	inspectorHeaderHeight float32 = 42

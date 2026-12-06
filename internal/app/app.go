@@ -143,8 +143,6 @@ type App struct {
 	workbenchTabsInit  bool
 	workbenchTabsEmpty bool
 	tabActivating      bool
-	settingsReturnTab  workbenchTab
-	settingsHasReturn  bool
 	peek               workbenchPeekState
 	// workbenchChatFilter narrows the chat list without touching the rail's
 	// own filter; unreadOnly shows only chats waiting to be read.

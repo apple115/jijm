@@ -74,6 +74,14 @@ func (a *App) setWorkbenchPage(p workbenchPage) {
 			a.ensureWorkbenchChat()
 		}
 		if c := a.active(); c != nil && ChatRoleOf(c.meta) != ChatRoleBot {
+			if tab, ok := a.activeWorkbenchTab(); ok {
+				tab.kind = workbenchTabChat
+				tab.page = pageChat
+				tab.settings = false
+				a.workbenchTabs[a.workbenchActiveTab] = tab
+			}
+			a.settingsOpen = false
+			a.applyWorkbenchPage(pageChat)
 			a.focusWorkbenchChatTab(c.meta.ID)
 			return
 		}

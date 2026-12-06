@@ -738,11 +738,9 @@ func (a *App) selectChat(id string) {
 	if c == nil || a.chatDeleting(id) {
 		return
 	}
-	// Choosing a conversation from the Chat page opens its tab or focuses
-	// the one it already owns. A background selection (a project switch, a
-	// worker event) leaves a tool page in front; a bot conversation lives on
-	// the Bot page's singleton tab.
-	if !a.tabActivating && a.workbenchFollowsChatSelection() {
+	// Choosing a conversation changes the active window's chat; it never
+	// opens another tab. A bot conversation lives on the Bot page.
+	if !a.tabActivating {
 		if ChatRoleOf(c.meta) == ChatRoleBot {
 			a.focusWorkbenchToolTab(pageBot)
 		} else {

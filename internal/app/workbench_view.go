@@ -70,9 +70,11 @@ func (a *App) workbenchBody(c *ui.Context, base *ui.Theme) {
 	})
 }
 
-// workbenchPageSurface is the one paper page below the band.
+// workbenchPageSurface is the one paper page below the band: a rounded card
+// with 4 DIP of canvas around its left, right and bottom edges.
 func (a *App) workbenchPageSurface(c *ui.Context, base *ui.Theme) {
-	ui.Column(c).Grow(1).MinWidth(0).FillHeight().
+	_, windowH := c.Size()
+	ui.Column(c).Grow(1).MinWidth(0).Height(windowH-workbenchBandHeight).
 		Padding(0, workbenchPageInset, workbenchPageInset, workbenchPageInset).Children(func() {
 		ui.Themed(c, workbenchPageAppearance(base)).Label("workbench surface").Grow(1).FillHeight().
 			Background(base.Background).Radius(12).BorderWidth(0.5).BorderColor(base.Border).Clip().
@@ -211,7 +213,7 @@ func (a *App) workbenchBand(c *ui.Context, toggleHovered *bool) {
 			add.Background(ui.RGBA(33, 32, 28, 0.055))
 		}
 		if add.Clicked() {
-			a.newChat()
+			a.newWorkbenchTab()
 		}
 	})
 }

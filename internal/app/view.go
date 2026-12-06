@@ -291,6 +291,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 	} else {
 		a.composer(c)
 	}
+	ui.Box(c).FillWidth().Height(24).Shrink(0)
 }
 
 // chatEmptyState centers the one line a conversation says when it has

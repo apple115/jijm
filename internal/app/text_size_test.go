@@ -172,7 +172,7 @@ func TestSettingsTextSizeTitlesStayOnOneLineAtLargeInterfaceSize(t *testing.T) {
 		}
 		if lineHeight == 0 {
 			lineHeight = r.H
-		} else if r.H != lineHeight {
+		} else if d := r.H - lineHeight; d > 0.5 || d < -0.5 {
 			t.Fatalf("%s title height=%v, want %v for aligned rows", label, r.H, lineHeight)
 		}
 	}

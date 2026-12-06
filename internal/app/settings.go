@@ -146,7 +146,7 @@ func (a *App) openSettings() {
 	f.openLastFrame = true
 	a.refreshNotificationStatus()
 	a.refreshLocalMobile()
-	a.openSettingsWorkbenchTab()
+	a.focusWorkbenchSettings()
 }
 
 // modelSelection turns a stored model id into the Select's choice and
@@ -272,34 +272,24 @@ func (a *App) applySettingsNotifications() {
 // invalid draft keeps the form open with its reason instead of losing the
 // change.
 func (a *App) closeSettings() {
-	if a.commitMobilePortDraft() && a.commitMobileRelayURLDraft() {
-		index := a.workbenchTabIndex(settingsWorkbenchTab)
-		if index < 0 {
-			a.settingsOpen = false
-			a.leaveProjectSettings()
-			return
-		}
-		active := index == a.workbenchActiveTab
-		a.workbenchTabs = append(a.workbenchTabs[:index], a.workbenchTabs[index+1:]...)
-		if !active {
-			if index < a.workbenchActiveTab {
-				a.workbenchActiveTab--
-			}
-			a.settingsOpen = false
-			a.leaveProjectSettings()
-			return
-		}
-		a.settingsOpen = false
-		a.leaveProjectSettings()
-		a.workbenchActiveTab = -1
-		a.returnFromSettings()
+	if !a.settingsOpen {
 		return
 	}
-	err := a.settingsForm.mobileErr
-	if err == "" {
-		err = a.settingsForm.mobileRelayErr
+	if !a.commitMobilePortDraft() || !a.commitMobileRelayURLDraft() {
+		err := a.settingsForm.mobileErr
+		if err == "" {
+			err = a.settingsForm.mobileRelayErr
+		}
+		a.notify(err, true)
+		return
 	}
-	a.notify(err, true)
+	a.settingsOpen = false
+	if tab, ok := a.activeWorkbenchTab(); ok {
+		tab.settings = false
+		a.workbenchTabs[a.workbenchActiveTab] = tab
+	}
+	a.leaveProjectSettings()
+	a.syncActiveWorkbenchTab()
 }
 
 // commitMobilePortDraft applies the port field when it differs from the

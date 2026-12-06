@@ -6,40 +6,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// workbenchTabKind names what an open tab holds. A chat tab owns one
-// conversation, a tool tab one of the singleton work pages, and the settings
-// tab the settings surface.
+// workbenchTabKind names what a window tab holds right now. A tab is one
+// independent work window: selecting another chat or page changes that
+// window, and only the + opens another one.
 type workbenchTabKind uint8
 
 const (
 	workbenchTabChat workbenchTabKind = iota + 1
 	workbenchTabTool
-	workbenchTabSettings
 )
 
 type workbenchTab struct {
-	kind   workbenchTabKind
-	chatID string
-	page   workbenchPage
-}
-
-var settingsWorkbenchTab = workbenchTab{kind: workbenchTabSettings}
-
-func chatWorkbenchTab(id string) workbenchTab {
-	return workbenchTab{kind: workbenchTabChat, chatID: id}
-}
-
-func toolWorkbenchTab(page workbenchPage) workbenchTab {
-	return workbenchTab{kind: workbenchTabTool, page: page}
-}
-
-func (a *App) workbenchTabIndex(tab workbenchTab) int {
-	for i, open := range a.workbenchTabs {
-		if open == tab {
-			return i
-		}
-	}
-	return -1
+	kind     workbenchTabKind
+	chatID   string
+	page     workbenchPage
+	settings bool
 }
 
 func (a *App) activeWorkbenchTab() (workbenchTab, bool) {
@@ -49,177 +30,151 @@ func (a *App) activeWorkbenchTab() (workbenchTab, bool) {
 	return a.workbenchTabs[a.workbenchActiveTab], true
 }
 
-// initWorkbenchTabs opens the first tab for whatever page the shell starts
-// on. It runs once; closing every tab later leaves the page empty instead of
-// reopening one.
+// captureActiveWorkbenchTab snapshots the live window into its tab. It reads
+// the chat by id on purpose: a snapshot must not move the active selection.
+func (a *App) captureActiveWorkbenchTab() workbenchTab {
+	tab := workbenchTab{settings: a.settingsOpen}
+	if c := a.chatByID(a.activeChatID); c != nil {
+		tab.chatID = c.meta.ID
+	}
+	if a.workbenchPage == pageChat {
+		tab.kind = workbenchTabChat
+	} else {
+		tab.kind = workbenchTabTool
+		tab.page = a.workbenchPage
+	}
+	return tab
+}
+
+// initWorkbenchTabs opens the first window for whatever the shell starts on.
 func (a *App) initWorkbenchTabs() {
 	if a.workbenchTabsInit {
 		return
 	}
-	var tab workbenchTab
-	switch {
-	case a.settingsOpen:
-		tab = settingsWorkbenchTab
-	case a.workbenchPage == pageChat && a.active() != nil &&
-		ChatRoleOf(a.active().meta) != ChatRoleBot:
-		tab = chatWorkbenchTab(a.active().meta.ID)
-	case a.workbenchPage != pageChat:
-		tab = toolWorkbenchTab(a.workbenchPage)
-	default:
-		// No conversation has loaded yet; a later frame tries again.
-		return
-	}
 	a.workbenchTabsInit = true
-	a.workbenchTabs = []workbenchTab{tab}
+	a.workbenchTabs = []workbenchTab{a.captureActiveWorkbenchTab()}
 	a.workbenchActiveTab = 0
 	a.workbenchTabsEmpty = false
 }
 
-// pruneWorkbenchTabs drops chat tabs whose conversation is gone. A deleted
-// chat must not leave a tab that can only show the empty page.
-func (a *App) pruneWorkbenchTabs() {
-	if len(a.workbenchTabs) == 0 {
+// syncActiveWorkbenchTab keeps the active window's tab current with the
+// chat, page and settings it is showing. It never creates or removes tabs.
+func (a *App) syncActiveWorkbenchTab() {
+	if a.workbenchActiveTab < 0 || a.workbenchActiveTab >= len(a.workbenchTabs) {
 		return
 	}
-	kept := make([]workbenchTab, 0, len(a.workbenchTabs))
-	active := -1
+	a.workbenchTabs[a.workbenchActiveTab] = a.captureActiveWorkbenchTab()
+}
+
+// pruneWorkbenchTabs drops a deleted chat from a window without closing the
+// window itself; the window falls back to its page.
+func (a *App) pruneWorkbenchTabs() {
 	for i, tab := range a.workbenchTabs {
-		if tab.kind == workbenchTabChat && a.chatByID(tab.chatID) == nil {
+		if tab.chatID == "" || a.chatByID(tab.chatID) != nil {
 			continue
 		}
-		if i == a.workbenchActiveTab {
-			active = len(kept)
-		}
-		kept = append(kept, tab)
-	}
-	if len(kept) == len(a.workbenchTabs) {
-		return
-	}
-	a.workbenchTabs = kept
-	if active >= 0 {
-		a.workbenchActiveTab = active
-	} else if len(kept) > 0 {
-		a.workbenchActiveTab = min(a.workbenchActiveTab, len(kept)-1)
-	} else {
-		a.workbenchActiveTab = -1
-		a.workbenchTabsEmpty = false
+		tab.chatID = ""
+		a.workbenchTabs[i] = tab
 	}
 }
 
-// reconcileWorkbenchTab keeps the tab strip honest when code selected a page
-// directly (a deep link, a test, a keyboard shortcut): the tab for that page
-// becomes active, or is created. It never runs after the last tab closed.
+// reconcileWorkbenchTab keeps the strip honest when code selected a page or
+// a chat directly. It updates the active window's tab; it never opens one.
 func (a *App) reconcileWorkbenchTab() {
-	if a.settingsOpen || a.archive.open || a.workbenchTabsEmpty {
-		return
-	}
-	if tab, ok := a.activeWorkbenchTab(); ok {
-		switch tab.kind {
-		case workbenchTabChat:
-			if a.workbenchPage == pageChat && tab.chatID == a.activeChatID {
-				return
-			}
-		case workbenchTabTool:
-			if a.workbenchPage == tab.page {
-				return
-			}
-		case workbenchTabSettings:
-			return
-		}
-	}
-	if a.workbenchPage == pageChat {
-		if c := a.active(); c != nil && ChatRoleOf(c.meta) != ChatRoleBot {
-			a.focusWorkbenchChatTab(c.meta.ID)
-		}
-		return
-	}
-	a.focusWorkbenchToolTab(a.workbenchPage)
+	a.syncActiveWorkbenchTab()
 }
 
-// focusWorkbenchChatTab activates the chat's tab, opening one after the last
-// tab when the chat is not open yet.
+// focusWorkbenchChatTab points the active window at a conversation. The
+// window keeps its frame and its other tabs; nothing new opens.
 func (a *App) focusWorkbenchChatTab(chatID string) {
 	if chatID == "" {
 		return
 	}
-	tab := chatWorkbenchTab(chatID)
-	index := a.workbenchTabIndex(tab)
-	if index < 0 {
-		a.workbenchTabs = append(a.workbenchTabs, tab)
-		index = len(a.workbenchTabs) - 1
-		a.workbenchTabsEmpty = false
+	if _, ok := a.activeWorkbenchTab(); !ok {
+		a.initWorkbenchTabs()
 	}
-	if index == a.workbenchActiveTab {
+	if len(a.workbenchTabs) == 0 {
 		return
 	}
-	a.activateWorkbenchTab(index)
+	tab := &a.workbenchTabs[a.workbenchActiveTab]
+	tab.chatID = chatID
+	if !tab.settings && tab.kind == workbenchTabChat {
+		tab.page = pageChat
+		a.applyWorkbenchPage(pageChat)
+	}
+	a.workbenchTabsEmpty = false
 }
 
-// focusWorkbenchToolTab activates the singleton tab for a tool page.
+// focusWorkbenchToolTab points the active window at one of the tool pages.
 func (a *App) focusWorkbenchToolTab(page workbenchPage) {
-	tab := toolWorkbenchTab(page)
-	index := a.workbenchTabIndex(tab)
-	if index < 0 {
-		a.workbenchTabs = append(a.workbenchTabs, tab)
-		index = len(a.workbenchTabs) - 1
-		a.workbenchTabsEmpty = false
+	if _, ok := a.activeWorkbenchTab(); !ok {
+		a.initWorkbenchTabs()
 	}
-	if index == a.workbenchActiveTab {
-		a.applyWorkbenchPage(page)
+	if len(a.workbenchTabs) == 0 {
 		return
 	}
-	a.activateWorkbenchTab(index)
+	tab := &a.workbenchTabs[a.workbenchActiveTab]
+	tab.kind = workbenchTabTool
+	tab.page = page
+	tab.settings = false
+	a.settingsOpen = false
+	a.applyWorkbenchPage(page)
+	a.workbenchTabsEmpty = false
 }
 
-// openSettingsWorkbenchTab focuses the singleton Settings tab, creating it
-// after the current tab and remembering where Back should return.
-func (a *App) openSettingsWorkbenchTab() {
-	if tab, ok := a.activeWorkbenchTab(); ok && tab != settingsWorkbenchTab {
-		a.settingsReturnTab, a.settingsHasReturn = tab, true
+// focusWorkbenchSettings points the active window at Settings. Settings is a
+// page inside the window, not a tab of its own.
+func (a *App) focusWorkbenchSettings() {
+	if _, ok := a.activeWorkbenchTab(); !ok {
+		a.initWorkbenchTabs()
 	}
-	index := a.workbenchTabIndex(settingsWorkbenchTab)
-	if index < 0 {
-		a.workbenchTabs = append(a.workbenchTabs, settingsWorkbenchTab)
-		index = len(a.workbenchTabs) - 1
-		a.workbenchTabsEmpty = false
+	if len(a.workbenchTabs) == 0 {
+		return
 	}
-	a.activateWorkbenchTab(index)
+	a.workbenchTabs[a.workbenchActiveTab].settings = true
 }
 
-// activateWorkbenchTab makes one tab's page the page shown. A chat tab also
-// selects its conversation, with tab focus suppressed so the selection cannot
-// bounce back into another tab.
+// newWorkbenchTab opens a new window: a fresh tab with a new conversation.
+func (a *App) newWorkbenchTab() {
+	a.syncActiveWorkbenchTab()
+	a.workbenchTabs = append(a.workbenchTabs, workbenchTab{kind: workbenchTabChat, page: pageChat})
+	a.workbenchActiveTab = len(a.workbenchTabs) - 1
+	a.workbenchTabsEmpty = false
+	a.settingsOpen = false
+	a.closeArchive()
+	a.workbenchPage = pageChat
+	a.newChat()
+}
+
+// activateWorkbenchTab makes one window's saved page, chat and settings the
+// live ones. It never changes the strip.
 func (a *App) activateWorkbenchTab(index int) {
 	if index < 0 || index >= len(a.workbenchTabs) {
 		return
 	}
 	a.workbenchActiveTab = index
 	tab := a.workbenchTabs[index]
-	switch tab.kind {
-	case workbenchTabChat:
-		a.settingsOpen = false
-		a.tabActivating = true
+	a.tabActivating = true
+	if tab.chatID != "" {
 		a.selectChat(tab.chatID)
-		a.tabActivating = false
-		a.applyWorkbenchPage(pageChat)
-	case workbenchTabTool:
-		a.settingsOpen = false
-		a.applyWorkbenchPage(tab.page)
-	case workbenchTabSettings:
-		a.settingsOpen = true
 	}
+	if tab.kind == workbenchTabTool {
+		a.applyWorkbenchPage(tab.page)
+	} else {
+		a.applyWorkbenchPage(pageChat)
+	}
+	a.tabActivating = false
+	a.settingsOpen = tab.settings
 }
 
-// closeWorkbenchTab closes one tab. Closing the active tab activates its
-// neighbour; closing the last one leaves the page empty. The settings tab
-// first commits its drafts, and an invalid draft keeps it open.
+// closeWorkbenchTab closes one window and activates its neighbour. The
+// settings page closes with its window, committing its drafts first.
 func (a *App) closeWorkbenchTab(index int) {
 	if index < 0 || index >= len(a.workbenchTabs) {
 		return
 	}
-	if a.workbenchTabs[index].kind == workbenchTabSettings {
+	if index == a.workbenchActiveTab && a.settingsOpen {
 		a.closeSettings()
-		return
 	}
 	active := a.workbenchActiveTab
 	a.workbenchTabs = append(a.workbenchTabs[:index], a.workbenchTabs[index+1:]...)
@@ -241,8 +196,6 @@ func (a *App) closeWorkbenchTab(index int) {
 	a.activateWorkbenchTab(min(index, len(a.workbenchTabs)-1))
 }
 
-// closeActiveWorkbenchTab is Cmd+W: the active tab closes, or nothing happens
-// when no tab is open.
 func (a *App) closeActiveWorkbenchTab() {
 	if a.workbenchActiveTab < 0 {
 		return
@@ -250,58 +203,15 @@ func (a *App) closeActiveWorkbenchTab() {
 	a.closeWorkbenchTab(a.workbenchActiveTab)
 }
 
-// activateWorkbenchTabNumber is Cmd+1–9: one-based position in the strip.
 func (a *App) activateWorkbenchTabNumber(n int) {
-	if n < 1 || n > 9 {
-		return
-	}
-	if n > len(a.workbenchTabs) {
+	if n < 1 || n > 9 || n > len(a.workbenchTabs) {
 		return
 	}
 	a.activateWorkbenchTab(n - 1)
 }
 
-// returnFromSettings activates the tab Settings replaced, or the last tab
-// when that one is gone.
-func (a *App) returnFromSettings() {
-	if a.settingsHasReturn {
-		if index := a.workbenchTabIndex(a.settingsReturnTab); index >= 0 {
-			a.settingsHasReturn = false
-			a.activateWorkbenchTab(index)
-			return
-		}
-	}
-	a.settingsHasReturn = false
-	if len(a.workbenchTabs) == 0 {
-		if c := a.active(); c != nil && ChatRoleOf(c.meta) != ChatRoleBot {
-			a.workbenchTabsEmpty = false
-			a.focusWorkbenchChatTab(c.meta.ID)
-			return
-		}
-		a.workbenchActiveTab = -1
-		a.settingsOpen = false
-		a.workbenchTabsEmpty = true
-		a.workbenchPage = pageChat
-		return
-	}
-	index := min(max(a.workbenchActiveTab, 0), len(a.workbenchTabs)-1)
-	a.workbenchActiveTab = -1
-	a.activateWorkbenchTab(index)
-}
-
-// workbenchFollowsChatSelection reports whether selecting a conversation
-// should change the active tab: true on the Chat page, the Settings page and
-// an empty strip, false while a tool page is in front.
-func (a *App) workbenchFollowsChatSelection() bool {
-	tab, ok := a.activeWorkbenchTab()
-	if !ok {
-		return true
-	}
-	return tab.kind == workbenchTabChat || tab.kind == workbenchTabSettings
-}
-
-// openChatInWorkbench selects a chat and brings its tab to the front from
-// any page. Deep links and notification clicks use it.
+// openChatInWorkbench selects a chat from any page and shows it in the
+// active window. Deep links and notification clicks use it.
 func (a *App) openChatInWorkbench(chatID string) {
 	c := a.chatByID(chatID)
 	if c == nil {
@@ -309,23 +219,29 @@ func (a *App) openChatInWorkbench(chatID string) {
 	}
 	a.selectChat(chatID)
 	if ChatRoleOf(c.meta) == ChatRoleBot {
-		a.focusWorkbenchToolTab(pageBot)
 		return
 	}
-	a.focusWorkbenchChatTab(chatID)
+	if tab, ok := a.activeWorkbenchTab(); ok {
+		tab.kind = workbenchTabChat
+		tab.page = pageChat
+		tab.settings = false
+		a.workbenchTabs[a.workbenchActiveTab] = tab
+	}
+	a.settingsOpen = false
+	a.applyWorkbenchPage(pageChat)
 }
 
-// workbenchTabLabel is the tab's title: a conversation's own title, or the
-// tool page's name in the shell's vocabulary.
+// workbenchTabLabel is the window's title: its conversation, its page, or
+// Settings.
 func (a *App) workbenchTabLabel(tab workbenchTab) string {
-	switch tab.kind {
-	case workbenchTabChat:
+	if tab.settings {
+		return "Settings"
+	}
+	if tab.kind == workbenchTabChat {
 		if c := a.chatByID(tab.chatID); c != nil {
 			return sidebarChatTitle(c.meta.Title)
 		}
 		return "Chat"
-	case workbenchTabSettings:
-		return "Settings"
 	}
 	switch tab.page {
 	case pageBot:
@@ -344,11 +260,11 @@ func (a *App) workbenchTabLabel(tab workbenchTab) string {
 }
 
 func (a *App) workbenchTabIcon(tab workbenchTab) *ui.SVG {
-	switch tab.kind {
-	case workbenchTabChat:
-		return iconChat
-	case workbenchTabSettings:
+	if tab.settings {
 		return iconGear
+	}
+	if tab.kind == workbenchTabChat {
+		return iconChat
 	}
 	switch tab.page {
 	case pageBot:
@@ -366,11 +282,10 @@ func (a *App) workbenchTabIcon(tab workbenchTab) *ui.SVG {
 	}
 }
 
-// workbenchTabAttention reports the one mark a tab carries: a red dot for a
-// conversation that waits on a person. A running chat keeps its green state
-// inside its page, never on the tab.
+// workbenchTabAttention reports the one mark a window carries: a red dot for
+// the conversation that waits on a person. Running stays inside the page.
 func (a *App) workbenchTabAttention(tab workbenchTab) (bool, string) {
-	if tab.kind != workbenchTabChat {
+	if tab.settings || tab.chatID == "" {
 		return false, ""
 	}
 	c := a.chatByID(tab.chatID)

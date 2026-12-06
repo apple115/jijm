@@ -55,11 +55,11 @@ func TestTabsRedesignShots(t *testing.T) {
 		second.items = []ChatItem{{ID: "t1", Kind: ChatPermission, PermissionState: permissionPending}}
 		second.touchItems()
 		a.workbenchTabs = []workbenchTab{
-			chatWorkbenchTab(first.meta.ID),
-			chatWorkbenchTab(second.meta.ID),
-			toolWorkbenchTab(pageGit),
-			toolWorkbenchTab(pageTerminal),
-			toolWorkbenchTab(pageFiles),
+			{kind: workbenchTabChat, chatID: first.meta.ID, page: pageChat},
+			{kind: workbenchTabChat, chatID: second.meta.ID, page: pageChat},
+			{kind: workbenchTabTool, page: pageGit},
+			{kind: workbenchTabTool, page: pageTerminal},
+			{kind: workbenchTabTool, page: pageFiles},
 		}
 		a.workbenchActiveTab = 0
 		a.workbenchTabsEmpty = false
