@@ -1,6 +1,8 @@
 import CoreGraphics
 
 struct ScreenCastCamera: Equatable {
+    static let maximumZoom: CGFloat = 6
+
     private(set) var zoom: CGFloat = 1
     private var center = CGPoint(x: 0.5, y: 0.5)
 
@@ -27,7 +29,7 @@ struct ScreenCastCamera: Equatable {
         guard !before.isEmpty else { return }
         let x = min(1, max(0, (start.x - before.minX) / before.width))
         let y = min(1, max(0, (start.y - before.minY) / before.height))
-        zoom = min(3.5, max(1, zoom * scale))
+        zoom = min(Self.maximumZoom, max(1, zoom * scale))
         if zoom == 1 { reset(); return }
         let next = image(aspect: aspect, in: size)
         center = CGPoint(x: x + (size.width / 2 - end.x) / next.width,

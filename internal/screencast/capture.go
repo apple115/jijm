@@ -64,6 +64,16 @@ type Window struct {
 	Preview []byte `json:"preview,omitempty"`
 }
 
+func windowsWithPreview(windows []Window) []Window {
+	visible := make([]Window, 0, len(windows))
+	for _, window := range windows {
+		if len(window.Preview) > 0 {
+			visible = append(visible, window)
+		}
+	}
+	return visible
+}
+
 type windowCandidate struct {
 	ID     uint32
 	Title  string

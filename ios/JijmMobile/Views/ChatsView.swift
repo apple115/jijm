@@ -808,8 +808,12 @@ struct ChatsView: View {
                 .accessibilityIdentifier("chats.bot.avatars")
                 Divider()
             }
-            if model.screenCastHostID != nil, let onOpenScreenCast {
-                PhoneMenuAction(title: "投屏", icon: "display") {
+            if let hostID = model.screenCastMenuHostID, let onOpenScreenCast {
+                PhoneMenuAction(
+                    title: "投屏",
+                    icon: "display",
+                    detail: model.screenCastUnavailableDetail(hostID: hostID)
+                ) {
                     setHomeActions(false)
                     onOpenScreenCast()
                 }

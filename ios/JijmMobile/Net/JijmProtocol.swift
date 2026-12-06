@@ -1773,10 +1773,12 @@ struct TerminalEventPayload: Decodable, Equatable, Sendable {
 struct ScreenCastCapability: Decodable, Equatable, Sendable {
     let available: Bool
     let canControl: Bool
+    let reason: String?
 
     enum CodingKeys: String, CodingKey {
         case available
         case canControl = "can_control"
+        case reason
     }
 }
 
@@ -1784,6 +1786,7 @@ struct ScreenCastWindow: Decodable, Identifiable, Sendable {
     let id: UInt32
     let title: String
     let owner: String
+    let preview: Data?
 
     var label: String { title.isEmpty ? owner : "\(owner) · \(title)" }
 }

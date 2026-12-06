@@ -2522,12 +2522,7 @@ func (s *Server) startServing(c *conn, deviceName string) {
 			helloEv.ChatRestart = &canRestart
 		}
 	}
-	if backend, ok := s.backend.(ScreenCastBackend); ok && c.allowsScreenCast() {
-		helloEv.ScreenCast = &screenCastCapability{Available: backend.ScreenCastAvailable()}
-		if control, ok := backend.(screenCastControlBackend); ok && helloEv.ScreenCast.Available {
-			helloEv.ScreenCast.CanControl = control.CanControlScreen()
-		}
-	}
+	helloEv.ScreenCast = screenCastCapabilityFor(c)
 	helloEv.Domains = s.cfg.Domains
 	if helloEv.Domains == 0 {
 		helloEv.Domains = host.DomainsAll

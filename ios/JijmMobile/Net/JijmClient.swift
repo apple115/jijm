@@ -2829,7 +2829,7 @@ actor JijmClient: JijmClientProtocol {
     }
 
     func screenCastWindows() async throws -> [ScreenCastWindow] {
-        let result = try await request("screen_cast.windows")
+        let result = try await request("screen_cast.windows", timeout: 18)
         return try result.decode([ScreenCastWindow].self)
     }
 

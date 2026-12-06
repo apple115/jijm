@@ -216,17 +216,58 @@ final class AppModel {
     /// The desktop application version reported by hello.
     private(set) var serverVersion: String?
 
+    private(set) var screenCastSupportedHosts: Set<String> = []
     private(set) var screenCastHosts: Set<String> = []
     private(set) var screenCastControlHosts: Set<String> = []
+    private(set) var screenCastUnavailableReasons: [String: String] = [:]
 
     var screenCastHostID: String? {
+        preferredHostID(in: screenCastHosts)
+    }
+
+    /// The menu keeps a supported host visible even when the current transport
+    /// cannot carry video, so the person can see why casting is unavailable.
+    var screenCastMenuHostID: String? {
+        preferredHostID(in: screenCastSupportedHosts)
+    }
+
+    private func preferredHostID(in hosts: Set<String>) -> String? {
         if let pool {
-            if let primary = pool.lastUsedID, screenCastHosts.contains(primary) {
+            if let primary = pool.lastUsedID, hosts.contains(primary) {
                 return primary
             }
-            return screenCastHosts.sorted().first
+            return hosts.sorted().first
         }
-        return screenCastHosts.contains("") ? "" : nil
+        return hosts.contains("") ? "" : nil
+    }
+
+    func screenCastUnavailableMessage(hostID: String) -> String? {
+        guard screenCastSupportedHosts.contains(hostID),
+              !screenCastHosts.contains(hostID) else {
+            return nil
+        }
+        switch screenCastUnavailableReasons[hostID] {
+        case "direct_connection_required":
+            return "当前网络连接不允许投屏。请通过同一局域网、Tailscale 或已配置的 jijm Relay 重新连接。"
+        case "screen_recording_permission_required":
+            return "Mac 尚未授予 jijm 录屏权限。请在系统设置的“隐私与安全性”中允许录屏，然后重新连接。"
+        default:
+            return "当前连接暂时无法投屏。请确认 Mac 已开启投屏，并重新连接后重试。"
+        }
+    }
+
+    func screenCastUnavailableDetail(hostID: String) -> String? {
+        guard screenCastUnavailableMessage(hostID: hostID) != nil else {
+            return nil
+        }
+        switch screenCastUnavailableReasons[hostID] {
+        case "screen_recording_permission_required":
+            return "需要录屏权限"
+        case "direct_connection_required":
+            return "网络连接受限"
+        default:
+            return "暂不可用"
+        }
     }
 
     func screenCastClient(hostID: String) -> (any JijmClientProtocol)? {
@@ -1141,8 +1182,10 @@ final class AppModel {
             if state.isReady {
                 bumpHostReadyEpoch(for: hostEvent.hostID)
             } else {
+                screenCastSupportedHosts.remove(hostEvent.hostID)
                 screenCastHosts.remove(hostEvent.hostID)
                 screenCastControlHosts.remove(hostEvent.hostID)
+                screenCastUnavailableReasons.removeValue(forKey: hostEvent.hostID)
                 computerHostStates[hostEvent.hostID]?.state = nil
                 computerHostStates[hostEvent.hostID]?.watching = false
             }
@@ -1164,8 +1207,10 @@ final class AppModel {
                     bumpHostReadyEpoch(for: nil)
                 }
             } else {
+                screenCastSupportedHosts.remove(hostID ?? "")
                 screenCastHosts.remove(hostID ?? "")
                 screenCastControlHosts.remove(hostID ?? "")
+                screenCastUnavailableReasons.removeValue(forKey: hostID ?? "")
             }
             applyConnectionState(state)
         case .chats(let payload):
@@ -1188,15 +1233,30 @@ final class AppModel {
             let key = TerminalFrameKey(hostID: hostID ?? "", runID: frame.runID)
             terminalFrameHandlers[key]?(frame)
         case .hello(let payload):
-            if payload.screenCast?.canControl == true {
-                screenCastControlHosts.insert(hostID ?? "")
+            let capabilityHostID = hostID ?? ""
+            if let capability = payload.screenCast {
+                screenCastSupportedHosts.insert(capabilityHostID)
+                if capability.available {
+                    screenCastHosts.insert(capabilityHostID)
+                    screenCastUnavailableReasons.removeValue(forKey: capabilityHostID)
+                } else {
+                    screenCastHosts.remove(capabilityHostID)
+                    if let reason = capability.reason {
+                        screenCastUnavailableReasons[capabilityHostID] = reason
+                    } else {
+                        screenCastUnavailableReasons.removeValue(forKey: capabilityHostID)
+                    }
+                }
+                if capability.available, capability.canControl {
+                    screenCastControlHosts.insert(capabilityHostID)
+                } else {
+                    screenCastControlHosts.remove(capabilityHostID)
+                }
             } else {
-                screenCastControlHosts.remove(hostID ?? "")
-            }
-            if payload.screenCast?.available == true {
-                screenCastHosts.insert(hostID ?? "")
-            } else {
-                screenCastHosts.remove(hostID ?? "")
+                screenCastSupportedHosts.remove(capabilityHostID)
+                screenCastHosts.remove(capabilityHostID)
+                screenCastControlHosts.remove(capabilityHostID)
+                screenCastUnavailableReasons.removeValue(forKey: capabilityHostID)
             }
             if let version = payload.serverVersion, isPrimaryHost(hostID) {
                 serverVersion = version
