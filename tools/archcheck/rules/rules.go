@@ -37,6 +37,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/migrate":    LayerDomain,
 	"jijm/internal/blobstore":  LayerDomain,
 	"jijm/internal/bot":        LayerDomain,
+	"jijm/internal/cron":       LayerDomain,
 	"jijm/internal/memory":     LayerDomain,
 	"jijm/internal/model":      LayerDomain,
 
@@ -60,6 +61,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/localstore": LayerInfra,
 	"jijm/internal/mobilehost": LayerInfra,
 	"jijm/internal/screencast": LayerInfra,
+	"jijm/internal/schedule":   LayerInfra,
 	"jijm/internal/layerfs":    LayerInfra,
 
 	// L3: Delivery / Wiring (entrypoints and GUI shell)

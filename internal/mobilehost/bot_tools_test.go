@@ -799,3 +799,72 @@ func TestBotToolNotifyReportsSenderError(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestBotCronToolManagesOnlyItsOwnSchedules(t *testing.T) {
+	f := newBotToolsFixture(t, nil)
+	runtime := NewBotRuntime(BotRuntimeConfig{Docs: f.docs})
+	f.tools.cfg.CronTimers = runtime.CronTimers
+
+	set := json.RawMessage(`{"action":"save","title":"Brief","expression":"0 9 * * MON-FRI","zone":"Asia/Shanghai","instruction":"Check the project board."}`)
+	value, err := f.tools.Handle(context.Background(), botToolsBotChatID, "cron", set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		ID string `json:"id"`
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &saved); err != nil || saved.ID == "" {
+		t.Fatalf("saved rule = %s, error = %v", encoded, err)
+	}
+
+	list := json.RawMessage(`{"action":"list"}`)
+	cancel, err := json.Marshal(map[string]string{"action": "cancel", "id": saved.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.tools.Handle(context.Background(), botToolsBot2ChatID, "cron", cancel); err == nil {
+		t.Fatal("another bot could cancel the schedule")
+	}
+	if _, err := f.tools.Handle(context.Background(), botToolsWorkChatID, "cron", set); !errors.Is(err, ErrBotToolNotBotChat) {
+		t.Fatalf("work chat save error = %v, want ErrBotToolNotBotChat", err)
+	}
+	value, err = f.tools.Handle(context.Background(), botToolsBotChatID, "cron", list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(value)
+	if err != nil || !bytes.Contains(encoded, []byte(saved.ID)) {
+		t.Fatalf("owner list = %s, error = %v", encoded, err)
+	}
+	edit, err := json.Marshal(map[string]string{
+		"action": "save", "id": saved.ID, "title": "Brief",
+		"expression": "0 10 * * MON-FRI", "zone": "Asia/Shanghai",
+		"instruction": "Review today's open work.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err = f.tools.Handle(context.Background(), botToolsBotChatID, "cron", edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := value.(bottools.CronResult)
+	if updated.ID != saved.ID || updated.Expression != "0 10 * * MON-FRI" || updated.Next.Hour() != 2 {
+		t.Fatalf("updated rule = %+v", updated)
+	}
+	if _, err := f.tools.Handle(context.Background(), botToolsBotChatID, "cron", cancel); err != nil {
+		t.Fatal(err)
+	}
+	value, err = f.tools.Handle(context.Background(), botToolsBotChatID, "cron", list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(value)
+	if err != nil || bytes.Contains(encoded, []byte(saved.ID)) {
+		t.Fatalf("owner list after cancel = %s, error = %v", encoded, err)
+	}
+}

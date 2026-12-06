@@ -103,6 +103,14 @@ func (r *BotRuntime) runtimeFor(projectID, botID string) (*core.BotRuntime, erro
 	return rt, nil
 }
 
+func (r *BotRuntime) CronTimers(projectID, botID string) (*bot.Timers, error) {
+	rt, err := r.runtimeFor(projectID, botID)
+	if err != nil {
+		return nil, err
+	}
+	return rt.Engine().Timers(), nil
+}
+
 func (r *BotRuntime) UpsertTimer(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error {
 	rt, err := r.runtimeFor(projectID, botID)
 	if err != nil {

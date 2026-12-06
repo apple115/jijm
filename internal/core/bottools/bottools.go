@@ -22,7 +22,7 @@ import (
 	"jijm/internal/memory"
 )
 
-// The project bot's sixteen tool entry points.
+// The project bot's tool entry points.
 const (
 	OpProjectBoard  = "project_board"
 	OpChatList      = "chat_list"
@@ -39,6 +39,7 @@ const (
 	OpGoalUpdate    = "goal_update"
 	OpTerminalRead  = "terminal_read"
 	OpWait          = "wait"
+	OpCron          = "cron"
 	OpNotify        = "notify"
 )
 
@@ -76,7 +77,7 @@ const (
 // map a refusal to a tool error without parsing strings, and both hosts share
 // these exact values so a call refuses the same way wherever it runs.
 var (
-	// ErrUnknownOp means the op is not one of the sixteen tools.
+	// ErrUnknownOp means the op is not supported.
 	ErrUnknownOp = errors.New("bot tool: unknown op")
 	// ErrNotBotChat means the caller's chat is not a bot chat, so it has no
 	// project scope to act in.

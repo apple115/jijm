@@ -159,7 +159,8 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 			r.counters.Inc(diag.CounterBotTimerCancels)
 			return r.bot.CancelTimer(projectID, botID, timerID)
 		},
-		Notify: r.botNotify,
+		CronTimers: r.bot.CronTimers,
+		Notify:     r.botNotify,
 	})
 	r.peers = mobilehost.NewPairedHostManager(mobilehost.NewHostRegistry(mobilehost.HostsPath()), docs,
 		mobilehost.PairedHostManagerConfig{Notice: r.notice, ReadOnlyRegistry: true})

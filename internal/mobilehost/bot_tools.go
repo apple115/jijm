@@ -17,6 +17,7 @@ import (
 
 	_ "golang.org/x/image/webp"
 
+	"jijm/internal/bot"
 	"jijm/internal/core"
 	"jijm/internal/core/bottools"
 	"jijm/internal/localstore"
@@ -79,6 +80,7 @@ type BotToolConfig struct {
 	Stopping      func() bool
 	UpsertTimer   func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error
 	CancelTimer   func(projectID, botID, timerID string) error
+	CronTimers    func(projectID, botID string) (*bot.Timers, error)
 	Notify        func(ctx context.Context, title, body, url string) error
 }
 
@@ -139,6 +141,15 @@ func (t *BotTools) Handle(ctx context.Context, botChatID, op string, args json.R
 		return t.terminalRead(ctx, scope, args)
 	case botOpWait:
 		return t.wait(scope, args)
+	case bottools.OpCron:
+		if t.cfg.CronTimers == nil {
+			return nil, ErrBotToolUnavailable
+		}
+		timers, err := t.cfg.CronTimers(scope.ProjectID, scope.BotID)
+		if err != nil {
+			return nil, err
+		}
+		return bottools.Cron(timers, scope.BotChatID, args)
 	case botOpNotify:
 		return t.notify(ctx, scope, args)
 	}
