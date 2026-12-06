@@ -1031,8 +1031,15 @@ struct ChatView: View {
                             chatID: chatID,
                             itemID: message.id,
                             images: message.images,
+                            cornerRadius: 6,
                             onOpen: { image, source in
-                                openViewer(itemID: message.id, image: image, count: message.images.count, source: source)
+                                openViewer(
+                                    itemID: message.id,
+                                    image: image,
+                                    count: message.images.count,
+                                    source: source,
+                                    cornerRadius: 6
+                                )
                             }
                         )
                     }
@@ -1106,7 +1113,13 @@ struct ChatView: View {
         .foregroundStyle(Theme.faint)
     }
 
-    private func openViewer(itemID: String, image: ChatImageRefPayload, count: Int, source: ImageZoomSource) {
+    private func openViewer(
+        itemID: String,
+        image: ChatImageRefPayload,
+        count: Int,
+        source: ImageZoomSource,
+        cornerRadius: CGFloat = 10
+    ) {
         let key = AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: image.index)
         // Only a decoded thumbnail can fill the viewer; a failed fetch keeps
         // its quiet placeholder and stays put.
@@ -1119,7 +1132,7 @@ struct ChatView: View {
             name: image.name,
             data: data,
             source: source,
-            cornerRadius: 10
+            cornerRadius: cornerRadius
         )
     }
 
