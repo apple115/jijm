@@ -271,7 +271,7 @@ func TestStreamTextReachesTheView(t *testing.T) {
 	a.projects = []Project{{ID: "p", Path: "/srv/project", Machine: "chat-box"}}
 	c := a.active()
 	c.meta.ProjectID = "p"
-	tt := ui.NewTester(a.View, 1200, 760)
+	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 
 	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"e0","parent_tool_use_id":null,
@@ -291,7 +291,7 @@ func TestStreamLongTextPacesTheScreenAndFlushesAtTheBlockStop(t *testing.T) {
 	a.projects = []Project{{ID: "p", Path: "/srv/project", Machine: "chat-box"}}
 	c := a.active()
 	c.meta.ProjectID = "p"
-	tt := ui.NewTester(a.View, 1200, 760)
+	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 
 	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"e0","parent_tool_use_id":null,

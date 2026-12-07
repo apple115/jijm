@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -38,7 +39,7 @@ type diagramPane interface {
 	OnDidFailLoad(func(*mygo.LoadError)) func()
 	EvalContext(context.Context, string) (any, error)
 	Destroy()
-	Element(c *ui.Context) ui.Element
+	Element() ui.Element
 }
 
 // diagramWebView adapts the window's WebView to diagramPane.
@@ -54,8 +55,8 @@ func (v diagramWebView) OnDidFailLoad(fn func(*mygo.LoadError)) func() {
 func (v diagramWebView) EvalContext(ctx context.Context, code string) (any, error) {
 	return v.Page().EvalContext(ctx, code)
 }
-func (v diagramWebView) Destroy()                         { v.WebView.Destroy() }
-func (v diagramWebView) Element(c *ui.Context) ui.Element { return ui.WebView(c, v.WebView) }
+func (v diagramWebView) Destroy()            { v.WebView.Destroy() }
+func (v diagramWebView) Element() ui.Element { return ui.WebView(v.WebView) }
 
 // diagramKey names one rendering: the same source in the same block with the
 // same theme and width is the same picture. The code is hashed so a key is
@@ -141,58 +142,66 @@ func (a *App) attachDiagrams(w *mygo.Window) {
 // too large, without a window, or already failed falls back to the ordinary
 // code block. A cache miss draws the code too and asks for a page after the
 // frame.
-func (a *App) chatDiagram(c *ui.Context, b *markdown.CodeBlockView, origin chatFileOrigin, itemID string) {
-	a.chatDiagramAt(c, b, origin, itemID, b.Index)
+func (a *App) chatDiagram(b *markdown.CodeBlockView, origin chatFileOrigin, itemID string) {
+	a.chatDiagramAt(b, origin, itemID, 0)
 }
 
-func (a *App) chatDiagramAt(c *ui.Context, b *markdown.CodeBlockView, origin chatFileOrigin, itemID string, blockIndex int) {
+func (a *App) chatDiagramAt(b *markdown.CodeBlockView, origin chatFileOrigin, itemID string, blockIndex int) {
 	code := strings.TrimRight(b.Code(), "\n")
-	if b.Open || len(code) > diagramMaxCode || a.diagrams.factory == nil || a.diagrams.pagePath == "" {
-		markdown.DefaultCodeBlock(c, b)
+	if b.Open() || len(code) > diagramMaxCode || a.diagrams.factory == nil || a.diagrams.pagePath == "" {
+		markdown.DefaultCodeBlock(b)
 		return
 	}
-	col := a.chatColumnWidth(c)
-	if col <= 0 {
-		markdown.DefaultCodeBlock(c, b)
-		return
-	}
-	width := float32(diagramWidthBucket) * float32(max(1, int(math.Ceil(float64(col)/float64(diagramWidthBucket)))))
-	key := diagramKey{
-		chatID: origin.ChatID,
-		itemID: itemID,
-		block:  blockIndex,
-		code:   sha256.Sum256([]byte(code)),
-		dark:   c.Theme().Dark,
-		width:  int(width / diagramWidthBucket),
-	}
+	c := ui.Current()
 	st := &a.diagrams
 	st.init()
-	if e := st.entries[key]; e != nil {
-		st.touch(e)
-		if e.err != "" {
-			a.diagramFallback(c, b, e.err)
+	layout := sel(a, func() string {
+		col := max(0, a.chatPaneWidthAt(c)-2*chatMessagePadding)
+		width := float32(diagramWidthBucket) * float32(max(1, int(math.Ceil(float64(col)/float64(diagramWidthBucket)))))
+		return fmt.Sprint(c.Theme().Dark, "|", int(width/diagramWidthBucket))
+	})
+	ui.Dynamic(func() {
+		if a.diagramRev != nil {
+			a.diagramRev.Get()
+		}
+		col := max(0, a.chatPaneWidthAt(c)-2*chatMessagePadding)
+		if col <= 0 {
+			markdown.DefaultCodeBlock(b)
 			return
 		}
-		if !e.ready {
-			markdown.DefaultCodeBlock(c, b)
-			return
+		width := float32(diagramWidthBucket) * float32(max(1, int(math.Ceil(float64(col)/float64(diagramWidthBucket)))))
+		dark := c.Theme().Dark
+		layout.Get()
+		key := diagramKey{
+			chatID: origin.ChatID,
+			itemID: itemID,
+			block:  blockIndex,
+			code:   sha256.Sum256([]byte(code)),
+			dark:   dark,
+			width:  int(width / diagramWidthBucket),
 		}
-		a.diagramElement(c, b, e)
-		return
-	}
-	if st.pending[key] {
-		markdown.DefaultCodeBlock(c, b)
-		return
-	}
-	st.pending[key] = true
-	font := a.fontFamily(fontBody)
-	dark := c.Theme().Dark
-	a.submit(func() { a.startChatDiagram(key, code, width, dark, font) })
-	markdown.DefaultCodeBlock(c, b)
+		if e := st.entries[key]; e == nil && !st.pending[key] {
+			st.pending[key] = true
+			font := a.fontFamily(fontBody)
+			a.submit(func() { a.startChatDiagram(key, code, width, dark, font) })
+		}
+		switch e := st.entries[key]; {
+		case e == nil:
+			markdown.DefaultCodeBlock(b)
+		case e.err != "":
+			a.diagramFallback(b, e.err)
+		case !e.ready:
+			markdown.DefaultCodeBlock(b)
+		default:
+			st.touch(e)
+			a.diagramElement(b, e)
+		}
+	})
 }
 
 // startChatDiagram runs on the UI thread after the frame that asked for it.
 func (a *App) startChatDiagram(key diagramKey, code string, width float32, dark bool, font string) {
+	defer a.bumpDiagrams()
 	if a.stopping {
 		return
 	}
@@ -232,7 +241,14 @@ func (a *App) startChatDiagram(key diagramKey, code string, width float32, dark 
 	}))
 }
 
+func (a *App) bumpDiagrams() {
+	if a.diagramRev != nil {
+		a.diagramRev.Update(func(n int) int { return n + 1 })
+	}
+}
+
 func (a *App) finishChatDiagram(e *diagramEntry, res any, err error) {
+	defer a.bumpDiagrams()
 	if a.stopping || a.diagrams.entries[e.key] != e {
 		return
 	}
@@ -259,6 +275,7 @@ func (a *App) finishChatDiagram(e *diagramEntry, res any, err error) {
 }
 
 func (a *App) failChatDiagram(e *diagramEntry, msg string) {
+	defer a.bumpDiagrams()
 	if a.stopping || a.diagrams.entries[e.key] != e {
 		return
 	}
@@ -292,43 +309,58 @@ func diagramErrorText(s string) string {
 	return "Mermaid 渲染失败：" + s
 }
 
-func (a *App) diagramElement(c *ui.Context, b *markdown.CodeBlockView, e *diagramEntry) {
+func (a *App) diagramElement(b *markdown.CodeBlockView, e *diagramEntry) {
+	c := ui.Current()
 	t := c.Theme()
 	radius := t.Radius
 	if radius <= 0 {
 		radius = 6
 	}
-	ui.Column(c).Gap(4).FillWidth().Children(func() {
-		head := ui.Row(c).AlignItems(ui.Center)
+	ui.Column().Style(style.Gap(4), style.Width(style.Fill)).Children(func() {
+		head := ui.Row().Style(style.Align(style.Center))
 		head.Children(func() {
-			ui.Text(c, b.Language).FontSize(textSize(textInterface, 0) * 0.85).TextColor(t.TextMuted).Unselectable()
-			ui.Spacer(c)
-			jui.IconButton(c, jui.IconExpand, "expand diagram", "放大图表", false, func() {
+			ui.Text(b.Language).Style(style.FontSize(textSize(textInterface, 0)*0.85), style.TextColor(style.Palette.TextMuted)).Unselectable()
+			ui.Spacer()
+			jui.IconButton(jui.IconExpand, "expand diagram", "放大图表", false, func() {
 				a.openDiagramView(b.Code(), b.Language, e.key)
 			})
-			b.CopyButton(c)
+			b.CopyButton()
 		})
-		ui.Column(c).FillWidth().Padding(6).Radius(radius).
-			Background(t.Text.Alpha(0.06)).Border(1, t.Text.Alpha(0.12)).
+		sig := sel(a, func() string {
+			if a.diagramRev != nil {
+				a.diagramRev.Get()
+			}
+			covered := false
+			if a.diagramModal.open && a.diagramModal.key.sameDiagram(e.key) {
+				covered = true
+			}
+			return fmt.Sprint(e.ready, "|", e.height, "|", covered)
+		})
+		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(radius), style.Background(style.Palette.
+			Text.Alpha(0.06)), style.BorderWidth(1), style.BorderColor(style.Palette.
+			Text.Alpha(0.12))).
 			Children(func() {
-				if a.diagramModal.open && a.diagramModal.key.sameDiagram(e.key) {
-					// The enlarged view shows this block. Keep the same
-					// room, but leave its page out: a live page there paints
-					// over the dialog and reads as the same diagram rendered
-					// twice.
-					ui.Box(c).Height(e.height).FillWidth()
-				} else {
-					e.pane.Element(c).Height(e.height).FillWidth().Label("Mermaid diagram")
-				}
+				ui.Dynamic(func() {
+					sig.Get()
+					if a.diagramModal.open && a.diagramModal.key.sameDiagram(e.key) {
+						// The enlarged view shows this block. Keep the same
+						// room, but leave its page out: a live page there paints
+						// over the dialog and reads as the same diagram rendered
+						// twice.
+						ui.Box().Style(style.Height(e.height), style.Width(style.Fill))
+						return
+					}
+					e.pane.Element().Style(style.Height(e.height), style.Width(style.Fill)).Label("Mermaid diagram")
+				})
 			})
 	})
 }
 
-func (a *App) diagramFallback(c *ui.Context, b *markdown.CodeBlockView, msg string) {
-	ui.Column(c).Gap(4).Children(func() {
-		markdown.DefaultCodeBlock(c, b)
+func (a *App) diagramFallback(b *markdown.CodeBlockView, msg string) {
+	ui.Column().Style(style.Gap(4)).Children(func() {
+		markdown.DefaultCodeBlock(b)
 		if msg != "" {
-			ui.Text(c, msg).FontSize(textSize(textInterface, 0) * 0.85).TextColor(c.Theme().Danger)
+			ui.Text(msg).Style(style.FontSize(textSize(textInterface, 0)*0.85), style.TextColor(style.Palette.Danger))
 		}
 	})
 }

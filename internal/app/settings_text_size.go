@@ -1,6 +1,9 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 var settingsTextSizeLabels = [...]string{"Small", "Standard", "Large", "Extra large"}
 
@@ -13,47 +16,52 @@ func (a *App) applySettingsTextSize(category textCategory, preset textSizePreset
 	}
 	a.cfg.Sizes.setOffset(category, offset)
 	queueSettings(func(s *settingsState) { s.Sizes.setOffset(category, offset) })
+	a.publishUI()
 }
 
-func (a *App) settingsTextSizes(c *ui.Context) {
-	ui.Column(c).FillWidth().Gap(16).Label("text size settings").Children(func() {
-		a.settingsTextSizeRow(c, textInterface, "Interface", "interface")
-		a.settingsTextSizeRow(c, textBody, "Body", "body")
-		a.settingsTextSizeRow(c, textCode, "Code", "code")
-		a.settingsTextSizeRow(c, textTerminal, "Terminal", "terminal")
+func (a *App) settingsTextSizes() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Label("text size settings").Children(func() {
+		a.settingsTextSizeRow(textInterface, "Interface", "interface")
+		a.settingsTextSizeRow(textBody, "Body", "body")
+		a.settingsTextSizeRow(textCode, "Code", "code")
+		a.settingsTextSizeRow(textTerminal, "Terminal", "terminal")
 	})
 }
 
-func (a *App) settingsTextSizeRow(c *ui.Context, category textCategory, title, label string) {
-	t := c.Theme()
-	selected := textSizePresetForOffset(a.cfg.Sizes.offset(category))
-	a.settingsFormRow(c, label+" text size", title, func() {
-		ui.Row(c).FillWidth().Gap(3).AlignItems(ui.Center).Children(func() {
-			ui.Spacer(c)
+func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
+	family := sel(a, func() string { return textSizeSampleFamily(a, category) })
+	size := sel(a, func() float32 { return textSizeWith(a.cfg.Sizes, category, 0) })
+	a.settingsFormRow(label+" text size", title, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(3), style.Align(style.Center)).Children(func() {
+			ui.Spacer()
 			for preset, name := range settingsTextSizeLabels {
 				p := textSizePreset(preset)
-				b := ui.ButtonBase(c).Label(label+" text size "+name).
-					Height(26).Padding(0, 9).Radius(5).
-					BorderWidth(0.5).BorderColor(t.Border)
-				color := t.TextMuted
-				if p == selected {
-					color = t.Text
-					b.Background(t.Surface)
-				} else if b.Hovered() {
-					b.Background(t.SurfaceHover)
-				}
+				active := sel(a, func() bool { return textSizePresetForOffset(a.cfg.Sizes.offset(category)) == p })
+				b := ui.ButtonBase().Label(label+" text size "+name).
+					Style(style.Height(26), style.Padding(0, 9), style.Radius(5), style.BorderWidth(0.5), style.BorderColor(style.Palette.
+						Border), style.Hover(style.Background(style.Palette.SurfaceHover)), style.Dynamic(func() style.Attr {
+						if active.Get() {
+							return style.Background(style.Palette.Surface)
+						}
+						return style.Attr{}
+					}))
 				b.Children(func() {
-					ui.Text(c, name).FontSize(textSize(textInterface, 0)).TextColor(color)
+					ui.Text(name).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(func() style.Color {
+						if active.Get() {
+							return style.Palette.Text
+						}
+						return style.Palette.TextMuted
+					}))
 				})
-				if b.Clicked() {
+				b.OnClick(func() {
 					a.applySettingsTextSize(category, p)
-				}
+				})
 			}
 		})
 		// The sample uses the setting it describes, at the size it will
 		// render, so a choice can be judged before leaving settings.
-		ui.Text(c, textSizeSample(category)).Font(textSizeSampleFamily(a, category)).
-			FontSize(textSize(category, 0)).TextColor(t.TextMuted).SingleLine().
+		ui.Text(textSizeSample(category)).Style(style.Font(family), style.FontSize(size), style.TextColor(style.Palette.
+			TextMuted), style.SingleLine(true)).
 			Label(label + " text size sample")
 	})
 }

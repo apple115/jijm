@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/claude"
@@ -206,12 +207,12 @@ func TestChatBtwUIAndHostBackend(t *testing.T) {
 	}
 
 	// Verify UI renders floating card, collapsed turn, expand button, and /btw composer mode.
-	tt := ui.NewTester(func(ctx *ui.Context) {
-		ui.Column(ctx).Fill().Children(func() {
-			a.chatBtwCard(ctx)
-			a.composer(ctx)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.chatBtwCard()
+			a.composer()
 		})
-	}, 900, 760)
+	}, float32(900), float32(760))
 
 	if _, ok := tt.Find("btw card"); !ok {
 		t.Fatal("btw card not rendered")

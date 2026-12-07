@@ -324,9 +324,9 @@ func limnEditorLanguage(path string) *editor.Language {
 	} else {
 		l = editor.Language{Name: g.Name(), TabSize: 4}
 	}
-	l.Highlighter = func(snap editor.Snapshot, invalidate func()) editor.Highlighter {
+	l.Tokenizer = editor.HighlighterFunc(func(snap editor.Snapshot, invalidate func()) editor.Highlighter {
 		return newLimnHighlighter(g, snap, invalidate)
-	}
+	})
 	out := &l
 	limnLanguageCache.Store(path, out)
 	return out

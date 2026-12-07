@@ -57,7 +57,7 @@ func TestPasteImageAddsChipAndTakesPaste(t *testing.T) {
 	stubClipboardImage(t, data, nil)
 	posted := pastePost(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.Focused("message") {
 		t.Fatalf("composer is not focused: %q", tt.Texts())
 	}
@@ -91,7 +91,7 @@ func TestPasteWithoutImageLeavesTextPaste(t *testing.T) {
 	activeChat(t, a)
 	stubClipboardImage(t, nil, nil)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.SetClipboard("hello")
 	tt.Command("paste")
 
@@ -107,7 +107,7 @@ func TestPasteRejectsOversizeImage(t *testing.T) {
 	stubClipboardImage(t, data, nil)
 	posted := pastePost(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.SetClipboard("not text")
 	tt.Command("paste")
 	nextPost(t, posted)
@@ -139,7 +139,7 @@ func TestPasteRejectsOverTotalLimit(t *testing.T) {
 	stubClipboardImage(t, data, nil)
 	posted := pastePost(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Command("paste")
 	nextPost(t, posted)
 	tt.Frame()
@@ -157,7 +157,7 @@ func TestPasteClipboardErrorIsSilent(t *testing.T) {
 	activeChat(t, a)
 	stubClipboardImage(t, nil, errors.New("permission denied"))
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.SetClipboard("still types")
 	tt.Command("paste")
 
@@ -174,7 +174,7 @@ func TestPasteNonImageContentLeavesTextPaste(t *testing.T) {
 	activeChat(t, a)
 	stubClipboardImage(t, []byte("plain text on the pasteboard"), nil)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.SetClipboard("typed")
 	tt.Command("paste")
 
@@ -207,7 +207,7 @@ func TestPasteFallsBackToOSAScript(t *testing.T) {
 	})
 	posted := pastePost(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.SetClipboard("")
 	tt.Command("paste")
 	nextPost(t, posted)
@@ -245,7 +245,7 @@ func TestPasteFallbackAllFailLeavesTextPaste(t *testing.T) {
 	})
 	posted := pastePost(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.SetClipboard("hello")
 	tt.Command("paste")
 
@@ -273,7 +273,7 @@ func TestPasteFallbackNothingFoundIsSilent(t *testing.T) {
 	})
 	posted := pastePost(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.SetClipboard("")
 	tt.Command("paste")
 	nextPost(t, posted)
@@ -308,7 +308,7 @@ func TestPasteFallbackTimesOut(t *testing.T) {
 	})
 	posted := pastePost(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.SetClipboard("")
 	start := time.Now()
 	tt.Command("paste")
@@ -336,7 +336,7 @@ func TestCmdVPastesTextWhenComposerFocused(t *testing.T) {
 	})
 	posted := pastePost(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.Focused("message") {
 		t.Fatalf("composer is not focused: %q", tt.Texts())
 	}

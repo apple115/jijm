@@ -121,7 +121,7 @@ func TestBotAvatarMenuPicksAndResets(t *testing.T) {
 	if tt.HasText(botAvatarResetLabel) {
 		t.Fatalf("the avatar menu offers %q with no custom picture", botAvatarResetLabel)
 	}
-	if err := tt.ChooseMenuItem(botAvatarPickLabel); err != nil {
+	if err := tt.Click(botAvatarPickLabel); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -153,7 +153,7 @@ func TestBotAvatarMenuPicksAndResets(t *testing.T) {
 	if !tt.HasText(botAvatarResetLabel) {
 		t.Fatalf("the avatar menu has no %q: %q", botAvatarResetLabel, tt.Texts())
 	}
-	if err := tt.ChooseMenuItem(botAvatarResetLabel); err != nil {
+	if err := tt.Click(botAvatarResetLabel); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -201,7 +201,7 @@ func TestBotAvatarUIFallsBackOnCorruptFile(t *testing.T) {
 	if !tt.HasText(botAvatarResetLabel) {
 		t.Fatalf("a corrupt avatar cannot be reset: %q", tt.Texts())
 	}
-	if err := tt.ChooseMenuItem(botAvatarResetLabel); err != nil {
+	if err := tt.Click(botAvatarResetLabel); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

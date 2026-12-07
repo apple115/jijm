@@ -1,9 +1,12 @@
 package app
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -16,13 +19,11 @@ type gitDiffSectionViewState struct {
 }
 
 type gitPanelViewState struct {
-	statusList ui.ListState
-	logList    ui.ListState
 }
 
 // iconGitSync is the header's sync glyph: two arrows turning around each
 // other, distinct from the refresh action beside it.
-var iconGitSync = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.4 6.3L3 16"/><path d="M3 12a9 9 0 0 1 15.4-6.3L21 8"/><path d="M3 21v-5h5"/><path d="M21 3v5h-5"/></svg>`)
+var iconGitSync = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M4.03 11.303A8 8 0 0 1 16.589 5.447" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M15.457 2.135L16.589 5.447L13.277 6.578" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.97 12.697A8 8 0 0 1 7.411 18.553" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.543 21.865L7.411 18.553L10.723 17.422" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`)
 
 // buildGitDiffSections turns each part of a working-tree patch into one
 // section per file, so a whole-tree read shows every file under its own
@@ -243,7 +244,7 @@ func newGitDiffState() *editor.DiffState {
 	return &editor.DiffState{
 		Layout: editor.DiffUnified,
 		Wrap:   true,
-		Font:   ui.Font{Family: "monospace", Size: textSize(textCode, -0.5)},
+		Font:   editor.Font{Family: "monospace", Size: textSize(textCode, -0.5)},
 		// The artboard's 20 DIP diff rhythm at this size.
 		LineHeight: 1.74,
 	}
@@ -252,43 +253,42 @@ func newGitDiffState() *editor.DiffState {
 // gitMorePanel is the header's overflow list. The first group is the old
 // action row (now including commit, which had no other home), then history,
 // sync and worktree, then refresh and close.
-func (a *App) gitMorePanel(c *ui.Context) {
-	t := c.Theme()
+func (a *App) gitMorePanel() {
 	busy := a.git.write.busy || a.git.branchSwitching
 	staged := len(a.stagedGitEntries())
-	ui.Scroll(c).MaxHeight(460).Children(func() {
-		ui.Column(c).Width(230).Gap(1).Children(func() {
+	ui.ScrollView().Style(s.MaxHeight(460)).Children(func() {
+		ui.Column().Style(s.Width(230), s.Gap(1)).Children(func() {
 			if a.gitCanWrite() {
 				commitTip := "提交已暂存的改动"
 				if staged == 0 {
 					commitTip = "先暂存改动"
 				}
-				a.gitMoreRow(c, jui.IconCheck, "commit staged changes", "提交", commitTip,
+				a.gitMoreRow(jui.IconCheck, "commit staged changes", "提交", commitTip,
 					staged == 0 || busy, a.openGitCommit)
-				a.gitMoreRow(c, jui.IconPlus, "stage all changes", "全部暂存", "暂存工作区的全部改动",
+				a.gitMoreRow(jui.IconPlus, "stage all changes", "全部暂存", "暂存工作区的全部改动",
 					busy, a.stageAllGit)
-				a.gitMoreRow(c, jui.IconMinus, "unstage all changes", "全部取消暂存", "取消暂存全部已暂存改动",
+				a.gitMoreRow(jui.IconMinus, "unstage all changes", "全部取消暂存", "取消暂存全部已暂存改动",
 					busy, a.unstageAllGit)
-				a.gitMoreRow(c, jui.IconDownload, "stash changes", "全部 stash",
+				a.gitMoreRow(jui.IconDownload, "stash changes", "全部 stash",
 					"把未提交的已跟踪改动收进 stash（不含未跟踪文件）", busy, a.openGitStashConfirm)
-				jui.Hairline(c, t.Border, false)
+				jui.Hairline(s.Palette.Border, false)
 			}
-			a.gitMoreRow(c, jui.IconClock, "git history", "历史", "查看提交历史", false, func() {
+			a.gitMoreRow(jui.IconClock, "git history", "历史", "查看提交历史", false, func() {
 				a.git.historyTab = true
 			})
 			if a.gitCanWrite() {
-				a.gitMoreRow(c, iconGitSync, "git sync fetch", "获取",
+				a.gitMoreRow(iconGitSync, "git sync fetch", "获取",
 					"更新远程分支引用，不改动工作区", busy, a.startGitFetch)
-				a.gitMoreRow(c, iconGitSync, "git sync pull", "拉取",
+				a.gitMoreRow(iconGitSync, "git sync pull", "拉取",
 					"仅快进；分叉时需手动处理", busy, a.openGitPullConfirm)
-				a.gitMoreRow(c, iconGitSync, "git sync push", "推送",
+				a.gitMoreRow(iconGitSync, "git sync push", "推送",
 					gitPushHint(a), busy, a.openGitPushConfirm)
-				a.gitMoreWorktrees(c, busy)
+				a.gitMoreWorktrees(busy)
 			}
-			jui.Hairline(c, t.Border, false)
-			a.gitMoreRow(c, jui.IconRefresh, "refresh git", "刷新", "刷新 Git", a.git.loading,
+			jui.Hairline(s.Palette.Border, false)
+			a.gitMoreRow(jui.IconRefresh, "refresh git", "刷新", "刷新 Git", a.git.loading,
 				a.refreshGitPanel)
-			a.gitMoreRow(c, jui.IconEsc, "close git", "关闭检查器", "收起检查器", false,
+			a.gitMoreRow(jui.IconEsc, "close git", "关闭检查器", "收起检查器", false,
 				a.toggleGitPanel)
 		})
 	})
@@ -296,7 +296,7 @@ func (a *App) gitMorePanel(c *ui.Context) {
 
 // gitMoreWorktrees lists the repository's worktrees in the overflow, with
 // the current one checked, and the one way to create another.
-func (a *App) gitMoreWorktrees(c *ui.Context, busy bool) {
+func (a *App) gitMoreWorktrees(busy bool) {
 	if len(a.git.data.Worktrees) == 0 {
 		return
 	}
@@ -304,173 +304,162 @@ func (a *App) gitMoreWorktrees(c *ui.Context, busy bool) {
 	if !ok {
 		return
 	}
-	t := c.Theme()
+
 	keys := make([]string, len(a.git.data.Worktrees))
 	for i, w := range a.git.data.Worktrees {
 		keys[i] = "git-wt:" + w.Path
 	}
-	tr := a.listExitTransition(c, "git-worktrees", keys, jui.ListRowExitTransition)
-	for _, w := range a.git.data.Worktrees {
-		w := w
+	tr := a.listExitTransition("git-worktrees", keys, jui.ListRowExitTransition)
+	ui.For(a.git.data.Worktrees, func(w model.Worktree) string { return w.Path }, func(w model.Worktree) {
 		selected := samePath(w.Path, current.Path)
 		label := "worktree " + w.Path
-		ui.Row(c).Key("git-wt:" + w.Path).Transition(tr).
-			FillWidth().Gap(1).AlignItems(ui.Center).Children(func() {
-			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(6, 8).Radius(4).Gap(7).
+		ui.Row().Style(tr, s.Width(s.Fill), s.Gap(1), s.Align(s.Center)).Children(func() {
+			b := ui.ButtonBase().Style(s.Grow(1), s.MinWidth(0), s.Padding(6, 8), s.Radius(4), s.Gap(7),
+				s.When(selected || busy, s.Opacity(0.5)),
+				s.When(!selected && !busy, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 				Label(label).Tooltip(w.Path).Disabled(selected || busy)
 			b.Children(func() {
 				if selected {
-					ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(t.Accent).
-						Label("current worktree").Shrink(0)
+					ui.Icon(jui.IconCheck).Style(s.FontSize(10), s.TextColor(s.Palette.Accent), s.NoShrink(true)).Label("current worktree")
 				} else {
-					ui.Box(c).Width(10).Shrink(0)
+					ui.Box().Style(s.Width(10), s.NoShrink(true))
 				}
-				ui.Icon(c, jui.IconFolder).FontSize(11).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(textSize(textCode, -0.5)).
-					TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+				ui.Icon(jui.IconFolder).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Text(worktreeName(w)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
+					Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				if w.Branch != "" {
-					ui.Text(c, w.Branch).Font("monospace").FontSize(textSize(textCode, -2)).
-						TextColor(t.TextMuted).SingleLine().MaxWidth(90).Shrink(0)
+					ui.Text(w.Branch).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true), s.MaxWidth(90), s.NoShrink(true))
 				}
 			})
-			switch {
-			case selected || busy:
-				b.Opacity(0.5)
-			case b.Hovered():
-				b.Background(t.SurfaceHover)
-			}
-			if b.Clicked() && !selected && !busy {
+			b.OnClick(func() {
+				if selected || busy {
+					return
+				}
 				a.git.moreOpen = false
 				a.selectGitWorktree(w.Path)
-			}
+				a.publishUI()
+			})
 			// A linked, non-current worktree keeps its removal here, where the
 			// old header selector used to hide it behind a hover.
 			if !w.Main && !selected {
-				gitRowAction(c, jui.IconTrash, "remove worktree "+w.Path, "移除 worktree", busy, func() {
+				gitRowAction(jui.IconTrash, "remove worktree "+w.Path, "移除 worktree", busy, func() {
 					a.git.moreOpen = false
 					a.requestGitWorktreeRemove(w.Path)
+					a.publishUI()
 				})
 			}
 		})
-	}
-	a.gitMoreRow(c, jui.IconPlus, "new worktree", "新建 worktree",
+	})
+	a.gitMoreRow(jui.IconPlus, "new worktree", "新建 worktree",
 		"新建一个 worktree 并切换过去", busy, a.openGitWorktreeCreate)
 }
 
 // gitMoreRow is one quiet row in the Git overflow. Choosing one closes the
 // menu before the action runs so a dialog never opens under the popover.
-func (a *App) gitMoreRow(c *ui.Context, ic *ui.SVG, label, text, tip string, disabled bool, fn func()) {
-	t := c.Theme()
-	b := ui.ButtonBase(c).FillWidth().Height(jui.RowHeightList).Padding(0, 8).Radius(6).Gap(8).
+func (a *App) gitMoreRow(ic *ui.SVG, label, text, tip string, disabled bool, fn func()) {
+	b := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, 8), s.Radius(6), s.Gap(8),
+		s.When(!disabled, s.Hover(s.Background(s.Palette.SurfaceHover))),
+		s.Disabled(s.Opacity(0.35))).
 		Label(label).Tooltip(tip).Disabled(disabled)
 	b.Children(func() {
-		ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().Grow(1)
+		ui.Icon(ic).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
 	})
-	switch {
-	case disabled:
-		b.Opacity(0.35)
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() && !disabled {
+	b.OnClick(func() {
+		if disabled {
+			return
+		}
 		a.git.moreOpen = false
 		fn()
-	}
+		a.publishUI()
+	})
 }
 
 // gitBranchSelector makes the branch name a drop-down of the local
 // branches, the current one checked and in the accent. Choosing one runs
 // git switch in the worktree the panel shows; while it runs the trigger is
 // disabled and one small spinner stands beside it.
-func (a *App) gitBranchSelector(c *ui.Context) {
-	t := c.Theme()
-	choice := a.gitBranchName()
-	sel := ui.SelectBase(c, &choice)
+func (a *App) gitBranchSelector() {
+	choice := ui.NewSignal(a.gitBranchName())
 	branchBusy := a.git.branchSwitching || a.git.write.busy
-	trigger := sel.Trigger.Height(24).Padding(0, 6).Radius(6).Gap(4).MinWidth(0).Shrink(1).
+	sel := ui.SelectBase(choice)
+	trigger := sel.Trigger.Style(s.Height(24), s.Padding(0, 6), s.Radius(6), s.Gap(4), s.MinWidth(0), s.Shrink(1),
+		s.When(!branchBusy, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 		Label("git branch").Tooltip("切换分支").Disabled(branchBusy)
 	trigger.Children(func() {
-		ui.Text(c, a.gitBranchName()).Font("monospace").FontSize(textSize(textCode, -0.5)).
-			TextColor(t.Text).SingleLine().MaxWidth(110).MinWidth(0)
-		ui.Icon(c, jui.IconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(a.gitBranchName()).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
+			Text), s.SingleLine(true), s.MaxWidth(110), s.MinWidth(0))
+		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
-	if !branchBusy && trigger.Hovered() {
-		trigger.Background(t.SurfaceHover)
-	}
 	sel.Popup(func(panel ui.Element) {
-		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
-		for _, b := range a.git.data.Branches {
-			item := sel.Item(b.Name).Padding(4, 6).Radius(4).
+		panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		ui.For(a.git.data.Branches, func(b model.Branch) string { return b.Name }, func(b model.Branch) {
+			item := sel.Item(b.Name).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover))).
 				Label("git branch option " + b.Name).Tooltip(branchTip(b))
-			if item.Highlighted() {
-				item.Background(t.SurfaceHover)
-			}
+			item.Group()
 			item.Children(func() {
 				if b.Current {
-					ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(t.Accent).
-						Label("current branch").Shrink(0)
+					ui.Icon(jui.IconCheck).Style(s.FontSize(10), s.TextColor(s.Palette.Accent), s.NoShrink(true)).Label("current branch")
 				} else {
-					ui.Box(c).Width(12).Shrink(0)
+					ui.Box().Style(s.Width(12), s.NoShrink(true))
 				}
-				nameColor := t.Text
+				nameColor := s.Palette.Text
 				if b.Current {
-					nameColor = t.Accent
+					nameColor = s.Palette.Accent
 				}
-				ui.Text(c, b.Name).Font("monospace").FontSize(textSize(textCode, 0)).
-					TextColor(nameColor).SingleLine().Grow(1)
+				ui.Text(b.Name).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(nameColor), s.SingleLine(true), s.Grow(1))
 				if b.Upstream != "" {
-					ui.Text(c, b.Upstream).Font("monospace").FontSize(textSize(textCode, -1)).
-						TextColor(t.TextMuted).SingleLine().MaxWidth(120)
+					ui.Text(b.Upstream).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true), s.MaxWidth(120))
 				}
 				if !b.Current {
-					a.gitBranchDeleteAction(c, sel, b, item, branchBusy)
+					a.gitBranchDeleteAction(sel, b, item, branchBusy)
 				}
 			})
-		}
-		jui.DialogRule(c)
-		newBtn := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 6).Radius(4).Gap(6).
+		})
+		jui.DialogRule()
+		newBtn := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Radius(4), s.Gap(6),
+			s.When(branchBusy, s.Opacity(0.35)),
+			s.When(!branchBusy, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 			Label("new branch").Tooltip("从当前 HEAD 新建分支并切换").Disabled(branchBusy)
 		newBtn.Children(func() {
-			ui.Icon(c, jui.IconPlus).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "新建分支").FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().Grow(1)
+			ui.Icon(jui.IconPlus).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text("新建分支").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
 		})
-		switch {
-		case branchBusy:
-			newBtn.Opacity(0.35)
-		case newBtn.Hovered():
-			newBtn.Background(t.SurfaceHover)
-		}
-		if newBtn.Clicked() && !branchBusy {
-			sel.SetOpen(false)
+		newBtn.OnClick(func() {
+			if branchBusy {
+				return
+			}
+			sel.Close()
 			a.openGitBranchCreate()
-		}
+			a.publishUI()
+		})
 	})
-	if sel.Trigger.Changed() {
-		a.switchGitBranch(choice)
-	}
+	sel.Trigger.OnChange(func() {
+		a.switchGitBranch(choice.Peek())
+		a.publishUI()
+	})
 	if a.git.branchSwitching {
-		a.spinner(c, "git-branch", t.TextMuted)
+		a.spinner("git-branch", s.Palette.TextMuted)
 	}
 }
 
 // gitBranchDeleteAction is one branch row's hover-revealed trash glyph. A
 // branch checked out in any worktree cannot be deleted there, so its glyph
 // stays disabled and the tooltip says why.
-func (a *App) gitBranchDeleteAction(c *ui.Context, sel ui.SelectParts[string], b model.Branch, item ui.Element, busy bool) {
+func (a *App) gitBranchDeleteAction(sel *ui.SelectParts[string], b model.Branch, item ui.Element, busy bool) {
 	checkedOut := a.gitBranchCheckedOut(b.Name)
 	tip := "删除分支"
 	if checkedOut {
 		tip = "该分支已在 worktree 中检出"
 	}
-	actions := ui.Row(c).AlignItems(ui.Center).Gap(1).Shrink(0).Tooltip(tip)
-	if !item.Hovered() && !busy {
-		actions.Opacity(0)
-	}
+	actions := ui.Row().Style(s.Align(s.Center), s.Gap(1), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.When(busy, s.Opacity(1))).Tooltip(tip)
 	actions.Children(func() {
-		gitRowAction(c, jui.IconTrash, "delete branch "+b.Name, tip, busy || checkedOut, func() {
-			sel.SetOpen(false)
+		gitRowAction(jui.IconTrash, "delete branch "+b.Name, tip, busy || checkedOut, func() {
+			sel.Close()
 			a.requestGitBranchDelete(b.Name)
+			a.publishUI()
 		})
 	})
 }
@@ -480,140 +469,127 @@ func (a *App) gitBranchDeleteAction(c *ui.Context, sel ui.SelectParts[string], b
 // bordered trigger, and shows whenever the worktree list loaded: its popup
 // also hosts the new-worktree action, which a repository with one checkout
 // still needs. A failed list hides it without touching the other sections.
-func (a *App) gitWorktreeSelector(c *ui.Context) {
+func (a *App) gitWorktreeSelector() {
 	worktrees := a.git.data.Worktrees
 	if len(worktrees) == 0 {
 		return
 	}
-	t := c.Theme()
+
 	current, ok := a.currentWorktree()
 	if !ok {
 		return
 	}
 	busy := a.git.write.busy || a.git.branchSwitching
-	choice := current.Path
-	sel := ui.SelectBase(c, &choice)
-	sel.Trigger.Height(26).Padding(0, 7).Radius(6).Gap(4).MinWidth(0).Shrink(1).
-		Border(0.5, t.Border).Label("worktree").Tooltip("切换 worktree").
-		Children(func() {
-			ui.Icon(c, jui.IconFolder).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-			// The header shares its width with the branch and the actions;
-			// a long directory name ellipsizes instead of crowding them out.
-			ui.Text(c, worktreeName(current)).Font("monospace").FontSize(textSize(textCode, -0.5)).
-				TextColor(t.Text).SingleLine().MaxWidth(100).MinWidth(0)
-			ui.Icon(c, jui.IconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
-		})
-	if sel.Trigger.Hovered() {
-		sel.Trigger.Background(t.SurfaceHover)
-	}
+	choice := ui.NewSignal(current.Path)
+	sel := ui.SelectBase(choice)
+	trigger := sel.Trigger.Style(s.Height(26), s.Padding(0, 7), s.Radius(6), s.Gap(4), s.MinWidth(0), s.Shrink(1),
+		s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+		s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Label("worktree").Tooltip("切换 worktree")
+	trigger.Children(func() {
+		ui.Icon(jui.IconFolder).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		// The header shares its width with the branch and the actions;
+		// a long directory name ellipsizes instead of crowding them out.
+		ui.Text(worktreeName(current)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
+			Text), s.SingleLine(true), s.MaxWidth(100), s.MinWidth(0))
+		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
-		for _, w := range worktrees {
+		panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		ui.For(worktrees, func(w model.Worktree) string { return w.Path }, func(w model.Worktree) {
 			isCurrent := samePath(w.Path, current.Path)
-			item := sel.Item(w.Path).Padding(4, 6).Radius(4).Tooltip(w.Path)
-			if item.Highlighted() {
-				item.Background(t.SurfaceHover)
-			}
+			item := sel.Item(w.Path).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover))).Tooltip(w.Path)
+			item.Group()
 			item.Children(func() {
 				if isCurrent {
-					ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(t.Accent).
-						Label("current worktree").Shrink(0)
+					ui.Icon(jui.IconCheck).Style(s.FontSize(10), s.TextColor(s.Palette.Accent), s.NoShrink(true)).Label("current worktree")
 				} else {
-					ui.Box(c).Width(12).Shrink(0)
+					ui.Box().Style(s.Width(12), s.NoShrink(true))
 				}
-				ui.Icon(c, jui.IconFolder).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-				nameColor := t.Text
+				ui.Icon(jui.IconFolder).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				nameColor := s.Palette.Text
 				if isCurrent {
-					nameColor = t.Accent
+					nameColor = s.Palette.Accent
 				}
-				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(textSize(textCode, 0)).
-					TextColor(nameColor).SingleLine().Grow(1)
+				ui.Text(worktreeName(w)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(nameColor), s.SingleLine(true), s.Grow(1))
 				if w.Branch != "" {
 					// The branch each worktree has checked out, dim, so the
 					// list says what a switch would land on.
-					ui.Text(c, w.Branch).Font("monospace").FontSize(textSize(textCode, -1)).
-						TextColor(t.TextMuted).SingleLine().MaxWidth(120)
+					ui.Text(w.Branch).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true), s.MaxWidth(120))
 				}
 				if !w.Main && !isCurrent {
-					a.gitWorktreeRemoveAction(c, sel, w, item, busy)
+					a.gitWorktreeRemoveAction(sel, w, item, busy)
 				}
 			})
-		}
-		jui.DialogRule(c)
-		newBtn := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 6).Radius(4).Gap(6).
+		})
+		jui.DialogRule()
+		newBtn := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Radius(4), s.Gap(6),
+			s.When(busy, s.Opacity(0.35)),
+			s.When(!busy, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 			Label("new worktree").Tooltip("新建一个 worktree 并切换过去").Disabled(busy)
 		newBtn.Children(func() {
-			ui.Icon(c, jui.IconPlus).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "新建 worktree").FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().Grow(1)
+			ui.Icon(jui.IconPlus).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text("新建 worktree").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
 		})
-		switch {
-		case busy:
-			newBtn.Opacity(0.35)
-		case newBtn.Hovered():
-			newBtn.Background(t.SurfaceHover)
-		}
-		if newBtn.Clicked() && !busy {
-			sel.SetOpen(false)
+		newBtn.OnClick(func() {
+			if busy {
+				return
+			}
+			sel.Close()
 			a.openGitWorktreeCreate()
-		}
+			a.publishUI()
+		})
 	})
-	if sel.Trigger.Changed() {
-		a.selectGitWorktree(choice)
-	}
+	sel.Trigger.OnChange(func() {
+		a.selectGitWorktree(choice.Peek())
+		a.publishUI()
+	})
 }
 
 // gitSyncControl is the header's one sync entry point: a compact trigger
 // whose popup holds 获取, 拉取 and 推送 with what each does. The trigger is
 // only the glyph and a chevron so the branch and worktree selectors keep
 // their room at the panel's default width; the popup carries the names.
-func (a *App) gitSyncControl(c *ui.Context) {
-	t := c.Theme()
+func (a *App) gitSyncControl() {
 	_, targetOK := a.gitTarget()
 	busy := a.git.write.busy || a.git.branchSwitching
 	unavailable := busy || !targetOK || a.gitExec() == nil
-	choice := ""
-	sel := ui.SelectBaseOpen(c, &choice, &a.git.syncOpen)
-	trigger := sel.Trigger.Height(26).Padding(0, 5).Radius(6).Gap(3).Shrink(0).
+	choice := ui.NewSignal("")
+	sel := ui.SelectBaseOpen(choice, a.bindBool(&a.git.syncOpen))
+	trigger := sel.Trigger.Style(s.Height(26), s.Padding(0, 5), s.Radius(6), s.Gap(3),
+		s.When(unavailable, s.Opacity(0.35)),
+		s.When(!unavailable, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 		Label("git sync").Tooltip("同步（获取 / 拉取 / 推送）").Disabled(unavailable)
 	trigger.Children(func() {
-		ui.Icon(c, iconGitSync).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-		ui.Icon(c, jui.IconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(iconGitSync).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
-	switch {
-	case unavailable:
-		trigger.Opacity(0.35)
-	case trigger.Hovered():
-		trigger.Background(t.SurfaceHover)
-	}
 	if a.git.syncBusy != "" {
-		a.spinner(c, "git-sync-running", t.TextMuted)
+		a.spinner("git-sync-running", s.Palette.TextMuted)
 	}
 	sel.Popup(func(panel ui.Element) {
-		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
-		for _, action := range gitSyncActions(a) {
-			item := sel.Item(action.kind).Padding(5, 7).Radius(4).
+		panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		ui.For(gitSyncActions(a), func(action gitSyncAction) string { return action.kind }, func(action gitSyncAction) {
+			item := sel.Item(action.kind).Style(s.Padding(5, 7), s.Radius(4),
+				s.Focused(s.Background(s.Palette.SurfaceHover)),
+				s.When(busy, s.Opacity(0.35))).
 				Label("git sync " + action.kind).Tooltip(action.hint).Disabled(busy)
-			if item.Highlighted() {
-				item.Background(t.SurfaceHover)
-			}
-			if busy {
-				item.Opacity(0.35)
-			}
 			item.Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, action.title).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine()
-					ui.Text(c, action.hint).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
-						SingleLine().MaxWidth(240)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(action.title).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					ui.Text(action.hint).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(240))
 				})
 				if a.git.syncBusy == action.kind {
-					a.spinner(c, "git-sync-"+action.kind, t.TextMuted)
+					a.spinner("git-sync-"+action.kind, s.Palette.TextMuted)
 				}
 			})
-		}
+		})
 	})
-	if sel.Trigger.Changed() {
-		sel.SetOpen(false)
-		switch choice {
+	sel.Trigger.OnChange(func() {
+		kind := choice.Peek()
+		sel.Close()
+		switch kind {
 		case gitSyncFetch:
 			a.startGitFetch()
 		case gitSyncPull:
@@ -621,21 +597,20 @@ func (a *App) gitSyncControl(c *ui.Context) {
 		case gitSyncPush:
 			a.openGitPushConfirm()
 		}
-	}
+		a.publishUI()
+	})
 }
 
 // gitWorktreeRemoveAction is one worktree row's hover-revealed trash glyph.
 // The main and the current worktree never offer it: neither can be removed
 // while the panel lives in one of them.
-func (a *App) gitWorktreeRemoveAction(c *ui.Context, sel ui.SelectParts[string], w model.Worktree, item ui.Element, busy bool) {
-	actions := ui.Row(c).AlignItems(ui.Center).Gap(1).Shrink(0).Tooltip("移除 worktree")
-	if !item.Hovered() && !busy {
-		actions.Opacity(0)
-	}
+func (a *App) gitWorktreeRemoveAction(sel *ui.SelectParts[string], w model.Worktree, item ui.Element, busy bool) {
+	actions := ui.Row().Style(s.Align(s.Center), s.Gap(1), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.When(busy, s.Opacity(1))).Tooltip("移除 worktree")
 	actions.Children(func() {
-		gitRowAction(c, jui.IconTrash, "remove worktree "+w.Path, "移除 worktree", busy, func() {
-			sel.SetOpen(false)
+		gitRowAction(jui.IconTrash, "remove worktree "+w.Path, "移除 worktree", busy, func() {
+			sel.Close()
 			a.requestGitWorktreeRemove(w.Path)
+			a.publishUI()
 		})
 	})
 }
@@ -643,52 +618,52 @@ func (a *App) gitWorktreeRemoveAction(c *ui.Context, sel ui.SelectParts[string],
 // gitActionNotice is the dismissible, full-width row under the header that
 // keeps a failed branch switch's or write's git stderr verbatim. Dismissing
 // it leaves the branch, the sections and the write state as they were.
-func (a *App) gitActionNotice(c *ui.Context) {
-	msg := a.gitActionErr()
-	if msg == "" {
-		return
-	}
-	t := c.Theme()
-	ui.Row(c).FillWidth().Padding(6, 12).Gap(8).AlignItems(ui.Start).
-		Background(t.Danger.Alpha(0.08)).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
-		Label("git action error").Children(func() {
-		ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(t.Danger).Shrink(0)
-		ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
-			for _, line := range strings.Split(strings.TrimRight(msg, "\n"), "\n") {
-				ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, -0.5)).
-					TextColor(t.Danger).Selectable().FillWidth()
-			}
+func (a *App) gitActionNotice() {
+	msg := sel(a, func() string { return a.gitActionErr() })
+	ui.Show(sel(a, func() bool { return a.gitActionErr() != "" }), func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(6, 12), s.Gap(8), s.Align(s.Start), s.Background(s.Palette.
+			Danger.Alpha(0.08)), s.BorderColor(s.Palette.
+			Border), s.BorderWidth(0, 0, 0.5, 0)).
+			Label("git action error").Children(func() {
+			ui.Icon(jui.IconAlert).Style(s.FontSize(11), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+			ui.Column().Style(s.Gap(1), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Dynamic(func() {
+					for _, line := range strings.Split(strings.TrimRight(msg.Get(), "\n"), "\n") {
+						ui.Text(line).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
+							Danger), s.Width(s.Fill)).Selectable()
+					}
+				})
+			})
+			jui.IconButton(jui.IconEsc, "dismiss git action error", "关闭提示", false, func() {
+				a.git.actionErr = ""
+				a.git.write.err = ""
+				a.publishUI()
+			}).Style(s.Width(22), s.Height(22))
 		})
-		jui.IconButton(c, jui.IconEsc, "dismiss git action error", "关闭提示", false, func() {
-			a.git.actionErr = ""
-			a.git.write.err = ""
-		}).Width(22).Height(22)
 	})
 }
 
 // gitAllChangesRow is the whole working tree's row: a quiet, always soft
 // row above the files, with the count its data text. Its label keeps the
 // count for assistive technology while the row itself reads 全部改动.
-func (a *App) gitAllChangesRow(c *ui.Context, entries []model.Entry) {
-	t := c.Theme()
-	row := ui.ButtonBase(c).FillWidth().Height(jui.RowHeightList).Padding(0, 8).Radius(6).Gap(7).
-		Label(gitAllChangesText(entries)).Tooltip("全部改动").Children(func() {
-		gitChevron(c, a.git.allChanges, t.TextMuted)
-		ui.Text(c, "全部改动").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-			SingleLine().Grow(1).MinWidth(0)
+func (a *App) gitAllChangesRow() {
+	all := sel(a, func() bool { return a.git.allChanges })
+	label := sel(a, func() string { return gitAllChangesText(a.git.data.Status.Entries) })
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, 8), s.Radius(6), s.Gap(7),
+		s.When(all, s.Background(s.Palette.SurfacePressed)),
+		s.When(func() bool { return !all.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+		Label(label).Tooltip("全部改动").Children(func() {
+		ui.Show(all, func() {
+			gitChevron(true, s.Palette.TextMuted)
+		}, func() {
+			gitChevron(false, s.Palette.TextMuted)
+		})
+		ui.Text("全部改动").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 	})
-	switch {
-	case a.git.allChanges:
-		// Chosen is one step of paper, never a hue: the row is where the
-		// eye already is, so it needs no second marker.
-		row.Background(t.SurfacePressed)
-	case row.Hovered():
-		row.Background(t.SurfaceHover)
-	}
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.selectGitAll()
-	}
+		a.publishUI()
+	})
 }
 
 // gitChangeRow is one status entry: its disclosure chevron, porcelain mark,
@@ -697,95 +672,94 @@ func (a *App) gitAllChangesRow(c *ui.Context, entries []model.Entry) {
 // actions sit at its end and show on hover: unstage when the index changed,
 // stage when the working tree did, and discard for a tracked working-tree
 // change, which is never offered for an untracked file.
-func (a *App) gitChangeRow(c *ui.Context, e model.Entry, selected bool) {
-	t := c.Theme()
+func (a *App) gitChangeRow(e model.Entry) {
 	dir, name := gitEntryPathParts(e)
 	tip := e.Path
 	if e.Orig != "" {
 		tip = e.Orig + " → " + e.Path
 	}
-	busy := a.git.write.busy || a.git.branchSwitching
-	row := ui.ButtonBase(c).FillWidth().Height(jui.RowHeightList).Padding(0, 8).Radius(6).Gap(6).
+	selected := sel(a, func() bool { return !a.git.allChanges && a.git.selectedPath == e.Path })
+	viewed := sel(a, func() bool { return a.isGitViewed(e.Path) })
+	busy := sel(a, func() bool { return a.git.write.busy || a.git.branchSwitching })
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, 8), s.Radius(6), s.Gap(6),
+		s.When(selected, s.Background(s.Palette.SurfacePressed)),
+		s.When(func() bool { return !selected.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 		Label("git change row " + e.Path).Tooltip(tip)
+	row.Group()
 	row.Children(func() {
-		gitChevron(c, selected, t.TextMuted)
+		ui.Show(selected, func() {
+			gitChevron(true, s.Palette.TextMuted)
+		}, func() {
+			gitChevron(false, s.Palette.TextMuted)
+		})
 		// The marker column is a quiet index: the filename carries the
 		// change, and the status letter stays the same muted ink for every
 		// kind so the list reads as one surface.
-		ui.Text(c, gitEntryMark(e)).Font("monospace").FontSize(textSize(textCode, -1)).
-			TextColor(t.TextMuted).Width(16).Shrink(0)
+		ui.Text(gitEntryMark(e)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
+			TextMuted), s.Width(16), s.NoShrink(true))
 		spans := make([]ui.Span, 0, 2)
 		if dir != "" {
 			spans = append(spans, ui.Span{
-				Text: dir, Font: "monospace", Size: textSize(textCode, -1), Color: t.TextMuted,
+				Text: dir, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted)),
 			})
 		}
 		spans = append(spans, ui.Span{
-			Text: name, Font: "monospace", Size: textSize(textCode, -0.5), Color: t.Text,
+			Text: name, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.Text)),
 		})
-		ui.RichText(c, spans...).SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
-		if a.isGitViewed(e.Path) {
-			ui.Icon(c, jui.IconCheck).FontSize(11).TextColor(t.Success).Shrink(0).
+		ui.Spans(spans).Style(s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(tip)
+		ui.Show(viewed, func() {
+			ui.Icon(jui.IconCheck).Style(s.FontSize(11), s.TextColor(s.Palette.Success), s.NoShrink(true)).
 				Label("git viewed " + e.Path).Tooltip("已读")
-		}
+		})
 		if !a.gitCanWrite() {
 			// An old host's row is a reading row: its actions would all run
 			// against a local path or a local repository.
 			return
 		}
-		actions := ui.Row(c).AlignItems(ui.Center).Gap(1).Shrink(0)
-		if !row.Hovered() && !busy {
-			actions.Opacity(0)
-		}
+		actions := ui.Row().Style(s.Align(s.Center), s.Gap(1), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.When(busy, s.Opacity(1)))
 		actions.Children(func() {
 			if gitEntryStaged(e) {
-				gitRowAction(c, jui.IconMinus, "unstage "+e.Path, "取消暂存", busy,
+				gitRowAction(jui.IconMinus, "unstage "+e.Path, "取消暂存", false,
 					func() { a.unstageGitPath(e.Path) })
 			}
 			if gitEntryWorktree(e) {
-				gitRowAction(c, jui.IconPlus, "stage "+e.Path, "暂存", busy,
+				gitRowAction(jui.IconPlus, "stage "+e.Path, "暂存", false,
 					func() { a.stageGitPath(e.Path) })
 			}
 			if gitEntryDiscardable(e) {
-				gitRowAction(c, jui.IconTrash, "discard "+e.Path, "丢弃未暂存的修改", busy,
+				gitRowAction(jui.IconTrash, "discard "+e.Path, "丢弃未暂存的修改", false,
 					func() { a.requestGitDiscard(e.Path) })
 			}
 			if e.Y != "D" && !a.chatIsRemote(a.active()) {
 				// A deleted file has nothing to open; every other local
 				// change opens its path in the Files panel. A paired host's
 				// entry names the host's path, which this machine cannot open.
-				gitRowAction(c, jui.IconFile, "open file "+e.Path, "在文件面板中打开", false,
+				gitRowAction(jui.IconFile, "open file "+e.Path, "在文件面板中打开", false,
 					func() { a.openGitFileInFiles(e) })
 			}
 		})
 	})
-	switch {
-	case selected:
-		row.Background(t.SurfacePressed)
-	case row.Hovered():
-		row.Background(t.SurfaceHover)
-	}
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.selectGitEntry(e.Path)
-	}
+		a.publishUI()
+	})
 }
 
 // gitRowAction is one quiet glyph at the end of a change row: a 20 DIP
 // target around an 11px icon, with the row's own hover wash.
-func gitRowAction(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Width(20).Height(20).Radius(4).Label(label).Tooltip(tip).
+func gitRowAction(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	b := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4),
+		s.When(!disabled, s.Hover(s.Background(s.Palette.SurfaceHover))),
+		s.Disabled(s.Opacity(0.35))).Label(label).Tooltip(tip).
 		Disabled(disabled).Children(func() {
-		ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
+		ui.Icon(ic).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 	})
-	if disabled {
-		b.Opacity(0.35)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() && !disabled {
+	b.OnClick(func() {
+		if disabled {
+			return
+		}
 		fn()
-	}
+	})
 	return b
 }
 
@@ -793,227 +767,278 @@ func gitRowAction(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, f
 // quiet surface. label names the row in the page, its path or 全部改动;
 // title is the file the sections belong to, empty when every section names
 // its own file, as the whole-tree patch does.
-func (a *App) gitChangeInlinePatch(c *ui.Context, label, title string) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Background(gitSubsurface(t)).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+func (a *App) gitChangeInlinePatch(label, title string) {
+	c := ui.Current()
+	ui.Column().Style(s.Width(s.Fill), s.Background(func() s.Color { return gitSubsurface(c.Theme()) }), s.BorderColor(s.Palette.
+		Border), s.BorderWidth(0, 0, 0.5, 0)).
 		Label("git change diff " + label).Children(func() {
-		a.gitPatchSections(c, title)
+		a.gitPatchSections(title)
 	})
+}
+
+// gitDiffPrefs is what a loaded viewer's look and annotations depend on
+// besides the patch itself, selected for a rebuild when one changes.
+type gitDiffPrefs struct {
+	split, noWrap, findOpen bool
+	findQuery               string
+	comments                int
+	hasDraft                bool
+	draftPath               string
+	draftSide               editor.DiffSide
+	draftStart, draftEnd    int
+}
+
+func gitDiffPrefsOf(a *App) gitDiffPrefs {
+	p := gitDiffPrefs{
+		split:     a.git.diffSplit,
+		noWrap:    a.git.diffNoWrap,
+		findOpen:  a.git.diffFindOpen,
+		findQuery: a.git.diffFindQuery,
+		comments:  len(a.git.comments),
+	}
+	if d := a.git.commentDraft; d != nil {
+		p.hasDraft = true
+		p.draftPath = d.path
+		p.draftSide = d.side
+		p.draftStart = d.startLine
+		p.draftEnd = d.endLine
+	}
+	return p
+}
+
+func copyBoolMap(m map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func gitDiffSectionsEqual(a, b []gitDiffSection) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].label != b[i].label || a[i].path != b[i].path || a[i].fold != b[i].fold ||
+			a[i].note != b[i].note || a[i].raw != b[i].raw || a[i].hunks != b[i].hunks ||
+			a[i].truncated != b[i].truncated || a[i].state != b[i].state {
+			return false
+		}
+	}
+	return true
 }
 
 // gitPatchSections draws the sections of the selected patch inline: one
 // band naming each part and file, then the unified, wrapping viewer, or the
 // raw text or note a file with no parsable hunk leaves. A load in flight
 // shows one small spinner row; a failed one keeps git's stderr and a retry.
-func (a *App) gitPatchSections(c *ui.Context, title string) {
-	t := c.Theme()
-	if a.git.diffErr != "" {
-		ui.Column(c).FillWidth().Gap(2).Padding(6, 12, 6, 12).Children(func() {
-			for _, line := range strings.Split(a.git.diffErr, "\n") {
-				ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, -0.5)).
-					TextColor(t.Danger).Selectable().FillWidth()
+func (a *App) gitPatchSections(title string) {
+	c := ui.Current()
+	diffErr := sel(a, func() string { return a.git.diffErr })
+	loading := sel(a, func() bool { return a.git.diffLoading })
+	sections := selFunc(a, func() []gitDiffSection { return slices.Clone(a.git.sections) }, gitDiffSectionsEqual)
+	folds := selFunc(a, func() map[string]bool { return copyBoolMap(a.git.folds) }, maps.Equal)
+	viewed := selFunc(a, func() map[string]bool { return copyBoolMap(a.git.viewed) }, maps.Equal)
+	prefs := sel(a, func() gitDiffPrefs { return gitDiffPrefsOf(a) })
+
+	ui.Dynamic(func() {
+		if errText := diffErr.Get(); errText != "" {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(6, 12, 6, 12)).Children(func() {
+				for _, line := range strings.Split(errText, "\n") {
+					ui.Text(line).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
+						Danger), s.Width(s.Fill)).Selectable()
+				}
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					jui.IconButton(jui.IconRefresh, "retry diff", "重试 diff", false, func() {
+						a.loadGitDiff()
+						a.publishUI()
+					}).Style(s.Width(24), s.Height(24))
+					ui.Text("重试").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+				})
+			})
+			return
+		}
+		if loading.Get() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 12), s.Gap(7), s.Align(s.Center)).Children(func() {
+				a.spinner("git-diff", s.Palette.TextMuted)
+				ui.Text("正在读取 diff…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+			})
+			return
+		}
+		secs := sections.Get()
+		_ = folds.Get()
+		_ = viewed.Get()
+		_ = prefs.Get()
+		contextPlaced := false
+		for i := range secs {
+			section := &secs[i]
+			// A marked section starts closed; anything without a body to hide
+			// stays a one-line note and needs no disclosure.
+			foldKind := section.fold
+			if foldKind == "" && a.workbenchPage == pageGit && isGeneratedGitFile(section.path) {
+				foldKind = "generated"
 			}
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				jui.IconButton(c, jui.IconRefresh, "retry diff", "重试 diff", false, a.loadGitDiff).
-					Width(24).Height(24)
-				ui.Text(c, "重试").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
-			})
-		})
-		return
-	}
-	if a.git.diffLoading {
-		ui.Row(c).FillWidth().Height(28).Padding(0, 12).Gap(7).
-			AlignItems(ui.Center).Children(func() {
-			a.spinner(c, "git-diff", t.TextMuted)
-			ui.Text(c, "正在读取 diff…").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
-		})
-		return
-	}
-	contextPlaced := false
-	for i := range a.git.sections {
-		section := &a.git.sections[i]
-		// A marked section starts closed; anything without a body to hide
-		// stays a one-line note and needs no disclosure.
-		foldKind := section.fold
-		if foldKind == "" && a.workbenchPage == pageGit && isGeneratedGitFile(section.path) {
-			foldKind = "generated"
-		}
-		folded := foldKind != "" && (section.state != nil || section.raw != "")
-		open := true
-		if folded {
-			open = a.git.folds[gitDiffFoldLabel(section)]
-		}
-		viewed := section.path != "" && a.isGitViewed(section.path)
-		if viewed {
-			open = false
-		}
-		if section.label != "" || section.truncated {
-			firstBand := !contextPlaced
-			contextPlaced = true
-			ui.Row(c).FillWidth().Height(28).Padding(0, 12).Gap(6).AlignItems(ui.Center).
-				Background(gitSubsurface(t)).BorderWidth(0, 0, 0.5, 0).
-				BorderColor(t.Border).Children(func() {
-				if folded {
-					a.gitDiffFoldControl(c, section, open)
-				}
-				label, mono := gitSectionLabel(section, title)
-				if a.workbenchPage == pageGit {
-					if title != "" && len(a.git.sections) == 1 && !section.truncated {
-						label = ""
-					} else if idx := strings.Index(label, " · "); idx >= 0 {
-						label = label[:idx]
+			folded := foldKind != "" && (section.state != nil || section.raw != "")
+			open := true
+			if folded {
+				open = a.git.folds[gitDiffFoldLabel(section)]
+			}
+			isViewed := section.path != "" && a.isGitViewed(section.path)
+			if isViewed {
+				open = false
+			}
+			if section.label != "" || section.truncated {
+				firstBand := !contextPlaced
+				contextPlaced = true
+				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 12), s.Gap(6), s.Align(s.Center), s.Background(func() s.Color { return gitSubsurface(c.Theme()) }), s.BorderColor(s.Palette.
+					Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
+					if folded {
+						a.gitDiffFoldControl(section, open)
 					}
-				}
-				text := ui.Text(c, label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
-					SingleLine().Grow(1).MinWidth(0)
-				if mono {
-					text.Font("monospace").FontSize(textSize(textCode, -0.5))
-				}
-				if folded && !open {
-					foldText := gitDiffFoldText(section.fold)
-					if foldKind == "generated" && section.fold == "" {
-						foldText = "生成文件"
-					}
-					ui.Text(c, foldText).FontSize(textSize(textInterface, -1)).
-						TextColor(t.TextMuted).Shrink(0)
-				}
-				if section.truncated {
-					ui.Icon(c, jui.IconAlert).FontSize(10).TextColor(t.Warning).
-						Tooltip("diff 输出已截断")
-				}
-				if section.path != "" && a.workbenchPage == pageGit {
-					vBtn := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(4).Gap(3).
-						AlignItems(ui.Center).Label("toggle viewed " + section.path).
-						Tooltip("标记为已读并折叠")
-					if viewed {
-						vBtn.Background(t.SurfacePressed)
-					} else if vBtn.Hovered() {
-						vBtn.Background(t.SurfaceHover)
-					}
-					vBtn.Children(func() {
-						fg := t.TextMuted
-						if viewed {
-							fg = t.Success
+					label, mono := gitSectionLabel(section, title)
+					if a.workbenchPage == pageGit {
+						if title != "" && len(a.git.sections) == 1 && !section.truncated {
+							label = ""
+						} else if idx := strings.Index(label, " · "); idx >= 0 {
+							label = label[:idx]
 						}
-						ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(fg)
-						ui.Text(c, "已读").FontSize(textSize(textInterface, -2)).TextColor(fg).SingleLine()
-					})
-					if vBtn.Clicked() {
-						a.toggleGitViewed(section.path)
 					}
-				}
-				if firstBand && a.workbenchPage != pageGit {
-					a.gitDiffContextSelector(c)
-				}
-			})
+					ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+						s.When(mono, s.Font("monospace"), s.FontSize(textSize(textCode, -0.5))))
+					if folded && !open {
+						foldText := gitDiffFoldText(section.fold)
+						if foldKind == "generated" && section.fold == "" {
+							foldText = "生成文件"
+						}
+						ui.Text(foldText).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+							TextMuted), s.NoShrink(true))
+					}
+					if section.truncated {
+						ui.Icon(jui.IconAlert).Style(s.FontSize(10), s.TextColor(s.Palette.Warning)).
+							Tooltip("diff 输出已截断")
+					}
+					if section.path != "" && a.workbenchPage == pageGit {
+						vBtn := ui.ButtonBase().Style(s.Height(20), s.Padding(0, 6), s.Radius(4), s.Gap(3), s.Align(s.Center),
+							s.When(isViewed, s.Background(s.Palette.SurfacePressed)),
+							s.When(!isViewed, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+							Label("toggle viewed " + section.path).
+							Tooltip("标记为已读并折叠")
+						vBtn.Children(func() {
+							fg := s.Palette.TextMuted
+							if isViewed {
+								fg = s.Palette.Success
+							}
+							ui.Icon(jui.IconCheck).Style(s.FontSize(10), s.TextColor(fg))
+							ui.Text("已读").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(fg), s.SingleLine(true))
+						})
+						vBtn.OnClick(func() {
+							a.toggleGitViewed(section.path)
+						})
+					}
+					if firstBand && a.workbenchPage != pageGit {
+						a.gitDiffContextSelector()
+					}
+				})
+			}
+			if (folded || isViewed) && !open {
+				continue
+			}
+			if section.state != nil {
+				a.applyGitDiffPrefs(section)
+				// FitContent makes the viewer as high as its file, so the page's
+				// one scroll carries the patch, not a viewer inside a viewer.
+				editor.DiffView(section.state).Style(s.Width(s.Fill))
+				continue
+			}
+			if section.raw != "" {
+				// Nothing in this file could be parsed, which is what a cut
+				// inside its first hunk leaves. Keep the text readable rather
+				// than dropping it.
+				ui.TextArea(a.bindString(&section.raw)).ReadOnly(true).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
+					Text), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(4, 12))
+				continue
+			}
+			ui.Text(section.note).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
+				TextMuted), s.Width(s.Fill), s.Padding(6, 12)).Selectable()
 		}
-		if (folded || viewed) && !open {
-			continue
-		}
-		if section.state != nil {
-			a.applyGitDiffPrefs(c, section)
-			// FitContent makes the viewer as high as its file, so the page's
-			// one scroll carries the patch, not a viewer inside a viewer.
-			editor.DiffView(c, section.state).FillWidth()
-			continue
-		}
-		if section.raw != "" {
-			// Nothing in this file could be parsed, which is what a cut
-			// inside its first hunk leaves. Keep the text readable rather
-			// than dropping it.
-			ui.TextArea(c, &section.raw).ReadOnly(true).FillWidth().
-				Font("monospace").FontSize(textSize(textCode, -0.5)).TextColor(t.Text).
-				BorderWidth(0).Background(ui.Transparent).Padding(4, 12)
-			continue
-		}
-		ui.Text(c, section.note).Font("monospace").FontSize(textSize(textCode, -0.5)).
-			TextColor(t.TextMuted).Selectable().FillWidth().Padding(6, 12)
-	}
+	})
 }
 
 // gitDiffFoldControl is a folded section's disclosure: the same leading
 // chevron the chat folds draw, opening and closing the patch below it. It is
 // a CollapsibleBase, so Enter and Space toggle it while focused and assistive
 // technology sees the expanded state.
-func (a *App) gitDiffFoldControl(c *ui.Context, section *gitDiffSection, open bool) {
-	t := c.Theme()
+func (a *App) gitDiffFoldControl(section *gitDiffSection, open bool) {
 	key := gitDiffFoldLabel(section)
 	tip := "展开" + gitDiffFoldText(section.fold)
 	if open {
 		tip = "收起" + gitDiffFoldText(section.fold)
 	}
-	parts := ui.CollapsibleBase(c.Key(key), &open)
-	trigger := parts.Trigger.Padding(3).Radius(4).Label(key).Tooltip(tip).Shrink(0).
-		Children(func() {
-			ui.Icon(c, jui.IconDown).FontSize(11).TextColor(t.TextMuted).
-				Rotate(chatDisclosureAngle(open))
-		})
-	if trigger.Hovered() {
-		trigger.Background(t.SurfaceHover)
-	}
-	if trigger.Changed() {
+	sig := ui.NewSignal(open)
+	parts := ui.CollapsibleBase(sig)
+	trigger := parts.Trigger.Style(s.Padding(3), s.Radius(4), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Label(key).Tooltip(tip)
+	trigger.Children(func() {
+		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted),
+			s.Rotate(func() float32 { return chatDisclosureAngle(sig.Get()) }))
+	})
+	trigger.OnChange(func() {
 		if a.git.folds == nil {
 			a.git.folds = make(map[string]bool)
 		}
-		a.git.folds[key] = open
-	}
+		a.git.folds[key] = sig.Peek()
+		a.publishUI()
+	})
 }
 
 // gitDiffContextSelector is the inline patch's context height choice. It
 // sits on the patch's first band, so a file's, the whole tree's and a
 // commit's diff share one control. Three lines is git's default and stores
 // zero; a wider choice reloads the same selection.
-func (a *App) gitDiffContextSelector(c *ui.Context) {
-	t := c.Theme()
+func (a *App) gitDiffContextSelector() {
 	choice := a.git.contextLines
 	if choice <= 0 {
 		choice = gitDiffContextDefault
 	}
-	sel := ui.SelectBase(c, &choice)
-	sel.Trigger.Height(22).Padding(0, 6).Radius(5).Gap(4).MinWidth(0).Shrink(0).
+	choiceSig := ui.NewSignal(choice)
+	sel := ui.SelectBase(choiceSig)
+	trigger := sel.Trigger.Style(s.Height(22), s.Padding(0, 6), s.Radius(5), s.Gap(4), s.MinWidth(0), s.NoShrink(true),
+		s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("git diff context").
 		Tooltip("显示更多上下文（当前 " + strconv.Itoa(choice) + " 行）")
-	sel.Trigger.Children(func() {
-		ui.Text(c, "上下文 "+strconv.Itoa(choice)).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
-			SingleLine().Shrink(0)
-		ui.Icon(c, jui.IconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+	trigger.Children(func() {
+		ui.Text("上下文 "+strconv.Itoa(choice)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
-	if sel.Trigger.Hovered() {
-		sel.Trigger.Background(t.SurfaceHover)
-	}
 	sel.Popup(func(panel ui.Element) {
-		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
-		for _, n := range gitDiffContextOptions {
-			item := sel.Item(n).Padding(4, 6).Radius(4).
+		panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		ui.For(gitDiffContextOptions, func(n int) int { return n }, func(n int) {
+			item := sel.Item(n).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover))).
 				Label("git diff context option " + strconv.Itoa(n)).
 				Tooltip(strconv.Itoa(n) + " 行上下文")
-			if item.Highlighted() {
-				item.Background(t.SurfaceHover)
-			}
 			item.Children(func() {
 				if n == choice {
-					ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(t.Accent).
-						Label("current context").Shrink(0)
+					ui.Icon(jui.IconCheck).Style(s.FontSize(10), s.TextColor(s.Palette.Accent), s.NoShrink(true)).Label("current context")
 				} else {
-					ui.Box(c).Width(12).Shrink(0)
+					ui.Box().Style(s.Width(12), s.NoShrink(true))
 				}
-				color := t.Text
+				color := s.Palette.Text
 				if n == choice {
-					color = t.Accent
+					color = s.Palette.Accent
 				}
-				ui.Text(c, strconv.Itoa(n)+" 行").FontSize(textSize(textInterface, -0.5)).TextColor(color).
-					SingleLine().Grow(1)
+				ui.Text(strconv.Itoa(n)+" 行").Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(color), s.SingleLine(true), s.Grow(1))
 			})
-		}
+		})
 	})
-	if sel.Trigger.Changed() {
+	sel.Trigger.OnChange(func() {
+		v := choiceSig.Peek()
 		a.git.contextLines = 0
-		if choice != gitDiffContextDefault {
-			a.git.contextLines = choice
+		if v != gitDiffContextDefault {
+			a.git.contextLines = v
 		}
 		a.loadGitDiff()
-	}
+		a.publishUI()
+	})
 }
 
 // gitSubsurface is the quiet band of an inline patch, a step up from the
@@ -1021,6 +1046,6 @@ func (a *App) gitDiffContextSelector(c *ui.Context) {
 // gitSubsurface is the card a patch or a commit's band sits on: one step of
 // paper above the inspector's page, so an opened commit reads as a sheet
 // laid on the page rather than a tinted band across it.
-func gitSubsurface(t *ui.Theme) ui.Color {
+func gitSubsurface(t *ui.Theme) s.Color {
 	return jui.RaisedSurface(t)
 }

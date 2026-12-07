@@ -2,6 +2,7 @@ package app
 
 import (
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -52,40 +53,57 @@ func (a *App) resetBotAvatar(projectID, botID string) {
 // botAvatarGlyph draws the decoded avatar (custom photo or pixel robot) inside
 // an already-styled container, falling back to the vector icon if decoding
 // failed.
-func botAvatarGlyph(c *ui.Context, size, radius, iconSize float32, src ui.ImageSource, custom bool) {
-	t := c.Theme()
+func botAvatarGlyph(size, radius, iconSize float32, src ui.ImageSource, custom bool) {
 	if src == nil {
-		ui.Icon(c, jui.IconBot).FontSize(iconSize).TextColor(t.TextMuted)
+		ui.Icon(jui.IconBot).Style(s.FontSize(iconSize), s.TextColor(s.Palette.TextMuted))
 		return
 	}
 	if custom {
-		ui.Image(c, src).Width(size - 1).Height(size - 1).Fit(ui.Cover).Radius(max(0, radius-0.5))
+		ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(size-1), s.Height(size-1), s.Radius(max(0, radius-0.5)))
 		return
 	}
-	ui.Image(c, src).Width(size - 2).Height(size - 2).Fit(ui.Contain).Radius(max(0, radius-1))
+	ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(size-2), s.Height(size-2), s.Radius(max(0, radius-1)))
+}
+
+// botAvatarView is the picture one header draws: the decoded source and
+// whether it is the bot's own file, as a value sel can compare.
+type botAvatarView struct {
+	src    ui.ImageSource
+	custom bool
+}
+
+func botAvatarViewEqual(x, y botAvatarView) bool {
+	return x.custom == y.custom && x.src == y.src
 }
 
 // botHeaderAvatar is the header's 28 DIP rounded-square bot mark, larger than
 // the board and sidebar glyphs because it names the whole page. It is also
 // the one place the picture changes: a click opens the two menu items.
-func (a *App) botHeaderAvatar(c *ui.Context, projectID, botID string) {
-	t := c.Theme()
-	src, custom := a.botAvatarSource(t, projectID, botID)
-	b := ui.ButtonBase(c).Size(28, 28).Radius(8.5).Background(t.Surface).
-		BorderWidth(0.5).BorderColor(t.Border).Center().
+func (a *App) botHeaderAvatar(projectID, botID string) {
+	c := ui.Current()
+	picture := selFunc(a, func() botAvatarView {
+		src, custom := a.botAvatarSource(c.Theme(), projectID, botID)
+		return botAvatarView{src: src, custom: custom}
+	}, botAvatarViewEqual)
+	b := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(8.5), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+		Border), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("bot header avatar").Tooltip(botAvatarPickTitle)
 	b.Children(func() {
-		botAvatarGlyph(c, 28, 8.5, 14, src, custom)
+		ui.Dynamic(func() {
+			v := picture.Get()
+			botAvatarGlyph(28, 8.5, 14, v.src, v.custom)
+		})
 	})
 	b.PopoverMenuButton(func(m *ui.Menu) {
-		if m.Item(botAvatarPickLabel).Chosen() {
+		m.Item(botAvatarPickLabel).OnClick(func() {
 			a.pickBotAvatar(projectID, botID)
-		}
+		})
 		if a.botAvatarFileExists(projectID, botID) {
 			m.Separator()
-			if m.Item(botAvatarResetLabel).Chosen() {
+			m.Item(botAvatarResetLabel).OnClick(func() {
 				a.resetBotAvatar(projectID, botID)
-			}
+				a.publishUI()
+			})
 		}
 	})
 }

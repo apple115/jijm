@@ -2,16 +2,17 @@ package app
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
 )
 
-type chatBtwViewState struct {
-	list ui.ListState
-}
+// chatBtwViewState is the /btw card's own view state, kept on the chat.
+type chatBtwViewState struct{}
 
 const (
 	btwMinHeight     float32 = 160
@@ -20,231 +21,336 @@ const (
 	btwMaxHeightFrac float32 = 0.78
 )
 
+// chatBtwSnapshot is what the card draws: the active chat's aside, its turns
+// and its presentation, copied so a change in any of them re-makes the card.
+type chatBtwSnapshot struct {
+	chatID   string
+	open     bool
+	working  bool
+	err      string
+	expanded bool
+	height   float32
+	version  uint64
+	turns    []chatBtwTurn
+}
+
 // chatBtwCard renders the ephemeral /btw floating card directly above the
 // composer (approved design: A + A1 + L1).
-func (a *App) chatBtwCard(c *ui.Context) {
+func (a *App) chatBtwCard() {
+	snap := selFunc(a, func() chatBtwSnapshot {
+		var out chatBtwSnapshot
+		chat := a.active()
+		if chat == nil {
+			return out
+		}
+		btw := &chat.btw
+		out = chatBtwSnapshot{
+			chatID:   chat.meta.ID,
+			open:     btw.open,
+			working:  btw.working,
+			err:      btw.err,
+			expanded: btw.expanded,
+			height:   btw.height,
+			version:  btw.version,
+			turns:    append([]chatBtwTurn(nil), btw.turns...),
+		}
+		return out
+	}, func(x, y chatBtwSnapshot) bool { return reflect.DeepEqual(x, y) })
+	// The drag outlives a re-made card, so it lives in signals of its own.
+	dragStart := ui.NewSignal(float32(0))
+	dragBase := ui.NewSignal(float32(0))
+	dragHeight := ui.NewSignal(float32(0))
+	// The aside streams from a goroutine that changes no signal: a frame that
+	// finds it moved publishes, so the card follows it.
+	var lastSig string
+	ui.OnFrame(func(ui.Frame) bool {
+		if sig := a.chatBtwSignature(); sig != lastSig {
+			lastSig = sig
+			a.publishUI()
+		}
+		return true
+	})
+	ui.Dynamic(func() {
+		v := snap.Get()
+		if !v.open {
+			return
+		}
+		a.chatBtwCardBody(v, dragStart, dragBase, dragHeight)
+	})
+}
+
+// chatBtwSignature is what the card shows of the active aside, as one
+// comparable string a frame compares.
+func (a *App) chatBtwSignature() string {
 	chat := a.active()
+	if chat == nil {
+		return ""
+	}
+	btw := &chat.btw
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s|%t|%t|%s|%t|%v|%d|%d", chat.meta.ID, btw.open, btw.working, btw.err, btw.expanded, btw.height, btw.version, len(btw.turns))
+	for _, turn := range btw.turns {
+		fmt.Fprintf(&b, "|%t:%d:%d:%d", turn.Collapsed, len(turn.Tools), len(turn.Question), len(turn.Answer))
+	}
+	return b.String()
+}
+
+func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHeight *ui.Signal[float32]) {
+	c := ui.Current()
+	t := c.Theme()
+	chat := a.chatByID(snap.chatID)
 	if chat == nil || !chat.btw.open {
 		return
 	}
-	t := c.Theme()
 	btw := &chat.btw
 
-	_, winH := c.Size()
-	if winH <= 0 {
-		winH = 760
+	size := c.Size()
+	winH := func() float32 {
+		h := size.Get().Height
+		if h <= 0 {
+			h = 760
+		}
+		return h
 	}
-	maxH := winH * btwMaxHeightFrac
-	if maxH < btwMinHeight {
-		maxH = btwMinHeight
+	maxH := func() float32 {
+		h := winH() * btwMaxHeightFrac
+		if h < btwMinHeight {
+			h = btwMinHeight
+		}
+		return h
 	}
-	targetMax := winH * btwDefaultFrac
-	if btw.expanded {
-		targetMax = winH * btwExpandedFrac
-	} else if btw.height > 0 {
-		targetMax = btw.height
+	targetMax := func() float32 {
+		h := winH() * btwDefaultFrac
+		switch {
+		case snap.expanded:
+			h = winH() * btwExpandedFrac
+		case snap.height > 0:
+			h = snap.height
+		}
+		if h < btwMinHeight {
+			h = btwMinHeight
+		}
+		if limit := maxH(); h > limit {
+			h = limit
+		}
+		return h
 	}
-	if targetMax < btwMinHeight {
-		targetMax = btwMinHeight
-	}
-	if targetMax > maxH {
-		targetMax = maxH
+	bodyMax := func() float32 {
+		h := targetMax()
+		if dragged := dragHeight.Get(); dragged > 0 {
+			h = dragged
+		}
+		h -= 48
+		if h < 110 {
+			h = 110
+		}
+		return h
 	}
 
 	cardBg := jui.InspectorSurface(t)
-	headBg := t.Surface
+	headBg := s.Palette.Surface
 	borderColor := t.Border.Mix(t.TextMuted, 0.25)
 
-	card := ui.Column(c).Label("btw card").Width(a.chatColumnWidth(c)).
-		Margin(a.chatColumnMargin(c, 8)...).Radius(12).Shrink(0).
-		Background(cardBg).BorderWidth(1).BorderColor(borderColor)
+	card := ui.Column().Label("btw card").Style(
+		s.Width(func() float32 { return a.chatColumnWidth() }),
+		s.Radius(12),
+		s.NoShrink(true),
+		s.Background(cardBg),
+		s.BorderWidth(1),
+		s.BorderColor(borderColor),
+		s.Margin(func() s.Edges { return s.Pad(a.chatColumnMargin(8)...) }),
+	)
 
 	card.Children(func() {
 		// Top drag handle for vertical resizing (L1).
-		drag := ui.Row(c.Key("btw drag handle")).Label("btw resize handle").
-			FillWidth().Height(12).Shrink(0).Center().
-			Background(headBg).Cursor(ui.CursorResizeNS).
+		clamp := func(h float32) float32 {
+			if h < btwMinHeight {
+				h = btwMinHeight
+			}
+			if limit := maxH(); h > limit {
+				h = limit
+			}
+			return h
+		}
+		drag := ui.Row().Key("btw drag handle").Label("btw resize handle").
+			Style(s.Width(s.Fill), s.Height(12), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Background(headBg), s.Cursor(s.CursorResizeNS)).
 			Tooltip("拖动调整旁白高度")
 		drag.Children(func() {
-			ui.Box(c).Width(34).Height(3).Radius(2).Background(t.Border)
+			ui.Box().Style(s.Width(34), s.Height(3), s.Radius(2), s.Background(s.Palette.Border))
 		})
-		if _, dy, held := drag.Dragged(); held {
-			if btw.dragBase == 0 {
-				btw.dragBase = targetMax
+		drag.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				dragStart.Set(ev.Window.Y)
+				dragBase.Set(targetMax())
+				dragHeight.Set(targetMax())
+			case ui.PointerMove:
+				if dragHeight.Peek() == 0 {
+					return
+				}
+				next := clamp(dragBase.Peek() - (ev.Window.Y - dragStart.Peek()))
+				dragHeight.Set(next)
+			case ui.PointerRelease, ui.PointerCancel:
+				if dragHeight.Peek() == 0 {
+					return
+				}
+				btw.height, btw.expanded = dragHeight.Peek(), false
+				dragHeight.Set(0)
+				a.publishUI()
 			}
-			next := btw.dragBase - dy
-			if next < btwMinHeight {
-				next = btwMinHeight
-			}
-			if next > maxH {
-				next = maxH
-			}
-			btw.height = next
-			btw.expanded = false
-		} else {
-			btw.dragBase = 0
-		}
+		})
 
 		// Header: /btw badge, turn count, expand/restore, insert, stop, close.
-		ui.Row(c).Label("btw header").FillWidth().Shrink(0).
-			Padding(2, 12, 8, 12).Gap(8).AlignItems(ui.Center).
-			Background(headBg).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
+		ui.Row().Label("btw header").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(2, 12, 8, 12), s.Gap(8), s.Align(s.Center), s.Background(headBg), s.BorderColor(s.Palette.
+			Border), s.BorderWidth(0, 0, 1, 0)).
 			Children(func() {
 				// /btw pill
-				ui.Row(c).Padding(1, 6).Radius(4).Background(t.SurfaceHover).Shrink(0).Children(func() {
-					ui.Text(c, "/btw").Font("monospace").FontSize(textSize(textCode, -1)).
-						Bold().TextColor(t.Text).SingleLine()
+				ui.Row().Style(s.Padding(1, 6), s.Radius(4), s.Background(s.Palette.SurfaceHover), s.NoShrink(true)).Children(func() {
+					ui.Text("/btw").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.FontWeight(s.Bold), s.TextColor(s.Palette.
+						Text), s.SingleLine(true))
 				})
 
 				meta := "临时旁白 · 不进入主上下文"
-				if len(btw.turns) > 1 {
-					meta = fmt.Sprintf("临时旁白 · %d 轮 · 不进入主上下文", len(btw.turns))
+				if len(snap.turns) > 1 {
+					meta = fmt.Sprintf("临时旁白 · %d 轮 · 不进入主上下文", len(snap.turns))
 				}
-				if btw.working {
+				if snap.working {
 					meta = "旁白思考中…"
 				}
-				ui.Text(c, meta).FontSize(textSize(textInterface, -1)).
-					TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0)
+				ui.Text(meta).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+					TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 
 				// Expand / restore toggle (L1)
 				expandLabel := "展开"
 				expandTip := "展开旁白高度以便阅读长内容"
-				if btw.expanded {
+				if snap.expanded {
 					expandLabel = "还原"
 					expandTip = "还原旁白默认高度"
 				}
-				btwHeaderAction(c, "btw expand", expandLabel, expandTip, t.TextMuted, func() {
+				btwHeaderAction("btw expand", expandLabel, expandTip, s.Palette.TextMuted, func() {
 					btw.expanded = !btw.expanded
 					if !btw.expanded {
 						btw.height = 0
 					}
+					a.publishUI()
 				})
 
 				// Insert into main composer draft
-				if len(btw.turns) > 0 && strings.TrimSpace(btw.turns[len(btw.turns)-1].Answer) != "" {
-					btwHeaderAction(c, "btw insert", "插入主对话", "把当前旁白结论填入主输入框草稿", t.Text, func() {
+				if len(snap.turns) > 0 && strings.TrimSpace(snap.turns[len(snap.turns)-1].Answer) != "" {
+					btwHeaderAction("btw insert", "插入主对话", "把当前旁白结论填入主输入框草稿", s.Palette.Text, func() {
 						a.insertBtwIntoComposer(chat)
+						a.publishUI()
 					})
 				}
 
-				if btw.working {
-					btwHeaderAction(c, "btw stop", "停止", "中断当前旁白回复（Esc）", t.Danger, func() {
+				if snap.working {
+					btwHeaderAction("btw stop", "停止", "中断当前旁白回复（Esc）", s.Palette.Danger, func() {
 						a.interruptBtw(chat)
+						a.publishUI()
 					})
 				}
 
-				btwHeaderAction(c, "btw close", "关闭", "关闭旁白并清理临时进程（Esc）", t.TextMuted, func() {
+				btwHeaderAction("btw close", "关闭", "关闭旁白并清理临时进程（Esc）", s.Palette.TextMuted, func() {
 					a.closeBtw(chat)
+					a.publishUI()
 				})
 			})
 
 		// Scrollable turns area (older turns auto-collapsed to 1-line summaries).
-		bodyMax := targetMax - 48
-		if bodyMax < 110 {
-			bodyMax = 110
-		}
-		ui.Scroll(c).Label("btw scroll").FillWidth().MaxHeight(bodyMax).MinHeight(0).
+		ui.ScrollView().Label("btw scroll").Style(s.Width(s.Fill), s.MaxHeight(bodyMax), s.MinHeight(0)).
 			Children(func() {
-				ui.Column(c).FillWidth().Padding(10, 14).Gap(8).Children(func() {
-					if btw.err != "" && len(btw.turns) == 0 {
-						ui.Text(c, btw.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger)
+				ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(8)).Children(func() {
+					if snap.err != "" && len(snap.turns) == 0 {
+						ui.Text(snap.err).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger))
 						return
 					}
-					for i := range btw.turns {
-						a.chatBtwTurnView(c, chat, i)
+					for i := range snap.turns {
+						a.chatBtwTurnView(chat, snap.turns, i)
 					}
 				})
 			})
 	})
 }
 
-func btwHeaderAction(c *ui.Context, label, text, tip string, ink ui.Color, onClick func()) {
-	t := c.Theme()
-	btn := ui.ButtonBase(c.Key(label)).KeepFocus().Label(label).
-		Padding(2, 7).Radius(5).BorderWidth(0.5).BorderColor(t.Border).
+func btwHeaderAction(label, text, tip string, ink s.Color, onClick func()) {
+	btn := ui.ButtonBase().Key(label).KeepFocus().Label(label).
+		Style(s.Padding(2, 7), s.Radius(5), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Tooltip(tip)
 	btn.Children(func() {
-		ui.Text(c, text).FontSize(textSize(textInterface, -1)).TextColor(ink).SingleLine()
+		ui.Text(text).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(ink), s.SingleLine(true))
 	})
-	if btn.Hovered() {
-		btn.Background(t.SurfaceHover)
-	}
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		onClick()
-	}
+	})
 }
 
-func (a *App) chatBtwTurnView(c *ui.Context, chat *chatState, idx int) {
+func (a *App) chatBtwTurnView(chat *chatState, turns []chatBtwTurn, idx int) {
+	c := ui.Current()
 	t := c.Theme()
 	turn := &chat.btw.turns[idx]
 
 	// Collapsed summary row for earlier turns (L1).
 	if turn.Collapsed {
-		row := ui.ButtonBase(c.Key("btw turn toggle "+turn.ID)).KeepFocus().
-			Label("btw collapsed turn").FillWidth().
-			Padding(6, 10).Radius(7).Background(t.Surface).
-			BorderWidth(0.5).BorderColor(t.Border)
+		row := ui.ButtonBase().Key("btw turn toggle "+turn.ID).KeepFocus().
+			Label("btw collapsed turn").Style(s.Width(s.Fill), s.Padding(6, 10), s.Radius(7), s.Background(s.Palette.
+			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+			Border), s.Hover(s.Background(s.Palette.SurfaceHover)))
 		row.Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("#%d", idx+1)).Font("monospace").
-					FontSize(textSize(textCode, -2)).TextColor(jui.InkTertiaryColor(t)).Shrink(0).SingleLine()
-				ui.Text(c, truncate(strings.Join(strings.Fields(turn.Question), " "), 64)).
-					FontSize(textSize(textInterface, -1)).TextColor(t.Text).
-					Grow(1).MinWidth(0).SingleLine()
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Textf("#%d", idx+1).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true), s.SingleLine(true))
+				ui.Text(truncate(strings.Join(strings.Fields(turn.Question), " "), 64)).
+					Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 				summary := "展开 ▸"
 				if len(turn.Tools) > 0 {
 					summary = strings.Join(turn.Tools, ", ") + " ▸"
 				}
-				ui.Text(c, summary).FontSize(textSize(textInterface, -2)).
-					TextColor(jui.InkTertiaryColor(t)).Shrink(0).SingleLine()
+				ui.Text(summary).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true), s.SingleLine(true))
 			})
 		})
-		if row.Hovered() {
-			row.Background(t.SurfaceHover)
-		}
-		if row.Clicked() {
+		row.OnClick(func() {
 			turn.Collapsed = false
-		}
+			a.publishUI()
+		})
 		return
 	}
 
 	// Expanded turn: question + tool chips + markdown answer / working / error.
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		qRow := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		qRow := ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center))
 		qRow.Children(func() {
-			if len(chat.btw.turns) > 1 {
-				ui.Text(c, fmt.Sprintf("#%d", idx+1)).Font("monospace").
-					FontSize(textSize(textCode, -2)).TextColor(jui.InkTertiaryColor(t)).Shrink(0).SingleLine()
+			if len(turns) > 1 {
+				ui.Textf("#%d", idx+1).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true), s.SingleLine(true))
 			}
-			ui.Text(c, turn.Question).FontSize(textSize(textInterface, 0)).Bold().
-				TextColor(t.Text).Grow(1).MinWidth(0)
-			if len(chat.btw.turns) > 1 && idx < len(chat.btw.turns)-1 {
-				btwHeaderAction(c, "btw fold "+turn.ID, "收起", "折叠这一轮旁白", t.TextMuted, func() {
+			ui.Text(turn.Question).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(s.Bold), s.TextColor(s.Palette.
+				Text), s.Grow(1), s.MinWidth(0))
+			if len(turns) > 1 && idx < len(turns)-1 {
+				btwHeaderAction("btw fold "+turn.ID, "收起", "折叠这一轮旁白", s.Palette.TextMuted, func() {
 					turn.Collapsed = true
+					a.publishUI()
 				})
 			}
 		})
 
 		if len(turn.Tools) > 0 {
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
 				for _, tool := range turn.Tools {
-					ui.Row(c).Padding(1, 6).Radius(4).Background(t.Surface).
-						BorderWidth(0.5).BorderColor(t.Border).Shrink(0).Children(func() {
-						ui.Text(c, tool).Font("monospace").FontSize(textSize(textCode, -2)).
-							TextColor(t.TextMuted).SingleLine()
+					ui.Row().Style(s.Padding(1, 6), s.Radius(4), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+						Border), s.NoShrink(true)).Children(func() {
+						ui.Text(tool).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
+							TextMuted), s.SingleLine(true))
 					})
 				}
 			})
 		}
 
 		if strings.TrimSpace(turn.Answer) != "" {
-			a.chatMarkdown(c, turn.Answer)
+			a.chatMarkdown(turn.Answer)
 		} else if turn.Working {
-			ui.Text(c, "正在读取上下文并生成回复…").FontSize(textSize(textInterface, -1)).
-				TextColor(t.TextMuted)
+			ui.Text("正在读取上下文并生成回复…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+				TextMuted))
 		}
 		if strings.TrimSpace(turn.Error) != "" {
-			ui.Text(c, turn.Error).FontSize(textSize(textInterface, -1)).TextColor(t.Danger)
+			ui.Text(turn.Error).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Danger))
 		}
 	})
 }

@@ -50,7 +50,7 @@ func terminalShotFixture(t *testing.T) (*shellHarness, *ui.Tester) {
 		{ID: "a1", Kind: ChatAssistant, Time: now.Add(-8 * time.Minute),
 			Text: "挪好了：终端区在会话列表下面，点开就是整页终端。"},
 	}
-	return h, ui.NewTester(a.View, 1280, 820)
+	return h, ui.NewTester(a.View, float32(1280), float32(820))
 }
 
 func TestTerminalSidebarShots(t *testing.T) {
@@ -109,7 +109,7 @@ func TestTerminalSidebarShots(t *testing.T) {
 	t.Run("offline section", func(t *testing.T) {
 		a := New("")
 		activeChat(t, a)
-		tt := ui.NewTester(a.View, 1280, 820)
+		tt := ui.NewTester(a.View, float32(1280), float32(820))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -142,7 +142,7 @@ func TestTerminalSidebarShots(t *testing.T) {
 		f.backend.setShell(connectedShell())
 		f.online()
 		var tt *ui.Tester
-		f.ui.do(t, func() { tt = ui.NewTester(f.app.View, 1280, 820) })
+		f.ui.do(t, func() { tt = ui.NewTester(f.app.View, float32(1280), float32(820)) })
 		tt.SetScale(shotScale)
 		f.ui.do(t, tt.Frame)
 		f.ui.do(t, func() { tt.Advance(time.Second) })

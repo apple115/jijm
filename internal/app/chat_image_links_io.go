@@ -140,6 +140,8 @@ func (a *App) openChatImageLinkFrom(dest string, origin chatFileOrigin) {
 	}
 	request := a.imagePreview.request + 1
 	a.imagePreview = imagePreviewState{open: true, loading: true, label: "image preview " + dest, request: request, zoom: 1}
+	a.bindBool(&a.imagePreview.open).Set(true)
+	a.publishUI()
 	chatID, epoch := a.activeChatID, a.chatFileEpoch
 	project, _ := a.chatProject()
 	cached := make(map[string]chatImageEntry, len(paths))
@@ -198,16 +200,21 @@ func (a *App) openChatImageLinkFrom(dest string, origin chatFileOrigin) {
 			if !p.open || p.request != request || a.activeChatID != chatID || a.chatFileEpoch != epoch || !sameProjectFields(current, project) {
 				if p.request == request {
 					p.open = false
+					a.bindBool(&p.open).Set(false)
+					a.publishUI()
 				}
 				return
 			}
 			if entry.err != nil {
 				p.open = false
+				a.bindBool(&p.open).Set(false)
 				a.notify(fmt.Sprintf("%s：%s", dest, chatImageErrReason(entry.err, on != "")), true)
+				a.publishUI()
 				return
 			}
 			a.putChatImageCache(imageLinkCacheKey(on, path), entry)
 			p.src, p.loading, p.label = entry.src, false, "image preview "+path
+			a.publishUI()
 		})
 	}()
 }
@@ -226,6 +233,8 @@ func (a *App) openPairedRemoteChatImageLink(dest string, origin chatFileOrigin) 
 
 	request := a.imagePreview.request + 1
 	a.imagePreview = imagePreviewState{open: true, loading: true, label: "image preview " + dest, request: request, zoom: 1}
+	a.bindBool(&a.imagePreview.open).Set(true)
+	a.publishUI()
 	chatID, epoch := a.activeChatID, a.chatFileEpoch
 	chatProject, _ := a.chatProject()
 	cacheKey := imageLinkCacheKey(origin.Target.Key, dest)

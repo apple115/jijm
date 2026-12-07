@@ -1,6 +1,6 @@
 package settings
 
-import "github.com/egoist/mygo/ui"
+import s "github.com/egoist/mygo/style"
 
 type Section uint8
 
@@ -44,7 +44,7 @@ type Model struct {
 	Mobile Mobile
 	Hosts  Hosts
 
-	Body func(*ui.Context)
+	Body func()
 }
 
 type FontTarget uint8
@@ -159,7 +159,7 @@ type Paths struct {
 type Presets struct {
 	List       []TerminalPreset
 	Editor     PresetEditor
-	Transition ui.ElementTransition
+	Transition s.Attr
 }
 
 type TerminalPreset struct {
@@ -252,5 +252,5 @@ type Hosts struct {
 	List       []RemoteHost
 	RemoveID   string
 	RevealID   string
-	Transition ui.ElementTransition
+	Transition s.Attr
 }

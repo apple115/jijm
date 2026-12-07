@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
@@ -95,7 +96,8 @@ func chatAssistantLinks(c *chatState, text string) []chatLinkRef {
 // assistantLinkRows draws the pages an assistant reply named in inline code.
 // Chips are derived from the text at render time, so no row state and no
 // document field is involved.
-func (a *App) assistantLinkRows(c *ui.Context, item ChatItem) {
+func (a *App) assistantLinkRows(item ChatItem) {
+	c := ui.Current()
 	chat := a.chatByID(item.FileOrigin.ChatID)
 	if chat == nil {
 		chat = a.active()
@@ -116,30 +118,36 @@ func (a *App) assistantLinkRows(c *ui.Context, item ChatItem) {
 	if len(refs) == 0 {
 		return
 	}
-	t := c.Theme()
-	ui.Row(c).FillWidth().MaxWidth(jui.ChatContentWidth).Wrap().Gap(6).AlignItems(ui.Center).Label("chat links").Children(func() {
-		for _, ref := range refs {
-			chip := ui.ButtonBase(c).Height(20).Padding(0, 7).Radius(4).Gap(5).
-				Background(t.SurfaceHover).MaxWidth(240).
+
+	ui.Row().Style(s.Width(s.Fill), s.MaxWidth(jui.ChatContentWidth), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Label("chat links").Children(func() {
+		ui.For(refs, func(ref chatLinkRef) string { return ref.url }, func(ref chatLinkRef) {
+			chip := ui.ButtonBase().Style(s.Height(20), s.Padding(0, 7), s.Radius(4), s.Gap(5), s.Background(s.Palette.
+				SurfaceHover), s.MaxWidth(240)).
 				Label("chat link " + ref.url).Tooltip(ref.url)
 			chip.Children(func() {
-				ui.Text(c, ref.label).FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
-					SingleLine().MinWidth(0).Shrink(1)
+				ui.Text(ref.label).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 			})
-			if chip.Clicked() && !a.chatLinkTunnel(chatID, ref.url) && ui.SafeToOpen(ref.url) {
-				c.OpenURL(ref.url)
-			}
-			chip.ContextMenu(func(m *ui.Menu) {
-				if a.chatPreviewMenu(m, ref.url, chatID) {
-					a.chatLinkTunnel(chatID, ref.url)
-				}
-				if m.Item("在浏览器打开").Chosen() && ui.SafeToOpen(ref.url) {
+			chip.OnClick(func() {
+				if !a.chatLinkTunnel(chatID, ref.url) && ui.SafeToOpen(ref.url) {
 					c.OpenURL(ref.url)
 				}
-				if m.Item("复制链接").Chosen() {
-					c.WriteClipboard(ref.url)
-				}
 			})
-		}
+			chip.ContextMenu(func(m *ui.Menu) {
+				if label, ok := a.chatPreviewLabel(chatID, ref.url); ok {
+					m.Item(label).OnClick(func() {
+						a.chatLinkTunnel(chatID, ref.url)
+					})
+					m.Separator()
+				}
+				m.Item("在浏览器打开").OnClick(func() {
+					if ui.SafeToOpen(ref.url) {
+						c.OpenURL(ref.url)
+					}
+				})
+				m.Item("复制链接").OnClick(func() {
+					c.WriteClipboard(ref.url)
+				})
+			})
+		})
 	})
 }

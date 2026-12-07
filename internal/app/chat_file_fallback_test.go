@@ -281,7 +281,7 @@ func TestChatFileWorkspaceDiffMultipleHitsListsCandidates(t *testing.T) {
 	if err := tt.RightClick("chat file lang.go"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("查看工作区差异"); err != nil {
+	if err := tt.Click("查看工作区差异"); err != nil {
 		t.Fatal(err)
 	}
 	nextPost(t, posted)

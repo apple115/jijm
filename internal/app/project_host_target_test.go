@@ -194,7 +194,7 @@ func TestCreateFormOffersPairedHost(t *testing.T) {
 	a.projectCreating = true
 	a.projectForm = projectForm{Machine: "local"}
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if !tt.HasText("本机") {
 		t.Fatalf("the create form does not offer 本机: %q", tt.Texts())
@@ -203,8 +203,8 @@ func TestCreateFormOffersPairedHost(t *testing.T) {
 		t.Fatalf("open target chooser: %v", err)
 	}
 	// The highlight starts on 本机; one step down is the paired host.
-	tt.KeyDown(ui.KeyDown)
-	tt.KeyDown(ui.KeyEnter)
+	tt.KeyPress(0, ui.KeyDown)
+	tt.KeyPress(0, ui.KeyEnter)
 	if a.projectForm.HostID != remoteHostTestID || a.projectForm.Machine != "" {
 		t.Fatalf("choosing the paired host wrote %+v", a.projectForm)
 	}

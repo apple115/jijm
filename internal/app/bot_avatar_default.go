@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -43,7 +44,7 @@ type botAvatarPalette struct {
 }
 
 // botAvatarHex writes a theme color the way the SVG takes it.
-func botAvatarHex(c ui.Color) string {
+func botAvatarHex(c s.Color) string {
 	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 }
 

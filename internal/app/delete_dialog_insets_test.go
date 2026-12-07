@@ -30,7 +30,7 @@ func deleteDialogTester(impact string, scale float32) *ui.Tester {
 	a := New("")
 	a.cfg.Theme = "light"
 	a.confirmDialog = confirmDialogState{open: true, name: "新会话", impact: impact}
-	tt := ui.NewTester(a.View, 1400, 900)
+	tt := ui.NewTester(a.View, float32(1400), float32(900))
 	tt.SetScale(scale)
 	tt.Frame()
 	return tt
@@ -95,7 +95,7 @@ func measureDeleteDialog(t *testing.T, impact string, scale float32) deleteDialo
 	}
 	f := deleteDialogInsets{panel: panel.Bounds}
 	lookup := func(name string) ui.Rect {
-		n, ok := tt.Access(name)
+		n, ok := tt.AccessNamed(name)
 		if !ok {
 			t.Fatalf("impact %q scale %g: %s missing", impact, scale, name)
 		}

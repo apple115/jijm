@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -33,7 +34,7 @@ func sidebarRefreshFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatSta
 	a.selectedProjectID = "p1"
 	a.machines = []Machine{{Name: "local", Local: true, State: "connected"}}
 	a.sidebarWidth = 280
-	tt := ui.NewTester(a.View, 1440, 900)
+	tt := ui.NewTester(a.View, float32(1440), float32(900))
 	tt.Frame()
 	return a, tt, alpha, beta, botChat
 }
@@ -109,10 +110,10 @@ func TestSidebarBotCardSurvivesAChatOnlyFilter(t *testing.T) {
 }
 
 func TestSidebarPaperStaysInsideTheSidebar(t *testing.T) {
-	if jui.LightAppearance.Surface != ui.Hex("#F1F0EF") {
+	if jui.LightAppearance.Surface != s.Hex("#F1F0EF") {
 		t.Fatalf("the app surface moved with the sidebar: %v", jui.LightAppearance.Surface)
 	}
-	if got := jui.SidebarAppearance(jui.LightAppearance).Background; got != ui.Hex("#F9F9F8") {
+	if got := jui.SidebarAppearance(jui.LightAppearance).Background; got != s.Hex("#F9F9F8") {
 		t.Fatalf("the sidebar paper = %v, want #F9F9F8", got)
 	}
 }
@@ -148,7 +149,7 @@ func TestSidebarTitlesShareOneLeftEdge(t *testing.T) {
 
 func TestBotPageUsesTheWideColumn(t *testing.T) {
 	_, tt, _, _, _, _ := botSurfaceFixture(t)
-	tt.SetSize(1600, 1000)
+	tt.Resize(float32(1600), float32(1000))
 	tt.Frame()
 	composer, ok := tt.Find("bot composer container")
 	if !ok {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -12,73 +13,73 @@ import (
 // questionMessage is the in-chat AskUserQuestion card: a header chip, the
 // question, option rows, a free-text field per question, and one submit
 // action. It never shows raw JSON or the approval buttons.
-func (a *App) questionMessage(c *ui.Context, item ChatItem) {
-	t := c.Theme()
+func (a *App) questionMessage(item ChatItem) {
 	state := item.PermissionState
 	if state == "" {
 		state = permissionPending
 	}
-	border := t.Border
+	border := s.Palette.Border
 	if state == permissionPending {
-		border = t.Accent
+		border = s.Palette.Accent
 	}
 	chat := a.active()
-	ui.Row(c).Children(func() {
-		ui.Column(c).Grow(1).MaxWidth(jui.ChatContentWidth).Padding(10, 12).Radius(10).
-			Background(t.Surface).BorderWidth(0.5).BorderColor(border).Gap(8).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, jui.IconHelp).FontSize(12).TextColor(t.Accent)
-				ui.Text(c, "Claude 提问").FontSize(textSize(textInterface, 0)).TextColor(t.Text).Grow(1).SingleLine()
-				ui.Text(c, permissionStateName(state)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
+	ui.Row().Children(func() {
+		ui.Column().Style(s.Grow(1), s.MaxWidth(jui.ChatContentWidth), s.Padding(10, 12), s.Radius(10), s.Background(s.Palette.
+			Surface), s.BorderWidth(0.5), s.BorderColor(border), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Icon(jui.IconHelp).Style(s.FontSize(12), s.TextColor(s.Palette.Accent))
+				ui.Text("Claude 提问").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.Grow(1), s.SingleLine(true))
+				ui.Text(permissionStateName(state)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			})
 			for i, q := range item.Questions {
 				if i > 0 {
-					jui.Hairline(c, t.Border, false)
+					jui.Hairline(s.Palette.Border, false)
 				}
-				a.questionBlock(c, chat, item, i, q, state)
+				a.questionBlock(chat, item, i, q, state)
 			}
 			if item.PermissionError != "" {
-				ui.Text(c, item.PermissionError).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine()
+				ui.Text(item.PermissionError).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 			}
 			if state != permissionPending {
 				return
 			}
 			ready := item.QuestionsReady()
 			if !ready {
-				ui.Text(c, "回答全部问题后提交").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
+				ui.Text("回答全部问题后提交").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			}
-			submit := ui.ButtonBase(c.Key("question submit "+item.ID)).KeepFocus().Padding(5, 10).Radius(6).
+			submit := ui.ButtonBase().Key("question submit "+item.ID).KeepFocus().
+				Style(s.Padding(5, 10), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("question submit").Tooltip("把这些回答发给 Claude")
 			submit.Disabled(!ready)
 			submit.Children(func() {
-				ui.Text(c, "提交").FontSize(textSize(textInterface, 0)).TextColor(t.Accent)
+				ui.Text("提交").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Accent))
 			})
-			if submit.Hovered() && ready {
-				submit.Background(t.SurfaceHover)
-			}
-			if ready && submit.Clicked() {
-				a.submitQuestionAnswer(chat, item)
-			}
+			submit.OnClick(func() {
+				if ready {
+					a.submitQuestionAnswer(chat, item)
+				}
+			})
 		})
 	})
 }
 
 // questionBlock draws one question. While pending it takes the selections;
 // once settled it only shows the chosen answer.
-func (a *App) questionBlock(c *ui.Context, chat *chatState, item ChatItem, index int, q ChatQuestion, state string) {
+func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQuestion, state string) {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Column(c).Gap(5).Children(func() {
+	ui.Column().Style(s.Gap(5)).Children(func() {
 		if header := strings.TrimSpace(q.Header); header != "" {
-			chip := ui.Row(c).Shrink(0).Padding(2, 6).Radius(4).Background(t.SurfaceHover).
-				BorderWidth(0.5).BorderColor(t.Border)
+			chip := ui.Row().Style(s.NoShrink(true), s.Padding(2, 6), s.Radius(4), s.Background(s.Palette.SurfaceHover), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+				Border))
 			chip.Children(func() {
-				ui.Text(c, header).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
+				ui.Text(header).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			})
 		}
-		ui.Text(c, q.Question).FontSize(textSize(textBody, 0)).TextColor(t.Text).FillWidth()
+		ui.Text(q.Question).Style(s.FontSize(textSize(textBody, 0)), s.TextColor(s.Palette.Text), s.Width(s.Fill))
 		if state != permissionPending {
 			if answer := item.QuestionAnswers[q.Question]; answer != "" {
-				ui.Text(c, answer).FontSize(textSize(textInterface, 0)).TextColor(t.Text).FillWidth()
+				ui.Text(answer).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.Width(s.Fill))
 			}
 			return
 		}
@@ -102,71 +103,82 @@ func (a *App) questionBlock(c *ui.Context, chat *chatState, item ChatItem, index
 			if !q.MultiSelect && other != "" {
 				selected = false
 			}
-			row := ui.ButtonBase(c.Key(fmt.Sprintf("question option %s %d %d", item.ID, index, optionIndex))).
-				FillWidth().Justify(ui.Start).Gap(8).Padding(7, 8).Radius(6).
-				BorderWidth(0.5).BorderColor(t.Border).
-				Label(fmt.Sprintf("question option %s %s", item.ID, option.Label))
-			if selected {
-				row.BorderColor(t.Accent).Background(jui.RaisedSurface(t))
-			} else if row.Hovered() {
-				row.Background(t.SurfaceHover)
+			rowStyle := []s.Attr{
+				s.Width(s.Fill), s.Justify(s.Start), s.Gap(8), s.Padding(7, 8), s.Radius(6),
+				s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			}
+			if selected {
+				rowStyle = append(rowStyle, s.BorderColor(s.Palette.Accent), s.Background(jui.RaisedSurface(t)))
+			} else {
+				rowStyle = append(rowStyle, s.Hover(s.Background(s.Palette.SurfaceHover)))
+			}
+			row := ui.ButtonBase().Key(fmt.Sprintf("question option %s %d %d", item.ID, index, optionIndex)).
+				Style(rowStyle...).
+				Label(fmt.Sprintf("question option %s %s", item.ID, option.Label))
 			row.Children(func() {
-				questionMark(c, selected, q.MultiSelect, t)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, option.Label).FontSize(textSize(textInterface, 0)).TextColor(t.Text).FillWidth()
+				questionMark(selected, q.MultiSelect, t)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(option.Label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.Width(s.Fill))
 					if option.Description != "" {
-						ui.Text(c, option.Description).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
+						ui.Text(option.Description).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
 					}
 				})
 			})
-			if row.Clicked() {
+			row.OnClick(func() {
 				draft.Toggle(index, option.Label, q.MultiSelect)
 				if !q.MultiSelect && index < len(draft.Other) {
 					draft.Other[index] = ""
 				}
 				chat.touchItems()
 				a.mirrorActive(chat)
-			}
+				a.publishUI()
+			})
 		}
 		if index < len(draft.Other) {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "其他").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
-				input := ui.TextInput(c, &draft.Other[index]).
-					Label(fmt.Sprintf("question other %s %d", item.ID, index)).
-					Placeholder("输入自定义回答").FontSize(textSize(textInterface, 0)).Grow(1)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text("其他").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				input := ui.TextInput(a.bindString(&draft.Other[index])).
+					Placeholder("输入自定义回答").
+					OnChange(func() {
+						chat.touchItems()
+						a.mirrorActive(chat)
+						a.publishUI()
+					})
+				in := input.Label(fmt.Sprintf("question other %s %d", item.ID, index)).Style(s.FontSize(textSize(textInterface, 0)), s.Grow(1))
 				// Window shortcuts must not settle the card under an input
 				// method that is still composing the answer.
-				if input.Focused() && input.Composing() {
-					chat.composer.questionComposing = true
-				}
-				if input.Changed() {
-					chat.touchItems()
-					a.mirrorActive(chat)
-				}
+				ui.Effect(func() {
+					chat.composer.questionComposing = in.Focused() && input.Composing()
+				})
+				ui.OnCleanup(func() {
+					if chat.composer.questionComposing {
+						chat.composer.questionComposing = false
+					}
+				})
 			})
 		}
 	})
 }
 
 // questionMark is the radio or checkbox at the start of an option row.
-func questionMark(c *ui.Context, selected, multi bool, t *ui.Theme) {
-	mark := ui.Box(c).Width(14).Height(14).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
-		BorderWidth(1).BorderColor(t.Border)
+func questionMark(selected, multi bool, t *ui.Theme) {
+	style := []s.Attr{s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(t.Border)}
 	if multi {
-		mark.Radius(4)
+		style = append(style, s.Radius(4))
 	} else {
-		mark.Radius(7)
+		style = append(style, s.Radius(7))
 	}
 	if !selected {
+		ui.Box().Style(style...)
 		return
 	}
-	mark.BorderColor(t.Accent)
+	style = append(style, s.BorderColor(t.Accent))
+	mark := ui.Box().Style(style...)
 	mark.Children(func() {
 		if multi {
-			ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(t.Accent)
+			ui.Icon(jui.IconCheck).Style(s.FontSize(10), s.TextColor(t.Accent))
 			return
 		}
-		ui.Icon(c, jui.IconDot).FontSize(7).TextColor(t.Accent)
+		ui.Icon(jui.IconDot).Style(s.FontSize(7), s.TextColor(t.Accent))
 	})
 }

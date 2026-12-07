@@ -146,7 +146,7 @@ func TestLiveCompactionRecordFolds(t *testing.T) {
 	if chat.items[0].Kind != ChatAssistant || chat.items[0].Text != compactContextSummary {
 		t.Fatalf("live compaction record %+v", chat.items[0])
 	}
-	tt := ui.NewTester(a.View, 1100, 960)
+	tt := ui.NewTester(a.View, float32(1100), float32(960))
 	tt.Frame()
 	if _, ok := tt.Find("上下文摘要"); !ok {
 		t.Fatalf("context summary is missing: %q", tt.Texts())
@@ -168,7 +168,7 @@ func TestChatDocOldCompactionUserRowFolds(t *testing.T) {
 	a.replayChatDocHistory(chat)
 	waitChatDocPost(t, posted)
 
-	tt := ui.NewTester(a.View, 1100, 960)
+	tt := ui.NewTester(a.View, float32(1100), float32(960))
 	tt.Frame()
 	if _, ok := tt.Find("上下文摘要"); !ok {
 		t.Fatalf("context summary is missing: %q", tt.Texts())
@@ -206,7 +206,7 @@ func TestChatDocContextSummaryAndFailureFoldIndependently(t *testing.T) {
 	a.replayChatDocHistory(chat)
 	waitChatDocPost(t, posted)
 
-	tt := ui.NewTester(a.View, 1100, 960)
+	tt := ui.NewTester(a.View, float32(1100), float32(960))
 	tt.Frame()
 	const summary = "上下文摘要"
 	tool := "tool failure " + docRowPrefix + toolID

@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -26,136 +27,178 @@ func (d *filesDataViewState) setImageBytes(raw []byte) string {
 }
 
 type filesPanelViewState struct {
-	// list is the Files list's place and choice.
-	list ui.ListState
+	// chosen holds the path of the row the list chose, "" for none.
+	chosen *ui.Signal[string]
 }
 
-func (a *App) filesEmptyState(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
-		ui.Icon(c, jui.IconFolder).FontSize(26).TextColor(t.TextMuted).
+func (a *App) filesEmptyState() {
+	ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6), s.Padding(0, 24)).Children(func() {
+		ui.Icon(jui.IconFolder).Style(s.FontSize(26), s.TextColor(s.Palette.TextMuted)).
 			Label("no files target").Tooltip("选择一个运行或项目")
-		ui.Text(c, "文件").FontSize(textSize(textInterface, 1)).TextColor(t.Text).Tooltip("选择一个运行或项目")
-		ui.Text(c, "选择一个运行或项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+		ui.Text("文件").Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.Text)).Tooltip("选择一个运行或项目")
+		ui.Text("选择一个运行或项目").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
-func (a *App) filesErrorState(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger)
-		ui.Text(c, a.files.data.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
-			SingleLine().Grow(1).Tooltip(a.files.data.err)
-		jui.IconButton(c, jui.IconRefresh, "retry files", "重试", false, a.retryFiles)
+func (a *App) filesErrorState() {
+	ui.Row().Style(s.Gap(6), s.Padding(8, 12), s.Align(s.Center)).Children(func() {
+		ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+		ui.Text(a.files.data.err).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.Grow(1)).Tooltip(a.files.data.err)
+		jui.IconButton(jui.IconRefresh, "retry files", "重试", false, a.retryFiles)
 	})
+}
+
+func filesListRowsEqual(x, y []filesListRow) bool {
+	if len(x) != len(y) {
+		return false
+	}
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // filesListBody draws the directory head and the listing. While loading
 // the rows stay visible but submits are ignored, so a slow read cannot be
 // raced by a click on the old directory.
-func (a *App) filesListBody(c *ui.Context, loading bool) {
-	t := c.Theme()
-	rows := a.filesRows()
-	if len(rows) == 0 {
-		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-			ui.Icon(c, jui.IconFolder).FontSize(24).TextColor(t.TextMuted).Tooltip("空目录")
-			ui.Text(c, "空目录").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+func (a *App) filesListBody(loading bool) {
+	t := ui.Current().Theme()
+	rows := selFunc(a, a.filesRows, filesListRowsEqual)
+	empty := sel(a, func() bool { return len(a.filesRows()) == 0 })
+	ui.Show(empty, func() {
+		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+			ui.Icon(jui.IconFolder).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Tooltip("空目录")
+			ui.Text("空目录").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		})
-		return
-	}
-	a.files.list.Key = func(i int) any { return rows[i].path }
-	// The quiet caption heads the files: it stays above them while they
-	// scroll and the keyboard steps over it, as a section head should.
-	a.files.list.Header = func(i int) bool { return rows[i].caption }
-	if a.files.list.Selected == nil {
-		a.files.selected = -1
-		a.files.list.Selected = &a.files.selected
-	}
-	if a.files.scrollTop {
-		a.files.list.ScrollTo(0, ui.Start)
-		a.files.scrollTop = false
-	}
-	a.files.builtRows = 0
-	selected := a.files.selected
-	var list ui.Element
-	ui.Themed(c, filesListAppearance(t)).Grow(1).FillWidth().MinHeight(0).Children(func() {
-		list = ui.List(c, &a.files.list, len(rows), func(i int) {
-			a.files.builtRows++
-			filesRow(c, rows[i], i == selected, t)
-		}).Grow(1).FillWidth()
+	}, func() {
+		a.filesListing(t, rows, loading)
 	})
-	if !loading && list.Submitted() {
-		if i := a.files.selected; i >= 0 && i < len(rows) {
-			a.activateFilesRow(rows[i])
-		}
+}
+
+// filesListing is the quiet caption and the directory rows: one list keyed
+// by the row's path, so the place and the choice follow the path rather than
+// the row's number as listings change.
+func (a *App) filesListing(t *ui.Theme, rows *ui.Memo[[]filesListRow], loading bool) {
+	if a.files.chosen == nil {
+		a.files.chosen = ui.NewSignal("")
 	}
+	selected := a.files.chosen
+	scrollTop := sel(a, func() bool { return a.files.scrollTop })
+	a.files.builtRows = 0
+	var list *ui.ListElement[filesListRow, string]
+	ui.Themed(filesListAppearance(t)).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+		list = ui.List(rows, func(row filesListRow) string { return row.path }, func(row filesListRow, r ui.ListRow) {
+			a.files.builtRows++
+			path := row.path
+			filesRow(row, func() bool { return selected.Get() == path }, t)
+		}).Style(s.Grow(1), s.Width(s.Fill)).
+			Header(func(row filesListRow) bool { return row.caption }).
+			Select(selected).
+			OnActivate(func(row filesListRow) {
+				if a.files.loading {
+					return
+				}
+				a.activateFilesRow(row)
+				a.publishUI()
+			})
+	})
+	ui.Watch(func() bool { return scrollTop.Get() }, func(v, _ bool) {
+		if !v {
+			return
+		}
+		selected.Set("")
+		list.ScrollTo(0, s.Start)
+		a.files.scrollTop = false
+	})
 }
 
 // filesLoadingView keeps the previous listing visible under a loading row.
 // A first read, or a file preview, has no listing to keep and shows only
 // the loading sentence.
-func (a *App) filesLoadingView(c *ui.Context) {
-	t := c.Theme()
-	if data := a.files.data; data.file == "" && data.dir != "" && data.err == "" {
-		label, path := "正在读取目录…", a.files.req.dir
+func (a *App) filesLoadingView() {
+	withRows := sel(a, func() bool {
+		data := a.files.data
+		return data.file == "" && data.dir != "" && data.err == ""
+	})
+	label := sel(a, func() string {
 		if a.files.req.file != "" {
-			label, path = "正在读取文件…", a.files.req.file
+			return "正在读取文件…"
 		}
-		ui.Column(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
-			ui.Row(c).Height(28).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.spinner(c, "files loading", t.TextMuted)
-				ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-					SingleLine().Tooltip(a.files.req.target.On + ":" + path)
+		return "正在读取目录…"
+	})
+	tip := sel(a, func() string {
+		path := a.files.req.dir
+		if a.files.req.file != "" {
+			path = a.files.req.file
+		}
+		return a.files.req.target.On + ":" + path
+	})
+	ui.Show(withRows, func() {
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+			ui.Row().Style(s.Height(28), s.Padding(0, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+				a.spinner("files loading", s.Palette.TextMuted)
+				ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(tip)
 			})
-			a.filesListBody(c, true)
+			a.filesListBody(true)
 		})
-		return
-	}
-	ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-		a.spinner(c, "files loading", t.TextMuted)
-		ui.Text(c, "正在读取…").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+	}, func() {
+		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+			a.spinner("files loading", s.Palette.TextMuted)
+			ui.Text("正在读取…").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+		})
 	})
 }
 
-func (a *App) filesPreviewView(c *ui.Context) {
-	t := c.Theme()
-	data := a.files.data
-	if data.image != nil {
-		ui.Column(c).Grow(1).FillWidth().Padding(12).Children(func() {
-			ui.Image(c, data.image).FillWidth().Grow(1).Fit(ui.Contain).
-				Radius(4).Label("image preview")
+func (a *App) filesPreviewView() {
+	image := selFunc(a, func() ui.ImageSource { return a.files.data.image }, func(x, y ui.ImageSource) bool { return x == y })
+	binary := sel(a, func() bool { return a.files.data.binary })
+	imageErr := sel(a, func() string { return a.files.data.imageErr })
+	sizeLabel := sel(a, func() string { return formatBytes(a.files.data.size) })
+	textOf := func() string {
+		data := a.files.data
+		text := data.text
+		if a.files.workspace.document.path == data.file {
+			text = a.files.workspace.document.text
+		}
+		return text
+	}
+	emptyText := sel(a, func() bool { return textOf() == "" })
+	markdownPreview := sel(a, func() bool {
+		return filesMarkdownPath(a.files.data.file) && !a.files.workspace.markdownSource
+	})
+	ui.Show(func() bool { return image.Get() != nil }, func() {
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12)).Children(func() {
+			ui.Image(image).Fit(ui.Contain).Style(s.Width(s.Fill), s.Grow(1), s.Radius(4)).Label("image preview")
 		})
-		return
-	}
-	if data.binary {
-		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-			ui.Icon(c, jui.IconFile).FontSize(26).TextColor(t.TextMuted).
-				Tooltip("二进制文件（含 NUL 字节）")
-			ui.Text(c, formatBytes(data.size)).Font("monospace").FontSize(textSize(textCode, 0)).
-				TextColor(t.TextMuted)
-			if data.imageErr != "" {
-				ui.Text(c, data.imageErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
-					Tooltip(data.imageErr)
-			}
+	}, func() {
+		ui.Show(binary, func() {
+			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				ui.Icon(jui.IconFile).Style(s.FontSize(26), s.TextColor(s.Palette.TextMuted)).
+					Tooltip("二进制文件（含 NUL 字节）")
+				ui.Text(sizeLabel).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+					TextMuted))
+				ui.Show(func() bool { return imageErr.Get() != "" }, func() {
+					ui.Text(imageErr).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger)).
+						Tooltip(imageErr)
+				})
+			})
+		}, func() {
+			ui.Show(emptyText, func() {
+				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+					ui.Icon(jui.IconFile).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Tooltip("空文件")
+					ui.Text("空文件").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+				})
+			}, func() {
+				ui.Show(markdownPreview, func() {
+					a.filesMarkdownView(a.files.data.file, textOf)
+					a.filesStatusBar(func() string { return a.files.data.file }, textOf)
+				}, func() {
+					a.filesEditorView(func() string { return a.files.data.file }, textOf, true, "files preview")
+					a.filesStatusBar(func() string { return a.files.data.file }, textOf)
+				})
+			})
 		})
-		return
-	}
-	text := data.text
-	if a.files.workspace.document.path == data.file {
-		text = a.files.workspace.document.text
-	}
-	if text == "" {
-		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-			ui.Icon(c, jui.IconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
-			ui.Text(c, "空文件").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		})
-		return
-	}
-	if filesMarkdownPath(data.file) && !a.files.workspace.markdownSource {
-		a.filesMarkdownView(c, data.file, text)
-		filesStatusBar(c, data.file, text)
-		return
-	}
-	a.filesEditorView(c, data.file, text, true, "files preview")
-	filesStatusBar(c, data.file, text)
+	})
 }

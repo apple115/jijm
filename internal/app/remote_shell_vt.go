@@ -56,6 +56,7 @@ func (a *App) startRemoteVTAttachment(link *remoteChatLink, target host.ProjectR
 	if att.store != nil {
 		att.store(vt)
 	}
+	a.publishUI()
 	termHost := a.remoteTerminalHost(link)
 	go func() {
 		conn, err := termHost.Terminal().Attach(ctx, target, cols, rows)
@@ -107,12 +108,14 @@ func (a *App) installRemoteVTAttachment(att remoteVTAttach, conn host.Conn, scre
 					return
 				}
 				att.exit(err)
+				a.publishUI()
 			})
 		}()
 	}
 	if att.install != nil {
 		att.install(att.vt, conn, screen)
 	}
+	a.publishUI()
 }
 
 // failRemoteVTAttachment reports an attach that never produced a terminal.
@@ -129,4 +132,5 @@ func (a *App) failRemoteVTAttachment(att remoteVTAttach, err error) {
 	if att.fail != nil {
 		att.fail(err)
 	}
+	a.publishUI()
 }

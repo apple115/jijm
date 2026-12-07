@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -12,68 +13,74 @@ import (
 
 // chatMarkdown preserves Markdown's default links while routing file images
 // to the app. Options live with this message so heading anchors still scroll.
-func (a *App) chatMarkdown(c *ui.Context, text string) {
-	a.chatMarkdownFor(c, text, a.chatFileOriginFor(a.active()))
+func (a *App) chatMarkdown(text string) {
+	a.chatMarkdownFor(text, a.chatFileOriginFor(a.active()))
 }
 
-func (a *App) chatMarkdownFor(c *ui.Context, text string, origin chatFileOrigin) {
-	a.chatMarkdownForItem(c, text, origin, "")
+func (a *App) chatMarkdownFor(text string, origin chatFileOrigin) {
+	a.chatMarkdownForItem(text, origin, "")
 }
 
 // chatMarkdownForItem renders one message's Markdown. itemID names the row in
 // the diagram cache, so the same block keeps its page across frames; the
 // older entry point leaves it empty for callers without a row identity.
-func (a *App) chatMarkdownForItem(c *ui.Context, text string, origin chatFileOrigin, itemID string) {
-	a.chatMarkdownRow(c, text, origin, itemID, false)
+func (a *App) chatMarkdownForItem(text string, origin chatFileOrigin, itemID string) {
+	a.chatMarkdownRow(text, origin, itemID, false)
 }
 
-func (a *App) chatMarkdownForChatItem(c *ui.Context, item ChatItem, origin chatFileOrigin) {
-	a.chatMarkdownForChatItemCapped(c, item, origin, 0)
+func (a *App) chatMarkdownForChatItem(item ChatItem, origin chatFileOrigin) {
+	a.chatMarkdownForChatItemCapped(item, origin, 0)
 }
 
-func (a *App) chatMarkdownForAssistantItem(c *ui.Context, item ChatItem, origin chatFileOrigin) {
-	a.chatMarkdownForChatItemCapped(c, item, origin, jui.ChatContentWidth)
+func (a *App) chatMarkdownForAssistantItem(item ChatItem, origin chatFileOrigin) {
+	a.chatMarkdownForChatItemCapped(item, origin, jui.ChatContentWidth)
 }
 
-func (a *App) chatMarkdownForChatItemCapped(c *ui.Context, item ChatItem, origin chatFileOrigin, proseMaxWidth float32) {
+func (a *App) chatMarkdownForChatItemCapped(item ChatItem, origin chatFileOrigin, proseMaxWidth float32) {
 	streaming := a.itemStreaming(item)
 	if streaming {
 		if shown := a.streamShownText(item.ID); shown != "" {
 			item.Text = shown
+		} else {
+			// Nothing paced is waiting: the block that owned this row
+			// stopped, and its text is final.
+			streaming = false
 		}
 	}
-	a.chatMarkdownRowCapped(c, item.Text, origin, item.ID, streaming, proseMaxWidth)
+	a.chatMarkdownRowCapped(item.Text, origin, item.ID, streaming, proseMaxWidth)
 }
 
-func (a *App) chatMarkdownRow(c *ui.Context, text string, origin chatFileOrigin, itemID string, streaming bool) {
-	a.chatMarkdownRowCapped(c, text, origin, itemID, streaming, 0)
+func (a *App) chatMarkdownRow(text string, origin chatFileOrigin, itemID string, streaming bool) {
+	a.chatMarkdownRowCapped(text, origin, itemID, streaming, 0)
 }
 
-func (a *App) chatMarkdownRowCapped(c *ui.Context, text string, origin chatFileOrigin, itemID string, streaming bool, proseMaxWidth float32) {
+func (a *App) chatMarkdownRowCapped(text string, origin chatFileOrigin, itemID string, streaming bool, proseMaxWidth float32) {
+	c := ui.Current()
 	text = a.chatRefMarkdown(text)
-	box := ui.Column(c).FillWidth()
-	o := ui.Local(box, "image links", func() markdown.Options {
-		return a.newChatMarkdownOptions(c, origin, itemID, 1)
-	})
+	box := ui.Column().Style(s.Width(s.Fill))
+	anchor := ui.NewSignal("")
+	var views []*markdown.ViewElement
+	o := a.newChatMarkdownOptions(origin, itemID, 1)
 	fontSize := textSize(textBody, 0)
 	o.Theme.Font = a.fontFamily(fontBody)
 	o.Theme.FontSize = fontSize
 	o.Theme.CodeSize = markdownCodeSize(fontSize)
-	o.Code["mermaid"] = func(c *ui.Context, b *markdown.CodeBlockView) {
-		a.chatDiagram(c, b, origin, itemID)
-	}
+	o.Anchor = anchor.Get
 	o.LinkMenu = func(m *ui.Menu, dest string) {
-		if a.chatPreviewMenu(m, dest, origin.ChatID) {
-			a.chatLinkTunnel(origin.ChatID, dest)
+		if label, ok := a.chatPreviewLabel(origin.ChatID, dest); ok {
+			m.Item(label).OnClick(func() {
+				a.chatLinkTunnel(origin.ChatID, dest)
+			})
+			m.Separator()
 		}
-		if m.Item("复制链接").Chosen() {
+		m.Item("复制链接").OnClick(func() {
 			c.WriteClipboard(dest)
-		}
+		})
 	}
 	o.OnLink = func(dest string) {
+		origin := a.chatFileOriginFor(a.active())
 		if target, ok := parseChatRefDest(dest); ok {
 			a.chatRefPending = &target
-			c.After(0)
 		} else if path, ok := imageLinkPath(dest); ok {
 			a.openChatImageLinkFrom(path, origin)
 		} else if ref, ok := chatFileDestination(dest); ok {
@@ -83,13 +90,15 @@ func (a *App) chatMarkdownRowCapped(c *ui.Context, text string, origin chatFileO
 				a.openChatFile(origin, ref, nil)
 			}
 		} else if strings.HasPrefix(dest, "#") {
-			o.Anchor = dest
-			o.AnchorVersion++
+			anchor.Set(dest)
+			for _, v := range views {
+				v.ScrollToAnchor(dest)
+			}
 		} else if !a.chatLinkTunnel(origin.ChatID, dest) && ui.SafeToOpen(dest) {
 			c.OpenURL(dest)
 		}
 	}
-	o.Preview = func(c *ui.Context, dest string) func(tip ui.Element) {
+	o.Preview = func(dest string) func(tip ui.Element) {
 		target, ok := parseChatRefDest(dest)
 		if !ok {
 			return nil
@@ -106,93 +115,85 @@ func (a *App) chatMarkdownRowCapped(c *ui.Context, text string, origin chatFileO
 			title += "（已归档）"
 		}
 		return func(tip ui.Element) {
-			tip.Padding(8).Children(func() { ui.Text(c, title) })
+			tip.Style(s.Padding(8)).Children(func() { ui.Text(title) })
 		}
 	}
 
 	if proseMaxWidth <= 0 {
 		box.Children(func() {
-			renderChatMarkdownSegment(c, text, o, streaming)
+			views = append(views, renderChatMarkdownSegment(text, o, streaming))
 		})
 		return
 	}
 
-	segCache := ui.Local(box, "md segments", func() chatMarkdownSegmentCache {
-		return chatMarkdownSegmentCache{}
-	})
-	if segCache.src != text {
-		segCache.src = text
-		segCache.segments = splitChatMarkdownSegments(text)
-	}
-	segments := segCache.segments
+	segments := splitChatMarkdownSegments(text)
 
 	box.Children(func() {
 		if len(segments) == 1 {
 			seg := segments[0]
-			wrap := ui.Column(c).FillWidth()
-			if !seg.wide {
-				wrap.MaxWidth(proseMaxWidth)
+			wrap := ui.Column()
+			if seg.wide {
+				wrap.Style(s.Width(s.Fill))
+			} else {
+				wrap.Style(s.Width(s.Fill), s.MaxWidth(proseMaxWidth))
 			}
 			wrap.Children(func() {
-				renderChatMarkdownSegment(c, seg.text, o, streaming)
+				views = append(views, renderChatMarkdownSegment(seg.text, o, streaming))
 			})
 			return
 		}
 		for _, seg := range segments {
-			wrap := ui.Column(c).FillWidth()
+			style := []s.Attr{s.Width(s.Fill)}
 			if !seg.wide {
-				wrap.MaxWidth(proseMaxWidth)
+				style = append(style, s.MaxWidth(proseMaxWidth))
 			}
 			if seg.topEm > 0 {
-				wrap.Margin(seg.topEm*fontSize, 0, 0, 0)
+				style = append(style, s.Margin(seg.topEm*fontSize, 0, 0, 0))
 			}
-			segOpts := ui.Local(wrap, "md seg opts", func() markdown.Options {
-				return a.newChatMarkdownOptions(c, origin, itemID, seg.blockIndex)
-			})
+			wrap := ui.Column().Style(style...)
+			segOpts := a.newChatMarkdownOptions(origin, itemID, seg.blockIndex)
 			segOpts.Theme.Font = o.Theme.Font
 			segOpts.Theme.FontSize = o.Theme.FontSize
 			segOpts.Theme.CodeSize = o.Theme.CodeSize
-			segOpts.Anchor = o.Anchor
-			segOpts.AnchorVersion = o.AnchorVersion
+			segOpts.Anchor = anchor.Get
 			segOpts.LinkMenu = o.LinkMenu
 			segOpts.OnLink = o.OnLink
 			segOpts.Preview = o.Preview
 			blockBase := seg.blockIndex
-			segOpts.Code["mermaid"] = func(c *ui.Context, b *markdown.CodeBlockView) {
-				a.chatDiagramAt(c, b, origin, itemID, blockBase+b.Index-1)
+			segOpts.Code["mermaid"] = func(b *markdown.CodeBlockView) {
+				a.chatDiagramAt(b, origin, itemID, blockBase+b.SourceLine()-1)
 			}
 			wrap.Children(func() {
-				renderChatMarkdownSegment(c, seg.text, segOpts, streaming)
+				views = append(views, renderChatMarkdownSegment(seg.text, segOpts, streaming))
 			})
 		}
 	})
 }
 
-func (a *App) newChatMarkdownOptions(c *ui.Context, origin chatFileOrigin, itemID string, blockBase int) markdown.Options {
+func (a *App) newChatMarkdownOptions(origin chatFileOrigin, itemID string, blockBase int) *markdown.Options {
 	fontSize := textSize(textBody, 0)
-	return markdown.Options{
+	return &markdown.Options{
 		Theme: &markdown.Theme{
 			Font:     a.fontFamily(fontBody),
 			FontSize: fontSize,
 			CodeFont: "monospace",
 			CodeSize: markdownCodeSize(fontSize),
 		},
-		Code: map[string]func(*ui.Context, *markdown.CodeBlockView){
-			"mermaid": func(c *ui.Context, b *markdown.CodeBlockView) {
-				a.chatDiagramAt(c, b, origin, itemID, blockBase+b.Index-1)
+		Code: map[string]func(*markdown.CodeBlockView){
+			"mermaid": func(b *markdown.CodeBlockView) {
+				a.chatDiagramAt(b, origin, itemID, blockBase+b.SourceLine()-1)
 			},
 		},
 	}
 }
 
-func renderChatMarkdownSegment(c *ui.Context, text string, o *markdown.Options, streaming bool) {
+func renderChatMarkdownSegment(text string, o *markdown.Options, streaming bool) *markdown.ViewElement {
 	if streaming {
 		o.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-		markdown.Stream(c, text, o)
-		return
+		return markdown.Stream(text, false, o)
 	}
 	o.Reveal = nil
-	markdown.View(c, text, o)
+	return markdown.View(text, o)
 }
 
 type chatMarkdownSegment struct {
@@ -200,11 +201,6 @@ type chatMarkdownSegment struct {
 	wide       bool
 	blockIndex int
 	topEm      float32
-}
-
-type chatMarkdownSegmentCache struct {
-	src      string
-	segments []chatMarkdownSegment
 }
 
 func isWideMarkdownBlock(b *parser.Block) bool {

@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -89,6 +90,7 @@ func (a *App) applySettingsFont(target fontTarget, choice string) {
 	if target == fontTerminal {
 		a.applyTerminalFontSizes()
 	}
+	a.publishUI()
 }
 
 // terminalFontState is what an emulator currently has. Both fields are
@@ -127,44 +129,56 @@ func (a *App) applyTerminalFontSizes() {
 	a.applyTerminalFont(a.terminalWorkspace.second.screen, &a.terminalWorkspace.second.font)
 }
 
-func (a *App) settingsFonts(c *ui.Context) {
-	ui.Column(c).FillWidth().Gap(16).Label("font settings").Children(func() {
-		a.settingsFontRow(c, fontInterface, "Interface font", "interface font")
-		a.settingsFontRow(c, fontBody, "Body font", "body font")
-		a.settingsFontRow(c, fontTerminal, "Terminal font", "terminal font")
+func (a *App) settingsFonts() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Label("font settings").Children(func() {
+		a.settingsFontRow(fontInterface, "Interface font", "interface font")
+		a.settingsFontRow(fontBody, "Body font", "body font")
+		a.settingsFontRow(fontTerminal, "Terminal font", "terminal font")
 	})
 }
 
-func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label string) {
-	t := c.Theme()
+func (a *App) settingsFontRow(target fontTarget, title, label string) {
 	fonts := availableFonts()
 	options := fonts.all
 	if target == fontTerminal {
 		options = fonts.mono
 	}
-	value := *a.cfg.Fonts.value(target)
-	choice := resolvedFont(value, target)
-	if choice == "" {
-		choice = fontDefaultLabel
-	}
+	family := sel(a, func() string { return a.fontFamily(target) })
+	resetDisabled := sel(a, func() bool { return *a.cfg.Fonts.value(target) == "" })
 	// The row is named apart from the control: with the sample under the
 	// field the row is taller than the picker, so a lookup by the control's
 	// name must not land on the row's middle, which is the sample.
-	a.settingsFormRow(c, label+" row", title, func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			color := t.Text
-			if choice == fontDefaultLabel {
-				color = t.TextMuted
+	a.settingsFormRow(label+" row", title, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			choice := resolvedFont(*a.cfg.Fonts.value(target), target)
+			if choice == "" {
+				choice = fontDefaultLabel
 			}
-			if ui.Combobox(c, &choice, options).Label(label).Tooltip(title).
-				FontSize(textSize(textInterface, 1)).TextColor(color).
-				BorderWidth(0.5).Background(t.Background).
-				MinWidth(0).Grow(1).Height(30).Changed() {
-				a.applySettingsFont(target, choice)
-			}
-			settingsIconButton(c, iconRefresh, "reset "+label, "Reset to system default", value == "", func() {
+			choiceSig := a.bindString(&choice)
+			cb := ui.Combobox(choiceSig, options).Label(label).Tooltip(title).
+				Style(style.FontSize(textSize(textInterface, 1)), style.TextColor(func() style.Color {
+					if choiceSig.Get() == fontDefaultLabel {
+						return style.Palette.TextMuted
+					}
+					return style.Palette.Text
+				}), style.BorderWidth(0.5), style.Background(style.Palette.
+					Background), style.MinWidth(0), style.Grow(1), style.Height(30))
+			cb.OnChange(func() {
+				chosen := choiceSig.Peek()
+				if chosen != fontDefaultLabel && resolvedFont(chosen, target) == "" {
+					return
+				}
+				a.applySettingsFont(target, chosen)
+				normalized := resolvedFont(*a.cfg.Fonts.value(target), target)
+				if normalized == "" {
+					normalized = fontDefaultLabel
+				}
+				choiceSig.Set(normalized)
+			})
+			reset := settingsIconButton(iconRefresh, "reset "+label, "Reset to system default", false, func() {
 				a.applySettingsFont(target, "")
 			})
+			reset.Disabled(func() bool { return resetDisabled.Get() })
 		})
 		// Choosing a font by name asks people to imagine it. The sample
 		// shows the decision already made, in the font it applies to, in
@@ -175,11 +189,12 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 		} else if target == fontTerminal {
 			category = textTerminal
 		}
-		ui.Row(c).FillWidth().Height(30).Padding(0, 10).Gap(8).AlignItems(ui.Center).
-			Radius(6).Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
-			ui.Text(c, fontSample(target)).FontSize(textSize(category, 0)).Font(a.fontFamily(target)).
-				TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
-			ui.Text(c, "Preview").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
+		ui.Row().Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 10), style.Gap(8), style.Align(style.Center), style.Radius(6), style.Background(style.Palette.
+			Background), style.BorderWidth(0.5), style.BorderColor(style.Palette.
+			Border)).Children(func() {
+			ui.Text(fontSample(target)).Style(style.FontSize(textSize(category, 0)), style.Font(family), style.TextColor(style.Palette.
+				Text), style.SingleLine(true), style.MinWidth(0), style.Grow(1))
+			ui.Text("Preview").Style(style.FontSize(textSize(textInterface, -1)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		})
 	})
 }

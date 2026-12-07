@@ -124,7 +124,7 @@ func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 	rowItemVisit = func(int) { visits++ }
 	defer func() { rowItemVisit = nil }()
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if visits != 0 {
 		t.Fatalf("a frame rebuilt %d rows from the items", visits)

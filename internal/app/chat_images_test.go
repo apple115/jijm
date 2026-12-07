@@ -213,7 +213,7 @@ func TestAssistantMessageRendersALocalThumbnail(t *testing.T) {
 
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	nextPost(t, posted)
 	tt.Frame()
@@ -237,7 +237,7 @@ func TestAssistantMessagePreviewsAMachineImage(t *testing.T) {
 
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	nextPost(t, posted)
 	tt.Frame()
@@ -283,7 +283,7 @@ func TestRemoteChatAssistantImageLoadsFromTheHost(t *testing.T) {
 	})
 
 	var tt *ui.Tester
-	f.ui.do(t, func() { tt = ui.NewTester(f.app.View, 1100, 720) })
+	f.ui.do(t, func() { tt = ui.NewTester(f.app.View, float32(1100), float32(720)) })
 	waitFor(t, "the host picture to render", 10*time.Second, func() bool {
 		var found bool
 		f.ui.do(t, func() {
@@ -321,7 +321,7 @@ func TestToolRowRendersAnImageThumbnail(t *testing.T) {
 
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	nextPost(t, posted)
 	tt.Frame()
@@ -334,7 +334,7 @@ func TestToolRowImageFailureIsSilent(t *testing.T) {
 	a := New("")
 	a.chat = []ChatItem{toolItem("tool:1", "open /tmp/does-not-exist.png", true, true)}
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if _, ok := tt.Find("tool image /tmp/does-not-exist.png"); ok {
 		t.Fatal("a missing file left a thumbnail")
@@ -503,7 +503,7 @@ func TestChatImageDecodesOffTheUIThread(t *testing.T) {
 
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if onUI.Load() {
 		t.Fatal("the view decoded the picture on the UI thread")

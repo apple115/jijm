@@ -1,10 +1,12 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -54,6 +56,7 @@ func (a *App) openDiagramView(code, lang string, key diagramKey) {
 // closeDiagramView destroys the page and moves the request on, so late load
 // and render callbacks cannot reach a view that is gone.
 func (a *App) closeDiagramView() {
+	defer a.bumpDiagrams()
 	v := &a.diagramModal
 	v.request++
 	for _, off := range v.off {
@@ -70,72 +73,84 @@ func (a *App) closeDiagramView() {
 // diagramView shows the enlarged view. The dialog owns Escape and clicks
 // outside; closing it destroys the page on the next frame, after the last
 // frame that placed it.
-func (a *App) diagramView(c *ui.Context) {
+func (a *App) diagramView() {
+	c := ui.Current()
 	v := &a.diagramModal
-	if !v.open {
-		if v.pane != nil || len(v.off) > 0 {
+	open := a.bindBool(&v.open)
+	ui.Watch(open.Get, func(on, prev bool) {
+		if prev && !on {
 			a.closeDiagramView()
 		}
-		return
-	}
-	t := c.Theme()
-	w, h := c.Size()
-	margin := min(t.Space(6), min(w, h)/4)
-	maxW := max(float32(1), w-2*margin)
-	maxH := max(float32(1), h-2*margin)
-	panelW := min(float32(1200), maxW)
-	pad := float32(12)
-	header := float32(26)
-	panelH := min(maxH, float32(640))
-	if v.ready && v.height > 0 {
-		panelH = min(maxH, v.height+header+pad*2+8)
-	}
-	ui.DialogBase(c, &v.open, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.6))
-		panel.Width(panelW).Height(panelH).Padding(pad).Gap(8).Radius(12).
-			Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
-			Label("Mermaid diagram")
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Icon(c, jui.IconExpand).FontSize(15).TextColor(t.TextMuted)
-			ui.Text(c, "Mermaid").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
-			if v.lang != "" && !strings.EqualFold(v.lang, "mermaid") {
-				ui.Text(c, v.lang).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+	})
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		back.Style(s.Background(s.RGBA(0, 0, 0, 0.6)))
+		sig := sel(a, func() string {
+			if a.diagramRev != nil {
+				a.diagramRev.Get()
 			}
-			ui.Spacer(c)
-			jui.IconButton(c, jui.IconClipboard, "copy diagram source", "复制源码", false, func() {
-				c.WriteClipboard(v.code)
-				c.Toast("已复制 Mermaid 源码")
-			})
-			jui.IconButton(c, jui.IconEsc, "close diagram", "关闭", false, func() { v.open = false })
+			return fmt.Sprint(v.ready, "|", v.err, "|", v.lang, "|", v.width, "|", v.height, "|", v.request)
 		})
-		jui.DialogRule(c)
-		if !v.started && v.pane == nil && v.err == "" {
-			v.started = true
-			request, dark := v.request, t.Dark
-			font := a.fontFamily(fontBody)
-			a.submit(func() { a.startDiagramView(request, dark, font) })
-		}
-		switch {
-		case v.err != "":
-			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-				ui.Text(c, v.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger)
+		size := c.Size()
+		ui.Dynamic(func() {
+			sig.Get()
+			t := c.Theme()
+			sz := size.Get()
+			margin := min(t.Space(6), min(sz.Width, sz.Height)/4)
+			maxW := max(float32(1), sz.Width-2*margin)
+			maxH := max(float32(1), sz.Height-2*margin)
+			panelW := min(float32(1200), maxW)
+			pad := float32(12)
+			header := float32(26)
+			panelH := min(maxH, float32(640))
+			if v.ready && v.height > 0 {
+				panelH = min(maxH, v.height+header+pad*2+8)
+			}
+			panel.Style(s.Width(panelW), s.Height(panelH), s.Padding(pad), s.Gap(8), s.Radius(12),
+				s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).
+				Label("Mermaid diagram")
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Icon(jui.IconExpand).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+				ui.Text("Mermaid").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
+				if v.lang != "" && !strings.EqualFold(v.lang, "mermaid") {
+					ui.Text(v.lang).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+				}
+				ui.Spacer()
+				jui.IconButton(jui.IconClipboard, "copy diagram source", "复制源码", false, func() {
+					c.Clipboard().SetText(v.code)
+					c.Toast("已复制 Mermaid 源码")
+				})
+				jui.IconButton(jui.IconEsc, "close diagram", "关闭", false, func() { v.open = false })
 			})
-		case !v.ready || v.pane == nil:
-			ui.Box(c).Fill().Center().Children(func() { a.spinner(c, "mermaid diagram loading", t.TextMuted) })
-		default:
-			// A complex diagram is wider than the dialog at its natural
-			// size. Scrolling both ways keeps every word at the size the
-			// diagram gave it, which fitting the width did not.
-			ui.ScrollBoth(c).Grow(1).MinHeight(0).FillWidth().Label("Mermaid diagram scroll").Children(func() {
-				v.pane.Element(c).Width(v.width).Height(v.height).Label("Mermaid diagram page")
-			})
-		}
+			jui.DialogRule()
+			if !v.started && v.pane == nil && v.err == "" {
+				v.started = true
+				request, dark := v.request, t.Dark
+				font := a.fontFamily(fontBody)
+				a.submit(func() { a.startDiagramView(request, dark, font) })
+			}
+			switch {
+			case v.err != "":
+				ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+					ui.Text(v.err).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger))
+				})
+			case !v.ready || v.pane == nil:
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { a.spinner("mermaid diagram loading", s.Palette.TextMuted) })
+			default:
+				// A complex diagram is wider than the dialog at its natural
+				// size. Scrolling both ways keeps every word at the size the
+				// diagram gave it, which fitting the width did not.
+				ui.ScrollView().Style(s.Overflow(s.ScrollBoth), s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Label("Mermaid diagram scroll").Children(func() {
+					v.pane.Element().Style(s.Width(v.width), s.Height(v.height)).Label("Mermaid diagram page")
+				})
+			}
+		})
 	})
 }
 
 // startDiagramView makes the enlarged view its page. It runs after the frame
 // that asked for it, as the inline pages do.
 func (a *App) startDiagramView(request uint64, dark bool, font string) {
+	defer a.bumpDiagrams()
 	v := &a.diagramModal
 	if !v.open || v.request != request || v.pane != nil || v.err != "" {
 		return
@@ -169,6 +184,7 @@ func (a *App) startDiagramView(request uint64, dark bool, font string) {
 }
 
 func (a *App) finishDiagramView(request uint64, res any, err error) {
+	defer a.bumpDiagrams()
 	v := &a.diagramModal
 	if !v.open || v.request != request || v.pane == nil {
 		return
@@ -209,6 +225,7 @@ func (a *App) finishDiagramView(request uint64, res any, err error) {
 }
 
 func (a *App) failDiagramView(request uint64, msg string) {
+	defer a.bumpDiagrams()
 	v := &a.diagramModal
 	if !v.open || v.request != request {
 		return

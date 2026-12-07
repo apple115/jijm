@@ -1,6 +1,7 @@
 package settings
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -67,102 +68,94 @@ func themeValue(label string) string {
 	return label
 }
 
-func appearanceSection(c *ui.Context, m Model, dispatch func(Command)) {
-	ui.Column(c).FillWidth().Gap(24).Children(func() {
-		ui.Column(c).FillWidth().Gap(16).Children(func() {
-			groupHeading(c, m, "模型与主题")
-			choices(c, m, dispatch)
+func appearanceSection(m Model, dispatch func(Command)) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(24)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+			groupHeading(m, "模型与主题")
+			choices(m, dispatch)
 		})
-		fontsSection(c, m, dispatch)
-		textSizesSection(c, m, dispatch)
+		fontsSection(m, dispatch)
+		textSizesSection(m, dispatch)
 	})
 }
 
-func choices(c *ui.Context, m Model, dispatch func(Command)) {
-	ui.Column(c).FillWidth().Gap(16).Children(func() {
-		formRow(c, m, "model", "模型", func() {
-			label := modelLabel(m.ModelChoice)
-			color := c.Theme().Text
+func choices(m Model, dispatch func(Command)) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+		formRow(m, "model", "模型", func() {
+			label := ui.NewSignal(modelLabel(m.ModelChoice))
+			color := s.Palette.Text
 			if m.ModelChoice == "default" {
-				color = c.Theme().TextMuted
+				color = s.Palette.TextMuted
 			}
-			if ui.Select(c, &label, modelLabels).Label("model").Tooltip("模型").
-				FontSize(m.textSize(TextInterface, 1)).TextColor(color).
-				BorderWidth(0.5).MinWidth(0).Grow(1).Height(30).Changed() {
-				dispatch(SetModelChoice{Value: modelValue(label)})
-			}
+			ui.Select(label, modelLabels).Label("model").Tooltip("模型").
+				Style(s.FontSize(m.textSize(TextInterface, 1)), s.TextColor(color), s.BorderWidth(0.5), s.MinWidth(0), s.Grow(1), s.Height(30)).
+				OnChange(func() { dispatch(SetModelChoice{Value: modelValue(label.Peek())}) })
 		})
 		if m.ModelChoice == "custom" {
-			formRow(c, m, "model id row", "模型 id", func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					draft := m.ModelCustom
-					in := ui.TextInput(c, &draft).Label("model id").
-						FontSize(m.textSize(TextInterface, 1)).BorderWidth(0.5).
-						MinWidth(0).Grow(1).Height(30)
-					if in.Changed() {
-						dispatch(SetModelCustom{Value: draft})
-					}
-					switch {
-					case in.Submitted():
-						dispatch(ApplyModel{})
-					case m.ModelFocused && !in.Focused():
-						dispatch(ApplyModel{})
-					}
-					if in.Focused() != m.ModelFocused {
-						dispatch(SetModelFocus{Focused: in.Focused()})
-					}
-					iconButton(c, jui.IconCheck, "apply model", "应用模型", m.ModelApplied, func() {
+			formRow(m, "model id row", "模型 id", func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					draft := ui.NewSignal(m.ModelCustom)
+					ui.TextInput(draft).
+						OnChange(func() { dispatch(SetModelCustom{Value: draft.Peek()}) }).
+						OnSubmit(func() { dispatch(ApplyModel{}) }).
+						Label("model id").
+						OnFocus(func(focused bool) {
+							if !focused && m.ModelFocused {
+								dispatch(ApplyModel{})
+							}
+							if focused != m.ModelFocused {
+								dispatch(SetModelFocus{Focused: focused})
+							}
+						}).
+						Style(s.FontSize(m.textSize(TextInterface, 1)), s.BorderWidth(0.5), s.MinWidth(0), s.Grow(1), s.Height(30))
+					iconButton(jui.IconCheck, "apply model", "应用模型", m.ModelApplied, func() {
 						dispatch(ApplyModel{})
 					})
 				})
 				if m.ModelErr != "" {
-					formHelp(c, m, m.ModelErr)
+					formHelp(m, m.ModelErr)
 				}
 			})
 		}
-		formRow(c, m, "theme", "外观", func() {
-			label := themeLabel(m.Theme)
-			if ui.Select(c, &label, themeLabels).Label("theme").Tooltip("外观").
-				FontSize(m.textSize(TextInterface, 1)).BorderWidth(0.5).
-				MinWidth(0).Grow(1).Height(30).Changed() {
-				dispatch(SetTheme{Value: themeValue(label)})
-			}
+		formRow(m, "theme", "外观", func() {
+			label := ui.NewSignal(themeLabel(m.Theme))
+			ui.Select(label, themeLabels).Label("theme").Tooltip("外观").
+				Style(s.FontSize(m.textSize(TextInterface, 1)), s.BorderWidth(0.5), s.MinWidth(0), s.Grow(1), s.Height(30)).
+				OnChange(func() { dispatch(SetTheme{Value: themeValue(label.Peek())}) })
 		})
 	})
 }
 
-func RenderFonts(c *ui.Context, m Model, dispatch func(Command)) {
-	fontsSection(c, m, dispatch)
+func RenderFonts(m Model, dispatch func(Command)) {
+	fontsSection(m, dispatch)
 }
 
-func fontsSection(c *ui.Context, m Model, dispatch func(Command)) {
-	ui.Column(c).FillWidth().Gap(16).Label("font settings").Children(func() {
-		groupHeading(c, m, "字体")
-		fontRow(c, m, FontInterface, "界面字体", "interface font", dispatch)
-		fontRow(c, m, FontBody, "正文字体", "body font", dispatch)
-		fontRow(c, m, FontTerminal, "终端字体", "terminal font", dispatch)
+func fontsSection(m Model, dispatch func(Command)) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("font settings").Children(func() {
+		groupHeading(m, "字体")
+		fontRow(m, FontInterface, "界面字体", "interface font", dispatch)
+		fontRow(m, FontBody, "正文字体", "body font", dispatch)
+		fontRow(m, FontTerminal, "终端字体", "terminal font", dispatch)
 	})
 }
 
-func fontRow(c *ui.Context, m Model, target FontTarget, title, label string, dispatch func(Command)) {
-	t := c.Theme()
+func fontRow(m Model, target FontTarget, title, label string, dispatch func(Command)) {
 	choice := m.Fonts.choice(target)
-	value := choice.Choice
-	if value == "" && len(m.Fonts.options(target)) > 0 {
-		value = m.Fonts.options(target)[0]
+	initial := choice.Choice
+	if initial == "" && len(m.Fonts.options(target)) > 0 {
+		initial = m.Fonts.options(target)[0]
 	}
-	formRow(c, m, label+" row", title, func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			color := t.Text
-			if choice.Default || value == firstOption(m.Fonts.options(target)) {
-				color = t.TextMuted
+	formRow(m, label+" row", title, func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			color := s.Palette.Text
+			if choice.Default || initial == firstOption(m.Fonts.options(target)) {
+				color = s.Palette.TextMuted
 			}
-			if ui.Combobox(c, &value, m.Fonts.options(target)).Label(label).Tooltip(title).
-				FontSize(m.textSize(TextInterface, 1)).TextColor(color).
-				BorderWidth(0.5).MinWidth(0).Grow(1).Height(30).Changed() {
-				dispatch(SetFont{Target: target, Choice: value})
-			}
-			iconButton(c, jui.IconRefresh, "reset "+label, "恢复系统默认", choice.Default, func() {
+			value := ui.NewSignal(initial)
+			ui.Combobox(value, m.Fonts.options(target)).Label(label).Tooltip(title).
+				OnChange(func() { dispatch(SetFont{Target: target, Choice: value.Peek()}) }).
+				Style(s.FontSize(m.textSize(TextInterface, 1)), s.TextColor(color), s.BorderWidth(0.5), s.MinWidth(0), s.Grow(1), s.Height(30))
+			iconButton(jui.IconRefresh, "reset "+label, "恢复系统默认", choice.Default, func() {
 				dispatch(ResetFont{Target: target})
 			})
 		})
@@ -172,11 +165,12 @@ func fontRow(c *ui.Context, m Model, target FontTarget, title, label string, dis
 		} else if target == FontTerminal {
 			category = TextTerminal
 		}
-		ui.Row(c).FillWidth().Height(30).Padding(0, 10).Gap(8).AlignItems(ui.Center).
-			Radius(6).Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
-			ui.Text(c, fontSample(target)).FontSize(m.textSize(category, 0)).Font(m.textFamily(category)).
-				TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
-			ui.Text(c, "预览").FontSize(m.textSize(TextInterface, -1)).TextColor(t.TextMuted).Shrink(0)
+		ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(6), s.Background(s.Palette.
+			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+			Border)).Children(func() {
+			ui.Text(fontSample(target)).Style(s.FontSize(m.textSize(category, 0)), s.Font(m.textFamily(category)), s.TextColor(s.Palette.
+				Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+			ui.Text("预览").Style(s.FontSize(m.textSize(TextInterface, -1)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		})
 	})
 }
@@ -201,42 +195,40 @@ func fontSample(target FontTarget) string {
 
 var textSizeLabels = [...]string{"小", "标准", "大", "特大"}
 
-func textSizesSection(c *ui.Context, m Model, dispatch func(Command)) {
-	ui.Column(c).FillWidth().Gap(16).Label("text size settings").Children(func() {
-		groupHeading(c, m, "文字大小")
-		textSizeRow(c, m, TextInterface, "界面", "interface", dispatch)
-		textSizeRow(c, m, TextBody, "正文", "body", dispatch)
-		textSizeRow(c, m, TextCode, "代码", "code", dispatch)
-		textSizeRow(c, m, TextTerminal, "终端", "terminal", dispatch)
+func textSizesSection(m Model, dispatch func(Command)) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("text size settings").Children(func() {
+		groupHeading(m, "文字大小")
+		textSizeRow(m, TextInterface, "界面", "interface", dispatch)
+		textSizeRow(m, TextBody, "正文", "body", dispatch)
+		textSizeRow(m, TextCode, "代码", "code", dispatch)
+		textSizeRow(m, TextTerminal, "终端", "terminal", dispatch)
 	})
 }
 
-func textSizeRow(c *ui.Context, m Model, category TextCategory, title, label string, dispatch func(Command)) {
-	t := c.Theme()
+func textSizeRow(m Model, category TextCategory, title, label string, dispatch func(Command)) {
 	selected := m.textSelected(category)
-	formRow(c, m, label+" text size", title, func() {
-		ui.Row(c).FillWidth().Gap(3).AlignItems(ui.Center).Children(func() {
+	formRow(m, label+" text size", title, func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(3), s.Align(s.Center)).Children(func() {
 			for preset, name := range textSizeLabels {
-				b := ui.ButtonBase(c).Label(label+" text size "+name).
-					Height(26).Padding(0, 9).Radius(5).
-					BorderWidth(0.5).BorderColor(t.Border)
-				color := t.TextMuted
+				attrs := []s.Attr{s.Height(26), s.Padding(0, 9), s.Radius(5), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)}
+				color := s.Palette.TextMuted
 				if uint8(preset) == selected {
-					color = t.Text
-					b.Background(t.Surface)
-				} else if b.Hovered() {
-					b.Background(t.SurfaceHover)
+					color = s.Palette.Text
+					attrs = append(attrs, s.Background(s.Palette.Surface))
+				} else {
+					attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover)))
 				}
+				b := ui.ButtonBase().Label(label + " text size " + name).Style(attrs...)
 				b.Children(func() {
-					ui.Text(c, name).FontSize(m.textSize(TextInterface, 0)).TextColor(color)
+					ui.Text(name).Style(s.FontSize(m.textSize(TextInterface, 0)), s.TextColor(color))
 				})
-				if b.Clicked() {
+				b.OnClick(func() {
 					dispatch(SetTextSize{Category: category, Preset: uint8(preset)})
-				}
+				})
 			}
 		})
-		ui.Text(c, textSizeSample(category)).Font(m.textFamily(category)).
-			FontSize(m.textSize(category, 0)).TextColor(t.TextMuted).SingleLine().
+		ui.Text(textSizeSample(category)).Style(s.Font(m.textFamily(category)), s.FontSize(m.textSize(category, 0)), s.TextColor(s.Palette.
+			TextMuted), s.SingleLine(true)).
 			Label(label + " text size sample")
 	})
 }

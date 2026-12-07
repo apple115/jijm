@@ -3,12 +3,15 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"jijm/internal/model"
 	jui "jijm/internal/ui"
 )
 
@@ -36,6 +39,29 @@ type gitCommentDraft struct {
 	text      string
 }
 
+// gitChangeListItem is one row of the workbench change list: the whole
+// working tree's row first, then one per status entry.
+type gitChangeListItem struct {
+	all   bool
+	entry model.Entry
+}
+
+func (it gitChangeListItem) key() string {
+	if it.all {
+		return "all-changes"
+	}
+	return it.entry.X + it.entry.Y + "\x00" + it.entry.Orig + "\x00" + it.entry.Path
+}
+
+func gitChangeListItems(entries []model.Entry) []gitChangeListItem {
+	out := make([]gitChangeListItem, 0, len(entries)+1)
+	out = append(out, gitChangeListItem{all: true})
+	for _, e := range entries {
+		out = append(out, gitChangeListItem{entry: e})
+	}
+	return out
+}
+
 // gitDiffTheme returns an editor theme tuned to jijm's Radix Sand light and
 // dark palette so diff cards sit naturally on the workbench paper.
 func gitDiffTheme(t *ui.Theme) *editor.Theme {
@@ -44,19 +70,20 @@ func gitDiffTheme(t *ui.Theme) *editor.Theme {
 		ct.Background = t.Surface
 		ct.Added = t.Success
 		ct.Deleted = t.Danger
-		ct.Modified = ui.Hex("#69b1ff")
+		ct.Modified = s.Hex("#69b1ff")
 		return ct
 	}
 	ct.Background = jui.RaisedSurface(t)
-	ct.Added = ui.Hex(jui.JadeApple)
-	ct.Deleted = ui.Hex(jui.CrimsonMuji)
-	ct.Modified = ui.Hex("#3f5f9e")
+	ct.Added = s.Hex(jui.JadeApple)
+	ct.Deleted = s.Hex(jui.CrimsonMuji)
+	ct.Modified = s.Hex("#3f5f9e")
 	return ct
 }
 
 // applyGitDiffPrefs syncs the viewer's layout, wrap, theme, gutter button,
 // and inline review annotations with the current workbench Git state.
-func (a *App) applyGitDiffPrefs(c *ui.Context, section *gitDiffSection) {
+func (a *App) applyGitDiffPrefs(section *gitDiffSection) {
+	c := ui.Current()
 	if section == nil || section.state == nil {
 		return
 	}
@@ -69,7 +96,7 @@ func (a *App) applyGitDiffPrefs(c *ui.Context, section *gitDiffSection) {
 	}
 	st.Wrap = !a.git.diffNoWrap
 	st.Theme = gitDiffTheme(t)
-	st.Font = ui.Font{Family: "monospace", Size: textSize(textCode, -0.5)}
+	st.Font = editor.Font{Family: "monospace", Size: textSize(textCode, -0.5)}
 	st.LineSelection = true
 
 	sectionPath := section.path
@@ -98,9 +125,10 @@ func (a *App) applyGitDiffPrefs(c *ui.Context, section *gitDiffSection) {
 		})
 	}
 	st.Annotations = anns
-	st.RenderAnnotation = func(ctx *ui.Context, ann editor.DiffAnnotation) {
-		a.renderGitDiffAnnotation(ctx, sectionPath, ann)
+	st.RenderAnnotation = func(ann editor.DiffAnnotation) {
+		a.renderGitDiffAnnotation(sectionPath, ann)
 	}
+	st.Refresh()
 	if a.git.diffFindOpen {
 		if q := strings.TrimSpace(a.git.diffFindQuery); q != "" {
 			st.Find(q)
@@ -120,6 +148,7 @@ func (a *App) openGitCommentDraft(path string, st *editor.DiffState, r editor.Di
 		endLine:   r.End,
 		snippet:   snippet,
 	}
+	a.publishUI()
 }
 
 func extractDiffSnippet(st *editor.DiffState, r editor.DiffLineRange) string {
@@ -177,6 +206,7 @@ func (a *App) submitGitCommentDraft() {
 		text:      body,
 	})
 	a.git.commentDraft = nil
+	a.publishUI()
 }
 
 func (a *App) deleteGitComment(id int) {
@@ -187,6 +217,7 @@ func (a *App) deleteGitComment(id int) {
 		}
 	}
 	a.git.comments = out
+	a.publishUI()
 }
 
 func (a *App) formatGitCommentsMarkdown() string {
@@ -216,7 +247,8 @@ func (a *App) formatGitCommentsMarkdown() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (a *App) renderGitDiffAnnotation(c *ui.Context, path string, ann editor.DiffAnnotation) {
+func (a *App) renderGitDiffAnnotation(path string, ann editor.DiffAnnotation) {
+	c := ui.Current()
 	t := c.Theme()
 	if ann.Key == "draft" && a.git.commentDraft != nil && a.git.commentDraft.path == path {
 		d := a.git.commentDraft
@@ -224,46 +256,47 @@ func (a *App) renderGitDiffAnnotation(c *ui.Context, path string, ann editor.Dif
 		if d.endLine > d.startLine {
 			lineLabel = fmt.Sprintf("L%d-L%d", d.startLine+1, d.endLine+1)
 		}
-		ui.Column(c).FillWidth().FillHeight().Padding(8, 12).Gap(6).
-			Background(jui.InspectorSurface(t)).BorderWidth(0.5, 0, 0.5, 0).BorderColor(t.Border).
+		text := a.bindString(&d.text)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8, 12), s.Gap(6), s.Background(jui.InspectorSurface(t)), s.BorderColor(s.Palette.
+			Border), s.BorderWidth(0.5, 0, 0.5, 0)).
 			Label("git comment draft").Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, jui.IconComment).FontSize(11).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, "添加评审评论 · "+lineLabel).FontSize(textSize(textInterface, -1.5)).
-					FontWeight(600).TextColor(t.Text).SingleLine().Grow(1)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Icon(jui.IconComment).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Text("添加评审评论 · "+lineLabel).Style(s.FontSize(textSize(textInterface, -1.5)), s.FontWeight(600), s.TextColor(s.Palette.
+					Text), s.SingleLine(true), s.Grow(1))
 			})
-			ui.Row(c).FillWidth().Height(30).Padding(0, 8).AlignItems(ui.Center).
-				BorderWidth(0.5).BorderColor(t.Border).Radius(6).Background(jui.RaisedSurface(t)).
+			ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+				Border), s.Radius(6), s.Background(jui.RaisedSurface(t))).
 				Children(func() {
-					in := ui.TextInputBase(c, &d.text).Grow(1).MinWidth(0).
-						FontSize(textSize(textInterface, -0.5)).TextColor(t.Text).
-						Placeholder("写下评审意见…").Label("git comment input").AutoFocus()
-					if in.Submitted() {
+					in := ui.TextInputBase(text).
+						Placeholder("写下评审意见…")
+					in.AutoFocus()
+					in.Label("git comment input")
+					in.Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text))
+					in.OnSubmit(func() {
+						d.text = text.Peek()
 						a.submitGitCommentDraft()
-					}
+					})
 				})
-			ui.Row(c).FillWidth().Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				cancel := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(5).Center().
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+				cancel := ui.ButtonBase().Style(s.Height(24), s.Padding(0, 10), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.
+					SurfaceHover))).
 					Label("cancel git comment").Children(func() {
-					ui.Text(c, "取消").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted)
+					ui.Text("取消").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
 				})
-				if cancel.Hovered() {
-					cancel.Background(t.SurfaceHover)
-				}
-				if cancel.Clicked() {
+				cancel.OnClick(func() {
 					a.git.commentDraft = nil
-				}
-				save := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(5).Center().
-					Background(t.Accent).Label("save git comment").Children(func() {
-					ui.Text(c, "添加评论").FontSize(textSize(textInterface, -1.5)).
-						FontWeight(500).TextColor(t.AccentText)
+					a.publishUI()
 				})
-				if save.Hovered() {
-					save.Background(t.AccentHover)
-				}
-				if save.Clicked() {
+				save := ui.ButtonBase().Style(s.Height(24), s.Padding(0, 10), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.
+					Accent), s.Hover(s.Background(s.Palette.AccentHover))).Label("save git comment").Children(func() {
+					ui.Text("添加评论").Style(s.FontSize(textSize(textInterface, -1.5)), s.FontWeight(500), s.TextColor(s.Palette.
+						AccentText))
+				})
+				save.OnClick(func() {
+					d.text = text.Peek()
 					a.submitGitCommentDraft()
-				}
+				})
 			})
 		})
 		return
@@ -287,28 +320,25 @@ func (a *App) renderGitDiffAnnotation(c *ui.Context, path string, ann editor.Dif
 	if found.endLine > found.startLine {
 		lineLabel = fmt.Sprintf("L%d-L%d", found.startLine+1, found.endLine+1)
 	}
-	ui.Column(c).FillWidth().FillHeight().Padding(8, 12).Gap(4).
-		Background(jui.InspectorSurface(t)).BorderWidth(0.5, 0, 0.5, 0).BorderColor(t.Border).
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8, 12), s.Gap(4), s.Background(jui.InspectorSurface(t)), s.BorderColor(s.Palette.
+		Border), s.BorderWidth(0.5, 0, 0.5, 0)).
 		Label("git comment " + strconv.Itoa(found.id)).Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, jui.IconComment).FontSize(11).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, lineLabel).Font("monospace").FontSize(textSize(textCode, -1.5)).
-				TextColor(jui.InkTertiaryColor(t)).SingleLine()
-			ui.Spacer(c)
-			del := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Icon(jui.IconComment).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text(lineLabel).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+			ui.Spacer()
+			del := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.
+				SurfaceHover))).
 				Label("delete git comment " + strconv.Itoa(found.id)).Tooltip("删除评论").
 				Children(func() {
-					ui.Icon(c, jui.IconEsc).FontSize(10).TextColor(t.TextMuted)
+					ui.Icon(jui.IconEsc).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 				})
-			if del.Hovered() {
-				del.Background(t.SurfaceHover)
-			}
-			if del.Clicked() {
+			del.OnClick(func() {
 				a.deleteGitComment(found.id)
-			}
+			})
 		})
-		ui.Text(c, found.text).FontSize(textSize(textInterface, -0.5)).
-			TextColor(t.Text).Selectable().FillWidth()
+		ui.Text(found.text).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.
+			Text), s.Width(s.Fill)).Selectable()
 	})
 }
 
@@ -336,6 +366,7 @@ func (a *App) toggleGitViewed(key string) {
 		a.git.viewed = make(map[string]bool)
 	}
 	a.git.viewed[key] = !a.git.viewed[key]
+	a.publishUI()
 }
 
 func (a *App) gitViewedCounts() (viewed, total int) {
@@ -374,301 +405,352 @@ func (a *App) workbenchGitJumpHunk(delta int) {
 		}
 		a.git.activeHunk = next
 		st.GoToHunk(next)
+		a.publishUI()
 		return
 	}
 }
 
-func (a *App) workbenchGitShortcuts(c *ui.Context) {
+func (a *App) workbenchGitShortcuts() {
 	if a.workbenchPage != pageGit {
 		return
 	}
-	c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
 		a.git.diffFindOpen = !a.git.diffFindOpen
+		a.publishUI()
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyP, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyP, func() {
 		if a.git.historyTab {
 			a.git.historyFilterOpen = !a.git.historyFilterOpen
-			return
+		} else {
+			a.git.fileFilterOpen = !a.git.fileFilterOpen
 		}
-		a.git.fileFilterOpen = !a.git.fileFilterOpen
+		a.publishUI()
 	})
-	c.OnWindowShortcut(ui.Alt, ui.KeyZ, func() {
+	ui.Shortcut(ui.Alt, ui.KeyZ, func() {
 		a.git.diffNoWrap = !a.git.diffNoWrap
+		a.publishUI()
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
 		a.refreshGitPanel()
+		a.publishUI()
 	})
-	c.OnShortcut(0, ui.KeyJ, func() {
+	ui.Shortcut(0, ui.KeyJ, func() {
 		a.workbenchGitJumpHunk(1)
 	})
-	c.OnShortcut(0, ui.KeyK, func() {
+	ui.Shortcut(0, ui.KeyK, func() {
 		a.workbenchGitJumpHunk(-1)
 	})
 }
 
-func (a *App) workbenchGitFindBar(c *ui.Context) {
-	if !a.git.diffFindOpen {
+// applyGitDiffFind searches every loaded viewer for the find bar's query,
+// as each view was searched again as it showed.
+func (a *App) applyGitDiffFind() {
+	q := strings.TrimSpace(a.git.diffFindQuery)
+	if !a.git.diffFindOpen || q == "" {
 		return
 	}
+	for i := range a.git.sections {
+		if st := a.git.sections[i].state; st != nil {
+			st.Find(q)
+		}
+	}
+}
+
+func (a *App) workbenchGitFindBar() {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Row(c).Label("git diff find bar").Height(36).FillWidth().Padding(0, 14).Gap(8).
-		AlignItems(ui.Center).Background(jui.InspectorSurface(t)).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, jui.IconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-		ui.Row(c).Grow(1).MinWidth(0).Height(24).Padding(0, 8).AlignItems(ui.Center).
-			Radius(5).BorderWidth(0.5).BorderColor(t.Border).Background(jui.RaisedSurface(t)).
-			Children(func() {
-				ui.TextInputBase(c, &a.git.diffFindQuery).Grow(1).MinWidth(0).
-					FontSize(textSize(textInterface, -1)).TextColor(t.Text).
-					Placeholder("在 diff 中查找…").Label("git diff find input").AutoFocus()
+	query := a.bindString(&a.git.diffFindQuery)
+	ui.Show(sel(a, func() bool { return a.git.diffFindOpen }), func() {
+		ui.Row().Label("git diff find bar").Style(s.Height(36), s.Width(s.Fill), s.Padding(0, 14), s.Gap(8), s.Align(s.Center), s.Background(jui.InspectorSurface(t)), s.BorderColor(s.Palette.
+			Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
+			ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Radius(5), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+				Border), s.Background(jui.RaisedSurface(t))).
+				Children(func() {
+					in := ui.TextInputBase(query).
+						Placeholder("在 diff 中查找…").Label("git diff find input").AutoFocus()
+					in.Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Text))
+					in.OnChange(func() {
+						a.git.diffFindQuery = query.Peek()
+						a.applyGitDiffFind()
+						a.publishUI()
+					})
+				})
+			ui.Show(func() bool { return query.Get() != "" }, func() {
+				clearBtn := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.
+					SurfaceHover))).Label("clear diff find").Tooltip("清空").Children(func() {
+					ui.Icon(jui.IconEsc).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+				})
+				clearBtn.OnClick(func() {
+					a.git.diffFindQuery = ""
+					query.Set("")
+					a.publishUI()
+				})
 			})
-		if a.git.diffFindQuery != "" {
-			clearBtn := ui.ButtonBase(c).Size(22, 22).Radius(4).Center().
-				Label("clear diff find").Tooltip("清空").Children(func() {
-				ui.Icon(c, jui.IconEsc).FontSize(10).TextColor(t.TextMuted)
+			closeBtn := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.
+				SurfaceHover))).Label("close diff find").Tooltip("关闭 (Esc)").Children(func() {
+				ui.Icon(jui.IconEsc).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			})
-			if clearBtn.Hovered() {
-				clearBtn.Background(t.SurfaceHover)
-			}
-			if clearBtn.Clicked() {
+			closeBtn.OnClick(func() {
+				a.git.diffFindOpen = false
 				a.git.diffFindQuery = ""
-			}
-		}
-		closeBtn := ui.ButtonBase(c).Size(22, 22).Radius(4).Center().
-			Label("close diff find").Tooltip("关闭 (Esc)").Children(func() {
-			ui.Icon(c, jui.IconEsc).FontSize(11).TextColor(t.TextMuted)
+				query.Set("")
+				a.publishUI()
+			})
 		})
-		if closeBtn.Hovered() {
-			closeBtn.Background(t.SurfaceHover)
-		}
-		if closeBtn.Clicked() {
-			a.git.diffFindOpen = false
-			a.git.diffFindQuery = ""
-		}
 	})
 }
 
-func (a *App) workbenchGitChangesPane(c *ui.Context) {
+func (a *App) workbenchGitChangesPane() {
+	c := ui.Current()
 	t := c.Theme()
-	entries := a.git.data.Status.Entries
-	filtered := a.filteredGitEntries(entries)
+	items := selFunc(a, func() []gitChangeListItem {
+		return gitChangeListItems(a.filteredGitEntries(a.git.data.Status.Entries))
+	}, slices.Equal)
+	busy := sel(a, func() bool { return a.git.write.busy || a.git.branchSwitching })
+	count := sel(a, func() int { return len(a.git.data.Status.Entries) })
 
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 		// Optional file filter bar (toggled via ⌘P or search icon)
-		if a.git.fileFilterOpen || a.git.fileFilter != "" {
-			ui.Row(c).FillWidth().Height(34).Padding(4, 10).Gap(6).AlignItems(ui.Center).
-				BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-				ui.Row(c).Grow(1).MinWidth(0).Height(24).Padding(0, 7).Gap(5).AlignItems(ui.Center).
-					Radius(5).Background(t.SurfaceHover).Children(func() {
-					ui.Icon(c, jui.IconSearch).FontSize(11).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
-					ui.TextInputBase(c, &a.git.fileFilter).Grow(1).MinWidth(0).
-						FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).
-						Placeholder("筛选文件 (⌘P)").Label("git file filter").AutoFocus()
+		ui.Show(sel(a, func() bool { return a.git.fileFilterOpen || a.git.fileFilter != "" }), func() {
+			filter := a.bindString(&a.git.fileFilter)
+			ui.Row().Style(s.Width(s.Fill), s.Height(34), s.Padding(4, 10), s.Gap(6), s.Align(s.Center), s.BorderColor(s.Palette.
+				Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 7), s.Gap(5), s.Align(s.Center), s.Radius(5), s.Background(s.Palette.
+					SurfaceHover)).Children(func() {
+					ui.Icon(jui.IconSearch).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+					in := ui.TextInputBase(filter).
+						Placeholder("筛选文件 (⌘P)")
+					in.AutoFocus()
+					in.Label("git file filter")
+					in.Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Text))
+					in.OnChange(func() {
+						a.git.fileFilter = filter.Peek()
+						a.publishUI()
+					})
 				})
-				gitRowAction(c, jui.IconEsc, "close file filter", "关闭筛选", false, func() {
+				gitRowAction(jui.IconEsc, "close file filter", "关闭筛选", false, func() {
 					a.git.fileFilter = ""
 					a.git.fileFilterOpen = false
+					filter.Set("")
+					a.publishUI()
 				})
 			})
-		}
+		})
 
 		// Compact bulk staging + filter toggle bar
-		if a.gitCanWrite() && len(entries) > 0 {
-			busy := a.git.write.busy || a.git.branchSwitching
-			ui.Row(c).FillWidth().Height(28).Padding(0, 10).Gap(4).AlignItems(ui.Center).
-				BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-				ui.Text(c, fmt.Sprintf("%d 个变更", len(entries))).FontSize(textSize(textInterface, -1.5)).
-					TextColor(t.TextMuted).SingleLine().Grow(1)
-				gitRowAction(c, jui.IconSearch, "toggle file filter", "筛选文件 (⌘P)", false, func() {
-					a.git.fileFilterOpen = !a.git.fileFilterOpen
+		ui.Show(sel(a, func() bool { return a.gitCanWrite() && len(a.git.data.Status.Entries) > 0 }), func() {
+			ui.Dynamic(func() {
+				b := busy.Get()
+				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 10), s.Gap(4), s.Align(s.Center), s.BorderColor(s.Palette.
+					Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
+					ui.Textf("%d 个变更", count).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true), s.Grow(1))
+					gitRowAction(jui.IconSearch, "toggle file filter", "筛选文件 (⌘P)", false, func() {
+						a.git.fileFilterOpen = !a.git.fileFilterOpen
+						a.publishUI()
+					})
+					gitRowAction(jui.IconPlus, "stage all", "全部暂存", b, a.stageAllGit)
+					gitRowAction(jui.IconMinus, "unstage all", "全部取消暂存", b, a.unstageAllGit)
 				})
-				gitRowAction(c, jui.IconPlus, "stage all", "全部暂存", busy, a.stageAllGit)
-				gitRowAction(c, jui.IconMinus, "unstage all", "全部取消暂存", busy, a.unstageAllGit)
 			})
-		}
+		})
 
-		if len(entries) == 0 {
-			ui.Column(c).FillWidth().Grow(1).Center().Gap(4).Padding(16).Children(func() {
-				ui.Text(c, "工作区干净").FontSize(textSize(textInterface, 0)).FontWeight(500).TextColor(t.TextMuted)
-				ui.Text(c, "没有未提交的变更").FontSize(textSize(textInterface, -1.5)).TextColor(jui.InkTertiaryColor(t))
+		ui.Show(sel(a, func() bool { return len(a.git.data.Status.Entries) == 0 }), func() {
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Padding(16)).Children(func() {
+				ui.Text("工作区干净").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+				ui.Text("没有未提交的变更").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)))
 			})
-			return
-		}
-		if len(filtered) == 0 {
-			ui.Text(c, "没有匹配的文件").FontSize(textSize(textInterface, -1)).
-				TextColor(t.TextMuted).Padding(12, 12)
-			return
-		}
+		}, func() {
+			ui.Show(sel(a, func() bool { return len(a.filteredGitEntries(a.git.data.Status.Entries)) == 0 }), func() {
+				ui.Text("没有匹配的文件").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+					TextMuted), s.Padding(12, 12))
+			}, func() {
+				// File list
+				list := ui.List(items, func(it gitChangeListItem) string { return it.key() }, func(it gitChangeListItem, r ui.ListRow) {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(1), s.Dynamic(func() s.Attr {
+						i := r.Index()
+						top, bottom := float32(0), float32(2)
+						if i == 0 {
+							top = 6
+						}
+						if i == len(items.Get())-1 {
+							bottom = 8
+						}
+						return s.Padding(top, 8, bottom, 8)
+					})).Children(func() {
+						if it.all {
+							a.gitAllChangesRow()
+							return
+						}
+						a.gitChangeRow(it.entry)
+					})
+				})
+				list.Key("git-wb-changes")
+				list.Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+				list.Label("git change list")
 
-		// File list
-		count := len(filtered) + 1
-		ui.List(c.Key("git-wb-changes"), &a.git.statusList, count, func(i int) {
-			top, bottom := float32(0), float32(2)
-			if i == 0 {
-				top = 6
-			}
-			if i == count-1 {
-				bottom = 8
-			}
-			ui.Column(c).FillWidth().Padding(top, 8, bottom, 8).Gap(1).Children(func() {
-				if i == 0 {
-					a.gitAllChangesRow(c, entries)
-					return
-				}
-				e := filtered[i-1]
-				selected := !a.git.allChanges && e.Path == a.git.selectedPath
-				a.gitChangeRow(c, e, selected)
+				// Inline commit box
+				ui.Show(sel(a, func() bool { return a.gitCanWrite() }), func() {
+					a.workbenchGitInlineCommitBox()
+				})
 			})
-		}).Grow(1).MinHeight(0).FillWidth().Label("git change list")
-
-		// Inline commit box
-		if a.gitCanWrite() {
-			a.workbenchGitInlineCommitBox(c)
-		}
+		})
 	})
 }
 
-func (a *App) workbenchGitInlineCommitBox(c *ui.Context) {
+func (a *App) workbenchGitInlineCommitBox() {
+	c := ui.Current()
 	t := c.Theme()
-	staged := a.stagedGitEntries()
-	busy := a.git.write.busy || a.git.branchSwitching
-	canCommit := len(staged) > 0 && strings.TrimSpace(a.git.inlineCommitSubject) != "" && !busy
-
-	ui.Column(c).Label("git inline commit").FillWidth().Shrink(0).Padding(10, 10).Gap(6).
-		Background(jui.RaisedSurface(t)).BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			status := fmt.Sprintf("已暂存 %d 个文件", len(staged))
-			if len(staged) == 0 {
-				status = "未暂存文件"
-			}
-			ui.Text(c, status).FontSize(textSize(textInterface, -1.5)).
-				TextColor(t.TextMuted).SingleLine().Grow(1)
-		})
-		ui.Row(c).FillWidth().Height(30).Padding(0, 8).AlignItems(ui.Center).
-			Radius(6).BorderWidth(0.5).BorderColor(t.Border).Background(t.Background).
-			Children(func() {
-				in := ui.TextInputBase(c, &a.git.inlineCommitSubject).Grow(1).MinWidth(0).
-					FontSize(textSize(textInterface, -0.5)).TextColor(t.Text).
-					Placeholder("提交信息…").Label("inline commit message")
-				if in.Submitted() && canCommit {
-					a.submitInlineGitCommit()
-				}
-			})
-		btn := ui.ButtonBase(c).FillWidth().Height(28).Radius(6).Center().
-			Label("inline commit submit").Tooltip("提交已暂存的改动")
-		if canCommit {
-			btn.Background(t.Accent)
+	status := sel(a, func() string {
+		if n := len(a.stagedGitEntries()); n == 0 {
+			return "未暂存文件"
 		} else {
-			btn.Background(t.SurfaceHover).Opacity(0.6)
+			return fmt.Sprintf("已暂存 %d 个文件", n)
 		}
-		btn.Children(func() {
-			fg := t.TextMuted
-			if canCommit {
-				fg = t.AccentText
-			}
-			ui.Text(c, "提交").FontSize(textSize(textInterface, -0.5)).FontWeight(600).TextColor(fg)
+	})
+	canCommit := sel(a, func() bool {
+		return len(a.stagedGitEntries()) > 0 && strings.TrimSpace(a.git.inlineCommitSubject) != "" && !a.git.write.busy && !a.git.branchSwitching
+	})
+	subject := a.bindString(&a.git.inlineCommitSubject)
+	submit := func() {
+		if !canCommit.Get() {
+			return
+		}
+		a.git.inlineCommitSubject = subject.Peek()
+		a.submitInlineGitCommit()
+		a.publishUI()
+	}
+	ui.Column().Label("git inline commit").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 10), s.Gap(6), s.Background(jui.RaisedSurface(t)), s.BorderColor(s.Palette.
+		Border), s.BorderWidth(0.5, 0, 0, 0)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Text(status).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.
+				TextMuted), s.SingleLine(true), s.Grow(1))
 		})
-		if canCommit && btn.Hovered() {
-			btn.Background(t.AccentHover)
-		}
-		if canCommit && btn.Clicked() {
-			a.submitInlineGitCommit()
-		}
+		ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Align(s.Center), s.Radius(6), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+			Border), s.Background(s.Palette.
+			Background)).
+			Children(func() {
+				in := ui.TextInputBase(subject).
+					Placeholder("提交信息…")
+				in.Label("inline commit message")
+				in.Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text))
+				in.OnChange(func() {
+					a.git.inlineCommitSubject = subject.Peek()
+					a.publishUI()
+				})
+				in.OnSubmit(submit)
+			})
+		btn := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(28), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+			s.When(canCommit, s.Background(s.Palette.Accent)),
+			s.When(canCommit, s.Hover(s.Background(s.Palette.AccentHover))),
+			s.When(func() bool { return !canCommit.Get() }, s.Background(s.Palette.SurfaceHover)),
+			s.When(func() bool { return !canCommit.Get() }, s.Opacity(0.6))).
+			Label("inline commit submit").Tooltip("提交已暂存的改动")
+		btn.Children(func() {
+			ui.Text("提交").Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(600), s.Dynamic(func() s.Attr {
+				if canCommit.Get() {
+					return s.TextColor(s.Palette.AccentText)
+				}
+				return s.TextColor(s.Palette.TextMuted)
+			}))
+		})
+		btn.OnClick(submit)
 	})
 }
 
-func (a *App) workbenchGitViewControls(c *ui.Context) {
+func (a *App) workbenchGitViewControls() {
+	c := ui.Current()
 	t := c.Theme()
 	// Segmented Split / Unified toggle
-	ui.Row(c).Height(24).Padding(2).Radius(6).Background(t.SurfaceHover).Gap(1).
-		AlignItems(ui.Center).Children(func() {
-		seg := func(label, text string, active bool, fn func()) {
-			b := ui.ButtonBase(c).Label(label).Height(20).Padding(0, 8).Radius(4).Center()
-			b.Children(func() {
-				fg := t.TextMuted
-				if active {
-					fg = t.Text
-				}
-				ui.Text(c, text).FontSize(textSize(textInterface, -1.5)).TextColor(fg).SingleLine()
+	ui.Row().Style(s.Height(24), s.Padding(2), s.Radius(6), s.Background(s.Palette.SurfaceHover), s.Gap(1), s.Align(s.Center)).Children(func() {
+		seg := func(label, text string, active *ui.Memo[bool], fn func()) {
+			b := ui.ButtonBase().Style(s.Height(20), s.Padding(0, 8), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+				s.When(active, s.Background(jui.RaisedSurface(t))),
+				s.When(func() bool { return !active.Get() }, s.Hover(s.Background(s.Palette.SurfacePressed)))).
+				Label(label).Children(func() {
+				ui.Text(text).Style(s.FontSize(textSize(textInterface, -1.5)), s.SingleLine(true), s.Dynamic(func() s.Attr {
+					if active.Get() {
+						return s.TextColor(s.Palette.Text)
+					}
+					return s.TextColor(s.Palette.TextMuted)
+				}))
 			})
-			if active {
-				b.Background(jui.RaisedSurface(t))
-			} else if b.Hovered() {
-				b.Background(t.SurfacePressed)
-			}
-			if b.Clicked() && !active {
+			b.OnClick(func() {
+				if active.Get() {
+					return
+				}
 				fn()
-			}
+				a.publishUI()
+			})
 		}
-		seg("git diff unified", "统一", !a.git.diffSplit, func() { a.git.diffSplit = false })
-		seg("git diff split", "分栏", a.git.diffSplit, func() { a.git.diffSplit = true })
+		seg("git diff unified", "统一", sel(a, func() bool { return !a.git.diffSplit }), func() { a.git.diffSplit = false })
+		seg("git diff split", "分栏", sel(a, func() bool { return a.git.diffSplit }), func() { a.git.diffSplit = true })
 	})
 
 	// Word wrap toggle
-	wrapBtn := ui.ButtonBase(c).Size(24, 24).Radius(5).Center().
+	wrapActive := sel(a, func() bool { return !a.git.diffNoWrap })
+	wrapBtn := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
+		s.When(wrapActive, s.Background(s.Palette.SurfacePressed)),
+		s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("toggle diff wrap").Tooltip("切换自动换行 (⌥Z)")
-	if !a.git.diffNoWrap {
-		wrapBtn.Background(t.SurfacePressed)
-	}
 	wrapBtn.Children(func() {
-		fg := t.TextMuted
-		if !a.git.diffNoWrap {
-			fg = t.Text
-		}
-		ui.Icon(c, jui.IconWrap).FontSize(12).TextColor(fg)
+		ui.Icon(jui.IconWrap).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
+			if wrapActive.Get() {
+				return s.TextColor(s.Palette.Text)
+			}
+			return s.TextColor(s.Palette.TextMuted)
+		}))
 	})
-	if wrapBtn.Hovered() {
-		wrapBtn.Background(t.SurfaceHover)
-	}
-	if wrapBtn.Clicked() {
+	wrapBtn.OnClick(func() {
 		a.git.diffNoWrap = !a.git.diffNoWrap
-	}
+		a.publishUI()
+	})
 
 	// Find in diffs toggle
-	findBtn := ui.ButtonBase(c).Size(24, 24).Radius(5).Center().
+	findActive := sel(a, func() bool { return a.git.diffFindOpen })
+	findBtn := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
+		s.When(findActive, s.Background(s.Palette.SurfacePressed)),
+		s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("toggle diff find").Tooltip("在 diff 中查找 (⌘F)")
-	if a.git.diffFindOpen {
-		findBtn.Background(t.SurfacePressed)
-	}
 	findBtn.Children(func() {
-		fg := t.TextMuted
-		if a.git.diffFindOpen {
-			fg = t.Text
-		}
-		ui.Icon(c, jui.IconSearch).FontSize(12).TextColor(fg)
+		ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
+			if findActive.Get() {
+				return s.TextColor(s.Palette.Text)
+			}
+			return s.TextColor(s.Palette.TextMuted)
+		}))
 	})
-	if findBtn.Hovered() {
-		findBtn.Background(t.SurfaceHover)
-	}
-	if findBtn.Clicked() {
+	findBtn.OnClick(func() {
 		a.git.diffFindOpen = !a.git.diffFindOpen
-	}
+		a.publishUI()
+	})
 
 	// Viewed progress pill
-	if viewed, total := a.gitViewedCounts(); total > 1 {
-		ui.Text(c, fmt.Sprintf("%d/%d 已读", viewed, total)).
-			Font("monospace").FontSize(textSize(textCode, -1.5)).
-			TextColor(jui.InkTertiaryColor(t)).SingleLine().Shrink(0)
-	}
+	viewedCount := sel(a, func() int { v, _ := a.gitViewedCounts(); return v })
+	totalCount := sel(a, func() int { _, t := a.gitViewedCounts(); return t })
+	ui.Show(sel(a, func() bool { _, total := a.gitViewedCounts(); return total > 1 }), func() {
+		ui.Textf("%d/%d 已读", viewedCount, totalCount).
+			Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+	})
 
 	// Copy review comments as Markdown
-	if n := len(a.git.comments); n > 0 {
-		copyBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(5).Gap(4).
-			AlignItems(ui.Center).Background(t.Accent).
+	commentCount := sel(a, func() int { return len(a.git.comments) })
+	ui.Show(sel(a, func() bool { return len(a.git.comments) > 0 }), func() {
+		copyBtn := ui.ButtonBase().Style(s.Height(24), s.Padding(0, 8), s.Radius(5), s.Gap(4), s.Align(s.Center), s.Background(s.Palette.
+			Accent), s.Hover(s.Background(s.Palette.AccentHover))).
 			Label("copy git comments").Tooltip("复制全部评审评论为 Markdown").
 			Children(func() {
-				ui.Icon(c, jui.IconClipboard).FontSize(11).TextColor(t.AccentText)
-				ui.Text(c, fmt.Sprintf("复制评论 (%d)", n)).
-					FontSize(textSize(textInterface, -1.5)).FontWeight(500).TextColor(t.AccentText).SingleLine()
+				ui.Icon(jui.IconClipboard).Style(s.FontSize(11), s.TextColor(s.Palette.AccentText))
+				ui.Textf("复制评论 (%d)", commentCount).
+					Style(s.FontSize(textSize(textInterface, -1.5)), s.FontWeight(500), s.TextColor(s.Palette.AccentText), s.SingleLine(true))
 			})
-		if copyBtn.Hovered() {
-			copyBtn.Background(t.AccentHover)
-		}
-		if copyBtn.Clicked() {
+		copyBtn.OnClick(func() {
+			n := len(a.git.comments)
 			c.WriteClipboard(a.formatGitCommentsMarkdown())
 			a.notify(fmt.Sprintf("已复制 %d 条评审评论", n), false)
-		}
-	}
+		})
+	})
 }
 
 func applyGitFullSectionTexts(sections []gitDiffSection, fullTexts map[string]gitSectionFullText) {

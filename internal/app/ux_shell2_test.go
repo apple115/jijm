@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,7 +20,12 @@ func ux2HoverTip(t *testing.T, tt *ui.Tester, label, want string) {
 	if !ok {
 		t.Fatalf("no element %q: %q", label, tt.Texts())
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
 	if !tt.HasText(want) {
@@ -54,7 +60,7 @@ func TestRunActionRowShowsThreeIconsAndAMoreMenu(t *testing.T) {
 	a.hcWorker = &fakeWorkerAPI{}
 	r := Run{ID: "r1", Terminal: "t7", Name: "fix-auth", State: "live", Status: "working"}
 
-	tt := ui.NewTester(func(c *ui.Context) { a.runActionRow(c, r) }, 700, 160)
+	tt := ui.NewTester(func() { a.runActionRow(r) }, float32(700), float32(160))
 	tt.Frame()
 	for _, label := range []string{
 		"refresh worker screen", "send worker message", "interrupt worker", "more worker actions",
@@ -94,7 +100,7 @@ func TestRunActionMenuDisablesRemoveWhileAlive(t *testing.T) {
 	a := New("")
 	a.hcWorker = &fakeWorkerAPI{}
 	live := Run{ID: "r1", Terminal: "t7", Name: "fix-auth", State: "live", Status: "working"}
-	tt := ui.NewTester(func(c *ui.Context) { a.runActionRow(c, live) }, 700, 160)
+	tt := ui.NewTester(func() { a.runActionRow(live) }, float32(700), float32(160))
 	tt.Frame()
 	if err := tt.Click("more worker actions"); err != nil {
 		t.Fatal(err)
@@ -107,7 +113,7 @@ func TestRunActionMenuDisablesRemoveWhileAlive(t *testing.T) {
 	}
 
 	finished := Run{ID: "r2", Terminal: "t8", Name: "done", State: "finished"}
-	tt = ui.NewTester(func(c *ui.Context) { a.runActionRow(c, finished) }, 700, 160)
+	tt = ui.NewTester(func() { a.runActionRow(finished) }, float32(700), float32(160))
 	tt.Frame()
 	if err := tt.Click("more worker actions"); err != nil {
 		t.Fatal(err)
@@ -125,7 +131,7 @@ func TestRunActionMenuDisablesRemoveWhileAlive(t *testing.T) {
 func TestRunActionIconsExplainDisabledState(t *testing.T) {
 	a := New("") // no hc client: every control is unavailable
 	r := Run{ID: "r1", Terminal: "t7", Name: "fix-auth", State: "live", Status: "working"}
-	tt := ui.NewTester(func(c *ui.Context) { a.runActionRow(c, r) }, 700, 160)
+	tt := ui.NewTester(func() { a.runActionRow(r) }, float32(700), float32(160))
 	tt.Frame()
 	ux2HoverTip(t, tt, "send worker message", "hc 未连接")
 }
@@ -153,11 +159,11 @@ func TestRunAgePairsRelativeWithAbsoluteTime(t *testing.T) {
 		t.Fatalf("a run without a creation time has tip %q", got)
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Children(func() {
-			runAgeLabel(c, r, created.Add(90*time.Minute))
+	tt := ui.NewTester(func() {
+		ui.Row().Children(func() {
+			runAgeLabel(r, created.Add(90*time.Minute))
 		})
-	}, 300, 60)
+	}, float32(300), float32(60))
 	tt.Frame()
 	if _, ok := tt.Find("run age r1"); !ok {
 		t.Fatalf("the card shows no age: %q", tt.Texts())
@@ -181,13 +187,13 @@ func TestDialogWidthPresets(t *testing.T) {
 		{"default", dialogWidthDefault},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			open := true
+			open := ui.NewSignal(true)
 			label := tc.name + " dialog"
-			tt := ui.NewTester(func(c *ui.Context) {
-				dialogPanelWidth(c, &open, label, tc.width, 400, func(width, height float32) {
-					ui.Text(c, label+" body").FontSize(12)
+			tt := ui.NewTester(func() {
+				dialogPanelWidth(open, label, tc.width, 400, func(width, height float32) {
+					ui.Text(label + " body").Style(s.FontSize(12))
 				})
-			}, 1200, 800)
+			}, float32(1200), float32(800))
 			tt.Frame()
 			r, ok := tt.Find(label)
 			if !ok {
@@ -248,7 +254,7 @@ func TestRunActionRowOffersCloseForAnEndedWorker(t *testing.T) {
 	a.hcWorker = &fakeWorkerAPI{}
 	finished := Run{ID: "r2", Terminal: "t8", Name: "done", State: "finished"}
 
-	tt := ui.NewTester(func(c *ui.Context) { a.runActionRow(c, finished) }, 700, 160)
+	tt := ui.NewTester(func() { a.runActionRow(finished) }, float32(700), float32(160))
 	tt.Frame()
 	if _, ok := tt.Find("close worker record"); !ok {
 		t.Fatalf("an ended worker has no close control: %q", tt.Texts())
@@ -267,7 +273,7 @@ func TestRunActionRowHidesCloseWhileTheWorkerRuns(t *testing.T) {
 	a.hcWorker = &fakeWorkerAPI{}
 	live := Run{ID: "r1", Terminal: "t7", Name: "fix-auth", State: "live", Status: "working"}
 
-	tt := ui.NewTester(func(c *ui.Context) { a.runActionRow(c, live) }, 700, 160)
+	tt := ui.NewTester(func() { a.runActionRow(live) }, float32(700), float32(160))
 	tt.Frame()
 	if _, ok := tt.Find("close worker record"); ok {
 		t.Fatalf("a running worker offers close: %q", tt.Texts())

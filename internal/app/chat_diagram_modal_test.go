@@ -13,12 +13,12 @@ import (
 func TestChatDiagramViewHidesInlinePage(t *testing.T) {
 	text := mermaidFence("sequenceDiagram\n  A->>B: hi")
 	f := newDiagramFixture(t, nil, nil, 900)
-	f.tester = ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			f.app.chatMarkdownForItem(c, text, f.origin, "as:1")
+	f.tester = ui.NewTester(func() {
+		ui.Column().Children(func() {
+			f.app.chatMarkdownForItem(text, f.origin, "as:1")
 		})
-		f.app.diagramView(c)
-	}, 1200, 800)
+		f.app.diagramView()
+	}, float32(1200), float32(800))
 	f.tester.Frame()
 	f.pump(t)
 	inline := f.panes[0]
@@ -67,13 +67,13 @@ func TestChatDiagramViewKeepsOtherPages(t *testing.T) {
 	first := mermaidFence("flowchart TD\n  A-->B")
 	second := mermaidFence("flowchart TD\n  B-->C")
 	f := newDiagramFixture(t, nil, nil, 900)
-	f.tester = ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			f.app.chatMarkdownForItem(c, first, f.origin, "as:1")
-			f.app.chatMarkdownForItem(c, second, f.origin, "as:2")
+	f.tester = ui.NewTester(func() {
+		ui.Column().Children(func() {
+			f.app.chatMarkdownForItem(first, f.origin, "as:1")
+			f.app.chatMarkdownForItem(second, f.origin, "as:2")
 		})
-		f.app.diagramView(c)
-	}, 1200, 800)
+		f.app.diagramView()
+	}, float32(1200), float32(800))
 	f.tester.Frame()
 	for range []int{0, 1} {
 		f.pump(t)
@@ -102,6 +102,8 @@ func TestChatDiagramViewKeepsOtherPages(t *testing.T) {
 		f.pump(t)
 	}
 	f.tester.Frame()
+	_, _, beforeFirst, _ := panes[0].state()
+	_, _, beforeSecond, _ := panes[1].state()
 
 	if err := f.tester.Click("expand diagram"); err != nil {
 		t.Fatal(err)
@@ -114,9 +116,6 @@ func TestChatDiagramViewKeepsOtherPages(t *testing.T) {
 	f.pump(t)
 	f.tester.Frame()
 
-	_, _, beforeFirst, _ := panes[0].state()
-	_, _, beforeSecond, _ := panes[1].state()
-	f.tester.Frame()
 	_, _, afterFirst, _ := panes[0].state()
 	_, _, afterSecond, _ := panes[1].state()
 	if afterFirst != beforeFirst {

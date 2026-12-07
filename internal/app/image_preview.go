@@ -3,6 +3,7 @@ package app
 import (
 	"math"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -40,6 +41,15 @@ func (a *App) openImagePreview(src ui.ImageSource, label string) {
 		open: true, src: src, label: label, zoom: 1,
 		request: a.imagePreview.request + 1,
 	}
+	a.bindBool(&a.imagePreview.open).Set(true)
+	a.publishUI()
+}
+
+func (a *App) closeImagePreview() {
+	p := &a.imagePreview
+	p.open = false
+	a.bindBool(&p.open).Set(false)
+	a.publishUI()
 }
 
 func (p *imagePreviewState) fitted(w, h float32) (float32, float32) {
@@ -75,116 +85,131 @@ func (p *imagePreviewState) zoomAt(w, h, x, y, factor float32) {
 	p.constrain(w, h)
 }
 
-func (p *imagePreviewState) input(ev ui.InputEvent, w, h float32) bool {
-	switch ev.Kind {
-	case ui.InputScroll:
-		factor := float32(1)
-		if ev.Precise {
-			factor = float32(math.Exp(float64(min(120, max(-120, -ev.DY))) * 0.01))
-		} else if ev.DY < 0 {
-			factor = 1.25
-		} else if ev.DY > 0 {
-			factor = 0.8
-		}
-		p.zoomAt(w, h, ev.X, ev.Y, factor)
-		return true
-	case ui.InputZoom:
-		p.zoomAt(w, h, ev.X, ev.Y, ev.Scale)
-		return true
-	case ui.InputPointerDown:
-		if ev.Button != 0 {
-			return false
-		}
-		p.drag, p.lastX, p.lastY = true, ev.X, ev.Y
-		p.downX, p.downY, p.moved = ev.X, ev.Y, false
-		return true
-	case ui.InputPointerMove:
-		if !p.drag {
-			return false
-		}
-		if !p.moved && (max(ev.X-p.downX, p.downX-ev.X) > imagePreviewClickSlop ||
-			max(ev.Y-p.downY, p.downY-ev.Y) > imagePreviewClickSlop) {
-			p.moved = true
-		}
-		p.x += ev.X - p.lastX
-		p.y += ev.Y - p.lastY
-		p.lastX, p.lastY = ev.X, ev.Y
-		p.constrain(w, h)
-		return true
-	case ui.InputPointerUp:
-		if !p.drag {
-			return false
-		}
-		p.drag = false
-		// A press that never moved is a click. On the picture it still only
-		// takes focus; the letterboxed blank beside a fitted picture closes,
-		// like the margin and the X.
-		if !p.moved && !p.onImage(w, h, ev.X, ev.Y) {
-			p.dismiss = true
-		}
-		return true
-	}
-	return false
-}
-
 // DialogBase owns Escape and focus restoration. The image viewport captures
 // drags, including releases outside it; a click on the canvas beside a fitted
 // picture closes, as do the margin and the X.
-func (a *App) imagePreviewView(c *ui.Context) {
-	p := &a.imagePreview
-	if !p.open {
-		p.src, p.label, p.loading, p.drag = nil, "", false, false
-		return
-	}
+func (a *App) imagePreviewView() {
+	c := ui.Current()
 	t := c.Theme()
-	w, h := c.Size()
-	margin := min(t.Space(6), min(w, h)/4)
-	vw, vh := max(1, w-2*margin), max(1, h-2*margin)
-	ui.DialogBase(c, &p.open, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.6))
-		panel.Fill().Padding(margin).OnClick(func() { p.open = false })
-		if p.loading {
-			ui.Box(c).Fill().Center().Children(func() { a.spinner(c, "image link loading", t.TextMuted) })
-		} else if p.src != nil {
+	p := &a.imagePreview
+	open := a.bindBool(&p.open)
+	loading := sel(a, func() bool { return a.imagePreview.loading })
+	hasSrc := sel(a, func() bool { return a.imagePreview.src != nil })
+	zoomed := sel(a, func() bool { return a.imagePreview.zoom > 1 })
+	dragging := sel(a, func() bool { return a.imagePreview.drag })
+	ui.Watch(open.Get, func(isOpen, wasOpen bool) {
+		if isOpen || !wasOpen {
+			return
+		}
+		p.src, p.label, p.loading = nil, "", false
+		p.drag, p.dismiss, p.moved = false, false, false
+	})
+	size := c.Size()
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		back.Style(s.Background(s.RGBA(0, 0, 0, 0.6)))
+		ui.Dynamic(func() {
+			sz := size.Get()
+			margin := min(t.Space(6), min(sz.Width, sz.Height)/4)
+			vw, vh := max(1, sz.Width-2*margin), max(1, sz.Height-2*margin)
+			panel.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(margin)).OnClick(func() { a.closeImagePreview() })
+			if loading.Get() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { a.spinner("image link loading", s.Palette.TextMuted) })
+				return
+			}
+			if !hasSrc.Get() {
+				return
+			}
 			p.constrain(vw, vh)
-			viewport := ui.Box(c).Fill().Clip().Focusable().Label(p.label)
-			viewport.HandleInput(func(ev ui.InputEvent) bool { return p.input(ev, vw, vh) })
-			if p.dismiss {
-				p.dismiss, p.open = false, false
-			}
-			if p.zoom > 1 {
-				if p.drag {
-					viewport.Cursor(ui.CursorGrabbing)
-				} else {
-					viewport.Cursor(ui.CursorGrab)
+			var viewport ui.Element
+			viewport = ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip), s.Cursor(func() s.CursorShape {
+				if !zoomed.Get() {
+					return 0
 				}
-			}
+				if dragging.Get() {
+					return s.CursorGrabbing
+				}
+				return s.CursorGrab
+			})).Focusable().Label(p.label)
+			viewport.OnPointer(func(ev ui.PointerEvent) {
+				switch ev.Kind {
+				case ui.PointerPress:
+					if ev.Button != 0 {
+						return
+					}
+					p.drag, p.lastX, p.lastY = true, ev.X, ev.Y
+					p.downX, p.downY, p.moved = ev.X, ev.Y, false
+				case ui.PointerMove:
+					if !p.drag {
+						return
+					}
+					if !p.moved && (max(ev.X-p.downX, p.downX-ev.X) > imagePreviewClickSlop ||
+						max(ev.Y-p.downY, p.downY-ev.Y) > imagePreviewClickSlop) {
+						p.moved = true
+					}
+					p.x += ev.X - p.lastX
+					p.y += ev.Y - p.lastY
+					p.lastX, p.lastY = ev.X, ev.Y
+					p.constrain(vw, vh)
+				case ui.PointerRelease:
+					if !p.drag {
+						return
+					}
+					p.drag = false
+					// A press that never moved is a click. On the picture it still only
+					// takes focus; the letterboxed blank beside a fitted picture closes,
+					// like the margin and the X.
+					if !p.moved && !p.onImage(vw, vh, ev.X, ev.Y) {
+						a.closeImagePreview()
+						return
+					}
+				case ui.PointerCancel:
+					p.drag = false
+				}
+				viewport.Repaint()
+			})
+			viewport.OnScroll(func(ev ui.ScrollEvent) bool {
+				factor := float32(1)
+				if ev.Precise {
+					factor = float32(math.Exp(float64(min(120, max(-120, -ev.DY))) * 0.01))
+				} else if ev.DY < 0 {
+					factor = 1.25
+				} else if ev.DY > 0 {
+					factor = 0.8
+				}
+				p.zoomAt(vw, vh, ev.X, ev.Y, factor)
+				viewport.Repaint()
+				return true
+			})
+			viewport.OnPinch(func(pinch ui.Pinch) {
+				p.zoomAt(vw, vh, pinch.X, pinch.Y, pinch.Scale)
+				viewport.Repaint()
+			})
 			viewport.Draw(func(painter *ui.Painter, r ui.Rect) {
+				if p.src == nil {
+					return
+				}
 				fw, fh := p.fitted(r.W, r.H)
 				iw, ih := fw*p.zoom, fh*p.zoom
 				picture := ui.Rect{X: r.X + (r.W-iw)/2 + p.x, Y: r.Y + (r.H-ih)/2 + p.y, W: iw, H: ih}
 				painter.Clip(r, 0, func() { painter.Image(p.src, picture, ui.Contain) })
 			})
-		}
-		ui.Box(c).Absolute().Top(8).Right(8).Children(func() {
-			jui.IconButton(c, jui.IconEsc, "close image preview", "关闭图片 (Esc)", false, func() { p.open = false })
+		})
+		ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Right(8)).Children(func() {
+			jui.IconButton(jui.IconEsc, "close image preview", "关闭图片 (Esc)", false, a.closeImagePreview)
 		})
 	})
 }
 
 // previewableImage draws one chat picture so a click opens its preview.
 // A nil source (a replayed placeholder) stays inert.
-func (a *App) previewableImage(c *ui.Context, src ui.ImageSource, label string, draw func()) ui.Element {
+func (a *App) previewableImage(src ui.ImageSource, label string, draw func()) ui.Element {
 	if src == nil {
 		draw()
 		return ui.Element{}
 	}
-	t := c.Theme()
-	box := ui.Box(c).Padding(2).Radius(6).AlignSelf(ui.Start)
+
+	box := ui.Box().Style(s.Padding(2), s.Radius(6), s.AlignSelf(s.Start), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	box.Children(draw)
-	if box.Hovered() {
-		box.Background(t.SurfaceHover)
-	}
 	box.OnClick(func() { a.openImagePreview(src, label) })
 	return box
 }

@@ -248,7 +248,7 @@ func TestLimnTokenCacheReusesByContentAndLanguage(t *testing.T) {
 func TestLimnEditorLanguageEnablesHighlighter(t *testing.T) {
 	for _, path := range []string{"main.go", "App.swift", "go.mod", ".gitignore", "Makefile"} {
 		l := limnEditorLanguage(path)
-		if l == nil || l.Highlighter == nil {
+		if l == nil || l.Tokenizer == nil {
 			t.Errorf("limnEditorLanguage(%q) has no limn highlighter", path)
 		}
 	}
@@ -271,7 +271,7 @@ func TestSectionForPatchUsesLimnLanguage(t *testing.T) {
 	}
 	for name, b := range map[string]*editor.Buffer{"old": sec.state.Old, "new": sec.state.New} {
 		l := b.Language()
-		if l == nil || l.Highlighter == nil {
+		if l == nil || l.Tokenizer == nil {
 			t.Errorf("%s buffer has no limn language", name)
 		}
 	}

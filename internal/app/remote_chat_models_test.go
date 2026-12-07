@@ -23,7 +23,7 @@ func TestRemoteChatModelPaletteOpenWarmsHostModels(t *testing.T) {
 		t.Fatalf("fresh remote chat = modelsLoaded %v, local orchestrator %v", loaded, orchLocal)
 	}
 
-	tt := ui.NewTester(f.app.View, 1100, 720)
+	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
 	tt.Frame()
 	if err := tt.Click("chat model"); err != nil {
 		t.Fatalf("opening the model palette: %v", err)
@@ -66,7 +66,7 @@ func TestRemoteChatModelPaletteShowsFailureAndRetries(t *testing.T) {
 		Error: "sidecar 启动失败", Revision: 2,
 	})
 
-	tt := ui.NewTester(f.app.View, 1100, 720)
+	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
 	tt.Frame()
 	if err := tt.Click("chat model"); err != nil {
 		t.Fatalf("opening the model palette: %v", err)

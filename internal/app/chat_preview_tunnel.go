@@ -134,7 +134,8 @@ func (a *App) chatPreviewMenu(m *ui.Menu, dest, chatID string) bool {
 	if !ok {
 		return false
 	}
-	chosen := m.Item(label).Chosen()
+	chosen := false
+	m.Item(label).OnClick(func() { chosen = true })
 	m.Separator()
 	return chosen
 }

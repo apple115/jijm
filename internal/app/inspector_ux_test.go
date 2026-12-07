@@ -3,6 +3,7 @@ package app
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
@@ -31,12 +32,10 @@ type terminalInputScreen struct {
 	keys int
 }
 
-func (s *terminalInputScreen) View(c *ui.Context) ui.Element {
-	return ui.Box(c).Fill().Focusable().Label("terminal exited screen").
-		HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputKeyDown {
-				s.keys++
-			}
+func (s *terminalInputScreen) View() ui.Element {
+	return ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Focusable().Label("terminal exited screen").
+		OnKey(func(ev ui.KeyEvent) bool {
+			s.keys++
 			return true
 		})
 }

@@ -18,8 +18,8 @@ func testText() TextSizes {
 func renderPage(t *testing.T, m Model) (*ui.Tester, *[]Command) {
 	t.Helper()
 	got := &[]Command{}
-	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, m, func(cmd Command) {
+	tt := ui.NewTester(func() {
+		Render(m, func(cmd Command) {
 			*got = append(*got, cmd)
 		})
 	}, 1000, 900)

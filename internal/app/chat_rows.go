@@ -7,6 +7,8 @@ package app
 type chatRow struct {
 	item  ChatItem
 	tools []ChatItem
+	// shown is the paced text the row shows while its block streams.
+	shown string
 	// status is a folded group's header state, gathered while the row is
 	// built. The header reads it rather than walking the group again.
 	status toolRunStatus

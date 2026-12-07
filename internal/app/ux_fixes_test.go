@@ -90,7 +90,7 @@ func TestProjectModalClearsSidebarFilter(t *testing.T) {
 	if a.sidebarFilter != "" {
 		t.Fatalf("the project dialog kept the sidebar filter %q", a.sidebarFilter)
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if !tt.HasText("project row jijm") || !tt.HasText("project row docs") {
 		t.Fatalf("the dialog hid projects behind an invisible filter: %q", tt.Texts())
@@ -105,7 +105,7 @@ func TestProjectModalEmptyStatesHaveText(t *testing.T) {
 	a.projectsLoaded = true
 	openProjectSettingsForTest(a)
 	a.sidebarFilter = "nothing-matches"
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if !tt.HasText("没有匹配的项目") {
 		t.Fatalf("filtered empty state has no text: %q", tt.Texts())
@@ -124,7 +124,7 @@ func TestProjectModalEmptyStatesHaveText(t *testing.T) {
 	b := New("")
 	b.projectsLoaded = true
 	openProjectSettingsForTest(b)
-	tb := ui.NewTester(b.View, 1100, 720)
+	tb := ui.NewTester(b.View, float32(1100), float32(720))
 	tb.Frame()
 	if !tb.HasText("还没有项目") {
 		t.Fatalf("empty project list has no text: %q", tb.Texts())
@@ -139,7 +139,7 @@ func TestProjectModalEmptyStatesHaveText(t *testing.T) {
 // is empty.
 func TestEmptyChatShowsGuidanceAndComposerPlaceholder(t *testing.T) {
 	a := New("")
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
 	if !tt.HasText("Type a message to start, or / for commands") {
@@ -148,7 +148,7 @@ func TestEmptyChatShowsGuidanceAndComposerPlaceholder(t *testing.T) {
 	if _, ok := tt.Find("empty chat"); !ok {
 		t.Fatalf("the empty conversation icon is gone: %q", tt.Texts())
 	}
-	field, ok := tt.Access("message")
+	field, ok := tt.AccessNamed("message")
 	if !ok {
 		t.Fatal("composer field missing")
 	}

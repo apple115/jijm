@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/transcript"
@@ -37,7 +38,7 @@ func sidebarUXFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState) {
 	// The artboard's sidebar width: the three-segment switcher only exists
 	// above 236 DIP.
 	a.sidebarWidth = 280
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	return a, tt, alpha, beta
 }
 
@@ -55,7 +56,7 @@ func sidebarPixel(tt *ui.Tester, r ui.Rect) color.RGBA {
 
 // sidebarSameColor compares a rendered pixel with a theme color, whose
 // backing image is straight sRGB like ui.Color's fields.
-func sidebarSameColor(px color.RGBA, c ui.Color) bool {
+func sidebarSameColor(px color.RGBA, c s.Color) bool {
 	return px.R == c.R && px.G == c.G && px.B == c.B && px.A == c.A
 }
 

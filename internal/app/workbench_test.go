@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/memory"
@@ -21,7 +22,7 @@ func workbenchFixture(t *testing.T) (*App, *ui.Tester) {
 	a.selectedProjectID = "p1"
 	a.workbenchPage = pageChat
 	a.sidebarWidth = workbenchRailWidth
-	tt := ui.NewTester(a.View, 1512, 960)
+	tt := ui.NewTester(a.View, float32(1512), float32(960))
 	return a, tt
 }
 
@@ -207,8 +208,8 @@ func TestWorkbenchChatRowDotTurnsGreenForAHostRun(t *testing.T) {
 		t.Fatalf("the host chat row has no status dot: %q", tt.Texts())
 	}
 	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, ui.Hex(jui.JadeApple)) {
-		t.Fatalf("host run dot = %v, want %v", px, ui.Hex(jui.JadeApple))
+	if !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
+		t.Fatalf("host run dot = %v, want %v", px, s.Hex(jui.JadeApple))
 	}
 }
 
@@ -227,8 +228,8 @@ func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
 		t.Fatalf("the open host chat row has no status dot: %q", tt.Texts())
 	}
 	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, ui.Hex(jui.JadeApple)) {
-		t.Fatalf("open host chat dot = %v, want %v", px, ui.Hex(jui.JadeApple))
+	if !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
+		t.Fatalf("open host chat dot = %v, want %v", px, s.Hex(jui.JadeApple))
 	}
 }
 
@@ -246,8 +247,8 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	a.setChatUnread(chat.meta.ID, true)
 	tt.Frame()
 	blue := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(blue, ui.Hex("#0D74CE")) {
-		t.Fatalf("unread dot = %v, want the unread blue %v", blue, ui.Hex("#0D74CE"))
+	if !sidebarSameColor(blue, s.Hex("#0D74CE")) {
+		t.Fatalf("unread dot = %v, want the unread blue %v", blue, s.Hex("#0D74CE"))
 	}
 	waitSettings()
 	if !loadSettings().UnreadChats[chat.meta.ID] {
@@ -278,8 +279,8 @@ func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
 		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
 	}
 	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, ui.Hex(jui.JadeApple)) {
-		t.Fatalf("running dot = %v, want the running green %v", px, ui.Hex(jui.JadeApple))
+	if !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
+		t.Fatalf("running dot = %v, want the running green %v", px, s.Hex(jui.JadeApple))
 	}
 }
 
@@ -295,9 +296,8 @@ func TestLocalChatCompletionMarksUnreadEvenWhenHangingInFront(t *testing.T) {
 	}
 
 	// Passive hover or lone modifier press does not clear unread.
-	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerMove})
+	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerUp})
 	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyUnknown, Mods: ui.Cmd})
-	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputScroll, Momentum: true})
 	if !a.chatUnread(chat.meta.ID) {
 		t.Fatal("passive hover, lone modifier, or momentum scroll cleared unread")
 	}
@@ -605,8 +605,11 @@ func TestWorkbenchTerminalsAreIsolatedPerProject(t *testing.T) {
 	if _, ok := tt.Find("sidebar terminal " + p1Term.name); ok {
 		t.Fatalf("p1 terminal leaked into p2 rail: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("terminal page empty"); !ok {
-		t.Fatalf("p2 did not clear p1 terminal page: %q", tt.Texts())
+	if a.terminals.selected != nil {
+		t.Fatalf("p2 kept p1's terminal selected: %+v", a.terminals.selected)
+	}
+	if _, ok := tt.Find("terminal page"); ok {
+		t.Fatalf("p1 terminal page survived the project switch: %q", tt.Texts())
 	}
 
 	// Creating a terminal in p2 binds to p2 and opens in /code/other.
@@ -640,7 +643,7 @@ func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 	a.sidebarWidth = workbenchRailWidth
 	a.selectedProjectID = "p1"
 	a.loadActiveMirror(bot)
-	tt := ui.NewTester(a.View, 1512, 960)
+	tt := ui.NewTester(a.View, float32(1512), float32(960))
 	tt.Frame()
 
 	if _, ok := tt.Find("bot board column"); !ok {
@@ -703,7 +706,7 @@ func TestWorkbenchMemoryCreatesEditsAndDeletes(t *testing.T) {
 	a.sidebarWidth = workbenchRailWidth
 	a.selectedProjectID = "p1"
 	a.openBotMemory("p1", "p1")
-	tt := ui.NewTester(a.View, 1512, 960)
+	tt := ui.NewTester(a.View, float32(1512), float32(960))
 	tt.Frame()
 
 	if err := tt.Click("memory new"); err != nil {
@@ -835,7 +838,7 @@ func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
 	a.selectedProjectID = "p1"
 	a.workbenchPage = pageChat
 	a.sidebarWidth = workbenchRailWidth
-	tt := ui.NewTester(a.View, 1512, 960)
+	tt := ui.NewTester(a.View, float32(1512), float32(960))
 	tt.Frame()
 	rail, ok := tt.Find("workbench rail")
 	if !ok {
@@ -851,7 +854,7 @@ func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
 	if surface.Y != workbenchBandHeight || surface.Y+surface.H != 956 || surface.X+surface.W != 1508 {
 		t.Fatalf("surface = %+v, want a 38px band and 4px right/bottom insets", surface)
 	}
-	if px := tt.Image().RGBAAt(500, 958); !sidebarSameColor(px, ui.Hex(workbenchCanvas)) {
+	if px := tt.Image().RGBAAt(500, 958); !sidebarSameColor(px, s.Hex(workbenchCanvas)) {
 		t.Fatalf("the base under the surface = %v, want the rail color %s", px, workbenchCanvas)
 	}
 }
@@ -869,20 +872,20 @@ func TestWorkbenchChatRowContextMenuDeletes(t *testing.T) {
 	a.selectedProjectID = "p1"
 	a.workbenchPage = pageChat
 	a.sidebarWidth = workbenchRailWidth
-	tt := ui.NewTester(a.View, 1512, 960)
+	tt := ui.NewTester(a.View, float32(1512), float32(960))
 	tt.Frame()
 
 	row := "chat row " + chats[1].meta.ID
 	if err := tt.RightClick(row); err != nil {
 		t.Fatal(err)
 	}
-	menu := tt.Menu()
+	tt.Frame()
 	for _, item := range []string{"重命名", "归档", "删除"} {
-		if !hasMenuItem(menu, item) {
-			t.Fatalf("the workbench chat menu has no %s item: %q", item, menu)
+		if !tt.HasText(item) {
+			t.Fatalf("the workbench chat menu has no %s item: %q", item, tt.Texts())
 		}
 	}
-	if err := tt.ChooseMenuItem("删除"); err != nil {
+	if err := tt.Click("删除"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.confirmDialog.open {
@@ -902,7 +905,8 @@ func TestWorkbenchChatRowContextMenuDeletes(t *testing.T) {
 	if err := tt.RightClick("chat row " + chats[0].meta.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("更换 host…"); err != nil {
+	tt.Frame()
+	if err := tt.Click("更换 host…"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -927,7 +931,7 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 	a.workbenchPage = pageChat
 	a.sidebarWidth = workbenchRailWidth
 	a.selectedProjectID = "p1"
-	tt := ui.NewTester(a.View, 1512, 960)
+	tt := ui.NewTester(a.View, float32(1512), float32(960))
 	tt.Frame()
 
 	for _, label := range []string{

@@ -162,7 +162,7 @@ func TestModelCustomFieldCommitsOnlyOnSubmit(t *testing.T) {
 	// Start from an empty draft so the typed value is exactly what shows.
 	a.settingsForm.modelCustom = ""
 
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	if err := tt.Click("model id"); err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestModelCustomFieldCommitsOnBlur(t *testing.T) {
 	a.openSettings()
 	a.settingsForm.modelCustom = ""
 
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	if err := tt.Click("model id"); err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestModelCustomFieldExplicitSaveAppliesTheDraft(t *testing.T) {
 	a.settingsForm.modelCustom = "saved-model"
 	a.settingsOpen = true
 
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	if err := tt.Click("apply model"); err != nil {
 		t.Fatal(err)
@@ -323,11 +323,12 @@ func TestApplyThemeInstallsTheSavedLook(t *testing.T) {
 		a := New("")
 		a.cfg.Theme = tc.theme
 		var dark bool
-		tt := ui.NewTester(func(c *ui.Context) {
-			a.applyTheme(c)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			a.applyTheme()
 			dark = c.Theme().Dark
-			ui.Column(c)
-		}, 200, 100)
+			ui.Column()
+		}, float32(200), float32(100))
 		tt.Frame()
 		if dark != tc.dark {
 			t.Errorf("theme %q rendered dark=%v", tc.theme, dark)
@@ -510,7 +511,7 @@ func TestHCPathFieldIsReadOnlyAndRenders(t *testing.T) {
 	a.cfg.HCPath = "/usr/local/bin/hc"
 	a.openSettings()
 
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 
 	for _, want := range []string{"Settings", "model", "theme", "settings nav paths"} {
@@ -560,7 +561,7 @@ func TestSettingsViewRendersTheFilePicker(t *testing.T) {
 	// this test can render them without a window.
 	a.loadHCFilePicker()
 
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	for _, want := range []string{"hc file picker", "hc entry hc", "hc entry elsewhere"} {
 		if _, ok := tt.Find(want); !ok {
@@ -595,7 +596,7 @@ func TestClaudePathSavesAndRendersReadOnly(t *testing.T) {
 	}
 
 	a.openSettings()
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	settingsGoTo(t, tt, "paths")
 	if _, ok := tt.Find("claude path"); !ok {
@@ -764,7 +765,7 @@ func TestInvalidCustomModelIdShowsAnInlineError(t *testing.T) {
 		t.Fatal("an id with a space was accepted")
 	}
 
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	if !tt.HasText("模型 id 不能包含空格") {
 		t.Fatalf("inline error missing: %q", tt.Texts())
 	}
@@ -857,7 +858,7 @@ func TestFilePickerVirtualizesALargeDirectory(t *testing.T) {
 		entries: fakeEntries(10000),
 	}
 
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	p := &a.settingsForm.picker
 	if p.builtRows == 0 {
 		t.Fatal("the list built no rows")

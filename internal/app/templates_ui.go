@@ -1,74 +1,103 @@
 package app
 
 import (
+	"fmt"
+
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
 )
 
+func templateCheckDigest(st *templateCheckState) string {
+	if st == nil {
+		return ""
+	}
+	out := fmt.Sprintf("%t|%t|%t|%s|%s|%s", st.loading, st.installing, st.checked, st.selected, st.homeErr, st.installErr)
+	for _, status := range st.precheck.Statuses {
+		errText := ""
+		if status.Err != nil {
+			errText = status.Err.Error()
+		}
+		out += fmt.Sprintf("|%s:%s:%t:%s:%d", status.Kind, status.Path, status.Missing, errText, len(status.Content))
+	}
+	return out
+}
+
 // templatesView separates the machine's template choices from the selected result.
-func (a *App) templatesView(c *ui.Context) {
-	key := a.templateModalOn
-	dialogPanel(c, &a.templateModalOpen, "templates dialog", 450, func(width, height float32) {
-		t := c.Theme()
-		dialogHeader(c, jui.IconTemplate, "模板", a.machineSummary(templateOn(key)), "close",
-			func() { a.templateModalOpen = false })
-		state := a.templateState(key)
-		if len(state.precheck.Statuses) == 0 {
-			ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-				switch {
-				case state.loading:
-					a.spinner(c, "templates:"+key, t.TextMuted)
-				case state.homeErr != "":
-					ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-						ui.Text(c, state.homeErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).FillWidth().Selectable()
-					})
-				case a.hc == nil:
-					// Without hc the precheck never runs, so the body would be
-					// blank with no clue why.
-					ui.Column(c).Grow(1).Center().Children(func() {
-						ui.Text(c, "hc 未连接，无法读取模板").FontSize(textSize(textInterface, 0)).
-							TextColor(t.TextMuted).Label("templates need hc")
-					})
-				default:
-					ui.Column(c).Grow(1).Center().Children(func() {
-						ui.Text(c, "没有可安装的模板").FontSize(textSize(textInterface, 0)).
-							TextColor(t.TextMuted).Label("no templates")
-					})
-				}
-			})
-		} else {
-			selected := selectedTemplateStatus(state)
-			if width < 560 || height < 300 {
-				ui.Column(c).Grow(1).MinHeight(0).Gap(12).Children(func() {
-					ui.Scroll(c).Height(132).Shrink(0).FillWidth().Children(func() { a.templateChoices(c, state) })
-					jui.DialogRule(c)
-					ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() { a.templateDetails(c, selected, state) })
+func (a *App) templatesView() {
+	stateKey := sel(a, func() string {
+		return a.templateModalOn + "|" + templateCheckDigest(a.templates[a.templateModalOn]) +
+			fmt.Sprintf("|%t|%s", a.hc != nil, a.machineSummary(templateOn(a.templateModalOn)))
+	})
+	dialogPanel(a.bindBool(&a.templateModalOpen), "templates dialog", 450, func(width, height float32) {
+		ui.DynamicOn(stateKey.Get, func(string) {
+			key := a.templateModalOn
+			dialogHeader(jui.IconTemplate, "模板", a.machineSummary(templateOn(key)), "close",
+				func() { a.templateModalOpen = false })
+			state := a.templateState(key)
+			if len(state.precheck.Statuses) == 0 {
+				ui.Column().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+					switch {
+					case state.loading:
+						a.spinner("templates:"+key, s.Palette.TextMuted)
+					case state.homeErr != "":
+						ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+							ui.Text(state.homeErr).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Selectable()
+						})
+					case a.hc == nil:
+						// Without hc the precheck never runs, so the body would be
+						// blank with no clue why.
+						ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							ui.Text("hc 未连接，无法读取模板").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
+								TextMuted)).Label("templates need hc")
+						})
+					default:
+						ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							ui.Text("没有可安装的模板").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
+								TextMuted)).Label("no templates")
+						})
+					}
 				})
 			} else {
-				ui.Row(c).Grow(1).MinHeight(0).Gap(20).Children(func() {
-					ui.Scroll(c).Width(210).Shrink(0).FillHeight().Padding(0, 14, 0, 0).
-						BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() { a.templateChoices(c, state) })
-					ui.Scroll(c).Grow(1).MinWidth(0).FillHeight().Children(func() { a.templateDetails(c, selected, state) })
-				})
+				selected := selectedTemplateStatus(state)
+				if width < 560 || height < 300 {
+					ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(12)).Children(func() {
+						ui.ScrollView().Style(s.Height(132), s.NoShrink(true), s.Width(s.Fill)).Children(func() { a.templateChoices(state) })
+						jui.DialogRule()
+						ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() { a.templateDetails(selected, state) })
+					})
+				} else {
+					ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(20)).Children(func() {
+						ui.ScrollView().Style(s.Width(210), s.NoShrink(true), s.Height(s.Fill), s.Padding(0, 14, 0, 0), s.BorderColor(s.Palette.
+							Border), s.BorderWidth(0, 0.5, 0, 0)).Children(func() { a.templateChoices(state) })
+						ui.ScrollView().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() { a.templateDetails(selected, state) })
+					})
+				}
 			}
-		}
-		jui.DialogRule(c)
-		summary := summarizePrecheck(state.precheck, state.homeErr)
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if state.loading || state.installing {
-				a.spinner(c, "template-operation:"+key, t.TextMuted)
-			} else if tip := templateIssueTip(summary); tip != "" {
-				ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.TextMuted).Tooltip(tip).Label("template issues")
-			}
-			ui.Spacer(c)
-			jui.IconButton(c, jui.IconRefresh, "refresh templates", "重新预检", state.loading || state.installing,
-				func() {
-					state.installErr = ""
-					a.precheckTemplates(key)
-				})
-			jui.IconButton(c, jui.IconDownload, "install templates", installTip(summary, state.loading, state.installing),
-				!installEnabled(summary, state.loading, state.installing), func() { a.installTemplates(key) })
+			jui.DialogRule()
+			summary := summarizePrecheck(state.precheck, state.homeErr)
+			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				if state.loading || state.installing {
+					a.spinner("template-operation:"+key, s.Palette.TextMuted)
+				} else if tip := templateIssueTip(summary); tip != "" {
+					ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted)).Tooltip(tip).Label("template issues")
+				}
+				ui.Spacer()
+				jui.IconButton(jui.IconRefresh, "refresh templates", "重新预检", state.loading || state.installing,
+					func() {
+						if state := a.templateState(a.templateModalOn); state != nil {
+							state.installErr = ""
+						}
+						a.precheckTemplates(a.templateModalOn)
+						a.publishUI()
+					})
+				jui.IconButton(jui.IconDownload, "install templates", installTip(summary, state.loading, state.installing),
+					!installEnabled(summary, state.loading, state.installing), func() {
+						a.installTemplates(a.templateModalOn)
+						a.publishUI()
+					})
+			})
 		})
 	})
 }
@@ -104,50 +133,50 @@ func templateKindDescription(kind TemplateKind) string {
 	return ""
 }
 
-func (a *App) templateChoices(c *ui.Context, state *templateCheckState) {
-	ui.Column(c).FillWidth().Gap(3).Label("template choices").Children(func() {
-		for _, status := range state.precheck.Statuses {
-			glyph, color, tip := templateStatusAppearance(c.Theme(), status, state.homeErr)
-			b := ui.ButtonBase(c.Key(string(status.Kind))).FillWidth().Justify(ui.Start).Gap(8).Padding(10, 8).
-				Radius(6).Label("select template " + string(status.Kind)).Tooltip(tip).Children(func() {
-				ui.Icon(c, glyph).FontSize(12).TextColor(color)
-				ui.Column(c).Gap(1).MinWidth(0).Grow(1).Children(func() {
-					ui.Text(c, "jijm-"+string(status.Kind)).FontSize(textSize(textInterface, 0)).SingleLine()
-					ui.Text(c, templateKindDescription(status.Kind)).FontSize(textSize(textInterface, 0)).
-						TextColor(c.Theme().TextMuted).SingleLine()
+func (a *App) templateChoices(state *templateCheckState) {
+	t := ui.Current().Theme()
+	ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Label("template choices").Children(func() {
+		ui.For(state.precheck.Statuses, func(status TemplateStatus) TemplateKind { return status.Kind }, func(status TemplateStatus) {
+			glyph, color, tip := templateStatusAppearance(t, status, state.homeErr)
+			b := ui.ButtonBase().Key(string(status.Kind)).Style(s.Width(s.Fill), s.Justify(s.Start), s.Gap(8), s.Padding(10, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("select template " + string(status.Kind)).Tooltip(tip).Children(func() {
+				ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color))
+				ui.Column().Style(s.Gap(1), s.MinWidth(0), s.Grow(1)).Children(func() {
+					ui.Text("jijm-"+string(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true))
+					ui.Text(templateKindDescription(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true))
 				})
 			})
-			if state.selected == status.Kind || b.Hovered() {
-				b.Background(c.Theme().SurfaceHover)
+			if state.selected == status.Kind {
+				b.Style(s.Background(s.Palette.SurfaceHover))
 			}
-			if b.Clicked() {
+			b.OnClick(func() {
 				state.selected = status.Kind
-			}
-		}
+				a.publishUI()
+			})
+		})
 	})
 }
 
-func (a *App) templateDetails(c *ui.Context, status TemplateStatus, state *templateCheckState) {
-	t := c.Theme()
+func (a *App) templateDetails(status TemplateStatus, state *templateCheckState) {
+	t := ui.Current().Theme()
 	glyph, color, tip := templateStatusAppearance(t, status, state.homeErr)
 	summary := summarizePrecheck(state.precheck, state.homeErr)
-	ui.Column(c).FillWidth().Gap(16).Label("template details").Children(func() {
-		ui.Column(c).Gap(2).FillWidth().Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, glyph).FontSize(12).TextColor(color).Tooltip(tip).Label("template status")
-				ui.Text(c, "jijm-"+string(status.Kind)).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("template details").Children(func() {
+		ui.Column().Style(s.Gap(2), s.Width(s.Fill)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color)).Tooltip(tip).Label("template status")
+				ui.Text("jijm-"+string(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 			})
-			ui.Text(c, templateKindDescription(status.Kind)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+			ui.Text(templateKindDescription(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		})
 		if state.installErr != "" {
-			ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
-				ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
-				ui.Text(c, state.installErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).FillWidth().Selectable()
+			ui.Row().Style(s.Gap(8), s.Align(s.Start)).Children(func() {
+				ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+				ui.Text(state.installErr).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Selectable()
 			})
 		}
 		if status.Path != "" {
-			ui.Text(c, status.Path).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.TextMuted).
-				FillWidth().Tooltip(status.Path).Selectable()
+			ui.Text(status.Path).Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill)).Tooltip(status.Path).Selectable()
 		}
 		errText := state.homeErr
 		if errText == "" && status.Err != nil {
@@ -155,24 +184,27 @@ func (a *App) templateDetails(c *ui.Context, status TemplateStatus, state *templ
 		}
 		switch {
 		case errText != "":
-			ui.Text(c, errText).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).FillWidth().Selectable()
+			ui.Text(errText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Selectable()
 		case status.Missing:
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "未安装").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
-				actionButton(c, actionPrimary, "安装缺失模板", "install missing templates",
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Text("未安装").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				actionButton(actionPrimary, "安装缺失模板", "install missing templates",
 					installTip(summary, state.loading, state.installing),
 					!installEnabled(summary, state.loading, state.installing),
-					func() { a.installTemplates(a.templateModalOn) })
+					func() {
+						a.installTemplates(a.templateModalOn)
+						a.publishUI()
+					})
 			})
 		case status.Content == "":
-			ui.Text(c, "模板文件为空").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
+			ui.Text("模板文件为空").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
 		default:
-			ui.Text(c, status.Content).FontSize(textSize(textCode, 0)).Font("monospace").FillWidth().Selectable()
+			ui.Text(status.Content).Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.Width(s.Fill)).Selectable()
 		}
 	})
 }
 
-func templateStatusAppearance(t *ui.Theme, status TemplateStatus, homeErr string) (*ui.SVG, ui.Color, string) {
+func templateStatusAppearance(t *ui.Theme, status TemplateStatus, homeErr string) (*ui.SVG, s.Color, string) {
 	ic, color, tip := jui.IconCheck, t.TextMuted, status.Path
 	switch kindState(status, homeErr) {
 	case templateMissing:

@@ -35,7 +35,7 @@ func TestRealChatInUI(t *testing.T) {
 	a := New("")
 	a.cwd = t.TempDir()
 	a.orch = session
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
 	a.send("Reply with exactly: pong")

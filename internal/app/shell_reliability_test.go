@@ -77,7 +77,7 @@ func TestShellRetryKeepsCreatedSessionAndTarget(t *testing.T) {
 			// the local cwd moved. Retry must reattach the created terminal,
 			// not start another Run.
 			a.cwd = "/local/other"
-			tt := ui.NewTester(a.View, 1000, 700)
+			tt := ui.NewTester(a.View, float32(1000), float32(700))
 			if err := tt.Click("retry terminal"); err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +102,7 @@ func TestShellNativeDisconnectRecovery(t *testing.T) {
 	a.cwd = "/Users/apple115/Develop/jijm"
 	a.shell.newTerm = nil // the production mygo terminal
 	item := openTerminal(t, h)
-	tt := ui.NewTester(a.View, 1100, 760)
+	tt := ui.NewTester(a.View, float32(1100), float32(760))
 	address := item.address
 	old := item.screen.(termScreen)
 	conn := h.connFor(address)
@@ -169,7 +169,7 @@ func TestShellNativeDisconnectRecovery(t *testing.T) {
 		defer fresh.mu.Unlock()
 		return string(fresh.written) == "echo connected\r\x1b"
 	})
-	tt.SetSize(900, 650)
+	tt.Resize(float32(900), float32(650))
 	tt.Frame()
 	tt.Frame()
 	if item.address != address || fresh.isClosed() || !tt.HasText("运行中") {
@@ -215,7 +215,7 @@ func TestTerminalExitWhileUnselectedIsFoundOnResume(t *testing.T) {
 	if len(kills) != 0 || len(rms) != 0 || len(specs) != 2 {
 		t.Fatalf("resume touched terminals: kills %v rms %v runs %d", kills, rms, len(specs))
 	}
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	if !tt.HasText("退出码 9") || !tt.HasText("终端 1") {
 		t.Fatalf("the exit state is missing: %v", tt.Texts())
 	}

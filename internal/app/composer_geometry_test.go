@@ -52,7 +52,7 @@ func composerChatFixture(t *testing.T) (*App, *ui.Tester, *chatState) {
 	now := time.Now()
 	a.appendChatItem(chat, ChatItem{ID: "c-for", Kind: ChatUser, Text: "看板上的两个任务盯一下。", Time: now.Add(-4 * time.Minute)})
 	a.appendChatItem(chat, ChatItem{ID: "c-ask", Kind: ChatAssistant, Text: "看板在左边，修登录还在跑。", Time: now.Add(-3 * time.Minute)})
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.SetScale(composerScale)
 	tt.Frame()
 	return a, tt, chat
@@ -76,7 +76,7 @@ func composerBotFixture(t *testing.T) (*App, *ui.Tester, *chatState) {
 	a.chats = []*chatState{bot}
 	a.loadActiveMirror(bot)
 	a.selectedProjectID = "p1"
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.SetScale(composerScale)
 	tt.Frame()
 	return a, tt, bot

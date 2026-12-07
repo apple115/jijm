@@ -1,284 +1,326 @@
 package app
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
 )
 
-// pathPickerViewState holds the List widget state for pathPickerState.
+// pathPickerViewState is the picker's live List selection: the chosen row's
+// path, recreated for each visit so a reused state never shows another
+// listing's choice.
 type pathPickerViewState struct {
-	list ui.ListState
+	chosen *ui.Signal[string]
 }
 
 // pathField draws a path the person may not type: a leading glyph, a
 // read-only display whose tooltip carries the whole path, and the browse
 // button that opens the chooser.
-func (a *App) pathField(c *ui.Context, field, label, machine string, value *string) ui.Element {
-	t := c.Theme()
-	row := ui.Row(c).Gap(6).AlignItems(ui.Center)
+func (a *App) pathField(field, label, machine string, value *string) ui.Element {
+	row := ui.Row().Style(s.Gap(6), s.Align(s.Center))
 	row.Children(func() {
-		ui.Icon(c, jui.IconFolder).FontSize(12).TextColor(t.TextMuted).Width(16)
-		input := ui.TextInput(c, value).Label(label).ReadOnly(true).FontSize(textSize(textInterface, 0)).MinWidth(0).Grow(1)
+		ui.Icon(jui.IconFolder).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(16))
+		input := ui.TextInput(a.bindString(value)).ReadOnly(true).Label(label).Style(s.FontSize(textSize(textInterface, 0)), s.MinWidth(0), s.Grow(1))
 		if path := strings.TrimSpace(*value); path != "" {
 			input.Tooltip(path)
 		}
 		browseDisabled := a.hc == nil && pathPickerModeFor(field) == pathPickerModeDir
-		jui.IconButton(c, jui.IconFolder, "browse "+label, "选择目录", browseDisabled, func() {
+		jui.IconButton(jui.IconFolder, "browse "+label, "选择目录", browseDisabled, func() {
 			a.openPathPicker(field, pathPickerOn(machine))
+			a.publishUI()
 		})
 	})
 	return row
 }
 
 // pathPickerView keeps locations and navigation on the same target machine.
-func (a *App) pathPickerView(c *ui.Context) {
+func (a *App) pathPickerView() {
 	if a.pathPickerIsSettingsField() {
 		return
 	}
-	a.drawPathPicker(c)
+	a.drawPathPicker()
 }
 
 // pathPickerInSettings draws the settings file chooser after the settings
 // dialog, so it is the modal on top.
-func (a *App) pathPickerInSettings(c *ui.Context) {
+func (a *App) pathPickerInSettings() {
 	if !a.pathPickerIsSettingsField() {
 		return
 	}
-	a.drawPathPicker(c)
+	a.drawPathPicker()
 }
 
-func (a *App) drawPathPicker(c *ui.Context) {
-	dialogPanel(c, &a.pathPicker.open, "path picker dialog", 420, func(width, height float32) {
-		t, p := c.Theme(), &a.pathPicker
-		dialogHeader(c, jui.IconFolder, "选择路径", a.pathPickerSummary(), "close path picker",
+func (a *App) drawPathPicker() {
+	p := &a.pathPicker
+	summary := sel(a, func() string { return a.pathPickerSummary() })
+	errText := sel(a, func() string {
+		if a.pathPicker.fieldErr != "" {
+			return a.pathPicker.fieldErr
+		}
+		return a.pathPicker.err
+	})
+	reason := sel(a, func() string { return a.pathPickerConfirmReason() })
+	picked := sel(a, func() string { return a.pathPicker.picked })
+	pathText := sel(a, func() string { return a.pathPicker.path })
+	dirKey := sel(a, func() string {
+		q := &a.pathPicker
+		return fmt.Sprintf("%d|%s|%t|%s|%d|%d", q.seq, q.path, q.loading, q.err, len(q.entries), int(q.mode))
+	})
+	locKey := sel(a, func() string {
+		q := &a.pathPicker
+		return q.path + "\x00" + q.start + "\x00" + q.recentKey()
+	})
+	navKey := sel(a, func() string { return a.pathPicker.path })
+	dialogPanel(a.bindBool(&p.open), "path picker dialog", 420, func(width, height float32) {
+		p.chosen = ui.NewSignal("")
+		dialogHeader(jui.IconFolder, "选择路径", summary.Peek(), "close path picker",
 			a.closePathPicker)
 		if width < 560 {
-			ui.ScrollHorizontal(c).Height(34).FillWidth().Shrink(0).Children(func() {
-				ui.Row(c).Gap(4).Children(func() { a.pathPickerLocations(c) })
+			ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Height(34), s.Width(s.Fill), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Gap(4)).Children(func() { a.pathPickerLocations(p, locKey) })
 			})
-			ui.Column(c).Grow(1).MinHeight(0).Gap(10).Children(func() {
-				a.pathPickerNavigation(c)
-				a.pathPickerDirectory(c)
+			ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
+				a.pathPickerNavigation(p, navKey)
+				a.pathPickerDirectory(p, dirKey)
 			})
 		} else {
-			ui.Row(c).Grow(1).MinHeight(0).Gap(18).Children(func() {
-				ui.Scroll(c).Width(150).Shrink(0).FillHeight().Padding(0, 14, 0, 0).
-					BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
-					ui.Column(c).Gap(4).FillWidth().Children(func() { a.pathPickerLocations(c) })
+			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(18)).Children(func() {
+				ui.ScrollView().Style(s.Width(150), s.NoShrink(true), s.Height(s.Fill), s.Padding(0, 14, 0, 0), s.BorderColor(s.Palette.
+					Border), s.BorderWidth(0, 0.5, 0, 0)).Children(func() {
+					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() { a.pathPickerLocations(p, locKey) })
 				})
-				ui.Column(c).Grow(1).MinWidth(0).FillHeight().Gap(10).Children(func() {
-					a.pathPickerNavigation(c)
-					a.pathPickerDirectory(c)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(10)).Children(func() {
+					a.pathPickerNavigation(p, navKey)
+					a.pathPickerDirectory(p, dirKey)
 				})
 			})
 		}
-		jui.DialogRule(c)
-		if p.mode == pathPickerModeFile && p.picked != "" {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Icon(c, jui.IconFile).FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, "已选择").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, p.picked).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.Text).
-					SingleLine().MinWidth(0).Grow(1).Label("picker selected file").Tooltip(p.picked)
-			})
-		}
-		errText := p.fieldErr
-		if errText == "" {
-			errText = p.err
-		}
-		inlineFieldError(c, "path picker error", errText)
-		reason := a.pathPickerConfirmReason()
-		refreshDisabled := p.loading ||
-			(p.mode != pathPickerModeFile && p.hostID == "" && a.hc == nil)
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Icon(c, jui.IconFolder).FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, p.path).FontSize(textSize(textCode, 0)).Font("monospace").SingleLine().MinWidth(0).Grow(1).
-				Label("confirm path value").Tooltip(a.pathPickerSummary() + ":" + p.path)
-			if reason != "" {
-				ui.Text(c, reason).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().Shrink(0).
-					Label("path picker reason").Tooltip(reason)
+		jui.DialogRule()
+		ui.Dynamic(func() {
+			if p.mode == pathPickerModeFile && picked.Get() != "" {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Icon(jui.IconFile).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					ui.Text("已选择").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					ui.Text(picked).Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Label("picker selected file").Tooltip(picked)
+				})
 			}
-			jui.IconButton(c, jui.IconRefresh, "refresh path picker", "刷新", refreshDisabled, a.retryPathPicker)
-			jui.IconButton(c, jui.IconCheck, "choose path", "选择 "+a.pathPickerSummary()+":"+p.pickedOrPath(),
-				reason != "", a.confirmPathPicker)
+			inlineFieldError("path picker error", errText.Get())
+			r := reason.Get()
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Icon(jui.IconFolder).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text(pathText).Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).
+					Label("confirm path value").Tooltip(func() string { return summary.Get() + ":" + pathText.Get() })
+				ui.Show(func() bool { return r != "" }, func() {
+					ui.Text(r).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).
+						Label("path picker reason").Tooltip(r)
+				})
+				jui.IconButton(jui.IconRefresh, "refresh path picker", "刷新", p.loading, func() {
+					a.retryPathPicker()
+					a.publishUI()
+				})
+				jui.IconButton(jui.IconCheck, "choose path", "选择 "+a.pathPickerSummary()+":"+a.pathPicker.pickedOrPath(),
+					r != "", func() {
+						a.confirmPathPicker()
+						a.publishUI()
+					})
+			})
 		})
 	})
 }
 
-func (a *App) pathPickerLocations(c *ui.Context) {
-	p := &a.pathPicker
-	// Use only paths already known on this machine, never the local process's home.
-	start := p.start
-	if start == "" {
-		start = p.path
-	}
-	locations := []string{"/"}
-	if filepath.IsAbs(start) && start != "/" {
-		if parent := filepath.Dir(start); parent != "/" {
-			locations = append(locations, parent)
+func (a *App) pathPickerLocations(p *pathPickerState, key *ui.Memo[string]) {
+	ui.DynamicOn(key.Get, func(string) {
+		start := p.start
+		if start == "" {
+			start = p.path
 		}
-		locations = append(locations, start)
-	}
-	seen := make(map[string]bool, len(locations))
-	for _, path := range locations {
-		if seen[path] {
-			continue
+		locations := []string{"/"}
+		if filepath.IsAbs(start) && start != "/" {
+			if parent := filepath.Dir(start); parent != "/" {
+				locations = append(locations, parent)
+			}
+			locations = append(locations, start)
 		}
-		seen[path] = true
-		a.pathPickerLocationRow(c, path, "location ")
-	}
-	recent := 0
-	for _, entry := range p.recent {
-		if entry.on != p.recentKey() || seen[entry.path] {
-			continue
+		seen := make(map[string]bool, len(locations))
+		for _, path := range locations {
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			a.pathPickerLocationRow(p, path, "location ")
 		}
-		if recent == 0 {
-			ui.Text(c, "最近").FontSize(textSize(textInterface, -1)).FontWeight(600).TextColor(c.Theme().TextMuted).
-				Padding(8, 4, 2, 4).Label("recent paths")
+		recent := 0
+		for _, entry := range p.recent {
+			if entry.on != p.recentKey() || seen[entry.path] {
+				continue
+			}
+			if recent == 0 {
+				ui.Text("最近").Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(8, 4, 2, 4)).Label("recent paths")
+			}
+			seen[entry.path] = true
+			recent++
+			a.pathPickerLocationRow(p, entry.path, "recent location ")
 		}
-		seen[entry.path] = true
-		recent++
-		a.pathPickerLocationRow(c, entry.path, "recent location ")
-	}
+	})
 }
 
 // pathPickerLocationRow is one shortcut in the picker's location rail.
-func (a *App) pathPickerLocationRow(c *ui.Context, path, label string) {
-	p := &a.pathPicker
-	b := ui.ButtonBase(c.Key(label + path)).FillWidth().MinWidth(0).Justify(ui.Start).
-		Padding(8).Gap(8).Radius(5).Label(label + path).
+func (a *App) pathPickerLocationRow(p *pathPickerState, path, label string) {
+	b := ui.ButtonBase().Key(label+path).Style(s.Width(s.Fill), s.MinWidth(0), s.Justify(s.Start), s.Padding(8), s.Gap(8), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label + path).
 		Tooltip(a.pathPickerSummary() + ":" + path).Children(func() {
-		ui.Icon(c, jui.IconFolder).FontSize(12).TextColor(c.Theme().TextMuted)
-		ui.Text(c, filepath.Base(path)).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1)
+		ui.Icon(jui.IconFolder).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Text(filepath.Base(path)).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 	})
-	if path == p.path || b.Hovered() {
-		b.Background(c.Theme().SurfaceHover)
+	if path == p.path {
+		b.Style(s.Background(s.Palette.SurfaceHover))
 	}
-	if b.Clicked() {
+	b.OnClick(func() {
+		if p.chosen != nil {
+			p.chosen.Set("")
+		}
 		a.navigatePathPicker(path)
-	}
-}
-
-func (a *App) pathPickerNavigation(c *ui.Context) {
-	p := &a.pathPicker
-	ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Height(28).Children(func() {
-			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-				parts := strings.Split(strings.Trim(p.path, "/"), "/")
-				paths := []string{"/"}
-				if p.path != "" && p.path != "/" {
-					for i := range parts {
-						paths = append(paths, "/"+strings.Join(parts[:i+1], "/"))
-					}
-				}
-				for _, path := range paths {
-					b := ui.ButtonBase(c.Key(path)).Padding(4, 5).Radius(4).
-						Label("breadcrumb " + path).Tooltip(path).Disabled(p.path == "").Children(func() {
-						ui.Text(c, filepath.Base(path)).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).SingleLine()
-					})
-					if b.Clicked() {
-						a.navigatePathPicker(path)
-					}
-				}
-			})
-		})
-		jui.IconButton(c, jui.IconUp, "parent directory", "进入上级目录", !pickerCanGoUp(p.path), a.pathPickerUp)
+		a.publishUI()
 	})
 }
 
-func (a *App) pathPickerDirectory(c *ui.Context) {
-	t, p := c.Theme(), &a.pathPicker
-	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Label("picker directory").Children(func() {
-		switch {
-		case p.loading:
-			a.spinner(c, "path-picker", t.TextMuted)
-		case p.err != "":
-			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-				ui.Column(c).Gap(8).FillWidth().Children(func() {
-					ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
-					ui.Text(c, "目录不可读取").FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
-						FillWidth().Label("path picker listing failed")
-					jui.IconButton(c, jui.IconRefresh, "retry listing", "重试", false, a.retryPathPicker)
+func (a *App) pathPickerNavigation(p *pathPickerState, key *ui.Memo[string]) {
+	ui.DynamicOn(key.Get, func(path string) {
+		ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(28)).Children(func() {
+				ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+					parts := strings.Split(strings.Trim(path, "/"), "/")
+					paths := []string{"/"}
+					if path != "" && path != "/" {
+						for i := range parts {
+							paths = append(paths, "/"+strings.Join(parts[:i+1], "/"))
+						}
+					}
+					for _, crumb := range paths {
+						crumb := crumb
+						b := ui.ButtonBase().Key(crumb).Style(s.Padding(4, 5), s.Radius(4)).Label("breadcrumb " + crumb).Tooltip(crumb).Disabled(path == "").Children(func() {
+							ui.Text(filepath.Base(crumb)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						})
+						b.OnClick(func() {
+							if p.chosen != nil {
+								p.chosen.Set("")
+							}
+							a.navigatePathPicker(crumb)
+							a.publishUI()
+						})
+					}
 				})
 			})
-		default:
-			rows := a.pathPickerRows()
-			p.list.Key = func(i int) any { return rows[i].path }
-			if p.list.Selected == nil {
-				p.selected = -1
-				p.list.Selected = &p.selected
-			}
-			if p.scrollTop {
-				p.list.ScrollTo(0, ui.Start)
-				p.scrollTop = false
-			}
-			p.builtRows = 0
-			rowTheme := *t
-			rowTheme.Accent = t.TextMuted
-			ui.Themed(c, jui.SidebarAppearance(t)).Grow(1).MinHeight(0).FillWidth().Background(t.Background).Children(func() {
-				list := ui.List(c, &p.list, len(rows), func(i int) {
-					p.builtRows++
-					row := rows[i]
-					selected := p.mode == pathPickerModeFile && i == p.selected && !row.dir && !row.up
-					ui.Themed(c, &rowTheme).FillWidth().Background(ui.Transparent).Children(func() {
-						pathEntryRow(c, row.name, row.dir, row.enabled, selected)
-					})
-				}).Grow(1).MinHeight(0).FillWidth().Gap(5)
-				if p.mode == pathPickerModeFile {
-					// The List owns the choice; a selected file is what the
-					// footer confirms. A directory row clears it, because the
-					// next listing shows another place.
-					if i := p.selected; i >= 0 && i < len(rows) {
-						if row := rows[i]; row.up || row.dir {
-							if p.picked != "" {
-								p.picked, p.fieldErr = "", ""
-							}
-						} else if p.picked != row.path {
-							p.picked, p.fieldErr = row.path, ""
-						}
-					}
+			jui.IconButton(jui.IconUp, "parent directory", "进入上级目录", !pickerCanGoUp(path), func() {
+				if p.chosen != nil {
+					p.chosen.Set("")
 				}
-				if list.Submitted() {
-					if i := p.selected; i >= 0 && i < len(rows) {
-						switch row := rows[i]; {
-						case row.up:
-							a.pathPickerUp()
-						case row.dir:
-							a.enterPathPickerDir(row.name)
-						case p.mode == pathPickerModeFile:
-							p.picked = row.path
-							p.fieldErr = ""
-						}
-					}
-				}
+				a.pathPickerUp()
+				a.publishUI()
 			})
+		})
+	})
+}
+
+func (a *App) pathPickerDirectory(p *pathPickerState, key *ui.Memo[string]) {
+	ui.DynamicOn(key.Get, func(string) {
+		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Label("picker directory").Children(func() {
+			switch {
+			case p.loading:
+				a.spinner("path-picker", s.Palette.TextMuted)
+			case p.err != "":
+				ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+					ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+						ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger)).Tooltip(p.err)
+						ui.Text("目录不可读取").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Label("path picker listing failed")
+						jui.IconButton(jui.IconRefresh, "retry listing", "重试", false, func() {
+							a.retryPathPicker()
+							a.publishUI()
+						})
+					})
+				})
+			default:
+				a.pathPickerList(p)
+			}
+		})
+	})
+}
+
+func (a *App) pathPickerList(p *pathPickerState) {
+	rows := a.pathPickerRows()
+	p.builtRows = 0
+	t := ui.Current().Theme()
+	rowTheme := *t
+	rowTheme.Accent = t.SurfacePressed
+	rowTheme.AccentText = t.Text
+	chosen := p.chosen
+	if chosen == nil {
+		chosen = ui.NewSignal("")
+		p.chosen = chosen
+	}
+	p.list = ui.List(rows, func(row pathPickerRow) string { return row.path }, func(row pathPickerRow, lr ui.ListRow) {
+		p.builtRows++
+		ui.Themed(&rowTheme).Style(s.Width(s.Fill), s.Background(s.Transparent)).Children(func() {
+			pathEntryRow(row.name, row.dir, row.enabled)
+		})
+	})
+	p.list.Select(chosen).OnActivate(func(row pathPickerRow) {
+		switch {
+		case row.up:
+			chosen.Set("")
+			a.pathPickerUp()
+		case row.dir:
+			chosen.Set("")
+			a.enterPathPickerDir(row.name)
+		case p.mode == pathPickerModeFile:
+			p.picked, p.fieldErr = row.path, ""
 		}
+		a.publishUI()
+	}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Gap(5))
+	p.scrollTop = false
+	ui.Watch(chosen.Get, func(path, prev string) {
+		if path == "" && prev == "" {
+			return
+		}
+		p.selected = -1
+		for i, row := range rows {
+			if row.path == path {
+				p.selected = i
+				break
+			}
+		}
+		if p.mode == pathPickerModeFile {
+			if i := p.selected; i >= 0 && i < len(rows) {
+				if row := rows[i]; row.up || row.dir {
+					if p.picked != "" {
+						p.picked, p.fieldErr = "", ""
+					}
+				} else if p.picked != row.path {
+					p.picked, p.fieldErr = row.path, ""
+				}
+			}
+		}
+		a.publishUI()
 	})
 }
 
 // pathEntryRow draws one entry of the Files list or the path picker. The
 // List chooses the row and reports the submit; the row only shows the
 // entry, so a click selects it and a double click or Enter acts on it.
-func pathEntryRow(c *ui.Context, name string, dir, enabled, selected bool) {
-	t := c.Theme()
+func pathEntryRow(name string, dir, enabled bool) {
 	ic := jui.IconFile
-	color := t.TextMuted
+	color := s.Palette.TextMuted
+	dirColor := s.Palette.Accent
 	if dir {
 		ic = jui.IconFolder
-		color = t.Accent
+		color = dirColor
 	}
-	row := ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Start).
-		Padding(3, 6).Gap(8).Label("path entry " + name).Children(func() {
-		ui.Icon(c, ic).FontSize(12).TextColor(color)
-		text := ui.Text(c, name).FontSize(textSize(textInterface, 0)).SingleLine()
-		if selected {
-			text.TextColor(t.Accent)
-		}
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Padding(3, 6), s.Gap(8), s.When(!enabled, s.Opacity(0.45))).Label("path entry " + name).Children(func() {
+		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(color))
+		ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true))
 	})
-	if !enabled {
-		row.Opacity(0.45)
-	}
 }

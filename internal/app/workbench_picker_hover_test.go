@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -28,7 +29,7 @@ func workbenchPickerHoverFixture(t *testing.T) (*App, *ui.Tester) {
 func TestWorkbenchPickerRowHoverIsVisible(t *testing.T) {
 	_, tt := workbenchPickerHoverFixture(t)
 	row := requireSidebarRect(t, tt, "project picker p2")
-	tt.Move(row.X+row.W/2, row.Y+row.H/2)
+	tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	tt.Frame()
 	row = requireSidebarRect(t, tt, "project picker p2")
 	img := tt.Image()
@@ -40,8 +41,8 @@ func TestWorkbenchPickerRowHoverIsVisible(t *testing.T) {
 	if hover == gutter {
 		t.Fatalf("the hovered row and the popover around it are the same %v: no visible hover", hover)
 	}
-	if !sidebarSameColor(gutter, ui.Hex(jui.PaperCanvas)) {
-		t.Fatalf("popover background = %v, want the raised paper %v", gutter, ui.Hex(jui.PaperCanvas))
+	if !sidebarSameColor(gutter, s.Hex(jui.PaperCanvas)) {
+		t.Fatalf("popover background = %v, want the raised paper %v", gutter, s.Hex(jui.PaperCanvas))
 	}
 }
 
@@ -62,7 +63,7 @@ func TestWorkbenchPickerHoverShot(t *testing.T) {
 	_, tt := workbenchPickerHoverFixture(t)
 	tt.SetScale(shotScale)
 	row := requireSidebarRect(t, tt, "project picker p2")
-	tt.Move(row.X+row.W/2, row.Y+row.H/2)
+	tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	tt.Frame()
 	panel := requireSidebarRect(t, tt, "project picker")
 	img := tt.Image()

@@ -1,26 +1,83 @@
 package app
 
 import (
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/mobilehost"
 	jui "jijm/internal/ui"
 )
 
+// workbenchRepaint is a memo of the app's revision: the page subtrees
+// rebuild their content when app state changed, as the immediate view
+// rebuilt them every frame.
+func (a *App) workbenchRepaint() *ui.Memo[uint64] {
+	return sel(a, func() uint64 {
+		a.initUIRev()
+		return a.uiRev.Peek()
+	})
+}
+
+// railSignature names what the rail and the band show, so they rebuild when
+// something they draw changed, not on every frame: an open menu anchored in
+// the rail must survive unrelated updates.
+func (a *App) railSignature() string {
+	var b strings.Builder
+	schedule := false
+	if p, ok := a.selectedProject(); ok && (p.Machine == "" || p.Machine == "local") {
+		if l := a.remoteChatLinkForHost(p.HostID); l != nil && l.Caps().HasSchedules() {
+			schedule = true
+		}
+	}
+	fmt.Fprintf(&b, "%s|%d|%t|%d|%s|%d|%d|%d|%t", a.selectedProjectID, a.workbenchPage,
+		a.sidebarCollapsed, len(a.archivedChats()), a.runningVersion(), len(a.projects),
+		len(a.workbenchChats()), len(a.terminals.items), schedule)
+	for _, e := range a.sidebarBotEntriesForProject(a.selectedProjectID) {
+		b.WriteByte(0)
+		b.WriteString(e.bot.Key())
+		b.WriteByte(0)
+		b.WriteString(e.name)
+	}
+	for _, path := range a.gitRailRepositories() {
+		b.WriteByte(0)
+		b.WriteString(path)
+	}
+	for _, wt := range a.gitRailWorktrees() {
+		b.WriteByte(0)
+		b.WriteString(wt.Path)
+	}
+	b.WriteByte(0)
+	fmt.Fprint(&b, a.gitRailFolded())
+	b.WriteByte(0)
+	fmt.Fprint(&b, a.gitWorktreesFolded())
+	return b.String()
+}
+
+func (a *App) railRepaint() *ui.Memo[string] {
+	return sel(a, func() string { return a.railSignature() })
+}
+
+// workbenchRebuild runs body again whenever app state changed.
+func workbenchRebuild(rev *ui.Memo[uint64], body func()) {
+	ui.DynamicOn(rev.Get, func(uint64) { body() })
+}
+
 // workbenchView is the shell's root: one continuous title band above the
 // rail and one page. Settings and the archive replace the page area; the
 // band and the rail stay.
-func (a *App) workbenchView(c *ui.Context) {
+func (a *App) workbenchView() {
+	c := ui.Current()
 	a.sidebarWidth = workbenchRailWidth
 	if a.sidebarCollapsed {
 		a.sidebarWidth = 0
 	}
-	if a.holdChatList {
+	if a.holdChatList && a.chatList != nil {
 		a.chatList.HoldPlace()
 		a.holdChatList = false
 	}
@@ -38,444 +95,506 @@ func (a *App) workbenchView(c *ui.Context) {
 	a.initWorkbenchTabs()
 	a.pruneWorkbenchTabs()
 	a.reconcileWorkbenchTab()
-	a.registerWorkbenchShortcuts(c)
+	a.registerWorkbenchShortcuts()
 	t := c.Theme()
-	toggleHovered := false
-	ui.Column(c).Label("workbench base").FillWidth().FillHeight().
-		Background(ui.Hex(workbenchCanvas)).Children(func() {
-		ui.Column(c).FillWidth().FillHeight().Children(func() {
-			a.workbenchBand(c, &toggleHovered)
-			a.updateWorkbenchPeek(c, toggleHovered)
-			a.workbenchBody(c, t)
+	ui.Column().Label("workbench base").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex(workbenchCanvas))).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.workbenchBand()
+			a.workbenchBody(t)
 		})
 	})
 }
 
 // workbenchBody is the rail and the page beneath the band. Collapsed, the
 // page fills the window and the rail becomes a hover drawer above it.
-func (a *App) workbenchBody(c *ui.Context, base *ui.Theme) {
-	if !a.sidebarCollapsed {
-		ui.Row(c).FillWidth().FillHeight().Children(func() {
-			if a.settingsOpen {
-				a.settingsRail(c, base)
-			} else {
-				a.workbenchRail(c, base)
-			}
-			a.workbenchPageSurface(c, base)
+func (a *App) workbenchBody(base *ui.Theme) {
+	collapsed := sel(a, func() bool { return a.sidebarCollapsed })
+	settings := sel(a, func() bool { return a.settingsOpen })
+	ui.Show(func() bool { return !collapsed.Get() }, func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Show(settings, func() {
+				a.settingsRail(base)
+			}, func() {
+				a.workbenchRail(base)
+			})
+			a.workbenchPageSurface(base)
 		})
-		return
-	}
-	ui.Column(c).FillWidth().FillHeight().Children(func() {
-		a.workbenchPageSurface(c, base)
-		a.workbenchPeekDrawer(c, base)
+	}, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.workbenchPageSurface(base)
+			a.workbenchPeekDrawer(base)
+		})
 	})
 }
 
+type workbenchSurfaceMode uint8
+
+const (
+	workbenchSurfacePage workbenchSurfaceMode = iota
+	workbenchSurfaceSettings
+	workbenchSurfaceArchive
+	workbenchSurfaceEmpty
+)
+
 // workbenchPageSurface is the one paper page below the band: a rounded card
 // with 4 DIP of canvas around its left, right and bottom edges.
-func (a *App) workbenchPageSurface(c *ui.Context, base *ui.Theme) {
-	_, windowH := c.Size()
-	ui.Column(c).Grow(1).MinWidth(0).Height(windowH-workbenchBandHeight).
-		Padding(0, workbenchPageInset, workbenchPageInset, workbenchPageInset).Children(func() {
-		ui.Themed(c, workbenchPageAppearance(base)).Label("workbench surface").Grow(1).FillHeight().
-			Background(base.Background).Radius(12).BorderWidth(0.5).BorderColor(base.Border).Clip().
+func (a *App) workbenchPageSurface(base *ui.Theme) {
+	c := ui.Current()
+	size := c.Size()
+	mode := sel(a, func() workbenchSurfaceMode {
+		switch {
+		case a.settingsOpen:
+			return workbenchSurfaceSettings
+		case a.archive.open:
+			return workbenchSurfaceArchive
+		}
+		if _, ok := a.activeWorkbenchTab(); !ok && a.workbenchTabsEmpty {
+			return workbenchSurfaceEmpty
+		}
+		return workbenchSurfacePage
+	})
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(func() float32 { return size.Get().Height - workbenchBandHeight }), s.Padding(0, workbenchPageInset, workbenchPageInset, workbenchPageInset)).Children(func() {
+		ui.Themed(workbenchPageAppearance(base)).Label("workbench surface").Style(s.Grow(1), s.Height(s.Fill), s.Background(base.Background), s.Radius(12), s.BorderWidth(0.5), s.BorderColor(base.Border), s.Overflow(s.Clip)).
 			Children(func() {
-				if a.settingsOpen {
-					a.settingsFrame(c)
-					return
-				}
-				if a.archive.open {
-					a.archiveFrame(c)
-					return
-				}
-				if _, ok := a.activeWorkbenchTab(); !ok && a.workbenchTabsEmpty {
-					workbenchEmptyPage(c)
-					return
-				}
-				a.workbenchPageView(c)
+				ui.DynamicOn(mode.Get, func(mode workbenchSurfaceMode) {
+					switch mode {
+					case workbenchSurfaceSettings:
+						a.settingsFrame()
+					case workbenchSurfaceArchive:
+						a.archiveFrame()
+					case workbenchSurfaceEmpty:
+						workbenchEmptyPage()
+					default:
+						a.workbenchPageView()
+					}
+				})
 			})
 	})
 }
 
 // workbenchEmptyPage is what remains after every tab closed: an invitation
 // to start a conversation, not an error.
-func workbenchEmptyPage(c *ui.Context) {
+func workbenchEmptyPage() {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Column(c).FillWidth().FillHeight().Center().Gap(8).Label("workbench empty page").Children(func() {
-		ui.Icon(c, iconChat).FontSize(24).TextColor(t.TextMuted)
-		ui.Text(c, "No open pages").FontSize(textSize(textInterface, 1)).TextColor(t.TextMuted)
-		ui.Text(c, "Press ⌘N for a new chat").FontSize(textSize(textInterface, -0.5)).TextColor(inkTertiaryColor(t))
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Label("workbench empty page").Children(func() {
+		ui.Icon(iconChat).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted))
+		ui.Text("No open pages").Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.TextMuted))
+		ui.Text("Press ⌘N for a new chat").Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(inkTertiaryColor(t)))
 	})
 }
 
-func (a *App) workbenchRail(c *ui.Context, base *ui.Theme) {
-	ui.Themed(c, workbenchRailAppearance(base)).Label("workbench rail").
-		Width(workbenchRailWidth).Shrink(0).FillHeight().
+func (a *App) workbenchRail(base *ui.Theme) {
+	ui.Themed(workbenchRailAppearance(base)).Label("workbench rail").
+		Style(s.Width(workbenchRailWidth), s.NoShrink(true), s.Height(s.Fill)).
 		Children(func() {
-			ui.Column(c).FillWidth().FillHeight().Padding(10).Children(func() {
-				a.workbenchRailBody(c)
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10)).Children(func() {
+				a.workbenchRailBody()
 			})
 		})
 }
 
 // workbenchRailBody is the rail's content without its frame: the open rail
 // and the collapsed peek drawer share it.
-func (a *App) workbenchRailBody(c *ui.Context) {
-	a.workbenchProjectCard(c)
-	ui.Scroll(c).Grow(1).MinHeight(0).Padding(14, 0, 0, 0).
+func (a *App) workbenchRailBody() {
+	a.workbenchProjectCard()
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(14, 0, 0, 0)).
 		Label("workbench rail nav").Children(func() {
-		a.workbenchRailNav(c)
+		a.workbenchRailNav()
 	})
-	a.workbenchRailFooter(c)
-	ui.Box(c).FillWidth().Height(10).Shrink(0)
+	a.workbenchRailFooter()
+	ui.Box().Style(s.Width(s.Fill), s.Height(10), s.NoShrink(true))
 }
 
 // workbenchBand is the one 38 DIP title band above the rail and the page. It
 // carries the window controls' room, the sidebar toggle, and the tab strip.
 // The strip's left edge is the page surface's: 224 rail + 4 inset when the
 // rail is out, and 126 after the collapsed toggle.
-func (a *App) workbenchBand(c *ui.Context, toggleHovered *bool) {
+func (a *App) workbenchBand() {
+	c := ui.Current()
 	t := c.Theme()
-	headless := workbenchHeadless(c)
-	bar := c.TitleBar()
-	band := ui.Row(c).Label("workbench band").Height(workbenchBandHeight).Shrink(0).
-		FillWidth().Padding(0, 12, 0, 16).AlignItems(ui.Center).
-		Background(ui.Hex(workbenchCanvas)).DragWindow()
+	headless := workbenchHeadless()
+	bar := c.TitleBar().Peek()
+	collapsed := sel(a, func() bool { return a.sidebarCollapsed })
+	tabEntries := selFunc(a, func() []workbenchTabEntry {
+		entries := make([]workbenchTabEntry, len(a.workbenchTabs))
+		for i, tab := range a.workbenchTabs {
+			entries[i] = workbenchTabEntry{index: i, tab: tab}
+		}
+		return entries
+	}, sameWorkbenchTabEntries)
+	band := ui.Row().Label("workbench band").Style(s.Height(workbenchBandHeight), s.NoShrink(true), s.Width(s.Fill), s.Padding(0, 12, 0, 16), s.Align(s.Center), s.Background(s.Hex(workbenchCanvas))).DragWindow()
 	band.Children(func() {
 		// Reserve the native window controls; headless renders the same
 		// rhythm so screenshots match the artboard.
 		reserve := float32(52)
 		if !headless {
 			reserve = max(reserve, bar.Left+6-16)
-			ui.Box(c).Width(reserve).Shrink(0)
+			ui.Box().Style(s.Width(reserve), s.NoShrink(true))
 		} else {
-			ui.Row(c).Gap(8).Shrink(0).Children(func() {
+			ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
 				for _, def := range []struct {
 					label string
-					color ui.Color
+					color s.Color
 				}{
-					{"window close", ui.Hex("#FF5F57")},
-					{"window minimize", ui.Hex("#FEBC2E")},
-					{"window zoom", ui.Hex("#28C840")},
+					{"window close", s.Hex("#FF5F57")},
+					{"window minimize", s.Hex("#FEBC2E")},
+					{"window zoom", s.Hex("#28C840")},
 				} {
-					ui.Box(c).Size(12, 12).Radius(6).Background(def.color).
-						BorderWidth(0.5).BorderColor(ui.RGBA(31, 30, 28, 0.12)).Label(def.label)
+					ui.Box().Style(s.Width(12), s.Height(12), s.Radius(6), s.Background(def.color), s.BorderWidth(0.5), s.BorderColor(s.RGBA(31, 30, 28, 0.12))).Label(def.label)
 				}
 			})
 		}
-		ui.Box(c).Width(20).Shrink(0)
-		toggle := ui.ButtonBase(c).Size(28, 28).Radius(7).Center().
+		ui.Box().Style(s.Width(20), s.NoShrink(true))
+		toggle := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center),
+			s.Hover(s.Background(s.RGBA(33, 32, 28, 0.07)))).
 			Label("workbench sidebar toggle").
-			Tooltip("Collapse sidebar")
-		if a.sidebarCollapsed {
-			toggle.Tooltip("Pin sidebar")
-		}
+			Tooltip(func() string {
+				if collapsed.Get() {
+					return "Pin sidebar"
+				}
+				return "Collapse sidebar"
+			})
 		toggle.Children(func() {
-			icon := iconPanelLeftClose
-			if a.sidebarCollapsed {
-				icon = iconPanelLeftOpen
-			}
-			ui.Icon(c, icon).FontSize(15).TextColor(t.TextMuted)
+			ui.DynamicOn(collapsed.Get, func(collapsed bool) {
+				icon := iconPanelLeftClose
+				if collapsed {
+					icon = iconPanelLeftOpen
+				}
+				ui.Icon(icon).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+			})
 		})
-		*toggleHovered = toggle.Hovered()
-		if toggle.Hovered() {
-			toggle.Background(ui.RGBA(33, 32, 28, 0.07))
-		}
-		if toggle.Clicked() {
+		toggle.OnHover(a.peekToggleHover)
+		toggle.OnClick(func() {
 			if a.sidebarCollapsed {
 				a.toggleSidebar()
-				a.peek = workbenchPeekState{}
+				a.peek.reset()
 			} else {
 				a.toggleSidebar()
-				a.peek = workbenchPeekState{suppress: true}
+				a.peek.reset()
+				a.peek.suppress = true
 			}
-		}
-		stripStart := workbenchTabStart
-		if a.sidebarCollapsed {
-			stripStart = workbenchTabStartCollapsed
-		}
-		spacer := stripStart - (16 + reserve + 20 + 28)
-		ui.Box(c).Width(max(8, spacer)).Shrink(0)
-		ui.ScrollHorizontal(c.Key("workbench tab strip")).Shrink(1).MinWidth(0).
-			Height(workbenchBandHeight).Children(func() {
-			ui.Row(c).Gap(workbenchTabGap).AlignItems(ui.Center).Children(func() {
-				for i := range a.workbenchTabs {
-					a.workbenchTabView(c, i)
-				}
+			a.publishUI()
+		})
+		ui.Box().Style(s.Width(func() float32 {
+			stripStart := workbenchTabStart
+			if collapsed.Get() {
+				stripStart = workbenchTabStartCollapsed
+			}
+			return max(8, stripStart-(16+reserve+20+28))
+		}), s.NoShrink(true))
+		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Shrink(1), s.MinWidth(0), s.Height(workbenchBandHeight)).Key("workbench tab strip").
+			Children(func() {
+				ui.Row().Style(s.Gap(workbenchTabGap), s.Align(s.Center)).Children(func() {
+					ui.For(tabEntries, func(entry workbenchTabEntry) string { return entry.key() }, func(entry workbenchTabEntry) {
+						a.workbenchTabView(entry.index)
+					})
+				})
 			})
-		})
-		search := ui.ButtonBase(c).Size(24, 24).Radius(5).Center().Margin(4, 0, 0, 0).
+		search := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.Margin(4, 0, 0, 0),
+			s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("sidebar search").Tooltip("搜索（⌘K）").Children(func() {
-			ui.Icon(c, jui.IconSearch).FontSize(15).TextColor(t.TextMuted)
+			ui.Icon(jui.IconSearch).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 		})
-		if search.Hovered() {
-			search.Background(t.SurfaceHover)
-		}
-		if search.Clicked() {
+		search.OnClick(func() {
 			a.openSidebarSearch()
-		}
-		add := ui.ButtonBase(c).Size(28, 28).Radius(7).Center().Margin(2, 0, 0, 0).
+			a.publishUI()
+		})
+		add := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center), s.Margin(2, 0, 0, 0),
+			s.Hover(s.Background(s.RGBA(33, 32, 28, 0.055)))).
 			Label("new tab").Tooltip("New chat")
 		add.Children(func() {
-			ui.Icon(c, iconPlus).FontSize(14).TextColor(inkTertiaryColor(t))
+			ui.Icon(iconPlus).Style(s.FontSize(14), s.TextColor(inkTertiaryColor(t)))
 		})
-		if add.Hovered() {
-			add.Background(ui.RGBA(33, 32, 28, 0.055))
-		}
-		if add.Clicked() {
+		add.OnClick(func() {
 			a.newWorkbenchTab()
-		}
+			a.publishUI()
+		})
 	})
+}
+
+// workbenchTabEntry is one strip row: its position and the tab it shows.
+type workbenchTabEntry struct {
+	index int
+	tab   workbenchTab
+}
+
+func (e workbenchTabEntry) key() string {
+	return strconv.Itoa(e.index) + "\x1f" + strconv.Itoa(int(e.tab.kind)) +
+		"\x1f" + strconv.Itoa(int(e.tab.page)) + "\x1f" + e.tab.chatID +
+		"\x1f" + strconv.FormatBool(e.tab.settings)
+}
+
+func sameWorkbenchTabEntries(a, b []workbenchTabEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // workbenchTabView is one equal 170×26 tab: paper while active, quiet sand
 // at rest, its close × on hover, and a crimson dot only when a person's
 // answer is waiting.
-func (a *App) workbenchTabView(c *ui.Context, index int) {
+func (a *App) workbenchTabView(index int) {
+	c := ui.Current()
 	t := c.Theme()
 	tab := a.workbenchTabs[index]
-	active := index == a.workbenchActiveTab
-	row := ui.Row(c).Width(workbenchTabWidth).
-		Height(workbenchTabHeight).Shrink(0).Radius(8).Padding(0, 10).Gap(7).
-		AlignItems(ui.Center).Label("workbench tab " + a.workbenchTabLabel(tab)).
-		Tooltip(a.workbenchTabLabel(tab))
-	bg := ui.Hex("#F3F2F0")
-	border := ui.Transparent
-	labelColor, iconColor := t.TextMuted, inkTertiaryColor(t)
-	if active {
-		bg, border = t.Background, t.Border
-		labelColor, iconColor = t.Text, t.TextMuted
-		row.Shadow(0, 1, 2, 0, ui.RGBA(31, 30, 28, 0.07))
-	} else if row.Hovered() {
-		bg = ui.RGBA(33, 32, 28, 0.06)
-		labelColor = t.Text
-	}
-	row.Background(bg).BorderWidth(0.5).BorderColor(border)
-	label := a.workbenchTabLabel(tab)
-	row.Children(func() {
-		ui.Icon(c, a.workbenchTabIcon(tab)).FontSize(13).TextColor(iconColor).Shrink(0)
-		ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(labelColor).
-			SingleLine().Grow(1).MinWidth(0)
-		if attention, tip := a.workbenchTabAttention(tab); attention {
-			ui.Box(c).Size(5, 5).Radius(2.5).Background(t.Danger).Shrink(0).
-				Label("tab attention " + label).Tooltip(tip)
-		}
-		if row.Hovered() {
-			close := ui.ButtonBase(c).Size(16, 16).Radius(4).Center().
-				Label("close tab " + label).Tooltip("Close tab")
-			close.Children(func() {
-				ui.Icon(c, iconClose).FontSize(10).TextColor(inkTertiaryColor(t))
-			})
-			if close.Hovered() {
-				close.Background(ui.RGBA(33, 32, 28, 0.08))
-			}
-			if close.Clicked() {
-				a.closeWorkbenchTab(index)
-			}
-		}
+	active := sel(a, func() bool { return index == a.workbenchActiveTab })
+	tabLabel := sel(a, func() string { return a.workbenchTabLabel(tab) })
+	attention := sel(a, func() bool {
+		attention, _ := a.workbenchTabAttention(tab)
+		return attention
 	})
-	if row.Clicked() {
+	attentionTip := sel(a, func() string {
+		_, tip := a.workbenchTabAttention(tab)
+		return tip
+	})
+	hovered := ui.NewSignal(false)
+	label := tabLabel.Peek()
+	row := ui.Row().Style(s.Width(workbenchTabWidth), s.Height(workbenchTabHeight), s.NoShrink(true), s.Radius(8), s.Padding(0, 10), s.Gap(7), s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			if active.Get() {
+				return s.Of(s.Background(s.Palette.Background), s.BorderColor(s.Palette.Border))
+			}
+			return s.Of(s.Background(s.Hex("#F3F2F0")), s.BorderColor(s.Transparent))
+		}),
+		s.BorderWidth(0.5),
+		s.When(func() bool { return active.Get() }, s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(31, 30, 28, 0.07)})),
+		s.When(func() bool { return !active.Get() }, s.Hover(s.Background(s.RGBA(33, 32, 28, 0.06)))),
+	).Label("workbench tab " + label).Tooltip(tabLabel)
+	row.OnHover(func(in bool) { hovered.Set(in) })
+	row.Children(func() {
+		ui.DynamicOn(active.Get, func(active bool) {
+			labelColor, iconColor := s.Palette.TextMuted, inkTertiaryColor(t)
+			if active {
+				labelColor, iconColor = s.Palette.Text, s.Palette.TextMuted
+			}
+			ui.Icon(a.workbenchTabIcon(tab)).Style(s.FontSize(13), s.TextColor(iconColor), s.NoShrink(true))
+			ui.Text(tabLabel).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(labelColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			ui.Show(attention, func() {
+				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Palette.Danger), s.NoShrink(true)).
+					Label("tab attention " + label).Tooltip(attentionTip)
+			})
+			ui.Show(hovered, func() {
+				close := ui.ButtonBase().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+					s.Hover(s.Background(s.RGBA(33, 32, 28, 0.08)))).
+					Label("close tab " + label).Tooltip("Close tab")
+				close.Children(func() {
+					ui.Icon(iconClose).Style(s.FontSize(10), s.TextColor(inkTertiaryColor(t)))
+				})
+				close.OnClick(func() {
+					a.closeWorkbenchTab(index)
+					a.publishUI()
+				})
+			})
+		})
+	})
+	row.OnClick(func() {
 		a.activateWorkbenchTab(index)
-	}
+		a.publishUI()
+	})
 }
 
-func (a *App) workbenchProjectCard(c *ui.Context) {
+func (a *App) workbenchProjectCard() {
+	c := ui.Current()
 	t := c.Theme()
 	state := a.sidebarView()
-	project, ok := a.selectedProject()
-	name := "Ungrouped"
-	sub := ""
-	count := 0
-	if ok {
-		name = project.Name
-		count = len(a.workbenchChats())
-		host := strings.TrimSpace(project.Machine)
-		if host == "" {
-			host = "Local"
-		}
-		base := filepath.Base(strings.TrimSpace(project.Path))
-		if base == "." || base == "/" {
-			base = ""
-		}
-		sub = host
-		if base != "" {
-			sub += " · " + base
-		}
-	}
-	b := ui.ButtonBase(c).Label("workbench project card").FillWidth().Height(40).
-		Radius(8).Padding(5, 8).Gap(8).AlignItems(ui.Center).
-		Background(jui.RaisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
-		Shadow(0, 1, 2, 0, ui.RGBA(31, 30, 28, 0.05))
+	picker := sel(a, func() bool { return a.sidebarState.projectPicker })
+	b := ui.ButtonBase().Label("workbench project card").Style(s.Width(s.Fill), s.Height(40), s.Radius(8), s.Padding(5, 8), s.Gap(8), s.Align(s.Center), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+		Border), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(31, 30, 28, 0.05)}),
+		s.When(picker, s.Background(s.Palette.SurfaceHover)),
+		s.Hover(s.Background(s.Palette.SurfaceHover)))
 	b.Children(func() {
-		ui.Box(c).Size(28, 28).Radius(7).Background(t.Text).Center().Shrink(0).
-			Children(func() {
-				ui.Icon(c, jui.IconCode).FontSize(15).TextColor(t.Background)
-			})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, name).FontSize(textSize(textInterface, 0)).FontWeight(600).
-					TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
-				if count > 0 {
-					ui.Text(c, strconv.Itoa(count)).FontSize(textSize(textInterface, -1)).
-						TextColor(jui.InkTertiaryColor(t)).Shrink(0)
+		ui.DynamicOn(a.workbenchRepaint().Get, func(uint64) {
+			project, ok := a.selectedProject()
+			name := "Ungrouped"
+			sub := ""
+			count := 0
+			if ok {
+				name = project.Name
+				count = len(a.workbenchChats())
+				host := strings.TrimSpace(project.Machine)
+				if host == "" {
+					host = "Local"
+				}
+				base := filepath.Base(strings.TrimSpace(project.Path))
+				if base == "." || base == "/" {
+					base = ""
+				}
+				sub = host
+				if base != "" {
+					sub += " · " + base
+				}
+			}
+			ui.Box().Style(s.Width(28), s.Height(28), s.Radius(7), s.Background(s.Palette.Text), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+				Children(func() {
+					ui.Icon(jui.IconCode).Style(s.FontSize(15), s.TextColor(s.Palette.Background))
+				})
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+					ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.
+						Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+					if count > 0 {
+						ui.Text(strconv.Itoa(count)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+					}
+				})
+				if sub != "" {
+					ui.Text(sub).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0)).Tooltip(project.Path)
 				}
 			})
-			if sub != "" {
-				ui.Text(c, sub).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
-					SingleLine().MinWidth(0).Tooltip(project.Path)
-			}
+			ui.Icon(jui.IconChevronDown).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 		})
-		ui.Icon(c, jui.IconChevronDown).FontSize(11).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
 	})
-	if b.Hovered() || state.projectPicker {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
+	b.OnClick(func() {
 		state.projectPicker = !state.projectPicker
-	}
-	workbenchPopover(c, b, &state.projectPicker, func() { a.sidebarProjectPickerPanel(c) })
+		a.publishUI()
+	})
+	workbenchPopover(b, a.bindBool(&state.projectPicker), func(ui.Element) { a.sidebarProjectPickerPanel() })
 }
 
-func (a *App) workbenchRailFooter(c *ui.Context) {
+func (a *App) workbenchRailFooter() {
+	c := ui.Current()
 	t := c.Theme()
-	archived := len(a.archivedChats())
-	ui.Column(c).Label("workbench rail footer").FillWidth().Shrink(0).
-		Gap(1).Padding(8, 0, 0, 0).Children(func() {
-		ui.Box(c).Height(1).FillWidth().Background(t.Border).Margin(0, 8, 8, 8)
+	ui.Column().Label("workbench rail footer").Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(1), s.Padding(8, 0, 0, 0)).Children(func() {
+		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(s.Palette.Border), s.Margin(0, 8, 8, 8))
 		footRow := func(label, text string, icon *ui.SVG, trailing string, fn func()) {
-			b := ui.ButtonBase(c).Label(label).FillWidth().Height(26).Radius(6).
-				Padding(0, 8).Gap(8).AlignItems(ui.Center)
+			b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
+				s.Hover(s.Background(s.RGBA(33, 32, 28, 0.055))))
 			b.Children(func() {
 				if icon != nil {
-					ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted).Shrink(0)
+					ui.Icon(icon).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				}
-				ui.Text(c, text).FontSize(12.5).TextColor(t.Text).SingleLine().Grow(1)
+				ui.Text(text).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
 				if trailing != "" {
-					ui.Text(c, trailing).Font("monospace").FontSize(10.5).
-						TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+					ui.Text(trailing).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 				}
 			})
-			if b.Hovered() {
-				b.Background(ui.RGBA(33, 32, 28, 0.055))
-			}
-			if b.Clicked() {
+			b.OnClick(func() {
 				fn()
+				a.publishUI()
+			})
+		}
+		ui.DynamicOn(a.railRepaint().Get, func(string) {
+			archived := len(a.archivedChats())
+			trailing := ""
+			if archived > 0 {
+				trailing = strconv.Itoa(archived)
 			}
-		}
-		trailing := ""
-		if archived > 0 {
-			trailing = strconv.Itoa(archived)
-		}
-		footRow("archive entry", "Archive", iconArchive, trailing, a.openArchive)
-		footRow("sidebar settings", "Settings", iconGear, "⌘,", a.openSettings)
-		state := "Disconnected · This Mac"
-		dot := t.Warning
-		if a.conn.Connected() {
-			state, dot = "Connected · This Mac", t.Success
-		} else if a.conn.Err != nil {
-			dot = t.Danger
-		}
-		_, hint := a.connHint()
-		row := ui.Row(c).Label("hc status").Height(24).FillWidth().
-			Padding(0, 8).Gap(8).AlignItems(ui.Center).Tooltip(hint)
-		row.Children(func() {
-			ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
-			ui.Text(c, state).FontSize(12.5).TextColor(t.Text).SingleLine().Grow(1)
-			ui.Text(c, a.runningVersion()).Font("monospace").FontSize(10.5).
-				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0).
-				Tooltip("jijm " + a.runningVersion())
+			footRow("archive entry", "Archive", iconArchive, trailing, a.openArchive)
+			footRow("sidebar settings", "Settings", iconGear, "⌘,", a.openSettings)
+			state := "Disconnected · This Mac"
+			dot := s.Palette.Warning
+			if a.conn.Connected() {
+				state, dot = "Connected · This Mac", s.Palette.Success
+			} else if a.conn.Err != nil {
+				dot = s.Palette.Danger
+			}
+			_, hint := a.connHint()
+			row := ui.Row().Label("hc status").Style(s.Height(24), s.Width(s.Fill), s.Padding(0, 8), s.Gap(8), s.Align(s.Center)).Tooltip(hint)
+			row.Children(func() {
+				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dot), s.NoShrink(true))
+				ui.Text(state).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
+				ui.Text(a.runningVersion()).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true)).
+					Tooltip("jijm " + a.runningVersion())
+			})
 		})
 	})
 }
 
-func (a *App) workbenchRailNav(c *ui.Context) {
-	project, hasProject := a.selectedProject()
-	a.workbenchBotRailSection(c, project, hasProject)
-	a.workbenchRailRow(c, "rail chat", jui.IconChat, "Chat", len(a.workbenchChats()),
-		a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
-	if hasProject {
-		a.scheduleEntry(c, project)
-	}
-	a.workbenchGitRail(c)
-	a.workbenchRailRow(c, "rail github", jui.IconGitHub, "GitHub", 0,
-		a.workbenchPage == pageGitHub, false, true, func() { a.setWorkbenchPage(pageGitHub) })
-	a.workbenchTerminalRailRow(c)
-	if terms := a.workbenchTerminals(); len(terms) > 0 {
-		keys := make([]string, len(terms))
-		for i, item := range terms {
-			keys[i] = "sidebar-term:" + terminalRowKey(item)
+func (a *App) workbenchRailNav() {
+	ui.DynamicOn(a.railRepaint().Get, func(string) {
+		project, hasProject := a.selectedProject()
+		a.workbenchBotRailSection(project, hasProject)
+		a.workbenchRailRow("rail chat", jui.IconChat, "Chat", len(a.workbenchChats()),
+			a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
+		if hasProject {
+			a.scheduleEntry(project)
 		}
-		tr := a.listExitTransition(c, "rail-terminals:"+a.selectedProjectID, keys, jui.ListRowExitTransition)
-		ui.Column(c).Padding(2, 0, 2, 8).Gap(1).Label("rail terminals").Children(func() {
-			for _, item := range terms {
-				a.sidebarTerminalRow(c, item, a.hc != nil || item.jijmHost != "", tr)
+		a.workbenchGitRail()
+		a.workbenchRailRow("rail github", jui.IconGitHub, "GitHub", 0,
+			a.workbenchPage == pageGitHub, false, true, func() { a.setWorkbenchPage(pageGitHub) })
+		a.workbenchTerminalRailRow()
+		if terms := a.workbenchTerminals(); len(terms) > 0 {
+			keys := make([]string, len(terms))
+			for i, item := range terms {
+				keys[i] = "sidebar-term:" + terminalRowKey(item)
 			}
-		})
-	}
-	a.workbenchRailRow(c, "rail files", iconFolder, "Files", 0,
-		a.workbenchPage == pageFiles, false, false, func() { a.setWorkbenchPage(pageFiles) })
+			tr := a.listExitTransition("rail-terminals:"+a.selectedProjectID, keys, jui.ListRowExitTransition)
+			ui.Column().Style(s.Padding(2, 0, 2, 8), s.Gap(1)).Label("rail terminals").Children(func() {
+				for _, item := range terms {
+					a.sidebarTerminalRow(item, a.hc != nil || item.jijmHost != "", tr)
+				}
+			})
+		}
+		a.workbenchRailRow("rail files", iconFolder, "Files", 0,
+			a.workbenchPage == pageFiles, false, false, func() { a.setWorkbenchPage(pageFiles) })
+	})
 }
 
-func (a *App) workbenchBotRailSection(c *ui.Context, project Project, hasProject bool) {
+func (a *App) workbenchBotRailSection(project Project, hasProject bool) {
+	c := ui.Current()
 	t := c.Theme()
 	var entries []sidebarBotEntry
 	if hasProject {
 		entries = a.sidebarBotEntriesForProject(project.ID)
 	}
 	active := a.workbenchPage == pageBot
-	color := t.TextMuted
+	color := s.Palette.TextMuted
 	weight := 400
 	if active {
-		color, weight = t.Text, 600
+		color, weight = s.Palette.Text, 600
 	}
-	row := ui.Row(c).Label("rail bot row").FillWidth().Height(30).Radius(6).
-		AlignItems(ui.Center).Gap(2)
-	if active && len(entries) == 0 {
-		row.Background(t.SurfacePressed)
-	}
+	row := ui.Row().Label("rail bot row").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Align(s.Center), s.Gap(2),
+		s.When(active && len(entries) == 0, s.Background(s.Palette.SurfacePressed)))
 	row.Children(func() {
-		b := ui.ButtonBase(c).Label("rail bot").Grow(1).Height(30).Radius(6).
-			Padding(0, 8).Gap(9).AlignItems(ui.Center)
+		b := ui.ButtonBase().Label("rail bot").Style(s.Grow(1), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
+			s.When(!(active && len(entries) == 0), s.Hover(s.Background(s.Palette.SurfaceHover))))
 		b.Children(func() {
-			ui.Icon(c, jui.IconBot).FontSize(16).TextColor(color).Shrink(0)
-			ui.Text(c, "Bot").FontSize(textSize(textInterface, 0)).FontWeight(weight).
-				TextColor(color).SingleLine().Grow(1).MinWidth(0)
+			ui.Icon(jui.IconBot).Style(s.FontSize(16), s.TextColor(color), s.NoShrink(true))
+			ui.Text("Bot").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(s.Weight(weight)), s.TextColor(color), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 			if len(entries) > 0 {
-				ui.Text(c, strconv.Itoa(len(entries))).Font("monospace").
-					FontSize(textSize(textCode, -1)).TextColor(jui.InkTertiaryColor(t)).
-					SingleLine().Shrink(0)
+				ui.Text(strconv.Itoa(len(entries))).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 			}
-			ui.Icon(c, jui.IconChevronRight).FontSize(9).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
+			ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 		})
-		if b.Hovered() && !(active && len(entries) == 0) {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() && !active {
+		b.OnClick(func() {
+			if a.workbenchPage == pageBot {
+				return
+			}
 			a.setWorkbenchPage(pageBot)
-		}
-		plus := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().
+			a.publishUI()
+		})
+		plus := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+			s.When(hasProject && !a.projectSaving, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 			Label("rail new bot").Tooltip("新建 Bot").Disabled(a.projectSaving || !hasProject)
 		plus.Children(func() {
-			ui.Icon(c, jui.IconPlus).FontSize(12).TextColor(t.TextMuted)
+			ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
-		if plus.Hovered() && !a.projectSaving && hasProject {
-			plus.Background(t.SurfaceHover)
-		}
-		if plus.Clicked() {
+		plus.OnClick(func() {
+			if a.projectSaving || !hasProject {
+				return
+			}
 			a.openNewBotDialog(project.ID)
-		}
+			a.publishUI()
+		})
 	})
 	if len(entries) == 0 {
 		return
 	}
-	ui.Column(c).Padding(2, 0, 2, 8).Gap(1).Label("rail bots").Children(func() {
+	ui.Column().Style(s.Padding(2, 0, 2, 8), s.Gap(1)).Label("rail bots").Children(func() {
 		for _, entry := range entries {
-			a.workbenchBotRow(c, project.ID, entry)
+			a.workbenchBotRow(project.ID, entry)
 		}
 	})
 }
 
-func (a *App) workbenchBotRow(c *ui.Context, projectID string, entry sidebarBotEntry) {
+func (a *App) workbenchBotRow(projectID string, entry sidebarBotEntry) {
+	c := ui.Current()
 	t := c.Theme()
 	bot := entry.bot
 	chat := entry.chat
@@ -492,120 +611,122 @@ func (a *App) workbenchBotRow(c *ui.Context, projectID string, entry sidebarBotE
 	if instr := strings.TrimSpace(strings.Join(strings.Fields(bot.Instructions), " ")); instr != "" {
 		tip += "\n" + botCapRunes(instr, 36)
 	}
-	nameColor := t.Text
+	nameColor := s.Palette.Text
 	weight := 400
 	if active {
-		nameColor, weight = t.Text, 600
+		nameColor, weight = s.Palette.Text, 600
 	}
-	b := ui.ButtonBase(c.Key("wb-bot:"+bot.Key())).Label("bot row "+name).
-		FillWidth().Height(28).Radius(6).Padding(0, 8).Gap(7).
-		AlignItems(ui.Center).Tooltip(tip)
+	b := ui.ButtonBase().Key("wb-bot:"+bot.Key()).Label("bot row "+name).
+		Style(s.Width(s.Fill), s.Height(28), s.Radius(6), s.Padding(0, 8), s.Gap(7), s.Align(s.Center),
+			s.When(active, s.Background(jui.SidebarSelectedFill(t))),
+			s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover)))).Tooltip(tip)
 	b.Children(func() {
-		ui.Box(c).Size(20, 20).Radius(6).Shrink(0).
-			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Center().
+		ui.Box().Style(s.Width(20), s.Height(20), s.Radius(6), s.NoShrink(true), s.Background(s.Palette.
+			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+			Border), s.Align(s.Center), s.Justify(s.Center)).
 			Label("bot row avatar " + bot.Key()).Children(func() {
 			src, custom := a.botAvatarSource(t, projectID, bot.Key())
-			botAvatarGlyph(c, 20, 6, 11, src, custom)
+			botAvatarGlyph(20, 6, 11, src, custom)
 		})
-		ui.Text(c, name).FontSize(textSize(textInterface, -0.5)).FontWeight(weight).
-			TextColor(nameColor).SingleLine().Grow(1).MinWidth(0)
+		ui.Text(name).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(s.Weight(weight)), s.TextColor(nameColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		if status != "" {
-			ui.Box(c).Size(6, 6).Radius(3).Background(statusInk).Shrink(0)
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(statusInk), s.NoShrink(true))
 		}
 	})
-	if active {
-		b.Background(jui.SidebarSelectedFill(t))
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
 	b.ContextMenu(func(m *ui.Menu) {
-		if m.Item("打开").Icon(jui.IconBotMenu).Chosen() {
+		m.Item("打开").Icon(jui.IconBotMenu).OnClick(func() {
 			a.openBot(projectID, bot.Key())
 			a.setWorkbenchPage(pageBot)
-		}
-		if m.Item("新建 Bot…").Icon(jui.IconPlusMenu).Disabled(a.projectSaving).Chosen() {
+			a.publishUI()
+		})
+		m.Item("新建 Bot…").Icon(jui.IconPlusMenu).Disabled(a.projectSaving).OnClick(func() {
 			a.openNewBotDialog(projectID)
-		}
+			a.publishUI()
+		})
 		m.Separator()
-		if m.Item(botAvatarPickLabel).Icon(jui.IconImageMenu).Chosen() {
+		m.Item(botAvatarPickLabel).Icon(jui.IconImageMenu).OnClick(func() {
 			a.pickBotAvatar(projectID, bot.Key())
-		}
+			a.publishUI()
+		})
 		if a.botAvatarFileExists(projectID, bot.Key()) {
-			if m.Item(botAvatarResetLabel).Icon(jui.IconRefreshMenu).Chosen() {
+			m.Item(botAvatarResetLabel).Icon(jui.IconRefreshMenu).OnClick(func() {
 				a.resetBotAvatar(projectID, bot.Key())
-			}
+				a.publishUI()
+			})
 		}
 		m.Separator()
-		if m.Item("重命名 Bot…").Icon(jui.IconPencilMenu).Disabled(a.projectSaving).Chosen() {
+		m.Item("重命名 Bot…").Icon(jui.IconPencilMenu).Disabled(a.projectSaving).OnClick(func() {
 			a.openBotRename(projectID, bot.Key(), name)
-		}
+			a.publishUI()
+		})
 		m.Separator()
 		delBot := m.Item("删除 Bot").Icon(jui.IconTrashMenu).Danger().Disabled(a.projectSaving || bot.Key() == normalizeChatRef(projectID))
 		if bot.Key() == normalizeChatRef(projectID) {
 			delBot.Tooltip("The project default Bot cannot be deleted")
 		}
-		if delBot.Chosen() {
+		delBot.OnClick(func() {
 			a.requestDeleteBot(projectID, bot.Key())
-		}
+			a.publishUI()
+		})
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.openBot(projectID, bot.Key())
 		a.setWorkbenchPage(pageBot)
-	}
+		a.publishUI()
+	})
 }
 
-func (a *App) workbenchRailRow(c *ui.Context, label string, ic *ui.SVG, text string, count int,
+func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int,
 	active, dot, chevron bool, fn func()) {
+	c := ui.Current()
 	t := c.Theme()
-	iconColor := t.TextMuted
+	iconColor := s.Palette.TextMuted
 	weight := 400
 	if active {
-		iconColor, weight = t.Text, 600
+		iconColor, weight = s.Palette.Text, 600
 	}
-	b := ui.ButtonBase(c).Label(label).FillWidth().Height(30).Radius(6).Padding(0, 8).
-		Gap(9).AlignItems(ui.Center)
+	b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
+		s.When(active, s.Background(s.Palette.SurfacePressed)),
+		s.When(!active, s.Hover(s.Background(s.RGBA(33, 32, 28, 0.055)))))
 	b.Children(func() {
-		ui.Icon(c, ic).FontSize(16).TextColor(iconColor).Shrink(0)
-		ui.Text(c, text).FontSize(13).FontWeight(weight).
-			TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+		ui.Icon(ic).Style(s.FontSize(16), s.TextColor(iconColor), s.NoShrink(true))
+		ui.Text(text).Style(s.FontSize(13), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.
+			Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		if dot {
-			ui.Box(c).Size(6, 6).Radius(3).Background(t.Success).Shrink(0)
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.Success), s.NoShrink(true))
 		}
 		if count > 0 {
-			ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(11).
-				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+			ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 		}
 		if chevron {
-			ui.Icon(c, jui.IconChevronRight).FontSize(9).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
+			ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 		}
 	})
-	switch {
-	case active:
-		b.Background(t.SurfacePressed)
-	case b.Hovered():
-		b.Background(ui.RGBA(33, 32, 28, 0.055))
-	}
-	if b.Clicked() && !active {
+	b.OnClick(func() {
+		if active {
+			return
+		}
 		fn()
-	}
+		a.publishUI()
+	})
 }
 
-func (a *App) workbenchGitRail(c *ui.Context) {
+func (a *App) workbenchGitRail() {
 	a.ensureRailGitRepositories()
 	repos := a.gitRailRepositories()
 	worktrees := workbenchWorktrees(a.gitRailWorktrees())
 	hasWorktrees := len(worktrees) > 0
 	multiple := len(repos) > 1 || hasWorktrees
 	folded := multiple && a.gitRailFolded()
-	a.workbenchGitRailRow(c, multiple, folded)
+	a.workbenchGitRailRow(multiple, folded)
 	if !multiple || folded {
 		return
 	}
 	if len(repos) > 1 {
 		for _, path := range repos {
-			a.workbenchGitRepoRailRow(c, path, hasWorktrees && samePath(path, a.git.repositories.base.cwd))
+			a.workbenchGitRepoRailRow(path, hasWorktrees && samePath(path, a.git.repositories.base.cwd))
 			if hasWorktrees && samePath(path, a.git.repositories.base.cwd) {
-				a.workbenchGitWorktreeTree(c, worktrees)
+				a.workbenchGitWorktreeTree(worktrees)
 			}
 		}
 		return
@@ -617,168 +738,156 @@ func (a *App) workbenchGitRail(c *ui.Context) {
 				mainPath = base.cwd
 			}
 		}
-		a.workbenchGitRepoRailRow(c, mainPath, true)
-		a.workbenchGitWorktreeTree(c, worktrees)
+		a.workbenchGitRepoRailRow(mainPath, true)
+		a.workbenchGitWorktreeTree(worktrees)
 	}
 }
 
-func (a *App) workbenchGitRailRow(c *ui.Context, multiple, folded bool) {
+func (a *App) workbenchGitRailRow(multiple, folded bool) {
+	c := ui.Current()
 	t := c.Theme()
 	active := a.workbenchPage == pageGit
-	color := t.TextMuted
+	color := s.Palette.TextMuted
 	weight := 400
 	if active {
-		color, weight = t.Text, 600
+		color, weight = s.Palette.Text, 600
 	}
-	row := ui.Row(c).Label("rail git row").FillWidth().Height(30).Radius(6).
-		AlignItems(ui.Center).Gap(2)
-	if active {
-		row.Background(t.SurfacePressed)
-	}
+	row := ui.Row().Label("rail git row").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Align(s.Center), s.Gap(2),
+		s.When(active, s.Background(s.Palette.SurfacePressed)))
 	row.Children(func() {
-		b := ui.ButtonBase(c).Label("rail git").Grow(1).Height(30).Radius(6).
-			Padding(0, 8).Gap(9).AlignItems(ui.Center)
+		b := ui.ButtonBase().Label("rail git").Style(s.Grow(1), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
+			s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover))))
 		b.Children(func() {
-			ui.Icon(c, iconGit).FontSize(16).TextColor(color).Shrink(0)
-			ui.Text(c, "Git").FontSize(13).FontWeight(weight).
-				TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+			ui.Icon(iconGit).Style(s.FontSize(16), s.TextColor(color), s.NoShrink(true))
+			ui.Text("Git").Style(s.FontSize(13), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.
+				Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 			if count := len(a.git.data.Status.Entries); count > 0 {
-				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(textSize(textCode, -1)).
-					TextColor(jui.InkTertiaryColor(t)).SingleLine().Shrink(0)
+				ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 			}
 			if !multiple {
-				ui.Icon(c, jui.IconChevronRight).FontSize(9).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
+				ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 			}
 		})
-		if b.Hovered() && !active {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() && !active {
+		b.OnClick(func() {
+			if a.workbenchPage == pageGit {
+				return
+			}
 			a.setWorkbenchPage(pageGit)
-		}
-		refresh := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().Label("rail git refresh").
+			a.publishUI()
+		})
+		refresh := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+			s.Hover(s.Background(s.Palette.SurfaceHover))).Label("rail git refresh").
 			Tooltip("刷新 Git")
 		refresh.Children(func() {
-			ui.Icon(c, jui.IconRefresh).FontSize(12).TextColor(t.TextMuted)
+			ui.Icon(jui.IconRefresh).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
-		if refresh.Hovered() {
-			refresh.Background(t.SurfaceHover)
-		}
-		if refresh.Clicked() {
+		refresh.OnClick(func() {
 			a.refreshGitPanel()
-		}
+			a.publishUI()
+		})
 		if !multiple {
 			return
 		}
-		fold := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().Label("rail git fold").
+		fold := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+			s.Hover(s.Background(s.Palette.SurfaceHover))).Label("rail git fold").
 			Tooltip("展开或收起仓库列表")
 		fold.Children(func() {
 			icon := jui.IconChevronRight
 			if !folded {
 				icon = jui.IconChevronDown
 			}
-			ui.Icon(c, icon).FontSize(9).TextColor(jui.InkTertiaryColor(t))
+			ui.Icon(icon).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)))
 		})
-		if fold.Hovered() {
-			fold.Background(t.SurfaceHover)
-		}
-		if fold.Clicked() {
+		fold.OnClick(func() {
 			a.toggleGitRailFold()
-		}
+			a.publishUI()
+		})
 	})
 }
 
-func (a *App) workbenchGitRepoRailRow(c *ui.Context, path string, hasWorktrees bool) {
+func (a *App) workbenchGitRepoRailRow(path string, hasWorktrees bool) {
+	c := ui.Current()
 	t := c.Theme()
 	curWt, hasCurWt := a.currentWorktree()
 	inLinkedWt := hasCurWt && !samePath(curWt.Path, path)
 	active := a.workbenchPage == pageGit && !inLinkedWt &&
 		(a.git.repositories.selected == "" || samePath(a.git.repositories.selected, path))
-	color := t.TextMuted
+	color := s.Palette.TextMuted
 	weight := 400
 	if active {
-		color, weight = t.Text, 600
+		color, weight = s.Palette.Text, 600
 	}
-	row := ui.Row(c).FillWidth().Height(26).Radius(6).AlignItems(ui.Center).Gap(2)
-	if active {
-		row.Background(jui.SidebarSelectedFill(t))
-	}
+	row := ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Align(s.Center), s.Gap(2),
+		s.When(active, s.Background(jui.SidebarSelectedFill(t))))
 	row.Children(func() {
-		b := ui.ButtonBase(c).Label("rail repo "+path).Grow(1).Height(26).Radius(6).
-			Padding(0, 8, 0, 22).Gap(7).AlignItems(ui.Center).Tooltip(path)
+		b := ui.ButtonBase().Label("rail repo "+path).Style(s.Grow(1), s.Height(26), s.Radius(6), s.Padding(0, 8, 0, 22), s.Gap(7), s.Align(s.Center),
+			s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover)))).Tooltip(path)
 		b.Children(func() {
-			ui.Icon(c, jui.IconGitRepo).FontSize(14).TextColor(color).Shrink(0)
-			ui.Text(c, gitRailRepoLabel(a.git.repositories.base.cwd, path)).
-				FontSize(textSize(textInterface, -0.5)).FontWeight(weight).
-				TextColor(color).SingleLine().Grow(1).MinWidth(0)
+			ui.Icon(jui.IconGitRepo).Style(s.FontSize(14), s.TextColor(color), s.NoShrink(true))
+			ui.Text(gitRailRepoLabel(a.git.repositories.base.cwd, path)).
+				Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(s.Weight(weight)), s.TextColor(color), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		})
-		if b.Hovered() && !active {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() {
+		b.OnClick(func() {
 			a.selectGitRepository(path)
 			a.setWorkbenchPage(pageGit)
-		}
+			a.publishUI()
+		})
 		if !hasWorktrees {
 			return
 		}
 		wtFolded := a.gitWorktreesFolded()
-		fold := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().Label("rail worktrees fold").
+		fold := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+			s.Hover(s.Background(s.Palette.SurfaceHover))).Label("rail worktrees fold").
 			Tooltip("展开或收起 worktree")
 		fold.Children(func() {
 			ic := jui.IconChevronDown
 			if wtFolded {
 				ic = jui.IconChevronRight
 			}
-			ui.Icon(c, ic).FontSize(9).TextColor(jui.InkTertiaryColor(t))
+			ui.Icon(ic).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)))
 		})
-		if fold.Hovered() {
-			fold.Background(t.SurfaceHover)
-		}
-		if fold.Clicked() {
+		fold.OnClick(func() {
 			a.toggleGitWorktreesFold()
-		}
+			a.publishUI()
+		})
 	})
 }
 
-func (a *App) workbenchGitWorktreeTree(c *ui.Context, worktrees []workbenchWorktree) {
+func (a *App) workbenchGitWorktreeTree(worktrees []workbenchWorktree) {
+	c := ui.Current()
 	if a.gitWorktreesFolded() {
 		return
 	}
 	t := c.Theme()
 	curWt, hasCurWt := a.currentWorktree()
-	ui.Row(c).Label("rail worktree tree").FillWidth().Padding(2, 0, 2, 28).Gap(6).Children(func() {
-		ui.Box(c).Width(1).FillHeight().Background(t.Border).Shrink(0)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+	ui.Row().Label("rail worktree tree").Style(s.Width(s.Fill), s.Padding(2, 0, 2, 28), s.Gap(6)).Children(func() {
+		ui.Box().Style(s.Width(1), s.Height(s.Fill), s.Background(s.Palette.Border), s.NoShrink(true))
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 			for _, w := range worktrees {
 				w := w
 				active := a.workbenchPage == pageGit && hasCurWt && samePath(curWt.Path, w.Path)
-				color := t.TextMuted
+				color := s.Palette.TextMuted
 				weight := 400
 				if active {
-					color, weight = t.Text, 600
+					color, weight = s.Palette.Text, 600
 				}
 				label := strings.TrimSpace(w.Branch)
 				if label == "" {
 					label = filepath.Base(filepath.Clean(w.Path))
 				}
-				b := ui.ButtonBase(c).Label("rail worktree "+w.Path).FillWidth().Height(26).Radius(6).
-					Padding(0, 8).Gap(7).AlignItems(ui.Center).Tooltip(w.Path)
+				b := ui.ButtonBase().Label("rail worktree "+w.Path).Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Padding(0, 8), s.Gap(7), s.Align(s.Center),
+					s.When(active, s.Background(jui.SidebarSelectedFill(t))),
+					s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover)))).Tooltip(w.Path)
 				b.Children(func() {
-					ui.Icon(c, jui.IconBranch).FontSize(13).TextColor(color).Shrink(0)
-					ui.Text(c, label).FontSize(textSize(textInterface, -0.5)).FontWeight(weight).
-						TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+					ui.Icon(jui.IconBranch).Style(s.FontSize(13), s.TextColor(color), s.NoShrink(true))
+					ui.Text(label).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.
+						Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				})
-				switch {
-				case active:
-					b.Background(jui.SidebarSelectedFill(t))
-				case b.Hovered():
-					b.Background(t.SurfaceHover)
-				}
-				if b.Clicked() {
+				b.OnClick(func() {
 					a.selectGitWorktree(w.Path)
 					a.setWorkbenchPage(pageGit)
-				}
+					a.publishUI()
+				})
 			}
 		})
 	})
@@ -828,154 +937,185 @@ func gitRailFoldKey(a *App) string {
 	return a.git.repositories.base.runID
 }
 
-func (a *App) workbenchTerminalRailRow(c *ui.Context) {
+func (a *App) workbenchTerminalRailRow() {
+	c := ui.Current()
 	t := c.Theme()
 	active := a.workbenchPage == pageTerminal
-	color := t.TextMuted
+	color := s.Palette.TextMuted
 	weight := 400
 	if active {
-		color, weight = t.Text, 600
+		color, weight = s.Palette.Text, 600
 	}
-	row := ui.Row(c).Label("rail terminal row").FillWidth().Height(30).Radius(6).
-		AlignItems(ui.Center).Gap(2)
-	if active {
-		row.Background(t.SurfacePressed)
-	}
+	row := ui.Row().Label("rail terminal row").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Align(s.Center), s.Gap(2),
+		s.When(active, s.Background(s.Palette.SurfacePressed)))
 	row.Children(func() {
-		b := ui.ButtonBase(c).Label("rail terminal").Grow(1).Height(30).Radius(6).
-			Padding(0, 8).Gap(9).AlignItems(ui.Center)
+		b := ui.ButtonBase().Label("rail terminal").Style(s.Grow(1), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
+			s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover))))
 		b.Children(func() {
-			ui.Icon(c, iconTerminal).FontSize(16).TextColor(color).Shrink(0)
-			ui.Text(c, "Terminal").FontSize(13).FontWeight(weight).
-				TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+			ui.Icon(iconTerminal).Style(s.FontSize(16), s.TextColor(color), s.NoShrink(true))
+			ui.Text("Terminal").Style(s.FontSize(13), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.
+				Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 			if count := len(a.workbenchTerminals()); count > 0 {
-				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(textSize(textCode, -1)).
-					TextColor(jui.InkTertiaryColor(t)).SingleLine().Shrink(0)
+				ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 			}
-			ui.Icon(c, jui.IconChevronRight).FontSize(9).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
+			ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 		})
-		if b.Hovered() && !active {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() && !active {
+		b.OnClick(func() {
+			if a.workbenchPage == pageTerminal {
+				return
+			}
 			a.setWorkbenchPage(pageTerminal)
-		}
-		plus := ui.ButtonBase(c).Size(20, 20).Radius(4).Center().
+			a.publishUI()
+		})
+		plus := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+			s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("rail new terminal").Tooltip("New terminal (⌘T)")
 		plus.Children(func() {
-			ui.Icon(c, jui.IconPlus).FontSize(12).TextColor(t.TextMuted)
+			ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
-		if plus.Hovered() {
-			plus.Background(t.SurfaceHover)
-		}
-		if plus.Clicked() {
+		plus.OnClick(func() {
 			a.newTerminalFromSidebar()
-		}
-		workbenchPopover(c, plus, &a.terminalsView().picker, func() { a.terminalHostPickerPanel(c) })
+			a.publishUI()
+		})
+		workbenchPopover(plus, a.bindBool(&a.terminalsView().picker), func(ui.Element) { a.terminalHostPickerPanel() })
 	})
 }
 
-func (a *App) workbenchPageView(c *ui.Context) {
-	switch a.workbenchPage {
-	case pageBot:
-		a.workbenchBotPage(c)
-	case pageGit:
-		a.workbenchGitPage(c)
-	case pageGitHub:
-		a.workbenchGitHubPage(c)
-	case pageTerminal:
-		a.workbenchTerminalPage(c)
-	case pageFiles:
-		a.workbenchFilesPage(c)
-	default:
-		a.workbenchChatPage(c)
-	}
+func (a *App) workbenchPageView() {
+	page := sel(a, func() workbenchPage {
+		page := a.workbenchPage
+		switch {
+		case page == pageChat && a.activeBotChat() != nil:
+			page = pageBot
+		case page == pageBot && a.active() != nil && a.activeBotChat() == nil:
+			page = pageChat
+		}
+		return page
+	})
+	ui.DynamicOn(page.Get, func(page workbenchPage) {
+		switch page {
+		case pageBot:
+			a.workbenchBotPage()
+		case pageGit:
+			a.workbenchGitPage()
+		case pageGitHub:
+			a.workbenchGitHubPage()
+		case pageTerminal:
+			a.workbenchTerminalPage()
+		case pageFiles:
+			a.workbenchFilesPage()
+		default:
+			a.workbenchChatPage()
+		}
+	})
 }
 
-func (a *App) workbenchChatRow(c *ui.Context, chat *chatState, tr ui.ElementTransition) {
+type workbenchChatRowKey struct {
+	deleting bool
+	dot      s.Color
+	title    string
+	botTag   string
+	age      string
+	preview  string
+}
+
+func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
+	c := ui.Current()
 	t := c.Theme()
-	deleting := a.chatDeleting(chat.meta.ID)
-	active := !deleting && a.active() == chat
-	label := "chat row " + chat.meta.ID
-	if deleting {
-		label = "chat deleting " + chat.meta.ID
-	}
-	b := ui.ButtonBase(c.Key("wb-chat:"+chat.meta.ID)).Transition(tr).
-		Label(label).FillWidth().Height(46).
-		Radius(7).Padding(5, 8).Gap(7).AlignItems(ui.Center)
-	b.Children(func() {
+	deleting := sel(a, func() bool { return a.chatDeleting(chat.meta.ID) })
+	active := sel(a, func() bool { return !a.chatDeleting(chat.meta.ID) && a.active() == chat })
+	label := sel(a, func() string {
+		if a.chatDeleting(chat.meta.ID) {
+			return "chat deleting " + chat.meta.ID
+		}
+		return "chat row " + chat.meta.ID
+	})
+	row := sel(a, func() workbenchChatRowKey {
+		key := workbenchChatRowKey{
+			deleting: a.chatDeleting(chat.meta.ID),
+			dot:      jui.InkTertiaryColor(t),
+		}
 		activity, _ := a.chatActivityFor(chat)
-		dot := jui.InkTertiaryColor(t)
 		attention := false
 		switch activity {
 		case chatRowWorking:
-			dot = t.Success
+			key.dot = s.Palette.Success
 		case chatRowBlocked, chatRowApproval:
-			dot = t.Warning
+			key.dot = s.Palette.Warning
 			attention = true
 		case chatRowQuestion:
-			dot = t.Danger
+			key.dot = s.Palette.Danger
 			attention = true
 		}
 		if _, lost := chatOrchAlert(chat); lost {
-			dot = t.Danger
+			key.dot = s.Palette.Danger
 			attention = true
 		}
 		if activity == chatRowIdle && !attention {
 			switch {
 			case a.remoteChatWorking(chat):
-				dot = t.Success
+				key.dot = s.Palette.Success
 			case a.chatUnread(chat.meta.ID):
-				dot = jui.UnreadDotColor(t)
+				key.dot = jui.UnreadDotColor(t)
 			}
 		}
-		ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0).
-			Label("chat status " + chat.meta.ID)
-		title := sidebarChatTitle(chat.meta.Title)
-		titleColor := t.Text
-		if deleting {
-			titleColor = t.TextMuted
-		}
-		botTag := a.sidebarChatBotLabel(chat)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(400).
-					TextColor(titleColor).SingleLine().Shrink(1).MinWidth(0).Tooltip(title)
-				if botTag != "" && !deleting {
-					a.workbenchChatBotTag(c, chat, botTag)
-				}
-				ui.Box(c).Grow(1)
-				if deleting {
-					ui.Text(c, "Deleting").Font("monospace").FontSize(textSize(textCode, -2)).
-						TextColor(t.TextMuted).SingleLine().Shrink(0)
-				} else if age := sidebarChatAge(chat, time.Now()); age != "" {
-					ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -2)).
-						TextColor(jui.InkTertiaryColor(t)).SingleLine().Shrink(0)
+		key.title = sidebarChatTitle(chat.meta.Title)
+		key.botTag = a.sidebarChatBotLabel(chat)
+		key.age = sidebarChatAge(chat, time.Now())
+		key.preview = workbenchChatPreview(chat)
+		return key
+	})
+	b := ui.ButtonBase().Key("wb-chat:"+chat.meta.ID).Style(tr,
+		s.Width(s.Fill), s.Height(46), s.Radius(7), s.Padding(5, 8), s.Gap(7), s.Align(s.Center),
+		s.When(func() bool { return active.Get() }, s.Background(jui.SidebarSelectedFill(t))),
+		s.When(func() bool { return !active.Get() && !deleting.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover))),
+		ui.LiveOpacity(func() float32 {
+			if deleting.Get() {
+				return 0.55
+			}
+			return 1
+		})).Label(label)
+	b.Children(func() {
+		ui.DynamicOn(row.Get, func(row workbenchChatRowKey) {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(row.dot), s.NoShrink(true)).
+				Label("chat status " + chat.meta.ID)
+			titleColor := s.Palette.Text
+			if row.deleting {
+				titleColor = s.Palette.TextMuted
+			}
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(row.title)
+					if row.botTag != "" && !row.deleting {
+						a.workbenchChatBotTag(chat, row.botTag)
+					}
+					ui.Box().Style(s.Grow(1))
+					if row.deleting {
+						ui.Text("Deleting").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
+							TextMuted), s.SingleLine(true), s.NoShrink(true))
+					} else if row.age != "" {
+						ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+					}
+				})
+				if row.deleting {
+					ui.Text("Deleting…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true))
+				} else {
+					ui.Text(row.preview).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				}
 			})
-			if deleting {
-				ui.Text(c, "Deleting…").FontSize(textSize(textInterface, -1)).
-					TextColor(t.TextMuted).SingleLine()
-			} else {
-				ui.Text(c, workbenchChatPreview(chat)).FontSize(textSize(textInterface, -1)).
-					TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0)
-			}
 		})
 	})
-	if deleting {
-		b.Opacity(0.55)
-		return
-	}
-	if active {
-		b.Background(jui.SidebarSelectedFill(t))
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
 	b.ContextMenu(func(m *ui.Menu) { a.sidebarChatMenuItems(m, chat) })
-	a.hostRebindPopover(c, b, hostRebindChat, chat.meta.ID)
-	if b.Clicked() {
+	a.hostRebindPopover(b, hostRebindChat, chat.meta.ID)
+	b.OnClick(func() {
+		if a.chatDeleting(chat.meta.ID) {
+			return
+		}
 		a.selectChat(chat.meta.ID)
-	}
+		a.publishUI()
+	})
 }
 
 // workbenchChatPreview is the row's second line: the newest message. A chat
@@ -992,116 +1132,127 @@ func workbenchChatPreview(chat *chatState) string {
 
 // workbenchChatBotTag draws the source of a work chat the bot opened: the
 // owning bot's face and name, on the title line after the title.
-func (a *App) workbenchChatBotTag(c *ui.Context, chat *chatState, name string) {
+func (a *App) workbenchChatBotTag(chat *chatState, name string) {
+	c := ui.Current()
 	t := c.Theme()
 	projectID := strings.TrimSpace(chat.meta.ProjectID)
 	botID := normalizeChatRef(chat.meta.BotID)
 	src, custom := a.botAvatarSource(t, projectID, botID)
-	ui.Row(c).Gap(4).Padding(1, 5).Radius(4).Background(t.SurfaceHover).Shrink(0).
-		AlignItems(ui.Center).Label("chat bot tag " + name).Children(func() {
-		face := ui.Row(c).Width(12).Height(12).Shrink(0)
+	ui.Row().Style(s.Gap(4), s.Padding(1, 5), s.Radius(4), s.Background(s.Palette.SurfaceHover), s.NoShrink(true), s.Align(s.Center)).Label("chat bot tag " + name).Children(func() {
+		face := ui.Row().Style(s.Width(12), s.Height(12), s.NoShrink(true))
 		face.Children(func() {
 			switch {
 			case src == nil:
-				ui.Icon(c, jui.IconBot).FontSize(8).TextColor(t.TextMuted)
+				ui.Icon(jui.IconBot).Style(s.FontSize(8), s.TextColor(s.Palette.TextMuted))
 			case custom:
-				ui.Image(c, src).Width(11).Height(11).Fit(ui.Cover).Radius(1.5)
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(11), s.Height(11), s.Radius(1.5))
 			default:
-				ui.Image(c, src).Width(10).Height(10).Fit(ui.Contain).Radius(1)
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(10), s.Height(10), s.Radius(1))
 			}
 		})
-		ui.Text(c, botCapRunes(name, 8)).FontSize(textSize(textInterface, -2)).
-			TextColor(t.TextMuted).SingleLine()
+		ui.Text(botCapRunes(name, 8)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.
+			TextMuted), s.SingleLine(true))
 	})
 }
 
-func (a *App) workbenchChatPage(c *ui.Context) {
+func (a *App) workbenchChatPage() {
+	c := ui.Current()
 	t := c.Theme()
-	chats := a.workbenchChats()
-	visible := a.workbenchVisibleChats(chats)
-	ui.Row(c).FillWidth().FillHeight().Children(func() {
-		ui.Column(c).Label("workbench chat list").Width(workbenchChatListWidth).Shrink(0).
-			FillHeight().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Row(c).Label("workbench chat list header").Height(44).Shrink(0).FillWidth().
-				Padding(0, 14).Gap(8).AlignItems(ui.Center).
-				BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-				ui.Text(c, "Recent").FontSize(13).FontWeight(600).
-					TextColor(t.Text).SingleLine()
-				ui.Text(c, strconv.Itoa(len(chats))).Font("monospace").
-					FontSize(11).TextColor(inkTertiaryColor(t)).SingleLine()
-				ui.Spacer(c)
-				filterIcon := iconFilter
-				if a.workbenchChatFilterOpen || a.workbenchChatFilter != "" {
-					filterIcon = iconClose
-				}
-				filter := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().
+	visible := selFunc(a, func() []*chatState { return a.workbenchVisibleChats(a.workbenchChats()) }, workbenchSameChatStates)
+	filterOpen := sel(a, func() bool { return a.workbenchChatFilterOpen })
+	unreadOnly := sel(a, func() bool { return a.workbenchUnreadOnly })
+	filterSig := a.bindString(&a.workbenchChatFilter)
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Column().Label("workbench chat list").Style(s.Width(workbenchChatListWidth), s.NoShrink(true), s.Height(s.Fill), s.BorderColor(s.Palette.
+			Border), s.BorderWidth(0, 0.5, 0, 0)).Children(func() {
+			ui.Row().Label("workbench chat list header").Style(s.Height(44), s.NoShrink(true), s.Width(s.Fill), s.Padding(0, 14), s.Gap(8), s.Align(s.Center), s.BorderColor(s.Palette.
+				Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
+				ui.Text("Recent").Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.
+					Text), s.SingleLine(true))
+				ui.Textf("%d", sel(a, func() int { return len(a.workbenchChats()) })).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true))
+				ui.Spacer()
+				filter := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+					s.Hover(s.Background(s.Palette.SurfaceHover))).
 					Label("workbench chat filter button").Tooltip("Filter chats")
 				filter.Children(func() {
-					ui.Icon(c, filterIcon).FontSize(13).TextColor(t.TextMuted)
+					ui.DynamicOn(filterOpen.Get, func(open bool) {
+						filterIcon := iconFilter
+						if open {
+							filterIcon = iconClose
+						}
+						ui.Icon(filterIcon).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+					})
 				})
-				if filter.Hovered() {
-					filter.Background(t.SurfaceHover)
-				}
-				if filter.Clicked() {
+				filter.OnClick(func() {
 					a.workbenchChatFilterOpen = !a.workbenchChatFilterOpen
 					if !a.workbenchChatFilterOpen {
 						a.workbenchChatFilter = ""
+						filterSig.Set("")
 					}
-				}
-				chip := ui.ButtonBase(c).Height(22).Radius(6).Padding(0, 7).Gap(5).
-					AlignItems(ui.Center).Label("unread filter").Tooltip("Show only unread chats")
-				chip.BorderWidth(0.5).BorderColor(t.Border)
-				chip.Children(func() {
-					ui.Box(c).Size(5, 5).Radius(2.5).Background(t.Danger).Shrink(0)
-					ui.Text(c, "Unread").FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+					a.publishUI()
 				})
-				if a.workbenchUnreadOnly {
-					chip.Background(t.Surface)
-				} else if chip.Hovered() {
-					chip.Background(t.SurfaceHover)
-				}
-				if chip.Clicked() {
+				chip := ui.ButtonBase().Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Gap(5), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+					s.When(unreadOnly, s.Background(s.Palette.Surface)),
+					s.When(func() bool { return !unreadOnly.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+					Label("unread filter").Tooltip("Show only unread chats")
+				chip.Children(func() {
+					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Palette.Danger), s.NoShrink(true))
+					ui.Text("Unread").Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				})
+				chip.OnClick(func() {
 					a.workbenchUnreadOnly = !a.workbenchUnreadOnly
-				}
+					a.publishUI()
+				})
 			})
-			if a.workbenchChatFilterOpen {
-				ui.Row(c).FillWidth().Height(36).Shrink(0).Padding(4, 10).
-					BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-					box := ui.Row(c).FillWidth().Height(26).Radius(6).Padding(0, 8).
-						Gap(6).AlignItems(ui.Center).Background(t.SurfaceHover).Children(func() {
-						ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-						ui.TextInputBase(c, &a.workbenchChatFilter).Grow(1).MinWidth(0).
-							FontSize(12).TextColor(t.Text).Placeholder("Filter chats").
+			ui.Show(filterOpen, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(36), s.NoShrink(true), s.Padding(4, 10), s.BorderColor(s.Palette.
+					Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Background(s.Palette.
+						SurfaceHover)).Children(func() {
+						ui.Icon(iconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						ui.TextInputBase(filterSig).
+							Placeholder("Filter chats").OnChange(func() {
+							a.workbenchChatFilter = filterSig.Peek()
+							a.publishUI()
+						}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(s.Palette.
+							Text)).
 							Label("workbench chat filter").AutoFocus()
 					})
-					_ = box
 				})
-			}
-			ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 8, 0, 8).Margin(0, 0, 6, 0).Label("workbench chat list scroll").
+			})
+			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 8, 0, 8), s.Margin(0, 0, 6, 0)).Label("workbench chat list scroll").
 				Children(func() {
-					if len(visible) == 0 {
-						ui.Text(c, "No chats").FontSize(13).
-							TextColor(t.TextMuted).Padding(8, 8)
-						return
-					}
-					keys := make([]string, len(visible))
-					for i, chat := range visible {
-						keys[i] = "wb-chat:" + chat.meta.ID
-					}
-					tr := a.listExitTransition(c, "wb-chat-list:"+a.selectedProjectID, keys, jui.ListRowExitTransition)
-					ui.Column(c.Key("wb-chat-list:" + a.selectedProjectID)).FillWidth().Children(func() {
-						for _, chat := range visible {
-							a.workbenchChatRow(c, chat, tr)
-						}
+					ui.Show(func() bool { return len(visible.Get()) == 0 }, func() {
+						ui.Text("No chats").Style(s.FontSize(13), s.TextColor(s.Palette.
+							TextMuted), s.Padding(8, 8))
+					}, func() {
+						tr := a.listExitTransition("wb-chat-list:"+a.selectedProjectID, nil, jui.ListRowExitTransition)
+						ui.Column().Key("wb-chat-list:" + a.selectedProjectID).Style(s.Width(s.Fill)).Children(func() {
+							ui.For(visible, func(chat *chatState) string { return chat.meta.ID }, func(chat *chatState) {
+								a.workbenchChatRow(chat, tr)
+							})
+						})
 					})
 				})
 		})
-		ui.Column(c).Label("chat pane").Grow(1).MinWidth(0).FillHeight().Clip().
+		ui.Column().Label("chat pane").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip)).
 			ObserveInput(a.observeActiveChatInput).Children(func() {
-			a.chatHeader(c)
-			a.chatColumnContent(c)
+			a.chatHeader()
+			a.chatColumnContent()
 		})
 	})
+}
+
+func workbenchSameChatStates(a, b []*chatState) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // workbenchVisibleChats applies the chat list header's own filter and unread
@@ -1123,7 +1274,8 @@ func (a *App) workbenchVisibleChats(chats []*chatState) []*chatState {
 	return out
 }
 
-func (a *App) workbenchBotBoard(c *ui.Context, chat *chatState) {
+func (a *App) workbenchBotBoard(chat *chatState) {
+	c := ui.Current()
 	projectID := strings.TrimSpace(chat.meta.ProjectID)
 	if projectID == "" {
 		return
@@ -1141,408 +1293,458 @@ func (a *App) workbenchBotBoard(c *ui.Context, chat *chatState) {
 			latest = row.LastActivity
 		}
 	}
-	ui.Column(c).Label("bot board card").FillWidth().FillHeight().MinHeight(0).Children(func() {
-		ui.Row(c).Label("bot board head").FillWidth().Height(52).Padding(0, 14).
-			Gap(7).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+	ui.Column().Label("bot board card").Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+		ui.Row().Label("bot board head").Style(s.Width(s.Fill), s.Height(52), s.Padding(0, 14), s.Gap(7), s.Align(s.Center), s.BorderColor(s.Palette.
+			Border), s.BorderWidth(0, 0, 0.5, 0)).
 			Children(func() {
-				ui.Text(c, "Board").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
-				ui.Text(c, projectName).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
-					SingleLine().Grow(1).MinWidth(0)
-				jui.IconButton(c, jui.IconRefresh, "refresh board", "Refresh board", false, a.refresh)
-				jui.IconButton(c, jui.IconGear, "settings", "Settings", false, a.openSettings)
+				ui.Text("Board").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text))
+				ui.Text(projectName).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				jui.IconButton(jui.IconRefresh, "refresh board", "Refresh board", false, a.refresh)
+				jui.IconButton(jui.IconGear, "settings", "Settings", false, a.openSettings)
 			})
-		ui.Row(c).Label("bot board sub").FillWidth().Height(24).Padding(0, 14).
-			AlignItems(ui.Center).Children(func() {
-			ui.Text(c, strconv.Itoa(len(rows))+" items").FontSize(textSize(textInterface, -2)).
-				TextColor(t.TextMuted).SingleLine()
-			ui.Spacer(c)
+		ui.Row().Label("bot board sub").Style(s.Width(s.Fill), s.Height(24), s.Padding(0, 14), s.Align(s.Center)).Children(func() {
+			ui.Text(strconv.Itoa(len(rows))+" items").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.
+				TextMuted), s.SingleLine(true))
+			ui.Spacer()
 			if latest > 0 {
-				ui.Text(c, "Updated "+time.UnixMilli(latest).Local().Format("15:04")).
-					FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).SingleLine()
+				ui.Text("Updated "+time.UnixMilli(latest).Local().Format("15:04")).
+					Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			}
 		})
-		ui.Scroll(c).Label("bot board scroll").FillWidth().Grow(1).MinHeight(0).
-			Padding(4, 10, 8, 10).Children(func() {
-			ui.Column(c).FillWidth().Gap(10).Children(func() {
+		ui.ScrollView().Label("bot board scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 10, 8, 10)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 				for _, group := range board.Groups {
-					ui.Column(c).FillWidth().Children(func() {
-						ui.Row(c).Height(24).Padding(0, 4).Gap(6).AlignItems(ui.Center).
+					ui.Column().Style(s.Width(s.Fill)).Children(func() {
+						ui.Row().Style(s.Height(24), s.Padding(0, 4), s.Gap(6), s.Align(s.Center)).
 							Label("board group " + group.Key).Children(func() {
-							ui.Text(c, group.Title).FontSize(textSize(textInterface, -1.5)).
-								TextColor(t.TextMuted).SingleLine()
-							ui.Text(c, strconv.Itoa(len(group.Rows))).FontSize(textSize(textInterface, -1.5)).
-								TextColor(jui.InkTertiaryColor(t)).SingleLine()
+							ui.Text(group.Title).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.
+								TextMuted), s.SingleLine(true))
+							ui.Text(strconv.Itoa(len(group.Rows))).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 						})
 						if len(group.Rows) == 0 {
-							ui.Row(c).Height(24).Padding(0, 9).Label("board group empty " + group.Key).
+							ui.Row().Style(s.Height(24), s.Padding(0, 9)).Label("board group empty " + group.Key).
 								Children(func() {
-									ui.Text(c, "—").FontSize(textSize(textInterface, -1.5)).
-										TextColor(jui.InkTertiaryColor(t)).SingleLine()
+									ui.Text("—").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 								})
 							return
 						}
 						for _, row := range group.Rows {
-							b := ui.ButtonBase(c).FillWidth().Height(38).Radius(7).
-								Padding(0, 9).Gap(7).Label("board row " + row.ChatID).
+							state := row.Status
+							if age := botBoardActivityLabel(row.LastActivity, now); age != "" {
+								state += " · " + age
+							}
+							prominentBg := s.Color{}
+							if t.Dark {
+								prominentBg = t.Warning.Mix(t.Background, 0.90)
+							} else {
+								prominentBg = s.Hex("#FEFBE9")
+							}
+							b := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(38), s.Radius(7), s.Padding(0, 9), s.Gap(7),
+								s.When(botBoardGroupProminent(group.Key), s.Background(prominentBg)),
+								s.Hover(s.Background(s.Palette.SurfaceHover))).Label("board row " + row.ChatID).
 								Tooltip(botBoardRowTip(row, now)).Children(func() {
-								ui.Box(c).Size(6, 6).Radius(3).Shrink(0).
-									Background(botBoardDotColor(t, group.Key)).Label("board dot " + row.ChatID)
-								ui.Text(c, row.Title).FontSize(textSize(textInterface, -0.5)).TextColor(t.Text).
-									SingleLine().Grow(1).MinWidth(0).Tooltip(row.Title)
-								state := row.Status
-								if age := botBoardActivityLabel(row.LastActivity, now); age != "" {
-									state += " · " + age
-								}
-								ui.Text(c, state).FontSize(textSize(textInterface, -1.5)).
-									TextColor(botBoardStatusColor(t, group.Key)).SingleLine().Shrink(0)
+								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(botBoardDotColor(t, group.Key))).Label("board dot " + row.ChatID)
+								ui.Text(row.Title).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(row.Title)
+								ui.Text(state).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(botBoardStatusColor(t, group.Key)), s.SingleLine(true), s.NoShrink(true))
 							})
-							if botBoardGroupProminent(group.Key) {
-								bg := ui.Hex("#FEFBE9")
-								if t.Dark {
-									bg = t.Warning.Mix(t.Background, 0.90)
-								}
-								b.Background(bg)
-							}
-							if b.Hovered() {
-								b.Background(t.SurfaceHover)
-							}
-							if b.Clicked() {
+							b.OnClick(func() {
 								a.selectChat(row.ChatID)
-							}
+								a.publishUI()
+							})
 						}
 					})
 				}
 			})
 		})
-		ui.Row(c).Label("bot board foot").FillWidth().Height(42).Shrink(0).
-			Padding(0, 14).Gap(7).AlignItems(ui.Center).
-			BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Icon(c, iconTarget).FontSize(13).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "Goals").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
-			ui.Spacer(c)
-			ui.Icon(c, jui.IconChevronRight).FontSize(9).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
+		ui.Row().Label("bot board foot").Style(s.Width(s.Fill), s.Height(42), s.NoShrink(true), s.Padding(0, 14), s.Gap(7), s.Align(s.Center), s.BorderColor(s.Palette.
+			Border), s.BorderWidth(0.5, 0, 0, 0)).Children(func() {
+			ui.Icon(iconTarget).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text("Goals").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Spacer()
+			ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 		})
 	})
 }
 
-func (a *App) workbenchBotPage(c *ui.Context) {
-	chat := a.activeBotChat()
-	if chat == nil {
-		chatEmptyState(c, "没有 Bot")
-		return
-	}
-	if a.botMemoryVisible(chat) {
-		ui.Column(c).Label("bot page").FillWidth().FillHeight().Clip().Children(func() {
-			a.chatHeader(c)
-			ui.Column(c).Label("bot memory body").Grow(1).MinHeight(0).Children(func() {
-				a.botMemorySubview(c)
+type workbenchBotPageKey struct {
+	chatID string
+	memory bool
+}
+
+func (a *App) workbenchBotPage() {
+	c := ui.Current()
+	key := sel(a, func() workbenchBotPageKey {
+		chat := a.activeBotChat()
+		if chat == nil {
+			return workbenchBotPageKey{}
+		}
+		return workbenchBotPageKey{chatID: chat.meta.ID, memory: a.botMemoryVisible(chat)}
+	})
+	ui.DynamicOn(key.Get, func(key workbenchBotPageKey) {
+		chat := a.activeBotChat()
+		if chat == nil {
+			chatEmptyState("没有 Bot")
+			return
+		}
+		if key.memory {
+			ui.Column().Label("bot page").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+				a.chatHeader()
+				ui.Column().Label("bot memory body").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+					a.botMemorySubview()
+				})
 			})
-		})
-		return
-	}
-	t := c.Theme()
-	ui.Row(c).FillWidth().FillHeight().Children(func() {
-		ui.Column(c).Label("bot conversation").Grow(1).MinWidth(0).FillHeight().Clip().
-			ObserveInput(a.observeActiveChatInput).Children(func() {
-			a.chatHeader(c)
-			a.chatColumnContent(c)
-		})
-		ui.Column(c).Label("bot board column").Width(workbenchBotBoardWidth).Shrink(0).FillHeight().
-			Background(jui.InspectorSurface(t)).BorderWidth(0, 0, 0, 0.5).BorderColor(t.Border).
-			Children(func() {
-				a.workbenchBotBoard(c, chat)
+			return
+		}
+		t := c.Theme()
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Label("bot conversation").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip)).
+				ObserveInput(a.observeActiveChatInput).Children(func() {
+				a.chatHeader()
+				a.chatColumnContent()
 			})
+			ui.Column().Label("bot board column").Style(s.Width(workbenchBotBoardWidth), s.NoShrink(true), s.Height(s.Fill), s.Background(jui.InspectorSurface(t)), s.BorderColor(s.Palette.
+				Border), s.BorderWidth(0, 0, 0, 0.5)).
+				Children(func() {
+					workbenchRebuild(a.workbenchRepaint(), func() {
+						a.workbenchBotBoard(chat)
+					})
+				})
+		})
 	})
 }
 
-func (a *App) workbenchGitHeader(c *ui.Context) {
-	t := c.Theme()
+func (a *App) workbenchGitHeader() {
 	st := a.git.data.Status
 	branch := strings.TrimSpace(st.Branch)
 	if branch == "" {
 		branch = "main"
 	}
-	ui.Row(c).Label("git panel header").Height(44).FillWidth().Padding(0, 16).
-		Gap(8).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+	hasBranches := sel(a, func() bool { return len(a.git.data.Branches) > 0 })
+	hasWorktrees := sel(a, func() bool { return len(a.git.data.Worktrees) > 1 })
+	hasAheadBehind := sel(a, func() bool {
+		st := a.git.data.Status
+		return st.Ahead > 0 || st.Behind > 0
+	})
+	moreOpen := sel(a, func() bool { return a.git.moreOpen })
+	branchName := sel(a, func() string {
+		branch := strings.TrimSpace(a.git.data.Status.Branch)
+		if branch == "" {
+			branch = "main"
+		}
+		return branch
+	})
+	aheadBehind := sel(a, func() string {
+		st := a.git.data.Status
+		return "↑" + strconv.Itoa(st.Ahead) + " ↓" + strconv.Itoa(st.Behind)
+	})
+	ui.Row().Label("git panel header").Style(s.Height(44), s.Width(s.Fill), s.Padding(0, 16), s.Gap(8), s.Align(s.Center), s.BorderColor(s.Palette.
+		Border), s.BorderWidth(0, 0, 0.5, 0)).
 		Children(func() {
-			if len(a.git.data.Branches) > 0 {
-				a.gitBranchSelector(c)
-			} else {
-				ui.Icon(c, jui.IconBranch).FontSize(13).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, branch).FontSize(textSize(textInterface, 0)).FontWeight(600).
-					TextColor(t.Text).SingleLine().Tooltip("当前分支")
-			}
-			if len(a.git.data.Worktrees) > 1 {
-				a.gitWorktreeSelector(c)
-			}
-			if st.Ahead > 0 || st.Behind > 0 {
-				ui.Text(c, "↑"+strconv.Itoa(st.Ahead)+" ↓"+strconv.Itoa(st.Behind)).
-					Font("monospace").FontSize(textSize(textCode, -1.5)).TextColor(t.TextMuted).
-					SingleLine().Shrink(0)
-			}
-			ui.Spacer(c)
-			a.workbenchGitViewControls(c)
-			a.gitSyncControl(c)
-			jui.IconButton(c, jui.IconRefresh, "refresh git", "刷新 (⌘R)", false, a.refreshGitPanel)
-			more := ui.ButtonBase(c).Size(26, 26).Radius(5).Center().Label("git more").
+			ui.Show(hasBranches, func() {
+				a.gitBranchSelector()
+			}, func() {
+				ui.Icon(jui.IconBranch).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Text(branchName).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.
+					Text), s.SingleLine(true)).Tooltip("当前分支")
+			})
+			ui.Show(hasWorktrees, func() {
+				a.gitWorktreeSelector()
+			})
+			ui.Show(hasAheadBehind, func() {
+				ui.Text(aheadBehind).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+			})
+			ui.Spacer()
+			a.workbenchGitViewControls()
+			a.gitSyncControl()
+			jui.IconButton(jui.IconRefresh, "refresh git", "刷新 (⌘R)", false, a.refreshGitPanel)
+			more := ui.ButtonBase().Style(s.Width(26), s.Height(26), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
+				s.When(moreOpen, s.Background(s.Palette.SurfaceHover)),
+				s.Hover(s.Background(s.Palette.SurfaceHover))).Label("git more").
 				Tooltip("更多 Git 操作")
-			more.Children(func() { ui.Icon(c, jui.IconMore).FontSize(13).TextColor(t.TextMuted) })
-			if more.Hovered() || a.git.moreOpen {
-				more.Background(t.SurfaceHover)
-			}
-			if more.Clicked() {
+			more.Children(func() { ui.Icon(jui.IconMore).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted)) })
+			more.OnClick(func() {
 				a.git.moreOpen = !a.git.moreOpen
-			}
-			ui.Popover(c, more, &a.git.moreOpen, func() { a.gitMorePanel(c) })
+				a.publishUI()
+			})
+			ui.Popover(more, a.bindBool(&a.git.moreOpen), func(ui.Element) { a.gitMorePanel() })
 		})
 }
 
-func (a *App) workbenchGitHistory(c *ui.Context) {
+func (a *App) workbenchGitHistory() {
+	c := ui.Current()
 	t := c.Theme()
-	allCommits := a.git.data.Log.Commits
-	if len(allCommits) == 0 {
-		ui.Text(c, "没有历史").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Padding(10, 12)
-		return
-	}
-	if a.git.historyFilterOpen || a.git.historyFilter != "" {
-		ui.Row(c).FillWidth().Height(34).Padding(4, 10).Gap(6).AlignItems(ui.Center).
-			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Height(24).Padding(0, 7).Gap(5).AlignItems(ui.Center).
-				Radius(5).Background(t.SurfaceHover).Children(func() {
-				ui.Icon(c, jui.IconSearch).FontSize(11).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
-				ui.TextInputBase(c, &a.git.historyFilter).Grow(1).MinWidth(0).
-					FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).
-					Placeholder("搜索提交 (⌘P)").Label("git history filter").AutoFocus()
+	filterOpen := sel(a, func() bool { return a.git.historyFilterOpen || a.git.historyFilter != "" })
+	filterSig := a.bindString(&a.git.historyFilter)
+	ui.Show(filterOpen, func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(34), s.Padding(4, 10), s.Gap(6), s.Align(s.Center), s.BorderColor(s.Palette.
+			Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 7), s.Gap(5), s.Align(s.Center), s.Radius(5), s.Background(s.Palette.
+				SurfaceHover)).Children(func() {
+				ui.Icon(jui.IconSearch).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+				ui.TextInputBase(filterSig).
+					Placeholder("搜索提交 (⌘P)").OnChange(func() {
+					a.git.historyFilter = filterSig.Peek()
+					a.publishUI()
+				}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.
+					Text)).
+					Label("git history filter").AutoFocus()
 			})
-			gitRowAction(c, jui.IconEsc, "close history filter", "关闭搜索", false, func() {
+			gitRowAction(jui.IconEsc, "close history filter", "关闭搜索", false, func() {
 				a.git.historyFilter = ""
+				filterSig.Set("")
 				a.git.historyFilterOpen = false
+				a.publishUI()
 			})
 		})
-	}
-	commits := a.filteredGitCommits(allCommits)
-	if len(commits) == 0 {
-		ui.Text(c, "没有匹配的提交").FontSize(textSize(textInterface, -1)).
-			TextColor(t.TextMuted).Padding(12, 12)
-		return
-	}
-	now := time.Now()
-	ui.Scroll(c).Label("workbench git log").FillWidth().Grow(1).MinHeight(0).
-		Padding(6, 8).Children(func() {
-		ui.Column(c).FillWidth().Children(func() {
-			for i, commit := range commits {
-				if day := commitDayLabel(commit.Time, now); day != "" &&
-					(i == 0 || day != commitDayLabel(commits[i-1].Time, now)) {
-					gitDayCaption(c, day)
-				}
-				selected := commit.Hash == a.git.selectedCommit.Hash
-				row := ui.ButtonBase(c).FillWidth().Height(44).Radius(7).Padding(6, 9).
-					Gap(8).AlignItems(ui.Center).Label("commit " + commit.Hash).
-					Tooltip(commit.Hash + "\n" + commitTimeTip(commit)).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, commit.Subject).FontSize(textSize(textInterface, -0.5)).
-							TextColor(t.Text).SingleLine().MinWidth(0).Tooltip(commit.Subject)
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, commit.Short).Font("monospace").
-								FontSize(textSize(textCode, -1.5)).TextColor(jui.InkTertiaryColor(t)).SingleLine()
-							ui.Text(c, relativeTime(commit.Time, now)).FontSize(textSize(textInterface, -2)).
-								TextColor(jui.InkTertiaryColor(t)).SingleLine()
+	})
+	workbenchRebuild(a.workbenchRepaint(), func() {
+		allCommits := a.git.data.Log.Commits
+		if len(allCommits) == 0 {
+			ui.Text("没有历史").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
+			return
+		}
+		commits := a.filteredGitCommits(allCommits)
+		if len(commits) == 0 {
+			ui.Text("没有匹配的提交").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+				TextMuted), s.Padding(12, 12))
+			return
+		}
+		now := time.Now()
+		ui.ScrollView().Label("workbench git log").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(6, 8)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				for i, commit := range commits {
+					if day := commitDayLabel(commit.Time, now); day != "" &&
+						(i == 0 || day != commitDayLabel(commits[i-1].Time, now)) {
+						gitDayCaption(day)
+					}
+					selected := commit.Hash == a.git.selectedCommit.Hash
+					row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(44), s.Radius(7), s.Padding(6, 9), s.Gap(8), s.Align(s.Center),
+						s.When(selected, s.Background(jui.SidebarSelectedFill(t))),
+						s.When(!selected, s.Hover(s.Background(s.Palette.SurfaceHover)))).Label("commit " + commit.Hash).
+						Tooltip(commit.Hash + "\n" + commitTimeTip(commit)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(commit.Subject).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.
+								Text), s.SingleLine(true), s.MinWidth(0)).Tooltip(commit.Subject)
+							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+								ui.Text(relativeTime(commit.Time, now)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+							})
 						})
 					})
-				})
-				switch {
-				case selected:
-					row.Background(jui.SidebarSelectedFill(t))
-				case row.Hovered():
-					row.Background(t.SurfaceHover)
+					row.OnClick(func() {
+						a.selectGitCommit(commit)
+						a.publishUI()
+					})
 				}
-				if row.Clicked() {
-					a.selectGitCommit(commit)
-				}
-			}
+			})
 		})
 	})
 }
 
-func (a *App) workbenchGitHubPage(c *ui.Context) {
+func (a *App) workbenchGitHubPage() {
 	a.ensureGitHubLoaded()
-	ui.Column(c).Label("workbench github page").FillWidth().FillHeight().MinHeight(0).Children(func() {
-		a.githubPanelView(c)
+	ui.Column().Label("workbench github page").Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+		a.githubPanelView()
 	})
 }
 
-func (a *App) workbenchGitPage(c *ui.Context) {
+type workbenchGitPaneKey struct {
+	history      bool
+	allChanges   bool
+	selectedPath string
+	entries      int
+	firstPath    string
+	commit       string
+}
+
+func (a *App) workbenchGitPage() {
+	c := ui.Current()
 	a.git.open = true
-	a.workbenchGitShortcuts(c)
+	a.workbenchGitShortcuts()
 	t := c.Theme()
 	opsWidth := float32(336)
-	ui.Row(c).Label("workbench git page").FillWidth().FillHeight().Children(func() {
-		ui.Column(c).Label("git ops").Width(opsWidth).Shrink(0).FillHeight().
-			BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).
-			Background(jui.InspectorSurface(t)).Children(func() {
-			a.workbenchGitTabs(c)
-			a.git.split = true
-			if a.git.historyTab {
-				a.workbenchGitHistory(c)
-			} else {
-				a.workbenchGitChangesPane(c)
+	historyTab := sel(a, func() bool { return a.git.historyTab })
+	pane := sel(a, func() workbenchGitPaneKey {
+		commit := ""
+		if a.git.selectedCommit.Hash == "" {
+			if commits := a.git.data.Log.Commits; len(commits) > 0 {
+				commit = commits[0].Hash
 			}
+		} else {
+			commit = a.git.selectedCommit.Hash
+		}
+		firstPath := ""
+		if entries := a.git.data.Status.Entries; len(entries) > 0 {
+			firstPath = entries[0].Path
+		}
+		return workbenchGitPaneKey{
+			history:      a.git.historyTab,
+			allChanges:   a.git.allChanges,
+			selectedPath: a.git.selectedPath,
+			entries:      len(a.git.data.Status.Entries),
+			firstPath:    firstPath,
+			commit:       commit,
+		}
+	})
+	ui.Row().Label("workbench git page").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Column().Label("git ops").Style(s.Width(opsWidth), s.NoShrink(true), s.Height(s.Fill), s.BorderColor(s.Palette.
+			Border), s.Background(jui.InspectorSurface(t)), s.BorderWidth(0, 0.5, 0, 0)).Children(func() {
+			a.workbenchGitTabs()
+			a.git.split = true
+			ui.Show(historyTab, func() {
+				a.workbenchGitHistory()
+			}, func() {
+				a.workbenchGitChangesPane()
+			})
 			a.git.split = false
 		})
-		ui.Column(c).Label("git main").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
-			a.workbenchGitHeader(c)
-			a.gitActionNotice(c)
-			a.workbenchGitFindBar(c)
-			ui.Scroll(c).Label("git main scroll").FillWidth().Grow(1).MinHeight(0).
-				Padding(12, 16).Children(func() {
-				if a.git.historyTab {
-					commits := a.git.data.Log.Commits
-					if len(commits) == 0 {
-						ui.Text(c, "没有历史").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+		ui.Column().Label("git main").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+			a.workbenchGitHeader()
+			a.gitActionNotice()
+			a.workbenchGitFindBar()
+			ui.ScrollView().Label("git main scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(12, 16)).Children(func() {
+				ui.DynamicOn(pane.Get, func(pane workbenchGitPaneKey) {
+					if pane.history {
+						commits := a.git.data.Log.Commits
+						if len(commits) == 0 {
+							ui.Text("没有历史").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+							return
+						}
+						commit := a.git.selectedCommit
+						if commit.Hash == "" {
+							commit = commits[0]
+						}
+						ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+							ui.Text(commit.Subject).Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.
+								Text), s.Width(s.Fill)).Tooltip(commit.Subject)
+							ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+								ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+								ui.Text(gitAuthor(commit)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+									TextMuted), s.SingleLine(true))
+								if commit.Time > 0 {
+									ui.Text(time.Unix(commit.Time, 0).Format("2006-01-02 15:04")).
+										Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+								}
+								if commit.Refs != "" {
+									ui.Text(commit.Refs).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+										TextMuted), s.SingleLine(true))
+								}
+							})
+							a.gitPatchSections("")
+						})
 						return
 					}
-					commit := a.git.selectedCommit
-					if commit.Hash == "" {
-						commit = commits[0]
+					entries := a.git.data.Status.Entries
+					switch {
+					case a.git.allChanges:
+						a.gitChangeInlinePatch("全部改动", "")
+					case a.git.selectedPath != "":
+						a.gitChangeInlinePatch(a.git.selectedPath, a.git.selectedPath)
+					case len(entries) == 0:
+						ui.Text("没有变更").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+					default:
+						a.gitChangeInlinePatch(entries[0].Path, entries[0].Path)
 					}
-					ui.Column(c).FillWidth().Gap(8).Children(func() {
-						ui.Text(c, commit.Subject).FontSize(textSize(textInterface, 3)).FontWeight(600).
-							TextColor(t.Text).FillWidth().Tooltip(commit.Subject)
-						ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, commit.Short).Font("monospace").FontSize(textSize(textCode, -1)).
-								TextColor(jui.InkTertiaryColor(t)).SingleLine()
-							ui.Text(c, gitAuthor(commit)).FontSize(textSize(textInterface, -1)).
-								TextColor(t.TextMuted).SingleLine()
-							if commit.Time > 0 {
-								ui.Text(c, time.Unix(commit.Time, 0).Format("2006-01-02 15:04")).
-									Font("monospace").FontSize(textSize(textCode, -1)).
-									TextColor(jui.InkTertiaryColor(t)).SingleLine()
-							}
-							if commit.Refs != "" {
-								ui.Text(c, commit.Refs).FontSize(textSize(textInterface, -1)).
-									TextColor(t.TextMuted).SingleLine()
-							}
-						})
-						a.gitPatchSections(c, "")
-					})
-					return
-				}
-				entries := a.git.data.Status.Entries
-				switch {
-				case a.git.allChanges:
-					a.gitChangeInlinePatch(c, "全部改动", "")
-				case a.git.selectedPath != "":
-					a.gitChangeInlinePatch(c, a.git.selectedPath, a.git.selectedPath)
-				case len(entries) == 0:
-					ui.Text(c, "没有变更").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-				default:
-					a.gitChangeInlinePatch(c, entries[0].Path, entries[0].Path)
-				}
+				})
 			})
 		})
 	})
 }
 
-func (a *App) workbenchGitTabs(c *ui.Context) {
+func (a *App) workbenchGitTabs() {
+	c := ui.Current()
 	t := c.Theme()
-	entries := len(a.git.data.Status.Entries)
-	ui.Row(c).Label("git ops tabs").Height(38).FillWidth().Padding(6, 8).
-		Gap(2).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+	historyTab := sel(a, func() bool { return a.git.historyTab })
+	ui.Row().Label("git ops tabs").Style(s.Height(38), s.Width(s.Fill), s.Padding(6, 8), s.Gap(2), s.Align(s.Center), s.BorderColor(s.Palette.
+		Border), s.BorderWidth(0, 0, 0.5, 0)).
 		Children(func() {
-			ui.Row(c).FillWidth().Height(28).Padding(2).Radius(7).
-				Background(t.SurfaceHover).Gap(2).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(2), s.Radius(7), s.Background(s.Palette.
+				SurfaceHover), s.Gap(2)).Children(func() {
 				tab := func(label, text string, count int, selected bool, fn func()) {
-					b := ui.ButtonBase(c).Label(label).Grow(1).Height(24).Radius(5).
-						Center().Padding(0, 6)
+					b := ui.ButtonBase().Label(label).Style(s.Grow(1), s.Height(24), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.Padding(0, 6),
+						s.When(selected, s.Background(jui.RaisedSurface(t)), s.TextColor(s.Palette.Text)),
+						s.When(!selected, s.TextColor(s.Palette.TextMuted)),
+						s.When(!selected, s.Hover(s.Background(s.Palette.SurfaceHover))))
 					b.Children(func() {
-						ui.Text(c, text).FontSize(textSize(textInterface, -1.5)).SingleLine()
+						ui.Text(text).Style(s.FontSize(textSize(textInterface, -1.5)), s.SingleLine(true))
 						if count > 0 {
-							ui.Text(c, " "+strconv.Itoa(count)).FontSize(textSize(textInterface, -1.5)).
-								TextColor(jui.InkTertiaryColor(t)).SingleLine()
+							ui.Text(" "+strconv.Itoa(count)).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 						}
 					})
-					if selected {
-						b.Background(jui.RaisedSurface(t)).TextColor(t.Text)
-					} else {
-						b.TextColor(t.TextMuted)
-					}
-					if b.Hovered() && !selected {
-						b.Background(t.SurfaceHover)
-					}
-					if b.Clicked() {
+					b.OnClick(func() {
 						fn()
-					}
+						a.publishUI()
+					})
 				}
-				tab("git tab changes", "Changes", entries, !a.git.historyTab, func() {
-					a.closeGitReview()
-					a.git.historyTab = false
-				})
-				tab("git tab history", "History", 0, a.git.historyTab, func() {
-					a.closeGitReview()
-					a.git.historyTab = true
+				ui.DynamicOn(historyTab.Get, func(history bool) {
+					entries := len(a.git.data.Status.Entries)
+					tab("git tab changes", "Changes", entries, !history, func() {
+						a.closeGitReview()
+						a.git.historyTab = false
+					})
+					tab("git tab history", "History", 0, history, func() {
+						a.closeGitReview()
+						a.git.historyTab = true
+					})
 				})
 			})
 		})
 }
 
-func (a *App) workbenchFilesPage(c *ui.Context) {
+func (a *App) workbenchFilesPage() {
 	a.ensureFilesLoaded()
-	t := c.Theme()
-	ui.Column(c).Label("workbench files page").FillWidth().FillHeight().Children(func() {
-		ui.Row(c).Label("files panel").FillWidth().FillHeight().Children(func() {
-			ui.Column(c).Label("files tree").Width(260).Shrink(0).FillHeight().
-				BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
-				a.workbenchFilesTreeHeader(c)
-				a.workbenchFilesSearch(c)
-				a.workbenchFilesTree(c)
+
+	ui.Column().Label("workbench files page").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Row().Label("files panel").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Label("files tree").Style(s.Width(260), s.NoShrink(true), s.Height(s.Fill), s.BorderColor(s.Palette.
+				Border), s.BorderWidth(0, 0.5, 0, 0)).Children(func() {
+				a.workbenchFilesTreeHeader()
+				a.workbenchFilesSearch()
+				workbenchRebuild(a.workbenchRepaint(), func() {
+					a.workbenchFilesTree()
+				})
 			})
-			ui.Column(c).Label("files editor pane").Grow(1).MinWidth(0).FillHeight().Clip().
+			ui.Column().Label("files editor pane").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip)).
 				Children(func() {
-					a.workbenchFilesEditor(c)
+					a.workbenchFilesEditor()
 				})
 		})
 	})
 }
 
-func (a *App) workbenchFilesTreeHeader(c *ui.Context) {
-	t := c.Theme()
+func (a *App) workbenchFilesTreeHeader() {
 	target := a.files.req.target
 	root := filepath.Base(target.Root)
 	if root == "." || root == "/" {
 		root = target.Root
 	}
-	ui.Row(c).Label("files tree header").Height(44).FillWidth().Padding(0, 14).
-		Gap(6).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+	ui.Row().Label("files tree header").Style(s.Height(44), s.Width(s.Fill), s.Padding(0, 14), s.Gap(6), s.Align(s.Center), s.BorderColor(s.Palette.
+		Border), s.BorderWidth(0, 0, 0.5, 0)).
 		Children(func() {
-			ui.Text(c, "Files").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
+			ui.Text("Files").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 			if root != "" {
-				ui.Text(c, root).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
-					SingleLine().MinWidth(0).Shrink(1).Tooltip(target.Root)
+				ui.Text(root).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).Tooltip(target.Root)
 			}
-			ui.Spacer(c)
-			if a.files.loading {
-				a.spinner(c, "files tree", t.TextMuted)
-			}
-			jui.IconButton(c, jui.IconRefresh, "refresh files", "刷新", false, a.retryFiles)
+			ui.Spacer()
+			ui.Show(sel(a, func() bool { return a.files.loading }), func() {
+				a.spinner("files tree", s.Palette.TextMuted)
+			})
+			jui.IconButton(jui.IconRefresh, "refresh files", "刷新", false, a.retryFiles)
 		})
 }
 
-func (a *App) workbenchFilesSearch(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Height(38).Shrink(0).Padding(6, 10).Children(func() {
-		box := ui.Row(c).FillWidth().Height(26).Radius(6).Background(t.SurfaceHover).
-			Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "Go to file…").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
-				SingleLine().Grow(1)
+func (a *App) workbenchFilesSearch() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(38), s.NoShrink(true), s.Padding(6, 10)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Background(s.Palette.SurfaceHover), s.Padding(0, 8), s.Gap(6), s.Align(s.Center),
+			s.Hover(s.Background(s.Palette.SurfacePressed))).Children(func() {
+			ui.Icon(iconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text("Go to file…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1))
 		})
-		if box.Hovered() {
-			box.Background(t.SurfacePressed)
-		}
 	})
 }
 
-func (a *App) workbenchFilesTree(c *ui.Context) {
+func (a *App) workbenchFilesTree() {
+	c := ui.Current()
 	t := c.Theme()
 	entries := a.files.data.entries
 	dir := a.files.data.dir
@@ -1553,7 +1755,6 @@ func (a *App) workbenchFilesTree(c *ui.Context) {
 	if dir == "" {
 		return
 	}
-	current := filepath.Dir(a.files.req.file)
 	rows := make([]pathEntry, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Name == ".." {
@@ -1561,47 +1762,48 @@ func (a *App) workbenchFilesTree(c *ui.Context) {
 		}
 		rows = append(rows, entry)
 	}
-	ui.Scroll(c).Label("files tree scroll").FillWidth().Grow(1).MinHeight(0).
-		Padding(4, 6).Children(func() {
-		ui.Column(c).FillWidth().Gap(1).Children(func() {
+	ui.ScrollView().Label("files tree scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 6)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
 			for _, entry := range rows {
 				entry := entry
 				path := filepath.Join(dir, entry.Name)
 				active := !entry.Dir && path == a.files.req.file
-				b := ui.ButtonBase(c).Label("files tree row "+entry.Name).FillWidth().
-					Height(26).Radius(5).Padding(0, 8).Gap(7).AlignItems(ui.Center).
+				b := ui.ButtonBase().Label("files tree row "+entry.Name).Style(s.Width(s.Fill), s.Height(26), s.Radius(5), s.Padding(0, 8), s.Gap(7), s.Align(s.Center),
+					s.When(active, s.Background(jui.SidebarSelectedFill(t))),
+					s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 					Tooltip(path)
 				b.Children(func() {
 					if entry.Dir {
-						ui.Icon(c, jui.IconChevronRight).FontSize(9).TextColor(t.TextMuted).Shrink(0)
-						ui.Icon(c, jui.IconFolder).FontSize(13).TextColor(t.TextMuted).Shrink(0)
+						ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						ui.Icon(jui.IconFolder).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 					} else {
-						ui.Box(c).Width(9).Shrink(0)
-						ui.Icon(c, jui.IconFile).FontSize(13).TextColor(t.TextMuted).Shrink(0)
+						ui.Box().Style(s.Width(9), s.NoShrink(true))
+						ui.Icon(jui.IconFile).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 					}
-					ui.Text(c, entry.Name).Font("monospace").FontSize(textSize(textCode, -0.5)).
-						TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+					ui.Text(entry.Name).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
+						Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				})
-				switch {
-				case active:
-					b.Background(jui.SidebarSelectedFill(t))
-				case b.Hovered():
-					b.Background(t.SurfaceHover)
-				}
-				if b.Clicked() {
+				b.OnClick(func() {
 					if entry.Dir {
 						a.enterFilesDir(entry.Name)
 					} else {
 						a.openFilesFile(entry.Name)
 					}
-				}
+					a.publishUI()
+				})
 			}
 		})
 	})
-	_ = current
 }
 
-func (a *App) workbenchFilesPathBar(c *ui.Context) {
+type workbenchFilesPathKey struct {
+	revision string
+	dirty    bool
+	saving   bool
+}
+
+func (a *App) workbenchFilesPathBar() {
+	c := ui.Current()
 	t := c.Theme()
 	path := a.files.req.file
 	if path == "" {
@@ -1609,70 +1811,102 @@ func (a *App) workbenchFilesPathBar(c *ui.Context) {
 	}
 	dir := filepath.Dir(path)
 	name := filepath.Base(path)
-	ui.Row(c).Label("files document head").Height(44).FillWidth().Padding(0, 14).
-		Gap(6).AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+	status := sel(a, func() workbenchFilesPathKey {
+		w := &a.files.workspace
+		return workbenchFilesPathKey{revision: w.document.revision, dirty: w.dirty(), saving: w.saving}
+	})
+	ui.Row().Label("files document head").Style(s.Height(44), s.Width(s.Fill), s.Padding(0, 14), s.Gap(6), s.Align(s.Center), s.BorderColor(s.Palette.
+		Border), s.BorderWidth(0, 0, 0.5, 0)).
 		Children(func() {
-			ui.Text(c, filepath.Base(dir)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-				SingleLine().Shrink(1).MinWidth(0).Tooltip(dir)
-			ui.Text(c, "/").FontSize(textSize(textInterface, 0)).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
-			ui.Text(c, name).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
-				SingleLine().Shrink(1).MinWidth(0).Tooltip(path)
-			ui.Spacer(c)
-			w := &a.files.workspace
-			if w.document.revision != "" {
-				if w.dirty() {
-					ui.Text(c, "未保存").FontSize(textSize(textInterface, -1.5)).TextColor(t.Warning).SingleLine()
-				} else {
-					ui.Text(c, "已保存").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
-				}
-				jui.IconButton(c, jui.IconCheck, "save file", "保存", !w.dirty() || w.saving, a.saveFilesDocument)
-			}
-		})
-}
-
-func (a *App) workbenchFilesEditor(c *ui.Context) {
-	t := c.Theme()
-	if a.files.req.target.Root == "" {
-		a.filesEmptyState(c)
-		return
-	}
-	if a.files.loading {
-		a.filesLoadingView(c)
-		return
-	}
-	if a.files.data.err != "" {
-		a.filesErrorState(c)
-		return
-	}
-	if a.files.req.file == "" || a.files.data.file == "" {
-		ui.Column(c).FillWidth().FillHeight().Center().Gap(6).Children(func() {
-			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Label("files editor empty")
-			ui.Text(c, "Select a file").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		})
-		return
-	}
-	a.workbenchFilesPathBar(c)
-	a.filesNotices(c)
-	if a.files.data.diff != nil {
-		a.chatFileDiffView(c)
-		return
-	}
-	if a.files.workspace.document.revision != "" {
-		a.filesDocumentView(c)
-		return
-	}
-	a.filesPreviewView(c)
-}
-
-func (a *App) workbenchTerminalPage(c *ui.Context) {
-	if a.terminals.selected == nil || !a.terminalInWorkbenchProject(a.terminals.selected) {
-		t := c.Theme()
-		ui.Column(c).Label("terminal page empty").FillWidth().FillHeight().Center().Gap(8).
-			Children(func() {
-				ui.Icon(c, iconTerminal).FontSize(24).TextColor(t.TextMuted).Label("no terminal")
-				ui.Text(c, "Select a terminal").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+			ui.Text(filepath.Base(dir)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(dir)
+			ui.Text("/").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+			ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(path)
+			ui.Spacer()
+			ui.Show(func() bool { return status.Get().revision != "" }, func() {
+				ui.DynamicOn(status.Get, func(status workbenchFilesPathKey) {
+					if status.dirty {
+						ui.Text("未保存").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Warning), s.SingleLine(true))
+					} else {
+						ui.Text("已保存").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					}
+					jui.IconButton(jui.IconCheck, "save file", "保存", !status.dirty || status.saving, a.saveFilesDocument)
+				})
 			})
-		return
-	}
-	a.terminalPageView(c)
+		})
+}
+
+type workbenchFilesEditorKey struct {
+	rootEmpty bool
+	loading   bool
+	err       string
+	file      string
+	loaded    string
+	diff      bool
+	revision  string
+}
+
+func (a *App) workbenchFilesEditor() {
+	key := sel(a, func() workbenchFilesEditorKey {
+		return workbenchFilesEditorKey{
+			rootEmpty: a.files.req.target.Root == "",
+			loading:   a.files.loading,
+			err:       a.files.data.err,
+			file:      a.files.req.file,
+			loaded:    a.files.data.file,
+			diff:      a.files.data.diff != nil,
+			revision:  a.files.workspace.document.revision,
+		}
+	})
+	ui.DynamicOn(key.Get, func(key workbenchFilesEditorKey) {
+		if key.rootEmpty {
+			a.filesEmptyState()
+			return
+		}
+		if key.loading {
+			a.filesLoadingView()
+			return
+		}
+		if key.err != "" {
+			a.filesErrorState()
+			return
+		}
+		if key.file == "" || key.loaded == "" {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				ui.Icon(iconFile).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Label("files editor empty")
+				ui.Text("Select a file").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+			})
+			return
+		}
+		a.workbenchFilesPathBar()
+		a.filesNotices()
+		if key.diff {
+			a.chatFileDiffView()
+			return
+		}
+		if key.revision != "" {
+			a.filesDocumentView()
+			return
+		}
+		a.filesPreviewView()
+	})
+}
+
+func (a *App) workbenchTerminalPage() {
+	selected := selFunc(a, func() *terminalItem {
+		if a.terminals.selected == nil || !a.terminalInWorkbenchProject(a.terminals.selected) {
+			return nil
+		}
+		return a.terminals.selected
+	}, func(a, b *terminalItem) bool { return a == b })
+	ui.DynamicOn(selected.Get, func(item *terminalItem) {
+		if item == nil {
+			ui.Column().Label("terminal page empty").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).
+				Children(func() {
+					ui.Icon(iconTerminal).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Label("no terminal")
+					ui.Text("Select a terminal").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+				})
+			return
+		}
+		a.terminalPageView()
+	})
 }

@@ -1,11 +1,11 @@
 package app
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -189,14 +189,14 @@ type sidebarRunsData struct {
 	available    bool
 }
 
-func sidebarRowLook(t *ui.Theme, selected, hovered bool) (ui.Color, int) {
+func sidebarRowLook(t *ui.Theme, selected, hovered bool) (s.Color, int) {
 	switch {
 	case selected:
 		return jui.SidebarSelectedFill(t), 600
 	case hovered:
 		return t.SurfaceHover, 500
 	default:
-		return ui.Transparent, 500
+		return s.Transparent, 500
 	}
 }
 
@@ -302,39 +302,36 @@ type hostPickerConfig struct {
 // hostPickerPanel lists every paired host with its online state. An offline
 // host stays selectable because the chat and its messages only wait, they
 // are not refused.
-func (a *App) hostPickerPanel(c *ui.Context, picker hostPickerConfig) {
-	t := c.Theme()
+func (a *App) hostPickerPanel(picker hostPickerConfig) {
 	localID := a.localExecutionHostID()
-	panel := ui.Column(c).Label(picker.panel).Width(228).Padding(6)
+	panel := ui.Column().Label(picker.panel).Style(s.Width(228), s.Padding(6))
 	panel.Children(func() {
-		ui.Text(c, picker.heading).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-			Padding(6, 8, 4, 8)
+		ui.Text(picker.heading).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(6, 8, 4, 8))
 		for _, option := range picker.options {
-			row := ui.ButtonBase(c.Key(picker.key+" "+option.HostID)).FillWidth().
-				Padding(7, 8).Radius(6).Gap(8).
+			option := option
+			row := ui.ButtonBase().Key(picker.key+" "+option.HostID).Style(s.Width(s.Fill), s.Padding(7, 8), s.Radius(6), s.Gap(8),
+				s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label(picker.key + " option " + option.Name)
-			if row.Hovered() {
-				row.Background(t.SurfaceHover)
-			}
 			row.Children(func() {
 				if chatHostOptionIsDefault(option, picker.checkedID, localID) {
-					ui.Icon(c, jui.IconCheck).FontSize(10).TextColor(t.Accent).Shrink(0)
+					ui.Icon(jui.IconCheck).Style(s.FontSize(10), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 				} else {
-					ui.Box(c).Width(12).Shrink(0)
+					ui.Box().Style(s.Width(12), s.NoShrink(true))
 				}
-				ui.Text(c, option.Name).FontSize(textSize(textInterface, 0)).Grow(1).SingleLine().MinWidth(0)
-				status, color := "在线", t.TextMuted
+				ui.Text(option.Name).Style(s.FontSize(textSize(textInterface, 0)), s.Grow(1), s.SingleLine(true), s.MinWidth(0))
+				status, color := "在线", s.Palette.TextMuted
 				if !option.Online {
-					status, color = "离线", t.Warning
+					status, color = "离线", s.Palette.Warning
 				}
-				ui.Text(c, status).FontSize(textSize(textInterface, -2)).TextColor(color).Shrink(0)
+				ui.Text(status).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(color), s.NoShrink(true))
 			})
-			if row.Clicked() {
+			row.OnClick(func() {
 				picker.onChoose(option.HostID)
-			}
+				a.publishUI()
+			})
 		}
-		ui.Text(c, "离线 host 的消息会在其上线后执行").FontSize(textSize(textInterface, -2)).
-			TextColor(t.TextMuted).Padding(6, 8, 4, 8)
+		ui.Text("离线 host 的消息会在其上线后执行").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.
+			TextMuted), s.Padding(6, 8, 4, 8))
 	})
 }
 
@@ -351,41 +348,41 @@ func (a *App) closeHostRebind() {
 
 // hostRebindPopover builds the picker under the row that asked for it. The
 // check marks the row's current host, and an offline choice stays valid.
-func (a *App) hostRebindPopover(c *ui.Context, anchor ui.Element, kind, id string) {
+func (a *App) hostRebindPopover(anchor ui.Element, kind, id string) {
 	target := &a.sidebarState.rebind
-	if !target.open || target.kind != kind || target.id != id {
-		return
-	}
-	current := ""
-	switch kind {
-	case hostRebindChat:
-		if chat := a.chatByID(id); chat != nil {
-			current = chat.meta.HostID
+	targetOpen := sel(a, func() bool { return target.open && target.kind == kind && target.id == id })
+	ui.Show(targetOpen, func() {
+		current := ""
+		switch kind {
+		case hostRebindChat:
+			if chat := a.chatByID(id); chat != nil {
+				current = chat.meta.HostID
+			}
+		case hostRebindProject:
+			if a.localDocs != nil {
+				current = a.localDocs.ProjectHostBinding(id)
+			}
 		}
-	case hostRebindProject:
-		if a.localDocs != nil {
-			current = a.localDocs.ProjectHostBinding(id)
+		heading := "更换聊天 host"
+		if kind == hostRebindProject {
+			heading = "更换项目 host"
 		}
-	}
-	heading := "更换聊天 host"
-	if kind == hostRebindProject {
-		heading = "更换项目 host"
-	}
-	ui.Popover(c, anchor, &target.open, func() {
-		a.hostPickerPanel(c, hostPickerConfig{
-			key:       "rebind " + kind + " host",
-			panel:     "host rebind picker",
-			heading:   heading,
-			checkedID: current,
-			options:   a.chatHostOptions(current),
-			onChoose: func(hostID string) {
-				a.closeHostRebind()
-				if kind == hostRebindProject {
-					a.rebindProjectHost(id, hostID)
-					return
-				}
-				a.rebindChatHost(id, hostID)
-			},
+		ui.Popover(anchor, a.bindBool(&target.open), func(ui.Element) {
+			a.hostPickerPanel(hostPickerConfig{
+				key:       "rebind " + kind + " host",
+				panel:     "host rebind picker",
+				heading:   heading,
+				checkedID: current,
+				options:   a.chatHostOptions(current),
+				onChoose: func(hostID string) {
+					a.closeHostRebind()
+					if kind == hostRebindProject {
+						a.rebindProjectHost(id, hostID)
+						return
+					}
+					a.rebindChatHost(id, hostID)
+				},
+			})
 		})
 	})
 }
@@ -414,12 +411,14 @@ func (a *App) sidebarChatBotLabel(chat *chatState) string {
 // sidebarChatMenuItems is one chat's context menu: rename, host rebind,
 // archive and delete. The waiting row and the recent row share it.
 func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
-	if m.Item("重命名").Icon(jui.IconPencilMenu).Chosen() {
+	m.Item("重命名").Icon(jui.IconPencilMenu).OnClick(func() {
 		a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
-	}
-	if m.Item("更换 host…").Icon(jui.IconServerMenu).Chosen() {
+		a.publishUI()
+	})
+	m.Item("更换 host…").Icon(jui.IconServerMenu).OnClick(func() {
 		a.openHostRebind(hostRebindChat, chat.meta.ID)
-	}
+		a.publishUI()
+	})
 	// Archiving is a person's reversible hide. The project's bot chat has its
 	// own page and is never archived from here, and a chat that can still
 	// move on its own stays visible.
@@ -429,15 +428,16 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 		if reason != "" {
 			item.Trailing(chatArchiveReasonLabel(reason))
 		}
-		if item.Chosen() {
+		item.OnClick(func() {
 			a.archiveChatFromSidebar(chat)
-		}
+			a.publishUI()
+		})
 	}
 	m.Separator()
-	del := m.Item("删除").Icon(jui.IconTrashMenu).Danger()
-	if del.Chosen() {
+	m.Item("删除").Icon(jui.IconTrashMenu).Danger().OnClick(func() {
 		a.requestDeleteChat(chat.meta.ID)
-	}
+		a.publishUI()
+	})
 }
 
 // sidebarChatAge is the row's compact age: now, 12m, 1h, 2d. It follows the
@@ -544,45 +544,74 @@ func (a *App) selectSidebarProject(id string) {
 // sidebarProjectPickerPanel is the switcher's menu: every project with its
 // chat count, and a blue dot when the project holds something the person
 // still has to read or handle.
-func (a *App) sidebarProjectPickerPanel(c *ui.Context) {
+func (a *App) sidebarProjectPickerPanel() {
+	c := ui.Current()
 	t := c.Theme()
-	active := a.sidebarProjectID()
-	groups := a.sidebarGroupsForFrame()
-	counts := make(map[string]int, len(groups))
-	for _, group := range groups {
-		counts[group.project.ID] = len(group.chats)
-	}
-	panel := ui.Column(c).Label("project picker").Width(228).Padding(6)
+	projects := selFunc(a, func() []Project { return a.projects }, sidebarSameProjectIDs)
+	panel := ui.Column().Label("project picker").Style(s.Width(228), s.Padding(6))
 	panel.Children(func() {
-		for _, project := range a.projects {
+		ui.For(projects, func(project Project) string { return strings.TrimSpace(project.ID) }, func(project Project) {
 			id := strings.TrimSpace(project.ID)
 			if id == "" {
-				continue
+				return
 			}
-			row := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(6).Gap(7).
-				AlignItems(ui.Center).Label("project picker " + id)
-			row.Children(func() {
-				status := ui.Box(c).Size(6, 6).Radius(3).Shrink(0).
-					Label("project reading status " + id)
-				if a.projectNeedsReading(id) {
-					status.Background(jui.UnreadDotColor(t)).Tooltip("有需要你阅读或处理的消息")
+			active := sel(a, func() bool { return a.sidebarProjectID() == id })
+			needs := sel(a, func() bool { return a.projectNeedsReading(id) })
+			name := sel(a, func() string {
+				if project, ok := a.projectByID(id); ok {
+					return project.Name
 				}
-				ui.Text(c, project.Name).FontSize(textSize(textInterface, 0)).TextColor(t.Text).
-					SingleLine().Grow(1).MinWidth(0)
-				ui.Text(c, fmt.Sprint(counts[id])).Font("monospace").
-					FontSize(textSize(textCode, -1)).TextColor(t.TextMuted).Shrink(0)
+				return ""
 			})
-			switch {
-			case id == active:
-				row.Background(t.SurfacePressed)
-			case row.Hovered():
-				row.Background(t.SurfaceHover)
-			}
-			if row.Clicked() {
+			count := sel(a, func() int {
+				for _, group := range a.sidebarGroupsForFrame() {
+					if group.project.ID == id {
+						return len(group.chats)
+					}
+				}
+				return 0
+			})
+			row := ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(7, 8), s.Radius(6), s.Gap(7), s.Align(s.Center),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+				s.When(func() bool { return active.Get() }, s.Background(s.Palette.SurfacePressed))).
+				Label("project picker " + id)
+			row.Children(func() {
+				status := ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+					s.Background(func() s.Color {
+						if needs.Get() {
+							return jui.UnreadDotColor(t)
+						}
+						return s.Transparent
+					})).Label("project reading status " + id).
+					Tooltip(func() string {
+						if needs.Get() {
+							return "有需要你阅读或处理的消息"
+						}
+						return ""
+					})
+				_ = status
+				ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				ui.Textf("%d", count).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
+					TextMuted), s.NoShrink(true))
+			})
+			row.OnClick(func() {
 				a.selectSidebarProject(id)
-			}
-		}
+				a.publishUI()
+			})
+		})
 	})
+}
+
+func sidebarSameProjectIDs(a, b []Project) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID {
+			return false
+		}
+	}
+	return true
 }
 
 // projectNeedsReading reports whether any chat in the project holds

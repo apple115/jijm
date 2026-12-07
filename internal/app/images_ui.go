@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"image"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -173,6 +175,7 @@ func (a *App) installImageLoads(loads []imageLoad) {
 	if c != nil {
 		c.images = a.draftImages
 	}
+	a.publishUI()
 }
 
 // addDraftImages installs attachments that are already decoded, used by
@@ -197,6 +200,7 @@ func (a *App) addDraftImages(images []ChatImage) {
 	if c != nil {
 		c.images = a.draftImages
 	}
+	a.publishUI()
 }
 
 // removeDraftImage drops one chip.
@@ -210,6 +214,7 @@ func (a *App) removeDraftImage(i int) {
 	if c := a.active(); c != nil {
 		c.images = a.draftImages
 	}
+	a.publishUI()
 }
 
 // clearDraft empties the composer's text and images after a send.
@@ -221,52 +226,49 @@ func (a *App) clearDraft(c *chatState) {
 		c.draft = ""
 		c.images = nil
 	}
+	a.publishUI()
 }
 
 // draftImageView is the composer's row of attachment chips above the input.
-func (a *App) draftImageView(c *ui.Context) {
-	if len(a.draftImages) == 0 {
-		return
-	}
+func (a *App) draftImageView() {
 	a.syncDraftImageKeys()
-	keys := make([]string, len(a.draftImageKeys))
-	for i, k := range a.draftImageKeys {
-		keys[i] = fmt.Sprintf("draft-img:%d", k)
-	}
-	stripTr := exitOnlyTransition(jui.ListRowExitTransition)
-	chipTr := a.listExitTransition(c, "draft-images:"+a.activeChatID, keys, jui.ChipExitTransition)
-	removeIdx := -1
-	ui.ScrollHorizontal(c.Key("draft-images:"+a.activeChatID)).Transition(stripTr).
-		Padding(4, 4, 8, 4).Gap(8).Children(func() {
-		for i := range a.draftImages {
-			if a.draftImageChip(c, i, keys[i], chipTr) {
-				removeIdx = i
-			}
-		}
+	keys := selFunc(a, func() []uint64 {
+		return append([]uint64(nil), a.draftImageKeys...)
+	}, slices.Equal)
+	ui.Show(sel(a, func() bool { return len(a.draftImageKeys) > 0 }), func() {
+		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Padding(4, 4, 8, 4), s.Gap(8)).Key("draft-images:" + a.activeChatID).
+			Children(func() {
+				ui.For(keys, func(k uint64) uint64 { return k }, func(k uint64) {
+					a.draftImageChip(k)
+				})
+			})
 	})
-	if removeIdx >= 0 {
-		a.removeDraftImage(removeIdx)
-	}
 }
 
-// draftImageChip is one picture waiting in the composer. A decoded one
-// opens the same preview as a sent picture; the button beside it is the
-// separate way to drop the attachment.
-func (a *App) draftImageChip(c *ui.Context, i int, key string, tr ui.ElementTransition) bool {
-	t := c.Theme()
-	img := &a.draftImages[i]
-	label := fmt.Sprintf("attachment %d %s", i+1, img.Name)
-	removed := false
-	ui.Row(c).Key(key).Transition(tr).
-		Gap(2).Padding(3).Radius(6).Background(t.Background).AlignItems(ui.Center).Children(func() {
-		a.previewableImage(c, chatImageSourceOf(img), "image preview "+img.Name, func() {
-			a.imageThumb(c, img, imageChipPixels).Label(label).Tooltip(img.Name)
+func (a *App) draftImageChip(key uint64) {
+	idx := slices.Index(a.draftImageKeys, key)
+	if idx < 0 || idx >= len(a.draftImages) {
+		return
+	}
+	img := a.draftImages[idx]
+	index := sel(a, func() int { return slices.Index(a.draftImageKeys, key) })
+	label := func() string {
+		i := index.Get()
+		if i < 0 {
+			i = 0
+		}
+		return fmt.Sprintf("attachment %d %s", i+1, img.Name)
+	}
+	ui.Row().Key(fmt.Sprintf("draft-img:%d", key)).Style(jui.ChipExitTransition).
+		Style(s.Gap(2), s.Padding(3), s.Radius(6), s.Background(s.Palette.Background), s.Align(s.Center)).Children(func() {
+		a.previewableImage(chatImageSourceOf(&img), "image preview "+img.Name, func() {
+			a.imageThumb(&img, imageChipPixels).Label(label).Tooltip(img.Name)
 		})
-		jui.IconButton(c, jui.IconEsc, "remove image "+label, img.Name, false, func() {
-			removed = true
+		jui.IconButton(jui.IconEsc, "remove image "+label(), img.Name, false, func() {
+			a.removeDraftImage(slices.Index(a.draftImageKeys, key))
+			a.publishUI()
 		})
 	})
-	return removed
 }
 
 // chatImageSource resolves the picture one sent row draws. A draft row or a
@@ -296,35 +298,64 @@ func (a *App) chatImageSource(img *ChatImage) ui.ImageSource {
 // reads the result, so a sending goroutine may copy the message
 // concurrently. A decoded picture opens its preview when clicked; a
 // placeholder whose bytes are not ready stays the muted icon.
-func (a *App) messageImageThumb(c *ui.Context, img *ChatImage, radius float32) ui.Element {
-	t := c.Theme()
-	src := a.chatImageSource(img)
-	w, h := ui.ImageSize(src)
-	w, h = messageImageSize(w, h)
-	if w == 0 || h == 0 {
-		return ui.Icon(c, jui.IconImage).FontSize(24).TextColor(t.TextMuted).Label("image")
-	}
-	return a.previewableImage(c, src, "image preview "+img.Name, func() {
-		ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(radius).
-			Label("image " + img.Name)
+func (a *App) messageImageThumb(img *ChatImage, radius float32) ui.Element {
+	src := selFunc(a, func() ui.ImageSource { return a.chatImageSource(img) }, func(x, y ui.ImageSource) bool { return x == y })
+	box := ui.Box()
+	box.Children(func() {
+		ui.Dynamic(func() {
+			now := src.Get()
+			if now == nil {
+				ui.Icon(jui.IconImage).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Label("image")
+				return
+			}
+			w, h := ui.ImageSize(now)
+			w, h = messageImageSize(w, h)
+			if w == 0 || h == 0 {
+				ui.Icon(jui.IconImage).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Label("image")
+				return
+			}
+			a.previewableImage(now, "image preview "+img.Name, func() {
+				ui.Image(func() ui.ImageSource { return now }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(radius)).
+					Label("image " + img.Name)
+			})
+		})
 	})
+	return box
 }
 
-func (a *App) userMessageImage(c *ui.Context, item ChatItem, index int) ui.Element {
+func (a *App) userMessageImage(item ChatItem, index int) ui.Element {
 	img := &item.Images[index]
-	if a.chatIsRemote(a.active()) && len(img.Data) == 0 && img.BlobID == "" && img.Placeholder {
-		src, path := a.loadHostChatImage(item, img.Name, index)
-		label := "image " + img.Name
-		if src != nil {
-			w, h := ui.ImageSize(src)
-			w, h = messageImageSize(w, h)
-			return a.previewableImage(c, src, "image preview "+path, func() {
-				ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(4).Label(label)
-			})
+	remote := sel(a, func() bool {
+		return a.chatIsRemote(a.active()) && len(img.Data) == 0 && img.BlobID == "" && img.Placeholder
+	})
+	remoteSrc := selFunc(a, func() ui.ImageSource {
+		if !(a.chatIsRemote(a.active()) && len(img.Data) == 0 && img.BlobID == "" && img.Placeholder) {
+			return nil
 		}
-		return ui.Icon(c, jui.IconImage).FontSize(24).TextColor(c.Theme().TextMuted).Label(label)
-	}
-	return a.messageImageThumb(c, img, 4)
+		src, _ := a.loadHostChatImage(item, img.Name, index)
+		return src
+	}, func(x, y ui.ImageSource) bool { return x == y })
+	box := ui.Box()
+	box.Children(func() {
+		ui.Dynamic(func() {
+			if remote.Get() {
+				src := remoteSrc.Get()
+				label := "image " + img.Name
+				if src == nil {
+					ui.Icon(jui.IconImage).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Label(label)
+					return
+				}
+				w, h := ui.ImageSize(src)
+				w, h = messageImageSize(w, h)
+				a.previewableImage(src, "image preview "+label, func() {
+					ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(4)).Label(label)
+				})
+				return
+			}
+			a.messageImageThumb(img, 4)
+		})
+	})
+	return box
 }
 
 // chatBlobImageEntry is one decoded picture restored from a chat document.
@@ -424,6 +455,7 @@ func (a *App) installChatBlobImage(blobID string, gen uint64, load chatBlobImage
 	default:
 		a.putChatBlobImageCache(blobID, chatBlobImageEntry{src: load.src, bytes: load.bytes})
 	}
+	a.publishUI()
 }
 
 // installChatBlobImageHook points the document service at this App: when a
@@ -451,6 +483,7 @@ func (a *App) forgetChatBlobImage(blobID string) {
 		delete(a.chatBlobImages, blobID)
 		a.removeChatBlobImageOrder(blobID)
 	}
+	a.publishUI()
 }
 
 // putChatBlobImageCache installs one decoded picture and evicts the least
@@ -498,10 +531,17 @@ func (a *App) removeChatBlobImageOrder(blobID string) {
 
 // imageThumb draws one image, or its placeholder icon. Replayed pictures
 // and entries without a decoded Source never decode on the UI thread.
-func (a *App) imageThumb(c *ui.Context, img *ChatImage, size float32) ui.Element {
-	t := c.Theme()
-	if src := chatImageSourceOf(img); src != nil {
-		return ui.Image(c, src).Width(size).Height(size).Fit(ui.Cover).Radius(4)
-	}
-	return ui.Icon(c, jui.IconImage).FontSize(size * 0.55).TextColor(t.TextMuted).Label("image")
+func (a *App) imageThumb(img *ChatImage, size float32) ui.Element {
+	src := selFunc(a, func() ui.ImageSource { return chatImageSourceOf(img) }, func(x, y ui.ImageSource) bool { return x == y })
+	box := ui.Box()
+	box.Children(func() {
+		ui.Dynamic(func() {
+			if now := src.Get(); now != nil {
+				ui.Image(func() ui.ImageSource { return now }).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(4))
+				return
+			}
+			ui.Icon(jui.IconImage).Style(s.FontSize(size*0.55), s.TextColor(s.Palette.TextMuted)).Label("image")
+		})
+	})
+	return box
 }

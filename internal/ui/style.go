@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -50,20 +51,27 @@ const (
 
 // ListRowExitTransition collapses and fades removed list rows while keeping
 // remaining siblings sliding smoothly in step with the collapsing row.
-var ListRowExitTransition = ui.ElementTransition{
-	Position: true,
-	Duration: 180 * time.Millisecond,
-	Ease:     ui.EaseOut,
-	Exit:     &ui.Motion{Collapse: true, Opacity: 0},
-}
+var ListRowExitTransition = s.Of(
+	s.Exit(s.Opacity(0), s.Height(0)),
+	ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut},
+		Height:    true,
+		Opacity:   true,
+		Position:  true,
+	}),
+)
 
 // ChipExitTransition collapses and fades removed attachment chips smoothly.
-var ChipExitTransition = ui.ElementTransition{
-	Position: true,
-	Duration: 160 * time.Millisecond,
-	Ease:     ui.EaseOut,
-	Exit:     &ui.Motion{Collapse: true, Opacity: 0, Scale: 0.9},
-}
+var ChipExitTransition = s.Of(
+	s.Exit(s.Opacity(0), s.Height(0), s.Scale(0.9)),
+	ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut},
+		Height:    true,
+		Opacity:   true,
+		Pose:      true,
+		Position:  true,
+	}),
+)
 
 var (
 	LightAppearance = AppAppearance(ui.LightTheme())
@@ -92,24 +100,24 @@ const (
 
 // SidebarSelectedFill is the selected list row: the artboard's soft sand in
 // the light appearance, and the theme's pressed surface in the dark one.
-func SidebarSelectedFill(t *ui.Theme) ui.Color {
+func SidebarSelectedFill(t *ui.Theme) s.Color {
 	if t.Dark {
 		return t.SurfacePressed
 	}
-	return ui.Hex(SandRowSelected)
+	return s.Hex(SandRowSelected)
 }
 
 // InkTertiaryColor is the muted ink one step lighter than TextMuted: ages,
 // counts and shortcut glyphs sit on it and never compete with a sentence.
-func InkTertiaryColor(t *ui.Theme) ui.Color {
+func InkTertiaryColor(t *ui.Theme) s.Color {
 	return t.TextMuted.Mix(t.Background, 0.45)
 }
 
-func UnreadDotColor(t *ui.Theme) ui.Color {
+func UnreadDotColor(t *ui.Theme) s.Color {
 	if t.Dark {
-		return ui.Hex("#70B8FF")
+		return s.Hex("#70B8FF")
 	}
-	return ui.Hex("#0D74CE")
+	return s.Hex("#0D74CE")
 }
 
 // Keep the system font and native spacing, with a 13px control baseline.
@@ -120,41 +128,41 @@ func AppAppearance(base *ui.Theme) *ui.Theme {
 		// The dark appearance keeps the roles rather than inverting them:
 		// paper becomes graphite, the hairline stays one step above it, and
 		// the ink action becomes the paper one.
-		t.Background = ui.Hex("#111110") // Radix Sand 1
-		t.Surface = ui.Hex("#191918")    // Radix Sand 2
-		t.SurfaceHover = ui.Hex("#222221")
-		t.SurfacePressed = ui.Hex("#2A2A28")
-		t.Border = ui.Hex("#31312E")
-		t.Text = ui.Hex("#EEEEEC") // Radix Sand 12
-		t.TextMuted = ui.Hex("#B5B3AD")
-		t.Accent = ui.Hex("#EEEEEC")
-		t.AccentHover = ui.Hex("#B5B3AD")
-		t.AccentPressed = ui.Hex("#7C7B74")
-		t.AccentText = ui.Hex("#111110")
-		t.Danger = ui.Hex("#FF9592")  // Radix Red 11
-		t.Warning = ui.Hex("#FFCA16") // Radix Amber 11
-		t.Success = ui.Hex("#3DD68C") // Radix Green 11
-		t.Selection = ui.RGBA(238, 238, 236, 0.20)
-		t.Focus = ui.RGBA(238, 238, 236, 0.28)
+		t.Background = s.Hex("#111110") // Radix Sand 1
+		t.Surface = s.Hex("#191918")    // Radix Sand 2
+		t.SurfaceHover = s.Hex("#222221")
+		t.SurfacePressed = s.Hex("#2A2A28")
+		t.Border = s.Hex("#31312E")
+		t.Text = s.Hex("#EEEEEC") // Radix Sand 12
+		t.TextMuted = s.Hex("#B5B3AD")
+		t.Accent = s.Hex("#EEEEEC")
+		t.AccentHover = s.Hex("#B5B3AD")
+		t.AccentPressed = s.Hex("#7C7B74")
+		t.AccentText = s.Hex("#111110")
+		t.Danger = s.Hex("#FF9592")  // Radix Red 11
+		t.Warning = s.Hex("#FFCA16") // Radix Amber 11
+		t.Success = s.Hex("#3DD68C") // Radix Green 11
+		t.Selection = s.RGBA(238, 238, 236, 0.20)
+		t.Focus = s.RGBA(238, 238, 236, 0.28)
 	} else {
-		t.Background = ui.Hex(PaperCanvas)
-		t.Surface = ui.Hex(PaperSidebar)
-		t.SurfaceHover = ui.Hex(SandSubtle)
-		t.SurfacePressed = ui.Hex(SandSelected)
-		t.Border = ui.Hex(HairlineSand)
-		t.Text = ui.Hex(InkPrimary)
-		t.TextMuted = ui.Hex(InkSecondary)
+		t.Background = s.Hex(PaperCanvas)
+		t.Surface = s.Hex(PaperSidebar)
+		t.SurfaceHover = s.Hex(SandSubtle)
+		t.SurfacePressed = s.Hex(SandSelected)
+		t.Border = s.Hex(HairlineSand)
+		t.Text = s.Hex(InkPrimary)
+		t.TextMuted = s.Hex(InkSecondary)
 		// The one action is ink, not a hue: the accent exists for focus and
 		// for the selected tab's rule, and it is the same ink.
-		t.Accent = ui.Hex(InkPrimary)
-		t.AccentHover = ui.Hex(InkSecondary)
-		t.AccentPressed = ui.Hex(InkTertiary)
-		t.AccentText = ui.Hex(PaperCanvas)
-		t.Danger = ui.Hex(CrimsonMuji)
-		t.Warning = ui.Hex(AmberWarn)
-		t.Success = ui.Hex(JadeApple)
-		t.Selection = ui.RGBA(31, 30, 28, 0.16)
-		t.Focus = ui.RGBA(31, 30, 28, 0.20)
+		t.Accent = s.Hex(InkPrimary)
+		t.AccentHover = s.Hex(InkSecondary)
+		t.AccentPressed = s.Hex(InkTertiary)
+		t.AccentText = s.Hex(PaperCanvas)
+		t.Danger = s.Hex(CrimsonMuji)
+		t.Warning = s.Hex(AmberWarn)
+		t.Success = s.Hex(JadeApple)
+		t.Selection = s.RGBA(31, 30, 28, 0.16)
+		t.Focus = s.RGBA(31, 30, 28, 0.20)
 	}
 	return &t
 }
@@ -162,43 +170,43 @@ func AppAppearance(base *ui.Theme) *ui.Theme {
 // InspectorSurface is the paper the right column is printed on: one step
 // darker than the conversation, so a card (a memory entry, a commit patch, a
 // command row) reads as a card without a border of its own.
-func InspectorSurface(t *ui.Theme) ui.Color {
+func InspectorSurface(t *ui.Theme) s.Color {
 	if t.Dark {
 		return t.Surface
 	}
-	return ui.Hex(PaperInspector)
+	return s.Hex(PaperInspector)
 }
 
 // RaisedSurface is the surface that sits above the page: white in the light
 // appearance, and the theme's own surface in dark where it already reads
 // raised against the background. A card on the inspector's paper uses it;
 // so does the composer and the tool rail.
-func RaisedSurface(t *ui.Theme) ui.Color {
+func RaisedSurface(t *ui.Theme) s.Color {
 	if t.Dark {
 		return t.Surface
 	}
-	return ui.Hex(PaperCanvas)
+	return s.Hex(PaperCanvas)
 }
 
 // ChatGuideColor is the light neutral rule behind tool rows and worker
 // events: a border faded toward the page so it guides without competing.
-func ChatGuideColor(t *ui.Theme) ui.Color {
+func ChatGuideColor(t *ui.Theme) s.Color {
 	return t.Border.Mix(t.Background, 0.5)
 }
 
 // ChatFailureSurface is the one tinted container in the transcript: a soft
 // red card for a failed call. Everything else stays on the page.
-func ChatFailureSurface(t *ui.Theme) ui.Color {
+func ChatFailureSurface(t *ui.Theme) s.Color {
 	return t.Danger.Mix(t.Background, 0.93)
 }
 
 // Reserve a full layout pixel so a half-pixel stroke survives 1x snapping.
-func Hairline(c *ui.Context, color ui.Color, vertical bool) ui.Element {
-	line := ui.Box(c).Shrink(0)
+func Hairline(color s.Color, vertical bool) ui.Element {
+	line := ui.Box().Style(s.NoShrink(true))
 	if vertical {
-		line.Width(1).FillHeight()
+		line.Style(s.Width(1), s.Height(s.Fill))
 	} else {
-		line.Height(1).FillWidth()
+		line.Style(s.Height(1), s.Width(s.Fill))
 	}
 	return line.Draw(func(p *ui.Painter, r ui.Rect) {
 		var path ui.Path
@@ -219,8 +227,8 @@ func SidebarAppearance(base *ui.Theme) *ui.Theme {
 	if !base.Dark {
 		// The artboard's paper belongs to the sidebar alone; the rest of the
 		// app keeps the shared surface it had.
-		t.Background = ui.Hex(SidebarPaper)
-		t.Surface = ui.Hex(SidebarPaper)
+		t.Background = s.Hex(SidebarPaper)
+		t.Surface = s.Hex(SidebarPaper)
 	}
 	// A selected sidebar row is the artboard's soft sand, never a hue.
 	t.Accent, t.AccentText = SidebarSelectedFill(base), base.Text

@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -21,21 +22,24 @@ func filesMarkdownPath(path string) bool {
 // filesMarkdownView shows a Markdown document the way a reader sees it:
 // selectable, scrollable, with the body font and monospaced code. It reads
 // the draft text it is given, so unsaved edits show here too.
-func (a *App) filesMarkdownView(c *ui.Context, path, text string) {
+func (a *App) filesMarkdownView(path string, text func() string) {
 	w := &a.files.workspace
-	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("files markdown view").Children(func() {
-		ui.Column(c).FillWidth().Padding(14, 18).Children(func() {
-			box := ui.Column(c).FillWidth()
+	source := sel(a, text)
+	anchor := sel(a, func() string { return w.markdownAnchor })
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Label("files markdown view").Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(14, 18)).Children(func() {
+			box := ui.Column().Style(s.Width(s.Fill))
 			o := &markdown.Options{Theme: &markdown.Theme{
 				FontSize: textSize(textBody, 0),
 				CodeFont: "monospace",
 				CodeSize: markdownCodeSize(textSize(textBody, 0)),
 			}}
 			o.Theme.Font = a.fontFamily(fontBody)
-			o.Anchor = w.markdownAnchor
-			o.AnchorVersion = w.markdownAnchorVersion
-			o.OnLink = func(dest string) { a.filesMarkdownLink(c, dest, path) }
-			box.Children(func() { markdown.View(c, text, o) })
+			o.Anchor = anchor.Get
+			o.OnLink = func(dest string) { a.filesMarkdownLink(dest, path) }
+			box.Children(func() {
+				w.markdownView = markdown.View(source, o)
+			})
 		})
 	})
 }
@@ -44,11 +48,16 @@ func (a *App) filesMarkdownView(c *ui.Context, path, text string) {
 // document, a relative file opens in the Files panel when it stays inside
 // the browsing root, and an http, https or mailto address goes to the
 // system. Anything else, including an absolute path, does nothing.
-func (a *App) filesMarkdownLink(c *ui.Context, dest, source string) {
+func (a *App) filesMarkdownLink(dest, source string) {
+	c := ui.Current()
 	w := &a.files.workspace
 	if strings.HasPrefix(dest, "#") {
 		w.markdownAnchor = dest
 		w.markdownAnchorVersion++
+		if w.markdownView != nil {
+			w.markdownView.ScrollToAnchor(dest)
+		}
+		a.publishUI()
 		return
 	}
 	if ref, ok := chatFileDestination(dest); ok {

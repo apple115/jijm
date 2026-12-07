@@ -14,6 +14,7 @@ import (
 
 	"jijm/internal/remote"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -27,7 +28,7 @@ func clickImageLink(tt *ui.Tester) error {
 	if !ok {
 		return errors.New("image link text absent")
 	}
-	tt.ClickAt(r.X+10, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 10, Y: r.Y + r.H/2})
 	return nil
 }
 
@@ -39,7 +40,7 @@ func imageLinkTester(t *testing.T, dir, text string) (*App, *ui.Tester, chan fun
 	a.chat = []ChatItem{{ID: "as:link", Kind: ChatAssistant, Text: text}}
 	posted := make(chan func(), 16)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	return a, tt, posted
 }
@@ -129,12 +130,30 @@ func TestMarkdownImageFileURLAndHomeOpenPreview(t *testing.T) {
 func TestMarkdownHeadingLinkStillScrolls(t *testing.T) {
 	text := "前往 [跳到目标](#target)\n\n" + strings.Repeat("paragraph\n\n", 15) + "## Target\n\nend"
 	a := New("")
-	tt := ui.NewTester(func(c *ui.Context) { ui.Scroll(c).Fill().Children(func() { a.chatMarkdown(c, text) }) }, 500, 220)
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.chatMarkdown(text) })
+	}, float32(500), float32(220))
 	tt.Frame()
 	before, _ := tt.Find("Target")
-	if err := tt.Click("跳到目标"); err != nil {
-		t.Fatal(err)
+	line, ok := tt.Find("前往 跳到目标")
+	if !ok {
+		t.Fatalf("heading link text absent: %q", tt.Texts())
 	}
+	clicked := false
+	for x := line.X + 2; x < line.X+line.W-2; x += 2 {
+		p := ui.Point{X: x, Y: line.Y + line.H/2}
+		tt.MoveTo(p)
+		if tt.Cursor() != style.CursorPointer {
+			continue
+		}
+		tt.ClickAt(p)
+		clicked = true
+		break
+	}
+	if !clicked {
+		t.Fatalf("heading link shows no pointer: %q", tt.Texts())
+	}
+	tt.Frame()
 	after, ok := tt.Find("Target")
 	if !ok || after.Y >= before.Y || after.Y < 0 || after.Y > 220 {
 		t.Fatalf("heading did not scroll: before=%+v after=%+v", before, after)
@@ -510,7 +529,7 @@ func TestAssistantTableUsesFullChatWidthWhileProseStaysCapped(t *testing.T) {
 		"| 自定义长按预览交互场景（消息与胶囊） | `ios/JijmMobile/Views/ChatsView.swift:1006-1011` | 最右列状态说明完整展示在这里不会被截断 |\n\n" +
 		tail
 	a.chat = []ChatItem{{ID: "as:table", Kind: ChatAssistant, Text: md}}
-	tt := ui.NewTester(a.View, 1400, 800)
+	tt := ui.NewTester(a.View, float32(1400), float32(800))
 	tt.Frame()
 
 	proseRect, ok := tt.Find(prose)
@@ -563,7 +582,7 @@ func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
 		Kind: ChatAssistant,
 		Text: prose + "\n\n```mermaid\nflowchart LR\n  A-->B\n```\n",
 	}}
-	tt := ui.NewTester(a.View, 1400, 800)
+	tt := ui.NewTester(a.View, float32(1400), float32(800))
 	tt.Frame()
 	nextPost(t, posted)
 	if len(panes) != 1 {
@@ -597,7 +616,7 @@ func TestAssistantTableStreamingTransitionsCleanly(t *testing.T) {
 	chat.stream = &chatStream{live: map[string]bool{"as:stream": true}}
 	item := ChatItem{ID: "as:stream", Kind: ChatAssistant, Text: "4.2 列表\n\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |"}
 	a.chat = []ChatItem{item}
-	tt := ui.NewTester(a.View, 1200, 700)
+	tt := ui.NewTester(a.View, float32(1200), float32(700))
 	tt.Frame()
 
 	steps := []string{

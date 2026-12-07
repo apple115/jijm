@@ -13,7 +13,7 @@ func TestNotificationSettingsControlsUseFakeService(t *testing.T) {
 	a, fake, posted := notificationHarness(t)
 	a.openSettings()
 	notificationPost(t, posted)
-	tt := ui.NewTester(a.View, 820, 520)
+	tt := ui.NewTester(a.View, float32(820), float32(520))
 	tt.Frame()
 	settingsGoTo(t, tt, "notifications")
 	for _, label := range []string{"notifications", "notification status Authorized", "test notification", "refresh notification status", "system notification settings"} {
@@ -65,7 +65,7 @@ func TestNotificationSettingsStatusLayouts(t *testing.T) {
 				a.cfg.Theme = appearance
 				a.openSettings()
 				a.notifications.access, a.notifications.err, a.notifications.tested = scene.access, scene.err, scene.tested
-				tt := ui.NewTester(a.View, 820, 520)
+				tt := ui.NewTester(a.View, float32(820), float32(520))
 				tt.Frame()
 				settingsGoTo(t, tt, "notifications")
 				status, _, _ := a.notificationStatusText()
@@ -85,7 +85,7 @@ func TestNotificationSettingsShowBarkControls(t *testing.T) {
 	a.cfg.Bark = &bark.Config{Key: "abc123", Server: "https://bark.example.com"}
 	a.openSettings()
 	notificationPost(t, posted)
-	tt := ui.NewTester(a.View, 820, 520)
+	tt := ui.NewTester(a.View, float32(820), float32(520))
 	tt.Frame()
 	settingsGoTo(t, tt, "notifications")
 	for _, label := range []string{"bark key or url", "test bark notification", "bark completion"} {

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,6 +29,7 @@ type fakeDiagramPane struct {
 	evalFn    func(string) (any, error)
 	destroyed bool
 	placed    int
+	id        int
 	evalBlock chan struct{}
 }
 
@@ -72,11 +75,12 @@ func (f *fakeDiagramPane) Destroy() {
 	f.mu.Unlock()
 }
 
-func (f *fakeDiagramPane) Element(c *ui.Context) ui.Element {
+func (f *fakeDiagramPane) Element() ui.Element {
 	f.mu.Lock()
 	f.placed++
+	id := f.id
 	f.mu.Unlock()
-	return ui.Box(c).Height(1)
+	return ui.Box().Style(s.Width(12), s.Height(12)).Label(fmt.Sprintf("diagram page %d", id))
 }
 
 func (f *fakeDiagramPane) finishLoad() {
@@ -120,18 +124,18 @@ func newDiagramFixture(t *testing.T, texts, itemIDs []string, width int) *diagra
 	}
 	f.app.diagrams.pagePath = "resources/pele/index.html"
 	f.app.diagrams.factory = func() (diagramPane, error) {
-		p := &fakeDiagramPane{}
+		p := &fakeDiagramPane{id: len(f.panes)}
 		f.panes = append(f.panes, p)
 		return p, nil
 	}
 	f.app.post = func(fn func()) { f.posted <- fn }
-	f.tester = ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
+	f.tester = ui.NewTester(func() {
+		ui.Column().Children(func() {
 			for i, text := range texts {
-				f.app.chatMarkdownForItem(c, text, f.origin, itemIDs[i])
+				f.app.chatMarkdownForItem(text, f.origin, itemIDs[i])
 			}
 		})
-	}, width, 700)
+	}, float32(width), float32(700))
 	return f
 }
 
@@ -232,13 +236,13 @@ func TestChatDiagramLRUEvicts(t *testing.T) {
 	f.app.diagrams.max = 2
 	texts := []string{mermaidFence("flowchart TD\n A-->B"), mermaidFence("flowchart TD\n B-->C"), mermaidFence("flowchart TD\n C-->D")}
 	ids := []string{"as:1", "as:2", "as:3"}
-	f.tester = ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
+	f.tester = ui.NewTester(func() {
+		ui.Column().Children(func() {
 			for i, text := range texts {
-				f.app.chatMarkdownForItem(c, text, f.origin, ids[i])
+				f.app.chatMarkdownForItem(text, f.origin, ids[i])
 			}
 		})
-	}, 900, 700)
+	}, float32(900), float32(700))
 	f.tester.Frame()
 	for range texts {
 		f.pump(t)
@@ -278,7 +282,7 @@ func TestChatDiagramThemeAndWidthKeys(t *testing.T) {
 
 	// The chat column is capped at chatContentWidth, so the resize has to
 	// happen below that cap for the width bucket to change at all.
-	f.tester.SetSize(700, 700)
+	f.tester.Resize(float32(700), float32(700))
 	f.tester.Frame()
 	f.pump(t)
 	if got := f.paneCount(); got != 3 {
@@ -308,7 +312,7 @@ func TestChatDiagramNoWindowFallsBack(t *testing.T) {
 	a := New("")
 	a.diagrams.factory = nil
 	text := mermaidFence("flowchart TD\n A-->B")
-	tt := ui.NewTester(func(c *ui.Context) { a.chatMarkdownForItem(c, text, chatFileOrigin{ChatID: "c"}, "as:1") }, 900, 700)
+	tt := ui.NewTester(func() { a.chatMarkdownForItem(text, chatFileOrigin{ChatID: "c"}, "as:1") }, float32(900), float32(700))
 	tt.Frame()
 	if len(a.diagrams.entries) != 0 {
 		t.Fatalf("cache entries without a window: %d", len(a.diagrams.entries))
@@ -429,12 +433,12 @@ func TestChatDiagramStopDestroys(t *testing.T) {
 func TestChatDiagramViewRenders(t *testing.T) {
 	text := mermaidFence("flowchart TD\n  A-->B")
 	f := newDiagramFixture(t, nil, nil, 900)
-	f.tester = ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			f.app.chatMarkdownForItem(c, text, f.origin, "as:1")
+	f.tester = ui.NewTester(func() {
+		ui.Column().Children(func() {
+			f.app.chatMarkdownForItem(text, f.origin, "as:1")
 		})
-		f.app.diagramView(c)
-	}, 1200, 800)
+		f.app.diagramView()
+	}, float32(1200), float32(800))
 	f.tester.Frame()
 	f.pump(t)
 	f.panes[0].finishLoad()
@@ -487,12 +491,12 @@ func TestChatDiagramViewKeepsNaturalSize(t *testing.T) {
 		f.panes = append(f.panes, p)
 		return p, nil
 	}
-	f.tester = ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			f.app.chatMarkdownForItem(c, text, f.origin, "as:1")
+	f.tester = ui.NewTester(func() {
+		ui.Column().Children(func() {
+			f.app.chatMarkdownForItem(text, f.origin, "as:1")
 		})
-		f.app.diagramView(c)
-	}, 2560, 1410)
+		f.app.diagramView()
+	}, float32(2560), float32(1410))
 	f.tester.Frame()
 	f.pump(t)
 	f.panes[0].finishLoad()
@@ -531,12 +535,12 @@ func TestChatDiagramViewKeepsNaturalSize(t *testing.T) {
 func TestChatDiagramViewCloseDestroys(t *testing.T) {
 	text := mermaidFence("sequenceDiagram\n  A->>B: hi")
 	f := newDiagramFixture(t, nil, nil, 900)
-	f.tester = ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			f.app.chatMarkdownForItem(c, text, f.origin, "as:1")
+	f.tester = ui.NewTester(func() {
+		ui.Column().Children(func() {
+			f.app.chatMarkdownForItem(text, f.origin, "as:1")
 		})
-		f.app.diagramView(c)
-	}, 1200, 800)
+		f.app.diagramView()
+	}, float32(1200), float32(800))
 	f.tester.Frame()
 	f.pump(t)
 	f.panes[0].finishLoad()
@@ -586,12 +590,12 @@ func TestChatDiagramViewRenderError(t *testing.T) {
 		f.panes = append(f.panes, p)
 		return p, nil
 	}
-	f.tester = ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			f.app.chatMarkdownForItem(c, text, f.origin, "as:1")
+	f.tester = ui.NewTester(func() {
+		ui.Column().Children(func() {
+			f.app.chatMarkdownForItem(text, f.origin, "as:1")
 		})
-		f.app.diagramView(c)
-	}, 1200, 800)
+		f.app.diagramView()
+	}, float32(1200), float32(800))
 	f.tester.Frame()
 	f.pump(t)
 	f.panes[0].finishLoad()

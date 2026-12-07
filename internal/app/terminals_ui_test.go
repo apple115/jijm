@@ -19,7 +19,7 @@ func terminalsUIFixture(t *testing.T) (*shellHarness, *ui.Tester) {
 	a.selectedProjectID = "p1"
 	a.active().meta.ProjectID = "p1"
 	a.active().meta.Title = "侧边栏终端"
-	return h, ui.NewTester(a.View, 1280, 820)
+	return h, ui.NewTester(a.View, float32(1280), float32(820))
 }
 
 // TestTerminalShortcutOpensOne: ⌘T starts a terminal from anywhere, without

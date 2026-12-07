@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -13,84 +14,95 @@ import (
 // View is the window's only view. It speaks in layout and icons: text is
 // data (a run's name, an address, a path, terminal output), never prose.
 // It draws only; side effects live in hc callbacks and Window.Update.
-func (a *App) View(c *ui.Context) {
-	a.applyPendingChatRef()
-	a.applyPendingChatRefScroll()
-	a.viewSerial++
-	a.applyTheme(c)
+func (a *App) View() {
+	c := ui.Current()
+	a.uiCtx = c
+	a.applyTheme()
 	// Popup menus are the app's own, not the desktop's: every right-click in
 	// this window is a row of paper, in the same ink and at the same 32 DIP
 	// rhythm as the lists it acts on. A system menu beside the paper UI
 	// would be the one surface this design does not own.
 	c.SetMenuPresentation(ui.PopoverMenus)
-	a.noteRenderedChat()
-	// Deletions confirmed earlier leave once their sidecar closed and the
-	// row has been visible long enough; this frame must already draw the
-	// list without them.
-	a.tickDeletingChats(time.Now())
-	a.drainNotices(c)
 	// Cmd+V normally reaches the focused composer's OnPaste. With the focus
 	// elsewhere the Edit menu's Paste is disabled, so a copied picture went
 	// nowhere. A window shortcut keeps the command enabled and lands it on
 	// the composer; a focused input still takes the command first, so text
 	// paste is untouched.
-	c.OnShortcut(ui.Cmd, ui.KeyV, a.pasteClipboardImageKey)
+	ui.Shortcut(ui.Cmd, ui.KeyV, a.pasteClipboardImageKey)
 	// Cmd+F opens the conversation's find bar, wherever the focus is.
-	c.OnShortcut(ui.Cmd, ui.KeyF, a.openChatSearch)
+	ui.Shortcut(ui.Cmd, ui.KeyF, a.openChatSearch)
 	// Cmd+K opens the sidebar's filter row and hands it the keyboard; Cmd+N
 	// starts a conversation in the active chat's project from wherever the
 	// focus is. A waiting approval keeps Cmd+N as its deny key. Neither chord
 	// is claimed by an editor, a prompt, or the inspector.
-	c.OnShortcut(ui.Cmd, ui.KeyK, a.openSidebarSearch)
+	ui.Shortcut(ui.Cmd, ui.KeyK, a.openSidebarSearch)
 	// Cmd+, opens Settings, as every Mac app does.
-	c.OnShortcut(ui.Cmd, ui.KeyComma, a.openSettings)
-	c.OnShortcut(ui.Cmd, ui.KeyN, a.newChatOrDeny)
+	ui.Shortcut(ui.Cmd, ui.KeyComma, a.openSettings)
+	ui.Shortcut(ui.Cmd, ui.KeyN, a.newChatOrDeny)
 	// Cmd+T opens a new terminal on the default machine; the terminal page
 	// takes the same chord from inside a terminal, as every Command key on
 	// macOS goes to the app's shortcuts before the program. Escape is never
 	// claimed here, so the terminal's own Escape reaches it.
-	c.OnShortcut(ui.Cmd, ui.KeyT, a.newTerminalKey)
+	ui.Shortcut(ui.Cmd, ui.KeyT, a.newTerminalKey)
 	// The older chord keeps working for anyone used to it.
-	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyN, a.newChat)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyN, a.newChat)
 	// A waiting prompt gets direct keys, so answering it never requires
 	// scrolling the transcript or fighting the composer for Enter.
-	a.pendingPromptShortcuts(c)
+	a.pendingPromptShortcuts()
 	// The settings tab is not a modal dialog, so Escape is its one global
 	// close chord. An overlay above it owns Escape first, and the collapsed
 	// rail's peek drawer retracts before anything else.
-	if a.settingsOpen {
-		c.OnShortcut(0, ui.KeyEscape, func() {
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		switch {
+		case a.settingsOpen:
 			if !a.retractWorkbenchPeek() {
 				a.closeSettingsFromEscape()
 			}
-		})
-	} else if a.peek.open {
-		c.OnShortcut(0, ui.KeyEscape, func() { a.retractWorkbenchPeek() })
-	}
-	// The archive frame is the other page that replaces the chat area; Escape
-	// returns to the conversation.
-	if a.archive.open {
-		c.OnShortcut(0, ui.KeyEscape, func() {
+		case a.peek.open:
+			a.retractWorkbenchPeek()
+		case a.archive.open:
 			if !a.retractWorkbenchPeek() {
 				a.closeArchive()
 			}
-		})
-	}
-	width, height := c.Size()
-	a.workbenchView(c)
-	a.templatesView(c)
-	a.botGoalsView(c)
-	a.pathPickerView(c)
-	a.settingsView(c)
-	a.mobilePairingView(c, width, height)
-	a.renameView(c)
-	a.scheduleView(c)
-	a.newBotDialogView(c)
-	a.confirmDeleteView(c)
-	a.workerSendView(c)
-	a.newWorkerView(c)
-	a.diagramView(c)
-	a.imagePreviewView(c)
+		}
+	})
+	a.startHousekeeping()
+	ui.Column().Label("window").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		a.workbenchView()
+		a.templatesView()
+		a.botGoalsView()
+		a.pathPickerView()
+		a.settingsView()
+		a.mobilePairingView()
+		a.renameView()
+		a.scheduleView()
+		a.newBotDialogView()
+		a.confirmDeleteView()
+		a.workerSendView()
+		a.newWorkerView()
+		a.diagramView()
+		a.imagePreviewView()
+	})
+}
+
+// startHousekeeping keeps the app's time- and state-driven side work on the
+// window's frame clock: deleted rows settle, pending references scroll into
+// view, notices become toasts, and widget signals and app fields meet.
+func (a *App) startHousekeeping() {
+	ui.OnFrame(func(ui.Frame) bool {
+		a.applyThemeIfChanged()
+		a.syncBindings()
+		a.syncFolds()
+		a.publishUI()
+		a.viewSerial++
+		a.publishChatRows()
+		a.applyPendingChatRef()
+		a.applyPendingChatRefScroll()
+		a.noteRenderedChat()
+		a.tickDeletingChats(time.Now())
+		a.drainNotices()
+		return true
+	})
 }
 
 // toggleSidebar folds the rail away, or brings back the width it had.
@@ -109,7 +121,8 @@ func (a *App) toggleSidebar() {
 
 // drainNotices shows queued outcomes once, after the frame that queued
 // them. Toasts are the only chrome with sentences: they report a failure.
-func (a *App) drainNotices(c *ui.Context) {
+func (a *App) drainNotices() {
+	c := ui.Current()
 	for _, n := range a.notices {
 		if n.isErr {
 			c.AddToast(ui.Toast{Title: n.text, Type: "error"})
@@ -123,56 +136,75 @@ func (a *App) drainNotices(c *ui.Context) {
 // sidebarSettingsEntry is the footer's way into Settings: the gear and the
 // word at the default width, the gear alone when the sidebar is squeezed,
 // and the chord it answers to in the tooltip.
-func (a *App) sidebarSettingsEntry(c *ui.Context) {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Height(24).Radius(6).Padding(0, 6).Gap(5).
-		Label("sidebar settings").Tooltip("设置（⌘,）").Children(func() {
-		ui.Icon(c, jui.IconGear).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-		if a.sidebarWidth >= 180 {
-			ui.Text(c, "设置").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
-			ui.Text(c, "⌘,").Font("monospace").FontSize(textSize(textCode, -1)).
-				TextColor(jui.InkTertiaryColor(t)).SingleLine()
-		}
+func (a *App) sidebarSettingsEntry() {
+	t := ui.Current().Theme()
+	b := ui.ButtonBase().Style(
+		s.Height(24), s.Radius(6), s.Padding(0, 6), s.Gap(5),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	).Label("sidebar settings").Tooltip("设置（⌘,）").Children(func() {
+		ui.Icon(jui.IconGear).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Show(sel(a, func() bool { return a.sidebarWidth >= 180 }), func() {
+			ui.Text("设置").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Text("⌘,").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+		})
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.openSettings()
-	}
+	})
 }
 
 // connDot is the footer's connection mark: the same state the old plug row
 // carried, in the one quiet glyph beside the version. A hint is one click
 // (or one hover) away.
-func (a *App) connDot(c *ui.Context) ui.Element {
-	t := c.Theme()
-	label, color, hint := a.connStatus(t)
-	tip := label
-	if hint != "" {
-		tip += "\n" + hint
-	}
-	b := ui.ButtonBase(c).Width(16).Height(16).Radius(4).Center().
-		Label("hc status").Tooltip(tip)
-	b.Children(func() {
-		if a.connConnecting() {
-			a.spinner(c, "conn", color)
-		} else if a.conn.Connected() {
-			ui.Icon(c, sbPlugIcon.rest).FontSize(11).TextColor(color)
-		} else {
-			ui.Icon(c, sbPlugOffIcon.rest).FontSize(11).TextColor(color)
+func (a *App) connDot() ui.Element {
+	c := ui.Current()
+	connState := sel(a, func() string {
+		switch {
+		case a.connConnecting():
+			return "connecting"
+		case a.conn.Connected():
+			return "on"
+		case a.conn.Err != nil:
+			return "error"
+		default:
+			return "off"
 		}
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() && hint != "" {
-		a.notify(label+"："+hint, true)
-	}
+	b := ui.ButtonBase().Style(
+		s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	).Label("hc status").Tooltip(func() string {
+		label, _, hint := a.connStatus(c.Theme())
+		if hint != "" {
+			return label + "\n" + hint
+		}
+		return label
+	})
+	b.Children(func() {
+		ui.Dynamic(func() {
+			label, color, hint := a.connStatus(c.Theme())
+			_ = label
+			switch connState.Get() {
+			case "connecting":
+				a.spinner("conn", color)
+			case "on":
+				ui.Icon(sbPlugIcon.rest).Style(s.FontSize(11), s.TextColor(color))
+			default:
+				ui.Icon(sbPlugOffIcon.rest).Style(s.FontSize(11), s.TextColor(color))
+			}
+			_ = hint
+		})
+	})
+	b.OnClick(func() {
+		label, _, hint := a.connStatus(c.Theme())
+		if hint != "" {
+			a.notify(label+"："+hint, true)
+		}
+	})
 	return b
 }
 
-func (a *App) connStatus(t *ui.Theme) (label string, color ui.Color, hint string) {
+func (a *App) connStatus(t *ui.Theme) (label string, color s.Color, hint string) {
 	label, hint = a.connHint()
 	switch {
 	case a.conn.Connected():
@@ -188,184 +220,182 @@ func (a *App) connStatus(t *ui.Theme) (label string, color ui.Color, hint string
 // chatColumnContent is the conversation below the bot page's header. The
 // project board lives on the Bot page, so the conversation keeps the page's
 // width.
-func (a *App) chatColumnContent(c *ui.Context) {
-	if a.activeBotChat() != nil {
-		ui.Column(c).Label("bot conversation").FillWidth().Grow(1).MinHeight(0).Children(func() {
-			a.conversationColumn(c)
+func (a *App) chatColumnContent() {
+	ui.Show(sel(a, func() bool { return a.activeBotChat() != nil }), func() {
+		ui.Column().Label("bot conversation").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			a.conversationColumn()
 		})
-		return
-	}
-	a.conversationColumn(c)
+	}, func() {
+		a.conversationColumn()
+	})
 }
 
 // conversationColumn is everything below the header for one chat: the thread
 // with its tool rail, the pending and outbox strips, the worker line and the
 // composer. The normal chat path and the bot page share it, so the bot's
 // conversation cannot drift from any other.
-func (a *App) conversationColumn(c *ui.Context) {
-	// Archiving the last visible chat leaves no conversation. The window
-	// says so rather than reviving the hidden chat or its messages.
-	if a.active() == nil {
-		chatEmptyState(c, "No conversation to show")
-		return
-	}
-	// The bot page keeps the same list, rail and strips, but its rows are a
-	// person-to-person chat: aligned bubbles with a sender rhythm, and
-	// machine output centered between them. Every other chat keeps the
-	// shared transcript.
-	bot := a.activeBotChat() != nil
-	ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).Label("chat thread").Grow(1).MinWidth(0).FillHeight().Children(func() {
-			// Rows and keys are one memoized pass (chat_rows.go), reused
-			// until the active chat's items change, and the keys belong to
-			// this frame: the List asks Key again while it lays out and
-			// while it looks for its anchor, and those lookups must see
-			// the rows drawn here, not a later chat event's.
-			rows, keys := a.activeChatRowsAndKeys()
-			a.chatList.Key = func(i int) any { return keys[i] }
-			if a.chatSearch.open {
-				a.chatSearchBar(c, rows)
-			}
-			if len(rows) == 0 {
-				// The empty state is not a list child: a List's children
-				// start under its rows, so the guidance would hang from the
-				// top of the pane. A filling wrapper centers it in the space
-				// the conversation will occupy.
-				chatEmptyState(c, "Type a message to start, or / for commands")
-			} else {
-				messages := ui.List(c.Key("chat-messages:"+a.activeChatID), &a.chatList, len(rows), func(i int) {
-					if bot {
-						a.botTranscriptRow(c, rows, i)
-						return
-					}
-					ui.Column(c).FillWidth().Children(func() {
-						row := rows[i]
-						if len(row.tools) > 0 {
-							a.toolGroup(c, row)
+func (a *App) conversationColumn() {
+	active := sel(a, func() bool { return a.active() != nil })
+	bot := sel(a, func() bool { return a.activeBotChat() != nil })
+	ui.Show(active, func() {
+		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Label("chat thread").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+				ui.Show(sel(a, func() bool { return a.chatSearch.open }), func() {
+					a.chatSearchBar(a.chatRows.Peek())
+				})
+				ui.Show(sel(a, func() bool { return len(a.chatRows.Get()) == 0 }), func() {
+					chatEmptyState("Type a message to start, or / for commands")
+				}, func() {
+					messages := ui.List(a.chatRows, func(r chatRow) string { return r.key() }, func(row chatRow, lr ui.ListRow) {
+						rows := a.chatRows.Peek()
+						i := lr.Index()
+						if bot.Peek() {
+							a.botTranscriptRow(rows, i)
 							return
 						}
-						item := row.item
-						switch item.Kind {
-						case ChatUser:
-							a.userMessage(c, item)
-						case ChatAssistant:
-							a.assistantMessage(c, item)
-						case ChatTool:
-							a.toolMessage(c, item)
-						case ChatNotice:
-							a.noticeMessage(c, item)
-						case ChatPermission:
-							a.permissionMessage(c, item)
-						case ChatRun:
-							if r, ok := a.runByID(item.RunID); ok {
-								a.runCard(c, r)
+						ui.Column().Style(s.Width(s.Fill)).Children(func() {
+							if len(row.tools) > 0 {
+								a.toolGroup(row)
+								return
 							}
-						}
+							item := row.item
+							if row.shown != "" {
+								item.Text = row.shown
+							}
+							switch item.Kind {
+							case ChatUser:
+								a.userMessage(item)
+							case ChatAssistant:
+								a.assistantMessage(item)
+							case ChatTool:
+								a.toolMessage(item)
+							case ChatNotice:
+								a.noticeMessage(item)
+							case ChatPermission:
+								a.permissionMessage(item)
+							case ChatRun:
+								if r, ok := a.runByID(item.RunID); ok {
+									a.runCard(r)
+								}
+							}
+						})
 					})
-				}).Label("chat messages").Grow(1).FillWidth().
-					Padding(14, jui.ChatMessagePadding, 8, jui.ChatMessagePadding)
-				if bot {
-					messages.Padding(14, 28, 8, 28)
-				}
-				if bot {
-					// The bot row carries its own sender rhythm below the
-					// bubble, so the list itself adds no gap.
-					messages.Gap(0)
-				} else {
-					messages.Gap(jui.ChatMessageGap)
-				}
-				// Escape belongs to the transcript while the focus is in
-				// it. Scoping it here, rather than to the window, leaves a
-				// text field elsewhere its own Escape handling.
-				messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold(c) })
-			}
+					messages.Key("chat-messages:" + a.activeChatID)
+					messages.Label("chat messages")
+					if bot.Peek() {
+						messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 28, 8, 28), s.Gap(0))
+					} else {
+						messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, jui.ChatMessagePadding, 8, jui.ChatMessagePadding), s.Gap(jui.ChatMessageGap))
+					}
+					if a.chatFollowEnd {
+						messages.FollowEnd()
+					}
+					messages.FollowAnimation(ui.Smooth)
+					// Escape belongs to the transcript while the focus is in
+					// it. Scoping it here, rather than to the window, leaves a
+					// text field elsewhere its own Escape handling.
+					messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold() })
+					a.chatList = messages
+				})
+			})
 		})
+		a.pendingPromptStrip()
+		a.outboxStrip()
+		a.workerCountLine()
+		ui.Show(sel(a, func() bool { return !bot.Peek() }), func() { a.chatBtwCard() })
+		ui.Show(bot, func() {
+			a.botLaunchRow(a.active())
+			a.botComposer()
+		}, func() {
+			a.composer()
+		})
+		ui.Box().Style(s.Width(s.Fill), s.Height(24), s.NoShrink(true))
 	})
-	a.pendingPromptStrip(c)
-	a.outboxStrip(c)
-	a.workerCountLine(c)
-	if !bot {
-		a.chatBtwCard(c)
-	}
-	if bot {
-		a.botLaunchRow(c, a.active())
-		a.botComposer(c)
-	} else {
-		a.composer(c)
-	}
-	ui.Box(c).FillWidth().Height(24).Shrink(0)
 }
 
 // chatEmptyState centers the one line a conversation says when it has
 // nothing to draw. Only the sentence differs: an empty chat invites a
 // message, a window with no visible chat states that there is none.
-func chatEmptyState(c *ui.Context, hint string) {
-	ui.Column(c).Label("chat messages").Grow(1).FillWidth().MinHeight(0).
-		Center().Gap(10).Children(func() {
-		ui.Icon(c, jui.IconChat).FontSize(28).TextColor(c.Theme().TextMuted).Label("empty chat")
-		ui.Text(c, hint).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted)
+func chatEmptyState(hint string) {
+	ui.Column().Label("chat messages").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+		ui.Icon(jui.IconChat).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted)).Label("empty chat")
+		ui.Text(hint).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
 // chatHeader is the chat pane's one 44 DIP row: the conversation's state dot,
 // its title, and the actions that belong to the column. The band above owns
 // the window controls and the sidebar toggle.
-func (a *App) chatHeader(c *ui.Context) {
+func (a *App) chatHeader() {
+	c := ui.Current()
 	t := c.Theme()
-	chat := a.active()
-	restartHint := ""
-	var restartState remoteChatRestartState
-	if a.chatIsRemote(chat) {
-		restartState = a.remoteChatRestartTarget(chat).state
-		if restartState != remoteChatRestartReady {
-			restartHint = restartState.hint(a.restartHostName(chat))
+	sig := sel(a, func() string {
+		chat := a.active()
+		if chat == nil {
+			return ""
 		}
-	}
-	headerHeight := float32(44)
-	if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
-		headerHeight = 52
-	}
-	ui.Row(c).Label("chat header").Height(headerHeight).Shrink(0).FillWidth().
-		Gap(8).Padding(0, 14).AlignItems(ui.Center).Background(t.Background).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).DragWindow().Children(func() {
-		if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
-			// The bot page names the bot and its project instead of repeating
-			// the chat title, and carries its two page pills; its Memory page
-			// swaps the same row for its own header.
-			a.botChatHeaderContent(c, chat)
-		} else if chat != nil {
-			color := inkTertiaryColor(t)
-			switch activity, _ := a.chatActivityFor(chat); activity {
-			case chatRowWorking:
-				color = t.Success
-			case chatRowBlocked, chatRowApproval, chatRowQuestion:
-				color = t.Danger
-			}
-			if _, lost := chatOrchAlert(chat); lost {
-				color = t.Danger
-			}
-			ui.Box(c).Size(6, 6).Radius(3).Background(color).Shrink(0).
-				Label("chat header status")
-			title := sidebarChatTitle(chat.meta.Title)
-			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(t.Text).
-				SingleLine().Shrink(1).MaxWidth(280).Tooltip(title)
-			if chatArchived(chat) {
-				ui.Text(c, "Archived").FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
-					SingleLine().Shrink(0).Tooltip("This chat is archived; restore it from Archive")
-			}
-			ui.Spacer(c)
-		} else {
-			ui.Spacer(c)
-		}
-		if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
-			iconButton(c, iconSearch, "chat search", "Search chat", false, a.openChatSearch)
-			iconButton(c, iconGear, "settings", "Settings", false, a.openSettings)
-			iconButton(c, iconPlus, "new chat", "New chat", false, a.newChat)
-		}
+		activity, _ := a.chatActivityFor(chat)
+		return fmt.Sprint(chat.meta.ID, "|", chat.meta.Title, "|", activity, "|", chatArchived(chat), "|", ChatRoleOf(chat.meta))
 	})
-	if restartHint != "" {
-		a.chatRestartHint(c, chat, restartState, restartHint)
+	headerHeight := func() float32 {
+		sig.Get()
+		if chat := a.active(); chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
+			return 52
+		}
+		return 44
 	}
+	ui.Row().Label("chat header").Style(s.Height(headerHeight), s.NoShrink(true), s.Width(s.Fill), s.Gap(8), s.Padding(0, 14), s.Align(s.Center), s.Background(s.Palette.
+		Background), s.BorderColor(s.Palette.
+		Border), s.BorderWidth(0, 0, 0.5, 0)).DragWindow().Children(func() {
+		ui.Dynamic(func() {
+			sig.Get()
+			chat := a.active()
+			if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
+				// The bot page names the bot and its project instead of repeating
+				// the chat title, and carries its two page pills; its Memory page
+				// swaps the same row for its own header.
+				a.botChatHeaderContent(chat)
+			} else if chat != nil {
+				color := inkTertiaryColor(t)
+				switch activity, _ := a.chatActivityFor(chat); activity {
+				case chatRowWorking:
+					color = s.Palette.Success
+				case chatRowBlocked, chatRowApproval, chatRowQuestion:
+					color = s.Palette.Danger
+				}
+				if _, lost := chatOrchAlert(chat); lost {
+					color = s.Palette.Danger
+				}
+				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(color), s.NoShrink(true)).
+					Label("chat header status")
+				title := sidebarChatTitle(chat.meta.Title)
+				ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MaxWidth(280)).Tooltip(title)
+				if chatArchived(chat) {
+					ui.Text("Archived").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip("This chat is archived; restore it from Archive")
+				}
+				ui.Spacer()
+			} else {
+				ui.Spacer()
+			}
+			if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
+				iconButton(iconSearch, "chat search", "Search chat", false, a.openChatSearch)
+				iconButton(iconGear, "settings", "Settings", false, a.openSettings)
+				iconButton(iconPlus, "new chat", "New chat", false, a.newChat)
+			}
+		})
+	})
+	ui.Show(sel(a, func() bool {
+		chat := a.active()
+		if !a.chatIsRemote(chat) {
+			return false
+		}
+		st := a.remoteChatRestartTarget(chat).state
+		return st != remoteChatRestartReady
+	}), func() {
+		chat := a.active()
+		st := a.remoteChatRestartTarget(chat).state
+		a.chatRestartHint(chat, st, st.hint(a.restartHostName(chat)))
+	})
 }
 
 // chatAttention reports whether a chat waits on a person, and the one line
@@ -395,8 +425,9 @@ func (a *App) chatAttention(chat *chatState) (bool, string) {
 }
 
 // composerMetaDot is the quiet separator in the composer's one meta line.
-func composerMetaDot(c *ui.Context) {
-	ui.Text(c, "·").FontSize(textSize(textInterface, -2)).TextColor(jui.InkTertiaryColor(c.Theme())).SingleLine().Shrink(0)
+func composerMetaDot() {
+	c := ui.Current()
+	ui.Text("·").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(func() s.Color { return jui.InkTertiaryColor(c.Theme()) }), s.SingleLine(true), s.NoShrink(true))
 }
 
 // composerHostLabel names where the active chat runs for the composer's
@@ -419,27 +450,27 @@ func (a *App) composerHostLabel(chat *chatState) (string, string) {
 // assistantMessage renders replies as Markdown and folds compaction drafts.
 // Pictures the reply names are drawn under the text as bounded thumbnails
 // (chat_images.go).
-func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
+func (a *App) assistantMessage(item ChatItem) {
 	if isContextSummary(item.Text, a.itemStreaming(item)) {
-		machineGuide(c, func() { a.contextSummaryRow(c, item) })
+		machineGuide(func() { a.contextSummaryRow(item) })
 		return
 	}
 	origin := a.messageFileOrigin(item)
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		a.chatMarkdownForAssistantItem(c, item, origin)
-		a.assistantFileRows(c, item)
-		a.assistantLinkRows(c, item)
-		a.assistantImages(c, item, origin, 6)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		a.chatMarkdownForAssistantItem(item, origin)
+		a.assistantFileRows(item)
+		a.assistantLinkRows(item)
+		a.assistantImages(item, origin, 6)
 	})
 }
 
 // machineGuide places a machine event behind the transcript's light left
 // rule. Tool calls, failures and worker events are log output: they stay
 // subordinate to the person's prose.
-func machineGuide(c *ui.Context, fn func()) {
+func machineGuide(fn func()) {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Column(c).FillWidth().Padding(1, 0, 1, jui.ChatGuideInset).
-		BorderWidth(0, 0, 0, jui.ChatGuideWidth).BorderColor(jui.ChatGuideColor(t)).
+	ui.Column().Style(s.Width(s.Fill), s.Padding(1, 0, 1, jui.ChatGuideInset), s.BorderColor(jui.ChatGuideColor(t)), s.BorderWidth(0, 0, 0, jui.ChatGuideWidth)).
 		Children(fn)
 }
 
@@ -494,7 +525,8 @@ func (a *App) forgetToolFold(key string) {
 // collapseLastToolFold is the transcript's Escape action. A text field
 // keeps Escape for itself, and a fold already closed is a no-op rather
 // than a stale key acting on another row.
-func (a *App) collapseLastToolFold(c *ui.Context) {
+func (a *App) collapseLastToolFold() {
+	c := ui.Current()
 	if c.FocusTakesText() {
 		return
 	}
@@ -525,134 +557,135 @@ func toolFoldFooterLabel(key string, kind toolFoldKind) string {
 // toolFoldFooter is the one quiet way out at the end of an open fold. It
 // repeats the header's action where the person has finished reading, and
 // its full row is the click target.
-func (a *App) toolFoldFooter(c *ui.Context, key string, kind toolFoldKind) {
-	t := c.Theme()
-	b := ui.ButtonBase(c).FillWidth().Gap(5).Padding(4, 4).Radius(4).
-		Label(toolFoldFooterLabel(key, kind)).Tooltip("收起")
+func (a *App) toolFoldFooter(key string, kind toolFoldKind) {
+	b := ui.ButtonBase().Style(
+		s.Width(s.Fill), s.Gap(5), s.Padding(4, 4), s.Radius(4),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	).Label(toolFoldFooterLabel(key, kind)).Tooltip("收起")
 	b.Children(func() {
-		ui.Icon(c, jui.IconUp).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, "收起").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
+		ui.Icon(jui.IconUp).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Text("收起").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.closeToolFold(key)
-	}
+	})
 }
 
 // toolMessage is one tool call as a single quiet line. The command, raw
 // input and result wait behind the disclosure; only a failure is tinted.
-func (a *App) toolMessage(c *ui.Context, item ChatItem) {
-	machineGuide(c, func() {
-		a.toolMessageBody(c, item, textSize(textCode, 0))
+func (a *App) toolMessage(item ChatItem) {
+	machineGuide(func() {
+		a.toolMessageBody(item, textSize(textCode, 0))
 	})
 }
 
 // toolMessageBody is the lone call without its transcript guide, so the
 // bot page can place the same row in its centered system capsule.
-func (a *App) toolMessageBody(c *ui.Context, item ChatItem, lineSize float32) {
+func (a *App) toolMessageBody(item ChatItem, lineSize float32) {
 	if item.ToolDone && !item.ToolOK {
-		a.toolFailureRow(c, item.ID, []ChatItem{item}, "tool failure "+item.ID)
+		a.toolFailureRow(item.ID, []ChatItem{item}, "tool failure "+item.ID)
 		return
 	}
-	a.toolFoldRow(c, item, lineSize)
+	a.toolFoldRow(item, lineSize)
 }
 
 // toolFoldRow is a successful, running or unknown lone call folded to one
 // line. Success draws no status glyph at all: quiet is the success signal.
-func (a *App) toolFoldRow(c *ui.Context, item ChatItem, lineSize float32) {
-	t := c.Theme()
+func (a *App) toolFoldRow(item ChatItem, lineSize float32) {
 	key := item.ID
-	open := a.toolGroups[key]
+	open := a.foldSignal(key, toolFoldLone)
 	line := chatToolRowFoldLine(item)
-	tip := "点击查看完整命令与输出"
-	if open {
-		tip = "点击收起"
-	}
-	parts := ui.CollapsibleBase(c.Key("tool:"+key), &open)
-	parts.Trigger.FillWidth().Gap(6).Padding(1, 0).AlignItems(ui.Center).
-		Label("tool row " + line).Tooltip(tip).Children(func() {
-		ui.Icon(c, jui.IconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
-			Rotate(chatDisclosureAngle(open)).Label("tool row disclosure")
-		live := a.liveToolID() == item.ID
-		switch {
-		case !item.ToolDone && (item.ToolUnknown || !live):
-			ui.Icon(c, jui.IconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
-		case !item.ToolDone:
-			a.spinner(c, "tool:"+item.ID, t.TextMuted)
+	parts := ui.CollapsibleBase(open)
+	parts.Trigger.Key("tool:" + key)
+	parts.Trigger.Style(s.Width(s.Fill), s.Gap(6), s.Padding(1, 0), s.Align(s.Center))
+	parts.Trigger.Label("tool row " + line).Tooltip(func() string {
+		if open.Get() {
+			return "点击收起"
 		}
-		ui.Text(c, line).FontSize(lineSize).Font("monospace").
-			TextColor(t.TextMuted).SingleLine().Grow(1)
+		return "点击查看完整命令与输出"
+	}).Children(func() {
+		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.Rotate(func() float32 {
+			return chatDisclosureAngle(open.Get())
+		})).Label("tool row disclosure")
+		live := sel(a, func() bool { return a.liveToolID() == item.ID })
+		ui.Dynamic(func() {
+			switch {
+			case !item.ToolDone && (item.ToolUnknown || !live.Get()):
+				ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(s.Palette.TextMuted)).Tooltip("状态未知")
+			case !item.ToolDone:
+				a.spinner("tool:"+item.ID, s.Palette.TextMuted)
+			}
+		})
+		ui.Text(line).Style(s.FontSize(lineSize), s.Font("monospace"), s.TextColor(s.Palette.
+			TextMuted), s.SingleLine(true), s.Grow(1))
 	})
-	if parts.Trigger.Changed() {
-		a.toolFoldChanged(key, toolFoldLone, open)
-	}
-	parts.Panel(func() {
-		ui.Column(c).Gap(6).Padding(4, 0, 2, 0).Children(func() {
-			a.toolDetail(c, item)
-			a.toolFoldFooter(c, key, toolFoldLone)
+	parts.Panel(func(panel ui.Element) {
+		panel.Style(s.Gap(6), s.Padding(4, 0, 2, 0)).Children(func() {
+			a.toolDetail(item)
+			a.toolFoldFooter(key, toolFoldLone)
 		})
 	})
 	// A picture the call named stays under the folded line: output, not
 	// protocol detail, so it is visible without opening the row.
-	a.toolImage(c, item)
+	a.toolImage(item)
 }
 
 // toolGroup folds a run of consecutive tool calls into one line: the last
 // call's verb and target, the step count and the run's duration. A run
 // with a failure becomes the one tinted card, never a check beside a count.
-func (a *App) toolGroup(c *ui.Context, row chatRow) {
-	machineGuide(c, func() {
-		a.toolGroupBody(c, row, textSize(textCode, 0))
+func (a *App) toolGroup(row chatRow) {
+	machineGuide(func() {
+		a.toolGroupBody(row, textSize(textCode, 0))
 	})
 }
 
 // toolGroupBody is the folded run without its transcript guide, shared by
 // the normal transcript and the bot page's centered system row.
-func (a *App) toolGroupBody(c *ui.Context, row chatRow, lineSize float32) {
+func (a *App) toolGroupBody(row chatRow, lineSize float32) {
 	tools := row.tools
-	t := c.Theme()
+
 	key := tools[0].ID
 	running, failed, unknown := chatToolGroupCounts(tools)
 	if failed > 0 {
-		a.toolFailureRow(c, key, tools, "tool group failure "+key)
+		a.toolFailureRow(key, tools, "tool group failure "+key)
 		return
 	}
-	open := a.toolGroups[key]
+	open := a.foldSignal(key, toolFoldGroup)
 	line := chatToolGroupFoldLine(tools)
-	tip := "点击查看全部调用"
-	if open {
-		tip = "点击收起"
-	}
-	parts := ui.CollapsibleBase(c.Key("tools:"+key), &open)
-	parts.Trigger.FillWidth().Gap(6).Padding(1, 0).AlignItems(ui.Center).
-		Label("tool group " + line).Tooltip(tip).Children(func() {
+	parts := ui.CollapsibleBase(open)
+	parts.Trigger.Key("tools:" + key)
+	parts.Trigger.Style(s.Width(s.Fill), s.Gap(6), s.Padding(1, 0), s.Align(s.Center))
+	parts.Trigger.Label("tool group " + line).Tooltip(func() string {
+		if open.Get() {
+			return "点击收起"
+		}
+		return "点击查看全部调用"
+	}).Children(func() {
 		// The one disclosure glyph turns rather than swapping, so the
 		// header reads the same open and closed.
-		ui.Icon(c, jui.IconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
-			Rotate(chatDisclosureAngle(open)).Label("tool group disclosure")
+		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.Rotate(func() float32 {
+			return chatDisclosureAngle(open.Get())
+		})).Label("tool group disclosure")
 		last := tools[len(tools)-1]
-		live := a.liveToolID() == last.ID
-		switch {
-		case live && !last.ToolDone && !last.ToolUnknown:
-			a.spinner(c, "tools:"+key, t.TextMuted)
-		case running > 0 || unknown > 0:
-			ui.Icon(c, jui.IconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
-		}
-		ui.Text(c, line).FontSize(lineSize).Font("monospace").
-			TextColor(t.TextMuted).SingleLine().Grow(1)
-	})
-	if parts.Trigger.Changed() {
-		a.toolFoldChanged(key, toolFoldGroup, open)
-	}
-	parts.Panel(func() {
-		ui.Column(c).Gap(10).Padding(4, 0, 2, 0).Children(func() {
-			for _, tool := range tools {
-				a.toolDetail(c, tool)
-				a.toolImage(c, tool)
+		live := sel(a, func() bool { return a.liveToolID() == last.ID })
+		ui.Dynamic(func() {
+			switch {
+			case live.Get() && !last.ToolDone && !last.ToolUnknown:
+				a.spinner("tools:"+key, s.Palette.TextMuted)
+			case running > 0 || unknown > 0:
+				ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(s.Palette.TextMuted)).Tooltip("状态未知")
 			}
-			a.toolFoldFooter(c, key, toolFoldGroup)
+		})
+		ui.Text(line).Style(s.FontSize(lineSize), s.Font("monospace"), s.TextColor(s.Palette.
+			TextMuted), s.SingleLine(true), s.Grow(1))
+	})
+	parts.Panel(func(panel ui.Element) {
+		panel.Style(s.Gap(10), s.Padding(4, 0, 2, 0)).Children(func() {
+			for _, tool := range tools {
+				a.toolDetail(tool)
+				a.toolImage(tool)
+			}
+			a.toolFoldFooter(key, toolFoldGroup)
 		})
 	})
 }
@@ -660,9 +693,10 @@ func (a *App) toolGroupBody(c *ui.Context, row chatRow, lineSize float32) {
 // toolFailureRow is the only tinted container in the transcript: a soft red
 // card with a red dot and the failure count. The command and age give it
 // context; the full run stays one click away.
-func (a *App) toolFailureRow(c *ui.Context, key string, tools []ChatItem, label string) {
+func (a *App) toolFailureRow(key string, tools []ChatItem, label string) {
+	c := ui.Current()
 	t := c.Theme()
-	open := a.toolGroups[key]
+	open := a.foldSignal(key, toolFoldFailure)
 	_, failed, _ := chatToolGroupCounts(tools)
 	line := chatToolFailureLine(tools)
 	at := chatToolFailureTime(tools)
@@ -671,33 +705,29 @@ func (a *App) toolFailureRow(c *ui.Context, key string, tools []ChatItem, label 
 		tip = "调用失败"
 	}
 	tip += "\n点击查看完整命令与输出"
-	parts := ui.CollapsibleBase(c.Key("failure:"+key), &open)
-	parts.Trigger.FillWidth().Gap(8).Padding(8, 11).Radius(8).AlignItems(ui.Center).
-		Background(jui.ChatFailureSurface(t)).Label(label).Tooltip(tip).Children(func() {
-		ui.Icon(c, jui.IconDot).FontSize(6).TextColor(t.Danger).Shrink(0)
-		ui.Text(c, chatToolGroupFailureLabel(failed)).FontSize(textSize(textInterface, 0)).FontWeight(500).
-			TextColor(t.Danger).SingleLine().Shrink(0)
+	parts := ui.CollapsibleBase(open)
+	parts.Trigger.Key("failure:" + key)
+	parts.Trigger.Style(s.Width(s.Fill), s.Gap(8), s.Padding(8, 11), s.Radius(8), s.Align(s.Center), s.Background(jui.ChatFailureSurface(t)))
+	parts.Trigger.Label(label).Tooltip(tip).Children(func() {
+		ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+		ui.Text(chatToolGroupFailureLabel(failed)).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.
+			Danger), s.SingleLine(true), s.NoShrink(true))
 		if line != "" {
-			ui.Text(c, line).FontSize(textSize(textCode, -1)).Font("monospace").TextColor(t.TextMuted).
-				SingleLine().Grow(1)
+			ui.Text(line).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1))
 		} else {
-			ui.Spacer(c)
+			ui.Spacer()
 		}
 		if !at.IsZero() {
-			ui.Text(c, chatHeaderAge(at, time.Now())).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
-				SingleLine().Shrink(0).Tooltip(chatAgeTip(at))
+			ui.Text(chatHeaderAge(at, time.Now())).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(chatAgeTip(at))
 		}
 	})
-	if parts.Trigger.Changed() {
-		a.toolFoldChanged(key, toolFoldFailure, open)
-	}
-	parts.Panel(func() {
-		ui.Column(c).Gap(10).Padding(6, 0, 2, 0).Children(func() {
+	parts.Panel(func(panel ui.Element) {
+		panel.Style(s.Gap(10), s.Padding(6, 0, 2, 0)).Children(func() {
 			for _, tool := range tools {
-				a.toolDetail(c, tool)
-				a.toolImage(c, tool)
+				a.toolDetail(tool)
+				a.toolImage(tool)
 			}
-			a.toolFoldFooter(c, key, toolFoldFailure)
+			a.toolFoldFooter(key, toolFoldFailure)
 		})
 	})
 }
@@ -705,33 +735,35 @@ func (a *App) toolFailureRow(c *ui.Context, key string, tools []ChatItem, label 
 // toolDetail is a call's expanded body: its state, full command or raw
 // input, and shortened result. None of it is on the collapsed line; a
 // picture or file chips the call produced stay outside, under the row.
-func (a *App) toolDetail(c *ui.Context, item ChatItem) {
+func (a *App) toolDetail(item ChatItem) {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, chatToolVerbName(item)).FontSize(textSize(textCode, -1)).Font("monospace").
-				TextColor(t.TextMuted).SingleLine().Shrink(0)
-			if state := chatToolStateLabel(item, a.liveToolID() == item.ID); state != "" {
-				ui.Icon(c, jui.IconDot).FontSize(5).TextColor(chatToolStateColor(t, item))
-				ui.Text(c, state).FontSize(textSize(textInterface, -1)).TextColor(chatToolStateColor(t, item)).SingleLine()
-			}
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text(chatToolVerbName(item)).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.
+				TextMuted), s.SingleLine(true), s.NoShrink(true))
+			live := sel(a, func() bool { return a.liveToolID() == item.ID })
+			ui.Dynamic(func() {
+				if state := chatToolStateLabel(item, live.Get()); state != "" {
+					ui.Icon(jui.IconDot).Style(s.FontSize(5), s.TextColor(chatToolStateColor(t, item)))
+					ui.Text(state).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(chatToolStateColor(t, item)), s.SingleLine(true))
+				}
+			})
 		})
 		if strings.EqualFold(item.ToolName, "Bash") {
 			if command := strings.TrimSpace(chatToolCommand(item)); command != "" {
-				ui.Text(c, command).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.Text).Selectable()
+				ui.Text(command).Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.Text)).Selectable()
 			}
 		} else if raw := chatToolRawInput(item); raw != "" {
-			ui.Text(c, raw).FontSize(textSize(textCode, -1)).Font("monospace").TextColor(t.TextMuted).
-				MaxLines(10).Selectable()
+			ui.Text(raw).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.MaxLines(10)).Selectable()
 		} else if detail := strings.TrimSpace(item.ToolDetail); detail != "" {
-			ui.Text(c, detail).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.Text).Selectable()
+			ui.Text(detail).Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.Text)).Selectable()
 		}
 		if summary := strings.TrimSpace(item.ToolSummary); summary != "" {
-			ui.Text(c, summary).FontSize(textSize(textCode, -1)).Font("monospace").TextColor(t.TextMuted).
-				MaxLines(8).Selectable()
+			ui.Text(summary).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.MaxLines(8)).Selectable()
 		}
 		if (item.ToolName == "mcp__jijm_ssh__query_logs" || item.ToolName == "mcp__jijm_ssh__docker_ps" || item.ToolName == "mcp__jijm_ssh__docker_logs") && item.ToolDone {
-			sshResourceButton(c, "查看 SSH 操作记录", "open SSH operation record", func() { a.showSSHOperation(item) })
+			sshResourceButton("查看 SSH 操作记录", "open SSH operation record", func() { a.showSSHOperation(item) })
 		}
 	})
 }
@@ -739,25 +771,23 @@ func (a *App) toolDetail(c *ui.Context, item ChatItem) {
 // noticeMessage is the rare system sentence: an error or a notice the
 // person should see. It stays a row in the conversation, not a transient
 // toast, because it explains why the chat stopped.
-func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
-	t := c.Theme()
-	color := t.TextMuted
+func (a *App) noticeMessage(item ChatItem) {
+	color := s.Palette.TextMuted
 	if item.IsErr {
-		color = t.Danger
+		color = s.Palette.Danger
 	}
-	ui.Row(c).Gap(6).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(color)
-		ui.Text(c, item.Text).FontSize(textSize(textInterface, 0)).TextColor(color).
-			Selectable().MaxWidth(640)
+	ui.Row().Style(s.Gap(6), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
+		ui.Icon(jui.IconAlert).Style(s.FontSize(11), s.TextColor(color))
+		ui.Text(item.Text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(color), s.MaxWidth(640)).Selectable()
 		if item.IsErr {
 			return
 		}
 		switch item.Action {
 		case chatActionNewSession:
-			jui.IconButton(c, jui.IconPlus, "new session", "开始新会话（清除旧会话 id）",
+			jui.IconButton(jui.IconPlus, "new session", "开始新会话（清除旧会话 id）",
 				false, a.startNewSession)
 		case chatActionOpenLog:
-			jui.IconButton(c, jui.IconFolder, "open logs", "打开 sidecar 日志",
+			jui.IconButton(jui.IconFolder, "open logs", "打开 sidecar 日志",
 				false, a.openOrchestratorLog)
 		}
 	})
@@ -768,41 +798,40 @@ func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 // There is no bubble; pictures, a host state and the resend control stay
 // below the divider. A raw parked-wait turn is a worker event, not a
 // person's message, and renders as such.
-func (a *App) userMessage(c *ui.Context, item ChatItem) {
+func (a *App) userMessage(item ChatItem) {
+	c := ui.Current()
 	if ev, ok := chatParkedEventOf(item.Text); ok {
-		a.parkedEventRow(c, item, ev)
+		a.parkedEventRow(item, ev)
 		return
 	}
 	if isContextSummary(item.Text, false) {
-		machineGuide(c, func() { a.contextSummaryRow(c, item) })
+		machineGuide(func() { a.contextSummaryRow(item) })
 		return
 	}
 	t := c.Theme()
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-		ui.Column(c).AlignItems(ui.End).MaxWidth(600).Gap(3).Children(func() {
-			row := ui.Row(c).MinHeight(36).Radius(10).Label("user turn").
-				Background(jui.InspectorSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
-				Gap(12).Padding(8, 11).AlignItems(ui.Center)
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+		ui.Column().Style(s.Align(s.End), s.MaxWidth(600), s.Gap(3)).Children(func() {
+			row := ui.Row().Style(s.MinHeight(36), s.Radius(10), s.Background(jui.InspectorSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+				Border), s.Gap(12), s.Padding(8, 11), s.Align(s.Center)).Label("user turn")
+
 			row.Children(func() {
 				if item.Text != "" {
-					ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(textSize(textBody, 0)).
-						FontWeight(400).Selectable().TextColor(t.Text).Shrink(1).MinWidth(0)
+					ui.Text(item.Text).Style(s.Font(func() string { return a.fontFamily(fontBody) }), s.FontSize(textSize(textBody, 0)), s.FontWeight(400), s.TextColor(s.Palette.
+						Text), s.Shrink(1), s.MinWidth(0)).Selectable()
 				}
-				ui.Spacer(c)
+				ui.Spacer()
 				if age := chatHeaderAge(item.Time, time.Now()); age != "" {
-					ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -1)).
-						TextColor(jui.InkTertiaryColor(t)).SingleLine().
-						Shrink(0).Tooltip(chatAgeTip(item.Time))
+					ui.Text(age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true)).Tooltip(chatAgeTip(item.Time))
 				}
 			})
 			if len(item.Images) > 0 {
-				ui.ScrollHorizontal(c).Gap(6).Padding(8, 0, 0, 0).Children(func() {
+				ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(6), s.Padding(8, 0, 0, 0)).Children(func() {
 					for i := range item.Images {
-						a.userMessageImage(c, item, i).Tooltip(item.Images[i].Name)
+						a.userMessageImage(item, i).Tooltip(item.Images[i].Name)
 					}
 				})
 			}
-			a.userMessageStateRows(c, item, ui.End)
+			a.userMessageStateRows(item, s.End)
 		})
 	})
 }
@@ -811,8 +840,11 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 // or interrupted host turn, whose state word is itself the retry, and an
 // undelivered turn, whose word is the resend. Progress and completion draw
 // nothing, so the transcript stays quiet unless the person must act.
-func (a *App) userMessageStateRows(c *ui.Context, item ChatItem, align ui.Align) {
-	t := c.Theme()
+func (a *App) userMessageStateRows(item ChatItem, align s.Alignment) {
+	rowStyle := s.Of(s.Padding(6, 0, 0, 0))
+	if align == s.End {
+		rowStyle = s.Of(rowStyle, s.Justify(s.End))
+	}
 	if item.ExecState == "error" || item.ExecState == "interrupted" {
 		if label, tip := a.userMessageExecLabel(item); label != "" {
 			health := a.remoteChatHealth()
@@ -824,59 +856,39 @@ func (a *App) userMessageStateRows(c *ui.Context, item ChatItem, align ui.Align)
 					tip += "\n" + chatUserRetryBlockedTip(health)
 				}
 			}
-			row := ui.Row(c).Padding(6, 0, 0, 0).Label("message state " + item.ID)
-			if align == ui.End {
-				row.Justify(ui.End)
-			}
-			row.Tooltip(tip)
+			row := ui.Row().Style(rowStyle).Label("message state " + item.ID).Tooltip(tip)
 			row.Children(func() {
 				if !retryable {
-					ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-						SingleLine().Shrink(0)
+					ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 					return
 				}
-				retry := ui.ButtonBase(c.Key("retry message "+item.ID)).KeepFocus().
-					Padding(3, 6).Radius(5).Label("retry message").Tooltip(tip)
+				retry := ui.ButtonBase().Key("retry message "+item.ID).KeepFocus().
+					Style(s.Padding(3, 6), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).
+					Label("retry message").Tooltip(tip).Group()
 				retry.Children(func() {
-					word := ui.Text(c, label).FontSize(textSize(textInterface, 0)).SingleLine().Shrink(0)
-					if retry.Hovered() {
-						word.TextColor(t.Text)
-					} else {
-						word.TextColor(t.TextMuted)
-					}
+					ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.NoShrink(true),
+						s.TextColor(s.Palette.TextMuted), s.GroupHover(s.TextColor(s.Palette.Text)))
 				})
-				if retry.Hovered() {
-					retry.Background(t.SurfaceHover)
-				}
-				if retry.Clicked() {
+				retry.OnClick(func() {
 					a.retryRemoteUserItem(a.active(), item)
-				}
+				})
 			})
 		}
 	}
 	if item.Undelivered {
-		row := ui.Row(c).Padding(6, 0, 0, 0)
-		if align == ui.End {
-			row.Justify(ui.End)
-		}
+		row := ui.Row().Style(rowStyle)
 		row.Children(func() {
-			resend := ui.ButtonBase(c.Key("resend "+item.ID)).KeepFocus().
-				Padding(3, 6).Radius(5).Label("resend message").
-				Tooltip("点击重发：重新发送这条消息及其图片")
+			resend := ui.ButtonBase().Key("resend "+item.ID).KeepFocus().
+				Style(s.Padding(3, 6), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).
+				Label("resend message").
+				Tooltip("点击重发：重新发送这条消息及其图片").Group()
 			resend.Children(func() {
-				word := ui.Text(c, "未送达").FontSize(textSize(textInterface, 0)).SingleLine().Shrink(0)
-				if resend.Hovered() {
-					word.TextColor(t.Text)
-				} else {
-					word.TextColor(t.TextMuted)
-				}
+				ui.Text("未送达").Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.NoShrink(true),
+					s.TextColor(s.Palette.TextMuted), s.GroupHover(s.TextColor(s.Palette.Text)))
 			})
-			if resend.Hovered() {
-				resend.Background(t.SurfaceHover)
-			}
-			if resend.Clicked() {
+			resend.OnClick(func() {
 				a.resendUndelivered(a.active(), item)
-			}
+			})
 		})
 	}
 }
@@ -884,21 +896,22 @@ func (a *App) userMessageStateRows(c *ui.Context, item ChatItem, align ui.Align)
 // parkedEventRow is a worker wake in the transcript's words: a state dot,
 // the worker's name, its state and the one relative time. The raw protocol
 // turn stays in the tooltip.
-func (a *App) parkedEventRow(c *ui.Context, item ChatItem, ev chatParkedEvent) {
-	machineGuide(c, func() {
-		a.parkedEventRowBody(c, item, ev, textSize(textInterface, 0))
+func (a *App) parkedEventRow(item ChatItem, ev chatParkedEvent) {
+	machineGuide(func() {
+		a.parkedEventRowBody(item, ev, textSize(textInterface, 0))
 	})
 }
 
 // parkedEventRowBody is the worker event without the transcript guide, for
 // the bot page's centered system capsule.
-func (a *App) parkedEventRowBody(c *ui.Context, item ChatItem, ev chatParkedEvent, nameSize float32) {
+func (a *App) parkedEventRowBody(item ChatItem, ev chatParkedEvent, nameSize float32) {
+	c := ui.Current()
 	t := c.Theme()
 	color := chatParkedEventColor(t, ev)
-	ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Padding(2, 0).
+	ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center), s.Padding(2, 0)).
 		Label("worker event " + ev.Name).Tooltip(ev.Raw).Children(func() {
-		ui.Icon(c, jui.IconDot).FontSize(6).TextColor(color).Shrink(0)
-		ui.Text(c, ev.Name).FontSize(nameSize).TextColor(t.TextMuted).SingleLine().Shrink(0)
+		ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(color), s.NoShrink(true))
+		ui.Text(ev.Name).Style(s.FontSize(nameSize), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 		meta := ev.State
 		if age := chatHeaderAge(item.Time, time.Now()); age != "" {
 			if meta != "" {
@@ -907,9 +920,9 @@ func (a *App) parkedEventRowBody(c *ui.Context, item ChatItem, ev chatParkedEven
 			meta += age
 		}
 		if meta != "" {
-			ui.Text(c, meta).FontSize(textSize(textInterface, -1)).TextColor(color).SingleLine().Grow(1)
+			ui.Text(meta).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(color), s.SingleLine(true), s.Grow(1))
 		} else {
-			ui.Spacer(c)
+			ui.Spacer()
 		}
 	})
 }
@@ -918,18 +931,39 @@ func (a *App) parkedEventRowBody(c *ui.Context, item ChatItem, ev chatParkedEven
 // events arrive rather than appending a message per event
 // (docs/architecture.md 10.1). The card is machine output, so it hangs
 // behind the transcript's guide line.
-func (a *App) runCard(c *ui.Context, r Run) {
-	machineGuide(c, func() { a.runCardBody(c, r) })
+func (a *App) runCard(r Run) {
+	id := r.ID
+	sig := sel(a, func() string {
+		cur, ok := a.runByID(id)
+		if !ok {
+			return ""
+		}
+		progress := ""
+		if cur.Progress != nil {
+			progress = fmt.Sprint(*cur.Progress)
+		}
+		return fmt.Sprint(cur.Status, "|", cur.StatusMsg, "|", cur.StatusTitle, "|", cur.StatusKind, "|", cur.Terminal, "|", cur.Cwd, "|", progress)
+	})
+	ui.Dynamic(func() {
+		sig.Get()
+		cur, ok := a.runByID(id)
+		if !ok {
+			cur = r
+		}
+		machineGuide(func() { a.runCardBody(cur) })
+	})
 }
 
-func (a *App) runCardBody(c *ui.Context, r Run) {
+func (a *App) runCardBody(r Run) {
+	c := ui.Current()
 	t := c.Theme()
-	open := a.openCards[r.ID]
-	if open == nil {
+	openPtr := a.openCards[r.ID]
+	if openPtr == nil {
 		closed := false
-		open = &closed
-		a.openCards[r.ID] = open
+		openPtr = &closed
+		a.openCards[r.ID] = openPtr
 	}
+	open := a.bindBool(openPtr)
 
 	// A blocked run is waiting for a person and keeps a raised, neutral
 	// surface. A failed run is the one tinted container: a soft red card. A
@@ -937,132 +971,149 @@ func (a *App) runCardBody(c *ui.Context, r Run) {
 	blocked := r.Status == "blocked"
 	failed := r.Status == "error" || r.Status == "lost" || r.Status == "removed"
 	attention := blocked || failed
-	card := ui.Column(c)
-	if failed {
-		card.Padding(8, 10).Radius(10).Gap(2).Background(jui.ChatFailureSurface(t))
-	} else if blocked {
-		card.Padding(8, 10).Radius(10).Gap(2).
-			Background(jui.RaisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
-	} else {
-		card.Padding(6, 0).Gap(2).
-			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border)
+	card := ui.Column()
+	switch {
+	case failed:
+		card.Style(s.Padding(8, 10), s.Radius(10), s.Gap(2), s.Background(jui.ChatFailureSurface(t)))
+	case blocked:
+		card.Style(s.Padding(8, 10), s.Radius(10), s.Gap(2), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+	default:
+		card.Style(s.Padding(6, 0), s.Gap(2), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border))
 	}
 	card.Children(func() {
-		parts := ui.CollapsibleBase(c.Key("card:"+r.ID), open)
-		parts.Trigger.Gap(8).Label("run card " + r.Title()).Children(func() {
-			a.runEventMark(c, r, "card:"+r.ID)
-			title := ui.Text(c, r.Title()).SingleLine().Grow(1)
+		parts := ui.CollapsibleBase(open)
+		parts.Trigger.Key("card:" + r.ID)
+		parts.Trigger.Style(s.Gap(8))
+		parts.Trigger.Label("run card " + r.Title()).Children(func() {
+			a.runEventMark(r, "card:"+r.ID)
+			titleStyle := s.Of(s.SingleLine(true), s.Grow(1))
 			if attention {
-				title.FontSize(textSize(textInterface, 1)).FontWeight(600)
+				titleStyle = s.Of(titleStyle, s.FontSize(textSize(textInterface, 1)), s.FontWeight(600))
 			} else {
-				title.FontSize(textSize(textInterface, 0))
+				titleStyle = s.Of(titleStyle, s.FontSize(textSize(textInterface, 0)))
 			}
-			ui.Text(c, chatRunStateLabel(r)).FontSize(textSize(textInterface, -1)).
-				TextColor(statusColor(t, r.Status)).SingleLine().Shrink(0)
-			ui.Spacer(c)
-			runAgeLabel(c, r, time.Now())
+			ui.Text(r.Title()).Style(titleStyle)
+			ui.Text(chatRunStateLabel(r)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(statusColor(t, r.Status)), s.SingleLine(true), s.NoShrink(true))
+			ui.Spacer()
+			runAgeLabel(r, time.Now())
 			if p, mismatch := a.projectMismatch(r); mismatch {
-				ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(t.Warning).
+				ui.Icon(jui.IconAlert).Style(s.FontSize(11), s.TextColor(s.Palette.Warning)).
 					Tooltip("不属于项目 " + p.Name)
 			}
 			if r.Terminal != "" {
-				terminalChip(c, r.Terminal)
+				terminalChip(r.Terminal)
 			}
 		})
-		if parts.Trigger.Changed() {
+		ui.Watch(open.Get, func(v, prev bool) {
+			if v == prev {
+				return
+			}
 			a.selectRun(r.ID)
 			delete(a.readKeys, r.ID)
-			if *open {
+			if v {
 				a.readLater(r.Terminal, readLines(r))
 			}
-		}
+		})
 		// Closed, the attention card keeps the reason and the path in view;
 		// open, runFacts already draws both.
-		if attention && !*open {
+		ui.Show(sel(a, func() bool { return attention && !open.Get() }), func() {
 			if r.Cwd != "" {
-				ui.Row(c).Gap(6).Children(func() {
-					ui.Icon(c, jui.IconFolder).FontSize(10).TextColor(t.TextMuted)
-					ui.Text(c, r.Cwd).FontSize(textSize(textCode, 0)).Font("monospace").
-						TextColor(t.TextMuted).SingleLine()
+				ui.Row().Style(s.Gap(6)).Children(func() {
+					ui.Icon(jui.IconFolder).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+					ui.Text(r.Cwd).Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true))
 				})
 			}
 			if detail := runDetail(r); detail != "" {
-				ui.Text(c, detail).FontSize(textSize(textInterface, 0)).TextColor(statusColor(t, r.Status))
+				ui.Text(detail).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(statusColor(t, r.Status)))
 			}
-		}
-		parts.Panel(func() {
-			ui.Column(c).Gap(2).Children(func() {
-				a.runFacts(c, r)
-				a.outputPane(c, r)
-				a.runActions(c, r)
+		})
+		parts.Panel(func(panel ui.Element) {
+			panel.Style(s.Gap(2)).Children(func() {
+				a.runFacts(r)
+				a.outputPane(r)
+				a.runActions(r)
 			})
 		})
 	})
 }
 
 // runFacts is the card's metadata as glyph + value rows, never a sentence.
-func (a *App) runFacts(c *ui.Context, r Run) {
+func (a *App) runFacts(r Run) {
+	c := ui.Current()
 	t := c.Theme()
 	if r.Cwd != "" {
-		ui.Row(c).Gap(6).Children(func() {
-			ui.Icon(c, jui.IconFolder).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, r.Cwd).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
+		ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Icon(jui.IconFolder).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+			ui.Text(r.Cwd).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
 	}
 	if r.Progress != nil {
-		ui.Progress(c, float64(*r.Progress)/100).Width(120)
+		ui.ProgressBar(float64(*r.Progress) / 100).Style(s.Width(120))
 	}
 	if detail := runDetail(r); detail != "" {
-		ui.Row(c).Gap(6).Children(func() {
-			ui.Icon(c, statusIcon(r)).FontSize(10).TextColor(statusColor(t, r.Status))
-			ui.Text(c, detail).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+		ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Icon(statusIcon(r)).Style(s.FontSize(10), s.TextColor(statusColor(t, r.Status)))
+			ui.Text(detail).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		})
 	}
 }
 
 // outputPane is the terminal.read projection: the only large text in the
 // UI, because it is the worker's actual output.
-func (a *App) outputPane(c *ui.Context, r Run) {
-	t := c.Theme()
-	out := a.outputs[r.Terminal]
-	if out == nil {
-		return
-	}
-	ui.Column(c).FillWidth().Padding(6).Gap(2).Radius(6).
-		Background(t.Surface).Children(func() {
-		warn := out.Why != "" || !out.Complete
-		if out.Loading || warn || out.Err != "" {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if out.Loading {
-					a.spinner(c, "read:"+r.ID, t.TextMuted)
-				}
-				if out.Why != "" {
-					ui.Icon(c, jui.IconAlert).FontSize(10).TextColor(t.Warning).
-						Tooltip("仅当前屏幕：" + out.Why)
-				} else if !out.Complete {
-					ui.Icon(c, jui.IconAlert).FontSize(10).TextColor(t.Warning).Tooltip("输出可能不完整")
-				}
-				if out.Err != "" {
-					ui.Icon(c, jui.IconAlert).FontSize(10).TextColor(t.Danger)
-					ui.Text(c, out.Err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger)
-				}
-				ui.Spacer(c)
-			})
+func (a *App) outputPane(r Run) {
+	sig := sel(a, func() string {
+		out := a.outputs[r.Terminal]
+		if out == nil {
+			return ""
 		}
-		if out.Text != "" && out.Err == "" {
-			// A read-only text area lays out only the paragraphs in view,
-			// so a long screen does not cost a full layout each frame.
-			ui.TextArea(c, &out.Text).ReadOnly(true).Lines(6, 32).BorderWidth(0).Padding(0).Background(ui.Transparent).
-				Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.Text)
+		state := "loading"
+		if !out.Loading {
+			state = "ready"
 		}
+		return fmt.Sprint(state, "|", out.Err, "|", out.Why, "|", out.Complete, "|", len(out.Text), "|", out.Text)
+	})
+	ui.Dynamic(func() {
+		if sig.Get() == "" {
+			return
+		}
+		out := a.outputs[r.Terminal]
+		ui.Column().Style(s.Width(s.Fill), s.Padding(6), s.Gap(2), s.Radius(6), s.Background(s.Palette.
+			Surface)).Children(func() {
+			warn := out.Why != "" || !out.Complete
+			if out.Loading || warn || out.Err != "" {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					if out.Loading {
+						a.spinner("read:"+r.ID, s.Palette.TextMuted)
+					}
+					if out.Why != "" {
+						ui.Icon(jui.IconAlert).Style(s.FontSize(10), s.TextColor(s.Palette.Warning)).
+							Tooltip("仅当前屏幕：" + out.Why)
+					} else if !out.Complete {
+						ui.Icon(jui.IconAlert).Style(s.FontSize(10), s.TextColor(s.Palette.Warning)).Tooltip("输出可能不完整")
+					}
+					if out.Err != "" {
+						ui.Icon(jui.IconAlert).Style(s.FontSize(10), s.TextColor(s.Palette.Danger))
+						ui.Text(out.Err).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger))
+					}
+					ui.Spacer()
+				})
+			}
+			if out.Text != "" && out.Err == "" {
+				// A read-only text area lays out only the paragraphs in view,
+				// so a long screen does not cost a full layout each frame.
+				ui.TextArea(a.bindString(&out.Text)).Lines(6, 32).ReadOnly(true).Style(s.BorderWidth(0), s.Padding(0), s.Background(s.Transparent), s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+					Text))
+			}
+		})
 	})
 }
 
 // runActions is the card's person controls. They act on this run, not on
 // whatever the sidebar has selected, and each one reconciles after it
 // finishes (worker_actions.go).
-func (a *App) runActions(c *ui.Context, r Run) {
-	a.runActionRow(c, r)
+func (a *App) runActions(r Run) {
+	a.runActionRow(r)
 }
 
 // pendingPromptShortcuts binds the keyboard to the active chat's waiting
@@ -1071,9 +1122,9 @@ func (a *App) runActions(c *ui.Context, r Run) {
 // window's own binding starts a conversation otherwise. Each press answers
 // exactly one card, and none fire while an input method composes into a
 // question's free-text field.
-func (a *App) pendingPromptShortcuts(c *ui.Context) {
-	c.OnShortcut(ui.Cmd, ui.KeyY, func() { a.answerPendingPermission(true) })
-	c.OnShortcut(ui.Cmd, ui.KeyEnter, a.submitPendingQuestion)
+func (a *App) pendingPromptShortcuts() {
+	ui.Shortcut(ui.Cmd, ui.KeyY, func() { a.answerPendingPermission(true) })
+	ui.Shortcut(ui.Cmd, ui.KeyEnter, a.submitPendingQuestion)
 }
 
 // pendingPromptKey lets the focused composer answer a waiting prompt with
@@ -1105,73 +1156,90 @@ func (a *App) pendingPromptKey(chat *chatState, k ui.TextKey) bool {
 // above the composer: the tool or question, one line of what it will do, and
 // the same decision the card offers. A prompt can therefore be answered
 // without scrolling back through the transcript.
-func (a *App) pendingPromptStrip(c *ui.Context) {
-	chat := a.active()
-	item, ok := firstPendingPrompt(chat)
-	if !ok {
-		return
-	}
-	t := c.Theme()
-	question := len(item.Questions) > 0
-	summary := permissionInputSummary(item.ToolDetail)
-	tip := item.ToolDetail
-	if question {
-		summary = promptQuestionSummary(item)
-		tip = promptQuestionText(item)
-	}
-	ui.Row(c).Label("pending prompt").Width(a.chatColumnWidth(c)).
-		Margin(a.chatColumnMargin(c, 6)...).Padding(7, 10).Radius(10).Gap(8).Shrink(0).
-		AlignItems(ui.Center).Background(jui.RaisedSurface(t)).BorderWidth(0.5).BorderColor(t.Warning).
-		Children(func() {
+func (a *App) pendingPromptStrip() {
+	sig := sel(a, func() string {
+		chat := a.active()
+		item, ok := firstPendingPrompt(chat)
+		if !ok {
+			return ""
+		}
+		return fmt.Sprint(chat.meta.ID, "|", item.ID, "|", item.QuestionsReady(), "|", len(item.Questions), "|", item.ToolDetail)
+	})
+	ui.Dynamic(func() {
+		if sig.Get() == "" {
+			return
+		}
+		chat := a.active()
+		item, ok := firstPendingPrompt(chat)
+		if !ok {
+			return
+		}
+		t := ui.Current().Theme()
+		question := len(item.Questions) > 0
+		summary := permissionInputSummary(item.ToolDetail)
+		tip := item.ToolDetail
+		if question {
+			summary = promptQuestionSummary(item)
+			tip = promptQuestionText(item)
+		}
+		ui.Row().Label("pending prompt").Style(
+			s.Width(func() float32 { return a.chatColumnWidth() }),
+			marginAttr(a.chatColumnMargin(6)),
+			s.Padding(7, 10), s.Radius(10), s.Gap(8), s.NoShrink(true), s.Align(s.Center),
+			s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Warning),
+		).Children(func() {
 			icon := jui.IconLock
 			label := item.ToolName
 			if question {
 				icon, label = iconHelp, "Claude question"
 			}
-			ui.Icon(c, icon).FontSize(12).Shrink(0).TextColor(t.Warning).Tooltip("Waiting for your answer")
-			ui.Text(c, label).FontSize(textSize(textInterface, 0)).Shrink(0).TextColor(t.TextMuted).SingleLine()
+			ui.Icon(icon).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Warning)).Tooltip("Waiting for your answer")
+			ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			if summary != "" {
-				ui.Text(c, summary).FontSize(textSize(textInterface, 0)).Grow(1).MinWidth(0).TextColor(t.Text).SingleLine().
+				ui.Text(summary).Style(s.FontSize(textSize(textInterface, 0)), s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.Text), s.SingleLine(true)).
 					Tooltip(tip)
 			} else {
-				ui.Spacer(c)
+				ui.Spacer()
 			}
 			if question {
 				ready := item.QuestionsReady()
-				submit := ui.ButtonBase(c.Key("pending question submit "+item.ID)).KeepFocus().
-					Padding(3, 8).Radius(6).Label("pending question submit").
+				submit := ui.ButtonBase().Key("pending question submit "+item.ID).KeepFocus().
+					Style(s.Padding(3, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+					Label("pending question submit").
 					Tooltip("Send these answers to Claude (⌘↵)")
 				submit.Disabled(!ready)
-				submit.Children(func() { ui.Text(c, "Submit").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
-				if submit.Hovered() && ready {
-					submit.Background(t.SurfaceHover)
-				}
-				if ready && submit.Clicked() {
-					a.submitQuestionAnswer(chat, item)
-				}
+				submit.Children(func() {
+					ui.Text("Submit").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Accent))
+				})
+				submit.OnClick(func() {
+					if ready {
+						a.submitQuestionAnswer(chat, item)
+					}
+				})
 				return
 			}
-			allow := ui.ButtonBase(c.Key("pending permission allow "+item.ID)).KeepFocus().
-				Padding(3, 8).Radius(6).Label("pending permission allow").
+			allow := ui.ButtonBase().Key("pending permission allow "+item.ID).KeepFocus().
+				Style(s.Padding(3, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+				Label("pending permission allow").
 				Tooltip("Allow this call once (⌘Y)")
-			allow.Children(func() { ui.Text(c, "Allow").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
-			if allow.Hovered() {
-				allow.Background(t.SurfaceHover)
-			}
-			if allow.Clicked() {
+			allow.Children(func() {
+				ui.Text("Allow").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Accent))
+			})
+			allow.OnClick(func() {
 				a.decidePermission(chat, item, true)
-			}
-			deny := ui.ButtonBase(c.Key("pending permission deny "+item.ID)).KeepFocus().
-				Padding(3, 8).Radius(6).Label("pending permission deny").
+			})
+			deny := ui.ButtonBase().Key("pending permission deny "+item.ID).KeepFocus().
+				Style(s.Padding(3, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+				Label("pending permission deny").
 				Tooltip("Deny this call; Claude receives the reason (⌘N)")
-			deny.Children(func() { ui.Text(c, "Deny").FontSize(textSize(textInterface, 0)).TextColor(t.Danger) })
-			if deny.Hovered() {
-				deny.Background(t.SurfaceHover)
-			}
-			if deny.Clicked() {
+			deny.Children(func() {
+				ui.Text("Deny").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger))
+			})
+			deny.OnClick(func() {
 				a.decidePermission(chat, item, false)
-			}
+			})
 		})
+	})
 }
 
 // promptQuestionSummary is the strip's one line for a question card.
@@ -1198,108 +1266,140 @@ func promptQuestionText(item ChatItem) string {
 // sits above the composer instead of inside the action row: at a narrow pane
 // the action row has no room for a sentence, and a squeezed chip used to
 // overlap the model and effort controls.
-func (a *App) outboxStrip(c *ui.Context) {
-	label, tip := chatOutboxStatus(a.active())
-	if label == "" {
-		return
-	}
-	t := c.Theme()
-	ui.Row(c).Label("composer outbox").Width(a.chatColumnWidth(c)).
-		Margin(a.chatColumnMargin(c, 4)...).Shrink(0).Children(func() {
-		ui.Text(c, label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().Tooltip(tip)
+func (a *App) outboxStrip() {
+	ui.Dynamic(func() {
+		_ = sel(a, func() string {
+			label, _ := chatOutboxStatus(a.active())
+			return label
+		}).Get()
+		label, tip := chatOutboxStatus(a.active())
+		if label == "" {
+			return
+		}
+		ui.Row().Label("composer outbox").Style(
+			s.Width(func() float32 { return a.chatColumnWidth() }),
+			marginAttr(a.chatColumnMargin(4)),
+			s.NoShrink(true),
+		).Children(func() {
+			ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(tip)
+		})
 	})
 }
 
 // composer sends to the orchestrator: Enter sends, Shift+Enter breaks the
 // line (docs/architecture.md 10.1). Attachments, text and actions share one
 // surface; the command palette floats above it.
-func (a *App) composer(c *ui.Context) {
-	t := c.Theme()
-	chat := a.active()
-	btwOpen := chat != nil && chat.btw.open
-	borderW := float32(1)
-	borderCol := t.Border
-	if btwOpen {
-		borderW = 1.5
-		borderCol = t.Accent
-	}
-	box := ui.Column(c).Label("composer").Width(a.chatColumnWidth(c)).
-		Margin(a.chatColumnMargin(c, jui.ComposerBottomInset)...).Padding(12).Radius(10).Shrink(0).
-		Background(jui.RaisedSurface(t)).BorderWidth(borderW).BorderColor(borderCol)
+func (a *App) composer() {
+	t := ui.Current().Theme()
+	box := ui.Column().Label("composer").Style(
+		s.Width(func() float32 { return a.chatColumnWidth() }),
+		marginAttr(a.chatColumnMargin(jui.ComposerBottomInset)),
+		s.Padding(12), s.Radius(10), s.NoShrink(true), s.Background(jui.RaisedSurface(t)),
+		s.BorderWidth(func() float32 {
+			if c := a.active(); c != nil && c.btw.open {
+				return 1.5
+			}
+			return 1
+		}),
+		s.BorderColor(func() s.Color {
+			if c := a.active(); c != nil && c.btw.open {
+				return s.Palette.Accent
+			}
+			return s.Palette.Border
+		}),
+	)
+
 	box.Children(func() {
 		// Selected pictures sit above the input as removable thumbnails.
-		if !btwOpen {
-			a.draftImageView(c)
-		}
+		ui.Show(sel(a, func() bool {
+			c := a.active()
+			return c == nil || !c.btw.open
+		}), func() { a.draftImageView() })
 		// The row holds no padding of its own: the input's own inset is the
 		// one guide, so the first line of text starts on the same edge as
 		// the metadata row under it.
-		ui.Row(c).Children(func() {
-			a.composerInput(c, chat, box, 36)
-		})
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			if btwOpen {
-				ui.Row(c).Padding(1, 6).Radius(4).Background(t.Accent).Shrink(0).Children(func() {
-					ui.Text(c, "/btw").Font("monospace").FontSize(textSize(textCode, -2)).
-						Bold().TextColor(t.AccentText).SingleLine()
-				})
-				ui.Text(c, "追问当前旁白 · Esc 退出").FontSize(textSize(textInterface, -1)).
-					TextColor(t.TextMuted).SingleLine().Shrink(0)
-			} else {
-				if chat != nil {
-					if ChatRoleOf(chat.meta) == ChatRoleUser {
-						a.composerEngineView(c, chat, box)
-						composerMetaDot(c)
-					}
-					a.composerModelView(c, chat, box)
-					composerMetaDot(c)
-					a.composerEffortView(c, chat, box)
-					if ChatRoleOf(chat.meta) != ChatRoleBot {
-						composerMetaDot(c)
-						a.composerPermissionView(c, chat, box)
-					}
-				}
+		ui.DynamicOn(sel(a, func() string {
+			if chat := a.active(); chat != nil {
+				return chat.meta.ID
 			}
-			ui.Spacer(c)
-			if !btwOpen && (a.orchWorking || a.remoteChatWorking(chat)) {
-				ready, tip := a.composerStopReady(chat)
-				workbenchStopButton(c, tip, !ready, a.stopOrchestrator)
-			}
-			// The button and Enter share one readiness answer: a chat
-			// without a sidecar can still deliver when a run context can
-			// start one, and neither control pretends otherwise.
-			ready, note := a.composerSendReady(chat)
-			tip := "Send"
-			if btwOpen {
-				tip = "Ask about the aside"
-			}
-			if note != "" {
-				tip = tip + "（" + note + "）"
-			}
-			if !ready {
-				// A disabled button's own tooltip stays hidden, so this
-				// quiet glyph carries the reason the send cannot leave.
-				ui.Icon(c, jui.IconLock).FontSize(10).TextColor(t.TextMuted).
-					Label("send unavailable").Tooltip(tip)
-			}
-			disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || len(a.draftImages) == 0))
-			b := ui.ButtonBase(c).Size(26, 26).Radius(13).Center().Label("send").Tooltip(tip).
-				Disabled(disabled)
-			b.Children(func() {
-				color := t.Background
-				ui.Icon(c, jui.IconSend).FontSize(12).TextColor(color)
+			return ""
+		}).Get, func(string) {
+			ui.Row().Children(func() {
+				a.composerInput(box, 36)
 			})
-			if disabled {
-				b.Background(t.Text)
-			} else {
-				b.Background(t.Text)
-				if b.Hovered() {
-					b.Background(t.AccentHover)
+		})
+		sig := sel(a, func() string {
+			chat := a.active()
+			btw := chat != nil && chat.btw.open
+			ready, note := a.composerSendReady(chat)
+			working := a.orchWorking || a.remoteChatWorking(chat)
+			id := ""
+			if chat != nil {
+				id = chat.meta.ID
+			}
+			return fmt.Sprint(id, "|", btw, "|", working, "|", ready, "|", note, "|", strings.TrimSpace(a.draft) == "", "|", len(a.draftImages))
+		})
+		ui.Dynamic(func() {
+			sig.Get()
+			chat := a.active()
+			btwOpen := chat != nil && chat.btw.open
+			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+				if btwOpen {
+					ui.Row().Style(s.Padding(1, 6), s.Radius(4), s.Background(s.Palette.Accent), s.NoShrink(true)).Children(func() {
+						ui.Text("/btw").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.FontWeight(s.Bold), s.TextColor(s.Palette.
+							AccentText), s.SingleLine(true))
+					})
+					ui.Text("追问当前旁白 · Esc 退出").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true), s.NoShrink(true))
+				} else if chat != nil {
+					if ChatRoleOf(chat.meta) == ChatRoleUser {
+						a.composerEngineView(chat, box)
+						composerMetaDot()
+					}
+					a.composerModelView(chat, box)
+					composerMetaDot()
+					a.composerEffortView(chat, box)
+					if ChatRoleOf(chat.meta) != ChatRoleBot {
+						composerMetaDot()
+						a.composerPermissionView(chat, box)
+					}
 				}
-			}
-			if !disabled && b.Clicked() {
-				a.send(a.draft)
-			}
+				ui.Spacer()
+				if !btwOpen && (a.orchWorking || a.remoteChatWorking(chat)) {
+					ready, tip := a.composerStopReady(chat)
+					workbenchStopButton(tip, !ready, a.stopOrchestrator)
+				}
+				// The button and Enter share one readiness answer: a chat
+				// without a sidecar can still deliver when a run context can
+				// start one, and neither control pretends otherwise.
+				ready, note := a.composerSendReady(chat)
+				tip := "Send"
+				if btwOpen {
+					tip = "Ask about the aside"
+				}
+				if note != "" {
+					tip = tip + "（" + note + "）"
+				}
+				if !ready {
+					// A disabled button's own tooltip stays hidden, so this
+					// quiet glyph carries the reason the send cannot leave.
+					ui.Icon(jui.IconLock).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted)).
+						Label("send unavailable").Tooltip(tip)
+				}
+				disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || len(a.draftImages) == 0))
+				b := ui.ButtonBase().Style(
+					s.Width(26), s.Height(26), s.Radius(13), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(s.Palette.Text), s.Hover(s.Background(s.Palette.AccentHover)),
+				).Label("send").Tooltip(tip).Disabled(disabled)
+				b.Children(func() {
+					ui.Icon(jui.IconSend).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
+				})
+				b.OnClick(func() {
+					if !disabled {
+						a.send(a.draft)
+					}
+				})
+			})
 		})
 	})
 }
@@ -1313,40 +1413,31 @@ const composerInputPadY float32 = 10
 // composerInput is the one text field both composers share. Enter sends,
 // Shift+Enter breaks the line, a paste carrying a picture attaches it, and
 // the command palettes float above the composer it belongs to.
-func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minHeight float32) ui.Element {
+func (a *App) composerInput(box ui.Element, minHeight float32) *ui.TextAreaElement {
 	// The design keeps the hint at the tertiary ink, a step lighter than a
 	// sentence: it says what the field is for without competing with the
 	// composer's own text.
 	// The vertical inset is what centres one line in the field's height, and
 	// its own horizontal inset is zero: the metadata row under the field sets
 	// the one edge both of them start on.
-	placeholder := "Message jijm… Enter to send, Shift+Enter for a new line"
-	if chat != nil && chat.btw.open {
-		placeholder = "Ask about the aside… Enter to ask, Esc to leave"
-	}
-	in := ui.TextArea(c, &a.draft).Lines(1, 6).MinHeight(minHeight).Grow(1).
-		Padding(composerInputPadY, 0).BorderWidth(0).Background(ui.Transparent).FontSize(textSize(textBody, 0)).
-		Placeholder(placeholder).PlaceholderColor(jui.InkTertiaryColor(c.Theme())).
-		Label("message").AutoFocus()
-	if chat != nil {
-		focusComposer(in, &chat.composer, a.draft)
-	}
-	// Closing the find bar returns the keyboard here, where a person goes
-	// back to typing their turn.
-	if a.chatSearch.restoreComposer || a.terminals.restoreComposer {
-		in.Focus()
-		a.chatSearch.restoreComposer = false
-		a.terminals.restoreComposer = false
-	}
+	c := ui.Current()
+	draft := a.bindString(&a.draft)
+	in := ui.TextArea(draft).Lines(1, 6).
+		Placeholder(func() string {
+			if chat := a.active(); chat != nil && chat.btw.open {
+				return "Ask about the aside… Enter to ask, Esc to leave"
+			}
+			return "Message jijm… Enter to send, Shift+Enter for a new line"
+		}).
+		OnPaste(a.pasteDraftImage)
 	// A paste carrying a picture attaches it instead of typing it.
 	// OnPaste is the hook Cmd+V reaches on every platform: macOS's Edit
 	// menu takes Cmd+V as an edit command before OnTextKey or the window
 	// sees it. Text that comes with no picture goes on to the normal paste
 	// path.
-	in.OnPaste(a.pasteDraftImage)
-	composing := in.Composing()
 	in.OnTextKey(func(k ui.TextKey) bool {
-		if composing && k.Mods == 0 {
+		chat := a.active()
+		if in.Composing() && k.Mods == 0 {
 			switch k.Key {
 			case ui.KeyEnter, ui.KeyTab, ui.KeyEscape, ui.KeyUp, ui.KeyDown:
 				return true
@@ -1370,7 +1461,22 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 		}
 		return false
 	})
-	a.composerDiscoveryView(c, chat, in, box)
+	in.Style(s.MinHeight(minHeight), s.Grow(1), s.Padding(composerInputPadY, 0), s.BorderWidth(0), s.Background(s.Transparent), s.FontSize(textSize(textBody, 0)), s.PlaceholderColor(jui.InkTertiaryColor(c.Theme())))
+	in.Label("message").AutoFocus()
+	if chat := a.active(); chat != nil {
+		focusComposer(in, &chat.composer, draft)
+	}
+	// Closing the find bar returns the keyboard here, where a person goes
+	// back to typing their turn.
+	restore := sel(a, func() bool { return a.chatSearch.restoreComposer || a.terminals.restoreComposer })
+	ui.Effect(func() {
+		if restore.Get() {
+			in.Focus()
+			a.chatSearch.restoreComposer = false
+			a.terminals.restoreComposer = false
+		}
+	})
+	a.composerDiscoveryView(a.active(), in, box)
 	return in
 }
 
@@ -1381,30 +1487,35 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 // transcript. It rides the composer's own column and horizontal padding, so
 // it reads as part of that block rather than a status bar at the window's
 // bottom edge, and it stays off entirely when no worker runs.
-func (a *App) workerCountLine(c *ui.Context) {
-	runs := a.chatRuns()
-	if len(runs) == 0 {
-		return
-	}
-	t := c.Theme()
-	ordered := sidebarRuns(runs)
-	lines := make([]string, 0, len(ordered))
-	for _, r := range ordered {
-		line := r.Title() + " · " + runStatusLabel(r.Status)
-		if r.Terminal != "" {
-			line += " · " + r.Terminal
+func (a *App) workerCountLine() {
+	ui.Dynamic(func() {
+		_ = sel(a, func() int { return len(a.chatRuns()) }).Get()
+		runs := a.chatRuns()
+		if len(runs) == 0 {
+			return
 		}
-		lines = append(lines, line)
-	}
-	ui.Row(c).Width(a.chatColumnWidth(c)).Margin(a.chatColumnMargin(c, 4)...).Shrink(0).
-		Padding(0, 8).Gap(5).AlignItems(ui.Center).Label("worker line").Children(func() {
-		ui.Icon(c, iconTerminal).FontSize(11).TextColor(t.TextMuted)
-		label := fmt.Sprintf("%d workers", len(runs))
-		if len(runs) == 1 {
-			label = "1 worker"
+		ordered := sidebarRuns(runs)
+		lines := make([]string, 0, len(ordered))
+		for _, r := range ordered {
+			line := r.Title() + " · " + runStatusLabel(r.Status)
+			if r.Terminal != "" {
+				line += " · " + r.Terminal
+			}
+			lines = append(lines, line)
 		}
-		ui.Text(c, label).FontSize(textSize(textInterface, 0)).
-			TextColor(t.TextMuted).SingleLine().Tooltip(strings.Join(lines, "\n"))
+		ui.Row().Style(
+			s.Width(func() float32 { return a.chatColumnWidth() }),
+			marginAttr(a.chatColumnMargin(4)),
+			s.NoShrink(true), s.Padding(0, 8), s.Gap(5), s.Align(s.Center),
+		).Label("worker line").Children(func() {
+			ui.Icon(iconTerminal).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+			label := fmt.Sprintf("%d workers", len(runs))
+			if len(runs) == 1 {
+				label = "1 worker"
+			}
+			ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
+				TextMuted), s.SingleLine(true)).Tooltip(strings.Join(lines, "\n"))
+		})
 	})
 }
 
@@ -1424,54 +1535,53 @@ func (a *App) chatRuns() []Run {
 // runEventMark is the transcript's worker state: a turning loader while it
 // works, the waiting glyph when it needs a person, a red dot when it
 // failed, and a quiet dot otherwise. Success stays neutral.
-func (a *App) runEventMark(c *ui.Context, r Run, key string) {
+func (a *App) runEventMark(r Run, key string) {
+	c := ui.Current()
 	t := c.Theme()
 	color := statusColor(t, r.Status)
 	switch r.Status {
 	case "working":
-		a.spinner(c, key, color)
+		a.spinner(key, color)
 	case "blocked":
-		ui.Icon(c, statusIcon(r)).FontSize(12).TextColor(color).Tooltip(statusTip(r))
+		ui.Icon(statusIcon(r)).Style(s.FontSize(12), s.TextColor(color)).Tooltip(statusTip(r))
 	default:
-		ui.Icon(c, jui.IconDot).FontSize(6).TextColor(color).Tooltip(statusTip(r))
+		ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(color)).Tooltip(statusTip(r))
 	}
 }
 
-func (a *App) spinner(c *ui.Context, key string, color ui.Color) ui.Element {
-	ic := ui.Icon(c, jui.IconLoader).FontSize(13).TextColor(color)
-	if !c.Preferences().ReduceMotion {
-		ic.Rotate(ic.Loop(key, time.Second, ui.Linear) * 360)
+func (a *App) spinner(key string, color s.Color) ui.Element {
+	ic := ui.Icon(jui.IconLoader).Style(s.FontSize(13), s.TextColor(color))
+	if !ui.Current().Preferences().ReduceMotion {
+		turn := ui.Loop(time.Second, ui.Linear)
+		ic.Style(s.Rotate(func() float32 { return turn.Get() * 360 }))
 	}
 	return ic
 }
 
 // terminalChip is a run's address as a quiet mono pill, so the title keeps
 // the row and the terminal reads as metadata.
-func terminalChip(c *ui.Context, text string) {
+func terminalChip(text string) {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Text(c, text).FontSize(textSize(textCode, -1)).Font("monospace").TextColor(t.TextMuted).
-		Padding(3, 5).Radius(4).Background(jui.RaisedSurface(t)).
-		BorderWidth(0.5).BorderColor(t.Border).SingleLine().Shrink(0)
+	ui.Text(text).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.Padding(3, 5), s.Radius(4), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+		Border), s.SingleLine(true), s.NoShrink(true))
 }
 
-func workbenchStopButton(c *ui.Context, tip string, disabled bool, fn func()) {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Size(26, 26).Radius(13).Center().Label("stop").Tooltip(tip).
-		Disabled(disabled).Children(func() {
-		ui.Icon(c, jui.IconStop).FontSize(12).TextColor(t.TextMuted)
+func workbenchStopButton(tip string, disabled bool, fn func()) {
+	b := ui.ButtonBase().Style(
+		s.Width(26), s.Height(26), s.Radius(13), s.Align(s.Center), s.Justify(s.Center),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Scale(0.94)),
+		s.Disabled(s.Opacity(0.35)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}),
+	).Label("stop").Tooltip(tip).Disabled(disabled).Children(func() {
+		ui.Icon(jui.IconStop).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	})
-	if disabled {
-		b.Opacity(0.35)
-	} else {
-		press := b.Animate(jui.ButtonPressKey{}, jui.PressTarget(b), 110*time.Millisecond)
-		b.Scale(1-0.06*press, 1-0.06*press)
-		if b.Pressed() || b.Hovered() {
-			b.Background(t.SurfaceHover)
+	b.OnClick(func() {
+		if !disabled {
+			fn()
 		}
-	}
-	if b.Clicked() {
-		fn()
-	}
+	})
 }
 
 // runStatusLabel is what the sidebar says for a run's state. The wire
@@ -1552,7 +1662,7 @@ func runDetail(r Run) string {
 
 // statusColor only expresses the state's meaning: working, blocked, done,
 // error, unknown (docs/architecture.md 10.1).
-func statusColor(t *ui.Theme, status string) ui.Color {
+func statusColor(t *ui.Theme, status string) s.Color {
 	switch status {
 	case "working":
 		return t.Accent
@@ -1567,7 +1677,7 @@ func statusColor(t *ui.Theme, status string) ui.Color {
 	}
 }
 
-func machineColor(t *ui.Theme, m Machine) ui.Color {
+func machineColor(t *ui.Theme, m Machine) s.Color {
 	switch m.State {
 	case "connected":
 		return t.TextMuted
@@ -1622,32 +1732,20 @@ func machineTip(m Machine) string {
 	return strings.Join(parts, "\n")
 }
 
-func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).
-		Disabled(disabled).Children(func() {
-		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
+func iconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	b := ui.ButtonBase().Style(
+		s.Padding(5), s.Radius(6),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Scale(0.94)),
+		s.Disabled(s.Opacity(0.35)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}),
+	).Label(label).Tooltip(tip).Disabled(disabled).Children(func() {
+		ui.Icon(ic).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 	})
-	if disabled {
-		b.Opacity(0.35)
-	} else {
-		press := b.Animate(buttonPressKey{}, pressTarget(b), 110*time.Millisecond)
-		b.Scale(1-0.06*press, 1-0.06*press)
-		if b.Pressed() || b.Hovered() {
-			b.Background(t.SurfaceHover)
+	b.OnClick(func() {
+		if !disabled {
+			fn()
 		}
-	}
-	if b.Clicked() {
-		fn()
-	}
+	})
 	return b
-}
-
-type buttonPressKey struct{}
-
-func pressTarget(b ui.Element) float32 {
-	if b.Pressed() {
-		return 1
-	}
-	return 0
 }

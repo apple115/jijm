@@ -14,7 +14,7 @@ func updateSettingsFixture(t *testing.T) (*App, *ui.Tester) {
 	a.appVersion = func() string { return "0.1.0" }
 	a.post = func(fn func()) { fn() }
 	a.async = func(fn func()) { fn() }
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "about")
 	return a, tt
@@ -23,7 +23,7 @@ func updateSettingsFixture(t *testing.T) (*App, *ui.Tester) {
 func stubUpdateSeams(t *testing.T) {
 	t.Helper()
 	fetch, open, relaunch, watch, feed := fetchUpdateRelease, openUpdateWindow, relaunchApp, watchUpdateFeed, feedUpdateVersion
-	relaunchApp = func() {}
+	relaunchApp = func(args ...string) {}
 	t.Cleanup(func() {
 		fetchUpdateRelease, openUpdateWindow, relaunchApp, watchUpdateFeed, feedUpdateVersion = fetch, open, relaunch, watch, feed
 	})
@@ -103,7 +103,7 @@ func TestSettingsAboutInstallUpdateButton(t *testing.T) {
 	stubUpdateSeams(t)
 	a, tt := updateSettingsFixture(t)
 	installs, relaunches := 0, 0
-	relaunchApp = func() { relaunches++ }
+	relaunchApp = func(args ...string) { relaunches++ }
 	a.updateCheck = updateCheckState{available: "0.2.0", release: updateReleaseFixture("0.2.0", &installs)}
 	tt.Frame()
 	if _, ok := tt.Find("install update"); !ok {
@@ -149,7 +149,7 @@ func TestSettingsAboutRelaunchesAfterInstall(t *testing.T) {
 	stubUpdateSeams(t)
 	a, tt := updateSettingsFixture(t)
 	relaunches := 0
-	relaunchApp = func() { relaunches++ }
+	relaunchApp = func(args ...string) { relaunches++ }
 	a.updateCheck = updateCheckState{available: "0.2.0", installed: true}
 	tt.Frame()
 	if err := tt.Click("relaunch app"); err != nil {

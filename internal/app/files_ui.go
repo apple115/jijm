@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -14,33 +15,32 @@ import (
 
 // filesIconButton is the inspector's quiet glyph control: a 26px square,
 // smaller than the window's main controls, so a header row stays calm.
-func filesIconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
-	return filesIconButtonReason(c, ic, label, tip, "", disabled, fn)
+func filesIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	return filesIconButtonReason(ic, label, tip, "", disabled, fn)
 }
 
 // filesIconButtonReason is filesIconButton with the reason the control is
 // unavailable now. A disabled button hides its own tooltip, so the tip
 // lives on an enabled wrapper around it and the reason joins it while the
 // button is dimmed.
-func filesIconButtonReason(c *ui.Context, ic *ui.SVG, label, tip, reason string, disabled bool, fn func()) ui.Element {
-	t := c.Theme()
+func filesIconButtonReason(ic *ui.SVG, label, tip, reason string, disabled bool, fn func()) ui.Element {
 	shown := tip
 	if disabled && reason != "" {
 		shown = tip + "：" + reason
 	}
 	var row ui.Element
-	row = ui.Row(c).AlignItems(ui.Center).Shrink(0).Tooltip(shown).Children(func() {
-		b := ui.ButtonBase(c).Width(26).Height(26).Radius(6).Label(label).Children(func() {
-			ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
+	row = ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Tooltip(shown).Children(func() {
+		b := ui.ButtonBase().Style(s.Width(26), s.Height(26), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label).Children(func() {
+			ui.Icon(ic).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 		})
 		if disabled {
-			b.Disabled(true).Opacity(0.35)
-		} else if b.Hovered() {
-			b.Background(t.SurfaceHover)
+			b.Disabled(true).Style(ui.LiveOpacity(0.35))
 		}
-		if b.Clicked() && !disabled {
-			fn()
-		}
+		b.OnClick(func() {
+			if !disabled {
+				fn()
+			}
+		})
 	})
 	return row
 }
@@ -81,20 +81,18 @@ func filesSizeLabel(size int64) string {
 // for a file), the name, and a file's size at the right edge. Folders sit
 // under no second head; files follow the one quiet caption. A chosen row is
 // the selected step of paper, as every other list's choice is.
-func filesRow(c *ui.Context, row filesListRow, selected bool, t *ui.Theme) {
+func filesRow(row filesListRow, selected func() bool, t *ui.Theme) {
 	if row.caption {
 		// The caption is a section head: it stays put while the files below
 		// scroll under it, so it paints the panel's own surface.
-		ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Label("files section caption").
-			Padding(0, 10).Background(jui.InspectorSurface(t)).Children(func() {
-			ui.Text(c, row.name).FontSize(textSize(textInterface, -2)).FontWeight(600).
-				TextColor(jui.InkTertiaryColor(t)).SingleLine()
-		})
+		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Padding(0, 10), s.Background(jui.InspectorSurface(t))).Label("files section caption").
+			Children(func() {
+				ui.Text(row.name).Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(600), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+			})
 		return
 	}
 	ic := jui.IconFile
 	iconColor := t.TextMuted.Mix(t.Background, 0.7)
-	nameColor := t.TextMuted
 	glyphSize := float32(11)
 	height := float32(24)
 	switch {
@@ -103,17 +101,17 @@ func filesRow(c *ui.Context, row filesListRow, selected bool, t *ui.Theme) {
 	case row.dir:
 		ic, glyphSize, height = jui.IconChevronRight, 11, 26
 	}
-	if selected {
-		nameColor = t.Text
-	}
-	ui.Row(c).FillWidth().Height(height).AlignItems(ui.Center).Label("path entry " + row.name).Children(func() {
-		ui.Row(c).Grow(1).FillHeight().Padding(0, 8).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, ic).FontSize(glyphSize).TextColor(iconColor).Shrink(0)
-			ui.Text(c, row.name).FontSize(textSize(textInterface, 0)).SingleLine().TextColor(nameColor).
-				Grow(1).MinWidth(0)
+	ui.Row().Style(s.Width(s.Fill), s.Height(height), s.Align(s.Center)).Label("path entry " + row.name).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Height(s.Fill), s.Padding(0, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Icon(ic).Style(s.FontSize(glyphSize), s.TextColor(iconColor), s.NoShrink(true))
+			ui.Text(row.name).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.TextColor(func() s.Color {
+				if selected() {
+					return t.Text
+				}
+				return t.TextMuted
+			}), s.Grow(1), s.MinWidth(0))
 			if !row.dir && !row.up {
-				ui.Text(c, filesSizeLabel(row.size)).Font("monospace").
-					FontSize(textSize(textCode, -2)).TextColor(jui.InkTertiaryColor(t)).Shrink(0)
+				ui.Text(filesSizeLabel(row.size)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 			}
 		})
 	})
@@ -174,15 +172,15 @@ func filesEditorTheme(t *ui.Theme) *editor.Theme {
 		ct.LineNumber = t.TextMuted.Alpha(0.6)
 		return ct
 	}
-	ct.Background = ui.Hex("#fefefd")
-	ct.Text = ui.Hex("#3a3a3e")
-	ct.LineNumber = ui.Hex("#b3b3b8")
+	ct.Background = s.Hex("#fefefd")
+	ct.Text = s.Hex("#3a3a3e")
+	ct.LineNumber = s.Hex("#b3b3b8")
 	ct.ActiveLineNumber = t.Text
 	ct.Cursor = t.Accent
 	ct.Selection = t.Accent.Alpha(0.18)
 	ct.InactiveSelection = t.Accent.Alpha(0.09)
 	ct.MatchingBracket = t.Accent.Alpha(0.45)
-	token := func(k editor.TokenKind, hex string) { ct.Tokens[k].Color = ui.Hex(hex) }
+	token := func(k editor.TokenKind, hex string) { ct.Tokens[k].Color = s.Hex(hex) }
 	// Only what the artboard tints is tinted: keywords, calls, strings,
 	// numbers, and comments. Operands, operators and type names stay text
 	// colored, so a file reads quietly rather than as a rainbow.
@@ -266,19 +264,22 @@ func filesLineCount(text string) int {
 
 // filesStatusBar is the editor's quiet footing: language, encoding, line
 // ending, and how many lines the document has.
-func filesStatusBar(c *ui.Context, path, text string) {
-	t := c.Theme()
-	ending := "LF"
-	if strings.Contains(text, "\r\n") {
-		ending = "CRLF"
-	}
-	ui.Row(c).Height(24).FillWidth().Padding(0, 12).Gap(10).AlignItems(ui.Center).
-		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Label("files status").Children(func() {
-		for _, label := range []string{filesLanguage(path), "UTF-8", ending} {
-			ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, -1)).TextColor(t.TextMuted).Shrink(0)
+func (a *App) filesStatusBar(path, text func() string) {
+	language := sel(a, func() string { return filesLanguage(path()) })
+	ending := sel(a, func() string {
+		if strings.Contains(text(), "\r\n") {
+			return "CRLF"
 		}
-		ui.Spacer(c)
-		ui.Text(c, fmt.Sprintf("%d 行", filesLineCount(text))).Font("monospace").
-			FontSize(textSize(textCode, -1)).TextColor(t.TextMuted).Shrink(0)
+		return "LF"
+	})
+	lines := sel(a, func() int { return filesLineCount(text()) })
+	ui.Row().Style(s.Height(24), s.Width(s.Fill), s.Padding(0, 12), s.Gap(10), s.Align(s.Center), s.BorderColor(s.Palette.
+		Border), s.BorderWidth(0.5, 0, 0, 0)).Label("files status").Children(func() {
+		ui.Text(language).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Text("UTF-8").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Text(ending).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Spacer()
+		ui.Textf("%d 行", lines).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
+			TextMuted), s.NoShrink(true))
 	})
 }

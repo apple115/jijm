@@ -20,7 +20,7 @@ func workerLineFixture(t *testing.T) (*App, *ui.Tester) {
 		{ID: "r2", Terminal: "t8", Name: "review-perms", State: "live", Status: "blocked", ChatID: chatID},
 		{ID: "r3", Terminal: "box/t9", Name: "lint", State: "live", Status: "done", ChatID: chatID},
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	return a, tt
 }
@@ -73,7 +73,7 @@ func TestWorkerLineNamesItsWorkers(t *testing.T) {
 	if !ok {
 		t.Fatalf("worker count missing: %q", tt.Texts())
 	}
-	tt.Move(count.X+count.W/2, count.Y+count.H/2)
+	tt.MoveTo(ui.Point{X: count.X + count.W/2, Y: count.Y + count.H/2})
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
 	for _, want := range []string{
@@ -91,7 +91,7 @@ func TestWorkerLineNamesItsWorkers(t *testing.T) {
 func TestWorkerLineHidesWhenNothingRuns(t *testing.T) {
 	settingsFile(t)
 	a := New("")
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if _, ok := tt.Find("worker line"); ok {
 		t.Fatalf("an idle window still draws the worker line: %q", tt.Texts())
@@ -118,7 +118,7 @@ func TestWorkerLineCountsOnlyTheActiveChatsWorkers(t *testing.T) {
 	if !ok {
 		t.Fatalf("worker count missing: %q", tt.Texts())
 	}
-	tt.Move(count.X+count.W/2, count.Y+count.H/2)
+	tt.MoveTo(ui.Point{X: count.X + count.W/2, Y: count.Y + count.H/2})
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
 	for _, unwanted := range []string{"elsewhere · 阻塞 · t10", "unlabelled · 运行中 · t11"} {

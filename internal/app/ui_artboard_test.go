@@ -22,7 +22,7 @@ func TestSettingsChoicesSpeakLabels(t *testing.T) {
 	settingsFile(t)
 	a := New("")
 	a.openSettings()
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	for _, want := range []string{"Default (CLI default)", "Follow system"} {
 		if !tt.HasText(want) {
@@ -34,7 +34,7 @@ func TestSettingsChoicesSpeakLabels(t *testing.T) {
 func TestSettingsPathRowsShareOneLine(t *testing.T) {
 	a := New("")
 	a.settingsOpen = true
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "paths")
 	for _, row := range []struct{ input, browse, detect, reset string }{
@@ -61,7 +61,7 @@ func TestSettingsPathRowsShareOneLine(t *testing.T) {
 func TestSettingsFontRowsShowLivePreview(t *testing.T) {
 	a := New("")
 	a.settingsOpen = true
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "appearance")
 	for _, sample := range []string{"Aa 0123 · Interface", "Body preview: let the conversation lead", "$ hc server start · ok"} {

@@ -326,7 +326,7 @@ func TestProjectMachineChangeClearsThePath(t *testing.T) {
 	a.projectForm = projectForm{Machine: "local", Path: "/srv/app"}
 	openProjectSettingsForTest(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if err := tt.Click("new project"); err != nil {
 		t.Fatalf("open create form: %v", err)
 	}
@@ -334,9 +334,9 @@ func TestProjectMachineChangeClearsThePath(t *testing.T) {
 		t.Fatalf("open machine select: %v", err)
 	}
 	// local, then gpu-one, then choose the highlight.
-	tt.KeyDown(ui.KeyDown)
-	tt.KeyDown(ui.KeyDown)
-	tt.KeyDown(ui.KeyEnter)
+	tt.KeyPress(0, ui.KeyDown)
+	tt.KeyPress(0, ui.KeyDown)
+	tt.KeyPress(0, ui.KeyEnter)
 
 	if a.projectForm.Machine != "gpu-one" {
 		t.Fatalf("machine = %q", a.projectForm.Machine)
@@ -352,14 +352,14 @@ func TestWorkerHostChangeClearsTheCwd(t *testing.T) {
 	a.newWorker = newWorkerForm{Kind: "claude", On: "local", Cwd: "/srv/app"}
 	a.newWorkerOpen = true
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if err := tt.Click("host"); err != nil {
 		t.Fatalf("open host select: %v", err)
 	}
 	// local, then gpu-one, then choose the highlight.
-	tt.KeyDown(ui.KeyDown)
-	tt.KeyDown(ui.KeyDown)
-	tt.KeyDown(ui.KeyEnter)
+	tt.KeyPress(0, ui.KeyDown)
+	tt.KeyPress(0, ui.KeyDown)
+	tt.KeyPress(0, ui.KeyEnter)
 
 	if a.newWorker.On != "gpu-one" {
 		t.Fatalf("host = %q", a.newWorker.On)
@@ -375,7 +375,7 @@ func TestProjectsViewShowsNamesHostsAndPaths(t *testing.T) {
 	a.selectedProjectID = "abcdef01"
 	openProjectSettingsForTest(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	for _, want := range []string{"jijm", "box", "/srv/app", "docs", "/home/me/docs"} {
 		if !tt.HasText(want) {
@@ -407,7 +407,7 @@ func TestProjectModalRowNamesRemoteHost(t *testing.T) {
 	// At the default width the sidebar row shows the same host name; a
 	// narrow sidebar keeps its copy out of the frame so these assertions
 	// see the modal rows alone.
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
 	remoteRow, ok := tt.Find("project row Work")
@@ -450,7 +450,7 @@ func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
 	}
 	a.projectsLoaded = true
 	openProjectSettingsForTest(a)
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
 	deadRow, ok := tt.Find("project row Work")
@@ -763,14 +763,15 @@ func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
 	a.projects = testProjects()
 	openProjectSettingsForTest(a)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if err := tt.RightClick("project row jijm"); err != nil {
 		t.Fatalf("open the project menu: %v", err)
 	}
-	if menu := tt.Menu(); !slices.Contains(menu, "编辑路径") {
-		t.Fatalf("menu = %q", menu)
+	tt.Frame()
+	if !tt.HasText("编辑路径") {
+		t.Fatalf("menu lacks the edit path entry: %q", tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("编辑路径"); err != nil {
+	if err := tt.Click("编辑路径"); err != nil {
 		t.Fatalf("choose edit path: %v", err)
 	}
 	if !a.projectPathEdit.open || a.projectPathEdit.id != "abcdef01" {
@@ -787,7 +788,7 @@ func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
 	b := New("")
 	b.projects = testProjects()
 	openProjectSettingsForTest(b)
-	tb := ui.NewTester(b.View, 1100, 720)
+	tb := ui.NewTester(b.View, float32(1100), float32(720))
 	if err := tb.Click("edit path project jijm"); err != nil {
 		t.Fatalf("click the edit-path glyph: %v", err)
 	}

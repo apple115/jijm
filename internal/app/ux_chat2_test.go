@@ -105,7 +105,7 @@ func TestLoneToolFoldsAndExpands(t *testing.T) {
 		ToolDetail: `{"file_path":"/private/tmp/claude-501/-Users-me-Develop-jijm--claude-worktrees-ipad-sketch-works/README.md"}`,
 		ToolDone:   true, ToolOK: true,
 	}}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	const header = "tool row Read · ipad-sketch-works"
 	if _, ok := tt.Find(header); !ok {
@@ -135,7 +135,7 @@ func twoToolGroups(t *testing.T) (*App, *ui.Tester) {
 		toolItem("tool:b1", "beta-1", true, true),
 		toolItem("tool:b2", "beta-2", true, true),
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	return a, tt
 }
@@ -237,7 +237,7 @@ func TestParkedEventRendersInProductWords(t *testing.T) {
 	raw := "[event] parked wait t17d ended turn 1 (done). Name: ipad-install-a80. " +
 		"Read the resource first: hc read t17d --lines 200. Then decide what to report."
 	a.chat = []ChatItem{{ID: "event:1", Kind: ChatUser, Text: raw, Time: time.Now()}}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if tt.HasText("[event]") || tt.HasText("parked wait") {
 		t.Fatalf("raw protocol text is visible: %q", tt.Texts())
@@ -260,7 +260,7 @@ func TestUserTurnKeepsOneTimestamp(t *testing.T) {
 		{ID: "tool:2", Kind: ChatTool, ToolName: "Bash", ToolDetail: "go build ./...",
 			ToolDone: true, ToolOK: true, Time: at},
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	stamps := 0
 	for _, text := range tt.Texts() {

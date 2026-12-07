@@ -92,7 +92,7 @@ func TestInspectorFilesFakeListingAndRead(t *testing.T) {
 	a.files.req = filesRequest{seq: 1, target: target, dir: target.Root}
 	a.files.loading = true
 	a.applyFilesResult(1, list)
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 }
 

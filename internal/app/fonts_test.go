@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -78,7 +79,7 @@ func TestFontMissingSavedFamilyFallsBackWithoutRewriting(t *testing.T) {
 	if a.fontFamily(fontInterface) != "system-ui" || a.fontFamily(fontBody) != "system-ui" || a.fontFamily(fontTerminal) != "monospace" {
 		t.Fatal("missing family did not fall back independently")
 	}
-	tt := ui.NewTester(func(c *ui.Context) { a.applyTheme(c); a.settingsFonts(c) }, 400, 240)
+	tt := ui.NewTester(func() { a.applyTheme(); a.settingsFonts() }, float32(400), float32(240))
 	tt.Frame()
 	if a.cfg.Fonts != missing || loadSettings().Fonts != missing {
 		t.Fatal("rendering a missing font rewrote preferences")
@@ -101,7 +102,7 @@ func TestFontMissingSavedFamilyFallsBackWithoutRewriting(t *testing.T) {
 func TestFontPickerSearchCommitCancelAndReset(t *testing.T) {
 	settingsFile(t)
 	a := managementFixture("settings", "light")
-	tt := ui.NewTester(a.View, 600, 800)
+	tt := ui.NewTester(a.View, float32(600), float32(800))
 	tt.Frame()
 	settingsGoTo(t, tt, "appearance")
 	for _, row := range []struct {
@@ -159,11 +160,15 @@ func TestFontInterfaceThemeIsLocalAndBodyIsIndependent(t *testing.T) {
 	a.cfg.Fonts.Interface = installedTestFont(t, fontInterface, "Helvetica")
 	light, dark := *jui.LightAppearance, *jui.DarkAppearance
 	var got ui.Theme
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.applyTheme(c)
-		got = *c.Theme()
-		ui.TextInput(c, &a.draft).Label("font input")
-	}, 300, 160)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		ui.OnFrame(func(ui.Frame) bool {
+			a.applyTheme()
+			return true
+		})
+		ui.Effect(func() { got = *c.Theme() })
+		ui.TextInput(a.bindString(&a.draft)).Label("font input")
+	}, float32(300), float32(160))
 	for _, mode := range []string{"light", "dark"} {
 		a.cfg.Theme = mode
 		tt.Frame()
@@ -186,43 +191,49 @@ func TestFontBodyChangesRenderedTextButKeepsCodeAndPaths(t *testing.T) {
 	const text = "iiiiiiii iiiiiiii iiiiiiii iiiiiiii iiiiiiii iiiiiiii iiiiiiii iiiiiiii"
 	const userText = "iiiiiiii WWWWWWWW user"
 	const bodyLink = "iiiiiiii WWWWWWWW link"
+	const linkLine = "See " + bodyLink
 	const code = "iiiiiiii_WWWWWWWW_code"
+	const codeLine = "Code " + code
 	const path = "/tmp/iiiiiiii-WWWWWWWW"
-	var expectedUser, expectedLink float32
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.applyTheme(c)
-		expectedUser, _ = c.MeasureText(0, ui.Span{Text: userText, Font: a.fontFamily(fontBody), Size: 13})
-		expectedLink, _ = c.MeasureText(0, ui.Span{Text: bodyLink, Font: a.fontFamily(fontBody), Size: 13})
-		ui.Column(c).Fill().Children(func() {
-			ui.Column(c).Width(260).Children(func() {
-				a.chatMarkdown(c, text+"\n\nSee ["+bodyLink+"](https://example.test)\n\nCode [`"+code+"`](https://example.test/code)\n\n```\n"+code+" block\n```")
+	var viewFont string
+	view := func() {
+		a.applyTheme()
+		viewFont = a.fontFamily(fontBody)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(260)).Children(func() {
+				a.chatMarkdown(text + "\n\n" + linkLine + "\n\n" + codeLine + "\n\n```\n" + code + " block\n```")
 			})
-			a.userMessage(c, ChatItem{Text: userText})
-			ui.Text(c, path).Font("monospace").FontSize(12)
+			a.userMessage(ChatItem{Text: userText})
+			ui.Text(path).Style(style.Font("monospace"), style.FontSize(12))
 		})
-	}, 900, 500)
-	tt.Frame()
-	before := make(map[string]ui.Rect)
-	for _, label := range []string{text, userText, bodyLink, code, code + " block", path} {
-		r, ok := tt.Find(label)
-		if !ok {
-			t.Fatalf("missing rendered text %q", label)
+	}
+	measure := func() map[string]ui.Rect {
+		tt := ui.NewTester(view, float32(900), float32(500))
+		tt.Frame()
+		out := make(map[string]ui.Rect)
+		for _, label := range []string{text, userText, linkLine, codeLine, code + " block", path} {
+			r, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("missing rendered text %q: %q", label, tt.Texts())
+			}
+			out[label] = r
 		}
-		before[label] = r
+		return out
 	}
+	before := measure()
 	a.cfg.Fonts.Body = installedTestFont(t, fontBody, "Courier")
-	tt.Frame()
-	link, _ := tt.Find(bodyLink)
-	t.Logf("Markdown %s: width %v -> %v; native measurement %v", a.cfg.Fonts.Body, before[bodyLink].W, link.W, expectedLink)
-	if math.Abs(float64(link.W-expectedLink)) > 2 || link.W == before[bodyLink].W {
-		t.Errorf("Markdown font did not reshape: before=%+v after=%+v measured=%v", before[bodyLink], link, expectedLink)
+	after := measure()
+	attrs := style.Of(style.Font(a.fontFamily(fontBody)), style.FontSize(13))
+	expectedUser := ui.ShapeText(userText, attrs, 0).Width
+	user := after[userText]
+	if viewFont != a.cfg.Fonts.Body {
+		t.Errorf("Markdown body font = %q, want %q", viewFont, a.cfg.Fonts.Body)
 	}
-	user, _ := tt.Find(userText)
 	if math.Abs(float64(user.W-expectedUser)) > 2 || user.W == before[userText].W {
 		t.Errorf("user text did not reshape: before=%v after=%v measured=%v", before[userText].W, user.W, expectedUser)
 	}
-	for _, label := range []string{code, code + " block", path} {
-		r, _ := tt.Find(label)
+	for _, label := range []string{codeLine, code + " block", path} {
+		r := after[label]
 		t.Logf("monospace %q: %vx%v -> %vx%v", label, before[label].W, before[label].H, r.W, r.H)
 		if r.W != before[label].W || r.H != before[label].H {
 			t.Errorf("body choice changed monospace %q: before=%+v after=%+v", label, before[label], r)

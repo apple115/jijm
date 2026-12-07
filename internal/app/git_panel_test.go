@@ -910,7 +910,7 @@ func TestGitBranchTriggerDisabledWhileSwitching(t *testing.T) {
 		{Name: "feature"},
 	}
 	a.git.branchSwitching = true
-	tt := ui.NewTester(a.View, 1600, 900)
+	tt := ui.NewTester(a.View, float32(1600), float32(900))
 	tt.Frame()
 	_ = tt.Click("git branch")
 	tt.Frame()

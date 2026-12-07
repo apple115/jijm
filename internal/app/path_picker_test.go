@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
@@ -363,7 +364,7 @@ func TestPathPickerEntersASymlinkedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := pathPickerApp(entries)
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if err := tt.Click("path entry link"); err != nil {
 		t.Fatal(err)
@@ -576,7 +577,7 @@ func TestPathPickerShowsTheTargetMachine(t *testing.T) {
 		on:    "box",
 		path:  "/srv/app",
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("box") {
 		t.Fatalf("missing target machine in %q", tt.Texts())
 	}
@@ -707,7 +708,7 @@ func TestPathPickerRendersTheDirectory(t *testing.T) {
 			{Name: "web", Dir: true},
 		},
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	for _, want := range []string{"/srv/app", "..", ".config", "README.md", "web"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
@@ -731,7 +732,7 @@ func pathPickerApp(entries []pathEntry) *App {
 // by their paths.
 func TestPathPickerVirtualizesALargeDirectory(t *testing.T) {
 	a := pathPickerApp(fakeEntries(10000))
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if a.pathPicker.builtRows == 0 {
 		t.Fatal("the list built no rows")
 	}
@@ -745,10 +746,10 @@ func TestPathPickerVirtualizesALargeDirectory(t *testing.T) {
 		t.Fatal("last row was built off screen")
 	}
 	// Row 0 is "..", which stands for the parent; the entries follow.
-	if got := a.pathPicker.list.Key(0); got != "/srv" {
+	if got := a.pathPickerRows()[0].path; got != "/srv" {
 		t.Fatalf("key(0) = %v", got)
 	}
-	if got := a.pathPicker.list.Key(1); got != "/srv/app/entry-00000" {
+	if got := a.pathPickerRows()[1].path; got != "/srv/app/entry-00000" {
 		t.Fatalf("key(1) = %v", got)
 	}
 	first, last := a.pathPicker.list.Visible()
@@ -760,13 +761,13 @@ func TestPathPickerVirtualizesALargeDirectory(t *testing.T) {
 // Scrolling the picker keeps its keys and builds bounded rows.
 func TestPathPickerKeepsKeysWhileScrolling(t *testing.T) {
 	a := pathPickerApp(fakeEntries(10000))
-	tt := ui.NewTester(a.View, 1100, 720)
-	a.pathPicker.list.ScrollTo(5000, ui.Start)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	a.pathPicker.list.ScrollTo(5000, s.Start)
 	tt.Frame()
 	if a.pathPicker.builtRows > 100 {
 		t.Fatalf("built %d rows after scrolling", a.pathPicker.builtRows)
 	}
-	if got := a.pathPicker.list.Key(5001); got != "/srv/app/entry-05000" {
+	if got := a.pathPickerRows()[5001].path; got != "/srv/app/entry-05000" {
 		t.Fatalf("key after scrolling = %v", got)
 	}
 	first, last := a.pathPicker.list.Visible()
@@ -805,7 +806,7 @@ func TestPathPickerEntersAndCancels(t *testing.T) {
 		{Name: "README.md"},
 		{Name: "web", Dir: true},
 	})
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	// The click that opens a modal is not the one it takes: let the
 	// frame that opened it settle before clicking a row.
 	tt.Frame()
@@ -822,7 +823,7 @@ func TestPathPickerEntersAndCancels(t *testing.T) {
 
 	a = pathPickerApp([]pathEntry{{Name: "web", Dir: true}})
 	a.newWorker.Cwd = "/old"
-	tt = ui.NewTester(a.View, 1100, 720)
+	tt = ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
 	if a.pathPicker.open || a.newWorker.Cwd != "/old" {
@@ -833,7 +834,7 @@ func TestPathPickerEntersAndCancels(t *testing.T) {
 // An empty listing still offers the parent row, and the root's is muted.
 func TestPathPickerEmptyListingKeepsTheParentRow(t *testing.T) {
 	a := pathPickerApp(nil)
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("..") {
 		t.Fatalf("parent row missing: %q", tt.Texts())
 	}
@@ -843,7 +844,7 @@ func TestPathPickerEmptyListingKeepsTheParentRow(t *testing.T) {
 
 	a = pathPickerApp(nil)
 	a.pathPicker.path = "/"
-	tt = ui.NewTester(a.View, 1100, 720)
+	tt = ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if !tt.HasText("..") {
 		t.Fatalf("root parent row missing: %q", tt.Texts())
@@ -865,7 +866,7 @@ func TestPathPickerRendersTheErrorWithRetry(t *testing.T) {
 		path:  "/srv/denied",
 		err:   "permission denied",
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	for _, want := range []string{"/srv/denied", "permission denied"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())

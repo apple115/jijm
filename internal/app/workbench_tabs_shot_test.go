@@ -105,9 +105,9 @@ func TestTabsRedesignShots(t *testing.T) {
 		if !ok {
 			t.Fatalf("toggle missing: %q", tt.Texts())
 		}
-		tt.Move(800, 500)
+		tt.MoveTo(ui.Point{X: 800, Y: 500})
 		tt.Frame()
-		tt.Move(toggle.X+toggle.W/2, toggle.Y+toggle.H/2)
+		tt.MoveTo(ui.Point{X: toggle.X + toggle.W/2, Y: toggle.Y + toggle.H/2})
 		tt.Frame()
 		tt.Advance(130 * time.Millisecond)
 		tt.Advance(200 * time.Millisecond)

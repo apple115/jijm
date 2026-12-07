@@ -3,7 +3,9 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -193,7 +195,7 @@ func TestGitFiltersAndTheme(t *testing.T) {
 
 	light := gitDiffTheme(jui.AppAppearance(&ui.Theme{}))
 	dark := gitDiffTheme(jui.AppAppearance(&ui.Theme{Dark: true}))
-	if light.Added != ui.Hex(jui.JadeApple) || light.Deleted != ui.Hex(jui.CrimsonMuji) {
+	if light.Added != s.Hex(jui.JadeApple) || light.Deleted != s.Hex(jui.CrimsonMuji) {
 		t.Fatalf("light diff theme colors mismatch: %+v", light)
 	}
 	if dark.Background == light.Background {
@@ -321,6 +323,7 @@ func TestWorkbenchRailShowsNestedFoldableWorktrees(t *testing.T) {
 	if err := tt.Click("rail worktrees fold"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 	if _, ok := tt.Find("rail worktree tree"); ok {
 		t.Fatalf("worktree tree should be hidden when folded")

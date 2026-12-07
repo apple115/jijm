@@ -5,12 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
 )
 
-func (a *App) gitRepositorySelector(c *ui.Context) {
+func (a *App) gitRepositorySelector() {
 	r := &a.git.repositories
 	// A single repository needs no picker; the header already names the
 	// working tree. The same holds when every repository is a worktree the
@@ -22,43 +23,46 @@ func (a *App) gitRepositorySelector(c *ui.Context) {
 	if a.gitRepositoriesAreWorktrees() && !r.loading && r.err == "" && !r.limited {
 		return
 	}
-	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(6).Padding(6, 12).AlignItems(ui.Center).Children(func() {
-		choice := r.selected
-		if choice == "" {
-			choice = a.git.req.cwd
-		}
-		sel := ui.SelectBase(c, &choice)
-		sel.Trigger.Label("git repository").Tooltip(choice).Grow(1).Padding(3, 6).Children(func() {
-			ui.Icon(c, jui.IconFolder).FontSize(11).TextColor(t.TextMuted)
-			label := filepath.Base(choice)
-			if rel, err := filepath.Rel(r.base.cwd, choice); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
-				label = rel
-			}
-			ui.Text(c, label).SingleLine().Font("monospace").FontSize(textSize(textCode, 0)).Grow(1)
+
+	choice := r.selected
+	if choice == "" {
+		choice = a.git.req.cwd
+	}
+	label := filepath.Base(choice)
+	if rel, err := filepath.Rel(r.base.cwd, choice); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		label = rel
+	}
+	sig := ui.NewSignal(choice)
+	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Padding(6, 12), s.Align(s.Center)).Children(func() {
+		pick := ui.SelectBase(sig)
+		trigger := pick.Trigger.Style(s.Grow(1), s.Padding(3, 6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+			Label("git repository").Tooltip(choice)
+		trigger.Children(func() {
+			ui.Icon(jui.IconFolder).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+			ui.Text(label).Style(s.SingleLine(true), s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.Grow(1))
 		})
-		sel.Popup(func(panel ui.Element) {
-			panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
-			for _, path := range r.paths {
-				item := sel.Item(path).Padding(5, 6).Tooltip(path)
-				if item.Highlighted() {
-					item.Background(t.SurfaceHover)
-				}
-				item.Children(func() { ui.Text(c, path).SingleLine().Font("monospace").FontSize(textSize(textCode, 0)) })
-			}
+		pick.Popup(func(panel ui.Element) {
+			panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+			ui.For(r.paths, func(path string) string { return path }, func(path string) {
+				item := pick.Item(path).Style(s.Padding(5, 6), s.Focused(s.Background(s.Palette.SurfaceHover))).Tooltip(path)
+				item.Children(func() {
+					ui.Text(path).Style(s.SingleLine(true), s.Font("monospace"), s.FontSize(textSize(textCode, 0)))
+				})
+			})
 		})
-		if sel.Trigger.Changed() {
-			a.selectGitRepository(choice)
-		}
-		if r.loading {
-			a.spinner(c, "git-discovery", t.TextMuted)
-		}
-		if r.limited || r.err != "" {
+		pick.Trigger.OnChange(func() {
+			a.selectGitRepository(sig.Peek())
+			a.publishUI()
+		})
+		ui.Show(sel(a, func() bool { return r.loading }), func() {
+			a.spinner("git-discovery", s.Palette.TextMuted)
+		})
+		ui.Show(sel(a, func() bool { return r.limited || r.err != "" }), func() {
 			tip := r.err
 			if r.limited {
 				tip = fmt.Sprintf("仓库扫描上限：%d 层 / %d 目录 / %d 条目", gitDiscoverDepth, gitDiscoverDirs, gitDiscoverEntries) + "\n" + tip
 			}
-			ui.Icon(c, jui.IconAlert).FontSize(11).TextColor(t.Warning).Tooltip(tip)
-		}
+			ui.Icon(jui.IconAlert).Style(s.FontSize(11), s.TextColor(s.Palette.Warning)).Tooltip(tip)
+		})
 	})
 }

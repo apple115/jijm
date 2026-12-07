@@ -29,9 +29,9 @@ func TestChatContextHistoryRecording(t *testing.T) {
 
 func TestChatHeaderHasNoContextButton(t *testing.T) {
 	a, _, _ := composerFixture(t)
-	tt := ui.NewTester(a.chatHeader, 900, int(jui.ChatHeaderHeight))
+	tt := ui.NewTester(a.chatHeader, float32(900), float32(int(jui.ChatHeaderHeight)))
 	tt.Frame()
-	if _, ok := tt.Access("chat context"); ok {
+	if _, ok := tt.AccessNamed("chat context"); ok {
 		t.Fatalf("chat header still has the context button: %q", tt.Texts())
 	}
 	if tt.HasText("上下文") {

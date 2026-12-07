@@ -72,7 +72,7 @@ func TestAddImagePathsLoadsAndRendersChips(t *testing.T) {
 		t.Fatalf("chat mirror %+v", c.images)
 	}
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("remove image attachment 1 shot.png") {
 		t.Fatalf("chip delete button missing: %q", tt.Texts())
 	}
@@ -443,7 +443,7 @@ func TestRenderUserMessageWithImages(t *testing.T) {
 		Data:      data,
 	}})
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("what is this?") {
 		t.Fatalf("text missing: %q", tt.Texts())
 	}
@@ -491,7 +491,7 @@ func TestMessageImageSourceIsReadOnlyUnderConcurrentSend(t *testing.T) {
 		}
 	}()
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	for i := 0; i < 5; i++ {
 		tt.Frame()
 	}

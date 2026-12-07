@@ -25,7 +25,7 @@ func previewTester(t *testing.T) (*App, *ui.Tester, string) {
 
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	nextPost(t, posted)
 	tt.Frame()
@@ -68,7 +68,7 @@ func TestClickingASentPictureOpensThePreview(t *testing.T) {
 		Source:    src,
 	}})
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if err := tt.Click("image shot.png"); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestPreviewEscapeClosesAndKeepsTheDraft(t *testing.T) {
 	a.draft = "keep this"
 	c.draft = "keep this"
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	a.openImagePreview(decodeTestSource(t), "image preview shot.png")
 	tt.Frame()
@@ -155,7 +155,7 @@ func TestClickingThePreviewCloseButton(t *testing.T) {
 	if !a.imagePreview.open {
 		t.Fatal("preview did not reopen")
 	}
-	tt.ClickAt(5, 5)
+	tt.ClickAt(ui.Point{X: 5, Y: 5})
 	tt.Frame()
 	if a.imagePreview.open {
 		t.Fatal("a click beside the picture did not close it")
@@ -174,7 +174,7 @@ func TestPlaceholderPictureDoesNotOpenThePreview(t *testing.T) {
 		Images: []ChatImage{{Name: "replay.png"}},
 	}}
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if _, ok := tt.Find("image"); !ok {
 		t.Fatalf("placeholder glyph missing; labels: %q", tt.Texts())
@@ -210,7 +210,7 @@ func draftChipTester(t *testing.T) (*App, *ui.Tester, ui.ImageSource) {
 	}}
 	c.images = a.draftImages
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if _, ok := tt.Find("attachment 1 shot.png"); !ok {
 		t.Fatalf("draft chip missing; labels: %q", tt.Texts())
@@ -297,7 +297,7 @@ func TestNilSourceDraftChipDoesNotOpen(t *testing.T) {
 	a.draftImages = []ChatImage{{Name: "replay.png"}}
 	c.images = a.draftImages
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if _, ok := tt.Find("attachment 1 replay.png"); !ok {
 		t.Fatalf("chip missing; labels: %q", tt.Texts())

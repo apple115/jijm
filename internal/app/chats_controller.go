@@ -46,7 +46,7 @@ func (a *App) stashActiveMirror() {
 	}
 	c.draft = a.draft
 	c.images = a.draftImages
-	c.list = a.chatList
+	c.list.FollowEnd = a.chatFollowEnd
 	c.panel = chatPanelState{open: a.git.open, tab: a.inspector.tab, remembered: true}
 }
 
@@ -93,7 +93,7 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.syncDraftImageKeys()
 	a.sessionID = c.meta.SessionID
 	a.selectedProjectID = c.meta.ProjectID
-	a.chatList = c.list
+	a.chatFollowEnd = c.list.FollowEnd
 	a.resetChatList()
 	a.syncChatSelection()
 	// Choosing a different chat returns to its page. The terminal stays
@@ -387,7 +387,7 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 			continue
 		}
 		c := &chatState{meta: meta}
-		c.initChatFollowViewState()
+		c.list.initChatFollowViewState()
 		states = append(states, c)
 		added = append(added, meta.ID)
 	}
@@ -495,7 +495,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		c := previous[meta.ID]
 		if c == nil {
 			c = &chatState{meta: meta}
-			c.initChatFollowViewState()
+			c.list.initChatFollowViewState()
 		} else {
 			c.meta = meta
 		}

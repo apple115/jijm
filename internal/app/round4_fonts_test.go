@@ -64,11 +64,12 @@ func TestRound4FontsRestoreThroughLoadConfig(t *testing.T) {
 	b := New("")
 	b.loadConfig()
 	var themeFont string
-	tt := ui.NewTester(func(c *ui.Context) {
-		b.applyTheme(c)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		b.applyTheme()
 		themeFont = c.Theme().Font
-		b.settingsFonts(c)
-	}, 400, 220)
+		b.settingsFonts()
+	}, float32(400), float32(220))
 	tt.Frame()
 	if themeFont != proportional || b.fontFamily(fontBody) != mono || b.fontFamily(fontTerminal) != "monospace" || b.cfg.Fonts != seed.Fonts {
 		t.Fatalf("startup fallback crossed font targets: theme=%q config=%+v", themeFont, b.cfg.Fonts)

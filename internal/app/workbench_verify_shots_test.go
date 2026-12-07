@@ -42,7 +42,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		a.selectedProjectID = "p1"
 		a.selectChat(running.meta.ID)
 		a.loadActiveMirror(running)
-		tt := ui.NewTester(a.View, 1512, 960)
+		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -69,7 +69,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		a.sidebarWidth = workbenchRailWidth
 		a.selectedProjectID = "p1"
 		a.loadActiveMirror(bot)
-		tt := ui.NewTester(a.View, 1512, 960)
+		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -87,7 +87,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		a.sidebarWidth = workbenchRailWidth
 		a.selectedProjectID = "p1"
 		a.openBotMemory("p1", "p1")
-		tt := ui.NewTester(a.View, 1512, 960)
+		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -115,7 +115,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		}
 		a.workbenchPage = pageGit
 		a.sidebarWidth = workbenchRailWidth
-		tt := ui.NewTester(a.View, 1512, 960)
+		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -130,7 +130,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		a := gitWideFixture()
 		a.workbenchPage = pageGit
 		a.sidebarWidth = workbenchRailWidth
-		tt := ui.NewTester(a.View, 1512, 960)
+		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -156,7 +156,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		a := gitWideFixture()
 		a.workbenchPage = pageGit
 		a.sidebarWidth = workbenchRailWidth
-		tt := ui.NewTester(a.View, 1512, 960)
+		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -199,7 +199,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		a.sidebarWidth = workbenchRailWidth
 		a.ensureRailGitRepositories()
 
-		tt := ui.NewTester(a.View, 1512, 960)
+		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -224,7 +224,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		a.files.workspace.document = filesDocument{target: target, path: "/srv/workspace/main.go", original: a.files.data.text, text: a.files.data.text, revision: "rev-1"}
 		a.workbenchPage = pageFiles
 		a.sidebarWidth = workbenchRailWidth
-		tt := ui.NewTester(a.View, 1512, 960)
+		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -280,7 +280,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		waitShellText(t, a, "go test ./internal/app")
 		a.workbenchPage = pageTerminal
 		a.sidebarWidth = workbenchRailWidth
-		tt := ui.NewTester(a.View, 1512, 960)
+		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)

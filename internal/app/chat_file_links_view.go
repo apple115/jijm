@@ -3,9 +3,11 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
@@ -179,24 +181,30 @@ func (a *App) chatChangePath(origin chatFileOrigin, path string) (string, bool) 
 // assistantFileRows draws the turn's changes under its reply: one quiet row
 // per file, named relative to the project, with the lines this turn added
 // and removed. A short turn shows its rows; a longer one starts as one
-// summary line and folds out on a click.
-func (a *App) assistantFileRows(c *ui.Context, item ChatItem) {
+// summary line and folds out on a click. The rows follow the transcript:
+// the batch of calls they come from changes without this reply changing.
+func (a *App) assistantFileRows(item ChatItem) {
 	origin := a.messageFileOrigin(item)
-	refs := a.assistantChangeFiles(item, origin)
-	if len(refs) == 0 {
-		return
-	}
-	ui.Column(c).FillWidth().MaxWidth(jui.ChatContentWidth).Children(func() {
-		if len(refs) == 1 {
-			a.chatChangeRow(c, origin, refs[0])
+	refs := ui.NewMemoFunc(func() []chatFileRef {
+		a.chatRows.Get()
+		return a.assistantChangeFiles(item, origin)
+	}, func(x, y []chatFileRef) bool { return reflect.DeepEqual(x, y) })
+	ui.Dynamic(func() {
+		v := refs.Get()
+		if len(v) == 0 {
 			return
 		}
-		a.chatChangeList(c, item.ID, origin, refs)
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(jui.ChatContentWidth)).Children(func() {
+			if len(v) == 1 {
+				a.chatChangeRow(origin, v[0])
+				return
+			}
+			a.chatChangeList(item.ID, origin, v)
+		})
 	})
 }
 
-func (a *App) chatChangeList(c *ui.Context, id string, origin chatFileOrigin, refs []chatFileRef) {
-	t := c.Theme()
+func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRef) {
 	open, ok := a.fileMore[id]
 	if !ok {
 		open = len(refs) <= chatChangeOpenLimit
@@ -206,34 +214,33 @@ func (a *App) chatChangeList(c *ui.Context, id string, origin chatFileOrigin, re
 	if open {
 		tip = "点击收起"
 	}
-	parts := ui.CollapsibleBase(c.Key(key), &open)
-	trigger := parts.Trigger.FillWidth().Gap(6).Padding(3, 6).Radius(6).
-		AlignItems(ui.Center).Label(key).Tooltip(tip)
+	openSig := a.bindBool(&open)
+	parts := ui.CollapsibleBase(openSig)
+	trigger := parts.Trigger.Key(key).
+		Style(s.Width(s.Fill), s.Gap(6), s.Padding(3, 6), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Label(key).Tooltip(tip)
 	trigger.Children(func() {
-		ui.Icon(c, jui.IconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
-			Rotate(chatDisclosureAngle(open)).Label("chat changes disclosure")
-		ui.Text(c, fmt.Sprintf("改动 %d 个文件", len(refs))).FontSize(textSize(textInterface, 0)).
-			TextColor(t.TextMuted).SingleLine().Shrink(0)
-		ui.Spacer(c)
+		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
+			s.Rotate(func() float32 { return chatDisclosureAngle(openSig.Get()) })).Label("chat changes disclosure")
+		ui.Textf("改动 %d 个文件", len(refs)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
+			TextMuted), s.SingleLine(true), s.NoShrink(true))
+		ui.Spacer()
 		if added, deleted, ok := chatChangeTotals(refs); ok {
-			ui.Text(c, fmt.Sprintf("+%d", added)).Font("monospace").FontSize(textSize(textCode, 0)).
-				TextColor(t.Success).SingleLine().Shrink(0)
-			ui.Text(c, fmt.Sprintf("−%d", deleted)).Font("monospace").FontSize(textSize(textCode, 0)).
-				TextColor(t.Danger).SingleLine().Shrink(0)
+			ui.Textf("+%d", added).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+				Success), s.SingleLine(true), s.NoShrink(true))
+			ui.Textf("−%d", deleted).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+				Danger), s.SingleLine(true), s.NoShrink(true))
 		}
 	})
-	if trigger.Hovered() {
-		trigger.Background(t.SurfaceHover)
-	}
-	if trigger.Changed() {
-		a.fileMore[id] = open
-	}
-	parts.Panel(func() {
-		ui.Column(c).FillWidth().Gap(1).Padding(2, 0, 0, 0).Children(func() {
-			for _, ref := range refs {
-				a.chatChangeRow(c, origin, ref)
-			}
-		})
+	trigger.OnChange(func() {
+		a.fileMore[id] = openSig.Peek()
+		a.publishUI()
+	})
+	parts.Panel(func(panel ui.Element) {
+		panel.Style(s.Width(s.Fill), s.Gap(1), s.Padding(2, 0, 0, 0))
+		for _, ref := range refs {
+			a.chatChangeRow(origin, ref)
+		}
 	})
 }
 
@@ -252,8 +259,7 @@ func chatChangeTotals(refs []chatFileRef) (added, deleted int, ok bool) {
 	return added, deleted, counted > 0 && counted == len(refs)
 }
 
-func (a *App) chatChangeRow(c *ui.Context, origin chatFileOrigin, ref chatFileRef) {
-	t := c.Theme()
+func (a *App) chatChangeRow(origin chatFileOrigin, ref chatFileRef) {
 	tip := ref.Path
 	if abs := resolvedChatFile(origin.Target.Root, ref.Path); abs != ref.Path {
 		tip = abs
@@ -265,33 +271,29 @@ func (a *App) chatChangeRow(c *ui.Context, origin chatFileOrigin, ref chatFileRe
 		tip += fmt.Sprintf("\n本次改动 +%d −%d", ref.Added, ref.Deleted)
 	}
 	tip += "\n点击打开，右键查看差异"
-	row := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 6).Radius(6).Gap(6).
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Radius(6), s.Gap(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("chat file " + ref.Path).Tooltip(tip)
 	row.Children(func() {
 		dir, name := splitChatChangePath(ref.Path)
 		spans := make([]ui.Span, 0, 2)
 		if dir != "" {
-			spans = append(spans, ui.Span{Text: dir, Font: "monospace", Size: textSize(textCode, 0), Color: t.TextMuted})
+			spans = append(spans, ui.Span{Text: dir, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.TextMuted))})
 		}
-		spans = append(spans, ui.Span{Text: name, Font: "monospace", Size: textSize(textCode, 0), Color: t.Text})
-		ui.RichText(c, spans...).SingleLine().Grow(1).MinWidth(0)
+		spans = append(spans, ui.Span{Text: name, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.Text))})
+		ui.Spans(spans).Style(s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		switch {
 		case ref.Truncated:
-			ui.Text(c, "差异过大").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-				SingleLine().Shrink(0)
+			ui.Text("差异过大").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 		case ref.Counted && ref.Patch != "":
-			ui.Text(c, fmt.Sprintf("+%d", ref.Added)).Font("monospace").FontSize(textSize(textCode, 0)).
-				TextColor(t.Success).SingleLine().Shrink(0)
-			ui.Text(c, fmt.Sprintf("−%d", ref.Deleted)).Font("monospace").FontSize(textSize(textCode, 0)).
-				TextColor(t.Danger).SingleLine().Shrink(0)
+			ui.Textf("+%d", ref.Added).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+				Success), s.SingleLine(true), s.NoShrink(true))
+			ui.Textf("−%d", ref.Deleted).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+				Danger), s.SingleLine(true), s.NoShrink(true))
 		}
 	})
-	if row.Hovered() {
-		row.Background(t.SurfaceHover)
-	}
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.openChatFile(origin, ref, nil)
-	}
+	})
 	row.ContextMenu(func(m *ui.Menu) { a.chatFileContextMenu(m, origin, ref) })
 }
 
@@ -302,22 +304,22 @@ func splitChatChangePath(path string) (dir, name string) {
 	return "", path
 }
 
-var iconChatDiff = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 3h10l4 4v14H5zM8 9h6M11 6v6M8 16h6"/></svg>`)
+var iconChatDiff = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M4.75 8.6C4.75 6.185 4.75 4.654 5.702 3.702C6.654 2.75 8.185 2.75 10.6 2.75L13.4 2.75C15.815 2.75 17.346 2.75 18.298 3.702C19.25 4.654 19.25 6.185 19.25 8.6L19.25 15.4C19.25 17.815 19.25 19.346 18.298 20.298C17.346 21.25 15.815 21.25 13.4 21.25L10.6 21.25C8.185 21.25 6.654 21.25 5.702 20.298C4.75 19.346 4.75 17.815 4.75 15.4Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 10.25L15 10.25M12 7.25L12 13.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 16.75L15 16.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`)
 
 // chatFileContextMenu is the change row's actions: open the file, this
 // call's diff, or the workspace's own diff.
 func (a *App) chatFileContextMenu(m *ui.Menu, origin chatFileOrigin, ref chatFileRef) {
-	if m.Item("打开文件").Chosen() {
+	m.Item("打开文件").OnClick(func() {
 		a.openChatFile(origin, ref, nil)
-	}
+	})
 	if ref.Counted && ref.Patch != "" {
-		if m.Item("查看本次改动差异").Chosen() {
+		m.Item("查看本次改动差异").OnClick(func() {
 			a.openChatFile(origin, ref, &chatFileDiffRequest{patch: ref.Patch, added: ref.Added, deleted: ref.Deleted})
-		}
+		})
 	}
 	if !ref.Dir {
-		if m.Item("查看工作区差异").Chosen() {
+		m.Item("查看工作区差异").OnClick(func() {
 			a.openChatFile(origin, ref, &chatFileDiffRequest{workspace: true})
-		}
+		})
 	}
 }

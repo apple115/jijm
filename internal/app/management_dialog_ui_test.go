@@ -58,7 +58,7 @@ func managementScrollSettings(t *testing.T, tt *ui.Tester, dy float32) {
 	if !ok {
 		t.Fatal("missing settings scroll container")
 	}
-	tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, dy)
+	tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, dy)
 	tt.Frame()
 	// Sections after the program paths grow the content, so a long downward
 	// scroll lands past the rows these tests act on. Nudge back until the
@@ -70,7 +70,7 @@ func managementScrollSettings(t *testing.T, tt *ui.Tester, dy float32) {
 			if ok && top.W > 0 && top.H >= 25 {
 				return
 			}
-			tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, -16)
+			tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, -16)
 			tt.Frame()
 		}
 		t.Fatalf("could not bring the program paths into view")
@@ -82,7 +82,7 @@ func TestManagementProjectCreateAndNestedPicker(t *testing.T) {
 	a.hc = hc.New(hc.Options{}) // disconnected; no process or real server
 	defer a.hc.Close()
 	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, 600, 520)
+	tt := ui.NewTester(a.View, float32(600), float32(520))
 	tt.Frame()
 	if _, ok := tt.Find("project name"); ok {
 		t.Fatal("create form must not be present before the plus is chosen")
@@ -149,7 +149,7 @@ func TestManagementProjectCreateSaveAndValidation(t *testing.T) {
 			a.projectsBaseline = cloneProjects(a.projects)
 			posted := make(chan func(), 8)
 			a.post = func(fn func()) { posted <- fn }
-			tt := ui.NewTester(a.View, 600, 520)
+			tt := ui.NewTester(a.View, float32(600), float32(520))
 			managementClick(t, tt, "new project")
 			a.projectForm.Path = "/srv/new"
 			tt.Frame()
@@ -178,7 +178,7 @@ func TestManagementSettingsShowsTheRunningVersion(t *testing.T) {
 	a := managementFixture("settings", "light")
 	a.appVersion = func() string { return "1.2.3-test" }
 	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, 600, 520)
+	tt := ui.NewTester(a.View, float32(600), float32(520))
 	tt.Frame()
 	settingsGoTo(t, tt, "about")
 	requireDialogBounds(t, tt, "settings frame", "settings version 1.2.3-test")
@@ -198,7 +198,7 @@ func TestSettingsProjectsWideAndNarrowLayouts(t *testing.T) {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
 			a := managementFixture("projects", "light")
 			a.post = func(func()) {}
-			tt := ui.NewTester(a.View, size[0], size[1])
+			tt := ui.NewTester(a.View, float32(size[0]), float32(size[1]))
 			tt.Frame()
 			if _, ok := tt.Find("projects dialog"); ok {
 				t.Fatalf("the old projects dialog is still drawn: %q", tt.Texts())
@@ -241,7 +241,7 @@ func TestSettingsProjectsShots(t *testing.T) {
 	} {
 		a := managementFixture("projects", "light")
 		a.post = func(func()) {}
-		tt := ui.NewTester(a.View, shot.w, shot.h)
+		tt := ui.NewTester(a.View, float32(shot.w), float32(shot.h))
 		tt.Frame()
 		f, err := os.Create(shot.path)
 		if err != nil {

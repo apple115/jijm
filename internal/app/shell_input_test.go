@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
@@ -26,19 +27,30 @@ func newKeyScreen(label string) *keyScreen {
 	return &keyScreen{fakeTermScreen: newFakeTermScreen(), label: label}
 }
 
-func (s *keyScreen) View(c *ui.Context) ui.Element {
-	return ui.Box(c).Fill().Focusable().Label(s.label).HandleInput(func(ev ui.InputEvent) bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		switch ev.Kind {
-		case ui.InputText:
-			s.typed += ev.Text
-		case ui.InputKeyDown:
+func (s *keyScreen) View() ui.Element {
+	return ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Focusable().Label(s.label).
+		TextClient(s).
+		OnKey(func(ev ui.KeyEvent) bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
 			s.keys = append(s.keys, ev.Key)
-		}
-		return true
-	})
+			return true
+		})
 }
+
+func (s *keyScreen) InsertText(text string, replace bool, from, to int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if replace && from < len(s.typed) && to <= len(s.typed) && from <= to {
+		s.typed = s.typed[:from] + text + s.typed[to:]
+		return
+	}
+	s.typed += text
+}
+
+func (s *keyScreen) Compose(string, int, bool, int, int) {}
+func (s *keyScreen) EndComposition()                     {}
+func (s *keyScreen) TextInputState() ui.TextInputState   { return ui.TextInputState{} }
 
 func (s *keyScreen) text() string {
 	s.mu.Lock()
@@ -118,7 +130,7 @@ func (h *shellFocusHarness) openTerminalPage(t *testing.T) *ui.Tester {
 	a.cwd = "/w"
 	a.git.open = false
 	a.inspector.tab = inspectorGit
-	tt := ui.NewTester(a.View, 1400, 800)
+	tt := ui.NewTester(a.View, float32(1400), float32(800))
 	if err := tt.Click("new terminal"); err != nil {
 		t.Fatalf("new terminal: %v", err)
 	}
@@ -150,7 +162,7 @@ func TestTerminalPageKeepsTheWorkerTerminal(t *testing.T) {
 
 	a.newTerminalFromSidebar()
 	h.waitFor("the personal terminal is live", func() bool { return selectedPhase(a) == shellLive })
-	tt := ui.NewTester(a.View, 1400, 800)
+	tt := ui.NewTester(a.View, float32(1400), float32(800))
 	tt.Frame()
 
 	if a.terminal.conn != workerConn || a.terminal.screen != workerScreen ||
@@ -178,7 +190,7 @@ func TestTerminalRestartKeepsLaidOutSize(t *testing.T) {
 	a.newTerminalFromSidebar()
 	h.waitFor("live", func() bool { return selectedPhase(a) == shellLive })
 
-	tt := ui.NewTester(a.View, 1400, 800)
+	tt := ui.NewTester(a.View, float32(1400), float32(800))
 	tt.Frame()
 	if a.shell.cols != 120 || a.shell.rows != 40 {
 		t.Fatalf("laid-out size %dx%d, want 120x40", a.shell.cols, a.shell.rows)

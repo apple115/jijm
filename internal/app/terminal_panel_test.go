@@ -215,7 +215,7 @@ func (s *fakeTermScreen) Close() error {
 	return nil
 }
 
-func (s *fakeTermScreen) View(c *ui.Context) ui.Element { return ui.Text(c, "fake terminal") }
+func (s *fakeTermScreen) View() ui.Element { return ui.Text("fake terminal") }
 
 func (s *fakeTermScreen) isClosed() bool {
 	s.mu.Lock()
@@ -692,7 +692,7 @@ func TestTerminalPanelRendersHeadless(t *testing.T) {
 		t.Fatalf("phase = %d, err %q", a.terminal.phase, a.terminal.err)
 	}
 
-	tt := ui.NewTester(a.View, 1400, 800)
+	tt := ui.NewTester(a.View, float32(1400), float32(800))
 	tt.Frame()
 	tt.Frame()
 

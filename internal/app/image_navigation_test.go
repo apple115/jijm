@@ -24,7 +24,7 @@ func navigationTester(t *testing.T) (*App, *ui.Tester) {
 	a := New("")
 	activeChat(t, a)
 	a.draft = "keep this"
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if err := tt.Click("message"); err != nil {
 		t.Fatal(err)
@@ -52,27 +52,27 @@ func TestPreviewWheelAndDragChangeRenderedPicture(t *testing.T) {
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	before := framePNG(t, tt)
 	// At fit size dragging cannot move the picture or dismiss the dialog.
-	tt.Press(cx, cy)
-	tt.Move(cx+80, cy+60)
-	tt.Release(cx+80, cy+60)
+	tt.Press(ui.Point{X: cx, Y: cy}, 0)
+	tt.MoveTo(ui.Point{X: cx + 80, Y: cy + 60})
+	tt.Release(ui.Point{X: cx + 80, Y: cy + 60})
 	if !a.imagePreview.open || a.imagePreview.x != 0 || a.imagePreview.y != 0 {
 		t.Fatalf("fit drag: %+v", a.imagePreview)
 	}
-	tt.Wheel(cx, cy, 0, -60)
+	tt.Wheel(ui.Point{X: cx, Y: cy}, 0, -60, false, 0)
 	zoomed := framePNG(t, tt)
 	if !a.imagePreview.open || a.imagePreview.zoom <= 1 || bytes.Equal(before, zoomed) {
 		t.Fatal("wheel did not enlarge the rendered image")
 	}
-	tt.Press(cx, cy)
-	tt.Move(cx+50, cy+40)
-	tt.Release(cx+50, cy+40)
+	tt.Press(ui.Point{X: cx, Y: cy}, 0)
+	tt.MoveTo(ui.Point{X: cx + 50, Y: cy + 40})
+	tt.Release(ui.Point{X: cx + 50, Y: cy + 40})
 	panned := framePNG(t, tt)
 	if !a.imagePreview.open || a.imagePreview.x <= 0 || a.imagePreview.y <= 0 || bytes.Equal(zoomed, panned) {
 		t.Fatalf("drag did not pan image: %+v", a.imagePreview)
 	}
 	// Clicking and wheel scrolling must never activate the margin's close.
-	tt.ClickAt(cx, cy)
-	tt.Scroll(cx, cy, 0, -30)
+	tt.ClickAt(ui.Point{X: cx, Y: cy})
+	tt.Scroll(ui.Point{X: cx, Y: cy}, 0, -30)
 	if !a.imagePreview.open {
 		t.Fatal("picture interaction closed preview")
 	}
@@ -95,7 +95,7 @@ func TestPreviewBlankClickDismisses(t *testing.T) {
 		t.Fatalf("fixture has no blank gutter: picture %v viewport %v", fw, r.W)
 	}
 	src := a.imagePreview.src
-	tt.ClickAt(r.X+4, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 4, Y: r.Y + r.H/2})
 	tt.Frame()
 	if a.imagePreview.open {
 		t.Fatal("clicking the blank canvas kept the preview open")
@@ -106,7 +106,7 @@ func TestPreviewBlankClickDismisses(t *testing.T) {
 	if r, ok = tt.Find("navigation picture"); !ok {
 		t.Fatal("preview did not reopen")
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if !a.imagePreview.open {
 		t.Fatal("clicking the picture itself closed the preview")
@@ -118,15 +118,15 @@ func TestPreviewZoomLimitsDragEdgesAndResize(t *testing.T) {
 	r, _ := tt.Find("navigation picture")
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	for i := 0; i < 20; i++ {
-		tt.Wheel(cx, cy, 0, -60)
+		tt.Wheel(ui.Point{X: cx, Y: cy}, 0, -60, false, 0)
 	}
 	if a.imagePreview.zoom != imagePreviewMaxZoom {
 		t.Fatalf("max zoom = %v", a.imagePreview.zoom)
 	}
 	// Capture must follow the mouse outside the viewport and release there.
-	tt.Press(cx, cy)
-	tt.Move(50000, 50000)
-	tt.Release(50000, 50000)
+	tt.Press(ui.Point{X: cx, Y: cy}, 0)
+	tt.MoveTo(ui.Point{X: 50000, Y: 50000})
+	tt.Release(ui.Point{X: 50000, Y: 50000})
 	p := &a.imagePreview
 	if !p.open || p.drag {
 		t.Fatal("release outside lost capture or dismissed preview")
@@ -135,7 +135,7 @@ func TestPreviewZoomLimitsDragEdgesAndResize(t *testing.T) {
 	if math.Abs(float64(p.x-(fw*p.zoom-r.W)/2)) > 1 || math.Abs(float64(p.y-(fh*p.zoom-r.H)/2)) > 1 {
 		t.Fatalf("drag escaped image edges: %+v viewport=%+v", p, r)
 	}
-	tt.SetSize(760, 500)
+	tt.Resize(float32(760), float32(500))
 	tt.Frame()
 	resized, _ := tt.Find("navigation picture")
 	fw, fh = p.fitted(resized.W, resized.H)
@@ -143,7 +143,7 @@ func TestPreviewZoomLimitsDragEdgesAndResize(t *testing.T) {
 		t.Fatal("resize left picture beyond bounds")
 	}
 	for i := 0; i < 20; i++ {
-		tt.Wheel(380, 250, 0, 60)
+		tt.Wheel(ui.Point{X: 380, Y: 250}, 0, 60, false, 0)
 	}
 	if p.zoom != 1 || p.x != 0 || p.y != 0 || !p.open {
 		t.Fatalf("minimum zoom did not restore fit: %+v", p)
@@ -155,7 +155,7 @@ func TestPreviewZoomKeepsPixelUnderPointer(t *testing.T) {
 	r, _ := tt.Find("navigation picture")
 	// This offset remains inside both pan bounds after a 2x pinch.
 	x, y := r.X+r.W/2+80, r.Y+r.H/2+40
-	tt.Pinch(x, y, 2)
+	tt.Pinch(ui.Point{X: x, Y: y}, 2)
 	if math.Abs(float64(a.imagePreview.x+80)) > 1 || math.Abs(float64(a.imagePreview.y+40)) > 1 {
 		t.Fatalf("zoom moved pointer's pixel: %+v", a.imagePreview)
 	}
@@ -170,10 +170,10 @@ func TestPreviewCloseRestoresActualFocusAndReopenFits(t *testing.T) {
 			if !ok {
 				t.Fatal("preview close button absent")
 			}
-			tt.Wheel(550, 360, 0, -60)
-			tt.Press(550, 360)
-			tt.Move(580, 380)
-			tt.Release(580, 380)
+			tt.Wheel(ui.Point{X: 550, Y: 360}, 0, -60, false, 0)
+			tt.Press(ui.Point{X: 550, Y: 360}, 0)
+			tt.MoveTo(ui.Point{X: 580, Y: 380})
+			tt.Release(ui.Point{X: 580, Y: 380})
 			closeAfter, ok := tt.Find("close image preview")
 			if !ok || closeAfter != closeBefore {
 				t.Fatalf("navigation moved close button: before=%+v after=%+v", closeBefore, closeAfter)
@@ -182,9 +182,9 @@ func TestPreviewCloseRestoresActualFocusAndReopenFits(t *testing.T) {
 			case "escape":
 				tt.Key(0, ui.KeyEscape)
 			case "button":
-				tt.ClickAt(closeBefore.X+closeBefore.W/2, closeBefore.Y+closeBefore.H/2)
+				tt.ClickAt(ui.Point{X: closeBefore.X + closeBefore.W/2, Y: closeBefore.Y + closeBefore.H/2})
 			case "margin":
-				tt.ClickAt(4, 4)
+				tt.ClickAt(ui.Point{X: 4, Y: 4})
 			}
 			tt.Frame()
 			if a.imagePreview.open || a.imagePreview.src != nil {

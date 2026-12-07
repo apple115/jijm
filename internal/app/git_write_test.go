@@ -221,7 +221,7 @@ func TestGitDiscardNeverOffersUntracked(t *testing.T) {
 	if a.git.discardConfirm || a.git.discardPath != "" {
 		t.Errorf("untracked discard confirmed: %v %q", a.git.discardConfirm, a.git.discardPath)
 	}
-	tt := ui.NewTester(a.View, 1600, 900)
+	tt := ui.NewTester(a.View, float32(1600), float32(900))
 	tt.Frame()
 	if _, ok := tt.Find("discard README.md"); ok {
 		t.Error("the untracked row rendered a discard glyph")

@@ -49,7 +49,7 @@ func TestComposerPermissionPaletteListsEveryModeWithDescription(t *testing.T) {
 	if !ok {
 		t.Fatalf("bypassPermissions row missing: %q", tt.Texts())
 	}
-	tt.Move(row.X+row.W/2, row.Y+row.H/2)
+	tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
 	if !tt.HasText(permissionModeDescription("bypassPermissions")) {

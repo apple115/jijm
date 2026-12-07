@@ -164,7 +164,7 @@ func TestRemoteGitHubPanelOfflineClearsAndReloadsOnce(t *testing.T) {
 		t.Fatalf("github.snapshot while offline = %+v, want none new", calls)
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
 	if !tt.HasText("主机离线") || !tt.HasText("host") {
 		t.Fatalf("offline state = %q, want the host named", tt.Texts())
@@ -206,7 +206,7 @@ func TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote(t *testing.T) {
 		return len(f.backend.snapshotRequests()) == 1
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
 	if !tt.HasText("正在读取 GitHub…") {
 		t.Fatalf("first read = %q, want the loader", tt.Texts())
@@ -274,7 +274,7 @@ func TestRemoteGitHubPanelGHMissingNamesHost(t *testing.T) {
 		t.Fatalf("error = %q host = %q, want the host named", errText, remoteHost)
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
 	if !tt.HasText("host 上未找到 gh") {
 		t.Fatalf("missing state = %q, want the host's own text", tt.Texts())
@@ -482,7 +482,7 @@ func TestRemoteGitHubPanelSurfacesDiscoveryFailure(t *testing.T) {
 		t.Fatalf("github.snapshot calls = %+v, want no project-root fallback", calls)
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
 	if !tt.HasText("读取主机仓库失败") {
 		t.Fatalf("discovery state = %q, want it labelled as a failure", tt.Texts())
@@ -514,7 +514,7 @@ func TestRemoteGitHubPanelNoRemoteNamesHost(t *testing.T) {
 		return !a.github.data.loadedAt.IsZero()
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
 	if !tt.HasText("没有 GitHub remote") || !tt.HasText("host") {
 		t.Fatalf("no_remote state = %q, want the host named", tt.Texts())
@@ -542,7 +542,7 @@ func TestRemoteGitHubPanelGenericErrorNamesHost(t *testing.T) {
 		return a.github.data.errKind == githubErrGeneric
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
 	if !tt.HasText("host") || !tt.HasText("主机上未找到 git") {
 		t.Fatalf("generic state = %q, want the host and its error", tt.Texts())
@@ -570,7 +570,7 @@ func TestRemoteGitHubPanelNotLoggedInNamesHost(t *testing.T) {
 		return a.github.data.errKind == githubErrNotLoggedIn
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
 	if !tt.HasText("host") || !tt.HasText("gh auth login") {
 		t.Fatalf("login state = %q, want the host named", tt.Texts())

@@ -3,6 +3,7 @@ package app
 import (
 	"jijm/internal/model"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -40,21 +41,20 @@ const gitChevronLead = gitLogRowInset + gitChevronWidth + gitLogRowGap
 
 // gitChevron is the disclosure mark of a row with an inline patch: right
 // while closed, down while open.
-func gitChevron(c *ui.Context, open bool, color ui.Color) {
+func gitChevron(open bool, color s.Color) {
 	ic := jui.IconChevronRight
 	if open {
 		ic = jui.IconChevronDown
 	}
-	ui.Icon(c, ic).FontSize(10).TextColor(color).Width(gitChevronWidth).Shrink(0)
+	ui.Icon(ic).Style(s.FontSize(10), s.TextColor(color), s.Width(gitChevronWidth), s.NoShrink(true))
 }
 
 // gitDayCaption is a group's one label: the day, in the section-caption
 // step, on the page's paper and never inside a card.
-func gitDayCaption(c *ui.Context, label string) {
+func gitDayCaption(label string) {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Row(c).FillWidth().Height(gitDayCapHeight).Padding(0, gitLogRowInset).
-		AlignItems(ui.End).Label("git day " + label).Children(func() {
-		ui.Text(c, label).FontSize(textSize(textInterface, -2)).FontWeight(600).
-			TextColor(jui.InkTertiaryColor(t)).SingleLine()
+	ui.Row().Style(s.Width(s.Fill), s.Height(gitDayCapHeight), s.Padding(0, gitLogRowInset), s.Align(s.End)).Label("git day " + label).Children(func() {
+		ui.Text(label).Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(600), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 	})
 }

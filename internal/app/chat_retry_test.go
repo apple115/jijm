@@ -183,7 +183,7 @@ func TestRemoteChatRowOffersRetryForFailures(t *testing.T) {
 	} {
 		t.Run(tc.hostID+"/"+tc.state, func(t *testing.T) {
 			a, _, _, _ := newRetryUIFixture(t, tc.hostID, tc.state)
-			tt := ui.NewTester(a.View, 1100, 720)
+			tt := ui.NewTester(a.View, float32(1100), float32(720))
 			_, found := tt.Find("retry message")
 			if found != tc.want {
 				t.Fatalf("retry shown = %v, want %v (texts %q)", found, tc.want, tt.Texts())
@@ -198,7 +198,7 @@ func TestRemoteChatHidesNormalStateWords(t *testing.T) {
 	for _, state := range []string{"queued", "waiting_blob", "running", "done"} {
 		t.Run(state, func(t *testing.T) {
 			a, _, _, itemID := newRetryUIFixture(t, remoteHostTestID, state)
-			tt := ui.NewTester(a.View, 1100, 720)
+			tt := ui.NewTester(a.View, float32(1100), float32(720))
 			if _, found := tt.Find("message state " + docRowPrefix + itemID); found {
 				t.Fatalf("%s row still draws a state line: %q", state, tt.Texts())
 			}
@@ -215,7 +215,7 @@ func TestRemoteChatHidesNormalStateWords(t *testing.T) {
 // itself is the button, and no separate 重试 is drawn.
 func TestRemoteChatFailedWordIsTheRetry(t *testing.T) {
 	a, _, _, _ := newRetryUIFixture(t, remoteHostTestID, "error")
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if _, ok := tt.Find("retry message"); !ok {
 		t.Fatalf("the failure word is not the retry control: %q", tt.Texts())
 	}
@@ -232,7 +232,7 @@ func TestRemoteChatFailedWordIsTheRetry(t *testing.T) {
 func TestUndeliveredWordIsTheResend(t *testing.T) {
 	a, _, _, _ := newRetryUIFixture(t, "", "queued")
 	a.chat[0].Undelivered = true
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if _, ok := tt.Find("resend message"); !ok {
 		t.Fatalf("the undelivered word is not the resend control: %q", tt.Texts())
 	}
@@ -249,7 +249,7 @@ func TestUndeliveredWordIsTheResend(t *testing.T) {
 // cannot deliver, instead of failing silently.
 func TestRemoteChatRetryOfflineHostSaysSo(t *testing.T) {
 	a, svc, c, itemID := newRetryUIFixture(t, remoteHostTestID, "error")
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if _, ok := tt.Find("retry message"); !ok {
 		t.Fatalf("no retry control: %q", tt.Texts())
 	}

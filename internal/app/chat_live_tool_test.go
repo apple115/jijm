@@ -63,7 +63,7 @@ func TestToolRowsStopRunningWhenTheChatIsIdle(t *testing.T) {
 	}
 	a.toolGroups["tool:1"] = true
 	a.orchWorking = true
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if n := countText(tt.Texts(), "运行中"); n != 1 {
 		t.Fatalf("running labels = %d, want only the newest call: %q", n, tt.Texts())

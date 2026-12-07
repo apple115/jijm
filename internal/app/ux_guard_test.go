@@ -13,7 +13,7 @@ import (
 func TestWorkerConfirmUsesSharedDangerActions(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, _, _ := workerTestApp(t, term)
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	if err := tt.Click("run card fix-auth"); err != nil {
 		t.Fatal(err)
 	}
@@ -24,14 +24,14 @@ func TestWorkerConfirmUsesSharedDangerActions(t *testing.T) {
 	if err := tt.Click("more worker actions"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("结束 worker…"); err != nil {
+	if err := tt.Click("结束 worker…"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !tt.HasText("结束") || !tt.HasText("取消") {
 		t.Fatalf("kill confirmation is not labeled: %q", tt.Texts())
 	}
-	info, ok := tt.Access("cancel worker action")
+	info, ok := tt.AccessNamed("cancel worker action")
 	if !ok || !info.Focused {
 		t.Fatalf("cancel is not focused first: %+v", info)
 	}
@@ -44,14 +44,18 @@ func TestWorkerConfirmUsesSharedDangerActions(t *testing.T) {
 	}
 
 	a.runs[0].State = "finished"
-	tt.Frame()
-	if err := tt.Click("more worker actions"); err != nil {
+	tt2 := ui.NewTester(a.View, float32(1200), float32(800))
+	tt2.Frame()
+	if err := tt2.Click("more worker actions"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("移除 worker…"); err != nil {
-		t.Fatal(err)
+	tt2.Frame()
+	if r, ok := tt2.Find("移除 worker…"); ok {
+		tt2.ClickAt(ui.Point{X: r.X + 10, Y: r.Y + r.H/2})
+	} else {
+		t.Fatalf("no remove worker item: %q", tt2.Texts())
 	}
-	tt.Frame()
+	tt2.Frame()
 	if !tt.HasText("移除") || !tt.HasText("取消") {
 		t.Fatalf("remove confirmation is not labeled: %q", tt.Texts())
 	}

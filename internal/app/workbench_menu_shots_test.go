@@ -28,7 +28,7 @@ func TestWorkbenchChatMenuShots(t *testing.T) {
 	a.workbenchPage = pageChat
 	a.sidebarWidth = workbenchRailWidth
 	a.selectChat(chats[1].meta.ID)
-	tt := ui.NewTester(a.View, 1512, 960)
+	tt := ui.NewTester(a.View, float32(1512), float32(960))
 	tt.SetScale(shotScale)
 	tt.Frame()
 

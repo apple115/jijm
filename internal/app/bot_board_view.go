@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -78,7 +79,7 @@ func botBoardGroupProminent(key string) bool {
 
 // botBoardStatusColor is the status column's ink, following the group rather
 // than re-deriving the state from the words.
-func botBoardStatusColor(t *ui.Theme, groupKey string) ui.Color {
+func botBoardStatusColor(t *ui.Theme, groupKey string) s.Color {
 	switch groupKey {
 	case BoardGroupAnomaly:
 		return t.Danger
@@ -135,100 +136,114 @@ func (a *App) botHeaderHostLabel(chat *chatState) (label, tip string) {
 	return label, tip
 }
 
+// botHeaderRowState is the bot header's words and status, as one value the
+// header selects from the app's state.
+type botHeaderRowState struct {
+	memory      bool
+	projectName string
+	name        string
+	subtitle    string
+	tip         string
+	status      string
+	statusColor s.Color
+}
+
 // botChatHeaderContent replaces the plain chat title on the bot page. The
 // bot names itself, the quiet chip says which machine and project it works
 // for, and the two pills open the pages that belong to it. On the Memory page
 // the same row becomes that page's header: back, its name, its project.
-func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
-	t := c.Theme()
+func (a *App) botChatHeaderContent(chat *chatState) {
+	c := ui.Current()
 	projectID := strings.TrimSpace(chat.meta.ProjectID)
-	project, _ := a.projectByID(projectID)
-	projectName := botHeaderProjectName(project, projectID)
-	if a.botMemoryVisible(chat) {
-		a.botMemoryHeaderContent(c, chat, projectName)
-		return
-	}
-	botID := botChatScopeID(chat)
-	bot, _ := botByKey(project, botID)
-	name := botEntryName(bot, chat)
-	a.botHeaderAvatar(c, projectID, botID)
-	// The name and the quiet line under it are one block: who this bot is
-	// and which machine and project it works for.
-	host, hostTip := a.botHeaderHostLabel(chat)
-	subtitle := host
-	if projectName != "" {
-		if subtitle != "" {
-			subtitle += " · "
+	state := sel(a, func() botHeaderRowState {
+		t := c.Theme()
+		project, _ := a.projectByID(projectID)
+		projectName := botHeaderProjectName(project, projectID)
+		if a.botMemoryVisible(chat) {
+			return botHeaderRowState{memory: true, projectName: projectName}
 		}
-		subtitle += projectName
-	}
-	status, statusColor := a.sidebarBotCardState(t, project, chat)
-	ui.Column(c).Gap(1).MinWidth(0).Shrink(1).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, name).Label("bot header name " + name).
-				FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
-				SingleLine().Tooltip(name)
-			ui.Text(c, botStatusEnglish(status)).FontSize(textSize(textInterface, -1.5)).TextColor(statusColor).SingleLine()
-		})
-		if subtitle != "" {
-			tip := hostTip
-			if projectName != "" {
-				if tip != "" {
-					tip += "\n"
-				}
-				tip += "项目：" + projectName
+		botID := botChatScopeID(chat)
+		bot, _ := botByKey(project, botID)
+		// The name and the quiet line under it are one block: who this bot is
+		// and which machine and project it works for.
+		host, hostTip := a.botHeaderHostLabel(chat)
+		subtitle := host
+		if projectName != "" {
+			if subtitle != "" {
+				subtitle += " · "
 			}
-			ui.Text(c, subtitle).Label("bot header subtitle " + subtitle).
-				FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).
-				SingleLine().Tooltip(tip)
+			subtitle += projectName
+		}
+		tip := hostTip
+		if projectName != "" {
+			if tip != "" {
+				tip += "\n"
+			}
+			tip += "项目：" + projectName
+		}
+		status, statusColor := a.sidebarBotCardState(t, project, chat)
+		return botHeaderRowState{
+			projectName: projectName, name: botEntryName(bot, chat),
+			subtitle: subtitle, tip: tip, status: status, statusColor: statusColor,
 		}
 	})
-	ui.Spacer(c)
-	mem := ui.ButtonBase(c).Height(24).Radius(200).Padding(0, 9).Gap(5).
-		Label("open memory").Tooltip("View project memory").Background(t.SurfaceHover).
-		Children(func() {
-			ui.Icon(c, iconMemory).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "Memory").FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
+	memory := sel(a, func() bool { return state.Peek().memory })
+	ui.Show(memory, func() {
+		a.botMemoryHeaderContent(chat, state.Peek().projectName)
+	}, func() {
+		botID := botChatScopeID(chat)
+		a.botHeaderAvatar(projectID, botID)
+		ui.Column().Style(s.Gap(1), s.MinWidth(0), s.Shrink(1)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return state.Get().name }).Label(func() string { return "bot header name " + state.Get().name }).
+					Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true)).Tooltip(func() string { return state.Get().name })
+				ui.Text(func() string { return botStatusEnglish(state.Get().status) }).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(func() s.Color { return state.Get().statusColor }), s.SingleLine(true))
+			})
+			ui.Show(func() bool { return state.Get().subtitle != "" }, func() {
+				ui.Text(func() string { return state.Get().subtitle }).Label(func() string { return "bot header subtitle " + state.Get().subtitle }).
+					Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(func() string { return state.Get().tip })
+			})
 		})
-	if mem.Hovered() {
-		mem.Background(t.SurfacePressed)
-	}
-	if mem.Clicked() {
-		a.openBotMemory(projectID, botID)
-	}
-	iconButton(c, iconRefresh, "restart orchestrator", "Restart orchestrator", false, a.forceRestartOrchestrator)
-	iconButton(c, iconGear, "settings", "Settings", false, a.openSettings)
-	iconButton(c, iconPlus, "new bot", "New Bot", false, func() { a.createBotInProject(projectID) })
+		ui.Spacer()
+		mem := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, 9), s.Gap(5), s.Background(s.Palette.
+			SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).Label("open memory").Tooltip("View project memory").
+			Children(func() {
+				ui.Icon(iconMemory).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Text("Memory").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			})
+		mem.OnClick(func() {
+			a.openBotMemory(projectID, botID)
+		})
+		iconButton(iconRefresh, "restart orchestrator", "Restart orchestrator", false, a.forceRestartOrchestrator)
+		iconButton(iconGear, "settings", "Settings", false, a.openSettings)
+		iconButton(iconPlus, "new bot", "New Bot", false, func() { a.createBotInProject(projectID) })
+	})
 }
 
 // botMemoryHeaderContent is the Memory page's header row: the way back to the
 // conversation, the page's name, its project and the same host chip.
-func (a *App) botMemoryHeaderContent(c *ui.Context, chat *chatState, projectName string) {
-	t := c.Theme()
-	back := ui.ButtonBase(c).Padding(3, 8).Radius(6).Gap(5).AlignItems(ui.Center).
+func (a *App) botMemoryHeaderContent(chat *chatState, projectName string) {
+	back := ui.ButtonBase().Style(s.Padding(3, 8), s.Radius(6), s.Gap(5), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("memory back").Tooltip("Back to conversation").Children(func() {
-		ui.Icon(c, iconArrowLeft).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, "Back").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+		ui.Icon(iconArrowLeft).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Text("Back").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 	})
-	if back.Hovered() {
-		back.Background(t.SurfaceHover)
-	}
-	if back.Clicked() {
+	back.OnClick(func() {
 		a.closeBotMemory()
-	}
-	ui.Icon(c, iconMemory).FontSize(13).TextColor(t.TextMuted).Label("memory header icon")
-	ui.Text(c, "Memory").FontSize(textSize(textInterface, 0)).
-		FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
-	a.botMemoryTabControl(c)
-	ui.Spacer(c)
-	jui.IconButton(c, jui.IconRefresh, "refresh memory", "重新读取记忆", false, func() {
+	})
+	ui.Icon(iconMemory).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted)).Label("memory header icon")
+	ui.Text("Memory").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.
+		Text), s.SingleLine(true), s.NoShrink(true))
+	a.botMemoryTabControl()
+	ui.Spacer()
+	jui.IconButton(jui.IconRefresh, "refresh memory", "重新读取记忆", false, func() {
 		a.loadBotMemory(a.botSurface.memoryProjectID, a.botSurface.memoryBotID)
 	})
 }
 
 // botBoardDotColor is the row's leading 6 DIP state mark, following the
 // group rather than re-deriving the state from the words.
-func botBoardDotColor(t *ui.Theme, groupKey string) ui.Color {
+func botBoardDotColor(t *ui.Theme, groupKey string) s.Color {
 	switch groupKey {
 	case BoardGroupRunning:
 		return t.Success
@@ -361,7 +376,7 @@ func (a *App) sidebarBotEntriesForProject(projectID string) []sidebarBotEntry {
 // sidebarBotCardState is the bot row's one status word and dot: jade while the
 // bot is idle, crimson while it works, amber when it waits on a person, and
 // faint when the project's host cannot be reached at all.
-func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState) (string, ui.Color) {
+func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState) (string, s.Color) {
 	if a.sidebarBotHostOffline(project) {
 		return "离线", jui.InkTertiaryColor(t)
 	}

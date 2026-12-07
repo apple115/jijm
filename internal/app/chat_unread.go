@@ -52,8 +52,6 @@ func isExplicitChatReadInput(ev ui.InputEvent) bool {
 	switch ev.Kind {
 	case ui.InputPointerDown, ui.InputText, ui.InputCompose, ui.InputCommand:
 		return true
-	case ui.InputScroll:
-		return !ev.Momentum
 	case ui.InputKeyDown:
 		return ev.Key != ui.KeyUnknown && ev.Mods&(ui.Cmd|ui.Alt) == 0
 	default:

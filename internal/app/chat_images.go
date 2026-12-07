@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -227,6 +228,7 @@ func (a *App) installChatImageLoad(key string, gen uint64, entry chatImageEntry)
 		}
 		a.notify(filepath.Base(name)+"："+errImagePixels.Error(), true)
 	}
+	a.publishUI()
 }
 
 // releaseChatImageCaches empties both decoded picture caches when the shown
@@ -349,36 +351,63 @@ func fitChatImage(src ui.ImageSource, maxW, maxH float32) (float32, float32) {
 	return w * scale, h * scale
 }
 
+// chatImageRevision is a comparable signature of the decoded pictures ready
+// to show: a chat row draws its pictures anew as one arrives.
+func (a *App) chatImageRevision() string {
+	var b strings.Builder
+	for key, e := range a.chatImageCache {
+		if e.src == nil {
+			continue
+		}
+		b.WriteString(key)
+		b.WriteByte(0)
+		b.WriteString(strconv.FormatInt(e.size, 10))
+		b.WriteByte(0)
+		b.WriteString(strconv.FormatInt(e.modTime.UnixNano(), 10))
+		b.WriteByte(0)
+		b.WriteString(strconv.Itoa(e.bytes))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // assistantImages draws the pictures a reply names below its Markdown,
 // reading them from the machine the reply ran on. A path that does not
 // resolve leaves nothing behind; a row whose workspace is unknown keeps a
 // glyph instead of guessing a machine.
-func (a *App) assistantImages(c *ui.Context, item ChatItem, origin chatFileOrigin, radius float32) {
-	t := c.Theme()
-	for index, dest := range a.partsForItem(item).imageDests() {
-		var src ui.ImageSource
-		var path string
-		switch {
-		case origin.Err != "":
-			ui.Icon(c, jui.IconImage).FontSize(20).TextColor(t.TextMuted).
-				Label("image " + dest).Tooltip(dest)
-			continue
-		case isRemoteFilesTarget(origin.Target):
-			src, path = a.loadHostChatImage(item, dest, index)
-		case origin.Target.On != "":
-			src, path = a.loadMachineChatImage(dest, origin)
-		default:
-			src, path = a.loadChatImageDest(dest, []string{origin.Target.Root})
-		}
-		if src == nil {
-			continue
-		}
-		w, h := fitChatImage(src, assistantImageMaxW, assistantImageMaxH)
-		a.previewableImage(c, src, "image preview "+path, func() {
-			ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(radius).
-				Label("image " + path).Tooltip(path)
-		})
+func (a *App) assistantImages(item ChatItem, origin chatFileOrigin, radius float32) {
+	dests := a.partsForItem(item).imageDests()
+	if len(dests) == 0 {
+		return
 	}
+	rev := selFunc(a, func() string { return a.chatImageRevision() }, nil)
+	ui.Dynamic(func() {
+		rev.Get()
+		for index, dest := range dests {
+			var src ui.ImageSource
+			var path string
+			switch {
+			case origin.Err != "":
+				ui.Icon(jui.IconImage).Style(s.FontSize(20), s.TextColor(s.Palette.TextMuted)).
+					Label("image " + dest).Tooltip(dest)
+				continue
+			case isRemoteFilesTarget(origin.Target):
+				src, path = a.loadHostChatImage(item, dest, index)
+			case origin.Target.On != "":
+				src, path = a.loadMachineChatImage(dest, origin)
+			default:
+				src, path = a.loadChatImageDest(dest, []string{origin.Target.Root})
+			}
+			if src == nil {
+				continue
+			}
+			w, h := fitChatImage(src, assistantImageMaxW, assistantImageMaxH)
+			a.previewableImage(src, "image preview "+path, func() {
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(radius)).
+					Label("image " + path).Tooltip(path)
+			})
+		}
+	})
 }
 
 func (a *App) loadMachineChatImage(dest string, origin chatFileOrigin) (ui.ImageSource, string) {
@@ -434,7 +463,7 @@ func (a *App) loadRemoteChatImage(key, path string, fetch func(context.Context) 
 
 // toolImage draws the picture a tool row names, below the row. It is
 // silent when the path does not exist or does not decode.
-func (a *App) toolImage(c *ui.Context, item ChatItem) {
+func (a *App) toolImage(item ChatItem) {
 	origin := a.messageFileOrigin(item)
 	if origin.Err != "" || origin.Target.On != "" {
 		return
@@ -443,13 +472,17 @@ func (a *App) toolImage(c *ui.Context, item ChatItem) {
 	if path == "" {
 		return
 	}
-	src := a.loadChatImage(path)
-	if src == nil {
-		return
-	}
-	w, h := fitChatImage(src, toolImageMaxW, toolImageMaxH)
-	a.previewableImage(c, src, "image preview "+path, func() {
-		ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(4).
-			Label("tool image " + path).Tooltip(path)
+	rev := selFunc(a, func() string { return a.chatImageRevision() }, nil)
+	ui.Dynamic(func() {
+		rev.Get()
+		src := a.loadChatImage(path)
+		if src == nil {
+			return
+		}
+		w, h := fitChatImage(src, toolImageMaxW, toolImageMaxH)
+		a.previewableImage(src, "image preview "+path, func() {
+			ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(4)).
+				Label("tool image " + path).Tooltip(path)
+		})
 	})
 }

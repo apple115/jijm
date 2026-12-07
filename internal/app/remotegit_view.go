@@ -1,6 +1,7 @@
 package app
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -9,12 +10,11 @@ import (
 // remoteReadOnlyBadge is the panels' one read-only mark: a lock and a short
 // reason, so a remote tab never looks editable. It is drawn from the target
 // host's CanWrite capability, not from a feature probe.
-func (a *App) remoteReadOnlyBadge(c *ui.Context, label, reason string) {
-	t := c.Theme()
-	ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Height(24).Padding(0, 7).
-		Radius(6).BorderWidth(0.5).BorderColor(t.Border).Label(label).Tooltip(reason).
+func (a *App) remoteReadOnlyBadge(label, reason string) {
+	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true), s.Height(24), s.Padding(0, 7), s.Radius(6), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+		Border)).Label(label).Tooltip(reason).
 		Children(func() {
-			ui.Icon(c, jui.IconLock).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "远端只读").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().Shrink(0)
+			ui.Icon(jui.IconLock).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text("远端只读").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 		})
 }

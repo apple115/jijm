@@ -354,7 +354,7 @@ func TestProjectRenameButtonWritesTheDocument(t *testing.T) {
 	a.projects = testProjects()
 	a.projectsLoaded = true
 	openProjectSettingsForTest(a)
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	if err := tt.Click("rename project docs"); err != nil {
 		t.Fatal(err)
@@ -396,7 +396,7 @@ func TestProjectDeleteButtonConfirmsBeforeDeleting(t *testing.T) {
 	a.projectsLoaded = true
 	openProjectSettingsForTest(a)
 	a.runs = []Run{{ID: "r1", State: "live", Host: "box", Cwd: "/srv/app/sub"}}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	if err := tt.Click("delete project jijm"); err != nil {
 		t.Fatal(err)
@@ -434,12 +434,13 @@ func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
 	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
 	a := f.app
 	a.selectedProjectID = "p1"
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 
 	if err := tt.RightClick("bot row Bot 2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("重命名 Bot…"); err != nil {
+	tt.Frame()
+	if err := tt.Click("重命名 Bot…"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.renameDialog.open || a.renameDialog.kind != renameBotKind {
@@ -492,22 +493,25 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 	a.selectedProjectID = "p1"
 	a.activeChatID = "bbbb0002"
 	a.loadActiveMirror(a.chatByID("bbbb0002"))
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 
 	// The primary row's delete is disabled with its reason.
 	if err := tt.RightClick("bot row PM"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("删除 Bot"); err == nil || !strings.Contains(err.Error(), "disabled") {
-		t.Fatalf("deleting the primary bot was not disabled: %v", err)
+	tt.Frame()
+	if info, ok := tt.AccessNamed("删除 Bot"); !ok || !info.Disabled {
+		t.Fatalf("deleting the primary bot was not disabled: %+v %v", info, ok)
 	}
-	tt.CloseMenu()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 
 	// The second bot's row deletes it after asking.
 	if err := tt.RightClick("bot row Bot 2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("删除 Bot"); err != nil {
+	tt.Frame()
+	if err := tt.Click("删除 Bot"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.confirmDialog.open || a.confirmDialog.kind != deleteBotKind {

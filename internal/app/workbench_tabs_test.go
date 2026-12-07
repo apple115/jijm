@@ -26,7 +26,7 @@ func workbenchTabsFixture(t *testing.T, size ...[2]int) (*App, *ui.Tester) {
 	if len(size) > 0 {
 		w, h = size[0][0], size[0][1]
 	}
-	tt := ui.NewTester(a.View, w, h)
+	tt := ui.NewTester(a.View, float32(w), float32(h))
 	return a, tt
 }
 
@@ -77,7 +77,7 @@ func TestWorkbenchPlusOpensAFreshWindow(t *testing.T) {
 		t.Fatalf("new window did not start a fresh chat: %+v", a.workbenchTabs[1])
 	}
 	newID := a.workbenchTabs[1].chatID
-	tt.Move(10, 10)
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
 	tt.Frame()
 	label := sidebarChatTitle(first.meta.Title)
 	if err := tt.Click("workbench tab " + label); err != nil {
@@ -169,9 +169,9 @@ func TestWorkbenchPeekDrawerAndSettingsNav(t *testing.T) {
 	if !ok {
 		t.Fatalf("toggle missing: %q", tt.Texts())
 	}
-	tt.Move(800, 500)
+	tt.MoveTo(ui.Point{X: 800, Y: 500})
 	tt.Frame()
-	tt.Move(toggle.X+toggle.W/2, toggle.Y+toggle.H/2)
+	tt.MoveTo(ui.Point{X: toggle.X + toggle.W/2, Y: toggle.Y + toggle.H/2})
 	tt.Frame()
 	tt.Advance(130 * time.Millisecond)
 	tt.Advance(200 * time.Millisecond)

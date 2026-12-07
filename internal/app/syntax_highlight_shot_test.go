@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -28,7 +29,8 @@ func main() {
 	greet("jijm")
 }
 `
-	fileShot := ui.NewTester(func(c *ui.Context) {
+	fileShot := ui.NewTester(func() {
+		c := ui.Current()
 		st := &editor.State{
 			Buffer:         editor.NewBuffer(src),
 			ReadOnly:       true,
@@ -36,12 +38,12 @@ func main() {
 			NoFolding:      true,
 			NoIndentGuides: true,
 			NoActiveLine:   true,
-			Font:           ui.Font{Family: "monospace", Size: textSize(textCode, 0)},
+			Font:           editor.Font{Family: "monospace", Size: textSize(textCode, 0)},
 			Theme:          filesEditorTheme(c.Theme()),
 		}
 		st.Buffer.SetLanguage(limnEditorLanguage("main.go"))
-		editor.View(c, st).FillWidth().Grow(1)
-	}, 1200, 800)
+		editor.View(st).Style(s.Width(s.Fill), s.Grow(1))
+	}, float32(1200), float32(800))
 	fileShot.Frame()
 	writeShot(t, "/tmp/jijm-syntax-file.png", fileShot)
 	fileShot.SetDark(true)
@@ -69,15 +71,16 @@ func main() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diffShot := ui.NewTester(func(c *ui.Context) {
+	diffShot := ui.NewTester(func() {
+		c := ui.Current()
 		st := newGitDiffState()
 		st.Theme = gitDiffTheme(c.Theme())
 		st.SetPatch(parsed[0])
 		language := limnEditorLanguage("main.go")
 		st.Old.SetLanguage(language)
 		st.New.SetLanguage(language)
-		editor.DiffView(c, st).FillWidth().Grow(1)
-	}, 1200, 800)
+		editor.DiffView(st).Style(s.Width(s.Fill), s.Grow(1))
+	}, float32(1200), float32(800))
 	diffShot.Frame()
 	writeShot(t, "/tmp/jijm-syntax-diff.png", diffShot)
 	diffShot.SetDark(true)

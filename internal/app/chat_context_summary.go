@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -71,28 +72,31 @@ func hasSummaryHeadings(text string, streaming, strictFirst bool) bool {
 	return false
 }
 
-func (a *App) contextSummaryRow(c *ui.Context, item ChatItem) {
-	t := c.Theme()
+func (a *App) contextSummaryRow(item ChatItem) {
 	open := a.toolGroups[item.ID]
-	parts := ui.CollapsibleBase(c.Key("context-summary:"+item.ID), &open)
+	openSig := a.bindBool(&open)
+	parts := ui.CollapsibleBase(openSig)
+	parts.Trigger.Key("context-summary:" + item.ID)
 	const label = "上下文摘要"
-	parts.Trigger.FillWidth().Gap(6).Padding(2, 0).AlignItems(ui.Center).
+	parts.Trigger.Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 0), s.Align(s.Center)).
 		Label(label).Children(func() {
-		ui.Icon(c, jui.IconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
-			Rotate(chatDisclosureAngle(open))
-		ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
+		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
+			s.Rotate(func() float32 { return chatDisclosureAngle(openSig.Get()) }))
+		ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 	})
-	if parts.Trigger.Changed() {
+	parts.Trigger.OnChange(func() {
+		open := openSig.Peek()
 		a.toolFoldChanged(item.ID, toolFoldSummary, open)
 		if !open {
 			a.holdChatList = true
 		}
-	}
-	parts.Panel(func() {
-		ui.Column(c).FillWidth().Gap(6).Padding(4, 0, 2, 0).Children(func() {
-			ui.Text(c, item.Text).FillWidth().Selectable().
-				Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.TextMuted)
-			a.toolFoldFooter(c, item.ID, toolFoldSummary)
-		})
+		a.publishUI()
+	})
+	parts.Panel(func(panel ui.Element) {
+		panel.Style(s.Width(s.Fill), s.Gap(6), s.Padding(4, 0, 2, 0))
+		ui.Text(item.Text).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+			TextMuted)).Selectable()
+
+		a.toolFoldFooter(item.ID, toolFoldSummary)
 	})
 }

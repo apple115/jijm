@@ -85,7 +85,7 @@ func (s *fontSizeScreen) Size() (cols, rows int) { return 80, 24 }
 func (s *fontSizeScreen) Text() string           { return "" }
 func (s *fontSizeScreen) Done() <-chan struct{}  { return nil }
 func (s *fontSizeScreen) Close() error           { return nil }
-func (s *fontSizeScreen) View(c *ui.Context) ui.Element {
+func (s *fontSizeScreen) View() ui.Element {
 	return ui.Element{}
 }
 func (s *fontSizeScreen) SetFont(font terminal.Font) { s.fonts = append(s.fonts, font) }
@@ -102,10 +102,14 @@ func TestTextSizeThemeAndTerminalFollowPreferences(t *testing.T) {
 	a.terminal.screen = screens[1]
 	a.terminalWorkspace.second.screen = screens[2]
 	var theme ui.Theme
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.applyTheme(c)
-		theme = *c.Theme()
-	}, 300, 160)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		ui.OnFrame(func(ui.Frame) bool {
+			a.applyTheme()
+			return true
+		})
+		ui.Effect(func() { theme = *c.Theme() })
+	}, float32(300), float32(160))
 	tt.Frame()
 	if theme.Font != a.fontFamily(fontInterface) || theme.FontSize != 14.5 {
 		t.Fatalf("theme font=%q size=%v", theme.Font, theme.FontSize)
@@ -127,7 +131,7 @@ func TestTextSizeThemeAndTerminalFollowPreferences(t *testing.T) {
 func TestSettingsTextSizeControlsApplyAndPersist(t *testing.T) {
 	settingsFile(t)
 	a := managementFixture("settings", "light")
-	tt := ui.NewTester(a.View, 900, 800)
+	tt := ui.NewTester(a.View, float32(900), float32(800))
 	tt.Frame()
 	settingsGoTo(t, tt, "appearance")
 	for _, label := range []string{"interface text size", "body text size", "code text size", "terminal text size", "body text size sample"} {
@@ -138,6 +142,10 @@ func TestSettingsTextSizeControlsApplyAndPersist(t *testing.T) {
 	managementClick(t, tt, "body text size Large")
 	if a.cfg.Sizes.Body != textSizePresetOffset(textSizeLarge) {
 		t.Fatalf("body size=%v", a.cfg.Sizes.Body)
+	}
+	if r, ok := tt.Find("settings content"); ok {
+		tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 120)
+		tt.Frame()
 	}
 	managementClick(t, tt, "code text size Extra large")
 	waitSettings()
@@ -157,7 +165,7 @@ func TestSettingsTextSizeTitlesStayOnOneLineAtLargeInterfaceSize(t *testing.T) {
 	t.Cleanup(func() { setTextSizePreferences(textSizePreferences{}) })
 	a := managementFixture("settings", "light")
 	a.cfg.Sizes.Interface = textSizePresetOffset(textSizeExtraLarge)
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "appearance")
 	size := textSizeWith(a.cfg.Sizes, textInterface, 0)

@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -22,8 +23,9 @@ const (
 	workbenchCanvas = "#E9E8E6" // Radix Sand 4
 )
 
-func workbenchHeadless(c *ui.Context) bool {
-	return c.TitleBar() == (ui.TitleBar{})
+func workbenchHeadless() bool {
+	c := ui.Current()
+	return c.TitleBar().Peek() == (ui.TitleBar{})
 }
 
 func workbenchPageAppearance(base *ui.Theme) *ui.Theme {
@@ -36,8 +38,8 @@ func workbenchPageAppearance(base *ui.Theme) *ui.Theme {
 func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
 	if !base.Dark {
-		t.Background = ui.Hex(workbenchCanvas)
-		t.Surface = ui.Hex(workbenchCanvas)
+		t.Background = s.Hex(workbenchCanvas)
+		t.Surface = s.Hex(workbenchCanvas)
 	}
 	t.Accent, t.AccentText = base.SurfacePressed, base.Text
 	return &t
@@ -49,9 +51,11 @@ func pickerAppearance(base *ui.Theme) *ui.Theme {
 	return &t
 }
 
-func workbenchPopover(c *ui.Context, anchor ui.Element, open *bool, build func()) {
-	ui.Themed(c, pickerAppearance(c.Theme())).Children(func() {
-		ui.Popover(c, anchor, open, build)
+func workbenchPopover(anchor ui.Element, open *ui.Signal[bool], build func(panel ui.Element)) {
+	c := ui.Current()
+	ui.Popover(anchor, open, func(panel ui.Element) {
+		panel.Style(s.Width(228), s.Padding(6), s.Radius(10), s.Background(jui.RaisedSurface(c.Theme())), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		build(panel)
 	})
 }
 
@@ -200,12 +204,12 @@ func (a *App) ensureWorkbenchBot() {
 
 // registerWorkbenchShortcuts maps the tab strip: Cmd+1–9 activate by
 // position and Cmd+W closes the active tab. Cmd+Shift+I folds the rail.
-func (a *App) registerWorkbenchShortcuts(c *ui.Context) {
+func (a *App) registerWorkbenchShortcuts() {
 	for i := 1; i <= 9; i++ {
 		n := i
 		key := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}[i-1]
-		c.OnWindowShortcut(ui.Cmd, key, func() { a.activateWorkbenchTabNumber(n) })
+		ui.Shortcut(ui.Cmd, key, func() { a.activateWorkbenchTabNumber(n) })
 	}
-	c.OnWindowShortcut(ui.Cmd, ui.KeyW, a.closeActiveWorkbenchTab)
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleSidebar)
+	ui.Shortcut(ui.Cmd, ui.KeyW, a.closeActiveWorkbenchTab)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleSidebar)
 }

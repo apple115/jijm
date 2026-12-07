@@ -35,7 +35,7 @@ func openFilesMarkdown(t *testing.T, name, text, revision string, line int) (*Ap
 	case <-time.After(3 * time.Second):
 		t.Fatal("Markdown file read did not complete")
 	}
-	tt := ui.NewTester(a.View, 1280, 800)
+	tt := ui.NewTester(a.View, float32(1280), float32(800))
 	tt.Frame()
 	return a, tt
 }
@@ -49,7 +49,7 @@ func clickFilesMarkdownLink(t *testing.T, tt *ui.Tester, label string) {
 	if !ok {
 		t.Fatalf("link %q missing: %q", label, tt.Texts())
 	}
-	tt.ClickAt(r.X+10, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 10, Y: r.Y + r.H/2})
 }
 
 // filesMarkdownDocumentApp is a Files panel showing one Markdown document

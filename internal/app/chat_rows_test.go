@@ -147,7 +147,7 @@ func TestToolGroupExpandsAndCollapses(t *testing.T) {
 		toolItem("tool:1", "git status", true, true),
 		toolItem("tool:2", "go test ./...", true, true),
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	if tt.HasText("git status") {
 		t.Fatalf("a collapsed group should hide its first command: %q", tt.Texts())
@@ -186,7 +186,7 @@ func TestToolFoldFootersCollapseEachKind(t *testing.T) {
 			toolItem("tool:1", "git status", true, true),
 			toolItem("tool:2", "go test ./...", true, true),
 		}
-		tt := ui.NewTester(a.View, 1100, 720)
+		tt := ui.NewTester(a.View, float32(1100), float32(720))
 		tt.Frame()
 		const header = "tool group go test ./... · 2 步"
 		const footer = "collapse tool group tool:1"
@@ -228,7 +228,7 @@ func TestToolFoldFootersCollapseEachKind(t *testing.T) {
 		item := toolItem("tool:1", "cat README.md", true, true)
 		item.ToolSummary = "secret output"
 		a.chat = []ChatItem{item}
-		tt := ui.NewTester(a.View, 1100, 720)
+		tt := ui.NewTester(a.View, float32(1100), float32(720))
 		tt.Frame()
 		const header = "tool row cat README.md"
 		const footer = "collapse tool row tool:1"
@@ -256,7 +256,7 @@ func TestToolFoldFootersCollapseEachKind(t *testing.T) {
 			{ID: "tool:2", Kind: ChatTool, ToolName: "Bash", ToolDetail: "true-cmd",
 				ToolDone: true, ToolOK: true},
 		}
-		tt := ui.NewTester(a.View, 1100, 720)
+		tt := ui.NewTester(a.View, float32(1100), float32(720))
 		tt.Frame()
 		const header = "tool group failure tool:1"
 		const footer = "collapse tool failure tool:1"
@@ -298,7 +298,7 @@ func TestToolGroupOpenStateSurvivesChatSwitchAndReplay(t *testing.T) {
 	a.activeChatID = first.meta.ID
 	a.loadActiveMirror(first)
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestToolGroupRenderSmoke(t *testing.T) {
 		toolItem("tool:3", "go vet ./...", true, true),
 		toolItem("tool:4", "go test ./...", false, false),
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("run the checks") || !tt.HasText("done") {

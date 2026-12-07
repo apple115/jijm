@@ -1,6 +1,6 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import s "github.com/egoist/mygo/style"
 
 type chatRefScroll struct {
 	Chat  string
@@ -55,7 +55,9 @@ func (a *App) scrollChatToItem(itemID string) bool {
 	rows, _ := a.activeChatRowsAndKeys()
 	for i, row := range rows {
 		if chatRefRowMatches(row, itemID) {
-			a.chatList.ScrollTo(i, ui.Center)
+			if a.chatList != nil {
+				a.chatList.ScrollTo(i, s.Center)
+			}
 			return true
 		}
 	}

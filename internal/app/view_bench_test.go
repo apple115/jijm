@@ -58,8 +58,8 @@ func benchViewApp(projects, chatsPerProject, itemsPerChat int) (*App, *ui.Tester
 	}
 	a.activeChatID = a.chats[0].meta.ID
 	a.chat = a.chats[0].items
-	a.chatList.FollowEnd = true
-	tt := ui.NewTester(a.View, 1440, 900)
+	a.chatFollowEnd = true
+	tt := ui.NewTester(a.View, float32(1440), float32(900))
 	tt.Frame()
 	return a, tt
 }
@@ -216,7 +216,7 @@ func benchGitPanel(changes, commits int, history bool) (*App, *ui.Tester) {
 		Status: git.Status{Branch: "main", Entries: entries},
 		Log:    git.Log{Commits: gitCommits},
 	}
-	tt := ui.NewTester(a.View, 1600, 900)
+	tt := ui.NewTester(a.View, float32(1600), float32(900))
 	tt.Frame()
 	return a, tt
 }

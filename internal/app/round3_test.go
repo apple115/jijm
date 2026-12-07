@@ -21,7 +21,7 @@ func round3Rect(t *testing.T, tt *ui.Tester, label string) ui.Rect {
 func TestRound3EscapeFromMenusAndManagersKeepsDraft(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", t.TempDir()+"/settings.json")
 	a := New("")
-	tt := ui.NewTester(a.View, 1400, 800)
+	tt := ui.NewTester(a.View, float32(1400), float32(800))
 	chat := a.active()
 	fake := &fakeOrch{turns: make(chan string, 1)}
 	chat.orch = fake

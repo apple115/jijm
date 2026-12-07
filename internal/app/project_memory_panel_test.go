@@ -84,7 +84,7 @@ func projectMemoryFixture(t *testing.T, fake *fakeProjectMemoryRPC) (*App, *ui.T
 	a.projectMemory.rpc = fake
 	posted := make(chan func(), 16)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	return a, tt, posted
 }

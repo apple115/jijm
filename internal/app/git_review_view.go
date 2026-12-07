@@ -14,8 +14,8 @@ type gitReviewFileViewState struct {
 type gitReviewViewState struct {
 	source     *editor.State
 	sources    map[string]*editor.State
-	scroll     [4]ui.ScrollState
-	fileScroll ui.ScrollState
+	scroll     [4]*ui.ScrollState
+	fileScroll *ui.ScrollState
 }
 
 // gitReviewRefreshConfirm is shown when replacing a snapshot would cancel

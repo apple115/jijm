@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
@@ -31,7 +32,7 @@ func uxProject2Dialog(t *testing.T) *App {
 
 func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	a := uxProject2Dialog(t)
-	tt := ui.NewTester(a.View, 1000, 760)
+	tt := ui.NewTester(a.View, float32(1000), float32(760))
 	tt.Frame()
 
 	if !tt.HasText("名称不能为空") {
@@ -40,7 +41,7 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	if !tt.HasText("路径不能为空") {
 		t.Fatalf("path error missing: %q", tt.Texts())
 	}
-	info, ok := tt.Access("create project")
+	info, ok := tt.AccessNamed("create project")
 	if !ok || !info.Disabled {
 		t.Fatalf("create action = %+v, ok=%v; want disabled", info, ok)
 	}
@@ -56,14 +57,14 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	if !tt.HasText("项目名称已存在") {
 		t.Fatalf("duplicate error missing: %q", tt.Texts())
 	}
-	if info, _ := tt.Access("create project"); !info.Disabled {
+	if info, _ := tt.AccessNamed("create project"); !info.Disabled {
 		t.Fatal("a duplicate name left create enabled")
 	}
 
 	// A unique name and an absolute path make it usable again.
 	a.projectForm.Name = "fresh"
 	tt.Frame()
-	if info, _ := tt.Access("create project"); info.Disabled {
+	if info, _ := tt.AccessNamed("create project"); info.Disabled {
 		t.Fatalf("a valid form stayed disabled: %q", tt.Texts())
 	}
 
@@ -73,14 +74,14 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	if !tt.HasText("路径必须是绝对路径") {
 		t.Fatalf("relative path error missing: %q", tt.Texts())
 	}
-	if info, _ := tt.Access("create project"); !info.Disabled {
+	if info, _ := tt.AccessNamed("create project"); !info.Disabled {
 		t.Fatal("a relative path left create enabled")
 	}
 }
 
 func TestUxProject2CreateNameFollowsDirectory(t *testing.T) {
 	a := uxProject2Dialog(t)
-	tt := ui.NewTester(a.View, 1000, 760)
+	tt := ui.NewTester(a.View, float32(1000), float32(760))
 	tt.Frame()
 
 	a.projectForm.Path = "/srv/new-project"
@@ -88,7 +89,7 @@ func TestUxProject2CreateNameFollowsDirectory(t *testing.T) {
 	if a.projectForm.Name != "new-project" {
 		t.Fatalf("name = %q, want the directory's base name", a.projectForm.Name)
 	}
-	if _, ok := tt.Access("project name"); !ok {
+	if _, ok := tt.AccessNamed("project name"); !ok {
 		t.Fatal("name field disappeared after the prefill")
 	}
 }
@@ -100,14 +101,14 @@ func TestUxProject2RenameValidationIsInline(t *testing.T) {
 	openProjectSettingsForTest(a)
 	a.openProjectRename(a.projects[0])
 
-	tt := ui.NewTester(a.View, 1000, 760)
+	tt := ui.NewTester(a.View, float32(1000), float32(760))
 	tt.Frame()
 	a.projectPathEdit.renameName = "docs"
 	tt.Frame()
 	if !tt.HasText("项目名称已存在") {
 		t.Fatalf("duplicate rename error missing: %q", tt.Texts())
 	}
-	if info, ok := tt.Access("save project rename"); !ok || !info.Disabled {
+	if info, ok := tt.AccessNamed("save project rename"); !ok || !info.Disabled {
 		t.Fatalf("save rename = %+v, ok=%v; want disabled", info, ok)
 	}
 
@@ -151,7 +152,7 @@ func TestUxProject2PathPickerRecentsAndMachineStatus(t *testing.T) {
 		t.Fatalf("project directories were not seeded: %+v", a.pathPicker.recent)
 	}
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if !tt.HasText("recent paths") {
 		t.Fatalf("recent paths heading missing: %q", tt.Texts())
@@ -191,7 +192,7 @@ func TestUxProject2ProjectFormShowsMachineStatus(t *testing.T) {
 	a.projectForm = projectForm{Machine: "box", Name: "remote", Path: "/srv/remote"}
 	a.projectPathEdit.createNameTouched = true
 
-	tt := ui.NewTester(a.View, 1000, 760)
+	tt := ui.NewTester(a.View, float32(1000), float32(760))
 	tt.Frame()
 	if !tt.HasText(machineStatusWord("needs_login")) {
 		t.Fatalf("machine status missing from the project form: %q", tt.Texts())
@@ -205,12 +206,12 @@ func TestUxProject2PathPickerInvalidPathIsInline(t *testing.T) {
 	if !strings.Contains(a.pathPicker.err, "绝对路径") {
 		t.Fatalf("open error = %q", a.pathPicker.err)
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if !tt.HasText(`路径 "relative/path" 不是绝对路径`) {
 		t.Fatalf("inline path error missing: %q", tt.Texts())
 	}
-	if info, ok := tt.Access("choose path"); !ok || !info.Disabled {
+	if info, ok := tt.AccessNamed("choose path"); !ok || !info.Disabled {
 		t.Fatalf("confirm = %+v, ok=%v; want disabled", info, ok)
 	}
 }
@@ -248,12 +249,12 @@ func TestUxProject2SettingsFileRefusalStaysInPlace(t *testing.T) {
 		t.Fatalf("a refused file changed the configured path to %q", a.cfg.HCPath)
 	}
 
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	if !tt.HasText(a.pathPicker.fieldErr) {
 		t.Fatalf("inline file error missing: %q", tt.Texts())
 	}
-	if info, ok := tt.Access("choose path"); !ok || !info.Disabled {
+	if info, ok := tt.AccessNamed("choose path"); !ok || !info.Disabled {
 		t.Fatalf("confirm = %+v, ok=%v; want disabled", info, ok)
 	}
 }
@@ -269,7 +270,7 @@ func TestUxProject2SettingsBrowseUsesTheSharedPicker(t *testing.T) {
 	a.settingsOpen = true
 	a.cfg.HCPath = hcPath
 	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	settingsGoTo(t, tt, "paths")
 	managementScrollSettings(t, tt, 1000)
@@ -299,8 +300,8 @@ func TestUxProject2SettingsBrowseUsesTheSharedPicker(t *testing.T) {
 }
 
 // contrastRatio is WCAG's sRGB contrast for two opaque colors.
-func contrastRatio(a, b ui.Color) float64 {
-	lum := func(c ui.Color) float64 {
+func contrastRatio(a, b style.Color) float64 {
+	lum := func(c style.Color) float64 {
 		channel := func(v uint8) float64 {
 			s := float64(v) / 255
 			if s <= 0.03928 {

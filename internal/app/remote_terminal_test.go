@@ -51,7 +51,7 @@ func (f *remotePanelTestFixture) remoteTerminalTabTree() *ui.Tester {
 	f.t.Helper()
 	var tt *ui.Tester
 	f.ui.do(f.t, func() {
-		tt = ui.NewTester(func(c *ui.Context) { f.app.remoteTerminalPanelView(c) }, 900, 700)
+		tt = ui.NewTester(func() { f.app.remoteTerminalPanelView() }, float32(900), float32(700))
 	})
 	return tt
 }
@@ -162,7 +162,7 @@ func TestRemoteTerminalResizeReachesTheRunPty(t *testing.T) {
 		return len(f.backend.runVTResizes(runID)) > 0
 	})
 	before := f.backend.runVTResizes(runID)
-	f.ui.do(t, func() { tt.SetSize(560, 420) })
+	f.ui.do(t, func() { tt.Resize(float32(560), float32(420)) })
 	f.waitRemoteShellVT(tt, "the run's screen to take the smaller size", func() bool {
 		sizes := f.backend.runVTResizes(runID)
 		last := sizes[len(sizes)-1]

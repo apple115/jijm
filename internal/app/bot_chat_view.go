@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -113,122 +114,120 @@ func botDayLabel(at, now time.Time) string {
 	}
 }
 
-func (a *App) botBubbleMaxWidth(c *ui.Context) float32 {
-	return a.chatColumnWidth(c) * botBubbleMaxFraction
+func (a *App) botBubbleMaxWidth() float32 {
+	return a.chatColumnWidth() * botBubbleMaxFraction
 }
 
-func (a *App) botSystemMaxWidth(c *ui.Context) float32 {
-	return a.chatColumnWidth(c) * botSystemMaxFrac
+func (a *App) botSystemMaxWidth() float32 {
+	return a.chatColumnWidth() * botSystemMaxFrac
 }
 
 // botTranscriptRow is one row of the bot page's list. The day capsule hangs
 // above the first row; the row's top padding is the sender gap, so the list
 // itself keeps no gap of its own.
-func (a *App) botTranscriptRow(c *ui.Context, rows []chatRow, i int) {
+func (a *App) botTranscriptRow(rows []chatRow, i int) {
 	row := rows[i]
 	kind := a.botRowKindOf(row)
 	gap := float32(0)
 	if i > 0 {
 		gap = botRowGap(kind, a.botRowKindOf(rows[i-1]))
 	}
-	col := ui.Column(c).FillWidth().Padding(gap, 0, 0, 0)
+	col := ui.Column().Style(s.Width(s.Fill), s.Padding(gap, 0, 0, 0))
 	col.Children(func() {
 		if i == 0 {
 			if label := botDayLabel(botRowTime(row), time.Now()); label != "" {
-				a.botDayCapsule(c, label)
+				a.botDayCapsule(label)
 			}
 		}
 		switch kind {
 		case botRowIncoming:
-			a.botIncomingRow(c, row.item, i == 0 || a.botRowKindOf(rows[i-1]) != botRowIncoming)
+			a.botIncomingRow(row.item, i == 0 || a.botRowKindOf(rows[i-1]) != botRowIncoming)
 		case botRowOutgoing:
-			a.botOutgoingRow(c, row.item)
+			a.botOutgoingRow(row.item)
 		default:
-			a.botSystemRow(c, rows, i)
+			a.botSystemRow(rows, i)
 		}
 	})
 }
 
 // botDayCapsule is the transcript's centered day pill: the one thing above
 // the first message that is neither a bubble nor log output.
-func (a *App) botDayCapsule(c *ui.Context, label string) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Justify(ui.Center).Padding(0, 0, botBubbleSenderGap, 0).Children(func() {
-		ui.Row(c).Label("bot day capsule").Padding(3, 10).Radius(10).
-			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
-			ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
+func (a *App) botDayCapsule(label string) {
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(0, 0, botBubbleSenderGap, 0)).Children(func() {
+		ui.Row().Label("bot day capsule").Style(s.Padding(3, 10), s.Radius(10), s.Background(s.Palette.
+			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+			Border)).Children(func() {
+			ui.Text(label).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
 	})
 }
 
-func (a *App) botIncomingRow(c *ui.Context, item ChatItem, first bool) {
-	ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
-		a.botIncomingBubble(c, item)
+func (a *App) botIncomingRow(item ChatItem, first bool) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
+		a.botIncomingBubble(item)
 	})
 }
 
-func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
+func (a *App) botIncomingBubble(item ChatItem) {
+	c := ui.Current()
 	t := c.Theme()
 	origin := a.messageFileOrigin(item)
 	body := func() {
 		if strings.TrimSpace(item.Text) != "" {
-			a.chatMarkdownForChatItem(c, item, origin)
+			a.chatMarkdownForChatItem(item, origin)
 		}
-		a.assistantImages(c, item, origin, 0)
+		a.assistantImages(item, origin, 0)
 	}
-	bg := ui.Hex("#F9F9F8")
+	bg := s.Hex("#F9F9F8")
 	if t.Dark {
-		bg = t.Surface
+		bg = s.Palette.Surface
 	}
-	ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
-		ui.Column(c).MaxWidth(a.botBubbleMaxWidth(c)).Shrink(1).Children(func() {
-			ui.Column(c).Label("bot bubble incoming "+item.ID).
-				Padding(8, 11).Radius(10).Background(bg).
-				BorderWidth(0.5).BorderColor(t.Border.Mix(t.Background, 0.5)).
-				Gap(6).Children(body)
-			botBubbleTime(c, item, t.TextMuted)
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
+		ui.Column().Style(s.MaxWidth(func() float32 { return a.botBubbleMaxWidth() }), s.Shrink(1)).Children(func() {
+			ui.Column().Label("bot bubble incoming "+item.ID).
+				Style(s.Padding(8, 11), s.Radius(10), s.Background(bg), s.BorderWidth(0.5), s.BorderColor(t.Border.Mix(t.Background, 0.5)), s.Gap(6)).Children(body)
+			botBubbleTime(item, s.Palette.TextMuted)
 		})
 	})
 }
 
-func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
+func (a *App) botOutgoingRow(item ChatItem) {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Row(c).FillWidth().Justify(ui.End).Gap(8).AlignItems(ui.Start).Children(func() {
-		ui.Column(c).AlignItems(ui.End).MaxWidth(a.botBubbleMaxWidth(c)).Children(func() {
-			bubble := ui.Column(c).Label("bot bubble outgoing "+item.ID).
-				Padding(8, 11).Radius(10).Background(t.Accent).Gap(6)
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Align(s.Start)).Children(func() {
+		ui.Column().Style(s.Align(s.End), s.MaxWidth(func() float32 { return a.botBubbleMaxWidth() })).Children(func() {
+			bubble := ui.Column().Label("bot bubble outgoing "+item.ID).
+				Style(s.Padding(8, 11), s.Radius(10), s.Background(s.Palette.Accent), s.Gap(6))
 			bubble.Children(func() {
 				if item.Text != "" {
-					ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(textSize(textBody, 0)).
-						FontWeight(400).Selectable().TextColor(t.AccentText)
+					ui.Text(item.Text).Style(s.Font(a.fontFamily(fontBody)), s.FontSize(textSize(textBody, 0)), s.FontWeight(400), s.TextColor(s.Palette.
+						AccentText)).Selectable()
 				}
 				if len(item.Images) > 0 {
-					ui.ScrollHorizontal(c).Gap(6).Children(func() {
+					ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(6)).Children(func() {
 						for i := range item.Images {
-							a.userMessageImage(c, item, i).Tooltip(item.Images[i].Name)
+							a.userMessageImage(item, i).Tooltip(item.Images[i].Name)
 						}
 					})
 				}
 			})
 			if !item.Time.IsZero() {
-				ui.Text(c, item.Time.Local().Format("15:04")).Label("bot time " + item.ID).
-					FontSize(textSize(textInterface, -2)).TextColor(jui.InkTertiaryColor(t)).
-					SingleLine().Shrink(0).Tooltip(chatAgeTip(item.Time))
+				ui.Text(item.Time.Local().Format("15:04")).Label("bot time "+item.ID).
+					Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true)).Tooltip(chatAgeTip(item.Time))
 			}
-			a.userMessageStateRows(c, item, ui.End)
+			a.userMessageStateRows(item, s.End)
 		})
 	})
 }
 
 // botBubbleTime is the timestamp inside the bubble's bottom corner. A row
 // without a recorded time draws nothing, as the transcript always has.
-func botBubbleTime(c *ui.Context, item ChatItem, color ui.Color) {
+func botBubbleTime(item ChatItem, color s.Color) {
 	if item.Time.IsZero() {
 		return
 	}
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-		ui.Text(c, item.Time.Local().Format("15:04")).FontSize(textSize(textInterface, -2)).
-			TextColor(color).SingleLine().Shrink(0).Tooltip(chatAgeTip(item.Time)).
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+		ui.Text(item.Time.Local().Format("15:04")).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(color), s.SingleLine(true), s.NoShrink(true)).Tooltip(chatAgeTip(item.Time)).
 			Label("bot time " + item.ID)
 	})
 }
@@ -236,76 +235,76 @@ func botBubbleTime(c *ui.Context, item ChatItem, color ui.Color) {
 // botSystemRow centers one machine row. Tool calls and worker events are
 // quiet capsules; a permission card, a run card or a failure keeps its own
 // card and only shares the centered, narrower column.
-func (a *App) botSystemRow(c *ui.Context, rows []chatRow, i int) {
+func (a *App) botSystemRow(rows []chatRow, i int) {
 	row := rows[i]
 	if len(row.tools) > 0 {
-		a.botToolGroup(c, row)
+		a.botToolGroup(row)
 		return
 	}
 	item := row.item
 	switch item.Kind {
 	case ChatAssistant:
-		a.botSystemCapsule(c, "bot system row "+item.ID, func() { a.contextSummaryRow(c, item) })
+		a.botSystemCapsule("bot system row "+item.ID, func() { a.contextSummaryRow(item) })
 	case ChatTool:
-		a.botToolCall(c, item)
+		a.botToolCall(item)
 	case ChatRun:
 		if r, ok := a.runByID(item.RunID); ok {
-			a.botSystemCard(c, "bot system row "+item.ID, func() { a.runCardBody(c, r) })
+			a.botSystemCard("bot system row "+item.ID, func() { a.runCardBody(r) })
 		}
 	case ChatPermission:
-		a.botSystemCard(c, "bot system row "+item.ID, func() { a.permissionMessage(c, item) })
+		a.botSystemCard("bot system row "+item.ID, func() { a.permissionMessage(item) })
 	case ChatNotice:
-		a.botSystemCapsule(c, "bot system row "+item.ID, func() { a.noticeMessage(c, item) })
+		a.botSystemCapsule("bot system row "+item.ID, func() { a.noticeMessage(item) })
 	case ChatUser:
 		if isContextSummary(item.Text, false) {
-			a.botSystemCapsule(c, "bot system row "+item.ID, func() { a.contextSummaryRow(c, item) })
+			a.botSystemCapsule("bot system row "+item.ID, func() { a.contextSummaryRow(item) })
 			return
 		}
 		if ev, ok := chatParkedEventOf(item.Text); ok {
-			a.botSystemCapsule(c, "bot system row "+item.ID, func() {
-				a.parkedEventRowBody(c, item, ev, textSize(textInterface, -1))
+			a.botSystemCapsule("bot system row "+item.ID, func() {
+				a.parkedEventRowBody(item, ev, textSize(textInterface, -1))
 			})
 		}
 	}
 }
 
-func (a *App) botToolGroup(c *ui.Context, row chatRow) {
+func (a *App) botToolGroup(row chatRow) {
 	tools := row.tools
 	key := tools[0].ID
 	if _, failed, _ := chatToolGroupCounts(tools); failed > 0 {
-		a.botSystemCard(c, "bot system row "+key, func() {
-			a.toolFailureRow(c, key, tools, "tool group failure "+key)
+		a.botSystemCard("bot system row "+key, func() {
+			a.toolFailureRow(key, tools, "tool group failure "+key)
 		})
 		return
 	}
-	a.botSystemCapsule(c, "bot system row "+key, func() {
-		a.toolGroupBody(c, row, textSize(textInterface, -1))
+	a.botSystemCapsule("bot system row "+key, func() {
+		a.toolGroupBody(row, textSize(textInterface, -1))
 	})
 }
 
-func (a *App) botToolCall(c *ui.Context, item ChatItem) {
+func (a *App) botToolCall(item ChatItem) {
 	if item.ToolDone && !item.ToolOK {
-		a.botSystemCard(c, "bot system row "+item.ID, func() {
-			a.toolFailureRow(c, item.ID, []ChatItem{item}, "tool failure "+item.ID)
+		a.botSystemCard("bot system row "+item.ID, func() {
+			a.toolFailureRow(item.ID, []ChatItem{item}, "tool failure "+item.ID)
 		})
 		return
 	}
-	a.botSystemCapsule(c, "bot system row "+item.ID, func() {
-		a.toolFoldRow(c, item, textSize(textInterface, -1))
+	a.botSystemCapsule("bot system row "+item.ID, func() {
+		a.toolFoldRow(item, textSize(textInterface, -1))
 	})
 }
 
-func (a *App) botSystemCapsule(c *ui.Context, label string, fn func()) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-		ui.Column(c).Label(label).MaxWidth(a.botSystemMaxWidth(c)).Padding(3, 10).Radius(10).
-			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(fn)
+func (a *App) botSystemCapsule(label string, fn func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+		ui.Column().Label(label).Style(s.MaxWidth(func() float32 { return a.botSystemMaxWidth() }), s.Padding(3, 10), s.Radius(10), s.Background(s.Palette.
+			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+			Border)).Children(fn)
 	})
 }
 
-func (a *App) botSystemCard(c *ui.Context, label string, fn func()) {
-	ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-		ui.Column(c).Label(label).MaxWidth(a.botSystemMaxWidth(c)).Children(fn)
+func (a *App) botSystemCard(label string, fn func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+		ui.Column().Label(label).Style(s.MaxWidth(func() float32 { return a.botSystemMaxWidth() })).Children(fn)
 	})
 }
 
@@ -316,135 +315,169 @@ func (a *App) botSystemCard(c *ui.Context, label string, fn func()) {
 // attach control, the input and a circular send button, and one quiet
 // capability line under it. The action neither wraps nor swaps the
 // conversation for a second toolbar.
-func (a *App) botComposer(c *ui.Context) {
-	t := c.Theme()
-	chat := a.active()
-	box := ui.Column(c).Label("composer").Width(a.chatColumnWidth(c)).
-		Margin(a.chatColumnMargin(c, jui.ComposerBottomInset)...).Shrink(0)
+func (a *App) botComposer() {
+	width := sel(a, func() float32 { return a.chatColumnWidth() })
+	margin := sel(a, func() s.Edges {
+		m := a.chatColumnMargin(jui.ComposerBottomInset)
+		return s.Pad(m[0], m[1], m[2], m[3])
+	})
+	chatID := sel(a, func() string {
+		if chat := a.active(); chat != nil {
+			return chat.meta.ID
+		}
+		return ""
+	})
+	box := ui.Column().Label("composer").Style(s.Width(width), s.NoShrink(true), s.Margin(margin))
 	box.Children(func() {
-		a.draftImageView(c)
-		// The field and its round controls share one middle line: the input
-		// centres its own single line, so a control that sat on the bottom
-		// edge would hang below the text it belongs to.
-		container := ui.Row(c).Label("bot composer container").FillWidth().Padding(6).
-			Radius(botComposerRadius).Background(t.Surface).
-			BorderWidth(0.5).BorderColor(t.Border).Gap(botComposerGap).AlignItems(ui.Center)
-		container.Children(func() {
-			attach := ui.ButtonBase(c).Size(botComposerButton, botComposerButton).
-				Radius(botComposerButton / 2).Center().Label("bot composer attach").
-				Tooltip("添加图片")
-			attach.Children(func() {
-				ui.Icon(c, jui.IconPaperclip).FontSize(15).TextColor(t.TextMuted)
-			})
-			if attach.Hovered() {
-				attach.Background(t.SurfaceHover)
-			}
-			if attach.Clicked() {
-				a.pickImages()
-			}
-			a.composerInput(c, chat, box, 36)
-			if a.orchWorking || a.remoteChatWorking(chat) {
-				ready, tip := a.composerStopReady(chat)
-				workbenchStopButton(c, tip, !ready, a.stopOrchestrator)
-			}
-			a.botComposerSendButton(c, chat)
+		ui.DynamicOn(chatID.Get, func(string) {
+			a.botComposerBody(box)
 		})
 	})
+}
+
+// botComposerBody is the field and its controls, remade for the chat on
+// screen: switching conversations starts the input over with its own draft.
+func (a *App) botComposerBody(box ui.Element) {
+	a.draftImageView()
+	// The field and its round controls share one middle line: the input
+	// centres its own single line, so a control that sat on the bottom
+	// edge would hang below the text it belongs to.
+	container := ui.Row().Label("bot composer container").Style(s.Width(s.Fill), s.Padding(6), s.Radius(botComposerRadius), s.Background(s.Palette.
+		Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+		Border), s.Gap(botComposerGap), s.Align(s.Center))
+	container.Children(func() {
+		attach := ui.ButtonBase().Style(s.Width(botComposerButton), s.Height(botComposerButton), s.Radius(botComposerButton/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+			Label("bot composer attach").Tooltip("添加图片")
+		attach.Children(func() {
+			ui.Icon(jui.IconPaperclip).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+		})
+		attach.OnClick(func() {
+			a.pickImages()
+		})
+		a.composerInput(box, 36)
+		working := sel(a, func() bool {
+			chat := a.active()
+			return a.orchWorking || a.remoteChatWorking(chat)
+		})
+		ui.Show(working, func() {
+			chat := a.active()
+			ready, tip := a.composerStopReady(chat)
+			workbenchStopButton(tip, !ready, a.stopOrchestrator)
+		})
+		a.botComposerSendButton(a.active())
+	})
+}
+
+// composerSendView is the send control's readable state: whether it takes
+// the click and the tooltip that says why.
+type composerSendView struct {
+	enabled bool
+	tip     string
 }
 
 // botComposerSendButton is the one filled action. An empty draft leaves a
 // quiet circle where the arrow would otherwise be; readiness still decides
 // whether the turn can leave.
-func (a *App) botComposerSendButton(c *ui.Context, chat *chatState) {
-	t := c.Theme()
-	empty := strings.TrimSpace(a.draft) == "" && len(a.draftImages) == 0
-	ready, note := a.composerSendReady(chat)
-	enabled := ready && !empty
-	tip := "发送"
-	if note != "" {
-		tip = "发送（" + note + "）"
-	}
-	b := ui.ButtonBase(c).Size(botComposerButton, botComposerButton).
-		Radius(botComposerButton / 2).Center().Label("bot composer send").Tooltip(tip).
-		Disabled(!enabled)
-	b.Children(func() {
-		color := t.TextMuted
-		if enabled {
-			color = t.AccentText
+func (a *App) botComposerSendButton(chat *chatState) {
+	draft := a.bindString(&a.draft)
+	state := sel(a, func() composerSendView {
+		empty := strings.TrimSpace(draft.Get()) == "" && len(a.draftImages) == 0
+		ready, note := a.composerSendReady(a.active())
+		tip := "发送"
+		if note != "" {
+			tip = "发送（" + note + "）"
 		}
-		if !enabled {
-			color = t.Background
-		}
-		ui.Icon(c, jui.IconSend).FontSize(12).TextColor(color)
+		return composerSendView{enabled: ready && !empty, tip: tip}
 	})
-	if !enabled {
-		b.Background(t.Text)
-	} else {
-		b.Background(t.Accent)
-		if b.Hovered() {
-			b.Background(t.AccentHover)
+	enabled := func() bool { return state.Get().enabled }
+	b := ui.ButtonBase().Style(s.Width(botComposerButton), s.Height(botComposerButton), s.Radius(botComposerButton/2), s.Align(s.Center), s.Justify(s.Center), s.Background(func() s.Color {
+		if enabled() {
+			return s.Palette.Accent
 		}
-	}
-	if enabled && b.Clicked() {
-		a.send(a.draft)
-	}
+		return s.Palette.Text
+	}), s.Hover(s.Background(s.Palette.AccentHover))).
+		Label("bot composer send").Tooltip(func() string { return state.Get().tip }).
+		Disabled(func() bool { return !enabled() })
+	b.Children(func() {
+		ui.Icon(jui.IconSend).Style(s.FontSize(12), s.TextColor(func() s.Color {
+			if !enabled() {
+				return s.Palette.Background
+			}
+			return s.Palette.AccentText
+		}))
+	})
+	b.OnClick(func() {
+		if enabled() {
+			a.send(a.draft)
+		}
+	})
 }
 
 // botLaunchRow is the bot page's one row of launch actions above the
 // composer: the project's terminal presets, a plain terminal when it has
 // none, and the worker form. It sits on the conversation column's edge, so
 // it reads as part of the composer block.
-func (a *App) botLaunchRow(c *ui.Context, chat *chatState) {
-	if chat == nil {
-		return
-	}
-	projectID := strings.TrimSpace(chat.meta.ProjectID)
-	project, ok := a.projectByID(projectID)
-	if !ok {
-		return
-	}
-	t := c.Theme()
-	ui.Row(c).Label("bot launch row").Width(a.chatColumnWidth(c)).
-		Margin(a.chatColumnMargin(c, 6)...).Shrink(0).Gap(6).AlignItems(ui.Center).
+func (a *App) botLaunchRow(chat *chatState) {
+	width := sel(a, func() float32 { return a.chatColumnWidth() })
+	margin := sel(a, func() s.Edges {
+		m := a.chatColumnMargin(6)
+		return s.Pad(m[0], m[1], m[2], m[3])
+	})
+	chatID := sel(a, func() string {
+		if chat := a.active(); chat != nil {
+			return chat.meta.ID
+		}
+		return ""
+	})
+	ui.Row().Label("bot launch row").Style(s.Width(width), s.NoShrink(true), s.Gap(6), s.Align(s.Center), s.Margin(margin)).
 		Children(func() {
-			ui.Text(c, "Launch").FontSize(textSize(textInterface, -1)).
-				TextColor(inkTertiaryColor(t)).Shrink(0)
-			presets := a.terminalPresets()
-			if len(presets) > 4 {
-				presets = presets[:4]
-			}
-			for i := range presets {
-				preset := presets[i]
-				a.botLaunchChip(c, "bot launch preset "+preset.Name, preset.Name, jui.IconTerminal,
-					preset.ResolveCommand(project.HostID), func() {
-						a.newProjectTerminal(project, &preset)
-					})
-			}
-			if len(presets) == 0 {
-				a.botLaunchChip(c, "bot launch terminal", "New terminal", iconTerminal,
-					"Open a terminal in the project", func() {
-						a.newProjectTerminal(project, nil)
-					})
-			}
-			a.botLaunchChip(c, "bot launch worker", "New worker", iconPlus,
-				"Start a new worker", a.openNewWorker)
+			ui.DynamicOn(chatID.Get, func(string) {
+				c := ui.Current()
+				t := c.Theme()
+				ui.Text("Launch").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(inkTertiaryColor(t)), s.NoShrink(true))
+				chat := a.active()
+				if chat == nil {
+					return
+				}
+				projectID := strings.TrimSpace(chat.meta.ProjectID)
+				project, ok := a.projectByID(projectID)
+				if !ok {
+					return
+				}
+				presets := a.terminalPresets()
+				if len(presets) > 4 {
+					presets = presets[:4]
+				}
+				for i := range presets {
+					preset := presets[i]
+					a.botLaunchChip("bot launch preset "+preset.Name, preset.Name, jui.IconTerminal,
+						preset.ResolveCommand(project.HostID), func() {
+							a.newProjectTerminal(project, &preset)
+						})
+				}
+				if len(presets) == 0 {
+					a.botLaunchChip("bot launch terminal", "New terminal", iconTerminal,
+						"Open a terminal in the project", func() {
+							a.newProjectTerminal(project, nil)
+						})
+				}
+				a.botLaunchChip("bot launch worker", "New worker", iconPlus,
+					"Start a new worker", a.openNewWorker)
+			})
 		})
 }
 
 // botLaunchChip is one launch action: a quiet pill with an icon and a word.
-func (a *App) botLaunchChip(c *ui.Context, label, text string, glyph *ui.SVG, tip string, onClick func()) {
+func (a *App) botLaunchChip(label, text string, glyph *ui.SVG, tip string, onClick func()) {
+	c := ui.Current()
 	t := c.Theme()
-	b := ui.ButtonBase(c).Height(24).Radius(999).Padding(0, 9).Gap(5).
-		Label(label).Tooltip(tip).AlignItems(ui.Center).
-		BorderWidth(0.5).BorderColor(t.Border).Background(jui.RaisedSurface(t)).
+	b := ui.ButtonBase().Style(s.Height(24), s.Radius(999), s.Padding(0, 9), s.Gap(5), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+		Border), s.Background(jui.RaisedSurface(t)), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label).Tooltip(tip).
 		Children(func() {
-			ui.Icon(c, glyph).FontSize(11).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, text).FontSize(textSize(textInterface, -1.5)).TextColor(t.Text).SingleLine()
+			ui.Icon(glyph).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text(text).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Text), s.SingleLine(true))
 		})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
+	b.OnClick(func() {
 		onClick()
-	}
+	})
 }

@@ -38,14 +38,14 @@ type terminalScreen interface {
 	Text() string
 	Done() <-chan struct{}
 	Close() error
-	View(c *ui.Context) ui.Element
+	View() ui.Element
 }
 
 // termScreen adapts mygo's terminal to terminalScreen, adding the view
 // builder the panel draws.
 type termScreen struct{ *terminal.Terminal }
 
-func (s termScreen) View(c *ui.Context) ui.Element { return terminal.View(c, s.Terminal) }
+func (s termScreen) View() ui.Element { return terminal.View(s.Terminal) }
 
 // terminalOptions is the one emulator configuration this app builds: the
 // inspector's Terminal tab and the person's own terminal page share the

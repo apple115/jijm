@@ -234,18 +234,26 @@ func (a *App) followProjectPanel(wasOpen bool, tab inspectorTab) {
 const inspectorWideWidth float32 = 480
 
 // inspectorWidth is the width of the workbench page a panel draws in.
-func (a *App) inspectorWidth(c *ui.Context) float32 {
-	return a.chatPaneWidth(c)
+func (a *App) inspectorWidth() float32 {
+	return a.chatPaneWidth()
 }
 
 // inspectorWide is shared by every tab: a wide column gets a page's
 // two-column layout.
-func (a *App) inspectorWide(c *ui.Context) bool {
-	return a.inspectorWidth(c) >= inspectorWideWidth
+func (a *App) inspectorWide() bool {
+	return a.inspectorWidth() >= inspectorWideWidth
 }
 
-func (a *App) chatPaneWidth(c *ui.Context) float32 {
-	width, _ := c.Size()
+func (a *App) chatPaneWidth() float32 {
+	c := a.uiCtx
+	if c == nil {
+		c = ui.Current()
+	}
+	return a.chatPaneWidthAt(c)
+}
+
+func (a *App) chatPaneWidthAt(c *ui.Context) float32 {
+	width := c.Size().Get().Width
 	width -= 2 * workbenchPageInset
 	if !a.sidebarCollapsed {
 		width -= workbenchRailWidth
@@ -262,14 +270,14 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 // chatColumnWidth is the message column's width. The list insets the column
 // by chatMessagePadding on both sides, and the composer and its strips share
 // that same guide, so their edges line up with the rows above them.
-func (a *App) chatColumnWidth(c *ui.Context) float32 {
-	return max(0, a.chatPaneWidth(c)-2*chatMessagePadding)
+func (a *App) chatColumnWidth() float32 {
+	return max(0, a.chatPaneWidth()-2*chatMessagePadding)
 }
 
 // chatColumnMargin keeps the composer block on the message column's guide.
-func (a *App) chatColumnMargin(c *ui.Context, bottom float32) []float32 {
-	pane := a.chatPaneWidth(c)
-	width := a.chatColumnWidth(c)
+func (a *App) chatColumnMargin(bottom float32) []float32 {
+	pane := a.chatPaneWidth()
+	width := a.chatColumnWidth()
 	left := jui.ChatMessagePadding
 	right := max(0, pane-left-width)
 	return []float32{0, right, bottom, left}

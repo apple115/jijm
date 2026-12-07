@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -168,35 +169,49 @@ func (a *App) chatActivityFor(chat *chatState) (chatRowActivity, Run) {
 }
 
 // newWorkerView keeps configuration beside the task, stacking in small windows.
-func (a *App) newWorkerView(c *ui.Context) {
-	dialogPanel(c, &a.newWorkerOpen, "new worker dialog", 500, func(width, height float32) {
-		f := &a.newWorker
-		dialogHeader(c, jui.IconBot, "新建 worker", "", "cancel", func() { a.newWorkerOpen = false })
-		if width < 560 || height < 340 {
-			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-				ui.Column(c).Gap(12).FillWidth().Children(func() {
-					a.newWorkerConfig(c)
-					jui.DialogRule(c)
-					a.newWorkerTask(c).Height(140)
+func (a *App) newWorkerView() {
+	templateKey := sel(a, func() string {
+		key := pathPickerOn(a.newWorker.On)
+		if key == "" {
+			key = localTemplateKey
+		}
+		return a.newWorker.Kind + "|" + key + "|" + templateCheckDigest(a.templates[key])
+	})
+	canCreate := sel(a, func() bool {
+		return strings.TrimSpace(a.newWorker.Name) != "" && strings.TrimSpace(a.newWorker.Task) != "" && !a.sending
+	})
+	dialogPanel(a.bindBool(&a.newWorkerOpen), "new worker dialog", 500, func(width, height float32) {
+		dialogHeader(jui.IconBot, "新建 worker", "", "cancel", func() { a.newWorkerOpen = false })
+		if width < 560 {
+			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
+					a.newWorkerConfig()
+					jui.DialogRule()
+					a.newWorkerTask().Style(s.Height(140))
 				})
 			})
 		} else {
-			ui.Row(c).Grow(1).MinHeight(0).Gap(20).Children(func() {
-				ui.Scroll(c).Width(230).Shrink(0).FillHeight().
-					BorderWidth(0, 0.5, 0, 0).BorderColor(c.Theme().Border).Padding(0, 16, 0, 0).Children(func() {
-					a.newWorkerConfig(c)
+			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(20)).Children(func() {
+				ui.ScrollView().Style(s.Width(230), s.NoShrink(true), s.Height(s.Fill), s.BorderColor(s.Palette.
+					Border), s.Padding(0, 16, 0, 0), s.BorderWidth(0, 0.5, 0, 0)).Children(func() {
+					a.newWorkerConfig()
 				})
-				a.newWorkerTask(c).Grow(1).FillHeight()
+				a.newWorkerTask().Style(s.Grow(1), s.Height(s.Fill))
 			})
 		}
 		// The worker form is tall: its foot hugs the buttons instead of
 		// holding the modal's full band, so no field is squeezed away.
-		dialogActionsHeight(c, "esc 关闭", 0, func() {
-			a.newWorkerTemplateStatus(c)
-			ui.Spacer(c)
-			actionButton(c, actionPrimary, "创建", "start", "启动 worker",
-				strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Task) == "" || a.sending,
-				a.startWorker)
+		ui.Dynamic(func() {
+			dialogActionsHeight("esc 关闭", 0, func() {
+				ui.DynamicOn(templateKey.Get, func(string) { a.newWorkerTemplateStatus() })
+				ui.Spacer()
+				actionButton(actionPrimary, "创建", "start", "启动 worker",
+					!canCreate.Peek(),
+					func() {
+						a.startWorker()
+						a.publishUI()
+					})
+			})
 		})
 	})
 }
@@ -204,49 +219,57 @@ func (a *App) newWorkerView(c *ui.Context) {
 // newWorkerConfig labels every field in words, so the form reads without
 // guessing what a glyph means; the layout keeps configuration in one
 // compact column beside the task.
-func (a *App) newWorkerConfig(c *ui.Context) {
-	t, f := c.Theme(), &a.newWorker
+func (a *App) newWorkerConfig() {
+	f := &a.newWorker
 	fieldLabel := func(text string) {
-		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Width(52).Shrink(0)
+		ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(52), s.NoShrink(true))
 	}
-	ui.Column(c).Gap(10).FillWidth().Label("worker configuration").Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Label("worker configuration").Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			fieldLabel("名称")
-			ui.TextInput(c, &f.Name).Label("name").FontSize(textSize(textInterface, 0)).MinWidth(0).Grow(1).AutoFocus()
+			ui.TextInput(a.bindString(&f.Name)).OnChange(func() {
+				a.syncBindings()
+				a.publishUI()
+			}).Label("name").Style(s.FontSize(textSize(textInterface, 0)), s.MinWidth(0), s.Grow(1)).AutoFocus()
 		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			fieldLabel("类型")
-			ui.Select(c, &f.Kind, []string{"claude", "codex", "pi"}).Label("kind").MinWidth(0).Grow(1)
+			ui.Select(a.bindString(&f.Kind), []string{"claude", "codex", "pi"}).Label("kind").Style(s.MinWidth(0), s.Grow(1)).OnChange(func() {
+				a.publishUI()
+			})
 		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			fieldLabel("机器")
-			if ui.Select(c, &f.On, a.workerMachineOptions()).Label("host").MinWidth(0).Grow(1).Changed() {
+			ui.Select(a.bindString(&f.On), a.workerMachineOptions()).Label("host").Style(s.MinWidth(0), s.Grow(1)).OnChange(func() {
 				f.Cwd = ""
-			}
+				a.publishUI()
+			})
 		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			fieldLabel("工作目录")
-			a.pathField(c, pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd).Grow(1)
+			a.pathField(pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd).Style(s.Grow(1))
 		})
 	})
 }
 
 // newWorkerTask is the first message: a labeled area with a placeholder
 // that says what belongs in it, sized by its caller.
-func (a *App) newWorkerTask(c *ui.Context) ui.Element {
-	t := c.Theme()
-	task := ui.Column(c).FillWidth().MinHeight(0).Gap(4).Label("worker task")
+func (a *App) newWorkerTask() ui.Element {
+	task := ui.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Gap(4)).Label("worker task")
 	task.Children(func() {
-		ui.Text(c, "任务").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		ui.TextArea(c, &a.newWorker.Task).Label("task").FontSize(textSize(textBody, 0)).Lines(4, 8).
-			Placeholder("描述交给 worker 的第一条消息：要做什么、验收标准").
-			MinWidth(0).MinHeight(0).Grow(1).FillWidth().Padding(12).
-			Background(t.Surface).BorderWidth(0).Radius(7)
+		ui.Text("任务").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+		ui.TextArea(a.bindString(&a.newWorker.Task)).Lines(4, 8).OnChange(func() {
+			a.syncBindings()
+			a.publishUI()
+		}).
+			Placeholder("描述交给 worker 的第一条消息：要做什么、验收标准").Label("task").Style(s.FontSize(textSize(textBody, 0)), s.MinWidth(0), s.MinHeight(0), s.Grow(1), s.Width(s.Fill), s.Padding(12), s.Background(s.Palette.
+			Surface), s.BorderWidth(0), s.Radius(7))
 	})
 	return task
 }
 
-func (a *App) newWorkerTemplateStatus(c *ui.Context) {
+func (a *App) newWorkerTemplateStatus() {
+	c := ui.Current()
 	key := pathPickerOn(a.newWorker.On)
 	if key == "" {
 		key = localTemplateKey
@@ -256,7 +279,7 @@ func (a *App) newWorkerTemplateStatus(c *ui.Context) {
 		return
 	}
 	if state.loading || state.installing {
-		a.spinner(c, "worker-template", c.Theme().TextMuted)
+		a.spinner("worker-template", s.Palette.TextMuted)
 		return
 	}
 	if !state.checked {
@@ -265,8 +288,8 @@ func (a *App) newWorkerTemplateStatus(c *ui.Context) {
 	for _, status := range state.precheck.Statuses {
 		if string(status.Kind) == a.newWorker.Kind {
 			glyph, color, tip := templateStatusAppearance(c.Theme(), status, state.homeErr)
-			ui.Icon(c, glyph).FontSize(12).TextColor(color).Tooltip(tip)
-			ui.Text(c, "jijm-"+string(status.Kind)).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).SingleLine().MinWidth(0)
+			ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color)).Tooltip(tip)
+			ui.Text("jijm-"+string(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0))
 			return
 		}
 	}
@@ -418,40 +441,50 @@ func (a *App) renameProject(id, name string) bool {
 // renameView is the rename modal, shared by chats and projects. The title
 // is visible, the limit is counted under the field, and an invalid name
 // explains itself in place.
-func (a *App) renameView(c *ui.Context) {
+func (a *App) renameView() {
 	d := &a.renameDialog
-	ui.Modal(c, &d.open, func() {
-		dialogBody(c, dialogWidthForm, func() {
-			t := c.Theme()
+	nameSig := a.bindString(&d.name)
+	nameCount := sel(a, func() int { return len([]rune(cleanName(nameSig.Peek()))) })
+	errText := sel(a, func() string { return a.renameDialog.err })
+	hasErr := sel(a, func() bool { return a.renameDialog.err != "" })
+	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
+		dialogBody(dialogWidthForm, func() {
 			limit := a.renameLimit()
-			dialogHeader(c, jui.IconPencil, "重命名", "", "cancel rename", a.cancelRename)
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, jui.IconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
-				in := ui.TextInput(c, &d.name).Label("rename name").Grow(1).AutoFocus()
-				in.OnTextKey(func(k ui.TextKey) bool {
+			dialogHeader(jui.IconPencil, "重命名", "", "cancel rename", a.cancelRename)
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Icon(jui.IconHash).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted)).Tooltip("name")
+				ui.TextInput(nameSig).OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyEnter {
 						a.confirmRename()
+						a.publishUI()
 						return true
 					}
 					return false
+				}).OnChange(func() {
+					a.publishUI()
+				}).Label("rename name").Style(s.Grow(1)).AutoFocus()
+			})
+			ui.Show(hasErr, func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+					ui.Text(errText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 				})
 			})
-			count := len([]rune(cleanName(d.name)))
-			if d.err != "" {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
-					ui.Text(c, d.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().MinWidth(0).Grow(1)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
+				ui.Textf("%d / %d", nameCount, limit).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(func() s.Color {
+					if nameCount.Get() > limit || hasErr.Get() {
+						return s.Palette.Danger
+					}
+					return s.Palette.TextMuted
+				}), s.SingleLine(true), s.NoShrink(true)).Tooltip(fmt.Sprintf("名称最多 %d 个字符", limit))
+				actionButton(actionNeutral, "取消", "cancel rename", "取消并关闭", false, func() {
+					a.cancelRename()
+					a.publishUI()
 				})
-			}
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-				color := t.TextMuted
-				if count > limit || d.err != "" {
-					color = t.Danger
-				}
-				ui.Text(c, fmt.Sprintf("%d / %d", count, limit)).FontSize(textSize(textInterface, 0)).TextColor(color).
-					SingleLine().Shrink(0).Tooltip(fmt.Sprintf("名称最多 %d 个字符", limit))
-				actionButton(c, actionNeutral, "取消", "cancel rename", "取消并关闭", false, a.cancelRename)
-				actionButton(c, actionPrimary, "保存", "confirm rename", "保存名称", false, a.confirmRename)
+				actionButton(actionPrimary, "保存", "confirm rename", "保存名称", false, func() {
+					a.confirmRename()
+					a.publishUI()
+				})
 			})
 		})
 	})
@@ -621,19 +654,36 @@ func (a *App) deleteBotFromUI(projectID, botID string) {
 
 // confirmDeleteView is the delete confirmation: the name, the impact, and
 // the shared destructive footer, whose cancel takes the initial focus.
-func (a *App) confirmDeleteView(c *ui.Context) {
+func (a *App) confirmDeleteView() {
 	d := &a.confirmDialog
-	ui.Modal(c, &d.open, func() {
-		t := c.Theme()
-		dialogBody(c, dialogWidthConfirm, func() {
-			ui.Icon(c, jui.IconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
-			ui.Text(c, d.name).FontSize(textSize(textInterface, 1)).Bold().SingleLine()
-			if d.impact != "" {
-				ui.Text(c, d.impact).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-			}
-			reason, refused := a.deleteRefusal()
-			destructiveFooterAuto(c, "cancel delete", "删除", "confirm delete action",
-				"删除后无法恢复", reason, refused, a.cancelDelete, a.confirmDelete)
+	impact := sel(a, func() string { return a.confirmDialog.impact })
+	hasImpact := sel(a, func() bool { return a.confirmDialog.impact != "" })
+	refusal := sel(a, func() string {
+		reason, _ := a.deleteRefusal()
+		return reason
+	})
+	refused := sel(a, func() bool {
+		_, no := a.deleteRefusal()
+		return no
+	})
+	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
+		panel.Style(s.BorderWidth(0), s.Padding(20), s.Radius(12), s.Background(s.Palette.Background))
+		dialogBody(dialogWidthConfirm, func() {
+			ui.Icon(jui.IconTrash).Style(s.FontSize(18), s.TextColor(s.Palette.Danger), s.AlignSelf(s.Start)).Label("confirm delete")
+			ui.Text(d.name).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(s.Bold), s.SingleLine(true))
+			ui.Show(hasImpact, func() {
+				ui.Text(impact).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+			})
+			ui.Dynamic(func() {
+				destructiveFooterAuto("cancel delete", "删除", "confirm delete action",
+					"删除后无法恢复", refusal.Get(), refused.Get(), func() {
+						a.cancelDelete()
+						a.publishUI()
+					}, func() {
+						a.confirmDelete()
+						a.publishUI()
+					})
+			})
 		})
 	})
 }

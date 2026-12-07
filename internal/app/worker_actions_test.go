@@ -243,7 +243,7 @@ func TestWorkerSendPopupEnterSendsAndEscapeCancels(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, fake, posted := workerTestApp(t, term)
 	a.openWorkerSend(a.runs[0])
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 
 	tt.Type("hello")
 	tt.Key(0, ui.KeyEnter)
@@ -453,7 +453,7 @@ func TestWorkerActionFailuresAreNotSilent(t *testing.T) {
 func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, _, _ := workerTestApp(t, term)
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	if err := tt.Click("run card fix-auth"); err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 		if !ok {
 			t.Fatalf("no %q", label)
 		}
-		tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+		tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 		tt.Advance(700 * time.Millisecond)
 		tt.Frame()
 		if !tt.HasText(want) {

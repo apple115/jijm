@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 // IDs carry enough context for a click after a restart or worker removal.
@@ -72,7 +72,9 @@ func (a *App) applyNotificationTarget() {
 				found := false
 				for i, row := range rows {
 					if liveRowKey(row.item) == target.Item {
-						a.chatList.ScrollTo(i, ui.Center)
+						if a.chatList != nil {
+							a.chatList.ScrollTo(i, s.Center)
+						}
 						found = true
 						break
 					}

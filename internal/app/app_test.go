@@ -38,7 +38,7 @@ func TestSnapshotRendersRunRows(t *testing.T) {
 			return term
 		}(),
 	}})
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	for _, want := range []string{
 		"fix-auth", "review",
@@ -76,7 +76,7 @@ func TestRunCardOpens(t *testing.T) {
 	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
 		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
 	}})
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if tt.HasText("refresh worker screen") {
 		t.Fatalf("card should start collapsed: %q", tt.Texts())
 	}
@@ -110,7 +110,7 @@ func TestChatKeepsMessagesAndOneCardPerRun(t *testing.T) {
 		t.Fatalf("chat %+v", a.chat)
 	}
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("hello") {
 		t.Fatalf("message not shown: %q", tt.Texts())
 	}
@@ -183,7 +183,7 @@ func TestSelectionFollowsRunIDWhenRowsMove(t *testing.T) {
 func TestMissingHCStatusIsOnTheIcon(t *testing.T) {
 	a := New("")
 	a.conn = hc.ConnStatus{Err: hc.ErrHCPath}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("hc status") {
 		t.Fatalf("the connection icon is missing: %q", tt.Texts())
 	}

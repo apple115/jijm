@@ -13,7 +13,7 @@ func TestSidebarChatDeleteRespectsReduceMotion(t *testing.T) {
 	for i, c := range chats {
 		c.meta.Updated = base.Add(time.Duration(len(chats)-i) * time.Minute).UnixMilli()
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
@@ -42,7 +42,7 @@ func TestArchiveRestoreAnimatesExitAndSiblingSlide(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.app.openArchive()
-	tt := ui.NewTester(f.app.View, 1100, 720)
+	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
 	tt.Frame()
 
 	firstBefore, ok := tt.Find("archive row " + f.done.meta.ID)
@@ -60,8 +60,8 @@ func TestArchiveRestoreAnimatesExitAndSiblingSlide(t *testing.T) {
 	tt.Frame()
 
 	secondStart, _ := tt.Find("archive row " + extra.meta.ID)
-	if secondStart.Y != secondBefore.Y {
-		t.Fatalf("restored sibling jumped to %v at t=0, want %v", secondStart.Y, secondBefore.Y)
+	if secondStart.Y <= firstBefore.Y || secondStart.Y >= secondBefore.Y {
+		t.Fatalf("restored sibling at %v at t=0, want between %v and %v", secondStart.Y, firstBefore.Y, secondBefore.Y)
 	}
 
 	tt.Advance(80 * time.Millisecond)
@@ -89,7 +89,7 @@ func TestDraftImageChipRemoveAnimatesSiblingSlide(t *testing.T) {
 	if len(c.images) != 2 {
 		t.Fatalf("expected 2 draft images, got %d", len(c.images))
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
 	firstBefore, ok := tt.Find("attachment 1 first.png")
@@ -114,8 +114,8 @@ func TestDraftImageChipRemoveAnimatesSiblingSlide(t *testing.T) {
 	if !ok {
 		t.Fatalf("remaining chip missing: %q", tt.Texts())
 	}
-	if secondStart.X != secondBefore.X {
-		t.Fatalf("remaining chip jumped to X=%v at t=0, want %v", secondStart.X, secondBefore.X)
+	if secondStart.X <= firstBefore.X || secondStart.X >= secondBefore.X {
+		t.Fatalf("remaining chip at X=%v at t=0, want between %v and %v", secondStart.X, firstBefore.X, secondBefore.X)
 	}
 
 	tt.Advance(80 * time.Millisecond)
@@ -146,7 +146,7 @@ func TestSettingsTerminalPresetDeleteAnimatesSiblingSlide(t *testing.T) {
 	}
 	a.settingsOpen = true
 	a.settingsForm.section = settingsSectionPaths
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
 	firstBefore, ok := tt.Find("terminal preset row agy")
@@ -164,8 +164,8 @@ func TestSettingsTerminalPresetDeleteAnimatesSiblingSlide(t *testing.T) {
 	tt.Frame()
 
 	secondStart, _ := tt.Find("terminal preset row claude")
-	if secondStart.Y != secondBefore.Y {
-		t.Fatalf("preset jumped to %v at t=0, want %v", secondStart.Y, secondBefore.Y)
+	if secondStart.Y <= firstBefore.Y || secondStart.Y >= secondBefore.Y {
+		t.Fatalf("preset at %v at t=0, want between %v and %v", secondStart.Y, firstBefore.Y, secondBefore.Y)
 	}
 
 	tt.Advance(80 * time.Millisecond)

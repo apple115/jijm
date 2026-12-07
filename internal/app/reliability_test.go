@@ -384,7 +384,7 @@ func TestQueueDepthIsVisibleNextToTheOrchestratorIcon(t *testing.T) {
 	a := New("")
 	a.onClaudeFor(a.active(), queuedFrame(2))
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("排队中 2 条") {
 		t.Fatalf("queue depth is invisible: %q", tt.Texts())
 	}
@@ -404,7 +404,7 @@ func TestQueueDepthIsVisibleNextToTheOrchestratorIcon(t *testing.T) {
 	b := New("")
 	b.onClaudeFor(b.active(), queuedFrame(2))
 	b.onClaudeFor(b.active(), queuedFrame(0))
-	tt = ui.NewTester(b.View, 1100, 720)
+	tt = ui.NewTester(b.View, float32(1100), float32(720))
 	if tt.HasText("排队中") {
 		t.Fatalf("a consumed turn still shows as queued: %q", tt.Texts())
 	}

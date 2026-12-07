@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/egoist/mygo/ui"
+
 	"jijm/internal/host"
 	"jijm/internal/remote"
 )
@@ -125,6 +127,7 @@ type pathPickerState struct {
 	// listing's seq, so a frame does not join every child path again.
 	rows    []pathPickerRow
 	rowsSeq uint64
+	list    *ui.ListElement[pathPickerRow, string]
 
 	// pathPickerViewState holds list, the rows' place and choice. selected is
 	// the row it chose, -1 for none, kept as a field so the List can hold it

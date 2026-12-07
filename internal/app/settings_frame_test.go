@@ -11,7 +11,7 @@ import (
 
 func TestSettingsFrameNavSwitchesOneSectionAtATime(t *testing.T) {
 	a := managementFixture("settings", "light")
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	if _, ok := tt.Find("model"); !ok {
 		t.Fatalf("default page is not 外观: %q", tt.Texts())
@@ -34,7 +34,7 @@ func TestSettingsFrameNavSwitchesOneSectionAtATime(t *testing.T) {
 
 func TestSettingsFrameAppearanceShowsModelFontsAndSizes(t *testing.T) {
 	a := managementFixture("settings", "light")
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	if _, ok := tt.Find("model"); !ok {
 		t.Fatalf("model controls missing: %q", tt.Texts())
@@ -56,7 +56,7 @@ func TestSettingsFramePathsShowsProgramAndGitHub(t *testing.T) {
 	settingsFile(t)
 	a := managementFixture("settings", "light")
 	a.openSettings()
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "paths")
 	for _, want := range []string{"hc path", "gh path"} {
@@ -73,7 +73,7 @@ func TestSettingsFramePathsShowsProgramAndGitHub(t *testing.T) {
 
 func TestSettingsFrameConnectionsShowsMobileAndHosts(t *testing.T) {
 	a := managementFixture("settings", "light")
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
 	for _, want := range []string{"mobile port", "Remote hosts", "No remote hosts yet"} {
@@ -101,7 +101,7 @@ func TestSettingsFrameBackCommitsMobileDraft(t *testing.T) {
 	a.mobile.Port = 47123
 	a.post = func(func()) {}
 	a.openSettings()
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
 	if err := tt.Click("mobile port"); err != nil {
@@ -125,7 +125,7 @@ func TestSettingsFrameBackCommitsMobileDraft(t *testing.T) {
 func TestSettingsFrameEscapeClosesWithoutAnOverlay(t *testing.T) {
 	a := managementFixture("settings", "light")
 	a.openSettings()
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -143,7 +143,7 @@ func TestSettingsFramePickerDrawsAboveFrame(t *testing.T) {
 	a.post = func(func()) {}
 	a.openSettingsFilePicker(pathTargetHC)
 	a.pathPicker.loading = false
-	tt := ui.NewTester(a.View, 900, 900)
+	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	frame, frameOK := tt.Find("settings frame")
 	picker, pickerOK := tt.Find("path picker dialog")
@@ -162,7 +162,7 @@ func TestSettingsFramePickerDrawsAboveFrame(t *testing.T) {
 
 func TestSettingsFormStopsGrowingAtReadableWidth(t *testing.T) {
 	a := managementFixture("settings", "light")
-	tt := ui.NewTester(a.View, 1528, 960)
+	tt := ui.NewTester(a.View, float32(1528), float32(960))
 	tt.Frame()
 	frame, frameOK := tt.Find("settings frame")
 	form, formOK := tt.Find("settings form")

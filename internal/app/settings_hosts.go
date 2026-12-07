@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -159,93 +160,126 @@ func (a *App) remoteHostStates() []RemoteHostState {
 	return states
 }
 
+// remoteHostsSignature names everything a host row shows, so a change in the
+// manager wakes the section that draws the rows.
+func remoteHostsSignature(states []RemoteHostState, now time.Time) string {
+	var b strings.Builder
+	for _, state := range states {
+		b.WriteString(state.HostID)
+		b.WriteByte(0)
+		b.WriteString(state.Name)
+		b.WriteByte(0)
+		b.WriteString(state.Kind)
+		b.WriteByte(0)
+		if state.Local {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+		if state.Connected {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+		b.WriteString(state.LastError)
+		b.WriteByte(0)
+		b.WriteString(remoteHostSyncLine(state.LastSync, now))
+		b.WriteByte(0)
+	}
+	return b.String()
+}
+
 // settingsRemoteHosts draws the 远端 host section: the empty state, one row
 // per paired host, and the entry to the add dialog.
-func (a *App) settingsRemoteHosts(c *ui.Context) {
-	t := c.Theme()
-	states := a.remoteHostStates()
-	now := time.Now()
-	ui.Column(c).FillWidth().Gap(8).Label("remote hosts settings").Children(func() {
-		if len(states) == 0 {
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "No remote hosts yet").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-					SingleLine().MinWidth(0).Grow(1)
-				a.addRemoteHostButton(c)
+func (a *App) settingsRemoteHosts() {
+	signature := sel(a, func() string {
+		return a.settingsForm.hosts.removeHostID + "\x00" + remoteHostsSignature(a.remoteHostStates(), time.Now())
+	})
+	ui.Dynamic(func() {
+		_ = signature.Get()
+		states := a.remoteHostStates()
+		now := time.Now()
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Label("remote hosts settings").Children(func() {
+			if len(states) == 0 {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+					ui.Text("No remote hosts yet").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+					a.addRemoteHostButton()
+				})
+				return
+			}
+			keys := make([]string, len(states))
+			for i, state := range states {
+				keys[i] = "remote host " + state.HostID
+			}
+			tr := a.listExitTransition("settings-remote-hosts", keys, listRowExitTransition)
+			for _, state := range states {
+				a.settingsRemoteHostRow(state, now, tr)
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+				a.addRemoteHostButton()
 			})
-			return
-		}
-		keys := make([]string, len(states))
-		for i, state := range states {
-			keys[i] = "remote host " + state.HostID
-		}
-		tr := a.listExitTransition(c, "settings-remote-hosts", keys, listRowExitTransition)
-		for _, state := range states {
-			a.settingsRemoteHostRow(c, state, now, tr)
-		}
-		ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-			a.addRemoteHostButton(c)
 		})
 	})
 }
 
-func (a *App) addRemoteHostButton(c *ui.Context) {
-	actionButton(c, actionNeutral, "Add host…", "add remote host",
+func (a *App) addRemoteHostButton() {
+	actionButton(actionNeutral, "Add host…", "add remote host",
 		"Paste the pairing link from the host", false, a.openAddRemoteHost)
 }
 
 // settingsRemoteHostRow is one host: status, name, kind and the two
 // actions, then the last sync or the last failure. Removal asks in place
 // and only forgets this machine's pairing record.
-func (a *App) settingsRemoteHostRow(c *ui.Context, state RemoteHostState, now time.Time, tr ui.ElementTransition) {
-	t, f := c.Theme(), &a.settingsForm
+func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.Attr) {
+	f := &a.settingsForm
 	name := strings.TrimSpace(state.Name)
 	if name == "" {
 		name = state.HostID
 	}
-	glyph, color, statusTip := iconDot, t.TextMuted, "离线"
+	glyph, color, statusTip := iconDot, s.Palette.TextMuted, "离线"
 	switch remoteHostStatusFor(state) {
 	case remoteHostConnected:
-		color, statusTip = t.Success, "已连接"
+		color, statusTip = s.Palette.Success, "已连接"
 	case remoteHostFailed:
-		glyph, color, statusTip = iconAlert, t.Danger, "连接出错"
+		glyph, color, statusTip = iconAlert, s.Palette.Danger, "连接出错"
 	}
-	row := ui.Column(c).Key("remote host "+state.HostID).Transition(tr).
-		FillWidth().Gap(3).Padding(0, 0, 2, 0)
+	row := ui.Column().Key("remote host "+state.HostID).Style(tr).
+		Style(s.Width(s.Fill), s.Gap(3), s.Padding(0, 0, 2, 0))
 	if f.hosts.revealHostID == state.HostID {
-		row.ScrollIntoView()
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		f.hosts.revealHostID = ""
 	}
 	row.Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0).Tooltip(statusTip)
-			ui.Text(c, name).FontSize(textSize(textInterface, 1)).SingleLine().MinWidth(0).Grow(1).Tooltip(state.HostID)
-			ui.Text(c, remoteHostKindLabel(state.Kind)).FontSize(textSize(textInterface, 0)).
-				TextColor(t.TextMuted).SingleLine().Shrink(0)
-			iconButton(c, iconRefresh, "sync remote host "+state.HostID, "立即同步", false,
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color), s.NoShrink(true)).Tooltip(statusTip)
+			ui.Text(name).Style(s.FontSize(textSize(textInterface, 1)), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(state.HostID)
+			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
+				TextMuted), s.SingleLine(true), s.NoShrink(true))
+			iconButton(iconRefresh, "sync remote host "+state.HostID, "立即同步", false,
 				func() { a.syncRemoteHostNow(state.HostID) })
 			if !state.Local {
-				iconButton(c, iconTrash, "remove remote host "+state.HostID, "移除配对", false,
+				iconButton(iconTrash, "remove remote host "+state.HostID, "移除配对", false,
 					func() { a.requestRemoveRemoteHost(state.HostID) })
 			}
 		})
-		line, lineColor, tip := remoteHostSyncLine(state.LastSync, now), t.TextMuted, ""
+		line, lineColor, tip := remoteHostSyncLine(state.LastSync, now), s.Palette.TextMuted, ""
 		if state.LastError != "" {
-			line, lineColor, tip = remoteHostErrorLine(state.LastError), t.Danger, state.LastError
+			line, lineColor, tip = remoteHostErrorLine(state.LastError), s.Palette.Danger, state.LastError
 		}
-		second := ui.Text(c, line).FontSize(textSize(textInterface, 0)).TextColor(lineColor).SingleLine().
-			MinWidth(0).Grow(1).Padding(20, 0, 0, 0)
+		second := ui.Text(line).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(lineColor), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.Padding(20, 0, 0, 0))
 		if tip != "" {
 			second.Tooltip(tip)
 		}
 		if f.hosts.removeHostID != state.HostID {
 			return
 		}
-		ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
-			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
-			ui.Text(c, "移除这台 host？").FontSize(textSize(textInterface, 1)).Bold().FillWidth()
-			ui.Text(c, "只删除本机的配对记录，host 上的文档和会话不受影响。").
-				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
-			destructiveFooter(c, "cancel remove remote host", "移除", "confirm remove remote host",
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(10), s.Radius(8), s.Background(s.Palette.
+			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+			Border)).Children(func() {
+			ui.Text("移除这台 host？").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(s.Bold), s.Width(s.Fill))
+			ui.Text("只删除本机的配对记录，host 上的文档和会话不受影响。").
+				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+			destructiveFooter("cancel remove remote host", "移除", "confirm remove remote host",
 				"从本机移除配对记录", "", false,
 				a.cancelRemoveRemoteHost, a.confirmRemoveRemoteHost)
 		})
@@ -259,6 +293,7 @@ func (a *App) openAddRemoteHost() {
 	f.addOpen = true
 	f.addURI = ""
 	f.addErr = ""
+	a.publishUI()
 }
 
 // submitAddRemoteHost pairs the pasted link. A refusal keeps the dialog
@@ -282,10 +317,12 @@ func (a *App) submitAddRemoteHost() {
 
 func (a *App) requestRemoveRemoteHost(hostID string) {
 	a.settingsForm.hosts.removeHostID = hostID
+	a.publishUI()
 }
 
 func (a *App) cancelRemoveRemoteHost() {
 	a.settingsForm.hosts.removeHostID = ""
+	a.publishUI()
 }
 
 // confirmRemoveRemoteHost forgets the pairing. A failure (the record was
@@ -301,6 +338,7 @@ func (a *App) confirmRemoveRemoteHost() {
 	if err := a.RemoveRemoteHost(hostID); err != nil {
 		a.notify(err.Error(), true)
 	}
+	a.publishUI()
 }
 
 // syncRemoteHostNow asks one host for an immediate session. The manager
@@ -310,6 +348,7 @@ func (a *App) syncRemoteHostNow(hostID string) {
 	if err := a.RemoteHostSyncNow(hostID); err != nil {
 		a.notify(err.Error(), true)
 	}
+	a.publishUI()
 }
 
 // changeHostRole is the 移动端 switch's change handler. The switch is the
@@ -320,6 +359,7 @@ func (a *App) changeHostRole(on bool) {
 	f.mobileErr = ""
 	if !on {
 		f.mobileOffConfirm = true
+		a.publishUI()
 		return
 	}
 	f.mobileOffConfirm = false
@@ -327,10 +367,12 @@ func (a *App) changeHostRole(on bool) {
 		f.mobileErr = err.Error()
 	}
 	f.mobilePort = strconv.Itoa(a.mobile.Port)
+	a.publishUI()
 }
 
 func (a *App) cancelHostRoleOff() {
 	a.settingsForm.mobileOffConfirm = false
+	a.publishUI()
 }
 
 // confirmHostRoleOff disables the local host after the person accepted the
@@ -343,43 +385,58 @@ func (a *App) confirmHostRoleOff() {
 		f.mobileErr = err.Error()
 	}
 	f.mobilePort = strconv.Itoa(a.mobile.Port)
+	a.publishUI()
 }
 
 // addRemoteHostView is the small add dialog: one field for the pasted link.
 // A pairing URI is text, not a path, so a text field is the right input.
-func (a *App) addRemoteHostView(c *ui.Context) {
-	if !a.settingsOpen {
-		return
-	}
+func (a *App) addRemoteHostView() {
 	f := &a.settingsForm.hosts
-	dialogPanelWidth(c, &f.addOpen, "add remote host dialog", dialogWidthForm, 320,
+	addOpen := a.bindBool(&f.addOpen)
+	addURI := a.bindString(&f.addURI)
+	empty := ui.NewMemo(func() bool { return strings.TrimSpace(addURI.Get()) == "" })
+	errShown := sel(a, func() bool { return f.addErr != "" })
+	errText := sel(a, func() string { return f.addErr })
+	closeDialog := func() {
+		f.addOpen = false
+		addOpen.Set(false)
+		a.publishUI()
+	}
+	submit := func() {
+		f.addURI = addURI.Peek()
+		if strings.TrimSpace(f.addURI) == "" {
+			f.addErr = "请粘贴 host 的配对链接"
+			a.publishUI()
+			return
+		}
+		a.submitAddRemoteHost()
+		a.publishUI()
+	}
+	dialogPanelWidth(addOpen, "add remote host dialog", dialogWidthForm, 320,
 		func(width, height float32) {
-			t := c.Theme()
-			dialogHeader(c, jui.IconServer, "添加远端 host", "", "close add remote host",
-				func() { f.addOpen = false })
-			ui.Text(c, "在 host 上生成配对链接，粘贴到这里。").
-				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
-			in := ui.TextInput(c, &f.addURI).Label("remote host pairing uri").
-				FontSize(textSize(textInterface, 0)).Placeholder("jijm://pair?...").BorderWidth(0.5).
-				FillWidth().Height(28)
-			if in.Changed() {
+			dialogHeader(jui.IconServer, "添加远端 host", "", "close add remote host", closeDialog)
+			ui.Text("在 host 上生成配对链接，粘贴到这里。").
+				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+			in := ui.TextInput(addURI).Placeholder("jijm://pair?...")
+			in.OnChange(func() {
+				f.addURI = addURI.Peek()
 				f.addErr = ""
-			}
-			if in.Submitted() {
-				a.submitAddRemoteHost()
-			}
-			if f.addErr != "" {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, jui.IconAlert).FontSize(12).TextColor(t.Danger).Width(18).Shrink(0)
-					ui.Text(c, f.addErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
-						SingleLine().MinWidth(0).Grow(1).Tooltip(f.addErr)
+				a.publishUI()
+			})
+			in.OnSubmit(submit)
+			in.Label("remote host pairing uri").Style(s.FontSize(textSize(textInterface, 0)), s.BorderWidth(0.5), s.Width(s.Fill), s.Height(28))
+			ui.Show(errShown, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(18), s.NoShrink(true))
+					ui.Text(errText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(errText)
 				})
-			}
-			dialogActions(c, "esc 关闭", func() {
-				actionButton(c, actionNeutral, "取消", "cancel add remote host",
-					"取消并关闭", false, func() { f.addOpen = false })
-				actionButton(c, actionPrimary, "添加", "confirm add remote host",
-					"添加配对记录", strings.TrimSpace(f.addURI) == "", a.submitAddRemoteHost)
+			})
+			dialogActions("esc 关闭", func() {
+				actionButton(actionNeutral, "取消", "cancel add remote host",
+					"取消并关闭", false, closeDialog)
+				btn := actionButton(actionPrimary, "添加", "confirm add remote host",
+					"添加配对记录", false, submit)
+				btn.Disabled(empty)
 			})
 		})
 }

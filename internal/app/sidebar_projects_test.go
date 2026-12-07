@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 // The switcher marks a project with a blue dot while any of its chats holds
@@ -28,15 +28,15 @@ func TestProjectPickerDotMarksProjectsNeedingReading(t *testing.T) {
 	tt.Frame()
 	slot = requireSidebarRect(t, tt, "project reading status p1")
 	unread := tt.Image().RGBAAt(int(slot.X+slot.W/2), int(slot.Y+slot.H/2))
-	if !sidebarSameColor(unread, ui.Hex("#0D74CE")) {
-		t.Fatalf("unread project dot = %v, want the unread blue %v", unread, ui.Hex("#0D74CE"))
+	if !sidebarSameColor(unread, s.Hex("#0D74CE")) {
+		t.Fatalf("unread project dot = %v, want the unread blue %v", unread, s.Hex("#0D74CE"))
 	}
 	if unread == quiet {
 		t.Fatal("the project dot did not change when its chat became unread")
 	}
 	other := requireSidebarRect(t, tt, "project reading status p2")
 	otherPx := tt.Image().RGBAAt(int(other.X+other.W/2), int(other.Y+other.H/2))
-	if sidebarSameColor(otherPx, ui.Hex("#0D74CE")) {
+	if sidebarSameColor(otherPx, s.Hex("#0D74CE")) {
 		t.Fatalf("the read project %q lit its dot too", "p2")
 	}
 
@@ -45,8 +45,8 @@ func TestProjectPickerDotMarksProjectsNeedingReading(t *testing.T) {
 		Project: "p1", State: "live", Status: "blocked"})
 	tt.Frame()
 	blocked := tt.Image().RGBAAt(int(slot.X+slot.W/2), int(slot.Y+slot.H/2))
-	if !sidebarSameColor(blocked, ui.Hex("#0D74CE")) {
-		t.Fatalf("blocked project dot = %v, want the unread blue %v", blocked, ui.Hex("#0D74CE"))
+	if !sidebarSameColor(blocked, s.Hex("#0D74CE")) {
+		t.Fatalf("blocked project dot = %v, want the unread blue %v", blocked, s.Hex("#0D74CE"))
 	}
 	waitSettings()
 }

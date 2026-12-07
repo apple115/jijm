@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -54,27 +55,41 @@ type updateCheckState struct {
 	installFailed string
 }
 
-func (a *App) sidebarUpdateHint(c *ui.Context) ui.Element {
-	t := c.Theme()
-	st := &a.updateCheck
+// updateHintTip is the sidebar hint's one line for the update's state.
+func updateHintTip(st *updateCheckState) string {
 	tip := "发现新版本 " + st.available + " · 点击更新"
-	ic := jui.IconDownload
 	switch {
 	case st.installed:
-		tip, ic = "新版本已就绪 · 点击重启", jui.IconCheck
+		tip = "新版本已就绪 · 点击重启"
 	case st.installing:
 		tip = fmt.Sprintf("正在下载更新 %d%%", st.progress)
 	case st.installFailed != "":
-		tip, ic = "更新失败："+st.installFailed+" · 点击重试", jui.IconAlert
+		tip = "更新失败：" + st.installFailed + " · 点击重试"
 	}
-	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label("sidebar update hint").Tooltip(tip)
+	return tip
+}
+
+func updateHintIcon(st *updateCheckState) *ui.SVG {
+	ic := jui.IconDownload
+	switch {
+	case st.installed:
+		ic = jui.IconCheck
+	case st.installing:
+	case st.installFailed != "":
+		ic = jui.IconAlert
+	}
+	return ic
+}
+
+func (a *App) sidebarUpdateHint() ui.Element {
+	st := &a.updateCheck
+	tip := sel(a, func() string { return updateHintTip(st) })
+	ic := sel(a, func() *ui.SVG { return updateHintIcon(st) })
+	b := ui.ButtonBase().Style(s.Padding(2, 4), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("sidebar update hint").Tooltip(tip)
 	b.Children(func() {
-		ui.Icon(c, ic).FontSize(10).TextColor(t.TextMuted)
+		ui.Icon(ic).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
+	b.OnClick(func() {
 		switch {
 		case st.installed:
 			relaunchApp()
@@ -84,68 +99,86 @@ func (a *App) sidebarUpdateHint(c *ui.Context) ui.Element {
 		default:
 			a.installUpdate(st)
 		}
-	}
+	})
 	return b
 }
 
-func (a *App) updateStatusRow(c *ui.Context, st *updateCheckState, version string) {
-	if st == nil {
-		return
-	}
-	t := c.Theme()
-	text, tip := "", ""
-	ic := jui.IconCheck
-	color := t.TextMuted
+// updateStatusSignature names everything the status row shows, so the row
+// remounts as the check, the download and the result move.
+func updateStatusSignature(st *updateCheckState) string {
+	return fmt.Sprintf("%t|%t|%t|%s|%s|%d|%t|%s",
+		st.checking, st.failed, st.upToDate, st.available, st.err,
+		st.progress, st.installed, st.installFailed)
+}
+
+func updateStatusText(st *updateCheckState, version string) (text, tip string, ic *ui.SVG, color s.Color, ok bool) {
+	text, tip = "", ""
+	ic = jui.IconCheck
+	color = s.Palette.TextMuted
+	ok = true
 	switch {
 	case st.checking:
 		text, tip = "正在检查更新…", "正在检查更新"
 	case st.installing:
 		text = fmt.Sprintf("正在下载更新 %d%%", st.progress)
 		tip = text
-		ic, color = jui.IconDownload, t.Accent
+		ic, color = jui.IconDownload, s.Palette.Accent
 	case st.installed:
 		text, tip = "新版本已就绪", "新版本 "+st.available+" 已就绪，重启后生效"
-		ic, color = jui.IconCheck, t.Accent
+		ic, color = jui.IconCheck, s.Palette.Accent
 	case st.installFailed != "":
 		text, tip = "安装更新失败："+st.installFailed, "安装更新失败："+st.installFailed
-		ic, color = jui.IconAlert, t.Danger
+		ic, color = jui.IconAlert, s.Palette.Danger
 	case st.failed:
 		text, tip = "暂时无法检查更新", "暂时无法检查更新："+st.err
-		ic, color = jui.IconAlert, t.Danger
+		ic, color = jui.IconAlert, s.Palette.Danger
 	case st.upToDate:
-		text, tip = "已是最新版本", "当前版本 "+version+"，已是最新版本"
+		text, tip = "已是最新版本", "当前版本 "+version
 	case st.available != "":
 		text, tip = "发现新版本 "+st.available, "发现新版本 "+st.available
-		ic, color = jui.IconDownload, t.Accent
+		ic, color = jui.IconDownload, s.Palette.Accent
 	default:
+		ok = false
+	}
+	return text, tip, ic, color, ok
+}
+
+func (a *App) updateStatusRow(st *updateCheckState, version string) {
+	if st == nil {
 		return
 	}
-
-	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-		if st.checking {
-			a.spinner(c, "update check", color)
-		} else {
-			ui.Icon(c, ic).FontSize(11).TextColor(color).Tooltip(tip)
+	signature := sel(a, func() string { return updateStatusSignature(st) })
+	ui.Dynamic(func() {
+		_ = signature.Get()
+		text, tip, ic, color, ok := updateStatusText(st, version)
+		if !ok {
+			return
 		}
-		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine().
-			MinWidth(0).Grow(1).Ellipsis("…").Tooltip(tip)
-		switch {
-		case st.checking || st.installing:
-		case st.installed:
-			btn := actionButton(c, actionPrimary, "重启", "relaunch app", "重启 jijm 以完成更新", false, relaunchApp)
-			btn.Padding(3, 8)
-		case st.installFailed != "":
-			btn := actionButton(c, actionPrimary, "重试", "install update", "重新下载并安装更新", false, func() { a.installUpdate(st) })
-			btn.Padding(3, 8)
-		case st.failed:
-			btn := actionButton(c, actionNeutral, "重试", "retry update check", "重新检查更新", false, func() { a.checkUpdates(st) })
-			btn.Padding(3, 8).BorderWidth(0.5).BorderColor(t.Border)
-		case st.available != "":
-			install := actionButton(c, actionPrimary, "更新", "install update", "下载并安装新版本", false, func() { a.installUpdate(st) })
-			install.Padding(3, 8)
-			notes := actionButton(c, actionNeutral, "更新说明", "open update window", "查看更新说明", false, openUpdateWindow)
-			notes.Padding(3, 8).BorderWidth(0.5).BorderColor(t.Border)
-		}
+		ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
+			ui.Show(st.checking, func() {
+				a.spinner("update check", color)
+			}, func() {
+				ui.Icon(ic).Style(s.FontSize(11), s.TextColor(color)).Tooltip(tip)
+			})
+			ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(color), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.Ellipsis("…")).Tooltip(tip)
+			switch {
+			case st.checking || st.installing:
+			case st.installed:
+				btn := actionButton(actionPrimary, "重启", "relaunch app", "重启 jijm 以完成更新", false, func() { relaunchApp() })
+				btn.Style(s.Padding(3, 8))
+			case st.installFailed != "":
+				btn := actionButton(actionPrimary, "重试", "install update", "重新下载并安装更新", false, func() { a.installUpdate(st) })
+				btn.Style(s.Padding(3, 8))
+			case st.failed:
+				btn := actionButton(actionNeutral, "重试", "retry update check", "重新检查更新", false, func() { a.checkUpdates(st) })
+				btn.Style(s.Padding(3, 8), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+			case st.available != "":
+				install := actionButton(actionPrimary, "更新", "install update", "下载并安装新版本", false, func() { a.installUpdate(st) })
+				install.Style(s.Padding(3, 8))
+				notes := actionButton(actionNeutral, "更新说明", "open update window", "查看更新说明", false, openUpdateWindow)
+				notes.Style(s.Padding(3, 8), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+			}
+		})
 	})
 }
 
@@ -172,10 +205,12 @@ func (a *App) startInstall(st *updateCheckState, release *updateRelease) {
 	if release.install == nil {
 		st.installing = false
 		st.installFailed = "更新源未提供安装包"
+		a.publishUI()
 		return
 	}
 	st.release = release
 	a.submit(func() {})
+	a.publishUI()
 	a.runAsync(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), updateInstallTimeout)
 		defer cancel()
@@ -193,6 +228,7 @@ func (a *App) startInstall(st *updateCheckState, release *updateRelease) {
 			a.submit(func() {
 				if st.installing {
 					st.progress = pct
+					a.publishUI()
 				}
 			})
 		})
@@ -200,11 +236,13 @@ func (a *App) startInstall(st *updateCheckState, release *updateRelease) {
 			st.installing = false
 			if err != nil {
 				st.installFailed = err.Error()
+				a.publishUI()
 				return
 			}
 			st.progress = 100
 			st.installed = true
 			st.installFailed = ""
+			a.publishUI()
 			relaunchApp()
 		})
 	})
@@ -218,6 +256,7 @@ func (a *App) installUpdate(st *updateCheckState) {
 	st.progress = 0
 	st.installFailed = ""
 	a.submit(func() {})
+	a.publishUI()
 	a.runAsync(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout)
 		defer cancel()
@@ -248,6 +287,7 @@ func (a *App) installUpdate(st *updateCheckState) {
 			default:
 				a.startInstall(st, release)
 			}
+			a.publishUI()
 		})
 	})
 }
@@ -268,6 +308,7 @@ func (a *App) checkUpdates(st *updateCheckState) {
 	st.failed, st.upToDate = false, false
 	st.available, st.err, st.release, st.installFailed = "", "", nil, ""
 	a.submit(func() {})
+	a.publishUI()
 	a.runAsync(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout)
 		defer cancel()
@@ -275,6 +316,7 @@ func (a *App) checkUpdates(st *updateCheckState) {
 		a.submit(func() {
 			st.checking = false
 			if st.installing || st.installed {
+				a.publishUI()
 				return
 			}
 			switch {
@@ -289,6 +331,7 @@ func (a *App) checkUpdates(st *updateCheckState) {
 				st.available = release.version
 				st.release = release
 			}
+			a.publishUI()
 		})
 	})
 }
@@ -313,6 +356,7 @@ func (a *App) mirrorUpdateFeed(version string) {
 		if st.available != "" || st.release != nil {
 			st.available, st.release, st.installFailed = "", nil, ""
 			st.upToDate, st.failed, st.err = true, false, ""
+			a.publishUI()
 		}
 		return
 	}
@@ -321,4 +365,5 @@ func (a *App) mirrorUpdateFeed(version string) {
 	}
 	st.available, st.release, st.installFailed = version, nil, ""
 	st.upToDate, st.failed, st.err = false, false, ""
+	a.publishUI()
 }

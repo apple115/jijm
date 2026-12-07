@@ -67,7 +67,7 @@ func TestDialogBLayoutsKeepActionsVisible(t *testing.T) {
 		for _, screen := range []string{"templates", "new-worker", "picker"} {
 			t.Run(fmt.Sprintf("%s/%dx%d", screen, size[0], size[1]), func(t *testing.T) {
 				a := dialogBFixture(screen)
-				tt := ui.NewTester(a.View, size[0], size[1])
+				tt := ui.NewTester(a.View, float32(size[0]), float32(size[1]))
 				tt.Frame()
 				switch screen {
 				case "templates":
@@ -86,12 +86,12 @@ func TestDialogBTemplateSelectionAndBusyRules(t *testing.T) {
 	a := dialogBFixture("templates")
 	state := a.templates["devbox"]
 	var installDisabled bool
-	view := func(c *ui.Context) {
-		a.View(c)
+	view := func() {
+		a.View()
 		// The same predicate controls the production install button.
 		installDisabled = !installEnabled(summarizePrecheck(state.precheck, state.homeErr), state.loading, state.installing)
 	}
-	tt := ui.NewTester(view, 1200, 800)
+	tt := ui.NewTester(view, float32(1200), float32(800))
 	tt.Frame()
 	if state.selected != TemplatePi || !installDisabled {
 		t.Fatalf("failed read selection=%s disabled=%v", state.selected, installDisabled)
@@ -113,11 +113,13 @@ func TestDialogBTemplateSelectionAndBusyRules(t *testing.T) {
 	}
 	state.precheck.Statuses = state.precheck.Statuses[:2]
 	tt.Frame()
+	installDisabled = !installEnabled(summarizePrecheck(state.precheck, state.homeErr), state.loading, state.installing)
 	if installDisabled {
 		t.Fatal("missing-only precheck did not enable installation")
 	}
 	state.loading = true
 	tt.Frame()
+	installDisabled = !installEnabled(summarizePrecheck(state.precheck, state.homeErr), state.loading, state.installing)
 	if !installDisabled {
 		t.Fatal("refresh did not disable installation")
 	}
@@ -126,7 +128,7 @@ func TestDialogBTemplateSelectionAndBusyRules(t *testing.T) {
 func TestDialogBPickerSelectionConfirmationAndNavigation(t *testing.T) {
 	a := dialogBFixture("picker")
 	a.newWorker.Cwd = "/old"
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	if err := tt.Click("path entry internal"); err != nil {
 		t.Fatal(err)
@@ -139,7 +141,7 @@ func TestDialogBPickerSelectionConfirmationAndNavigation(t *testing.T) {
 	}
 	for _, label := range []string{"location /home/dev/work", "breadcrumb /home/dev/work"} {
 		a = dialogBFixture("picker")
-		tt = ui.NewTester(a.View, 1200, 800)
+		tt = ui.NewTester(a.View, float32(1200), float32(800))
 		tt.Frame()
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)

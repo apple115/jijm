@@ -488,7 +488,7 @@ func TestTerminalStartsOnProjectTarget(t *testing.T) {
 		t.Fatalf("screen was not sized from the stream: %v", screen.resizes)
 	}
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	for _, label := range []string{"terminal page", "terminal page header", "restart terminal", "close terminal"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("missing %q in %q", label, tt.Texts())
@@ -1009,7 +1009,7 @@ func TestTerminalExitShowsCodeAndRestartReplacesIt(t *testing.T) {
 	oldConn.end(&hc.AttachCloseError{Reason: "exit", ExitCode: &code})
 	h.waitFor("exited", func() bool { return item.phase == shellExited })
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("退出码 7") || len(tt.Texts()) == 0 {
 		t.Fatalf("exit state missing: %q", tt.Texts())
 	}
@@ -1119,7 +1119,7 @@ func TestTerminalStreamDropWhenTerminalIsGoneShowsCleanExit(t *testing.T) {
 			if n := len(h.attachCalls()); n != 1 {
 				t.Fatalf("attach calls %d, want no reattach", n)
 			}
-			tt := ui.NewTester(a.View, 1100, 720)
+			tt := ui.NewTester(a.View, float32(1100), float32(720))
 			if want == shellExited {
 				text, ok := shellExitSummary(item.exitErr)
 				if text != errShellConnectionLost.Error() || ok || !tt.HasText(text) {
@@ -1158,7 +1158,7 @@ func TestTerminalExitCodeDoesNotReattach(t *testing.T) {
 	if n := len(h.attachCalls()); n != 1 {
 		t.Fatalf("attach calls %d, want no reattach", n)
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("退出码 3") {
 		t.Fatalf("exit code missing: %q", tt.Texts())
 	}
@@ -1240,7 +1240,7 @@ func TestTerminalStreamDropAfterPersonExitShowsCleanExit(t *testing.T) {
 	if text != "退出码 0" || !ok {
 		t.Fatalf("summary %q ok=%v, want a clean exit", text, ok)
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("退出码 0") {
 		t.Fatalf("clean exit missing: %q", tt.Texts())
 	}
@@ -1280,7 +1280,7 @@ func TestTerminalFailureShowsErrorAndRetries(t *testing.T) {
 	item := a.terminals.selected
 	h.waitFor("failed", func() bool { return item.phase == shellFailed })
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if !tt.HasText("hc: disconnected") {
 		t.Fatalf("failure state missing: %q", tt.Texts())
 	}
@@ -1351,7 +1351,7 @@ func TestTerminalAttachFailureStaysReadable(t *testing.T) {
 	if item.phase != shellFailed || item.err == "" {
 		t.Fatalf("a live projection hid the attach failure: %+v", item)
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	if _, ok := tt.Find("retry terminal"); !ok {
 		t.Fatalf("the retry row went away: %q", tt.Texts())
 	}

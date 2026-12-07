@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/chatengine"
 	"jijm/internal/hc"
@@ -78,6 +79,15 @@ type App struct {
 	sshResources    sshResourcePanel
 	win             *mygo.Window
 	frames          *frameLoop
+	themeSig        string
+	uiRev           *ui.Store[uint64]
+	uiCtx           *uiContext
+	chatRows        *ui.Signal[[]chatRow]
+	diagramRev      *ui.Signal[int]
+	chatRowsChat    string
+	chatRowsRev     int
+	binds           uiBindings
+	folds           map[string]*foldState
 	power           powerState
 	resizeTimer     *time.Timer // debounces window size saves
 	hcPath          string
@@ -255,7 +265,6 @@ type App struct {
 	draftImages       []ChatImage // attached to the active chat's composer
 	draftImageKeys    []uint64
 	nextDraftImageKey uint64
-	listExits         map[string]*listExitTrack
 	// clipboardBusy guards the background read of a pasteboard picture, so
 	// a held paste key does not start a helper per repeat.
 	clipboardBusy bool
@@ -477,6 +486,8 @@ func New(hcPath string) *App {
 		fileMore:           make(map[string]bool),
 		sidebarWidth:       workbenchRailWidth,
 		inspector:          inspectorState{},
+		chatRows:           ui.NewSignalFunc[[]chatRow](nil, nil),
+		diagramRev:         ui.NewSignal(0),
 		outputs:            make(map[string]*TerminalOutput),
 		reading:            make(map[string]bool),
 		readKeys:           make(map[string]string),
@@ -496,11 +507,6 @@ func New(hcPath string) *App {
 		deleting:           make(map[string]*chatDeleteState),
 	}
 
-	a.machinesList.Key = func(i int) any { return a.machines[i].Name }
-	a.machinesList.Label = func(i int) string { return a.machines[i].Name }
-
-	a.chatList.Key = func(i int) any { return chatRowKey(a.chat, i) }
-	a.chatList.FollowEnd = true
 	a.initViewState()
 
 	// One in-memory chat keeps the composer usable before jijm.chats
@@ -511,22 +517,6 @@ func New(hcPath string) *App {
 	a.chats = []*chatState{initial}
 	a.activeChatID = initial.meta.ID
 	a.startupChatID = initial.meta.ID
-
-	a.git.statusList.Key = func(i int) any {
-		if i <= 0 {
-			return "all-changes"
-		}
-		e := a.git.data.Status.Entries[i-1]
-		return e.X + e.Y + "\x00" + e.Orig + "\x00" + e.Path
-	}
-	a.git.statusList.Label = func(i int) string {
-		if i <= 0 {
-			return "all changes"
-		}
-		return a.git.data.Status.Entries[i-1].Path
-	}
-	a.git.logList.Key = func(i int) any { return a.git.data.Log.Commits[i].Hash }
-	a.git.logList.Label = func(i int) string { return a.git.data.Log.Commits[i].Subject }
 
 	a.guiClient = false
 	return a
@@ -1026,6 +1016,7 @@ func (a *App) refresh() {
 	// A notification click can name a run whose snapshot had not arrived
 	// yet; retry it once the run list is current.
 	a.applyPendingReveal()
+	a.publishUI()
 }
 
 func (a *App) runByID(id string) (Run, bool) {

@@ -18,7 +18,7 @@ func hoverTip(t *testing.T, tt *ui.Tester, label string) {
 	if !ok {
 		t.Fatalf("no element %q: %q", label, tt.Texts())
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
 }
@@ -29,7 +29,7 @@ func TestDialogHeadersShowVisibleTitles(t *testing.T) {
 	t.Run("settings", func(t *testing.T) {
 		a := managementFixture("settings", "light")
 		a.post = func(func()) {}
-		tt := ui.NewTester(a.View, 1200, 800)
+		tt := ui.NewTester(a.View, float32(1200), float32(800))
 		tt.Frame()
 		if !tt.HasText("Settings") {
 			t.Fatalf("settings header has no visible title: %q", tt.Texts())
@@ -43,7 +43,7 @@ func TestDialogHeadersShowVisibleTitles(t *testing.T) {
 			{Kind: TemplateClaude, Path: TemplatePath("/home/dev", TemplateClaude)},
 		}}
 		a.templateModalOn, a.templateModalOpen = "devbox", true
-		tt := ui.NewTester(a.View, 1000, 700)
+		tt := ui.NewTester(a.View, float32(1000), float32(700))
 		tt.Frame()
 		if !tt.HasText("模板") {
 			t.Fatalf("templates header has no visible title: %q", tt.Texts())
@@ -52,12 +52,12 @@ func TestDialogHeadersShowVisibleTitles(t *testing.T) {
 	t.Run("pairing", func(t *testing.T) {
 		a := New("")
 		a.mobilePairing.open = true
-		tt := ui.NewTester(a.View, 1000, 700)
+		tt := ui.NewTester(a.View, float32(1000), float32(700))
 		tt.Frame()
 		if !tt.HasText("配对设备") {
 			t.Fatalf("pairing header has no visible title: %q", tt.Texts())
 		}
-		info, ok := tt.Access("device name")
+		info, ok := tt.AccessNamed("device name")
 		if !ok || info.Placeholder != "设备名称" {
 			t.Fatalf("device name placeholder = %+v, ok=%v", info, ok)
 		}
@@ -67,14 +67,14 @@ func TestDialogHeadersShowVisibleTitles(t *testing.T) {
 	})
 	t.Run("new worker", func(t *testing.T) {
 		a := dialogBFixture("new-worker")
-		tt := ui.NewTester(a.View, 1200, 800)
+		tt := ui.NewTester(a.View, float32(1200), float32(800))
 		tt.Frame()
 		for _, want := range []string{"新建 worker", "名称", "类型", "机器", "工作目录", "任务", "创建"} {
 			if !tt.HasText(want) {
 				t.Errorf("new worker form missing %q: %q", want, tt.Texts())
 			}
 		}
-		info, ok := tt.Access("task")
+		info, ok := tt.AccessNamed("task")
 		if !ok || !strings.Contains(info.Placeholder, "第一条消息") {
 			t.Fatalf("task placeholder = %+v, ok=%v", info, ok)
 		}
@@ -83,7 +83,7 @@ func TestDialogHeadersShowVisibleTitles(t *testing.T) {
 		a := New("")
 		c := activeChat(t, a)
 		a.openRename(renameChatKind, c.meta.ID, c.meta.Title)
-		tt := ui.NewTester(a.View, 1000, 700)
+		tt := ui.NewTester(a.View, float32(1000), float32(700))
 		tt.Frame()
 		if !tt.HasText("重命名") {
 			t.Fatalf("rename has no visible title: %q", tt.Texts())
@@ -98,7 +98,7 @@ func TestDestructiveConfirmationFocusAndRefusal(t *testing.T) {
 	t.Run("chat delete", func(t *testing.T) {
 		a := New("")
 		loadedChats(a, "alpha", "beta")
-		tt := ui.NewTester(a.View, 1100, 720)
+		tt := ui.NewTester(a.View, float32(1100), float32(720))
 		b := a.chatByID(a.chats[1].meta.ID)
 		if b == nil {
 			t.Fatal("no chat")
@@ -108,7 +108,7 @@ func TestDestructiveConfirmationFocusAndRefusal(t *testing.T) {
 		if !tt.Focused("cancel delete") {
 			t.Fatalf("cancel does not take the initial focus: %q", tt.Texts())
 		}
-		info, ok := tt.Access("confirm delete action")
+		info, ok := tt.AccessNamed("confirm delete action")
 		if !ok || info.Disabled {
 			t.Fatalf("delete action = %+v, ok=%v", info, ok)
 		}
@@ -121,12 +121,12 @@ func TestDestructiveConfirmationFocusAndRefusal(t *testing.T) {
 		a.selectedProjectID = "abcdef01"
 		a.orchWorking = true
 		a.requestDeleteProject("abcdef01")
-		tt := ui.NewTester(a.View, 1100, 720)
+		tt := ui.NewTester(a.View, float32(1100), float32(720))
 		tt.Frame()
 		if !tt.HasText("编排器运行中，先结束它再删除当前项目") {
 			t.Fatalf("refusal reason missing: %q", tt.Texts())
 		}
-		info, ok := tt.Access("confirm delete action")
+		info, ok := tt.AccessNamed("confirm delete action")
 		if !ok || !info.Disabled {
 			t.Fatalf("busy project delete action = %+v, ok=%v", info, ok)
 		}
@@ -141,7 +141,7 @@ func TestRenameValidatesInPlaceWithoutTruncating(t *testing.T) {
 	c := activeChat(t, a)
 	a.chatsLoaded = true
 	a.openRename(renameChatKind, c.meta.ID, c.meta.Title)
-	tt := ui.NewTester(a.View, 1000, 700)
+	tt := ui.NewTester(a.View, float32(1000), float32(700))
 	tt.Frame()
 
 	a.renameDialog.name = "   "
@@ -186,14 +186,14 @@ func TestSettingsMobilePortCommitsOnClose(t *testing.T) {
 	a.mobile.Port = 47123
 	a.openSettings()
 	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
 	r, ok := tt.Find("settings content")
 	if !ok {
 		t.Fatal("missing settings content")
 	}
-	tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 10000)
+	tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 10000)
 	tt.Frame()
 	if err := tt.Click("mobile port"); err != nil {
 		t.Fatal(err)
@@ -230,7 +230,7 @@ func TestPairingResetAsksWithTheDeviceCount(t *testing.T) {
 	a.mobile.Port = remote.DefaultPort
 	a.mobile.Devices = []remote.Device{{ID: "dev-1", Name: "iPhone"}}
 	a.mobilePairing = mobilePairingState{open: true}
-	tt := ui.NewTester(a.View, 1000, 700)
+	tt := ui.NewTester(a.View, float32(1000), float32(700))
 	tt.Frame()
 	if err := tt.Click("reset pairing"); err != nil {
 		t.Fatal(err)
@@ -275,7 +275,7 @@ func TestTemplatesDescribeKindsAndKeepInstallErrors(t *testing.T) {
 		{Kind: TemplatePi, Path: TemplatePath("/home/dev", TemplatePi)},
 	}}
 	a.templateModalOn, a.templateModalOpen = "devbox", true
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	if !tt.HasText("Claude Code 的启动模板") {
 		t.Fatalf("template descriptions missing: %q", tt.Texts())
@@ -299,7 +299,7 @@ func TestTemplatesDescribeKindsAndKeepInstallErrors(t *testing.T) {
 func TestSettingsLabelsModelAndAppearance(t *testing.T) {
 	a := managementFixture("settings", "light")
 	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 	for _, want := range []string{"model", "theme", "Default (CLI default)"} {
 		if !tt.HasText(want) {

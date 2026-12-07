@@ -27,7 +27,7 @@ func composerFixture(t *testing.T) (*App, *chatState, *ui.Tester) {
 		{Value: "sonnet", DisplayName: "Sonnet", Description: "Everyday work", ResolvedModel: "claude-sonnet-resolved"},
 		{Value: "opus", DisplayName: "Opus", Description: "Complex work"},
 	}
-	return a, chat, ui.NewTester(a.View, 1100, 720)
+	return a, chat, ui.NewTester(a.View, float32(1100), float32(720))
 }
 
 func requireComposerPopup(t *testing.T, tt *ui.Tester, label string, open bool) {
@@ -173,7 +173,7 @@ func TestComposerCapabilitiesLoadLazily(t *testing.T) {
 	posted := make(chan func(), 2)
 	a.post = func(fn func()) { posted <- fn }
 	chat := a.active()
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	select {
 	case <-started:
 		t.Fatal("render started sidecar before opening a capability")

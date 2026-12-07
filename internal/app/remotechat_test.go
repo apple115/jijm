@@ -583,7 +583,7 @@ func TestRemoteChatComposerDrawsStop(t *testing.T) {
 		return working
 	})
 
-	tt := ui.NewTester(f.app.View, 1100, 720)
+	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
 	tt.Frame()
 	if _, ok := tt.Find("stop"); !ok {
 		t.Fatalf("a running remote chat has no stop control: %q", tt.Texts())

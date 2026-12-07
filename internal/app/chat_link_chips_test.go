@@ -72,7 +72,7 @@ func TestChatLinkChipCopyMenu(t *testing.T) {
 	if err := tt.RightClick("chat link https://example.com/docs"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("复制链接"); err != nil {
+	if err := tt.Click("复制链接"); err != nil {
 		t.Fatal(err)
 	}
 	if got := tt.Clipboard(); got != "https://example.com/docs" {

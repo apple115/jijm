@@ -45,7 +45,7 @@ func newChatTitleSurface(t *testing.T, meta Chat) *chatTitleSurface {
 	}
 	a.activeChatID = chat.meta.ID
 	a.loadActiveMirror(chat)
-	return &chatTitleSurface{app: a, tt: ui.NewTester(a.View, 1200, 800), chat: chat, posted: posted}
+	return &chatTitleSurface{app: a, tt: ui.NewTester(a.View, float32(1200), float32(800)), chat: chat, posted: posted}
 }
 
 // requireShows checks the title on both surfaces in one frame. The sidebar

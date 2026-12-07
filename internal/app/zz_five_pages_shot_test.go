@@ -20,7 +20,7 @@ func TestZZFivePagesShots(t *testing.T) {
 		settingsFile(t)
 		a := managementFixture("settings", "light")
 		a.openSettings()
-		tt := ui.NewTester(a.View, shot.w, shot.h)
+		tt := ui.NewTester(a.View, float32(shot.w), float32(shot.h))
 		tt.Frame()
 		f, err := os.Create(shot.path)
 		if err != nil {

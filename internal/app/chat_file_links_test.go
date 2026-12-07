@@ -79,14 +79,14 @@ func TestChatFileLocalHomeAndMarkdownAnchor(t *testing.T) {
 	a.files.rpc = &fakeFilesRPC{execRes: okExec(filesMarkdownReply(md, "rev-1"))}
 	posted := make(chan func(), 16)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 1200, 760)
+	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 
 	link, ok := tt.Find("spec")
 	if !ok {
 		t.Fatal("Markdown file link missing")
 	}
-	tt.ClickAt(link.X+10, link.Y+link.H/2)
+	tt.ClickAt(ui.Point{X: link.X + 10, Y: link.Y + link.H/2})
 	if a.files.req.file != notePath || a.files.req.anchor != "#overview" || a.files.req.linkRef != "" {
 		t.Fatalf("req = %+v, want file %q anchor #overview", a.files.req, notePath)
 	}
@@ -134,7 +134,7 @@ func chatFileFixture(t *testing.T, text string) (*App, *ui.Tester, chan func()) 
 	a.files.rpc = &fakeFilesRPC{execRes: okExec(`{"text":"one\n世界\nthree\n","revision":"rev","size":20}`)}
 	posted := make(chan func(), 16)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 1200, 760)
+	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 	return a, tt, posted
 }

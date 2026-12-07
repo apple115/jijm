@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
@@ -81,178 +82,176 @@ const (
 	projectsWidth float32 = 960
 )
 
-func Render(c *ui.Context, m Model, dispatch func(Command)) {
-	width, _ := c.Size()
-	frameWidth := float32(width) - m.SidebarWidth - 1
-	ui.Column(c).FillWidth().FillHeight().Label("settings frame").Children(func() {
-		frameHeader(c, m, dispatch)
-		if frameWidth >= 640 {
-			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-				navColumn(c, m, dispatch)
-				formPane(c, m, frameWidth, dispatch)
+func Render(m Model, dispatch func(Command)) {
+	size := ui.Current().Size()
+	frameWidth := func() float32 { return float32(size.Get().Width) - m.SidebarWidth - 1 }
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Label("settings frame").Children(func() {
+		frameHeader(m, dispatch)
+		ui.Show(func() bool { return frameWidth() >= 640 }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+				navColumn(m, dispatch)
+				formPane(m, dispatch)
 			})
-			return
-		}
-		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			navRow(c, m, dispatch)
-			formPane(c, m, frameWidth, dispatch)
+		}, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+				navRow(m, dispatch)
+				formPane(m, dispatch)
+			})
 		})
 	})
 }
 
-func frameHeader(c *ui.Context, m Model, dispatch func(Command)) {
-	t := c.Theme()
-	ui.Row(c).Label("settings header").Height(jui.BandHeight).Shrink(0).FillWidth().
-		Gap(8).Padding(0, 12).AlignItems(ui.Center).Background(t.Background).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		jui.IconButton(c, jui.IconArrowLeft, "close settings", "返回", false, func() {
+func frameHeader(m Model, dispatch func(Command)) {
+	ui.Row().Label("settings header").Style(style.Height(jui.BandHeight), style.NoShrink(true), style.Width(style.Fill), style.Gap(8), style.Padding(0, 12), style.Align(style.Center), style.Background(style.Palette.
+		Background), style.BorderColor(style.Palette.
+		Border), style.BorderWidth(0, 0, 0.5, 0)).Children(func() {
+		jui.IconButton(jui.IconArrowLeft, "close settings", "返回", false, func() {
 			dispatch(Close{})
 		})
-		ui.Icon(c, jui.IconGear).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, "设置").FontSize(m.textSize(TextInterface, 1)).FontWeight(600).TextColor(t.Text)
-		ui.Spacer(c)
+		ui.Icon(jui.IconGear).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+		ui.Text("设置").Style(style.FontSize(m.textSize(TextInterface, 1)), style.FontWeight(600), style.TextColor(style.Palette.Text))
+		ui.Spacer()
 	})
 }
 
-func navColumn(c *ui.Context, m Model, dispatch func(Command)) {
-	t := c.Theme()
-	ui.Column(c).Width(navWidth).Shrink(0).FillHeight().Padding(8).Gap(2).
-		BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Label("settings nav").Children(func() {
+func navColumn(m Model, dispatch func(Command)) {
+	ui.Column().Style(style.Width(navWidth), style.NoShrink(true), style.Height(style.Fill), style.Padding(8), style.Gap(2), style.BorderColor(style.Palette.
+		Border), style.BorderWidth(0, 0.5, 0, 0)).Label("settings nav").Children(func() {
 		for _, section := range sectionList {
-			navButton(c, m, section, false, dispatch)
+			navButton(m, section, false, dispatch)
 		}
 	})
 }
 
-func navRow(c *ui.Context, m Model, dispatch func(Command)) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Shrink(0).Padding(8, 12).Gap(2).Wrap().
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Label("settings nav").Children(func() {
+func navRow(m Model, dispatch func(Command)) {
+	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 12), style.Gap(2), style.Wrap(true), style.BorderColor(style.Palette.
+		Border), style.BorderWidth(0, 0, 0.5, 0)).Label("settings nav").Children(func() {
 		for _, section := range sectionList {
-			navButton(c, m, section, true, dispatch)
+			navButton(m, section, true, dispatch)
 		}
 	})
 }
 
-func navButton(c *ui.Context, m Model, section Section, compact bool, dispatch func(Command)) {
-	t := c.Theme()
+func navButton(m Model, section Section, compact bool, dispatch func(Command)) {
 	active := m.Section == section
-	b := ui.ButtonBase(c).Label("settings nav " + section.NavLabel()).
-		Justify(ui.Start).Gap(7).Radius(6)
+	attrs := []style.Attr{style.Justify(style.Start), style.Gap(7), style.Radius(6)}
 	if compact {
-		b.Height(30).Padding(0, 8)
+		attrs = append(attrs, style.Height(30), style.Padding(0, 8))
 	} else {
-		b.FillWidth().Height(34).Padding(0, 10)
+		attrs = append(attrs, style.Width(style.Fill), style.Height(34), style.Padding(0, 10))
 	}
-	color := t.TextMuted
+	color := style.Palette.TextMuted
 	if active {
-		color = t.Text
-		b.Background(t.Surface)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
+		color = style.Palette.Text
+		attrs = append(attrs, style.Background(style.Palette.Surface))
+	} else {
+		attrs = append(attrs, style.Hover(style.Background(style.Palette.SurfaceHover)))
 	}
+	b := ui.ButtonBase().Label("settings nav " + section.NavLabel()).Style(attrs...)
 	b.Children(func() {
-		ui.Icon(c, section.Icon()).FontSize(14).TextColor(color).Shrink(0)
-		ui.Text(c, section.Title()).FontSize(m.textSize(TextInterface, 0)).TextColor(color).SingleLine()
+		ui.Icon(section.Icon()).Style(style.FontSize(14), style.TextColor(color), style.NoShrink(true))
+		ui.Text(section.Title()).Style(style.FontSize(m.textSize(TextInterface, 0)), style.TextColor(color), style.SingleLine(true))
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		dispatch(SelectSection{Section: section})
-	}
+	})
 }
 
-func formPane(c *ui.Context, m Model, frameWidth float32, dispatch func(Command)) {
-	padding := float32(24)
-	if frameWidth < 640 {
-		padding = 16
-	}
+func formPane(m Model, dispatch func(Command)) {
+	size := ui.Current().Size()
 	maxWidth := formMaxWidth
 	if m.Section == SectionProjects {
 		maxWidth = projectsWidth
 	}
-	ui.Scroll(c).FillWidth().FillHeight().Grow(1).MinHeight(0).Label("settings content").Children(func() {
-		ui.Column(c).FillWidth().MaxWidth(maxWidth).
-			Padding(20, padding, 28, padding).Label("settings form").Children(func() {
-			sectionView(c, m, dispatch)
+	ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1), style.MinHeight(0)).Label("settings content").Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MaxWidth(maxWidth), style.Padding(func() style.Edges {
+			padding := float32(24)
+			if float32(size.Get().Width)-m.SidebarWidth-1 < 640 {
+				padding = 16
+			}
+			return style.Pad(20, padding, 28, padding)
+		})).Label("settings form").Children(func() {
+			sectionView(m, dispatch)
 		})
 	})
 }
 
-func sectionView(c *ui.Context, m Model, dispatch func(Command)) {
-	ui.Column(c).FillWidth().Gap(24).Children(func() {
-		sectionHeader(c, m, m.Section.Title(), m.Section.Description())
+func sectionView(m Model, dispatch func(Command)) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+		sectionHeader(m, m.Section.Title(), m.Section.Description())
 		switch m.Section {
 		case SectionAppearance:
-			appearanceSection(c, m, dispatch)
+			appearanceSection(m, dispatch)
 		case SectionPaths:
-			pathsSection(c, m, dispatch)
+			pathsSection(m, dispatch)
 		case SectionConnections:
-			connectionsSection(c, m, dispatch)
+			connectionsSection(m, dispatch)
 		default:
 			if m.Body != nil {
-				m.Body(c)
+				m.Body()
 			}
 		}
 	})
 }
 
-func sectionHeader(c *ui.Context, m Model, title, description string) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, title).FontSize(m.textSize(TextInterface, 4)).FontWeight(600).TextColor(t.Text)
-		ui.Text(c, description).FontSize(m.textSize(TextInterface, 0)).TextColor(t.TextMuted)
+func sectionHeader(m Model, title, description string) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+		ui.Text(title).Style(style.FontSize(m.textSize(TextInterface, 4)), style.FontWeight(600), style.TextColor(style.Palette.Text))
+		ui.Text(description).Style(style.FontSize(m.textSize(TextInterface, 0)), style.TextColor(style.Palette.TextMuted))
 	})
 }
 
-func groupHeading(c *ui.Context, m Model, text string) {
-	t := c.Theme()
-	ui.Text(c, text).FontSize(m.textSize(TextInterface, 1)).FontWeight(600).TextColor(t.Text).
-		Padding(0, 0, 2, 0)
+func groupHeading(m Model, text string) {
+	ui.Text(text).Style(style.FontSize(m.textSize(TextInterface, 1)), style.FontWeight(600), style.TextColor(style.Palette.Text), style.Padding(0, 0, 2, 0))
 }
 
-func formLabelWidth(c *ui.Context, m Model) float32 {
-	width, _ := c.Size()
-	if float32(width)-m.SidebarWidth-1 < 520 {
-		return 88
+func formLabelWidth(m Model) func() float32 {
+	size := ui.Current().Size()
+	return func() float32 {
+		if float32(size.Get().Width)-m.SidebarWidth-1 < 520 {
+			return 88
+		}
+		return formLabelBase
 	}
-	return formLabelBase
 }
 
-func formRow(c *ui.Context, m Model, id, label string, control func()) {
-	t := c.Theme()
-	row := ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).MinHeight(32).Children(func() {
-		ui.Text(c, label).Label(id + " label").FontSize(m.textSize(TextInterface, 0)).
-			TextColor(t.TextMuted).Width(formLabelWidth(c, m)).Shrink(0).SingleLine()
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(control)
+func formRow(m Model, id, label string, control func()) {
+	row := ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Center), style.MinHeight(32)).Children(func() {
+		ui.Text(label).Label(id+" label").Style(style.FontSize(m.textSize(TextInterface, 0)), style.TextColor(style.Palette.
+			TextMuted), style.Width(formLabelWidth(m)), style.NoShrink(true), style.SingleLine(true))
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(control)
 	})
 	row.Label(id)
 }
 
-func formHelp(c *ui.Context, m Model, text string) {
-	ui.Text(c, text).FontSize(m.textSize(TextInterface, -1)).TextColor(c.Theme().TextMuted).FillWidth()
+func formHelp(m Model, text string) {
+	ui.Text(text).Style(style.FontSize(m.textSize(TextInterface, -1)), style.TextColor(style.Palette.TextMuted), style.Width(style.Fill))
 }
 
-func ActionInk(t *ui.Theme, hovered bool) ui.Color {
+func ActionInk(t *ui.Theme, hovered bool) style.Color {
 	if hovered {
 		return t.Text
 	}
 	return t.TextMuted.Mix(t.Text, 0.55)
 }
 
-func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).Disabled(disabled)
-	ink := ActionInk(t, b.Hovered())
-	b.Children(func() {
-		ui.Icon(c, ic).FontSize(13).TextColor(ink)
-	})
+func iconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	t := ui.Current().Theme()
+	attrs := []style.Attr{
+		style.Padding(5),
+		style.Radius(6),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+	}
 	if disabled {
-		b.Opacity(0.35)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
+		attrs = append(attrs, ui.LiveOpacity(0.35))
 	}
-	if b.Clicked() {
+	b := ui.ButtonBase().Style(attrs...).Label(label).Tooltip(tip).Disabled(disabled)
+	b.Children(func() {
+		ui.Icon(ic).Style(style.FontSize(13), style.TextColor(ActionInk(t, false)))
+	})
+	b.OnClick(func() {
 		fn()
-	}
+	})
 	return b
 }
 
@@ -264,47 +263,50 @@ const (
 	actionDanger
 )
 
-func actionButton(c *ui.Context, m Model, kind actionKind, text, label, tip string, disabled bool, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(5, 12).Radius(6).Label(label).Tooltip(tip).Disabled(disabled)
-	b.Children(func() {
-		ui.Text(c, text).FontSize(m.textSize(TextInterface, 1)).SingleLine()
-	})
+func actionButton(m Model, kind actionKind, text, label, tip string, disabled bool, fn func()) ui.Element {
+	t := ui.Current().Theme()
+	attrs := []style.Attr{style.Padding(5, 12), style.Radius(6)}
 	switch kind {
 	case actionPrimary:
-		b.TextColor(t.AccentText).Background(t.Accent)
+		attrs = append(attrs, style.TextColor(style.Palette.AccentText), style.Background(style.Palette.Accent))
 		if disabled {
-			b.Opacity(0.4)
-		} else if b.Hovered() {
-			b.Background(t.AccentHover)
+			attrs = append(attrs, ui.LiveOpacity(0.4))
+		} else {
+			attrs = append(attrs, style.Hover(style.Background(style.Palette.AccentHover)))
 		}
 	case actionDanger:
-		b.TextColor(ui.Hex("#ffffff")).Background(t.Danger)
+		attrs = append(attrs, style.TextColor(style.Hex("#ffffff")), style.Background(style.Palette.Danger))
 		if disabled {
-			b.Opacity(0.4)
-		} else if b.Hovered() {
-			b.Background(t.Danger.Mix(t.Text, 0.15))
+			attrs = append(attrs, ui.LiveOpacity(0.4))
+		} else {
+			attrs = append(attrs, style.Hover(style.Background(t.Danger.Mix(t.Text, 0.15))))
 		}
 	}
-	if b.Clicked() && !disabled {
-		fn()
-	}
+	b := ui.ButtonBase().Style(attrs...).Label(label).Tooltip(tip).Disabled(disabled)
+	b.Children(func() {
+		ui.Text(text).Style(style.FontSize(m.textSize(TextInterface, 1)), style.SingleLine(true))
+	})
+	b.OnClick(func() {
+		if !disabled {
+			fn()
+		}
+	})
 	return b
 }
 
-func destructiveFooter(c *ui.Context, m Model, cancelLabel, actionText, actionLabel, actionTip, reason string, disabled bool, cancel, confirm func()) {
+func destructiveFooter(m Model, cancelLabel, actionText, actionLabel, actionTip, reason string, disabled bool, cancel, confirm func()) {
+	c := ui.Current()
 	if reason != "" {
-		ui.Text(c, reason).FontSize(m.textSize(TextInterface, 0)).TextColor(c.Theme().Danger).FillWidth()
+		ui.Text(reason).Style(style.FontSize(m.textSize(TextInterface, 0)), style.TextColor(style.Palette.Danger), style.Width(style.Fill))
 	}
 	t := c.Theme()
-	ui.Row(c).FillWidth().Height(52).MinHeight(0).AlignItems(ui.Center).
-		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Text(c, "esc 关闭").FontSize(m.textSize(TextInterface, -1)).
-			TextColor(jui.InkTertiaryColor(t)).SingleLine()
-		ui.Spacer(c)
-		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-			actionButton(c, m, actionNeutral, "取消", cancelLabel, "取消并关闭", false, cancel).AutoFocus()
-			actionButton(c, m, actionDanger, actionText, actionLabel, actionTip, disabled, confirm)
+	ui.Row().Style(style.Width(style.Fill), style.Height(52), style.MinHeight(0), style.Align(style.Center), style.BorderColor(style.Palette.
+		Border), style.BorderWidth(0.5, 0, 0, 0)).Children(func() {
+		ui.Text("esc 关闭").Style(style.FontSize(m.textSize(TextInterface, -1)), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
+		ui.Spacer()
+		ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
+			actionButton(m, actionNeutral, "取消", cancelLabel, "取消并关闭", false, cancel).AutoFocus()
+			actionButton(m, actionDanger, actionText, actionLabel, actionTip, disabled, confirm)
 		})
 	})
 }

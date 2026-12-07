@@ -15,7 +15,7 @@ func TestArchivePageListsOnlyArchivedChatsAndRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.app.openArchive()
-	tt := ui.NewTester(f.app.View, 1100, 720)
+	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
 	tt.Frame()
 
 	if _, ok := tt.Find("archive frame"); !ok {
@@ -63,7 +63,7 @@ func TestArchivePageListsOnlyArchivedChatsAndRestores(t *testing.T) {
 func TestArchivePageEmptyStateAndSearch(t *testing.T) {
 	f := newArchiveFixture(t)
 	f.app.openArchive()
-	tt := ui.NewTester(f.app.View, 1100, 720)
+	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
 	tt.Frame()
 	if !tt.HasText("没有归档的对话") {
 		t.Fatalf("empty archive page missing its state: %q", tt.Texts())

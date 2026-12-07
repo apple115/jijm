@@ -50,7 +50,7 @@ func TestBotChatIsNotOfferedArchive(t *testing.T) {
 	a.loadActiveMirror(botChat)
 	a.chatsLoaded = true
 
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	if _, ok := tt.Find("chat row 项目 bot"); ok {
 		t.Fatalf("the bot chat drew as an ordinary chat row: %q", tt.Texts())

@@ -88,7 +88,7 @@ func (f *auditFixture) selectChat(c *chatState) {
 	f.app.draft = c.draft
 	f.app.draftImages = c.images
 	f.app.selectedProjectID = c.meta.ProjectID
-	f.app.chatList = c.list
+	f.app.chatFollowEnd = c.list.FollowEnd
 }
 
 func (f *auditFixture) render(c *chatState, configure func()) *ui.Tester {
@@ -96,7 +96,7 @@ func (f *auditFixture) render(c *chatState, configure func()) *ui.Tester {
 	if configure != nil {
 		configure()
 	}
-	tt := ui.NewTester(f.app.View, 1400, 860)
+	tt := ui.NewTester(f.app.View, float32(1400), float32(860))
 	tt.Frame()
 	return tt
 }
@@ -756,7 +756,7 @@ func auditFailedRetry(t *testing.T) auditResult {
 		ID: "msg:1", Kind: ChatUser, Text: "failed", DocID: "doc:1", ExecState: "error",
 	})
 	remoteTT := f.render(f.remote, nil)
-	remoteRetry, remoteRetryOK := remoteTT.Access("retry message")
+	remoteRetry, remoteRetryOK := remoteTT.AccessNamed("retry message")
 	f.selectChat(f.remote)
 	f.app.retryRemoteUserItem(f.remote, f.remote.items[0])
 	remoteBlocked := auditChatNotice(f.remote, "host 未连接，无法重试")
@@ -765,7 +765,7 @@ func auditFailedRetry(t *testing.T) auditResult {
 		ID: "msg:1", Kind: ChatUser, Text: "failed", Undelivered: true,
 	})
 	localTT := f.render(f.local, nil)
-	localResend, localResendOK := localTT.Access("resend message")
+	localResend, localResendOK := localTT.AccessNamed("resend message")
 	localOK := localResendOK && !localResend.Disabled
 	remoteOK := remoteRetryOK && !remoteRetry.Disabled && remoteBlocked
 	if !localOK || !remoteOK {
@@ -831,7 +831,7 @@ func auditHeaderControls(t *testing.T) auditResult {
 	local := f.render(f.local, nil)
 	localFound := true
 	for _, label := range []string{"chat search", "settings", "new chat"} {
-		if _, ok := local.Access(label); !ok {
+		if _, ok := local.AccessNamed(label); !ok {
 			localFound = false
 			t.Errorf("local header missing %q", label)
 		}
@@ -839,7 +839,7 @@ func auditHeaderControls(t *testing.T) auditResult {
 	remote := f.render(f.remote, nil)
 	remoteFound := true
 	for _, label := range []string{"chat search", "settings", "new chat"} {
-		if _, ok := remote.Access(label); !ok {
+		if _, ok := remote.AccessNamed(label); !ok {
 			remoteFound = false
 			t.Errorf("remote header missing %q", label)
 		}
@@ -882,9 +882,9 @@ func auditHeaderRestart(t *testing.T) auditResult {
 		}
 	}
 	localTT := f.render(f.local, nil)
-	_, localButton := localTT.Access("restart orchestrator")
+	_, localButton := localTT.AccessNamed("restart orchestrator")
 	remoteTT := f.render(f.remote, nil)
-	_, remoteButton := remoteTT.Access("restart orchestrator")
+	_, remoteButton := remoteTT.AccessNamed("restart orchestrator")
 	localOK := localButton && localStarted
 	remoteOK := remoteButton && f.remote.orch == nil && remoteRestartNotice != ""
 	if !localOK || !remoteOK {

@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
-	updaternative "github.com/egoist/mygo/plugins/updater/native"
+	"github.com/egoist/mygo/plugins/updater"
 
 	"jijm/internal/app"
 	"jijm/internal/hc"
@@ -33,7 +33,7 @@ func main() {
 	// The native update window. With no update feed in the build it never
 	// checks on its own; Settings → About explains that instead of opening
 	// an empty window.
-	mygo.Use(updaternative.Plugin)
+	mygo.Use(updater.Plugin)
 	// Preview builds also accept prereleases; stable builds keep to stable
 	// releases.
 	if strings.Contains(mygo.App.Version(), "-preview") {

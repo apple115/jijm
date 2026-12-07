@@ -221,7 +221,7 @@ func TestSettingsHostSectionRendersEmptyState(t *testing.T) {
 	a := New("")
 	a.openSettings()
 
-	tt := ui.NewTester(a.View, 1200, 2000)
+	tt := ui.NewTester(a.View, float32(1200), float32(2000))
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
 	for _, want := range []string{"Remote hosts", "No remote hosts yet", "Add host…"} {
@@ -242,7 +242,7 @@ func TestSettingsHostSectionRendersHostRow(t *testing.T) {
 	a.remoteHosts = mgr
 	a.openSettings()
 
-	tt := ui.NewTester(a.View, 1200, 2000)
+	tt := ui.NewTester(a.View, float32(1200), float32(2000))
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
 	for _, want := range []string{"Remote hosts", "VPS", "Linux", "Never synced"} {

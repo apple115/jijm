@@ -77,7 +77,7 @@ func TestChatSearchMatchesFoldedToolGroups(t *testing.T) {
 func TestChatSearchBarCountsAndWraps(t *testing.T) {
 	a := New("")
 	a.chat = searchItems()
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	openSearch(t, a, tt)
 	if a.chatSearch.count() != "" {
@@ -135,7 +135,7 @@ func TestChatSearchNavClicksKeepTheQueryFocused(t *testing.T) {
 		t.Run(tc.label, func(t *testing.T) {
 			a := New("")
 			a.chat = searchItems()
-			tt := ui.NewTester(a.View, 1100, 720)
+			tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 			openSearch(t, a, tt)
 			tt.Type("alpha")
@@ -180,7 +180,7 @@ func TestChatSearchNavClicksKeepTheQueryFocused(t *testing.T) {
 func TestChatSearchShowsZeroForNoResults(t *testing.T) {
 	a := New("")
 	a.chat = searchItems()
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	openSearch(t, a, tt)
 	tt.Type("nothing-matches")
@@ -195,7 +195,7 @@ func TestChatSearchShowsZeroForNoResults(t *testing.T) {
 func TestChatSearchEscClosesAndRestoresComposerFocus(t *testing.T) {
 	a := New("")
 	a.chat = searchItems()
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	openSearch(t, a, tt)
 	tt.Type("alpha")
@@ -218,7 +218,7 @@ func TestChatSearchEscClosesAndRestoresComposerFocus(t *testing.T) {
 func TestChatSearchKeepsTheChosenMatchWhenRowsChange(t *testing.T) {
 	a := New("")
 	a.chat = searchItems()
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	openSearch(t, a, tt)
 	tt.Type("alpha")
@@ -258,7 +258,7 @@ func TestChatSearchRecomputesAcrossChatsAndRemembersEach(t *testing.T) {
 		{ID: "second-u2", Kind: ChatUser, Text: "unrelated"},
 	}
 	a.loadActiveMirror(chats[0])
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	openSearch(t, a, tt)
 	tt.Type("alpha")
@@ -295,7 +295,7 @@ func TestChatSearchRecomputesAcrossChatsAndRemembersEach(t *testing.T) {
 func TestChatSearchBarIsIconsOnly(t *testing.T) {
 	a := New("")
 	a.chat = searchItems()
-	tt := ui.NewTester(a.View, 1100, 720)
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
 
 	openSearch(t, a, tt)
 	if !tt.HasText("chat search") {

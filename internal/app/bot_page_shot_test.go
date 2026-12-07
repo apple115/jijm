@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/memory"
@@ -235,7 +236,7 @@ func shotPixel(tt *ui.Tester, r ui.Rect) color.RGBA {
 
 // shotSame compares a rendered pixel with a theme color, whose backing image
 // is straight sRGB like ui.Color's fields.
-func shotSame(px color.RGBA, c ui.Color) bool {
+func shotSame(px color.RGBA, c s.Color) bool {
 	return px.R == c.R && px.G == c.G && px.B == c.B && px.A == c.A
 }
 

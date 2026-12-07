@@ -75,7 +75,7 @@ func TestChatArchiveMenuShots(t *testing.T) {
 
 	t.Run("light menu and archive", func(t *testing.T) {
 		a, _ := chatArchiveShotFixture(t)
-		tt := ui.NewTester(a.View, 1400, 900)
+		tt := ui.NewTester(a.View, float32(1400), float32(900))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		// The tester's clock stands still, so an enter transition would be
@@ -105,7 +105,7 @@ func TestChatArchiveMenuShots(t *testing.T) {
 
 	t.Run("dark menu", func(t *testing.T) {
 		a, _ := chatArchiveShotFixture(t)
-		tt := ui.NewTester(a.View, 1400, 900)
+		tt := ui.NewTester(a.View, float32(1400), float32(900))
 		tt.SetScale(shotScale)
 		tt.SetDark(true)
 		tt.Frame()
@@ -125,7 +125,7 @@ func TestChatArchiveMenuShots(t *testing.T) {
 	t.Run("running chat refusal", func(t *testing.T) {
 		a, chats := chatArchiveShotFixture(t)
 		chats[1].sending = true
-		tt := ui.NewTester(a.View, 1400, 900)
+		tt := ui.NewTester(a.View, float32(1400), float32(900))
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)

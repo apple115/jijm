@@ -50,7 +50,7 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 		ID: "run-wait", ChatID: waiting.meta.ID, Terminal: "t1", Name: "tests",
 		State: "live", Status: "blocked", StatusKind: "permission", CreatedMS: 3_000,
 	}}
-	tt := ui.NewTester(a.View, 1200, 800)
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	return a, tt, bot, running, waiting, done
 }
 
@@ -442,7 +442,7 @@ func TestBotRowsOpenTheirOwnChatAndHeader(t *testing.T) {
 	f := newBotIsolationFixture(t)
 	f.app.activeChatID = f.primary.meta.ID
 	f.app.loadActiveMirror(f.primary)
-	tt := ui.NewTester(f.app.View, 1200, 800)
+	tt := ui.NewTester(f.app.View, float32(1200), float32(800))
 	tt.Frame()
 
 	if err := tt.Click("bot row Bot"); err != nil {
@@ -467,7 +467,7 @@ func TestBotRowsOpenTheirOwnChatAndHeader(t *testing.T) {
 
 func TestBotPageBoardFollowsTheOpenBot(t *testing.T) {
 	f := newBotIsolationFixture(t)
-	tt := ui.NewTester(f.app.View, 1200, 800)
+	tt := ui.NewTester(f.app.View, float32(1200), float32(800))
 
 	openBotFromCard(t, tt, "Bot 2")
 	if _, ok := tt.Find("board row " + f.secondWork.meta.ID); !ok {

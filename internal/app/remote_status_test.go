@@ -90,8 +90,8 @@ func remoteStatusFixture(t *testing.T) (*App, *chatState, *remoteChatLink) {
 }
 
 // remoteSurfaceTexts draws one surface and returns everything it showed.
-func remoteSurfaceTexts(draw func(*ui.Context)) string {
-	tt := ui.NewTester(draw, 900, 700)
+func remoteSurfaceTexts(draw func()) string {
+	tt := ui.NewTester(draw, float32(900), float32(700))
 	tt.Frame()
 	return strings.Join(tt.Texts(), "\n")
 }
@@ -106,9 +106,9 @@ func TestRemoteChatStatusSurfacesAgree(t *testing.T) {
 	a.inspector.tab = inspectorTerminal
 	surfaces := []struct {
 		name string
-		draw func(*ui.Context)
+		draw func()
 	}{
-		{"terminal", func(ctx *ui.Context) { a.remoteTerminalPanelView(ctx) }},
+		{"terminal", func() { a.remoteTerminalPanelView() }},
 	}
 
 	for _, surface := range surfaces {
