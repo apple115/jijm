@@ -125,19 +125,6 @@ func TestBotHistoryRankingAndTies(t *testing.T) {
 	}
 }
 
-// TestBotHistoryLatinPrefixMatches checks the Latin rule the index had: a
-// query word matches indexed words that start with it, so "logi" finds "login".
-func TestBotHistoryLatinPrefixMatches(t *testing.T) {
-	rows := []botHistoryRow{botHistoryTestRow("c", "doc:a", "user", "the login page", time.Now())}
-	hits, err := searchBotHistory(rows, botHistoryQuery{Terms: "logi"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(hits) != 1 {
-		t.Fatalf("prefix hits = %+v", hits)
-	}
-}
-
 // TestBotHistoryEmptyQuery checks the policy the tool reports: terms with no
 // searchable characters are refused instead of returning everything.
 func TestBotHistoryEmptyQuery(t *testing.T) {

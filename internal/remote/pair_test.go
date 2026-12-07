@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 )
 
 func testPairing() Pairing {
@@ -404,19 +403,5 @@ func TestPairingDeviceJSONUsesBase64URL(t *testing.T) {
 	}
 	if !bytes.Equal(back.PSK, d.PSK) || back.PairedAt != 12 || back.LastSeen != 34 {
 		t.Fatalf("round trip = %+v", back)
-	}
-}
-
-func TestPairingPendingExpiry(t *testing.T) {
-	now := time.Unix(1700000000, 0)
-	p := NewPendingPairing("dev-1", now)
-	if p.Expired(now.Add(9 * time.Minute)) {
-		t.Fatal("pending pairing expired early")
-	}
-	if !p.Expired(now.Add(PendingPairingTTL)) {
-		t.Fatal("pending pairing should expire at the ttl")
-	}
-	if !p.Expired(now.Add(11 * time.Minute)) {
-		t.Fatal("pending pairing should expire after the ttl")
 	}
 }

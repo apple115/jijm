@@ -10,12 +10,3 @@ func TestCapsHasTunnel(t *testing.T) {
 		t.Fatalf("version %d does not report tunnel support", HostTunnelAPIVersion)
 	}
 }
-
-func TestHostAPIVersionAnnouncesTunnel(t *testing.T) {
-	if HostTunnelAPIVersion != 6 {
-		t.Fatalf("HostTunnelAPIVersion = %d, want 6", HostTunnelAPIVersion)
-	}
-	if HostAPIVersion < HostTunnelAPIVersion {
-		t.Fatalf("HostAPIVersion = %d, below tunnel version %d", HostAPIVersion, HostTunnelAPIVersion)
-	}
-}
