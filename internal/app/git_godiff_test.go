@@ -312,14 +312,39 @@ func TestWorkbenchRailShowsNestedFoldableWorktrees(t *testing.T) {
 		paths:    []string{base.cwd},
 		selected: base.cwd,
 	}
+	a.workbenchPage = pageGit
 	tt.Frame()
 
 	if _, ok := tt.Find("rail worktree tree"); !ok {
 		t.Fatalf("missing nested worktree tree")
 	}
-	if _, ok := tt.Find("rail worktree " + wtPath); !ok {
+	mainRow, ok := tt.Find("rail worktree " + base.cwd)
+	if !ok {
+		t.Fatalf("missing main worktree row %q", base.cwd)
+	}
+	linkedRow, ok := tt.Find("rail worktree " + wtPath)
+	if !ok {
 		t.Fatalf("missing worktree row %q", wtPath)
 	}
+	selectedFill := jui.SidebarSelectedFill(jui.LightAppearance)
+	if px := tt.Image().RGBAAt(int(mainRow.X+mainRow.W-6), int(mainRow.Y+mainRow.H/2)); !sidebarSameColor(px, selectedFill) {
+		t.Fatalf("main worktree row = %v, want the selected fill %v", px, selectedFill)
+	}
+	if px := tt.Image().RGBAAt(int(linkedRow.X+linkedRow.W-6), int(linkedRow.Y+linkedRow.H/2)); sidebarSameColor(px, selectedFill) {
+		t.Fatalf("linked worktree row is selected before choosing it: %v", px)
+	}
+	a.git.req.cwd = wtPath
+	tt.Frame()
+	mainRow, _ = tt.Find("rail worktree " + base.cwd)
+	linkedRow, _ = tt.Find("rail worktree " + wtPath)
+	if px := tt.Image().RGBAAt(int(linkedRow.X+linkedRow.W-6), int(linkedRow.Y+linkedRow.H/2)); !sidebarSameColor(px, selectedFill) {
+		t.Fatalf("current linked worktree row = %v, want the selected fill %v", px, selectedFill)
+	}
+	if px := tt.Image().RGBAAt(int(mainRow.X+mainRow.W-6), int(mainRow.Y+mainRow.H/2)); sidebarSameColor(px, selectedFill) {
+		t.Fatalf("main worktree row still selected while another is current: %v", px)
+	}
+	a.git.req.cwd = base.cwd
+	tt.Frame()
 	if err := tt.Click("rail worktrees fold"); err != nil {
 		t.Fatal(err)
 	}

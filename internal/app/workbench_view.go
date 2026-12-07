@@ -53,6 +53,12 @@ func (a *App) railSignature() string {
 		b.WriteString(wt.Path)
 	}
 	b.WriteByte(0)
+	if wt, ok := a.currentWorktree(); ok {
+		b.WriteString(wt.Path)
+	}
+	b.WriteByte(0)
+	b.WriteString(a.git.worktreePath)
+	b.WriteByte(0)
 	fmt.Fprint(&b, a.gitRailFolded())
 	b.WriteByte(0)
 	fmt.Fprint(&b, a.gitWorktreesFolded())
@@ -746,7 +752,7 @@ func (a *App) workbenchGitRail() {
 	a.ensureRailGitRepositories()
 	repos := a.gitRailRepositories()
 	worktrees := workbenchWorktrees(a.gitRailWorktrees())
-	hasWorktrees := len(worktrees) > 0
+	hasWorktrees := len(worktrees) > 1
 	multiple := len(repos) > 1 || hasWorktrees
 	folded := multiple && a.gitRailFolded()
 	a.workbenchGitRailRow(multiple, folded)
@@ -841,7 +847,7 @@ func (a *App) workbenchGitRepoRailRow(path string, hasWorktrees bool) {
 	t := c.Theme()
 	curWt, hasCurWt := a.currentWorktree()
 	inLinkedWt := hasCurWt && !samePath(curWt.Path, path)
-	active := a.workbenchPage == pageGit && !inLinkedWt &&
+	active := a.workbenchPage == pageGit && !hasWorktrees && !inLinkedWt &&
 		(a.git.repositories.selected == "" || samePath(a.git.repositories.selected, path))
 	color := s.Palette.TextMuted
 	weight := 400

@@ -161,19 +161,28 @@ func (a *App) isLinkedWorktreePath(path, baseCwd string, remote bool) bool {
 	return false
 }
 
-// gitRailWorktrees returns all linked worktrees belonging to the active
-// repository, excluding the main repository checkout itself.
+// gitRailWorktrees returns the active repository's main checkout and its
+// linked worktrees, the main one first.
 func (a *App) gitRailWorktrees() []git.Worktree {
 	base, ok := a.gitBaseTarget()
 	if !ok {
 		return nil
 	}
-	mainPath := base.cwd
-	if len(a.git.data.Worktrees) > 0 && a.git.data.Worktrees[0].Path != "" {
-		mainPath = a.git.data.Worktrees[0].Path
+	if len(a.git.data.Worktrees) == 0 {
+		return nil
 	}
-	var out []git.Worktree
-	for _, w := range a.git.data.Worktrees {
+	mainPath := base.cwd
+	main := a.git.data.Worktrees[0]
+	if main.Path != "" {
+		mainPath = main.Path
+	} else {
+		main.Path = mainPath
+	}
+	if main.Branch == "" && samePath(main.Path, base.cwd) {
+		main.Branch = a.git.data.Status.Branch
+	}
+	out := []git.Worktree{main}
+	for _, w := range a.git.data.Worktrees[1:] {
 		if w.Path == "" || samePath(w.Path, mainPath) || samePath(w.Path, base.cwd) {
 			continue
 		}
