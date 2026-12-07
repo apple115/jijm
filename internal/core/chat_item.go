@@ -16,8 +16,8 @@ type ChatItem struct {
 	// splices into an earlier turn's output.
 	ReplyTo string
 	Kind    ChatKind
-	Text  string
-	RunID string // only for ChatRun
+	Text    string
+	RunID   string // only for ChatRun
 	// Time is when the transcript recorded the row. A live row is stamped
 	// as it is appended; a replayed one keeps the session's timestamp. It
 	// is zero for rows that predate the field or were assembled in memory.

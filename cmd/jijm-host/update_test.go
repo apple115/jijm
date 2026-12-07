@@ -342,7 +342,7 @@ func TestUpdateEnvReadsEnvironmentOverrides(t *testing.T) {
 func TestExecStartPathParsesSystemdOutput(t *testing.T) {
 	cases := map[string]string{
 		"{ path=/usr/local/bin/jijm-host ; argv[]=/usr/local/bin/jijm-host run ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=379 ; code=(null) ; status=0/0 }": "/usr/local/bin/jijm-host",
-		"{ path= ; argv[]=/home/apple115/jijm-host/jijm-host run ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=380 ; code=(null) ; status=0/0 }":       "/home/apple115/jijm-host/jijm-host",
+		"{ path= ; argv[]=/home/apple115/jijm-host/jijm-host run ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=380 ; code=(null) ; status=0/0 }":               "/home/apple115/jijm-host/jijm-host",
 		"": "",
 	}
 	for in, want := range cases {
