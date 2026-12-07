@@ -266,4 +266,7 @@ func TestWorkbenchTabCapsuleTracksActiveTab(t *testing.T) {
 	if pill.X != firstTab.X || pill.W != firstTab.W {
 		t.Fatalf("capsule = %+v, want the first tab %+v", pill, firstTab)
 	}
+	if want := (workbenchBandHeight - workbenchTabHeight) / 2; pill.Y != want {
+		t.Fatalf("capsule Y = %v, want the band inset %v", pill.Y, want)
+	}
 }

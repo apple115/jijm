@@ -298,7 +298,7 @@ func (a *App) workbenchBand() {
 				ui.Box().Style(s.Position(s.Relative)).Children(func() {
 					ui.Show(hasTabs, func() {
 						ui.Box().Label("workbench tab selection").PassThrough(true).Style(
-							s.Position(s.Absolute), s.Left(0), s.Top(0),
+							s.Position(s.Absolute), s.Left(0), s.Top((workbenchBandHeight-workbenchTabHeight)/2),
 							s.Width(workbenchTabWidth), s.Height(workbenchTabHeight), s.Radius(8),
 							s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 							s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(27, 27, 24, 0.07)}),
