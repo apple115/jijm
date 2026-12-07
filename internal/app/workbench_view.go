@@ -295,7 +295,7 @@ func (a *App) workbenchBand() {
 			Children(func() {
 				activeIndex := sel(a, func() int { return a.workbenchActiveTab })
 				hasTabs := sel(a, func() bool { return len(a.workbenchTabs) > 0 })
-				ui.Box().Style(s.Position(s.Relative)).Children(func() {
+				ui.Box().Style(s.Position(s.Relative), s.Height(workbenchBandHeight), s.Justify(s.Center)).Children(func() {
 					ui.Show(hasTabs, func() {
 						ui.Box().Label("workbench tab selection").PassThrough(true).Style(
 							s.Position(s.Absolute), s.Left(0), s.Top((workbenchBandHeight-workbenchTabHeight)/2),
@@ -382,7 +382,7 @@ func (a *App) workbenchTabView(index int) {
 		return tip
 	})
 	label := tabLabel.Peek()
-	row := ui.Row().Style(s.Width(workbenchTabWidth), s.Height(workbenchTabHeight), s.NoShrink(true), s.Radius(8), s.Padding(0, 10), s.Gap(7), s.Align(s.Center), s.Justify(s.Center), s.Position(s.Relative),
+	row := ui.Row().Style(s.Width(workbenchTabWidth), s.Height(workbenchTabHeight), s.NoShrink(true), s.Radius(8), s.Padding(0, 10), s.Gap(7), s.Align(s.Center), s.Position(s.Relative),
 		s.Dynamic(func() s.Attr {
 			if active.Get() {
 				return s.Of(s.Background(s.Transparent))

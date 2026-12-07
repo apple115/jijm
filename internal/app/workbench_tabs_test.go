@@ -269,4 +269,19 @@ func TestWorkbenchTabCapsuleTracksActiveTab(t *testing.T) {
 	if want := (workbenchBandHeight - workbenchTabHeight) / 2; pill.Y != want {
 		t.Fatalf("capsule Y = %v, want the band inset %v", pill.Y, want)
 	}
+	center := pill.Y + pill.H/2
+	found := false
+	for _, n := range tt.AccessAll() {
+		if n.Role != ui.RoleText || n.Name != first ||
+			n.Bounds.Y < firstTab.Y || n.Bounds.Y+n.Bounds.H > firstTab.Y+firstTab.H {
+			continue
+		}
+		found = true
+		if got := n.Bounds.Y + n.Bounds.H/2; got < center-0.75 || got > center+0.75 {
+			t.Fatalf("tab text center Y = %v, want the capsule's %v", got, center)
+		}
+	}
+	if !found {
+		t.Fatalf("tab title %q not found inside the tab", first)
+	}
 }
