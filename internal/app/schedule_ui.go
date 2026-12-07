@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,12 +39,30 @@ func (a *App) scheduleEntry(project Project) {
 	if link == nil || !link.Caps().HasSchedules() {
 		return
 	}
-	a.workbenchRailRow("project schedules", jui.IconClock, "定时任务", 0, false, false, false, func() {
-		d := &scheduleDialog{open: true, project: project, link: link}
-		a.schedules = d
-		a.publishUI()
-		a.scheduleAction(d, "schedule.list", schedule.Task{})
+	active := a.workbenchPage == pageSchedules && a.schedules != nil && a.schedules.project.ID == project.ID
+	a.workbenchRailRow("project schedules", jui.IconClock, "定时任务", 0, active, false, false, func() {
+		a.setWorkbenchPage(pageSchedules)
 	})
+}
+
+func (a *App) ensureSchedulesPage() {
+	project, ok := a.selectedProject()
+	if !ok {
+		a.schedules = nil
+		return
+	}
+	link := a.remoteChatLinkForHost(project.HostID)
+	if link == nil || !link.Caps().HasSchedules() {
+		a.schedules = nil
+		return
+	}
+	if a.schedules != nil && a.schedules.project.ID == project.ID && a.schedules.link == link {
+		a.schedules.open = true
+		return
+	}
+	d := &scheduleDialog{open: true, project: project, link: link}
+	a.schedules = d
+	a.scheduleAction(d, "schedule.list", schedule.Task{})
 }
 
 func (a *App) scheduleCall(d *scheduleDialog, method string, req host.ScheduleRequest, done func(host.ScheduleResponse)) {
@@ -136,57 +155,99 @@ func (a *App) scheduleParse(d *scheduleDialog) {
 	})
 }
 
-func (a *App) scheduleView() {
-	schedKey := sel(a, func() string {
-		if a.schedules == nil {
-			return ""
+func (a *App) schedulePageWide() bool {
+	width := ui.Current().Size().Get().Width
+	if !a.sidebarCollapsed {
+		width -= workbenchRailWidth
+	}
+	return width >= 880
+}
+
+func (a *App) workbenchSchedulesPage() {
+	key := sel(a, func() string {
+		d := a.schedules
+		if d == nil {
+			return "nil"
 		}
-		return fmt.Sprintf("%p", a.schedules)
+		if d.task == nil {
+			return fmt.Sprintf("%p|none|%t", d, d.busy)
+		}
+		return fmt.Sprintf("%p|%p|%s|%t|%t", d, d.task, d.task.ID, d.busy, d.remove)
 	})
-	ui.DynamicOn(schedKey.Get, func(string) {
-		if d := a.schedules; d != nil {
-			a.scheduleDialogView(d)
-		}
+	ui.DynamicOn(key.Get, func(string) {
+		a.schedulePageBody()
 	})
 }
 
-func (a *App) closeSchedules(d *scheduleDialog) {
-	d.open = false
-	a.bindBool(&d.open).Set(false)
-	a.publishUI()
-}
-
-func (a *App) scheduleDialogView(d *scheduleDialog) {
-	open := a.bindBool(&d.open)
-	taskKey := sel(a, func() string {
-		s := a.schedules
-		if s == nil || s.task == nil {
-			return ""
-		}
-		return fmt.Sprintf("%p", s.task)
-	})
-	errText := sel(a, func() string { return d.err })
-	hasErr := sel(a, func() bool { return d.err != "" })
-	dialogPanelWidth(open, "project schedule dialog", dialogWidthContent, 610, func(_, _ float32) {
-		ui.DynamicOn(taskKey.Get, func(key string) {
-			task := d.task
-			title := "定时任务"
-			if task != nil {
-				title = "编辑定时任务"
-				if task.ID == "" {
-					title = "新建定时任务"
-				}
-			}
-			dialogHeader(jui.IconClock, title, d.project.Name, "close schedules", func() { a.closeSchedules(d) })
-			ui.Show(hasErr, func() {
-				ui.Text(errText).Style(s.TextColor(s.Palette.Danger), s.FontSize(textSize(textInterface, 0)))
-			})
-			if task == nil {
-				a.scheduleList(d)
-			} else {
-				a.scheduleEditor(d)
-			}
+func (a *App) schedulePageBody() {
+	c := ui.Current()
+	t := c.Theme()
+	d := a.schedules
+	if d == nil {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+			ui.Icon(jui.IconClock).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted))
+			ui.Text("定时任务").Style(s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
+			ui.Text("当前项目没有可用的定时任务服务").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
+		return
+	}
+	if !a.schedulePageWide() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(14)).Children(func() {
+			if d.task != nil {
+				a.schedulePageDetail(d)
+				return
+			}
+			a.schedulePageList(d)
+		})
+		return
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Column().Style(s.Width(300), s.NoShrink(true), s.Height(s.Fill), s.Padding(14), s.Gap(8),
+			s.Background(jui.InspectorSurface(t)), s.BorderWidth(0, 0.5, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+			a.schedulePageList(d)
+		})
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(20), s.Gap(10)).Children(func() {
+			if d.task != nil {
+				a.schedulePageDetail(d)
+				return
+			}
+			a.schedulePageEmptyDetail()
+		})
+	})
+}
+
+func (a *App) schedulePageList(d *scheduleDialog) {
+	t := ui.Current().Theme()
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Icon(jui.IconClock).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+		ui.Text("定时任务").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Grow(1))
+		ui.Text(strconv.Itoa(len(d.tasks))).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+	})
+	ui.Text(d.project.Name).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(d.project.Path)
+	a.scheduleList(d)
+}
+
+func (a *App) schedulePageDetail(d *scheduleDialog) {
+	title := "新建定时任务"
+	if d.task != nil && d.task.ID != "" {
+		title = "编辑定时任务"
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Icon(jui.IconClock).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+		ui.Text(title).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text))
+		ui.Text(d.project.Name).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1))
+	})
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.Grow(1), s.MinHeight(0)).Children(func() {
+		a.scheduleEditor(d)
+	})
+}
+
+func (a *App) schedulePageEmptyDetail() {
+	t := ui.Current().Theme()
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+		ui.Icon(jui.IconClock).Style(s.FontSize(28), s.TextColor(jui.InkTertiaryColor(t)))
+		ui.Text("选择左侧的定时任务").Style(s.FontSize(13), s.TextColor(s.Palette.Text))
+		ui.Text("或者新建一个").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
@@ -232,30 +293,40 @@ func (a *App) scheduleList(d *scheduleDialog) {
 }
 
 func (a *App) scheduleRow(d *scheduleDialog, task schedule.Task) {
-	ui.Row().Key(task.ID).Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-		ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(task.Title).Style(s.SingleLine(true))
+	t := ui.Current().Theme()
+	selected := d.task != nil && d.task.ID != "" && d.task.ID == task.ID
+	row := ui.Row().Key(task.ID).Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(6), s.Gap(8), s.Align(s.Center),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.When(selected, s.Background(jui.SidebarSelectedFill(t)))).Label("schedule row " + task.Title)
+	row.OnClick(func() {
+		d.edit(task)
+		a.publishUI()
+	})
+	row.Children(func() {
+		dot := s.Palette.TextMuted
+		if task.Enabled {
+			dot = s.Palette.Success
+		}
+		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(dot), s.NoShrink(true))
+		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Text(task.Title).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			next := "已停用"
 			if task.Enabled {
 				next = "下次 " + scheduleTime(task.Next, task.Zone)
 			}
 			ui.Text(task.Expression+" · "+next).
-				Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
-		label := "启用"
+		toggleTip := "启用"
 		if task.Enabled {
-			label = "停用"
+			toggleTip = "停用"
 		}
-		actionButton(actionNeutral, label, "toggle schedule", "", d.busy, func() {
+		jui.IconButton(jui.IconPower, "toggle schedule", toggleTip, d.busy, func() {
 			task.Enabled = !task.Enabled
 			a.scheduleAction(d, "schedule.save", task)
 		})
-		actionButton(actionNeutral, "立即发起", "run schedule", "", d.busy, func() {
+		jui.IconButton(jui.IconPlay, "run schedule", "立即发起", d.busy, func() {
 			a.scheduleAction(d, "schedule.run", task)
-		})
-		actionButton(actionNeutral, "编辑", "edit schedule", "", d.busy, func() {
-			d.edit(task)
-			a.publishUI()
 		})
 	})
 }

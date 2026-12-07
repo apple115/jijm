@@ -25,6 +25,15 @@ func TestScheduleEditorOpensFromProjectRail(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
+	if a.workbenchPage != pageSchedules {
+		t.Fatalf("schedule rail opened page %v, want the schedules page", a.workbenchPage)
+	}
+	if got := a.workbenchTabLabel(a.workbenchTabs[a.workbenchActiveTab]); got != "定时任务" {
+		t.Fatalf("schedule tab = %q, want 定时任务", got)
+	}
+	if _, ok := tester.Find("project schedule dialog"); ok {
+		t.Fatal("schedules still open a dialog")
+	}
 	if err := tester.Click("new schedule"); err != nil {
 		t.Fatal(err)
 	}

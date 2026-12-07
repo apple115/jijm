@@ -1040,6 +1040,8 @@ func (a *App) workbenchPageView() {
 				a.workbenchTerminalPage()
 			case pageFiles:
 				a.workbenchFilesPage()
+			case pageSchedules:
+				a.workbenchSchedulesPage()
 			default:
 				a.workbenchChatPage()
 			}

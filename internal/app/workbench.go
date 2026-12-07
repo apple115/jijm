@@ -68,6 +68,7 @@ const (
 	pageGitHub
 	pageTerminal
 	pageFiles
+	pageSchedules
 )
 
 // setWorkbenchPage switches the page through the tab model: tool pages open
@@ -131,6 +132,8 @@ func (a *App) applyWorkbenchPage(p workbenchPage) {
 	case pageTerminal:
 		a.syncWorkbenchTerminalSelection()
 		a.syncTerminalPanel()
+	case pageSchedules:
+		a.ensureSchedulesPage()
 	}
 }
 

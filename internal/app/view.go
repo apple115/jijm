@@ -75,7 +75,6 @@ func (a *App) View() {
 		a.settingsView()
 		a.mobilePairingView()
 		a.renameView()
-		a.scheduleView()
 		a.newBotDialogView()
 		a.confirmDeleteView()
 		a.workerSendView()

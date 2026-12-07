@@ -254,6 +254,8 @@ func (a *App) workbenchTabLabel(tab workbenchTab) string {
 		return "Terminal"
 	case pageFiles:
 		return "Files"
+	case pageSchedules:
+		return "定时任务"
 	default:
 		return "Chat"
 	}
@@ -277,6 +279,8 @@ func (a *App) workbenchTabIcon(tab workbenchTab) *ui.SVG {
 		return iconTerminal
 	case pageFiles:
 		return iconFolder
+	case pageSchedules:
+		return iconClock
 	default:
 		return iconChat
 	}
