@@ -98,10 +98,13 @@ func (a *App) terminalPageHeader(item *terminalItem) {
 }
 
 func terminalHeaderIcon(ic *ui.SVG, label, tip string, disabled bool, fn func()) {
+	hovered := ui.NewSignal(false)
 	b := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
 		s.When(!disabled, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-		Label(label).Tooltip(tip).Children(func() {
-		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		Label(label).Tooltip(tip)
+	b.OnHover(func(in bool) { hovered.Set(in) })
+	b.Children(func() {
+		jui.HoverIcon(ic, 12, hovered)
 	})
 	b.OnClick(func() {
 		if disabled {

@@ -7,7 +7,78 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type iconHover struct {
+	frame *ui.SVG
+	spin  float32
+}
+
+func iconHoverOf(ic *ui.SVG) iconHover {
+	switch ic {
+	case IconTrash:
+		return iconHover{frame: IconTrashHover}
+	case IconSave:
+		return iconHover{frame: IconSaveHover}
+	case IconStop:
+		return iconHover{frame: IconStopHover}
+	case IconRefresh:
+		return iconHover{spin: 360}
+	}
+	return iconHover{}
+}
+
+func SpinIcon(ic *ui.SVG, size, deg float32, hovered *ui.Signal[bool]) ui.Element {
+	return ui.Icon(ic).Style(
+		s.FontSize(size),
+		s.TextColor(s.Palette.TextMuted),
+		s.NoShrink(true),
+		s.Rotate(func() float32 {
+			if hovered.Get() {
+				return deg
+			}
+			return 0
+		}),
+		ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: 420 * time.Millisecond, Ease: ui.EaseOut},
+			Pose:      true,
+		}),
+	)
+}
+
+func HoverIcon(ic *ui.SVG, size float32, hovered *ui.Signal[bool]) ui.Element {
+	h := iconHoverOf(ic)
+	if h.spin != 0 {
+		return SpinIcon(ic, size, h.spin, hovered)
+	}
+	if h.frame == nil {
+		return ui.Icon(ic).Style(s.FontSize(size), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	}
+	layer := func(svg *ui.SVG, shown bool) {
+		ui.Icon(svg).Style(
+			s.Position(s.Absolute),
+			s.Left(0),
+			s.Top(0),
+			s.FontSize(size),
+			s.TextColor(s.Palette.TextMuted),
+			s.Opacity(func() float32 {
+				if hovered.Get() == shown {
+					return 1
+				}
+				return 0
+			}),
+			ui.Animate(&ui.Transition{
+				Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut},
+				Opacity:   true,
+			}),
+		)
+	}
+	return ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true), s.Position(s.Relative)).Children(func() {
+		layer(ic, false)
+		layer(h.frame, true)
+	})
+}
+
 func IconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	hovered := ui.NewSignal(false)
 	b := ui.ButtonBase().Style(
 		s.Padding(5),
 		s.Radius(6),
@@ -19,8 +90,10 @@ func IconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Elem
 			Colors:    true,
 			Pose:      true,
 		}),
-	).Label(label).Tooltip(tip).Disabled(disabled).Children(func() {
-		ui.Icon(ic).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+	).Label(label).Tooltip(tip).Disabled(disabled)
+	b.OnHover(func(in bool) { hovered.Set(in) })
+	b.Children(func() {
+		HoverIcon(ic, 13, hovered)
 	})
 	b.OnClick(fn)
 	return b

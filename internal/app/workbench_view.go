@@ -1829,7 +1829,7 @@ func (a *App) workbenchFilesPathBar() {
 					} else {
 						ui.Text("已保存").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					}
-					jui.IconButton(jui.IconCheck, "save file", "保存", !status.dirty || status.saving, a.saveFilesDocument)
+					jui.IconButton(jui.IconSave, "save file", "保存", !status.dirty || status.saving, a.saveFilesDocument)
 				})
 			})
 		})

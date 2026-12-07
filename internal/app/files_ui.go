@@ -30,8 +30,11 @@ func filesIconButtonReason(ic *ui.SVG, label, tip, reason string, disabled bool,
 	}
 	var row ui.Element
 	row = ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Tooltip(shown).Children(func() {
-		b := ui.ButtonBase().Style(s.Width(26), s.Height(26), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label).Children(func() {
-			ui.Icon(ic).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		hovered := ui.NewSignal(false)
+		b := ui.ButtonBase().Style(s.Width(26), s.Height(26), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label)
+		b.OnHover(func(in bool) { hovered.Set(in) })
+		b.Children(func() {
+			jui.HoverIcon(ic, 13, hovered)
 		})
 		if disabled {
 			b.Disabled(true).Style(ui.LiveOpacity(0.35))

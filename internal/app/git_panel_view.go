@@ -556,13 +556,15 @@ func (a *App) gitSyncControl() {
 	busy := a.git.write.busy || a.git.branchSwitching
 	unavailable := busy || !targetOK || a.gitExec() == nil
 	choice := ui.NewSignal("")
+	hovered := ui.NewSignal(false)
 	sel := ui.SelectBaseOpen(choice, a.bindBool(&a.git.syncOpen))
 	trigger := sel.Trigger.Style(s.Height(26), s.Padding(0, 5), s.Radius(6), s.Gap(3),
 		s.When(unavailable, s.Opacity(0.35)),
 		s.When(!unavailable, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 		Label("git sync").Tooltip("同步（获取 / 拉取 / 推送）").Disabled(unavailable)
+	trigger.OnHover(func(in bool) { hovered.Set(in) })
 	trigger.Children(func() {
-		ui.Icon(iconGitSync).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		jui.SpinIcon(iconGitSync, 12, 180, hovered)
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	if a.git.syncBusy != "" {
@@ -748,11 +750,14 @@ func (a *App) gitChangeRow(e model.Entry) {
 // gitRowAction is one quiet glyph at the end of a change row: a 20 DIP
 // target around an 11px icon, with the row's own hover wash.
 func gitRowAction(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	hovered := ui.NewSignal(false)
 	b := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4),
 		s.When(!disabled, s.Hover(s.Background(s.Palette.SurfaceHover))),
 		s.Disabled(s.Opacity(0.35))).Label(label).Tooltip(tip).
-		Disabled(disabled).Children(func() {
-		ui.Icon(ic).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+		Disabled(disabled)
+	b.OnHover(func(in bool) { hovered.Set(in) })
+	b.Children(func() {
+		jui.HoverIcon(ic, 11, hovered)
 	})
 	b.OnClick(func() {
 		if disabled {
