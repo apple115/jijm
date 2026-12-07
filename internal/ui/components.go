@@ -106,7 +106,7 @@ func DialogScrim(t *ui.Theme) s.Color {
 	if t.Dark {
 		return s.RGBA(0, 0, 0, 0.45)
 	}
-	return s.RGBA(31, 30, 28, 0.12)
+	return s.RGBA(27, 27, 24, 0.12)
 }
 
 func DialogRule() {

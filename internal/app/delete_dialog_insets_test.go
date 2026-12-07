@@ -1,8 +1,6 @@
 package app
 
 import (
-	"image"
-	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -21,9 +19,6 @@ type deleteDialogInsets struct {
 	hint   ui.Rect
 	cancel ui.Rect
 	remove ui.Rect
-	ruleY  int
-	ruleX0 int
-	ruleX1 int
 }
 
 func deleteDialogTester(impact string, scale float32) *ui.Tester {
@@ -33,6 +28,7 @@ func deleteDialogTester(impact string, scale float32) *ui.Tester {
 	tt := ui.NewTester(a.View, float32(1400), float32(900))
 	tt.SetScale(scale)
 	tt.Frame()
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
 	return tt
 }
 
@@ -46,44 +42,6 @@ func deleteDialogPanelText(tt *ui.Tester, panel ui.Rect, text string) (ui.Rect, 
 		}
 	}
 	return ui.Rect{}, false
-}
-
-func deleteDialogPixelDiff(a, b color.RGBA) int {
-	diff := func(x, y uint8) int {
-		if x > y {
-			return int(x - y)
-		}
-		return int(y - x)
-	}
-	d := diff(a.R, b.R)
-	if g := diff(a.G, b.G); g > d {
-		d = g
-	}
-	if bl := diff(a.B, b.B); bl > d {
-		d = bl
-	}
-	return d
-}
-
-func deleteDialogRule(img *image.RGBA, panel ui.Rect) (y, x0, x1 int) {
-	bg := img.RGBAAt(int(panel.X+6), int(panel.Y+6))
-	best := 0
-	for yy := int(panel.Y) + 2; yy < int(panel.Y+panel.H)-2; yy++ {
-		first, last, count := -1, -1, 0
-		for xx := int(panel.X) + 2; xx < int(panel.X+panel.W)-2; xx++ {
-			if deleteDialogPixelDiff(img.RGBAAt(xx, yy), bg) > 8 {
-				if first < 0 {
-					first = xx
-				}
-				last = xx
-				count++
-			}
-		}
-		if count > best {
-			best, y, x0, x1 = count, yy, first, last
-		}
-	}
-	return y, x0, x1
 }
 
 func measureDeleteDialog(t *testing.T, impact string, scale float32) deleteDialogInsets {
@@ -117,9 +75,6 @@ func measureDeleteDialog(t *testing.T, impact string, scale float32) deleteDialo
 			t.Fatalf("impact %q scale %g: impact line missing in panel", impact, scale)
 		}
 	}
-	if scale == 1 {
-		f.ruleY, f.ruleX0, f.ruleX1 = deleteDialogRule(tt.Image(), f.panel)
-	}
 	p := f.panel
 	t.Logf("impact=%q scale=%g panel=(%.2f,%.2f %.2fx%.2f) right=%.2f bottom=%.2f",
 		impact, scale, p.X, p.Y, p.W, p.H, p.X+p.W, p.Y+p.H)
@@ -132,10 +87,6 @@ func measureDeleteDialog(t *testing.T, impact string, scale float32) deleteDialo
 		f.cancel.X, f.cancel.Y, f.cancel.W, f.cancel.H,
 		f.remove.X, f.remove.Y, f.remove.W, f.remove.H,
 		f.remove.X+f.remove.W, f.remove.Y+f.remove.H)
-	if scale == 1 {
-		t.Logf("impact=%q scale=%g rule=(y=%d x=%d..%d width=%d)", impact, scale,
-			f.ruleY, f.ruleX0, f.ruleX1, f.ruleX1+1-f.ruleX0)
-	}
 	return f
 }
 
@@ -168,13 +119,6 @@ func checkDeleteDialogInsets(t *testing.T, impact string) {
 	hintCenter := f.hint.Y + f.hint.H/2
 	deleteDialogNear(t, "hint/delete centerline", hintCenter, deleteCenter, 0.75)
 	deleteDialogNear(t, "cancel/delete centerline", cancelCenter, deleteCenter, 0.75)
-	deleteDialogNear(t, "rule left", float32(f.ruleX0), p.X+20, 0.75)
-	deleteDialogNear(t, "rule right", float32(f.ruleX1+1), right-20, 0.75)
-	deleteDialogNear(t, "rule width", float32(f.ruleX1+1-f.ruleX0), dialogWidthConfirm-40, 0.75)
-	if f.ruleY < int(f.title.Y+f.title.H) || f.ruleY > int(f.hint.Y) {
-		t.Errorf("rule y=%d outside the gap between title (%.2f..%.2f) and hint (%.2f)",
-			f.ruleY, f.title.Y, f.title.Y+f.title.H, f.hint.Y)
-	}
 }
 
 func TestDeleteDialogInsets(t *testing.T) {

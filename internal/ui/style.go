@@ -82,20 +82,20 @@ var (
 // and one ink. Colour is reserved for meaning — crimson only for something
 // that runs or something that cannot be undone, jade only for what landed.
 const (
-	PaperCanvas     = "#FDFDFC" // Radix Sand 1
-	PaperInspector  = "#F9F9F8" // Radix Sand 2
-	PaperSidebar    = "#F1F0EF" // Radix Sand 3
-	SidebarPaper    = "#F9F9F8" // Radix Sand 2
-	SandSubtle      = "#E9E8E6" // Radix Sand 4
-	SandSelected    = "#E2E1DE" // Radix Sand 5
-	SandRowSelected = "#F1F0EF" // Radix Sand 3
-	InkPrimary      = "#21201C" // Radix Sand 12
-	InkSecondary    = "#63635E" // Radix Sand 11
-	InkTertiary     = "#8D8D86" // Radix Sand 9
-	HairlineSand    = "#DAD9D6" // Radix Sand 6
-	CrimsonMuji     = "#CE2C31" // Radix Red 11
-	JadeApple       = "#218358" // Radix Green 11
-	AmberWarn       = "#AB6400" // Radix Amber 11
+	PaperCanvas     = "#FFFFFF"
+	PaperInspector  = "#FCFCFB"
+	PaperSidebar    = "#FCFCFB"
+	SidebarPaper    = "#FAFAF8"
+	SandSubtle      = "#F4F4F1"
+	SandSelected    = "#ECECE7"
+	SandRowSelected = "#ECECE7"
+	InkPrimary      = "#1B1B18"
+	InkSecondary    = "#67665F"
+	InkTertiary     = "#95948C"
+	HairlineSand    = "#E8E7E3"
+	CrimsonMuji     = "#C4342F"
+	JadeApple       = "#217A50"
+	AmberWarn       = "#96620B"
 )
 
 // SidebarSelectedFill is the selected list row: the artboard's soft sand in
@@ -110,14 +110,14 @@ func SidebarSelectedFill(t *ui.Theme) s.Color {
 // InkTertiaryColor is the muted ink one step lighter than TextMuted: ages,
 // counts and shortcut glyphs sit on it and never compete with a sentence.
 func InkTertiaryColor(t *ui.Theme) s.Color {
-	return t.TextMuted.Mix(t.Background, 0.45)
+	return t.TextMuted.Mix(t.Background, 0.30)
 }
 
 func UnreadDotColor(t *ui.Theme) s.Color {
 	if t.Dark {
 		return s.Hex("#70B8FF")
 	}
-	return s.Hex("#0D74CE")
+	return s.Hex("#2D5B8E")
 }
 
 // Keep the system font and native spacing, with a 13px control baseline.
@@ -161,8 +161,8 @@ func AppAppearance(base *ui.Theme) *ui.Theme {
 		t.Danger = s.Hex(CrimsonMuji)
 		t.Warning = s.Hex(AmberWarn)
 		t.Success = s.Hex(JadeApple)
-		t.Selection = s.RGBA(31, 30, 28, 0.16)
-		t.Focus = s.RGBA(31, 30, 28, 0.20)
+		t.Selection = s.RGBA(27, 27, 24, 0.16)
+		t.Focus = s.RGBA(27, 27, 24, 0.20)
 	}
 	return &t
 }

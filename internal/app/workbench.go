@@ -19,8 +19,8 @@ const (
 )
 
 const (
-	workbenchDesk   = "#DAD9D6" // Radix Sand 6
-	workbenchCanvas = "#E9E8E6" // Radix Sand 4
+	workbenchDesk   = "#E8E7E3"
+	workbenchCanvas = "#F4F4F1"
 )
 
 func workbenchHeadless() bool {

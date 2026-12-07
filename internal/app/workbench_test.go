@@ -247,8 +247,8 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	a.setChatUnread(chat.meta.ID, true)
 	tt.Frame()
 	blue := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(blue, s.Hex("#0D74CE")) {
-		t.Fatalf("unread dot = %v, want the unread blue %v", blue, s.Hex("#0D74CE"))
+	if !sidebarSameColor(blue, s.Hex("#2D5B8E")) {
+		t.Fatalf("unread dot = %v, want the unread blue %v", blue, s.Hex("#2D5B8E"))
 	}
 	waitSettings()
 	if !loadSettings().UnreadChats[chat.meta.ID] {

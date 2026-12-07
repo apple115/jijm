@@ -153,7 +153,7 @@ func (a *App) settingsRailBody() {
 	activeSection := sel(a, func() settingsSection { return a.settingsForm.section })
 	activeAbout := sel(a, func() bool { return a.settingsForm.section == settingsSectionAbout })
 	back := ui.ButtonBase().Label("close settings").Style(style.Width(style.Fill), style.Height(32), style.Radius(8), style.Padding(0, 8), style.Gap(7), style.Align(style.Center), style.Background(raisedSurface(t)), style.BorderWidth(0.5), style.BorderColor(style.Palette.
-		Border), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: style.RGBA(31, 30, 28, 0.05)}), style.Hover(style.Background(style.Palette.SurfaceHover))).Tooltip("Back to app (Esc)")
+		Border), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: style.RGBA(27, 27, 24, 0.05)}), style.Hover(style.Background(style.Palette.SurfaceHover))).Tooltip("Back to app (Esc)")
 	back.Children(func() {
 		ui.Icon(iconArrowLeft).Style(style.FontSize(14), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		ui.Text("Back to app").Style(style.FontSize(12.5), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Grow(1))
@@ -188,7 +188,7 @@ func (a *App) settingsRailBody() {
 			if active {
 				b.Style(style.Background(style.Palette.SurfacePressed))
 			} else {
-				b.Style(style.Hover(style.Background(style.RGBA(33, 32, 28, 0.055))))
+				b.Style(style.Hover(style.Background(style.RGBA(27, 27, 24, 0.055))))
 			}
 			b.Children(func() {
 				iconColor := style.Palette.TextMuted
@@ -217,7 +217,7 @@ func (a *App) settingsNavRow(section settingsSection, active bool) {
 	if active {
 		b.Style(style.Background(style.Palette.SurfacePressed))
 	} else {
-		b.Style(style.Hover(style.Background(style.RGBA(33, 32, 28, 0.055))))
+		b.Style(style.Hover(style.Background(style.RGBA(27, 27, 24, 0.055))))
 	}
 	b.Children(func() {
 		iconColor := style.Palette.TextMuted
@@ -264,7 +264,7 @@ func (a *App) settingsFrame() {
 func settingsCard(build func()) {
 	c := ui.Current()
 	t := c.Theme()
-	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Overflow(style.Clip), style.Background(raisedSurface(t)), style.BorderWidth(0.5), style.BorderColor(style.Hex("#E4E2DE")), style.Radius(12), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: style.RGBA(31, 30, 28, 0.03)}), style.Padding(0, 16)).Children(build)
+	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Overflow(style.Clip), style.Background(raisedSurface(t)), style.BorderWidth(0.5), style.BorderColor(style.Hex("#E8E7E3")), style.Radius(12), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: style.RGBA(27, 27, 24, 0.03)}), style.Padding(0, 16)).Children(build)
 }
 
 func (a *App) settingsSectionView(section settingsSection) {
@@ -320,7 +320,7 @@ func settingsGroupHeading(text string) {
 // lookup by that name reaches the control itself even when the row grows
 // taller than one control, as a font row with its sample does.
 func (a *App) settingsFormRow(id, label string, control func()) {
-	ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Center), style.MinHeight(46), style.Padding(8, 0), style.BorderColor(style.Hex("#EBE9E5")), style.BorderWidth(0, 0, 0.5, 0)).Label(id).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Center), style.MinHeight(46), style.Padding(8, 0), style.BorderColor(style.Hex("#EDEDEA")), style.BorderWidth(0, 0, 0.5, 0)).Label(id).Children(func() {
 		ui.Text(label).Label(id+" label").Style(style.FontSize(13), style.FontWeight(500), style.TextColor(style.Palette.
 			Text), style.Width(func() float32 { return a.settingsFormLabelWidth() }), style.NoShrink(true), style.SingleLine(true))
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(control)

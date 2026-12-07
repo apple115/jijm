@@ -241,13 +241,13 @@ func (a *App) workbenchBand() {
 					{"window minimize", s.Hex("#FEBC2E")},
 					{"window zoom", s.Hex("#28C840")},
 				} {
-					ui.Box().Style(s.Width(12), s.Height(12), s.Radius(6), s.Background(def.color), s.BorderWidth(0.5), s.BorderColor(s.RGBA(31, 30, 28, 0.12))).Label(def.label)
+					ui.Box().Style(s.Width(12), s.Height(12), s.Radius(6), s.Background(def.color), s.BorderWidth(0.5), s.BorderColor(s.RGBA(27, 27, 24, 0.12))).Label(def.label)
 				}
 			})
 		}
 		ui.Box().Style(s.Width(20), s.NoShrink(true))
 		toggle := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center),
-			s.Hover(s.Background(s.RGBA(33, 32, 28, 0.07)))).
+			s.Hover(s.Background(s.RGBA(27, 27, 24, 0.07)))).
 			Label("workbench sidebar toggle").
 			Tooltip(func() string {
 				if collapsed.Get() {
@@ -301,7 +301,7 @@ func (a *App) workbenchBand() {
 			a.publishUI()
 		})
 		add := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center), s.Margin(2, 0, 0, 0),
-			s.Hover(s.Background(s.RGBA(33, 32, 28, 0.055)))).
+			s.Hover(s.Background(s.RGBA(27, 27, 24, 0.055)))).
 			Label("new tab").Tooltip("New chat")
 		add.Children(func() {
 			ui.Icon(iconPlus).Style(s.FontSize(14), s.TextColor(inkTertiaryColor(t)))
@@ -361,11 +361,11 @@ func (a *App) workbenchTabView(index int) {
 			if active.Get() {
 				return s.Of(s.Background(s.Palette.Background), s.BorderColor(s.Palette.Border))
 			}
-			return s.Of(s.Background(s.Hex("#F3F2F0")), s.BorderColor(s.Transparent))
+			return s.Of(s.Background(s.Hex("#F4F4F1")), s.BorderColor(s.Transparent))
 		}),
 		s.BorderWidth(0.5),
-		s.When(func() bool { return active.Get() }, s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(31, 30, 28, 0.07)})),
-		s.When(func() bool { return !active.Get() }, s.Hover(s.Background(s.RGBA(33, 32, 28, 0.06)))),
+		s.When(func() bool { return active.Get() }, s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(27, 27, 24, 0.07)})),
+		s.When(func() bool { return !active.Get() }, s.Hover(s.Background(s.RGBA(27, 27, 24, 0.06)))),
 	).Label("workbench tab " + label).Tooltip(tabLabel)
 	row.OnHover(func(in bool) { hovered.Set(in) })
 	row.Children(func() {
@@ -382,7 +382,7 @@ func (a *App) workbenchTabView(index int) {
 			})
 			ui.Show(hovered, func() {
 				close := ui.ButtonBase().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-					s.Hover(s.Background(s.RGBA(33, 32, 28, 0.08)))).
+					s.Hover(s.Background(s.RGBA(27, 27, 24, 0.08)))).
 					Label("close tab " + label).Tooltip("Close tab")
 				close.Children(func() {
 					ui.Icon(iconClose).Style(s.FontSize(10), s.TextColor(inkTertiaryColor(t)))
@@ -406,7 +406,7 @@ func (a *App) workbenchProjectCard() {
 	state := a.sidebarView()
 	picker := sel(a, func() bool { return a.sidebarState.projectPicker })
 	b := ui.ButtonBase().Label("workbench project card").Style(s.Width(s.Fill), s.Height(40), s.Radius(8), s.Padding(5, 8), s.Gap(8), s.Align(s.Center), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-		Border), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(31, 30, 28, 0.05)}),
+		Border), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(27, 27, 24, 0.05)}),
 		s.When(picker, s.Background(s.Palette.SurfaceHover)),
 		s.Hover(s.Background(s.Palette.SurfaceHover)))
 	b.Children(func() {
@@ -464,7 +464,7 @@ func (a *App) workbenchRailFooter() {
 		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(s.Palette.Border), s.Margin(0, 8, 8, 8))
 		footRow := func(label, text string, icon *ui.SVG, trailing string, fn func()) {
 			b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
-				s.Hover(s.Background(s.RGBA(33, 32, 28, 0.055))))
+				s.Hover(s.Background(s.RGBA(27, 27, 24, 0.055))))
 			b.Children(func() {
 				if icon != nil {
 					ui.Icon(icon).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -687,7 +687,7 @@ func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int,
 	}
 	b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
 		s.When(active, s.Background(s.Palette.SurfacePressed)),
-		s.When(!active, s.Hover(s.Background(s.RGBA(33, 32, 28, 0.055)))))
+		s.When(!active, s.Hover(s.Background(s.RGBA(27, 27, 24, 0.055)))))
 	b.Children(func() {
 		ui.Icon(ic).Style(s.FontSize(16), s.TextColor(iconColor), s.NoShrink(true))
 		ui.Text(text).Style(s.FontSize(13), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.

@@ -175,7 +175,7 @@ func filesEditorTheme(t *ui.Theme) *editor.Theme {
 		ct.LineNumber = t.TextMuted.Alpha(0.6)
 		return ct
 	}
-	ct.Background = s.Hex("#fefefd")
+	ct.Background = s.Hex("#FFFFFF")
 	ct.Text = s.Hex("#3a3a3e")
 	ct.LineNumber = s.Hex("#b3b3b8")
 	ct.ActiveLineNumber = t.Text

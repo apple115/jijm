@@ -166,7 +166,7 @@ func (a *App) workbenchPeekDrawer(base *ui.Theme) {
 	ui.Show(open, func() {
 		ui.Themed(workbenchRailAppearance(base)).Label("sidebar peek").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(workbenchRailWidth), s.ZIndex(20)).
 			Children(func() {
-				drawer := ui.Column().Key("workbench peek drawer").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10), s.Background(s.Hex(workbenchCanvas)), s.BorderColor(s.RGBA(31, 30, 28, 0.16)), s.Shadow(s.BoxShadow{X: 14, Y: 0, Blur: 34, Spread: 0, Color: s.RGBA(31, 30, 28, 0.13)}), s.BorderWidth(0, 0.5, 0, 0), s.Radius(0, 10, 10, 0),
+				drawer := ui.Column().Key("workbench peek drawer").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10), s.Background(s.Hex(workbenchCanvas)), s.BorderColor(s.RGBA(27, 27, 24, 0.16)), s.Shadow(s.BoxShadow{X: 14, Y: 0, Blur: 34, Spread: 0, Color: s.RGBA(27, 27, 24, 0.13)}), s.BorderWidth(0, 0.5, 0, 0), s.Radius(0, 10, 10, 0),
 					s.Enter(s.X(-workbenchRailWidth)),
 					s.X(func() float32 {
 						if closing.Get() {

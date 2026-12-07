@@ -110,11 +110,11 @@ func TestSidebarBotCardSurvivesAChatOnlyFilter(t *testing.T) {
 }
 
 func TestSidebarPaperStaysInsideTheSidebar(t *testing.T) {
-	if jui.LightAppearance.Surface != s.Hex("#F1F0EF") {
+	if jui.LightAppearance.Surface != s.Hex("#FCFCFB") {
 		t.Fatalf("the app surface moved with the sidebar: %v", jui.LightAppearance.Surface)
 	}
-	if got := jui.SidebarAppearance(jui.LightAppearance).Background; got != s.Hex("#F9F9F8") {
-		t.Fatalf("the sidebar paper = %v, want #F9F9F8", got)
+	if got := jui.SidebarAppearance(jui.LightAppearance).Background; got != s.Hex("#FAFAF8") {
+		t.Fatalf("the sidebar paper = %v, want #FAFAF8", got)
 	}
 }
 

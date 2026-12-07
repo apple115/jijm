@@ -178,7 +178,7 @@ func (a *App) botIncomingBubble(item ChatItem) {
 		}
 		a.assistantImages(item, origin, 0)
 	}
-	bg := s.Hex("#F9F9F8")
+	bg := s.Hex("#FAFAF8")
 	if t.Dark {
 		bg = s.Palette.Surface
 	}
