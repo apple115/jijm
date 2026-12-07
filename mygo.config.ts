@@ -6,7 +6,7 @@
 const config = {
   name: "jijm",
   identifier: "dev.jijm.app",
-  version: "0.1.1-preview.43",
+  version: "0.1.1-preview.44",
   out: "build",
   icon: "design/jijm-app-icon.png",
   macOS: {
