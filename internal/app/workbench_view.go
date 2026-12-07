@@ -382,7 +382,7 @@ func (a *App) workbenchTabView(index int) {
 		return tip
 	})
 	label := tabLabel.Peek()
-	row := ui.Row().Style(s.Width(workbenchTabWidth), s.Height(workbenchTabHeight), s.NoShrink(true), s.Radius(8), s.Padding(0, 10), s.Gap(7), s.Align(s.Center),
+	row := ui.Row().Style(s.Width(workbenchTabWidth), s.Height(workbenchTabHeight), s.NoShrink(true), s.Radius(8), s.Padding(0, 10), s.Gap(7), s.Align(s.Center), s.Justify(s.Center), s.Position(s.Relative),
 		s.Dynamic(func() s.Attr {
 			if active.Get() {
 				return s.Of(s.Background(s.Transparent))
@@ -398,12 +398,13 @@ func (a *App) workbenchTabView(index int) {
 				labelColor, iconColor = s.Palette.Text, s.Palette.TextMuted
 			}
 			ui.Icon(a.workbenchTabIcon(tab)).Style(s.FontSize(13), s.TextColor(iconColor), s.NoShrink(true))
-			ui.Text(tabLabel).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(labelColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			ui.Text(tabLabel).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(labelColor), s.SingleLine(true), s.MinWidth(0), s.MaxWidth(workbenchTabWidth-72))
 			ui.Show(attention, func() {
 				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Palette.Danger), s.NoShrink(true)).
 					Label("tab attention " + label).Tooltip(attentionTip)
 			})
-			slot := ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+			slot := ui.Box().Style(s.Position(s.Absolute), s.Right(8), s.Top((workbenchTabHeight-16)/2),
+				s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center),
 				s.Opacity(0),
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),

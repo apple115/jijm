@@ -325,7 +325,6 @@ func (a *App) conversationColumn() {
 		}, func() {
 			a.composer()
 		})
-		ui.Box().Style(s.Width(s.Fill), s.Height(24), s.NoShrink(true))
 	})
 }
 
