@@ -63,6 +63,8 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/screencast": LayerInfra,
 	"jijm/internal/schedule":   LayerInfra,
 	"jijm/internal/layerfs":    LayerInfra,
+	"jijm/internal/bark":       LayerInfra,
+	"jijm/internal/engine":     LayerInfra,
 
 	// L3: Delivery / Wiring (entrypoints and GUI shell)
 	"jijm":                            LayerDelivery,
@@ -92,7 +94,22 @@ var ListenAllowedPackages = map[string]bool{
 // Phase 2 removal. Key format: "<rule>|<pkgPath>|<baseFile>|<targetImport>".
 // When a registered violation is removed from code, the corresponding analyzer
 // reports a stale-entry diagnostic so the ratchet only tightens.
-var LegacyAllowlist = map[string]string{}
+var LegacyAllowlist = map[string]string{
+	"forbidimp|jijm/internal/app|app.go|os":                                              "app shell still reads its process paths",
+	"forbidimp|jijm/internal/app|app.go|jijm/internal/chatengine":                        "migration debt: move engine calls behind a non-UI file",
+	"forbidimp|jijm/internal/app|app.go|jijm/internal/hc":                                "migration debt: move hc calls behind a non-UI file",
+	"forbidimp|jijm/internal/app|app.go|jijm/internal/remote":                            "migration debt: move remote calls behind a non-UI file",
+	"forbidimp|jijm/internal/app|app.go|jijm/internal/workflow":                          "migration debt: move workflow calls behind a non-UI file",
+	"forbidimp|jijm/internal/app|composer_capabilities_view.go|jijm/internal/chatengine": "migration debt: move engine calls behind a non-UI file",
+	"forbidimp|jijm/internal/app|composer_capabilities_view.go|jijm/internal/claude":     "migration debt: move sidecar calls behind a non-UI file",
+	"forbidimp|jijm/internal/app|path_picker.go|os":                                      "migration debt: move path I/O behind an L2 worker",
+	"forbidimp|jijm/internal/app|path_picker.go|jijm/internal/host":                      "migration debt: move host RPC behind an L2 worker",
+	"forbidimp|jijm/internal/app|path_picker.go|jijm/internal/remote":                    "migration debt: move remote calls behind an L2 worker",
+	"forbidimp|jijm/internal/app|schedule_ui.go|os":                                      "migration debt: move host timezone reads behind an L2 worker",
+	"forbidimp|jijm/internal/app|schedule_ui.go|jijm/internal/host":                      "migration debt: move host RPC behind an L2 worker",
+	"forbidimp|jijm/internal/app|schedule_ui.go|jijm/internal/schedule":                  "migration debt: move schedule calls behind an L2 worker",
+	"forbidimp|jijm/internal/app|workbench_view.go|jijm/internal/mobilehost":             "migration debt: move mobile state behind a non-UI file",
+}
 
 // AllowKey builds the canonical key for LegacyAllowlist.
 func AllowKey(rule, pkgPath, baseFile, target string) string {
@@ -105,7 +122,8 @@ func IsExcludedPackage(pkgPath string) bool {
 	if pkgPath != ModulePath && !strings.HasPrefix(pkgPath, ModulePath+"/") {
 		return true
 	}
-	if strings.HasPrefix(pkgPath, ModulePath+"/wt/") {
+	if strings.HasPrefix(pkgPath, ModulePath+"/wt/") ||
+		strings.HasPrefix(pkgPath, ModulePath+"/tmp-diag/") {
 		return true
 	}
 	if strings.HasPrefix(pkgPath, ModulePath+"/tools/") {

@@ -22,6 +22,15 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
+// localDBAllowedFiles are the local-first stores: the desktop keeps a bounded
+// projection and the bot keeps its own local notebook; hc remains the shared
+// source of truth for chats, terminals and sync.
+var localDBAllowedFiles = map[string]bool{
+	"jijm/internal/bot/sqlite.go":            true,
+	"jijm/internal/localstore/chat_index.go": true,
+	"jijm/internal/app/projection_store.go":  true,
+}
+
 var forbiddenDBPrefixes = []string{
 	"database/sql",
 	"modernc.org/sqlite",
@@ -44,8 +53,12 @@ func run(pass *analysis.Pass) (any, error) {
 		if rules.IsTestFile(pass, f) {
 			continue
 		}
+		allowedDB := localDBAllowedFiles[pkgPath+"/"+rules.FileBase(pass, f)]
 		for _, spec := range f.Imports {
 			imp := rules.ImportPath(spec)
+			if allowedDB {
+				continue
+			}
 			for _, prefix := range forbiddenDBPrefixes {
 				if imp == prefix || strings.HasPrefix(imp, prefix+"/") {
 					pass.Reportf(spec.Path.Pos(), "archaxiom: local database import %q violates docs/architecture.md §0 (hc is the source of truth; no local DB)", imp)

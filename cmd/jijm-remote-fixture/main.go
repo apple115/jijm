@@ -322,7 +322,7 @@ func newFixtureBackend() *fixtureBackend {
 				ID: "scroll-lab", Title: "Scroll lab",
 				ProjectID: "scroll-lab", ProjectName: "Scroll Lab",
 				UpdatedMS: todayAt(15, 40), Preview: "96 条消息的滚动复现线程",
-				Status: "idle", Role: "work",
+				Status: "idle", Role: "work", BotID: "jijm",
 			},
 		},
 		runs: []remote.RunSummary{

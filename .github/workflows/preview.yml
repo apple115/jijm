@@ -31,6 +31,11 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v7
+        with:
+          # The preview number is the commit count, so the whole history must
+          # be present; it stays unique per build and outlives workflow run
+          # numbers, which may restart lower than an already installed app.
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -84,14 +89,15 @@ jobs:
 
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "branch" ]; then
             base="${APP_VERSION%%-preview*}"
-            APP_VERSION="${base}-preview.${GITHUB_RUN_NUMBER}"
+            commits="$(git rev-list --count HEAD)"
+            APP_VERSION="${base}-preview.${commits}"
             sed -i '' -E "s/^([[:space:]]*version:[[:space:]]*)\"[^\"]*\"/\1\"${APP_VERSION}\"/" mygo.config.ts
             written="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' mygo.config.ts | head -n 1)"
             if [ "$written" != "$APP_VERSION" ]; then
               echo "::error::could not write version $APP_VERSION into mygo.config.ts (found: $written)"
               exit 1
             fi
-            echo "Run $GITHUB_RUN_NUMBER builds $APP_VERSION"
+            echo "Commit $GITHUB_SHA ($commits commits) builds $APP_VERSION"
           fi
 
           if ! printf '%s' "$APP_VERSION" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]*-preview[0-9A-Za-z._-]*$'; then
