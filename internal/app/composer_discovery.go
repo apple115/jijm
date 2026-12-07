@@ -23,6 +23,7 @@ func styleComposerPalette(panel ui.Element, label string, box ui.Element, maxWid
 	size := ui.Current().Size()
 	boxSize := box.Size()
 	attrs := []style.Attr{
+		popoverIn,
 		style.Margin(8, 0),
 		style.Width(func() float32 {
 			w := boxSize.Get().Width
@@ -296,7 +297,7 @@ func (a *App) composerDiscoveryView(chat *chatState, in *ui.TextAreaElement, box
 						composerEmptyState(status, v.err)
 					}
 					for i, hit := range v.hits {
-						rowStyle := []style.Attr{style.Width(style.Fill), style.Height(34), style.Padding(8, 10), style.Gap(8), style.Radius(6)}
+						rowStyle := []style.Attr{style.Width(style.Fill), style.Height(34), style.Padding(8, 10), style.Gap(8), style.Radius(6), itemColorMotion()}
 						if i == v.cursor {
 							rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 						} else {

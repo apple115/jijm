@@ -110,19 +110,27 @@ func (a *App) workbenchView() {
 func (a *App) workbenchBody(base *ui.Theme) {
 	collapsed := sel(a, func() bool { return a.sidebarCollapsed })
 	settings := sel(a, func() bool { return a.settingsOpen })
-	ui.Show(func() bool { return !collapsed.Get() }, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			ui.Show(settings, func() {
-				a.settingsRail(base)
-			}, func() {
-				a.workbenchRail(base)
+	ui.DynamicOn(collapsed.Get, func(collapsed bool) {
+		ui.Box().Key("workbench body "+strconv.FormatBool(collapsed)).Style(
+			s.Width(s.Fill), s.Height(s.Fill),
+			s.Enter(s.Opacity(0), s.X(6)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
+		).Children(func() {
+			if !collapsed {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ui.Show(settings, func() {
+						a.settingsRail(base)
+					}, func() {
+						a.workbenchRail(base)
+					})
+					a.workbenchPageSurface(base)
+				})
+				return
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				a.workbenchPageSurface(base)
+				a.workbenchPeekDrawer(base)
 			})
-			a.workbenchPageSurface(base)
-		})
-	}, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			a.workbenchPageSurface(base)
-			a.workbenchPeekDrawer(base)
 		})
 	})
 }
@@ -285,9 +293,28 @@ func (a *App) workbenchBand() {
 		}), s.NoShrink(true))
 		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Shrink(1), s.MinWidth(0), s.Height(workbenchBandHeight)).Key("workbench tab strip").
 			Children(func() {
-				ui.Row().Style(s.Gap(workbenchTabGap), s.Align(s.Center)).Children(func() {
-					ui.For(tabEntries, func(entry workbenchTabEntry) string { return entry.key() }, func(entry workbenchTabEntry) {
-						a.workbenchTabView(entry.index)
+				activeIndex := sel(a, func() int { return a.workbenchActiveTab })
+				hasTabs := sel(a, func() bool { return len(a.workbenchTabs) > 0 })
+				ui.Box().Style(s.Position(s.Relative)).Children(func() {
+					ui.Show(hasTabs, func() {
+						ui.Box().Label("workbench tab selection").PassThrough(true).Style(
+							s.Position(s.Absolute), s.Left(0), s.Top(0),
+							s.Width(workbenchTabWidth), s.Height(workbenchTabHeight), s.Radius(8),
+							s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+							s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(27, 27, 24, 0.07)}),
+							s.X(func() float32 {
+								return float32(activeIndex.Get()) * (workbenchTabWidth + workbenchTabGap)
+							}),
+							ui.Animate(&ui.Transition{
+								Animation: ui.Animation{Duration: 280 * time.Millisecond, Ease: ui.CubicBezier(.32, .72, 0, 1)},
+								Pose:      true,
+							}),
+						)
+					})
+					ui.Row().Style(s.Gap(workbenchTabGap), s.Align(s.Center)).Children(func() {
+						ui.For(tabEntries, func(entry workbenchTabEntry) string { return entry.key() }, func(entry workbenchTabEntry) {
+							a.workbenchTabView(entry.index)
+						})
 					})
 				})
 			})
@@ -354,20 +381,16 @@ func (a *App) workbenchTabView(index int) {
 		_, tip := a.workbenchTabAttention(tab)
 		return tip
 	})
-	hovered := ui.NewSignal(false)
 	label := tabLabel.Peek()
 	row := ui.Row().Style(s.Width(workbenchTabWidth), s.Height(workbenchTabHeight), s.NoShrink(true), s.Radius(8), s.Padding(0, 10), s.Gap(7), s.Align(s.Center),
 		s.Dynamic(func() s.Attr {
 			if active.Get() {
-				return s.Of(s.Background(s.Palette.Background), s.BorderColor(s.Palette.Border))
+				return s.Of(s.Background(s.Transparent))
 			}
-			return s.Of(s.Background(s.Hex("#F4F4F1")), s.BorderColor(s.Transparent))
+			return s.Of(s.Background(s.Hex("#F4F4F1")))
 		}),
-		s.BorderWidth(0.5),
-		s.When(func() bool { return active.Get() }, s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(27, 27, 24, 0.07)})),
 		s.When(func() bool { return !active.Get() }, s.Hover(s.Background(s.RGBA(27, 27, 24, 0.06)))),
-	).Label("workbench tab " + label).Tooltip(tabLabel)
-	row.OnHover(func(in bool) { hovered.Set(in) })
+	).Group().Label("workbench tab " + label).Tooltip(tabLabel)
 	row.Children(func() {
 		ui.DynamicOn(active.Get, func(active bool) {
 			labelColor, iconColor := s.Palette.TextMuted, inkTertiaryColor(t)
@@ -380,7 +403,12 @@ func (a *App) workbenchTabView(index int) {
 				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Palette.Danger), s.NoShrink(true)).
 					Label("tab attention " + label).Tooltip(attentionTip)
 			})
-			ui.Show(hovered, func() {
+			slot := ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+				s.Opacity(0),
+				s.GroupHover(s.Opacity(1)),
+				s.GroupFocusWithin(s.Opacity(1)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
+			slot.Children(func() {
 				close := ui.ButtonBase().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
 					s.Hover(s.Background(s.RGBA(27, 27, 24, 0.08)))).
 					Label("close tab " + label).Tooltip("Close tab")
@@ -550,7 +578,8 @@ func (a *App) workbenchBotRailSection(project Project, hasProject bool) {
 		color, weight = s.Palette.Text, 600
 	}
 	row := ui.Row().Label("rail bot row").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Align(s.Center), s.Gap(2),
-		s.When(active && len(entries) == 0, s.Background(s.Palette.SurfacePressed)))
+		s.When(active && len(entries) == 0, s.Background(s.Palette.SurfacePressed)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}))
 	row.Children(func() {
 		b := ui.ButtonBase().Label("rail bot").Style(s.Grow(1), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
 			s.When(!(active && len(entries) == 0), s.Hover(s.Background(s.Palette.SurfaceHover))))
@@ -687,7 +716,8 @@ func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int,
 	}
 	b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
 		s.When(active, s.Background(s.Palette.SurfacePressed)),
-		s.When(!active, s.Hover(s.Background(s.RGBA(27, 27, 24, 0.055)))))
+		s.When(!active, s.Hover(s.Background(s.RGBA(27, 27, 24, 0.055)))),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}))
 	b.Children(func() {
 		ui.Icon(ic).Style(s.FontSize(16), s.TextColor(iconColor), s.NoShrink(true))
 		ui.Text(text).Style(s.FontSize(13), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.
@@ -993,20 +1023,26 @@ func (a *App) workbenchPageView() {
 		return page
 	})
 	ui.DynamicOn(page.Get, func(page workbenchPage) {
-		switch page {
-		case pageBot:
-			a.workbenchBotPage()
-		case pageGit:
-			a.workbenchGitPage()
-		case pageGitHub:
-			a.workbenchGitHubPage()
-		case pageTerminal:
-			a.workbenchTerminalPage()
-		case pageFiles:
-			a.workbenchFilesPage()
-		default:
-			a.workbenchChatPage()
-		}
+		ui.Box().Key("workbench page "+strconv.Itoa(int(page))).Style(
+			s.Width(s.Fill), s.Height(s.Fill),
+			s.Enter(s.Opacity(0), s.X(6)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
+		).Children(func() {
+			switch page {
+			case pageBot:
+				a.workbenchBotPage()
+			case pageGit:
+				a.workbenchGitPage()
+			case pageGitHub:
+				a.workbenchGitHubPage()
+			case pageTerminal:
+				a.workbenchTerminalPage()
+			case pageFiles:
+				a.workbenchFilesPage()
+			default:
+				a.workbenchChatPage()
+			}
+		})
 	})
 }
 
@@ -1069,6 +1105,8 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 		s.Width(s.Fill), s.Height(46), s.Radius(7), s.Padding(5, 8), s.Gap(7), s.Align(s.Center),
 		s.When(func() bool { return active.Get() }, s.Background(jui.SidebarSelectedFill(t))),
 		s.When(func() bool { return !active.Get() && !deleting.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover))),
+		s.Enter(s.Opacity(0)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
 		ui.LiveOpacity(func() float32 {
 			if deleting.Get() {
 				return 0.55
@@ -1204,36 +1242,49 @@ func (a *App) workbenchChatPage() {
 					a.publishUI()
 				})
 			})
-			ui.Show(filterOpen, func() {
-				ui.Row().Style(s.Width(s.Fill), s.Height(36), s.NoShrink(true), s.Padding(4, 10), s.BorderColor(s.Palette.
-					Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Background(s.Palette.
-						SurfaceHover)).Children(func() {
-						ui.Icon(iconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-						ui.TextInputBase(filterSig).
-							Placeholder("Filter chats").OnChange(func() {
-							a.workbenchChatFilter = filterSig.Peek()
-							a.publishUI()
-						}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(s.Palette.
-							Text)).
-							Label("workbench chat filter").AutoFocus()
-					})
-				})
-			})
-			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 8, 0, 8), s.Margin(0, 0, 6, 0)).Label("workbench chat list scroll").
-				Children(func() {
-					ui.Show(func() bool { return len(visible.Get()) == 0 }, func() {
-						ui.Text("No chats").Style(s.FontSize(13), s.TextColor(s.Palette.
-							TextMuted), s.Padding(8, 8))
-					}, func() {
-						tr := a.listExitTransition("wb-chat-list:"+a.selectedProjectID, nil, jui.ListRowExitTransition)
-						ui.Column().Key("wb-chat-list:" + a.selectedProjectID).Style(s.Width(s.Fill)).Children(func() {
-							ui.For(visible, func(chat *chatState) string { return chat.meta.ID }, func(chat *chatState) {
-								a.workbenchChatRow(chat, tr)
-							})
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Height(func() float32 {
+					if filterOpen.Get() {
+						return 36
+					}
+					return 0
+				}),
+				s.Overflow(s.Clip),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}, Height: true}),
+			).Children(func() {
+				ui.Show(filterOpen, func() {
+					bar := ui.Row().Style(s.Width(s.Fill), s.Height(36), s.NoShrink(true), s.Padding(4, 10), s.BorderColor(s.Palette.
+						Border), s.BorderWidth(0, 0, 0.5, 0),
+						s.Enter(s.Opacity(0)),
+						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
+					bar.Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Background(s.Palette.
+							SurfaceHover)).Children(func() {
+							ui.Icon(iconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+							ui.TextInputBase(filterSig).
+								Placeholder("Filter chats").OnChange(func() {
+								a.workbenchChatFilter = filterSig.Peek()
+								a.publishUI()
+							}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(s.Palette.
+								Text)).
+								Label("workbench chat filter").AutoFocus()
 						})
 					})
 				})
+			})
+			ui.Show(func() bool { return len(visible.Get()) == 0 }, func() {
+				ui.Text("No chats").Style(s.FontSize(13), s.TextColor(s.Palette.
+					TextMuted), s.Padding(8, 8))
+			}, func() {
+				tr := a.listExitTransition("wb-chat-list:"+a.selectedProjectID, nil, jui.ListRowExitTransition)
+				ui.List(visible, func(chat *chatState) string { return chat.meta.ID }, func(chat *chatState, _ ui.ListRow) {
+					a.workbenchChatRow(chat, tr)
+				}).Label("workbench chat list scroll").
+					Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 8, 0, 8), s.Margin(0, 0, 6, 0)).
+					RowHeight(46).
+					MoveAnimation(ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseInOut})
+			})
 		})
 		ui.Column().Label("chat pane").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip)).
 			ObserveInput(a.observeActiveChatInput).Children(func() {
@@ -1466,7 +1517,7 @@ func (a *App) workbenchGitHeader() {
 				a.git.moreOpen = !a.git.moreOpen
 				a.publishUI()
 			})
-			ui.Popover(more, a.bindBool(&a.git.moreOpen), func(ui.Element) { a.gitMorePanel() })
+			ui.Popover(more, a.bindBool(&a.git.moreOpen), func(panel ui.Element) { panel.Style(popoverIn); a.gitMorePanel() })
 		})
 }
 
@@ -1523,8 +1574,8 @@ func (a *App) workbenchGitHistory() {
 						s.When(!selected, s.Hover(s.Background(s.Palette.SurfaceHover)))).Label("commit " + commit.Hash).
 						Tooltip(commit.Hash + "\n" + commitTimeTip(commit)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(commit.Subject).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.
-								Text), s.SingleLine(true), s.MinWidth(0)).Tooltip(commit.Subject)
+							ui.Text(commit.Subject).Key("git commit subject "+commit.Hash).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.
+								Text), s.SingleLine(true), s.MinWidth(0), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(commit.Subject)
 							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 								ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 								ui.Text(relativeTime(commit.Time, now)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
@@ -1615,8 +1666,8 @@ func (a *App) workbenchGitPage() {
 							commit = commits[0]
 						}
 						ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-							ui.Text(commit.Subject).Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.
-								Text), s.Width(s.Fill)).Tooltip(commit.Subject)
+							ui.Text(commit.Subject).Key("git header "+commit.Hash).Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.
+								Text), s.Width(s.Fill), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(commit.Subject)
 							ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 								ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 								ui.Text(gitAuthor(commit)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
@@ -1820,7 +1871,7 @@ func (a *App) workbenchFilesPathBar() {
 		Children(func() {
 			ui.Text(filepath.Base(dir)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(dir)
 			ui.Text("/").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
-			ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(path)
+			ui.Text(name).Key("files title "+path).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(path)
 			ui.Spacer()
 			ui.Show(func() bool { return status.Get().revision != "" }, func() {
 				ui.DynamicOn(status.Get, func(status workbenchFilesPathKey) {

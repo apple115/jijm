@@ -125,6 +125,7 @@ func ManagementDialog(open *ui.Signal[bool], label string, body func(width, heig
 			sz := size.Get()
 			width, height := min(float32(560), sz.Width-32), sz.Height-32
 			panel.Style(
+				DialogPanelIn,
 				s.Width(width),
 				s.MaxHeight(height),
 				s.Padding(20),
@@ -138,3 +139,14 @@ func ManagementDialog(open *ui.Signal[bool], label string, body func(width, heig
 		})
 	})
 }
+
+var DialogPanelIn = s.Of(
+	s.Enter(s.Opacity(0), s.Scale(0.96)),
+	s.Exit(s.Opacity(0), s.Scale(0.96)),
+	ui.Animate(&ui.Transition{
+		Animation:    ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+		Opacity:      true,
+		Pose:         true,
+		ExitDuration: 140 * time.Millisecond,
+	}),
+)

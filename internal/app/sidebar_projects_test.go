@@ -3,6 +3,7 @@ package app
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 )
@@ -12,6 +13,7 @@ import (
 func TestProjectPickerDotMarksProjectsNeedingReading(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchPickerHoverFixture(t)
+	tt.Advance(240 * time.Millisecond)
 	chat := a.active()
 
 	if _, ok := tt.Find("project picker heading"); ok {

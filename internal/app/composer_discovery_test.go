@@ -33,6 +33,7 @@ func TestComposerDiscoveryLoadingTimeoutRetryAndCache(t *testing.T) {
 	chat.orch, chat.orchWorking = session, true
 	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: chat.commands})
 	tt.Type("/")
+	tt.Advance(220 * time.Millisecond)
 	before, _ := tt.Find("message")
 	palette, _ := tt.Find("slash palette")
 	if err := tt.Click("retry slash commands"); err != nil {
@@ -87,6 +88,7 @@ func TestComposerDiscoveryColdLoadAndScopedFailure(t *testing.T) {
 	chat.composer.commands = chatCommandState{}
 	chat.orch = &composerRefreshSession{refreshed: make(chan struct{}, 2)}
 	tt.Type("/")
+	tt.Advance(220 * time.Millisecond)
 	before, _ := tt.Find("slash palette")
 	if !tt.HasText("加载中") || before.H < 120 {
 		t.Fatalf("empty spinner palette: %q %+v", tt.Texts(), before)
@@ -96,7 +98,7 @@ func TestComposerDiscoveryColdLoadAndScopedFailure(t *testing.T) {
 		t.Fatalf("loading Enter sent: %q", a.draft)
 	}
 	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: []claude.SlashCommand{{Name: "skill:review", Description: "审查代码"}}})
-	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
 	after, _ := tt.Find("slash palette")
 	if before != after || !tt.HasText("/skill:review") {
 		t.Fatalf("cold load changed palette bounds: %+v %+v", before, after)

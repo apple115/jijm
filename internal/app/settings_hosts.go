@@ -250,17 +250,24 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 		f.hosts.revealHostID = ""
 	}
 	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Group().Children(func() {
 			ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color), s.NoShrink(true)).Tooltip(statusTip)
 			ui.Text(name).Style(s.FontSize(textSize(textInterface, 1)), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(state.HostID)
 			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
 				TextMuted), s.SingleLine(true), s.NoShrink(true))
-			iconButton(iconRefresh, "sync remote host "+state.HostID, "立即同步", false,
-				func() { a.syncRemoteHostNow(state.HostID) })
-			if !state.Local {
-				iconButton(iconTrash, "remove remote host "+state.HostID, "移除配对", false,
-					func() { a.requestRemoveRemoteHost(state.HostID) })
-			}
+			actions := ui.Row().Style(s.Gap(1), s.NoShrink(true),
+				s.Opacity(0),
+				s.GroupHover(s.Opacity(1)),
+				s.GroupFocusWithin(s.Opacity(1)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
+			actions.Children(func() {
+				iconButton(iconRefresh, "sync remote host "+state.HostID, "立即同步", false,
+					func() { a.syncRemoteHostNow(state.HostID) })
+				if !state.Local {
+					iconButton(iconTrash, "remove remote host "+state.HostID, "移除配对", false,
+						func() { a.requestRemoveRemoteHost(state.HostID) })
+				}
+			})
 		})
 		line, lineColor, tip := remoteHostSyncLine(state.LastSync, now), s.Palette.TextMuted, ""
 		if state.LastError != "" {

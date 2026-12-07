@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -393,9 +394,12 @@ func (a *App) gitBranchSelector() {
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		row := 0
 		ui.For(a.git.data.Branches, func(b model.Branch) string { return b.Name }, func(b model.Branch) {
-			item := sel.Item(b.Name).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover))).
+			i := row
+			row++
+			item := sel.Item(b.Name).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover)), itemStagger(i), itemColorMotion()).
 				Label("git branch option " + b.Name).Tooltip(branchTip(b))
 			item.Group()
 			item.Children(func() {
@@ -454,7 +458,8 @@ func (a *App) gitBranchDeleteAction(sel *ui.SelectParts[string], b model.Branch,
 	if checkedOut {
 		tip = "该分支已在 worktree 中检出"
 	}
-	actions := ui.Row().Style(s.Align(s.Center), s.Gap(1), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.When(busy, s.Opacity(1))).Tooltip(tip)
+	actions := ui.Row().Style(s.Align(s.Center), s.Gap(1), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(busy, s.Opacity(1)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})).Tooltip(tip)
 	actions.Children(func() {
 		gitRowAction(jui.IconTrash, "delete branch "+b.Name, tip, busy || checkedOut, func() {
 			sel.Close()
@@ -495,10 +500,13 @@ func (a *App) gitWorktreeSelector() {
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		row := 0
 		ui.For(worktrees, func(w model.Worktree) string { return w.Path }, func(w model.Worktree) {
+			i := row
+			row++
 			isCurrent := samePath(w.Path, current.Path)
-			item := sel.Item(w.Path).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover))).Tooltip(w.Path)
+			item := sel.Item(w.Path).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover)), itemStagger(i), itemColorMotion()).Tooltip(w.Path)
 			item.Group()
 			item.Children(func() {
 				if isCurrent {
@@ -571,11 +579,14 @@ func (a *App) gitSyncControl() {
 		a.spinner("git-sync-running", s.Palette.TextMuted)
 	}
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		row := 0
 		ui.For(gitSyncActions(a), func(action gitSyncAction) string { return action.kind }, func(action gitSyncAction) {
+			i := row
+			row++
 			item := sel.Item(action.kind).Style(s.Padding(5, 7), s.Radius(4),
 				s.Focused(s.Background(s.Palette.SurfaceHover)),
-				s.When(busy, s.Opacity(0.35))).
+				s.When(busy, s.Opacity(0.35)), itemStagger(i), itemColorMotion()).
 				Label("git sync " + action.kind).Tooltip(action.hint).Disabled(busy)
 			item.Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
@@ -607,7 +618,8 @@ func (a *App) gitSyncControl() {
 // The main and the current worktree never offer it: neither can be removed
 // while the panel lives in one of them.
 func (a *App) gitWorktreeRemoveAction(sel *ui.SelectParts[string], w model.Worktree, item ui.Element, busy bool) {
-	actions := ui.Row().Style(s.Align(s.Center), s.Gap(1), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.When(busy, s.Opacity(1))).Tooltip("移除 worktree")
+	actions := ui.Row().Style(s.Align(s.Center), s.Gap(1), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(busy, s.Opacity(1)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})).Tooltip("移除 worktree")
 	actions.Children(func() {
 		gitRowAction(jui.IconTrash, "remove worktree "+w.Path, "移除 worktree", busy, func() {
 			sel.Close()
@@ -718,7 +730,8 @@ func (a *App) gitChangeRow(e model.Entry) {
 			// against a local path or a local repository.
 			return
 		}
-		actions := ui.Row().Style(s.Align(s.Center), s.Gap(1), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.When(busy, s.Opacity(1)))
+		actions := ui.Row().Style(s.Align(s.Center), s.Gap(1), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(busy, s.Opacity(1)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
 		actions.Children(func() {
 			if gitEntryStaged(e) {
 				gitRowAction(jui.IconMinus, "unstage "+e.Path, "取消暂存", false,
@@ -1016,7 +1029,7 @@ func (a *App) gitDiffContextSelector() {
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		ui.For(gitDiffContextOptions, func(n int) int { return n }, func(n int) {
 			item := sel.Item(n).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover))).
 				Label("git diff context option " + strconv.Itoa(n)).

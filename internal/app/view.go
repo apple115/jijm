@@ -240,8 +240,24 @@ func (a *App) conversationColumn() {
 	ui.Show(active, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Label("chat thread").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-				ui.Show(sel(a, func() bool { return a.chatSearch.open }), func() {
-					a.chatSearchBar(a.chatRows.Peek())
+				searchOpen := sel(a, func() bool { return a.chatSearch.open })
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Height(func() float32 {
+						if searchOpen.Get() {
+							return chatSearchBarHeight
+						}
+						return 0
+					}),
+					s.Overflow(s.Clip),
+					ui.Animate(&ui.Transition{
+						Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut},
+						Height:    true,
+					}),
+				).Children(func() {
+					ui.Show(searchOpen, func() {
+						a.chatSearchBar(a.chatRows.Peek())
+					})
 				})
 				ui.Show(sel(a, func() bool { return len(a.chatRows.Get()) == 0 }), func() {
 					chatEmptyState("Type a message to start, or / for commands")

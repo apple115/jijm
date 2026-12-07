@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -187,7 +188,7 @@ func (a *App) settingsTerminalPresetsSection() {
 func (a *App) terminalPresetRow(pr TerminalPreset, tr s.Attr) {
 	ui.Row().Key("terminal-preset:"+pr.ID).Style(tr).
 		Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-			Border)).Label("terminal preset row " + pr.Name).Children(func() {
+			Border)).Group().Label("terminal preset row " + pr.Name).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(pr.Name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			sub := pr.Command
@@ -196,16 +197,23 @@ func (a *App) terminalPresetRow(pr TerminalPreset, tr s.Attr) {
 			}
 			ui.Text(sub).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
-		editBtn := ui.ButtonBase().Style(s.Height(24), s.Padding(0, 8), s.Radius(5), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
-			Label("edit terminal preset " + pr.ID).Children(func() {
-			ui.Text("编辑").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
-		})
-		editBtn.OnClick(func() {
-			a.openEditTerminalPresetEditor(pr)
-		})
-		settingsIconButton(iconTrash, "delete terminal preset "+pr.ID, "删除此预设", false, func() {
-			_ = a.deleteTerminalPreset(pr.ID)
-			a.publishUI()
+		actions := ui.Row().Style(s.Gap(2), s.NoShrink(true),
+			s.Opacity(0),
+			s.GroupHover(s.Opacity(1)),
+			s.GroupFocusWithin(s.Opacity(1)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
+		actions.Children(func() {
+			editBtn := ui.ButtonBase().Style(s.Height(24), s.Padding(0, 8), s.Radius(5), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+				Label("edit terminal preset " + pr.ID).Children(func() {
+				ui.Text("编辑").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+			})
+			editBtn.OnClick(func() {
+				a.openEditTerminalPresetEditor(pr)
+			})
+			settingsIconButton(iconTrash, "delete terminal preset "+pr.ID, "删除此预设", false, func() {
+				_ = a.deleteTerminalPreset(pr.ID)
+				a.publishUI()
+			})
 		})
 	})
 }

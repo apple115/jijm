@@ -42,7 +42,7 @@ func dialogPanelWidth(open *ui.Signal[bool], label string, maxWidth, maxHeight f
 			// One card of paper on the dimmed page: white, a 12 DIP corner and
 			// the hairline. No shadow is spread — at this contrast the rule is
 			// what separates the dialog from the page behind it.
-			panel.Style(s.Width(width), s.Height(height), s.Padding(20), s.Gap(12),
+			panel.Style(jui.DialogPanelIn, s.Width(width), s.Height(height), s.Padding(20), s.Gap(12),
 				s.Radius(12), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Label(label)
 			body(width-40, height-40)
 		})

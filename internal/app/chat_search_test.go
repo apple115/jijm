@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -19,6 +20,7 @@ func searchItems() []ChatItem {
 func openSearch(t *testing.T, a *App, tt *ui.Tester) {
 	t.Helper()
 	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Advance(220 * time.Millisecond)
 	if !a.chatSearch.open {
 		t.Fatalf("Cmd+F did not open the chat search")
 	}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -30,16 +31,24 @@ type imagePreviewState struct {
 	downX, downY float32
 	moved        bool
 	dismiss      bool
+	origin       ui.Rect
+	hasOrigin    bool
+	openedAt     time.Time
 }
 
 // openImagePreview shares the already decoded thumbnail with the overlay.
 func (a *App) openImagePreview(src ui.ImageSource, label string) {
+	a.openImagePreviewAt(src, label, ui.Rect{})
+}
+
+func (a *App) openImagePreviewAt(src ui.ImageSource, label string, origin ui.Rect) {
 	if src == nil {
 		return
 	}
 	a.imagePreview = imagePreviewState{
 		open: true, src: src, label: label, zoom: 1,
 		request: a.imagePreview.request + 1,
+		origin:  origin, hasOrigin: origin.W > 0 && origin.H > 0, openedAt: time.Now(),
 	}
 	a.bindBool(&a.imagePreview.open).Set(true)
 	a.publishUI()
@@ -111,7 +120,7 @@ func (a *App) imagePreviewView() {
 			sz := size.Get()
 			margin := min(t.Space(6), min(sz.Width, sz.Height)/4)
 			vw, vh := max(1, sz.Width-2*margin), max(1, sz.Height-2*margin)
-			panel.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(margin)).OnClick(func() { a.closeImagePreview() })
+			panel.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(margin), s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, ExitDuration: 120 * time.Millisecond})).OnClick(func() { a.closeImagePreview() })
 			if loading.Get() {
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { a.spinner("image link loading", s.Palette.TextMuted) })
 				return
@@ -191,6 +200,22 @@ func (a *App) imagePreviewView() {
 				fw, fh := p.fitted(r.W, r.H)
 				iw, ih := fw*p.zoom, fh*p.zoom
 				picture := ui.Rect{X: r.X + (r.W-iw)/2 + p.x, Y: r.Y + (r.H-ih)/2 + p.y, W: iw, H: ih}
+				if p.hasOrigin {
+					const grow = 320 * time.Millisecond
+					elapsed := painter.Now().Sub(p.openedAt)
+					if elapsed < grow {
+						t := float32(elapsed) / float32(grow)
+						t = 1 - (1-t)*(1-t)*(1-t)
+						from := ui.Rect{X: p.origin.X - r.X, Y: p.origin.Y - r.Y, W: p.origin.W, H: p.origin.H}
+						picture = ui.Rect{
+							X: from.X + (picture.X-from.X)*t,
+							Y: from.Y + (picture.Y-from.Y)*t,
+							W: from.W + (picture.W-from.W)*t,
+							H: from.H + (picture.H-from.H)*t,
+						}
+						painter.RepaintNext()
+					}
+				}
 				painter.Clip(r, 0, func() { painter.Image(p.src, picture, ui.Contain) })
 			})
 		})
@@ -210,6 +235,6 @@ func (a *App) previewableImage(src ui.ImageSource, label string, draw func()) ui
 
 	box := ui.Box().Style(s.Padding(2), s.Radius(6), s.AlignSelf(s.Start), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	box.Children(draw)
-	box.OnClick(func() { a.openImagePreview(src, label) })
+	box.OnClick(func() { a.openImagePreviewAt(src, label, box.Bounds()) })
 	return box
 }

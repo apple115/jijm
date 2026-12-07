@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -378,11 +379,14 @@ func (a *App) projectTargetChooser() {
 		a.publishUI()
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		row := 0
 		ui.For(a.projectTargetOptions(), func(opt projectTargetOption) string { return opt.key }, func(opt projectTargetOption) {
+			i := row
+			row++
 			item := sel.Item(opt.key).Style(s.Padding(4, 6), s.Radius(4), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(func() bool {
 				return choice.Get() == opt.key
-			}, s.Background(s.Palette.SurfaceHover))).
+			}, s.Background(s.Palette.SurfaceHover)), itemStagger(i), itemColorMotion()).
 				Label("project target " + opt.key).Tooltip(opt.label)
 			item.Children(func() {
 				ui.Icon(jui.IconServer).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -428,7 +432,7 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 	rowTip += "\n" + p.Path
 
 	ui.Row().Key("settings-project:"+p.ID).Style(tr).
-		Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Padding(4)).Children(func() {
+		Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Padding(4)).Group().Children(func() {
 		b := ui.ButtonBase().Style(s.MinWidth(0), s.Grow(1), s.Padding(6, 4), s.Radius(4), s.Gap(10), s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("project row " + p.Name).Tooltip(rowTip).Children(func() {
 			glyph := jui.IconFolder
@@ -469,20 +473,27 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 			a.selectProject(p.ID)
 			a.publishUI()
 		})
-		jui.IconButton(jui.IconFolder, "edit path project "+p.Name, "编辑路径",
-			a.projectSaving, func() {
-				a.openProjectPathEdit(p)
-				a.publishUI()
-			})
-		jui.IconButton(jui.IconPencil, "rename project "+p.Name, "重命名项目",
-			a.projectSaving, func() {
-				a.openProjectRename(p)
-				a.publishUI()
-			})
-		jui.IconButton(jui.IconTrash, "delete project "+p.Name, "删除项目",
-			a.projectSaving, func() {
-				a.requestDeleteProject(p.ID)
-				a.publishUI()
-			})
+		actions := ui.Row().Style(s.Gap(2), s.NoShrink(true),
+			s.Opacity(0),
+			s.GroupHover(s.Opacity(1)),
+			s.GroupFocusWithin(s.Opacity(1)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
+		actions.Children(func() {
+			jui.IconButton(jui.IconFolder, "edit path project "+p.Name, "编辑路径",
+				a.projectSaving, func() {
+					a.openProjectPathEdit(p)
+					a.publishUI()
+				})
+			jui.IconButton(jui.IconPencil, "rename project "+p.Name, "重命名项目",
+				a.projectSaving, func() {
+					a.openProjectRename(p)
+					a.publishUI()
+				})
+			jui.IconButton(jui.IconTrash, "delete project "+p.Name, "删除项目",
+				a.projectSaving, func() {
+					a.requestDeleteProject(p.ID)
+					a.publishUI()
+				})
+		})
 	})
 }

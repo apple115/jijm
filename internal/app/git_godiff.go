@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -460,42 +461,55 @@ func (a *App) workbenchGitFindBar() {
 	c := ui.Current()
 	t := c.Theme()
 	query := a.bindString(&a.git.diffFindQuery)
-	ui.Show(sel(a, func() bool { return a.git.diffFindOpen }), func() {
-		ui.Row().Label("git diff find bar").Style(s.Height(36), s.Width(s.Fill), s.Padding(0, 14), s.Gap(8), s.Align(s.Center), s.Background(jui.InspectorSurface(t)), s.BorderColor(s.Palette.
-			Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
-			ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Radius(5), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-				Border), s.Background(jui.RaisedSurface(t))).
-				Children(func() {
-					in := ui.TextInputBase(query).
-						Placeholder("在 diff 中查找…").Label("git diff find input").AutoFocus()
-					in.Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Text))
-					in.OnChange(func() {
-						a.git.diffFindQuery = query.Peek()
-						a.applyGitDiffFind()
+	findOpen := sel(a, func() bool { return a.git.diffFindOpen })
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(func() float32 {
+			if findOpen.Get() {
+				return 36
+			}
+			return 0
+		}),
+		s.Overflow(s.Clip),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}, Height: true}),
+	).Children(func() {
+		ui.Show(findOpen, func() {
+			ui.Row().Label("git diff find bar").Style(s.Height(36), s.Width(s.Fill), s.Padding(0, 14), s.Gap(8), s.Align(s.Center), s.Background(jui.InspectorSurface(t)), s.BorderColor(s.Palette.
+				Border), s.BorderWidth(0, 0, 0.5, 0), s.Enter(s.Opacity(0)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})).Children(func() {
+				ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Radius(5), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+					Border), s.Background(jui.RaisedSurface(t))).
+					Children(func() {
+						in := ui.TextInputBase(query).
+							Placeholder("在 diff 中查找…").Label("git diff find input").AutoFocus()
+						in.Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Text))
+						in.OnChange(func() {
+							a.git.diffFindQuery = query.Peek()
+							a.applyGitDiffFind()
+							a.publishUI()
+						})
+					})
+				ui.Show(func() bool { return query.Get() != "" }, func() {
+					clearBtn := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.
+						SurfaceHover))).Label("clear diff find").Tooltip("清空").Children(func() {
+						ui.Icon(jui.IconEsc).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+					})
+					clearBtn.OnClick(func() {
+						a.git.diffFindQuery = ""
+						query.Set("")
 						a.publishUI()
 					})
 				})
-			ui.Show(func() bool { return query.Get() != "" }, func() {
-				clearBtn := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.
-					SurfaceHover))).Label("clear diff find").Tooltip("清空").Children(func() {
-					ui.Icon(jui.IconEsc).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+				closeBtn := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.
+					SurfaceHover))).Label("close diff find").Tooltip("关闭 (Esc)").Children(func() {
+					ui.Icon(jui.IconEsc).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 				})
-				clearBtn.OnClick(func() {
+				closeBtn.OnClick(func() {
+					a.git.diffFindOpen = false
 					a.git.diffFindQuery = ""
 					query.Set("")
 					a.publishUI()
 				})
-			})
-			closeBtn := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.
-				SurfaceHover))).Label("close diff find").Tooltip("关闭 (Esc)").Children(func() {
-				ui.Icon(jui.IconEsc).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-			})
-			closeBtn.OnClick(func() {
-				a.git.diffFindOpen = false
-				a.git.diffFindQuery = ""
-				query.Set("")
-				a.publishUI()
 			})
 		})
 	})

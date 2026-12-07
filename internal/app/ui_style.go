@@ -246,3 +246,35 @@ func marginAttr(vals []float32) s.Attr {
 	}
 	return s.Margin(vals[0], vals[1:]...)
 }
+
+var popoverIn = s.Of(
+	s.Enter(s.Opacity(0), s.Scale(0.96)),
+	s.Exit(s.Opacity(0), s.Scale(0.96)),
+	ui.Animate(&ui.Transition{
+		Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut},
+		Opacity:      true,
+		Pose:         true,
+		ExitDuration: 100 * time.Millisecond,
+	}),
+)
+
+func itemStagger(i int) s.Attr {
+	if i > 8 {
+		i = 8
+	}
+	return s.Of(
+		s.Enter(s.Opacity(0), s.Y(4)),
+		ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: 120 * time.Millisecond, Delay: time.Duration(i) * 20 * time.Millisecond, Ease: ui.EaseOut},
+			Opacity:   true,
+			Pose:      true,
+		}),
+	)
+}
+
+func itemColorMotion() s.Attr {
+	return s.Of(ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.EaseOut},
+		Colors:    true,
+	}))
+}

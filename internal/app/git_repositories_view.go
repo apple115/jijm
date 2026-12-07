@@ -42,9 +42,12 @@ func (a *App) gitRepositorySelector() {
 			ui.Text(label).Style(s.SingleLine(true), s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.Grow(1))
 		})
 		pick.Popup(func(panel ui.Element) {
-			panel.Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+			panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+			row := 0
 			ui.For(r.paths, func(path string) string { return path }, func(path string) {
-				item := pick.Item(path).Style(s.Padding(5, 6), s.Focused(s.Background(s.Palette.SurfaceHover))).Tooltip(path)
+				i := row
+				row++
+				item := pick.Item(path).Style(s.Padding(5, 6), s.Focused(s.Background(s.Palette.SurfaceHover)), itemStagger(i), itemColorMotion()).Tooltip(path)
 				item.Children(func() {
 					ui.Text(path).Style(s.SingleLine(true), s.Font("monospace"), s.FontSize(textSize(textCode, 0)))
 				})

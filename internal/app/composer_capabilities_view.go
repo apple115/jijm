@@ -342,7 +342,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 					cursor := min(v.cursor, max(0, len(v.choices)-1))
 					ui.ScrollView().Style(style.MaxHeight(320)).Children(func() {
 						for i, model := range v.choices {
-							rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(12, 10), style.Radius(6), style.Gap(8)}
+							rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(12, 10), style.Radius(6), style.Gap(8), itemColorMotion()}
 							if i == cursor {
 								rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 							} else {
@@ -580,7 +580,7 @@ func (a *App) composerEffortView(chat *chatState, box ui.Element) {
 					if value == "" {
 						tip = "Inherit the current environment and the model's default"
 					}
-					rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(9, 10), style.Radius(6), style.Gap(8)}
+					rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(9, 10), style.Radius(6), style.Gap(8), itemColorMotion()}
 					if i == cursor {
 						rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 					} else {

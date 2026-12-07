@@ -936,6 +936,7 @@ func (a *App) botMemoryDeleteDialog() {
 		}
 		back.Style(style.Background(jui.DialogScrim(t)))
 		panel.Style(
+			jui.DialogPanelIn,
 			style.Width(func() float32 { return min(float32(420), size.Get().Width-32) }),
 			style.MaxHeight(func() float32 { return min(float32(360), size.Get().Height-32) }),
 			style.Padding(18), style.Gap(10), style.Radius(12), style.Background(jui.RaisedSurface(t)),

@@ -194,3 +194,76 @@ func TestWorkbenchPeekDrawerAndSettingsNav(t *testing.T) {
 		t.Fatalf("section = %v, want notifications", a.settingsForm.section)
 	}
 }
+
+func TestWorkbenchTabCloseKeepsItsSlot(t *testing.T) {
+	a, tt := workbenchTabsFixture(t)
+	tt.Frame()
+	label := sidebarChatTitle(a.chats[0].meta.Title)
+	tab, ok := tt.Find("workbench tab " + label)
+	if !ok {
+		t.Fatalf("tab %q missing", label)
+	}
+	rest, ok := tt.Find("close tab " + label)
+	if !ok {
+		t.Fatalf("close tab %q missing at rest", label)
+	}
+	textAt := func() ui.Rect {
+		for _, n := range tt.AccessAll() {
+			if n.Role == ui.RoleText && n.Name == label &&
+				n.Bounds.X >= tab.X && n.Bounds.X+n.Bounds.W <= tab.X+tab.W &&
+				n.Bounds.Y >= tab.Y && n.Bounds.Y+n.Bounds.H <= tab.Y+tab.H {
+				return n.Bounds
+			}
+		}
+		t.Fatalf("tab title %q not found in %+v", label, tab)
+		return ui.Rect{}
+	}
+	before := textAt()
+	if err := tt.Hover("workbench tab " + label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	hovered, ok := tt.Find("close tab " + label)
+	if !ok {
+		t.Fatalf("close tab %q missing on hover", label)
+	}
+	after := textAt()
+	if before != after {
+		t.Fatalf("tab title moved on hover: %+v -> %+v", before, after)
+	}
+	if rest.X != hovered.X || rest.W != hovered.W {
+		t.Fatalf("close slot moved on hover: %+v -> %+v", rest, hovered)
+	}
+}
+
+func TestWorkbenchTabCapsuleTracksActiveTab(t *testing.T) {
+	a, tt := workbenchTabsFixture(t)
+	tt.Frame()
+	if err := tt.Click("new tab"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	first := sidebarChatTitle(a.chats[0].meta.Title)
+	firstTab, ok := tt.Find("workbench tab " + first)
+	if !ok {
+		t.Fatalf("first tab %q missing", first)
+	}
+	pill, ok := tt.Find("workbench tab selection")
+	if !ok {
+		t.Fatal("tab selection capsule missing")
+	}
+	if pill.X == firstTab.X && pill.X > 0 {
+		t.Fatalf("capsule already on the first tab before switching: %+v", pill)
+	}
+	if err := tt.Click("workbench tab " + first); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	pill, ok = tt.Find("workbench tab selection")
+	if !ok {
+		t.Fatal("tab selection capsule missing after switch")
+	}
+	if pill.X != firstTab.X || pill.W != firstTab.W {
+		t.Fatalf("capsule = %+v, want the first tab %+v", pill, firstTab)
+	}
+}

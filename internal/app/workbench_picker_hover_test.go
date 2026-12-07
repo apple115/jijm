@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -30,7 +31,7 @@ func TestWorkbenchPickerRowHoverIsVisible(t *testing.T) {
 	_, tt := workbenchPickerHoverFixture(t)
 	row := requireSidebarRect(t, tt, "project picker p2")
 	tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
-	tt.Frame()
+	tt.Advance(120 * time.Millisecond)
 	row = requireSidebarRect(t, tt, "project picker p2")
 	img := tt.Image()
 	hover := img.RGBAAt(int(row.X+3), int(row.Y+row.H/2))
