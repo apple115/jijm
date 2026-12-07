@@ -10,46 +10,55 @@ struct PhoneRootView: View {
     @State private var notifications = AttentionNotifications.shared
 
     var body: some View {
-        NavigationStack(path: $path) {
-            chats()
-            .navigationDestination(for: AppRoute.self) { route in
-                destination(for: route)
-            }
-        }
-        .sheet(item: $gitPickerProject, onDismiss: openSelectedGit) { project in
-            if let projectID = project.project {
-                GitWorkspacePicker(projectID: projectID, title: project.label) { repo in
-                    guard pendingGitRoute == nil else { return }
-                    pendingGitRoute = .projectGit(projectID: projectID, repo: repo, title: project.label)
-                    gitPickerProject = nil
-                }
-            }
-        }
-        .fullScreenCover(item: $screenCastTarget) { target in
-            ScreenCastView(hostID: target.id) {
-                screenCastTarget = nil
-            }
-        }
-        .fullScreenCover(isPresented: $showShell) {
-            ShellView()
-                .jijmNoticeBanner()
-        }
-        .tint(Theme.accent)
-        .safeAreaInset(edge: .top, spacing: 0) {
+        VStack(spacing: 0) {
+            // The banner takes layout space above the stack: an inset on the
+            // NavigationStack would draw over a chat's own header and hide
+            // its back button until the notice cleared.
             if let notice = model.notice {
-                NoticeBar(text: notice) {
+                NoticeBar(
+                    text: notice,
+                    onRetry: model.noticeHasRetry ? { await model.retryNotice() } : nil
+                ) {
                     model.dismissNotice()
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
+                .padding(.bottom, 6)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
+            NavigationStack(path: $path) {
+                chats()
+                .navigationDestination(for: AppRoute.self) { route in
+                    destination(for: route)
+                }
+            }
+            .sheet(item: $gitPickerProject, onDismiss: openSelectedGit) { project in
+                if let projectID = project.project {
+                    GitWorkspacePicker(projectID: projectID, title: project.label) { repo in
+                        guard pendingGitRoute == nil else { return }
+                        pendingGitRoute = .projectGit(projectID: projectID, repo: repo, title: project.label)
+                        gitPickerProject = nil
+                    }
+                }
+            }
+            .fullScreenCover(item: $screenCastTarget) { target in
+                ScreenCastView(hostID: target.id) {
+                    screenCastTarget = nil
+                }
+            }
+            .fullScreenCover(isPresented: $showShell) {
+                ShellView()
+                    .jijmNoticeBanner()
+            }
+            .tint(Theme.accent)
         }
+        .background(Theme.background.ignoresSafeArea())
         .animation(.easeInOut(duration: 0.16), value: model.notice)
         .task(id: model.notice) {
             guard let notice = model.notice else { return }
-            // Long errors get more reading time; never linger forever.
-            let seconds = min(12, 5 + Double(notice.count) / 12)
+            // A retryable failure gives the user time to reach the button;
+            // otherwise long errors get more reading time, never forever.
+            let seconds = model.noticeHasRetry ? 15 : min(12, 5 + Double(notice.count) / 12)
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
             model.dismissNotice()
@@ -60,6 +69,19 @@ struct PhoneRootView: View {
         .onChange(of: notifications.pendingChatID) { _, chatID in
             openChat(fromNotification: chatID)
             notifications.pendingChatID = nil
+        }
+        .onChange(of: model.migratedChatIDs) { _, migrated in
+            guard !migrated.isEmpty else { return }
+            path = path.map { route in
+                switch route {
+                case .chat(let id):
+                    return .chat(migrated[id] ?? id)
+                case .workbench(let id):
+                    return .workbench(chatID: migrated[id] ?? id)
+                default:
+                    return route
+                }
+            }
         }
     }
 
@@ -157,36 +179,60 @@ struct PhoneRootView: View {
 
 struct NoticeBar: View {
     let text: String
+    var onRetry: (() async -> Void)? = nil
     let onDismiss: () -> Void
 
+    private var isTransient: Bool { onRetry != nil }
+
     var body: some View {
-        Button(action: onDismiss) {
-            HStack(alignment: .top, spacing: 7) {
-                Image(systemName: "exclamationmark.circle")
-                    .font(.system(size: 12))
-                    .padding(.top, 1)
-                // No line limit: an error is read in full, never clipped.
-                Text(text)
-                    .font(Theme.text(12))
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+        HStack(alignment: .center, spacing: 8) {
+            Button(action: onDismiss) {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: isTransient ? "exclamationmark.arrow.circlepath" : "exclamationmark.circle")
+                        .font(.system(size: 12))
+                        .padding(.top, 1)
+                    // No line limit: an error is read in full, never clipped.
+                    Text(text)
+                        .font(Theme.text(12))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(isTransient ? Theme.warn : Theme.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(Theme.danger)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Theme.dangerSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Theme.line, lineWidth: 0.5)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("app.notice")
+            .accessibilityLabel(text)
+            .accessibilityHint("点按关闭")
+
+            if let onRetry {
+                Button {
+                    Task { await onRetry() }
+                } label: {
+                    Text("重试")
+                        .font(Theme.text(12, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Theme.raise, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("app.notice.retry")
+                .accessibilityLabel("重试")
+                .accessibilityHint("重新执行刚才的操作")
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("app.notice")
-        .accessibilityLabel(text)
-        .accessibilityHint("点按关闭")
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            isTransient ? Theme.warnSoft : Theme.dangerSoft,
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Theme.line, lineWidth: 0.5)
+        }
     }
 }
 
@@ -198,7 +244,10 @@ struct NoticeBannerModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .top, spacing: 0) {
             if let notice = model.notice {
-                NoticeBar(text: notice) {
+                NoticeBar(
+                    text: notice,
+                    onRetry: model.noticeHasRetry ? { await model.retryNotice() } : nil
+                ) {
                     model.dismissNotice()
                 }
                 .padding(.horizontal, 16)

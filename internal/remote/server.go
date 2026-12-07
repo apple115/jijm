@@ -477,6 +477,54 @@ func validChatItemID(id string) bool {
 	return true
 }
 
+const (
+	clientMsgSeenTTL   = 24 * time.Hour
+	clientMsgSeenLimit = 2048
+)
+
+func (s *Server) isClientMsgSeen(chatID, msgID string) bool {
+	if msgID == "" {
+		return false
+	}
+	key := chatID + "\x00" + msgID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts, ok := s.sentClientMsgs[key]
+	if !ok {
+		return false
+	}
+	if time.Since(ts) > clientMsgSeenTTL {
+		delete(s.sentClientMsgs, key)
+		return false
+	}
+	return true
+}
+
+func (s *Server) markClientMsgSeen(chatID, msgID string) {
+	if msgID == "" {
+		return
+	}
+	now := time.Now()
+	key := chatID + "\x00" + msgID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sentClientMsgs == nil {
+		s.sentClientMsgs = make(map[string]time.Time)
+	}
+	if len(s.sentClientMsgs) >= clientMsgSeenLimit {
+		cutoff := now.Add(-clientMsgSeenTTL)
+		for k, ts := range s.sentClientMsgs {
+			if ts.Before(cutoff) {
+				delete(s.sentClientMsgs, k)
+			}
+		}
+		if len(s.sentClientMsgs) >= clientMsgSeenLimit {
+			clear(s.sentClientMsgs)
+		}
+	}
+	s.sentClientMsgs[key] = now
+}
+
 // chatSendError returns the bad_request message for a chat.send that the
 // desktop cannot accept, or "" when the turn is valid. The byte budget is
 // checked on decoded bytes so the base64 body still fits one encrypted frame.
@@ -832,6 +880,7 @@ type Server struct {
 	devices              []Device
 	handshakeTimes       map[string][]time.Time
 	nonces               map[string][]nonceRecord
+	sentClientMsgs       map[string]time.Time
 	closed               bool
 
 	// seen keeps the last chat projection pushed to each device per chat, and
@@ -3685,10 +3734,11 @@ func (c *conn) handleRequest(req request) {
 
 	case "chat.send":
 		var params struct {
-			ChatID string            `json:"chat_id"`
-			Text   string            `json:"text"`
-			ItemID string            `json:"item_id"`
-			Images []ChatImageUpload `json:"images"`
+			ChatID      string            `json:"chat_id"`
+			Text        string            `json:"text"`
+			ItemID      string            `json:"item_id"`
+			ClientMsgID string            `json:"client_msg_id"`
+			Images      []ChatImageUpload `json:"images"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
 			c.respondError(req.ID, "bad_request", "chat_id required")
@@ -3698,12 +3748,27 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "bad_request", "invalid item_id")
 			return
 		}
+		if params.ClientMsgID != "" && !validChatItemID(params.ClientMsgID) {
+			c.respondError(req.ID, "bad_request", "invalid client_msg_id")
+			return
+		}
 		if msg := chatSendError(params.Text, params.Images); msg != "" {
 			c.respondError(req.ID, "bad_request", msg)
 			return
 		}
+		if params.ClientMsgID != "" && s.isClientMsgSeen(params.ChatID, params.ClientMsgID) {
+			c.respond(req.ID, map[string]any{})
+			return
+		}
 		ok, callErr := c.callSyncUI(req, 0, func() error {
-			return s.backend.Send(params.ChatID, params.Text, params.ItemID, params.Images)
+			if params.ClientMsgID != "" && s.isClientMsgSeen(params.ChatID, params.ClientMsgID) {
+				return nil
+			}
+			err := s.backend.Send(params.ChatID, params.Text, params.ItemID, params.Images)
+			if err == nil && params.ClientMsgID != "" {
+				s.markClientMsgSeen(params.ChatID, params.ClientMsgID)
+			}
+			return err
 		})
 		if !ok {
 			c.respondError(req.ID, "not_ready", "desktop is busy")

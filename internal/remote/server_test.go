@@ -1420,6 +1420,34 @@ func TestServerChatSendAndErrors(t *testing.T) {
 	}
 }
 
+func TestServerChatSendDeduplicatesClientMsgID(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	// A rejected send (e.g. busy) must NOT be marked as seen, so retrying succeeds.
+	backend.setSendErr(ErrBusy)
+	resp := client.request(t, "chat.send", map[string]any{
+		"chat_id": "chat-1", "text": "hello", "client_msg_id": "outbox-1",
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "busy" {
+		t.Fatalf("busy response = %+v", resp)
+	}
+
+	backend.setSendErr(nil)
+	for i := range 3 {
+		resp = client.request(t, "chat.send", map[string]any{
+			"chat_id": "chat-1", "text": "hello", "client_msg_id": "outbox-1",
+		})
+		if !resp.OK {
+			t.Fatalf("attempt %d failed: %+v", i, resp.Error)
+		}
+	}
+	_, _, sends, _, _ := backend.calls()
+	if len(sends) != 1 {
+		t.Fatalf("expected 1 backend Send after 3 retries, got %d: %+v", len(sends), sends)
+	}
+}
+
 func TestServerChatOpenPushesSnapshot(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)

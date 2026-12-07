@@ -562,6 +562,28 @@ final class LocalDocs: @unchecked Sendable {
         try store.deleteOutbox(chatID: id)
     }
 
+    /// Migrates a locally created pending chat (`local:...`) to the host-assigned
+    /// chat ID once the host creates it on reconnect.
+    func renameChat(from oldID: String, to newID: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard Self.validChatID(oldID), Self.validChatID(newID), oldID != newID else {
+            return
+        }
+        try store.renameChat(from: oldID, to: newID)
+        if let oldRow = workspace.chats.removeValue(forKey: oldID),
+           workspace.chats[newID] == nil {
+            workspace.chats[newID] = oldRow
+        }
+        if let cached = itemCache.removeValue(forKey: oldID), itemCache[newID] == nil {
+            itemCache[newID] = cached
+        }
+        if dirtyItemChats.remove(oldID) != nil {
+            dirtyItemChats.insert(newID)
+        }
+    }
+
     /// The host-owned session id. It is kept locally for the chat.open
     /// handshake; there is no document write behind it anymore.
     func setChatSession(id: String, sessionID: String) throws {

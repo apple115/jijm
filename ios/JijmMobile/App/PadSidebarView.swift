@@ -193,9 +193,15 @@ struct PadSidebarView: View {
     private var hostBadge: some View {
         Button(action: hostAction) {
             HStack(spacing: 4) {
-                Circle()
-                    .fill(model.connection.isReady ? Theme.ok : Theme.idleDot)
-                    .frame(width: 5, height: 5)
+                if model.connection.isReady {
+                    Circle()
+                        .fill(Theme.ok)
+                        .frame(width: 5, height: 5)
+                } else {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.warn)
+                }
 
                 Text(hostLabel)
                     .font(Theme.mono(10.5))

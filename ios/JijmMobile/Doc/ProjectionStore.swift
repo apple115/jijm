@@ -422,6 +422,34 @@ final class ProjectionStore {
         try step(stmt)
     }
 
+    func renameChat(from oldID: String, to newID: String) throws {
+        guard oldID != newID else { return }
+        try transaction {
+            let updateOutbox = try prepare("UPDATE outbox SET chat_id = ? WHERE chat_id = ?")
+            defer { sqlite3_finalize(updateOutbox) }
+            bindText(updateOutbox, 1, newID)
+            bindText(updateOutbox, 2, oldID)
+            try step(updateOutbox)
+
+            let updateItems = try prepare("UPDATE chat_items SET chat_id = ? WHERE chat_id = ?")
+            defer { sqlite3_finalize(updateItems) }
+            bindText(updateItems, 1, newID)
+            bindText(updateItems, 2, oldID)
+            try step(updateItems)
+
+            let updateChat = try prepare("UPDATE OR IGNORE chats SET id = ? WHERE id = ?")
+            defer { sqlite3_finalize(updateChat) }
+            bindText(updateChat, 1, newID)
+            bindText(updateChat, 2, oldID)
+            try step(updateChat)
+
+            let deleteOld = try prepare("DELETE FROM chats WHERE id = ?")
+            defer { sqlite3_finalize(deleteOld) }
+            bindText(deleteOld, 1, oldID)
+            try step(deleteOld)
+        }
+    }
+
     // MARK: - Outbox
 
     func insertOutbox(_ entry: QueuedChatMessage) throws {

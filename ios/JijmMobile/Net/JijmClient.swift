@@ -349,9 +349,35 @@ struct JijmClientError: Error, Equatable, Sendable {
 
     static let notConnected = JijmClientError(code: "not_connected", message: "尚未连接")
     static let authenticationFailed = JijmClientError(code: "auth_failed", message: "配对校验失败")
-    static let timeout = JijmClientError(code: "timeout", message: "请求超时")
+    static let timeout = JijmClientError(code: "timeout", message: "Mac 响应超时")
     static let disconnected = JijmClientError(code: "disconnected", message: "连接已断开")
     static let malformed = JijmClientError(code: "malformed", message: "消息格式不正确")
+
+    /// A failure the same request may clear without the user changing
+    /// anything. The queued-send retry ladder and the notice bar's retry
+    /// action both key off this.
+    var isTransient: Bool {
+        switch code {
+        case "timeout", "not_ready", "busy", "not_connected", "disconnected",
+             "connect_failed":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Wording that means the same thing on every surface. Feature codes keep
+    /// their own copy; these transport-shaped ones never read as jargon.
+    var transportMessage: String? {
+        switch code {
+        case "timeout": return "Mac 响应超时"
+        case "not_ready": return "Mac 正忙，请稍后再试"
+        case "not_connected": return "未连接 Mac"
+        case "disconnected": return "连接已断开"
+        case "connect_failed": return message ?? "无法连接"
+        default: return nil
+        }
+    }
 }
 
 /// The surface the app model talks to. Tests inject a fake implementation so
@@ -438,6 +464,8 @@ protocol JijmClientProtocol: Sendable {
     func gitWorktrees(projectID: String, repo: String) async throws -> GitWorktreesPayload
     func gitStatus(projectID: String, repo: String) async throws -> GitStatusPayload
     func gitDiff(projectID: String, repo: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
+    func gitCommit(projectID: String, hash: String) async throws -> GitCommitResultPayload
+    func gitCommit(projectID: String, repo: String, hash: String) async throws -> GitCommitResultPayload
     func filesList(projectID: String, dir: String) async throws -> FilesListPayload
     func filesRead(projectID: String, path: String) async throws -> FilesReadPayload
     func filesSearch(projectID: String, query: String, limit: Int) async throws -> FilesSearchPayload
@@ -490,6 +518,14 @@ extension JijmClientProtocol {
     }
 
     func gitDiff(projectID: String, repo: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload {
+        throw JijmClientError(code: "unsupported")
+    }
+
+    func gitCommit(projectID: String, hash: String) async throws -> GitCommitResultPayload {
+        try await gitCommit(projectID: projectID, repo: "", hash: hash)
+    }
+
+    func gitCommit(projectID: String, repo: String, hash: String) async throws -> GitCommitResultPayload {
         throw JijmClientError(code: "unsupported")
     }
 
@@ -561,6 +597,16 @@ extension JijmClientProtocol {
     /// no `images` key at all.
     func send(text: String, chatID: String) async throws {
         try await send(text: text, chatID: chatID, itemID: nil, images: [])
+    }
+
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        clientMsgID: String?,
+        images: [ChatImageUpload]
+    ) async throws {
+        try await send(text: text, chatID: chatID, itemID: itemID, images: images)
     }
 
     /// A host that predates bot renaming, or a fake that only projects the
@@ -727,6 +773,10 @@ actor JijmClient: JijmClientProtocol {
     private(set) var syncEpoch: String?
 
     private static let requestTimeout: TimeInterval = 10
+    /// Snapshot-sized reads (a chat thread, Git, files) legitimately take a
+    /// slow host longer than a control RPC, so a slow answer is not a dead
+    /// link. The transport still fails a request the moment the link drops.
+    private static let readTimeout: TimeInterval = 20
     private static let foregroundPingTimeout: TimeInterval = 2
     private static let healthCheckRecheckDelay: TimeInterval = 2
     private static let connectTimeout: TimeInterval = 5
@@ -2010,7 +2060,8 @@ actor JijmClient: JijmClientProtocol {
         guard stateValue == .ready else { return }
         _ = try await request(
             "chat.open",
-            params: Self.chatOpenParams(chatID: chatID, haveVersion: version, syncEpoch: epoch)
+            params: Self.chatOpenParams(chatID: chatID, haveVersion: version, syncEpoch: epoch),
+            timeout: Self.readTimeout
         )
     }
 
@@ -2072,12 +2123,25 @@ actor JijmClient: JijmClientProtocol {
         itemID: String?,
         images: [ChatImageUpload]
     ) async throws {
+        try await send(text: text, chatID: chatID, itemID: itemID, clientMsgID: nil, images: images)
+    }
+
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        clientMsgID: String?,
+        images: [ChatImageUpload]
+    ) async throws {
         var params: [String: JSONValue] = [
             "chat_id": .string(chatID),
             "text": .string(text)
         ]
         if let itemID, !itemID.isEmpty {
             params["item_id"] = .string(itemID)
+        }
+        if let clientMsgID, !clientMsgID.isEmpty {
+            params["client_msg_id"] = .string(clientMsgID)
         }
         if !images.isEmpty {
             params["images"] = .array(images.map { image in
@@ -2344,7 +2408,9 @@ actor JijmClient: JijmClientProtocol {
         if refresh {
             params["refresh"] = .bool(true)
         }
-        let result = try await request("chat.commands", params: params)
+        let result = try await request(
+            "chat.commands", params: params, timeout: Self.readTimeout
+        )
         return try result.decode(ChatCommandsPayload.self)
     }
 
@@ -2546,12 +2612,18 @@ actor JijmClient: JijmClientProtocol {
     // MARK: Git
 
     func gitRepositories(projectID: String) async throws -> GitRepositoriesPayload {
-        let result = try await request("git.repos", params: ["project_id": .string(projectID)])
+        let result = try await request(
+            "git.repos", params: ["project_id": .string(projectID)], timeout: Self.readTimeout
+        )
         return try result.decode(GitRepositoriesPayload.self)
     }
 
     func gitWorktrees(projectID: String, repo: String) async throws -> GitWorktreesPayload {
-        let result = try await request("git.worktrees", params: gitTargetParams(projectID: projectID, repo: repo))
+        let result = try await request(
+            "git.worktrees",
+            params: gitTargetParams(projectID: projectID, repo: repo),
+            timeout: Self.readTimeout
+        )
         return try result.decode(GitWorktreesPayload.self)
     }
 
@@ -2564,7 +2636,11 @@ actor JijmClient: JijmClientProtocol {
     }
 
     private func readGitStatus(projectID: String, repo: String?) async throws -> GitStatusPayload {
-        let result = try await request("git.status", params: gitTargetParams(projectID: projectID, repo: repo))
+        let result = try await request(
+            "git.status",
+            params: gitTargetParams(projectID: projectID, repo: repo),
+            timeout: Self.readTimeout
+        )
         return try result.decode(GitStatusPayload.self)
     }
 
@@ -2587,8 +2663,27 @@ actor JijmClient: JijmClientProtocol {
         }
         var params = gitTargetParams(projectID: projectID, repo: repo)
         params["entry"] = .object(entryValue)
-        let result = try await request("git.diff", params: params)
+        let result = try await request(
+            "git.diff", params: params, timeout: Self.readTimeout
+        )
         return try result.decode(GitFileDiffPayload.self)
+    }
+
+    func gitCommit(projectID: String, hash: String) async throws -> GitCommitResultPayload {
+        try await readGitCommit(projectID: projectID, repo: nil, hash: hash)
+    }
+
+    func gitCommit(projectID: String, repo: String, hash: String) async throws -> GitCommitResultPayload {
+        try await readGitCommit(projectID: projectID, repo: repo, hash: hash)
+    }
+
+    private func readGitCommit(projectID: String, repo: String?, hash: String) async throws -> GitCommitResultPayload {
+        var params = gitTargetParams(projectID: projectID, repo: repo)
+        params["hash"] = .string(hash)
+        let result = try await request(
+            "git.commit", params: params, timeout: Self.readTimeout
+        )
+        return try result.decode(GitCommitResultPayload.self)
     }
 
     private func gitTargetParams(projectID: String, repo: String?) -> [String: JSONValue] {
@@ -2606,7 +2701,9 @@ actor JijmClient: JijmClientProtocol {
         if !dir.isEmpty {
             params["dir"] = .string(dir)
         }
-        let result = try await request("files.list", params: params)
+        let result = try await request(
+            "files.list", params: params, timeout: Self.readTimeout
+        )
         return try result.decode(FilesListPayload.self)
     }
 
@@ -2616,7 +2713,8 @@ actor JijmClient: JijmClientProtocol {
             params: [
                 "project_id": .string(projectID),
                 "path": .string(path)
-            ]
+            ],
+            timeout: Self.readTimeout
         )
         return try result.decode(FilesReadPayload.self)
     }
@@ -2628,7 +2726,8 @@ actor JijmClient: JijmClientProtocol {
                 "project_id": .string(projectID),
                 "query": .string(query),
                 "limit": .int(limit)
-            ]
+            ],
+            timeout: Self.readTimeout
         )
         return try result.decode(FilesSearchPayload.self)
     }
@@ -2639,7 +2738,8 @@ actor JijmClient: JijmClientProtocol {
             params: [
                 "chat_id": .string(chatID),
                 "path": .string(path)
-            ]
+            ],
+            timeout: Self.readTimeout
         )
         return try result.decode(ChatFilePayload.self)
     }

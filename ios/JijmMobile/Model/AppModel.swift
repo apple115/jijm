@@ -154,6 +154,26 @@ final class AppModel {
     @ObservationIgnored private var attachedProjectTerminalHost: [ProjectTerminalSessionKey: String] = [:]
     @ObservationIgnored private var attachedRunTerminalHost: [RunTerminalSessionKey: String] = [:]
     private(set) var notice: String?
+    /// Re-runs the action whose transient failure produced `notice`. A view
+    /// offers retry only while this is set.
+    private var noticeRetryAction: (() async -> Void)?
+    var noticeHasRetry: Bool { noticeRetryAction != nil }
+    /// Maps locally created pending chat IDs (`local:...`) to their
+    /// host-assigned IDs once synced on reconnect.
+    private(set) var migratedChatIDs: [String: String] = [:]
+
+    static let localPendingChatPrefix = "local:"
+    static func isLocalPendingChatID(_ id: String) -> Bool {
+        id.hasPrefix(localPendingChatPrefix)
+    }
+    func resolvedChatID(for chatID: String) -> String {
+        var current = chatID
+        var seen: Set<String> = [current]
+        while let next = migratedChatIDs[current], seen.insert(next).inserted {
+            current = next
+        }
+        return current
+    }
     private(set) var recentOperations: [RecentOperation] = []
     /// True when the local document directory could not be opened. Live
     /// events still project, but nothing is stored for offline use.
@@ -193,6 +213,8 @@ final class AppModel {
     private(set) var gitStates: [String: GitProjectState] = [:]
     /// File diffs keyed by project and path.
     private(set) var gitDiffs: [String: GitDiffState] = [:]
+    /// Commit patches keyed by project and hash.
+    private(set) var gitCommits: [String: GitCommitState] = [:]
     /// Last workbench segment per chat, remembered for the app session so the
     /// 工作区 page reopens where the person left it.
     private(set) var workbenchSegments: [String: WorkbenchSegment] = [:]
@@ -1308,6 +1330,7 @@ final class AppModel {
             chatCommandsRequested.removeAll()
             gitStates.removeAll()
             gitDiffs.removeAll()
+            gitCommits.removeAll()
             for key in computerHostStates.keys {
                 computerHostStates[key]?.state = nil
                 computerHostStates[key]?.watching = false
@@ -2198,9 +2221,15 @@ final class AppModel {
         case "assistant":
             kind = .orchestrator(item.text)
         case "tool":
+            let detail = item.string("tool_detail") ?? ""
+            let summary = Self.toolDisplaySummary(
+                summary: item.string("tool_summary"),
+                detail: detail,
+                name: item.string("tool_name")
+            )
             kind = .tool(
-                summary: item.string("tool_summary") ?? item.string("tool_name") ?? "工具",
-                detail: item.string("tool_detail") ?? ""
+                summary: summary,
+                detail: detail
             )
         case "run":
             kind = .runCard(runID: item.string("run_id") ?? "")
@@ -2233,6 +2262,24 @@ final class AppModel {
             questionAnswers: Self.answers(from: item.fields["question_answers"]),
             itemStatus: Self.status(for: item, deviceID: deviceID)
         )
+    }
+
+    private nonisolated static func toolDisplaySummary(
+        summary: String?,
+        detail: String?,
+        name: String?
+    ) -> String {
+        for candidate in [summary, detail, name] {
+            guard let raw = candidate else { continue }
+            let firstLine = raw
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            if let firstLine, !firstLine.isEmpty {
+                return firstLine
+            }
+        }
+        return "工具"
     }
 
     private nonisolated static func status(
@@ -2375,9 +2422,15 @@ final class AppModel {
         case "assistant":
             kind = .orchestrator(item.text ?? "")
         case "tool":
+            let detail = item.toolDetail ?? ""
+            let summary = Self.toolDisplaySummary(
+                summary: item.toolSummary,
+                detail: detail,
+                name: item.toolName
+            )
             kind = .tool(
-                summary: item.toolSummary ?? item.toolName ?? "工具",
-                detail: item.toolDetail ?? ""
+                summary: summary,
+                detail: detail
             )
         case "run":
             kind = .runCard(runID: item.runID ?? "")
@@ -2511,16 +2564,23 @@ final class AppModel {
     func canSend(chatID: String, hasText: Bool, hasImages: Bool) -> Bool {
         guard hasText || hasImages else { return false }
         if isChatHostReady(chatID) { return true }
-        // Offline, text and pictures both queue into the local document; a
-        // chat with no local row still has nowhere to store them.
-        return hasLocalChatRow(chatID)
+        // Offline, text and pictures both queue into the local document; an
+        // already-opened or locally stored chat accepts input and queues it.
+        return canAcceptOfflineInput(chatID)
     }
 
     /// The composer's placeholder states the local-first promise while the
-    /// host is away: a restored chat keeps accepting text.
+    /// host is away: a restored or open chat keeps accepting text.
     func composerPlaceholder(chatID: String) -> String {
         if isChatHostReady(chatID) { return "回复编排器…" }
-        return hasLocalChatRow(chatID) ? "离线 · 保存在本地" : "未连接"
+        return canAcceptOfflineInput(chatID) ? "离线 · 保存在本地" : "未连接"
+    }
+
+    private func canAcceptOfflineInput(_ chatID: String) -> Bool {
+        if hasLocalChatRow(chatID) { return true }
+        guard let docs else { return false }
+        if docs.workspaceSnapshot().chats[chatID]?.deleted == true { return false }
+        return chat(id: chatID) != nil || currentChatID == chatID
     }
 
     /// The chat list banner's copy. Restored content is readable and writable
@@ -2885,6 +2945,7 @@ final class AppModel {
         botChatIDs = []
         gitStates = [:]
         gitDiffs = [:]
+        gitCommits = [:]
         chatImages = [:]
         chatImagesLoading = []
         chatImagesFailed = []
@@ -2998,7 +3059,8 @@ final class AppModel {
         return true
     }
 
-    func openChat(_ chatID: String, markRead: Bool = true) async {
+    func openChat(_ rawChatID: String, markRead: Bool = true) async {
+        let chatID = resolvedChatID(for: rawChatID)
         guard !isTombstoned(chatID) else {
             BotEntryTrace.event("openChat.skip", ["chat": chatID, "reason": "tombstoned"])
             return
@@ -3009,6 +3071,9 @@ final class AppModel {
         currentChatID = chatID
         recordChatOpen(chatID)
         prewarmThread(chatID)
+        // A locally created pending chat does not exist on the host yet; it
+        // opens immediately and will be created when the outbox flushes.
+        guard !Self.isLocalPendingChatID(chatID) else { return }
         // The client records the desired subscription even while offline and
         // replays it after reconnect; always tell it what the user is viewing.
         // A version learned this session lets the desktop answer with a delta;
@@ -3034,7 +3099,14 @@ final class AppModel {
                 "ms": BotEntryTrace.millis(BotEntryTrace.now() - rpcStart),
                 "error": errorText(error),
             ])
-            setNotice(errorText(error))
+            // Do not pop up a modal/banner on bad network or offline state:
+            // the client remembers the subscription and replays it on reconnect,
+            // while the header exclamation indicator reflects connection state.
+            if isChatHostReady(chatID), !Self.isConnectionOrTransientError(error) {
+                setNotice(for: error, retry: { [weak self] in
+                    await self?.openChat(chatID, markRead: markRead)
+                })
+            }
             return
         }
         BotEntryTrace.end(.openChatRPC, rpcSpan, event: "openChat.result", [
@@ -3099,7 +3171,21 @@ final class AppModel {
             setNotice("未连接 Mac，无法发送")
             return false
         }
-        let row = docs.workspaceSnapshot().chats[chatID]
+        var row = docs.workspaceSnapshot().chats[chatID]
+        if row == nil {
+            if let existing = chat(id: chatID) {
+                try? docs.upsertChat(
+                    id: chatID,
+                    title: existing.title,
+                    projectID: existing.projectID,
+                    hostID: existing.hostID
+                )
+                row = docs.workspaceSnapshot().chats[chatID]
+            } else if currentChatID == chatID {
+                try? docs.upsertChat(id: chatID)
+                row = docs.workspaceSnapshot().chats[chatID]
+            }
+        }
         if row == nil {
             guard !requiresLocalChat else {
                 setNotice("未连接 Mac，无法发送")
@@ -3263,13 +3349,34 @@ final class AppModel {
         lastFlushScannedChatIDs = Set(chatIDs)
         var attemptedSend = false
         var pendingRegistryChanged = false
-        for chatID in chatIDs {
+        for rawChatID in chatIDs {
+            var chatID = resolvedChatID(for: rawChatID)
             // A chat whose host is offline leaves its rows queued; another
             // host's chat still flushes.
             guard isChatHostReady(chatID), let client = chatClient(chatID) else {
                 continue
             }
-            let entries = docs.queuedMessages(chatIDs: [chatID])
+            var entries = docs.queuedMessages(chatIDs: [chatID])
+            if Self.isLocalPendingChatID(chatID) {
+                guard !entries.isEmpty else { continue }
+                switch await promoteLocalPendingChat(chatID, client: client, docs: docs) {
+                case .promoted(let realChatID):
+                    chatID = realChatID
+                    entries = docs.queuedMessages(chatIDs: [chatID])
+                case .retryLater:
+                    retryableFailure = true
+                    continue
+                case .failed(let reason):
+                    for entry in entries {
+                        try? docs.markOutboxError(entry.id, error: reason)
+                        if queuedSendRefusals[chatID]?[entry.itemID] != reason {
+                            queuedSendRefusals[chatID, default: [:]][entry.itemID] = reason
+                        }
+                        markQueuedMessageFailed(chatID: chatID, itemID: entry.itemID)
+                    }
+                    continue
+                }
+            }
             for entry in entries {
                 guard isChatHostReady(chatID) else { break }
                 guard !entry.text.isEmpty || !entry.blobs.isEmpty else { continue }
@@ -3291,6 +3398,7 @@ final class AppModel {
                         text: entry.text,
                         chatID: chatID,
                         itemID: nil,
+                        clientMsgID: entry.id,
                         images: uploads
                     )
                     try? docs.markOutboxSent(entry.id)
@@ -3363,15 +3471,73 @@ final class AppModel {
     /// Host refusals that mean "not yet", not "never": the desktop is busy, or
     /// the request timed out. The row is
     /// still queued, so retrying cannot lose or duplicate a message.
-    private static func isRetryableFlushError(_ error: Error) -> Bool {
-        guard let error = error as? JijmClientError else { return false }
-        switch error.code {
-        case "not_ready", "timeout", "busy", "not_connected", "disconnected",
-             "connect_failed":
-            return true
-        default:
-            return false
+    private enum LocalChatPromotionResult {
+        case promoted(String)
+        case retryLater
+        case failed(String)
+    }
+
+    private func promoteLocalPendingChat(
+        _ oldID: String,
+        client: any JijmClientProtocol,
+        docs: LocalDocs
+    ) async -> LocalChatPromotionResult {
+        let row = docs.workspaceSnapshot().chats[oldID]
+        let rawProject = row?.projectId ?? ""
+        let projectID = rawProject.isEmpty ? nil : rawProject
+        do {
+            let realChatID = try await client.newChat(projectID: projectID)
+            guard !realChatID.isEmpty else { return .retryLater }
+            try docs.renameChat(from: oldID, to: realChatID)
+            migratedChatIDs[oldID] = realChatID
+            if let items = threadContents.removeValue(forKey: oldID) {
+                threadContents[realChatID] = items
+            }
+            if loadedThreadIDs.remove(oldID) != nil {
+                loadedThreadIDs.insert(realChatID)
+            }
+            if pendingSendChatIDs.remove(oldID) != nil {
+                pendingSendChatIDs.insert(realChatID)
+                savePersistedChatVersions()
+            }
+            if unreadChatIDs.remove(oldID) != nil {
+                unreadChatIDs.insert(realChatID)
+            }
+            if let v = chatVersions.removeValue(forKey: oldID) {
+                chatVersions[realChatID] = v
+            }
+            if let s = chatSettings.removeValue(forKey: oldID) {
+                chatSettings[realChatID] = s
+            }
+            if let r = queuedSendRefusals.removeValue(forKey: oldID) {
+                queuedSendRefusals[realChatID] = r
+            }
+            applyWorkspaceProjection()
+            if currentChatID == oldID {
+                currentChatID = realChatID
+                try? await client.openChat(
+                    realChatID,
+                    haveVersion: nil,
+                    syncEpoch: chatEpoch(realChatID)
+                )
+            }
+            ConnectionLog.shared.info("local pending chat promoted old=\(oldID) new=\(realChatID)")
+            return .promoted(realChatID)
+        } catch {
+            if Self.isRetryableFlushError(error) {
+                return .retryLater
+            }
+            return .failed(errorText(error))
         }
+    }
+
+    private static func isConnectionOrTransientError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        return (error as? JijmClientError)?.isTransient ?? false
+    }
+
+    private static func isRetryableFlushError(_ error: Error) -> Bool {
+        (error as? JijmClientError)?.isTransient ?? false
     }
 
     /// Retries a flush that hit a retryable refusal. The wait starts at
@@ -3614,47 +3780,74 @@ final class AppModel {
                     chosenHostID = bound
                 }
             }
-            guard let targetID = chosenHostID ?? lastUsedHostID,
-                  let entry = pool.entries.first(where: { $0.id == targetID }) else {
-                setNotice("没有可用的 host，无法新建对话")
-                return nil
+            let targetID = chosenHostID ?? lastUsedHostID ?? pool.entries.first?.id
+            if let targetID,
+               let entry = pool.entries.first(where: { $0.id == targetID }),
+               entry.state.isReady,
+               let client = pool.client(forHost: targetID) {
+                do {
+                    let chatID = try await client.newChat(projectID: projectID)
+                    pool.markUsed(hostID: targetID)
+                    lastUsedHostID = targetID
+                    pairing = pool.currentPairing()
+                    // Bind the row before the host's list arrives so opening and
+                    // later sends already route to the host that created it.
+                    do {
+                        try docs?.upsertChat(
+                            id: chatID,
+                            projectID: projectID,
+                            hostID: targetID
+                        )
+                        restoreFromDocs()
+                    } catch {
+                        noteLocalDocsWriteFailure()
+                    }
+                    return chatID
+                } catch {
+                    if Self.isConnectionOrTransientError(error),
+                       let localID = createLocalPendingChat(projectID: projectID, hostID: targetID) {
+                        return localID
+                    }
+                    setNotice(errorText(error))
+                    return nil
+                }
             }
-            guard entry.state.isReady, let client = pool.client(forHost: targetID) else {
-                setNotice("\(entry.name) 当前离线，无法新建对话")
-                return nil
-            }
+            return createLocalPendingChat(projectID: projectID, hostID: targetID)
+        }
+        if connection.isReady, let client {
             do {
                 let chatID = try await client.newChat(projectID: projectID)
-                pool.markUsed(hostID: targetID)
-                lastUsedHostID = targetID
-                pairing = pool.currentPairing()
-                // Bind the row before the host's list arrives so opening and
-                // later sends already route to the host that created it.
-                do {
-                    try docs?.upsertChat(
-                        id: chatID,
-                        projectID: projectID,
-                        hostID: targetID
-                    )
-                    restoreFromDocs()
-                } catch {
-                    noteLocalDocsWriteFailure()
-                }
                 return chatID
             } catch {
+                if Self.isConnectionOrTransientError(error),
+                   let localID = createLocalPendingChat(projectID: projectID, hostID: pairing?.hostKey) {
+                    return localID
+                }
                 setNotice(errorText(error))
                 return nil
             }
         }
-        guard connection.isReady, let client else {
-            setNotice("未连接 Mac，无法新建对话")
-            return nil
-        }
+        return createLocalPendingChat(projectID: projectID, hostID: pairing?.hostKey)
+    }
+
+    private func createLocalPendingChat(projectID: String?, hostID: String?) -> String? {
+        guard let docs else { return nil }
+        let localID = "\(Self.localPendingChatPrefix)\(UUID().uuidString.lowercased())"
+        let nowMS = Int64(now().timeIntervalSince1970 * 1000)
         do {
-            let chatID = try await client.newChat(projectID: projectID)
-            return chatID
+            try docs.upsertChat(
+                id: localID,
+                title: "新对话",
+                projectID: projectID,
+                hostID: hostID,
+                createdAt: nowMS,
+                updatedAt: nowMS
+            )
+            restoreFromDocs()
+            ConnectionLog.shared.info("local pending chat created id=\(localID) project=\(projectID ?? "")")
+            return localID
         } catch {
-            setNotice(errorText(error))
+            noteLocalDocsWriteFailure()
             return nil
         }
     }
@@ -3701,7 +3894,9 @@ final class AppModel {
                 chatID: chatID
             )
         } catch {
-            setNotice(errorText(error))
+            setNotice(for: error, retry: { [weak self] in
+                await self?.setChatModel(chatID: chatID, value: value)
+            })
         }
     }
 
@@ -3716,7 +3911,9 @@ final class AppModel {
                 chatID: chatID
             )
         } catch {
-            setNotice(errorText(error))
+            setNotice(for: error, retry: { [weak self] in
+                await self?.setChatEffort(chatID: chatID, value: value)
+            })
         }
     }
 
@@ -3731,7 +3928,9 @@ final class AppModel {
                 chatID: chatID
             )
         } catch {
-            setNotice(errorText(error))
+            setNotice(for: error, retry: { [weak self] in
+                await self?.setChatPermission(chatID: chatID, value: value)
+            })
         }
     }
 
@@ -3746,7 +3945,9 @@ final class AppModel {
                 chatID: chatID
             )
         } catch {
-            setNotice(errorText(error))
+            setNotice(for: error, retry: { [weak self] in
+                await self?.setChatEngine(chatID: chatID, value: value)
+            })
         }
     }
 
@@ -4260,6 +4461,34 @@ final class AppModel {
         gitDiffs[key] = state
     }
 
+    /// Reads one commit's patch. The sheet calls this when it is presented.
+    func loadGitCommit(projectID: String, repo: String? = nil, hash: String) async {
+        guard !projectID.isEmpty, !hash.isEmpty else { return }
+        let key = Self.gitCommitKey(projectID: projectID, repo: repo, hash: hash)
+        if gitCommits[key]?.loading == true { return }
+        var state = gitCommits[key] ?? GitCommitState()
+        state.error = nil
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
+            state.loading = false
+            state.error = "未连接 Mac"
+            gitCommits[key] = state
+            return
+        }
+        state.loading = true
+        gitCommits[key] = state
+        do {
+            if let repo {
+                state.patch = try await client.gitCommit(projectID: projectID, repo: repo, hash: hash)
+            } else {
+                state.patch = try await client.gitCommit(projectID: projectID, hash: hash)
+            }
+        } catch {
+            state.error = repo == nil ? errorText(error) : gitReadError(error)
+        }
+        state.loading = false
+        gitCommits[key] = state
+    }
+
     nonisolated static func gitStatusKey(projectID: String, repo: String?) -> String {
         guard let repo else { return projectID }
         return "\u{1E}\(projectID.utf8.count):\(projectID)\(repo)"
@@ -4272,8 +4501,18 @@ final class AppModel {
         return "\(projectID)\u{1F}\(path)"
     }
 
+    nonisolated static func gitCommitKey(projectID: String, repo: String? = nil, hash: String) -> String {
+        if let repo {
+            return "\u{1E}\(projectID.utf8.count):\(projectID)\(repo.utf8.count):\(repo)\(hash)"
+        }
+        return "\(projectID)\u{1F}\(hash)"
+    }
+
     func gitReadError(_ error: Error) -> String {
-        (error as? JijmClientError)?.message ?? errorText(error)
+        if let error = error as? JijmClientError, let transport = error.transportMessage {
+            return transport
+        }
+        return (error as? JijmClientError)?.message ?? errorText(error)
     }
 
     // MARK: - Workbench
@@ -4495,7 +4734,9 @@ final class AppModel {
         do {
             _ = try await client.watchTerminal(runID: runID)
         } catch {
-            setNotice(errorText(error))
+            setNotice(for: error, retry: { [weak self] in
+                await self?.watchTerminal(runID: runID, hostID: hostID)
+            })
         }
     }
 
@@ -5159,10 +5400,28 @@ final class AppModel {
 
     func dismissNotice() {
         notice = nil
+        noticeRetryAction = nil
     }
 
-    private func setNotice(_ text: String) {
+    /// Runs the failed action again after a transient error. The notice is
+    /// cleared first so the retry's own outcome decides what is shown next.
+    func retryNotice() async {
+        guard let action = noticeRetryAction else { return }
+        dismissNotice()
+        await action()
+    }
+
+    private func setNotice(_ text: String, retry: (() async -> Void)? = nil) {
         notice = text
+        noticeRetryAction = retry
+    }
+
+    /// A notice for a failed request, with retry attached only when another
+    /// attempt could clear it. A refusal such as an unknown chat would just
+    /// repeat itself, so it stays a plain error.
+    private func setNotice(for error: Error, retry: (() async -> Void)? = nil) {
+        let transient = (error as? JijmClientError)?.isTransient ?? false
+        setNotice(errorText(error), retry: transient ? retry : nil)
     }
 
     private func recordRecentOperation(text: String, detail: String, projectID: String) {
@@ -5183,11 +5442,11 @@ final class AppModel {
 
     private func errorText(_ error: Error) -> String {
         if let error = error as? JijmClientError {
+            if let transport = error.transportMessage { return transport }
             switch error.code {
             case "busy": return "上一条消息还在处理"
-            case "not_ready": return "编排器未就绪"
             case "unknown_chat": return "找不到这个对话"
-            case "bad_request": return "名字不可用"
+            case "bad_request": return error.message ?? "名字不可用"
             case "stale": return "审批已失效"
             case "unsupported": return "此操作不受支持"
             case "unknown_run": return "找不到这次运行"
@@ -5195,8 +5454,7 @@ final class AppModel {
             case "no_window": return "没有镜像窗口"
             case "relay_computer_off": return "中转模式下未开启电脑画面"
             case "permission": return error.message ?? "缺少 Mac 权限"
-            case "not_connected": return "未连接 Mac"
-            default: return error.message ?? "操作失败（\(error.code)）"
+            default: return error.message ?? "操作失败，请稍后重试"
             }
         }
         if let error = error as? QUICTransport.TransportError {
@@ -5234,7 +5492,7 @@ final class AppModel {
             let label = chat.project.isEmpty ? key : chat.project
             built.append(ChatFilter(
                 id: key.isEmpty ? "local" : "project.\(key)",
-                label: label.isEmpty ? "项目" : label,
+                label: label.isEmpty ? "其他" : label,
                 project: key
             ))
         }

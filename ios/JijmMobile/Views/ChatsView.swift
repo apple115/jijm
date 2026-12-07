@@ -313,7 +313,6 @@ struct ChatsView: View {
                 Button(hostOptionLabel(host)) {
                     createChat(filter: activeProjectFilter ?? effectiveFilter, hostID: host.id)
                 }
-                .disabled(!host.isOnline)
                 .accessibilityIdentifier("chats.hostPicker.\(host.id)")
             }
             Button("取消", role: .cancel) {}
@@ -475,7 +474,7 @@ struct ChatsView: View {
             let title = members.first?.project ?? key
             return ProjectGroup(
                 id: key,
-                title: title.isEmpty ? "项目" : title,
+                title: title.isEmpty ? "其他" : title,
                 chats: members
             )
         }
@@ -711,7 +710,9 @@ struct ChatsView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回首页")
 
-                Text("\(effectiveFilter.label) · 项目历史")
+                Text(effectiveFilter.project?.isEmpty == false
+                    ? "\(effectiveFilter.label) · 项目历史"
+                    : "\(effectiveFilter.label) · 历史")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
@@ -721,6 +722,22 @@ struct ChatsView: View {
             }
 
             Spacer(minLength: 8)
+
+            if !showingHistory, !model.connection.isReady, model.pairing != nil || !model.chats.isEmpty {
+                Button {
+                    model.connect()
+                } label: {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Theme.warn)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chats.offline.indicator")
+                .accessibilityLabel(model.offlineBannerText)
+                .accessibilityHint("点按重新连接")
+            }
 
             if !showingHistory {
                 HStack(spacing: 0) {
@@ -733,7 +750,7 @@ struct ChatsView: View {
                             Image(systemName: "clock.arrow.circlepath").frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
-                        .accessibilityLabel("项目历史与搜索")
+                        .accessibilityLabel(effectiveFilter.project?.isEmpty == false ? "项目历史与搜索" : "历史与搜索")
                         .accessibilityIdentifier("chats.history.\(projectID)")
                     }
 
@@ -761,7 +778,9 @@ struct ChatsView: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                     }
-                    .disabled(!model.connection.isReady || isCreatingChat)
+                    .disabled((showingProjectBots || pagerFilters.isEmpty)
+                        ? (!model.connection.isReady || isCreatingChat)
+                        : isCreatingChat)
                     .accessibilityIdentifier("chats.new")
                     .accessibilityLabel(isCreatingChat
                         ? (showingProjectBots ? "正在新建 Bot" : "正在新建对话")
@@ -1548,7 +1567,7 @@ struct ChatsView: View {
                 }
             )
             .accessibilityIdentifier("chats.empty.search")
-        } else if !model.connection.isReady {
+        } else if !model.connection.isReady, model.pairing == nil {
             disconnectedState
         } else if filter.kind == .bots {
             emptyListState(
@@ -1753,7 +1772,7 @@ struct ChatsView: View {
     }
 
     private func createChatPressed(filter: ChatFilter) {
-        guard !isCreatingChat, model.connection.isReady else { return }
+        guard !isCreatingChat else { return }
         let projectID = filter.project ?? ""
         if !projectID.isEmpty || model.newChatHostOptions.isEmpty {
             createChat(filter: filter, hostID: nil)
@@ -1763,7 +1782,7 @@ struct ChatsView: View {
     }
 
     private func createChat(filter: ChatFilter, hostID: String?) {
-        guard !isCreatingChat, model.connection.isReady else { return }
+        guard !isCreatingChat else { return }
         isCreatingChat = true
         Task {
             defer { isCreatingChat = false }

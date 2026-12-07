@@ -40,9 +40,9 @@ struct ChatView: View {
     @State private var preparingPhotoIDs: Set<String> = []
     /// Expansion is per message, so one tool row never opens another.
     @State private var expandedTools: Set<String> = []
-    /// A folded run is keyed by its first tool id. Groups stay collapsed
-    /// until the person opens one, and several groups may be open at once.
-    @State private var expandedToolGroups: Set<String> = []
+    /// Turn process windows stay collapsed by default and open as a bounded
+    /// scrollable viewport keyed by their first step id.
+    @State private var expandedTurnProcesses: Set<String> = []
     @State private var viewerImage: ChatImageSelection?
     @State private var linkFileTarget: ChatFileLinkTarget?
     @State private var linkImageTarget: ChatImageLinkTarget?
@@ -596,8 +596,9 @@ struct ChatView: View {
 
     private var phoneTitleSurface: some View {
         let settings = model.chatSettings[chatID]
+        let isOffline = !model.connection.isReady || chat?.hostOnline == false
         let status: (Color, String) = {
-            if chat?.hostOnline == false { return (Theme.faint, "离线") }
+            if isOffline { return (Theme.warn, "离线") }
             if chat?.needsAnswer == true || chat?.needsApproval == true || chat?.status == .blocked {
                 return (Theme.warn, "待处理")
             }
@@ -612,8 +613,15 @@ struct ChatView: View {
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
             HStack(spacing: 4) {
-                Circle().fill(status.0).frame(width: 6, height: 6)
-                    .accessibilityLabel(status.1)
+                if isOffline {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.warn)
+                        .accessibilityLabel(status.1)
+                } else {
+                    Circle().fill(status.0).frame(width: 6, height: 6)
+                        .accessibilityLabel(status.1)
+                }
                 Image(systemName: "folder")
                 Text(chat?.project ?? "").lineLimit(1)
                 if let settings {
@@ -660,7 +668,13 @@ struct ChatView: View {
     }
 
     private func titlePill(showsChevron: Bool) -> some View {
-        HStack(spacing: 6) {
+        let isOffline = !model.connection.isReady || chat?.hostOnline == false
+        return HStack(spacing: 6) {
+            if isOffline {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.warn)
+            }
             Text(chat?.title ?? "对话")
                 .font(Theme.text(13, weight: .medium))
                 .foregroundStyle(Theme.text)
@@ -871,14 +885,28 @@ struct ChatView: View {
         switch row {
         case .message(let message):
             messageView(message)
-        case .toolGroup(let tools):
-            ToolGroupRow(
-                tools: tools,
-                expanded: expandedToolGroups.contains(tools.first?.id ?? ""),
+        case .turnProcess(let steps):
+            let processID = steps.first?.id ?? ""
+            let isChatRunning = model.loadedChatTurnRunning(chatID) || chat?.status == .running
+            let isLive = isChatRunning && row.id == rows.last?.id
+            TurnProcessWindow(
+                steps: steps,
+                isLive: isLive,
+                expanded: expandedTurnProcesses.contains(processID),
                 expandedTools: expandedTools,
-                onToggle: { toggleToolGroup(tools.first?.id ?? "") },
+                onToggle: { toggleTurnProcess(processID) },
                 onToggleTool: toggleTool
             )
+        }
+    }
+
+    private func toggleTurnProcess(_ processID: String) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            if expandedTurnProcesses.contains(processID) {
+                expandedTurnProcesses.remove(processID)
+            } else {
+                expandedTurnProcesses.insert(processID)
+            }
         }
     }
 
@@ -888,16 +916,6 @@ struct ChatView: View {
                 expandedTools.remove(messageID)
             } else {
                 expandedTools.insert(messageID)
-            }
-        }
-    }
-
-    private func toggleToolGroup(_ groupID: String) {
-        withAnimation(.easeInOut(duration: 0.18)) {
-            if expandedToolGroups.contains(groupID) {
-                expandedToolGroups.remove(groupID)
-            } else {
-                expandedToolGroups.insert(groupID)
             }
         }
     }
@@ -1648,22 +1666,42 @@ struct PressScaleStyle: ButtonStyle {
     }
 }
 
-private struct ToolGroupRow: View {
-    let tools: [ChatMessage]
+private struct TurnProcessWindow: View {
+    let steps: [ChatMessage]
+    let isLive: Bool
     let expanded: Bool
     let expandedTools: Set<String>
     let onToggle: () -> Void
     let onToggleTool: (String) -> Void
 
-    private var groupID: String { tools.first?.id ?? "" }
-    private var status: ToolGroupStatus { ThreadRow.status(of: tools) }
-    private var lastSummary: String { tools.last?.toolSummary ?? "" }
-    private var failureDetail: String { ThreadRow.failureDetail(of: tools) }
+    private static let maxViewportHeight: CGFloat = 220
+
+    @State private var contentHeight: CGFloat = maxViewportHeight
+
+    private var groupID: String { steps.first?.id ?? "" }
+    private var tools: [ChatMessage] { steps.filter(\.isTool) }
+    private var lastToolID: String? { tools.last?.id }
+    private var failedCount: Int { tools.filter { $0.toolState == .failed }.count }
+    private var failureDetail: String { ThreadRow.failureDetail(of: steps) }
+
+    /// Only the last tool of the active turn in a running chat reads as
+    /// actively running; older or historical unfinished calls stay settled.
+    private var effectiveStatus: ToolGroupStatus {
+        let raw = ThreadRow.status(of: steps)
+        if raw == .running && !isLive {
+            return .neutral
+        }
+        return raw
+    }
+
+    private var viewportHeight: CGFloat {
+        min(max(contentHeight, 44), Self.maxViewportHeight)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             Button(action: onToggle) {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.faint)
@@ -1671,57 +1709,157 @@ private struct ToolGroupRow: View {
 
                     statusGlyph
 
-                    Image(systemName: "wrench.and.screwdriver")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.faint)
-
-                    Text("\(tools.count)")
-                        .font(Theme.mono(11))
+                    Text("执行过程 · \(tools.count) 步")
+                        .font(Theme.text(12, weight: .medium))
                         .foregroundStyle(Theme.muted)
-
-                    Text(lastSummary)
-                        .font(Theme.mono(11.5))
-                        .foregroundStyle(Theme.text)
                         .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if failedCount > 0 {
+                        Text("· \(failedCount) 项失败")
+                            .font(Theme.text(12, weight: .medium))
+                            .foregroundStyle(Theme.danger)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12)
-                .frame(minHeight: 44)
+                .frame(minHeight: 38)
+                .background(failedCount > 0 ? Theme.danger.opacity(0.08) : Theme.surface)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("chat.tool.group.\(groupID)")
-            .accessibilityLabel("工具活动，\(tools.count) 个调用")
+            .accessibilityIdentifier("chat.turn.process.\(groupID)")
+            .accessibilityLabel("执行过程，\(tools.count) 步")
             .accessibilityValue(expanded ? "已展开" : "已收起")
             .accessibilityHint(failureDetail)
-            .help(failureDetail)
 
             if expanded {
-                ForEach(tools) { tool in
-                    Hairline()
-                        .padding(.horizontal, 11)
+                Hairline()
 
-                    ToolActivityRow(
-                        messageID: tool.id,
-                        summary: tool.toolSummary ?? "",
-                        detail: tool.toolDetail ?? "",
-                        expanded: expandedTools.contains(tool.id),
-                        showsCard: false,
-                        onToggle: { onToggleTool(tool.id) }
-                    )
+                ScrollView(.vertical) {
+                    stepsColumn
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.height
+                        } action: { measured in
+                            if measured > 0 {
+                                contentHeight = measured
+                            }
+                        }
                 }
+                .frame(height: viewportHeight)
+                .accessibilityIdentifier("chat.turn.process.scroll.\(groupID)")
             }
         }
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Theme.line, lineWidth: 1)
         }
     }
 
+    private var stepsColumn: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(steps) { step in
+                switch step.kind {
+                case .orchestrator(let text):
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        Text(trimmed)
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.muted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                case .tool(let summary, let detail):
+                    toolStepRow(step: step, summary: summary, detail: detail)
+                default:
+                    EmptyView()
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private static func firstLine(of text: String) -> String {
+        text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? ""
+    }
+
+    @ViewBuilder
+    private func toolStepRow(step: ChatMessage, summary: String, detail: String) -> some View {
+        let isFailed = step.toolState == .failed
+        let isActivelyRunning = isLive && step.id == lastToolID && step.toolState == .running
+        let isExpanded = expandedTools.contains(step.id)
+        let title = {
+            let s = Self.firstLine(of: summary)
+            if !s.isEmpty { return s }
+            let d = Self.firstLine(of: detail)
+            if !d.isEmpty { return d }
+            return "工具"
+        }()
+
+        VStack(alignment: .leading, spacing: 4) {
+            Button(action: { onToggleTool(step.id) }) {
+                HStack(spacing: 6) {
+                    stepDot(isFailed: isFailed, isActivelyRunning: isActivelyRunning)
+
+                    Text(title)
+                        .font(Theme.mono(11.5))
+                        .foregroundStyle(isFailed ? Theme.danger : Theme.muted)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.turn.process.tool.\(step.id)")
+
+            if isFailed && !isExpanded && !detail.isEmpty {
+                Text(detail)
+                    .font(Theme.mono(11))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(2)
+                    .padding(.leading, 12)
+            }
+
+            if isExpanded && !detail.isEmpty {
+                Text(detail)
+                    .font(Theme.mono(11))
+                    .foregroundStyle(Theme.muted)
+                    .textSelection(.enabled)
+                    .padding(.leading, 12)
+                    .padding(.top, 2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stepDot(isFailed: Bool, isActivelyRunning: Bool) -> some View {
+        if isFailed {
+            Circle()
+                .fill(Theme.danger)
+                .frame(width: 6, height: 6)
+        } else if isActivelyRunning {
+            ProgressView()
+                .controlSize(.mini)
+                .tint(Theme.muted)
+                .frame(width: 10, height: 10)
+        } else {
+            Circle()
+                .fill(Theme.faint)
+                .frame(width: 5, height: 5)
+        }
+    }
+
     @ViewBuilder
     private var statusGlyph: some View {
-        switch status {
+        switch effectiveStatus {
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 11))
@@ -1745,8 +1883,8 @@ private struct ToolGroupRow: View {
                 .accessibilityHidden(true)
         case .neutral:
             Circle()
-                .strokeBorder(Theme.faint, lineWidth: 1)
-                .frame(width: 6, height: 6)
+                .fill(Theme.faint)
+                .frame(width: 5, height: 5)
                 .accessibilityHidden(true)
         }
     }

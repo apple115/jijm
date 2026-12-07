@@ -17,6 +17,7 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var openedChats: [String] = []
     var markedReadChats: [String] = []
     var openChatRequests: [(chatID: String, haveVersion: UInt64?, syncEpoch: String?)] = []
+    var nextOpenChatError: JijmClientError?
     var ackedChats: [(chatID: String, version: UInt64)] = []
     var closedChats = 0
     var sent: [(chatID: String, text: String, itemID: String?, images: [ChatImageUpload])] = []
@@ -71,6 +72,8 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var gitStatusRequests: [String] = []
     var gitDiffResult = GitFileDiffPayload()
     var gitDiffRequests: [(projectID: String, entry: GitEntryPayload)] = []
+    var gitCommitResult = GitCommitResultPayload()
+    var gitCommitRequests: [(projectID: String, repo: String?, hash: String)] = []
     var nextGitError: JijmClientError?
     var filesListResult = FilesListPayload()
     var filesListRequests: [(projectID: String, dir: String)] = []
@@ -174,6 +177,10 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws {
         openedChats.append(chatID)
         openChatRequests.append((chatID, haveVersion, syncEpoch))
+        if let nextOpenChatError {
+            self.nextOpenChatError = nil
+            throw nextOpenChatError
+        }
         desiredChatID = chatID
     }
 
@@ -457,6 +464,24 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         }
         gitDiffRequests.append((projectID, entry))
         return gitDiffResult
+    }
+
+    func gitCommit(projectID: String, hash: String) async throws -> GitCommitResultPayload {
+        if let nextGitError {
+            self.nextGitError = nil
+            throw nextGitError
+        }
+        gitCommitRequests.append((projectID, nil, hash))
+        return gitCommitResult
+    }
+
+    func gitCommit(projectID: String, repo: String, hash: String) async throws -> GitCommitResultPayload {
+        if let nextGitError {
+            self.nextGitError = nil
+            throw nextGitError
+        }
+        gitCommitRequests.append((projectID, repo, hash))
+        return gitCommitResult
     }
 
     func filesList(projectID: String, dir: String) async throws -> FilesListPayload {
@@ -2886,7 +2911,7 @@ final class AppModelTests: XCTestCase {
 
         await model.watchShell()
 
-        XCTAssertEqual(model.notice, "编排器未就绪")
+        XCTAssertEqual(model.notice, "Mac 正忙，请稍后再试")
         XCTAssertTrue(model.shellText.isEmpty)
     }
 
@@ -3442,6 +3467,26 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.chatSettings["chat-a"], settings)
     }
 
+    /// A timed-out open leaves a retryable notice; retrying runs the same
+    /// open again and the notice clears with the success.
+    func testOpenChatTimeoutOffersRetry() async {
+        model.handle(.state(.ready))
+        fake.nextOpenChatError = .timeout
+
+        await model.openChat("chat-a", markRead: false)
+
+        XCTAssertEqual(model.notice, "Mac 响应超时")
+        XCTAssertTrue(model.noticeHasRetry)
+        XCTAssertEqual(fake.openChatRequests.count, 1)
+
+        await model.retryNotice()
+
+        XCTAssertNil(model.notice)
+        XCTAssertFalse(model.noticeHasRetry)
+        XCTAssertEqual(fake.openChatRequests.count, 2)
+        XCTAssertEqual(fake.desiredChatID, "chat-a")
+    }
+
     func testSetChatSettingsApplyReturnedSettings() async {
         model.handle(.state(.ready))
         let settings = makeSettings(model: "opus")
@@ -3468,6 +3513,7 @@ final class AppModelTests: XCTestCase {
         await model.setChatEffort(chatID: "chat-a", value: "high")
 
         XCTAssertEqual(model.notice, "找不到这个对话")
+        XCTAssertFalse(model.noticeHasRetry, "a refusal that would repeat must not offer retry")
         XCTAssertTrue(fake.effortSets.isEmpty)
         XCTAssertNil(model.chatSettings["chat-a"])
     }
@@ -3594,7 +3640,7 @@ final class AppModelTests: XCTestCase {
 
         let state = model.gitStates["p1"]
         XCTAssertEqual(state?.loading, false)
-        XCTAssertEqual(state?.error, "编排器未就绪")
+        XCTAssertEqual(state?.error, "Mac 正忙，请稍后再试")
         XCTAssertNil(state?.status)
     }
 
@@ -3622,7 +3668,33 @@ final class AppModelTests: XCTestCase {
             entry: GitEntryPayload(path: "b.swift")
         )
         let failedKey = AppModel.gitDiffKey(projectID: "p1", path: "b.swift")
-        XCTAssertEqual(model.gitDiffs[failedKey]?.error, "编排器未就绪")
+        XCTAssertEqual(model.gitDiffs[failedKey]?.error, "Mac 正忙，请稍后再试")
+    }
+
+    func testLoadGitCommitAppliesPatchAndError() async {
+        model.handle(.state(.ready))
+        fake.gitCommitResult = GitCommitResultPayload(
+            projectID: "p1",
+            hash: "abc123",
+            patch: GitTextPayload(text: "@@ -1 +1 @@\n-a\n+b\n")
+        )
+
+        await model.loadGitCommit(projectID: "p1", hash: "abc123")
+
+        let key = AppModel.gitCommitKey(projectID: "p1", hash: "abc123")
+        XCTAssertEqual(fake.gitCommitRequests.count, 1)
+        XCTAssertEqual(fake.gitCommitRequests.first?.projectID, "p1")
+        XCTAssertEqual(fake.gitCommitRequests.first?.hash, "abc123")
+        XCTAssertNil(fake.gitCommitRequests.first?.repo)
+        XCTAssertEqual(model.gitCommits[key]?.patch?.hash, "abc123")
+        XCTAssertTrue(model.gitCommits[key]?.patch?.patch.text.contains("+b") == true)
+        XCTAssertEqual(model.gitCommits[key]?.loading, false)
+        XCTAssertNil(model.gitCommits[key]?.error)
+
+        fake.nextGitError = JijmClientError(code: "not_ready", message: "busy")
+        await model.loadGitCommit(projectID: "p1", hash: "def456")
+        let failedKey = AppModel.gitCommitKey(projectID: "p1", hash: "def456")
+        XCTAssertEqual(model.gitCommits[failedKey]?.error, "Mac 正忙，请稍后再试")
     }
 
     func testSettingsAndGitClearWhenConnectionLeavesReady() async {
@@ -3635,12 +3707,16 @@ final class AppModelTests: XCTestCase {
 
         await model.loadGit(projectID: "p1")
         XCTAssertNotNil(model.gitStates["p1"])
+        fake.gitCommitResult = GitCommitResultPayload(projectID: "p1", hash: "abc")
+        await model.loadGitCommit(projectID: "p1", hash: "abc")
+        XCTAssertNotNil(model.gitCommits[AppModel.gitCommitKey(projectID: "p1", hash: "abc")])
 
         model.handle(.state(.reconnecting(attempt: 1)))
 
         XCTAssertTrue(model.chatSettings.isEmpty)
         XCTAssertTrue(model.gitStates.isEmpty)
         XCTAssertTrue(model.gitDiffs.isEmpty)
+        XCTAssertTrue(model.gitCommits.isEmpty)
     }
 
     // MARK: - Workbench
@@ -4367,6 +4443,74 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertTrue(unreadModel.deleteChat(id: "c-del"))
         XCTAssertFalse(unreadModel.isChatUnread("c-del"))
+    }
+
+    func testOpenChatOfflineOrTransientErrorDoesNotPopNotice() async {
+        handleOneChat()
+        client.openChatError = JijmClientError(code: "not_connected", message: "尚未连接")
+        await model.openChat("chat-a")
+        XCTAssertNil(model.notice)
+
+        model.handle(.state(.ready))
+        client.openChatError = JijmClientError(code: "timeout", message: "请求超时")
+        await model.openChat("chat-a")
+        XCTAssertNil(model.notice)
+    }
+
+    func testNewChatOfflineCreatesLocalPendingChatAndSyncsOnReconnect() async {
+        XCTAssertFalse(model.connection.isReady)
+
+        let localID = await model.newChat(projectID: "proj-1")
+        XCTAssertNotNil(localID)
+        XCTAssertTrue(localID?.hasPrefix(AppModel.localPendingChatPrefix) == true)
+        XCTAssertNil(model.notice)
+
+        guard let localID else { return }
+        XCTAssertTrue(model.chats.contains(where: { $0.id == localID }))
+        XCTAssertTrue(model.canSend(chatID: localID, hasText: true, hasImages: false))
+
+        await model.openChat(localID)
+        XCTAssertNil(model.notice)
+
+        let sent = await model.send("hello offline new chat", chatID: localID)
+        XCTAssertTrue(sent)
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(client.sent.count, 0)
+
+        client.newChatID = "host-chat-99"
+        model.handle(.state(.ready))
+        await model.flushQueuedMessages()
+
+        XCTAssertEqual(client.newChatRequests, ["proj-1"])
+        XCTAssertEqual(client.sent.map(\.chatID), ["host-chat-99"])
+        XCTAssertEqual(client.sent.map(\.text), ["hello offline new chat"])
+        XCTAssertEqual(model.migratedChatIDs[localID], "host-chat-99")
+        XCTAssertEqual(model.currentChatID, "host-chat-99")
+        XCTAssertFalse(model.chats.contains(where: { $0.id == localID }))
+        XCTAssertTrue(model.chats.contains(where: { $0.id == "host-chat-99" }))
+    }
+
+    func testCanSendAndSendInAlreadyOpenedChatWhenOffline() async {
+        model.handle(.state(.ready))
+        model.handle(.event(.chats([
+            ChatSummaryPayload(
+                id: "open-chat-1",
+                title: "Open",
+                projectID: "proj-1",
+                projectName: "jijm",
+                updatedMS: 1000,
+                status: "idle"
+            ),
+        ])))
+        await model.openChat("open-chat-1")
+        model.handle(.state(.disconnected))
+
+        XCTAssertTrue(model.canSend(chatID: "open-chat-1", hasText: true, hasImages: false))
+        XCTAssertEqual(model.composerPlaceholder(chatID: "open-chat-1"), "离线 · 保存在本地")
+
+        let sent = await model.send("queued while offline", chatID: "open-chat-1")
+        XCTAssertTrue(sent)
+        XCTAssertNil(model.notice)
     }
 }
 
