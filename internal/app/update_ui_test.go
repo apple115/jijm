@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/i18n"
 )
 
 func updateSettingsFixture(t *testing.T) (*App, *ui.Tester) {
@@ -410,5 +412,55 @@ func TestSettingsAboutShowsDevWhenTheBundleHasNoVersion(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("settings version 0.2.0-preview.3"); !ok {
 		t.Fatalf("no preview version: %q", tt.Texts())
+	}
+}
+
+func TestUpdateFeedShowsBottomToastAndInstallsOnClick(t *testing.T) {
+	stubUpdateSeams(t)
+
+	a := New("")
+	a.appVersion = func() string { return "0.1.0" }
+	a.updaterEnabled = func() bool { return true }
+	a.post = func(fn func()) { fn() }
+	a.async = func(fn func()) { fn() }
+
+	installs := 0
+	relaunches := 0
+	fetchUpdateRelease = func(context.Context) (*updateRelease, error) {
+		return updateReleaseFixture("0.9.0", &installs), nil
+	}
+	relaunchApp = func(...string) { relaunches++ }
+
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
+	tt.Frame()
+
+	a.mirrorUpdateFeed("0.9.0")
+	tt.Frame()
+
+	if !tt.HasText(i18n.Tf("New version %s available", "发现新版本 %s", "0.9.0")) {
+		t.Fatalf("missing update toast title: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("sidebar update hint"); !ok {
+		t.Fatalf("missing sidebar update hint: %q", tt.Texts())
+	}
+	if err := tt.Click(i18n.T("Update", "立即更新")); err != nil {
+		t.Fatalf("click update toast action: %v", err)
+	}
+	tt.Frame()
+
+	if installs != 1 || !a.updateCheck.installed {
+		t.Fatalf("clicking update toast action did not install: installs=%d state=%+v", installs, a.updateCheck)
+	}
+	if !tt.HasText(i18n.Tf("Update %s ready", "新版本 %s 已就绪", "0.9.0")) {
+		t.Fatalf("missing ready toast: %q", tt.Texts())
+	}
+	if relaunches != 1 {
+		t.Fatalf("expected auto relaunch after install, got %d", relaunches)
+	}
+	if err := tt.Click(i18n.T("Relaunch", "立即重启")); err != nil {
+		t.Fatalf("click relaunch toast action: %v", err)
+	}
+	if relaunches != 2 {
+		t.Fatalf("relaunch count = %d, want 2", relaunches)
 	}
 }

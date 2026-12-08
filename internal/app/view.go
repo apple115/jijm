@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
 
@@ -130,6 +131,7 @@ func (a *App) drainNotices() {
 		c.Toast(n.text)
 	}
 	a.notices = a.notices[:0]
+	a.syncUpdateToast()
 }
 
 // sidebarSettingsEntry is the footer's way into Settings: the gear and the
@@ -385,7 +387,7 @@ func (a *App) chatHeader() {
 				title := sidebarChatTitle(chat.meta.Title)
 				ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MaxWidth(280)).Tooltip(title)
 				if chatArchived(chat) {
-					ui.Text("Archived").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip("This chat is archived; restore it from Archive")
+					ui.Text(i18n.T("Archived", "已归档")).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(i18n.T("This chat is archived; restore it from Archive", "此对话已归档；可从归档中恢复"))
 				}
 				ui.Spacer()
 			} else {
@@ -835,9 +837,9 @@ func (a *App) userMessageStateRows(item ChatItem, align s.Alignment) {
 			resend := ui.ButtonBase().Key("resend "+item.ID).KeepFocus().
 				Style(s.Padding(3, 6), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("resend message").
-				Tooltip("点击重发：重新发送这条消息及其图片").Group()
+				Tooltip(i18n.T("Click to resend this message and its images", "点击重发：重新发送这条消息及其图片")).Group()
 			resend.Children(func() {
-				ui.Text("未送达").Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.NoShrink(true),
+				ui.Text(i18n.T("Not sent", "未送达")).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.NoShrink(true),
 					s.TextColor(s.Palette.TextMuted), s.GroupHover(s.TextColor(s.Palette.Text)))
 			})
 			resend.OnClick(func() {
@@ -1147,7 +1149,7 @@ func (a *App) pendingPromptStrip() {
 			if question {
 				icon, label = iconHelp, "Claude question"
 			}
-			ui.Icon(icon).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Warning)).Tooltip("Waiting for your answer")
+			ui.Icon(icon).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Warning)).Tooltip(i18n.T("Waiting for your answer", "等待你的回答"))
 			ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			if summary != "" {
 				ui.Text(summary).Style(s.FontSize(textSize(textInterface, 0)), s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.Text), s.SingleLine(true)).
@@ -1175,9 +1177,9 @@ func (a *App) pendingPromptStrip() {
 			allow := ui.ButtonBase().Key("pending permission allow "+item.ID).KeepFocus().
 				Style(s.Padding(3, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("pending permission allow").
-				Tooltip("Allow this call once (⌘Y)")
+				Tooltip(i18n.T("Allow this call once (⌘Y)", "允许本次调用 (⌘Y)"))
 			allow.Children(func() {
-				ui.Text("Allow").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Accent))
+				ui.Text(i18n.T("Allow", "允许")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Accent))
 			})
 			allow.OnClick(func() {
 				a.decidePermission(chat, item, true)
@@ -1185,9 +1187,9 @@ func (a *App) pendingPromptStrip() {
 			deny := ui.ButtonBase().Key("pending permission deny "+item.ID).KeepFocus().
 				Style(s.Padding(3, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("pending permission deny").
-				Tooltip("Deny this call; Claude receives the reason (⌘N)")
+				Tooltip(i18n.T("Deny this call; Claude receives the reason (⌘N)", "拒绝本次调用；Claude 会收到原因 (⌘N)"))
 			deny.Children(func() {
-				ui.Text("Deny").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger))
+				ui.Text(i18n.T("Deny", "拒绝")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger))
 			})
 			deny.OnClick(func() {
 				a.decidePermission(chat, item, false)
@@ -1303,7 +1305,7 @@ func (a *App) composer() {
 						ui.Text("/btw").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.FontWeight(s.Bold), s.TextColor(s.Palette.
 							AccentText), s.SingleLine(true))
 					})
-					ui.Text("追问当前旁白 · Esc 退出").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+					ui.Text(i18n.T("Side question · Esc to exit", "追问当前旁白 · Esc 退出")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 						TextMuted), s.SingleLine(true), s.NoShrink(true))
 				} else if chat != nil {
 					if ChatRoleOf(chat.meta) == ChatRoleUser {

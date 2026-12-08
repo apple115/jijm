@@ -10,6 +10,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
 
@@ -43,28 +44,121 @@ func defaultFetchUpdateRelease(ctx context.Context) (*updateRelease, error) {
 }
 
 type updateCheckState struct {
-	checking      bool
-	failed        bool
-	upToDate      bool
-	available     string
-	err           string
-	release       *updateRelease
-	installing    bool
-	progress      int
-	installed     bool
-	installFailed string
+	checking       bool
+	failed         bool
+	upToDate       bool
+	available      string
+	err            string
+	release        *updateRelease
+	installing     bool
+	progress       int
+	installed      bool
+	installFailed  string
+	toastKey       string
+	toastDismissed string
+	toastActed     bool
+}
+
+const updateToastID = "app-update"
+
+func (a *App) updateAvailable() bool {
+	st := &a.updateCheck
+	return st.available != "" || st.installing || st.installed || st.installFailed != ""
+}
+
+func (a *App) syncUpdateToast() {
+	c := ui.Current()
+	st := &a.updateCheck
+	var key string
+	var toast ui.Toast
+	switch {
+	case st.installed:
+		key = "installed|" + st.available
+		toast = ui.Toast{
+			ID:          updateToastID,
+			Title:       i18n.Tf("Update %s ready", "新版本 %s 已就绪", st.available),
+			Description: i18n.T("Click to relaunch and apply", "点击立即重启并应用更新"),
+			Timeout:     -1,
+			Action:      i18n.T("Relaunch", "立即重启"),
+			OnAction: func() {
+				st.toastActed = true
+				relaunchApp()
+			},
+		}
+	case st.installing:
+		key = fmt.Sprintf("installing|%s|%d", st.available, st.progress)
+		toast = ui.Toast{
+			ID:          updateToastID,
+			Title:       i18n.Tf("Downloading update %s (%d%%)", "正在下载更新 %s (%d%%)", st.available, st.progress),
+			Description: i18n.T("You will be prompted to relaunch when ready", "下载完成后将提示重启"),
+			Timeout:     -1,
+		}
+	case st.installFailed != "":
+		key = "failed|" + st.available + "|" + st.installFailed
+		toast = ui.Toast{
+			ID:          updateToastID,
+			Title:       i18n.T("Update failed", "更新失败"),
+			Description: st.installFailed,
+			Type:        "error",
+			Timeout:     -1,
+			Action:      i18n.T("Retry", "重试"),
+			OnAction: func() {
+				st.toastActed = true
+				a.installUpdate(st)
+				a.publishUI()
+			},
+		}
+	case st.available != "" && st.toastDismissed != st.available:
+		ver := st.available
+		key = "available|" + ver
+		toast = ui.Toast{
+			ID:          updateToastID,
+			Title:       i18n.Tf("New version %s available", "发现新版本 %s", ver),
+			Description: i18n.Tf("Current version %s", "当前版本 %s", a.runningVersion()),
+			Timeout:     -1,
+			Action:      i18n.T("Update", "立即更新"),
+			OnAction: func() {
+				st.toastActed = true
+				if st.release != nil {
+					a.startInstall(st, st.release)
+				} else {
+					a.installUpdate(st)
+				}
+				a.publishUI()
+			},
+			OnClose: func() {
+				if st.toastActed {
+					st.toastActed = false
+					return
+				}
+				st.toastDismissed = ver
+			},
+		}
+	}
+	if key == st.toastKey {
+		return
+	}
+	prev := st.toastKey
+	st.toastKey = key
+	if key == "" {
+		if prev != "" {
+			c.CloseToast(updateToastID)
+		}
+		return
+	}
+	c.AddToast(toast)
 }
 
 // updateHintTip is the sidebar hint's one line for the update's state.
 func updateHintTip(st *updateCheckState) string {
-	tip := "发现新版本 " + st.available + " · 点击更新"
+	tip := i18n.Tf("New version %s available · Click to update", "发现新版本 %s · 点击更新", st.available)
 	switch {
 	case st.installed:
-		tip = "新版本已就绪 · 点击重启"
+		tip = i18n.T("Update ready · Click to relaunch", "新版本已就绪 · 点击重启")
 	case st.installing:
-		tip = fmt.Sprintf("正在下载更新 %d%%", st.progress)
+		tip = i18n.Tf("Downloading update %d%%", "正在下载更新 %d%%", st.progress)
 	case st.installFailed != "":
-		tip = "更新失败：" + st.installFailed + " · 点击重试"
+		tip = i18n.Tf("Update failed: %s · Click to retry", "更新失败：%s · 点击重试", st.installFailed)
 	}
 	return tip
 }

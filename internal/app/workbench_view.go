@@ -538,6 +538,9 @@ func (a *App) workbenchRailFooter() {
 				ui.Text(state).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
 				ui.Text(a.runningVersion()).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true)).
 					Tooltip("jijm " + a.runningVersion())
+				ui.Show(sel(a, a.updateAvailable), func() {
+					a.sidebarUpdateHint()
+				})
 			})
 		})
 	})
