@@ -1,26 +1,37 @@
 package app
 
 // chatRow is one row of the conversation list: either a single item or a
-// run of consecutive tool calls folded under one header. Other kinds never
-// join a run, so a person's message, the orchestrator's text, a notice, or
-// a run card always stands on its own row.
+// turn's execution process (interleaved narration and tool calls up to the
+// turn's last tool call) shown inside one scrollable window. Boundary kinds
+// (user messages, notices, permissions, run cards, context summaries) and a
+// turn's final assistant reply always stand on their own row.
 type chatRow struct {
-	item  ChatItem
-	tools []ChatItem
+	item    ChatItem
+	process []ChatItem
 	// shown is the paced text the row shows while its block streams.
 	shown string
-	// status is a folded group's header state, gathered while the row is
-	// built. The header reads it rather than walking the group again.
+	// status is a process window's header state, gathered while the row is
+	// built. The header reads it rather than walking the steps again.
 	status toolRunStatus
 }
 
-// key is the row's identity for the list. A group is keyed by its first
-// tool, so its open state survives a chat switch and a history replay.
+// key is the row's identity for the list. A process window is keyed by its
+// first step, so its scroll and detail state survive chat switches and replays.
 func (r chatRow) key() string {
-	if len(r.tools) > 0 {
-		return r.tools[0].ID
+	if len(r.process) > 0 {
+		return r.process[0].ID
 	}
 	return r.item.ID
+}
+
+// isTurnProcessCandidate reports whether item can belong to a turn's process
+// window: tool calls and ordinary assistant narration. Context summaries,
+// user turns, notices, permissions and run cards always stand alone.
+func isTurnProcessCandidate(item ChatItem) bool {
+	if item.Kind == ChatTool {
+		return true
+	}
+	return item.Kind == ChatAssistant && !isContextSummary(item.Text, false)
 }
 
 // rowItemVisit is a test seam: chatRowsAndKeys reports each item index it
@@ -44,15 +55,18 @@ func noteRowItem(index int) {
 func chatRowsAndKeys(items []ChatItem) (rows []chatRow, keys []string) {
 	rows = make([]chatRow, 0, len(items))
 	keys = make([]string, 0, len(items))
-	noted := -1 // the index the previous group scan already looked at
+	noted := -1 // the index the previous scan already looked at
+	visit := func(idx int) {
+		if noted != idx {
+			noteRowItem(idx)
+			noted = idx
+		}
+	}
 	for i := 0; i < len(items); {
 		// A subagent row stays in the chat and its document but never
 		// becomes a conversation row, so the view and its search skip it.
 		for i < len(items) {
-			if noted != i {
-				noteRowItem(i)
-				noted = i
-			}
+			visit(i)
 			if !items[i].Subagent {
 				break
 			}
@@ -61,43 +75,54 @@ func chatRowsAndKeys(items []ChatItem) (rows []chatRow, keys []string) {
 		if i >= len(items) {
 			break
 		}
-		start := i
-		i++
-		var tools []ChatItem
-		if items[start].Kind == ChatTool {
-			first := items[start]
-			for {
-				for i < len(items) {
-					if noted != i {
-						noteRowItem(i)
-						noted = i
-					}
-					if !items[i].Subagent {
-						break
-					}
-					i++
-				}
-				if i >= len(items) || items[i].Kind != ChatTool {
-					break
-				}
-				if tools == nil {
-					tools = append(tools, first)
-				}
-				tools = append(tools, items[i])
+		if !isTurnProcessCandidate(items[i]) {
+			rows = append(rows, chatRow{item: items[i]})
+			keys = append(keys, items[i].ID)
+			i++
+			continue
+		}
+		// Scan one contiguous segment of tool calls and ordinary assistant
+		// messages (ignoring subagent items in between). If the segment
+		// contains any tool call, everything up to and including the last
+		// tool call becomes one turn-process window; trailing assistant
+		// messages stay normal final-reply rows.
+		var seg []ChatItem
+		lastTool := -1
+		for i < len(items) {
+			visit(i)
+			if items[i].Subagent {
 				i++
+				continue
+			}
+			if !isTurnProcessCandidate(items[i]) {
+				break
+			}
+			if items[i].Kind == ChatTool {
+				lastTool = len(seg)
+			}
+			seg = append(seg, items[i])
+			i++
+		}
+		if lastTool < 0 {
+			for _, it := range seg {
+				rows = append(rows, chatRow{item: it})
+				keys = append(keys, it.ID)
+			}
+			continue
+		}
+		proc := seg[:lastTool+1]
+		var status toolRunStatus
+		for _, step := range proc {
+			if step.Kind == ChatTool {
+				status.add(step)
 			}
 		}
-		if len(tools) > 0 {
-			var status toolRunStatus
-			for _, tool := range tools {
-				status.add(tool)
-			}
-			rows = append(rows, chatRow{tools: tools, status: status})
-		} else {
-			// A lone tool call stays a normal row.
-			rows = append(rows, chatRow{item: items[start]})
+		rows = append(rows, chatRow{process: proc, status: status})
+		keys = append(keys, proc[0].ID)
+		for _, it := range seg[lastTool+1:] {
+			rows = append(rows, chatRow{item: it})
+			keys = append(keys, it.ID)
 		}
-		keys = append(keys, items[start].ID)
 	}
 	return rows, keys
 }
@@ -167,25 +192,50 @@ func chatRowKey(items []ChatItem, index int) string {
 		if i >= len(items) {
 			return ""
 		}
-		start := i
-		if items[i].Kind == ChatTool {
-			i++
-			for {
-				for i < len(items) && items[i].Subagent {
-					i++
-				}
-				if i >= len(items) || items[i].Kind != ChatTool {
-					break
-				}
-				i++
+		if !isTurnProcessCandidate(items[i]) {
+			if row == index {
+				return items[i].ID
 			}
-		} else {
+			row++
 			i++
+			continue
+		}
+		firstID := items[i].ID
+		var segIDs []string
+		lastTool := -1
+		for i < len(items) {
+			if items[i].Subagent {
+				i++
+				continue
+			}
+			if !isTurnProcessCandidate(items[i]) {
+				break
+			}
+			if items[i].Kind == ChatTool {
+				lastTool = len(segIDs)
+			}
+			segIDs = append(segIDs, items[i].ID)
+			i++
+		}
+		if lastTool < 0 {
+			for _, id := range segIDs {
+				if row == index {
+					return id
+				}
+				row++
+			}
+			continue
 		}
 		if row == index {
-			return items[start].ID
+			return firstID
 		}
 		row++
+		for _, id := range segIDs[lastTool+1:] {
+			if row == index {
+				return id
+			}
+			row++
+		}
 	}
 	return ""
 }
@@ -211,12 +261,18 @@ func (s *toolRunStatus) add(tool ChatItem) {
 	s.running = true
 }
 
-// chatFoldKeys returns item IDs that can own a transcript fold.
+// chatFoldKeys returns item IDs that can own a transcript fold or process window.
 func chatFoldKeys(items []ChatItem) map[string]bool {
 	keys := make(map[string]bool)
 	for _, item := range items {
 		if !item.Subagent && (item.Kind == ChatTool || isContextSummary(item.Text, false)) {
 			keys[item.ID] = true
+		}
+	}
+	rows, _ := chatRowsAndKeys(items)
+	for _, row := range rows {
+		if len(row.process) > 0 {
+			keys["proc:"+row.key()] = true
 		}
 	}
 	return keys

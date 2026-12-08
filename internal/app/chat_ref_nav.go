@@ -68,8 +68,8 @@ func chatRefRowMatches(row chatRow, itemID string) bool {
 	if chatRefItemMatches(row.item, itemID) {
 		return true
 	}
-	for _, tool := range row.tools {
-		if chatRefItemMatches(tool, itemID) {
+	for _, step := range row.process {
+		if chatRefItemMatches(step, itemID) {
 			return true
 		}
 	}

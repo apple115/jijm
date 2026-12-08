@@ -95,8 +95,8 @@ func TestChatParkedEventVocabulary(t *testing.T) {
 	}
 }
 
-// TestLoneToolFoldsAndExpands keeps a call on one line until the person
-// opens it: the raw JSON waits behind the disclosure.
+// TestLoneToolFoldsAndExpands keeps a call on one line inside the turn process
+// window until the person opens it: the raw JSON waits behind the click.
 func TestLoneToolFoldsAndExpands(t *testing.T) {
 	a := New("")
 	a.chat = []ChatItem{{
@@ -107,9 +107,13 @@ func TestLoneToolFoldsAndExpands(t *testing.T) {
 	}}
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	const header = "tool row Read · ipad-sketch-works"
+	if err := tt.Click("turn process 执行过程 · 1 步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	const header = "process tool Read · ipad-sketch-works"
 	if _, ok := tt.Find(header); !ok {
-		t.Fatalf("fold line missing: %q", tt.Texts())
+		t.Fatalf("process tool line missing: %q", tt.Texts())
 	}
 	if tt.HasText("file_path") {
 		t.Fatalf("raw JSON is visible while collapsed: %q", tt.Texts())
@@ -123,8 +127,8 @@ func TestLoneToolFoldsAndExpands(t *testing.T) {
 	}
 }
 
-// twoToolGroups puts two folds in one chat, each on its own row, so a test
-// can tell which one Escape closed.
+// twoToolGroups puts two tool calls in one chat so a test can open both
+// details and tell which one Escape closed.
 func twoToolGroups(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	a := New("")
@@ -135,23 +139,29 @@ func twoToolGroups(t *testing.T) (*App, *ui.Tester) {
 		toolItem("tool:b1", "beta-1", true, true),
 		toolItem("tool:b2", "beta-2", true, true),
 	}
+	a.chat[0].ToolSummary = "alpha-detail"
+	a.chat[3].ToolSummary = "beta-detail"
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	tt.Frame()
+	if err := tt.Click("turn process 执行过程 · 4 步"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	return a, tt
 }
 
-// TestEscapeClosesMostRecentlyOpenedToolFold opens two groups and presses
+// TestEscapeClosesMostRecentlyOpenedToolFold opens two tool details and presses
 // Escape: the one opened last closes, and the earlier one stays open.
 func TestEscapeClosesMostRecentlyOpenedToolFold(t *testing.T) {
 	a, tt := twoToolGroups(t)
-	if err := tt.Click("tool group alpha-2 · 2 步"); err != nil {
+	if err := tt.Click("process tool alpha-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("tool group beta-2 · 2 步"); err != nil {
+	if err := tt.Click("process tool beta-1"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.toolGroups["tool:a1"] || !a.toolGroups["tool:b1"] {
-		t.Fatalf("both groups should be open: %+v", a.toolGroups)
+		t.Fatalf("both tool details should be open: %+v", a.toolGroups)
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -161,22 +171,22 @@ func TestEscapeClosesMostRecentlyOpenedToolFold(t *testing.T) {
 	if !a.toolGroups["tool:a1"] {
 		t.Fatalf("Escape closed an older fold: %+v", a.toolGroups)
 	}
-	if !tt.HasText("alpha-1") || tt.HasText("beta-1") {
-		t.Fatalf("wrong group's detail remains: %q", tt.Texts())
+	if !tt.HasText("alpha-detail") || tt.HasText("beta-detail") {
+		t.Fatalf("wrong tool's detail remains: %q", tt.Texts())
 	}
 }
 
 // TestEscapeDoesNothingAfterTrackedFoldClosed closes the most recent fold
-// by its own header, then presses Escape: the older fold stays open.
+// by its own row, then presses Escape: the older fold stays open.
 func TestEscapeDoesNothingAfterTrackedFoldClosed(t *testing.T) {
 	a, tt := twoToolGroups(t)
-	if err := tt.Click("tool group alpha-2 · 2 步"); err != nil {
+	if err := tt.Click("process tool alpha-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("tool group beta-2 · 2 步"); err != nil {
+	if err := tt.Click("process tool beta-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("tool group beta-2 · 2 步"); err != nil {
+	if err := tt.Click("process tool beta-1"); err != nil {
 		t.Fatal(err)
 	}
 	if a.toolGroups["tool:b1"] || !a.toolGroups["tool:a1"] {
@@ -194,11 +204,11 @@ func TestEscapeDoesNothingAfterTrackedFoldClosed(t *testing.T) {
 // composer's text field keeps Escape for itself.
 func TestEscapeDefersToChatSearchAndComposer(t *testing.T) {
 	a, tt := twoToolGroups(t)
-	if err := tt.Click("tool group alpha-2 · 2 步"); err != nil {
+	if err := tt.Click("process tool alpha-1"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.toolGroups["tool:a1"] {
-		t.Fatal("fixture did not open the group")
+		t.Fatal("fixture did not open the tool detail")
 	}
 	openSearch(t, a, tt)
 	tt.Type("alpha")
@@ -218,9 +228,9 @@ func TestEscapeDefersToChatSearchAndComposer(t *testing.T) {
 	if !a.toolGroups["tool:a1"] {
 		t.Fatalf("Escape collapsed a fold while the composer owned the keyboard: %+v", a.toolGroups)
 	}
-	// With the keyboard on a fold header, rather than in a text field, the
-	// same key closes the fold: the priority above is not "Escape never".
-	if err := tt.Click("tool group beta-2 · 2 步"); err != nil {
+	// With the keyboard on a tool row, rather than in a text field, the
+	// same key closes the detail: the priority above is not "Escape never".
+	if err := tt.Click("process tool beta-1"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -271,8 +281,8 @@ func TestUserTurnKeepsOneTimestamp(t *testing.T) {
 	if stamps != 1 {
 		t.Fatalf("turn has %d timestamps, want one: %q", stamps, tt.Texts())
 	}
-	if !tt.HasText("可以了") || !tt.HasText("go build ./... · 2 步") {
-		t.Fatalf("turn or fold line missing: %q", tt.Texts())
+	if !tt.HasText("可以了") || !tt.HasText("执行过程 · 2 步") {
+		t.Fatalf("turn or process header missing: %q", tt.Texts())
 	}
 }
 

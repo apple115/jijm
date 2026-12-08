@@ -130,7 +130,7 @@ func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 		t.Fatalf("a frame rebuilt %d rows from the items", visits)
 	}
 	if tt.HasText("git status") {
-		t.Fatalf("a collapsed group shows its first command: %q", tt.Texts())
+		t.Fatalf("collapsed turn process window shows its first command: %q", tt.Texts())
 	}
 
 	tt.Frame()
@@ -138,27 +138,27 @@ func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 		t.Fatalf("an unchanged frame read %d items", visits)
 	}
 
-	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
+	if err := tt.Click("turn process 执行过程 · 2 步"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	after, afterKeys := a.activeChatRowsAndKeys()
 	if &rows[0] != &after[0] {
-		t.Fatal("toggling a group rebuilt the rows")
+		t.Fatal("toggling a process window rebuilt the rows")
 	}
 	if len(keys) != len(afterKeys) || keys[0] != afterKeys[0] {
-		t.Fatalf("toggling a group changed the keys: %v then %v", keys, afterKeys)
+		t.Fatalf("toggling a process window changed the keys: %v then %v", keys, afterKeys)
 	}
 	if !tt.HasText("git status") || !tt.HasText("go test ./...") {
-		t.Fatalf("an open group misses a command: %q", tt.Texts())
+		t.Fatalf("open turn process window misses a command: %q", tt.Texts())
 	}
 
-	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
+	if err := tt.Click("turn process 执行过程 · 2 步"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if tt.HasText("git status") {
-		t.Fatalf("a collapsed group still shows its first command: %q", tt.Texts())
+		t.Fatalf("closed turn process window still shows its command: %q", tt.Texts())
 	}
 }
 

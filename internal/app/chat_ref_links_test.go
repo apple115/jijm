@@ -206,7 +206,7 @@ func TestChatRefRowMatchesCitationShapes(t *testing.T) {
 		{"live row", chatRow{item: ChatItem{ID: "as:3", DocID: "abc"}}, "doc:abc", true},
 		{"remote row", chatRow{item: ChatItem{ID: "remote:abc", DocID: "abc"}}, "doc:abc", true},
 		{"bare entry", chatRow{item: ChatItem{ID: "as:3", DocID: "abc"}}, "abc", true},
-		{"folded tool", chatRow{tools: []ChatItem{{ID: "tool:t1", DocID: "abc"}}}, "doc:abc", true},
+		{"process tool", chatRow{process: []ChatItem{{ID: "tool:t1", DocID: "abc"}}}, "doc:abc", true},
 		{"miss", chatRow{item: ChatItem{ID: "as:3", DocID: "abc"}}, "doc:zzz", false},
 	}
 	for _, tc := range cases {

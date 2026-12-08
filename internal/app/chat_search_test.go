@@ -11,8 +11,8 @@ import (
 func searchItems() []ChatItem {
 	return []ChatItem{
 		{ID: "u1", Kind: ChatUser, Text: "Alpha one"},
-		{ID: "a1", Kind: ChatAssistant, Text: "alpha two"},
 		{ID: "t1", Kind: ChatTool, ToolName: "Bash", ToolDetail: "grep alpha file.txt", ToolDone: true, ToolOK: true},
+		{ID: "a1", Kind: ChatAssistant, Text: "alpha two"},
 		{ID: "u2", Kind: ChatUser, Text: "beta"},
 	}
 }
@@ -67,7 +67,7 @@ func TestChatSearchMatchesFoldedToolGroups(t *testing.T) {
 		{ID: "u1", Kind: ChatUser, Text: "between"},
 		{ID: "t3", Kind: ChatTool, ToolDetail: "third", ToolDone: true, ToolOK: true},
 	})
-	if len(rows) != 3 || len(rows[0].tools) != 2 {
+	if len(rows) != 3 || len(rows[0].process) != 2 {
 		t.Fatalf("rows %+v", rows)
 	}
 	got := chatSearchMatches(rows, "needle")

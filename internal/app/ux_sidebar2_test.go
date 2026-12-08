@@ -81,25 +81,25 @@ func TestSidebarUXToolGroupShowsFailuresAndAge(t *testing.T) {
 	alpha.touchItems()
 	a.loadActiveMirror(alpha)
 	tt.Frame()
-	card := "tool group failure t1"
-	if _, ok := tt.Find(card); !ok {
-		t.Fatalf("%s missing: %q", card, tt.Texts())
+	header := "turn process 执行过程 · 2 步 · 1 项失败"
+	if _, ok := tt.Find(header); !ok {
+		t.Fatalf("%s missing: %q", header, tt.Texts())
 	}
-	if !tt.HasText("1 个失败") || !tt.HasText("2m") || !tt.HasText("Bash false-cmd") {
-		t.Fatalf("failure count, age or command missing: %q", tt.Texts())
+	if !tt.HasText("执行过程 · 2 步") || !tt.HasText("· 1 项失败") {
+		t.Fatalf("process failure header missing: %q", tt.Texts())
 	}
 	if tt.HasText("true-cmd") {
-		t.Fatalf("a collapsed failure card shows the successful call: %q", tt.Texts())
+		t.Fatalf("collapsed process window should hide steps: %q", tt.Texts())
 	}
 	if tip := chatToolGroupFailureTip(alpha.items); !strings.Contains(tip, "false-cmd") {
 		t.Fatalf("failure tooltip lacks the failed command: %q", tip)
 	}
-	if err := tt.Click(card); err != nil {
+	if err := tt.Click(header); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("true-cmd") {
-		t.Fatalf("opening the failure card did not reveal the run: %q", tt.Texts())
+	if !tt.HasText("false-cmd") || !tt.HasText("true-cmd") {
+		t.Fatalf("opening the process window did not reveal the steps: %q", tt.Texts())
 	}
 }
 

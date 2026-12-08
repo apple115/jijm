@@ -65,8 +65,8 @@ func (a *App) publishChatRows() {
 		copy(paced, rows)
 		for i := range paced {
 			paced[i].shown = c.stream.shown[paced[i].item.ID]
-			if paced[i].shown == "" && len(paced[i].tools) > 0 {
-				paced[i].shown = c.stream.shown[paced[i].tools[len(paced[i].tools)-1].ID]
+			if paced[i].shown == "" && len(paced[i].process) > 0 {
+				paced[i].shown = c.stream.shown[paced[i].process[len(paced[i].process)-1].ID]
 			}
 		}
 		rows = paced

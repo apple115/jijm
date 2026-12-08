@@ -68,9 +68,15 @@ func TestBotConversationHidesSubagentProcess(t *testing.T) {
 	var rendered strings.Builder
 	var tools []string
 	for _, row := range rows {
-		if len(row.tools) > 0 {
-			for _, tool := range row.tools {
-				tools = append(tools, tool.ToolName)
+		if len(row.process) > 0 {
+			for _, step := range row.process {
+				if step.Kind == ChatTool {
+					tools = append(tools, step.ToolName)
+				}
+				if step.Kind == ChatAssistant {
+					rendered.WriteString(step.Text)
+					rendered.WriteString("\n")
+				}
 			}
 			continue
 		}
@@ -94,8 +100,8 @@ func TestBotConversationHidesSubagentProcess(t *testing.T) {
 	if slices.Contains(tools, "Read") {
 		t.Fatalf("the subagent's Read tool row rendered: %v", tools)
 	}
-	if len(rows) != 2 {
-		t.Fatalf("rows = %d, want the Bot reply and the Task capsule: %+v", len(rows), rows)
+	if len(rows) != 1 || len(rows[0].process) != 2 {
+		t.Fatalf("rows = %d, want one turn-process row with the Bot narration and Task call: %+v", len(rows), rows)
 	}
 }
 

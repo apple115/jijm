@@ -189,11 +189,10 @@ func TestChatDocContextSummaryAndFailureFoldIndependently(t *testing.T) {
 	a, svc, chat, _ := newChatDocsHarness(t)
 	at := time.Now()
 	const failure = "Synthetic command output"
-	toolID, err := svc.AppendChatItem(chat.meta.ID, ChatItem{
+	if _, err := svc.AppendChatItem(chat.meta.ID, ChatItem{
 		Kind: ChatTool, Time: at, ToolName: "Bash", ToolDetail: "false",
 		ToolDone: true, ToolSummary: failure,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.AppendChatItem(chat.meta.ID, ChatItem{
@@ -209,12 +208,12 @@ func TestChatDocContextSummaryAndFailureFoldIndependently(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(960))
 	tt.Frame()
 	const summary = "上下文摘要"
-	tool := "tool failure " + docRowPrefix + toolID
+	proc := "turn process 执行过程 · 1 步 · 1 项失败"
 	if _, ok := tt.Find(summary); !ok {
 		t.Fatalf("context summary is missing: %q", tt.Texts())
 	}
-	if _, ok := tt.Find(tool); !ok {
-		t.Fatalf("Bash failure card is missing: %q", tt.Texts())
+	if _, ok := tt.Find(proc); !ok {
+		t.Fatalf("Bash process header is missing: %q", tt.Texts())
 	}
 	if tt.HasText("Restore the preview") || tt.HasText(failure) {
 		t.Fatalf("details are visible before opening either fold: %q", tt.Texts())
@@ -228,12 +227,12 @@ func TestChatDocContextSummaryAndFailureFoldIndependently(t *testing.T) {
 		t.Fatalf("opening the summary should show just its verbatim text: %q", tt.Texts())
 	}
 
-	if err := tt.Click(tool); err != nil {
+	if err := tt.Click(proc); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !tt.HasText(failure) || !slices.Contains(tt.Texts(), legacyContextSummary) {
-		t.Fatalf("both folds should be open: %q", tt.Texts())
+		t.Fatalf("both summary and process window should be open: %q", tt.Texts())
 	}
 
 	if err := tt.Click(summary); err != nil {
@@ -241,14 +240,14 @@ func TestChatDocContextSummaryAndFailureFoldIndependently(t *testing.T) {
 	}
 	tt.Frame()
 	if tt.HasText("Restore the preview") || !tt.HasText(failure) {
-		t.Fatalf("only the failure details should still be visible: %q", tt.Texts())
+		t.Fatalf("only the process window should still be open: %q", tt.Texts())
 	}
 
-	if err := tt.Click(tool); err != nil {
+	if err := tt.Click(proc); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if tt.HasText(failure) {
-		t.Fatalf("failure details stayed open: %q", tt.Texts())
+		t.Fatalf("process window stayed open: %q", tt.Texts())
 	}
 }

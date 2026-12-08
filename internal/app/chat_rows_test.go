@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -55,8 +54,8 @@ func TestChatRowsAndKeysMatchChatRowKey(t *testing.T) {
 		if got := rows[i].key(); got != want {
 			t.Fatalf("row %d key = %q, want %q", i, got, want)
 		}
-		if len(rows[i].tools) > 0 {
-			covered += len(rows[i].tools)
+		if len(rows[i].process) > 0 {
+			covered += len(rows[i].process)
 		} else {
 			covered++
 		}
@@ -91,47 +90,57 @@ func toolItem(id, cmd string, done, ok bool) ChatItem {
 	return ChatItem{ID: id, Kind: ChatTool, ToolName: "Bash", ToolDetail: cmd, ToolDone: done, ToolOK: ok}
 }
 
-func TestChatRowsGroupsConsecutiveToolsOnly(t *testing.T) {
+func TestChatRowsGroupsTurnProcessAndKeepsFinalReply(t *testing.T) {
 	items := []ChatItem{
 		{ID: "user", Kind: ChatUser, Text: "hi"},
+		{ID: "asst:1", Kind: ChatAssistant, Text: "let me check"},
 		toolItem("tool:1", "git status", true, true),
 		toolItem("tool:2", "go test ./...", true, true),
-		{ID: "asst", Kind: ChatAssistant, Text: "done"},
+		{ID: "asst:2", Kind: ChatAssistant, Text: "now checking more"},
 		toolItem("tool:3", "ls", true, true),
-		toolItem("tool:4", "pwd", true, true),
-		toolItem("tool:5", "whoami", true, true),
+		{ID: "asst:final", Kind: ChatAssistant, Text: "all done"},
 		{ID: "notice", Kind: ChatNotice, Text: "boom"},
+		toolItem("tool:4", "pwd", true, true),
 	}
 
 	rows := chatRows(items)
 	if len(rows) != 5 {
 		t.Fatalf("rows = %d, want 5: %+v", len(rows), rows)
 	}
-	if rows[0].item.ID != "user" || rows[1].key() != "tool:1" || rows[2].item.ID != "asst" {
+	// Row 0: user
+	// Row 1: process [asst:1, tool:1, tool:2, asst:2, tool:3]
+	// Row 2: asst:final
+	// Row 3: notice
+	// Row 4: process [tool:4]
+	if rows[0].item.ID != "user" || rows[1].key() != "asst:1" || rows[2].item.ID != "asst:final" || rows[3].item.ID != "notice" || rows[4].key() != "tool:4" {
 		t.Fatalf("unexpected rows %+v", rows)
 	}
-	if len(rows[1].tools) != 2 || rows[1].tools[0].ID != "tool:1" || rows[1].tools[1].ID != "tool:2" {
-		t.Fatalf("first group %+v", rows[1])
+	if len(rows[1].process) != 5 || rows[1].process[0].ID != "asst:1" || rows[1].process[4].ID != "tool:3" {
+		t.Fatalf("first process window %+v", rows[1])
 	}
-	if len(rows[3].tools) != 3 || rows[3].key() != "tool:3" {
-		t.Fatalf("second group %+v", rows[3])
+	if len(rows[4].process) != 1 || rows[4].process[0].ID != "tool:4" {
+		t.Fatalf("trailing tool process %+v", rows[4])
 	}
-	// A lone tool never folds: it stays the normal toolMessage row.
-	for _, item := range []ChatItem{toolItem("tool:solo", "ls", true, true)} {
-		lone := chatRows([]ChatItem{item})
-		if len(lone) != 1 || len(lone[0].tools) != 0 || lone[0].item.ID != "tool:solo" {
-			t.Fatalf("lone tool folded: %+v", lone)
-		}
+
+	// A pure text turn with no tools stays plain rows.
+	plain := chatRows([]ChatItem{
+		{ID: "u", Kind: ChatUser, Text: "hello"},
+		{ID: "a", Kind: ChatAssistant, Text: "hi"},
+	})
+	if len(plain) != 2 || len(plain[1].process) != 0 || plain[1].item.ID != "a" {
+		t.Fatalf("pure text turn wrapped in process: %+v", plain)
 	}
 }
 
 func TestChatRowKeyMatchesRows(t *testing.T) {
 	items := []ChatItem{
 		{ID: "user", Kind: ChatUser},
+		{ID: "asst:pre", Kind: ChatAssistant, Text: "checking"},
 		toolItem("tool:1", "ls", true, true),
 		toolItem("tool:2", "pwd", true, true),
+		{ID: "asst:mid", Kind: ChatAssistant, Text: "almost"},
 		toolItem("tool:3", "solo", true, true),
-		{ID: "asst", Kind: ChatAssistant},
+		{ID: "asst", Kind: ChatAssistant, Text: "final"},
 	}
 	rows := chatRows(items)
 	for i := range rows {
@@ -141,143 +150,66 @@ func TestChatRowKeyMatchesRows(t *testing.T) {
 	}
 }
 
-func TestToolGroupExpandsAndCollapses(t *testing.T) {
+func TestTurnProcessWindowRendersScrollableStepsAndDetails(t *testing.T) {
 	a := New("")
+	t1 := toolItem("tool:1", "git status", true, true)
+	t1.ToolSummary = "clean tree"
+	t2 := toolItem("tool:2", "go test ./...", true, false)
+	t2.ToolSummary = "FAIL pkg/foo"
 	a.chat = []ChatItem{
-		toolItem("tool:1", "git status", true, true),
-		toolItem("tool:2", "go test ./...", true, true),
+		{ID: "user:1", Kind: ChatUser, Text: "check the repo"},
+		{ID: "asst:1", Kind: ChatAssistant, Text: "先看下仓库状态"},
+		t1,
+		t2,
+		{ID: "asst:final", Kind: ChatAssistant, Text: "最终结论：测试失败"},
 	}
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	tt.Frame()
 
-	if tt.HasText("git status") {
-		t.Fatalf("a collapsed group should hide its first command: %q", tt.Texts())
+	// Collapsed by default: only the header and final reply are visible.
+	if !tt.HasText("执行过程 · 2 步") || !tt.HasText("1 项失败") {
+		t.Fatalf("process header missing: %q", tt.Texts())
 	}
-	if !tt.HasText("go test ./...") {
-		t.Fatalf("the header should summarize the last command: %q", tt.Texts())
+	if tt.HasText("先看下仓库状态") || tt.HasText("git status") {
+		t.Fatalf("collapsed process window should hide steps: %q", tt.Texts())
 	}
-	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
-		t.Fatal(err)
-	}
-	if !tt.HasText("git status") || !tt.HasText("go test ./...") {
-		t.Fatalf("expanded group misses a command: %q", tt.Texts())
-	}
-	if !a.toolGroups["tool:1"] {
-		t.Fatalf("the group's open state was not stored: %+v", a.toolGroups)
+	if !tt.HasText("最终结论：测试失败") {
+		t.Fatalf("final reply missing: %q", tt.Texts())
 	}
 
-	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
+	// Clicking the header opens the bounded scrollable process window.
+	if err := tt.Click("turn process 执行过程 · 2 步 · 1 项失败"); err != nil {
 		t.Fatal(err)
 	}
-	if tt.HasText("git status") {
-		t.Fatalf("collapsed group still shows its first command: %q", tt.Texts())
+	tt.Frame()
+	if !tt.HasText("先看下仓库状态") || !tt.HasText("git status") || !tt.HasText("go test ./...") {
+		t.Fatalf("process steps missing after open: %q", tt.Texts())
 	}
-	if a.toolGroups["tool:1"] {
-		t.Fatalf("the group's closed state was not stored: %+v", a.toolGroups)
+	if !tt.HasText("FAIL pkg/foo") {
+		t.Fatalf("failed tool summary should be visible inline: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("turn process scroll"); !ok {
+		t.Fatalf("expected scrollable process viewport")
+	}
+
+	// Clicking a tool step inside the window toggles its full detail inline.
+	if err := tt.Click("process tool git status"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("clean tree") || !a.toolGroups["tool:1"] {
+		t.Fatalf("clicking process tool did not open detail: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
+	}
+	if err := tt.Click("process tool git status"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("clean tree") || a.toolGroups["tool:1"] {
+		t.Fatalf("clicking process tool again did not close detail: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
 	}
 }
 
-// TestToolFoldFootersCollapseEachKind gives every open fold one quiet way
-// out at its end: the group, a lone call, and the failure card all close
-// from the footer, and the header still toggles afterwards.
-func TestToolFoldFootersCollapseEachKind(t *testing.T) {
-	t.Run("group", func(t *testing.T) {
-		a := New("")
-		a.chat = []ChatItem{
-			toolItem("tool:1", "git status", true, true),
-			toolItem("tool:2", "go test ./...", true, true),
-		}
-		tt := ui.NewTester(a.View, float32(1100), float32(720))
-		tt.Frame()
-		const header = "tool group go test ./... · 2 步"
-		const footer = "collapse tool group tool:1"
-		if _, ok := tt.Find(footer); ok {
-			t.Fatalf("a closed group drew its footer: %q", tt.Texts())
-		}
-		if err := tt.Click(header); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(300 * time.Millisecond)
-		if !tt.HasText("git status") || !tt.HasText("收起") {
-			t.Fatalf("open group misses a detail or its footer: %q", tt.Texts())
-		}
-		if _, ok := tt.Find(footer); !ok {
-			t.Fatalf("open group misses its footer: %q", tt.Texts())
-		}
-		if err := tt.Click(footer); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(300 * time.Millisecond)
-		if a.toolGroups["tool:1"] || tt.HasText("git status") || tt.HasText("收起") {
-			t.Fatalf("footer did not close the group: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
-		}
-		if _, ok := tt.Find(footer); ok {
-			t.Fatalf("closed group kept its footer: %q", tt.Texts())
-		}
-		// The header keeps doing what it did before the footer existed.
-		if err := tt.Click(header); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-		if !a.toolGroups["tool:1"] || !tt.HasText("git status") {
-			t.Fatalf("header no longer opens the group: %q", tt.Texts())
-		}
-	})
-
-	t.Run("lone tool", func(t *testing.T) {
-		a := New("")
-		item := toolItem("tool:1", "cat README.md", true, true)
-		item.ToolSummary = "secret output"
-		a.chat = []ChatItem{item}
-		tt := ui.NewTester(a.View, float32(1100), float32(720))
-		tt.Frame()
-		const header = "tool row cat README.md"
-		const footer = "collapse tool row tool:1"
-		if err := tt.Click(header); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(300 * time.Millisecond)
-		if !tt.HasText("secret output") || !tt.HasText("收起") {
-			t.Fatalf("open lone call misses its detail or footer: %q", tt.Texts())
-		}
-		if err := tt.Click(footer); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(300 * time.Millisecond)
-		if a.toolGroups["tool:1"] || tt.HasText("secret output") || tt.HasText("收起") {
-			t.Fatalf("footer did not close the lone call: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
-		}
-	})
-
-	t.Run("failure", func(t *testing.T) {
-		a := New("")
-		a.chat = []ChatItem{
-			{ID: "tool:1", Kind: ChatTool, ToolName: "Bash", ToolDetail: "false-cmd",
-				ToolDone: true, ToolOK: false},
-			{ID: "tool:2", Kind: ChatTool, ToolName: "Bash", ToolDetail: "true-cmd",
-				ToolDone: true, ToolOK: true},
-		}
-		tt := ui.NewTester(a.View, float32(1100), float32(720))
-		tt.Frame()
-		const header = "tool group failure tool:1"
-		const footer = "collapse tool failure tool:1"
-		if err := tt.Click(header); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(300 * time.Millisecond)
-		if !tt.HasText("true-cmd") || !tt.HasText("收起") {
-			t.Fatalf("open failure card misses its detail or footer: %q", tt.Texts())
-		}
-		if err := tt.Click(footer); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(300 * time.Millisecond)
-		if a.toolGroups["tool:1"] || tt.HasText("true-cmd") || tt.HasText("收起") {
-			t.Fatalf("footer did not close the failure card: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
-		}
-	})
-}
-
-func TestToolGroupOpenStateSurvivesChatSwitchAndReplay(t *testing.T) {
+func TestTurnProcessWindowDetailStateSurvivesChatSwitchAndReplay(t *testing.T) {
 	session := []transcript.Item{
 		{UUID: "u1", Role: "assistant", ToolName: "Bash", ToolInput: `{"command":"git status"}`},
 		{UUID: "u1", ToolResult: "clean", ToolOK: true},
@@ -286,7 +218,7 @@ func TestToolGroupOpenStateSurvivesChatSwitchAndReplay(t *testing.T) {
 	}
 	items := historyItems(session)
 	if key := chatRows(items)[0].key(); key != "hist:tool:u1:0" {
-		t.Fatalf("history group key %q", key)
+		t.Fatalf("history process key %q", key)
 	}
 
 	a := New("")
@@ -299,26 +231,27 @@ func TestToolGroupOpenStateSurvivesChatSwitchAndReplay(t *testing.T) {
 	a.loadActiveMirror(first)
 
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
-	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
+	if err := tt.Click("turn process 执行过程 · 2 步"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.toolGroups["hist:tool:u1:0"] {
-		t.Fatalf("open state keyed by the first tool: %+v", a.toolGroups)
+	tt.Frame()
+	if !a.toolGroups["proc:hist:tool:u1:0"] {
+		t.Fatalf("process open state keyed by first step: %+v", a.toolGroups)
 	}
 
-	// Switch away and back: the same group stays open.
+	// Switch away and back: the process window stays open.
 	a.loadActiveMirror(second)
 	a.loadActiveMirror(first)
 	tt.Frame()
 	if !tt.HasText("git status") {
-		t.Fatalf("group lost its open state on switch: %q", tt.Texts())
+		t.Fatalf("process window lost its open state on switch: %q", tt.Texts())
 	}
 
 	// A replay rebuilds the same keys from the transcript.
 	a.chat = historyItems(session)
 	tt.Frame()
 	if !tt.HasText("git status") {
-		t.Fatalf("group lost its open state on replay: %q", tt.Texts())
+		t.Fatalf("process window lost its open state on replay: %q", tt.Texts())
 	}
 }
 

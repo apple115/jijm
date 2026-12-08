@@ -128,21 +128,22 @@ type runtimeBtwTurn struct {
 }
 
 type ChatRuntime struct {
-	cfg          SessionConfig
-	ctx          context.Context
-	cancel       context.CancelFunc
-	exec         core.ChatExecState
-	chats        map[string]*runtimeSession
-	unread       map[string]bool
-	engineModels map[engine.ID][]engine.Model
-	started      bool
-	stopped      bool
-	execIDs      map[string]bool
-	toolCtx      context.Context
-	toolCancel   context.CancelFunc
-	toolWG       sync.WaitGroup
-	completed    map[string]string
-	completedMu  sync.Mutex
+	cfg            SessionConfig
+	ctx            context.Context
+	cancel         context.CancelFunc
+	exec           core.ChatExecState
+	chats          map[string]*runtimeSession
+	unread         map[string]bool
+	engineModels   map[engine.ID][]engine.Model
+	started        bool
+	stopped        bool
+	execIDs        map[string]bool
+	resumeOverride map[string]string
+	toolCtx        context.Context
+	toolCancel     context.CancelFunc
+	toolWG         sync.WaitGroup
+	completed      map[string]string
+	completedMu    sync.Mutex
 }
 
 type runtimeStart struct {
@@ -223,6 +224,7 @@ func (r *ChatRuntime) Start() {
 	for _, meta := range r.cfg.Docs.ChatList() {
 		r.chat(meta.ID)
 	}
+	r.restoreRestartResume()
 	for chatID := range r.execIDs {
 		r.pump(chatID)
 	}
@@ -233,6 +235,7 @@ func (r *ChatRuntime) Stop() {
 		return
 	}
 	r.stopped = true
+	r.saveRestartResume()
 	if r.cancel != nil {
 		r.cancel()
 	}
@@ -981,7 +984,14 @@ func (r *ChatRuntime) beginExecTurn(chatID string, item core.ChatExecItem, turn 
 	}
 	r.loadItems(c)
 	r.ensureRow(c, item, turn.Attempt)
-	r.enqueue(c, runtimePending{text: item.Text, images: images, id: item.ItemID, exec: turn, phone: true})
+	text := item.Text
+	if override, ok := r.resumeOverride[item.ItemID]; ok {
+		delete(r.resumeOverride, item.ItemID)
+		if strings.TrimSpace(override) != "" {
+			text = override
+		}
+	}
+	r.enqueue(c, runtimePending{text: text, images: images, id: item.ItemID, exec: turn, phone: true})
 }
 
 func (r *ChatRuntime) loadImages(blobs []doc.BlobRef) ([]core.ChatImage, error) {

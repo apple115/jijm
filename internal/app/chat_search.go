@@ -131,10 +131,17 @@ func chatSearchMatches(rows []chatRow, query string) []chatSearchMatch {
 }
 
 func chatRowMatches(row chatRow, query string) bool {
-	if len(row.tools) > 0 {
-		for _, tool := range row.tools {
-			if containsFold(tool.ToolDetail, query) {
-				return true
+	if len(row.process) > 0 {
+		for _, step := range row.process {
+			switch step.Kind {
+			case ChatAssistant:
+				if containsFold(step.Text, query) {
+					return true
+				}
+			case ChatTool:
+				if containsFold(step.ToolDetail, query) {
+					return true
+				}
 			}
 		}
 		return false

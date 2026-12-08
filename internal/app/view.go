@@ -269,8 +269,8 @@ func (a *App) conversationColumn() {
 							return
 						}
 						ui.Column().Style(s.Width(s.Fill)).Children(func() {
-							if len(row.tools) > 0 {
-								a.toolGroup(row)
+							if len(row.process) > 0 {
+								a.turnProcessWindow(row)
 								return
 							}
 							item := row.item
@@ -642,66 +642,6 @@ func (a *App) toolFoldRow(item ChatItem, lineSize float32) {
 	// A picture the call named stays under the folded line: output, not
 	// protocol detail, so it is visible without opening the row.
 	a.toolImage(item)
-}
-
-// toolGroup folds a run of consecutive tool calls into one line: the last
-// call's verb and target, the step count and the run's duration. A run
-// with a failure becomes the one tinted card, never a check beside a count.
-func (a *App) toolGroup(row chatRow) {
-	machineGuide(func() {
-		a.toolGroupBody(row, textSize(textCode, 0))
-	})
-}
-
-// toolGroupBody is the folded run without its transcript guide, shared by
-// the normal transcript and the bot page's centered system row.
-func (a *App) toolGroupBody(row chatRow, lineSize float32) {
-	tools := row.tools
-
-	key := tools[0].ID
-	running, failed, unknown := chatToolGroupCounts(tools)
-	if failed > 0 {
-		a.toolFailureRow(key, tools, "tool group failure "+key)
-		return
-	}
-	open := a.foldSignal(key, toolFoldGroup)
-	line := chatToolGroupFoldLine(tools)
-	parts := ui.CollapsibleBase(open)
-	parts.Trigger.Key("tools:" + key)
-	parts.Trigger.Style(s.Width(s.Fill), s.Gap(6), s.Padding(1, 0), s.Align(s.Center))
-	parts.Trigger.Label("tool group " + line).Tooltip(func() string {
-		if open.Get() {
-			return "点击收起"
-		}
-		return "点击查看全部调用"
-	}).Children(func() {
-		// The one disclosure glyph turns rather than swapping, so the
-		// header reads the same open and closed.
-		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.Rotate(func() float32 {
-			return chatDisclosureAngle(open.Get())
-		})).Label("tool group disclosure")
-		last := tools[len(tools)-1]
-		live := sel(a, func() bool { return a.liveToolID() == last.ID })
-		ui.Dynamic(func() {
-			switch {
-			case live.Get() && !last.ToolDone && !last.ToolUnknown:
-				a.spinner("tools:"+key, s.Palette.TextMuted)
-			case running > 0 || unknown > 0:
-				ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(s.Palette.TextMuted)).Tooltip("状态未知")
-			}
-		})
-		ui.Text(line).Style(s.FontSize(lineSize), s.Font("monospace"), s.TextColor(s.Palette.
-			TextMuted), s.SingleLine(true), s.Grow(1))
-	})
-	parts.Panel(func(panel ui.Element) {
-		panel.Style(s.Gap(10), s.Padding(4, 0, 2, 0)).Children(func() {
-			for _, tool := range tools {
-				a.toolDetail(tool)
-				a.toolImage(tool)
-			}
-			a.toolFoldFooter(key, toolFoldGroup)
-		})
-	})
 }
 
 // toolFailureRow is the only tinted container in the transcript: a soft red

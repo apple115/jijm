@@ -61,7 +61,9 @@ func TestToolRowsStopRunningWhenTheChatIsIdle(t *testing.T) {
 		toolItem("tool:1", "git status", false, false),
 		toolItem("tool:2", "grpcurl", false, false),
 	}
+	a.toolGroups["proc:tool:1"] = true
 	a.toolGroups["tool:1"] = true
+	a.toolGroups["tool:2"] = true
 	a.orchWorking = true
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()

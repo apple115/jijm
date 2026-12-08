@@ -45,7 +45,7 @@ const (
 )
 
 func (a *App) botRowKindOf(row chatRow) botRowKind {
-	if len(row.tools) > 0 {
+	if len(row.process) > 0 {
 		return botRowSystem
 	}
 	switch row.item.Kind {
@@ -84,8 +84,8 @@ func botRowGap(kind, prev botRowKind) float32 {
 // botRowTime is the row's one timestamp, taken from its tool batch when it
 // is a folded group.
 func botRowTime(row chatRow) time.Time {
-	if len(row.tools) > 0 {
-		return row.tools[0].Time
+	if len(row.process) > 0 {
+		return row.process[0].Time
 	}
 	return row.item.Time
 }
@@ -237,8 +237,10 @@ func botBubbleTime(item ChatItem, color s.Color) {
 // card and only shares the centered, narrower column.
 func (a *App) botSystemRow(rows []chatRow, i int) {
 	row := rows[i]
-	if len(row.tools) > 0 {
-		a.botToolGroup(row)
+	if len(row.process) > 0 {
+		a.botSystemCard("bot system row "+row.key(), func() {
+			a.turnProcessWindow(row)
+		})
 		return
 	}
 	item := row.item
@@ -266,20 +268,6 @@ func (a *App) botSystemRow(rows []chatRow, i int) {
 			})
 		}
 	}
-}
-
-func (a *App) botToolGroup(row chatRow) {
-	tools := row.tools
-	key := tools[0].ID
-	if _, failed, _ := chatToolGroupCounts(tools); failed > 0 {
-		a.botSystemCard("bot system row "+key, func() {
-			a.toolFailureRow(key, tools, "tool group failure "+key)
-		})
-		return
-	}
-	a.botSystemCapsule("bot system row "+key, func() {
-		a.toolGroupBody(row, textSize(textInterface, -1))
-	})
 }
 
 func (a *App) botToolCall(item ChatItem) {
