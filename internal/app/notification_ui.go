@@ -33,15 +33,10 @@ func (a *App) settingsNotifications() {
 	barkErr := sel(a, func() string { return f.barkErr })
 	barkStatus := sel(a, func() string { return f.barkStatus })
 	t := ui.Current().Theme()
-	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("notification settings").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("notification settings").Children(func() {
 		a.settingsFormRow("notifications", i18n.T("System notifications", "系统通知"), func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
-				ui.Switch(notifSig, "").Label("notifications").Tooltip(i18n.T("Send system notifications", "发送系统通知")).OnChange(func() {
-					f.notifications = notifSig.Peek()
-					a.applySettingsNotifications()
-					a.publishUI()
-				})
-				ui.Row().Style(s.Gap(8), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
 					ui.Icon(func() *ui.SVG {
 						tick.Get()
 						glyph, _ := notificationStatusGlyph(a)
@@ -59,7 +54,7 @@ func (a *App) settingsNotifications() {
 						tick.Get()
 						label, _, _ := a.notificationStatusText()
 						return label
-					}).Style(s.FontSize(14), s.TextColor(func() s.Color {
+					}).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(func() s.Color {
 						tick.Get()
 						_, color := notificationStatusGlyph(a)
 						return color
@@ -105,6 +100,11 @@ func (a *App) settingsNotifications() {
 						return a.notifications.access != notificationUnavailable
 					})
 				})
+				ui.Switch(notifSig, "").Label("notifications").Tooltip(i18n.T("Send system notifications", "发送系统通知")).OnChange(func() {
+					f.notifications = notifSig.Peek()
+					a.applySettingsNotifications()
+					a.publishUI()
+				})
 			})
 		})
 		a.settingsFormRow("bark", i18n.T("Phone push", "手机推送"), func() {
@@ -129,7 +129,7 @@ func (a *App) settingsNotifications() {
 					f.barkFocused = on
 					a.publishUI()
 				})
-				in.Label("bark key or url").Style(s.FontSize(14), s.BorderWidth(0), s.Background(settingsSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36))
+				in.Label("bark key or url").Style(s.FontSize(textSize(textInterface, -0.5)), s.BorderWidth(0.5), s.BorderColor(t.Border), s.Background(t.Surface), s.Radius(6), s.Padding(0, 10), s.MinWidth(0), s.Grow(1), s.Height(28))
 				settingsRevealActions(func() {
 					settingsIconButton(iconSend, "test bark notification", "Send a test phone push",
 						false, func() {
@@ -152,11 +152,12 @@ func (a *App) settingsNotifications() {
 			})
 		})
 		a.settingsFormRow("bark completion", i18n.T("Completion alerts", "完成提醒"), func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 				configured := func() bool {
 					tick.Get()
 					return a.cfg.Bark != nil && a.cfg.Bark.Configured()
 				}
+				ui.Text(i18n.T("Push when Chat finishes", "对话结束时推送")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.MinWidth(0), s.Grow(1))
 				ui.Switch(completionSig, "").Label("bark completion").
 					Disabled(func() bool {
 						return !configured() && strings.TrimSpace(f.barkInput) == ""
@@ -165,7 +166,6 @@ func (a *App) settingsNotifications() {
 					a.applySettingsBarkCompletion()
 					a.publishUI()
 				})
-				ui.Text(i18n.T("Push when Chat finishes", "对话结束时推送")).Style(s.FontSize(14), s.TextColor(settingsTextSecondary(t)), s.MinWidth(0), s.Grow(1))
 			})
 		})
 	})

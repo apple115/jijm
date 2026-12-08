@@ -319,11 +319,11 @@ func (a *App) settingsFrame() {
 	})
 }
 
-// settingsCard groups a section's rows inside a subtle bordered surface matching
-// the rest of the workbench.
+// settingsCard groups a section's rows inside a Linear-style bordered card
+// separated by 0.5px hairline dividers.
 func settingsCard(build func()) {
 	t := ui.Current().Theme()
-	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Gap(2), style.Padding(4, 14), style.Radius(8), style.Background(t.Surface), style.BorderWidth(0.5), style.BorderColor(t.Border)).Children(build)
+	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Gap(0), style.Padding(0), style.Radius(8), style.Background(t.Surface), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Overflow(style.Clip)).Children(build)
 }
 
 func (a *App) settingsSectionView(section settingsSection) {
@@ -375,10 +375,11 @@ func settingsGroupHeading(text string) {
 	ui.Text(text).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(600), style.TextColor(settingsTextSecondary(t)))
 }
 
-// settingsFormRow is the one label/control grid every settings page uses.
+// settingsFormRow is the one label/control grid every settings page uses,
+// separated by a hairline divider matching Linear's settings rows.
 func (a *App) settingsFormRow(id, label string, control func()) {
 	t := ui.Current().Theme()
-	ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Center), style.MinHeight(40), style.Padding(8, 0)).Group().Label(id).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Center), style.MinHeight(44), style.Padding(10, 16), style.BorderWidth(0, 0, 0.5, 0), style.BorderColor(t.Border)).Group().Label(id).Children(func() {
 		ui.Text(label).Label(id+" label").Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(500), style.TextColor(settingsTextPrimary(t)), style.Width(func() float32 { return a.settingsFormLabelWidth() }), style.NoShrink(true), style.SingleLine(true))
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(control)
 	})

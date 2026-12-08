@@ -131,12 +131,12 @@ func (a *App) screenCastSettings() {
 	a.settingsFormRow("screen cast permissions", i18n.T("Screen cast", "投屏"), func() {
 		ui.Row().Style(style.Gap(8)).Children(func() {
 			ui.Button(i18n.T("Screen recording", "录屏权限")).Label("screen cast recording permission").
-				Style(style.Height(36), style.Padding(0, 16), style.Radius(8), style.FontSize(14), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t)))).
+				Style(style.Height(28), style.Padding(0, 16), style.Radius(6), style.FontSize(textSize(textInterface, -0.5)), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t)))).
 				OnClick(func() {
 					a.requestScreenRecording()
 				})
 			ui.Button(i18n.T("Screen control", "操控权限")).Label("screen cast control permission").
-				Style(style.Height(36), style.Padding(0, 16), style.Radius(8), style.FontSize(14), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t)))).
+				Style(style.Height(28), style.Padding(0, 16), style.Radius(6), style.FontSize(textSize(textInterface, -0.5)), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t)))).
 				OnClick(func() {
 					a.requestScreenControl()
 				})
@@ -176,15 +176,11 @@ func (a *App) settingsMobile() {
 	relayURLSig := a.bindString(&f.mobileRelayURL)
 	roomSig := a.bindString(&a.mobile.Relay.Room)
 
-	ui.Column().Style(style.Width(style.Fill), style.Gap(28)).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Label("mobile settings").Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Label("mobile settings").Children(func() {
 			a.settingsFormRow("mobile access row", i18n.T("Mobile", "移动端"), func() {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-					ui.Switch(mobileOn, "").Label("mobile access").
-						Tooltip(i18n.T("Allow phones to connect over LAN or Tailscale", "允许手机通过局域网或 Tailscale 连接")).OnChange(func() {
-						a.changeHostRole(mobileOn.Peek())
-					})
-					ui.Row().Style(style.Gap(8), style.MinWidth(0), style.Grow(1), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.MinWidth(0), style.Grow(1), style.Align(style.Center)).Children(func() {
 						ui.Icon(func() *ui.SVG {
 							tick.Get()
 							_, _, glyph := a.mobileStatusText(c.Theme())
@@ -198,7 +194,7 @@ func (a *App) settingsMobile() {
 							tick.Get()
 							label, _, _ := a.mobileStatusText(c.Theme())
 							return label
-						}).Style(style.FontSize(14), style.TextColor(func() style.Color {
+						}).Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(func() style.Color {
 							tick.Get()
 							_, color, _ := a.mobileStatusText(c.Theme())
 							return color
@@ -218,6 +214,10 @@ func (a *App) settingsMobile() {
 								return "配对设备…"
 							})
 					})
+					ui.Switch(mobileOn, "").Label("mobile access").
+						Tooltip(i18n.T("Allow phones to connect over LAN or Tailscale", "允许手机通过局域网或 Tailscale 连接")).OnChange(func() {
+						a.changeHostRole(mobileOn.Peek())
+					})
 				})
 				ui.Show(offConfirm, func() {
 					title, button, consequence := i18n.T("Turn off local host?", "关闭本机 host？"), i18n.T("Turn off host", "关闭 host"), i18n.T("Sessions bound to this machine will show host offline; they stay readable and messages queue until re-enabled.", hostRoleOffWarning)
@@ -225,8 +225,8 @@ func (a *App) settingsMobile() {
 						title, button, consequence = i18n.T("Turn off mobile access?", "关闭移动端连接？"), i18n.T("Turn off", "关闭连接"), i18n.T("Connected phones will disconnect; local sessions continue running on the host.", "已连接的手机会断开，本机会话继续由 host 执行。")
 					}
 					ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(16, 0, 8, 0)).Children(func() {
-						ui.Text(title).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(settingsTextPrimary(c.Theme())), style.Width(style.Fill))
-						ui.Text(consequence).Style(style.FontSize(14), style.TextColor(settingsTextSecondary(c.Theme())), style.Width(style.Fill))
+						ui.Text(title).Style(style.FontSize(textSize(textInterface, 0.5)), style.FontWeight(600), style.TextColor(settingsTextPrimary(c.Theme())), style.Width(style.Fill))
+						ui.Text(consequence).Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextSecondary(c.Theme())), style.Width(style.Fill))
 						destructiveFooter("cancel disable host", button, "confirm disable host",
 							title, "", false, a.cancelHostRoleOff, a.confirmHostRoleOff)
 					})
@@ -249,7 +249,7 @@ func (a *App) settingsMobile() {
 						f.mobilePortFocused = on && len(a.mobile.Devices) == 0
 						a.publishUI()
 					})
-					in.Label("mobile port").Style(style.FontSize(14), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
+					in.Label("mobile port").Style(style.FontSize(textSize(textInterface, -0.5)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
 					in.Disabled(func() bool {
 						tick.Get()
 						return len(a.mobile.Devices) > 0
@@ -273,7 +273,7 @@ func (a *App) settingsMobile() {
 					})
 				})
 				ui.Show(func() bool { tick.Get(); return f.mobileErr != "" }, func() {
-					ui.Text(func() string { tick.Get(); return f.mobileErr }).Style(style.FontSize(14), style.TextColor(style.Palette.
+					ui.Text(func() string { tick.Get(); return f.mobileErr }).Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(style.Palette.
 						Danger), style.Width(style.Fill))
 				})
 			})
@@ -282,20 +282,13 @@ func (a *App) settingsMobile() {
 			}
 		})
 
-		ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Label("relay settings").Children(func() {
-			settingsGroupHeading(i18n.T("Cloudflare Relay", "Cloudflare 中转"))
+		ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Label("relay settings").Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(12, 16, 4, 16)).Children(func() {
+				settingsGroupHeading(i18n.T("Cloudflare Relay", "Cloudflare 中转"))
+			})
 			a.settingsFormRow("relay enabled row", i18n.T("Relay", "中转"), func() {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-					ui.Switch(relayOn, "").Label("relay enabled").
-						Tooltip(i18n.T("Cloudflare relay: connect even when away from LAN and Tailscale", "Cloudflare 中转：手机离开局域网和 Tailscale 时仍可连接")).OnChange(func() {
-						f.mobileRelayErr = ""
-						if err := a.setMobileRelayEnabled(relayOn.Peek()); err != nil {
-							f.mobileRelayErr = err.Error()
-						}
-						f.mobileRelayURL = a.mobile.Relay.URL
-						a.publishUI()
-					})
-					ui.Row().Style(style.Gap(8), style.MinWidth(0), style.Grow(1), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.MinWidth(0), style.Grow(1), style.Align(style.Center)).Children(func() {
 						ui.Icon(func() *ui.SVG {
 							tick.Get()
 							_, _, glyph := a.mobileRelayStatusText(c.Theme())
@@ -309,7 +302,7 @@ func (a *App) settingsMobile() {
 							tick.Get()
 							label, _, _ := a.mobileRelayStatusText(c.Theme())
 							return label
-						}).Style(style.FontSize(14), style.TextColor(func() style.Color {
+						}).Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(func() style.Color {
 							tick.Get()
 							_, color, _ := a.mobileRelayStatusText(c.Theme())
 							return color
@@ -322,6 +315,15 @@ func (a *App) settingsMobile() {
 							tick.Get()
 							return a.mobileRelayError()
 						})
+					})
+					ui.Switch(relayOn, "").Label("relay enabled").
+						Tooltip(i18n.T("Cloudflare relay: connect even when away from LAN and Tailscale", "Cloudflare 中转：手机离开局域网和 Tailscale 时仍可连接")).OnChange(func() {
+						f.mobileRelayErr = ""
+						if err := a.setMobileRelayEnabled(relayOn.Peek()); err != nil {
+							f.mobileRelayErr = err.Error()
+						}
+						f.mobileRelayURL = a.mobile.Relay.URL
+						a.publishUI()
 					})
 				})
 			})
@@ -347,7 +349,7 @@ func (a *App) settingsMobile() {
 						f.mobileRelayFocused = on
 						a.publishUI()
 					})
-					in.Label("relay url").Style(style.FontSize(14), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
+					in.Label("relay url").Style(style.FontSize(textSize(textInterface, -0.5)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
 					settingsRevealActions(func() {
 						settingsIconButton(iconCheck, "apply relay url", "应用中转地址", false, func() {
 							f.mobileRelayURL = relayURLSig.Peek()
@@ -362,7 +364,7 @@ func (a *App) settingsMobile() {
 				a.settingsFormRow("relay room row", i18n.T("Room", "房间"), func() {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 						ui.TextInputBase(roomSig).ReadOnly(true).Label("relay room").
-							Style(style.FontSize(14), style.Font("monospace"), style.TextColor(settingsTextSecondary(t)), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
+							Style(style.FontSize(textSize(textInterface, -0.5)), style.Font("monospace"), style.TextColor(settingsTextSecondary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
 						settingsRevealActions(func() {
 							settingsIconButton(iconClipboard, "copy relay room", i18n.T("Copy room ID", "复制房间号"), false, func() {
 								room := a.mobile.Relay.Room
@@ -378,7 +380,7 @@ func (a *App) settingsMobile() {
 				})
 				ui.Show(relayResetOpen, func() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(16, 0, 8, 0)).Children(func() {
-						ui.Text(i18n.T("Regenerate room?", "重新生成房间？")).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(settingsTextPrimary(t)), style.Width(style.Fill))
+						ui.Text(i18n.T("Regenerate room?", "重新生成房间？")).Style(style.FontSize(textSize(textInterface, 0.5)), style.FontWeight(600), style.TextColor(settingsTextPrimary(t)), style.Width(style.Fill))
 						destructiveFooter("cancel regenerate room", i18n.T("Regenerate", "重新生成"), "confirm regenerate relay room",
 							i18n.T("Old pairing links and paired phones will no longer connect via relay", "旧配对链接与已配对手机将无法再通过中转连接"),
 							i18n.T("Both room and host keys rotate; direct LAN pairing is unaffected", "房间与主机密钥都会轮换；直连配对不受影响"), false,
@@ -397,7 +399,7 @@ func (a *App) settingsMobile() {
 				})
 			})
 			ui.Show(func() bool { return relayErr.Get() != "" }, func() {
-				ui.Text(relayErr).Style(style.FontSize(14), style.TextColor(style.Palette.
+				ui.Text(relayErr).Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(style.Palette.
 					Danger), style.Width(style.Fill))
 			})
 		})
@@ -572,7 +574,7 @@ func (a *App) mobilePairingView() {
 				ui.Text("手机用系统相机扫码。直连需要同一局域网或 Tailscale。").
 					Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).Tooltip("配对链接包含密钥，不要发送给他人")
 				ui.Show(resetShown, func() {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(10), style.Radius(8), style.Background(style.Palette.
+					ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(10), style.Radius(6), style.Background(style.Palette.
 						Surface), style.BorderWidth(0.5), style.BorderColor(style.Palette.
 						Border)).Children(func() {
 						ui.Textf("移除全部 %d 台设备？", len(a.mobile.Devices)).
@@ -616,32 +618,38 @@ func (a *App) settingsChoices() {
 	modelOptions := settingsModelLabels()
 	themeOptions := settingsThemeLabels()
 	langOptions := settingsLanguageLabels()
-	ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
 		a.settingsFormRow("language", i18n.T("Language", "语言"), func() {
-			label := settingsLanguageLabel(f.language)
-			langSig := a.bindString(&label)
-			langEl := ui.Select(langSig, langOptions).Label("language").Tooltip(i18n.T("Display language (Simplified Chinese / English)", "界面语言（简体中文 / English）")).
-				Style(style.FontSize(14), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
-			langEl.OnChange(func() {
-				f.language = settingsLanguageValue(langSig.Peek())
-				a.applySettingsLanguage()
-				a.publishUI()
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Spacer()
+				label := settingsLanguageLabel(f.language)
+				langSig := a.bindString(&label)
+				langEl := ui.Select(langSig, langOptions).Label("language").Tooltip(i18n.T("Display language (Simplified Chinese / English)", "界面语言（简体中文 / English）")).
+					Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(160), style.Height(28))
+				langEl.OnChange(func() {
+					f.language = settingsLanguageValue(langSig.Peek())
+					a.applySettingsLanguage()
+					a.publishUI()
+				})
 			})
 		})
 		a.settingsFormRow("model", i18n.T("Model", "模型"), func() {
-			label := settingsModelLabel(f.modelChoice)
-			modelSig := a.bindString(&label)
-			modelEl := ui.Select(modelSig, modelOptions).Label("model").Tooltip(i18n.T("Model used for new chats", "新对话使用的默认模型")).
-				Style(style.FontSize(14), style.TextColor(func() style.Color {
-					if modelSig.Get() == modelOptions[0] {
-						return settingsTextSecondary(t)
-					}
-					return settingsTextPrimary(t)
-				}), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
-			modelEl.OnChange(func() {
-				f.modelChoice = settingsModelValue(modelSig.Peek())
-				a.onModelChoiceChanged()
-				a.publishUI()
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Spacer()
+				label := settingsModelLabel(f.modelChoice)
+				modelSig := a.bindString(&label)
+				modelEl := ui.Select(modelSig, modelOptions).Label("model").Tooltip(i18n.T("Model used for new chats", "新对话使用的默认模型")).
+					Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(func() style.Color {
+						if modelSig.Get() == modelOptions[0] {
+							return settingsTextSecondary(t)
+						}
+						return settingsTextPrimary(t)
+					}), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(160), style.Height(28))
+				modelEl.OnChange(func() {
+					f.modelChoice = settingsModelValue(modelSig.Peek())
+					a.onModelChoiceChanged()
+					a.publishUI()
+				})
 			})
 		})
 		ui.Show(customShown, func() {
@@ -668,7 +676,7 @@ func (a *App) settingsChoices() {
 						f.modelFocused = on
 						a.publishUI()
 					})
-					in.Label("model id").Style(style.FontSize(14), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
+					in.Label("model id").Style(style.FontSize(textSize(textInterface, -0.5)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
 					settingsRevealActions(func() {
 						settingsIconButton(iconCheck, "apply model", i18n.T("Apply model", "应用模型"), false, func() {
 							f.modelCustom = modelID.Peek()
@@ -681,14 +689,17 @@ func (a *App) settingsChoices() {
 			})
 		})
 		a.settingsFormRow("theme", i18n.T("Theme", "外观"), func() {
-			label := settingsThemeLabel(f.theme)
-			themeSig := a.bindString(&label)
-			themeEl := ui.Select(themeSig, themeOptions).Label("theme").Tooltip(i18n.T("Follow the system or pin light/dark", "跟随系统或固定浅色/深色")).
-				Style(style.FontSize(14), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
-			themeEl.OnChange(func() {
-				f.theme = settingsThemeValue(themeSig.Peek())
-				a.applySettingsTheme()
-				a.publishUI()
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Spacer()
+				label := settingsThemeLabel(f.theme)
+				themeSig := a.bindString(&label)
+				themeEl := ui.Select(themeSig, themeOptions).Label("theme").Tooltip(i18n.T("Follow the system or pin light/dark", "跟随系统或固定浅色/深色")).
+					Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(160), style.Height(28))
+				themeEl.OnChange(func() {
+					f.theme = settingsThemeValue(themeSig.Peek())
+					a.applySettingsTheme()
+					a.publishUI()
+				})
 			})
 		})
 	})
@@ -825,7 +836,7 @@ func settingsRevealActions(build func()) {
 // reset and detect stay legible without turning the row into a button bar.
 func settingsIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	hovered := ui.NewSignal(false)
-	b := ui.ButtonBase().Style(style.Padding(4), style.Radius(8), style.Hover(style.Background(settingsSurfaceHover(ui.Current().Theme())))).Label(label).Tooltip(tip).Disabled(disabled)
+	b := ui.ButtonBase().Style(style.Padding(4), style.Radius(6), style.Hover(style.Background(settingsSurfaceHover(ui.Current().Theme())))).Label(label).Tooltip(tip).Disabled(disabled)
 	b.OnHover(func(in bool) {
 		hovered.Set(in)
 	})
@@ -887,12 +898,12 @@ func (a *App) settingsPathRow(ic *ui.SVG, name, target, fieldLabel, browseTip st
 				placeholder = i18n.T("Default ~/Develop", "默认 ~/Develop")
 			}
 			field := ui.TextInputBase(a.bindString(value)).Placeholder(placeholder).ReadOnly(true).Label(fieldLabel).
-				Style(style.FontSize(14), style.Font("monospace"), style.TextColor(func() style.Color {
+				Style(style.FontSize(textSize(textInterface, -0.5)), style.Font("monospace"), style.TextColor(func() style.Color {
 					if configured.Get() {
 						return settingsTextPrimary(t)
 					}
 					return settingsTextSecondary(t)
-				}), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
+				}), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
 			field.Tooltip(func() string {
 				if !configured.Get() {
 					return ""

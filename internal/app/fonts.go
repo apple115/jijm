@@ -132,7 +132,7 @@ func (a *App) applyTerminalFontSizes() {
 }
 
 func (a *App) settingsFonts() {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Label("font settings").Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Label("font settings").Children(func() {
 		a.settingsFontRow(fontInterface, i18n.T("Interface font", "界面字体"), "interface font")
 		a.settingsFontRow(fontBody, i18n.T("Body font", "正文字体"), "body font")
 		a.settingsFontRow(fontTerminal, i18n.T("Terminal font", "终端字体"), "terminal font")
@@ -159,12 +159,12 @@ func (a *App) settingsFontRow(target fontTarget, title, label string) {
 			}
 			choiceSig := a.bindString(&choice)
 			cb := ui.Combobox(choiceSig, options).Label(label).Tooltip(title).
-				Style(style.FontSize(14), style.TextColor(func() style.Color {
+				Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(func() style.Color {
 					if choiceSig.Get() == fontDefaultLabel {
 						return settingsTextSecondary(t)
 					}
 					return settingsTextPrimary(t)
-				}), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
+				}), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
 			cb.OnChange(func() {
 				chosen := choiceSig.Peek()
 				if chosen != fontDefaultLabel && resolvedFont(chosen, target) == "" {
