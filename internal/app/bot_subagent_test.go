@@ -120,6 +120,10 @@ func TestBotConversationViewHidesSubagentRows(t *testing.T) {
 	bot.touchItems()
 	a.loadActiveMirror(bot)
 	tt.Frame()
+	if err := tt.Click("turn process 执行过程 · 1 步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 
 	if tt.HasText("Let me check tests.") {
 		t.Fatalf("subagent narration is on the Bot page: %q", tt.Texts())

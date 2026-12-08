@@ -162,6 +162,13 @@ func (a *App) turnProcessWindow(row chatRow) {
 			})
 		})
 	})
+	// Pictures produced by tools stay visible outside the collapsed process
+	// window so output images do not require opening the fold.
+	ui.Show(func() bool { return !open.Get() }, func() {
+		for _, step := range tools {
+			a.toolImage(step)
+		}
+	})
 }
 
 func (a *App) turnProcessNarration(item ChatItem) {

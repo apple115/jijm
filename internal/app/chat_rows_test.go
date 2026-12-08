@@ -334,7 +334,7 @@ func TestToolGroupRenderSmoke(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("run the checks") || !tt.HasText("done") {
+	if !tt.HasText("run the checks") || !tt.HasText("执行过程 · 4 步") {
 		t.Fatalf("chat rows missing: %q", tt.Texts())
 	}
 }
