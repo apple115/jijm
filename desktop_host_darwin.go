@@ -53,7 +53,10 @@ func startDesktopHost(ctx context.Context, binary string, launch func(context.Co
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
 	service := domain + "/" + label
 	if launch(ctx, "print", service) == nil {
-		return nil
+		// The launchd job is already registered, but startBundledHost only
+		// reaches here when the socket probe failed (e.g. host stopped cleanly
+		// during an app update). Kickstart it so launchd starts the process.
+		return launch(ctx, "kickstart", service)
 	}
 
 	dir := filepath.Join(filepath.Dir(settings), "host-runtime")

@@ -127,3 +127,27 @@ func TestDesktopHostAgentUsesTheCurrentWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopHostKickstartsRegisteredStoppedService(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "settings.json"))
+	var kickstarted string
+	launchctl := func(_ context.Context, args ...string) error {
+		switch args[0] {
+		case "print":
+			return nil
+		case "kickstart":
+			kickstarted = args[1]
+			return nil
+		default:
+			t.Fatalf("unexpected launchctl invocation = %q", args)
+			return nil
+		}
+	}
+	if err := startDesktopHost(t.Context(), filepath.Join(dir, "jijm-host"), launchctl); err != nil {
+		t.Fatal(err)
+	}
+	if kickstarted == "" {
+		t.Fatal("expected registered stopped service to be kickstarted")
+	}
+}
