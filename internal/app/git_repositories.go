@@ -148,9 +148,14 @@ func (a *App) isLinkedWorktreePath(path, baseCwd string, remote bool) bool {
 	if samePath(path, baseCwd) {
 		return false
 	}
-	for _, w := range a.git.data.Worktrees {
-		if w.Path != "" && samePath(w.Path, path) {
-			return true
+	if sel := a.git.repositories.selected; sel != "" && samePath(path, sel) {
+		return false
+	}
+	if len(a.git.data.Worktrees) > 1 {
+		for _, w := range a.git.data.Worktrees[1:] {
+			if w.Path != "" && samePath(w.Path, path) {
+				return true
+			}
 		}
 	}
 	if !remote {
@@ -172,18 +177,21 @@ func (a *App) gitRailWorktrees() []git.Worktree {
 		return nil
 	}
 	mainPath := base.cwd
+	if sel := a.git.repositories.selected; sel != "" {
+		mainPath = sel
+	}
 	main := a.git.data.Worktrees[0]
 	if main.Path != "" {
 		mainPath = main.Path
 	} else {
 		main.Path = mainPath
 	}
-	if main.Branch == "" && samePath(main.Path, base.cwd) {
+	if main.Branch == "" && samePath(main.Path, mainPath) {
 		main.Branch = a.git.data.Status.Branch
 	}
 	out := []git.Worktree{main}
 	for _, w := range a.git.data.Worktrees[1:] {
-		if w.Path == "" || samePath(w.Path, mainPath) || samePath(w.Path, base.cwd) {
+		if w.Path == "" || samePath(w.Path, mainPath) {
 			continue
 		}
 		out = append(out, w)

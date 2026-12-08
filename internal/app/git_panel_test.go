@@ -919,6 +919,66 @@ func TestGitBranchTriggerDisabledWhileSwitching(t *testing.T) {
 	}
 }
 
+func TestGitBranchClickOptionSwitchesBranch(t *testing.T) {
+	a := gitWideFixture()
+	a.workbenchPage = pageGit
+	base, _ := a.gitBaseTarget()
+	a.git.req = gitRequest{seq: 1, runID: base.runID, on: base.on, cwd: base.cwd}
+	a.git.data.Status.Branch = "main"
+	a.git.data.Branches = []git.Branch{
+		{Name: "main", Current: true},
+		{Name: "feature"},
+	}
+	exec := &gitSwitchExec{called: make(chan hc.ExecSpec, 1)}
+	a.execOverride = exec
+	tt := ui.NewTester(a.View, float32(1600), float32(900))
+	tt.Frame()
+	if err := tt.Click("git branch"); err != nil {
+		t.Fatalf("click git branch: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("git branch option feature"); err != nil {
+		t.Fatalf("click git branch option feature: %v", err)
+	}
+	tt.Frame()
+	select {
+	case spec := <-exec.called:
+		if want := []string{"git", "--no-pager", "-c", "color.ui=false", "-c", "core.quotePath=false", "switch", "feature"}; !slices.Equal(spec.Argv, want) {
+			t.Fatalf("argv = %q, want %q", spec.Argv, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("clicking branch option did not run git switch")
+	}
+}
+
+func TestGitBranchHeaderAndCheckmarkStayConsistent(t *testing.T) {
+	a := gitWideFixture()
+	a.workbenchPage = pageGit
+	a.git.data.Status.Branch = "main"
+	a.git.data.Branches = []git.Branch{
+		{Name: "apple-dev"},
+		{Name: "fix/wallet", Current: true},
+		{Name: "main"},
+	}
+	tt := ui.NewTester(a.View, float32(1600), float32(900))
+	tt.Frame()
+	if err := tt.Click("git branch"); err != nil {
+		t.Fatalf("click git branch: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("git branch option main"); !ok {
+		t.Fatal("missing main option")
+	}
+	// If the branch list disagrees with Status.Branch, the header branch must
+	// still be the one checked and non-current rows must still offer delete.
+	if _, ok := tt.Find("delete branch main"); ok {
+		t.Fatal("current header branch main must not show delete action")
+	}
+	if _, ok := tt.Find("delete branch fix/wallet"); !ok {
+		t.Fatal("stale b.Current branch should not suppress delete action when Status.Branch is main")
+	}
+}
+
 // makeCommits builds n distinct commits, newest first.
 
 // makeCommits builds n distinct commits, newest first.

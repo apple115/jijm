@@ -382,14 +382,15 @@ func (a *App) gitMoreRow(ic *ui.SVG, label, text, tip string, disabled bool, fn 
 // git switch in the worktree the panel shows; while it runs the trigger is
 // disabled and one small spinner stands beside it.
 func (a *App) gitBranchSelector() {
-	choice := ui.NewSignal(a.gitBranchName())
+	currentBranch := a.gitBranchName()
+	choice := ui.NewSignal(currentBranch)
 	branchBusy := a.git.branchSwitching || a.git.write.busy
 	sel := ui.SelectBase(choice)
 	trigger := sel.Trigger.Style(s.Height(24), s.Padding(0, 6), s.Radius(6), s.Gap(4), s.MinWidth(0), s.Shrink(1),
 		s.When(!branchBusy, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 		Label("git branch").Tooltip("切换分支").Disabled(branchBusy)
 	trigger.Children(func() {
-		ui.Text(a.gitBranchName()).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
+		ui.Text(currentBranch).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
 			Text), s.SingleLine(true), s.MaxWidth(110), s.MinWidth(0))
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
@@ -399,17 +400,18 @@ func (a *App) gitBranchSelector() {
 		ui.For(a.git.data.Branches, func(b model.Branch) string { return b.Name }, func(b model.Branch) {
 			i := row
 			row++
+			isCurrent := b.Name == currentBranch || (currentBranch == "" && b.Current)
 			item := sel.Item(b.Name).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover)), itemStagger(i), itemColorMotion()).
 				Label("git branch option " + b.Name).Tooltip(branchTip(b))
 			item.Group()
 			item.Children(func() {
-				if b.Current {
+				if isCurrent {
 					ui.Icon(jui.IconCheck).Style(s.FontSize(10), s.TextColor(s.Palette.Accent), s.NoShrink(true)).Label("current branch")
 				} else {
 					ui.Box().Style(s.Width(12), s.NoShrink(true))
 				}
 				nameColor := s.Palette.Text
-				if b.Current {
+				if isCurrent {
 					nameColor = s.Palette.Accent
 				}
 				ui.Text(b.Name).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(nameColor), s.SingleLine(true), s.Grow(1))
@@ -417,7 +419,7 @@ func (a *App) gitBranchSelector() {
 					ui.Text(b.Upstream).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
 						TextMuted), s.SingleLine(true), s.MaxWidth(120))
 				}
-				if !b.Current {
+				if !isCurrent {
 					a.gitBranchDeleteAction(sel, b, item, branchBusy)
 				}
 			})

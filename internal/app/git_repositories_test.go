@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"jijm/internal/git"
 	"jijm/internal/hc"
 )
 
@@ -58,5 +59,29 @@ func TestGitDiscoveryKeepsNewerWorktreeChoice(t *testing.T) {
 	target, _ := a.gitTarget()
 	if target.cwd != "/workspace/wt/topic" || a.git.repositories.selected != base.cwd {
 		t.Fatalf("target=%+v repository=%q", target, a.git.repositories.selected)
+	}
+}
+
+func TestGitRailRepositoriesKeepSelectedSubRepo(t *testing.T) {
+	a := gitAppWithEntries()
+	gitFixtureProject(a)
+	base, _ := a.gitBaseTarget()
+	a.git.repositories = gitRepositories{
+		base: base,
+		paths: []string{
+			"/workspace/common",
+			"/workspace/game-api",
+			"/workspace/task-worktrees/feat",
+		},
+		selected: "/workspace/common",
+	}
+	a.git.data.Worktrees = []git.Worktree{
+		{Path: "/workspace/common", Branch: "main", Main: true},
+		{Path: "/workspace/task-worktrees/feat", Branch: "feat"},
+	}
+
+	got := a.gitRailRepositories()
+	if len(got) != 2 || got[0] != "/workspace/common" || got[1] != "/workspace/game-api" {
+		t.Fatalf("gitRailRepositories() = %v, want [/workspace/common /workspace/game-api]", got)
 	}
 }

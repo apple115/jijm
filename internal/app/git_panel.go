@@ -1231,17 +1231,20 @@ func (a *App) switchGitBranch(name string) {
 	if name == a.gitBranchName() {
 		return
 	}
+	currentWT, hasCurrentWT := a.currentWorktree()
 	for _, w := range a.git.data.Worktrees {
-		if w.Branch == name && w.Path != "" {
+		if w.Branch == name && w.Path != "" && (!hasCurrentWT || !samePath(w.Path, currentWT.Path)) {
 			a.selectGitWorktree(w.Path)
 			return
 		}
 	}
 	if !a.gitCanWrite() {
+		a.git.actionErr = "当前远端 host 不支持切换分支，请先升级 host"
 		return
 	}
 	target, ok := a.gitWriteTarget()
 	if !ok {
+		a.git.actionErr = "当前无法连接到 Git 仓库"
 		return
 	}
 	remote := a.chatIsRemote(a.active())
@@ -1249,6 +1252,7 @@ func (a *App) switchGitBranch(name string) {
 	if !remote {
 		client = a.gitExec()
 		if client == nil {
+			a.git.actionErr = "hc 未连接"
 			return
 		}
 	}
