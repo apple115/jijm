@@ -339,7 +339,7 @@ func (a *App) settingsSectionView(section settingsSection) {
 				settingsCard(func() { a.settingsFonts() })
 			})
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				settingsGroupHeading(i18n.T("Text size", "文字大小"))
+				settingsGroupHeading(i18n.T("Text size", "字号"))
 				settingsCard(func() { a.settingsTextSizes() })
 			})
 		case settingsSectionNotifications:
