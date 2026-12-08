@@ -658,10 +658,6 @@ func (a *App) confirmDeleteView() {
 	d := &a.confirmDialog
 	impact := sel(a, func() string { return a.confirmDialog.impact })
 	hasImpact := sel(a, func() bool { return a.confirmDialog.impact != "" })
-	refusal := sel(a, func() string {
-		reason, _ := a.deleteRefusal()
-		return reason
-	})
 	refused := sel(a, func() bool {
 		_, no := a.deleteRefusal()
 		return no
@@ -675,14 +671,36 @@ func (a *App) confirmDeleteView() {
 				ui.Text(impact).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 			})
 			ui.Dynamic(func() {
-				destructiveFooterAuto("cancel delete", "删除", "confirm delete action",
-					"删除后无法恢复", refusal.Get(), refused.Get(), func() {
+				canArchive := false
+				var chatToArchive *chatState
+				if d.kind == deleteChatKind {
+					if c := a.chatByID(d.id); c != nil && ChatRoleOf(c.meta) != ChatRoleBot && a.chatArchiveBlockedReason(c) == "" {
+						canArchive = true
+						chatToArchive = c
+					}
+				}
+				if reason, no := a.deleteRefusal(); reason != "" {
+					_ = no
+					ui.Text(reason).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill))
+				}
+				jui.DialogRule()
+				dialogActionsAuto("esc 关闭", func() {
+					actionButton(actionNeutral, "取消", "cancel delete", "取消并关闭", false, func() {
 						a.cancelDelete()
 						a.publishUI()
-					}, func() {
+					}).AutoFocus()
+					if canArchive {
+						actionButton(actionNeutral, "先归档", "archive instead of delete", "从列表隐藏但保留历史记录，可随时撤销或恢复", false, func() {
+							a.cancelDelete()
+							a.archiveChatFromSidebar(chatToArchive)
+							a.publishUI()
+						})
+					}
+					actionButton(actionDanger, "删除", "confirm delete action", "删除后无法恢复", refused.Get(), func() {
 						a.confirmDelete()
 						a.publishUI()
 					})
+				})
 			})
 		})
 	})

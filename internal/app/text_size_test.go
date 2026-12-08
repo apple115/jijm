@@ -139,6 +139,10 @@ func TestSettingsTextSizeControlsApplyAndPersist(t *testing.T) {
 			t.Fatalf("missing text-size control %q: %v", label, tt.Texts())
 		}
 	}
+	if r, ok := tt.Find("settings content"); ok {
+		tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 240)
+		tt.Frame()
+	}
 	managementClick(t, tt, "body text size Large")
 	if a.cfg.Sizes.Body != textSizePresetOffset(textSizeLarge) {
 		t.Fatalf("body size=%v", a.cfg.Sizes.Body)

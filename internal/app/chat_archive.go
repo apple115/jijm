@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"jijm/internal/core/bottools"
+	"jijm/internal/i18n"
 )
 
 // Archiving is a reversible hide, never a delete. The stamp lives in
@@ -154,7 +155,22 @@ func (a *App) archiveChatFromSidebar(c *chatState) {
 		a.notify(err.Error(), true)
 		return
 	}
-	if !changed || !wasActive {
+	if !changed {
+		return
+	}
+	title := sidebarChatTitle(c.meta.Title)
+	a.notifyUndo(i18n.Tf("Archived %q", "已归档「%s」", title), i18n.T("Undo", "撤销"), func() {
+		if _, err := a.setChatArchived(c, false, time.Now()); err != nil {
+			a.notify(err.Error(), true)
+			a.publishUI()
+			return
+		}
+		if wasActive || a.activeChatID == "" {
+			a.openChatInWorkbench(c.meta.ID)
+		}
+		a.publishUI()
+	})
+	if !wasActive {
 		return
 	}
 	if next := a.newestUnarchivedChat(); next != nil {

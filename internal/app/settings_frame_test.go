@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	"jijm/internal/remote"
 )
 
@@ -177,5 +178,39 @@ func TestSettingsFormStopsGrowingAtReadableWidth(t *testing.T) {
 	}
 	if frame.W <= form.W+100 {
 		t.Fatalf("the capped form left no empty space: form=%+v frame=%+v", form, frame)
+	}
+}
+
+func TestSettingsLanguageSwitchesBetweenZHCNAndEN(t *testing.T) {
+	settingsFile(t)
+	prev := i18n.Current()
+	t.Cleanup(func() { i18n.Set(prev) })
+	i18n.Set(i18n.LangEN)
+
+	a := managementFixture("settings", "light")
+	tt := ui.NewTester(a.View, float32(900), float32(900))
+	tt.Frame()
+	if !tt.HasText("Model & theme") {
+		t.Fatalf("expected English heading, got %v", tt.Texts())
+	}
+
+	a.settingsForm.language = "zh-CN"
+	a.applySettingsLanguage()
+	a.publishUI()
+	tt.Frame()
+	if !tt.HasText("模型与主题") || !tt.HasText("外观") {
+		t.Fatalf("expected Chinese headings after switching to zh-CN, got %v", tt.Texts())
+	}
+	waitSettings()
+	if got := loadSettings().Language; got != "zh-CN" {
+		t.Fatalf("saved language = %q, want zh-CN", got)
+	}
+
+	a.settingsForm.language = "en"
+	a.applySettingsLanguage()
+	a.publishUI()
+	tt.Frame()
+	if !tt.HasText("Model & theme") {
+		t.Fatalf("expected English heading after switching back to en, got %v", tt.Texts())
 	}
 }

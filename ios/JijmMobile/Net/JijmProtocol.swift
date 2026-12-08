@@ -969,6 +969,39 @@ struct GitFileDiffPayload: Codable, Equatable, Sendable {
     }
 }
 
+/// One commit's patch, the `git.commit` answer.
+struct GitCommitResultPayload: Codable, Equatable, Sendable {
+    let projectID: String
+    let hash: String
+    let patch: GitTextPayload
+    let error: String?
+
+    init(
+        projectID: String = "",
+        hash: String = "",
+        patch: GitTextPayload = GitTextPayload(),
+        error: String? = nil
+    ) {
+        self.projectID = projectID
+        self.hash = hash
+        self.patch = patch
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case hash, patch, error
+        case projectID = "project_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectID = try container.decodeIfPresent(String.self, forKey: .projectID) ?? ""
+        hash = try container.decodeIfPresent(String.self, forKey: .hash) ?? ""
+        patch = try container.decodeIfPresent(GitTextPayload.self, forKey: .patch) ?? GitTextPayload()
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
 // MARK: - Project files (remote protocol)
 
 /// One row of a `files.list` answer. `path` is project-relative, so a folder

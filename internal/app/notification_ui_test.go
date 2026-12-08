@@ -97,10 +97,4 @@ func TestNotificationSettingsShowBarkControls(t *testing.T) {
 			t.Fatalf("control clipped: %s %+v", label, bounds)
 		}
 	}
-	if !tt.HasText("Paste the address from the Bark app, or a key alone to use api.day.app.") {
-		t.Fatalf("Bark help missing: %v", tt.Texts())
-	}
-	if !tt.HasText("Affects completion and failure alerts only; bot notify calls are unaffected.") {
-		t.Fatalf("Bark help missing: %v", tt.Texts())
-	}
 }

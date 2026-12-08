@@ -54,7 +54,7 @@ func pickerAppearance(base *ui.Theme) *ui.Theme {
 func workbenchPopover(anchor ui.Element, open *ui.Signal[bool], build func(panel ui.Element)) {
 	c := ui.Current()
 	ui.Popover(anchor, open, func(panel ui.Element) {
-		panel.Style(popoverIn, s.Width(228), s.Padding(6), s.Radius(10), s.Background(jui.RaisedSurface(c.Theme())), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(popoverIn, s.Width(228), s.Padding(6), s.Radius(12), s.Overflow(s.Clip), s.Background(jui.RaisedSurface(c.Theme())), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		build(panel)
 	})
 }
@@ -214,5 +214,8 @@ func (a *App) registerWorkbenchShortcuts() {
 		ui.Shortcut(ui.Cmd, key, func() { a.activateWorkbenchTabNumber(n) })
 	}
 	ui.Shortcut(ui.Cmd, ui.KeyW, a.closeActiveWorkbenchTab)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyT, a.reopenClosedWorkbenchTab)
+	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() { a.cycleWorkbenchTab(-1) })
+	ui.Shortcut(ui.Ctrl, ui.KeyTab, func() { a.cycleWorkbenchTab(1) })
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleSidebar)
 }

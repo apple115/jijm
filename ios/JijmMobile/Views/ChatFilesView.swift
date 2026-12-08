@@ -317,9 +317,8 @@ struct ChatFilesPane: View {
     /// show; a transport failure without a message falls back to a generic one.
     static func errorText(_ error: Error) -> String {
         if let error = error as? JijmClientError {
+            if let transport = error.transportMessage { return transport }
             switch error.code {
-            case "not_connected", "disconnected":
-                return "未连接 Mac"
             case "unknown_project":
                 return "找不到这个项目"
             default:

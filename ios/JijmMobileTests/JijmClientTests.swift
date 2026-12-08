@@ -2585,6 +2585,47 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testGitCommitRequestAndResponseShape() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult([
+            "project_id": "p1",
+            "hash": "abcdef123456",
+            "patch": [
+                "text": "@@ -1 +1 @@\n-a\n+b\n",
+                "truncated": true,
+                "note": "仅显示前 2000 行"
+            ],
+            "error": "warning"
+        ], for: "git.commit")
+
+        let commit = try await client.gitCommit(
+            projectID: "p1",
+            repo: "/work/p1",
+            hash: "abcdef123456"
+        )
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "git.commit" }
+        )
+        XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+        XCTAssertEqual(request.params?["repo"] as? String, "/work/p1")
+        XCTAssertEqual(request.params?["hash"] as? String, "abcdef123456")
+
+        XCTAssertEqual(commit.projectID, "p1")
+        XCTAssertEqual(commit.hash, "abcdef123456")
+        XCTAssertTrue(commit.patch.text.contains("+b"))
+        XCTAssertTrue(commit.patch.truncated)
+        XCTAssertEqual(commit.patch.note, "仅显示前 2000 行")
+        XCTAssertEqual(commit.error, "warning")
+        await client.disconnect()
+    }
+
     func testFilesListRequestAndResponseShape() async throws {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)

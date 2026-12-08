@@ -21,6 +21,7 @@ import (
 
 	"jijm/internal/chatengine"
 	"jijm/internal/hc"
+	"jijm/internal/i18n"
 	"jijm/internal/remote"
 	"jijm/internal/transcript"
 	"jijm/internal/workflow"
@@ -68,8 +69,11 @@ type projectForm struct {
 }
 
 type notice struct {
-	text  string
-	isErr bool
+	text     string
+	isErr    bool
+	action   string
+	onAction func()
+	timeout  time.Duration
 }
 
 // App is the window's state. All fields except win and hc are read and
@@ -145,12 +149,14 @@ type App struct {
 	// The title band's tab model: one open work page per tab. A chat tab is
 	// one conversation, a tool tab is a singleton page, and Settings is a
 	// singleton tab that swaps the rail for its navigation.
-	workbenchTabs      []workbenchTab
-	workbenchActiveTab int
-	workbenchTabsInit  bool
-	workbenchTabsEmpty bool
-	tabActivating      bool
-	peek               workbenchPeekState
+	workbenchTabs       []workbenchTab
+	workbenchActiveTab  int
+	workbenchTabsInit   bool
+	workbenchTabsEmpty  bool
+	closedWorkbenchTabs []workbenchTab
+	tabActivating       bool
+	peek                workbenchPeekState
+	commandPalette      commandPaletteState
 	// workbenchChatFilter narrows the chat list without touching the rail's
 	// own filter; unreadOnly shows only chats waiting to be read.
 	workbenchChatFilter     string
@@ -659,6 +665,7 @@ func (a *App) applyConfig(cfg settingsState, err error) {
 		a.notify("设置文件损坏，已使用默认值", true)
 	}
 	a.cfg = cfg
+	i18n.Set(i18n.Resolve(cfg.Language))
 	a.unread = nil
 	if len(cfg.UnreadChats) > 0 {
 		a.unread = make(map[string]bool, len(cfg.UnreadChats))
@@ -1846,6 +1853,16 @@ func runError(kind string, err error) string {
 
 func (a *App) notify(text string, isErr bool) {
 	a.notices = append(a.notices, notice{text: text, isErr: isErr})
+}
+
+// notifyUndo queues a non-blocking toast with an immediate undo action.
+func (a *App) notifyUndo(text, action string, onAction func()) {
+	a.notices = append(a.notices, notice{
+		text:     text,
+		action:   action,
+		onAction: onAction,
+		timeout:  6 * time.Second,
+	})
 }
 
 // newRunID is 16 lowercase hex (docs/architecture.md 7.4). It is a label

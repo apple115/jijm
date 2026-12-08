@@ -5,6 +5,8 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/i18n"
 )
 
 // notificationStatusGlyph is the status row's glyph and ink: a problem
@@ -30,15 +32,16 @@ func (a *App) settingsNotifications() {
 	completionSig := a.bindBool(&f.barkCompletion)
 	barkErr := sel(a, func() string { return f.barkErr })
 	barkStatus := sel(a, func() string { return f.barkStatus })
+	t := ui.Current().Theme()
 	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("notification settings").Children(func() {
-		a.settingsFormRow("notifications", "System notifications", func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Switch(notifSig, "").Label("notifications").Tooltip("发送系统通知").OnChange(func() {
+		a.settingsFormRow("notifications", i18n.T("System notifications", "系统通知"), func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+				ui.Switch(notifSig, "").Label("notifications").Tooltip(i18n.T("Send system notifications", "发送系统通知")).OnChange(func() {
 					f.notifications = notifSig.Peek()
 					a.applySettingsNotifications()
 					a.publishUI()
 				})
-				ui.Row().Style(s.Gap(6), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
 					ui.Icon(func() *ui.SVG {
 						tick.Get()
 						glyph, _ := notificationStatusGlyph(a)
@@ -56,7 +59,7 @@ func (a *App) settingsNotifications() {
 						tick.Get()
 						label, _, _ := a.notificationStatusText()
 						return label
-					}).Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(func() s.Color {
+					}).Style(s.FontSize(14), s.TextColor(func() s.Color {
 						tick.Get()
 						_, color := notificationStatusGlyph(a)
 						return color
@@ -70,8 +73,8 @@ func (a *App) settingsNotifications() {
 						return tip
 					})
 				})
-				ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
-					iconButton(iconSend, "test notification", "Send a test notification; macOS asks for permission the first time",
+				settingsRevealActions(func() {
+					settingsIconButton(iconSend, "test notification", "Send a test notification; macOS asks for permission the first time",
 						false, func() {
 							if !a.cfg.notificationsEnabled() || a.notifications.busy {
 								return
@@ -81,7 +84,7 @@ func (a *App) settingsNotifications() {
 						tick.Get()
 						return !a.cfg.notificationsEnabled() || a.notifications.busy
 					})
-					iconButton(iconRefresh, "refresh notification status", "Check notification permission again (never asks)",
+					settingsIconButton(iconRefresh, "refresh notification status", "Check notification permission again (never asks)",
 						false, func() {
 							if a.notifications.busy {
 								return
@@ -91,7 +94,7 @@ func (a *App) settingsNotifications() {
 						tick.Get()
 						return a.notifications.busy
 					})
-					iconButton(iconGear, "system notification settings", "System Settings → Notifications → jijm",
+					settingsIconButton(iconGear, "system notification settings", "System Settings → Notifications → jijm",
 						false, func() {
 							if a.notifications.access != notificationUnavailable {
 								return
@@ -103,11 +106,10 @@ func (a *App) settingsNotifications() {
 					})
 				})
 			})
-			settingsFormHelp("Automatic alerts only fire while jijm is in the background; launches and replays never notify.")
 		})
-		a.settingsFormRow("bark", "Phone push", func() {
+		a.settingsFormRow("bark", i18n.T("Phone push", "手机推送"), func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				in := ui.TextInput(barkSig).Placeholder("Paste a Bark URL or key")
+				in := ui.TextInput(barkSig).Placeholder(i18n.T("Paste a Bark URL or key", "粘贴 Bark 链接或密钥"))
 				in.OnChange(func() {
 					f.barkInput = barkSig.Peek()
 					f.barkErr = ""
@@ -127,16 +129,18 @@ func (a *App) settingsNotifications() {
 					f.barkFocused = on
 					a.publishUI()
 				})
-				in.Label("bark key or url").Style(s.FontSize(textSize(textInterface, 1)), s.BorderWidth(0.5), s.MinWidth(0), s.Grow(1), s.Height(30))
-				iconButton(iconSend, "test bark notification", "Send a test phone push",
-					false, func() {
-						if strings.TrimSpace(f.barkInput) == "" || f.barkTesting {
-							return
-						}
-						a.testBark()
-					}).Disabled(func() bool {
-					tick.Get()
-					return strings.TrimSpace(f.barkInput) == "" || f.barkTesting
+				in.Label("bark key or url").Style(s.FontSize(14), s.BorderWidth(0), s.Background(settingsSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36))
+				settingsRevealActions(func() {
+					settingsIconButton(iconSend, "test bark notification", "Send a test phone push",
+						false, func() {
+							if strings.TrimSpace(f.barkInput) == "" || f.barkTesting {
+								return
+							}
+							a.testBark()
+						}).Disabled(func() bool {
+						tick.Get()
+						return strings.TrimSpace(f.barkInput) == "" || f.barkTesting
+					})
 				})
 			})
 			ui.Show(func() bool { tick.Get(); return f.barkErr != "" }, func() {
@@ -144,13 +148,11 @@ func (a *App) settingsNotifications() {
 			}, func() {
 				ui.Show(func() bool { tick.Get(); return f.barkStatus != "" }, func() {
 					settingsFormHelpMemo(barkStatus)
-				}, func() {
-					settingsFormHelp("Paste the address from the Bark app, or a key alone to use api.day.app.")
 				})
 			})
 		})
-		a.settingsFormRow("bark completion", "Completion alerts", func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+		a.settingsFormRow("bark completion", i18n.T("Completion alerts", "完成提醒"), func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
 				configured := func() bool {
 					tick.Get()
 					return a.cfg.Bark != nil && a.cfg.Bark.Configured()
@@ -163,10 +165,8 @@ func (a *App) settingsNotifications() {
 					a.applySettingsBarkCompletion()
 					a.publishUI()
 				})
-				ui.Text("Push when Chat finishes").Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.
-					TextMuted), s.MinWidth(0), s.Grow(1))
+				ui.Text(i18n.T("Push when Chat finishes", "对话结束时推送")).Style(s.FontSize(14), s.TextColor(settingsTextSecondary(t)), s.MinWidth(0), s.Grow(1))
 			})
-			settingsFormHelp("Affects completion and failure alerts only; bot notify calls are unaffected.")
 		})
 	})
 }

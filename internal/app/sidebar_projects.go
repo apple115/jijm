@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
 
@@ -549,7 +550,7 @@ func (a *App) sidebarProjectPickerPanel() {
 	c := ui.Current()
 	t := c.Theme()
 	projects := selFunc(a, func() []Project { return a.projects }, sidebarSameProjectIDs)
-	panel := ui.Column().Label("project picker").Style(s.Width(228), s.Padding(6))
+	panel := ui.Column().Label("project picker").Style(s.Width(s.Fill))
 	panel.Children(func() {
 		ui.For(projects, func(project Project) string { return strings.TrimSpace(project.ID) }, func(project Project) {
 			id := strings.TrimSpace(project.ID)
@@ -586,7 +587,7 @@ func (a *App) sidebarProjectPickerPanel() {
 					})).Label("project reading status " + id).
 					Tooltip(func() string {
 						if needs.Get() {
-							return "有需要你阅读或处理的消息"
+							return i18n.T("Messages waiting for you", "有需要你阅读或处理的消息")
 						}
 						return ""
 					})

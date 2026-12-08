@@ -440,7 +440,7 @@ func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("重命名 Bot…"); err != nil {
+	if err := tt.Click("Rename Bot…"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.renameDialog.open || a.renameDialog.kind != renameBotKind {
@@ -500,7 +500,7 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if info, ok := tt.AccessNamed("删除 Bot"); !ok || !info.Disabled {
+	if info, ok := tt.AccessNamed("Delete Bot"); !ok || !info.Disabled {
 		t.Fatalf("deleting the primary bot was not disabled: %+v %v", info, ok)
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -511,7 +511,7 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("删除 Bot"); err != nil {
+	if err := tt.Click("Delete Bot"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.confirmDialog.open || a.confirmDialog.kind != deleteBotKind {

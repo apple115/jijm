@@ -40,6 +40,11 @@ func (a *App) View() {
 	// Cmd+, opens Settings, as every Mac app does.
 	ui.Shortcut(ui.Cmd, ui.KeyComma, a.openSettings)
 	ui.Shortcut(ui.Cmd, ui.KeyN, a.newChatOrDeny)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, a.openCommandPalette)
+	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
+		a.toggleSidebar()
+		a.publishUI()
+	})
 	// Cmd+T opens a new terminal on the default machine; the terminal page
 	// takes the same chord from inside a terminal, as every Command key on
 	// macOS goes to the app's shortcuts before the program. Escape is never
@@ -55,6 +60,8 @@ func (a *App) View() {
 	// rail's peek drawer retracts before anything else.
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
+		case a.commandPalette.open:
+			a.closeCommandPalette()
 		case a.settingsOpen:
 			if !a.retractWorkbenchPeek() {
 				a.closeSettingsFromEscape()
@@ -82,6 +89,7 @@ func (a *App) View() {
 		a.newWorkerView()
 		a.diagramView()
 		a.imagePreviewView()
+		a.commandPaletteView()
 	})
 }
 
@@ -124,6 +132,15 @@ func (a *App) toggleSidebar() {
 func (a *App) drainNotices() {
 	c := ui.Current()
 	for _, n := range a.notices {
+		if n.action != "" && n.onAction != nil {
+			c.AddToast(ui.Toast{
+				Title:    n.text,
+				Timeout:  n.timeout,
+				Action:   n.action,
+				OnAction: n.onAction,
+			})
+			continue
+		}
 		if n.isErr {
 			c.AddToast(ui.Toast{Title: n.text, Type: "error"})
 			continue
@@ -261,7 +278,7 @@ func (a *App) conversationColumn() {
 					})
 				})
 				ui.Show(sel(a, func() bool { return len(a.chatRows.Get()) == 0 }), func() {
-					chatEmptyState("Type a message to start, or / for commands")
+					a.chatEmptyGuide()
 				}, func() {
 					messages := ui.List(a.chatRows, func(r chatRow) string { return r.key() }, func(row chatRow, lr ui.ListRow) {
 						rows := a.chatRows.Peek()
@@ -337,6 +354,77 @@ func chatEmptyState(hint string) {
 		ui.Icon(jui.IconChat).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted)).Label("empty chat")
 		ui.Text(hint).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 	})
+}
+
+// chatEmptyGuide is the context-aware, intent-driven empty state for an active
+// conversation: it names the active project/host context, offers one-click
+// starter intents, and surfaces keyboard shortcuts quietly.
+func (a *App) chatEmptyGuide() {
+	c := ui.Current()
+	t := c.Theme()
+	chat := a.active()
+	var contextLabel string
+	var inProject bool
+	if chat != nil {
+		if p, ok := a.projectByID(chat.meta.ProjectID); ok {
+			inProject = true
+			host := strings.TrimSpace(p.Machine)
+			if host == "" {
+				host = i18n.T("Local", "本地")
+			}
+			contextLabel = p.Name + " · " + host
+		} else if a.chatIsRemote(chat) {
+			contextLabel = a.restartHostName(chat)
+		}
+	}
+	prefill := func(text string) {
+		a.draft = text
+		a.chatSearch.restoreComposer = true
+		a.syncBindings()
+		a.publishUI()
+	}
+	ui.Column().Label("chat messages").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
+		ui.Icon(jui.IconChat).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted)).Label("empty chat")
+		if contextLabel != "" {
+			ui.Row().Style(s.Padding(2, 8), s.Radius(999), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Children(func() {
+				ui.Text(contextLabel).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			})
+		}
+		ui.Text(i18n.T("Type a message to start, or / for commands", "输入消息开始对话，或输入 / 查看指令")).
+			Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			if inProject {
+				chatStarterChip(i18n.T("Explore codebase", "了解项目结构"), func() {
+					prefill(i18n.T("Summarize the structure and key entry points of this project.", "帮我梳理这个项目的目录结构和核心入口。"))
+				})
+				chatStarterChip(i18n.T("Review changes", "查看最近改动"), func() {
+					prefill(i18n.T("Check the current git status and summarize recent changes.", "检查当前 Git 状态并总结最近的改动。"))
+				})
+			}
+			chatStarterChip(i18n.T("/ Commands", "/ 指令"), func() {
+				prefill("/")
+			})
+			chatStarterChip(i18n.T("Command palette (⌘⇧P)", "命令面板 (⌘⇧P)"), func() {
+				a.openCommandPalette()
+			})
+		})
+		ui.Text(i18n.T("Enter to send · Shift+Enter newline · ⌘F find in chat", "Enter 发送 · Shift+Enter 换行 · ⌘F 页内搜索")).
+			Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(inkTertiaryColor(t)))
+	})
+}
+
+func chatStarterChip(label string, onClick func()) {
+	c := ui.Current()
+	t := c.Theme()
+	b := ui.ButtonBase().Style(
+		s.Height(26), s.Padding(0, 10), s.Radius(999),
+		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	).Label("starter " + label)
+	b.Children(func() {
+		ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+	})
+	b.OnClick(onClick)
 }
 
 // chatHeader is the chat pane's one 44 DIP row: the conversation's state dot,

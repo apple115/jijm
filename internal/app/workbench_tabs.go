@@ -173,8 +173,16 @@ func (a *App) closeWorkbenchTab(index int) {
 	if index < 0 || index >= len(a.workbenchTabs) {
 		return
 	}
+	closed := a.workbenchTabs[index]
 	if index == a.workbenchActiveTab && a.settingsOpen {
 		a.closeSettings()
+	}
+	if !closed.settings {
+		const maxClosedTabHistory = 15
+		a.closedWorkbenchTabs = append(a.closedWorkbenchTabs, closed)
+		if len(a.closedWorkbenchTabs) > maxClosedTabHistory {
+			a.closedWorkbenchTabs = a.closedWorkbenchTabs[len(a.closedWorkbenchTabs)-maxClosedTabHistory:]
+		}
 	}
 	active := a.workbenchActiveTab
 	a.workbenchTabs = append(a.workbenchTabs[:index], a.workbenchTabs[index+1:]...)
@@ -208,6 +216,38 @@ func (a *App) activateWorkbenchTabNumber(n int) {
 		return
 	}
 	a.activateWorkbenchTab(n - 1)
+}
+
+// reopenClosedWorkbenchTab restores the most recently closed tab (Cmd+Shift+T).
+func (a *App) reopenClosedWorkbenchTab() {
+	for len(a.closedWorkbenchTabs) > 0 {
+		n := len(a.closedWorkbenchTabs) - 1
+		tab := a.closedWorkbenchTabs[n]
+		a.closedWorkbenchTabs = a.closedWorkbenchTabs[:n]
+		if tab.kind == workbenchTabChat && tab.chatID != "" && a.chatByID(tab.chatID) == nil {
+			continue
+		}
+		a.workbenchTabsEmpty = false
+		a.workbenchTabs = append(a.workbenchTabs, tab)
+		a.activateWorkbenchTab(len(a.workbenchTabs) - 1)
+		a.publishUI()
+		return
+	}
+}
+
+// cycleWorkbenchTab moves the active tab by delta (-1 or +1) with wrap-around.
+func (a *App) cycleWorkbenchTab(delta int) {
+	n := len(a.workbenchTabs)
+	if n <= 1 {
+		return
+	}
+	cur := a.workbenchActiveTab
+	if cur < 0 {
+		cur = 0
+	}
+	next := ((cur+delta)%n + n) % n
+	a.activateWorkbenchTab(next)
+	a.publishUI()
 }
 
 // openChatInWorkbench selects a chat from any page and shows it in the

@@ -69,6 +69,7 @@ var PackageLayers = map[string]Layer{
 	// L3: Delivery / Wiring (entrypoints and GUI shell)
 	"jijm":                            LayerDelivery,
 	"jijm/internal/app":               LayerDelivery,
+	"jijm/internal/i18n":              LayerDelivery,
 	"jijm/internal/ui":                LayerDelivery,
 	"jijm/internal/ui/pages/settings": LayerDelivery,
 	"jijm/cmd/jijm-host":              LayerDelivery,

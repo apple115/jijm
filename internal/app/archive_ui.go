@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
 
@@ -61,10 +62,22 @@ func (a *App) openArchivedChat(chat *chatState) {
 }
 
 // restoreArchivedChat is the page's 恢复 action; the chat returns to its
-// project group immediately.
+// project group immediately with an undo toast.
 func (a *App) restoreArchivedChat(chat *chatState) {
-	if _, err := a.setChatArchived(chat, false, time.Now()); err != nil {
+	changed, err := a.setChatArchived(chat, false, time.Now())
+	if err != nil {
 		a.notify(err.Error(), true)
+		a.publishUI()
+		return
+	}
+	if changed && chat != nil {
+		title := sidebarChatTitle(chat.meta.Title)
+		a.notifyUndo(i18n.Tf("Restored %q", "已恢复「%s」", title), i18n.T("Undo", "撤销"), func() {
+			if _, err := a.setChatArchived(chat, true, time.Now()); err != nil {
+				a.notify(err.Error(), true)
+			}
+			a.publishUI()
+		})
 	}
 	a.publishUI()
 }
@@ -130,10 +143,23 @@ func (a *App) archiveFrame() {
 						a.archiveGroupSection(key)
 					})
 					ui.Show(noMatches, func() {
-						archiveEmptyState("没有匹配的归档对话")
+						archiveEmptyCard(jui.IconSearch,
+							"没有匹配的归档对话",
+							"换个关键词试试，或清空当前筛选条件。",
+							"清空搜索",
+							func() {
+								a.archive.query = ""
+								a.syncBindings()
+								a.publishUI()
+							},
+						)
 					})
 				}, func() {
-					archiveEmptyState("没有归档的对话")
+					archiveEmptyCard(jui.IconArchive,
+						"没有归档的对话",
+						"从侧边栏菜单归档暂时不用的对话，列表更清爽，历史记录依然保留。",
+						"", nil,
+					)
 				})
 			})
 		})
@@ -243,7 +269,7 @@ func (a *App) archiveFrameHeader(count *ui.Memo[int], hasAny *ui.Memo[bool]) {
 		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
 		jui.IconButton(jui.IconArrowLeft, "close archive", "返回", false, a.closeArchive)
 		ui.Icon(jui.IconArchive).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-		ui.Text("归档").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
+		ui.Text(i18n.T("Archive", "归档")).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 		ui.Show(hasAny, func() {
 			ui.Textf("%d", count).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.
 				TextMuted)).Tooltip(func() string { return fmt.Sprintf("%d 个归档会话", count.Get()) })
@@ -329,9 +355,9 @@ func (a *App) archiveChatRow(chat *chatState, tr s.Attr) {
 			a.publishUI()
 		})
 		restore := ui.ButtonBase().Style(s.Height(26), s.Padding(0, 10), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).
-			Label("archive restore " + chat.meta.ID).Tooltip("恢复这个会话").
+			Label("archive restore " + chat.meta.ID).Tooltip(i18n.T("Restore this chat", "恢复这个会话")).
 			Children(func() {
-				ui.Text("恢复").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("Restore", "恢复")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 			})
 		restore.OnClick(func() {
 			a.restoreArchivedChat(chat)
@@ -339,9 +365,30 @@ func (a *App) archiveChatRow(chat *chatState, tr s.Attr) {
 	})
 }
 
-func archiveEmptyState(text string) {
-	ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
-		TextMuted), s.Padding(2, 0, 6, 0))
+func archiveEmptyCard(icon *ui.SVG, title, subtitle, actionText string, onAction func()) {
+	c := ui.Current()
+	t := c.Theme()
+	ui.Column().Style(
+		s.Width(s.Fill), s.Padding(28, 20), s.Radius(10),
+		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+		s.Align(s.Center), s.Justify(s.Center), s.Gap(8),
+	).Children(func() {
+		ui.Icon(icon).Style(s.FontSize(22), s.TextColor(s.Palette.TextMuted))
+		ui.Text(title).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
+		if subtitle != "" {
+			ui.Text(subtitle).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.TextMuted))
+		}
+		if actionText != "" && onAction != nil {
+			b := ui.ButtonBase().Style(
+				s.Margin(4, 0, 0, 0), s.Padding(5, 12), s.Radius(6),
+				s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+			).Label(actionText).Children(func() {
+				ui.Text(actionText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text))
+			})
+			b.OnClick(onAction)
+		}
+	})
 }
 
 // archivePane is the sidebar footer's archive entry: one quiet word at the
@@ -361,7 +408,7 @@ func (a *App) archivePane() ui.Element {
 			ui.Icon(jui.IconArchive).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			return
 		}
-		ui.Text("归档").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		ui.Text(i18n.T("Archive", "归档")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 	})
 	b.OnClick(func() {
 		a.openArchive()

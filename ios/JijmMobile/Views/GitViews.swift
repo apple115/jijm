@@ -328,6 +328,7 @@ struct GitChangesView: View {
     var repo: String? = nil
 
     @State private var diffTarget: GitDiffTarget?
+    @State private var commitTarget: GitCommitTarget?
     @State private var foldedFilesOpen = false
     @Namespace private var diffTransitionNamespace
 
@@ -404,6 +405,12 @@ struct GitChangesView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .navigationTransition(.zoom(sourceID: target.entry.path, in: diffTransitionNamespace))
+        }
+        .sheet(item: $commitTarget) { target in
+            GitCommitSheet(projectID: projectID, commit: target.commit, repo: repo)
+                .jijmNoticeBanner()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
         }
     }
 
@@ -690,55 +697,74 @@ struct GitChangesView: View {
                         if index > 0 {
                             Hairline()
                         }
-                        HStack(alignment: .top, spacing: 11) {
-                            Text(commit.short)
-                                .font(Theme.mono(10.5))
-                                .foregroundStyle(Theme.muted)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Theme.raise,
-                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                )
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(commit.subject)
-                                    .font(Theme.text(12.5))
-                                    .foregroundStyle(Theme.text)
-                                    .lineLimit(2)
-
-                                Text(relativeTime(commit.timeMS))
+                        Button {
+                            commitTarget = GitCommitTarget(commit: commit)
+                        } label: {
+                            HStack(alignment: .top, spacing: 11) {
+                                Text(commit.short)
                                     .font(Theme.mono(10.5))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Theme.raise,
+                                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    )
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(commit.subject)
+                                        .font(Theme.text(12.5))
+                                        .foregroundStyle(Theme.text)
+                                        .lineLimit(2)
+
+                                    Text(gitRelativeTime(commit.timeMS))
+                                        .font(Theme.mono(10.5))
+                                        .foregroundStyle(Theme.faint)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(Theme.faint)
+                                    .padding(.top, 4)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(minHeight: 56, alignment: .top)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .frame(minHeight: 56, alignment: .top)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("git.history.row.\(commit.hash)")
+                        .accessibilityLabel("\(commit.subject)，查看提交详情")
                     }
                 }
             }
         }
         .accessibilityIdentifier("git.history")
     }
+}
 
-    private func relativeTime(_ timeMS: Int64) -> String {
-        guard timeMS > 0 else { return "" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.unitsStyle = .short
-        return formatter.localizedString(
-            for: Date(timeIntervalSince1970: Double(timeMS) / 1000),
-            relativeTo: Date()
-        )
-    }
+private func gitRelativeTime(_ timeMS: Int64) -> String {
+    guard timeMS > 0 else { return "" }
+    let formatter = RelativeDateTimeFormatter()
+    formatter.locale = Locale(identifier: "zh_CN")
+    formatter.unitsStyle = .short
+    return formatter.localizedString(
+        for: Date(timeIntervalSince1970: Double(timeMS) / 1000),
+        relativeTo: Date()
+    )
 }
 
 private struct GitDiffTarget: Identifiable {
     let entry: GitEntryPayload
 
     var id: String { entry.path }
+}
+
+private struct GitCommitTarget: Identifiable {
+    let commit: GitCommitSummaryPayload
+
+    var id: String { commit.hash }
 }
 
 // MARK: - Diff sheet
@@ -836,7 +862,7 @@ struct GitDiffSheet: View {
                 if both {
                     sectionLabel("已暂存")
                 }
-                lines(stagedText)
+                GitPatchText(text: stagedText)
                 if diff.staged.truncated {
                     truncatedNote("已暂存内容已截断")
                 }
@@ -849,7 +875,7 @@ struct GitDiffSheet: View {
                 if both {
                     sectionLabel("工作树")
                 }
-                lines(workText)
+                GitPatchText(text: workText)
                 if diff.work.truncated {
                     truncatedNote("工作树内容已截断")
                 }
@@ -876,19 +902,6 @@ struct GitDiffSheet: View {
             .padding(.horizontal, 10)
             .padding(.top, 10)
             .padding(.bottom, 4)
-    }
-
-    private func lines(_ text: String) -> some View {
-        ForEach(GitDiffParser.lines(text)) { line in
-            Text(line.text.isEmpty ? " " : line.text)
-                .font(Theme.mono(10.5))
-                .foregroundStyle(lineForeground(line.kind))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 1)
-                .background(lineBackground(line.kind))
-        }
     }
 
     private func truncatedNote(_ text: String) -> some View {
@@ -920,24 +933,159 @@ struct GitDiffSheet: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("git.error")
     }
+}
 
-    private func lineForeground(_ kind: GitDiffLine.Kind) -> Color {
-        switch kind {
-        case .hunk: return Theme.accent
-        case .addition: return Theme.ok
-        case .deletion: return Theme.danger
-        case .header: return Theme.faint
-        case .context: return Theme.text
+// MARK: - Commit sheet
+
+struct GitCommitSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let projectID: String
+    let commit: GitCommitSummaryPayload
+    var repo: String? = nil
+
+    private var key: String {
+        AppModel.gitCommitKey(projectID: projectID, repo: repo, hash: commit.hash)
+    }
+
+    private var state: GitCommitState? {
+        model.gitCommits[key]
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Hairline()
+            content
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .task {
+            await model.loadGitCommit(projectID: projectID, repo: repo, hash: commit.hash)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("git.commit.\(commit.hash)")
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(commit.short)
+                    .font(Theme.mono(10.5))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        Theme.raise,
+                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    )
+
+                Text(commit.subject)
+                    .font(Theme.text(13.5, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("git.commit.close")
+                .accessibilityLabel("关闭提交详情")
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                if !metaText.isEmpty {
+                    Text(metaText)
+                        .font(Theme.text(10.5))
+                        .foregroundStyle(Theme.muted)
+                }
+                Text(commit.hash)
+                    .font(Theme.mono(9.5))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .background(Theme.surface)
+    }
+
+    private var metaText: String {
+        [commit.author, gitRelativeTime(commit.timeMS)]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        ScrollView {
+            if let result = state?.patch {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if let error = result.error, !error.isEmpty {
+                        errorLine(error)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                    }
+
+                    if !result.patch.text.isEmpty {
+                        GitPatchText(text: result.patch.text)
+                    } else if result.error == nil || result.error?.isEmpty == true {
+                        Text("这个提交没有可显示的差异")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.faint)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    }
+
+                    if result.patch.truncated {
+                        noteText("提交内容已截断")
+                    }
+                    if let note = result.patch.note, !note.isEmpty {
+                        noteText(note)
+                    }
+                }
+                .padding(.vertical, 2)
+            } else if let error = state?.error {
+                errorLine(error)
+                    .padding(16)
+            } else {
+                ProgressView()
+                    .tint(Theme.muted)
+                    .padding(.top, 48)
+            }
         }
     }
 
-    private func lineBackground(_ kind: GitDiffLine.Kind) -> Color {
-        switch kind {
-        case .hunk: return Theme.accentSoft
-        case .addition: return Theme.okSoft
-        case .deletion: return Theme.dangerSoft
-        case .header, .context: return .clear
+    private func noteText(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.text(10.5))
+            .foregroundStyle(Theme.faint)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+    }
+
+    private func errorLine(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 12))
+            Text(text)
+                .font(Theme.text(11.5))
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .foregroundStyle(Theme.danger)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("git.error")
     }
 }
 
@@ -957,6 +1105,42 @@ struct GitDiffLine: Identifiable {
     let kind: Kind
 
     var id: Int { index }
+}
+
+struct GitPatchText: View {
+    let text: String
+
+    var body: some View {
+        ForEach(GitDiffParser.lines(text)) { line in
+            Text(line.text.isEmpty ? " " : line.text)
+                .font(Theme.mono(10.5))
+                .foregroundStyle(foreground(line.kind))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 1)
+                .background(background(line.kind))
+        }
+    }
+
+    private func foreground(_ kind: GitDiffLine.Kind) -> Color {
+        switch kind {
+        case .hunk: return Theme.accent
+        case .addition: return Theme.ok
+        case .deletion: return Theme.danger
+        case .header: return Theme.faint
+        case .context: return Theme.text
+        }
+    }
+
+    private func background(_ kind: GitDiffLine.Kind) -> Color {
+        switch kind {
+        case .hunk: return Theme.accentSoft
+        case .addition: return Theme.okSoft
+        case .deletion: return Theme.dangerSoft
+        case .header, .context: return .clear
+        }
+    }
 }
 
 enum GitDiffParser {

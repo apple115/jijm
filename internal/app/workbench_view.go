@@ -179,7 +179,7 @@ func (a *App) workbenchPageSurface(base *ui.Theme) {
 					case workbenchSurfaceArchive:
 						a.archiveFrame()
 					case workbenchSurfaceEmpty:
-						workbenchEmptyPage()
+						a.workbenchEmptyPage()
 					default:
 						a.workbenchPageView()
 					}
@@ -189,15 +189,75 @@ func (a *App) workbenchPageSurface(base *ui.Theme) {
 }
 
 // workbenchEmptyPage is what remains after every tab closed: an invitation
-// to start a conversation, not an error.
-func workbenchEmptyPage() {
+// to start a conversation or jump to an intent, not an error.
+func (a *App) workbenchEmptyPage() {
 	c := ui.Current()
 	t := c.Theme()
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Label("workbench empty page").Children(func() {
-		ui.Icon(iconChat).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted))
-		ui.Text(i18n.T("No open pages", "没有打开的页面")).Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.TextMuted))
-		ui.Text(i18n.T("Press ⌘N for a new chat", "按 ⌘N 新建对话")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(inkTertiaryColor(t)))
+	archived := len(a.archivedChats())
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24)).Label("workbench empty page").Children(func() {
+		ui.Icon(iconChat).Style(s.FontSize(26), s.TextColor(s.Palette.TextMuted))
+		ui.Text(i18n.T("No open pages", "没有打开的页面")).Style(s.FontSize(textSize(textInterface, 2)), s.FontWeight(600), s.TextColor(s.Palette.Text))
+		ui.Text(i18n.T("Start a new conversation, open a terminal, or jump anywhere with the command palette.", "开始一段新对话、打开终端，或使用命令面板快速跳转。")).
+			Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+		ui.Row().Style(s.Gap(8), s.Margin(4, 0, 0, 0), s.Align(s.Center)).Children(func() {
+			emptyIntentButton(true, iconPlus, i18n.T("New chat", "新建对话"), "⌘N", "empty new chat", func() {
+				a.newChat()
+				a.publishUI()
+			})
+			emptyIntentButton(false, jui.IconPrompt, i18n.T("Terminal", "打开终端"), "⌘T", "empty new terminal", func() {
+				a.newTerminalKey()
+				a.publishUI()
+			})
+			emptyIntentButton(false, jui.IconSearch, i18n.T("Commands", "命令面板"), "⌘⇧P", "empty command palette", func() {
+				a.openCommandPalette()
+			})
+			if archived > 0 {
+				emptyIntentButton(false, jui.IconArchive, i18n.Tf("Archive (%d)", "归档 (%d)", archived), "", "empty open archive", func() {
+					a.openArchive()
+				})
+			}
+		})
+		if len(a.closedWorkbenchTabs) > 0 {
+			reopen := ui.ButtonBase().Style(s.Padding(4, 10), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+				Label("reopen closed tab").Children(func() {
+				ui.Text(i18n.T("Reopen last closed tab (⌘⇧T)", "恢复最近关闭的标签页 (⌘⇧T)")).
+					Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(inkTertiaryColor(t)))
+			})
+			reopen.OnClick(a.reopenClosedWorkbenchTab)
+		}
 	})
+}
+
+func emptyIntentButton(primary bool, icon *ui.SVG, text, shortcut, label string, onClick func()) {
+	c := ui.Current()
+	t := c.Theme()
+	bg := jui.RaisedSurface(t)
+	fg := s.Palette.Text
+	hoverBg := s.Palette.SurfaceHover
+	if primary {
+		bg = s.Palette.Text
+		fg = s.Palette.Background
+		hoverBg = s.Palette.AccentHover
+	}
+	b := ui.ButtonBase().Style(
+		s.Height(30), s.Padding(0, 12), s.Radius(7), s.Gap(6), s.Align(s.Center),
+		s.Background(bg), s.Hover(s.Background(hoverBg)),
+		s.When(!primary, s.Of(s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))),
+	).Label(label)
+	b.Children(func() {
+		if icon != nil {
+			ui.Icon(icon).Style(s.FontSize(12), s.TextColor(fg), s.NoShrink(true))
+		}
+		ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
+		if shortcut != "" {
+			scColor := inkTertiaryColor(t)
+			if primary {
+				scColor = fg.Alpha(0.72)
+			}
+			ui.Text(shortcut).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(scColor), s.SingleLine(true))
+		}
+	})
+	b.OnClick(onClick)
 }
 
 func (a *App) workbenchRail(base *ui.Theme) {
@@ -1716,7 +1776,7 @@ func (a *App) workbenchGitPage() {
 							ui.Text(commit.Subject).Key("git header "+commit.Hash).Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.
 								Text), s.Width(s.Fill), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(commit.Subject)
 							ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-								copyHash := ui.ButtonBase().Label("copy commit hash").Tooltip("复制完整 Hash: " + commit.Hash).
+								copyHash := ui.ButtonBase().Label("copy commit hash").Tooltip("复制完整 Hash: "+commit.Hash).
 									Style(s.Padding(2, 5), s.Radius(4), s.Gap(4), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 								copyHash.Children(func() {
 									ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))

@@ -6,6 +6,8 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/i18n"
 )
 
 // Empty preferences follow the system independently of the other two fonts.
@@ -131,9 +133,9 @@ func (a *App) applyTerminalFontSizes() {
 
 func (a *App) settingsFonts() {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Label("font settings").Children(func() {
-		a.settingsFontRow(fontInterface, "Interface font", "interface font")
-		a.settingsFontRow(fontBody, "Body font", "body font")
-		a.settingsFontRow(fontTerminal, "Terminal font", "terminal font")
+		a.settingsFontRow(fontInterface, i18n.T("Interface font", "界面字体"), "interface font")
+		a.settingsFontRow(fontBody, i18n.T("Body font", "正文字体"), "body font")
+		a.settingsFontRow(fontTerminal, i18n.T("Terminal font", "终端字体"), "terminal font")
 	})
 }
 
@@ -145,6 +147,7 @@ func (a *App) settingsFontRow(target fontTarget, title, label string) {
 	}
 	family := sel(a, func() string { return a.fontFamily(target) })
 	resetDisabled := sel(a, func() bool { return *a.cfg.Fonts.value(target) == "" })
+	t := ui.Current().Theme()
 	// The row is named apart from the control: with the sample under the
 	// field the row is taller than the picker, so a lookup by the control's
 	// name must not land on the row's middle, which is the sample.
@@ -156,13 +159,12 @@ func (a *App) settingsFontRow(target fontTarget, title, label string) {
 			}
 			choiceSig := a.bindString(&choice)
 			cb := ui.Combobox(choiceSig, options).Label(label).Tooltip(title).
-				Style(style.FontSize(textSize(textInterface, 1)), style.TextColor(func() style.Color {
+				Style(style.FontSize(14), style.TextColor(func() style.Color {
 					if choiceSig.Get() == fontDefaultLabel {
-						return style.Palette.TextMuted
+						return settingsTextSecondary(t)
 					}
-					return style.Palette.Text
-				}), style.BorderWidth(0.5), style.Background(style.Palette.
-					Background), style.MinWidth(0), style.Grow(1), style.Height(30))
+					return settingsTextPrimary(t)
+				}), style.BorderWidth(0), style.Background(settingsSurface(t)), style.Radius(8), style.Padding(0, 12), style.MinWidth(0), style.Grow(1), style.Height(36))
 			cb.OnChange(func() {
 				chosen := choiceSig.Peek()
 				if chosen != fontDefaultLabel && resolvedFont(chosen, target) == "" {
@@ -175,36 +177,29 @@ func (a *App) settingsFontRow(target fontTarget, title, label string) {
 				}
 				choiceSig.Set(normalized)
 			})
-			reset := settingsIconButton(iconRefresh, "reset "+label, "Reset to system default", false, func() {
-				a.applySettingsFont(target, "")
+			settingsRevealActions(func() {
+				reset := settingsIconButton(iconRefresh, "reset "+label, "Reset to system default", false, func() {
+					a.applySettingsFont(target, "")
+				})
+				reset.Disabled(func() bool { return resetDisabled.Get() })
 			})
-			reset.Disabled(func() bool { return resetDisabled.Get() })
 		})
-		// Choosing a font by name asks people to imagine it. The sample
-		// shows the decision already made, in the font it applies to, in
-		// the design's quiet field in the control column.
 		category := textInterface
 		if target == fontBody {
 			category = textBody
 		} else if target == fontTerminal {
 			category = textTerminal
 		}
-		ui.Row().Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 10), style.Gap(8), style.Align(style.Center), style.Radius(6), style.Background(style.Palette.
-			Background), style.BorderWidth(0.5), style.BorderColor(style.Palette.
-			Border)).Children(func() {
-			ui.Text(fontSample(target)).Style(style.FontSize(textSize(category, 0)), style.Font(family), style.TextColor(style.Palette.
-				Text), style.SingleLine(true), style.MinWidth(0), style.Grow(1))
-			ui.Text("Preview").Style(style.FontSize(textSize(textInterface, -1)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-		})
+		ui.Text(fontSample(target)).Style(style.FontSize(textSize(category, 0)), style.Font(family), style.TextColor(settingsTextSecondary(t)), style.SingleLine(true), style.Padding(4, 0, 0, 0))
 	})
 }
 
 func fontSample(target fontTarget) string {
 	switch target {
 	case fontInterface:
-		return "Aa 0123 · Interface"
+		return i18n.T("Aa 0123 · Interface", "Aa 0123 · 界面")
 	case fontBody:
-		return "Body preview: let the conversation lead"
+		return i18n.T("Body preview: let the conversation lead", "正文预览：让聊天成为主角")
 	default:
 		return "$ hc server start · ok"
 	}

@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
 
@@ -112,19 +113,20 @@ func (a *App) settingsProjects() {
 		}
 	})
 	ui.DynamicOn(pageKey.Get, func(string) {
-		panel := ui.Column().Style(s.Width(s.Fill), s.Gap(20)).Label("projects page")
+		panel := ui.Column().Style(s.Width(s.Fill), s.Gap(24)).Label("projects page")
 		panel.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Textf("%d 个项目", len(a.projects)).
-					Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Text(i18n.Tf("%d projects", "%d 个项目", len(a.projects))).
+					Style(s.FontSize(14), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true)).
 					Label("project count")
 				ui.Spacer()
-				actionButton(actionNeutral, "新建项目", "new project", "新建项目",
+				btn := actionButton(actionPrimary, i18n.T("New project", "新建项目"), "new project", i18n.T("New project", "新建项目"),
 					a.projectSaving || a.projectCreating || a.projectPathEdit.open || a.projectPathEdit.renameOpen,
 					func() {
 						a.projectCreating = true
 						a.publishUI()
-					}).Style(s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+					})
+				btn.Style(s.Height(36), s.Padding(0, 12), s.Radius(8), s.Background(settingsAccent(t)))
 			})
 			switch {
 			case a.projectPathEdit.open:
@@ -139,12 +141,10 @@ func (a *App) settingsProjects() {
 	})
 }
 
-// projectEditorCard frames the one inline form the page shows, so the list
-// below keeps its place while a project is created or edited.
+// projectEditorCard frames the one inline form the page shows cleanly without
+// nested borders or card shadows.
 func (a *App) projectEditorCard(title string, body func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(12), s.Radius(8), s.Background(s.Palette.
-		Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-		Border)).
+	ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(16, 0)).
 		Label("project editor " + title).Children(func() {
 		settingsGroupHeading(title)
 		body()

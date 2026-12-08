@@ -184,7 +184,7 @@ final class TerminalSessionTests: XCTestCase {
         // Timeout -> transient .failed
         client.nextTerminalAttachError = .timeout
         let timedOut = await model.attachProjectTerminal(projectID: "p1", address: "t1", cols: 60, rows: 30) { _ in }
-        XCTAssertEqual(timedOut, .failed("请求超时"))
+        XCTAssertEqual(timedOut, .failed("Mac 响应超时"))
 
         // Explicit unsupported -> .unsupported
         client.nextTerminalAttachError = JijmClientError(code: "unsupported", message: "no vt")
@@ -322,7 +322,7 @@ final class TerminalSessionTests: XCTestCase {
         // Timeout -> transient .failed
         singleClient.nextTerminalAttachError = .timeout
         let transient = await singleModel.attachRunTerminal(runID: "run-1", hostID: nil, cols: 60, rows: 30) { _ in }
-        XCTAssertEqual(transient, .failed("请求超时"))
+        XCTAssertEqual(transient, .failed("Mac 响应超时"))
 
         // Explicit unsupported -> .unsupported
         singleClient.nextTerminalAttachError = JijmClientError(code: "unsupported", message: "no run vt")

@@ -90,7 +90,7 @@ struct PadRootView: View {
         }
         .task(id: model.notice) {
             guard let notice = model.notice else { return }
-            let seconds = min(12, 5 + Double(notice.count) / 12)
+            let seconds = model.noticeHasRetry ? 15 : min(12, 5 + Double(notice.count) / 12)
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
             model.dismissNotice()
@@ -198,7 +198,10 @@ struct PadRootView: View {
                 .id("\(selected.projectID)|\(selected.address)")
 
                 if let notice = model.notice {
-                    NoticeBar(text: notice) {
+                    NoticeBar(
+                        text: notice,
+                        onRetry: model.noticeHasRetry ? { await model.retryNotice() } : nil
+                    ) {
                         model.dismissNotice()
                     }
                     .padding(.horizontal, 16)
@@ -226,7 +229,10 @@ struct PadRootView: View {
                 )
 
                 if let notice = model.notice {
-                    NoticeBar(text: notice) {
+                    NoticeBar(
+                        text: notice,
+                        onRetry: model.noticeHasRetry ? { await model.retryNotice() } : nil
+                    ) {
                         model.dismissNotice()
                     }
                     .padding(.horizontal, 16)

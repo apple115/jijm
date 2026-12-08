@@ -189,6 +189,13 @@ struct GitDiffState: Equatable {
     var error: String?
 }
 
+/// One commit's patch, keyed by project and hash in `AppModel.gitCommits`.
+struct GitCommitState: Equatable {
+    var patch: GitCommitResultPayload?
+    var loading = false
+    var error: String?
+}
+
 // MARK: - Thread
 
 /// The phone's honest view of one message's progress. `pendingSync` exists

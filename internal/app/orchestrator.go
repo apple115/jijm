@@ -2373,8 +2373,10 @@ type settingsState struct {
 	// CLI's configured model.
 	Model string `json:"model,omitempty"`
 	// Theme is "light" or "dark"; empty follows the system.
-	Theme string          `json:"theme,omitempty"`
-	Fonts fontPreferences `json:"fonts,omitempty"`
+	Theme string `json:"theme,omitempty"`
+	// Language is "zh-CN" or "en"; empty follows the system.
+	Language string          `json:"language,omitempty"`
+	Fonts    fontPreferences `json:"fonts,omitempty"`
 	// Sizes are each text category's offset from its standard size. A
 	// missing or zero field is Standard.
 	Sizes textSizePreferences `json:"sizes,omitempty"`
@@ -2428,6 +2430,16 @@ func (s settingsState) themePreference() string {
 		return "system"
 	}
 	return s.Theme
+}
+
+// languagePreference is the settings modal's language choice, "system" when unset.
+func (s settingsState) languagePreference() string {
+	switch s.Language {
+	case "zh-CN", "en":
+		return s.Language
+	default:
+		return "system"
+	}
 }
 
 type settingsWindow struct {

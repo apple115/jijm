@@ -14,6 +14,7 @@ import (
 	"jijm/internal/claude"
 	githubpkg "jijm/internal/github"
 	"jijm/internal/hc"
+	"jijm/internal/i18n"
 )
 
 // findHCPath, findClaudePath and findGitHubPath are the autodetect probes
@@ -53,6 +54,7 @@ type settingsFormState struct {
 	// and the applied model is untouched while it shows.
 	modelErr       string
 	theme          string
+	language       string
 	notifications  bool
 	barkInput      string
 	barkErr        string
@@ -127,6 +129,7 @@ func (a *App) openSettings() {
 	f.modelFocused = false
 	f.modelErr = ""
 	f.theme = a.cfg.themePreference()
+	f.language = a.cfg.languagePreference()
 	f.notifications = a.cfg.notificationsEnabled()
 	f.barkInput = barkInputValue(a.cfg.Bark)
 	f.barkErr = ""
@@ -254,6 +257,20 @@ func (a *App) applySettingsTheme() {
 	}
 	a.cfg.Theme = theme
 	queueSettings(func(s *settingsState) { s.Theme = theme })
+}
+
+// applySettingsLanguage saves the language choice and updates the active locale.
+func (a *App) applySettingsLanguage() {
+	lang := a.settingsForm.language
+	if lang == "system" {
+		lang = ""
+	}
+	if lang == a.cfg.Language {
+		return
+	}
+	a.cfg.Language = lang
+	i18n.Set(i18n.Resolve(lang))
+	queueSettings(func(s *settingsState) { s.Language = lang })
 }
 
 // applySettingsNotifications saves the switch. The value is a pointer so
