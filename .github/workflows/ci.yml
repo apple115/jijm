@@ -14,12 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: Go checks
-    # jijm is a macOS native MyGo app. A macOS runner can compile and test
-    # every package, including the darwin-only UI paths.
-    runs-on: macos-latest
-    timeout-minutes: 30
+  lint:
+    name: Lint & format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Check out
@@ -63,6 +61,26 @@ jobs:
             echo "No usable base commit; checking the whole tree."
             git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD
           fi
+
+      - name: Test archcheck
+        run: cd tools/archcheck && go test ./...
+
+  checks:
+    name: Go checks
+    # jijm is a macOS native MyGo app. A macOS runner can compile and test
+    # every package, including the darwin-only UI paths.
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
 
       - name: Go vet & Clean Architecture checks
         run: |

@@ -29,20 +29,6 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          # The preview number is the commit count, so the whole history must
-          # be present; it stays unique per build and outlives workflow run
-          # numbers, which may restart lower than an already installed app.
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-
       - name: Check release configuration
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
@@ -75,6 +61,20 @@ jobs:
             echo "::error::$PREVIEW_REPO must be public; preview assets are downloaded without the private source repository's credentials"
             exit 1
           fi
+
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          # The preview number is the commit count, so the whole history must
+          # be present; it stays unique per build and outlives workflow run
+          # numbers, which may restart lower than an already installed app.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
 
       - name: Resolve version
         id: version
