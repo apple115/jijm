@@ -714,14 +714,25 @@ func (a *App) gitChangeRow(e model.Entry) {
 		ui.Text(gitEntryMark(e)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
 			TextMuted), s.Width(16), s.NoShrink(true))
 		spans := make([]ui.Span, 0, 2)
-		if dir != "" {
+		if a.git.split {
 			spans = append(spans, ui.Span{
-				Text: dir, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted)),
+				Text: name, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.Text)),
+			})
+			if dir != "" {
+				spans = append(spans, ui.Span{
+					Text: "  " + strings.TrimSuffix(dir, "/"), Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(s.Palette.TextMuted)),
+				})
+			}
+		} else {
+			if dir != "" {
+				spans = append(spans, ui.Span{
+					Text: dir, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted)),
+				})
+			}
+			spans = append(spans, ui.Span{
+				Text: name, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.Text)),
 			})
 		}
-		spans = append(spans, ui.Span{
-			Text: name, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.Text)),
-		})
 		ui.Spans(spans).Style(s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(tip)
 		ui.Show(viewed, func() {
 			ui.Icon(jui.IconCheck).Style(s.FontSize(11), s.TextColor(s.Palette.Success), s.NoShrink(true)).

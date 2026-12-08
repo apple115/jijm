@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1591,9 +1592,17 @@ func (a *App) workbenchGitHistory() {
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Text(commit.Subject).Key("git commit subject "+commit.Hash).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.
 								Text), s.SingleLine(true), s.MinWidth(0), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(commit.Subject)
-							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-								ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
-								ui.Text(relativeTime(commit.Time, now)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+								ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+								if author := strings.TrimSpace(gitAuthor(commit)); author != "" {
+									ui.Text(author).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
+								}
+								ui.Text(relativeTime(commit.Time, now)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+								if refs := strings.TrimSpace(commit.Refs); refs != "" {
+									ui.Box().Style(s.Padding(1, 5), s.Radius(4), s.Background(s.Palette.SurfaceHover), s.MaxWidth(110), s.MinWidth(0)).Tooltip(refs).Children(func() {
+										ui.Text(refs).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.MinWidth(0))
+									})
+								}
 							})
 						})
 					})
@@ -1724,6 +1733,45 @@ func (a *App) workbenchGitPage() {
 									ui.Text(commit.Refs).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 										TextMuted), s.SingleLine(true))
 								}
+							})
+							commitSummary := selFunc(a, func() []string {
+								paths := make([]string, 0, len(a.git.sections))
+								for _, sec := range a.git.sections {
+									name := strings.TrimSpace(sec.path)
+									if name == "" {
+										name = strings.TrimSpace(sec.label)
+									}
+									if name != "" {
+										paths = append(paths, name)
+									}
+								}
+								return paths
+							}, slices.Equal)
+							diffCounts := sel(a, func() [2]int {
+								added, deleted := chatDiffTextCounts(a.git.commitDiff.Text)
+								return [2]int{added, deleted}
+							})
+							ui.Dynamic(func() {
+								files := commitSummary.Get()
+								counts := diffCounts.Get()
+								if len(files) == 0 {
+									return
+								}
+								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center), s.Padding(6, 10), s.Radius(6), s.Background(jui.InspectorSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Children(func() {
+									ui.Text(fmt.Sprintf("%d 个文件", len(files))).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoShrink(true))
+									if counts[0] > 0 {
+										ui.Text(fmt.Sprintf("+%d", counts[0])).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.Success), s.NoShrink(true))
+									}
+									if counts[1] > 0 {
+										ui.Text(fmt.Sprintf("-%d", counts[1])).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+									}
+									for _, p := range files {
+										base := filepath.Base(p)
+										ui.Box().Style(s.Padding(1, 6), s.Radius(4), s.Background(s.Palette.SurfaceHover)).Tooltip(p).Children(func() {
+											ui.Text(base).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+										})
+									}
+								})
 							})
 							a.gitPatchSections("")
 							if !a.git.diffLoading && a.git.diffErr == "" && len(a.git.sections) == 0 && a.git.selectedCommit.Hash != "" {
