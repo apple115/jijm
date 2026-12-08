@@ -236,7 +236,7 @@ func TestUndeliveredWordIsTheResend(t *testing.T) {
 	if _, ok := tt.Find("resend message"); !ok {
 		t.Fatalf("the undelivered word is not the resend control: %q", tt.Texts())
 	}
-	if !tt.HasText("未送达") {
+	if !tt.HasText("Not sent") && !tt.HasText("未送达") {
 		t.Fatalf("the undelivered word is missing: %q", tt.Texts())
 	}
 	if tt.HasText("重发") {

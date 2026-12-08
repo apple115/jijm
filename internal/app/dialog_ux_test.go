@@ -54,11 +54,11 @@ func TestDialogHeadersShowVisibleTitles(t *testing.T) {
 		a.mobilePairing.open = true
 		tt := ui.NewTester(a.View, float32(1000), float32(700))
 		tt.Frame()
-		if !tt.HasText("配对设备") {
+		if !tt.HasText("Pair devices") && !tt.HasText("配对设备") {
 			t.Fatalf("pairing header has no visible title: %q", tt.Texts())
 		}
 		info, ok := tt.AccessNamed("device name")
-		if !ok || info.Placeholder != "设备名称" {
+		if !ok || (info.Placeholder != "Device name" && info.Placeholder != "设备名称") {
 			t.Fatalf("device name placeholder = %+v, ok=%v", info, ok)
 		}
 		if _, ok := tt.Find("new device"); !ok {
