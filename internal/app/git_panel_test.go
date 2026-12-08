@@ -979,6 +979,67 @@ func TestGitBranchHeaderAndCheckmarkStayConsistent(t *testing.T) {
 	}
 }
 
+func TestWorkbenchHistoryTabLoadsFirstCommitDiffAndKeepsSelection(t *testing.T) {
+	a := gitWideFixture()
+	a.workbenchPage = pageGit
+	base, _ := a.gitBaseTarget()
+	a.git.req = gitRequest{seq: 1, runID: base.runID, on: base.on, cwd: base.cwd}
+	a.git.data.Status.Entries = []git.Entry{{Path: "main.go", X: " ", Y: "M"}}
+	a.git.data.Log.Commits = []git.Commit{
+		{Hash: "1111111111111111111111111111111111111111", Short: "1111111", Subject: "first commit"},
+		{Hash: "2222222222222222222222222222222222222222", Short: "2222222", Subject: "second commit"},
+	}
+	tt := ui.NewTester(a.View, float32(1600), float32(900))
+	tt.Frame()
+
+	if err := tt.Click("git tab history"); err != nil {
+		t.Fatalf("click history tab: %v", err)
+	}
+	tt.Frame()
+	if a.git.selectedCommit.Hash != "1111111111111111111111111111111111111111" {
+		t.Fatalf("selectedCommit = %q, want first commit", a.git.selectedCommit.Hash)
+	}
+	if a.git.diffReq.commit != "1111111111111111111111111111111111111111" {
+		t.Fatalf("diffReq.commit = %q, want first commit", a.git.diffReq.commit)
+	}
+
+	// Clicking the already selected commit in split view must not clear it.
+	if err := tt.Click("commit 1111111111111111111111111111111111111111"); err != nil {
+		t.Fatalf("click selected commit: %v", err)
+	}
+	if a.git.selectedCommit.Hash != "1111111111111111111111111111111111111111" {
+		t.Fatalf("clicking selected commit in split mode cleared selection: %+v", a.git.selectedCommit)
+	}
+
+	// Switching back to Changes reloads the active file diff instead of keeping commit diff.
+	if err := tt.Click("git tab changes"); err != nil {
+		t.Fatalf("click changes tab: %v", err)
+	}
+	if a.git.diffReq.entry.Path != "main.go" || a.git.diffReq.commit != "" {
+		t.Fatalf("switching back to changes did not reload file diff: %+v", a.git.diffReq)
+	}
+}
+
+func TestWorkbenchHistoryLoadMoreButton(t *testing.T) {
+	a := gitWideFixture()
+	a.workbenchPage = pageGit
+	a.git.historyTab = true
+	base, _ := a.gitBaseTarget()
+	a.git.req = gitRequest{seq: 1, runID: base.runID, on: base.on, cwd: base.cwd}
+	a.git.data.Log = git.Log{
+		Commits:   []git.Commit{{Hash: "1111111", Short: "1111111", Subject: "first"}},
+		Truncated: true,
+	}
+	tt := ui.NewTester(a.View, float32(1600), float32(900))
+	tt.Frame()
+	if err := tt.Click("load more git log"); err != nil {
+		t.Fatalf("click load more git log: %v", err)
+	}
+	if a.git.logLimit != gitLogLimit*2 {
+		t.Fatalf("logLimit = %d, want %d", a.git.logLimit, gitLogLimit*2)
+	}
+}
+
 // makeCommits builds n distinct commits, newest first.
 
 // makeCommits builds n distinct commits, newest first.

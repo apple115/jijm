@@ -547,6 +547,9 @@ func (a *App) applyGitResult(seq int, data gitData) {
 		return
 	}
 	if a.git.selectedPath == "" {
+		if a.git.split || a.workbenchPage == pageGit {
+			a.ensureWorkbenchGitDefaultDiff()
+		}
 		return
 	}
 	if _, ok := a.selectedGitEntry(); ok {
@@ -617,6 +620,12 @@ func (a *App) selectGitCommit(commit git.Commit) {
 		return
 	}
 	if commit.Hash == a.git.selectedCommit.Hash {
+		if a.git.split || a.workbenchPage == pageGit {
+			if !a.git.diffLoading && a.git.commitDiff.Text == "" && a.git.diffErr == "" && len(a.git.sections) == 0 {
+				a.loadGitCommitDiff()
+			}
+			return
+		}
 		a.git.selectedCommit = git.Commit{}
 		a.git.selectedCommitRow = -1
 		a.clearGitDiff()
@@ -628,6 +637,63 @@ func (a *App) selectGitCommit(commit git.Commit) {
 	a.git.selectedCommit = commit
 	a.git.commitNote = ""
 	a.loadGitCommitDiff()
+}
+
+func (a *App) ensureWorkbenchGitDefaultDiff() {
+	if !a.git.open {
+		return
+	}
+	if a.git.historyTab {
+		if a.git.selectedCommit.Hash == "" && len(a.git.data.Log.Commits) > 0 {
+			a.git.selectedCommit = a.git.data.Log.Commits[0]
+		}
+		if a.git.selectedCommit.Hash != "" {
+			a.loadGitCommitDiff()
+		}
+		return
+	}
+	a.git.selectedCommit = git.Commit{}
+	if a.git.allChanges {
+		a.loadGitWorktreeDiff()
+		return
+	}
+	if a.git.selectedPath != "" {
+		a.loadGitDiff()
+		return
+	}
+	if len(a.git.data.Status.Entries) > 0 {
+		a.git.selectedPath = a.git.data.Status.Entries[0].Path
+		a.loadGitDiff()
+	}
+}
+
+func (a *App) switchGitHistoryTab(history bool) {
+	a.closeGitReview()
+	a.git.historyTab = history
+	a.ensureWorkbenchGitDefaultDiff()
+}
+
+func (a *App) loadMoreGitLog() {
+	if !a.git.open || a.git.logLoading || !a.git.data.Log.Truncated {
+		return
+	}
+	a.git.logLimit = a.currentLogLimit() + gitLogLimit
+	a.git.logSeq++
+	a.git.logLoading = true
+	a.git.logErr = ""
+	a.git.logReq = gitLogRequest{
+		seq:   a.git.logSeq,
+		runID: a.git.req.runID,
+		on:    a.git.req.on,
+		cwd:   a.git.req.cwd,
+		repo:  a.git.req.repo,
+		limit: a.git.logLimit,
+	}
+	if a.git.busy {
+		a.git.logPending = true
+		return
+	}
+	a.startGitLogLoad()
 }
 
 // openGitFileInFiles opens one change's absolute path in the Files panel on
@@ -683,6 +749,7 @@ func (a *App) loadGitDiff() {
 		a.loadGitCommitDiff()
 		return
 	}
+	a.git.selectedCommit = git.Commit{}
 	if a.git.allChanges {
 		a.loadGitWorktreeDiff()
 		return

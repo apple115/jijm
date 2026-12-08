@@ -1602,6 +1602,26 @@ func (a *App) workbenchGitHistory() {
 						a.publishUI()
 					})
 				}
+				if a.git.logErr != "" {
+					ui.Text(a.git.logErr).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
+				}
+				if a.git.data.Log.Truncated {
+					more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+						s.When(!a.git.logLoading, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+						Disabled(a.git.logLoading)
+					more.Children(func() {
+						if a.git.logLoading {
+							a.spinner("git-log-more", s.Palette.TextMuted)
+							ui.Text("正在加载更多…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+						} else {
+							ui.Text("加载更多历史").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+						}
+					})
+					more.OnClick(func() {
+						a.loadMoreGitLog()
+						a.publishUI()
+					})
+				}
 			})
 		})
 	})
@@ -1684,7 +1704,16 @@ func (a *App) workbenchGitPage() {
 							ui.Text(commit.Subject).Key("git header "+commit.Hash).Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.
 								Text), s.Width(s.Fill), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(commit.Subject)
 							ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-								ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+								copyHash := ui.ButtonBase().Label("copy commit hash").Tooltip("复制完整 Hash: " + commit.Hash).
+									Style(s.Padding(2, 5), s.Radius(4), s.Gap(4), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+								copyHash.Children(func() {
+									ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+									ui.Icon(iconClipboard).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+								})
+								copyHash.OnClick(func() {
+									c.WriteClipboard(commit.Hash)
+									a.notify("已复制 "+commit.Short, false)
+								})
 								ui.Text(gitAuthor(commit)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 									TextMuted), s.SingleLine(true))
 								if commit.Time > 0 {
@@ -1697,6 +1726,9 @@ func (a *App) workbenchGitPage() {
 								}
 							})
 							a.gitPatchSections("")
+							if !a.git.diffLoading && a.git.diffErr == "" && len(a.git.sections) == 0 && a.git.selectedCommit.Hash != "" {
+								ui.Text("该提交没有文件变更").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.Padding(8, 0))
+							}
 						})
 						return
 					}
@@ -1745,12 +1777,10 @@ func (a *App) workbenchGitTabs() {
 				ui.DynamicOn(historyTab.Get, func(history bool) {
 					entries := len(a.git.data.Status.Entries)
 					tab("git tab changes", "Changes", entries, !history, func() {
-						a.closeGitReview()
-						a.git.historyTab = false
+						a.switchGitHistoryTab(false)
 					})
 					tab("git tab history", "History", 0, history, func() {
-						a.closeGitReview()
-						a.git.historyTab = true
+						a.switchGitHistoryTab(true)
 					})
 				})
 			})
