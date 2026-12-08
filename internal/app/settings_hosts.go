@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 	settingspage "jijm/internal/ui/pages/settings"
 )
@@ -202,7 +203,7 @@ func (a *App) settingsRemoteHosts() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Label("remote hosts settings").Children(func() {
 			if len(states) == 0 {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-					ui.Text("No remote hosts yet").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+					ui.Text(i18n.T("No remote hosts yet", "还没有添加远端 host")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(ui.Current().Theme())), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 					a.addRemoteHostButton()
 				})
 				return
@@ -223,8 +224,8 @@ func (a *App) settingsRemoteHosts() {
 }
 
 func (a *App) addRemoteHostButton() {
-	actionButton(actionNeutral, "Add host…", "add remote host",
-		"Paste the pairing link from the host", false, a.openAddRemoteHost)
+	actionButton(actionNeutral, i18n.T("Add host…", "添加 host…"), "add remote host",
+		i18n.T("Paste the pairing link from the host", "粘贴 host 生成的配对链接"), false, a.openAddRemoteHost)
 }
 
 // settingsRemoteHostRow is one host: status, name, kind and the two
@@ -244,48 +245,46 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 		glyph, color, statusTip = iconAlert, s.Palette.Danger, "连接出错"
 	}
 	row := ui.Column().Key("remote host "+state.HostID).Style(tr).
-		Style(s.Width(s.Fill), s.Gap(3), s.Padding(0, 0, 2, 0))
+		Style(s.Width(s.Fill), s.Gap(4), s.Padding(8, 0))
 	if f.hosts.revealHostID == state.HostID {
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		f.hosts.revealHostID = ""
 	}
+	t := ui.Current().Theme()
 	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Group().Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Group().Children(func() {
 			ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color), s.NoShrink(true)).Tooltip(statusTip)
-			ui.Text(name).Style(s.FontSize(textSize(textInterface, 1)), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(state.HostID)
-			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
-				TextMuted), s.SingleLine(true), s.NoShrink(true))
-			actions := ui.Row().Style(s.Gap(1), s.NoShrink(true),
+			ui.Text(name).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(settingsTextPrimary(t)), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(state.HostID)
+			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true))
+			actions := ui.Row().Style(s.Gap(4), s.NoShrink(true),
 				s.Opacity(0),
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
 			actions.Children(func() {
-				iconButton(iconRefresh, "sync remote host "+state.HostID, "立即同步", false,
+				settingsIconButton(iconRefresh, "sync remote host "+state.HostID, "立即同步", false,
 					func() { a.syncRemoteHostNow(state.HostID) })
 				if !state.Local {
-					iconButton(iconTrash, "remove remote host "+state.HostID, "移除配对", false,
+					settingsIconButton(iconTrash, "remove remote host "+state.HostID, "移除配对", false,
 						func() { a.requestRemoveRemoteHost(state.HostID) })
 				}
 			})
 		})
-		line, lineColor, tip := remoteHostSyncLine(state.LastSync, now), s.Palette.TextMuted, ""
+		line, lineColor, tip := remoteHostSyncLine(state.LastSync, now), settingsTextSecondary(t), ""
 		if state.LastError != "" {
 			line, lineColor, tip = remoteHostErrorLine(state.LastError), s.Palette.Danger, state.LastError
 		}
-		second := ui.Text(line).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(lineColor), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.Padding(20, 0, 0, 0))
+		second := ui.Text(line).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(lineColor), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.Padding(24, 0, 0, 0))
 		if tip != "" {
 			second.Tooltip(tip)
 		}
 		if f.hosts.removeHostID != state.HostID {
 			return
 		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(10), s.Radius(8), s.Background(s.Palette.
-			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-			Border)).Children(func() {
-			ui.Text("移除这台 host？").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(s.Bold), s.Width(s.Fill))
+		ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(16, 0, 8, 0)).Children(func() {
+			ui.Text("移除这台 host？").Style(s.FontSize(textSize(textInterface, 0.5)), s.FontWeight(600), s.TextColor(settingsTextPrimary(t)), s.Width(s.Fill))
 			ui.Text("只删除本机的配对记录，host 上的文档和会话不受影响。").
-				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+				Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.Width(s.Fill))
 			destructiveFooter("cancel remove remote host", "移除", "confirm remove remote host",
 				"从本机移除配对记录", "", false,
 				a.cancelRemoveRemoteHost, a.confirmRemoveRemoteHost)

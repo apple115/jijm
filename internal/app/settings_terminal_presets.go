@@ -7,6 +7,8 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/i18n"
 )
 
 type terminalPresetEditorState struct {
@@ -152,29 +154,27 @@ func (a *App) settingsTerminalPresetsSection() {
 	errShown := sel(a, func() bool { return ed.errText != "" })
 	errText := sel(a, func() string { return ed.errText })
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Label("terminal presets section").Children(func() {
-		hairline(s.Palette.Border, false).Style(s.Margin(4, 0, 4, 0))
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Icon(iconTerminal).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-			ui.Text("Launch presets").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Grow(1))
-			addBtn := ui.ButtonBase().Style(s.Height(26), s.Padding(0, 10), s.Radius(6), s.Gap(4), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-				Border), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("add terminal preset").
+	t := ui.Current().Theme()
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16), s.Padding(16, 0, 0, 0)).Label("terminal presets section").Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+			settingsIconBox(iconTerminal, settingsTextSecondary(t))
+			ui.Text(i18n.T("Launch presets", "终端快捷启动")).Style(s.FontSize(textSize(textInterface, 0.5)), s.FontWeight(600), s.TextColor(settingsTextPrimary(t)), s.Grow(1))
+			addBtn := ui.ButtonBase().Style(s.Height(26), s.Padding(0, 12), s.Radius(6), s.Gap(4), s.Align(s.Center), s.Background(settingsSurface(t)), s.Hover(s.Background(settingsSurfaceHover(t)))).Label("add terminal preset").
 				Children(func() {
-					ui.Icon(iconPlus).Style(s.FontSize(11), s.TextColor(s.Palette.Text))
-					ui.Text("Add preset").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Text))
+					ui.Icon(iconPlus).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextPrimary(t)))
+					ui.Text(i18n.T("Add preset", "添加预设")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextPrimary(t)))
 				})
 			addBtn.OnClick(func() {
 				a.openNewTerminalPresetEditor()
 			})
 		})
-		settingsFormHelp("A new project terminal opens a plain shell; add CLI tools such as agy here to launch them from local and remote projects and iOS.")
 
 		presets := selFunc(a, func() []TerminalPreset { return a.terminalPresets() }, func(x, y []TerminalPreset) bool {
 			return terminalPresetsSignature(x) == terminalPresetsSignature(y)
 		})
 		_ = signature
 		ui.Show(sel(a, func() bool { return len(presets.Get()) == 0 && !ed.open }), func() {
-			ui.Text("No launch presets yet.").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+			ui.Text(i18n.T("No launch presets yet.", "还没有配置快捷启动预设。")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)))
 		})
 		ui.For(presets, func(pr TerminalPreset) string { return pr.ID }, func(pr TerminalPreset) {
 			a.terminalPresetRow(pr, listRowExitTransition)
@@ -186,31 +186,31 @@ func (a *App) settingsTerminalPresetsSection() {
 }
 
 func (a *App) terminalPresetRow(pr TerminalPreset, tr s.Attr) {
+	t := ui.Current().Theme()
 	ui.Row().Key("terminal-preset:"+pr.ID).Style(tr).
-		Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-			Border)).Group().Label("terminal preset row " + pr.Name).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Text(pr.Name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
+		Style(s.Width(s.Fill), s.Padding(12, 0), s.Gap(12), s.Align(s.Center)).Group().Label("terminal preset row " + pr.Name).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Text(pr.Name).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(600), s.TextColor(settingsTextPrimary(t)), s.SingleLine(true))
 			sub := pr.Command
 			if len(pr.HostCommands) > 0 {
 				sub += fmt.Sprintf("  ·  %d 台主机覆盖", len(pr.HostCommands))
 			}
-			ui.Text(sub).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Text(sub).Style(s.Font("monospace"), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true))
 		})
-		actions := ui.Row().Style(s.Gap(2), s.NoShrink(true),
+		actions := ui.Row().Style(s.Gap(4), s.NoShrink(true),
 			s.Opacity(0),
 			s.GroupHover(s.Opacity(1)),
 			s.GroupFocusWithin(s.Opacity(1)),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
 		actions.Children(func() {
-			editBtn := ui.ButtonBase().Style(s.Height(24), s.Padding(0, 8), s.Radius(5), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+			editBtn := ui.ButtonBase().Style(s.Height(26), s.Padding(0, 12), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(settingsSurfaceHover(t)))).
 				Label("edit terminal preset " + pr.ID).Children(func() {
-				ui.Text("编辑").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("Edit", "编辑")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)))
 			})
 			editBtn.OnClick(func() {
 				a.openEditTerminalPresetEditor(pr)
 			})
-			settingsIconButton(iconTrash, "delete terminal preset "+pr.ID, "删除此预设", false, func() {
+			settingsIconButton(iconTrash, "delete terminal preset "+pr.ID, i18n.T("Delete preset", "删除此预设"), false, func() {
 				_ = a.deleteTerminalPreset(pr.ID)
 				a.publishUI()
 			})
@@ -219,29 +219,26 @@ func (a *App) terminalPresetRow(pr TerminalPreset, tr s.Attr) {
 }
 
 func (a *App) terminalPresetEditorView(ed *terminalPresetEditorState, nameSig, commandSig *ui.Signal[string], errShown *ui.Memo[bool], errText *ui.Memo[string]) {
-	title := "新建终端预设"
+	t := ui.Current().Theme()
+	title := i18n.T("New launch preset", "新建终端预设")
 	if ed.editingID != "" {
-		title = "编辑终端预设"
+		title = i18n.T("Edit launch preset", "编辑终端预设")
 	}
-	ui.Column().Style(s.Width(s.Fill), s.Padding(10), s.Radius(8), s.Gap(8), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-		Border), s.Background(s.Palette.
-		Surface)).
+	ui.Column().Style(s.Width(s.Fill), s.Padding(16, 0), s.Gap(12)).
 		Label("terminal preset editor").Children(func() {
-		ui.Text(title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text))
+		ui.Text(title).Style(s.FontSize(textSize(textInterface, 0.5)), s.FontWeight(600), s.TextColor(settingsTextPrimary(t)))
 
 		nameIn := ui.TextInputBase(nameSig).
-			Placeholder("名称（例如 agy）").Label("terminal preset name").
-			Style(s.FontSize(textSize(textInterface, 0)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-				Border), s.Radius(6), s.Padding(0, 8), s.Width(s.Fill), s.Height(30))
+			Placeholder(i18n.T("Name (e.g. agy)", "名称（例如 agy）")).Label("terminal preset name").
+			Style(s.FontSize(textSize(textInterface, -0.5)), s.BorderWidth(0), s.Background(settingsSurface(t)), s.Radius(6), s.Padding(0, 12), s.Width(s.Fill), s.Height(28))
 		nameIn.OnChange(func() {
 			ed.name = nameSig.Peek()
 			a.publishUI()
 		})
 
 		commandIn := ui.TextInputBase(commandSig).
-			Placeholder("默认命令（例如 agy）").Label("terminal preset command").
-			Style(s.Font("monospace"), s.FontSize(textSize(textInterface, 0)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-				Border), s.Radius(6), s.Padding(0, 8), s.Width(s.Fill), s.Height(30))
+			Placeholder(i18n.T("Default command (e.g. agy)", "默认命令（例如 agy）")).Label("terminal preset command").
+			Style(s.Font("monospace"), s.FontSize(textSize(textInterface, -0.5)), s.BorderWidth(0), s.Background(settingsSurface(t)), s.Radius(6), s.Padding(0, 12), s.Width(s.Fill), s.Height(28))
 		commandIn.OnChange(func() {
 			ed.command = commandSig.Peek()
 			a.publishUI()
@@ -259,12 +256,11 @@ func (a *App) terminalPresetEditorView(ed *terminalPresetEditorState, nameSig, c
 			}
 			hostValue := ed.hostValue(hostID)
 			hostSig := a.bindString(hostValue)
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(hostName).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.Width(96), s.SingleLine(true))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+				ui.Text(hostName).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.Width(96), s.SingleLine(true))
 				in := ui.TextInputBase(hostSig).
 					Placeholder("留空使用默认命令").Label("terminal preset host override "+hostID).
-					Style(s.Font("monospace"), s.FontSize(textSize(textInterface, -1)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-						Border), s.Radius(6), s.Padding(0, 8), s.MinWidth(0), s.Grow(1), s.Height(28))
+					Style(s.Font("monospace"), s.FontSize(textSize(textInterface, -0.5)), s.BorderWidth(0), s.Background(settingsSurface(t)), s.Radius(6), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(28))
 				in.OnChange(func() {
 					ed.hostCommands[hostID] = hostSig.Peek()
 					a.publishUI()
@@ -273,23 +269,22 @@ func (a *App) terminalPresetEditorView(ed *terminalPresetEditorState, nameSig, c
 		}
 
 		ui.Show(errShown, func() {
-			ui.Text(errText).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Danger))
+			ui.Text(errText).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Danger))
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Spacer()
-			cancelBtn := ui.ButtonBase().Style(s.Height(28), s.Padding(0, 12), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+			cancelBtn := ui.ButtonBase().Style(s.Height(28), s.Padding(0, 16), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(settingsSurfaceHover(t)))).
 				Label("cancel terminal preset").Children(func() {
-				ui.Text("取消").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("Cancel", "取消")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)))
 			})
 			cancelBtn.OnClick(func() {
 				ed.open = false
 				ed.errText = ""
 				a.publishUI()
 			})
-			saveBtn := ui.ButtonBase().Style(s.Height(28), s.Padding(0, 12), s.Radius(6), s.Align(s.Center), s.Background(s.Palette.
-				Accent)).Label("save terminal preset").Children(func() {
-				ui.Text("保存").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.AccentText))
+			saveBtn := ui.ButtonBase().Style(s.Height(28), s.Padding(0, 16), s.Radius(6), s.Align(s.Center), s.Background(settingsAccent(t))).Label("save terminal preset").Children(func() {
+				ui.Text(i18n.T("Save", "保存")).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(s.Hex("#FFFFFF")))
 			})
 			saveBtn.OnClick(func() {
 				a.saveTerminalPresetEditor()
