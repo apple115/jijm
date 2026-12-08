@@ -657,6 +657,31 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 	_ = s.cmd.Wait()
 }
 
+var unsupportedStreamSlashCommands = map[string]bool{
+	"agents":         true,
+	"clear":          true,
+	"doctor":         true,
+	"exit":           true,
+	"fast":           true,
+	"focus":          true,
+	"insights":       true,
+	"login":          true,
+	"logout":         true,
+	"quit":           true,
+	"resume":         true,
+	"statusline":     true,
+	"terminal-setup": true,
+	"theme":          true,
+	"vim":            true,
+}
+
+// IsUnsupportedStreamSlashCommand reports whether a built-in Claude CLI slash
+// command has no output or is terminal-TUI-only in stream-json mode.
+func IsUnsupportedStreamSlashCommand(name string) bool {
+	key := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(name), "/"))
+	return unsupportedStreamSlashCommands[key]
+}
+
 func parseInitSlashCommands(raw json.RawMessage) []SlashCommand {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
@@ -667,7 +692,7 @@ func parseInitSlashCommands(raw json.RawMessage) []SlashCommand {
 		out := make([]SlashCommand, 0, len(names))
 		for _, name := range names {
 			name = strings.TrimSpace(name)
-			if name == "" {
+			if name == "" || IsUnsupportedStreamSlashCommand(name) {
 				continue
 			}
 			out = append(out, SlashCommand{Name: name})
@@ -676,7 +701,14 @@ func parseInitSlashCommands(raw json.RawMessage) []SlashCommand {
 	}
 	var objs []SlashCommand
 	if err := json.Unmarshal(trimmed, &objs); err == nil {
-		return objs
+		out := make([]SlashCommand, 0, len(objs))
+		for _, cmd := range objs {
+			if strings.TrimSpace(cmd.Name) == "" || IsUnsupportedStreamSlashCommand(cmd.Name) {
+				continue
+			}
+			out = append(out, cmd)
+		}
+		return out
 	}
 	return nil
 }

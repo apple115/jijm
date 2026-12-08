@@ -11,8 +11,18 @@ import (
 
 // chatState is one chat's runtime. All fields are plain data owned by the
 // UI thread; only orch is a live sidecar handle.
+type chatUsageSummary struct {
+	Turns               int
+	InputTokens         int
+	OutputTokens        int
+	CacheReadTokens     int
+	CacheCreationTokens int
+	TotalCostUSD        float64
+}
+
 type chatState struct {
 	contextUsage   chatContextState
+	usageSummary   chatUsageSummary
 	orchSSHLogs    bool
 	meta           Chat
 	layerFSCwd     string

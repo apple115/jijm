@@ -138,7 +138,7 @@ func (a *App) composerSlashView(chat *chatState, in *ui.TextAreaElement, box ui.
 		s := &chat.composer
 		cmds := a.composerCommands(chat)
 		if ChatRoleOf(chat.meta) != ChatRoleBot && strings.TrimSpace(s.slashQuery) != "" {
-			cmds = withBuiltinBtwCommand(cmds)
+			cmds = withBuiltinSlashCommands(cmds)
 		}
 		return slashMatches(cmds, s.slashQuery)
 	}, func(x, y []claude.SlashCommand) bool { return reflect.DeepEqual(x, y) })

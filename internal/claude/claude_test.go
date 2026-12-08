@@ -772,3 +772,21 @@ printf '%s\n' '{"is_error":false,"result":"修复中文标题截断"}'
 		t.Fatalf("expected --effort low in args, got:\n%s", string(argsRaw))
 	}
 }
+
+func TestParseInitSlashCommandsFiltersUnsupported(t *testing.T) {
+	cmds := parseInitSlashCommands(json.RawMessage(`["compact","context","usage","resume","clear","doctor","insights","review"]`))
+	want := []string{"compact", "context", "usage", "review"}
+	if len(cmds) != len(want) {
+		t.Fatalf("len(cmds) = %d, want %d (%+v)", len(cmds), len(want), cmds)
+	}
+	for i, w := range want {
+		if cmds[i].Name != w {
+			t.Fatalf("cmds[%d].Name = %q, want %q", i, cmds[i].Name, w)
+		}
+	}
+
+	objs := parseInitSlashCommands(json.RawMessage(`[{"name":"context"},{"name":"resume"},{"name":"skill:review"}]`))
+	if len(objs) != 2 || objs[0].Name != "context" || objs[1].Name != "skill:review" {
+		t.Fatalf("objs = %+v", objs)
+	}
+}

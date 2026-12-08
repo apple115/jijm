@@ -1993,10 +1993,19 @@ func (a *App) appendNoticeFor(c *chatState, text string, isErr bool) {
 // It is pure observation: a missing usage block or an unwritable log never
 // affects the turn.
 func (a *App) logTurnUsage(c *chatState, msg sdkMessage) {
-	if c == nil || msg.Usage == nil || a.orchLog == nil {
+	if c == nil || msg.Usage == nil {
 		return
 	}
 	u := msg.Usage
+	c.usageSummary.Turns++
+	c.usageSummary.InputTokens += u.InputTokens
+	c.usageSummary.OutputTokens += u.OutputTokens
+	c.usageSummary.CacheReadTokens += u.CacheReadTokens
+	c.usageSummary.CacheCreationTokens += u.CacheCreationTokens
+	c.usageSummary.TotalCostUSD += msg.TotalCostUSD
+	if a.orchLog == nil {
+		return
+	}
 	line := fmt.Sprintf(
 		"turn-usage chat=%s gen=%d in=%d out=%d cache_read=%d cache_write=%d num_turns=%d cost_usd=%.4f\n",
 		c.meta.ID, c.generation, u.InputTokens, u.OutputTokens,

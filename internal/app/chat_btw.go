@@ -75,25 +75,6 @@ func parseBtwCommand(raw string) (string, bool) {
 	return strings.TrimSpace(rest), true
 }
 
-// withBuiltinBtwCommand ensures /btw is advertised in the slash command
-// palette without duplicating it if already present.
-func withBuiltinBtwCommand(cmds []claude.SlashCommand) []claude.SlashCommand {
-	for _, cmd := range cmds {
-		if strings.EqualFold(strings.TrimPrefix(cmd.Name, "/"), btwBuiltinName) {
-			return cmds
-		}
-	}
-	out := make([]claude.SlashCommand, 0, len(cmds)+1)
-	out = append(out, claude.SlashCommand{
-		Name:         btwBuiltinName,
-		Description:  btwBuiltinDesc,
-		ArgumentHint: "<问题>",
-		Builtin:      true,
-	})
-	out = append(out, cmds...)
-	return out
-}
-
 // sendBtw dispatches a /btw question or follow-up for chat c, whether local or
 // hosted on a paired remote machine.
 func (a *App) sendBtw(c *chatState, text string) {

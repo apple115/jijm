@@ -1119,6 +1119,7 @@ func applyRemoteChatCommands(l *remoteChatLink, chatID string, result remote.Cha
 			Builtin:      command.Builtin,
 		})
 	}
+	commands = filterSupportedSlashCommands(commands)
 	st.cache = commands
 	if result.Loaded || result.Error != "" {
 		st.pending = false

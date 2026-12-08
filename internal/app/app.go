@@ -1318,6 +1318,10 @@ func (a *App) send(text string) {
 			a.sendBtw(c, q)
 			return
 		}
+		if len(images) == 0 && a.handleLocalSlashCommand(c, text) {
+			a.clearDraft(c)
+			return
+		}
 	}
 	a.adoptLegacyOrch(c)
 	// The send button and Enter share this one answer, so they cannot

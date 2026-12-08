@@ -82,7 +82,7 @@ func (a *App) refreshSlash(chat *chatState, draft string) []claude.SlashCommand 
 	s.slashOpen, s.slashQuery = open, query
 	cmds := a.composerCommands(chat)
 	if chat != nil && ChatRoleOf(chat.meta) != ChatRoleBot && strings.TrimSpace(query) != "" {
-		cmds = withBuiltinBtwCommand(cmds)
+		cmds = withBuiltinSlashCommands(cmds)
 	}
 	matches := slashMatches(cmds, query)
 	if s.slashCursor >= len(matches) {
