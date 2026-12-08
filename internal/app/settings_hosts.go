@@ -200,9 +200,9 @@ func (a *App) settingsRemoteHosts() {
 		_ = signature.Get()
 		states := a.remoteHostStates()
 		now := time.Now()
-		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Label("remote hosts settings").Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("remote hosts settings").Children(func() {
 			if len(states) == 0 {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(10, 16), s.Gap(10), s.Align(s.Center)).Children(func() {
 					ui.Text(i18n.T("No remote hosts yet", "还没有添加远端 host")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(ui.Current().Theme())), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 					a.addRemoteHostButton()
 				})
@@ -216,7 +216,7 @@ func (a *App) settingsRemoteHosts() {
 			for _, state := range states {
 				a.settingsRemoteHostRow(state, now, tr)
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(8, 16), s.Justify(s.End)).Children(func() {
 				a.addRemoteHostButton()
 			})
 		})
@@ -237,25 +237,31 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 	if name == "" {
 		name = state.HostID
 	}
-	glyph, color, statusTip := iconDot, s.Palette.TextMuted, "离线"
-	switch remoteHostStatusFor(state) {
+	status := remoteHostStatusFor(state)
+	color, statusTip := s.Palette.TextMuted, "离线"
+	switch status {
 	case remoteHostConnected:
 		color, statusTip = s.Palette.Success, "已连接"
 	case remoteHostFailed:
-		glyph, color, statusTip = iconAlert, s.Palette.Danger, "连接出错"
+		color, statusTip = s.Palette.Danger, "连接出错"
 	}
+	t := ui.Current().Theme()
 	row := ui.Column().Key("remote host "+state.HostID).Style(tr).
-		Style(s.Width(s.Fill), s.Gap(4), s.Padding(8, 0))
+		Style(s.Width(s.Fill), s.Gap(4), s.Padding(10, 16), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(t.Border))
 	if f.hosts.revealHostID == state.HostID {
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		f.hosts.revealHostID = ""
 	}
-	t := ui.Current().Theme()
+	syncLine := remoteHostSyncLine(state.LastSync, now)
 	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Group().Children(func() {
-			ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color), s.NoShrink(true)).Tooltip(statusTip)
-			ui.Text(name).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(settingsTextPrimary(t)), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(state.HostID)
-			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Group().Children(func() {
+			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(color), s.NoShrink(true)).Tooltip(statusTip)
+			ui.Text(name).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(settingsTextPrimary(t)), s.SingleLine(true), s.NoShrink(true)).Tooltip(state.HostID)
+			ui.Text(syncLine).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+			if status == remoteHostOffline {
+				a.spinner("sync-host-"+state.HostID, s.Palette.TextMuted)
+			}
+			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true))
 			actions := ui.Row().Style(s.Gap(4), s.NoShrink(true),
 				s.Opacity(0),
 				s.GroupHover(s.Opacity(1)),
@@ -270,13 +276,10 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 				}
 			})
 		})
-		line, lineColor, tip := remoteHostSyncLine(state.LastSync, now), settingsTextSecondary(t), ""
 		if state.LastError != "" {
-			line, lineColor, tip = remoteHostErrorLine(state.LastError), s.Palette.Danger, state.LastError
-		}
-		second := ui.Text(line).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(lineColor), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.Padding(24, 0, 0, 0))
-		if tip != "" {
-			second.Tooltip(tip)
+			ui.Text(remoteHostErrorLine(state.LastError)).
+				Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Width(s.Fill), s.Padding(0, 0, 0, 18)).
+				Tooltip(state.LastError)
 		}
 		if f.hosts.removeHostID != state.HostID {
 			return
