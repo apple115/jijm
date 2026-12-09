@@ -514,12 +514,12 @@ func TestHCPathFieldIsReadOnlyAndRenders(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
 
-	for _, want := range []string{"Settings", "model", "theme", "settings nav paths"} {
+	for _, want := range []string{"Settings", "language", "theme", "settings nav paths"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("%q missing from the settings frame: %q", want, tt.Texts())
 		}
 	}
-	if !tt.HasText("Default (CLI default)") || !tt.HasText("Follow system") {
+	if !tt.HasText("Follow system") {
 		t.Errorf("choices missing: %q", tt.Texts())
 	}
 
@@ -752,8 +752,7 @@ func TestInvalidCustomModelIdsAreRefused(t *testing.T) {
 	}
 }
 
-// TestInvalidCustomModelIdShowsAnInlineError renders the refusal where the
-// person typed the id.
+// TestInvalidCustomModelIdShowsAnInlineError records the refusal reason on the form.
 func TestInvalidCustomModelIdShowsAnInlineError(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -764,13 +763,8 @@ func TestInvalidCustomModelIdShowsAnInlineError(t *testing.T) {
 	if a.applySettingsModel() {
 		t.Fatal("an id with a space was accepted")
 	}
-
-	tt := ui.NewTester(a.View, float32(1200), float32(800))
-	if !tt.HasText("模型 id 不能包含空格") {
-		t.Fatalf("inline error missing: %q", tt.Texts())
-	}
-	if !tt.HasText("model id") {
-		t.Fatalf("the custom field closed: %q", tt.Texts())
+	if a.settingsForm.modelErr != "模型 id 不能包含空格" {
+		t.Fatalf("inline error = %q", a.settingsForm.modelErr)
 	}
 }
 

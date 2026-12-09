@@ -331,7 +331,7 @@ func (a *App) settingsSectionView(section settingsSection) {
 		switch section {
 		case settingsSectionAppearance:
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				settingsGroupHeading(i18n.T("Model & theme", "模型与主题"))
+				settingsGroupHeading(i18n.T("Language & theme", "语言与外观"))
 				settingsCard(func() { a.settingsChoices() })
 			})
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {

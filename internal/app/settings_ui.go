@@ -612,10 +612,7 @@ func (a *App) mobilePairingView() {
 
 func (a *App) settingsChoices() {
 	f := &a.settingsForm
-	customShown := sel(a, func() bool { return f.modelChoice == "custom" })
-	modelErr := sel(a, func() string { return f.modelErr })
 	t := ui.Current().Theme()
-	modelOptions := settingsModelLabels()
 	themeOptions := settingsThemeLabels()
 	langOptions := settingsLanguageLabels()
 	ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
@@ -631,61 +628,6 @@ func (a *App) settingsChoices() {
 					a.applySettingsLanguage()
 					a.publishUI()
 				})
-			})
-		})
-		a.settingsFormRow("model", i18n.T("Model", "模型"), func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-				ui.Spacer()
-				label := settingsModelLabel(f.modelChoice)
-				modelSig := a.bindString(&label)
-				modelEl := ui.Select(modelSig, modelOptions).Label("model").Tooltip(i18n.T("Model used for new chats", "新对话使用的默认模型")).
-					Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(func() style.Color {
-						if modelSig.Get() == modelOptions[0] {
-							return settingsTextSecondary(t)
-						}
-						return settingsTextPrimary(t)
-					}), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(160), style.Height(28))
-				modelEl.OnChange(func() {
-					f.modelChoice = settingsModelValue(modelSig.Peek())
-					a.onModelChoiceChanged()
-					a.publishUI()
-				})
-			})
-		})
-		ui.Show(customShown, func() {
-			a.settingsFormRow("model id row", i18n.T("Model ID", "模型 ID"), func() {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					modelID := a.bindString(&f.modelCustom)
-					in := ui.TextInput(modelID)
-					// Typing only edits the draft. Enter, blur and the check commit it.
-					in.OnChange(func() {
-						f.modelCustom = modelID.Peek()
-						f.modelErr = ""
-						a.publishUI()
-					})
-					in.OnSubmit(func() {
-						f.modelCustom = modelID.Peek()
-						a.applySettingsModel()
-						a.publishUI()
-					})
-					in.OnFocus(func(on bool) {
-						if !on && f.modelFocused {
-							f.modelCustom = modelID.Peek()
-							a.applySettingsModel()
-						}
-						f.modelFocused = on
-						a.publishUI()
-					})
-					in.Label("model id").Style(style.FontSize(textSize(textInterface, -0.5)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
-					settingsRevealActions(func() {
-						settingsIconButton(iconCheck, "apply model", i18n.T("Apply model", "应用模型"), false, func() {
-							f.modelCustom = modelID.Peek()
-							a.applySettingsModel()
-							a.publishUI()
-						})
-					})
-				})
-				settingsFormHelpMemo(modelErr)
 			})
 		})
 		a.settingsFormRow("theme", i18n.T("Theme", "外观"), func() {

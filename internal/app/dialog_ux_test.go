@@ -301,7 +301,7 @@ func TestSettingsLabelsModelAndAppearance(t *testing.T) {
 	a.post = func(func()) {}
 	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
-	for _, want := range []string{"model", "theme", "Default (CLI default)"} {
+	for _, want := range []string{"language", "theme", "Follow system"} {
 		if !tt.HasText(want) {
 			t.Errorf("settings row missing %q: %q", want, tt.Texts())
 		}

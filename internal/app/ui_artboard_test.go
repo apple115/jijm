@@ -24,7 +24,7 @@ func TestSettingsChoicesSpeakLabels(t *testing.T) {
 	a.openSettings()
 	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
-	for _, want := range []string{"Default (CLI default)", "Follow system"} {
+	for _, want := range []string{"language", "theme", "Follow system"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing choice label %q: %q", want, tt.Texts())
 		}

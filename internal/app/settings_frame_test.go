@@ -14,7 +14,7 @@ func TestSettingsFrameNavSwitchesOneSectionAtATime(t *testing.T) {
 	a := managementFixture("settings", "light")
 	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
-	if _, ok := tt.Find("model"); !ok {
+	if _, ok := tt.Find("theme"); !ok {
 		t.Fatalf("default page is not 外观: %q", tt.Texts())
 	}
 	settingsGoTo(t, tt, "notifications")
@@ -28,7 +28,7 @@ func TestSettingsFrameNavSwitchesOneSectionAtATime(t *testing.T) {
 	if _, ok := tt.Find("hc path"); !ok {
 		t.Fatalf("paths page missing: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("model"); ok {
+	if _, ok := tt.Find("theme"); ok {
 		t.Fatal("two pages draw at the same time")
 	}
 }
@@ -37,8 +37,11 @@ func TestSettingsFrameAppearanceShowsModelFontsAndSizes(t *testing.T) {
 	a := managementFixture("settings", "light")
 	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
-	if _, ok := tt.Find("model"); !ok {
-		t.Fatalf("model controls missing: %q", tt.Texts())
+	if _, ok := tt.Find("language"); !ok {
+		t.Fatalf("language controls missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("theme"); !ok {
+		t.Fatalf("theme controls missing: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("interface font"); !ok {
 		t.Fatalf("font rows missing: %q", tt.Texts())
@@ -46,7 +49,7 @@ func TestSettingsFrameAppearanceShowsModelFontsAndSizes(t *testing.T) {
 	if _, ok := tt.Find("interface text size"); !ok {
 		t.Fatalf("text size rows missing: %q", tt.Texts())
 	}
-	for _, heading := range []string{"Model & theme", "Fonts", "Text size"} {
+	for _, heading := range []string{"Language & theme", "Fonts", "Text size"} {
 		if !tt.HasText(heading) {
 			t.Fatalf("group heading %q missing: %q", heading, tt.Texts())
 		}
@@ -190,7 +193,7 @@ func TestSettingsLanguageSwitchesBetweenZHCNAndEN(t *testing.T) {
 	a := managementFixture("settings", "light")
 	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
-	if !tt.HasText("Model & theme") {
+	if !tt.HasText("Language & theme") {
 		t.Fatalf("expected English heading, got %v", tt.Texts())
 	}
 
@@ -198,7 +201,7 @@ func TestSettingsLanguageSwitchesBetweenZHCNAndEN(t *testing.T) {
 	a.applySettingsLanguage()
 	a.publishUI()
 	tt.Frame()
-	if !tt.HasText("模型与主题") || !tt.HasText("外观") {
+	if !tt.HasText("语言与外观") || !tt.HasText("外观") {
 		t.Fatalf("expected Chinese headings after switching to zh-CN, got %v", tt.Texts())
 	}
 	waitSettings()
@@ -210,7 +213,7 @@ func TestSettingsLanguageSwitchesBetweenZHCNAndEN(t *testing.T) {
 	a.applySettingsLanguage()
 	a.publishUI()
 	tt.Frame()
-	if !tt.HasText("Model & theme") {
+	if !tt.HasText("Language & theme") {
 		t.Fatalf("expected English heading after switching back to en, got %v", tt.Texts())
 	}
 }
