@@ -116,7 +116,6 @@ func (a *App) createHostChatForOutbox(link *remoteChatLink, entry projectionOutb
 		if title := strings.TrimSpace(meta.Title); title != "" && !isDefaultChatTitle(title) {
 			params["title"] = title
 		}
-		params["auto_title"] = meta.AutoTitle
 	}
 	var result struct {
 		ChatID string `json:"chat_id"`

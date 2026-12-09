@@ -66,7 +66,7 @@ type ModelReasoning struct {
 
 // Message is one frame emitted by ClaudeModel to package app.
 type Message struct {
-	Type        string           `json:"type"` // ready / commands / models / model / bot_request / title / event / engine_event / turn_end / error / closed
+	Type        string           `json:"type"` // ready / commands / models / model / bot_request / event / engine_event / turn_end / error / closed
 	PID         int              `json:"pid,omitempty"`
 	SessionID   string           `json:"session_id,omitempty"`
 	Event       json.RawMessage  `json:"event,omitempty"`
@@ -75,8 +75,6 @@ type Message struct {
 	Errors      []string         `json:"errors,omitempty"`
 	IsError     bool             `json:"is_error,omitempty"`
 	Error       string           `json:"error,omitempty"`
-	Title       string           `json:"title,omitempty"`
-	Source      string           `json:"source,omitempty"`
 	Queued      *int             `json:"count,omitempty"`
 	Commands    []SlashCommand   `json:"commands,omitempty"`
 	Models      []ModelInfo      `json:"models,omitempty"`
@@ -123,8 +121,6 @@ type Options struct {
 	Effort string
 	// PermissionMode is "auto" (default) or "bypassPermissions" for chat mode.
 	PermissionMode string
-	// AutoTitle generates a short title after the first successful chat turn.
-	AutoTitle bool
 	// ChatID labels diagnostic stderr output.
 	ChatID string
 	// BotChat runs the isolated brain.ts-style bot protocol instead of chat mode.
@@ -163,16 +159,13 @@ type ClaudeModel struct {
 
 	stdinMu sync.Mutex
 
-	mu             sync.Mutex
-	closed         bool
-	sessionID      string
-	currentModel   string
-	firstUserText  string
-	titleGenerated bool
-	titleInFlight  bool
-	closeOnce      sync.Once
-	interruptSeq   atomic.Uint64
-	initSeq        atomic.Uint64
+	mu           sync.Mutex
+	closed       bool
+	sessionID    string
+	currentModel string
+	closeOnce    sync.Once
+	interruptSeq atomic.Uint64
+	initSeq      atomic.Uint64
 }
 
 // Lookup seams replaced by tests.
@@ -651,9 +644,6 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 				IsError:   isErr,
 				Errors:    env.Errors,
 			})
-			if !isErr && s.opts.AutoTitle {
-				s.maybeGenerateTitle(env.SessionID, strings.Clone(env.Result))
-			}
 
 		default:
 			if env.Type != "" {
@@ -808,9 +798,6 @@ func (s *ClaudeModel) Turn(ctx context.Context, text string, images ...Image) er
 		s.mu.Unlock()
 		return ErrClosed
 	}
-	if s.firstUserText == "" && strings.TrimSpace(text) != "" {
-		s.firstUserText = strings.TrimSpace(text)
-	}
 	s.mu.Unlock()
 
 	raw, err := encodeStreamUserMessage(text, images)
@@ -959,145 +946,4 @@ func (s *ClaudeModel) Close() error {
 		}()
 	})
 	return nil
-}
-
-// maybeGenerateTitle spawns a lightweight one-shot `claude -p` call after the
-// first successful chat turn when AutoTitle is enabled.
-func (s *ClaudeModel) maybeGenerateTitle(sessionID, firstReply string) {
-	if !s.opts.AutoTitle {
-		return
-	}
-	s.mu.Lock()
-	if s.titleGenerated || s.titleInFlight || s.closed {
-		s.mu.Unlock()
-		return
-	}
-	prompt, ok := BuildTitlePrompt(s.firstUserText, firstReply)
-	if !ok {
-		s.mu.Unlock()
-		return
-	}
-	s.titleInFlight = true
-	bin := s.claudeBin
-	chatID := s.opts.ChatID
-	stderr := s.opts.Stderr
-	s.mu.Unlock()
-
-	go func() {
-		title := GenerateTitleOneShot(bin, prompt, chatID, stderr)
-		s.mu.Lock()
-		s.titleInFlight = false
-		if title != "" {
-			s.titleGenerated = true
-		}
-		closed := s.closed
-		s.mu.Unlock()
-		if title == "" || closed {
-			return
-		}
-		s.emit(Message{
-			Type:      "title",
-			Title:     title,
-			SessionID: sessionID,
-			Source:    "generated",
-		})
-	}()
-}
-
-const autoTitleSystemPrompt = "Generate a concise chat title (at most 12 words or 24 Chinese characters) summarizing the user's request. Return ONLY the plain title text, with no quotes, no markdown, no prefix, and no trailing punctuation."
-
-// BuildTitlePrompt builds a rune-safe prompt for one-shot title generation.
-func BuildTitlePrompt(firstUserText, firstReply string) (string, bool) {
-	prompt := strings.TrimSpace(firstUserText)
-	if len([]rune(prompt)) < 10 && strings.TrimSpace(firstReply) != "" {
-		prompt = strings.TrimSpace(prompt + "\n" + firstReply)
-	}
-	if len([]rune(prompt)) < 4 {
-		return "", false
-	}
-	if runes := []rune(prompt); len(runes) > 2000 {
-		prompt = string(runes[:2000])
-	}
-	return prompt, true
-}
-
-// GenerateTitleOneShot runs a lightweight `claude -p` call to summarize description into a title.
-func GenerateTitleOneShot(claudeBin, description, chatID string, logOut io.Writer) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	tmpDir, err := os.MkdirTemp("", "jijm-title-")
-	if err != nil {
-		logTitleFailure(logOut, chatID, err.Error())
-		return ""
-	}
-	defer os.RemoveAll(tmpDir)
-
-	args := []string{
-		"-p",
-		"--output-format", "json",
-		"--no-session-persistence",
-		"--tools", "",
-		"--strict-mcp-config",
-		"--setting-sources", "",
-		"--disable-slash-commands",
-		"--permission-mode", "dontAsk",
-		"--permission-prompts", "none",
-		"--effort", "low",
-		"--system-prompt", autoTitleSystemPrompt,
-	}
-	settings, _ := settingsEnvForCLI()
-	if fast := strings.TrimSpace(settings["ANTHROPIC_SMALL_FAST_MODEL"]); fast != "" {
-		args = append(args, "--model", fast)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, claudeBin, args...)
-	cmd.Dir = tmpDir
-	cmd.Env = stripEffortEnv(withSettingsEnv(cleanEnv(os.Environ()), settings))
-	cmd.Stdin = strings.NewReader("Summarize the following user request into a concise chat title:\n\n" + description)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err = cmd.Run()
-	var resp struct {
-		Result  string `json:"result"`
-		IsError bool   `json:"is_error"`
-	}
-	unmarshalErr := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &resp)
-	if err != nil || unmarshalErr != nil || resp.IsError {
-		detail := strings.TrimSpace(resp.Result)
-		if detail == "" {
-			detail = strings.TrimSpace(stderr.String())
-		}
-		if detail == "" && err != nil {
-			detail = err.Error()
-		}
-		if detail == "" && unmarshalErr != nil {
-			detail = unmarshalErr.Error()
-		}
-		logTitleFailure(logOut, chatID, detail)
-		return ""
-	}
-	return cleanGeneratedTitle(resp.Result)
-}
-
-func cleanGeneratedTitle(raw string) string {
-	title := strings.TrimSpace(raw)
-	if nl := strings.IndexAny(title, "\r\n"); nl >= 0 {
-		title = strings.TrimSpace(title[:nl])
-	}
-	title = strings.TrimLeft(title, "# ")
-	title = strings.Trim(title, "\"'“”‘’`* ")
-	return strings.TrimSpace(title)
-}
-
-func logTitleFailure(w io.Writer, chatID, detail string) {
-	if w == nil || detail == "" {
-		return
-	}
-	if chatID != "" {
-		fmt.Fprintf(w, "claude: auto-title failed (chat=%s): %s\n", chatID, detail)
-		return
-	}
-	fmt.Fprintf(w, "claude: auto-title failed: %s\n", detail)
 }

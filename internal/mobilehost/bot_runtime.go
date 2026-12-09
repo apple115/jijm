@@ -287,7 +287,6 @@ func (r *BotRuntime) ensureBotChat(projectID, botID string) (core.Chat, bool, er
 		Role:      core.ChatRoleBot,
 		BotID:     key,
 		Mode:      "auto",
-		AutoTitle: false,
 		Created:   now.Unix(),
 		Updated:   now.UnixMilli(),
 	}

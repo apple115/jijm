@@ -206,7 +206,6 @@ func (a *App) startChatOrchestrator(c *chatState) {
 		}
 	}
 	permissionMode := permissionModeForChat(c.meta)
-	autoTitle := c.meta.AutoTitle
 	chatID := c.meta.ID
 	layerFSProject := c.meta.LayerFSProject
 	claudePath := a.cfg.ClaudePath
@@ -300,7 +299,6 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			Model:              model,
 			Effort:             effort,
 			PermissionMode:     permissionMode,
-			AutoTitle:          autoTitle,
 			ChatID:             chatID,
 			BotChat:            botChat,
 			BotContextProvider: botContextProvider,
@@ -1087,8 +1085,6 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 				c.orchWorking = true
 			}
 		}
-	case "title":
-		a.onChatTitle(c, m)
 	case "turn_end":
 		c.stream = nil
 		c.orchWorking = false

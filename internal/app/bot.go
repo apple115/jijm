@@ -72,9 +72,6 @@ func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 	c.meta.ParentChat = ""
 	// The bot chat always runs the auto permission mode.
 	c.meta.Mode = "auto"
-	// The bot chat's title is the bot's name. The sidecar must not replace it
-	// with a summary of the first turn.
-	c.meta.AutoTitle = false
 	a.bindNewChatHost(c, projectID, "")
 	a.chats = append(a.chats, c)
 	a.syncChats()

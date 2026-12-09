@@ -212,7 +212,6 @@ func newChatState(title, projectID string) *chatState {
 		Role:      ChatRoleUser,
 		Created:   now.Unix(),
 		Updated:   now.UnixMilli(),
-		AutoTitle: true,
 	}}
 	c.list.FollowEnd = true
 	c.list.initChatViewState()

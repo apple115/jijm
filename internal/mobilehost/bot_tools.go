@@ -428,7 +428,6 @@ func (t *BotTools) chatNew(ctx context.Context, scope botToolScope, raw json.Raw
 		Mode:       "auto",
 		Created:    now.Unix(),
 		Updated:    now.UnixMilli(),
-		AutoTitle:  true,
 	}
 	if err := t.docs.CreateChatRow(meta); err != nil {
 		return nil, err

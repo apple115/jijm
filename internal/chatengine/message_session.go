@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"time"
@@ -60,12 +59,6 @@ func OpenNativeSessionEngine(ctx context.Context, id ID, engine Engine, opts cla
 		return nil, err
 	}
 	ms := NewMessageSession(session, handoff)
-	ms.mu.Lock()
-	ms.autoTitle = opts.AutoTitle
-	ms.claudePath = opts.ClaudePath
-	ms.chatID = opts.ChatID
-	ms.stderr = opts.Stderr
-	ms.mu.Unlock()
 	return ms, nil
 }
 
@@ -75,22 +68,12 @@ type MessageSession struct {
 	turnPrefix string
 	queueWake  chan struct{}
 
-	mu             sync.Mutex
-	closed         bool
-	turnSeq        int
-	turnID         string
-	handoff        string
-	queue          []TurnInput
-	autoTitle      bool
-	claudePath     string
-	claudeBin      string
-	chatID         string
-	stderr         io.Writer
-	sessionID      string
-	firstUserText  string
-	firstReply     strings.Builder
-	titleGenerated bool
-	titleInFlight  bool
+	mu      sync.Mutex
+	closed  bool
+	turnSeq int
+	turnID  string
+	handoff string
+	queue   []TurnInput
 }
 
 func newEngineTurnPrefix() string {
@@ -149,9 +132,6 @@ func (o *MessageSession) Turn(ctx context.Context, text string, images ...claude
 	if o.closed {
 		o.mu.Unlock()
 		return ErrClosed
-	}
-	if o.firstUserText == "" && strings.TrimSpace(text) != "" {
-		o.firstUserText = strings.TrimSpace(text)
 	}
 	turn := TurnInput{
 		ID:      o.nextTurnIDLocked(),
@@ -309,9 +289,6 @@ func (o *MessageSession) handleTurnEnd(event Event) {
 	for _, message := range o.translateTurnEnd(event) {
 		o.events <- message
 	}
-	if event.Status == Completed {
-		o.maybeGenerateTitle()
-	}
 	if hasNext {
 		o.dispatchQueuedTurn(next, queuedAfter)
 	}
@@ -320,62 +297,6 @@ func (o *MessageSession) handleTurnEnd(event Event) {
 func (o *MessageSession) emit(m claude.Message) {
 	defer func() { _ = recover() }()
 	o.events <- m
-}
-
-func (o *MessageSession) maybeGenerateTitle() {
-	o.mu.Lock()
-	if !o.autoTitle || o.titleGenerated || o.titleInFlight || o.closed {
-		o.mu.Unlock()
-		return
-	}
-	prompt, ok := claude.BuildTitlePrompt(o.firstUserText, o.firstReply.String())
-	if !ok {
-		o.mu.Unlock()
-		return
-	}
-	bin := o.claudeBin
-	claudePath := o.claudePath
-	chatID := o.chatID
-	stderr := o.stderr
-	sessionID := o.sessionID
-	o.titleInFlight = true
-	o.mu.Unlock()
-
-	go func() {
-		if bin == "" {
-			found, err := claude.FindClaude(claudePath)
-			if err != nil {
-				o.mu.Lock()
-				o.titleInFlight = false
-				o.mu.Unlock()
-				if stderr != nil {
-					fmt.Fprintf(stderr, "chatengine: auto-title skipped (chat=%s): %v\n", chatID, err)
-				}
-				return
-			}
-			bin = found
-			o.mu.Lock()
-			o.claudeBin = bin
-			o.mu.Unlock()
-		}
-		title := claude.GenerateTitleOneShot(bin, prompt, chatID, stderr)
-		o.mu.Lock()
-		o.titleInFlight = false
-		if title != "" {
-			o.titleGenerated = true
-		}
-		closed := o.closed
-		o.mu.Unlock()
-		if title == "" || closed {
-			return
-		}
-		o.emit(claude.Message{
-			Type:      "title",
-			Title:     title,
-			SessionID: sessionID,
-			Source:    "generated",
-		})
-	}()
 }
 
 func (o *MessageSession) dispatchQueuedTurn(next TurnInput, queuedAfter int) {
@@ -430,25 +351,11 @@ func (o *MessageSession) translate(event Event) []claude.Message {
 		if event.SessionID == "" {
 			return []claude.Message{{Type: "ready"}}
 		}
-		o.mu.Lock()
-		o.sessionID = event.SessionID
-		o.mu.Unlock()
 		return []claude.Message{
 			{Type: "engine_session", SessionID: event.SessionID},
 			{Type: "ready"},
 		}
 	case TextDelta, TextFlush, TextFinal, ToolStart, ToolEnd:
-		if (event.Kind == TextDelta || event.Kind == TextFinal) && event.Text != "" {
-			o.mu.Lock()
-			if !o.titleGenerated && o.firstReply.Len() < 2000 {
-				if event.Kind == TextFinal && o.firstReply.Len() == 0 {
-					o.firstReply.WriteString(event.Text)
-				} else if event.Kind == TextDelta {
-					o.firstReply.WriteString(event.Text)
-				}
-			}
-			o.mu.Unlock()
-		}
 		ev := event
 		if ev.Kind == ToolStart || ev.Kind == ToolEnd {
 			ev.ToolID = engineToolID(event.TurnID, event.ToolID)

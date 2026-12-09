@@ -74,8 +74,8 @@ type ChatMeta struct {
 	CreatedAt  int64  `json:"created_at"`
 	UpdatedAt  int64  `json:"updated_at"`
 	ArchivedAt int64  `json:"archived_at,omitempty"`
-	// AutoTitle marks a chat created after automatic titles shipped. It is
-	// written once; a row from before the field exists decodes as false.
+	// AutoTitle is the legacy eligibility flag of the retired automatic
+	// title feature, kept for document compatibility.
 	AutoTitle      bool   `json:"auto_title"`
 	LayerFSProject string `json:"layerfs_project,omitempty"`
 	// Role says whose chat this is: user, bot or work. An empty value is a

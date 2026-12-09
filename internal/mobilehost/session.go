@@ -632,11 +632,7 @@ func (r *ChatRuntime) NewChat(projectID string) (string, error) {
 }
 
 func (r *ChatRuntime) CreateChat(params remote.NewChatParams) (string, error) {
-	autoTitle := true
-	if params.AutoTitle != nil {
-		autoTitle = *params.AutoTitle
-	}
-	return r.createChat(params.ProjectID, params.ChatID, params.Title, "", autoTitle)
+	return r.createChat(params.ProjectID, params.ChatID, params.Title, "")
 }
 
 func (r *ChatRuntime) OpenScheduledChat(projectID, title, message string, bypass bool) error {
@@ -652,11 +648,10 @@ func (r *ChatRuntime) OpenScheduledChat(projectID, title, message string, bypass
 }
 
 func (r *ChatRuntime) newChat(projectID, title, mode string) (string, error) {
-	autoTitle := strings.TrimSpace(title) == ""
-	return r.createChat(projectID, "", title, mode, autoTitle)
+	return r.createChat(projectID, "", title, mode)
 }
 
-func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, autoTitle bool) (string, error) {
+func (r *ChatRuntime) createChat(projectID, chatID, title, mode string) (string, error) {
 	if r == nil || r.stopped || r.cfg.Docs == nil {
 		return "", remote.ErrNotReady
 	}
@@ -668,9 +663,8 @@ func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, autoTitl
 			return "", errors.New("invalid chat_id")
 		}
 		if existing := r.chat(chatID); existing != nil {
-			if !autoTitle && title != "" {
+			if title != "" {
 				existing.meta.Title = title
-				existing.meta.AutoTitle = false
 				r.saveChat(existing)
 			}
 			return existing.meta.ID, nil
@@ -690,7 +684,6 @@ func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, autoTitl
 		Created:   now.Unix(),
 		Updated:   now.UnixMilli(),
 		Role:      core.ChatRoleUser,
-		AutoTitle: autoTitle,
 	}
 	if err := r.cfg.Docs.CreateChatRow(meta); err != nil {
 		return "", err
@@ -1656,7 +1649,6 @@ func (r *ChatRuntime) options(c *runtimeSession, engineID engine.ID) engine.Opti
 		Model:              model,
 		Effort:             effort,
 		PermissionMode:     claude.NormalizePermissionMode(c.meta.Mode),
-		AutoTitle:          c.meta.AutoTitle,
 		ChatID:             c.meta.ID,
 		BotChat:            botChat,
 		BotContextProvider: botContextProvider,
@@ -1844,11 +1836,6 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 	case engine.ModelCurrent:
 		c.modelName = ev.Model
 		r.changed()
-	case engine.Title:
-		if strings.TrimSpace(ev.Text) != "" && c.meta.AutoTitle {
-			c.meta.Title = strings.TrimSpace(ev.Text)
-			r.saveChat(c)
-		}
 	case engine.PermissionRequest:
 		r.addPermission(c, ev)
 	case engine.PermissionExpired:

@@ -141,8 +141,6 @@ func (t *claudeTranslator) translate(message claude.Message) []Event {
 		return []Event{{Kind: Models, Models: portModels(message.Models)}}
 	case "model":
 		return []Event{{Kind: ModelCurrent, Model: message.Model}}
-	case "title":
-		return []Event{{Kind: Title, Text: message.Title}}
 	case "permission_request", "question_request":
 		return []Event{permissionEvent(message)}
 	case "permission_expired":
@@ -353,7 +351,6 @@ func (o Options) claudeOptions() claude.Options {
 		Model:                o.Model,
 		Effort:               o.Effort,
 		PermissionMode:       o.PermissionMode,
-		AutoTitle:            o.AutoTitle,
 		ChatID:               o.ChatID,
 		BotChat:              o.BotChat,
 		BotContextProvider:   o.BotContextProvider,

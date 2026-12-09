@@ -111,19 +111,18 @@ func TestLegacyBackfillKeepsAutoTitleOff(t *testing.T) {
 	}
 }
 
-// TestNewChatsAreAutoTitleEligible checks every runtime creation path: the
-// startup placeholder, a plain new chat state and the new-chat entry point
-// all participate; only chats read from a document can be ineligible.
-func TestNewChatsAreAutoTitleEligible(t *testing.T) {
+// TestNewChatsAreNotAutoTitleEligible checks every runtime creation path:
+// automatic titles are gone, so no new chat carries the legacy flag.
+func TestNewChatsAreNotAutoTitleEligible(t *testing.T) {
 	a := New("")
-	if len(a.chats) != 1 || !a.chats[0].meta.AutoTitle {
+	if len(a.chats) != 1 || a.chats[0].meta.AutoTitle {
 		t.Fatalf("startup chat %+v", a.chats)
 	}
-	if c := newChatState("chat 2", ""); !c.meta.AutoTitle {
-		t.Fatal("newChatState left the chat ineligible")
+	if c := newChatState("chat 2", ""); c.meta.AutoTitle {
+		t.Fatal("newChatState marked the chat auto-title eligible")
 	}
 	a.newChatWithHost("", "")
-	if got := a.active(); got == nil || !got.meta.AutoTitle {
+	if got := a.active(); got == nil || got.meta.AutoTitle {
 		t.Fatalf("newChatWithHost chat %+v", got)
 	}
 }

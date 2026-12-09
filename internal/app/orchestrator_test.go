@@ -57,44 +57,6 @@ func TestStartChatOrchestratorUsesALocalProjectCwd(t *testing.T) {
 
 // A chat with no project still gets the supervisor contract, the shell cwd
 // and the chat scope: nothing it needs lives only in the README.
-// TestStartChatOrchestratorCarriesTheAutoTitleFlag checks the sidecar start
-// options follow the chat's eligibility: a new chat may title itself, an old
-// one must never trigger the title model call.
-func TestStartChatOrchestratorCarriesTheAutoTitleFlag(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub start")
-	}
-
-	for _, tc := range []struct {
-		name string
-		auto bool
-	}{
-		{"eligible chat", true},
-		{"legacy chat", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a := New("")
-			a.runCtx = context.Background()
-			a.cwd = "/local/work"
-			c := newChatState("chat 1", "")
-			c.meta.AutoTitle = tc.auto
-			a.chats = []*chatState{c}
-			a.activeChatID = c.meta.ID
-			a.loadActiveMirror(c)
-
-			a.startChatOrchestrator(c)
-			opts := waitOptions(t, started)
-			if opts.AutoTitle != tc.auto {
-				t.Fatalf("AutoTitle %v, want %v", opts.AutoTitle, tc.auto)
-			}
-		})
-	}
-}
-
 func TestChatPromptCarriesRuntimeContextWithoutAProject(t *testing.T) {
 	a := New("")
 	a.cwd = "/local/work"

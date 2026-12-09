@@ -102,8 +102,6 @@ func nativeTranslate(message claude.Message) []Event {
 		return []Event{{Kind: Models, Models: portModels(message.Models)}}
 	case "model":
 		return []Event{{Kind: ModelCurrent, Model: message.Model}}
-	case "title":
-		return []Event{{Kind: Title, Text: message.Title}}
 	case "permission_request", "question_request":
 		return []Event{permissionEvent(message)}
 	case "permission_expired":

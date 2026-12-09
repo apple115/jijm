@@ -40,10 +40,9 @@ type Chat struct {
 	// in unix milliseconds. It orders the mobile chat list; documents
 	// written before the field existed fall back to Created.
 	Updated int64 `json:"updated"`
-	// AutoTitle marks a chat created after automatic titles shipped. It is
-	// written once at creation and never changes; a document row without it
-	// decodes as false, so every pre-feature chat stays ineligible and no
-	// migration is needed (docs/architecture.md 4.7).
+	// AutoTitle is the legacy eligibility flag of the retired automatic
+	// title feature. It is kept only so old documents and other replicas
+	// round-trip unchanged; nothing writes or reads it as behavior.
 	AutoTitle bool `json:"auto_title,omitempty"`
 	// ArchivedAt is when the chat was archived, in unix milliseconds. Zero
 	// means visible. Archiving is a reversible hide: the chat, its session

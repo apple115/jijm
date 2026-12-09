@@ -45,7 +45,6 @@ const (
 	Models
 	ModelCurrent
 	Commands
-	Title
 	BotRequest
 )
 
@@ -108,7 +107,6 @@ type Options struct {
 	PermissionMode       string
 	SystemPrompt         string
 	Handoff              string
-	AutoTitle            bool
 	BotChat              bool
 	BotContextProvider   func() string
 	ClaudePath           string

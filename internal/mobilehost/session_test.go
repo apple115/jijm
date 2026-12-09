@@ -1067,13 +1067,10 @@ func TestChatRuntimeCreateChatIdempotent(t *testing.T) {
 	loop.do(t, r.Start)
 	defer loop.do(t, r.Stop)
 
-	autoFalse := false
-	autoTrue := true
 	loop.do(t, func() {
 		id, err := r.CreateChat(remote.NewChatParams{
 			ProjectID: "p1",
 			ChatID:    "AB12CD34",
-			AutoTitle: &autoTrue,
 		})
 		if err != nil {
 			t.Fatalf("CreateChat: %v", err)
@@ -1081,27 +1078,25 @@ func TestChatRuntimeCreateChatIdempotent(t *testing.T) {
 		if id != "ab12cd34" {
 			t.Fatalf("CreateChat id = %q, want ab12cd34", id)
 		}
-		// Duplicate idempotent call does not replace auto title.
+		// A duplicate call without a title keeps the row unchanged.
 		id2, err := r.CreateChat(remote.NewChatParams{
 			ProjectID: "p1",
 			ChatID:    "ab12cd34",
-			AutoTitle: &autoTrue,
 		})
 		if err != nil || id2 != "ab12cd34" {
 			t.Fatalf("idempotent CreateChat = (%q, %v)", id2, err)
 		}
-		// Explicit manual title (auto_title=false) updates existing row idempotently.
+		// An explicit title updates the existing row idempotently.
 		id3, err := r.CreateChat(remote.NewChatParams{
 			ProjectID: "p1",
 			ChatID:    "ab12cd34",
 			Title:     "Manual title",
-			AutoTitle: &autoFalse,
 		})
 		if err != nil || id3 != "ab12cd34" {
 			t.Fatalf("CreateChat rename = (%q, %v)", id3, err)
 		}
 		meta, ok := svc.ChatMeta("ab12cd34")
-		if !ok || meta.Title != "Manual title" || meta.AutoTitle {
+		if !ok || meta.Title != "Manual title" {
 			t.Fatalf("stored chat meta = %+v, found=%v", meta, ok)
 		}
 	})

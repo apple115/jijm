@@ -2,7 +2,6 @@ package claude
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
 
 func TestFindClaudeEnvWins(t *testing.T) {
@@ -670,109 +668,6 @@ done
 	lines := strings.Fields(string(raw))
 	if len(lines) != 2 {
 		t.Fatalf("claude process starts = %d, want 2 (one per turn)", len(lines))
-	}
-}
-
-func TestCleanGeneratedTitle(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{in: "  \"Fix login bug\" \nsecond line", want: "Fix login bug"},
-		{in: "# **修复登录超时**", want: "修复登录超时"},
-		{in: "「`标题测试`」", want: "「`标题测试`」"},
-		{in: "“标题测试”", want: "标题测试"},
-	}
-	for _, tc := range cases {
-		if got := cleanGeneratedTitle(tc.in); got != tc.want {
-			t.Errorf("cleanGeneratedTitle(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
-func TestMaybeGenerateTitleTruncatesValidUTF8AndRetriesOnFailure(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", dir) // avoid reading real ~/.claude/settings.json
-	countFile := filepath.Join(dir, "count")
-	stdinFile := filepath.Join(dir, "stdin")
-	argsFile := filepath.Join(dir, "args")
-	fake := writeFakeClaude(t, `#!/bin/sh
-printf '%s\n' "$@" > "`+argsFile+`"
-cat > "`+stdinFile+`"
-n=0
-if [ -f "`+countFile+`" ]; then
-  n=$(cat "`+countFile+`")
-fi
-n=$((n + 1))
-printf '%s' "$n" > "`+countFile+`"
-if [ "$n" -eq 1 ]; then
-  printf '%s\n' '{"is_error":true,"result":"temporary api error"}'
-  exit 1
-fi
-printf '%s\n' '{"is_error":false,"result":"修复中文标题截断"}'
-`)
-
-	var stderr bytes.Buffer
-	s := &ClaudeModel{
-		opts: Options{
-			AutoTitle: true,
-			ChatID:    "chat-1",
-			Stderr:    &stderr,
-		},
-		claudeBin:     fake,
-		events:        make(chan Message, 8),
-		firstUserText: strings.Repeat("中", 900), // 2700 bytes > 2000
-	}
-
-	// First attempt fails: should log to Stderr and allow a retry.
-	s.maybeGenerateTitle("sess-1", "")
-	deadline := time.After(5 * time.Second)
-	for {
-		s.mu.Lock()
-		inFlight := s.titleInFlight
-		generated := s.titleGenerated
-		s.mu.Unlock()
-		if !inFlight && stderr.Len() > 0 {
-			if generated {
-				t.Fatal("titleGenerated should stay false after failed attempt")
-			}
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("timed out waiting for first title attempt; stderr=%q", stderr.String())
-		default:
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	if !strings.Contains(stderr.String(), "temporary api error") || !strings.Contains(stderr.String(), "chat=chat-1") {
-		t.Fatalf("unexpected stderr log: %q", stderr.String())
-	}
-
-	// Second attempt succeeds: should emit title, pass --effort low, and keep valid UTF-8.
-	s.maybeGenerateTitle("sess-1", "")
-	var got Message
-	select {
-	case got = <-s.events:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for retried title event")
-	}
-	if got.Type != "title" || got.Title != "修复中文标题截断" || got.SessionID != "sess-1" {
-		t.Fatalf("unexpected title message: %+v", got)
-	}
-	stdinBytes, err := os.ReadFile(stdinFile)
-	if err != nil {
-		t.Fatalf("read stdinFile: %v", err)
-	}
-	if !utf8.Valid(stdinBytes) {
-		t.Fatal("truncated prompt produced invalid UTF-8")
-	}
-	argsRaw, err := os.ReadFile(argsFile)
-	if err != nil {
-		t.Fatalf("read argsFile: %v", err)
-	}
-	if !strings.Contains(string(argsRaw), "--effort\nlow\n") {
-		t.Fatalf("expected --effort low in args, got:\n%s", string(argsRaw))
 	}
 }
 
