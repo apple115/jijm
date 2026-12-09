@@ -50,6 +50,38 @@ func TestClaudeTranslatorMapsRawFrames(t *testing.T) {
 	}
 }
 
+func TestClaudeTranslatorReplyIDMatchesAcrossThinking(t *testing.T) {
+	translator := &claudeTranslator{current: map[string]string{}}
+
+	frames := []string{
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}}`,
+		`{"type":"assistant","uuid":"t1","message":{"id":"m1","content":[{"type":"thinking","thinking":"plan"}]}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":1}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"好"}}}`,
+		`{"type":"assistant","uuid":"u1","message":{"id":"m1","content":[{"type":"text","text":"好"}]}}`,
+	}
+	var delta, final *Event
+	for _, raw := range frames {
+		for _, event := range translator.event(json.RawMessage(raw)) {
+			event := event
+			switch event.Kind {
+			case TextDelta:
+				delta = &event
+			case TextFinal:
+				final = &event
+			}
+		}
+	}
+	if delta == nil || final == nil {
+		t.Fatalf("missing events: delta=%+v final=%+v", delta, final)
+	}
+	if delta.ReplyID != final.ReplyID {
+		t.Fatalf("delta ReplyID %q != final ReplyID %q; the streamed row would not be replaced", delta.ReplyID, final.ReplyID)
+	}
+}
+
 func TestNativeTranslateMapsEngineMessages(t *testing.T) {
 	events := nativeTranslate(claude.Message{Type: "engine_session", SessionID: "native-1"})
 	if len(events) != 1 || events[0].Kind != Started || events[0].SessionID != "native-1" || !events[0].EngineSession {

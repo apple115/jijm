@@ -61,12 +61,14 @@ type claudeControlResponder interface {
 }
 
 type claudeTranslator struct {
-	mu      sync.Mutex
-	model   claudeControlResponder
-	current map[string]string
-	control map[int]claudeControl
-	seq     int
-	result  string
+	mu         sync.Mutex
+	model      claudeControlResponder
+	current    map[string]string
+	blockIndex map[string]int
+	blockKnown map[string]bool
+	control    map[int]claudeControl
+	seq        int
+	result     string
 }
 
 func (t *claudeTranslator) decide(requestID int, allow bool) error {
@@ -243,8 +245,19 @@ func (t *claudeTranslator) event(raw json.RawMessage) []Event {
 				t.current = map[string]string{}
 			}
 			t.current[frame.ParentToolUseID] = event.Message.ID
+			delete(t.blockIndex, frame.ParentToolUseID)
+			delete(t.blockKnown, frame.ParentToolUseID)
+		case "content_block_start":
+			if t.blockIndex == nil {
+				t.blockIndex = map[string]int{}
+				t.blockKnown = map[string]bool{}
+			}
+			t.blockIndex[frame.ParentToolUseID] = event.Index
+			t.blockKnown[frame.ParentToolUseID] = true
 		case "message_stop":
 			delete(t.current, frame.ParentToolUseID)
+			delete(t.blockIndex, frame.ParentToolUseID)
+			delete(t.blockKnown, frame.ParentToolUseID)
 		case "content_block_delta":
 			messageID := t.current[frame.ParentToolUseID]
 			if messageID == "" || event.Delta.Type != "text_delta" || event.Delta.Text == "" {
@@ -281,9 +294,13 @@ func (t *claudeTranslator) event(raw json.RawMessage) []Event {
 			switch block.Type {
 			case "text":
 				if frame.Type == "assistant" {
+					index := i
+					if len(blocks) == 1 && t.blockKnown[frame.ParentToolUseID] {
+						index = t.blockIndex[frame.ParentToolUseID]
+					}
 					events = append(events, Event{
 						Kind:     TextFinal,
-						ReplyID:  fmt.Sprintf("as:%s:%d", messageID, i),
+						ReplyID:  fmt.Sprintf("as:%s:%d", messageID, index),
 						Text:     block.Text,
 						Subagent: subagent,
 					})
