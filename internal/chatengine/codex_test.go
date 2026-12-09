@@ -240,7 +240,7 @@ while IFS= read -r line; do
     *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"t-stop"}}}\n' "$id";;
     *'"method":"model/list"'*) printf '{"id":%s,"result":{"data":[]}}\n' "$id";;
     *'"method":"turn/start"'*)
-      : > "` + startedFile + `"
+      : > "`+startedFile+`"
       sleep 0.15
       printf '{"id":%s,"result":{"turn":{"id":"native-1"}}}\n' "$id"
       ;;
