@@ -1125,6 +1125,65 @@ func nonNilChatBtw(v ChatBtwState) ChatBtwState {
 	return v
 }
 
+// ChatLoop describes one native scheduled/loop task observed from a chat
+// engine's own tool calls (e.g. Claude Code CronCreate/ScheduleWakeup, AGY schedule).
+type ChatLoop struct {
+	ID          string `json:"id"`
+	Engine      string `json:"engine"`
+	Tool        string `json:"tool"`
+	Prompt      string `json:"prompt"`
+	Schedule    string `json:"schedule"`
+	Expression  string `json:"expression,omitempty"`
+	Recurring   bool   `json:"recurring"`
+	CreatedAtMs int64  `json:"created_at_ms"`
+	ExpiresAtMs int64  `json:"expires_at_ms,omitempty"`
+}
+
+// ChatTodo describes one native task/plan item reported by a chat engine
+// (e.g. Claude Code TodoWrite/TaskCreate, Codex update_plan).
+type ChatTodo struct {
+	ID         string `json:"id"`
+	Content    string `json:"content"`
+	Status     string `json:"status"` // "pending" | "in_progress" | "completed"
+	ActiveForm string `json:"active_form,omitempty"`
+}
+
+// ChatSubagent describes one native subagent or background agent launched by
+// a chat engine (e.g. Claude Code Agent/Task, AGY invoke_subagent/swarm).
+type ChatSubagent struct {
+	ID          string `json:"id"`
+	Engine      string `json:"engine"`
+	Tool        string `json:"tool"`
+	Role        string `json:"role"`
+	Prompt      string `json:"prompt,omitempty"`
+	Status      string `json:"status"` // "running" | "completed" | "failed"
+	Background  bool   `json:"background,omitempty"`
+	StartedAtMs int64  `json:"started_at_ms"`
+}
+
+// ChatAgentStatus is the host's in-memory projection of one chat's native
+// engine status (loops, todos, subagents). Slices are never nil on the wire.
+type ChatAgentStatus struct {
+	ChatID    string         `json:"chat_id"`
+	Version   uint64         `json:"version,omitempty"`
+	Loops     []ChatLoop     `json:"loops"`
+	Todos     []ChatTodo     `json:"todos"`
+	Subagents []ChatSubagent `json:"subagents"`
+}
+
+func nonNilChatAgentStatus(v ChatAgentStatus) ChatAgentStatus {
+	if v.Loops == nil {
+		v.Loops = []ChatLoop{}
+	}
+	if v.Todos == nil {
+		v.Todos = []ChatTodo{}
+	}
+	if v.Subagents == nil {
+		v.Subagents = []ChatSubagent{}
+	}
+	return v
+}
+
 // chatDeltaEvent is the incremental form of chatEvent. Upsert replaces items
 // with matching IDs and appends the rest in order; Remove drops IDs. Reset
 // says the client must replace the whole thread with Upsert. BaseVersion is

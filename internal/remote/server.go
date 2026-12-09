@@ -351,6 +351,12 @@ type ChatBtwBackend interface {
 	CloseChatBtw(chatID string) error
 }
 
+// ChatAgentStatusBackend is implemented by a Backend that projects native
+// engine status (loops, todos, subagents) for open chats. Runs on the UI thread.
+type ChatAgentStatusBackend interface {
+	ChatAgentStatusSnapshot(chatID string) (ChatAgentStatus, error)
+}
+
 type ChatVersionBackend interface {
 	ChatVersion(chatID string) uint64
 }
@@ -1318,6 +1324,7 @@ type publishTarget struct {
 	settings      *ChatSettings
 	commands      *ChatCommandsResult
 	btw           *ChatBtwState
+	agentStatus   *ChatAgentStatus
 	chat          *ChatSnapshot
 	resolveImages func([]ChatItem)
 	terminal      *terminalPublish
@@ -1387,6 +1394,9 @@ func (s *Server) CollectPublish() *PublishBatch {
 	btwBackend, _ := backend.(interface {
 		ChatBtwSnapshot(string) (ChatBtwState, error)
 	})
+	agentStatusBackend, _ := backend.(interface {
+		ChatAgentStatusSnapshot(string) (ChatAgentStatus, error)
+	})
 	frames, _ := backend.(publishFrames)
 	if frames == nil {
 		frames, _ = TerminalSessions(backend)
@@ -1406,6 +1416,11 @@ func (s *Server) CollectPublish() *PublishBatch {
 			if btwBackend != nil {
 				if btw, err := btwBackend.ChatBtwSnapshot(chatID); err == nil {
 					t.btw = &btw
+				}
+			}
+			if agentStatusBackend != nil {
+				if st, err := agentStatusBackend.ChatAgentStatusSnapshot(chatID); err == nil {
+					t.agentStatus = &st
 				}
 			}
 			if t.resync || !chatVersionUnchanged(backend, chatID, t.watch.version) {
@@ -1484,6 +1499,9 @@ func (s *Server) flushChat(t publishTarget) {
 	}
 	if t.btw != nil {
 		c.pushChatBtw(chatID, *t.btw, t.resync)
+	}
+	if t.agentStatus != nil {
+		c.pushChatAgentStatus(chatID, *t.agentStatus, t.resync)
 	}
 	if t.chat != nil {
 		s.pushChatUpdate(c, chatID, chat)
@@ -2091,6 +2109,7 @@ type conn struct {
 	// last received for the watched chat, so Publish pushes only a change.
 	commandsSig      string
 	btwSig           string
+	agentStatusSig   string
 	runID            string
 	resync           bool
 	lastTerminalAt   time.Time
@@ -2743,7 +2762,7 @@ func (c *conn) takeResync() bool {
 func (c *conn) setChat(chatID string, version uint64) {
 	c.mu.Lock()
 	c.chatWatch = chatSubscription{id: chatID, version: version, generation: c.chatWatch.generation + 1}
-	c.settingsSig, c.commandsSig, c.btwSig = "", "", ""
+	c.settingsSig, c.commandsSig, c.btwSig, c.agentStatusSig = "", "", "", ""
 	c.mu.Unlock()
 	if c.srv != nil && c.srv.cfg.OnPublishInterest != nil {
 		c.srv.cfg.OnPublishInterest()
@@ -2821,6 +2840,32 @@ func (c *conn) pushChatBtw(chatID string, btw ChatBtwState, force bool) {
 	c.mu.Unlock()
 	if changed {
 		c.pushEvent("chat.btw", state)
+	}
+}
+
+// pushChatAgentStatus sends chat.agent_status when the native engine status
+// projection (loops, todos, subagents) differs from what this connection last received.
+func (c *conn) pushChatAgentStatus(chatID string, status ChatAgentStatus, force bool) {
+	state := nonNilChatAgentStatus(status)
+	state.ChatID = chatID
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	sig := string(raw)
+	empty := len(state.Loops) == 0 && len(state.Todos) == 0 && len(state.Subagents) == 0
+	c.mu.Lock()
+	if empty && c.agentStatusSig == "" && !force {
+		c.mu.Unlock()
+		return
+	}
+	changed := force || c.agentStatusSig != sig
+	if changed {
+		c.agentStatusSig = sig
+	}
+	c.mu.Unlock()
+	if changed {
+		c.pushEvent("chat.agent_status", state)
 	}
 }
 
