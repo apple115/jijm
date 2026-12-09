@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -118,6 +119,26 @@ type ChatIndexEntry struct {
 	BlobIDs        []string   `json:"blob_ids,omitempty"`
 	HasActiveExec  bool       `json:"has_active_exec,omitempty"`
 	HasRunningExec bool       `json:"has_running_exec,omitempty"`
+	Preview        string     `json:"preview,omitempty"`
+	HasSummary     bool       `json:"has_summary,omitempty"`
+	AssistantTurns int        `json:"assistant_turns,omitempty"`
+	LastExecError  string     `json:"last_exec_error,omitempty"`
+	PendingAuthors []string   `json:"pending_authors,omitempty"`
+}
+
+// HasPendingExecFor reports whether the indexed chat holds a non-running
+// user item authored by a device other than deviceID. Legacy index entries
+// without summary metadata fall back conservatively to HasActiveExec.
+func (e ChatIndexEntry) HasPendingExecFor(deviceID string) bool {
+	if !e.HasSummary {
+		return e.HasActiveExec
+	}
+	for _, author := range e.PendingAuthors {
+		if author != "" && author != deviceID {
+			return true
+		}
+	}
+	return false
 }
 
 type chatIndexFile struct {
@@ -126,19 +147,25 @@ type chatIndexFile struct {
 }
 
 type ChatIndex struct {
-	mu      sync.RWMutex
-	dir     string
-	db      *sql.DB
-	entries map[string]ChatIndexEntry
-	gens    map[string]uint64
-	dirty   bool
+	mu          sync.RWMutex
+	writeMu     sync.Mutex // Always acquire writeMu before mu if both are taken.
+	dir         string
+	db          *sql.DB
+	readDB      *sql.DB
+	entries     map[string]ChatIndexEntry
+	gens        map[string]uint64
+	cachedChats map[string]bool
+	invalidated map[string]bool
+	dirty       bool
 }
 
 func LoadChatIndex(dir string) *ChatIndex {
 	idx := &ChatIndex{
-		dir:     dir,
-		entries: make(map[string]ChatIndexEntry),
-		gens:    make(map[string]uint64),
+		dir:         dir,
+		entries:     make(map[string]ChatIndexEntry),
+		gens:        make(map[string]uint64),
+		cachedChats: make(map[string]bool),
+		invalidated: make(map[string]bool),
 	}
 	db, err := openChatIndexDB(dir)
 	if err == nil {
@@ -146,6 +173,9 @@ func LoadChatIndex(dir string) *ChatIndex {
 		if idx.loadDB() {
 			if len(idx.entries) == 0 {
 				idx.importLegacy()
+			}
+			if readDB, rerr := openChatIndexReadDB(dir); rerr == nil {
+				idx.readDB = readDB
 			}
 			return idx
 		}
@@ -165,6 +195,8 @@ func openChatIndexDB(dir string) (*sql.DB, error) {
 	for _, pragma := range []string{
 		"PRAGMA busy_timeout=5000",
 		"PRAGMA journal_mode=WAL",
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA temp_store=MEMORY",
 	} {
 		if _, err := db.Exec(pragma); err != nil {
 			_ = db.Close()
@@ -182,6 +214,7 @@ func openChatIndexDB(dir string) (*sql.DB, error) {
 		chatFieldsDDL,
 		`CREATE TABLE IF NOT EXISTS chat_item_meta (chat_id TEXT PRIMARY KEY, vv TEXT NOT NULL)`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(chat_id UNINDEXED, item_id UNINDEXED, text, role UNINDEXED, time_ms UNINDEXED, tokenize='trigram')`,
+		`CREATE TABLE IF NOT EXISTS chat_fts_map (chat_id TEXT NOT NULL, fts_rowid INTEGER NOT NULL, PRIMARY KEY (chat_id, fts_rowid))`,
 	} {
 		if _, err := db.Exec(pragma); err != nil {
 			_ = db.Close()
@@ -189,6 +222,26 @@ func openChatIndexDB(dir string) (*sql.DB, error) {
 		}
 	}
 	return db, nil
+}
+
+func openChatIndexReadDB(dir string) (*sql.DB, error) {
+	u := url.URL{
+		Scheme:   "file",
+		Path:     filepath.Join(dir, chatIndexDBFileName),
+		RawQuery: "mode=ro&_query_only=1&_pragma=busy_timeout(5000)",
+	}
+	readDB, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(4)
+	readDB.SetMaxIdleConns(4)
+	var count int
+	if err := readDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master`).Scan(&count); err != nil {
+		_ = readDB.Close()
+		return nil, err
+	}
+	return readDB, nil
 }
 
 func sqliteTableColumns(db *sql.DB, table string) (map[string]bool, error) {
@@ -225,17 +278,25 @@ func migrateChatItemCacheSchema(db *sql.DB) error {
 	}
 	if len(cols) > 0 {
 		_, oldJSON := cols["item_json"]
-		if oldJSON || !cols["item_id"] || !cols["tool_input"] {
+		ftsMapCols, err := sqliteTableColumns(db, "chat_fts_map")
+		if err != nil {
+			return err
+		}
+		if oldJSON || !cols["item_id"] || !cols["tool_input"] || len(ftsMapCols) == 0 {
 			for _, stmt := range []string{
 				`DROP TABLE IF EXISTS chat_items`,
 				`DROP TABLE IF EXISTS chat_text`,
 				`DROP TABLE IF EXISTS chat_fields`,
 				`DROP TABLE IF EXISTS chat_item_meta`,
 				`DROP TABLE IF EXISTS chat_fts`,
+				`DROP TABLE IF EXISTS chat_fts_map`,
 			} {
 				if _, err := db.Exec(stmt); err != nil {
 					return err
 				}
+			}
+			if _, err := db.Exec(`VACUUM`); err != nil {
+				return err
 			}
 		}
 	}
@@ -263,7 +324,24 @@ func (idx *ChatIndex) loadDB() bool {
 	if err := rows.Err(); err != nil {
 		return false
 	}
+	metaRows, err := idx.db.Query(`SELECT chat_id FROM chat_item_meta`)
+	if err != nil {
+		return false
+	}
+	defer metaRows.Close()
+	cached := make(map[string]bool)
+	for metaRows.Next() {
+		var chatID string
+		if err := metaRows.Scan(&chatID); err != nil {
+			return false
+		}
+		cached[chatID] = true
+	}
+	if err := metaRows.Err(); err != nil {
+		return false
+	}
 	idx.entries = entries
+	idx.cachedChats = cached
 	return true
 }
 
@@ -302,14 +380,27 @@ func (idx *ChatIndex) Close() error {
 	if idx == nil {
 		return nil
 	}
+	idx.writeMu.Lock()
+	defer idx.writeMu.Unlock()
 	idx.mu.Lock()
+	readDB := idx.readDB
 	db := idx.db
+	idx.readDB = nil
 	idx.db = nil
 	idx.mu.Unlock()
-	if db == nil {
-		return nil
+	// Close readers before writer so WAL checkpoint/cleanup succeeds cleanly.
+	var firstErr error
+	if readDB != nil {
+		if err := readDB.Close(); err != nil {
+			firstErr = err
+		}
 	}
-	return db.Close()
+	if db != nil {
+		if err := db.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func checkIndexDSN(path string) string {
@@ -410,6 +501,7 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 	}
 	var maxHLC doc.HLC
 	var hasActive, hasRunning bool
+	var pendingAuthorSet map[string]struct{}
 	for _, item := range chat.Items {
 		if item == nil {
 			continue
@@ -435,13 +527,35 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 			case "running":
 				hasRunning = true
 				hasActive = true
-			case "queued", "waiting_blob":
+			case "", "queued", "waiting_blob":
 				hasActive = true
+				if item.Kind == "user" && item.Author != "" {
+					if pendingAuthorSet == nil {
+						pendingAuthorSet = make(map[string]struct{})
+					}
+					pendingAuthorSet[item.Author] = struct{}{}
+				}
 			}
 		} else if item.Kind == "user" {
 			hasActive = true
+			if item.Author != "" {
+				if pendingAuthorSet == nil {
+					pendingAuthorSet = make(map[string]struct{})
+				}
+				pendingAuthorSet[item.Author] = struct{}{}
+			}
 		}
 	}
+	var pendingAuthors []string
+	if len(pendingAuthorSet) > 0 {
+		pendingAuthors = make([]string, 0, len(pendingAuthorSet))
+		for author := range pendingAuthorSet {
+			pendingAuthors = append(pendingAuthors, author)
+		}
+		sort.Strings(pendingAuthors)
+	}
+	items := chatItemsFromDoc(chat)
+	preview, assistantTurns, lastExecError := core.ChatBoardSummary(items)
 	blobs := chat.ReferencedBlobIDs()
 	sort.Strings(blobs)
 	return ChatIndexEntry{
@@ -452,10 +566,16 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 		BlobIDs:        blobs,
 		HasActiveExec:  hasActive,
 		HasRunningExec: hasRunning,
+		Preview:        preview,
+		HasSummary:     true,
+		AssistantTurns: assistantTurns,
+		LastExecError:  lastExecError,
+		PendingAuthors: pendingAuthors,
 	}
 }
 
-func (idx *ChatIndex) Delete(chatID string) {
+// DeleteMeta removes chatID from the in-memory index entries without touching SQLite.
+func (idx *ChatIndex) DeleteMeta(chatID string) {
 	if idx == nil || chatID == "" {
 		return
 	}
@@ -465,6 +585,13 @@ func (idx *ChatIndex) Delete(chatID string) {
 		idx.dirty = true
 	}
 	idx.mu.Unlock()
+}
+
+func (idx *ChatIndex) Delete(chatID string) {
+	if idx == nil || chatID == "" {
+		return
+	}
+	idx.DeleteMeta(chatID)
 	_ = idx.InvalidateChatItems(chatID)
 }
 
@@ -475,8 +602,20 @@ func (idx *ChatIndex) Reset() {
 	idx.mu.Lock()
 	idx.entries = make(map[string]ChatIndexEntry)
 	idx.gens = make(map[string]uint64)
+	idx.cachedChats = make(map[string]bool)
+	idx.invalidated = make(map[string]bool)
 	idx.dirty = true
 	idx.mu.Unlock()
+}
+
+// Dirty reports whether the in-memory index entries have unsaved changes.
+func (idx *ChatIndex) Dirty() bool {
+	if idx == nil {
+		return false
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	return idx.dirty
 }
 
 func (idx *ChatIndex) Save() error {
@@ -492,18 +631,26 @@ func (idx *ChatIndex) Save() error {
 	for k, v := range idx.entries {
 		snap[k] = cloneChatIndexEntry(v)
 	}
-	db := idx.db
+	hasDB := idx.db != nil
 	idx.dirty = false
 	idx.mu.Unlock()
 
-	if db == nil {
+	if !hasDB {
 		if err := idx.saveJSON(snap); err != nil {
 			idx.markDirty()
 			return err
 		}
 		return nil
 	}
-	if err := saveIndexDB(db, snap); err != nil {
+	idx.writeMu.Lock()
+	db := idx.dbHandle()
+	if db == nil {
+		idx.writeMu.Unlock()
+		return nil
+	}
+	err := saveIndexDB(db, snap)
+	idx.writeMu.Unlock()
+	if err != nil {
 		idx.markDirty()
 		return err
 	}
@@ -558,6 +705,16 @@ func (idx *ChatIndex) dbHandle() *sql.DB {
 	return idx.db
 }
 
+func (idx *ChatIndex) isInvalidated(chatID string) bool {
+	if idx == nil || chatID == "" {
+		return false
+	}
+	idx.mu.RLock()
+	inv := idx.invalidated[chatID]
+	idx.mu.RUnlock()
+	return inv
+}
+
 func sameVV(a, b doc.VV) bool {
 	if len(a) != len(b) {
 		return false
@@ -571,8 +728,18 @@ func sameVV(a, b doc.VV) bool {
 }
 
 func (idx *ChatIndex) LoadChatItems(chatID string, vv doc.VV) ([]core.ChatItem, bool) {
-	db := idx.dbHandle()
-	if db == nil || chatID == "" {
+	if idx == nil || chatID == "" {
+		return nil, false
+	}
+	idx.mu.RLock()
+	db := idx.readDB
+	if db == nil {
+		db = idx.db
+	}
+	cachedOK := idx.cachedChats[chatID] && !idx.invalidated[chatID]
+	genBefore := idx.gens[chatID]
+	idx.mu.RUnlock()
+	if db == nil || !cachedOK {
 		return nil, false
 	}
 	var rawVV string
@@ -654,6 +821,12 @@ func (idx *ChatIndex) LoadChatItems(chatID string, vv doc.VV) ([]core.ChatItem, 
 		return nil, false
 	}
 	if !loadChatItemFields(db, chatID, items, byID) {
+		return nil, false
+	}
+	idx.mu.RLock()
+	stillValid := idx.gens[chatID] == genBefore && idx.cachedChats[chatID] && !idx.invalidated[chatID]
+	idx.mu.RUnlock()
+	if !stillValid {
 		return nil, false
 	}
 	return items, true
@@ -807,7 +980,16 @@ func ftsQuery(raw string) string {
 }
 
 func (idx *ChatIndex) SearchChatItems(query string, limit int) ([]ChatSearchHit, bool, error) {
-	db := idx.dbHandle()
+	if idx == nil {
+		return nil, false, nil
+	}
+	idx.mu.RLock()
+	db := idx.readDB
+	if db == nil {
+		db = idx.db
+	}
+	invCount := len(idx.invalidated)
+	idx.mu.RUnlock()
 	if db == nil {
 		return nil, false, nil
 	}
@@ -821,7 +1003,14 @@ func (idx *ChatIndex) SearchChatItems(query string, limit int) ([]ChatSearchHit,
 	if limit > 200 {
 		limit = 200
 	}
-	rows, err := db.Query(`SELECT chat_id, item_id, text, role, time_ms FROM chat_fts WHERE chat_fts MATCH ? LIMIT ?`, match, limit)
+	queryLimit := limit
+	if invCount > 0 {
+		queryLimit = limit*2 + 16
+		if queryLimit > 400 {
+			queryLimit = 400
+		}
+	}
+	rows, err := db.Query(`SELECT chat_id, item_id, text, role, time_ms FROM chat_fts WHERE chat_fts MATCH ? LIMIT ?`, match, queryLimit)
 	if err != nil {
 		return nil, false, err
 	}
@@ -832,7 +1021,13 @@ func (idx *ChatIndex) SearchChatItems(query string, limit int) ([]ChatSearchHit,
 		if err := rows.Scan(&hit.ChatID, &hit.ItemID, &hit.Text, &hit.Role, &hit.TimeMS); err != nil {
 			return nil, false, err
 		}
+		if idx.isInvalidated(hit.ChatID) {
+			continue
+		}
 		hits = append(hits, hit)
+		if len(hits) == limit {
+			break
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err
@@ -841,16 +1036,19 @@ func (idx *ChatIndex) SearchChatItems(query string, limit int) ([]ChatSearchHit,
 }
 
 func (idx *ChatIndex) HasChatItems(chatID string) bool {
-	db := idx.dbHandle()
-	if db == nil || chatID == "" {
+	if idx == nil || chatID == "" {
 		return false
 	}
-	var one int
-	return db.QueryRow(`SELECT 1 FROM chat_item_meta WHERE chat_id = ?`, chatID).Scan(&one) == nil
+	idx.mu.RLock()
+	ok := idx.db != nil && idx.cachedChats[chatID] && !idx.invalidated[chatID]
+	idx.mu.RUnlock()
+	return ok
 }
 
 func chatItemFTSText(item core.ChatItem) string {
-	parts := []string{item.Text, item.ToolName, item.ToolDetail, item.ToolSummary, string(item.ToolInput)}
+	toolSummary := core.BotHistoryTruncateOutput(item.ToolSummary)
+	toolInput := core.TruncateRunes(string(item.ToolInput), core.BotHistoryToolsFieldMaxRunes)
+	parts := []string{item.Text, item.ToolName, item.ToolDetail, toolSummary, toolInput}
 	kept := parts[:0]
 	for _, part := range parts {
 		if part = strings.TrimSpace(part); part != "" {
@@ -860,24 +1058,41 @@ func chatItemFTSText(item core.ChatItem) string {
 	return strings.Join(kept, " ")
 }
 
+func deleteChatFTS(tx *sql.Tx, chatID string) error {
+	if _, err := tx.Exec(`DELETE FROM chat_fts WHERE rowid IN (SELECT fts_rowid FROM chat_fts_map WHERE chat_id = ?)`, chatID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM chat_fts_map WHERE chat_id = ?`, chatID)
+	return err
+}
+
 func (idx *ChatIndex) StoreChatItems(chatID string, items []core.ChatItem, vv doc.VV) error {
-	db := idx.dbHandle()
-	if db == nil || chatID == "" {
+	if idx == nil || chatID == "" {
 		return nil
 	}
 	rawVV, err := json.Marshal(vv)
 	if err != nil {
 		return err
 	}
+	idx.writeMu.Lock()
+	defer idx.writeMu.Unlock()
+	db := idx.dbHandle()
+	if db == nil {
+		return nil
+	}
+	genBefore := idx.ChatItemsGeneration(chatID)
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, table := range []string{"chat_items", "chat_text", "chat_fields", "chat_item_meta", "chat_fts"} {
+	for _, table := range []string{"chat_items", "chat_text", "chat_fields", "chat_item_meta"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE chat_id = ?`, chatID); err != nil {
 			return err
 		}
+	}
+	if err := deleteChatFTS(tx, chatID); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO chat_item_meta (chat_id, vv) VALUES (?, ?)`, chatID, string(rawVV)); err != nil {
 		return err
@@ -902,6 +1117,11 @@ func (idx *ChatIndex) StoreChatItems(chatID string, items []core.ChatItem, vv do
 		return err
 	}
 	defer fts.Close()
+	ftsMap, err := tx.Prepare(`INSERT INTO chat_fts_map (chat_id, fts_rowid) VALUES (?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer ftsMap.Close()
 	for i, item := range items {
 		var timeMS, toolEndMS any
 		if !item.Time.IsZero() {
@@ -963,14 +1183,44 @@ func (idx *ChatIndex) StoreChatItems(chatID string, items []core.ChatItem, vv do
 		if !item.Time.IsZero() {
 			ftsTimeMS = item.Time.UnixMilli()
 		}
-		if _, err := fts.Exec(chatID, item.ID, text, string(item.Kind), ftsTimeMS); err != nil {
+		res, err := fts.Exec(chatID, item.ID, text, string(item.Kind), ftsTimeMS)
+		if err != nil {
+			return err
+		}
+		rowid, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if _, err := ftsMap.Exec(chatID, rowid); err != nil {
 			return err
 		}
 	}
-	if err := evictChatItems(tx); err != nil {
+	victims, err := evictChatItems(tx)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	idx.mu.Lock()
+	for _, victim := range victims {
+		delete(idx.cachedChats, victim)
+		delete(idx.invalidated, victim)
+	}
+	if idx.cachedChats == nil {
+		idx.cachedChats = make(map[string]bool)
+	}
+	if idx.invalidated == nil {
+		idx.invalidated = make(map[string]bool)
+	}
+	idx.cachedChats[chatID] = true
+	if idx.gens[chatID] == genBefore {
+		delete(idx.invalidated, chatID)
+	} else {
+		idx.invalidated[chatID] = true
+	}
+	idx.mu.Unlock()
+	return nil
 }
 
 func sqliteBool(value bool) int {
@@ -1041,23 +1291,44 @@ func chatQuestionsJSONValue(questions []core.ChatQuestion) []chatQuestionJSON {
 	return out
 }
 
-func evictChatItems(tx *sql.Tx) error {
+func evictChatItems(tx *sql.Tx) ([]string, error) {
 	var count int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM chat_item_meta`).Scan(&count); err != nil {
-		return err
+		return nil, err
 	}
 	excess := count - chatItemCacheMaxChats
 	if excess <= 0 {
-		return nil
+		return nil, nil
 	}
-	const victims = `SELECT chat_id FROM chat_item_meta ORDER BY rowid ASC LIMIT ?`
-	for _, table := range []string{"chat_items", "chat_text", "chat_fields", "chat_fts"} {
-		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE chat_id IN (`+victims+`)`, excess); err != nil {
-			return err
+	rows, err := tx.Query(`SELECT chat_id FROM chat_item_meta ORDER BY rowid ASC LIMIT ?`, excess)
+	if err != nil {
+		return nil, err
+	}
+	victims := make([]string, 0, excess)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		victims = append(victims, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for _, victim := range victims {
+		for _, table := range []string{"chat_items", "chat_text", "chat_fields", "chat_item_meta"} {
+			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE chat_id = ?`, victim); err != nil {
+				return nil, err
+			}
+		}
+		if err := deleteChatFTS(tx, victim); err != nil {
+			return nil, err
 		}
 	}
-	_, err := tx.Exec(`DELETE FROM chat_item_meta WHERE rowid IN (SELECT rowid FROM chat_item_meta ORDER BY rowid ASC LIMIT ?)`, excess)
-	return err
+	return victims, nil
 }
 
 func (idx *ChatIndex) ChatItemsGeneration(chatID string) uint64 {
@@ -1078,17 +1349,57 @@ func (idx *ChatIndex) bumpChatItemsGeneration(chatID string) {
 		idx.gens = make(map[string]uint64)
 	}
 	idx.gens[chatID]++
+	if idx.cachedChats[chatID] {
+		if idx.invalidated == nil {
+			idx.invalidated = make(map[string]bool)
+		}
+		idx.invalidated[chatID] = true
+	}
 	idx.mu.Unlock()
 }
 
+// MarkChatItemsInvalid bumps chatID's cache generation and marks any cached
+// SQLite entry invalid in O(1) without touching disk. It returns true when
+// SQLite rows may still need asynchronous cleanup.
+func (idx *ChatIndex) MarkChatItemsInvalid(chatID string) bool {
+	if idx == nil || chatID == "" {
+		return false
+	}
+	idx.mu.Lock()
+	if idx.gens == nil {
+		idx.gens = make(map[string]uint64)
+	}
+	idx.gens[chatID]++
+	wasCached := idx.cachedChats[chatID] || idx.invalidated[chatID]
+	if idx.cachedChats[chatID] {
+		if idx.invalidated == nil {
+			idx.invalidated = make(map[string]bool)
+		}
+		idx.invalidated[chatID] = true
+	}
+	idx.mu.Unlock()
+	return wasCached
+}
+
 func (idx *ChatIndex) InvalidateChatItems(chatID string) error {
-	idx.bumpChatItemsGeneration(chatID)
+	if !idx.MarkChatItemsInvalid(chatID) {
+		return nil
+	}
 	return idx.clearChatItems(chatID)
 }
 
 func (idx *ChatIndex) clearChatItems(chatID string) error {
-	db := idx.dbHandle()
-	if db == nil || chatID == "" {
+	if idx == nil || chatID == "" {
+		return nil
+	}
+	idx.writeMu.Lock()
+	defer idx.writeMu.Unlock()
+	idx.mu.RLock()
+	db := idx.db
+	shouldClear := idx.cachedChats[chatID] || idx.invalidated[chatID]
+	genBefore := idx.gens[chatID]
+	idx.mu.RUnlock()
+	if db == nil || !shouldClear {
 		return nil
 	}
 	tx, err := db.Begin()
@@ -1096,12 +1407,24 @@ func (idx *ChatIndex) clearChatItems(chatID string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, table := range []string{"chat_items", "chat_text", "chat_fields", "chat_item_meta", "chat_fts"} {
+	for _, table := range []string{"chat_items", "chat_text", "chat_fields", "chat_item_meta"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE chat_id = ?`, chatID); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := deleteChatFTS(tx, chatID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	idx.mu.Lock()
+	delete(idx.cachedChats, chatID)
+	if idx.gens[chatID] == genBefore {
+		delete(idx.invalidated, chatID)
+	}
+	idx.mu.Unlock()
+	return nil
 }
 
 func (idx *ChatIndex) markDirty() {
@@ -1128,6 +1451,9 @@ func cloneChatIndexEntry(e ChatIndexEntry) ChatIndexEntry {
 	}
 	if len(e.BlobIDs) > 0 {
 		cp.BlobIDs = append([]string(nil), e.BlobIDs...)
+	}
+	if len(e.PendingAuthors) > 0 {
+		cp.PendingAuthors = append([]string(nil), e.PendingAuthors...)
 	}
 	return cp
 }

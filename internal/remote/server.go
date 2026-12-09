@@ -30,7 +30,6 @@ import (
 
 const (
 	maxHandshakeLine = 4 << 10
-	uiCallTimeout    = 10 * time.Second
 	// maxConnections leaves room for stale authenticated connections: after an
 	// app switch or kill the old connection lingers for the full idle window
 	// (up to two minutes), and the connect race opens one connection per
@@ -56,6 +55,8 @@ const (
 )
 
 var (
+	// uiCallTimeout bounds how long a UI-thread RPC waits before returning not_ready.
+	uiCallTimeout = 10 * time.Second
 	// handshakeTimeout bounds the whole pre-auth phase: accepting the
 	// protocol stream, reading hello and writing welcome.
 	handshakeTimeout = 5 * time.Second
@@ -270,6 +271,12 @@ type Backend interface {
 // (no epoch, authors unbound).
 type SyncPolicyBackend interface {
 	SetSyncPolicy(deviceID string, policy localsync.Policy)
+}
+
+// ConcurrentSyncBackend is an optional capability for thread-safe document
+// sync backends that manage their own locking and can run off the UI thread.
+type ConcurrentSyncBackend interface {
+	SyncWithPolicy(deviceID string, policy localsync.Policy, messages []localsync.Message) ([]localsync.Message, error)
 }
 
 // WorkspaceIdentityProvider is implemented by a Backend that can report its
@@ -3428,28 +3435,37 @@ func (c *conn) pushTerminalFrame(runID string, frame ShellFrame) {
 // timeout; callers must not read captured results after a false return.
 func (s *Server) callUI(fn func()) bool {
 	done := make(chan struct{})
+	var timedOut atomic.Bool
 	s.post(func() {
 		defer close(done)
+		if timedOut.Load() {
+			return
+		}
 		fn()
 	})
 	select {
 	case <-done:
 		return true
 	case <-time.After(uiCallTimeout):
+		timedOut.Store(true)
 		return false
 	}
+}
+
+func syncTrace(raw string) string {
+	if len(raw) == 8 {
+		if _, err := hex.DecodeString(raw); err == nil {
+			return raw
+		}
+	}
+	return "-"
 }
 
 // callSyncUI measures both parts of a sync-related UI call. A timed-out
 // callback can still run later, so log completion inside the callback.
 func (c *conn) callSyncUI(req request, messages int, fn func() error) (bool, error) {
 	const slow = 250 * time.Millisecond
-	trace := "-"
-	if len(req.Trace) == 8 {
-		if _, err := hex.DecodeString(req.Trace); err == nil {
-			trace = req.Trace
-		}
-	}
+	trace := syncTrace(req.Trace)
 	queued := time.Now()
 	var started atomic.Bool
 	var callErr error
@@ -4656,19 +4672,38 @@ func (c *conn) handleRequest(req request) {
 		// may relay other devices' ops; every other paired connection may only
 		// push ops authored by the document device it announces in sync.hello.
 		trusted := c.local || (s.cfg.TrustedDevice != nil && s.cfg.TrustedDevice(deviceID))
+		policy := localsync.Policy{
+			Epoch:       s.syncEpoch,
+			Trusted:     trusted,
+			BindAuthors: !trusted,
+		}
 		var out []localsync.Message
-		ok, callErr := c.callSyncUI(req, len(params.Messages), func() error {
-			if policyBackend, ok := s.backend.(SyncPolicyBackend); ok {
-				policyBackend.SetSyncPolicy(deviceID, localsync.Policy{
-					Epoch:       s.syncEpoch,
-					Trusted:     trusted,
-					BindAuthors: !trusted,
-				})
+		var ok bool
+		var callErr error
+		if concurrent, isConcurrent := s.backend.(ConcurrentSyncBackend); isConcurrent {
+			const slow = 250 * time.Millisecond
+			ok = true
+			start := time.Now()
+			out, callErr = concurrent.SyncWithPolicy(deviceID, policy, params.Messages)
+			elapsed := time.Since(start)
+			if elapsed >= slow || callErr != nil {
+				code := "ok"
+				if callErr != nil {
+					code = errorCode(callErr)
+				}
+				s.logf("rpc method=%s client=%s id=%d conn=%s messages=%d params_bytes=%d status=completed code=%s ui_queue_ms=0 ui_exec_ms=%d",
+					req.Method, syncTrace(req.Trace), req.ID, c.id, len(params.Messages), len(req.Params), code, elapsed.Milliseconds())
 			}
-			var err error
-			out, err = s.backend.Sync(deviceID, params.Messages)
-			return err
-		})
+		} else {
+			ok, callErr = c.callSyncUI(req, len(params.Messages), func() error {
+				if policyBackend, ok := s.backend.(SyncPolicyBackend); ok {
+					policyBackend.SetSyncPolicy(deviceID, policy)
+				}
+				var err error
+				out, err = s.backend.Sync(deviceID, params.Messages)
+				return err
+			})
+		}
 		if !ok {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return

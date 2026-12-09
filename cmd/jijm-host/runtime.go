@@ -41,6 +41,8 @@ type runtimeSettings struct {
 	Bark            *bark.Config            `json:"bark,omitempty"`
 }
 
+var _ remote.ConcurrentSyncBackend = (*hostRuntime)(nil)
+
 type hostRuntime struct {
 	*mobilehost.ChatRuntime
 	*mobilehost.Terminals
@@ -396,13 +398,26 @@ func (r *hostRuntime) Sync(deviceID string, messages []localsync.Message) ([]loc
 	r.counters.Inc(diag.CounterSyncBatches)
 	r.counters.Add(diag.CounterSyncMessages, int64(len(messages)))
 	out, err := r.StoreBackend.Sync(deviceID, messages)
-	if err != nil {
-		r.counters.Inc(diag.CounterSyncErrors)
-		if errors.Is(err, localsync.ErrClockSkew) {
-			r.counters.Inc(diag.CounterSyncClockSkew)
-		}
-	}
+	r.recordSyncError(err)
 	return out, err
+}
+
+func (r *hostRuntime) SyncWithPolicy(deviceID string, policy localsync.Policy, messages []localsync.Message) ([]localsync.Message, error) {
+	r.counters.Inc(diag.CounterSyncBatches)
+	r.counters.Add(diag.CounterSyncMessages, int64(len(messages)))
+	out, err := r.StoreBackend.SyncWithPolicy(deviceID, policy, messages)
+	r.recordSyncError(err)
+	return out, err
+}
+
+func (r *hostRuntime) recordSyncError(err error) {
+	if err == nil {
+		return
+	}
+	r.counters.Inc(diag.CounterSyncErrors)
+	if errors.Is(err, localsync.ErrClockSkew) {
+		r.counters.Inc(diag.CounterSyncClockSkew)
+	}
 }
 
 func (r *hostRuntime) BlobCheck(ids []string) ([]string, error) {
@@ -768,7 +783,7 @@ func (r *hostRuntime) CreateProjectBot(projectID, name, instructions, model stri
 }
 
 func (r *hostRuntime) Snapshot() remote.Snapshot {
-	return mobilehost.WorkspaceSnapshot(r.state.Seq, r.docs.ProjectList(), r.runsSnapshot(), r.ListState())
+	return mobilehost.WorkspaceSnapshot(r.state.Seq, r.docs.ProjectList(), r.runsSnapshot(), r.SummaryListState())
 }
 
 func (r *hostRuntime) run(id string) (core.Run, bool) {
@@ -829,7 +844,7 @@ func (r *hostRuntime) OnSSHResourcesChanged(projectID string) {
 }
 
 func (r *hostRuntime) boardChats() []core.BoardChat {
-	states := r.ListState()
+	states := r.SummaryListState()
 	chats := make([]core.BoardChat, 0, len(states))
 	for _, state := range states {
 		meta := state.Meta
@@ -839,6 +854,7 @@ func (r *hostRuntime) boardChats() []core.BoardChat {
 		chat := core.BoardChat{
 			ID: meta.ID, Title: meta.Title, Role: core.ChatRoleOf(meta), ProjectID: meta.ProjectID, BotID: meta.BotID,
 			UpdatedMS: meta.Updated, Running: state.Working, Waiting: state.PendingApproval,
+			Turns: state.AssistantTurns, Error: state.LastExecError,
 		}
 		if chat.UpdatedMS == 0 {
 			chat.UpdatedMS = meta.Created * 1000
@@ -847,16 +863,6 @@ func (r *hostRuntime) boardChats() []core.BoardChat {
 			chat.WaitKind = "question"
 		} else if state.PendingApproval {
 			chat.WaitKind = "permission"
-		}
-		for _, item := range state.Items {
-			if item.Kind == core.ChatAssistant && !item.Subagent {
-				chat.Turns++
-			}
-			if item.ExecError != "" {
-				chat.Error = item.ExecError
-			} else if item.ExecState == "done" {
-				chat.Error = ""
-			}
 		}
 		chats = append(chats, chat)
 	}

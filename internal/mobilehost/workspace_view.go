@@ -10,6 +10,8 @@ import (
 type ChatListState struct {
 	Meta            core.Chat
 	Preview         string
+	AssistantTurns  int
+	LastExecError   string
 	Items           []core.ChatItem
 	Working         bool
 	PendingApproval bool
@@ -101,20 +103,5 @@ func chatRunIDs(runs []core.Run) []string {
 }
 
 func ChatPreview(items []core.ChatItem) string {
-	const maxRunes = 120
-	for i := len(items) - 1; i >= 0; i-- {
-		text := strings.TrimSpace(items[i].Text)
-		if text == "" {
-			continue
-		}
-		count := 0
-		for offset := range text {
-			if count == maxRunes {
-				return text[:offset]
-			}
-			count++
-		}
-		return text
-	}
-	return ""
+	return core.ChatPreview(items)
 }

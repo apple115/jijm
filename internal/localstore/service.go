@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -153,6 +154,9 @@ type Service struct {
 	cacheJobs          chan chatItemsCacheJob
 	cacheStop          chan struct{}
 	cacheDone          chan struct{}
+	cacheWake          chan struct{}
+	pendingClears      map[string]struct{}
+	indexSaveScheduled atomic.Bool
 	cacheMu            sync.Mutex
 	closed             bool
 }
@@ -242,25 +246,109 @@ func (s *Service) startChatItemCache() {
 	s.cacheJobs = make(chan chatItemsCacheJob, 64)
 	s.cacheStop = make(chan struct{})
 	s.cacheDone = make(chan struct{})
+	s.cacheWake = make(chan struct{}, 1)
+	s.pendingClears = make(map[string]struct{})
 	go s.chatItemCacheLoop()
+}
+
+func (s *Service) invalidateChatItemsLocked(chatID string) {
+	if s.index == nil || chatID == "" {
+		return
+	}
+	if !s.index.MarkChatItemsInvalid(chatID) {
+		return
+	}
+	s.enqueueChatItemClear(chatID)
+}
+
+func (s *Service) enqueueChatItemClear(chatID string) {
+	s.cacheMu.Lock()
+	if s.cacheJobs == nil {
+		s.cacheMu.Unlock()
+		_ = s.index.clearChatItems(chatID)
+		return
+	}
+	if s.pendingClears == nil {
+		s.pendingClears = make(map[string]struct{})
+	}
+	s.pendingClears[chatID] = struct{}{}
+	wake := s.cacheWake
+	s.cacheMu.Unlock()
+	if wake != nil {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *Service) drainPendingClears() {
+	if s.index == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	if len(s.pendingClears) == 0 {
+		s.cacheMu.Unlock()
+		return
+	}
+	ids := make([]string, 0, len(s.pendingClears))
+	for id := range s.pendingClears {
+		ids = append(ids, id)
+		delete(s.pendingClears, id)
+	}
+	s.cacheMu.Unlock()
+	for _, id := range ids {
+		_ = s.index.clearChatItems(id)
+	}
+}
+
+func (s *Service) scheduleIndexSave() {
+	if s.index == nil || !s.index.Dirty() {
+		return
+	}
+	if !s.indexSaveScheduled.CompareAndSwap(false, true) {
+		return
+	}
+	s.mu.Lock()
+	closed := s.closed
+	writer := s.writer
+	index := s.index
+	s.mu.Unlock()
+	if closed || index == nil {
+		s.indexSaveScheduled.Store(false)
+		return
+	}
+	if writer != nil {
+		writer.EnqueueTask(false, func() error {
+			s.indexSaveScheduled.Store(false)
+			return index.Save()
+		})
+		return
+	}
+	s.indexSaveScheduled.Store(false)
+	_ = index.Save()
 }
 
 func (s *Service) chatItemCacheLoop() {
 	defer close(s.cacheDone)
-	stop, jobs := s.cacheStop, s.cacheJobs
+	stop, jobs, wake := s.cacheStop, s.cacheJobs, s.cacheWake
 	for {
 		select {
 		case <-stop:
 			return
 		default:
 		}
+		s.drainPendingClears()
 		select {
 		case <-stop:
 			return
+		case <-wake:
+			s.drainPendingClears()
 		case job, ok := <-jobs:
 			if !ok {
 				return
 			}
+			s.drainPendingClears()
 			if job.done == nil {
 				s.mu.Lock()
 				store := s.chatItemCache
@@ -269,6 +357,7 @@ func (s *Service) chatItemCacheLoop() {
 					_ = store(job.chatID, job.items, job.vv, job.gen)
 				}
 			}
+			s.drainPendingClears()
 			if job.done != nil {
 				close(job.done)
 			}
@@ -380,6 +469,7 @@ func (s *Service) stopChatItemCache() {
 	close(stop)
 	s.cacheMu.Unlock()
 	<-done
+	s.drainPendingClears()
 }
 
 // lockLocalDocs takes an exclusive advisory lock for the process lifetime.
@@ -936,9 +1026,7 @@ func (s *Service) ImportChatOps(chatID string, ops []doc.Op) error {
 		s.noteChatOpLocked(chatID, op)
 	}
 	if len(applied) > 0 {
-		if s.index != nil {
-			_ = s.index.InvalidateChatItems(chatID)
-		}
+		s.invalidateChatItemsLocked(chatID)
 		s.writer.AppendChatOps(chatID, applied, true)
 	}
 	s.maybeCompactChatLocked(chatID)
@@ -2114,7 +2202,8 @@ func (s *Service) pruneDeletedChatsLocked() []string {
 		delete(s.chatBytes, id)
 		s.removeChatBlobWaitsLocked(id)
 		if s.index != nil {
-			s.index.Delete(id)
+			s.index.DeleteMeta(id)
+			s.invalidateChatItemsLocked(id)
 		}
 		if s.writer != nil {
 			s.writer.DeleteChat(id)

@@ -70,6 +70,14 @@ func (s *Service) ChatExecCandidatesLocked(chatID string) (items []ChatExecItem,
 	if !s.chatExecBoundLocked(chatID) {
 		return nil, false, nil
 	}
+	if s.chats[chatID] == nil && s.index != nil {
+		if entry, ok := s.index.ValidEntry(s.store, chatID); ok {
+			s.observeHLC(entry.MaxHLC)
+			if !entry.HasPendingExecFor(s.deviceID) {
+				return nil, true, nil
+			}
+		}
+	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
 		return nil, true, err
@@ -257,7 +265,7 @@ func (s *Service) StartupChatExecScan() ([]string, error) {
 		if s.chats[chatID] == nil && s.index != nil {
 			if entry, ok := s.index.ValidEntry(s.store, chatID); ok {
 				s.observeHLC(entry.MaxHLC)
-				if !entry.HasActiveExec && !entry.HasRunningExec {
+				if !entry.HasRunningExec && !entry.HasPendingExecFor(s.deviceID) {
 					s.mu.Unlock()
 					continue
 				}

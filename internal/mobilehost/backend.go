@@ -15,7 +15,8 @@ import (
 var ErrLocalDocumentsUnavailable = errors.New("local documents unavailable: this jijm is not the document owner")
 
 var (
-	_ remote.SyncPolicyBackend = (*StoreBackend)(nil)
+	_ remote.SyncPolicyBackend     = (*StoreBackend)(nil)
+	_ remote.ConcurrentSyncBackend = (*StoreBackend)(nil)
 )
 
 // StoreBackend is the document sync backend. Configure installs the local
@@ -105,7 +106,27 @@ func (b *StoreBackend) Sync(deviceID string, messages []localsync.Message) ([]lo
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.syncLocked(svc, deviceID, messages)
+}
 
+func (b *StoreBackend) SyncWithPolicy(deviceID string, policy localsync.Policy, messages []localsync.Message) ([]localsync.Message, error) {
+	if deviceID == "" {
+		return nil, errors.New("sync: authenticated device id is empty")
+	}
+	svc := b.service()
+	if svc == nil {
+		return nil, ErrLocalDocumentsUnavailable
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.policies == nil {
+		b.policies = make(map[string]localsync.Policy)
+	}
+	b.policies[deviceID] = policy
+	return b.syncLocked(svc, deviceID, messages)
+}
+
+func (b *StoreBackend) syncLocked(svc *localstore.Service, deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
 	engine := b.engineLocked(svc, deviceID)
 	engine.SetPolicy(b.policies[deviceID])
 

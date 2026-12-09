@@ -17,23 +17,91 @@ import (
 // newDocItemID is the 16-hex id of one item in a chat document.
 func newDocItemID() string { return NewLocalHexID() }
 
+// ChatSummary holds the compact conversation metadata derived for chat lists
+// and snapshots without keeping full item slices resident.
+type ChatSummary struct {
+	Preview        string
+	AssistantTurns int
+	LastExecError  string
+}
+
+// ChatSummary returns the compact preview, non-subagent assistant turn count,
+// and latest exec error for one chat without populating chat_items or FTS.
+func (s *Service) ChatSummary(chatID string) (ChatSummary, bool) {
+	if s == nil || chatID == "" {
+		return ChatSummary{}, false
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ChatSummary{}, false
+	}
+	if chat := s.chats[chatID]; chat != nil {
+		preview, turns, lastErr := core.ChatBoardSummary(chatItemsFromDoc(chat))
+		s.mu.Unlock()
+		return ChatSummary{Preview: preview, AssistantTurns: turns, LastExecError: lastErr}, true
+	}
+	idx, store := s.index, s.store
+	s.mu.Unlock()
+
+	if idx != nil {
+		if entry, ok := idx.ValidEntry(store, chatID); ok && entry.HasSummary {
+			return ChatSummary{
+				Preview:        entry.Preview,
+				AssistantTurns: entry.AssistantTurns,
+				LastExecError:  entry.LastExecError,
+			}, true
+		}
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ChatSummary{}, false
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		s.mu.Unlock()
+		return ChatSummary{}, false
+	}
+	preview, turns, lastErr := core.ChatBoardSummary(chatItemsFromDoc(chat))
+	s.mu.Unlock()
+	s.scheduleIndexSave()
+	return ChatSummary{Preview: preview, AssistantTurns: turns, LastExecError: lastErr}, true
+}
+
 // LoadChatItems rebuilds the conversation from one chat document. Items are
 // ordered by (HLC, author, id), the document's own event order. It never
 // reads a transcript.
 func (s *Service) LoadChatItems(chatID string) ([]core.ChatItem, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, ErrClosed
+	}
+	if chat := s.chats[chatID]; chat != nil {
+		s.touchChatDocLocked(chatID)
+		items := chatItemsFromDoc(chat)
+		s.mu.Unlock()
+		return items, nil
+	}
+	idx, store := s.index, s.store
+	s.mu.Unlock()
+
+	if idx != nil {
+		if entry, ok := idx.ValidEntry(store, chatID); ok {
+			if items, ok := idx.LoadChatItems(chatID, entry.VV); ok {
+				return items, nil
+			}
+		}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, ErrClosed
 	}
 	_, loaded := s.chats[chatID]
-	if !loaded && s.index != nil {
-		if entry, ok := s.index.ValidEntry(s.store, chatID); ok {
-			if items, ok := s.index.LoadChatItems(chatID, entry.VV); ok {
-				return items, nil
-			}
-		}
-	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
 		return nil, err
@@ -560,9 +628,7 @@ func (s *Service) enqueueChatOpsLocked(chatID string, ops []doc.Op, urgent bool)
 	if len(ops) == 0 {
 		return nil
 	}
-	if s.index != nil {
-		_ = s.index.InvalidateChatItems(chatID)
-	}
+	s.invalidateChatItemsLocked(chatID)
 	if s.writer != nil {
 		s.writer.AppendChatOps(chatID, ops, urgent)
 	} else if err := s.store.AppendChatOps(chatID, ops); err != nil {
@@ -613,9 +679,7 @@ func (s *Service) AppendChatOpAt(chatID, typ string, payload any, hlc doc.HLC) e
 	if err := chat.Apply(op); err != nil {
 		return err
 	}
-	if s.index != nil {
-		_ = s.index.InvalidateChatItems(chatID)
-	}
+	s.invalidateChatItemsLocked(chatID)
 	return nil
 }
 

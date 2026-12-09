@@ -46,6 +46,10 @@ type runtimeSession struct {
 	meta            core.Chat
 	items           []core.ChatItem
 	rev             uint64
+	summaryOK       bool
+	preview         string
+	assistantTurns  int
+	lastExecError   string
 	docIDs          map[string]string
 	commands        []engine.Command
 	models          []engine.Model
@@ -262,10 +266,13 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 		return
 	}
 	docID = strings.TrimSpace(docID)
-	if docID == "" || docID == core.ChatsDoc || docID == "workspace" {
+	if docID == "" || docID == core.ChatsDoc {
 		metas := r.cfg.Docs.ChatList()
 		for _, meta := range metas {
 			c := r.chat(meta.ID)
+			if c == nil {
+				continue
+			}
 			if c.meta.Updated != meta.Updated || c.meta.Title != meta.Title ||
 				c.meta.SessionID != meta.SessionID || c.meta.Model != meta.Model {
 				modelChanged := c.meta.Model != meta.Model
@@ -275,6 +282,7 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 				}
 			}
 			c.dirty = true
+			c.summaryOK = false
 		}
 		r.pruneUnreadChats(metas)
 		for _, chatID := range r.cfg.Docs.ExecChatIDs() {
@@ -286,10 +294,42 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 		r.changed()
 		return
 	}
+	if docID == "workspace" {
+		metas := r.cfg.Docs.ChatList()
+		var pumpIDs []string
+		for _, meta := range metas {
+			_, existed := r.chats[meta.ID]
+			c := r.chat(meta.ID)
+			if c == nil {
+				continue
+			}
+			if !existed {
+				pumpIDs = append(pumpIDs, meta.ID)
+			} else {
+				modelChanged := c.meta.Model != meta.Model
+				hostChanged := c.meta.HostID != meta.HostID
+				c.meta = meta
+				if modelChanged {
+					r.restartIdle(c)
+				}
+				if hostChanged {
+					pumpIDs = append(pumpIDs, meta.ID)
+				}
+			}
+		}
+		r.pruneUnreadChats(metas)
+		for _, chatID := range pumpIDs {
+			r.execIDs[chatID] = true
+			r.pump(chatID)
+		}
+		r.changed()
+		return
+	}
 	if strings.HasPrefix(docID, "chat-") {
 		chatID := strings.TrimPrefix(docID, "chat-")
 		if c := r.chat(chatID); c != nil {
 			c.dirty = true
+			c.summaryOK = false
 		}
 		r.execIDs[chatID] = true
 		r.pump(chatID)
@@ -305,6 +345,75 @@ func (r *ChatRuntime) BlobStored(blobID string) {
 		r.execIDs[chatID] = true
 		r.pump(chatID)
 	}
+}
+
+func (r *ChatRuntime) ensureSummary(c *runtimeSession) {
+	if c == nil || c.summaryOK || r.cfg.Docs == nil {
+		return
+	}
+	if summary, ok := r.cfg.Docs.ChatSummary(c.meta.ID); ok {
+		c.preview = summary.Preview
+		c.assistantTurns = summary.AssistantTurns
+		c.lastExecError = summary.LastExecError
+		c.summaryOK = true
+	}
+}
+
+// SummaryListState returns every chat's compact summary for workspace snapshots
+// and bot boards without loading cold chats' full item lists from disk or FTS.
+func (r *ChatRuntime) SummaryListState() []ChatListState {
+	if r == nil || r.cfg.Docs == nil {
+		return nil
+	}
+	metas := r.cfg.Docs.ChatList()
+	out := make([]ChatListState, 0, len(metas))
+	for _, meta := range metas {
+		c := r.chat(meta.ID)
+		if c == nil {
+			continue
+		}
+		c.meta = meta
+		if c.loaded {
+			if c.dirty {
+				r.loadItems(c)
+			}
+			preview, turns, lastErr := core.ChatBoardSummary(c.items)
+			pendingPerm := pendingPermission(c.items)
+			pendingQues := pendingQuestion(c.items)
+			var items []core.ChatItem
+			if pendingPerm || pendingQues {
+				for _, item := range c.items {
+					if item.Kind == core.ChatPermission && item.PermissionState == core.PermissionPending && item.DocID != "" {
+						items = append(items, item)
+					}
+				}
+			}
+			out = append(out, ChatListState{
+				Meta:            c.meta,
+				Preview:         preview,
+				AssistantTurns:  turns,
+				LastExecError:   lastErr,
+				Items:           items,
+				Working:         c.working || c.sending || c.starting,
+				PendingApproval: pendingPerm,
+				PendingQuestion: pendingQues,
+				Unread:          r.unread[c.meta.ID],
+				ReplyAttention:  c.replyAttention,
+			})
+			continue
+		}
+		r.ensureSummary(c)
+		out = append(out, ChatListState{
+			Meta:           c.meta,
+			Preview:        c.preview,
+			AssistantTurns: c.assistantTurns,
+			LastExecError:  c.lastExecError,
+			Working:        c.working || c.sending || c.starting,
+			Unread:         r.unread[c.meta.ID],
+			ReplyAttention: c.replyAttention,
+		})
+	}
+	return out
 }
 
 func (r *ChatRuntime) ListState() []ChatListState {
@@ -971,6 +1080,8 @@ func (r *ChatRuntime) loadItems(c *runtimeSession) {
 	}
 	c.loaded = true
 	c.dirty = false
+	c.preview, c.assistantTurns, c.lastExecError = core.ChatBoardSummary(items)
+	c.summaryOK = true
 }
 
 func (r *ChatRuntime) pump(chatID string) {
