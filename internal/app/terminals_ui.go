@@ -30,18 +30,14 @@ func (a *App) sidebarTerminalRow(item *terminalItem, hcActions bool, tr s.Attr) 
 	selected := sel(a, func() bool { return a.terminals.selected == item })
 	machine := sel(a, func() string { return item.machineLabel() })
 	b := ui.ButtonBase().Key("sidebar-term:"+terminalRowKey(item)).Style(tr,
-		s.Width(s.Fill), s.Height(sidebarRowHeight), s.Padding(0, 8), s.Radius(6), s.Gap(7), s.Align(s.Center), s.NoShrink(true),
-		s.Background(func() s.Color {
-			if selected.Get() {
-				return jui.SidebarSelectedFill(t)
-			}
-			return s.Transparent
-		}),
-		s.When(func() bool { return !selected.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover))),
+		s.Width(s.Fill), s.Height(sidebarRowHeight), s.Padding(0, 8, 0, 18), s.Radius(sidebarRowRadius), s.Gap(8), s.Align(s.Center), s.NoShrink(true),
+		s.When(func() bool { return selected.Get() }, sidebarActiveRow(t)),
+		s.When(func() bool { return !selected.Get() }, s.Hover(s.Background(sidebarHoverFill(t)))),
 	).Label("sidebar terminal " + item.name).Tooltip(tip).
 		Children(func() {
 			a.sidebarTerminalStatusDot(item)
-			ui.Text(item.name).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(tip)
+			ui.Text(item.name).Style(s.FontSize(13), s.FontWeight(500), s.SingleLine(true), s.MinWidth(0), s.Grow(1),
+				s.TextColor(func() s.Color { return sidebarRowInk(t, selected.Get()) })).Tooltip(tip)
 			ui.Show(func() bool { return machine.Get() != "本机" }, func() {
 				ui.Text(machine).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
 					TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(tip)

@@ -326,7 +326,7 @@ func TestWorkbenchRailShowsNestedFoldableWorktrees(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing worktree row %q", wtPath)
 	}
-	selectedFill := jui.SidebarSelectedFill(jui.LightAppearance)
+	selectedFill := sidebarActiveFill(jui.LightAppearance)
 	if px := tt.Image().RGBAAt(int(mainRow.X+mainRow.W-6), int(mainRow.Y+mainRow.H/2)); !sidebarSameColor(px, selectedFill) {
 		t.Fatalf("main worktree row = %v, want the selected fill %v", px, selectedFill)
 	}

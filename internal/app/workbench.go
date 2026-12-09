@@ -45,6 +45,47 @@ func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
 	return &t
 }
 
+// The rail's row language: one calm gray at rest, ink for the row that is
+// open, and a paper pill with a hairline shadow that lifts it off the rail.
+// The values are the sidebar's own, so the pages inside the surface keep
+// their warmer paper palette.
+const (
+	sidebarRowRadius = float32(7)
+	sidebarInkMuted  = "#6B6F76"
+)
+
+func sidebarRowInk(t *ui.Theme, active bool) s.Color {
+	if active {
+		return t.Text
+	}
+	if t.Dark {
+		return t.TextMuted
+	}
+	return s.Hex(sidebarInkMuted)
+}
+
+func sidebarHoverFill(t *ui.Theme) s.Color {
+	if t.Dark {
+		return t.SurfaceHover
+	}
+	return s.RGBA(27, 27, 24, 0.05)
+}
+
+func sidebarActiveFill(t *ui.Theme) s.Color {
+	if t.Dark {
+		return t.SurfacePressed
+	}
+	return s.Hex("#FFFFFF")
+}
+
+func sidebarActiveRow(t *ui.Theme) s.Attr {
+	shadow := s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(0, 0, 0, 0.06)}
+	if t.Dark {
+		shadow.Color = s.RGBA(0, 0, 0, 0.35)
+	}
+	return s.Of(s.Background(sidebarActiveFill(t)), s.Shadow(shadow))
+}
+
 func pickerAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
 	t.Background = jui.RaisedSurface(base)

@@ -40,7 +40,7 @@ func (a *App) scheduleEntry(project Project) {
 		return
 	}
 	active := a.workbenchPage == pageSchedules && a.schedules != nil && a.schedules.project.ID == project.ID
-	a.workbenchRailRow("project schedules", jui.IconClock, "定时任务", 0, active, false, false, func() {
+	a.workbenchRailRow("project schedules", jui.IconClock, "定时任务", 0, active, func() {
 		a.setWorkbenchPage(pageSchedules)
 	})
 }

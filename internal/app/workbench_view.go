@@ -541,19 +541,23 @@ func (a *App) workbenchProjectCard() {
 	t := c.Theme()
 	state := a.sidebarView()
 	picker := sel(a, func() bool { return a.sidebarState.projectPicker })
-	b := ui.ButtonBase().Label("workbench project card").Style(s.Width(s.Fill), s.Height(40), s.Radius(8), s.Padding(5, 8), s.Gap(8), s.Align(s.Center), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-		Border), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(27, 27, 24, 0.05)}),
-		s.When(picker, s.Background(s.Palette.SurfaceHover)),
-		s.Hover(s.Background(s.Palette.SurfaceHover)))
+	// The switcher is not a card: it floats on the rail, and only its hover
+	// or its open menu gives it a quiet fill.
+	b := ui.ButtonBase().Label("workbench project card").Style(
+		s.Width(s.Fill), s.Height(34), s.Radius(sidebarRowRadius), s.Padding(0, 6), s.Gap(8), s.Align(s.Center),
+		s.Background(s.Transparent),
+		s.When(picker, s.Background(sidebarHoverFill(t))),
+		s.Hover(s.Background(sidebarHoverFill(t))),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}))
+	hovered := ui.NewSignal(false)
+	b.OnHover(hovered.Set)
 	b.Children(func() {
 		ui.DynamicOn(a.workbenchRepaint().Get, func(uint64) {
 			project, ok := a.selectedProject()
 			name := "Ungrouped"
 			sub := ""
-			count := 0
 			if ok {
 				name = project.Name
-				count = len(a.workbenchChats())
 				host := strings.TrimSpace(project.Machine)
 				if host == "" {
 					host = "Local"
@@ -567,23 +571,20 @@ func (a *App) workbenchProjectCard() {
 					sub += " · " + base
 				}
 			}
-			ui.Box().Style(s.Width(28), s.Height(28), s.Radius(7), s.Background(s.Palette.Text), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+			ui.Box().Style(s.Width(22), s.Height(22), s.Radius(6), s.Background(s.Palette.Text), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
 				Children(func() {
-					ui.Icon(jui.IconCode).Style(s.FontSize(15), s.TextColor(s.Palette.Background))
+					ui.Icon(jui.IconCode).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
 				})
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-					ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.
-						Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-					if count > 0 {
-						ui.Text(strconv.Itoa(count)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
-					}
-				})
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(0)).Children(func() {
+				ui.Text(name).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				if sub != "" {
-					ui.Text(sub).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0)).Tooltip(project.Path)
+					ui.Text(sub).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.MinWidth(0)).Tooltip(project.Path)
 				}
 			})
-			ui.Icon(jui.IconChevronDown).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+			ui.Icon(jui.IconChevronDown).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true),
+				s.Opacity(1),
+				s.When(func() bool { return !hovered.Get() && !picker.Get() && !b.FocusWithin() }, s.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
 		})
 	})
 	b.OnClick(func() {
@@ -597,15 +598,19 @@ func (a *App) workbenchRailFooter() {
 	c := ui.Current()
 	t := c.Theme()
 	ui.Column().Label("workbench rail footer").Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(1), s.Padding(8, 0, 0, 0)).Children(func() {
-		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(s.Palette.Border), s.Margin(0, 8, 8, 8))
+		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(s.RGBA(27, 27, 24, 0.05)), s.Margin(0, 8, 8, 8))
+		// One 16 DIP icon cage in every footer row keeps the status dot
+		// exactly under the Archive and Settings marks.
 		footRow := func(label, text string, icon *ui.SVG, trailing string, fn func()) {
-			b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
-				s.Hover(s.Background(s.RGBA(27, 27, 24, 0.055))))
+			b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
+				s.Hover(s.Background(sidebarHoverFill(t))))
 			b.Children(func() {
-				if icon != nil {
-					ui.Icon(icon).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-				}
-				ui.Text(text).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
+				ui.Box().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+					if icon != nil {
+						ui.Icon(icon).Style(s.FontSize(15), s.TextColor(sidebarRowInk(t, false)), s.NoShrink(true))
+					}
+				})
+				ui.Text(text).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(sidebarRowInk(t, false)), s.SingleLine(true), s.Grow(1))
 				if trailing != "" {
 					ui.Text(trailing).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 				}
@@ -623,19 +628,21 @@ func (a *App) workbenchRailFooter() {
 			}
 			footRow("archive entry", "Archive", iconArchive, trailing, a.openArchive)
 			footRow("sidebar settings", "Settings", iconGear, "⌘,", a.openSettings)
-			state := "Disconnected · This Mac"
+			state := "Disconnected"
 			dot := s.Palette.Warning
 			if a.conn.Connected() {
-				state, dot = "Connected · This Mac", s.Palette.Success
+				state, dot = "Connected", s.Palette.Success
 			} else if a.conn.Err != nil {
 				dot = s.Palette.Danger
 			}
 			_, hint := a.connHint()
-			row := ui.Row().Label("hc status").Style(s.Height(24), s.Width(s.Fill), s.Padding(0, 8), s.Gap(8), s.Align(s.Center)).Tooltip(hint)
+			row := ui.Row().Label("hc status").Style(s.Height(sidebarRowHeight), s.Width(s.Fill), s.Padding(0, 8), s.Gap(8), s.Align(s.Center)).Tooltip(hint)
 			row.Children(func() {
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dot), s.NoShrink(true))
-				ui.Text(state).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
-				ui.Text(a.runningVersion()).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true)).
+				ui.Box().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dot), s.NoShrink(true))
+				})
+				ui.Text(state).Style(s.FontSize(13), s.TextColor(sidebarRowInk(t, false)), s.SingleLine(true), s.Grow(1))
+				ui.Text(a.runningVersion()).Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true)).
 					Tooltip("jijm " + a.runningVersion())
 				ui.Show(sel(a, a.updateAvailable), func() {
 					a.sidebarUpdateHint()
@@ -647,31 +654,55 @@ func (a *App) workbenchRailFooter() {
 
 func (a *App) workbenchRailNav() {
 	ui.DynamicOn(a.railRepaint().Get, func(string) {
+		c := ui.Current()
+		t := c.Theme()
 		project, hasProject := a.selectedProject()
-		a.workbenchBotRailSection(project, hasProject)
-		a.workbenchRailRow("rail chat", jui.IconChat, "Chat", len(a.workbenchChats()),
-			a.workbenchPage == pageChat, false, true, func() { a.setWorkbenchPage(pageChat) })
-		if hasProject {
-			a.scheduleEntry(project)
-		}
-		a.workbenchGitRail()
-		a.workbenchRailRow("rail github", jui.IconGitHub, "GitHub", 0,
-			a.workbenchPage == pageGitHub, false, true, func() { a.setWorkbenchPage(pageGitHub) })
-		a.workbenchTerminalRailRow()
-		if terms := a.workbenchTerminals(); len(terms) > 0 {
-			keys := make([]string, len(terms))
-			for i, item := range terms {
-				keys[i] = "sidebar-term:" + terminalRowKey(item)
-			}
-			tr := a.listExitTransition("rail-terminals:"+a.selectedProjectID, keys, jui.ListRowExitTransition)
-			ui.Column().Style(s.Padding(2, 0, 2, 8), s.Gap(1)).Label("rail terminals").Children(func() {
-				for _, item := range terms {
-					a.sidebarTerminalRow(item, a.hc != nil || item.jijmHost != "", tr)
-				}
+		// The rail reads in four chunks. The caption is the only all-caps
+		// text in the shell: 11 DIP, one calm gray, wide tracking.
+		section := func(title string, rows func()) {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+				ui.Text(title).Style(
+					s.FontSize(11), s.FontWeight(600), s.LetterSpacing(0.6),
+					s.TextColor(jui.InkTertiaryColor(t)),
+					s.Padding(0, 8, 4, 8), s.SingleLine(true),
+				)
+				rows()
 			})
 		}
-		a.workbenchRailRow("rail files", iconFolder, "Files", 0,
-			a.workbenchPage == pageFiles, false, false, func() { a.setWorkbenchPage(pageFiles) })
+		ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+			section("INBOX", func() {
+				a.workbenchRailRow("rail chat", jui.IconChat, "Chat", len(a.workbenchChats()),
+					a.workbenchPage == pageChat, func() { a.setWorkbenchPage(pageChat) })
+				if hasProject {
+					a.scheduleEntry(project)
+				}
+			})
+			section("BOTS", func() {
+				a.workbenchBotRailSection(project, hasProject)
+			})
+			section("DEVELOPMENT", func() {
+				a.workbenchGitRail()
+				a.workbenchRailRow("rail github", jui.IconGitHubLine, "GitHub", 0,
+					a.workbenchPage == pageGitHub, func() { a.setWorkbenchPage(pageGitHub) })
+				a.workbenchTerminalRailRow()
+				if terms := a.workbenchTerminals(); len(terms) > 0 {
+					keys := make([]string, len(terms))
+					for i, item := range terms {
+						keys[i] = "sidebar-term:" + terminalRowKey(item)
+					}
+					tr := a.listExitTransition("rail-terminals:"+a.selectedProjectID, keys, jui.ListRowExitTransition)
+					ui.Column().Style(s.Padding(2, 0, 2, 8), s.Gap(1)).Label("rail terminals").Children(func() {
+						for _, item := range terms {
+							a.sidebarTerminalRow(item, a.hc != nil || item.jijmHost != "", tr)
+						}
+					})
+				}
+			})
+			section("RESOURCES", func() {
+				a.workbenchRailRow("rail files", iconFolder, "Files", 0,
+					a.workbenchPage == pageFiles, func() { a.setWorkbenchPage(pageFiles) })
+			})
+		})
 	})
 }
 
@@ -683,24 +714,20 @@ func (a *App) workbenchBotRailSection(project Project, hasProject bool) {
 		entries = a.sidebarBotEntriesForProject(project.ID)
 	}
 	active := a.workbenchPage == pageBot
-	color := s.Palette.TextMuted
-	weight := 400
-	if active {
-		color, weight = s.Palette.Text, 600
-	}
-	row := ui.Row().Label("rail bot row").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Align(s.Center), s.Gap(2),
-		s.When(active && len(entries) == 0, s.Background(s.Palette.SurfacePressed)),
-		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}))
+	ink := sidebarRowInk(t, active)
+	row := ui.Row().Label("rail bot row").Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Align(s.Center), s.Position(s.Relative),
+		s.When(active && len(entries) == 0, sidebarActiveRow(t)),
+		s.When(!(active && len(entries) == 0), s.Hover(s.Background(sidebarHoverFill(t)))),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).
+		Group()
+	hovered := ui.NewSignal(false)
+	row.OnHover(hovered.Set)
+	visible := func() bool { return hovered.Get() || row.FocusWithin() }
 	row.Children(func() {
-		b := ui.ButtonBase().Label("rail bot").Style(s.Grow(1), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
-			s.When(!(active && len(entries) == 0), s.Hover(s.Background(s.Palette.SurfaceHover))))
+		b := ui.ButtonBase().Label("rail bot").Style(s.Grow(1), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 28, 0, 8), s.Gap(9), s.Align(s.Center))
 		b.Children(func() {
-			ui.Icon(jui.IconBot).Style(s.FontSize(16), s.TextColor(color), s.NoShrink(true))
-			ui.Text("Bot").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(s.Weight(weight)), s.TextColor(color), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-			if len(entries) > 0 {
-				ui.Text(strconv.Itoa(len(entries))).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
-			}
-			ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+			ui.Icon(jui.IconBot).Style(s.FontSize(16), s.TextColor(ink), s.NoShrink(true))
+			ui.Text("Bot").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		})
 		b.OnClick(func() {
 			if a.workbenchPage == pageBot {
@@ -709,18 +736,14 @@ func (a *App) workbenchBotRailSection(project Project, hasProject bool) {
 			a.setWorkbenchPage(pageBot)
 			a.publishUI()
 		})
-		plus := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-			s.When(hasProject && !a.projectSaving, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-			Label("rail new bot").Tooltip(i18n.T("New Bot", "新建 Bot")).Disabled(a.projectSaving || !hasProject)
-		plus.Children(func() {
-			ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-		})
-		plus.OnClick(func() {
-			if a.projectSaving || !hasProject {
-				return
-			}
-			a.openNewBotDialog(project.ID)
-			a.publishUI()
+		sidebarTrailing(t, visible, len(entries), 20, func() {
+			sidebarAction("rail new bot", jui.IconPlus, i18n.T("New Bot", "新建 Bot"), func() {
+				if a.projectSaving || !hasProject {
+					return
+				}
+				a.openNewBotDialog(project.ID)
+				a.publishUI()
+			})
 		})
 	})
 	if len(entries) == 0 {
@@ -751,24 +774,22 @@ func (a *App) workbenchBotRow(projectID string, entry sidebarBotEntry) {
 	if instr := strings.TrimSpace(strings.Join(strings.Fields(bot.Instructions), " ")); instr != "" {
 		tip += "\n" + botCapRunes(instr, 36)
 	}
-	nameColor := s.Palette.Text
-	weight := 400
-	if active {
-		nameColor, weight = s.Palette.Text, 600
-	}
 	b := ui.ButtonBase().Key("wb-bot:"+bot.Key()).Label("bot row "+name).
-		Style(s.Width(s.Fill), s.Height(28), s.Radius(6), s.Padding(0, 8), s.Gap(7), s.Align(s.Center),
-			s.When(active, s.Background(jui.SidebarSelectedFill(t))),
-			s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover)))).Tooltip(tip)
+		Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 8, 0, 18), s.Gap(8), s.Align(s.Center),
+			s.When(active, sidebarActiveRow(t)),
+			s.When(!active, s.Hover(s.Background(sidebarHoverFill(t))))).Tooltip(tip)
 	b.Children(func() {
-		ui.Box().Style(s.Width(20), s.Height(20), s.Radius(6), s.NoShrink(true), s.Background(s.Palette.
-			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-			Border), s.Align(s.Center), s.Justify(s.Center)).
+		ink := sidebarRowInk(t, active)
+		ui.Box().Style(s.Width(20), s.Height(20), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
 			Label("bot row avatar " + bot.Key()).Children(func() {
 			src, custom := a.botAvatarSource(t, projectID, bot.Key())
-			botAvatarGlyph(20, 6, 11, src, custom)
+			if custom && src != nil {
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(18), s.Height(18), s.Radius(5))
+				return
+			}
+			ui.Icon(jui.IconBot).Style(s.FontSize(15), s.TextColor(ink))
 		})
-		ui.Text(name).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(s.Weight(weight)), s.TextColor(nameColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+		ui.Text(name).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		if status != "" {
 			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(statusInk), s.NoShrink(true))
 		}
@@ -816,31 +837,19 @@ func (a *App) workbenchBotRow(projectID string, entry sidebarBotEntry) {
 	})
 }
 
-func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int,
-	active, dot, chevron bool, fn func()) {
+func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int, active bool, fn func()) {
 	c := ui.Current()
 	t := c.Theme()
-	iconColor := s.Palette.TextMuted
-	weight := 400
-	if active {
-		iconColor, weight = s.Palette.Text, 600
-	}
-	b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
-		s.When(active, s.Background(s.Palette.SurfacePressed)),
-		s.When(!active, s.Hover(s.Background(s.RGBA(27, 27, 24, 0.055)))),
+	ink := sidebarRowInk(t, active)
+	b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
+		s.When(active, sidebarActiveRow(t)),
+		s.When(!active, s.Hover(s.Background(sidebarHoverFill(t)))),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}))
 	b.Children(func() {
-		ui.Icon(ic).Style(s.FontSize(16), s.TextColor(iconColor), s.NoShrink(true))
-		ui.Text(text).Style(s.FontSize(13), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.
-			Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-		if dot {
-			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.Success), s.NoShrink(true))
-		}
+		ui.Icon(ic).Style(s.FontSize(16), s.TextColor(ink), s.NoShrink(true))
+		ui.Text(text).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		if count > 0 {
 			ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
-		}
-		if chevron {
-			ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 		}
 	})
 	b.OnClick(func() {
@@ -850,6 +859,48 @@ func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int,
 		fn()
 		a.publishUI()
 	})
+}
+
+// sidebarTrailing is a row's one trailing slot: a quiet count at rest, and
+// the row's controls on hover or keyboard focus. The slot overlays the
+// row's right padding, so the count sits on the rail's edge and the
+// controls replace it in the same place instead of shifting the row.
+func sidebarTrailing(t *ui.Theme, visible func() bool, count int, width float32, actions func()) {
+	hidden := func() bool { return !visible() }
+	slot := ui.Box().Style(
+		s.Position(s.Absolute), s.Right(6), s.Top((sidebarRowHeight-20)/2),
+		s.Width(width), s.Height(20), s.Align(s.Center), s.Justify(s.Center),
+	)
+	slot.Children(func() {
+		if count > 0 {
+			ui.Text(strconv.Itoa(count)).Style(
+				s.Font("monospace"), s.FontSize(11), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true),
+				s.Opacity(1),
+				s.When(visible, s.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+			)
+		}
+		if actions == nil {
+			return
+		}
+		ui.Row().Style(
+			s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+			s.Align(s.Center), s.Justify(s.Center), s.Gap(2),
+			s.Opacity(1),
+			s.When(hidden, s.Opacity(0)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+		).Children(actions)
+	})
+}
+
+// sidebarAction is one 20 DIP control revealed by its row's hover.
+func sidebarAction(label string, ic *ui.SVG, tip string, fn func()) {
+	b := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+		s.Hover(s.Background(s.RGBA(27, 27, 24, 0.08)))).Label(label).Tooltip(tip)
+	b.Children(func() {
+		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	})
+	b.OnClick(fn)
 }
 
 func (a *App) workbenchGitRail() {
@@ -893,26 +944,19 @@ func (a *App) workbenchGitRailRow(multiple, folded bool) {
 	c := ui.Current()
 	t := c.Theme()
 	active := a.workbenchPage == pageGit
-	color := s.Palette.TextMuted
-	weight := 400
-	if active {
-		color, weight = s.Palette.Text, 600
-	}
-	row := ui.Row().Label("rail git row").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Align(s.Center), s.Gap(2),
-		s.When(active, s.Background(s.Palette.SurfacePressed)))
+	ink := sidebarRowInk(t, active)
+	row := ui.Row().Label("rail git row").Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Align(s.Center), s.Position(s.Relative),
+		s.When(active, sidebarActiveRow(t)),
+		s.When(!active, s.Hover(s.Background(sidebarHoverFill(t)))),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).Group()
+	hovered := ui.NewSignal(false)
+	row.OnHover(hovered.Set)
+	visible := func() bool { return hovered.Get() || row.FocusWithin() }
 	row.Children(func() {
-		b := ui.ButtonBase().Label("rail git").Style(s.Grow(1), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
-			s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover))))
+		b := ui.ButtonBase().Label("rail git").Style(s.Grow(1), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 48, 0, 8), s.Gap(9), s.Align(s.Center))
 		b.Children(func() {
-			ui.Icon(iconGit).Style(s.FontSize(16), s.TextColor(color), s.NoShrink(true))
-			ui.Text("Git").Style(s.FontSize(13), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.
-				Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-			if count := len(a.git.data.Status.Entries); count > 0 {
-				ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
-			}
-			if !multiple {
-				ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
-			}
+			ui.Icon(iconGit).Style(s.FontSize(16), s.TextColor(ink), s.NoShrink(true))
+			ui.Text("Git").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		})
 		b.OnClick(func() {
 			if a.workbenchPage == pageGit {
@@ -921,32 +965,33 @@ func (a *App) workbenchGitRailRow(multiple, folded bool) {
 			a.setWorkbenchPage(pageGit)
 			a.publishUI()
 		})
-		refresh := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-			s.Hover(s.Background(s.Palette.SurfaceHover))).Label("rail git refresh").
-			Tooltip(i18n.T("Refresh Git", "刷新 Git"))
-		refresh.Children(func() {
-			ui.Icon(jui.IconRefresh).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-		})
-		refresh.OnClick(func() {
-			a.refreshGitPanel()
-			a.publishUI()
-		})
-		if !multiple {
-			return
+		count := len(a.git.data.Status.Entries)
+		width := float32(20)
+		if multiple {
+			width = 44
 		}
-		fold := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-			s.Hover(s.Background(s.Palette.SurfaceHover))).Label("rail git fold").
-			Tooltip(i18n.T("Toggle repositories", "展开或收起仓库列表"))
-		fold.Children(func() {
-			icon := jui.IconChevronRight
-			if !folded {
-				icon = jui.IconChevronDown
+		sidebarTrailing(t, visible, count, width, func() {
+			sidebarAction("rail git refresh", jui.IconRefresh, i18n.T("Refresh Git", "刷新 Git"), func() {
+				a.refreshGitPanel()
+				a.publishUI()
+			})
+			if !multiple {
+				return
 			}
-			ui.Icon(icon).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)))
-		})
-		fold.OnClick(func() {
-			a.toggleGitRailFold()
-			a.publishUI()
+			fold := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+				s.Hover(s.Background(s.RGBA(27, 27, 24, 0.08)))).Label("rail git fold").
+				Tooltip(i18n.T("Toggle repositories", "展开或收起仓库列表"))
+			fold.Children(func() {
+				icon := jui.IconChevronRight
+				if !folded {
+					icon = jui.IconChevronDown
+				}
+				ui.Icon(icon).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+			fold.OnClick(func() {
+				a.toggleGitRailFold()
+				a.publishUI()
+			})
 		})
 	})
 }
@@ -958,20 +1003,19 @@ func (a *App) workbenchGitRepoRailRow(path string, hasWorktrees bool) {
 	inLinkedWt := hasCurWt && !samePath(curWt.Path, path)
 	active := a.workbenchPage == pageGit && !hasWorktrees && !inLinkedWt &&
 		(a.git.repositories.selected == "" || samePath(a.git.repositories.selected, path))
-	color := s.Palette.TextMuted
-	weight := 400
-	if active {
-		color, weight = s.Palette.Text, 600
-	}
-	row := ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Align(s.Center), s.Gap(2),
-		s.When(active, s.Background(jui.SidebarSelectedFill(t))))
+	ink := sidebarRowInk(t, active)
+	row := ui.Row().Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Align(s.Center), s.Position(s.Relative),
+		s.When(active, sidebarActiveRow(t)),
+		s.When(!active, s.Hover(s.Background(sidebarHoverFill(t))))).Group()
+	hovered := ui.NewSignal(false)
+	row.OnHover(hovered.Set)
+	visible := func() bool { return hovered.Get() || row.FocusWithin() }
 	row.Children(func() {
-		b := ui.ButtonBase().Label("rail repo "+path).Style(s.Grow(1), s.Height(26), s.Radius(6), s.Padding(0, 8, 0, 22), s.Gap(7), s.Align(s.Center),
-			s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover)))).Tooltip(path)
+		b := ui.ButtonBase().Label("rail repo "+path).Style(s.Grow(1), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 28, 0, 22), s.Gap(7), s.Align(s.Center)).Tooltip(path)
 		b.Children(func() {
-			ui.Icon(jui.IconGitRepo).Style(s.FontSize(14), s.TextColor(color), s.NoShrink(true))
+			ui.Icon(jui.IconGitRepo).Style(s.FontSize(15), s.TextColor(ink), s.NoShrink(true))
 			ui.Text(gitRailRepoLabel(a.git.repositories.base.cwd, path)).
-				Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(s.Weight(weight)), s.TextColor(color), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		})
 		b.OnClick(func() {
 			a.selectGitRepository(path)
@@ -982,19 +1026,21 @@ func (a *App) workbenchGitRepoRailRow(path string, hasWorktrees bool) {
 			return
 		}
 		wtFolded := a.gitWorktreesFolded()
-		fold := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-			s.Hover(s.Background(s.Palette.SurfaceHover))).Label("rail worktrees fold").
-			Tooltip(i18n.T("Toggle worktrees", "展开或收起 worktree"))
-		fold.Children(func() {
-			ic := jui.IconChevronDown
-			if wtFolded {
-				ic = jui.IconChevronRight
-			}
-			ui.Icon(ic).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)))
-		})
-		fold.OnClick(func() {
-			a.toggleGitWorktreesFold()
-			a.publishUI()
+		sidebarTrailing(t, visible, 0, 20, func() {
+			fold := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+				s.Hover(s.Background(s.RGBA(27, 27, 24, 0.08)))).Label("rail worktrees fold").
+				Tooltip(i18n.T("Toggle worktrees", "展开或收起 worktree"))
+			fold.Children(func() {
+				ic := jui.IconChevronDown
+				if wtFolded {
+					ic = jui.IconChevronRight
+				}
+				ui.Icon(ic).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+			fold.OnClick(func() {
+				a.toggleGitWorktreesFold()
+				a.publishUI()
+			})
 		})
 	})
 }
@@ -1012,22 +1058,17 @@ func (a *App) workbenchGitWorktreeTree(worktrees []workbenchWorktree) {
 			for _, w := range worktrees {
 				w := w
 				active := a.workbenchPage == pageGit && hasCurWt && samePath(curWt.Path, w.Path)
-				color := s.Palette.TextMuted
-				weight := 400
-				if active {
-					color, weight = s.Palette.Text, 600
-				}
+				ink := sidebarRowInk(t, active)
 				label := strings.TrimSpace(w.Branch)
 				if label == "" {
 					label = filepath.Base(filepath.Clean(w.Path))
 				}
-				b := ui.ButtonBase().Label("rail worktree "+w.Path).Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Padding(0, 8), s.Gap(7), s.Align(s.Center),
-					s.When(active, s.Background(jui.SidebarSelectedFill(t))),
-					s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover)))).Tooltip(w.Path)
+				b := ui.ButtonBase().Label("rail worktree "+w.Path).Style(s.Width(s.Fill), s.Height(26), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(7), s.Align(s.Center),
+					s.When(active, sidebarActiveRow(t)),
+					s.When(!active, s.Hover(s.Background(sidebarHoverFill(t))))).Tooltip(w.Path)
 				b.Children(func() {
-					ui.Icon(jui.IconBranch).Style(s.FontSize(13), s.TextColor(color), s.NoShrink(true))
-					ui.Text(label).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.
-						Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					ui.Icon(jui.IconBranch).Style(s.FontSize(15), s.TextColor(ink), s.NoShrink(true))
+					ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				})
 				b.OnClick(func() {
 					a.selectGitWorktree(w.Path)
@@ -1087,24 +1128,19 @@ func (a *App) workbenchTerminalRailRow() {
 	c := ui.Current()
 	t := c.Theme()
 	active := a.workbenchPage == pageTerminal
-	color := s.Palette.TextMuted
-	weight := 400
-	if active {
-		color, weight = s.Palette.Text, 600
-	}
-	row := ui.Row().Label("rail terminal row").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Align(s.Center), s.Gap(2),
-		s.When(active, s.Background(s.Palette.SurfacePressed)))
+	ink := sidebarRowInk(t, active)
+	row := ui.Row().Label("rail terminal row").Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Align(s.Center), s.Position(s.Relative),
+		s.When(active, sidebarActiveRow(t)),
+		s.When(!active, s.Hover(s.Background(sidebarHoverFill(t)))),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).Group()
+	hovered := ui.NewSignal(false)
+	row.OnHover(hovered.Set)
+	visible := func() bool { return hovered.Get() || row.FocusWithin() }
 	row.Children(func() {
-		b := ui.ButtonBase().Label("rail terminal").Style(s.Grow(1), s.Height(30), s.Radius(6), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
-			s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover))))
+		b := ui.ButtonBase().Label("rail terminal").Style(s.Grow(1), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 28, 0, 8), s.Gap(9), s.Align(s.Center))
 		b.Children(func() {
-			ui.Icon(iconTerminal).Style(s.FontSize(16), s.TextColor(color), s.NoShrink(true))
-			ui.Text(i18n.T("Terminal", "终端")).Style(s.FontSize(13), s.FontWeight(s.Weight(weight)), s.TextColor(s.Palette.
-				Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-			if count := len(a.workbenchTerminals()); count > 0 {
-				ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
-			}
-			ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+			ui.Icon(iconTerminal).Style(s.FontSize(16), s.TextColor(ink), s.NoShrink(true))
+			ui.Text(i18n.T("Terminal", "终端")).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		})
 		b.OnClick(func() {
 			if a.workbenchPage == pageTerminal {
@@ -1113,17 +1149,19 @@ func (a *App) workbenchTerminalRailRow() {
 			a.setWorkbenchPage(pageTerminal)
 			a.publishUI()
 		})
-		plus := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-			s.Hover(s.Background(s.Palette.SurfaceHover))).
-			Label("rail new terminal").Tooltip(i18n.T("New terminal (⌘T)", "新建终端 (⌘T)"))
-		plus.Children(func() {
-			ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		sidebarTrailing(t, visible, len(a.workbenchTerminals()), 20, func() {
+			plus := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+				s.Hover(s.Background(s.RGBA(27, 27, 24, 0.08)))).
+				Label("rail new terminal").Tooltip(i18n.T("New terminal (⌘T)", "新建终端 (⌘T)"))
+			plus.Children(func() {
+				ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+			plus.OnClick(func() {
+				a.newTerminalFromSidebar()
+				a.publishUI()
+			})
+			workbenchPopover(plus, a.bindBool(&a.terminalsView().picker), func(ui.Element) { a.terminalHostPickerPanel() })
 		})
-		plus.OnClick(func() {
-			a.newTerminalFromSidebar()
-			a.publishUI()
-		})
-		workbenchPopover(plus, a.bindBool(&a.terminalsView().picker), func(ui.Element) { a.terminalHostPickerPanel() })
 	})
 }
 
