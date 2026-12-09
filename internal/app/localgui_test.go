@@ -122,6 +122,7 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
 	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
+	t.Cleanup(waitSettings)
 	a := New("")
 	a.guiClient = true
 	if err := a.openLocalDocuments(); err != nil {
@@ -189,6 +190,7 @@ func TestGUICreatesChatOnLocalHost(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
 	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
+	t.Cleanup(waitSettings)
 
 	a := New("")
 	a.guiClient = true
@@ -209,6 +211,7 @@ func TestGUIEmptyProjectionDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) 
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
 	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
+	t.Cleanup(waitSettings)
 
 	a := New("")
 	a.guiClient = true

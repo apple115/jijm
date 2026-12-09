@@ -68,6 +68,9 @@ type remoteHostTestBackend struct {
 	questionErr  error
 	sent         []string
 	newChats     []string
+	createdChats []remote.NewChatParams
+	onCreateChat func(remote.NewChatParams)
+	onSend       func(chatID, text string)
 	// syncErr makes every Sync call fail with err. It fails the session while
 	// leaving the transport and the connection healthy, so a test can tell a
 	// session error from a transport error.
@@ -77,6 +80,9 @@ type remoteHostTestBackend struct {
 	commandRefreshes  []string
 	commandReads      []string
 	onCommandsRefresh func(chatID string)
+	projectCommands   map[string]remote.ChatCommandsResult
+	projectCmdRefresh []string
+	onProjectCommands func(projectID, engine string)
 }
 
 func newRemoteHostTestBackend(svc *localDocsService) *remoteHostTestBackend {
@@ -181,15 +187,31 @@ func (b *remoteHostTestBackend) Chat(chatID string) (remote.ChatSnapshot, error)
 
 func (b *remoteHostTestBackend) Send(chatID, text, itemID string, images []remote.ChatImageUpload) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	if b.unknownChats[chatID] {
+		b.mu.Unlock()
+		return remote.ErrUnknownChat
+	}
 	b.sent = append(b.sent, text)
+	id := fmt.Sprintf("%016x", len(b.sent))
+	item := remote.ChatItem{
+		ID: id, Kind: "user", Text: text, HasImages: len(images) > 0,
+	}
 	snapshot := b.chatSnapshot
 	snapshot.Version++
-	id := fmt.Sprintf("%016x", len(b.sent))
-	snapshot.Items = append(snapshot.Items, remote.ChatItem{
-		ID: id, Kind: "user", Text: text, HasImages: len(images) > 0,
-	})
+	snapshot.Items = append(snapshot.Items, item)
 	b.chatSnapshot = snapshot
+	if b.chatSnapshots != nil {
+		if perChat, ok := b.chatSnapshots[chatID]; ok {
+			perChat.Version++
+			perChat.Items = append(perChat.Items, item)
+			b.chatSnapshots[chatID] = perChat
+		}
+	}
+	hook := b.onSend
+	b.mu.Unlock()
+	if hook != nil {
+		hook(chatID, text)
+	}
 	return nil
 }
 
@@ -198,6 +220,23 @@ func (b *remoteHostTestBackend) NewChat(projectID string) (string, error) {
 	defer b.mu.Unlock()
 	b.newChats = append(b.newChats, projectID)
 	return "abcdef31", nil
+}
+
+func (b *remoteHostTestBackend) CreateChat(params remote.NewChatParams) (string, error) {
+	b.mu.Lock()
+	b.newChats = append(b.newChats, params.ProjectID)
+	b.createdChats = append(b.createdChats, params)
+	id := strings.ToLower(strings.TrimSpace(params.ChatID))
+	if id == "" {
+		id = "abcdef31"
+	}
+	delete(b.unknownChats, id)
+	hook := b.onCreateChat
+	b.mu.Unlock()
+	if hook != nil {
+		hook(params)
+	}
+	return id, nil
 }
 
 func (b *remoteHostTestBackend) sentTexts() []string {
@@ -221,6 +260,9 @@ func (b *remoteHostTestBackend) ChatSettings(chatID string) (remote.ChatSettings
 func (b *remoteHostTestBackend) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.unknownChats[chatID] {
+		return remote.ChatCommandsResult{}, remote.ErrUnknownChat
+	}
 	b.commandReads = append(b.commandReads, chatID)
 	return b.chatCommands[chatID], nil
 }
@@ -234,6 +276,35 @@ func (b *remoteHostTestBackend) RefreshChatCommands(chatID string) error {
 		hook(chatID)
 	}
 	return nil
+}
+
+func (b *remoteHostTestBackend) ProjectCommandsSnapshot(projectID, engine string) (remote.ChatCommandsResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.projectCommands[projectID+"|"+engine], nil
+}
+
+func (b *remoteHostTestBackend) RefreshProjectCommands(projectID, engine string) error {
+	b.mu.Lock()
+	b.projectCmdRefresh = append(b.projectCmdRefresh, projectID+"|"+engine)
+	hook := b.onProjectCommands
+	b.mu.Unlock()
+	if hook != nil {
+		hook(projectID, engine)
+	}
+	return nil
+}
+
+func (b *remoteHostTestBackend) setOnCreateChat(fn func(remote.NewChatParams)) {
+	b.mu.Lock()
+	b.onCreateChat = fn
+	b.mu.Unlock()
+}
+
+func (b *remoteHostTestBackend) setOnProjectCommands(fn func(projectID, engine string)) {
+	b.mu.Lock()
+	b.onProjectCommands = fn
+	b.mu.Unlock()
 }
 
 func (b *remoteHostTestBackend) setChatCommands(chatID string, result remote.ChatCommandsResult) {

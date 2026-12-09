@@ -16,6 +16,7 @@ import (
 	"jijm/internal/doc"
 	"jijm/internal/engine"
 	"jijm/internal/localstore"
+	"jijm/internal/remote"
 	"jijm/internal/sshlogs"
 )
 
@@ -1054,6 +1055,202 @@ func TestChatRuntimeParsesAskUserQuestionPermission(t *testing.T) {
 		}
 		if snap.Items[0].Questions[0].Question != "选哪种提问形式？" || len(snap.Items[0].Questions[0].Options) != 2 {
 			t.Fatalf("projected question = %+v", snap.Items[0].Questions[0])
+		}
+	})
+}
+
+func TestChatRuntimeCreateChatIdempotent(t *testing.T) {
+	svc := openRuntimeService(t)
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	autoFalse := false
+	autoTrue := true
+	loop.do(t, func() {
+		id, err := r.CreateChat(remote.NewChatParams{
+			ProjectID: "p1",
+			ChatID:    "AB12CD34",
+			AutoTitle: &autoTrue,
+		})
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		if id != "ab12cd34" {
+			t.Fatalf("CreateChat id = %q, want ab12cd34", id)
+		}
+		// Duplicate idempotent call does not replace auto title.
+		id2, err := r.CreateChat(remote.NewChatParams{
+			ProjectID: "p1",
+			ChatID:    "ab12cd34",
+			AutoTitle: &autoTrue,
+		})
+		if err != nil || id2 != "ab12cd34" {
+			t.Fatalf("idempotent CreateChat = (%q, %v)", id2, err)
+		}
+		// Explicit manual title (auto_title=false) updates existing row idempotently.
+		id3, err := r.CreateChat(remote.NewChatParams{
+			ProjectID: "p1",
+			ChatID:    "ab12cd34",
+			Title:     "Manual title",
+			AutoTitle: &autoFalse,
+		})
+		if err != nil || id3 != "ab12cd34" {
+			t.Fatalf("CreateChat rename = (%q, %v)", id3, err)
+		}
+		meta, ok := svc.ChatMeta("ab12cd34")
+		if !ok || meta.Title != "Manual title" || meta.AutoTitle {
+			t.Fatalf("stored chat meta = %+v, found=%v", meta, ok)
+		}
+	})
+}
+
+func TestChatRuntimeTextDeltaStreamingAndFinalize(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "12345678")
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		c := r.chat(meta.ID)
+		userID := r.appendUser(c, "stream please", nil)
+		c.turn = &runtimeTurn{pending: runtimePending{id: userID}}
+		rev0 := c.rev
+
+		r.applyTextDelta(c, engine.Event{Kind: engine.TextDelta, ReplyID: "as:m1:0", Text: "Hello"})
+		r.applyTextDelta(c, engine.Event{Kind: engine.TextDelta, ReplyID: "as:m1:0", Text: " world"})
+		if c.rev != rev0+2 {
+			t.Fatalf("rev = %d, want %d", c.rev, rev0+2)
+		}
+
+		// Reloading persisted items during SubscribeChat must preserve in-flight streamItems.
+		if err := r.SubscribeChat(meta.ID); err != nil {
+			t.Fatalf("SubscribeChat: %v", err)
+		}
+		snap, _, err := r.CaptureChat(meta.ID)
+		if err != nil {
+			t.Fatalf("CaptureChat: %v", err)
+		}
+		if len(snap.Items) != 2 || snap.Items[1].ID != "as:m1:0" || snap.Items[1].Text != "Hello world" {
+			t.Fatalf("streaming snapshot = %+v", snap.Items)
+		}
+
+		// Streaming deltas must not write per-token items to localstore.
+		persisted, err := svc.LoadChatItems(meta.ID)
+		if err != nil {
+			t.Fatalf("LoadChatItems: %v", err)
+		}
+		if len(persisted) != 1 {
+			t.Fatalf("persisted items during stream = %+v, want only user row", persisted)
+		}
+
+		// Final text drops the stream row and persists once with a durable docID.
+		r.applyText(c, engine.Event{Kind: engine.TextFinal, ReplyID: "as:m1:0", Text: "Hello world!"})
+		if len(c.streamItems) != 0 {
+			t.Fatalf("streamItems not cleared on final: %+v", c.streamItems)
+		}
+		persisted, err = svc.LoadChatItems(meta.ID)
+		if err != nil || len(persisted) != 2 || persisted[1].Text != "Hello world!" {
+			t.Fatalf("persisted items after final = %+v (%v)", persisted, err)
+		}
+
+		// Partial stream without TextFinal flushes on Ended.
+		r.applyTextDelta(c, engine.Event{Kind: engine.TextDelta, ReplyID: "as:m2:0", Text: "partial tail"})
+		r.finishTurn(c, engine.Event{Kind: engine.Ended})
+		if len(c.streamItems) != 0 {
+			t.Fatalf("streamItems left after finishTurn: %+v", c.streamItems)
+		}
+		persisted, err = svc.LoadChatItems(meta.ID)
+		if err != nil || len(persisted) != 3 || persisted[2].Text != "partial tail" {
+			t.Fatalf("persisted items after finishTurn = %+v (%v)", persisted, err)
+		}
+	})
+}
+
+type fakeCommandRefresherChat struct {
+	*fakeRuntimeChat
+	refreshCalls int
+}
+
+func (f *fakeCommandRefresherChat) RefreshCommands() error {
+	f.mu.Lock()
+	f.refreshCalls++
+	f.mu.Unlock()
+	f.events <- engine.Event{
+		Kind:     engine.Commands,
+		Commands: []engine.Command{{Name: "lead", Description: "Lead agents"}},
+	}
+	return nil
+}
+
+func TestChatRuntimeRefreshCommandsOnActiveSessionAndScopeCache(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createProjectChat(t, svc, "aaaaaaaa", "proj-1", core.ChatRoleUser)
+	other := createProjectChat(t, svc, "bbbbbbbb", "proj-1", core.ChatRoleUser)
+	loop := newSessionLoop()
+	defer loop.stop()
+
+	oldStart := startRuntimeSession
+	var created []*fakeCommandRefresherChat
+	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
+		f := &fakeCommandRefresherChat{fakeRuntimeChat: newFakeRuntimeChat("sess-cmd")}
+		created = append(created, f)
+		return f, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+
+	r := NewChatRuntime(SessionConfig{
+		Docs:     svc,
+		Context:  context.Background(),
+		Post:     loop.post,
+		Cwd:      t.TempDir(),
+		Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice:   func(string, bool) {},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	// Start and mark session ready without commands (simulating Claude -p before first user turn).
+	loop.do(t, func() {
+		c := r.chat(meta.ID)
+		sess := &fakeCommandRefresherChat{fakeRuntimeChat: newFakeRuntimeChat("sess-cmd")}
+		<-sess.events
+		created = append(created, sess)
+		c.orch = sess
+		c.ready = true
+		r.readEvents(c, sess, c.gen)
+		if err := r.RefreshChatCommands(meta.ID); err != nil {
+			t.Fatalf("RefreshChatCommands: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "running session commands refresh", func() bool {
+		snap, err := r.ChatCommandsSnapshot(meta.ID)
+		return err == nil && snap.Loaded
+	})
+	if len(created) == 0 {
+		t.Fatal("expected created session")
+	}
+	created[0].mu.Lock()
+	calls := created[0].refreshCalls
+	created[0].mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("RefreshCommands calls = %d, want 1", calls)
+	}
+
+	// Second chat in same (project, engine) and project-level lookup inherit discovered commands.
+	loop.do(t, func() {
+		projSnap, err := r.ProjectCommandsSnapshot("proj-1", "claude")
+		if err != nil || !projSnap.Loaded || len(projSnap.Commands) != 2 {
+			t.Fatalf("ProjectCommandsSnapshot = %+v (%v)", projSnap, err)
+		}
+		chatSnap, err := r.ChatCommandsSnapshot(other.ID)
+		if err != nil || !chatSnap.Loaded || len(chatSnap.Commands) != 2 {
+			t.Fatalf("second chat ChatCommandsSnapshot = %+v (%v)", chatSnap, err)
 		}
 	})
 }

@@ -17,19 +17,21 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/remote"
 )
 
 const (
-	projectionDBFile     = "projection.db"
-	projectionDeviceKey  = "device"
-	projectionChatsKey   = "chats"
-	projectionProjectKey = "projects"
-	projectionDeletedKey = "deleted"
-	projectionPresetsKey = "presets"
-	projectionChatsVer   = "chats_version"
-	projectionProjVer    = "projects_version"
+	projectionDBFile      = "projection.db"
+	projectionDeviceKey   = "device"
+	projectionChatsKey    = "chats"
+	projectionProjectKey  = "projects"
+	projectionDeletedKey  = "deleted"
+	projectionPresetsKey  = "presets"
+	projectionCommandsKey = "commands_cache"
+	projectionChatsVer    = "chats_version"
+	projectionProjVer     = "projects_version"
 	// projectionChatVersionPrefix keys the last projection version applied
 	// per chat. It is written after that version's rows, so a version never
 	// claims rows the cache does not hold.
@@ -87,6 +89,7 @@ type projectionStore struct {
 	deletedChats    map[string]bool
 	deletedProjects map[string]bool
 	presets         []core.TerminalPreset
+	commandsCache   map[string][]claude.SlashCommand
 
 	docHook func(string)
 
@@ -119,6 +122,7 @@ func openProjectionStore(dir string) (*projectionStore, error) {
 		db:              db,
 		deletedChats:    make(map[string]bool),
 		deletedProjects: make(map[string]bool),
+		commandsCache:   make(map[string][]claude.SlashCommand),
 		items:           make(map[string][]core.ChatItem),
 		itemsLoaded:     make(map[string]bool),
 		itemPending:     make(map[string][]core.ChatItem),
@@ -216,6 +220,14 @@ func (p *projectionStore) load() error {
 		return err
 	} else if ok {
 		_ = json.Unmarshal(raw, &p.presets)
+	}
+	if raw, ok, err = p.getKV(projectionCommandsKey); err != nil {
+		return err
+	} else if ok {
+		var cached map[string][]claude.SlashCommand
+		if json.Unmarshal(raw, &cached) == nil && cached != nil {
+			p.commandsCache = cached
+		}
 	}
 	p.chatsVersion = p.version(projectionChatsVer)
 	p.projectsVersion = p.version(projectionProjVer)
@@ -389,8 +401,10 @@ func (p *projectionStore) CreateChatRow(chat core.Chat) error {
 	if chat.Updated == 0 {
 		chat.Updated = time.Now().UnixMilli()
 	}
+	wasDeleted := p.deletedChats[chat.ID]
 	delete(p.deletedChats, chat.ID)
 	found := false
+	changed := false
 	for i := range p.chats {
 		if p.chats[i].ID == chat.ID {
 			if chat.HostID == "" {
@@ -400,13 +414,25 @@ func (p *projectionStore) CreateChatRow(chat core.Chat) error {
 				chat.SessionID = p.chats[i].SessionID
 			}
 			chat.ArchivedAt = p.chats[i].ArchivedAt
-			p.chats[i] = chat
+			if p.chats[i] != chat {
+				p.chats[i] = chat
+				changed = true
+			}
 			found = true
 			break
 		}
 	}
 	if !found {
 		p.chats = append(p.chats, chat)
+		changed = true
+	}
+	if wasDeleted {
+		if err := p.persistDeletedLocked(); err != nil {
+			return err
+		}
+	}
+	if !changed {
+		return nil
 	}
 	p.chatsVersion++
 	p.setVersion(projectionChatsVer, p.chatsVersion)
@@ -1085,36 +1111,72 @@ func (p *projectionStore) RenameChat(oldID, newID string) {
 		p.mu.Unlock()
 		return
 	}
+	oldIdx, newIdx := -1, -1
 	for i := range p.chats {
-		if p.chats[i].ID == oldID {
-			p.chats[i].ID = newID
-			break
+		switch p.chats[i].ID {
+		case oldID:
+			oldIdx = i
+		case newID:
+			newIdx = i
 		}
 	}
+	wasDeleted := p.deletedChats[oldID] || p.deletedChats[newID]
 	delete(p.deletedChats, oldID)
 	delete(p.deletedChats, newID)
-	p.chatsVersion++
-	p.setVersion(projectionChatsVer, p.chatsVersion)
-	_ = p.persistChatsLocked()
+	if oldIdx < 0 && !wasDeleted {
+		p.mu.Unlock()
+		return
+	}
+	changed := false
+	if oldIdx >= 0 {
+		if newIdx >= 0 {
+			merged := p.chats[oldIdx]
+			merged.ID = newID
+			existing := p.chats[newIdx]
+			if merged.HostID == "" {
+				merged.HostID = existing.HostID
+			}
+			if merged.SessionID == "" {
+				merged.SessionID = existing.SessionID
+			}
+			merged.Updated = max(merged.Updated, existing.Updated)
+			p.chats[newIdx] = merged
+			p.chats = append(p.chats[:oldIdx], p.chats[oldIdx+1:]...)
+		} else {
+			p.chats[oldIdx].ID = newID
+		}
+		changed = true
+	}
+	if wasDeleted {
+		_ = p.persistDeletedLocked()
+	}
+	if changed {
+		p.chatsVersion++
+		p.setVersion(projectionChatsVer, p.chatsVersion)
+		_ = p.persistChatsLocked()
+	}
 	p.mu.Unlock()
 
 	p.itemMu.Lock()
-	if items, ok := p.items[oldID]; ok {
+	items, hadItems := p.items[oldID]
+	if hadItems {
 		delete(p.items, oldID)
 		delete(p.itemsLoaded, oldID)
 		p.items[newID] = items
 		p.itemsLoaded[newID] = true
 	}
 	p.itemMu.Unlock()
-	_, _ = p.db.Exec(`DELETE FROM chat_items WHERE chat_id = ?`, newID)
-	_, _ = p.db.Exec(`UPDATE chat_items SET chat_id = ? WHERE chat_id = ?`, newID, oldID)
+	if hadItems || changed {
+		_, _ = p.db.Exec(`DELETE FROM chat_items WHERE chat_id = ? AND EXISTS (SELECT 1 FROM chat_items WHERE chat_id = ?)`, newID, oldID)
+		_, _ = p.db.Exec(`UPDATE chat_items SET chat_id = ? WHERE chat_id = ?`, newID, oldID)
+	}
 }
 
-func (p *projectionStore) UpdateHostChats(hostID string, summaries []remote.ChatSummary) bool {
+func (p *projectionStore) UpdateHostChats(hostID string, summaries []remote.ChatSummary) (chatsChanged, projectsChanged bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return false
+		return false, false
 	}
 	byID := make(map[string]int, len(p.chats))
 	for i, chat := range p.chats {
@@ -1131,6 +1193,7 @@ func (p *projectionStore) UpdateHostChats(hostID string, summaries []remote.Chat
 		}
 		if i, ok := byID[id]; ok {
 			chat := &p.chats[i]
+			before := *chat
 			if title := strings.TrimSpace(summary.Title); title != "" &&
 				(chat.Title == "" || isDefaultChatTitle(chat.Title)) {
 				chat.Title = title
@@ -1144,6 +1207,9 @@ func (p *projectionStore) UpdateHostChats(hostID string, summaries []remote.Chat
 			if chat.HostID == "" {
 				chat.HostID = host
 			}
+			if *chat != before {
+				chatsChanged = true
+			}
 			continue
 		}
 		created := summary.UpdatedMS / 1000
@@ -1153,17 +1219,20 @@ func (p *projectionStore) UpdateHostChats(hostID string, summaries []remote.Chat
 			BotID: summary.BotID, HostID: host,
 		})
 		byID[id] = len(p.chats) - 1
+		chatsChanged = true
 	}
-	changed := p.deriveBotsLocked()
-	p.chatsVersion++
-	p.setVersion(projectionChatsVer, p.chatsVersion)
-	_ = p.persistChatsLocked()
-	if changed {
+	projectsChanged = p.deriveBotsLocked()
+	if chatsChanged {
+		p.chatsVersion++
+		p.setVersion(projectionChatsVer, p.chatsVersion)
+		_ = p.persistChatsLocked()
+	}
+	if projectsChanged {
 		p.projectsVersion++
 		p.setVersion(projectionProjVer, p.projectsVersion)
 		_ = p.persistProjectsLocked()
 	}
-	return true
+	return chatsChanged, projectsChanged
 }
 
 func (p *projectionStore) UpdateHostProjects(hostID string, summaries []remote.ProjectSummary) bool {
@@ -1176,6 +1245,7 @@ func (p *projectionStore) UpdateHostProjects(hostID string, summaries []remote.P
 	for i, project := range p.projects {
 		byID[project.ID] = i
 	}
+	changed := false
 	for _, summary := range summaries {
 		id := strings.TrimSpace(summary.ID)
 		if id == "" || p.deletedProjects[id] {
@@ -1187,11 +1257,19 @@ func (p *projectionStore) UpdateHostProjects(hostID string, summaries []remote.P
 		}
 		if i, ok := byID[id]; ok {
 			project := &p.projects[i]
-			project.Name = strings.TrimSpace(summary.Name)
-			project.Machine = strings.TrimSpace(summary.Machine)
-			project.Path = strings.TrimSpace(summary.Path)
-			if project.HostID == "" {
-				project.HostID = host
+			nextName := strings.TrimSpace(summary.Name)
+			nextMachine := strings.TrimSpace(summary.Machine)
+			nextPath := strings.TrimSpace(summary.Path)
+			nextHost := project.HostID
+			if nextHost == "" {
+				nextHost = host
+			}
+			if project.Name != nextName || project.Machine != nextMachine || project.Path != nextPath || project.HostID != nextHost {
+				project.Name = nextName
+				project.Machine = nextMachine
+				project.Path = nextPath
+				project.HostID = nextHost
+				changed = true
 			}
 			continue
 		}
@@ -1204,12 +1282,59 @@ func (p *projectionStore) UpdateHostProjects(hostID string, summaries []remote.P
 		}
 		p.projects = append(p.projects, project)
 		byID[id] = len(p.projects) - 1
+		changed = true
 	}
-	p.deriveBotsLocked()
+	if p.deriveBotsLocked() {
+		changed = true
+	}
+	if !changed {
+		return false
+	}
 	p.projectsVersion++
 	p.setVersion(projectionProjVer, p.projectsVersion)
 	_ = p.persistProjectsLocked()
 	return true
+}
+
+func commandsCacheKey(hostID, projectID, engine string) string {
+	return strings.TrimSpace(hostID) + "\x00" + strings.TrimSpace(projectID) + "\x00" + strings.ToLower(strings.TrimSpace(engine))
+}
+
+func (p *projectionStore) CachedCommands(hostID, projectID, engine string) []claude.SlashCommand {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cmds := p.commandsCache[commandsCacheKey(hostID, projectID, engine)]
+	if len(cmds) == 0 {
+		return nil
+	}
+	out := make([]claude.SlashCommand, len(cmds))
+	for i, cmd := range cmds {
+		cmd.Aliases = append([]string(nil), cmd.Aliases...)
+		out[i] = cmd
+	}
+	return out
+}
+
+func (p *projectionStore) SaveCachedCommands(hostID, projectID, engine string, cmds []claude.SlashCommand) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	if p.commandsCache == nil {
+		p.commandsCache = make(map[string][]claude.SlashCommand)
+	}
+	copied := make([]claude.SlashCommand, len(cmds))
+	for i, cmd := range cmds {
+		cmd.Aliases = append([]string(nil), cmd.Aliases...)
+		copied[i] = cmd
+	}
+	p.commandsCache[commandsCacheKey(hostID, projectID, engine)] = copied
+	raw, err := json.Marshal(p.commandsCache)
+	if err != nil {
+		return
+	}
+	_ = p.setKV(projectionCommandsKey, raw)
 }
 
 func (p *projectionStore) deriveBotsLocked() bool {

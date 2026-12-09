@@ -19,12 +19,13 @@ type messageSession interface {
 type translateFunc func(claude.Message) []Event
 
 type messageTurn struct {
-	session   messageSession
-	events    chan Event
-	translate translateFunc
-	decide    func(requestID int, allow bool) error
-	answer    func(requestID int, answers map[string]string) error
-	refresh   func()
+	session         messageSession
+	events          chan Event
+	translate       translateFunc
+	decide          func(requestID int, allow bool) error
+	answer          func(requestID int, answers map[string]string) error
+	refresh         func()
+	refreshCommands func() error
 }
 
 func newMessageTurn(session messageSession, translate translateFunc) *messageTurn {
@@ -76,6 +77,13 @@ func (t *messageTurn) RefreshModels() {
 	if t.refresh != nil {
 		t.refresh()
 	}
+}
+
+func (t *messageTurn) RefreshCommands() error {
+	if t.refreshCommands == nil {
+		return ErrUnsupported
+	}
+	return t.refreshCommands()
 }
 
 func (t *messageTurn) Events() <-chan Event { return t.events }

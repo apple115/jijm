@@ -733,21 +733,43 @@ func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.Chat
 
 // NewChat implements remote.Backend.
 func (b *fixtureBackend) NewChat(projectID string) (string, error) {
+	return b.CreateChat(remote.NewChatParams{ProjectID: projectID})
+}
+
+// CreateChat implements remote.ClientChatCreator.
+func (b *fixtureBackend) CreateChat(params remote.NewChatParams) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.nextID++
-	chatID := fmt.Sprintf("fixture-chat-%d", b.nextID)
-	name := projectID
+	chatID := strings.ToLower(strings.TrimSpace(params.ChatID))
+	if chatID != "" {
+		for i := range b.chats {
+			if b.chats[i].ID == chatID {
+				if params.AutoTitle != nil && !*params.AutoTitle && strings.TrimSpace(params.Title) != "" {
+					b.chats[i].Title = strings.TrimSpace(params.Title)
+					b.version++
+				}
+				return chatID, nil
+			}
+		}
+	} else {
+		b.nextID++
+		chatID = fmt.Sprintf("fixture-chat-%d", b.nextID)
+	}
+	title := strings.TrimSpace(params.Title)
+	if title == "" {
+		title = "新对话"
+	}
+	name := params.ProjectID
 	for _, project := range b.projects {
-		if project.ID == projectID {
+		if project.ID == params.ProjectID {
 			name = project.Name
 			break
 		}
 	}
 	b.chats = append([]remote.ChatSummary{{
 		ID:          chatID,
-		Title:       "新对话",
-		ProjectID:   projectID,
+		Title:       title,
+		ProjectID:   params.ProjectID,
 		ProjectName: name,
 		UpdatedMS:   time.Now().UnixMilli(),
 		Preview:     "新对话已就绪",

@@ -38,6 +38,7 @@ func (claudeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
 	turn := newMessageTurn(session, translator.translate)
 	turn.decide = translator.decide
 	turn.answer = translator.answer
+	turn.refreshCommands = session.RefreshCapabilities
 	return turn, nil
 }
 

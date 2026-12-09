@@ -307,7 +307,7 @@ func (l *remoteChatLink) resetRemoteChatCommands() {
 		return
 	}
 	st := &c.composer.commands
-	st.pending, st.started, st.err, st.revision = false, time.Time{}, "", 0
+	st.pending, st.started, st.lastRequest, st.err, st.revision = false, time.Time{}, time.Time{}, "", 0
 	st.inflight = false
 }
 
@@ -1047,13 +1047,21 @@ func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink, refresh
 	st.attempt++
 	attempt := st.attempt
 	chatID, gen, linkGen := c.meta.ID, c.generation, l.gen
-	st.pending, st.err, st.started = true, "", time.Now()
+	projectID := c.meta.ProjectID
+	engineName := string(chatEngineID(c.meta))
+	now := time.Now()
+	st.pending, st.err, st.started, st.lastRequest = true, "", now, now
 	st.inflight = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), composerCommandsTimeout)
 		defer cancel()
 		var result remote.ChatCommandsResult
-		err := l.Call(ctx, "chat.commands", map[string]any{"chat_id": chatID, "refresh": refresh}, &result)
+		err := l.Call(ctx, "chat.commands", map[string]any{
+			"chat_id":    chatID,
+			"project_id": projectID,
+			"engine":     engineName,
+			"refresh":    refresh,
+		}, &result)
 		a.submit(func() {
 			if st.attempt != attempt {
 				return
@@ -1099,6 +1107,7 @@ func (a *App) retryRemoteChatCommands(chat *chatState) {
 		return
 	}
 	st.started = time.Time{}
+	st.lastRequest = time.Time{}
 	a.requestRemoteChatCommands(chat, l, true)
 }
 
@@ -1119,7 +1128,7 @@ func applyRemoteChatCommands(l *remoteChatLink, chatID string, result remote.Cha
 	}
 	c := l.app.chatByID(chatID)
 	if c == nil || !l.app.chatIsRemote(c) ||
-		strings.TrimSpace(c.meta.HostID) != l.record.HostID {
+		l.app.chatHostID(c) != l.record.HostID {
 		return
 	}
 	st := l.app.chatCommands(c)
@@ -1149,6 +1158,9 @@ func applyRemoteChatCommands(l *remoteChatLink, chatID string, result remote.Cha
 	c.commandsLoaded = result.Loaded
 	if result.Loaded {
 		c.commands = commands
+		if l.app.projection != nil {
+			l.app.projection.SaveCachedCommands(l.record.HostID, c.meta.ProjectID, string(chatEngineID(c.meta)), commands)
+		}
 	}
 	l.app.mirrorActive(c)
 }

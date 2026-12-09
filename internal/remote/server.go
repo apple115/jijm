@@ -327,6 +327,21 @@ type BotCreator interface {
 	CreateProjectBot(projectID, name, instructions, model string) (BotCreateResult, error)
 }
 
+// NewChatParams carries client-supplied metadata for creating or idempotently
+// adopting a chat row. Empty ChatID lets the host generate an id.
+type NewChatParams struct {
+	ProjectID string
+	ChatID    string
+	Title     string
+	AutoTitle *bool
+}
+
+// ClientChatCreator is implemented by a Backend that can adopt a
+// client-generated chat id idempotently.
+type ClientChatCreator interface {
+	CreateChat(params NewChatParams) (string, error)
+}
+
 // ChatCommandsBackend is implemented by a Backend that can project and
 // refresh one chat's slash-command discovery. It is optional: an older or
 // minimal backend answers chat.commands with unsupported, and a lockstep
@@ -347,6 +362,14 @@ type ChatCommandsBackend interface {
 	// RefreshChatCommands asks the host to rediscover the chat's commands.
 	// It is a no-op while an attempt is already in flight.
 	RefreshChatCommands(chatID string) error
+}
+
+// ProjectCommandsBackend is implemented by a Backend that can project and
+// refresh slash-command discovery scoped by (projectID, engine) when a chat
+// does not yet exist on the host or has no chat-specific session.
+type ProjectCommandsBackend interface {
+	ProjectCommandsSnapshot(projectID, engine string) (ChatCommandsResult, error)
+	RefreshProjectCommands(projectID, engine string) error
 }
 
 // ChatBtwBackend is implemented by a Backend that serves ephemeral /btw
@@ -484,6 +507,18 @@ func validChatItemID(id string) bool {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 		case r == '-', r == '_', r == ':', r == '.':
 		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validClientChatID(id string) bool {
+	if len(id) != 8 {
+		return false
+	}
+	for _, r := range id {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
 			return false
 		}
 	}
@@ -2890,10 +2925,21 @@ var (
 // snapshot until the sidecar answers or the wait runs out. A timeout is an
 // ordinary result with a readable Error, not a protocol error: the client can
 // show its cache and let the person retry.
-func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID string, refresh bool) {
+func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID, projectID, engine string, refresh bool) {
+	useProject := chatID == ""
+	projBackend, hasProjectBackend := backend.(ProjectCommandsBackend)
 	snapshot := func() (ChatCommandsResult, error, bool) {
 		var result ChatCommandsResult
 		var callErr error
+		if useProject {
+			if !hasProjectBackend {
+				return ChatCommandsResult{}, ErrUnsupported, true
+			}
+			if !c.srv.callUI(func() { result, callErr = projBackend.ProjectCommandsSnapshot(projectID, engine) }) {
+				return ChatCommandsResult{}, nil, false
+			}
+			return result, callErr, true
+		}
 		if !c.srv.callUI(func() { result, callErr = backend.ChatCommandsSnapshot(chatID) }) {
 			return ChatCommandsResult{}, nil, false
 		}
@@ -2904,6 +2950,14 @@ func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID s
 		c.respondError(id, "not_ready", "desktop is busy")
 		return
 	}
+	if !useProject && errors.Is(callErr, ErrUnknownChat) && hasProjectBackend && (projectID != "" || engine != "") {
+		useProject = true
+		result, callErr, ok = snapshot()
+		if !ok {
+			c.respondError(id, "not_ready", "desktop is busy")
+			return
+		}
+	}
 	if callErr != nil {
 		c.respondError(id, errorCode(callErr), callErr.Error())
 		return
@@ -2912,7 +2966,13 @@ func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID s
 		c.respond(id, nonNilChatCommands(result))
 		return
 	}
-	if !c.srv.callUI(func() { callErr = backend.RefreshChatCommands(chatID) }) {
+	if !c.srv.callUI(func() {
+		if useProject {
+			callErr = projBackend.RefreshProjectCommands(projectID, engine)
+		} else {
+			callErr = backend.RefreshChatCommands(chatID)
+		}
+	}) {
 		c.respondError(id, "not_ready", "desktop is busy")
 		return
 	}
@@ -3862,10 +3922,12 @@ func (c *conn) handleRequest(req request) {
 
 	case "chat.commands":
 		var params struct {
-			ChatID  string `json:"chat_id"`
-			Refresh bool   `json:"refresh"`
+			ChatID    string `json:"chat_id"`
+			ProjectID string `json:"project_id"`
+			Engine    string `json:"engine"`
+			Refresh   bool   `json:"refresh"`
 		}
-		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+		if err := decodeParams(req.Params, &params); err != nil || (params.ChatID == "" && params.ProjectID == "" && params.Engine == "") {
 			c.respondError(req.ID, "bad_request", "chat_id required")
 			return
 		}
@@ -3877,7 +3939,7 @@ func (c *conn) handleRequest(req request) {
 		// Discovery may start a sidecar on the host, so it runs off this
 		// connection's read loop: the same socket still carries the
 		// watched chat's deltas while the answer is being produced.
-		go c.serveChatCommands(req.ID, backend, params.ChatID, params.Refresh)
+		go c.serveChatCommands(req.ID, backend, params.ChatID, params.ProjectID, params.Engine, params.Refresh)
 
 	case "chat.btw.send":
 		var params struct {
@@ -4063,16 +4125,38 @@ func (c *conn) handleRequest(req request) {
 	case "chat.new":
 		var params struct {
 			ProjectID string `json:"project_id"`
+			ChatID    string `json:"chat_id"`
+			Title     string `json:"title"`
+			AutoTitle *bool  `json:"auto_title"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil {
 			c.respondError(req.ID, "bad_request", "malformed params")
 			return
 		}
+		params.ChatID = strings.ToLower(strings.TrimSpace(params.ChatID))
+		if params.ChatID != "" && !validClientChatID(params.ChatID) {
+			c.respondError(req.ID, "bad_request", "invalid chat_id")
+			return
+		}
 		var chatID string
 		var callErr error
-		if !s.callUI(func() { chatID, callErr = s.backend.NewChat(params.ProjectID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
+		if creator, ok := s.backend.(ClientChatCreator); ok {
+			if !s.callUI(func() {
+				chatID, callErr = creator.CreateChat(NewChatParams{
+					ProjectID: params.ProjectID,
+					ChatID:    params.ChatID,
+					Title:     params.Title,
+					AutoTitle: params.AutoTitle,
+				})
+			}) {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+		} else {
+			if !s.callUI(func() { chatID, callErr = s.backend.NewChat(params.ProjectID) }) {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
 		}
 		if callErr != nil {
 			c.respondError(req.ID, errorCode(callErr), callErr.Error())

@@ -108,10 +108,20 @@ func (a *App) runOutboxHost(hostID string, link *remoteChatLink) {
 func (a *App) createHostChatForOutbox(link *remoteChatLink, entry projectionOutboxEntry) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	params := map[string]any{
+		"project_id": entry.ProjectID,
+		"chat_id":    entry.ChatID,
+	}
+	if meta, ok := a.projection.ChatMeta(entry.ChatID); ok {
+		if title := strings.TrimSpace(meta.Title); title != "" && !isDefaultChatTitle(title) {
+			params["title"] = title
+		}
+		params["auto_title"] = meta.AutoTitle
+	}
 	var result struct {
 		ChatID string `json:"chat_id"`
 	}
-	if err := link.Call(ctx, "chat.new", map[string]any{"project_id": entry.ProjectID}, &result); err != nil {
+	if err := link.Call(ctx, "chat.new", params, &result); err != nil {
 		a.projection.MarkOutboxError(entry.ID, err.Error())
 		a.submit(func() { a.setOutboxRowState(entry, "error", err.Error()) })
 		return false
@@ -119,6 +129,20 @@ func (a *App) createHostChatForOutbox(link *remoteChatLink, entry projectionOutb
 	if strings.TrimSpace(result.ChatID) == "" {
 		a.projection.MarkOutboxError(entry.ID, "host 未返回会话 ID")
 		return false
+	}
+	if result.ChatID == entry.ChatID {
+		a.projection.MarkOutboxQueued(entry.ID)
+		chatID, hostID := entry.ChatID, link.record.HostID
+		a.submit(func() {
+			if a.stopping {
+				return
+			}
+			a.syncRemoteChatLink()
+			if l := a.remoteChatLinkForHost(hostID); l != nil && l.ChatID() == chatID && l.projectedChatID != chatID {
+				l.wakeWatch()
+			}
+		})
+		return true
 	}
 	a.projection.RenameChat(entry.ChatID, result.ChatID)
 	a.projection.RenameOutboxChat(entry.ChatID, result.ChatID)

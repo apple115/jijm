@@ -840,3 +840,62 @@ func TestClaudeModelInterruptSendsControlRequest(t *testing.T) {
 		t.Fatalf("closed Interrupt err = %v, want ErrClosed", err)
 	}
 }
+
+func TestClaudeModelRefreshCapabilitiesSendsInitializeAndEmitsCommands(t *testing.T) {
+	fake := writeFakeClaude(t, `
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[{"name":"lead","description":"Lead agents","argumentHint":"<goal>","aliases":["alma-lead"]},{"name":"resume","description":"TUI only"}]}}}\n' "$req_id"
+      ;;
+  esac
+done
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sess, err := Start(ctx, Options{
+		ClaudePath:           fake,
+		Cwd:                  t.TempDir(),
+		NoSessionPersistence: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sess.Close()
+
+	if err := sess.RefreshCapabilities(); err != nil {
+		t.Fatalf("RefreshCapabilities: %v", err)
+	}
+
+	var gotCommands []SlashCommand
+	var leakedControlEvent bool
+	deadline := time.After(3 * time.Second)
+loop:
+	for {
+		select {
+		case m, ok := <-sess.Events():
+			if !ok {
+				break loop
+			}
+			switch m.Type {
+			case "commands":
+				gotCommands = m.Commands
+				break loop
+			case "event":
+				if strings.Contains(string(m.Event), initControlRequestPrefix) {
+					leakedControlEvent = true
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for commands event")
+		}
+	}
+	if leakedControlEvent {
+		t.Fatal("init control_response leaked as raw event")
+	}
+	if len(gotCommands) != 1 || gotCommands[0].Name != "lead" ||
+		gotCommands[0].ArgumentHint != "<goal>" || len(gotCommands[0].Aliases) != 1 || gotCommands[0].Aliases[0] != "alma-lead" {
+		t.Fatalf("commands = %+v", gotCommands)
+	}
+}

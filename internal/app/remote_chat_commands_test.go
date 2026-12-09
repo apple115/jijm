@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -132,6 +133,14 @@ func TestRemoteChatCommandsPushUpdatesWithoutRPC(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
+	waitFor(t, "the remote chat watch to project", 10*time.Second, func() bool {
+		var projected bool
+		f.ui.do(t, func() {
+			l := f.app.remoteChatLink()
+			projected = l != nil && l.projected()
+		})
+		return projected
+	})
 	f.ui.do(t, func() {
 		c := f.app.chatByID(f.chatID)
 		st := f.app.chatCommands(c)
@@ -224,4 +233,61 @@ func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("the turn never reached the sidecar")
 	}
+}
+
+func TestRemoteChatCommandsUIRenderClockDoesNotThrottleRPCAndCachesByScope(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	f.ui.do(t, func() {
+		f.app.projection = store
+		c := f.app.chatByID(f.chatID)
+		c.meta.ProjectID = "proj-1"
+		// Simulate UI render clock setting st.started before Commands() runs.
+		st := f.app.chatCommands(c)
+		st.started = time.Now()
+		f.app.syncRemoteChatLink()
+	})
+	f.waitOnline()
+
+	f.backend.setUnknownChat(f.chatID, true)
+	f.backend.setOnProjectCommands(func(projectID, engine string) {
+		f.backend.mu.Lock()
+		if f.backend.projectCommands == nil {
+			f.backend.projectCommands = make(map[string]remote.ChatCommandsResult)
+		}
+		f.backend.projectCommands[projectID+"|"+engine] = remote.ChatCommandsResult{
+			Commands: []remote.ChatCommand{{Name: "lead", Description: "Lead work"}},
+			Loaded:   true,
+			Revision: 1,
+		}
+		f.backend.mu.Unlock()
+	})
+
+	// Must not be throttled by st.started; must fall back to project scope for unsent new chat.
+	readRemoteChatCommands(t, f)
+	waitFor(t, "project-scoped commands to load and cache", 10*time.Second, func() bool {
+		return readRemoteChatCommands(t, f).loaded
+	})
+
+	// New offline chat in the same (host, project, engine) immediately sees the cached command.
+	f.ui.do(t, func() {
+		offlineChat := newChatState("offline chat", "proj-1")
+		offlineChat.meta.HostID = "offline-host"
+		// Verify projection cache holds the entry under the host record's ID.
+		cached := store.CachedCommands(f.backend.svc.DeviceID(), "proj-1", "claude")
+		if len(cached) != 1 || cached[0].Name != "lead" {
+			t.Fatalf("projection CachedCommands = %+v", cached)
+		}
+		offlineChat.meta.HostID = f.backend.svc.DeviceID()
+		f.app.chats = append(f.app.chats, offlineChat)
+		cmds, loaded, errText := f.app.chatSessionFor(offlineChat).Commands()
+		if loaded || errText != "host 未连接" || len(cmds) != 1 || cmds[0].Name != "lead" {
+			t.Fatalf("offline cached commands = (%+v, %v, %q)", cmds, loaded, errText)
+		}
+	})
 }

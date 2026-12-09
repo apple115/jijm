@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -318,4 +319,208 @@ func TestOutboxSendParamsIncludesClientMsgID(t *testing.T) {
 	if _, exists := emptyParams["client_msg_id"]; exists {
 		t.Fatalf("unexpected client_msg_id for empty entry ID: %+v", emptyParams)
 	}
+}
+
+func TestProjectionStoreNoOpDoesNotBumpVersionAndRenameDeduplicates(t *testing.T) {
+	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	chat := Chat{ID: "aaaa1111", Title: "hello", HostID: "0123456789abcdef", Created: 100, Updated: 1000, AutoTitle: true}
+	if err := store.CreateChatRow(chat); err != nil {
+		t.Fatal(err)
+	}
+	v1 := store.version(projectionChatsVer)
+	if err := store.CreateChatRow(chat); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.version(projectionChatsVer); got != v1 {
+		t.Fatalf("no-op CreateChatRow bumped chatsVersion: %d -> %d", v1, got)
+	}
+
+	if chatsChanged, _ := store.UpdateHostChats("0123456789abcdef", []remote.ChatSummary{{
+		ID:        chat.ID,
+		Title:     "hello",
+		UpdatedMS: 1000,
+		HostID:    "0123456789abcdef",
+	}}); chatsChanged {
+		t.Fatal("unchanged UpdateHostChats reported chatsChanged=true")
+	}
+	if got := store.version(projectionChatsVer); got != v1 {
+		t.Fatalf("no-op UpdateHostChats bumped chatsVersion: %d -> %d", v1, got)
+	}
+
+	store.QueueChatItems("bbbb2222", []ChatItem{{ID: "msg:1", Kind: ChatUser, Text: "keep"}})
+	waitFor(t, "items flushed to sqlite", 2*time.Second, func() bool {
+		var count int
+		_ = store.db.QueryRow(`SELECT COUNT(*) FROM chat_items WHERE chat_id = ?`, "bbbb2222").Scan(&count)
+		return count == 1
+	})
+	vBeforeRename := store.version(projectionChatsVer)
+	store.RenameChat("missing01", "bbbb2222")
+	if got := store.version(projectionChatsVer); got != vBeforeRename {
+		t.Fatalf("missing RenameChat bumped chatsVersion: %d -> %d", vBeforeRename, got)
+	}
+	var countAfter int
+	_ = store.db.QueryRow(`SELECT COUNT(*) FROM chat_items WHERE chat_id = ?`, "bbbb2222").Scan(&countAfter)
+	if countAfter != 1 {
+		t.Fatalf("redundant RenameChat wiped sqlite items: count=%d", countAfter)
+	}
+
+	if err := store.CreateChatRow(Chat{ID: "bbbb2222", Title: "remote placeholder", HostID: "0123456789abcdef", Created: 100, Updated: 500}); err != nil {
+		t.Fatal(err)
+	}
+	store.RenameChat("aaaa1111", "bbbb2222")
+	list := store.ChatList()
+	if len(list) != 1 || list[0].ID != "bbbb2222" || list[0].Title != "hello" {
+		t.Fatalf("deduplicated ChatList = %+v", list)
+	}
+}
+
+func TestGUINewChatFirstSendKeepsIDNoConflictAndStreams(t *testing.T) {
+	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
+	t.Cleanup(waitSettings)
+
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	device, err := remote.NewDevice("Mac client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, backend, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
+	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
+
+	cache, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+
+	a := New("")
+	a.guiClient = true
+	a.localDocs = cache
+	a.projection = cache
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	loop := newTestUILoop(a)
+	t.Cleanup(loop.stop)
+	a.runCtx = ctx
+
+	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+	if err := reg.load(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+		ReconcileEvery: time.Hour,
+		DialTimeout:    250 * time.Millisecond,
+	})
+	if err := mgr.start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.stop)
+	if _, err := mgr.addHost(uri); err != nil {
+		t.Fatal(err)
+	}
+	a.remoteHosts = mgr
+
+	var createdID string
+	loop.do(t, func() {
+		a.applyLoadedChats(nil, 1)
+		a.newChatWithHost("", hostSvc.DeviceID())
+		createdID = a.active().meta.ID
+		backend.setUnknownChat(createdID, true)
+		backend.setOnCreateChat(func(params remote.NewChatParams) {
+			backend.setChatSnapshotFor(params.ChatID, remote.ChatSnapshot{Version: 1})
+			backend.setSnapshot(remote.Snapshot{
+				Version: 1,
+				Chats: []remote.ChatSummary{{
+					ID:        params.ChatID,
+					Title:     params.Title,
+					UpdatedMS: time.Now().UnixMilli(),
+					HostID:    hostSvc.DeviceID(),
+				}},
+			})
+			srv.Publish()
+		})
+		a.syncRemoteChatLink()
+	})
+	waitFor(t, "the host link to open", 10*time.Second, func() bool {
+		var online bool
+		loop.do(t, func() {
+			link := a.remoteChatLinkForHost(hostSvc.DeviceID())
+			online = link != nil && link.State() == remoteChatOnline
+		})
+		return online
+	})
+
+	loop.do(t, func() {
+		a.draft = "first message"
+		a.send(a.draft)
+	})
+	waitFor(t, "host to adopt client chat_id and receive send", 10*time.Second, func() bool {
+		return len(backend.sentTexts()) == 1
+	})
+	waitFor(t, "host watch to project newly created chat", 10*time.Second, func() bool {
+		var projected bool
+		loop.do(t, func() {
+			link := a.remoteChatLinkForHost(hostSvc.DeviceID())
+			projected = link != nil && link.projected() && link.ChatID() == createdID
+		})
+		return projected
+	})
+
+	backend.setChatSnapshotFor(createdID, remote.ChatSnapshot{
+		Version: 3,
+		Items: []remote.ChatItem{
+			{ID: "0000000000000001", Kind: "user", Text: "first message"},
+			{ID: "as:m1:0", Kind: "assistant", Text: "Hello stream"},
+		},
+	})
+	srv.Publish()
+	waitFor(t, "streaming delta to appear in active chat", 10*time.Second, func() bool {
+		var ok bool
+		loop.do(t, func() {
+			if a.activeChatID != createdID {
+				return
+			}
+			for _, it := range a.active().items {
+				if it.Kind == ChatAssistant && it.Text == "Hello stream" {
+					ok = true
+				}
+			}
+		})
+		return ok
+	})
+
+	backend.setChatSnapshotFor(createdID, remote.ChatSnapshot{
+		Version: 4,
+		Items: []remote.ChatItem{
+			{ID: "0000000000000001", Kind: "user", Text: "first message"},
+			{ID: "0000000000000002", Kind: "assistant", Text: "Hello stream complete"},
+		},
+	})
+	srv.Publish()
+	waitFor(t, "final assistant message to appear in active chat", 10*time.Second, func() bool {
+		var ok bool
+		loop.do(t, func() {
+			for _, it := range a.active().items {
+				if it.Kind == ChatAssistant && it.Text == "Hello stream complete" {
+					ok = true
+				}
+			}
+		})
+		return ok
+	})
+
+	loop.do(t, func() {
+		if a.activeChatID != createdID {
+			t.Fatalf("activeChatID changed from %q to %q", createdID, a.activeChatID)
+		}
+		for _, n := range a.notices {
+			if strings.Contains(n.text, "冲突项以远端为准") {
+				t.Fatalf("unexpected conflict toast on new chat first send: %+v", a.notices)
+			}
+		}
+	})
 }

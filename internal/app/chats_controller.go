@@ -1324,7 +1324,7 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
 	// list before its document writes the new row.
 	a.unarchiveChatForTurn(c)
 	if strings.TrimSpace(text) != "" {
-		a.deriveChatTitle(c, text)
+		a.setDerivedChatTitle(c, text)
 	}
 	a.appendUserDocFor(c, text, images, "")
 	a.mirrorActive(c)
@@ -1519,21 +1519,27 @@ func (a *App) appendUserDocFor(c *chatState, text string, images []ChatImage, it
 // is called before the message is appended, and only when this is the
 // chat's first person message.
 func (a *App) deriveChatTitle(c *chatState, text string) {
+	if a.setDerivedChatTitle(c, text) {
+		a.saveChats()
+	}
+}
+
+func (a *App) setDerivedChatTitle(c *chatState, text string) bool {
 	if c == nil || !isDefaultChatTitle(c.meta.Title) {
-		return
+		return false
 	}
 	for _, item := range c.items {
 		if item.Kind == ChatUser {
-			return
+			return false
 		}
 	}
 	title := shortChatTitle(text)
 	if title == "" {
-		return
+		return false
 	}
 	c.meta.Title = title
 	c.meta.Updated = time.Now().UnixMilli()
-	a.saveChats()
+	return true
 }
 
 // chatOrchAlert reports a sidecar that failed to start or stopped with an

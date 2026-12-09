@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,6 +46,7 @@ type runtimeSession struct {
 	layerFSCwd      string
 	meta            core.Chat
 	items           []core.ChatItem
+	streamItems     []core.ChatItem
 	rev             uint64
 	summaryOK       bool
 	preview         string
@@ -60,6 +62,7 @@ type runtimeSession struct {
 	cmdErr          string
 	cmdStart        time.Time
 	cmdBusy         bool
+	cmdRefreshing   bool
 	modelsErr       string
 	modelName       string
 	dirty           bool
@@ -132,6 +135,20 @@ type runtimeBtwTurn struct {
 	err      string
 }
 
+type commandScopeKey struct {
+	projectID string
+	engineID  engine.ID
+}
+
+type scopeCommandState struct {
+	commands []engine.Command
+	loaded   bool
+	busy     bool
+	err      string
+	rev      uint64
+	started  time.Time
+}
+
 type ChatRuntime struct {
 	cfg            SessionConfig
 	ctx            context.Context
@@ -140,6 +157,7 @@ type ChatRuntime struct {
 	chats          map[string]*runtimeSession
 	unread         map[string]bool
 	engineModels   map[engine.ID][]engine.Model
+	scopeCommands  map[commandScopeKey]*scopeCommandState
 	started        bool
 	stopped        bool
 	execIDs        map[string]bool
@@ -478,8 +496,25 @@ func (r *ChatRuntime) CaptureChat(chatID string) (remote.ChatSnapshot, func([]re
 		return remote.ChatSnapshot{}, nil, remote.ErrUnknownChat
 	}
 	r.loadItems(c)
+	items := c.items
+	if len(c.streamItems) > 0 {
+		items = make([]core.ChatItem, len(c.items), len(c.items)+len(c.streamItems))
+		copy(items, c.items)
+		seen := make(map[string]bool, len(items))
+		for _, item := range items {
+			if item.ID != "" {
+				seen[item.ID] = true
+			}
+		}
+		for _, s := range c.streamItems {
+			if s.ID != "" && seen[s.ID] {
+				continue
+			}
+			items = core.InsertTurnOrderedItem(items, s)
+		}
+	}
 	origin := func() core.ChatFileOrigin { return r.fileOrigin(c.meta) }
-	snapshot, resolve := CaptureChat(c.rev, c.items, origin)
+	snapshot, resolve := CaptureChat(c.rev, items, origin)
 	return snapshot, resolve, nil
 }
 
@@ -596,6 +631,14 @@ func (r *ChatRuntime) NewChat(projectID string) (string, error) {
 	return r.newChat(projectID, "", "")
 }
 
+func (r *ChatRuntime) CreateChat(params remote.NewChatParams) (string, error) {
+	autoTitle := true
+	if params.AutoTitle != nil {
+		autoTitle = *params.AutoTitle
+	}
+	return r.createChat(params.ProjectID, params.ChatID, params.Title, "", autoTitle)
+}
+
 func (r *ChatRuntime) OpenScheduledChat(projectID, title, message string, bypass bool) error {
 	mode := "auto"
 	if bypass {
@@ -609,17 +652,38 @@ func (r *ChatRuntime) OpenScheduledChat(projectID, title, message string, bypass
 }
 
 func (r *ChatRuntime) newChat(projectID, title, mode string) (string, error) {
+	autoTitle := strings.TrimSpace(title) == ""
+	return r.createChat(projectID, "", title, mode, autoTitle)
+}
+
+func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, autoTitle bool) (string, error) {
 	if r == nil || r.stopped || r.cfg.Docs == nil {
 		return "", remote.ErrNotReady
 	}
 	projectID = strings.TrimSpace(projectID)
+	chatID = strings.ToLower(strings.TrimSpace(chatID))
+	title = strings.TrimSpace(title)
+	if chatID != "" {
+		if !core.ValidChatID(chatID) {
+			return "", errors.New("invalid chat_id")
+		}
+		if existing := r.chat(chatID); existing != nil {
+			if !autoTitle && title != "" {
+				existing.meta.Title = title
+				existing.meta.AutoTitle = false
+				r.saveChat(existing)
+			}
+			return existing.meta.ID, nil
+		}
+	} else {
+		chatID = core.NewChatID()
+	}
 	now := time.Now()
-	autoTitle := title == ""
-	if autoTitle {
+	if title == "" {
 		title = core.DefaultChatTitle(len(r.cfg.Docs.ChatList()) + 1)
 	}
 	meta := core.Chat{
-		ID:        core.NewChatID(),
+		ID:        chatID,
 		Title:     title,
 		Mode:      mode,
 		ProjectID: projectID,
@@ -632,6 +696,7 @@ func (r *ChatRuntime) newChat(projectID, title, mode string) (string, error) {
 		return "", err
 	}
 	c := &runtimeSession{meta: meta, docIDs: map[string]string{}, loaded: true, rev: 1}
+	r.seedEngineModels(c)
 	r.chats[meta.ID] = c
 	r.changed()
 	return meta.ID, nil
@@ -930,17 +995,13 @@ func (r *ChatRuntime) RestartChat(chatID string) error {
 	return nil
 }
 
-func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsResult, error) {
-	c := r.chat(chatID)
-	if c == nil {
-		return remote.ChatCommandsResult{}, remote.ErrUnknownChat
-	}
-	commands := withRuntimeBtwCommand(c.commands)
+func remoteChatCommandsResult(cmds []engine.Command, loaded bool, errText string, rev uint64) remote.ChatCommandsResult {
+	commands := withRuntimeBtwCommand(cmds)
 	result := remote.ChatCommandsResult{
 		Commands: make([]remote.ChatCommand, 0, len(commands)),
-		Loaded:   c.cmdLoaded,
-		Error:    c.cmdErr,
-		Revision: c.cmdRev,
+		Loaded:   loaded,
+		Error:    errText,
+		Revision: rev,
 	}
 	for _, command := range commands {
 		result.Commands = append(result.Commands, remote.ChatCommand{
@@ -948,6 +1009,102 @@ func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsRe
 			Aliases: append([]string(nil), command.Aliases...), Builtin: command.Builtin,
 		})
 	}
+	return result
+}
+
+func (r *ChatRuntime) commandScope(projectID string, engineID engine.ID) commandScopeKey {
+	return commandScopeKey{projectID: strings.TrimSpace(projectID), engineID: engineID}
+}
+
+func (r *ChatRuntime) parseCommandScope(projectID, engineName string) commandScopeKey {
+	engineID := engine.Claude
+	switch engine.ID(strings.ToLower(strings.TrimSpace(engineName))) {
+	case engine.Agy:
+		engineID = engine.Agy
+	case engine.Codex:
+		engineID = engine.Codex
+	case engine.Pi:
+		engineID = engine.Pi
+	}
+	return r.commandScope(projectID, engineID)
+}
+
+func (r *ChatRuntime) ensureScopeCommands(scope commandScopeKey) *scopeCommandState {
+	if r.scopeCommands == nil {
+		r.scopeCommands = make(map[commandScopeKey]*scopeCommandState)
+	}
+	st := r.scopeCommands[scope]
+	if st == nil {
+		st = &scopeCommandState{}
+		r.scopeCommands[scope] = st
+	}
+	return st
+}
+
+func (r *ChatRuntime) recordScopeCommands(projectID string, engineID engine.ID, cmds []engine.Command) {
+	if r == nil {
+		return
+	}
+	scope := r.commandScope(projectID, engineID)
+	st := r.ensureScopeCommands(scope)
+	st.commands = append([]engine.Command(nil), cmds...)
+	st.loaded = true
+	st.busy = false
+	st.err = ""
+	st.rev++
+}
+
+func (r *ChatRuntime) recordScopeCommandError(projectID string, engineID engine.ID, errText string) {
+	if r == nil {
+		return
+	}
+	scope := r.commandScope(projectID, engineID)
+	st := r.scopeCommands[scope]
+	if st == nil {
+		return
+	}
+	st.busy = false
+	if !st.loaded {
+		st.err = strings.TrimSpace(errText)
+		if st.err == "" {
+			st.err = "命令加载失败"
+		}
+		st.rev++
+	}
+}
+
+func (r *ChatRuntime) finishScopeCommandProbe(scope commandScopeKey, st *scopeCommandState, cmds []engine.Command, errText string) {
+	if r == nil || r.stopped || r.scopeCommands[scope] != st {
+		return
+	}
+	st.busy = false
+	if errText == "" {
+		st.commands = append([]engine.Command(nil), cmds...)
+		st.loaded = true
+		st.err = ""
+	} else if !st.loaded {
+		st.err = strings.TrimSpace(errText)
+		if st.err == "" {
+			st.err = "命令加载失败"
+		}
+	}
+	st.rev++
+	r.changed()
+}
+
+func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsResult, error) {
+	c := r.chat(chatID)
+	if c == nil {
+		return remote.ChatCommandsResult{}, remote.ErrUnknownChat
+	}
+	if !c.cmdLoaded && !c.cmdBusy && c.cmdErr == "" {
+		if sc := r.scopeCommands[r.commandScope(c.meta.ProjectID, runtimeEngine(c.meta))]; sc != nil && sc.loaded && sc.err == "" {
+			c.commands = append([]engine.Command(nil), sc.commands...)
+			c.cmdLoaded = true
+			c.cmdRev++
+		}
+	}
+	result := remoteChatCommandsResult(c.commands, c.cmdLoaded, c.cmdErr, c.cmdRev)
 	if c.cmdErr == "" && !c.cmdLoaded && c.modelsErr != "" {
 		result.Error = c.modelsErr
 	}
@@ -959,20 +1116,180 @@ func (r *ChatRuntime) RefreshChatCommands(chatID string) error {
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	if (c.cmdLoaded && c.modelsOK) || c.cmdBusy {
+	if (c.cmdLoaded && c.modelsOK) || (c.cmdBusy && time.Since(c.cmdStart) < 6*time.Second) {
 		return nil
 	}
 	c.cmdBusy = true
+	c.cmdRefreshing = false
 	c.cmdErr = ""
 	c.modelsErr = ""
 	c.cmdRev++
 	c.cmdStart = time.Now()
 	if c.orch == nil {
 		r.flush(c)
+	} else if refresher, ok := c.orch.(engine.CommandRefresher); ok {
+		if c.ready {
+			r.refreshSessionCommands(c, refresher)
+		}
 	} else if refresher, ok := c.orch.(engine.ModelRefresher); ok && runtimeCatalogEngine(c.meta) {
 		go refresher.RefreshModels()
 	}
 	return nil
+}
+
+func (r *ChatRuntime) refreshSessionCommands(c *runtimeSession, refresher engine.CommandRefresher) {
+	if c == nil || refresher == nil || c.cmdRefreshing {
+		return
+	}
+	c.cmdRefreshing = true
+	gen := c.gen
+	go func() {
+		if err := refresher.RefreshCommands(); err != nil {
+			r.post(func() {
+				if r == nil || r.stopped || c.gen != gen {
+					return
+				}
+				c.cmdBusy = false
+				c.cmdRefreshing = false
+				c.cmdErr = err.Error()
+				c.cmdRev++
+				r.recordScopeCommandError(c.meta.ProjectID, runtimeEngine(c.meta), c.cmdErr)
+				r.changed()
+			})
+		}
+	}()
+}
+
+func (r *ChatRuntime) ProjectCommandsSnapshot(projectID, engineName string) (remote.ChatCommandsResult, error) {
+	if r == nil || r.stopped || r.cfg.Docs == nil {
+		return remote.ChatCommandsResult{}, remote.ErrNotReady
+	}
+	scope := r.parseCommandScope(projectID, engineName)
+	st := r.scopeCommands[scope]
+	if st == nil || !st.loaded {
+		for _, c := range r.chats {
+			if strings.TrimSpace(c.meta.ProjectID) == scope.projectID && runtimeEngine(c.meta) == scope.engineID && c.cmdLoaded && c.cmdErr == "" {
+				r.recordScopeCommands(scope.projectID, scope.engineID, c.commands)
+				st = r.scopeCommands[scope]
+				break
+			}
+		}
+	}
+	if st == nil {
+		return remoteChatCommandsResult(nil, false, "", 0), nil
+	}
+	return remoteChatCommandsResult(st.commands, st.loaded, st.err, st.rev), nil
+}
+
+func (r *ChatRuntime) RefreshProjectCommands(projectID, engineName string) error {
+	if r == nil || r.stopped || r.cfg.Docs == nil {
+		return remote.ErrNotReady
+	}
+	scope := r.parseCommandScope(projectID, engineName)
+	st := r.ensureScopeCommands(scope)
+	if st.loaded && st.err == "" {
+		return nil
+	}
+	if st.busy && time.Since(st.started) < 8*time.Second {
+		return nil
+	}
+	if scope.engineID != engine.Claude {
+		var cmds []engine.Command
+		for _, c := range r.chats {
+			if strings.TrimSpace(c.meta.ProjectID) == scope.projectID && runtimeEngine(c.meta) == scope.engineID && c.cmdLoaded {
+				cmds = c.commands
+				break
+			}
+		}
+		r.recordScopeCommands(scope.projectID, scope.engineID, cmds)
+		r.changed()
+		return nil
+	}
+	for _, c := range r.chats {
+		if strings.TrimSpace(c.meta.ProjectID) == scope.projectID && runtimeEngine(c.meta) == scope.engineID && c.orch != nil {
+			st.busy = true
+			st.err = ""
+			st.started = time.Now()
+			st.rev++
+			return r.RefreshChatCommands(c.meta.ID)
+		}
+	}
+	st.busy = true
+	st.err = ""
+	st.started = time.Now()
+	st.rev++
+	_, cwd := r.prompt(core.Chat{ProjectID: scope.projectID})
+	go r.probeProjectCommands(scope, st, cwd)
+	return nil
+}
+
+func (r *ChatRuntime) probeProjectCommands(scope commandScopeKey, st *scopeCommandState, cwd string) {
+	probeCtx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
+	defer cancel()
+	sess, err := startRuntimeSession(probeCtx, runtimeStart{
+		id: engine.Claude,
+		opts: engine.Options{
+			Cwd:                  cwd,
+			PermissionMode:       "auto",
+			NoSessionPersistence: true,
+			ClaudePath:           r.cfg.ClaudePath,
+			Stderr:               io.Discard,
+		},
+	})
+	if err != nil {
+		r.post(func() {
+			r.finishScopeCommandProbe(scope, st, nil, err.Error())
+		})
+		return
+	}
+	defer func() { _ = sess.Close() }()
+	if refresher, ok := sess.(engine.CommandRefresher); ok {
+		if err := refresher.RefreshCommands(); err != nil {
+			r.post(func() {
+				r.finishScopeCommandProbe(scope, st, nil, err.Error())
+			})
+			return
+		}
+	}
+	for {
+		select {
+		case <-probeCtx.Done():
+			errText := "命令加载超时"
+			if r.ctx.Err() != nil {
+				errText = r.ctx.Err().Error()
+			}
+			r.post(func() {
+				r.finishScopeCommandProbe(scope, st, nil, errText)
+			})
+			return
+		case ev, ok := <-sess.Events():
+			if !ok {
+				r.post(func() {
+					r.finishScopeCommandProbe(scope, st, nil, "命令探测已关闭")
+				})
+				return
+			}
+			switch ev.Kind {
+			case engine.Commands:
+				cmds := append([]engine.Command(nil), ev.Commands...)
+				r.post(func() {
+					r.finishScopeCommandProbe(scope, st, cmds, "")
+				})
+				return
+			case engine.Error:
+				if ev.Scope == "commands" || ev.Scope == "" {
+					errText := strings.TrimSpace(ev.Error)
+					if errText == "" {
+						errText = "命令加载失败"
+					}
+					r.post(func() {
+						r.finishScopeCommandProbe(scope, st, nil, errText)
+					})
+					return
+				}
+			}
+		}
+	}
 }
 
 func (r *ChatRuntime) ChatBtwSnapshot(chatID string) (remote.ChatBtwState, error) {
@@ -1261,6 +1578,12 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 				c.orch = nil
 				r.activeErr(c, err, resume)
 				c.modelsErr = err.Error()
+				if c.cmdBusy && !c.cmdLoaded {
+					c.cmdBusy = false
+					c.cmdErr = err.Error()
+					c.cmdRev++
+					r.recordScopeCommandError(c.meta.ProjectID, runtimeEngine(c.meta), c.cmdErr)
+				}
 				r.notice("Claude 编排器启动失败，可重试："+err.Error(), true)
 				r.changed()
 				return
@@ -1489,13 +1812,20 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 				r.noteClaudeSession(c, ev.SessionID)
 			}
 		}
+		if c.cmdBusy && !c.cmdLoaded {
+			if refresher, ok := c.orch.(engine.CommandRefresher); ok {
+				r.refreshSessionCommands(c, refresher)
+			}
+		}
 		r.flush(c)
 	case engine.Commands:
 		c.commands = append([]engine.Command(nil), ev.Commands...)
 		c.cmdLoaded = true
 		c.cmdBusy = false
+		c.cmdRefreshing = false
 		c.cmdErr = ""
 		c.cmdRev++
+		r.recordScopeCommands(c.meta.ProjectID, runtimeEngine(c.meta), ev.Commands)
 		r.changed()
 	case engine.Models:
 		c.models = append([]engine.Model(nil), ev.Models...)
@@ -1526,6 +1856,7 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 	case engine.BotRequest:
 		r.handleBotRequest(c, gen, ev)
 	case engine.TextDelta:
+		r.applyTextDelta(c, ev)
 	case engine.TextFinal:
 		r.applyText(c, ev)
 	case engine.ToolStart:
@@ -1539,8 +1870,10 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 			switch ev.Scope {
 			case "commands":
 				c.cmdBusy = false
+				c.cmdRefreshing = false
 				c.cmdErr = strings.TrimSpace(ev.Error)
 				c.cmdRev++
+				r.recordScopeCommandError(c.meta.ProjectID, runtimeEngine(c.meta), c.cmdErr)
 			case "models":
 				c.modelsErr = strings.TrimSpace(ev.Error)
 				if runtimeCatalogEngine(c.meta) {
@@ -1574,7 +1907,17 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	c.agentStatus.clear()
 	c.ready = false
 	c.starting = false
+	c.cmdRefreshing = false
+	if c.cmdBusy && !c.cmdLoaded {
+		c.cmdBusy = false
+		if c.cmdErr == "" {
+			c.cmdErr = "编排器已关闭"
+		}
+		c.cmdRev++
+		r.recordScopeCommandError(c.meta.ProjectID, runtimeEngine(c.meta), c.cmdErr)
+	}
 	if c.turn != nil {
+		r.flushStreamItems(c)
 		if c.turn.exec != nil {
 			r.exec.Settle(c.meta.ID, c.turn.exec, "error", "Claude 编排器已退出")
 		} else if c.turn.pending.phone && c.turn.pending.id != "" {
@@ -1592,6 +1935,7 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 		c.turn = nil
 	}
 	r.failPendingBot(c, errors.New("Claude 编排器已退出"))
+	c.streamItems = nil
 	c.sending = false
 	c.working = false
 	c.gen++
@@ -1602,6 +1946,7 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
 	if c == nil || c.turn == nil {
 		return
 	}
+	r.flushStreamItems(c)
 	turn := c.turn
 	state, errText := "done", ""
 	if ev.IsError {
@@ -1655,6 +2000,7 @@ func (r *ChatRuntime) recoverExec(c *runtimeSession, turn *core.ChatExecTurn) {
 	}
 	c.meta.SessionID = ""
 	c.turn = nil
+	c.streamItems = nil
 	c.sending = false
 	c.working = false
 	r.exec.Write(c.meta.ID, turn.ItemID, "queued", turn.Attempt+1, "")
@@ -1662,6 +2008,7 @@ func (r *ChatRuntime) recoverExec(c *runtimeSession, turn *core.ChatExecTurn) {
 		_ = c.orch.Close()
 		c.orch = nil
 		c.ready = false
+		c.cmdRefreshing = false
 		c.gen++
 	}
 	c.modelName = ""
@@ -1794,6 +2141,7 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 		_ = c.orch.Close()
 		c.orch = nil
 		c.ready = false
+		c.cmdRefreshing = false
 		c.gen++
 	}
 	c.modelName = ""
@@ -1864,6 +2212,8 @@ func (r *ChatRuntime) restart(c *runtimeSession) {
 	c.sending = false
 	c.working = false
 	c.turn = nil
+	c.streamItems = nil
+	c.cmdRefreshing = false
 	c.gen++
 	r.changed()
 }
@@ -2447,11 +2797,79 @@ func pendingQuestion(items []core.ChatItem) bool {
 	return false
 }
 
+func (r *ChatRuntime) applyTextDelta(c *runtimeSession, ev engine.Event) {
+	if c == nil || ev.Text == "" {
+		return
+	}
+	id := strings.TrimSpace(ev.ReplyID)
+	if id == "" {
+		id = "as:stream"
+	}
+	for i := range c.items {
+		if c.items[i].ID == id && c.items[i].Kind == core.ChatAssistant {
+			return
+		}
+	}
+	for i := range c.streamItems {
+		item := &c.streamItems[i]
+		if item.ID != id {
+			continue
+		}
+		item.Text += ev.Text
+		item.Subagent = item.Subagent || ev.Subagent
+		c.rev++
+		r.changed()
+		return
+	}
+	c.streamItems = append(c.streamItems, core.ChatItem{
+		ID:       id,
+		Kind:     core.ChatAssistant,
+		Text:     ev.Text,
+		Subagent: ev.Subagent,
+		ReplyTo:  c.activeReplyTo(),
+		Time:     time.Now(),
+	})
+	c.rev++
+	r.changed()
+}
+
+func (r *ChatRuntime) dropStreamItem(c *runtimeSession, id string) {
+	if c == nil || len(c.streamItems) == 0 || id == "" {
+		return
+	}
+	kept := c.streamItems[:0]
+	for _, item := range c.streamItems {
+		if item.ID != id {
+			kept = append(kept, item)
+		}
+	}
+	c.streamItems = kept
+}
+
+func (r *ChatRuntime) flushStreamItems(c *runtimeSession) {
+	if c == nil || len(c.streamItems) == 0 {
+		return
+	}
+	pending := append([]core.ChatItem(nil), c.streamItems...)
+	c.streamItems = nil
+	for _, item := range pending {
+		if strings.TrimSpace(item.Text) == "" {
+			continue
+		}
+		r.appendAssistant(c, item.ID, item.Text, item.Subagent)
+	}
+}
+
 func (r *ChatRuntime) applyText(c *runtimeSession, ev engine.Event) {
 	if c == nil || r.cfg.Docs == nil {
 		return
 	}
 	id := strings.TrimSpace(ev.ReplyID)
+	dropID := id
+	if dropID == "" {
+		dropID = "as:stream"
+	}
+	r.dropStreamItem(c, dropID)
 	if c.turn != nil && c.turn.pending.bot != nil && !ev.Subagent {
 		if value := strings.TrimSpace(ev.Text); value != "" {
 			if c.turn.pending.bot.reply.Len() > 0 {

@@ -360,3 +360,73 @@ func TestConnPushChatCommandsForce(t *testing.T) {
 		t.Fatalf("forced push revision = %d, want 9", forced.Revision)
 	}
 }
+
+type projectCommandsTestBackend struct {
+	*chatCommandsTestBackend
+	projMu    sync.Mutex
+	projCmds  map[string]ChatCommandsResult
+	projCalls []string
+	onProj    func(projectID, engine string)
+}
+
+func (b *projectCommandsTestBackend) ProjectCommandsSnapshot(projectID, engine string) (ChatCommandsResult, error) {
+	b.projMu.Lock()
+	defer b.projMu.Unlock()
+	return b.projCmds[projectID+"|"+engine], nil
+}
+
+func (b *projectCommandsTestBackend) RefreshProjectCommands(projectID, engine string) error {
+	b.projMu.Lock()
+	b.projCalls = append(b.projCalls, projectID+"|"+engine)
+	hook := b.onProj
+	b.projMu.Unlock()
+	if hook != nil {
+		hook(projectID, engine)
+	}
+	return nil
+}
+
+func TestServerChatCommandsFallsBackToProjectScopeForUnknownChat(t *testing.T) {
+	oldPoll, oldWait := chatCommandsPollEvery, chatCommandsWait
+	chatCommandsPollEvery, chatCommandsWait = 5*time.Millisecond, 500*time.Millisecond
+	t.Cleanup(func() { chatCommandsPollEvery, chatCommandsWait = oldPoll, oldWait })
+
+	base := newChatCommandsTestBackend()
+	backend := &projectCommandsTestBackend{
+		chatCommandsTestBackend: base,
+		projCmds:                make(map[string]ChatCommandsResult),
+	}
+	backend.onProj = func(projectID, engine string) {
+		backend.projMu.Lock()
+		backend.projCmds[projectID+"|"+engine] = ChatCommandsResult{
+			Commands: []ChatCommand{{Name: "lead", Description: "Lead"}},
+			Loaded:   true,
+			Revision: 2,
+		}
+		backend.projMu.Unlock()
+	}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+
+	resp := client.request(t, "chat.commands", map[string]any{"chat_id": "missing"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unknown_chat" {
+		t.Fatalf("without project/engine response = %+v, want unknown_chat", resp)
+	}
+
+	resp = client.request(t, "chat.commands", map[string]any{
+		"chat_id":    "missing",
+		"project_id": "proj-1",
+		"engine":     "claude",
+	})
+	if !resp.OK {
+		t.Fatalf("project-scoped fallback failed: %+v", resp.Error)
+	}
+	var result ChatCommandsResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Loaded || len(result.Commands) != 1 || result.Commands[0].Name != "lead" {
+		t.Fatalf("fallback result = %+v", result)
+	}
+}

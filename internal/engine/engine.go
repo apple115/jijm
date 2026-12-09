@@ -143,6 +143,10 @@ type ModelRefresher interface {
 	RefreshModels()
 }
 
+type CommandRefresher interface {
+	RefreshCommands() error
+}
+
 type BotResponder interface {
 	BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error
 }

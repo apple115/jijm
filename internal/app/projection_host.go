@@ -11,11 +11,13 @@ func (a *App) ingestHostChats(hostID string, chats []remote.ChatSummary) {
 	if a.projection == nil {
 		return
 	}
-	if !a.projection.UpdateHostChats(hostID, chats) {
-		return
+	chatsChanged, projectsChanged := a.projection.UpdateHostChats(hostID, chats)
+	if chatsChanged {
+		a.refreshChats()
 	}
-	a.refreshChats()
-	a.refreshProjects()
+	if projectsChanged {
+		a.refreshProjects()
+	}
 }
 
 func (a *App) ingestHostProjects(hostID string, projects []remote.ProjectSummary) {
@@ -148,6 +150,9 @@ func (a *App) adoptHostChatID(oldID, newID string) {
 	a.saveChats()
 	a.syncRemoteChatLink()
 	if c != nil {
+		if l := a.remoteChatLinkForHost(a.chatHostID(c)); l != nil && l.ChatID() == newID && l.projectedChatID != newID {
+			l.wakeWatch()
+		}
 		a.mirrorActive(c)
 	}
 }

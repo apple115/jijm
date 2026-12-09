@@ -17,17 +17,18 @@ type commandScope struct {
 }
 
 type chatCommandState struct {
-	scope      commandScope
-	scoped     bool
-	generation int
-	cache      []claude.SlashCommand
-	pending    bool
-	started    time.Time
-	err        string
-	requestID  int
-	revision   uint64
-	attempt    int
-	inflight   bool
+	scope       commandScope
+	scoped      bool
+	generation  int
+	cache       []claude.SlashCommand
+	pending     bool
+	started     time.Time
+	lastRequest time.Time
+	err         string
+	requestID   int
+	revision    uint64
+	attempt     int
+	inflight    bool
 }
 
 func (a *App) commandScope(chat *chatState) commandScope {

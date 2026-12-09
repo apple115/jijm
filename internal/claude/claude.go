@@ -172,6 +172,7 @@ type ClaudeModel struct {
 	titleInFlight  bool
 	closeOnce      sync.Once
 	interruptSeq   atomic.Uint64
+	initSeq        atomic.Uint64
 }
 
 // Lookup seams replaced by tests.
@@ -615,6 +616,13 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 				if usage != nil && usage.MaxTokens > 0 {
 					s.emit(Message{Type: "context_snapshot", Event: raw})
 				}
+			} else if strings.HasPrefix(id, initControlRequestPrefix) {
+				_, subtype, cmds, errMsg := decodeInitControlResponse(raw)
+				if subtype == "success" {
+					s.emit(Message{Type: "commands", Commands: cmds})
+				} else {
+					s.emit(Message{Type: "error", Scope: "commands", Error: errMsg})
+				}
 			} else if !strings.HasPrefix(id, "jijm-interrupt-") {
 				s.emit(Message{Type: "event", Event: raw})
 			}
@@ -684,6 +692,38 @@ func IsUnsupportedStreamSlashCommand(name string) bool {
 	return unsupportedStreamSlashCommands[key]
 }
 
+const initControlRequestPrefix = "jijm-init-"
+
+type initControlResponse struct {
+	RequestID string `json:"request_id"`
+	Subtype   string `json:"subtype"`
+	Error     string `json:"error"`
+	Response  struct {
+		Commands json.RawMessage `json:"commands"`
+	} `json:"response"`
+}
+
+func decodeInitControlResponse(raw json.RawMessage) (id, subtype string, cmds []SlashCommand, errMsg string) {
+	var frame struct {
+		Response initControlResponse `json:"response"`
+	}
+	if json.Unmarshal(raw, &frame) != nil {
+		return "", "", nil, "命令加载失败"
+	}
+	id = frame.Response.RequestID
+	subtype = frame.Response.Subtype
+	errMsg = strings.TrimSpace(frame.Response.Error)
+	if subtype == "success" {
+		cmds = parseInitSlashCommands(frame.Response.Response.Commands)
+		if cmds == nil {
+			cmds = []SlashCommand{}
+		}
+	} else if errMsg == "" {
+		errMsg = "命令加载失败"
+	}
+	return id, subtype, cmds, errMsg
+}
+
 func parseInitSlashCommands(raw json.RawMessage) []SlashCommand {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
@@ -701,14 +741,32 @@ func parseInitSlashCommands(raw json.RawMessage) []SlashCommand {
 		}
 		return out
 	}
-	var objs []SlashCommand
+	type wireSlashCommand struct {
+		Name              string   `json:"name"`
+		Description       string   `json:"description"`
+		ArgumentHint      string   `json:"argument_hint"`
+		CamelArgumentHint string   `json:"argumentHint"`
+		Aliases           []string `json:"aliases"`
+		Builtin           bool     `json:"builtin"`
+	}
+	var objs []wireSlashCommand
 	if err := json.Unmarshal(trimmed, &objs); err == nil {
 		out := make([]SlashCommand, 0, len(objs))
 		for _, cmd := range objs {
 			if strings.TrimSpace(cmd.Name) == "" || IsUnsupportedStreamSlashCommand(cmd.Name) {
 				continue
 			}
-			out = append(out, cmd)
+			hint := cmd.ArgumentHint
+			if hint == "" {
+				hint = cmd.CamelArgumentHint
+			}
+			out = append(out, SlashCommand{
+				Name:         cmd.Name,
+				Description:  cmd.Description,
+				ArgumentHint: hint,
+				Aliases:      cmd.Aliases,
+				Builtin:      cmd.Builtin,
+			})
 		}
 		return out
 	}
@@ -815,6 +873,21 @@ func (s *ClaudeModel) writeStreamFrame(raw []byte) error {
 // model switches restart the idle ClaudeModel with --resume instead.
 func (s *ClaudeModel) SetModel(_ string, _ int) error {
 	return nil
+}
+
+// RefreshCapabilities queries the running Claude CLI process for its slash
+// commands via the stream-json initialize control request.
+func (s *ClaudeModel) RefreshCapabilities() error {
+	id := fmt.Sprintf("%s%d", initControlRequestPrefix, s.initSeq.Add(1))
+	frame, err := json.Marshal(map[string]any{
+		"type":       "control_request",
+		"request_id": id,
+		"request":    map[string]string{"subtype": "initialize"},
+	})
+	if err != nil {
+		return err
+	}
+	return s.writeStreamFrame(frame)
 }
 
 // Interrupt sends a stream-json control_request with subtype "interrupt" to

@@ -167,7 +167,7 @@ func (a *App) liveChatLink(c *chatState) (*remoteChatLink, string) {
 	if c == nil {
 		return nil, "没有打开的聊天"
 	}
-	l := a.remoteChatLinkForHost(c.meta.HostID)
+	l := a.remoteChatLinkForHost(a.chatHostID(c))
 	if l == nil || l.ChatID() != c.meta.ID || l.State() != remoteChatOnline {
 		return nil, "host 未连接"
 	}
@@ -306,6 +306,11 @@ func (s remoteChatSession) Commands() ([]claude.SlashCommand, bool, string) {
 		return nil, false, "没有打开的聊天"
 	}
 	st := s.app.chatCommands(c)
+	if len(st.cache) == 0 && s.app.projection != nil {
+		if cached := s.app.projection.CachedCommands(s.app.chatHostID(c), c.meta.ProjectID, string(chatEngineID(c.meta))); len(cached) > 0 {
+			st.cache = filterSupportedSlashCommands(cached)
+		}
+	}
 	if c.commandsLoaded && st.err == "" {
 		st.cache = c.commands
 		return c.commands, true, ""
@@ -325,7 +330,7 @@ func (s remoteChatSession) Commands() ([]claude.SlashCommand, bool, string) {
 		st.err = remoteCommandsUnsupported
 		return st.cache, false, st.err
 	}
-	if !st.started.IsZero() && time.Since(st.started) < remoteCommandsCooldown {
+	if !st.lastRequest.IsZero() && time.Since(st.lastRequest) < remoteCommandsCooldown {
 		return st.cache, false, ""
 	}
 	s.app.requestRemoteChatCommands(c, l, false)

@@ -1512,6 +1512,61 @@ func TestServerApprovalNewChatInterrupt(t *testing.T) {
 	}
 }
 
+type clientCreatorBackend struct {
+	*fakeBackend
+	mu      sync.Mutex
+	created []NewChatParams
+}
+
+func (b *clientCreatorBackend) CreateChat(params NewChatParams) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.created = append(b.created, params)
+	if params.ChatID != "" {
+		return params.ChatID, nil
+	}
+	return b.newID, b.newErr
+}
+
+func TestServerClientChatNewAdoptsIDAndRejectsInvalid(t *testing.T) {
+	base := newFakeBackend()
+	backend := &clientCreatorBackend{fakeBackend: base}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	autoTitle := false
+	resp := client.request(t, "chat.new", map[string]any{
+		"project_id": "proj-1",
+		"chat_id":    "ABCD1234",
+		"title":      "fix bug",
+		"auto_title": autoTitle,
+	})
+	if !resp.OK {
+		t.Fatalf("chat.new failed: %+v", resp.Error)
+	}
+	var created struct {
+		ChatID string `json:"chat_id"`
+	}
+	if err := json.Unmarshal(resp.Result, &created); err != nil || created.ChatID != "abcd1234" {
+		t.Fatalf("chat.new result = %s (%v)", resp.Result, err)
+	}
+	backend.mu.Lock()
+	calls := append([]NewChatParams(nil), backend.created...)
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0].ChatID != "abcd1234" || calls[0].Title != "fix bug" ||
+		calls[0].AutoTitle == nil || *calls[0].AutoTitle {
+		t.Fatalf("CreateChat calls = %+v", calls)
+	}
+
+	resp = client.request(t, "chat.new", map[string]any{
+		"project_id": "proj-1",
+		"chat_id":    "not-valid-id",
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("invalid chat_id response = %+v, want bad_request", resp)
+	}
+}
+
 func TestServerChatInterrupt(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
