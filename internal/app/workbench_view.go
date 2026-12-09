@@ -652,29 +652,56 @@ func (a *App) workbenchRailNav() {
 		t := c.Theme()
 		project, hasProject := a.selectedProject()
 		// The rail reads in four chunks. The caption is the only all-caps
-		// text in the shell: 11 DIP, one calm gray, wide tracking.
-		section := func(title string, rows func()) {
+		// text in the shell: 11 DIP, one calm gray, wide tracking. A caption
+		// may carry one quiet action, revealed on hover or focus.
+		section := func(title string, action func(), rows func()) {
+			hovered := ui.NewSignal(false)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
-				ui.Text(title).Style(
-					s.FontSize(11), s.FontWeight(600), s.LetterSpacing(0.6),
-					s.TextColor(jui.InkTertiaryColor(t)),
-					s.Padding(0, 8, 4, 8), s.SingleLine(true),
-				)
+				header := ui.Row().Label("section "+title).
+					Style(s.Width(s.Fill), s.Padding(0, 8, 4, 8), s.Align(s.Center))
+				header.OnHover(hovered.Set)
+				header.Children(func() {
+					ui.Text(title).Style(
+						s.FontSize(11), s.FontWeight(600), s.LetterSpacing(0.6),
+						s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.Grow(1),
+					)
+					if action == nil {
+						return
+					}
+					ui.Box().Style(
+						s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center),
+						s.Opacity(1),
+						s.When(func() bool { return !hovered.Get() && !header.FocusWithin() }, s.Opacity(0)),
+						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+					).Children(action)
+				})
 				rows()
 			})
 		}
+		var newBot func()
+		if hasProject {
+			newBot = func() {
+				sidebarAction("rail new bot", jui.IconPlus, i18n.T("New Bot", "新建 Bot"), func() {
+					if a.projectSaving {
+						return
+					}
+					a.openNewBotDialog(project.ID)
+					a.publishUI()
+				})
+			}
+		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
-			section("INBOX", func() {
+			section("INBOX", nil, func() {
 				a.workbenchRailRow("rail chat", jui.IconChat, "Chat", len(a.workbenchChats()),
 					a.workbenchPage == pageChat, func() { a.setWorkbenchPage(pageChat) })
 				if hasProject {
 					a.scheduleEntry(project)
 				}
 			})
-			section("BOTS", func() {
+			section("BOTS", newBot, func() {
 				a.workbenchBotRailSection(project, hasProject)
 			})
-			section("DEVELOPMENT", func() {
+			section("DEVELOPMENT", nil, func() {
 				a.workbenchGitRail()
 				a.workbenchRailRow("rail github", jui.IconGitHubLine, "GitHub", 0,
 					a.workbenchPage == pageGitHub, func() { a.setWorkbenchPage(pageGitHub) })
@@ -692,7 +719,7 @@ func (a *App) workbenchRailNav() {
 					})
 				}
 			})
-			section("RESOURCES", func() {
+			section("RESOURCES", nil, func() {
 				a.workbenchRailRow("rail files", iconFolder, "Files", 0,
 					a.workbenchPage == pageFiles, func() { a.setWorkbenchPage(pageFiles) })
 			})
@@ -700,50 +727,18 @@ func (a *App) workbenchRailNav() {
 	})
 }
 
+// workbenchBotRailSection lists the selected project's bots flat under the
+// BOTS caption: each row is the bot itself, with no group row above it. The
+// caption carries the one New Bot action, so the list is the bots alone.
 func (a *App) workbenchBotRailSection(project Project, hasProject bool) {
-	c := ui.Current()
-	t := c.Theme()
-	var entries []sidebarBotEntry
-	if hasProject {
-		entries = a.sidebarBotEntriesForProject(project.ID)
+	if !hasProject {
+		return
 	}
-	active := a.workbenchPage == pageBot
-	ink := sidebarRowInk(t, active)
-	row := ui.Row().Label("rail bot row").Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Align(s.Center), s.Position(s.Relative),
-		s.When(active && len(entries) == 0, sidebarActiveRow(t)),
-		s.When(!(active && len(entries) == 0), s.Hover(s.Background(sidebarHoverFill(t)))),
-		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).
-		Group()
-	hovered := ui.NewSignal(false)
-	row.OnHover(hovered.Set)
-	visible := func() bool { return hovered.Get() || row.FocusWithin() }
-	row.Children(func() {
-		b := ui.ButtonBase().Label("rail bot").Style(s.Grow(1), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 28, 0, 8), s.Gap(9), s.Align(s.Center))
-		b.Children(func() {
-			ui.Icon(jui.IconBot).Style(s.FontSize(16), s.TextColor(ink), s.NoShrink(true))
-			ui.Text("Bot").Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-		})
-		b.OnClick(func() {
-			if a.workbenchPage == pageBot {
-				return
-			}
-			a.setWorkbenchPage(pageBot)
-			a.publishUI()
-		})
-		sidebarTrailing(t, visible, len(entries), 20, func() {
-			sidebarAction("rail new bot", jui.IconPlus, i18n.T("New Bot", "新建 Bot"), func() {
-				if a.projectSaving || !hasProject {
-					return
-				}
-				a.openNewBotDialog(project.ID)
-				a.publishUI()
-			})
-		})
-	})
+	entries := a.sidebarBotEntriesForProject(project.ID)
 	if len(entries) == 0 {
 		return
 	}
-	ui.Column().Style(s.Padding(2, 0, 2, 8), s.Gap(1)).Label("rail bots").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Label("rail bots").Children(func() {
 		for _, entry := range entries {
 			a.workbenchBotRow(project.ID, entry)
 		}

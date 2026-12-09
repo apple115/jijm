@@ -30,7 +30,7 @@ func TestWorkbenchShellRendersRailAndChat(t *testing.T) {
 	_, tt := workbenchFixture(t)
 	tt.Frame()
 	for _, label := range []string{
-		"workbench rail", "rail bot", "rail chat", "rail git", "rail terminal", "rail files",
+		"workbench rail", "section BOTS", "rail new bot", "rail chat", "rail git", "rail terminal", "rail files",
 		"workbench chat list", "chat pane",
 	} {
 		if _, ok := tt.Find(label); !ok {
@@ -935,7 +935,7 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 	tt.Frame()
 
 	for _, label := range []string{
-		"rail bot row", "rail bot", "rail new bot", "rail bots",
+		"rail new bot", "rail bots",
 		"bot row 默认 Bot", "bot row iOS Bot",
 		"bot row avatar " + primary.Key(), "bot row avatar " + iosBot.Key(),
 	} {
