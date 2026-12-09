@@ -301,3 +301,21 @@ func TestProjectionOutboxSendsThroughHostLink(t *testing.T) {
 		t.Fatalf("host sends = %+v", got)
 	}
 }
+
+func TestOutboxSendParamsIncludesClientMsgID(t *testing.T) {
+	params := outboxSendParams(projectionOutboxEntry{
+		ID:     "outbox-123",
+		ChatID: "c1",
+		Text:   "hi",
+	})
+	if got := params["client_msg_id"]; got != "outbox-123" {
+		t.Fatalf("client_msg_id = %v, want outbox-123", got)
+	}
+	emptyParams := outboxSendParams(projectionOutboxEntry{
+		ChatID: "c1",
+		Text:   "hi",
+	})
+	if _, exists := emptyParams["client_msg_id"]; exists {
+		t.Fatalf("unexpected client_msg_id for empty entry ID: %+v", emptyParams)
+	}
+}

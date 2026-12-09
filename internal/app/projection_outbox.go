@@ -133,6 +133,9 @@ func outboxSendParams(entry projectionOutboxEntry) map[string]any {
 		"chat_id": entry.ChatID,
 		"text":    entry.Text,
 	}
+	if entry.ID != "" {
+		params["client_msg_id"] = entry.ID
+	}
 	if len(entry.Images) > 0 {
 		uploads := make([]remote.ChatImageUpload, 0, len(entry.Images))
 		for _, image := range entry.Images {
