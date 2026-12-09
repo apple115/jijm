@@ -19,6 +19,7 @@ struct ChatView: View {
     let chatID: String
     var columnWidth: CGFloat = ChatLayout.maxColumnWidth
     var closesChatOnDisappear = true
+    var embeddedInPad = false
     var onSwitchChat: ((String) -> Void)? = nil
 
     @State private var draft = ""
@@ -65,6 +66,7 @@ struct ChatView: View {
     /// already working, so a mis-tap should not silently end it.
     @State private var showStopConfirm = false
     @State private var showBtwSheet = false
+    @State private var showAgentStatusSheet = false
     @State private var btwReference: String?
     @State private var composerCaretRequest = 0
     @FocusState private var composerFocused: Bool
@@ -336,48 +338,50 @@ struct ChatView: View {
             }
         }
         .jijmObserveKeyboard(isVisible: $keyboardVisible)
-        .jijmInteractiveBack(isEnabled: viewerImage == nil)
+        .jijmInteractiveBack(isEnabled: !embeddedInPad && viewerImage == nil)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+            if !embeddedInPad {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.back")
+                    .accessibilityLabel("返回对话")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chat.back")
-                .accessibilityLabel("返回对话")
-            }
-            .jijmPlainBackground()
+                .jijmPlainBackground()
 
-            ToolbarItem(placement: .principal) {
-                chatTitlePill
-            }
-
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                ToolbarItem(placement: .principal) {
+                    chatTitlePill
                 }
-                .buttonStyle(.plain)
-                .disabled(chat == nil)
-                .accessibilityIdentifier("chat.workbench")
-                .accessibilityLabel("工作区")
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(chat == nil)
+                    .accessibilityIdentifier("chat.workbench")
+                    .accessibilityLabel("工作区")
+                }
+                .jijmPlainBackground()
             }
-            .jijmPlainBackground()
         }
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(sizeClass == .compact ? .hidden : .visible, for: .navigationBar)
+        .toolbar(embeddedInPad || sizeClass == .compact ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .chatLinks(
             chatID: chatID,
@@ -389,7 +393,7 @@ struct ChatView: View {
         .sheet(item: $linkFileTarget) { target in
             ChatFileSheet(link: target)
                 .jijmNoticeBanner()
-                .presentationDetents([.large])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .fullScreenCover(item: $linkImageTarget) { target in
@@ -442,6 +446,10 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showBtwSheet, onDismiss: { btwReference = nil }) {
             ChatBtwSheet(chatID: chatID, reference: btwReference)
+                .jijmNoticeBanner()
+        }
+        .sheet(isPresented: $showAgentStatusSheet) {
+            ChatAgentStatusSheet(chatID: chatID)
                 .jijmNoticeBanner()
         }
         .task {
@@ -1201,6 +1209,14 @@ struct ChatView: View {
                 .padding(.vertical, 6)
                 .jijmThreadChromeSurface(in: Capsule())
                 .accessibilityIdentifier("chat.composer.history")
+            }
+
+            if let agentStatus = model.chatAgentStatus(for: chatID) {
+                ChatAgentStatusPill(status: agentStatus) {
+                    showAgentStatusSheet = true
+                }
+                .padding(.horizontal, 12)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
 
             if model.loadedChatTurnRunning(chatID) {
@@ -3203,6 +3219,457 @@ private struct ChatBtwSheet: View {
             isSending = false
             if sent {
                 followUp = ""
+            }
+        }
+    }
+}
+
+// MARK: - Native Agent Status (Loops / Todos / Subagents)
+
+struct ChatAgentStatusPill: View {
+    let status: ChatAgentStatusPayload
+    let onTap: () -> Void
+
+    private var activeLoops: [ChatLoopPayload] { status.activeLoops() }
+    private var hasLoops: Bool { !activeLoops.isEmpty }
+    private var hasTodos: Bool { !status.todos.isEmpty }
+    private var hasSubagents: Bool { !status.subagents.isEmpty }
+
+    private var activeSectionCount: Int {
+        (hasLoops ? 1 : 0) + (hasTodos ? 1 : 0) + (hasSubagents ? 1 : 0)
+    }
+
+    private var leadingDotColor: Color {
+        if hasLoops { return Theme.ok }
+        if status.runningSubagentCount > 0 { return Theme.warn }
+        return Theme.unread
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(leadingDotColor)
+                    .frame(width: 6, height: 6)
+
+                if activeSectionCount <= 1 {
+                    singleSectionContent
+                } else {
+                    multiSectionContent
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.faint)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .jijmFloatingSurface(in: Capsule(), interactive: true)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chat.agentStatus.pill")
+        .accessibilityLabel(accessibilitySummary)
+    }
+
+    @ViewBuilder
+    private var singleSectionContent: some View {
+        if let firstLoop = activeLoops.first {
+            pillTag("/loop", fg: Theme.ok, bg: Theme.okSoft)
+            if activeLoops.count == 1 {
+                Text(firstLoop.prompt.isEmpty ? firstLoop.schedule : "\(firstLoop.schedule) · \(firstLoop.prompt)")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+            } else {
+                Text("\(activeLoops.count) 个活跃循环")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+            }
+        } else if !status.todos.isEmpty {
+            let done = status.completedTodoCount
+            let total = status.todos.count
+            let current = status.todos.first(where: \.isInProgress) ?? status.todos.first
+            pillTag("Todo \(done)/\(total)", fg: Theme.unread, bg: Theme.unread.opacity(0.14))
+            if let current {
+                Text(current.activeForm?.isEmpty == false ? (current.activeForm ?? current.content) : current.content)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+            }
+        } else if !status.subagents.isEmpty {
+            let running = status.runningSubagentCount
+            pillTag("子代理", fg: Theme.warn, bg: Theme.warnSoft)
+            Text(running > 0 ? "\(running) 个运行中" : "\(status.subagents.count) 个已完成")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var multiSectionContent: some View {
+        if hasLoops {
+            pillTag("/loop \(activeLoops.count)", fg: Theme.ok, bg: Theme.okSoft)
+        }
+        if hasTodos {
+            pillTag("Todo \(status.completedTodoCount)/\(status.todos.count)", fg: Theme.unread, bg: Theme.unread.opacity(0.14))
+        }
+        if hasSubagents {
+            let running = status.runningSubagentCount
+            let label = running > 0 ? "代理 \(running) 运行" : "代理 \(status.subagents.count)"
+            pillTag(label, fg: Theme.warn, bg: Theme.warnSoft)
+        }
+    }
+
+    private func pillTag(_ text: String, fg: Color, bg: Color) -> some View {
+        Text(text)
+            .font(Theme.mono(11, weight: .semibold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(bg, in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var accessibilitySummary: String {
+        var parts: [String] = []
+        if hasLoops { parts.append("\(activeLoops.count) 个循环任务") }
+        if hasTodos { parts.append("待办 \(status.completedTodoCount) / \(status.todos.count)") }
+        if hasSubagents { parts.append("\(status.subagents.count) 个子代理") }
+        return "查看原生 Agent 状态：" + parts.joined(separator: "，")
+    }
+}
+
+private enum AgentStatusTab: String, CaseIterable, Identifiable {
+    case loops
+    case todos
+    case subagents
+
+    var id: String { rawValue }
+}
+
+private struct ChatAgentStatusSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let chatID: String
+    @State private var selectedTab: AgentStatusTab = .loops
+    @State private var sendingCommand = false
+
+    private var status: ChatAgentStatusPayload? {
+        model.chatAgentStatus(for: chatID)
+    }
+
+    private var activeLoops: [ChatLoopPayload] {
+        status?.activeLoops() ?? []
+    }
+
+    private var todos: [ChatTodoPayload] {
+        status?.todos ?? []
+    }
+
+    private var subagents: [ChatSubagentPayload] {
+        status?.subagents ?? []
+    }
+
+    private var availableTabs: [AgentStatusTab] {
+        var tabs: [AgentStatusTab] = []
+        if !activeLoops.isEmpty { tabs.append(.loops) }
+        if !todos.isEmpty { tabs.append(.todos) }
+        if !subagents.isEmpty { tabs.append(.subagents) }
+        return tabs
+    }
+
+    private var isChatBusy: Bool {
+        sendingCommand || model.loadedChatTurnRunning(chatID)
+    }
+
+    private var engineLabel: String {
+        let name = model.chatSettings[chatID]?.engineName ?? ""
+        return name.isEmpty ? "当前引擎" : name
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                if availableTabs.count > 1 {
+                    Picker("状态分类", selection: $selectedTab) {
+                        ForEach(availableTabs) { tab in
+                            Text(tabTitle(tab)).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                }
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("由 \(engineLabel) 原生工具上报，jijm 仅做状态投影并在循环或后台子代理活跃期间保持会话不休眠。")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if availableTabs.isEmpty {
+                            Text("当前没有活跃的原生状态")
+                                .font(Theme.text(14))
+                                .foregroundStyle(Theme.muted)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 28)
+                        } else {
+                            switch effectiveTab {
+                            case .loops:
+                                loopsSection
+                            case .todos:
+                                todosSection
+                            case .subagents:
+                                subagentsSection
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 20)
+                }
+            }
+            .padding(.top, 8)
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle("Agent 运行状态")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .accessibilityIdentifier("chat.agentStatus.sheet.dismiss")
+                }
+            }
+            .onAppear { syncTab() }
+            .onChange(of: availableTabs) { _, _ in syncTab() }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var effectiveTab: AgentStatusTab {
+        if availableTabs.contains(selectedTab) { return selectedTab }
+        return availableTabs.first ?? .loops
+    }
+
+    private func syncTab() {
+        if !availableTabs.contains(selectedTab), let first = availableTabs.first {
+            selectedTab = first
+        }
+    }
+
+    private func tabTitle(_ tab: AgentStatusTab) -> String {
+        switch tab {
+        case .loops:
+            return "循环 \(activeLoops.count)"
+        case .todos:
+            let done = todos.filter(\.isCompleted).count
+            return "Todo \(done)/\(todos.count)"
+        case .subagents:
+            let running = subagents.filter(\.isRunning).count
+            return running > 0 ? "子代理 \(running)" : "子代理 \(subagents.count)"
+        }
+    }
+
+    @ViewBuilder
+    private var loopsSection: some View {
+        ForEach(activeLoops) { loop in
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    statusBadge(loop.recurring ? "循环" : "单次",
+                                fg: loop.recurring ? Theme.ok : Theme.warn,
+                                bg: loop.recurring ? Theme.okSoft : Theme.warnSoft)
+                    if let expr = loop.expression, !expr.isEmpty {
+                        statusBadge(expr, fg: Theme.muted, bg: Theme.raise, mono: true)
+                    }
+                    if !loop.tool.isEmpty {
+                        statusBadge(loop.tool, fg: Theme.muted, bg: Theme.raise)
+                    }
+                    Spacer(minLength: 4)
+                    Text(loop.id)
+                        .font(Theme.mono(11))
+                        .foregroundStyle(Theme.faint)
+                        .lineLimit(1)
+                }
+
+                Text(loop.prompt.isEmpty ? "（未提供提示词）" : loop.prompt)
+                    .font(Theme.text(14))
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 12) {
+                    Text("周期：\(loop.schedule)")
+                    if loop.createdAtMs > 0 {
+                        Text("创建于 \(formatClock(loop.createdAtMs))")
+                    }
+                }
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.muted)
+
+                Divider().overlay(Theme.line)
+
+                HStack {
+                    if isChatBusy {
+                        Text("当前回复运行中，完成后可取消")
+                            .font(Theme.text(11))
+                            .foregroundStyle(Theme.faint)
+                    }
+                    Spacer()
+                    Button {
+                        sendEngineInstruction("请取消定时循环 \(loop.id)")
+                    } label: {
+                        Text("通知引擎取消")
+                            .font(Theme.text(12, weight: .semibold))
+                            .foregroundStyle(isChatBusy ? Theme.faint : Theme.danger)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(isChatBusy ? Theme.raise : Theme.dangerSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isChatBusy)
+                    .accessibilityIdentifier("chat.agentStatus.loop.cancel.\(loop.id)")
+                }
+            }
+            .padding(12)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Theme.line, lineWidth: 1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var todosSection: some View {
+        let done = todos.filter(\.isCompleted).count
+        let progress = todos.isEmpty ? 0.0 : Double(done) / Double(todos.count)
+        ProgressView(value: progress)
+            .tint(Theme.ok)
+            .padding(.vertical, 2)
+
+        ForEach(todos) { todo in
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: todo.isCompleted ? "checkmark.circle.fill" : (todo.isInProgress ? "circle.inset.filled" : "circle"))
+                    .font(.system(size: 16))
+                    .foregroundStyle(todo.isCompleted ? Theme.ok : (todo.isInProgress ? Theme.unread : Theme.faint))
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(todo.content)
+                        .font(Theme.text(14))
+                        .foregroundStyle(todo.isCompleted ? Theme.muted : Theme.text)
+                        .strikethrough(todo.isCompleted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if todo.isInProgress, let activeForm = todo.activeForm, !activeForm.isEmpty, activeForm != todo.content {
+                        Text(activeForm)
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.unread)
+                    }
+                }
+            }
+            .padding(10)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Theme.line, lineWidth: 1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var subagentsSection: some View {
+        ForEach(subagents) { ag in
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    statusBadge(
+                        ag.isRunning ? "运行中" : (ag.isFailed ? "失败" : "已完成"),
+                        fg: ag.isRunning ? Theme.unread : (ag.isFailed ? Theme.danger : Theme.ok),
+                        bg: ag.isRunning ? Theme.unread.opacity(0.14) : (ag.isFailed ? Theme.dangerSoft : Theme.okSoft)
+                    )
+                    statusBadge(ag.role, fg: Theme.muted, bg: Theme.raise)
+                    if ag.background == true {
+                        statusBadge("后台", fg: Theme.warn, bg: Theme.warnSoft)
+                    }
+                    Spacer(minLength: 4)
+                    Text(ag.id)
+                        .font(Theme.mono(11))
+                        .foregroundStyle(Theme.faint)
+                        .lineLimit(1)
+                }
+
+                if let prompt = ag.prompt, !prompt.isEmpty {
+                    Text(prompt)
+                        .font(Theme.text(13))
+                        .foregroundStyle(Theme.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack(spacing: 12) {
+                    if !ag.tool.isEmpty { Text("来源：\(ag.tool)") }
+                    if ag.startedAtMs > 0 { Text("开始于 \(formatClock(ag.startedAtMs))") }
+                }
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.muted)
+
+                if ag.isRunning {
+                    Divider().overlay(Theme.line)
+                    HStack {
+                        if isChatBusy {
+                            Text("当前回复运行中，完成后可停止")
+                                .font(Theme.text(11))
+                                .foregroundStyle(Theme.faint)
+                        }
+                        Spacer()
+                        Button {
+                            sendEngineInstruction("请停止后台子代理 \(ag.id)")
+                        } label: {
+                            Text("通知引擎停止")
+                                .font(Theme.text(12, weight: .semibold))
+                                .foregroundStyle(isChatBusy ? Theme.faint : Theme.danger)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(isChatBusy ? Theme.raise : Theme.dangerSoft, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isChatBusy)
+                        .accessibilityIdentifier("chat.agentStatus.subagent.stop.\(ag.id)")
+                    }
+                }
+            }
+            .padding(12)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Theme.line, lineWidth: 1)
+            }
+        }
+    }
+
+    private func statusBadge(_ text: String, fg: Color, bg: Color, mono: Bool = false) -> some View {
+        Text(text)
+            .font(mono ? Theme.mono(11, weight: .semibold) : Theme.text(11, weight: .semibold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(bg, in: Capsule())
+    }
+
+    private func formatClock(_ ms: Int64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+
+    private func sendEngineInstruction(_ instruction: String) {
+        guard !isChatBusy else { return }
+        sendingCommand = true
+        Task {
+            let sent = await model.send(instruction, chatID: chatID)
+            sendingCommand = false
+            if sent {
+                dismiss()
             }
         }
     }

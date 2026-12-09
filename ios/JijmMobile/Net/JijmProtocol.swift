@@ -1992,6 +1992,162 @@ struct ChatBtwStatePayload: Codable, Equatable, Sendable {
     }
 }
 
+/// One native loop/scheduled task reported by the chat's engine (e.g. Claude
+/// Code `CronCreate`/`ScheduleWakeup` or AGY `schedule`).
+struct ChatLoopPayload: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let engine: String
+    let tool: String
+    let prompt: String
+    let schedule: String
+    let expression: String?
+    let recurring: Bool
+    let createdAtMs: Int64
+    let expiresAtMs: Int64?
+
+    init(
+        id: String,
+        engine: String = "",
+        tool: String = "",
+        prompt: String,
+        schedule: String,
+        expression: String? = nil,
+        recurring: Bool = true,
+        createdAtMs: Int64 = 0,
+        expiresAtMs: Int64? = nil
+    ) {
+        self.id = id
+        self.engine = engine
+        self.tool = tool
+        self.prompt = prompt
+        self.schedule = schedule
+        self.expression = expression
+        self.recurring = recurring
+        self.createdAtMs = createdAtMs
+        self.expiresAtMs = expiresAtMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, engine, tool, prompt, schedule, expression, recurring
+        case createdAtMs = "created_at_ms"
+        case expiresAtMs = "expires_at_ms"
+    }
+
+    func isExpired(at now: Date = Date()) -> Bool {
+        guard let expiresAtMs, expiresAtMs > 0 else { return false }
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        return nowMs > expiresAtMs + 30_000
+    }
+}
+
+/// One native todo/plan item reported by the chat's engine (e.g. Claude Code
+/// `TodoWrite`/`TaskCreate` or Codex `update_plan`).
+struct ChatTodoPayload: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let content: String
+    let status: String // "pending" | "in_progress" | "completed"
+    let activeForm: String?
+
+    init(id: String, content: String, status: String, activeForm: String? = nil) {
+        self.id = id
+        self.content = content
+        self.status = status
+        self.activeForm = activeForm
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, content, status
+        case activeForm = "active_form"
+    }
+
+    var isCompleted: Bool { status == "completed" }
+    var isInProgress: Bool { status == "in_progress" }
+}
+
+/// One native subagent or background agent launched by the chat's engine.
+struct ChatSubagentPayload: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let engine: String
+    let tool: String
+    let role: String
+    let prompt: String?
+    let status: String // "running" | "completed" | "failed"
+    let background: Bool?
+    let startedAtMs: Int64
+
+    init(
+        id: String,
+        engine: String = "",
+        tool: String = "",
+        role: String,
+        prompt: String? = nil,
+        status: String,
+        background: Bool? = nil,
+        startedAtMs: Int64 = 0
+    ) {
+        self.id = id
+        self.engine = engine
+        self.tool = tool
+        self.role = role
+        self.prompt = prompt
+        self.status = status
+        self.background = background
+        self.startedAtMs = startedAtMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, engine, tool, role, prompt, status, background
+        case startedAtMs = "started_at_ms"
+    }
+
+    var isRunning: Bool { status == "running" }
+    var isFailed: Bool { status == "failed" }
+}
+
+/// Host projection of one chat's native engine status (loops, todos, subagents).
+struct ChatAgentStatusPayload: Codable, Equatable, Sendable {
+    let chatID: String
+    let version: UInt64?
+    let loops: [ChatLoopPayload]
+    let todos: [ChatTodoPayload]
+    let subagents: [ChatSubagentPayload]
+
+    init(
+        chatID: String,
+        version: UInt64? = nil,
+        loops: [ChatLoopPayload] = [],
+        todos: [ChatTodoPayload] = [],
+        subagents: [ChatSubagentPayload] = []
+    ) {
+        self.chatID = chatID
+        self.version = version
+        self.loops = loops
+        self.todos = todos
+        self.subagents = subagents
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version, loops, todos, subagents
+        case chatID = "chat_id"
+    }
+
+    func activeLoops(at now: Date = Date()) -> [ChatLoopPayload] {
+        loops.filter { !$0.isExpired(at: now) }
+    }
+
+    var completedTodoCount: Int {
+        todos.filter(\.isCompleted).count
+    }
+
+    var runningSubagentCount: Int {
+        subagents.filter(\.isRunning).count
+    }
+
+    func isEmpty(at now: Date = Date()) -> Bool {
+        activeLoops(at: now).isEmpty && todos.isEmpty && subagents.isEmpty
+    }
+}
+
 // MARK: - Response results
 
 /// One picture a phone attaches to `chat.send`. The Go server decodes `data`
@@ -2500,5 +2656,102 @@ struct BotCreatePayload: Codable, Equatable, Sendable {
         case projectID = "project_id"
         case chatID = "chat_id"
         case name
+    }
+}
+
+struct ScheduleTaskPayload: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var projectID: String
+    var title: String
+    var message: String
+    var expression: String
+    var zone: String
+    var enabled: Bool
+    var bypassPermissions: Bool
+    var next: String?
+
+    init(
+        id: String = "",
+        projectID: String = "",
+        title: String = "",
+        message: String = "",
+        expression: String = "",
+        zone: String = "",
+        enabled: Bool = true,
+        bypassPermissions: Bool = false,
+        next: String? = nil
+    ) {
+        self.id = id
+        self.projectID = projectID
+        self.title = title
+        self.message = message
+        self.expression = expression
+        self.zone = zone
+        self.enabled = enabled
+        self.bypassPermissions = bypassPermissions
+        self.next = next
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case projectID = "project_id"
+        case title
+        case message
+        case expression
+        case zone
+        case enabled
+        case bypassPermissions = "bypass_permissions"
+        case next
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        projectID = try c.decodeIfPresent(String.self, forKey: .projectID) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        expression = try c.decodeIfPresent(String.self, forKey: .expression) ?? ""
+        zone = try c.decodeIfPresent(String.self, forKey: .zone) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        bypassPermissions = try c.decodeIfPresent(Bool.self, forKey: .bypassPermissions) ?? false
+        next = try c.decodeIfPresent(String.self, forKey: .next)
+    }
+}
+
+struct ScheduleDraftPayload: Codable, Equatable, Sendable {
+    let title: String
+    let expression: String
+    let message: String
+
+    init(title: String = "", expression: String = "", message: String = "") {
+        self.title = title
+        self.expression = expression
+        self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        expression = try c.decodeIfPresent(String.self, forKey: .expression) ?? ""
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+    }
+}
+
+struct ScheduleResponsePayload: Codable, Equatable, Sendable {
+    let tasks: [ScheduleTaskPayload]
+    let draft: ScheduleDraftPayload?
+    let times: [String]
+
+    init(tasks: [ScheduleTaskPayload] = [], draft: ScheduleDraftPayload? = nil, times: [String] = []) {
+        self.tasks = tasks
+        self.draft = draft
+        self.times = times
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tasks = try c.decodeIfPresent([ScheduleTaskPayload].self, forKey: .tasks) ?? []
+        draft = try c.decodeIfPresent(ScheduleDraftPayload.self, forKey: .draft)
+        times = try c.decodeIfPresent([String].self, forKey: .times) ?? []
     }
 }

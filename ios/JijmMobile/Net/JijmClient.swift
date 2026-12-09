@@ -279,6 +279,7 @@ enum ClientEvent: Equatable, Sendable {
     case chatSettings(ChatSettingsEventPayload)
     case chatCommands(ChatCommandsEventPayload)
     case chatBtw(ChatBtwStatePayload)
+    case chatAgentStatus(ChatAgentStatusPayload)
     case computerState(ComputerStatePayload)
     case computerFrame(ComputerFrameEvent)
     /// Attachment ids the host is waiting for before it can run a queued
@@ -489,6 +490,12 @@ protocol JijmClientProtocol: Sendable {
     func projectTerminalRename(projectID: String, address: String, name: String) async throws
     func projectTerminalClose(projectID: String, address: String) async throws
 
+    func scheduleList(projectID: String) async throws -> ScheduleResponsePayload
+    func scheduleSave(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload
+    func scheduleDelete(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload
+    func scheduleRun(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload
+    func scheduleParse(projectID: String, text: String) async throws -> ScheduleResponsePayload
+
     func computerWindows() async throws -> ComputerWindowsResultPayload
     func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload
     func computerUnwatch() async throws
@@ -546,6 +553,21 @@ extension JijmClientProtocol {
 
     func projectTerminalList(projectID: String) async throws -> [ProjectTerminal] {
         throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    }
+    func scheduleList(projectID: String) async throws -> ScheduleResponsePayload {
+        throw JijmClientError(code: "unsupported", message: "schedules unavailable")
+    }
+    func scheduleSave(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        throw JijmClientError(code: "unsupported", message: "schedules unavailable")
+    }
+    func scheduleDelete(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        throw JijmClientError(code: "unsupported", message: "schedules unavailable")
+    }
+    func scheduleRun(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        throw JijmClientError(code: "unsupported", message: "schedules unavailable")
+    }
+    func scheduleParse(projectID: String, text: String) async throws -> ScheduleResponsePayload {
+        throw JijmClientError(code: "unsupported", message: "schedules unavailable")
     }
     func projectTerminalCreate(projectID: String, name: String?, command: String?, presetID: String?) async throws -> ProjectTerminal {
         throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
@@ -1867,6 +1889,8 @@ actor JijmClient: JijmClientProtocol {
                 emit(.chatCommands(try data.decode(ChatCommandsEventPayload.self)))
             case "chat.btw":
                 emit(.chatBtw(try data.decode(ChatBtwStatePayload.self)))
+            case "chat.agent_status":
+                emit(.chatAgentStatus(try data.decode(ChatAgentStatusPayload.self)))
             case "computer.state":
                 emit(.computerState(try data.decode(ComputerStatePayload.self)))
             case "blob.wanted":
@@ -3022,6 +3046,68 @@ actor JijmClient: JijmClientProtocol {
             ]
         )
         return try result.decode(PreviewOpenPayload.self)
+    }
+
+    func scheduleList(projectID: String) async throws -> ScheduleResponsePayload {
+        let result = try await request(
+            "schedule.list",
+            params: ["project_id": .string(projectID)],
+            timeout: Self.readTimeout
+        )
+        return try result.decode(ScheduleResponsePayload.self)
+    }
+
+    func scheduleSave(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        let result = try await request(
+            "schedule.save",
+            params: [
+                "project_id": .string(projectID),
+                "task": try Self.encodeJSONValue(task)
+            ],
+            timeout: Self.readTimeout
+        )
+        return try result.decode(ScheduleResponsePayload.self)
+    }
+
+    func scheduleDelete(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        let result = try await request(
+            "schedule.delete",
+            params: [
+                "project_id": .string(projectID),
+                "task": try Self.encodeJSONValue(task)
+            ],
+            timeout: Self.readTimeout
+        )
+        return try result.decode(ScheduleResponsePayload.self)
+    }
+
+    func scheduleRun(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        let result = try await request(
+            "schedule.run",
+            params: [
+                "project_id": .string(projectID),
+                "task": try Self.encodeJSONValue(task)
+            ],
+            timeout: Self.readTimeout
+        )
+        return try result.decode(ScheduleResponsePayload.self)
+    }
+
+    func scheduleParse(projectID: String, text: String) async throws -> ScheduleResponsePayload {
+        let result = try await request(
+            "schedule.parse",
+            params: [
+                "project_id": .string(projectID),
+                "text": .string(text)
+            ],
+            timeout: 45
+        )
+        return try result.decode(ScheduleResponsePayload.self)
+    }
+
+    private static func encodeJSONValue<T: Encodable>(_ value: T) throws -> JSONValue {
+        let data = try JSONEncoder().encode(value)
+        return try JSONDecoder().decode(JSONValue.self, from: data)
     }
 }
 

@@ -233,6 +233,8 @@ final class AppModel {
     private(set) var chatVersions: [String: UInt64] = [:]
     /// Ephemeral `/btw` side-query state per chat (in-memory only, pushed by host).
     private(set) var chatBtwStates: [String: ChatBtwStatePayload] = [:]
+    /// Native engine status (loops, todos, subagents) per chat (in-memory only, pushed by host).
+    private(set) var chatAgentStatuses: [String: ChatAgentStatusPayload] = [:]
     /// The desktop process epoch learned from hello.
     private(set) var syncEpoch: String?
     /// The desktop application version reported by hello.
@@ -1299,6 +1301,8 @@ final class AppModel {
             applyChatCommands(payload.state, chatID: payload.chatID)
         case .chatBtw(let payload):
             applyChatBtw(payload)
+        case .chatAgentStatus(let payload):
+            applyChatAgentStatus(payload)
         case .computerState(let payload):
             applyComputerState(payload, from: hostID)
         case .computerFrame(let frame):
@@ -1328,6 +1332,7 @@ final class AppModel {
             chatCommandsLoading.removeAll()
             chatCommandsUnsupported.removeAll()
             chatCommandsRequested.removeAll()
+            chatAgentStatuses.removeAll()
             gitStates.removeAll()
             gitDiffs.removeAll()
             gitCommits.removeAll()
@@ -1355,6 +1360,8 @@ final class AppModel {
         case .chatCommands(let payload):
             return chatBelongs(payload.chatID, to: hostID)
         case .chatBtw(let payload):
+            return chatBelongs(payload.chatID, to: hostID)
+        case .chatAgentStatus(let payload):
             return chatBelongs(payload.chatID, to: hostID)
         case .shellFrame:
             // Only the active tool host's VT stream is attached to ShellView.
@@ -2939,6 +2946,7 @@ final class AppModel {
         seenAttention = [:]
         chatSettings = [:]
         chatBtwStates = [:]
+        chatAgentStatuses = [:]
         botBoards = [:]
         botGoals = [:]
         botMemories = [:]
@@ -3698,6 +3706,30 @@ final class AppModel {
         chatBtwStates[chatID]
     }
 
+    // MARK: - Native Agent Status (Loops / Todos / Subagents)
+
+    func chatAgentStatus(for chatID: String) -> ChatAgentStatusPayload? {
+        guard let status = chatAgentStatuses[chatID], !status.isEmpty(at: now()) else {
+            return nil
+        }
+        return status
+    }
+
+    private func applyChatAgentStatus(_ payload: ChatAgentStatusPayload) {
+        if let existing = chatAgentStatuses[payload.chatID],
+           let newV = payload.version,
+           let oldV = existing.version,
+           newV < oldV {
+            return
+        }
+        if payload.isEmpty(at: now()) {
+            chatAgentStatuses.removeValue(forKey: payload.chatID)
+        } else {
+            chatAgentStatuses[payload.chatID] = payload
+        }
+        lastSync = now()
+    }
+
     /// Parses `/btw <question>` or `/btw\n<question>`, matching the desktop
     /// `parseBtwCommand`.
     nonisolated static func parseBtwCommand(_ raw: String) -> (matched: Bool, question: String) {
@@ -4396,6 +4428,41 @@ final class AppModel {
             throw JijmClientError.notConnected
         }
         return try await client.gitWorktrees(projectID: projectID, repo: repo)
+    }
+
+    func scheduleList(projectID: String) async throws -> ScheduleResponsePayload {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
+            throw JijmClientError.notConnected
+        }
+        return try await client.scheduleList(projectID: projectID)
+    }
+
+    func scheduleSave(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
+            throw JijmClientError.notConnected
+        }
+        return try await client.scheduleSave(projectID: projectID, task: task)
+    }
+
+    func scheduleDelete(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
+            throw JijmClientError.notConnected
+        }
+        return try await client.scheduleDelete(projectID: projectID, task: task)
+    }
+
+    func scheduleRun(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
+            throw JijmClientError.notConnected
+        }
+        return try await client.scheduleRun(projectID: projectID, task: task)
+    }
+
+    func scheduleParse(projectID: String, text: String) async throws -> ScheduleResponsePayload {
+        guard projectHostReady(projectID), let client = projectClient(for: projectID) else {
+            throw JijmClientError.notConnected
+        }
+        return try await client.scheduleParse(projectID: projectID, text: text)
     }
 
     func loadGit(projectID: String, repo: String? = nil) async {

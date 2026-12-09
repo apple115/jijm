@@ -4447,12 +4447,12 @@ final class AppModelTests: XCTestCase {
 
     func testOpenChatOfflineOrTransientErrorDoesNotPopNotice() async {
         handleOneChat()
-        client.openChatError = JijmClientError(code: "not_connected", message: "尚未连接")
+        fake.nextOpenChatError = JijmClientError(code: "not_connected", message: "尚未连接")
         await model.openChat("chat-a")
         XCTAssertNil(model.notice)
 
         model.handle(.state(.ready))
-        client.openChatError = JijmClientError(code: "timeout", message: "请求超时")
+        fake.nextOpenChatError = JijmClientError(code: "timeout", message: "请求超时")
         await model.openChat("chat-a")
         XCTAssertNil(model.notice)
     }
@@ -4475,15 +4475,15 @@ final class AppModelTests: XCTestCase {
         let sent = await model.send("hello offline new chat", chatID: localID)
         XCTAssertTrue(sent)
         XCTAssertNil(model.notice)
-        XCTAssertEqual(client.sent.count, 0)
+        XCTAssertEqual(fake.sent.count, 0)
 
-        client.newChatID = "host-chat-99"
+        fake.newChatID = "host-chat-99"
         model.handle(.state(.ready))
         await model.flushQueuedMessages()
 
-        XCTAssertEqual(client.newChatRequests, ["proj-1"])
-        XCTAssertEqual(client.sent.map(\.chatID), ["host-chat-99"])
-        XCTAssertEqual(client.sent.map(\.text), ["hello offline new chat"])
+        XCTAssertEqual(fake.newChatRequests, ["proj-1"])
+        XCTAssertEqual(fake.sent.map(\.chatID), ["host-chat-99"])
+        XCTAssertEqual(fake.sent.map(\.text), ["hello offline new chat"])
         XCTAssertEqual(model.migratedChatIDs[localID], "host-chat-99")
         XCTAssertEqual(model.currentChatID, "host-chat-99")
         XCTAssertFalse(model.chats.contains(where: { $0.id == localID }))
@@ -4492,7 +4492,7 @@ final class AppModelTests: XCTestCase {
 
     func testCanSendAndSendInAlreadyOpenedChatWhenOffline() async {
         model.handle(.state(.ready))
-        model.handle(.event(.chats([
+        model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(
                 id: "open-chat-1",
                 title: "Open",

@@ -18,7 +18,7 @@ struct JijmMobileApp: App {
                 // iPad is a canvas-first client of its own (spec 5); the phone
                 // enters chats, bots and settings from one list.
                 if UIDevice.current.userInterfaceIdiom == .pad {
-                    PadRootView()
+                    iPadRootView()
                 } else {
                     PhoneRootView()
                 }
