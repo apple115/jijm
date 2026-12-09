@@ -1083,7 +1083,6 @@ struct ChatsView: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 20)
-        .jijmGlassGroup()
     }
 
     @ViewBuilder
@@ -1100,11 +1099,10 @@ struct ChatsView: View {
 
     @ViewBuilder
     private func dockCapsule<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        if effectiveFilter.kind == .bots {
-            content().jijmThreadChromeSurface(in: Capsule(), fillOpacity: 0.64, shadowOpacity: 0.095)
-        } else {
-            content().jijmFloatingSurface(in: Capsule())
-        }
+        content()
+            .background(Theme.surface, in: Capsule())
+            .overlay { Capsule().strokeBorder(Theme.line, lineWidth: 0.5).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
     }
 
     private func filterSegment(_ candidate: ChatFilter) -> some View {
