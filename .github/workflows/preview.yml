@@ -81,36 +81,27 @@ jobs:
         run: |
           set -euo pipefail
 
-          APP_VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' mygo.config.ts | head -n 1)"
-          if [ -z "$APP_VERSION" ]; then
-            echo "::error::could not read the app version from mygo.config.ts"
-            exit 1
-          fi
-
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "branch" ]; then
-            base="${APP_VERSION%%-preview*}"
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            case "$GITHUB_REF_NAME" in
+              v*) APP_VERSION="${GITHUB_REF_NAME#v}" ;;
+              *)
+                echo "::error::preview tags must be named v<version>, got: $GITHUB_REF_NAME"
+                exit 1
+                ;;
+            esac
+            echo "Tag $GITHUB_REF_NAME builds $APP_VERSION"
+          else
+            APP_VERSION="$(sh scripts/app-version.sh)"
             commits="$(git rev-list --count HEAD)"
-            APP_VERSION="${base}-preview.${commits}"
-            sed -i '' -E "s/^([[:space:]]*version:[[:space:]]*)\"[^\"]*\"/\1\"${APP_VERSION}\"/" mygo.config.ts
-            written="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' mygo.config.ts | head -n 1)"
-            if [ "$written" != "$APP_VERSION" ]; then
-              echo "::error::could not write version $APP_VERSION into mygo.config.ts (found: $written)"
-              exit 1
-            fi
             echo "Commit $GITHUB_SHA ($commits commits) builds $APP_VERSION"
           fi
 
           if ! printf '%s' "$APP_VERSION" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]*-preview[0-9A-Za-z._-]*$'; then
-            echo "::error::mygo.config.ts version must be a preview version such as 0.1.1-preview.1, got: $APP_VERSION"
+            echo "::error::preview version must look like 0.1.1-preview.1, got: $APP_VERSION"
             exit 1
           fi
 
           TAG="v${APP_VERSION}"
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$TAG" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match mygo.config.ts version $TAG"
-            echo "::error::bump version in mygo.config.ts, commit it, then tag v<version>"
-            exit 1
-          fi
 
           {
             echo "app_version=$APP_VERSION"
@@ -234,6 +225,7 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.app_version }}
           TAG: ${{ steps.version.outputs.tag }}
           IDENTITY: ${{ steps.signing.outputs.identity }}
+          JIJM_APP_VERSION: ${{ steps.version.outputs.app_version }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           CGO_ENABLED: "0"
         run: |
@@ -262,6 +254,12 @@ jobs:
           echo "Architectures: $archs"
           if [ "$archs" != "arm64" ]; then
             echo "::error::jijm is not an arm64-only binary"
+            exit 1
+          fi
+
+          app_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          if [ "$app_version" != "$APP_VERSION" ]; then
+            echo "::error::the app bundle reports version $app_version, want $APP_VERSION"
             exit 1
           fi
 

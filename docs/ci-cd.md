@@ -3,7 +3,7 @@
 三条 GitHub Actions 工作流：
 
 - `.github/workflows/ci.yml`：push / PR 的静态检查与 Go 测试。
-- `.github/workflows/preview.yml`：每次 push 到 `master` / `main` 自动构建（版本重写为 `<base>-preview.${GITHUB_RUN_NUMBER}`），也支持 `v*-preview*` tag 与手动触发；构建 updater-enabled、Apple Development 签名的 macOS arm64 `.app`，生成 mygo 签名更新产物与 preview manifest，发布到 public release 仓库的 **prerelease**。
+- `.github/workflows/preview.yml`：每次 push 到 `master` / `main` 自动构建（版本为 `<base>-preview.<commit count>`，与本地构建一致），也支持 `v*-preview*` tag 与手动触发；构建 updater-enabled、Apple Development 签名的 macOS arm64 `.app`，生成 mygo 签名更新产物与 preview manifest，发布到 public release 仓库的 **prerelease**。
 - `.github/workflows/host.yml`：push 到 `master` / `main` 或手动触发，构建 Linux amd64 / arm64 的 `jijm-host`，发布到 public release 仓库的滚动 prerelease `host-latest`。
 
 推荐布局：
@@ -142,22 +142,26 @@ gh secret set APPLE_DEVELOPMENT_CERT_PASSWORD --repo apple115/jijm
 
 工作流在构建前会校验：`RELEASE_REPO_TOKEN`、`MYGO_UPDATER_PRIVATE_KEY`、`APPLE_DEVELOPMENT_CERT_P12`、`APPLE_DEVELOPMENT_CERT_PASSWORD` 四个 secret 非空；`PREVIEW_REPO` 形如 `owner/repo`；用该 token 能读取目标仓库且仓库是 public。
 
-### tag / version 契约
+### 版本规则
 
 mygo 把配置里的 `version` 和 feed 编进 app，更新 manifest 里的归档 URL 也是
-`https://github.com/<release-repo>/releases/download/v<version>/...`。因此 preview 要求：
+`https://github.com/<release-repo>/releases/download/v<version>/...`。
 
-1. `mygo.config.ts` 的 `version` 必须是完整的 preview 版本，例如 `0.1.1-preview.1`。
-2. tag 必须严格等于 `v` + `version`，例如 `v0.1.1-preview.1`。
-3. 版本必须包含 `preview`；本工作流不发布稳定版。
-4. 每次内容变化都要**递增版本**并打新 tag。semver 比较下同一版本不会触发更新；用同一版本替换 asset 只会让新安装者拿到不同内容。
-5. `updates.tagPrefix` 保持缺省 `v`（不要改成 `preview-v` 之类），否则 manifest 的 URL 与 workflow 创建的 tag 对不上。
+- `deploy/app-version-base` 保存版本基座（例如 `0.1.1`），只在切换发布线时修改。
+- branch push、`workflow_dispatch` 和本地 `mygo build` 都调用同一个
+  `scripts/app-version.sh`，得到 `<base>-preview.<git rev-list --count HEAD>`。
+  同一个 commit 在 CI 和本地构建出的版本完全一致，本地安装后不会再显得比 CI 旧。
+- tag push 由 tag 决定版本：`v0.1.2-preview.1` 构建 `0.1.2-preview.1`。工作流把
+  它通过 `JIJM_APP_VERSION` 传给配置，bundle、内置 host 和 update manifest 用同
+  一个值；不需要预先修改配置或提交版本。
+- 版本必须包含 `preview`；本工作流不发布稳定版。
+- 同一发布线上，tag 版本要高于当前的 commit-count 版本，否则后续 branch 构建不会
+  被已安装的 tag 版本视为更新；切换发布线时改 `deploy/app-version-base`。
+- `updates.tagPrefix` 保持缺省 `v`（不要改成 `preview-v` 之类），否则 manifest 的
+  URL 与 workflow 创建的 tag 对不上。
 
-工作流会读取 `mygo.config.ts` 的 `version`，在 tag push 时要求 `GITHUB_REF_NAME == v<version>`，不匹配立即失败；构建后再用 `jq` 校验 `update-darwin-arm64.json` 的 `version` 和 `url` 精确等于当前版本与 tag 对应的地址。
-
-push 是默认路径：每次 push 到 `master` / `main`，工作流把版本重写为 `<base>-preview.${GITHUB_RUN_NUMBER}` 再构建（`base` 是配置里去掉 `-preview*` 后缀的部分；仓库里的 `mygo.config.ts` 不会被改），所以不需要手动 bump 也能持续发布。`GITHUB_RUN_NUMBER` 是 preview 工作流自己的运行计数器（每个 workflow 分别计数，不是全仓库共享）：手动 tag 的版本如果用了比它更大的 `N`（例如 `v0.1.1-preview.500`），之后 push 自动生成的版本会显得更旧；mygo 按 semver 比较，不会降级安装，只是要等计数器超过它。要立刻发布更大版本，用 tag 或 `workflow_dispatch`。
-
-`workflow_dispatch` 没有版本输入：它重建当前配置的版本，tag 为 `v<version>`。要发指定版本，先改 `version`、提交，再手动触发或推 tag。
+工作流构建前用 `scripts/app-version.sh` 解析版本（tag push 时取 tag），构建后校验
+`Info.plist`、内置 `jijm-host version` 和 `update-darwin-arm64.json` 的版本与 URL。
 
 ### 触发与发布
 
@@ -167,21 +171,19 @@ push 流程（默认）：
 git push origin master
 ```
 
-每次 push 自动按 `GITHUB_RUN_NUMBER` 生成新的 preview 版本并发布，不需要改 `mygo.config.ts`，也不需要打 tag。
+每次 push 自动按 `<base>-preview.<commit count>` 生成新版本并发布；本地和 CI 对同
+一个 commit 得到同一个版本，不需要改配置，也不需要打 tag。
 
-指定版本时用 tag 流程：
+指定版本时用 tag 流程（tag 即版本，不需要先改配置）：
 
 ```sh
-# 1. 修改 mygo.config.ts 的 version，例如 "0.1.2-preview.1"
-# 2. 提交，tag 必须与 version 完全一致
-git add mygo.config.ts
-git commit -m "release: v0.1.2-preview.1"
 git tag v0.1.2-preview.1
 git push origin master
 git push origin v0.1.2-preview.1
 ```
 
-手动流程：Actions → Preview → Run workflow。它使用当前提交里 `mygo.config.ts` 的版本；目标 release 已存在时覆盖 asset（`--clobber`）。
+手动流程：Actions → Preview → Run workflow。它使用当前提交的 commit-count 版本；
+目标 release 已存在时覆盖 asset（`--clobber`）。
 
 发布规则：
 
@@ -193,7 +195,7 @@ git push origin v0.1.2-preview.1
 ### 构建与发布流程
 
 1. checkout、`setup-go`（`go-version-file: go.mod`）。
-2. 校验 `RELEASE_REPO_TOKEN`、`MYGO_UPDATER_PRIVATE_KEY`、`APPLE_DEVELOPMENT_CERT_P12`、`APPLE_DEVELOPMENT_CERT_PASSWORD` 四个 secret 非空、目标仓库为 public；branch push 在这里把版本重写为 `<base>-preview.${GITHUB_RUN_NUMBER}`，tag push 校验 tag 与 version 一致。
+2. 校验 `RELEASE_REPO_TOKEN`、`MYGO_UPDATER_PRIVATE_KEY`、`APPLE_DEVELOPMENT_CERT_P12`、`APPLE_DEVELOPMENT_CERT_PASSWORD` 四个 secret 非空、目标仓库为 public；随后解析版本：branch push / `workflow_dispatch` 调用 `scripts/app-version.sh`，tag push 直接取 tag，并把结果通过 `JIJM_APP_VERSION` 固定给构建。
 3. 在 `$RUNNER_TEMP/signing.keychain-db` 建临时钥匙串，解码 `APPLE_DEVELOPMENT_CERT_P12`（解码为 0 字节即失败）、用 OpenSSL 校验密码，导入证书（直接导入失败时经 PEM 中转），`find-identity -v -p codesigning` 取 identity；证书或密码缺失、无效时这一步失败，不会退回 ad-hoc。
 4. 用 `go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build -platform darwin/arm64 -skip-dmg -skip-notarize -sign "$IDENTITY" -o build/preview` 构建；`MYGO_UPDATER_PRIVATE_KEY` 参与签名。
 5. 校验：`.app` 存在；`lipo -archs` 输出恰好是 `arm64`；`codesign --verify --deep --strict` 通过，且 `codesign -dv --verbose=4` 的 `Authority` 行确认签名者是 Apple Development 证书（ad-hoc 签名在这一步失败）；签名更新归档 `jijm-<version>-darwin-arm64.tar.gz` 与 `update-darwin-arm64.json` 存在；update manifest 的 `version` 等于本次构建版本、归档 `url` 指向该版本对应的 tag。
@@ -290,7 +292,7 @@ gh variable set HOST_REPO --repo apple115/jijm --body apple115/jijm-releases
 ### 构建与发布
 
 1. checkout、`setup-go`（`go-version-file: go.mod`）。
-2. 读取 `mygo.config.ts` 的 `version`。
+2. 读取 `deploy/host-version`。
 3. 用 `CGO_ENABLED=0 GOOS=linux` 和 `-ldflags "-X main.version=<version>"`，分别以 `GOARCH=amd64` / `GOARCH=arm64` 构建 `./cmd/jijm-host`，输出 `dist/jijm-host-linux-amd64` 和 `dist/jijm-host-linux-arm64`；在 x86_64 runner 上随后运行 `dist/jijm-host-linux-amd64 version`，输出必须精确等于 `jijm-host <version>`。
 4. 用 `file` 校验每个产物都是非空的 x86-64 / ARM aarch64 ELF。
 5. 在 `dist/` 里执行 `sha256sum <binary> > <binary>.sha256`，生成 `hash␠␠filename` 格式的校验文件，并立即用 `sha256sum -c` 自检。
@@ -335,7 +337,7 @@ jijm-host-manifest.json
 }
 ```
 
-所有 URL 都由 `GITHUB_SERVER_URL`、`HOST_REPO`、tag `host-latest` 和 asset 名拼出，没有硬编码地址。`version` 来自 `mygo.config.ts`，`built_at` 是 UTC 时间，`commit` / `short_commit` / `run_url` 记录源码位置。
+所有 URL 都由 `GITHUB_SERVER_URL`、`HOST_REPO`、tag `host-latest` 和 asset 名拼出，没有硬编码地址。`version` 来自 `deploy/host-version`，`built_at` 是 UTC 时间，`commit` / `short_commit` / `run_url` 记录源码位置。
 
 ### `host-latest` 的语义
 
@@ -395,7 +397,7 @@ sudo jijm-host update   # 或先 jijm-host update --check
 
 ### GUI（macOS）
 
-- CI 在每次 push 到 `master` / `main` 时发布新的 preview（版本 `<base>-preview.${GITHUB_RUN_NUMBER}`），见 [Preview](#previewpreviewyml)。
+- CI 在每次 push 到 `master` / `main` 时发布新的 preview（版本 `<base>-preview.<commit count>`，与本地构建一致），见 [Preview](#previewpreviewyml)。
 - app 检查到更新后，侧栏出现提示；点一下就直接下载并安装，完成后提示「新版本已就绪 · 点击重启」。
 - 原生更新窗口保留在 设置 → 关于，检查、下载、安装都在那里可见；安装前会重新拉 feed，不会降级。
 - 检查超时 20 秒；当前已是最新时不显示提示。

@@ -3,10 +3,22 @@
 // jijm drives the local Claude Code CLI binary directly (JIJM_CLAUDE, settings,
 // PATH, or standard Homebrew/local install directories) with no bundled Node
 // sidecar or SDK dependency.
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+// Preview versions are <base>-preview.<commit count> (scripts/app-version.sh):
+// the same commit builds the same version locally and in CI. A tag build
+// overrides it with JIJM_APP_VERSION so the tag and the bundle always agree.
+const version = execFileSync(
+  "sh",
+  [fileURLToPath(new URL("./scripts/app-version.sh", import.meta.url))],
+  { encoding: "utf8" },
+).trim();
+
 const config = {
   name: "jijm",
   identifier: "dev.jijm.app",
-  version: "0.1.1-preview.45",
+  version,
   out: "build",
   icon: "design/jijm-app-icon.png",
   macOS: {
