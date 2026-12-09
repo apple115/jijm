@@ -22,12 +22,27 @@ type pendingAgentTool struct {
 	startedAt time.Time
 }
 
-type runtimeAgentStatus struct {
+type AgentStatusTracker struct {
 	version   uint64
 	pending   map[string]pendingAgentTool
 	loops     []remote.ChatLoop
 	todos     []remote.ChatTodo
 	subagents []remote.ChatSubagent
+}
+
+type runtimeAgentStatus = AgentStatusTracker
+
+func (s *AgentStatusTracker) Clear() bool { return s.clear() }
+func (s *AgentStatusTracker) OnNewUserTurn() bool { return s.onNewUserTurn() }
+func (s *AgentStatusTracker) HasActiveKeepAlive(now time.Time) bool { return s.hasActiveKeepAlive(now) }
+func (s *AgentStatusTracker) Snapshot(chatID string, now time.Time) remote.ChatAgentStatus {
+	return s.snapshot(chatID, now)
+}
+func (s *AgentStatusTracker) OnToolStart(engineID string, ev engine.Event, now time.Time) bool {
+	return s.onToolStart(engineID, ev, now)
+}
+func (s *AgentStatusTracker) OnToolEnd(engineID string, ev engine.Event, now time.Time) bool {
+	return s.onToolEnd(engineID, ev, now)
 }
 
 func (s *runtimeAgentStatus) clear() bool {

@@ -971,6 +971,12 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			return
 		}
 		applyRemoteChatBtw(l, payload)
+	case "chat.agent_status":
+		var payload remote.ChatAgentStatus
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		applyRemoteChatAgentStatus(l, payload)
 	}
 	l.dispatchEvent(ev)
 }

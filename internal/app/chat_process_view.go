@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -10,10 +11,29 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// chatProcessMaxHeight caps an expanded turn-process window so a long run of
-// interleaved narration and tool calls stays a compact scrollable box rather
-// than pushing the conversation thread down by dozens of rows.
-const chatProcessMaxHeight float32 = 200
+const (
+	processCardMaxWidth  float32 = 560
+	processCardMaxHeight float32 = 520
+	processRailWidth     float32 = 20
+	processDotCenterY    float32 = 12
+)
+
+type processCardMatch struct{ key string }
+
+type processCardState struct {
+	open     bool
+	chatID   string
+	key      string
+	steps    []processStep
+	stepsRev int
+}
+
+type processStep struct {
+	item  ChatItem
+	first bool
+	last  bool
+	line  bool
+}
 
 func chatProcessTools(steps []ChatItem) []ChatItem {
 	tools := make([]ChatItem, 0, len(steps))
@@ -25,235 +45,572 @@ func chatProcessTools(steps []ChatItem) []ChatItem {
 	return tools
 }
 
-func chatProcessHeaderLabel(toolCount, failed int) string {
-	label := fmt.Sprintf("执行过程 · %d 步", toolCount)
+func processStepTools(steps []processStep) []ChatItem {
+	tools := make([]ChatItem, 0, len(steps))
+	for _, step := range steps {
+		if step.item.Kind == ChatTool {
+			tools = append(tools, step.item)
+		}
+	}
+	return tools
+}
+
+func chatProcessChipRunning(toolCount int) string {
+	return fmt.Sprintf("执行中 · %d 步", toolCount)
+}
+
+func chatProcessChipLabel(toolCount, failed int) string {
+	label := fmt.Sprintf("turn process 执行过程 %d 步", toolCount)
 	if failed > 0 {
 		label += fmt.Sprintf(" · %d 项失败", failed)
 	}
 	return label
 }
 
-// turnProcessWindow renders one turn's execution process (interleaved
-// assistant narration and tool calls up to the last tool call): collapsed to
-// a single quiet header line by default, and opening into a bounded scrollable
-// window when clicked.
-func (a *App) turnProcessWindow(row chatRow) {
+func (a *App) openProcessCard(chatID, key string) {
+	card := &a.processCard
+	card.open, card.chatID, card.key = true, chatID, key
+	card.steps, card.stepsRev = nil, -1
+	a.publishUI()
+}
+
+func (a *App) closeProcessCard() {
+	a.processCard.open = false
+	a.publishUI()
+}
+
+func (a *App) syncProcessCard() {
+	card := &a.processCard
+	if !card.open {
+		return
+	}
+	c := a.active()
+	if c == nil || c.meta.ID != card.chatID {
+		card.open = false
+	}
+}
+
+func (a *App) processCardSteps(card *processCardState) []processStep {
+	c := a.chatByID(card.chatID)
+	if c != nil && c.meta.ID == a.activeChatID && sameChatItems(a.chat, c.items) {
+		if card.stepsRev == c.itemsRev && card.steps != nil {
+			return card.steps
+		}
+		rows, _ := c.rowsAndKeys()
+		if steps := processStepsFromRows(rows, card.key); steps != nil {
+			card.steps, card.stepsRev = steps, c.itemsRev
+		}
+		return card.steps
+	}
+	rows, _ := chatRowsAndKeys(a.chat)
+	if steps := processStepsFromRows(rows, card.key); steps != nil {
+		card.steps = steps
+	}
+	return card.steps
+}
+
+func processStepsFromRows(rows []chatRow, key string) []processStep {
+	for _, row := range rows {
+		if len(row.process) == 0 || row.key() != key {
+			continue
+		}
+		steps := make([]processStep, len(row.process))
+		seenTool := false
+		lastTool := -1
+		for i, item := range row.process {
+			if item.Kind == ChatTool {
+				lastTool = i
+			}
+		}
+		for i, item := range row.process {
+			steps[i] = processStep{item: item, line: seenTool || item.Kind == ChatTool}
+			if item.Kind == ChatTool {
+				steps[i].first = !seenTool
+				steps[i].last = i == lastTool
+				seenTool = true
+			}
+		}
+		return steps
+	}
+	return nil
+}
+
+func processStepsEqual(a, b []processStep) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) > 0 && &a[0].item == &b[0].item {
+		return true
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x.first != y.first || x.last != y.last || x.line != y.line ||
+			x.item.ID != y.item.ID || x.item.Kind != y.item.Kind ||
+			x.item.Text != y.item.Text || x.item.ToolName != y.item.ToolName ||
+			x.item.ToolDetail != y.item.ToolDetail || x.item.ToolSummary != y.item.ToolSummary ||
+			x.item.ToolDone != y.item.ToolDone || x.item.ToolOK != y.item.ToolOK ||
+			x.item.ToolUnknown != y.item.ToolUnknown || !x.item.ToolEnd.Equal(y.item.ToolEnd) {
+			return false
+		}
+	}
+	return true
+}
+
+func processPulseDot(size float32, color s.Color) {
 	c := ui.Current()
-	t := c.Theme()
+	fade := func() float32 { return 1 }
+	if !c.Preferences().ReduceMotion {
+		breath := ui.Keyframes([]ui.Keyframe{
+			{Value: 0.25},
+			{At: 1100 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
+		}, ui.KeyframeOptions{Repeat: ui.RepeatForever, Alternate: true})
+		fade = func() float32 { return breath.Get() }
+	}
+	ui.Box().Style(
+		s.Width(size), s.Height(size), s.Radius(size/2),
+		s.Background(color), s.NoShrink(true),
+		s.Opacity(fade),
+	)
+}
+
+func turnProcessTimeline(t *ui.Theme, drawLine, first, last bool, dot func()) {
+	rail := ui.Box().Style(s.Width(processRailWidth), s.AlignSelf(s.Stretch), s.NoShrink(true))
+	rail.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !drawLine {
+			return
+		}
+		x := r.X + r.W/2
+		top, bottom := r.Y, r.Y+r.H
+		if first {
+			top = r.Y + processDotCenterY
+		}
+		if last {
+			bottom = r.Y + processDotCenterY
+		}
+		if bottom <= top {
+			return
+		}
+		var path ui.Path
+		path.MoveTo(x, top)
+		path.LineTo(x, bottom)
+		p.StrokePath(&path, 1, t.Border)
+	})
+	if dot != nil {
+		rail.Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(processDotCenterY-3, 0, 0, 0)).Children(dot)
+		})
+	}
+}
+
+func (a *App) turnProcessWindow(row chatRow) {
 	steps := row.process
 	if len(steps) == 0 {
 		return
 	}
-	key := steps[0].ID
-	foldKey := "proc:" + key
 	tools := chatProcessTools(steps)
-	running, failed, unknown := chatToolGroupCounts(tools)
-	duration := chatToolDuration(tools)
-	headerLabel := chatProcessHeaderLabel(len(tools), failed)
-	open := a.foldSignal(foldKey, toolFoldGroup)
-
-	var lastTool ChatItem
-	if len(tools) > 0 {
-		lastTool = tools[len(tools)-1]
+	if len(tools) == 0 {
+		return
 	}
-
-	headerBg := s.Palette.Surface
-	if failed > 0 {
-		headerBg = jui.ChatFailureSurface(t)
-	}
-
-	ui.Column().Key("process:"+key).Style(
-		s.Width(s.Fill),
-		s.MaxWidth(jui.ChatContentWidth),
-		s.Radius(8),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(0.5),
-		s.BorderColor(s.Palette.Border),
-		s.Overflow(s.Clip),
-	).Children(func() {
-		// Compact 1-line clickable header: collapsed by default, opens the bounded scroll window.
-		hdr := ui.ButtonBase().Key("process-hdr:"+key).Label("turn process "+headerLabel).Tooltip(func() string {
-			if open.Get() {
-				return "点击收起执行过程"
-			}
-			return "点击展开执行过程"
-		}).Style(
-			s.Width(s.Fill),
-			s.Padding(6, 10),
-			s.Gap(6),
-			s.Align(s.Center),
-			s.Background(headerBg),
-			s.Hover(s.Background(s.Palette.SurfaceHover)),
-		)
-		hdr.Children(func() {
-			ui.Icon(jui.IconDown).Style(
-				s.FontSize(11),
-				s.TextColor(s.Palette.TextMuted),
-				s.NoShrink(true),
-				s.Rotate(func() float32 { return chatDisclosureAngle(open.Get()) }),
-			).Label("turn process disclosure")
-			live := sel(a, func() bool { return lastTool.ID != "" && a.liveToolID() == lastTool.ID })
-			ui.Dynamic(func() {
-				switch {
-				case failed > 0:
-					ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(s.Palette.Danger), s.NoShrink(true))
-				case live.Get() && !lastTool.ToolDone && !lastTool.ToolUnknown:
-					a.spinner("process:"+key, s.Palette.TextMuted)
-				case running > 0 || unknown > 0:
-					ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-				default:
-					ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
-				}
-			})
-			ui.Text(fmt.Sprintf("执行过程 · %d 步", len(tools))).Style(
-				s.FontSize(textSize(textInterface, -1)),
-				s.FontWeight(500),
-				s.TextColor(s.Palette.TextMuted),
-				s.SingleLine(true),
-				s.NoShrink(true),
-			)
-			if failed > 0 {
-				ui.Text(fmt.Sprintf("· %d 项失败", failed)).Style(
-					s.FontSize(textSize(textInterface, -1)),
-					s.FontWeight(500),
-					s.TextColor(s.Palette.Danger),
-					s.SingleLine(true),
-					s.NoShrink(true),
-				)
-			}
-			ui.Spacer()
-			if duration != "" {
-				ui.Text(duration).Style(
-					s.FontSize(textSize(textCode, -1)),
-					s.Font("monospace"),
-					s.TextColor(jui.InkTertiaryColor(t)),
-					s.SingleLine(true),
-					s.NoShrink(true),
-				)
-			}
-		})
-		hdr.OnClick(func() {
-			a.toolFoldChanged(foldKey, toolFoldGroup, !open.Peek())
-			a.publishUI()
-		})
-
-		// Expanded bounded scrollable viewport.
-		ui.Show(open, func() {
-			ui.Box().Style(s.Width(s.Fill), s.Height(0.5), s.Background(s.Palette.Border))
-			ui.ScrollView().Key("process-scroll:"+key).Label("turn process scroll").Style(
-				s.Width(s.Fill),
-				s.MaxHeight(chatProcessMaxHeight),
-				s.MinHeight(0),
-			).Children(func() {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Padding(6, 10),
-					s.Gap(5),
-				).Children(func() {
-					for _, step := range steps {
-						switch step.Kind {
-						case ChatAssistant:
-							a.turnProcessNarration(step)
-						case ChatTool:
-							a.turnProcessToolStep(step)
-						}
-					}
-				})
-			})
-		})
-	})
-	// Pictures produced by tools stay visible outside the collapsed process
-	// window so output images do not require opening the fold.
-	ui.Show(func() bool { return !open.Get() }, func() {
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		a.turnProcessChip(steps)
 		for _, step := range tools {
 			a.toolImage(step)
 		}
 	})
 }
 
-func (a *App) turnProcessNarration(item ChatItem) {
-	text := strings.TrimSpace(item.Text)
+func (a *App) turnProcessChip(steps []ChatItem) {
+	c := ui.Current()
+	t := c.Theme()
+	key := steps[0].ID
+	tools := chatProcessTools(steps)
+	_, failed, _ := chatToolGroupCounts(tools)
+	lastTool := tools[len(tools)-1]
+	live := sel(a, func() bool {
+		return !lastTool.ToolDone && !lastTool.ToolUnknown && a.liveToolID() == lastTool.ID
+	})
+	tip := "点击查看执行过程"
+	if duration := chatToolDuration(tools); duration != "" {
+		tip += "\n用时 " + duration
+	}
+
+	chip := ui.ButtonBase().Key("process-chip:"+key).Style(
+		s.AlignSelf(s.Start),
+		s.Margin(0, 0, 0, -6),
+		s.Padding(3, 6),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Radius(6),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut},
+			Colors:    true,
+			Match:     processCardMatch{key: key},
+			Fly:       true,
+		}),
+	).Label(chatProcessChipLabel(len(tools), failed)).Tooltip(tip)
+
+	chip.Children(func() {
+		ui.Dynamic(func() {
+			if live.Get() {
+				processPulseDot(5, s.Palette.TextMuted)
+				ui.Text(chatProcessChipRunning(len(tools))).Style(
+					s.FontSize(textSize(textInterface, 0)),
+					s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.GroupHover(s.TextColor(s.Palette.TextMuted)),
+				)
+				return
+			}
+			ui.Text(fmt.Sprintf("已执行 %d 个步骤", len(tools))).Style(
+				s.FontSize(textSize(textInterface, 0)),
+				s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
+				s.SingleLine(true),
+				s.NoShrink(true),
+				s.GroupHover(s.TextColor(s.Palette.TextMuted)),
+			)
+			if failed > 0 {
+				ui.Text(fmt.Sprintf("· %d 项失败", failed)).Style(
+					s.FontSize(textSize(textInterface, 0)),
+					s.TextColor(s.Palette.Danger),
+					s.SingleLine(true),
+					s.NoShrink(true),
+				)
+			}
+		})
+		ui.Icon(jui.IconDown).Style(
+			s.FontSize(10),
+			s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
+			s.NoShrink(true),
+			s.Rotate(-90),
+			s.GroupHover(s.TextColor(s.Palette.TextMuted)),
+		).Label("turn process disclosure")
+	})
+	chip.OnClick(func() {
+		a.openProcessCard(a.activeChatID, key)
+	})
+}
+
+func (a *App) chatProcessCardView() {
+	card := &a.processCard
+	open := a.bindBool(&card.open)
+	size := ui.Current().Size()
+	steps := selFunc(a, func() []processStep {
+		if !card.open {
+			return card.steps
+		}
+		return a.processCardSteps(card)
+	}, processStepsEqual)
+
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		c := ui.Current()
+		t := c.Theme()
+		back.Style(
+			s.Background(jui.DialogScrim(t)),
+			s.Padding(32),
+			s.Enter(s.Opacity(0)),
+			ui.Animate(&ui.Transition{
+				Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut},
+				Opacity:   true,
+			}),
+		)
+		panel.Style(
+			s.Width(func() float32 { return max(280, min(processCardMaxWidth, size.Get().Width-96)) }),
+			s.MaxHeight(func() float32 { return max(240, min(processCardMaxHeight, size.Get().Height-96)) }),
+			s.Background(jui.RaisedSurface(t)),
+			s.Radius(14),
+			s.BorderWidth(1),
+			s.BorderColor(t.Border),
+			s.Shadow(s.BoxShadow{Y: 18, Blur: 50, Color: s.RGBA(0, 0, 0, shadowAlpha(t))}),
+			s.Overflow(s.Clip),
+			ui.Animate(&ui.Transition{
+				Animation:    ui.Animation{Duration: 280 * time.Millisecond, Ease: ui.EaseOut},
+				Match:        processCardMatch{key: card.key},
+				Fly:          true,
+				ScaleContent: true,
+				ExitDuration: 130 * time.Millisecond,
+			}),
+			s.Exit(s.Opacity(0)),
+		)
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			a.chatProcessCardHeader(steps)
+			jui.Hairline(t.Border, false)
+			ui.ScrollView().Label("turn process card scroll").Style(
+				s.Width(s.Fill),
+				s.MaxHeight(func() float32 { return max(120, min(processCardMaxHeight-56, size.Get().Height-140)) }),
+				s.MinHeight(0),
+			).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14, 12, 14)).Children(func() {
+					ui.For(steps, func(step processStep) string { return step.item.ID }, func(step processStep) {
+						a.chatProcessCardStep(step)
+					})
+				})
+			})
+		})
+	})
+}
+
+func shadowAlpha(t *ui.Theme) float32 {
+	if t.Dark {
+		return 0.5
+	}
+	return 0.16
+}
+
+func (a *App) chatProcessCardHeader(steps *ui.Memo[[]processStep]) {
+	c := ui.Current()
+	t := c.Theme()
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(10, 14),
+		s.Gap(8),
+		s.Align(s.Center),
+	).Children(func() {
+		ui.Text("执行过程").Style(
+			s.FontSize(textSize(textInterface, 1)),
+			s.FontWeight(s.Semibold),
+			s.TextColor(s.Palette.Text),
+			s.SingleLine(true),
+			s.NoShrink(true),
+		)
+		ui.Dynamic(func() {
+			tools := processStepTools(steps.Get())
+			meta := fmt.Sprintf("%d 步", len(tools))
+			if duration := chatToolDuration(tools); duration != "" {
+				meta += " · " + duration
+			}
+			ui.Text(meta).Style(
+				s.FontSize(textSize(textCode, -1)),
+				s.Font("monospace"),
+				s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
+				s.SingleLine(true),
+				s.NoShrink(true),
+			)
+			_, failed, _ := chatToolGroupCounts(tools)
+			if failed > 0 {
+				ui.Text(fmt.Sprintf("· %d 项失败", failed)).Style(
+					s.FontSize(textSize(textInterface, -1)),
+					s.TextColor(s.Palette.Danger),
+					s.SingleLine(true),
+					s.NoShrink(true),
+				)
+			}
+		})
+		ui.Spacer()
+		jui.IconButton(jui.IconClose, "close process card", "关闭 (Esc)", false, a.closeProcessCard)
+	})
+}
+
+func (a *App) chatProcessCardStep(step processStep) {
+	switch step.item.Kind {
+	case ChatAssistant:
+		a.chatProcessNarration(step)
+	case ChatTool:
+		a.chatProcessToolStep(step)
+	}
+}
+
+func (a *App) chatProcessNarration(step processStep) {
+	c := ui.Current()
+	t := c.Theme()
+	text := strings.TrimSpace(step.item.Text)
 	if text == "" {
 		return
 	}
-	ui.Text(text).Style(
-		s.Width(s.Fill),
-		s.FontSize(textSize(textInterface, -1)),
-		s.TextColor(s.Palette.TextMuted),
-	).Selectable()
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
+		turnProcessTimeline(t, step.line, step.first, step.last, nil)
+		ui.Text(text).Style(
+			s.Grow(1),
+			s.MinWidth(0),
+			s.Padding(0, 0, 10, 7),
+			s.FontSize(textSize(textInterface, 1)),
+			s.TextColor(s.Palette.TextMuted),
+		).Selectable()
+	})
 }
 
-func (a *App) turnProcessToolStep(item ChatItem) {
+func (a *App) chatProcessToolStep(step processStep) {
 	c := ui.Current()
 	t := c.Theme()
+	item := step.item
 	failed := item.ToolDone && !item.ToolOK
-	line := chatToolRowFoldLine(item)
 	open := a.foldSignal(item.ID, toolFoldLone)
+	arg, middle := chatProcessToolArg(item)
+	badge := chatProcessToolBadge(item)
+	label := "process step " + badge
+	if arg != "" {
+		label += " " + arg
+	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-		btn := ui.ButtonBase().Key("proc-tool:"+item.ID).Style(
-			s.Width(s.Fill),
-			s.Gap(6),
-			s.Padding(2, 4),
-			s.Radius(4),
-			s.Align(s.Center),
-			s.Hover(s.Background(s.Palette.SurfaceHover)),
-		).Label("process tool " + line).Tooltip("点击查看完整命令与输出")
-		btn.Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
+		turnProcessTimeline(t, step.line, step.first, step.last, func() {
 			live := sel(a, func() bool { return a.liveToolID() == item.ID })
 			ui.Dynamic(func() {
 				switch {
 				case failed:
-					ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(s.Palette.Danger), s.NoShrink(true))
-				case !item.ToolDone && !item.ToolUnknown && live.Get():
-					a.spinner("proc-tool:"+item.ID, s.Palette.TextMuted)
-				case !item.ToolDone:
-					ui.Icon(jui.IconDot).Style(s.FontSize(5), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.Danger), s.NoShrink(true))
+				case live.Get() && !item.ToolDone && !item.ToolUnknown:
+					processPulseDot(6, s.Palette.TextMuted)
+				case item.ToolUnknown:
+					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(jui.InkTertiaryColor(t)), s.NoShrink(true))
 				default:
-					ui.Icon(jui.IconDot).Style(s.FontSize(5), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(jui.InkTertiaryColor(t)), s.NoShrink(true))
 				}
 			})
-			lineColor := s.Palette.TextMuted
-			if failed {
-				lineColor = s.Palette.Danger
-			}
-			ui.Text(line).Style(
-				s.FontSize(textSize(textCode, -1)),
-				s.Font("monospace"),
-				s.TextColor(lineColor),
-				s.SingleLine(true),
-				s.Grow(1),
-				s.MinWidth(0),
-			)
 		})
-		btn.OnClick(func() {
-			a.toolFoldChanged(item.ID, toolFoldLone, !open.Peek())
-			a.publishUI()
-		})
-
-		if failed && !open.Get() {
-			if summary := strings.TrimSpace(item.ToolSummary); summary != "" {
-				ui.Text(summary).Style(
-					s.Width(s.Fill),
-					s.Padding(0, 0, 0, 14),
-					s.FontSize(textSize(textCode, -1)),
-					s.Font("monospace"),
-					s.TextColor(s.Palette.TextMuted),
-					s.MaxLines(2),
-				).Selectable()
-			}
-		}
-
-		ui.Show(open, func() {
-			ui.Column().Style(
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 0, 10, 0), s.Gap(4)).Children(func() {
+			btn := ui.ButtonBase().Key("process-step:"+item.ID).Style(
 				s.Width(s.Fill),
-				s.Padding(4, 6, 4, 14),
-				s.Gap(4),
-			).Children(func() {
-				a.toolDetail(item)
+				s.Gap(7),
+				s.Align(s.Center),
+				s.Padding(2, 7),
+				s.Radius(6),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+			).Label(label).Tooltip("点击查看 Input / Output")
+			btn.Children(func() {
+				ui.Text(badge).Style(
+					s.Font("monospace"),
+					s.FontSize(textSize(textCode, -1.5)),
+					s.FontWeight(s.Medium),
+					s.TextColor(s.Palette.TextMuted),
+					s.Background(s.Palette.SurfaceHover),
+					s.Padding(1, 5),
+					s.Radius(4),
+					s.SingleLine(true),
+					s.NoShrink(true),
+				)
+				argColor := s.Palette.TextMuted
+				if failed {
+					argColor = s.Palette.Danger
+				}
+				argText := ui.Text(arg).Style(
+					s.FontSize(textSize(textCode, -0.5)),
+					s.Font("monospace"),
+					s.TextColor(argColor),
+					s.SingleLine(true),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+				if middle {
+					argText.TruncateMiddle()
+				}
+			})
+			btn.OnClick(func() {
+				a.toolFoldChanged(item.ID, toolFoldLone, !open.Peek())
+				a.publishUI()
+			})
+
+			if failed && !open.Get() {
+				if summary := strings.TrimSpace(item.ToolSummary); summary != "" {
+					ui.Text(summary).Style(
+						s.Width(s.Fill),
+						s.Padding(0, 0, 0, 7),
+						s.FontSize(textSize(textCode, -1)),
+						s.Font("monospace"),
+						s.TextColor(s.Palette.TextMuted),
+						s.MaxLines(2),
+					).Selectable()
+				}
+			}
+
+			ui.Show(open, func() {
+				a.chatProcessStepDetail(item)
 			})
 		})
+	})
+}
 
-		a.toolImage(item)
+func chatProcessToolBadge(item ChatItem) string {
+	name := strings.TrimSpace(item.ToolName)
+	if name == "" {
+		return "tool"
+	}
+	return truncate(name, 24)
+}
+
+func chatProcessToolArg(item ChatItem) (string, bool) {
+	if path, ok := chatToolInputString(item, "file_path", "notebook_path", "path"); ok && path != "" {
+		return path, true
+	}
+	if strings.EqualFold(item.ToolName, "Bash") {
+		return chatOutboxFirstLine(chatToolCommand(item)), false
+	}
+	if value, ok := chatToolInputString(item, "pattern", "query"); ok && value != "" {
+		return chatOutboxFirstLine(value), false
+	}
+	if value, ok := chatToolInputString(item, "url"); ok && value != "" {
+		return value, false
+	}
+	if value, ok := chatToolInputString(item, "description", "subject", "prompt"); ok && value != "" {
+		return chatOutboxFirstLine(value), false
+	}
+	if detail := chatOutboxFirstLine(item.ToolDetail); detail != "" && !strings.HasPrefix(detail, "{") {
+		return detail, false
+	}
+	return chatToolTarget(item), false
+}
+
+func (a *App) chatProcessStepDetail(item ChatItem) {
+	c := ui.Current()
+	t := c.Theme()
+	input := chatToolRawInput(item)
+	output := strings.TrimSpace(item.ToolSummary)
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Gap(7),
+		s.Padding(9, 10),
+		s.Radius(8),
+		s.Background(t.Surface),
+	).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text("输入").Style(
+				s.FontSize(textSize(textInterface, -1)),
+				s.FontWeight(s.Semibold),
+				s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
+				s.SingleLine(true),
+			)
+			ui.Spacer()
+			live := sel(a, func() bool { return a.liveToolID() == item.ID })
+			ui.Dynamic(func() {
+				if state := chatToolStateLabel(item, live.Get()); state != "" {
+					ui.Text(state).Style(
+						s.FontSize(textSize(textInterface, -1)),
+						s.TextColor(chatToolStateColor(t, item)),
+						s.SingleLine(true),
+					)
+				}
+			})
+		})
+		if input != "" {
+			ui.Text(input).Style(
+				s.FontSize(textSize(textCode, -0.5)),
+				s.Font("monospace"),
+				s.TextColor(s.Palette.TextMuted),
+				s.MaxLines(12),
+			).Selectable()
+		} else if command := strings.TrimSpace(chatToolCommand(item)); command != "" && strings.EqualFold(item.ToolName, "Bash") {
+			ui.Text(command).Style(
+				s.FontSize(textSize(textCode, -0.5)),
+				s.Font("monospace"),
+				s.TextColor(s.Palette.TextMuted),
+				s.MaxLines(8),
+			).Selectable()
+		}
+		if output != "" {
+			ui.Text("输出").Style(
+				s.FontSize(textSize(textInterface, -1)),
+				s.FontWeight(s.Semibold),
+				s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
+				s.SingleLine(true),
+			)
+			ui.Text(output).Style(
+				s.FontSize(textSize(textCode, -0.5)),
+				s.Font("monospace"),
+				s.TextColor(s.Palette.TextMuted),
+				s.MaxLines(10),
+			).Selectable()
+		}
 	})
 }

@@ -95,8 +95,8 @@ func TestChatParkedEventVocabulary(t *testing.T) {
 	}
 }
 
-// TestLoneToolFoldsAndExpands keeps a call on one line inside the turn process
-// window until the person opens it: the raw JSON waits behind the click.
+// TestLoneToolFoldsAndExpands keeps a call as one quiet step inside the
+// process card: the raw JSON waits behind the step.
 func TestLoneToolFoldsAndExpands(t *testing.T) {
 	a := New("")
 	a.chat = []ChatItem{{
@@ -107,18 +107,18 @@ func TestLoneToolFoldsAndExpands(t *testing.T) {
 	}}
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if err := tt.Click("turn process 执行过程 · 1 步"); err != nil {
+	if err := tt.Click("turn process 执行过程 1 步"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	const header = "process tool Read · ipad-sketch-works"
-	if _, ok := tt.Find(header); !ok {
-		t.Fatalf("process tool line missing: %q", tt.Texts())
+	tt.Advance(320 * time.Millisecond)
+	const step = "process step Read /private/tmp/claude-501/-Users-me-Develop-jijm--claude-worktrees-ipad-sketch-works/README.md"
+	if _, ok := tt.Find(step); !ok {
+		t.Fatalf("process step line missing: %q", tt.Texts())
 	}
 	if tt.HasText("file_path") {
 		t.Fatalf("raw JSON is visible while collapsed: %q", tt.Texts())
 	}
-	if err := tt.Click(header); err != nil {
+	if err := tt.Click(step); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -127,9 +127,9 @@ func TestLoneToolFoldsAndExpands(t *testing.T) {
 	}
 }
 
-// twoToolGroups puts two tool calls in one chat so a test can open both
-// details and tell which one Escape closed.
-func twoToolGroups(t *testing.T) (*App, *ui.Tester) {
+// processCardFixture puts four calls in one turn process row so a test can
+// open two details inside the pop-out card.
+func processCardFixture(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	a := New("")
 	a.chat = []ChatItem{
@@ -143,100 +143,63 @@ func twoToolGroups(t *testing.T) (*App, *ui.Tester) {
 	a.chat[3].ToolSummary = "beta-detail"
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if err := tt.Click("turn process 执行过程 · 4 步"); err != nil {
+	if err := tt.Click("turn process 执行过程 4 步"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	tt.Advance(320 * time.Millisecond)
 	return a, tt
 }
 
-// TestEscapeClosesMostRecentlyOpenedToolFold opens two tool details and presses
-// Escape: the one opened last closes, and the earlier one stays open.
-func TestEscapeClosesMostRecentlyOpenedToolFold(t *testing.T) {
-	a, tt := twoToolGroups(t)
-	if err := tt.Click("process tool alpha-1"); err != nil {
+// TestProcessCardDetailFoldsAndEscape opens two step details inside the card:
+// both stay open while the card shows, Escape closes the card without
+// touching them, and reopening the card finds them where they were.
+func TestProcessCardDetailFoldsAndEscape(t *testing.T) {
+	a, tt := processCardFixture(t)
+	if err := tt.Click("process step Bash alpha-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("process tool beta-1"); err != nil {
+	if err := tt.Click("process step Bash beta-1"); err != nil {
 		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.toolGroups["tool:a1"] || !a.toolGroups["tool:b1"] {
+		t.Fatalf("both step details should be open: %+v", a.toolGroups)
+	}
+	if !tt.HasText("alpha-detail") || !tt.HasText("beta-detail") {
+		t.Fatalf("step details are missing: %q", tt.Texts())
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(320 * time.Millisecond)
+	if a.processCard.open {
+		t.Fatalf("Escape left the process card open: %+v", a.processCard)
 	}
 	if !a.toolGroups["tool:a1"] || !a.toolGroups["tool:b1"] {
-		t.Fatalf("both tool details should be open: %+v", a.toolGroups)
+		t.Fatalf("Escape also closed a step detail: %+v", a.toolGroups)
 	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if a.toolGroups["tool:b1"] {
-		t.Fatalf("Escape left the most recent fold open: %+v", a.toolGroups)
+
+	if err := tt.Click("turn process 执行过程 4 步"); err != nil {
+		t.Fatal(err)
 	}
-	if !a.toolGroups["tool:a1"] {
-		t.Fatalf("Escape closed an older fold: %+v", a.toolGroups)
-	}
-	if !tt.HasText("alpha-detail") || tt.HasText("beta-detail") {
-		t.Fatalf("wrong tool's detail remains: %q", tt.Texts())
+	tt.Advance(320 * time.Millisecond)
+	if !tt.HasText("alpha-detail") || !tt.HasText("beta-detail") {
+		t.Fatalf("reopening the card lost its step details: %q", tt.Texts())
 	}
 }
 
-// TestEscapeDoesNothingAfterTrackedFoldClosed closes the most recent fold
-// by its own row, then presses Escape: the older fold stays open.
-func TestEscapeDoesNothingAfterTrackedFoldClosed(t *testing.T) {
-	a, tt := twoToolGroups(t)
-	if err := tt.Click("process tool alpha-1"); err != nil {
+// TestProcessCardClosesFromItsButton closes the card the way a mouse user
+// does, and leaves the steps' own folds alone.
+func TestProcessCardClosesFromItsButton(t *testing.T) {
+	a, tt := processCardFixture(t)
+	if err := tt.Click("close process card"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("process tool beta-1"); err != nil {
-		t.Fatal(err)
+	tt.Advance(320 * time.Millisecond)
+	if a.processCard.open {
+		t.Fatalf("close button left the card open: %+v", a.processCard)
 	}
-	if err := tt.Click("process tool beta-1"); err != nil {
-		t.Fatal(err)
-	}
-	if a.toolGroups["tool:b1"] || !a.toolGroups["tool:a1"] {
-		t.Fatalf("fixture did not close only the newer fold: %+v", a.toolGroups)
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if !a.toolGroups["tool:a1"] || a.toolGroups["tool:b1"] {
-		t.Fatalf("Escape acted on an already closed fold: %+v", a.toolGroups)
-	}
-}
-
-// TestEscapeDefersToChatSearchAndComposer proves the fold stays out of the
-// way of the existing Escape owners: the search input closes first, and the
-// composer's text field keeps Escape for itself.
-func TestEscapeDefersToChatSearchAndComposer(t *testing.T) {
-	a, tt := twoToolGroups(t)
-	if err := tt.Click("process tool alpha-1"); err != nil {
-		t.Fatal(err)
-	}
-	if !a.toolGroups["tool:a1"] {
-		t.Fatal("fixture did not open the tool detail")
-	}
-	openSearch(t, a, tt)
-	tt.Type("alpha")
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if a.chatSearch.open {
-		t.Fatal("Escape did not close the search bar")
-	}
-	if !a.toolGroups["tool:a1"] {
-		t.Fatalf("Escape also collapsed the fold behind the search bar: %+v", a.toolGroups)
-	}
-	if !tt.Focused("message") {
-		t.Fatalf("the composer did not get the keyboard back: %q", tt.Texts())
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if !a.toolGroups["tool:a1"] {
-		t.Fatalf("Escape collapsed a fold while the composer owned the keyboard: %+v", a.toolGroups)
-	}
-	// With the keyboard on a tool row, rather than in a text field, the
-	// same key closes the detail: the priority above is not "Escape never".
-	if err := tt.Click("process tool beta-1"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if a.toolGroups["tool:b1"] {
-		t.Fatalf("Escape did not close the fold holding the keyboard: %+v", a.toolGroups)
+	if tt.HasText("alpha-1") {
+		t.Fatalf("closed process card still shows its steps: %q", tt.Texts())
 	}
 }
 
@@ -281,8 +244,8 @@ func TestUserTurnKeepsOneTimestamp(t *testing.T) {
 	if stamps != 1 {
 		t.Fatalf("turn has %d timestamps, want one: %q", stamps, tt.Texts())
 	}
-	if !tt.HasText("可以了") || !tt.HasText("执行过程 · 2 步") {
-		t.Fatalf("turn or process header missing: %q", tt.Texts())
+	if !tt.HasText("可以了") || !tt.HasText("已执行 2 个步骤") {
+		t.Fatalf("turn or process summary missing: %q", tt.Texts())
 	}
 }
 

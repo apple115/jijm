@@ -1207,6 +1207,8 @@ func (a *App) detachChatUI(c *chatState) engineSession {
 	c.orchQueued = 0
 	c.orchProjectID = ""
 	c.lastActivity = time.Time{}
+	c.agentStatus.tracker.Clear()
+	c.agentStatus.expanded = false
 	a.mirrorActive(c)
 	return old
 }

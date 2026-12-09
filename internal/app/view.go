@@ -89,6 +89,7 @@ func (a *App) View() {
 		a.newWorkerView()
 		a.diagramView()
 		a.imagePreviewView()
+		a.chatProcessCardView()
 		a.commandPaletteView()
 	})
 }
@@ -99,6 +100,7 @@ func (a *App) View() {
 func (a *App) startHousekeeping() {
 	ui.OnFrame(func(ui.Frame) bool {
 		a.applyThemeIfChanged()
+		a.syncProcessCard()
 		a.syncBindings()
 		a.syncFolds()
 		a.publishUI()
@@ -336,6 +338,7 @@ func (a *App) conversationColumn() {
 		a.pendingPromptStrip()
 		a.outboxStrip()
 		a.workerCountLine()
+		ui.Show(sel(a, func() bool { return !bot.Peek() }), func() { a.chatAgentStatusBar() })
 		ui.Show(sel(a, func() bool { return !bot.Peek() }), func() { a.chatBtwCard() })
 		ui.Show(bot, func() {
 			a.botLaunchRow(a.active())
@@ -1338,7 +1341,7 @@ func (a *App) composer() {
 	box := ui.Column().Label("composer").Style(
 		s.Width(func() float32 { return a.chatColumnWidth() }),
 		marginAttr(a.chatColumnMargin(jui.ComposerBottomInset)),
-		s.Padding(12), s.Radius(10), s.NoShrink(true), s.Background(jui.RaisedSurface(t)),
+		s.Padding(8), s.Radius(10), s.NoShrink(true), s.Background(jui.RaisedSurface(t)),
 		s.BorderWidth(func() float32 {
 			if c := a.active(); c != nil && c.btw.open {
 				return 1.5
@@ -1369,7 +1372,7 @@ func (a *App) composer() {
 			return ""
 		}).Get, func(string) {
 			ui.Row().Children(func() {
-				a.composerInput(box, 36)
+				a.composerInput(box, 36, 6)
 			})
 		})
 		sig := sel(a, func() string {
@@ -1448,20 +1451,14 @@ func (a *App) composer() {
 	})
 }
 
-// composerInputPadY is the input's own vertical inset inside its 36 DIP
-// field. A text area lays its first line out from the content's top, so this
-// inset plus half a line is the field's middle; a symmetric inset also keeps
-// the field growing by exactly one line per line of a draft.
-const composerInputPadY float32 = 10
-
 // composerInput is the one text field both composers share. Enter sends,
 // Shift+Enter breaks the line, a paste carrying a picture attaches it, and
 // the command palettes float above the composer it belongs to.
-func (a *App) composerInput(box ui.Element, minHeight float32) *ui.TextAreaElement {
+func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAreaElement {
 	// The design keeps the hint at the tertiary ink, a step lighter than a
 	// sentence: it says what the field is for without competing with the
 	// composer's own text.
-	// The vertical inset is what centres one line in the field's height, and
+	// The vertical inset is the composer's own air above and below the line;
 	// its own horizontal inset is zero: the metadata row under the field sets
 	// the one edge both of them start on.
 	c := ui.Current()
@@ -1505,7 +1502,7 @@ func (a *App) composerInput(box ui.Element, minHeight float32) *ui.TextAreaEleme
 		}
 		return false
 	})
-	in.Style(s.MinHeight(minHeight), s.Grow(1), s.Padding(composerInputPadY, 0), s.BorderWidth(0), s.Background(s.Transparent), s.FontSize(textSize(textBody, 0)), s.PlaceholderColor(jui.InkTertiaryColor(c.Theme())))
+	in.Style(s.MinHeight(minHeight), s.Grow(1), s.Padding(padY, 0), s.BorderWidth(0), s.Background(s.Transparent), s.FontSize(textSize(textBody, 0)), s.PlaceholderColor(jui.InkTertiaryColor(c.Theme())))
 	in.Label("message").AutoFocus()
 	if chat := a.active(); chat != nil {
 		focusComposer(in, &chat.composer, draft)

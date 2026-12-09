@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -166,9 +167,9 @@ func TestTurnProcessWindowRendersScrollableStepsAndDetails(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
-	// Collapsed by default: only the header and final reply are visible.
-	if !tt.HasText("执行过程 · 2 步") || !tt.HasText("1 项失败") {
-		t.Fatalf("process header missing: %q", tt.Texts())
+	// Collapsed by default: only the quiet summary and final reply are visible.
+	if !tt.HasText("已执行 2 个步骤") || !tt.HasText("· 1 项失败") {
+		t.Fatalf("process summary missing: %q", tt.Texts())
 	}
 	if tt.HasText("先看下仓库状态") || tt.HasText("git status") {
 		t.Fatalf("collapsed process window should hide steps: %q", tt.Texts())
@@ -177,39 +178,72 @@ func TestTurnProcessWindowRendersScrollableStepsAndDetails(t *testing.T) {
 		t.Fatalf("final reply missing: %q", tt.Texts())
 	}
 
-	// Clicking the header opens the bounded scrollable process window.
-	if err := tt.Click("turn process 执行过程 · 2 步 · 1 项失败"); err != nil {
+	// Clicking the chip pops out the floating card with the bounded step list.
+	if err := tt.Click("turn process 执行过程 2 步 · 1 项失败"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	tt.Advance(320 * time.Millisecond)
 	if !tt.HasText("先看下仓库状态") || !tt.HasText("git status") || !tt.HasText("go test ./...") {
 		t.Fatalf("process steps missing after open: %q", tt.Texts())
 	}
 	if !tt.HasText("FAIL pkg/foo") {
 		t.Fatalf("failed tool summary should be visible inline: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("turn process scroll"); !ok {
-		t.Fatalf("expected scrollable process viewport")
+	if _, ok := tt.Find("turn process card scroll"); !ok {
+		t.Fatalf("expected scrollable process card viewport")
 	}
 
-	// Clicking a tool step inside the window toggles its full detail inline.
-	if err := tt.Click("process tool git status"); err != nil {
+	// Clicking a step reveals its Input/Output detail inside the card.
+	if err := tt.Click("process step Bash git status"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !tt.HasText("clean tree") || !a.toolGroups["tool:1"] {
-		t.Fatalf("clicking process tool did not open detail: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
+		t.Fatalf("clicking process step did not open detail: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
 	}
-	if err := tt.Click("process tool git status"); err != nil {
+	if err := tt.Click("process step Bash git status"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if tt.HasText("clean tree") || a.toolGroups["tool:1"] {
-		t.Fatalf("clicking process tool again did not close detail: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
+		t.Fatalf("clicking process step again did not close detail: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
 	}
 }
 
-func TestTurnProcessWindowDetailStateSurvivesChatSwitchAndReplay(t *testing.T) {
+func TestProcessCardFollowsALiveTurn(t *testing.T) {
+	a := New("")
+	a.chat = []ChatItem{
+		{ID: "msg:1", Kind: ChatUser, Text: "go"},
+		toolItem("tool:1", "git status", true, true),
+		toolItem("tool:2", "sleep 1", false, false),
+	}
+	a.orchWorking = true
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	tt.Frame()
+	if err := tt.Click("turn process 执行过程 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(320 * time.Millisecond)
+	if !tt.HasText("git status") || !tt.HasText("sleep 1") {
+		t.Fatalf("process card misses its steps: %q", tt.Texts())
+	}
+
+	a.chat[2].ToolDone, a.chat[2].ToolOK = true, true
+	a.chat[2].ToolEnd = time.Now()
+	a.chat = append(a.chat, toolItem("tool:3", "go vet ./...", false, false))
+	tt.Frame()
+	if !tt.HasText("go vet ./...") {
+		t.Fatalf("process card missed a new step of the live turn: %q", tt.Texts())
+	}
+	if !tt.HasText("3 步") {
+		t.Fatalf("process card header did not follow the step count: %q", tt.Texts())
+	}
+	if !tt.HasText("执行中 · 3 步") {
+		t.Fatalf("chip did not stay live: %q", tt.Texts())
+	}
+}
+
+func TestProcessCardStateAcrossChatSwitchAndReplay(t *testing.T) {
 	session := []transcript.Item{
 		{UUID: "u1", Role: "assistant", ToolName: "Bash", ToolInput: `{"command":"git status"}`},
 		{UUID: "u1", ToolResult: "clean", ToolOK: true},
@@ -231,27 +265,45 @@ func TestTurnProcessWindowDetailStateSurvivesChatSwitchAndReplay(t *testing.T) {
 	a.loadActiveMirror(first)
 
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
-	if err := tt.Click("turn process 执行过程 · 2 步"); err != nil {
+	tt.Frame()
+	if err := tt.Click("turn process 执行过程 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(320 * time.Millisecond)
+	if !a.processCard.open || a.processCard.key != "hist:tool:u1:0" || a.processCard.chatID != first.meta.ID {
+		t.Fatalf("process card state %+v", a.processCard)
+	}
+
+	// A step's detail stays open in the app's fold state, not the card's.
+	if err := tt.Click("process step Bash git status"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.toolGroups["proc:hist:tool:u1:0"] {
-		t.Fatalf("process open state keyed by first step: %+v", a.toolGroups)
+	if !a.toolGroups["hist:tool:u1:0"] {
+		t.Fatalf("step detail did not open: %+v", a.toolGroups)
 	}
 
-	// Switch away and back: the process window stays open.
+	// Switching chats closes the modal card.
+	a.activeChatID = second.meta.ID
 	a.loadActiveMirror(second)
-	a.loadActiveMirror(first)
 	tt.Frame()
-	if !tt.HasText("git status") {
-		t.Fatalf("process window lost its open state on switch: %q", tt.Texts())
+	tt.Advance(320 * time.Millisecond)
+	if a.processCard.open {
+		t.Fatalf("process card stayed open across a chat switch: %+v", a.processCard)
 	}
 
-	// A replay rebuilds the same keys from the transcript.
+	// Back to the first chat; a replay rebuilds the same keys, and the step
+	// detail is still where the person left it.
+	a.activeChatID = first.meta.ID
+	a.loadActiveMirror(first)
 	a.chat = historyItems(session)
 	tt.Frame()
-	if !tt.HasText("git status") {
-		t.Fatalf("process window lost its open state on replay: %q", tt.Texts())
+	if err := tt.Click("turn process 执行过程 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(320 * time.Millisecond)
+	if !tt.HasText("clean") {
+		t.Fatalf("replayed process card lost the open step detail: %q", tt.Texts())
 	}
 }
 
@@ -334,7 +386,7 @@ func TestToolGroupRenderSmoke(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("run the checks") || !tt.HasText("执行过程 · 4 步") {
+	if !tt.HasText("run the checks") || !tt.HasText("已执行 4 个步骤") {
 		t.Fatalf("chat rows missing: %q", tt.Texts())
 	}
 }

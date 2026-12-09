@@ -19,6 +19,7 @@ import (
 	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/core"
+	"jijm/internal/engine"
 	"jijm/internal/layerfs"
 	"jijm/internal/model"
 	"jijm/internal/platform"
@@ -1442,9 +1443,19 @@ func (a *App) applyEngineEventFor(c *chatState, ev *model.ChatEvent, _ string) {
 	case model.ToolStart:
 		c.orchWorking = true
 		a.appendToolItemFor(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
+		if c.agentStatus.tracker.OnToolStart(string(chatEngineID(c.meta)), engine.Event{
+			ToolID: ev.ToolID, ToolName: ev.ToolName, Data: ev.Data, Subagent: ev.Subagent,
+		}, time.Now()) {
+			a.publishUI()
+		}
 	case model.ToolEnd:
 		c.orchWorking = true
 		a.finishToolFor(c, ev.ToolID, ev.Data, ev.Status == model.Failed, ev.Structured)
+		if c.agentStatus.tracker.OnToolEnd(string(chatEngineID(c.meta)), engine.Event{
+			ToolID: ev.ToolID, Data: ev.Data, Status: ev.Status, Structured: ev.Structured,
+		}, time.Now()) {
+			a.publishUI()
+		}
 	}
 	a.mirrorActive(c)
 }

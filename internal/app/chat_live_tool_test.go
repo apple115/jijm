@@ -2,6 +2,7 @@ package app
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -61,7 +62,7 @@ func TestToolRowsStopRunningWhenTheChatIsIdle(t *testing.T) {
 		toolItem("tool:1", "git status", false, false),
 		toolItem("tool:2", "grpcurl", false, false),
 	}
-	a.toolGroups["proc:tool:1"] = true
+	a.processCard = processCardState{open: true, chatID: a.activeChatID, key: "tool:1"}
 	a.toolGroups["tool:1"] = true
 	a.toolGroups["tool:2"] = true
 	a.orchWorking = true
@@ -75,11 +76,38 @@ func TestToolRowsStopRunningWhenTheChatIsIdle(t *testing.T) {
 	}
 	a.orchWorking = false
 	tt.Frame()
+	tt.Frame()
 	if n := countText(tt.Texts(), "运行中"); n != 0 {
 		t.Fatalf("an idle chat still says 运行中: %q", tt.Texts())
 	}
 	if n := countText(tt.Texts(), "状态未知"); n != 2 {
 		t.Fatalf("unknown labels = %d, want both calls: %q", n, tt.Texts())
+	}
+}
+
+func TestProcessChipSettlesWhenTheTurnEnds(t *testing.T) {
+	a := New("")
+	a.chat = []ChatItem{
+		{ID: "msg:1", Kind: ChatUser, Text: "go"},
+		toolItem("tool:1", "git status", true, true),
+		toolItem("tool:2", "go test ./...", false, false),
+	}
+	a.orchWorking = true
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	tt.Frame()
+	if !tt.HasText("执行中 · 2 步") {
+		t.Fatalf("running chip missing: %q", tt.Texts())
+	}
+	if tt.HasText("已执行 2 个步骤") {
+		t.Fatalf("running chip already reads as settled: %q", tt.Texts())
+	}
+
+	a.chat[2].ToolDone, a.chat[2].ToolOK = true, true
+	a.chat[2].ToolEnd = time.Now()
+	a.orchWorking = false
+	tt.Frame()
+	if tt.HasText("执行中 · 2 步") || !tt.HasText("已执行 2 个步骤") {
+		t.Fatalf("chip did not settle after the turn: %q", tt.Texts())
 	}
 }
 

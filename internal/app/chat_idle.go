@@ -57,6 +57,9 @@ func (a *App) chatIdleDue(c *chatState, now time.Time) bool {
 	if a.chatIsRemote(c) {
 		return false
 	}
+	if c.agentStatus.tracker.HasActiveKeepAlive(now) {
+		return false
+	}
 	return now.Sub(c.lastActivity) >= chatIdleHibernate
 }
 

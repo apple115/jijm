@@ -58,6 +58,7 @@ type chatState struct {
 	draft       string
 	images      []ChatImage // attached to this chat's composer
 	btw         chatBtwState
+	agentStatus chatAgentStatusState
 	list        chatViewState
 	// panel is this chat's inspector column while another chat is active.
 	// The app-level git.open and inspector.tab mirror the active chat only.

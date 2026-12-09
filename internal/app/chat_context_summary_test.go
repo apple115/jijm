@@ -208,7 +208,7 @@ func TestChatDocContextSummaryAndFailureFoldIndependently(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(960))
 	tt.Frame()
 	const summary = "上下文摘要"
-	proc := "turn process 执行过程 · 1 步 · 1 项失败"
+	proc := "turn process 执行过程 1 步 · 1 项失败"
 	if _, ok := tt.Find(summary); !ok {
 		t.Fatalf("context summary is missing: %q", tt.Texts())
 	}
@@ -230,24 +230,25 @@ func TestChatDocContextSummaryAndFailureFoldIndependently(t *testing.T) {
 	if err := tt.Click(proc); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if !tt.HasText(failure) || !slices.Contains(tt.Texts(), legacyContextSummary) {
-		t.Fatalf("both summary and process window should be open: %q", tt.Texts())
+	tt.Advance(320 * time.Millisecond)
+	if !tt.HasText(failure) {
+		t.Fatalf("opening the process card should show its output: %q", tt.Texts())
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(320 * time.Millisecond)
+	if tt.HasText(failure) {
+		t.Fatalf("process card stayed open: %q", tt.Texts())
+	}
+	if !slices.Contains(tt.Texts(), legacyContextSummary) {
+		t.Fatalf("closing the process card also closed the summary: %q", tt.Texts())
 	}
 
 	if err := tt.Click(summary); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("Restore the preview") || !tt.HasText(failure) {
-		t.Fatalf("only the process window should still be open: %q", tt.Texts())
-	}
-
-	if err := tt.Click(proc); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if tt.HasText(failure) {
-		t.Fatalf("process window stayed open: %q", tt.Texts())
+	if slices.Contains(tt.Texts(), legacyContextSummary) || tt.HasText(failure) {
+		t.Fatalf("summary stayed open after its own click: %q", tt.Texts())
 	}
 }

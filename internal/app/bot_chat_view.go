@@ -342,7 +342,7 @@ func (a *App) botComposerBody(box ui.Element) {
 		attach.OnClick(func() {
 			a.pickImages()
 		})
-		a.composerInput(box, 36)
+		a.composerInput(box, 36, 10)
 		working := sel(a, func() bool {
 			chat := a.active()
 			return a.orchWorking || a.remoteChatWorking(chat)

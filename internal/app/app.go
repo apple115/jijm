@@ -133,8 +133,9 @@ type App struct {
 	savedSelection     string // the last run id written to disk
 	selectedIdx        int
 	appViewState
-	openCards  map[string]*bool
-	toolGroups map[string]bool
+	openCards   map[string]*bool
+	toolGroups  map[string]bool
+	processCard processCardState
 	// lastToolFold is the fold the person opened most recently: Escape
 	// closes it while it is still open. kind names the row that owns key,
 	// so the fold can be described without searching the transcript.
@@ -1347,6 +1348,9 @@ func (a *App) send(text string) {
 	}
 	c.busyNotified = false
 	a.clearDraft(c)
+	if !a.chatIsRemote(c) && c.agentStatus.tracker.OnNewUserTurn() {
+		a.publishUI()
+	}
 	a.chatSessionFor(c).Send(text, images)
 }
 
