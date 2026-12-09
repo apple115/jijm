@@ -1612,17 +1612,17 @@ func terminalChip(text string) {
 }
 
 func workbenchStopButton(tip string, disabled bool, fn func()) {
-	hovered := ui.NewSignal(false)
+	t := ui.Current().Theme()
 	b := ui.ButtonBase().Style(
-		s.Width(26), s.Height(26), s.Radius(13), s.Align(s.Center), s.Justify(s.Center),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Width(26), s.Height(26), s.Radius(13), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Palette.Danger),
+		s.Hover(s.Background(t.Danger.Mix(t.Text, 0.15))),
 		s.Pressed(s.Scale(0.94)),
 		s.Disabled(s.Opacity(0.35)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}),
 	).Label("stop").Tooltip(tip).Disabled(disabled)
-	b.OnHover(func(in bool) { hovered.Set(in) })
 	b.Children(func() {
-		jui.HoverIcon(jui.IconStop, 12, hovered)
+		ui.Icon(jui.IconStop).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
 	})
 	b.OnClick(func() {
 		if !disabled {
