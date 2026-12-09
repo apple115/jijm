@@ -9,75 +9,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/mobilehost"
-	"jijm/internal/remote"
 	jui "jijm/internal/ui"
 )
-
-type chatAgentStatusState struct {
-	tracker  mobilehost.AgentStatusTracker
-	remote   *remote.ChatAgentStatus
-	expanded bool
-	tab      string // "loops" | "todos" | "subagents"
-}
-
-type chatAgentStatusSnapshot struct {
-	chatID   string
-	engine   string
-	expanded bool
-	tab      string
-	busy     bool
-	status   remote.ChatAgentStatus
-}
-
-func applyRemoteChatAgentStatus(l *remoteChatLink, st remote.ChatAgentStatus) {
-	if l == nil || st.ChatID == "" || st.ChatID != l.chatID {
-		return
-	}
-	c := l.app.chatByID(st.ChatID)
-	if c == nil || !l.app.chatIsRemote(c) ||
-		strings.TrimSpace(c.meta.HostID) != l.record.HostID {
-		return
-	}
-	if prev := c.agentStatus.remote; prev != nil && st.Version > 0 && prev.Version > 0 && st.Version < prev.Version {
-		return
-	}
-	if len(st.Loops) == 0 && len(st.Todos) == 0 && len(st.Subagents) == 0 {
-		c.agentStatus.remote = nil
-		c.agentStatus.expanded = false
-	} else {
-		copied := st
-		c.agentStatus.remote = &copied
-	}
-	l.app.publishUI()
-}
-
-func (a *App) activeChatAgentStatus(c *chatState, now time.Time) remote.ChatAgentStatus {
-	if c == nil {
-		return remote.ChatAgentStatus{}
-	}
-	if a.chatIsRemote(c) {
-		if c.agentStatus.remote == nil {
-			return remote.ChatAgentStatus{ChatID: c.meta.ID}
-		}
-		raw := *c.agentStatus.remote
-		nowMs := now.UnixMilli()
-		loops := make([]remote.ChatLoop, 0, len(raw.Loops))
-		for _, loop := range raw.Loops {
-			if loop.ExpiresAtMs > 0 && nowMs > loop.ExpiresAtMs+30_000 {
-				continue
-			}
-			loops = append(loops, loop)
-		}
-		raw.Loops = loops
-		return raw
-	}
-	return c.agentStatus.tracker.Snapshot(c.meta.ID, now)
-}
-
-func agentStatusIsEmpty(st remote.ChatAgentStatus) bool {
-	return len(st.Loops) == 0 && len(st.Todos) == 0 && len(st.Subagents) == 0
-}
 
 func (a *App) chatAgentStatusBar() {
 	snap := selFunc(a, func() chatAgentStatusSnapshot {
@@ -86,8 +19,8 @@ func (a *App) chatAgentStatusBar() {
 		if chat == nil {
 			return out
 		}
-		st := a.activeChatAgentStatus(chat, time.Now())
-		if agentStatusIsEmpty(st) {
+		st := a.activeChatAgentStatusView(chat, time.Now())
+		if agentStatusViewIsEmpty(st) {
 			return out
 		}
 		out = chatAgentStatusSnapshot{
@@ -103,7 +36,7 @@ func (a *App) chatAgentStatusBar() {
 
 	ui.Dynamic(func() {
 		v := snap.Get()
-		if v.chatID == "" || agentStatusIsEmpty(v.status) {
+		if v.chatID == "" || agentStatusViewIsEmpty(v.status) {
 			return
 		}
 		a.chatAgentStatusSharedSurface(v)
@@ -180,7 +113,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 	dotColor := s.Palette.Accent
 	if hasLoops {
 		dotColor = s.Palette.Success
-	} else if agentRunningSubagents(st.Subagents) > 0 {
+	} else if agentRunningSubagentViews(st.Subagents) > 0 {
 		dotColor = s.Palette.Warning
 	}
 
@@ -210,7 +143,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 					ui.Text(fmt.Sprintf("%d 个活跃循环", len(st.Loops))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.Text), s.SingleLine(true))
 				}
 			} else if hasTodos {
-				done := agentCompletedTodos(st.Todos)
+				done := agentCompletedTodoViews(st.Todos)
 				agentStatusTag(fmt.Sprintf("Todo %d/%d", done, len(st.Todos)), s.Palette.Accent, s.Palette.SurfaceHover)
 				cur := st.Todos[0]
 				for _, item := range st.Todos {
@@ -225,7 +158,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 				}
 				ui.Text(label).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(260))
 			} else if hasSubagents {
-				running := agentRunningSubagents(st.Subagents)
+				running := agentRunningSubagentViews(st.Subagents)
 				agentStatusTag("子代理", s.Palette.Warning, s.Palette.SurfaceHover)
 				txt := fmt.Sprintf("%d 个已完成", len(st.Subagents))
 				if running > 0 {
@@ -238,10 +171,10 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 				agentStatusTag(fmt.Sprintf("/loop %d", len(st.Loops)), s.Palette.Success, s.Palette.SurfaceHover)
 			}
 			if hasTodos {
-				agentStatusTag(fmt.Sprintf("Todo %d/%d", agentCompletedTodos(st.Todos), len(st.Todos)), s.Palette.Accent, s.Palette.SurfaceHover)
+				agentStatusTag(fmt.Sprintf("Todo %d/%d", agentCompletedTodoViews(st.Todos), len(st.Todos)), s.Palette.Accent, s.Palette.SurfaceHover)
 			}
 			if hasSubagents {
-				running := agentRunningSubagents(st.Subagents)
+				running := agentRunningSubagentViews(st.Subagents)
 				label := fmt.Sprintf("代理 %d", len(st.Subagents))
 				if running > 0 {
 					label = fmt.Sprintf("代理 %d 运行", running)
@@ -265,10 +198,10 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 		tabs = append(tabs, tabItem{id: "loops", label: fmt.Sprintf("循环 %d", len(st.Loops))})
 	}
 	if len(st.Todos) > 0 {
-		tabs = append(tabs, tabItem{id: "todos", label: fmt.Sprintf("Todo %d/%d", agentCompletedTodos(st.Todos), len(st.Todos))})
+		tabs = append(tabs, tabItem{id: "todos", label: fmt.Sprintf("Todo %d/%d", agentCompletedTodoViews(st.Todos), len(st.Todos))})
 	}
 	if len(st.Subagents) > 0 {
-		running := agentRunningSubagents(st.Subagents)
+		running := agentRunningSubagentViews(st.Subagents)
 		label := fmt.Sprintf("子代理 %d", len(st.Subagents))
 		if running > 0 {
 			label = fmt.Sprintf("子代理 %d 运行", running)
@@ -376,7 +309,7 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 	})
 }
 
-func (a *App) chatAgentLoopRow(chat *chatState, loop remote.ChatLoop, busy bool) {
+func (a *App) chatAgentLoopRow(chat *chatState, loop chatAgentLoopView, busy bool) {
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Padding(9, 11),
@@ -432,7 +365,7 @@ func (a *App) chatAgentLoopRow(chat *chatState, loop remote.ChatLoop, busy bool)
 	})
 }
 
-func (a *App) chatAgentTodoRow(todo remote.ChatTodo) {
+func (a *App) chatAgentTodoRow(todo chatAgentTodoView) {
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Padding(7, 10),
@@ -460,7 +393,7 @@ func (a *App) chatAgentTodoRow(todo remote.ChatTodo) {
 	})
 }
 
-func (a *App) chatAgentSubagentRow(chat *chatState, ag remote.ChatSubagent, busy bool) {
+func (a *App) chatAgentSubagentRow(chat *chatState, ag chatAgentSubagentView, busy bool) {
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Padding(9, 11),
@@ -518,55 +451,8 @@ func (a *App) chatAgentSubagentRow(chat *chatState, ag remote.ChatSubagent, busy
 	})
 }
 
-func (a *App) sendAgentStatusInstruction(chat *chatState, instruction string) {
-	if chat == nil || strings.TrimSpace(instruction) == "" {
-		return
-	}
-	if ready, note := a.composerSendReady(chat); !ready {
-		a.notify(note, true)
-		return
-	}
-	a.chatSessionFor(chat).Send(instruction, nil)
-	a.publishUI()
-}
-
 func agentStatusTag(text string, fg, bg s.Color) {
 	ui.Row().Style(s.Padding(2, 6), s.Radius(5), s.Background(bg), s.NoShrink(true)).Children(func() {
 		ui.Text(text).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
 	})
-}
-
-func formatAgentEngineLabel(id string) string {
-	switch strings.ToLower(strings.TrimSpace(id)) {
-	case "claude":
-		return "Claude Code"
-	case "agy":
-		return "AGY"
-	case "codex":
-		return "Codex"
-	case "pi":
-		return "Pi"
-	default:
-		return id
-	}
-}
-
-func agentCompletedTodos(todos []remote.ChatTodo) int {
-	n := 0
-	for _, t := range todos {
-		if t.Status == "completed" {
-			n++
-		}
-	}
-	return n
-}
-
-func agentRunningSubagents(subagents []remote.ChatSubagent) int {
-	n := 0
-	for _, ag := range subagents {
-		if ag.Status == "running" {
-			n++
-		}
-	}
-	return n
 }

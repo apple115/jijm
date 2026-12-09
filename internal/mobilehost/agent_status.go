@@ -32,8 +32,8 @@ type AgentStatusTracker struct {
 
 type runtimeAgentStatus = AgentStatusTracker
 
-func (s *AgentStatusTracker) Clear() bool { return s.clear() }
-func (s *AgentStatusTracker) OnNewUserTurn() bool { return s.onNewUserTurn() }
+func (s *AgentStatusTracker) Clear() bool                           { return s.clear() }
+func (s *AgentStatusTracker) OnNewUserTurn() bool                   { return s.onNewUserTurn() }
 func (s *AgentStatusTracker) HasActiveKeepAlive(now time.Time) bool { return s.hasActiveKeepAlive(now) }
 func (s *AgentStatusTracker) Snapshot(chatID string, now time.Time) remote.ChatAgentStatus {
 	return s.snapshot(chatID, now)
