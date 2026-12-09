@@ -544,8 +544,8 @@ func (a *App) selectSidebarProject(id string) {
 }
 
 // sidebarProjectPickerPanel is the switcher's menu: every project with its
-// chat count, and a blue dot when the project holds something the person
-// still has to read or handle.
+// chat count, and a blue dot when the project is running something or holds
+// something the person still has to read or handle.
 func (a *App) sidebarProjectPickerPanel() {
 	c := ui.Current()
 	t := c.Theme()
@@ -558,7 +558,7 @@ func (a *App) sidebarProjectPickerPanel() {
 				return
 			}
 			active := sel(a, func() bool { return a.sidebarProjectID() == id })
-			needs := sel(a, func() bool { return a.projectNeedsReading(id) })
+			needs := sel(a, func() bool { return a.projectActivity(id) })
 			name := sel(a, func() string {
 				if project, ok := a.projectByID(id); ok {
 					return project.Name
@@ -587,7 +587,7 @@ func (a *App) sidebarProjectPickerPanel() {
 					})).Label("project reading status " + id).
 					Tooltip(func() string {
 						if needs.Get() {
-							return i18n.T("Messages waiting for you", "有需要你阅读或处理的消息")
+							return i18n.T("Running or waiting for you", "正在运行或有待你处理的消息")
 						}
 						return ""
 					})
@@ -616,10 +616,11 @@ func sidebarSameProjectIDs(a, b []Project) bool {
 	return true
 }
 
-// projectNeedsReading reports whether any chat in the project holds
-// something the person still has to look at: an unread reply, a blocked
-// worker, a pending question or an approval. Archived chats stay quiet.
-func (a *App) projectNeedsReading(projectID string) bool {
+// projectActivity reports whether any chat in the project is running or
+// holds something the person still has to look at: an unread reply, a
+// blocked worker, a pending question or an approval. Archived chats stay
+// quiet.
+func (a *App) projectActivity(projectID string) bool {
 	if projectID == "" {
 		return false
 	}
@@ -630,7 +631,31 @@ func (a *App) projectNeedsReading(projectID string) bool {
 		if a.chatUnread(chat.meta.ID) {
 			return true
 		}
+		if activity, _ := a.chatActivityFor(chat); activity == chatRowWorking {
+			return true
+		}
 		if attention, _ := a.chatAttention(chat); attention {
+			return true
+		}
+		if a.remoteChatWorking(chat) {
+			return true
+		}
+	}
+	return false
+}
+
+// otherProjectActivity reports whether a project other than the selected
+// one is running something or waiting for the person. The collapsed rail's
+// band switcher uses it, so the one thing that changes the band control is
+// activity the person cannot already see in the selected project.
+func (a *App) otherProjectActivity() bool {
+	selected := strings.TrimSpace(a.selectedProjectID)
+	for _, project := range a.projects {
+		id := strings.TrimSpace(project.ID)
+		if id == "" || id == selected {
+			continue
+		}
+		if a.projectActivity(id) {
 			return true
 		}
 	}

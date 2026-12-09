@@ -283,9 +283,10 @@ func (a *App) workbenchRailBody() {
 }
 
 // workbenchBand is the one 38 DIP title band above the rail and the page. It
-// carries the window controls' room, the sidebar toggle, and the tab strip.
-// The strip's left edge is the page surface's: 224 rail + 4 inset when the
-// rail is out, and 126 after the collapsed toggle.
+// carries the window controls' room, the sidebar toggle, the collapsed rail's
+// project switcher, and the tab strip. The strip's left edge is the page
+// surface's — 224 rail + 4 inset — while the rail is out; collapsed, it
+// follows the project switcher.
 func (a *App) workbenchBand() {
 	c := ui.Current()
 	t := c.Theme()
@@ -352,12 +353,14 @@ func (a *App) workbenchBand() {
 			}
 			a.publishUI()
 		})
+		ui.Show(collapsed, func() {
+			a.workbenchBandProjectSwitcher()
+		})
 		ui.Box().Style(s.Width(func() float32 {
-			stripStart := workbenchTabStart
 			if collapsed.Get() {
-				stripStart = workbenchTabStartCollapsed
+				return 8
 			}
-			return max(8, stripStart-(16+reserve+20+28))
+			return max(8, workbenchTabStart-(16+reserve+20+28))
 		}), s.NoShrink(true))
 		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Shrink(1), s.MinWidth(0), s.Height(workbenchBandHeight)).Key("workbench tab strip").
 			Children(func() {
@@ -406,6 +409,42 @@ func (a *App) workbenchBand() {
 			a.publishUI()
 		})
 	})
+}
+
+// workbenchBandProjectSwitcher is the collapsed band's project select: the
+// rail's project card is out of reach, so the name, its picker and the one
+// blue dot for another project's running or waiting work stay here.
+func (a *App) workbenchBandProjectSwitcher() {
+	c := ui.Current()
+	t := c.Theme()
+	state := a.sidebarView()
+	open := sel(a, func() bool { return a.sidebarState.projectPicker })
+	b := ui.ButtonBase().Label("workbench project switcher").Style(
+		s.Height(26), s.Padding(0, 8), s.Radius(6), s.Gap(6), s.Align(s.Center), s.NoShrink(true), s.Margin(0, 0, 0, 8),
+		s.When(open, s.Background(s.Palette.SurfaceHover)),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).
+		Tooltip(i18n.T("Switch project", "切换项目"))
+	b.Children(func() {
+		ui.DynamicOn(a.workbenchRepaint().Get, func(uint64) {
+			name := "Ungrouped"
+			if project, ok := a.selectedProject(); ok {
+				name = project.Name
+			}
+			ui.Text(name).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(120))
+			if a.otherProjectActivity() {
+				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(jui.UnreadDotColor(t)), s.NoShrink(true)).
+					Label("project switcher activity").
+					Tooltip(i18n.T("Another project is running or waiting for you", "其他项目正在运行或有待你处理的消息"))
+			}
+			ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+		})
+	})
+	b.OnClick(func() {
+		state.projectPicker = !state.projectPicker
+		a.publishUI()
+	})
+	workbenchPopover(b, a.bindBool(&state.projectPicker), func(ui.Element) { a.sidebarProjectPickerPanel() })
 }
 
 // workbenchTabEntry is one strip row: its position and the tab it shows.
