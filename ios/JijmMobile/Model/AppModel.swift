@@ -2276,7 +2276,7 @@ final class AppModel {
         detail: String?,
         name: String?
     ) -> String {
-        for candidate in [summary, detail, name] {
+        for candidate in [summary, name, detail] {
             guard let raw = candidate else { continue }
             let firstLine = raw
                 .split(whereSeparator: \.isNewline)
@@ -3107,10 +3107,7 @@ final class AppModel {
                 "ms": BotEntryTrace.millis(BotEntryTrace.now() - rpcStart),
                 "error": errorText(error),
             ])
-            // Do not pop up a modal/banner on bad network or offline state:
-            // the client remembers the subscription and replays it on reconnect,
-            // while the header exclamation indicator reflects connection state.
-            if isChatHostReady(chatID), !Self.isConnectionOrTransientError(error) {
+            if isChatHostReady(chatID), !Self.isOfflineError(error) {
                 setNotice(for: error, retry: { [weak self] in
                     await self?.openChat(chatID, markRead: markRead)
                 })
@@ -3520,9 +3517,12 @@ final class AppModel {
             if let r = queuedSendRefusals.removeValue(forKey: oldID) {
                 queuedSendRefusals[realChatID] = r
             }
-            applyWorkspaceProjection()
-            if currentChatID == oldID {
+            let wasCurrent = currentChatID == oldID
+            if wasCurrent {
                 currentChatID = realChatID
+            }
+            applyWorkspaceProjection()
+            if wasCurrent {
                 try? await client.openChat(
                     realChatID,
                     haveVersion: nil,
@@ -3542,6 +3542,17 @@ final class AppModel {
     private static func isConnectionOrTransientError(_ error: Error) -> Bool {
         if error is CancellationError { return true }
         return (error as? JijmClientError)?.isTransient ?? false
+    }
+
+    private static func isOfflineError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        guard let error = error as? JijmClientError else { return false }
+        switch error.code {
+        case "not_connected", "disconnected", "connect_failed":
+            return true
+        default:
+            return false
+        }
     }
 
     private static func isRetryableFlushError(_ error: Error) -> Bool {

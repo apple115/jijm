@@ -4445,14 +4445,9 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(unreadModel.isChatUnread("c-del"))
     }
 
-    func testOpenChatOfflineOrTransientErrorDoesNotPopNotice() async {
+    func testOpenChatOfflineDoesNotPopNotice() async {
         handleOneChat()
         fake.nextOpenChatError = JijmClientError(code: "not_connected", message: "尚未连接")
-        await model.openChat("chat-a")
-        XCTAssertNil(model.notice)
-
-        model.handle(.state(.ready))
-        fake.nextOpenChatError = JijmClientError(code: "timeout", message: "请求超时")
         await model.openChat("chat-a")
         XCTAssertNil(model.notice)
     }
@@ -4479,7 +4474,7 @@ final class AppModelTests: XCTestCase {
 
         fake.newChatID = "host-chat-99"
         model.handle(.state(.ready))
-        await model.flushQueuedMessages()
+        await model.awaitPendingFlush()
 
         XCTAssertEqual(fake.newChatRequests, ["proj-1"])
         XCTAssertEqual(fake.sent.map(\.chatID), ["host-chat-99"])
