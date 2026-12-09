@@ -1284,6 +1284,49 @@ func TestRemoteChatPermissionModeReachesTheHostLiveLink(t *testing.T) {
 	})
 }
 
+// TestRemoteChatUnknownChatKeepsHostOnline verifies that chat.open returning
+// unknown_chat (e.g. a newly created local draft or a chat deleted on the
+// host) does not tear down the host connection or set LastError. When the host
+// later announces the chat in a "chats" event, the link opens it.
+func TestRemoteChatUnknownChatKeepsHostOnline(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setUnknownChat(f.chatID, true)
+	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "aaaa1111bbbb2222", Kind: "assistant", Text: "appeared on host"}},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	waitFor(t, "the initial chat.open attempt", 10*time.Second, func() bool {
+		return len(f.backend.chatOpens()) >= 1
+	})
+	link := f.waitOnline()
+	dialsBefore := f.dialCount()
+	var lastErr string
+	var projected bool
+	f.ui.do(t, func() {
+		lastErr = link.LastError()
+		projected = link.projected()
+	})
+	if lastErr != "" {
+		t.Fatalf("LastError() = %q, want empty", lastErr)
+	}
+	if projected {
+		t.Fatal("projected() = true after unknown_chat, want false")
+	}
+
+	// Once the host has the chat and publishes the chat list, the same
+	// connection opens it without redialing.
+	f.backend.setUnknownChat(f.chatID, false)
+	f.backend.setSnapshot(remote.Snapshot{
+		Chats: []remote.ChatSummary{{ID: f.chatID}},
+	})
+	f.server.Publish()
+	f.waitText("appeared on host")
+	if got := f.dialCount(); got != dialsBefore {
+		t.Fatalf("dialCount = %d, want %d (no redial)", got, dialsBefore)
+	}
+}
+
 // reserveUDPAddr picks a free loopback UDP address for a server that a test
 // stops and restarts on the same port. It scans below the ephemeral range:
 // a client's dial socket must never be handed the port the restarted server

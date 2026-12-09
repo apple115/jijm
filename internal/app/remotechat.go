@@ -654,6 +654,11 @@ func (l *remoteChatLink) serve(ctx context.Context, client *remote.Client, gen i
 // chat, plus the host process epoch. The host may answer with a delta built
 // from that version; the ack this link sends after applying tells the host
 // when a delta went missing.
+func isRemoteUnknownChatError(err error) bool {
+	var protocolErr *remote.ProtocolError
+	return errors.As(err, &protocolErr) && protocolErr.Code == "unknown_chat"
+}
+
 func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, gen int, opened *string) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -667,7 +672,7 @@ func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, g
 			closeCtx, cancel := context.WithTimeout(ctx, time.Second)
 			err := client.Call(closeCtx, "chat.close", map[string]any{"chat_id": *opened}, nil)
 			cancel()
-			if err != nil {
+			if err != nil && !isRemoteUnknownChatError(err) {
 				return err
 			}
 			*opened = ""
@@ -690,6 +695,16 @@ func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, g
 		err := client.Call(openCtx, "chat.open", params, nil)
 		cancel()
 		if err != nil {
+			// A chat missing on the host (e.g. a newly created local draft or
+			// a chat deleted on the host) is not a transport failure: keep the
+			// host link online instead of tearing down the connection in a
+			// reconnect loop.
+			if isRemoteUnknownChatError(err) {
+				if l.desiredChat() != desired {
+					continue
+				}
+				return nil
+			}
 			return err
 		}
 		*opened = desired
@@ -1156,6 +1171,11 @@ func (l *remoteChatLink) applyHostChats(chats []remote.ChatSummary) {
 		}
 	}
 	l.hostChats = next
+	if l.chatID != "" && l.projectedChatID != l.chatID {
+		if _, ok := next[l.chatID]; ok {
+			l.wakeWatch()
+		}
+	}
 }
 
 func (a *App) remoteChatUnread(c *chatState) bool {

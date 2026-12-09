@@ -46,6 +46,7 @@ type remoteHostTestBackend struct {
 	calls   int
 
 	chatSnapshot remote.ChatSnapshot
+	snapshot     remote.Snapshot
 	// chatSnapshots overrides chatSnapshot for one chat id, so a host with
 	// two chats can serve a different projection to each.
 	chatSnapshots map[string]remote.ChatSnapshot
@@ -53,6 +54,7 @@ type remoteHostTestBackend struct {
 	// chat.open in flight and observe the link before its projection lands.
 	chatGate     chan struct{}
 	chatSettings remote.ChatSettings
+	unknownChats map[string]bool
 	chatOpened   []string
 	approvals    []remoteHostTestApproval
 	questions    []remoteHostTestQuestion
@@ -126,12 +128,39 @@ func (b *remoteHostTestBackend) setSyncError(err error) {
 	b.mu.Unlock()
 }
 
-func (b *remoteHostTestBackend) Snapshot() remote.Snapshot { return remote.Snapshot{} }
+func (b *remoteHostTestBackend) setSnapshot(s remote.Snapshot) {
+	b.mu.Lock()
+	b.snapshot = s
+	b.mu.Unlock()
+}
+
+func (b *remoteHostTestBackend) Snapshot() remote.Snapshot {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.snapshot
+}
+
+func (b *remoteHostTestBackend) setUnknownChat(chatID string, unknown bool) {
+	b.mu.Lock()
+	if b.unknownChats == nil {
+		b.unknownChats = make(map[string]bool)
+	}
+	if unknown {
+		b.unknownChats[chatID] = true
+	} else {
+		delete(b.unknownChats, chatID)
+	}
+	b.mu.Unlock()
+}
 
 func (b *remoteHostTestBackend) SubscribeChat(chatID string) error {
 	b.mu.Lock()
 	b.chatOpened = append(b.chatOpened, chatID)
+	unknown := b.unknownChats[chatID]
 	b.mu.Unlock()
+	if unknown {
+		return remote.ErrUnknownChat
+	}
 	return nil
 }
 
