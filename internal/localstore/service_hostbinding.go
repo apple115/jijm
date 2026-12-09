@@ -138,20 +138,21 @@ func (s *Service) RepairClientHostBindings() (HostBindingRepairCounts, error) {
 		return counts, err
 	}
 	reportPath := s.HostBindingRepairReportPath()
-	raw, err := json.MarshalIndent(report, "", "  ")
-	if err == nil {
-		err = writeLocalFileAtomic(reportPath, append(raw, '\n'))
-		if err != nil {
-			err = fmt.Errorf("app: write host binding repair report: %w", err)
-		}
-	} else {
-		err = fmt.Errorf("app: marshal host binding repair report: %w", err)
-	}
-	if err == nil {
-		err = s.markHostBindingRepairDoneLocked(counts, reportPath)
-	}
+	writer := s.writer
 	s.mu.Unlock()
+	if counts.Repaired > 0 && writer != nil {
+		if err := writer.Flush(context.Background()); err != nil {
+			return counts, fmt.Errorf("app: flush host binding repair ops: %w", err)
+		}
+	}
+	raw, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
+		return counts, fmt.Errorf("app: marshal host binding repair report: %w", err)
+	}
+	if err := writeLocalFileAtomic(reportPath, append(raw, '\n')); err != nil {
+		return counts, fmt.Errorf("app: write host binding repair report: %w", err)
+	}
+	if err := s.MarkHostBindingRepairDone(counts, reportPath); err != nil {
 		return counts, err
 	}
 	log.Printf("jijm host bindings: repaired %d, unchanged %d, no-history %d, skipped %d; report %s",

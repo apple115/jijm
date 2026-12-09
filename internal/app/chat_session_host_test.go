@@ -464,6 +464,11 @@ func TestOpenLocalDocumentsRunsTheSessionHostRepair(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatalf("openLocalDocuments: %v", err)
 	}
+	t.Cleanup(func() {
+		if a.localDocs != nil {
+			_ = a.localDocs.Close()
+		}
+	})
 	if got := workspaceChatHostID(t, a.localStore(), sessionHostChatID); got != remoteHostTestID {
 		t.Fatalf("chat host after startup = %q, want the session owner %q", got, remoteHostTestID)
 	}
