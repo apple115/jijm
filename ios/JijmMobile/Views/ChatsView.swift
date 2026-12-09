@@ -240,21 +240,24 @@ struct ChatsView: View {
                 offlineBanner
             }
 
-            if showingHistory {
-                searchBar
-                Picker("历史类型", selection: $historyFilter) {
-                    ForEach(HistoryFilter.allCases) { Text($0.rawValue).tag($0) }
+            Group {
+                if showingHistory {
+                    searchBar
+                    Picker("历史类型", selection: $historyFilter) {
+                        ForEach(HistoryFilter.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    historyList
+                } else if showingProjectBots || pagerFilters.isEmpty {
+                    pageList(.bots)
+                } else {
+                    pager
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                historyList
-            } else if showingProjectBots || pagerFilters.isEmpty {
-                pageList(.bots)
-            } else {
-                pager
             }
-
-            if !showingHistory { filterBar }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !showingHistory { filterBar }
+            }
         }
         .onChange(of: pageID) { _, id in
             guard let next = pagerFilters.first(where: { $0.id == id }) else { return }
@@ -264,7 +267,6 @@ struct ChatsView: View {
             guard let nextID, pageID != nextID else { return }
             pageID = nextID
         }
-        .jijmSoftBottomEdge()
         .ignoresSafeArea(.container, edges: showingHistory ? [] : .bottom)
         .background(Theme.background.ignoresSafeArea())
         .accessibilityHidden(showHomeActions || projectMenu != nil || previewedChatID.flatMap { model.chat(id: $0) } != nil)
@@ -1083,6 +1085,16 @@ struct ChatsView: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 20)
+        .jijmGlassGroup()
+    }
+
+    @ViewBuilder
+    private func dockCapsule<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if effectiveFilter.kind == .bots {
+            content().jijmThreadChromeSurface(in: Capsule(), fillOpacity: 0.64, shadowOpacity: 0.095)
+        } else {
+            content().jijmFloatingSurface(in: Capsule())
+        }
     }
 
     @ViewBuilder
@@ -1095,14 +1107,6 @@ struct ChatsView: View {
         } else {
             filterSegment(candidate)
         }
-    }
-
-    @ViewBuilder
-    private func dockCapsule<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .background(Theme.surface, in: Capsule())
-            .overlay { Capsule().strokeBorder(Theme.line, lineWidth: 0.5).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
     }
 
     private func filterSegment(_ candidate: ChatFilter) -> some View {

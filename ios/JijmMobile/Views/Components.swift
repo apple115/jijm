@@ -614,15 +614,6 @@ extension View {
     }
 
     @ViewBuilder
-    func jijmSoftBottomEdge() -> some View {
-        if #available(iOS 26.0, *) {
-            scrollEdgeEffectStyle(.soft, for: .bottom)
-        } else {
-            self
-        }
-    }
-
-    @ViewBuilder
     func jijmThreadScrollEdges(top: CGFloat, bottom: CGFloat, enabled: Bool = true) -> some View {
         if #available(iOS 26.0, *), enabled {
             // Match the existing overlap with the sibling header and composer.
