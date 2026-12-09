@@ -600,7 +600,7 @@ func (a *App) workbenchRailFooter() {
 	ui.Column().Label("workbench rail footer").Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(1), s.Padding(8, 0, 0, 0)).Children(func() {
 		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(s.RGBA(27, 27, 24, 0.05)), s.Margin(0, 8, 8, 8))
 		// One 16 DIP icon cage in every footer row keeps the status dot
-		// exactly under the Archive and Settings marks.
+		// exactly under the Settings mark.
 		footRow := func(label, text string, icon *ui.SVG, trailing string, fn func()) {
 			b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
 				s.Hover(s.Background(sidebarHoverFill(t))))
@@ -621,12 +621,6 @@ func (a *App) workbenchRailFooter() {
 			})
 		}
 		ui.DynamicOn(a.railRepaint().Get, func(string) {
-			archived := len(a.archivedChats())
-			trailing := ""
-			if archived > 0 {
-				trailing = strconv.Itoa(archived)
-			}
-			footRow("archive entry", "Archive", iconArchive, trailing, a.openArchive)
 			footRow("sidebar settings", "Settings", iconGear, "⌘,", a.openSettings)
 			state := "Disconnected"
 			dot := s.Palette.Warning

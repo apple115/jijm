@@ -437,12 +437,13 @@ func (a *App) chatHeader() {
 	c := ui.Current()
 	t := c.Theme()
 	sig := sel(a, func() string {
+		archived := len(a.archivedChats())
 		chat := a.active()
 		if chat == nil {
-			return ""
+			return fmt.Sprint(archived)
 		}
 		activity, _ := a.chatActivityFor(chat)
-		return fmt.Sprint(chat.meta.ID, "|", chat.meta.Title, "|", activity, "|", chatArchived(chat), "|", ChatRoleOf(chat.meta))
+		return fmt.Sprint(chat.meta.ID, "|", chat.meta.Title, "|", activity, "|", chatArchived(chat), "|", ChatRoleOf(chat.meta), "|", archived)
 	})
 	headerHeight := func() float32 {
 		sig.Get()
@@ -485,6 +486,7 @@ func (a *App) chatHeader() {
 				ui.Spacer()
 			}
 			if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
+				a.chatArchiveButton(len(a.archivedChats()))
 				iconButton(iconSearch, "chat search", "Search chat", false, a.openChatSearch)
 				iconButton(iconGear, "settings", "Settings", false, a.openSettings)
 				iconButton(iconPlus, "new chat", "New chat", false, a.newChat)
@@ -503,6 +505,28 @@ func (a *App) chatHeader() {
 		st := a.remoteChatRestartTarget(chat).state
 		a.chatRestartHint(chat, st, st.hint(a.restartHostName(chat)))
 	})
+}
+
+func (a *App) chatArchiveButton(count int) ui.Element {
+	c := ui.Current()
+	t := c.Theme()
+	tip := i18n.T("Archive", "归档")
+	if count > 0 {
+		tip = i18n.Tf("Archive (%d)", "归档 (%d)", count)
+	}
+	b := ui.ButtonBase().Style(
+		s.Padding(5), s.Radius(6), s.Gap(3), s.Align(s.Center),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Scale(0.94)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}),
+	).Label("chat archive").Tooltip(tip).Children(func() {
+		ui.Icon(iconArchive).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		if count > 0 {
+			ui.Text(fmt.Sprint(count)).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+		}
+	})
+	b.OnClick(a.openArchive)
+	return b
 }
 
 // chatAttention reports whether a chat waits on a person, and the one line

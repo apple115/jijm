@@ -141,3 +141,18 @@ func TestChatArchiveMenuShots(t *testing.T) {
 		saveShot(t, filepath.Join(dir, "context-menu-running-disabled.png"), tt)
 	})
 }
+
+func TestChatHeaderArchiveShot(t *testing.T) {
+	if os.Getenv(shotEnv) != "1" {
+		t.Skip("set " + shotEnv + "=1 to write the chat header archive screenshot")
+	}
+	a, chats := chatArchiveShotFixture(t)
+	chats[0].meta.ArchivedAt = time.Now().UnixMilli()
+	a.activeChatID = chats[1].meta.ID
+	tt := ui.NewTester(a.View, float32(1400), float32(900))
+	tt.SetScale(shotScale)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	saveShot(t, filepath.Join(chatArchiveShotDir(t), "chat-header-archive.png"), tt)
+}
