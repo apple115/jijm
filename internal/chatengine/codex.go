@@ -283,7 +283,7 @@ func (s *codexSession) setNativeTurn(turn, native string) {
 	thread, stopping := s.thread, s.stopping
 	s.mu.Unlock()
 	if stopping {
-		_ = s.interrupt(thread, native)
+		go func() { _ = s.interrupt(thread, native) }()
 	}
 }
 
@@ -335,6 +335,10 @@ func (s *codexSession) read(line []byte) {
 		s.emit(Event{Kind: TextDelta, ReplyID: "as:codex:" + turn + ":" + event.ItemID, TurnID: turn, Text: event.Delta})
 	case "item/started", "item/completed":
 		s.readItem(turn, event.Item, msg.Method == "item/completed")
+	case "turn/plan/updated":
+		id := "codex-plan:" + turn
+		s.emit(Event{Kind: ToolStart, ToolID: id, ToolName: "update_plan", TurnID: turn, Data: msg.Params})
+		s.emit(Event{Kind: ToolEnd, ToolID: id, TurnID: turn, Status: Completed})
 	case "turn/completed":
 		if native != "" && native != event.Turn.ID {
 			return
@@ -495,6 +499,7 @@ func (s *codexSession) end(turn string, status Status, errText string) {
 	}
 	thread := s.thread
 	s.turn, s.nativeTurn, s.stopping = "", "", false
+	s.permPending = nil
 	s.mu.Unlock()
 	s.emit(Event{Kind: TurnEnd, TurnID: turn, SessionID: thread, Status: status, Error: errText})
 }

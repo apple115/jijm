@@ -71,6 +71,7 @@ type runtimeSession struct {
 	turn            *runtimeTurn
 	pending         []runtimePending
 	btw             runtimeBtw
+	agentStatus     runtimeAgentStatus
 	sshLogs         bool
 	sshClose        func()
 	sshPending      bool
@@ -461,6 +462,9 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 		}
 		r.setPhoneExec(c, itemID, "queued", 0, "")
 		r.clearChatUnread(chatID)
+		if c.agentStatus.onNewUserTurn() {
+			r.changed()
+		}
 		r.enqueue(c, runtimePending{text: text, images: images, id: itemID, phone: true})
 		return nil
 	}
@@ -472,6 +476,9 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 		return remote.ErrNotReady
 	}
 	r.clearChatUnread(chatID)
+	if c.agentStatus.onNewUserTurn() {
+		r.changed()
+	}
 	r.enqueue(c, runtimePending{text: text, images: images, id: id})
 	return nil
 }
@@ -795,11 +802,12 @@ func (r *ChatRuntime) InterruptChat(chatID string) error {
 	if c.orch == nil || (!c.sending && !c.working) {
 		return remote.ErrNotReady
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), runtimeTurnTimeout)
-	defer cancel()
-	if err := c.orch.Interrupt(ctx); err != nil {
-		return err
-	}
+	orch := c.orch
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), runtimeTurnTimeout)
+		defer cancel()
+		_ = orch.Interrupt(ctx)
+	}()
 	return nil
 }
 
@@ -874,6 +882,14 @@ func (r *ChatRuntime) ChatBtwSnapshot(chatID string) (remote.ChatBtwState, error
 		ChatID: chatID, Version: c.btw.version, Open: c.btw.open,
 		Working: c.btw.working, Error: c.btw.err, Turns: turns,
 	}, nil
+}
+
+func (r *ChatRuntime) ChatAgentStatusSnapshot(chatID string) (remote.ChatAgentStatus, error) {
+	c := r.chat(chatID)
+	if c == nil {
+		return remote.ChatAgentStatus{}, remote.ErrUnknownChat
+	}
+	return c.agentStatus.snapshot(chatID, time.Now()), nil
 }
 
 func (r *ChatRuntime) SendChatBtw(chatID, text string) error {
@@ -1444,6 +1460,7 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	c.modelPending = false
 	c.settingsPending = false
 	r.closeSSH(c)
+	c.agentStatus.clear()
 	c.ready = false
 	c.starting = false
 	if c.turn != nil {
@@ -1670,6 +1687,7 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 	}
 	c.modelName = ""
 	c.lastActivity = time.Time{}
+	c.agentStatus.clear()
 	r.closeSSH(c)
 	r.changed()
 }
@@ -1711,6 +1729,9 @@ func (r *ChatRuntime) sessionIdleDue(c *runtimeSession, now time.Time) bool {
 	if pendingPermission(c.items) || pendingQuestion(c.items) {
 		return false
 	}
+	if c.agentStatus.hasActiveKeepAlive(now) {
+		return false
+	}
 	return now.Sub(c.lastActivity) >= runtimeIdleHibernate
 }
 
@@ -1726,6 +1747,7 @@ func (r *ChatRuntime) restart(c *runtimeSession) {
 		c.orch = nil
 	}
 	r.closeSSH(c)
+	c.agentStatus.clear()
 	c.ready = false
 	c.starting = false
 	c.sending = false
@@ -2340,6 +2362,9 @@ func (r *ChatRuntime) applyToolStart(c *runtimeSession, ev engine.Event) {
 		c.turn.replyAttention = nil
 	}
 	r.appendTool(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
+	if c.agentStatus.onToolStart(string(runtimeEngine(c.meta)), ev, time.Now()) {
+		r.changed()
+	}
 }
 
 func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev engine.Event) {
@@ -2347,6 +2372,9 @@ func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev engine.Event) {
 		return
 	}
 	r.finishTool(c, ev.ToolID, ev.Data, ev.Status == engine.Failed)
+	if c.agentStatus.onToolEnd(string(runtimeEngine(c.meta)), ev, time.Now()) {
+		r.changed()
+	}
 }
 
 func (r *ChatRuntime) sendBtw(c *runtimeSession, text string) {

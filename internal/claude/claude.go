@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	moegojson "github.com/MoeForge/moego/json"
@@ -170,6 +171,7 @@ type ClaudeModel struct {
 	titleGenerated bool
 	titleInFlight  bool
 	closeOnce      sync.Once
+	interruptSeq   atomic.Uint64
 }
 
 // Lookup seams replaced by tests.
@@ -613,7 +615,7 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 				if usage != nil && usage.MaxTokens > 0 {
 					s.emit(Message{Type: "context_snapshot", Event: raw})
 				}
-			} else {
+			} else if !strings.HasPrefix(id, "jijm-interrupt-") {
 				s.emit(Message{Type: "event", Event: raw})
 			}
 
@@ -815,22 +817,22 @@ func (s *ClaudeModel) SetModel(_ string, _ int) error {
 	return nil
 }
 
-// Interrupt sends SIGINT to the running Claude CLI process to cancel the
-// current turn.
+// Interrupt sends a stream-json control_request with subtype "interrupt" to
+// cancel the current turn without terminating the Claude CLI process.
 func (s *ClaudeModel) Interrupt(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	closed := s.closed
-	s.mu.Unlock()
-	if closed {
-		return ErrClosed
+	id := fmt.Sprintf("jijm-interrupt-%d", s.interruptSeq.Add(1))
+	frame, err := json.Marshal(map[string]any{
+		"type":       "control_request",
+		"request_id": id,
+		"request":    map[string]string{"subtype": "interrupt"},
+	})
+	if err != nil {
+		return err
 	}
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Signal(os.Interrupt)
-	}
-	return nil
+	return s.writeStreamFrame(frame)
 }
 
 func (s *ClaudeModel) RespondControl(requestID string, response any) error {

@@ -251,12 +251,14 @@ done
 	})
 	t.Run("cancel", func(t *testing.T) {
 		assertCancel(t, adapter, `
-trap 'printf "%s\n" "{\"type\":\"result\",\"subtype\":\"interrupted\",\"is_error\":false,\"session_id\":\"claude-cancel\",\"num_turns\":1,\"uuid\":\"r4\"}"; exit 0' INT
 while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*)
       printf '%s\n' '{"type":"assistant","uuid":"u4","message":{"id":"m4","role":"assistant","content":[{"type":"text","text":"working"}]}}'
-      while :; do sleep 0.1; done
+      ;;
+    *'"subtype":"interrupt"'*)
+      printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"jijm-interrupt-1","response":{"still_queued":[]}}}'
+      printf '%s\n' '{"type":"result","subtype":"interrupted","is_error":false,"session_id":"claude-cancel","num_turns":1,"uuid":"r4"}'
       ;;
   esac
 done

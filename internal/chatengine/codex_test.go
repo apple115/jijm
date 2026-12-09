@@ -3,6 +3,8 @@ package chatengine
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -225,4 +227,76 @@ done
 		t.Fatal(err)
 	}
 	_ = session.Close()
+}
+
+func TestCodexStopBeforeNativeTurnDoesNotDeadlock(t *testing.T) {
+	startedFile := filepath.Join(t.TempDir(), "turn_started")
+	bin := fixtureCLI(t, `
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{"userAgent":"fixture"}}\n' "$id";;
+    *'"method":"initialized"'*) ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"t-stop"}}}\n' "$id";;
+    *'"method":"model/list"'*) printf '{"id":%s,"result":{"data":[]}}\n' "$id";;
+    *'"method":"turn/start"'*)
+      : > "` + startedFile + `"
+      sleep 0.15
+      printf '{"id":%s,"result":{"turn":{"id":"native-1"}}}\n' "$id"
+      ;;
+    *'"method":"turn/interrupt"'*)
+      printf '{"id":%s,"result":{}}\n' "$id"
+      printf '%s\n' '{"method":"turn/completed","params":{"threadId":"t-stop","turn":{"id":"native-1","status":"interrupted"}}}'
+      ;;
+  esac
+done
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := (CodexEngine{Path: bin}).Open(ctx, OpenOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	sendErr := make(chan error, 1)
+	go func() {
+		sendErr <- session.Send(ctx, TurnInput{ID: "turn-1", Text: "hi"})
+	}()
+
+	for {
+		if _, err := os.Stat(startedFile); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for turn/start: %v", ctx.Err())
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	if err := session.Stop(ctx, "turn-1"); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := <-sendErr; err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	for {
+		select {
+		case ev, ok := <-session.Events():
+			if !ok {
+				t.Fatal("events closed before TurnEnd")
+			}
+			if ev.Kind == TurnEnd {
+				if ev.Status != Canceled {
+					t.Fatalf("TurnEnd status = %v, want Canceled", ev.Status)
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for canceled TurnEnd: %v", ctx.Err())
+		}
+	}
 }

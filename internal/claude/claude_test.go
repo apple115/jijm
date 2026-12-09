@@ -1,9 +1,12 @@
 package claude
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -788,5 +791,52 @@ func TestParseInitSlashCommandsFiltersUnsupported(t *testing.T) {
 	objs := parseInitSlashCommands(json.RawMessage(`[{"name":"context"},{"name":"resume"},{"name":"skill:review"}]`))
 	if len(objs) != 2 || objs[0].Name != "context" || objs[1].Name != "skill:review" {
 		t.Fatalf("objs = %+v", objs)
+	}
+}
+
+func TestClaudeModelInterruptSendsControlRequest(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+
+	s := &ClaudeModel{
+		stdin:  pw,
+		events: make(chan Message, 8),
+		doneCh: make(chan struct{}),
+	}
+
+	lineCh := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(pr).ReadString('\n')
+		lineCh <- line
+	}()
+
+	if err := s.Interrupt(context.Background()); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+
+	var frame struct {
+		Type      string `json:"type"`
+		RequestID string `json:"request_id"`
+		Request   struct {
+			Subtype string `json:"subtype"`
+		} `json:"request"`
+	}
+	line := <-lineCh
+	if err := json.Unmarshal([]byte(line), &frame); err != nil {
+		t.Fatalf("unmarshal interrupt frame %q: %v", line, err)
+	}
+	if frame.Type != "control_request" || frame.Request.Subtype != "interrupt" || !strings.HasPrefix(frame.RequestID, "jijm-interrupt-") {
+		t.Fatalf("unexpected interrupt frame: %+v", frame)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.Interrupt(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Interrupt err = %v, want context.Canceled", err)
+	}
+
+	_ = s.Close()
+	if err := s.Interrupt(context.Background()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed Interrupt err = %v, want ErrClosed", err)
 	}
 }

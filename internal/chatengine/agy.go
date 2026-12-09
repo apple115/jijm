@@ -794,6 +794,8 @@ func (s *agySession) endTurn(turnID, replyID string, status Status, errText stri
 	sessionID := s.sessionID
 	s.turnID, s.stopping, s.turnActivity = "", false, false
 	s.toolStarted = nil
+	s.permPending = nil
+	s.optionSets = nil
 	s.mu.Unlock()
 	s.emit(Event{Kind: TurnEnd, TurnID: turnID, SessionID: sessionID, Status: status, Error: errText})
 }
