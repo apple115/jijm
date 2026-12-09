@@ -1,8 +1,11 @@
 package chatengine
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -298,5 +301,54 @@ done
 		case <-ctx.Done():
 			t.Fatalf("timed out waiting for canceled TurnEnd: %v", ctx.Err())
 		}
+	}
+}
+
+func TestCodexRequestUserInputEmitsAskUserQuestionAndAnswersByID(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	s := &codexSession{
+		process:        &process{ctx: context.Background(), stdin: pw, events: make(chan Event, 8)},
+		waiting:        make(map[string]func(codexRPC)),
+		permissionMode: "auto",
+	}
+
+	s.respond(codexRPC{
+		ID:     json.RawMessage(`9`),
+		Method: "item/tool/requestUserInput",
+		Params: json.RawMessage(`{"threadId":"t1","turnId":"turn1","itemId":"item1","isBlocking":true,"questions":[{"id":"q-mode","header":"模式","question":"选哪种？","options":[{"label":"A","description":"desc A"}]}]}`),
+	})
+
+	ev := <-s.events
+	if ev.Kind != PermissionRequest || ev.ToolName != "AskUserQuestion" || ev.RequestID == 0 {
+		t.Fatalf("event = %+v", ev)
+	}
+
+	written := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(pr).ReadString('\n')
+		written <- line
+	}()
+
+	if err := s.AnswerQuestion(ev.RequestID, map[string]string{"选哪种？": "A"}); err != nil {
+		t.Fatalf("AnswerQuestion: %v", err)
+	}
+	line := <-written
+	var rpc codexRPC
+	if err := json.Unmarshal([]byte(line), &rpc); err != nil {
+		t.Fatalf("unmarshal response: %v (%s)", err, line)
+	}
+	var res struct {
+		Answers map[string]struct {
+			Answers []string `json:"answers"`
+		} `json:"answers"`
+	}
+	if err := json.Unmarshal(rpc.Result, &res); err != nil {
+		t.Fatalf("unmarshal result: %v (%s)", err, rpc.Result)
+	}
+	if got := res.Answers["q-mode"].Answers; len(got) != 1 || got[0] != "A" {
+		t.Fatalf("answers = %+v", res.Answers)
 	}
 }

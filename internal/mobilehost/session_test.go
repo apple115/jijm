@@ -1011,3 +1011,49 @@ func TestChatRuntimeKeepsTurnOrderWhenSecondMessageArrivesBeforeReply(t *testing
 		}
 	})
 }
+
+func TestChatRuntimeParsesAskUserQuestionPermission(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createProjectChat(t, svc, "cdcdcdcd", "", core.ChatRoleUser)
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		c := r.chat(meta.ID)
+		r.addPermission(c, engine.Event{
+			Kind:      engine.PermissionRequest,
+			RequestID: 42,
+			ToolName:  "AskUserQuestion",
+			Data: json.RawMessage(`{
+				"questions": [{
+					"header": "形式",
+					"question": "选哪种提问形式？",
+					"multiSelect": false,
+					"options": [
+						{"label": "直接提问", "description": "一句话"},
+						{"label": "选择题", "description": "带选项"}
+					]
+				}]
+			}`),
+		})
+		if len(c.items) != 1 || len(c.items[0].Questions) != 1 {
+			t.Fatalf("items = %+v", c.items)
+		}
+		if !pendingQuestion(c.items) || pendingPermission(c.items) {
+			t.Fatalf("pendingQuestion=%v pendingPermission=%v", pendingQuestion(c.items), pendingPermission(c.items))
+		}
+		snap, _, err := r.CaptureChat(meta.ID)
+		if err != nil {
+			t.Fatalf("CaptureChat: %v", err)
+		}
+		if len(snap.Items) != 1 || len(snap.Items[0].Questions) != 1 {
+			t.Fatalf("snap.Items = %+v", snap.Items)
+		}
+		if snap.Items[0].Questions[0].Question != "选哪种提问形式？" || len(snap.Items[0].Questions[0].Options) != 2 {
+			t.Fatalf("projected question = %+v", snap.Items[0].Questions[0])
+		}
+	})
+}

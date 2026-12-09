@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -416,12 +417,8 @@ func (s *codexSession) respond(msg codexRPC) {
 		}
 		_ = s.write(codexRPC{ID: msg.ID, Result: result})
 	case "item/tool/requestUserInput":
-		if s.getPermissionMode() == "ask" {
-			s.queuePermission(msg, "question")
-			return
-		}
-		_ = s.write(codexRPC{ID: msg.ID, Result: json.RawMessage(`{"answers":{}}`)})
-		s.emit(Event{Kind: Failure, Error: "Codex 请求交互式输入，当前聊天暂不支持此操作"})
+		s.queuePermission(msg, "AskUserQuestion")
+		return
 	default:
 		_ = s.write(codexRPC{ID: msg.ID, Error: json.RawMessage(`{"code":-32601,"message":"Client capability unavailable"}`)})
 	}
@@ -488,6 +485,56 @@ func (s *codexSession) DecidePermission(requestID int, allow bool) error {
 	default:
 		return ErrUnsupported
 	}
+	return s.write(codexRPC{ID: msg.ID, Result: result})
+}
+
+func (s *codexSession) AnswerQuestion(requestID int, answers map[string]string) error {
+	if len(answers) == 0 {
+		return ErrUnsupported
+	}
+	s.mu.Lock()
+	msg, ok := s.permPending[requestID]
+	s.mu.Unlock()
+	if !ok || msg.Method != "item/tool/requestUserInput" {
+		return ErrUnsupported
+	}
+	var params struct {
+		Questions []struct {
+			ID       string `json:"id"`
+			Question string `json:"question"`
+		} `json:"questions"`
+	}
+	if json.Unmarshal(msg.Params, &params) != nil || len(params.Questions) == 0 {
+		return ErrUnsupported
+	}
+	mapped := make(map[string]map[string][]string, len(params.Questions))
+	for _, q := range params.Questions {
+		if q.ID == "" {
+			continue
+		}
+		ans := strings.TrimSpace(answers[q.Question])
+		if ans == "" {
+			ans = strings.TrimSpace(answers[strings.TrimSpace(q.Question)])
+		}
+		if ans == "" {
+			continue
+		}
+		mapped[q.ID] = map[string][]string{"answers": {ans}}
+	}
+	if len(mapped) == 0 {
+		return ErrUnsupported
+	}
+	result, err := json.Marshal(map[string]any{"answers": mapped})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if _, stillPending := s.permPending[requestID]; !stillPending {
+		s.mu.Unlock()
+		return ErrUnsupported
+	}
+	delete(s.permPending, requestID)
+	s.mu.Unlock()
 	return s.write(codexRPC{ID: msg.ID, Result: result})
 }
 

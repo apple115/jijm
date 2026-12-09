@@ -1,9 +1,11 @@
 package chatengine
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -472,5 +474,46 @@ ready:
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+}
+
+func TestPiExtensionSelectEmitsAskUserQuestionAndAnswers(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	s := &piSession{
+		process:        &process{ctx: context.Background(), stdin: pw, events: make(chan Event, 8)},
+		waiting:        make(map[string]func(piRPC)),
+		permissionMode: "auto",
+	}
+
+	s.answerExtensionUI([]byte(`{"type":"extension_ui_request","id":"ui-1","method":"select","title":"选哪个？","options":["A","B"]}`))
+
+	ev := <-s.events
+	if ev.Kind != PermissionRequest || ev.ToolName != "AskUserQuestion" || ev.RequestID == 0 {
+		t.Fatalf("event = %+v", ev)
+	}
+
+	written := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(pr).ReadString('\n')
+		written <- line
+	}()
+
+	if err := s.AnswerQuestion(ev.RequestID, map[string]string{"选哪个？": "B"}); err != nil {
+		t.Fatalf("AnswerQuestion: %v", err)
+	}
+	line := <-written
+	var resp struct {
+		Type  string `json:"type"`
+		ID    string `json:"id"`
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal([]byte(line), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v (%s)", err, line)
+	}
+	if resp.Type != "extension_ui_response" || resp.ID != "ui-1" || resp.Value != "B" {
+		t.Fatalf("response = %+v", resp)
 	}
 }

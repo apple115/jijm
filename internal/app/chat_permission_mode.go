@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"jijm/internal/claude"
+	"jijm/internal/core"
 	"jijm/internal/remote"
 )
 
@@ -276,6 +277,10 @@ func (a *App) onPermissionRequest(c *chatState, m claude.Message) {
 			return
 		}
 	}
+	var questions []ChatQuestion
+	if strings.EqualFold(toolName, "AskUserQuestion") {
+		questions = core.ParseChatQuestions(payload.Input)
+	}
 	a.appendChatItem(c, ChatItem{
 		ID:              id,
 		Kind:            ChatPermission,
@@ -284,6 +289,8 @@ func (a *App) onPermissionRequest(c *chatState, m claude.Message) {
 		PermissionID:    m.RequestID,
 		PermissionState: permissionPending,
 		PermissionNote:  note,
+		Questions:       questions,
+		QuestionDraft:   newChatQuestionDraft(questions),
 	})
 	a.notifyPromptCard(c, c.items[len(c.items)-1], notificationApprovalCommand(toolName, payload.Input, payload.BlockedPath))
 }

@@ -1,6 +1,60 @@
 package core
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
+
+// ParseChatQuestions parses AskUserQuestion's JSON input (`{"questions": [...]}`)
+// into the UI's question list. Malformed entries are dropped so callers fall
+// back to a generic permission card when no valid question remains.
+func ParseChatQuestions(raw json.RawMessage) []ChatQuestion {
+	if len(raw) == 0 {
+		return nil
+	}
+	var payload struct {
+		Questions []struct {
+			Header      string `json:"header"`
+			Question    string `json:"question"`
+			MultiSelect bool   `json:"multiSelect"`
+			Options     []struct {
+				Label       string `json:"label"`
+				Description string `json:"description"`
+			} `json:"options"`
+		} `json:"questions"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || len(payload.Questions) == 0 {
+		return nil
+	}
+	out := make([]ChatQuestion, 0, len(payload.Questions))
+	for _, item := range payload.Questions {
+		question := strings.TrimSpace(item.Question)
+		if question == "" {
+			continue
+		}
+		options := make([]ChatQuestionOption, 0, len(item.Options))
+		for _, opt := range item.Options {
+			label := strings.TrimSpace(opt.Label)
+			if label == "" {
+				continue
+			}
+			options = append(options, ChatQuestionOption{
+				Label:       label,
+				Description: strings.TrimSpace(opt.Description),
+			})
+		}
+		out = append(out, ChatQuestion{
+			Header:      strings.TrimSpace(item.Header),
+			Question:    question,
+			MultiSelect: item.MultiSelect,
+			Options:     options,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 func NewChatQuestionDraft(questions []ChatQuestion) ChatQuestionDraft {
 	return ChatQuestionDraft{

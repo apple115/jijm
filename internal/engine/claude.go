@@ -37,6 +37,7 @@ func (claudeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
 	translator.model = session
 	turn := newMessageTurn(session, translator.translate)
 	turn.decide = translator.decide
+	turn.answer = translator.answer
 	return turn, nil
 }
 
@@ -54,9 +55,13 @@ type claudeControl struct {
 	input     json.RawMessage
 }
 
+type claudeControlResponder interface {
+	RespondControl(requestID string, response any) error
+}
+
 type claudeTranslator struct {
 	mu      sync.Mutex
-	model   *claude.ClaudeModel
+	model   claudeControlResponder
 	current map[string]string
 	control map[int]claudeControl
 	seq     int
@@ -85,6 +90,42 @@ func (t *claudeTranslator) decide(requestID int, allow bool) error {
 		response = map[string]any{"behavior": "deny", "message": "User denied this tool call"}
 	}
 	return t.model.RespondControl(request.requestID, response)
+}
+
+// answer resolves a pending AskUserQuestion control_request by folding the
+// user's answers into updatedInput, matching the Claude CLI permission schema.
+func (t *claudeTranslator) answer(requestID int, answers map[string]string) error {
+	clean := make(map[string]string, len(answers))
+	for question, answer := range answers {
+		if question == "" || strings.TrimSpace(answer) == "" {
+			continue
+		}
+		clean[question] = answer
+	}
+	if len(clean) == 0 {
+		return ErrUnsupported
+	}
+	t.mu.Lock()
+	request, ok := t.control[requestID]
+	if ok {
+		delete(t.control, requestID)
+	}
+	t.mu.Unlock()
+	if !ok || t.model == nil {
+		return ErrUnsupported
+	}
+	updatedInput := map[string]any{}
+	if len(request.input) > 0 && string(request.input) != "null" {
+		_ = json.Unmarshal(request.input, &updatedInput)
+		if updatedInput == nil {
+			updatedInput = map[string]any{}
+		}
+	}
+	updatedInput["answers"] = clean
+	return t.model.RespondControl(request.requestID, map[string]any{
+		"behavior":     "allow",
+		"updatedInput": updatedInput,
+	})
 }
 
 func (t *claudeTranslator) translate(message claude.Message) []Event {

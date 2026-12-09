@@ -46,6 +46,7 @@ type piMessage struct {
 type piPendingUI struct {
 	requestID string
 	method    string
+	question  string
 }
 
 type piSession struct {
@@ -371,14 +372,55 @@ func (s *piSession) read(line []byte) {
 
 func (s *piSession) answerExtensionUI(line []byte) {
 	var request struct {
-		ID     string `json:"id"`
-		Method string `json:"method"`
+		ID          string   `json:"id"`
+		Method      string   `json:"method"`
+		Title       string   `json:"title"`
+		Placeholder string   `json:"placeholder"`
+		Options     []string `json:"options"`
 	}
 	if json.Unmarshal(line, &request) != nil || request.ID == "" {
 		return
 	}
 	switch request.Method {
-	case "select", "confirm", "input", "editor":
+	case "select", "input", "editor":
+		question := strings.TrimSpace(request.Title)
+		if question == "" {
+			question = strings.TrimSpace(request.Placeholder)
+		}
+		if question == "" {
+			question = "Input"
+		}
+		options := make([]map[string]string, 0, len(request.Options))
+		for _, opt := range request.Options {
+			if label := strings.TrimSpace(opt); label != "" {
+				options = append(options, map[string]string{"label": label})
+			}
+		}
+		payload, err := json.Marshal(map[string]any{
+			"questions": []map[string]any{{
+				"question": question,
+				"options":  options,
+			}},
+		})
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		if s.permPending == nil {
+			s.permPending = make(map[int]piPendingUI)
+		}
+		s.permSeq++
+		id := s.permSeq
+		s.permPending[id] = piPendingUI{requestID: request.ID, method: request.Method, question: question}
+		s.mu.Unlock()
+		s.emit(Event{
+			Kind:      PermissionRequest,
+			RequestID: id,
+			ToolName:  "AskUserQuestion",
+			Data:      payload,
+		})
+		return
+	case "confirm":
 		s.mu.Lock()
 		if s.permissionMode == "ask" {
 			if s.permPending == nil {
@@ -424,6 +466,31 @@ func (s *piSession) DecidePermission(requestID int, allow bool) error {
 		"type":      "extension_ui_response",
 		"id":        pending.requestID,
 		"cancelled": true,
+	})
+}
+
+func (s *piSession) AnswerQuestion(requestID int, answers map[string]string) error {
+	s.mu.Lock()
+	pending, ok := s.permPending[requestID]
+	s.mu.Unlock()
+	if !ok || (pending.method != "select" && pending.method != "input" && pending.method != "editor") {
+		return ErrUnsupported
+	}
+	ans := strings.TrimSpace(answers[pending.question])
+	if ans == "" {
+		return ErrUnsupported
+	}
+	s.mu.Lock()
+	if _, stillPending := s.permPending[requestID]; !stillPending {
+		s.mu.Unlock()
+		return ErrUnsupported
+	}
+	delete(s.permPending, requestID)
+	s.mu.Unlock()
+	return s.write(map[string]any{
+		"type":  "extension_ui_response",
+		"id":    pending.requestID,
+		"value": ans,
 	})
 }
 

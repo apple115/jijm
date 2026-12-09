@@ -108,3 +108,54 @@ func TestEffortChoicesUseSelectedModel(t *testing.T) {
 		t.Fatalf("missing model efforts = %v", got)
 	}
 }
+
+type fakeControlResponder struct {
+	requestID string
+	response  any
+}
+
+func (f *fakeControlResponder) RespondControl(requestID string, response any) error {
+	f.requestID = requestID
+	f.response = response
+	return nil
+}
+
+func TestClaudeTranslatorAnswerForwardsUpdatedInput(t *testing.T) {
+	responder := &fakeControlResponder{}
+	translator := &claudeTranslator{
+		model:   responder,
+		current: map[string]string{},
+		control: map[int]claudeControl{},
+	}
+
+	events := translator.event(json.RawMessage(`{"type":"control_request","request_id":"perm-q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}}`))
+	if len(events) != 1 || events[0].Kind != PermissionRequest || events[0].ToolName != "AskUserQuestion" {
+		t.Fatalf("events = %+v", events)
+	}
+	reqID := events[0].RequestID
+
+	if err := translator.answer(reqID, map[string]string{"Which?": "  "}); err != ErrUnsupported {
+		t.Fatalf("empty answer err = %v, want ErrUnsupported", err)
+	}
+	if err := translator.answer(reqID, map[string]string{"Which?": "A"}); err != nil {
+		t.Fatalf("answer err = %v", err)
+	}
+	if responder.requestID != "perm-q1" {
+		t.Fatalf("responder.requestID = %q, want perm-q1", responder.requestID)
+	}
+	payload, ok := responder.response.(map[string]any)
+	if !ok || payload["behavior"] != "allow" {
+		t.Fatalf("response = %#v", responder.response)
+	}
+	updated, ok := payload["updatedInput"].(map[string]any)
+	if !ok {
+		t.Fatalf("updatedInput = %#v", payload["updatedInput"])
+	}
+	if _, hasQuestions := updated["questions"]; !hasQuestions {
+		t.Fatalf("updatedInput missing original questions: %#v", updated)
+	}
+	answers, ok := updated["answers"].(map[string]string)
+	if !ok || answers["Which?"] != "A" {
+		t.Fatalf("updatedInput answers = %#v", updated["answers"])
+	}
+}

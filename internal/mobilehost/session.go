@@ -1914,11 +1914,16 @@ func (r *ChatRuntime) addPermission(c *runtimeSession, ev engine.Event) {
 			return
 		}
 	}
+	var questions []core.ChatQuestion
+	if strings.EqualFold(tool, "AskUserQuestion") {
+		questions = core.ParseChatQuestions(ev.Data)
+	}
 	row := core.ChatItem{
 		ID: id, Kind: core.ChatPermission, ToolName: tool,
 		ToolDetail:   runtimeToolCommand(tool, ev.Data),
 		PermissionID: ev.RequestID, PermissionState: core.PermissionPending,
 		PermissionNote: note, ReplyTo: c.activeReplyTo(), Time: time.Now(),
+		Questions: questions,
 	}
 	docID, err := r.cfg.Docs.AppendChatItem(c.meta.ID, row)
 	if err != nil {
