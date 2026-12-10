@@ -88,7 +88,7 @@ const (
 	SidebarPaper    = "#FAFAF8"
 	SandSubtle      = "#F4F4F1"
 	SandSelected    = "#ECECE7"
-	SandRowSelected = "#ECECE7"
+	SandRowSelected = "#E2DFD7"
 	InkPrimary      = "#1B1B18"
 	InkSecondary    = "#67665F"
 	InkTertiary     = "#95948C"
