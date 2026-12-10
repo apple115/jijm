@@ -34,8 +34,6 @@ const (
 
 var textSizePresets = [...]textSizePreset{textSizeSmall, textSizeStandard, textSizeLarge, textSizeExtraLarge}
 
-// The steps are whole pixels so the settings control can name every choice
-// by its exact px size.
 func textSizePresetOffset(preset textSizePreset) float32 {
 	switch preset {
 	case textSizeSmall:
@@ -58,8 +56,6 @@ func textSizePresetForOffset(offset float32) textSizePreset {
 	return textSizeStandard
 }
 
-// onPresets snaps a stored offset to the nearest whole-pixel preset. Files
-// written before the preset steps changed keep a size the control names.
 func (s textSizePreferences) onPresets() textSizePreferences {
 	for _, category := range []textCategory{textInterface, textBody, textCode, textTerminal} {
 		offset := s.offset(category)

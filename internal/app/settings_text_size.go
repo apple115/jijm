@@ -9,8 +9,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// settingsTextSizeDisplay names a preset by the px size it applies, so the
-// control states the exact value instead of a relative word.
 func settingsTextSizeDisplay(category textCategory, preset textSizePreset) string {
 	return fmt.Sprintf("%gpx", textSizeWith(textSizePreferences{}, category, textSizePresetOffset(preset)))
 }
