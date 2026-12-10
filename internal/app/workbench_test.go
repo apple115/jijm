@@ -848,14 +848,16 @@ func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
 	if !ok {
 		t.Fatalf("surface missing: %q", tt.Texts())
 	}
-	if surface.X != rail.X+rail.W+workbenchPageInset {
-		t.Fatalf("surface X = %v, want the rail edge plus %v", surface.X, workbenchPageInset)
+	if surface.X != rail.X+rail.W {
+		t.Fatalf("surface X = %v, want the rail's right edge %v with no left inset", surface.X, rail.X+rail.W)
 	}
-	if surface.Y != workbenchBandHeight || surface.Y+surface.H != 956 || surface.X+surface.W != 1508 {
-		t.Fatalf("surface = %+v, want a 38px band and 4px right/bottom insets", surface)
+	if surface.Y != workbenchBandHeight || surface.Y+surface.H != 960-workbenchPageInset || surface.X+surface.W != 1512-workbenchPageInset {
+		t.Fatalf("surface = %+v, want a %vpx band and %vpx right/bottom insets", surface, workbenchBandHeight, workbenchPageInset)
 	}
-	if px := tt.Image().RGBAAt(500, 958); !sidebarSameColor(px, s.Hex(workbenchCanvas)) {
-		t.Fatalf("the base under the surface = %v, want the rail color %s", px, workbenchCanvas)
+	for y := int(960 - workbenchPageInset + 1); y < 960; y++ {
+		if px := tt.Image().RGBAAt(500, y); !sidebarSameColor(px, s.Hex(workbenchCanvas)) {
+			t.Fatalf("the base at y=%d = %v, want the canvas color %s", y, px, workbenchCanvas)
+		}
 	}
 }
 

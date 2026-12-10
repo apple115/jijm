@@ -153,7 +153,8 @@ const (
 )
 
 // workbenchPageSurface is the one paper page below the band: a rounded card
-// with 4 DIP of canvas around its left, right and bottom edges.
+// with canvas only on its right and bottom edges: 8 DIP, and flush with the
+// rail on the left.
 func (a *App) workbenchPageSurface(base *ui.Theme) {
 	c := ui.Current()
 	size := c.Size()
@@ -169,7 +170,7 @@ func (a *App) workbenchPageSurface(base *ui.Theme) {
 		}
 		return workbenchSurfacePage
 	})
-	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(func() float32 { return size.Get().Height - workbenchBandHeight }), s.Padding(0, workbenchPageInset, workbenchPageInset, workbenchPageInset)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(func() float32 { return size.Get().Height - workbenchBandHeight }), s.Padding(0, workbenchPageInset, workbenchPageInset, 0)).Children(func() {
 		ui.Themed(workbenchPageAppearance(base)).Label("workbench surface").Style(s.Grow(1), s.Height(s.Fill), s.Background(base.Background), s.Radius(12), s.BorderWidth(0.5), s.BorderColor(base.Border), s.Overflow(s.Clip)).
 			Children(func() {
 				ui.DynamicOn(mode.Get, func(mode workbenchSurfaceMode) {
@@ -1745,7 +1746,7 @@ func (a *App) workbenchGitHistory() {
 				if a.git.logErr != "" {
 					ui.Text(a.git.logErr).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
 				}
-				if a.git.data.Log.Truncated {
+				if a.git.data.Log.Truncated && a.currentLogLimit() < gitLogMax {
 					more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
 						s.When(!a.git.logLoading, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 						Disabled(a.git.logLoading)

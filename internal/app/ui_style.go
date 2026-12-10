@@ -23,8 +23,9 @@ const (
 	workbenchTabGap     float32 = 2
 	workbenchTabStart   float32 = 228
 	// workbenchPageInset is the air between the page surface and the
-	// window's right, bottom and left edges. The top edge is the band.
-	workbenchPageInset float32 = 4
+	// window's right and bottom edges; the left edge is flush with the rail
+	// and the top edge is the band.
+	workbenchPageInset float32 = 8
 	// The calm reading rhythm: a little more air than the dense variant,
 	// enough that a long conversation keeps its structure at a glance.
 	chatHeaderHeight           = bandHeight
