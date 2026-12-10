@@ -1868,13 +1868,14 @@ func (a *App) remoteChatHealth() remoteChatHealth {
 // remoteChatWorking reports whether the chat is executing a turn on its host.
 // Two sources feed it:
 //
-//   - the chat the link watches has a live projection, and one of the
-//     person's rows running there is the signal. A queued or blob-bound row
-//     is waiting, not running, so it is not busy yet.
-//   - a chat the link does not watch has no projection, because the host
-//     only projects the watched chat. The host broadcasts its chat list on
-//     every ready connection, watched or not, so a running summary for that
-//     chat is the evidence.
+//   - the chat the link watches and has projected: one of the person's rows
+//     running there is the signal. A queued or blob-bound row is waiting, not
+//     running, so it is not busy yet.
+//   - the host chat list: the host projects only the watched chat, so a
+//     background chat has no snapshot. The list is also the only evidence for
+//     a turn the host started from this client's own chat.send: the host
+//     appended that row itself and only document-queued items carry a row
+//     exec state.
 //
 // An offline or connecting link makes no claim about the host at all — its
 // projection and its summaries are history, and the status surfaces say
@@ -1889,19 +1890,15 @@ func (a *App) remoteChatWorking(c *chatState) bool {
 	if l == nil || l.state != remoteChatOnline {
 		return false
 	}
-	if l.chatID != c.meta.ID {
-		summary, ok := l.hostChats[c.meta.ID]
-		return ok && summary.Status == "running"
-	}
-	if !l.projected() {
-		return false
-	}
-	for _, item := range l.snapshot.Items {
-		if item.ExecState == "running" {
-			return true
+	if l.chatID == c.meta.ID && l.projected() {
+		for _, item := range l.snapshot.Items {
+			if item.ExecState == "running" {
+				return true
+			}
 		}
 	}
-	return false
+	summary, ok := l.hostChats[c.meta.ID]
+	return ok && summary.Status == "running"
 }
 
 // trimHostError shortens a sync worker's last error for a tooltip.
