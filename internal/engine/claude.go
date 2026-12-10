@@ -304,6 +304,19 @@ func (t *claudeTranslator) event(raw json.RawMessage) []Event {
 						Text:     block.Text,
 						Subagent: subagent,
 					})
+					continue
+				}
+				// A user frame is never transcript text. The engine puts its
+				// own notices there; a task notification becomes a lifecycle
+				// event, and anything else is dropped where it always was.
+				if note, ok := ParseTaskNotification(block.Text); ok {
+					events = append(events, Event{
+						Kind:   TaskUpdate,
+						ToolID: note.ToolID,
+						TaskID: note.TaskID,
+						Status: note.Status(),
+						Text:   note.Summary,
+					})
 				}
 			case "tool_use":
 				events = append(events, Event{

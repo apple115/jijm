@@ -2885,8 +2885,8 @@ func (c *conn) pushChatBtw(chatID string, btw ChatBtwState, force bool) {
 	}
 }
 
-// pushChatAgentStatus sends chat.agent_status when the native engine status
-// projection (loops, todos, subagents) differs from what this connection last received.
+// pushChatAgentStatus sends chat.agent_status when the chat's activities
+// differ from what this connection last received.
 func (c *conn) pushChatAgentStatus(chatID string, status ChatAgentStatus, force bool) {
 	state := nonNilChatAgentStatus(status)
 	state.ChatID = chatID
@@ -2895,7 +2895,7 @@ func (c *conn) pushChatAgentStatus(chatID string, status ChatAgentStatus, force 
 		return
 	}
 	sig := string(raw)
-	empty := len(state.Loops) == 0 && len(state.Todos) == 0 && len(state.Subagents) == 0
+	empty := ChatActivityEmpty(state)
 	c.mu.Lock()
 	if empty && c.agentStatusSig == "" && !force {
 		c.mu.Unlock()

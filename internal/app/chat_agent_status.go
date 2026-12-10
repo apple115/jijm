@@ -8,54 +8,22 @@ import (
 	"jijm/internal/remote"
 )
 
+// The chip's state: the engine's own projection (fed by this chat's stream and
+// owned by the tracker) plus, for a chat another host runs, the snapshot that
+// host pushes. Host workers show up in both cases; a local chat derives them
+// from its own terminal snapshot, a remote chat receives them already merged.
 type chatAgentStatusState struct {
 	tracker  mobilehost.AgentStatusTracker
 	remote   *remote.ChatAgentStatus
 	expanded bool
-	tab      string // "loops" | "todos" | "subagents"
-}
-
-type chatAgentLoopView struct {
-	ID          string
-	Tool        string
-	Expression  string
-	Schedule    string
-	Prompt      string
-	Recurring   bool
-	CreatedAtMs int64
-}
-
-type chatAgentTodoView struct {
-	ID         string
-	Content    string
-	ActiveForm string
-	Status     string
-}
-
-type chatAgentSubagentView struct {
-	ID          string
-	Role        string
-	Prompt      string
-	Tool        string
-	Status      string
-	Background  bool
-	StartedAtMs int64
-}
-
-type chatAgentStatusView struct {
-	ChatID    string
-	Loops     []chatAgentLoopView
-	Todos     []chatAgentTodoView
-	Subagents []chatAgentSubagentView
 }
 
 type chatAgentStatusSnapshot struct {
 	chatID   string
 	engine   string
 	expanded bool
-	tab      string
 	busy     bool
-	status   chatAgentStatusView
+	status   remote.ChatAgentStatus
 }
 
 func applyRemoteChatAgentStatus(l *remoteChatLink, st remote.ChatAgentStatus) {
@@ -70,7 +38,7 @@ func applyRemoteChatAgentStatus(l *remoteChatLink, st remote.ChatAgentStatus) {
 	if prev := c.agentStatus.remote; prev != nil && st.Version > 0 && prev.Version > 0 && st.Version < prev.Version {
 		return
 	}
-	if len(st.Loops) == 0 && len(st.Todos) == 0 && len(st.Subagents) == 0 {
+	if remote.ChatActivityEmpty(st) {
 		c.agentStatus.remote = nil
 		c.agentStatus.expanded = false
 	} else {
@@ -80,6 +48,9 @@ func applyRemoteChatAgentStatus(l *remoteChatLink, st remote.ChatAgentStatus) {
 	l.app.publishUI()
 }
 
+// activeChatAgentStatus is the one place a chat's activities are assembled:
+// the engine's projection with the host's workers folded in. A remote chat's
+// host already did that merge, so nothing is added twice.
 func (a *App) activeChatAgentStatus(c *chatState, now time.Time) remote.ChatAgentStatus {
 	if c == nil {
 		return remote.ChatAgentStatus{}
@@ -88,116 +59,68 @@ func (a *App) activeChatAgentStatus(c *chatState, now time.Time) remote.ChatAgen
 		if c.agentStatus.remote == nil {
 			return remote.ChatAgentStatus{ChatID: c.meta.ID}
 		}
-		raw := *c.agentStatus.remote
-		nowMs := now.UnixMilli()
-		loops := make([]remote.ChatLoop, 0, len(raw.Loops))
-		for _, loop := range raw.Loops {
-			if loop.ExpiresAtMs > 0 && nowMs > loop.ExpiresAtMs+30_000 {
-				continue
-			}
-			loops = append(loops, loop)
-		}
-		raw.Loops = loops
-		return raw
+		return pruneExpiredActivities(*c.agentStatus.remote, now)
 	}
-	return c.agentStatus.tracker.Snapshot(c.meta.ID, now)
+	engineSide := c.agentStatus.tracker.Snapshot(c.meta.ID, now)
+	return remote.ChatAgentStatus{
+		ChatID:     c.meta.ID,
+		Version:    engineSide.Version,
+		Activities: mobilehost.MergeActivities(engineSide.Activities, mobilehost.HostActivities(a.chatRunsFor(c.meta.ID), c.meta.ID, now)),
+	}
 }
 
-func (a *App) activeChatAgentStatusView(c *chatState, now time.Time) chatAgentStatusView {
-	st := a.activeChatAgentStatus(c, now)
-	view := chatAgentStatusView{
-		ChatID: st.ChatID,
-	}
-	if len(st.Loops) > 0 {
-		view.Loops = make([]chatAgentLoopView, len(st.Loops))
-		for i, loop := range st.Loops {
-			view.Loops[i] = chatAgentLoopView{
-				ID:          loop.ID,
-				Tool:        loop.Tool,
-				Expression:  loop.Expression,
-				Schedule:    loop.Schedule,
-				Prompt:      loop.Prompt,
-				Recurring:   loop.Recurring,
-				CreatedAtMs: loop.CreatedAtMs,
-			}
+// pruneExpiredActivities keeps a remote snapshot honest between pushes: a
+// one-shot wake that has already fired is over, whatever the last push said.
+func pruneExpiredActivities(st remote.ChatAgentStatus, now time.Time) remote.ChatAgentStatus {
+	nowMs := now.UnixMilli()
+	kept := make([]remote.ChatActivity, 0, len(st.Activities))
+	for _, a := range st.Activities {
+		if a.ExpiresAtMs > 0 && nowMs > a.ExpiresAtMs+30_000 {
+			continue
 		}
+		kept = append(kept, a)
 	}
-	if len(st.Todos) > 0 {
-		view.Todos = make([]chatAgentTodoView, len(st.Todos))
-		for i, todo := range st.Todos {
-			view.Todos[i] = chatAgentTodoView{
-				ID:         todo.ID,
-				Content:    todo.Content,
-				ActiveForm: todo.ActiveForm,
-				Status:     todo.Status,
+	st.Activities = kept
+	if len(st.Activities) == 0 {
+		st.Activities = nil
+	}
+	return st
+}
+
+// activityCounts summarizes a snapshot for the collapsed chip: how many loops,
+// how much of the plan is done, and how much work is running.
+type activityCounts struct {
+	loops     int
+	todos     int
+	todosDone int
+	tasks     int
+	running   int
+}
+
+func countActivities(st remote.ChatAgentStatus) activityCounts {
+	var counts activityCounts
+	for _, a := range st.Activities {
+		switch a.Kind {
+		case remote.ChatActivityLoop:
+			counts.loops++
+		case remote.ChatActivityTodo:
+			counts.todos++
+			if a.Status == remote.ChatActivityDone {
+				counts.todosDone++
 			}
-		}
-	}
-	if len(st.Subagents) > 0 {
-		view.Subagents = make([]chatAgentSubagentView, len(st.Subagents))
-		for i, ag := range st.Subagents {
-			view.Subagents[i] = chatAgentSubagentView{
-				ID:          ag.ID,
-				Role:        ag.Role,
-				Prompt:      ag.Prompt,
-				Tool:        ag.Tool,
-				Status:      ag.Status,
-				Background:  ag.Background,
-				StartedAtMs: ag.StartedAtMs,
+		case remote.ChatActivityTask:
+			counts.tasks++
+			if a.Status == remote.ChatActivityRunning {
+				counts.running++
 			}
 		}
 	}
-	return view
+	return counts
 }
 
-func agentStatusIsEmpty(st remote.ChatAgentStatus) bool {
-	return len(st.Loops) == 0 && len(st.Todos) == 0 && len(st.Subagents) == 0
-}
-
-func agentStatusViewIsEmpty(st chatAgentStatusView) bool {
-	return len(st.Loops) == 0 && len(st.Todos) == 0 && len(st.Subagents) == 0
-}
-
-func agentCompletedTodos(todos []remote.ChatTodo) int {
-	n := 0
-	for _, t := range todos {
-		if t.Status == "completed" {
-			n++
-		}
-	}
-	return n
-}
-
-func agentCompletedTodoViews(todos []chatAgentTodoView) int {
-	n := 0
-	for _, t := range todos {
-		if t.Status == "completed" {
-			n++
-		}
-	}
-	return n
-}
-
-func agentRunningSubagents(subagents []remote.ChatSubagent) int {
-	n := 0
-	for _, ag := range subagents {
-		if ag.Status == "running" {
-			n++
-		}
-	}
-	return n
-}
-
-func agentRunningSubagentViews(subagents []chatAgentSubagentView) int {
-	n := 0
-	for _, ag := range subagents {
-		if ag.Status == "running" {
-			n++
-		}
-	}
-	return n
-}
-
+// sendAgentStatusInstruction tells the engine to end something with its own
+// tool: jijm never fakes a cancelled state, it asks and waits for the engine's
+// answer to move the activity.
 func (a *App) sendAgentStatusInstruction(chat *chatState, instruction string) {
 	if chat == nil || strings.TrimSpace(instruction) == "" {
 		return

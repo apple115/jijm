@@ -119,6 +119,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
 		ClaudePath: r.settings.ClaudePath, Model: r.settings.Model, Cwd: r.cwd,
 		Changed:   r.mobileChanged,
+		Runs:      r.runsSnapshot,
 		BotPrompt: func(meta core.Chat) (string, string) { return r.bot.Prompt(meta) },
 		BotTool: func(ctx context.Context, botChatID, op string, args json.RawMessage) (any, error) {
 			return r.botTools.Handle(ctx, botChatID, op, args)

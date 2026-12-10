@@ -5,19 +5,42 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/engine"
+	"jijm/internal/remote"
 )
+
+func activityByID(activities []remote.ChatActivity, id string) (remote.ChatActivity, bool) {
+	for _, a := range activities {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return remote.ChatActivity{}, false
+}
+
+func onlyKind(activities []remote.ChatActivity, kind string) []remote.ChatActivity {
+	out := make([]remote.ChatActivity, 0, len(activities))
+	for _, a := range activities {
+		if a.Kind == kind {
+			out = append(out, a)
+		}
+	}
+	return out
+}
 
 func TestRuntimeAgentStatusClaudeLoopsAndExpiry(t *testing.T) {
 	var st runtimeAgentStatus
 	base := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 
-	st.onToolStart("claude", engine.Event{
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
 		ToolID:   "call-1",
 		ToolName: "CronCreate",
 		Data:     json.RawMessage(`{"cron":"*/5 * * * *","prompt":"检查 CI 构建"}`),
 	}, base)
-	if !st.onToolEnd("claude", engine.Event{
+	if !st.onEvent("claude", engine.Event{
+		Kind:       engine.ToolEnd,
 		ToolID:     "call-1",
 		Status:     engine.Completed,
 		Structured: json.RawMessage(`{"id":"cron_7f3a","humanSchedule":"每 5 分钟"}`),
@@ -26,44 +49,54 @@ func TestRuntimeAgentStatusClaudeLoopsAndExpiry(t *testing.T) {
 	}
 
 	snap := st.snapshot("chat-1", base)
-	if len(snap.Loops) != 1 || snap.Loops[0].ID != "cron_7f3a" || snap.Loops[0].Schedule != "每 5 分钟" || !snap.Loops[0].Recurring {
-		t.Fatalf("unexpected loops after CronCreate: %+v", snap.Loops)
+	loop, ok := activityByID(snap.Activities, "cron_7f3a")
+	if !ok {
+		t.Fatalf("unexpected loops after CronCreate: %+v", snap.Activities)
+	}
+	if loop.Kind != remote.ChatActivityLoop || loop.Schedule != "每 5 分钟" || !loop.Recurring {
+		t.Fatalf("unexpected loop: %+v", loop)
+	}
+	if loop.Status != remote.ChatActivityPending || loop.Stop == nil || loop.Stop.Tool != "CronDelete" {
+		t.Fatalf("a scheduled loop waits and knows how to be cancelled: %+v", loop)
 	}
 	if !st.hasActiveKeepAlive(base) {
 		t.Fatal("expected active keep-alive while CronCreate loop is active")
 	}
 
 	// ScheduleWakeup adds a one-shot entry that expires after delay + 30s grace.
-	st.onToolStart("claude", engine.Event{
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
 		ToolID:   "call-2",
 		ToolName: "ScheduleWakeup",
 		Data:     json.RawMessage(`{"delaySeconds":120,"reason":"观察发布"}`),
 	}, base)
-	st.onToolEnd("claude", engine.Event{ToolID: "call-2", Status: engine.Completed}, base)
+	st.onEvent("claude", engine.Event{Kind: engine.ToolEnd, ToolID: "call-2", Status: engine.Completed}, base)
 
 	snap = st.snapshot("chat-1", base.Add(60*time.Second))
-	if len(snap.Loops) != 2 {
-		t.Fatalf("expected 2 loops while wakeup is active, got %d", len(snap.Loops))
+	if loops := onlyKind(snap.Activities, remote.ChatActivityLoop); len(loops) != 2 {
+		t.Fatalf("expected 2 loops while wakeup is active, got %+v", loops)
 	}
 	snap = st.snapshot("chat-1", base.Add(160*time.Second))
-	if len(snap.Loops) != 1 || snap.Loops[0].ID != "cron_7f3a" {
-		t.Fatalf("expected expired wakeup to be pruned, got %+v", snap.Loops)
+	loops := onlyKind(snap.Activities, remote.ChatActivityLoop)
+	if len(loops) != 1 || loops[0].ID != "cron_7f3a" {
+		t.Fatalf("expected expired wakeup to be pruned, got %+v", loops)
 	}
 
 	// CronDelete removes the cron loop.
-	st.onToolStart("claude", engine.Event{
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
 		ToolID:   "call-3",
 		ToolName: "CronDelete",
 		Data:     json.RawMessage(`{"id":"cron_7f3a"}`),
 	}, base)
-	if !st.onToolEnd("claude", engine.Event{ToolID: "call-3", Status: engine.Completed}, base) {
+	if !st.onEvent("claude", engine.Event{Kind: engine.ToolEnd, ToolID: "call-3", Status: engine.Completed}, base) {
 		t.Fatal("expected CronDelete ToolEnd to remove loop")
 	}
-	if len(st.snapshot("chat-1", base).Loops) != 0 {
+	if len(onlyKind(st.snapshot("chat-1", base).Activities, remote.ChatActivityLoop)) != 0 {
 		t.Fatal("expected loops to be empty after CronDelete")
 	}
 	if st.hasActiveKeepAlive(base) {
-		t.Fatal("expected keep-alive false when no loops or background agents remain")
+		t.Fatal("expected keep-alive false when no loops or background tasks remain")
 	}
 }
 
@@ -71,60 +104,71 @@ func TestRuntimeAgentStatusAgyScheduleAndSubagents(t *testing.T) {
 	var st runtimeAgentStatus
 	base := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 
-	st.onToolStart("agy", engine.Event{
+	st.onEvent("agy", engine.Event{
+		Kind:     engine.ToolStart,
 		ToolID:   "sched-1",
 		ToolName: "schedule",
 		Data:     json.RawMessage(`{"CronExpression":"0 */2 * * *","Prompt":"同步文档"}`),
 	}, base)
-	st.onToolEnd("agy", engine.Event{
+	st.onEvent("agy", engine.Event{
+		Kind:   engine.ToolEnd,
 		ToolID: "sched-1",
 		Status: engine.Completed,
 		Data:   json.RawMessage(`"Scheduled task id=task_99"`),
 	}, base)
 
-	snap := st.snapshot("chat-1", base)
-	if len(snap.Loops) != 1 || snap.Loops[0].ID != "task_99" || snap.Loops[0].Schedule != "每 2 小时" {
-		t.Fatalf("unexpected AGY schedule loop: %+v", snap.Loops)
+	loop, ok := activityByID(st.snapshot("chat-1", base).Activities, "task_99")
+	if !ok || loop.Schedule != "每 2 小时" {
+		t.Fatalf("unexpected AGY schedule loop: %+v", loop)
 	}
 
-	st.onToolStart("agy", engine.Event{
+	st.onEvent("agy", engine.Event{
+		Kind:     engine.ToolStart,
 		ToolID:   "kill-1",
 		ToolName: "manage_task",
 		Data:     json.RawMessage(`{"Action":"kill","TaskId":"task_99"}`),
 	}, base)
-	st.onToolEnd("agy", engine.Event{ToolID: "kill-1", Status: engine.Completed}, base)
-	if len(st.snapshot("chat-1", base).Loops) != 0 {
+	st.onEvent("agy", engine.Event{Kind: engine.ToolEnd, ToolID: "kill-1", Status: engine.Completed}, base)
+	if _, ok := activityByID(st.snapshot("chat-1", base).Activities, "task_99"); ok {
 		t.Fatal("expected AGY loop removed after manage_task kill")
 	}
 
-	// Subagent lifecycle
-	st.onToolStart("agy", engine.Event{
+	// A background subagent is a task, not a fourth kind.
+	st.onEvent("agy", engine.Event{
+		Kind:     engine.ToolStart,
 		ToolID:   "sub-1",
 		ToolName: "invoke_subagent",
 		Data:     json.RawMessage(`{"Role":"Codebase Researcher","TypeName":"research","Prompt":"查找协议定义"}`),
 	}, base)
-	st.onToolEnd("agy", engine.Event{
+	st.onEvent("agy", engine.Event{
+		Kind:   engine.ToolEnd,
 		ToolID: "sub-1",
 		Status: engine.Completed,
 		Data:   json.RawMessage(`{"conversationId":"conv_abc"}`),
 	}, base)
 
-	snap = st.snapshot("chat-1", base)
-	if len(snap.Subagents) != 1 || snap.Subagents[0].ID != "conv_abc" || snap.Subagents[0].Status != "running" || !snap.Subagents[0].Background {
-		t.Fatalf("unexpected AGY subagent: %+v", snap.Subagents)
+	snap := st.snapshot("chat-1", base)
+	sub, ok := activityByID(snap.Activities, "conv_abc")
+	if !ok || sub.Status != remote.ChatActivityRunning || sub.Tool != "invoke_subagent" {
+		t.Fatalf("unexpected AGY subagent: %+v", snap.Activities)
+	}
+	if sub.Stop == nil || sub.Stop.Tool != "manage_subagents" {
+		t.Fatalf("a background subagent stops through its own tool: %+v", sub)
 	}
 	if !st.hasActiveKeepAlive(base) {
 		t.Fatal("expected keep-alive true while AGY background subagent is running")
 	}
 
-	st.onToolStart("agy", engine.Event{
+	st.onEvent("agy", engine.Event{
+		Kind:     engine.ToolStart,
 		ToolID:   "kill-sub",
 		ToolName: "manage_subagents",
 		Data:     json.RawMessage(`{"Action":"kill","ConversationIds":["conv_abc"]}`),
 	}, base)
-	st.onToolEnd("agy", engine.Event{ToolID: "kill-sub", Status: engine.Completed}, base)
-	if st.snapshot("chat-1", base).Subagents[0].Status != "completed" {
-		t.Fatal("expected AGY subagent marked completed after kill")
+	st.onEvent("agy", engine.Event{Kind: engine.ToolEnd, ToolID: "kill-sub", Status: engine.Completed}, base)
+	sub, _ = activityByID(st.snapshot("chat-1", base).Activities, "conv_abc")
+	if sub.Status != remote.ChatActivityCancelled {
+		t.Fatalf("expected AGY subagent cancelled after kill, got %+v", sub)
 	}
 }
 
@@ -133,7 +177,8 @@ func TestRuntimeAgentStatusTodosAndNewTurnPrune(t *testing.T) {
 	base := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 
 	// Codex update_plan
-	if !st.onToolStart("codex", engine.Event{
+	if !st.onEvent("codex", engine.Event{
+		Kind:     engine.ToolStart,
 		ToolID:   "codex-plan:1",
 		ToolName: "update_plan",
 		Data:     json.RawMessage(`{"plan":[{"step":"设计协议","status":"completed"},{"step":"写实现","status":"inProgress"}]}`),
@@ -141,12 +186,14 @@ func TestRuntimeAgentStatusTodosAndNewTurnPrune(t *testing.T) {
 		t.Fatal("expected update_plan to update todos")
 	}
 	snap := st.snapshot("chat-1", base)
-	if len(snap.Todos) != 2 || snap.Todos[0].Status != "completed" || snap.Todos[1].Status != "in_progress" {
-		t.Fatalf("unexpected codex todos: %+v", snap.Todos)
+	todos := onlyKind(snap.Activities, remote.ChatActivityTodo)
+	if len(todos) != 2 || todos[0].Status != remote.ChatActivityDone || todos[1].Status != remote.ChatActivityRunning {
+		t.Fatalf("unexpected codex todos: %+v", todos)
 	}
 
-	// Complete all todos via TodoWrite, then verify onNewUserTurn clears completed todos.
-	st.onToolStart("claude", engine.Event{
+	// Complete all todos via TodoWrite, then verify onNewUserTurn clears them.
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
 		ToolID:   "todo-2",
 		ToolName: "TodoWrite",
 		Data:     json.RawMessage(`{"todos":[{"content":"设计协议","status":"completed"},{"content":"写实现","status":"completed"}]}`),
@@ -154,7 +201,200 @@ func TestRuntimeAgentStatusTodosAndNewTurnPrune(t *testing.T) {
 	if !st.onNewUserTurn() {
 		t.Fatal("expected onNewUserTurn to clear all-completed todos")
 	}
-	if len(st.snapshot("chat-1", base).Todos) != 0 {
+	if len(onlyKind(st.snapshot("chat-1", base).Activities, remote.ChatActivityTodo)) != 0 {
 		t.Fatal("expected todos cleared on new user turn")
+	}
+}
+
+// A background command: the tool call returns immediately with the engine's
+// task id, and the engine reports the ending much later in a task update.
+func TestRuntimeAgentStatusBackgroundCommandLifecycle(t *testing.T) {
+	var st runtimeAgentStatus
+	base := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
+		ToolID:   "call_00_tmx3kea3op5gdo9hs8qg4894",
+		ToolName: "Bash",
+		Data:     json.RawMessage(`{"command":"gh run watch 48529409400 --exit-status","run_in_background":true}`),
+	}, base)
+	if !st.onEvent("claude", engine.Event{
+		Kind:   engine.ToolEnd,
+		ToolID: "call_00_tmx3kea3op5gdo9hs8qg4894",
+		Status: engine.Completed,
+		Data:   json.RawMessage(`"Command running in background with ID: b81x3gxp3. Output is being written to: /tmp/tasks/b81x3gxp3.output"`),
+	}, base) {
+		t.Fatal("a background command did not start an activity")
+	}
+
+	snap := st.snapshot("chat-1", base)
+	task, ok := activityByID(snap.Activities, "b81x3gxp3")
+	if !ok {
+		t.Fatalf("background task missing: %+v", snap.Activities)
+	}
+	if task.Status != remote.ChatActivityRunning || task.Tool != "Bash" || task.Source != remote.ChatActivitySourceEngine {
+		t.Fatalf("unexpected background task: %+v", task)
+	}
+	if task.Stop == nil || task.Stop.Tool != "TaskStop" || task.Stop.ID != "b81x3gxp3" {
+		t.Fatalf("a background task stops through TaskStop with its task id: %+v", task)
+	}
+	if !st.hasActiveKeepAlive(base) {
+		t.Fatal("a running background task must keep the session alive")
+	}
+	// The chip reads running work first.
+	if snap.Activities[0].ID != "b81x3gxp3" {
+		t.Fatalf("running work must lead the list: %+v", snap.Activities)
+	}
+
+	if !st.onEvent("claude", engine.Event{
+		Kind:   engine.TaskUpdate,
+		ToolID: "call_00_tmx3kea3op5gdo9hs8qg4894",
+		TaskID: "b81x3gxp3",
+		Status: engine.Completed,
+		Text:   `Background command "gh run watch" completed (exit code 0)`,
+	}, base.Add(4*time.Minute)) {
+		t.Fatal("the completion notice did not reach the activity")
+	}
+
+	snap = st.snapshot("chat-1", base.Add(4*time.Minute))
+	if snap.Version < 2 {
+		t.Fatalf("a task update must bump the version remote clients compare: %d", snap.Version)
+	}
+	task, ok = activityByID(snap.Activities, "b81x3gxp3")
+	if !ok || task.Status != remote.ChatActivityDone {
+		t.Fatalf("task did not finish: %+v", task)
+	}
+	if st.hasActiveKeepAlive(base.Add(4 * time.Minute)) {
+		t.Fatal("a finished task no longer keeps the session alive")
+	}
+
+	// A finished task belongs to the turn that started it: the next user
+	// question clears it, a running one survives.
+	if !st.onNewUserTurn() {
+		t.Fatal("the finished task was not dropped on the new turn")
+	}
+	if _, ok := activityByID(st.snapshot("chat-1", base).Activities, "b81x3gxp3"); ok {
+		t.Fatal("a finished task stayed in the list")
+	}
+}
+
+func TestRuntimeAgentStatusMonitorAndCancel(t *testing.T) {
+	var st runtimeAgentStatus
+	base := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
+		ToolID:   "call-mon",
+		ToolName: "Monitor",
+		Data:     json.RawMessage(`{"description":"CI 步骤","command":"tail -f ci.log"}`),
+	}, base)
+	st.onEvent("claude", engine.Event{
+		Kind:   engine.ToolEnd,
+		ToolID: "call-mon",
+		Status: engine.Completed,
+		Data:   json.RawMessage(`"Monitor started (task b196xjlr1, expires in 30m unless the source ends first; you get one notice at expiry — re-arm if you still need the watch)."`),
+	}, base)
+
+	task, ok := activityByID(st.snapshot("chat-1", base).Activities, "b196xjlr1")
+	if !ok || task.Tool != "Monitor" || task.Status != remote.ChatActivityRunning {
+		t.Fatalf("monitor not projected: %+v", task)
+	}
+
+	// TaskStop: the engine's own confirmation ends it.
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
+		ToolID:   "call-stop",
+		ToolName: "TaskStop",
+		Data:     json.RawMessage(`{"task_id":"b196xjlr1"}`),
+	}, base)
+	st.onEvent("claude", engine.Event{Kind: engine.ToolEnd, ToolID: "call-stop", Status: engine.Completed}, base)
+
+	task, _ = activityByID(st.snapshot("chat-1", base).Activities, "b196xjlr1")
+	if task.Status != remote.ChatActivityCancelled {
+		t.Fatalf("TaskStop did not cancel the monitor: %+v", task)
+	}
+}
+
+// A foreground command that finishes inside its own turn starts no activity,
+// and one that failed starts none either.
+func TestRuntimeAgentStatusForegroundBashStaysOut(t *testing.T) {
+	var st runtimeAgentStatus
+	base := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
+		ToolID:   "bash-1",
+		ToolName: "Bash",
+		Data:     json.RawMessage(`{"command":"git status"}`),
+	}, base)
+	st.onEvent("claude", engine.Event{
+		Kind:   engine.ToolEnd,
+		ToolID: "bash-1",
+		Status: engine.Completed,
+		Data:   json.RawMessage(`"clean"`),
+	}, base)
+
+	if len(st.snapshot("chat-1", base).Activities) != 0 {
+		t.Fatalf("a foreground command produced an activity: %+v", st.snapshot("chat-1", base).Activities)
+	}
+}
+
+// A task notification for a task this chat never started is not rendered.
+func TestRuntimeAgentStatusUnknownTaskUpdateIsIgnored(t *testing.T) {
+	var st runtimeAgentStatus
+	if st.onEvent("claude", engine.Event{Kind: engine.TaskUpdate, TaskID: "nope", Status: engine.Completed}, time.Now()) {
+		t.Fatal("an unknown task update changed the projection")
+	}
+}
+
+func TestHostActivitiesProjectRuns(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	runs := []core.Run{
+		{ID: "run-done", Terminal: "t8", Kind: "codex", ChatID: "chat-1", Name: "done-worker", State: "finished", Status: "idle", CreatedMS: 20},
+		{ID: "run-live", Terminal: "t7", Kind: "claude", ChatID: "chat-1", Name: "ci-watch", State: "live", Status: "working", StatusMsg: "watching run", CreatedMS: 10},
+		{ID: "run-lost", Terminal: "t9", Kind: "pi", ChatID: "chat-1", Name: "gone", State: "lost", CreatedMS: 30},
+		{ID: "run-other", Terminal: "t10", Kind: "claude", ChatID: "chat-2", Name: "other", State: "live"},
+	}
+
+	host := HostActivities(runs, "chat-1", now)
+	if len(host) != 3 {
+		t.Fatalf("host activities = %+v", host)
+	}
+	live, ok := activityByID(host, "run-live")
+	if !ok || live.Status != remote.ChatActivityRunning || live.Source != remote.ChatActivitySourceHost || live.Stop == nil || live.Stop.ID != "t7" {
+		t.Fatalf("live worker = %+v", live)
+	}
+	if host[0].ID != "run-live" {
+		t.Fatalf("a running worker reads first: %+v", host)
+	}
+	done, _ := activityByID(host, "run-done")
+	if done.Status != remote.ChatActivityDone || done.Stop != nil {
+		t.Fatalf("finished worker = %+v", done)
+	}
+	lost, _ := activityByID(host, "run-lost")
+	if lost.Status != remote.ChatActivityCancelled {
+		t.Fatalf("lost worker = %+v", lost)
+	}
+}
+
+func TestMergeActivitiesPutsRunningTogether(t *testing.T) {
+	engineSide := []remote.ChatActivity{
+		{ID: "bash", Kind: remote.ChatActivityTask, Status: remote.ChatActivityRunning},
+		{ID: "loop", Kind: remote.ChatActivityLoop, Status: remote.ChatActivityPending},
+		{ID: "todo", Kind: remote.ChatActivityTodo, Status: remote.ChatActivityPending},
+		{ID: "bash-done", Kind: remote.ChatActivityTask, Status: remote.ChatActivityDone},
+	}
+	hostSide := []remote.ChatActivity{
+		{ID: "worker", Kind: remote.ChatActivityTask, Status: remote.ChatActivityRunning, Source: remote.ChatActivitySourceHost},
+	}
+	merged := MergeActivities(engineSide, hostSide)
+	want := []string{"bash", "worker", "loop", "todo", "bash-done"}
+	if len(merged) != len(want) {
+		t.Fatalf("merged = %+v", merged)
+	}
+	for i, id := range want {
+		if merged[i].ID != id {
+			t.Fatalf("merged[%d] = %s, want %s (%+v)", i, merged[i].ID, id, merged)
+		}
 	}
 }

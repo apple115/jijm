@@ -36,6 +36,12 @@ const (
 	TextFinal
 	ToolStart
 	ToolEnd
+	// TaskUpdate is one lifecycle change of a background task the engine
+	// reports on its own: a background command, a monitor stream or a
+	// background subagent (Claude Code's task-notification). ToolID carries
+	// the tool call that started it, TaskID the engine's task id, Status the
+	// new state, Text the engine's one-line summary.
+	TaskUpdate
 	PermissionRequest
 	PermissionExpired
 	Notice
@@ -79,6 +85,7 @@ type Event struct {
 	Text          string
 	Subagent      bool
 	ToolID        string
+	TaskID        string
 	ToolName      string
 	Data          json.RawMessage
 	Structured    json.RawMessage

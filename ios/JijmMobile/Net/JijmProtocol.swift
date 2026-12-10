@@ -1992,46 +1992,96 @@ struct ChatBtwStatePayload: Codable, Equatable, Sendable {
     }
 }
 
-/// One native loop/scheduled task reported by the chat's engine (e.g. Claude
-/// Code `CronCreate`/`ScheduleWakeup` or AGY `schedule`).
-struct ChatLoopPayload: Codable, Equatable, Sendable, Identifiable {
-    let id: String
-    let engine: String
+/// How one activity ends: a native engine tool called with an id, or the hc
+/// terminal named by id.
+struct ChatStopPayload: Codable, Equatable, Sendable {
     let tool: String
-    let prompt: String
-    let schedule: String
-    let expression: String?
-    let recurring: Bool
-    let createdAtMs: Int64
+    let id: String
+
+    init(tool: String, id: String) {
+        self.tool = tool
+        self.id = id
+    }
+}
+
+/// One thing a chat has running or planned. `kind` is "loop" (time will bring
+/// it back), "todo" (part of the plan) or "task" (a background command, a
+/// monitor stream, a subagent or an hc worker); `status` is one lifecycle for
+/// all of them, so the chip and its controls never special-case a tool.
+struct ChatActivityPayload: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let kind: String
+    let tool: String
+    let status: String
+    let source: String
+    let engine: String?
+    let title: String
+    let detail: String?
+    let schedule: String?
+    let recurring: Bool?
+    let createdAtMs: Int64?
     let expiresAtMs: Int64?
+    let stop: ChatStopPayload?
 
     init(
         id: String,
-        engine: String = "",
+        kind: String,
         tool: String = "",
-        prompt: String,
-        schedule: String,
-        expression: String? = nil,
-        recurring: Bool = true,
-        createdAtMs: Int64 = 0,
-        expiresAtMs: Int64? = nil
+        status: String,
+        source: String = "engine",
+        engine: String? = nil,
+        title: String,
+        detail: String? = nil,
+        schedule: String? = nil,
+        recurring: Bool? = nil,
+        createdAtMs: Int64? = nil,
+        expiresAtMs: Int64? = nil,
+        stop: ChatStopPayload? = nil
     ) {
         self.id = id
-        self.engine = engine
+        self.kind = kind
         self.tool = tool
-        self.prompt = prompt
+        self.status = status
+        self.source = source
+        self.engine = engine
+        self.title = title
+        self.detail = detail
         self.schedule = schedule
-        self.expression = expression
         self.recurring = recurring
         self.createdAtMs = createdAtMs
         self.expiresAtMs = expiresAtMs
+        self.stop = stop
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, engine, tool, prompt, schedule, expression, recurring
+        case id, kind, tool, status, source, engine, title, detail, schedule, recurring, stop
         case createdAtMs = "created_at_ms"
         case expiresAtMs = "expires_at_ms"
     }
+
+    static let kindLoop = "loop"
+    static let kindTodo = "todo"
+    static let kindTask = "task"
+
+    static let statusPending = "pending"
+    static let statusRunning = "running"
+    static let statusDone = "done"
+    static let statusFailed = "failed"
+    static let statusCancelled = "cancelled"
+
+    var isLoop: Bool { kind == Self.kindLoop }
+    var isTodo: Bool { kind == Self.kindTodo }
+    var isTask: Bool { kind == Self.kindTask }
+    var isRunning: Bool { status == Self.statusRunning }
+    var isPending: Bool { status == Self.statusPending }
+    var isDone: Bool { status == Self.statusDone }
+    var isFailed: Bool { status == Self.statusFailed }
+    var isCancelled: Bool { status == Self.statusCancelled }
+    var isFromHost: Bool { source == "host" }
+
+    /// Whether a stop control belongs on this row: it is still going, and
+    /// something knows how to end it.
+    var isStoppable: Bool { (isRunning || isPending) && stop != nil }
 
     func isExpired(at now: Date = Date()) -> Bool {
         guard let expiresAtMs, expiresAtMs > 0 else { return false }
@@ -2040,111 +2090,42 @@ struct ChatLoopPayload: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// One native todo/plan item reported by the chat's engine (e.g. Claude Code
-/// `TodoWrite`/`TaskCreate` or Codex `update_plan`).
-struct ChatTodoPayload: Codable, Equatable, Sendable, Identifiable {
-    let id: String
-    let content: String
-    let status: String // "pending" | "in_progress" | "completed"
-    let activeForm: String?
-
-    init(id: String, content: String, status: String, activeForm: String? = nil) {
-        self.id = id
-        self.content = content
-        self.status = status
-        self.activeForm = activeForm
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, content, status
-        case activeForm = "active_form"
-    }
-
-    var isCompleted: Bool { status == "completed" }
-    var isInProgress: Bool { status == "in_progress" }
-}
-
-/// One native subagent or background agent launched by the chat's engine.
-struct ChatSubagentPayload: Codable, Equatable, Sendable, Identifiable {
-    let id: String
-    let engine: String
-    let tool: String
-    let role: String
-    let prompt: String?
-    let status: String // "running" | "completed" | "failed"
-    let background: Bool?
-    let startedAtMs: Int64
-
-    init(
-        id: String,
-        engine: String = "",
-        tool: String = "",
-        role: String,
-        prompt: String? = nil,
-        status: String,
-        background: Bool? = nil,
-        startedAtMs: Int64 = 0
-    ) {
-        self.id = id
-        self.engine = engine
-        self.tool = tool
-        self.role = role
-        self.prompt = prompt
-        self.status = status
-        self.background = background
-        self.startedAtMs = startedAtMs
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, engine, tool, role, prompt, status, background
-        case startedAtMs = "started_at_ms"
-    }
-
-    var isRunning: Bool { status == "running" }
-    var isFailed: Bool { status == "failed" }
-}
-
-/// Host projection of one chat's native engine status (loops, todos, subagents).
+/// Host projection of one chat's activities. Activities is never nil on the
+/// wire; empty means the chip hides.
 struct ChatAgentStatusPayload: Codable, Equatable, Sendable {
     let chatID: String
     let version: UInt64?
-    let loops: [ChatLoopPayload]
-    let todos: [ChatTodoPayload]
-    let subagents: [ChatSubagentPayload]
+    let activities: [ChatActivityPayload]
 
-    init(
-        chatID: String,
-        version: UInt64? = nil,
-        loops: [ChatLoopPayload] = [],
-        todos: [ChatTodoPayload] = [],
-        subagents: [ChatSubagentPayload] = []
-    ) {
+    init(chatID: String, version: UInt64? = nil, activities: [ChatActivityPayload] = []) {
         self.chatID = chatID
         self.version = version
-        self.loops = loops
-        self.todos = todos
-        self.subagents = subagents
+        self.activities = activities
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, loops, todos, subagents
+        case version, activities
         case chatID = "chat_id"
     }
 
-    func activeLoops(at now: Date = Date()) -> [ChatLoopPayload] {
-        loops.filter { !$0.isExpired(at: now) }
+    func activeActivities(at now: Date = Date()) -> [ChatActivityPayload] {
+        activities.filter { !$0.isExpired(at: now) }
     }
 
-    var completedTodoCount: Int {
-        todos.filter(\.isCompleted).count
+    func runningTasks(at now: Date = Date()) -> [ChatActivityPayload] {
+        activeActivities(at: now).filter { $0.isTask && $0.isRunning }
     }
 
-    var runningSubagentCount: Int {
-        subagents.filter(\.isRunning).count
+    func loops(at now: Date = Date()) -> [ChatActivityPayload] {
+        activeActivities(at: now).filter(\.isLoop)
+    }
+
+    func todos(at now: Date = Date()) -> [ChatActivityPayload] {
+        activeActivities(at: now).filter(\.isTodo)
     }
 
     func isEmpty(at now: Date = Date()) -> Bool {
-        activeLoops(at: now).isEmpty && todos.isEmpty && subagents.isEmpty
+        activeActivities(at: now).isEmpty
     }
 }
 

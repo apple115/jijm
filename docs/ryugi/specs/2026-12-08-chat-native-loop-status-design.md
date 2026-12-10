@@ -1,5 +1,11 @@
 # Chat 原生 Agent 状态框（Loop / Todo / 子代理）液态玻璃设计
 
+> **已被取代。** 这份设计把状态切成 loop / todo / 子代理三个平行桶，只观察引擎原生工具，
+> 后台命令（`Bash run_in_background` / `Monitor`）和 hc worker 都不在视野里，于是状态框经常整条不显示。
+> 现行设计见 [2026-12-10 chat activity](2026-12-10-chat-activity-design.md)：一个 `ChatActivity` 模型、
+> 一个生命周期、两个投影器（引擎与 host），胶囊与 iOS Sheet 同轮合并为一个列表。
+
+
 让 jijm 在不自造调度器或任务系统的前提下，统一感知各聊天引擎（Claude Code / AGY / Codex / Pi）原生的运行状态——包括 **循环定时（`/loop`）**、**任务清单（Todo / Plan）** 与 **子代理（Subagents）**，并在 iOS 聊天页以单个自适应的液态玻璃胶囊呈现、支持点击查看详情与触发原生取消。
 
 ## 1. 背景与意图

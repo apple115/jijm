@@ -1036,6 +1036,17 @@ func (a *App) runByID(id string) (Run, bool) {
 	return Run{}, false
 }
 
+// runByTerminal finds the run one hc terminal belongs to, so an activity can
+// hand its stop to the run's own kill path.
+func (a *App) runByTerminal(address string) (Run, bool) {
+	for _, r := range a.runs {
+		if r.Terminal == address {
+			return r, true
+		}
+	}
+	return Run{}, false
+}
+
 // refreshMachines merges machine.list with the hosts seen in run
 // addresses, so a remote still shows before machine.list answers.
 func (a *App) refreshMachines() {

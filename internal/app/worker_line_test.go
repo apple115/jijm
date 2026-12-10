@@ -1,16 +1,19 @@
 package app
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/engine"
 )
 
-// workerLineFixture gives the app three workers in different states, all
-// owned by the active chat; the seat above the composer must count them
-// without a sidebar list.
-func workerLineFixture(t *testing.T) (*App, *ui.Tester) {
+// agentStatusFixture gives the app three hc workers in different states, all
+// owned by the active chat. They are the host's half of the activity chip, so
+// they must appear there without a separate line above the composer.
+func agentStatusFixture(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	settingsFile(t)
 	a := New("")
@@ -25,84 +28,46 @@ func workerLineFixture(t *testing.T) (*App, *ui.Tester) {
 	return a, tt
 }
 
-// TestWorkerLineSitsAboveTheComposer pins the one quiet line: it rides right
-// above the input on the composer's own column and horizontal padding, so it
-// reads as part of that block, and nothing is left sitting at the window's
-// bottom edge. No sidebar Runs section remains to compete with it.
-func TestWorkerLineSitsAboveTheComposer(t *testing.T) {
-	_, tt := workerLineFixture(t)
+// TestAgentStatusChipShowsHostWorkers pins the merged surface: a chat's own
+// workers are activities, so they read in the chip and nothing is left as a
+// second count line above the composer.
+func TestAgentStatusChipShowsHostWorkers(t *testing.T) {
+	_, tt := agentStatusFixture(t)
 
-	line, ok := tt.Find("worker line")
+	chip, ok := tt.Find("agent status bar")
 	if !ok {
-		t.Fatalf("worker line missing: %q", tt.Texts())
+		t.Fatalf("agent status chip missing: %q", tt.Texts())
 	}
 	composer, _ := tt.Find("composer")
-	if line.Y+line.H > composer.Y {
-		t.Fatalf("worker line %+v does not end above the composer %+v", line, composer)
+	if chip.Y+chip.H > composer.Y {
+		t.Fatalf("chip %+v does not end above the composer %+v", chip, composer)
 	}
-	if line.X != composer.X || line.W != composer.W {
-		t.Fatalf("worker line %+v is off the composer's column %+v", line, composer)
+	if !tt.HasText("运行 3") {
+		t.Fatalf("running workers missing from the chip: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("open shell"); ok {
-		t.Fatalf("a local chat still draws the old shell entry: %q", tt.Texts())
+	if !tt.HasText("fix-auth") {
+		t.Fatalf("the chip does not preview the running worker: %q", tt.Texts())
 	}
-	// The personal terminal moved to the sidebar, so the chat header holds
-	// no tab for it and the composer still owns the bottom edge.
-	if _, ok := tt.Find("local terminal tab idle"); ok {
-		t.Fatalf("the chat header still draws the old terminal tab: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("chat header tabs"); ok {
-		t.Fatalf("the chat header still draws its old tab pair: %q", tt.Texts())
-	}
-	if !tt.HasText("3 workers") {
-		t.Fatalf("worker count missing: %q", tt.Texts())
-	}
-	if tt.HasText("3 workers 运行中") {
-		t.Fatalf("the line still says 运行中: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("runs section"); ok {
-		t.Fatalf("the sidebar still draws a Runs section: %q", tt.Texts())
+	if _, ok := tt.Find("worker line"); ok {
+		t.Fatalf("the old worker line is still drawn: %q", tt.Texts())
 	}
 }
 
-// TestWorkerLineNamesItsWorkers keeps the count quiet and the names one
-// hover away, blocked workers first.
-func TestWorkerLineNamesItsWorkers(t *testing.T) {
-	_, tt := workerLineFixture(t)
-	count, ok := tt.Find("3 workers")
-	if !ok {
-		t.Fatalf("worker count missing: %q", tt.Texts())
-	}
-	tt.MoveTo(ui.Point{X: count.X + count.W/2, Y: count.Y + count.H/2})
-	tt.Advance(700 * time.Millisecond)
-	tt.Frame()
-	for _, want := range []string{
-		"review-perms · 阻塞 · t8",
-		"fix-auth · 运行中 · t7",
-		"lint · 已完成 · box/t9",
-	} {
-		if !tt.HasText(want) {
-			t.Fatalf("worker tooltip lacks %q: %q", want, tt.Texts())
-		}
-	}
-}
-
-// TestWorkerLineHidesWhenNothingRuns keeps an idle window quiet.
-func TestWorkerLineHidesWhenNothingRuns(t *testing.T) {
+// TestAgentStatusChipHidesWhenNothingRuns keeps an idle window quiet.
+func TestAgentStatusChipHidesWhenNothingRuns(t *testing.T) {
 	settingsFile(t)
 	a := New("")
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if _, ok := tt.Find("worker line"); ok {
-		t.Fatalf("an idle window still draws the worker line: %q", tt.Texts())
+	if _, ok := tt.Find("agent status bar"); ok {
+		t.Fatalf("an idle window still draws the chip: %q", tt.Texts())
 	}
 }
 
-// TestWorkerLineCountsOnlyTheActiveChatsWorkers scopes the line to the
-// conversation above it: another chat's workers and unlabelled workers stay
-// off the count, and switching chats swaps the line.
-func TestWorkerLineCountsOnlyTheActiveChatsWorkers(t *testing.T) {
-	a, tt := workerLineFixture(t)
+// TestAgentStatusChipScopesToTheActiveChat: another chat's workers and
+// unlabelled workers are not this chat's business.
+func TestAgentStatusChipScopesToTheActiveChat(t *testing.T) {
+	a, tt := agentStatusFixture(t)
 	other := newChatState("other", "")
 	other.meta.ID = "0123abcd"
 	a.chats = append(a.chats, other)
@@ -111,25 +76,79 @@ func TestWorkerLineCountsOnlyTheActiveChatsWorkers(t *testing.T) {
 		Run{ID: "r5", Terminal: "t11", Name: "unlabelled", State: "live", Status: "working"},
 	)
 	tt.Frame()
-	if !tt.HasText("3 workers") {
+	if !tt.HasText("运行 3") {
 		t.Fatalf("workers outside this chat changed the count: %q", tt.Texts())
 	}
-	count, ok := tt.Find("3 workers")
-	if !ok {
-		t.Fatalf("worker count missing: %q", tt.Texts())
-	}
-	tt.MoveTo(ui.Point{X: count.X + count.W/2, Y: count.Y + count.H/2})
-	tt.Advance(700 * time.Millisecond)
-	tt.Frame()
-	for _, unwanted := range []string{"elsewhere · 阻塞 · t10", "unlabelled · 运行中 · t11"} {
+	for _, unwanted := range []string{"elsewhere", "unlabelled"} {
 		if tt.HasText(unwanted) {
-			t.Fatalf("the tooltip names a worker outside this chat: %q", tt.Texts())
+			t.Fatalf("%q leaked into this chat's chip: %q", unwanted, tt.Texts())
 		}
 	}
+}
 
-	a.activeChatID = other.meta.ID
+// TestAgentStatusCardStopsAHostWorker: the card's stop control hands a live
+// worker to the run's own kill confirmation instead of ending it locally.
+func TestAgentStatusCardStopsAHostWorker(t *testing.T) {
+	a, tt := agentStatusFixture(t)
+	if err := tt.Click("agent status bar"); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
 	tt.Frame()
-	if !tt.HasText("1 worker") {
-		t.Fatalf("switching chats did not swap the line: %q", tt.Texts())
+	if !tt.HasText("Agent 活动") {
+		t.Fatalf("card did not open: %q", tt.Texts())
+	}
+	if !tt.HasText("claude · t7") && !tt.HasText("t7") {
+		t.Fatalf("worker detail missing: %q", tt.Texts())
+	}
+	if err := tt.Click("stop activity r1"); err != nil {
+		t.Fatalf("stop control missing: %v", err)
+	}
+	tt.Frame()
+	if a.worker.confirm.kind != "kill" || a.worker.confirm.runID != "r1" {
+		t.Fatalf("stop did not open the run kill confirmation: %+v", a.worker.confirm)
+	}
+	if a.runs[0].State != "live" {
+		t.Fatal("stopping an activity must not end the worker locally")
+	}
+}
+
+// TestAgentStatusCardShowsAnEngineBackgroundTask: the case the chip used to
+// miss entirely — a command the engine left running reports as one row, with
+// the engine's own stop descriptor and the task id a person can act on.
+func TestAgentStatusCardShowsAnEngineBackgroundTask(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	c := a.active()
+	now := time.Now()
+	c.agentStatus.tracker.OnEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
+		ToolID:   "call-bg",
+		ToolName: "Bash",
+		Data:     json.RawMessage(`{"command":"gh run watch 48529409400 --exit-status","run_in_background":true}`),
+	}, now)
+	c.agentStatus.tracker.OnEvent("claude", engine.Event{
+		Kind:   engine.ToolEnd,
+		ToolID: "call-bg",
+		Status: engine.Completed,
+		Data:   json.RawMessage(`"Command running in background with ID: b81x3gxp3. Output is being written to: /tmp/tasks/b81x3gxp3.output"`),
+	}, now)
+
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	tt.Frame()
+	if !tt.HasText("运行 1") {
+		t.Fatalf("engine background task missing from the chip: %q", tt.Texts())
+	}
+	if !tt.HasText("gh run watch 48529409400 --exit-status") {
+		t.Fatalf("the chip does not preview the command: %q", tt.Texts())
+	}
+	if err := tt.Click("agent status bar"); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("b81x3gxp3") {
+		t.Fatalf("the card does not show the engine's task id: %q", tt.Texts())
+	}
+	if err := tt.Click("stop activity b81x3gxp3"); err != nil {
+		t.Fatalf("stop control missing for the engine task: %v", err)
 	}
 }

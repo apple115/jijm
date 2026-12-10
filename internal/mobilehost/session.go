@@ -38,6 +38,10 @@ type SessionConfig struct {
 	BotTool       func(context.Context, string, string, json.RawMessage) (any, error)
 	ChatTurnEnded func(meta core.Chat, turnID, state, sourceBotID string)
 	TurnCompleted func(meta core.Chat, turnID, state, lastText string, idle bool)
+	// Runs is the host's terminal snapshot. It lets the host's own half of
+	// the activity chip (hc workers) travel with the engine's half to
+	// remote clients; a host without it serves engine activities only.
+	Runs func() []core.Run
 }
 
 type chatSession = engine.Turn
@@ -1325,7 +1329,11 @@ func (r *ChatRuntime) ChatAgentStatusSnapshot(chatID string) (remote.ChatAgentSt
 	if c == nil {
 		return remote.ChatAgentStatus{}, remote.ErrUnknownChat
 	}
-	return c.agentStatus.snapshot(chatID, time.Now()), nil
+	status := c.agentStatus.snapshot(chatID, time.Now())
+	if r.cfg.Runs != nil {
+		status.Activities = MergeActivities(status.Activities, HostActivities(r.cfg.Runs(), chatID, time.Now()))
+	}
+	return status, nil
 }
 
 func (r *ChatRuntime) SendChatBtw(chatID, text string) error {
@@ -1917,6 +1925,8 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 		r.applyToolStart(c, ev)
 	case engine.ToolEnd:
 		r.applyToolEnd(c, ev)
+	case engine.TaskUpdate:
+		r.applyTaskUpdate(c, ev)
 	case engine.Ended:
 		r.finishTurn(c, ev)
 	case engine.Error:
@@ -2960,7 +2970,7 @@ func (r *ChatRuntime) applyToolStart(c *runtimeSession, ev engine.Event) {
 		c.turn.replyAttention = nil
 	}
 	r.appendTool(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
-	if c.agentStatus.onToolStart(string(runtimeEngine(c.meta)), ev, time.Now()) {
+	if c.agentStatus.onEvent(string(runtimeEngine(c.meta)), ev, time.Now()) {
 		r.changed()
 	}
 }
@@ -2970,7 +2980,18 @@ func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev engine.Event) {
 		return
 	}
 	r.finishTool(c, ev.ToolID, ev.Data, ev.Status == engine.Failed)
-	if c.agentStatus.onToolEnd(string(runtimeEngine(c.meta)), ev, time.Now()) {
+	if c.agentStatus.onEvent(string(runtimeEngine(c.meta)), ev, time.Now()) {
+		r.changed()
+	}
+}
+
+// applyTaskUpdate applies the engine's own lifecycle notice for a background
+// task. It is not a message, so nothing is appended to the transcript.
+func (r *ChatRuntime) applyTaskUpdate(c *runtimeSession, ev engine.Event) {
+	if c == nil || r.cfg.Docs == nil {
+		return
+	}
+	if c.agentStatus.onEvent(string(runtimeEngine(c.meta)), ev, time.Now()) {
 		r.changed()
 	}
 }

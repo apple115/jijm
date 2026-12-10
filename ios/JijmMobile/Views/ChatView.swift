@@ -3228,24 +3228,24 @@ private struct ChatBtwSheet: View {
     }
 }
 
-// MARK: - Native Agent Status (Loops / Todos / Subagents)
+// MARK: - Chat Activities (loops / plan / running work)
 
+/// The collapsed line: what is running, what is scheduled, how far the plan
+/// got, and one preview. Every kind shares this shape.
 struct ChatAgentStatusPill: View {
     let status: ChatAgentStatusPayload
     let onTap: () -> Void
 
-    private var activeLoops: [ChatLoopPayload] { status.activeLoops() }
-    private var hasLoops: Bool { !activeLoops.isEmpty }
-    private var hasTodos: Bool { !status.todos.isEmpty }
-    private var hasSubagents: Bool { !status.subagents.isEmpty }
-
-    private var activeSectionCount: Int {
-        (hasLoops ? 1 : 0) + (hasTodos ? 1 : 0) + (hasSubagents ? 1 : 0)
-    }
+    private var activities: [ChatActivityPayload] { status.activeActivities() }
+    private var running: [ChatActivityPayload] { status.runningTasks() }
+    private var loops: [ChatActivityPayload] { status.loops() }
+    private var todos: [ChatActivityPayload] { status.todos() }
+    private var todosDone: Int { todos.filter(\.isDone).count }
 
     private var leadingDotColor: Color {
-        if hasLoops { return Theme.ok }
-        if status.runningSubagentCount > 0 { return Theme.warn }
+        if activities.contains(where: \.isFailed) { return Theme.danger }
+        if !running.isEmpty { return Theme.warn }
+        if !loops.isEmpty { return Theme.ok }
         return Theme.unread
     }
 
@@ -3256,10 +3256,20 @@ struct ChatAgentStatusPill: View {
                     .fill(leadingDotColor)
                     .frame(width: 6, height: 6)
 
-                if activeSectionCount <= 1 {
-                    singleSectionContent
-                } else {
-                    multiSectionContent
+                if !running.isEmpty {
+                    pillTag("运行 \(running.count)", fg: Theme.warn, bg: Theme.warnSoft)
+                }
+                if !loops.isEmpty {
+                    pillTag("循环 \(loops.count)", fg: Theme.ok, bg: Theme.okSoft)
+                }
+                if !todos.isEmpty {
+                    pillTag("Todo \(todosDone)/\(todos.count)", fg: Theme.unread, bg: Theme.unread.opacity(0.14))
+                }
+                if let preview, !preview.isEmpty {
+                    Text(preview)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
                 }
 
                 Image(systemName: "chevron.right")
@@ -3276,55 +3286,19 @@ struct ChatAgentStatusPill: View {
         .accessibilityLabel(accessibilitySummary)
     }
 
-    @ViewBuilder
-    private var singleSectionContent: some View {
-        if let firstLoop = activeLoops.first {
-            pillTag("/loop", fg: Theme.ok, bg: Theme.okSoft)
-            if activeLoops.count == 1 {
-                Text(firstLoop.prompt.isEmpty ? firstLoop.schedule : "\(firstLoop.schedule) · \(firstLoop.prompt)")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-            } else {
-                Text("\(activeLoops.count) 个活跃循环")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-            }
-        } else if !status.todos.isEmpty {
-            let done = status.completedTodoCount
-            let total = status.todos.count
-            let current = status.todos.first(where: \.isInProgress) ?? status.todos.first
-            pillTag("Todo \(done)/\(total)", fg: Theme.unread, bg: Theme.unread.opacity(0.14))
-            if let current {
-                Text(current.activeForm?.isEmpty == false ? (current.activeForm ?? current.content) : current.content)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-            }
-        } else if !status.subagents.isEmpty {
-            let running = status.runningSubagentCount
-            pillTag("子代理", fg: Theme.warn, bg: Theme.warnSoft)
-            Text(running > 0 ? "\(running) 个运行中" : "\(status.subagents.count) 个已完成")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
+    /// Running work first, then the next scheduled thing, then the plan's
+    /// current step — the same order the list uses.
+    private var preview: String? {
+        if let task = running.first { return task.title }
+        if let loop = loops.first {
+            let when = loop.schedule ?? ""
+            return when.isEmpty ? loop.title : "\(when) · \(loop.title)"
         }
-    }
-
-    @ViewBuilder
-    private var multiSectionContent: some View {
-        if hasLoops {
-            pillTag("/loop \(activeLoops.count)", fg: Theme.ok, bg: Theme.okSoft)
+        for todo in todos where !todo.isDone {
+            if let detail = todo.detail, !detail.isEmpty { return detail }
+            return todo.title
         }
-        if hasTodos {
-            pillTag("Todo \(status.completedTodoCount)/\(status.todos.count)", fg: Theme.unread, bg: Theme.unread.opacity(0.14))
-        }
-        if hasSubagents {
-            let running = status.runningSubagentCount
-            let label = running > 0 ? "代理 \(running) 运行" : "代理 \(status.subagents.count)"
-            pillTag(label, fg: Theme.warn, bg: Theme.warnSoft)
-        }
+        return nil
     }
 
     private func pillTag(_ text: String, fg: Color, bg: Color) -> some View {
@@ -3339,19 +3313,11 @@ struct ChatAgentStatusPill: View {
 
     private var accessibilitySummary: String {
         var parts: [String] = []
-        if hasLoops { parts.append("\(activeLoops.count) 个循环任务") }
-        if hasTodos { parts.append("待办 \(status.completedTodoCount) / \(status.todos.count)") }
-        if hasSubagents { parts.append("\(status.subagents.count) 个子代理") }
-        return "查看原生 Agent 状态：" + parts.joined(separator: "，")
+        if !running.isEmpty { parts.append("\(running.count) 个在运行") }
+        if !loops.isEmpty { parts.append("\(loops.count) 个循环任务") }
+        if !todos.isEmpty { parts.append("待办 \(todosDone) / \(todos.count)") }
+        return "查看 Agent 活动：" + parts.joined(separator: "，")
     }
-}
-
-private enum AgentStatusTab: String, CaseIterable, Identifiable {
-    case loops
-    case todos
-    case subagents
-
-    var id: String { rawValue }
 }
 
 private struct ChatAgentStatusSheet: View {
@@ -3359,31 +3325,14 @@ private struct ChatAgentStatusSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let chatID: String
-    @State private var selectedTab: AgentStatusTab = .loops
     @State private var sendingCommand = false
 
     private var status: ChatAgentStatusPayload? {
         model.chatAgentStatus(for: chatID)
     }
 
-    private var activeLoops: [ChatLoopPayload] {
-        status?.activeLoops() ?? []
-    }
-
-    private var todos: [ChatTodoPayload] {
-        status?.todos ?? []
-    }
-
-    private var subagents: [ChatSubagentPayload] {
-        status?.subagents ?? []
-    }
-
-    private var availableTabs: [AgentStatusTab] {
-        var tabs: [AgentStatusTab] = []
-        if !activeLoops.isEmpty { tabs.append(.loops) }
-        if !todos.isEmpty { tabs.append(.todos) }
-        if !subagents.isEmpty { tabs.append(.subagents) }
-        return tabs
+    private var activities: [ChatActivityPayload] {
+        status?.activeActivities() ?? []
     }
 
     private var isChatBusy: Bool {
@@ -3397,48 +3346,31 @@ private struct ChatAgentStatusSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                if availableTabs.count > 1 {
-                    Picker("状态分类", selection: $selectedTab) {
-                        ForEach(availableTabs) { tab in
-                            Text(tabTitle(tab)).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("由 \(engineLabel) 的原生工具和这台机器上的 hc worker 上报，jijm 只做状态投影，有活运行时保持会话不休眠。")
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("由 \(engineLabel) 原生工具上报，jijm 仅做状态投影并在循环或后台子代理活跃期间保持会话不休眠。")
-                            .font(Theme.text(12))
+                    if activities.isEmpty {
+                        Text("当前没有正在跑或待办的事")
+                            .font(Theme.text(14))
                             .foregroundStyle(Theme.muted)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                        if availableTabs.isEmpty {
-                            Text("当前没有活跃的原生状态")
-                                .font(Theme.text(14))
-                                .foregroundStyle(Theme.muted)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.vertical, 28)
-                        } else {
-                            switch effectiveTab {
-                            case .loops:
-                                loopsSection
-                            case .todos:
-                                todosSection
-                            case .subagents:
-                                subagentsSection
-                            }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 28)
+                    } else {
+                        ForEach(activities) { activity in
+                            activityRow(activity)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 20)
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 20)
             }
             .padding(.top, 8)
             .background(Theme.background.ignoresSafeArea())
-            .navigationTitle("Agent 运行状态")
+            .navigationTitle("Agent 活动")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -3446,191 +3378,73 @@ private struct ChatAgentStatusSheet: View {
                         .accessibilityIdentifier("chat.agentStatus.sheet.dismiss")
                 }
             }
-            .onAppear { syncTab() }
-            .onChange(of: availableTabs) { _, _ in syncTab() }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 
-    private var effectiveTab: AgentStatusTab {
-        if availableTabs.contains(selectedTab) { return selectedTab }
-        return availableTabs.first ?? .loops
-    }
-
-    private func syncTab() {
-        if !availableTabs.contains(selectedTab), let first = availableTabs.first {
-            selectedTab = first
-        }
-    }
-
-    private func tabTitle(_ tab: AgentStatusTab) -> String {
-        switch tab {
-        case .loops:
-            return "循环 \(activeLoops.count)"
-        case .todos:
-            let done = todos.filter(\.isCompleted).count
-            return "Todo \(done)/\(todos.count)"
-        case .subagents:
-            let running = subagents.filter(\.isRunning).count
-            return running > 0 ? "子代理 \(running)" : "子代理 \(subagents.count)"
-        }
-    }
-
     @ViewBuilder
-    private var loopsSection: some View {
-        ForEach(activeLoops) { loop in
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    statusBadge(loop.recurring ? "循环" : "单次",
-                                fg: loop.recurring ? Theme.ok : Theme.warn,
-                                bg: loop.recurring ? Theme.okSoft : Theme.warnSoft)
-                    if let expr = loop.expression, !expr.isEmpty {
-                        statusBadge(expr, fg: Theme.muted, bg: Theme.raise, mono: true)
-                    }
-                    if !loop.tool.isEmpty {
-                        statusBadge(loop.tool, fg: Theme.muted, bg: Theme.raise)
-                    }
-                    Spacer(minLength: 4)
-                    Text(loop.id)
-                        .font(Theme.mono(11))
-                        .foregroundStyle(Theme.faint)
-                        .lineLimit(1)
+    private func activityRow(_ activity: ChatActivityPayload) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                statusBadge(statusLabel(activity.status), fg: statusColor(activity.status), bg: statusBackground(activity.status))
+                statusBadge(kindLabel(activity), fg: Theme.muted, bg: Theme.raise)
+                if activity.recurring == true {
+                    statusBadge("循环", fg: Theme.ok, bg: Theme.okSoft)
                 }
+                if activity.isFromHost {
+                    statusBadge("hc", fg: Theme.muted, bg: Theme.raise)
+                }
+                Spacer(minLength: 4)
+                Text(activity.id)
+                    .font(Theme.mono(11))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+            }
 
-                Text(loop.prompt.isEmpty ? "（未提供提示词）" : loop.prompt)
-                    .font(Theme.text(14))
-                    .foregroundStyle(Theme.text)
-                    .textSelection(.enabled)
+            Text(activity.title.isEmpty ? "（未提供内容）" : activity.title)
+                .font(Theme.text(14))
+                .foregroundStyle(Theme.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let detail = activity.detail, !detail.isEmpty, detail != activity.title {
+                Text(detail)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
-                HStack(spacing: 12) {
-                    Text("周期：\(loop.schedule)")
-                    if loop.createdAtMs > 0 {
-                        Text("创建于 \(formatClock(loop.createdAtMs))")
-                    }
+            HStack(spacing: 12) {
+                if let schedule = activity.schedule, !schedule.isEmpty { Text(schedule) }
+                if let createdAtMs = activity.createdAtMs, createdAtMs > 0 {
+                    Text("创建于 \(formatClock(createdAtMs))")
                 }
-                .font(Theme.text(12))
-                .foregroundStyle(Theme.muted)
+                if let expiresAtMs = activity.expiresAtMs, expiresAtMs > 0 {
+                    Text("到期 \(formatClock(expiresAtMs))")
+                }
+            }
+            .font(Theme.text(12))
+            .foregroundStyle(Theme.muted)
 
+            if activity.isStoppable {
                 Divider().overlay(Theme.line)
-
                 HStack {
                     if isChatBusy {
-                        Text("当前回复运行中，完成后可取消")
+                        Text("当前回复运行中，完成后可停止")
+                            .font(Theme.text(11))
+                            .foregroundStyle(Theme.faint)
+                    } else if activity.isFromHost {
+                        Text("在桌面或这台机器上停止 worker")
                             .font(Theme.text(11))
                             .foregroundStyle(Theme.faint)
                     }
                     Spacer()
-                    Button {
-                        sendEngineInstruction("请取消定时循环 \(loop.id)")
-                    } label: {
-                        Text("通知引擎取消")
-                            .font(Theme.text(12, weight: .semibold))
-                            .foregroundStyle(isChatBusy ? Theme.faint : Theme.danger)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(isChatBusy ? Theme.raise : Theme.dangerSoft, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isChatBusy)
-                    .accessibilityIdentifier("chat.agentStatus.loop.cancel.\(loop.id)")
-                }
-            }
-            .padding(12)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Theme.line, lineWidth: 1)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var todosSection: some View {
-        let done = todos.filter(\.isCompleted).count
-        let progress = todos.isEmpty ? 0.0 : Double(done) / Double(todos.count)
-        ProgressView(value: progress)
-            .tint(Theme.ok)
-            .padding(.vertical, 2)
-
-        ForEach(todos) { todo in
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: todo.isCompleted ? "checkmark.circle.fill" : (todo.isInProgress ? "circle.inset.filled" : "circle"))
-                    .font(.system(size: 16))
-                    .foregroundStyle(todo.isCompleted ? Theme.ok : (todo.isInProgress ? Theme.unread : Theme.faint))
-                    .padding(.top, 1)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(todo.content)
-                        .font(Theme.text(14))
-                        .foregroundStyle(todo.isCompleted ? Theme.muted : Theme.text)
-                        .strikethrough(todo.isCompleted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if todo.isInProgress, let activeForm = todo.activeForm, !activeForm.isEmpty, activeForm != todo.content {
-                        Text(activeForm)
-                            .font(Theme.text(12))
-                            .foregroundStyle(Theme.unread)
-                    }
-                }
-            }
-            .padding(10)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Theme.line, lineWidth: 1)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var subagentsSection: some View {
-        ForEach(subagents) { ag in
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    statusBadge(
-                        ag.isRunning ? "运行中" : (ag.isFailed ? "失败" : "已完成"),
-                        fg: ag.isRunning ? Theme.unread : (ag.isFailed ? Theme.danger : Theme.ok),
-                        bg: ag.isRunning ? Theme.unread.opacity(0.14) : (ag.isFailed ? Theme.dangerSoft : Theme.okSoft)
-                    )
-                    statusBadge(ag.role, fg: Theme.muted, bg: Theme.raise)
-                    if ag.background == true {
-                        statusBadge("后台", fg: Theme.warn, bg: Theme.warnSoft)
-                    }
-                    Spacer(minLength: 4)
-                    Text(ag.id)
-                        .font(Theme.mono(11))
-                        .foregroundStyle(Theme.faint)
-                        .lineLimit(1)
-                }
-
-                if let prompt = ag.prompt, !prompt.isEmpty {
-                    Text(prompt)
-                        .font(Theme.text(13))
-                        .foregroundStyle(Theme.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                HStack(spacing: 12) {
-                    if !ag.tool.isEmpty { Text("来源：\(ag.tool)") }
-                    if ag.startedAtMs > 0 { Text("开始于 \(formatClock(ag.startedAtMs))") }
-                }
-                .font(Theme.text(12))
-                .foregroundStyle(Theme.muted)
-
-                if ag.isRunning {
-                    Divider().overlay(Theme.line)
-                    HStack {
-                        if isChatBusy {
-                            Text("当前回复运行中，完成后可停止")
-                                .font(Theme.text(11))
-                                .foregroundStyle(Theme.faint)
-                        }
-                        Spacer()
+                    if !activity.isFromHost {
                         Button {
-                            sendEngineInstruction("请停止后台子代理 \(ag.id)")
+                            sendEngineInstruction(stopInstruction(activity))
                         } label: {
-                            Text("通知引擎停止")
+                            Text("停止")
                                 .font(Theme.text(12, weight: .semibold))
                                 .foregroundStyle(isChatBusy ? Theme.faint : Theme.danger)
                                 .padding(.horizontal, 12)
@@ -3639,16 +3453,69 @@ private struct ChatAgentStatusSheet: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isChatBusy)
-                        .accessibilityIdentifier("chat.agentStatus.subagent.stop.\(ag.id)")
+                        .accessibilityIdentifier("chat.agentStatus.stop.\(activity.id)")
                     }
                 }
             }
-            .padding(12)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Theme.line, lineWidth: 1)
-            }
+        }
+        .padding(12)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Theme.line, lineWidth: 1)
+        }
+    }
+
+    private func statusLabel(_ status: String) -> String {
+        switch status {
+        case ChatActivityPayload.statusRunning: return "运行中"
+        case ChatActivityPayload.statusDone: return "已完成"
+        case ChatActivityPayload.statusFailed: return "失败"
+        case ChatActivityPayload.statusCancelled: return "已取消"
+        default: return "等待"
+        }
+    }
+
+    private func statusColor(_ status: String) -> Color {
+        switch status {
+        case ChatActivityPayload.statusRunning: return Theme.warn
+        case ChatActivityPayload.statusDone: return Theme.ok
+        case ChatActivityPayload.statusFailed: return Theme.danger
+        default: return Theme.muted
+        }
+    }
+
+    private func statusBackground(_ status: String) -> Color {
+        switch status {
+        case ChatActivityPayload.statusRunning: return Theme.warnSoft
+        case ChatActivityPayload.statusDone: return Theme.okSoft
+        case ChatActivityPayload.statusFailed: return Theme.dangerSoft
+        default: return Theme.raise
+        }
+    }
+
+    private func kindLabel(_ activity: ChatActivityPayload) -> String {
+        if activity.isLoop { return activity.recurring == true ? "定时" : "单次" }
+        if activity.isTodo { return "计划" }
+        if activity.tool.isEmpty { return "后台" }
+        return activity.tool
+    }
+
+    private func stopInstruction(_ activity: ChatActivityPayload) -> String {
+        guard let stop = activity.stop else { return "" }
+        switch stop.tool {
+        case "TaskStop":
+            return "请调用 TaskStop 停止后台任务 \(stop.id)（\(activity.title)）。"
+        case "CronDelete":
+            return "请调用 CronDelete 取消定时循环 \(stop.id)。"
+        case "manage_task":
+            return "请调用 manage_task 取消任务 \(stop.id)。"
+        case "manage_subagents":
+            return "请调用 manage_subagents 停止子代理 \(stop.id)。"
+        case "swarm":
+            return "请用 swarm 的 kill 停掉 \(stop.id)。"
+        default:
+            return "请用 \(stop.tool) 停掉 \(stop.id)。"
         }
     }
 
@@ -3667,7 +3534,7 @@ private struct ChatAgentStatusSheet: View {
     }
 
     private func sendEngineInstruction(_ instruction: String) {
-        guard !isChatBusy else { return }
+        guard !isChatBusy, !instruction.isEmpty else { return }
         sendingCommand = true
         Task {
             let sent = await model.send(instruction, chatID: chatID)

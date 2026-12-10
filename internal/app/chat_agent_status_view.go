@@ -9,9 +9,13 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/remote"
 	jui "jijm/internal/ui"
 )
 
+// One chip for one list: what this chat will do on its own, what it plans, and
+// what it is running. Kind decides the words, never the layout, so a new kind
+// of activity does not need a new surface.
 func (a *App) chatAgentStatusBar() {
 	snap := selFunc(a, func() chatAgentStatusSnapshot {
 		var out chatAgentStatusSnapshot
@@ -19,15 +23,14 @@ func (a *App) chatAgentStatusBar() {
 		if chat == nil {
 			return out
 		}
-		st := a.activeChatAgentStatusView(chat, time.Now())
-		if agentStatusViewIsEmpty(st) {
+		st := a.activeChatAgentStatus(chat, time.Now())
+		if remote.ChatActivityEmpty(st) {
 			return out
 		}
 		out = chatAgentStatusSnapshot{
 			chatID:   chat.meta.ID,
 			engine:   formatAgentEngineLabel(string(chatEngineID(chat.meta))),
 			expanded: chat.agentStatus.expanded,
-			tab:      chat.agentStatus.tab,
 			busy:     chat.sending || chat.orchWorking,
 			status:   st,
 		}
@@ -36,7 +39,7 @@ func (a *App) chatAgentStatusBar() {
 
 	ui.Dynamic(func() {
 		v := snap.Get()
-		if v.chatID == "" || agentStatusViewIsEmpty(v.status) {
+		if v.chatID == "" || remote.ChatActivityEmpty(v.status) {
 			return
 		}
 		a.chatAgentStatusSharedSurface(v)
@@ -94,27 +97,25 @@ func (a *App) chatAgentStatusSharedSurface(snap chatAgentStatusSnapshot) {
 	})
 }
 
+// chatAgentStatusChipInner is the collapsed line: a dot whose colour says
+// whether anything is running or blocked, the counts that matter, and the
+// newest activity as a one-line preview.
 func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnapshot) {
 	st := snap.status
-	hasLoops := len(st.Loops) > 0
-	hasTodos := len(st.Todos) > 0
-	hasSubagents := len(st.Subagents) > 0
-	sectionCount := 0
-	if hasLoops {
-		sectionCount++
-	}
-	if hasTodos {
-		sectionCount++
-	}
-	if hasSubagents {
-		sectionCount++
-	}
+	counts := countActivities(st)
 
 	dotColor := s.Palette.Accent
-	if hasLoops {
-		dotColor = s.Palette.Success
-	} else if agentRunningSubagentViews(st.Subagents) > 0 {
+	if counts.running > 0 {
 		dotColor = s.Palette.Warning
+	}
+	if counts.loops > 0 && counts.running == 0 {
+		dotColor = s.Palette.Success
+	}
+	for _, act := range st.Activities {
+		if act.Status == remote.ChatActivityFailed {
+			dotColor = s.Palette.Danger
+			break
+		}
 	}
 
 	ui.Row().Label("agent status bar").Style(
@@ -123,104 +124,66 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 		s.Padding(4, 10),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
-	).Tooltip("查看原生 Agent 状态（循环 / Todo / 子代理）").OnClick(func() {
+	).Tooltip("查看这个对话正在跑和待办的事").OnClick(func() {
 		chat.agentStatus.expanded = true
 		a.publishUI()
 	}).Children(func() {
 		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(dotColor), s.NoShrink(true))
 
-		if sectionCount <= 1 {
-			if hasLoops {
-				agentStatusTag("/loop", s.Palette.Success, s.Palette.SurfaceHover)
-				if len(st.Loops) == 1 {
-					l := st.Loops[0]
-					summary := l.Schedule
-					if strings.TrimSpace(l.Prompt) != "" {
-						summary = l.Schedule + " · " + l.Prompt
-					}
-					ui.Text(summary).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(260))
-				} else {
-					ui.Text(fmt.Sprintf("%d 个活跃循环", len(st.Loops))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.Text), s.SingleLine(true))
-				}
-			} else if hasTodos {
-				done := agentCompletedTodoViews(st.Todos)
-				agentStatusTag(fmt.Sprintf("Todo %d/%d", done, len(st.Todos)), s.Palette.Accent, s.Palette.SurfaceHover)
-				cur := st.Todos[0]
-				for _, item := range st.Todos {
-					if item.Status == "in_progress" {
-						cur = item
-						break
-					}
-				}
-				label := cur.Content
-				if cur.ActiveForm != "" {
-					label = cur.ActiveForm
-				}
-				ui.Text(label).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(260))
-			} else if hasSubagents {
-				running := agentRunningSubagentViews(st.Subagents)
-				agentStatusTag("子代理", s.Palette.Warning, s.Palette.SurfaceHover)
-				txt := fmt.Sprintf("%d 个已完成", len(st.Subagents))
-				if running > 0 {
-					txt = fmt.Sprintf("%d 个运行中", running)
-				}
-				ui.Text(txt).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.Text), s.SingleLine(true))
-			}
-		} else {
-			if hasLoops {
-				agentStatusTag(fmt.Sprintf("/loop %d", len(st.Loops)), s.Palette.Success, s.Palette.SurfaceHover)
-			}
-			if hasTodos {
-				agentStatusTag(fmt.Sprintf("Todo %d/%d", agentCompletedTodoViews(st.Todos), len(st.Todos)), s.Palette.Accent, s.Palette.SurfaceHover)
-			}
-			if hasSubagents {
-				running := agentRunningSubagentViews(st.Subagents)
-				label := fmt.Sprintf("代理 %d", len(st.Subagents))
-				if running > 0 {
-					label = fmt.Sprintf("代理 %d 运行", running)
-				}
-				agentStatusTag(label, s.Palette.Warning, s.Palette.SurfaceHover)
-			}
+		if counts.running > 0 {
+			agentStatusTag(fmt.Sprintf("运行 %d", counts.running), s.Palette.Warning, s.Palette.SurfaceHover)
+		}
+		if counts.loops > 0 {
+			agentStatusTag(fmt.Sprintf("循环 %d", counts.loops), s.Palette.Success, s.Palette.SurfaceHover)
+		}
+		if counts.todos > 0 {
+			agentStatusTag(fmt.Sprintf("Todo %d/%d", counts.todosDone, counts.todos), s.Palette.Accent, s.Palette.SurfaceHover)
+		}
+
+		if preview := agentStatusPreview(st); preview != "" {
+			ui.Text(preview).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(260))
 		}
 
 		ui.Text("›").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 	})
 }
 
+// agentStatusPreview is the one line under the counts: the running work if
+// there is any, otherwise the next scheduled thing, otherwise the plan's
+// current step.
+func agentStatusPreview(st remote.ChatAgentStatus) string {
+	for _, act := range st.Activities {
+		if act.Kind == remote.ChatActivityTask && act.Status == remote.ChatActivityRunning {
+			return act.Title
+		}
+	}
+	for _, act := range st.Activities {
+		if act.Kind == remote.ChatActivityLoop {
+			out := act.Schedule
+			if act.Title != "" {
+				out += " · " + act.Title
+			}
+			return out
+		}
+	}
+	for _, act := range st.Activities {
+		if act.Kind != remote.ChatActivityTodo {
+			continue
+		}
+		if act.Status == remote.ChatActivityDone {
+			continue
+		}
+		if act.Detail != "" {
+			return act.Detail
+		}
+		return act.Title
+	}
+	return ""
+}
+
 func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnapshot) {
 	st := snap.status
-	type tabItem struct {
-		id    string
-		label string
-	}
-	var tabs []tabItem
-	if len(st.Loops) > 0 {
-		tabs = append(tabs, tabItem{id: "loops", label: fmt.Sprintf("循环 %d", len(st.Loops))})
-	}
-	if len(st.Todos) > 0 {
-		tabs = append(tabs, tabItem{id: "todos", label: fmt.Sprintf("Todo %d/%d", agentCompletedTodoViews(st.Todos), len(st.Todos))})
-	}
-	if len(st.Subagents) > 0 {
-		running := agentRunningSubagentViews(st.Subagents)
-		label := fmt.Sprintf("子代理 %d", len(st.Subagents))
-		if running > 0 {
-			label = fmt.Sprintf("子代理 %d 运行", running)
-		}
-		tabs = append(tabs, tabItem{id: "subagents", label: label})
-	}
-	activeTab := snap.tab
-	valid := false
-	for _, tb := range tabs {
-		if tb.id == activeTab {
-			valid = true
-			break
-		}
-	}
-	if !valid && len(tabs) > 0 {
-		activeTab = tabs[0].id
-	}
-
-	headBg := s.Palette.Surface
+	counts := countActivities(st)
 
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -230,49 +193,24 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 			Opacity:   true,
 		}),
 	).Children(func() {
-		// Header row
 		ui.Row().Label("agent status header").Style(
 			s.Width(s.Fill),
 			s.NoShrink(true),
 			s.Padding(8, 12),
 			s.Gap(8),
 			s.Align(s.Center),
-			s.Background(headBg),
+			s.Background(s.Palette.Surface),
 			s.BorderColor(s.Palette.Border),
 			s.BorderWidth(0, 0, 1, 0),
 		).Children(func() {
-			ui.Text("Agent 运行状态").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
+			ui.Text("Agent 活动").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			if snap.engine != "" {
 				agentStatusTag(snap.engine, s.Palette.TextMuted, s.Palette.SurfaceHover)
 			}
-			ui.Box().Style(s.Grow(1))
-
-			if len(tabs) > 1 {
-				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-					for _, tb := range tabs {
-						tb := tb
-						selected := tb.id == activeTab
-						bg := s.Palette.Surface
-						fg := s.Palette.TextMuted
-						if selected {
-							bg = s.Palette.SurfaceHover
-							fg = s.Palette.Text
-						}
-						ui.Row().Label("agent status tab "+tb.id).Style(
-							s.Padding(3, 8),
-							s.Radius(6),
-							s.Background(bg),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(s.Palette.SurfaceHover)),
-						).OnClick(func() {
-							chat.agentStatus.tab = tb.id
-							a.publishUI()
-						}).Children(func() {
-							ui.Text(tb.label).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true))
-						})
-					}
-				})
+			if counts.running > 0 {
+				agentStatusTag(fmt.Sprintf("运行 %d", counts.running), s.Palette.Warning, s.Palette.SurfaceHover)
 			}
+			ui.Box().Style(s.Grow(1))
 
 			ui.Row().Label("agent status collapse").Style(
 				s.Padding(3, 8),
@@ -287,29 +225,22 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 			})
 		})
 
-		// Body
-		ui.ScrollView().Label("agent status scroll").Style(s.Width(s.Fill), s.MaxHeight(280), s.MinHeight(0)).Children(func() {
+		ui.ScrollView().Label("agent status scroll").Style(s.Width(s.Fill), s.MaxHeight(300), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(8)).Children(func() {
-				switch activeTab {
-				case "loops":
-					for _, loop := range st.Loops {
-						a.chatAgentLoopRow(chat, loop, snap.busy)
-					}
-				case "todos":
-					for _, todo := range st.Todos {
-						a.chatAgentTodoRow(todo)
-					}
-				case "subagents":
-					for _, ag := range st.Subagents {
-						a.chatAgentSubagentRow(chat, ag, snap.busy)
-					}
+				for _, act := range st.Activities {
+					a.chatAgentActivityRow(chat, act, snap.busy)
 				}
 			})
 		})
 	})
 }
 
-func (a *App) chatAgentLoopRow(chat *chatState, loop chatAgentLoopView, busy bool) {
+// chatAgentActivityRow draws one activity. Everything that differs by kind is
+// a word or a tag; the shape, the status colour and the stop control are the
+// same for a loop, a plan item and a worker.
+func (a *App) chatAgentActivityRow(chat *chatState, act remote.ChatActivity, busy bool) {
+	statusLabel, statusFg, statusBg := agentStatusStatusStyle(act.Status)
+
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Padding(9, 11),
@@ -320,139 +251,157 @@ func (a *App) chatAgentLoopRow(chat *chatState, loop chatAgentLoopView, busy boo
 		s.BorderColor(s.Palette.Border),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			if loop.Recurring {
+			agentStatusTag(statusLabel, statusFg, statusBg)
+			agentStatusTag(agentActivityKindLabel(act), s.Palette.TextMuted, s.Palette.SurfaceHover)
+			if act.Recurring {
 				agentStatusTag("循环", s.Palette.Success, s.Palette.SurfaceHover)
-			} else {
-				agentStatusTag("单次", s.Palette.Warning, s.Palette.SurfaceHover)
 			}
-			if loop.Expression != "" {
-				agentStatusTag(loop.Expression, s.Palette.TextMuted, s.Palette.SurfaceHover)
-			}
-			if loop.Tool != "" {
-				agentStatusTag(loop.Tool, s.Palette.TextMuted, s.Palette.SurfaceHover)
+			if act.Source == remote.ChatActivitySourceHost {
+				agentStatusTag("hc", s.Palette.TextMuted, s.Palette.SurfaceHover)
 			}
 			ui.Box().Style(s.Grow(1))
-			ui.Text(loop.ID).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			if act.ID != "" {
+				ui.Text(act.ID).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			}
 		})
 
-		prompt := loop.Prompt
-		if strings.TrimSpace(prompt) == "" {
-			prompt = "（未提供提示词）"
+		title := strings.TrimSpace(act.Title)
+		if title == "" {
+			title = "（未提供内容）"
 		}
-		ui.Text(prompt).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text))
+		ui.Text(title).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text))
+
+		if detail := strings.TrimSpace(act.Detail); detail != "" && detail != title {
+			ui.Text(detail).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.MaxWidth(520))
+		}
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-			meta := "周期：" + loop.Schedule
-			if loop.CreatedAtMs > 0 {
-				meta += " · 创建于 " + time.UnixMilli(loop.CreatedAtMs).Local().Format("15:04")
-			}
+			meta := agentActivityMeta(act)
 			ui.Text(meta).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
 
-			if !busy {
-				ui.Row().Label("cancel loop "+loop.ID).Style(
-					s.Padding(3, 9),
-					s.Radius(999),
-					s.Background(s.Palette.SurfaceHover),
-					s.Cursor(s.CursorPointer),
-				).OnClick(func() {
-					chat.agentStatus.expanded = false
-					a.sendAgentStatusInstruction(chat, fmt.Sprintf("请取消定时循环 %s", loop.ID))
-				}).Children(func() {
-					ui.Text("通知引擎取消").Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.SingleLine(true))
-				})
+			if act.Stop == nil || busy || !agentActivityStoppable(act) {
+				return
 			}
+			act := act
+			ui.Row().Label("stop activity "+act.ID).Style(
+				s.Padding(3, 9),
+				s.Radius(999),
+				s.Background(s.Palette.SurfaceHover),
+				s.Cursor(s.CursorPointer),
+			).OnClick(func() {
+				a.stopActivity(chat, act)
+			}).Children(func() {
+				ui.Text("停止").Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.SingleLine(true))
+			})
 		})
 	})
 }
 
-func (a *App) chatAgentTodoRow(todo chatAgentTodoView) {
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Padding(7, 10),
-		s.Gap(8),
-		s.Align(s.Center),
-		s.Radius(8),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-	).Children(func() {
-		mark := "○"
-		color := s.Palette.TextMuted
-		textColor := s.Palette.Text
-		switch todo.Status {
-		case "completed":
-			mark = "✓"
-			color = s.Palette.Success
-			textColor = s.Palette.TextMuted
-		case "in_progress":
-			mark = "●"
-			color = s.Palette.Accent
+// stopActivity ends an activity through whoever can actually end it: a host
+// worker goes through the run's own kill confirmation, an engine activity
+// goes out as a message that asks the engine for its native stop tool. jijm
+// never marks it cancelled itself.
+func (a *App) stopActivity(chat *chatState, act remote.ChatActivity) {
+	if act.Stop == nil {
+		return
+	}
+	if act.Stop.Tool == "hc" {
+		chat.agentStatus.expanded = false
+		a.publishUI()
+		if run, ok := a.runByTerminal(act.Stop.ID); ok {
+			a.requestRunKill(run)
+			return
 		}
-		ui.Text(mark).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(s.Bold), s.TextColor(color), s.NoShrink(true))
-		ui.Text(todo.Content).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(textColor), s.Grow(1))
-	})
+		a.notify("worker 已不在列表", true)
+		return
+	}
+	chat.agentStatus.expanded = false
+	a.sendAgentStatusInstruction(chat, activityStopInstruction(act))
 }
 
-func (a *App) chatAgentSubagentRow(chat *chatState, ag chatAgentSubagentView, busy bool) {
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(9, 11),
-		s.Gap(6),
-		s.Radius(8),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			switch ag.Status {
-			case "running":
-				agentStatusTag("运行中", s.Palette.Accent, s.Palette.SurfaceHover)
-			case "failed":
-				agentStatusTag("失败", s.Palette.Danger, s.Palette.SurfaceHover)
-			default:
-				agentStatusTag("已完成", s.Palette.Success, s.Palette.SurfaceHover)
-			}
-			agentStatusTag(ag.Role, s.Palette.TextMuted, s.Palette.SurfaceHover)
-			if ag.Background {
-				agentStatusTag("后台", s.Palette.Warning, s.Palette.SurfaceHover)
-			}
-			ui.Box().Style(s.Grow(1))
-			ui.Text(ag.ID).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-		})
+func activityStopInstruction(act remote.ChatActivity) string {
+	switch act.Stop.Tool {
+	case "TaskStop":
+		return fmt.Sprintf("请调用 TaskStop 停止后台任务 %s（%s）。", act.Stop.ID, act.Title)
+	case "CronDelete":
+		return fmt.Sprintf("请调用 CronDelete 取消定时循环 %s。", act.Stop.ID)
+	case "manage_task":
+		return fmt.Sprintf("请调用 manage_task 取消任务 %s。", act.Stop.ID)
+	case "manage_subagents":
+		return fmt.Sprintf("请调用 manage_subagents 停止子代理 %s。", act.Stop.ID)
+	case "swarm":
+		return fmt.Sprintf("请用 swarm 的 kill 停掉 %s。", act.Stop.ID)
+	default:
+		return fmt.Sprintf("请用 %s 停掉 %s。", act.Stop.Tool, act.Stop.ID)
+	}
+}
 
-		if strings.TrimSpace(ag.Prompt) != "" {
-			ui.Text(ag.Prompt).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Text))
+func agentActivityStoppable(act remote.ChatActivity) bool {
+	switch act.Status {
+	case remote.ChatActivityRunning, remote.ChatActivityPending:
+		return true
+	}
+	return false
+}
+
+func agentActivityKindLabel(act remote.ChatActivity) string {
+	switch act.Kind {
+	case remote.ChatActivityLoop:
+		if act.Recurring {
+			return "定时"
 		}
+		return "单次"
+	case remote.ChatActivityTodo:
+		return "计划"
+	case remote.ChatActivityTask:
+		if act.Tool == "" {
+			return "后台"
+		}
+		return act.Tool
+	}
+	return act.Kind
+}
 
-		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-			var parts []string
-			if ag.Tool != "" {
-				parts = append(parts, "来源："+ag.Tool)
-			}
-			if ag.StartedAtMs > 0 {
-				parts = append(parts, "开始于 "+time.UnixMilli(ag.StartedAtMs).Local().Format("15:04"))
-			}
-			ui.Text(strings.Join(parts, " · ")).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
+func agentActivityMeta(act remote.ChatActivity) string {
+	parts := make([]string, 0, 3)
+	if act.Schedule != "" && act.Kind == remote.ChatActivityLoop {
+		parts = append(parts, act.Schedule)
+	}
+	if act.CreatedAtMs > 0 {
+		parts = append(parts, "创建于 "+time.UnixMilli(act.CreatedAtMs).Local().Format("15:04"))
+	}
+	if act.ExpiresAtMs > 0 {
+		parts = append(parts, "到期 "+time.UnixMilli(act.ExpiresAtMs).Local().Format("15:04"))
+	}
+	if act.Kind == remote.ChatActivityTodo && act.Detail != "" {
+		parts = append(parts, act.Detail)
+	}
+	return strings.Join(parts, " · ")
+}
 
-			if ag.Status == "running" && !busy {
-				ui.Row().Label("stop subagent "+ag.ID).Style(
-					s.Padding(3, 9),
-					s.Radius(999),
-					s.Background(s.Palette.SurfaceHover),
-					s.Cursor(s.CursorPointer),
-				).OnClick(func() {
-					chat.agentStatus.expanded = false
-					a.sendAgentStatusInstruction(chat, fmt.Sprintf("请停止后台子代理 %s", ag.ID))
-				}).Children(func() {
-					ui.Text("通知引擎停止").Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.SingleLine(true))
-				})
-			}
-		})
-	})
+func agentStatusStatusStyle(status string) (string, s.Color, s.Color) {
+	switch status {
+	case remote.ChatActivityRunning:
+		return "运行中", s.Palette.Warning, s.Palette.SurfaceHover
+	case remote.ChatActivityDone:
+		return "已完成", s.Palette.Success, s.Palette.SurfaceHover
+	case remote.ChatActivityFailed:
+		return "失败", s.Palette.Danger, s.Palette.SurfaceHover
+	case remote.ChatActivityCancelled:
+		return "已取消", s.Palette.TextMuted, s.Palette.SurfaceHover
+	default:
+		return "等待", s.Palette.TextMuted, s.Palette.SurfaceHover
+	}
 }
 
 func agentStatusTag(text string, fg, bg s.Color) {
-	ui.Row().Style(s.Padding(2, 6), s.Radius(5), s.Background(bg), s.NoShrink(true)).Children(func() {
-		ui.Text(text).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
-	})
+	ui.Text(text).Style(
+		s.FontSize(textSize(textCode, -2)),
+		s.Padding(2, 6),
+		s.Radius(4),
+		s.Background(bg),
+		s.TextColor(fg),
+		s.SingleLine(true),
+		s.NoShrink(true),
+	)
 }

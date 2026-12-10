@@ -1355,8 +1355,13 @@ func (a *App) applySDKForImages(c *chatState, raw json.RawMessage, imageText str
 			structured = msg.ToolUseResult
 		}
 		for _, block := range blocks {
-			if block.Type == "tool_result" {
+			switch block.Type {
+			case "tool_result":
 				a.finishToolFor(c, block.ToolUseID, block.Content, block.IsError, structured)
+			case "text":
+				// The engine's own background-task notice: one lifecycle
+				// change, never transcript text.
+				a.applyTaskNotice(c, block.Text)
 			}
 		}
 	case "result":
@@ -1377,6 +1382,25 @@ func (a *App) applySDKForImages(c *chatState, raw json.RawMessage, imageText str
 		}
 	}
 	a.mirrorActive(c)
+}
+
+// applyTaskNotice applies a background task's lifecycle notice. The notice
+// arrives as a user frame, parsed at the same boundary the engine translator
+// uses, and never becomes transcript text.
+func (a *App) applyTaskNotice(c *chatState, text string) {
+	note, ok := engine.ParseTaskNotification(text)
+	if !ok {
+		return
+	}
+	if c.agentStatus.tracker.OnEvent(string(chatEngineID(c.meta)), engine.Event{
+		Kind:   engine.TaskUpdate,
+		ToolID: note.ToolID,
+		TaskID: note.TaskID,
+		Status: note.Status(),
+		Text:   note.Summary,
+	}, time.Now()) {
+		a.publishUI()
+	}
 }
 
 // applyEngineEventFor projects one typed model.ChatEvent directly onto c
@@ -1439,16 +1463,16 @@ func (a *App) applyEngineEventFor(c *chatState, ev *model.ChatEvent, _ string) {
 	case model.ToolStart:
 		c.orchWorking = true
 		a.appendToolItemFor(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
-		if c.agentStatus.tracker.OnToolStart(string(chatEngineID(c.meta)), engine.Event{
-			ToolID: ev.ToolID, ToolName: ev.ToolName, Data: ev.Data, Subagent: ev.Subagent,
+		if c.agentStatus.tracker.OnEvent(string(chatEngineID(c.meta)), engine.Event{
+			Kind: engine.ToolStart, ToolID: ev.ToolID, ToolName: ev.ToolName, Data: ev.Data, Subagent: ev.Subagent,
 		}, time.Now()) {
 			a.publishUI()
 		}
 	case model.ToolEnd:
 		c.orchWorking = true
 		a.finishToolFor(c, ev.ToolID, ev.Data, ev.Status == model.Failed, ev.Structured)
-		if c.agentStatus.tracker.OnToolEnd(string(chatEngineID(c.meta)), engine.Event{
-			ToolID: ev.ToolID, Data: ev.Data, Status: ev.Status, Structured: ev.Structured,
+		if c.agentStatus.tracker.OnEvent(string(chatEngineID(c.meta)), engine.Event{
+			Kind: engine.ToolEnd, ToolID: ev.ToolID, Data: ev.Data, Status: ev.Status, Structured: ev.Structured,
 		}, time.Now()) {
 			a.publishUI()
 		}

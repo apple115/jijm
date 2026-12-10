@@ -337,7 +337,6 @@ func (a *App) conversationColumn() {
 		})
 		a.pendingPromptStrip()
 		a.outboxStrip()
-		a.workerCountLine()
 		ui.Show(sel(a, func() bool { return !bot.Peek() }), func() { a.chatAgentStatusBar() })
 		ui.Show(sel(a, func() bool { return !bot.Peek() }), func() { a.chatBtwCard() })
 		ui.Show(bot, func() {
@@ -1547,52 +1546,13 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 	return in
 }
 
-// workerCountLine is the one quiet line snug above the composer: how many
-// jijm workers this chat owns. The Runs section left the sidebar for it; the
-// line reports the chat's own count and leaves naming the workers to its
-// tooltip, while each chat keeps its workers visible as cards in the
-// transcript. It rides the composer's own column and horizontal padding, so
-// it reads as part of that block rather than a status bar at the window's
-// bottom edge, and it stays off entirely when no worker runs.
-func (a *App) workerCountLine() {
-	ui.Dynamic(func() {
-		_ = sel(a, func() int { return len(a.chatRuns()) }).Get()
-		runs := a.chatRuns()
-		if len(runs) == 0 {
-			return
-		}
-		ordered := sidebarRuns(runs)
-		lines := make([]string, 0, len(ordered))
-		for _, r := range ordered {
-			line := r.Title() + " · " + runStatusLabel(r.Status)
-			if r.Terminal != "" {
-				line += " · " + r.Terminal
-			}
-			lines = append(lines, line)
-		}
-		ui.Row().Style(
-			s.Width(func() float32 { return a.chatColumnWidth() }),
-			marginAttr(a.chatColumnMargin(4)),
-			s.NoShrink(true), s.Padding(0, 8), s.Gap(5), s.Align(s.Center),
-		).Label("worker line").Children(func() {
-			ui.Icon(iconTerminal).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-			label := fmt.Sprintf("%d workers", len(runs))
-			if len(runs) == 1 {
-				label = "1 worker"
-			}
-			ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
-				TextMuted), s.SingleLine(true)).Tooltip(strings.Join(lines, "\n"))
-		})
-	})
-}
-
-// chatRuns returns the workers the active chat owns. A worker belongs to the
-// chat whose id its jijm.chat label carries; unlabelled workers belong to no
-// chat and stay off this line.
-func (a *App) chatRuns() []Run {
+// chatRunsFor returns the workers one chat owns. A worker belongs to the chat
+// whose id its jijm.chat label carries; unlabelled workers belong to no chat
+// and stay out of every chat's activities.
+func (a *App) chatRunsFor(chatID string) []Run {
 	runs := make([]Run, 0, len(a.runs))
 	for _, r := range a.runs {
-		if r.ChatID != "" && r.ChatID == a.activeChatID {
+		if chatID != "" && r.ChatID == chatID {
 			runs = append(runs, r)
 		}
 	}
