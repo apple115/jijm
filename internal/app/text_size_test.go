@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestTextSizeDefaultsAndPresetOffsets(t *testing.T) {
+func TestTextSizeDefaultsAndExplicitOffsets(t *testing.T) {
 	standard := textSizePreferences{}
 	for _, tc := range []struct {
 		category textCategory
@@ -22,18 +22,8 @@ func TestTextSizeDefaultsAndPresetOffsets(t *testing.T) {
 		if got := textSizeWith(standard, tc.category, 0); got != tc.base {
 			t.Fatalf("standard %d=%v, want %v", tc.category, got, tc.base)
 		}
-		for preset, offset := range map[textSizePreset]float32{
-			textSizeSmall:      -1,
-			textSizeStandard:   0,
-			textSizeLarge:      1,
-			textSizeExtraLarge: 2,
-		} {
-			if got := textSizeWith(standard, tc.category, textSizePresetOffset(preset)); got != tc.base+offset {
-				t.Fatalf("category %d preset %d=%v, want %v", tc.category, preset, got, tc.base+offset)
-			}
-		}
 	}
-	// Existing tiers keep their distance from the interface default.
+	// Explicit tiers keep their distance from the interface default.
 	for offset, want := range map[float32]float32{-2: 10, -1.5: 10.5, -1: 11, 0: 12, 1: 13, 4: 16} {
 		if got := textSizeWith(standard, textInterface, offset); got != want {
 			t.Fatalf("interface offset %v=%v, want %v", offset, got, want)
@@ -46,16 +36,16 @@ func TestMarkdownCodeSizeKeepsStandardAndFollowsCodePreference(t *testing.T) {
 	if got := markdownCodeSizeWith(standard, textBodyDefault); got != 0.875 {
 		t.Fatalf("standard markdown code size=%v, want 0.875 em", got)
 	}
-	sizes := textSizePreferences{Body: 1.5, Code: textSizePresetOffset(textSizeLarge)}
+	sizes := textSizePreferences{Body: 1.5, Code: 1}
 	body := textSizeWith(sizes, textBody, 0)
-	if got, want := markdownCodeSizeWith(sizes, body), (markdownCodeStandard+textSizePresetOffset(textSizeLarge))/body; got != want {
+	if got, want := markdownCodeSizeWith(sizes, body), (markdownCodeStandard+1)/body; got != want {
 		t.Fatalf("markdown code size=%v, want %v", got, want)
 	}
 }
 
 func TestTextSizePreferencesPersistAndMissingMeansStandard(t *testing.T) {
 	path := settingsFile(t)
-	want := textSizePreferences{Interface: textSizePresetOffset(textSizeLarge), Body: textSizePresetOffset(textSizeSmall), Code: textSizePresetOffset(textSizeExtraLarge), Terminal: textSizePresetOffset(textSizeLarge)}
+	want := textSizePreferences{Interface: 1, Body: -1, Code: 2, Terminal: 1}
 	if err := saveSettings(settingsState{Theme: "dark", Sizes: want}); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +109,7 @@ func TestTextSizeThemeAndTerminalFollowPreferences(t *testing.T) {
 			t.Fatalf("screen %d font calls=%+v", i, screen.fonts)
 		}
 	}
-	a.cfg.Sizes.Terminal = textSizePresetOffset(textSizeSmall)
+	a.cfg.Sizes.Terminal = -1
 	tt.Frame()
 	for i, screen := range screens {
 		if len(screen.fonts) != 2 || screen.fonts[1].Size != 12 {
@@ -139,28 +129,39 @@ func TestSettingsTextSizeControlsApplyAndPersist(t *testing.T) {
 			t.Fatalf("missing text-size control %q: %v", label, tt.Texts())
 		}
 	}
-	if r, ok := tt.Find("settings content"); ok {
-		tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 240)
+	scroll := func(dy float32) {
+		t.Helper()
+		if r, ok := tt.Find("settings content"); ok {
+			tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, dy)
+			tt.Frame()
+		}
+	}
+	scroll(240)
+	setSize := func(label, value string) {
+		t.Helper()
+		managementClick(t, tt, label)
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type(value)
+		tt.Key(0, ui.KeyEnter)
 		tt.Frame()
 	}
-	managementClick(t, tt, "body text size 14px")
-	if a.cfg.Sizes.Body != textSizePresetOffset(textSizeLarge) {
+	setSize("body text size value", "14")
+	if a.cfg.Sizes.Body != 1 {
 		t.Fatalf("body size=%v", a.cfg.Sizes.Body)
 	}
-	if r, ok := tt.Find("settings content"); ok {
-		tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 120)
-		tt.Frame()
+	setSize("body text size value", "13")
+	if a.cfg.Sizes.Body != 0 {
+		t.Fatalf("body standard=%v", a.cfg.Sizes.Body)
 	}
-	managementClick(t, tt, "code text size 14px")
+	scroll(-240)
+	setSize("interface text size value", "99")
+	if a.cfg.Sizes.Interface != 4 {
+		t.Fatalf("interface clamp=%v", a.cfg.Sizes.Interface)
+	}
 	waitSettings()
 	got := loadSettings()
-	if got.Sizes.Body != textSizePresetOffset(textSizeLarge) || got.Sizes.Code != textSizePresetOffset(textSizeExtraLarge) {
+	if got.Sizes.Body != 0 || got.Sizes.Interface != 4 {
 		t.Fatalf("saved sizes=%+v", got.Sizes)
-	}
-	managementClick(t, tt, "body text size 13px")
-	waitSettings()
-	if loadSettings().Sizes.Body != 0 || a.cfg.Sizes.Body != 0 {
-		t.Fatal("standard did not clear the saved body offset")
 	}
 }
 
@@ -168,7 +169,7 @@ func TestSettingsTextSizeTitlesStayOnOneLineAtLargeInterfaceSize(t *testing.T) {
 	settingsFile(t)
 	t.Cleanup(func() { setTextSizePreferences(textSizePreferences{}) })
 	a := managementFixture("settings", "light")
-	a.cfg.Sizes.Interface = textSizePresetOffset(textSizeExtraLarge)
+	a.cfg.Sizes.Interface = 4
 	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "appearance")

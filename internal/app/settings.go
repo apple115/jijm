@@ -55,6 +55,8 @@ type settingsFormState struct {
 	modelErr       string
 	theme          string
 	language       string
+	textSizeDrafts [4]string
+	textSizeFocus  [4]bool
 	notifications  bool
 	barkInput      string
 	barkErr        string
@@ -130,6 +132,10 @@ func (a *App) openSettings() {
 	f.modelErr = ""
 	f.theme = a.cfg.themePreference()
 	f.language = a.cfg.languagePreference()
+	for _, category := range []textCategory{textInterface, textBody, textCode, textTerminal} {
+		f.textSizeDrafts[category] = formatTextSize(textSizeWith(a.cfg.Sizes, category, 0))
+		f.textSizeFocus[category] = false
+	}
 	f.notifications = a.cfg.notificationsEnabled()
 	f.barkInput = barkInputValue(a.cfg.Bark)
 	f.barkErr = ""

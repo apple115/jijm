@@ -2,6 +2,9 @@ package app
 
 import (
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -9,20 +12,51 @@ import (
 	"jijm/internal/i18n"
 )
 
-func settingsTextSizeDisplay(category textCategory, preset textSizePreset) string {
-	return fmt.Sprintf("%gpx", textSizeWith(textSizePreferences{}, category, textSizePresetOffset(preset)))
+func textSizeBounds(category textCategory) (float32, float32) {
+	if category == textInterface {
+		return 9, 16
+	}
+	return 9, 24
 }
 
-// applySettingsTextSize saves one category's preset. The next frame's
-// applyTheme installs it, which also reapplies the terminal font size.
-func (a *App) applySettingsTextSize(category textCategory, preset textSizePreset) {
-	offset := textSizePresetOffset(preset)
+func formatTextSize(size float32) string {
+	return fmt.Sprintf("%g", size)
+}
+
+func parseTextSizeInput(text string) (float32, bool) {
+	text = strings.TrimSpace(strings.ToLower(text))
+	if strings.HasSuffix(text, "px") {
+		text = strings.TrimSpace(strings.TrimSuffix(text, "px"))
+	}
+	value, err := strconv.ParseFloat(text, 32)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, false
+	}
+	return float32(value), true
+}
+
+func (a *App) applySettingsTextSize(category textCategory, size float32) {
+	offset := size - textCategoryDefault(category)
 	if a.cfg.Sizes.offset(category) == offset {
 		return
 	}
 	a.cfg.Sizes.setOffset(category, offset)
 	queueSettings(func(s *settingsState) { s.Sizes.setOffset(category, offset) })
 	a.publishUI()
+}
+
+func (a *App) commitTextSizeDraft(category textCategory) {
+	f := &a.settingsForm
+	lo, hi := textSizeBounds(category)
+	size, ok := parseTextSizeInput(f.textSizeDrafts[category])
+	if !ok {
+		f.textSizeDrafts[category] = formatTextSize(textSizeWith(a.cfg.Sizes, category, 0))
+		a.publishUI()
+		return
+	}
+	size = max(lo, min(hi, size))
+	f.textSizeDrafts[category] = formatTextSize(size)
+	a.applySettingsTextSize(category, size)
 }
 
 func (a *App) settingsTextSizes() {
@@ -38,40 +72,35 @@ func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 	family := sel(a, func() string { return textSizeSampleFamily(a, category) })
 	size := sel(a, func() float32 { return textSizeWith(a.cfg.Sizes, category, 0) })
 	t := ui.Current().Theme()
+	f := &a.settingsForm
+	draft := &f.textSizeDrafts[category]
+	if *draft == "" && !f.textSizeFocus[category] {
+		*draft = formatTextSize(textSizeWith(a.cfg.Sizes, category, 0))
+	}
+	sig := a.bindString(draft)
+	lo, hi := textSizeBounds(category)
 	a.settingsFormRow(label+" text size", title, func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-			// The sample uses the setting it describes on the same line, keeping
-			// the row compact and aligned with the segmented preset buttons.
 			ui.Text(textSizeSample(category)).Style(style.Font(family), style.FontSize(size), style.TextColor(settingsTextSecondary(t)), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).
 				Label(label + " text size sample")
-			ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				for _, p := range textSizePresets {
-					display := settingsTextSizeDisplay(category, p)
-					active := sel(a, func() bool { return textSizePresetForOffset(a.cfg.Sizes.offset(category)) == p })
-					b := ui.ButtonBase().Label(label+" text size "+display).
-						Style(style.Height(26), style.Padding(0, 10), style.Radius(6), style.Hover(style.Background(settingsSurfaceHover(t))), style.Dynamic(func() style.Attr {
-							if active.Get() {
-								return style.Background(settingsSurface(t))
-							}
-							return style.Attr{}
-						}))
-					b.Children(func() {
-						ui.Text(display).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(func() style.Weight {
-							if active.Get() {
-								return 500
-							}
-							return 400
-						}), style.TextColor(func() style.Color {
-							if active.Get() {
-								return settingsTextPrimary(t)
-							}
-							return settingsTextSecondary(t)
-						}))
-					})
-					b.OnClick(func() {
-						a.applySettingsTextSize(category, p)
-					})
-				}
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				in := ui.TextInput(sig)
+				in.OnSubmit(func() {
+					f.textSizeDrafts[category] = sig.Peek()
+					a.commitTextSizeDraft(category)
+				})
+				in.OnFocus(func(on bool) {
+					if !on && f.textSizeFocus[category] {
+						f.textSizeDrafts[category] = sig.Peek()
+						a.commitTextSizeDraft(category)
+					}
+					f.textSizeFocus[category] = on
+					a.publishUI()
+				})
+				in.Label(label + " text size value")
+				in.Tooltip(fmt.Sprintf("%g–%g px · %s %g", lo, hi, i18n.T("default", "默认"), textCategoryDefault(category)))
+				in.Style(style.Width(56), style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 8), style.Height(28))
+				ui.Text("px").Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextSecondary(t)))
 			})
 		})
 	})
