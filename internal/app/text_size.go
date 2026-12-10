@@ -1,5 +1,7 @@
 package app
 
+import "math"
+
 // textCategory names one of the four independent text-size settings.
 type textCategory uint8
 
@@ -30,26 +32,47 @@ const (
 	textSizeExtraLarge
 )
 
+var textSizePresets = [...]textSizePreset{textSizeSmall, textSizeStandard, textSizeLarge, textSizeExtraLarge}
+
+// The steps are whole pixels so the settings control can name every choice
+// by its exact px size.
 func textSizePresetOffset(preset textSizePreset) float32 {
 	switch preset {
 	case textSizeSmall:
 		return -1
 	case textSizeLarge:
-		return 1.5
+		return 1
 	case textSizeExtraLarge:
-		return 3
+		return 2
 	default:
 		return 0
 	}
 }
 
 func textSizePresetForOffset(offset float32) textSizePreset {
-	for _, preset := range []textSizePreset{textSizeSmall, textSizeStandard, textSizeLarge, textSizeExtraLarge} {
+	for _, preset := range textSizePresets {
 		if textSizePresetOffset(preset) == offset {
 			return preset
 		}
 	}
 	return textSizeStandard
+}
+
+// onPresets snaps a stored offset to the nearest whole-pixel preset. Files
+// written before the preset steps changed keep a size the control names.
+func (s textSizePreferences) onPresets() textSizePreferences {
+	for _, category := range []textCategory{textInterface, textBody, textCode, textTerminal} {
+		offset := s.offset(category)
+		snap := textSizeSmall
+		gap := math.MaxFloat32
+		for _, preset := range textSizePresets {
+			if d := math.Abs(float64(offset - textSizePresetOffset(preset))); d < gap {
+				snap, gap = preset, d
+			}
+		}
+		s.setOffset(category, textSizePresetOffset(snap))
+	}
+	return s
 }
 
 // textSizePreferences stores each category's offset from its default.

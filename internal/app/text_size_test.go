@@ -25,8 +25,8 @@ func TestTextSizeDefaultsAndPresetOffsets(t *testing.T) {
 		for preset, offset := range map[textSizePreset]float32{
 			textSizeSmall:      -1,
 			textSizeStandard:   0,
-			textSizeLarge:      1.5,
-			textSizeExtraLarge: 3,
+			textSizeLarge:      1,
+			textSizeExtraLarge: 2,
 		} {
 			if got := textSizeWith(standard, tc.category, textSizePresetOffset(preset)); got != tc.base+offset {
 				t.Fatalf("category %d preset %d=%v, want %v", tc.category, preset, got, tc.base+offset)
@@ -48,7 +48,7 @@ func TestMarkdownCodeSizeKeepsStandardAndFollowsCodePreference(t *testing.T) {
 	}
 	sizes := textSizePreferences{Body: 1.5, Code: textSizePresetOffset(textSizeLarge)}
 	body := textSizeWith(sizes, textBody, 0)
-	if got, want := markdownCodeSizeWith(sizes, body), (markdownCodeStandard+1.5)/body; got != want {
+	if got, want := markdownCodeSizeWith(sizes, body), (markdownCodeStandard+textSizePresetOffset(textSizeLarge))/body; got != want {
 		t.Fatalf("markdown code size=%v, want %v", got, want)
 	}
 }
@@ -143,7 +143,7 @@ func TestSettingsTextSizeControlsApplyAndPersist(t *testing.T) {
 		tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 240)
 		tt.Frame()
 	}
-	managementClick(t, tt, "body text size Large")
+	managementClick(t, tt, "body text size 14px")
 	if a.cfg.Sizes.Body != textSizePresetOffset(textSizeLarge) {
 		t.Fatalf("body size=%v", a.cfg.Sizes.Body)
 	}
@@ -151,13 +151,13 @@ func TestSettingsTextSizeControlsApplyAndPersist(t *testing.T) {
 		tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 120)
 		tt.Frame()
 	}
-	managementClick(t, tt, "code text size Extra large")
+	managementClick(t, tt, "code text size 14px")
 	waitSettings()
 	got := loadSettings()
 	if got.Sizes.Body != textSizePresetOffset(textSizeLarge) || got.Sizes.Code != textSizePresetOffset(textSizeExtraLarge) {
 		t.Fatalf("saved sizes=%+v", got.Sizes)
 	}
-	managementClick(t, tt, "body text size Standard")
+	managementClick(t, tt, "body text size 13px")
 	waitSettings()
 	if loadSettings().Sizes.Body != 0 || a.cfg.Sizes.Body != 0 {
 		t.Fatal("standard did not clear the saved body offset")

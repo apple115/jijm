@@ -1,25 +1,18 @@
 package app
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
 )
 
-var settingsTextSizeLabels = [...]string{"Small", "Standard", "Large", "Extra large"}
-
-func settingsTextSizeDisplay(preset int) string {
-	switch preset {
-	case 0:
-		return i18n.T("Small", "小")
-	case 1:
-		return i18n.T("Standard", "标准")
-	case 2:
-		return i18n.T("Large", "大")
-	default:
-		return i18n.T("Extra large", "特大")
-	}
+// settingsTextSizeDisplay names a preset by the px size it applies, so the
+// control states the exact value instead of a relative word.
+func settingsTextSizeDisplay(category textCategory, preset textSizePreset) string {
+	return fmt.Sprintf("%gpx", textSizeWith(textSizePreferences{}, category, textSizePresetOffset(preset)))
 }
 
 // applySettingsTextSize saves one category's preset. The next frame's
@@ -54,10 +47,10 @@ func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 			ui.Text(textSizeSample(category)).Style(style.Font(family), style.FontSize(size), style.TextColor(settingsTextSecondary(t)), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).
 				Label(label + " text size sample")
 			ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				for preset, name := range settingsTextSizeLabels {
-					p := textSizePreset(preset)
+				for _, p := range textSizePresets {
+					display := settingsTextSizeDisplay(category, p)
 					active := sel(a, func() bool { return textSizePresetForOffset(a.cfg.Sizes.offset(category)) == p })
-					b := ui.ButtonBase().Label(label+" text size "+name).
+					b := ui.ButtonBase().Label(label+" text size "+display).
 						Style(style.Height(26), style.Padding(0, 10), style.Radius(6), style.Hover(style.Background(settingsSurfaceHover(t))), style.Dynamic(func() style.Attr {
 							if active.Get() {
 								return style.Background(settingsSurface(t))
@@ -65,7 +58,7 @@ func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 							return style.Attr{}
 						}))
 					b.Children(func() {
-						ui.Text(settingsTextSizeDisplay(preset)).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(func() style.Weight {
+						ui.Text(display).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(func() style.Weight {
 							if active.Get() {
 								return 500
 							}

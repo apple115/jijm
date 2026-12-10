@@ -2529,6 +2529,7 @@ func readSettings() (settingsState, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return settingsState{}, err
 	}
+	s.Sizes = s.Sizes.onPresets()
 	return s, nil
 }
 
