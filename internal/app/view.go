@@ -880,15 +880,23 @@ func (a *App) userMessage(item ChatItem) {
 		return
 	}
 	t := c.Theme()
+	waiting := item.ExecState == "queued" || item.ExecState == "waiting_blob" ||
+		(item.ExecState == "" && strings.HasPrefix(item.DocID, outboxItemPrefix))
+	ink, imageOpacity := s.Palette.Text, float32(1)
+	if waiting {
+		ink, imageOpacity = s.Palette.TextMuted, 0.65
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 		ui.Column().Style(s.Align(s.End), s.MaxWidth(600), s.Gap(3)).Children(func() {
 			row := ui.Row().Style(s.MinHeight(36), s.Radius(10), s.Background(jui.InspectorSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 				Border), s.Gap(12), s.Padding(8, 11), s.Align(s.Center)).Label("user turn")
+			if waiting {
+				row.Tooltip(i18n.T("Waiting for the model", "等待模型读取"))
+			}
 
 			row.Children(func() {
 				if item.Text != "" {
-					ui.Text(item.Text).Style(s.Font(func() string { return a.fontFamily(fontBody) }), s.FontSize(textSize(textBody, 0)), s.FontWeight(400), s.TextColor(s.Palette.
-						Text), s.Shrink(1), s.MinWidth(0)).Selectable()
+					ui.Text(item.Text).Style(s.Font(func() string { return a.fontFamily(fontBody) }), s.FontSize(textSize(textBody, 0)), s.FontWeight(400), s.TextColor(ink), s.Shrink(1), s.MinWidth(0)).Selectable()
 				}
 				ui.Spacer()
 				if age := chatHeaderAge(item.Time, time.Now()); age != "" {
@@ -896,7 +904,7 @@ func (a *App) userMessage(item ChatItem) {
 				}
 			})
 			if len(item.Images) > 0 {
-				ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(6), s.Padding(8, 0, 0, 0)).Children(func() {
+				ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(6), s.Padding(8, 0, 0, 0), s.Opacity(imageOpacity)).Children(func() {
 					for i := range item.Images {
 						a.userMessageImage(item, i).Tooltip(item.Images[i].Name)
 					}

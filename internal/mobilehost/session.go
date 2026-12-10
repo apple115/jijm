@@ -88,13 +88,15 @@ type runtimeSession struct {
 }
 
 type runtimePending struct {
-	text        string
-	images      []core.ChatImage
-	id          string
-	exec        *core.ChatExecTurn
-	phone       bool
-	bot         *runtimeBotWait
-	sourceBotID string
+	text           string
+	images         []core.ChatImage
+	id             string
+	earlierItemIDs []string
+	userInput      bool
+	exec           *core.ChatExecTurn
+	phone          bool
+	bot            *runtimeBotWait
+	sourceBotID    string
 }
 
 type runtimeTurn struct {
@@ -515,6 +517,22 @@ func (r *ChatRuntime) CaptureChat(chatID string) (remote.ChatSnapshot, func([]re
 	}
 	origin := func() core.ChatFileOrigin { return r.fileOrigin(c.meta) }
 	snapshot, resolve := CaptureChat(c.rev, items, origin)
+	if len(c.pending) > 0 {
+		// Direct sends already have a transcript row but do not use the
+		// document executor. Project their queue state from the live queue.
+		waiting := make(map[string]bool, len(c.pending))
+		for _, input := range c.pending {
+			if input.userInput {
+				waiting[input.id] = true
+			}
+		}
+		for i := range snapshot.Items {
+			item := &snapshot.Items[i]
+			if waiting[item.ID] && item.ExecState == "" {
+				item.ExecState = "queued"
+			}
+		}
+	}
 	return snapshot, resolve, nil
 }
 
@@ -612,7 +630,7 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 		r.enqueue(c, runtimePending{text: text, images: images, id: itemID, phone: true})
 		return nil
 	}
-	if c.sending {
+	if c.sending && core.ChatRoleOf(c.meta) == core.ChatRoleBot {
 		return remote.ErrBusy
 	}
 	id := r.appendUser(c, text, images)
@@ -620,10 +638,7 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 		return remote.ErrNotReady
 	}
 	r.clearChatUnread(chatID)
-	if c.agentStatus.onNewUserTurn() {
-		r.changed()
-	}
-	r.enqueue(c, runtimePending{text: text, images: images, id: id})
+	r.enqueue(c, runtimePending{text: text, images: images, id: id, userInput: true})
 	return nil
 }
 
@@ -1732,12 +1747,23 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 	if c.orch == nil || !c.ready || len(c.pending) == 0 {
 		return
 	}
-	pending := c.pending[0]
-	c.pending = c.pending[1:]
+	count := 1
+	if core.ChatRoleOf(c.meta) != core.ChatRoleBot && c.pending[0].canBatch() {
+		for count < len(c.pending) && c.pending[count].canBatch() {
+			count++
+		}
+	}
+	pending := batchRuntimeInputs(c.pending[:count])
+	clear(c.pending[:count])
+	c.pending = c.pending[count:]
 	turn := &runtimeTurn{pending: pending, exec: pending.exec}
 	c.turn = turn
 	c.sending = true
 	c.working = true
+	if pending.userInput {
+		c.rev++ // Publish the queue change even if the engine has no output yet.
+		c.agentStatus.onNewUserTurn()
+	}
 	if pending.phone && pending.exec == nil && pending.id != "" {
 		r.setPhoneExec(c, pending.id, "running", 1, "")
 	}
@@ -1758,8 +1784,8 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 			r.exec.Settle(c.meta.ID, turn.exec, "error", err.Error())
 		} else if turn.pending.phone && turn.pending.id != "" {
 			r.setPhoneExec(c, turn.pending.id, "error", 1, err.Error())
-		} else if turn.pending.id != "" {
-			r.markUndelivered(c, turn.pending.id)
+		} else {
+			r.markInputUndelivered(c, pending)
 		}
 		if turn.pending.bot != nil {
 			if c.botWait == turn.pending.bot {
@@ -1776,6 +1802,45 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 	if turn.exec != nil {
 		turn.exec.Accepted.Store(true)
 	}
+}
+
+// Slash commands must reach the engine as their own prompt.
+func (p runtimePending) canBatch() bool {
+	return p.userInput && !strings.HasPrefix(p.text, "/")
+}
+
+// Keep the rows separate and associate the engine reply with the last one.
+func batchRuntimeInputs(inputs []runtimePending) runtimePending {
+	if len(inputs) == 1 {
+		return inputs[0]
+	}
+	var batch runtimePending
+	batch.userInput = true
+	var prompt strings.Builder
+	for i, input := range inputs {
+		if i > 0 {
+			prompt.WriteString("\n\n")
+		}
+		prompt.WriteString(input.text)
+		if len(input.images) > 0 {
+			if input.text != "" {
+				prompt.WriteByte('\n')
+			}
+			first := len(batch.images) + 1
+			if len(input.images) == 1 {
+				fmt.Fprintf(&prompt, "[Attached image %d]", first)
+			} else {
+				fmt.Fprintf(&prompt, "[Attached images %d–%d]", first, first+len(input.images)-1)
+			}
+			batch.images = append(batch.images, input.images...)
+		}
+		if i < len(inputs)-1 {
+			batch.earlierItemIDs = append(batch.earlierItemIDs, input.id)
+		}
+	}
+	batch.id = inputs[len(inputs)-1].id
+	batch.text = prompt.String()
+	return batch
 }
 
 func (r *ChatRuntime) readEvents(c *runtimeSession, session chatSession, gen int) {
@@ -1909,8 +1974,8 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 			r.exec.Settle(c.meta.ID, c.turn.exec, "error", "Claude 编排器已退出")
 		} else if c.turn.pending.phone && c.turn.pending.id != "" {
 			r.setPhoneExec(c, c.turn.pending.id, "error", 1, "Claude 编排器已退出")
-		} else if c.turn.pending.id != "" {
-			r.markUndelivered(c, c.turn.pending.id)
+		} else {
+			r.markInputUndelivered(c, c.turn.pending)
 		}
 		if c.turn.pending.bot != nil {
 			if c.botWait == c.turn.pending.bot {
@@ -1927,6 +1992,9 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	c.working = false
 	c.gen++
 	r.changed()
+	if len(c.pending) > 0 {
+		r.flush(c)
+	}
 }
 
 func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
@@ -2428,6 +2496,13 @@ func (r *ChatRuntime) appendNotice(c *runtimeSession, text string, isErr bool) {
 	c.items = append(c.items, row)
 	c.rev++
 	r.changed()
+}
+
+func (r *ChatRuntime) markInputUndelivered(c *runtimeSession, pending runtimePending) {
+	for _, id := range pending.earlierItemIDs {
+		r.markUndelivered(c, id)
+	}
+	r.markUndelivered(c, pending.id)
 }
 
 func (r *ChatRuntime) markUndelivered(c *runtimeSession, itemID string) {

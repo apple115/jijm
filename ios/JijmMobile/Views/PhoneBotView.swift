@@ -534,6 +534,7 @@ struct PhoneBotView: View {
     private func userBubble(_ message: ChatMessage) -> some View {
         let text = text(of: message)
         let hasImages = !message.images.isEmpty
+        let waiting = message.itemStatus?.isWaitingForModel == true
         return HStack(alignment: .top, spacing: 8) {
             Spacer(minLength: 40)
 
@@ -561,16 +562,18 @@ struct PhoneBotView: View {
                                 )
                             }
                         )
+                        .opacity(waiting ? 0.65 : 1)
+                        .accessibilityHint(waiting ? "等待模型读取" : "")
                     }
 
                     if !text.isEmpty {
                         InlineText(markdown: text)
-                            .textual.inlineStyle(MarkdownStyle.inline)
+                            .textual.inlineStyle(waiting ? MarkdownStyle.waitingInline : MarkdownStyle.inline)
                             .textual.textSelection(.enabled)
                             .textual.copyAllText(text)
                             .font(.body)
                             .lineSpacing(3)
-                            .foregroundStyle(Theme.text)
+                            .foregroundStyle(waiting ? Theme.muted : Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                             // With pictures the bubble's own inset supplies most
                             // of the gap; text-only bubbles keep the original
@@ -579,6 +582,7 @@ struct PhoneBotView: View {
                             .padding(.vertical, hasImages ? 4 : 10)
                             .accessibilityIdentifier("bot.message.\(message.id)")
                             .accessibilityLabel(text)
+                            .accessibilityHint(waiting ? "等待模型读取" : "")
                     }
                 }
                 .padding(hasImages ? 6 : 0)

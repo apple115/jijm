@@ -10,16 +10,21 @@ import Textual
 /// table rules, and `Theme.accent` for links.
 enum MarkdownStyle {
     /// Inline spans shared by `StructuredText` and `InlineText`.
-    static let inline = InlineStyle()
-        .code(
-            .monospaced,
-            .fontScale(0.92),
-            .foregroundColor(Theme.text),
-            .backgroundColor(Theme.raise)
-        )
-        .emphasis(.italic)
-        .strong(.fontWeight(.semibold))
-        .link(.foregroundColor(Theme.signal))
+    static let inline = inlineStyle(ink: Theme.text, link: Theme.signal)
+    static let waitingInline = inlineStyle(ink: Theme.muted, link: Theme.muted)
+
+    private static func inlineStyle(ink: Color, link: Color) -> InlineStyle {
+        InlineStyle()
+            .code(
+                .monospaced,
+                .fontScale(0.92),
+                .foregroundColor(ink),
+                .backgroundColor(Theme.raise)
+            )
+            .emphasis(.italic)
+            .strong(.fontWeight(.semibold))
+            .link(.foregroundColor(link))
+    }
 
     static let codeTheme = StructuredText.HighlighterTheme(
         foregroundColor: DynamicColor(Theme.text),

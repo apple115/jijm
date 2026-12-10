@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -76,6 +78,7 @@ type fakeRuntimeChat struct {
 	events     chan engine.Event
 	mu         sync.Mutex
 	texts      []string
+	images     [][]engine.Image
 	interrupts int
 	closed     bool
 	hold       bool
@@ -111,6 +114,8 @@ func (f *fakeRuntimeChat) Send(ctx context.Context, text string, images ...engin
 	}
 	f.mu.Lock()
 	f.texts = append(f.texts, text)
+	f.images = append(f.images, images)
+	replyID := "as:msg-" + strconv.Itoa(len(f.texts)) + ":0"
 	request := f.botRequest
 	hold := f.hold
 	fail := f.failNext
@@ -120,7 +125,7 @@ func (f *fakeRuntimeChat) Send(ctx context.Context, text string, images ...engin
 		f.events <- *request
 		return nil
 	}
-	f.events <- engine.Event{Kind: engine.TextFinal, ReplyID: "as:msg-1:0", Text: "reply to " + text}
+	f.events <- engine.Event{Kind: engine.TextFinal, ReplyID: replyID, Text: "reply to " + text}
 	if fail {
 		f.events <- engine.Event{Kind: engine.Ended, IsError: true, Subtype: "error", Errors: []string{"fake failure"}}
 		return nil
@@ -332,6 +337,124 @@ func TestChatRuntimeInlineSendPersistsAssistantText(t *testing.T) {
 	}
 	if !hasAssistant(items, "reply to hello") {
 		t.Fatalf("assistant text was not persisted: %+v", items)
+	}
+}
+
+func TestChatRuntimeSendsQueuedFollowUpsTogether(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "11111111")
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, fakes, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "first", "", nil); err != nil {
+			t.Error(err)
+		}
+	})
+	waitRuntime(t, loop, "first prompt", func() bool {
+		return hasAssistant(stateItems(t, r, meta.ID), "reply to first")
+	})
+	fake := (*fakes)[0]
+	fake.mu.Lock()
+	fake.hold = true
+	fake.mu.Unlock()
+
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "running", "", nil); err != nil {
+			t.Error(err)
+		}
+		for i, input := range []string{"follow-up one", "follow-up two", "/review", "after command"} {
+			var images []remote.ChatImageUpload
+			if i < 2 {
+				images = []remote.ChatImageUpload{{Name: "a.png", MediaType: "image/png", Data: []byte("\x89PNG\r\n\x1a\n" + input)}}
+			}
+			if err := r.Send(meta.ID, input, "", images); err != nil {
+				t.Errorf("Send %q: %v", input, err)
+			}
+		}
+	})
+	if got := fake.textsSnapshot(); !slices.Equal(got, []string{"first", "running"}) {
+		t.Fatalf("engine prompts while busy = %q", got)
+	}
+	var queued, dispatched remote.ChatSnapshot
+	loop.do(t, func() {
+		var err error
+		queued, err = r.Chat(meta.ID)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	fake.release()
+	waitRuntime(t, loop, "next prompt", func() bool { return len(fake.textsSnapshot()) == 3 })
+	loop.do(t, func() {
+		var err error
+		dispatched, err = r.Chat(meta.ID)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	queuedTexts := func(snapshot remote.ChatSnapshot) []string {
+		var texts []string
+		for _, item := range snapshot.Items {
+			if item.Kind == "user" && item.ExecState == "queued" {
+				texts = append(texts, item.Text)
+			}
+		}
+		return texts
+	}
+	if got, want := queuedTexts(queued), []string{"follow-up one", "follow-up two", "/review", "after command"}; !slices.Equal(got, want) {
+		t.Errorf("waiting rows before dispatch = %q, want %q", got, want)
+	}
+	if got, want := queuedTexts(dispatched), []string{"/review", "after command"}; !slices.Equal(got, want) {
+		t.Errorf("waiting rows after dispatch = %q, want %q", got, want)
+	}
+	if dispatched.Version <= queued.Version {
+		t.Errorf("dispatch did not advance the snapshot version: %d to %d", queued.Version, dispatched.Version)
+	}
+	const batchedPrompt = "follow-up one\n[Attached image 1]\n\nfollow-up two\n[Attached image 2]"
+	if got := fake.textsSnapshot()[2]; got != batchedPrompt {
+		t.Fatalf("next engine prompt = %q, want both queued follow-ups in order", got)
+	}
+	fake.mu.Lock()
+	images := fake.images[2]
+	fake.hold = false
+	fake.mu.Unlock()
+	if len(images) != 2 || string(images[0].Data) != "\x89PNG\r\n\x1a\nfollow-up one" || string(images[1].Data) != "\x89PNG\r\n\x1a\nfollow-up two" {
+		t.Fatalf("batch attachments = %q, want both user images in order", images)
+	}
+	fake.release()
+	waitRuntime(t, loop, "command and following prompt", func() bool {
+		return hasAssistant(stateItems(t, r, meta.ID), "reply to after command")
+	})
+	if got := fake.textsSnapshot()[3:]; !slices.Equal(got, []string{"/review", "after command"}) {
+		t.Fatalf("engine prompts after the batch = %q", got)
+	}
+
+	items, err := svc.LoadChatItems(meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var userInputs []string
+	var lastFollowUpID, replyTo string
+	for _, item := range items {
+		if item.Kind == core.ChatUser {
+			userInputs = append(userInputs, item.Text)
+			if item.Text == "follow-up two" {
+				lastFollowUpID = item.DocID
+			}
+		}
+		if item.Kind == core.ChatAssistant && item.Text == "reply to "+batchedPrompt {
+			replyTo = item.ReplyTo
+		}
+	}
+	if want := []string{"first", "running", "follow-up one", "follow-up two", "/review", "after command"}; !slices.Equal(userInputs, want) {
+		t.Fatalf("persisted user inputs = %q, want %q", userInputs, want)
+	}
+	if lastFollowUpID == "" || replyTo != lastFollowUpID {
+		t.Fatalf("batched reply points to %q, want the last follow-up %q", replyTo, lastFollowUpID)
 	}
 }
 

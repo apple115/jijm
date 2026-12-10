@@ -222,6 +222,10 @@ enum ItemSyncStatus: Hashable {
         }
     }
 
+    var isWaitingForModel: Bool {
+        self == .pendingSync || self == .queued || self == .waitingAttachment
+    }
+
     var canRetry: Bool {
         self == .failed || self == .interrupted
     }

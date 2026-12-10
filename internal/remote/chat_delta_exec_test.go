@@ -19,6 +19,11 @@ func TestBuildChatDeltaCarriesExecOnlyChanges(t *testing.T) {
 			after:  ChatItem{ID: "row-1", Kind: "assistant", Text: "working", ExecState: "interrupted", ExecAttempt: 1},
 		},
 		{
+			name:   "dispatched input leaves the queue",
+			before: ChatItem{ID: "row-1", Kind: "user", Text: "follow-up", ExecState: "queued"},
+			after:  ChatItem{ID: "row-1", Kind: "user", Text: "follow-up"},
+		},
+		{
 			name:   "attempt bump on retry",
 			before: ChatItem{ID: "row-1", Kind: "user", Text: "again", ExecState: "error", ExecAttempt: 1},
 			after:  ChatItem{ID: "row-1", Kind: "user", Text: "again", ExecState: "error", ExecAttempt: 2},

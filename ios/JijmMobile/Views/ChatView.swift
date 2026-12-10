@@ -1047,6 +1047,7 @@ struct ChatView: View {
 
     private func userBubble(_ text: String, message: ChatMessage, identifier: String) -> some View {
         let hasImages = !message.images.isEmpty
+        let waiting = message.itemStatus?.isWaitingForModel == true
         return HStack(alignment: .bottom, spacing: 0) {
             Spacer(minLength: 72)
 
@@ -1068,21 +1069,24 @@ struct ChatView: View {
                                 )
                             }
                         )
+                        .opacity(waiting ? 0.65 : 1)
+                        .accessibilityHint(waiting ? "等待模型读取" : "")
                     }
 
                     if !text.isEmpty {
                         InlineText(markdown: text)
-                            .textual.inlineStyle(MarkdownStyle.inline)
+                            .textual.inlineStyle(waiting ? MarkdownStyle.waitingInline : MarkdownStyle.inline)
                             .textual.textSelection(.enabled)
                             .textual.copyAllText(text)
                             .font(.body)
                             .lineSpacing(3)
-                            .foregroundStyle(Theme.text)
+                            .foregroundStyle(waiting ? Theme.muted : Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, hasImages ? 7 : 12)
                             .padding(.vertical, hasImages ? 4 : 9)
                             .accessibilityIdentifier(identifier)
                             .accessibilityLabel(text)
+                            .accessibilityHint(waiting ? "等待模型读取" : "")
                     }
                 }
                 .padding(hasImages ? 6 : 0)

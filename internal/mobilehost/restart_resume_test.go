@@ -30,6 +30,10 @@ func TestRestartResumePreToolReplaysOriginalPrompt(t *testing.T) {
 	settings := filepath.Join(t.TempDir(), "settings.json")
 
 	// First runtime: simulate an in-flight turn before any tool/assistant progress, then graceful Stop().
+	image := core.ChatImage{Name: "health.png", MediaType: "image/png", Data: []byte("\x89PNG\r\n\x1a\nhealth")}
+	if err := svc.PutChatBlobs(meta.ID, []core.ChatImage{image}); err != nil {
+		t.Fatal(err)
+	}
 	loop1 := newSessionLoop()
 	defer loop1.stop()
 	rt1 := NewChatRuntime(SessionConfig{
@@ -44,7 +48,7 @@ func TestRestartResumePreToolReplaysOriginalPrompt(t *testing.T) {
 			pending: runtimePending{id: "user:1", text: "deploy the app"},
 		}
 		c.items = []core.ChatItem{{ID: "user:1", Kind: core.ChatUser, Text: "deploy the app"}}
-		c.pending = []runtimePending{{id: "user:2", text: "then verify health"}}
+		c.pending = []runtimePending{{id: "user:2", text: "then verify health", images: []core.ChatImage{image}}}
 	})
 	loop1.do(t, rt1.Stop)
 
@@ -91,6 +95,12 @@ func TestRestartResumePreToolReplaysOriginalPrompt(t *testing.T) {
 	got := collectFakeTexts(f)
 	if got[0] != "deploy the app" || got[1] != "then verify health" {
 		t.Fatalf("resumed prompts = %q, want original + queued", got)
+	}
+	f.mu.Lock()
+	images := f.images[1]
+	f.mu.Unlock()
+	if len(images) != 1 || images[0].MediaType != image.MediaType || string(images[0].Data) != string(image.Data) {
+		t.Fatalf("resumed queued attachments = %v, want the original image", images)
 	}
 }
 

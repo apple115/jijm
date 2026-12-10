@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/doc"
+	"jijm/internal/localstore"
 )
 
 const (
@@ -25,19 +27,24 @@ type restartResumeCheckpoint struct {
 }
 
 type restartResumeEntry struct {
-	ChatID       string                 `json:"chat_id"`
-	ActiveItemID string                 `json:"active_item_id,omitempty"`
-	ActiveText   string                 `json:"active_text,omitempty"`
-	HadProgress  bool                   `json:"had_progress,omitempty"`
-	ExecItemID   string                 `json:"exec_item_id,omitempty"`
-	SourceBotID  string                 `json:"source_bot_id,omitempty"`
-	Pending      []restartResumePending `json:"pending,omitempty"`
+	ChatID           string                 `json:"chat_id"`
+	ActiveItemID     string                 `json:"active_item_id,omitempty"`
+	ActiveText       string                 `json:"active_text,omitempty"`
+	ActiveBlobs      []doc.BlobRef          `json:"active_blobs,omitempty"`
+	ActiveEarlierIDs []string               `json:"active_earlier_ids,omitempty"`
+	HadProgress      bool                   `json:"had_progress,omitempty"`
+	ExecItemID       string                 `json:"exec_item_id,omitempty"`
+	SourceBotID      string                 `json:"source_bot_id,omitempty"`
+	Pending          []restartResumePending `json:"pending,omitempty"`
 }
 
 type restartResumePending struct {
-	ID          string `json:"id,omitempty"`
-	Text        string `json:"text"`
-	SourceBotID string `json:"source_bot_id,omitempty"`
+	ID             string        `json:"id,omitempty"`
+	Text           string        `json:"text,omitempty"`
+	Blobs          []doc.BlobRef `json:"blobs,omitempty"`
+	EarlierItemIDs []string      `json:"earlier_item_ids,omitempty"`
+	UserInput      bool          `json:"user_input,omitempty"`
+	SourceBotID    string        `json:"source_bot_id,omitempty"`
 }
 
 func (r *ChatRuntime) restartResumePath() string {
@@ -106,6 +113,8 @@ func (r *ChatRuntime) saveRestartResume() {
 		if c.turn != nil && (c.working || c.sending || c.starting) {
 			entry.ActiveItemID = strings.TrimSpace(c.turn.pending.id)
 			entry.ActiveText = strings.TrimSpace(c.turn.pending.text)
+			entry.ActiveBlobs = restartBlobRefs(c.turn.pending.images)
+			entry.ActiveEarlierIDs = c.turn.pending.earlierItemIDs
 			entry.SourceBotID = c.turn.pending.sourceBotID
 			entry.HadProgress = turnHasProgress(c, entry.ActiveItemID)
 			if c.turn.exec != nil {
@@ -118,13 +127,16 @@ func (r *ChatRuntime) saveRestartResume() {
 				continue
 			}
 			text := strings.TrimSpace(p.text)
-			if text == "" {
+			if text == "" && len(p.images) == 0 {
 				continue
 			}
 			entry.Pending = append(entry.Pending, restartResumePending{
-				ID:          strings.TrimSpace(p.id),
-				Text:        text,
-				SourceBotID: p.sourceBotID,
+				ID:             strings.TrimSpace(p.id),
+				Text:           text,
+				Blobs:          restartBlobRefs(p.images),
+				EarlierItemIDs: p.earlierItemIDs,
+				UserInput:      p.userInput,
+				SourceBotID:    p.sourceBotID,
 			})
 		}
 		if entry.ActiveItemID == "" && entry.ActiveText == "" && entry.ExecItemID == "" && len(entry.Pending) == 0 {
@@ -150,6 +162,19 @@ func (r *ChatRuntime) saveRestartResume() {
 		return
 	}
 	_ = os.Rename(tmp, path)
+}
+
+func restartBlobRefs(images []core.ChatImage) []doc.BlobRef {
+	if len(images) == 0 {
+		return nil
+	}
+	refs := make([]doc.BlobRef, 0, len(images))
+	for i, image := range images {
+		refs = append(refs, doc.BlobRef{
+			BlobID: localstore.ChatBlobID(image, i), Name: image.Name, MediaType: image.MediaType,
+		})
+	}
+	return refs
 }
 
 // restoreRestartResume consumes the graceful-restart checkpoint once on
@@ -202,29 +227,40 @@ func (r *ChatRuntime) restoreRestartResume() {
 			}
 		} else if entry.ActiveText != "" || entry.ActiveItemID != "" {
 			prompt := entry.ActiveText
-			if entry.HadProgress || prompt == "" {
+			blobs := entry.ActiveBlobs
+			if entry.HadProgress || (prompt == "" && len(blobs) == 0) {
 				prompt = restartResumeContinuationPrompt
+				blobs = nil
 			}
 			r.appendNotice(c, restartResumeNoticeText, false)
-			r.enqueue(c, runtimePending{
-				text:        prompt,
-				id:          entry.ActiveItemID,
-				sourceBotID: entry.SourceBotID,
+			resumedActive = r.restoreRestartInput(c, restartResumePending{
+				ID: entry.ActiveItemID, Text: prompt, Blobs: blobs,
+				EarlierItemIDs: entry.ActiveEarlierIDs, SourceBotID: entry.SourceBotID,
 			})
-			resumedActive = true
 		}
 		for _, p := range entry.Pending {
-			if strings.TrimSpace(p.Text) == "" {
-				continue
+			if strings.TrimSpace(p.Text) != "" || len(p.Blobs) != 0 {
+				r.restoreRestartInput(c, p)
 			}
-			r.enqueue(c, runtimePending{
-				text:        p.Text,
-				id:          p.ID,
-				sourceBotID: p.SourceBotID,
-			})
 		}
 		if resumedActive {
 			r.changed()
 		}
 	}
+}
+
+func (r *ChatRuntime) restoreRestartInput(c *runtimeSession, saved restartResumePending) bool {
+	pending := runtimePending{
+		id: saved.ID, text: saved.Text, earlierItemIDs: saved.EarlierItemIDs,
+		userInput: saved.UserInput, sourceBotID: saved.SourceBotID,
+	}
+	images, err := r.loadImages(saved.Blobs)
+	if err != nil {
+		r.markInputUndelivered(c, pending)
+		r.notice(err.Error(), true)
+		return false
+	}
+	pending.images = images
+	r.enqueue(c, pending)
+	return true
 }
