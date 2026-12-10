@@ -764,16 +764,18 @@ func (a *App) workbenchBotRow(projectID string, entry sidebarBotEntry) {
 		tip += "\n" + botCapRunes(instr, 36)
 	}
 	b := ui.ButtonBase().Key("wb-bot:"+bot.Key()).Label("bot row "+name).
-		Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 8, 0, 18), s.Gap(8), s.Align(s.Center),
+		Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
 			s.When(active, sidebarActiveRow(t)),
 			s.When(!active, s.Hover(s.Background(sidebarHoverFill(t))))).Tooltip(tip)
 	b.Children(func() {
 		ink := sidebarRowInk(t, active)
-		ui.Box().Style(s.Width(20), s.Height(20), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
+		// The avatar sits in the same 16 DIP cage as every other rail icon,
+		// so bot names line up with Chat, Git and Files.
+		ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
 			Label("bot row avatar " + bot.Key()).Children(func() {
 			src, custom := a.botAvatarSource(t, projectID, bot.Key())
 			if custom && src != nil {
-				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(18), s.Height(18), s.Radius(5))
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(16), s.Height(16), s.Radius(4))
 				return
 			}
 			ui.Icon(jui.IconBot).Style(s.FontSize(15), s.TextColor(ink))
