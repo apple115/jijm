@@ -1459,12 +1459,6 @@ func (a *App) composer() {
 				if note != "" {
 					tip = tip + "（" + note + "）"
 				}
-				if !ready {
-					// A disabled button's own tooltip stays hidden, so this
-					// quiet glyph carries the reason the send cannot leave.
-					ui.Icon(jui.IconLock).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted)).
-						Label("send unavailable").Tooltip(tip)
-				}
 				disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || len(a.draftImages) == 0))
 				b := ui.ButtonBase().Style(
 					s.Width(26), s.Height(26), s.Radius(13), s.Align(s.Center), s.Justify(s.Center),
