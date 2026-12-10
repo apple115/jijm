@@ -14,7 +14,6 @@ import (
 	"jijm/internal/claude"
 	"jijm/internal/fsutil"
 	"jijm/internal/localstore"
-	"jijm/internal/remote"
 )
 
 // The chat engine controller. A chat belongs to jijm; each engine keeps its
@@ -448,6 +447,7 @@ func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 	}
 	c.engineSeq++
 	seq, chatID, gen := c.engineSeq, c.meta.ID, c.generation
+	projectID, title := c.meta.ProjectID, c.meta.Title
 	c.enginePending, c.engineError, c.engineTarget = true, "", string(id)
 	a.mirrorActive(c)
 	previous := c.engineWriteDone
@@ -460,11 +460,8 @@ func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		var settings remote.ChatSettings
-		err := l.Call(ctx, "chat.set_engine", map[string]any{
-			"chat_id": chatID,
-			"value":   string(id),
-		}, &settings)
+		settings, settledID, err := a.callChatSetting(ctx, l, "chat.set_engine", chatID, projectID, title, string(id))
+		chatID = settledID
 		a.submit(func() {
 			if c.meta.ID != chatID || c.generation != gen || c.engineSeq != seq {
 				return

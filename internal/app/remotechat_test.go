@@ -1284,6 +1284,34 @@ func TestRemoteChatPermissionModeReachesTheHostLiveLink(t *testing.T) {
 	})
 }
 
+// TestRemoteChatPermissionSwitchCreatesTheUnknownChat covers a permission
+// choice sent before the chat reached its host: the switch materializes the
+// chat and retries instead of surfacing unknown_chat.
+func TestRemoteChatPermissionSwitchCreatesTheUnknownChat(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setUnknownChat(f.chatID, true)
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+
+	f.ui.do(t, func() {
+		f.app.setChatPermissionMode(f.app.chatByID(f.chatID), "bypassPermissions")
+	})
+
+	waitFor(t, "the host to create the chat", 10*time.Second, func() bool {
+		created := f.backend.createdChatCalls()
+		return len(created) == 1 && created[0].ChatID == f.chatID
+	})
+	waitFor(t, "the retried permission choice", 10*time.Second, func() bool {
+		calls := f.backend.permissionCalls()
+		return len(calls) == 1 && calls[0] == "bypassPermissions"
+	})
+	waitFor(t, "the pending marker to clear", 10*time.Second, func() bool {
+		var pendingNow bool
+		f.ui.do(t, func() { pendingNow = f.app.chatByID(f.chatID).modePending })
+		return !pendingNow
+	})
+}
+
 // TestRemoteChatUnknownChatKeepsHostOnline verifies that chat.open returning
 // unknown_chat (e.g. a newly created local draft or a chat deleted on the
 // host) does not tear down the host connection or set LastError. When the host

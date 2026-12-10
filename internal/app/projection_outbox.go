@@ -106,49 +106,90 @@ func (a *App) runOutboxHost(hostID string, link *remoteChatLink) {
 }
 
 func (a *App) createHostChatForOutbox(link *remoteChatLink, entry projectionOutboxEntry) bool {
+	title := ""
+	if meta, ok := a.projection.ChatMeta(entry.ChatID); ok {
+		title = meta.Title
+	}
+	if _, err := a.createHostChat(link, entry.ChatID, entry.ProjectID, title); err != nil {
+		a.projection.MarkOutboxError(entry.ID, err.Error())
+		a.submit(func() { a.setOutboxRowState(entry, "error", err.Error()) })
+		return false
+	}
+	a.projection.MarkOutboxQueued(entry.ID)
+	return true
+}
+
+// createHostChat materializes chatID on its host and returns the id the host
+// settled on. A chat created in this window lives only in the projection until
+// its first send reaches the host; the send outbox and every live chat write
+// ask for the same creation first, so the host knows the chat.
+func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	params := map[string]any{
-		"project_id": entry.ProjectID,
-		"chat_id":    entry.ChatID,
+		"project_id": projectID,
+		"chat_id":    chatID,
 	}
-	if meta, ok := a.projection.ChatMeta(entry.ChatID); ok {
-		if title := strings.TrimSpace(meta.Title); title != "" && !isDefaultChatTitle(title) {
-			params["title"] = title
-		}
+	if title = strings.TrimSpace(title); title != "" && !isDefaultChatTitle(title) {
+		params["title"] = title
 	}
 	var result struct {
 		ChatID string `json:"chat_id"`
 	}
 	if err := link.Call(ctx, "chat.new", params, &result); err != nil {
-		a.projection.MarkOutboxError(entry.ID, err.Error())
-		a.submit(func() { a.setOutboxRowState(entry, "error", err.Error()) })
-		return false
+		return "", err
 	}
-	if strings.TrimSpace(result.ChatID) == "" {
-		a.projection.MarkOutboxError(entry.ID, "host 未返回会话 ID")
-		return false
+	adopted := strings.TrimSpace(result.ChatID)
+	if adopted == "" {
+		return "", errors.New("host 未返回会话 ID")
 	}
-	if result.ChatID == entry.ChatID {
-		a.projection.MarkOutboxQueued(entry.ID)
-		chatID, hostID := entry.ChatID, link.record.HostID
+	if adopted != chatID {
+		if a.projection != nil {
+			a.projection.RenameChat(chatID, adopted)
+			a.projection.RenameOutboxChat(chatID, adopted)
+		}
+		oldID, newID := chatID, adopted
 		a.submit(func() {
 			if a.stopping {
 				return
 			}
-			a.syncRemoteChatLink()
-			if l := a.remoteChatLinkForHost(hostID); l != nil && l.ChatID() == chatID && l.projectedChatID != chatID {
-				l.wakeWatch()
-			}
+			a.adoptHostChatID(oldID, newID)
 		})
-		return true
 	}
-	a.projection.RenameChat(entry.ChatID, result.ChatID)
-	a.projection.RenameOutboxChat(entry.ChatID, result.ChatID)
-	a.projection.MarkOutboxQueued(entry.ID)
-	oldID, newID := entry.ChatID, result.ChatID
-	a.submit(func() { a.adoptHostChatID(oldID, newID) })
-	return true
+	hostID := link.record.HostID
+	a.submit(func() {
+		if a.stopping {
+			return
+		}
+		a.syncRemoteChatLink()
+		if l := a.remoteChatLinkForHost(hostID); l != nil && l.ChatID() == adopted && l.projectedChatID != adopted {
+			l.wakeWatch()
+		}
+	})
+	return adopted, nil
+}
+
+// callChatSetting sends one live chat setting to the host. A chat created in
+// this window lives only in the projection until its first send reaches the
+// host; unknown_chat therefore materializes it first and retries once. The
+// second result is the id the host settled on.
+func (a *App) callChatSetting(ctx context.Context, link *remoteChatLink, method, chatID, projectID, title, value string) (remote.ChatSettings, string, error) {
+	params := map[string]any{
+		"chat_id": chatID,
+		"value":   value,
+	}
+	var settings remote.ChatSettings
+	err := link.Call(ctx, method, params, &settings)
+	if !isRemoteUnknownChatError(err) {
+		return settings, chatID, err
+	}
+	adopted, createErr := a.createHostChat(link, chatID, projectID, title)
+	if createErr != nil {
+		return settings, chatID, createErr
+	}
+	params["chat_id"] = adopted
+	err = link.Call(ctx, method, params, &settings)
+	return settings, adopted, err
 }
 
 func outboxSendParams(entry projectionOutboxEntry) map[string]any {

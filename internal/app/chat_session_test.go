@@ -163,6 +163,102 @@ func TestRemoteChatEngineSwitchNeedsTheLiveLink(t *testing.T) {
 	}
 }
 
+// TestRemoteChatEngineSwitchCreatesTheUnknownChat covers a chat that exists
+// only in this window's projection: the host answers chat.set_engine with
+// unknown_chat until the switch materializes the chat there, then the retried
+// switch lands.
+func TestRemoteChatEngineSwitchCreatesTheUnknownChat(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setUnknownChat(f.chatID, true)
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+
+	f.ui.do(t, func() {
+		if err := f.app.switchChatEngine(f.app.chatByID(f.chatID), chatengine.Codex, true); err != nil {
+			t.Fatalf("switchChatEngine: %v", err)
+		}
+	})
+
+	waitFor(t, "the host to create the chat", 10*time.Second, func() bool {
+		created := f.backend.createdChatCalls()
+		return len(created) == 1 && created[0].ChatID == f.chatID
+	})
+	waitFor(t, "the retried engine choice", 10*time.Second, func() bool {
+		calls := f.backend.engineCalls()
+		return len(calls) == 1 && calls[0] == "codex"
+	})
+	waitFor(t, "the reply to settle the engine chip", 10*time.Second, func() bool {
+		var pending bool
+		var engine, engineErr string
+		f.ui.do(t, func() {
+			c := f.app.chatByID(f.chatID)
+			pending, engine, engineErr = c.enginePending, c.meta.Engine, c.engineError
+		})
+		return !pending && engine == "codex" && engineErr == ""
+	})
+}
+
+// TestRemoteChatModelSwitchCreatesTheUnknownChat covers a model choice sent
+// before the chat reached its host: the switch materializes the chat and
+// retries instead of surfacing unknown_chat.
+func TestRemoteChatModelSwitchCreatesTheUnknownChat(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setUnknownChat(f.chatID, true)
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	f.backend.setChatSettings(remote.ChatSettings{Model: "opus"})
+
+	f.ui.do(t, func() { f.app.setChatModel(f.app.chatByID(f.chatID), "opus") })
+
+	waitFor(t, "the host to create the chat", 10*time.Second, func() bool {
+		created := f.backend.createdChatCalls()
+		return len(created) == 1 && created[0].ChatID == f.chatID
+	})
+	waitFor(t, "the retried model choice", 10*time.Second, func() bool {
+		calls := f.backend.modelCalls()
+		return len(calls) == 1 && calls[0] == "opus"
+	})
+	waitFor(t, "the reply to settle the model chip", 10*time.Second, func() bool {
+		var pending bool
+		var model, modelErr string
+		f.ui.do(t, func() {
+			c := f.app.chatByID(f.chatID)
+			pending, model, modelErr = c.modelPending, c.currentModel, c.modelError
+		})
+		return !pending && model == "opus" && modelErr == ""
+	})
+}
+
+// TestRemoteChatEffortSwitchCreatesTheUnknownChat covers a reasoning-effort
+// choice sent before the chat reached its host.
+func TestRemoteChatEffortSwitchCreatesTheUnknownChat(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setUnknownChat(f.chatID, true)
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	f.backend.setChatSettings(remote.ChatSettings{Effort: "max"})
+
+	f.ui.do(t, func() { f.app.setChatEffort(f.app.chatByID(f.chatID), "max") })
+
+	waitFor(t, "the host to create the chat", 10*time.Second, func() bool {
+		created := f.backend.createdChatCalls()
+		return len(created) == 1 && created[0].ChatID == f.chatID
+	})
+	waitFor(t, "the retried effort choice", 10*time.Second, func() bool {
+		calls := f.backend.effortCalls()
+		return len(calls) == 1 && calls[0] == "max"
+	})
+	waitFor(t, "the reply to settle the effort chip", 10*time.Second, func() bool {
+		var pending bool
+		var effortErr string
+		f.ui.do(t, func() {
+			c := f.app.chatByID(f.chatID)
+			pending, effortErr = c.effortPending, c.effortError
+		})
+		return !pending && effortErr == ""
+	})
+}
+
 func TestRemoteChatSessionOldHostCommands(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })

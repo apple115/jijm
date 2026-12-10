@@ -9,7 +9,6 @@ import (
 
 	"jijm/internal/claude"
 	"jijm/internal/core"
-	"jijm/internal/remote"
 )
 
 // permissionModeChoices is the two modes ClaudeModel offers: auto (default)
@@ -159,14 +158,12 @@ func (a *App) sendRemoteChatPermissionMode(c *chatState) {
 	seq := c.modeRemoteSeq
 	c.modeRemoteInFlight = true
 	chatID, gen := c.meta.ID, c.generation
+	projectID, title := c.meta.ProjectID, c.meta.Title
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		var settings remote.ChatSettings
-		err := link.Call(ctx, "chat.set_permission", map[string]any{
-			"chat_id": chatID,
-			"value":   mode,
-		}, &settings)
+		settings, settledID, err := a.callChatSetting(ctx, link, "chat.set_permission", chatID, projectID, title, mode)
+		chatID = settledID
 		a.submit(func() {
 			if seq != c.modeRemoteSeq {
 				// A newer send owns the in-flight marker.

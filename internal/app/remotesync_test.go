@@ -332,6 +332,9 @@ func (b *remoteHostTestBackend) commandSnapshots() []string {
 func (b *remoteHostTestBackend) SetChatModel(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.unknownChats[chatID] {
+		return remote.ErrUnknownChat
+	}
 	b.models = append(b.models, value)
 	return nil
 }
@@ -340,6 +343,9 @@ func (b *remoteHostTestBackend) SetChatModel(chatID, value string) error {
 func (b *remoteHostTestBackend) SetChatEffort(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.unknownChats[chatID] {
+		return remote.ErrUnknownChat
+	}
 	b.efforts = append(b.efforts, value)
 	return nil
 }
@@ -348,6 +354,9 @@ func (b *remoteHostTestBackend) SetChatEffort(chatID, value string) error {
 func (b *remoteHostTestBackend) SetChatPermission(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.unknownChats[chatID] {
+		return remote.ErrUnknownChat
+	}
 	b.permissions = append(b.permissions, value)
 	b.chatSettings.Mode = value
 	return nil
@@ -358,6 +367,9 @@ func (b *remoteHostTestBackend) SetChatPermission(chatID, value string) error {
 func (b *remoteHostTestBackend) SetChatEngine(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.unknownChats[chatID] {
+		return remote.ErrUnknownChat
+	}
 	b.engineSets = append(b.engineSets, value)
 	b.chatSettings.Engine = value
 	return nil
@@ -433,6 +445,12 @@ func (b *remoteHostTestBackend) engineCalls() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.engineSets...)
+}
+
+func (b *remoteHostTestBackend) createdChatCalls() []remote.NewChatParams {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]remote.NewChatParams(nil), b.createdChats...)
 }
 
 func (b *remoteHostTestBackend) setChatSettings(settings remote.ChatSettings) {

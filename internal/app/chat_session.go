@@ -7,7 +7,6 @@ import (
 	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/host"
-	"jijm/internal/remote"
 )
 
 const remoteCommandsUnsupported = "host 版本不支持斜杠命令，请在 host 上升级"
@@ -206,6 +205,7 @@ func (s remoteChatSession) SetModel(value string) {
 	done := make(chan struct{})
 	c.modelWriteDone = done
 	chatID, gen := c.meta.ID, c.generation
+	projectID, title := c.meta.ProjectID, c.meta.Title
 	go func() {
 		defer close(done)
 		if previous != nil {
@@ -213,11 +213,8 @@ func (s remoteChatSession) SetModel(value string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		var settings remote.ChatSettings
-		err := l.Call(ctx, "chat.set_model", map[string]any{
-			"chat_id": chatID,
-			"value":   value,
-		}, &settings)
+		settings, settledID, err := s.app.callChatSetting(ctx, l, "chat.set_model", chatID, projectID, title, value)
+		chatID = settledID
 		s.app.submit(func() {
 			if c.meta.ID != chatID || c.generation != gen || c.modelSeq != seq {
 				return
@@ -263,6 +260,7 @@ func (s remoteChatSession) SetEffort(value string) {
 	done := make(chan struct{})
 	c.effortWriteDone = done
 	chatID, gen := c.meta.ID, c.generation
+	projectID, title := c.meta.ProjectID, c.meta.Title
 	go func() {
 		defer close(done)
 		if previous != nil {
@@ -270,11 +268,8 @@ func (s remoteChatSession) SetEffort(value string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		var settings remote.ChatSettings
-		err := l.Call(ctx, "chat.set_effort", map[string]any{
-			"chat_id": chatID,
-			"value":   value,
-		}, &settings)
+		settings, settledID, err := s.app.callChatSetting(ctx, l, "chat.set_effort", chatID, projectID, title, value)
+		chatID = settledID
 		s.app.submit(func() {
 			if c.meta.ID != chatID || c.generation != gen || c.effortSeq != seq {
 				return
