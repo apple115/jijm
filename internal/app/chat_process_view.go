@@ -213,9 +213,36 @@ func (a *App) turnProcessWindow(row chatRow) {
 	}
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		a.turnProcessChip(steps)
+		a.turnProcessLiveLine(tools)
 		for _, step := range tools {
 			a.toolImage(step)
 		}
+	})
+}
+
+// turnProcessLiveLine names the call the turn is on in one quiet line under
+// the chip. It is the running step itself, not a log: each new call replaces
+// the one before it, and the line goes when the turn settles.
+func (a *App) turnProcessLiveLine(tools []ChatItem) {
+	last := tools[len(tools)-1]
+	live := sel(a, func() bool {
+		return !last.ToolDone && !last.ToolUnknown && a.liveToolID() == last.ID
+	})
+	ui.Show(live, func() {
+		c := ui.Current()
+		t := c.Theme()
+		line := chatToolFoldLine(last)
+		if line == "" {
+			return
+		}
+		ui.Text(line).Style(
+			s.Width(s.Fill),
+			s.Padding(2, 0, 1, 0),
+			s.FontSize(textSize(textInterface, 0)),
+			s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
+			s.SingleLine(true),
+			s.MinWidth(0),
+		)
 	})
 }
 

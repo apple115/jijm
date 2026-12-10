@@ -111,6 +111,35 @@ func TestProcessChipSettlesWhenTheTurnEnds(t *testing.T) {
 	}
 }
 
+func TestProcessChipNamesTheRunningStep(t *testing.T) {
+	a := New("")
+	a.chat = []ChatItem{
+		{ID: "msg:1", Kind: ChatUser, Text: "go"},
+		toolItem("tool:1", "git status", true, true),
+		{ID: "tool:2", Kind: ChatTool, ToolName: "Edit", ToolInput: []byte(`{"file_path":"internal/app/chat_process_view.go"}`)},
+	}
+	a.orchWorking = true
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	tt.Frame()
+	if !tt.HasText("执行中 · 2 步") {
+		t.Fatalf("running chip missing: %q", tt.Texts())
+	}
+	if !tt.HasText("Edit · chat_process_view.go") {
+		t.Fatalf("running step line missing: %q", tt.Texts())
+	}
+
+	a.chat[2].ToolDone, a.chat[2].ToolOK = true, true
+	a.chat[2].ToolEnd = time.Now()
+	a.orchWorking = false
+	tt.Frame()
+	if !tt.HasText("已执行 2 个步骤") {
+		t.Fatalf("chip did not settle after the turn: %q", tt.Texts())
+	}
+	if tt.HasText("Edit · chat_process_view.go") {
+		t.Fatalf("settled turn still shows the running step: %q", tt.Texts())
+	}
+}
+
 func countText(texts []string, want string) int {
 	n := 0
 	for _, text := range texts {
