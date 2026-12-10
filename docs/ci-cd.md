@@ -202,7 +202,11 @@ git push origin v0.1.2-preview.1
 6. `ditto -c -k --keepParent` 压缩整个 `.app`（不用 `zip -r`，`ditto` 保留 bundle 的符号链接和扩展属性），计算 zip 与更新归档的 SHA-256 / 字节数。
 7. 生成 `preview-manifest.json`。
 8. 创建或复用该 tag 的 **draft** release；先上传 zip / tar.gz，再上传 `update-darwin-arm64.json` 和 `preview-manifest.json`，最后显式 `gh release edit --draft=false --prerelease` 发布。manifest 永远在文件之后可见，失败只会留下 draft。
-9. 不再上传 workflow artifact：release 资产就是交付物，Actions 制品受存储配额限制，重复一份没有意义。
+9. 版本 release 发布后，把同一份 manifest 覆盖到滚动 prerelease `app-latest`。preview 版 app 直接读取
+   `releases/download/app-latest/update-darwin-arm64.json`（`internal/app/update_source.go` 的
+   `SetSource`），不再用未认证的 GitHub API 列 release；该 API 每个出口 IP 每小时只有 60 次，
+   被共享出口用完时更新检查会以 403 失败。manifest 里的归档 URL 仍指向版本 tag，签名校验不变。
+10. 不再上传 workflow artifact：release 资产就是交付物，Actions 制品受存储配额限制，重复一份没有意义。
 
 job 超时 45 分钟；并发组 `preview-${{ github.ref }}`，不取消进行中的 run，避免上传中途被终止。
 
@@ -398,6 +402,7 @@ sudo jijm-host update   # 或先 jijm-host update --check
 ### GUI（macOS）
 
 - CI 在每次 push 到 `master` / `main` 时发布新的 preview（版本 `<base>-preview.<commit count>`，与本地构建一致），见 [Preview](#previewpreviewyml)。
+- 更新检查读取滚动 `app-latest` release 里的 manifest，不访问 GitHub API；每次 preview 发布后由工作流覆盖刷新。
 - app 检查到更新后，侧栏出现提示；点一下就直接下载并安装，完成后提示「新版本已就绪 · 点击重启」。
 - 原生更新窗口保留在 设置 → 关于，检查、下载、安装都在那里可见；安装前会重新拉 feed，不会降级。
 - 检查超时 20 秒；当前已是最新时不显示提示。

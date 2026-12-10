@@ -453,3 +453,29 @@ jobs:
             echo "${GITHUB_SERVER_URL}/${PREVIEW_REPO}/releases/tag/${TAG}"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Refresh rolling update feed
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Apps read this fixed manifest directly, so update checks never
+          # touch the rate-limited GitHub releases API. Refresh it only after
+          # the versioned release is live, since its archive URL points there.
+          tag=app-latest
+          if ! gh release view "$tag" --repo "$PREVIEW_REPO" >/dev/null 2>&1; then
+            gh release create "$tag" \
+              --repo "$PREVIEW_REPO" \
+              --prerelease \
+              --title "jijm rolling update feed" \
+              --notes "The manifest of the newest published preview, refreshed by every preview build."
+          fi
+          gh release upload "$tag" \
+            --repo "$PREVIEW_REPO" \
+            --clobber \
+            "dist/update-darwin-arm64.json"
+
+          {
+            echo "### Rolling update feed"
+            echo "${GITHUB_SERVER_URL}/${PREVIEW_REPO}/releases/download/${tag}/update-darwin-arm64.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+

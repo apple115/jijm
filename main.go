@@ -20,6 +20,12 @@ import (
 	"jijm/internal/sshlogs"
 )
 
+// previewUpdateManifest is refreshed by every preview publish, after the
+// versioned release is live. Reading it directly keeps update checks off the
+// GitHub releases API, whose unauthenticated calls are limited to 60 an hour
+// per address.
+const previewUpdateManifest = "https://github.com/apple115/jijm-releases/releases/download/app-latest/update-darwin-arm64.json"
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == sshlogs.MCPCommand {
 		if err := sshlogs.RunCommand(context.Background(), os.Args[2:], os.Stdin, os.Stdout); err != nil {
@@ -34,10 +40,12 @@ func main() {
 	// checks on its own; Settings → About explains that instead of opening
 	// an empty window.
 	mygo.Use(updater.Plugin)
-	// Preview builds also accept prereleases; stable builds keep to stable
-	// releases.
+	// Preview builds also accept prereleases and read the rolling preview
+	// manifest, which avoids the rate-limited GitHub releases API; stable
+	// builds keep to stable releases.
 	if strings.Contains(mygo.App.Version(), "-preview") {
 		mygo.Updater.SetPrereleases(true)
+		mygo.Updater.SetSource(platform.UpdateSource{ManifestURL: previewUpdateManifest})
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
