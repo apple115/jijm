@@ -1,5 +1,11 @@
 package core
 
+// DefaultChatEngine is the engine a new chat starts on. Stored names are
+// engine values (empty is Claude Code), so this is the row's engine field.
+// A chat written before engines existed still reads as Claude Code; only
+// chats created from now on start here.
+const DefaultChatEngine = "pi"
+
 // Chat is one conversation in the tab row. It owns a Claude session id and
 // an optional project; messages stay in the sidecar's transcript.
 type Chat struct {

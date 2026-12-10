@@ -63,6 +63,7 @@ func projectSwitchFixture(t *testing.T) (*App, *chatState, chan func(), chan pro
 	c.items = []ChatItem{{ID: "user-a", Kind: ChatUser, Text: "only A knows this"}}
 	c.generation, c.orchProjectID = 7, c.meta.ProjectID
 	c.orch = newProjectSwitchSession()
+	c.orchEffort = c.meta.Effort
 	a.chats = []*chatState{c}
 	a.loadActiveMirror(c)
 	posted := make(chan func(), 128)
@@ -106,7 +107,7 @@ func TestProjectChatSwitchStartsFreshAndRestoresSource(t *testing.T) {
 	first.models = []claude.ModelInfo{{Value: "a-model"}}
 	first.modelsLoaded = true
 	first.composer.slashOpen = true
-	first.meta.Model, first.meta.Effort = "a-model", "high"
+	first.meta.Model, first.meta.Effort = "a-model", "max"
 	original := first.meta
 	a.runs = []Run{{ID: "a-run", ChatID: first.meta.ID, Project: first.meta.ProjectID, Cwd: a.projects[0].Path, Status: "working"}}
 
@@ -123,8 +124,8 @@ func TestProjectChatSwitchStartsFreshAndRestoresSource(t *testing.T) {
 		strings.Contains(call.opts.SystemPrompt, "only A knows this") {
 		t.Fatalf("target launch reused the source environment: %+v", call.opts)
 	}
-	if call.opts.Model != "" || call.opts.Effort != "" {
-		t.Fatalf("target inherited source model/effort: %+v", call.opts)
+	if call.opts.Model != "" || call.opts.Effort != defaultEffort {
+		t.Fatalf("target did not start at the new-chat defaults: %+v", call.opts)
 	}
 	if first.meta != original || first.generation != 7 || first.orch != source || source.closed.Load() != 0 || source.interrupted.Load() != 0 {
 		t.Fatal("switch modified or stopped the source session")

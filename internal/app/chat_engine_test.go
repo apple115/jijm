@@ -15,6 +15,24 @@ import (
 	"jijm/internal/claude"
 )
 
+// A chat created now starts on the product default engine, with the default
+// effort; chatEngineID reads the stored row value, which is what the composer
+// chip and the start path both use.
+func TestNewChatStartsOnTheDefaultEngine(t *testing.T) {
+	old := newChatEngine
+	newChatEngine = defaultChatEngine
+	t.Cleanup(func() { newChatEngine = old })
+	settingsFile(t)
+	a := New("")
+	c := a.active()
+	if c.meta.Engine != defaultChatEngine || chatEngineID(c.meta).Name() != "Pi" {
+		t.Fatalf("new chat engine = %q", c.meta.Engine)
+	}
+	if c.meta.Effort != defaultEffort {
+		t.Fatalf("new chat effort = %q", c.meta.Effort)
+	}
+}
+
 func TestChatEngineSwitchPreservesNativeSessionsAndHandsOffMissingText(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	oldFind := findChatEngine

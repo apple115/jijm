@@ -110,6 +110,8 @@ var (
 	localHostname           = core.LocalHostname
 	normalizeChatRef        = core.NormalizeChatRef
 	effortChoices           = core.EffortChoices
+	defaultEffort           = core.DefaultEffort
+	defaultChatEngine       = core.DefaultChatEngine
 	validEffort             = core.ValidEffort
 	normalizeBotMemoryScope = core.NormalizeBotMemoryScope
 	validateBotProjectID    = core.ValidateBotProjectID

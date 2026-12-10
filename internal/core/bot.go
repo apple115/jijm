@@ -27,6 +27,10 @@ const (
 
 var EffortChoices = []string{"", "low", "medium", "high", "xhigh", "max"}
 
+// DefaultEffort is the reasoning effort a new chat starts with. Inherit ("")
+// remains a choice, but only when someone picks it.
+const DefaultEffort = "high"
+
 func ValidEffort(value string) bool {
 	for _, choice := range EffortChoices {
 		if value == choice {

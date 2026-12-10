@@ -70,6 +70,11 @@ func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 	c.meta.Role = ChatRoleBot
 	c.meta.BotID = key
 	c.meta.ParentChat = ""
+	// Bot chats keep Claude Code and inherit the bot record's effort rather
+	// than the new-chat defaults: their prompt and tools are bound to that CLI,
+	// and editing the record still changes what its chat runs.
+	c.meta.Engine = ""
+	c.meta.Effort = ""
 	// The bot chat always runs the auto permission mode.
 	c.meta.Mode = "auto"
 	a.bindNewChatHost(c, projectID, "")

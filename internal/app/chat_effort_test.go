@@ -12,6 +12,21 @@ import (
 
 func effortPtr(v string) *string { return &v }
 
+// A new chat starts at the default effort; Inherit is a choice, not the
+// starting point.
+func TestNewChatStartsAtDefaultEffort(t *testing.T) {
+	waitSettings()
+	settingsFile(t)
+	a := New("")
+	c := a.active()
+	if c.meta.Effort != defaultEffort {
+		t.Fatalf("new chat effort = %q", c.meta.Effort)
+	}
+	if label, _ := effortStatus(c); label != defaultEffort {
+		t.Fatalf("effort chip = %q", label)
+	}
+}
+
 func TestEffortPersistsPerChatAndSwitches(t *testing.T) {
 	waitSettings()
 	settingsFile(t)

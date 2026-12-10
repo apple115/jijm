@@ -285,6 +285,10 @@ func TestEnsureBotChatPerBot(t *testing.T) {
 		secondChat.Title != second.Name {
 		t.Fatalf("second bot chat = %+v", secondChat)
 	}
+	// A bot chat inherits the record's effort, not the new-chat default.
+	if secondChat.Effort != "" {
+		t.Fatalf("bot chat took the new-chat effort: %+v", secondChat)
+	}
 
 	primaryChat, created, err := f.app.EnsureProjectBotChat("p1")
 	if err != nil {

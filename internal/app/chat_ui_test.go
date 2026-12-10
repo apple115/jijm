@@ -536,6 +536,7 @@ func TestTurnEndKeepsAnAlignedChat(t *testing.T) {
 	c := newChatState("chat 1", "p1")
 	c.orch = &fakeOrch{turns: make(chan string, 1)}
 	c.orchProjectID = "p1"
+	c.orchEffort = c.meta.Effort
 	c.orchWorking = true
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID

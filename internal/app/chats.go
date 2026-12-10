@@ -200,16 +200,26 @@ type pendingTurn struct {
 	phone bool
 }
 
+// newChatEngine is the engine a chat created now starts on. Tests that
+// exercise the Claude Code path replace it with "" (see TestMain); production
+// uses the product default.
+var newChatEngine = defaultChatEngine
+
 // newChatState makes a chat with a fresh 8-hex id. Every chat this build
 // creates participates in automatic titles; only a chat read back from a
 // document written before the field existed is ineligible.
 func newChatState(title, projectID string) *chatState {
 	now := time.Now()
+	// A new chat starts on the product default engine and reasoning effort;
+	// Inherit stays an effort choice, so the sidecar only leaves thinking
+	// unset when someone picks it.
 	c := &chatState{meta: Chat{
 		ID:        newChatIDFunc(),
 		Title:     title,
 		ProjectID: projectID,
 		Role:      ChatRoleUser,
+		Engine:    newChatEngine,
+		Effort:    defaultEffort,
 		Created:   now.Unix(),
 		Updated:   now.UnixMilli(),
 	}}

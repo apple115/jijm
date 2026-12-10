@@ -197,6 +197,7 @@ func TestChatModelOverrideUnaffectedByGlobalSync(t *testing.T) {
 	c := a.active()
 	c.meta.Model = "opus"
 	c.orchModel = "opus"
+	c.orchEffort = c.meta.Effort
 	s := &capabilitySession{}
 	c.orch = s
 	a.syncChatModel(c)

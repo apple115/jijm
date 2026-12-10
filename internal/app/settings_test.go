@@ -14,8 +14,11 @@ import (
 func settingsEqual(a, b settingsState) bool { return reflect.DeepEqual(a, b) }
 
 // TestMain gives every test a temporary settings file, so a test that
-// selects a run never writes the real user config.
+// selects a run never writes the real user config. It also pins new chats to
+// Claude Code: the suite was written against that sidecar path, and the
+// product default engine is covered on its own.
 func TestMain(m *testing.M) {
+	newChatEngine = ""
 	dir, err := os.MkdirTemp("", "jijm-settings-*")
 	if err != nil {
 		panic(err)
