@@ -9,7 +9,7 @@ import (
 
 	"jijm/internal/blobstore"
 	"jijm/internal/doc"
-	"jijm/internal/mobilehost"
+	"jijm/internal/hostcore"
 	"jijm/internal/remote"
 )
 
@@ -39,7 +39,7 @@ type countingBlobBackend struct {
 // server may call; the embedded nil backend panics on anything else.
 type blobHostBackend struct {
 	*remoteHostTestBackend
-	store mobilehost.StoreBackend
+	store hostcore.StoreBackend
 }
 
 func newBlobHostBackend(svc *localDocsService) *blobHostBackend {
@@ -600,7 +600,7 @@ func TestRemoteBlobFetchDropsTamperedBytesAndKeepsGoing(t *testing.T) {
 	}
 	client := dialAppBlobClient(t, srv.Addr().String(), fingerprint, device)
 
-	transfer := mobilehost.NewBlobTransfer(clientSvc, hostSvc.DeviceID())
+	transfer := hostcore.NewBlobTransfer(clientSvc, hostSvc.DeviceID())
 	transfer.RunPass(context.Background(), client)
 
 	if ok, err := clientSvc.BlobStored(badID); err != nil || ok {

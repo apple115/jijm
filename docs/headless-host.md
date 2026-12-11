@@ -1,6 +1,6 @@
 # 无窗口 host（M5-lite）
 
-`jijm-host` 独立运行核心运行时与服务层（`internal/mobilehost`、`internal/host`、`internal/localstore`、
+`jijm-host` 独立运行核心运行时与服务层（`internal/hostcore`、`internal/host`、`internal/localstore`、
 `internal/chatengine`、`internal/core`），不依赖 `internal/app` 或 `mygo`，既不创建窗口也不调用
 `mygo.App.Run()`。它读取同一份设置、同一份本地文档，复用同样的 `hc` 客户端和手机监听器；手机发来的
 `chat.send` 走与桌面端相同的对话引擎与 bot 运行时。

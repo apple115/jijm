@@ -59,7 +59,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/workflow":   LayerInfra,
 	"jijm/internal/platform":   LayerInfra,
 	"jijm/internal/localstore": LayerInfra,
-	"jijm/internal/mobilehost": LayerInfra,
+	"jijm/internal/hostcore":   LayerInfra,
 	"jijm/internal/screencast": LayerInfra,
 	"jijm/internal/schedule":   LayerInfra,
 	"jijm/internal/layerfs":    LayerInfra,
@@ -109,7 +109,7 @@ var LegacyAllowlist = map[string]string{
 	"forbidimp|jijm/internal/app|schedule_ui.go|os":                                      "migration debt: move host timezone reads behind an L2 worker",
 	"forbidimp|jijm/internal/app|schedule_ui.go|jijm/internal/host":                      "migration debt: move host RPC behind an L2 worker",
 	"forbidimp|jijm/internal/app|schedule_ui.go|jijm/internal/schedule":                  "migration debt: move schedule calls behind an L2 worker",
-	"forbidimp|jijm/internal/app|workbench_view.go|jijm/internal/mobilehost":             "migration debt: move mobile state behind a non-UI file",
+	"forbidimp|jijm/internal/app|workbench_view.go|jijm/internal/hostcore":               "migration debt: move mobile state behind a non-UI file",
 }
 
 // AllowKey builds the canonical key for LegacyAllowlist.

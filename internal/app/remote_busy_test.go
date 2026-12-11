@@ -80,3 +80,29 @@ func TestRemoteChatWorkingFollowsTheProjection(t *testing.T) {
 		t.Fatal("a local chat was read as a remote working chat")
 	}
 }
+
+// TestRemoteChatWorkingPrefersTheHostTurnFlag checks the stop signal: the
+// host's own-turn flag wins over the folded status (which also counts worker
+// activity), and a host that predates the field falls back to status.
+func TestRemoteChatWorkingPrefersTheHostTurnFlag(t *testing.T) {
+	a, _, l := remoteStatusFixture(t)
+	l.state = remoteChatOnline
+	c := a.active()
+	turn := func(v bool) *bool { return &v }
+
+	for _, tc := range []struct {
+		name    string
+		summary remote.ChatSummary
+		want    bool
+	}{
+		{"own turn", remote.ChatSummary{Status: "running", TurnRunning: turn(true)}, true},
+		{"worker only", remote.ChatSummary{Status: "running", TurnRunning: turn(false)}, false},
+		{"older host", remote.ChatSummary{Status: "running"}, true},
+		{"idle", remote.ChatSummary{Status: "idle", TurnRunning: turn(false)}, false},
+	} {
+		l.hostChats = map[string]remote.ChatSummary{c.meta.ID: tc.summary}
+		if got := a.remoteChatWorking(c); got != tc.want {
+			t.Fatalf("%s: working = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

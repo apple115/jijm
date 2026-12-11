@@ -73,7 +73,7 @@ type ChatStop struct {
 
 | 投影器 | 数据来源 | 生命周期 | 写入 |
 | --- | --- | --- | --- |
-| 引擎投影器 `mobilehost.AgentStatusTracker` | 引擎事件（tool start/end + task 通知） | 跟随会话进程，内存态 | 单写者：会话的消息循环 |
+| 引擎投影器 `hostcore.AgentStatusTracker` | 引擎事件（tool start/end + task 通知） | 跟随会话进程，内存态 | 单写者：会话的消息循环 |
 | Host 投影器 `app.chatActivities` | `a.runs`（hc 终端快照，按 `jijm.chat` 归属） | 跟随终端状态 | 单写者：run reconcile |
 
 两者不共享可变状态，只在组装快照时合并，顺序固定：task(running) → loop → todo → task(done)。
@@ -85,7 +85,7 @@ type ChatStop struct {
   `engine.TaskUpdate{TaskID, ToolID, Status, Text, Subtype}`，该 user 帧不再产出文本事件。
   其他引擎没有这个协议就不发事件，不伪造（保持原反目标）。
 - **tracker 只消费类型化事件**：`OnToolStart` / `OnToolEnd` / `OnNewUserTurn` 收成一个
-  `OnEvent(engineID, ev, now)`，新 kind 不再需要改 `app/orchestrator.go` 和 `mobilehost/session.go`
+  `OnEvent(engineID, ev, now)`，新 kind 不再需要改 `app/orchestrator.go` 和 `hostcore/session.go`
   两处调用点。
 - **收敛规则**：`task` 跨 turn 存活，完成态留到下一次用户提问；`loop` 到期即消失；
   全部完成的 `todo` 在下一轮清理。`HasActiveKeepAlive` 覆盖 running 的 task，别让 1 小时空闲回收
@@ -107,7 +107,7 @@ type ChatStop struct {
 ## 6. 代码入口
 
 - 翻译器：[internal/engine/claude.go](../../../internal/engine/claude.go)、[engine.go](../../../internal/engine/engine.go)
-- 引擎投影器：[internal/mobilehost/agent_status.go](../../../internal/mobilehost/agent_status.go)
+- 引擎投影器：[internal/hostcore/agent_status.go](../../../internal/hostcore/agent_status.go)
 - host 投影器：[internal/app/view.go](../../../internal/app/view.go)（`chatRuns`）、[runs.go](../../../internal/host/runs.go)
 - 胶囊与卡片：[internal/app/chat_agent_status_view.go](../../../internal/app/chat_agent_status_view.go)、[ios ChatView.swift](../../../ios/JijmMobile/Views/ChatView.swift)
 - 协议：[internal/remote/proto.go](../../../internal/remote/proto.go)、[server.go](../../../internal/remote/server.go)

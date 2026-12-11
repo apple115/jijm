@@ -194,6 +194,12 @@ type ChatSummary struct {
 	Preview       string `json:"preview"`
 	Status        string `json:"status"`
 	NeedsApproval bool   `json:"needs_approval"`
+	// TurnRunning marks a chat whose own turn the host is executing right
+	// now, whoever sent the message. It is the stop control's signal: worker
+	// activity also reads as Status "running", but cannot be interrupted as a
+	// chat turn. Nil on a host that predates the field; clients then fall
+	// back to Status.
+	TurnRunning *bool `json:"turn_running,omitempty"`
 	// NeedsAnswer marks a pending permission row that asks structured
 	// questions, so the phone can say “需要你回答” instead of “待审批”.
 	// It is additive: older clients ignore it and older servers omit it.

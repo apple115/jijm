@@ -2,7 +2,7 @@
 // calls: the operation names, argument parsing, shared output shapes, the
 // policy every host must apply and the tools that only read state.
 //
-// The GUI shell (internal/app) and the headless host (internal/mobilehost)
+// The GUI shell (internal/app) and the headless host (internal/hostcore)
 // differ in where they read and write runtime state, not in what a tool means.
 // Each implements Reader over its own data source; the tools here are written
 // against that interface so the two hosts cannot drift apart. Tools that start

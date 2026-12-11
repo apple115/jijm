@@ -5,11 +5,11 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/mobilehost"
+	"jijm/internal/hostcore"
 	"jijm/internal/remote"
 )
 
-var truncateUTF8 = mobilehost.TruncateUTF8
+var truncateUTF8 = hostcore.TruncateUTF8
 
 func remoteChatStatus(c *chatState, runs []Run) (string, bool) {
 	pending := c.itemFacts().hasPending
@@ -63,7 +63,7 @@ func (a *App) regenerateMobileRelayRoom() error {
 	})
 }
 
-func validateMobilePort(port int) error { return mobilehost.ValidatePort(port) }
+func validateMobilePort(port int) error { return hostcore.ValidatePort(port) }
 
 func (a *App) mobileListening() bool { return a.localMobile.state.Listening }
 

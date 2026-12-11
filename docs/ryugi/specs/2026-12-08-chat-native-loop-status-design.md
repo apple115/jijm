@@ -17,7 +17,7 @@
 ## 2. 目标、非目标与反目标
 
 ### 目标（Goals）
-1. **统一原生状态观察器（`mobilehost`）**：监听各引擎原本就会发出的事件/工具调用，按会话实时投影三类原生状态：
+1. **统一原生状态观察器（`hostcore`）**：监听各引擎原本就会发出的事件/工具调用，按会话实时投影三类原生状态：
    - **Loops（原生循环/定时）**：
      - Claude Code：`CronCreate`、`CronDelete`、`CronList`、`ScheduleWakeup`
      - AGY：`schedule`、`manage_task`（`Action == "kill"`）
@@ -107,11 +107,11 @@ type ChatAgentStatus struct {
   ```
 - 在 `CollectPublish` / `FlushPublish` 中按 `ChatBtwBackend` 相同模式采集并去重推送 `"chat.agent_status"`（`nonNilChatAgentStatus` 确保三个切片均为 `[]` 而非 `null`）。`chat.open` 与重连 resync 时全量下发。
 
-### 4.2 引擎与观察器（`internal/chatengine/codex.go` & `internal/mobilehost/agent_status.go`）
+### 4.2 引擎与观察器（`internal/chatengine/codex.go` & `internal/hostcore/agent_status.go`）
 
 1. **Codex Plan 透传（`internal/chatengine/codex.go`）**：
    - 在 `codexSession` 处理通知的 `switch msg.Method` 中新增 `case "turn/plan/updated":`，将 `explanation` 与 `plan` 透传为一个已完成的合成工具事件（`ToolName: "update_plan"`），使观察器无需特判 Codex 私有帧即可统一解析 Todo。
-2. **统一观察器（`internal/mobilehost/agent_status.go`）**：
+2. **统一观察器（`internal/hostcore/agent_status.go`）**：
    - 在 `runtimeSession` 增加 `agentStatus runtimeAgentStatus`（含 `version`、`pendingTools`、`loops`、`todos`、`subagents`），挂入 `applyToolStart` / `applyToolEnd`：
      - **Loops**：解析 `CronCreate`/`CronDelete`/`CronList`/`ScheduleWakeup`（Claude）与 `schedule`/`manage_task`（AGY）。
      - **Todos**：解析 `TodoWrite`（全量替换）、`TaskCreate`/`TaskUpdate`/`TaskList`（增量更新）、`update_plan`（全量替换）。

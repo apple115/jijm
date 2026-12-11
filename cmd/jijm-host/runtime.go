@@ -18,9 +18,9 @@ import (
 	githubpkg "jijm/internal/github"
 	"jijm/internal/hc"
 	"jijm/internal/host"
+	"jijm/internal/hostcore"
 	"jijm/internal/localstore"
 	"jijm/internal/localsync"
-	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 	"jijm/internal/schedule"
 	"jijm/internal/workflow"
@@ -44,10 +44,10 @@ type runtimeSettings struct {
 var _ remote.ConcurrentSyncBackend = (*hostRuntime)(nil)
 
 type hostRuntime struct {
-	*mobilehost.ChatRuntime
-	*mobilehost.Terminals
-	*mobilehost.BotReadBackend
-	mobilehost.StoreBackend
+	*hostcore.ChatRuntime
+	*hostcore.Terminals
+	*hostcore.BotReadBackend
+	hostcore.StoreBackend
 
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -59,16 +59,16 @@ type hostRuntime struct {
 	metricsWG         sync.WaitGroup
 	docs              *localstore.Service
 	client            *hc.Client
-	mobile            *mobilehost.Host
-	local             *mobilehost.Host
+	mobile            *hostcore.Host
+	local             *hostcore.Host
 	localEndpointPath string
-	bot               *mobilehost.BotRuntime
+	bot               *hostcore.BotRuntime
 	workflows         *workflow.Service
 	schedules         *schedule.Store
-	peers             *mobilehost.PairedHostManager
+	peers             *hostcore.PairedHostManager
 	localHost         *host.LocalHost
 	projTerms         *host.HCProjectTerminals
-	botTools          *mobilehost.BotTools
+	botTools          *hostcore.BotTools
 	projectRows       *projectTerminalRows
 	settings          runtimeSettings
 	cwd               string
@@ -79,7 +79,7 @@ type hostRuntime struct {
 	migration         sync.WaitGroup
 }
 
-func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, mobilehost.State, error) {
+func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, hostcore.State, error) {
 	ctx, cancel := context.WithCancel(parent)
 	r := &hostRuntime{
 		ctx: ctx, cancel: cancel, loop: core.NewLoop(128),
@@ -94,7 +94,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 	docs, err := localstore.OpenService(core.LocalDocsDir())
 	if err != nil {
 		cancel()
-		return nil, mobilehost.State{}, fmt.Errorf("open workspace: %w", err)
+		return nil, hostcore.State{}, fmt.Errorf("open workspace: %w", err)
 	}
 	r.docs = docs
 	r.schedules, err = schedule.Open(filepath.Join(docs.Dir(), "schedules.json"))
@@ -115,7 +115,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 	}
 	r.client = hc.New(hc.Options{Path: hcPath})
 	r.projTerms = r.projectTerminals()
-	r.ChatRuntime = mobilehost.NewChatRuntime(mobilehost.SessionConfig{
+	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
 		ClaudePath: r.settings.ClaudePath, Model: r.settings.Model, Cwd: r.cwd,
 		Changed:   r.mobileChanged,
@@ -130,12 +130,12 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		},
 		TurnCompleted: r.turnCompleted,
 	})
-	r.Terminals = mobilehost.NewTerminals(mobilehost.TerminalsConfig{
+	r.Terminals = hostcore.NewTerminals(hostcore.TerminalsConfig{
 		Context: ctx, Client: r.client, Post: r.post, Run: r.run, Active: r.activeTarget, Notice: r.notice,
 		Changed: r.mobileChanged, Wake: r.mobileWakePublish,
 	})
-	r.BotReadBackend = &mobilehost.BotReadBackend{Project: r.project, Chats: r.boardChats, Runs: r.boardRuns}
-	r.bot = mobilehost.NewBotRuntime(mobilehost.BotRuntimeConfig{
+	r.BotReadBackend = &hostcore.BotReadBackend{Project: r.project, Chats: r.boardChats, Runs: r.boardRuns}
+	r.bot = hostcore.NewBotRuntime(hostcore.BotRuntimeConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice,
 		Turn: func(ctx context.Context, snap core.BotRunSnapshot, text string) (core.BotTurnResult, error) {
 			r.counters.Inc(diag.CounterBotRuns)
@@ -146,7 +146,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 			return result, err
 		},
 	})
-	r.botTools = mobilehost.NewBotTools(docs, mobilehost.BotToolConfig{
+	r.botTools = hostcore.NewBotTools(docs, hostcore.BotToolConfig{
 		Runs:          r.runsSnapshot,
 		Terminals:     r.botTerminals,
 		Send:          r.botSendWork,
@@ -165,8 +165,8 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 		CronTimers: r.bot.CronTimers,
 		Notify:     r.botNotify,
 	})
-	r.peers = mobilehost.NewPairedHostManager(mobilehost.NewHostRegistry(mobilehost.HostsPath()), docs,
-		mobilehost.PairedHostManagerConfig{Notice: r.notice, ReadOnlyRegistry: true})
+	r.peers = hostcore.NewPairedHostManager(hostcore.NewHostRegistry(hostcore.HostsPath()), docs,
+		hostcore.PairedHostManagerConfig{Notice: r.notice, ReadOnlyRegistry: true})
 	r.StoreBackend.Configure(func() *localstore.Service { return docs }, r.documentChanged)
 	exec := func() host.ExecCaller { return r.client }
 	r.localHost = host.NewServerHost(host.ServerConfig{
@@ -177,7 +177,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, m
 	if r.schedules != nil {
 		r.localHost.WithSchedules(r.scheduleRequest)
 	}
-	r.mobile = mobilehost.NewHost(mobilehost.Deps{
+	r.mobile = hostcore.NewHost(hostcore.Deps{
 		Path: core.MobilePath, Backend: func() remote.Backend { return r },
 		Post: r.post, RunOnUI: r.post, Notice: r.notice, Identity: r.WorkspaceIdentity,
 	})
@@ -649,7 +649,7 @@ func (r *hostRuntime) botTerminals(projectID string) []core.BotBoardTerminal {
 
 func (r *hostRuntime) botReadTerminal(ctx context.Context, projectID, address string, lines int) (string, bool, error) {
 	if r.projTerms == nil {
-		return "", false, mobilehost.ErrBotToolUnavailable
+		return "", false, hostcore.ErrBotToolUnavailable
 	}
 	res, err := r.projTerms.ReadProjectTerminal(ctx, host.ProjectRef{ProjectID: projectID}, address, lines)
 	if err != nil {
@@ -700,13 +700,13 @@ func (r *hostRuntime) botInterruptChat(ctx context.Context, chatID string) ([]st
 	return live, nil
 }
 
-func (r *hostRuntime) botWorkChatState(chatID string) (mobilehost.BotToolChatState, bool) {
-	var state mobilehost.BotToolChatState
+func (r *hostRuntime) botWorkChatState(chatID string) (hostcore.BotToolChatState, bool) {
+	var state hostcore.BotToolChatState
 	var ok bool
 	if err := r.callLoop(r.ctx, func() {
 		state, ok = r.ChatRuntime.WorkChatState(chatID)
 	}); err != nil {
-		return mobilehost.BotToolChatState{}, false
+		return hostcore.BotToolChatState{}, false
 	}
 	return state, ok
 }
@@ -784,7 +784,7 @@ func (r *hostRuntime) CreateProjectBot(projectID, name, instructions, model stri
 }
 
 func (r *hostRuntime) Snapshot() remote.Snapshot {
-	return mobilehost.WorkspaceSnapshot(r.state.Seq, r.docs.ProjectList(), r.runsSnapshot(), r.SummaryListState())
+	return hostcore.WorkspaceSnapshot(r.state.Seq, r.docs.ProjectList(), r.runsSnapshot(), r.SummaryListState())
 }
 
 func (r *hostRuntime) run(id string) (core.Run, bool) {

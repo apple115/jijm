@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"jijm/internal/mobilehost"
+	"jijm/internal/hostcore"
 	"jijm/internal/remote"
 )
 
@@ -13,7 +13,7 @@ import (
 // host pushes. Host workers show up in both cases; a local chat derives them
 // from its own terminal snapshot, a remote chat receives them already merged.
 type chatAgentStatusState struct {
-	tracker  mobilehost.AgentStatusTracker
+	tracker  hostcore.AgentStatusTracker
 	remote   *remote.ChatAgentStatus
 	expanded bool
 }
@@ -65,7 +65,7 @@ func (a *App) activeChatAgentStatus(c *chatState, now time.Time) remote.ChatAgen
 	return remote.ChatAgentStatus{
 		ChatID:     c.meta.ID,
 		Version:    engineSide.Version,
-		Activities: mobilehost.MergeActivities(engineSide.Activities, mobilehost.HostActivities(a.chatRunsFor(c.meta.ID), c.meta.ID, now)),
+		Activities: hostcore.MergeActivities(engineSide.Activities, hostcore.HostActivities(a.chatRunsFor(c.meta.ID), c.meta.ID, now)),
 	}
 }
 

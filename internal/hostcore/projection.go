@@ -1,0 +1,138 @@
+package hostcore
+
+import (
+	"maps"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"jijm/internal/core"
+	"jijm/internal/fsutil"
+	"jijm/internal/remote"
+)
+
+const (
+	ChatItemLimit    = 200
+	chatTextLimit    = 16 << 10
+	toolSummaryLimit = 2 << 10
+)
+
+type assistantImageSource struct {
+	index int
+	root  string
+	text  string
+}
+
+func CaptureChat(version uint64, items []core.ChatItem, fallbackOrigin func() core.ChatFileOrigin) (remote.ChatSnapshot, func([]remote.ChatItem)) {
+	start := max(0, len(items)-ChatItemLimit)
+	snapshot := remote.ChatSnapshot{
+		Version:   version,
+		Items:     make([]remote.ChatItem, 0, len(items)-start),
+		Truncated: start > 0,
+	}
+	var images []assistantImageSource
+	for i, item := range items[start:] {
+		snapshot.Items = append(snapshot.Items, projectChatItem(item))
+		if item.Kind != core.ChatAssistant || !strings.Contains(item.Text, "![") {
+			continue
+		}
+		origin := item.FileOrigin
+		if origin.ChatID == "" && origin.Err == "" && fallbackOrigin != nil {
+			origin = fallbackOrigin()
+		}
+		if origin.Err == "" && origin.Target.On == "" {
+			images = append(images, assistantImageSource{index: i, root: origin.Target.Root, text: item.Text})
+		}
+	}
+	if len(images) == 0 {
+		return snapshot, nil
+	}
+	return snapshot, func(rows []remote.ChatItem) {
+		for _, source := range images {
+			rows[source.index].Images = assistantImageRefs(source.text, source.root)
+		}
+	}
+}
+
+func projectChatItem(item core.ChatItem) remote.ChatItem {
+	id := item.DocID
+	if id == "" {
+		id = item.ID
+	}
+	out := remote.ChatItem{
+		ID:              id,
+		ReplyTo:         item.ReplyTo,
+		Kind:            string(item.Kind),
+		Text:            TruncateUTF8(item.Text, chatTextLimit),
+		RunID:           item.RunID,
+		ToolName:        item.ToolName,
+		ToolDetail:      TruncateUTF8(item.ToolDetail, toolSummaryLimit),
+		ToolSummary:     TruncateUTF8(item.ToolSummary, toolSummaryLimit),
+		ToolDone:        item.ToolDone,
+		ToolOK:          item.ToolOK,
+		ToolUnknown:     item.ToolUnknown,
+		PermissionID:    item.PermissionID,
+		PermissionState: item.PermissionState,
+		PermissionNote:  TruncateUTF8(item.PermissionNote, toolSummaryLimit),
+		PermissionError: TruncateUTF8(item.PermissionError, toolSummaryLimit),
+		Questions:       projectQuestions(item.Questions),
+		QuestionAnswers: maps.Clone(item.QuestionAnswers),
+		HasImages:       len(item.Images) > 0,
+		ExecState:       item.ExecState,
+		ExecAttempt:     item.ExecAttempt,
+		ExecError:       TruncateUTF8(item.ExecError, toolSummaryLimit),
+	}
+	if item.Kind == core.ChatUser {
+		for index, image := range item.Images {
+			if (len(image.Data) > 0 || image.BlobID != "") && image.MediaType != "" {
+				out.Images = append(out.Images, remote.ChatImageRef{
+					Index: index, Name: image.Name, MediaType: image.MediaType,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func projectQuestions(questions []core.ChatQuestion) []remote.ChatQuestion {
+	if len(questions) == 0 {
+		return nil
+	}
+	out := make([]remote.ChatQuestion, 0, len(questions))
+	for _, question := range questions {
+		options := make([]remote.ChatQuestionOption, 0, len(question.Options))
+		for _, option := range question.Options {
+			options = append(options, remote.ChatQuestionOption{Label: option.Label, Description: option.Description})
+		}
+		out = append(out, remote.ChatQuestion{
+			Header: question.Header, Question: question.Question, MultiSelect: question.MultiSelect, Options: options,
+		})
+	}
+	return out
+}
+
+func assistantImageRefs(text, root string) []remote.ChatImageRef {
+	var refs []remote.ChatImageRef
+	for index, dest := range core.MarkdownImageDestinations(text) {
+		path, ok := fsutil.ResolveImagePath(dest, []string{root})
+		if !ok {
+			continue
+		}
+		mime, ok := core.ImageMIME(path)
+		if ok {
+			refs = append(refs, remote.ChatImageRef{Index: index, Name: filepath.Base(path), MediaType: mime})
+		}
+	}
+	return refs
+}
+
+func TruncateUTF8(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}

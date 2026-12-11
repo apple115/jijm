@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/mobilehost"
+	"jijm/internal/hostcore"
 	"jijm/internal/remote"
 )
 
@@ -86,8 +86,8 @@ func (a *App) watchLocalHost(ctx context.Context, mgr *remoteHostManager) {
 
 func guiEndpointCache(dir string) string { return filepath.Join(dir, "host.local.json") }
 
-func localHostRecord(ep remote.LocalEndpoint, deviceID string) mobilehost.HostRecord {
-	return mobilehost.HostRecord{
+func localHostRecord(ep remote.LocalEndpoint, deviceID string) hostcore.HostRecord {
+	return hostcore.HostRecord{
 		HostID:      ep.HostID,
 		Name:        "本机",
 		Kind:        ep.HostKind,

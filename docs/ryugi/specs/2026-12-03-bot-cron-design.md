@@ -24,6 +24,6 @@
 
 ## 代码入口
 
-- [现有 Bot 单次唤醒工具](../../../internal/core/bot_prompt_text.go)和[Host 工具实现](../../../internal/mobilehost/bot_tools.go)
-- [Bot 定时器与 inbox 投递](../../../internal/bot/timers.go)和[Bot 运行循环](../../../internal/mobilehost/bot_runtime_run.go)
+- [现有 Bot 单次唤醒工具](../../../internal/core/bot_prompt_text.go)和[Host 工具实现](../../../internal/hostcore/bot_tools.go)
+- [Bot 定时器与 inbox 投递](../../../internal/bot/timers.go)和[Bot 运行循环](../../../internal/hostcore/bot_runtime_run.go)
 - [Cron 计算](../../../internal/schedule/cron.go)

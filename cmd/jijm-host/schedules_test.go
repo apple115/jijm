@@ -12,8 +12,8 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/diag"
 	"jijm/internal/host"
+	"jijm/internal/hostcore"
 	"jijm/internal/localstore"
-	"jijm/internal/mobilehost"
 	"jijm/internal/schedule"
 )
 
@@ -39,7 +39,7 @@ func TestSchedulesDispatchNewProjectChatAndAdvance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.ChatRuntime = mobilehost.NewChatRuntime(mobilehost.SessionConfig{
+	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Context: ctx, Docs: docs, Post: r.post, Cwd: root, ClaudePath: filepath.Join(root, "missing"),
 	})
 	parser := filepath.Join(root, "parse-schedule")

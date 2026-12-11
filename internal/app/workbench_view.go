@@ -11,8 +11,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/hostcore"
 	"jijm/internal/i18n"
-	"jijm/internal/mobilehost"
 	jui "jijm/internal/ui"
 )
 
@@ -1309,7 +1309,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 // never collapses.
 func workbenchChatPreview(chat *chatState) string {
 	if chat != nil {
-		if text := strings.TrimSpace(mobilehost.ChatPreview(chat.items)); text != "" {
+		if text := strings.TrimSpace(hostcore.ChatPreview(chat.items)); text != "" {
 			return text
 		}
 	}

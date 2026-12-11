@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/hostcore"
 	"jijm/internal/localstore"
-	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 )
 
@@ -131,12 +131,12 @@ done
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr := mobilehost.NewPairedHostManager(nil, replica, mobilehost.PairedHostManagerConfig{})
+	mgr := hostcore.NewPairedHostManager(nil, replica, hostcore.PairedHostManagerConfig{})
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	defer mgr.Stop()
-	record := mobilehost.HostRecord{HostID: hostID, Kind: kind, WorkspaceID: workspace,
+	record := hostcore.HostRecord{HostID: hostID, Kind: kind, WorkspaceID: workspace,
 		DeviceID: replica.DeviceID(), Local: true, Socket: socket}
 	if err := mgr.AddLocalHost(record); err != nil {
 		t.Fatal(err)
@@ -175,7 +175,7 @@ done
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	reconnected := mobilehost.NewPairedHostManager(nil, reopened, mobilehost.PairedHostManagerConfig{})
+	reconnected := hostcore.NewPairedHostManager(nil, reopened, hostcore.PairedHostManagerConfig{})
 	if err := reconnected.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

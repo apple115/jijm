@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/mobilehost"
+	"jijm/internal/hostcore"
 )
 
 func TestHostRuntimeWiresBotToolsAndPrompt(t *testing.T) {
@@ -33,7 +33,7 @@ func TestHostRuntimeWiresBotToolsAndPrompt(t *testing.T) {
 		t.Fatalf("UpsertProject: %v", err)
 	}
 	botChat := core.Chat{
-		ID:        mobilehost.BotChatID(project.ID, project.ID),
+		ID:        hostcore.BotChatID(project.ID, project.ID),
 		Title:     "Bot",
 		ProjectID: project.ID,
 		Role:      core.ChatRoleBot,
@@ -136,7 +136,7 @@ func TestHostRuntimeNotifyReadsBarkConfigLive(t *testing.T) {
 		t.Fatalf("UpsertProject: %v", err)
 	}
 	botChat := core.Chat{
-		ID:        mobilehost.BotChatID(project.ID, project.ID),
+		ID:        hostcore.BotChatID(project.ID, project.ID),
 		Title:     "Demo Bot",
 		ProjectID: project.ID,
 		Role:      core.ChatRoleBot,

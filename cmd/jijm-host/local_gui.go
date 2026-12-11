@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/mobilehost"
+	"jijm/internal/hostcore"
 	"jijm/internal/remote"
 )
 
@@ -15,7 +15,7 @@ func (r *hostRuntime) startLocalGUI() error {
 		return nil
 	}
 	socket, endpointPath := core.LocalSocketPath(), core.LocalEndpointPath()
-	local := mobilehost.NewHost(mobilehost.Deps{Post: r.post})
+	local := hostcore.NewHost(hostcore.Deps{Post: r.post})
 	srv := remote.New(remote.Config{Version: version, OnPublishInterest: local.WakePublish}, r, r.post)
 	if err := srv.StartLocal(socket); err != nil {
 		return err

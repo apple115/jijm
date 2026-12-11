@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"jijm/internal/mobilehost"
+	"jijm/internal/hostcore"
 	"jijm/internal/remote"
 )
 
@@ -45,7 +45,7 @@ func (r *hostRuntime) LocalMobile(req remote.LocalMobileRequest) remote.LocalMob
 		}
 		err = errors.New("配对设备不可用，请重新新建设备")
 		for _, device := range h.Devices() {
-			if device.ID == req.DeviceID && !mobilehost.PendingPairingExpired(device, time.Now()) {
+			if device.ID == req.DeviceID && !hostcore.PendingPairingExpired(device, time.Now()) {
 				out.URI, err = h.Server.PairingURI(device.ID, device.Name, h.Hosts())
 				out.DeviceID = device.ID
 				break
@@ -75,7 +75,7 @@ func (r *hostRuntime) LocalMobile(req remote.LocalMobileRequest) remote.LocalMob
 	return out
 }
 
-func localMobileState(h *mobilehost.Host) remote.LocalMobileState {
+func localMobileState(h *hostcore.Host) remote.LocalMobileState {
 	st := remote.LocalMobileState{
 		Enabled: h.Config.Enabled, Port: h.Config.Port, Listening: h.Listening(),
 		Hosts: h.HostAddrs, Connected: h.ConnectedCount(), Error: h.LastError,

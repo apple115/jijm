@@ -8,24 +8,24 @@ import (
 	"sync"
 	"time"
 
+	"jijm/internal/hostcore"
 	"jijm/internal/localstore"
-	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 )
 
-type remoteHostRecord = mobilehost.HostRecord
-type RemoteHostState = mobilehost.PairedHostState
-type remoteHostManagerConfig = mobilehost.PairedHostManagerConfig
+type remoteHostRecord = hostcore.HostRecord
+type RemoteHostState = hostcore.PairedHostState
+type remoteHostManagerConfig = hostcore.PairedHostManagerConfig
 
 // remoteHostRegistry is the desktop's compatibility view of the shared
 // hosts.json registry. It owns no state: every call reaches the manager's
 // registry.
 type remoteHostRegistry struct {
-	inner *mobilehost.HostRegistry
+	inner *hostcore.HostRegistry
 }
 
 func newRemoteHostRegistry(path string) *remoteHostRegistry {
-	return &remoteHostRegistry{inner: mobilehost.NewHostRegistry(path)}
+	return &remoteHostRegistry{inner: hostcore.NewHostRegistry(path)}
 }
 
 func (r *remoteHostRegistry) load() error                                { return r.inner.Load() }
@@ -40,7 +40,7 @@ func (r *remoteHostRegistry) touch(hostID string, atMS int64) error {
 // remoteHostManager is the App's thin lifecycle facade over the shared
 // paired-host manager and the live chat links.
 type remoteHostManager struct {
-	*mobilehost.PairedHostManager
+	*hostcore.PairedHostManager
 	registry  *remoteHostRegistry
 	cfg       remoteHostManagerConfig
 	cacheOnly bool
@@ -55,7 +55,7 @@ func newRemoteHostManager(reg *remoteHostRegistry, svc *localstore.Service, cfg 
 	}
 	m := &remoteHostManager{registry: reg, cfg: cfg}
 	if svc != nil {
-		m.PairedHostManager = mobilehost.NewPairedHostManager(reg.inner, svc, cfg)
+		m.PairedHostManager = hostcore.NewPairedHostManager(reg.inner, svc, cfg)
 		return m
 	}
 	m.cacheOnly = true
@@ -160,7 +160,7 @@ func (m *remoteHostManager) addHost(uri string) (remoteHostRecord, error) {
 	if m.PairedHostManager != nil {
 		return m.AddHost(uri)
 	}
-	rec, err := mobilehost.HostRecordFromURI(uri, time.Now())
+	rec, err := hostcore.HostRecordFromURI(uri, time.Now())
 	if err != nil {
 		return remoteHostRecord{}, err
 	}
@@ -304,19 +304,19 @@ func (m *remoteHostManager) endApply() {
 }
 
 func remoteClientConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
-	return mobilehost.ClientConfig(record, dialTimeout)
+	return hostcore.ClientConfig(record, dialTimeout)
 }
 func remoteRelayConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.RelayClientConfig, bool) {
-	return mobilehost.RelayIPCConfig(record, dialTimeout)
+	return hostcore.RelayIPCConfig(record, dialTimeout)
 }
 func remoteDialConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
-	return mobilehost.DialConfig(record, dialTimeout)
+	return hostcore.DialConfig(record, dialTimeout)
 }
 func nextRemoteHostBackoff(current, max time.Duration) time.Duration {
-	return mobilehost.NextBackoff(current, max)
+	return hostcore.NextBackoff(current, max)
 }
 func isProductionDial(fn func(context.Context, remote.ClientConfig) (*remote.Client, error)) bool {
-	return mobilehost.IsProductionDial(fn)
+	return hostcore.IsProductionDial(fn)
 }
 
 // The App surface for the settings UI. Each call runs on the app state loop,
@@ -393,7 +393,7 @@ func (a *App) RemoteHostSyncNow(hostID string) error {
 
 // remoteHostsPath returns hosts.json's location: an explicit JIJM_HOSTS,
 // else next to mobile.json in the config directory.
-func remoteHostsPath() string { return mobilehost.HostsPath() }
+func remoteHostsPath() string { return hostcore.HostsPath() }
 
 // startRemoteHosts opens the registry and starts the managers after the
 // document layer is open. Without local documents there is nothing to sync

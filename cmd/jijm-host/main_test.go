@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/hostcore"
 	"jijm/internal/localstore"
-	"jijm/internal/mobilehost"
 	"jijm/internal/remote"
 )
 
@@ -405,7 +405,7 @@ done
 	if err := client.Call(ctx, "chat.open", map[string]string{"chat_id": created.ChatID}, nil); err != nil {
 		t.Fatal(err)
 	}
-	botChatID := mobilehost.BotChatID(project.ID, project.ID)
+	botChatID := hostcore.BotChatID(project.ID, project.ID)
 	var bot remote.BotRenameResult
 	if err := client.Call(ctx, "bot.rename", map[string]string{"chat_id": botChatID, "name": "Project helper"}, &bot); err != nil {
 		t.Fatal(err)

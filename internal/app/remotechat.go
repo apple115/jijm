@@ -1898,7 +1898,13 @@ func (a *App) remoteChatWorking(c *chatState) bool {
 		}
 	}
 	summary, ok := l.hostChats[c.meta.ID]
-	return ok && summary.Status == "running"
+	if !ok {
+		return false
+	}
+	if summary.TurnRunning != nil {
+		return *summary.TurnRunning
+	}
+	return summary.Status == "running"
 }
 
 // trimHostError shortens a sync worker's last error for a tooltip.

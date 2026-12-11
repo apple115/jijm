@@ -26,8 +26,8 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/diag"
+	"jijm/internal/hostcore"
 	"jijm/internal/localstore"
-	"jijm/internal/mobilehost"
 	"jijm/internal/sshlogs"
 )
 
@@ -255,11 +255,11 @@ func pairCommand(args []string, stdout, stderr io.Writer) int {
 func pairMobileDevice(name string) (string, error) {
 	docs, err := localstore.OpenService(core.LocalDocsDir())
 	if err != nil {
-		return "", mobilehost.PairingDocumentError(err)
+		return "", hostcore.PairingDocumentError(err)
 	}
 	defer docs.Close()
 
-	h := mobilehost.NewHost(mobilehost.Deps{
+	h := hostcore.NewHost(hostcore.Deps{
 		Path: core.MobilePath,
 		Identity: func() (string, string, string) {
 			return docs.WorkspaceID(), docs.DeviceID(), core.LocalDocsHostKind()
@@ -280,7 +280,7 @@ func statusCommand(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	h := mobilehost.NewHost(mobilehost.Deps{Path: core.MobilePath})
+	h := hostcore.NewHost(hostcore.Deps{Path: core.MobilePath})
 	state := h.State()
 	if asJSON {
 		report := statusReport{
