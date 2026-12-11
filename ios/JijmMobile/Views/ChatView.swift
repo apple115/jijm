@@ -85,6 +85,10 @@ struct ChatView: View {
         return model.run(id: runID, chatID: chatID)
     }
 
+    private var composerShowsStop: Bool {
+        model.chatTurnInterruptible(chatID)
+    }
+
     private var canSend: Bool {
         !isSending
             && !dictation.isActive
@@ -1215,15 +1219,28 @@ struct ChatView: View {
                 .accessibilityIdentifier("chat.composer.history")
             }
 
-            if let agentStatus = model.chatAgentStatus(for: chatID) {
+            if composerShowsStop, let agentStatus = model.chatAgentStatus(for: chatID) {
+                HStack(spacing: 8) {
+                    ChatAgentStatusPill(status: agentStatus) {
+                        showAgentStatusSheet = true
+                    }
+                    ComposerStopPill(id: "chat.composer.stop", title: "") {
+                        showStopConfirm = true
+                    } onHold: {
+                        Task { await model.interruptChat(chatID: chatID) }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            } else if let agentStatus = model.chatAgentStatus(for: chatID) {
                 ChatAgentStatusPill(status: agentStatus) {
                     showAgentStatusSheet = true
                 }
                 .padding(.horizontal, 12)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
-
-            if model.loadedChatTurnRunning(chatID) {
+            } else if composerShowsStop {
                 ComposerStopPill(id: "chat.composer.stop", title: "编排器运行中") {
                     showStopConfirm = true
                 } onHold: {

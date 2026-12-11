@@ -119,6 +119,10 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     let updatedMS: Int64?
     let preview: String?
     let status: String?
+    /// Additive server field: the chat's own turn is running and can be
+    /// stopped, whoever sent it. Older servers omit it; clients fall back to
+    /// `status`, which also folds in worker activity.
+    let turnRunning: Bool?
     let needsApproval: Bool?
     /// Additive server field: a pending question card. Older servers omit it,
     /// so a missing key means “no answer card” rather than an error.
@@ -145,6 +149,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         updatedMS: Int64? = nil,
         preview: String? = nil,
         status: String? = nil,
+        turnRunning: Bool? = nil,
         needsApproval: Bool? = nil,
         needsAnswer: Bool? = nil,
         unread: Bool? = nil,
@@ -161,6 +166,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         self.updatedMS = updatedMS
         self.preview = preview
         self.status = status
+        self.turnRunning = turnRunning
         self.needsApproval = needsApproval
         self.needsAnswer = needsAnswer
         self.unread = unread
@@ -173,6 +179,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, preview, status, role, unread, hibernated
+        case turnRunning = "turn_running"
         case projectID = "project_id"
         case projectName = "project_name"
         case updatedMS = "updated_ms"

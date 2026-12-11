@@ -734,7 +734,7 @@ struct PhoneBotView: View {
             ComposerDictationStatus(dictation: dictation, idPrefix: "bot.composer")
                 .padding(.horizontal, 14)
 
-            if let botChatID, model.loadedChatTurnRunning(botChatID) {
+            if let botChatID, model.chatTurnInterruptible(botChatID) {
                 ComposerStopPill(id: "bot.composer.stop", title: "Bot 运行中") {
                     showStopConfirm = true
                 } onHold: {

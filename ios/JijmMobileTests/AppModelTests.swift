@@ -697,23 +697,6 @@ final class AppModelTests: XCTestCase {
 
     // MARK: - Chats
 
-    /// A host that reclaimed an engine while the chat sat idle says so; one
-    /// that predates the field sends no key at all, and the row must read as a
-    /// warm engine rather than a sleeping one.
-    func testChatsEventCarriesAHibernatedEngine() throws {
-        let json = """
-        {"version": 1, "chats": [
-          {"id": "warm", "title": "Warm", "status": "idle"},
-          {"id": "asleep", "title": "Asleep", "status": "idle", "hibernated": true}
-        ]}
-        """
-        let event = try JSONDecoder().decode(ChatsEventPayload.self, from: Data(json.utf8))
-        model.handle(.chats(event))
-
-        XCTAssertEqual(model.chats.first { $0.id == "warm" }?.hibernated, false)
-        XCTAssertEqual(model.chats.first { $0.id == "asleep" }?.hibernated, true)
-    }
-
     func testChatsEventFillsListAndDerivesDayAndTime() {
         let recent = date(hoursAgo: 0.166) // 13:50
         let older = date(hoursAgo: 26)     // yesterday 12:00
@@ -760,6 +743,58 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(second.day, .yesterday)
         XCTAssertEqual(second.status, .done)
         XCTAssertEqual(second.project, "design-system")
+    }
+
+    /// A turn the Mac started has no exec row on this phone (exec rows exist
+    /// only for messages the phone sent), so the stop control must also read
+    /// the host-owned turn flag: an older host omits it and falls back to the
+    /// chat status.
+    /// A host that reclaimed an engine while the chat sat idle says so; one
+    /// that predates the field sends no key at all, and the row must read as a
+    /// warm engine rather than a sleeping one.
+    func testChatsEventCarriesAHibernatedEngine() throws {
+        let json = """
+        {"version": 1, "chats": [
+          {"id": "warm", "title": "Warm", "status": "idle"},
+          {"id": "asleep", "title": "Asleep", "status": "idle", "hibernated": true}
+        ]}
+        """
+        let event = try JSONDecoder().decode(ChatsEventPayload.self, from: Data(json.utf8))
+        model.handle(.chats(event))
+
+        XCTAssertEqual(model.chats.first { $0.id == "warm" }?.hibernated, false)
+        XCTAssertEqual(model.chats.first { $0.id == "asleep" }?.hibernated, true)
+    }
+
+    func testChatTurnInterruptibleFollowsHostRunningStatus() {
+        func summary(_ status: String, turnRunning: Bool?) -> ChatSummaryPayload {
+            ChatSummaryPayload(
+                id: "chat-a",
+                title: "Loop",
+                projectID: "p1",
+                projectName: "jijm",
+                status: status,
+                turnRunning: turnRunning,
+                needsApproval: false,
+                runIDs: []
+            )
+        }
+
+        // Older host: no turn_running, status says running.
+        model.handle(.chats(ChatsEventPayload(version: 1, chats: [summary("running", turnRunning: nil)])))
+        XCTAssertFalse(model.loadedChatTurnRunning("chat-a"))
+        XCTAssertTrue(model.chatTurnInterruptible("chat-a"))
+
+        // A worker keeps status running, but the chat turn itself is not.
+        model.handle(.chats(ChatsEventPayload(version: 2, chats: [summary("running", turnRunning: false)])))
+        XCTAssertFalse(model.chatTurnInterruptible("chat-a"))
+
+        // The host reports its own running turn.
+        model.handle(.chats(ChatsEventPayload(version: 3, chats: [summary("idle", turnRunning: true)])))
+        XCTAssertTrue(model.chatTurnInterruptible("chat-a"))
+
+        model.handle(.chats(ChatsEventPayload(version: 4, chats: [summary("idle", turnRunning: false)])))
+        XCTAssertFalse(model.chatTurnInterruptible("chat-a"))
     }
 
     func testChatsEventMapsNeedsAnswer() {

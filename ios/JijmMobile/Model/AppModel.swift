@@ -991,6 +991,7 @@ final class AppModel {
                     preview: previewCache[id]
                         ?? (defersChatDocumentLoad ? "" : Self.preview(chatID: id, docs: docs)),
                     status: live?.status ?? .idle,
+                    turnRunning: live?.turnRunning,
                     day: dayGroup(for: updated),
                     needsApproval: live?.needsApproval ?? false,
                     needsAnswer: live?.needsAnswer ?? false,
@@ -1423,6 +1424,7 @@ final class AppModel {
                 time: timeText(for: updated),
                 preview: dto.preview ?? "",
                 status: ChatStatus(rawValue: dto.status ?? "") ?? .idle,
+                turnRunning: dto.turnRunning,
                 day: dayGroup(for: updated),
                 needsApproval: dto.needsApproval ?? false,
                 needsAnswer: dto.needsAnswer ?? false,
@@ -1926,6 +1928,17 @@ final class AppModel {
     /// Non-blocking check for whether the chat currently has a running row.
     func loadedChatTurnRunning(_ chatID: String) -> Bool {
         loadedMessages(for: chatID).contains { $0.itemStatus == .running }
+    }
+
+    /// Whether the composer should offer the stop control. Exec rows exist
+    /// only for turns this phone sent, so a turn started on the Mac must fall
+    /// back to the host-owned chat status; the host's interrupt accepts
+    /// either.
+    func chatTurnInterruptible(_ chatID: String) -> Bool {
+        if loadedChatTurnRunning(chatID) { return true }
+        guard let chat = chat(id: chatID) else { return false }
+        if let turnRunning = chat.turnRunning { return turnRunning }
+        return chat.status == .running
     }
 
     func threadNeedsAnswer(for chatID: String) -> Bool {

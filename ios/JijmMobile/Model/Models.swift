@@ -50,6 +50,8 @@ struct ChatSummary: Identifiable, Hashable {
     var time: String
     var preview: String
     var status: ChatStatus
+    /// The host's own-turn flag, nil on a host that predates it.
+    var turnRunning: Bool? = nil
     var day: DayGroup
     var needsApproval: Bool
     /// A pending permission row that asks questions. It also sets
