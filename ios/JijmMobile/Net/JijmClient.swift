@@ -280,8 +280,6 @@ enum ClientEvent: Equatable, Sendable {
     case chatCommands(ChatCommandsEventPayload)
     case chatBtw(ChatBtwStatePayload)
     case chatAgentStatus(ChatAgentStatusPayload)
-    case computerState(ComputerStatePayload)
-    case computerFrame(ComputerFrameEvent)
     /// Attachment ids the host is waiting for before it can run a queued
     /// item (spec 9). A client that holds none of them does nothing.
     case blobWanted([String])
@@ -391,9 +389,6 @@ protocol JijmClientProtocol: Sendable {
     /// The transport behind the current ready connection, or nil when not
     /// connected.
     func currentConnectionPath() async -> ConnectionPath?
-    /// Whether the current network path reports metered cost (for the
-    /// computer quality fallback). Offline or unknown paths answer false.
-    func currentNetworkIsExpensive() async -> Bool
     func watchScreen(windowID: UInt32, onFrame: @Sendable (ComputerFrameEvent) -> Void) async throws
     func sendScreenInput(_ input: ScreenCastInput) async
     func screenCastWindows() async throws -> [ScreenCastWindow]
@@ -427,6 +422,7 @@ protocol JijmClientProtocol: Sendable {
     /// settles the running row and streams the new state back through the
     /// normal chat delta, so nothing is written locally.
     func interruptChat(chatID: String) async throws
+    func restartChat(chatID: String) async throws
     func sendChatBtw(chatID: String, text: String) async throws
     func interruptChatBtw(chatID: String) async throws
     func closeChatBtw(chatID: String) async throws
@@ -467,6 +463,9 @@ protocol JijmClientProtocol: Sendable {
     func gitDiff(projectID: String, repo: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
     func gitCommit(projectID: String, hash: String) async throws -> GitCommitResultPayload
     func gitCommit(projectID: String, repo: String, hash: String) async throws -> GitCommitResultPayload
+    func gitBranches(projectID: String, repo: String) async throws -> GitBranchesPayload
+    func gitStashes(projectID: String, repo: String) async throws -> GitStashesPayload
+    func gitLog(projectID: String, repo: String, text: String, author: String, limit: Int) async throws -> GitLogSearchPayload
     func filesList(projectID: String, dir: String) async throws -> FilesListPayload
     func filesRead(projectID: String, path: String) async throws -> FilesReadPayload
     func filesSearch(projectID: String, query: String, limit: Int) async throws -> FilesSearchPayload
@@ -495,14 +494,7 @@ protocol JijmClientProtocol: Sendable {
     func scheduleDelete(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload
     func scheduleRun(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload
     func scheduleParse(projectID: String, text: String) async throws -> ScheduleResponsePayload
-
-    func computerWindows() async throws -> ComputerWindowsResultPayload
-    func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload
-    func computerUnwatch() async throws
-    func computerClick(x: Double, y: Double, button: String, clicks: Int) async throws
-    func computerScroll(x: Double, y: Double, dx: Double, dy: Double) async throws
-    func computerType(text: String, enter: Bool) async throws
-    func computerKeys(_ keys: [String]) async throws
+    func schedulePreview(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload
 
     func ping() async throws -> Int
     func openPreview(host: String, port: Int) async throws -> PreviewOpenPayload
@@ -536,6 +528,24 @@ extension JijmClientProtocol {
         throw JijmClientError(code: "unsupported")
     }
 
+    func gitBranches(projectID: String, repo: String) async throws -> GitBranchesPayload {
+        throw JijmClientError(code: "unsupported")
+    }
+
+    func gitStashes(projectID: String, repo: String) async throws -> GitStashesPayload {
+        throw JijmClientError(code: "unsupported")
+    }
+
+    func gitLog(
+        projectID: String,
+        repo: String,
+        text: String,
+        author: String,
+        limit: Int
+    ) async throws -> GitLogSearchPayload {
+        throw JijmClientError(code: "unsupported")
+    }
+
     func screenCastWindows() async throws -> [ScreenCastWindow] { [] }
 
     func sendScreenInput(_ input: ScreenCastInput) async {}
@@ -551,6 +561,10 @@ extension JijmClientProtocol {
         throw JijmClientError(code: "unsupported", message: "chat commands unavailable")
     }
 
+    func restartChat(chatID: String) async throws {
+        throw JijmClientError(code: "unsupported", message: "chat restart unavailable")
+    }
+
     func projectTerminalList(projectID: String) async throws -> [ProjectTerminal] {
         throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
     }
@@ -558,6 +572,9 @@ extension JijmClientProtocol {
         throw JijmClientError(code: "unsupported", message: "schedules unavailable")
     }
     func scheduleSave(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        throw JijmClientError(code: "unsupported", message: "schedules unavailable")
+    }
+    func schedulePreview(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
         throw JijmClientError(code: "unsupported", message: "schedules unavailable")
     }
     func scheduleDelete(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
@@ -872,10 +889,6 @@ actor JijmClient: JijmClientProtocol {
 
     func currentConnectionPath() async -> ConnectionPath? {
         connectionPathValue
-    }
-
-    func currentNetworkIsExpensive() async -> Bool {
-        lastPathSignature?.isExpensive ?? false
     }
 
     private func setState(_ new: ConnectionState) {
@@ -1816,14 +1829,6 @@ actor JijmClient: JijmClientProtocol {
     }
 
     private func handleInbound(_ plaintext: Data) throws {
-        if plaintext.first == JijmBinaryFrame.marker {
-            if let frame = try JijmBinaryFrame.parse(plaintext) {
-                emit(.computerFrame(frame))
-                return
-            }
-            ConnectionLog.shared.debug("binary frame ignored: not computer.frame")
-            return
-        }
 
         let envelope: InboundEnvelope
         do {
@@ -1891,8 +1896,6 @@ actor JijmClient: JijmClientProtocol {
                 emit(.chatBtw(try data.decode(ChatBtwStatePayload.self)))
             case "chat.agent_status":
                 emit(.chatAgentStatus(try data.decode(ChatAgentStatusPayload.self)))
-            case "computer.state":
-                emit(.computerState(try data.decode(ComputerStatePayload.self)))
             case "blob.wanted":
                 emit(.blobWanted(try data.decode(BlobWantedPayload.self).ids))
             default:
@@ -2229,6 +2232,10 @@ actor JijmClient: JijmClientProtocol {
     /// arrives through the normal chat delta, so nothing is written locally.
     func interruptChat(chatID: String) async throws {
         _ = try await request("chat.interrupt", params: ["chat_id": .string(chatID)])
+    }
+
+    func restartChat(chatID: String) async throws {
+        _ = try await request("chat.restart", params: ["chat_id": .string(chatID)])
     }
 
     func sendChatBtw(chatID: String, text: String) async throws {
@@ -2709,6 +2716,41 @@ actor JijmClient: JijmClientProtocol {
         return try result.decode(GitCommitResultPayload.self)
     }
 
+    func gitBranches(projectID: String, repo: String) async throws -> GitBranchesPayload {
+        let result = try await request(
+            "git.branches",
+            params: gitTargetParams(projectID: projectID, repo: repo.isEmpty ? nil : repo),
+            timeout: Self.readTimeout
+        )
+        return try result.decode(GitBranchesPayload.self)
+    }
+
+    func gitStashes(projectID: String, repo: String) async throws -> GitStashesPayload {
+        let result = try await request(
+            "git.stashes",
+            params: gitTargetParams(projectID: projectID, repo: repo.isEmpty ? nil : repo),
+            timeout: Self.readTimeout
+        )
+        return try result.decode(GitStashesPayload.self)
+    }
+
+    func gitLog(
+        projectID: String,
+        repo: String,
+        text: String,
+        author: String,
+        limit: Int
+    ) async throws -> GitLogSearchPayload {
+        var params = gitTargetParams(projectID: projectID, repo: repo.isEmpty ? nil : repo)
+        if !text.isEmpty { params["text"] = .string(text) }
+        if !author.isEmpty { params["author"] = .string(author) }
+        params["limit"] = .int(limit)
+        let result = try await request(
+            "git.log", params: params, timeout: Self.readTimeout
+        )
+        return try result.decode(GitLogSearchPayload.self)
+    }
+
     private func gitTargetParams(projectID: String, repo: String?) -> [String: JSONValue] {
         var params: [String: JSONValue] = ["project_id": .string(projectID)]
         if let repo { params["repo"] = .string(repo) }
@@ -2964,72 +3006,6 @@ actor JijmClient: JijmClientProtocol {
         }
     }
 
-    // MARK: Computer
-
-    func computerWindows() async throws -> ComputerWindowsResultPayload {
-        let result = try await request("computer.windows")
-        return try result.decode(ComputerWindowsResultPayload.self)
-    }
-
-    /// The first mirror can wait on a macOS permission prompt, so watch gets a
-    /// longer timeout than the other computer calls.
-    func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload {
-        let result = try await request(
-            "computer.watch",
-            params: [
-                "window_id": .int(Int(windowID)),
-                "profile": .string(profile)
-            ],
-            timeout: 15
-        )
-        return try result.decode(ComputerStatePayload.self)
-    }
-
-    func computerUnwatch() async throws {
-        _ = try await request("computer.unwatch")
-    }
-
-    func computerClick(x: Double, y: Double, button: String, clicks: Int) async throws {
-        _ = try await request(
-            "computer.click",
-            params: [
-                "x": .double(x),
-                "y": .double(y),
-                "button": .string(button),
-                "clicks": .int(clicks)
-            ]
-        )
-    }
-
-    func computerScroll(x: Double, y: Double, dx: Double, dy: Double) async throws {
-        _ = try await request(
-            "computer.scroll",
-            params: [
-                "x": .double(x),
-                "y": .double(y),
-                "dx": .double(dx),
-                "dy": .double(dy)
-            ]
-        )
-    }
-
-    func computerType(text: String, enter: Bool) async throws {
-        _ = try await request(
-            "computer.type",
-            params: [
-                "text": .string(text),
-                "enter": .bool(enter)
-            ]
-        )
-    }
-
-    func computerKeys(_ keys: [String]) async throws {
-        _ = try await request(
-            "computer.keys",
-            params: ["keys": .array(keys.map(JSONValue.string))]
-        )
-    }
-
     func ping() async throws -> Int {
         let result = try await request("ping")
         let serverMS = try result.decode(PingResult.self).serverMS ?? 0
@@ -3100,6 +3076,18 @@ actor JijmClient: JijmClientProtocol {
                 "text": .string(text)
             ],
             timeout: 45
+        )
+        return try result.decode(ScheduleResponsePayload.self)
+    }
+
+    func schedulePreview(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload {
+        let result = try await request(
+            "schedule.preview",
+            params: [
+                "project_id": .string(projectID),
+                "task": try Self.encodeJSONValue(task)
+            ],
+            timeout: 15
         )
         return try result.decode(ScheduleResponsePayload.self)
     }

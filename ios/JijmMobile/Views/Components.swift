@@ -554,8 +554,8 @@ struct TerminalOutputText: View {
     }
 }
 
-/// Picks the host the personal shell and computer mirror talk to. Hidden with
-/// a single host; every shell/computer call is scoped to the picked host.
+/// Picks the host the personal shell talks to. Hidden with a single host;
+/// every shell call is scoped to the picked host.
 struct ToolHostBar: View {
     @Environment(AppModel.self) private var model
 

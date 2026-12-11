@@ -52,7 +52,7 @@ extension View {
 
     /// Dismisses the keyboard when a tap lands on this view's blank areas.
     /// Apply it to lists whose rows keep their own taps, never to a whole
-    /// page that has its own tap gestures (the computer canvas, the terminal).
+    /// page that has its own tap gestures (the screen-cast canvas, the terminal).
     func jijmDismissKeyboardOnBlankTap() -> some View {
         background { KeyboardBlankTapCatcher() }
     }

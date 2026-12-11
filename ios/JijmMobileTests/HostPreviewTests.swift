@@ -125,7 +125,6 @@ private final class PreviewFakeClient: JijmClientProtocol, @unchecked Sendable {
 
     func currentState() async -> ConnectionState { state }
     func currentPairing() async -> JijmPairing? { nil }
-    func currentNetworkIsExpensive() async -> Bool { false }
     func connect() async {}
     func disconnect() async {}
     func pair(with pairing: JijmPairing) async throws {}
@@ -164,13 +163,6 @@ private final class PreviewFakeClient: JijmClientProtocol, @unchecked Sendable {
     func botBoard(projectID: String) async throws -> BotBoardPayload { BotBoardPayload() }
     func botGoals(projectID: String) async throws -> BotGoalsPayload { BotGoalsPayload() }
     func botMemory(projectID: String) async throws -> BotMemoryPayload { BotMemoryPayload() }
-    func computerWindows() async throws -> ComputerWindowsResultPayload { ComputerWindowsResultPayload() }
-    func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload { ComputerStatePayload() }
-    func computerUnwatch() async throws {}
-    func computerClick(x: Double, y: Double, button: String, clicks: Int) async throws {}
-    func computerScroll(x: Double, y: Double, dx: Double, dy: Double) async throws {}
-    func computerType(text: String, enter: Bool) async throws {}
-    func computerKeys(_ keys: [String]) async throws {}
     func ping() async throws -> Int { 0 }
     func openPreview(host: String, port: Int) async throws -> PreviewOpenPayload {
         try await handler(host, port)

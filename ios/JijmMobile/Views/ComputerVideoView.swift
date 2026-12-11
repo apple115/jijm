@@ -467,52 +467,6 @@ enum H264SampleBuffer {
     }
 }
 
-// MARK: - SwiftUI bridge
-
-struct ComputerVideoView: UIViewRepresentable {
-    let header: ComputerFrameHeaderPayload
-    let data: Data
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeUIView(context: Context) -> ComputerVideoLayerView {
-        let view = ComputerVideoLayerView()
-        context.coordinator.attach(layer: view.displayLayer)
-        return view
-    }
-
-    func updateUIView(_ view: ComputerVideoLayerView, context: Context) {
-        context.coordinator.enqueue(header: header, data: data)
-    }
-
-    static func dismantleUIView(_ view: ComputerVideoLayerView, coordinator: Coordinator) {
-        coordinator.stop()
-    }
-
-    final class Coordinator {
-        private var renderer: ComputerVideoRenderer?
-
-        func attach(layer: AVSampleBufferDisplayLayer) {
-            renderer = ComputerVideoRenderer(layer: layer)
-        }
-
-        func enqueue(header: ComputerFrameHeaderPayload, data: Data) {
-            renderer?.enqueue(header, data: data)
-        }
-
-        func stop() {
-            renderer?.stop()
-            renderer = nil
-        }
-
-        deinit {
-            stop()
-        }
-    }
-}
-
 struct ScreenCastSurface: UIViewRepresentable {
     let onRenderer: @MainActor (ComputerVideoRenderer) -> Void
     let onDisplay: @MainActor () -> Void

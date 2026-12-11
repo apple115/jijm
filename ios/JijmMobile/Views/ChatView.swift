@@ -2702,6 +2702,8 @@ private struct ChatSettingsSheet: View {
     @State private var pendingModel: String?
     @State private var pendingEffort: String?
     @State private var pendingPermission: String?
+    @State private var restarting = false
+    @State private var showRestartConfirm = false
 
     private var settings: ChatSettingsPayload? {
         model.chatSettings[chatID]
@@ -2923,6 +2925,35 @@ private struct ChatSettingsSheet: View {
                             .foregroundStyle(Theme.danger)
                     }
                 }
+
+                if model.chatRestartSupported(chatID: chatID) {
+                    Section {
+                        Button {
+                            showRestartConfirm = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Label("重启会话", systemImage: "arrow.clockwise")
+                                    .foregroundStyle(.primary)
+
+                                Spacer(minLength: 8)
+
+                                if restarting {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .tint(.primary)
+                        .disabled(!isReady || restarting)
+                        .accessibilityIdentifier("chat.settings.restart")
+                        .accessibilityLabel("重启会话")
+                    } header: {
+                        Text("会话")
+                    } footer: {
+                        Text("结束当前引擎进程并重新启动，聊天记录保留。运行中的回答会被中断。")
+                    }
+                }
             }
             .navigationTitle("对话配置")
             .navigationBarTitleDisplayMode(.inline)
@@ -2938,6 +2969,19 @@ private struct ChatSettingsSheet: View {
             }
         }
         .tint(Theme.accent)
+        .alert("重启会话？", isPresented: $showRestartConfirm) {
+            Button("重启", role: .destructive) {
+                Haptics.warning()
+                Task {
+                    restarting = true
+                    await model.restartChat(chatID: chatID)
+                    restarting = false
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将重新启动引擎会话，聊天记录保留。运行中的回答会被中断。")
+        }
         .presentationDetents([.fraction(0.76), .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat.settings.sheet")

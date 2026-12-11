@@ -263,7 +263,7 @@ surface. It writes `pad-bot.png` and exits 0 only when every check passed.
 Landscape: the app supports `LandscapeLeft`/`LandscapeRight` in both
 `Info.plist` and `project.yml`. The smoke test cannot rotate the simulator
 (neither `simctl` nor `sim-use` exposes it), so landscape layout and the
-computer canvas in landscape remain a manual check.
+screen-cast canvas in landscape remain a manual check.
 
 Last verification: 2026-11-18. On a private iPhone simulator (iOS 26.5) the
 phone Bot checks passed live over QUIC: the four board groups and their rows,
@@ -342,38 +342,32 @@ Screenshots are written to `ios/.artifacts/`:
 - **Terminal is read-only.** `terminal.watch` subscribes to the run; text is
   capped at 200 KiB on the phone. The v1 run screen has no change or browser
   segment because the mobile protocol carries no such data.
+- **Chat restart.** The config sheet (`对话配置`) offers `重启会话` only when
+  the host advertises `chat_restart`. It confirms first, then sends
+  `chat.restart`; the thread and its history stay, and a running turn is
+  interrupted.
+- **Git history stays read-only.** The branch card's `⋯` menu opens local
+  branches, a full-history search and stash entries. A result reuses the same
+  commit patch sheet as the recent history. No write RPC is sent.
+- **Schedule preview.** The new-task sheet previews the next three run times
+  (`schedule.preview`) while the Cron expression is typed.
 - **Reconnect.** Dropped QUIC connections enter `reconnecting` with 0.5/1/2/4/8
   second backoff plus jitter. Cached chats stay visible under the offline
   banner; after reconnecting the client re-opens the chat and terminal.
-- **Computer is a live mirror.** The `电脑` tab keeps a compact header, one
-  48 pt window/status row (`computer.picker` doubles as `computer.status`), and
-  an edge-to-edge canvas that takes every remaining point. It watches one Mac
-  window only while the tab is visible and the app is active. Leaving starts a
-  1.2 s debounced `computer.unwatch`, so a fast tab switch cannot race the
-  returning page's watch. Frames arrive as `computer.frame`: H.264 is fed
-  straight into a `VTDecompressionSession` and an `AVSampleBufferDisplayLayer`
-  with no `UIImage` or CPU RGBA copy; JPEG is the fallback. Out-of-order or
-  duplicate `seq`s are dropped, and a decode or layer failure waits for the
-  next keyframe before presenting again. The last frame stays on screen,
-  dimmed, when the connection drops.
-- **Canvas and refresh.** A landscape window on a portrait canvas starts at a
-  cover zoom that fills the height, capped at 2x; pinching disables that
-  auto-fill until a new window size arrives. Taps, double taps, 0.55 s long
-  press (right click), drag scroll (throttled to 40 ms), pinch zoom 1-4x, pan
-  while zoomed, and two-finger scroll are mapped through the aspect-fit rect.
-  The header refresh re-lists the windows and then re-watches the selected
-  one, which makes the desktop rebuild its encoder and re-arm the stream. A
-  mirror with no frame for more than 8 s shows a retry capsule
-  (`没有收到画面 · 点按重连` before the first frame, `画面已暂停 · 点按重连`
-  after one), and a watching canvas with no frame explains the likely
-  permission problem instead of spinning forever.
-- **Quality and input.** The quality menu offers `自动`/`清晰`/`省流`; `自动`
-  falls back to `省流` on an expensive (cellular) network. The choice persists.
-  Input is opt-in: a floating `输入` capsule (`computer.input.toggle`) opens a
-  tray with the text field, send button and key bar, and closing it removes
-  those controls from the hierarchy. Nothing focuses the field until the
-  person taps it. The key bar sends named keys and the text field sends up to
-  512 characters.
+- **Screen Cast is a live mirror.** The `投屏` page lists the desktop and its
+  windows (`screenCast.sources`); choosing one starts a direct-connection cast
+  stream and shows it edge to edge. H.264 frames are fed straight into a
+  `VTDecompressionSession` and an `AVSampleBufferDisplayLayer` with no `UIImage`
+  or CPU RGBA copy; JPEG is the fallback. Out-of-order or duplicate `seq`s are
+  dropped, and a decode or layer failure waits for the next keyframe before
+  presenting again. Picture in Picture keeps the cast visible while the app is
+  elsewhere.
+- **Control is capability-driven.** The host reports whether the cast allows
+  input. When it does, the trackpad maps tap, double tap, two-finger right
+  click, drag, scroll, pinch and pan through the aspect-fit viewport and sends
+  `ScreenCastInput` actions; the keyboard bar sends named keys and typed text.
+  A host that refuses the cast (relay-only connection or missing screen
+  recording permission) shows one explanatory card instead of a spinner.
 - **Local notifications are best effort.** Turning the Settings switch on
   requests system permission. While the app is still running in the background,
   a new pending approval or question posts a `UNUserNotificationCenter` alert;
@@ -403,7 +397,6 @@ ios/
       Models.swift             Chat/run/thread/settings models
       SampleData.swift         Preview-only data source
       AppModel.swift           @Observable live projection and actions
-      ComputerGesture.swift    Testable canvas mapping and gesture rules
     Theme/
       Theme.swift              Semantic light/dark colour roles and type
     Views/
@@ -418,7 +411,7 @@ ios/
       WorkbenchView.swift      Workbench: terminal pane, segments, full-screen terminal
       ChatFilesView.swift      Read-only project files browse and file sheet
       MermaidDiagramView.swift Mermaid fence splitter, inline WKWebView, full-screen view
-      ComputerView.swift       iPad rail mirror: window row, canvas, opt-in input tray
+      ScreenCastView.swift     Screen cast: source picker, canvas, controls
       ComputerVideoView.swift  VTDecompressionSession + AVSampleBufferDisplayLayer
       SettingsView.swift       Live connection, appearance, notifications, about
       ConnectionView.swift     Pairing instructions and link entry
@@ -501,6 +494,7 @@ The smoke test asserts these rather than relying on Chinese copy.
   `chat.composer.attachment.<i>`, `chat.composer.attachment.remove.<i>`,
   `chat.composer.attachment.loading`, `chat.composer.attachment.error`,
   `chat.message.image.<message-id>.<i>`, `chat.image.viewer`,
+  `chat.settings.sheet`, `chat.settings.restart`,
   `chat.missing` (chat row gone),
   `chat.delete` (delete from the missing-chat screen),
   `chat.delete.confirm` (the destructive confirmation),
@@ -519,16 +513,15 @@ The smoke test asserts these rather than relying on Chinese copy.
   `files.loading`, `files.empty`, `files.error`, `files.note`,
   `file.view.<path>`, `file.path`, `file.text`, `file.note`, `file.error`,
   `file.close`
-- Computer: `computer.title`, `computer.quality`, `computer.refresh`,
-  `computer.offline`, `computer.picker`, `computer.status`, `computer.cellular`,
-  `computer.permission`, `computer.mirror`, `computer.stale`,
-  `computer.input.toggle`, `computer.connect`, `computer.start`,
-  `computer.input.field`, `computer.input.send`,
-  `computer.key.<name>` (`esc`, `tab`, `enter`, arrows, `cmd-a`, `cmd-c`,
-  `cmd-v`, `cmd-z`, `cmd-w`, `ctrl-c`, `shift-tab`, `space`),
-  `computer.windows`, `computer.windows.title`, `computer.windows.refresh`,
-  `computer.windows.close`, `computer.windows.empty`,
-  `computer.windows.permission`, `computer.window.<window-id>`
+- Git: `git.browse`, `git.branches.sheet`, `git.branch.row.<name>`,
+  `git.history.search.sheet`, `git.history.search.row.<hash>`,
+  `git.stashes.sheet`, `git.stash.row.<ref>`
+- Screen Cast: `screenCast.playing`, `screenCast.connecting`,
+  `screenCast.unavailable`, `screenCast.controls`, `screenCast.sources`,
+  `screenCast.sources.loading`, `screenCast.sources.error`,
+  `screenCast.sources.empty`, `screenCast.sources.refresh`,
+  `screenCast.sources.close`, `screenCast.source.desktop`,
+  `screenCast.source.window.<window-id>`, `screenCast.pictureInPicture`
 - Settings: `settings.title`, `settings.connection.detail`,
   `settings.connection.state`, `settings.connection.server`,
   `settings.connection.sync`, `settings.connect`, `settings.pasteLink`,

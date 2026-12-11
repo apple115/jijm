@@ -378,24 +378,6 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         chunkContinuation.yield(sealed)
     }
 
-    /// Seals one binary `computer.frame` (0x00 + big-endian header length +
-    /// JSON envelope + payload), like the Go server's pushBinary.
-    func emitBinary(header: [String: Any], payload: Data) {
-        lock.lock()
-        let codec = codecValue
-        lock.unlock()
-        guard let codec else { return }
-        let envelope: [String: Any] = ["event": "computer.frame", "data": header]
-        guard let json = try? JSONSerialization.data(withJSONObject: envelope) else { return }
-        var frame = Data([JijmBinaryFrame.marker])
-        var length = UInt32(json.count).bigEndian
-        withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
-        frame.append(json)
-        frame.append(payload)
-        guard let sealed = codec.seal(direction: .serverToClient, plaintext: frame) else { return }
-        chunkContinuation.yield(sealed)
-    }
-
     /// Seals one server push frame onto the stream, like the Go server.
     func emitEvent(_ event: String, data: [String: Any]) {
         lock.lock()
@@ -1537,190 +1519,6 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
-    // MARK: - Computer events
-
-    func testComputerStateEventEmitsTypedPayload() async throws {
-        let pairing = makePairing()
-        let counter = TransportCounter(pairing: pairing, gated: false)
-        let client = makeClient(pairing: pairing, counter: counter)
-
-        let expectation = expectation(description: "computer state")
-        let capture = ComputerStateCapture()
-        let listener = Task {
-            for await event in client.events {
-                if case .computerState(let payload) = event {
-                    capture.store(payload)
-                    expectation.fulfill()
-                    return
-                }
-            }
-        }
-
-        await client.connect()
-        let startedTransport = await counter.firstTransport()
-        let transport = try XCTUnwrap(startedTransport)
-        transport.emitEvent(
-            "computer.state",
-            data: [
-                "watching": true,
-                "mirrored": true,
-                "window": [
-                    "id": 7,
-                    "pid": 123,
-                    "owner": "Finder",
-                    "name": "Documents",
-                    "x": 0,
-                    "y": 25,
-                    "w": 800,
-                    "h": 600,
-                    "on_screen": true
-                ],
-                "permissions": [
-                    "screen_capture": true,
-                    "accessibility": false,
-                    "post_event": true
-                ],
-                "status": "正在镜像 Finder · Documents"
-            ]
-        )
-
-        await fulfillment(of: [expectation], timeout: 3)
-        listener.cancel()
-
-        XCTAssertTrue(capture.value?.watching == true)
-        XCTAssertTrue(capture.value?.mirrored == true)
-        XCTAssertEqual(capture.value?.window?.id, 7)
-        XCTAssertEqual(capture.value?.window?.displayName, "Finder · Documents")
-        XCTAssertTrue(capture.value?.permissions.screenCapture == true)
-        XCTAssertFalse(capture.value?.permissions.accessibility ?? true)
-        XCTAssertEqual(capture.value?.status, "正在镜像 Finder · Documents")
-        await client.disconnect()
-    }
-
-    func testComputerFrameBinaryEventCarriesRawPayload() async throws {
-        let pairing = makePairing()
-        let counter = TransportCounter(pairing: pairing, gated: false)
-        let client = makeClient(pairing: pairing, counter: counter)
-
-        let payload = Data([0x00, 0x00, 0x00, 0x04, 0x67, 0x42, 0x00, 0x1E])
-        let expectation = expectation(description: "computer frame")
-        let capture = ComputerFrameCapture()
-        let listener = Task {
-            for await event in client.events {
-                if case .computerFrame(let frame) = event {
-                    capture.store(frame)
-                    expectation.fulfill()
-                    return
-                }
-            }
-        }
-
-        await client.connect()
-        let startedTransport = await counter.firstTransport()
-        let transport = try XCTUnwrap(startedTransport)
-        transport.emitBinary(
-            header: [
-                "seq": 12,
-                "width": 1000,
-                "height": 625,
-                "at_ms": 1762500000000,
-                "media_type": "video/h264",
-                "keyframe": true
-            ],
-            payload: payload
-        )
-
-        await fulfillment(of: [expectation], timeout: 3)
-        listener.cancel()
-
-        XCTAssertEqual(capture.value?.header.seq, 12)
-        XCTAssertEqual(capture.value?.header.width, 1000)
-        XCTAssertEqual(capture.value?.header.height, 625)
-        XCTAssertEqual(capture.value?.header.mediaType, "video/h264")
-        XCTAssertTrue(capture.value?.header.keyframe == true)
-        XCTAssertEqual(capture.value?.data, payload)
-        await client.disconnect()
-    }
-
-    func testComputerMethodRequestShapes() async throws {
-        let pairing = makePairing()
-        let counter = TransportCounter(pairing: pairing, gated: false)
-        let client = makeClient(pairing: pairing, counter: counter)
-
-        await client.connect()
-        let startedTransport = await counter.firstTransport()
-        let transport = try XCTUnwrap(startedTransport)
-
-        transport.setResult(
-            [
-                "windows": [
-                    ["id": 3, "owner": "Safari", "name": "Start Page"]
-                ],
-                "permissions": [
-                    "screen_capture": true,
-                    "accessibility": true,
-                    "post_event": true
-                ],
-                "status": "正在镜像 Safari · Start Page"
-            ],
-            for: "computer.windows"
-        )
-        let windows = try await client.computerWindows()
-        XCTAssertEqual(windows.windows.first?.id, 3)
-        XCTAssertEqual(windows.status, "正在镜像 Safari · Start Page")
-
-        transport.setResult(
-            [
-                "watching": true,
-                "mirrored": true,
-                "window": ["id": 3, "owner": "Safari", "name": "Start Page"],
-                "status": "正在镜像 Safari · Start Page"
-            ],
-            for: "computer.watch"
-        )
-        let state = try await client.computerWatch(windowID: 3, profile: "saver")
-        XCTAssertTrue(state.watching)
-        XCTAssertEqual(state.window?.id, 3)
-
-        try await client.computerUnwatch()
-        try await client.computerClick(x: 0.25, y: 0.75, button: "right", clicks: 2)
-        try await client.computerScroll(x: 0.5, y: 0.4, dx: -0.1, dy: 0.2)
-        try await client.computerType(text: "hi", enter: false)
-        try await client.computerKeys(["cmd+c", "enter"])
-
-        let watch = try XCTUnwrap(
-            transport.capturedRequests.first { $0.method == "computer.watch" }
-        )
-        XCTAssertEqual(watch.params?["window_id"] as? Int, 3)
-        XCTAssertEqual(watch.params?["profile"] as? String, "saver")
-
-        let click = try XCTUnwrap(
-            transport.capturedRequests.first { $0.method == "computer.click" }
-        )
-        XCTAssertEqual(click.params?["x"] as? Double, 0.25)
-        XCTAssertEqual(click.params?["y"] as? Double, 0.75)
-        XCTAssertEqual(click.params?["button"] as? String, "right")
-        XCTAssertEqual(click.params?["clicks"] as? Int, 2)
-
-        let scroll = try XCTUnwrap(
-            transport.capturedRequests.first { $0.method == "computer.scroll" }
-        )
-        XCTAssertEqual(scroll.params?["dx"] as? Double, -0.1)
-        XCTAssertEqual(scroll.params?["dy"] as? Double, 0.2)
-
-        let type = try XCTUnwrap(
-            transport.capturedRequests.first { $0.method == "computer.type" }
-        )
-        XCTAssertEqual(type.params?["text"] as? String, "hi")
-        XCTAssertEqual(type.params?["enter"] as? Bool, false)
-
-        let keys = try XCTUnwrap(
-            transport.capturedRequests.first { $0.method == "computer.keys" }
-        )
-        XCTAssertEqual(keys.params?["keys"] as? [String], ["cmd+c", "enter"])
-        await client.disconnect()
-    }
-
     func testShellInputAndKeysRequestShapes() async throws {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)
@@ -2009,6 +1807,37 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testRestartChatRequestCarriesChatID() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        try await client.restartChat(chatID: "chat-a")
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let captured = transport.capturedRequests.first { $0.method == "chat.restart" }
+        let request = try XCTUnwrap(captured)
+        XCTAssertEqual(request.params?["chat_id"] as? String, "chat-a")
+        await client.disconnect()
+    }
+
+    func testRestartChatWhileNotReadyThrowsNotConnected() async {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        do {
+            try await client.restartChat(chatID: "chat-a")
+            XCTFail("restart must require a ready connection")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
     func testAckChatRequestCarriesVersion() async throws {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)
@@ -2089,12 +1918,13 @@ final class JijmClientTests: XCTestCase {
     // MARK: - Host refresh
 
     func testHelloPayloadDecodesHostsAndSyncEpoch() throws {
-        let json = Data(#"{"server_version":"dev","device_name":"iPhone","hosts":["100.93.225.64","192.168.1.103","127.0.0.1"],"sync_epoch":"0a1b2c3d4e5f6071"}"#.utf8)
+        let json = Data(#"{"server_version":"dev","device_name":"iPhone","hosts":["100.93.225.64","192.168.1.103","127.0.0.1"],"sync_epoch":"0a1b2c3d4e5f6071","chat_restart":true}"#.utf8)
         let payload = try JSONDecoder().decode(HelloEventPayload.self, from: json)
         XCTAssertEqual(payload.serverVersion, "dev")
         XCTAssertEqual(payload.deviceName, "iPhone")
         XCTAssertEqual(payload.hosts, ["100.93.225.64", "192.168.1.103", "127.0.0.1"])
         XCTAssertEqual(payload.syncEpoch, "0a1b2c3d4e5f6071")
+        XCTAssertEqual(payload.chatRestart, true)
 
         let withoutHosts = Data(#"{"server_version":"dev"}"#.utf8)
         let bare = try JSONDecoder().decode(HelloEventPayload.self, from: withoutHosts)
@@ -2102,6 +1932,11 @@ final class JijmClientTests: XCTestCase {
         XCTAssertNil(bare.syncEpoch)
         XCTAssertNil(bare.relay)
         XCTAssertNil(bare.room)
+        XCTAssertNil(bare.chatRestart)
+
+        let withoutRestart = Data(#"{"chat_restart":false}"#.utf8)
+        let declined = try JSONDecoder().decode(HelloEventPayload.self, from: withoutRestart)
+        XCTAssertEqual(declined.chatRestart, false)
 
         let withRelay = Data(#"{"relay":"wss://relay.example.workers.dev","room":"0123456789abcdef0123456789abcdef"}"#.utf8)
         let relayPayload = try JSONDecoder().decode(HelloEventPayload.self, from: withRelay)
@@ -2522,8 +2357,125 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
-    func testGitWorktreeDiscoveryAndSelectedPathAreSentToHost() async throws {
+    func testGitBranchesRequestAndResponseShape() async throws {
         let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult([
+            "project_id": "p1",
+            "branches": [
+                ["name": "main", "current": true, "upstream": "origin/main"],
+                ["name": "feat/x"]
+            ]
+        ], for: "git.branches")
+
+        let result = try await client.gitBranches(projectID: "p1", repo: "/work/repo")
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "git.branches" }
+        )
+        XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+        XCTAssertEqual(request.params?["repo"] as? String, "/work/repo")
+        XCTAssertEqual(result.branches.map(\.name), ["main", "feat/x"])
+        XCTAssertEqual(result.branches.first?.current, true)
+        XCTAssertEqual(result.branches.first?.upstream, "origin/main")
+        XCTAssertEqual(result.branches.last?.current, false)
+        await client.disconnect()
+    }
+
+    func testGitStashesRequestAndResponseShape() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult([
+            "stashes": [
+                ["ref": "stash@{0}", "message": "wip", "time_ms": 1234]
+            ]
+        ], for: "git.stashes")
+
+        let result = try await client.gitStashes(projectID: "p1", repo: "")
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "git.stashes" }
+        )
+        XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+        XCTAssertNil(request.params?["repo"])
+        XCTAssertEqual(result.stashes.first?.ref, "stash@{0}")
+        XCTAssertEqual(result.stashes.first?.message, "wip")
+        XCTAssertEqual(result.stashes.first?.timeMS, 1234)
+        await client.disconnect()
+    }
+
+    func testGitLogRequestSendsQueryAndLimit() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult([
+            "commits": [
+                ["hash": "abc", "short": "abc1234", "subject": "fix", "author": "Me", "time_ms": 42]
+            ]
+        ], for: "git.log")
+
+        let result = try await client.gitLog(
+            projectID: "p1",
+            repo: "/work/repo",
+            text: "fix",
+            author: "",
+            limit: 20
+        )
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "git.log" }
+        )
+        XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+        XCTAssertEqual(request.params?["repo"] as? String, "/work/repo")
+        XCTAssertEqual(request.params?["text"] as? String, "fix")
+        XCTAssertNil(request.params?["author"])
+        XCTAssertEqual(request.params?["limit"] as? Int, 20)
+        XCTAssertEqual(result.commits.first?.subject, "fix")
+        await client.disconnect()
+    }
+
+    func testSchedulePreviewRequestAndTimes() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult([
+            "times": ["2026-12-12T09:00:00+08:00"]
+        ], for: "schedule.preview")
+
+        let result = try await client.schedulePreview(
+            projectID: "p1",
+            task: ScheduleTaskPayload(projectID: "p1", expression: "0 9 * * *")
+        )
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "schedule.preview" }
+        )
+        XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+        let task = request.params?["task"] as? [String: Any]
+        XCTAssertEqual(task?["expression"] as? String, "0 9 * * *")
+        XCTAssertEqual(result.times, ["2026-12-12T09:00:00+08:00"])
+        await client.disconnect()
+    }
+
+    func testGitWorktreeDiscoveryAndSelectedPathAreSentToHost() async throws {        let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)
         let client = makeClient(pairing: pairing, counter: counter)
         await client.connect()
@@ -3137,7 +3089,6 @@ private final class NoRenameClient: JijmClientProtocol, @unchecked Sendable {
 
     func currentState() async -> ConnectionState { .ready }
     func currentPairing() async -> JijmPairing? { nil }
-    func currentNetworkIsExpensive() async -> Bool { false }
     func connect() async {}
     func disconnect() async {}
     func pair(with pairing: JijmPairing) async throws {}
@@ -3192,17 +3143,6 @@ private final class NoRenameClient: JijmClientProtocol, @unchecked Sendable {
     func botBoard(projectID: String) async throws -> BotBoardPayload { BotBoardPayload() }
     func botGoals(projectID: String) async throws -> BotGoalsPayload { BotGoalsPayload() }
     func botMemory(projectID: String) async throws -> BotMemoryPayload { BotMemoryPayload() }
-    func computerWindows() async throws -> ComputerWindowsResultPayload {
-        ComputerWindowsResultPayload()
-    }
-    func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload {
-        ComputerStatePayload()
-    }
-    func computerUnwatch() async throws {}
-    func computerClick(x: Double, y: Double, button: String, clicks: Int) async throws {}
-    func computerScroll(x: Double, y: Double, dx: Double, dy: Double) async throws {}
-    func computerType(text: String, enter: Bool) async throws {}
-    func computerKeys(_ keys: [String]) async throws {}
     func ping() async throws -> Int { 0 }
 }
 
@@ -3253,40 +3193,6 @@ private final class ShellTextCapture: @unchecked Sendable {
     func store(_ payload: ShellTextPayload) {
         lock.lock()
         stored = payload
-        lock.unlock()
-    }
-}
-
-private final class ComputerStateCapture: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: ComputerStatePayload?
-
-    var value: ComputerStatePayload? {
-        lock.lock()
-        defer { lock.unlock() }
-        return stored
-    }
-
-    func store(_ payload: ComputerStatePayload) {
-        lock.lock()
-        stored = payload
-        lock.unlock()
-    }
-}
-
-private final class ComputerFrameCapture: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: ComputerFrameEvent?
-
-    var value: ComputerFrameEvent? {
-        lock.lock()
-        defer { lock.unlock() }
-        return stored
-    }
-
-    func store(_ frame: ComputerFrameEvent) {
-        lock.lock()
-        stored = frame
         lock.unlock()
     }
 }

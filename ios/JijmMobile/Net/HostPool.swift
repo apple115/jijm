@@ -375,8 +375,7 @@ final class HostPool {
         return lastUsedClient()
     }
 
-    /// Global operations (shell, computer, git, runs, new chat) go to the
-    /// last-used host.
+    /// Global operations (shell, git, runs, new chat) go to the last-used host.
     func lastUsedClient() -> (any JijmClientProtocol)? {
         guard let id = resolvedLastUsedID() else { return nil }
         return connections[id]?.client

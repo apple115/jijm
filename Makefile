@@ -1,4 +1,4 @@
-.PHONY: check fmt-check vet archcheck archcheck-test test
+.PHONY: check fmt-check vet archcheck archcheck-test test ios-audit
 
 ARCHCHECK_BIN := .cache/bin/archcheck
 
@@ -25,3 +25,6 @@ archcheck: archcheck-test
 
 test:
 	go test -count=1 -timeout=10m ./...
+
+ios-audit:
+	bash scripts/ios-capability-audit.sh

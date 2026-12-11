@@ -330,6 +330,9 @@ struct GitChangesView: View {
     @State private var diffTarget: GitDiffTarget?
     @State private var commitTarget: GitCommitTarget?
     @State private var foldedFilesOpen = false
+    @State private var showBranches = false
+    @State private var showHistorySearch = false
+    @State private var showStashes = false
     @Namespace private var diffTransitionNamespace
 
     private var state: GitProjectState? {
@@ -410,6 +413,24 @@ struct GitChangesView: View {
             GitCommitSheet(projectID: projectID, commit: target.commit, repo: repo)
                 .jijmNoticeBanner()
                 .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showBranches) {
+            GitBranchesSheet(projectID: projectID, repo: repo)
+                .jijmNoticeBanner()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showHistorySearch) {
+            GitHistorySearchSheet(projectID: projectID, repo: repo)
+                .jijmNoticeBanner()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showStashes) {
+            GitStashesSheet(projectID: projectID, repo: repo)
+                .jijmNoticeBanner()
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -494,6 +515,28 @@ struct GitChangesView: View {
                         .foregroundStyle(Theme.faint)
                         .accessibilityIdentifier("git.branch.position")
                 }
+
+                Menu {
+                    Button("分支", systemImage: "arrow.triangle.branch") {
+                        showBranches = true
+                    }
+                    Button("搜索历史", systemImage: "magnifyingglass") {
+                        showHistorySearch = true
+                    }
+                    Button("Stash", systemImage: "archivebox") {
+                        showStashes = true
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.projectHostReady(projectID))
+                .accessibilityIdentifier("git.browse")
+                .accessibilityLabel("浏览分支、历史与 Stash")
             }
             .padding(.horizontal, 13)
             .frame(minHeight: 58)
@@ -1183,5 +1226,345 @@ enum GitDiffParser {
             "\\ No newline"
         ]
         return prefixes.contains { line.hasPrefix($0) }
+    }
+}
+
+// MARK: - Read-only browsing
+
+private struct GitBranchesSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let projectID: String
+    var repo: String? = nil
+
+    @State private var branches: [GitBranchPayload] = []
+    @State private var error: String?
+    @State private var loading = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Text(error)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.danger)
+                } else if loading {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                } else if branches.isEmpty {
+                    Text("没有本地分支")
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    ForEach(branches) { branch in
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .foregroundStyle(Theme.muted)
+                                .accessibilityHidden(true)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(branch.name)
+                                    .font(Theme.mono(12.5, weight: branch.current ? .semibold : .regular))
+                                    .foregroundStyle(Theme.text)
+
+                                if let upstream = branch.upstream, !upstream.isEmpty {
+                                    Text(upstream)
+                                        .font(Theme.mono(10.5))
+                                        .foregroundStyle(Theme.faint)
+                                }
+                            }
+
+                            Spacer(minLength: 6)
+
+                            if branch.current {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("git.branch.row.\(branch.name)")
+                    }
+                }
+
+                Section {
+                    EmptyView()
+                } footer: {
+                    Text("只读视图 · 不会在手机上执行 git 命令")
+                }
+            }
+            .navigationTitle("分支")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成", systemImage: "checkmark") { dismiss() }
+                        .tint(.primary)
+                }
+            }
+            .task { await load() }
+            .onChange(of: model.projectHostReady(projectID)) { _, ready in
+                if ready {
+                    Task { await load() }
+                }
+            }
+        }
+        .tint(Theme.accent)
+        .accessibilityIdentifier("git.branches.sheet")
+    }
+
+    private func load() async {
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            let result = try await model.gitBranches(projectID: projectID, repo: repo ?? "")
+            branches = result.branches
+            error = result.error
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.error = model.gitReadError(error)
+        }
+    }
+}
+
+private struct GitStashesSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let projectID: String
+    var repo: String? = nil
+
+    @State private var stashes: [GitStashPayload] = []
+    @State private var error: String?
+    @State private var loading = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Text(error)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.danger)
+                } else if loading {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                } else if stashes.isEmpty {
+                    Text("没有 Stash")
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    ForEach(stashes) { stash in
+                        HStack(alignment: .top, spacing: 11) {
+                            Text(stash.ref)
+                                .font(Theme.mono(10.5))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Theme.raise,
+                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                )
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(stash.message.isEmpty ? "无描述" : stash.message)
+                                    .font(Theme.text(12.5))
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(2)
+
+                                Text(gitRelativeTime(stash.timeMS))
+                                    .font(Theme.mono(10.5))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 4)
+                        .frame(minHeight: 52, alignment: .top)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("git.stash.row.\(stash.ref)")
+                    }
+                }
+
+                Section {
+                    EmptyView()
+                } footer: {
+                    Text("只读视图 · 不会在手机上执行 git 命令")
+                }
+            }
+            .navigationTitle("Stash")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成", systemImage: "checkmark") { dismiss() }
+                        .tint(.primary)
+                }
+            }
+            .task { await load() }
+            .onChange(of: model.projectHostReady(projectID)) { _, ready in
+                if ready {
+                    Task { await load() }
+                }
+            }
+        }
+        .tint(Theme.accent)
+        .accessibilityIdentifier("git.stashes.sheet")
+    }
+
+    private func load() async {
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            let result = try await model.gitStashes(projectID: projectID, repo: repo ?? "")
+            stashes = result.stashes
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.error = model.gitReadError(error)
+        }
+    }
+}
+
+private struct GitHistorySearchSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let projectID: String
+    var repo: String? = nil
+
+    @State private var query = ""
+    @State private var commits: [GitCommitSummaryPayload] = []
+    @State private var error: String?
+    @State private var loading = true
+    @State private var target: GitCommitTarget?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Text(error)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.danger)
+                } else if loading && commits.isEmpty {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                } else if commits.isEmpty {
+                    Text("没有匹配的提交")
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    ForEach(commits, id: \.hash) { commit in
+                        Button {
+                            target = GitCommitTarget(commit: commit)
+                        } label: {
+                            row(commit)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("git.history.search.row.\(commit.hash)")
+                        .accessibilityLabel("\(commit.subject)，查看提交详情")
+                    }
+                }
+
+                Section {
+                    EmptyView()
+                } footer: {
+                    if let repo, !repo.isEmpty {
+                        Text(repo)
+                            .font(Theme.mono(10.5))
+                            .foregroundStyle(Theme.faint)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                    Text("只读视图 · 不会在手机上执行 git 命令")
+                }
+            }
+            .navigationTitle("搜索历史")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "提交信息或作者"
+            )
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成", systemImage: "checkmark") { dismiss() }
+                        .tint(.primary)
+                }
+            }
+            .task(id: query) {
+                if !query.isEmpty {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+                guard !Task.isCancelled else { return }
+                await load()
+            }
+            .sheet(item: $target) { commit in
+                GitCommitSheet(projectID: projectID, commit: commit.commit, repo: repo)
+                    .jijmNoticeBanner()
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
+        }
+        .tint(Theme.accent)
+        .accessibilityIdentifier("git.history.search.sheet")
+    }
+
+    private func row(_ commit: GitCommitSummaryPayload) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            Text(commit.short)
+                .font(Theme.mono(10.5))
+                .foregroundStyle(Theme.muted)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(
+                    Theme.raise,
+                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                )
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(commit.subject)
+                    .font(Theme.text(12.5))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+
+                Text([commit.author, gitRelativeTime(commit.timeMS)]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · "))
+                    .font(Theme.mono(10.5))
+                    .foregroundStyle(Theme.faint)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.faint)
+                .padding(.top, 4)
+        }
+        .padding(.vertical, 4)
+        .frame(minHeight: 52, alignment: .top)
+        .contentShape(Rectangle())
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let result = try await model.gitLog(
+                projectID: projectID,
+                repo: repo ?? "",
+                text: query
+            )
+            commits = result.commits
+            error = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.error = model.gitReadError(error)
+        }
     }
 }

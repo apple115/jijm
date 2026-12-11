@@ -25,6 +25,8 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var answeredQuestions: [(chatID: String, permissionID: Int, answers: [String: String])] = []
     var interrupted: [String] = []
     var interruptedChatIDs: [String] = []
+    var restartedChatIDs: [String] = []
+    var nextRestartError: JijmClientError?
     var btwSent: [(chatID: String, text: String)] = []
     var interruptedBtwChatIDs: [String] = []
     var closedBtwChatIDs: [String] = []
@@ -102,18 +104,6 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var botRenameRequests: [(chatID: String, name: String)] = []
     var nextBotRenameError: JijmClientError?
     var nextBotError: JijmClientError?
-    var computerWindowsResult = ComputerWindowsResultPayload()
-    var computerWindowRequests = 0
-    var computerWatches: [(windowID: UInt32, profile: String)] = []
-    var computerWatchDelays: [UInt32: UInt64] = [:]
-    var computerUnwatches = 0
-    var computerCalls: [String] = []
-    var computerClicks: [(x: Double, y: Double, button: String, clicks: Int)] = []
-    var computerScrolls: [(x: Double, y: Double, dx: Double, dy: Double)] = []
-    var computerTypes: [(text: String, enter: Bool)] = []
-    var computerKeyCalls: [[String]] = []
-    var computerNetworkExpensive = false
-    var nextComputerError: JijmClientError?
     var connectionPath: ConnectionPath?
     var blobCheckResult: [String] = []
     var blobCheckRequests: [[String]] = []
@@ -153,7 +143,6 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     func currentState() async -> ConnectionState { state }
     func currentPairing() async -> JijmPairing? { pairing }
     func currentConnectionPath() async -> ConnectionPath? { connectionPath }
-    func currentNetworkIsExpensive() async -> Bool { computerNetworkExpensive }
 
     func connect() async {
         state = connectState
@@ -245,6 +234,14 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
             throw nextError
         }
         interruptedChatIDs.append(chatID)
+    }
+
+    func restartChat(chatID: String) async throws {
+        if let nextRestartError {
+            self.nextRestartError = nil
+            throw nextRestartError
+        }
+        restartedChatIDs.append(chatID)
     }
 
     func sendChatBtw(chatID: String, text: String) async throws {
@@ -571,72 +568,6 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         return botRenameResult ?? BotRenamePayload(chatID: chatID, name: name)
     }
 
-    func computerWindows() async throws -> ComputerWindowsResultPayload {
-        if let nextComputerError {
-            self.nextComputerError = nil
-            throw nextComputerError
-        }
-        computerWindowRequests += 1
-        computerCalls.append("windows")
-        return computerWindowsResult
-    }
-
-    func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload {
-        if let nextComputerError {
-            self.nextComputerError = nil
-            throw nextComputerError
-        }
-        if let delay = computerWatchDelays[windowID], delay > 0 {
-            try? await Task.sleep(nanoseconds: delay)
-        }
-        computerWatches.append((windowID: windowID, profile: profile))
-        computerCalls.append("watch:\(windowID)")
-        let window = computerWindowsResult.windows.first { $0.id == windowID }
-        return ComputerStatePayload(
-            watching: true,
-            mirrored: true,
-            window: window,
-            permissions: computerWindowsResult.permissions,
-            status: computerWindowsResult.status
-        )
-    }
-
-    func computerUnwatch() async throws {
-        computerUnwatches += 1
-        computerCalls.append("unwatch")
-    }
-
-    func computerClick(x: Double, y: Double, button: String, clicks: Int) async throws {
-        if let nextComputerError {
-            self.nextComputerError = nil
-            throw nextComputerError
-        }
-        computerClicks.append((x: x, y: y, button: button, clicks: clicks))
-    }
-
-    func computerScroll(x: Double, y: Double, dx: Double, dy: Double) async throws {
-        if let nextComputerError {
-            self.nextComputerError = nil
-            throw nextComputerError
-        }
-        computerScrolls.append((x: x, y: y, dx: dx, dy: dy))
-    }
-
-    func computerType(text: String, enter: Bool) async throws {
-        if let nextComputerError {
-            self.nextComputerError = nil
-            throw nextComputerError
-        }
-        computerTypes.append((text: text, enter: enter))
-    }
-
-    func computerKeys(_ keys: [String]) async throws {
-        if let nextComputerError {
-            self.nextComputerError = nil
-            throw nextComputerError
-        }
-        computerKeyCalls.append(keys)
-    }
 
     /// Mirrors `JijmClient.resubscribe`: after reconnect the client re-opens
     /// the desired chat and terminal.
@@ -3084,6 +3015,37 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(model.serverVersion)
     }
 
+    func testChatRestartCapabilityTracksHelloAndDisconnect() {
+        XCTAssertFalse(model.chatRestartSupported(chatID: "chat-a"))
+
+        model.handle(.hello(HelloEventPayload(chatRestart: true)))
+        XCTAssertTrue(model.chatRestartSupported(chatID: "chat-a"))
+
+        model.handle(.hello(HelloEventPayload(chatRestart: false)))
+        XCTAssertFalse(model.chatRestartSupported(chatID: "chat-a"))
+
+        model.handle(.hello(HelloEventPayload(chatRestart: true)))
+        model.handle(.state(.disconnected))
+        XCTAssertFalse(model.chatRestartSupported(chatID: "chat-a"))
+    }
+
+    func testRestartChatCallsTheHostForTheChat() async {
+        model.handle(.state(.ready))
+
+        await model.restartChat(chatID: "chat-a")
+
+        XCTAssertEqual(fake.restartedChatIDs, ["chat-a"])
+    }
+
+    func testRestartChatFailureRaisesNotice() async {
+        model.handle(.state(.ready))
+        fake.nextRestartError = JijmClientError(code: "unknown_chat", message: "找不到这个对话")
+
+        await model.restartChat(chatID: "chat-a")
+
+        XCTAssertEqual(model.notice, "找不到这个对话")
+    }
+
     func testAppVersionTextMatchesBundleAndIncludesBuild() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
@@ -4222,7 +4184,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(model.chatBtw(for: "c1"))
     }
 
-    func testMultiHostShellAndComputerStatesStayIsolated() async throws {
+    func testMultiHostShellStatesStayIsolated() async throws {
         let fleet = await makeBotRenamePool()
         let poolModel = AppModel(pool: fleet.pool, docs: docs)
 

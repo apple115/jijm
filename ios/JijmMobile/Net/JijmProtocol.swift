@@ -758,6 +758,70 @@ struct GitWorktreePayload: Decodable, Identifiable, Sendable {
     var title: String { branch ?? head.map { String($0.prefix(8)) } ?? (path as NSString).lastPathComponent }
 }
 
+struct GitBranchesPayload: Decodable, Sendable {
+    let branches: [GitBranchPayload]
+    let error: String?
+}
+
+struct GitBranchPayload: Decodable, Identifiable, Sendable {
+    let name: String
+    let current: Bool
+    let upstream: String?
+
+    var id: String { name }
+
+    init(name: String = "", current: Bool = false, upstream: String? = nil) {
+        self.name = name
+        self.current = current
+        self.upstream = upstream
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        current = try container.decodeIfPresent(Bool.self, forKey: .current) ?? false
+        upstream = try container.decodeIfPresent(String.self, forKey: .upstream)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, current, upstream
+    }
+}
+
+struct GitStashesPayload: Decodable, Sendable {
+    let stashes: [GitStashPayload]
+}
+
+struct GitStashPayload: Decodable, Identifiable, Sendable {
+    let ref: String
+    let message: String
+    let timeMS: Int64
+
+    var id: String { ref }
+
+    init(ref: String = "", message: String = "", timeMS: Int64 = 0) {
+        self.ref = ref
+        self.message = message
+        self.timeMS = timeMS
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
+        message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
+        timeMS = try container.decodeIfPresent(Int64.self, forKey: .timeMS) ?? 0
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ref, message
+        case timeMS = "time_ms"
+    }
+}
+
+struct GitLogSearchPayload: Decodable, Sendable {
+    let commits: [GitCommitSummaryPayload]
+}
+
 /// One porcelain v1 status row. `orig` is the previous path of a rename or
 /// copy and is omitted otherwise. `fold` names the .gitattributes reason the
 /// diff list keeps the row folded: vendored, generated or binary.
@@ -1358,192 +1422,6 @@ struct TerminalFramePayload: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Computer (remote protocol)
-
-/// One mirrorable macOS window. Bounds are in points; `onScreen` is false for
-/// windows the desktop lists but currently hides.
-struct ComputerWindowPayload: Codable, Hashable, Sendable {
-    let id: UInt32
-    let pid: Int32
-    let owner: String
-    let name: String
-    let x: Double
-    let y: Double
-    let w: Double
-    let h: Double
-    let onScreen: Bool
-
-    init(
-        id: UInt32 = 0,
-        pid: Int32 = 0,
-        owner: String = "",
-        name: String = "",
-        x: Double = 0,
-        y: Double = 0,
-        w: Double = 0,
-        h: Double = 0,
-        onScreen: Bool = false
-    ) {
-        self.id = id
-        self.pid = pid
-        self.owner = owner
-        self.name = name
-        self.x = x
-        self.y = y
-        self.w = w
-        self.h = h
-        self.onScreen = onScreen
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, pid, owner, name, x, y, w, h
-        case onScreen = "on_screen"
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(UInt32.self, forKey: .id) ?? 0
-        pid = try container.decodeIfPresent(Int32.self, forKey: .pid) ?? 0
-        owner = try container.decodeIfPresent(String.self, forKey: .owner) ?? ""
-        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
-        x = try container.decodeIfPresent(Double.self, forKey: .x) ?? 0
-        y = try container.decodeIfPresent(Double.self, forKey: .y) ?? 0
-        w = try container.decodeIfPresent(Double.self, forKey: .w) ?? 0
-        h = try container.decodeIfPresent(Double.self, forKey: .h) ?? 0
-        onScreen = try container.decodeIfPresent(Bool.self, forKey: .onScreen) ?? false
-    }
-
-    /// "Owner · Name" with the owner omitted when the desktop has none.
-    var displayName: String {
-        owner.isEmpty ? name : "\(owner) · \(name)"
-    }
-
-    var sizeText: String {
-        "\(Int(w.rounded())) × \(Int(h.rounded()))"
-    }
-}
-
-struct ComputerPermissionsPayload: Codable, Equatable, Sendable {
-    let screenCapture: Bool
-    let accessibility: Bool
-    let postEvent: Bool
-
-    init(
-        screenCapture: Bool = false,
-        accessibility: Bool = false,
-        postEvent: Bool = false
-    ) {
-        self.screenCapture = screenCapture
-        self.accessibility = accessibility
-        self.postEvent = postEvent
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case accessibility
-        case screenCapture = "screen_capture"
-        case postEvent = "post_event"
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        screenCapture = try container.decodeIfPresent(Bool.self, forKey: .screenCapture) ?? false
-        accessibility = try container.decodeIfPresent(Bool.self, forKey: .accessibility) ?? false
-        postEvent = try container.decodeIfPresent(Bool.self, forKey: .postEvent) ?? false
-    }
-
-    var isComplete: Bool {
-        screenCapture && accessibility && postEvent
-    }
-}
-
-/// `computer.watch`'s answer and every `computer.state` push. `watching` is
-/// filled per connection by the server; the rest describes the shared mirror.
-struct ComputerStatePayload: Codable, Equatable, Sendable {
-    let watching: Bool
-    let mirrored: Bool
-    let window: ComputerWindowPayload?
-    let permissions: ComputerPermissionsPayload
-    let status: String
-
-    init(
-        watching: Bool = false,
-        mirrored: Bool = false,
-        window: ComputerWindowPayload? = nil,
-        permissions: ComputerPermissionsPayload = ComputerPermissionsPayload(),
-        status: String = ""
-    ) {
-        self.watching = watching
-        self.mirrored = mirrored
-        self.window = window
-        self.permissions = permissions
-        self.status = status
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case watching, mirrored, window, permissions, status
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        watching = try container.decodeIfPresent(Bool.self, forKey: .watching) ?? false
-        mirrored = try container.decodeIfPresent(Bool.self, forKey: .mirrored) ?? false
-        window = try container.decodeIfPresent(ComputerWindowPayload.self, forKey: .window)
-        permissions = try container.decodeIfPresent(
-            ComputerPermissionsPayload.self,
-            forKey: .permissions
-        ) ?? ComputerPermissionsPayload()
-        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
-    }
-
-    /// The local projection after this connection stops watching; the shared
-    /// mirror and desktop status stay as last reported.
-    var notWatching: ComputerStatePayload {
-        ComputerStatePayload(
-            watching: false,
-            mirrored: mirrored,
-            window: window,
-            permissions: permissions,
-            status: status
-        )
-    }
-}
-
-struct ComputerWindowsResultPayload: Codable, Equatable, Sendable {
-    let windows: [ComputerWindowPayload]
-    let permissions: ComputerPermissionsPayload
-    let status: String
-    let mirrored: ComputerWindowPayload?
-
-    init(
-        windows: [ComputerWindowPayload] = [],
-        permissions: ComputerPermissionsPayload = ComputerPermissionsPayload(),
-        status: String = "",
-        mirrored: ComputerWindowPayload? = nil
-    ) {
-        self.windows = windows
-        self.permissions = permissions
-        self.status = status
-        self.mirrored = mirrored
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case windows, permissions, status, mirrored
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        windows = try container.decodeIfPresent(
-            [ComputerWindowPayload].self,
-            forKey: .windows
-        ) ?? []
-        permissions = try container.decodeIfPresent(
-            ComputerPermissionsPayload.self,
-            forKey: .permissions
-        ) ?? ComputerPermissionsPayload()
-        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
-        mirrored = try container.decodeIfPresent(ComputerWindowPayload.self, forKey: .mirrored)
-    }
-}
 
 /// JSON header of one binary `computer.frame`. The raw payload follows the
 /// header in the same encrypted frame.
@@ -1867,6 +1745,7 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
     let deviceName: String?
     let hosts: [String]?
     let screenCast: ScreenCastCapability?
+    let chatRestart: Bool?
     /// Optional relay base and room for already-paired phones. A legacy
     /// desktop omits both.
     let relay: String?
@@ -1882,7 +1761,8 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         relay: String? = nil,
         room: String? = nil,
         syncEpoch: String? = nil,
-        screenCast: ScreenCastCapability? = nil
+        screenCast: ScreenCastCapability? = nil,
+        chatRestart: Bool? = nil
     ) {
         self.serverVersion = serverVersion
         self.deviceName = deviceName
@@ -1891,6 +1771,7 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         self.room = room
         self.syncEpoch = syncEpoch
         self.screenCast = screenCast
+        self.chatRestart = chatRestart
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1901,6 +1782,7 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         case room
         case syncEpoch = "sync_epoch"
         case screenCast = "screen_cast"
+        case chatRestart = "chat_restart"
     }
 }
 

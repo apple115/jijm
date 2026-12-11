@@ -248,6 +248,9 @@ private struct iPadNewCronSheet: View {
     @State private var parsing = false
     @State private var saving = false
     @State private var errorMessage: String?
+    @State private var previewTimes: [String] = []
+    @State private var previewError: String?
+    @State private var previewing = false
 
     var body: some View {
         NavigationStack {
@@ -278,6 +281,28 @@ private struct iPadNewCronSheet: View {
                         .lineLimit(3...6)
                 }
 
+                Section("下次运行") {
+                    if previewing && previewTimes.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在计算…")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let previewError, !previewError.isEmpty {
+                        Text(previewError)
+                            .foregroundStyle(Theme.danger)
+                            .font(.caption)
+                    } else if previewTimes.isEmpty {
+                        Text("填写 Cron 表达式后预览")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(previewTimes, id: \.self) { raw in
+                            Text(schedulePreviewText(raw))
+                                .font(.body.monospaced())
+                        }
+                    }
+                }
+
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
@@ -288,6 +313,9 @@ private struct iPadNewCronSheet: View {
             }
             .navigationTitle("新建定时任务")
             .navigationBarTitleDisplayMode(.inline)
+            .task(id: expression) {
+                await previewExpression()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { dismiss() }
@@ -316,6 +344,36 @@ private struct iPadNewCronSheet: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func previewExpression() async {
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        previewTimes = []
+        previewError = nil
+        guard !trimmed.isEmpty else { return }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        guard !Task.isCancelled else { return }
+        previewing = true
+        defer { previewing = false }
+        do {
+            let reply = try await model.schedulePreview(
+                projectID: projectID,
+                task: ScheduleTaskPayload(projectID: projectID, expression: trimmed)
+            )
+            guard !Task.isCancelled else { return }
+            previewTimes = reply.times
+        } catch {
+            guard !Task.isCancelled else { return }
+            previewError = error.localizedDescription
+        }
+    }
+
+    private func schedulePreviewText(_ raw: String) -> String {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = fractional.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+        guard let date else { return raw }
+        return date.formatted(date: .abbreviated, time: .shortened)
     }
 
     private func save() async {
