@@ -484,10 +484,10 @@ func TestMobileGitStatusLogLimit(t *testing.T) {
 		limit int
 		want  string
 	}{
-		{"omitted", 0, "20"},
-		{"one page", gitLogLimit, "20"},
-		{"two pages", 2 * gitLogLimit, "40"},
-		{"past the cap", gitLogMax + 50, "200"},
+		{"omitted", 0, "21"},
+		{"one page", gitLogLimit, "21"},
+		{"two pages", 2 * gitLogLimit, "41"},
+		{"past the cap", gitLogMax + 50, "201"},
 	} {
 		exec.specs = nil
 		if _, err := appGitStatus(a, "proj-1", test.limit); err != nil {

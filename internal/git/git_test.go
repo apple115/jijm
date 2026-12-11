@@ -3,9 +3,11 @@ package git
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -685,7 +687,7 @@ func TestLogParsesCommits(t *testing.T) {
 		"git", "--no-pager",
 		"-c", "color.ui=false",
 		"-c", "core.quotePath=false",
-		"log", "-n", "5", "--no-color", "--graph", "--topo-order", "--all",
+		"log", "-n", "6", "--no-color", "--graph", "--topo-order", "--all",
 		"--format=" + logFormat,
 	})
 }
@@ -700,8 +702,43 @@ func TestLogDefaultLimitAndEmpty(t *testing.T) {
 		t.Errorf("log = %+v", log)
 	}
 	argv := fake.calls[0].argv
-	if i := slices.Index(argv, "-n"); i < 0 || i+1 >= len(argv) || argv[i+1] != "20" {
+	if i := slices.Index(argv, "-n"); i < 0 || i+1 >= len(argv) || argv[i+1] != "21" {
 		t.Errorf("limit argv = %q", argv)
+	}
+}
+
+func TestLogReportsHistoryBeyondThePage(t *testing.T) {
+	subjects := []string{"one", "two", "three"}
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		limit := 0
+		if i := slices.Index(argv, "-n"); i >= 0 && i+1 < len(argv) {
+			limit, _ = strconv.Atoi(argv[i+1])
+		}
+		var b strings.Builder
+		for i, subject := range subjects {
+			if i >= limit {
+				break
+			}
+			fmt.Fprintf(&b, "h%d\x1fh%d\x1fAda\x1f17000000%02d\x1f%s\n", i, i, i, subject)
+		}
+		return Result{Stdout: b.String()}, nil
+	}}
+	repo := New(fake, "", "/w")
+
+	page, err := repo.Log(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Commits) != 2 || !page.Truncated {
+		t.Fatalf("page = %d commits, truncated %v; want 2 and true", len(page.Commits), page.Truncated)
+	}
+
+	whole, err := repo.Log(context.Background(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(whole.Commits) != 3 || whole.Truncated {
+		t.Fatalf("whole = %d commits, truncated %v; want 3 and false", len(whole.Commits), whole.Truncated)
 	}
 }
 
@@ -1746,13 +1783,13 @@ func TestDiscardEmptyPath(t *testing.T) {
 	}
 }
 
-func TestLogPassesTheRequestedCount(t *testing.T) {
+func TestLogProbesOneBeyondTheRequestedCount(t *testing.T) {
 	fake := &fakeRunner{result: Result{Stdout: ""}}
 	if _, err := New(fake, "", "/w").Log(context.Background(), 200); err != nil {
 		t.Fatal(err)
 	}
 	argv := fake.calls[0].argv
-	if i := slices.Index(argv, "-n"); i < 0 || i+1 >= len(argv) || argv[i+1] != "200" {
+	if i := slices.Index(argv, "-n"); i < 0 || i+1 >= len(argv) || argv[i+1] != "201" {
 		t.Errorf("limit argv = %q", argv)
 	}
 }

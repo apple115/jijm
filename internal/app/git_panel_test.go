@@ -1011,6 +1011,15 @@ func TestWorkbenchHistoryTabLoadsFirstCommitDiffAndKeepsSelection(t *testing.T) 
 		t.Fatalf("clicking selected commit in split mode cleared selection: %+v", a.git.selectedCommit)
 	}
 
+	if err := tt.Click("commit 2222222222222222222222222222222222222222"); err != nil {
+		t.Fatalf("click second commit: %v", err)
+	}
+	tt.Frame()
+	if a.git.selectedCommit.Hash != "2222222222222222222222222222222222222222" ||
+		a.git.diffReq.commit != "2222222222222222222222222222222222222222" {
+		t.Fatalf("second commit not selected: %+v commit %q", a.git.selectedCommit, a.git.diffReq.commit)
+	}
+
 	// Switching back to Changes reloads the active file diff instead of keeping commit diff.
 	if err := tt.Click("git tab changes"); err != nil {
 		t.Fatalf("click changes tab: %v", err)
@@ -1037,6 +1046,28 @@ func TestWorkbenchHistoryLoadMoreButton(t *testing.T) {
 	}
 	if a.git.logLimit != gitLogLimit*2 {
 		t.Fatalf("logLimit = %d, want %d", a.git.logLimit, gitLogLimit*2)
+	}
+}
+
+func TestWorkbenchHistoryLoadMoreStopsAtMax(t *testing.T) {
+	a := gitWideFixture()
+	a.workbenchPage = pageGit
+	a.git.historyTab = true
+	base, _ := a.gitBaseTarget()
+	a.git.req = gitRequest{seq: 1, runID: base.runID, on: base.on, cwd: base.cwd}
+	a.git.data.Log = git.Log{
+		Commits:   makeCommits(gitLogMax),
+		Truncated: true,
+	}
+	a.git.logLimit = gitLogMax
+	tt := ui.NewTester(a.View, float32(1600), float32(900))
+	tt.Frame()
+	if _, ok := tt.Find("load more git log"); ok {
+		t.Fatal("load more stays offered past the history cap")
+	}
+	a.loadMoreGitLog()
+	if a.git.logLimit != gitLogMax || a.git.logLoading {
+		t.Fatalf("logLimit = %d loading %v, want %d and idle", a.git.logLimit, a.git.logLoading, gitLogMax)
 	}
 }
 

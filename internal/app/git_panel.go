@@ -677,7 +677,11 @@ func (a *App) loadMoreGitLog() {
 	if !a.git.open || a.git.logLoading || !a.git.data.Log.Truncated {
 		return
 	}
-	a.git.logLimit = a.currentLogLimit() + gitLogLimit
+	limit := min(a.currentLogLimit()+gitLogLimit, gitLogMax)
+	if limit <= a.currentLogLimit() {
+		return
+	}
+	a.git.logLimit = limit
 	a.git.logSeq++
 	a.git.logLoading = true
 	a.git.logErr = ""

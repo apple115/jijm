@@ -586,7 +586,7 @@ func (r *Repo) Log(ctx context.Context, n int) (Log, error) {
 	if n <= 0 {
 		n = DefaultLogLimit
 	}
-	res, err := r.run(ctx, argv("log", "-n", strconv.Itoa(n), "--no-color", "--graph", "--topo-order", "--all", "--format="+logFormat)...)
+	res, err := r.run(ctx, argv("log", "-n", strconv.Itoa(n+1), "--no-color", "--graph", "--topo-order", "--all", "--format="+logFormat)...)
 	if err != nil {
 		return Log{}, err
 	}
@@ -594,7 +594,12 @@ func (r *Repo) Log(ctx context.Context, n int) (Log, error) {
 	if err != nil {
 		return Log{}, err
 	}
-	return Log{Commits: commits, Truncated: res.Truncated}, nil
+	truncated := res.Truncated
+	if len(commits) > n {
+		commits = commits[:n]
+		truncated = true
+	}
+	return Log{Commits: commits, Truncated: truncated}, nil
 }
 
 // parseStatus reads porcelain v1 -z output. Records are NUL terminated, and
