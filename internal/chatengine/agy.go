@@ -141,6 +141,9 @@ func (e AgyEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) 
 	var sessRes agySessionResult
 	if err := s.call(openCtx, method, params, &sessRes); err != nil {
 		p.cancel()
+		if opts.Resume != "" && mentionsAny(err.Error(), "failed to read session") {
+			return nil, sessionMissingError(err)
+		}
 		return nil, err
 	}
 	if sessRes.SessionID == "" {

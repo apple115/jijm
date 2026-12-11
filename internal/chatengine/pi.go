@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -75,9 +76,52 @@ type piSession struct {
 	permPending    map[int]piPendingUI
 }
 
+// piMissingSessionWarning is the stderr line Pi prints when --session-id
+// names a session this project does not have. Pi then starts an empty session
+// under that id instead of failing, which jijm must not mistake for a resume.
+const piMissingSessionWarning = "no project session found with id"
+
+// piResumeWatch tees Pi's stderr, keeps it readable for the host log, and
+// notes that one warning so Open can report a session the engine lost.
+type piResumeWatch struct {
+	dst  io.Writer
+	mu   sync.Mutex
+	line strings.Builder
+	lost bool
+}
+
+func (w *piResumeWatch) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	for _, b := range p {
+		if b != '\n' {
+			w.line.WriteByte(b)
+			continue
+		}
+		if mentionsAny(w.line.String(), piMissingSessionWarning) {
+			w.lost = true
+		}
+		w.line.Reset()
+	}
+	w.mu.Unlock()
+	if w.dst != nil {
+		return w.dst.Write(p)
+	}
+	return len(p), nil
+}
+
+func (w *piResumeWatch) missing() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lost || mentionsAny(w.line.String(), piMissingSessionWarning)
+}
+
 func (e PiEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
 	args := []string{"--mode", "rpc"}
-	if opts.Resume != "" {
+	resuming := opts.Resume != ""
+	if resuming {
 		args = append(args, "--session-id", opts.Resume)
 	}
 	if opts.Model != "" {
@@ -91,6 +135,11 @@ func (e PiEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
 	}
 	if opts.PermissionMode == "bypassPermissions" {
 		args = append(args, "--approve")
+	}
+	var resumeWatch *piResumeWatch
+	if resuming {
+		resumeWatch = &piResumeWatch{dst: opts.Stderr}
+		opts.Stderr = resumeWatch
 	}
 	p, err := startProcess(ctx, Pi, e.Path, args, opts)
 	if err != nil {
@@ -120,6 +169,12 @@ func (e PiEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
 	if state.SessionID == "" {
 		p.cancel()
 		return nil, fmt.Errorf("Pi returned an empty session ID")
+	}
+	// Pi answers --session-id with an empty session of the same id when this
+	// project has none, which would look like a resume and lose the context.
+	if resumeWatch.missing() {
+		p.cancel()
+		return nil, sessionMissingError(fmt.Errorf("Pi session %s is not in %s", opts.Resume, opts.Cwd))
 	}
 	s.mu.Lock()
 	s.sessionID = state.SessionID

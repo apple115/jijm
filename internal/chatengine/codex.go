@@ -92,6 +92,9 @@ func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error
 	}
 	if err := s.call(openCtx, method, params, &result); err != nil {
 		p.cancel()
+		if opts.Resume != "" && mentionsAny(err.Error(), "no rollout found", "invalid session id") {
+			return nil, sessionMissingError(err)
+		}
 		return nil, err
 	}
 	if result.Thread.ID == "" {

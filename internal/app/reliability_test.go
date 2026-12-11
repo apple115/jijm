@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 )
 
@@ -211,7 +212,10 @@ func TestForceRestartReplacesALiveSidecar(t *testing.T) {
 	}
 }
 
-func TestResumeFailureKeepsTheOldIDUntilANewSession(t *testing.T) {
+// A session the engine no longer has is not something to ask about: the chat
+// clears the id and starts a new session right away, so the next message is
+// never stuck on an id that cannot be resumed.
+func TestResumeFailureStartsANewSessionAutomatically(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	t.Setenv("JIJM_SETTINGS", path)
 	if err := saveSettings(settingsState{SessionID: "sess-old"}); err != nil {
@@ -220,7 +224,7 @@ func TestResumeFailureKeepsTheOldIDUntilANewSession(t *testing.T) {
 
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
-	starts := make(chan claude.Options, 2)
+	starts := make(chan claude.Options, 4)
 	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
 		starts <- opts
 		if opts.Resume != "" {
@@ -231,7 +235,7 @@ func TestResumeFailureKeepsTheOldIDUntilANewSession(t *testing.T) {
 
 	a := New("")
 	a.runCtx = context.Background()
-	posted := make(chan func(), 4)
+	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
 	c := newChatState("chat 1", "")
 	c.meta.SessionID = "sess-old"
@@ -240,8 +244,7 @@ func TestResumeFailureKeepsTheOldIDUntilANewSession(t *testing.T) {
 	a.loadActiveMirror(c)
 
 	a.startChatOrchestrator(c)
-	first := waitOptions(t, starts)
-	if first.Resume != "sess-old" {
+	if first := waitOptions(t, starts); first.Resume != "sess-old" {
 		t.Fatalf("first start resumed %q", first.Resume)
 	}
 	select {
@@ -250,32 +253,35 @@ func TestResumeFailureKeepsTheOldIDUntilANewSession(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the failed start was never reported")
 	}
-	if !strings.Contains(c.orchErr, "会话不存在") && !strings.Contains(c.orchErr, "无法恢复") {
-		t.Fatalf("resume failure text %q", c.orchErr)
-	}
-	last := c.items[len(c.items)-1]
-	if last.Kind != ChatNotice || !last.IsErr || last.Action != "" {
-		t.Fatalf("the error row is not a plain notice: %+v", last)
-	}
-	if c.meta.SessionID != "sess-old" {
-		t.Fatalf("the failure already cleared the chat id: %q", c.meta.SessionID)
-	}
-	waitSettings()
-	if got := loadSettings().SessionID; got != "sess-old" {
-		t.Fatalf("the failure already cleared the settings id: %q", got)
-	}
-
-	a.startNewSessionFor(c)
-	second := waitOptions(t, starts)
-	if second.Resume != "" {
-		t.Fatalf("new session still resumed %q", second.Resume)
-	}
 	if c.meta.SessionID != "" {
-		t.Fatalf("chat kept session id %q", c.meta.SessionID)
+		t.Fatalf("the lost session id was kept: %q", c.meta.SessionID)
 	}
 	waitSettings()
 	if got := loadSettings().SessionID; got != "" {
-		t.Fatalf("legacy settings kept session id %q", got)
+		t.Fatalf("the lost settings id was kept: %q", got)
+	}
+	second := waitOptions(t, starts)
+	if second.Resume != "" {
+		t.Fatalf("the retry still resumed %q", second.Resume)
+	}
+	// The retry's own failure is reported the ordinary way.
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the retried start was never reported")
+	}
+	if !strings.Contains(c.orchErr, "stub start") {
+		t.Fatalf("retry failure text %q", c.orchErr)
+	}
+	noticed := false
+	for _, item := range c.items {
+		if item.Kind == ChatNotice && strings.Contains(item.Text, "已自动开始新会话") {
+			noticed = true
+		}
+	}
+	if !noticed {
+		t.Fatalf("the person was not told the session was restarted: %+v", c.items)
 	}
 }
 
@@ -286,7 +292,7 @@ func TestUnavailableSidecarTextDiffersFromAResumeFailure(t *testing.T) {
 	a.activeChatID = c.meta.ID
 	a.loadActiveMirror(c)
 
-	a.failChatStart(c, c.generation, "",
+	a.failChatStart(c, c.generation, "", chatengine.Claude, "",
 		errors.Join(claude.ErrUnavailable, errors.New("node not found in PATH")))
 
 	if !strings.Contains(c.orchErr, "Node/sidecar 不可用") {

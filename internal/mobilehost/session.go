@@ -1594,6 +1594,10 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 			c.starting = false
 			if err != nil {
 				c.orch = nil
+				// A session the engine no longer has restarted the chat under a
+				// new id; the start error itself says nothing the person can act
+				// on, so it must not become a second, contradictory toast.
+				lost := strings.TrimSpace(resume) != "" && engine.SessionMissing(err)
 				r.activeErr(c, err, resume)
 				c.modelsErr = err.Error()
 				if c.cmdBusy && !c.cmdLoaded {
@@ -1602,7 +1606,9 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 					c.cmdRev++
 					r.recordScopeCommandError(c.meta.ProjectID, runtimeEngine(c.meta), c.cmdErr)
 				}
-				r.notice("Claude 编排器启动失败，可重试："+err.Error(), true)
+				if !lost {
+					r.notice("Claude 编排器启动失败，可重试："+err.Error(), true)
+				}
 				r.changed()
 				return
 			}
@@ -2023,7 +2029,8 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
 	if state == "done" && turn.replyAttention != nil && core.ChatRoleOf(c.meta) != core.ChatRoleBot {
 		c.replyAttention = turn.replyAttention
 	}
-	if state == "error" && turn.exec != nil && turn.exec.Attempt <= 1 && runtimeResumeFailure(c.meta.SessionID, errText) {
+	if state == "error" && turn.exec != nil && turn.exec.Attempt <= 1 &&
+		r.runtimeSessionID(c) != "" && engine.SessionMissingText(errText) {
 		r.recoverExec(c, turn.exec)
 		return
 	}
@@ -2062,10 +2069,7 @@ func (r *ChatRuntime) recoverExec(c *runtimeSession, turn *core.ChatExecTurn) {
 		return
 	}
 	r.exec.Release(c.meta.ID, turn)
-	if r.cfg.Docs != nil {
-		_ = r.cfg.Docs.ClearChatSession(c.meta.ID)
-	}
-	c.meta.SessionID = ""
+	r.sessionGone(c)
 	c.turn = nil
 	c.streamItems = nil
 	c.sending = false
@@ -2095,7 +2099,7 @@ func (r *ChatRuntime) activeErr(c *runtimeSession, err error, resume string) {
 	}
 	if active != nil {
 		r.dropPendingExec(c, active)
-		if active.Attempt <= 1 && runtimeResumeFailure(resume, err.Error()) {
+		if active.Attempt <= 1 && strings.TrimSpace(resume) != "" && engine.SessionMissing(err) {
 			r.recoverExec(c, active)
 			return
 		}
@@ -2120,11 +2124,8 @@ func (r *ChatRuntime) activeErr(c *runtimeSession, err error, resume string) {
 	c.turn = nil
 	c.sending = false
 	c.working = false
-	if runtimeResumeFailure(resume, err.Error()) {
-		if r.cfg.Docs != nil {
-			_ = r.cfg.Docs.ClearChatSession(c.meta.ID)
-		}
-		c.meta.SessionID = ""
+	if strings.TrimSpace(resume) != "" && engine.SessionMissing(err) {
+		r.sessionGone(c)
 	}
 }
 
@@ -2183,6 +2184,19 @@ func (r *ChatRuntime) noteEngineSession(c *runtimeSession, sessionID string) {
 	if err := saveRuntimeEngineStore(r.settingsPath(), store); err != nil {
 		r.notice("保存引擎会话失败："+err.Error(), true)
 	}
+}
+
+// runtimeSessionID is the native session the chat is continuing right now:
+// Claude's row field, or the other engines' stored reference.
+func (r *ChatRuntime) runtimeSessionID(c *runtimeSession) string {
+	if c == nil {
+		return ""
+	}
+	id := runtimeEngine(c.meta)
+	if id == engine.Claude {
+		return strings.TrimSpace(c.meta.SessionID)
+	}
+	return strings.TrimSpace(loadRuntimeEngineStore(r.settingsPath()).record(c.meta.ID).Engines[string(id)].ID)
 }
 
 func (r *ChatRuntime) saveChat(c *runtimeSession) {
@@ -2764,15 +2778,34 @@ func runtimeHandoff(items []core.ChatItem, through string, carryOff bool) string
 	return strings.Join(lines, "\n")
 }
 
-func runtimeResumeFailure(resume, text string) bool {
-	if strings.TrimSpace(resume) == "" {
-		return false
+// sessionGone drops the engine's native session after the engine reported it
+// no longer has it, so the next turn starts a new one instead of retrying a
+// dead id. Every engine keeps its id elsewhere (Claude in the chat row, the
+// others in the engine store), so the reset goes through one place.
+func (r *ChatRuntime) sessionGone(c *runtimeSession) {
+	if c == nil {
+		return
 	}
-	text = strings.ToLower(text)
-	return strings.Contains(text, "no conversation found") ||
-		strings.Contains(text, "session not found") ||
-		strings.Contains(text, "could not resume") ||
-		strings.Contains(text, "unable to resume")
+	id := runtimeEngine(c.meta)
+	if id == engine.Claude {
+		if r.cfg.Docs != nil {
+			_ = r.cfg.Docs.ClearChatSession(c.meta.ID)
+		}
+		c.meta.SessionID = ""
+	} else {
+		path := r.settingsPath()
+		store := loadRuntimeEngineStore(path)
+		record := store.record(c.meta.ID)
+		ref := record.Engines[string(id)]
+		if ref.ID != "" || ref.Through != "" {
+			ref.ID, ref.Through = "", ""
+			record.Engines[string(id)] = ref
+			if err := saveRuntimeEngineStore(path, store); err != nil {
+				r.notice("清除引擎会话失败："+err.Error(), true)
+			}
+		}
+	}
+	r.appendNotice(c, "上次的 "+id.Name()+" 会话已失效，已自动开始新会话", false)
 }
 
 func runtimeErrorText(id engine.ID, subtype, result string, errs []string) string {

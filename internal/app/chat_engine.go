@@ -216,6 +216,31 @@ func (a *App) chatEngineReference(c *chatState, id chatengine.ID) chatEngineRef 
 	return ref
 }
 
+// forgetEngineSession drops one engine's native session for a chat and leaves
+// every other engine's session alone. Clearing the through point makes the
+// next start hand the recent rows to the new session, so a lost conversation
+// continues with its context instead of starting blank.
+func (a *App) forgetEngineSession(c *chatState, id chatengine.ID) {
+	if c == nil {
+		return
+	}
+	if id == chatengine.Claude {
+		a.forgetChatSession(c)
+		return
+	}
+	store := loadChatEngineStore()
+	record := store.record(c.meta.ID)
+	ref, ok := record.Engines[string(id)]
+	if !ok || (ref.ID == "" && ref.Through == "") {
+		return
+	}
+	ref.ID, ref.Through = "", ""
+	record.Engines[string(id)] = ref
+	if err := saveChatEngineStore(store); err != nil {
+		a.notify("清除引擎会话失败："+err.Error(), true)
+	}
+}
+
 func (a *App) chatEngineCarry(c *chatState) bool {
 	if c == nil {
 		return false

@@ -218,7 +218,9 @@ func (a *App) startChatOrchestrator(c *chatState) {
 		if layerFSProject != "" {
 			path, err := layerfs.Open(ctx, layerFSProject, chatID)
 			if err != nil {
-				a.submit(func() { a.failChatStart(c, gen, resume, fmt.Errorf("LayerFS 工作区不可用: %w", err)) })
+				a.submit(func() {
+					a.failChatStart(c, gen, resume, engineID, engineResume, fmt.Errorf("LayerFS 工作区不可用: %w", err))
+				})
 				return
 			}
 			sidecarPrompt = strings.Replace(sidecarPrompt, claude.EnvironmentPrompt(cwd), claude.EnvironmentPrompt(path), 1)
@@ -314,7 +316,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			session, err = startEngineSession(ctx, engineID, options, engineResume, engineHandoff)
 		}
 		if err != nil {
-			a.submit(func() { a.failChatStart(c, gen, resume, err) })
+			a.submit(func() { a.failChatStart(c, gen, resume, engineID, engineResume, err) })
 			return
 		}
 		a.submit(func() {
@@ -349,10 +351,10 @@ func (a *App) startChatOrchestrator(c *chatState) {
 
 // failChatStart records a sidecar startup failure. The typed turns stay in
 // pending: the next send or the restart button starts the sidecar again and
-// delivers them, so a message is never silently marked as sent. A failure
-// while resuming an old session is the one case a retry cannot fix, so the
-// error row offers a new session instead.
-func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
+// delivers them, so a message is never silently marked as sent. A start that
+// failed on a session the engine no longer has retries once without that id,
+// because no retry of the same id can work.
+func (a *App) failChatStart(c *chatState, gen int, resume string, id chatengine.ID, engineResume string, err error) {
 	if c == nil || c.generation != gen || a.stopping {
 		return
 	}
@@ -364,10 +366,15 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 	c.modePending = false
 	// A start that never produced a sidecar cannot answer an approval card.
 	a.expirePermissionCardsFor(c)
+	missing := engineResume
+	if id == chatengine.Claude {
+		missing = resume
+	}
+	if missing != "" && engine.SessionMissing(err) {
+		a.recoverChatSession(c, id)
+		return
+	}
 	switch {
-	case resumeFailure(resume, err.Error()):
-		c.orchErr = "会话不存在或已损坏，无法恢复：" + err.Error()
-		a.notify("Claude 会话无法恢复，可在聊天中开始新会话", true)
 	case errors.Is(err, claude.ErrUnavailable):
 		c.orchErr = "Node/sidecar 不可用：" + err.Error()
 		a.notify("Claude 编排器启动失败："+c.orchErr, true)
@@ -383,23 +390,36 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 	a.mirrorActive(c)
 }
 
-// resumeFailure reports whether the error says the saved SDK session could
-// not be resumed, so retrying with the same id can only fail again.
-func resumeFailure(resume, text string) bool {
-	if strings.TrimSpace(resume) == "" {
+// recoverMissingChatSession turns an engine error naming a native session the
+// engine no longer has into a fresh session for the chat, and reports whether
+// it handled the failure. A chat that never saved an id has nothing to lose,
+// so it keeps the ordinary error path.
+func (a *App) recoverMissingChatSession(c *chatState, errText string) bool {
+	if c == nil || a.stopping || !engine.SessionMissingText(errText) {
 		return false
 	}
-	t := strings.ToLower(text)
-	for _, needle := range []string{
-		"resume", "no conversation", "conversation not found",
-		"session not found", "session does not exist", "invalid session",
-		"找不到会话", "会话不存在", "无法恢复",
-	} {
-		if strings.Contains(t, needle) {
-			return true
-		}
+	id := chatEngineID(c.meta)
+	if a.chatEngineReference(c, id).ID == "" {
+		return false
 	}
-	return false
+	a.recoverChatSession(c, id)
+	return true
+}
+
+// recoverChatSession drops the native session the engine just reported as
+// gone and continues the chat in a new one. The history stays on screen and
+// the new session is handed the recent rows, so the person loses nothing but
+// the engine's own continuation.
+func (a *App) recoverChatSession(c *chatState, id chatengine.ID) {
+	if c == nil || a.stopping {
+		return
+	}
+	a.forgetEngineSession(c, id)
+	c.orchErr = ""
+	c.resultErrorShown = false
+	c.orchStarting = false
+	a.appendNoticeFor(c, fmt.Sprintf("上次的 %s 会话已失效，已自动开始新会话", chatEngineDisplayName(id)), false)
+	a.forceRestartChatOrchestrator(c)
 }
 
 // forgetChatSession clears every in-process copy of one chat's SDK session
@@ -1099,6 +1119,10 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 		turnErrText := ""
 		if m.IsError {
 			turnErrText = sdkErrorText(chatEngineID(c.meta), m.Subtype, "", m.Errors)
+			if a.recoverMissingChatSession(c, turnErrText) {
+				a.notifyTurnEnd(c, true)
+				break
+			}
 			if c.resultErrorShown {
 				c.resultErrorShown = false
 			} else {
@@ -1155,8 +1179,8 @@ func (a *App) onClaudeForImages(c *chatState, m claude.Message, imageText string
 		c.orchWorking = false
 		c.orchErr = m.Error
 		if !a.stopping {
-			if resumeFailure(c.meta.SessionID, m.Error) {
-				c.orchErr = "会话不存在或已损坏，无法恢复：" + m.Error
+			if a.recoverMissingChatSession(c, m.Error) {
+				break
 			}
 			a.appendOrchErrorFor(c, c.orchErr)
 		}
@@ -1370,12 +1394,19 @@ func (a *App) applySDKForImages(c *chatState, raw json.RawMessage, imageText str
 		c.orchWorking = false
 		a.markChatUnread(c.meta.ID)
 		a.logTurnUsage(c, msg)
-		if msg.IsError {
-			c.resultErrorShown = true
-			a.appendOrchErrorFor(c, sdkErrorText(chatEngineID(c.meta), msg.Subtype, msg.Result, msg.Errors))
-		} else {
+		if !msg.IsError {
 			c.resultErrorShown = false
+			break
 		}
+		errText := sdkErrorText(chatEngineID(c.meta), msg.Subtype, msg.Result, msg.Errors)
+		// A session the engine no longer has is not a turn failure: the chat
+		// continues in a new session instead of showing an error nobody can act
+		// on once the id is stale.
+		if a.recoverMissingChatSession(c, errText) {
+			break
+		}
+		c.resultErrorShown = true
+		a.appendOrchErrorFor(c, errText)
 	case "auth_status":
 		if msg.Error != "" {
 			a.appendNoticeFor(c, msg.Error, true)
