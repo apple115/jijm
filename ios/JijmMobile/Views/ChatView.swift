@@ -28,6 +28,7 @@ struct ChatView: View {
     @State private var showSettingsSheet = false
     @State private var showPhotoPicker = false
     @State private var keyboardVisible = false
+    @State private var keyboardRising = false
     @State private var showAttachmentFiles = false
     @State private var dictation = ComposerDictation()
     @State private var attachments: [ComposerImage.Attachment] = []
@@ -178,12 +179,28 @@ struct ChatView: View {
                     // The cached thread paints before `messages.count` can change,
                     // so a listener alone never lands on the latest message. Anchor
                     // the initial offset only: growing image tiles must not pull a
-                    // reader who is browsing history (sizeChanges stays off).
+                    // reader who is browsing history.
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
+                    .defaultScrollAnchor(keyboardRising ? .bottom : nil, for: .sizeChanges)
                     .jijmThreadScrollEdges(top: sizeClass == .compact ? 48 : 0,
                                            bottom: 32,
                                            enabled: sizeClass == .compact)
                     .scrollDismissesKeyboard(.interactively)
+                    .onReceive(NotificationCenter.default.publisher(
+                        for: UIResponder.keyboardWillShowNotification
+                    )) { note in
+                        followKeyboardRise(note)
+                    }
+                    .onReceive(NotificationCenter.default.publisher(
+                        for: UIResponder.keyboardDidShowNotification
+                    )) { _ in
+                        finishKeyboardRise(proxy: proxy)
+                    }
+                    .onReceive(NotificationCenter.default.publisher(
+                        for: UIResponder.keyboardDidHideNotification
+                    )) { _ in
+                        keyboardRising = false
+                    }
                     .jijmDismissKeyboardOnTap()
                     .onScrollGeometryChange(for: ThreadGeometry.self) { geometry in
                         ThreadGeometry(
@@ -837,6 +854,29 @@ struct ChatView: View {
             // layout for nothing: that re-entry is what livelocks the lazy
             // list once an accessibility client reads the tree. Only the
             // reader who was away from the bottom needs the move.
+            guard !scrollMetrics.userPaused,
+                  scrollMetrics.distanceFromBottom > 1 else { return }
+            proxy.scrollTo("thread.bottom", anchor: .bottom)
+        }
+    }
+
+    private func followKeyboardRise(_ note: Notification) {
+        let info = note.userInfo
+        let duration = (info?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?
+            .doubleValue ?? 0.25
+        let curve = (info?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?
+            .uintValue ?? UInt(UIView.AnimationCurve.easeInOut.rawValue)
+        justSent = false
+        scrollMetrics.userPaused = false
+        showNewMessages = false
+        withAnimation(reduceMotion ? nil : ThreadScroll.keyboardAnimation(duration: duration, curve: curve)) {
+            keyboardRising = true
+        }
+    }
+
+    private func finishKeyboardRise(proxy: ScrollViewProxy) {
+        keyboardRising = false
+        DispatchQueue.main.async {
             guard !scrollMetrics.userPaused,
                   scrollMetrics.distanceFromBottom > 1 else { return }
             proxy.scrollTo("thread.bottom", anchor: .bottom)
@@ -1679,6 +1719,19 @@ private struct ThreadGeometry: Equatable {
 
 enum ThreadScroll {
     static let nearBottom: CGFloat = 80
+
+    static func keyboardAnimation(duration: Double, curve: UInt) -> Animation {
+        switch UIView.AnimationCurve(rawValue: Int(curve)) {
+        case .easeIn:
+            return .timingCurve(0.42, 0, 1, 1, duration: duration)
+        case .easeOut:
+            return .timingCurve(0, 0, 0.58, 1, duration: duration)
+        case .linear:
+            return .linear(duration: duration)
+        default:
+            return .timingCurve(0.42, 0, 0.58, 1, duration: duration)
+        }
+    }
 
     static func shouldFollow(
         distanceFromBottom: CGFloat,
