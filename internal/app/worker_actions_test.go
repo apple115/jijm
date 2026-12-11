@@ -183,8 +183,8 @@ func TestWorkerSendSuccessUsesNoForceAndReconciles(t *testing.T) {
 	if text != "fix the login" {
 		t.Fatalf("text %q", text)
 	}
-	if a.worker.send.open {
-		t.Fatal("a successful send should close the popup")
+	if a.worker.send.runID != "" {
+		t.Fatal("a successful send should put the composer away")
 	}
 	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "已发送") {
 		t.Fatalf("notices %+v", a.notices)
@@ -217,11 +217,11 @@ func TestWorkerSendBlockedShowsRawErrorAndKeepsPopup(t *testing.T) {
 	if fake.lastForce() {
 		t.Fatal("a blocked send must never be forced")
 	}
-	if !a.worker.send.open {
-		t.Fatal("the popup stays open so the person can read the refusal")
+	if a.worker.send.runID == "" {
+		t.Fatal("the composer stays open so the person can read the refusal")
 	}
 	if a.worker.send.err != blocked.Error() {
-		t.Fatalf("popup error %q, want %q", a.worker.send.err, blocked.Error())
+		t.Fatalf("composer error %q, want %q", a.worker.send.err, blocked.Error())
 	}
 	line, ok := a.workerLine(r.ID)
 	if !ok || !line.isErr || line.text != blocked.Error() {
@@ -258,8 +258,8 @@ func TestWorkerSendPopupEnterSendsAndEscapeCancels(t *testing.T) {
 	if text != "hello" {
 		t.Fatalf("sent %q", text)
 	}
-	if a.worker.send.open {
-		t.Fatal("Enter should close the popup after sending")
+	if a.worker.send.runID != "" {
+		t.Fatal("Enter should put the composer away after sending")
 	}
 	runWorkerPost(t, posted) // reconcile
 
@@ -267,8 +267,8 @@ func TestWorkerSendPopupEnterSendsAndEscapeCancels(t *testing.T) {
 	tt.Frame()
 	tt.Type("not sent")
 	tt.Key(0, ui.KeyEscape)
-	if a.worker.send.open {
-		t.Fatal("Escape should close the popup")
+	if a.worker.send.runID != "" {
+		t.Fatal("Escape should put the composer away")
 	}
 	fake.mu.Lock()
 	sends := len(fake.sendTexts)
@@ -690,7 +690,7 @@ func TestReconcileTickDropsStaleSnapshot(t *testing.T) {
 }
 
 // TestWorkerSendStaysBusyUntilRPCResolves covers Escape while the send RPC
-// is outstanding: the popup closes, but the run's lock stays held so no
+// is outstanding: the composer closes, but the run's lock stays held so no
 // other control can race the send.
 func TestWorkerSendStaysBusyUntilRPCResolves(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
@@ -717,15 +717,15 @@ func TestWorkerSendStaysBusyUntilRPCResolves(t *testing.T) {
 		t.Fatal("the send did not take the run's lock")
 	}
 	if !a.worker.send.busy {
-		t.Fatal("the popup should show the send in flight")
+		t.Fatal("the composer should show the send in flight")
 	}
 
 	a.cancelWorkerSend()
-	if a.worker.send.open {
-		t.Fatal("Escape must close the popup")
+	if a.worker.send.runID != "" {
+		t.Fatal("Escape must put the composer away")
 	}
 	if !a.workerBusy(r.ID) {
-		t.Fatal("closing the popup cleared the in-flight lock")
+		t.Fatal("closing the composer cleared the in-flight lock")
 	}
 
 	// A concurrent kill must be refused while the send is outstanding.
@@ -740,8 +740,8 @@ func TestWorkerSendStaysBusyUntilRPCResolves(t *testing.T) {
 	if a.workerBusy(r.ID) {
 		t.Fatal("the lock must clear when the RPC resolves")
 	}
-	if a.worker.send.open {
-		t.Fatal("a stale reply must not reopen the popup")
+	if a.worker.send.runID != "" {
+		t.Fatal("a stale reply must not reopen the composer")
 	}
 	if len(a.notices) != 1 || a.notices[0].isErr ||
 		!strings.Contains(a.notices[0].text, "已发送") {

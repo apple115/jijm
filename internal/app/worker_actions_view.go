@@ -6,40 +6,33 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
 
-// workerSendView is the send-message popup: the run's identity, an error
-// line when hc refused, and a TextArea. Enter sends; Esc cancels.
-func (a *App) workerSendView() {
+// workerSendRow is the card's inline composer. A message belongs to this one
+// worker, so it opens under the card's own controls instead of over the
+// conversation: Enter sends, Esc puts it away, and hc's refusal stays in the
+// row until the next attempt or a cancel.
+func (a *App) workerSendRow(errText string, busy bool) {
 	s := &a.worker.send
-	open := a.bindBool(&s.open)
-	hasErr := sel(a, func() bool { return a.worker.send.err != "" })
-	errText := sel(a, func() string { return a.worker.send.err })
-	busy := sel(a, func() bool { return a.worker.send.busy })
 	text := a.bindString(&s.text)
-	ui.Dialog(open, func(panel ui.Element) {
-		dialogBody(dialogWidthForm, func() {
-			ui.Icon(jui.IconSend).Style(style.FontSize(18), style.TextColor(style.Palette.Accent)).Label("send worker message")
-			ui.Text(s.name).Style(style.FontSize(textSize(textInterface, 1)), style.FontWeight(style.Bold), style.SingleLine(true))
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Icon(jui.IconTerminal).Style(style.FontSize(10), style.TextColor(style.Palette.TextMuted))
-				ui.Text(s.terminal).Style(style.FontSize(textSize(textCode, 0)), style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true))
-			})
-			ui.Show(hasErr, func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Icon(jui.IconAlert).Style(style.FontSize(11), style.TextColor(style.Palette.Danger)).Tooltip(errText)
-					ui.Text(errText).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger)).
-						Selectable().Tooltip(errText)
-				})
-			})
-			ui.TextArea(text).Lines(2, 6).OnTextKey(func(k ui.TextKey) bool {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(4, 0, 2, 0), style.Gap(4)).Children(func() {
+		ui.Row().Style(
+			style.Width(style.Fill),
+			style.Gap(4),
+			style.Align(style.Center),
+			style.Padding(3, 6, 3, 4),
+			style.Radius(8),
+			style.Background(style.Palette.Surface),
+			style.BorderWidth(0.5),
+			style.BorderColor(style.Palette.Border),
+		).Children(func() {
+			ui.TextArea(text).Lines(1, 5).Placeholder(i18n.T("Message this worker… Enter to send, Esc to cancel", "发送给这个 worker…Enter 发送，Esc 取消")).OnTextKey(func(k ui.TextKey) bool {
 				switch {
 				case k.Key == ui.KeyEnter && k.Mods == 0:
-					if !busy.Peek() {
-						a.sendWorkerMessage()
-						a.publishUI()
-					}
+					a.sendWorkerMessage()
+					a.publishUI()
 					return true
 				case k.Key == ui.KeyEscape:
 					a.cancelWorkerSend()
@@ -50,34 +43,51 @@ func (a *App) workerSendView() {
 			}).OnChange(func() {
 				a.syncBindings()
 				a.publishUI()
-			}).Label("worker message").AutoFocus().Style(style.Grow(1))
+			}).Label("worker message").AutoFocus().Style(
+				style.Grow(1),
+				style.MinWidth(0),
+				// One line until the message needs more: the theme's own 80 DIP
+				// floor is a paragraph box, not a line under a run card.
+				style.MinHeight(20),
+				style.Padding(3, 0),
+				style.BorderWidth(0),
+				style.Background(style.Transparent),
+				style.FontSize(textSize(textInterface, 0)),
+				style.PlaceholderColor(jui.InkTertiaryColor(ui.Current().Theme())),
+			)
+			jui.IconButton(jui.IconEsc, "cancel worker message", "取消", false, func() {
+				a.cancelWorkerSend()
+				a.publishUI()
+			})
+			// The filled circle is the composer's own send: it turns on with
+			// the first character, so the field never hints at a disabled
+			// button without saying why.
 			ui.Dynamic(func() {
-				ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
-					jui.IconButton(jui.IconEsc, "cancel worker message", "取消", false, func() {
-						a.cancelWorkerSend()
+				empty := strings.TrimSpace(text.Peek()) == ""
+				disabled := busy || empty
+				b := ui.ButtonBase().Style(
+					style.Width(22), style.Height(22), style.Radius(11), style.Align(style.Center), style.Justify(style.Center),
+					style.Background(style.Palette.Text), style.Hover(style.Background(style.Palette.AccentHover)),
+					style.Disabled(style.Opacity(0.35)),
+				).Label("send worker message now").Tooltip("发送").Disabled(disabled)
+				b.Children(func() {
+					ui.Icon(jui.IconSend).Style(style.FontSize(10), style.TextColor(style.Palette.Background))
+				})
+				b.OnClick(func() {
+					if !disabled {
+						a.sendWorkerMessage()
 						a.publishUI()
-					})
-					jui.IconButton(jui.IconSend, "send worker message now", "发送",
-						busy.Peek() || strings.TrimSpace(text.Peek()) == "", func() {
-							a.sendWorkerMessage()
-							a.publishUI()
-						})
+					}
 				})
 			})
 		})
-	})
-	ui.Watch(open.Get, func(isOpen, wasOpen bool) {
-		if isOpen || !wasOpen {
-			return
+		if errText != "" {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(jui.IconAlert).Style(style.FontSize(11), style.TextColor(style.Palette.Danger)).Tooltip(errText)
+				ui.Text(errText).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.SingleLine(true)).
+					Selectable().Tooltip(errText)
+			})
 		}
-		// The popup may be dismissed by its backdrop or Escape before the
-		// popup's own buttons see the click; clear the leftover state.
-		s.runID = ""
-		s.terminal = ""
-		s.name = ""
-		s.text = ""
-		s.err = ""
-		s.busy = false
 	})
 }
 

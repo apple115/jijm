@@ -25,15 +25,14 @@ type workerAPI interface {
 	List(ctx context.Context) (hc.ListResult, error)
 }
 
-// workerSendState is the send-message popup. text is persistent so the
-// TextArea edits the same value across frames; seq invalidates a reply
-// from a popup the person already closed or pointed at another run.
+// workerSendState is the card's inline composer. runID is the one run it
+// sends to, so an empty runID means it is closed. text is persistent so the
+// TextArea edits the same value across frames; seq invalidates a reply from
+// a composer the person already closed or pointed at another run.
 type workerSendState struct {
-	open     bool
 	seq      int
 	runID    string
 	terminal string
-	name     string
 	text     string
 	err      string
 	busy     bool
@@ -116,40 +115,44 @@ func (a *App) workerUnavailable(id string) {
 	a.notify(text, true)
 }
 
-// openWorkerSend points the send popup at one run.
+// openWorkerSend points the card's composer at one run. The card opens with
+// it: the composer lives under the card's own controls, so a collapsed card
+// would hide the field the person is about to type in.
 func (a *App) openWorkerSend(r Run) {
 	s := &a.worker.send
 	s.seq++
-	s.open = true
 	s.runID = r.ID
 	s.terminal = r.Terminal
-	s.name = r.Title()
 	s.text = ""
 	s.err = ""
 	s.busy = false
+	open := a.openCards[r.ID]
+	if open == nil {
+		open = new(bool)
+		a.openCards[r.ID] = open
+	}
+	*open = true
 }
 
-// cancelWorkerSend closes the popup and drops what was typed. It does not
-// clear the in-flight lock: the Send RPC is still outstanding, so kill/rm/
-// interrupt must stay refused until it answers. The seq bump discards the
-// reply from the popup the person already closed.
+// cancelWorkerSend puts the composer away and drops what was typed. It does
+// not clear the in-flight lock: the Send RPC is still outstanding, so kill/
+// rm/interrupt must stay refused until it answers. The seq bump discards the
+// reply from the composer the person already closed.
 func (a *App) cancelWorkerSend() {
 	s := &a.worker.send
 	s.seq++
-	s.open = false
 	s.runID = ""
 	s.terminal = ""
-	s.name = ""
 	s.text = ""
 	s.err = ""
 }
 
-// sendWorkerMessage sends the popup's text with force=false. A blocked
+// sendWorkerMessage sends the composer's text with force=false. A blocked
 // program is never forced: hc's refusal is shown exactly as it came. The
 // send takes the run's busy lock so no other control races it.
 func (a *App) sendWorkerMessage() {
 	s := &a.worker.send
-	if !s.open || s.busy {
+	if s.runID == "" || s.busy {
 		return
 	}
 	text := strings.TrimSpace(s.text)
@@ -201,7 +204,8 @@ func (a *App) finishWorkerSend(seq int, runID, address string, err error) {
 		s.err = err.Error()
 		return
 	}
-	s.open = false
+	s.runID = ""
+	s.terminal = ""
 	s.text = ""
 	s.err = ""
 	a.readLater(address, 0)

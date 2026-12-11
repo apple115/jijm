@@ -50,6 +50,11 @@ type runActionView struct {
 	line    string
 	lineErr bool
 	hasLine bool
+	// send is this card's inline composer being open, and sendErr is hc's
+	// refusal inside it: the composer carries its own error so the card line
+	// underneath does not repeat it.
+	send    bool
+	sendErr string
 }
 
 // runActionRow draws the run card's person controls: the three frequent
@@ -61,6 +66,11 @@ func (a *App) runActionRow(r Run) {
 	view := sel(a, func() runActionView {
 		line, ok := a.workerLine(r.ID)
 		ops := a.workerRPC() != nil
+		sendOpen := a.worker.send.runID == r.ID
+		sendErr := ""
+		if sendOpen {
+			sendErr = a.worker.send.err
+		}
 		return runActionView{
 			ops:     ops,
 			live:    r.State == "live" && ops,
@@ -69,6 +79,8 @@ func (a *App) runActionRow(r Run) {
 			line:    line.text,
 			lineErr: line.isErr,
 			hasLine: ok,
+			send:    sendOpen,
+			sendErr: sendErr,
 		}
 	})
 	ui.DynamicOn(view.Get, func(v runActionView) {
@@ -91,9 +103,20 @@ func (a *App) runActionRow(r Run) {
 
 		ui.Row().Style(s.Gap(4), s.Padding(2, 0, 0, 0)).Children(func() {
 			runActionButton(jui.IconRefresh, "refresh worker screen", "读取屏幕", reason, !ops, refreshScreen)
-			runActionButton(jui.IconSend, "send worker message", "发送消息", reason, !live || busy,
+			// The same glyph opens and puts the composer away, so a second click
+			// never throws away what is being typed.
+			sendOpen := v.send
+			sendTip := "发送消息"
+			if sendOpen {
+				sendTip = "收起输入框"
+			}
+			runActionButton(jui.IconSend, "send worker message", sendTip, reason, !live || busy,
 				func() {
-					a.openWorkerSend(r)
+					if sendOpen {
+						a.cancelWorkerSend()
+					} else {
+						a.openWorkerSend(r)
+					}
 					a.publishUI()
 				})
 			runActionButton(jui.IconStop, "interrupt worker", "中断 worker 当前任务", reason, !live || busy,
@@ -156,10 +179,13 @@ func (a *App) runActionRow(r Run) {
 			}
 		})
 
+		if v.send {
+			a.workerSendRow(v.sendErr, busy)
+		}
 		if v.confirm == r.ID {
 			a.runConfirmRow(r)
 		}
-		if v.hasLine {
+		if v.hasLine && !v.send {
 			a.runActionLine(workerLine{text: v.line, isErr: v.lineErr})
 		}
 	})

@@ -45,7 +45,7 @@ go run .
 - 新建 chat 继承当前项目；切 tab 不中断后台 chat 的 sidecar；关闭 tab 只关该 chat 的 sidecar，worker 继续跑。worker 用 `jijm.chat` 标签归属，卡片只出现在所属 chat，无标签的 run 只在侧栏。
 - chat 管理：侧栏 Bots/项目/chat 列表与 Runs 共用顶部过滤框（空格分词，所有词都要命中；Esc 清空）。chat 双击或右键重命名（≤64 字符），关闭图标/右键删除先弹确认，写明仍在运行的 worker 数；删除只移除该 chat 的消息、草稿与面板并关闭它的 sidecar，worker 保留在 hc。最后一个 chat 删除后自动新建默认 chat。项目删除同理；当前项目有 turn 在跑时拒绝。
 - 聊天内搜索：Cmd+F 在任何焦点下打开聊天头部下方的查找栏。输入即匹配当前 chat 已渲染的行（用户/assistant/notice 文本、工具命令；工具结果只是悬浮提示，不参与匹配；大小写不敏感、纯子串；折叠组任一调用命中即算），计数 n/m，空查询不显示、无匹配 0/0。Enter 或 ↓ 按钮下一个、↑ 按钮上一个，两端循环并滚到匹配行。查找栏开着时切 chat 保留查询和各 chat 已选的匹配，改查询从第一个匹配重新开始。Esc 无论焦点在哪都关闭查找栏、清掉匹配与计数并保留查询供下次打开，焦点回到 composer。
-- run 卡片的人工操作只作用于卡片自己的 run：刷新屏幕、发送消息（Enter 发送 / Esc 取消；blocked 时显示 hc 的原文，永不 `force`）、中断、结束（先确认）、移除（仅非 live；live 时禁用并说明先结束）、打开终端、Enter/Esc。会改变终端的操作完成后都用 `terminal.list` 对账。
+- run 卡片的人工操作只作用于卡片自己的 run：刷新屏幕、发送消息（卡片内展开的行内输入框，不再弹窗；Enter 发送 / Esc 收起；blocked 时原样显示 hc 的拒绝，永不 `force`）、中断、结束（先确认）、移除（仅非 live；live 时禁用并说明先结束）、打开终端、Enter/Esc。会改变终端的操作完成后都用 `terminal.list` 对账。
 - 聊天只走编排器；编排器通过 `Bash(hc:*)` 启停 worker，worker 卡片仍由 hc 事件实时更新。
 
 ## 许可证

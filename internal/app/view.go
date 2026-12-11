@@ -85,7 +85,6 @@ func (a *App) View() {
 		a.renameView()
 		a.newBotDialogView()
 		a.confirmDeleteView()
-		a.workerSendView()
 		a.newWorkerView()
 		a.diagramView()
 		a.imagePreviewView()
@@ -1090,6 +1089,13 @@ func (a *App) runCardBody(r Run) {
 			delete(a.readKeys, r.ID)
 			if v {
 				a.readLater(r.Terminal, readLines(r))
+				return
+			}
+			// Collapsing the card hides the composer inside it, so the field
+			// goes away with the controls instead of keeping the keyboard in
+			// something the person can no longer see.
+			if a.worker.send.runID == r.ID {
+				a.cancelWorkerSend()
 			}
 		})
 		// Closed, the attention card keeps the reason and the path in view;

@@ -341,7 +341,7 @@ func (a *App) commitMobileRelayURLDraft() bool {
 func (a *App) settingsOverlayOpen() bool {
 	return a.pathPicker.open || a.settingsForm.picker.open ||
 		a.mobilePairing.open || a.renameDialog.open || a.confirmDialog.open ||
-		a.worker.send.open || a.imagePreview.open || a.settingsForm.hosts.addOpen ||
+		a.imagePreview.open || a.settingsForm.hosts.addOpen ||
 		a.settingsForm.hosts.removeHostID != "" || a.templateModalOpen
 }
 
