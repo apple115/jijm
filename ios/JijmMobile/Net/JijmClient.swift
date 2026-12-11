@@ -1900,7 +1900,6 @@ actor JijmClient: JijmClientProtocol {
             }
         } catch {
             ConnectionLog.shared.error("handleInbound payload decode failed event=\(event) error=\(String(describing: error))")
-            throw error
         }
     }
 

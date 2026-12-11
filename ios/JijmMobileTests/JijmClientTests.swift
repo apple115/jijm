@@ -1500,6 +1500,43 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testUndecodableEventKeepsConnectionReady() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let ready = await waitUntil(timeout: 2) { await client.currentState() == .ready }
+        XCTAssertTrue(ready)
+
+        let expectation = expectation(description: "agent status")
+        let capture = ChatAgentStatusCapture()
+        let listener = Task {
+            for await event in client.events {
+                if case .chatAgentStatus(let payload) = event {
+                    capture.store(payload)
+                    expectation.fulfill()
+                    return
+                }
+            }
+        }
+
+        transport.emitEvent("chat.agent_status", data: ["chat_id": "chat-1"])
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready, "an undecodable event must not replace the connection")
+        XCTAssertEqual(counter.count, 1, "an undecodable event must not reconnect")
+
+        transport.emitEvent("chat.agent_status", data: ["chat_id": "chat-1", "activities": []])
+        await fulfillment(of: [expectation], timeout: 3)
+        listener.cancel()
+        XCTAssertEqual(capture.value?.chatID, "chat-1")
+        await client.disconnect()
+    }
+
     // MARK: - Computer events
 
     func testComputerStateEventEmitsTypedPayload() async throws {
@@ -3182,6 +3219,23 @@ private final class BlobWantedCapture: @unchecked Sendable {
     func store(_ ids: [String]) {
         lock.lock()
         value = ids
+        lock.unlock()
+    }
+}
+
+private final class ChatAgentStatusCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: ChatAgentStatusPayload?
+
+    var value: ChatAgentStatusPayload? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func store(_ payload: ChatAgentStatusPayload) {
+        lock.lock()
+        stored = payload
         lock.unlock()
     }
 }
