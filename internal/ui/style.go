@@ -120,6 +120,14 @@ func UnreadDotColor(t *ui.Theme) s.Color {
 	return s.Hex("#2D5B8E")
 }
 
+// HibernatedInkColor is the title ink of a chat whose engine the host
+// reclaimed: one step lighter than Text, so a sleeping row reads quieter
+// without looking disabled.
+func HibernatedInkColor(t *ui.Theme) s.Color { return t.Text.Alpha(0.66) }
+
+// HibernatedMutedColor is the preview ink of that same row.
+func HibernatedMutedColor(t *ui.Theme) s.Color { return t.TextMuted.Alpha(0.72) }
+
 // Keep the system font and native spacing, with a 13px control baseline.
 func AppAppearance(base *ui.Theme) *ui.Theme {
 	t := *base

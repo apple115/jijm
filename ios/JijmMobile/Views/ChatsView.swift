@@ -1198,9 +1198,14 @@ struct ChatsView: View {
 
     private func chatRow(_ chat: ChatSummary) -> some View {
         let status = rowStatus(for: chat)
+        let asleep = isAsleepRow(chat)
         return HStack(alignment: .center, spacing: 10) {
+            // A sleeping row keeps its state colour but loses the fill: the
+            // ring says “asleep” without relying on colour alone, and the
+            // colour still says which state it fell asleep in.
             Circle()
-                .fill(status.color)
+                .fill(status.color.opacity(asleep ? 0 : 1))
+                .overlay(Circle().strokeBorder(status.color.opacity(0.55), lineWidth: 1))
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
 
@@ -1208,7 +1213,7 @@ struct ChatsView: View {
                 HStack(spacing: 6) {
                     Text(chat.title)
                         .font(.callout.weight(.medium))
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(asleep ? Theme.text.opacity(0.62) : Theme.text)
                         .lineLimit(1)
 
                     if let bot = model.botSource(for: chat) {
@@ -1218,7 +1223,7 @@ struct ChatsView: View {
 
                 Text(chat.rowPreviewText)
                     .font(.footnote)
-                    .foregroundStyle(Theme.muted)
+                    .foregroundStyle(asleep ? Theme.muted.opacity(0.7) : Theme.muted)
                     .lineLimit(1)
             }
 
@@ -1240,6 +1245,7 @@ struct ChatsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: asleep)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rowLabel(for: chat))
     }
@@ -1321,6 +1327,15 @@ struct ChatsView: View {
             return 4
         }
         return 5
+    }
+
+    /// A row whose engine the host reclaimed reads quieter: a hollow dot and
+    /// lighter ink. Only a resting row does — anything waiting on a person,
+    /// running, blocked or unread keeps full strength, exactly as it does in
+    /// the desktop sidebar.
+    private func isAsleepRow(_ chat: ChatSummary) -> Bool {
+        guard chat.hibernated, !isWaitingForHost(chat), chat.activityRank == 4 else { return false }
+        return !model.isChatUnread(chat.id)
     }
 
     private func rowStatus(for chat: ChatSummary) -> RowStatus {
@@ -1545,6 +1560,9 @@ struct ChatsView: View {
         }
         if model.isChatUnread(chat.id), chat.activityRank == 4 {
             parts.append("未读")
+        }
+        if isAsleepRow(chat) {
+            parts.append("引擎已休眠，发送后自动恢复")
         }
         return parts.joined(separator: "，")
     }

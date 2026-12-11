@@ -8,13 +8,15 @@ import (
 )
 
 type ChatListState struct {
-	Meta            core.Chat
-	Preview         string
-	AssistantTurns  int
-	LastExecError   string
-	Items           []core.ChatItem
-	Working         bool
-	TurnRunning     bool
+	Meta           core.Chat
+	Preview        string
+	AssistantTurns int
+	LastExecError  string
+	Items          []core.ChatItem
+	Working        bool
+	TurnRunning    bool
+	// Hibernated marks a chat whose engine the idle sweep reclaimed.
+	Hibernated      bool
 	PendingApproval bool
 	PendingQuestion bool
 	Unread          bool
@@ -71,6 +73,7 @@ func WorkspaceSnapshot(version uint64, projects []core.Project, runs []core.Run,
 			UpdatedMS: updated, Preview: preview, Role: core.ChatRoleOf(meta), BotID: strings.TrimSpace(meta.BotID), HostID: meta.HostID,
 			Status:        core.ChatActivity(meta.ID, runs, chat.Working, chat.PendingApproval),
 			TurnRunning:   &turnRunning,
+			Hibernated:    chat.Hibernated,
 			NeedsApproval: chat.PendingApproval, NeedsAnswer: chat.PendingQuestion, Unread: chat.Unread, RunIDs: chatRunIDs(runs),
 			ReplyAttention: chat.ReplyAttention,
 			Prompts:        prompts,

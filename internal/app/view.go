@@ -441,7 +441,7 @@ func (a *App) chatHeader() {
 			return fmt.Sprint(archived)
 		}
 		activity, _ := a.chatActivityFor(chat)
-		return fmt.Sprint(chat.meta.ID, "|", chat.meta.Title, "|", activity, "|", chatArchived(chat), "|", ChatRoleOf(chat.meta), "|", archived)
+		return fmt.Sprint(chat.meta.ID, "|", chat.meta.Title, "|", activity, "|", chatArchived(chat), "|", ChatRoleOf(chat.meta), "|", archived, "|", a.remoteChatHibernated(chat))
 	})
 	headerHeight := func() float32 {
 		sig.Get()
@@ -463,7 +463,8 @@ func (a *App) chatHeader() {
 				a.botChatHeaderContent(chat)
 			} else if chat != nil {
 				color := inkTertiaryColor(t)
-				switch activity, _ := a.chatActivityFor(chat); activity {
+				activity, _ := a.chatActivityFor(chat)
+				switch activity {
 				case chatRowWorking:
 					color = s.Palette.Success
 				case chatRowBlocked, chatRowApproval, chatRowQuestion:
@@ -472,7 +473,12 @@ func (a *App) chatHeader() {
 				if _, lost := chatOrchAlert(chat); lost {
 					color = s.Palette.Danger
 				}
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(color), s.NoShrink(true)).
+				// The header carries the same sleeping state as the row: a hollow
+				// ring while the chat is idle and its engine is reclaimed.
+				asleep := activity == chatRowIdle && a.remoteChatHibernated(chat)
+				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+					s.When(asleep, s.BorderWidth(1.3), s.BorderColor(color.Alpha(0.75))),
+					s.When(!asleep, s.Background(color))).
 					Label("chat header status")
 				title := sidebarChatTitle(chat.meta.Title)
 				ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MaxWidth(280)).Tooltip(title)

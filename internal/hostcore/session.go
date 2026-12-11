@@ -88,7 +88,10 @@ type runtimeSession struct {
 	sshPending      bool
 	botWait         *runtimeBotWait
 	replyAttention  *remote.ChatReplyAttention
-	lastActivity    time.Time
+	// hibernated says the idle sweep reclaimed this chat's engine. The row
+	// reads quieter for it, and the next turn clears it as it starts.
+	hibernated   bool
+	lastActivity time.Time
 }
 
 // turnRunning is the stop signal clients read: the host is executing this
@@ -426,6 +429,7 @@ func (r *ChatRuntime) listState(full bool) []ChatListState {
 			Meta:           meta,
 			Working:        c.busy(),
 			TurnRunning:    c.turnRunning(),
+			Hibernated:     c.hibernated,
 			Unread:         r.unread[meta.ID],
 			ReplyAttention: c.replyAttention,
 		}
@@ -1537,6 +1541,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	layerFSProject := c.meta.LayerFSProject
 	c.starting = true
 	c.modelsErr = ""
+	c.hibernated = false
 	c.lastActivity = time.Now()
 	r.changed()
 	go func() {
@@ -2217,6 +2222,9 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 		c.ready = false
 		c.cmdRefreshing = false
 		c.gen++
+		// A reclaimed engine is what the row shows quieter: a chat this
+		// settings path never started has nothing reclaimed to report.
+		c.hibernated = true
 	}
 	c.modelName = ""
 	c.lastActivity = time.Time{}
@@ -2279,6 +2287,7 @@ func (r *ChatRuntime) restart(c *runtimeSession) {
 		_ = c.orch.Close()
 		c.orch = nil
 	}
+	c.hibernated = false
 	r.closeSSH(c)
 	c.agentStatus.clear()
 	c.ready = false

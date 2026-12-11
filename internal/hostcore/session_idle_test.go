@@ -51,6 +51,9 @@ func TestIdleSweepClosesSilentRuntimeSession(t *testing.T) {
 	if c.meta.SessionID == "" {
 		t.Fatal("the session id was dropped, so resume cannot work")
 	}
+	if !c.hibernated {
+		t.Fatal("a reclaimed engine was not reported as hibernated")
+	}
 }
 
 func TestIdleSweepKeepsBusyRuntimeSession(t *testing.T) {
@@ -83,8 +86,43 @@ func TestIdleSweepKeepsBusyRuntimeSession(t *testing.T) {
 			if closed {
 				t.Fatal("the session process was closed")
 			}
+			if c := r.chat(chatID); c.hibernated {
+				t.Fatal("a session that is not idle was reported as hibernated")
+			}
 		})
 	}
+}
+
+func TestHibernatedEngineShowsInEveryProjection(t *testing.T) {
+	r, loop, _, chatID := idleRuntimeFixture(t)
+	loop.do(t, func() {
+		c := r.chat(chatID)
+		c.lastActivity = time.Now().Add(-runtimeIdleHibernate - time.Minute)
+		r.sweepIdleSessions(time.Now())
+		for _, states := range [][]ChatListState{r.ListState(), r.SummaryListState()} {
+			snap := WorkspaceSnapshot(1, nil, nil, states)
+			if len(snap.Chats) != 1 || !snap.Chats[0].Hibernated {
+				t.Fatalf("chat summary = %+v, want hibernated", snap.Chats)
+			}
+		}
+	})
+
+	// The next turn starts the engine again, so the flag clears at the request
+	// rather than when the first frame arrives: the row wakes as it is sent.
+	loop.do(t, func() {
+		if err := r.Send(chatID, "again", "", nil); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		if c := r.chat(chatID); c.hibernated {
+			t.Fatal("the resumed engine still reports hibernated")
+		}
+		for _, states := range [][]ChatListState{r.ListState(), r.SummaryListState()} {
+			snap := WorkspaceSnapshot(2, nil, nil, states)
+			if len(snap.Chats) != 1 || snap.Chats[0].Hibernated {
+				t.Fatalf("resumed chat summary = %+v, want a warm engine", snap.Chats)
+			}
+		}
+	})
 }
 
 func TestHibernatedRuntimeSessionResumesOnNextSend(t *testing.T) {

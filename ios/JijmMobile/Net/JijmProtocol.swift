@@ -125,6 +125,10 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     let needsAnswer: Bool?
     /// Additive server field: host-owned unread bit for the chat row dot.
     let unread: Bool?
+    /// Additive server field: the host reclaimed this chat's engine while it
+    /// sat idle. Older servers omit it, which reads as a warm engine rather
+    /// than an error.
+    let hibernated: Bool?
     let runIDs: [String]?
     /// Additive server fields: a chat's role (user, bot or work) and the
     /// project bot it belongs to. Older servers omit both, which reads as an
@@ -144,6 +148,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         needsApproval: Bool? = nil,
         needsAnswer: Bool? = nil,
         unread: Bool? = nil,
+        hibernated: Bool? = nil,
         runIDs: [String]? = nil,
         role: String? = nil,
         botID: String? = nil,
@@ -159,6 +164,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         self.needsApproval = needsApproval
         self.needsAnswer = needsAnswer
         self.unread = unread
+        self.hibernated = hibernated
         self.runIDs = runIDs
         self.role = role
         self.botID = botID
@@ -166,7 +172,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, preview, status, role, unread
+        case id, title, preview, status, role, unread, hibernated
         case projectID = "project_id"
         case projectName = "project_name"
         case updatedMS = "updated_ms"

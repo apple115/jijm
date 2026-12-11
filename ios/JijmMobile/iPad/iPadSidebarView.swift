@@ -259,6 +259,9 @@ struct iPadSidebarView: View {
     private func chatRow(_ chat: ChatSummary) -> some View {
         let active = selectedModule == .chat && model.currentChatID == chat.id
         let isRunning = chat.status == .running
+        // A chat whose engine the host reclaimed reads quieter, the same way
+        // the phone's list shows it; anything running or unread stays loud.
+        let asleep = chat.hibernated && !isRunning && !chat.unread && chat.activityRank == 4
         return Button {
             if !chat.projectID.isEmpty {
                 selectedProjectID = chat.projectID
@@ -270,10 +273,10 @@ struct iPadSidebarView: View {
             HStack(spacing: 8) {
                 Image(systemName: isRunning ? "bubble.left.and.text.bubble.right" : "bubble.left")
                     .font(.system(size: 13))
-                    .foregroundStyle(active ? Theme.text : Theme.muted)
+                    .foregroundStyle(active ? Theme.text : (asleep ? Theme.faint : Theme.muted))
                 Text(chat.title.isEmpty ? "新对话" : chat.title)
                     .font(.system(size: 14, weight: active ? .medium : .regular))
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(asleep ? Theme.text.opacity(0.62) : Theme.text)
                     .lineLimit(1)
                 Spacer()
                 if isRunning {

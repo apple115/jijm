@@ -1196,11 +1196,14 @@ func (a *App) workbenchPageView() {
 
 type workbenchChatRowKey struct {
 	deleting bool
-	dot      s.Color
-	title    string
-	botTag   string
-	age      string
-	preview  string
+	// hibernated marks the resting row of a chat whose engine the host
+	// reclaimed: only a row with nothing else to say ever shows it.
+	hibernated bool
+	dot        s.Color
+	title      string
+	botTag     string
+	age        string
+	preview    string
 }
 
 func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
@@ -1241,6 +1244,8 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 				key.dot = s.Palette.Success
 			case a.chatUnread(chat.meta.ID):
 				key.dot = jui.UnreadDotColor(t)
+			default:
+				key.hibernated = a.remoteChatHibernated(chat)
 			}
 		}
 		key.title = sidebarChatTitle(chat.meta.Title)
@@ -1263,15 +1268,31 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 		})).Label(label)
 	b.Children(func() {
 		ui.DynamicOn(row.Get, func(row workbenchChatRowKey) {
-			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(row.dot), s.NoShrink(true)).
+			// A hibernated row keeps its state colour but loses its fill: the
+			// ring says "asleep" without relying on colour alone, and the
+			// colour still says which state it fell asleep in.
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+				s.When(row.hibernated, s.BorderWidth(1.3), s.BorderColor(row.dot.Alpha(0.75))),
+				s.When(!row.hibernated, s.Background(row.dot))).
 				Label("chat status " + chat.meta.ID)
 			titleColor := s.Palette.Text
-			if row.deleting {
+			switch {
+			case row.deleting:
 				titleColor = s.Palette.TextMuted
+			case row.hibernated:
+				titleColor = jui.HibernatedInkColor(t)
+			}
+			previewColor := s.Palette.TextMuted
+			if row.hibernated {
+				previewColor = jui.HibernatedMutedColor(t)
+			}
+			titleTooltip := row.title
+			if row.hibernated {
+				titleTooltip = row.title + "\n" + i18n.T("Engine hibernated; the next message starts it again", "引擎已休眠，发送后会自动恢复")
 			}
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(row.title)
+					ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(titleTooltip)
 					if row.botTag != "" && !row.deleting {
 						a.workbenchChatBotTag(chat, row.botTag)
 					}
@@ -1287,8 +1308,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 					ui.Text("Deleting…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 						TextMuted), s.SingleLine(true))
 				} else {
-					ui.Text(row.preview).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
-						TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					ui.Text(row.preview).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(previewColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				}
 			})
 		})

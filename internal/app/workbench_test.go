@@ -233,6 +233,49 @@ func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
 	}
 }
 
+// TestWorkbenchChatRowShowsAHibernatedEngineAsARing covers the sleeping
+// row: an idle chat whose engine the host reclaimed loses the dot's fill (a
+// ring, not a disc), and a chat that still has something to say keeps it.
+func TestWorkbenchChatRowShowsAHibernatedEngineAsARing(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	chat := a.active()
+	chat.meta.HostID = "host-1"
+	tt.Frame()
+	dot, ok := tt.Find("chat status " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
+	}
+	cx, cy := int(dot.X+dot.W/2), int(dot.Y+dot.H/2)
+	filled := tt.Image().RGBAAt(cx, cy)
+
+	a.remoteChats = map[string]*remoteChatLink{"host-1": {
+		app: a, state: remoteChatOnline, chatID: "watched-elsewhere",
+		hostChats: map[string]remote.ChatSummary{chat.meta.ID: {Status: "idle", Hibernated: true}},
+	}}
+	tt.Frame()
+	asleep, ok := tt.Find("chat status " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the sleeping chat row lost its status dot: %q", tt.Texts())
+	}
+	if asleep != dot {
+		t.Fatalf("the status dot moved while asleep: %+v -> %+v", dot, asleep)
+	}
+	if hole := tt.Image().RGBAAt(cx, cy); hole == filled {
+		t.Fatalf("a hibernated row still draws a filled dot: %v", hole)
+	}
+
+	// Running outranks hibernation: only a resting row reads quieter.
+	a.remoteChats["host-1"].hostChats[chat.meta.ID] = remote.ChatSummary{Status: "running", Hibernated: true}
+	tt.Frame()
+	dot, ok = tt.Find("chat status " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the running chat row lost its status dot: %q", tt.Texts())
+	}
+	if running := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2)); !sidebarSameColor(running, s.Hex(jui.JadeApple)) {
+		t.Fatalf("a running chat with a reclaimed engine drew %v, want the running green %v", running, s.Hex(jui.JadeApple))
+	}
+}
+
 func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)

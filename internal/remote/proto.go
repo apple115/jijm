@@ -207,7 +207,12 @@ type ChatSummary struct {
 	// Unread marks a chat whose newest turn finished without an explicit read
 	// on any client. The host owns this bit so reading on one device clears
 	// the dot everywhere.
-	Unread         bool                `json:"unread,omitempty"`
+	Unread bool `json:"unread,omitempty"`
+	// Hibernated marks a chat whose engine the host reclaimed while it sat
+	// idle: the process is gone and the next turn starts it again. It is
+	// additive, so an older client ignores it and an older host omits it,
+	// which reads as a warm engine.
+	Hibernated     bool                `json:"hibernated,omitempty"`
 	ReplyAttention *ChatReplyAttention `json:"reply_attention,omitempty"`
 	Prompts        []ChatPrompt        `json:"prompts,omitempty"`
 	RunIDs         []string            `json:"run_ids"`

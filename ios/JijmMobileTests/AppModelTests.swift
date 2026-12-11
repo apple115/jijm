@@ -697,6 +697,23 @@ final class AppModelTests: XCTestCase {
 
     // MARK: - Chats
 
+    /// A host that reclaimed an engine while the chat sat idle says so; one
+    /// that predates the field sends no key at all, and the row must read as a
+    /// warm engine rather than a sleeping one.
+    func testChatsEventCarriesAHibernatedEngine() throws {
+        let json = """
+        {"version": 1, "chats": [
+          {"id": "warm", "title": "Warm", "status": "idle"},
+          {"id": "asleep", "title": "Asleep", "status": "idle", "hibernated": true}
+        ]}
+        """
+        let event = try JSONDecoder().decode(ChatsEventPayload.self, from: Data(json.utf8))
+        model.handle(.chats(event))
+
+        XCTAssertEqual(model.chats.first { $0.id == "warm" }?.hibernated, false)
+        XCTAssertEqual(model.chats.first { $0.id == "asleep" }?.hibernated, true)
+    }
+
     func testChatsEventFillsListAndDerivesDayAndTime() {
         let recent = date(hoursAgo: 0.166) // 13:50
         let older = date(hoursAgo: 26)     // yesterday 12:00

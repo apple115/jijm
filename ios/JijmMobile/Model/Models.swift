@@ -58,6 +58,10 @@ struct ChatSummary: Identifiable, Hashable {
     /// Host-owned unread flag: turns true when a turn finishes and clears
     /// across all devices on the first explicit read interaction.
     var unread: Bool = false
+    /// The host reclaimed this chat's engine while it sat idle: the process
+    /// is gone and the next message starts it again. Older hosts omit the
+    /// field, which reads as a warm engine.
+    var hibernated: Bool = false
     var runID: String?
     var projectID: String = ""
     /// The host's role for the chat: user, bot or work. Empty reads as an
