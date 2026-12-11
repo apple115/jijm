@@ -641,7 +641,9 @@ struct ComposerStopPill: View {
     var body: some View {
         HStack(spacing: 7) {
             Circle().fill(Theme.signal).frame(width: 6, height: 6)
-            Text(title).foregroundStyle(Theme.text)
+            if !title.isEmpty {
+                Text(title).foregroundStyle(Theme.text)
+            }
             Label("终止", systemImage: "stop.fill")
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(Theme.danger)
@@ -660,7 +662,8 @@ struct ComposerStopPill: View {
         }
         .font(.footnote.weight(.medium))
         .padding(.horizontal, 11)
-        .frame(minHeight: 44)
+        // Same height as the agent status pill it sits beside.
+        .frame(minHeight: 40)
         .jijmFloatingSurface(in: Capsule(), interactive: true)
         .contentShape(Capsule())
         .gesture(
