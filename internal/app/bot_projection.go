@@ -87,7 +87,7 @@ func (a *App) botProjectTerminals(project Project) []BotBoardTerminal {
 // botToolBoardChat projects one live chat into the board's plain-data input.
 // Running is the chat's own turn; waiting names the card a person owes, and
 // error is the last settled failure the chat itself recorded.
-func botToolBoardChat(c *chatState) BoardChat {
+func (a *App) botToolBoardChat(c *chatState) BoardChat {
 	if c == nil {
 		return BoardChat{}
 	}
@@ -107,7 +107,7 @@ func botToolBoardChat(c *chatState) BoardChat {
 		ProjectID: strings.TrimSpace(c.meta.ProjectID),
 		BotID:     strings.TrimSpace(c.meta.BotID),
 		UpdatedMS: chatUpdatedMS(c),
-		Running:   c.orchWorking || c.sending,
+		Running:   a.remoteChatWorking(c) || c.sending,
 		Waiting:   f.hasPending,
 		WaitKind:  waitKind,
 		Error:     f.boardError,

@@ -2,8 +2,6 @@ package localstore
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2496,38 +2494,15 @@ func loadOrCreateDeviceID(dir string) (string, error) {
 	return id, nil
 }
 
-// writeLocalFileAtomic writes a small file through a temporary sibling so a
-// crash cannot leave a half-written device id.
 func writeLocalFileAtomic(path string, data []byte) error {
-	return fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{
-		Perm:   0o600,
-		Fixed:  true,
-		NoSync: true,
-	})
+	return fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
 }
 
 // NewLocalHexID returns 8 bytes of crypto randomness as 16 lowercase hex.
-func NewLocalHexID() string {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		// The fallback only needs to be unique enough for one install.
-		return fmt.Sprintf("%016x", uint64(time.Now().UnixNano()))
-	}
-	return hex.EncodeToString(b[:])
-}
+func NewLocalHexID() string { return core.NewHexID(8) }
 
 // IsLocalHexID reports whether id is exactly 16 lowercase hex characters.
-func IsLocalHexID(id string) bool {
-	if len(id) != 16 {
-		return false
-	}
-	for _, r := range id {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
+func IsLocalHexID(id string) bool { return core.IsHexID(id, 16) }
 
 // localNotFound is hc's missing-document error shape, which isNotFound
 // recognizes.

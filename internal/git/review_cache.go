@@ -24,7 +24,10 @@ const (
 
 var reviewCacheMu sync.Mutex
 
-func reviewSnapshotID(s review.ReviewSnapshot) (string, error) {
+// ReviewSnapshotID names one snapshot by its frozen contents: the identity and
+// capture time are cleared first, so the same capture always hashes the same
+// and a cache hit proves the bytes did not change.
+func ReviewSnapshotID(s review.ReviewSnapshot) (string, error) {
 	s.ID, s.CapturedAt = "", time.Time{}
 	data, err := json.Marshal(s)
 	if err != nil {
@@ -72,7 +75,7 @@ func SaveReviewSnapshot(dir string, s *review.ReviewSnapshot) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if id, err := reviewSnapshotID(*s); err != nil || id != s.ID {
+	if id, err := ReviewSnapshotID(*s); err != nil || id != s.ID {
 		return "", errors.New("snapshot identity does not match frozen contents")
 	}
 	data, err := encodeReviewSnapshot(s)
@@ -162,7 +165,7 @@ func loadReviewCache(root *os.Root, name string, owner review.Owner, id string) 
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, err
 	}
-	actual, err := reviewSnapshotID(s)
+	actual, err := ReviewSnapshotID(s)
 	if err != nil || s.ID != id || actual != id || s.Request.Owner != owner {
 		return nil, errors.New("review cache identity or contents do not match")
 	}

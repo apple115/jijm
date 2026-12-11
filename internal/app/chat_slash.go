@@ -96,7 +96,7 @@ func (a *App) handleLocalSlashCommand(c *chatState, text string) bool {
 		a.appendLocalSlashReply(c, text, unsupportedSlashReply(name))
 		return true
 	}
-	claudeLive := chatEngineID(c.meta) == chatengine.Claude && !a.chatIsRemote(c) && c.orch != nil
+	claudeLive := chatEngineID(c.meta) == chatengine.Claude
 	switch name {
 	case "context":
 		if args != "" || claudeLive {

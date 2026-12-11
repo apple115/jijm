@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	"jijm/internal/memory"
 )
 
@@ -31,7 +32,7 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 	running.meta.Role = ChatRoleWork
 	running.meta.BotID = "p1"
 	running.meta.Updated = 4_000
-	running.orchWorking = true
+	running.sending = true
 	waiting := newChatState("跑测试", "p1")
 	waiting.meta.Role = ChatRoleWork
 	waiting.meta.BotID = "p1"
@@ -326,7 +327,7 @@ func TestBotGoalHelpers(t *testing.T) {
 		{ID: "g2", Status: memory.GoalActive, Updated: now},
 		{ID: "g4", Status: memory.GoalPaused, Updated: now},
 	}
-	sortBotGoals(goals)
+	core.SortBotGoals(goals)
 	var ids []string
 	for _, goal := range goals {
 		ids = append(ids, goal.ID)

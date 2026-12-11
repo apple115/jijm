@@ -32,10 +32,6 @@ func TestChatAgentStatusLocalAndRemoteProjection(t *testing.T) {
 	if len(st.Activities) != 1 || st.Activities[0].ID != "cron_1" {
 		t.Fatalf("unexpected local agent status: %+v", st)
 	}
-	if a.chatIdleDue(c, base.Add(2*time.Hour)) {
-		t.Fatal("chatIdleDue should be false while a native loop is active")
-	}
-
 	counts := countActivities(st)
 	if counts.loops != 1 || counts.running != 0 {
 		t.Fatalf("counts = %+v", counts)

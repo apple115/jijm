@@ -12,7 +12,7 @@ import (
 const outboxSendTimeout = 60 * time.Second
 
 func (a *App) kickChatOutbox(c *chatState) {
-	if !a.guiClient || a.projection == nil || c == nil {
+	if a.projection == nil || c == nil {
 		return
 	}
 	hostID := a.chatHostID(c)

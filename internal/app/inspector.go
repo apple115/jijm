@@ -268,10 +268,10 @@ func (a *App) chatPaneWidthAt(c *ui.Context) float32 {
 }
 
 // chatColumnWidth is the message column's width. The list insets the column
-// by chatMessagePadding on both sides, and the composer and its strips share
+// by jui.ChatMessagePadding on both sides, and the composer and its strips share
 // that same guide, so their edges line up with the rows above them.
 func (a *App) chatColumnWidth() float32 {
-	return max(0, a.chatPaneWidth()-2*chatMessagePadding)
+	return max(0, a.chatPaneWidth()-2*jui.ChatMessagePadding)
 }
 
 // chatColumnMargin keeps the composer block on the message column's guide.

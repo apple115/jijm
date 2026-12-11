@@ -106,9 +106,6 @@ func (a *App) assistantLinkRows(item ChatItem) {
 	if chat != nil {
 		chatID = chat.meta.ID
 	}
-	if chat.itemStreaming(item.ID) {
-		return
-	}
 	var refs []chatLinkRef
 	if chat != nil {
 		refs = chat.partsFor(item).linkRefs(chat)

@@ -355,40 +355,38 @@ func TestRebindProjectHostClearsMovedChatSession(t *testing.T) {
 
 // TestApplyChatHostBindingClearsSessionOnHostChange covers the in-memory
 // half: the row write clears the document, and the runtime drops the id the
-// next local start would otherwise resume.
+// next start on the old host would otherwise resume.
 func TestApplyChatHostBindingClearsSessionOnHostChange(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
+	writeTestHost(t, svc, remoteHostTestID, "VPS")
 	a := New("")
 	a.localDocs = svc
 	c := &chatState{meta: Chat{
 		ID: sessionHostChatID, Title: "chat", HostID: svc.DeviceID(), SessionID: "sess-old-host",
+		Engine: "codex",
 	}}
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
-	a.sessionID = "sess-old-host"
-	a.restoreSessionID = "sess-old-host"
 
 	a.applyChatHostBinding(c, remoteHostTestID)
 
-	if c.meta.HostID != remoteHostTestID || c.meta.Host != remoteHostTestID {
+	if c.meta.HostID != remoteHostTestID || c.meta.Host != "VPS" {
 		t.Fatalf("chat binding after the move = (%q, %q)", c.meta.HostID, c.meta.Host)
 	}
 	if c.meta.SessionID != "" {
 		t.Fatalf("chat session = %q, want it cleared on a host change", c.meta.SessionID)
 	}
-	if a.sessionID != "" {
-		t.Fatalf("live session = %q, want it cleared", a.sessionID)
-	}
-	if a.restoreSessionID != "" {
-		t.Fatalf("legacy session = %q, want it cleared", a.restoreSessionID)
+	if c.meta.Engine != "" {
+		t.Fatalf("chat engine = %q, want it back to the host's default", c.meta.Engine)
 	}
 }
 
 // TestAdoptChatMetasStopsSidecarWhenRowMovesRemote covers the synced row that
-// re-creates the bad binding: the runtime must stop the local sidecar instead
-// of letting it claim remote work. The session is left for the repair to
-// judge, because the row may be moving back to its session's owner.
+// re-creates a stale binding: the runtime state bound to the previous host
+// must be dropped instead of answering for the new one. The session is left
+// for the repair to judge, because the row may be moving back to its
+// session's owner.
 func TestAdoptChatMetasStopsSidecarWhenRowMovesRemote(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -398,78 +396,26 @@ func TestAdoptChatMetasStopsSidecarWhenRowMovesRemote(t *testing.T) {
 	c := &chatState{meta: Chat{
 		ID: sessionHostChatID, Title: "chat", HostID: svc.DeviceID(), SessionID: "sess-keep",
 	}}
-	c.orch = &fakeOrch{}
+	c.commands = nil
+	c.commandsLoaded = true
+	c.modelsLoaded = true
+	c.currentModel = "claude-sonnet-resolved"
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
 	sent := c.meta
 
-	remote := sent
-	remote.HostID = remoteHostTestID
-	remote.Host = "VPS"
-	a.adoptChatMetas([]Chat{remote}, []Chat{sent})
+	moved := sent
+	moved.HostID = remoteHostTestID
+	moved.Host = "VPS"
+	a.adoptChatMetas([]Chat{moved}, []Chat{sent})
 
 	if c.meta.HostID != remoteHostTestID {
 		t.Fatalf("chat host after the sync = %q, want %q", c.meta.HostID, remoteHostTestID)
 	}
-	if c.orch != nil || c.orchStarting {
-		t.Fatal("a local sidecar kept running after the row moved to a remote host")
+	if c.commandsLoaded || c.modelsLoaded || c.currentModel != "" {
+		t.Fatalf("runtime state after the move = %+v, want it dropped", c)
 	}
 	if c.meta.SessionID != "sess-keep" {
 		t.Fatalf("session = %q, want it left to the session-host repair", c.meta.SessionID)
-	}
-}
-
-// TestOnLocalDocumentChangedRepairsSessionHostsBeforePump covers the sync
-// path: the repair runs inside the workspace-change handler, before the
-// executor scan that could claim a queued turn on the wrong host.
-func TestOnLocalDocumentChangedRepairsSessionHostsBeforePump(t *testing.T) {
-	dir := t.TempDir()
-	svc := mustOpenLocalDocs(t, dir)
-	seedStaleSessionRow(t, svc, remoteHostTestID, "sess-remote")
-
-	a := New("")
-	a.localDocs = svc
-	a.post = func(fn func()) { fn() }
-	// Keep the followed chat-list read out of this test: it spawns the
-	// document load, which is a different concern.
-	a.chatsLoading = true
-
-	a.onLocalDocumentChanged(syncWorkspaceDoc)
-
-	if got := workspaceChatHostID(t, svc, sessionHostChatID); got != remoteHostTestID {
-		t.Fatalf("chat host after the sync = %q, want the session owner %q", got, remoteHostTestID)
-	}
-	flushLocalDocs(t, svc)
-	before := len(readWorkspaceOpsFile(t, dir))
-	a.onLocalDocumentChanged(syncWorkspaceDoc)
-	flushLocalDocs(t, svc)
-	if after := len(readWorkspaceOpsFile(t, dir)); after != before {
-		t.Fatalf("a repeat sync wrote %d ops", after-before)
-	}
-}
-
-// TestOpenLocalDocumentsRunsTheSessionHostRepair proves the startup wiring: a
-// launch over the same document directory moves the stale row back to the
-// host that owns its session before the sidecar can resume it.
-func TestOpenLocalDocumentsRunsTheSessionHostRepair(t *testing.T) {
-	dir := t.TempDir()
-	svc := mustOpenLocalDocs(t, dir)
-	seedStaleSessionRow(t, svc, remoteHostTestID, "193ac939-e3b1-4503-a20a-aab1b7163257")
-	if err := svc.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	t.Setenv("JIJM_DOCS", dir)
-	a := New("")
-	if err := a.openLocalDocuments(); err != nil {
-		t.Fatalf("openLocalDocuments: %v", err)
-	}
-	t.Cleanup(func() {
-		if a.localDocs != nil {
-			_ = a.localDocs.Close()
-		}
-	})
-	if got := workspaceChatHostID(t, a.localStore(), sessionHostChatID); got != remoteHostTestID {
-		t.Fatalf("chat host after startup = %q, want the session owner %q", got, remoteHostTestID)
 	}
 }

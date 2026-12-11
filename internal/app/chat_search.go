@@ -231,7 +231,7 @@ func (a *App) chatSearchBar(rows []chatRow) {
 	s := &a.chatSearch
 	// The bar's controls keep the chat column's 16 DIP edge.
 	barRight := float32(16)
-	bar := ui.Row().Style(style.Gap(6), style.Height(chatSearchBarHeight), style.Padding(6, barRight, 6, 16), style.Align(style.Center), style.BorderColor(style.Palette.
+	bar := ui.Row().Style(style.Gap(6), style.Height(jui.ChatSearchBarHeight), style.Padding(6, barRight, 6, 16), style.Align(style.Center), style.BorderColor(style.Palette.
 		Border), style.BorderWidth(0, 0, 0.5, 0),
 		style.Enter(style.Opacity(0)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))

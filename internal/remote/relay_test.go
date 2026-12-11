@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -483,4 +485,31 @@ func TestRelayTeardownRefusesLateStreams(t *testing.T) {
 		t.Fatal("a stream opened after teardown was served")
 	case <-time.After(200 * time.Millisecond):
 	}
+}
+
+func TestRelayStreamBufferWakesReaders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buffer streamBuffer
+		readBoth := func(wake func(), want error) {
+			t.Helper()
+			results := make(chan error, 2)
+			for range 2 {
+				go func() {
+					_, err := buffer.Read(make([]byte, 1))
+					results <- err
+				}()
+			}
+			synctest.Wait()
+			wake()
+			for range 2 {
+				if err := <-results; err != want {
+					t.Fatalf("Read returned %v, want %v", err, want)
+				}
+			}
+		}
+		readBoth(func() { buffer.SetReadDeadline(time.Now()) }, os.ErrDeadlineExceeded)
+		buffer.SetReadDeadline(time.Time{})
+		readBoth(func() { buffer.bufferIncoming([]byte("ab")) }, nil)
+		readBoth(buffer.closeRead, io.EOF)
+	})
 }

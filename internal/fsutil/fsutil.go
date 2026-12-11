@@ -50,44 +50,13 @@ func WriteFileAtomic(path string, data []byte, opts AtomicWriteOptions) error {
 			return err
 		}
 	}
+	var f *os.File
+	var err error
 	if opts.Fixed {
-		tmp := path + ".tmp"
-		if opts.NoSync {
-			if err := os.WriteFile(tmp, data, perm); err != nil {
-				return err
-			}
-			if err := os.Rename(tmp, path); err != nil {
-				_ = os.Remove(tmp)
-				return err
-			}
-			return nil
-		}
-		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
-		if err != nil {
-			return err
-		}
-		if _, err := f.Write(data); err != nil {
-			_ = f.Close()
-			_ = os.Remove(tmp)
-			return err
-		}
-		if err := f.Sync(); err != nil {
-			_ = f.Close()
-			_ = os.Remove(tmp)
-			return err
-		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		if err := os.Rename(tmp, path); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		return nil
+		f, err = os.OpenFile(path+".tmp", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	} else {
+		f, err = os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	}
-
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -96,9 +65,11 @@ func WriteFileAtomic(path string, data []byte, opts AtomicWriteOptions) error {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 	}
-	if err := f.Chmod(perm); err != nil {
-		cleanup()
-		return err
+	if !opts.Fixed {
+		if err := f.Chmod(perm); err != nil {
+			cleanup()
+			return err
+		}
 	}
 	if _, err := f.Write(data); err != nil {
 		cleanup()

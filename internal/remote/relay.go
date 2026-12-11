@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -661,13 +660,9 @@ type relayStream struct {
 	r  *Relay
 	id uint32
 
-	mu            sync.Mutex
-	buf           bytes.Buffer
-	readDeadline  time.Time
+	streamBuffer
 	writeDeadline time.Time
-	closed        bool
 
-	notify    chan struct{}
 	send      chan []byte
 	done      chan struct{}
 	closeOnce sync.Once
@@ -675,11 +670,11 @@ type relayStream struct {
 
 func newRelayStream(r *Relay, id uint32) *relayStream {
 	s := &relayStream{
-		r:      r,
-		id:     id,
-		notify: make(chan struct{}, 1),
-		send:   make(chan []byte, relaySendQueueSize),
-		done:   make(chan struct{}),
+		r:  r,
+		id: id,
+
+		send: make(chan []byte, relaySendQueueSize),
+		done: make(chan struct{}),
 	}
 	r.pumpWG.Add(1)
 	go func() {
@@ -702,45 +697,6 @@ func (s *relayStream) pump() {
 				return
 			case s.r.out <- relayOutgoing{id: s.id, data: chunk}:
 			}
-		}
-	}
-}
-
-func (s *relayStream) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	for {
-		s.mu.Lock()
-		if s.buf.Len() > 0 {
-			n, _ := s.buf.Read(p)
-			s.mu.Unlock()
-			return n, nil
-		}
-		if s.closed {
-			s.mu.Unlock()
-			return 0, io.EOF
-		}
-		deadline := s.readDeadline
-		s.mu.Unlock()
-
-		var timer *time.Timer
-		var timeout <-chan time.Time
-		if !deadline.IsZero() {
-			wait := time.Until(deadline)
-			if wait <= 0 {
-				return 0, os.ErrDeadlineExceeded
-			}
-			timer = time.NewTimer(wait)
-			timeout = timer.C
-		}
-		select {
-		case <-s.notify:
-			if timer != nil {
-				timer.Stop()
-			}
-		case <-timeout:
-			return 0, os.ErrDeadlineExceeded
 		}
 	}
 }
@@ -797,12 +753,8 @@ func (s *relayStream) closeLocal(sendControl bool) {
 		if sendControl {
 			s.r.sendControl(relayCloseControl(s.id))
 		}
-		s.mu.Lock()
-		s.closed = true
-		s.buf.Reset()
-		s.mu.Unlock()
+		s.closeRead()
 		close(s.done)
-		s.signal()
 		s.r.removeStream(s.id, s)
 	})
 }
@@ -810,39 +762,10 @@ func (s *relayStream) closeLocal(sendControl bool) {
 // deliver appends device bytes to the receive buffer, closing the stream if
 // the bounded buffer would overflow.
 func (s *relayStream) deliver(payload []byte) {
-	if len(payload) == 0 {
-		return
-	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	if s.buf.Len()+len(payload) > relayReceiveBuffer {
-		s.mu.Unlock()
+	if !s.bufferIncoming(payload) {
 		s.r.logf("relay: stream receive buffer full room=%s id=%d", s.r.roomPrefix(), s.id)
 		s.closeLocal(true)
-		return
 	}
-	s.buf.Write(payload)
-	s.mu.Unlock()
-	s.signal()
-}
-
-func (s *relayStream) signal() {
-	select {
-	case s.notify <- struct{}{}:
-	default:
-	}
-}
-
-func (s *relayStream) SetReadDeadline(t time.Time) error {
-	s.mu.Lock()
-	s.readDeadline = t
-	s.mu.Unlock()
-	// A Read already blocked on notify must wake up and re-check the deadline.
-	s.signal()
-	return nil
 }
 
 func (s *relayStream) SetWriteDeadline(t time.Time) error {

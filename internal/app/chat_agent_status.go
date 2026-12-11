@@ -8,6 +8,29 @@ import (
 	"jijm/internal/remote"
 )
 
+// This file is the chip's adapter to the transport: it is the only file in app
+// that names the remote activity records, and the view draws them through
+// these names instead of importing the transport itself.
+type (
+	chatAgentStatus   = remote.ChatAgentStatus
+	chatAgentActivity = remote.ChatActivity
+)
+
+// The activity kinds, lifecycles and sources the chip reasons about.
+const (
+	chatActivityLoop       = remote.ChatActivityLoop
+	chatActivityTodo       = remote.ChatActivityTodo
+	chatActivityTask       = remote.ChatActivityTask
+	chatActivityPending    = remote.ChatActivityPending
+	chatActivityRunning    = remote.ChatActivityRunning
+	chatActivityDone       = remote.ChatActivityDone
+	chatActivityFailed     = remote.ChatActivityFailed
+	chatActivityCancelled  = remote.ChatActivityCancelled
+	chatActivitySourceHost = remote.ChatActivitySourceHost
+)
+
+func chatActivityEmpty(st chatAgentStatus) bool { return remote.ChatActivityEmpty(st) }
+
 // The chip's state: the engine's own projection (fed by this chat's stream and
 // owned by the tracker) plus, for a chat another host runs, the snapshot that
 // host pushes. Host workers show up in both cases; a local chat derives them

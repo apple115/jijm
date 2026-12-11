@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/remote"
 )
 
 // TestChatProcessShots draws the running process line and its settled state
@@ -18,13 +20,23 @@ func TestChatProcessShots(t *testing.T) {
 	}
 	now := time.Now().Add(-2 * time.Minute)
 	a := New("")
-	a.chat = []ChatItem{
+	c := a.active()
+	c.meta.HostID = "host-1"
+	// The chip's running moment is the host's own turn: its projection says
+	// the chat is working, so the last tool row is the live step.
+	a.remoteChats = map[string]*remoteChatLink{"host-1": {
+		app: a, state: remoteChatOnline, chatID: c.meta.ID,
+		hasVersion: true, projectedChatID: c.meta.ID,
+		snapshot: remote.ChatSnapshot{Items: []remote.ChatItem{{ID: "shot-u1", Kind: "user", ExecState: "running"}}},
+	}}
+	c.items = []ChatItem{
 		{ID: "shot-user", Kind: ChatUser, Text: "把执行过程显示得清楚一点", Time: now},
 		{ID: "shot-tool-1", Kind: ChatTool, ToolName: "Read", ToolDetail: "internal/app/chat_process_view.go", ToolDone: true, ToolOK: true, Time: now.Add(time.Second)},
 		{ID: "shot-tool-2", Kind: ChatTool, ToolName: "Bash", ToolDetail: "go test ./internal/app", ToolDone: true, ToolOK: true, Time: now.Add(2 * time.Second)},
 		{ID: "shot-tool-3", Kind: ChatTool, ToolName: "Edit", ToolDetail: "internal/app/chat_process_view.go", Time: now.Add(3 * time.Second)},
 	}
-	a.orchWorking = true
+	c.touchItems()
+	a.mirrorActive(c)
 	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.SetScale(shotScale)
 	tt.Frame()
@@ -36,9 +48,10 @@ func TestChatProcessShots(t *testing.T) {
 	dir := filepath.Join(shotRepoRoot(t), "build", "chat-process-shots")
 	saveShot(t, filepath.Join(dir, "live.png"), tt)
 
-	a.chat[3].ToolDone, a.chat[3].ToolOK = true, true
-	a.chat[3].ToolEnd = time.Now()
-	a.orchWorking = false
+	c.items[3].ToolDone, c.items[3].ToolOK = true, true
+	c.items[3].ToolEnd = time.Now()
+	c.touchItems()
+	a.remoteChats["host-1"].hostChats = map[string]remote.ChatSummary{c.meta.ID: {Status: "idle", TurnRunning: boolPtr(false)}}
 	tt.Frame()
 	if !tt.HasText("已执行 3 个步骤") || tt.HasText("Edit · chat_process_view.go") {
 		t.Fatalf("the settled frame did not drop its step line: %q", tt.Texts())

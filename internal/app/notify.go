@@ -2,136 +2,15 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
 
-	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/hc"
-	"jijm/internal/remote"
 )
-
-type notificationTurn struct {
-	generation int
-	active     bool
-	resultID   string
-	attention  core.ChatReplyAttention
-}
-
-// Only the live event entry point records turns. Transcript replay never
-// passes here. result ends orchWorking before turn_end, so remember it
-// separately; duplicate result/turn_end frames must not notify twice.
-func (a *App) trackNotificationTurn(c *chatState, m claude.Message) {
-	if c == nil {
-		return
-	}
-	if a.notifications.turns == nil {
-		a.notifications.turns = make(map[string]notificationTurn)
-	}
-	turn := a.notifications.turns[c.meta.ID]
-	if turn.generation != c.generation {
-		turn = notificationTurn{generation: c.generation}
-	}
-	if m.Type == "event" {
-		var msg sdkMessage
-		if json.Unmarshal(m.Event, &msg) == nil && !msg.subagent() {
-			switch msg.Type {
-			case "user":
-				turn.active = msg.Message != nil
-				turn.attention = core.ChatReplyAttention{}
-			case "assistant":
-				turn.active = msg.Message != nil
-				turn.attention = core.ChatReplyAttention{}
-				if msg.Message != nil {
-					for _, block := range decodeBlocks(msg.Message.Content) {
-						if block.Type == "tool_use" {
-							turn.attention = core.ChatReplyAttention{}
-							break
-						}
-						if block.Type == "text" && turn.attention.Kind == "" {
-							turn.attention = core.ParseChatReplyAttention(block.Text)
-						}
-					}
-				}
-			case "result":
-				if msg.UUID != "" && msg.UUID != turn.resultID {
-					turn.active = true
-					turn.resultID = msg.UUID
-				} else if c.orchWorking {
-					turn.active = true
-				}
-				if attention := core.ParseChatReplyAttention(msg.Result); turn.active && attention.Kind != "" {
-					turn.attention = attention
-				}
-			}
-		}
-	}
-	if m.Type == "turn_end" && c.orchWorking {
-		turn.active = true
-	}
-	if m.Type == "error" && m.Scope == "" {
-		turn.active = false
-	}
-	a.notifications.turns[c.meta.ID] = turn
-}
-
-func (a *App) clearNotificationTurn(c *chatState) {
-	if c == nil || a.notifications.turns == nil {
-		return
-	}
-	turn, ok := a.notifications.turns[c.meta.ID]
-	if !ok || !turn.active {
-		return
-	}
-	turn.active = false
-	turn.attention = core.ChatReplyAttention{}
-	a.notifications.turns[c.meta.ID] = turn
-}
-
-// chatTurnInFlight reports whether the notification tracker believes a turn
-// is executing. It stays true from the first assistant/result frame until
-// turn_end, closing the gap between result (which clears orchWorking) and
-// turn_end. That gap must not start the next queued item.
-func (a *App) chatTurnInFlight(c *chatState) bool {
-	turn, ok := a.notifications.turns[c.meta.ID]
-	return ok && turn.generation == c.generation && turn.active
-}
-
-func (a *App) notifyTurnEnd(c *chatState, failed bool) {
-	if c == nil {
-		return
-	}
-	turn := a.notifications.turns[c.meta.ID]
-	if !turn.active {
-		return
-	}
-	attention := turn.attention
-	turn.active, turn.attention = false, core.ChatReplyAttention{}
-	a.notifications.turns[c.meta.ID] = turn
-	status := notificationAttentionStatus(attention.Kind)
-	if failed || status == "" || chatArchived(c) {
-		return
-	}
-	target := notificationTarget{Chat: c.meta.ID, Project: c.meta.ProjectID}
-	for i := len(c.items) - 1; i >= 0; i-- {
-		item := c.items[i]
-		if item.Kind == ChatUser {
-			break
-		}
-		if item.Kind == ChatAssistant && !item.Subagent {
-			target.Item = liveRowKey(item)
-			if item.DocID != "" {
-				c.replyAttention = &remote.ChatReplyAttention{ItemID: item.DocID, Kind: attention.Kind, Summary: attention.Summary}
-			}
-			break
-		}
-	}
-	a.notifyAttention(target, "", status, attention.Summary)
-}
 
 func notificationAttentionStatus(kind string) string {
 	switch kind {

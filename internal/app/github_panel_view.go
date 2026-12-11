@@ -99,7 +99,7 @@ func (a *App) githubMoreButton() {
 		a.publishUI()
 	})
 	ui.PopoverBase(b, a.bindBool(&a.github.moreOpen), func(panel ui.Element) {
-		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Width(210)).
+		panel.Style(jui.PopoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Width(210)).
 			Label("github more menu")
 		panel.Children(func() {
 			if login := a.github.data.login; login != "" {
@@ -158,7 +158,7 @@ func (a *App) githubRepoPopover(panel ui.Element) {
 	query := a.bindString(&a.github.repoQuery)
 	recent := selFunc(a, func() []model.Repo { return a.filteredGitHubRepos(a.githubRecentRepos()) }, slices.Equal)
 	other := selFunc(a, func() []model.Repo { return a.filteredGitHubRepos(a.githubOtherRepos()) }, slices.Equal)
-	panel.Style(popoverIn, s.Width(width), s.MaxHeight(430), s.Padding(6), s.Radius(10),
+	panel.Style(jui.PopoverIn, s.Width(width), s.MaxHeight(430), s.Padding(6), s.Radius(10),
 		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).
 		Label("github repo picker").Children(func() {
 		ui.Row().Style(s.Height(28), s.Margin(2, 2, 6, 2), s.Padding(0, 8), s.Gap(6), s.Radius(6), s.BorderWidth(0.5), s.BorderColor(s.Palette.
@@ -241,7 +241,7 @@ func (a *App) githubRepoPopoverRow(repo model.Repo, i int) {
 	selected := samePath(repo.Path, a.github.selected.Path)
 	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Height(34), s.Padding(0, 8), s.Radius(6), s.Gap(8),
 		s.When(selected, s.Background(s.Palette.Accent.Alpha(0.10))),
-		s.When(!selected, s.Hover(s.Background(s.Palette.SurfaceHover))), itemStagger(i), itemColorMotion()).
+		s.When(!selected, s.Hover(s.Background(s.Palette.SurfaceHover))), jui.ItemStagger(i), jui.ItemColorMotion()).
 		Label("github repo " + repo.Path).Tooltip(repo.Path).Children(func() {
 		color := s.Palette.TextMuted
 		if selected {

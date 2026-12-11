@@ -11,16 +11,6 @@ var legacyMigrationDeviceFor = localstore.LegacyMigrationDevice
 
 const legacyMigrationTimeout = localstore.LegacyMigrationTimeout
 
-// holdStartupChatForMigration keeps the untouched chat New made out of the
-// workspace document while the legacy marker is absent. Saving it first
-// would leave a phantom chat beside the imported ones; a message typed into
-// it clears the hold (sendTurn), and a finished migration clears it too.
-func (a *App) holdStartupChatForMigration() {
-	if c := a.chatByID(a.startupChatID); c != nil {
-		c.migrationHold = true
-	}
-}
-
 // legacyDocStore is the read-only hc document store the migration reads.
 // Production uses the live hc client; a test installs a fake.
 func (a *App) legacyDocStore() DocStore {
@@ -34,9 +24,6 @@ func (a *App) legacyDocStore() DocStore {
 // open and the marker is absent. One attempt runs at a time; a failed
 // attempt leaves the marker absent, so the next hc connection retries it.
 func (a *App) maybeMigrateLegacy() {
-	if a.guiClient {
-		return
-	}
 	service := a.localStore()
 	if service == nil || a.legacyMigrationRunning {
 		return
@@ -80,9 +67,6 @@ func (a *App) applyMigratedDocuments() {
 	service := a.localDocs
 	if service == nil {
 		return
-	}
-	for _, c := range a.chats {
-		c.migrationHold = false
 	}
 	// A document read that started before the import would install the
 	// empty pre-migration lists over the migrated ones; supersede it. The

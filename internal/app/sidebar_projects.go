@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -369,7 +370,7 @@ func (a *App) hostRebindPopover(anchor ui.Element, kind, id string) {
 			heading = "更换项目 host"
 		}
 		ui.Popover(anchor, a.bindBool(&target.open), func(panel ui.Element) {
-			panel.Style(popoverIn)
+			panel.Style(jui.PopoverIn)
 			a.hostPickerPanel(hostPickerConfig{
 				key:       "rebind " + kind + " host",
 				panel:     "host rebind picker",
@@ -401,7 +402,7 @@ func (a *App) sidebarChatBotLabel(chat *chatState) string {
 	}
 	projectID := strings.TrimSpace(chat.meta.ProjectID)
 	if project, ok := a.projectByID(projectID); ok {
-		if bot, found := botByKeyFold(project, botID); found {
+		if bot, found := core.FindBot(project, botID); found {
 			if name := strings.TrimSpace(bot.Name); name != "" {
 				return name
 			}

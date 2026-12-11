@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"jijm/internal/claude"
-	"jijm/internal/core"
 )
 
 // permissionModeChoices is the two modes ClaudeModel offers: auto (default)
@@ -79,7 +78,7 @@ func permissionModeDescription(value string) string {
 }
 
 // permissionModeStatus returns the selected mode's label and tooltip.
-func permissionModeStatus(c *chatState) (string, string) {
+func (a *App) permissionModeStatus(c *chatState) (string, string) {
 	mode := permissionModeForChat(c.meta)
 	label := permissionModeName(mode)
 	var meanings []string
@@ -87,9 +86,7 @@ func permissionModeStatus(c *chatState) (string, string) {
 		meanings = append(meanings, permissionModeName(choice)+" = "+permissionModeDescription(choice))
 	}
 	tip := "Permission mode: " + label + ". " + strings.Join(meanings, "; ")
-	if c.orch == nil && !c.orchStarting {
-		tip += "; used when the next session starts"
-	} else if c.orchMode != "" && c.orchMode != mode {
+	if a.remoteChatWorking(c) {
 		tip += "; applied after the current turn"
 	}
 	if c.modeError != "" {
@@ -135,7 +132,7 @@ func (a *App) writeRemoteChatPermissionMode(c *chatState, value string) {
 // online and by the reconcile pass. Only an acknowledgement naming the exact
 // mode clears pending, and a mode already acknowledged is never resent.
 func (a *App) sendRemoteChatPermissionMode(c *chatState) {
-	if c == nil || !c.modePending || !a.chatIsRemote(c) {
+	if c == nil || !c.modePending {
 		return
 	}
 	mode := c.modeTarget
@@ -208,88 +205,11 @@ func (a *App) sendRemoteChatPermissionMode(c *chatState) {
 // settled without a request, so reconcile cannot resend it forever.
 func (a *App) flushRemoteChatPermissionModes() {
 	for _, c := range a.chats {
-		if c == nil || !c.modePending || !a.chatIsRemote(c) {
+		if c == nil || !c.modePending {
 			continue
 		}
 		a.sendRemoteChatPermissionMode(c)
 	}
-}
-
-// writeChatPermissionMode applies the selected permission mode by rebuilding an
-// idle ClaudeModel with --resume; a busy chat applies it automatically on turn_end.
-func (a *App) writeChatPermissionMode(c *chatState) {
-	if c == nil {
-		return
-	}
-	c.modePending = false
-	c.modeError = ""
-	a.syncChatModel(c)
-}
-
-func (a *App) onPermissionMode(c *chatState, m claude.Message) {
-	if m.RequestID != 0 && m.RequestID != c.modeSeq {
-		return
-	}
-	if m.RequestID == 0 && c.modePending {
-		return
-	}
-	if m.RequestID != 0 {
-		c.modePending = false
-		c.modeError = ""
-	}
-}
-
-// onPermissionRequest appends one interactive approval card for a tool call
-// waiting on the current sidecar generation.
-func (a *App) onPermissionRequest(c *chatState, m claude.Message) {
-	if c == nil || m.RequestID <= 0 {
-		return
-	}
-	var payload struct {
-		ToolName    string          `json:"tool_name"`
-		Input       json.RawMessage `json:"input"`
-		Note        string          `json:"note"`
-		Reason      string          `json:"reason"`
-		BlockedPath string          `json:"blocked_path"`
-	}
-	if len(m.Payload) > 0 {
-		_ = json.Unmarshal(m.Payload, &payload)
-	}
-	toolName := strings.TrimSpace(payload.ToolName)
-	if toolName == "" {
-		if m.Type == "question_request" {
-			toolName = "AskUserQuestion"
-		} else {
-			toolName = "tool"
-		}
-	}
-	note := strings.TrimSpace(payload.Note)
-	if note == "" {
-		note = strings.TrimSpace(payload.Reason)
-	}
-	detail := permissionInputDetail(toolName, payload.Input)
-	id := permissionCardID(c.generation, m.RequestID)
-	for i := range c.items {
-		if c.items[i].ID == id {
-			return
-		}
-	}
-	var questions []ChatQuestion
-	if strings.EqualFold(toolName, "AskUserQuestion") {
-		questions = core.ParseChatQuestions(payload.Input)
-	}
-	a.appendChatItem(c, ChatItem{
-		ID:              id,
-		Kind:            ChatPermission,
-		ToolName:        toolName,
-		ToolDetail:      detail,
-		PermissionID:    m.RequestID,
-		PermissionState: permissionPending,
-		PermissionNote:  note,
-		Questions:       questions,
-		QuestionDraft:   newChatQuestionDraft(questions),
-	})
-	a.notifyPromptCard(c, c.items[len(c.items)-1], notificationApprovalCommand(toolName, payload.Input, payload.BlockedPath))
 }
 
 // permissionInputDetail is what a card shows of a tool call: the command for
@@ -487,51 +407,16 @@ func (a *App) expirePermissionCardsFor(c *chatState) {
 	}
 }
 
-// decidePermission answers one card. The card changes state immediately; a
-// failed write puts it back to pending and leaves a notice, so the person can
-// never believe a decision reached a sidecar that never got it.
+// decidePermission answers one card over the host's live link. The card
+// changes state immediately; a failed write puts it back to pending and
+// leaves a notice, so the person can never believe a decision reached a
+// sidecar that never got it.
 func (a *App) decidePermission(c *chatState, item ChatItem, allow bool) {
 	if c == nil || item.Kind != ChatPermission || item.PermissionState != permissionPending {
 		return
 	}
 	a.clearChatUnread(c.meta.ID)
-	if a.chatIsRemote(c) {
-		a.decideRemotePermission(c, item, allow)
-		return
-	}
-	session, ok := c.orch.(interface{ DecidePermission(int, bool) error })
-	if !ok {
-		a.appendNoticeFor(c, "当前 sidecar 不支持权限决定", true)
-		return
-	}
-	state := permissionDenied
-	if allow {
-		state = permissionAllowed
-	}
-	a.setPermissionCardStateByID(c, item.ID, state, "")
-	// The keyboard belongs to the composer as soon as the prompt settles;
-	// the answer was a detour, not a move to another input.
-	c.composer.restoreFocus = true
-	gen := c.generation
-	go func() {
-		err := session.DecidePermission(item.PermissionID, allow)
-		if err == nil {
-			return
-		}
-		a.submit(func() {
-			if c.generation != gen {
-				return
-			}
-			// An expiry may have settled the card while the write was in
-			// flight. Only a card still showing our optimistic answer is
-			// answerable again.
-			if current, ok := a.permissionCardState(c, item.ID); !ok || current != state {
-				return
-			}
-			a.setPermissionCardStateByID(c, item.ID, permissionPending, err.Error())
-			a.appendNoticeFor(c, "发送权限决定失败："+err.Error(), true)
-		})
-	}()
+	a.decideRemotePermission(c, item, allow)
 }
 
 // decideRemotePermission sends one decision over the chat's live link. The

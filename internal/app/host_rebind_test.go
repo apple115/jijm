@@ -1,12 +1,8 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
-	"time"
-
-	"jijm/internal/claude"
 )
 
 // otherHostTestID is a second paired host, so chat rebinding can be told
@@ -203,23 +199,15 @@ func TestNewChatAfterProjectRebindInheritsNewHost(t *testing.T) {
 }
 
 // TestRebindActiveRemoteChatSwitchesLink covers the live runtime: moving the
-// active chat to this machine releases the remote watch but keeps the host
-// connection and starts a local sidecar; moving it back reuses that same
-// link and watch without redialing.
+// active chat off the host releases the remote watch but keeps the host
+// connection, and moving it back reuses that same link and watch without
+// redialing.
 func TestRebindActiveRemoteChatSwitchesLink(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	if err := f.clientSvc.CreateChatRow(Chat{
 		ID: f.chatID, Title: "remote", HostID: f.hostID, Host: "host",
 	}); err != nil {
 		t.Fatalf("CreateChatRow: %v", err)
-	}
-
-	oldStart := startSidecar
-	t.Cleanup(func() { startSidecar = oldStart })
-	started := make(chan struct{}, 1)
-	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
-		started <- struct{}{}
-		return &fakeOrch{}, nil
 	}
 
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -247,19 +235,11 @@ func TestRebindActiveRemoteChatSwitchesLink(t *testing.T) {
 	if hostLink != old {
 		t.Fatalf("host link = %p, want the kept connection %p", hostLink, old)
 	}
-
-	waitFor(t, "the local sidecar to start", 10*time.Second, func() bool {
-		select {
-		case <-started:
-			return true
-		default:
-			return false
-		}
-	})
 	if c := f.app.chatByID(f.chatID); c == nil || c.meta.HostID != f.clientSvc.DeviceID() || c.meta.Host != "" {
-		t.Fatalf("active chat after local rebind = %+v", c)
+		t.Fatalf("active chat after rebind = %+v", c)
 	}
 
+	dials := f.dialCount()
 	f.ui.do(t, func() { f.app.rebindChatHost(f.chatID, f.hostID) })
 	var fresh *remoteChatLink
 	f.ui.do(t, func() { fresh = f.app.remoteChatLink() })
@@ -271,5 +251,8 @@ func TestRebindActiveRemoteChatSwitchesLink(t *testing.T) {
 	}
 	if got := old.ChatID(); got != f.chatID {
 		t.Fatalf("reused link watches chat %q, want %q", got, f.chatID)
+	}
+	if got := f.dialCount(); got != dials {
+		t.Fatalf("rebinding back dialed the host again: %d -> %d", dials, got)
 	}
 }

@@ -608,32 +608,3 @@ func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
 		t.Fatalf("mermaid diagram width = %.1f, want full chat column width > %.1f", diagRect.W, jui.ChatContentWidth+200)
 	}
 }
-
-func TestAssistantTableStreamingTransitionsCleanly(t *testing.T) {
-	a := New("")
-	a.sidebarCollapsed = true
-	chat := a.active()
-	chat.stream = &chatStream{live: map[string]bool{"as:stream": true}}
-	item := ChatItem{ID: "as:stream", Kind: ChatAssistant, Text: "4.2 列表\n\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |"}
-	a.chat = []ChatItem{item}
-	tt := ui.NewTester(a.View, float32(1200), float32(700))
-	tt.Frame()
-
-	steps := []string{
-		"4.2 列表\n\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |\n| 一号非常长的文本用来撑开列宽 | `ios/JijmMobile/Views/ChatView.swift:1094` | 最右列内容在这里 |",
-		"4.2 列表\n\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |\n| 一号非常长的文本用来撑开列宽 | `ios/JijmMobile/Views/ChatView.swift:1094` | 最右列内容在这里 |\n\n收尾正文。",
-	}
-	for _, s := range steps {
-		a.chat[0].Text = s
-		tt.Frame()
-	}
-	chat.stream.live["as:stream"] = false
-	tt.Frame()
-
-	if _, ok := tt.Find("最右列内容在这里"); !ok {
-		t.Fatalf("table cell missing after stream: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("收尾正文。"); !ok {
-		t.Fatalf("trailing prose missing after stream: %q", tt.Texts())
-	}
-}

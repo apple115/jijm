@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/host"
 )
@@ -23,128 +22,12 @@ type chatSessionCaps struct {
 	Commands       bool
 }
 
-// chatSession is the app layer's one interface to a conversation, whether it
-// runs in this process or on a paired host. The chat UI routes sends, stops,
-// model, effort, permission-mode and slash-command operations through it, so
-// it never branches on chatIsRemote.
-type chatSession interface {
-	// Send adds one person's message. A local session blocks a second turn
-	// while sending, exactly as before. A remote session only appends the row
-	// to the chat document: the host queues and executes it, so several may
-	// wait there.
-	Send(text string, images []ChatImage)
-	Interrupt()
-	SetModel(value string)
-	SetEffort(value string)
-	SetPermission(value string)
-	Commands() ([]claude.SlashCommand, bool, string)
-	Caps() chatSessionCaps
-	// Online reports whether the executor can accept a live control, with a
-	// readable reason when it cannot.
-	Online() (bool, string)
-}
-
-// chatSessionFor picks the implementation for one chat. An empty host id is
-// this device (a legacy local row); a different host id means the chat
-// executes there.
-func (a *App) chatSessionFor(c *chatState) chatSession {
-	if a.chatIsRemote(c) {
-		return remoteChatSession{app: a, chat: c}
-	}
-	return localChatSession{app: a, chat: c}
-}
-
-// localChatSession runs a chat in this process through its Claude sidecar.
-type localChatSession struct {
-	app  *App
-	chat *chatState
-}
-
-func (s localChatSession) Send(text string, images []ChatImage) {
-	s.app.sendTurnFor(s.chat, text, images, "")
-}
-
-func (s localChatSession) Interrupt() {
-	s.app.interruptChatTurn(s.chat)
-}
-
-func (s localChatSession) SetModel(value string) {
-	c := s.chat
-	if c == nil {
-		return
-	}
-	c.modelPending = false
-	if c.orch == nil {
-		return
-	}
-	s.app.syncChatModel(c)
-}
-
-func (s localChatSession) SetEffort(value string) {
-	c := s.chat
-	if c == nil || c.orch == nil {
-		return
-	}
-	s.app.writeChatEffort(c)
-}
-
-func (s localChatSession) SetPermission(value string) {
-	c := s.chat
-	if c == nil || c.orch == nil {
-		return
-	}
-	s.app.writeChatPermissionMode(c)
-}
-
-func (s localChatSession) Commands() ([]claude.SlashCommand, bool, string) {
-	return s.app.localComposerCommands(s.chat)
-}
-
-func (s localChatSession) Caps() chatSessionCaps {
-	// Model, effort, permission and slash commands are Claude wire features.
-	// agy bridges interactive tool permissions over ACP; other engines keep
-	// the base text/stop/continue scope.
-	if s.chat == nil {
-		return chatSessionCaps{
-			LiveModel:      true,
-			LiveEffort:     true,
-			LivePermission: true,
-			Commands:       true,
-		}
-	}
-	switch chatEngineID(s.chat.meta) {
-	case chatengine.Claude:
-		return chatSessionCaps{
-			LiveModel:      true,
-			LiveEffort:     true,
-			LivePermission: true,
-			Commands:       true,
-		}
-	case chatengine.Agy, chatengine.Codex, chatengine.Pi:
-		return chatSessionCaps{
-			LiveModel:      true,
-			LiveEffort:     true,
-			LivePermission: true,
-		}
-	}
-	return chatSessionCaps{}
-}
-
-func (s localChatSession) Online() (bool, string) {
-	c := s.chat
-	if c == nil {
-		return false, "没有打开的聊天"
-	}
-	if c.orch != nil {
-		return true, ""
-	}
-	if c.orchStarting {
-		return false, "编排器启动中"
-	}
-	if s.app.stopping {
-		return false, "正在退出"
-	}
-	return false, "编排器未连接"
+// chatSessionFor is the one way the chat UI reaches a conversation. Every
+// chat executes on its bound host, so this always names the remote session;
+// the chat document is the queue for turns and live controls travel over the
+// host's chat link.
+func (a *App) chatSessionFor(c *chatState) remoteChatSession {
+	return remoteChatSession{app: a, chat: c}
 }
 
 // remoteChatSession runs a chat on its paired host. The chat document is the

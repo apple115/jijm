@@ -13,7 +13,7 @@ var truncateUTF8 = hostcore.TruncateUTF8
 
 func remoteChatStatus(c *chatState, runs []Run) (string, bool) {
 	pending := c.itemFacts().hasPending
-	return core.ChatActivity(c.meta.ID, runs, c.sending || c.orchWorking, pending), pending
+	return core.ChatActivity(c.meta.ID, runs, c.sending, pending), pending
 }
 
 // mobilePairingState is the pairing modal's state. The URI contains the

@@ -60,6 +60,8 @@ type remoteHostTestBackend struct {
 	questions    []remoteHostTestQuestion
 	interrupts   []string
 	chatStops    []string
+	restarts     []string
+	restartErr   error
 	permissions  []string
 	models       []string
 	efforts      []string
@@ -243,6 +245,23 @@ func (b *remoteHostTestBackend) sentTexts() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.sent...)
+}
+
+// RestartChat makes the loopback host a host that supports chat.restart, so a
+// test can watch the client's restart reach the host and nothing else.
+func (b *remoteHostTestBackend) RestartChat(chatID string) error {
+	b.mu.Lock()
+	b.restarts = append(b.restarts, chatID)
+	err := b.restartErr
+	b.mu.Unlock()
+	return err
+}
+
+// restartCalls is the chat ids the host was asked to restart, in order.
+func (b *remoteHostTestBackend) restartCalls() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.restarts...)
 }
 
 func (b *remoteHostTestBackend) newChatProjects() []string {

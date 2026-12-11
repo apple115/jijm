@@ -403,16 +403,12 @@ func (a *App) startRemoteHosts() {
 		return
 	}
 	reg := newRemoteHostRegistry(remoteHostsPath())
-	var svc *localDocsService
-	if !a.guiClient {
-		svc = a.localStore()
-	}
-	if a.guiClient && a.localHostEndpoint != nil {
+	if a.localHostEndpoint != nil {
 		if err := reg.upsert(localHostRecord(*a.localHostEndpoint, a.localDocs.DeviceID())); err != nil {
 			a.notify("登记本机 host 失败："+err.Error(), true)
 		}
 	}
-	mgr := newRemoteHostManager(reg, svc, remoteHostManagerConfig{
+	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
 		Notice: func(text string, isErr bool) {
 			a.submit(func() { a.notify(text, isErr) })
 		},
@@ -422,7 +418,7 @@ func (a *App) startRemoteHosts() {
 	_ = mgr.start(a.runCtx)
 	a.remoteHosts = mgr
 	a.installRemoteHostsDocHook()
-	if a.guiClient && a.localHostEndpoint == nil && a.runCtx != nil {
+	if a.localHostEndpoint == nil && a.runCtx != nil {
 		go a.watchLocalHost(a.runCtx, mgr)
 	}
 	// A restored active chat bound to a paired host opens its live link
@@ -444,16 +440,9 @@ func (a *App) stopRemoteHosts() {
 // every write: the app to refresh open views, the manager to push local
 // changes to remote hosts.
 func (a *App) installRemoteHostsDocHook() {
-	svc, mgr := a.localDocs, a.remoteHosts
-	if svc == nil || mgr == nil {
+	svc := a.localDocs
+	if svc == nil || a.remoteHosts == nil {
 		return
 	}
-	if a.guiClient {
-		svc.SetDocumentChangeHook(a.onLocalDocumentChanged)
-		return
-	}
-	svc.SetDocumentChangeHook(func(docID string) {
-		a.onLocalDocumentChanged(docID)
-		mgr.documentChanged(docID)
-	})
+	svc.SetDocumentChangeHook(a.onLocalDocumentChanged)
 }

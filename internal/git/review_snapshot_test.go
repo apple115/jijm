@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,47 @@ func reviewFile(t *testing.T, s *review.ReviewSnapshot, path string) review.File
 	}
 	t.Fatalf("file %q missing from snapshot", path)
 	return review.File{}
+}
+
+func TestParseReviewHunksReadsCountsAndPrefixes(t *testing.T) {
+	cases := []struct {
+		name  string
+		patch string
+		want  []review.Hunk
+	}{
+		{name: "empty patch", patch: ""},
+		{name: "no hunk", patch: "diff --git a/a b/a\n--- a/a\n+++ b/a\n"},
+		{
+			name:  "omitted count means one line",
+			patch: "@@ -1 +1 @@\n-old\n+new\n",
+			want:  []review.Hunk{{OldStart: 1, OldLines: 1, NewStart: 1, NewLines: 1, Lines: []string{"-old", "+new"}}},
+		},
+		{
+			name:  "explicit counts and context",
+			patch: "@@ -10,3 +10,4 @@ func f()\n one\n-two\n+TWO\n+extra\n",
+			want:  []review.Hunk{{OldStart: 10, OldLines: 3, NewStart: 10, NewLines: 4, Lines: []string{" one", "-two", "+TWO", "+extra"}}},
+		},
+		{
+			name:  "zero old count and backslash marker",
+			patch: "@@ -0,0 +1,2 @@\n+a\n+b\n\\ No newline at end of file\n",
+			want:  []review.Hunk{{OldStart: 0, OldLines: 0, NewStart: 1, NewLines: 2, Lines: []string{"+a", "+b", "\\ No newline at end of file"}}},
+		},
+		{
+			name:  "second hunk and lines outside any hunk",
+			patch: "diff --git a/a b/a\n@@ -1,2 +1,2 @@\n a\n-b\n+B\ndiff --git a/b b/b\n@@ -5 +5 @@\n-c\n+C\n",
+			want: []review.Hunk{
+				{OldStart: 1, OldLines: 2, NewStart: 1, NewLines: 2, Lines: []string{" a", "-b", "+B"}},
+				{OldStart: 5, OldLines: 1, NewStart: 5, NewLines: 1, Lines: []string{"-c", "+C"}},
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ParseReviewHunks(c.patch); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("ParseReviewHunks(%q) = %+v, want %+v", c.patch, got, c.want)
+			}
+		})
+	}
 }
 
 func TestReviewSnapshotNetStagedRenameAndStale(t *testing.T) {

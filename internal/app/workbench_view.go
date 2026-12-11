@@ -222,7 +222,7 @@ func (a *App) workbenchEmptyPage() {
 			reopen := ui.ButtonBase().Style(s.Padding(4, 10), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("reopen closed tab").Children(func() {
 				ui.Text(i18n.T("Reopen last closed tab (⌘⇧T)", "恢复最近关闭的标签页 (⌘⇧T)")).
-					Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(inkTertiaryColor(t)))
+					Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
 			})
 			reopen.OnClick(a.reopenClosedWorkbenchTab)
 		}
@@ -251,7 +251,7 @@ func emptyIntentButton(primary bool, icon *ui.SVG, text, shortcut, label string,
 		}
 		ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
 		if shortcut != "" {
-			scColor := inkTertiaryColor(t)
+			scColor := jui.InkTertiaryColor(t)
 			if primary {
 				scColor = fg.Alpha(0.72)
 			}
@@ -403,7 +403,7 @@ func (a *App) workbenchBand() {
 			s.Hover(s.Background(s.RGBA(27, 27, 24, 0.055)))).
 			Label("new tab").Tooltip(i18n.T("New chat", "新建对话"))
 		add.Children(func() {
-			ui.Icon(iconPlus).Style(s.FontSize(14), s.TextColor(inkTertiaryColor(t)))
+			ui.Icon(iconPlus).Style(s.FontSize(14), s.TextColor(jui.InkTertiaryColor(t)))
 		})
 		add.OnClick(func() {
 			a.newWorkbenchTab()
@@ -501,7 +501,7 @@ func (a *App) workbenchTabView(index int) {
 	).Group().Label("workbench tab " + label).Tooltip(tabLabel)
 	row.Children(func() {
 		ui.DynamicOn(active.Get, func(active bool) {
-			labelColor, iconColor := s.Palette.TextMuted, inkTertiaryColor(t)
+			labelColor, iconColor := s.Palette.TextMuted, jui.InkTertiaryColor(t)
 			if active {
 				labelColor, iconColor = s.Palette.Text, s.Palette.TextMuted
 			}
@@ -522,7 +522,7 @@ func (a *App) workbenchTabView(index int) {
 					s.Hover(s.Background(s.RGBA(27, 27, 24, 0.08)))).
 					Label("close tab " + label).Tooltip(i18n.T("Close tab", "关闭标签页"))
 				close.Children(func() {
-					ui.Icon(iconClose).Style(s.FontSize(10), s.TextColor(inkTertiaryColor(t)))
+					ui.Icon(iconClose).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)))
 				})
 				close.OnClick(func() {
 					a.closeWorkbenchTab(index)
@@ -613,7 +613,7 @@ func (a *App) workbenchRailFooter() {
 				})
 				ui.Text(text).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(sidebarRowInk(t, false)), s.SingleLine(true), s.Grow(1))
 				if trailing != "" {
-					ui.Text(trailing).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+					ui.Text(trailing).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 				}
 			})
 			b.OnClick(func() {
@@ -841,7 +841,7 @@ func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int,
 		ui.Icon(ic).Style(s.FontSize(16), s.TextColor(ink), s.NoShrink(true))
 		ui.Text(text).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		if count > 0 {
-			ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+			ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 		}
 	})
 	b.OnClick(func() {
@@ -866,7 +866,7 @@ func sidebarTrailing(t *ui.Theme, visible func() bool, count int, width float32,
 	slot.Children(func() {
 		if count > 0 {
 			ui.Text(strconv.Itoa(count)).Style(
-				s.Font("monospace"), s.FontSize(11), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true),
+				s.Font("monospace"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true),
 				s.Opacity(1),
 				s.When(visible, s.Opacity(0)),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
@@ -1234,10 +1234,6 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 			key.dot = s.Palette.Danger
 			attention = true
 		}
-		if _, lost := chatOrchAlert(chat); lost {
-			key.dot = s.Palette.Danger
-			attention = true
-		}
 		if activity == chatRowIdle && !attention {
 			switch {
 			case a.remoteChatWorking(chat):
@@ -1375,7 +1371,7 @@ func (a *App) workbenchChatPage() {
 				Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
 				ui.Text(i18n.T("Recent", "最近对话")).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.
 					Text), s.SingleLine(true))
-				ui.Textf("%d", sel(a, func() int { return len(a.workbenchChats()) })).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true))
+				ui.Textf("%d", sel(a, func() int { return len(a.workbenchChats()) })).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 				ui.Spacer()
 				filter := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
 					s.Hover(s.Background(s.Palette.SurfaceHover))).
@@ -1685,7 +1681,7 @@ func (a *App) workbenchGitHeader() {
 				a.git.moreOpen = !a.git.moreOpen
 				a.publishUI()
 			})
-			ui.Popover(more, a.bindBool(&a.git.moreOpen), func(panel ui.Element) { panel.Style(popoverIn); a.gitMorePanel() })
+			ui.Popover(more, a.bindBool(&a.git.moreOpen), func(panel ui.Element) { panel.Style(jui.PopoverIn); a.gitMorePanel() })
 		})
 }
 

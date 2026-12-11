@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 
 	"jijm/internal/claude"
@@ -91,75 +90,57 @@ func (t *messageTurn) Events() <-chan Event { return t.events }
 func (t *messageTurn) Close() error { return t.session.Close() }
 
 func nativeTranslate(message claude.Message) []Event {
-	switch message.Type {
-	case "ready":
-		return []Event{{Kind: Started, SessionID: message.SessionID}}
-	case "engine_session":
-		return []Event{{Kind: Started, SessionID: message.SessionID, EngineSession: true}}
-	case "commands":
-		return []Event{{Kind: Commands, Commands: portCommands(message.Commands)}}
-	case "models":
-		return []Event{{Kind: Models, Models: portModels(message.Models)}}
-	case "model":
-		return []Event{{Kind: ModelCurrent, Model: message.Model}}
-	case "permission_request", "question_request":
-		return []Event{permissionEvent(message)}
-	case "permission_expired":
-		return []Event{{Kind: PermissionExpired, RequestID: message.RequestID}}
-	case "context_snapshot":
-		return []Event{{Kind: Usage, Usage: append(json.RawMessage(nil), message.Event...)}}
-	case "engine_event":
-		return engineEvent(message.EngineEvent)
-	case "turn_end":
-		return []Event{endedEvent(message)}
-	case "bot_request":
-		return []Event{{Kind: BotRequest, RequestID: message.RequestID, Op: message.Op, Args: message.Args}}
-	case "error":
-		return []Event{errorEvent(message)}
+	var events []Event
+	for _, fact := range claude.ParseMessage(message) {
+		switch fact.Kind {
+		case claude.StreamSessionReady:
+			events = append(events, Event{Kind: Started, SessionID: fact.SessionID, EngineSession: fact.EngineSession})
+		case claude.StreamTurnEnd:
+			events = append(events, endedEvent(fact))
+		case claude.StreamEngineEvent:
+			events = append(events, engineEvent(fact.EngineEvent)...)
+		default:
+			if event, ok := translatedEvent(fact); ok {
+				events = append(events, event)
+			}
+		}
 	}
-	return nil
+	return events
 }
 
-func permissionEvent(message claude.Message) Event {
-	event := Event{Kind: PermissionRequest, RequestID: message.RequestID}
-	var payload struct {
-		ToolName string          `json:"tool_name"`
-		Input    json.RawMessage `json:"input"`
-		Note     string          `json:"note"`
-		Reason   string          `json:"reason"`
+func translatedEvent(fact claude.StreamFact) (Event, bool) {
+	switch fact.Kind {
+	case claude.StreamCommands:
+		return Event{Kind: Commands, Commands: portCommands(fact.Commands)}, true
+	case claude.StreamModels:
+		return Event{Kind: Models, Models: portModels(fact.Models)}, true
+	case claude.StreamModelCurrent:
+		return Event{Kind: ModelCurrent, Model: fact.Model}, true
+	case claude.StreamPermissionRequest:
+		return Event{Kind: PermissionRequest, RequestID: fact.RequestID, ToolName: fact.ToolName, Data: fact.Data, Note: fact.Note}, true
+	case claude.StreamPermissionExpired:
+		return Event{Kind: PermissionExpired, RequestID: fact.RequestID}, true
+	case claude.StreamUsage:
+		return Event{Kind: Usage, Usage: fact.Usage}, true
+	case claude.StreamBotRequest:
+		return Event{Kind: BotRequest, RequestID: fact.RequestID, Op: fact.Op, Args: fact.Args}, true
+	case claude.StreamError:
+		if fact.Scope == "commands" || fact.Scope == "models" {
+			return Event{Kind: Error, Scope: fact.Scope, Error: fact.Error, IsError: true}, true
+		}
+		return Event{Kind: Notice, Text: fact.Error, IsError: true}, true
 	}
-	if len(message.Payload) > 0 {
-		_ = json.Unmarshal(message.Payload, &payload)
-	}
-	event.ToolName = strings.TrimSpace(payload.ToolName)
-	if event.ToolName == "" {
-		event.ToolName = "tool"
-	}
-	event.Data = payload.Input
-	event.Note = strings.TrimSpace(payload.Note)
-	if event.Note == "" {
-		event.Note = strings.TrimSpace(payload.Reason)
-	}
-	return event
+	return Event{}, false
 }
 
-func endedEvent(message claude.Message) Event {
+func endedEvent(fact claude.StreamFact) Event {
 	return Event{
 		Kind:      Ended,
-		SessionID: message.SessionID,
-		IsError:   message.IsError,
-		Subtype:   message.Subtype,
-		Errors:    append([]string(nil), message.Errors...),
+		SessionID: fact.SessionID,
+		IsError:   fact.IsError,
+		Subtype:   fact.Subtype,
+		Errors:    fact.Errors,
 	}
-}
-
-func errorEvent(message claude.Message) Event {
-	text := strings.TrimSpace(message.Error)
-	switch message.Scope {
-	case "commands", "models":
-		return Event{Kind: Error, Scope: message.Scope, Error: text, IsError: true}
-	}
-	return Event{Kind: Notice, Text: text, IsError: true}
 }
 
 func engineEvent(event *model.ChatEvent) []Event {

@@ -527,7 +527,7 @@ func TestRemoteChatLiveInterrupt(t *testing.T) {
 		return false
 	})
 
-	f.ui.do(t, func() { f.app.stopOrchestrator() })
+	f.ui.do(t, func() { f.app.stopActiveChatTurn() })
 
 	waitFor(t, "the host to receive chat.interrupt", 10*time.Second, func() bool {
 		return len(f.backend.chatInterruptCalls()) == 1
@@ -603,12 +603,9 @@ func TestRemoteChatComposerDrawsStop(t *testing.T) {
 		t.Fatalf("chat.interrupt = %q, want %q", got, f.chatID)
 	}
 
-	// A local chat with no sidecar has nothing to stop, so it draws no
+	// A chat with no live host link has nothing to stop, so it draws no
 	// control at all instead of a dead one.
-	a, chat, localTT := composerFixture(t)
-	if chat.orch != nil || a.orch != nil {
-		t.Fatal("the local fixture grew a sidecar")
-	}
+	_, _, localTT := composerFixture(t)
 	localTT.Frame()
 	if _, ok := localTT.Find("stop"); ok {
 		t.Fatalf("a local chat with no sidecar drew a stop control: %q", localTT.Texts())

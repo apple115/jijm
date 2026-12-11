@@ -66,7 +66,7 @@ func (a *App) botProjectBoard(projectID, botID string) ProjectBoard {
 		if chat == nil {
 			continue
 		}
-		chats = append(chats, botToolBoardChat(chat))
+		chats = append(chats, a.botToolBoardChat(chat))
 	}
 	return BuildBoard(projectID, botID, chats, botToolBoardRuns(a.runs))
 }
@@ -214,7 +214,7 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 		mem.OnClick(func() {
 			a.openBotMemory(projectID, botID)
 		})
-		iconButton(iconRefresh, "restart orchestrator", "Restart orchestrator", false, a.forceRestartOrchestrator)
+		iconButton(iconRefresh, "restart orchestrator", "Restart orchestrator", false, func() { a.restartRemoteChatOrchestrator(chat) })
 		iconButton(iconGear, "settings", "Settings", false, a.openSettings)
 		iconButton(iconPlus, "new bot", "New Bot", false, func() { a.createBotInProject(projectID) })
 	})
@@ -390,7 +390,7 @@ func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState)
 		case chatRowWorking:
 			return "运行中", t.Danger
 		}
-		if a.remoteChatWorking(chat) || chat.orchWorking {
+		if a.remoteChatWorking(chat) {
 			return "运行中", t.Danger
 		}
 	}

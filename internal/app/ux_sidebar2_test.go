@@ -140,25 +140,6 @@ func TestSidebarUXRunCardUsesSharedActionRow(t *testing.T) {
 	}
 }
 
-func TestSidebarUXOutboxChipExplainsQueue(t *testing.T) {
-	_, tt, alpha, _ := sidebarUXFixture(t)
-	alpha.sending = true
-	alpha.pending = []pendingTurn{{text: "first queued"}, {text: "second queued"}}
-	tt.Frame()
-	label, tip := chatOutboxStatus(alpha)
-	if label != "发送中 · 排队中 2 条" {
-		t.Fatalf("outbox label = %q", label)
-	}
-	if !tt.HasText("排队中 2 条") {
-		t.Fatalf("outbox chip missing: %q", tt.Texts())
-	}
-	for _, want := range []string{"first queued", "second queued"} {
-		if !strings.Contains(tip, want) {
-			t.Fatalf("outbox tooltip %q lacks %q", tip, want)
-		}
-	}
-}
-
 func TestSidebarUXChatRowsKeepTheirTime(t *testing.T) {
 	at := time.Date(2026, 11, 9, 14, 32, 5, 0, time.Local)
 	items := historyItems([]transcript.Item{

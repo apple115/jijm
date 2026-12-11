@@ -62,7 +62,7 @@ func TestTaskNotificationStatusIsOneLifecycle(t *testing.T) {
 }
 
 func TestTranslatorTurnsTaskNotificationIntoNoTranscriptText(t *testing.T) {
-	translator := &claudeTranslator{current: map[string]string{}}
+	translator := &claudeTranslator{}
 	frame, err := json.Marshal(map[string]any{
 		"type": "user",
 		"uuid": "task-frame",

@@ -9,7 +9,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/remote"
 	jui "jijm/internal/ui"
 )
 
@@ -24,14 +23,14 @@ func (a *App) chatAgentStatusBar() {
 			return out
 		}
 		st := a.activeChatAgentStatus(chat, time.Now())
-		if remote.ChatActivityEmpty(st) {
+		if chatActivityEmpty(st) {
 			return out
 		}
 		out = chatAgentStatusSnapshot{
 			chatID:   chat.meta.ID,
 			engine:   formatAgentEngineLabel(string(chatEngineID(chat.meta))),
 			expanded: chat.agentStatus.expanded,
-			busy:     chat.sending || chat.orchWorking,
+			busy:     chat.sending || a.remoteChatWorking(chat),
 			status:   st,
 		}
 		return out
@@ -39,7 +38,7 @@ func (a *App) chatAgentStatusBar() {
 
 	ui.Dynamic(func() {
 		v := snap.Get()
-		if v.chatID == "" || remote.ChatActivityEmpty(v.status) {
+		if v.chatID == "" || chatActivityEmpty(v.status) {
 			return
 		}
 		a.chatAgentStatusSharedSurface(v)
@@ -112,7 +111,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 		dotColor = s.Palette.Success
 	}
 	for _, act := range st.Activities {
-		if act.Status == remote.ChatActivityFailed {
+		if act.Status == chatActivityFailed {
 			dotColor = s.Palette.Danger
 			break
 		}
@@ -151,14 +150,14 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 // agentStatusPreview is the one line under the counts: the running work if
 // there is any, otherwise the next scheduled thing, otherwise the plan's
 // current step.
-func agentStatusPreview(st remote.ChatAgentStatus) string {
+func agentStatusPreview(st chatAgentStatus) string {
 	for _, act := range st.Activities {
-		if act.Kind == remote.ChatActivityTask && act.Status == remote.ChatActivityRunning {
+		if act.Kind == chatActivityTask && act.Status == chatActivityRunning {
 			return act.Title
 		}
 	}
 	for _, act := range st.Activities {
-		if act.Kind == remote.ChatActivityLoop {
+		if act.Kind == chatActivityLoop {
 			out := act.Schedule
 			if act.Title != "" {
 				out += " · " + act.Title
@@ -167,10 +166,10 @@ func agentStatusPreview(st remote.ChatAgentStatus) string {
 		}
 	}
 	for _, act := range st.Activities {
-		if act.Kind != remote.ChatActivityTodo {
+		if act.Kind != chatActivityTodo {
 			continue
 		}
-		if act.Status == remote.ChatActivityDone {
+		if act.Status == chatActivityDone {
 			continue
 		}
 		if act.Detail != "" {
@@ -238,7 +237,7 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 // chatAgentActivityRow draws one activity. Everything that differs by kind is
 // a word or a tag; the shape, the status colour and the stop control are the
 // same for a loop, a plan item and a worker.
-func (a *App) chatAgentActivityRow(chat *chatState, act remote.ChatActivity, busy bool) {
+func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy bool) {
 	statusLabel, statusFg, statusBg := agentStatusStatusStyle(act.Status)
 
 	ui.Column().Style(
@@ -256,7 +255,7 @@ func (a *App) chatAgentActivityRow(chat *chatState, act remote.ChatActivity, bus
 			if act.Recurring {
 				agentStatusTag("循环", s.Palette.Success, s.Palette.SurfaceHover)
 			}
-			if act.Source == remote.ChatActivitySourceHost {
+			if act.Source == chatActivitySourceHost {
 				agentStatusTag("hc", s.Palette.TextMuted, s.Palette.SurfaceHover)
 			}
 			ui.Box().Style(s.Grow(1))
@@ -301,7 +300,7 @@ func (a *App) chatAgentActivityRow(chat *chatState, act remote.ChatActivity, bus
 // worker goes through the run's own kill confirmation, an engine activity
 // goes out as a message that asks the engine for its native stop tool. jijm
 // never marks it cancelled itself.
-func (a *App) stopActivity(chat *chatState, act remote.ChatActivity) {
+func (a *App) stopActivity(chat *chatState, act chatAgentActivity) {
 	if act.Stop == nil {
 		return
 	}
@@ -319,7 +318,7 @@ func (a *App) stopActivity(chat *chatState, act remote.ChatActivity) {
 	a.sendAgentStatusInstruction(chat, activityStopInstruction(act))
 }
 
-func activityStopInstruction(act remote.ChatActivity) string {
+func activityStopInstruction(act chatAgentActivity) string {
 	switch act.Stop.Tool {
 	case "TaskStop":
 		return fmt.Sprintf("请调用 TaskStop 停止后台任务 %s（%s）。", act.Stop.ID, act.Title)
@@ -336,24 +335,24 @@ func activityStopInstruction(act remote.ChatActivity) string {
 	}
 }
 
-func agentActivityStoppable(act remote.ChatActivity) bool {
+func agentActivityStoppable(act chatAgentActivity) bool {
 	switch act.Status {
-	case remote.ChatActivityRunning, remote.ChatActivityPending:
+	case chatActivityRunning, chatActivityPending:
 		return true
 	}
 	return false
 }
 
-func agentActivityKindLabel(act remote.ChatActivity) string {
+func agentActivityKindLabel(act chatAgentActivity) string {
 	switch act.Kind {
-	case remote.ChatActivityLoop:
+	case chatActivityLoop:
 		if act.Recurring {
 			return "定时"
 		}
 		return "单次"
-	case remote.ChatActivityTodo:
+	case chatActivityTodo:
 		return "计划"
-	case remote.ChatActivityTask:
+	case chatActivityTask:
 		if act.Tool == "" {
 			return "后台"
 		}
@@ -362,9 +361,9 @@ func agentActivityKindLabel(act remote.ChatActivity) string {
 	return act.Kind
 }
 
-func agentActivityMeta(act remote.ChatActivity) string {
+func agentActivityMeta(act chatAgentActivity) string {
 	parts := make([]string, 0, 3)
-	if act.Schedule != "" && act.Kind == remote.ChatActivityLoop {
+	if act.Schedule != "" && act.Kind == chatActivityLoop {
 		parts = append(parts, act.Schedule)
 	}
 	if act.CreatedAtMs > 0 {
@@ -373,7 +372,7 @@ func agentActivityMeta(act remote.ChatActivity) string {
 	if act.ExpiresAtMs > 0 {
 		parts = append(parts, "到期 "+time.UnixMilli(act.ExpiresAtMs).Local().Format("15:04"))
 	}
-	if act.Kind == remote.ChatActivityTodo && act.Detail != "" {
+	if act.Kind == chatActivityTodo && act.Detail != "" {
 		parts = append(parts, act.Detail)
 	}
 	return strings.Join(parts, " · ")
@@ -381,13 +380,13 @@ func agentActivityMeta(act remote.ChatActivity) string {
 
 func agentStatusStatusStyle(status string) (string, s.Color, s.Color) {
 	switch status {
-	case remote.ChatActivityRunning:
+	case chatActivityRunning:
 		return "运行中", s.Palette.Warning, s.Palette.SurfaceHover
-	case remote.ChatActivityDone:
+	case chatActivityDone:
 		return "已完成", s.Palette.Success, s.Palette.SurfaceHover
-	case remote.ChatActivityFailed:
+	case chatActivityFailed:
 		return "失败", s.Palette.Danger, s.Palette.SurfaceHover
-	case remote.ChatActivityCancelled:
+	case chatActivityCancelled:
 		return "已取消", s.Palette.TextMuted, s.Palette.SurfaceHover
 	default:
 		return "等待", s.Palette.TextMuted, s.Palette.SurfaceHover

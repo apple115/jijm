@@ -216,31 +216,6 @@ func (a *App) chatEngineReference(c *chatState, id chatengine.ID) chatEngineRef 
 	return ref
 }
 
-// forgetEngineSession drops one engine's native session for a chat and leaves
-// every other engine's session alone. Clearing the through point makes the
-// next start hand the recent rows to the new session, so a lost conversation
-// continues with its context instead of starting blank.
-func (a *App) forgetEngineSession(c *chatState, id chatengine.ID) {
-	if c == nil {
-		return
-	}
-	if id == chatengine.Claude {
-		a.forgetChatSession(c)
-		return
-	}
-	store := loadChatEngineStore()
-	record := store.record(c.meta.ID)
-	ref, ok := record.Engines[string(id)]
-	if !ok || (ref.ID == "" && ref.Through == "") {
-		return
-	}
-	ref.ID, ref.Through = "", ""
-	record.Engines[string(id)] = ref
-	if err := saveChatEngineStore(store); err != nil {
-		a.notify("清除引擎会话失败："+err.Error(), true)
-	}
-}
-
 func (a *App) chatEngineCarry(c *chatState) bool {
 	if c == nil {
 		return false
@@ -276,121 +251,6 @@ func chatEngineLastTextID(c *chatState) string {
 	return ""
 }
 
-// noteNativeChatSession remembers the current engine's native session id.
-// Claude keeps its established row field; every other engine is stored here.
-func (a *App) noteNativeChatSession(c *chatState, sessionID string) {
-	if c == nil || strings.TrimSpace(sessionID) == "" {
-		return
-	}
-	id := chatEngineID(c.meta)
-	if id == chatengine.Claude {
-		a.noteChatSession(c, sessionID)
-		return
-	}
-	store := loadChatEngineStore()
-	record := store.record(c.meta.ID)
-	ref := record.Engines[string(id)]
-	ref.ID = strings.TrimSpace(sessionID)
-	record.Engines[string(id)] = ref
-	if err := saveChatEngineStore(store); err != nil {
-		a.notify("保存引擎会话失败："+err.Error(), true)
-	}
-}
-
-// noteChatEngineCompletion advances the engine's through point after a
-// successful turn, so a later handoff carries only what it missed.
-func (a *App) noteChatEngineCompletion(c *chatState) {
-	if c == nil {
-		return
-	}
-	id := chatEngineID(c.meta)
-	if id == chatengine.Claude {
-		return
-	}
-	through := chatEngineLastTextID(c)
-	if through == "" {
-		return
-	}
-	store := loadChatEngineStore()
-	record := store.record(c.meta.ID)
-	ref := record.Engines[string(id)]
-	if ref.Through == through {
-		return
-	}
-	ref.Through = through
-	record.Engines[string(id)] = ref
-	if err := saveChatEngineStore(store); err != nil {
-		a.notify("保存引擎进度失败："+err.Error(), true)
-	}
-}
-
-// chatEngineHandoff builds the reference text a target engine needs: the
-// user and assistant rows after the point its native session already saw.
-// An engine that exists but has not recorded a point has seen everything up
-// to its own session start, so it needs nothing.
-func (a *App) chatEngineHandoff(c *chatState, id chatengine.ID, carry bool) string {
-	if c == nil || !carry {
-		return ""
-	}
-	ref := a.chatEngineReference(c, id)
-	if ref.ID != "" && ref.Through == "" {
-		return ""
-	}
-	var lines []string
-	total := 0
-	for i := len(c.items) - 1; i >= 0; i-- {
-		item := c.items[i]
-		if ref.Through != "" && item.ID == ref.Through {
-			break
-		}
-		if item.Subagent {
-			continue
-		}
-		var line string
-		switch item.Kind {
-		case ChatUser:
-			line = "用户：" + strings.TrimSpace(item.Text)
-		case ChatAssistant:
-			line = "助手：" + strings.TrimSpace(item.Text)
-		default:
-			continue
-		}
-		if strings.TrimSpace(item.Text) == "" {
-			continue
-		}
-		if total+len(line) > chatEngineHandoffLimit && len(lines) > 0 {
-			break
-		}
-		lines = append(lines, line)
-		total += len(line) + 1
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
-		lines[i], lines[j] = lines[j], lines[i]
-	}
-	return strings.Join(lines, "\n")
-}
-
-// chatEngineInput builds one turn for the chat's current engine, with the
-// handoff text when its native session has not seen the recent rows.
-func (a *App) chatEngineInput(c *chatState, turnID, text string, images []ChatImage) chatengine.TurnInput {
-	id := chatengine.Claude
-	if c != nil {
-		id = chatEngineID(c.meta)
-	}
-	input := chatengine.TurnInput{
-		ID:      turnID,
-		Text:    text,
-		Handoff: a.chatEngineHandoff(c, id, a.chatEngineCarry(c)),
-	}
-	for _, image := range images {
-		input.Images = append(input.Images, chatengine.Image{MediaType: image.MediaType, Data: image.Data})
-	}
-	return input
-}
-
 // switchChatEngine changes which engine runs the chat's later turns. It
 // keeps chat identity, history and every engine's own session, and only
 // runs while the chat is idle so no queued message can predate the switch.
@@ -406,59 +266,10 @@ func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error
 	if ChatRoleOf(c.meta) != ChatRoleUser {
 		return errChatEngineBot
 	}
-	if a.chatIsRemote(c) {
-		if id == chatEngineID(c.meta) {
-			return nil
-		}
-		return a.writeRemoteChatEngine(c, id)
-	}
-	a.adoptLegacyOrch(c)
-	current := chatEngineID(c.meta)
-	if id == current {
-		a.setChatEngineCarry(c, carry)
-		a.mirrorActive(c)
+	if id == chatEngineID(c.meta) {
 		return nil
 	}
-	// A sidecar still holding queued turns would drop them in the restart,
-	// so the queue counts as busy even when no turn is running right now.
-	if c.sending || c.flushing || c.orchWorking || c.orchStarting || c.orchActing ||
-		c.orchQueued > 0 || len(c.pending) > 0 || a.chatTurnInFlight(c) {
-		return errChatEngineBusy
-	}
-	configured := ""
-	if id == chatengine.Claude {
-		configured = a.cfg.ClaudePath
-	}
-	if err := findChatEngine(id, configured); err != nil {
-		return fmt.Errorf("无法切换到 %s：%w", id.Name(), err)
-	}
-	// The leaving engine's session and progress are recorded only once the
-	// switch is known to be possible, so a rejected click changes nothing.
-	store := loadChatEngineStore()
-	record := store.record(c.meta.ID)
-	leave := record.Engines[string(current)]
-	leave.ID = a.chatEngineReference(c, current).ID
-	leave.Through = chatEngineLastTextID(c)
-	leave.Model = c.meta.Model
-	record.Engines[string(current)] = leave
-	record.CarryOff = !carry
-	if err := saveChatEngineStore(store); err != nil {
-		return fmt.Errorf("保存引擎状态失败：%w", err)
-	}
-	c.meta.Engine = storedChatEngine(id)
-	c.meta.Model = record.Engines[string(id)].Model
-	c.models = nil
-	c.modelsLoaded = false
-	c.currentModel = ""
-	c.noteUsed()
-	a.saveChats()
-	if c.orch != nil {
-		// The next turn runs on the new engine; an idle sidecar is replaced
-		// now so a stale native session cannot receive it.
-		a.forceRestartChatOrchestrator(c)
-	}
-	a.mirrorActive(c)
-	return nil
+	return a.writeRemoteChatEngine(c, id)
 }
 
 // writeRemoteChatEngine asks the host to switch engines. The host owns the
@@ -503,22 +314,4 @@ func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 		})
 	}()
 	return nil
-}
-
-// clearChatEngineSessions forgets every native session reference for one
-// chat, the engine-aware form of startNewSession.
-func clearChatEngineSessions(chatID string) {
-	store := loadChatEngineStore()
-	if record := store.Chats[chatID]; record != nil {
-		record.Engines = nil
-		_ = saveChatEngineStore(store)
-	}
-}
-
-type chatEngineSidecar = chatengine.MessageSession
-
-var newChatEngineSidecar = chatengine.NewMessageSession
-
-var startEngineSession = func(ctx context.Context, id chatengine.ID, opts claude.Options, resume, handoff string) (engineSession, error) {
-	return chatengine.OpenNativeSession(ctx, id, opts, resume, handoff)
 }

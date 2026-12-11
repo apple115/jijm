@@ -72,40 +72,6 @@ func TestDeletingChatWaitsForTheDwell(t *testing.T) {
 	}
 }
 
-// A sidecar that is slow to close holds the row past the dwell. The close
-// callback alone lets the removal run.
-func TestDeletingChatWaitsForASlowClose(t *testing.T) {
-	a, chats := deleteAsyncFixture(t, "alpha", "beta")
-	posted := postedCallbacks(a)
-	a.deleteDwell = 0
-	beta := chats[1]
-	gate := &deleteGateSession{closed: make(chan struct{}), release: make(chan struct{})}
-	beta.orch = gate
-	a.selectChat(beta.meta.ID)
-
-	a.requestDeleteChat(beta.meta.ID)
-	a.confirmDelete()
-	if beta.orch != nil {
-		t.Fatal("the sidecar stayed attached to the deleting chat")
-	}
-	select {
-	case <-gate.closed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the old sidecar was not closed")
-	}
-
-	a.tickDeletingChats(time.Now().Add(2 * time.Hour))
-	if len(a.chats) != 2 {
-		t.Fatal("the row left before its sidecar reported closed")
-	}
-
-	close(gate.release)
-	runPosted(t, posted)
-	if len(a.chats) != 1 || a.chatByID(beta.meta.ID) != nil {
-		t.Fatalf("the row survived the close callback: %+v", a.chats)
-	}
-}
-
 // Deleting the active last chat falls back to the previous live chat,
 // skipping any chat that is already deleting.
 func TestDeletingActiveChatPicksThePreviousLiveNeighbour(t *testing.T) {

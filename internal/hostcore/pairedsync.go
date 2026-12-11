@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 
+	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/localstore"
 	"jijm/internal/localsync"
@@ -946,10 +947,4 @@ func sameSyncVV(a, b doc.VV) bool {
 	return true
 }
 
-func cloneSyncVV(v doc.VV) doc.VV {
-	out := make(doc.VV, len(v))
-	for device, seq := range v {
-		out[device] = seq
-	}
-	return out
-}
+func cloneSyncVV(v doc.VV) doc.VV { return core.CloneVV(v) }

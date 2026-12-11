@@ -9,8 +9,8 @@ import (
 	"jijm/internal/remote"
 )
 
-// chatState is one chat's runtime. All fields are plain data owned by the
-// UI thread; only orch is a live sidecar handle.
+// chatState is one chat's runtime. Every field is plain data owned by the
+// UI thread: the host executes the conversation.
 type chatUsageSummary struct {
 	Turns               int
 	InputTokens         int
@@ -23,7 +23,6 @@ type chatUsageSummary struct {
 type chatState struct {
 	contextUsage   chatContextState
 	usageSummary   chatUsageSummary
-	orchSSHLogs    bool
 	meta           Chat
 	layerFSCwd     string
 	layerFSSaving  bool
@@ -32,29 +31,13 @@ type chatState struct {
 	// itemsRev moves whenever items or anything a list row renders from
 	// them changes. rowsMemo rebuilds only when it differs, so a frame that
 	// changes nothing reuses the previous rows (chat_rows.go).
-	itemsRev     int
-	rowsMemo     chatRowsMemo
-	facts        chatFacts
-	textParts    map[string]*chatTextParts
-	orch         engineSession
-	orchErr      string
-	orchStarting bool
-	orchWorking  bool
-	orchActing   bool
-	// orchClosed says the current sidecar's close was already applied. The
-	// closed frame can arrive while the process lingers, and the reader
-	// loop's final callback must not run the close path a second time.
-	orchClosed bool
-	sending    bool
-	// sendingGen is the generation whose turn owns sending. A callback
-	// from a replaced sidecar must not clear a flag a newer turn set.
-	sendingGen int
-	// flushing marks a flush of pending in flight for flushingGen. It is
-	// separate from sending because a direct turn can own sending while the
-	// flush still writes turns to the same session; a second flush must
-	// wait for the first instead of calling Turn concurrently.
-	flushing    bool
-	flushingGen int
+	itemsRev  int
+	rowsMemo  chatRowsMemo
+	facts     chatFacts
+	textParts map[string]*chatTextParts
+	// sending is set while this chat is starting a worker from the
+	// composer, so a second launch cannot start beside it.
+	sending     bool
 	draft       string
 	images      []ChatImage // attached to this chat's composer
 	btw         chatBtwState
@@ -62,19 +45,13 @@ type chatState struct {
 	list        chatViewState
 	// panel is this chat's inspector column while another chat is active.
 	// The app-level git.open and inspector.tab mirror the active chat only.
-	panel        chatPanelState
-	seq          int
-	generation   int
-	lastActivity time.Time
+	panel      chatPanelState
+	seq        int
+	generation int
 
-	// orchProjectID is the project whose prompt the live sidecar carries.
-	orchProjectID string
-	// orchModel is the resolved wire model carried by the live sidecar.
-	// currentModel is the SDK's reported model; both change only after a
-	// matching acknowledgement, never on an optimistic click.
-	orchModel      string
-	orchEffort     string
-	orchMode       string
+	// currentModel is the model the host last reported for a remote chat;
+	// it changes only after a matching acknowledgement, never on an
+	// optimistic click.
 	currentModel   string
 	commands       []claude.SlashCommand
 	models         []claude.ModelInfo
@@ -85,7 +62,7 @@ type chatState struct {
 	modelWriteDone <-chan struct{}
 	// modelSeq is the id of the latest set_model request; modelPending says
 	// its acknowledgement has not arrived. modelError is the last matching
-	// failure. modelRestarts bounds idle sidecar rebuilds for one selection.
+	// failure.
 	modelSeq        int
 	modelPending    bool
 	modelError      string
@@ -123,27 +100,9 @@ type chatState struct {
 	// response cannot clear the in-flight marker of a newer one.
 	modeRemoteSeq      int
 	modeRemoteInFlight bool
-	// pending holds turns typed before the lazily started sidecar was
-	// ready. They are flushed in order.
-	pending []pendingTurn
-	// orchQueued is the sidecar's own input queue depth, reported by its
-	// "queued" frames. A positive value means turns are already waiting
-	// there; the sidecar must not be restarted and lose them.
-	orchQueued int
-	// resultErrorShown marks that the SDK result frame already put an error
-	// row on screen, so the turn_end frame for the same turn does not
-	// repeat it.
+	// resultErrorShown marks that the host's turn_end frame already put an
+	// error row on screen for this turn.
 	resultErrorShown bool
-	// stream is the live turn's partial-message state: the rows streaming
-	// already showed, so the complete assistant message corrects them in
-	// place. It is nil between turns (applyStreamEventFor).
-	stream *chatStream
-	// turnWatchdog is the local silence notice for one written turn. It
-	// fires only when the sidecar produced no frame at all; any frame
-	// disarms it. It never cancels the turn or replaces the sidecar.
-	turnWatchdog    *time.Timer
-	turnWatchdogGen int
-	turnWatchdogID  string
 
 	// historyPending marks a replay that was skipped because the chat's
 	// project had not loaded yet. syncOrchestratorProject retries it when
@@ -153,22 +112,15 @@ type chatState struct {
 	// arrived. A loaded document with chats of its own drops it; any other
 	// in-memory chat is merged into the list and kept.
 	placeholder bool
-	// migrationHold marks the untouched startup chat while the legacy
-	// migration has not run. It stays out of the workspace document until
-	// the person uses the chat or the migration finishes, so a phantom chat
-	// cannot appear beside the imported ones.
-	migrationHold bool
 	// busyNotified dedupes the toast shown when a turn is already sending.
 	busyNotified bool
 }
 
 // noteUsed marks the chat as no longer the untouched startup chat. A
 // message, a rename, a model/effort/mode change, a project choice or a
-// pasted draft all make it real, so the legacy migration must let it into
-// the workspace document and a loaded document must keep it.
+// pasted draft all make it real, so a loaded document must keep it.
 func (c *chatState) noteUsed() {
 	c.placeholder = false
-	c.migrationHold = false
 }
 
 // isPlaceholderChat reports whether c is the untouched chat New made
@@ -182,22 +134,8 @@ func (c *chatState) isPlaceholderChat() bool {
 	// starts the startup chat's sidecar before the migration runs. Only a
 	// row, a queued turn, a send, a draft or a worker proves the person used
 	// this chat.
-	return len(c.items) == 0 && len(c.pending) == 0 &&
-		c.seq == 0 && !c.sending && !c.orchWorking &&
+	return len(c.items) == 0 && c.seq == 0 && !c.sending &&
 		strings.TrimSpace(c.draft) == ""
-}
-
-// pendingTurn is one message queued before a chat's sidecar was ready. It
-// keeps the attachments so an image-only turn is not lost while starting.
-type pendingTurn struct {
-	text   string
-	images []ChatImage
-	// id is the user row this turn came from, so a failed delivery can be
-	// marked in the conversation and cleared when it finally goes through.
-	id string
-	// phone marks a row the phone queued under its document id (id is then
-	// the document item id). Only these rows carry item.exec state.
-	phone bool
 }
 
 // newChatEngine is the engine a chat created now starts on. Tests that

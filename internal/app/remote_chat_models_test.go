@@ -9,18 +9,22 @@ import (
 	"jijm/internal/remote"
 )
 
+// TestRemoteChatModelPaletteOpenWarmsHostModels pins that opening the model
+// palette on a fresh remote chat asks the host to discover its models and
+// shows the host's answer once it lands; nothing is loaded until the palette
+// is opened.
 func TestRemoteChatModelPaletteOpenWarmsHostModels(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
 
-	var loaded, orchLocal bool
+	var loaded bool
 	f.ui.do(t, func() {
 		c := f.app.chatByID(f.chatID)
-		loaded, orchLocal = c.modelsLoaded, c.orch != nil || c.orchStarting
+		loaded = c.modelsLoaded
 	})
-	if loaded || orchLocal {
-		t.Fatalf("fresh remote chat = modelsLoaded %v, local orchestrator %v", loaded, orchLocal)
+	if loaded {
+		t.Fatalf("fresh remote chat = modelsLoaded %v, want lazy discovery", loaded)
 	}
 
 	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
@@ -30,12 +34,6 @@ func TestRemoteChatModelPaletteOpenWarmsHostModels(t *testing.T) {
 	}
 	waitFor(t, "the host to be asked for its models", 10*time.Second, func() bool {
 		return len(f.backend.commandRefreshCalls()) == 1
-	})
-	f.ui.do(t, func() {
-		c := f.app.chatByID(f.chatID)
-		if c.orch != nil || c.orchStarting {
-			t.Error("opening a remote model palette started a local orchestrator")
-		}
 	})
 
 	f.backend.setChatSettings(remote.ChatSettings{

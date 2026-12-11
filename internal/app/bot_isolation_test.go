@@ -95,7 +95,7 @@ func TestBotBoardsAreIsolated(t *testing.T) {
 			}
 		}
 	}
-	if got := botToolBoardChat(f.secondWork).BotID; got != f.secondID {
+	if got := f.app.botToolBoardChat(f.secondWork).BotID; got != f.secondID {
 		t.Fatalf("botToolBoardChat bot id = %q, want %q", got, f.secondID)
 	}
 }

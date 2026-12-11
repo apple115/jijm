@@ -379,14 +379,14 @@ func (a *App) projectTargetChooser() {
 		a.publishUI()
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(jui.PopoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		row := 0
 		ui.For(a.projectTargetOptions(), func(opt projectTargetOption) string { return opt.key }, func(opt projectTargetOption) {
 			i := row
 			row++
 			item := sel.Item(opt.key).Style(s.Padding(4, 6), s.Radius(4), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(func() bool {
 				return choice.Get() == opt.key
-			}, s.Background(s.Palette.SurfaceHover)), itemStagger(i), itemColorMotion()).
+			}, s.Background(s.Palette.SurfaceHover)), jui.ItemStagger(i), jui.ItemColorMotion()).
 				Label("project target " + opt.key).Tooltip(opt.label)
 			item.Children(func() {
 				ui.Icon(jui.IconServer).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))

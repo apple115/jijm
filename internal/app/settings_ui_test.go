@@ -1,8 +1,6 @@
 package app
 
 import (
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,8 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/claude"
 )
 
 func TestModelSelectionMapsKnownAndCustomIds(t *testing.T) {
@@ -41,151 +37,6 @@ func TestModelSelectionMapsKnownAndCustomIds(t *testing.T) {
 	}
 	if got := modelFromForm("custom", "  my-model  "); got != "my-model" {
 		t.Errorf("custom = %q", got)
-	}
-}
-
-func TestSidecarUsesTheConfiguredModel(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub start")
-	}
-
-	a := New("")
-	a.runCtx = context.Background()
-	a.cfg.Model = "haiku"
-	c := newChatState("chat 1", "")
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.loadActiveMirror(c)
-
-	a.startChatOrchestrator(c)
-	opts := waitOptions(t, started)
-	if opts.Model != "haiku" {
-		t.Fatalf("model %q", opts.Model)
-	}
-}
-
-func TestClaudeModelUsesConfiguredClaudePath(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub start")
-	}
-
-	a := New("")
-	a.runCtx = context.Background()
-	a.cfg.ClaudePath = "/chosen/claude"
-	c := newChatState("chat 1", "")
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.loadActiveMirror(c)
-
-	a.startChatOrchestrator(c)
-	opts := waitOptions(t, started)
-	if opts.ClaudePath != "/chosen/claude" {
-		t.Fatalf("claude=%q", opts.ClaudePath)
-	}
-}
-
-func TestModelChangeRestartsAnIdleSidecar(t *testing.T) {
-	settingsFile(t)
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub start")
-	}
-
-	a := New("")
-	a.runCtx = context.Background()
-	a.cfg.Model = "haiku"
-	c := newChatState("chat 1", "")
-	c.orch = &fakeOrch{}
-	c.orchModel = "haiku"
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.loadActiveMirror(c)
-
-	a.settingsForm.modelChoice = "sonnet"
-	a.applySettingsModel()
-
-	opts := waitOptions(t, started)
-	if opts.Model != "sonnet" {
-		t.Fatalf("restarted with %q", opts.Model)
-	}
-	if a.cfg.Model != "sonnet" {
-		t.Fatalf("cfg model %q", a.cfg.Model)
-	}
-	waitSettings()
-	if got := loadSettings().Model; got != "sonnet" {
-		t.Fatalf("saved model %q", got)
-	}
-}
-
-// modelRestartChat is a chat whose idle sidecar records its model, so a
-// test can count how often a settings edit restarts it.
-func modelRestartChat(t *testing.T, a *App, cfgModel string) <-chan claude.Options {
-	t.Helper()
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 4)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub start")
-	}
-
-	a.runCtx = context.Background()
-	a.cfg.Model = cfgModel
-	c := newChatState("chat 1", "")
-	c.orch = &fakeOrch{}
-	c.orchModel = cfgModel
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.loadActiveMirror(c)
-	return started
-}
-
-func TestModelChangeWaitsForTurnEnd(t *testing.T) {
-	settingsFile(t)
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub start")
-	}
-
-	a := New("")
-	a.runCtx = context.Background()
-	a.cfg.Model = "haiku"
-	c := newChatState("chat 1", "")
-	c.orch = &fakeOrch{}
-	c.orchModel = "haiku"
-	c.orchWorking = true
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.loadActiveMirror(c)
-
-	a.settingsForm.modelChoice = "opus"
-	a.applySettingsModel()
-
-	// A running turn is never cut.
-	select {
-	case opts := <-started:
-		t.Fatalf("restarted mid-turn with %q", opts.Model)
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
-	opts := waitOptions(t, started)
-	if opts.Model != "opus" {
-		t.Fatalf("turn_end restarted with %q", opts.Model)
 	}
 }
 
@@ -553,83 +404,6 @@ func TestDetectAndResetPathUseAutodetect(t *testing.T) {
 	}
 }
 
-// TestSelectingCustomDoesNotApplyUntilTheIdIsCommitted is the setting fix
-// regression: picking "custom" alone must not clear the applied model or
-// restart the idle sidecars, whose draft is empty at that moment.
-func TestSelectingCustomDoesNotApplyUntilTheIdIsCommitted(t *testing.T) {
-	settingsFile(t)
-	queueSettings(func(s *settingsState) { s.Model = "sonnet" })
-	waitSettings()
-
-	a := New("")
-	started := modelRestartChat(t, a, "sonnet")
-	a.openSettings()
-	if a.settingsForm.modelChoice != "sonnet" || a.settingsForm.modelCustom != "" {
-		t.Fatalf("form starts %q/%q", a.settingsForm.modelChoice, a.settingsForm.modelCustom)
-	}
-
-	a.settingsForm.modelChoice = "custom"
-	a.onModelChoiceChanged()
-
-	if a.cfg.Model != "sonnet" {
-		t.Fatalf("selecting custom applied %q", a.cfg.Model)
-	}
-	waitSettings()
-	if got := loadSettings().Model; got != "sonnet" {
-		t.Fatalf("saved model became %q", got)
-	}
-	if !a.settingsOpen {
-		t.Fatal("the modal must stay open")
-	}
-	if a.settingsForm.modelCustom != "" {
-		t.Fatalf("the draft changed to %q", a.settingsForm.modelCustom)
-	}
-	select {
-	case opts := <-started:
-		t.Fatalf("selecting custom restarted a sidecar with %q", opts.Model)
-	case <-time.After(100 * time.Millisecond):
-	}
-}
-
-// TestInvalidCustomModelIdsAreRefused covers empty, whitespace and control
-// characters: the modal stays open with the reason and nothing is applied.
-func TestInvalidCustomModelIdsAreRefused(t *testing.T) {
-	ids := []string{"", "   ", "foo bar", "tab\there", "line\nbreak"}
-	for i, id := range ids {
-		settingsFile(t)
-		queueSettings(func(s *settingsState) { s.Model = "old-model" })
-		waitSettings()
-
-		a := New("")
-		started := modelRestartChat(t, a, "old-model")
-		a.openSettings()
-		a.settingsForm.modelChoice = "custom"
-		a.settingsForm.modelCustom = id
-
-		if a.applySettingsModel() {
-			t.Fatalf("id %d (%q) was accepted", i, id)
-		}
-		if a.cfg.Model != "old-model" {
-			t.Fatalf("id %d (%q) changed the model to %q", i, id, a.cfg.Model)
-		}
-		if a.settingsForm.modelErr == "" {
-			t.Fatalf("id %d (%q) left no reason", i, id)
-		}
-		if !a.settingsOpen {
-			t.Fatalf("id %d (%q) closed the modal", i, id)
-		}
-		waitSettings()
-		if got := loadSettings().Model; got != "old-model" {
-			t.Fatalf("id %d (%q) saved %q", i, id, got)
-		}
-		select {
-		case opts := <-started:
-			t.Fatalf("id %d (%q) restarted a sidecar with %q", i, id, opts.Model)
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
-
 // TestInvalidCustomModelIdShowsAnInlineError records the refusal reason on the form.
 func TestInvalidCustomModelIdShowsAnInlineError(t *testing.T) {
 	settingsFile(t)
@@ -750,5 +524,73 @@ func TestFilePickerVirtualizesALargeDirectory(t *testing.T) {
 	}
 	if got := p.list.Key(1); got != "/srv/app/entry-00000" {
 		t.Fatalf("key(1) = %v", got)
+	}
+}
+
+// TestInvalidCustomModelIdsAreRefused covers the custom model field: an
+// unusable id is refused with the reason left for the view to show, and
+// neither the applied model nor the saved setting changes.
+func TestInvalidCustomModelIdsAreRefused(t *testing.T) {
+	ids := []string{"", "   ", "foo bar", "tab\there", "line\nbreak"}
+	for i, id := range ids {
+		settingsFile(t)
+		queueSettings(func(s *settingsState) { s.Model = "old-model" })
+		waitSettings()
+
+		a := New("")
+		a.cfg.Model = "old-model"
+		a.openSettings()
+		a.settingsForm.modelChoice = "custom"
+		a.settingsForm.modelCustom = id
+
+		if a.applySettingsModel() {
+			t.Fatalf("id %d (%q) was accepted", i, id)
+		}
+		if a.cfg.Model != "old-model" {
+			t.Fatalf("id %d (%q) changed the model to %q", i, id, a.cfg.Model)
+		}
+		if a.settingsForm.modelErr == "" {
+			t.Fatalf("id %d (%q) left no reason", i, id)
+		}
+		if !a.settingsOpen {
+			t.Fatalf("id %d (%q) closed the modal", i, id)
+		}
+		waitSettings()
+		if got := loadSettings().Model; got != "old-model" {
+			t.Fatalf("id %d (%q) saved %q", i, id, got)
+		}
+	}
+}
+
+// TestSelectingCustomDoesNotApplyUntilTheIdIsCommitted covers the model
+// Select: choosing "custom" only reveals the id field, so the applied and
+// saved model stay where they were until an id is committed.
+func TestSelectingCustomDoesNotApplyUntilTheIdIsCommitted(t *testing.T) {
+	settingsFile(t)
+	queueSettings(func(s *settingsState) { s.Model = "sonnet" })
+	waitSettings()
+
+	a := New("")
+	a.cfg.Model = "sonnet"
+	a.openSettings()
+	if a.settingsForm.modelChoice != "sonnet" || a.settingsForm.modelCustom != "" {
+		t.Fatalf("form starts %q/%q", a.settingsForm.modelChoice, a.settingsForm.modelCustom)
+	}
+
+	a.settingsForm.modelChoice = "custom"
+	a.onModelChoiceChanged()
+
+	if a.cfg.Model != "sonnet" {
+		t.Fatalf("selecting custom applied %q", a.cfg.Model)
+	}
+	waitSettings()
+	if got := loadSettings().Model; got != "sonnet" {
+		t.Fatalf("saved model became %q", got)
+	}
+	if !a.settingsOpen {
+		t.Fatal("the modal must stay open")
+	}
+	if a.settingsForm.modelCustom != "" {
+		t.Fatalf("the draft changed to %q", a.settingsForm.modelCustom)
 	}
 }

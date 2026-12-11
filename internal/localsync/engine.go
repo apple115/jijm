@@ -961,13 +961,7 @@ func normalizeOps(ops []doc.Op) []doc.Op {
 	return ops
 }
 
-func cloneVV(v doc.VV) doc.VV {
-	out := make(doc.VV, len(v))
-	for device, seq := range v {
-		out[device] = seq
-	}
-	return out
-}
+func cloneVV(v doc.VV) doc.VV { return doc.CloneVV(v) }
 
 func sameVV(a, b doc.VV) bool {
 	if len(a) != len(b) {

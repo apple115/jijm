@@ -588,15 +588,10 @@ func (a *App) requestDeleteProject(id string) {
 	}
 }
 
-// deleteRefusal is why the confirmed delete cannot run right now: the
-// active project's orchestrator would keep working under a project that is
-// gone, and the write refuses that.
+// deleteRefusal is why the confirmed delete cannot run right now. Nothing
+// holds a delete back today; the answer stays a named decision so a caller
+// need not guess.
 func (a *App) deleteRefusal() (string, bool) {
-	d := &a.confirmDialog
-	if d.kind == deleteProjectKind && d.id == a.selectedProjectID &&
-		(a.orchWorking || a.orchStarting) {
-		return "编排器运行中，先结束它再删除当前项目", true
-	}
 	return "", false
 }
 

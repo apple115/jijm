@@ -30,7 +30,6 @@ func TestGUIDraftEngineSwitchRidesChatNew(t *testing.T) {
 	t.Cleanup(func() { _ = cache.Close() })
 
 	a := New("")
-	a.guiClient = true
 	a.localDocs = cache
 	a.projection = cache
 	ctx, cancel := context.WithCancel(context.Background())

@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
+	jui "jijm/internal/ui"
 )
 
 // settingsSection is the one settings page shown in the content frame.
@@ -125,38 +126,23 @@ const (
 var _ = formLabelBase
 
 func settingsTextPrimary(t *ui.Theme) style.Color {
-	if t.Dark {
-		return t.Text
-	}
-	return style.Hex("#181818")
+	return jui.SettingsTextPrimary(t)
 }
 
 func settingsTextSecondary(t *ui.Theme) style.Color {
-	if t.Dark {
-		return t.TextMuted
-	}
-	return style.Hex("#6A6A6A")
+	return jui.SettingsTextSecondary(t)
 }
 
 func settingsAccent(t *ui.Theme) style.Color {
-	if t.Dark {
-		return style.Hex("#2997FF")
-	}
-	return style.Hex("#0071E3")
+	return jui.SettingsAccent(t)
 }
 
 func settingsSurface(t *ui.Theme) style.Color {
-	if t.Dark {
-		return t.Surface
-	}
-	return style.Hex("#F5F5F7")
+	return jui.SettingsSurface(t)
 }
 
 func settingsSurfaceHover(t *ui.Theme) style.Color {
-	if t.Dark {
-		return t.SurfaceHover
-	}
-	return style.Hex("#EBEBF0")
+	return jui.SettingsSurfaceHover(t)
 }
 
 // settingsIconBox places a 15px icon inside an 18x18 transparent box, matching workbench rail rows.

@@ -10,38 +10,23 @@ import (
 )
 
 func pageTextPrimary(t *ui.Theme) style.Color {
-	if t.Dark {
-		return t.Text
-	}
-	return style.Hex("#181818")
+	return jui.SettingsTextPrimary(t)
 }
 
 func pageTextSecondary(t *ui.Theme) style.Color {
-	if t.Dark {
-		return t.TextMuted
-	}
-	return style.Hex("#6A6A6A")
+	return jui.SettingsTextSecondary(t)
 }
 
 func pageSurface(t *ui.Theme) style.Color {
-	if t.Dark {
-		return t.Surface
-	}
-	return style.Hex("#F5F5F7")
+	return jui.SettingsSurface(t)
 }
 
 func pageSurfaceHover(t *ui.Theme) style.Color {
-	if t.Dark {
-		return t.SurfaceHover
-	}
-	return style.Hex("#EBEBF0")
+	return jui.SettingsSurfaceHover(t)
 }
 
 func pageAccent(t *ui.Theme) style.Color {
-	if t.Dark {
-		return style.Hex("#2997FF")
-	}
-	return style.Hex("#0071E3")
+	return jui.SettingsAccent(t)
 }
 
 func pageIconBox[C style.ColorValue](ic *ui.SVG, color C) ui.Element {
@@ -280,13 +265,6 @@ func formHelp(_ Model, text string) {
 	ui.Text(text).Style(style.FontSize(14), style.TextColor(pageTextSecondary(t)), style.Width(style.Fill))
 }
 
-func ActionInk(t *ui.Theme, hovered bool) style.Color {
-	if hovered {
-		return t.Text
-	}
-	return t.TextMuted.Mix(t.Text, 0.55)
-}
-
 func iconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	t := ui.Current().Theme()
 	attrs := []style.Attr{
@@ -299,7 +277,7 @@ func iconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Elem
 	}
 	b := ui.ButtonBase().Style(attrs...).Label(label).Tooltip(tip).Disabled(disabled)
 	b.Children(func() {
-		pageIconBox(ic, ActionInk(t, false))
+		pageIconBox(ic, jui.ActionInk(t, false))
 	})
 	b.OnClick(func() {
 		fn()

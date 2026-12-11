@@ -675,17 +675,15 @@ func (a *App) terminalHomeDir() string {
 	return a.cwd
 }
 
-// isLocalHostID reports whether hostID refers to this machine (either the local
-// process or its bundled local host in guiClient mode).
+// isLocalHostID reports whether hostID refers to this machine: its bundled
+// local host, or a row written before chats carried a host binding.
 func (a *App) isLocalHostID(hostID string) bool {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" || hostID == strings.TrimSpace(a.localDeviceID()) {
 		return true
 	}
-	if a.guiClient {
-		if execID := strings.TrimSpace(a.localExecutionHostID()); execID != "" && hostID == execID {
-			return true
-		}
+	if execID := strings.TrimSpace(a.localExecutionHostID()); execID != "" && hostID == execID {
+		return true
 	}
 	return false
 }

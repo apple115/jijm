@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	"jijm/internal/memory"
 	jui "jijm/internal/ui"
 )
@@ -99,7 +99,7 @@ func (a *App) loadBotGoals(projectID, botID string) {
 		a.botSurface.goalsErr = err.Error()
 		return
 	}
-	sortBotGoals(goals)
+	core.SortBotGoals(goals)
 	a.botSurface.goals = goals
 	a.botSurface.goalsLoaded = true
 	a.publishUI()
@@ -352,40 +352,6 @@ func goalStatusColor(t *ui.Theme, status memory.GoalStatus) s.Color {
 		return t.Danger
 	}
 	return t.TextMuted
-}
-
-// goalStatusOrder puts the goals still being pursued first, then the paused
-// ones, then history. Within a status the most recently updated goal leads.
-var goalStatusOrder = map[memory.GoalStatus]int{
-	memory.GoalActive:  0,
-	memory.GoalPaused:  1,
-	memory.GoalDone:    2,
-	memory.GoalDropped: 3,
-}
-
-// goalStatusRank places a known status; an unknown one sorts after every
-// status the view names instead of masquerading as active.
-func goalStatusRank(status memory.GoalStatus) int {
-	if rank, ok := goalStatusOrder[status]; ok {
-		return rank
-	}
-	return len(goalStatusOrder)
-}
-
-// sortBotGoals orders goals for display: active first, newest update first
-// inside a status, id as the final deterministic tie-break.
-func sortBotGoals(goals []memory.Goal) {
-	sort.SliceStable(goals, func(i, j int) bool {
-		left, right := goals[i], goals[j]
-		l, r := goalStatusRank(left.Status), goalStatusRank(right.Status)
-		if l != r {
-			return l < r
-		}
-		if !left.Updated.Equal(right.Updated) {
-			return left.Updated.After(right.Updated)
-		}
-		return left.ID < right.ID
-	})
 }
 
 // botGoalAge is a goal's relative update time in the same vocabulary as the

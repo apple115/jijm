@@ -49,17 +49,10 @@ func (a *App) beginDeleteChat(id string) {
 	st := &chatDeleteState{started: time.Now()}
 	a.deleting[id] = st
 	a.restoreChatID = ""
-	c := a.chats[idx]
-	old := a.detachChatUI(c)
-	if old == nil {
-		// Nothing to wait for; the dwell alone keeps the row visible.
-		st.closed = true
-	} else {
-		go func() {
-			_ = old.Close()
-			a.submit(func() { a.finishChatSidecar(id, st) })
-		}()
-	}
+	a.detachChatUI(a.chats[idx])
+	// Nothing runs here for this chat, so the dwell alone keeps the row
+	// visible while its removal settles.
+	st.closed = true
 
 	if a.activeChatID == id {
 		next := a.liveChatNeighbour(id)
@@ -77,7 +70,6 @@ func (a *App) beginDeleteChat(id string) {
 		nextID := next.meta.ID
 		queueSettings(func(s *settingsState) { s.ActiveChat = nextID })
 		a.persistActiveProject()
-		a.startChatOrchestrator(next)
 		a.syncHostPanelsForActive()
 		if created {
 			// The new default is real the moment it is selected; it must
@@ -115,16 +107,6 @@ func (a *App) liveChatNeighbour(id string) *chatState {
 	return nil
 }
 
-// finishChatSidecar marks one delete's background close done and lets the
-// removal run now if the dwell has already passed.
-func (a *App) finishChatSidecar(id string, st *chatDeleteState) {
-	if a.stopping || a.deleting[id] != st {
-		return
-	}
-	st.closed = true
-	a.tickDeletingChats(time.Now())
-}
-
 // scheduleChatDeleteTick guarantees a removal even when no frame is coming,
 // as with Reduce Motion and a row whose spinner is still.
 func (a *App) scheduleChatDeleteTick(id string, st *chatDeleteState) {
@@ -150,9 +132,8 @@ func stopChatDeleteTimer(st *chatDeleteState) {
 	}
 }
 
-// tickDeletingChats finishes every deletion whose sidecar has closed and
-// whose row has been visible for the dwell. It runs at the start of every
-// frame, on the fallback timer, and when a sidecar reports its close.
+// tickDeletingChats finishes every deletion whose row has been visible for
+// the dwell. It runs at the start of every frame and on the fallback timer.
 func (a *App) tickDeletingChats(now time.Time) {
 	if a.stopping || len(a.deleting) == 0 {
 		return

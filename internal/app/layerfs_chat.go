@@ -47,8 +47,8 @@ func (a *App) newLayerFSChat(p Project) {
 }
 
 func (a *App) canSaveLayerFSChat(c *chatState) bool {
-	return !a.stopping && a.runCtx != nil && !a.chatIsRemote(c) && c.layerFSCwd != "" &&
-		!c.layerFSSaving && !c.orchStarting && !c.orchWorking && !c.sending && c.orchQueued == 0
+	return !a.stopping && a.runCtx != nil && c.layerFSCwd != "" &&
+		!c.layerFSSaving && !c.sending
 }
 
 func (a *App) saveLayerFSChat(c *chatState) {

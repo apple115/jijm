@@ -227,23 +227,6 @@ func TestRemoteChatFailedWordIsTheRetry(t *testing.T) {
 	}
 }
 
-// TestUndeliveredWordIsTheResend covers the same rule for a lost turn: 未送达
-// is the button and no separate 重发 is drawn.
-func TestUndeliveredWordIsTheResend(t *testing.T) {
-	a, _, _, _ := newRetryUIFixture(t, "", "queued")
-	a.chat[0].Undelivered = true
-	tt := ui.NewTester(a.View, float32(1100), float32(720))
-	if _, ok := tt.Find("resend message"); !ok {
-		t.Fatalf("the undelivered word is not the resend control: %q", tt.Texts())
-	}
-	if !tt.HasText("Not sent") && !tt.HasText("未送达") {
-		t.Fatalf("the undelivered word is missing: %q", tt.Texts())
-	}
-	if tt.HasText("重发") {
-		t.Fatalf("a separate resend word is still drawn: %q", tt.Texts())
-	}
-}
-
 // TestRemoteChatRetryOfflineHostSaysSo covers the offline host: the click
 // writes no retry and leaves a clear notice, like an approval the desktop
 // cannot deliver, instead of failing silently.

@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"jijm/internal/claude"
 	"jijm/internal/hc"
 	"jijm/internal/transcript"
 )
@@ -527,66 +526,6 @@ func TestPendingReplayRetriedWhenProjectsArrive(t *testing.T) {
 	a.syncOrchestratorProject()
 	if len(c.items) != 3 {
 		t.Fatalf("a second sync changed the rows: %+v", c.items)
-	}
-}
-
-// A sidecar that started before the project list arrived carries no project.
-// When the list arrives it is restarted, which bumps the chat's generation.
-// The replay must start after that bump, or its result would be discarded
-// as belonging to the old sidecar.
-func TestReplayStartsAfterTheProjectSidecarRestart(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
-		return nil, errors.New("stub start")
-	}
-
-	config := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", config)
-	body := `{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}` + "\n" +
-		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}`
-	dir := filepath.Join(config, "projects", fixtureDirName)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "sess-race.jsonl"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	a := New("")
-	a.runCtx = context.Background()
-	a.chatsLoaded = true
-	posted := make(chan func(), 8)
-	a.post = func(fn func()) { posted <- fn }
-	c := newChatState("chat 1", "p1")
-	c.meta.SessionID = "sess-race"
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.loadActiveMirror(c)
-	// The sidecar is up but was started while the project was unknown.
-	c.orch = &fakeOrch{}
-	c.orchProjectID = ""
-
-	// The project list has not arrived yet; the replay is remembered.
-	a.replayChatHistory(c)
-	if !c.historyPending {
-		t.Fatal("the replay was not remembered")
-	}
-
-	a.projectsLoaded = true
-	a.applyProjects([]Project{{ID: "p1", Name: "app", Path: fixtureCWD}}, 1)
-
-	deadline := time.After(2 * time.Second)
-	for !hasHistoryRows(c) {
-		select {
-		case fn := <-posted:
-			fn()
-		case <-deadline:
-			t.Fatalf("the replay was lost across the sidecar restart: %+v", c.items)
-		}
-	}
-	if c.items[0].Kind != ChatUser || c.items[0].Text != "hello" {
-		t.Fatalf("history rows %+v", c.items)
 	}
 }
 

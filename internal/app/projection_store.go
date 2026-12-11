@@ -2,9 +2,7 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -148,13 +146,7 @@ func openProjectionStore(dir string) (*projectionStore, error) {
 	return p, nil
 }
 
-func newProjectionHexID() string {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%016x", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b[:])
-}
+func newProjectionHexID() string { return core.NewHexID(8) }
 
 func (p *projectionStore) migrate() error {
 	for _, stmt := range []string{

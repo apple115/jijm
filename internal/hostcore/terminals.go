@@ -445,10 +445,12 @@ func (t *Terminals) startShell(gen int, restart bool) {
 	t.shell.cwd = cwd
 	t.mu.Unlock()
 
-	argv := shellArgv(t.cfg.Shell)
+	// A configured shell (an absolute path from the settings) wins; otherwise
+	// hc picks $SHELL or the OS account shell. A remote host resolves its own.
+	argv := hc.LocalShellArgv(t.cfg.Shell)
 	localShell := argv[0]
 	if on != "" {
-		argv = remoteShellArgv()
+		argv = hc.RemoteShellArgv()
 		localShell = ""
 	}
 	labels := map[string]string{
@@ -672,14 +674,6 @@ func shellStatusText(shell shellTerminal) string {
 	default:
 		return "未连接"
 	}
-}
-
-func shellArgv(configured string) []string {
-	return hc.LocalShellArgv(configured)
-}
-
-func remoteShellArgv() []string {
-	return hc.RemoteShellArgv()
 }
 
 func (t *Terminals) post(fn func()) {

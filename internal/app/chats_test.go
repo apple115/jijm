@@ -248,26 +248,6 @@ func TestApplyLoadedChatsCreatesTheDefaultWhenTheDocumentIsEmpty(t *testing.T) {
 	}
 }
 
-func TestApplyLoadedChatsRestoresTheActiveChat(t *testing.T) {
-	a := New("")
-	a.restoreSettings(settingsState{ActiveChat: "abcdef02"})
-	loaded := []Chat{
-		{ID: "abcdef01", Title: "chat 1"},
-		{ID: "abcdef02", Title: "chat 2", SessionID: "sess-2"},
-	}
-	a.applyLoadedChats(loaded, 7)
-
-	if a.chatsVersion != 7 || len(a.chats) != 2 {
-		t.Fatalf("version %d chats %d", a.chatsVersion, len(a.chats))
-	}
-	if a.activeChatID != "abcdef02" || a.sessionID != "sess-2" {
-		t.Fatalf("active %q session %q", a.activeChatID, a.sessionID)
-	}
-	if a.chats[1].meta.Title != "chat 2" {
-		t.Fatalf("second %+v", a.chats[1].meta)
-	}
-}
-
 func TestActiveFallsBackWhenTheSavedChatIsGone(t *testing.T) {
 	a := New("")
 	a.activeChatID = "deadbeef"

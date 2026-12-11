@@ -74,7 +74,7 @@ func (r *Repo) CaptureReview(ctx context.Context, req review.Request) (*review.R
 				return nil, fmt.Errorf("Review 内容摘要不匹配: %s", v.Path)
 			}
 		}
-		f.Hunks = reviewHunks(f.Patch)
+		f.Hunks = ParseReviewHunks(f.Patch)
 		if !f.Covered() {
 			s.Coverage.Complete = false
 			reason := f.Omission
@@ -84,7 +84,7 @@ func (r *Repo) CaptureReview(ctx context.Context, req review.Request) (*review.R
 			s.Coverage.Omitted = append(s.Coverage.Omitted, review.Omission{FileID: f.ID, Reason: reason})
 		}
 	}
-	s.ID, err = reviewSnapshotID(*s)
+	s.ID, err = ReviewSnapshotID(*s)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,10 @@ func (r *Repo) CheckReview(ctx context.Context, s *review.ReviewSnapshot) (Revie
 
 var reviewHunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
-func reviewHunks(patch string) []review.Hunk {
+// ParseReviewHunks reads a unified patch into the hunks a reviewer cites. A
+// header without a count means one line; only ' ', '+', '-' and a backslash
+// marker line belong to the hunk they follow.
+func ParseReviewHunks(patch string) []review.Hunk {
 	var hunks []review.Hunk
 	var current *review.Hunk
 	for _, line := range strings.Split(strings.TrimSuffix(patch, "\n"), "\n") {

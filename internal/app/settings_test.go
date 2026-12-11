@@ -192,32 +192,3 @@ func TestSelectingARunIsSaved(t *testing.T) {
 		t.Fatalf("saved selection %q", got)
 	}
 }
-
-func TestSessionSaveKeepsOtherSettings(t *testing.T) {
-	settingsFile(t)
-	if err := saveSettings(settingsState{
-		SelectedRun:     "0123456789abcdef",
-		SelectedProject: "abcdef01",
-		Window:          &settingsWindow{W: 1000, H: 700},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	a := New("")
-	a.noteSession("sess-2")
-	waitSettings()
-
-	got := loadSettings()
-	if got.SessionID != "sess-2" {
-		t.Fatalf("session %q", got.SessionID)
-	}
-	if got.SelectedRun != "0123456789abcdef" {
-		t.Fatalf("selection lost: %q", got.SelectedRun)
-	}
-	if got.SelectedProject != "abcdef01" {
-		t.Fatalf("project lost: %q", got.SelectedProject)
-	}
-	if got.Window == nil || got.Window.W != 1000 || got.Window.H != 700 {
-		t.Fatalf("window lost: %+v", got.Window)
-	}
-}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/memory"
 )
 
@@ -128,7 +129,7 @@ func (a *App) ensureBotRecord(project Project, projectID, botID string) (Bot, er
 	if botID == "" || botID == normalizeChatRef(projectID) {
 		return a.ensureProjectBotRecord(project, projectID), nil
 	}
-	if bot, ok := botByKeyFold(project, botID); ok {
+	if bot, ok := core.FindBot(project, botID); ok {
 		return bot, nil
 	}
 	if store := a.docStore(); store != nil {
@@ -146,22 +147,6 @@ func (a *App) ensureBotRecord(project Project, projectID, botID string) (Bot, er
 		}
 	}
 	return Bot{}, fmt.Errorf("%w: %q", ErrProjectBotMissing, botID)
-}
-
-// botByKeyFold resolves one record of a loaded project by its Key, ignoring
-// case. It is the lookup behind a chat's BotID, so a hand-edited upper-case id
-// still finds its record.
-func botByKeyFold(project Project, key string) (Bot, bool) {
-	key = normalizeChatRef(key)
-	if key == "" {
-		return Bot{}, false
-	}
-	for _, bot := range ProjectBots(project) {
-		if normalizeChatRef(bot.Key()) == key {
-			return bot, true
-		}
-	}
-	return Bot{}, false
 }
 
 // cloneBotList detaches a bot list from its backing array.
@@ -311,7 +296,7 @@ func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnap
 		return BotRunSnapshot{}, fmt.Errorf("app: project %q has no bot chat for bot %q",
 			projectID, botID)
 	}
-	bot, ok := botByKeyFold(project, botID)
+	bot, ok := core.FindBot(project, botID)
 	if !ok {
 		if normalizeChatRef(botID) != normalizeChatRef(projectID) {
 			return BotRunSnapshot{}, fmt.Errorf("%w: %q", ErrProjectBotMissing, botID)
@@ -323,7 +308,7 @@ func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnap
 		if c == nil {
 			continue
 		}
-		chats = append(chats, botToolBoardChat(c))
+		chats = append(chats, a.botToolBoardChat(c))
 	}
 	core, goals := botMemorySnapshot(projectID, botID)
 	model := strings.TrimSpace(bot.Model)

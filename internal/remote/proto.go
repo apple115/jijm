@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"jijm/internal/core"
 	"jijm/internal/host"
 	"jijm/internal/localsync"
 )
@@ -114,17 +115,7 @@ func ValidDirListPath(raw string) bool {
 // ValidBlobID accepts one blob id: a SHA-256 in lowercase hex. Nothing else
 // ever names stored bytes, and anything else could escape the store
 // directory.
-func ValidBlobID(id string) bool {
-	if len(id) != 64 {
-		return false
-	}
-	for _, r := range id {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
+func ValidBlobID(id string) bool { return core.IsHexID(id, 64) }
 
 // Backend errors are translated to protocol error codes.
 var (

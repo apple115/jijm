@@ -1038,32 +1038,31 @@ func TestLocalDocsSkipsUnreadableChatDoc(t *testing.T) {
 // history will not be saved and must not fall back to writing hc documents,
 // where the next local start would never read it.
 func TestLocalDocsOpenFailureKeepsHCReadOnly(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "workspace.snapshot.json"), []byte("{broken"), 0600); err != nil {
+	// A file where the cache directory goes makes the projection store fail
+	// to open.
+	dir := filepath.Join(t.TempDir(), "gui-cache")
+	if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "workspace.ops.jsonl"), []byte("{broken\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("JIJM_DOCS", dir)
+	t.Setenv("JIJM_GUI_CACHE", dir)
 	a := New("")
 	a.hc = hc.New(hc.Options{})
 	a.openLocalDocuments()
 
 	if a.localDocs != nil {
-		t.Fatal("openLocalDocuments opened a workspace that cannot be read")
+		t.Fatal("openLocalDocuments opened a cache that cannot be read")
 	}
 	if a.docStore() != nil {
 		t.Fatal("a failed local layer fell back to writing hc documents")
 	}
 	found := false
 	for _, n := range a.notices {
-		if strings.Contains(n.text, "不会保存聊天记录") {
+		if strings.Contains(n.text, "打开本地投影缓存失败") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("no warning that history will not be saved: %+v", a.notices)
+		t.Fatalf("no notice that the cache could not open: %+v", a.notices)
 	}
 }
 

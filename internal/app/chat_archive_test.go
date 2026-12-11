@@ -138,8 +138,8 @@ func TestArchiveRepeatIsIdempotentWhileBusy(t *testing.T) {
 	if _, err := f.app.setChatArchived(f.done, true, archiveTestTime); err != nil {
 		t.Fatal(err)
 	}
-	f.done.orchWorking = true
-	defer func() { f.done.orchWorking = false }()
+	f.done.sending = true
+	defer func() { f.done.sending = false }()
 	changed, err := f.app.setChatArchived(f.done, true, archiveTestTime.Add(time.Minute))
 	if err != nil || changed {
 		t.Fatalf("repeat archive changed=%v err=%v", changed, err)
@@ -237,29 +237,6 @@ func TestArchiveStateSurvivesReload(t *testing.T) {
 	}
 }
 
-// TestTurnStartUnarchivesChat is the no-invisible-work rule: speaking into an
-// archived chat makes it visible again.
-func TestTurnStartUnarchivesChat(t *testing.T) {
-	f := newArchiveFixture(t)
-	if _, err := f.app.setChatArchived(f.done, true, archiveTestTime); err != nil {
-		t.Fatal(err)
-	}
-	f.done.orch = &fakeOrch{}
-	f.app.runCtx = context.Background()
-
-	f.app.sendTurnFor(f.done, "继续", nil, "")
-
-	if chatArchived(f.done) {
-		t.Fatal("a new turn left the chat archived")
-	}
-	if len(f.app.archivedChats()) != 0 {
-		t.Fatalf("archive list %+v", chatIDsOf(f.app.archivedChats()))
-	}
-	if !groupChatIDs(f.app.sidebarProjectGroups())[f.done.meta.ID] {
-		t.Fatal("the chat did not return to the sidebar on its new turn")
-	}
-}
-
 // TestArchivedChatStaysSilent covers the notification surfaces: a turn end,
 // a pending prompt and a worker state on an archived chat do not notify.
 func TestArchivedChatStaysSilent(t *testing.T) {
@@ -269,7 +246,6 @@ func TestArchivedChatStaysSilent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	finishNotificationTurn(a, c, "one", false)
 	a.notifyChatPrompt(c, "需要批准")
 	a.notifyRun(Run{ID: "r1", ChatID: c.meta.ID, Terminal: "t1", Status: "blocked"})
 	noNotificationPost(t, posted)

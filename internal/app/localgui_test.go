@@ -35,7 +35,6 @@ func TestGUIOpensReadProjection(t *testing.T) {
 	t.Setenv("JIJM_GUI_CACHE", cacheDir)
 
 	a := New("")
-	a.guiClient = true
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +85,6 @@ func TestStartRemoteHostsAddsThisMachineAsALocalHost(t *testing.T) {
 	t.Setenv("JIJM_HOSTS", filepath.Join(t.TempDir(), "hosts.json"))
 
 	a := New("")
-	a.guiClient = true
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +122,6 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	t.Cleanup(waitSettings)
 	a := New("")
-	a.guiClient = true
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +133,6 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	}
 
 	b := New("")
-	b.guiClient = true
 	if err := b.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +150,6 @@ func TestGUIDiscoversHostAfterOpeningProjection(t *testing.T) {
 	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_HOSTS", filepath.Join(t.TempDir(), "hosts.json"))
 	a := New("")
-	a.guiClient = true
 	a.runCtx = t.Context()
 	dispatch := make(chan func(), 32)
 	a.post = func(fn func()) { dispatch <- fn }
@@ -193,7 +188,6 @@ func TestGUICreatesChatOnLocalHost(t *testing.T) {
 	t.Cleanup(waitSettings)
 
 	a := New("")
-	a.guiClient = true
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +208,6 @@ func TestGUIEmptyProjectionDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) 
 	t.Cleanup(waitSettings)
 
 	a := New("")
-	a.guiClient = true
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
@@ -247,13 +240,5 @@ func TestGUICacheDirStaysApartFromTheHostDocs(t *testing.T) {
 	}
 	if guiCacheDir() == core.LocalDocsDir() {
 		t.Fatal("GUI cache reuses the host docs directory")
-	}
-}
-
-func TestDesktopDefaultsToClient(t *testing.T) {
-	t.Setenv("JIJM_ROLE", "")
-	t.Setenv("JIJM_LOCAL_ENDPOINT", "")
-	if a := NewDesktop(""); !a.guiClient {
-		t.Fatal("desktop did not default to client mode")
 	}
 }

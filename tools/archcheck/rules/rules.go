@@ -97,11 +97,8 @@ var ListenAllowedPackages = map[string]bool{
 // reports a stale-entry diagnostic so the ratchet only tightens.
 var LegacyAllowlist = map[string]string{
 	"forbidimp|jijm/internal/app|app.go|os":                                              "app shell still reads its process paths",
-	"forbidimp|jijm/internal/app|app.go|jijm/internal/chatengine":                        "migration debt: move engine calls behind a non-UI file",
 	"forbidimp|jijm/internal/app|app.go|jijm/internal/hc":                                "migration debt: move hc calls behind a non-UI file",
 	"forbidimp|jijm/internal/app|app.go|jijm/internal/remote":                            "migration debt: move remote calls behind a non-UI file",
-	"forbidimp|jijm/internal/app|app.go|jijm/internal/workflow":                          "migration debt: move workflow calls behind a non-UI file",
-	"forbidimp|jijm/internal/app|chat_agent_status_view.go|jijm/internal/remote":         "migration debt: the activity chip draws remote.ChatActivity; move the status words behind a non-UI file",
 	"forbidimp|jijm/internal/app|composer_capabilities_view.go|jijm/internal/chatengine": "migration debt: move engine calls behind a non-UI file",
 	"forbidimp|jijm/internal/app|composer_capabilities_view.go|jijm/internal/claude":     "migration debt: move sidecar calls behind a non-UI file",
 	"forbidimp|jijm/internal/app|path_picker.go|os":                                      "migration debt: move path I/O behind an L2 worker",

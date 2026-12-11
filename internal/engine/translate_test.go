@@ -10,7 +10,7 @@ import (
 )
 
 func TestClaudeTranslatorMapsRawFrames(t *testing.T) {
-	translator := &claudeTranslator{current: map[string]string{}}
+	translator := &claudeTranslator{}
 
 	events := translator.event(json.RawMessage(`{"type":"assistant","uuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"hello"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`))
 	if len(events) != 2 {
@@ -51,7 +51,7 @@ func TestClaudeTranslatorMapsRawFrames(t *testing.T) {
 }
 
 func TestClaudeTranslatorReplyIDMatchesAcrossThinking(t *testing.T) {
-	translator := &claudeTranslator{current: map[string]string{}}
+	translator := &claudeTranslator{}
 
 	frames := []string{
 		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}`,
@@ -112,11 +112,15 @@ func TestNativeTranslateMapsEngineMessages(t *testing.T) {
 }
 
 func TestPermissionEventParsesPayload(t *testing.T) {
-	event := permissionEvent(claude.Message{
+	events := (&claudeTranslator{}).translate(claude.Message{
 		Type:      "permission_request",
 		RequestID: 7,
 		Payload:   json.RawMessage(`{"tool_name":"Bash","input":{"command":"ls"},"reason":"needs approval"}`),
 	})
+	if len(events) != 1 {
+		t.Fatalf("permission events = %+v", events)
+	}
+	event := events[0]
 	if event.Kind != PermissionRequest || event.RequestID != 7 || event.ToolName != "Bash" || event.Note != "needs approval" {
 		t.Fatalf("permission event = %+v", event)
 	}
@@ -156,7 +160,6 @@ func TestClaudeTranslatorAnswerForwardsUpdatedInput(t *testing.T) {
 	responder := &fakeControlResponder{}
 	translator := &claudeTranslator{
 		model:   responder,
-		current: map[string]string{},
 		control: map[int]claudeControl{},
 	}
 

@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -99,21 +98,6 @@ func (f *auditFixture) render(c *chatState, configure func()) *ui.Tester {
 	tt := ui.NewTester(f.app.View, float32(1400), float32(860))
 	tt.Frame()
 	return tt
-}
-
-func auditSessionOf(f *auditFixture, c *chatState) chatSession {
-	f.t.Helper()
-	s := f.app.chatSessionFor(c)
-	if f.app.chatIsRemote(c) {
-		if _, ok := s.(remoteChatSession); !ok {
-			f.t.Fatalf("remote chat got %T, want remoteChatSession", s)
-		}
-		return s
-	}
-	if _, ok := s.(localChatSession); !ok {
-		f.t.Fatalf("local chat got %T, want localChatSession", s)
-	}
-	return s
 }
 
 func auditRailHas(t *testing.T, tt *ui.Tester, labels ...string) []string {
@@ -213,62 +197,6 @@ func (s *auditSession) counts() (models, efforts, permission, decisions, answers
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.models), len(s.efforts), len(s.permission), len(s.decisions), len(s.answers), s.mcpStatus + s.mcpSets + s.mcpReconn
-}
-
-func auditSlashCommands(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-	f.local.commands = []claude.SlashCommand{{Name: "audit-command", Description: "audit command"}}
-	f.local.commandsLoaded = true
-
-	local := auditSessionOf(f, f.local)
-	localCaps := local.Caps()
-	localCommands, localLoaded, localErr := local.Commands()
-	remote := auditSessionOf(f, f.remote)
-	remoteCaps := remote.Caps()
-	remoteCommands, remoteLoaded, remoteErr := remote.Commands()
-
-	localTT := f.render(f.local, func() { f.app.draft = "" })
-	localTT.Type("/")
-	localTT.Frame()
-	localPalette := false
-	if _, ok := localTT.Find("slash palette"); ok {
-		localPalette = true
-	}
-	localCommand := false
-	if _, ok := localTT.Find("slash command audit-command"); ok {
-		localCommand = true
-	}
-
-	remoteTT := f.render(f.remote, func() { f.app.draft = "" })
-	remoteTT.Type("/")
-	remoteTT.Frame()
-	remotePalette := false
-	if _, ok := remoteTT.Find("slash palette"); ok {
-		remotePalette = true
-	}
-	remoteNoticeShown := remoteErr != "" && remoteTT.HasText(remoteErr)
-
-	localOK := localCaps.Commands && localLoaded && localErr == "" && len(localCommands) == 1 && localPalette && localCommand
-	remoteStatus := auditUnsupported
-	if remoteCaps.Commands {
-		remoteStatus = auditNeedsHost
-	}
-	remoteOK := !remoteLoaded && remoteErr != "" && len(remoteCommands) == 0 && remotePalette && remoteNoticeShown
-	if !localOK {
-		t.Errorf("local slash evidence incomplete: caps=%+v loaded=%v err=%q commands=%d palette=%v row=%v",
-			localCaps, localLoaded, localErr, len(localCommands), localPalette, localCommand)
-	}
-	if !remoteOK {
-		t.Errorf("remote slash evidence incomplete: caps=%+v loaded=%v err=%q commands=%d palette=%v notice=%v",
-			remoteCaps, remoteLoaded, remoteErr, len(remoteCommands), remotePalette, remoteNoticeShown)
-	}
-	return auditResult{
-		local:  auditStatus(localOK),
-		remote: remoteStatus,
-		evidence: fmt.Sprintf("local Caps.Commands=%v loaded=%v rows=%d palette=%v; remote Caps.Commands=%v loaded=%v rows=%d error=%q rendered=%v",
-			localCaps.Commands, localLoaded, len(localCommands), localPalette,
-			remoteCaps.Commands, remoteLoaded, len(remoteCommands), remoteErr, remoteNoticeShown),
-	}
 }
 
 func auditStatus(ok bool) string {
@@ -422,84 +350,6 @@ func auditGitHubPanel(t *testing.T) auditResult {
 		local:    auditSupported,
 		remote:   auditNeedsHost,
 		evidence: fmt.Sprintf("rail entry in both; remoteGitHubActive(remote)=%v offline=%v rendered offline state=%v; local remote-active=%v (remote reads git.repos/github.snapshot over the link)", remoteActive, remoteOffline, remoteText, localRemote),
-	}
-}
-
-func auditModelEffortPermission(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-	f.local.orch = &auditSession{}
-	f.local.models = []claude.ModelInfo{{Value: "opus", DisplayName: "Opus"}}
-	f.local.modelsLoaded = true
-	f.selectChat(f.local)
-	localTT := f.render(f.local, nil)
-	localChips := false
-	if _, ok := localTT.Find("chat model"); ok {
-		localChips = true
-	}
-	if _, ok := localTT.Find("chat effort"); !ok {
-		localChips = false
-	}
-	if _, ok := localTT.Find("chat permission"); !ok {
-		localChips = false
-	}
-	f.app.post = func(fn func()) { fn() }
-	started := make(chan claude.Options, 8)
-	oldStart := startSidecar
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return &auditSession{}, nil
-	}
-	t.Cleanup(func() { startSidecar = oldStart })
-	f.app.setChatModel(f.local, "opus")
-	f.app.setChatEffort(f.local, "high")
-	f.app.setChatPermissionMode(f.local, "bypassPermissions")
-	deadline := time.Now().Add(2 * time.Second)
-	applied := false
-	for !applied {
-		select {
-		case opts := <-started:
-			if opts.Model == "opus" && opts.Effort == "high" && opts.PermissionMode == "bypassPermissions" {
-				applied = true
-			}
-		default:
-			if time.Now().After(deadline) {
-				t.Fatalf("local model/effort/permission setters did not reach a restarted sidecar")
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-
-	remoteSession := auditSessionOf(f, f.remote)
-	remoteCaps := remoteSession.Caps()
-	remoteTT := f.render(f.remote, nil)
-	remoteChips := false
-	if _, ok := remoteTT.Find("chat model"); ok {
-		remoteChips = true
-	}
-	if _, ok := remoteTT.Find("chat effort"); !ok {
-		remoteChips = false
-	}
-	if _, ok := remoteTT.Find("chat permission"); !ok {
-		remoteChips = false
-	}
-	f.app.setChatModel(f.remote, "opus")
-	f.app.setChatEffort(f.remote, "high")
-	f.app.setChatPermissionMode(f.remote, "bypassPermissions")
-	remoteModelErr := f.remote.modelError
-	remoteEffortErr := f.remote.effortError
-	remoteModeWaiting := f.remote.modePending && f.remote.modeError == ""
-	localOK := localChips
-	remoteOK := remoteCaps.LiveModel && remoteCaps.LiveEffort && remoteCaps.LivePermission && remoteChips &&
-		remoteModelErr != "" && remoteEffortErr != "" && remoteModeWaiting
-	if !localOK || !remoteOK {
-		t.Errorf("model/effort/permission: local chips=%v remote caps=%+v chips=%v modelErr=%q effortErr=%q modePending=%v modeErr=%q",
-			localChips, remoteCaps, remoteChips, remoteModelErr, remoteEffortErr, f.remote.modePending, f.remote.modeError)
-	}
-	return auditResult{
-		local:  auditStatus(localOK),
-		remote: auditNeedsHost,
-		evidence: fmt.Sprintf("local chips=%v and setters reached sidecar; remote Caps model/effort/permission=%v/%v/%v chips=%v, offline modelError=%q effortError=%q permission waiting=%v",
-			localChips, remoteCaps.LiveModel, remoteCaps.LiveEffort, remoteCaps.LivePermission, remoteChips, remoteModelErr, remoteEffortErr, remoteModeWaiting),
 	}
 }
 
@@ -660,96 +510,6 @@ func auditNotifications(t *testing.T) auditResult {
 	}
 }
 
-func auditQuestionCard(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-	q := ChatQuestion{Header: "Audit", Question: "Continue?", Options: []ChatQuestionOption{{Label: "Yes"}}}
-	item := ChatItem{ID: "question:1", Kind: ChatPermission, PermissionID: 7,
-		PermissionState: permissionPending, ToolName: "AskUserQuestion", Questions: []ChatQuestion{q}}
-	f.remote.items = append(f.remote.items, item)
-	f.remote.items[0].QuestionDraft = newChatQuestionDraft([]ChatQuestion{q})
-	f.remote.items[0].QuestionDraft.Other[0] = "yes"
-	remoteTT := f.render(f.remote, nil)
-	remoteCard := auditText(t, remoteTT, "Claude 提问") && remoteTT.HasText("Continue?")
-	f.selectChat(f.remote)
-	f.app.submitQuestionAnswer(f.remote, f.remote.items[0])
-	remoteBlocked := auditChatNotice(f.remote, "host 未连接，无法发送回答")
-
-	localSession := &auditSession{}
-	localQ := ChatQuestion{Header: "Audit", Question: "Continue?", Options: []ChatQuestionOption{{Label: "Yes"}}}
-	localItem := ChatItem{ID: "question:1", Kind: ChatPermission, PermissionID: 7,
-		PermissionState: permissionPending, ToolName: "AskUserQuestion", Questions: []ChatQuestion{localQ}}
-	f.local.items = append(f.local.items, localItem)
-	f.local.items[0].QuestionDraft = newChatQuestionDraft([]ChatQuestion{localQ})
-	f.local.items[0].QuestionDraft.Other[0] = "yes"
-	f.local.orch = localSession
-	localTT := f.render(f.local, nil)
-	localCard := auditText(t, localTT, "Claude 提问") && localTT.HasText("Continue?")
-	f.selectChat(f.local)
-	idx := len(f.local.items) - 1
-	f.app.submitQuestionAnswer(f.local, f.local.items[idx])
-	answers := 0
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		_, _, _, _, answers, _ = localSession.counts()
-		if answers == 1 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	localOK := localCard && answers == 1
-	remoteOK := remoteCard && remoteBlocked
-	if !localOK || !remoteOK {
-		t.Errorf("question card: local card=%v answers=%d; remote card=%v blocked=%v", localCard, answers, remoteCard, remoteBlocked)
-	}
-	return auditResult{
-		local:    auditStatus(localOK),
-		remote:   auditNeedsHost,
-		evidence: fmt.Sprintf("card rendered local=%v remote=%v; local AnswerQuestion calls=%d; remote submit with no link said host-unavailable=%v", localCard, remoteCard, answers, remoteBlocked),
-	}
-}
-
-func auditApprovalCard(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-	item := ChatItem{ID: "permission:1", Kind: ChatPermission, PermissionID: 9,
-		PermissionState: permissionPending, ToolName: "Bash", ToolDetail: "go test ./..."}
-	f.remote.items = append(f.remote.items, item)
-	remoteTT := f.render(f.remote, nil)
-	remoteCard := auditText(t, remoteTT, "Claude 请求权限") && remoteTT.HasText("Bash")
-	f.selectChat(f.remote)
-	f.app.decidePermission(f.remote, f.remote.items[0], true)
-	remoteBlocked := auditChatNotice(f.remote, "host 未连接，无法发送权限决定")
-
-	localSession := &auditSession{}
-	localItem := ChatItem{ID: "permission:1", Kind: ChatPermission, PermissionID: 9,
-		PermissionState: permissionPending, ToolName: "Bash", ToolDetail: "go test ./..."}
-	f.local.items = append(f.local.items, localItem)
-	f.local.orch = localSession
-	localTT := f.render(f.local, nil)
-	localCard := auditText(t, localTT, "Claude 请求权限") && localTT.HasText("Bash")
-	f.selectChat(f.local)
-	idx := len(f.local.items) - 1
-	f.app.decidePermission(f.local, f.local.items[idx], true)
-	decisions := 0
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		_, _, _, decisions, _, _ = localSession.counts()
-		if decisions == 1 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	localOK := localCard && decisions == 1
-	remoteOK := remoteCard && remoteBlocked
-	if !localOK || !remoteOK {
-		t.Errorf("approval card: local card=%v decisions=%d; remote card=%v blocked=%v", localCard, decisions, remoteCard, remoteBlocked)
-	}
-	return auditResult{
-		local:    auditStatus(localOK),
-		remote:   auditNeedsHost,
-		evidence: fmt.Sprintf("card rendered local=%v remote=%v; local DecidePermission calls=%d; remote decide with no link said host-unavailable=%v", localCard, remoteCard, decisions, remoteBlocked),
-	}
-}
-
 func auditFailedRetry(t *testing.T) auditResult {
 	f := newAuditFixture(t)
 	f.remote.items = append(f.remote.items, ChatItem{
@@ -848,57 +608,5 @@ func auditHeaderControls(t *testing.T) auditResult {
 		local:    auditStatus(localFound),
 		remote:   auditStatus(remoteFound),
 		evidence: fmt.Sprintf("chat header controls chat search/settings/new chat rendered local=%v remote=%v", localFound, remoteFound),
-	}
-}
-
-func auditHeaderRestart(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-	oldStart := startSidecar
-	t.Cleanup(func() { startSidecar = oldStart })
-	started := make(chan struct{}, 4)
-	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
-		started <- struct{}{}
-		return nil, errors.New("audit fixture stops the sidecar")
-	}
-	f.local.orch = &auditSession{}
-	f.remote.orch = nil
-	f.app.forceRestartChatOrchestrator(f.local)
-	localStarted := false
-	select {
-	case <-started:
-		localStarted = true
-	case <-time.After(2 * time.Second):
-	}
-	f.app.forceRestartChatOrchestrator(f.remote)
-	select {
-	case <-started:
-		t.Errorf("remote restart started a local sidecar")
-	case <-time.After(250 * time.Millisecond):
-	}
-	remoteRestartNotice := ""
-	for _, n := range f.app.notices {
-		if n.isErr && strings.Contains(n.text, "主机「audit-host」未连接") {
-			remoteRestartNotice = n.text
-		}
-	}
-	localTT := f.render(f.local, nil)
-	_, localButton := localTT.AccessNamed("restart orchestrator")
-	remoteTT := f.render(f.remote, nil)
-	_, remoteButton := remoteTT.AccessNamed("restart orchestrator")
-	localOK := localButton && localStarted
-	remoteOK := remoteButton && f.remote.orch == nil && remoteRestartNotice != ""
-	if !localOK || !remoteOK {
-		t.Errorf("header restart: local button=%v started=%v; remote button=%v orch=%v notice=%q",
-			localButton, localStarted, remoteButton, f.remote.orch, remoteRestartNotice)
-	}
-	remoteStatus := auditUnsupported
-	if remoteOK {
-		remoteStatus = auditNeedsHost
-	}
-	return auditResult{
-		local:  auditStatus(localOK),
-		remote: remoteStatus,
-		evidence: fmt.Sprintf("header restart rendered local=%v remote=%v; forceRestart local started sidecar=%v, remote left orch=%v and said %q; chat.restart over a live link is proven by TestRemoteChatRestartCrossesTheHost",
-			localButton, remoteButton, localStarted, f.remote.orch, remoteRestartNotice),
 	}
 }

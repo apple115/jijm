@@ -223,7 +223,6 @@ func (a *App) applySettingsModel() bool {
 	}
 	a.cfg.Model = model
 	queueSettings(func(s *settingsState) { s.Model = model })
-	a.syncAllChatModels()
 	return true
 }
 

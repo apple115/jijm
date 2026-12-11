@@ -264,7 +264,7 @@ func (a *App) conversationColumn() {
 					s.Width(s.Fill),
 					s.Height(func() float32 {
 						if searchOpen.Get() {
-							return chatSearchBarHeight
+							return jui.ChatSearchBarHeight
 						}
 						return 0
 					}),
@@ -410,7 +410,7 @@ func (a *App) chatEmptyGuide() {
 			})
 		})
 		ui.Text(i18n.T("Enter to send · Shift+Enter newline · ⌘F find in chat", "Enter 发送 · Shift+Enter 换行 · ⌘F 页内搜索")).
-			Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(inkTertiaryColor(t)))
+			Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
 	})
 }
 
@@ -462,15 +462,12 @@ func (a *App) chatHeader() {
 				// swaps the same row for its own header.
 				a.botChatHeaderContent(chat)
 			} else if chat != nil {
-				color := inkTertiaryColor(t)
+				color := jui.InkTertiaryColor(t)
 				activity, _ := a.chatActivityFor(chat)
 				switch activity {
 				case chatRowWorking:
 					color = s.Palette.Success
 				case chatRowBlocked, chatRowApproval, chatRowQuestion:
-					color = s.Palette.Danger
-				}
-				if _, lost := chatOrchAlert(chat); lost {
 					color = s.Palette.Danger
 				}
 				// The header carries the same sleeping state as the row: a hollow
@@ -498,11 +495,7 @@ func (a *App) chatHeader() {
 		})
 	})
 	ui.Show(sel(a, func() bool {
-		chat := a.active()
-		if !a.chatIsRemote(chat) {
-			return false
-		}
-		st := a.remoteChatRestartTarget(chat).state
+		st := a.remoteChatRestartTarget(a.active()).state
 		return st != remoteChatRestartReady
 	}), func() {
 		chat := a.active()
@@ -526,7 +519,7 @@ func (a *App) chatArchiveButton(count int) ui.Element {
 	).Label("chat archive").Tooltip(tip).Children(func() {
 		ui.Icon(iconArchive).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		if count > 0 {
-			ui.Text(fmt.Sprint(count)).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+			ui.Text(fmt.Sprint(count)).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 		}
 	})
 	b.OnClick(a.openArchive)
@@ -546,9 +539,6 @@ func (a *App) chatAttention(chat *chatState) (bool, string) {
 		return true, "需要你回答"
 	case chatRowApproval:
 		return true, "等待批准"
-	}
-	if tip, lost := chatOrchAlert(chat); lost {
-		return true, tip
 	}
 	if activity == chatRowBlocked {
 		if tip := runDetail(run); tip != "" {
@@ -586,7 +576,7 @@ func (a *App) composerHostLabel(chat *chatState) (string, string) {
 // Pictures the reply names are drawn under the text as bounded thumbnails
 // (chat_images.go).
 func (a *App) assistantMessage(item ChatItem) {
-	if isContextSummary(item.Text, a.itemStreaming(item)) {
+	if isContextSummary(item.Text, false) {
 		machineGuide(func() { a.contextSummaryRow(item) })
 		return
 	}
@@ -857,14 +847,6 @@ func (a *App) noticeMessage(item ChatItem) {
 		if item.IsErr {
 			return
 		}
-		switch item.Action {
-		case chatActionNewSession:
-			jui.IconButton(jui.IconPlus, "new session", "开始新会话（清除旧会话 id）",
-				false, a.startNewSession)
-		case chatActionOpenLog:
-			jui.IconButton(jui.IconFolder, "open logs", "打开 sidecar 日志",
-				false, a.openOrchestratorLog)
-		}
 	})
 }
 
@@ -957,22 +939,6 @@ func (a *App) userMessageStateRows(item ChatItem, align s.Alignment) {
 				})
 			})
 		}
-	}
-	if item.Undelivered {
-		row := ui.Row().Style(rowStyle)
-		row.Children(func() {
-			resend := ui.ButtonBase().Key("resend "+item.ID).KeepFocus().
-				Style(s.Padding(3, 6), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).
-				Label("resend message").
-				Tooltip(i18n.T("Click to resend this message and its images", "点击重发：重新发送这条消息及其图片")).Group()
-			resend.Children(func() {
-				ui.Text(i18n.T("Not sent", "未送达")).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.NoShrink(true),
-					s.TextColor(s.Palette.TextMuted), s.GroupHover(s.TextColor(s.Palette.Text)))
-			})
-			resend.OnClick(func() {
-				a.resendUndelivered(a.active(), item)
-			})
-		})
 	}
 }
 
@@ -1274,7 +1240,7 @@ func (a *App) pendingPromptStrip() {
 		}
 		ui.Row().Label("pending prompt").Style(
 			s.Width(func() float32 { return a.chatColumnWidth() }),
-			marginAttr(a.chatColumnMargin(6)),
+			jui.MarginAttr(a.chatColumnMargin(6)),
 			s.Padding(7, 10), s.Radius(10), s.Gap(8), s.NoShrink(true), s.Align(s.Center),
 			s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Warning),
 		).Children(func() {
@@ -1368,7 +1334,7 @@ func (a *App) outboxStrip() {
 		}
 		ui.Row().Label("composer outbox").Style(
 			s.Width(func() float32 { return a.chatColumnWidth() }),
-			marginAttr(a.chatColumnMargin(4)),
+			jui.MarginAttr(a.chatColumnMargin(4)),
 			s.NoShrink(true),
 		).Children(func() {
 			ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(tip)
@@ -1383,7 +1349,7 @@ func (a *App) composer() {
 	t := ui.Current().Theme()
 	box := ui.Column().Label("composer").Style(
 		s.Width(func() float32 { return a.chatColumnWidth() }),
-		marginAttr(a.chatColumnMargin(jui.ComposerBottomInset)),
+		jui.MarginAttr(a.chatColumnMargin(jui.ComposerBottomInset)),
 		s.Padding(8), s.Radius(10), s.NoShrink(true), s.Background(jui.RaisedSurface(t)),
 		s.BorderWidth(func() float32 {
 			if c := a.active(); c != nil && c.btw.open {
@@ -1422,7 +1388,7 @@ func (a *App) composer() {
 			chat := a.active()
 			btw := chat != nil && chat.btw.open
 			ready, note := a.composerSendReady(chat)
-			working := a.orchWorking || a.remoteChatWorking(chat)
+			working := a.remoteChatWorking(chat)
 			id := ""
 			if chat != nil {
 				id = chat.meta.ID
@@ -1455,9 +1421,9 @@ func (a *App) composer() {
 					}
 				}
 				ui.Spacer()
-				if !btwOpen && (a.orchWorking || a.remoteChatWorking(chat)) {
+				if !btwOpen && a.remoteChatWorking(chat) {
 					ready, tip := a.composerStopReady(chat)
-					workbenchStopButton(tip, !ready, a.stopOrchestrator)
+					workbenchStopButton(tip, !ready, a.stopActiveChatTurn)
 				}
 				// The button and Enter share one readiness answer: a chat
 				// without a sidecar can still deliver when a run context can

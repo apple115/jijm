@@ -744,14 +744,14 @@ func chatItemDocFields(item core.ChatItem) map[string]any {
 		if item.PermissionError != "" {
 			fields["permission_error"] = item.PermissionError
 		}
-		if questions := chatQuestionsForDoc(item.Questions); len(questions) > 0 {
+		if questions := chatQuestionsJSONValue(item.Questions); len(questions) > 0 {
 			fields["questions"] = questions
 		}
 		if len(item.QuestionAnswers) > 0 {
 			fields["question_answers"] = item.QuestionAnswers
 		}
 	}
-	if files := chatFilesForDoc(item.Files); len(files) > 0 {
+	if files := chatFileRefsJSONValue(item.Files); len(files) > 0 {
 		fields["files"] = files
 	}
 	if item.Undelivered {
@@ -914,50 +914,6 @@ func docAnswersField(item *doc.Item, name string) map[string]string {
 	return answers
 }
 
-func chatFilesForDoc(refs []core.ChatFileRef) []chatFileRefJSON {
-	if len(refs) == 0 {
-		return nil
-	}
-	out := make([]chatFileRefJSON, 0, len(refs))
-	for _, ref := range refs {
-		out = append(out, chatFileRefJSON{
-			Path:      ref.Path,
-			Dir:       ref.Dir,
-			Line:      ref.Line,
-			Tool:      ref.Tool,
-			Counted:   ref.Counted,
-			Added:     ref.Added,
-			Deleted:   ref.Deleted,
-			Patch:     ref.Patch,
-			Truncated: ref.Truncated,
-		})
-	}
-	return out
-}
-
-func chatQuestionsForDoc(questions []core.ChatQuestion) []chatQuestionJSON {
-	if len(questions) == 0 {
-		return nil
-	}
-	out := make([]chatQuestionJSON, 0, len(questions))
-	for _, question := range questions {
-		options := make([]chatQuestionOptionJSON, 0, len(question.Options))
-		for _, option := range question.Options {
-			options = append(options, chatQuestionOptionJSON{
-				Label:       option.Label,
-				Description: option.Description,
-			})
-		}
-		out = append(out, chatQuestionJSON{
-			Header:      question.Header,
-			Question:    question.Question,
-			MultiSelect: question.MultiSelect,
-			Options:     options,
-		})
-	}
-	return out
-}
-
 // SameChatFileRefs compares two file chip lists element by element.
 func SameChatFileRefs(a, b []core.ChatFileRef) bool {
 	if len(a) != len(b) {
@@ -974,7 +930,7 @@ func SameChatFileRefs(a, b []core.ChatFileRef) bool {
 // ChatFilesFieldValue is the persisted value of a files field. An empty list
 // is written explicitly so it clears chips a previous value left behind.
 func ChatFilesFieldValue(files []core.ChatFileRef) []chatFileRefJSON {
-	if stored := chatFilesForDoc(files); len(stored) > 0 {
+	if stored := chatFileRefsJSONValue(files); len(stored) > 0 {
 		return stored
 	}
 	return []chatFileRefJSON{}

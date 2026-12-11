@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -174,42 +175,40 @@ func TestRemoteChatCommandsPushUpdatesWithoutRPC(t *testing.T) {
 	}
 }
 
+// TestRemoteChatCommandsOfflineReportsWithoutPanic pins the offline answer:
+// a chat whose host link is not up reports that plainly instead of asking a
+// host that cannot answer. Every chat executes on a host, so there is no
+// local fallback left that could be started by the palette.
 func TestRemoteChatCommandsOfflineReportsWithoutPanic(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	var state remoteChatCommandsState
-	var orchRunning bool
 	f.ui.do(t, func() {
 		c := f.app.chatByID(f.chatID)
 		state.commands, state.loaded, state.err = f.app.chatSessionFor(c).Commands()
-		orchRunning = c.orch != nil || c.orchStarting
 	})
 	if len(state.commands) != 0 || state.loaded || state.err != "host 未连接" {
 		t.Fatalf("offline ask = %+v, want host 未连接", state)
-	}
-	if orchRunning {
-		t.Fatal("an offline remote chat started a local orchestrator")
 	}
 	if calls := f.backend.commandSnapshots(); len(calls) != 0 {
 		t.Fatalf("an offline ask reached a host: %v", calls)
 	}
 }
 
+// TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator pins that typing a
+// slash in a remote chat only asks the host for its command list: the local
+// palette is never marked loaded and reports no error while it waits.
 func TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
-	var orchRunning, starting, commandsLoaded bool
+	var commandsLoaded bool
 	var errText string
 	f.ui.do(t, func() {
 		c := f.app.chatByID(f.chatID)
 		f.app.refreshSlash(c, "/")
-		orchRunning, starting = c.orch != nil, c.orchStarting
 		commandsLoaded = c.commandsLoaded
 		errText = f.app.chatCommands(c).err
 	})
-	if orchRunning || starting {
-		t.Fatalf("the palette started a local orchestrator: orch=%v starting=%v", orchRunning, starting)
-	}
 	if commandsLoaded || errText != "" {
 		t.Fatalf("palette discovery state = loaded %v, err %q", commandsLoaded, errText)
 	}
@@ -218,20 +217,81 @@ func TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator(t *testing.T) {
 	})
 }
 
+// TestSendKeepsSlashTextVerbatim pins that a slash message reaches the host
+// exactly as typed: the composer must not strip or rewrite the command.
 func TestSendKeepsSlashTextVerbatim(t *testing.T) {
+	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
+	t.Cleanup(waitSettings)
+
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	device, err := remote.NewDevice("Mac client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, backend, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
+	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
+
+	cache, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+
 	a := New("")
-	chat := a.active()
-	turns := make(chan string, 1)
-	chat.orch = &fakeOrch{turns: turns}
-	chat.orchWorking = false
-	a.sendTurn(chat, "/compact", nil)
-	select {
-	case got := <-turns:
-		if got != "/compact" {
-			t.Fatalf("sidecar received %q, want /compact", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the turn never reached the sidecar")
+	a.localDocs = cache
+	a.projection = cache
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	loop := newTestUILoop(a)
+	t.Cleanup(loop.stop)
+	a.runCtx = ctx
+
+	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+	if err := reg.load(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+		ReconcileEvery: time.Hour,
+		DialTimeout:    250 * time.Millisecond,
+	})
+	if err := mgr.start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.stop)
+	if _, err := mgr.addHost(uri); err != nil {
+		t.Fatal(err)
+	}
+	a.remoteHosts = mgr
+
+	chat := Chat{ID: "abcdef21", Title: "remote", HostID: hostSvc.DeviceID()}
+	if err := cache.CreateChatRow(chat); err != nil {
+		t.Fatal(err)
+	}
+	c := &chatState{meta: chat}
+	c.list.FollowEnd = true
+	a.chats = []*chatState{c}
+	a.activeChatID = chat.ID
+	a.chat = c.items
+
+	loop.do(t, func() { a.syncRemoteChatLink() })
+	waitFor(t, "the host link to open", 10*time.Second, func() bool {
+		var online bool
+		loop.do(t, func() {
+			link := a.remoteChatLinkForHost(chat.HostID)
+			online = link != nil && link.State() == remoteChatOnline
+		})
+		return online
+	})
+
+	loop.do(t, func() {
+		a.draft = "/compact"
+		a.send("/compact")
+	})
+	waitFor(t, "the host to receive the slash turn", 10*time.Second, func() bool {
+		return len(backend.sentTexts()) == 1
+	})
+	if got := backend.sentTexts(); got[0] != "/compact" {
+		t.Fatalf("host received %q, want /compact", got[0])
 	}
 }
 

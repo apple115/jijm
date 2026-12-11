@@ -342,7 +342,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 					cursor := min(v.cursor, max(0, len(v.choices)-1))
 					ui.ScrollView().Style(style.MaxHeight(320)).Children(func() {
 						for i, model := range v.choices {
-							rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(12, 10), style.Radius(6), style.Gap(8), itemColorMotion()}
+							rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(12, 10), style.Radius(6), style.Gap(8), jui.ItemColorMotion()}
 							if i == cursor {
 								rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 							} else {
@@ -506,11 +506,11 @@ func (a *App) composerEffortView(chat *chatState, box ui.Element) {
 	}
 	t, s := c.Theme(), &chat.composer
 	label := sel(a, func() string {
-		l, _ := effortStatus(chat)
+		l, _ := a.effortStatus(chat)
 		return l
 	})
 	tip := sel(a, func() string {
-		_, t := effortStatus(chat)
+		_, t := a.effortStatus(chat)
 		return t
 	})
 	chip := ui.ButtonBase().Key("effort chip").KeepFocus().Label("chat effort").
@@ -580,7 +580,7 @@ func (a *App) composerEffortView(chat *chatState, box ui.Element) {
 					if value == "" {
 						tip = "Inherit the current environment and the model's default"
 					}
-					rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(9, 10), style.Radius(6), style.Gap(8), itemColorMotion()}
+					rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(9, 10), style.Radius(6), style.Gap(8), jui.ItemColorMotion()}
 					if i == cursor {
 						rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 					} else {

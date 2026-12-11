@@ -59,10 +59,11 @@ func remoteHostName(c *chatState) string {
 	return strings.TrimSpace(c.meta.HostID)
 }
 
-// remoteGitPanelTarget is the active chat's Git source. It is unavailable
-// until the live link exists and the chat names a project; the host resolves
-// the project's path itself.
-func (a *App) remoteGitPanelTarget() (remotePanelTarget, bool) {
+// remotePanelSource is the live source both remote panels read: the active
+// chat's link, chat id, project and host name. It is unavailable until the
+// live link exists and the chat names a project; the host resolves the
+// project's path itself.
+func (a *App) remotePanelSource() (remotePanelTarget, bool) {
 	c := a.active()
 	projectID := a.remoteChatProject(c)
 	l := a.remoteChatLink()
@@ -70,6 +71,11 @@ func (a *App) remoteGitPanelTarget() (remotePanelTarget, bool) {
 		return remotePanelTarget{}, false
 	}
 	return remotePanelTarget{link: l, chatID: c.meta.ID, projectID: projectID, host: remoteHostName(c)}, true
+}
+
+// remoteGitPanelTarget is the active chat's Git source.
+func (a *App) remoteGitPanelTarget() (remotePanelTarget, bool) {
+	return a.remotePanelSource()
 }
 
 func remoteGitRunID(target remotePanelTarget) string {

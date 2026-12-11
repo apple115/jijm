@@ -210,39 +210,6 @@ func TestTurnProcessWindowRendersScrollableStepsAndDetails(t *testing.T) {
 	}
 }
 
-func TestProcessCardFollowsALiveTurn(t *testing.T) {
-	a := New("")
-	a.chat = []ChatItem{
-		{ID: "msg:1", Kind: ChatUser, Text: "go"},
-		toolItem("tool:1", "git status", true, true),
-		toolItem("tool:2", "sleep 1", false, false),
-	}
-	a.orchWorking = true
-	tt := ui.NewTester(a.View, float32(1100), float32(720))
-	tt.Frame()
-	if err := tt.Click("turn process 执行过程 2 步"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Advance(320 * time.Millisecond)
-	if !tt.HasText("git status") || !tt.HasText("sleep 1") {
-		t.Fatalf("process card misses its steps: %q", tt.Texts())
-	}
-
-	a.chat[2].ToolDone, a.chat[2].ToolOK = true, true
-	a.chat[2].ToolEnd = time.Now()
-	a.chat = append(a.chat, toolItem("tool:3", "go vet ./...", false, false))
-	tt.Frame()
-	if !tt.HasText("go vet ./...") {
-		t.Fatalf("process card missed a new step of the live turn: %q", tt.Texts())
-	}
-	if !tt.HasText("3 步") {
-		t.Fatalf("process card header did not follow the step count: %q", tt.Texts())
-	}
-	if !tt.HasText("执行中 · 3 步") {
-		t.Fatalf("chip did not stay live: %q", tt.Texts())
-	}
-}
-
 func TestProcessCardStateAcrossChatSwitchAndReplay(t *testing.T) {
 	session := []transcript.Item{
 		{UUID: "u1", Role: "assistant", ToolName: "Bash", ToolInput: `{"command":"git status"}`},

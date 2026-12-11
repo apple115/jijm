@@ -99,7 +99,7 @@ func (a *App) needsSystemAwake() bool {
 		return true
 	}
 	for _, c := range a.chats {
-		if c.sending || c.flushing || c.orchStarting || c.orchWorking || c.orchActing {
+		if c.sending {
 			return true
 		}
 	}
@@ -126,13 +126,12 @@ func (a *App) syncPowerAwake() {
 	}
 }
 
-// handlePowerResume wakes workflows, refreshes mobile state, and runs an
-// immediate reconcile after the Mac wakes or the screen unlocks.
+// handlePowerResume refreshes mobile state and runs an immediate reconcile
+// after the Mac wakes or the screen unlocks.
 func (a *App) handlePowerResume() {
 	if a.stopping || a.runCtx == nil {
 		return
 	}
-	a.workflows.Wake()
 	a.syncPowerAwake()
 	ctx := a.runCtx
 	a.runAsync(func() {

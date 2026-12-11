@@ -24,35 +24,7 @@ import (
 	"jijm/internal/memory"
 )
 
-const (
-	botOpProjectBoard  = "project_board"
-	botOpChatList      = "chat_list"
-	botOpChatRead      = "chat_read"
-	botOpChatNew       = "chat_new"
-	botOpChatSend      = "chat_send"
-	botOpChatRename    = "chat_rename"
-	botOpChatArchive   = "chat_archive"
-	botOpChatInterrupt = "chat_interrupt"
-	botOpChatWatch     = "chat_watch"
-	botOpRemember      = "remember"
-	botOpHistorySearch = "history_search"
-	botOpMemorySearch  = "memory_search"
-	botOpGoalUpdate    = "goal_update"
-	botOpTerminalRead  = "terminal_read"
-	botOpWait          = "wait"
-	botOpNotify        = "notify"
-)
-
-const (
-	botToolMaxImages       = 8
-	botToolMaxImagesBytes  = 10 << 20
-	botToolChatTitleRunes  = 64
-	botToolWaitMinMinutes  = 1
-	botToolWaitMaxMinutes  = 24 * 60
-	botToolWaitReasonRunes = 500
-	botGoalCheckEvery      = 30 * time.Minute
-	botGoalCheckEvent      = "goal.check"
-)
+const botToolMaxImagesBytes = 10 << 20
 
 var (
 	ErrBotToolUnknownOp   = bottools.ErrUnknownOp
@@ -111,35 +83,35 @@ func (t *BotTools) Handle(ctx context.Context, botChatID, op string, args json.R
 	}
 	op = strings.ToLower(strings.TrimSpace(op))
 	switch op {
-	case botOpProjectBoard:
+	case bottools.OpProjectBoard:
 		return t.projectBoard(scope, args)
-	case botOpChatList:
+	case bottools.OpChatList:
 		return t.chatList(scope, args)
-	case botOpChatRead:
+	case bottools.OpChatRead:
 		return t.chatRead(scope, args)
-	case botOpChatNew:
+	case bottools.OpChatNew:
 		return t.chatNew(ctx, scope, args)
-	case botOpChatSend:
+	case bottools.OpChatSend:
 		return t.chatSend(ctx, scope, args)
-	case botOpChatRename:
+	case bottools.OpChatRename:
 		return t.chatRename(scope, args)
-	case botOpChatArchive:
+	case bottools.OpChatArchive:
 		return t.chatArchive(scope, args)
-	case botOpChatInterrupt:
+	case bottools.OpChatInterrupt:
 		return t.chatInterrupt(ctx, scope, args)
-	case botOpChatWatch:
+	case bottools.OpChatWatch:
 		return t.chatWatch(scope, args)
-	case botOpRemember:
+	case bottools.OpRemember:
 		return t.remember(scope, args)
-	case botOpHistorySearch:
+	case bottools.OpHistorySearch:
 		return t.historySearch(ctx, scope, args)
-	case botOpMemorySearch:
+	case bottools.OpMemorySearch:
 		return t.memorySearch(scope, args)
-	case botOpGoalUpdate:
+	case bottools.OpGoalUpdate:
 		return t.goalUpdate(scope, args)
-	case botOpTerminalRead:
+	case bottools.OpTerminalRead:
 		return t.terminalRead(ctx, scope, args)
-	case botOpWait:
+	case bottools.OpWait:
 		return t.wait(scope, args)
 	case bottools.OpCron:
 		if t.cfg.CronTimers == nil {
@@ -150,7 +122,7 @@ func (t *BotTools) Handle(ctx context.Context, botChatID, op string, args json.R
 			return nil, err
 		}
 		return bottools.Cron(timers, scope.BotChatID, args)
-	case botOpNotify:
+	case bottools.OpNotify:
 		return t.notify(ctx, scope, args)
 	}
 	return nil, fmt.Errorf("%w: %q", ErrBotToolUnknownOp, op)
@@ -199,18 +171,7 @@ func (t *BotTools) resolveScope(botChatID string) (botToolScope, error) {
 }
 
 func (t *BotTools) chatInScope(scope botToolScope, raw string) (core.Chat, error) {
-	id := core.NormalizeChatRef(raw)
-	if id == "" {
-		return core.Chat{}, fmt.Errorf("%w: chat_id is required", ErrBotToolScope)
-	}
-	meta, ok := t.docs.ChatMeta(id)
-	if !ok {
-		return core.Chat{}, fmt.Errorf("%w: chat %q is not loaded", ErrBotToolScope, raw)
-	}
-	if strings.TrimSpace(meta.ProjectID) != scope.ProjectID {
-		return core.Chat{}, fmt.Errorf("%w: chat %q belongs to project %q", ErrBotToolScope, id, strings.TrimSpace(meta.ProjectID))
-	}
-	return meta, nil
+	return bottools.ChatInScope(t, scope, raw)
 }
 
 func (t *BotTools) boardChat(meta core.Chat) core.BoardChat {
@@ -267,73 +228,6 @@ func (t *BotTools) liveRuns(chatID string, runs []core.Run) []string {
 	return out
 }
 
-func botToolTime(at time.Time) string {
-	if at.IsZero() {
-		return ""
-	}
-	return at.UTC().Format(time.RFC3339Nano)
-}
-
-func decodeBotToolArgs(raw json.RawMessage, v any) error {
-	raw = json.RawMessage(strings.TrimSpace(string(raw)))
-	if len(raw) == 0 || string(raw) == "null" {
-		raw = json.RawMessage("{}")
-	}
-	if err := json.Unmarshal(raw, v); err != nil {
-		return fmt.Errorf("%w: decode arguments: %v", ErrBotToolPolicy, err)
-	}
-	return nil
-}
-
-func normalizeBotToolLimit(limit, def, max int) int {
-	if limit <= 0 {
-		limit = def
-	}
-	if limit > max {
-		limit = max
-	}
-	return limit
-}
-
-func normalizeBotToolRefs(refs []string) []string {
-	seen := make(map[string]bool, len(refs))
-	out := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		ref = strings.TrimSpace(ref)
-		if ref == "" || seen[ref] {
-			continue
-		}
-		seen[ref] = true
-		out = append(out, ref)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func cleanBotToolName(raw string) string {
-	return strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
-}
-
-func normalizeBotToolTitle(raw string) (string, error) {
-	name := cleanBotToolName(raw)
-	if name == "" {
-		return "", fmt.Errorf("%w: title is required", ErrBotToolPolicy)
-	}
-	if len([]rune(name)) > botToolChatTitleRunes {
-		return "", fmt.Errorf("%w: title is longer than %d characters", ErrBotToolPolicy, botToolChatTitleRunes)
-	}
-	return name, nil
-}
-
-func botToolMemorySource(botChatID string, turn int) string {
-	if turn < 1 {
-		turn = 1
-	}
-	return fmt.Sprintf("chat/%s turn %d", strings.TrimSpace(botChatID), turn)
-}
-
 type botToolBoardResult = bottools.BoardResult
 
 func (t *BotTools) projectBoard(scope botToolScope, args json.RawMessage) (any, error) {
@@ -364,39 +258,22 @@ func (t *BotTools) chatRead(scope botToolScope, raw json.RawMessage) (any, error
 	return out, nil
 }
 
-type botToolChatNewResult struct {
-	ChatID      string `json:"chat_id"`
-	Title       string `json:"title"`
-	Role        string `json:"role"`
-	ProjectID   string `json:"project_id"`
-	ProjectName string `json:"project_name,omitempty"`
-	Placement   string `json:"placement"`
-}
+type botToolChatNewResult = bottools.ChatNewResult
 
 func (t *BotTools) chatNew(ctx context.Context, scope botToolScope, raw json.RawMessage) (any, error) {
-	var args struct {
-		Title   string   `json:"title"`
-		Brief   string   `json:"brief"`
-		Message string   `json:"message,omitempty"`
-		Images  []string `json:"images"`
-	}
-	if err := decodeBotToolArgs(raw, &args); err != nil {
+	var probe bottools.ChatNewArgs
+	if err := bottools.DecodeArgs(raw, &probe); err != nil {
 		return nil, err
 	}
 	if t.stopping() {
 		return nil, fmt.Errorf("%w: the app is shutting down", ErrBotToolPolicy)
 	}
-	title, err := normalizeBotToolTitle(args.Title)
+	args, err := bottools.ParseChatNewArgs(raw)
 	if err != nil {
 		return nil, err
 	}
-	brief := strings.TrimSpace(args.Brief)
-	if brief == "" {
-		brief = strings.TrimSpace(args.Message)
-	}
-	if brief == "" {
-		return nil, fmt.Errorf("%w: brief is required: state goal, constraints, acceptance and the report wanted back", ErrBotToolPolicy)
-	}
+	title := args.Title
+	brief := args.Brief
 	images, err := t.toolImages(args.Images)
 	if err != nil {
 		return nil, err
@@ -445,32 +322,12 @@ func (t *BotTools) chatNew(ctx context.Context, scope botToolScope, raw json.Raw
 	}, nil
 }
 
-type botToolChatSendResult struct {
-	ChatID string `json:"chat_id"`
-	Sent   bool   `json:"sent"`
-	Queued bool   `json:"queued"`
-}
+type botToolChatSendResult = bottools.ChatSendResult
 
 func (t *BotTools) chatSend(ctx context.Context, scope botToolScope, raw json.RawMessage) (any, error) {
-	var args struct {
-		ChatID  string   `json:"chat_id"`
-		Text    string   `json:"text"`
-		Message string   `json:"message,omitempty"`
-		Images  []string `json:"images"`
-	}
-	if err := decodeBotToolArgs(raw, &args); err != nil {
+	args, err := bottools.ParseChatSendArgs(raw)
+	if err != nil {
 		return nil, err
-	}
-	args.ChatID = strings.TrimSpace(args.ChatID)
-	args.Text = strings.TrimSpace(args.Text)
-	if args.Text == "" {
-		args.Text = strings.TrimSpace(args.Message)
-	}
-	if args.ChatID == "" {
-		return nil, fmt.Errorf("%w: chat_id is required", ErrBotToolPolicy)
-	}
-	if args.Text == "" {
-		return nil, fmt.Errorf("%w: text is required", ErrBotToolPolicy)
 	}
 	images, err := t.toolImages(args.Images)
 	if err != nil {
@@ -497,21 +354,11 @@ func (t *BotTools) chatSend(ctx context.Context, scope botToolScope, raw json.Ra
 }
 
 func (t *BotTools) chatRename(scope botToolScope, raw json.RawMessage) (any, error) {
-	var args struct {
-		ChatID string `json:"chat_id"`
-		Title  string `json:"title"`
-	}
-	if err := decodeBotToolArgs(raw, &args); err != nil {
-		return nil, err
-	}
-	args.ChatID = strings.TrimSpace(args.ChatID)
-	if args.ChatID == "" {
-		return nil, fmt.Errorf("%w: chat_id is required", ErrBotToolPolicy)
-	}
-	title, err := normalizeBotToolTitle(args.Title)
+	args, err := bottools.ParseChatRenameArgs(raw)
 	if err != nil {
 		return nil, err
 	}
+	title := args.Title
 	meta, err := t.chatInScope(scope, args.ChatID)
 	if err != nil {
 		return nil, err
@@ -520,54 +367,23 @@ func (t *BotTools) chatRename(scope botToolScope, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	if meta.Title == title {
-		return struct {
-			ChatID string `json:"chat_id"`
-			Title  string `json:"title"`
-		}{ChatID: meta.ID, Title: title}, nil
+		return bottools.ChatRenameResult{ChatID: meta.ID, Title: title}, nil
 	}
 	meta.Title = title
 	if err := t.docs.UpdateChatFields(meta); err != nil {
 		return nil, err
 	}
-	return struct {
-		ChatID string `json:"chat_id"`
-		Title  string `json:"title"`
-	}{ChatID: meta.ID, Title: title}, nil
+	return bottools.ChatRenameResult{ChatID: meta.ID, Title: title}, nil
 }
 
-type botToolChatArchiveArgs struct {
-	ChatIDs  []string `json:"chat_ids"`
-	ChatID   string   `json:"chat_id,omitempty"`
-	Archived *bool    `json:"archived"`
-}
+type botToolChatArchiveItem = bottools.ChatArchiveItem
 
-type botToolChatArchiveItem struct {
-	ChatID   string `json:"chat_id"`
-	Title    string `json:"title,omitempty"`
-	OK       bool   `json:"ok"`
-	Archived bool   `json:"archived"`
-	Changed  bool   `json:"changed"`
-	Reason   string `json:"reason,omitempty"`
-}
-
-type botToolChatArchiveResult struct {
-	Archived  bool                     `json:"archived"`
-	Succeeded int                      `json:"succeeded"`
-	Failed    int                      `json:"failed"`
-	Results   []botToolChatArchiveItem `json:"results"`
-}
+type botToolChatArchiveResult = bottools.ChatArchiveResult
 
 func (t *BotTools) chatArchive(scope botToolScope, raw json.RawMessage) (any, error) {
-	var args botToolChatArchiveArgs
-	if err := decodeBotToolArgs(raw, &args); err != nil {
+	args, err := bottools.ParseChatArchiveArgs(raw)
+	if err != nil {
 		return nil, err
-	}
-	if len(args.ChatIDs) == 0 && strings.TrimSpace(args.ChatID) != "" {
-		args.ChatIDs = []string{args.ChatID}
-	}
-	args.ChatIDs = normalizeBotToolRefs(args.ChatIDs)
-	if len(args.ChatIDs) == 0 {
-		return nil, fmt.Errorf("%w: chat_ids is required", ErrBotToolPolicy)
 	}
 	archived := true
 	if args.Archived != nil {
@@ -632,22 +448,12 @@ func (t *BotTools) archiveChat(meta core.Chat, archived bool, now time.Time, run
 	return true, t.docs.UpdateChatFields(meta)
 }
 
-type botToolChatInterruptResult struct {
-	ChatID      string   `json:"chat_id"`
-	Interrupted bool     `json:"interrupted"`
-	Runs        []string `json:"runs"`
-}
+type botToolChatInterruptResult = bottools.ChatInterruptResult
 
 func (t *BotTools) chatInterrupt(ctx context.Context, scope botToolScope, raw json.RawMessage) (any, error) {
-	var args struct {
-		ChatID string `json:"chat_id"`
-	}
-	if err := decodeBotToolArgs(raw, &args); err != nil {
+	args, err := bottools.ParseChatInterruptArgs(raw)
+	if err != nil {
 		return nil, err
-	}
-	args.ChatID = strings.TrimSpace(args.ChatID)
-	if args.ChatID == "" {
-		return nil, fmt.Errorf("%w: chat_id is required", ErrBotToolPolicy)
 	}
 	meta, err := t.chatInScope(scope, args.ChatID)
 	if err != nil {
@@ -673,15 +479,9 @@ func (t *BotTools) chatInterrupt(ctx context.Context, scope botToolScope, raw js
 }
 
 func (t *BotTools) chatWatch(scope botToolScope, raw json.RawMessage) (any, error) {
-	var args struct {
-		ChatID string `json:"chat_id"`
-	}
-	if err := decodeBotToolArgs(raw, &args); err != nil {
+	args, err := bottools.ParseChatWatchArgs(raw)
+	if err != nil {
 		return nil, err
-	}
-	args.ChatID = strings.TrimSpace(args.ChatID)
-	if args.ChatID == "" {
-		return nil, fmt.Errorf("%w: chat_id is required", ErrBotToolPolicy)
 	}
 	meta, err := t.chatInScope(scope, args.ChatID)
 	if err != nil {
@@ -740,130 +540,20 @@ func (t *BotTools) memorySearch(scope botToolScope, raw json.RawMessage) (any, e
 	return out, nil
 }
 
-type botToolGoalStep struct {
-	Text string `json:"text"`
-	Done bool   `json:"done"`
-}
+type botToolGoalStep = bottools.GoalStep
 
-type botToolGoalArgs struct {
-	GoalID      string             `json:"goal_id"`
-	Title       *string            `json:"title"`
-	Status      *string            `json:"status"`
-	Plan        *[]botToolGoalStep `json:"plan"`
-	Progress    *string            `json:"progress"`
-	LinkedChats *[]string          `json:"linked_chats"`
-	LinkedRuns  *[]string          `json:"linked_runs"`
-}
-
-type botToolGoalResult struct {
-	GoalID      string            `json:"goal_id"`
-	ProjectID   string            `json:"project_id"`
-	Title       string            `json:"title"`
-	Status      string            `json:"status"`
-	Plan        []botToolGoalStep `json:"plan"`
-	Progress    []string          `json:"progress"`
-	LinkedChats []string          `json:"linked_chats,omitempty"`
-	LinkedRuns  []string          `json:"linked_runs,omitempty"`
-	Source      string            `json:"source"`
-	Created     string            `json:"created"`
-	Updated     string            `json:"updated"`
-	CreatedNew  bool              `json:"created_new"`
-	NextCheck   string            `json:"next_check,omitempty"`
-}
+type botToolGoalResult = bottools.GoalResult
 
 func (t *BotTools) goalUpdate(scope botToolScope, raw json.RawMessage) (any, error) {
-	var args botToolGoalArgs
-	if err := decodeBotToolArgs(raw, &args); err != nil {
-		return nil, err
-	}
-	args.GoalID = strings.TrimSpace(args.GoalID)
-	if args.LinkedChats != nil {
-		for _, id := range *args.LinkedChats {
-			if _, err := t.chatInScope(scope, id); err != nil {
-				return nil, err
-			}
-		}
-	}
-	runs := t.runs()
-	if args.LinkedRuns != nil {
-		for _, id := range *args.LinkedRuns {
-			id = strings.TrimSpace(id)
-			if id == "" {
-				return nil, fmt.Errorf("%w: linked run id is empty", ErrBotToolPolicy)
-			}
-			var found *core.Run
-			for i := range runs {
-				if runs[i].ID == id {
-					found = &runs[i]
-					break
-				}
-			}
-			if found == nil {
-				return nil, fmt.Errorf("%w: run %q is not loaded", ErrBotToolScope, id)
-			}
-			project := strings.TrimSpace(found.Project)
-			if project != "" && project != scope.ProjectID {
-				return nil, fmt.Errorf("%w: run %q belongs to project %q", ErrBotToolScope, id, project)
-			}
-			if project == "" && strings.TrimSpace(found.ChatID) != "" {
-				if _, err := t.chatInScope(scope, found.ChatID); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-	store, err := t.memoryStore()
+	out, err := bottools.GoalUpdate(t, scope, raw, t.now(), t.syncGoalCheck)
 	if err != nil {
 		return nil, err
-	}
-	now := t.now()
-	goal := memory.Goal{ProjectID: scope.ProjectID, BotID: scope.BotID, Status: memory.GoalActive}
-	created := true
-	if args.GoalID != "" {
-		existing, err := store.GetGoal(scope.ProjectID, scope.BotID, args.GoalID)
-		if err != nil {
-			return nil, err
-		}
-		goal = existing
-		created = false
-	}
-	goal, err = botToolApplyGoal(goal, args, scope.ProjectID, botToolMemorySource(scope.BotChatID, scope.Turn), now)
-	if err != nil {
-		return nil, err
-	}
-	saved, err := store.SaveGoal(goal)
-	if err != nil {
-		return nil, err
-	}
-	nextCheck, _ := t.syncGoalCheck(scope, saved, now)
-	out := botToolGoalResult{
-		GoalID:      saved.ID,
-		ProjectID:   saved.ProjectID,
-		Title:       saved.Title,
-		Status:      string(saved.Status),
-		Plan:        make([]botToolGoalStep, 0, len(saved.Plan)),
-		Progress:    make([]string, 0, len(saved.Progress)),
-		LinkedChats: saved.Chats,
-		LinkedRuns:  saved.Runs,
-		Source:      saved.Source,
-		Created:     botToolTime(saved.Created),
-		Updated:     botToolTime(saved.Updated),
-		CreatedNew:  created,
-	}
-	for _, step := range saved.Plan {
-		out.Plan = append(out.Plan, botToolGoalStep{Text: step.Text, Done: step.Done})
-	}
-	for _, progress := range saved.Progress {
-		out.Progress = append(out.Progress, progress.Conclusion)
-	}
-	if !nextCheck.IsZero() {
-		out.NextCheck = botToolTime(nextCheck)
 	}
 	return out, nil
 }
 
 func (t *BotTools) syncGoalCheck(scope botToolScope, goal memory.Goal, now time.Time) (time.Time, error) {
-	id := "goal-" + goal.ID
+	id := bottools.GoalTimerPrefix + goal.ID
 	if !goal.IsActive() || len(goal.OpenSteps()) == 0 {
 		if t.cfg.CancelTimer != nil {
 			if err := t.cfg.CancelTimer(scope.ProjectID, scope.BotID, id); err != nil {
@@ -883,103 +573,17 @@ func (t *BotTools) syncGoalCheck(scope botToolScope, goal memory.Goal, now time.
 	if err != nil {
 		return time.Time{}, err
 	}
-	at := now.Add(botGoalCheckEvery)
-	if err := t.cfg.UpsertTimer(scope.ProjectID, scope.BotID, scope.BotChatID, id, botGoalCheckEvent, at, payload); err != nil {
+	at := now.Add(bottools.GoalCheckEvery)
+	if err := t.cfg.UpsertTimer(scope.ProjectID, scope.BotID, scope.BotChatID, id, bottools.GoalCheckEvent, at, payload); err != nil {
 		return time.Time{}, err
 	}
 	return at, nil
 }
 
-func botToolApplyGoal(goal memory.Goal, args botToolGoalArgs, projectID, source string, now time.Time) (memory.Goal, error) {
-	goal.ProjectID = strings.TrimSpace(projectID)
-	goal.Source = source
-	if args.Title != nil {
-		title := cleanBotToolName(*args.Title)
-		if title == "" {
-			return memory.Goal{}, fmt.Errorf("%w: title cannot be empty", ErrBotToolPolicy)
-		}
-		goal.Title = title
-	}
-	if args.Status != nil {
-		status, err := memory.ParseGoalStatus(*args.Status)
-		if err != nil {
-			return memory.Goal{}, err
-		}
-		if status == memory.GoalDone {
-			if args.Progress == nil || strings.TrimSpace(*args.Progress) == "" {
-				return memory.Goal{}, fmt.Errorf("%w: marking a goal done needs a progress report as evidence", ErrBotToolPolicy)
-			}
-		}
-		goal.Status = status
-	}
-	if goal.Status == "" {
-		goal.Status = memory.GoalActive
-	}
-	if args.Plan != nil {
-		plan := make([]memory.PlanStep, 0, len(*args.Plan))
-		for _, step := range *args.Plan {
-			text := cleanBotToolName(step.Text)
-			if text == "" {
-				return memory.Goal{}, fmt.Errorf("%w: plan steps cannot be empty", ErrBotToolPolicy)
-			}
-			plan = append(plan, memory.PlanStep{Text: text, Done: step.Done})
-		}
-		goal.Plan = plan
-	}
-	if args.Progress != nil {
-		conclusion := strings.TrimSpace(*args.Progress)
-		if conclusion == "" {
-			return memory.Goal{}, fmt.Errorf("%w: progress records a conclusion, so it cannot be empty", ErrBotToolPolicy)
-		}
-		goal.Progress = append(goal.Progress, memory.Progress{At: now.UTC(), Conclusion: conclusion})
-	}
-	if args.LinkedChats != nil {
-		goal.Chats = normalizeBotToolRefs(*args.LinkedChats)
-	}
-	if args.LinkedRuns != nil {
-		goal.Runs = normalizeBotToolRefs(*args.LinkedRuns)
-	}
-	if strings.TrimSpace(goal.Title) == "" {
-		return memory.Goal{}, fmt.Errorf("%w: a new goal needs a title", ErrBotToolPolicy)
-	}
-	return goal, nil
-}
-
-type botToolWaitArgs struct {
-	InMinutes int    `json:"in_minutes"`
-	Reason    string `json:"reason"`
-	ChatID    string `json:"chat_id,omitempty"`
-}
-
-type botToolWaitResult struct {
-	TimerID   string `json:"timer_id"`
-	ChatID    string `json:"chat_id"`
-	FireAt    string `json:"fire_at"`
-	InMinutes int    `json:"in_minutes"`
-}
-
-func parseBotToolWaitArgs(raw json.RawMessage) (botToolWaitArgs, error) {
-	var args botToolWaitArgs
-	if err := decodeBotToolArgs(raw, &args); err != nil {
-		return botToolWaitArgs{}, err
-	}
-	if args.InMinutes < botToolWaitMinMinutes || args.InMinutes > botToolWaitMaxMinutes {
-		return botToolWaitArgs{}, fmt.Errorf("%w: in_minutes must be between %d and %d",
-			ErrBotToolPolicy, botToolWaitMinMinutes, botToolWaitMaxMinutes)
-	}
-	args.ChatID = strings.TrimSpace(args.ChatID)
-	args.Reason = strings.TrimSpace(args.Reason)
-	if args.Reason == "" {
-		return botToolWaitArgs{}, fmt.Errorf("%w: reason is required", ErrBotToolPolicy)
-	}
-	if runes := []rune(args.Reason); len(runes) > botToolWaitReasonRunes {
-		args.Reason = string(runes[:botToolWaitReasonRunes])
-	}
-	return args, nil
-}
+type botToolWaitResult = bottools.WaitResult
 
 func (t *BotTools) wait(scope botToolScope, raw json.RawMessage) (any, error) {
-	args, err := parseBotToolWaitArgs(raw)
+	args, err := bottools.ParseWaitArgs(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -999,13 +603,13 @@ func (t *BotTools) wait(scope botToolScope, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	at := t.now().Add(time.Duration(args.InMinutes) * time.Minute)
-	if err := t.cfg.UpsertTimer(scope.ProjectID, scope.BotID, target, "wake-"+target, "", at, payload); err != nil {
+	if err := t.cfg.UpsertTimer(scope.ProjectID, scope.BotID, target, bottools.WaitTimerPrefix+target, "", at, payload); err != nil {
 		return nil, err
 	}
 	return botToolWaitResult{
-		TimerID:   "wake-" + target,
+		TimerID:   bottools.WaitTimerPrefix + target,
 		ChatID:    target,
-		FireAt:    botToolTime(at),
+		FireAt:    bottools.Time(at),
 		InMinutes: args.InMinutes,
 	}, nil
 }
@@ -1021,18 +625,9 @@ func (t *BotTools) terminalRead(ctx context.Context, scope botToolScope, raw jso
 }
 
 func (t *BotTools) toolImages(paths []string) ([]core.ChatImage, error) {
-	seen := make(map[string]bool, len(paths))
-	normalized := make([]string, 0, len(paths))
-	for _, path := range paths {
-		path = strings.TrimSpace(path)
-		if path == "" || seen[path] {
-			continue
-		}
-		seen[path] = true
-		normalized = append(normalized, path)
-	}
-	if len(normalized) > botToolMaxImages {
-		return nil, fmt.Errorf("%w: images accepts at most %d paths, got %d", ErrBotToolPolicy, botToolMaxImages, len(normalized))
+	normalized, err := bottools.NormalizeImagePaths(paths)
+	if err != nil {
+		return nil, err
 	}
 	images := make([]core.ChatImage, 0, len(normalized))
 	total := 0

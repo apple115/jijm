@@ -73,11 +73,11 @@ func TestRemoteChatWorkingFollowsTheProjection(t *testing.T) {
 	}
 	l.state = remoteChatOnline
 
-	// A local chat has no host projection, whatever the link says.
+	// A chat bound to no host has no projection to read, whatever the link
+	// says about the chat it watches.
 	local := &chatState{meta: Chat{ID: "abcdef91", Title: "local"}}
-	local.orchWorking = true
 	if a.remoteChatWorking(local) {
-		t.Fatal("a local chat was read as a remote working chat")
+		t.Fatal("a chat without a host was read as a remote working chat")
 	}
 }
 

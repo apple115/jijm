@@ -16,12 +16,46 @@ func cacheSnapshot(t *testing.T, owner review.Owner, content string) *review.Rev
 	s := &review.ReviewSnapshot{Request: review.Request{Owner: owner, Mode: review.Workspace}, BaseSHA: "base", Fingerprint: review.Hash(content),
 		Files: []review.File{{ID: "file", Old: review.Version{Hash: review.Hash(""), Complete: true}, New: review.Version{Path: "file", Content: content, Complete: true, Hash: review.Hash(content)}, PatchComplete: true}}, Coverage: review.Coverage{Complete: true}}
 	var err error
-	s.ID, err = reviewSnapshotID(*s)
+	s.ID, err = ReviewSnapshotID(*s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.CapturedAt = time.Now()
 	return s
+}
+
+// TestReviewSnapshotIDHashesZeroedContents pins the hash input: identity and
+// capture time are cleared, so a cache hit and a fresh capture of the same
+// bytes name the same snapshot.
+func TestReviewSnapshotIDHashesZeroedContents(t *testing.T) {
+	s := review.ReviewSnapshot{
+		Request:   review.Request{Owner: review.Owner{Machine: "box", Worktree: "/work"}, Mode: review.Workspace},
+		BaseSHA:   "base",
+		TargetSHA: "worktree",
+		Files:     []review.File{{ID: "file", New: review.Version{Path: "a", Content: "one\n", Hash: review.Hash("one\n"), Complete: true}}},
+		Coverage:  review.Coverage{Complete: true},
+	}
+	id, err := ReviewSnapshotID(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zeroed := s
+	zeroed.ID, zeroed.CapturedAt = "", time.Time{}
+	data, err := json.Marshal(zeroed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := review.Hash("review-v1\x00" + string(data)); id != want || len(id) != 64 {
+		t.Fatalf("id = %q, want the hash of the zeroed snapshot %q", id, want)
+	}
+	s.ID, s.CapturedAt = "other", time.Unix(1700000000, 0)
+	if again, err := ReviewSnapshotID(s); err != nil || again != id {
+		t.Fatalf("identity or capture time changed the id: %q %v", again, err)
+	}
+	s.Files[0].New = review.Version{Path: "a", Content: "two\n", Hash: review.Hash("two\n"), Complete: true}
+	if changed, err := ReviewSnapshotID(s); err != nil || changed == id {
+		t.Fatalf("different contents reused the id: %q %v", changed, err)
+	}
 }
 
 func TestReviewCacheIsolationImmutabilityAndBounds(t *testing.T) {

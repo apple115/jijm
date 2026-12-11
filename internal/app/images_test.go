@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"image"
 	"image/color"
 	"image/draw"
@@ -19,7 +18,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/claude"
 	"jijm/internal/transcript"
 )
 
@@ -272,91 +270,6 @@ func TestAddDraftImagesEnforcesTotalLimit(t *testing.T) {
 	if len(a.draftImages) != 2 || len(a.notices) != 1 ||
 		!strings.Contains(a.notices[0].text, "5 MB") {
 		t.Fatalf("draft %d notices %+v", len(a.draftImages), a.notices)
-	}
-}
-
-func TestSendImageOnly(t *testing.T) {
-	a := New("")
-	c := activeChat(t, a)
-	orch := &fakeOrch{images: make(chan []claude.Image, 1)}
-	c.orch = orch
-	a.orch = orch
-
-	a.draftImages = []ChatImage{{
-		Name:      "shot.png",
-		MediaType: "image/png",
-		Data:      pngBytes(t),
-	}}
-
-	a.send("")
-
-	if len(a.chat) != 1 {
-		t.Fatalf("chat %+v", a.chat)
-	}
-	item := a.chat[0]
-	if item.Kind != ChatUser || item.Text != "" || len(item.Images) != 1 {
-		t.Fatalf("item %+v", item)
-	}
-	if len(a.draftImages) != 0 || len(c.images) != 0 {
-		t.Fatalf("composer not cleared: %+v %+v", a.draftImages, c.images)
-	}
-	select {
-	case got := <-orch.images:
-		if len(got) != 1 || got[0].MediaType != "image/png" || len(got[0].Data) == 0 {
-			t.Fatalf("turn images %+v", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("an image-only turn was never sent")
-	}
-}
-
-func TestSendTextWithImageKeepsBoth(t *testing.T) {
-	a := New("")
-	c := activeChat(t, a)
-	orch := &fakeOrch{turns: make(chan string, 1), images: make(chan []claude.Image, 1)}
-	c.orch = orch
-	a.orch = orch
-	a.draftImages = []ChatImage{{Name: "shot.png", MediaType: "image/png", Data: []byte("png")}}
-
-	a.send("  what is this?  ")
-
-	if len(a.chat) != 1 || a.chat[0].Text != "what is this?" || len(a.chat[0].Images) != 1 {
-		t.Fatalf("chat %+v", a.chat)
-	}
-	select {
-	case got := <-orch.turns:
-		if got != "what is this?" {
-			t.Fatalf("turn %q", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("text was never sent")
-	}
-	select {
-	case got := <-orch.images:
-		if len(got) != 1 {
-			t.Fatalf("turn images %+v", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("image was never sent")
-	}
-}
-
-func TestImageOnlyTurnQueuesWhileSidecarStarts(t *testing.T) {
-	a := New("")
-	a.runCtx = context.Background()
-	c := activeChat(t, a)
-	// The sidecar is already starting; startChatOrchestrator leaves this
-	// send in pending instead of spawning a second one.
-	c.orchStarting = true
-	a.draftImages = []ChatImage{{Name: "shot.png", MediaType: "image/png", Data: []byte("png")}}
-
-	a.send("")
-
-	if len(c.pending) != 1 || c.pending[0].text != "" || len(c.pending[0].images) != 1 {
-		t.Fatalf("pending %+v", c.pending)
-	}
-	if len(c.items) != 1 || len(c.items[0].Images) != 1 {
-		t.Fatalf("items %+v", c.items)
 	}
 }
 

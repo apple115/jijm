@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
+	jui "jijm/internal/ui"
 )
 
 // filePickerList records the rows the chooser's List holds, keyed by
@@ -64,7 +64,7 @@ func settingsFrameTick() *ui.Signal[int] {
 func (a *App) applyTheme() {
 	c := ui.Current()
 	setTextSizePreferences(a.cfg.Sizes)
-	light, dark := *lightAppearance, *darkAppearance
+	light, dark := *jui.LightAppearance, *jui.DarkAppearance
 	for _, theme := range []*ui.Theme{&light, &dark} {
 		theme.Font = a.fontFamily(fontInterface)
 		// Body text is the window's baseline: Markdown headings and inherited
@@ -121,27 +121,6 @@ func (a *App) settingsView() {
 	// The settings file chooser is drawn after the frame, so it stays above
 	// the content it belongs to.
 	a.pathPickerInSettings()
-}
-
-func (a *App) screenCastSettings() {
-	if runtime.GOOS != "darwin" {
-		return
-	}
-	t := ui.Current().Theme()
-	a.settingsFormRow("screen cast permissions", i18n.T("Screen cast", "投屏"), func() {
-		ui.Row().Style(style.Gap(8)).Children(func() {
-			ui.Button(i18n.T("Screen recording", "录屏权限")).Label("screen cast recording permission").
-				Style(style.Height(28), style.Padding(0, 16), style.Radius(6), style.FontSize(textSize(textInterface, -0.5)), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t)))).
-				OnClick(func() {
-					a.requestScreenRecording()
-				})
-			ui.Button(i18n.T("Screen control", "操控权限")).Label("screen cast control permission").
-				Style(style.Height(28), style.Padding(0, 16), style.Radius(6), style.FontSize(textSize(textInterface, -0.5)), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t)))).
-				OnClick(func() {
-					a.requestScreenControl()
-				})
-		})
-	})
 }
 
 // settingsMobile draws the mobile listener switch, status, port and the
@@ -220,10 +199,7 @@ func (a *App) settingsMobile() {
 					})
 				})
 				ui.Show(offConfirm, func() {
-					title, button, consequence := i18n.T("Turn off local host?", "关闭本机 host？"), i18n.T("Turn off host", "关闭 host"), i18n.T("Sessions bound to this machine will show host offline; they stay readable and messages queue until re-enabled.", hostRoleOffWarning)
-					if a.guiClient {
-						title, button, consequence = i18n.T("Turn off mobile access?", "关闭移动端连接？"), i18n.T("Turn off", "关闭连接"), i18n.T("Connected phones will disconnect; local sessions continue running on the host.", "已连接的手机会断开，本机会话继续由 host 执行。")
-					}
+					title, button, consequence := i18n.T("Turn off mobile access?", "关闭移动端连接？"), i18n.T("Turn off", "关闭连接"), i18n.T("Connected phones will disconnect; local sessions continue running on the host.", "已连接的手机会断开，本机会话继续由 host 执行。")
 					ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(16, 0, 8, 0)).Children(func() {
 						ui.Text(title).Style(style.FontSize(textSize(textInterface, 0.5)), style.FontWeight(600), style.TextColor(settingsTextPrimary(c.Theme())), style.Width(style.Fill))
 						ui.Text(consequence).Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextSecondary(c.Theme())), style.Width(style.Fill))
@@ -277,9 +253,6 @@ func (a *App) settingsMobile() {
 						Danger), style.Width(style.Fill))
 				})
 			})
-			if !a.guiClient {
-				a.screenCastSettings()
-			}
 		})
 
 		ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Label("relay settings").Children(func() {
@@ -753,16 +726,6 @@ func settingsThemeValue(label string) string {
 	return label
 }
 
-// settingsActionInk is the glyph ink of a settings row action. TextMuted
-// alone is too faint for a lone 13px stroke on the dialog surface, so idle
-// icons sit closer to body text and hover reaches it outright.
-func settingsActionInk(t *ui.Theme, hovered bool) style.Color {
-	if hovered {
-		return t.Text
-	}
-	return t.TextMuted.Mix(t.Text, 0.55)
-}
-
 // settingsRevealActions hides secondary row actions until the user hovers or
 // focuses within the enclosing .Group() row.
 func settingsRevealActions(build func()) {
@@ -784,7 +747,7 @@ func settingsIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func())
 	})
 	b.Children(func() {
 		settingsIconBox(ic, func() style.Color {
-			return settingsActionInk(ui.Current().Theme(), hovered.Get())
+			return jui.ActionInk(ui.Current().Theme(), hovered.Get())
 		})
 	})
 	if disabled {

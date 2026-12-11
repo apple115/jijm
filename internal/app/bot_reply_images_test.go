@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"jijm/internal/claude"
 )
@@ -33,10 +32,6 @@ func writeNoisePNG(t *testing.T, dir, name string, w, h int) string {
 		t.Fatal(err)
 	}
 	return path
-}
-
-func applyReplyEvent(a *App, c *chatState, raw json.RawMessage) {
-	a.applySDKForImages(c, raw, botReplyImageTextForMessage(claude.Message{Type: "event", Event: raw}))
 }
 
 func TestBotReplyImageTextAttachesEveryValidPicture(t *testing.T) {
@@ -123,42 +118,6 @@ func TestBotReplyImageTextEnforcesTheTotalBudget(t *testing.T) {
 	}
 }
 
-func TestBotReplyImagesJoinTheAssistantRow(t *testing.T) {
-	a := New("")
-	c := a.active()
-	if c == nil {
-		t.Fatal("no active chat")
-	}
-	dir := t.TempDir()
-	path := writeTestPNG(t, dir, "shot.png", 8, 6)
-
-	applyReplyEvent(a, c, claude.SynthesizeAssistantEvent("图在下面", "sonnet", []string{path}))
-	if len(c.items) != 1 || c.items[0].Kind != ChatAssistant {
-		t.Fatalf("rows = %+v", c.items)
-	}
-	if text := c.items[0].Text; !strings.HasPrefix(text, "图在下面") ||
-		!strings.Contains(text, "![shot.png](<"+path+">)") {
-		t.Fatalf("reply row = %q", text)
-	}
-
-	missing := filepath.Join(dir, "gone.png")
-	b := New("")
-	cb := b.active()
-	applyReplyEvent(b, cb, claude.SynthesizeAssistantEvent("文字还在", "sonnet", []string{missing}))
-	if len(cb.items) != 1 {
-		t.Fatalf("rows = %+v", cb.items)
-	}
-	text := cb.items[0].Text
-	if !strings.HasPrefix(text, "文字还在") || strings.Contains(text, "![") {
-		t.Fatalf("the reply text was harmed: %q", text)
-	}
-	for _, want := range []string{"1 张图片未能附加", "images[0] " + missing + ": cannot be read"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q in %q", want, text)
-		}
-	}
-}
-
 func TestBotReplyImageTextForMessageIgnoresFramesWithoutPictures(t *testing.T) {
 	if got := botReplyImageTextForMessage(claude.Message{Type: "turn_end"}); got != "" {
 		t.Fatalf("plain frame carried picture text: %q", got)
@@ -171,80 +130,5 @@ func TestBotReplyImageTextForMessageIgnoresFramesWithoutPictures(t *testing.T) {
 	got := botReplyImageTextForMessage(claude.Message{Type: "event", Event: claude.SynthesizeAssistantEvent("x", "sonnet", []string{path})})
 	if !strings.Contains(got, "![shot.png](<"+path+">)") {
 		t.Fatalf("picture text missing: %q", got)
-	}
-}
-
-func TestReplyImagesJoinTheRowThroughTheReader(t *testing.T) {
-	a := New("")
-	c := a.active()
-	c.generation = 7
-	dir := t.TempDir()
-	path := writeTestPNG(t, dir, "shot.png", 8, 6)
-	posted := make(chan func(), 8)
-	a.post = func(fn func()) { posted <- fn }
-	s := &capabilitySession{messages: make(chan claude.Message, 1)}
-	s.messages <- claude.Message{Type: "event", Event: claude.SynthesizeAssistantEvent("图在下面", "sonnet", []string{path})}
-	go a.readChatOrchestrator(c, s, 7)
-	waitCallback(t, posted)
-	if len(c.items) != 1 || !strings.Contains(c.items[0].Text, "![shot.png](<"+path+">)") {
-		t.Fatalf("reader row = %+v", c.items)
-	}
-	close(s.messages)
-	waitCallback(t, posted)
-}
-
-func TestBotPageRendersAReplyPicture(t *testing.T) {
-	a, tt, bot, _, _, _ := botSurfaceFixture(t)
-	dir := t.TempDir()
-	path := writeTestPNG(t, dir, "reply.png", 160, 100)
-	applyReplyEvent(a, bot, claude.SynthesizeAssistantEvent("截图在这里。", "sonnet", []string{path}))
-	a.loadActiveMirror(bot)
-
-	posted := make(chan func(), 16)
-	a.post = func(fn func()) { posted <- fn }
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		tt.Frame()
-		if _, ok := tt.Find("image " + path); ok {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the reply picture never rendered: %q", tt.Texts())
-		}
-		select {
-		case fn := <-posted:
-			fn()
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-	if !tt.HasText("截图在这里。") {
-		t.Fatalf("the reply text is missing: %q", tt.Texts())
-	}
-	if os.Getenv(shotEnv) == "1" {
-		tt.SetScale(shotScale)
-		tt.Frame()
-		saveShot(t, filepath.Join(shotArtifactDir(t), "bot-reply-image.png"), tt)
-	}
-}
-
-func TestBotPageKeepsTheReplyWhenAPictureIsMissing(t *testing.T) {
-	a, tt, bot, _, _, _ := botSurfaceFixture(t)
-	missing := filepath.Join(t.TempDir(), "gone.png")
-	applyReplyEvent(a, bot, claude.SynthesizeAssistantEvent("图片没找到，但文字要在。", "sonnet", []string{missing}))
-	a.loadActiveMirror(bot)
-	tt.Frame()
-	if !tt.HasText("图片没找到，但文字要在。") {
-		t.Fatalf("the reply text vanished: %q", tt.Texts())
-	}
-	if !tt.HasText("1 张图片未能附加") {
-		t.Fatalf("the degradation note is missing: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("image " + missing); ok {
-		t.Fatal("a missing picture drew a thumbnail")
-	}
-	if os.Getenv(shotEnv) == "1" {
-		tt.SetScale(shotScale)
-		tt.Frame()
-		saveShot(t, filepath.Join(shotArtifactDir(t), "bot-reply-image-missing.png"), tt)
 	}
 }

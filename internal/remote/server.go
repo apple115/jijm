@@ -24,6 +24,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"jijm/internal/core"
 	"jijm/internal/host"
 	"jijm/internal/localsync"
 )
@@ -513,17 +514,7 @@ func validChatItemID(id string) bool {
 	return true
 }
 
-func validClientChatID(id string) bool {
-	if len(id) != 8 {
-		return false
-	}
-	for _, r := range id {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
+func validClientChatID(id string) bool { return core.IsHexID(id, 8) }
 
 const (
 	clientMsgSeenTTL   = 24 * time.Hour

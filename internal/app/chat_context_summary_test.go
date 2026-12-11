@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -112,47 +111,6 @@ func TestBotRowKindFoldsCompactionRecord(t *testing.T) {
 	}
 	if got := a.botRowKindOf(chatRow{item: ChatItem{Kind: ChatUser, Text: "hello"}}); got != botRowOutgoing {
 		t.Fatalf("person's message row kind = %v, want outgoing", got)
-	}
-}
-
-func TestBotRowKindFoldsStreamingDraft(t *testing.T) {
-	a, _, chat, _ := newChatDocsHarness(t)
-	partial, _, _ := strings.Cut(legacyContextSummary, "\n3. Files and Code Sections")
-	row := chatRow{item: ChatItem{ID: "as:live", Kind: ChatAssistant, Text: partial}}
-	if got := a.botRowKindOf(row); got != botRowIncoming {
-		t.Fatalf("a draft that never completes is a reply: got %v", got)
-	}
-	chat.stream = &chatStream{live: map[string]bool{"as:live": true}}
-	if got := a.botRowKindOf(row); got != botRowSystem {
-		t.Fatalf("streaming draft row kind = %v, want system", got)
-	}
-}
-
-func TestLiveCompactionRecordFolds(t *testing.T) {
-	a, _, chat, _ := newChatDocsHarness(t)
-	raw, err := json.Marshal(map[string]any{
-		"type":             "user",
-		"uuid":             "compact-1",
-		"isCompactSummary": true,
-		"message":          map[string]any{"role": "user", "content": compactContextSummary},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.applySDKFor(chat, raw)
-	if len(chat.items) != 1 {
-		t.Fatalf("rows %+v", chat.items)
-	}
-	if chat.items[0].Kind != ChatAssistant || chat.items[0].Text != compactContextSummary {
-		t.Fatalf("live compaction record %+v", chat.items[0])
-	}
-	tt := ui.NewTester(a.View, float32(1100), float32(960))
-	tt.Frame()
-	if _, ok := tt.Find("上下文摘要"); !ok {
-		t.Fatalf("context summary is missing: %q", tt.Texts())
-	}
-	if tt.HasText("Restore the preview") {
-		t.Fatalf("the record is visible before opening the fold: %q", tt.Texts())
 	}
 }
 

@@ -43,7 +43,7 @@ func (a *App) persistProjectionChat(chatID string, version uint64, items []ChatI
 }
 
 func (a *App) reconcileOutboxEcho(chatID string, incoming []remote.ChatItem) map[string]ChatItem {
-	if a.projection == nil || !a.guiClient {
+	if a.projection == nil {
 		return nil
 	}
 	entries := a.projection.OutboxForChat(chatID)

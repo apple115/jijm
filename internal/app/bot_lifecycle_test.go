@@ -13,6 +13,7 @@ import (
 
 	"jijm/internal/bot"
 	"jijm/internal/claude"
+	"jijm/internal/core"
 	"jijm/internal/memory"
 )
 
@@ -618,10 +619,10 @@ func TestRenameBotByIDOnlyTouchesItsBot(t *testing.T) {
 		t.Fatalf("primary work chat changed: %+v", got.meta)
 	}
 	project, _ := f.app.projectByID("p1")
-	if primaryRecord, ok := botByKeyFold(project, "p1"); !ok || primaryRecord.Name != "PM" {
+	if primaryRecord, ok := core.FindBot(project, "p1"); !ok || primaryRecord.Name != "PM" {
 		t.Fatalf("primary record changed: %+v", primaryRecord)
 	}
-	if secondRecord, ok := botByKeyFold(project, second.Key()); !ok || secondRecord.Name != "阿二" {
+	if secondRecord, ok := core.FindBot(project, second.Key()); !ok || secondRecord.Name != "阿二" {
 		t.Fatalf("second record = %+v", secondRecord)
 	}
 
@@ -671,7 +672,7 @@ func TestRenameBotRollsBackRecordWhenChatTitleFails(t *testing.T) {
 		t.Fatalf("persisted record after rollback = %+v", bots)
 	}
 	project, _ := f.app.projectByID("p1")
-	if got, ok := botByKeyFold(project, "p1"); !ok || got.Name != "PM" {
+	if got, ok := core.FindBot(project, "p1"); !ok || got.Name != "PM" {
 		t.Fatalf("loaded record after rollback = %+v", got)
 	}
 }

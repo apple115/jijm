@@ -87,13 +87,9 @@ type notificationState struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 
-	turns   map[string]notificationTurn
 	runs    map[string]Run
 	pending *notificationTarget
 	prompts map[notificationPromptKey]notificationPrompt
-	// completed remembers the last completed turn per chat so a repeated
-	// turn_end cannot push the same completion twice.
-	completed map[string]string
 }
 
 type notificationOperation uint8

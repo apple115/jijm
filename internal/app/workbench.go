@@ -9,9 +9,7 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The workbench shell: one 224 rail and one page. The legacy sidebar and
-// inspector stay reachable through New for their tests while the new shell
-// is selected by NewDesktop.
+// The workbench shell: one 224 rail and one page.
 const (
 	workbenchRailWidth     float32 = 224
 	workbenchChatListWidth float32 = 288
@@ -19,8 +17,8 @@ const (
 )
 
 const (
-	workbenchDesk   = "#E8E7E3"
-	workbenchCanvas = "#F4F4F1"
+	workbenchDesk   = jui.HairlineSand
+	workbenchCanvas = jui.SandSubtle
 )
 
 func workbenchHeadless() bool {
@@ -95,7 +93,7 @@ func pickerAppearance(base *ui.Theme) *ui.Theme {
 func workbenchPopover(anchor ui.Element, open *ui.Signal[bool], build func(panel ui.Element)) {
 	c := ui.Current()
 	ui.Popover(anchor, open, func(panel ui.Element) {
-		panel.Style(popoverIn, s.Width(228), s.Padding(6), s.Radius(12), s.Overflow(s.Clip), s.Background(jui.RaisedSurface(c.Theme())), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(jui.PopoverIn, s.Width(228), s.Padding(6), s.Radius(12), s.Overflow(s.Clip), s.Background(jui.RaisedSurface(c.Theme())), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		build(panel)
 	})
 }

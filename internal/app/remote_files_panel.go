@@ -26,13 +26,7 @@ type remoteFilesPanel struct {
 // remoteFilesPanelTarget is the active remote chat's Files source, the same
 // link and project its Git panel reads.
 func (a *App) remoteFilesPanelTarget() (remotePanelTarget, bool) {
-	c := a.active()
-	projectID := a.remoteChatProject(c)
-	l := a.remoteChatLink()
-	if c == nil || projectID == "" || l == nil {
-		return remotePanelTarget{}, false
-	}
-	return remotePanelTarget{link: l, chatID: c.meta.ID, projectID: projectID, host: remoteHostName(c)}, true
+	return a.remotePanelSource()
 }
 
 // remoteFilesTarget is the Files panel target one remote source browses.

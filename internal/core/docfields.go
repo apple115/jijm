@@ -43,3 +43,6 @@ func TruncateRunes(s string, limit int) string {
 	}
 	return string(r[:limit])
 }
+
+// CloneVV copies a version vector, so a caller that hands it to a doc write
+// or over the wire never aliases the state it was read from.

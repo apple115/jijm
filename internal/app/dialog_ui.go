@@ -178,7 +178,7 @@ func destructiveFooterAuto(cancelLabel, actionText, actionLabel, actionTip, reas
 }
 
 func dialogRule() {
-	hairline(s.Palette.Border, false)
+	jui.Hairline(s.Palette.Border, false)
 }
 
 func managementDialog(open *ui.Signal[bool], label string, body func(width, height float32, panel ui.Element)) {

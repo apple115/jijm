@@ -122,29 +122,6 @@ func (f *fakeOrch) Interrupt(context.Context) error {
 func (f *fakeOrch) Close() error                  { return nil }
 func (f *fakeOrch) Events() <-chan claude.Message { return nil }
 
-func TestSendQueuesForOrchestrator(t *testing.T) {
-	a := New("")
-	orch := &fakeOrch{turns: make(chan string, 1)}
-	a.orch = orch
-
-	a.send("hello there")
-
-	if len(a.chat) != 1 || a.chat[0].Kind != ChatUser || a.chat[0].Text != "hello there" {
-		t.Fatalf("chat %+v", a.chat)
-	}
-	if !a.orchWorking {
-		t.Fatal("a queued turn should show the working spinner")
-	}
-	select {
-	case got := <-orch.turns:
-		if got != "hello there" {
-			t.Fatalf("turn %q", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the orchestrator never received the turn")
-	}
-}
-
 func TestLaunchTriesTemplateThenDirectAgent(t *testing.T) {
 	fake := &fakeHC{calls: make(chan string, 32)}
 	client := hc.New(hc.Options{
@@ -308,44 +285,5 @@ func TestStartWorkerEmptyKindLaunchesPi(t *testing.T) {
 	}
 	if !slices.Equal(runs[1], []string{"pi"}) {
 		t.Fatalf("direct argv %q, want [pi]", runs[1])
-	}
-}
-
-func TestSendWhileSendingShowsOneToast(t *testing.T) {
-	a := New("")
-	c := newChatState("chat 1", "")
-	c.sending = true
-	orch := &fakeOrch{turns: make(chan string, 2)}
-	c.orch = orch
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.loadActiveMirror(c)
-
-	// Enter reaches send even though the glyph is disabled; say why once.
-	a.send("one")
-	a.send("two")
-	if len(a.notices) != 1 || !a.notices[0].isErr {
-		t.Fatalf("notices %+v", a.notices)
-	}
-	if len(c.items) != 0 {
-		t.Fatalf("a blocked message was appended: %+v", c.items)
-	}
-
-	// The turn ending lets a message through again, which re-arms the
-	// notice for the next blocked attempt.
-	c.sending = false
-	a.send("three")
-	select {
-	case got := <-orch.turns:
-		if got != "three" {
-			t.Fatalf("turn %q", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the unblocked message never reached the orchestrator")
-	}
-	c.sending = true
-	a.send("four")
-	if len(a.notices) != 2 {
-		t.Fatalf("notices after a new turn %+v", a.notices)
 	}
 }

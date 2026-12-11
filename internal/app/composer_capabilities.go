@@ -71,9 +71,6 @@ func (a *App) refreshSlash(chat *chatState, draft string) []claude.SlashCommand 
 		s.slashCursor = 0
 		s.slashReveal = true
 		s.slashHeight = 0
-		if !chat.commandsLoaded && chat.orchErr == "" && a.chatCommands(chat).err == "" && !a.chatIsRemote(chat) {
-			a.startChatOrchestrator(chat)
-		}
 	}
 	if query != s.slashQuery {
 		s.slashCursor = 0
@@ -112,9 +109,6 @@ func (a *App) modelStatus(chat *chatState) (string, string) {
 	}
 	tip := "Model: " + selected
 	confirmed := strings.TrimSpace(chat.currentModel)
-	if confirmed == "" {
-		confirmed = strings.TrimSpace(chat.orchModel)
-	}
 	if confirmed != "" && !sameWireModel(chat, confirmed, selected) {
 		tip += "；SDK 当前值：" + confirmed
 	}
@@ -128,14 +122,9 @@ func (a *App) modelStatus(chat *chatState) (string, string) {
 }
 
 func (a *App) composerModelName(chat *chatState) string {
-	// currentModel is the SDK's own report; orchModel is what the live
-	// process was started with and survives until its init arrives. The
-	// selection is only the last fallback, so a failed switch never reads
-	// as the model in force.
+	// currentModel is the host's own report. The selection is only the last
+	// fallback, so a failed switch never reads as the model in force.
 	value := chat.currentModel
-	if value == "" {
-		value = chat.orchModel
-	}
 	if value == "" {
 		value = a.chatModel(chat)
 	}
@@ -156,9 +145,6 @@ func (a *App) composerModelName(chat *chatState) string {
 
 func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
 	base := chat.models
-	if len(base) == 0 && !a.chatIsRemote(chat) && chatEngineID(chat.meta) == chatengine.Claude {
-		base = claude.LocalModels()
-	}
 	if chat.meta.Model == "" && !isCatalogEngine(chat.meta) {
 		return base
 	}
@@ -174,23 +160,13 @@ func (a *App) composerModelsFailure(chat *chatState) string {
 	if chat.modelError != "" {
 		return chat.modelError
 	}
-	if !a.chatIsRemote(chat) {
-		if isCatalogEngine(chat.meta) {
-			return chat.orchErr
-		}
-		return ""
-	}
 	return a.chatCommands(chat).err
 }
 
 func (a *App) loadComposerModels(chat *chatState) {
-	if a.chatIsRemote(chat) {
-		if a.composerModelsFailure(chat) == "" {
-			a.retryRemoteChatCommands(chat)
-		}
-		return
+	if a.composerModelsFailure(chat) == "" {
+		a.retryRemoteChatCommands(chat)
 	}
-	a.startChatOrchestrator(chat)
 }
 
 func (a *App) chooseComposerModel(chat *chatState, value string) {

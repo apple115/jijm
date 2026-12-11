@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
+	jui "jijm/internal/ui"
 )
 
 type terminalPresetEditorState struct {
@@ -177,7 +178,7 @@ func (a *App) settingsTerminalPresetsSection() {
 			ui.Text(i18n.T("No launch presets yet.", "还没有配置快捷启动预设。")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)))
 		})
 		ui.For(presets, func(pr TerminalPreset) string { return pr.ID }, func(pr TerminalPreset) {
-			a.terminalPresetRow(pr, listRowExitTransition)
+			a.terminalPresetRow(pr, jui.ListRowExitTransition)
 		})
 		ui.Show(sel(a, func() bool { return ed.open }), func() {
 			a.terminalPresetEditorView(ed, nameSig, commandSig, errShown, errText)

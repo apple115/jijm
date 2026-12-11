@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -195,4 +197,36 @@ func dialAppBlobClient(t *testing.T, addr, fingerprint string, device remote.Dev
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+// appendAssistant seeds one assistant row on a chat, the way a transcript
+// replay or a host projection lands it: the id is the message uuid plus its
+// block index, so a repeated frame updates that row instead of adding one.
+// Tests use it to put words on screen that the file and reference chips are
+// derived from.
+func (a *App) appendAssistant(id, text string) {
+	if c := a.active(); c != nil {
+		a.appendAssistantFor(c, id, text)
+	}
+}
+
+func (a *App) appendAssistantFor(c *chatState, id, text string) {
+	text = strings.TrimSpace(text)
+	if c == nil || text == "" {
+		return
+	}
+	if id == "" {
+		c.seq++
+		id = fmt.Sprintf("as:%d", c.seq)
+	}
+	for i := range c.items {
+		if c.items[i].ID == id && c.items[i].Kind == ChatAssistant {
+			c.items[i].Text = text
+			c.items[i].Files = chatAssistantFiles(c, text)
+			c.touchItems()
+			a.mirrorActive(c)
+			return
+		}
+	}
+	a.appendChatItem(c, ChatItem{ID: id, Kind: ChatAssistant, Text: text})
 }

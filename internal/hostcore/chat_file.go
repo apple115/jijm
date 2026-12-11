@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"jijm/internal/core"
+	"jijm/internal/fsutil"
 	"jijm/internal/host"
 	"jijm/internal/remote"
 )
@@ -83,7 +84,7 @@ func LoadChatFile(origin core.ChatFileOrigin, refPath string) (remote.ChatFileRe
 	info, err := os.Stat(abs)
 	var notice string
 	if err != nil {
-		if os.IsNotExist(err) && !isAbs && !dirHint && rootClean != "" && chatFilePathWithin(rootClean, abs) {
+		if os.IsNotExist(err) && !isAbs && !dirHint && rootClean != "" && fsutil.PathWithin(rootClean, abs) {
 			slashClean := filepath.ToSlash(clean)
 			hits := findChatFileSuffix(rootClean, slashClean)
 			switch len(hits) {
@@ -136,19 +137,8 @@ func chatFileReadError(err error) error {
 	}
 }
 
-func chatFilePathWithin(root, target string) bool {
-	if root == "" || target == "" {
-		return false
-	}
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
 func chatFileDisplayPath(abs, root string) string {
-	if root != "" && chatFilePathWithin(root, abs) {
+	if root != "" && fsutil.PathWithin(root, abs) {
 		rel, err := filepath.Rel(root, abs)
 		if err == nil {
 			if rel == "." {

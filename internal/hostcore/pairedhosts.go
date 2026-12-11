@@ -1226,63 +1226,56 @@ func (w *PairedHostWorker) clientConfig() (remote.ClientConfig, error) {
 	return remoteClientConfig(w.record, w.mgr.cfg.DialTimeout)
 }
 
-// remoteClientConfig builds the handshake and budget half of a paired record's
-// dial config: its direct addresses plus the identity a handshake needs. The
-// relay is not part of it — remoteRelayConfig carries it and the transport (or
-// remoteDialConfig, for a single-connection dial) decides when to try it.
-func remoteClientConfig(record HostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
-	if record.Local {
-		cfg := remote.ClientConfig{
-			Addrs:      []string{strings.TrimSpace(record.Socket)},
-			DeviceID:   record.DeviceID,
-			DeviceName: core.LocalHostname(),
-			Local:      true,
-		}
-		if dialTimeout > 0 {
-			cfg.ConnectTimeout = dialTimeout
-			cfg.HandshakeTimeout = dialTimeout
-		}
-		return cfg, nil
-	}
-	psk, err := record.pairingPSK()
-	if err != nil {
-		return remote.ClientConfig{}, err
-	}
-	cfg := remote.ClientConfig{
-		Addrs:           append([]string(nil), record.Addrs...),
+// dialSpec is one record as the primitives remote builds a dial config from.
+// The link is one stable group id per paired host: the sync connection and the
+// live chat connection join one relay slot even when they were opened by
+// different code paths.
+func dialSpec(record HostRecord, dialTimeout time.Duration) remote.PairedHostDial {
+	return remote.PairedHostDial{
+		Local:           record.Local,
+		Socket:          record.Socket,
+		Addrs:           record.Addrs,
 		CertFingerprint: record.CertFingerprint,
 		DeviceID:        record.DeviceID,
 		DeviceName:      core.LocalHostname(),
-		PSK:             psk,
+		Link:            remoteLinkID(record.HostID),
+		RelayURL:        record.RelayURL,
+		Room:            record.Room,
+		DialTimeout:     dialTimeout,
 	}
-	if dialTimeout > 0 {
-		cfg.ConnectTimeout = dialTimeout
-		cfg.HandshakeTimeout = dialTimeout
-	}
-	return cfg, nil
 }
 
-// remoteRelayConfig is the relay candidate of one paired record, including the
-// link group its sockets share. ok is false for a record with no relay; the
-// caller then dials its direct addresses only. A record with just one of URL
-// and Room is refused earlier by validate, so both-or-neither is the shape
-// here.
+// withPairingKey fills in the record's pairing secret, which only a dial that
+// handshakes needs: a record whose secret is unusable is refused here instead
+// of dialed with none. A local record has no key.
+func withPairingKey(spec remote.PairedHostDial, record HostRecord) (remote.PairedHostDial, error) {
+	if spec.Local {
+		return spec, nil
+	}
+	psk, err := record.pairingPSK()
+	if err != nil {
+		return remote.PairedHostDial{}, err
+	}
+	spec.PSK = psk
+	return spec, nil
+}
+
+// remoteClientConfig is the handshake and budget half of a paired record's dial
+// config. The relay is not part of it — remoteRelayConfig carries it and the
+// transport (or remoteDialConfig, for a single-connection dial) decides when to
+// try it.
+func remoteClientConfig(record HostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
+	spec, err := withPairingKey(dialSpec(record, dialTimeout), record)
+	if err != nil {
+		return remote.ClientConfig{}, err
+	}
+	return spec.ClientConfig(), nil
+}
+
+// remoteRelayConfig is the relay candidate of one paired record. ok is false for
+// a record with no relay; the caller then dials its direct addresses only.
 func remoteRelayConfig(record HostRecord, dialTimeout time.Duration) (remote.RelayClientConfig, bool) {
-	if record.Local || record.RelayURL == "" || record.Room == "" {
-		return remote.RelayClientConfig{}, false
-	}
-	relay := remote.RelayClientConfig{
-		URL:  record.RelayURL,
-		Room: record.Room,
-		// One stable group id per paired host: the sync connection and the
-		// live chat connection join one relay slot even when they were opened
-		// by different code paths.
-		Link: remoteLinkID(record.HostID),
-	}
-	if dialTimeout > 0 {
-		relay.ConnectTimeout = dialTimeout
-	}
-	return relay, true
+	return dialSpec(record, dialTimeout).RelayConfig()
 }
 
 // remoteLinkID derives the relay link id of one paired host. It is stable
@@ -1298,14 +1291,11 @@ func remoteLinkID(hostID string) string {
 // record's link group. It is what a caller that dials without a shared
 // transport uses.
 func remoteDialConfig(record HostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
-	cfg, err := remoteClientConfig(record, dialTimeout)
+	spec, err := withPairingKey(dialSpec(record, dialTimeout), record)
 	if err != nil {
-		return cfg, err
+		return remote.ClientConfig{}, err
 	}
-	if relay, ok := remoteRelayConfig(record, dialTimeout); ok {
-		cfg = remote.ClientConfigWithRelay(cfg, relay)
-	}
-	return cfg, nil
+	return spec.DialConfig(), nil
 }
 
 // run is the worker state machine: connect the host's one transport, then run

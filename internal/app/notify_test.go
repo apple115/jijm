@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -11,10 +10,8 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/hc"
-	"jijm/internal/platform"
 	"jijm/internal/remote"
 )
 
@@ -101,84 +98,6 @@ func noNotificationPost(t *testing.T, posted <-chan func()) {
 	}
 }
 
-func finishNotificationTurn(a *App, c *chatState, id string, failed bool) {
-	finishNotificationReply(a, c, id, "待验收：已修复登录，请检查重新登录。", failed)
-}
-
-func finishNotificationReply(a *App, c *chatState, id, reply string, failed bool) {
-	body, _ := json.Marshal(reply)
-	a.onClaudeFor(c, claude.Message{Type: "event", Event: json.RawMessage(`{"type":"assistant","uuid":"` + id + `","message":{"content":[{"type":"text","text":` + string(body) + `}]}}`)})
-	a.onClaudeFor(c, claude.Message{Type: "event", Event: json.RawMessage(`{"type":"result","uuid":"result-` + id + `"}`)})
-	a.onClaudeFor(c, claude.Message{Type: "turn_end", IsError: failed})
-}
-
-func TestNotificationTurnRequiresLiveActivityAndDedupes(t *testing.T) {
-	a, fake, posted := notificationHarness(t)
-	c := a.active()
-	c.meta.Title, c.meta.ProjectID = "fix auth", "project1"
-	a.projects = []Project{{ID: "project1", Name: "Accounts"}}
-	// A stray end at startup and a historical projection do not count.
-	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
-	a.applySDKFor(c, json.RawMessage(`{"type":"result","uuid":"old"}`))
-	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
-	noNotificationPost(t, posted)
-	finishNotificationReply(a, c, "answer", "普通回答", false)
-	noNotificationPost(t, posted)
-
-	finishNotificationTurn(a, c, "one", false)
-	notificationPost(t, posted)
-	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
-	a.onClaudeFor(c, claude.Message{Type: "event", Event: json.RawMessage(`{"type":"result","uuid":"result-one"}`)})
-	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
-	noNotificationPost(t, posted)
-	_, shown := fake.snapshot()
-	if len(shown) != 1 || shown[0].Title != "Accounts · 待验收" || shown[0].Body != "已修复登录，请检查重新登录。" {
-		t.Fatalf("turn notifications: %+v", shown)
-	}
-	if target, ok := parseNotificationTarget(shown[0].ID); !ok || target.Chat != c.meta.ID || target.Project != "project1" || target.Item == "" {
-		t.Fatalf("lost click destination: %+v", shown[0])
-	}
-	finishNotificationTurn(a, c, "two", true)
-	noNotificationPost(t, posted)
-	_, shown = fake.snapshot()
-	if len(shown) != 1 || c.orchWorking {
-		t.Fatalf("second turn: %+v, working=%v", shown, c.orchWorking)
-	}
-	finishNotificationReply(a, c, "blocker", "需要你处理：签名缺少证书，请选择一个签名身份。", false)
-	notificationPost(t, posted)
-	_, shown = fake.snapshot()
-	if len(shown) != 2 || shown[1].Title != "Accounts · 需要你处理" || shown[1].Body != "签名缺少证书，请选择一个签名身份。" {
-		t.Fatalf("actionable blocker did not notify: %+v", shown)
-	}
-}
-
-func TestNotificationSwitchAndForegroundConsumeTransitions(t *testing.T) {
-	for _, mode := range []string{"off", "foreground"} {
-		t.Run(mode, func(t *testing.T) {
-			a, fake, posted := notificationHarness(t)
-			if mode == "off" {
-				a.cfg.Notifications = boolPtr(false)
-			} else {
-				a.windowActive = func() bool { return true }
-			}
-			a.notifySeeded = true
-			a.runs = []Run{{ID: "r1", Terminal: "t7", Status: "done", Turn: 1}}
-			a.watchNotifications(false)
-			finishNotificationTurn(a, a.active(), "one", false)
-			noNotificationPost(t, posted)
-			a.cfg.Notifications = boolPtr(true)
-			a.windowActive = func() bool { return false }
-			a.watchNotifications(false)
-			a.onClaudeFor(a.active(), claude.Message{Type: "turn_end"})
-			noNotificationPost(t, posted)
-			requests, shown := fake.snapshot()
-			if len(requests) != 0 || len(shown) != 0 {
-				t.Fatalf("suppressed history replayed: %v, %+v", requests, shown)
-			}
-		})
-	}
-}
-
 func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 	a, fake, posted := notificationHarness(t)
 	term := workingTerminal("box/t7", "build", "claude", "run1")
@@ -230,80 +149,6 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 	_, shown = fake.snapshot()
 	if len(shown) != 2 {
 		t.Fatalf("snapshots notified or live event missed: %+v", shown)
-	}
-}
-
-func TestNotificationPermissionNeverPromptsFromAutomaticEvents(t *testing.T) {
-	for _, access := range []notificationAuthorization{notificationNotDetermined, notificationDenied, notificationUnavailable} {
-		t.Run(string(rune('0'+access)), func(t *testing.T) {
-			a, fake, posted := notificationHarness(t)
-			fake.access = access
-			finishNotificationTurn(a, a.active(), "one", false)
-			notificationPost(t, posted)
-			a.notifyRun(Run{ID: "r1", Terminal: "t7", Status: "blocked"})
-			notificationPost(t, posted)
-			requests, shown := fake.snapshot()
-			if len(requests) != 2 || requests[0] || requests[1] || len(shown) != 0 {
-				t.Fatalf("background prompt or send: %v, %+v", requests, shown)
-			}
-			if a.notifications.access != access {
-				t.Fatalf("permission hidden: %+v", a.notifications)
-			}
-			if _, _, problem := a.notificationStatusText(); !problem {
-				t.Fatal("unavailable permission has no status warning")
-			}
-		})
-	}
-}
-
-func TestNotificationApprovalRoutesToTheExactLiveRequest(t *testing.T) {
-	a, fake, posted := notificationHarness(t)
-	c := a.active()
-	decisions := make(chan permissionDecisionCall, 2)
-	c.orch = &permissionSession{decisions: decisions}
-
-	for _, id := range []int{41, 42} {
-		a.onClaudeFor(c, claude.Message{Type: "permission_request", RequestID: id,
-			Payload: json.RawMessage(`{"tool_name":"Bash","input":{"command":"git status --short"}}`)})
-		notificationPost(t, posted)
-	}
-	_, shown := fake.snapshot()
-	first, firstOK := parseNotificationTarget(shown[0].ID)
-	second, secondOK := parseNotificationTarget(shown[1].ID)
-	if !firstOK || !secondOK || first.Approval == "" || second.Approval == "" || first.Item == second.Item {
-		t.Fatalf("approval notifications did not carry independent request tokens: %+v", shown)
-	}
-	if !strings.Contains(shown[1].Body, "git status --short") {
-		t.Fatalf("approval does not display the command: %+v", shown[1])
-	}
-	a.HandleNotificationAction(shown[1].ID, platform.NotificationAllowOnce)
-	notificationPost(t, posted)
-	if got := waitPermissionDecision(t, decisions); got != (permissionDecisionCall{requestID: 42, allow: true}) {
-		t.Fatalf("button answered the wrong request: %+v", got)
-	}
-	a.onClaudeFor(c, claude.Message{Type: "permission_expired", RequestID: 41})
-	a.HandleNotificationAction(shown[0].ID, platform.NotificationDeny)
-	notificationPost(t, posted)
-	if c.items[0].PermissionState != permissionExpired || c.items[1].PermissionState != permissionAllowed || len(a.notifications.prompts) != 0 {
-		t.Fatalf("button or expiry left a prompt in the wrong state: %+v", c.items)
-	}
-	select {
-	case got := <-decisions:
-		t.Fatalf("expired request was answered: %+v", got)
-	default:
-	}
-}
-
-func TestNotificationApprovalWithHiddenArgumentsOnlyOpensDetails(t *testing.T) {
-	a, fake, posted := notificationHarness(t)
-	c := a.active()
-	a.onClaudeFor(c, claude.Message{Type: "permission_request", RequestID: 41,
-		Payload: json.RawMessage(`{"tool_name":"Bash","input":{"command":"git status","cwd":"/private/secret"}}`)})
-	notificationPost(t, posted)
-	_, shown := fake.snapshot()
-	target, ok := parseNotificationTarget(shown[0].ID)
-	if !ok || target.Item == "" || target.Approval != "" || strings.Contains(shown[0].Body, "secret") {
-		t.Fatalf("unsafe notification leaked detail or exposed a button: %+v", shown)
 	}
 }
 
@@ -377,28 +222,6 @@ func TestNotificationSettingsEnableTestAndRefresh(t *testing.T) {
 	case <-fake.opened:
 	case <-time.After(time.Second):
 		t.Fatal("settings click was not forwarded")
-	}
-}
-
-func TestNotificationFailurePersistsWithoutInterruptingChat(t *testing.T) {
-	for _, failure := range []error{errors.New("notification center unavailable"), mygo.ErrNotificationsDenied, context.DeadlineExceeded} {
-		t.Run(failure.Error(), func(t *testing.T) {
-			a, fake, posted := notificationHarness(t)
-			fake.err = failure
-			finishNotificationTurn(a, a.active(), "one", false)
-			notificationPost(t, posted)
-			if !errors.Is(a.notifications.err, failure) || a.orchWorking || len(a.notices) != 0 {
-				t.Fatalf("failure lost or disrupted turn: %+v", a.notifications)
-			}
-			a.openSettings()
-			notificationPost(t, posted)
-			if !errors.Is(a.notifications.err, failure) {
-				t.Fatal("opening settings erased delivery failure")
-			}
-			if _, _, problem := a.notificationStatusText(); !problem {
-				t.Fatal("failure is invisible in settings")
-			}
-		})
 	}
 }
 

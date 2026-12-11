@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"jijm/internal/core"
 )
 
 // TestLoadChatsDefaultsLegacyRole is the no-migration rule: a chat written
@@ -343,7 +345,7 @@ func TestAppUpdateBotPatchKeepsCreatedAndAdopts(t *testing.T) {
 		t.Fatalf("created moved to %d, want %d", updated.Created, primary.Created)
 	}
 	project, _ := f.app.projectByID("p1")
-	if got, ok := botByKeyFold(project, "p1"); !ok || got.Instructions != "只派活" {
+	if got, ok := core.FindBot(project, "p1"); !ok || got.Instructions != "只派活" {
 		t.Fatalf("loaded record = %+v", got)
 	}
 	stored, err := ListBots(f.ctx(), f.store, "p1")

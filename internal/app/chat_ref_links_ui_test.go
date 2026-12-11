@@ -244,23 +244,3 @@ func firstParagraphPoint(t *testing.T, tt *ui.Tester, sub string) (ui.Point, boo
 	}
 	return ui.Point{}, false
 }
-
-func TestChatRefStreamingRowLinks(t *testing.T) {
-	a := New("")
-	target := newChatState("流式目标", "")
-	target.meta.ID = "8dea3ed6"
-	a.chats = append(a.chats, target)
-	live := a.active()
-	a.appendAssistantFor(live, "as:live", "`8dea3ed6`")
-	live.stream = &chatStream{
-		live:  map[string]bool{"as:live": true},
-		shown: map[string]string{"as:live": "`8dea3ed6`"},
-	}
-	a.post = func(func()) {}
-	tt := ui.NewTester(a.View, float32(1200), float32(760))
-	tt.Frame()
-	clickChatRef(t, a, tt, "8dea3ed6", "8dea3ed6")
-	if a.activeChatID != "8dea3ed6" {
-		t.Fatalf("streaming link did not switch chat: %q", a.activeChatID)
-	}
-}

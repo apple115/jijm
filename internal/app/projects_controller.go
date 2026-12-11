@@ -83,7 +83,7 @@ func (a *App) machineSummary(machine string) string {
 // empty for this device and for a legacy hc-machine row: a named machine
 // describes where the path lives, so it keeps the hc flow.
 func (a *App) remoteProjectHostID(machine, hostID string) string {
-	if a.guiClient && (strings.TrimSpace(hostID) == "" || hostID == a.localDeviceID()) {
+	if strings.TrimSpace(hostID) == "" || hostID == a.localDeviceID() {
 		hostID = a.localExecutionHostID()
 	}
 	return projectHostBinding(machine, hostID, a.localDeviceID())
@@ -888,31 +888,7 @@ func (a *App) commitProjectPath(id, path string, workers int) {
 		if workers > 0 {
 			a.notify("已运行的 worker 仍使用旧目录", false)
 		}
-		a.syncProjectCwd(id)
 	})
-}
-
-// syncProjectCwd makes the chats bound to a project use its new path. An
-// idle sidecar restarts at once. A running or starting sidecar is never
-// cut: it is marked stale so syncChatOrchestratorProject and
-// alignChatProject replace it once ready and its turns end.
-func (a *App) syncProjectCwd(id string) {
-	if id == "" {
-		return
-	}
-	for _, ch := range a.chats {
-		if ch.meta.ProjectID != id {
-			continue
-		}
-		// Mark before the nil skip. A starting sidecar has no ch.orch yet,
-		// and its ready callback compares orchProjectID to align itself;
-		// clearing it here is what carries the new path there.
-		ch.orchProjectID = ""
-		if ch.orch == nil || ch.orchWorking || ch.orchStarting {
-			continue
-		}
-		a.restartChatOrchestrator(ch)
-	}
 }
 
 // selectProject delegates the session change to the project's own chat.
@@ -963,10 +939,6 @@ func (a *App) deleteProject(id string) {
 	}
 	p, ok := a.projectByID(id)
 	if !ok {
-		return
-	}
-	if id == a.selectedProjectID && (a.orchWorking || a.orchStarting) {
-		a.notify("编排器运行中，稍后再删除当前项目", true)
 		return
 	}
 	if a.docStore() == nil {
@@ -1192,7 +1164,7 @@ func (a *App) projectFormTargetKey() string {
 // becoming machine names.
 func (a *App) projectTargetOptions() []projectTargetOption {
 	local := projectTargetOption{key: "local", label: "本机"}
-	if id := a.localExecutionHostID(); a.guiClient && id != "" {
+	if id := a.localExecutionHostID(); id != "" {
 		local.key, local.hostID = "host:"+id, id
 	}
 	opts := []projectTargetOption{local}

@@ -6,8 +6,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -19,12 +17,11 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/chatengine"
+	"jijm/internal/core"
 	"jijm/internal/hc"
 	"jijm/internal/i18n"
 	"jijm/internal/remote"
 	"jijm/internal/transcript"
-	"jijm/internal/workflow"
 )
 
 const (
@@ -275,32 +272,19 @@ type App struct {
 	// clipboardBusy guards the background read of a pasteboard picture, so
 	// a held paste key does not start a helper per repeat.
 	clipboardBusy bool
-	sending       bool
+	// sending is set while a worker launch owns the composer of the chat
+	// that started it (app.go launch).
+	sending bool
 
 	// hcWorker is the hc surface the run card's controls use. Production
 	// leaves it nil, which means a.hc; tests install a fake
 	// (worker_actions.go).
 	hcWorker workerAPI
 	// worker is the run card's control state (worker_actions.go).
-	worker    workerState
-	workflows *workflow.Service
+	worker workerState
 
-	// orch is the Claude Agent SDK session (docs/architecture.md 4.3).
-	// A nil orch means the chat cannot send yet: it is starting, failed,
-	// or the sidecar exited.
-	orch         engineSession
-	orchErr      string
-	orchWorking  bool
-	orchStarting bool
-	orchActing   bool
-	orchQueued   int
-	sessionID    string
-	stopping     bool
-	runCtx       context.Context
-
-	// orchLog is the sidecar stderr file shared by every chat
-	// (orchestrator.go). Created lazily on the first write.
-	orchLog *sidecarLog
+	stopping bool
+	runCtx   context.Context
 
 	newWorker     newWorkerForm
 	newWorkerOpen bool
@@ -351,15 +335,11 @@ type App struct {
 	// in its chatState. The version is the CAS token for jijm.chats.
 	chats         []*chatState
 	activeChatID  string
-	startupChatID string // only this chat may inherit the legacy session on an empty document
+	startupChatID string // the chat New made before the document arrived
 	// restoreChatID is the saved active_chat, held until jijm.chats
 	// arrives. It is separate from activeChatID because a snapshot can hit
 	// first and a fallback must not forget the saved choice.
 	restoreChatID string
-	// restoreSessionID is the legacy settings.session_id. It seeds the
-	// first chat when the chats document is empty, then is folded into
-	// that chat's own session_id.
-	restoreSessionID string
 	// newChatHostPicker is open while the new-session popover asks which
 	// host a projectless chat binds to. lastNewChatHostID remembers that
 	// choice for the next projectless chat; both live in App memory only.
@@ -386,18 +366,14 @@ type App struct {
 	chatsLoadSeq int
 	chatsSaveSeq int
 
-	// localDocs is the workspace document service. In host mode it is the
-	// writable local store; in GUI mode it is the read projection cache.
+	// localDocs is the workspace document service: this shell's read
+	// projection cache of the host's documents.
 	// Start opens it before hc; a test leaves it nil and injects
 	// docsOverride instead.
 	localDocs  localDocsAPI
 	projection *projectionStore
 	outboxBusy map[string]bool
-	// guiClient marks this process as the desktop UI only: a separate host
-	// owns the documents and executes chats.
-	guiClient bool
 	// localHostEndpoint is this machine's host discovery, read at startup.
-	// Only GUI mode uses it.
 	localHostEndpoint *remote.LocalEndpoint
 	localMobile       localMobileClient
 	// remoteHosts is the client-side manager for paired remote hosts
@@ -449,11 +425,6 @@ type App struct {
 	// (docs/architecture.md 9.3).
 	notified     map[string]bool
 	notifySeeded bool
-	// parkWoken dedupes wait wakes by (address, turn, state). Every
-	// snapshot seeds terminals that are already finished or lost, so a
-	// wait that ended while jijm was not watching is baseline, not news
-	// (docs/companion.md 6.2). Memory only.
-	parkWoken map[string]bool
 
 	// cfg is the persisted settings loaded at Start; the settings modal
 	// edits it and queues the same patch to disk. UI thread only.
@@ -479,7 +450,9 @@ type App struct {
 	notices []notice
 }
 
-// New creates the shell. hcPath may be empty when hc is not installed.
+// New creates the shell. hcPath may be empty when hc is not installed. The
+// shell is the desktop UI only: a separate host owns the documents and
+// executes chats.
 func New(hcPath string) *App {
 	cwd, _ := os.Getwd()
 	homeDir, _ := os.UserHomeDir()
@@ -500,13 +473,11 @@ func New(hcPath string) *App {
 		readKeys:           make(map[string]string),
 		readAgain:          make(map[string]int),
 		notified:           make(map[string]bool),
-		parkWoken:          make(map[string]bool),
 		historyTried:       make(map[string]bool),
 		templates:          make(map[string]*templateCheckState),
 		newWorker:          newWorkerForm{Kind: "pi"},
 		projectForm:        projectForm{Machine: "local"},
 		chatImageCache:     make(map[string]chatImageEntry),
-		orchLog:            &sidecarLog{},
 		chatImageLoading:   make(map[string]bool),
 		cwd:                cwd,
 		homeDir:            homeDir,
@@ -525,14 +496,6 @@ func New(hcPath string) *App {
 	a.activeChatID = initial.meta.ID
 	a.startupChatID = initial.meta.ID
 
-	a.guiClient = false
-	return a
-}
-
-func NewDesktop(hcPath string) *App {
-	a := New(hcPath)
-	a.guiClient = true
-	a.sidebarWidth = workbenchRailWidth
 	return a
 }
 
@@ -641,16 +604,10 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 	a.startRemoteHosts()
 	a.loadProjects()
 	a.loadChats()
-	// A turn typed before Start installed the run context is still pending;
-	// start the sidecars that can now deliver it.
-	if !a.guiClient {
-		a.startPendingChatOrchestrators()
-	}
 	a.startHCClient(ctx)
 	a.startPower()
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
-	go a.idleLoop(ctx)
 }
 
 // loadConfig installs the saved settings. A damaged file falls back to
@@ -751,20 +708,11 @@ func (a *App) startHCClient(ctx context.Context) {
 		},
 	})
 	a.hc = client
-	a.workflows.Close()
-	if !a.guiClient && a.localDocs != nil {
-		root, err := workflowDirForDocs(a.localDocs.Dir())
-		if err != nil {
-			a.notify("编排目录不可用："+err.Error(), true)
-		} else {
-			a.workflows = workflow.Start(ctx, root, client)
-		}
-	}
 	client.Start(ctx)
 }
 
-// Stop closes the hc connections and every chat's sidecar. Workers keep
-// running in hc.
+// Stop closes the hc connections and every host link. Workers keep running
+// in hc.
 func (a *App) Stop() {
 	a.stopping = true
 	a.stopPower()
@@ -785,21 +733,9 @@ func (a *App) Stop() {
 	if a.cancel != nil {
 		a.cancel()
 	}
-	for _, c := range a.chats {
-		if c.orch != nil {
-			_ = c.orch.Close()
-			c.orch = nil
-		}
-	}
-	a.closeAllBtwSessions()
-	a.orch = nil
-	if a.orchLog != nil {
-		_ = a.orchLog.Close()
-	}
 	if a.hc != nil {
 		a.hc.Close()
 	}
-	a.workflows.Close()
 	// Every host link holds a connection; close them before the client
 	// sessions and the document service they read.
 	a.closePreviewTunnels()
@@ -952,11 +888,7 @@ func (a *App) pollSelected() {
 }
 
 func (a *App) applySnapshot(s hc.Snapshot) {
-	a.workflows.Wake()
 	a.state = hc.StateFrom(s.Seq, s.Terminals)
-	// A snapshot is a baseline for parked waits: one that already ended is
-	// not replayed, while a live one still wakes on its own event.
-	a.seedParkWakes()
 	// This snapshot belongs to the current client; terminals left by an
 	// earlier jijm run may now be adopted from its label row.
 	a.terminals.stale = false
@@ -975,13 +907,9 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 }
 
 func (a *App) applyEvent(ev hc.Event) {
-	if ev.Type == "finished" || ev.Type == "lost" || ev.Type == "turn" {
-		a.workflows.Wake()
-	}
 	if ev.Seq <= a.state.Seq {
 		return
 	}
-	a.wakeParkedWait(ev)
 	a.state = a.state.Apply(ev)
 	a.refresh()
 	a.watchNotifications(false)
@@ -1342,7 +1270,6 @@ func (a *App) send(text string) {
 			return
 		}
 	}
-	a.adoptLegacyOrch(c)
 	// The send button and Enter share this one answer, so they cannot
 	// disagree about whether a turn can leave.
 	if ready, note := a.composerSendReady(c); !ready {
@@ -1359,17 +1286,13 @@ func (a *App) send(text string) {
 	}
 	c.busyNotified = false
 	a.clearDraft(c)
-	if !a.chatIsRemote(c) && c.agentStatus.tracker.OnNewUserTurn() {
-		a.publishUI()
-	}
 	a.chatSessionFor(c).Send(text, images)
 }
 
 // composerSendReady is the single readiness predicate behind the send
-// button and the Enter key. A live sidecar takes the turn at once. A chat
-// whose sidecar is down can still send while this App has a run context to
-// start one, and the note says the send will start it. Without either, no
-// control may pretend a turn can leave; the note is the reason to show.
+// button and the Enter key. The bound host executes the chat, so a draft
+// with text or pictures is all this machine needs to write the row and no
+// sidecar is involved (spec 9, 11.2).
 func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if chat == nil {
 		return false, "没有打开的聊天"
@@ -1383,38 +1306,31 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if chat.sending {
 		return false, "上一条消息还在处理，稍后再发送"
 	}
-	if a.guiClient && (a.localDocs == nil || a.chatHostID(chat) == "") {
+	if a.localDocs == nil || a.chatHostID(chat) == "" {
 		return false, "等待工作区连接后再发送"
 	}
-	if a.chatIsRemote(chat) {
-		// The bound host executes this chat. A draft with text or pictures
-		// is all this machine needs to write the row; no sidecar is
-		// involved (spec 9, 11.2).
-		text, images := chat.draft, chat.images
-		if chat.meta.ID == a.activeChatID {
-			text, images = a.draft, a.draftImages
-		}
-		if strings.TrimSpace(text) == "" && len(images) == 0 {
-			return false, "输入消息后发送"
-		}
-		if len(images) > remote.MaxChatImages {
-			return false, fmt.Sprintf("host 一次最多接收 %d 张图片", remote.MaxChatImages)
-		}
-		if totalImageBytes(images) > remote.MaxChatUploadBytes {
-			return false, fmt.Sprintf("host 一次最多接收 %d KB 的图片", remote.MaxChatUploadBytes>>10)
-		}
-		return true, ""
+	text, images := chat.draft, chat.images
+	if chat.meta.ID == a.activeChatID {
+		text, images = a.draft, a.draftImages
 	}
-	if chat.orch != nil || a.orch != nil {
-		return true, ""
+	if strings.TrimSpace(text) == "" && len(images) == 0 {
+		return false, "输入消息后发送"
 	}
-	if a.stopping {
-		return false, "正在退出，无法发送"
+	if len(images) > remote.MaxChatImages {
+		return false, fmt.Sprintf("host 一次最多接收 %d 张图片", remote.MaxChatImages)
 	}
-	// No sidecar yet: the turn waits in pending. A run context that is not
-	// installed yet (the App is still starting) only delays that start;
-	// Start kicks every queued chat once it has one.
-	return true, "将启动编排器"
+	if totalImageBytes(images) > remote.MaxChatUploadBytes {
+		return false, fmt.Sprintf("host 一次最多接收 %d KB 的图片", remote.MaxChatUploadBytes>>10)
+	}
+	return true, ""
+}
+
+// stopActiveChatTurn asks the host running the active chat to interrupt its
+// current turn.
+func (a *App) stopActiveChatTurn() {
+	if c := a.active(); c != nil {
+		a.interruptRemoteChatTurn(c)
+	}
 }
 
 // composerStopReady says whether the stop control has a live sidecar to
@@ -1423,208 +1339,17 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 // turn lives on its host: the link must be online and must have delivered
 // this chat's projection before the control can promise anything.
 func (a *App) composerStopReady(chat *chatState) (bool, string) {
-	if chat != nil && a.chatIsRemote(chat) {
-		l := a.remoteChatLinkForHost(chat.meta.HostID)
-		if l == nil || l.ChatID() != chat.meta.ID || l.State() != remoteChatOnline {
-			return false, "host 未连接，无法中断"
-		}
-		if !l.projected() {
-			return false, "等待 host 同步，无法中断"
-		}
-		return true, "中断 host 上正在运行的任务"
+	if chat == nil {
+		return false, "没有打开的聊天"
 	}
-	if chat == nil || (chat.orch == nil && a.orch == nil) {
-		return false, "编排器启动中，无法中断"
+	l := a.remoteChatLinkForHost(chat.meta.HostID)
+	if l == nil || l.ChatID() != chat.meta.ID || l.State() != remoteChatOnline {
+		return false, "host 未连接，无法中断"
 	}
-	if chat.orchActing {
-		return false, "正在中断"
+	if !l.projected() {
+		return false, "等待 host 同步，无法中断"
 	}
-	return true, "中断编排器当前任务"
-}
-
-// resendUndelivered queues a user row's exact text and images again. It
-// reuses the row id, so the existing delivery callbacks clear the
-// undelivered mark when the turn finally reaches a sidecar; a second
-// failure marks that same row again and leaves it re-sendable.
-func (a *App) resendUndelivered(c *chatState, item ChatItem) {
-	if c == nil || item.Kind != ChatUser || !item.Undelivered {
-		return
-	}
-	if c.sending || c.flushing {
-		if !c.busyNotified {
-			c.busyNotified = true
-			a.notify("上一条消息还在处理，稍后再发送", true)
-		}
-		return
-	}
-	if strings.TrimSpace(item.Text) == "" && len(item.Images) == 0 {
-		return
-	}
-	if c.orch == nil && a.stopping {
-		a.notify("正在退出，无法发送", true)
-		return
-	}
-	// A failed send keeps its turn in pending. Replace that copy instead of
-	// adding another, so a retry cannot deliver the same message twice.
-	kept := c.pending[:0]
-	for _, turn := range c.pending {
-		if turn.id != item.ID {
-			kept = append(kept, turn)
-		}
-	}
-	c.pending = append(kept, pendingTurn{
-		text: item.Text, images: item.Images, id: item.ID,
-		phone: item.DocID != "" && item.ID == item.DocID,
-	})
-	a.markPhoneItemQueued(c, item.ID)
-	a.deriveChatTitle(c, item.Text)
-	if c.orch != nil {
-		a.mirrorActive(c)
-		a.armTurnWatchdog(c, item.ID)
-		a.flushChatPending(c, c.orch, c.generation)
-		return
-	}
-	c.resultErrorShown = false
-	c.orchWorking = true
-	c.orchErr = ""
-	c.sending = true
-	a.mirrorActive(c)
-	a.startChatOrchestrator(c)
-	// startChatOrchestrator bumps the generation; the flush that delivers
-	// this turn runs under the new one.
-	c.sendingGen = c.generation
-	a.armTurnWatchdog(c, item.ID)
-}
-
-// sendTurn queues one turn typed on this desktop.
-func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
-	a.sendTurnFor(c, text, images, "")
-}
-
-// sendTurnFor queues one turn on c. The caller has checked sending and
-// readiness; a nil c.orch means the turn waits in pending while the sidecar
-// starts. itemID carries the phone's document item id for a queued message.
-func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID string) {
-	// A turn makes the chat real, so the legacy migration must no longer
-	// keep it out of the workspace document. It also ends an archive: work
-	// that moves again must be visible again.
-	c.noteUsed()
-	a.clearChatUnread(c.meta.ID)
-	a.unarchiveChatForTurn(c)
-	if text != "" {
-		a.deriveChatTitle(c, text)
-	}
-	if c.orch == nil {
-		id := a.appendUserDocFor(c, text, images, itemID)
-		if itemID != "" {
-			a.markPhoneItemQueued(c, id)
-		}
-		c.pending = append(c.pending, pendingTurn{
-			text: text, images: images, id: id, phone: itemID != "",
-		})
-		c.resultErrorShown = false
-		c.orchWorking = true
-		c.orchErr = ""
-		c.sending = true
-		a.mirrorActive(c)
-		a.startChatOrchestrator(c)
-		// startChatOrchestrator bumps the generation; the flush that
-		// delivers this turn runs under the new one.
-		c.sendingGen = c.generation
-		a.armTurnWatchdog(c, id)
-		return
-	}
-
-	id := a.appendUserDocFor(c, text, images, itemID)
-	if itemID != "" {
-		a.markPhoneItemQueued(c, id)
-	}
-	c.resultErrorShown = false
-	c.orchWorking = true
-	c.orchErr = ""
-	c.sending = true
-	c.sendingGen = c.generation
-	a.armTurnWatchdog(c, id)
-
-	session := c.orch
-	gen := c.generation
-	// Wait for the latest model control to reach the sidecar before this
-	// turn: the sidecar orders the turn behind that control's
-	// acknowledgement, and the turn write must not overtake its command.
-	modelWrite, effortWrite := c.modelWriteDone, c.effortWriteDone
-	a.mirrorActive(c)
-	if itemID != "" {
-		a.markPhoneItemRunning(c, id)
-	}
-	go func() {
-		if modelWrite != nil {
-			<-modelWrite
-		}
-		if effortWrite != nil {
-			<-effortWrite
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
-		defer cancel()
-		err := session.Turn(ctx, botTurnText(c.meta.Role, text, time.Now()), claudeImages(images)...)
-		a.submit(func() {
-			// The chat may have been restarted or closed meanwhile; its
-			// old sidecar no longer owns these flags. A failed write means
-			// the new sidecar must deliver the turn; an accepted one must
-			// not be sent twice, so keep the row and say the reply may be
-			// gone.
-			if c.generation != gen {
-				if err != nil {
-					a.restorePendingFor(c, gen, []pendingTurn{{
-						text: text, images: images, id: id, phone: itemID != "",
-					}})
-					return
-				}
-				a.clearSendingFor(c, gen)
-				a.markDeliveredFor(c, id)
-				a.markPhoneItemDone(c, id)
-				a.appendOrchErrorFor(c, "消息已送达，但会话已被重启，回复可能丢失")
-				a.mirrorActive(c)
-				return
-			}
-			c.sending = false
-			c.sendingGen = 0
-			if err != nil {
-				busy := errors.Is(err, chatengine.ErrBusy)
-				// The write failed, so the sidecar never accepted this
-				// turn. Keep it in pending and mark the row, so the next
-				// start or restart delivers the message the person can
-				// still see. A rejected stdin also means this sidecar is
-				// unusable; drop it so the retry starts a fresh one.
-				// ErrBusy leaves the running sidecar healthy.
-				if !busy {
-					c.orchWorking = false
-				}
-				c.pending = append(c.pending, pendingTurn{
-					text: text, images: images, id: id, phone: itemID != "",
-				})
-				a.markUndeliveredFor(c, id)
-				a.markPhoneItemFailed(c, id, err)
-				a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error())
-				if c.orch == session && !busy {
-					c.generation++
-					c.orch = nil
-					c.orchActing = false
-					c.orchQueued = 0
-					go func() { _ = session.Close() }()
-				}
-				a.mirrorActive(c)
-				a.notify("发送失败："+err.Error(), true)
-				if !busy {
-					a.startChatOrchestrator(c)
-				}
-				return
-			}
-			c.meta.Updated = time.Now().UnixMilli()
-			a.markPhoneItemDone(c, id)
-			a.alignChatProject(c)
-			a.mirrorActive(c)
-		})
-	}()
+	return true, "中断 host 上正在运行的任务"
 }
 
 // launchSpec is one worker startup, from the composer or the form.
@@ -1882,13 +1607,7 @@ func (a *App) notifyUndo(text, action string, onAction func()) {
 
 // newRunID is 16 lowercase hex (docs/architecture.md 7.4). It is a label
 // value, never a secret.
-func newRunID() string {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%016x", uint64(time.Now().UnixNano()))
-	}
-	return hex.EncodeToString(b[:])
-}
+func newRunID() string { return core.NewHexID(8) }
 
 // stripANSI drops escape sequences so terminal text shows as text. v1
 // does not need colors (docs/architecture.md 10.1); parsing it minimally

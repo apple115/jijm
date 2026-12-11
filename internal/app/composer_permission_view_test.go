@@ -1,14 +1,10 @@
 package app
 
 import (
-	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/claude"
 )
 
 func TestComposerPermissionChipShowsSelectedMode(t *testing.T) {
@@ -54,37 +50,6 @@ func TestComposerPermissionPaletteListsEveryModeWithDescription(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(permissionModeDescription("bypassPermissions")) {
 		t.Fatalf("permission description missing: %q", tt.Texts())
-	}
-}
-
-func TestComposerPermissionClickPersistsAndRestartsIdleSession(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub start")
-	}
-
-	a, chat, tt := composerFixture(t)
-	a.runCtx = context.Background()
-	chat.orch, chat.generation, chat.orchMode = &fakeOrch{}, 3, "auto"
-	chat.meta.SessionID = "sess-perm"
-	a.mirrorActive(chat)
-	tt.Frame()
-	if err := tt.Click("chat permission"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("chat permission bypassPermissions"); err != nil {
-		t.Fatal(err)
-	}
-	opts := waitOptions(t, started)
-	if opts.PermissionMode != "bypassPermissions" || chat.meta.Mode != "bypassPermissions" {
-		t.Fatalf("permission restart opts=%+v meta=%q", opts, chat.meta.Mode)
-	}
-	requireComposerPopup(t, tt, "permission palette", false)
-	if !tt.Focused("message") {
-		t.Fatal("permission selection did not restore focus")
 	}
 }
 

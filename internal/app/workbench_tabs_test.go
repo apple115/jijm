@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/remote"
 )
 
 func workbenchTabsFixture(t *testing.T, size ...[2]int) (*App, *ui.Tester) {
@@ -57,6 +59,8 @@ func TestWorkbenchChatSelectionStaysInTheWindow(t *testing.T) {
 
 func TestWorkbenchPlusOpensAFreshWindow(t *testing.T) {
 	a, tt := workbenchTabsFixture(t)
+	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
+	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "local-host"}
 	tt.Frame()
 	first := a.chats[0]
 	firstID := first.meta.ID

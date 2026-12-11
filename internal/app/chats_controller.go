@@ -25,14 +25,7 @@ func (a *App) mirrorActive(c *chatState) {
 		return
 	}
 	a.chat = c.items
-	a.orch = c.orch
-	a.orchErr = c.orchErr
-	a.orchStarting = c.orchStarting
-	a.orchWorking = c.orchWorking
-	a.orchActing = c.orchActing
-	a.orchQueued = c.orchQueued
 	a.sending = c.sending
-	a.sessionID = c.meta.SessionID
 	a.selectedProjectID = c.meta.ProjectID
 }
 
@@ -78,12 +71,6 @@ func (a *App) loadActiveMirror(c *chatState) {
 	}
 	a.activeChatID = c.meta.ID
 	a.chat = c.items
-	a.orch = c.orch
-	a.orchErr = c.orchErr
-	a.orchStarting = c.orchStarting
-	a.orchWorking = c.orchWorking
-	a.orchActing = c.orchActing
-	a.orchQueued = c.orchQueued
 	a.sending = c.sending
 	a.draft = c.draft
 	a.draftImages = c.images
@@ -91,7 +78,6 @@ func (a *App) loadActiveMirror(c *chatState) {
 		a.draftImageKeys = nil
 	}
 	a.syncDraftImageKeys()
-	a.sessionID = c.meta.SessionID
 	a.selectedProjectID = c.meta.ProjectID
 	a.chatFollowEnd = c.list.FollowEnd
 	a.resetChatList()
@@ -320,7 +306,6 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	}
 	if c := a.active(); c != nil {
 		a.loadActiveMirror(c)
-		a.startChatOrchestrator(c)
 		// The writer goroutine only receives plain data: c.meta may be
 		// replaced by a reconcile while the patch is still queued.
 		activeID := c.meta.ID
@@ -328,10 +313,7 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 		a.persistActiveProject()
 	}
 	a.syncChats()
-	a.syncOrchestratorProject()
-	if !a.chatIsRemote(a.active()) {
-		a.syncGitPanel()
-	}
+	a.syncGitPanel()
 	if conflicts > 0 {
 		a.notify("聊天列表已与远端合并，冲突项以远端为准", false)
 	}
@@ -380,7 +362,7 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 			if a.chatHostChanged(beforeHost, c.meta.HostID) {
 				hostMoved = append(hostMoved, c)
 			}
-			if c.orch != nil && permissionModeForChat(c.meta) != before {
+			if permissionModeForChat(c.meta) != before {
 				modeChanged = append(modeChanged, c)
 			}
 			states = append(states, c)
@@ -409,15 +391,13 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 	}
 	a.chats = states
 	for _, c := range modeChanged {
-		a.writeChatPermissionMode(c)
+		a.writeRemoteChatPermissionMode(c, permissionModeForChat(c.meta))
 	}
 	if len(hostMoved) > 0 {
 		for _, c := range hostMoved {
-			if a.chatIsRemote(c) {
-				// The row moved this chat off this machine; its local sidecar
-				// has no transcript for the remote work.
-				a.stopChat(c)
-			}
+			// The row moved this chat to another host: the runtime state
+			// bound to the previous one cannot answer for it.
+			a.stopChat(c)
 		}
 		// applyReloadedChats starts the active chat right after this, so the
 		// live link must already name the new host. The session is not
@@ -437,10 +417,6 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	// The document as read is the merge base for a later conflict; the
 	// in-memory chats appended below are local additions, not baseline.
 	a.chatsBaseline = cloneChats(loaded)
-	// selectedProjectID may hold the legacy settings value (or a project
-	// chosen before the document arrived); loadActiveMirror overwrites it
-	// with the chat's own binding.
-	legacyProject := a.selectedProjectID
 
 	// The composer draft lives in a.draft until a swap stashes it; capture
 	// it now so a startup placeholder the person typed into counts as used
@@ -531,40 +507,16 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	a.stashActiveMirror()
 	a.loadActiveMirror(c)
 
-	// Upgrade from the single-chat settings: only the default chat made
-	// from an empty document inherits selected_project. A chat already in
-	// the document keeps its own (possibly empty) binding.
-	if !a.guiClient && emptyDoc && c.meta.ProjectID == "" && legacyProject != "" {
-		c.meta.ProjectID = legacyProject
-		a.selectedProjectID = legacyProject
-		// The project's host now owns this chat; bind before the row is
-		// written so the first sync routes the chat document correctly.
-		a.bindNewChatHost(c, legacyProject, "")
-		a.saveChats()
-	}
-	// A project chosen while loading may have made another chat active.
-	// The legacy session belongs only to the original startup chat.
-	if initial := a.chatByID(a.startupChatID); !a.guiClient && emptyDoc && initial != nil &&
-		initial.meta.SessionID == "" && a.restoreSessionID != "" {
-		initial.meta.SessionID = a.restoreSessionID
-		if initial == c {
-			a.sessionID = initial.meta.SessionID
-		}
-		a.saveChats()
-	}
-	a.restoreSessionID = ""
 	a.persistActiveProject()
 
 	a.syncChats()
-	a.startChatOrchestrator(c)
 	// Replay each restored chat's Claude transcript in the background. A
 	// chat whose project document has not arrived yet retries on
 	// selection.
 	for _, chat := range a.chats {
 		a.replayChatHistory(chat)
 	}
-	// Drop a chat project the document no longer lists, then make an idle
-	// sidecar carry the project that survived.
+	// Drop a chat project the document no longer lists.
 	a.syncOrchestratorProject()
 	activeID := c.meta.ID
 	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
@@ -597,15 +549,15 @@ func (a *App) saveChats() {
 		return
 	}
 	chats := a.ChatMetas()
-	// While the legacy migration has not run, the untouched startup chat
-	// stays out of the workspace document. The hold is the only condition:
-	// a started sidecar or its failure notice is not the person using the
-	// chat. noteUsed clears the hold when they type, rename or configure it,
-	// so a message sent before migration is never lost.
+	// The untouched startup chat stays out of the workspace document: a
+	// started sidecar or its failure notice is not the person using the
+	// chat. noteUsed clears the placeholder when they type, rename or
+	// configure it, so a message sent before the document arrives is never
+	// lost.
 	held := false
 	kept := chats[:0]
 	for _, meta := range chats {
-		if c := a.chatByID(meta.ID); c != nil && (c.migrationHold || a.guiClient && c.placeholder) {
+		if c := a.chatByID(meta.ID); c != nil && c.placeholder {
 			held = true
 			continue
 		}
@@ -658,7 +610,6 @@ func (a *App) saveChats() {
 						} else {
 							a.loadActiveMirror(c)
 						}
-						a.startChatOrchestrator(c)
 						activeID := c.meta.ID
 						queueSettings(func(s *settingsState) {
 							s.ActiveChat = activeID
@@ -764,12 +715,7 @@ func (a *App) selectChat(id string) {
 	activeID := c.meta.ID
 	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
 	a.persistActiveProject()
-	a.startChatOrchestrator(c)
 	a.replayChatHistory(c)
-	// The chat may have been in the background while its project was
-	// deleted or changed. Replace an idle sidecar before the person types
-	// into a conversation still bound to the old cwd.
-	a.syncChatOrchestratorProject(c)
 	a.syncHostPanelsForActive()
 }
 
@@ -811,9 +757,6 @@ func (a *App) chatHostOptions(defaultID string) []chatHostOption {
 	states := a.remoteHostStates()
 	localID := a.localExecutionHostID()
 	options := chatHostOptions(defaultID, localID, states)
-	if !a.guiClient {
-		return options
-	}
 	for i, opt := range options {
 		if !opt.Local {
 			continue
@@ -871,7 +814,7 @@ func (a *App) newChatWithHost(projectID, hostID string) {
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), projectID)
 	a.bindNewChatHost(c, projectID, hostID)
-	if a.guiClient && (a.localDocs == nil || c.meta.HostID == "") {
+	if a.localDocs == nil || c.meta.HostID == "" {
 		a.notify("等待工作区连接后再创建会话", true)
 		return
 	}
@@ -901,7 +844,6 @@ func (a *App) openNewChat(c *chatState) {
 	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
 	a.persistActiveProject()
 	a.saveChats()
-	a.startChatOrchestrator(c)
 	a.syncHostPanelsForActive()
 	a.focusWorkbenchChatTab(c.meta.ID)
 }
@@ -977,23 +919,19 @@ func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 	c.meta.Host = a.hostDisplayName(hostID)
 	if hostChanged {
 		// A saved SDK session belongs to the host the chat leaves and v1 has
-		// no session migration; the next start here must be fresh. This also
-		// drops the legacy settings fallback, which pointed at the same
-		// transcript. Engine selection does not migrate either: a host runs
-		// Claude, so the chat comes back as a Claude chat.
+		// no session migration; the next start there must be fresh. The
+		// workspace document carries that clear (RebindChatHost wrote it), so
+		// only the in-memory copy is dropped here. Engine selection does not
+		// migrate either: a host runs Claude, so the chat comes back as a
+		// Claude chat.
 		c.meta.Engine = ""
-		a.forgetChatSession(c)
-	}
-	if a.chatIsRemote(c) {
+		c.meta.SessionID = ""
 		a.stopChat(c)
 	}
 	if c.meta.ID != a.activeChatID {
 		return
 	}
 	a.syncRemoteChatLink()
-	if !a.chatIsRemote(c) {
-		a.startChatOrchestrator(c)
-	}
 	a.syncHostPanelsForActive()
 }
 
@@ -1022,7 +960,7 @@ func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
 		if a.localDocs != nil {
 			hostID, name = a.localDocs.ChatHostBinding(projectID)
 		}
-		if hostID == "" || a.guiClient && hostID == a.localDeviceID() {
+		if hostID == "" || hostID == a.localDeviceID() {
 			hostID = a.localExecutionHostID()
 		}
 		if name == "" {
@@ -1037,14 +975,15 @@ func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
 	c.meta.HostID, c.meta.Host = hostID, name
 }
 
-// chatIsRemote reports that c executes on another host: its binding names a
-// host that is not this device. An empty host id is a legacy local row.
+// chatIsRemote reports that c runs on a host link rather than in this process.
+// The shell never executes a chat itself, so this is true whenever a host is
+// known for the chat; before a workspace and a host endpoint are open there is
+// no link to route through and callers read what this process can see itself.
 func (a *App) chatIsRemote(c *chatState) bool {
 	if c == nil {
 		return false
 	}
-	hostID := strings.TrimSpace(c.meta.HostID)
-	return a.guiClient || hostID != "" && hostID != a.localDeviceID()
+	return a.chatHostID(c) != ""
 }
 
 // localDeviceID is this install's host id; empty when the document service
@@ -1097,7 +1036,7 @@ func (a *App) defaultChatHostID() string {
 	if newest != nil {
 		return a.chatHostID(newest)
 	}
-	if id := a.lastNewChatHostID; id != "" && (!a.guiClient || id != a.localDeviceID()) {
+	if id := a.lastNewChatHostID; id != "" && id != a.localDeviceID() {
 		return id
 	}
 	return a.localExecutionHostID()
@@ -1127,7 +1066,7 @@ func (a *App) deleteChat(id string) {
 	a.setChatUnread(id, false)
 	a.restoreChatID = ""
 	c := a.chats[idx]
-	a.localCloseBtw(c)
+	a.closeBtw(c)
 	a.stopChat(c)
 	a.forgetChatPanels(c)
 	delete(a.historyTried, id)
@@ -1154,7 +1093,6 @@ func (a *App) deleteChat(id string) {
 		a.loadActiveMirror(nextChat)
 		queueSettings(func(s *settingsState) { s.ActiveChat = nextID })
 		a.persistActiveProject()
-		a.startChatOrchestrator(nextChat)
 		a.syncHostPanelsForActive()
 	} else {
 		a.mirrorActive(a.active())
@@ -1165,25 +1103,19 @@ func (a *App) deleteChat(id string) {
 	a.saveChats()
 }
 
-// stopChat closes a chat's sidecar without touching its workers. The
-// generation bump makes the closing session's late callbacks harmless.
+// stopChat forgets a chat's runtime: its live controls, permission cards and
+// agent status. The generation bump makes the host's late answers harmless.
 func (a *App) stopChat(c *chatState) {
-	old := a.detachChatUI(c)
-	if old != nil {
-		go func() { _ = old.Close() }()
-	}
+	a.detachChatUI(c)
 }
 
-// detachChatUI makes a chat's current sidecar harmless and detaches it
-// from the view, returning it so the caller can close it off the UI
-// thread. A delete that waits for that close calls this directly instead
-// of stopChat, which fires the close and forgets it.
-func (a *App) detachChatUI(c *chatState) engineSession {
+// detachChatUI makes a chat's runtime state harmless and detaches it from the
+// view. A stopped chat can never answer an approval or question card.
+func (a *App) detachChatUI(c *chatState) {
 	if c == nil {
-		return nil
+		return
 	}
 	c.generation++
-	// A stopped sidecar can never answer an approval or question card.
 	a.expirePermissionCardsFor(c)
 	c.commands = nil
 	c.models = nil
@@ -1193,21 +1125,10 @@ func (a *App) detachChatUI(c *chatState) engineSession {
 	c.modelWriteDone = nil
 	c.modelPending = false
 	c.modelError = ""
-	old := c.orch
-	c.orch = nil
-	c.orchStarting = false
-	c.orchWorking = false
-	c.orchActing = false
 	c.sending = false
-	c.sendingGen = 0
-	c.pending = nil
-	c.orchQueued = 0
-	c.orchProjectID = ""
-	c.lastActivity = time.Time{}
 	c.agentStatus.tracker.Clear()
 	c.agentStatus.expanded = false
 	a.mirrorActive(c)
-	return old
 }
 
 // chatAssistantFiles is the file chips an assistant row derives from its
@@ -1239,7 +1160,7 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 		}
 	}
 	item.DocID = a.persistChatItem(c, item)
-	if a.guiClient && item.Kind == ChatUser && item.DocID != "" {
+	if item.Kind == ChatUser && item.DocID != "" {
 		item.ID = item.DocID
 	}
 	// A persisted attachment now has a durable copy in the document's blob
@@ -1260,7 +1181,7 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	c.meta.Updated = time.Now().UnixMilli()
 	c.touchItems()
 	a.mirrorActive(c)
-	if a.guiClient && item.Kind == ChatUser {
+	if item.Kind == ChatUser {
 		a.kickChatOutbox(c)
 	}
 }
@@ -1284,14 +1205,9 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 	// document item: a sync session routes the chat document by that
 	// binding (spec 5/7). This covers the implicit creation paths (startup
 	// placeholder, delete default) that do not go through newChatWithHost.
-	// The legacy migration may still be holding the untouched startup chat
-	// out of the workspace; saveChats honors that hold, and so must this
-	// write. A real send clears the hold before it appends its row.
-	if !c.migrationHold {
-		if err := a.localDocs.CreateChatRow(c.meta); err != nil {
-			a.notify("保存会话绑定失败："+err.Error(), true)
-			return ""
-		}
+	if err := a.localDocs.CreateChatRow(c.meta); err != nil {
+		a.notify("保存会话绑定失败："+err.Error(), true)
+		return ""
 	}
 	docID, err := a.localDocs.AppendChatItem(c.meta.ID, item)
 	if err != nil {
@@ -1308,7 +1224,7 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
 	if c == nil || (strings.TrimSpace(text) == "" && len(images) == 0) {
 		return
 	}
-	if a.guiClient && (c.meta.HostID == "" || c.meta.HostID == a.localDeviceID()) {
+	if c.meta.HostID == "" || c.meta.HostID == a.localDeviceID() {
 		a.bindNewChatHost(c, c.meta.ProjectID, a.localExecutionHostID())
 		if c.meta.HostID == "" {
 			a.notify("正在连接本机 host", true)
@@ -1440,40 +1356,26 @@ func (a *App) retryRemoteUserItem(c *chatState, item ChatItem) {
 		a.appendRemoteNotice(c, "host 未连接，无法重试", true)
 		return
 	}
-	if a.guiClient {
-		attempt, err := a.localDocs.RetryChatItem(c.meta.ID, item.DocID)
-		if err != nil {
-			a.appendRemoteNotice(c, "重试失败："+err.Error(), true)
-			return
-		}
-		if attempt == 0 {
-			a.appendRemoteNotice(c, "这条消息已由 host 执行；失败后请重新发送", true)
-			return
-		}
-		for i := range c.items {
-			if c.items[i].DocID != item.DocID {
-				continue
-			}
-			c.items[i].ExecState = ""
-			c.items[i].ExecError = ""
-			c.items[i].Undelivered = false
-		}
-		c.touchItems()
-		a.mirrorActive(c)
-		a.kickChatOutbox(c)
-		return
-	}
 	attempt, err := a.localDocs.RetryChatItem(c.meta.ID, item.DocID)
 	if err != nil {
 		a.appendRemoteNotice(c, "重试失败："+err.Error(), true)
 		return
 	}
 	if attempt == 0 {
-		// The row moved on (the host or another client already queued or ran
-		// it); re-read so the row shows the document instead of the stale
-		// failure the person clicked.
-		a.refreshChatDocProjection(c.meta.ID)
+		a.appendRemoteNotice(c, "这条消息已由 host 执行；失败后请重新发送", true)
+		return
 	}
+	for i := range c.items {
+		if c.items[i].DocID != item.DocID {
+			continue
+		}
+		c.items[i].ExecState = ""
+		c.items[i].ExecError = ""
+		c.items[i].Undelivered = false
+	}
+	c.touchItems()
+	a.mirrorActive(c)
+	a.kickChatOutbox(c)
 }
 
 // appendUser adds the person's message to the active conversation.
@@ -1537,17 +1439,6 @@ func (a *App) setDerivedChatTitle(c *chatState, text string) bool {
 	c.meta.Title = title
 	c.meta.Updated = time.Now().UnixMilli()
 	return true
-}
-
-// chatOrchAlert reports a sidecar that failed to start or stopped with an
-// error, and the tooltip that explains it. A chat with no live sidecar is at
-// rest — the sidecar starts with the next message — so restored conversations
-// must not all paint themselves as failed.
-func chatOrchAlert(c *chatState) (string, bool) {
-	if c == nil || c.orch != nil || c.orchStarting || c.orchErr == "" {
-		return "", false
-	}
-	return c.orchErr, true
 }
 
 // chatProject returns the active chat's project, tolerating the legacy
@@ -1888,7 +1779,7 @@ func chatLiveToolID(items []ChatItem, working bool) string {
 }
 
 func (a *App) liveToolID() string {
-	return chatLiveToolID(a.chat, a.orchWorking || a.remoteChatWorking(a.active()))
+	return chatLiveToolID(a.chat, a.remoteChatWorking(a.active()))
 }
 
 func chatToolStateLabel(item ChatItem, live bool) string {
@@ -2088,46 +1979,13 @@ func chatToolGroupFailureTip(tools []ChatItem) string {
 }
 
 // chatOutboxStatus is what the composer's outbox chip says: 发送中 while a
-// turn is being handed to the sidecar, and 排队中 N 条 while turns wait in
-// the local pending list or in the sidecar's own queue. The count covers
-// both waiting places, because a message that has not left yet is exactly
-// the one the person is asking about.
+// worker launch from this composer is still being handed to hc. A remote
+// chat's own turns are the host's business, so its queue never shows here.
 func chatOutboxStatus(chat *chatState) (label, tip string) {
-	if chat == nil {
+	if chat == nil || !chat.sending {
 		return "", ""
 	}
-	waiting := len(chat.pending) + chat.orchQueued
-	var parts []string
-	if chat.sending {
-		parts = append(parts, "发送中")
-	}
-	if waiting > 0 {
-		parts = append(parts, fmt.Sprintf("排队中 %d 条", waiting))
-	}
-	if len(parts) == 0 {
-		return "", ""
-	}
-	label = strings.Join(parts, " · ")
-
-	var lines []string
-	for _, turn := range chat.pending {
-		if line := chatOutboxFirstLine(turn.text); line != "" {
-			lines = append(lines, line)
-			continue
-		}
-		if len(turn.images) > 0 {
-			lines = append(lines, "[图片] "+turn.images[0].Name)
-		}
-	}
-	// The sidecar reports a depth, not the turns themselves. Say how many
-	// wait there instead of implying the listed lines are all of them.
-	if chat.orchQueued > 0 {
-		lines = append(lines, fmt.Sprintf("%d 条已送达，等待处理", chat.orchQueued))
-	}
-	if len(lines) == 0 {
-		lines = []string{"正在发送最新一条消息"}
-	}
-	return label, strings.Join(lines, "\n")
+	return "发送中", "正在发送最新一条消息"
 }
 
 // chatOutboxFirstLine is the one line a queue tooltip shows for a message:

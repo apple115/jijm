@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -242,13 +241,9 @@ type relayClientStream struct {
 	// writeMu serializes message writes so a frame's chunks stay contiguous.
 	writeMu sync.Mutex
 
-	mu            sync.Mutex
-	buf           bytes.Buffer
-	readDeadline  time.Time
+	streamBuffer
 	writeDeadline time.Time
-	closed        bool
 
-	notify    chan struct{}
 	closeOnce sync.Once
 	readDone  chan struct{}
 	pingDone  chan struct{}
@@ -263,9 +258,9 @@ func newRelayClientStream(ws *websocket.Conn, pingInterval time.Duration) *relay
 		pingInterval: pingInterval,
 		ctx:          ctx,
 		cancel:       cancel,
-		notify:       make(chan struct{}, 1),
-		readDone:     make(chan struct{}),
-		pingDone:     make(chan struct{}),
+
+		readDone: make(chan struct{}),
+		pingDone: make(chan struct{}),
 	}
 	go s.readPump()
 	go s.pingLoop()
@@ -293,22 +288,9 @@ func (s *relayClientStream) readPump() {
 // same buffer the host applies; beyond it the stream closes rather than
 // growing without limit.
 func (s *relayClientStream) deliver(p []byte) {
-	if len(p) == 0 {
-		return
-	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	if s.buf.Len()+len(p) > relayReceiveBuffer {
-		s.mu.Unlock()
+	if !s.bufferIncoming(p) {
 		s.shutdown()
-		return
 	}
-	_, _ = s.buf.Write(p)
-	s.mu.Unlock()
-	s.signal()
 }
 
 // pingLoop keeps an idle socket alive. A failed ping closes the stream, like
@@ -332,45 +314,6 @@ func (s *relayClientStream) pingLoop() {
 				s.shutdown()
 				return
 			}
-		}
-	}
-}
-
-func (s *relayClientStream) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	for {
-		s.mu.Lock()
-		if s.buf.Len() > 0 {
-			n, _ := s.buf.Read(p)
-			s.mu.Unlock()
-			return n, nil
-		}
-		if s.closed {
-			s.mu.Unlock()
-			return 0, io.EOF
-		}
-		deadline := s.readDeadline
-		s.mu.Unlock()
-
-		var timer *time.Timer
-		var timeout <-chan time.Time
-		if !deadline.IsZero() {
-			wait := time.Until(deadline)
-			if wait <= 0 {
-				return 0, os.ErrDeadlineExceeded
-			}
-			timer = time.NewTimer(wait)
-			timeout = timer.C
-		}
-		select {
-		case <-s.notify:
-			if timer != nil {
-				timer.Stop()
-			}
-		case <-timeout:
-			return 0, os.ErrDeadlineExceeded
 		}
 	}
 }
@@ -435,30 +378,10 @@ func (s *relayClientStream) Close() error {
 // pumps. It is idempotent and safe from any goroutine.
 func (s *relayClientStream) shutdown() {
 	s.closeOnce.Do(func() {
-		s.mu.Lock()
-		s.closed = true
-		s.buf.Reset()
-		s.mu.Unlock()
+		s.closeRead()
 		s.cancel()
-		s.signal()
 		_ = s.ws.CloseNow()
 	})
-}
-
-func (s *relayClientStream) signal() {
-	select {
-	case s.notify <- struct{}{}:
-	default:
-	}
-}
-
-func (s *relayClientStream) SetReadDeadline(t time.Time) error {
-	s.mu.Lock()
-	s.readDeadline = t
-	s.mu.Unlock()
-	// A Read already blocked on notify must wake up and re-check the deadline.
-	s.signal()
-	return nil
 }
 
 func (s *relayClientStream) SetWriteDeadline(t time.Time) error {

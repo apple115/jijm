@@ -50,7 +50,7 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	hostBinary := bundledHostBinary()
-	shell := app.NewDesktop(hc.FindPath())
+	shell := app.New(hc.FindPath())
 	if hostBinary != "" {
 		go func() {
 			if err := startBundledHost(ctx, hostBinary); err != nil && ctx.Err() == nil {

@@ -40,17 +40,10 @@ func (b *BotReadBackend) scope(projectID, botID string) (string, string, error) 
 	return projectID, botID, nil
 }
 
+// botByKeyFold resolves one record of a project by its Key, ignoring case:
+// the host's name for core.FindBot.
 func botByKeyFold(project core.Project, key string) (core.Bot, bool) {
-	key = core.NormalizeChatRef(key)
-	if key == "" {
-		return core.Bot{}, false
-	}
-	for _, bot := range core.ProjectBots(project) {
-		if core.NormalizeChatRef(bot.Key()) == key {
-			return bot, true
-		}
-	}
-	return core.Bot{}, false
+	return core.FindBot(project, key)
 }
 
 func botFlag(botID []string) string {
@@ -110,7 +103,7 @@ func (b *BotReadBackend) BotGoals(projectID string, botID ...string) (remote.Bot
 	if err != nil {
 		return remote.BotGoalsResult{}, err
 	}
-	sortBotGoals(goals)
+	core.SortBotGoals(goals)
 	return remote.BotGoalsResult{ProjectID: projectID, Goals: botGoalDTOs(goals)}, nil
 }
 
@@ -144,7 +137,7 @@ func (b *BotReadBackend) BotMemory(projectID string, botID ...string) (remote.Bo
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
-	sortBotGoals(goals)
+	core.SortBotGoals(goals)
 
 	pending, err := store.Pending(projectID, resolvedBotID)
 	if err != nil {
@@ -185,7 +178,7 @@ func (b *BotReadBackend) BotMemory(projectID string, botID ...string) (remote.Bo
 		})
 	}
 	for _, tombstone := range tombstones {
-		if !botTombstoneBelongsTo(tombstone, projectID, resolvedBotID) {
+		if !core.BotTombstoneBelongsTo(tombstone, projectID, resolvedBotID) {
 			continue
 		}
 		result.Tombstones = append(result.Tombstones, remote.BotMemoryTombstone{
@@ -238,34 +231,6 @@ func botGoalDTOs(goals []memory.Goal) []remote.BotGoal {
 	return out
 }
 
-var botGoalStatusOrder = map[memory.GoalStatus]int{
-	memory.GoalActive:  0,
-	memory.GoalPaused:  1,
-	memory.GoalDone:    2,
-	memory.GoalDropped: 3,
-}
-
-func botGoalStatusRank(status memory.GoalStatus) int {
-	if rank, ok := botGoalStatusOrder[status]; ok {
-		return rank
-	}
-	return len(botGoalStatusOrder)
-}
-
-func sortBotGoals(goals []memory.Goal) {
-	sort.SliceStable(goals, func(i, j int) bool {
-		left, right := goals[i], goals[j]
-		l, r := botGoalStatusRank(left.Status), botGoalStatusRank(right.Status)
-		if l != r {
-			return l < r
-		}
-		if !left.Updated.Equal(right.Updated) {
-			return left.Updated.After(right.Updated)
-		}
-		return left.ID < right.ID
-	})
-}
-
 func sortBotMemoryEntries(entries []memory.Entry) {
 	sort.SliceStable(entries, func(i, j int) bool {
 		left, right := entries[i], entries[j]
@@ -295,26 +260,4 @@ func botTombstoneBody(tombstone memory.Tombstone) string {
 		return kind + "（已删除）"
 	}
 	return "已删除"
-}
-
-func botTombstoneBelongsTo(tombstone memory.Tombstone, projectID, botID string) bool {
-	projectID = strings.TrimSpace(projectID)
-	switch tombstone.Scope {
-	case memory.ScopeProject:
-		return strings.TrimSpace(tombstone.ProjectID) == projectID &&
-			normalizeBotScope(projectID, tombstone.BotID) == normalizeBotScope(projectID, botID)
-	case memory.ScopeGlobal:
-		return true
-	}
-	return strings.TrimSpace(tombstone.ProjectID) == projectID &&
-		normalizeBotScope(projectID, tombstone.BotID) == normalizeBotScope(projectID, botID)
-}
-
-func normalizeBotScope(projectID, botID string) string {
-	projectID = strings.TrimSpace(projectID)
-	botID = core.NormalizeChatRef(botID)
-	if botID == "" || botID == core.NormalizeChatRef(projectID) {
-		return ""
-	}
-	return botID
 }

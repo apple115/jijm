@@ -37,17 +37,7 @@ func (a *App) chatMarkdownForAssistantItem(item ChatItem, origin chatFileOrigin)
 }
 
 func (a *App) chatMarkdownForChatItemCapped(item ChatItem, origin chatFileOrigin, proseMaxWidth float32) {
-	streaming := a.itemStreaming(item)
-	if streaming {
-		if shown := a.streamShownText(item.ID); shown != "" {
-			item.Text = shown
-		} else {
-			// Nothing paced is waiting: the block that owned this row
-			// stopped, and its text is final.
-			streaming = false
-		}
-	}
-	a.chatMarkdownRowCapped(item.Text, origin, item.ID, streaming, proseMaxWidth)
+	a.chatMarkdownRowCapped(item.Text, origin, item.ID, false, proseMaxWidth)
 }
 
 func (a *App) chatMarkdownRow(text string, origin chatFileOrigin, itemID string, streaming bool) {

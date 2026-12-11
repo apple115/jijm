@@ -116,29 +116,3 @@ func TestRepairLeavesAGenuinelyUngroupedChat(t *testing.T) {
 		t.Fatalf("the repair wrote %d ops", after-before)
 	}
 }
-
-// TestOpenLocalDocumentsRunsTheBindingRepair proves the startup wiring: a
-// launch over the same document directory restores the binding before the
-// UI reads the list.
-func TestOpenLocalDocumentsRunsTheBindingRepair(t *testing.T) {
-	dir := t.TempDir()
-	svc := mustOpenLocalDocs(t, dir)
-	const (
-		projectID = "6af8fec1"
-		chatID    = "9a1b401f"
-	)
-	seedWipedBinding(t, svc, projectID, chatID)
-	if err := svc.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	t.Setenv("JIJM_DOCS", dir)
-	a := New("")
-	if err := a.openLocalDocuments(); err != nil {
-		t.Fatalf("openLocalDocuments: %v", err)
-	}
-	chats := a.localDocs.ChatList()
-	if len(chats) != 1 || chats[0].ProjectID != projectID {
-		t.Fatalf("chats after startup = %+v, want the project restored", chats)
-	}
-}

@@ -4,10 +4,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"math"
 	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -141,113 +138,6 @@ type composerStamp struct {
 	fieldH   float32
 	metaGap  float32 // the metadata row's top minus the field's bottom
 	actionCY float32 // the send control's middle
-}
-
-// TestBotComposerGeometry pins the bot composer's one middle line: the
-// paperclip, the stop and the filled send circle share the text's centre, and
-// every pair of neighbours keeps the row's 8 DIP rhythm.
-func TestBotComposerGeometry(t *testing.T) {
-	a, tt, _ := composerBotFixture(t)
-	for _, dark := range []bool{false, true} {
-		tt.SetDark(dark)
-		for _, state := range composerDrafts() {
-			a.draft, a.orchWorking = state.draft, state.run
-			tt.Frame()
-			attach := requireSidebarRect(t, tt, "bot composer attach")
-			field := requireSidebarRect(t, tt, "message")
-			send := requireSidebarRect(t, tt, "bot composer send")
-			stop, running := tt.Find("stop")
-			if state.run != running {
-				t.Fatalf("dark=%v %s: stop control present=%v, want %v: %q",
-					dark, state.name, running, state.run, tt.Texts())
-			}
-			attachCY, fieldCY, sendCY := attach.Y+attach.H/2, field.Y+field.H/2, send.Y+send.H/2
-			if math.Abs(float64(attachCY-sendCY)) > 1 || math.Abs(float64(attachCY-fieldCY)) > 1 {
-				t.Fatalf("dark=%v %s: paperclip %.2f, field %.2f and send %.2f are not on one line: %+v %+v %+v",
-					dark, state.name, attachCY, fieldCY, sendCY, attach, field, send)
-			}
-			if running {
-				stopCY := stop.Y + stop.H/2
-				if math.Abs(float64(stopCY-sendCY)) > 1 {
-					t.Fatalf("dark=%v %s: the stop control centres at %.2f, the send circle at %.2f",
-						dark, state.name, stopCY, sendCY)
-				}
-			}
-			// The input's own first line is centred in the field on the same
-			// middle, so the text reads level with the controls beside it.
-			if !strings.Contains(state.draft, "\n") {
-				ink := composerInkRect(t, tt, field)
-				if math.Abs(float64(ink.Y+ink.H/2-fieldCY)) > 1 {
-					t.Fatalf("dark=%v %s: the bot's one line centres at %.2f, the field's middle is %.2f",
-						dark, state.name, ink.Y+ink.H/2, fieldCY)
-				}
-			}
-			row := []struct {
-				name string
-				rect ui.Rect
-			}{{"paperclip", attach}, {"field", field}}
-			if running {
-				row = append(row, struct {
-					name string
-					rect ui.Rect
-				}{"stop", stop})
-			}
-			row = append(row, struct {
-				name string
-				rect ui.Rect
-			}{"send", send})
-			for i := 1; i < len(row); i++ {
-				gap := row[i].rect.X - (row[i-1].rect.X + row[i-1].rect.W)
-				if math.Abs(float64(gap-botComposerGap)) > 1 {
-					t.Fatalf("dark=%v %s: %s to %s is %.2f, want %.1f: %+v",
-						dark, state.name, row[i-1].name, row[i].name, gap, botComposerGap, row)
-				}
-			}
-		}
-	}
-}
-
-// TestComposerAlignmentShots draws the two composers in the empty and the
-// three-line draft, in both appearances, and saves the cropped composer of
-// each into build/composer-alignment-shots. It writes into the repository, so
-// it runs only when JIJM_SHOTS=1.
-func TestComposerAlignmentShots(t *testing.T) {
-	if os.Getenv(shotEnv) != "1" {
-		t.Skip("set " + shotEnv + "=1 to write the composer alignment screenshots")
-	}
-	dir := filepath.Join(shotRepoRoot(t), "build", "composer-alignment-shots")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	chat, chatTT, _ := composerChatFixture(t)
-	bot, botTT, _ := composerBotFixture(t)
-	for _, dark := range []bool{false, true} {
-		appearance := "light"
-		if dark {
-			appearance = "dark"
-		}
-		for _, page := range []struct {
-			name string
-			a    *App
-			tt   *ui.Tester
-		}{{"chat", chat, chatTT}, {"bot", bot, botTT}} {
-			for _, state := range composerDrafts() {
-				if state.name != "empty" && state.name != "three" {
-					continue
-				}
-				draft := state.name
-				if draft == "three" {
-					draft = "multiline"
-				}
-				page.a.draft, page.a.orchWorking = state.draft, false
-				page.tt.SetDark(dark)
-				page.tt.Frame()
-				box := requireSidebarRect(t, page.tt, "composer")
-				area := ui.Rect{X: box.X - 8, Y: box.Y - 8, W: box.W + 16, H: box.H + 16}
-				saveComposerShot(t, filepath.Join(dir, page.name+"-"+draft+"-"+appearance+".png"), page.tt, area)
-			}
-		}
-	}
 }
 
 // saveComposerShot writes the part of the frame inside area, in device

@@ -1,8 +1,6 @@
 package app
 
 import (
-	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -121,29 +119,5 @@ func TestPermissionModeDefaultsAndLegacyFallback(t *testing.T) {
 	}
 	if got := permissionModeForChat(Chat{Mode: "bypassPermissions"}); got != "bypassPermissions" {
 		t.Fatalf("bypassPermissions = %q", got)
-	}
-}
-
-func TestPermissionModeChangeRestartsIdleClaudeModel(t *testing.T) {
-	settingsFile(t)
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub start")
-	}
-
-	a := New("")
-	a.runCtx = context.Background()
-	c := a.active()
-	c.meta.SessionID = "sess-1"
-	c.orch = &fakeOrch{}
-	c.orchMode = "auto"
-
-	a.setChatPermissionMode(c, "bypassPermissions")
-	opts := waitOptions(t, started)
-	if opts.PermissionMode != "bypassPermissions" || opts.Resume != "sess-1" {
-		t.Fatalf("restarted opts = mode:%q resume:%q", opts.PermissionMode, opts.Resume)
 	}
 }

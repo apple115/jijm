@@ -950,7 +950,7 @@ func (r *ChatRuntime) AnswerQuestion(chatID string, permissionID int, answers ma
 		if item.PermissionState != core.PermissionPending {
 			return remote.ErrStale
 		}
-		valid, ok := runtimeAnswers(item.Questions, answers)
+		valid, ok := core.NormalizeAnswers(item.Questions, answers)
 		if !ok {
 			return remote.ErrStale
 		}
@@ -2868,24 +2868,6 @@ func runtimeContentText(raw []byte) string {
 		return strings.Join(out, "\n")
 	}
 	return string(raw)
-}
-
-func runtimeAnswers(questions []core.ChatQuestion, answers map[string]string) (map[string]string, bool) {
-	if len(questions) == 0 || len(answers) == 0 {
-		return nil, false
-	}
-	out := make(map[string]string, len(questions))
-	for _, question := range questions {
-		answer := strings.TrimSpace(answers[question.Question])
-		if answer == "" {
-			return nil, false
-		}
-		out[question.Question] = answer
-	}
-	if len(out) != len(answers) {
-		return nil, false
-	}
-	return out, true
 }
 
 func pendingPermission(items []core.ChatItem) bool {

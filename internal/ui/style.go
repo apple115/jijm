@@ -242,3 +242,93 @@ func SidebarAppearance(base *ui.Theme) *ui.Theme {
 	t.Accent, t.AccentText = SidebarSelectedFill(base), base.Text
 	return &t
 }
+
+// ActionInk is the glyph ink of a settings row action. TextMuted alone is
+// too faint for a lone 13px stroke on the dialog surface, so idle icons sit
+// closer to body text and hover reaches it outright.
+func ActionInk(t *ui.Theme, hovered bool) s.Color {
+	if hovered {
+		return t.Text
+	}
+	return t.TextMuted.Mix(t.Text, 0.55)
+}
+
+// SettingsTextPrimary is the settings pages' body ink.
+func SettingsTextPrimary(t *ui.Theme) s.Color {
+	if t.Dark {
+		return t.Text
+	}
+	return s.Hex("#181818")
+}
+
+// SettingsTextSecondary is the settings pages' muted ink.
+func SettingsTextSecondary(t *ui.Theme) s.Color {
+	if t.Dark {
+		return t.TextMuted
+	}
+	return s.Hex("#6A6A6A")
+}
+
+// SettingsAccent is the settings pages' link ink.
+func SettingsAccent(t *ui.Theme) s.Color {
+	if t.Dark {
+		return s.Hex("#2997FF")
+	}
+	return s.Hex("#0071E3")
+}
+
+// SettingsSurface is the settings pages' raised surface.
+func SettingsSurface(t *ui.Theme) s.Color {
+	if t.Dark {
+		return t.Surface
+	}
+	return s.Hex("#F5F5F7")
+}
+
+// SettingsSurfaceHover is the settings pages' hovered surface.
+func SettingsSurfaceHover(t *ui.Theme) s.Color {
+	if t.Dark {
+		return t.SurfaceHover
+	}
+	return s.Hex("#EBEBF0")
+}
+
+// MarginAttr is s.Margin for the slice the app's margin helpers return.
+func MarginAttr(vals []float32) s.Attr {
+	if len(vals) == 0 {
+		return s.Margin(0)
+	}
+	return s.Margin(vals[0], vals[1:]...)
+}
+
+var PopoverIn = s.Of(
+	s.Enter(s.Opacity(0), s.Scale(0.96)),
+	s.Exit(s.Opacity(0), s.Scale(0.96)),
+	ui.Animate(&ui.Transition{
+		Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut},
+		Opacity:      true,
+		Pose:         true,
+		ExitDuration: 100 * time.Millisecond,
+	}),
+)
+
+func ItemStagger(i int) s.Attr {
+	if i > 8 {
+		i = 8
+	}
+	return s.Of(
+		s.Enter(s.Opacity(0), s.Y(4)),
+		ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: 120 * time.Millisecond, Delay: time.Duration(i) * 20 * time.Millisecond, Ease: ui.EaseOut},
+			Opacity:   true,
+			Pose:      true,
+		}),
+	)
+}
+
+func ItemColorMotion() s.Attr {
+	return s.Of(ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.EaseOut},
+		Colors:    true,
+	}))
+}

@@ -20,6 +20,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"jijm/internal/doc"
 )
 
 // ErrStorageFull means the store's byte budget is exhausted. The caller must
@@ -295,17 +297,7 @@ func (s *Store) Prune(keep map[string]bool, minAge time.Duration) (PruneResult, 
 
 // validID accepts one SHA-256 in lowercase hex. Anything else could escape the
 // store directory, and nothing else ever names a blob.
-func validID(id string) bool {
-	if len(id) != sha256.Size*2 {
-		return false
-	}
-	for _, r := range id {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
+func validID(id string) bool { return doc.IsHexID(id, sha256.Size*2) }
 
 func isNoSpace(err error) bool {
 	return errors.Is(err, syscall.ENOSPC)

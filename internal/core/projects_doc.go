@@ -2,14 +2,11 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 const (
@@ -295,10 +292,4 @@ func ProjectPrompt(p Project) string {
 
 // NewProjectID is 8 lowercase hex. It is short enough for a doc name and a
 // label value, and never a secret.
-func NewProjectID() string {
-	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%08x", uint32(time.Now().UnixNano()))
-	}
-	return hex.EncodeToString(b[:])
-}
+func NewProjectID() string { return NewHexID(4) }

@@ -141,6 +141,9 @@ type remoteChatLink struct {
 // newRemoteChatLink starts one host link with no watch. It must run on the UI
 // loop. The link dials immediately so a host with no active chat still owns
 // a live connection; watch selects the chat it should follow.
+// turnTimeout bounds one live control call to a host.
+const turnTimeout = 10 * time.Second
+
 func (a *App) newRemoteChatLink(record remoteHostRecord) *remoteChatLink {
 	parent := a.runCtx
 	if parent == nil {
@@ -165,7 +168,7 @@ func (a *App) newRemoteChatLink(record remoteHostRecord) *remoteChatLink {
 // remoteChatLinkForHost returns hostID's live link, if the host has one.
 func (a *App) remoteChatLinkForHost(hostID string) *remoteChatLink {
 	hostID = strings.TrimSpace(hostID)
-	if a.guiClient && (hostID == "" || hostID == a.localDeviceID()) {
+	if hostID == "" || hostID == a.localDeviceID() {
 		hostID = a.localExecutionHostID()
 	}
 	if a.remoteChats == nil {
@@ -1278,7 +1281,7 @@ func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSu
 			if prompt.Question {
 				tool = "AskUserQuestion"
 			}
-			l.app.notifyPromptCard(c, ChatItem{ID: prompt.ItemID, Kind: ChatPermission, ToolName: tool, PermissionState: permissionPending}, "")
+			l.app.notifyPromptCard(c, ChatItem{ID: prompt.ItemID, Kind: ChatPermission, ToolName: tool, PermissionState: permissionPending})
 		}
 		delete(old, prompt.ItemID)
 	}
@@ -1399,7 +1402,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 			if row.PermissionState != permissionPending {
 				l.app.dismissNotificationPrompt(c, row)
 			} else if live && !rows[liveRowKey(row)] {
-				l.app.notifyPromptCard(c, row, "")
+				l.app.notifyPromptCard(c, row)
 			}
 		}
 	}
@@ -1562,7 +1565,7 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 		if row.PermissionState != permissionPending {
 			l.app.dismissNotificationPrompt(c, row)
 		} else if live && !previousRows[liveRowKey(row)] {
-			l.app.notifyPromptCard(c, row, "")
+			l.app.notifyPromptCard(c, row)
 		}
 	}
 	c.items = out

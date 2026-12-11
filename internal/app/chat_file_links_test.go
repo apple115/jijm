@@ -201,11 +201,13 @@ func TestChatFileLateRepliesAndBoundedQueue(t *testing.T) {
 }
 
 func TestChatToolStructuredCountsAndDedup(t *testing.T) {
-	a := New("")
-	a.cwd = "/repo"
-	a.applySDK(json.RawMessage(`{"type":"assistant","uuid":"u","message":{"content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"main.go","old_string":"ignored","new_string":"ignored"}}]}}`))
-	a.applySDK(json.RawMessage(`{"type":"user","tool_use_result":{"filePath":"/repo/main.go","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":2,"lines":["-old","+new","+two"]}],"gitDiff":{"additions":999,"deletions":999}},"message":{"content":[{"type":"tool_result","tool_use_id":"e1","content":"changed +9000 -9000"}]}}`))
-	item := a.chat[0]
+	// The tool's own structured patch is the count; the workspace-wide
+	// gitDiff and any prose in the result must not invent stats.
+	item := ChatItem{
+		ID: "tool:e1", ToolName: "Edit", ToolOK: true, ToolDone: true,
+		Files: chatToolFiles("Edit", json.RawMessage(`{"file_path":"main.go","old_string":"ignored","new_string":"ignored"}`)),
+	}
+	updateChatToolFiles(&item, nil, json.RawMessage(`{"filePath":"/repo/main.go","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":2,"lines":["-old","+new","+two"]}],"gitDiff":{"additions":999,"deletions":999}}`))
 	if len(item.Files) != 1 || !item.Files[0].Counted || item.Files[0].Added != 2 || item.Files[0].Deleted != 1 {
 		t.Fatalf("counts %+v", item.Files)
 	}

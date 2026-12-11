@@ -177,7 +177,7 @@ func ResolveScope(r Reader, botChatID string, opts ScopeOptions) (Scope, error) 
 	if botID == "" {
 		botID = core.NormalizeChatRef(projectID)
 	}
-	bot, ok := findBot(project, botID)
+	bot, ok := core.FindBot(project, botID)
 	if !ok {
 		if botID != core.NormalizeChatRef(projectID) {
 			return Scope{}, fmt.Errorf("%w: bot %q is not in project %q", ErrScope, botID, projectID)
@@ -404,17 +404,4 @@ func findProject(projects []core.Project, id string) (core.Project, bool) {
 		}
 	}
 	return core.Project{}, false
-}
-
-func findBot(project core.Project, key string) (core.Bot, bool) {
-	key = core.NormalizeChatRef(key)
-	if key == "" {
-		return core.Bot{}, false
-	}
-	for _, bot := range core.ProjectBots(project) {
-		if core.NormalizeChatRef(bot.Key()) == key {
-			return bot, true
-		}
-	}
-	return core.Bot{}, false
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	"jijm/internal/memory"
 	jui "jijm/internal/ui"
 )
@@ -142,7 +143,7 @@ func (a *App) botMemoryEntryEditable(e memory.Entry) bool {
 		return true
 	}
 	return e.Scope == memory.ScopeProject &&
-		normalizeBotScope(e.ProjectID, e.BotID) == normalizeBotScope(s.memoryProjectID, s.memoryBotID)
+		core.NormalizeBotScope(e.ProjectID, e.BotID) == core.NormalizeBotScope(s.memoryProjectID, s.memoryBotID)
 }
 
 func (a *App) botMemoryEntryByID(id string) (memory.Entry, bool) {
@@ -370,7 +371,7 @@ func (a *App) loadBotMemory(projectID, botID string) {
 		fail(err)
 		return
 	}
-	sortBotGoals(goals)
+	core.SortBotGoals(goals)
 	entries := make([]memory.Entry, 0, len(projectEntries)+len(sharedEntries)+len(globalEntries))
 	entries = append(entries, projectEntries...)
 	entries = append(entries, sharedEntries...)
@@ -486,7 +487,7 @@ func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry,
 	case botMemoryFilterDeleted:
 		rows := make([]botMemoryRow, 0, len(tombstones))
 		for _, tomb := range tombstones {
-			if !botTombstoneBelongsTo(tomb, projectID, botID) {
+			if !core.BotTombstoneBelongsTo(tomb, projectID, botID) {
 				continue
 			}
 			rows = append(rows, botMemoryTombstoneRow(tomb))

@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"jijm/internal/chatengine"
-	"jijm/internal/claude"
 )
 
 // chatModel resolves a chat override against the global preference.
@@ -102,72 +101,4 @@ func (a *App) setChatModel(c *chatState, value string) {
 	c.modelRestarts = 0
 	a.saveChats()
 	a.chatSessionFor(c).SetModel(value)
-}
-
-// onModel applies a model frame. Only the acknowledgement for the latest
-// request may change the confirmed model; an uncorrelated frame from an old
-// sidecar is display-only and cannot confirm a pending selection.
-func (a *App) onModel(c *chatState, m claude.Message) {
-	if c == nil {
-		return
-	}
-	if m.RequestID != 0 {
-		if m.RequestID != c.modelSeq || !c.modelPending {
-			return
-		}
-		c.modelPending = false
-		c.modelError = ""
-		c.modelRestarts = 0
-		c.currentModel = m.Model
-		c.orchModel = m.Model
-		return
-	}
-	if c.modelPending {
-		return
-	}
-	c.currentModel = m.Model
-}
-
-// onModelError handles a scoped set_model failure. The previously confirmed
-// model stays in force (and on screen); the selection is not reported as
-// applied. An idle sidecar is rebuilt once so the next process starts with
-// the chosen model.
-func (a *App) onModelError(c *chatState, m claude.Message) {
-	if c == nil {
-		return
-	}
-	if m.RequestID != 0 {
-		if m.RequestID != c.modelSeq || !c.modelPending {
-			return
-		}
-	} else if !c.modelPending {
-		return
-	}
-	c.modelPending = false
-	c.modelError = m.Error
-	if !a.stopping {
-		a.notify("切换模型失败："+m.Error, true)
-	}
-	a.correctChatModel(c)
-}
-
-// correctChatModel rebuilds an idle sidecar once so it starts with the
-// confirmed selection. A working or queued chat defers to turn_end's
-// syncChatModel; modelRestarts keeps a permanently unusable model from
-// restarting every turn.
-func (a *App) correctChatModel(c *chatState) {
-	if c == nil || c.orch == nil || a.runCtx == nil || a.stopping {
-		return
-	}
-	if sameWireModel(c, c.orchModel, a.wireChatModel(c)) {
-		return
-	}
-	if c.orchWorking || c.orchStarting || c.orchActing || c.sending || c.orchQueued > 0 {
-		return
-	}
-	if c.modelRestarts >= 1 {
-		return
-	}
-	c.modelRestarts++
-	a.restartChatOrchestrator(c)
 }

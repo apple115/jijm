@@ -193,7 +193,6 @@ func TestReconcileOutboxEchoRemovesLocalRow(t *testing.T) {
 	}
 	defer store.Close()
 	a := New("")
-	a.guiClient = true
 	a.projection = store
 	chat := Chat{ID: "abcdef21", HostID: "0123456789abcdef"}
 	if err := store.CreateChatRow(chat); err != nil {
@@ -236,7 +235,6 @@ func TestProjectionOutboxSendsThroughHostLink(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 	a := New("")
-	a.guiClient = true
 	a.localDocs = cache
 	a.projection = cache
 	ctx, cancel := context.WithCancel(context.Background())
@@ -398,7 +396,6 @@ func TestGUINewChatFirstSendKeepsIDNoConflictAndStreams(t *testing.T) {
 	t.Cleanup(func() { _ = cache.Close() })
 
 	a := New("")
-	a.guiClient = true
 	a.localDocs = cache
 	a.projection = cache
 	ctx, cancel := context.WithCancel(context.Background())

@@ -12,7 +12,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/claude"
 	"jijm/internal/hc"
 )
 
@@ -25,152 +24,6 @@ type composerRefreshSession struct {
 func (s *composerRefreshSession) RefreshCapabilities() error {
 	s.refreshed <- struct{}{}
 	return s.err
-}
-
-func TestComposerDiscoveryLoadingTimeoutRetryAndCache(t *testing.T) {
-	a, chat, tt := composerFixture(t)
-	session := &composerRefreshSession{refreshed: make(chan struct{}, 4)}
-	chat.orch, chat.orchWorking = session, true
-	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: chat.commands})
-	tt.Type("/")
-	tt.Advance(220 * time.Millisecond)
-	before, _ := tt.Find("message")
-	palette, _ := tt.Find("slash palette")
-	if err := tt.Click("retry slash commands"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-session.refreshed:
-	case <-time.After(time.Second):
-		t.Fatal("refresh never reached session")
-	}
-	if !tt.HasText("/compact") || !tt.HasText("3 项缓存，刷新中") || !chat.orchWorking || chat.orch != session {
-		t.Fatalf("refresh lost cached commands or changed turn: %q", tt.Texts())
-	}
-	tt.Advance(composerCommandsTimeout + time.Second)
-	if !tt.HasText("3 项缓存；命令加载超时") {
-		t.Fatalf("timeout not shown: %q", tt.Texts())
-	}
-	after, _ := tt.Find("message")
-	afterPalette, _ := tt.Find("slash palette")
-	if before != after || palette != afterPalette {
-		t.Fatalf("loading moved layout: %v/%v, %v/%v", before, after, palette, afterPalette)
-	}
-	if err := tt.Click("retry slash commands"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-session.refreshed:
-	case <-time.After(time.Second):
-		t.Fatal("timeout retry never reached session")
-	}
-	a.onClaudeFor(chat, claude.Message{Type: "error", Scope: "commands", Error: "offline fixture"})
-	tt.Frame()
-	if !tt.HasText("/review") || !tt.HasText("3 项缓存；offline fixture") || !chat.orchWorking {
-		t.Fatalf("failure discarded cache or interrupted turn: %q", tt.Texts())
-	}
-	tt.Key(0, ui.KeyDown)
-	tt.Key(0, ui.KeyTab)
-	if a.draft != "/review " || len(chat.items) != 0 || !tt.Focused("message") {
-		t.Fatalf("cached selection: %q", a.draft)
-	}
-	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: []claude.SlashCommand{}})
-	a.draft = "/"
-	tt.Frame()
-	if tt.HasText("/review") {
-		t.Fatalf("empty success did not replace cache: %q", tt.Texts())
-	}
-}
-
-func TestComposerDiscoveryColdLoadAndScopedFailure(t *testing.T) {
-	a, chat, tt := composerFixture(t)
-	chat.commands, chat.commandsLoaded = nil, false
-	chat.composer.commands = chatCommandState{}
-	chat.orch = &composerRefreshSession{refreshed: make(chan struct{}, 2)}
-	tt.Type("/")
-	tt.Advance(220 * time.Millisecond)
-	before, _ := tt.Find("slash palette")
-	if !tt.HasText("加载中") || before.H < 120 {
-		t.Fatalf("empty spinner palette: %q %+v", tt.Texts(), before)
-	}
-	tt.Key(0, ui.KeyEnter)
-	if a.draft != "/" || len(chat.items) != 0 {
-		t.Fatalf("loading Enter sent: %q", a.draft)
-	}
-	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: []claude.SlashCommand{{Name: "skill:review", Description: "审查代码"}}})
-	tt.Advance(220 * time.Millisecond)
-	after, _ := tt.Find("slash palette")
-	if before != after || !tt.HasText("/skill:review") {
-		t.Fatalf("cold load changed palette bounds: %+v %+v", before, after)
-	}
-	tt.Type("审查")
-	if !tt.HasText("/skill:review") {
-		t.Fatal("description search missing")
-	}
-	a.onClaudeFor(chat, claude.Message{Type: "error", Scope: "commands", Error: "SDK lookup failed"})
-	tt.Frame()
-	if !tt.HasText("1 项缓存；SDK lookup failed") {
-		t.Fatalf("scoped error missing: %q", tt.Texts())
-	}
-}
-
-func TestComposerDiscoveryCacheDoesNotCrossScopeOrChat(t *testing.T) {
-	a, chat, tt := composerFixture(t)
-	a.projects = []Project{{ID: "one", Path: "/work/one"}, {ID: "two", Machine: "remote", Path: "/work/two"}}
-	chat.meta.ProjectID = "one"
-	chat.generation++
-	a.beginChatCommands(chat)
-	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: []claude.SlashCommand{{Name: "one-skill"}}})
-	tt.Type("/")
-	chat.generation++
-	a.beginChatCommands(chat)
-	chat.commands, chat.commandsLoaded = nil, false
-	tt.Frame()
-	if !tt.HasText("/one-skill") {
-		t.Fatal("same scope restart lost real cached commands")
-	}
-	chat.meta.ProjectID = "two"
-	tt.Frame()
-	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: []claude.SlashCommand{{Name: "late-one-skill"}}})
-	tt.Frame()
-	if tt.HasText("/one-skill") || tt.HasText("/late-one-skill") {
-		t.Fatal("previous project contaminated commands")
-	}
-	other := newChatState("other", "two")
-	other.commandsLoaded = true
-	a.chats = append(a.chats, other)
-	a.selectChat(other.meta.ID)
-	tt.Frame()
-	tt.Type("/")
-	a.onClaudeFor(chat, claude.Message{Type: "error", Scope: "commands", Error: "old chat"})
-	tt.Frame()
-	if a.draft != "/" || tt.HasText("old chat") || len(other.commands) != 0 {
-		t.Fatalf("inactive chat changed active composer: draft=%q commands=%+v texts=%q", a.draft, other.commands, tt.Texts())
-	}
-}
-
-func TestComposerDiscoveryRefreshWriteFailureIsGenerationSafe(t *testing.T) {
-	a, chat, _ := composerFixture(t)
-	posted := make(chan func(), 4)
-	a.post = func(fn func()) { posted <- fn }
-	s := &composerRefreshSession{refreshed: make(chan struct{}, 4), err: errors.New("broken write")}
-	chat.orch = s
-	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: chat.commands})
-	a.retryComposerCommands(chat)
-	<-s.refreshed
-	chat.generation++
-	a.beginChatCommands(chat)
-	waitCallback(t, posted)
-	if chat.composer.commands.err != "" {
-		t.Fatal("old write failure changed new generation")
-	}
-	chat.composer.commands.pending = false
-	a.retryComposerCommands(chat)
-	<-s.refreshed
-	waitCallback(t, posted)
-	if chat.composer.commands.err != "broken write" || len(a.composerCommands(chat)) != 3 {
-		t.Fatal("write error lost cache or failure")
-	}
 }
 
 type composerSearchRPC struct {
@@ -227,45 +80,6 @@ func completeComposerSearch(t *testing.T, fake *composerSearchRPC, posted <-chan
 	fake.replies <- composerSearchReply{reply: okExec(`{"hits":[{"path":"/srv/project space/docs/read me.md"},{"path":"/srv/project space/main.go"}]}`)}
 	waitCallback(t, posted)
 	tt.Frame()
-}
-
-func TestComposerFileRealInputSelectionAndSDKText(t *testing.T) {
-	for _, key := range []ui.Key{ui.KeyEnter, ui.KeyTab} {
-		t.Run(strconv.Itoa(int(key)), func(t *testing.T) {
-			a, chat, tt, fake, posted := composerFilesFixture(t)
-			session := &fakeOrch{turns: make(chan string, 2)}
-			chat.orch = session
-			a.mirrorActive(chat)
-			tt.Type("看一下 @")
-			spec := waitComposerSearch(t, fake)
-			if spec.On != "remote-box" || !strings.Contains(string(spec.Input), "/srv/project space") {
-				t.Fatalf("wrong search target %+v", spec)
-			}
-			tt.Key(0, ui.KeyEnter)
-			if a.draft != "看一下 @" || len(chat.items) != 0 {
-				t.Fatal("loading sent a turn")
-			}
-			completeComposerSearch(t, fake, posted, tt)
-			tt.Key(0, ui.KeyUp)
-			tt.Key(0, ui.KeyDown)
-			tt.Key(0, key)
-			want := `看一下 @{"machine":"remote-box","path":"/srv/project space/docs/read me.md"} `
-			if a.draft != want || !tt.Focused("message") || len(chat.items) != 0 {
-				t.Fatalf("reference selection %q focus=%v", a.draft, tt.Focused("message"))
-			}
-			tt.Type("并解释")
-			tt.Key(0, ui.KeyEnter)
-			select {
-			case text := <-session.turns:
-				if text != want+"并解释" {
-					t.Fatalf("SDK received %q", text)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("reference did not reach SDK Turn")
-			}
-			waitCallback(t, posted)
-		})
-	}
 }
 
 func TestComposerFileClickMiddleCaretIMEAndEscape(t *testing.T) {

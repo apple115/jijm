@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,15 +11,6 @@ import (
 	"jijm/internal/hostcore"
 	"jijm/internal/remote"
 )
-
-// guiHostOwned reports that the separate host process owns this switch. The
-// GUI refuses to change it instead of racing the host's config file.
-func (a *App) guiHostOwned() error {
-	if a.guiClient {
-		return errors.New("此设置由本机 host 进程管理")
-	}
-	return nil
-}
 
 func guiCacheDir() string {
 	if dir := strings.TrimSpace(os.Getenv("JIJM_GUI_CACHE")); dir != "" {
@@ -36,12 +26,9 @@ func guiCacheDir() string {
 	return filepath.Join(filepath.Dir(path), "gui-cache")
 }
 
-func (a *App) docsDir() string {
-	if a.guiClient {
-		return guiCacheDir()
-	}
-	return localDocsDir()
-}
+// docsDir is where the document layer lives: the GUI's read projection cache,
+// never a writable store of its own.
+func (a *App) docsDir() string { return guiCacheDir() }
 
 func (a *App) watchLocalHost(ctx context.Context, mgr *remoteHostManager) {
 	path := core.LocalEndpointPath()
@@ -99,9 +86,6 @@ func localHostRecord(ep remote.LocalEndpoint, deviceID string) hostcore.HostReco
 }
 
 func (a *App) localExecutionHostID() string {
-	if !a.guiClient {
-		return a.localDeviceID()
-	}
 	if a.localHostEndpoint != nil {
 		return a.localHostEndpoint.HostID
 	}
@@ -113,7 +97,7 @@ func (a *App) chatHostID(c *chatState) string {
 		return ""
 	}
 	hostID := strings.TrimSpace(c.meta.HostID)
-	if a.guiClient && (hostID == "" || hostID == a.localDeviceID()) {
+	if hostID == "" || hostID == a.localDeviceID() {
 		return a.localExecutionHostID()
 	}
 	return hostID

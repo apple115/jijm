@@ -12,29 +12,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestChatSessionForPicksLocalAndRemote pins the one branch: a chat bound to
-// this device gets the local session, a chat bound elsewhere the remote one.
-func TestChatSessionForPicksLocalAndRemote(t *testing.T) {
-	a := New("")
-	local := a.active()
-	if _, ok := a.chatSessionFor(local).(localChatSession); !ok {
-		t.Fatalf("local chat session = %T, want localChatSession", a.chatSessionFor(local))
-	}
-	remoteChat := &chatState{meta: Chat{ID: "abcdef23", Title: "remote", HostID: "host-1"}}
-	if _, ok := a.chatSessionFor(remoteChat).(remoteChatSession); !ok {
-		t.Fatalf("remote chat session = %T, want remoteChatSession", a.chatSessionFor(remoteChat))
-	}
-
-	localCaps := a.chatSessionFor(local).Caps()
-	if !localCaps.LiveModel || !localCaps.LiveEffort || !localCaps.LivePermission || !localCaps.Commands {
-		t.Fatalf("local caps = %+v, want every live control", localCaps)
-	}
-	remoteCaps := a.chatSessionFor(remoteChat).Caps()
-	if !remoteCaps.LiveModel || !remoteCaps.LiveEffort || !remoteCaps.LivePermission || !remoteCaps.Commands {
-		t.Fatalf("remote caps = %+v, want every live control including commands", remoteCaps)
-	}
-}
-
 // TestRemoteChatSessionModelAndEffortUseHostRPCs covers the remote half: the
 // persisted choice goes to the host as chat.set_model / chat.set_effort, and
 // the ChatSettings response updates the chat's pending, error and confirmed

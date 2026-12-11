@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"jijm/internal/fsutil"
 )
 
 // The Files domain's own bounds, shared with the wire so a local read and a
@@ -203,20 +205,10 @@ func filesRealPath(root, rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !filesPathWithin(realRoot, real) {
+	if !fsutil.PathWithin(realRoot, real) {
 		return "", ErrFileInvalid
 	}
 	return real, nil
-}
-
-// filesPathWithin reports whether target, an absolute resolved path, is root
-// or below it.
-func filesPathWithin(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // filesRuneCut drops a partial rune at the end of a truncated read so the

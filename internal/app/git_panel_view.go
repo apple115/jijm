@@ -395,13 +395,13 @@ func (a *App) gitBranchSelector() {
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(jui.PopoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		row := 0
 		ui.For(a.git.data.Branches, func(b model.Branch) string { return b.Name }, func(b model.Branch) {
 			i := row
 			row++
 			isCurrent := b.Name == currentBranch || (currentBranch == "" && b.Current)
-			item := sel.Item(b.Name).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover)), itemStagger(i), itemColorMotion()).
+			item := sel.Item(b.Name).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover)), jui.ItemStagger(i), jui.ItemColorMotion()).
 				Label("git branch option " + b.Name).Tooltip(branchTip(b))
 			item.Group()
 			item.Children(func() {
@@ -502,13 +502,13 @@ func (a *App) gitWorktreeSelector() {
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(jui.PopoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		row := 0
 		ui.For(worktrees, func(w model.Worktree) string { return w.Path }, func(w model.Worktree) {
 			i := row
 			row++
 			isCurrent := samePath(w.Path, current.Path)
-			item := sel.Item(w.Path).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover)), itemStagger(i), itemColorMotion()).Tooltip(w.Path)
+			item := sel.Item(w.Path).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover)), jui.ItemStagger(i), jui.ItemColorMotion()).Tooltip(w.Path)
 			item.Group()
 			item.Children(func() {
 				if isCurrent {
@@ -581,14 +581,14 @@ func (a *App) gitSyncControl() {
 		a.spinner("git-sync-running", s.Palette.TextMuted)
 	}
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(jui.PopoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		row := 0
 		ui.For(gitSyncActions(a), func(action gitSyncAction) string { return action.kind }, func(action gitSyncAction) {
 			i := row
 			row++
 			item := sel.Item(action.kind).Style(s.Padding(5, 7), s.Radius(4),
 				s.Focused(s.Background(s.Palette.SurfaceHover)),
-				s.When(busy, s.Opacity(0.35)), itemStagger(i), itemColorMotion()).
+				s.When(busy, s.Opacity(0.35)), jui.ItemStagger(i), jui.ItemColorMotion()).
 				Label("git sync " + action.kind).Tooltip(action.hint).Disabled(busy)
 			item.Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
@@ -1042,7 +1042,7 @@ func (a *App) gitDiffContextSelector() {
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(popoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(jui.PopoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		ui.For(gitDiffContextOptions, func(n int) int { return n }, func(n int) {
 			item := sel.Item(n).Style(s.Padding(4, 6), s.Radius(4), s.Focused(s.Background(s.Palette.SurfaceHover))).
 				Label("git diff context option " + strconv.Itoa(n)).

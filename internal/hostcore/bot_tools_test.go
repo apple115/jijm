@@ -141,27 +141,27 @@ func timeNowMillis() int64 { return time.Now().UnixMilli() }
 func TestBotToolsRejectsCrossProjectAndNonBotChat(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
 	cross := map[string]any{
-		botOpChatRead:      `{"chat_id":"` + botToolsOtherChatID + `"}`,
-		botOpChatRename:    `{"chat_id":"` + botToolsOtherChatID + `","title":"x"}`,
-		botOpChatInterrupt: `{"chat_id":"` + botToolsOtherChatID + `"}`,
-		botOpChatWatch:     `{"chat_id":"` + botToolsOtherChatID + `"}`,
+		bottools.OpChatRead:      `{"chat_id":"` + botToolsOtherChatID + `"}`,
+		bottools.OpChatRename:    `{"chat_id":"` + botToolsOtherChatID + `","title":"x"}`,
+		bottools.OpChatInterrupt: `{"chat_id":"` + botToolsOtherChatID + `"}`,
+		bottools.OpChatWatch:     `{"chat_id":"` + botToolsOtherChatID + `"}`,
 	}
 	for op, args := range cross {
 		if _, err := f.handle(op, args); !errors.Is(err, ErrBotToolScope) {
 			t.Fatalf("%s err = %v, want ErrBotToolScope", op, err)
 		}
 	}
-	raw, err := f.handle(botOpChatArchive, `{"chat_ids":["`+botToolsOtherChatID+`"]}`)
+	raw, err := f.handle(bottools.OpChatArchive, `{"chat_ids":["`+botToolsOtherChatID+`"]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if archive := raw.(botToolChatArchiveResult); archive.Failed != 1 || archive.Succeeded != 0 {
 		t.Fatalf("cross-project archive = %+v", archive)
 	}
-	if _, err := f.handle(botOpChatSend, `{"chat_id":"`+botToolsOtherChatID+`","text":"x"}`); !errors.Is(err, ErrBotToolScope) {
+	if _, err := f.handle(bottools.OpChatSend, `{"chat_id":"`+botToolsOtherChatID+`","text":"x"}`); !errors.Is(err, ErrBotToolScope) {
 		t.Fatalf("chat_send err = %v, want ErrBotToolScope", err)
 	}
-	if _, err := f.tools.Handle(context.Background(), botToolsWorkChatID, botOpProjectBoard, nil); !errors.Is(err, ErrBotToolNotBotChat) {
+	if _, err := f.tools.Handle(context.Background(), botToolsWorkChatID, bottools.OpProjectBoard, nil); !errors.Is(err, ErrBotToolNotBotChat) {
 		t.Fatalf("non-bot caller err = %v, want ErrBotToolNotBotChat", err)
 	}
 	if len(f.sends) != 0 {
@@ -176,7 +176,7 @@ func TestBotToolsRequiresLocalBotProjectAndChat(t *testing.T) {
 		if _, err := f.docs.RebindProjectHost(botToolsProjectID, other); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.handle(botOpProjectBoard, nil); !errors.Is(err, ErrBotToolScope) {
+		if _, err := f.handle(bottools.OpProjectBoard, nil); !errors.Is(err, ErrBotToolScope) {
 			t.Fatalf("err = %v, want ErrBotToolScope", err)
 		}
 	})
@@ -188,7 +188,7 @@ func TestBotToolsRequiresLocalBotProjectAndChat(t *testing.T) {
 		if got, _ := f.docs.ChatMeta(botToolsBotChatID); got.HostID != other {
 			t.Fatalf("host binding = %q", got.HostID)
 		}
-		if _, err := f.handle(botOpProjectBoard, nil); !errors.Is(err, ErrBotToolScope) {
+		if _, err := f.handle(bottools.OpProjectBoard, nil); !errors.Is(err, ErrBotToolScope) {
 			t.Fatalf("err = %v, want ErrBotToolScope", err)
 		}
 	})
@@ -208,14 +208,14 @@ func TestBotToolsWorkChatStateOverridesStoredState(t *testing.T) {
 			return BotToolChatState{Running: true, Waiting: true, WaitKind: "question"}, true
 		}
 	})
-	raw, err := f.handle(botOpChatRead, `{"chat_id":"`+botToolsWorkChatID+`"}`)
+	raw, err := f.handle(bottools.OpChatRead, `{"chat_id":"`+botToolsWorkChatID+`"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if summary := raw.(botToolChatReadResult).Chat; !summary.Running || !summary.Waiting || summary.WaitKind != "question" {
 		t.Fatalf("summary = %+v", summary)
 	}
-	raw, err = f.handle(botOpChatArchive, `{"chat_ids":["`+botToolsWorkChatID+`"]}`)
+	raw, err = f.handle(bottools.OpChatArchive, `{"chat_ids":["`+botToolsWorkChatID+`"]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestBotToolsWorkChatStateOverridesStoredState(t *testing.T) {
 	if meta, _ := f.docs.ChatMeta(botToolsWorkChatID); meta.ArchivedAt != 0 {
 		t.Fatalf("live chat was archived: %+v", meta)
 	}
-	raw, err = f.handle(botOpChatInterrupt, `{"chat_id":"`+botToolsWorkChatID+`"}`)
+	raw, err = f.handle(bottools.OpChatInterrupt, `{"chat_id":"`+botToolsWorkChatID+`"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestBotToolsWorkChatStateOverridesStoredState(t *testing.T) {
 
 func TestBotToolsChatNewWritesWorkRowAndBrief(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
-	raw, err := f.handle(botOpChatNew, map[string]any{"title": "  Fix   auth ", "brief": "state the goal"})
+	raw, err := f.handle(bottools.OpChatNew, map[string]any{"title": "  Fix   auth ", "brief": "state the goal"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestBotToolsChatNewWritesWorkRowAndBrief(t *testing.T) {
 
 func TestBotToolsChatReadAndBoardUseStoredRows(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
-	raw, err := f.handle(botOpChatRead, `{"chat_id":"`+botToolsWorkChatID+`","limit":10}`)
+	raw, err := f.handle(bottools.OpChatRead, `{"chat_id":"`+botToolsWorkChatID+`","limit":10}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestBotToolsChatReadAndBoardUseStoredRows(t *testing.T) {
 	if len(read.Messages) != 2 || read.Messages[0].Text != "fix the auth flow" || read.Messages[1].Text != "auth is done" {
 		t.Fatalf("messages = %+v", read.Messages)
 	}
-	raw, err = f.handle(botOpProjectBoard, nil)
+	raw, err = f.handle(bottools.OpProjectBoard, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,31 +304,31 @@ func TestBotToolsRenameArchiveAndInterruptScope(t *testing.T) {
 			return []string{"run1"}, nil
 		}
 	})
-	if _, err := f.handle(botOpChatRename, `{"chat_id":"`+botToolsWorkChatID+`","title":"  New   title "}`); err != nil {
+	if _, err := f.handle(bottools.OpChatRename, `{"chat_id":"`+botToolsWorkChatID+`","title":"  New   title "}`); err != nil {
 		t.Fatal(err)
 	}
 	if meta, _ := f.docs.ChatMeta(botToolsWorkChatID); meta.Title != "New title" {
 		t.Fatalf("title = %q", meta.Title)
 	}
-	if _, err := f.handle(botOpChatRename, `{"chat_id":"`+botToolsBotChatID+`","title":"x"}`); !errors.Is(err, ErrBotToolPolicy) {
+	if _, err := f.handle(bottools.OpChatRename, `{"chat_id":"`+botToolsBotChatID+`","title":"x"}`); !errors.Is(err, ErrBotToolPolicy) {
 		t.Fatalf("bot rename err = %v, want ErrBotToolPolicy", err)
 	}
 	live = nil
-	if _, err := f.handle(botOpChatArchive, `{"chat_ids":["`+botToolsWorkChatID+`"]}`); err != nil {
+	if _, err := f.handle(bottools.OpChatArchive, `{"chat_ids":["`+botToolsWorkChatID+`"]}`); err != nil {
 		t.Fatal(err)
 	}
 	meta, _ := f.docs.ChatMeta(botToolsWorkChatID)
 	if meta.ArchivedAt == 0 {
 		t.Fatal("archive did not persist")
 	}
-	raw, err := f.handle(botOpChatArchive, `{"chat_ids":["`+botToolsWorkChatID+`"]}`)
+	raw, err := f.handle(bottools.OpChatArchive, `{"chat_ids":["`+botToolsWorkChatID+`"]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second := raw.(botToolChatArchiveResult); second.Failed != 0 || second.Results[0].Changed || !second.Results[0].Archived {
 		t.Fatalf("second archive = %+v", second)
 	}
-	raw, err = f.handle(botOpChatArchive, `{"chat_ids":["`+botToolsWorkChatID+`"],"archived":false}`)
+	raw, err = f.handle(bottools.OpChatArchive, `{"chat_ids":["`+botToolsWorkChatID+`"],"archived":false}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,21 +339,21 @@ func TestBotToolsRenameArchiveAndInterruptScope(t *testing.T) {
 		t.Fatalf("restore did not persist: %+v", meta)
 	}
 	live = []core.Run{{ID: "run1", ChatID: botToolsWorkChatID, Project: botToolsProjectID, State: "live"}}
-	raw, err = f.handle(botOpChatInterrupt, `{"chat_id":"`+botToolsWorkChatID+`"}`)
+	raw, err = f.handle(bottools.OpChatInterrupt, `{"chat_id":"`+botToolsWorkChatID+`"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := raw.(botToolChatInterruptResult); !got.Interrupted || len(got.Runs) != 1 || got.Runs[0] != "run1" {
 		t.Fatalf("interrupt = %+v", got)
 	}
-	if _, err := f.handle(botOpChatInterrupt, `{"chat_id":"`+botToolsPersonChat+`"}`); !errors.Is(err, ErrBotToolPolicy) {
+	if _, err := f.handle(bottools.OpChatInterrupt, `{"chat_id":"`+botToolsPersonChat+`"}`); !errors.Is(err, ErrBotToolPolicy) {
 		t.Fatalf("person interrupt err = %v, want ErrBotToolPolicy", err)
 	}
 }
 
 func TestBotToolsRemembersRealProjectMemory(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
-	raw, err := f.handle(botOpRemember, map[string]any{"kind": "note", "text": "Keep auth errors short"})
+	raw, err := f.handle(bottools.OpRemember, map[string]any{"kind": "note", "text": "Keep auth errors short"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestBotToolsRemembersRealProjectMemory(t *testing.T) {
 	if entry.ProjectID != botToolsProjectID || entry.Scope != string(memory.ScopeProject) || entry.Source != "chat/"+botToolsBotChatID+" turn 1" {
 		t.Fatalf("entry = %+v", entry)
 	}
-	raw, err = f.handle(botOpMemorySearch, map[string]any{"query": "auth errors"})
+	raw, err = f.handle(bottools.OpMemorySearch, map[string]any{"query": "auth errors"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestBotToolsRemembersRealProjectMemory(t *testing.T) {
 		t.Fatalf("search = %+v", search)
 	}
 	other := NewBotTools(f.docs, f.cfg)
-	raw, err = other.Handle(context.Background(), botToolsBot2ChatID, botOpMemorySearch, json.RawMessage(`{"query":"auth errors"}`))
+	raw, err = other.Handle(context.Background(), botToolsBot2ChatID, bottools.OpMemorySearch, json.RawMessage(`{"query":"auth errors"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func TestBotToolsGoalUpdateSchedulesAndCancelsCheck(t *testing.T) {
 		}
 	})
 
-	raw, err := f.handle(botOpGoalUpdate, map[string]any{
+	raw, err := f.handle(bottools.OpGoalUpdate, map[string]any{
 		"title": "Ship auth",
 		"plan":  []map[string]any{{"text": "write tests"}},
 	})
@@ -478,7 +478,7 @@ func TestBotToolsGoalUpdateSchedulesAndCancelsCheck(t *testing.T) {
 		t.Fatalf("goal result has no next_check: %+v", created)
 	}
 
-	if _, err := f.handle(botOpGoalUpdate, map[string]any{
+	if _, err := f.handle(bottools.OpGoalUpdate, map[string]any{
 		"goal_id": created.GoalID, "status": "done", "progress": "tests pass",
 	}); err != nil {
 		t.Fatal(err)
@@ -514,7 +514,7 @@ func TestBotRuntimeUpsertAndCancelTimer(t *testing.T) {
 
 func TestBotToolsGoalUpdatePersistsPerBot(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
-	raw, err := f.handle(botOpGoalUpdate, map[string]any{"title": "Ship auth", "plan": []map[string]any{{"text": "write tests", "done": false}}})
+	raw, err := f.handle(bottools.OpGoalUpdate, map[string]any{"title": "Ship auth", "plan": []map[string]any{{"text": "write tests", "done": false}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,10 +522,10 @@ func TestBotToolsGoalUpdatePersistsPerBot(t *testing.T) {
 	if created.ProjectID != botToolsProjectID || !created.CreatedNew || created.Source != "chat/"+botToolsBotChatID+" turn 1" {
 		t.Fatalf("goal = %+v", created)
 	}
-	if _, err := f.handle(botOpGoalUpdate, map[string]any{"goal_id": created.GoalID, "status": "done"}); !errors.Is(err, ErrBotToolPolicy) {
+	if _, err := f.handle(bottools.OpGoalUpdate, map[string]any{"goal_id": created.GoalID, "status": "done"}); !errors.Is(err, ErrBotToolPolicy) {
 		t.Fatalf("done without progress err = %v, want ErrBotToolPolicy", err)
 	}
-	if _, err := f.handle(botOpGoalUpdate, map[string]any{"goal_id": created.GoalID, "status": "done", "progress": "tests pass"}); err != nil {
+	if _, err := f.handle(bottools.OpGoalUpdate, map[string]any{"goal_id": created.GoalID, "status": "done", "progress": "tests pass"}); err != nil {
 		t.Fatal(err)
 	}
 	goals, err := f.mem.Goals(botToolsProjectID, botToolsProjectID)
@@ -536,7 +536,7 @@ func TestBotToolsGoalUpdatePersistsPerBot(t *testing.T) {
 
 func TestBotToolsHistorySearchCitations(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
-	raw, err := f.handle(botOpHistorySearch, map[string]any{"terms": "auth"})
+	raw, err := f.handle(bottools.OpHistorySearch, map[string]any{"terms": "auth"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,14 +553,14 @@ func TestBotToolsHistorySearchCitations(t *testing.T) {
 
 func TestBotToolsWatchWritesIntoBotRuntime(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
-	raw, err := f.handle(botOpChatWatch, `{"chat_id":"`+botToolsWorkChatID+`"}`)
+	raw, err := f.handle(bottools.OpChatWatch, `{"chat_id":"`+botToolsWorkChatID+`"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := raw.(core.BotWatchResult); !got.Watching || got.Added {
 		t.Fatalf("child watch = %+v", got)
 	}
-	raw, err = f.handle(botOpChatWatch, `{"chat_id":"`+botToolsPersonChat+`"}`)
+	raw, err = f.handle(bottools.OpChatWatch, `{"chat_id":"`+botToolsPersonChat+`"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -598,7 +598,7 @@ func TestBotToolsWatchUsesTheProjectRegistryForASecondaryBot(t *testing.T) {
 		Mode: "auto", Created: timeNowMillis() / 1000, Updated: timeNowMillis()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.tools.Handle(context.Background(), secondaryBotChatID, botOpChatWatch,
+	if _, err := f.tools.Handle(context.Background(), secondaryBotChatID, bottools.OpChatWatch,
 		json.RawMessage(`{"chat_id":"`+botToolsPersonChat+`"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +628,7 @@ func TestBotToolsTerminalReadIsCallbackScoped(t *testing.T) {
 			return []core.BotBoardTerminal{{Address: "t1", Name: "agy", Status: "running"}}
 		}
 	})
-	raw, err := f.handle(botOpTerminalRead, `{"terminal":"t1","lines":0}`)
+	raw, err := f.handle(bottools.OpTerminalRead, `{"terminal":"t1","lines":0}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,14 +638,14 @@ func TestBotToolsTerminalReadIsCallbackScoped(t *testing.T) {
 	if len(f.reads) != 1 || f.reads[0] != "t1" {
 		t.Fatalf("reads = %+v", f.reads)
 	}
-	if _, err := f.handle(botOpTerminalRead, `{"terminal":"t2"}`); !errors.Is(err, ErrBotToolScope) {
+	if _, err := f.handle(bottools.OpTerminalRead, `{"terminal":"t2"}`); !errors.Is(err, ErrBotToolScope) {
 		t.Fatalf("other terminal err = %v, want ErrBotToolScope", err)
 	}
 }
 
 func TestBotToolsChatSendUsesOwnerCallback(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
-	raw, err := f.handle(botOpChatSend, `{"chat_id":"`+botToolsWorkChatID+`","text":"  keep going  "}`)
+	raw, err := f.handle(bottools.OpChatSend, `{"chat_id":"`+botToolsWorkChatID+`","text":"  keep going  "}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,10 +655,10 @@ func TestBotToolsChatSendUsesOwnerCallback(t *testing.T) {
 	if len(f.sends) != 1 || f.sends[0].text != "keep going" || f.sends[0].chatID != botToolsWorkChatID || f.sends[0].sourceBotID != botToolsProjectID {
 		t.Fatalf("sends = %+v", f.sends)
 	}
-	if _, err := f.handle(botOpChatSend, `{"chat_id":"`+botToolsWorkChatID+`","text":"x"}`); err != nil {
+	if _, err := f.handle(bottools.OpChatSend, `{"chat_id":"`+botToolsWorkChatID+`","text":"x"}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.handle(botOpChatSend, `{"chat_id":"`+botToolsBotChatID+`","text":"x"}`); !errors.Is(err, ErrBotToolPolicy) {
+	if _, err := f.handle(bottools.OpChatSend, `{"chat_id":"`+botToolsBotChatID+`","text":"x"}`); !errors.Is(err, ErrBotToolPolicy) {
 		t.Fatalf("bot chat send err = %v, want ErrBotToolPolicy", err)
 	}
 }
@@ -667,10 +667,10 @@ func TestBotToolsStoppingRefusesMutations(t *testing.T) {
 	f := newBotToolsFixture(t, func(cfg *BotToolConfig) {
 		cfg.Stopping = func() bool { return true }
 	})
-	if _, err := f.handle(botOpChatNew, map[string]any{"title": "x", "brief": "y"}); !errors.Is(err, ErrBotToolPolicy) {
+	if _, err := f.handle(bottools.OpChatNew, map[string]any{"title": "x", "brief": "y"}); !errors.Is(err, ErrBotToolPolicy) {
 		t.Fatalf("chat_new err = %v, want ErrBotToolPolicy", err)
 	}
-	if _, err := f.handle(botOpChatSend, `{"chat_id":"`+botToolsWorkChatID+`","text":"x"}`); !errors.Is(err, ErrBotToolPolicy) {
+	if _, err := f.handle(bottools.OpChatSend, `{"chat_id":"`+botToolsWorkChatID+`","text":"x"}`); !errors.Is(err, ErrBotToolPolicy) {
 		t.Fatalf("chat_send err = %v, want ErrBotToolPolicy", err)
 	}
 	if len(f.sends) != 0 {
@@ -689,7 +689,7 @@ func TestBotToolsImagesAreValidatedBeforeCreate(t *testing.T) {
 	if err := os.WriteFile(picture, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := f.handle(botOpChatNew, map[string]any{"title": "Picture", "brief": "look", "images": []string{picture}})
+	raw, err := f.handle(bottools.OpChatNew, map[string]any{"title": "Picture", "brief": "look", "images": []string{picture}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +698,7 @@ func TestBotToolsImagesAreValidatedBeforeCreate(t *testing.T) {
 	}
 	_ = raw
 	before := len(f.sends)
-	if _, err := f.handle(botOpChatNew, map[string]any{"title": "Bad", "brief": "look", "images": []string{"relative.png"}}); !errors.Is(err, ErrBotToolPolicy) {
+	if _, err := f.handle(bottools.OpChatNew, map[string]any{"title": "Bad", "brief": "look", "images": []string{"relative.png"}}); !errors.Is(err, ErrBotToolPolicy) {
 		t.Fatalf("relative image err = %v, want ErrBotToolPolicy", err)
 	}
 	if len(f.sends) != before {
@@ -716,7 +716,7 @@ func TestBotToolsChatListIncludesAllProjectChats(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	archRaw, err := f.handle(botOpChatArchive, map[string]any{"chat_ids": []string{archivedChat.ID}, "archived": true})
+	archRaw, err := f.handle(bottools.OpChatArchive, map[string]any{"chat_ids": []string{archivedChat.ID}, "archived": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +724,7 @@ func TestBotToolsChatListIncludesAllProjectChats(t *testing.T) {
 		t.Fatalf("archive failed: %+v", archRes)
 	}
 
-	raw, err := f.handle(botOpChatList, nil)
+	raw, err := f.handle(bottools.OpChatList, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -745,7 +745,7 @@ func TestBotToolsChatListIncludesAllProjectChats(t *testing.T) {
 		}
 	}
 
-	rawAll, err := f.handle(botOpChatList, map[string]any{"include_archived": true, "limit": 2, "offset": 1})
+	rawAll, err := f.handle(bottools.OpChatList, map[string]any{"include_archived": true, "limit": 2, "offset": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,7 +763,7 @@ func TestBotToolNotifyUsesChatDefaults(t *testing.T) {
 			return nil
 		}
 	})
-	value, err := f.handle(botOpNotify, map[string]any{"body": "部署完成"})
+	value, err := f.handle(bottools.OpNotify, map[string]any{"body": "部署完成"})
 	if err != nil {
 		t.Fatalf("notify: %v", err)
 	}
@@ -784,7 +784,7 @@ func TestBotToolNotifyUsesChatDefaults(t *testing.T) {
 
 func TestBotToolNotifyReportsUnavailableWithoutSender(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
-	if _, err := f.handle(botOpNotify, map[string]any{"body": "x"}); !errors.Is(err, ErrBotToolUnavailable) {
+	if _, err := f.handle(bottools.OpNotify, map[string]any{"body": "x"}); !errors.Is(err, ErrBotToolUnavailable) {
 		t.Fatalf("err = %v, want ErrBotToolUnavailable", err)
 	}
 }
@@ -795,7 +795,7 @@ func TestBotToolNotifyReportsSenderError(t *testing.T) {
 			return errors.New("bark down")
 		}
 	})
-	if _, err := f.handle(botOpNotify, map[string]any{"body": "x"}); err == nil || !strings.Contains(err.Error(), "bark down") {
+	if _, err := f.handle(bottools.OpNotify, map[string]any{"body": "x"}); err == nil || !strings.Contains(err.Error(), "bark down") {
 		t.Fatalf("err = %v", err)
 	}
 }

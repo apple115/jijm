@@ -118,82 +118,6 @@ func TestWorkbenchComposerEngineChipOnHostChat(t *testing.T) {
 	}
 }
 
-func TestWorkbenchComposerDrawsStopWhileRunning(t *testing.T) {
-	a, tt := workbenchFixture(t)
-	tt.Frame()
-	if _, ok := tt.Find("stop"); ok {
-		t.Fatalf("an idle workbench chat drew a stop control: %q", tt.Texts())
-	}
-	chat := a.active()
-	orch := &gatedOrch{started: make(chan struct{}, 1), release: make(chan struct{})}
-	defer close(orch.release)
-	chat.orch, chat.orchWorking, a.orchWorking = orch, true, true
-	tt.Frame()
-	stop, ok := tt.Find("stop")
-	if !ok {
-		t.Fatalf("a running workbench chat has no stop control: %q", tt.Texts())
-	}
-	send, ok := tt.Find("send")
-	if !ok {
-		t.Fatalf("the workbench composer has no send control: %q", tt.Texts())
-	}
-	if stop.X+stop.W > send.X+1 {
-		t.Fatalf("stop %+v is not left of send %+v", stop, send)
-	}
-	if math.Abs(float64(stop.Y+stop.H/2-(send.Y+send.H/2))) > 1 {
-		t.Fatalf("stop centres at %.2f, send at %.2f",
-			stop.Y+stop.H/2, send.Y+send.H/2)
-	}
-	if err := tt.Click("stop"); err != nil {
-		t.Fatalf("clicking the workbench stop control: %v", err)
-	}
-	select {
-	case <-orch.started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("clicking stop never interrupted the turn")
-	}
-	if !chat.orchActing {
-		t.Fatal("the workbench stop did not mark the interrupt as in flight")
-	}
-	tt.Frame()
-	if _, ok := tt.Find("stop"); !ok {
-		t.Fatalf("the stop control vanished while the interrupt was in flight: %q", tt.Texts())
-	}
-	if ready, _ := a.composerStopReady(chat); ready {
-		t.Fatal("the control stayed actionable while an interrupt was in flight")
-	}
-}
-
-func TestWorkbenchChatRowKeepsItsStatusDot(t *testing.T) {
-	a, tt := workbenchFixture(t)
-	tt.Frame()
-	chat := a.active()
-	label := "chat status " + chat.meta.ID
-	idle, ok := tt.Find(label)
-	if !ok {
-		t.Fatalf("the idle chat row has no status dot: %q", tt.Texts())
-	}
-	if idle.W != 6 || idle.H != 6 {
-		t.Fatalf("status dot = %vx%v, want 6x6", idle.W, idle.H)
-	}
-	row, ok := tt.Find("chat row " + chat.meta.ID)
-	if !ok {
-		t.Fatalf("the chat row is missing: %q", tt.Texts())
-	}
-	if idle.X < row.X || idle.X+idle.W > row.X+row.W {
-		t.Fatalf("status dot %+v is outside the row %+v", idle, row)
-	}
-	chat.orchWorking = true
-	tt.Frame()
-	working, ok := tt.Find(label)
-	if !ok {
-		t.Fatalf("the working chat row lost its status dot: %q", tt.Texts())
-	}
-	if working != idle {
-		t.Fatalf("the status dot moved when the chat started working: %+v -> %+v", idle, working)
-	}
-}
-
 func TestWorkbenchChatRowDotTurnsGreenForAHostRun(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	chat := a.active()
@@ -307,23 +231,6 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	waitSettings()
 	if loadSettings().UnreadChats[chat.meta.ID] {
 		t.Fatal("the read chat is still unread on disk")
-	}
-}
-
-func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
-	settingsFile(t)
-	a, tt := workbenchFixture(t)
-	chat := a.active()
-	a.setChatUnread(chat.meta.ID, true)
-	chat.orchWorking = true
-	tt.Frame()
-	dot, ok := tt.Find("chat status " + chat.meta.ID)
-	if !ok {
-		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
-	}
-	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
-		t.Fatalf("running dot = %v, want the running green %v", px, s.Hex(jui.JadeApple))
 	}
 }
 
@@ -614,7 +521,6 @@ func TestWorkbenchNewTerminalAsksWhichMachineWhenSeveralAreOnline(t *testing.T) 
 func TestWorkbenchTerminalsAreIsolatedPerProject(t *testing.T) {
 	h, tt := terminalsFocusFixture(t)
 	a := h.app
-	a.guiClient = true
 	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "local-host-1"}
 	a.projects = []Project{
 		{ID: "p1", Name: "jijm", Path: "/code/jijm", HostID: "local-host-1"},
@@ -1007,4 +913,122 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 	if !a.newBotDialog.open {
 		t.Fatal("rail new bot button did not open new bot dialog")
 	}
+}
+
+// TestWorkbenchChatRowKeepsItsStatusDot covers the chat row's state slot: it
+// is drawn at one fixed place, inside the row, and starting a turn on the
+// host does not move or resize it.
+func TestWorkbenchChatRowKeepsItsStatusDot(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	tt.Frame()
+	chat := a.active()
+	chat.meta.HostID = "host-1"
+	label := "chat status " + chat.meta.ID
+	idle, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("the idle chat row has no status dot: %q", tt.Texts())
+	}
+	if idle.W != 6 || idle.H != 6 {
+		t.Fatalf("status dot = %vx%v, want 6x6", idle.W, idle.H)
+	}
+	row, ok := tt.Find("chat row " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the chat row is missing: %q", tt.Texts())
+	}
+	if idle.X < row.X || idle.X+idle.W > row.X+row.W {
+		t.Fatalf("status dot %+v is outside the row %+v", idle, row)
+	}
+	a.remoteChats = map[string]*remoteChatLink{"host-1": {
+		app: a, state: remoteChatOnline, chatID: "watched-elsewhere",
+		hostChats: map[string]remote.ChatSummary{chat.meta.ID: {Status: "running"}},
+	}}
+	tt.Frame()
+	working, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("the working chat row lost its status dot: %q", tt.Texts())
+	}
+	if working != idle {
+		t.Fatalf("the status dot moved when the chat started working: %+v -> %+v", idle, working)
+	}
+}
+
+// TestWorkbenchChatRowRunningDotStaysGreenOverUnread covers precedence: a
+// chat that is both unread and running on its host shows the running state.
+func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
+	settingsFile(t)
+	a, tt := workbenchFixture(t)
+	chat := a.active()
+	chat.meta.HostID = "host-1"
+	a.remoteChats = map[string]*remoteChatLink{"host-1": {
+		app: a, state: remoteChatOnline, chatID: "watched-elsewhere",
+		hostChats: map[string]remote.ChatSummary{chat.meta.ID: {Status: "running"}},
+	}}
+	a.setChatUnread(chat.meta.ID, true)
+	tt.Frame()
+	dot, ok := tt.Find("chat status " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
+	}
+	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
+	if !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
+		t.Fatalf("running dot = %v, want the running green %v", px, s.Hex(jui.JadeApple))
+	}
+	waitSettings()
+}
+
+// TestWorkbenchComposerDrawsStopWhileRunning covers the workbench composer:
+// an idle chat draws no stop control, and a chat with a turn running on its
+// host draws one left of and centred with send, which interrupts that turn.
+func TestWorkbenchComposerDrawsStopWhileRunning(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() {
+		f.app.workbenchPage = pageChat
+		f.app.sidebarWidth = workbenchRailWidth
+		f.app.syncRemoteChatLink()
+	})
+	f.waitOnline()
+
+	tt := ui.NewTester(f.app.View, float32(1512), float32(960))
+	tt.Frame()
+	if _, ok := tt.Find("stop"); ok {
+		t.Fatalf("an idle workbench chat drew a stop control: %q", tt.Texts())
+	}
+
+	f.backend.setSnapshot(remote.Snapshot{
+		Chats: []remote.ChatSummary{{ID: f.chatID, Status: "running"}},
+	})
+	f.server.Publish()
+	waitFor(t, "the host chat list to report the running chat", 10*time.Second, func() bool {
+		var working bool
+		f.ui.do(t, func() {
+			l := f.app.remoteChatLink()
+			if l == nil || !l.projected() {
+				return
+			}
+			working = f.app.remoteChatWorking(f.app.chatByID(f.chatID))
+		})
+		return working
+	})
+
+	tt.Frame()
+	stop, ok := tt.Find("stop")
+	if !ok {
+		t.Fatalf("a running workbench chat has no stop control: %q", tt.Texts())
+	}
+	send, ok := tt.Find("send")
+	if !ok {
+		t.Fatalf("the workbench composer has no send control: %q", tt.Texts())
+	}
+	if stop.X+stop.W > send.X+1 {
+		t.Fatalf("stop %+v is not left of send %+v", stop, send)
+	}
+	if math.Abs(float64(stop.Y+stop.H/2-(send.Y+send.H/2))) > 1 {
+		t.Fatalf("stop centres at %.2f, send at %.2f", stop.Y+stop.H/2, send.Y+send.H/2)
+	}
+	if err := tt.Click("stop"); err != nil {
+		t.Fatalf("clicking the workbench stop control: %v", err)
+	}
+	waitFor(t, "the host to receive chat.interrupt", 10*time.Second, func() bool {
+		return len(f.backend.chatInterruptCalls()) == 1
+	})
 }

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/claude"
 	"jijm/internal/hc"
 )
 
@@ -116,59 +114,6 @@ func TestSelectProjectSavesImmediatelyAndClosesTheModal(t *testing.T) {
 	waitSettings()
 	if got := loadSettings().SelectedProject; got != "abcdef01" {
 		t.Fatalf("saved project %q", got)
-	}
-}
-
-func TestSelectProjectPreservesTheRunningSourceChat(t *testing.T) {
-	settingsFile(t)
-	a := New("")
-	a.projects = testProjects()
-	source := a.active()
-	source.meta.ProjectID, source.meta.SessionID = "abcdef02", "source-session"
-	source.orch, source.orchWorking = &fakeOrch{}, true
-	source.draft = "source draft"
-	a.loadActiveMirror(source)
-	original := source.orch
-
-	a.selectProject("abcdef01")
-
-	if target := a.active(); target == source || target.meta.ProjectID != "abcdef01" || target.meta.SessionID != "" {
-		t.Fatalf("target chat = %+v", target.meta)
-	}
-	if source.meta.ProjectID != "abcdef02" || source.meta.SessionID != "source-session" ||
-		source.orch != original || !source.orchWorking || source.draft != "source draft" {
-		t.Fatalf("source chat changed: %+v", source)
-	}
-	if a.selectedProjectID != "abcdef01" || a.orchWorking {
-		t.Fatalf("target selection=%q working=%v", a.selectedProjectID, a.orchWorking)
-	}
-	waitSettings()
-	if got := loadSettings().SelectedProject; got != "abcdef01" {
-		t.Fatalf("saved project %q", got)
-	}
-}
-
-func TestSelectProjectPreservesTheStartingSourceChat(t *testing.T) {
-	settingsFile(t)
-	a := New("")
-	a.projects = testProjects()
-	source := a.active()
-	source.meta.ProjectID, source.meta.SessionID = "abcdef02", "starting-session"
-	source.orchStarting = true
-	source.draft = "source draft"
-	a.loadActiveMirror(source)
-
-	a.selectProject("abcdef01")
-
-	if target := a.active(); target == source || target.meta.ProjectID != "abcdef01" || target.meta.SessionID != "" {
-		t.Fatalf("target chat = %+v", target.meta)
-	}
-	if source.meta.ProjectID != "abcdef02" || source.meta.SessionID != "starting-session" ||
-		!source.orchStarting || source.draft != "source draft" {
-		t.Fatalf("source chat changed: %+v", source)
-	}
-	if a.selectedProjectID != "abcdef01" || a.orchStarting {
-		t.Fatalf("target selection=%q starting=%v", a.selectedProjectID, a.orchStarting)
 	}
 }
 
@@ -676,53 +621,6 @@ func TestProjectPathSaveUsesTheBaselineAndMerges(t *testing.T) {
 	}
 }
 
-func TestProjectPathSaveRestartsTheBoundChat(t *testing.T) {
-	settingsFile(t)
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 1)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub start")
-	}
-
-	code := int32(0)
-	a := New("")
-	a.execOverride = &fakeExecClient{res: hc.ExecResult{Code: &code}}
-	a.docsOverride = &fakeDocStore{version: 1, value: json.RawMessage(`{"projects":[
-		{"id":"abcdef01","name":"jijm","path":"/old"}]}`)}
-	a.projects = []Project{{ID: "abcdef01", Name: "jijm", Path: "/old"}}
-	a.projectsVersion = 1
-	a.projectsBaseline = cloneProjects(a.projects)
-	a.projectsLoaded = true
-	a.runCtx = context.Background()
-
-	c := newChatState("chat 1", "abcdef01")
-	c.orch = &fakeOrch{turns: make(chan string, 1)}
-	c.orchProjectID = "abcdef01"
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.loadActiveMirror(c)
-	posted := make(chan func(), 8)
-	a.post = func(fn func()) { posted <- fn }
-
-	a.openProjectPathEdit(a.projects[0])
-	a.projectForm.Path = "/new"
-	a.saveProjectPath()
-	waitPosted(t, posted, func() bool {
-		return !a.projectSaving && !a.projectPathEdit.open
-	})
-
-	select {
-	case opts := <-started:
-		if opts.Cwd != "/new" {
-			t.Fatalf("the bound sidecar cwd = %q, want /new", opts.Cwd)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the bound chat's idle sidecar was not restarted")
-	}
-}
-
 func TestProjectPathSaveWarnsThatRunningWorkersKeepTheOldDirectory(t *testing.T) {
 	code := int32(0)
 	a := New("")
@@ -794,108 +692,6 @@ func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
 	}
 	if !b.projectPathEdit.open || b.projectPathEdit.id != "abcdef01" {
 		t.Fatalf("editor = %+v", b.projectPathEdit)
-	}
-}
-
-// TestProjectPathChangeWhileStartingUsesTheNewCwdWhenReady covers a path
-// edited while the chat's sidecar is still starting: ch.orch is nil until
-// the start callback runs, so the old skip dropped the chat and the ready
-// sidecar kept the old cwd. The stale marker must make it restart.
-func TestProjectPathChangeWhileStartingUsesTheNewCwdWhenReady(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 4)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return &fakeOrch{turns: make(chan string, 1)}, nil
-	}
-
-	a := New("")
-	a.runCtx = context.Background()
-	posted := make(chan func(), 8)
-	a.post = func(fn func()) { posted <- fn }
-	a.projects = []Project{{ID: "p1", Name: "app", Path: "/old/app"}}
-	c := newChatState("chat 1", "p1")
-	a.chats = []*chatState{c}
-	a.loadActiveMirror(c)
-
-	a.startChatOrchestrator(c)
-	if first := waitOptions(t, started); first.Cwd != "/old/app" {
-		t.Fatalf("first cwd %q, want /old/app", first.Cwd)
-	}
-	if c.orch != nil || !c.orchStarting {
-		t.Fatalf("the sidecar must still be starting: orch %v starting %v",
-			c.orch, c.orchStarting)
-	}
-
-	// The path changes while ch.orch is nil.
-	a.projects[0].Path = "/new/app"
-	a.syncProjectCwd("p1")
-	if c.orchProjectID != "" {
-		t.Fatalf("a starting chat was not marked stale: %q", c.orchProjectID)
-	}
-
-	// The start callback sees the marker and replaces the sidecar.
-	waitPost(t, posted)
-	if second := waitOptions(t, started); second.Cwd != "/new/app" {
-		t.Fatalf("ready cwd %q, want the new /new/app", second.Cwd)
-	}
-}
-
-// TestQueuedFlushChatRealignsToTheNewCwd covers a path change while the
-// chat has turns waiting for its starting sidecar. The flush delivers them
-// to the old sidecar, and the turn end is the first moment the chat can be
-// realigned to the new cwd.
-func TestQueuedFlushChatRealignsToTheNewCwd(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 4)
-	sessions := make(chan *fakeOrch, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		o := &fakeOrch{turns: make(chan string, 4)}
-		sessions <- o
-		return o, nil
-	}
-
-	a := New("")
-	a.runCtx = context.Background()
-	posted := make(chan func(), 8)
-	a.post = func(fn func()) { posted <- fn }
-	a.projects = []Project{{ID: "p1", Name: "app", Path: "/old/app"}}
-	c := newChatState("chat 1", "p1")
-	a.chats = []*chatState{c}
-	a.loadActiveMirror(c)
-	c.pending = []pendingTurn{{text: "one", id: "m1"}}
-	c.orchWorking = true
-	c.sending = true
-
-	a.startChatOrchestrator(c)
-	c.sendingGen = c.generation
-	if first := waitOptions(t, started); first.Cwd != "/old/app" {
-		t.Fatalf("first cwd %q, want /old/app", first.Cwd)
-	}
-
-	a.projects[0].Path = "/new/app"
-	a.syncProjectCwd("p1")
-
-	// The ready callback flushes the queued turn; the restart is deferred
-	// while that turn runs.
-	waitPost(t, posted)
-	o := <-sessions
-	select {
-	case got := <-o.turns:
-		if got != "one" {
-			t.Fatalf("flushed turn %q, want one", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the queued turn was never flushed")
-	}
-	drainPosts(t, posted)
-
-	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
-	if second := waitOptions(t, started); second.Cwd != "/new/app" {
-		t.Fatalf("realigned cwd %q, want the new /new/app", second.Cwd)
 	}
 }
 

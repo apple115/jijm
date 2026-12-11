@@ -2,12 +2,9 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 )
 
 const (
@@ -234,26 +231,10 @@ func CloneChats(chats []Chat) []Chat {
 }
 
 // NewChatID is 8 lowercase hex, short enough for the doc and labels.
-func NewChatID() string {
-	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%08x", uint32(time.Now().UnixNano()))
-	}
-	return hex.EncodeToString(b[:])
-}
+func NewChatID() string { return NewHexID(4) }
 
 // ValidChatID reports whether id is an 8-hex chat id.
-func ValidChatID(id string) bool {
-	if len(id) != 8 {
-		return false
-	}
-	for _, r := range id {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
+func ValidChatID(id string) bool { return IsHexID(id, 8) }
 
 // DefaultChatTitle is the title a chat has before its first message.
 func DefaultChatTitle(n int) string {

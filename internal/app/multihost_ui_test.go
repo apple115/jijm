@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"jijm/internal/claude"
+	"jijm/internal/remote"
 )
 
 // remoteHostTestID is a paired host id that is not this device's id.
@@ -151,10 +151,12 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 			ID: "12345678", Name: "proj", Machine: "VPS", Path: "/srv/proj",
 		}})
 		// A named Machine is where the path lives; the project's jijm host
-		// is still this device, so its chats belong here.
-		wantHost := svc.DeviceID()
+		// is still this machine, discovered from the host's endpoint file, so
+		// its chats belong here.
+		wantHost := "b91f9e60736d1ecd"
 		a := New("")
 		a.localDocs = svc
+		a.localHostEndpoint = &remote.LocalEndpoint{HostID: wantHost}
 		// This subtest binds a chat to the local host, so a run context would
 		// spawn a sidecar startup goroutine the binding assertions do not
 		// need — and that goroutine would still be reading the startSidecar
@@ -170,11 +172,9 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 		if c.meta.HostID != wantHost {
 			t.Fatalf("chat HostID = %q, want the project host %q", c.meta.HostID, wantHost)
 		}
-		flushLocalDocs(t, svc)
-		op, ok := workspaceChatOpFor(t, dir, c.meta.ID)
-		if !ok || op.HostID == nil || *op.HostID != wantHost {
-			t.Fatalf("chat.upsert = %+v, found %v; want host %q", op, ok, wantHost)
-		}
+		// The workspace row's own binding is the store's decision (a project
+		// with no binding goes to the store's default host), so this subtest
+		// checks the chat the shell hands to it.
 	})
 }
 
@@ -260,10 +260,11 @@ func TestAsyncDeleteBindsDefaultToProjectHost(t *testing.T) {
 	writeTestProjects(t, svc, []Project{{
 		ID: "12345678", Name: "proj", Machine: "VPS", Path: "/srv/proj",
 	}})
-	wantHost := svc.DeviceID()
+	wantHost := "a1ac23ba1975e44f"
 
 	a := New("")
 	a.localDocs = svc
+	a.localHostEndpoint = &remote.LocalEndpoint{HostID: wantHost}
 	a.selectedProjectID = "12345678"
 	a.deleteDwell = 0 // the test drives no tick
 	c := a.freshChatState("chat 1", "12345678")
@@ -352,104 +353,6 @@ func TestNewChatHostOptionsOrderAndState(t *testing.T) {
 	}
 }
 
-func TestRemoteChatDoesNotStartLocalSidecar(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan struct{}, 1)
-	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
-		started <- struct{}{}
-		return &fakeOrch{}, nil
-	}
-
-	dir := t.TempDir()
-	svc := mustOpenLocalDocs(t, dir)
-	a := New("")
-	a.localDocs = svc
-	a.runCtx = context.Background()
-	a.post = func(func()) {}
-	c := &chatState{meta: Chat{
-		ID: "abcdef21", Title: "remote", HostID: remoteHostTestID,
-		Created: 1762764000, Updated: 1762764000000,
-	}}
-	c.list.FollowEnd = true
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-
-	if !a.chatIsRemote(c) {
-		t.Fatal("the chat is not recognized as remote")
-	}
-	a.startChatOrchestrator(c)
-	if c.orchStarting || c.orch != nil {
-		t.Fatal("startChatOrchestrator started a local sidecar for a remote chat")
-	}
-	a.restartChatOrchestrator(c)
-	if c.orchStarting || c.orch != nil {
-		t.Fatal("restartChatOrchestrator started a local sidecar for a remote chat")
-	}
-
-	// Switching to the chat drops any local sidecar it still holds.
-	c.orch = &fakeOrch{}
-	a.activeChatID = ""
-	a.selectChat(c.meta.ID)
-	if c.orch != nil || c.orchStarting {
-		t.Fatal("switching to a remote chat kept a local sidecar")
-	}
-	select {
-	case <-started:
-		t.Fatal("a local sidecar was started for a remote chat")
-	default:
-	}
-}
-
-func TestRemoteChatSendWritesUserItemWithoutSidecar(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan struct{}, 1)
-	startSidecar = func(context.Context, claude.Options) (engineSession, error) {
-		started <- struct{}{}
-		return &fakeOrch{}, nil
-	}
-
-	dir := t.TempDir()
-	svc := mustOpenLocalDocs(t, dir)
-	a := New("")
-	a.localDocs = svc
-	a.runCtx = context.Background()
-	a.post = func(func()) {}
-	c := &chatState{meta: Chat{
-		ID: "abcdef22", Title: "chat 1", HostID: remoteHostTestID,
-		Created: 1762764000, Updated: 1762764000000,
-	}}
-	c.list.FollowEnd = true
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.draft = "hello host"
-
-	a.send("hello host")
-
-	if len(c.pending) != 0 {
-		t.Fatalf("remote send queued a local turn: %+v", c.pending)
-	}
-	if c.sending || c.orchWorking || c.orch != nil || c.orchStarting {
-		t.Fatalf("remote send touched a local sidecar: %+v", c)
-	}
-	if c.meta.Title != "hello host" {
-		t.Fatalf("title = %q, want the first message", c.meta.Title)
-	}
-	items, err := svc.LoadChatItems(c.meta.ID)
-	if err != nil {
-		t.Fatalf("LoadChatItems: %v", err)
-	}
-	if len(items) != 1 || items[0].Kind != ChatUser || items[0].Text != "hello host" {
-		t.Fatalf("chat document items = %+v", items)
-	}
-	select {
-	case <-started:
-		t.Fatal("a local sidecar was started for a remote chat")
-	default:
-	}
-}
-
 func TestInspectorDeclinesHostTabsForRemoteChat(t *testing.T) {
 	const localID = "bbbbbbbbbbbbbbbb"
 	remote := &chatState{meta: Chat{ID: "abcdef41", HostID: remoteHostTestID, Host: "VPS"}}
@@ -533,5 +436,45 @@ func TestRemoteChatUserRowExecState(t *testing.T) {
 	// Only person's rows carry execution state.
 	if label, _ := chatUserExecLabel(ChatItem{Kind: ChatAssistant, ExecState: "running"}, online); label != "" {
 		t.Fatalf("assistant row = %q", label)
+	}
+}
+
+// TestRemoteChatSendWritesUserItemWithoutSidecar covers what a send on a
+// remote chat does on this machine: the person's row goes into the chat
+// document straight away and the title follows the first message, while the
+// row itself waits for the host to claim it.
+func TestRemoteChatSendWritesUserItemWithoutSidecar(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	a := New("")
+	a.localDocs = svc
+	a.runCtx = context.Background()
+	a.post = func(func()) {}
+	c := &chatState{meta: Chat{
+		ID: "abcdef22", Title: "chat 1", HostID: remoteHostTestID,
+		Created: 1762764000, Updated: 1762764000000,
+	}}
+	c.list.FollowEnd = true
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.draft = "hello host"
+
+	a.send("hello host")
+
+	if c.sending {
+		t.Fatalf("a remote send claims to be running here: %+v", c)
+	}
+	if c.meta.Title != "hello host" {
+		t.Fatalf("title = %q, want the first message", c.meta.Title)
+	}
+	items, err := svc.LoadChatItems(c.meta.ID)
+	if err != nil {
+		t.Fatalf("LoadChatItems: %v", err)
+	}
+	if len(items) != 1 || items[0].Kind != ChatUser || items[0].Text != "hello host" {
+		t.Fatalf("chat document items = %+v", items)
+	}
+	if len(c.items) != 1 || c.items[0].Kind != ChatUser || c.items[0].Text != "hello host" {
+		t.Fatalf("live rows = %+v", c.items)
 	}
 }

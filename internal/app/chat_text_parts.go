@@ -51,27 +51,9 @@ func (p *chatTextParts) imageDests() []string {
 	return p.images
 }
 
-func (c *chatState) itemStreaming(id string) bool {
-	if c == nil || c.stream == nil || id == "" {
-		return false
-	}
-	return c.stream.live[id]
-}
-
 func (a *App) partsForItem(item ChatItem) *chatTextParts {
 	if c := a.active(); c != nil {
 		return c.partsFor(item)
 	}
 	return &chatTextParts{text: item.Text}
-}
-
-func (a *App) itemStreaming(item ChatItem) bool {
-	return a.active().itemStreaming(item.ID)
-}
-
-func (a *App) streamShownText(id string) string {
-	if c := a.active(); c != nil && c.stream != nil && id != "" {
-		return c.stream.shown[id]
-	}
-	return ""
 }

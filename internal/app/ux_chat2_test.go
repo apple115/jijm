@@ -296,48 +296,6 @@ func TestChatToolGroupFailureCounts(t *testing.T) {
 	}
 }
 
-// TestChatOutboxStatusNamesSendingAndQueued covers the composer's outbox:
-// a send in flight says 发送中, waiting turns add 排队中 N 条, and the
-// tooltip lists what is queued while admitting the sidecar's depth has no
-// message text of its own.
-func TestChatOutboxStatusNamesSendingAndQueued(t *testing.T) {
-	chat := &chatState{
-		sending: true,
-		pending: []pendingTurn{
-			{text: "first queued line\nnot this line"},
-			{text: "  \n  ", images: []ChatImage{{Name: "shot.png"}}},
-		},
-		orchQueued: 2,
-	}
-	label, tip := chatOutboxStatus(chat)
-	if want := "发送中 · 排队中 4 条"; label != want {
-		t.Fatalf("label = %q, want %q", label, want)
-	}
-	for _, want := range []string{"first queued line", "[图片] shot.png", "2 条已送达，等待处理"} {
-		if !strings.Contains(tip, want) {
-			t.Errorf("tip %q does not contain %q", tip, want)
-		}
-	}
-	if strings.Contains(tip, "not this line") {
-		t.Errorf("tip leaked the second line: %q", tip)
-	}
-
-	label, tip = chatOutboxStatus(&chatState{sending: true})
-	if label != "发送中" || tip != "正在发送最新一条消息" {
-		t.Errorf("sending only = %q / %q", label, tip)
-	}
-	label, _ = chatOutboxStatus(&chatState{orchQueued: 3})
-	if want := "排队中 3 条"; label != want {
-		t.Errorf("queued only = %q, want %q", label, want)
-	}
-	if label, tip := chatOutboxStatus(&chatState{}); label != "" || tip != "" {
-		t.Errorf("idle outbox = %q / %q, want empty", label, tip)
-	}
-	if label, tip := chatOutboxStatus(nil); label != "" || tip != "" {
-		t.Errorf("nil outbox = %q / %q, want empty", label, tip)
-	}
-}
-
 func TestChatOutboxFirstLine(t *testing.T) {
 	cases := []struct{ text, want string }{
 		{"", ""},
@@ -402,37 +360,9 @@ func TestChatFilePatchOverflowIsVisible(t *testing.T) {
 	}
 }
 
-// TestAssistantFileRowsShowTruncatedDiff draws the row: an oversized tool
-// diff still tells the person the diff was not kept, rather than passing
-// the file off as a plain read.
-func TestAssistantFileRowsShowTruncatedDiff(t *testing.T) {
-	a, tt, _ := chatFileFixture(t, "[查看](main.go)")
-	chat := a.active()
-	chat.items = []ChatItem{
-		{
-			ID: "tool:edit", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
-			FileOrigin: a.chatFileOriginFor(chat),
-			Files:      []chatFileRef{{Path: "main.go", Tool: true, Truncated: true, Added: 3, Deleted: 1}},
-		},
-		chat.items[0],
-	}
-	chat.touchItems()
-	a.mirrorActive(chat)
-	tt.Frame()
-	if !tt.HasText("差异过大") {
-		t.Fatalf("truncated diff is silent: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("chat file main.go"); !ok {
-		t.Fatalf("truncated ref lost its chip: %q", tt.Texts())
-	}
-	if tt.HasText("+0") || tt.HasText("−0") {
-		t.Fatalf("truncated ref shows diff counts: %q", tt.Texts())
-	}
-}
-
-// TestAssistantChangeListFoldKeyboard drives the real widget: the summary
-// header takes focus, Enter and Space toggle it, and the stored state
-// survives the frame.
+// TestAssistantChangeListFoldKeyboard covers the folded change list: the
+// header names how many files changed, a click or Space opens it, Enter
+// closes it again, and the header keeps focus so the keyboard keeps working.
 func TestAssistantChangeListFoldKeyboard(t *testing.T) {
 	var files []chatFileRef
 	for i := 1; i <= 8; i++ {
@@ -468,5 +398,33 @@ func TestAssistantChangeListFoldKeyboard(t *testing.T) {
 	tt.Frame()
 	if !a.fileMore["as:files"] {
 		t.Fatalf("Space did not open: open=%v texts=%q", a.fileMore["as:files"], tt.Texts())
+	}
+}
+
+// TestAssistantFileRowsShowTruncatedDiff covers an edit too large to diff:
+// the row says so instead of showing counts it does not have, and the file
+// chip stays clickable.
+func TestAssistantFileRowsShowTruncatedDiff(t *testing.T) {
+	a, tt, _ := chatFileFixture(t, "[查看](main.go)")
+	chat := a.active()
+	chat.items = []ChatItem{
+		{
+			ID: "tool:edit", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
+			FileOrigin: a.chatFileOriginFor(chat),
+			Files:      []chatFileRef{{Path: "main.go", Tool: true, Truncated: true, Added: 3, Deleted: 1}},
+		},
+		chat.items[0],
+	}
+	chat.touchItems()
+	a.mirrorActive(chat)
+	tt.Frame()
+	if !tt.HasText("差异过大") {
+		t.Fatalf("truncated diff is silent: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("chat file main.go"); !ok {
+		t.Fatalf("truncated ref lost its chip: %q", tt.Texts())
+	}
+	if tt.HasText("+0") || tt.HasText("−0") {
+		t.Fatalf("truncated ref shows diff counts: %q", tt.Texts())
 	}
 }

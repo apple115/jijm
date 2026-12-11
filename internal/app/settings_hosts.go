@@ -134,9 +134,6 @@ func (a *App) remoteHostStates() []RemoteHostState {
 		return nil
 	}
 	states := a.remoteHosts.states()
-	if !a.guiClient {
-		return states
-	}
 	for i := range states {
 		link := a.remoteChats[states[i].HostID]
 		if link == nil {
@@ -212,7 +209,7 @@ func (a *App) settingsRemoteHosts() {
 			for i, state := range states {
 				keys[i] = "remote host " + state.HostID
 			}
-			tr := a.listExitTransition("settings-remote-hosts", keys, listRowExitTransition)
+			tr := a.listExitTransition("settings-remote-hosts", keys, jui.ListRowExitTransition)
 			for _, state := range states {
 				a.settingsRemoteHostRow(state, now, tr)
 			}

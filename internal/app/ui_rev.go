@@ -60,17 +60,6 @@ func (a *App) publishChatRows() {
 		a.chatRowsChat, a.chatRowsRev = c.meta.ID, c.itemsRev
 	}
 	rows, _ := a.activeChatRowsAndKeys()
-	if c := a.active(); c != nil && c.stream != nil && len(c.stream.shown) > 0 {
-		paced := make([]chatRow, len(rows))
-		copy(paced, rows)
-		for i := range paced {
-			paced[i].shown = c.stream.shown[paced[i].item.ID]
-			if paced[i].shown == "" && len(paced[i].process) > 0 {
-				paced[i].shown = c.stream.shown[paced[i].process[len(paced[i].process)-1].ID]
-			}
-		}
-		rows = paced
-	}
 	a.chatRows.Set(rows)
 }
 

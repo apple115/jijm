@@ -42,7 +42,7 @@ func TestRound4FontsRestoreThroughLoadConfig(t *testing.T) {
 	}
 	a := New("")
 	a.loadConfig()
-	if !settingsEqual(a.cfg, seed) || a.restoreSessionID != seed.SessionID || a.restoreChatID != seed.ActiveChat {
+	if !settingsEqual(a.cfg, seed) || a.restoreChatID != seed.ActiveChat {
 		t.Fatalf("startup lost saved preferences or session metadata: %+v", a.cfg)
 	}
 	for target, want := range map[fontTarget]string{fontInterface: proportional, fontBody: mono, fontTerminal: mono} {

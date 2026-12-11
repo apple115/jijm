@@ -50,7 +50,7 @@ func (a *App) botRowKindOf(row chatRow) botRowKind {
 	}
 	switch row.item.Kind {
 	case ChatAssistant:
-		if isContextSummary(row.item.Text, a.itemStreaming(row.item)) {
+		if isContextSummary(row.item.Text, false) {
 			return botRowSystem
 		}
 		return botRowIncoming
@@ -344,13 +344,12 @@ func (a *App) botComposerBody(box ui.Element) {
 		})
 		a.composerInput(box, 36, 10)
 		working := sel(a, func() bool {
-			chat := a.active()
-			return a.orchWorking || a.remoteChatWorking(chat)
+			return a.remoteChatWorking(a.active())
 		})
 		ui.Show(working, func() {
 			chat := a.active()
 			ready, tip := a.composerStopReady(chat)
-			workbenchStopButton(tip, !ready, a.stopOrchestrator)
+			workbenchStopButton(tip, !ready, a.stopActiveChatTurn)
 		})
 		a.botComposerSendButton(a.active())
 	})
@@ -422,7 +421,7 @@ func (a *App) botLaunchRow(chat *chatState) {
 			ui.DynamicOn(chatID.Get, func(string) {
 				c := ui.Current()
 				t := c.Theme()
-				ui.Text("Launch").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(inkTertiaryColor(t)), s.NoShrink(true))
+				ui.Text("Launch").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 				chat := a.active()
 				if chat == nil {
 					return

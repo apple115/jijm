@@ -23,7 +23,7 @@ func styleComposerPalette(panel ui.Element, label string, box ui.Element, maxWid
 	size := ui.Current().Size()
 	boxSize := box.Size()
 	attrs := []style.Attr{
-		popoverIn,
+		jui.PopoverIn,
 		style.Margin(8, 0),
 		style.Width(func() float32 {
 			w := boxSize.Get().Width
@@ -189,9 +189,9 @@ func (a *App) composerCapabilitiesSignature(chat *chatState) string {
 	return fmt.Sprint(
 		chat.meta.Model, chat.meta.Effort, chat.meta.Engine, chat.meta.Mode,
 		chat.modelsLoaded, len(chat.models), chat.modelPending, chat.modelError,
-		chat.currentModel, chat.orchModel,
-		chat.effortPending, chat.effortError, chat.orchEffort,
-		chat.modePending, chat.modeError, chat.orchMode,
+		chat.currentModel,
+		chat.effortPending, chat.effortError,
+		chat.modePending, chat.modeError,
 		chat.enginePending, chat.engineError, a.chatEngineCarry(chat),
 		chat.commandsLoaded, len(chat.commands), s.err, s.pending, s.started.IsZero(),
 	)
@@ -297,7 +297,7 @@ func (a *App) composerDiscoveryView(chat *chatState, in *ui.TextAreaElement, box
 						composerEmptyState(status, v.err)
 					}
 					for i, hit := range v.hits {
-						rowStyle := []style.Attr{style.Width(style.Fill), style.Height(34), style.Padding(8, 10), style.Gap(8), style.Radius(6), itemColorMotion()}
+						rowStyle := []style.Attr{style.Width(style.Fill), style.Height(34), style.Padding(8, 10), style.Gap(8), style.Radius(6), jui.ItemColorMotion()}
 						if i == v.cursor {
 							rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 						} else {

@@ -320,7 +320,7 @@ func contrastRatio(a, b style.Color) float64 {
 
 func TestUxProject2SettingsActionContrast(t *testing.T) {
 	for name, theme := range map[string]*ui.Theme{"light": jui.LightAppearance, "dark": jui.DarkAppearance} {
-		idle := settingsActionInk(theme, false)
+		idle := jui.ActionInk(theme, false)
 		muted := theme.TextMuted
 		if got, want := contrastRatio(idle, theme.Background), contrastRatio(muted, theme.Background); got <= want {
 			t.Errorf("%s: idle ink %.2f is not above muted %.2f", name, got, want)
@@ -328,10 +328,10 @@ func TestUxProject2SettingsActionContrast(t *testing.T) {
 		if got := contrastRatio(idle, theme.Background); got < 4.5 {
 			t.Errorf("%s: idle ink contrast %.2f is below 4.5:1", name, got)
 		}
-		if got := settingsActionInk(theme, true); got != theme.Text {
+		if got := jui.ActionInk(theme, true); got != theme.Text {
 			t.Errorf("%s: hover ink = %+v, want body text", name, got)
 		}
-		if got := contrastRatio(settingsActionInk(theme, true), theme.Background); got < 7 {
+		if got := contrastRatio(jui.ActionInk(theme, true), theme.Background); got < 7 {
 			t.Errorf("%s: hover ink contrast %.2f is below 7:1", name, got)
 		}
 	}

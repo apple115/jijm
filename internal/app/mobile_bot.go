@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/memory"
 	"jijm/internal/remote"
 )
@@ -47,18 +48,9 @@ var createBotChat = func(a *App, projectID, botID string) (Chat, bool, error) {
 	return a.EnsureBotChat(projectID, botID)
 }
 
-// isBotIDShape reports whether id has the new-bot shape: 8 lowercase hex.
-func isBotIDShape(id string) bool {
-	if len(id) != 8 {
-		return false
-	}
-	for _, r := range id {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
+// isBotIDShape reports whether id has the new-bot shape: 8 lowercase hex, the
+// same shape a chat id has.
+func isBotIDShape(id string) bool { return validChatID(id) }
 
 // newBotRecordID picks a new bot id: 8 lowercase hex, unique in the project's
 // list, different from the project id, and not already used by a runtime or
@@ -285,7 +277,7 @@ func (a *App) UpdateBot(projectID, botID string, patch BotPatch) (Bot, error) {
 	if !ok {
 		return Bot{}, fmt.Errorf("%w: %q", ErrBotProjectMissing, projectID)
 	}
-	previous, ok := botByKeyFold(project, botID)
+	previous, ok := core.FindBot(project, botID)
 	if !ok {
 		return Bot{}, fmt.Errorf("%w: %q", ErrProjectBotMissing, botID)
 	}
@@ -326,7 +318,7 @@ func (a *App) RenameBotByID(projectID, botID, name string) (remote.BotRenameResu
 	if !ok {
 		return remote.BotRenameResult{}, remote.ErrUnknownProject
 	}
-	previous, ok := botByKeyFold(project, botID)
+	previous, ok := core.FindBot(project, botID)
 	if !ok {
 		return remote.BotRenameResult{}, fmt.Errorf("%w: bot %q is not in project %q",
 			remote.ErrBotInvalid, botID, projectID)
@@ -477,33 +469,4 @@ func (a *App) botMemoryStore() (*memory.Store, error) {
 		return nil, err
 	}
 	return memory.Open(root)
-}
-
-// botTombstoneBelongsTo reports whether a deletion record is part of one
-// bot's memory view: the records of (project, bot) and the global ones. A
-// tombstone with no bot id was written before per-bot memory, so it belongs to
-// the primary bot and a new bot never sees it.
-func botTombstoneBelongsTo(tombstone memory.Tombstone, projectID, botID string) bool {
-	projectID = strings.TrimSpace(projectID)
-	switch tombstone.Scope {
-	case memory.ScopeProject:
-		return strings.TrimSpace(tombstone.ProjectID) == projectID &&
-			normalizeBotScope(projectID, tombstone.BotID) == normalizeBotScope(projectID, botID)
-	case memory.ScopeGlobal:
-		return true
-	}
-	// A record written before the scope field still names its project.
-	return strings.TrimSpace(tombstone.ProjectID) == projectID &&
-		normalizeBotScope(projectID, tombstone.BotID) == normalizeBotScope(projectID, botID)
-}
-
-// normalizeBotScope collapses the primary bot to one representation: an empty
-// id, or the project's own id, means the primary and keeps the legacy paths.
-func normalizeBotScope(projectID, botID string) string {
-	projectID = strings.TrimSpace(projectID)
-	botID = normalizeChatRef(botID)
-	if botID == "" || botID == normalizeChatRef(projectID) {
-		return ""
-	}
-	return botID
 }

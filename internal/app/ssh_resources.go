@@ -76,11 +76,6 @@ func (a *App) SSHResourcesConfigPath() string {
 // host attach the SSH MCP bridge after a remote client saves a resource.
 func (a *App) OnSSHResourcesChanged(projectID string) {
 	a.submit(func() {
-		for _, chat := range a.chats {
-			if chat.meta.ProjectID == projectID && !a.chatIsRemote(chat) && !chat.orchSSHLogs {
-				a.syncSSHLogsChat(chat)
-			}
-		}
 		if a.sshResources.project == projectID && !a.sshResources.remote {
 			a.sshResources.localLoaded = false
 			a.sshResources.localErr = ""
@@ -172,25 +167,6 @@ func (f *sshResourcePanel) pickSource(id string) {
 	f.source, f.file, f.unit, f.filter = id, source.File, source.Unit, source.Filter
 }
 
-func (a *App) syncSSHLogsChat(c *chatState) {
-	if ChatRoleOf(c.meta) == ChatRoleBot {
-		return
-	}
-	if c.orch == nil || c.orchSSHLogs || c.orchWorking || c.orchStarting || c.orchActing || c.sending || c.orchQueued > 0 || c.meta.ProjectID == "" || a.chatIsRemote(c) {
-		return
-	}
-	resources, err := sshlogs.List(sshResourceConfigPath(), c.meta.ProjectID)
-	if err != nil {
-		return
-	}
-	for _, resource := range resources {
-		if resource.Active() {
-			a.restartChatOrchestrator(c)
-			return
-		}
-	}
-}
-
 func (a *App) showSSHOperation(item ChatItem) {
 	chat := a.active()
 	if chat == nil || chat.meta.ProjectID == "" {
@@ -211,66 +187,22 @@ func (a *App) showSSHOperation(item ChatItem) {
 			result.OperationID, _, _ = strings.Cut(summary, ":")
 		}
 	}
-	project := chat.meta.ProjectID
-	if a.chatIsRemote(chat) {
-		form := sshResourcePanel{
-			project:      project,
-			id:           target,
-			edit:         true,
-			existing:     true,
-			tab:          2,
-			remote:       true,
-			remoteHostID: strings.TrimSpace(chat.meta.HostID),
-		}
-		if res, exists := a.sshResources.remoteResources[target]; exists {
-			form = newSSHResourceForm(project, target, res, 2)
-			form.copyCachedStateFrom(&a.sshResources)
-		}
-		if id := result.OperationID; len(id) == 36 && strings.HasPrefix(id, "ssh-") {
-			form.operation = id
-		}
-		a.sshResources = form
-		a.showInspectorTab(inspectorSSHResources)
-		return
+	form := sshResourcePanel{
+		project:      chat.meta.ProjectID,
+		id:           target,
+		edit:         true,
+		existing:     true,
+		tab:          2,
+		remote:       true,
+		remoteHostID: strings.TrimSpace(chat.meta.HostID),
 	}
-	if a.sshResources.localLoaded && !a.sshResources.remote && a.sshResources.project == project {
-		if resource, exists := a.sshResources.localResources[target]; exists {
-			form := newSSHResourceForm(project, target, resource, 2)
-			form.copyCachedStateFrom(&a.sshResources)
-			if id := result.OperationID; len(id) == 36 && strings.HasPrefix(id, "ssh-") {
-				form.operation = id
-			}
-			a.sshResources = form
-			a.showInspectorTab(inspectorSSHResources)
-			return
-		}
+	if res, exists := a.sshResources.remoteResources[target]; exists {
+		form = newSSHResourceForm(chat.meta.ProjectID, target, res, 2)
+		form.copyCachedStateFrom(&a.sshResources)
 	}
-	config := sshResourceConfigPath()
-	if config == "" {
-		a.notify("该 SSH 资源已不可用", true)
-		return
+	if id := result.OperationID; len(id) == 36 && strings.HasPrefix(id, "ssh-") {
+		form.operation = id
 	}
-	opID := result.OperationID
-	go func() {
-		resources, err := sshlogs.List(config, project)
-		a.submit(func() {
-			active := a.active()
-			if active == nil || a.chatIsRemote(active) || active.meta.ProjectID != project {
-				return
-			}
-			resource, exists := resources[target]
-			if err != nil || !exists {
-				a.notify("该 SSH 资源已不可用", true)
-				return
-			}
-			form := newSSHResourceForm(project, target, resource, 2)
-			form.localLoaded = true
-			form.localResources = resources
-			if len(opID) == 36 && strings.HasPrefix(opID, "ssh-") {
-				form.operation = opID
-			}
-			a.sshResources = form
-			a.showInspectorTab(inspectorSSHResources)
-		})
-	}()
+	a.sshResources = form
+	a.showInspectorTab(inspectorSSHResources)
 }

@@ -33,11 +33,11 @@ func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
 	}
 	t, s := c.Theme(), &chat.composer
 	label := sel(a, func() string {
-		l, _ := permissionModeStatus(chat)
+		l, _ := a.permissionModeStatus(chat)
 		return l
 	})
 	tip := sel(a, func() string {
-		_, t := permissionModeStatus(chat)
+		_, t := a.permissionModeStatus(chat)
 		return t
 	})
 	chip := ui.ButtonBase().Key("permission chip").KeepFocus().Label("chat permission").

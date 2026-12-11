@@ -5,29 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"jijm/internal/core/bottools"
 )
 
-const botMaxImagePaths = 8
+const botMaxImagePaths = bottools.MaxImages
 
 func normalizeBotImagePaths(raw []string) ([]string, error) {
-	seen := make(map[string]bool, len(raw))
-	out := make([]string, 0, len(raw))
-	for _, path := range raw {
-		path = strings.TrimSpace(path)
-		if path == "" || seen[path] {
-			continue
-		}
-		seen[path] = true
-		out = append(out, path)
-	}
-	if len(out) > botMaxImagePaths {
-		return nil, fmt.Errorf("%w: images accepts at most %d paths, got %d",
-			bottools.ErrPolicy, botMaxImagePaths, len(out))
-	}
-	return out, nil
+	return bottools.NormalizeImagePaths(raw)
 }
 
 func botImageFile(path string) (ChatImage, string) {

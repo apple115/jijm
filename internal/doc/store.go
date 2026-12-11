@@ -426,11 +426,11 @@ func writeSnapshot(path string, data []byte, backupNew bool) error {
 			return err
 		}
 	}
-	if err := writeFileAtomic(path, data, 0600); err != nil {
+	if err := fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true}); err != nil {
 		return err
 	}
 	if backupNew {
-		return writeFileAtomic(path+".bak", data, 0600)
+		return fsutil.WriteFileAtomic(path+".bak", data, fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
 	}
 	return nil
 }
@@ -443,14 +443,7 @@ func backupFile(path string) error {
 		}
 		return err
 	}
-	return writeFileAtomic(path+".bak", data, 0600)
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	return fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{
-		Perm:  perm,
-		Fixed: true,
-	})
+	return fsutil.WriteFileAtomic(path+".bak", data, fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
 }
 
 func appendOp(path string, op Op) error {
@@ -489,7 +482,7 @@ func writeOps(path string, ops []Op) error {
 		buf.Write(data)
 		buf.WriteByte('\n')
 	}
-	return writeFileAtomic(path, buf.Bytes(), 0600)
+	return fsutil.WriteFileAtomic(path, buf.Bytes(), fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
 }
 
 func truncateFile(path string) error {

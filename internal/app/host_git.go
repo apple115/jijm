@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -527,7 +526,7 @@ func captureRemoteGitReview(ctx context.Context, g host.Git, files host.Files, r
 	snapshot.Request.Owner.Repo = repoRoot
 	snapshot.Request.Owner.Worktree = repoRoot
 	snapshot.Fingerprint = remoteReviewFingerprint(snapshot)
-	snapshot.ID, err = remoteReviewSnapshotID(*snapshot)
+	snapshot.ID, err = git.ReviewSnapshotID(*snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -655,7 +654,7 @@ func buildRemoteReviewFile(ctx context.Context, g host.Git, files host.Files, re
 	}
 	if file.Omission == "" {
 		file.Patch = remoteReviewUnifiedDiff(oldPath, newPath, oldText, newText)
-		file.Hunks = remoteReviewHunks(file.Patch)
+		file.Hunks = git.ParseReviewHunks(file.Patch)
 	}
 	if file.Omission != "" {
 		file.PatchComplete = false
@@ -715,15 +714,6 @@ func remoteReviewVersion(path, text, omission string) review.Version {
 	return v
 }
 
-func remoteReviewSnapshotID(s review.ReviewSnapshot) (string, error) {
-	s.ID, s.CapturedAt = "", time.Time{}
-	data, err := json.Marshal(s)
-	if err != nil {
-		return "", err
-	}
-	return review.Hash("review-v1\x00" + string(data)), nil
-}
-
 func remoteReviewFingerprint(s *review.ReviewSnapshot) string {
 	type version struct {
 		Path             string
@@ -768,34 +758,8 @@ func remoteReviewFreshness(snapshot *review.ReviewSnapshot, now *review.ReviewSn
 	return git.ReviewCurrent
 }
 
-var remoteReviewHunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
-
-func remoteReviewHunks(patch string) []review.Hunk {
-	var hunks []review.Hunk
-	var current *review.Hunk
-	for _, line := range strings.Split(strings.TrimSuffix(patch, "\n"), "\n") {
-		if m := remoteReviewHunkHeader.FindStringSubmatch(line); m != nil {
-			num := func(s string, fallback int) int {
-				if s == "" {
-					return fallback
-				}
-				n, _ := strconv.Atoi(s)
-				return n
-			}
-			hunks = append(hunks, review.Hunk{OldStart: num(m[1], 0), OldLines: num(m[2], 1), NewStart: num(m[3], 0), NewLines: num(m[4], 1)})
-			current = &hunks[len(hunks)-1]
-		} else if current != nil && len(line) > 0 && strings.ContainsRune(" +-\\", rune(line[0])) {
-			current.Lines = append(current.Lines, line)
-		}
-	}
-	return hunks
-}
-
 func applyReviewPatchReverse(patch, newText string) (string, error) {
-	hunks, err := parseReviewPatchHunks(patch)
-	if err != nil {
-		return "", err
-	}
+	hunks := git.ParseReviewHunks(patch)
 	if len(hunks) == 0 {
 		return newText, nil
 	}
@@ -803,16 +767,16 @@ func applyReviewPatchReverse(patch, newText string) (string, error) {
 	var old []string
 	at := 0
 	for _, hunk := range hunks {
-		start := hunk.newStart - 1
-		if hunk.newLines == 0 {
-			start = hunk.newStart
+		start := hunk.NewStart - 1
+		if hunk.NewLines == 0 {
+			start = hunk.NewStart
 		}
 		if start < at || start > len(newLines) {
 			return "", fmt.Errorf("hunk 位置无效")
 		}
 		old = append(old, newLines[at:start]...)
 		at = start
-		for _, line := range hunk.lines {
+		for _, line := range hunk.Lines {
 			if line == "" {
 				continue
 			}
@@ -837,41 +801,6 @@ func applyReviewPatchReverse(patch, newText string) (string, error) {
 	}
 	old = append(old, newLines[at:]...)
 	return reviewJoinLines(old), nil
-}
-
-type reviewPatchHunk struct {
-	oldStart, oldLines, newStart, newLines int
-	lines                                  []string
-}
-
-func parseReviewPatchHunks(patch string) ([]reviewPatchHunk, error) {
-	var hunks []reviewPatchHunk
-	var current *reviewPatchHunk
-	for _, line := range strings.Split(patch, "\n") {
-		if m := remoteReviewHunkHeader.FindStringSubmatch(line); m != nil {
-			num := func(s string, fallback int) int {
-				if s == "" {
-					return fallback
-				}
-				n, _ := strconv.Atoi(s)
-				return n
-			}
-			hunks = append(hunks, reviewPatchHunk{
-				oldStart: num(m[1], 0), oldLines: num(m[2], 1),
-				newStart: num(m[3], 0), newLines: num(m[4], 1),
-			})
-			current = &hunks[len(hunks)-1]
-			continue
-		}
-		if current == nil || line == "" {
-			continue
-		}
-		switch line[0] {
-		case ' ', '+', '-', '\\':
-			current.lines = append(current.lines, line)
-		}
-	}
-	return hunks, nil
 }
 
 type reviewLineEdit struct {

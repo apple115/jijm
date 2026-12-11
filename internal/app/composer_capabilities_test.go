@@ -1,12 +1,8 @@
 package app
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"image/color"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -160,73 +156,6 @@ func TestComposerSlashIMEAndShiftEnter(t *testing.T) {
 	requireComposerPopup(t, tt, "slash palette", false)
 }
 
-func TestComposerCapabilitiesLoadLazily(t *testing.T) {
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("fixture")
-	}
-	a := New("")
-	a.runCtx = context.Background()
-	posted := make(chan func(), 2)
-	a.post = func(fn func()) { posted <- fn }
-	chat := a.active()
-	tt := ui.NewTester(a.View, float32(1100), float32(720))
-	select {
-	case <-started:
-		t.Fatal("render started sidecar before opening a capability")
-	default:
-	}
-	tt.Type("/")
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("slash did not start sidecar")
-	}
-	requireComposerPopup(t, tt, "slash palette", true)
-	if tt.HasText("/compact") {
-		t.Fatal("loading displayed fabricated commands")
-	}
-	tt.Key(0, ui.KeyEnter)
-	if a.draft != "/" || len(chat.items) != 0 {
-		t.Fatalf("loading enter sent draft: %q", a.draft)
-	}
-	chat.commands = []claude.SlashCommand{{Name: "compact"}}
-	chat.commandsLoaded = true
-	tt.Frame()
-	if !tt.HasText("/compact") {
-		t.Fatal("loaded command did not replace spinner")
-	}
-	tt.Key(0, ui.KeyTab)
-	if a.draft != "/compact " {
-		t.Fatalf("loaded completion %q", a.draft)
-	}
-	// Drain the stub failure while the app is still owned by this test.
-	select {
-	case fn := <-posted:
-		fn()
-	case <-time.After(2 * time.Second):
-		t.Fatal("stub start did not finish")
-	}
-}
-
-// Models still load through the chat's sidecar start path. Loading them must
-// never change the model the chat is configured to use.
-func TestModelLoadingDoesNotChangeStoredSelection(t *testing.T) {
-	a := New("")
-	chat := a.active()
-	chat.modelsLoaded = false
-	chat.meta.Model = "opus"
-	a.onClaudeFor(chat, claude.Message{Type: "models", Models: []claude.ModelInfo{
-		{Value: "sonnet", DisplayName: "Default (recommended)"},
-	}})
-	if !chat.modelsLoaded || chat.meta.Model != "opus" {
-		t.Fatalf("loading models changed the stored selection: %+v", chat)
-	}
-}
-
 // The composer's bottom row carries the model, effort and permission chips;
 // the attachment actions that used to sit beside them are gone.
 func TestComposerShowsSettingChipsOnly(t *testing.T) {
@@ -346,86 +275,6 @@ func TestComposerModelKeyboardAndEscapeRestoreFocus(t *testing.T) {
 	}
 }
 
-func TestComposerModelClickPersistsAndControlsLiveSession(t *testing.T) {
-	a, chat, tt := composerFixture(t)
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub")
-	}
-	a.runCtx = context.Background()
-	chat.orch, chat.generation, chat.orchModel = &fakeOrch{}, 7, "sonnet"
-	chat.meta.SessionID = "sess-model"
-	a.mirrorActive(chat)
-	tt.Frame()
-	if err := tt.Click("chat model"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("chat model opus"); err != nil {
-		t.Fatal(err)
-	}
-	opts := waitOptions(t, started)
-	if opts.Model != "opus" || opts.Resume != "sess-model" {
-		t.Fatalf("live model restart opts = %+v", opts)
-	}
-	if chat.meta.Model != "opus" || !a.chatsDirty {
-		t.Fatalf("model click not persisted: model=%q dirty=%v", chat.meta.Model, a.chatsDirty)
-	}
-	if !tt.Focused("message") {
-		t.Fatal("model selection did not restore focus")
-	}
-}
-
-// The effort chip reads effortStatus and its palette offers every effort
-// choice; choosing one goes through setChatEffort, live session included.
-func TestComposerEffortChipPaletteAndSelection(t *testing.T) {
-	a, chat, tt := composerFixture(t)
-	chat.meta.Effort = "low"
-	tt.Frame()
-	label, _ := effortStatus(chat)
-	composer, _ := tt.Find("composer")
-	chip, ok := tt.Find("chat effort")
-	if !ok || chip.X < composer.X || chip.X+chip.W > composer.X+composer.W {
-		t.Fatalf("effort chip missing or outside composer: %+v composer=%+v", chip, composer)
-	}
-	if !tt.HasText(label) {
-		t.Fatalf("effort label %q missing: %q", label, tt.Texts())
-	}
-	old := startSidecar
-	t.Cleanup(func() { startSidecar = old })
-	started := make(chan claude.Options, 2)
-	startSidecar = func(_ context.Context, opts claude.Options) (engineSession, error) {
-		started <- opts
-		return nil, errors.New("stub")
-	}
-	a.runCtx = context.Background()
-	chat.orch, chat.generation, chat.orchEffort = &fakeOrch{}, 2, ""
-	a.mirrorActive(chat)
-	tt.Frame()
-	if err := tt.Click("chat effort"); err != nil {
-		t.Fatal(err)
-	}
-	requireComposerPopup(t, tt, "effort palette", true)
-	for _, value := range effortChoices {
-		if _, ok := tt.Find("chat effort " + effortName(value)); !ok {
-			t.Fatalf("effort choice %q missing: %q", value, tt.Texts())
-		}
-	}
-	if err := tt.Click("chat effort max"); err != nil {
-		t.Fatal(err)
-	}
-	opts := waitOptions(t, started)
-	if opts.Effort != "max" || chat.meta.Effort != "max" {
-		t.Fatalf("effort selection opts=%+v meta=%q", opts, chat.meta.Effort)
-	}
-	requireComposerPopup(t, tt, "effort palette", false)
-	if !tt.Focused("message") {
-		t.Fatal("effort selection did not restore focus")
-	}
-}
-
 func TestComposerSlashScrollsKeyboardSelection(t *testing.T) {
 	a, chat, tt := composerFixture(t)
 	chat.commands = nil
@@ -444,41 +293,6 @@ func TestComposerSlashScrollsKeyboardSelection(t *testing.T) {
 	tt.Key(0, ui.KeyTab)
 	if a.draft != "/cmd23 " {
 		t.Fatalf("completion %q", a.draft)
-	}
-}
-
-func TestComposerNoArgumentCommandSendsOnceWithImages(t *testing.T) {
-	a, chat, tt := composerFixture(t)
-	posted := make(chan func(), 2)
-	a.post = func(fn func()) { posted <- fn }
-	session := &fakeOrch{turns: make(chan string, 2)}
-	chat.orch = session
-	a.mirrorActive(chat)
-	image := previewChatImage(t, "draft.png", color.RGBA{R: 40, G: 70, B: 100, A: 255})
-	a.draftImages, chat.images = []ChatImage{image}, []ChatImage{image}
-	tt.Frame()
-	tt.Type("/clear")
-	tt.Key(0, ui.KeyEnter)
-	if a.draft != "/clear " || len(a.draftImages) != 1 || len(chat.items) != 0 {
-		t.Fatal("completion sent or removed image")
-	}
-	tt.Key(0, ui.KeyEnter)
-	select {
-	case text := <-session.turns:
-		if text != "/clear" {
-			t.Fatalf("sent %q", text)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("second Enter did not send command")
-	}
-	waitCallback(t, posted)
-	if len(chat.items) != 1 || len(chat.items[0].Images) != 1 || chat.items[0].Images[0].Name != "draft.png" || a.draft != "" || len(a.draftImages) != 0 {
-		t.Fatalf("sent row or cleared composer wrong: %+v draft=%q", chat.items, a.draft)
-	}
-	select {
-	case text := <-session.turns:
-		t.Fatalf("duplicate turn %q", text)
-	default:
 	}
 }
 

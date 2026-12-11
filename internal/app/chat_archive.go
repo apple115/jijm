@@ -37,8 +37,7 @@ func (a *App) archiveState(c *chatState) bottools.ArchiveState {
 	if c == nil {
 		return state
 	}
-	state.Board.Running = c.orchWorking || c.sending || len(c.pending) > 0 || c.orchQueued > 0 ||
-		a.remoteChatWorking(c)
+	state.Board.Running = c.sending || a.remoteChatWorking(c)
 	if _, ok := firstPendingPrompt(c); ok {
 		state.Board.Waiting = true
 	}
@@ -188,17 +187,10 @@ func (a *App) clearActiveChat() {
 	a.stashActiveMirror()
 	a.activeChatID = ""
 	a.chat = nil
-	a.orch = nil
-	a.orchErr = ""
-	a.orchStarting = false
-	a.orchWorking = false
-	a.orchActing = false
-	a.orchQueued = 0
 	a.sending = false
 	a.draft = ""
 	a.draftImages = nil
 	a.draftImageKeys = nil
-	a.sessionID = ""
 	a.resetChatList()
 	queueSettings(func(s *settingsState) { s.ActiveChat = "" })
 	a.releaseChatImageCaches()
@@ -298,16 +290,6 @@ func (a *App) persistChatsNow(ctx context.Context) error {
 		return errors.New("app: the chats document is not open")
 	}
 	chats := a.ChatMetas()
-	// A held startup chat is not part of the document yet; keep it out the
-	// same way saveChats does.
-	kept := chats[:0]
-	for _, meta := range chats {
-		if c := a.chatByID(meta.ID); c != nil && c.migrationHold {
-			continue
-		}
-		kept = append(kept, meta)
-	}
-	chats = kept
 	result, err := SaveChats(ctx, client, chats, a.chatsVersion, cloneChats(a.chatsBaseline))
 	if err != nil {
 		return err

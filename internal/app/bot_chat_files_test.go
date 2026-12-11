@@ -2,7 +2,6 @@ package app
 
 import (
 	"strings"
-	"testing"
 )
 
 // botFileText is the shape that used to grow a file list under a bot bubble:
@@ -18,69 +17,4 @@ func fileRowLabels(texts []string) []string {
 		}
 	}
 	return out
-}
-
-// TestBotChatDrawsNoFileRows pins the bot conversation: its assistant bubble
-// keeps the words and the pictures but never the file lines, and a new bot row
-// derives no file chips at all, so nothing meaningless reaches the document.
-func TestBotChatDrawsNoFileRows(t *testing.T) {
-	a, tt, bot, _, _, _ := botSurfaceFixture(t)
-	bot.items = nil
-	bot.touchItems()
-	a.appendAssistant("as:bot-files", botFileText)
-	tt.Frame()
-
-	if len(bot.items) != 1 || bot.items[0].Kind != ChatAssistant {
-		t.Fatalf("bot row missing: %+v", bot.items)
-	}
-	item := bot.items[0]
-	if len(item.Files) != 0 {
-		t.Fatalf("bot row kept file chips: %+v", item.Files)
-	}
-	if rows := fileRowLabels(tt.Texts()); len(rows) != 0 {
-		t.Fatalf("bot bubble drew file rows: %v", rows)
-	}
-	// The fix removes the file lines, not the bubble or its words.
-	if !tt.HasText("bot bubble incoming " + item.ID) {
-		t.Fatalf("bot bubble missing: %q", tt.Texts())
-	}
-	if !tt.HasText("origin/master") || !tt.HasText("/Applications/jijm.app") {
-		t.Fatalf("bot words missing: %q", tt.Texts())
-	}
-}
-
-// TestBotChatStreamedUpdateKeepsNoFileChips covers the update path: a streamed
-// bot reply that grows to include a path-shaped token still derives no chips.
-func TestBotChatStreamedUpdateKeepsNoFileChips(t *testing.T) {
-	a, tt, bot, _, _, _ := botSurfaceFixture(t)
-	bot.items = nil
-	bot.touchItems()
-	a.appendAssistant("as:bot-stream", "先说一句。")
-	a.appendAssistant("as:bot-stream", botFileText)
-	tt.Frame()
-
-	if len(bot.items) != 1 {
-		t.Fatalf("streamed bot reply became %d rows", len(bot.items))
-	}
-	if len(bot.items[0].Files) != 0 {
-		t.Fatalf("streamed bot row kept file chips: %+v", bot.items[0].Files)
-	}
-	if rows := fileRowLabels(tt.Texts()); len(rows) != 0 {
-		t.Fatalf("streamed bot bubble drew file rows: %v", rows)
-	}
-}
-
-// TestUserChatFileRowsOnlyShowToolChanges keeps the ordinary conversation's
-// mined references on the row's data, but draws no file rows for them: the
-// list under a reply is the turn's changes, not every path the prose names.
-func TestUserChatFileRowsOnlyShowToolChanges(t *testing.T) {
-	a, tt, _ := chatFileFixture(t, botFileText)
-	tt.Frame()
-
-	if refs := a.active().items[0].Files; len(refs) == 0 || refs[0].Path != "origin/master" {
-		t.Fatalf("user chat lost its file refs: %+v", refs)
-	}
-	if rows := fileRowLabels(tt.Texts()); len(rows) != 0 {
-		t.Fatalf("prose references drew file rows: %v", rows)
-	}
 }

@@ -4,7 +4,6 @@ import "strings"
 
 type chatFacts struct {
 	rev                  int
-	orchErr              string
 	valid                bool
 	pending              ChatItem
 	hasPending           bool
@@ -21,10 +20,10 @@ type chatFacts struct {
 
 func (c *chatState) itemFacts() *chatFacts {
 	f := &c.facts
-	if f.valid && f.rev == c.itemsRev && f.orchErr == c.orchErr {
+	if f.valid && f.rev == c.itemsRev {
 		return f
 	}
-	*f = chatFacts{rev: c.itemsRev, orchErr: c.orchErr, valid: true}
+	*f = chatFacts{rev: c.itemsRev, valid: true}
 	for i := range c.items {
 		item := &c.items[i]
 		if item.Kind == ChatUser {
@@ -55,9 +54,6 @@ func (c *chatState) itemFacts() *chatFacts {
 		if item.Kind == ChatNotice && item.IsErr {
 			f.boardError = strings.TrimSpace(item.Text)
 		}
-	}
-	if text := strings.TrimSpace(c.orchErr); text != "" {
-		f.boardError = text
 	}
 	return f
 }

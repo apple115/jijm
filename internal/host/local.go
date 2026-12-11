@@ -142,18 +142,9 @@ func (h *LocalHost) ProjectTerminals() ProjectTerminals { return localProjectTer
 // a Git runner: the Files domain answers with its own runner or this process's
 // filesystem, and only this machine can answer without one.
 func (h *LocalHost) filesTarget(ctx context.Context, project ProjectRef) (Target, error) {
-	var target Target
-	var err error
-	if h.resolve != nil {
-		target, err = h.resolve(ctx, project)
-		if err != nil {
-			return Target{}, err
-		}
-	} else {
-		target = Target{On: project.Machine, Cwd: project.Cwd}
-	}
-	if strings.TrimSpace(target.Cwd) == "" {
-		return Target{}, ErrUnknownProject
+	target, err := h.resolveProjectPath(ctx, project)
+	if err != nil {
+		return Target{}, err
 	}
 	if h.files == nil && strings.TrimSpace(target.On) != "" {
 		// Without a runner this host can only read its own disk, so a project
@@ -167,6 +158,10 @@ func (h *LocalHost) filesTarget(ctx context.Context, project ProjectRef) (Target
 // repository is checked by the snapshot after the host's git resolution, so a
 // missing git is reported as such instead of as a bad repository.
 func (h *LocalHost) githubTarget(ctx context.Context, project ProjectRef) (Target, error) {
+	return h.resolveProjectPath(ctx, project)
+}
+
+func (h *LocalHost) resolveProjectPath(ctx context.Context, project ProjectRef) (Target, error) {
 	var target Target
 	var err error
 	if h.resolve != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
+	"jijm/internal/remote"
 )
 
 func TestWorkbenchVerifyShots(t *testing.T) {
@@ -238,7 +239,13 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 	t.Run("stop control", func(t *testing.T) {
 		a, tt := workbenchFixture(t)
 		chat := a.active()
-		chat.orch, chat.orchWorking, a.orchWorking = &fakeOrch{}, true, true
+		// The stop control belongs to a turn running on the chat's host.
+		chat.meta.HostID = "host-1"
+		a.remoteChats = map[string]*remoteChatLink{"host-1": {
+			app: a, state: remoteChatOnline, chatID: chat.meta.ID,
+			hasVersion: true, projectedChatID: chat.meta.ID,
+			snapshot: remote.ChatSnapshot{Items: []remote.ChatItem{{ID: "shot-u1", Kind: "user", ExecState: "running"}}},
+		}}
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -254,9 +261,6 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 			int((box.X-24)*shotScale), int((box.Y-24)*shotScale),
 			int((box.X+box.W+24)*shotScale), int((box.Y+box.H+24)*shotScale))
 		saveShotCrop(t, filepath.Join(dir, "stop-after.png"), tt, r)
-		chat.orchActing = true
-		tt.Frame()
-		saveShotCrop(t, filepath.Join(dir, "stop-acting.png"), tt, r)
 	})
 
 	t.Run("terminal", func(t *testing.T) {
@@ -268,6 +272,8 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 			terminalWithLabels("studio/t6", "构建", "/srv/build", "live"),
 		}})
 		item := a.terminalByAddress("t5")
+		// The workbench page scopes terminal selection to its project.
+		item.projectID = a.selectedProjectID
 		a.selectTerminal(item)
 		h.waitFor("the terminal is live", func() bool { return item.phase == shellLive })
 		conn := h.connFor("t5")
