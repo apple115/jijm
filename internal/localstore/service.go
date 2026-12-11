@@ -1809,39 +1809,8 @@ func (s *Service) updateChatFieldsLocked(chat core.Chat) (bool, error) {
 		return false, nil
 	}
 	if existing == nil {
-		// A new row follows its project, not the binding the client
-		// remembers: a replica that lacks the row must not invent a local
-		// host for a chat whose project lives elsewhere.
-		hostID := s.newChatHostLocked(chat.ProjectID, chat.HostID)
-		title, projectID := chat.Title, chat.ProjectID
-		model, effort, mode := chat.Model, chat.Effort, chat.Mode
-		createdAt, updatedAt := chat.Created*1000, chat.Updated
-		autoTitle := chat.AutoTitle
-		if err := s.appendWorkspaceOpLocked("chat.upsert", LocalChatUpsert{
-			ID:             chat.ID,
-			Title:          &title,
-			ProjectID:      &projectID,
-			HostID:         &hostID,
-			Model:          &model,
-			Effort:         &effort,
-			Mode:           &mode,
-			Engine:         localOptionalString(chat.Engine),
-			Role:           localOptionalString(chat.Role),
-			BotID:          localOptionalString(chat.BotID),
-			ParentChat:     localOptionalString(chat.ParentChat),
-			LayerFSProject: localOptionalString(chat.LayerFSProject),
-			CreatedAt:      &createdAt,
-			UpdatedAt:      &updatedAt,
-			AutoTitle:      &autoTitle,
-		}); err != nil {
+		if err := s.insertChatRowLocked(chat); err != nil {
 			return false, err
-		}
-		if chat.SessionID != "" {
-			if err := s.appendWorkspaceOpLocked("chat.session", ChatSessionOp{
-				ID: chat.ID, SessionID: chat.SessionID,
-			}); err != nil {
-				return false, err
-			}
 		}
 		return true, nil
 	}
@@ -1966,6 +1935,39 @@ func (s *Service) setChatsLocked(chats []core.Chat) error {
 	return nil
 }
 
+func (s *Service) insertChatRowLocked(chat core.Chat) error {
+	hostID := s.newChatHostLocked(chat.ProjectID, chat.HostID)
+	title, projectID := chat.Title, chat.ProjectID
+	model, effort, mode := chat.Model, chat.Effort, chat.Mode
+	createdAt, updatedAt := chat.Created*1000, chat.Updated
+	autoTitle := chat.AutoTitle
+	if err := s.appendWorkspaceOpLocked("chat.upsert", LocalChatUpsert{
+		ID:             chat.ID,
+		Title:          &title,
+		ProjectID:      &projectID,
+		HostID:         &hostID,
+		Model:          &model,
+		Effort:         &effort,
+		Mode:           &mode,
+		Engine:         localOptionalString(chat.Engine),
+		Role:           localOptionalString(chat.Role),
+		BotID:          localOptionalString(chat.BotID),
+		ParentChat:     localOptionalString(chat.ParentChat),
+		LayerFSProject: localOptionalString(chat.LayerFSProject),
+		CreatedAt:      &createdAt,
+		UpdatedAt:      &updatedAt,
+		AutoTitle:      &autoTitle,
+	}); err != nil {
+		return err
+	}
+	if chat.SessionID != "" {
+		return s.appendWorkspaceOpLocked("chat.session", ChatSessionOp{
+			ID: chat.ID, SessionID: chat.SessionID,
+		})
+	}
+	return nil
+}
+
 // CreateChatRow writes one new chat's workspace row synchronously, host
 // binding included, so the first chat document write cannot reach a sync
 // session before the binding does. A project chat takes its project's host,
@@ -1985,32 +1987,7 @@ func (s *Service) CreateChatRow(chat core.Chat) error {
 		s.mu.Unlock()
 		return nil
 	}
-	hostID := s.newChatHostLocked(chat.ProjectID, chat.HostID)
-	title, projectID := chat.Title, chat.ProjectID
-	model, effort, mode := chat.Model, chat.Effort, chat.Mode
-	createdAt, updatedAt := chat.Created*1000, chat.Updated
-	autoTitle := chat.AutoTitle
-	err := s.appendWorkspaceOpLocked("chat.upsert", LocalChatUpsert{
-		ID:             chat.ID,
-		Title:          &title,
-		ProjectID:      &projectID,
-		HostID:         &hostID,
-		Model:          &model,
-		Effort:         &effort,
-		Mode:           &mode,
-		Role:           localOptionalString(chat.Role),
-		BotID:          localOptionalString(chat.BotID),
-		ParentChat:     localOptionalString(chat.ParentChat),
-		LayerFSProject: localOptionalString(chat.LayerFSProject),
-		CreatedAt:      &createdAt,
-		UpdatedAt:      &updatedAt,
-		AutoTitle:      &autoTitle,
-	})
-	if err == nil && chat.SessionID != "" {
-		err = s.appendWorkspaceOpLocked("chat.session", ChatSessionOp{
-			ID: chat.ID, SessionID: chat.SessionID,
-		})
-	}
+	err := s.insertChatRowLocked(chat)
 	s.mu.Unlock()
 	if err == nil {
 		// The binding is local work too: trigger a sync so the chat document
