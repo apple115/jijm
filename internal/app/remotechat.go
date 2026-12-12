@@ -100,6 +100,10 @@ type remoteChatLink struct {
 	// so a mutex guards it.
 	appliedMu       sync.Mutex
 	appliedVersions map[string]uint64
+	// loadedRows names the chats whose projection rows are in memory. A
+	// version may only be resumed from when its rows came with it.
+	loadedMu   sync.Mutex
+	loadedRows map[string]bool
 	// hostChats is the newest host chat list this connection pushed, keyed by
 	// chat id. The host broadcasts it on every ready connection, so it is the
 	// only evidence an unopened chat's turn runs. It dies with the
@@ -268,6 +272,7 @@ func (l *remoteChatLink) watch(chatID string) {
 		return
 	}
 	l.chatID = chatID
+	l.noteChatRows(chatID, l.app.chatHasProjectionRows(chatID))
 	l.desired.Store(&chatID)
 	l.wakeWatch()
 }
@@ -570,7 +575,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 		// the first frame the host sends, so a fresh open normally has it; the
 		// wait only happens when there is a cached version worth resuming and
 		// a host that never sends hello still gets a plain full-snapshot open.
-		if desired := l.desiredChat(); desired != "" && l.resumeVersion(desired) != 0 {
+		if desired := l.desiredChat(); desired != "" && l.resumeHaveVersion(desired) != 0 {
 			l.awaitHello(ctx, client)
 		}
 		opened := ""
@@ -688,7 +693,7 @@ func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, g
 			return nil
 		}
 		params := map[string]any{"chat_id": desired}
-		if version := l.resumeVersion(desired); version != 0 {
+		if version := l.resumeHaveVersion(desired); version != 0 {
 			params["have_version"] = version
 		}
 		if hello, ok := client.Hello(); ok && hello.SyncEpoch != "" {
@@ -740,6 +745,76 @@ func (l *remoteChatLink) awaitHello(ctx context.Context, client *remote.Client) 
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// resumeHaveVersion is the version chat.open may resume from. A cold start
+// holds the cached version but not the rows it names; resuming from it makes
+// the host answer with a delta that lands on an empty thread.
+func (l *remoteChatLink) resumeHaveVersion(chatID string) uint64 {
+	if !l.chatRowsLoaded(chatID) {
+		return 0
+	}
+	return l.resumeVersion(chatID)
+}
+
+// noteChatRows records whether this app already holds a chat's projection
+// rows in memory. It runs on the UI loop; the connection loop reads it.
+func (l *remoteChatLink) noteChatRows(chatID string, loaded bool) {
+	if l == nil || chatID == "" {
+		return
+	}
+	l.loadedMu.Lock()
+	if l.loadedRows == nil {
+		l.loadedRows = make(map[string]bool)
+	}
+	l.loadedRows[chatID] = loaded
+	l.loadedMu.Unlock()
+}
+
+func (l *remoteChatLink) chatRowsLoaded(chatID string) bool {
+	if l == nil || chatID == "" {
+		return false
+	}
+	l.loadedMu.Lock()
+	defer l.loadedMu.Unlock()
+	return l.loadedRows[chatID]
+}
+
+// hydrateChatRows loads a chat's cached projection rows into the thread
+// before a projection merges into it. A restart has the cache but not the
+// rows in memory, and the host only serves a 200-row window: merging that
+// window (or a delta built on it) onto an empty thread, then persisting the
+// result, would drop everything the window no longer names.
+func (a *App) hydrateChatRows(c *chatState) {
+	if c == nil || a.projection == nil || a.chatHasProjectionRows(c.meta.ID) {
+		return
+	}
+	items, err := a.projection.LoadChatItems(c.meta.ID)
+	if err != nil || len(items) == 0 {
+		return
+	}
+	origin := a.chatFileOriginFor(c)
+	for i := range items {
+		items[i].FileOrigin = origin
+	}
+	c.items = mergeHistoryRows(items, c.items)
+	c.touchItems()
+	a.mirrorActive(c)
+}
+
+// chatHasProjectionRows reports whether a conversation's rows came from a
+// projection. Local runs and notices do not count: no version describes them.
+func (a *App) chatHasProjectionRows(chatID string) bool {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return false
+	}
+	for _, item := range c.items {
+		if strings.HasPrefix(item.ID, remoteRowPrefix) || strings.HasPrefix(item.ID, docRowPrefix) || strings.HasPrefix(item.ID, historyRowPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // resumeVersion is the projection version this app applied for chatID,
@@ -1375,6 +1450,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	l.version, l.hasVersion = version, true
 	l.projectedChatID = chatID
 	l.snapshot = remote.ChatSnapshot{Version: version, Items: items, Truncated: truncated}
+	l.app.hydrateChatRows(l.app.chatByID(chatID))
 	incoming := make(map[string]bool, len(items))
 	for _, item := range items {
 		incoming[item.ID] = true
@@ -1474,6 +1550,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		l.liveRows[chatID] = incoming
 	}
 	c.touchItems()
+	l.noteChatRows(chatID, true)
 	l.app.persistProjectionChat(chatID, version, c.items)
 	l.recordAppliedVersion(chatID, version)
 	l.acknowledgeChat(chatID, version)
@@ -1504,11 +1581,22 @@ func (l *remoteChatLink) applyChatDeltaData(chatID string, baseVersion, version 
 	if !l.hasVersion {
 		base = l.resumeVersion(chatID)
 	}
+	l.app.hydrateChatRows(l.app.chatByID(chatID))
+	if l.app.chatHasProjectionRows(chatID) {
+		l.noteChatRows(chatID, true)
+	}
 	if baseVersion != base {
 		// Do not merge a delta onto a projection it was not built for. The
 		// ack is the repair request: the host sees a version behind its send
 		// watermark and pushes the stored full projection.
 		l.acknowledgeChat(chatID, base)
+		return
+	}
+	if !l.hasVersion && !l.chatRowsLoaded(chatID) {
+		// The rows this delta extends were never loaded (a restart before the
+		// cache replay ran). Merging it would leave the delta as the whole
+		// conversation, and persisting that would drop the rest for good.
+		l.acknowledgeChat(chatID, 0)
 		return
 	}
 	l.mergeChatDelta(chatID, version, upsert, remove)
@@ -1622,6 +1710,7 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 	}
 	c.items = out
 	c.touchItems()
+	l.noteChatRows(chatID, true)
 	l.app.persistProjectionChat(chatID, version, c.items)
 	l.recordAppliedVersion(chatID, version)
 	l.acknowledgeChat(chatID, version)

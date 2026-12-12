@@ -34,6 +34,7 @@ const (
 	// per chat. It is written after that version's rows, so a version never
 	// claims rows the cache does not hold.
 	projectionChatVersionPrefix = "chat_version:"
+	projectionChatRepairKey     = "chat_version_repair"
 	outboxQueued                = "queued"
 	outboxSending               = "sending"
 	outboxSent                  = "sent"
@@ -160,6 +161,16 @@ func (p *projectionStore) migrate() error {
 		if _, err := p.db.Exec(stmt); err != nil {
 			return err
 		}
+	}
+	// An earlier build could resume from a version whose rows were never
+	// loaded, then persist the delta-only thread over the cache. The versions
+	// it wrote cannot be trusted; the rows can. Drop them once so the next
+	// open of each chat asks for the full projection.
+	if p.version(projectionChatRepairKey) < 1 {
+		if _, err := p.db.Exec("DELETE FROM kv WHERE key LIKE 'chat_version:%'"); err != nil {
+			return err
+		}
+		p.setVersion(projectionChatRepairKey, 1)
 	}
 	return nil
 }
