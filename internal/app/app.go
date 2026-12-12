@@ -140,21 +140,12 @@ type App struct {
 	// holdChatList asks the next chat frame to keep the list's place
 	// instead of following its end, as a fold closing under the pointer
 	// removes rows above the footer.
-	holdChatList  bool
-	fileMore      map[string]bool
-	sidebarWidth  float32
-	workbenchPage workbenchPage
-	// The title band's tab model: one open work page per tab. A chat tab is
-	// one conversation, a tool tab is a singleton page, and Settings is a
-	// singleton tab that swaps the rail for its navigation.
-	workbenchTabs       []workbenchTab
-	workbenchActiveTab  int
-	workbenchTabsInit   bool
-	workbenchTabsEmpty  bool
-	closedWorkbenchTabs []workbenchTab
-	tabActivating       bool
-	peek                workbenchPeekState
-	commandPalette      commandPaletteState
+	holdChatList   bool
+	fileMore       map[string]bool
+	sidebarWidth   float32
+	workbenchPage  workbenchPage
+	peek           workbenchPeekState
+	commandPalette commandPaletteState
 	// workbenchChatFilter narrows the chat list without touching the rail's
 	// own filter; unreadOnly shows only chats waiting to be read.
 	workbenchChatFilter     string
@@ -345,6 +336,10 @@ type App struct {
 	// choice for the next projectless chat; both live in App memory only.
 	newChatHostPicker bool
 	lastNewChatHostID string
+	// botsPicker is open while the compact desk bar lists the projects' bots:
+	// the history rail is out of the window there, and a bot must stay one
+	// click away.
+	botsPicker bool
 	// chatsBaseline is the list last read from or written to the
 	// document. A CAS conflict merges remote, baseline and local so a chat
 	// another instance added survives.
@@ -457,32 +452,31 @@ func New(hcPath string) *App {
 	cwd, _ := os.Getwd()
 	homeDir, _ := os.UserHomeDir()
 	a := &App{
-		hcPath:             hcPath,
-		state:              hc.EmptyState(),
-		selectedIdx:        -1,
-		workbenchActiveTab: -1,
-		openCards:          make(map[string]*bool),
-		toolGroups:         make(map[string]bool),
-		fileMore:           make(map[string]bool),
-		sidebarWidth:       workbenchRailWidth,
-		inspector:          inspectorState{},
-		chatRows:           ui.NewSignalFunc[[]chatRow](nil, nil),
-		diagramRev:         ui.NewSignal(0),
-		outputs:            make(map[string]*TerminalOutput),
-		reading:            make(map[string]bool),
-		readKeys:           make(map[string]string),
-		readAgain:          make(map[string]int),
-		notified:           make(map[string]bool),
-		historyTried:       make(map[string]bool),
-		templates:          make(map[string]*templateCheckState),
-		newWorker:          newWorkerForm{Kind: "pi"},
-		projectForm:        projectForm{Machine: "local"},
-		chatImageCache:     make(map[string]chatImageEntry),
-		chatImageLoading:   make(map[string]bool),
-		cwd:                cwd,
-		homeDir:            homeDir,
-		deleteDwell:        260 * time.Millisecond,
-		deleting:           make(map[string]*chatDeleteState),
+		hcPath:           hcPath,
+		state:            hc.EmptyState(),
+		selectedIdx:      -1,
+		openCards:        make(map[string]*bool),
+		toolGroups:       make(map[string]bool),
+		fileMore:         make(map[string]bool),
+		sidebarWidth:     workbenchRailWidth,
+		inspector:        inspectorState{},
+		chatRows:         ui.NewSignalFunc[[]chatRow](nil, nil),
+		diagramRev:       ui.NewSignal(0),
+		outputs:          make(map[string]*TerminalOutput),
+		reading:          make(map[string]bool),
+		readKeys:         make(map[string]string),
+		readAgain:        make(map[string]int),
+		notified:         make(map[string]bool),
+		historyTried:     make(map[string]bool),
+		templates:        make(map[string]*templateCheckState),
+		newWorker:        newWorkerForm{Kind: "pi"},
+		projectForm:      projectForm{Machine: "local"},
+		chatImageCache:   make(map[string]chatImageEntry),
+		chatImageLoading: make(map[string]bool),
+		cwd:              cwd,
+		homeDir:          homeDir,
+		deleteDwell:      260 * time.Millisecond,
+		deleting:         make(map[string]*chatDeleteState),
 	}
 
 	a.initViewState()

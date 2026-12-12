@@ -424,6 +424,7 @@ func TestProjectDeleteButtonConfirmsBeforeDeleting(t *testing.T) {
 // TestBotRowRenameChangesOnlyItsTarget opens the shared rename form from one
 // bot row and checks the record and chat of that bot alone.
 func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
+	englishUI(t)
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
 	second := secondBotRecord()
@@ -476,6 +477,7 @@ func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
 }
 
 func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
+	englishUI(t)
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
 	second := secondBotRecord()

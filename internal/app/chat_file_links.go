@@ -361,7 +361,6 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 	chat := a.active()
 	p, _ := a.projectByID(chat.meta.ProjectID)
 	binding := &chatFileBinding{origin: origin, epoch: a.chatFileEpoch, project: p, projectID: chat.meta.ProjectID, target: target}
-	a.workbenchPage = pageFiles
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.stopTerminal()
 	w := &a.files.workspace
@@ -428,7 +427,6 @@ func (a *App) openRemoteChatFile(origin chatFileOrigin, ref chatFileRef, diff *c
 	}
 	target := origin.Target
 	panelPath := filepath.Join(target.Root, filepath.FromSlash(rel))
-	a.workbenchPage = pageFiles
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.stopTerminal()
 	if diff != nil {

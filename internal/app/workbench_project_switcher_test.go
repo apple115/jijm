@@ -123,7 +123,7 @@ func TestWorkbenchBandProjectSwitcherShots(t *testing.T) {
 		t.Logf("wrote %s (%v)", filepath.Join(dir, name), tt.Image().Bounds().Size())
 	}
 
-	a, tt := workbenchTabsFixture(t)
+	a, tt := workbenchFixture(t)
 	a.projects = append(a.projects,
 		Project{ID: "p2", Name: "wechat-game", Path: "/code/wechat"},
 		Project{ID: "p3", Name: "scroll-lab", Path: "/code/scroll-lab"})

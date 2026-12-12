@@ -88,7 +88,7 @@ func main() {
 	writeShot(t, "/tmp/jijm-syntax-diff-dark.png", diffShot)
 
 	a, panel := workbenchFixture(t)
-	a.workbenchPage = pageGit
+	a.setWorkbenchPage(pageGit)
 	a.git.open = true
 	a.git.historyTab = false
 	a.git.data = gitData{Status: git.Status{Branch: "master", Entries: []git.Entry{{Path: "main.go", X: " ", Y: "M"}}}}

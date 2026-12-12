@@ -156,7 +156,7 @@ func (a *App) chatDiagramAt(b *markdown.CodeBlockView, origin chatFileOrigin, it
 	st := &a.diagrams
 	st.init()
 	layout := sel(a, func() string {
-		col := max(0, a.chatPaneWidthAt(c)-2*jui.ChatMessagePadding)
+		col := a.chatColumnWidth()
 		width := float32(diagramWidthBucket) * float32(max(1, int(math.Ceil(float64(col)/float64(diagramWidthBucket)))))
 		return fmt.Sprint(c.Theme().Dark, "|", int(width/diagramWidthBucket))
 	})
@@ -164,7 +164,7 @@ func (a *App) chatDiagramAt(b *markdown.CodeBlockView, origin chatFileOrigin, it
 		if a.diagramRev != nil {
 			a.diagramRev.Get()
 		}
-		col := max(0, a.chatPaneWidthAt(c)-2*jui.ChatMessagePadding)
+		col := a.chatColumnWidth()
 		if col <= 0 {
 			markdown.DefaultCodeBlock(b)
 			return

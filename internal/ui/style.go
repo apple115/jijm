@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	ChatContentWidth float32 = 680
+	ChatContentWidth float32 = 660
 	// BandHeight is the window's one top row: the sidebar's first cell with
 	// the traffic lights and the wordmark, the chat header, and the tool
 	// pane's header all share it. It is 42 DIP — the design's header height,
@@ -26,7 +26,7 @@ const (
 	// ComposerBottomInset is the air under the composer block: the input and
 	// its capability line are the last thing in the chat column, so they
 	// keep this much room from the window's bottom edge.
-	ComposerBottomInset float32 = 14
+	ComposerBottomInset float32 = 12
 	// InspectorHeaderHeight is the one header row every inspector page
 	// shares, aligned with the chat header at the window's top edge.
 	InspectorHeaderHeight float32 = 42

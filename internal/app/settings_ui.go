@@ -846,20 +846,6 @@ func (a *App) settingsProgramPaths() {
 	})
 }
 
-// settingsGitHubPaths is the GitHub page.
-func (a *App) settingsGitHubPaths() {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Label("github paths").Children(func() {
-		a.settingsPathRow(iconGithub, "gh", pathTargetGitHub, "gh path", "Choose the gh executable",
-			&a.cfg.GitHubPath,
-			func() { a.detectPath(pathTargetGitHub) },
-			func() { a.resetPath(pathTargetGitHub) }, false)
-		a.settingsPathRow(iconRepo, "repos", pathTargetGitHubRepos, "github repos path", "Choose the repos folder",
-			&a.cfg.GitHubReposDir,
-			func() { a.detectPath(pathTargetGitHubRepos) },
-			func() { a.resetPath(pathTargetGitHubRepos) }, false)
-	})
-}
-
 // filePickerView is the local file chooser: directories open, a file is
 // selected with one click, and the check writes it to the target's path.
 func (a *App) filePickerView() {

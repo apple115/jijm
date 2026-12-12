@@ -906,7 +906,7 @@ func (a *App) gitPatchSections(title string) {
 			// A marked section starts closed; anything without a body to hide
 			// stays a one-line note and needs no disclosure.
 			foldKind := section.fold
-			if foldKind == "" && a.workbenchPage == pageGit && isGeneratedGitFile(section.path) {
+			if foldKind == "" && a.gitToolsShown() && isGeneratedGitFile(section.path) {
 				foldKind = "generated"
 			}
 			folded := foldKind != "" && (section.state != nil || section.raw != "")
@@ -927,7 +927,7 @@ func (a *App) gitPatchSections(title string) {
 						a.gitDiffFoldControl(section, open)
 					}
 					label, mono := gitSectionLabel(section, title)
-					if a.workbenchPage == pageGit {
+					if a.gitToolsShown() {
 						if title != "" && len(a.git.sections) == 1 && !section.truncated {
 							label = ""
 						} else if idx := strings.Index(label, " · "); idx >= 0 {
@@ -948,7 +948,7 @@ func (a *App) gitPatchSections(title string) {
 						ui.Icon(jui.IconAlert).Style(s.FontSize(10), s.TextColor(s.Palette.Warning)).
 							Tooltip("diff 输出已截断")
 					}
-					if section.path != "" && a.workbenchPage == pageGit {
+					if section.path != "" && a.gitToolsShown() {
 						vBtn := ui.ButtonBase().Style(s.Height(20), s.Padding(0, 6), s.Radius(4), s.Gap(3), s.Align(s.Center),
 							s.When(isViewed, s.Background(s.Palette.SurfacePressed)),
 							s.When(!isViewed, s.Hover(s.Background(s.Palette.SurfaceHover)))).
@@ -966,7 +966,7 @@ func (a *App) gitPatchSections(title string) {
 							a.toggleGitViewed(section.path)
 						})
 					}
-					if firstBand && a.workbenchPage != pageGit {
+					if firstBand && !a.gitToolsShown() {
 						a.gitDiffContextSelector()
 					}
 				})

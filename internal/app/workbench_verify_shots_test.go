@@ -66,7 +66,6 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 				Text: "它停在权限确认：要执行 `go test ./...`，没有你的批准不会继续。看板把它放在「等你」。"},
 		}
 		bot.touchItems()
-		a.workbenchPage = pageBot
 		a.sidebarWidth = workbenchRailWidth
 		a.selectedProjectID = "p1"
 		a.loadActiveMirror(bot)
@@ -84,7 +83,6 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 	t.Run("bot memory", func(t *testing.T) {
 		f := newBotMemoryFixture(t)
 		a := f.app
-		a.workbenchPage = pageBot
 		a.sidebarWidth = workbenchRailWidth
 		a.selectedProjectID = "p1"
 		a.openBotMemory("p1", "p1")
@@ -114,7 +112,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 			a.git.selectedCommit = a.git.data.Log.Commits[0]
 			a.git.selectedCommitRow = 0
 		}
-		a.workbenchPage = pageGit
+		a.setWorkbenchPage(pageGit)
 		a.sidebarWidth = workbenchRailWidth
 		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
@@ -129,7 +127,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 
 	t.Run("git repositories in the rail", func(t *testing.T) {
 		a := gitWideFixture()
-		a.workbenchPage = pageGit
+		a.setWorkbenchPage(pageGit)
 		a.sidebarWidth = workbenchRailWidth
 		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
@@ -155,7 +153,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 
 	t.Run("git refresh in the rail", func(t *testing.T) {
 		a := gitWideFixture()
-		a.workbenchPage = pageGit
+		a.setWorkbenchPage(pageGit)
 		a.sidebarWidth = workbenchRailWidth
 		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
@@ -196,7 +194,6 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		a.chats = append(a.chats, bot)
 		a.activeChatID = bot.meta.ID
 		a.remoteChats["host-1"].chatID = bot.meta.ID
-		a.workbenchPage = pageBot
 		a.sidebarWidth = workbenchRailWidth
 		a.ensureRailGitRepositories()
 
@@ -223,7 +220,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 		}}
 		a.files.data = filesData{file: "/srv/workspace/main.go", text: "package main\n\nfunc main() {\n\tprintln(\"hello workspace\")\n}\n", revision: "rev-1"}
 		a.files.workspace.document = filesDocument{target: target, path: "/srv/workspace/main.go", original: a.files.data.text, text: a.files.data.text, revision: "rev-1"}
-		a.workbenchPage = pageFiles
+		a.openChatTools(inspectorFiles)
 		a.sidebarWidth = workbenchRailWidth
 		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)
@@ -284,7 +281,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 			"ok  \tjijm/internal/app\t12.4s\r\n" +
 			"\x1b[32m➜\x1b[0m  jijm \x1b[36mgit:(master)\x1b[0m ")
 		waitShellText(t, a, "go test ./internal/app")
-		a.workbenchPage = pageTerminal
+		a.openChatTools(inspectorTerminal)
 		a.sidebarWidth = workbenchRailWidth
 		tt := ui.NewTester(a.View, float32(1512), float32(960))
 		tt.SetScale(shotScale)

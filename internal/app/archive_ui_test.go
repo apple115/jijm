@@ -87,7 +87,7 @@ func TestArchivePageEmptyStateAndSearch(t *testing.T) {
 	}
 }
 
-func TestChatHeaderArchiveEntry(t *testing.T) {
+func TestHistoryHeaderArchiveEntry(t *testing.T) {
 	f := newArchiveFixture(t)
 	if _, err := f.app.setChatArchived(f.done, true, archiveTestTime); err != nil {
 		t.Fatal(err)
@@ -96,27 +96,27 @@ func TestChatHeaderArchiveEntry(t *testing.T) {
 	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
 	tt.Frame()
 
-	header, ok := tt.Find("chat header")
+	header, ok := tt.Find("workbench chat list header")
 	if !ok {
-		t.Fatalf("chat header missing: %q", tt.Texts())
+		t.Fatalf("history header missing: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("archive entry"); ok {
 		t.Fatalf("the rail footer still draws the archive row: %q", tt.Texts())
 	}
 	entry, ok := tt.Find("chat archive")
 	if !ok {
-		t.Fatalf("chat header has no archive entry: %q", tt.Texts())
+		t.Fatalf("history header has no archive entry: %q", tt.Texts())
 	}
 	if entry.X < header.X || entry.Y < header.Y ||
 		entry.X+entry.W > header.X+header.W || entry.Y+entry.H > header.Y+header.H {
-		t.Fatalf("chat archive entry %+v is outside the chat header %+v", entry, header)
+		t.Fatalf("chat archive entry %+v is outside the history header %+v", entry, header)
 	}
 	if err := tt.Click("chat archive"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !f.app.archive.open {
-		t.Fatal("the chat header's archive entry did not open the archive page")
+		t.Fatal("the history header's archive entry did not open the archive page")
 	}
 	if _, ok := tt.Find("archive frame"); !ok {
 		t.Fatalf("archive frame missing after the header entry: %q", tt.Texts())

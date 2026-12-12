@@ -89,7 +89,7 @@ func (s settingsSection) description() string {
 	case settingsSectionProjects:
 		return "Manage projects, their machines and directories."
 	case settingsSectionPaths:
-		return "Program, GitHub and repository paths; leave blank to auto-detect."
+		return "Leave program paths blank to auto-detect."
 	case settingsSectionConnections:
 		return "Mobile access and remote host connections."
 	default:
@@ -336,10 +336,6 @@ func (a *App) settingsSectionView(section settingsSection) {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 				settingsGroupHeading(i18n.T("Program paths", "程序位置"))
 				settingsCard(func() { a.settingsProgramPaths() })
-			})
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				settingsGroupHeading("GitHub")
-				settingsCard(func() { a.settingsGitHubPaths() })
 			})
 		case settingsSectionConnections:
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {

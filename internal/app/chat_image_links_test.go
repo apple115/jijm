@@ -517,7 +517,7 @@ func TestSplitChatMarkdownSegments(t *testing.T) {
 	})
 }
 
-func TestAssistantTableUsesFullChatWidthWhileProseStaysCapped(t *testing.T) {
+func TestAssistantTableSharesTheReadingColumn(t *testing.T) {
 	a := New("")
 	a.sidebarCollapsed = true
 	prose := strings.Repeat("这是一段足够长的正文说明，用来验证普通段落依然保持在舒适的阅读宽度之内不会整行铺满大屏幕。", 6)
@@ -555,12 +555,9 @@ func TestAssistantTableUsesFullChatWidthWhileProseStaysCapped(t *testing.T) {
 	if !ok {
 		t.Fatalf("rightmost cell missing: %q", tt.Texts())
 	}
-	if rightEdge := rightCell.X + rightCell.W; rightEdge <= proseRect.X+jui.ChatContentWidth+40 {
-		t.Fatalf("rightmost table cell ends at %.1f, expected past prose right edge %.1f (table=%.1f+%.1f)",
-			rightEdge, proseRect.X+jui.ChatContentWidth, tableInfo.Bounds.X, tableInfo.Bounds.W)
-	}
-	if tableInfo.Bounds.W <= jui.ChatContentWidth+40 {
-		t.Fatalf("table width = %.1f, want > %.1f", tableInfo.Bounds.W, jui.ChatContentWidth+40)
+	column := requireSidebarRect(t, tt, "composer")
+	if tableInfo.Bounds.X != column.X || tableInfo.Bounds.W != column.W || rightCell.W <= 0 {
+		t.Fatalf("table %+v, last cell %+v, composer %+v", tableInfo.Bounds, rightCell, column)
 	}
 }
 
@@ -604,7 +601,8 @@ func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
 	if !ok {
 		t.Fatalf("mermaid diagram missing: %q", tt.Texts())
 	}
-	if diagRect.W <= jui.ChatContentWidth+200 {
-		t.Fatalf("mermaid diagram width = %.1f, want full chat column width > %.1f", diagRect.W, jui.ChatContentWidth+200)
+	column := requireSidebarRect(t, tt, "composer")
+	if diagRect.W < column.W-24 || diagRect.X < column.X || diagRect.X+diagRect.W > column.X+column.W {
+		t.Fatalf("diagram %+v, composer %+v", diagRect, column)
 	}
 }

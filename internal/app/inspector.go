@@ -254,31 +254,33 @@ func (a *App) chatPaneWidth() float32 {
 
 func (a *App) chatPaneWidthAt(c *ui.Context) float32 {
 	width := c.Size().Get().Width
-	width -= 2 * workbenchPageInset
+	if a.chatDeskVisible() {
+		width -= 2*chatDeskGap + 1
+		if !a.historyHidden(c.Size().Get().Width) {
+			width -= historyWidth + chatDeskGap
+		}
+		if a.chatToolsVisible() {
+			width -= chatToolsWidth + chatDeskGap
+		}
+		return width
+	}
+	width -= workbenchPageInset + 1
 	if !a.sidebarCollapsed {
 		width -= workbenchRailWidth
-	}
-	if a.workbenchPage == pageChat {
-		width -= workbenchChatListWidth
-	}
-	if a.workbenchPage == pageBot && !a.botMemoryVisible(a.activeBotChat()) {
-		width -= workbenchBotBoardWidth
 	}
 	return max(0, width)
 }
 
-// chatColumnWidth is the message column's width. The list insets the column
-// by jui.ChatMessagePadding on both sides, and the composer and its strips share
-// that same guide, so their edges line up with the rows above them.
 func (a *App) chatColumnWidth() float32 {
-	return max(0, a.chatPaneWidth()-2*jui.ChatMessagePadding)
+	if chat := a.activeBotChat(); chat != nil && !a.botMemoryVisible(chat) {
+		return max(0, a.chatPaneWidth()-2*jui.ChatMessagePadding)
+	}
+	return max(0, min(jui.ChatContentWidth, a.chatPaneWidth()-2*chatSidePadding))
 }
 
-// chatColumnMargin keeps the composer block on the message column's guide.
 func (a *App) chatColumnMargin(bottom float32) []float32 {
-	pane := a.chatPaneWidth()
-	width := a.chatColumnWidth()
-	left := jui.ChatMessagePadding
-	right := max(0, pane-left-width)
-	return []float32{0, right, bottom, left}
+	if chat := a.activeBotChat(); chat != nil && !a.botMemoryVisible(chat) {
+		return []float32{0, jui.ChatMessagePadding, bottom, jui.ChatMessagePadding}
+	}
+	return []float32{0, 0, bottom, 0}
 }

@@ -921,7 +921,7 @@ func TestGitBranchTriggerDisabledWhileSwitching(t *testing.T) {
 
 func TestGitBranchClickOptionSwitchesBranch(t *testing.T) {
 	a := gitWideFixture()
-	a.workbenchPage = pageGit
+	a.setWorkbenchPage(pageGit)
 	base, _ := a.gitBaseTarget()
 	a.git.req = gitRequest{seq: 1, runID: base.runID, on: base.on, cwd: base.cwd}
 	a.git.data.Status.Branch = "main"
@@ -953,7 +953,7 @@ func TestGitBranchClickOptionSwitchesBranch(t *testing.T) {
 
 func TestGitBranchHeaderAndCheckmarkStayConsistent(t *testing.T) {
 	a := gitWideFixture()
-	a.workbenchPage = pageGit
+	a.setWorkbenchPage(pageGit)
 	a.git.data.Status.Branch = "main"
 	a.git.data.Branches = []git.Branch{
 		{Name: "apple-dev"},
@@ -981,7 +981,7 @@ func TestGitBranchHeaderAndCheckmarkStayConsistent(t *testing.T) {
 
 func TestWorkbenchHistoryTabLoadsFirstCommitDiffAndKeepsSelection(t *testing.T) {
 	a := gitWideFixture()
-	a.workbenchPage = pageGit
+	a.setWorkbenchPage(pageGit)
 	base, _ := a.gitBaseTarget()
 	a.git.req = gitRequest{seq: 1, runID: base.runID, on: base.on, cwd: base.cwd}
 	a.git.data.Status.Entries = []git.Entry{{Path: "main.go", X: " ", Y: "M"}}
@@ -1031,7 +1031,7 @@ func TestWorkbenchHistoryTabLoadsFirstCommitDiffAndKeepsSelection(t *testing.T) 
 
 func TestWorkbenchHistoryLoadMoreButton(t *testing.T) {
 	a := gitWideFixture()
-	a.workbenchPage = pageGit
+	a.setWorkbenchPage(pageGit)
 	a.git.historyTab = true
 	base, _ := a.gitBaseTarget()
 	a.git.req = gitRequest{seq: 1, runID: base.runID, on: base.on, cwd: base.cwd}
@@ -1051,7 +1051,7 @@ func TestWorkbenchHistoryLoadMoreButton(t *testing.T) {
 
 func TestWorkbenchHistoryLoadMoreStopsAtMax(t *testing.T) {
 	a := gitWideFixture()
-	a.workbenchPage = pageGit
+	a.setWorkbenchPage(pageGit)
 	a.git.historyTab = true
 	base, _ := a.gitBaseTarget()
 	a.git.req = gitRequest{seq: 1, runID: base.runID, on: base.on, cwd: base.cwd}

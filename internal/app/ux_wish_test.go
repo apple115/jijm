@@ -59,31 +59,6 @@ func TestRestoreArchivedChatEmitsUndoToastAndReArchives(t *testing.T) {
 	}
 }
 
-func TestCloseAndReopenWorkbenchTab(t *testing.T) {
-	a := New("")
-	c1 := &chatState{meta: Chat{ID: "c1", Title: "One"}}
-	c2 := &chatState{meta: Chat{ID: "c2", Title: "Two"}}
-	a.chats = []*chatState{c1, c2}
-	a.workbenchTabs = []workbenchTab{
-		{kind: workbenchTabChat, page: pageChat, chatID: "c1"},
-		{kind: workbenchTabChat, page: pageChat, chatID: "c2"},
-	}
-	a.workbenchActiveTab = 1
-
-	a.closeActiveWorkbenchTab()
-	if len(a.workbenchTabs) != 1 || len(a.closedWorkbenchTabs) != 1 {
-		t.Fatalf("expected 1 open tab and 1 closed tab, got %d / %d", len(a.workbenchTabs), len(a.closedWorkbenchTabs))
-	}
-
-	a.reopenClosedWorkbenchTab()
-	if len(a.workbenchTabs) != 2 {
-		t.Fatalf("expected 2 open tabs after reopen, got %d", len(a.workbenchTabs))
-	}
-	if a.workbenchActiveTab != 1 || a.workbenchTabs[1].chatID != "c2" {
-		t.Fatalf("expected reopened tab c2 to be active at index 1, got idx=%d tab=%+v", a.workbenchActiveTab, a.workbenchTabs[1])
-	}
-}
-
 func TestCommandPaletteContextAwareAndFiltering(t *testing.T) {
 	a := New("")
 	c := &chatState{meta: Chat{ID: "c1", Title: "Release Notes"}}
@@ -97,22 +72,17 @@ func TestCommandPaletteContextAwareAndFiltering(t *testing.T) {
 
 	items := a.commandPaletteItems()
 	hasArchive := false
-	hasReopen := false
 	for _, it := range items {
 		if it.id == "cmd:archive-chat" {
 			hasArchive = true
 		}
-		if it.id == "cmd:reopen-tab" {
-			hasReopen = true
+		if it.id == "cmd:reopen-tab" || it.id == "cmd:new-tab" || it.id == "cmd:close-tab" {
+			t.Fatalf("obsolete action: %s", it.id)
 		}
 	}
 	if !hasArchive {
 		t.Fatalf("expected cmd:archive-chat when active chat is archivable")
 	}
-	if hasReopen {
-		t.Fatalf("did not expect cmd:reopen-tab when no tabs have been closed")
-	}
-
 	a.commandPalette.query = "Release Notes"
 	filtered := a.commandPaletteItems()
 	var jumpItem *commandPaletteItem

@@ -34,7 +34,7 @@ func TestRemoteGitPanelLoadsHostStatus(t *testing.T) {
 	f.online()
 
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	f.waitGit("the host's status", func(a *App) bool {
@@ -96,7 +96,7 @@ func TestRemoteGitPanelShowsSelectedPatch(t *testing.T) {
 	})
 	f.online()
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	f.waitGit("the host's status", func(a *App) bool {
@@ -142,7 +142,7 @@ func TestRemoteGitPanelDiscoversRepositories(t *testing.T) {
 	f.online()
 
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	f.waitGit("the host's repository list", func(a *App) bool {
@@ -193,7 +193,7 @@ func TestRemoteGitPanelRepositoryDefaultRoot(t *testing.T) {
 	f.online()
 
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	f.waitGit("the project root's status", func(a *App) bool {
@@ -228,7 +228,7 @@ func TestRemoteGitPanelSelectionRetargets(t *testing.T) {
 	f.backend.setGitDiff("src/app.go", remote.GitFileDiffResult{Path: "src/app.go", Work: remote.GitText{Text: patch}})
 	f.online()
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	f.waitGit("the first repository's status", func(a *App) bool {
@@ -268,7 +268,7 @@ func TestRemoteGitPanelOfflineClearsRepositories(t *testing.T) {
 	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
 	f.online()
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	f.waitGit("the host's repositories and status", func(a *App) bool {
@@ -320,7 +320,7 @@ func TestRemoteGitPanelIgnoresRepositoriesAboveRoot(t *testing.T) {
 	f.online()
 
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	f.waitGit("the project's status", func(a *App) bool {
@@ -353,7 +353,7 @@ func TestRemoteGitPanelCloseReopenDiscoversAgain(t *testing.T) {
 	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
 	f.online()
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	f.waitGit("the first discovery", func(a *App) bool {
@@ -387,7 +387,7 @@ func TestRemoteGitPanelCloseDuringDiscoveryRecovers(t *testing.T) {
 	f.online()
 	release := f.backend.holdGitRepos()
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	waitFor(t, "the held discovery", 10*time.Second, func() bool {
@@ -418,7 +418,7 @@ func TestRemoteGitPanelRefreshRediscovers(t *testing.T) {
 	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
 	f.online()
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	f.waitGit("the first discovery", func(a *App) bool {
@@ -443,7 +443,7 @@ func TestRemoteGitPanelDropsReplyFromAnotherChat(t *testing.T) {
 	release := f.backend.holdGitStatus()
 
 	f.ui.do(t, func() {
-		f.app.git.open = true
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
 	// Wait for the request to reach the host before the panel moves on.

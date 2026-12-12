@@ -412,7 +412,7 @@ func (a *App) workbenchGitJumpHunk(delta int) {
 }
 
 func (a *App) workbenchGitShortcuts() {
-	if a.workbenchPage != pageGit {
+	if !a.gitToolsShown() {
 		return
 	}
 	ui.Shortcut(ui.Cmd, ui.KeyF, func() {

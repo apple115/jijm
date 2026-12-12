@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"jijm/internal/host"
+
+	"jijm/internal/i18n"
 	"jijm/internal/schedule"
 
 	s "github.com/egoist/mygo/style"
@@ -31,17 +33,59 @@ type scheduleDialog struct {
 	remove  bool
 }
 
-func (a *App) scheduleEntry(project Project) {
-	if project.ID == "" || (project.Machine != "" && project.Machine != "local") {
-		return
-	}
+// projectSchedulesButton is the history header's one quiet action: the
+// project's schedules open in the desk's middle card. A project whose host
+// has no schedule service gets no button, so the header stays honest.
+// projectHasSchedules reports whether that project's host offers the
+// schedule service: the history header shows its clock only then.
+func (a *App) projectHasSchedules(project Project) bool {
 	link := a.remoteChatLinkForHost(project.HostID)
-	if link == nil || !link.Caps().HasSchedules() {
+	return link != nil && link.Caps().HasSchedules()
+}
+
+func (a *App) projectSchedulesButton(projectID string) {
+	project, ok := a.projectByID(projectID)
+	if !ok {
 		return
 	}
 	active := a.workbenchPage == pageSchedules && a.schedules != nil && a.schedules.project.ID == project.ID
-	a.workbenchRailRow("project schedules", jui.IconClock, "定时任务", 0, active, func() {
-		a.setWorkbenchPage(pageSchedules)
+	b := ui.ButtonBase().Label("project schedules "+projectID).
+		Style(s.Width(18), s.Height(18), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+			s.When(active, s.Background(s.Palette.SurfacePressed)),
+			s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Tooltip(i18n.T("Scheduled runs", "定时任务"))
+	b.Children(func() {
+		ui.Icon(jui.IconClock).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(ui.Current().Theme())))
+	})
+	b.OnClick(func() {
+		a.selectedProjectID = project.ID
+		a.workbenchPage = pageSchedules
+		a.ensureSchedulesPage()
+		a.publishUI()
+	})
+}
+
+// scheduleDeskPage is the schedules card of the desk: one head line with the
+// way back, then the project's tasks.
+func (a *App) scheduleDeskPage() {
+	d := a.schedules
+	name := "定时任务"
+	if d != nil {
+		if p := strings.TrimSpace(d.project.Name); p != "" {
+			name = "定时任务 · " + p
+		}
+	}
+	ui.Column().Label("schedules page").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(46), s.NoShrink(true), s.Padding(0, 16), s.Gap(8), s.Align(s.Center), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 0.5, 0)).DragWindow().Children(func() {
+			ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
+			iconButton(iconClose, "close schedules", i18n.T("Back to the conversation", "返回对话"), false, func() {
+				a.workbenchPage = pageChat
+				a.publishUI()
+			})
+		})
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			a.workbenchSchedulesPage()
+		})
 	})
 }
 

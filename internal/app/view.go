@@ -172,9 +172,7 @@ func (a *App) sidebarSettingsEntry() {
 	})
 }
 
-// connDot is the footer's connection mark: the same state the old plug row
-// carried, in the one quiet glyph beside the version. A hint is one click
-// (or one hover) away.
+// connDot explains a connection error without a persistent status row.
 func (a *App) connDot() ui.Element {
 	c := ui.Current()
 	connState := sel(a, func() string {
@@ -201,8 +199,7 @@ func (a *App) connDot() ui.Element {
 	})
 	b.Children(func() {
 		ui.Dynamic(func() {
-			label, color, hint := a.connStatus(c.Theme())
-			_ = label
+			_, color, _ := a.connStatus(c.Theme())
 			switch connState.Get() {
 			case "connecting":
 				a.spinner("conn", color)
@@ -211,7 +208,6 @@ func (a *App) connDot() ui.Element {
 			default:
 				ui.Icon(sbPlugOffIcon.rest).Style(s.FontSize(11), s.TextColor(color))
 			}
-			_ = hint
 		})
 	})
 	b.OnClick(func() {
@@ -320,7 +316,7 @@ func (a *App) conversationColumn() {
 					if bot.Peek() {
 						messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 28, 8, 28), s.Gap(0))
 					} else {
-						messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, jui.ChatMessagePadding, 8, jui.ChatMessagePadding), s.Gap(jui.ChatMessageGap))
+						messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(20, 0, 8, 0), s.Gap(jui.ChatMessageGap))
 					}
 					if a.chatFollowEnd {
 						messages.FollowEnd()
@@ -342,6 +338,9 @@ func (a *App) conversationColumn() {
 			a.botLaunchRow(a.active())
 			a.botComposer()
 		}, func() {
+			if a.chatDeskVisible() {
+				a.chatGitToggle()
+			}
 			a.composer()
 		})
 	})
@@ -494,6 +493,10 @@ func (a *App) chatHeader() {
 			}
 		})
 	})
+	a.chatRestartBanner()
+}
+
+func (a *App) chatRestartBanner() {
 	ui.Show(sel(a, func() bool {
 		st := a.remoteChatRestartTarget(a.active()).state
 		return st != remoteChatRestartReady
@@ -547,12 +550,6 @@ func (a *App) chatAttention(chat *chatState) (bool, string) {
 		return true, "worker 被阻塞"
 	}
 	return false, ""
-}
-
-// composerMetaDot is the quiet separator in the composer's one meta line.
-func composerMetaDot() {
-	c := ui.Current()
-	ui.Text("·").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(func() s.Color { return jui.InkTertiaryColor(c.Theme()) }), s.SingleLine(true), s.NoShrink(true))
 }
 
 // composerHostLabel names where the active chat runs for the composer's
@@ -852,9 +849,7 @@ func (a *App) noticeMessage(item ChatItem) {
 
 // userMessage is a turn divider: the person's words start a full-width
 // section under a hairline, with the turn's one timestamp on the right.
-// There is no bubble; pictures, a host state and the resend control stay
-// below the divider. A raw parked-wait turn is a worker event, not a
-// person's message, and renders as such.
+// Pictures and delivery state sit below the text. Parked waits are worker events.
 func (a *App) userMessage(item ChatItem) {
 	c := ui.Current()
 	if ev, ok := chatParkedEventOf(item.Text); ok {
@@ -868,14 +863,13 @@ func (a *App) userMessage(item ChatItem) {
 	t := c.Theme()
 	waiting := item.ExecState == "queued" || item.ExecState == "waiting_blob" ||
 		(item.ExecState == "" && strings.HasPrefix(item.DocID, outboxItemPrefix))
-	ink, imageOpacity := s.Palette.Text, float32(1)
+	ink, imageOpacity := s.Palette.Background, float32(1)
 	if waiting {
-		ink, imageOpacity = s.Palette.TextMuted, 0.65
+		ink, imageOpacity = t.Background.Alpha(0.75), 0.65
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 		ui.Column().Style(s.Align(s.End), s.MaxWidth(600), s.Gap(3)).Children(func() {
-			row := ui.Row().Style(s.MinHeight(36), s.Radius(10), s.Background(jui.InspectorSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-				Border), s.Gap(12), s.Padding(8, 11), s.Align(s.Center)).Label("user turn")
+			row := ui.Row().Style(s.MinHeight(30), s.Radius(15), s.Background(s.Palette.Text), s.Gap(10), s.Padding(6, 13), s.Align(s.Center)).Label("user turn")
 			if waiting {
 				row.Tooltip(i18n.T("Waiting for the model", "等待模型读取"))
 			}
@@ -886,7 +880,7 @@ func (a *App) userMessage(item ChatItem) {
 				}
 				ui.Spacer()
 				if age := chatHeaderAge(item.Time, time.Now()); age != "" {
-					ui.Text(age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true)).Tooltip(chatAgeTip(item.Time))
+					ui.Text(age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(t.Background.Alpha(0.72)), s.SingleLine(true), s.NoShrink(true)).Tooltip(chatAgeTip(item.Time))
 				}
 			})
 			if len(item.Images) > 0 {
@@ -1239,8 +1233,7 @@ func (a *App) pendingPromptStrip() {
 			tip = promptQuestionText(item)
 		}
 		ui.Row().Label("pending prompt").Style(
-			s.Width(func() float32 { return a.chatColumnWidth() }),
-			jui.MarginAttr(a.chatColumnMargin(6)),
+			s.Width(s.Fill), s.Margin(0, 0, 6, 0),
 			s.Padding(7, 10), s.Radius(10), s.Gap(8), s.NoShrink(true), s.Align(s.Center),
 			s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Warning),
 		).Children(func() {
@@ -1333,8 +1326,7 @@ func (a *App) outboxStrip() {
 			return
 		}
 		ui.Row().Label("composer outbox").Style(
-			s.Width(func() float32 { return a.chatColumnWidth() }),
-			jui.MarginAttr(a.chatColumnMargin(4)),
+			s.Width(s.Fill), s.Margin(0, 0, 4, 0),
 			s.NoShrink(true),
 		).Children(func() {
 			ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(tip)
@@ -1348,8 +1340,7 @@ func (a *App) outboxStrip() {
 func (a *App) composer() {
 	t := ui.Current().Theme()
 	box := ui.Column().Label("composer").Style(
-		s.Width(func() float32 { return a.chatColumnWidth() }),
-		jui.MarginAttr(a.chatColumnMargin(jui.ComposerBottomInset)),
+		s.Width(s.Fill), s.Margin(0, 0, jui.ComposerBottomInset, 0),
 		s.Padding(8), s.Radius(10), s.NoShrink(true), s.Background(jui.RaisedSurface(t)),
 		s.BorderWidth(func() float32 {
 			if c := a.active(); c != nil && c.btw.open {
@@ -1408,17 +1399,16 @@ func (a *App) composer() {
 					ui.Text(i18n.T("Side question · Esc to exit", "追问当前旁白 · Esc 退出")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 						TextMuted), s.SingleLine(true), s.NoShrink(true))
 				} else if chat != nil {
-					if ChatRoleOf(chat.meta) == ChatRoleUser {
-						a.composerEngineView(chat, box)
-						composerMetaDot()
-					}
-					a.composerModelView(chat, box)
-					composerMetaDot()
-					a.composerEffortView(chat, box)
-					if ChatRoleOf(chat.meta) != ChatRoleBot {
-						composerMetaDot()
-						a.composerPermissionView(chat, box)
-					}
+					ui.Row().Style(s.Gap(12), s.MinWidth(0), s.Shrink(1), s.Align(s.Center)).Children(func() {
+						if ChatRoleOf(chat.meta) == ChatRoleUser {
+							a.composerEngineView(chat, box)
+						}
+						a.composerModelView(chat, box)
+						a.composerEffortView(chat, box)
+						if ChatRoleOf(chat.meta) != ChatRoleBot {
+							a.composerPermissionView(chat, box)
+						}
+					})
 				}
 				ui.Spacer()
 				if !btwOpen && a.remoteChatWorking(chat) {

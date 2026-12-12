@@ -155,7 +155,6 @@ func (a *App) openSettings() {
 	f.openLastFrame = true
 	a.refreshNotificationStatus()
 	a.refreshLocalMobile()
-	a.focusWorkbenchSettings()
 }
 
 // modelSelection turns a stored model id into the Select's choice and
@@ -306,12 +305,7 @@ func (a *App) closeSettings() {
 		return
 	}
 	a.settingsOpen = false
-	if tab, ok := a.activeWorkbenchTab(); ok {
-		tab.settings = false
-		a.workbenchTabs[a.workbenchActiveTab] = tab
-	}
 	a.leaveProjectSettings()
-	a.syncActiveWorkbenchTab()
 }
 
 // commitMobilePortDraft applies the port field when it differs from the

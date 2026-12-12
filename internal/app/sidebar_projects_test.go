@@ -3,55 +3,7 @@ package app
 import (
 	"reflect"
 	"testing"
-	"time"
-
-	s "github.com/egoist/mygo/style"
 )
-
-// The switcher marks a project with a blue dot while any of its chats holds
-// an unread reply or a blocked worker, and leaves the other projects quiet.
-func TestProjectPickerDotMarksProjectsNeedingReading(t *testing.T) {
-	settingsFile(t)
-	a, tt := workbenchPickerHoverFixture(t)
-	tt.Advance(240 * time.Millisecond)
-	chat := a.active()
-
-	if _, ok := tt.Find("project picker heading"); ok {
-		t.Fatalf("the picker still draws its heading: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("manage projects"); ok {
-		t.Fatalf("the picker still draws the project manager row: %q", tt.Texts())
-	}
-
-	slot := requireSidebarRect(t, tt, "project reading status p1")
-	quiet := tt.Image().RGBAAt(int(slot.X+slot.W/2), int(slot.Y+slot.H/2))
-
-	a.setChatUnread(chat.meta.ID, true)
-	tt.Frame()
-	slot = requireSidebarRect(t, tt, "project reading status p1")
-	unread := tt.Image().RGBAAt(int(slot.X+slot.W/2), int(slot.Y+slot.H/2))
-	if !sidebarSameColor(unread, s.Hex("#2D5B8E")) {
-		t.Fatalf("unread project dot = %v, want the unread blue %v", unread, s.Hex("#2D5B8E"))
-	}
-	if unread == quiet {
-		t.Fatal("the project dot did not change when its chat became unread")
-	}
-	other := requireSidebarRect(t, tt, "project reading status p2")
-	otherPx := tt.Image().RGBAAt(int(other.X+other.W/2), int(other.Y+other.H/2))
-	if sidebarSameColor(otherPx, s.Hex("#2D5B8E")) {
-		t.Fatalf("the read project %q lit its dot too", "p2")
-	}
-
-	a.setChatUnread(chat.meta.ID, false)
-	a.runs = append(a.runs, Run{ID: "run-blocked", ChatID: chat.meta.ID,
-		Project: "p1", State: "live", Status: "blocked"})
-	tt.Frame()
-	blocked := tt.Image().RGBAAt(int(slot.X+slot.W/2), int(slot.Y+slot.H/2))
-	if !sidebarSameColor(blocked, s.Hex("#2D5B8E")) {
-		t.Fatalf("blocked project dot = %v, want the unread blue %v", blocked, s.Hex("#2D5B8E"))
-	}
-	waitSettings()
-}
 
 func TestSidebarProjectGroupsKeepSavedOwnershipAndMissingProjects(t *testing.T) {
 	a := New("")

@@ -26,9 +26,15 @@ func TestProjectPickerShot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a, tt := workbenchPickerHoverFixture(t)
+	a, tt := workbenchFixture(t)
+	a.projects = append(a.projects, Project{ID: "p2", Name: "jijm-ios", Path: "/code/jijm-ios"})
 	a.setChatUnread(a.active().meta.ID, true)
 	tt.SetScale(shotScale)
+	tt.Resize(700, 600)
+	tt.Frame()
+	if err := tt.Click("workbench project switcher"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	panel, ok := tt.Find("project picker")
 	if !ok {

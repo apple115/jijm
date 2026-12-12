@@ -55,6 +55,14 @@ func TestBotChatIsNotOfferedArchive(t *testing.T) {
 	if _, ok := tt.Find("chat row 项目 bot"); ok {
 		t.Fatalf("the bot chat drew as an ordinary chat row: %q", tt.Texts())
 	}
+	if _, ok := tt.Find("bot row Bot"); !ok {
+		// A narrow window keeps the rail out; the bar's bot picker is the
+		// one way to the same row.
+		if err := tt.Click("compact bots"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
 	if err := tt.RightClick("bot row Bot"); err != nil {
 		t.Fatal(err)
 	}

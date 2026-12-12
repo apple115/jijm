@@ -63,13 +63,6 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 		run:      func() { a.newChat() },
 	})
 	all = append(all, commandPaletteItem{
-		id:       "cmd:new-tab",
-		category: i18n.T("Action", "指令"),
-		title:    i18n.T("New tab", "新建标签页"),
-		icon:     jui.IconPlus,
-		run:      func() { a.newWorkbenchTab() },
-	})
-	all = append(all, commandPaletteItem{
 		id:       "cmd:new-terminal",
 		category: i18n.T("Action", "指令"),
 		title:    i18n.T("Open terminal", "打开终端"),
@@ -108,27 +101,6 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 		}
 	}
 
-	if len(a.workbenchTabs) > 0 {
-		all = append(all, commandPaletteItem{
-			id:       "cmd:close-tab",
-			category: i18n.T("Tab", "标签页"),
-			title:    i18n.T("Close active tab", "关闭当前标签页"),
-			shortcut: "⌘W",
-			icon:     jui.IconEsc,
-			run:      func() { a.closeActiveWorkbenchTab() },
-		})
-	}
-	if len(a.closedWorkbenchTabs) > 0 {
-		all = append(all, commandPaletteItem{
-			id:       "cmd:reopen-tab",
-			category: i18n.T("Tab", "标签页"),
-			title:    i18n.T("Reopen last closed tab", "恢复最近关闭的标签页"),
-			shortcut: "⌘⇧T",
-			icon:     jui.IconRefresh,
-			run:      func() { a.reopenClosedWorkbenchTab() },
-		})
-	}
-
 	sidebarLabel := i18n.T("Collapse sidebar", "折叠侧边栏")
 	if a.sidebarCollapsed {
 		sidebarLabel = i18n.T("Expand sidebar", "展开侧边栏")
@@ -143,24 +115,21 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 	})
 
 	for _, nav := range []struct {
-		page  workbenchPage
+		tab   inspectorTab
 		title string
 		icon  *ui.SVG
 	}{
-		{pageChat, i18n.T("Go to Chat", "切换到对话"), jui.IconChat},
-		{pageBot, i18n.T("Go to Bot", "切换到 Bot"), jui.IconBot},
-		{pageGit, i18n.T("Go to Git", "切换到 Git"), jui.IconGit},
-		{pageGitHub, i18n.T("Go to GitHub", "切换到 GitHub"), jui.IconGitHub},
-		{pageTerminal, i18n.T("Go to Terminal", "切换到终端"), jui.IconPrompt},
-		{pageFiles, i18n.T("Go to Files", "切换到文件"), iconFolder},
+		{inspectorGit, i18n.T("Go to Git", "切换到 Git"), jui.IconGit},
+		{inspectorTerminal, i18n.T("Go to Terminal", "切换到终端"), jui.IconPrompt},
+		{inspectorFiles, i18n.T("Go to Files", "切换到文件"), iconFolder},
 	} {
-		p := nav.page
+		tab := nav.tab
 		all = append(all, commandPaletteItem{
-			id:       fmt.Sprintf("nav:%d", p),
+			id:       fmt.Sprintf("nav:%d", tab),
 			category: i18n.T("Navigate", "导航"),
 			title:    nav.title,
 			icon:     nav.icon,
-			run:      func() { a.setWorkbenchPage(p) },
+			run:      func() { a.openChatTools(tab) },
 		})
 	}
 
@@ -169,6 +138,13 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 	if archivedCount > 0 {
 		archiveSub = i18n.Tf("%d archived", "%d 个归档对话", archivedCount)
 	}
+	all = append(all, commandPaletteItem{
+		id:       "cmd:chat",
+		category: i18n.T("Navigate", "导航"),
+		title:    i18n.T("Back to the conversation", "回到对话"),
+		icon:     jui.IconChat,
+		run:      func() { a.setWorkbenchPage(pageChat) },
+	})
 	all = append(all, commandPaletteItem{
 		id:       "cmd:archive",
 		category: i18n.T("View", "视图"),

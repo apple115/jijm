@@ -12,7 +12,6 @@ import (
 // The workbench shell: one 224 rail and one page.
 const (
 	workbenchRailWidth     float32 = 224
-	workbenchChatListWidth float32 = 288
 	workbenchBotBoardWidth float32 = 330
 )
 
@@ -102,77 +101,64 @@ type workbenchPage uint8
 
 const (
 	pageChat workbenchPage = iota
-	pageBot
 	pageGit
-	pageGitHub
-	pageTerminal
-	pageFiles
 	pageSchedules
 )
 
-// setWorkbenchPage switches the page through the tab model: tool pages open
-// or focus their singleton tab, and Chat returns to the active conversation's
-// tab (or the newest ordinary chat's).
+// Chat opens in the main window. Other pages use the project navigator.
 func (a *App) setWorkbenchPage(p workbenchPage) {
 	a.retractWorkbenchPeek()
-	if p == pageChat {
-		if c := a.active(); c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
-			a.ensureWorkbenchChat()
-		}
-		if c := a.active(); c != nil && ChatRoleOf(c.meta) != ChatRoleBot {
-			if tab, ok := a.activeWorkbenchTab(); ok {
-				tab.kind = workbenchTabChat
-				tab.page = pageChat
-				tab.settings = false
-				a.workbenchTabs[a.workbenchActiveTab] = tab
-			}
-			a.settingsOpen = false
-			a.applyWorkbenchPage(pageChat)
-			a.focusWorkbenchChatTab(c.meta.ID)
-			return
-		}
-		a.applyWorkbenchPage(pageChat)
-		return
+	a.settingsOpen = false
+	if a.archive.open {
+		a.closeArchive()
 	}
-	a.focusWorkbenchToolTab(p)
+	a.applyWorkbenchPage(p)
 }
 
-// applyWorkbenchPage makes p the page shown and runs the side effects its
-// panel expects: Git opens its load, GitHub ensures its load, Files ensures a
-// read, Terminal checks its panel, Chat and Bot settle on a compatible
-// selection.
+func (a *App) openChatInWorkbench(id string) {
+	if c := a.chatByID(id); c != nil && !a.chatDeleting(id) {
+		a.selectChat(id)
+		if ChatRoleOf(c.meta) != ChatRoleBot {
+			a.setWorkbenchPage(pageChat)
+		}
+	}
+}
+
+func historyChatMatches(query string, c *chatState) bool {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	fields := []string{c.meta.Title, sidebarChatTitle(c.meta.Title), workbenchChatPreview(c)}
+	for _, field := range fields {
+		if strings.Contains(strings.ToLower(field), query) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) applyWorkbenchPage(p workbenchPage) {
 	if a.workbenchPage == p {
 		return
 	}
-	a.workbenchPage = p
-	a.git.open = p == pageGit || p == pageFiles || p == pageGitHub || p == pageTerminal
-	if p == pageGit {
-		a.inspector.tab = inspectorGit
-		a.git.historyTab = true
-		a.loadGit()
-		a.loadFiles()
-	} else if p == pageFiles {
-		a.inspector.tab = inspectorFiles
-	} else if p == pageGitHub {
-		a.inspector.tab = inspectorGitHub
-	} else if p == pageTerminal {
-		a.inspector.tab = inspectorTerminal
+	if a.workbenchPage == pageChat && a.inspector.tab == inspectorTerminal {
+		a.leaveTerminalPanel()
 	}
+	a.workbenchPage = p
 	switch p {
-	case pageChat:
-		a.ensureWorkbenchChat()
-	case pageBot:
-		a.ensureWorkbenchBot()
-	case pageGitHub:
-		a.ensureGitHubLoaded()
-	case pageFiles:
-		a.ensureFilesLoaded()
-	case pageTerminal:
-		a.syncWorkbenchTerminalSelection()
-		a.syncTerminalPanel()
 	case pageSchedules:
 		a.ensureSchedulesPage()
+	case pageGit:
+		a.git.open = true
+		a.inspector.tab = inspectorGit
+		a.loadGit()
+		a.loadFiles()
+	default:
+		a.ensureWorkbenchChat()
 	}
 }
 
@@ -201,11 +187,6 @@ func (a *App) syncWorkbenchTerminalSelection() {
 	if a.terminals.selected != nil && !a.terminalInWorkbenchProject(a.terminals.selected) {
 		a.leaveTerminalPage()
 	}
-	if a.workbenchPage == pageTerminal && a.terminals.selected == nil {
-		if terms := a.workbenchTerminals(); len(terms) > 0 {
-			a.selectTerminal(terms[0])
-		}
-	}
 }
 
 // workbenchChats is the selected project's ordinary conversations, newest
@@ -232,29 +213,6 @@ func (a *App) ensureWorkbenchChat() {
 	}
 }
 
-// ensureWorkbenchBot opens the selected project's primary bot when the
-// active conversation is not one of that project's bot chats.
-func (a *App) ensureWorkbenchBot() {
-	if c := a.activeBotChat(); c != nil && c.meta.ProjectID == a.selectedProjectID {
-		return
-	}
-	entries := a.sidebarBotEntriesForProject(a.selectedProjectID)
-	if len(entries) > 0 {
-		a.openBot(entries[0].project.ID, entries[0].bot.Key())
-	}
-}
-
-// registerWorkbenchShortcuts maps the tab strip: Cmd+1–9 activate by
-// position and Cmd+W closes the active tab. Cmd+Shift+I folds the rail.
 func (a *App) registerWorkbenchShortcuts() {
-	for i := 1; i <= 9; i++ {
-		n := i
-		key := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}[i-1]
-		ui.Shortcut(ui.Cmd, key, func() { a.activateWorkbenchTabNumber(n) })
-	}
-	ui.Shortcut(ui.Cmd, ui.KeyW, a.closeActiveWorkbenchTab)
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyT, a.reopenClosedWorkbenchTab)
-	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() { a.cycleWorkbenchTab(-1) })
-	ui.Shortcut(ui.Ctrl, ui.KeyTab, func() { a.cycleWorkbenchTab(1) })
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleSidebar)
 }

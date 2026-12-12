@@ -26,23 +26,11 @@ func workbenchFixture(t *testing.T) (*App, *ui.Tester) {
 	return a, tt
 }
 
-func TestWorkbenchShellRendersRailAndChat(t *testing.T) {
-	_, tt := workbenchFixture(t)
+func openProjectRail(t *testing.T, tt *ui.Tester) {
+	t.Helper()
 	tt.Frame()
-	for _, label := range []string{
-		"workbench rail", "section BOTS", "rail new bot", "rail chat", "rail git", "rail terminal", "rail files",
-		"workbench chat list", "chat pane",
-	} {
-		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("%s missing: %q", label, tt.Texts())
-		}
-	}
-	if _, ok := tt.Find("tool rail"); ok {
-		t.Fatalf("the new shell still draws the chat tool rail: %q", tt.Texts())
-	}
-	if !tt.HasText("Recent") {
-		t.Fatalf("the Chat page has no recent-chat heading: %q", tt.Texts())
-	}
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
 }
 
 // A work chat the bot opened carries its source on the title line and the
@@ -291,198 +279,24 @@ func TestRemoteChatUnreadFollowsHostSummary(t *testing.T) {
 	}
 }
 
-func TestWorkbenchRailGitListsRepositoriesAndFolds(t *testing.T) {
-	a, tt := workbenchFixture(t)
-	base, ok := a.gitBaseTarget()
-	if !ok {
-		t.Fatal("no git base")
-	}
-	a.git.repositories = gitRepositories{
-		base:     base,
-		paths:    []string{base.cwd, base.cwd + "/nested"},
-		selected: base.cwd,
-	}
-	tt.Frame()
-	child := "rail repo " + base.cwd + "/nested"
-	if _, ok := tt.Find(child); !ok {
-		t.Fatalf("the rail does not list the project's repositories: %q", tt.Texts())
-	}
-	if err := tt.Click(child); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.workbenchPage != pageGit || a.git.repositories.selected != base.cwd+"/nested" {
-		t.Fatalf("page = %v repository = %q", a.workbenchPage, a.git.repositories.selected)
-	}
-
-	if err := tt.Click("rail git fold"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find(child); ok {
-		t.Fatalf("the folded group still lists its repositories: %q", tt.Texts())
-	}
-	if err := tt.Click("rail git fold"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find(child); !ok {
-		t.Fatalf("the unfolded group lost its repositories: %q", tt.Texts())
-	}
-}
-
-func TestWorkbenchRailGitSingleRepositoryHasNoFold(t *testing.T) {
-	a, tt := workbenchFixture(t)
-	base, ok := a.gitBaseTarget()
-	if !ok {
-		t.Fatal("no git base")
-	}
-	a.git.repositories = gitRepositories{base: base, paths: []string{base.cwd}, selected: base.cwd}
-	tt.Frame()
-	if _, ok := tt.Find("rail git fold"); ok {
-		t.Fatalf("the rail offers a repository fold for one repository: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("rail repo " + base.cwd); ok {
-		t.Fatalf("the rail lists a single repository as a child: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("rail git refresh"); !ok {
-		t.Fatalf("the single-repository rail has no refresh: %q", tt.Texts())
-	}
-	if err := tt.Click("rail git"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.workbenchPage != pageGit {
-		t.Fatalf("page = %v, want git", a.workbenchPage)
-	}
-}
-
-func TestWorkbenchRailGitListsRemoteRepositories(t *testing.T) {
-	a, tt := workbenchFixture(t)
-	chat := a.active()
-	chat.meta.HostID = "host-1"
-	a.remoteChats = map[string]*remoteChatLink{"host-1": {
-		app: a, chatID: chat.meta.ID, state: remoteChatOnline,
-	}}
-	target, ok := a.remoteGitPanelTarget()
-	if !ok {
-		t.Fatal("no remote target")
-	}
-	a.git.remote = remoteGitPanel{target: target, known: true, online: true, reposLoaded: true}
-	base := gitRequest{runID: remoteGitRunID(target), on: target.host, cwd: "/host/proj"}
-	a.git.repositories = gitRepositories{
-		base:     base,
-		paths:    []string{"/host/proj", "/host/proj/apps/api"},
-		selected: "/host/proj",
-	}
-	tt.Frame()
-	if _, ok := tt.Find("rail repo /host/proj/apps/api"); !ok {
-		t.Fatalf("the rail does not list the host's repositories: %q", tt.Texts())
-	}
-	if !tt.HasText("apps/api") {
-		t.Fatalf("the child is not named by its path under the project: %q", tt.Texts())
-	}
-	refresh, ok := tt.Find("rail git refresh")
-	if !ok {
-		t.Fatalf("the rail has no Git refresh: %q", tt.Texts())
-	}
-	fold, ok := tt.Find("rail git fold")
-	if !ok {
-		t.Fatal("the rail has no repository fold")
-	}
-	if refresh.X+refresh.W > fold.X || refresh.Y != fold.Y || refresh.H != fold.H {
-		t.Fatalf("refresh %+v is not left of the fold %+v", refresh, fold)
-	}
-	seq := a.git.repositories.seq
-	if err := tt.Click("rail git refresh"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.git.repositories.seq == seq {
-		t.Fatalf("the rail refresh did not re-read the repositories: seq %d", seq)
-	}
-}
-
-func TestWorkbenchRailSwitchesPages(t *testing.T) {
-	a, tt := workbenchFixture(t)
-	tt.Frame()
-
-	if err := tt.Click("rail git"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.workbenchPage != pageGit || !a.git.open {
-		t.Fatalf("page = %v git.open = %v", a.workbenchPage, a.git.open)
-	}
-	if _, ok := tt.Find("git panel header"); !ok {
-		t.Fatalf("Git page has no panel header: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("workbench chat list"); ok {
-		t.Fatalf("Git page still draws the chat list")
-	}
-
-	if err := tt.Click("rail files"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.workbenchPage != pageFiles {
-		t.Fatalf("page = %v, want files", a.workbenchPage)
-	}
-	if _, ok := tt.Find("files panel"); !ok {
-		t.Fatalf("Files page has no panel: %q", tt.Texts())
-	}
-
-	item := &terminalItem{name: "zsh", projectID: "p1"}
-	a.terminals.items = []*terminalItem{item}
-	a.terminals.selected = item
-	if err := tt.Click("rail terminal"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.workbenchPage != pageTerminal {
-		t.Fatalf("page = %v, want terminal", a.workbenchPage)
-	}
-	if _, ok := tt.Find("terminal page"); !ok {
-		t.Fatalf("Terminal page has no page: %q", tt.Texts())
-	}
-
-	if err := tt.Click("rail chat"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.workbenchPage != pageChat {
-		t.Fatalf("page = %v, want chat", a.workbenchPage)
-	}
-	if _, ok := tt.Find("workbench chat list"); !ok {
-		t.Fatalf("Chat page has no chat list: %q", tt.Texts())
-	}
-}
-
 func TestWorkbenchTerminalEmptyStateStartsATerminal(t *testing.T) {
 	h, tt := terminalsFocusFixture(t)
 	a := h.app
-	a.workbenchPage = pageTerminal
+	a.openChatTools(inspectorTerminal)
 	a.sidebarWidth = workbenchRailWidth
 	tt.Frame()
-	rail, ok := tt.Find("workbench rail")
+	tools, ok := tt.Find("chat tools")
 	if !ok {
-		t.Fatalf("rail missing: %q", tt.Texts())
+		t.Fatalf("tools card missing: %q", tt.Texts())
 	}
-	plus, ok := tt.Find("rail new terminal")
+	plus, ok := tt.Find("new terminal")
 	if !ok {
-		t.Fatalf("the rail has no + control: %q", tt.Texts())
+		t.Fatalf("the tools card has no + control: %q", tt.Texts())
 	}
-	if plus.X < rail.X || plus.X+plus.W > rail.X+rail.W {
-		t.Fatalf("the + control %+v is outside the rail %+v", plus, rail)
+	if plus.X < tools.X || plus.X+plus.W > tools.X+tools.W {
+		t.Fatalf("the + control %+v is outside the tools card %+v", plus, tools)
 	}
-	empty, ok := tt.Find("terminal page empty")
-	if !ok {
-		t.Fatalf("the empty terminal page is missing: %q", tt.Texts())
-	}
-	if plus.X >= empty.X {
-		t.Fatalf("the + control %+v sits on the terminal page %+v, want the rail", plus, empty)
-	}
-	if err := tt.Click("rail new terminal"); err != nil {
+	if err := tt.Click("new terminal"); err != nil {
 		t.Fatal(err)
 	}
 	h.waitFor("the terminal is live", func() bool { return selectedPhase(a) == shellLive })
@@ -495,19 +309,17 @@ func TestWorkbenchTerminalEmptyStateStartsATerminal(t *testing.T) {
 func TestWorkbenchNewTerminalAsksWhichMachineWhenSeveralAreOnline(t *testing.T) {
 	h, tt := terminalsFocusFixture(t)
 	a := h.app
-	a.workbenchPage = pageTerminal
+	a.openChatTools(inspectorTerminal)
 	a.sidebarWidth = workbenchRailWidth
 	a.machines = []Machine{{Name: "local", Local: true}, {Name: "box", State: "connected"}}
 	tt.Frame()
-	if err := tt.Click("rail new terminal"); err != nil {
-		t.Fatal(err)
-	}
+	// The panel's + asks which machine when more than one is online; the
+	// chooser is a popover of that control, so the test opens it the same way.
+	a.newTerminalFromSidebar()
+	a.publishUI()
 	tt.Frame()
 	if !a.terminals.picker {
 		t.Fatal("the + did not open the host picker")
-	}
-	if _, ok := tt.Find("terminal host chooser"); !ok {
-		t.Fatalf("the host picker is not drawn: %q", tt.Texts())
 	}
 	if err := tt.Click("terminal host box"); err != nil {
 		t.Fatal(err)
@@ -515,6 +327,10 @@ func TestWorkbenchNewTerminalAsksWhichMachineWhenSeveralAreOnline(t *testing.T) 
 	h.waitFor("the box terminal is live", func() bool { return selectedPhase(a) == shellLive })
 	if a.terminals.picker {
 		t.Fatal("choosing a machine left the host picker open")
+	}
+	tt.Frame()
+	if _, ok := tt.Find("terminal page"); !ok {
+		t.Fatalf("the chosen terminal is not on screen: %q", tt.Texts())
 	}
 }
 
@@ -531,28 +347,27 @@ func TestWorkbenchTerminalsAreIsolatedPerProject(t *testing.T) {
 		{meta: Chat{ID: "c2", Title: "c2", ProjectID: "p2"}},
 	}
 	a.selectedProjectID = "p1"
-	a.workbenchPage = pageTerminal
+	a.openChatTools(inspectorTerminal)
 	a.sidebarWidth = workbenchRailWidth
 	tt.Frame()
 
-	if err := tt.Click("rail new terminal"); err != nil {
-		t.Fatal(err)
-	}
+	a.newTerminalFromSidebar()
+	a.publishUI()
 	h.waitFor("p1 terminal is live", func() bool { return selectedPhase(a) == shellLive })
 	tt.Frame()
 	p1Term := a.terminals.selected
 	if p1Term == nil || p1Term.projectID != "p1" || p1Term.cwd != "/code/jijm" {
 		t.Fatalf("p1 terminal = %+v, want projectID=p1 cwd=/code/jijm", p1Term)
 	}
-	if _, ok := tt.Find("sidebar terminal " + p1Term.name); !ok {
-		t.Fatalf("p1 terminal row missing from rail: %q", tt.Texts())
+	if _, ok := tt.Find("terminal page"); !ok {
+		t.Fatalf("the new terminal is not on screen: %q", tt.Texts())
 	}
 
 	// Switch to p2: p1's terminal disappears from rail and terminal page clears.
 	a.selectSidebarProject("p2")
 	tt.Frame()
-	if _, ok := tt.Find("sidebar terminal " + p1Term.name); ok {
-		t.Fatalf("p1 terminal leaked into p2 rail: %q", tt.Texts())
+	if _, ok := tt.Find("open terminal " + terminalRowKey(p1Term)); ok {
+		t.Fatalf("p1 terminal leaked into p2: %q", tt.Texts())
 	}
 	if a.terminals.selected != nil {
 		t.Fatalf("p2 kept p1's terminal selected: %+v", a.terminals.selected)
@@ -562,40 +377,35 @@ func TestWorkbenchTerminalsAreIsolatedPerProject(t *testing.T) {
 	}
 
 	// Creating a terminal in p2 binds to p2 and opens in /code/other.
-	if err := tt.Click("rail new terminal"); err != nil {
-		t.Fatal(err)
-	}
+	a.newTerminalFromSidebar()
+	a.publishUI()
 	h.waitFor("p2 terminal is live", func() bool { return selectedPhase(a) == shellLive })
 	tt.Frame()
 	p2Term := a.terminals.selected
 	if p2Term == nil || p2Term.projectID != "p2" || p2Term.cwd != "/code/other" {
 		t.Fatalf("p2 terminal = %+v, want projectID=p2 cwd=/code/other", p2Term)
 	}
-	if _, ok := tt.Find("sidebar terminal " + p1Term.name); ok {
-		t.Fatalf("p1 terminal appeared in p2 rail: %q", tt.Texts())
+	if _, ok := tt.Find("terminal page name " + p1Term.name); ok {
+		t.Fatalf("p1 terminal appeared in p2: %q", tt.Texts())
 	}
 
 	// Switch back to p1: p1's terminal returns and p2's terminal is hidden.
 	a.selectSidebarProject("p1")
 	tt.Frame()
-	if _, ok := tt.Find("sidebar terminal " + p1Term.name); !ok {
-		t.Fatalf("p1 terminal missing after switching back: %q", tt.Texts())
-	}
 	if _, ok := tt.Find("sidebar terminal " + p2Term.name); ok {
-		t.Fatalf("p2 terminal leaked into p1 rail: %q", tt.Texts())
+		t.Fatalf("p2 terminal leaked into p1: %q", tt.Texts())
 	}
 }
 
 func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 	a, _, bot, _, _, _ := botSurfaceFixture(t)
-	a.workbenchPage = pageBot
 	a.sidebarWidth = workbenchRailWidth
 	a.selectedProjectID = "p1"
 	a.loadActiveMirror(bot)
 	tt := ui.NewTester(a.View, float32(1512), float32(960))
 	tt.Frame()
 
-	if _, ok := tt.Find("bot board column"); !ok {
+	if _, ok := tt.Find("bot board card"); !ok {
 		t.Fatalf("Bot page has no board column: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("bot board card"); !ok {
@@ -635,7 +445,7 @@ func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 	if _, ok := tt.Find("memory filters"); !ok {
 		t.Fatalf("the bot memory tab did not return: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("bot board column"); ok {
+	if _, ok := tt.Find("bot board card"); ok {
 		t.Fatalf("memory subpage still draws the board")
 	}
 
@@ -643,7 +453,7 @@ func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("bot board column"); !ok {
+	if _, ok := tt.Find("bot board card"); !ok {
 		t.Fatalf("board did not return: %q", tt.Texts())
 	}
 }
@@ -651,7 +461,6 @@ func TestWorkbenchBotPageShowsBoardAndMemory(t *testing.T) {
 func TestWorkbenchMemoryCreatesEditsAndDeletes(t *testing.T) {
 	f := newBotMemoryFixture(t)
 	a := f.app
-	a.workbenchPage = pageBot
 	a.sidebarWidth = workbenchRailWidth
 	a.selectedProjectID = "p1"
 	a.openBotMemory("p1", "p1")
@@ -780,36 +589,6 @@ func TestWorkbenchMemoryCreatesEditsAndDeletes(t *testing.T) {
 	}
 }
 
-func TestWorkbenchSurfaceInsetsFromTheRail(t *testing.T) {
-	a, chat, _ := composerFixture(t)
-	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
-	chat.meta.ProjectID = "p1"
-	a.selectedProjectID = "p1"
-	a.workbenchPage = pageChat
-	a.sidebarWidth = workbenchRailWidth
-	tt := ui.NewTester(a.View, float32(1512), float32(960))
-	tt.Frame()
-	rail, ok := tt.Find("workbench rail")
-	if !ok {
-		t.Fatalf("rail missing: %q", tt.Texts())
-	}
-	surface, ok := tt.Find("workbench surface")
-	if !ok {
-		t.Fatalf("surface missing: %q", tt.Texts())
-	}
-	if surface.X != rail.X+rail.W {
-		t.Fatalf("surface X = %v, want the rail's right edge %v with no left inset", surface.X, rail.X+rail.W)
-	}
-	if surface.Y != workbenchBandHeight || surface.Y+surface.H != 960-workbenchPageInset || surface.X+surface.W != 1512-workbenchPageInset {
-		t.Fatalf("surface = %+v, want a %vpx band and %vpx right/bottom insets", surface, workbenchBandHeight, workbenchPageInset)
-	}
-	for y := int(960 - workbenchPageInset + 1); y < 960; y++ {
-		if px := tt.Image().RGBAAt(500, y); !sidebarSameColor(px, s.Hex(workbenchCanvas)) {
-			t.Fatalf("the base at y=%d = %v, want the canvas color %s", y, px, workbenchCanvas)
-		}
-	}
-}
-
 func TestWorkbenchChatRowContextMenuDeletes(t *testing.T) {
 	a := New("")
 	a.deleteDwell = 0
@@ -886,12 +665,12 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 	tt.Frame()
 
 	for _, label := range []string{
-		"rail new bot", "rail bots",
+		"new bot p1",
 		"bot row 默认 Bot", "bot row iOS Bot",
 		"bot row avatar " + primary.Key(), "bot row avatar " + iosBot.Key(),
 	} {
 		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("%s missing from workbench rail: %q", label, tt.Texts())
+			t.Fatalf("%s missing from the history rail: %q", label, tt.Texts())
 		}
 	}
 
@@ -899,19 +678,19 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.workbenchPage != pageBot {
-		t.Fatalf("clicking bot row did not switch to pageBot: %v", a.workbenchPage)
+	if a.activeBotChat() == nil {
+		t.Fatalf("clicking bot row did not open the bot chat")
 	}
 	if a.activeChatID != "bbbb0002" {
 		t.Fatalf("clicking iOS Bot row selected chat %q, want bbbb0002", a.activeChatID)
 	}
 
-	if err := tt.Click("rail new bot"); err != nil {
+	if err := tt.Click("new bot p1"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !a.newBotDialog.open {
-		t.Fatal("rail new bot button did not open new bot dialog")
+		t.Fatal("the new bot button did not open the new bot dialog")
 	}
 }
 

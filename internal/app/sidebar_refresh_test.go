@@ -90,7 +90,7 @@ func TestSidebarBotCardSurvivesAChatOnlyFilter(t *testing.T) {
 	if !filterMatch(a.sidebarFilter, alpha.meta.Title) {
 		t.Fatal("fixture filter does not match the chat")
 	}
-	tt.Frame()
+	openProjectRail(t, tt)
 	if tt.HasText("还没有 Bot") {
 		t.Fatalf("a chat-only filter turned the Bot card into its empty state: %q", tt.Texts())
 	}

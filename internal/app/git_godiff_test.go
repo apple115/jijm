@@ -3,7 +3,6 @@ package app
 import (
 	"strings"
 	"testing"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -13,27 +12,22 @@ import (
 	jui "jijm/internal/ui"
 )
 
-func TestWorkbenchSeparatesGitAndGitHub(t *testing.T) {
+func TestWorkbenchOffersGitWithoutGitHub(t *testing.T) {
 	a, tt := workbenchFixture(t)
-	tt.Frame()
-
-	if err := tt.Click("rail github"); err != nil {
-		t.Fatal(err)
+	openProjectRail(t, tt)
+	if _, ok := tt.Find("rail github"); ok {
+		t.Fatal("GitHub still in rail")
 	}
-	tt.Frame()
-	if a.workbenchPage != pageGitHub {
-		t.Fatalf("page = %v, want pageGitHub", a.workbenchPage)
-	}
-	if _, ok := tt.Find("workbench github page"); !ok {
-		t.Fatalf("GitHub page missing workbench github page")
+	for _, item := range a.commandPaletteItems() {
+		if strings.Contains(item.title, "GitHub") {
+			t.Fatal("GitHub still in command palette")
+		}
 	}
 
-	if err := tt.Click("rail git"); err != nil {
-		t.Fatal(err)
-	}
+	a.setWorkbenchPage(pageGit)
 	tt.Frame()
-	if a.workbenchPage != pageGit {
-		t.Fatalf("page = %v, want pageGit", a.workbenchPage)
+	if !a.gitToolsShown() {
+		t.Fatalf("git tools not shown")
 	}
 	if _, ok := tt.Find("workbench git page"); !ok {
 		t.Fatalf("Git page missing workbench git page")
@@ -42,7 +36,7 @@ func TestWorkbenchSeparatesGitAndGitHub(t *testing.T) {
 
 func TestWorkbenchGitSplitWrapFindAndViewed(t *testing.T) {
 	a, tt := workbenchFixture(t)
-	a.workbenchPage = pageGit
+	a.setWorkbenchPage(pageGit)
 	a.git.open = true
 	a.git.historyTab = false
 	a.git.data = gitData{
@@ -121,7 +115,7 @@ func TestWorkbenchGitSplitWrapFindAndViewed(t *testing.T) {
 
 func TestWorkbenchGitReviewCommentsCopyMarkdown(t *testing.T) {
 	a, tt := workbenchFixture(t)
-	a.workbenchPage = pageGit
+	a.setWorkbenchPage(pageGit)
 	a.git.open = true
 	a.git.historyTab = false
 	a.git.data = gitData{
@@ -205,7 +199,7 @@ func TestGitFiltersAndTheme(t *testing.T) {
 
 func TestWorkbenchGitFullTextsEnableExpandableSeparatorsAndHideContextDropdown(t *testing.T) {
 	a, tt := workbenchFixture(t)
-	a.workbenchPage = pageGit
+	a.setWorkbenchPage(pageGit)
 	a.git.open = true
 	a.git.historyTab = false
 	a.git.data = gitData{
@@ -289,79 +283,5 @@ func TestGitRailHidesWorktreesAndBranchClickSwitchesWorktree(t *testing.T) {
 	a.switchGitBranch("feat/cron-schedules")
 	if a.git.worktreePath != base.cwd+"/.worktrees/cron-schedules" {
 		t.Fatalf("worktreePath = %q, want %q", a.git.worktreePath, base.cwd+"/.worktrees/cron-schedules")
-	}
-}
-
-func TestWorkbenchRailShowsNestedFoldableWorktrees(t *testing.T) {
-	a, tt := workbenchFixture(t)
-	base, ok := a.gitBaseTarget()
-	if !ok {
-		t.Fatal("missing gitBaseTarget")
-	}
-	a.git.req = base
-	wtPath := base.cwd + "/.worktrees/cron-schedules"
-	a.git.data = gitData{
-		Status: git.Status{Branch: "master"},
-		Worktrees: []git.Worktree{
-			{Path: base.cwd, Branch: "master"},
-			{Path: wtPath, Branch: "feat/cron-schedules"},
-		},
-	}
-	a.git.repositories = gitRepositories{
-		base:     base,
-		paths:    []string{base.cwd},
-		selected: base.cwd,
-	}
-	a.workbenchPage = pageGit
-	tt.Frame()
-
-	if _, ok := tt.Find("rail worktree tree"); !ok {
-		t.Fatalf("missing nested worktree tree")
-	}
-	mainRow, ok := tt.Find("rail worktree " + base.cwd)
-	if !ok {
-		t.Fatalf("missing main worktree row %q", base.cwd)
-	}
-	linkedRow, ok := tt.Find("rail worktree " + wtPath)
-	if !ok {
-		t.Fatalf("missing worktree row %q", wtPath)
-	}
-	selectedFill := sidebarActiveFill(jui.LightAppearance)
-	if px := tt.Image().RGBAAt(int(mainRow.X+mainRow.W-6), int(mainRow.Y+mainRow.H/2)); !sidebarSameColor(px, selectedFill) {
-		t.Fatalf("main worktree row = %v, want the selected fill %v", px, selectedFill)
-	}
-	if px := tt.Image().RGBAAt(int(linkedRow.X+linkedRow.W-6), int(linkedRow.Y+linkedRow.H/2)); sidebarSameColor(px, selectedFill) {
-		t.Fatalf("linked worktree row is selected before choosing it: %v", px)
-	}
-	a.git.req.cwd = wtPath
-	tt.Frame()
-	mainRow, _ = tt.Find("rail worktree " + base.cwd)
-	linkedRow, _ = tt.Find("rail worktree " + wtPath)
-	if px := tt.Image().RGBAAt(int(linkedRow.X+linkedRow.W-6), int(linkedRow.Y+linkedRow.H/2)); !sidebarSameColor(px, selectedFill) {
-		t.Fatalf("current linked worktree row = %v, want the selected fill %v", px, selectedFill)
-	}
-	if px := tt.Image().RGBAAt(int(mainRow.X+mainRow.W-6), int(mainRow.Y+mainRow.H/2)); sidebarSameColor(px, selectedFill) {
-		t.Fatalf("main worktree row still selected while another is current: %v", px)
-	}
-	a.git.req.cwd = base.cwd
-	tt.Frame()
-	if err := tt.Click("rail worktrees fold"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Advance(300 * time.Millisecond)
-	tt.Frame()
-	if _, ok := tt.Find("rail worktree tree"); ok {
-		t.Fatalf("worktree tree should be hidden when folded")
-	}
-	if err := tt.Click("rail worktrees fold"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("rail worktree " + wtPath); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.workbenchPage != pageGit || a.git.worktreePath != wtPath {
-		t.Fatalf("page=%v worktreePath=%q, want pageGit/%q", a.workbenchPage, a.git.worktreePath, wtPath)
 	}
 }

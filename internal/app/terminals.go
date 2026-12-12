@@ -970,7 +970,7 @@ func (a *App) selectTerminal(item *terminalItem) {
 	}
 	a.terminalsView().picker = false
 	a.leaveTerminalPanel()
-	a.workbenchPage = pageTerminal
+	a.git.open, a.inspector.tab = true, inspectorTerminal
 	if a.terminals.selected == item {
 		a.shell.wantFocus = true
 		a.openTerminalStream(item)

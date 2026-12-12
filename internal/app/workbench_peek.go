@@ -3,7 +3,6 @@ package app
 import (
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -154,39 +153,4 @@ func (a *App) retractWorkbenchPeek() bool {
 	}
 	a.retractPeek()
 	return true
-}
-
-// workbenchPeekDrawer slides the 224-wide rail over the page, below the band.
-// It is built only while open so a closed drawer is not in the accessibility
-// tree.
-func (a *App) workbenchPeekDrawer(base *ui.Theme) {
-	open := sel(a, func() bool { return a.peek.open })
-	closing := sel(a, func() bool { return a.peek.closing })
-	settings := sel(a, func() bool { return a.settingsOpen })
-	ui.Show(open, func() {
-		ui.Themed(workbenchRailAppearance(base)).Label("sidebar peek").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(workbenchRailWidth), s.ZIndex(20)).
-			Children(func() {
-				drawer := ui.Column().Key("workbench peek drawer").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10), s.Background(s.Hex(workbenchCanvas)), s.BorderColor(s.RGBA(27, 27, 24, 0.16)), s.Shadow(s.BoxShadow{X: 14, Y: 0, Blur: 34, Spread: 0, Color: s.RGBA(27, 27, 24, 0.13)}), s.BorderWidth(0, 0.5, 0, 0), s.Radius(0, 10, 10, 0),
-					s.Enter(s.X(-workbenchRailWidth)),
-					s.X(func() float32 {
-						if closing.Get() {
-							return -workbenchRailWidth
-						}
-						return 0
-					}),
-					ui.Animate(&ui.Transition{
-						Animation: ui.Animation{Duration: workbenchPeekSlide, Ease: ui.EaseOut},
-						Pose:      true,
-					}),
-				)
-				drawer.OnHover(a.peekDrawerHover)
-				drawer.Children(func() {
-					ui.Show(settings, func() {
-						a.settingsRailBody()
-					}, func() {
-						a.workbenchRailBody()
-					})
-				})
-			})
-	})
 }

@@ -13,23 +13,20 @@ func TestScheduleEditorOpensFromProjectRail(t *testing.T) {
 	a.remoteChats = map[string]*remoteChatLink{"schedule-host": link}
 	link.hostAPI.Store(host.HostSchedulesAPIVersion - 1)
 	link.hostDomains.Store(host.DomainSchedules)
-	tester.Frame()
-	if _, ok := tester.Find("project schedules"); ok {
+	openProjectRail(t, tester)
+	if _, ok := tester.Find("project schedules p1"); ok {
 		t.Fatal("schedule entry visible on an older host")
 	}
 	link.hostAPI.Store(host.HostSchedulesAPIVersion)
 	a.async = func(fn func()) { fn() }
 	a.post = func(fn func()) { fn() }
 	tester.Frame()
-	if err := tester.Click("project schedules"); err != nil {
+	if err := tester.Click("project schedules p1"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
 	if a.workbenchPage != pageSchedules {
 		t.Fatalf("schedule rail opened page %v, want the schedules page", a.workbenchPage)
-	}
-	if got := a.workbenchTabLabel(a.workbenchTabs[a.workbenchActiveTab]); got != "定时任务" {
-		t.Fatalf("schedule tab = %q, want 定时任务", got)
 	}
 	if _, ok := tester.Find("project schedule dialog"); ok {
 		t.Fatal("schedules still open a dialog")

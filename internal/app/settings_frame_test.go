@@ -56,22 +56,16 @@ func TestSettingsFrameAppearanceShowsModelFontsAndSizes(t *testing.T) {
 	}
 }
 
-func TestSettingsFramePathsShowsProgramAndGitHub(t *testing.T) {
+func TestSettingsFramePathsShowsProgramPaths(t *testing.T) {
 	settingsFile(t)
 	a := managementFixture("settings", "light")
 	a.openSettings()
 	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "paths")
-	for _, want := range []string{"hc path", "gh path"} {
-		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("%q missing from the paths page: %q", want, tt.Texts())
-		}
-	}
-	for _, heading := range []string{"Program paths", "GitHub"} {
-		if !tt.HasText(heading) {
-			t.Fatalf("group heading %q missing: %q", heading, tt.Texts())
-		}
+	requireSidebarRect(t, tt, "hc path")
+	if !tt.HasText("Program paths") || tt.HasText("GitHub") || tt.HasText("gh path") {
+		t.Fatalf("unexpected paths: %q", tt.Texts())
 	}
 }
 
@@ -216,4 +210,13 @@ func TestSettingsLanguageSwitchesBetweenZHCNAndEN(t *testing.T) {
 	if !tt.HasText("Language & theme") {
 		t.Fatalf("expected English heading after switching back to en, got %v", tt.Texts())
 	}
+}
+
+// englishUI pins the labels a test asserts, whatever the machine's locale
+// resolves to.
+func englishUI(t *testing.T) {
+	t.Helper()
+	prev := i18n.Current()
+	i18n.Set(i18n.LangEN)
+	t.Cleanup(func() { i18n.Set(prev) })
 }

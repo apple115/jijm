@@ -414,6 +414,7 @@ func (a *App) sidebarChatBotLabel(chat *chatState) string {
 // sidebarChatMenuItems is one chat's context menu: rename, host rebind,
 // archive and delete. The waiting row and the recent row share it.
 func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
+	println("DEBUG menu items", chat.meta.ID)
 	m.Item("重命名").Icon(jui.IconPencilMenu).OnClick(func() {
 		a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
 		a.publishUI()
@@ -474,6 +475,17 @@ func sidebarChatActivity(chat *chatState) time.Time {
 
 // openSidebarSearch shows the filter row and hands it the keyboard.
 func (a *App) openSidebarSearch() {
+	if a.chatDeskVisible() {
+		if a.sidebarCollapsed {
+			a.toggleSidebar()
+		}
+		if a.uiCtx != nil && a.historyHidden(a.uiCtx.Size().Peek().Width) {
+			a.toggleGitPanel()
+		}
+		a.workbenchChatFilterOpen = true
+		a.publishUI()
+		return
+	}
 	state := a.sidebarView()
 	state.searchOpen = true
 	state.filterFocus = true

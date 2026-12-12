@@ -297,6 +297,13 @@ type gitPanelState struct {
 // toggleGitPanel opens or closes the inspector. Opening returns to the
 // Git tab and reads both Git and the Files root; closing invalidates
 // in-flight results from either tab.
+// gitToolsShown reports the desk showing the full Git workspace: the Git
+// views draw their wide, mouse-first layout only there, never in the narrow
+// tools card beside a conversation.
+func (a *App) gitToolsShown() bool {
+	return a.workbenchPage == pageGit && a.git.open
+}
+
 func (a *App) toggleGitPanel() {
 	a.leaveTerminalPanel()
 	a.git.open = !a.git.open
@@ -547,7 +554,7 @@ func (a *App) applyGitResult(seq int, data gitData) {
 		return
 	}
 	if a.git.selectedPath == "" {
-		if a.git.split || a.workbenchPage == pageGit {
+		if a.git.split || a.gitToolsShown() {
 			a.ensureWorkbenchGitDefaultDiff()
 		}
 		return
@@ -620,7 +627,7 @@ func (a *App) selectGitCommit(commit git.Commit) {
 		return
 	}
 	if commit.Hash == a.git.selectedCommit.Hash {
-		if a.git.split || a.workbenchPage == pageGit {
+		if a.git.split || a.gitToolsShown() {
 			if !a.git.diffLoading && a.git.commitDiff.Text == "" && a.git.diffErr == "" && len(a.git.sections) == 0 {
 				a.loadGitCommitDiff()
 			}
@@ -722,7 +729,6 @@ func (a *App) openGitFileInFiles(e git.Entry) {
 	path := filepath.Join(target.cwd, e.Path)
 	binding := &gitFileBinding{on: target.on, root: filepath.Clean(target.cwd)}
 	a.files.gitFile = binding
-	a.workbenchPage = pageFiles
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.stopTerminal()
 	a.beginFilesNavigation(filesRequest{target: binding.filesTarget(), file: path, git: binding})
