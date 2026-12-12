@@ -33,7 +33,7 @@ func CaptureChat(version uint64, items []core.ChatItem, fallbackOrigin func() co
 	var images []assistantImageSource
 	for i, item := range items[start:] {
 		snapshot.Items = append(snapshot.Items, projectChatItem(item))
-		if item.Kind != core.ChatAssistant || !strings.Contains(item.Text, "![") {
+		if item.Kind != core.ChatAssistant || (!strings.Contains(item.Text, "![") && !strings.Contains(item.Text, "/")) {
 			continue
 		}
 		origin := item.FileOrigin

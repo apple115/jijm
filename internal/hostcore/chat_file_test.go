@@ -201,6 +201,30 @@ func TestLoadChatFile(t *testing.T) {
 	})
 }
 
+func TestStandaloneScreenshotInChatSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "compare.png")
+	if err := os.WriteFile(path, encodeTestPNG(t, 78, 38), 0600); err != nil {
+		t.Fatal(err)
+	}
+	items := []core.ChatItem{{ID: "reply", Kind: core.ChatAssistant, Text: "修改前后对比\n\n" + path}}
+	snapshot, resolve := CaptureChat(1, items, nil)
+	if resolve != nil {
+		resolve(snapshot.Items)
+	}
+	refs := snapshot.Items[0].Images
+	if len(refs) != 1 || refs[0].Name != "compare.png" || refs[0].MediaType != "image/png" {
+		t.Fatalf("snapshot images = %+v", refs)
+	}
+	req, err := CaptureImage(items, "reply", refs[0].Index, func(item core.ChatItem) core.ChatFileOrigin { return item.FileOrigin })
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := req.Load(nil)
+	if err != nil || img.Width != 78 || img.Height != 38 {
+		t.Fatalf("image = %dx%d, err = %v", img.Width, img.Height, err)
+	}
+}
+
 func TestProjectChatItemKeepsBlobOnlyImages(t *testing.T) {
 	item := core.ChatItem{
 		ID:   "msg-1",

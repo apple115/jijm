@@ -414,7 +414,6 @@ func (a *App) sidebarChatBotLabel(chat *chatState) string {
 // sidebarChatMenuItems is one chat's context menu: rename, host rebind,
 // archive and delete. The waiting row and the recent row share it.
 func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
-	println("DEBUG menu items", chat.meta.ID)
 	m.Item("重命名").Icon(jui.IconPencilMenu).OnClick(func() {
 		a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
 		a.publishUI()

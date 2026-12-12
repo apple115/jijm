@@ -44,6 +44,18 @@ func TestParseFileURL(t *testing.T) {
 	}
 }
 
+func TestStandaloneScreenshotDestinations(t *testing.T) {
+	text := "**修改前后对比**（上旧下新）\n\n/tmp/jijm-upload-10024e2f/compare.png\n" +
+		"/tmp/第二 张.JPG\r\n/tmp/第二 张.JPG\n" +
+		"文件在 /tmp/example.png\nhttps://example.com/web.png\n//server/share.png\n" +
+		"    /tmp/indented.png\n```sh\n/tmp/code.png\n```\n~~~\n/tmp/example.png\n~~~\n" +
+		"![a](shots/a.gif)\n![b](/tmp/b.webp)\n/tmp/b.webp"
+	want := []string{"shots/a.gif", "/tmp/b.webp", "/tmp/jijm-upload-10024e2f/compare.png", "/tmp/第二 张.JPG"}
+	if got := MarkdownImageDestinations(text); !reflect.DeepEqual(got, want) {
+		t.Fatalf("destinations = %q, want %q", got, want)
+	}
+}
+
 func TestMarkdownImageDestinationsWithFileURL(t *testing.T) {
 	text := "" +
 		"![a](file:///tmp/a%20b.png) " +

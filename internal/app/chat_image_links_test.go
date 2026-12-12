@@ -606,3 +606,36 @@ func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
 		t.Fatalf("diagram %+v, composer %+v", diagRect, column)
 	}
 }
+
+// TestMarkdownPictureBlockOpensPreview pins a picture on its own line: the
+// app draws it, and a click opens the same preview a link to the file opens.
+func TestMarkdownPictureBlockOpensPreview(t *testing.T) {
+	dir := t.TempDir()
+	path := writeTestPNG(t, dir, "shot.png", 800, 600)
+	a, tt, posted := imageLinkTester(t, dir, "看图：\n\n![](<"+path+">)\n\n完。")
+	if !tt.HasText("看图：") || !tt.HasText("完。") {
+		t.Fatalf("the prose around the picture was lost: %q", tt.Texts())
+	}
+	r, ok := tt.Find("chat image " + path)
+	if !ok {
+		t.Fatalf("the picture is not drawn: %q", tt.Texts())
+	}
+	if r.W < 100 || r.W > 520 {
+		t.Fatalf("picture width %v, want within the column", r.W)
+	}
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+	tt.Frame()
+	if !a.imagePreview.open || !a.imagePreview.loading {
+		t.Fatalf("click did not open the preview: %+v", a.imagePreview)
+	}
+	for i := 0; i < 3 && a.imagePreview.loading; i++ {
+		nextPost(t, posted)
+		tt.Frame()
+	}
+	if !a.imagePreview.open || a.imagePreview.src == nil || a.imagePreview.loading {
+		t.Fatalf("preview = %+v", a.imagePreview)
+	}
+	if _, ok := tt.Find("image preview " + path); !ok {
+		t.Fatalf("preview not rendered: %q", tt.Texts())
+	}
+}

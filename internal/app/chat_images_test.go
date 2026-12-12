@@ -222,6 +222,21 @@ func TestAssistantMessageRendersALocalThumbnail(t *testing.T) {
 	}
 }
 
+func TestAssistantStandaloneScreenshotOpensPreview(t *testing.T) {
+	dir := t.TempDir()
+	path := writeTestPNG(t, dir, "compare.png", 780, 380)
+	a, tt, posted := imageLinkTester(t, dir, "**修改前后对比**（上旧下新）\n\n"+path)
+	nextPost(t, posted)
+	tt.Frame()
+	if err := tt.Click("image " + path); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("image preview " + path); !ok || a.imagePreview.src == nil {
+		t.Fatal("clicking the screenshot did not show a decoded preview")
+	}
+}
+
 func TestAssistantMessagePreviewsAMachineImage(t *testing.T) {
 	const path = "/srv/app/shots/shot.png"
 	fake := &fakeFilesRPC{execRes: okExec(base64.StdEncoding.EncodeToString(pngBytes(t)))}

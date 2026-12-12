@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -66,7 +67,37 @@ func MarkdownImageDestinations(text string) []string {
 		}
 		out = append(out, dest)
 		if len(out) >= MaxMessageImages {
-			break
+			return out
+		}
+	}
+
+	// Append standalone paths after explicit images: chat.image addresses
+	// the latter by index, including on clients that only know Markdown.
+	var fence string
+	for line := range strings.Lines(text) {
+		line = strings.TrimRight(line, " \t\r\n")
+		if strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		line = strings.TrimLeft(line, " ")
+		if fence != "" {
+			if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
+			continue
+		}
+		if !filepath.IsAbs(line) || strings.HasPrefix(line, "//") || strings.ContainsAny(line, "\x00\t\r") {
+			continue
+		}
+		if _, ok := ImageMIME(line); ok && !slices.Contains(out, line) {
+			out = append(out, line)
+			if len(out) == MaxMessageImages {
+				break
+			}
 		}
 	}
 	return out

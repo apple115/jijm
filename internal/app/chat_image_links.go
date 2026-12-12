@@ -109,6 +109,14 @@ func (a *App) chatMarkdownRowCapped(text string, origin chatFileOrigin, itemID s
 		}
 	}
 
+	// A message with pictures on their own lines takes the app's own drawing
+	// for those lines: the Markdown view shows a picture with no destination,
+	// and a click on it opened nothing.
+	if chunks := splitChatImageParagraphs(text); len(chunks) > 1 || len(chunks) == 1 && len(chunks[0].images) > 0 {
+		a.chatMarkdownChunks(chunks, origin, itemID, anchor, o, streaming, proseMaxWidth)
+		return
+	}
+
 	if proseMaxWidth <= 0 {
 		box.Children(func() {
 			views = append(views, renderChatMarkdownSegment(text, o, streaming))

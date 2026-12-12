@@ -1384,9 +1384,14 @@ struct ChatView: View {
                     Button(action: sendDraft) {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Theme.onPrimary)
+                            .foregroundStyle(.white)
                             .frame(width: 36, height: 36)
-                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
+                            .background {
+                                RoundedRectangle(cornerRadius: 11)
+                                    .fill(.black)
+                                    .strokeBorder(.primary.opacity(0.18), lineWidth: 0.5)
+                                    .shadow(color: .black.opacity(0.22), radius: 5, y: 3)
+                            }
                             .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
