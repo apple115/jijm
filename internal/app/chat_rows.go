@@ -2,7 +2,7 @@ package app
 
 // chatRow is one row of the conversation list: either a single item or a
 // turn's execution process (interleaved narration and tool calls up to the
-// turn's last tool call) shown inside one scrollable window. Boundary kinds
+// turn's last tool call) shown inline. Boundary kinds
 // (user messages, notices, permissions, run cards, context summaries) and a
 // turn's final assistant reply always stand on their own row.
 type chatRow struct {
@@ -15,8 +15,7 @@ type chatRow struct {
 	status toolRunStatus
 }
 
-// key is the row's identity for the list. A process window is keyed by its
-// first step, so its scroll and detail state survive chat switches and replays.
+// A process row keeps its first step's key as new steps arrive.
 func (r chatRow) key() string {
 	if len(r.process) > 0 {
 		return r.process[0].ID
@@ -273,6 +272,8 @@ func chatFoldKeys(items []ChatItem) map[string]bool {
 	for _, row := range rows {
 		if len(row.process) > 0 {
 			keys["proc:"+row.key()] = true
+			keys["proc-more:"+row.key()] = true
+			keys["proc-failed:"+row.key()] = true
 		}
 	}
 	return keys

@@ -12,44 +12,17 @@ import (
 )
 
 const (
-	processCardMaxWidth  float32 = 560
-	processCardMaxHeight float32 = 520
-	processRailWidth     float32 = 20
-	processDotCenterY    float32 = 12
+	processRailWidth    float32 = 20
+	processDotCenterY   float32 = 12
+	processPreviewLimit         = 3
+	processRecentLimit          = 5
 )
-
-type processCardMatch struct{ key string }
-
-type processCardState struct {
-	open     bool
-	chatID   string
-	key      string
-	steps    []processStep
-	stepsRev int
-}
-
-type processStep struct {
-	item  ChatItem
-	first bool
-	last  bool
-	line  bool
-}
 
 func chatProcessTools(steps []ChatItem) []ChatItem {
 	tools := make([]ChatItem, 0, len(steps))
 	for _, step := range steps {
 		if step.Kind == ChatTool {
 			tools = append(tools, step)
-		}
-	}
-	return tools
-}
-
-func processStepTools(steps []processStep) []ChatItem {
-	tools := make([]ChatItem, 0, len(steps))
-	for _, step := range steps {
-		if step.item.Kind == ChatTool {
-			tools = append(tools, step.item)
 		}
 	}
 	return tools
@@ -65,95 +38,6 @@ func chatProcessChipLabel(toolCount, failed int) string {
 		label += fmt.Sprintf(" · %d 项失败", failed)
 	}
 	return label
-}
-
-func (a *App) openProcessCard(chatID, key string) {
-	card := &a.processCard
-	card.open, card.chatID, card.key = true, chatID, key
-	card.steps, card.stepsRev = nil, -1
-	a.publishUI()
-}
-
-func (a *App) closeProcessCard() {
-	a.processCard.open = false
-	a.publishUI()
-}
-
-func (a *App) syncProcessCard() {
-	card := &a.processCard
-	if !card.open {
-		return
-	}
-	c := a.active()
-	if c == nil || c.meta.ID != card.chatID {
-		card.open = false
-	}
-}
-
-func (a *App) processCardSteps(card *processCardState) []processStep {
-	c := a.chatByID(card.chatID)
-	if c != nil && c.meta.ID == a.activeChatID && sameChatItems(a.chat, c.items) {
-		if card.stepsRev == c.itemsRev && card.steps != nil {
-			return card.steps
-		}
-		rows, _ := c.rowsAndKeys()
-		if steps := processStepsFromRows(rows, card.key); steps != nil {
-			card.steps, card.stepsRev = steps, c.itemsRev
-		}
-		return card.steps
-	}
-	rows, _ := chatRowsAndKeys(a.chat)
-	if steps := processStepsFromRows(rows, card.key); steps != nil {
-		card.steps = steps
-	}
-	return card.steps
-}
-
-func processStepsFromRows(rows []chatRow, key string) []processStep {
-	for _, row := range rows {
-		if len(row.process) == 0 || row.key() != key {
-			continue
-		}
-		steps := make([]processStep, len(row.process))
-		seenTool := false
-		lastTool := -1
-		for i, item := range row.process {
-			if item.Kind == ChatTool {
-				lastTool = i
-			}
-		}
-		for i, item := range row.process {
-			steps[i] = processStep{item: item, line: seenTool || item.Kind == ChatTool}
-			if item.Kind == ChatTool {
-				steps[i].first = !seenTool
-				steps[i].last = i == lastTool
-				seenTool = true
-			}
-		}
-		return steps
-	}
-	return nil
-}
-
-func processStepsEqual(a, b []processStep) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	if len(a) > 0 && &a[0].item == &b[0].item {
-		return true
-	}
-	for i := range a {
-		x, y := a[i], b[i]
-		if x.first != y.first || x.last != y.last || x.line != y.line ||
-			x.item.ID != y.item.ID || x.item.Kind != y.item.Kind ||
-			x.item.Text != y.item.Text || x.item.ToolName != y.item.ToolName ||
-			x.item.ToolDetail != y.item.ToolDetail || x.item.ToolSummary != y.item.ToolSummary ||
-			x.item.ToolDone != y.item.ToolDone || x.item.ToolOK != y.item.ToolOK ||
-			x.item.ToolUnknown != y.item.ToolUnknown || !x.item.ToolEnd.Equal(y.item.ToolEnd) {
-			return false
-		}
-	}
-	return true
 }
 
 func processPulseDot(size float32, color s.Color) {
@@ -203,251 +87,156 @@ func turnProcessTimeline(t *ui.Theme, drawLine, first, last bool, dot func()) {
 }
 
 func (a *App) turnProcessWindow(row chatRow) {
-	steps := row.process
-	if len(steps) == 0 {
-		return
-	}
-	tools := chatProcessTools(steps)
-	if len(tools) == 0 {
-		return
+	tools := chatProcessTools(row.process)
+	// A finished call can still be the latest step of a running turn.
+	last := tools[len(tools)-1]
+	live := sel(a, func() bool {
+		return !last.ToolUnknown && a.liveToolID() == last.ID
+	})
+	key := "proc:" + row.key()
+	moreKey, failedKey := "proc-more:"+row.key(), "proc-failed:"+row.key()
+	open := a.foldSignal(key, toolFoldGroup)
+	_, failed, _ := chatToolGroupCounts(tools)
+	failures := sel(a, func() bool { return failed > 0 && a.toolGroups[failedKey] })
+	more := sel(a, func() bool { return a.toolGroups[moreKey] })
+	toggle := func(onlyFailed bool) {
+		show := !open.Peek() || onlyFailed != failures.Peek()
+		a.toolGroups[failedKey] = show && onlyFailed
+		a.toolGroups[moreKey] = false
+		a.toolFoldChanged(key, toolFoldGroup, show)
+		a.publishUI()
 	}
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		a.turnProcessChip(steps)
-		a.turnProcessLiveLine(tools)
+		ui.Dynamic(func() {
+			if !open.Get() {
+				if live.Get() {
+					processPreview(tools)
+				}
+				return
+			}
+			steps := row.process
+			if failures.Get() {
+				steps = nil
+				for _, tool := range tools {
+					if tool.ToolDone && !tool.ToolOK {
+						steps = append(steps, tool)
+					}
+				}
+			} else if n := len(tools) - processRecentLimit; n > 0 && !more.Get() {
+				label := fmt.Sprintf("查看更早的 %d 步", n)
+				btn := ui.ButtonBase().Label(label).Style(s.Padding(4, 7), s.Radius(4), s.Hover(s.Background(s.Palette.SurfaceHover)))
+				btn.Children(func() {
+					ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+				})
+				btn.OnClick(func() {
+					a.toolGroups[moreKey] = true
+					a.publishUI()
+				})
+				// Keep narration between the hidden call and the next visible one.
+				for n > 0 {
+					if steps[0].Kind == ChatTool {
+						n--
+					}
+					steps = steps[1:]
+				}
+			}
+			seenTool := false
+			for i, item := range steps {
+				if item.Kind == ChatTool {
+					a.chatProcessToolStep(item, !seenTool, i == len(steps)-1)
+					seenTool = true
+				} else {
+					chatProcessNarration(item.Text, seenTool)
+				}
+			}
+		})
+		t := ui.Current().Theme()
+		ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
+			chip := ui.ButtonBase().Key("process-chip:"+key).Style(
+				s.Margin(0, 0, 0, -6), s.Padding(3, 6), s.Gap(6), s.Align(s.Center),
+				s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
+			).Label(chatProcessChipLabel(len(tools), failed)).Tooltip(func() string {
+				if open.Get() && !failures.Get() {
+					return "收起执行过程"
+				}
+				return "查看执行过程"
+			})
+			chip.Children(func() {
+				ui.Dynamic(func() {
+					label := fmt.Sprintf("已执行 %d 个步骤", len(tools))
+					duration := ""
+					if live.Get() {
+						processPulseDot(5, s.Palette.TextMuted)
+						label = chatProcessChipRunning(len(tools))
+					} else {
+						duration = chatToolDuration(tools)
+					}
+					ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					if duration != "" {
+						ui.Text("· "+duration).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+					}
+				})
+				ui.Icon(jui.IconDown).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true),
+					s.Rotate(func() float32 { return chatDisclosureAngle(open.Get() && !failures.Get()) })).Label("turn process disclosure")
+			})
+			chip.OnClick(func() { toggle(false) })
+			if failed > 0 {
+				btn := ui.ButtonBase().Label("查看失败步骤").Style(s.Padding(3, 4), s.Radius(4), s.Hover(s.Background(s.Palette.SurfaceHover)))
+				btn.Children(func() {
+					ui.Text(fmt.Sprintf("· %d 项失败", failed)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true))
+				})
+				btn.OnClick(func() { toggle(true) })
+			}
+		})
 		for _, step := range tools {
 			a.toolImage(step)
 		}
 	})
 }
 
-// turnProcessLiveLine names the call the turn is on in one quiet line under
-// the chip. It is the running step itself, not a log: each new call replaces
-// the one before it, and the line goes when the turn settles.
-func (a *App) turnProcessLiveLine(tools []ChatItem) {
-	last := tools[len(tools)-1]
-	live := sel(a, func() bool {
-		return !last.ToolDone && !last.ToolUnknown && a.liveToolID() == last.ID
-	})
-	ui.Show(live, func() {
-		c := ui.Current()
-		t := c.Theme()
-		line := chatToolFoldLine(last)
-		if line == "" {
-			return
+// Keep the latest call distinct. Consecutive successful reads and searches
+// share a preview line, but each original call remains available inline.
+func processPreview(tools []ChatItem) {
+	t := ui.Current().Theme()
+	for i := max(0, len(tools)-processPreviewLimit); i < len(tools); i++ {
+		item := tools[i]
+		line := chatToolFoldLine(item)
+		switch item.ToolName {
+		case "Read", "Grep", "Glob":
+			start := i
+			for item.ToolDone && item.ToolOK && i+1 < len(tools)-1 {
+				next := tools[i+1]
+				if !next.ToolDone || !next.ToolOK || next.ToolName != item.ToolName {
+					break
+				}
+				i++
+			}
+			if i > start {
+				line = fmt.Sprintf("%s × %d", item.ToolName, i-start+1)
+			}
 		}
-		ui.Text(line).Style(
-			s.Width(s.Fill),
-			s.Padding(2, 0, 1, 0),
-			s.FontSize(textSize(textInterface, 0)),
-			s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
-			s.SingleLine(true),
-			s.MinWidth(0),
-		)
-	})
-}
-
-func (a *App) turnProcessChip(steps []ChatItem) {
-	c := ui.Current()
-	t := c.Theme()
-	key := steps[0].ID
-	tools := chatProcessTools(steps)
-	_, failed, _ := chatToolGroupCounts(tools)
-	lastTool := tools[len(tools)-1]
-	live := sel(a, func() bool {
-		return !lastTool.ToolDone && !lastTool.ToolUnknown && a.liveToolID() == lastTool.ID
-	})
-	tip := "点击查看执行过程"
-	if duration := chatToolDuration(tools); duration != "" {
-		tip += "\n用时 " + duration
-	}
-
-	chip := ui.ButtonBase().Key("process-chip:"+key).Style(
-		s.AlignSelf(s.Start),
-		s.Margin(0, 0, 0, -6),
-		s.Padding(3, 6),
-		s.Gap(6),
-		s.Align(s.Center),
-		s.Radius(6),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
-		ui.Animate(&ui.Transition{
-			Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut},
-			Colors:    true,
-			Match:     processCardMatch{key: key},
-			Fly:       true,
-		}),
-	).Label(chatProcessChipLabel(len(tools), failed)).Tooltip(tip)
-
-	chip.Children(func() {
-		ui.Dynamic(func() {
-			if live.Get() {
-				processPulseDot(5, s.Palette.TextMuted)
-				ui.Text(chatProcessChipRunning(len(tools))).Style(
-					s.FontSize(textSize(textInterface, 0)),
-					s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
-					s.SingleLine(true),
-					s.NoShrink(true),
-					s.GroupHover(s.TextColor(s.Palette.TextMuted)),
-				)
-				return
-			}
-			ui.Text(fmt.Sprintf("已执行 %d 个步骤", len(tools))).Style(
-				s.FontSize(textSize(textInterface, 0)),
-				s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
-				s.SingleLine(true),
-				s.NoShrink(true),
-				s.GroupHover(s.TextColor(s.Palette.TextMuted)),
-			)
-			if failed > 0 {
-				ui.Text(fmt.Sprintf("· %d 项失败", failed)).Style(
-					s.FontSize(textSize(textInterface, 0)),
-					s.TextColor(s.Palette.Danger),
-					s.SingleLine(true),
-					s.NoShrink(true),
-				)
-			}
-		})
-		ui.Icon(jui.IconDown).Style(
-			s.FontSize(10),
-			s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
-			s.NoShrink(true),
-			s.Rotate(-90),
-			s.GroupHover(s.TextColor(s.Palette.TextMuted)),
-		).Label("turn process disclosure")
-	})
-	chip.OnClick(func() {
-		a.openProcessCard(a.activeChatID, key)
-	})
-}
-
-func (a *App) chatProcessCardView() {
-	card := &a.processCard
-	open := a.bindBool(&card.open)
-	size := ui.Current().Size()
-	steps := selFunc(a, func() []processStep {
-		if !card.open {
-			return card.steps
+		color := t.Text
+		switch {
+		case item.ToolDone && !item.ToolOK:
+			color = t.Danger
+		case i < len(tools)-2:
+			color = jui.InkTertiaryColor(t)
+		case i < len(tools)-1:
+			color = t.TextMuted
 		}
-		return a.processCardSteps(card)
-	}, processStepsEqual)
-
-	ui.DialogBase(open, func(back, panel ui.Element) {
-		c := ui.Current()
-		t := c.Theme()
-		back.Style(
-			s.Background(jui.DialogScrim(t)),
-			s.Padding(32),
-			s.Enter(s.Opacity(0)),
-			ui.Animate(&ui.Transition{
-				Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut},
-				Opacity:   true,
-			}),
-		)
-		panel.Style(
-			s.Width(func() float32 { return max(280, min(processCardMaxWidth, size.Get().Width-96)) }),
-			s.MaxHeight(func() float32 { return max(240, min(processCardMaxHeight, size.Get().Height-96)) }),
-			s.Background(jui.RaisedSurface(t)),
-			s.Radius(14),
-			s.BorderWidth(1),
-			s.BorderColor(t.Border),
-			s.Shadow(s.BoxShadow{Y: 18, Blur: 50, Color: s.RGBA(0, 0, 0, shadowAlpha(t))}),
-			s.Overflow(s.Clip),
-			ui.Animate(&ui.Transition{
-				Animation:    ui.Animation{Duration: 280 * time.Millisecond, Ease: ui.EaseOut},
-				Match:        processCardMatch{key: card.key},
-				Fly:          true,
-				ScaleContent: true,
-				ExitDuration: 130 * time.Millisecond,
-			}),
-			s.Exit(s.Opacity(0)),
-		)
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			a.chatProcessCardHeader(steps)
-			jui.Hairline(t.Border, false)
-			ui.ScrollView().Label("turn process card scroll").Style(
-				s.Width(s.Fill),
-				s.MaxHeight(func() float32 { return max(120, min(processCardMaxHeight-56, size.Get().Height-140)) }),
-				s.MinHeight(0),
-			).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14, 12, 14)).Children(func() {
-					ui.For(steps, func(step processStep) string { return step.item.ID }, func(step processStep) {
-						a.chatProcessCardStep(step)
-					})
-				})
-			})
-		})
-	})
-}
-
-func shadowAlpha(t *ui.Theme) float32 {
-	if t.Dark {
-		return 0.5
-	}
-	return 0.16
-}
-
-func (a *App) chatProcessCardHeader(steps *ui.Memo[[]processStep]) {
-	c := ui.Current()
-	t := c.Theme()
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Padding(10, 14),
-		s.Gap(8),
-		s.Align(s.Center),
-	).Children(func() {
-		ui.Text("执行过程").Style(
-			s.FontSize(textSize(textInterface, 1)),
-			s.FontWeight(s.Semibold),
-			s.TextColor(s.Palette.Text),
-			s.SingleLine(true),
-			s.NoShrink(true),
-		)
-		ui.Dynamic(func() {
-			tools := processStepTools(steps.Get())
-			meta := fmt.Sprintf("%d 步", len(tools))
-			if duration := chatToolDuration(tools); duration != "" {
-				meta += " · " + duration
-			}
-			ui.Text(meta).Style(
-				s.FontSize(textSize(textCode, -1)),
-				s.Font("monospace"),
-				s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
-				s.SingleLine(true),
-				s.NoShrink(true),
-			)
-			_, failed, _ := chatToolGroupCounts(tools)
-			if failed > 0 {
-				ui.Text(fmt.Sprintf("· %d 项失败", failed)).Style(
-					s.FontSize(textSize(textInterface, -1)),
-					s.TextColor(s.Palette.Danger),
-					s.SingleLine(true),
-					s.NoShrink(true),
-				)
-			}
-		})
-		ui.Spacer()
-		jui.IconButton(jui.IconClose, "close process card", "关闭 (Esc)", false, a.closeProcessCard)
-	})
-}
-
-func (a *App) chatProcessCardStep(step processStep) {
-	switch step.item.Kind {
-	case ChatAssistant:
-		a.chatProcessNarration(step)
-	case ChatTool:
-		a.chatProcessToolStep(step)
+		ui.Text(line).Style(s.Width(s.Fill), s.Padding(2, 0), s.FontSize(textSize(textInterface, 0)), s.TextColor(color), s.SingleLine(true), s.MinWidth(0))
 	}
 }
 
-func (a *App) chatProcessNarration(step processStep) {
+func chatProcessNarration(text string, line bool) {
 	c := ui.Current()
 	t := c.Theme()
-	text := strings.TrimSpace(step.item.Text)
+	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
-		turnProcessTimeline(t, step.line, step.first, step.last, nil)
+		turnProcessTimeline(t, line, false, false, nil)
 		ui.Text(text).Style(
 			s.Grow(1),
 			s.MinWidth(0),
@@ -458,10 +247,9 @@ func (a *App) chatProcessNarration(step processStep) {
 	})
 }
 
-func (a *App) chatProcessToolStep(step processStep) {
+func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 	c := ui.Current()
 	t := c.Theme()
-	item := step.item
 	failed := item.ToolDone && !item.ToolOK
 	open := a.foldSignal(item.ID, toolFoldLone)
 	arg, middle := chatProcessToolArg(item)
@@ -472,7 +260,7 @@ func (a *App) chatProcessToolStep(step processStep) {
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
-		turnProcessTimeline(t, step.line, step.first, step.last, func() {
+		turnProcessTimeline(t, true, first, last, func() {
 			live := sel(a, func() bool { return a.liveToolID() == item.ID })
 			ui.Dynamic(func() {
 				switch {

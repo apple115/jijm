@@ -96,7 +96,7 @@ func TestChatParkedEventVocabulary(t *testing.T) {
 }
 
 // TestLoneToolFoldsAndExpands keeps a call as one quiet step inside the
-// process card: the raw JSON waits behind the step.
+// process timeline: the raw JSON waits behind the step.
 func TestLoneToolFoldsAndExpands(t *testing.T) {
 	a := New("")
 	a.chat = []ChatItem{{
@@ -127,10 +127,7 @@ func TestLoneToolFoldsAndExpands(t *testing.T) {
 	}
 }
 
-// processCardFixture puts four calls in one turn process row so a test can
-// open two details inside the pop-out card.
-func processCardFixture(t *testing.T) (*App, *ui.Tester) {
-	t.Helper()
+func TestInlineProcessDetailFolds(t *testing.T) {
 	a := New("")
 	a.chat = []ChatItem{
 		toolItem("tool:a1", "alpha-1", true, true),
@@ -147,14 +144,6 @@ func processCardFixture(t *testing.T) (*App, *ui.Tester) {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
-	return a, tt
-}
-
-// TestProcessCardDetailFoldsAndEscape opens two step details inside the card:
-// both stay open while the card shows, Escape closes the card without
-// touching them, and reopening the card finds them where they were.
-func TestProcessCardDetailFoldsAndEscape(t *testing.T) {
-	a, tt := processCardFixture(t)
 	if err := tt.Click("process step Bash alpha-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -169,37 +158,19 @@ func TestProcessCardDetailFoldsAndEscape(t *testing.T) {
 		t.Fatalf("step details are missing: %q", tt.Texts())
 	}
 
-	tt.Key(0, ui.KeyEscape)
-	tt.Advance(320 * time.Millisecond)
-	if a.processCard.open {
-		t.Fatalf("Escape left the process card open: %+v", a.processCard)
-	}
-	if !a.toolGroups["tool:a1"] || !a.toolGroups["tool:b1"] {
-		t.Fatalf("Escape also closed a step detail: %+v", a.toolGroups)
-	}
-
 	if err := tt.Click("turn process 执行过程 4 步"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(320 * time.Millisecond)
-	if !tt.HasText("alpha-detail") || !tt.HasText("beta-detail") {
-		t.Fatalf("reopening the card lost its step details: %q", tt.Texts())
+	tt.Frame()
+	if tt.HasText("alpha-1") || tt.HasText("beta-detail") {
+		t.Fatalf("closed timeline still shows steps: %q", tt.Texts())
 	}
-}
-
-// TestProcessCardClosesFromItsButton closes the card the way a mouse user
-// does, and leaves the steps' own folds alone.
-func TestProcessCardClosesFromItsButton(t *testing.T) {
-	a, tt := processCardFixture(t)
-	if err := tt.Click("close process card"); err != nil {
+	if err := tt.Click("turn process 执行过程 4 步"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(320 * time.Millisecond)
-	if a.processCard.open {
-		t.Fatalf("close button left the card open: %+v", a.processCard)
-	}
-	if tt.HasText("alpha-1") {
-		t.Fatalf("closed process card still shows its steps: %q", tt.Texts())
+	tt.Frame()
+	if !tt.HasText("alpha-detail") || !tt.HasText("beta-detail") {
+		t.Fatalf("reopening the timeline lost its step details: %q", tt.Texts())
 	}
 }
 

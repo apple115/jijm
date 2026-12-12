@@ -99,7 +99,7 @@ func TestSidebarUXToolGroupShowsFailuresAndAge(t *testing.T) {
 	}
 	tt.Advance(320 * time.Millisecond)
 	if !tt.HasText("false-cmd") || !tt.HasText("true-cmd") {
-		t.Fatalf("opening the process card did not reveal the steps: %q", tt.Texts())
+		t.Fatalf("opening the timeline did not reveal the steps: %q", tt.Texts())
 	}
 }
 

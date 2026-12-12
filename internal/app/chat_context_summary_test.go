@@ -190,16 +190,16 @@ func TestChatDocContextSummaryAndFailureFoldIndependently(t *testing.T) {
 	}
 	tt.Advance(320 * time.Millisecond)
 	if !tt.HasText(failure) {
-		t.Fatalf("opening the process card should show its output: %q", tt.Texts())
+		t.Fatalf("opening the timeline should show its output: %q", tt.Texts())
 	}
 
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(320 * time.Millisecond)
 	if tt.HasText(failure) {
-		t.Fatalf("process card stayed open: %q", tt.Texts())
+		t.Fatalf("timeline stayed open: %q", tt.Texts())
 	}
 	if !slices.Contains(tt.Texts(), legacyContextSummary) {
-		t.Fatalf("closing the process card also closed the summary: %q", tt.Texts())
+		t.Fatalf("closing the timeline also closed the summary: %q", tt.Texts())
 	}
 
 	if err := tt.Click(summary); err != nil {

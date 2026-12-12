@@ -151,7 +151,7 @@ func TestChatRowKeyMatchesRows(t *testing.T) {
 	}
 }
 
-func TestTurnProcessWindowRendersScrollableStepsAndDetails(t *testing.T) {
+func TestTurnProcessRendersInlineStepsAndDetails(t *testing.T) {
 	a := New("")
 	t1 := toolItem("tool:1", "git status", true, true)
 	t1.ToolSummary = "clean tree"
@@ -178,7 +178,7 @@ func TestTurnProcessWindowRendersScrollableStepsAndDetails(t *testing.T) {
 		t.Fatalf("final reply missing: %q", tt.Texts())
 	}
 
-	// Clicking the chip pops out the floating card with the bounded step list.
+	before, _ := tt.Find("最终结论：测试失败")
 	if err := tt.Click("turn process 执行过程 2 步 · 1 项失败"); err != nil {
 		t.Fatal(err)
 	}
@@ -189,11 +189,11 @@ func TestTurnProcessWindowRendersScrollableStepsAndDetails(t *testing.T) {
 	if !tt.HasText("FAIL pkg/foo") {
 		t.Fatalf("failed tool summary should be visible inline: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("turn process card scroll"); !ok {
-		t.Fatalf("expected scrollable process card viewport")
+	after, ok := tt.Find("最终结论：测试失败")
+	if !ok || after.Y <= before.Y || tt.HasExactText("执行过程") {
+		t.Fatalf("steps must expand in the transcript above the reply: before=%v after=%v", before, after)
 	}
 
-	// Clicking a step reveals its Input/Output detail inside the card.
 	if err := tt.Click("process step Bash git status"); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,42 @@ func TestTurnProcessWindowRendersScrollableStepsAndDetails(t *testing.T) {
 	}
 }
 
-func TestProcessCardStateAcrossChatSwitchAndReplay(t *testing.T) {
+func TestProcessEarlierStepsAndFailures(t *testing.T) {
+	a := New("")
+	a.chat = []ChatItem{
+		toolItem("t1", "old-failure", true, false),
+		toolItem("t2", "old-success", true, true),
+		{ID: "note", Kind: ChatAssistant, Text: "recent note"},
+	}
+	for _, cmd := range []string{"one", "two", "three", "four", "five"} {
+		a.chat = append(a.chat, toolItem(cmd, cmd, true, true))
+	}
+	tt := ui.NewTester(a.View, float32(1100), float32(900))
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	const chip = "turn process 执行过程 7 步 · 1 项失败"
+	click(chip)
+	if tt.HasText("old-success") || tt.HasText("old-failure") || !tt.HasText("one") || !tt.HasText("five") || !tt.HasText("recent note") {
+		t.Fatalf("expected only the last five calls with narration: %q", tt.Texts())
+	}
+	click("查看更早的 2 步")
+	if !tt.HasText("old-success") || !tt.HasText("old-failure") {
+		t.Fatalf("older calls missing: %q", tt.Texts())
+	}
+	click(chip)
+	click("查看失败步骤")
+	if !tt.HasText("old-failure") || tt.HasText("old-success") {
+		t.Fatalf("failed call not isolated: %q", tt.Texts())
+	}
+}
+
+func TestInlineProcessAcrossChatSwitchAndReplay(t *testing.T) {
 	session := []transcript.Item{
 		{UUID: "u1", Role: "assistant", ToolName: "Bash", ToolInput: `{"command":"git status"}`},
 		{UUID: "u1", ToolResult: "clean", ToolOK: true},
@@ -237,11 +272,10 @@ func TestProcessCardStateAcrossChatSwitchAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
-	if !a.processCard.open || a.processCard.key != "hist:tool:u1:0" || a.processCard.chatID != first.meta.ID {
-		t.Fatalf("process card state %+v", a.processCard)
+	if !tt.HasText("git status") || tt.HasText("clean") {
+		t.Fatalf("opening a process also opened its first step: %q", tt.Texts())
 	}
 
-	// A step's detail stays open in the app's fold state, not the card's.
 	if err := tt.Click("process step Bash git status"); err != nil {
 		t.Fatal(err)
 	}
@@ -250,13 +284,13 @@ func TestProcessCardStateAcrossChatSwitchAndReplay(t *testing.T) {
 		t.Fatalf("step detail did not open: %+v", a.toolGroups)
 	}
 
-	// Switching chats closes the modal card.
+	// The timeline belongs to this chat.
 	a.activeChatID = second.meta.ID
 	a.loadActiveMirror(second)
 	tt.Frame()
 	tt.Advance(320 * time.Millisecond)
-	if a.processCard.open {
-		t.Fatalf("process card stayed open across a chat switch: %+v", a.processCard)
+	if tt.HasText("clean") || tt.HasText("git status") {
+		t.Fatalf("timeline leaked into the other chat: %q", tt.Texts())
 	}
 
 	// Back to the first chat; a replay rebuilds the same keys, and the step
@@ -265,12 +299,9 @@ func TestProcessCardStateAcrossChatSwitchAndReplay(t *testing.T) {
 	a.loadActiveMirror(first)
 	a.chat = historyItems(session)
 	tt.Frame()
-	if err := tt.Click("turn process 执行过程 2 步"); err != nil {
-		t.Fatal(err)
-	}
 	tt.Advance(320 * time.Millisecond)
 	if !tt.HasText("clean") {
-		t.Fatalf("replayed process card lost the open step detail: %q", tt.Texts())
+		t.Fatalf("replayed process lost the open step detail: %q", tt.Texts())
 	}
 }
 

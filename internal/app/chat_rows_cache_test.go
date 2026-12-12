@@ -145,19 +145,19 @@ func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 	tt.Advance(320 * time.Millisecond)
 	after, afterKeys := a.activeChatRowsAndKeys()
 	if &rows[0] != &after[0] {
-		t.Fatal("opening the process card rebuilt the rows")
+		t.Fatal("opening the timeline rebuilt the rows")
 	}
 	if len(keys) != len(afterKeys) || keys[0] != afterKeys[0] {
-		t.Fatalf("opening the process card changed the keys: %v then %v", keys, afterKeys)
+		t.Fatalf("opening the timeline changed the keys: %v then %v", keys, afterKeys)
 	}
 	if !tt.HasText("git status") || !tt.HasText("go test ./...") {
-		t.Fatalf("open turn process card misses a command: %q", tt.Texts())
+		t.Fatalf("open turn timeline misses a command: %q", tt.Texts())
 	}
 
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(320 * time.Millisecond)
 	if tt.HasText("git status") {
-		t.Fatalf("closed turn process card still shows its command: %q", tt.Texts())
+		t.Fatalf("closed turn timeline still shows its command: %q", tt.Texts())
 	}
 }
 

@@ -88,7 +88,6 @@ func (a *App) View() {
 		a.newWorkerView()
 		a.diagramView()
 		a.imagePreviewView()
-		a.chatProcessCardView()
 		a.commandPaletteView()
 	})
 }
@@ -99,7 +98,6 @@ func (a *App) View() {
 func (a *App) startHousekeeping() {
 	ui.OnFrame(func(ui.Frame) bool {
 		a.applyThemeIfChanged()
-		a.syncProcessCard()
 		a.syncBindings()
 		a.syncFolds()
 		a.publishUI()

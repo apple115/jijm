@@ -130,9 +130,8 @@ type App struct {
 	savedSelection     string // the last run id written to disk
 	selectedIdx        int
 	appViewState
-	openCards   map[string]*bool
-	toolGroups  map[string]bool
-	processCard processCardState
+	openCards  map[string]*bool
+	toolGroups map[string]bool
 	// lastToolFold is the fold the person opened most recently: Escape
 	// closes it while it is still open. kind names the row that owns key,
 	// so the fold can be described without searching the transcript.
