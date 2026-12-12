@@ -61,6 +61,7 @@ func (a *App) composerKey(chat *chatState, k ui.TextKey) bool {
 	}
 	if s.modelOpen {
 		choices := a.composerModels(chat)
+		s.modelCursor = min(s.modelCursor, max(0, len(choices)-1))
 		switch k.Key {
 		case ui.KeyEscape:
 			s.modelOpen, s.restoreFocus = false, true
@@ -288,9 +289,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 				s.effortOpen, s.permissionOpen, s.engineOpen = false, false, false
 				s.dismissSlash(a.draft)
 				s.modelCursor, s.modelReveal = 0, true
-				if !chat.modelsLoaded {
-					a.loadComposerModels(chat)
-				}
+				a.refreshChatModels(chat, false)
 			}
 			a.publishUI()
 		})
@@ -334,7 +333,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 							ui.Text("Retry").Style(style.FontSize(textSize(textInterface, 0)))
 						})
 						retry.OnClick(func() {
-							a.retryComposerCommands(chat)
+							a.refreshChatModels(chat, true)
 							a.publishUI()
 						})
 						return

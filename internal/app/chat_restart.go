@@ -96,7 +96,7 @@ func (a *App) restartRemoteChatOrchestrator(chat *chatState) {
 				return
 			}
 			reason := err.Error()
-			if restartCompatibilityError(err) {
+			if remoteChatMethodUnavailable(err) {
 				if target.link.client.Load() == target.client {
 					target.link.restartUnsupported = true
 				}
@@ -107,7 +107,7 @@ func (a *App) restartRemoteChatOrchestrator(chat *chatState) {
 	}()
 }
 
-func restartCompatibilityError(err error) bool {
+func remoteChatMethodUnavailable(err error) bool {
 	if errors.Is(err, host.ErrOutdated) {
 		return true
 	}

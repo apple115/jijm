@@ -62,6 +62,7 @@ type runtimeSession struct {
 	loaded          bool
 	cmdLoaded       bool
 	modelsOK        bool
+	modelProbe      *engine.ID
 	cmdRev          uint64
 	cmdErr          string
 	cmdStart        time.Time
@@ -761,6 +762,65 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 	return settings, nil
 }
 
+// RefreshChatModels publishes the result through chat.settings. Concurrent
+// opens share the probe, and a failed refresh leaves the last catalog usable.
+func (r *ChatRuntime) RefreshChatModels(chatID string) error {
+	c := r.chat(chatID)
+	if c == nil {
+		return remote.ErrUnknownChat
+	}
+	id := runtimeEngine(c.meta)
+	if c.modelProbe != nil && *c.modelProbe == id {
+		return nil
+	}
+	_, cwd := r.prompt(c.meta)
+	if c.layerFSCwd != "" {
+		cwd = c.layerFSCwd
+	}
+	c.modelProbe = &id
+	if c.modelsErr != "" {
+		c.modelsErr = ""
+		r.changed()
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
+		defer cancel()
+		models, err := engine.DiscoverModels(ctx, id, cwd)
+		r.post(func() {
+			if c.modelProbe != &id {
+				return
+			}
+			c.modelProbe = nil
+			if r.stopped || r.chats[chatID] != c || runtimeEngine(c.meta) != id {
+				return
+			}
+			if err != nil {
+				c.modelsErr = err.Error()
+				r.changed()
+				return
+			}
+			r.setModels(c, models)
+		})
+	}()
+	return nil
+}
+
+func (r *ChatRuntime) setModels(c *runtimeSession, models []engine.Model) {
+	c.models = append([]engine.Model(nil), models...)
+	c.modelsOK = true
+	c.modelsErr = ""
+	id := runtimeEngine(c.meta)
+	if len(models) > 0 {
+		if r.engineModels == nil {
+			r.engineModels = make(map[engine.ID][]engine.Model)
+		}
+		r.engineModels[id] = c.models
+	} else {
+		delete(r.engineModels, id)
+	}
+	r.changed()
+}
+
 func (r *ChatRuntime) SetChatModel(chatID, value string) error {
 	c := r.chat(chatID)
 	if c == nil {
@@ -867,6 +927,7 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	c.modelName = ""
 	c.modelPending = false
 	c.models = nil
+	c.modelProbe = nil
 	c.modelsOK = false
 	c.modelsErr = ""
 	c.commands = nil
@@ -1899,19 +1960,10 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 		r.recordScopeCommands(c.meta.ProjectID, runtimeEngine(c.meta), ev.Commands)
 		r.changed()
 	case engine.Models:
-		c.models = append([]engine.Model(nil), ev.Models...)
-		c.modelsOK = true
-		c.modelsErr = ""
-		if len(ev.Models) > 0 {
-			if r.engineModels == nil {
-				r.engineModels = make(map[engine.ID][]engine.Model)
-			}
-			r.engineModels[runtimeEngine(c.meta)] = append([]engine.Model(nil), ev.Models...)
-		}
 		if runtimeCatalogEngine(c.meta) {
 			c.cmdBusy = false
 		}
-		r.changed()
+		r.setModels(c, ev.Models)
 	case engine.ModelCurrent:
 		c.modelName = ev.Model
 		r.changed()

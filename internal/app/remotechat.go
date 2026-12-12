@@ -1007,6 +1007,7 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 // remote chat. The engine line is read back too: the host owns the switch, so
 // the chip shows the engine the host reports, never the last click.
 func applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
+	oldEngine := chatEngineID(c.meta)
 	if settings.Engine != "" {
 		engine := chatEngineID(Chat{Engine: settings.Engine})
 		c.meta.Engine = storedChatEngine(engine)
@@ -1030,6 +1031,25 @@ func applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
 		}
 		models = append(models, claude.ModelInfo{Value: choice.Value, DisplayName: name})
 	}
+	// Keep the keyboard highlight on the same model as rows move.
+	if s := &c.composer; s.modelOpen {
+		offset := 0
+		if c.hasDefaultModelRow() {
+			offset = 1
+		}
+		old, next := s.modelCursor-offset, 0
+		if oldEngine == chatEngineID(c.meta) && old >= 0 && old < len(c.models) {
+			for i, m := range models {
+				if m.Value == c.models[old].Value {
+					next = i + offset
+					break
+				}
+			}
+		}
+		if next != s.modelCursor {
+			s.modelCursor, s.modelReveal = next, true
+		}
+	}
 	c.models = models
 	c.modelPending, c.modelError = settings.ModelPending, settings.ModelError
 	if settings.ModelError == "" && !settings.ModelPending {
@@ -1043,6 +1063,38 @@ func applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
 	if settings.ModeError != "" {
 		c.modeError = settings.ModeError
 	}
+}
+
+// The host publishes the updated catalog via chat.settings, independently
+// of slash command discovery and any turn currently streaming.
+func (a *App) refreshChatModels(c *chatState, retry bool) {
+	engine := chatEngineID(c.meta)
+	l, why := a.liveChatLink(c)
+	if l == nil {
+		c.modelError = why
+		return
+	}
+	chatID, gen, linkGen := c.meta.ID, c.generation, l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), composerCommandsTimeout)
+		defer cancel()
+		err := l.Call(ctx, "chat.refresh_models", map[string]string{"chat_id": chatID}, nil)
+		if err == nil {
+			return
+		}
+		a.submit(func() {
+			if c.meta.ID != chatID || c.generation != gen || l.gen != linkGen || chatEngineID(c.meta) != engine {
+				return
+			}
+			if remoteChatMethodUnavailable(err) || isRemoteUnknownChatError(err) {
+				if !c.modelsLoaded && (retry || a.composerModelsFailure(c) == "") {
+					a.retryRemoteChatCommands(c)
+				}
+				return
+			}
+			c.modelError = err.Error()
+		})
+	}()
 }
 
 func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink, refresh bool) {

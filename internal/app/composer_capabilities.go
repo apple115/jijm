@@ -143,9 +143,13 @@ func (a *App) composerModelName(chat *chatState) string {
 	return configured
 }
 
+func (c *chatState) hasDefaultModelRow() bool {
+	return c.meta.Model != "" || isCatalogEngine(c.meta)
+}
+
 func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
 	base := chat.models
-	if chat.meta.Model == "" && !isCatalogEngine(chat.meta) {
+	if !chat.hasDefaultModelRow() {
 		return base
 	}
 	models := make([]claude.ModelInfo, 0, len(base)+1)

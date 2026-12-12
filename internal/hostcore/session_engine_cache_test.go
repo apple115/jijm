@@ -1,14 +1,84 @@
 package hostcore
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"jijm/internal/chatengine"
 	"jijm/internal/core"
 	"jijm/internal/engine"
 	"jijm/internal/localstore"
 )
+
+func TestClaudeRefreshReadsNewAliases(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "claude-refresh")
+	posted := make(chan func(), 1)
+	rt := NewChatRuntime(SessionConfig{Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
+	for _, id := range []string{"first", "second"} {
+		if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"`+id+`"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.RefreshChatModels(meta.ID); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case apply := <-posted:
+			apply()
+		case <-time.After(time.Second):
+			t.Fatal("no Claude catalog result")
+		}
+		settings, err := rt.ChatSettings(meta.ID)
+		if err != nil || len(settings.Models) != 5 || settings.Models[4].Value != id {
+			t.Fatalf("Claude catalog = %+v, %v", settings.Models, err)
+		}
+	}
+}
+
+func TestPiRefreshReadsChangedConfigDuringTurn(t *testing.T) {
+	if _, err := chatengine.Find(chatengine.Pi); err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "pi-refresh")
+	meta.Engine = "pi"
+	if err := svc.UpdateChatFields(meta); err != nil {
+		t.Fatal(err)
+	}
+	posted := make(chan func(), 2)
+	rt := NewChatRuntime(SessionConfig{Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
+	c := rt.chat(meta.ID)
+	live := newFakeRuntimeChat("active-pi")
+	c.orch, c.working = live, true
+	for _, id := range []string{"old", "new"} {
+		config := `{"providers":{"fixture":{"api":"openai-completions","baseUrl":"http://127.0.0.1:1","apiKey":"fixture","models":[{"id":"` + id + `"}]}}}`
+		if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.RefreshChatModels(meta.ID); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case apply := <-posted:
+			apply()
+		case <-time.After(12 * time.Second):
+			t.Fatal("no Pi catalog result")
+		}
+		settings, err := rt.ChatSettings(meta.ID)
+		if err != nil || !settings.ModelsLoaded || len(settings.Models) != 2 || settings.Models[1].Value != "fixture/"+id {
+			t.Fatalf("Pi catalog = %+v, error %q, %v", settings.Models, settings.ModelError, err)
+		}
+		if c.orch != live || !c.working {
+			t.Fatal("catalog refresh interrupted the running turn")
+		}
+	}
+}
 
 func TestSetChatEngineCachesModelsAndResetsCommands(t *testing.T) {
 	dir := t.TempDir()

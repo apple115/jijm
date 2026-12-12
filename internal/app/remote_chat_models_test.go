@@ -56,6 +56,69 @@ func TestRemoteChatModelPaletteOpenWarmsHostModels(t *testing.T) {
 	})
 }
 
+func (b *remoteHostTestBackend) RefreshChatModels(chatID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.chatSettings.Engine == "" {
+		return remote.ErrUnsupported // legacy fixture stays unsupported after a retry
+	}
+	b.chatSettings.Models = []remote.ChatSettingsChoice{{Value: "fixture/new", Name: "New model"}}
+	return nil
+}
+
+func TestPaletteRefreshesCachedModelsOnReopen(t *testing.T) {
+	for _, id := range []string{"claude", "codex", "agy", "pi"} {
+		t.Run(id, func(t *testing.T) { checkModelPaletteRefresh(t, id) })
+	}
+}
+
+func checkModelPaletteRefresh(t *testing.T, id string) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setChatSettings(remote.ChatSettings{Engine: id, ModelsLoaded: true,
+		Models: []remote.ChatSettingsChoice{{Value: "fixture/old", Name: "Old model"}},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	waitFor(t, "cached models", 3*time.Second, func() bool {
+		var ready bool
+		f.ui.do(t, func() { ready = f.app.active().modelsLoaded })
+		return ready
+	})
+	tt := ui.NewTester(f.app.View, 1100, 720)
+	tt.Frame()
+	if err := tt.Click("chat model"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Old model") {
+		t.Fatal("cached choice disappeared while loading")
+	}
+	waitFor(t, "updated models", 3*time.Second, func() bool {
+		f.server.Publish()
+		tt.Frame()
+		return tt.HasText("New model") && !tt.HasText("Old model")
+	})
+}
+
+func TestPiPaletteKeepsHighlightedModelAcrossRefresh(t *testing.T) {
+	c := &chatState{}
+	applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true,
+		Models: []remote.ChatSettingsChoice{{Value: "a"}, {Value: "b"}},
+	})
+	c.composer.modelOpen = true
+	c.composer.modelCursor = 2 // Default, a, b
+	applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true,
+		Models: []remote.ChatSettingsChoice{{Value: "b"}},
+	})
+	if c.composer.modelCursor != 1 {
+		t.Fatalf("highlight moved off b to row %d", c.composer.modelCursor)
+	}
+	applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true})
+	if c.composer.modelCursor != 0 {
+		t.Fatal("removing the highlighted model left an invalid row")
+	}
+}
+
 func TestRemoteChatModelPaletteShowsFailureAndRetries(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })

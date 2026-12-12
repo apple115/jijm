@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +74,35 @@ type agySession struct {
 	toolStarted    map[string]bool
 	toolDone       map[string]bool
 	optionSets     map[int][]agyPermissionOption
+}
+
+// Models uses agy's tab-separated catalog, without creating an ACP session.
+func (e AgyEngine) Models(ctx context.Context, cwd string) ([]Model, error) {
+	path := e.Path
+	if path == "" {
+		var err error
+		path, err = Find(Agy)
+		if err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.CommandContext(ctx, path, "models")
+	cmd.Dir, cmd.Env = cwd, agyEnv(os.Environ())
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("agy models: %w", err)
+	}
+	var models []Model
+	for line := range strings.Lines(string(out)) {
+		id, name, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if ok && id != "" {
+			models = append(models, Model{ID: id, Name: strings.TrimSpace(name)})
+		}
+	}
+	if len(models) == 0 {
+		return nil, fmt.Errorf("agy models returned no model choices")
+	}
+	return models, nil
 }
 
 func (e AgyEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {

@@ -38,7 +38,7 @@ type codexSession struct {
 	permPending    map[int]codexRPC
 }
 
-func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
+func (e CodexEngine) connect(ctx context.Context, opts OpenOptions) (*codexSession, error) {
 	p, err := startProcess(ctx, Codex, e.Path, []string{"app-server", "--stdio"}, opts)
 	if err != nil {
 		return nil, err
@@ -62,6 +62,26 @@ func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error
 		p.cancel()
 		return nil, err
 	}
+	return s, nil
+}
+
+// model/list needs an initialized app-server, but no thread.
+func (e CodexEngine) Models(ctx context.Context, cwd string) ([]Model, error) {
+	s, err := e.connect(ctx, OpenOptions{Cwd: cwd})
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	return s.models(ctx)
+}
+
+func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
+	s, err := e.connect(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	openCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
 	params := make(map[string]any)
 	for key, value := range map[string]string{"cwd": opts.Cwd, "model": opts.Model, "developerInstructions": opts.Instructions} {
 		if value != "" {
@@ -91,14 +111,14 @@ func (e CodexEngine) Open(ctx context.Context, opts OpenOptions) (Session, error
 		} `json:"thread"`
 	}
 	if err := s.call(openCtx, method, params, &result); err != nil {
-		p.cancel()
+		s.cancel()
 		if opts.Resume != "" && mentionsAny(err.Error(), "no rollout found", "invalid session id") {
 			return nil, sessionMissingError(err)
 		}
 		return nil, err
 	}
 	if result.Thread.ID == "" {
-		p.cancel()
+		s.cancel()
 		return nil, fmt.Errorf("Codex returned an empty thread ID")
 	}
 	s.mu.Lock()
@@ -165,6 +185,15 @@ func (s *codexSession) call(ctx context.Context, method string, params any, out 
 func (s *codexSession) loadModels() {
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
+	models, err := s.models(ctx)
+	if err != nil {
+		s.emit(Event{Kind: ModelList, Error: err.Error()})
+		return
+	}
+	s.emit(Event{Kind: ModelList, Models: models})
+}
+
+func (s *codexSession) models(ctx context.Context) ([]Model, error) {
 	var out struct {
 		Data []struct {
 			Model       string `json:"model"`
@@ -177,9 +206,8 @@ func (s *codexSession) loadModels() {
 			} `json:"supportedReasoningEfforts"`
 		} `json:"data"`
 	}
-	if err := s.call(ctx, "model/list", map[string]int{"limit": 100}, &out); err != nil {
-		s.emit(Event{Kind: ModelList, Error: err.Error()})
-		return
+	if err := s.call(ctx, "model/list", map[string]any{}, &out); err != nil {
+		return nil, err
 	}
 	var models []Model
 	for _, model := range out.Data {
@@ -193,7 +221,7 @@ func (s *codexSession) loadModels() {
 			models = append(models, entry)
 		}
 	}
-	s.emit(Event{Kind: ModelList, Models: models})
+	return models, nil
 }
 
 func (s *codexSession) Send(ctx context.Context, turn TurnInput) error {

@@ -119,7 +119,31 @@ func (w *piResumeWatch) missing() bool {
 }
 
 func (e PiEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
-	args := []string{"--mode", "rpc"}
+	return e.open(ctx, opts, []string{"--mode", "rpc"})
+}
+
+// Pi's RPC only exposes a startup snapshot. Read a new one without resuming,
+// saving or interrupting the chat (even if its selected model was removed).
+func (e PiEngine) Models(ctx context.Context, cwd string) ([]Model, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	s, err := e.open(ctx, OpenOptions{Cwd: cwd}, []string{"--mode", "rpc", "--no-session"})
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	for ev := range s.Events() {
+		if ev.Kind == ModelList {
+			if ev.Error != "" {
+				return nil, fmt.Errorf("Pi: %s", ev.Error)
+			}
+			return ev.Models, nil
+		}
+	}
+	return nil, ErrClosed
+}
+
+func (e PiEngine) open(ctx context.Context, opts OpenOptions, args []string) (Session, error) {
 	resuming := opts.Resume != ""
 	if resuming {
 		args = append(args, "--session-id", opts.Resume)

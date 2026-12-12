@@ -4005,7 +4005,7 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, map[string]any{})
 
-	case "chat.restart":
+	case "chat.restart", "chat.refresh_models":
 		var params struct {
 			ChatID string `json:"chat_id"`
 		}
@@ -4013,13 +4013,20 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "bad_request", "chat_id required")
 			return
 		}
-		backend, ok := s.backend.(ChatRestartBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "chat.restart is unavailable")
+		var action func(string) error
+		if req.Method == "chat.refresh_models" {
+			if backend, ok := s.backend.(interface{ RefreshChatModels(string) error }); ok {
+				action = backend.RefreshChatModels
+			}
+		} else if backend, ok := s.backend.(ChatRestartBackend); ok {
+			action = backend.RestartChat
+		}
+		if action == nil {
+			c.respondError(req.ID, "unsupported", req.Method+" is unavailable")
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = backend.RestartChat(params.ChatID) }) {
+		if !s.callUI(func() { callErr = action(params.ChatID) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"jijm/internal/chatengine"
+	"jijm/internal/claude"
 )
 
 type nativeEngine struct {
@@ -15,6 +16,32 @@ func (e nativeEngine) ID() ID { return e.id }
 
 func (e nativeEngine) Capabilities() Capabilities {
 	return Capabilities{Images: true, ModelCatalog: e.id == Codex || e.id == Pi, Permissions: true}
+}
+
+// DiscoverModels reads the engine's current catalog without starting a chat turn.
+func DiscoverModels(ctx context.Context, id ID, cwd string) ([]Model, error) {
+	var models []chatengine.Model
+	var err error
+	switch id {
+	case Claude:
+		return portModels(claude.LocalModels()), nil
+	case Codex:
+		models, err = (chatengine.CodexEngine{}).Models(ctx, cwd)
+	case Agy:
+		models, err = (chatengine.AgyEngine{}).Models(ctx, cwd)
+	case Pi:
+		models, err = (chatengine.PiEngine{}).Models(ctx, cwd)
+	default:
+		return nil, ErrUnsupported
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Model, 0, len(models))
+	for _, m := range models {
+		out = append(out, Model{Value: m.ID, DisplayName: m.Name, Description: m.Description, Efforts: m.ReasoningEfforts, Default: m.IsDefault})
+	}
+	return out, nil
 }
 
 func (e nativeEngine) Open(ctx context.Context, opts Options) (Turn, error) {

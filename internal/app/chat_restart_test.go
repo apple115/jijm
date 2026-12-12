@@ -74,8 +74,8 @@ func TestRemoteChatRestartOnlyTreatsUnknownMethodAsLegacyBadRequest(t *testing.T
 		{"chat_id required", false},
 	} {
 		err := &remote.ProtocolError{Code: "bad_request", Message: tc.message}
-		if got := restartCompatibilityError(err); got != tc.want {
-			t.Errorf("restartCompatibilityError(%v) = %v, want %v", err, got, tc.want)
+		if got := remoteChatMethodUnavailable(err); got != tc.want {
+			t.Errorf("remoteChatMethodUnavailable(%v) = %v, want %v", err, got, tc.want)
 		}
 	}
 }
