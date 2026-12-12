@@ -83,7 +83,7 @@ func (a *App) restoreArchivedChat(chat *chatState) {
 }
 
 // archiveGroups groups the archive by project in the sidebar's project order.
-// Chats whose project id does not resolve land in one trailing 未分组 group.
+// Chats whose project id does not resolve land in one trailing General group.
 func (a *App) archiveGroups() []archiveGroup {
 	chats := a.archivedChats()
 	groups := make([]archiveGroup, 0, len(a.projects)+1)
@@ -111,7 +111,7 @@ func (a *App) archiveGroups() []archiveGroup {
 		}
 	}
 	if len(loose) > 0 {
-		out = append(out, archiveGroup{Name: "未分组", Chats: loose})
+		out = append(out, archiveGroup{Name: generalChatName(), Chats: loose})
 	}
 	return out
 }
@@ -176,7 +176,7 @@ func archiveProjectName(p Project) string {
 }
 
 // archiveGroupKeys is the groups the page shows, in the sidebar's project
-// order with one trailing 未分组 group, each with a chat matching the query.
+// order with one trailing General group, each with a chat matching the query.
 func (a *App) archiveGroupKeys() []string {
 	chats := a.archivedChats()
 	byProject := make(map[string][]*chatState, len(a.projects)+1)
@@ -200,7 +200,7 @@ func (a *App) archiveGroupKeys() []string {
 		if known[strings.TrimSpace(chat.meta.ProjectID)] {
 			continue
 		}
-		if archiveChatMatches(a.archive.query, "未分组", chat) {
+		if archiveChatMatches(a.archive.query, generalChatName(), chat) {
 			keys = append(keys, "")
 			break
 		}
@@ -217,16 +217,13 @@ func (a *App) archiveGroupKnown(id string) bool {
 	return false
 }
 
-// archiveGroupName is one group's heading: its project's name, or 未分组 for
+// archiveGroupName is one group's heading: its project's name, or General for
 // chats whose project does not resolve.
 func (a *App) archiveGroupName(key string) string {
-	if key == "" {
-		return "未分组"
-	}
 	if p, ok := a.projectByID(key); ok {
 		return archiveProjectName(p)
 	}
-	return "未分组"
+	return generalChatName()
 }
 
 // archiveGroupChats is one group's chats under the page's query.

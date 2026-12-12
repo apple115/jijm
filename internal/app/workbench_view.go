@@ -96,7 +96,7 @@ func (a *App) workbenchBandProjectSwitcher() {
 		Tooltip(i18n.T("Switch project", "切换项目"))
 	b.Children(func() {
 		ui.DynamicOn(a.workbenchRepaint().Get, func(uint64) {
-			name := "Ungrouped"
+			name := generalChatName()
 			if project, ok := a.selectedProject(); ok {
 				name = project.Name
 			}

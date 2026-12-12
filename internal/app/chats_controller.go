@@ -714,18 +714,22 @@ func (a *App) selectChat(id string) {
 	a.syncHostPanelsForActive()
 }
 
-// newChat appends a chat that inherits the active project and activates
-// it. A projectless chat has no host to inherit: with remote hosts paired a
-// small popover asks which host it binds to, defaulting to the last used
-// one. Without a project and without remote hosts the local host is the
-// only answer, so the click stays one step.
-func (a *App) newChat() {
-	projectID := a.selectedProjectID
+func (a *App) newChatProjectID() string {
 	if c := a.active(); c != nil && !c.placeholder {
-		projectID = c.meta.ProjectID
+		return c.meta.ProjectID
 	}
+	return a.selectedProjectID
+}
+
+func (a *App) newChat() {
+	a.newChatForProject(a.newChatProjectID())
+}
+
+// Create directly without switching projects first. General chats have no
+// project host to inherit, so ask only when there is more than one host.
+func (a *App) newChatForProject(projectID string) {
 	if projectID != "" {
-		a.newChatForProject(projectID)
+		a.newChatWithHost(projectID, "")
 		return
 	}
 	if a.stopping {
@@ -790,12 +794,6 @@ func (a *App) newChatOrDeny() {
 		}
 	}
 	a.newChat()
-}
-
-// newChatForProject creates directly in the chosen project. Selecting an empty
-// project first would already create a chat through selectProjectChat.
-func (a *App) newChatForProject(projectID string) {
-	a.newChatWithHost(projectID, "")
 }
 
 // newChatWithHost creates a chat bound to hostID. A chat with a project

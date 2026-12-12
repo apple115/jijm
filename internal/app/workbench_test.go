@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	"jijm/internal/memory"
 	"jijm/internal/remote"
 	jui "jijm/internal/ui"
@@ -665,7 +666,7 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 	tt.Frame()
 
 	for _, label := range []string{
-		"new bot p1",
+		"history project more p1",
 		"bot row 默认 Bot", "bot row iOS Bot",
 		"bot row avatar " + primary.Key(), "bot row avatar " + iosBot.Key(),
 	} {
@@ -685,12 +686,16 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 		t.Fatalf("clicking iOS Bot row selected chat %q, want bbbb0002", a.activeChatID)
 	}
 
-	if err := tt.Click("new bot p1"); err != nil {
+	if err := tt.Click("history project more p1"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.newBotDialog.open {
-		t.Fatal("the new bot button did not open the new bot dialog")
+	if err := tt.Click(i18n.T("New Bot", "新建 Bot")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.newBotDialog.open || a.newBotDialog.projectID != "p1" {
+		t.Fatal("the project menu did not open the new bot dialog for p1")
 	}
 }
 

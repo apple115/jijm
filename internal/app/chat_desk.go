@@ -150,15 +150,55 @@ func (a *App) chatDeskBar(compact bool) {
 			a.compactBotPicker()
 		}
 		ui.Spacer()
-		b := ui.ButtonBase().Label("new chat").Tooltip(i18n.T("New chat (⌘N)", "新建对话 (⌘N)")).Style(s.Height(26), s.Padding(0, 11), s.Gap(5), s.Radius(13), s.Align(s.Center), s.Background(s.Palette.Text), s.Hover(s.Opacity(.85)))
+		a.newChatButton()
+	})
+}
+
+func generalChatName() string { return i18n.T("General", "通用对话") }
+
+func (a *App) newChatButton() {
+	t := ui.Current().Theme()
+	bar := ui.Row().Style(s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Radius(13), s.Background(s.Palette.Text))
+	bar.Children(func() {
+		hover := s.Hover(s.Background(t.Background.Alpha(.15)))
+		b := ui.ButtonBase().Label("new chat").Style(s.Height(26), s.Padding(0, 9, 0, 11), s.Gap(5), s.Radius(13, 0, 0, 13), s.Align(s.Center), hover)
+		b.Tooltip(func() string {
+			name := generalChatName()
+			if p, ok := a.projectByID(a.newChatProjectID()); ok {
+				name = p.Name
+			}
+			return i18n.Tf("New chat in %s (⌘N)", "在%s中新建对话 (⌘N)", name)
+		})
 		b.Children(func() {
-			ui.Icon(iconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
+			ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
 			ui.Text(i18n.T("New chat", "新建对话")).Style(s.FontSize(11.5), s.TextColor(s.Palette.Background), s.SingleLine(true))
 		})
 		b.OnClick(func() { a.newChat(); a.publishUI() })
-		workbenchPopover(b, a.bindBool(&a.newChatHostPicker), func(ui.Element) {
-			a.hostPickerPanel(hostPickerConfig{key: "new chat host", panel: "new chat hosts", heading: i18n.T("New chat on", "选择主机"), checkedID: a.defaultChatHostID(), options: a.newChatHostOptions(), onChoose: a.chooseNewChatHost})
+		ui.Box().Style(s.Width(1), s.Height(14), s.Background(t.Background.Alpha(.3)))
+		arrow := ui.ButtonBase().Label("new chat destinations").Tooltip(i18n.T("Choose where to start a chat", "选择新对话的归属")).
+			Style(s.Width(26), s.Height(26), s.Radius(0, 13, 13, 0), s.Align(s.Center), s.Justify(s.Center), hover)
+		arrow.Children(func() {
+			ui.Icon(jui.IconChevronDown).Style(s.FontSize(10), s.TextColor(s.Palette.Background))
 		})
+		arrow.PopoverMenuButton(func(m *ui.Menu) {
+			current := a.newChatProjectID()
+			add := func(id, name string, icon *ui.SVG) {
+				m.Item(name).Icon(jui.MenuIcon(icon)).Checked(id == current).OnClick(func() {
+					a.newChatForProject(id)
+					a.publishUI()
+				})
+			}
+			add("", generalChatName(), jui.IconChat)
+			if len(a.projects) > 0 {
+				m.Separator()
+				for _, p := range a.projects {
+					add(p.ID, p.Name, jui.IconFolder)
+				}
+			}
+		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
+	})
+	workbenchPopover(bar, a.bindBool(&a.newChatHostPicker), func(ui.Element) {
+		a.hostPickerPanel(hostPickerConfig{key: "new chat host", panel: "new chat hosts", heading: i18n.T("New chat on", "选择主机"), checkedID: a.defaultChatHostID(), options: a.newChatHostOptions(), onChoose: a.chooseNewChatHost})
 	})
 }
 
@@ -271,7 +311,7 @@ func (a *App) historyRows() []historyRow {
 		}
 		name := g.project.Name
 		if name == "" {
-			name = i18n.T("Ungrouped", "未分组")
+			name = generalChatName()
 		}
 		rows = append(rows, historyRow{projectID: g.project.ID, name: name, count: len(chats), schedules: a.projectHasSchedules(g.project)})
 		for i := range bots {
@@ -383,15 +423,15 @@ func (a *App) chatHistory() {
 						case r.bot != nil:
 							a.workbenchBotRow(r.projectID, *r.bot)
 						default:
-							ui.Row().Label("history project "+r.projectID).Style(s.Width(s.Fill), s.Height(22), s.Gap(8), s.Padding(4, 8, 0, 8), s.Align(s.Center)).Children(func() {
+							ui.Row().Label("history project "+r.projectID).Style(s.Width(s.Fill), s.Height(24), s.Gap(5), s.Padding(4, 4, 0, 8), s.Align(s.Center)).Children(func() {
 								ink := jui.InkTertiaryColor(t)
-								ui.Text(r.name).Style(s.FontSize(10.5), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(r.name)
+								ui.Text(r.name).Style(s.FontSize(10.5), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(r.name)
 								ui.Text(strconv.Itoa(r.count)).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(ink))
 								ui.Box().Style(s.Grow(1), s.Height(.5), s.Background(t.Text.Alpha(.12)))
 								if r.schedules {
 									a.projectSchedulesButton(r.projectID)
 								}
-								a.projectNewBotButton(r.projectID)
+								a.historyChatActions(r.projectID, r.name)
 							})
 						}
 					}
@@ -401,22 +441,28 @@ func (a *App) chatHistory() {
 	})
 }
 
-// projectNewBotButton is the history header's second quiet action: a new bot
-// in that project, the entry the old rail carried.
-func (a *App) projectNewBotButton(projectID string) {
-	b := ui.ButtonBase().Label("new bot "+projectID).
-		Style(s.Width(18), s.Height(18), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-			s.When(a.projectSaving, s.Opacity(.4)),
-			s.Hover(s.Background(s.Palette.SurfaceHover))).
-		Tooltip(i18n.T("New Bot", "新建 Bot"))
-	b.Children(func() {
-		ui.Icon(jui.IconPlus).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(ui.Current().Theme())))
-	})
-	b.OnClick(func() {
-		if a.projectSaving {
-			return
-		}
-		a.openNewBotDialog(projectID)
+func (a *App) historyChatActions(projectID, name string) {
+	button := func(label, tip string, icon *ui.SVG) ui.Element {
+		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		b.Children(func() {
+			ui.Icon(icon).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		})
+		return b
+	}
+	key := projectID
+	if projectID == "" {
+		key = "general"
+	} else {
+		more := button("history project more "+projectID, i18n.T("More project actions", "更多项目操作"), jui.IconMore)
+		more.PopoverMenuButton(func(m *ui.Menu) {
+			m.Item(i18n.T("New Bot", "新建 Bot")).Icon(jui.MenuIcon(jui.IconBot)).Disabled(a.projectSaving).OnClick(func() {
+				a.openNewBotDialog(projectID)
+			})
+		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
+	}
+	plus := button("history new chat "+key, i18n.Tf("New chat in %s", "在%s中新建对话", name), jui.IconPlus)
+	plus.OnClick(func() {
+		a.newChatForProject(projectID)
 		a.publishUI()
 	})
 }
