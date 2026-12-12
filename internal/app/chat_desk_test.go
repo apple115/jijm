@@ -14,6 +14,7 @@ import (
 func TestChatDesk(t *testing.T) {
 	a, tt, chat := composerChatFixture(t)
 	chat.meta.Title = "登录接口的重试策略"
+	a.appendChatItem(chat, ChatItem{ID: "followup", Kind: ChatUser, Text: "进度如何？", Time: time.Now()})
 	other := newChatState("检查移动端布局", "p2")
 	a.projects = append(a.projects, Project{ID: "p2", Name: "jijm-ios"})
 	a.chats = append(a.chats, other)
@@ -44,7 +45,11 @@ func TestChatDesk(t *testing.T) {
 	check := func() {
 		t.Helper()
 		pane, messages, composer, git := find("chat pane"), find("chat messages"), find("composer"), find("chat git toggle")
-		if composer.W > 660 || composer.W < 340 || composer.X != messages.X || composer.W != messages.W || composer.X != git.X || git.Y+git.H+8 != composer.Y || composer.X*2+composer.W != pane.X*2+pane.W {
+		reply := find("看板在左边，修登录还在跑。")
+		if messages.X != pane.X || messages.W != pane.W || reply.X != composer.X || reply.X+reply.W > composer.X+composer.W {
+			t.Fatalf("pane %+v messages %+v reply %+v composer %+v", pane, messages, reply, composer)
+		}
+		if composer.W > 660 || composer.W < 340 || composer.X != git.X || git.Y+git.H+8 != composer.Y || composer.X*2+composer.W != pane.X*2+pane.W {
 			t.Fatalf("pane %+v messages %+v composer %+v git %+v", pane, messages, composer, git)
 		}
 	}

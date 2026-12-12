@@ -316,7 +316,12 @@ func (a *App) conversationColumn() {
 					if bot.Peek() {
 						messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 28, 8, 28), s.Gap(0))
 					} else {
-						messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(20, 0, 8, 0), s.Gap(jui.ChatMessageGap))
+						// Keep the scrollbar at the pane edge and the rows aligned with the composer.
+						pane := sel(a, a.chatPaneWidth)
+						messages.Style(s.Grow(1), s.Width(pane.Get), s.AlignSelf(s.Center),
+							s.Padding(20, 0, 8, 0), s.PaddingX(func() float32 {
+								return (pane.Get() - a.chatColumnWidth()) / 2
+							}), s.Gap(jui.ChatMessageGap))
 					}
 					if a.chatFollowEnd {
 						messages.FollowEnd()
