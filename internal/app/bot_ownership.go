@@ -145,27 +145,6 @@ func projectInList(projects []Project, id string) (Project, bool) {
 	return Project{}, false
 }
 
-// botProjectChoices lists the projects a bot may take over: local work
-// directories with a path. Storage homes, projects bound to another host and
-// projects on an hc machine are not work directories this bot can open.
-func (a *App) botProjectChoices() []Project {
-	out := make([]Project, 0, len(a.projects))
-	for _, project := range a.projects {
-		if project.BotHome || strings.TrimSpace(project.ID) == "" ||
-			strings.TrimSpace(project.Path) == "" {
-			continue
-		}
-		if machine := strings.TrimSpace(project.Machine); machine != "" && machine != "local" {
-			continue
-		}
-		if a.projectOnRemoteHost(project) {
-			continue
-		}
-		out = append(out, project)
-	}
-	return out
-}
-
 // projectOwnerName is what a project's current owner is called in the manager:
 // the owning bot's name, or the implicit primary's default.
 func (a *App) projectOwnerName(project Project) string {

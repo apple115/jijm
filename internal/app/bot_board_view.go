@@ -69,7 +69,7 @@ func (a *App) botProjectBoard(projectID, botID string) ProjectBoard {
 		}
 		chats = append(chats, a.botToolBoardChat(chat))
 	}
-	return BuildBoard(projectID, botID, chats, botToolBoardRuns(a.runs))
+	return BuildBotBoard(a.projects, projectID, botID, chats, botToolBoardRuns(a.runs))
 }
 
 // botBoardGroupProminent marks the group that must not be missed. 等你 is the
@@ -225,7 +225,7 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 		})
 		iconButton(iconRefresh, "restart orchestrator", "Restart orchestrator", false, func() { a.restartRemoteChatOrchestrator(chat) })
 		iconButton(iconGear, "settings", "Settings", false, a.openSettings)
-		iconButton(iconPlus, "new bot", "New Bot", false, func() { a.createBotInProject(projectID) })
+		iconButton(iconPlus, "new bot", i18n.T("New Bot", "新建 Bot"), false, func() { a.openNewBotDialog(""); a.publishUI() })
 	})
 }
 

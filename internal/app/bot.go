@@ -341,7 +341,7 @@ func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnap
 		Effort:         bot.Effort,
 		PermissionMode: permissionModeForChat(botChat.meta),
 		Now:            now,
-		Board:          BuildBoard(projectID, botID, chats, botToolBoardRuns(a.runs)),
+		Board:          BuildBotBoard(a.projects, projectID, botID, chats, botToolBoardRuns(a.runs)),
 		Chats:          chats,
 		Terminals:      a.botProjectTerminals(project),
 		Goals:          goals,

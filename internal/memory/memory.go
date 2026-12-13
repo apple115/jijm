@@ -115,6 +115,7 @@ func (e *ValidationError) Unwrap() error { return e.Err }
 type Store struct {
 	root string
 	now  func() time.Time
+	sink Sink
 }
 
 // Open prepares root and returns a store. The root is supplied by the caller;

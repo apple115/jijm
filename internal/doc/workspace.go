@@ -4,20 +4,37 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Workspace is the small document shared by every paired device: project and
 // chat metadata, the host list, and the document version vector.
 type Workspace struct {
-	Schema          int                        `json:"schema"`
-	WorkspaceID     string                     `json:"workspace_id"`
-	CreatedAt       int64                      `json:"created_at"`
-	Projects        map[string]*Project        `json:"projects"`
-	Chats           map[string]*ChatMeta       `json:"chats"`
-	Hosts           map[string]*Host           `json:"hosts"`
-	TerminalPresets map[string]*TerminalPreset `json:"terminal_presets,omitempty"`
-	VV              VV                         `json:"vv"`
-	pending         pendingOps                 `json:"-"`
+	Schema          int                         `json:"schema"`
+	WorkspaceID     string                      `json:"workspace_id"`
+	CreatedAt       int64                       `json:"created_at"`
+	Projects        map[string]*Project         `json:"projects"`
+	Chats           map[string]*ChatMeta        `json:"chats"`
+	Hosts           map[string]*Host            `json:"hosts"`
+	TerminalPresets map[string]*TerminalPreset  `json:"terminal_presets,omitempty"`
+	BotMemory       map[string]*BotMemoryRecord `json:"bot_memory,omitempty"`
+	VV              VV                          `json:"vv"`
+	pending         pendingOps                  `json:"-"`
+}
+
+// BotMemoryRecord is one synced memory row. Data is the memory entry or goal
+// payload written by the memory store; Deleted is a grow-only tombstone.
+type BotMemoryRecord struct {
+	Data    json.RawMessage `json:"data,omitempty"`
+	Deleted bool            `json:"deleted,omitempty"`
+	Stamp   Stamp           `json:"stamp"`
+}
+
+// BotMemoryChange is one bot.memory op payload.
+type BotMemoryChange struct {
+	ID      string          `json:"id"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Deleted bool            `json:"deleted,omitempty"`
 }
 
 // Project is one project row. The map key is its id.
@@ -133,6 +150,7 @@ func NewWorkspace(id string, createdAt int64) *Workspace {
 		Chats:           make(map[string]*ChatMeta),
 		Hosts:           make(map[string]*Host),
 		TerminalPresets: make(map[string]*TerminalPreset),
+		BotMemory:       make(map[string]*BotMemoryRecord),
 		VV:              VV{},
 	}
 }
@@ -168,6 +186,14 @@ func NormalizeWorkspace(w *Workspace) {
 	}
 	if w.TerminalPresets == nil {
 		w.TerminalPresets = make(map[string]*TerminalPreset)
+	}
+	if w.BotMemory == nil {
+		w.BotMemory = make(map[string]*BotMemoryRecord)
+	}
+	for id, record := range w.BotMemory {
+		if record == nil {
+			delete(w.BotMemory, id)
+		}
 	}
 	if w.VV == nil {
 		w.VV = VV{}
@@ -257,6 +283,15 @@ func (w *Workspace) CloneSnapshot() *Workspace {
 			}
 		}
 	}
+	var botMemory map[string]*BotMemoryRecord
+	if len(w.BotMemory) > 0 {
+		botMemory = make(map[string]*BotMemoryRecord, len(w.BotMemory))
+		for id, row := range w.BotMemory {
+			if row != nil {
+				botMemory[id] = cloneBotMemoryRecord(row)
+			}
+		}
+	}
 	return &Workspace{
 		Schema:          w.Schema,
 		WorkspaceID:     w.WorkspaceID,
@@ -265,8 +300,20 @@ func (w *Workspace) CloneSnapshot() *Workspace {
 		Chats:           chats,
 		Hosts:           hosts,
 		TerminalPresets: presets,
+		BotMemory:       botMemory,
 		VV:              vv,
 	}
+}
+
+func cloneBotMemoryRecord(src *BotMemoryRecord) *BotMemoryRecord {
+	if src == nil {
+		return nil
+	}
+	out := *src
+	if src.Data != nil {
+		out.Data = append(json.RawMessage(nil), src.Data...)
+	}
+	return &out
 }
 
 // OverlayLocalState merges the receiving replica's state into this decoded
@@ -335,6 +382,30 @@ func (w *Workspace) OverlayLocalState(local *Workspace) {
 			continue
 		}
 		overlayTerminalPreset(dst, src)
+	}
+	for id, src := range local.BotMemory {
+		if src == nil {
+			continue
+		}
+		dst := w.BotMemory[id]
+		if dst == nil {
+			w.BotMemory[id] = cloneBotMemoryRecord(src)
+			continue
+		}
+		overlayBotMemory(dst, src)
+	}
+}
+
+// overlayBotMemory keeps the record with the newer stamp. An equal stamp with
+// an empty peer value is the shape a replica that did not know this row
+// produces, so the local value stays.
+func overlayBotMemory(dst, src *BotMemoryRecord) {
+	if src.Stamp.After(dst.Stamp) {
+		*dst = *cloneBotMemoryRecord(src)
+		return
+	}
+	if src.Stamp == dst.Stamp && len(dst.Data) == 0 && !dst.Deleted && (len(src.Data) > 0 || src.Deleted) {
+		*dst = *cloneBotMemoryRecord(src)
 	}
 }
 
@@ -650,8 +721,24 @@ func decodeUpsert(op Op) (upsertPayload, error) {
 // ValidateWorkspaceOp reports whether one workspace op carries the payload its
 // type requires. It only reads the payload; it never mutates a workspace.
 func ValidateWorkspaceOp(op Op) error {
+	if op.Type == "bot.memory" {
+		_, err := decodeBotMemory(op)
+		return err
+	}
 	_, err := decodeWorkspaceOp(op)
 	return err
+}
+
+func decodeBotMemory(op Op) (BotMemoryChange, error) {
+	var p BotMemoryChange
+	if err := json.Unmarshal(op.Payload, &p); err != nil {
+		return p, fmt.Errorf("doc: decode %s payload: %w", op.Type, err)
+	}
+	p.ID = strings.TrimSpace(p.ID)
+	if p.ID == "" {
+		return p, fmt.Errorf("doc: %s payload missing id", op.Type)
+	}
+	return p, nil
 }
 
 // decodeWorkspaceOp decodes the payload one workspace op type requires. Apply
@@ -677,6 +764,14 @@ func decodeWorkspaceOp(op Op) (upsertPayload, error) {
 }
 
 func (w *Workspace) applyOne(op Op) error {
+	if op.Type == "bot.memory" {
+		p, err := decodeBotMemory(op)
+		if err != nil {
+			return err
+		}
+		w.applyBotMemory(p, op)
+		return nil
+	}
 	p, err := decodeWorkspaceOp(op)
 	if err != nil {
 		return err
@@ -765,6 +860,21 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 		proj.CreatedAt = *p.CreatedAt
 		proj.Fields["created_at"] = stamp
 	}
+}
+
+func (w *Workspace) applyBotMemory(p BotMemoryChange, op Op) {
+	if w.BotMemory == nil {
+		w.BotMemory = make(map[string]*BotMemoryRecord)
+	}
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if current := w.BotMemory[p.ID]; current != nil && !stamp.After(current.Stamp) {
+		return
+	}
+	next := &BotMemoryRecord{Deleted: p.Deleted, Stamp: stamp}
+	if len(p.Data) > 0 {
+		next.Data = append(json.RawMessage(nil), p.Data...)
+	}
+	w.BotMemory[p.ID] = next
 }
 
 func (w *Workspace) applyProjectDelete(id string, op Op) {

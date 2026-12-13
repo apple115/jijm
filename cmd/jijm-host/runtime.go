@@ -15,12 +15,14 @@ import (
 	"jijm/internal/bark"
 	"jijm/internal/core"
 	"jijm/internal/diag"
+	"jijm/internal/doc"
 	githubpkg "jijm/internal/github"
 	"jijm/internal/hc"
 	"jijm/internal/host"
 	"jijm/internal/hostcore"
 	"jijm/internal/localstore"
 	"jijm/internal/localsync"
+	"jijm/internal/memory"
 	"jijm/internal/remote"
 	"jijm/internal/schedule"
 	"jijm/internal/workflow"
@@ -77,6 +79,8 @@ type hostRuntime struct {
 	runs              []core.Run
 	migrating         bool
 	migration         sync.WaitGroup
+	botMemMu          sync.Mutex
+	botMemSeen        map[string]doc.Stamp
 }
 
 func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, hostcore.State, error) {
@@ -108,6 +112,18 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	if _, err := docs.RepairChatSessionHosts(); err != nil {
 		r.notice("恢复会话的 host 归属失败："+err.Error(), true)
 	}
+	if migrated, err := hostcore.MigrateProjectBots(docs); err != nil {
+		r.notice("迁移独立 Bot 失败："+err.Error(), true)
+	} else if migrated > 0 {
+		r.logInfo("bot homes migrated", map[string]any{"bots": migrated})
+	}
+	if root, err := core.BotMemoryRoot(); err == nil {
+		if seeded, err := hostcore.SeedBotMemory(docs, root); err != nil {
+			r.notice("导入 Bot 记忆失败："+err.Error(), true)
+		} else if seeded > 0 {
+			r.logInfo("bot memory seeded", map[string]any{"rows": seeded})
+		}
+	}
 
 	hcPath := strings.TrimSpace(r.settings.HCPath)
 	if hcPath == "" || strings.TrimSpace(os.Getenv("JIJM_HC")) != "" {
@@ -134,9 +150,9 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		Context: ctx, Client: r.client, Post: r.post, Run: r.run, Active: r.activeTarget, Notice: r.notice,
 		Changed: r.mobileChanged, Wake: r.mobileWakePublish,
 	})
-	r.BotReadBackend = &hostcore.BotReadBackend{Project: r.project, Chats: r.boardChats, Runs: r.boardRuns}
+	r.BotReadBackend = &hostcore.BotReadBackend{Project: r.project, Projects: r.docs.ProjectList, Chats: r.boardChats, Runs: r.boardRuns, Memory: r.botMemoryStore}
 	r.bot = hostcore.NewBotRuntime(hostcore.BotRuntimeConfig{
-		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice,
+		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, Memory: r.botMemoryStore,
 		Turn: func(ctx context.Context, snap core.BotRunSnapshot, text string) (core.BotTurnResult, error) {
 			r.counters.Inc(diag.CounterBotRuns)
 			result, err := r.ChatRuntime.RunBotTurn(ctx, snap, text)
@@ -153,6 +169,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		Interrupt:     r.botInterruptChat,
 		ReadTerminal:  r.botReadTerminal,
 		WorkChatState: r.botWorkChatState,
+		Memory:        r.botMemoryStore,
 		Stopping:      func() bool { return r.ctx.Err() != nil },
 		UpsertTimer: func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error {
 			r.counters.Inc(diag.CounterBotTimerSets)
@@ -783,6 +800,10 @@ func (r *hostRuntime) CreateProjectBot(projectID, name, instructions, model stri
 	return r.bot.CreateProjectBot(projectID, name, instructions, model)
 }
 
+func (r *hostRuntime) SetBotOwner(projectID, homeID, botID string) (remote.BotOwnerResult, error) {
+	return r.bot.SetBotOwner(projectID, homeID, botID)
+}
+
 func (r *hostRuntime) Snapshot() remote.Snapshot {
 	return hostcore.WorkspaceSnapshot(r.state.Seq, r.docs.ProjectList(), r.runsSnapshot(), r.SummaryListState())
 }
@@ -880,4 +901,17 @@ func (r *hostRuntime) boardRuns() []core.BoardRun {
 		})
 	}
 	return runs
+}
+
+func (r *hostRuntime) botMemoryStore() (*memory.Store, error) {
+	root, err := core.BotMemoryRoot()
+	if err != nil {
+		return nil, err
+	}
+	r.botMemMu.Lock()
+	defer r.botMemMu.Unlock()
+	if r.botMemSeen == nil {
+		r.botMemSeen = make(map[string]doc.Stamp)
+	}
+	return hostcore.OpenSyncedMemory(r.docs, root, r.botMemSeen)
 }

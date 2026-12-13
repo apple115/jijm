@@ -469,15 +469,20 @@ func (a *App) chatHistory() {
 		})
 	})
 
-	ui.Show(func() bool { return len(groups.Get()) == 0 && len(standalone.Get()) == 0 }, func() {
-		ui.Text(i18n.T("No chats", "暂无对话")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
-	}, func() {
+	{
 		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
 		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.Dynamic(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(4, 4, 0, 8), s.Align(s.Center)).Label("bots section").Children(func() {
+						ui.Text(i18n.T("Bots", "Bot")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+						ui.Spacer()
+						iconButton(iconPlus, "sidebar new standalone bot", i18n.T("New Bot", "新建 Bot"), false, func() {
+							a.openNewBotDialog("")
+							a.publishUI()
+						})
+					})
 					if entries := standalone.Get(); len(entries) > 0 {
-						ui.Text(i18n.T("Bots", "Bot")).Style(s.FontSize(11), s.FontWeight(500), s.Padding(4, 8, 0, 8), s.TextColor(s.Palette.TextMuted))
 						for _, entry := range entries {
 							a.workbenchBotRow(entry, s.Width(s.Fill))
 						}
@@ -508,7 +513,7 @@ func (a *App) chatHistory() {
 				})
 			})
 		})
-	})
+	}
 }
 
 func (a *App) historyChatActions(projectID, name string) {
@@ -522,13 +527,6 @@ func (a *App) historyChatActions(projectID, name string) {
 	key := projectID
 	if projectID == "" {
 		key = "general"
-	} else {
-		more := button("history project more "+projectID, i18n.T("More project actions", "更多项目操作"), jui.IconMore)
-		more.PopoverMenuButton(func(m *ui.Menu) {
-			m.Item(i18n.T("New Bot", "新建 Bot")).Icon(jui.MenuIcon(jui.IconBot)).Disabled(a.projectSaving).OnClick(func() {
-				a.openNewBotDialog(projectID)
-			})
-		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
 	}
 	plus := button("history new chat "+key, i18n.Tf("New chat in %s", "在%s中新建对话", name), jui.IconPlus)
 	plus.OnClick(func() {

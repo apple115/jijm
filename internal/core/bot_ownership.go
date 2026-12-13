@@ -6,16 +6,24 @@ import (
 	"time"
 )
 
-// ProjectOwner resolves the implicit primary of existing projects without
-// rewriting their chats, memory paths or timers. A home is never a target.
+// ProjectOwner resolves a project's explicit owner. A project with no owner
+// and no legacy primary record has none: only an unmigrated project that still
+// holds its primary bot keeps the old implicit answer. A home is never a
+// target.
 func ProjectOwner(p Project) (homeID, botID string) {
 	if p.BotHome {
 		return "", ""
 	}
-	if p.OwnerHomeID == "" && p.OwnerBotID == "" {
-		return p.ID, NormalizeChatRef(p.ID)
+	homeID = strings.TrimSpace(p.OwnerHomeID)
+	botID = NormalizeChatRef(p.OwnerBotID)
+	if homeID != "" || botID != "" {
+		return homeID, botID
 	}
-	return p.OwnerHomeID, NormalizeChatRef(p.OwnerBotID)
+	key := NormalizeChatRef(p.ID)
+	if _, ok := FindBot(p, key); ok {
+		return p.ID, key
+	}
+	return "", ""
 }
 
 // BotProjects returns work directories only. Existing local bots remain

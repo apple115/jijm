@@ -822,6 +822,14 @@ type BotCreateResult struct {
 	Name      string `json:"name"`
 }
 
+// BotOwnerResult is bot.owner's reply: the project and its owner after the
+// write, both empty when the assignment was cleared.
+type BotOwnerResult struct {
+	ProjectID string `json:"project_id"`
+	HomeID    string `json:"home_id,omitempty"`
+	BotID     string `json:"bot_id,omitempty"`
+}
+
 // botClip cuts text to at most max bytes on a rune boundary and marks the cut,
 // so a clipped body never splits a rune and never pretends to be whole.
 func botClip(text string, max int) string {

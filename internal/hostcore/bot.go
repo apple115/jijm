@@ -15,10 +15,11 @@ import (
 var _ remote.BotBackend = (*BotReadBackend)(nil)
 
 type BotReadBackend struct {
-	Project func(projectID string) (core.Project, bool)
-	Chats   func() []core.BoardChat
-	Runs    func() []core.BoardRun
-	Memory  func() (*memory.Store, error)
+	Project  func(projectID string) (core.Project, bool)
+	Projects func() []core.Project
+	Chats    func() []core.BoardChat
+	Runs     func() []core.BoardRun
+	Memory   func() (*memory.Store, error)
 }
 
 func (b *BotReadBackend) scope(projectID, botID string) (string, string, error) {
@@ -67,6 +68,9 @@ func (b *BotReadBackend) BotBoard(projectID string, botID ...string) (remote.Bot
 		runs = b.Runs()
 	}
 	board := core.BuildBoard(projectID, resolvedBotID, chats, runs)
+	if b.Projects != nil {
+		board = core.BuildBotBoard(b.Projects(), projectID, resolvedBotID, chats, runs)
+	}
 	result := remote.BotBoardResult{
 		ProjectID: projectID,
 		Groups:    make([]remote.BotBoardGroup, 0, len(board.Groups)),

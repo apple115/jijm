@@ -326,7 +326,7 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 	if cwd == "" {
 		cwd = r.cfg.Docs.Dir()
 	}
-	memoryCore, goals := headlessMemorySnapshot(projectID, botID)
+	memoryCore, goals := r.memorySnapshot(projectID, botID)
 	var peers []core.Bot
 	for _, candidate := range core.ProjectBots(project) {
 		if core.NormalizeChatRef(candidate.Key()) == core.NormalizeChatRef(record.Key()) {
@@ -353,7 +353,7 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 		Effort:         strings.TrimSpace(record.Effort),
 		PermissionMode: claude.NormalizePermissionMode(botChat.Mode),
 		Now:            time.Now(),
-		Board:          core.BuildBoard(projectID, botID, chats, boardRuns),
+		Board:          core.BuildBotBoard(r.cfg.Docs.ProjectList(), projectID, botID, chats, boardRuns),
 		Chats:          chats,
 		Goals:          goals,
 		MemoryCore:     memoryCore,
@@ -395,14 +395,23 @@ func boardChatFromHeadless(meta core.Chat, items []core.ChatItem) core.BoardChat
 	return out
 }
 
-func headlessMemorySnapshot(projectID, botID string) (string, []memory.Goal) {
-	root, err := core.BotMemoryRoot()
-	if err != nil {
-		return "", nil
+func (r *BotRuntime) memorySnapshot(projectID, botID string) (string, []memory.Goal) {
+	var store *memory.Store
+	if r.cfg.Memory != nil {
+		if opened, err := r.cfg.Memory(); err == nil {
+			store = opened
+		}
 	}
-	store, err := memory.Open(root)
-	if err != nil {
-		return "", nil
+	if store == nil {
+		root, err := core.BotMemoryRoot()
+		if err != nil {
+			return "", nil
+		}
+		opened, err := memory.Open(root)
+		if err != nil {
+			return "", nil
+		}
+		store = opened
 	}
 	coreText, err := store.Core(memory.ScopeProject, projectID, botID)
 	if err != nil {

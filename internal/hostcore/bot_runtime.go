@@ -13,6 +13,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/localstore"
+	"jijm/internal/memory"
 	"jijm/internal/remote"
 )
 
@@ -22,6 +23,7 @@ type BotRuntimeConfig struct {
 	Post    func(func())
 	Turn    core.BotChatTurnFunc
 	Notice  func(string, bool)
+	Memory  func() (*memory.Store, error)
 }
 
 type botRuntimeTrigger struct {
@@ -353,87 +355,6 @@ func (r *BotRuntime) RenameBot(chatID, name string) (remote.BotRenameResult, err
 		return remote.BotRenameResult{}, fmt.Errorf("%w: the bot chat could not be renamed", remote.ErrNotReady)
 	}
 	return remote.BotRenameResult{ChatID: chat.ID, Name: updated.Name}, nil
-}
-
-func (r *BotRuntime) CreateProjectBot(projectID, name, instructions, model string) (remote.BotCreateResult, error) {
-	if r == nil || r.cfg.Docs == nil {
-		return remote.BotCreateResult{}, remote.ErrNotReady
-	}
-	projectID = strings.TrimSpace(projectID)
-	if _, ok := r.localProject(projectID); !ok {
-		return remote.BotCreateResult{}, remote.ErrUnknownProject
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	projects, version, err := core.LoadProjects(ctx, r.cfg.Docs)
-	if err != nil {
-		return remote.BotCreateResult{}, err
-	}
-	var target *core.Project
-	for i := range projects {
-		if projects[i].ID == projectID {
-			target = &projects[i]
-			break
-		}
-	}
-	if target == nil {
-		return remote.BotCreateResult{}, remote.ErrUnknownProject
-	}
-	bots := core.ProjectBots(*target)
-	if len(bots) >= core.ProjectBotsMax {
-		return remote.BotCreateResult{}, fmt.Errorf("%w: project %q already has %d bots",
-			remote.ErrBotInvalid, projectID, len(bots))
-	}
-	cleanName := strings.Join(strings.Fields(strings.TrimSpace(name)), " ")
-	if cleanName == "" {
-		cleanName = fmt.Sprintf("%s %d", core.BotDefaultName, max(len(bots)+1, 2))
-	}
-	if len([]rune(cleanName)) > core.BotNameMaxRunes {
-		return remote.BotCreateResult{}, fmt.Errorf("%w: bot name exceeds %d characters",
-			remote.ErrBotInvalid, core.BotNameMaxRunes)
-	}
-	botID, err := newMobileHostBotID(projectID, bots)
-	if err != nil {
-		return remote.BotCreateResult{}, err
-	}
-	record := core.Bot{
-		ID:             botID,
-		ProjectID:      projectID,
-		Name:           cleanName,
-		Instructions:   strings.TrimSpace(instructions),
-		Model:          strings.TrimSpace(model),
-		MemoryScope:    core.BotMemoryScopeProject,
-		ProactiveLevel: core.BotProactiveQuiet,
-		Created:        time.Now().Unix(),
-	}
-	if err := record.Validate(); err != nil {
-		return remote.BotCreateResult{}, fmt.Errorf("%w: %v", remote.ErrBotInvalid, err)
-	}
-	next := make([]core.Bot, 0, len(bots)+1)
-	next = append(next, bots...)
-	next = append(next, record)
-
-	updatedProjects := make([]core.Project, len(projects))
-	copy(updatedProjects, projects)
-	for i := range updatedProjects {
-		if updatedProjects[i].ID == projectID {
-			updatedProjects[i].Bots = next
-			updatedProjects[i].Bot = nil
-		}
-	}
-	if _, err := core.SaveProjects(ctx, r.cfg.Docs, updatedProjects, version, projects); err != nil {
-		return remote.BotCreateResult{}, err
-	}
-	chat, _, err := r.ensureBotChat(projectID, record.Key())
-	if err != nil {
-		return remote.BotCreateResult{}, err
-	}
-	return remote.BotCreateResult{
-		BotID:     record.Key(),
-		ProjectID: projectID,
-		ChatID:    chat.ID,
-		Name:      record.Name,
-	}, nil
 }
 
 func newMobileHostBotID(projectID string, existing []core.Bot) (string, error) {

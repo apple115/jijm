@@ -10,15 +10,15 @@ import (
 	"jijm/internal/remote"
 )
 
-func TestBotProjectDialogShowsLocalOwnersAndKeepsCollaboratorAccess(t *testing.T) {
+func TestBotProjectDialogShowsLocalOwnersAndTransfers(t *testing.T) {
 	settingsFile(t)
 	a, _ := appWithDocs(newMemDocStore())
 	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "execution-host"}
 	a.projects = []Project{
-		{ID: "lead-home", Name: "Lead storage", BotHome: true, Bots: []Bot{{ID: "lead", Name: "Lead"}}},
+		{ID: "lead-home", Name: "Lead storage", BotHome: true, Bots: []Bot{{ID: "lead", ProjectID: "lead-home", Name: "Lead"}}},
+		{ID: "helper-home", Name: "Helper storage", BotHome: true, Bots: []Bot{{ID: "helper", ProjectID: "helper-home", Name: "Helper"}}},
 		{ID: "client", Name: "Client", Path: "/code/client", HostID: "execution-host",
-			OwnerHomeID: "lead-home", OwnerBotID: "lead",
-			Bots: []Bot{{ID: "client", Name: "Client default"}, {ID: "helper", Name: "Helper"}}},
+			OwnerHomeID: "lead-home", OwnerBotID: "lead"},
 		{ID: "server", Name: "Server", Path: "/code/server"},
 		{ID: "remote", Name: "Remote", Path: "/code/remote", HostID: "other-host"},
 		{ID: "ssh", Name: "SSH", Path: "/code/ssh", Machine: "ssh"},
@@ -32,7 +32,7 @@ func TestBotProjectDialogShowsLocalOwnersAndKeepsCollaboratorAccess(t *testing.T
 			t.Fatalf("project manager is missing %s: %v", label, tt.Texts())
 		}
 	}
-	for _, id := range []string{"lead-home", "remote", "ssh"} {
+	for _, id := range []string{"lead-home", "helper-home", "remote", "ssh"} {
 		if _, ok := tt.Find("bot project " + id); ok {
 			t.Fatalf("project manager listed ineligible project %q", id)
 		}
@@ -44,18 +44,15 @@ func TestBotProjectDialogShowsLocalOwnersAndKeepsCollaboratorAccess(t *testing.T
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "Client default") {
-		t.Fatalf("restoration did not name the original default: %v", tt.Texts())
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), i18n.T("Remove owner", "解除负责")) {
+		t.Fatalf("already-owned project did not offer the clear: %v", tt.Texts())
 	}
-	if a.projects[1].OwnerBotID != "lead" {
+	if a.projects[2].OwnerBotID != "lead" {
 		t.Fatal("opening the confirmation changed ownership")
 	}
 
-	a.openBotProjects("client", "helper")
+	a.openBotProjects("helper-home", "helper")
 	tt.Frame()
-	if !tt.HasText(i18n.T("Collaborator", "协作者")) {
-		t.Fatalf("original project access is missing: %v", tt.Texts())
-	}
 	if err := tt.Click("change bot owner client"); err != nil {
 		t.Fatal(err)
 	}
@@ -67,10 +64,33 @@ func TestBotProjectDialogShowsLocalOwnersAndKeepsCollaboratorAccess(t *testing.T
 	}
 }
 
+func TestBotProjectDialogAssignsAnUnassignedProject(t *testing.T) {
+	settingsFile(t)
+	a, _ := appWithDocs(newMemDocStore())
+	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "execution-host"}
+	a.projects = []Project{
+		{ID: "home", Name: "Lead storage", BotHome: true, Bots: []Bot{{ID: "home", ProjectID: "home", Name: "Lead"}}},
+		{ID: "server", Name: "Server", Path: "/code/server", HostID: "execution-host"},
+	}
+	a.projectsLoaded = true
+	tt := ui.NewTester(a.View, float32(1512), float32(960))
+	a.openBotProjects("home", "home")
+	tt.Frame()
+	if err := tt.Click("change bot owner server"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	words := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(words, i18n.T("Assign owner", "指派负责人")) ||
+		!strings.Contains(words, i18n.T("Lead will own this project", "Lead 将负责这个项目")) {
+		t.Fatalf("assignment wording is missing: %v", tt.Texts())
+	}
+}
+
 func TestStandaloneBotRemainsVisibleWithoutAProject(t *testing.T) {
 	settingsFile(t)
 	a := New("")
-	a.projects = []Project{{ID: "lead-home", Name: "Lead storage", BotHome: true, Bots: []Bot{{ID: "lead", Name: "Lead"}}}}
+	a.projects = []Project{{ID: "lead-home", Name: "Lead storage", BotHome: true, Bots: []Bot{{ID: "lead", ProjectID: "lead-home", Name: "Lead"}}}}
 	tt := ui.NewTester(a.View, float32(1512), float32(960))
 	tt.Frame()
 	if _, ok := tt.Find("bot row Lead"); !ok {
@@ -98,8 +118,5 @@ func TestStandaloneBotCreationInCompactSidebarWithNoProjects(t *testing.T) {
 	}
 	if _, ok := tt.Find("new bot name"); !ok {
 		t.Fatalf("standalone creation form did not open: %v", tt.Texts())
-	}
-	if a.newBotDialog.projectID != "" {
-		t.Fatalf("standalone creation selected project %q", a.newBotDialog.projectID)
 	}
 }

@@ -259,7 +259,9 @@ func (s *Store) GetEntry(id string) (Entry, error) {
 // WriteEntry stores an entry as it is given: no dedupe, no supersede. It fills
 // in the id and timestamps when they are missing. Callers that accept a memory
 // from the model should use Remember instead.
-func (s *Store) WriteEntry(e Entry) (Entry, error) {
+func (s *Store) WriteEntry(e Entry) (Entry, error) { return s.writeEntry(e, true) }
+
+func (s *Store) writeEntry(e Entry, emit bool) (Entry, error) {
 	now := s.clock()
 	e.normalize(now)
 	switch e.Scope {
@@ -314,6 +316,9 @@ func (s *Store) WriteEntry(e Entry) (Entry, error) {
 	}
 	if err := s.syncIndex(e.Scope, e.ProjectID, e.BotID); err != nil {
 		return Entry{}, err
+	}
+	if emit {
+		s.emitRow(e.ID, Row{Type: "entry", Scope: e.Scope, ProjectID: e.ProjectID, BotID: e.BotID, Entry: &e}, false)
 	}
 	return e, nil
 }
@@ -480,7 +485,9 @@ func (s *Store) DeleteWithReason(id, reason string) error {
 	return s.deleteEntry(id, reason)
 }
 
-func (s *Store) deleteEntry(id, reason string) error {
+func (s *Store) deleteEntry(id, reason string) error { return s.deleteEntryQuiet(id, reason, true) }
+
+func (s *Store) deleteEntryQuiet(id, reason string, emit bool) error {
 	e, path, err := s.findEntry(id)
 	if err != nil {
 		return err
@@ -501,7 +508,13 @@ func (s *Store) deleteEntry(id, reason string) error {
 	if err := os.Remove(path); err != nil && !isNotExist(err) {
 		return fmt.Errorf("memory: remove %s: %w", path, err)
 	}
-	return s.syncIndex(e.Scope, e.ProjectID, e.BotID)
+	if err := s.syncIndex(e.Scope, e.ProjectID, e.BotID); err != nil {
+		return err
+	}
+	if emit {
+		s.emitRow(e.ID, Row{Type: "entry", Scope: e.Scope, ProjectID: e.ProjectID, BotID: e.BotID, Entry: &e}, true)
+	}
+	return nil
 }
 
 // Tombstone is the on-disk record of a deletion.

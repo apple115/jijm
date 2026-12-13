@@ -174,10 +174,6 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 		m.Item(i18n.T("Manage projects…", "管理项目…")).Icon(jui.IconFolderMenu).Disabled(a.projectSaving).OnClick(func() {
 			a.openBotProjects(projectID, bot.Key())
 		})
-		m.Item(i18n.T("New Bot…", "新建 Bot…")).Icon(jui.IconPlusMenu).Disabled(a.projectSaving).OnClick(func() {
-			a.openNewBotDialog(projectID)
-			a.publishUI()
-		})
 		m.Separator()
 		m.Item(botAvatarPickLabel).Icon(jui.IconImageMenu).OnClick(func() {
 			a.pickBotAvatar(projectID, bot.Key())

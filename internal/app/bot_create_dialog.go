@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -12,19 +11,15 @@ import (
 
 type newBotDialogState struct {
 	open         bool
-	projectID    string
 	name         string
 	instructions string
 	model        string
 	err          string
+	submitting   bool
 }
 
-func (a *App) openNewBotDialog(projectID string) {
-	projectID = strings.TrimSpace(projectID)
-	a.newBotDialog = newBotDialogState{
-		open:      true,
-		projectID: projectID,
-	}
+func (a *App) openNewBotDialog(_ string) {
+	a.newBotDialog = newBotDialogState{open: true}
 	a.publishUI()
 }
 
@@ -35,27 +30,30 @@ func (a *App) cancelNewBotDialog() {
 
 func (a *App) confirmNewBotDialog() {
 	d := &a.newBotDialog
+	if d.submitting {
+		return
+	}
 	name := cleanName(d.name)
 	if len([]rune(name)) > botNameMaxRunes {
 		d.err = fmt.Sprintf("名称最多 %d 个字符", botNameMaxRunes)
 		a.publishUI()
 		return
 	}
-	var chat Chat
-	var err error
-	if d.projectID == "" {
-		_, chat, err = a.createStandaloneBot(name, d.instructions, d.model)
-	} else {
-		_, chat, err = a.CreateBotWithOptions(d.projectID, name, d.instructions, d.model)
-	}
-	if err != nil {
-		d.err = err.Error()
-		a.publishUI()
-		return
-	}
-	a.newBotDialog = newBotDialogState{}
-	a.selectChat(chat.ID)
+	d.err = ""
+	d.submitting = true
 	a.publishUI()
+	instructions, model := d.instructions, d.model
+	a.submitStandaloneBot(name, instructions, model, func(chat Chat, err error) {
+		if err != nil {
+			a.newBotDialog.err = err.Error()
+			a.newBotDialog.submitting = false
+			a.publishUI()
+			return
+		}
+		a.newBotDialog = newBotDialogState{}
+		a.selectChat(chat.ID)
+		a.publishUI()
+	})
 }
 
 func (a *App) newBotDialogView() {
@@ -63,16 +61,12 @@ func (a *App) newBotDialogView() {
 	errText := sel(a, func() string { return a.newBotDialog.err })
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
 		dialogBody(dialogWidthForm, func() {
-			title, subtitle := "新建 Bot", "为当前项目创建一个独立分工与记忆的 Bot"
-			if d.projectID == "" {
-				title, subtitle = "新建独立 Bot", "不属于任何项目；创建后再把项目交给它负责"
-			}
-			dialogHeader(jui.IconBot, title, subtitle, "cancel new bot", a.cancelNewBotDialog)
+			dialogHeader(jui.IconBot, "新建独立 Bot", "不属于任何项目；创建后再把项目交给它负责", "cancel new bot", a.cancelNewBotDialog)
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				ui.Text("名称（可选）").Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 				ui.TextInput(a.bindString(&d.name)).
-					Placeholder("留空则自动命名为 Bot 2 / Bot 3…").
+					Placeholder("留空则自动命名为 Bot").
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEnter {
 							a.confirmNewBotDialog()
@@ -109,7 +103,7 @@ func (a *App) newBotDialogView() {
 
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
 				actionButton(actionNeutral, "取消", "cancel new bot", "取消并关闭", false, a.cancelNewBotDialog)
-				actionButton(actionPrimary, "创建", "confirm new bot", "创建并打开 Bot", false, a.confirmNewBotDialog)
+				actionButton(actionPrimary, "创建", "confirm new bot", "创建并打开 Bot", d.submitting || errText.Get() != "", a.confirmNewBotDialog)
 			})
 		})
 	})

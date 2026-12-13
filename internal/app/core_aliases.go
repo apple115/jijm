@@ -173,6 +173,7 @@ var (
 	settingsBaseDir   = core.SettingsBaseDir
 
 	BuildBoard         = core.BuildBoard
+	BuildBotBoard      = core.BuildBotBoard
 	BoardGroupTitle    = core.BoardGroupTitle
 	ChatStatusSubtitle = core.ChatStatusSubtitle
 	boardGroupOrder    = core.BoardGroupOrder

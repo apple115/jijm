@@ -1267,11 +1267,25 @@ func (p *projectionStore) UpdateHostProjects(hostID string, summaries []remote.P
 			if nextHost == "" {
 				nextHost = host
 			}
-			if project.Name != nextName || project.Machine != nextMachine || project.Path != nextPath || project.HostID != nextHost {
+			nextBots := project.Bots
+			if summary.Bots != nil {
+				nextBots, _ = core.NormalizeProjectBots(id, summaryBots(summary), nil)
+			}
+			nextOwnerHome := strings.TrimSpace(summary.OwnerHomeID)
+			nextOwnerBot := strings.TrimSpace(summary.OwnerBotID)
+			botChanged := summary.Bots != nil && !core.SameBotList(core.ProjectBots(*project), nextBots)
+			if project.Name != nextName || project.Machine != nextMachine || project.Path != nextPath ||
+				project.HostID != nextHost || project.BotHome != summary.BotHome ||
+				project.OwnerHomeID != nextOwnerHome || project.OwnerBotID != nextOwnerBot || botChanged {
 				project.Name = nextName
 				project.Machine = nextMachine
 				project.Path = nextPath
 				project.HostID = nextHost
+				project.BotHome = summary.BotHome
+				project.OwnerHomeID, project.OwnerBotID = nextOwnerHome, nextOwnerBot
+				if summary.Bots != nil {
+					project.Bots = nextBots
+				}
 				changed = true
 			}
 			continue
@@ -1279,6 +1293,8 @@ func (p *projectionStore) UpdateHostProjects(hostID string, summaries []remote.P
 		project := core.Project{
 			ID: id, Name: strings.TrimSpace(summary.Name), Machine: strings.TrimSpace(summary.Machine),
 			Path: strings.TrimSpace(summary.Path), HostID: host, Created: time.Now().Unix(),
+			BotHome: summary.BotHome, OwnerHomeID: strings.TrimSpace(summary.OwnerHomeID),
+			OwnerBotID: strings.TrimSpace(summary.OwnerBotID), Bots: summaryBots(summary),
 		}
 		if project.Name == "" && project.Path != "" {
 			project.Name = filepath.Base(project.Path)
@@ -1343,7 +1359,7 @@ func (p *projectionStore) SaveCachedCommands(hostID, projectID, engine string, c
 func (p *projectionStore) deriveBotsLocked() bool {
 	changed := false
 	for _, chat := range p.chats {
-		if strings.TrimSpace(chat.ProjectID) == "" {
+		if strings.TrimSpace(chat.ProjectID) == "" || core.NormalizeChatRole(chat.Role) != core.ChatRoleBot {
 			continue
 		}
 		key := strings.TrimSpace(chat.BotID)
@@ -1534,4 +1550,15 @@ func hydrateProjectionImages(items []core.ChatItem) {
 			}
 		}
 	}
+}
+
+func summaryBots(summary remote.ProjectSummary) []core.Bot {
+	out := make([]core.Bot, 0, len(summary.Bots))
+	for _, bot := range summary.Bots {
+		if strings.TrimSpace(bot.ID) == "" {
+			continue
+		}
+		out = append(out, core.Bot{ID: bot.ID, ProjectID: summary.ID, Name: bot.Name})
+	}
+	return out
 }

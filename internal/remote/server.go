@@ -322,10 +322,16 @@ type BotRenamer interface {
 	RenameBot(chatID, name string) (BotRenameResult, error)
 }
 
-// BotCreator is implemented by a Backend that can create a new bot in a project.
-// Empty name/instructions/model are valid and use the host's defaults.
+// BotCreator is implemented by a Backend that can create a standalone Bot. An
+// empty project id creates the bot without an assignment.
 type BotCreator interface {
 	CreateProjectBot(projectID, name, instructions, model string) (BotCreateResult, error)
+}
+
+// BotOwnerSetter is implemented by a Backend that can assign or clear one
+// project's owner bot. Both ids empty clears the assignment.
+type BotOwnerSetter interface {
+	SetBotOwner(projectID, homeID, botID string) (BotOwnerResult, error)
 }
 
 // NewChatParams carries client-supplied metadata for creating or idempotently
@@ -4926,6 +4932,28 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, result)
 
+	case "bot.owner":
+		backend, ok := s.backend.(BotOwnerSetter)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host cannot assign bots")
+			return
+		}
+		projectID, homeID, botID, ok := c.botOwnerParam(req)
+		if !ok {
+			return
+		}
+		var result BotOwnerResult
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.SetBotOwner(projectID, homeID, botID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, result)
+
 	case "preview.open":
 		var params PreviewOpenParams
 		if err := decodeParams(req.Params, &params); err != nil {
@@ -5026,11 +5054,27 @@ func (c *conn) botCreateParam(req request) (projectID, name, instructions, model
 		return "", "", "", "", false
 	}
 	projectID = strings.TrimSpace(params.ProjectID)
+	return projectID, params.Name, params.Instructions, params.Model, true
+}
+
+// botOwnerParam decodes bot.owner's ids. An empty project id is bad_request;
+// empty home and bot ids together are the clear operation.
+func (c *conn) botOwnerParam(req request) (projectID, homeID, botID string, ok bool) {
+	var params struct {
+		ProjectID string `json:"project_id"`
+		HomeID    string `json:"home_id"`
+		BotID     string `json:"bot_id"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil {
+		c.respondError(req.ID, "bad_request", "malformed params")
+		return "", "", "", false
+	}
+	projectID = strings.TrimSpace(params.ProjectID)
 	if projectID == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")
-		return "", "", "", "", false
+		return "", "", "", false
 	}
-	return projectID, params.Name, params.Instructions, params.Model, true
+	return projectID, strings.TrimSpace(params.HomeID), strings.TrimSpace(params.BotID), true
 }
 
 func (c *conn) botRenameParam(req request) (chatID, name string, ok bool) {
