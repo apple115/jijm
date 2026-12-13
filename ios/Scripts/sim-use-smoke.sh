@@ -1508,7 +1508,21 @@ shot "chat-interrupt.png"
 # MARK: - Workbench
 
 step "Open the workbench from the chat"
-tap_id "chat.workbench"
+# A second tap at the title or ellipsis must dismiss More, never open the workspace.
+for target in chat.title chat.more; do
+    describe
+    frame="$(entry_field "$target" frame)"
+    point="$(/usr/bin/python3 -I -c 'import json,sys; f=json.loads(sys.argv[1]); print(f["x"]+f["width"]/2, f["y"]+f["height"]/2, sep=",")' "$frame")"
+    tap_id "chat.more"
+    wait_for_id "chat.more.workbench"
+    simu tap --point "$point" --post-delay 0.6 >/dev/null
+    describe
+    assert_absent "workbench.title"
+    assert_absent "chat.more.workbench"
+    assert_id "chat.title"
+done
+tap_id "chat.more"
+tap_id "chat.more.workbench"
 wait_for_id "workbench.title"
 describe
 assert_label "workbench.title" "工作区"

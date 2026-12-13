@@ -592,6 +592,52 @@ struct ToolHostBar: View {
     }
 }
 
+/// The undo bar for a reversible action, such as archiving a chat. It floats
+/// over the list, names what just happened and keeps 撤销 reachable until the
+/// model's timer lapses. One bar at a time: a second action replaces it.
+struct UndoBar: View {
+    let text: String
+    let onUndo: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onDismiss) {
+                Text(text)
+                    .font(Theme.text(13))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("app.undo.text")
+            .accessibilityLabel(text)
+            .accessibilityHint("点按关闭")
+
+            Button(action: onUndo) {
+                Text("撤销")
+                    .font(Theme.text(13, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(Theme.raise, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("app.undo")
+            .accessibilityLabel("撤销")
+            .accessibilityHint("恢复刚才归档的对话")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(minHeight: 44)
+        .jijmFloatingSurface(in: Capsule(), interactive: true)
+        .padding(.horizontal, 16)
+    }
+}
+
 extension View {
     @ViewBuilder
     func jijmFloatingSurface<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
