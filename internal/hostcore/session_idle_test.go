@@ -1,18 +1,27 @@
 package hostcore
 
 import (
-	"context"
 	"testing"
 	"time"
+
+	"jijm/internal/core"
+	"jijm/internal/engine"
+	"jijm/internal/remote"
 )
 
-func idleRuntimeFixture(t *testing.T) (*ChatRuntime, *sessionLoop, *fakeRuntimeChat, string) {
+func idleRuntimeFixture(t *testing.T, id engine.ID) (*ChatRuntime, *sessionLoop, *fakeRuntimeChat, *[]runtimeStart, string) {
 	t.Helper()
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "chat-idle")
+	if id != engine.Claude {
+		meta.Engine = string(id)
+		if err := svc.UpdateChatFields(meta); err != nil {
+			t.Fatal(err)
+		}
+	}
 	loop := newSessionLoop()
 	t.Cleanup(loop.stop)
-	r, fakes, _ := newFakeSessionRuntime(t, svc, loop)
+	r, fakes, starts := newFakeSessionRuntime(t, svc, loop)
 	t.Cleanup(func() { loop.do(t, r.Stop) })
 
 	loop.do(t, func() { _ = r.Send(meta.ID, "hello", "", nil) })
@@ -24,35 +33,48 @@ func idleRuntimeFixture(t *testing.T) (*ChatRuntime, *sessionLoop, *fakeRuntimeC
 	if len(*fakes) != 1 {
 		t.Fatalf("sessions started = %d, want 1", len(*fakes))
 	}
-	return r, loop, (*fakes)[0], meta.ID
+	return r, loop, (*fakes)[0], starts, meta.ID
 }
 
-func TestIdleSweepClosesSilentRuntimeSession(t *testing.T) {
-	r, loop, fake, chatID := idleRuntimeFixture(t)
+func TestIdleSweepClosesAndResumesEachEngine(t *testing.T) {
+	for _, id := range []engine.ID{engine.Claude, engine.Codex, engine.Agy, engine.Pi} {
+		t.Run(string(id), func(t *testing.T) {
+			r, loop, fake, starts, chatID := idleRuntimeFixture(t, id)
+			loop.do(t, func() {
+				c := r.chat(chatID)
+				due := c.lastActivity.Add(5 * time.Minute)
+				r.sweepIdleSessions(due.Add(-time.Second))
+				if c.hibernated || c.orch == nil {
+					t.Error("engine reclaimed too early")
+				}
+				r.sweepIdleSessions(due)
+				if !c.hibernated || c.orch != nil {
+					t.Error("engine still attached after five idle minutes")
+				}
+			})
+			fake.mu.Lock()
+			closed := fake.closed
+			fake.mu.Unlock()
+			if !closed {
+				t.Fatal("idle engine was not closed")
+			}
 
-	var detached bool
-	loop.do(t, func() {
-		c := r.chat(chatID)
-		c.lastActivity = time.Now().Add(-runtimeIdleHibernate - time.Minute)
-		r.sweepIdleSessions(time.Now())
-		detached = c.orch == nil
-	})
-	if !detached {
-		t.Fatal("the idle session was not closed")
-	}
-
-	fake.mu.Lock()
-	closed := fake.closed
-	fake.mu.Unlock()
-	if !closed {
-		t.Fatal("the idle session process was not closed")
-	}
-	c := r.chat(chatID)
-	if c.meta.SessionID == "" {
-		t.Fatal("the session id was dropped, so resume cannot work")
-	}
-	if !c.hibernated {
-		t.Fatal("a reclaimed engine was not reported as hibernated")
+			loop.do(t, func() {
+				if err := r.Send(chatID, "again", "", nil); err != nil {
+					t.Error(err)
+				}
+			})
+			waitRuntime(t, loop, "the resumed turn", func() bool {
+				c := r.chat(chatID)
+				return c.ready && !c.busy() && len(c.pending) == 0
+			})
+			if len(*starts) != 2 {
+				t.Fatalf("sessions started = %d, want 2", len(*starts))
+			}
+			if start := (*starts)[1]; start.id != id || start.opts.Resume != "sess-runtime" {
+				t.Fatalf("resumed %s session %q, want %s session sess-runtime", start.id, start.opts.Resume, id)
+			}
+		})
 	}
 }
 
@@ -61,6 +83,16 @@ func TestIdleSweepKeepsBusyRuntimeSession(t *testing.T) {
 		name  string
 		setup func(*runtimeSession)
 	}{
+		{name: "starting", setup: func(c *runtimeSession) { c.starting = true }},
+		{name: "permission", setup: func(c *runtimeSession) {
+			c.items = []core.ChatItem{{Kind: core.ChatPermission, PermissionState: core.PermissionPending}}
+		}},
+		{name: "question", setup: func(c *runtimeSession) {
+			c.items = []core.ChatItem{{Kind: core.ChatPermission, PermissionState: core.PermissionPending, Questions: []core.ChatQuestion{{}}}}
+		}},
+		{name: "background task", setup: func(c *runtimeSession) {
+			c.agentStatus.tasks = []remote.ChatActivity{{Status: remote.ChatActivityRunning}}
+		}},
 		{name: "working", setup: func(c *runtimeSession) { c.working = true }},
 		{name: "sending", setup: func(c *runtimeSession) { c.sending = true }},
 		{name: "pending", setup: func(c *runtimeSession) { c.pending = append(c.pending, runtimePending{text: "next"}) }},
@@ -68,7 +100,7 @@ func TestIdleSweepKeepsBusyRuntimeSession(t *testing.T) {
 		{name: "bot chat", setup: func(c *runtimeSession) { c.meta.Role = "bot" }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r, loop, fake, chatID := idleRuntimeFixture(t)
+			r, loop, fake, _, chatID := idleRuntimeFixture(t, engine.Pi)
 			var kept bool
 			loop.do(t, func() {
 				c := r.chat(chatID)
@@ -94,7 +126,7 @@ func TestIdleSweepKeepsBusyRuntimeSession(t *testing.T) {
 }
 
 func TestHibernatedEngineShowsInEveryProjection(t *testing.T) {
-	r, loop, _, chatID := idleRuntimeFixture(t)
+	r, loop, _, _, chatID := idleRuntimeFixture(t, engine.Claude)
 	loop.do(t, func() {
 		c := r.chat(chatID)
 		c.lastActivity = time.Now().Add(-runtimeIdleHibernate - time.Minute)
@@ -122,38 +154,5 @@ func TestHibernatedEngineShowsInEveryProjection(t *testing.T) {
 				t.Fatalf("resumed chat summary = %+v, want a warm engine", snap.Chats)
 			}
 		}
-	})
-}
-
-func TestHibernatedRuntimeSessionResumesOnNextSend(t *testing.T) {
-	r, loop, _, chatID := idleRuntimeFixture(t)
-	var resume string
-	loop.do(t, func() {
-		c := r.chat(chatID)
-		resume = c.meta.SessionID
-		c.lastActivity = time.Now().Add(-runtimeIdleHibernate - time.Minute)
-		r.sweepIdleSessions(time.Now())
-	})
-
-	oldStart := startRuntimeSession
-	starts := make(chan runtimeStart, 2)
-	startRuntimeSession = func(ctx context.Context, start runtimeStart) (chatSession, error) {
-		starts <- start
-		return oldStart(ctx, start)
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
-
-	loop.do(t, func() { _ = r.Send(chatID, "again", "", nil) })
-	select {
-	case start := <-starts:
-		if start.opts.Resume != resume {
-			t.Fatalf("restart resume = %q, want %q", start.opts.Resume, resume)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the hibernated session never restarted")
-	}
-	waitRuntime(t, loop, "the resumed turn", func() bool {
-		c := r.chat(chatID)
-		return c != nil && !c.sending && !c.working && len(c.pending) == 0
 	})
 }

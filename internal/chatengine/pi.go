@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -183,6 +184,8 @@ func (e PiEngine) open(ctx context.Context, opts OpenOptions, args []string) (Se
 	defer cancel()
 	var state struct {
 		SessionID     string   `json:"sessionId"`
+		SessionFile   string   `json:"sessionFile"`
+		MessageCount  int      `json:"messageCount"`
 		ThinkingLevel string   `json:"thinkingLevel"`
 		Model         *piModel `json:"model"`
 	}
@@ -194,9 +197,15 @@ func (e PiEngine) open(ctx context.Context, opts OpenOptions, args []string) (Se
 		p.cancel()
 		return nil, fmt.Errorf("Pi returned an empty session ID")
 	}
-	// Pi answers --session-id with an empty session of the same id when this
-	// project has none, which would look like a resume and lose the context.
-	if resumeWatch.missing() {
+	// Pi can create an empty session under the requested ID. Its stderr
+	// warning may lag get_state, but the new file doesn't exist until a turn
+	// is saved. An existing empty file is still a valid session.
+	missing := resumeWatch.missing()
+	if resuming && state.MessageCount == 0 && state.SessionFile != "" {
+		_, err := os.Stat(state.SessionFile)
+		missing = missing || os.IsNotExist(err)
+	}
+	if missing {
 		p.cancel()
 		return nil, sessionMissingError(fmt.Errorf("Pi session %s is not in %s", opts.Resume, opts.Cwd))
 	}

@@ -206,7 +206,7 @@ var startRuntimeSession = func(ctx context.Context, start runtimeStart) (chatSes
 var (
 	runtimeTurnTimeout   = 10 * time.Second
 	runtimeBtwIdle       = 15 * time.Minute
-	runtimeIdleHibernate = time.Hour
+	runtimeIdleHibernate = 5 * time.Minute
 	runtimeIdleEvery     = 30 * time.Second
 )
 
@@ -2340,7 +2340,7 @@ func (r *ChatRuntime) sessionIdleDue(c *runtimeSession, now time.Time) bool {
 	if c.busy() || len(c.pending) != 0 {
 		return false
 	}
-	if core.ChatRoleOf(c.meta) == core.ChatRoleBot || runtimeEngine(c.meta) != engine.Claude {
+	if core.ChatRoleOf(c.meta) == core.ChatRoleBot {
 		return false
 	}
 	if pendingPermission(c.items) || pendingQuestion(c.items) {

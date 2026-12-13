@@ -75,36 +75,44 @@ done
 	}
 }
 
-// Pi answers --session-id for an id this project does not have by starting an
-// empty session under that id, so the only signal is its stderr warning.
+// Pi reports a fresh path even when --session-id did not find a session.
+// The startup warning on stderr can arrive after the get_state response.
 func TestPiReportsSessionItSilentlyCreated(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	bin := fixtureCLI(t, `
+	for name, warning := range map[string]string{
+		"before warning": "",
+		"with warning":   `echo "Warning: No project session found with id 'gone'; creating a new session with that id." >&2`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			bin := fixtureCLI(t, `
 [ "$*" = '--mode rpc --session-id gone' ] || exit 10
-printf '%s\n' "Warning: No project session found with id 'gone'; creating a new session with that id." >&2
+`+warning+`
 while IFS= read -r line; do
   case "$line" in
-    *'"type":"get_state"'*) printf '%s\n' '{"id":"1","type":"response","command":"get_state","success":true,"data":{"sessionId":"gone"}}';;
+    *'"type":"get_state"'*) printf '{"id":"1","type":"response","command":"get_state","success":true,"data":{"sessionId":"gone","sessionFile":"%s/gone.jsonl","messageCount":0}}\n' "$PWD";;
     *) ;;
   esac
 done
 `)
-	_, err := (PiEngine{Path: bin}).Open(ctx, OpenOptions{Resume: "gone", Cwd: t.TempDir()})
-	if !errors.Is(err, ErrSessionNotFound) {
-		t.Fatalf("pi resume error = %v", err)
+			_, err := (PiEngine{Path: bin}).Open(ctx, OpenOptions{Resume: "gone", Cwd: t.TempDir()})
+			if !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("pi resume error = %v", err)
+			}
+		})
 	}
 }
 
-// A Pi session that exists prints no warning, so the resume must stand.
+// An existing Pi session can have zero messages.
 func TestPiKeepsARealSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	bin := fixtureCLI(t, `
 [ "$*" = '--mode rpc --session-id kept' ] || exit 10
+: > kept.jsonl
 while IFS= read -r line; do
   case "$line" in
-    *'"type":"get_state"'*) printf '%s\n' '{"id":"1","type":"response","command":"get_state","success":true,"data":{"sessionId":"kept"}}';;
+    *'"type":"get_state"'*) printf '{"id":"1","type":"response","command":"get_state","success":true,"data":{"sessionId":"kept","sessionFile":"%s/kept.jsonl","messageCount":0}}\n' "$PWD";;
     *) ;;
   esac
 done

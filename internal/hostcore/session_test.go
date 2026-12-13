@@ -103,8 +103,12 @@ type fakeDecision struct {
 }
 
 func newFakeRuntimeChat(sessionID string) *fakeRuntimeChat {
+	return newFakeRuntimeChatForEngine(engine.Claude, sessionID)
+}
+
+func newFakeRuntimeChatForEngine(id engine.ID, sessionID string) *fakeRuntimeChat {
 	f := &fakeRuntimeChat{events: make(chan engine.Event, 32)}
-	f.events <- engine.Event{Kind: engine.Started, SessionID: sessionID}
+	f.events <- engine.Event{Kind: engine.Started, SessionID: sessionID, EngineSession: id != engine.Claude}
 	return f
 }
 
@@ -257,7 +261,7 @@ func newFakeSessionRuntime(t *testing.T, svc *localstore.Service, loop *sessionL
 	oldStart := startRuntimeSession
 	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
 		*starts = append(*starts, start)
-		fake := newFakeRuntimeChat("sess-runtime")
+		fake := newFakeRuntimeChatForEngine(start.id, "sess-runtime")
 		*fakes = append(*fakes, fake)
 		return fake, nil
 	}
