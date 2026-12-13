@@ -90,7 +90,11 @@ type BotRunSnapshot struct {
 	ProjectName string
 	Bot         Bot
 	PeerBots    []Bot
-	BotChat     Chat
+	// BotHome marks a home that is storage only; WorkProjects are the
+	// directories the bot works in, whatever the home is.
+	BotHome      bool
+	WorkProjects []Project
+	BotChat      Chat
 	// Cwd is the local working directory the sidecar runs in and the
 	// directory Claude Code names its transcript project after.
 	Cwd            string

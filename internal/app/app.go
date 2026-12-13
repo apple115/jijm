@@ -179,11 +179,12 @@ type App struct {
 	chatRefOrder   []string
 
 	// sidebarFilter narrows the chat list, the runs and the project list.
-	sidebarFilter string
-	renameDialog  renameDialogState
-	schedules     *scheduleDialog
-	newBotDialog  newBotDialogState
-	confirmDialog confirmDialogState
+	sidebarFilter     string
+	renameDialog      renameDialogState
+	schedules         *scheduleDialog
+	newBotDialog      newBotDialogState
+	botProjectsDialog botProjectsDialogState
+	confirmDialog     confirmDialogState
 
 	// chatImageCache holds decoded pictures named by a reply or a tool
 	// row, keyed by resolved path (chat_images.go). chatImageOrder is the

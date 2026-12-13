@@ -334,11 +334,19 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 		}
 		peers = append(peers, candidate)
 	}
+	var work []core.Project
+	for _, candidate := range core.BotProjects(r.cfg.Docs.ProjectList(), projectID, botID) {
+		if local, ok := r.localProject(candidate.ID); ok {
+			work = append(work, local)
+		}
+	}
 	return core.BotRunSnapshot{
 		ProjectID:      projectID,
 		ProjectName:    project.Name,
 		Bot:            record,
 		PeerBots:       peers,
+		BotHome:        project.BotHome,
+		WorkProjects:   work,
 		BotChat:        botChat,
 		Cwd:            cwd,
 		Model:          model,

@@ -716,7 +716,15 @@ func (a *App) selectChat(id string) {
 
 func (a *App) newChatProjectID() string {
 	if c := a.active(); c != nil && !c.placeholder {
-		return c.meta.ProjectID
+		if project, ok := a.projectByID(c.meta.ProjectID); !ok || !project.BotHome {
+			return c.meta.ProjectID
+		}
+		// A standalone bot's home is storage for its own conversation, not
+		// a place for the person's new chats.
+		return ""
+	}
+	if project, ok := a.projectByID(a.selectedProjectID); ok && project.BotHome {
+		return ""
 	}
 	return a.selectedProjectID
 }

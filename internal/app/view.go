@@ -84,6 +84,7 @@ func (a *App) View() {
 		a.mobilePairingView()
 		a.renameView()
 		a.newBotDialogView()
+		a.botProjectsDialogView()
 		a.confirmDeleteView()
 		a.newWorkerView()
 		a.diagramView()

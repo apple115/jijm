@@ -86,8 +86,15 @@ func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 }
 
 // EnsureProjectBotChat is the primary bot's chat: the compatibility entry
-// point for callers that predate per-bot chats.
+// point for callers that predate per-bot chats. A project assigned to another
+// bot has no primary of its own, so its chat is the owner's.
 func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
+	projectID = strings.TrimSpace(projectID)
+	if project, ok := a.projectByID(projectID); ok {
+		if home, botID := core.ProjectOwner(project); home != "" {
+			return a.EnsureBotChat(home, botID)
+		}
+	}
 	return a.EnsureBotChat(projectID, projectID)
 }
 

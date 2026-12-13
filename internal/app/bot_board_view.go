@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
 
@@ -120,6 +121,11 @@ func botBoardRowTip(row BoardRow, now time.Time) string {
 // botHeaderProjectName is the name the bot page's header chip carries for a
 // project: its stored name, or the id when the loaded row has none.
 func botHeaderProjectName(project Project, projectID string) string {
+	// A standalone bot's storage home carries the bot's own name; naming it
+	// again under the bot would read as a second project.
+	if project.BotHome {
+		return ""
+	}
 	if name := strings.TrimSpace(project.Name); name != "" {
 		return name
 	}
@@ -205,6 +211,9 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 			})
 		})
 		ui.Spacer()
+		iconButton(iconFolder, "bot projects header", i18n.T("Manage projects", "管理项目"), false, func() {
+			a.openBotProjects(projectID, botID)
+		})
 		mem := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, 9), s.Gap(5), s.Background(s.Palette.
 			SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).Label("open memory").Tooltip("View project memory").
 			Children(func() {
@@ -327,6 +336,31 @@ func (a *App) sidebarBotEntries() []sidebarBotEntry {
 
 func (a *App) createBotInProject(projectID string) {
 	a.openNewBotDialog(projectID)
+}
+
+// standaloneBotEntries lists the bots whose home holds no work directory.
+// They have no project group in the history rail, so the rail draws their
+// rows on their own.
+func (a *App) standaloneBotEntries() []sidebarBotEntry {
+	var entries []sidebarBotEntry
+	filter := cleanName(a.sidebarFilter)
+	for _, project := range a.projects {
+		if !project.BotHome {
+			continue
+		}
+		projectID := strings.TrimSpace(project.ID)
+		for _, bot := range ProjectBots(project) {
+			chat := a.botChatForEntry(projectID, bot)
+			name := botEntryName(bot, chat)
+			if filter != "" && !filterMatch(a.sidebarFilter, name, project.Name) {
+				continue
+			}
+			entries = append(entries, sidebarBotEntry{
+				project: project, bot: bot, chat: chat, name: name,
+			})
+		}
+	}
+	return entries
 }
 
 func (a *App) openBot(projectID, botID string) {

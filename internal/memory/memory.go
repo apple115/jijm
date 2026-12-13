@@ -65,6 +65,7 @@ const (
 	globalDirName        = "global"
 	projectsDirName      = "projects"
 	botsDirName          = "bots"
+	prefsDirName         = "prefs"
 	sharedDirName        = "shared"
 	pendingDirName       = "pending"
 	tombstonesDirName    = "tombstones"
@@ -270,6 +271,17 @@ func (s *Store) projectDir(projectID, botID string) string {
 	return dir
 }
 
+// botPrefsDir holds one bot's preferences under its home project. The
+// directory is named for the bot even when it is the home's primary, so bot
+// preferences never mix with the home project's own memory.
+func (s *Store) botPrefsDir(projectID, botID string) string {
+	return filepath.Join(s.projectsDir(), projectID, prefsDirName, botID)
+}
+
+func (s *Store) botPrefsEntriesDir(projectID, botID string) string {
+	return filepath.Join(s.botPrefsDir(projectID, botID), entriesDirName)
+}
+
 func (s *Store) projectEntriesDir(projectID, botID string) string {
 	return filepath.Join(s.projectDir(projectID, botID), entriesDirName)
 }
@@ -307,6 +319,11 @@ func (s *Store) entriesDir(scope Scope, projectID, botID string) (string, error)
 			return "", err
 		}
 		return s.projectSharedEntriesDir(projectID), nil
+	case ScopeBot:
+		if err := validateBotPrefs(projectID, botID); err != nil {
+			return "", err
+		}
+		return s.botPrefsEntriesDir(projectID, strings.TrimSpace(botID)), nil
 	default:
 		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}
@@ -331,6 +348,11 @@ func (s *Store) indexPath(scope Scope, projectID, botID string) (string, error) 
 			return "", err
 		}
 		return filepath.Join(s.projectSharedDir(projectID), indexFileName), nil
+	case ScopeBot:
+		if err := validateBotPrefs(projectID, botID); err != nil {
+			return "", err
+		}
+		return filepath.Join(s.botPrefsDir(projectID, strings.TrimSpace(botID)), indexFileName), nil
 	default:
 		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}
@@ -445,4 +467,14 @@ func (s *Store) Pending(projectID, botID string) ([]Candidate, error) {
 		return nil, fmt.Errorf("memory: read pending: %w", err)
 	}
 	return out, nil
+}
+
+func validateBotPrefs(projectID, botID string) error {
+	if err := validateProjectID(projectID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(botID) == "" {
+		return &ValidationError{Field: "bot_id", Reason: "bot entries name their bot"}
+	}
+	return validateBotID(botID)
 }

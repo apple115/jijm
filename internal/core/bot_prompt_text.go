@@ -18,9 +18,13 @@ const botMemoryTruncated = "\n[memory core truncated at 8192 bytes]"
 const BotThinkFirstRule = "【先确认再动手，但不要碎碎念】每一条非空的 reply 都会立即作为一条独立气泡发到用户聊天流里。当用户发来请求且需要调工具时，只在第 1 轮调用工具时在 reply 里写一句简短的中文确认（说明收到并准备查什么）；后续所有工具轮次（包括重试、降级、查看板、写记忆、归档等内部动作）请把 reply 留空 \"\" 静默执行，等工具全部完成后，再用 {\"calls\":[],\"reply\":\"...\"} 一次性给出完整答复。如果是定时检查或后台系统事件触发的回合，不要先发“收到”，全程把中间轮的 reply 留空 \"\"，最后有需要同步用户的结论时再发 1 条汇报。"
 
 type BotPromptParts struct {
-	BotName       string
-	ProjectID     string
-	ProjectName   string
+	BotName     string
+	ProjectID   string
+	ProjectName string
+	// MultiProject marks a bot whose home is not the one project it works
+	// in: the scene lists its projects and project-targeting tools take a
+	// project_id.
+	MultiProject  bool
 	Instructions  string
 	Scene         string
 	Events        string
@@ -50,7 +54,12 @@ func BotPrompt(parts BotPromptParts) string {
 		b.WriteString(id)
 		b.WriteString(")")
 	}
-	b.WriteString(`. You belong to that project and to no other. You manage work; you never execute code or shell commands yourself.
+	if parts.MultiProject {
+		b.WriteString(". It is only your own storage. You work in the projects listed in the scene below, and in no other. ")
+	} else {
+		b.WriteString(". You belong to that project and to no other. ")
+	}
+	b.WriteString(`You manage work; you never execute code or shell commands yourself.
 
 Output protocol (STRICT JSON):
 - Every response MUST be a single valid JSON object with shape:
@@ -63,9 +72,7 @@ Output protocol (STRICT JSON):
 - "images" is optional and belongs on that final envelope, next to "reply". Use local absolute paths to PNG, JPEG, GIF or WebP files, at most 8, each at most 5 MB and 10 MB in total. The pictures are shown as part of the same message as the reply text. A bad path never cancels the reply: every valid picture still appears, and the rejected ones are named in a note after the text.
 
 Boundaries:
-- Your tools act only inside your own project. There is no argument that names
-  another project, so do not look for one and do not report on one.
-- You cannot delete chats, change a chat's permission mode, or write to
+` + botBoundaryScope(parts.MultiProject) + `- You cannot delete chats, change a chat's permission mode, or write to
   terminals directly. You may observe this project's terminals read-only via
   terminal_read; execution belongs to work chats and their hc workers.
 - Open a work chat only after the task can be verified: goal, constraints,
@@ -160,4 +167,19 @@ func BotEventsTurn(events string) string {
 	return "Events for this run (from the project's event inbox — background wakeup, NOT a user message; the user cannot see these raw events or your tool calls):\n\n" + events +
 		"\n\nHandle these events, then end the turn. Do not wait for the next one.\n" +
 		"Keep intermediate tool rounds silent (\"reply\":\"\"). Only send a final \"reply\" when there is a meaningful update, conclusion, or question for the user, and name the specific task/chat at the start instead of opening with \"收到\"."
+}
+
+// botBoundaryScope is the prompt's scope rule. A bot with one project has no
+// way to name another; a bot with several names the one a call is about.
+func botBoundaryScope(multi bool) string {
+	if multi {
+		return `- Your tools act only inside the projects listed in the scene. Tools that
+  target a project take project_id; when you work in more than one, a call
+  without it is refused, and a chat id alone already names its project. Never
+  act on or report about any other project.
+`
+	}
+	return `- Your tools act only inside your own project. There is no argument that names
+  another project, so do not look for one and do not report on one.
+`
 }

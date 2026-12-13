@@ -28,6 +28,15 @@ type Project struct {
 	// is absent; a writer only writes Bots and clears this alias. bot_record.go
 	// owns the reads and the migration.
 	Bot *Bot `json:"bot,omitempty"`
+	// BotHome marks a storage namespace that only holds a standalone bot's
+	// records: it has no work directory and never appears in directory
+	// pickers. See bot_ownership.go.
+	BotHome bool `json:"bot_home,omitempty"`
+	// OwnerHomeID and OwnerBotID name the bot that owns this work directory.
+	// Both empty is the legacy default: the project's own primary bot. The
+	// pair changes together, so a merge treats it as one field.
+	OwnerHomeID string `json:"owner_home_id,omitempty"`
+	OwnerBotID  string `json:"owner_bot_id,omitempty"`
 }
 
 // Host is the machine a project lives on for display: "local" when it is

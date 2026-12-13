@@ -35,8 +35,20 @@ type Project struct {
 	// Bot is the legacy single-bot record. A row written before bots were a
 	// list carries it and no Bots; readers synthesize the list. A bots write
 	// clears it in the same op.
-	Bot    *Bot             `json:"bot,omitempty"`
+	Bot *Bot `json:"bot,omitempty"`
+	// BotHome marks a storage namespace for a standalone bot: no directory.
+	BotHome bool `json:"bot_home,omitempty"`
+	// Owner names the bot that owns this work directory. The pair is one
+	// last-writer-wins field: a write replaces both ids, and an empty value
+	// (not nil) is a real write that restores the project's own primary bot.
+	Owner  *ProjectOwner    `json:"owner,omitempty"`
 	Fields map[string]Stamp `json:"fields,omitempty"`
+}
+
+// ProjectOwner is the bot a project is assigned to, as stored.
+type ProjectOwner struct {
+	HomeID string `json:"home_id,omitempty"`
+	BotID  string `json:"bot_id,omitempty"`
 }
 
 // Bot is the projection of one project's bot record: the stored fields of
@@ -365,6 +377,18 @@ func overlayProject(dst, src *Project) {
 	mergeString("name", &dst.Name, src.Name)
 	mergeString("machine", &dst.Machine, src.Machine)
 	mergeString("path", &dst.Path, src.Path)
+	if localFieldWins(dst.Fields, src.Fields, "bot_home", !dst.BotHome, !src.BotHome) {
+		dst.BotHome = src.BotHome
+		copyStamp(dst.Fields, src.Fields, "bot_home")
+	}
+	if localFieldWins(dst.Fields, src.Fields, "owner", dst.Owner == nil, src.Owner == nil) {
+		dst.Owner = nil
+		if src.Owner != nil {
+			owner := *src.Owner
+			dst.Owner = &owner
+		}
+		copyStamp(dst.Fields, src.Fields, "owner")
+	}
 	// The two bot fields are merged independently: a peer that predates the
 	// list keeps the legacy record, and a peer that predates the whole bot
 	// model keeps neither value.
@@ -460,6 +484,10 @@ func cloneProjectRow(src *Project) *Project {
 	out := *src
 	out.Bots = cloneBotRows(src.Bots)
 	out.Bot = cloneBotRow(src.Bot)
+	if src.Owner != nil {
+		owner := *src.Owner
+		out.Owner = &owner
+	}
 	out.Fields = cloneStamps(src.Fields)
 	return &out
 }
@@ -594,6 +622,9 @@ type upsertPayload struct {
 	// record alone, so a writer that predates bots (or a project list that
 	// dropped it) cannot erase one.
 	Bot *Bot `json:"bot,omitempty"`
+	// BotHome and Owner follow the pointer rule: nil leaves the row alone.
+	BotHome *bool         `json:"bot_home,omitempty"`
+	Owner   *ProjectOwner `json:"owner,omitempty"`
 	// Bots is a project's whole bot list. A nil pointer means "leave this
 	// project's list alone"; a non-nil pointer replaces it, and an empty list
 	// means the project has no bots. A bots write clears the legacy Bot in
@@ -701,6 +732,13 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 	}
 	if p.Path != nil && setField(proj.Fields, "path", stamp) {
 		proj.Path = *p.Path
+	}
+	if p.BotHome != nil && setField(proj.Fields, "bot_home", stamp) {
+		proj.BotHome = *p.BotHome
+	}
+	if p.Owner != nil && setField(proj.Fields, "owner", stamp) {
+		owner := *p.Owner
+		proj.Owner = &owner
 	}
 	if p.Bots != nil && setField(proj.Fields, "bots", stamp) {
 		bots := make([]Bot, len(*p.Bots))

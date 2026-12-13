@@ -243,9 +243,9 @@ func (a *App) newChatButton() {
 				})
 			}
 			add("", generalChatName(), jui.IconChat)
-			if len(a.projects) > 0 {
+			if projects := a.workProjects(); len(projects) > 0 {
 				m.Separator()
-				for _, p := range a.projects {
+				for _, p := range projects {
 					add(p.ID, p.Name, jui.IconFolder)
 				}
 			}
@@ -384,6 +384,9 @@ func sameSidebarBot(a, b sidebarBotEntry) bool {
 func (a *App) chatHistory() {
 	t := ui.Current().Theme()
 	groups := selFunc(a, a.historyGroups, sameHistoryGroups)
+	standalone := selFunc(a, a.standaloneBotEntries, func(x, y []sidebarBotEntry) bool {
+		return slices.EqualFunc(x, y, sameSidebarBot)
+	})
 	filterOpen := sel(a, func() bool { return a.workbenchChatFilterOpen })
 	unreadOnly := sel(a, func() bool { return a.workbenchUnreadOnly })
 	filterSig := a.bindString(&a.workbenchChatFilter)
@@ -466,13 +469,19 @@ func (a *App) chatHistory() {
 		})
 	})
 
-	ui.Show(func() bool { return len(groups.Get()) == 0 }, func() {
+	ui.Show(func() bool { return len(groups.Get()) == 0 && len(standalone.Get()) == 0 }, func() {
 		ui.Text(i18n.T("No chats", "暂无对话")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
 	}, func() {
 		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
 		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.Dynamic(func() {
+					if entries := standalone.Get(); len(entries) > 0 {
+						ui.Text(i18n.T("Bots", "Bot")).Style(s.FontSize(11), s.FontWeight(500), s.Padding(4, 8, 0, 8), s.TextColor(s.Palette.TextMuted))
+						for _, entry := range entries {
+							a.workbenchBotRow(entry, s.Width(s.Fill))
+						}
+					}
 					for _, g := range groups.Get() {
 						ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(24), s.Gap(5), s.Padding(4, 4, 0, 8), s.Align(s.Center)).Children(func() {
 							ui.Text(g.name).Style(s.FontSize(11), s.FontWeight(500), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)

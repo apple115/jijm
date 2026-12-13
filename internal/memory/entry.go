@@ -20,16 +20,21 @@ const (
 	ScopeGlobal        Scope = "global"
 	ScopeProject       Scope = "project"
 	ScopeProjectShared Scope = "project_shared"
+	// ScopeBot is one bot's own preferences. It lives with the bot's home
+	// project and follows the bot into every project it works on, so it is
+	// kept apart from that home project's memory.
+	ScopeBot Scope = "bot"
 )
 
-// ParseScope parses a scope name. "bot" is accepted as an alias for
-// ScopeProject (the calling bot's own private project memory).
+// ParseScope parses a scope name.
 func ParseScope(raw string) (Scope, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case string(ScopeGlobal):
 		return ScopeGlobal, nil
-	case string(ScopeProject), "bot":
+	case string(ScopeProject):
 		return ScopeProject, nil
+	case string(ScopeBot):
+		return ScopeBot, nil
 	case string(ScopeProjectShared), "shared":
 		return ScopeProjectShared, nil
 	default:
@@ -161,10 +166,20 @@ func (e Entry) Summary(limit int) string {
 // curated conclusion that cannot be traced back to the transcript is just the
 // model's opinion at that moment, not a project fact.
 func (e Entry) Validate() error {
-	if e.Scope != ScopeGlobal && e.Scope != ScopeProject && e.Scope != ScopeProjectShared {
+	if e.Scope != ScopeGlobal && e.Scope != ScopeProject && e.Scope != ScopeProjectShared && e.Scope != ScopeBot {
 		return &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", e.Scope)}
 	}
 	switch e.Scope {
+	case ScopeBot:
+		if err := validateProjectID(e.ProjectID); err != nil {
+			return err
+		}
+		if strings.TrimSpace(e.BotID) == "" {
+			return &ValidationError{Field: "bot_id", Reason: "bot entries name their bot"}
+		}
+		if err := validateBotID(e.BotID); err != nil {
+			return err
+		}
 	case ScopeProject:
 		if err := validateProjectID(e.ProjectID); err != nil {
 			return err
@@ -221,6 +236,9 @@ func (e *Entry) normalize(now time.Time) {
 	case ScopeProjectShared:
 		e.ProjectID = strings.TrimSpace(e.ProjectID)
 		e.BotID = ""
+	case ScopeBot:
+		e.ProjectID = strings.TrimSpace(e.ProjectID)
+		e.BotID = strings.TrimSpace(e.BotID)
 	default:
 		e.ProjectID = strings.TrimSpace(e.ProjectID)
 		e.BotID = normalizeBotID(e.ProjectID, e.BotID)
@@ -460,13 +478,16 @@ func renderEntry(e Entry) []byte {
 	writeField(&b, "id", encodeValue(e.ID))
 	writeField(&b, "scope", encodeValue(string(e.Scope)))
 	projectID := ""
-	if e.Scope == ScopeProject || e.Scope == ScopeProjectShared {
+	if e.Scope == ScopeProject || e.Scope == ScopeProjectShared || e.Scope == ScopeBot {
 		projectID = e.ProjectID
 	}
 	writeField(&b, "project_id", encodeValue(projectID))
 	botID := ""
-	if e.Scope == ScopeProject {
+	switch e.Scope {
+	case ScopeProject:
 		botID = normalizeBotID(e.ProjectID, e.BotID)
+	case ScopeBot:
+		botID = e.BotID
 	}
 	writeField(&b, "bot_id", encodeValue(botID))
 	writeField(&b, "kind", encodeValue(string(e.Kind)))
@@ -677,7 +698,7 @@ func entryFromFile(path string, scope Scope, projectID, botID string) (Entry, er
 		ProjectID: projectID,
 		// The directory is authoritative: a hand edit that drops bot_id
 		// cannot move the entry to another bot.
-		BotID:        normalizeBotID(projectID, botID),
+		BotID:        entryBotID(scope, projectID, botID),
 		Kind:         Kind(strings.ToLower(decodeValue(doc.fields["kind"]))),
 		Created:      parseTime(doc.fields["created"]),
 		Updated:      parseTime(doc.fields["updated"]),
@@ -741,4 +762,13 @@ func collapse(s string) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// entryBotID is the bot an entry read from a directory belongs to. Project
+// scope collapses the primary to empty; bot scope always names its bot.
+func entryBotID(scope Scope, projectID, botID string) string {
+	if scope == ScopeBot {
+		return strings.TrimSpace(botID)
+	}
+	return normalizeBotID(projectID, botID)
 }

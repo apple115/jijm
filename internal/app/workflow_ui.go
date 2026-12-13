@@ -100,13 +100,15 @@ func filterMatch(query string, fields ...string) bool {
 	return true
 }
 
-// filteredProjects is the project page's list under the sidebar filter.
+// filteredProjects is the project page's list under the sidebar filter. A
+// standalone bot's storage home is not a directory and never appears.
 func (a *App) filteredProjects() []Project {
+	projects := a.workProjects()
 	if cleanName(a.sidebarFilter) == "" {
-		return a.projects
+		return projects
 	}
-	out := make([]Project, 0, len(a.projects))
-	for _, p := range a.projects {
+	out := make([]Project, 0, len(projects))
+	for _, p := range projects {
 		if filterMatch(a.sidebarFilter, p.Name) {
 			out = append(out, p)
 		}

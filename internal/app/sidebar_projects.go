@@ -107,10 +107,13 @@ func (a *App) sidebarGroupsForFrame() []sidebarProjectGroup {
 }
 
 func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
-	groups := make([]sidebarProjectGroup, len(a.projects))
-	indices := make(map[string]int, len(a.projects))
-	matches := make([]bool, len(a.projects))
-	for i, p := range a.projects {
+	// A BotHome row is a bot's storage, not a directory the person works in,
+	// so it never gets a project group: its bot lives in the Bots rows.
+	projects := core.WorkProjects(a.projects)
+	groups := make([]sidebarProjectGroup, len(projects))
+	indices := make(map[string]int, len(projects))
+	matches := make([]bool, len(projects))
+	for i, p := range projects {
 		groups[i].project = p
 		indices[p.ID] = i
 		matches[i] = filterMatch(a.sidebarFilter, p.Name, p.Host(), p.Path)
@@ -146,7 +149,7 @@ func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
 			out = append(out, group)
 		}
 	}
-	if len(ungrouped) > 0 || (len(a.projects) == 0 && cleanName(a.sidebarFilter) == "") {
+	if len(ungrouped) > 0 || (len(projects) == 0 && cleanName(a.sidebarFilter) == "") {
 		sortChatsByRecency(ungrouped)
 		out = append(out, sidebarProjectGroup{chats: ungrouped})
 	}
@@ -561,7 +564,7 @@ func (a *App) selectSidebarProject(id string) {
 func (a *App) sidebarProjectPickerPanel() {
 	c := ui.Current()
 	t := c.Theme()
-	projects := selFunc(a, func() []Project { return a.projects }, sidebarSameProjectIDs)
+	projects := selFunc(a, func() []Project { return core.WorkProjects(a.projects) }, sidebarSameProjectIDs)
 	panel := ui.Column().Label("project picker").Style(s.Width(s.Fill))
 	panel.Children(func() {
 		ui.For(projects, func(project Project) string { return strings.TrimSpace(project.ID) }, func(project Project) {
@@ -612,6 +615,20 @@ func (a *App) sidebarProjectPickerPanel() {
 				a.selectSidebarProject(id)
 				a.publishUI()
 			})
+		})
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(6, 0, 6, 0), s.Background(s.Palette.Border))
+		standalone := ui.ButtonBase().Label("sidebar new standalone bot").Style(
+			s.Width(s.Fill), s.Padding(7, 8), s.Radius(6), s.Gap(7), s.Align(s.Center),
+			s.Hover(s.Background(s.Palette.SurfaceHover))).
+			Tooltip(i18n.T("A Bot without a project, free to take on several projects", "不属于任何项目、可以负责多个项目的 Bot"))
+		standalone.Children(func() {
+			ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text(i18n.T("New standalone Bot", "新建独立 Bot")).Style(
+				s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true))
+		})
+		standalone.OnClick(func() {
+			a.openNewBotDialog("")
+			a.publishUI()
 		})
 	})
 }

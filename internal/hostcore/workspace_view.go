@@ -36,8 +36,15 @@ func WorkspaceSnapshot(version uint64, projects []core.Project, runs []core.Run,
 		if _, exists := projectNames[project.ID]; project.ID != "" && !exists {
 			projectNames[project.ID] = project.Name
 		}
+		bots := core.ProjectBots(project)
+		summaryBots := make([]remote.ProjectBotSummary, 0, len(bots))
+		for _, bot := range bots {
+			summaryBots = append(summaryBots, remote.ProjectBotSummary{ID: bot.Key(), Name: bot.Name})
+		}
 		snapshot.Projects = append(snapshot.Projects, remote.ProjectSummary{
 			ID: project.ID, Name: project.Name, Machine: project.Host(), Path: project.Path, HostID: project.HostID,
+			BotHome: project.BotHome, OwnerHomeID: project.OwnerHomeID, OwnerBotID: project.OwnerBotID,
+			Bots: summaryBots,
 		})
 	}
 	runsByChat := make(map[string][]core.Run)
@@ -72,6 +79,7 @@ func WorkspaceSnapshot(version uint64, projects []core.Project, runs []core.Run,
 		snapshot.Chats = append(snapshot.Chats, remote.ChatSummary{
 			ID: meta.ID, Title: meta.Title, ProjectID: meta.ProjectID, ProjectName: projectNames[meta.ProjectID],
 			UpdatedMS: updated, Preview: preview, Role: core.ChatRoleOf(meta), BotID: strings.TrimSpace(meta.BotID), HostID: meta.HostID,
+			ParentChat:    strings.TrimSpace(meta.ParentChat),
 			Status:        core.ChatActivity(meta.ID, runs, chat.Working, chat.PendingApproval),
 			TurnRunning:   &turnRunning,
 			Hibernated:    chat.Hibernated,

@@ -162,8 +162,9 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 		run:      func() { a.openSettings() },
 	})
 
-	// Quick-jump targets: projects and unarchived chats.
-	for _, p := range a.projects {
+	// Quick-jump targets: projects and unarchived chats. A standalone bot's
+	// storage home is not a place the person works, so it is not a jump.
+	for _, p := range a.workProjects() {
 		proj := p
 		name := strings.TrimSpace(proj.Name)
 		if name == "" {

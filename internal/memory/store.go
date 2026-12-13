@@ -56,6 +56,21 @@ func (s *Store) entriesDirs() ([]entryDir, error) {
 			scope:     ScopeProjectShared,
 			projectID: projectID,
 		})
+		prefs, err := os.ReadDir(filepath.Join(s.projectsDir(), projectID, prefsDirName))
+		if err != nil && !isNotExist(err) {
+			return nil, fmt.Errorf("memory: read preferences of %s: %w", projectID, err)
+		}
+		for _, pref := range prefs {
+			if !pref.IsDir() || strings.HasPrefix(pref.Name(), ".") || !validExistingID(pref.Name()) {
+				continue
+			}
+			dirs = append(dirs, entryDir{
+				dir:       s.botPrefsEntriesDir(projectID, pref.Name()),
+				scope:     ScopeBot,
+				projectID: projectID,
+				botID:     pref.Name(),
+			})
+		}
 		// The bots/ subtree is one level below a project, never a project of
 		// its own. Each valid child directory is one bot's entry tree.
 		bots, err := os.ReadDir(s.projectDir(projectID, ""))
@@ -155,6 +170,12 @@ func (s *Store) loadEntries(scope Scope, projectID, botID string) ([]Entry, erro
 			return nil, err
 		}
 		return readEntriesDir(entryDir{dir: s.projectSharedEntriesDir(projectID), scope: ScopeProjectShared, projectID: projectID})
+	case ScopeBot:
+		if err := validateBotPrefs(projectID, botID); err != nil {
+			return nil, err
+		}
+		botID = strings.TrimSpace(botID)
+		return readEntriesDir(entryDir{dir: s.botPrefsEntriesDir(projectID, botID), scope: ScopeBot, projectID: projectID, botID: botID})
 	case "":
 		dirs, err := s.entriesDirs()
 		if err != nil {
@@ -250,6 +271,10 @@ func (s *Store) WriteEntry(e Entry) (Entry, error) {
 		if err := s.ensureProjectSharedLayout(e.ProjectID); err != nil {
 			return Entry{}, err
 		}
+	case ScopeBot:
+		if err := os.MkdirAll(s.botPrefsEntriesDir(e.ProjectID, e.BotID), 0o700); err != nil {
+			return Entry{}, fmt.Errorf("memory: create bot preferences: %w", err)
+		}
 	}
 	dir, err := s.entriesDir(e.Scope, e.ProjectID, e.BotID)
 	if err != nil {
@@ -318,6 +343,8 @@ func describeScope(scope Scope, projectID, botID string) string {
 		return "project " + projectID
 	case ScopeProjectShared:
 		return "project " + projectID + " shared"
+	case ScopeBot:
+		return "project " + projectID + " bot " + botID + " preferences"
 	default:
 		return "global"
 	}
@@ -617,7 +644,7 @@ const defaultSearchLimit = 20
 // Results are ordered by match count and then recency.
 func (s *Store) Search(opts SearchOptions) ([]Entry, error) {
 	scope := opts.Scope
-	if scope != "" && scope != ScopeGlobal && scope != ScopeProject && scope != ScopeProjectShared {
+	if scope != "" && scope != ScopeGlobal && scope != ScopeProject && scope != ScopeProjectShared && scope != ScopeBot {
 		return nil, &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}
 	entries, err := s.loadEntries(scope, opts.ProjectID, opts.BotID)
@@ -717,6 +744,8 @@ func renderIndex(scope Scope, projectID, botID string, entries []Entry) string {
 		}
 	case ScopeProjectShared:
 		fmt.Fprintf(&b, "Project: %s (shared)\n\n", projectID)
+	case ScopeBot:
+		fmt.Fprintf(&b, "Project: %s · bot preferences: %s\n\n", projectID, botID)
 	default:
 		b.WriteString("Global memory.\n\n")
 	}

@@ -116,7 +116,7 @@ func (a *App) settingsProjects() {
 		panel := ui.Column().Style(s.Width(s.Fill), s.Gap(24)).Label("projects page")
 		panel.Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				ui.Text(i18n.Tf("%d projects", "%d 个项目", len(a.projects))).
+				ui.Text(i18n.Tf("%d projects", "%d 个项目", len(a.workProjects()))).
 					Style(s.FontSize(14), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true)).
 					Label("project count")
 				ui.Spacer()

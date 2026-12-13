@@ -94,14 +94,27 @@ var (
 )
 
 // Scope is everything a tool call may rely on after the seam resolved the bot
-// chat. BotID is the value work chats carry in Chat.BotID; Project is the
-// bot's one project and is the only project any tool may touch.
+// chat. BotID is the value work chats carry in Chat.BotID. HomeID is the
+// project the bot chat lives in: its runtime state (timers, watches, bot
+// preferences) belongs there. ProjectID and Project name the work project the
+// current call acts on; ResolveScope starts them at the home and Retarget
+// moves them to the project a call selects. Work lists every project the bot
+// may act in, and no tool may touch another.
 type Scope struct {
 	BotChatID string
 	BotID     string
+	HomeID    string
+	// BotHome is true when the home is a storage namespace with no work
+	// directory of its own.
+	BotHome   bool
 	ProjectID string
 	Project   core.Project
+	Work      []core.Project
 	Bot       core.Bot
+	// requireLocal and deviceID carry ScopeOptions.RequireLocalProject to
+	// Retarget, which must refuse a work project bound to another host.
+	requireLocal bool
+	deviceID     string
 	// Turn is the bot chat's current turn, used to stamp a memory source.
 	Turn int
 }
@@ -193,12 +206,17 @@ func ResolveScope(r Reader, botChatID string, opts ScopeOptions) (Scope, error) 
 		items = nil
 	}
 	return Scope{
-		BotChatID: id,
-		BotID:     botID,
-		ProjectID: projectID,
-		Project:   project,
-		Bot:       bot,
-		Turn:      Turn(items),
+		BotChatID:    id,
+		BotID:        botID,
+		HomeID:       projectID,
+		BotHome:      project.BotHome,
+		ProjectID:    projectID,
+		Project:      project,
+		Work:         core.BotProjects(r.Projects(), projectID, botID),
+		Bot:          bot,
+		Turn:         Turn(items),
+		requireLocal: opts.RequireLocalProject,
+		deviceID:     deviceID,
 	}, nil
 }
 
@@ -216,6 +234,14 @@ func ChatInScope(r Reader, scope Scope, raw string) (core.Chat, error) {
 	if strings.TrimSpace(meta.ProjectID) != scope.ProjectID {
 		return core.Chat{}, fmt.Errorf("%w: chat %q belongs to project %q", ErrScope, id,
 			strings.TrimSpace(meta.ProjectID))
+	}
+	// A standalone bot's home is storage, not a project: only the bot's own
+	// conversations live there.
+	if scope.BotHome && scope.ProjectID == scope.HomeID && core.ChatRoleOf(meta) != core.ChatRoleBot {
+		return core.Chat{}, fmt.Errorf("%w: chat %q is not one of this bot's conversations", ErrScope, id)
+	}
+	if scope.requireLocal && !LocalChat(meta, scope.deviceID) {
+		return core.Chat{}, fmt.Errorf("%w: chat %q is bound to another host", ErrScope, id)
 	}
 	return meta, nil
 }

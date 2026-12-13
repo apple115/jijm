@@ -82,6 +82,9 @@ func (t *BotTools) Handle(ctx context.Context, botChatID, op string, args json.R
 		return nil, err
 	}
 	op = strings.ToLower(strings.TrimSpace(op))
+	if scope, err = scope.Retarget(t, op, args); err != nil {
+		return nil, err
+	}
 	switch op {
 	case bottools.OpProjectBoard:
 		return t.projectBoard(scope, args)
@@ -117,7 +120,7 @@ func (t *BotTools) Handle(ctx context.Context, botChatID, op string, args json.R
 		if t.cfg.CronTimers == nil {
 			return nil, ErrBotToolUnavailable
 		}
-		timers, err := t.cfg.CronTimers(scope.ProjectID, scope.BotID)
+		timers, err := t.cfg.CronTimers(scope.HomeID, scope.BotID)
 		if err != nil {
 			return nil, err
 		}
@@ -490,7 +493,7 @@ func (t *BotTools) chatWatch(scope botToolScope, raw json.RawMessage) (any, erro
 	if err := bottools.MayWatch(scope, meta); err != nil {
 		return nil, err
 	}
-	root, err := core.BotRuntimeRoot(scope.ProjectID)
+	root, err := core.BotRuntimeRoot(scope.HomeID)
 	if err != nil {
 		return nil, err
 	}
@@ -501,9 +504,9 @@ func (t *BotTools) chatWatch(scope botToolScope, raw json.RawMessage) (any, erro
 			return nil, err
 		}
 		return core.BotWatchResult{ChatID: meta.ID, Watching: true, Added: false,
-			Watched: core.CountBotWatches(watches, scope.ProjectID, scope.BotID), Limit: core.BotWatchLimit}, nil
+			Watched: core.CountBotWatches(watches, scope.HomeID, scope.BotID), Limit: core.BotWatchLimit}, nil
 	}
-	result, err := core.RegisterBotWatch(root, scope.ProjectID, scope.BotID, meta.ID, t.now(), core.BotWatchLimit)
+	result, err := core.RegisterBotWatch(root, scope.HomeID, scope.BotID, meta.ID, t.now(), core.BotWatchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBotToolPolicy, err)
 	}
@@ -556,7 +559,7 @@ func (t *BotTools) syncGoalCheck(scope botToolScope, goal memory.Goal, now time.
 	id := bottools.GoalTimerPrefix + goal.ID
 	if !goal.IsActive() || len(goal.OpenSteps()) == 0 {
 		if t.cfg.CancelTimer != nil {
-			if err := t.cfg.CancelTimer(scope.ProjectID, scope.BotID, id); err != nil {
+			if err := t.cfg.CancelTimer(scope.HomeID, scope.BotID, id); err != nil {
 				return time.Time{}, err
 			}
 		}
@@ -566,15 +569,16 @@ func (t *BotTools) syncGoalCheck(scope botToolScope, goal memory.Goal, now time.
 		return time.Time{}, nil
 	}
 	payload, err := json.Marshal(map[string]string{
-		"kind":    "goal",
-		"goal_id": goal.ID,
-		"title":   goal.Title,
+		"kind":       "goal",
+		"goal_id":    goal.ID,
+		"title":      goal.Title,
+		"project_id": scope.ProjectID,
 	})
 	if err != nil {
 		return time.Time{}, err
 	}
 	at := now.Add(bottools.GoalCheckEvery)
-	if err := t.cfg.UpsertTimer(scope.ProjectID, scope.BotID, scope.BotChatID, id, bottools.GoalCheckEvent, at, payload); err != nil {
+	if err := t.cfg.UpsertTimer(scope.HomeID, scope.BotID, scope.BotChatID, id, bottools.GoalCheckEvent, at, payload); err != nil {
 		return time.Time{}, err
 	}
 	return at, nil
@@ -603,7 +607,7 @@ func (t *BotTools) wait(scope botToolScope, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	at := t.now().Add(time.Duration(args.InMinutes) * time.Minute)
-	if err := t.cfg.UpsertTimer(scope.ProjectID, scope.BotID, target, bottools.WaitTimerPrefix+target, "", at, payload); err != nil {
+	if err := t.cfg.UpsertTimer(scope.HomeID, scope.BotID, target, bottools.WaitTimerPrefix+target, "", at, payload); err != nil {
 		return nil, err
 	}
 	return botToolWaitResult{

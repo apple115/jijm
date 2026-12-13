@@ -47,6 +47,17 @@ func (s *Store) Core(scope Scope, projectID, botID string) (string, error) {
 			return "", err
 		}
 	}
+	var prefs []Entry
+	if scope == ScopeProject {
+		key := strings.TrimSpace(botID)
+		if key == "" {
+			key = projectID
+		}
+		prefs, err = s.Current(ScopeBot, projectID, key)
+		if err != nil {
+			return "", err
+		}
+	}
 	var goals []Goal
 	if scope == ScopeProject {
 		goals, err = s.ActiveGoals(projectID, botID)
@@ -70,6 +81,8 @@ func (s *Store) Core(scope Scope, projectID, botID string) (string, error) {
 		{title: "Shared project instructions", entries: shared, wantKinds: []Kind{KindInstruction}},
 		{title: "Shared project preferences", entries: shared, wantKinds: []Kind{KindNote}, allowNotes: true},
 		{title: "Shared project commitments", entries: shared, wantKinds: []Kind{KindGoal}},
+		{title: "Bot instructions", entries: prefs, wantKinds: []Kind{KindInstruction}},
+		{title: "Bot preferences", entries: prefs, wantKinds: []Kind{KindNote}, allowNotes: true},
 		{title: "Project instructions", entries: project, wantKinds: []Kind{KindInstruction}},
 		{title: "Project preferences", entries: project, wantKinds: []Kind{KindNote}, allowNotes: true},
 		{title: "Project commitments", entries: project, wantKinds: []Kind{KindGoal}},

@@ -272,6 +272,14 @@ func (r *BotRuntime) chatOwners(meta core.Chat) []botRuntimeOwner {
 	}
 	if core.ChatRoleOf(meta) == core.ChatRoleWork {
 		add(projectID, meta.BotID)
+		// A work directory assigned to a bot owned elsewhere reports to
+		// that bot's home, which is not the directory's own project.
+		if project, ok := r.localProject(projectID); ok {
+			home, key := core.ProjectOwner(project)
+			if home != "" && home != projectID && key == core.NormalizeChatRef(meta.BotID) {
+				add(home, key)
+			}
+		}
 	}
 	scan := func(root, fallbackProject, fallbackBot string) {
 		watches, err := core.LoadBotWatches(root)

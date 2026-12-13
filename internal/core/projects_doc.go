@@ -212,8 +212,48 @@ func CloneProjects(projects []Project) []Project {
 // bot list is deliberately excluded: it is merged record by record, so a bot
 // change does not hide (or cause) a row-level conflict.
 func SameProjectFields(a, b Project) bool {
+	return sameProjectCore(a, b) && sameProjectOwner(a, b)
+}
+
+// sameProjectCore compares everything but the owner pair; the two groups are
+// merged independently so a rename never conflicts with a reassignment.
+func sameProjectCore(a, b Project) bool {
 	return a.ID == b.ID && a.Name == b.Name && a.Machine == b.Machine &&
-		a.Path == b.Path && a.Created == b.Created
+		a.Path == b.Path && a.Created == b.Created && a.BotHome == b.BotHome
+}
+
+func sameProjectOwner(a, b Project) bool {
+	return a.OwnerHomeID == b.OwnerHomeID && a.OwnerBotID == b.OwnerBotID
+}
+
+// mergeProjectGroups combines a row both sides changed when each field group
+// changed on at most one side. It reports false when a group changed
+// differently on both sides, which stays an ordinary row conflict.
+func mergeProjectGroups(base, local, remote Project) (Project, bool) {
+	pick := func(same func(a, b Project) bool) (fromLocal, ok bool) {
+		switch {
+		case same(local, remote), same(remote, base):
+			return true, true
+		case same(local, base):
+			return false, true
+		}
+		return false, false
+	}
+	core, okCore := pick(sameProjectCore)
+	owner, okOwner := pick(sameProjectOwner)
+	if !okCore || !okOwner {
+		return Project{}, false
+	}
+	out := local
+	if !core {
+		out = remote
+	}
+	if owner {
+		out.OwnerHomeID, out.OwnerBotID = local.OwnerHomeID, local.OwnerBotID
+	} else {
+		out.OwnerHomeID, out.OwnerBotID = remote.OwnerHomeID, remote.OwnerBotID
+	}
+	return out, true
 }
 
 // SameProject is full equality, including the bot list compared by Key and
@@ -230,6 +270,33 @@ func SameProject(a, b Project) bool {
 // A reorder of the list is not a change; a same-bot edit on both sides resolves
 // to the remote copy and counts as a conflict.
 func MergeProjects(base, local, remote []Project) ([]Project, int) {
+	remote = CloneProjects(remote)
+	local = CloneProjects(local)
+	baseByIDEarly := make(map[string]Project, len(base))
+	for _, p := range base {
+		baseByIDEarly[p.ID] = p
+	}
+	remoteIdx := make(map[string]int, len(remote))
+	for i, p := range remote {
+		remoteIdx[p.ID] = i
+	}
+	for i, l := range local {
+		b, inBase := baseByIDEarly[l.ID]
+		j, inRemote := remoteIdx[l.ID]
+		if !inBase || !inRemote {
+			continue
+		}
+		r := remote[j]
+		if SameProjectFields(l, b) || SameProjectFields(r, b) || SameProjectFields(l, r) {
+			continue
+		}
+		// Both sides changed the row. Disjoint field groups combine; the
+		// bot list is merged separately below from the untouched copies.
+		if combined, ok := mergeProjectGroups(b, l, r); ok {
+			local[i], remote[j] = combined, combined
+			local[i].Bots, remote[j].Bots = l.Bots, r.Bots
+		}
+	}
 	merged, conflicts := MergeDocList(base, local, remote, ProjectID, SameProjectFields)
 	if len(merged) == 0 {
 		return merged, conflicts

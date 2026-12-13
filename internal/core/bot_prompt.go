@@ -43,6 +43,7 @@ func BotSystemPrompt(snap BotRunSnapshot, parts BotPromptScene) string {
 		BotName:       snap.Bot.Name,
 		ProjectID:     snap.ProjectID,
 		ProjectName:   snap.ProjectName,
+		MultiProject:  snap.MultiProject(),
 		Instructions:  parts.Instructions,
 		Scene:         parts.Scene,
 		MemoryCore:    parts.MemoryCore,
@@ -58,6 +59,7 @@ func BotFullPrompt(snap BotRunSnapshot, parts BotPromptScene) string {
 		BotName:       snap.Bot.Name,
 		ProjectID:     snap.ProjectID,
 		ProjectName:   snap.ProjectName,
+		MultiProject:  snap.MultiProject(),
 		Instructions:  parts.Instructions,
 		Scene:         parts.Scene,
 		Events:        parts.Events,
@@ -111,6 +113,9 @@ func botSceneText(snap BotRunSnapshot) string {
 	// stale in a long-lived sidecar. Every bot turn, typed or claimed, carries
 	// the local exact time instead.
 
+	if snap.MultiProject() {
+		botSceneProjects(&b, snap)
+	}
 	b.WriteString("\nBoard summary (deterministic, from chat and run state):\n")
 	if len(snap.Board.Groups) == 0 {
 		b.WriteString("- the board is empty\n")
@@ -496,4 +501,41 @@ func BotCapRunes(text string, max int) string {
 // to botSystemPrompt.
 func (snap BotRunSnapshot) PromptParts(req bot.RunRequest) BotPromptScene {
 	return BotPromptPartsFor(snap, req)
+}
+
+// MultiProject reports whether the bot works in projects other than the one
+// its chat lives in, so the scene must name them.
+func (snap BotRunSnapshot) MultiProject() bool {
+	return snap.BotHome || len(snap.WorkProjects) > 1
+}
+
+// botSceneProjects lists each project the bot works in with the chats it owns
+// there. Unlike the board, an unstarted chat is listed: a freshly opened work
+// chat is how the bot knows it already delegated.
+func botSceneProjects(b *strings.Builder, snap BotRunSnapshot) {
+	b.WriteString("\nProjects you work in (pass project_id to tools that target a project):\n")
+	if len(snap.WorkProjects) == 0 {
+		b.WriteString("- none yet; a person assigns projects to you\n")
+		return
+	}
+	ownerID := botSceneOwnerID(snap)
+	for _, project := range snap.WorkProjects {
+		name := strings.TrimSpace(project.Name)
+		if name == "" {
+			name = project.ID
+		}
+		fmt.Fprintf(b, "- %s (project_id %s, path %s)\n", name, project.ID, project.Path)
+		shown := 0
+		for _, chat := range snap.Chats {
+			if strings.TrimSpace(chat.ProjectID) != project.ID || NormalizeChatRef(chat.BotID) != ownerID ||
+				NormalizeChatRole(chat.Role) == ChatRoleBot {
+				continue
+			}
+			if shown == botSceneChatLimit {
+				break
+			}
+			fmt.Fprintf(b, "  - %s (chat %s, %s)\n", chat.Title, chat.ID, botSceneChatStatus(chat))
+			shown++
+		}
+	}
 }

@@ -138,6 +138,56 @@ func (f *botToolsFixture) handle(op string, args any) (any, error) {
 func timeNow() time.Time   { return time.Now() }
 func timeNowMillis() int64 { return time.Now().UnixMilli() }
 
+func TestBotToolsProjectSelector(t *testing.T) {
+	f := newBotToolsFixture(t, nil)
+	for _, tc := range []struct {
+		name string
+		args any
+		want error
+	}{
+		{"authorized", map[string]any{"project_id": botToolsProjectID}, nil},
+		{"unauthorized", map[string]any{"project_id": botToolsOtherID}, ErrBotToolScope},
+		{"wrong type", `{"project_id":42}`, ErrBotToolPolicy},
+		{"unknown argument", map[string]any{"project_id": botToolsProjectID, "extra": true}, ErrBotToolPolicy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value, err := f.handle(bottools.OpProjectBoard, tc.args)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			if err == nil && value.(botToolBoardResult).ProjectID != botToolsProjectID {
+				t.Fatalf("board = %+v", value)
+			}
+		})
+	}
+}
+
+func TestBotToolsBotPreferenceIsSeparateFromHomeProjectMemory(t *testing.T) {
+	f := newBotToolsFixture(t, nil)
+	for _, scope := range []string{"bot", "project"} {
+		value, err := f.handle(bottools.OpRemember, map[string]any{
+			"scope": scope, "kind": "note", "text": "Use concise headings for " + scope,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result := value.(botToolRememberResult); result.Scope != scope || result.ProjectID != botToolsProjectID {
+			t.Errorf("remember %s = %+v", scope, result)
+		}
+	}
+	for _, scope := range []string{"bot", "project"} {
+		value, err := f.handle(bottools.OpMemorySearch, map[string]any{"query": "headings", "scope": scope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := value.(botToolMemoryResult)
+		if result.Scope != scope || result.Count != 1 || result.Entries[0].Scope != scope ||
+			result.Entries[0].Body != "Use concise headings for "+scope {
+			t.Errorf("search %s = %+v", scope, result)
+		}
+	}
+}
+
 func TestBotToolsRejectsCrossProjectAndNonBotChat(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
 	cross := map[string]any{

@@ -21,9 +21,6 @@ type newBotDialogState struct {
 
 func (a *App) openNewBotDialog(projectID string) {
 	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
-		return
-	}
 	a.newBotDialog = newBotDialogState{
 		open:      true,
 		projectID: projectID,
@@ -44,7 +41,13 @@ func (a *App) confirmNewBotDialog() {
 		a.publishUI()
 		return
 	}
-	_, chat, err := a.CreateBotWithOptions(d.projectID, name, d.instructions, d.model)
+	var chat Chat
+	var err error
+	if d.projectID == "" {
+		_, chat, err = a.createStandaloneBot(name, d.instructions, d.model)
+	} else {
+		_, chat, err = a.CreateBotWithOptions(d.projectID, name, d.instructions, d.model)
+	}
 	if err != nil {
 		d.err = err.Error()
 		a.publishUI()
@@ -60,7 +63,11 @@ func (a *App) newBotDialogView() {
 	errText := sel(a, func() string { return a.newBotDialog.err })
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
 		dialogBody(dialogWidthForm, func() {
-			dialogHeader(jui.IconBot, "新建 Bot", "为当前项目创建一个独立分工与记忆的 Bot", "cancel new bot", a.cancelNewBotDialog)
+			title, subtitle := "新建 Bot", "为当前项目创建一个独立分工与记忆的 Bot"
+			if d.projectID == "" {
+				title, subtitle = "新建独立 Bot", "不属于任何项目；创建后再把项目交给它负责"
+			}
+			dialogHeader(jui.IconBot, title, subtitle, "cancel new bot", a.cancelNewBotDialog)
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				ui.Text("名称（可选）").Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))

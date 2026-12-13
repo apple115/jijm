@@ -215,8 +215,11 @@ type ChatSummary struct {
 	Role string `json:"role,omitempty"`
 	// BotID names the project bot a bot or work chat belongs to. It is empty
 	// for a user chat and for a host that predates the field.
-	BotID  string `json:"bot_id,omitempty"`
-	HostID string `json:"hostID,omitempty"`
+	BotID string `json:"bot_id,omitempty"`
+	// ParentChat is the bot chat a work chat was opened from, so a phone with
+	// several bots of the same name can tell which one opened it.
+	ParentChat string `json:"parent_chat,omitempty"`
+	HostID     string `json:"hostID,omitempty"`
 }
 
 type ChatReplyAttention struct {
@@ -257,6 +260,23 @@ type ProjectSummary struct {
 	Machine string `json:"machine"`
 	Path    string `json:"path"`
 	HostID  string `json:"hostID,omitempty"`
+	// BotHome marks a standalone bot's storage namespace: it has no working
+	// directory and the phone lists it under Bots, not under projects. The
+	// ownership fields are sent on every frame (an empty value is a real
+	// clear), so a cached phone copy cannot keep a stale owner.
+	BotHome     bool   `json:"bot_home"`
+	OwnerHomeID string `json:"owner_home_id"`
+	OwnerBotID  string `json:"owner_bot_id"`
+	// Bots is the project's bot records, so the phone can list a standalone
+	// bot before its first chat has ever been opened. An empty list means no
+	// records; the field is never omitted.
+	Bots []ProjectBotSummary `json:"bots"`
+}
+
+// ProjectBotSummary is one bot record as the phone lists it.
+type ProjectBotSummary struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
 }
 
 // ChatSnapshot is the projection of one open chat. At most the last 200 items

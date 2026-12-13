@@ -16,9 +16,15 @@ import (
 // ProjectBoard reads this project's board. It is read-only and builds the same
 // deterministic groups the UI draws from chat and run state alone.
 func ProjectBoard(r Reader, scope Scope, raw json.RawMessage) (BoardResult, error) {
-	var empty map[string]json.RawMessage
-	if err := DecodeArgs(raw, &empty); err != nil {
-		return BoardResult{}, err
+	var args struct {
+		ProjectID string `json:"project_id"`
+	}
+	if text := strings.TrimSpace(string(raw)); text != "" && text != "null" {
+		dec := json.NewDecoder(strings.NewReader(text))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&args); err != nil {
+			return BoardResult{}, fmt.Errorf("%w: decode arguments: %v", ErrPolicy, err)
+		}
 	}
 	board := core.BuildBoard(scope.ProjectID, scope.BotID, r.BoardChats(), BoardRuns(r.Runs()))
 	out := BoardResult{
@@ -68,6 +74,9 @@ func ChatList(r Reader, scope Scope, raw json.RawMessage) (ChatListResult, error
 	matched := make([]rankedChat, 0, len(metas))
 	for _, meta := range metas {
 		if strings.TrimSpace(meta.ProjectID) != scope.ProjectID {
+			continue
+		}
+		if scope.BotHome && scope.ProjectID == scope.HomeID && core.ChatRoleOf(meta) != core.ChatRoleBot {
 			continue
 		}
 		archived := meta.ArchivedAt > 0

@@ -1057,7 +1057,7 @@ func (s *Service) projectListLocked() []core.Project {
 			continue
 		}
 		bots, _ := core.NormalizeProjectBots(id, botsFromDocRecords(project.Bots), botFromDocRecord(project.Bot))
-		out = append(out, core.Project{
+		row := core.Project{
 			ID:      id,
 			Name:    project.Name,
 			Machine: project.Machine,
@@ -1066,7 +1066,12 @@ func (s *Service) projectListLocked() []core.Project {
 			Created: project.CreatedAt / 1000,
 			Bots:    bots,
 			Bot:     botFromDocRecord(project.Bot),
-		})
+			BotHome: project.BotHome,
+		}
+		if project.Owner != nil {
+			row.OwnerHomeID, row.OwnerBotID = project.Owner.HomeID, project.Owner.BotID
+		}
+		out = append(out, row)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Created != out[j].Created {
@@ -1657,6 +1662,13 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 		if bots, ok := projectBotWriteList(project); ok && len(bots) > 0 {
 			payload.Bots = botDocRecords(bots)
 		}
+		if project.BotHome {
+			botHome := true
+			payload.BotHome = &botHome
+		}
+		if project.OwnerHomeID != "" || project.OwnerBotID != "" {
+			payload.Owner = &doc.ProjectOwner{HomeID: project.OwnerHomeID, BotID: project.OwnerBotID}
+		}
 		if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
 			return false, err
 		}
@@ -1677,6 +1689,19 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 	if project.Path != existing.Path {
 		path := project.Path
 		payload.Path = &path
+		changed = true
+	}
+	if project.BotHome != existing.BotHome {
+		botHome := project.BotHome
+		payload.BotHome = &botHome
+		changed = true
+	}
+	var storedOwner doc.ProjectOwner
+	if existing.Owner != nil {
+		storedOwner = *existing.Owner
+	}
+	if owner := (doc.ProjectOwner{HomeID: project.OwnerHomeID, BotID: project.OwnerBotID}); owner != storedOwner {
+		payload.Owner = &owner
 		changed = true
 	}
 	// The bot list rides on the project row. A caller with no list (an
@@ -2854,6 +2879,10 @@ type LocalProjectUpsert struct {
 	// alone; a non-nil pointer (including an empty list) replaces it and
 	// clears the legacy bot field in the same op.
 	Bots *[]doc.Bot `json:"bots,omitempty"`
+	// BotHome and Owner follow the same pointer rule. A non-nil empty Owner
+	// clears the assignment.
+	BotHome *bool             `json:"bot_home,omitempty"`
+	Owner   *doc.ProjectOwner `json:"owner,omitempty"`
 }
 
 type LocalChatUpsert struct {
