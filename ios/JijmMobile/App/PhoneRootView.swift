@@ -115,7 +115,10 @@ struct PhoneRootView: View {
     private func destination(for route: AppRoute) -> some View {
         switch route {
         case .chat(let chatID):
-            ChatView(chatID: chatID) { nextID in
+            ChatView(
+                chatID: chatID,
+                onOpenWorkbench: { path.append(.workbench(chatID: chatID)) }
+            ) { nextID in
                 if case .chat = path.last { path[path.count - 1] = .chat(nextID) }
             }
         case .workbench(let chatID):

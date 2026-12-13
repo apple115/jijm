@@ -256,7 +256,12 @@ struct ChatsView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !showingHistory { filterBar }
+                VStack(spacing: 8) {
+                    if let undo = model.undoText {
+                        UndoBar(text: undo, onUndo: model.runUndo, onDismiss: model.dismissUndo)
+                    }
+                    if !showingHistory { filterBar }
+                }
             }
         }
         .onChange(of: pageID) { _, id in
@@ -1515,7 +1520,11 @@ struct ChatsView: View {
         Divider()
         previewAction(chat.archivedAt > 0 ? "恢复到首页" : "归档会话", icon: "archivebox") {
             withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
-                model.setChatArchived(id: chat.id, archived: chat.archivedAt == 0)
+                if chat.archivedAt == 0 {
+                    _ = model.archiveChat(id: chat.id)
+                } else {
+                    _ = model.setChatArchived(id: chat.id, archived: false)
+                }
             }
         }
         Divider()

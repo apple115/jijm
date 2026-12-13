@@ -4341,6 +4341,35 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.chatImages[imgKey], Data([9, 8, 7]))
     }
 
+    func testArchiveBlockerAndUndo() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "idle", title: "发布检查", projectID: "a", updatedMS: 30),
+            ChatSummaryPayload(id: "running", title: "登录回归", projectID: "a", updatedMS: 40, status: "running"),
+            ChatSummaryPayload(id: "bot", title: "Bot", projectID: "a", updatedMS: 50, role: "bot"),
+            ChatSummaryPayload(id: "asking", title: "接口重构", projectID: "a", updatedMS: 20, needsApproval: true, needsAnswer: true)
+        ])))
+        XCTAssertEqual(model.chatArchiveBlocker(id: "running"), "运行中")
+        XCTAssertEqual(model.chatArchiveBlocker(id: "bot"), "Bot 对话不能归档")
+        XCTAssertEqual(model.chatArchiveBlocker(id: "asking"), "等待回答")
+        XCTAssertNil(model.chatArchiveBlocker(id: "idle"))
+
+        // The same reason reaches the person as a notice when the tap happens
+        // anyway, and the chat stays where it was.
+        XCTAssertFalse(model.setChatArchived(id: "running", archived: true))
+        XCTAssertEqual(model.chat(id: "running")?.archivedAt, 0)
+        XCTAssertEqual(model.notice, "运行中，无法归档")
+        model.dismissNotice()
+
+        // Archiving names the chat it hid, and the undo puts the row back.
+        XCTAssertTrue(model.archiveChat(id: "idle"))
+        XCTAssertGreaterThan(model.chat(id: "idle")?.archivedAt ?? 0, 0)
+        XCTAssertEqual(model.undoText, "已归档「发布检查」")
+
+        model.runUndo()
+        XCTAssertEqual(model.chat(id: "idle")?.archivedAt, 0)
+        XCTAssertNil(model.undoText)
+    }
+
     func testHostUnreadStateDrivesUnreadDotAndClearsAcrossDevices() async throws {
         let unreadModel = AppModel(
             client: fake,

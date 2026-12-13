@@ -20,6 +20,11 @@ struct ChatView: View {
     var columnWidth: CGFloat = ChatLayout.maxColumnWidth
     var closesChatOnDisappear = true
     var embeddedInPad = false
+    /// The workspace lives on the stack the chat is already in, so the phone
+    /// root owns the push and the header only asks for it. A chat shown
+    /// inside another view's own stack (the bot list) passes nothing and its
+    /// menu leaves the workspace item out.
+    var onOpenWorkbench: (() -> Void)? = nil
     var onSwitchChat: ((String) -> Void)? = nil
 
     @State private var draft = ""
@@ -63,6 +68,10 @@ struct ChatView: View {
     @State private var justSent = false
     @State private var lastMessageCount = 0
     @State private var showDeleteMissingAlert = false
+    /// The header menu's 删除: an archive is a hide, a delete is not, so the
+    /// delete asks first, with the same wording as the list's row menu.
+    @State private var showDeleteConfirm = false
+    @State private var showChatMore = false
     /// The stop button asks before it reaches the host; the running turn is
     /// already working, so a mis-tap should not silently end it.
     @State private var showStopConfirm = false
@@ -382,17 +391,7 @@ struct ChatView: View {
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(chat == nil)
-                    .accessibilityIdentifier("chat.workbench")
-                    .accessibilityLabel("工作区")
+                    moreMenu
                 }
                 .jijmPlainBackground()
             }
@@ -574,15 +573,27 @@ struct ChatView: View {
             phoneTitle
                 .frame(maxWidth: .infinity)
 
-            NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
+            // On iOS 26 a Menu grows over the title and ellipsis, putting
+            // its first action under the next tap on either control.
+            Button { showChatMore = true } label: {
                 Image(systemName: "ellipsis")
                     .frame(width: 44, height: 44)
                     .jijmThreadChromeSurface(in: Circle(), interactive: true)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("chat.workbench")
-            .accessibilityLabel("工作区")
+            .accessibilityIdentifier("chat.more")
+            .accessibilityLabel("更多")
+            .popover(isPresented: $showChatMore, arrowEdge: .top) {
+                VStack(spacing: 0) {
+                    chatMoreItems
+                }
+                .buttonStyle(ChatActionStyle())
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .frame(width: 250)
+                .presentationCompactAdaptation(.popover)
+            }
         }
         .font(.system(size: 16, weight: .medium))
         .foregroundStyle(Theme.muted)
@@ -593,6 +604,115 @@ struct ChatView: View {
             if #unavailable(iOS 26.0) {
                 Rectangle().fill(.ultraThinMaterial).opacity(0.44).allowsHitTesting(false)
             }
+        }
+    }
+
+    private struct ChatActionStyle: ButtonStyle {
+        @Environment(\.isEnabled) private var isEnabled
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .font(.body)
+                .foregroundStyle(configuration.role == .destructive ? Theme.danger : Theme.text)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .contentShape(Rectangle())
+                .opacity(isEnabled ? (configuration.isPressed ? 0.5 : 1) : 0.4)
+        }
+    }
+
+    /// The same menu for the regular navigation bar's trailing item, where the
+    /// bar supplies the surface.
+    private var moreMenu: some View {
+        Menu {
+            chatMoreItems
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(chat == nil)
+        .accessibilityIdentifier("chat.more")
+        .accessibilityLabel("更多")
+    }
+
+    /// The header's 更多 menu: the workspace, then this conversation's own
+    /// lifecycle — archive (reversible, with an undo bar on the list) and
+    /// delete (confirmed). Archive is disabled with its reason while the chat
+    /// can still move, so the refusal shows before the tap, not after it.
+    @ViewBuilder
+    private var chatMoreItems: some View {
+        if let onOpenWorkbench {
+            Button {
+                showChatMore = false
+                onOpenWorkbench()
+            } label: {
+                Label("工作区", systemImage: "macwindow")
+            }
+            .accessibilityIdentifier("chat.more.workbench")
+            Divider()
+        }
+        if let chat {
+            if chat.archivedAt > 0 {
+                Button {
+                    showChatMore = false
+                    restoreChat()
+                } label: {
+                    Label("恢复对话", systemImage: "arrow.uturn.backward")
+                }
+                .accessibilityIdentifier("chat.more.restore")
+            } else {
+                Button {
+                    showChatMore = false
+                    archiveChat()
+                } label: {
+                    Label(archiveLabel, systemImage: "archivebox")
+                }
+                .disabled(archiveBlocker != nil)
+                .accessibilityIdentifier("chat.more.archive")
+            }
+            Divider()
+            Button(role: .destructive) {
+                showChatMore = false
+                showDeleteConfirm = true
+            } label: {
+                Label("删除对话", systemImage: "trash")
+            }
+            .accessibilityIdentifier("chat.more.delete")
+        }
+    }
+
+    private var archiveBlocker: String? {
+        model.chatArchiveBlocker(id: chatID)
+    }
+
+    /// The refusal rides in the item itself: an iOS menu has no subtitle, and
+    /// a greyed item with no reason reads as a bug.
+    private var archiveLabel: String {
+        archiveBlocker.map { "归档对话（\($0)）" } ?? "归档对话"
+    }
+
+    /// Archiving leaves this screen: the chat no longer belongs in the list
+    /// behind it, and the undo bar there is the way back.
+    private func archiveChat() {
+        guard archiveBlocker == nil, model.archiveChat(id: chatID) else { return }
+        Haptics.impact(.light)
+        if !embeddedInPad { dismiss() }
+    }
+
+    private func restoreChat() {
+        guard model.setChatArchived(id: chatID, archived: false) else { return }
+        Haptics.impact(.light)
+    }
+
+    private func deleteChat() {
+        if model.deleteChat(id: chatID) {
+            Haptics.warning()
+            if !embeddedInPad { dismiss() }
+        } else {
+            Haptics.error()
         }
     }
 
@@ -1450,6 +1570,13 @@ struct ChatView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("host 上正在运行的这一轮会被中断。")
+        }
+        .alert("删除对话", isPresented: $showDeleteConfirm) {
+            Button("删除", role: .destructive) { deleteChat() }
+                .accessibilityIdentifier("chat.more.delete.confirm")
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后无法恢复，对话会从所有设备移除。")
         }
     }
 

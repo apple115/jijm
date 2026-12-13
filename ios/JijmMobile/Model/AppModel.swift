@@ -158,6 +158,12 @@ final class AppModel {
     /// offers retry only while this is set.
     private var noticeRetryAction: (() async -> Void)?
     var noticeHasRetry: Bool { noticeRetryAction != nil }
+    /// The undo bar's text, e.g. 已归档「发布检查」. Archiving is a reversible
+    /// hide, so the bar is the way back until it lapses; the archive list is
+    /// the other. One pending undo at a time: a second archive replaces it.
+    private(set) var undoText: String?
+    @ObservationIgnored private var undoAction: (() -> Void)?
+    @ObservationIgnored private var undoReset: Task<Void, Never>?
     /// Maps locally created pending chat IDs (`local:...`) to their
     /// host-assigned IDs once synced on reconnect.
     private(set) var migratedChatIDs: [String: String] = [:]
@@ -2917,22 +2923,90 @@ final class AppModel {
         }
     }
 
-    func setChatArchived(id: String, archived: Bool) {
+    /// Why the chat cannot be archived right now, in the short wording a menu
+    /// can show, or nil when archiving is available. Mirrors the desktop
+    /// policy: a running turn, a pending question and a bot's own conversation
+    /// are all things that still move, so hiding them would hide live work.
+    /// Restoring has no blocker.
+    func chatArchiveBlocker(id: String) -> String? {
+        guard let chat = chats.first(where: { $0.id == id }) else { return "对话不存在" }
+        if chat.archivedAt > 0 { return nil }
+        if chat.role == "bot" { return "Bot 对话不能归档" }
+        if chat.needsAnswer { return "等待回答" }
+        if chat.needsApproval { return "等待确认" }
+        if chat.status == .running || chat.turnRunning == true || loadedChatTurnRunning(id) {
+            return "运行中"
+        }
+        return nil
+    }
+
+    /// Applies the requested state and persists it. Idempotent: a chat already
+    /// in that state changes nothing. Returns whether the chat is now in the
+    /// requested state, so a caller can tell a refusal from a no-op.
+    @discardableResult
+    func setChatArchived(id: String, archived: Bool) -> Bool {
         guard let index = chats.firstIndex(where: { $0.id == id }),
-              let docs else { return }
+              let docs else { return false }
         let chat = chats[index]
-        if archived, chat.needsAnswer || chat.needsApproval || chat.status == .running || loadedChatTurnRunning(id) {
-            setNotice("请先处理或结束当前运行")
-            return
+        if archived {
+            if let blocker = chatArchiveBlocker(id: id) {
+                setNotice("\(blocker)，无法归档")
+                return false
+            }
+            if chat.archivedAt != 0 { return true }
+        } else if chat.archivedAt == 0 {
+            return true
         }
         let stamp = archived ? Int64(now().timeIntervalSince1970 * 1000) : 0
         do {
             try docs.updateChatPresentation(id: id, archivedAt: stamp)
-            chats[index].archivedAt = stamp
+            if let index = chats.firstIndex(where: { $0.id == id }) {
+                chats[index].archivedAt = stamp
+            }
             if archived { clearLocalChatUnread(id) }
         } catch {
             setNotice("无法更新归档状态")
+            return false
         }
+        return true
+    }
+
+    /// Archives one chat and offers the undo bar, the way the desktop does.
+    /// Every entry point (the list's menu and the chat's own menu) goes
+    /// through here so the undo reads the same wherever the archive happened.
+    @discardableResult
+    func archiveChat(id: String) -> Bool {
+        guard let chat = chats.first(where: { $0.id == id }) else { return false }
+        let title = chat.title
+        guard setChatArchived(id: id, archived: true) else { return false }
+        showUndo("已归档「\(title)」") { [weak self] in
+            self?.setChatArchived(id: id, archived: false)
+        }
+        return true
+    }
+
+    func showUndo(_ text: String, action: @escaping () -> Void) {
+        undoReset?.cancel()
+        undoText = text
+        undoAction = action
+        undoReset = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.dismissUndo()
+        }
+    }
+
+    func runUndo() {
+        let action = undoAction
+        dismissUndo()
+        action?()
+    }
+
+    func dismissUndo() {
+        undoReset?.cancel()
+        undoReset = nil
+        undoText = nil
+        undoAction = nil
     }
 
     func isChatUnread(_ id: String) -> Bool {
