@@ -1224,7 +1224,11 @@ struct ChatView: View {
     // MARK: - Composer
 
     private var composer: some View {
-        VStack(spacing: 6) {
+        let showsSend = !keyboardVisible && !composerFocused && (canSend || isSending)
+        let rowInset: CGFloat = 12
+        // The 36 pt buttons sit inside 44 pt tap targets.
+        let buttonInset: CGFloat = 4
+        return VStack(spacing: 6) {
             if showsAttachmentStrip {
                 ComposerAttachmentStrip(
                     attachments: attachments,
@@ -1261,15 +1265,16 @@ struct ChatView: View {
                     ChatAgentStatusPill(status: agentStatus) {
                         showAgentStatusSheet = true
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     ComposerStopPill(id: "chat.composer.stop", title: "") {
                         showStopConfirm = true
                     } onHold: {
                         Task { await model.interruptChat(chatID: chatID) }
                     }
                     .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 12)
+                .padding(.leading, rowInset + buttonInset)
+                .padding(.trailing, rowInset + (showsSend ? buttonInset : 0))
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             } else if let agentStatus = model.chatAgentStatus(for: chatID) {
                 ChatAgentStatusPill(status: agentStatus) {
@@ -1377,7 +1382,7 @@ struct ChatView: View {
                 }
                 .jijmThreadChromeSurface(in: ComposerFieldShape(), fillOpacity: 0.84)
 
-                if !keyboardVisible, !composerFocused, canSend || isSending {
+                if showsSend {
                     Button(action: sendDraft) {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 14, weight: .semibold))
@@ -1397,7 +1402,7 @@ struct ChatView: View {
                     .accessibilityLabel("发送")
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, rowInset)
             .padding(.bottom, 7)
             .jijmGlassGroup()
 
