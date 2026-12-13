@@ -21,6 +21,7 @@ func (a *App) initUIRev() {
 // publishUI wakes the bindings whose selected value changed. Call it on the
 // UI thread after state a view reads changed.
 func (a *App) publishUI() {
+	a.syncLiveGit()
 	a.initUIRev()
 	a.uiRev.Update(func(v *uint64) { *v++ })
 }

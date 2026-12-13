@@ -13,6 +13,7 @@ import (
 
 	"jijm/internal/hostcore"
 	"jijm/internal/i18n"
+	"jijm/internal/model"
 	jui "jijm/internal/ui"
 )
 
@@ -1033,13 +1034,9 @@ func (a *App) workbenchGitPage() {
 }
 
 func (a *App) workbenchGitHeader() {
-	st := a.git.data.Status
-	branch := strings.TrimSpace(st.Branch)
-	if branch == "" {
-		branch = "main"
-	}
-	hasBranches := sel(a, func() bool { return len(a.git.data.Branches) > 0 })
-	hasWorktrees := sel(a, func() bool { return len(a.git.data.Worktrees) > 1 })
+	currentBranch := sel(a, a.gitBranchName)
+	branches := selFunc(a, func() []model.Branch { return a.git.data.Branches }, slices.Equal)
+	trees := selFunc(a, func() []model.Worktree { return a.git.data.Worktrees }, slices.Equal)
 	hasAheadBehind := sel(a, func() bool {
 		st := a.git.data.Status
 		return st.Ahead > 0 || st.Behind > 0
@@ -1063,15 +1060,19 @@ func (a *App) workbenchGitHeader() {
 				a.setWorkbenchPage(pageChat)
 				a.publishUI()
 			})
-			ui.Show(hasBranches, func() {
-				a.gitBranchSelector()
-			}, func() {
+			ui.Dynamic(func() {
+				if len(branches.Get()) > 0 {
+					a.gitBranchSelector(currentBranch.Get())
+					return
+				}
 				ui.Icon(jui.IconBranch).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				ui.Text(branchName).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.
 					Text), s.SingleLine(true)).Tooltip(i18n.T("Current branch", "当前分支"))
 			})
-			ui.Show(hasWorktrees, func() {
-				a.gitWorktreeSelector()
+			ui.Dynamic(func() {
+				if len(trees.Get()) > 1 {
+					a.gitWorktreeSelector()
+				}
 			})
 			ui.Show(hasAheadBehind, func() {
 				ui.Text(aheadBehind).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))

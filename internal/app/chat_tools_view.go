@@ -14,6 +14,7 @@ import (
 type chatGitSummary struct {
 	name, branch, added, removed string
 	repos, files                 int
+	warning, tip                 string
 	open                         bool
 }
 
@@ -22,8 +23,16 @@ func (a *App) chatGitSummary() chatGitSummary {
 	if p, ok := a.selectedProject(); ok {
 		summary.name = p.Name
 	}
-	// The last status may belong to a different project while the panel is closed.
-	if a.chatIsRemote(a.active()) {
+	data := a.git.data
+	cwd, unsupported := a.liveGitTarget()
+	if unsupported {
+		summary.warning = i18n.T("Manual", "手动刷新")
+		summary.tip = i18n.T("Live updates unavailable for this target", "此目标未启用实时监听")
+	}
+	if live := a.liveGit; live != nil && live.cwd == cwd {
+		data.Status, data.Stat = live.status, live.stat
+		summary.warning, summary.tip = live.warning, live.tooltip()
+	} else if a.chatIsRemote(a.active()) {
 		target, ok := a.remoteGitPanelTarget()
 		if !ok || !a.git.remote.online || !sameRemoteGitTarget(a.git.remote.target, target) {
 			return summary
@@ -31,7 +40,6 @@ func (a *App) chatGitSummary() chatGitSummary {
 	} else if target, ok := a.gitTarget(); !ok || !sameGitBase(a.git.req, target) {
 		return summary
 	}
-	data := a.git.data
 	summary.branch = data.Status.Branch
 	summary.files = len(data.Status.Entries)
 	summary.repos = len(a.gitRailRepositories())
@@ -55,7 +63,14 @@ func (a *App) chatGitToggle() {
 			if v.branch != "" {
 				text += " / " + v.branch
 			}
-			ui.Text(text).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.MaxWidth(158), s.MinWidth(0), s.Shrink(1), s.SingleLine(true)).Tooltip(text)
+			tip := text
+			if v.tip != "" {
+				tip += "\n" + v.tip
+			}
+			ui.Text(text).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.MaxWidth(158), s.MinWidth(0), s.Shrink(1), s.SingleLine(true)).Tooltip(tip)
+			if v.warning != "" {
+				ui.Text("⚠ "+v.warning).Style(s.FontSize(10), s.TextColor(s.Palette.Danger), s.SingleLine(true)).Tooltip(tip)
+			}
 			if v.repos > 1 {
 				ui.Textf("%d repos", v.repos).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 			}
@@ -66,7 +81,11 @@ func (a *App) chatGitToggle() {
 				ui.Text("−"+v.removed).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Danger))
 			}
 			if v.files > 0 {
-				ui.Text(i18n.Tf("%d files", "%d 文件", v.files)).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+				label := i18n.Tf("%d files", "%d 文件", v.files)
+				if v.files == 1 {
+					label = i18n.T("1 file", "1 文件")
+				}
+				ui.Text(label).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 			}
 			arrow := jui.IconChevronRight
 			if v.open {

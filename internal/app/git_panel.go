@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -497,6 +498,11 @@ func (a *App) startGitLoad() {
 		return
 	}
 	req := a.git.req
+	a.syncLiveGit()
+	if a.liveGitPanel() {
+		a.applyLiveGit(true, true, "")
+		return
+	}
 	gitHost, ref, ok := a.gitReadSource(req.runID, req.on, req.cwd, req.repo)
 	if !ok || req.runID == "" {
 		a.git.pending = false
@@ -677,6 +683,10 @@ func (a *App) ensureWorkbenchGitDefaultDiff() {
 func (a *App) switchGitHistoryTab(history bool) {
 	a.closeGitReview()
 	a.git.historyTab = history
+	if history && a.liveGitPanel() {
+		a.loadLiveGitDetails()
+		return
+	}
 	a.ensureWorkbenchGitDefaultDiff()
 }
 
@@ -689,6 +699,10 @@ func (a *App) loadMoreGitLog() {
 		return
 	}
 	a.git.logLimit = limit
+	if a.liveGitPanel() {
+		a.loadLiveGitDetails()
+		return
+	}
 	a.git.logSeq++
 	a.git.logLoading = true
 	a.git.logErr = ""
@@ -882,6 +896,10 @@ func (a *App) startGitDiffLoad() {
 
 	a.git.diffBusy = true
 	a.git.diffPending = false
+	var foldEntries []git.Entry
+	if req.allChanges && a.liveGitPanel() {
+		foldEntries = slices.Clone(a.git.data.Status.Entries)
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
@@ -923,6 +941,10 @@ func (a *App) startGitDiffLoad() {
 			res, err = gitHost.FileDiff(ctx, ref, req.repo, host.Entry(req.entry), req.context)
 		}
 		fd, msg := gitFileDiffFromHost(res, req.entry, err)
+		if msg == "" && len(foldEntries) > 0 {
+			host.FoldStatusEntries(ctx, git.New(desktopGitReader{}, "", repoDir), foldEntries)
+			fd.Folds = gitFoldMarks(foldEntries)
+		}
 		var fullTexts map[string]gitSectionFullText
 		if msg == "" {
 			fullTexts = loadGitFullSectionTexts(ctx, repoDir, req, fd, git.Diff{})
@@ -966,8 +988,8 @@ func (a *App) applyGitDiffResult(seq int, fd git.FileDiff, errText string) {
 	}
 	// Only a whole-tree read has file sections to fold. A file the person
 	// opened, or a commit they chose, is exactly what they asked to read.
-	if a.git.allChanges {
-		fd.Folds = a.gitFoldMarks()
+	if a.git.allChanges && fd.Folds == nil {
+		fd.Folds = gitFoldMarks(a.git.data.Status.Entries)
 	}
 	a.git.diff = fd
 	a.git.commitDiff = git.Diff{}
@@ -1082,6 +1104,9 @@ func gitPushHint(a *App) string {
 // refreshGitPanel is the header's refresh: a remote tab rediscoveries and
 // re-reads the host, while a local tab rescans the machine's repositories.
 func (a *App) refreshGitPanel() {
+	if a.liveGit != nil {
+		a.restartLiveGit()
+	}
 	if a.chatIsRemote(a.active()) {
 		// An explicit refresh is the recovery path for a discovery that
 		// failed or timed out; the once-per-epoch rule still holds otherwise.
@@ -1359,7 +1384,9 @@ func (a *App) switchGitBranch(name string) {
 				return
 			}
 			a.clearGitSelection()
-			a.loadGit()
+			if !a.liveGitPanel() {
+				a.loadGit()
+			}
 		})
 	}()
 }
@@ -1525,7 +1552,7 @@ func (a *App) runGitWrite(op host.WriteOp, run func(context.Context, *git.Repo) 
 				if noticeErr {
 					a.git.write.err = msg
 				}
-			} else {
+			} else if !a.liveGitPanel() {
 				a.loadGit()
 			}
 			if done != nil {
@@ -1718,9 +1745,9 @@ func gitSectionLabel(section *gitDiffSection, title string) (string, bool) {
 // gitFoldMarks maps the status page's changed paths to the attribute that
 // keeps a patch folded. The host put the mark on each row; the whole-tree
 // diff joins its sections to those rows here.
-func (a *App) gitFoldMarks() map[string]string {
+func gitFoldMarks(entries []git.Entry) map[string]string {
 	var marks map[string]string
-	for _, entry := range a.git.data.Status.Entries {
+	for _, entry := range entries {
 		if entry.Fold == "" {
 			continue
 		}

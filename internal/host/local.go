@@ -440,7 +440,7 @@ func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, c
 		result.Truncated = status.Truncated
 		if len(status.Entries) > 0 {
 			result.Entries = status.Entries
-			foldStatusEntries(ctx, working, result.Entries)
+			FoldStatusEntries(ctx, working, result.Entries)
 		}
 	}
 	if stat, statErr := working.DiffStat(ctx); statErr != nil {
@@ -475,10 +475,10 @@ func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, c
 	return result
 }
 
-// foldStatusEntries marks each changed path whose .gitattributes keeps its
+// FoldStatusEntries marks each changed path whose .gitattributes keeps its
 // patch folded. It is display metadata, so a failed attribute read leaves the
 // rows unmarked instead of becoming the status error.
-func foldStatusEntries(ctx context.Context, repo *git.Repo, entries []Entry) {
+func FoldStatusEntries(ctx context.Context, repo *git.Repo, entries []Entry) {
 	paths := make([]string, 0, len(entries)*2)
 	for _, entry := range entries {
 		paths = append(paths, entry.Path)

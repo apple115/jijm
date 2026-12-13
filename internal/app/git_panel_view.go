@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"jijm/internal/i18n"
 	"jijm/internal/model"
 	jui "jijm/internal/ui"
 )
@@ -381,8 +382,7 @@ func (a *App) gitMoreRow(ic *ui.SVG, label, text, tip string, disabled bool, fn 
 // branches, the current one checked and in the accent. Choosing one runs
 // git switch in the worktree the panel shows; while it runs the trigger is
 // disabled and one small spinner stands beside it.
-func (a *App) gitBranchSelector() {
-	currentBranch := a.gitBranchName()
+func (a *App) gitBranchSelector(currentBranch string) {
 	choice := ui.NewSignal(currentBranch)
 	branchBusy := a.git.branchSwitching || a.git.write.busy
 	sel := ui.SelectBase(choice)
@@ -635,6 +635,20 @@ func (a *App) gitWorktreeRemoveAction(sel *ui.SelectParts[string], w model.Workt
 // keeps a failed branch switch's or write's git stderr verbatim. Dismissing
 // it leaves the branch, the sections and the write state as they were.
 func (a *App) gitActionNotice() {
+	ui.DynamicOn(sel(a, func() string {
+		if l := a.liveGit; l != nil && l.warning != "" {
+			return l.warning + " · " + l.tooltip()
+		}
+		return ""
+	}).Get, func(msg string) {
+		if msg == "" {
+			return
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Padding(6, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text(msg).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(s.Palette.Danger)).Tooltip(msg)
+			jui.IconButton(jui.IconRefresh, "restart git watch", i18n.T("Restart watcher", "重新启动监听"), false, a.restartLiveGit)
+		})
+	})
 	msg := sel(a, func() string { return a.gitActionErr() })
 	ui.Show(sel(a, func() bool { return a.gitActionErr() != "" }), func() {
 		ui.Row().Style(s.Width(s.Fill), s.Padding(6, 12), s.Gap(8), s.Align(s.Start), s.Background(s.Palette.

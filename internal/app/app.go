@@ -233,7 +233,8 @@ type App struct {
 
 	// git is the read-only right column. It follows the selected run and
 	// lives on the UI thread only (git_panel.go).
-	git gitPanelState
+	git     gitPanelState
+	liveGit *liveGitState
 
 	// inspector is the right column's tab state, terminal is the Terminal
 	// tab's live stream, files is the Files tab's own projection,
