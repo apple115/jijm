@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"jijm/internal/claude"
 	"jijm/internal/core"
@@ -80,6 +81,7 @@ type runtimeSession struct {
 	modelPending    bool
 	gen             int
 	orch            chatSession
+	turnEngine      engine.ID
 	turn            *runtimeTurn
 	pending         []runtimePending
 	btw             runtimeBtw
@@ -209,6 +211,12 @@ var (
 	runtimeBtwIdle       = 15 * time.Minute
 	runtimeIdleHibernate = 5 * time.Minute
 	runtimeIdleEvery     = 30 * time.Second
+)
+
+const (
+	runtimeHandoffRunes        = 8000
+	runtimeHandoffSummaryRunes = 4000
+	handoffOmittedMarker       = "（更早的对话未包含在本次转交中）"
 )
 
 func NewChatRuntime(cfg SessionConfig) *ChatRuntime {
@@ -936,7 +944,9 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	if current == engine.Claude {
 		ref.ID = c.meta.SessionID
 	}
-	ref.Through = lastAssistantID(c.items)
+	if ref.Turns > 0 || current == engine.Claude {
+		ref.Through = lastAssistantRowID(c.items)
+	}
 	ref.Model = c.meta.Model
 	record.Engines[string(current)] = ref
 	record.CarryOff = false
@@ -1622,6 +1632,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	}
 	options := r.options(c, engineID)
 	resume := options.Resume
+	c.turnEngine = engineID
 	c.gen++
 	gen := c.gen
 	sshProject, sshChat := c.meta.ProjectID, c.meta.ID
@@ -1744,8 +1755,12 @@ func (r *ChatRuntime) options(c *runtimeSession, engineID engine.ID) engine.Opti
 		record := store.record(c.meta.ID)
 		ref := record.Engines[string(engineID)]
 		resume = ref.ID
-		if ref.ID == "" || ref.Through != "" {
-			handoff = runtimeHandoff(c.items, ref.Through, record.CarryOff)
+		if ref.ID == "" || ref.Through != "" || ref.Turns == 0 {
+			skip := make([]string, 0, len(c.pending))
+			for _, pending := range c.pending {
+				skip = append(skip, pending.id)
+			}
+			handoff = runtimeHandoff(c.items, ref.Through, record.CarryOff, skip...)
 		}
 	}
 	botChat := core.ChatRoleOf(c.meta) == core.ChatRoleBot
@@ -2118,6 +2133,7 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
 		r.appendNotice(c, errText, true)
 	}
 	r.chatTurnEnded(c, turn.pending.id, state, turn.pending.sourceBotID)
+	r.noteEngineTurn(c)
 	if turn.pending.bot != nil {
 		if c.botWait == turn.pending.bot {
 			c.botWait = nil
@@ -2252,11 +2268,50 @@ func (r *ChatRuntime) noteEngineSession(c *runtimeSession, sessionID string) {
 	if r.cfg.Docs == nil || c.meta.ID == "" {
 		return
 	}
+	id := c.turnEngine
+	if id == "" {
+		id = runtimeEngine(c.meta)
+	}
+	sessionID = strings.TrimSpace(sessionID)
 	store := loadRuntimeEngineStore(r.settingsPath())
 	record := store.record(c.meta.ID)
-	ref := record.Engines[string(runtimeEngine(c.meta))]
-	ref.ID = strings.TrimSpace(sessionID)
-	record.Engines[string(runtimeEngine(c.meta))] = ref
+	ref := record.Engines[string(id)]
+	if ref.ID == sessionID {
+		return
+	}
+	ref.ID = sessionID
+	ref.Through = ""
+	ref.Turns = 0
+	record.Engines[string(id)] = ref
+	if err := saveRuntimeEngineStore(r.settingsPath(), store); err != nil {
+		r.notice("保存引擎会话失败："+err.Error(), true)
+	}
+}
+
+func (r *ChatRuntime) noteEngineTurn(c *runtimeSession) {
+	if c == nil || r.cfg.Docs == nil {
+		return
+	}
+	id := c.turnEngine
+	if id == "" {
+		id = runtimeEngine(c.meta)
+	}
+	if id == engine.Claude {
+		return
+	}
+	through := lastAssistantRowID(c.items)
+	store := loadRuntimeEngineStore(r.settingsPath())
+	record := store.record(c.meta.ID)
+	ref := record.Engines[string(id)]
+	if ref.ID == "" {
+		return
+	}
+	if ref.Turns > 0 && ref.Through == through {
+		return
+	}
+	ref.Turns++
+	ref.Through = through
+	record.Engines[string(id)] = ref
 	if err := saveRuntimeEngineStore(r.settingsPath(), store); err != nil {
 		r.notice("保存引擎会话失败："+err.Error(), true)
 	}
@@ -2693,13 +2748,16 @@ type runtimeEngineRef struct {
 	ID      string `json:"id,omitempty"`
 	Through string `json:"through,omitempty"`
 	Model   string `json:"model,omitempty"`
+	Turns   int    `json:"turns,omitempty"`
 }
+
+const runtimeEngineStoreVersion = 2
 
 var runtimeEngineStoreMu sync.Mutex
 var runtimeEngineStoreIO = localstore.NewAsyncFileWriter(time.Millisecond)
 
 func loadRuntimeEngineStore(path string) *runtimeEngineStore {
-	store := &runtimeEngineStore{Version: 1, Chats: map[string]*runtimeEngineRecord{}}
+	store := &runtimeEngineStore{Version: runtimeEngineStoreVersion, Chats: map[string]*runtimeEngineRecord{}}
 	if path == "" {
 		return store
 	}
@@ -2716,8 +2774,19 @@ func loadRuntimeEngineStore(path string) *runtimeEngineStore {
 	if decoded.Chats == nil {
 		decoded.Chats = map[string]*runtimeEngineRecord{}
 	}
-	if decoded.Version == 0 {
-		decoded.Version = 1
+	if decoded.Version < runtimeEngineStoreVersion {
+		for _, record := range decoded.Chats {
+			if record == nil {
+				continue
+			}
+			for name, ref := range record.Engines {
+				if ref.ID != "" || ref.Through != "" {
+					ref.Turns = 1
+				}
+				record.Engines[name] = ref
+			}
+		}
+		decoded.Version = runtimeEngineStoreVersion
 	}
 	return &decoded
 }
@@ -2727,7 +2796,7 @@ func saveRuntimeEngineStore(path string, store *runtimeEngineStore) error {
 		return nil
 	}
 	if store.Version == 0 {
-		store.Version = 1
+		store.Version = runtimeEngineStoreVersion
 	}
 	raw, err := json.MarshalIndent(store, "", "  ")
 	if err != nil {
@@ -2811,27 +2880,51 @@ func runtimeEffortName(value string) string {
 	return value
 }
 
-func lastAssistantID(items []core.ChatItem) string {
+func lastAssistantRowID(items []core.ChatItem) string {
 	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].Kind == core.ChatAssistant && !items[i].Subagent && items[i].ID != "" {
-			return items[i].ID
+		item := items[i]
+		if item.Kind != core.ChatAssistant || item.Subagent {
+			continue
+		}
+		if item.DocID != "" {
+			return item.DocID
+		}
+		if item.ID != "" {
+			return item.ID
 		}
 	}
 	return ""
 }
 
-func runtimeHandoff(items []core.ChatItem, through string, carryOff bool) string {
+func chatItemThrough(item core.ChatItem, through string) bool {
+	if through == "" {
+		return false
+	}
+	if item.ID == through || item.DocID == through {
+		return true
+	}
+	return item.DocID != "" && core.DocRowPrefix+item.DocID == through
+}
+
+func runtimeHandoff(items []core.ChatItem, through string, carryOff bool, skip ...string) string {
 	if carryOff {
 		return ""
 	}
+	skipped := make(map[string]bool, len(skip))
+	for _, id := range skip {
+		if id != "" {
+			skipped[id] = true
+		}
+	}
 	var lines []string
 	total := 0
+	cut := -1
 	for i := len(items) - 1; i >= 0; i-- {
 		item := items[i]
-		if through != "" && item.ID == through {
+		if chatItemThrough(item, through) {
 			break
 		}
-		if item.Subagent {
+		if item.Subagent || skipped[item.ID] || skipped[item.DocID] {
 			continue
 		}
 		var line string
@@ -2846,16 +2939,54 @@ func runtimeHandoff(items []core.ChatItem, through string, carryOff bool) string
 		if strings.TrimSpace(item.Text) == "" {
 			continue
 		}
-		if total+len(line) > 8000 && len(lines) > 0 {
+		line = clipHandoffRunes(line, runtimeHandoffRunes)
+		size := utf8.RuneCountInString(line)
+		if total+size > runtimeHandoffRunes && len(lines) > 0 {
+			cut = i
 			break
 		}
 		lines = append(lines, line)
-		total += len(line) + 1
+		total += size + 1
+	}
+	var head []string
+	if cut >= 0 {
+		head = append(head, handoffOmittedMarker)
+		if summary, ok := handoffSummary(items[:cut+1]); ok {
+			head = append(head, "更早的对话摘要：\n"+summary)
+		}
 	}
 	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
 		lines[i], lines[j] = lines[j], lines[i]
 	}
-	return strings.Join(lines, "\n")
+	head = append(head, strings.Join(lines, "\n"))
+	return strings.Join(head, "\n")
+}
+
+func handoffSummary(items []core.ChatItem) (string, bool) {
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Kind != core.ChatAssistant || item.Subagent {
+			continue
+		}
+		body, ok := core.ContextSummaryBody(item.Text)
+		if !ok {
+			continue
+		}
+		return clipHandoffRunes(body, runtimeHandoffSummaryRunes), true
+	}
+	return "", false
+}
+
+func clipHandoffRunes(text string, limit int) string {
+	runes := []rune(text)
+	if limit <= 0 {
+		return ""
+	}
+	if len(runes) <= limit {
+		return text
+	}
+	half := (limit - 1) / 2
+	return string(runes[:half]) + "…" + string(runes[len(runes)-half:])
 }
 
 // sessionGone drops the engine's native session after the engine reported it
@@ -2877,8 +3008,8 @@ func (r *ChatRuntime) sessionGone(c *runtimeSession) {
 		store := loadRuntimeEngineStore(path)
 		record := store.record(c.meta.ID)
 		ref := record.Engines[string(id)]
-		if ref.ID != "" || ref.Through != "" {
-			ref.ID, ref.Through = "", ""
+		if ref.ID != "" || ref.Through != "" || ref.Turns != 0 {
+			ref.ID, ref.Through, ref.Turns = "", "", 0
 			record.Engines[string(id)] = ref
 			if err := saveRuntimeEngineStore(path, store); err != nil {
 				r.notice("清除引擎会话失败："+err.Error(), true)

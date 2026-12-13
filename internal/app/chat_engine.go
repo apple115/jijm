@@ -43,6 +43,7 @@ type chatEngineRef struct {
 	ID      string `json:"id,omitempty"`
 	Through string `json:"through,omitempty"`
 	Model   string `json:"model,omitempty"`
+	Turns   int    `json:"turns,omitempty"`
 }
 
 type chatEngineRecord struct {
@@ -55,7 +56,7 @@ type chatEngineStore struct {
 	Chats   map[string]*chatEngineRecord `json:"chats,omitempty"`
 }
 
-const chatEngineStoreVersion = 1
+const chatEngineStoreVersion = 2
 
 // chatEngineHandoffLimit bounds the text one switch carries into an engine
 // that has not seen those turns.
@@ -119,6 +120,20 @@ func loadChatEngineStore() *chatEngineStore {
 		if json.Unmarshal(raw, &decoded) == nil {
 			if decoded.Chats == nil {
 				decoded.Chats = map[string]*chatEngineRecord{}
+			}
+			if decoded.Version < chatEngineStoreVersion {
+				for _, record := range decoded.Chats {
+					if record == nil {
+						continue
+					}
+					for name, ref := range record.Engines {
+						if ref.ID != "" || ref.Through != "" {
+							ref.Turns = 1
+						}
+						record.Engines[name] = ref
+					}
+				}
+				decoded.Version = chatEngineStoreVersion
 			}
 			store = &decoded
 		}
