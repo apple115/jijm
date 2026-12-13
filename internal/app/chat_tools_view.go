@@ -16,10 +16,24 @@ type chatGitSummary struct {
 	repos, files                 int
 	warning, tip                 string
 	open                         bool
+	tool                         inspectorTab
 }
 
 func (a *App) chatGitSummary() chatGitSummary {
-	summary := chatGitSummary{name: "Git", open: a.chatToolsVisible()}
+	summary := chatGitSummary{name: "Git", open: a.chatToolsVisible(), tool: a.inspector.tab}
+	// The card has no title of its own, so the chip beside the composer
+	// names what is in it.
+	switch a.inspector.tab {
+	case inspectorTerminal:
+		summary.name = i18n.T("Terminal", "终端")
+		if item := a.terminals.selected; item != nil {
+			summary.name = item.name
+		}
+		return summary
+	case inspectorFiles:
+		summary.name = i18n.T("Files", "文件")
+		return summary
+	}
 	if p, ok := a.selectedProject(); ok {
 		summary.name = p.Name
 	}
@@ -52,13 +66,24 @@ func (a *App) chatGitSummary() chatGitSummary {
 	return summary
 }
 
-func (a *App) toggleChatTools() { a.toggleGitPanel(); a.publishUI() }
+func (a *App) toggleChatTools() {
+	if !a.git.open && a.inspector.tab == inspectorTerminal {
+		a.openChatTools(inspectorTerminal)
+		return
+	}
+	a.toggleGitPanel()
+	a.publishUI()
+}
 
 func (a *App) chatGitToggle() {
 	b := ui.ButtonBase().KeepFocus().Label("chat git toggle").Tooltip(i18n.T("Git, terminal and files", "Git、终端与文件")).Style(s.AlignSelf(s.Start), s.Height(22), s.NoShrink(true), s.Margin(0, 0, 8, 0), s.Padding(0, 8), s.Gap(6), s.Radius(6), s.Align(s.Center), s.Background(s.Palette.SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed)))
 	b.Children(func() {
 		ui.DynamicOn(sel(a, a.chatGitSummary).Get, func(v chatGitSummary) {
-			ui.Icon(jui.IconGit).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			icon := jui.IconGit
+			if v.tool == inspectorTerminal {
+				icon = iconTerminal
+			}
+			ui.Icon(icon).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			text := v.name
 			if v.branch != "" {
 				text += " / " + v.branch
@@ -97,45 +122,32 @@ func (a *App) chatGitToggle() {
 	b.OnClick(a.toggleChatTools)
 }
 
-func (a *App) chatTools() {
-	tab := sel(a, func() inspectorTab { return a.inspector.tab })
-	ui.Row().Style(s.Width(s.Fill), s.Height(40), s.NoShrink(true), s.Align(s.Center), s.Padding(0, 10), s.Gap(4)).DragWindow().Children(func() {
-		for _, item := range []struct {
-			tab        inspectorTab
-			key, title string
-			icon       *ui.SVG
-		}{
-			{inspectorGit, "git", "Git", jui.IconGit},
-			{inspectorTerminal, "terminal", i18n.T("Terminal", "终端"), iconTerminal},
-			{inspectorFiles, "files", i18n.T("Files", "文件"), iconFolder},
-		} {
-			b := ui.ButtonBase().Label("chat tool "+item.key).Style(s.Height(24), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(func() bool { return tab.Get() == item.tab }, s.Background(s.Palette.SurfacePressed)))
-			b.Children(func() {
-				ui.Icon(item.icon).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-				ui.Text(item.title).Style(s.FontSize(11.5), s.TextColor(s.Palette.Text))
-			})
-			b.OnClick(func() {
-				a.selectInspectorTab(item.tab)
-				a.publishUI()
-			})
-		}
-		ui.Spacer()
-		iconButton(iconClose, "close chat tools", i18n.T("Close tools", "收起工具"), false, a.toggleChatTools)
+func (a *App) chatToolHeader(label string, controls func()) {
+	ui.Row().Label(label).Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(0, 8, 0, 12), s.Gap(4), s.Align(s.Center)).DragWindow().Children(func() {
+		controls()
+		iconButton(iconClose, "close chat tools", i18n.T("Close panel", "收起面板"), false, a.toggleChatTools).Style(s.NoShrink(true))
 	})
-	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
+}
+
+func (a *App) chatTools() {
+	// The card holds one tool at a time and says which one itself: Git
+	// opens on its branch, Terminal on its session, Files on its path. A
+	// strip of tab titles above them would only repeat that.
+	tab := sel(a, func() inspectorTab { return a.inspector.tab })
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
 		ui.DynamicOn(tab.Get, func(current inspectorTab) {
 			switch current {
 			case inspectorGit:
 				a.chatGitPanel()
 			case inspectorTerminal:
 				ui.Show(sel(a, func() bool {
-					return a.chatIsRemote(a.active()) && a.terminals.selected == nil && a.terminals.panel == nil && !a.terminals.picker
+					return a.chatIsRemote(a.active()) && a.terminals.selected == nil && !a.terminals.picker
 				}), a.remoteTerminalPanelView, func() {
 					a.chatTerminalPanel()
 				})
 			case inspectorFiles:
 				ui.Column().Label("files panel").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 10)).Children(func() {
+					a.chatToolHeader("files header", func() {
 						iconButton(jui.IconArrowLeft, "files up", i18n.T("Up", "上一级"), false, func() { a.filesUp(); a.publishUI() })
 						ui.Text(sel(a, a.filesCurrentPath)).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 						iconButton(jui.IconRefresh, "refresh files", i18n.T("Refresh", "刷新"), false, a.retryFiles)
@@ -152,78 +164,40 @@ func (a *App) chatTools() {
 }
 
 func (a *App) chatTerminalPanel() {
-	// With more than one machine online the + asks which one; the chooser is
-	// drawn here, above whatever the card shows.
-	ui.Show(sel(a, func() bool { return a.terminals.picker }), func() {
-		ui.Column().Style(s.Width(s.Fill), s.NoShrink(true)).Children(func() {
-			a.terminalHostPickerPanel()
-		})
-	})
-	show := func(item *terminalItem) {
-		a.leaveTerminalPanel()
-		a.terminals.panel = item
-		a.shell.wantFocus = true
-		a.syncTerminalPanel()
-		a.openTerminalStream(item)
-		a.publishUI()
-	}
-	create := func() { a.newTerminalFromSidebar() }
-	// One person terminal on this tab is the whole panel: the same header and
-	// body the page drew, so restart and close stay where they were, with the
-	// two ways out of it kept above.
-	if item := a.terminals.selected; item != nil && a.terminals.panel == nil {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(30), s.NoShrink(true), s.Padding(0, 10), s.Gap(4), s.Align(s.Center)).Children(func() {
-				iconButton(jui.IconArrowLeft, "all terminals", i18n.T("Terminals", "终端列表"), false, func() {
-					a.leaveTerminalPage()
-					a.publishUI()
-				})
-				ui.Spacer()
-				plus := iconButton(iconPlus, "new terminal", i18n.T("New terminal", "新建终端"), false, func() {
-					a.newTerminalFromSidebar()
-					a.publishUI()
-				})
-				workbenchPopover(plus, a.bindBool(&a.terminals.picker), func(ui.Element) {
-					a.terminalHostPickerPanel()
-				})
-			})
-			a.terminalPageView()
-		})
+	if item := a.terminals.selected; item != nil {
+		a.terminalPageView(item)
 		return
 	}
-	selected := sel(a, func() *terminalItem { return a.terminals.panel })
-	ui.DynamicOn(selected.Get, func(item *terminalItem) {
-		if item != nil {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 10), s.Gap(6)).Children(func() {
-				iconButton(jui.IconArrowLeft, "all terminals", i18n.T("Terminals", "终端列表"), false, func() { a.leaveTerminalPanel(); a.publishUI() })
-				ui.Text(item.name).Style(s.FontSize(12), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-				a.terminalStatusMark(item)
-				iconButton(iconPlus, "new terminal", i18n.T("New terminal", "新建终端"), false, create)
+	a.chatToolHeader("terminal list header", func() {
+		create := ui.ButtonBase().Label("new terminal").Tooltip(i18n.T("New terminal (⌘T)", "新建终端 (⌘T)")).Style(
+			s.Height(24), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		create.Children(func() {
+			ui.Icon(iconPlus).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+			ui.Text(i18n.T("New terminal", "新建终端")).Style(s.FontSize(12), s.TextColor(s.Palette.Text))
+		})
+		create.OnClick(func() {
+			a.newTerminalFromSidebar()
+			a.publishUI()
+		})
+		ui.Spacer()
+	})
+	terms := selFunc(a, a.workbenchTerminals, slices.Equal)
+	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(8)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Dynamic(func() {
+				for _, term := range terms.Get() {
+					a.workbenchRailRow("open terminal "+terminalRowKey(term), iconTerminal, term.name, 0, false, func() { a.selectTerminal(term) })
+				}
 			})
-			a.terminalBody(item)
-			return
-		}
-		terms := selFunc(a, a.workbenchTerminals, slices.Equal)
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(8)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Dynamic(func() {
-					for _, term := range terms.Get() {
-						a.workbenchRailRow("open terminal "+terminalRowKey(term), iconTerminal, term.name, 0, false, func() { show(term) })
-					}
-				})
-				emptyIntentButton(true, iconPlus, i18n.T("New terminal", "新建终端"), "", "new terminal", func() {
-					a.newTerminalFromSidebar()
-					a.publishUI()
-				})
-			})
+			ui.Show(sel(a, func() bool { return a.terminals.picker }), a.terminalHostPickerPanel)
 		})
 	})
 }
 
 func (a *App) chatGitPanel() {
-	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+	a.chatToolHeader("git header", func() {
 		ui.Icon(jui.IconBranch).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-		ui.Text(sel(a, func() string { return a.git.data.Status.Branch })).Style(s.Grow(1), s.SingleLine(true), s.FontSize(12), s.Font("monospace"))
+		ui.Text(sel(a, func() string { return a.git.data.Status.Branch })).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.Font("monospace"))
 		iconButton(jui.IconRefresh, "refresh git", i18n.T("Refresh", "刷新"), false, a.refreshGitPanel)
 	})
 	a.gitActionNotice()
@@ -277,10 +251,8 @@ func (a *App) openChatTools(tab inspectorTab) {
 	}
 	a.git.open = true
 	a.selectInspectorTab(tab)
-	if tab == inspectorTerminal {
-		if item := a.terminals.panel; item != nil {
-			a.selectTerminal(item)
-		}
+	if tab == inspectorTerminal && a.terminals.selected != nil {
+		a.selectTerminal(a.terminals.selected)
 	}
 	a.publishUI()
 }

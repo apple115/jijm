@@ -25,10 +25,9 @@ func (a *App) remoteTerminalHead() {
 		st := &a.terminal.remote
 		return !st.started || st.link == nil
 	})
-	ui.Row().Label("remote terminal header").Style(s.Gap(7), s.Height(jui.InspectorHeaderHeight), s.Padding(0, 14), s.Align(s.Center), s.BorderColor(s.Palette.
-		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
+	a.chatToolHeader("remote terminal header", func() {
 		ui.Icon(jui.IconMonitor).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-		ui.Text(hostName).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(150)).
+		ui.Text(hostName).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MaxWidth(150)).
 			Label("remote terminal host " + hostName)
 		ui.DynamicOn(runID.Get, func(runID string) {
 			if runID != "" {
@@ -41,7 +40,6 @@ func (a *App) remoteTerminalHead() {
 			jui.IconButton(jui.IconRefresh, "retry remote terminal", "重新连接终端", disabled,
 				a.retryRemoteTerminal)
 		})
-		jui.IconButton(jui.IconEsc, "close terminal", "收起检查器", false, a.toggleGitPanel)
 	})
 }
 

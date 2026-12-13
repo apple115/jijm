@@ -6,83 +6,49 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
 
-// The sidebar's 终端 section: one row per personal terminal, after the
-// project and chat lists and before the footer. The + control starts a new
-// terminal; a row shows its state point, its name, and the machine when it is
-// not this one. Clicking a row opens the terminal's page in the chat column;
-// the row's menu renames, restarts or closes it.
-
-// sidebarTerminalRow is one terminal: its state point, its name and, on
-// another machine, that machine. hcActions is false while hc is unreachable:
-// the row stays readable but restart and close cannot pretend to reach it.
-func (a *App) sidebarTerminalRow(item *terminalItem, hcActions bool, tr s.Attr) {
-	c := ui.Current()
-	t := c.Theme()
-	status := terminalStatusText(item)
-	tip := item.name + "\n" + item.machineLabel()
-	if item.cwd != "" {
-		tip += "\n" + item.cwd
-	}
-	tip += "\n" + status
-	selected := sel(a, func() bool { return a.terminals.selected == item })
-	machine := sel(a, func() string { return item.machineLabel() })
-	b := ui.ButtonBase().Key("sidebar-term:"+terminalRowKey(item)).Style(tr,
-		s.Width(s.Fill), s.Height(sidebarRowHeight), s.Padding(0, 8, 0, 18), s.Radius(sidebarRowRadius), s.Gap(8), s.Align(s.Center), s.NoShrink(true),
-		s.When(func() bool { return selected.Get() }, sidebarActiveRow(t)),
-		s.When(func() bool { return !selected.Get() }, s.Hover(s.Background(sidebarHoverFill(t)))),
-	).Label("sidebar terminal " + item.name).Tooltip(tip).
-		Children(func() {
-			a.sidebarTerminalStatusDot(item)
-			ui.Text(item.name).Style(s.FontSize(13), s.FontWeight(500), s.SingleLine(true), s.MinWidth(0), s.Grow(1),
-				s.TextColor(func() s.Color { return sidebarRowInk(t, selected.Get()) })).Tooltip(tip)
-			ui.Show(func() bool { return machine.Get() != "本机" }, func() {
-				ui.Text(machine).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
-					TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(tip)
-			})
-		})
-	b.ContextMenu(func(m *ui.Menu) {
-		m.Item("重命名").Disabled(a.stopping || item.key() == "").
-			Tooltip("终端启动后才能重命名").OnClick(func() {
-			a.openRename(renameTerminalKind, item.key(), item.name)
-			a.publishUI()
-		})
-		m.Item("重启").Disabled(a.stopping || a.hcReconnecting || !hcActions).OnClick(func() {
-			a.restartShell(item)
-			a.publishUI()
-		})
-		m.Separator()
-		m.Item("关闭").Disabled(a.stopping || !hcActions).OnClick(func() {
-			a.closeShell(item)
-			a.publishUI()
-		})
+func (a *App) terminalActions(m *ui.Menu, item *terminalItem) {
+	m.Item(i18n.T("Rename", "重命名")).Icon(jui.IconPencilMenu).Disabled(a.stopping || item.key() == "").OnClick(func() {
+		a.openRename(renameTerminalKind, item.key(), item.name)
+		a.publishUI()
 	})
-	b.OnClick(func() {
-		a.selectTerminal(item)
+	m.Item(i18n.T("Restart terminal", "重启终端")).Icon(jui.IconRefreshMenu).Disabled(a.stopping || a.hcReconnecting && item.jijmHost == "").OnClick(func() {
+		a.restartShell(item)
+		a.publishUI()
+	})
+	m.Separator()
+	closeLabel := i18n.T("End terminal process", "结束终端进程")
+	if item.jijmHost != "" && item.remoteAddress == "" {
+		closeLabel = i18n.T("Close view", "关闭视图")
+	}
+	m.Item(closeLabel).Icon(jui.IconTrashMenu).Disabled(a.stopping).OnClick(func() {
+		a.closeShell(item)
+		a.publishUI()
 	})
 }
 
-// sidebarTerminalStatusDot is the row's leading state point, in the same
-// colours every terminal surface uses: green live, quiet exited, red failed.
-func (a *App) sidebarTerminalStatusDot(item *terminalItem) {
+func (a *App) terminalStatusDot(item *terminalItem) {
 	c := ui.Current()
 	reduceMotion := c.Preferences().ReduceMotion
 	ui.DynamicOn(sel(a, func() shellPhase { return item.phase }).Get, func(phase shellPhase) {
-		icon, color, size := jui.IconDot, s.Palette.TextMuted, float32(7)
-		switch phase {
-		case shellStarting, shellReconnecting:
-			icon, color, size = jui.IconLoader, s.Palette.Warning, 11
-		case shellLive:
-			icon, color, size = jui.IconDot, s.Palette.Success, 7
-		case shellExited:
-			icon, color = jui.IconDot, s.Palette.TextMuted
-		case shellFailed:
-			icon, color, size = jui.IconAlert, s.Palette.Danger, 11
+		label := "terminal dot " + terminalPhaseWord(phase)
+		tip := func() string { return terminalStatusText(item) }
+		if phase == shellLive || phase == shellExited || phase == shellIdle {
+			color := s.Palette.TextMuted
+			if phase == shellLive {
+				color = s.Palette.Success
+			}
+			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(color), s.NoShrink(true)).Label(label).Tooltip(tip)
+			return
 		}
-		el := ui.Icon(icon).Style(s.FontSize(size), s.TextColor(color), s.NoShrink(true)).
-			Label("terminal dot " + terminalPhaseWord(phase)).Tooltip(terminalStatusText(item))
+		icon, color := jui.IconLoader, s.Palette.Warning
+		if phase == shellFailed {
+			icon, color = jui.IconAlert, s.Palette.Danger
+		}
+		el := ui.Icon(icon).Style(s.FontSize(11), s.TextColor(color), s.NoShrink(true)).Label(label).Tooltip(tip)
 		if !reduceMotion && (phase == shellStarting || phase == shellReconnecting) {
 			spin := ui.Loop(time.Second, ui.Linear)
 			el.Style(s.Rotate(func() float32 { return spin.Get() * 360 }))

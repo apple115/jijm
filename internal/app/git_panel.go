@@ -306,7 +306,6 @@ func (a *App) gitToolsShown() bool {
 }
 
 func (a *App) toggleGitPanel() {
-	a.leaveTerminalPanel()
 	a.git.open = !a.git.open
 	if a.git.open {
 		a.inspector.tab = inspectorGit

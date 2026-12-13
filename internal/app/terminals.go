@@ -125,10 +125,8 @@ func (t *terminalItem) attached() bool {
 // thread; background Run/attach work hands results back through shellPost.
 type terminalsState struct {
 	items []*terminalItem
-	// selected is the entry whose page replaces the chat column, and the one
-	// terminal with an attach stream. Nil means the chat is on view.
+	// The card and its session switcher share one attached terminal.
 	selected *terminalItem
-	panel    *terminalItem
 	// closed names terminals an explicit action ended in this process, so a
 	// stale hc projection cannot offer them again.
 	closed map[string]bool
@@ -238,9 +236,6 @@ func (a *App) terminalInList(item *terminalItem) bool {
 
 // removeTerminalItem drops one entry from the list.
 func (a *App) removeTerminalItem(item *terminalItem) {
-	if a.terminals.panel == item {
-		a.leaveTerminalPanel()
-	}
 	for i, it := range a.terminals.items {
 		if it == item {
 			a.terminals.items = append(a.terminals.items[:i], a.terminals.items[i+1:]...)
@@ -946,20 +941,8 @@ func (a *App) createTerminal(on string) *terminalItem {
 	return item
 }
 
-func (a *App) leaveTerminalPanel() {
-	item := a.terminals.panel
-	a.terminals.panel = nil
-	if item == nil {
-		return
-	}
-	item.observe = false
-	if a.terminals.selected != item {
-		a.detachTerminal(item)
-	}
-}
-
 func (a *App) terminalOnView(item *terminalItem) bool {
-	return item != nil && (a.terminals.selected == item || a.terminals.panel == item)
+	return item != nil && a.terminals.selected == item
 }
 
 // selectTerminal shows one terminal's page and attaches it. The previous
@@ -969,7 +952,6 @@ func (a *App) selectTerminal(item *terminalItem) {
 		return
 	}
 	a.terminalsView().picker = false
-	a.leaveTerminalPanel()
 	a.git.open, a.inspector.tab = true, inspectorTerminal
 	if a.terminals.selected == item {
 		a.shell.wantFocus = true

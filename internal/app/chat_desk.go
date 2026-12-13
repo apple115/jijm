@@ -313,8 +313,7 @@ func (a *App) deskTools() {
 			return "bot:" + chat.meta.ID
 		}
 		return "tools:" + strconv.Itoa(int(a.inspector.tab)) + ":" + strconv.FormatBool(a.git.open) +
-			":" + terminalItemKey(a.terminals.selected) + ":" + terminalItemKey(a.terminals.panel) +
-			":" + strconv.FormatBool(a.terminals.picker)
+			":" + terminalRowKey(a.terminals.selected)
 	})
 	ui.DynamicOn(key.Get, func(string) {
 		if chat := a.activeBotChat(); chat != nil {
@@ -563,14 +562,6 @@ func (a *App) compactBotPicker() {
 			}
 		})
 	})
-}
-
-// terminalItemKey names a terminal for the tools card's rebuild key.
-func terminalItemKey(item *terminalItem) string {
-	if item == nil {
-		return ""
-	}
-	return terminalRowKey(item)
 }
 
 // selWidth is one column's width: Settings keeps the rail's own 224 so its

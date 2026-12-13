@@ -489,12 +489,12 @@ func TestTerminalStartsOnProjectTarget(t *testing.T) {
 	}
 
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
-	for _, label := range []string{"terminal page", "terminal page header", "restart terminal", "close terminal"} {
+	for _, label := range []string{"terminal page", "terminal page header", "terminal actions", "switch terminal", "new terminal", "terminal dot 运行中"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("missing %q in %q", label, tt.Texts())
 		}
 	}
-	for _, want := range []string{"终端 1", "box", "运行中"} {
+	for _, want := range []string{"终端 1", "box"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %q", want, tt.Texts())
 		}

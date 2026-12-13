@@ -56,6 +56,52 @@ func TestTerminalShortcutOpensOne(t *testing.T) {
 	}
 }
 
+func TestTerminalCardSwitchAndReopen(t *testing.T) {
+	h, tt := terminalsFocusFixture(t)
+	a := h.app
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyT)
+	h.waitFor("first terminal", func() bool { return selectedPhase(a) == shellLive })
+	first := a.terminals.selected
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v, visible %q", label, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("close chat tools")
+	if _, open := tt.Find("chat tools"); open {
+		t.Fatal("terminal card stayed open")
+	}
+	click("chat git toggle")
+	if _, ok := tt.Find("terminal page name " + first.name); !ok {
+		t.Fatalf("terminal button did not restore the session: %q", tt.Texts())
+	}
+	requireFocused(t, tt, "Shell terminal", "reopening the card")
+	a.machines = []Machine{{Name: "box", State: "connected"}}
+	click("new terminal")
+	click("terminal host box")
+	h.waitFor("second terminal", func() bool { return selectedPhase(a) == shellLive && a.terminals.selected != first })
+	tt.Frame()
+	if !tt.HasText("box") {
+		t.Fatalf("remote terminal did not identify its host: %q", tt.Texts())
+	}
+	click("switch terminal")
+	click(first.name)
+	h.waitFor("first terminal restored", func() bool { return a.terminals.selected == first && first.conn != nil && first.phase == shellLive })
+	tt.Frame()
+	requireFocused(t, tt, "Shell terminal", "switching terminals")
+	tt.Type("pwd")
+	if got := first.screen.(*keyScreen).text(); got != "pwd" {
+		t.Fatalf("switched terminal received %q", got)
+	}
+	if _, ok := tt.Find("terminal actions"); !ok || len(a.terminals.items) != 2 {
+		t.Fatalf("switching lost the session controls or created another terminal: %q", tt.Texts())
+	}
+}
+
 // TestTerminalRowsFollowHCRemoval: a terminal hc no longer has leaves the
 // list instead of staying as a dead row.
 func TestTerminalRowsFollowHCRemoval(t *testing.T) {

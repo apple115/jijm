@@ -145,9 +145,6 @@ func (a *App) applyWorkbenchPage(p workbenchPage) {
 	if a.workbenchPage == p {
 		return
 	}
-	if a.workbenchPage == pageChat && a.inspector.tab == inspectorTerminal {
-		a.leaveTerminalPanel()
-	}
 	a.workbenchPage = p
 	switch p {
 	case pageSchedules:

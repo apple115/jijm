@@ -172,7 +172,7 @@ func TestShellNativeDisconnectRecovery(t *testing.T) {
 	tt.Resize(float32(900), float32(650))
 	tt.Frame()
 	tt.Frame()
-	if item.address != address || fresh.isClosed() || !tt.HasText("运行中") {
+	if _, live := tt.Find("terminal dot 运行中"); item.address != address || fresh.isClosed() || !live {
 		t.Fatal("resize or reopening dropped the recovered session")
 	}
 	_, kills, rms, specs := h.runner.snapshot()

@@ -365,6 +365,13 @@ func TestRemoteTerminalHeadHasNoLocalNewTerminal(t *testing.T) {
 	if _, ok := tt.Find("new terminal inspector"); ok {
 		t.Fatalf("the remote terminal head drew the local +: %v", tt.Texts())
 	}
+	f.ui.do(t, func() { tt.Resize(300, 600); tt.Frame() })
+	f.shellClick(tt, "close chat tools")
+	f.ui.do(t, func() {
+		if f.app.git.open {
+			t.Error("remote terminal panel stayed open")
+		}
+	})
 }
 
 // TestRemoteTerminalTabShowsTheChatHostStatus: with the link down the tab

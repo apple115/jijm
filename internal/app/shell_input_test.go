@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
+	"jijm/internal/i18n"
 )
 
 // keyScreen stands in for the terminal's focusable view and records what
@@ -204,7 +205,11 @@ func TestTerminalRestartKeepsLaidOutSize(t *testing.T) {
 	}
 
 	old := a.terminals.selected.address
-	if err := tt.Click("restart terminal"); err != nil {
+	if err := tt.Click("terminal actions"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(i18n.T("Restart terminal", "重启终端")); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	h.waitFor("new terminal", func() bool {

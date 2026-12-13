@@ -141,20 +141,32 @@ func TestChatDesk(t *testing.T) {
 	find("git change list")
 	find("+124")
 	find("−18")
+	closePanel := func() {
+		t.Helper()
+		card, button := find("chat tools"), find("close chat tools")
+		if button.Center().X < card.X+card.W-32 || button.Center().Y > card.Y+32 {
+			t.Fatalf("close button %+v outside top right of %+v", button, card)
+		}
+		click("close chat tools")
+		if _, ok := tt.Find("chat tools"); ok {
+			t.Fatal("tools stayed open")
+		}
+		check()
+	}
 	shot("git")
-	click("chat tool terminal")
+	closePanel()
+	a.openChatTools(inspectorTerminal)
+	frame()
 	find("new terminal")
-	click("chat tool files")
+	closePanel()
+	a.openChatTools(inspectorFiles)
+	frame()
 	find("files panel")
 	tt.Resize(820, 600)
 	frame()
 	check()
 	shot("narrow")
-	click("close chat tools")
-	if _, ok := tt.Find("chat tools"); ok {
-		t.Fatal("tools stayed open")
-	}
-	check()
+	closePanel()
 	click("chat row " + other.meta.ID)
 	if tt.HasText("+124") {
 		t.Fatal("previous project git summary leaked")

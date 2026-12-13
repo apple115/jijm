@@ -191,24 +191,14 @@ func (a *App) syncTerminalPanel() {
 	// worker stream while that chat is active; the live link's watch is the
 	// panel's source instead.
 	if a.chatIsRemote(a.active()) {
-		a.leaveTerminalPanel()
 		a.stopTerminal()
 		a.syncRemoteTerminal()
 		return
 	}
 	a.stopRemoteTerminal()
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
-		a.leaveTerminalPanel()
 		a.stopTerminal()
 		return
-	}
-	if item := a.terminals.panel; item != nil {
-		if !a.terminalInList(item) {
-			a.leaveTerminalPanel()
-		} else {
-			a.stopTerminal()
-			return
-		}
 	}
 	r, ok := a.terminalTarget()
 	if !ok {

@@ -1,19 +1,12 @@
 package app
 
 import (
-	"time"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
-
-// The terminal page is the selected terminal's whole surface: one 42 DIP
-// header (name · machine · state, then restart and close), and below it the
-// live screen at the full width of the chat column. It replaces the
-// conversation the way the bot page does; choosing a chat or a bot returns to
-// that page and the terminal keeps running in hc.
 
 // shellDisplayTarget is the machine and directory a page or a phone names for
 // the personal terminal: the selected one, or what a new terminal would open.
@@ -44,112 +37,64 @@ func (a *App) shellConnectionStatus() string {
 	return terminalStatusText(item)
 }
 
-// terminalPageView draws the selected terminal: its header and its screen.
-func (a *App) terminalPageView() {
-	item := a.terminals.selected
-	if item == nil {
-		return
-	}
-
+func (a *App) terminalPageView(item *terminalItem) {
 	ui.Column().Label("terminal page").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
 		a.terminalPageHeader(item)
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(s.Palette.Background)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 10, 8, 10)).Children(func() {
 			a.terminalBody(item)
 		})
 	})
 }
 
-// terminalPageHeader is the page's one quiet row: the name, its machine and
-// state, then restart and close. It drags the window like the chat header so
-// the top band still works.
 func (a *App) terminalPageHeader(item *terminalItem) {
-	ui.Row().Label("terminal page header").Style(s.Height(jui.ChatHeaderHeight), s.NoShrink(true), s.Width(s.Fill), s.Gap(8), s.Padding(0, 14), s.Align(s.Center), s.Background(s.Palette.
-		Background), s.BorderColor(s.Palette.
-		Border), s.BorderWidth(0, 0, 0.5, 0)).DragWindow().Children(func() {
-		workbenchRebuild(a.workbenchRepaint(), func() {
-			status := terminalStatusText(item)
-			tip := item.name + "\n" + item.machineLabel()
-			if item.cwd != "" {
-				tip += "\n" + item.cwd
-			}
-			tip += "\n" + status
-			ui.Icon(jui.IconPrompt).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-			ui.Text(item.name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MaxWidth(220)).Tooltip(tip).Label("terminal page name " + item.name)
-			jui.Hairline(s.Palette.Border, true).Style(s.Height(14), s.Width(1), s.Margin(0, 2)).Label("terminal title divider")
-			ui.Text(item.machineLabel()).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(tip)
-			a.terminalStatusMark(item)
-			ui.Spacer()
-			cleanup := sel(a, func() string { return a.shellCleanupError() })
-			ui.Show(func() bool { return cleanup.Get() != "" }, func() {
-				ui.Icon(jui.IconAlert).Style(s.FontSize(11), s.TextColor(s.Palette.Warning)).Tooltip(cleanup)
+	a.chatToolHeader("terminal page header", func() {
+		picker := ui.ButtonBase().KeepFocus().Label("switch terminal").Style(
+			s.Height(24), s.MinWidth(0), s.Shrink(1), s.Padding(0, 5), s.Gap(6), s.Align(s.Center), s.Radius(6),
+			s.Hover(s.Background(s.Palette.SurfaceHover)))
+		picker.Tooltip(func() string { return item.name + " · " + item.machineLabel() + "\n" + item.cwd }).Children(func() {
+			a.terminalStatusDot(item)
+			ui.DynamicOn(sel(a, func() string { return item.name }).Get, func(name string) {
+				ui.Text(name).Label("terminal page name "+name).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 			})
-			terminalHeaderIcon(jui.IconRefresh, "restart terminal", "重启终端", a.stopping || a.hcReconnecting,
-				func() { a.restartShell(item) })
-			closeTip := "关闭终端（结束进程）"
-			if item.jijmHost != "" {
-				// The program runs on the paired host, which keeps it: this ends
-				// only the view.
-				closeTip = "关闭这个终端视图（host 上的终端继续运行）"
-			}
-			terminalHeaderIcon(jui.IconTrash, "close terminal", closeTip, a.stopping,
-				func() { a.closeShell(item) })
+			ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		})
-	})
-}
-
-func terminalHeaderIcon(ic *ui.SVG, label, tip string, disabled bool, fn func()) {
-	hovered := ui.NewSignal(false)
-	b := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
-		s.When(!disabled, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-		Label(label).Tooltip(tip)
-	b.OnHover(func(in bool) { hovered.Set(in) })
-	b.Children(func() {
-		jui.HoverIcon(ic, 12, hovered)
-	})
-	b.OnClick(func() {
-		if disabled {
-			return
-		}
-		fn()
-	})
-}
-
-// shellTerminalMarkKey is the header's status: the phase and the words it shows.
-type shellTerminalMarkKey struct {
-	phase shellPhase
-	text  string
-}
-
-// terminalStatusMark is the header's state dot and word, in the list's own
-// status colours.
-func (a *App) terminalStatusMark(item *terminalItem) {
-	c := ui.Current()
-	reduceMotion := c.Preferences().ReduceMotion
-	mark := sel(a, func() shellTerminalMarkKey {
-		return shellTerminalMarkKey{phase: item.phase, text: terminalStatusText(item)}
-	})
-	ui.DynamicOn(mark.Get, func(mark shellTerminalMarkKey) {
-		text := mark.text
-		icon, color, size := jui.IconDot, s.Palette.TextMuted, float32(6)
-		switch mark.phase {
-		case shellStarting:
-			icon, size = jui.IconLoader, 11
-		case shellReconnecting:
-			icon, color, size = jui.IconLoader, s.Palette.Warning, 11
-		case shellLive:
-			icon, color, size = jui.IconDot, s.Palette.Success, 6
-		case shellExited:
-			icon, color = jui.IconDot, s.Palette.TextMuted
-		case shellFailed:
-			icon, color, size = jui.IconAlert, s.Palette.Danger, 11
-		}
-		el := ui.Icon(icon).Style(s.FontSize(size), s.TextColor(color)).
-			Label("terminal status " + terminalPhaseWord(mark.phase)).Tooltip(text)
-		if !reduceMotion && (mark.phase == shellStarting || mark.phase == shellReconnecting) {
-			spin := ui.Loop(time.Second, ui.Linear)
-			el.Style(s.Rotate(func() float32 { return spin.Get() * 360 }))
-		}
-		ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(color), s.SingleLine(true), s.Shrink(1), s.MaxWidth(260)).Tooltip(text)
+		picker.PopoverMenuButton(func(m *ui.Menu) {
+			for _, term := range a.workbenchTerminals() {
+				row := m.Item(term.name).Checked(term == item).Tooltip(terminalStatusText(term))
+				if term.machineLabel() != "本机" {
+					row.Trailing(term.machineLabel())
+				}
+				row.OnClick(func() {
+					a.selectTerminal(term)
+					a.publishUI()
+				})
+			}
+		})
+		ui.DynamicOn(sel(a, item.machineLabel).Get, func(host string) {
+			if host != "本机" {
+				ui.Text(host).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.MaxWidth(90), s.MinWidth(0), s.SingleLine(true)).Tooltip(host)
+			}
+		})
+		ui.DynamicOn(sel(a, func() shellPhase { return item.phase }).Get, func(phase shellPhase) {
+			if phase != shellLive {
+				ui.Text(terminalPhaseWord(phase)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(func() string { return terminalStatusText(item) })
+			}
+		})
+		ui.Spacer()
+		ui.DynamicOn(sel(a, a.shellCleanupError).Get, func(problem string) {
+			if problem != "" {
+				ui.Icon(jui.IconAlert).Style(s.FontSize(11), s.TextColor(s.Palette.Warning)).Tooltip(problem)
+			}
+		})
+		plus := iconButton(iconPlus, "new terminal", i18n.T("New terminal (⌘T)", "新建终端 (⌘T)"), false, func() {
+			a.newTerminalFromSidebar()
+			a.publishUI()
+		})
+		workbenchPopover(plus, a.bindBool(&a.terminals.picker), func(ui.Element) { a.terminalHostPickerPanel() })
+		more := ui.ButtonBase().KeepFocus().Label("terminal actions").Tooltip(i18n.T("Terminal actions", "终端操作")).Style(
+			s.Width(24), s.Height(24), s.NoShrink(true), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		more.Children(func() { ui.Icon(jui.IconMore).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted)) })
+		more.PopoverMenuButton(func(m *ui.Menu) { a.terminalActions(m, item) }, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
 	})
 }
 
