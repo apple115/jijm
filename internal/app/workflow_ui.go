@@ -144,12 +144,16 @@ const (
 // phone. A pending card is more specific than the run's generic blocked
 // status: a question asks for an answer, an approval for a decision.
 func (a *App) chatActivityFor(chat *chatState) (chatRowActivity, Run) {
-	question, approval := false, false
-	if chat != nil {
-		f := chat.itemFacts()
-		question, approval = f.hasPendingQuestion, f.hasPendingApproval
-	}
+	f := chat.itemFacts()
+	question, approval := f.hasPendingQuestion, f.hasPendingApproval
 	status, _ := remoteChatStatus(chat, a.runs)
+	// Only the watched chat receives live cards. A background chat's host
+	// summary also tells us when another client resolved a cached prompt.
+	if link := a.remoteChatLinkForHost(chat.meta.HostID); link != nil && link.state == remoteChatOnline {
+		if summary, ok := link.hostChats[chat.meta.ID]; ok && (link.chatID != chat.meta.ID || !link.projected()) {
+			question, approval, status = summary.NeedsAnswer, summary.NeedsApproval, summary.Status
+		}
+	}
 	switch {
 	case question:
 		return chatRowQuestion, Run{}

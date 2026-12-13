@@ -423,7 +423,7 @@ func (a *App) chatHistory() {
 		chip := ui.ButtonBase().Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Gap(5), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			s.When(unreadOnly, s.Background(s.Palette.Surface)),
 			s.When(func() bool { return !unreadOnly.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-			Label("unread filter").Tooltip(i18n.T("Show only unread chats", "仅显示未读对话"))
+			Label("unread filter").Tooltip(i18n.T("Show unread chats and chats waiting for you", "显示未读或等你处理的对话"))
 		chip.Children(func() {
 			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Palette.Danger), s.NoShrink(true))
 			ui.Text(i18n.T("Unread", "未读")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))

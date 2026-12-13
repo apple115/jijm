@@ -189,6 +189,58 @@ func TestWorkbenchChatRowShowsAHibernatedEngineAsARing(t *testing.T) {
 	}
 }
 
+func TestWorkbenchUnreadFilterIncludesChatsWaitingForYou(t *testing.T) {
+	settingsFile(t)
+	a, tt := workbenchFixture(t)
+	unread := newChatState("Review complete", "p1")
+	approval := newChatState("Approve deployment", "p1")
+	approval.items = []ChatItem{{Kind: ChatPermission, PermissionState: permissionPending}}
+	question := newChatState("Choose a target", "p1")
+	question.items = []ChatItem{{
+		Kind: ChatPermission, PermissionState: permissionPending,
+		Questions: []ChatQuestion{{Question: "Which target?"}},
+	}}
+	blocked := newChatState("Worker needs input", "p1")
+	a.runs = []Run{{ChatID: blocked.meta.ID, State: "live", Status: "blocked"}}
+	background := newChatState("Confirm remote build", "p1")
+	background.meta.HostID = "host-1"
+	link := &remoteChatLink{app: a, state: remoteChatOnline}
+	a.remoteChats = map[string]*remoteChatLink{"host-1": link}
+	link.applyHostChats([]remote.ChatSummary{{ID: background.meta.ID, Status: "running", NeedsAnswer: true}})
+	running := newChatState("Running tests", "p1")
+	running.sending = true
+	a.chats = append(a.chats, unread, approval, question, blocked, background, running)
+	a.setChatUnread(unread.meta.ID, true)
+	tt.Frame()
+	if err := tt.Click("unread filter"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, chat := range []*chatState{unread, approval, question, blocked, background} {
+		if _, ok := tt.Find("chat row " + chat.meta.ID); !ok {
+			t.Errorf("Unread hid %q", chat.meta.Title)
+		}
+	}
+	for _, chat := range []*chatState{a.active(), running} {
+		if _, ok := tt.Find("chat row " + chat.meta.ID); ok {
+			t.Errorf("Unread included %q", chat.meta.Title)
+		}
+	}
+
+	approval.items[0].PermissionState = "allowed"
+	approval.touchItems()
+	// The background chat still has a cached question after another device answered it.
+	background.items = question.items
+	background.touchItems()
+	link.applyHostChats([]remote.ChatSummary{{ID: background.meta.ID, Status: "running"}})
+	tt.Frame()
+	for _, chat := range []*chatState{approval, background} {
+		if _, ok := tt.Find("chat row " + chat.meta.ID); ok {
+			t.Errorf("Unread kept %q after the prompt was resolved", chat.meta.Title)
+		}
+	}
+}
+
 func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)

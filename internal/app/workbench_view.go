@@ -434,7 +434,9 @@ func (a *App) workbenchVisibleChats(chats []*chatState) []*chatState {
 	out := make([]*chatState, 0, len(chats))
 	for _, chat := range chats {
 		if a.workbenchUnreadOnly && !a.chatUnread(chat.meta.ID) {
-			continue
+			if waiting, _ := a.chatAttention(chat); !waiting {
+				continue
+			}
 		}
 		if !historyChatMatches(a.workbenchChatFilter, chat) {
 			continue
