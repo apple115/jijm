@@ -1834,6 +1834,7 @@ func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 		ExecError:       item.ExecError,
 		Questions:       remoteChatQuestionsForApp(item.Questions),
 		QuestionAnswers: remoteChatAnswersCopy(item.QuestionAnswers),
+		IsErr:           item.IsErr,
 	}
 	if isLocalHexID(item.ID) {
 		row.DocID = item.ID

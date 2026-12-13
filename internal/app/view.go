@@ -470,7 +470,7 @@ func (a *App) chatHeader() {
 				switch activity {
 				case chatRowWorking:
 					color = s.Palette.Success
-				case chatRowBlocked, chatRowApproval, chatRowQuestion:
+				case chatRowBlocked, chatRowApproval, chatRowQuestion, chatRowError:
 					color = s.Palette.Danger
 				}
 				// The header carries the same sleeping state as the row: a hollow
@@ -546,6 +546,8 @@ func (a *App) chatAttention(chat *chatState) (bool, string) {
 		return true, "需要你回答"
 	case chatRowApproval:
 		return true, "等待批准"
+	case chatRowError:
+		return true, "上次执行出错"
 	}
 	if activity == chatRowBlocked {
 		if tip := runDetail(run); tip != "" {

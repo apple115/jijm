@@ -311,6 +311,10 @@ type ChatItem struct {
 	// keyed by the question text.
 	QuestionAnswers map[string]string `json:"question_answers,omitempty"`
 	HasImages       bool              `json:"has_images"`
+	// IsErr marks a notice that reports a failure, so a client still knows
+	// the chat needs the person once the turn is over. It is additive: older
+	// clients ignore it and older hosts omit it.
+	IsErr bool `json:"is_err,omitempty"`
 	// Images names the pictures this row can serve through chat.image. The
 	// bytes never travel in a snapshot or delta.
 	Images []ChatImageRef `json:"images,omitempty"`

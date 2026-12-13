@@ -284,7 +284,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 		case chatRowBlocked, chatRowApproval:
 			key.dot = s.Palette.Warning
 			attention = true
-		case chatRowQuestion:
+		case chatRowQuestion, chatRowError:
 			key.dot = s.Palette.Danger
 			attention = true
 		}

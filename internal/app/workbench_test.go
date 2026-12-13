@@ -280,6 +280,53 @@ func TestWorkbenchHistoryKeepsTheOpenChatUnderAFilter(t *testing.T) {
 	}
 }
 
+// A turn that ended in an error keeps the chat in the Unread list, with the
+// error dot, until the person answers it.
+func TestWorkbenchErroredChatStaysInUnreadUntilAnswered(t *testing.T) {
+	settingsFile(t)
+	a, tt := workbenchFixture(t)
+	errored := newChatState("Upgrade the plan", "p1")
+	errored.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "run the suite"},
+		{ID: "n1", Kind: ChatNotice, Text: "magpie API error (429): usage limit reached", IsErr: true},
+	}
+	recovered := newChatState("Recovered", "p1")
+	recovered.items = []ChatItem{
+		{ID: "u2", Kind: ChatUser, Text: "try again"},
+		{ID: "n2", Kind: ChatNotice, Text: "magpie API error (429)", IsErr: true},
+		{ID: "a2", Kind: ChatAssistant, Text: "跑完了，全部通过。"},
+	}
+	a.chats = append(a.chats, errored, recovered)
+	tt.Frame()
+	if err := tt.Click("unread filter"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	if _, ok := tt.Find("chat row " + errored.meta.ID); !ok {
+		t.Fatalf("an errored chat is missing from Unread: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("chat row " + recovered.meta.ID); ok {
+		t.Fatal("a turn that recovered kept its chat in Unread")
+	}
+	dot, ok := tt.Find("chat status " + errored.meta.ID)
+	if !ok {
+		t.Fatalf("the errored row has no status dot: %q", tt.Texts())
+	}
+	if px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2)); !sidebarSameColor(px, s.Hex(jui.CrimsonMuji)) {
+		t.Fatalf("the errored row's dot = %v, want the danger crimson %v", px, s.Hex(jui.CrimsonMuji))
+	}
+
+	// Answering it starts a new turn, which clears the state.
+	errored.items = append(errored.items, ChatItem{ID: "u3", Kind: ChatUser, Text: "retry on the cheaper model"})
+	errored.touchItems()
+	tt.Frame()
+	if _, ok := tt.Find("chat row " + errored.meta.ID); ok {
+		t.Fatal("an answered error stayed in Unread")
+	}
+}
+
 func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)

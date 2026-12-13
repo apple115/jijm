@@ -78,6 +78,7 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 		Questions:       projectQuestions(item.Questions),
 		QuestionAnswers: maps.Clone(item.QuestionAnswers),
 		HasImages:       len(item.Images) > 0,
+		IsErr:           item.IsErr,
 		ExecState:       item.ExecState,
 		ExecAttempt:     item.ExecAttempt,
 		ExecError:       TruncateUTF8(item.ExecError, toolSummaryLimit),

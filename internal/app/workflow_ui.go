@@ -139,6 +139,9 @@ const (
 	chatRowBlocked
 	chatRowApproval
 	chatRowQuestion
+	// chatRowError is a turn that ended in an error the person has not
+	// answered: nothing is running, and nothing will move without them.
+	chatRowError
 )
 
 // chatActivityFor reuses the phone's vocabulary (remoteChatStatus), so a
@@ -171,7 +174,30 @@ func (a *App) chatActivityFor(chat *chatState) (chatRowActivity, Run) {
 		}
 		return chatRowBlocked, Run{}
 	}
+	if chatErrored(chat) {
+		return chatRowError, Run{}
+	}
 	return chatRowIdle, Run{}
+}
+
+// chatErrored reports a chat whose newest turn ended in an error: the last
+// word is an error notice, with no prompt and no reply after it. Answering it
+// starts a new turn, which clears the state; so does a turn that ended well.
+func chatErrored(chat *chatState) bool {
+	if chat == nil {
+		return false
+	}
+	for i := len(chat.items) - 1; i >= 0; i-- {
+		switch item := chat.items[i]; item.Kind {
+		case ChatUser, ChatAssistant:
+			return false
+		case ChatNotice:
+			if item.IsErr {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // newWorkerView keeps configuration beside the task, stacking in small windows.
