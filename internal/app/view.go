@@ -1378,16 +1378,23 @@ func (a *App) composer() {
 				a.composerInput(box, 36, 6)
 			})
 		})
+		// This row is built once per answer, so every control's own answer is
+		// part of the signature. The stop control's is the one that moves on
+		// its own: a host turn keeps running while its chat is not projected
+		// yet, and the control reads that window as disabled. Leaving its
+		// gate out of the signature keeps the answer it was drawn with, so it
+		// only wakes when something else in the row changes.
 		sig := sel(a, func() string {
 			chat := a.active()
 			btw := chat != nil && chat.btw.open
 			ready, note := a.composerSendReady(chat)
 			working := a.remoteChatWorking(chat)
+			stopReady, stopTip := a.composerStopReady(chat)
 			id := ""
 			if chat != nil {
 				id = chat.meta.ID
 			}
-			return fmt.Sprint(id, "|", btw, "|", working, "|", ready, "|", note, "|", strings.TrimSpace(a.draft) == "", "|", len(a.draftImages))
+			return fmt.Sprint(id, "|", btw, "|", working, "|", stopReady, "|", stopTip, "|", ready, "|", note, "|", strings.TrimSpace(a.draft) == "", "|", len(a.draftImages))
 		})
 		ui.Dynamic(func() {
 			sig.Get()
