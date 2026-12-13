@@ -2,6 +2,17 @@ import MarkdownView
 import SwiftUI
 import UIKit
 
+// A scroll view can deliver the same delayed touchesEnded twice to the
+// Markdown label. Reset on the next touch, without competing for the tap.
+private final class LinkTouchObserver: UIGestureRecognizer {
+    var opened = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        opened = false
+        state = .failed
+    }
+}
+
 struct ChatMarkdownTextView: UIViewRepresentable {
     let markdown: String
     let theme: MarkdownTheme
@@ -21,14 +32,18 @@ struct ChatMarkdownTextView: UIViewRepresentable {
         view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         context.coordinator.openURL = openURL
-        view.linkHandler = { payload, _, _ in
+        let touch = LinkTouchObserver()
+        view.addGestureRecognizer(touch)
+        view.linkHandler = { [coordinator = context.coordinator] payload, _, _ in
+            guard !touch.opened else { return }
+            let url: URL?
             switch payload {
-            case .url(let url):
-                context.coordinator.openURL(url)
-            case .string(let string):
-                guard let url = URL(string: string) else { return }
-                context.coordinator.openURL(url)
+            case .url(let value): url = value
+            case .string(let string): url = URL(string: string)
             }
+            guard let url else { return }
+            touch.opened = true
+            coordinator.openURL(url)
         }
         return view
     }

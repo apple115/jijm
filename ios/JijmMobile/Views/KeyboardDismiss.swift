@@ -30,6 +30,33 @@ struct KeyboardBlankTapCatcher: View {
     }
 }
 
+// MarkdownView opens links in touchesEnded. A SwiftUI TapGesture on the
+// thread cancels that touch even when installed as a simultaneous gesture.
+private struct KeyboardDismissTap: UIGestureRecognizerRepresentable {
+    let onTap: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool { true }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        let tap = UITapGestureRecognizer()
+        tap.delegate = context.coordinator
+        tap.cancelsTouchesInView = false
+        return tap
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) {
+        KeyboardDismiss.resign()
+        onTap()
+    }
+}
+
 extension View {
     func jijmObserveKeyboard(isVisible: Binding<Bool>) -> some View {
         onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -46,8 +73,8 @@ extension View {
     /// pictures still receive the same tap, and the keyboard leaves as well.
     /// Use it on a conversation or history area, where a tap means the person
     /// wants to read rather than type.
-    func jijmDismissKeyboardOnTap() -> some View {
-        simultaneousGesture(TapGesture().onEnded { KeyboardDismiss.resign() })
+    func jijmDismissKeyboardOnTap(onTap: @escaping () -> Void = {}) -> some View {
+        gesture(KeyboardDismissTap(onTap: onTap))
     }
 
     /// Dismisses the keyboard when a tap lands on this view's blank areas.

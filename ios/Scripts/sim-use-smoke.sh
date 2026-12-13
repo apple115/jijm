@@ -797,6 +797,20 @@ assert_id "chats.row.refine-workspace"
 assert_id "chats.row.docs-pass"
 pass "the project segment stays selected for chat rows"
 
+step "Open a file link in an assistant reply"
+tap_id "chats.row.docs-pass"
+wait_for_id "chat.message.orchestrator"
+# The accessibility frame spans the whole reply. Tap the first line's link.
+LINK_FRAME="$(entry_field "chat.message.orchestrator" frame)"
+LINK_POINT="$(/usr/bin/python3 -I -c 'import json,sys; f=json.loads(sys.argv[1]); print(int(f["x"])+35, int(f["y"])+11, sep=",")' "$LINK_FRAME")"
+simu tap --point "$LINK_POINT" --duration 0.09 >/dev/null || fail "tapping README.md failed"
+wait_for_id "file.markdown"
+assert_label "file.path" "README.md"
+tap_id "file.close"
+wait_for_absent "file.close"
+tap_id "chat.back"
+wait_for_id "chats.filter.bots"
+pass "a single tap on a Markdown link opened README.md"
 
 # MARK: - Project bot
 

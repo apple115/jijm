@@ -505,7 +505,7 @@ func newFixtureBackend() *fixtureBackend {
 	}
 	b.items["docs-pass"] = []remote.ChatItem{
 		{ID: "docs-user", Kind: "user", Text: "更新架构文档"},
-		{ID: "docs-orchestrator", Kind: "assistant", Text: "architecture.md 已更新，补充了 sidecar 与 capability manager 的边界。"},
+		{ID: "docs-orchestrator", Kind: "assistant", Text: "[README.md](README.md) 已更新，补充了 sidecar 与 capability manager 的边界。"},
 		{ID: "docs-run", Kind: "run", RunID: "t3"},
 	}
 	b.items["sidebar-counts"] = []remote.ChatItem{

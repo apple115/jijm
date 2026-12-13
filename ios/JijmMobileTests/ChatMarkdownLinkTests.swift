@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class ChatMarkdownLinkTests: XCTestCase {
-    func testTappingALinkOpensItThroughTheEnvironment() throws {
+    func testRepeatedCallbacksForOneTapOpenTheLinkOnce() throws {
         let url = URL(string: "https://example.com/docs")!
         var opened: [URL] = []
         let host = UIHostingController(
@@ -31,7 +31,9 @@ final class ChatMarkdownLinkTests: XCTestCase {
         guard let handler = textView.linkHandler else {
             return XCTFail("markdown text view has no link handler")
         }
-        handler(.url(url), NSRange(location: 0, length: 0), .zero)
+        // UIKit can deliver a delayed touch ending twice inside a scroll view.
+        handler(.url(url), NSRange(location: 4, length: 4), .zero)
+        handler(.url(url), NSRange(location: 4, length: 4), .zero)
         XCTAssertEqual(opened, [url])
     }
 

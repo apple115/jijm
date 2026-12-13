@@ -201,7 +201,11 @@ struct ChatView: View {
                     )) { _ in
                         keyboardRising = false
                     }
-                    .jijmDismissKeyboardOnTap()
+                    .jijmDismissKeyboardOnTap {
+                        if model.isChatUnread(chatID) {
+                            Task { await model.markChatRead(chatID) }
+                        }
+                    }
                     .onScrollGeometryChange(for: ThreadGeometry.self) { geometry in
                         ThreadGeometry(
                             distanceFromBottom: max(
@@ -248,13 +252,6 @@ struct ChatView: View {
                             break
                         }
                     }
-                    .simultaneousGesture(
-                        TapGesture().onEnded {
-                            if model.isChatUnread(chatID) {
-                                Task { await model.markChatRead(chatID) }
-                            }
-                        }
-                    )
                     .overlay {
                         if rows.isEmpty && isLoadingThread {
                             VStack(spacing: 10) {
