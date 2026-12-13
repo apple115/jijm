@@ -6,10 +6,75 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/git"
 )
+
+func TestChatToolsResize(t *testing.T) {
+	a, tt, _ := composerChatFixture(t)
+	a.toggleChatTools()
+	tt.Frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		return r
+	}
+	grip := func() ui.Point {
+		r := find("chat tools")
+		return ui.Point{X: r.X - 5, Y: r.Center().Y}
+	}
+	check := func(want float32) {
+		t.Helper()
+		panel, pane, messages := find("chat tools"), find("chat pane"), find("chat messages")
+		composer := find("composer")
+		if composer.Center().X != pane.Center().X || composer.W > pane.W {
+			t.Fatalf("composer %+v not centered in pane %+v", composer, pane)
+		}
+		if panel.W != want || messages.X != pane.X || messages.W != pane.W {
+			t.Fatalf("want tools width %v and aligned messages, got tools %+v pane %+v messages %+v", want, panel, pane, messages)
+		}
+	}
+	check(376)
+	p := grip()
+	tt.MoveTo(p)
+	if tt.Cursor() != s.CursorResizeEW {
+		t.Fatal("missing resize cursor between cards")
+	}
+	tt.PressButton(p, 0, 1)
+	p.X -= 64
+	tt.MoveTo(p)
+	check(440)
+	if dir := os.Getenv("JIJM_DESK_SHOTS"); dir != "" {
+		saveShot(t, filepath.Join(dir, "drag.png"), tt)
+	}
+	tt.ReleaseButton(p, 0)
+	a.openChatTools(inspectorFiles)
+	tt.Frame()
+	check(440)
+	tt.Drag(grip(), ui.Point{X: 0, Y: p.Y})
+	check(496) // 1200 minus history, four gaps and 400 for chat.
+	tt.Resize(820, 600)
+	tt.Frame()
+	check(390)
+	tt.Drag(grip(), ui.Point{X: 819, Y: p.Y})
+	check(300)
+	p = grip()
+	tt.PressButton(p, 0, 2)
+	tt.ReleaseButton(p, 0)
+	check(376)
+	tt.Drag(grip(), p)
+	check(300)
+	a.toggleChatTools()
+	tt.Frame()
+	a.toggleChatTools()
+	tt.Frame()
+	check(376)
+}
 
 func TestChatDesk(t *testing.T) {
 	a, tt, chat := composerChatFixture(t)

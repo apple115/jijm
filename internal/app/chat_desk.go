@@ -16,6 +16,8 @@ const (
 	chatDeskGap     float32 = 10
 	historyWidth    float32 = 264
 	chatToolsWidth  float32 = 376
+	toolsMinWidth   float32 = 300
+	chatMinWidth    float32 = 400
 	chatSidePadding float32 = 28
 )
 
@@ -98,10 +100,24 @@ func windowButtons(left float32) {
 	}
 }
 
+// deskCardWidth includes the gap between the chat and tools cards.
+func (a *App) deskCardWidth(window float32) float32 {
+	room := window - 2*chatDeskGap
+	if !a.historyHidden(window) {
+		room -= selWidth(a, workbenchRailWidth, historyWidth) + chatDeskGap
+	}
+	return room
+}
+
+func fitToolsWidth(requested, room float32) float32 {
+	return max(toolsMinWidth, min(requested, room-chatDeskGap-chatMinWidth))
+}
+
 func (a *App) chatDesk(base *ui.Theme) {
 	size := ui.Current().Size()
 	compact := sel(a, func() bool { return a.historyHidden(size.Get().Width) })
 	tools := sel(a, a.chatToolsVisible)
+	a.inspector.toolsWidth = ui.NewSignal(chatToolsWidth)
 	dock := s.Hex("#EFEEE9")
 	if base.Dark {
 		dock = s.Hex("#111110")
@@ -109,18 +125,56 @@ func (a *App) chatDesk(base *ui.Theme) {
 	card := s.Of(s.Height(s.Fill), s.Background(base.Background), s.Radius(12), s.BorderWidth(.5), s.BorderColor(base.Border), s.Overflow(s.Clip), s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.RGBA(27, 27, 24, .06)}))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(dock)).Children(func() {
 		ui.Show(compact, func() { a.chatDeskBar(true) })
-		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(chatDeskGap), s.Gap(chatDeskGap)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(chatDeskGap)).Children(func() {
 			ui.Show(func() bool { return !compact.Get() }, func() {
-				ui.Column().Label("workbench chat list").Style(s.Width(selWidth(a, workbenchRailWidth, historyWidth)), s.Height(s.Fill), s.NoShrink(true)).Children(func() {
+				ui.Column().Label("workbench chat list").Style(s.Width(selWidth(a, workbenchRailWidth, historyWidth)), s.Height(s.Fill), s.NoShrink(true), s.Margin(0, chatDeskGap, 0, 0)).Children(func() {
 					a.chatDeskBar(false)
 					a.deskRail()
 				})
 			})
 			ui.Themed(workbenchPageAppearance(base)).Label("workbench surface").Style(card, s.Grow(1), s.MinWidth(0)).Children(a.deskSurface)
 			ui.Show(tools, func() {
-				ui.Themed(workbenchPageAppearance(base)).Label("chat tools").Style(card, s.Width(chatToolsWidth), s.NoShrink(true)).Children(a.deskTools)
+				room := sel(a, func() float32 { return a.deskCardWidth(size.Get().Width) })
+				requested := a.inspector.toolsWidth
+				ui.OnCleanup(func() { requested.Set(chatToolsWidth) })
+				width := func() float32 { return fitToolsWidth(requested.Get(), room.Get()) }
+				chatToolsGrip(base, requested, room)
+				ui.Themed(workbenchPageAppearance(base)).Label("chat tools").Style(card, s.Width(width), s.NoShrink(true)).Children(a.deskTools)
 			})
 		})
+	})
+}
+
+func chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui.Memo[float32]) {
+	hover, dragging := ui.NewSignal(false), ui.NewSignal(false)
+	grip := ui.Box().Label("chat tools resize").KeepFocus().Style(
+		s.Width(chatDeskGap), s.Height(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorResizeEW),
+	).Tooltip(i18n.T("Drag to resize, double-click to reset", "拖动调整宽度，双击恢复默认"))
+	grip.Children(func() {
+		ui.Box().Style(s.Width(3), s.Height(36), s.Radius(1.5), s.Background(t.Text.Alpha(.22)),
+			s.When(func() bool { return hover.Get() || dragging.Get() }, s.Background(t.Text.Alpha(.55))))
+	})
+	grip.OnHover(func(in bool) { hover.Set(in) })
+	var startX, startWidth float32
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			if ev.Clicks == 2 {
+				requested.Set(chatToolsWidth)
+				return
+			}
+			startX, startWidth = ev.Window.X, fitToolsWidth(requested.Peek(), room.Peek())
+			dragging.Set(true)
+		case ui.PointerMove:
+			if dragging.Peek() {
+				requested.Set(fitToolsWidth(startWidth+startX-ev.Window.X, room.Peek()))
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			dragging.Set(false)
+		}
 	})
 }
 

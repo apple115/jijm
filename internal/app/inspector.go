@@ -33,7 +33,8 @@ const (
 // inspectorState is the tab the inspector shows. Whether it is open stays on
 // gitPanelState.open, because that is also the Git load's lifetime.
 type inspectorState struct {
-	tab inspectorTab
+	tab        inspectorTab
+	toolsWidth *ui.Signal[float32]
 }
 
 // chatPanelState is one chat's inspector column. remembered is false until
@@ -255,14 +256,11 @@ func (a *App) chatPaneWidth() float32 {
 func (a *App) chatPaneWidthAt(c *ui.Context) float32 {
 	width := c.Size().Get().Width
 	if a.chatDeskVisible() {
-		width -= 2*chatDeskGap + 1
-		if !a.historyHidden(c.Size().Get().Width) {
-			width -= historyWidth + chatDeskGap
-		}
+		room := a.deskCardWidth(width)
 		if a.chatToolsVisible() {
-			width -= chatToolsWidth + chatDeskGap
+			room -= fitToolsWidth(a.inspector.toolsWidth.Get(), room) + chatDeskGap
 		}
-		return width
+		return room - 1
 	}
 	width -= workbenchPageInset + 1
 	if !a.sidebarCollapsed {
