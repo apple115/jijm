@@ -3,7 +3,6 @@ package app
 import (
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -291,18 +290,15 @@ func (a *App) botChatPage(chat *chatState) {
 	})
 }
 
-// scheduleDeskPage is the project's schedules in the middle card, with the
-// one way back to the conversation.
-type historyRow struct {
-	chat            *chatState
-	bot             *sidebarBotEntry
+type historyGroup struct {
 	projectID, name string
-	count           int
 	schedules       bool
+	bots            []sidebarBotEntry
+	chats           []*chatState
 }
 
-func (a *App) historyRows() []historyRow {
-	var rows []historyRow
+func (a *App) historyGroups() []historyGroup {
+	var groups []historyGroup
 	for _, g := range a.sidebarGroupsForFrame() {
 		chats := a.workbenchVisibleChats(g.chats)
 		bots := a.sidebarBotEntriesForProject(g.project.ID)
@@ -313,20 +309,27 @@ func (a *App) historyRows() []historyRow {
 		if name == "" {
 			name = generalChatName()
 		}
-		rows = append(rows, historyRow{projectID: g.project.ID, name: name, count: len(chats), schedules: a.projectHasSchedules(g.project)})
-		for i := range bots {
-			rows = append(rows, historyRow{projectID: g.project.ID, bot: &bots[i]})
-		}
-		for _, c := range chats {
-			rows = append(rows, historyRow{chat: c})
-		}
+		groups = append(groups, historyGroup{projectID: g.project.ID, name: name, schedules: a.projectHasSchedules(g.project), bots: bots, chats: chats})
 	}
-	return rows
+	return groups
+}
+
+// Keep menus open while individual rows update their selection and activity.
+func sameHistoryGroups(x, y []historyGroup) bool {
+	return slices.EqualFunc(x, y, func(a, b historyGroup) bool {
+		return a.projectID == b.projectID && a.name == b.name && a.schedules == b.schedules &&
+			slices.Equal(a.chats, b.chats) && slices.EqualFunc(a.bots, b.bots, sameSidebarBot)
+	})
+}
+
+func sameSidebarBot(a, b sidebarBotEntry) bool {
+	return a.project.ID == b.project.ID && a.bot.Key() == b.bot.Key() && a.name == b.name &&
+		a.chat == b.chat && a.bot.Instructions == b.bot.Instructions
 }
 
 func (a *App) chatHistory() {
 	t := ui.Current().Theme()
-	rows := selFunc(a, a.historyRows, slices.Equal)
+	groups := selFunc(a, a.historyGroups, sameHistoryGroups)
 	filterOpen := sel(a, func() bool { return a.workbenchChatFilterOpen })
 	unreadOnly := sel(a, func() bool { return a.workbenchUnreadOnly })
 	filterSig := a.bindString(&a.workbenchChatFilter)
@@ -334,8 +337,8 @@ func (a *App) chatHistory() {
 		ui.Icon(jui.IconClock).Label("history icon").Tooltip(i18n.T("Chat history", "历史对话")).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 		ui.Text(func() string {
 			n := 0
-			for _, r := range rows.Get() {
-				n += r.count
+			for _, g := range groups.Get() {
+				n += len(g.chats)
 			}
 			return strconv.Itoa(n)
 		}).Style(s.FontSize(11), s.Font("monospace"), s.TextColor(s.Palette.TextMuted))
@@ -409,30 +412,34 @@ func (a *App) chatHistory() {
 		})
 	})
 
-	ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
+	ui.Show(func() bool { return len(groups.Get()) == 0 }, func() {
 		ui.Text(i18n.T("No chats", "暂无对话")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
 	}, func() {
 		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
 		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				ui.DynamicOn(func() string { return historyRowsKey(rows.Get()) }, func(string) {
-					for _, r := range rows.Get() {
-						switch {
-						case r.chat != nil:
-							a.workbenchChatRow(r.chat, tr)
-						case r.bot != nil:
-							a.workbenchBotRow(r.projectID, *r.bot)
-						default:
-							ui.Row().Label("history project "+r.projectID).Style(s.Width(s.Fill), s.Height(24), s.Gap(5), s.Padding(4, 4, 0, 8), s.Align(s.Center)).Children(func() {
-								ink := jui.InkTertiaryColor(t)
-								ui.Text(r.name).Style(s.FontSize(10.5), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(r.name)
-								ui.Text(strconv.Itoa(r.count)).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(ink))
-								ui.Box().Style(s.Grow(1), s.Height(.5), s.Background(t.Text.Alpha(.12)))
-								if r.schedules {
-									a.projectSchedulesButton(r.projectID)
+				ui.Dynamic(func() {
+					for _, g := range groups.Get() {
+						ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(24), s.Gap(5), s.Padding(4, 4, 0, 8), s.Align(s.Center)).Children(func() {
+							ui.Text(g.name).Style(s.FontSize(11), s.FontWeight(500), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
+							if len(g.chats) > 0 {
+								ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(jui.InkTertiaryColor(t)))
+							}
+							ui.Spacer()
+							if g.schedules {
+								a.projectSchedulesButton(g.projectID)
+							}
+							a.historyChatActions(g.projectID, g.name)
+						})
+						if len(g.bots) > 0 {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Padding(0, 0, 3, 0)).Children(func() {
+								for _, entry := range g.bots {
+									a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(t.Text.Alpha(.04))))
 								}
-								a.historyChatActions(r.projectID, r.name)
 							})
+						}
+						for _, chat := range g.chats {
+							a.workbenchChatRow(chat, tr)
 						}
 					}
 				})
@@ -477,15 +484,7 @@ func (a *App) compactBotPicker() {
 		}
 		return all
 	}, func(x, y []sidebarBotEntry) bool {
-		if len(x) != len(y) {
-			return false
-		}
-		for i := range x {
-			if x[i].bot.Key() != y[i].bot.Key() || x[i].chat != y[i].chat {
-				return false
-			}
-		}
-		return true
+		return slices.EqualFunc(x, y, sameSidebarBot)
 	})
 	b := ui.ButtonBase().Label("compact bots").Tooltip(i18n.T("Bots", "Bot")).Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
 		s.When(sel(a, func() bool { return a.botsPicker }), s.Background(s.Palette.SurfacePressed)),
@@ -506,7 +505,7 @@ func (a *App) compactBotPicker() {
 				return
 			}
 			for _, entry := range list {
-				a.workbenchBotRow(entry.project.ID, entry)
+				a.workbenchBotRow(entry, s.Width(s.Fill))
 			}
 		})
 	})
@@ -527,23 +526,4 @@ func selWidth(a *App, settings, chat float32) float32 {
 		return settings
 	}
 	return chat
-}
-
-// historyRowsKey names the list's structure: which rows, in which order. A
-// repaint that leaves it alone must not rebuild the rows, or an open menu
-// would close under the pointer.
-func historyRowsKey(rows []historyRow) string {
-	var b strings.Builder
-	for _, r := range rows {
-		switch {
-		case r.chat != nil:
-			b.WriteString("c:" + r.chat.meta.ID)
-		case r.bot != nil:
-			b.WriteString("b:" + r.bot.bot.Key() + "," + r.bot.name)
-		default:
-			b.WriteString("p:" + r.projectID + "," + strconv.FormatBool(r.schedules) + "," + strconv.Itoa(r.count))
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
 }

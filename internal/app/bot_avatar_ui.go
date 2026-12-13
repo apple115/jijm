@@ -76,15 +76,19 @@ func botAvatarViewEqual(x, y botAvatarView) bool {
 	return x.custom == y.custom && x.src == y.src
 }
 
+func (a *App) botAvatarPicture(projectID, botID string) *ui.Memo[botAvatarView] {
+	c := ui.Current()
+	return selFunc(a, func() botAvatarView {
+		src, custom := a.botAvatarSource(c.Theme(), projectID, botID)
+		return botAvatarView{src: src, custom: custom}
+	}, botAvatarViewEqual)
+}
+
 // botHeaderAvatar is the header's 28 DIP rounded-square bot mark, larger than
 // the board and sidebar glyphs because it names the whole page. It is also
 // the one place the picture changes: a click opens the two menu items.
 func (a *App) botHeaderAvatar(projectID, botID string) {
-	c := ui.Current()
-	picture := selFunc(a, func() botAvatarView {
-		src, custom := a.botAvatarSource(c.Theme(), projectID, botID)
-		return botAvatarView{src: src, custom: custom}
-	}, botAvatarViewEqual)
+	picture := a.botAvatarPicture(projectID, botID)
 	b := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(8.5), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("bot header avatar").Tooltip(botAvatarPickTitle)

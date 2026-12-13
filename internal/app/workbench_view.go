@@ -117,45 +117,54 @@ func (a *App) workbenchBandProjectSwitcher() {
 	workbenchPopover(b, a.bindBool(&state.projectPicker), func(ui.Element) { a.sidebarProjectPickerPanel() })
 }
 
-func (a *App) workbenchBotRow(projectID string, entry sidebarBotEntry) {
-	c := ui.Current()
-	t := c.Theme()
-	bot := entry.bot
-	chat := entry.chat
-	name := entry.name
-	active := chat != nil && chat.meta.ID == a.activeChatID
-	status, statusInk := a.sidebarBotCardState(t, entry.project, chat)
-	if chat != nil && status == "空闲" && a.chatUnread(chat.meta.ID) {
-		statusInk = jui.UnreadDotColor(t)
+func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
+	t := ui.Current().Theme()
+	projectID, bot, chat, name := entry.project.ID, entry.bot, entry.chat, entry.name
+	active := sel(a, func() bool { return chat != nil && chat.meta.ID == a.activeChatID })
+	type indicator struct {
+		status string
+		color  s.Color
 	}
-	tip := name
-	if status != "" {
-		tip += " · " + status
-	}
-	if instr := strings.TrimSpace(strings.Join(strings.Fields(bot.Instructions), " ")); instr != "" {
-		tip += "\n" + botCapRunes(instr, 36)
-	}
-	b := ui.ButtonBase().Key("wb-bot:"+bot.Key()).Label("bot row "+name).
-		Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(9), s.Align(s.Center),
-			s.When(active, sidebarActiveRow(t)),
-			s.When(!active, s.Hover(s.Background(sidebarHoverFill(t))))).Tooltip(tip)
-	b.Children(func() {
-		ink := sidebarRowInk(t, active)
-		// The avatar sits in the same 16 DIP cage as every other rail icon,
-		// so bot names line up with Chat, Git and Files.
-		ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
-			Label("bot row avatar " + bot.Key()).Children(func() {
-			src, custom := a.botAvatarSource(t, projectID, bot.Key())
-			if custom && src != nil {
-				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(16), s.Height(16), s.Radius(4))
-				return
+	activity := sel(a, func() indicator {
+		project, _ := a.projectByID(projectID)
+		status, ink := a.sidebarBotCardState(t, project, chat)
+		switch status {
+		case "空闲":
+			if chat != nil && a.chatUnread(chat.meta.ID) {
+				return indicator{"未读", jui.UnreadDotColor(t)}
 			}
-			ui.Icon(jui.IconBot).Style(s.FontSize(15), s.TextColor(ink))
-		})
-		ui.Text(name).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-		if status != "" {
-			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(statusInk), s.NoShrink(true))
+		case "运行中":
+			ink = t.Success
 		}
+		return indicator{status, ink}
+	})
+	instr := botCapRunes(strings.Join(strings.Fields(bot.Instructions), " "), 36)
+	b := ui.ButtonBase().Key("wb-bot:"+bot.Key()).Label("bot row "+name).
+		Style(layout, s.Height(sidebarRowHeight), s.NoShrink(true), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Justify(s.Start),
+			s.When(active, sidebarActiveRow(t)),
+			s.When(func() bool { return !active.Get() }, s.Hover(s.Background(t.Text.Alpha(.09))))).
+		Tooltip(func() string {
+			tip := name + " · " + activity.Get().status
+			if instr != "" {
+				tip += "\n" + instr
+			}
+			return tip
+		})
+	b.Children(func() {
+		picture := a.botAvatarPicture(projectID, bot.Key())
+		ui.Box().Style(s.Width(20), s.Height(20), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
+			Label("bot row avatar " + bot.Key()).Children(func() {
+			ui.Dynamic(func() {
+				v := picture.Get()
+				botAvatarGlyph(21, 5, 14, v.src, v.custom)
+			})
+			ui.Show(func() bool { return activity.Get().status != "空闲" }, func() {
+				ui.Box().Label("bot status "+bot.Key()).Style(s.Position(s.Absolute), s.Bottom(-1), s.Right(-1),
+					s.Width(7), s.Height(7), s.Radius(3.5), s.Background(func() s.Color { return activity.Get().color }),
+					s.BorderWidth(1), s.BorderColor(s.Palette.Background))
+			})
+		})
+		ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 	})
 	b.ContextMenu(func(m *ui.Menu) {
 		m.Item(i18n.T("Open", "打开")).Icon(jui.IconBotMenu).OnClick(func() {
