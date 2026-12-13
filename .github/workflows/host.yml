@@ -130,7 +130,10 @@ jobs:
               arm64) machine=arm64 ;;
             esac
             description="$(file -b "$bin")"
-            if ! printf '%s' "$description" | grep -Eq "^Mach-O 64-bit executable $machine( |$)"; then
+            # Newer `file` releases print "Mach-O 64-bit x86_64 executable";
+            # older ones print "Mach-O 64-bit executable x86_64". Both describe
+            # the same binary, so accept either word order.
+            if ! printf '%s' "$description" | grep -Eq "^Mach-O 64-bit (executable $machine|$machine executable)([ ,]|$)"; then
               echo "::error::$bin has unexpected format: $description"
               exit 1
             fi
