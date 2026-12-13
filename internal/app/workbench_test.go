@@ -221,10 +221,12 @@ func TestWorkbenchUnreadFilterIncludesChatsWaitingForYou(t *testing.T) {
 			t.Errorf("Unread hid %q", chat.meta.Title)
 		}
 	}
-	for _, chat := range []*chatState{a.active(), running} {
-		if _, ok := tt.Find("chat row " + chat.meta.ID); ok {
-			t.Errorf("Unread included %q", chat.meta.Title)
-		}
+	// The open chat is kept by design; a running chat with nothing to read is not.
+	if _, ok := tt.Find("chat row " + running.meta.ID); ok {
+		t.Errorf("Unread included %q", running.meta.Title)
+	}
+	if _, ok := tt.Find("chat row " + a.active().meta.ID); !ok {
+		t.Errorf("Unread dropped the chat being read")
 	}
 
 	approval.items[0].PermissionState = "allowed"
@@ -238,6 +240,43 @@ func TestWorkbenchUnreadFilterIncludesChatsWaitingForYou(t *testing.T) {
 		if _, ok := tt.Find("chat row " + chat.meta.ID); ok {
 			t.Errorf("Unread kept %q after the prompt was resolved", chat.meta.Title)
 		}
+	}
+}
+
+// The chat the person is in stays in the list under either filter: a row
+// they are reading is never the one a filter hides.
+func TestWorkbenchHistoryKeepsTheOpenChatUnderAFilter(t *testing.T) {
+	settingsFile(t)
+	a, tt := workbenchFixture(t)
+	open := a.active()
+	other := newChatState("Fix the login retry", "p1")
+	a.chats = append(a.chats, other)
+	a.setChatUnread(other.meta.ID, true)
+	tt.Frame()
+
+	if err := tt.Click("unread filter"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, chat := range []*chatState{open, other} {
+		if _, ok := tt.Find("chat row " + chat.meta.ID); !ok {
+			t.Fatalf("Unread dropped a chat the list still needs: %q", chat.meta.Title)
+		}
+	}
+
+	// A text filter that matches nothing else still shows the open chat.
+	if err := tt.Click("workbench chat filter button"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	a.workbenchChatFilter = "zzz"
+	a.publishUI()
+	tt.Frame()
+	if _, ok := tt.Find("chat row " + open.meta.ID); !ok {
+		t.Fatalf("the filter hid the chat being read: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("chat row " + other.meta.ID); ok {
+		t.Fatal("a chat outside the filter stayed in the list")
 	}
 }
 

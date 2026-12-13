@@ -171,6 +171,9 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 			a.openBot(projectID, bot.Key())
 			a.publishUI()
 		})
+		m.Item(i18n.T("Manage projects…", "管理项目…")).Icon(jui.IconFolderMenu).Disabled(a.projectSaving).OnClick(func() {
+			a.openBotProjects(projectID, bot.Key())
+		})
 		m.Item(i18n.T("New Bot…", "新建 Bot…")).Icon(jui.IconPlusMenu).Disabled(a.projectSaving).OnClick(func() {
 			a.openNewBotDialog(projectID)
 			a.publishUI()
@@ -431,8 +434,15 @@ func (a *App) workbenchVisibleChats(chats []*chatState) []*chatState {
 	if a.workbenchChatFilter == "" && !a.workbenchUnreadOnly {
 		return chats
 	}
+	// The chat being read is never the row a filter hides: seeing it vanish
+	// reads as the filter being broken.
+	active := a.active()
 	out := make([]*chatState, 0, len(chats))
 	for _, chat := range chats {
+		if chat == active {
+			out = append(out, chat)
+			continue
+		}
 		if a.workbenchUnreadOnly && !a.chatUnread(chat.meta.ID) {
 			if waiting, _ := a.chatAttention(chat); !waiting {
 				continue
