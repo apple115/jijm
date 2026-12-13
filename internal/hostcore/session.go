@@ -761,6 +761,7 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		Model:          c.meta.Model,
 		ModelName:      r.runtimeModelName(c),
 		EffectiveModel: r.runtimeEffectiveModel(c),
+		DefaultModel:   runtimeCatalogDefaultValue(c),
 		ModelsLoaded:   c.modelsOK,
 		Models:         []remote.ChatSettingsChoice{{Name: "默认"}},
 		Effort:         c.meta.Effort,
@@ -3501,6 +3502,19 @@ func (r *ChatRuntime) runtimeEffectiveModel(c *runtimeSession) string {
 		return strings.TrimSpace(r.cfg.Model)
 	}
 	return ""
+}
+
+// runtimeCatalogDefaultValue is the row the engine picks when no model is
+// named, or empty for an engine whose default is not in its catalog.
+func runtimeCatalogDefaultValue(c *runtimeSession) string {
+	if c == nil || !runtimeCatalogEngine(c.meta) {
+		return ""
+	}
+	model, ok := runtimeCatalogDefault(c.models)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(model.Value)
 }
 
 // runtimeCatalogDefault is the row an engine marks as what it picks when no

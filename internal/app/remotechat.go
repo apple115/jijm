@@ -1070,18 +1070,22 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 		return
 	}
 	c := l.app.chatByID(chatID)
-	if c == nil || !l.app.chatIsRemote(c) ||
-		strings.TrimSpace(c.meta.HostID) != l.record.HostID {
+	// chatHostID resolves a row that carries no host id to the local host,
+	// which is what a chat opened in this window reads as before its first
+	// send materializes it on the host.
+	if c == nil || l.app.chatHostID(c) != l.record.HostID {
 		return
 	}
-	applyChatSettingsProjection(c, settings)
+	l.app.applyChatSettingsProjection(c, settings)
 	l.app.mirrorActive(c)
 }
 
 // applyChatSettingsProjection copies the host's settings projection onto one
 // remote chat. The engine line is read back too: the host owns the switch, so
-// the chip shows the engine the host reports, never the last click.
-func applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
+// the chip shows the engine the host reports, never the last click. It also
+// remembers the catalog under its host and engine, which is what a chat
+// opened in this window shows until the host answers for that chat.
+func (a *App) applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
 	oldEngine := chatEngineID(c.meta)
 	if settings.Engine != "" {
 		engine := chatEngineID(Chat{Engine: settings.Engine})
@@ -1127,6 +1131,7 @@ func applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
 	}
 	c.models = models
 	applySettingsModel(c, settings)
+	a.rememberEngineCatalog(c, settings)
 	c.effortPending, c.effortError = settings.EffortPending, settings.EffortError
 	if c.modePending && c.modeTarget == settings.Mode && settings.ModeError == "" {
 		c.modeAck = settings.Mode
@@ -1149,6 +1154,82 @@ func applySettingsModel(c *chatState, settings remote.ChatSettings) {
 		c.currentModel = settings.EffectiveModel
 	case settings.ModelError == "" && !settings.ModelPending:
 		c.currentModel = settings.Model
+	}
+}
+
+// engineCatalog is what one host last reported about one engine's models.
+// It is a memory, not a claim: the host's answer for the chat itself always
+// replaces it.
+type engineCatalog struct {
+	models       []claude.ModelInfo
+	efforts      []string
+	defaultModel string
+	defaultName  string
+}
+
+// rememberEngineCatalog keeps the catalog a host reported for a chat's engine,
+// keyed by host and engine. A chat opened in this window has no host row yet,
+// so the host cannot answer for it, and this is what the composer shows there
+// instead of "Default".
+func (a *App) rememberEngineCatalog(c *chatState, settings remote.ChatSettings) {
+	if a == nil || c == nil || !settings.ModelsLoaded || settings.DefaultModel == "" {
+		return
+	}
+	entry := engineCatalog{defaultModel: settings.DefaultModel}
+	for _, choice := range settings.Models {
+		if choice.Value == "" {
+			continue
+		}
+		name := choice.Name
+		if name == "" {
+			name = choice.Value
+		}
+		entry.models = append(entry.models, claude.ModelInfo{Value: choice.Value, DisplayName: name})
+		if choice.Value == settings.DefaultModel {
+			entry.defaultName = name
+		}
+	}
+	if entry.defaultName == "" {
+		entry.defaultName = settings.DefaultModel
+	}
+	for _, choice := range settings.Efforts {
+		entry.efforts = append(entry.efforts, choice.Value)
+	}
+	if a.engineCatalogs == nil {
+		a.engineCatalogs = map[string]engineCatalog{}
+	}
+	a.engineCatalogs[a.engineCatalogKey(c)] = entry
+	// A chat opened before this report -- a brand-new one the host has no row
+	// for -- is still waiting for exactly this.
+	if active := a.active(); active != nil && len(active.items) == 0 {
+		a.adoptEngineCatalog(active)
+	}
+}
+
+func (a *App) engineCatalogKey(c *chatState) string {
+	if a == nil || c == nil {
+		return ""
+	}
+	return a.chatHostID(c) + "|" + string(chatEngineID(c.meta))
+}
+
+// adoptEngineCatalog is what lets a brand-new chat name the model it runs
+// before its first message: the host has no row for this chat yet, so it has
+// said nothing, and the last catalog it reported for the same engine stands
+// in. The host's own answer replaces it the moment one arrives.
+func (a *App) adoptEngineCatalog(c *chatState) {
+	if a == nil || c == nil || c.modelsLoaded || !a.chatIsRemote(c) {
+		return
+	}
+	entry, ok := a.engineCatalogs[a.engineCatalogKey(c)]
+	if !ok || len(entry.models) == 0 {
+		return
+	}
+	c.models = append([]claude.ModelInfo(nil), entry.models...)
+	c.modelsLoaded = true
+	c.remoteEfforts = append([]string(nil), entry.efforts...)
+	if c.currentModel == "" {
+		c.currentModel = entry.defaultModel
 	}
 }
 

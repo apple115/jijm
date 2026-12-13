@@ -101,19 +101,20 @@ func checkModelPaletteRefresh(t *testing.T, id string) {
 }
 
 func TestPiPaletteKeepsHighlightedModelAcrossRefresh(t *testing.T) {
+	a := New("")
 	c := &chatState{}
-	applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true,
+	a.applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true,
 		Models: []remote.ChatSettingsChoice{{Value: "a"}, {Value: "b"}},
 	})
 	c.composer.modelOpen = true
 	c.composer.modelCursor = 2 // Default, a, b
-	applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true,
+	a.applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true,
 		Models: []remote.ChatSettingsChoice{{Value: "b"}},
 	})
 	if c.composer.modelCursor != 1 {
 		t.Fatalf("highlight moved off b to row %d", c.composer.modelCursor)
 	}
-	applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true})
+	a.applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true})
 	if c.composer.modelCursor != 0 {
 		t.Fatal("removing the highlighted model left an invalid row")
 	}

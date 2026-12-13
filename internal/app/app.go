@@ -382,7 +382,12 @@ type App struct {
 	// remoteChats holds one live link per paired host (remotechat.go),
 	// keyed by host id. A link follows its host's active chat; links whose
 	// host has no active chat stay connected.
-	remoteChats    map[string]*remoteChatLink
+	remoteChats map[string]*remoteChatLink
+	// engineCatalogs is what each host last reported about each engine's
+	// models, keyed host id + engine (remotechat.go). A chat opened in this
+	// window has no host row yet, so this is what names the model it runs
+	// before that host answers for the chat itself.
+	engineCatalogs map[string]engineCatalog
 	previewTunnels previewTunnelsState
 	// localDocsFailed means the private document layer could not open. The
 	// app must then not write hc documents: local history would never read

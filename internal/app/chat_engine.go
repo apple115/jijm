@@ -324,7 +324,7 @@ func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 				a.mirrorActive(c)
 				return
 			}
-			applyChatSettingsProjection(c, settings)
+			a.applyChatSettingsProjection(c, settings)
 			a.mirrorActive(c)
 		})
 	}()

@@ -697,6 +697,7 @@ func (a *App) selectChat(id string) {
 	}
 	a.stashActiveMirror()
 	a.restoreChatID = ""
+	a.adoptEngineCatalog(c)
 
 	// A remote chat never runs here. A sidecar still attached from before
 	// the binding arrived is closed before the view switches to it.
@@ -838,6 +839,7 @@ func (a *App) openNewChat(c *chatState) {
 	panelOpen, panelTab := a.git.open, a.inspector.tab
 	a.stashActiveMirror()
 	a.chats = append(a.chats, c)
+	a.adoptEngineCatalog(c)
 	a.loadActiveMirror(c)
 	a.followProjectPanel(panelOpen, panelTab)
 	a.syncChats()

@@ -480,6 +480,11 @@ type ChatSettings struct {
 	// the next turn actually uses.
 	EffectiveModel string `json:"effective_model,omitempty"`
 
+	// DefaultModel is the row the engine picks when no model is named. A client
+	// remembers it per host and engine, so a chat it opened in this window -- one
+	// the host has no row for yet -- can still name the model it will run.
+	DefaultModel string `json:"default_model,omitempty"`
+
 	ModelsLoaded  bool                 `json:"models_loaded"`
 	Models        []ChatSettingsChoice `json:"models"`
 	Effort        string               `json:"effort"`
