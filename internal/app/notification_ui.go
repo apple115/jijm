@@ -1,6 +1,7 @@
 package app
 
 import (
+	"runtime"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -28,6 +29,7 @@ func (a *App) settingsNotifications() {
 	f := &a.settingsForm
 	tick := settingsFrameTick()
 	notifSig := a.bindBool(&f.notifications)
+	sound := a.bindBool(&f.completionSound)
 	barkSig := a.bindString(&f.barkInput)
 	completionSig := a.bindBool(&f.barkCompletion)
 	barkErr := sel(a, func() string { return f.barkErr })
@@ -107,6 +109,21 @@ func (a *App) settingsNotifications() {
 				})
 			})
 		})
+		if runtime.GOOS == "darwin" {
+			a.settingsFormRow("completion sound", i18n.T("Completion sound", "完成音效"), func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+					ui.Text(i18n.T("Play when a reply finishes", "对话完成时播放")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.MinWidth(0), s.Grow(1))
+					settingsIconButton(iconPlay, "preview completion sound", i18n.T("Preview sound", "试听完成音效"), false, func() { a.playCompletionSound() })
+					ui.Switch(sound, "").Label("completion sound switch").OnChange(func() {
+						f.completionSound = sound.Peek()
+						muted := !f.completionSound
+						a.cfg.MuteCompletionSound = muted
+						queueSettings(func(s *settingsState) { s.MuteCompletionSound = muted })
+						a.publishUI()
+					})
+				})
+			})
+		}
 		a.settingsFormRow("bark", i18n.T("Phone push", "手机推送"), func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				in := ui.TextInput(barkSig).Placeholder(i18n.T("Paste a Bark URL or key", "粘贴 Bark 链接或密钥"))

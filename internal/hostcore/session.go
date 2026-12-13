@@ -88,6 +88,7 @@ type runtimeSession struct {
 	sshClose        func()
 	sshPending      bool
 	botWait         *runtimeBotWait
+	completedTurnID string
 	replyAttention  *remote.ChatReplyAttention
 	// hibernated says the idle sweep reclaimed this chat's engine. The row
 	// reads quieter for it, and the next turn clears it as it starts.
@@ -427,12 +428,13 @@ func (r *ChatRuntime) listState(full bool) []ChatListState {
 		}
 		c.meta = meta
 		state := ChatListState{
-			Meta:           meta,
-			Working:        c.busy(),
-			TurnRunning:    c.turnRunning(),
-			Hibernated:     c.hibernated,
-			Unread:         r.unread[meta.ID],
-			ReplyAttention: c.replyAttention,
+			Meta:            meta,
+			Working:         c.busy(),
+			TurnRunning:     c.turnRunning(),
+			Hibernated:      c.hibernated,
+			Unread:          r.unread[meta.ID],
+			CompletedTurnID: c.completedTurnID,
+			ReplyAttention:  c.replyAttention,
 		}
 		switch {
 		case full:
@@ -3779,10 +3781,18 @@ func (r *ChatRuntime) chatTurnEnded(c *runtimeSession, itemID, state, sourceBotI
 }
 
 func (r *ChatRuntime) turnCompleted(c *runtimeSession, itemID, state, sourceBotID string) {
-	if r.cfg.TurnCompleted == nil || strings.TrimSpace(sourceBotID) != "" {
+	if strings.TrimSpace(sourceBotID) != "" {
 		return
 	}
 	if pendingPermission(c.items) || pendingQuestion(c.items) {
+		return
+	}
+	idle := len(c.pending) == 0
+	blocked := c.turn != nil && c.turn.replyAttention != nil && c.turn.replyAttention.Kind == core.ChatReplyBlocked
+	if state == "done" && idle && !blocked {
+		c.completedTurnID = itemID
+	}
+	if r.cfg.TurnCompleted == nil {
 		return
 	}
 	r.completedMu.Lock()
@@ -3795,7 +3805,7 @@ func (r *ChatRuntime) turnCompleted(c *runtimeSession, itemID, state, sourceBotI
 	}
 	r.completed[c.meta.ID] = itemID
 	r.completedMu.Unlock()
-	r.cfg.TurnCompleted(c.meta, itemID, state, core.LastAssistantText(c.items), len(c.pending) == 0)
+	r.cfg.TurnCompleted(c.meta, itemID, state, core.LastAssistantText(c.items), idle)
 }
 
 func (r *ChatRuntime) failPendingBot(c *runtimeSession, err error) {

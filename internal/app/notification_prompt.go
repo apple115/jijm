@@ -44,7 +44,7 @@ func (a *App) notifyPromptCard(c *chatState, item ChatItem) {
 		a.notifications.prompts = make(map[notificationPromptKey]notificationPrompt)
 	}
 	a.notifications.prompts[key] = notificationPrompt{target: target, generation: c.generation, cancel: cancel}
-	a.notifyAttentionWithContext(lifetime, target, "", "需要你处理", body)
+	a.deliverNotification(lifetime, a.attentionNotification(target, "", "需要你处理", body))
 }
 
 func notificationToolLabel(tool string) string {

@@ -85,7 +85,7 @@ func (s settingsSection) description() string {
 	case settingsSectionAppearance:
 		return "Manage the default model, window theme, fonts and text size."
 	case settingsSectionNotifications:
-		return "System notifications and phone push. Automatic alerts only fire while jijm is in the background."
+		return i18n.T("System notifications, completion sound and phone push.", "系统通知、完成音效和手机推送。")
 	case settingsSectionProjects:
 		return "Manage projects, their machines and directories."
 	case settingsSectionPaths:

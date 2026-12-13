@@ -23,6 +23,7 @@ type fakeNotifications struct {
 	authErr   error
 	requests  []bool
 	shown     []mygo.NotificationOptions
+	sounds    int
 	opened    chan struct{}
 	authorize func(context.Context, bool) (notificationAuthorization, error)
 }
@@ -50,6 +51,8 @@ func (f *fakeNotifications) Show(ctx context.Context, opts mygo.NotificationOpti
 	f.shown = append(f.shown, opts)
 	return f.err
 }
+
+func (f *fakeNotifications) PlayCompletionSound() bool { f.sounds++; return true }
 
 func (f *fakeNotifications) OpenSettings() error {
 	f.opened <- struct{}{}
@@ -152,6 +155,62 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 	}
 }
 
+func TestNotificationCompletionSound(t *testing.T) {
+	a, fake, posted := notificationHarness(t)
+	c := a.active()
+	c.meta.HostID = "remote-host"
+	l := &remoteChatLink{app: a, state: remoteChatOnline}
+	push := func(turn string, review bool) {
+		t.Helper()
+		chat := map[string]any{"id": c.meta.ID, "completed_turn_id": turn}
+		if review {
+			chat["reply_attention"] = remote.ChatReplyAttention{ItemID: "reply", Kind: core.ChatReplyReview, Summary: "已完成"}
+		}
+		data, err := json.Marshal(map[string]any{"chats": []any{chat}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.handleEvent(l.gen, remote.Event{Name: "chats", Data: data})
+	}
+	a.windowActive = func() bool { return true }
+	push("old", false)
+	if fake.sounds != 0 {
+		t.Fatal("played history")
+	}
+	push("one", false)
+	push("one", false)
+	if fake.sounds != 1 {
+		t.Fatalf("foreground played %d times", fake.sounds)
+	}
+	a.windowActive = func() bool { return false }
+	push("two", true)
+	notificationPost(t, posted)
+	_, shown := fake.snapshot()
+	if fake.sounds != 2 || len(shown) != 1 || !shown[0].Silent {
+		t.Fatalf("want one sound and silent review banner, got %d sounds and %+v", fake.sounds, shown)
+	}
+	l.hostChats = nil // reconnect
+	push("three", false)
+	l.applyHostChats(nil)
+	push("three", false) // chat returns to list
+	if fake.sounds != 2 {
+		t.Fatal("played a snapshot after reconnect or reappearance")
+	}
+	a.cfg.MuteCompletionSound = true
+	push("four", false)
+	a.cfg.MuteCompletionSound = false
+	push("four", false)
+	if fake.sounds != 2 {
+		t.Fatal("muted completion played or replayed after unmuting")
+	}
+	off := false
+	a.cfg.Notifications = &off
+	push("five", false)
+	if fake.sounds != 3 {
+		t.Fatal("sound depended on system notification permission")
+	}
+}
+
 func TestNotificationRemoteAttentionSeedsAndAnnouncesLiveChanges(t *testing.T) {
 	a, fake, posted := notificationHarness(t)
 	c := a.active()
@@ -160,6 +219,7 @@ func TestNotificationRemoteAttentionSeedsAndAnnouncesLiveChanges(t *testing.T) {
 	chat := remote.ChatSummary{ID: c.meta.ID, ReplyAttention: &remote.ChatReplyAttention{ItemID: "old", Kind: core.ChatReplyReview, Summary: "旧交付"}}
 	l.applyHostChats([]remote.ChatSummary{chat})
 	noNotificationPost(t, posted)
+	// Older hosts can identify a finished review but have no completed_turn_id.
 	chat.ReplyAttention = &remote.ChatReplyAttention{ItemID: "review", Kind: core.ChatReplyReview, Summary: "已修复登录，请重试。"}
 	chat.Prompts = []remote.ChatPrompt{{ItemID: "prompt", Tool: "Bash"}}
 	l.applyHostChats([]remote.ChatSummary{chat})
@@ -168,6 +228,9 @@ func TestNotificationRemoteAttentionSeedsAndAnnouncesLiveChanges(t *testing.T) {
 	l.applyHostChats([]remote.ChatSummary{chat})
 	noNotificationPost(t, posted)
 	_, shown := fake.snapshot()
+	if fake.sounds != 1 {
+		t.Fatalf("review played %d times", fake.sounds)
+	}
 	items := map[string]string{}
 	for _, note := range shown {
 		target, _ := parseNotificationTarget(note.ID)

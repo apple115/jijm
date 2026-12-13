@@ -28,10 +28,10 @@ func notificationLine(s string) string {
 }
 
 func (a *App) notifyAttention(target notificationTarget, cwd, status, body string) {
-	a.notifyAttentionWithContext(nil, target, cwd, status, body)
+	a.deliverNotification(nil, a.attentionNotification(target, cwd, status, body))
 }
 
-func (a *App) notifyAttentionWithContext(lifetime context.Context, target notificationTarget, cwd, status, body string) {
+func (a *App) attentionNotification(target notificationTarget, cwd, status, body string) mygo.NotificationOptions {
 	project := "未关联项目"
 	if p, ok := a.projectByID(target.Project); ok {
 		if strings.TrimSpace(p.Name) != "" {
@@ -45,10 +45,10 @@ func (a *App) notifyAttentionWithContext(lifetime context.Context, target notifi
 			project = name
 		}
 	}
-	a.deliverNotification(lifetime, mygo.NotificationOptions{
+	return mygo.NotificationOptions{
 		ID: notificationID(target), Title: truncate(project, 28) + " · " + status,
 		Body: notificationLine(body), Group: "project:" + target.Project,
-	})
+	}
 }
 
 func (a *App) deliverNotification(lifetime context.Context, opts mygo.NotificationOptions) {

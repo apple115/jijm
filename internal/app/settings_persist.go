@@ -48,7 +48,8 @@ type settingsState struct {
 	ClaudePath string `json:"claude_path,omitempty"`
 	// Notifications is nil when the setting was never written, which
 	// means on.
-	Notifications *bool `json:"notifications,omitempty"`
+	Notifications       *bool `json:"notifications,omitempty"`
+	MuteCompletionSound bool  `json:"mute_completion_sound,omitempty"`
 	// GitHubReposDir is the folder whose immediate subdirectories are
 	// scanned for .git checkouts. Empty means ~/Develop.
 	GitHubReposDir string `json:"github_repos_dir,omitempty"`

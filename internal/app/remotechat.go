@@ -1404,10 +1404,23 @@ func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSu
 	if c == nil || !l.app.chatIsRemote(c) || chatArchived(c) {
 		return
 	}
-	if reply := current.ReplyAttention; reply != nil && reply.ItemID != "" && reply.Summary != "" &&
-		(previous.ReplyAttention == nil || previous.ReplyAttention.ItemID != reply.ItemID) {
+	reply := current.ReplyAttention
+	newReply := reply != nil && reply.ItemID != "" && reply.Summary != "" &&
+		(previous.ReplyAttention == nil || previous.ReplyAttention.ItemID != reply.ItemID)
+	// Older hosts only signal replies explicitly marked ready for review.
+	completed := current.CompletedTurnID != "" && current.CompletedTurnID != previous.CompletedTurnID
+	if current.CompletedTurnID == "" {
+		completed = newReply && reply.Kind == core.ChatReplyReview
+	}
+	silentReview := false
+	if previous.ID != "" && completed {
+		silentReview = l.app.cfg.MuteCompletionSound || l.app.playCompletionSound()
+	}
+	if newReply {
 		if status := notificationAttentionStatus(reply.Kind); status != "" {
-			l.app.notifyAttention(notificationTarget{Chat: current.ID, Project: current.ProjectID, Item: reply.ItemID}, "", status, reply.Summary)
+			note := l.app.attentionNotification(notificationTarget{Chat: current.ID, Project: current.ProjectID, Item: reply.ItemID}, "", status, reply.Summary)
+			note.Silent = silentReview && reply.Kind == core.ChatReplyReview
+			l.app.deliverNotification(nil, note)
 		}
 	}
 	old := make(map[string]bool, len(previous.Prompts))

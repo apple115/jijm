@@ -33,6 +33,7 @@ type notificationService interface {
 	Authorization(context.Context, bool) (notificationAuthorization, error)
 	Show(context.Context, mygo.NotificationOptions) error
 	OpenSettings() error
+	PlayCompletionSound() bool
 }
 
 type nativeNotificationService struct{}
@@ -69,6 +70,13 @@ func (nativeNotificationService) Show(ctx context.Context, opts mygo.Notificatio
 		}
 	}
 	return mygo.NewNotification(opts).ShowContext(ctx)
+}
+
+func (nativeNotificationService) PlayCompletionSound() bool { return platform.PlayCompletionSound() }
+
+func (a *App) playCompletionSound() bool {
+	service := a.notificationService()
+	return service != nil && service.PlayCompletionSound()
 }
 
 func (nativeNotificationService) OpenSettings() error {

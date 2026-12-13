@@ -11,6 +11,16 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
+// PlayCompletionSound starts the short system chime without requesting banner permission.
+func PlayCompletionSound() bool {
+	var playing bool
+	withNotificationPool(func() {
+		sound := notificationClass("NSSound").Send(objc.RegisterName("soundNamed:"), notificationString("Tink"))
+		playing = sound != 0 && sound.Send(objc.RegisterName("play")) != 0
+	})
+	return playing
+}
+
 // NotificationAuthorization queries (and optionally requests) macOS
 // UNUserNotificationCenter authorization without replacing mygo's click
 // delegate. The framework is already loaded by mygo before a window exists.

@@ -20,6 +20,7 @@ type ChatListState struct {
 	PendingApproval bool
 	PendingQuestion bool
 	Unread          bool
+	CompletedTurnID string
 	ReplyAttention  *remote.ChatReplyAttention
 }
 
@@ -75,8 +76,9 @@ func WorkspaceSnapshot(version uint64, projects []core.Project, runs []core.Run,
 			TurnRunning:   &turnRunning,
 			Hibernated:    chat.Hibernated,
 			NeedsApproval: chat.PendingApproval, NeedsAnswer: chat.PendingQuestion, Unread: chat.Unread, RunIDs: chatRunIDs(runs),
-			ReplyAttention: chat.ReplyAttention,
-			Prompts:        prompts,
+			CompletedTurnID: chat.CompletedTurnID,
+			ReplyAttention:  chat.ReplyAttention,
+			Prompts:         prompts,
 		})
 	}
 	return snapshot

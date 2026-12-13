@@ -2,12 +2,43 @@ package app
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/bark"
 )
+
+func TestNotificationCompletionSoundSettings(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS sound control")
+	}
+	a, fake, posted := notificationHarness(t)
+	a.openSettings()
+	notificationPost(t, posted)
+	tt := ui.NewTester(a.View, float32(820), float32(520))
+	tt.Frame()
+	settingsGoTo(t, tt, "notifications")
+	for _, enabled := range []bool{false, true} {
+		if err := tt.Click("completion sound switch"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		waitSettings()
+		if loadSettings().MuteCompletionSound == enabled {
+			t.Fatalf("saved sound setting, want %v", enabled)
+		}
+		if !enabled {
+			if err := tt.Click("preview completion sound"); err != nil {
+				t.Fatal(err)
+			}
+			if fake.sounds != 1 {
+				t.Fatalf("preview played %d times", fake.sounds)
+			}
+		}
+	}
+}
 
 func TestNotificationSettingsControlsUseFakeService(t *testing.T) {
 	a, fake, posted := notificationHarness(t)

@@ -191,6 +191,8 @@ type ChatSummary struct {
 	// chat turn. Nil on a host that predates the field; clients then fall
 	// back to Status.
 	TurnRunning *bool `json:"turn_running,omitempty"`
+	// CompletedTurnID identifies the last successful turn that left the chat idle.
+	CompletedTurnID string `json:"completed_turn_id,omitempty"`
 	// NeedsAnswer marks a pending permission row that asks structured
 	// questions, so the phone can say “需要你回答” instead of “待审批”.
 	// It is additive: older clients ignore it and older servers omit it.
