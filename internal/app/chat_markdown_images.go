@@ -79,7 +79,7 @@ func splitChatImageParagraphs(src string) []chatMarkdownChunk {
 // chatMarkdownChunks draws a message cut into prose and pictures: each prose
 // piece keeps every option the whole message had, and each picture opens the
 // app's preview.
-func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrigin, itemID string, anchor *ui.Signal[string], base *markdown.Options, streaming bool, proseMaxWidth float32) {
+func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrigin, itemID string, anchor *ui.Signal[string], base *markdown.Options, streaming bool, proseMaxWidth float32, stripImages bool) {
 	fontSize := textSize(textBody, 0)
 	maxWidth := proseMaxWidth
 	if maxWidth <= 0 {
@@ -88,6 +88,10 @@ func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrig
 	ui.Column().Style(s.Width(s.Fill), s.Gap(fontSize*0.5)).Children(func() {
 		for _, chunk := range chunks {
 			if len(chunk.images) > 0 {
+				if stripImages {
+					// The message draws its own pictures below the text.
+					continue
+				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(fontSize*0.4)).Children(func() {
 					for _, ref := range chunk.images {
 						a.chatImageBlock(ref, origin, maxWidth)

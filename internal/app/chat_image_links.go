@@ -33,11 +33,22 @@ func (a *App) chatMarkdownForChatItem(item ChatItem, origin chatFileOrigin) {
 }
 
 func (a *App) chatMarkdownForAssistantItem(item ChatItem, origin chatFileOrigin) {
-	a.chatMarkdownForChatItemCapped(item, origin, jui.ChatContentWidth)
+	a.chatMarkdownForReply(item, origin, jui.ChatContentWidth)
 }
 
 func (a *App) chatMarkdownForChatItemCapped(item ChatItem, origin chatFileOrigin, proseMaxWidth float32) {
 	a.chatMarkdownRowCapped(item.Text, origin, item.ID, false, proseMaxWidth)
+}
+
+// chatMarkdownForReply draws a reply's Markdown. The reply's pictures are not
+// drawn here: the message draws them itself, from the machine it ran on, and a
+// click on one opens the preview.
+func (a *App) chatMarkdownForReply(item ChatItem, origin chatFileOrigin, proseMaxWidth float32) {
+	a.chatMarkdownReply(item.Text, origin, item.ID, proseMaxWidth)
+}
+
+func (a *App) chatMarkdownReply(text string, origin chatFileOrigin, itemID string, proseMaxWidth float32) {
+	a.chatMarkdownRowStripImages(text, origin, itemID, proseMaxWidth)
 }
 
 func (a *App) chatMarkdownRow(text string, origin chatFileOrigin, itemID string, streaming bool) {
@@ -45,6 +56,17 @@ func (a *App) chatMarkdownRow(text string, origin chatFileOrigin, itemID string,
 }
 
 func (a *App) chatMarkdownRowCapped(text string, origin chatFileOrigin, itemID string, streaming bool, proseMaxWidth float32) {
+	a.chatMarkdownRowWith(text, origin, itemID, streaming, proseMaxWidth, false)
+}
+
+// chatMarkdownRowStripImages draws a reply whose pictures the message draws
+// below its text: the picture-only paragraphs leave the Markdown, so the same
+// picture is not drawn twice and no dead picture stays behind.
+func (a *App) chatMarkdownRowStripImages(text string, origin chatFileOrigin, itemID string, proseMaxWidth float32) {
+	a.chatMarkdownRowWith(text, origin, itemID, false, proseMaxWidth, true)
+}
+
+func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID string, streaming bool, proseMaxWidth float32, stripImages bool) {
 	c := ui.Current()
 	text = a.chatRefMarkdown(text)
 	box := ui.Column().Style(s.Width(s.Fill))
@@ -113,7 +135,7 @@ func (a *App) chatMarkdownRowCapped(text string, origin chatFileOrigin, itemID s
 	// for those lines: the Markdown view shows a picture with no destination,
 	// and a click on it opened nothing.
 	if chunks := splitChatImageParagraphs(text); len(chunks) > 1 || len(chunks) == 1 && len(chunks[0].images) > 0 {
-		a.chatMarkdownChunks(chunks, origin, itemID, anchor, o, streaming, proseMaxWidth)
+		a.chatMarkdownChunks(chunks, origin, itemID, anchor, o, streaming, proseMaxWidth, stripImages)
 		return
 	}
 

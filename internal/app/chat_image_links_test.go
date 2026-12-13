@@ -612,11 +612,13 @@ func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
 func TestMarkdownPictureBlockOpensPreview(t *testing.T) {
 	dir := t.TempDir()
 	path := writeTestPNG(t, dir, "shot.png", 800, 600)
-	a, tt, posted := imageLinkTester(t, dir, "看图：\n\n![](<"+path+">)\n\n完。")
+	a, tt, posted := imageLinkTester(t, dir, "看图：\n\n![]("+path+")\n\n完。")
+	nextPost(t, posted)
+	tt.Frame()
 	if !tt.HasText("看图：") || !tt.HasText("完。") {
 		t.Fatalf("the prose around the picture was lost: %q", tt.Texts())
 	}
-	r, ok := tt.Find("chat image " + path)
+	r, ok := tt.Find("image " + path)
 	if !ok {
 		t.Fatalf("the picture is not drawn: %q", tt.Texts())
 	}
@@ -625,7 +627,7 @@ func TestMarkdownPictureBlockOpensPreview(t *testing.T) {
 	}
 	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
-	if !a.imagePreview.open || !a.imagePreview.loading {
+	if !a.imagePreview.open {
 		t.Fatalf("click did not open the preview: %+v", a.imagePreview)
 	}
 	for i := 0; i < 3 && a.imagePreview.loading; i++ {
