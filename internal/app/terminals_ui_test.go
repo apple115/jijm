@@ -102,6 +102,39 @@ func TestTerminalCardSwitchAndReopen(t *testing.T) {
 	}
 }
 
+// TestExitedTerminalLeavesTheSwitcherAndClosesWithoutKilling: a session that
+// ended is not offered as one to switch to, and closing its record forgets it
+// instead of ending a program.
+func TestExitedTerminalLeavesTheSwitcherAndClosesWithoutKilling(t *testing.T) {
+	h, tt := terminalsFocusFixture(t)
+	a := h.app
+	running := openTerminal(t, h)
+	finished := openTerminal(t, h)
+	code := int32(0)
+	h.connFor(finished.address).end(&hc.AttachCloseError{Reason: "exit", ExitCode: &code})
+	h.waitFor("the terminal to exit", func() bool { return finished.phase == shellExited })
+
+	if sessions := a.terminalSessions(); len(sessions) != 1 || sessions[0] != running {
+		t.Fatalf("the switcher offers exited sessions: %+v", sessions)
+	}
+	a.leaveTerminalPage()
+	a.publishUI()
+	tt.Frame()
+	if err := tt.Click("close terminal " + terminalRowKey(finished)); err != nil {
+		t.Fatalf("the finished terminal has no close control: %v, visible %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.terminalInList(finished) {
+		t.Fatal("the closed terminal stayed in the list")
+	}
+	if _, kills, rms, _ := h.runner.snapshot(); len(kills) != 0 || len(rms) != 0 {
+		t.Fatalf("closing an exited terminal ended a program: kills %v rms %v", kills, rms)
+	}
+	if !a.terminalsView().closed[finished.address] {
+		t.Fatal("the closed address can be adopted again from hc")
+	}
+}
+
 // TestTerminalRowsFollowHCRemoval: a terminal hc no longer has leaves the
 // list instead of staying as a dead row.
 func TestTerminalRowsFollowHCRemoval(t *testing.T) {

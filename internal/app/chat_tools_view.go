@@ -186,7 +186,21 @@ func (a *App) chatTerminalPanel() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			ui.Dynamic(func() {
 				for _, term := range terms.Get() {
-					a.workbenchRailRow("open terminal "+terminalRowKey(term), iconTerminal, term.name, 0, false, func() { a.selectTerminal(term) })
+					term := term
+					ui.Row().Style(s.Width(s.Fill), s.Gap(2), s.Align(s.Center)).Children(func() {
+						ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							a.workbenchRailRow("open terminal "+terminalRowKey(term), iconTerminal, term.name, 0, false, func() { a.selectTerminal(term) })
+						})
+						ui.DynamicOn(sel(a, func() bool { return term.phase == shellExited }).Get, func(exited bool) {
+							if !exited {
+								return
+							}
+							iconButton(iconClose, "close terminal "+terminalRowKey(term), i18n.T("Close terminal", "关闭终端"), false, func() {
+								a.closeShell(term)
+								a.publishUI()
+							})
+						})
+					})
 				}
 			})
 			ui.Show(sel(a, func() bool { return a.terminals.picker }), a.terminalHostPickerPanel)

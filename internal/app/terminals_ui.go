@@ -21,7 +21,10 @@ func (a *App) terminalActions(m *ui.Menu, item *terminalItem) {
 	})
 	m.Separator()
 	closeLabel := i18n.T("End terminal process", "结束终端进程")
-	if item.jijmHost != "" && item.remoteAddress == "" {
+	switch {
+	case item.phase == shellExited:
+		closeLabel = i18n.T("Close terminal", "关闭终端")
+	case item.jijmHost != "" && item.remoteAddress == "":
 		closeLabel = i18n.T("Close view", "关闭视图")
 	}
 	m.Item(closeLabel).Icon(jui.IconTrashMenu).Disabled(a.stopping).OnClick(func() {

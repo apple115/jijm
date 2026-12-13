@@ -945,6 +945,20 @@ func (a *App) terminalOnView(item *terminalItem) bool {
 	return item != nil && a.terminals.selected == item
 }
 
+// terminalSessions lists what the session switcher offers: the terminals
+// still running. An exited terminal is a finished record, not a session, so it
+// stays in the list with its own close control instead.
+func (a *App) terminalSessions() []*terminalItem {
+	all := a.workbenchTerminals()
+	sessions := make([]*terminalItem, 0, len(all))
+	for _, item := range all {
+		if item != nil && item.phase != shellExited {
+			sessions = append(sessions, item)
+		}
+	}
+	return sessions
+}
+
 // selectTerminal shows one terminal's page and attaches it. The previous
 // entry keeps running in hc; only its stream closes.
 func (a *App) selectTerminal(item *terminalItem) {
@@ -1018,6 +1032,16 @@ func (a *App) closeShell(item *terminalItem) {
 		// The terminal belongs to the host: closing the view must not end a
 		// program this app never started.
 		a.closeHostTerminal(item)
+		return
+	}
+	if item.phase == shellExited {
+		// The program already ended: closing forgets the row so the next hc
+		// projection cannot offer it again, and ends nothing.
+		if a.terminals.selected == item {
+			a.leaveTerminalPage()
+		}
+		a.forgetTerminal(item.address)
+		a.removeTerminalItem(item)
 		return
 	}
 	if a.terminals.selected == item {

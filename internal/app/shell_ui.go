@@ -59,7 +59,12 @@ func (a *App) terminalPageHeader(item *terminalItem) {
 			ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		})
 		picker.PopoverMenuButton(func(m *ui.Menu) {
-			for _, term := range a.workbenchTerminals() {
+			sessions := a.terminalSessions()
+			if len(sessions) == 0 {
+				m.Item(i18n.T("No running terminals", "没有正在运行的终端")).Disabled(true)
+				return
+			}
+			for _, term := range sessions {
 				row := m.Item(term.name).Checked(term == item).Tooltip(terminalStatusText(term))
 				if term.machineLabel() != "本机" {
 					row.Trailing(term.machineLabel())
