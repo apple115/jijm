@@ -26,7 +26,7 @@ func TestChatToolsResize(t *testing.T) {
 	}
 	grip := func() ui.Point {
 		r := find("chat tools")
-		return ui.Point{X: r.X - 5, Y: r.Center().Y}
+		return ui.Point{X: r.X - cardGap/2, Y: r.Center().Y}
 	}
 	check := func(want float32) {
 		t.Helper()
@@ -57,10 +57,10 @@ func TestChatToolsResize(t *testing.T) {
 	tt.Frame()
 	check(440)
 	tt.Drag(grip(), ui.Point{X: 0, Y: p.Y})
-	check(496) // 1200 minus history, four gaps and 400 for chat.
+	check(506) // 1200 minus history, two pads, two card gaps and 400 for chat.
 	tt.Resize(820, 600)
 	tt.Frame()
-	check(390)
+	check(395)
 	tt.Drag(grip(), ui.Point{X: 819, Y: p.Y})
 	check(300)
 	p = grip()
