@@ -23,6 +23,48 @@ func TestBotPromptAdvertisesSelfScheduledWork(t *testing.T) {
 	}
 }
 
+func TestBotPromptNamesTheBotsPosition(t *testing.T) {
+	single := BotPrompt(BotPromptParts{BotName: "PM", ProjectID: "p1", ProjectName: "jijm"})
+	if !strings.Contains(single, "You belong to that project and to no other") {
+		t.Fatalf("single-project bot lost its position: %s", single)
+	}
+	if strings.Contains(single, "only your own storage") {
+		t.Fatal("a single-project bot called its project storage")
+	}
+
+	home := BotPrompt(BotPromptParts{
+		BotName: "Lead", ProjectID: "home", ProjectName: "Lead",
+		MultiProject: true, BotHome: true,
+	})
+	if !strings.Contains(home, "only your own storage") {
+		t.Fatalf("a standalone bot did not name its home as storage: %s", home)
+	}
+	if strings.Contains(home, "You belong to that project") {
+		t.Fatal("a standalone bot claimed its home was its work project")
+	}
+
+	owner := BotPrompt(BotPromptParts{
+		BotName: "Helper", ProjectID: "client", ProjectName: "Client",
+		MultiProject: true,
+	})
+	if strings.Contains(owner, "only your own storage") {
+		t.Fatal("a bot with a work project home called that project storage")
+	}
+	if !strings.Contains(owner, "You also work in the projects listed") {
+		t.Fatalf("a multi-project bot did not name its added projects: %s", owner)
+	}
+
+	for _, want := range []string{
+		`project_board: args {"project_id"`,
+		`chat_new: args {"project_id"`,
+		`"scope":"bot|project|project_shared|global"`,
+	} {
+		if !strings.Contains(home, want) {
+			t.Errorf("multi-project tool list does not contain %q", want)
+		}
+	}
+}
+
 func TestFormatBotRecentHistoryCollapsesConsecutiveAssistantFragments(t *testing.T) {
 	t1 := time.Date(2026, 12, 2, 13, 35, 0, 0, time.Local)
 	t2 := time.Date(2026, 12, 2, 13, 54, 0, 0, time.Local)
