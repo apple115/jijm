@@ -1495,11 +1495,12 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	echoRows := l.app.reconcileOutboxEcho(chatID, items)
 	kept := make([]ChatItem, 0, len(c.items))
 	for _, row := range c.items {
-		if !truncated {
-			if key := liveRowKey(row); rows[key] && !incoming[key] {
-				l.app.dismissNotificationPrompt(c, row)
-				continue
-			}
+		// A row this link never installed can still belong to the projection:
+		// it may have come back from the cache after a restart, and a
+		// complete snapshot that does not name it means it left the thread.
+		if !truncated && !incoming[liveRowKey(row)] && (rows[liveRowKey(row)] || chatProjectionRow(row)) {
+			l.app.dismissNotificationPrompt(c, row)
+			continue
 		}
 		kept = append(kept, row)
 	}
@@ -1851,6 +1852,28 @@ func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 		row.QuestionDraft = newChatQuestionDraft(row.Questions)
 	}
 	return row
+}
+
+// engineReplyRowPrefix marks a reply row the host streams before the reply
+// has a document item: the engine names each reply as:…, and the host keeps
+// the growing text under that id until the final text is stored as an item.
+const engineReplyRowPrefix = "as:"
+
+// chatProjectionRow reports a row the host's chat projection owns, so a
+// complete snapshot that stopped naming it really means it left the thread.
+// A document row, a live row and a streamed reply are all projection rows; a
+// run card, a notice, a typed-but-unsent message and a transcript replay are
+// this app's own, and a snapshot says nothing about them.
+func chatProjectionRow(row ChatItem) bool {
+	// A document-layer row and an unsent message are this app's own reads and
+	// writes; the host's projection says nothing about either.
+	if strings.HasPrefix(row.ID, docRowPrefix) || strings.HasPrefix(row.DocID, outboxItemPrefix) {
+		return false
+	}
+	if row.DocID != "" || strings.HasPrefix(row.ID, remoteRowPrefix) {
+		return true
+	}
+	return strings.HasPrefix(row.ID, engineReplyRowPrefix)
 }
 
 // liveRowKey identifies one row across the live and document projections.
