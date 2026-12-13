@@ -140,6 +140,8 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     let role: String?
     let botID: String?
     let hostID: String?
+    /// Additive server field: the bot chat a work chat was opened from.
+    let parentChat: String?
 
     init(
         id: String,
@@ -157,7 +159,8 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         runIDs: [String]? = nil,
         role: String? = nil,
         botID: String? = nil,
-        hostID: String? = nil
+        hostID: String? = nil,
+        parentChat: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -175,6 +178,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         self.role = role
         self.botID = botID
         self.hostID = hostID
+        self.parentChat = parentChat
     }
 
     enum CodingKeys: String, CodingKey {
@@ -187,6 +191,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         case needsAnswer = "needs_answer"
         case runIDs = "run_ids"
         case botID = "bot_id"
+        case parentChat = "parent_chat"
         case hostID
     }
 }
@@ -253,25 +258,58 @@ struct RunSummaryPayload: Decodable, Equatable, Sendable {
     }
 }
 
+struct ProjectBotPayload: Codable, Equatable, Sendable {
+    let id: String
+    let name: String?
+
+    init(id: String, name: String? = nil) {
+        self.id = id
+        self.name = name
+    }
+}
+
 struct ProjectSummaryPayload: Codable, Equatable, Sendable {
     let id: String
     let name: String?
     let machine: String?
     let path: String?
     let hostID: String?
+    /// Additive host fields: a standalone bot's storage home, the bot that
+    /// owns a working directory, and the project's bot records. Older hosts
+    /// omit them, which reads as an ordinary project with no bots.
+    let botHome: Bool?
+    let ownerHomeID: String?
+    let ownerBotID: String?
+    let bots: [ProjectBotPayload]?
 
     init(
         id: String,
         name: String? = nil,
         machine: String? = nil,
         path: String? = nil,
-        hostID: String? = nil
+        hostID: String? = nil,
+        botHome: Bool? = nil,
+        ownerHomeID: String? = nil,
+        ownerBotID: String? = nil,
+        bots: [ProjectBotPayload]? = nil
     ) {
         self.id = id
         self.name = name
         self.machine = machine
         self.path = path
         self.hostID = hostID
+        self.botHome = botHome
+        self.ownerHomeID = ownerHomeID
+        self.ownerBotID = ownerBotID
+        self.bots = bots
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, machine, path, bots
+        case hostID
+        case botHome = "bot_home"
+        case ownerHomeID = "owner_home_id"
+        case ownerBotID = "owner_bot_id"
     }
 }
 

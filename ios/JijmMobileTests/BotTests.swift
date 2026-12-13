@@ -8,6 +8,33 @@ import XCTest
 final class BotTests: XCTestCase {
     // MARK: - Wire decoding
 
+    func testOwnershipWireRoundTrip() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        let projects = try decoder.decode(ProjectsEventPayload.self, from: Data("""
+        {"projects":[
+          {"id":"home","path":"","bot_home":true,"bots":[{"id":"guide","name":"Guide"}]},
+          {"id":"repo","owner_home_id":"home","owner_bot_id":"guide"},
+          {"id":"old"}
+        ]}
+        """.utf8))
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(projects)) as? [String: Any])
+        let rows = try XCTUnwrap(encoded["projects"] as? [[String: Any]])
+        XCTAssertEqual(rows[0]["bot_home"] as? Bool, true)
+        XCTAssertEqual((rows[0]["bots"] as? [[String: String]])?.first?["id"], "guide")
+        XCTAssertEqual(rows[1]["owner_home_id"] as? String, "home")
+        XCTAssertEqual(rows[1]["owner_bot_id"] as? String, "guide")
+        XCTAssertNil(rows[2]["owner_home_id"])
+
+        let work = try decoder.decode(ChatSummaryPayload.self, from: Data("""
+        {"id":"task","project_id":"repo","role":"work","bot_id":"guide","parent_chat":"main"}
+        """.utf8))
+        let chat = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(work)) as? [String: String])
+        XCTAssertEqual(chat["project_id"], "repo")
+        XCTAssertEqual(chat["bot_id"], "guide")
+        XCTAssertEqual(chat["parent_chat"], "main")
+    }
+
     func testBotBoardPayloadDecodesWireShape() throws {
         let json = """
         {
@@ -167,6 +194,74 @@ final class BotTests: XCTestCase {
     }
 
     // MARK: - App model
+
+    @MainActor
+    func testStandaloneBotOpensWithoutAnyRealProject() async throws {
+        let harness = BotHarness()
+        defer { harness.cleanup() }
+        harness.becomeReady()
+        harness.model.handle(.projects(try JSONDecoder().decode(ProjectsEventPayload.self, from: Data("""
+        {"projects":[{"id":"home","bot_home":true,"path":"","bots":[{"id":"guide","name":"Guide"}]}]}
+        """.utf8))))
+
+        let listed = try XCTUnwrap(harness.model.botProjects.first)
+        XCTAssertEqual(listed.botName, "Guide")
+        XCTAssertTrue(harness.model.projects.isEmpty)
+        XCTAssertNil(harness.model.projectTerminalClient(for: "home"))
+        XCTAssertEqual(harness.model.filters, [.bots])
+
+        harness.model.handle(.chats(try JSONDecoder().decode(ChatsEventPayload.self, from: Data("""
+        {"chats":[{"id":"main","title":"Guide","role":"bot","project_id":"home","bot_id":"guide"}]}
+        """.utf8))))
+        let bot = try XCTUnwrap(harness.model.botProjects.first)
+        XCTAssertEqual(harness.model.botProjects.count, 1)
+        XCTAssertEqual(bot.id, listed.id)
+        XCTAssertEqual(bot.projectID, "home")
+        XCTAssertEqual(bot.botChatID, "main")
+        XCTAssertTrue(harness.model.visibleChats(searchText: "", filter: .allChats).isEmpty)
+        await harness.model.openBotChat(bot)
+        XCTAssertEqual(harness.fake.openedChats, ["main"])
+    }
+
+    @MainActor
+    func testAssignedProjectsAndWorkChatSurviveCachedProjection() throws {
+        let harness = BotHarness()
+        defer { harness.cleanup() }
+        harness.model.handle(.projects(try JSONDecoder().decode(ProjectsEventPayload.self, from: Data("""
+        {"projects":[
+          {"id":"home","bot_home":true,"path":"","bots":[{"id":"guide","name":"Guide"}]},
+          {"id":"other-home","bot_home":true,"path":"","bots":[{"id":"guide","name":"Other"}]},
+          {"id":"one","name":"Alpha","path":"/alpha","owner_home_id":"home","owner_bot_id":"guide"},
+          {"id":"two","name":"Beta","path":"/beta","owner_home_id":"home","owner_bot_id":"guide"},
+          {"id":"three","name":"Gamma","path":"/gamma","owner_home_id":"other-home","owner_bot_id":"guide"}
+        ]}
+        """.utf8))))
+        harness.model.handle(.chats(try JSONDecoder().decode(ChatsEventPayload.self, from: Data("""
+        {"chats":[
+          {"id":"main","title":"Guide","role":"bot","project_id":"home","bot_id":"guide"},
+          {"id":"other-main","title":"Other","role":"bot","project_id":"other-home","bot_id":"guide","updated_ms":2},
+          {"id":"work","title":"Investigate","role":"work","project_id":"two","bot_id":"guide","parent_chat":"main"}
+        ]}
+        """.utf8))))
+        // An older chat frame may omit additive metadata already in the cache.
+        harness.model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "work", title: "Investigate", projectID: "two", role: "work"),
+            ChatSummaryPayload(id: "main", title: "Guide", projectID: "home", role: "bot"),
+            ChatSummaryPayload(id: "other-main", title: "Other", projectID: "other-home", role: "bot")
+        ])))
+        let reopened = try LocalDocs(directory: harness.docsURL)
+        defer { try? reopened.close() }
+        for model in [harness.model, AppModel(client: harness.fake, docs: reopened)] {
+            XCTAssertEqual(Set(model.projects.map(\.id)), ["one", "two", "three"])
+            let bot = try XCTUnwrap(model.visibleBots(searchText: "Beta").first)
+            XCTAssertEqual(bot.botChatID, "main")
+            let work = try XCTUnwrap(model.chat(id: "work"))
+            XCTAssertEqual(work.projectID, "two")
+            XCTAssertEqual(work.botID, "guide")
+            XCTAssertEqual(model.botSource(for: work)?.botChatID, "main")
+            XCTAssertEqual(model.visibleChats(searchText: "", filter: .allChats).map(\.id), ["work"])
+        }
+    }
 
     @MainActor
     func testBotProjectsComeFromBotChats() {

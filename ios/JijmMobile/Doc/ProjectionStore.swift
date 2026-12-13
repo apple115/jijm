@@ -68,7 +68,11 @@ final class ProjectionStore {
                 host_id TEXT NOT NULL DEFAULT '',
                 path TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL DEFAULT 0,
-                deleted INTEGER NOT NULL DEFAULT 0
+                deleted INTEGER NOT NULL DEFAULT 0,
+                bot_home INTEGER NOT NULL DEFAULT 0,
+                owner_home_id TEXT NOT NULL DEFAULT '',
+                owner_bot_id TEXT NOT NULL DEFAULT '',
+                bots TEXT
             );
             CREATE TABLE IF NOT EXISTS chats (
                 id TEXT PRIMARY KEY,
@@ -86,6 +90,7 @@ final class ProjectionStore {
                 layerfs_project TEXT,
                 role TEXT,
                 bot_id TEXT,
+                parent_chat TEXT,
                 deleted INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS hosts (
@@ -122,6 +127,17 @@ final class ProjectionStore {
             CREATE INDEX IF NOT EXISTS outbox_chat ON outbox (chat_id, state);
             CREATE INDEX IF NOT EXISTS outbox_state ON outbox (state, created_ms);
             """)
+        // Older caches predate these columns; the CREATE above only covers a
+        // fresh database, so add each one that is missing.
+        for column in [
+            "bot_home INTEGER NOT NULL DEFAULT 0",
+            "owner_home_id TEXT NOT NULL DEFAULT ''",
+            "owner_bot_id TEXT NOT NULL DEFAULT ''",
+            "bots TEXT",
+        ] {
+            try? exec("ALTER TABLE projects ADD COLUMN \(column)")
+        }
+        try? exec("ALTER TABLE chats ADD COLUMN parent_chat TEXT")
     }
 
     // MARK: - Meta
@@ -161,7 +177,7 @@ final class ProjectionStore {
 
     func loadProjects() -> [String: ProjectRow] {
         guard let stmt = try? prepare(
-            "SELECT id, name, host_id, path, created_at, deleted FROM projects"
+            "SELECT id, name, host_id, path, created_at, deleted, bot_home, owner_home_id, owner_bot_id, bots FROM projects"
         ) else {
             return [:]
         }
@@ -174,17 +190,35 @@ final class ProjectionStore {
                 hostId: columnText(stmt, 2),
                 path: columnText(stmt, 3),
                 createdAt: sqlite3_column_int64(stmt, 4),
-                deleted: sqlite3_column_int(stmt, 5) != 0
+                deleted: sqlite3_column_int(stmt, 5) != 0,
+                botHome: sqlite3_column_int(stmt, 6) != 0,
+                ownerHomeId: columnText(stmt, 7),
+                ownerBotId: columnText(stmt, 8),
+                bots: Self.bots(from: columnOptionalText(stmt, 9))
             )
         }
         return rows
+    }
+
+    /// bots encodes a project's bot records for the one text column.
+    static func botsText(_ bots: [ProjectBotRow]) -> String? {
+        guard !bots.isEmpty, let data = try? JSONEncoder().encode(bots) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func bots(from raw: String?) -> [ProjectBotRow] {
+        guard let raw, let data = raw.data(using: .utf8),
+              let bots = try? JSONDecoder().decode([ProjectBotRow].self, from: data) else {
+            return []
+        }
+        return bots
     }
 
     func loadChats() -> [String: ChatRow] {
         guard let stmt = try? prepare("""
             SELECT id, title, project_id, host_id, model, effort, mode, session_id,
                    created_at, updated_at, archived_at, auto_title, layerfs_project,
-                   role, bot_id, deleted
+                   role, bot_id, parent_chat, deleted
             FROM chats
             """) else {
             return [:]
@@ -208,7 +242,8 @@ final class ProjectionStore {
                 layerfsProject: columnOptionalText(stmt, 12),
                 role: columnOptionalText(stmt, 13),
                 botId: columnOptionalText(stmt, 14),
-                deleted: sqlite3_column_int(stmt, 15) != 0
+                parentChat: columnOptionalText(stmt, 15),
+                deleted: sqlite3_column_int(stmt, 16) != 0
             )
         }
         return rows
@@ -258,11 +293,14 @@ final class ProjectionStore {
 
     func saveProject(_ id: String, _ row: ProjectRow) throws {
         let stmt = try prepare("""
-            INSERT INTO projects (id, name, host_id, path, created_at, deleted)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO projects (id, name, host_id, path, created_at, deleted,
+                bot_home, owner_home_id, owner_bot_id, bots)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, host_id = excluded.host_id, path = excluded.path,
-                created_at = excluded.created_at, deleted = excluded.deleted
+                created_at = excluded.created_at, deleted = excluded.deleted,
+                bot_home = excluded.bot_home, owner_home_id = excluded.owner_home_id,
+                owner_bot_id = excluded.owner_bot_id, bots = excluded.bots
             """)
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, id)
@@ -271,6 +309,10 @@ final class ProjectionStore {
         bindText(stmt, 4, row.path)
         bindInt(stmt, 5, row.createdAt)
         bindInt(stmt, 6, row.deleted ? 1 : 0)
+        bindInt(stmt, 7, row.botHome ? 1 : 0)
+        bindText(stmt, 8, row.ownerHomeId)
+        bindText(stmt, 9, row.ownerBotId)
+        bindText(stmt, 10, Self.botsText(row.bots))
         try step(stmt)
     }
 
@@ -278,8 +320,8 @@ final class ProjectionStore {
         let stmt = try prepare("""
             INSERT INTO chats (id, title, project_id, host_id, model, effort, mode,
                 session_id, created_at, updated_at, archived_at, auto_title,
-                layerfs_project, role, bot_id, deleted)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                layerfs_project, role, bot_id, parent_chat, deleted)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title, project_id = excluded.project_id,
                 host_id = excluded.host_id, model = excluded.model,
@@ -288,7 +330,8 @@ final class ProjectionStore {
                 updated_at = excluded.updated_at, archived_at = excluded.archived_at,
                 auto_title = excluded.auto_title,
                 layerfs_project = excluded.layerfs_project, role = excluded.role,
-                bot_id = excluded.bot_id, deleted = excluded.deleted
+                bot_id = excluded.bot_id, parent_chat = excluded.parent_chat,
+                deleted = excluded.deleted
             """)
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, id)
@@ -306,7 +349,8 @@ final class ProjectionStore {
         bindText(stmt, 13, row.layerfsProject)
         bindText(stmt, 14, row.role)
         bindText(stmt, 15, row.botId)
-        bindInt(stmt, 16, row.deleted ? 1 : 0)
+        bindText(stmt, 16, row.parentChat)
+        bindInt(stmt, 17, row.deleted ? 1 : 0)
         try step(stmt)
     }
 

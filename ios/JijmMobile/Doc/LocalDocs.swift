@@ -268,6 +268,12 @@ final class LocalDocs: @unchecked Sendable {
         var path: String?
         var hostID: String?
         var correctHostID: String?
+        /// nil leaves the stored value alone; the host sends every field on
+        /// every project frame, so a cleared owner arrives as empty strings.
+        var botHome: Bool?
+        var ownerHomeID: String?
+        var ownerBotID: String?
+        var bots: [ProjectBotRow]?
     }
 
     struct WorkspaceChatUpsert: Sendable {
@@ -278,6 +284,7 @@ final class LocalDocs: @unchecked Sendable {
         var correctHostID: String?
         var role: String?
         var botID: String?
+        var parentChat: String?
         var updatedAt: Int64?
     }
 
@@ -306,6 +313,20 @@ final class LocalDocs: @unchecked Sendable {
                     row.hostId = correct
                     dirty = true
                 }
+                if let botHome = item.botHome, botHome != row.botHome {
+                    row.botHome = botHome
+                    dirty = true
+                }
+                if let ownerHomeID = item.ownerHomeID, let ownerBotID = item.ownerBotID,
+                   ownerHomeID != row.ownerHomeId || ownerBotID != row.ownerBotId {
+                    row.ownerHomeId = ownerHomeID
+                    row.ownerBotId = ownerBotID
+                    dirty = true
+                }
+                if let bots = item.bots, bots != row.bots {
+                    row.bots = bots
+                    dirty = true
+                }
                 if dirty {
                     existing = row
                     changed.append((item.id, row))
@@ -316,6 +337,10 @@ final class LocalDocs: @unchecked Sendable {
                 row.path = item.path ?? ""
                 row.hostId = item.hostID ?? ""
                 row.createdAt = now()
+                row.botHome = item.botHome ?? false
+                row.ownerHomeId = item.ownerHomeID ?? ""
+                row.ownerBotId = item.ownerBotID ?? ""
+                row.bots = item.bots ?? []
                 changed.append((item.id, row))
             }
         }
@@ -364,6 +389,10 @@ final class LocalDocs: @unchecked Sendable {
                     row.botId = botID
                     dirty = true
                 }
+                if let parentChat = item.parentChat, parentChat != row.parentChat {
+                    row.parentChat = parentChat
+                    dirty = true
+                }
                 if let updatedAt = item.updatedAt, updatedAt != row.updatedAt {
                     row.updatedAt = updatedAt
                     dirty = true
@@ -385,6 +414,7 @@ final class LocalDocs: @unchecked Sendable {
                 row.hostId = item.hostID ?? ""
                 row.role = item.role
                 row.botId = item.botID
+                row.parentChat = item.parentChat
                 row.createdAt = now()
                 row.updatedAt = item.updatedAt ?? row.createdAt
                 changed.append((item.id, row))

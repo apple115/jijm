@@ -71,6 +71,8 @@ struct ChatSummary: Identifiable, Hashable {
     var role: String = ""
     /// The project bot a bot or work chat belongs to; empty when none does.
     var botID: String = ""
+    /// The bot chat a work chat was opened from; empty when none.
+    var parentChat: String = ""
     var updatedMS: Int64 = 0
     var archivedAt: Int64 = 0
     /// The host this chat is bound to, empty for a phone-local placeholder.

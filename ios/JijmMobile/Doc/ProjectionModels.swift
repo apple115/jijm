@@ -7,6 +7,21 @@ struct ProjectRow: Codable, Equatable, Sendable {
     var path: String = ""
     var createdAt: Int64 = 0
     var deleted: Bool = false
+    /// A standalone bot's storage home: no working directory.
+    var botHome: Bool = false
+    /// The bot that owns this directory; both empty for the project's own
+    /// primary bot.
+    var ownerHomeId: String = ""
+    var ownerBotId: String = ""
+    /// The project's bot records the host published, so a bot is listable
+    /// before its first chat has been opened.
+    var bots: [ProjectBotRow] = []
+}
+
+/// One bot record as the host published it with its project.
+struct ProjectBotRow: Codable, Equatable, Sendable {
+    var id: String = ""
+    var name: String = ""
 }
 
 /// One chat row in the local read projection.
@@ -25,6 +40,8 @@ struct ChatRow: Codable, Equatable, Sendable {
     var layerfsProject: String? = nil
     var role: String? = nil
     var botId: String? = nil
+    /// The bot chat a work chat was opened from.
+    var parentChat: String? = nil
     var deleted: Bool = false
 }
 

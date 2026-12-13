@@ -20,8 +20,19 @@ struct BotProject: Identifiable, Hashable, Sendable {
     let hostName: String
 
     var id: String {
-        botChatID.isEmpty ? AppModel.botKey(hostID: hostID, projectID: projectID) : botChatID
+        AppModel.botIdentityKey(
+            hostID: hostID, projectID: projectID, botID: botID, botChatID: botChatID
+        )
     }
+}
+
+/// One standalone bot's storage home: a namespace the host publishes like a
+/// project but which owns no directory.
+struct BotHomeSummary: Equatable {
+    let id: String
+    var name: String?
+    var hostID: String
+    var bots: [ProjectBotRow]
 }
 
 /// One project's board plus its load state. The board itself is kept when a
@@ -91,6 +102,9 @@ final class AppModel {
     /// Bot row build count for tests, mirroring `threadProjectionBuilds`.
     @ObservationIgnored private(set) var botThreadRowBuilds: [String: Int] = [:]
     private(set) var projects: [ProjectSummary] = []
+    /// Standalone bots' storage homes. They are not projects: no directory,
+    /// no project rows, no filters; only their bots are listed.
+    private(set) var botHomes: [BotHomeSummary] = []
     private(set) var filters: [ChatFilter] = [.bots]
 
     private(set) var connection: ConnectionState = .unpaired
@@ -941,7 +955,7 @@ final class AppModel {
                 .map(\.key)
         )
 
-        projects = snapshot.projects
+        let projectRows = snapshot.projects
             .filter { !$0.value.deleted }
             .sorted { left, right in
                 if left.value.createdAt != right.value.createdAt {
@@ -949,6 +963,8 @@ final class AppModel {
                 }
                 return left.key < right.key
             }
+        projects = projectRows
+            .filter { !$0.value.botHome }
             .map { (id, project) in
                 // The phone's own host row describes the phone, not the
                 // machine the project lives on; an unknown machine is honest,
@@ -964,8 +980,19 @@ final class AppModel {
                     id: id,
                     name: project.name,
                     machine: machine,
-                    path: project.path
+                    path: project.path,
+                    hostID: project.hostId,
+                    ownerHomeID: project.ownerHomeId,
+                    ownerBotID: project.ownerBotId
                 )
+            }
+        // A standalone bot's storage home is not a project row on this phone;
+        // only its bot records are kept, so the Bots list survives a launch
+        // before the bot's chat has ever been opened.
+        botHomes = projectRows
+            .filter { $0.value.botHome }
+            .map { (id, home) in
+                BotHomeSummary(id: id, name: home.name, hostID: home.hostId, bots: home.bots)
             }
 
         // The workspace document carries no live activity: the status,
@@ -1007,6 +1034,7 @@ final class AppModel {
                     projectID: chat.projectId,
                     role: chat.role ?? "",
                     botID: chat.botId ?? "",
+                    parentChat: chat.parentChat ?? "",
                     updatedMS: updatedMS,
                     archivedAt: chat.archivedAt ?? 0,
                     hostID: hostID,
@@ -1383,6 +1411,7 @@ final class AppModel {
                     correctHostID: dto.hostID,
                     role: wireRole,
                     botID: dto.botID,
+                    parentChat: dto.parentChat,
                     updatedAt: dto.updatedMS
                 )
             }
@@ -1423,6 +1452,12 @@ final class AppModel {
                 rowHostID = hostID ?? ""
             }
             let host = hostInfo(rowHostID)
+            // Older hosts omit the additive bot fields. The row the phone
+            // already holds (and persisted) keeps them rather than losing
+            // which bot a work chat belongs to.
+            let cached = initialChats[dto.id]
+            let role = (dto.role ?? cached?.role ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return ChatSummary(
                 id: dto.id,
                 title: dto.title ?? "未命名对话",
@@ -1437,9 +1472,10 @@ final class AppModel {
                 unread: (markReadInFlight[dto.id, default: 0] > 0) ? false : (dto.unread ?? false),
                 hibernated: dto.hibernated ?? false,
                 runID: dto.runIDs?.first,
-                projectID: dto.projectID ?? "",
-                role: (dto.role ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                botID: dto.botID ?? "",
+                projectID: dto.projectID ?? cached?.projectId ?? "",
+                role: role,
+                botID: dto.botID ?? cached?.botId ?? "",
+                parentChat: dto.parentChat ?? cached?.parentChat ?? "",
                 updatedMS: dto.updatedMS ?? 0,
                 archivedAt: initialChats[dto.id]?.archivedAt ?? 0,
                 hostID: rowHostID,
@@ -1510,7 +1546,13 @@ final class AppModel {
                     name: dto.name,
                     path: dto.path,
                     hostID: dto.hostID ?? hostID,
-                    correctHostID: dto.hostID
+                    correctHostID: dto.hostID,
+                    botHome: dto.botHome,
+                    ownerHomeID: dto.ownerHomeID,
+                    ownerBotID: dto.ownerBotID,
+                    bots: dto.bots.map { bots in
+                        bots.map { ProjectBotRow(id: $0.id, name: $0.name ?? "") }
+                    }
                 )
             }
             do {
@@ -1522,12 +1564,22 @@ final class AppModel {
                 noteLocalDocsWriteFailure()
             }
         }
-        let mapped = payload.projects.map {
-            ProjectSummary(id: $0.id, name: $0.name, machine: $0.machine, path: $0.path)
+        let work = payload.projects.filter { $0.botHome != true }.map {
+            ProjectSummary(
+                id: $0.id, name: $0.name, machine: $0.machine, path: $0.path,
+                hostID: $0.hostID ?? hostID ?? "",
+                ownerHomeID: $0.ownerHomeID ?? "", ownerBotID: $0.ownerBotID ?? ""
+            )
+        }
+        let homes = payload.projects.filter { $0.botHome == true }.map {
+            BotHomeSummary(
+                id: $0.id, name: $0.name, hostID: $0.hostID ?? hostID ?? "",
+                bots: ($0.bots ?? []).map { ProjectBotRow(id: $0.id, name: $0.name ?? "") }
+            )
         }
         if pool != nil {
             var merged = projects
-            for project in mapped {
+            for project in work {
                 if let index = merged.firstIndex(where: { $0.id == project.id }) {
                     merged[index] = project
                 } else {
@@ -1535,8 +1587,18 @@ final class AppModel {
                 }
             }
             projects = merged
+            var mergedHomes = botHomes
+            for home in homes {
+                if let index = mergedHomes.firstIndex(where: { $0.id == home.id }) {
+                    mergedHomes[index] = home
+                } else {
+                    mergedHomes.append(home)
+                }
+            }
+            botHomes = mergedHomes
         } else {
-            projects = mapped
+            projects = work
+            botHomes = homes
         }
         rebuildFilters()
         lastSync = now()
@@ -2604,10 +2666,20 @@ final class AppModel {
     func visibleBots(searchText: String) -> [BotProject] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return botProjects }
-        return botProjects.filter {
-            $0.botName.localizedCaseInsensitiveContains(query)
-                || $0.projectName.localizedCaseInsensitiveContains(query)
-                || $0.hostName.localizedCaseInsensitiveContains(query)
+        return botProjects.filter { bot in
+            if bot.botName.localizedCaseInsensitiveContains(query)
+                || bot.projectName.localizedCaseInsensitiveContains(query)
+                || bot.hostName.localizedCaseInsensitiveContains(query) {
+                return true
+            }
+            // A bot is also found by a project assigned to it, not only by
+            // its own home's name.
+            return projects.contains { project in
+                project.ownerHomeID == bot.projectID
+                    && project.ownerBotID == bot.botID
+                    && (project.hostID.isEmpty || bot.hostID.isEmpty || project.hostID == bot.hostID)
+                    && (project.name ?? project.id).localizedCaseInsensitiveContains(query)
+            }
         }
     }
 
@@ -4087,17 +4159,61 @@ final class AppModel {
         "\(hostID)\u{1F}\(projectID)"
     }
 
+    /// One bot's stable identity across a project row and its bot chat. A
+    /// chat-only bot keeps the chat id; a named bot keys on its host,
+    /// project and bot id, so the row does not rename itself when its chat
+    /// arrives.
+    nonisolated static func botIdentityKey(
+        hostID: String, projectID: String, botID: String, botChatID: String
+    ) -> String {
+        if !botID.isEmpty {
+            return botKey(hostID: hostID, projectID: projectID) + "\u{1F}" + botID
+        }
+        return botChatID.isEmpty
+            ? botKey(hostID: hostID, projectID: projectID)
+            : botChatID
+    }
+
     /// Every project bot the paired hosts advertise, ordered by project name
     /// and then host so the picker does not reshuffle between refreshes. A
     /// project appears once even if a host repeated its bot chat.
     var botProjects: [BotProject] {
-        var seen: Set<String> = []
+        var index: [String: Int] = [:]
         var out: [BotProject] = []
+        func add(_ project: BotProject) {
+            if let existing = index[project.id] {
+                // A chat row knows the chat id and its own title; the project
+                // row only fills a bot that has no chat yet.
+                if out[existing].botChatID.isEmpty {
+                    out[existing] = project
+                }
+                return
+            }
+            index[project.id] = out.count
+            out.append(project)
+        }
+        // A standalone bot is listable from its project row alone, before
+        // any chat has been opened.
+        for home in botHomes {
+            let homeName = (home.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            for bot in home.bots where !bot.id.isEmpty {
+                let botName = bot.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                add(BotProject(
+                    hostID: home.hostID,
+                    projectID: home.id,
+                    projectName: homeName.isEmpty ? home.id : homeName,
+                    botChatID: "",
+                    botName: botName.isEmpty ? (homeName.isEmpty ? home.id : homeName) : botName,
+                    botID: bot.id,
+                    hostName: hostInfo(home.hostID).name
+                ))
+            }
+        }
         for chat in chats {
             guard botChatIDs.contains(chat.id), !chat.projectID.isEmpty else { continue }
             let projectName = chat.project.isEmpty ? chat.projectID : chat.project
             let botTitle = chat.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let project = BotProject(
+            add(BotProject(
                 hostID: chat.hostID,
                 projectID: chat.projectID,
                 projectName: projectName,
@@ -4105,16 +4221,15 @@ final class AppModel {
                 botName: botTitle.isEmpty ? projectName : botTitle,
                 botID: chat.botID,
                 hostName: hostInfo(chat.hostID).name
-            )
-            guard seen.insert(project.id).inserted else { continue }
-            out.append(project)
+            ))
         }
         return out.sorted { left, right in
             if left.projectName != right.projectName {
                 return left.projectName.localizedStandardCompare(right.projectName) == .orderedAscending
             }
             if left.hostID != right.hostID { return left.hostID < right.hostID }
-            return left.projectID < right.projectID
+            if left.projectID != right.projectID { return left.projectID < right.projectID }
+            return left.botID < right.botID
         }
     }
 
@@ -4131,8 +4246,15 @@ final class AppModel {
     /// The bot that opened a work chat, for the row's source tag. Bot chats
     /// themselves and user chats have no source mark.
     func botSource(for chat: ChatSummary) -> BotProject? {
-        guard chat.role == "work", !chat.botID.isEmpty else { return nil }
-        if let bot = botProjects.first(where: { !$0.botID.isEmpty && $0.botID == chat.botID }) {
+        guard chat.role == "work" else { return nil }
+        if !chat.parentChat.isEmpty,
+           let bot = botProjects.first(where: { $0.botChatID == chat.parentChat }) {
+            return bot
+        }
+        guard !chat.botID.isEmpty else { return nil }
+        let candidates = botProjects.filter { $0.botID == chat.botID }
+        if let bot = candidates.first(where: { !chat.hostID.isEmpty && $0.hostID == chat.hostID })
+            ?? candidates.first {
             return bot
         }
         return botProjects.first { $0.projectID == chat.botID }
@@ -5377,7 +5499,16 @@ final class AppModel {
     }
 
     func projectTerminalClient(for projectID: String) -> (any JijmClientProtocol)? {
-        projectClient(for: projectID)
+        // A standalone bot's home is storage, not a directory: no terminal,
+        // no files, no git.
+        guard !isBotHome(projectID) else { return nil }
+        return projectClient(for: projectID)
+    }
+
+    /// True when the id names a standalone bot's storage home rather than a
+    /// work directory.
+    func isBotHome(_ projectID: String) -> Bool {
+        botHomes.contains { $0.id == projectID }
     }
 
     func projectTerminal(projectID: String, address: String) -> ProjectTerminal? {
@@ -5614,4 +5745,10 @@ struct ProjectSummary: Identifiable, Hashable {
     var name: String?
     var machine: String?
     var path: String?
+    /// The host this row came from; empty for the phone's own device.
+    var hostID: String = ""
+    /// The bot that owns this directory. Both empty means the project's own
+    /// primary bot owns it.
+    var ownerHomeID: String = ""
+    var ownerBotID: String = ""
 }
