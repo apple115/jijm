@@ -1126,10 +1126,7 @@ func applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
 		}
 	}
 	c.models = models
-	c.modelPending, c.modelError = settings.ModelPending, settings.ModelError
-	if settings.ModelError == "" && !settings.ModelPending {
-		c.currentModel = settings.Model
-	}
+	applySettingsModel(c, settings)
 	c.effortPending, c.effortError = settings.EffortPending, settings.EffortError
 	if c.modePending && c.modeTarget == settings.Mode && settings.ModeError == "" {
 		c.modeAck = settings.Mode
@@ -1137,6 +1134,21 @@ func applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
 	}
 	if settings.ModeError != "" {
 		c.modeError = settings.ModeError
+	}
+}
+
+// applySettingsModel copies the host's model report onto one chat. The
+// effective model is what the engine runs, so it wins even while a switch is
+// pending and even when the selection is "default": the chip names the model
+// the next turn uses instead of a word that hides it. A host that reports no
+// effective model keeps the old rule, where only a settled switch counts.
+func applySettingsModel(c *chatState, settings remote.ChatSettings) {
+	c.modelPending, c.modelError = settings.ModelPending, settings.ModelError
+	switch {
+	case settings.EffectiveModel != "":
+		c.currentModel = settings.EffectiveModel
+	case settings.ModelError == "" && !settings.ModelPending:
+		c.currentModel = settings.Model
 	}
 }
 

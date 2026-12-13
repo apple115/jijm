@@ -442,11 +442,18 @@ type ChatCommandsResult struct {
 // permission mode. It is cheap to build so Publish can compare one every
 // tick. Models always starts with the default choice whose value is empty.
 type ChatSettings struct {
-	Engine        string               `json:"engine,omitempty"`
-	EngineName    string               `json:"engine_name,omitempty"`
-	Engines       []ChatSettingsChoice `json:"engines,omitempty"`
-	Model         string               `json:"model"`
-	ModelName     string               `json:"model_name"`
+	Engine     string               `json:"engine,omitempty"`
+	EngineName string               `json:"engine_name,omitempty"`
+	Engines    []ChatSettingsChoice `json:"engines,omitempty"`
+	Model      string               `json:"model"`
+	ModelName  string               `json:"model_name"`
+
+	// EffectiveModel is the model the engine runs right now, which is not the
+	// selection while a switch is pending and is the catalog's default row
+	// when the selection is empty. A client shows this one, because it is what
+	// the next turn actually uses.
+	EffectiveModel string `json:"effective_model,omitempty"`
+
 	ModelsLoaded  bool                 `json:"models_loaded"`
 	Models        []ChatSettingsChoice `json:"models"`
 	Effort        string               `json:"effort"`

@@ -109,11 +109,7 @@ func (s remoteChatSession) SetModel(value string) {
 				s.app.mirrorActive(c)
 				return
 			}
-			c.modelPending = settings.ModelPending
-			c.modelError = settings.ModelError
-			if settings.ModelError == "" && !settings.ModelPending {
-				c.currentModel = settings.Model
-			}
+			applySettingsModel(c, settings)
 			s.app.mirrorActive(c)
 		})
 	}()

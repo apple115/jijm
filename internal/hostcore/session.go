@@ -586,7 +586,30 @@ func (r *ChatRuntime) SubscribeChat(chatID string) error {
 	}
 	c.dirty = true
 	r.loadItems(c)
+	r.discoverOnOpen(c)
 	return nil
+}
+
+// discoverOnOpen settles what a chat's engine can run as soon as the chat is
+// opened, without starting it: Claude reads its settings file, and the other
+// engines read their catalog in a throwaway process that never creates a
+// session or a turn. That is what lets the composer name a model before the
+// first message. A catalog this host already read for the same engine answers
+// from memory instead of another process, one failed read keeps its error
+// until the picker's retry asks again, and a bot chat is never touched because
+// its model comes from the bot's own snapshot.
+func (r *ChatRuntime) discoverOnOpen(c *runtimeSession) {
+	if c == nil || c.modelsOK || c.modelsErr != "" || c.modelProbe != nil {
+		return
+	}
+	if core.ChatRoleOf(c.meta) != core.ChatRoleUser {
+		return
+	}
+	r.seedEngineModels(c)
+	if c.modelsOK {
+		return
+	}
+	_ = r.RefreshChatModels(c.meta.ID)
 }
 
 func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload) error {
@@ -723,20 +746,21 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 	mode := claude.NormalizePermissionMode(c.meta.Mode)
 	efforts := runtimeEffortChoices(c)
 	settings := remote.ChatSettings{
-		Engine:       string(engineID),
-		EngineName:   engineID.Name(),
-		Model:        c.meta.Model,
-		ModelName:    r.runtimeModelName(c),
-		ModelsLoaded: c.modelsOK,
-		Models:       []remote.ChatSettingsChoice{{Name: "默认"}},
-		Effort:       c.meta.Effort,
-		EffortName:   runtimeEffortName(c.meta.Effort),
-		Efforts:      make([]remote.ChatSettingsChoice, 0, len(efforts)),
-		Mode:         mode,
-		ModeName:     runtimePermissionName(mode),
-		Modes:        make([]remote.ChatSettingsMode, 0, len(runtimePermissionChoices)),
-		ModelError:   c.modelsErr,
-		ModelPending: c.starting || (c.orch == nil && c.sending) || c.modelPending,
+		Engine:         string(engineID),
+		EngineName:     engineID.Name(),
+		Model:          c.meta.Model,
+		ModelName:      r.runtimeModelName(c),
+		EffectiveModel: r.runtimeEffectiveModel(c),
+		ModelsLoaded:   c.modelsOK,
+		Models:         []remote.ChatSettingsChoice{{Name: "默认"}},
+		Effort:         c.meta.Effort,
+		EffortName:     runtimeEffortName(c.meta.Effort),
+		Efforts:        make([]remote.ChatSettingsChoice, 0, len(efforts)),
+		Mode:           mode,
+		ModeName:       runtimePermissionName(mode),
+		Modes:          make([]remote.ChatSettingsMode, 0, len(runtimePermissionChoices)),
+		ModelError:     c.modelsErr,
+		ModelPending:   c.starting || (c.orch == nil && c.sending) || c.modelPending,
 	}
 	if core.ChatRoleOf(c.meta) == core.ChatRoleUser {
 		settings.Engines = make([]remote.ChatSettingsChoice, 0, len(runtimeEngineChoices))
@@ -3318,17 +3342,51 @@ func (r *ChatRuntime) setPhoneExec(c *runtimeSession, itemID, state string, atte
 	r.changed()
 }
 
+// runtimeEffectiveModel is the model the engine runs: its own report while a
+// session is live, the chat's selection next, and, for a catalog engine that
+// only has "default" selected, the row the catalog marks as its default. Empty
+// means nobody can say yet, which is not the same as the engine's default.
+// Claude's empty selection resolves to the configured model, because that is
+// the value Options sends.
+func (r *ChatRuntime) runtimeEffectiveModel(c *runtimeSession) string {
+	if c == nil {
+		return ""
+	}
+	if value := strings.TrimSpace(c.modelName); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(c.meta.Model); value != "" {
+		return value
+	}
+	if runtimeCatalogEngine(c.meta) {
+		if model, ok := runtimeCatalogDefault(c.models); ok {
+			return strings.TrimSpace(model.Value)
+		}
+		return ""
+	}
+	if r != nil {
+		return strings.TrimSpace(r.cfg.Model)
+	}
+	return ""
+}
+
+// runtimeCatalogDefault is the row an engine marks as what it picks when no
+// model is named. Only an explicit mark counts: a catalog that does not say
+// leaves the answer unknown rather than guessed.
+func runtimeCatalogDefault(models []engine.Model) (engine.Model, bool) {
+	for _, model := range models {
+		if model.Default {
+			return model, true
+		}
+	}
+	return engine.Model{}, false
+}
+
 func (r *ChatRuntime) runtimeModelName(c *runtimeSession) string {
 	if c == nil {
 		return ""
 	}
-	value := strings.TrimSpace(c.modelName)
-	if value == "" {
-		value = strings.TrimSpace(c.meta.Model)
-	}
-	if value == "" && r != nil && runtimeEngine(c.meta) == engine.Claude {
-		value = strings.TrimSpace(r.cfg.Model)
-	}
+	value := r.runtimeEffectiveModel(c)
 	if value != "" {
 		for _, model := range c.models {
 			if model.DisplayName != "" && (model.Value == value || (model.ResolvedModel != "" && model.ResolvedModel == value)) {
