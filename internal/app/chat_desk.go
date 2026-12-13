@@ -413,7 +413,7 @@ func (a *App) chatHistory() {
 		ui.Text(i18n.T("No chats", "暂无对话")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
 	}, func() {
 		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
-		ui.Column().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(func() {
+		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.DynamicOn(func() string { return historyRowsKey(rows.Get()) }, func(string) {
 					for _, r := range rows.Get() {

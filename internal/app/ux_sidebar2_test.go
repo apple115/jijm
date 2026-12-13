@@ -1,7 +1,11 @@
 package app
 
 import (
+	"fmt"
+	"image"
 	"image/color"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +71,33 @@ func requireSidebarRect(t *testing.T, tt *ui.Tester, label string) ui.Rect {
 		t.Fatalf("%s missing: %q", label, tt.Texts())
 	}
 	return r
+}
+
+func TestSidebarHistoryScroll(t *testing.T) {
+	a, tt, _, last := sidebarUXFixture(t)
+	for i := range 18 {
+		a.chats = append(a.chats, newChatState(fmt.Sprintf("会话 %d", i+1), "p1"))
+	}
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	header := requireSidebarRect(t, tt, "workbench chat list header")
+	list := requireSidebarRect(t, tt, "workbench chat list scroll")
+	row := "chat row " + last.meta.ID
+	tt.Scroll(list.Center(), 0, 2000)
+	tt.Frame()
+	if dir := os.Getenv("JIJM_DESK_SHOTS"); dir != "" {
+		saveShotCrop(t, filepath.Join(dir, "history.png"), tt, image.Rect(0, 0, 284, 720))
+	}
+	if got := requireSidebarRect(t, tt, "workbench chat list header"); got != header {
+		t.Fatalf("scroll moved header from %+v to %+v", header, got)
+	}
+	if err := tt.Click(row); err != nil {
+		t.Fatalf("last chat unreachable after scrolling: %v", err)
+	}
+	if a.active() != last {
+		t.Fatal("last chat did not open")
+	}
 }
 
 func TestSidebarUXToolGroupShowsFailuresAndAge(t *testing.T) {
