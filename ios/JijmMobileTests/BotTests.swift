@@ -196,6 +196,36 @@ final class BotTests: XCTestCase {
     // MARK: - App model
 
     @MainActor
+    func testCreateBotBeforeProjectAndBeforeFirstSnapshot() async throws {
+        let harness = BotHarness()
+        defer { harness.cleanup() }
+        harness.becomeReady()
+        harness.fake.botCreation = { project, name in
+            XCTAssertEqual(project, "")
+            return BotCreatePayload(botID: "lead", projectID: "home", chatID: "main", name: name)
+        }
+        let result = await harness.model.createBot(name: "Lead")
+        XCTAssertEqual(result?.chatID, "main")
+        let bot = try XCTUnwrap(harness.model.botProjects.first)
+        XCTAssertEqual(bot.botID, "lead")
+        XCTAssertEqual(harness.model.chat(id: "main")?.role, "bot")
+        await harness.model.openBotChat(bot)
+        XCTAssertEqual(harness.fake.openedChats, ["main"])
+        let db = try LocalDocs(directory: harness.docsURL)
+        defer { try? db.close() }
+        let restored = AppModel(client: harness.fake, docs: db)
+        XCTAssertEqual(restored.botProjects.map(\.botChatID), ["main"])
+        XCTAssertTrue(restored.projects.isEmpty)
+        XCTAssertNil(restored.projectTerminalClient(for: "home"))
+        harness.model.handle(.projects(ProjectsEventPayload(projects: [
+            ProjectSummaryPayload(id: "home", hostID: "runner", botHome: true, bots: [ProjectBotPayload(id: "lead", name: "Lead")])
+        ])))
+        XCTAssertEqual(harness.model.botProjects.map(\.id), [bot.id])
+        XCTAssertEqual(harness.model.botProjects.first?.hostID, "runner")
+        XCTAssertEqual(harness.model.botProjects.first?.botChatID, "main")
+    }
+
+    @MainActor
     func testStandaloneBotOpensWithoutAnyRealProject() async throws {
         let harness = BotHarness()
         defer { harness.cleanup() }

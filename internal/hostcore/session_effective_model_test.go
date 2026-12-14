@@ -53,6 +53,11 @@ func TestChatSettingsNamesTheCatalogDefaultBeforeATurn(t *testing.T) {
 		t.Fatalf("default model = model:%q effective:%q name:%q, want empty / fixture/picked / Picked",
 			settings.Model, settings.EffectiveModel, settings.ModelName)
 	}
+	// A client keeps this row to name the model for a chat the host has no
+	// row for yet, so it has to travel even while the selection is empty.
+	if settings.DefaultModel != "fixture/picked" {
+		t.Fatalf("default model row = %q, want fixture/picked", settings.DefaultModel)
+	}
 
 	if err := rt.SetChatModel(meta.ID, "fixture/plain"); err != nil {
 		t.Fatalf("SetChatModel: %v", err)
