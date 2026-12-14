@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"net"
 	"net/url"
 	"strconv"
 	"sync"
@@ -44,6 +43,17 @@ func (a *App) openRemotePreviewWithProxy(caller previewProxyCaller, opener previ
 		ctx = context.Background()
 	}
 	go func() {
+		// A direct host can serve the app from this client's own loopback, so the
+		// page keeps a secure origin. The host-side proxy is the fallback (and the
+		// only path for a relay-only host).
+		if previewMirrorReady(caller, opener, a.remoteHosts != nil && a.remoteHosts.hostTunnelDirect(hostID)) {
+			if tun, err := a.acquirePreviewTunnel(ctx, opener, hostID, hostName, target); err == nil {
+				if local := previewURLWithOrigin(rawURL, tun.origin); local != "" {
+					_ = openLocalPath(local)
+					return
+				}
+			}
+		}
 		if caller != nil && caller.Caps().HasPreviewProxy() {
 			openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			var res remote.PreviewOpenResult
@@ -66,12 +76,21 @@ func (a *App) openRemotePreviewWithProxy(caller previewProxyCaller, opener previ
 			a.submit(func() { a.notify("无法打开远程预览："+err.Error(), true) })
 			return
 		}
-		local := previewURLFor(rawURL, tun.localPort)
+		local := previewURLWithOrigin(rawURL, tun.origin)
 		if local == "" {
 			return
 		}
 		_ = openLocalPath(local)
 	}()
+}
+
+// previewMirrorReady reports whether the app can be served from this client's
+// loopback: the host has to accept tunnels and be reachable without the relay.
+func previewMirrorReady(caller previewProxyCaller, opener previewTunnelOpener, direct bool) bool {
+	if opener == nil || !direct {
+		return false
+	}
+	return caller == nil || caller.Caps().HasTunnel()
 }
 
 func previewURLWithOrigin(rawURL, originURL string) string {
@@ -88,20 +107,13 @@ func previewURLWithOrigin(rawURL, originURL string) string {
 	return u.String()
 }
 
-func previewURLFor(rawURL string, localPort int) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	u.Host = net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort))
-	return u.String()
-}
-
 type previewTunnel struct {
 	hostID    string
 	hostName  string
 	localPort int
-	proxy     *remote.PreviewProxy
+	// origin is the local address the mirror serves, e.g. http://127.0.0.1:5173.
+	origin string
+	mirror *remote.PreviewMirror
 }
 
 type previewTunnelsState struct {
@@ -121,8 +133,13 @@ func (a *App) acquirePreviewTunnel(ctx context.Context, mgr previewTunnelOpener,
 		state.mu.Unlock()
 		return tun, nil
 	}
-	proxy, err := remote.NewPreviewProxy(t.port, hostName, t.host, func(ctx context.Context, host string, port int) (remote.StreamConn, error) {
-		return openPreviewTunnelStream(ctx, mgr, hostID, host, port)
+	proxy, err := remote.NewPreviewMirror(remote.MirrorOptions{
+		Host: t.host,
+		Port: t.port,
+		Name: hostName,
+		Open: func(ctx context.Context, host string, port int) (remote.StreamConn, error) {
+			return openPreviewTunnelStream(ctx, mgr, hostID, host, port)
+		},
 	})
 	if err != nil {
 		state.mu.Unlock()
@@ -135,11 +152,11 @@ func (a *App) acquirePreviewTunnel(ctx context.Context, mgr previewTunnelOpener,
 		hostID:    hostID,
 		hostName:  hostName,
 		localPort: proxy.Port(),
-		proxy:     proxy,
+		origin:    proxy.Origin(),
+		mirror:    proxy,
 	}
 	state.tunnels[key] = tun
 	state.mu.Unlock()
-	go proxy.Serve(ctx)
 	return tun, nil
 }
 
@@ -150,7 +167,7 @@ func (a *App) closePreviewTunnels() {
 	state.tunnels = nil
 	state.mu.Unlock()
 	for _, tun := range tunnels {
-		_ = tun.proxy.Close()
+		_ = tun.mirror.Close()
 	}
 }
 

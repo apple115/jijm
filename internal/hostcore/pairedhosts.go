@@ -1628,6 +1628,16 @@ func (m *PairedHostManager) OpenTunnel(ctx context.Context, hostID, host string,
 	return m.openTunnel(ctx, hostID, host, port)
 }
 
+// HostTunnelDirect reports whether hostID can be reached without the relay, so
+// a client can mirror the host's loopback apps on its own.
+func (m *PairedHostManager) HostTunnelDirect(hostID string) bool {
+	rec, ok := m.registry.get(hostID)
+	if !ok {
+		return false
+	}
+	return rec.Local || len(rec.Addrs) > 0
+}
+
 // ParseHostURI turns a pairing link into a persistable record without adding
 // it. It is exposed for callers that want to show a pairing before saving it.
 func ParseHostURI(uri string, now time.Time) (HostRecord, error) {

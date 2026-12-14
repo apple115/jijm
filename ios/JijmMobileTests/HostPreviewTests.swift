@@ -1,3 +1,5 @@
+import Darwin
+import Foundation
 import XCTest
 @testable import JijmMobile
 
@@ -65,19 +67,29 @@ final class HostPreviewTests: XCTestCase {
     func testResolverSuccessAndErrorMapping() async throws {
         let target = try XCTUnwrap(HostPreviewTarget(try XCTUnwrap(URL(string: "http://localhost:5173/app?a=1#frag"))))
 
+        // The page is served from this device's loopback so it keeps a
+        // trustworthy origin; the host address stays the external one.
+        let previewPort: UInt16 = 40173
         let readyClient = PreviewFakeClient(
             state: .ready,
             handler: { host, port in
                 XCTAssertEqual(host, "localhost")
                 XCTAssertEqual(port, 5173)
-                return PreviewOpenPayload(url: "http://100.85.189.110:5173", host: "100.85.189.110", port: 5173, tailscale: true)
+                return PreviewOpenPayload(
+                    url: "http://100.85.189.110:\(previewPort)",
+                    host: "100.85.189.110",
+                    port: Int(previewPort),
+                    tailscale: true
+                )
             }
         )
         let session = try await HostPreviewResolver.open(target: target, client: readyClient)
-        XCTAssertEqual(session.url.absoluteString, "http://100.85.189.110:5173/app?a=1#frag")
-        XCTAssertEqual(session.externalURL.absoluteString, "http://100.85.189.110:5173/app?a=1#frag")
+        XCTAssertEqual(session.url.host, "127.0.0.1")
+        XCTAssertEqual(session.url.port, Int(previewPort))
+        XCTAssertEqual(session.url.path, "/app")
+        XCTAssertEqual(session.externalURL.absoluteString, "http://100.85.189.110:\(previewPort)/app?a=1#frag")
         XCTAssertEqual(session.displayHost, "100.85.189.110")
-        XCTAssertEqual(session.port, 5173)
+        XCTAssertEqual(session.port, Int(previewPort))
         XCTAssertTrue(session.isTailscale)
         session.stop()
 
@@ -102,6 +114,108 @@ final class HostPreviewTests: XCTestCase {
                 XCTAssertEqual(error, expected)
             }
         }
+    }
+
+    /// The mirror keeps the app's own port when it is free here, so the
+    /// authority the app expects travels unchanged.
+    func testMirrorKeepsThePortWhenItIsFree() throws {
+        let port = try LoopbackEcho.freePort()
+        let mirror = try PreviewMirror(host: "127.0.0.1", port: port)
+        defer { mirror.close() }
+        XCTAssertEqual(mirror.port, port)
+        XCTAssertEqual(mirror.origin.absoluteString, "http://127.0.0.1:\(port)")
+    }
+
+    /// The mirror carries bytes to the host app and back without parsing them.
+    func testMirrorForwardsBytesToTheHost() async throws {
+        let echo = try LoopbackEcho()
+        defer { echo.stop() }
+
+        let mirror = try PreviewMirror(host: "127.0.0.1", port: echo.port, listenPort: 0)
+        defer { mirror.close() }
+        XCTAssertNotEqual(mirror.port, echo.port)
+
+        let reply = try await LoopbackEcho.roundTrip(to: mirror.port, payload: Data("ping over the mirror".utf8))
+        XCTAssertEqual(String(decoding: reply, as: UTF8.self), "ping over the mirror")
+    }
+}
+
+private final class LoopbackEcho: @unchecked Sendable {
+    /// A port nothing listens on right now.
+    static func freePort() throws -> UInt16 {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw NSError(domain: "LoopbackEcho", code: 5) }
+        defer { Darwin.close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        guard bind(fd, withUnsafePointer(to: &addr) { UnsafeRawPointer($0).assumingMemoryBound(to: sockaddr.self) }, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 else {
+            throw NSError(domain: "LoopbackEcho", code: 6)
+        }
+        var bound = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = getsockname(fd, withUnsafeMutablePointer(to: &bound) { UnsafeMutableRawPointer($0).assumingMemoryBound(to: sockaddr.self) }, &length)
+        return UInt16(bigEndian: bound.sin_port)
+    }
+
+    let port: UInt16
+    private let fd: Int32
+    private let done = DispatchSemaphore(value: 0)
+
+    init() throws {
+        fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw NSError(domain: "LoopbackEcho", code: 1) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        guard bind(fd, withUnsafePointer(to: &addr) { UnsafeRawPointer($0).assumingMemoryBound(to: sockaddr.self) }, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0,
+              listen(fd, 8) == 0 else {
+            Darwin.close(fd)
+            throw NSError(domain: "LoopbackEcho", code: 2)
+        }
+        var bound = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = getsockname(fd, withUnsafeMutablePointer(to: &bound) { UnsafeMutableRawPointer($0).assumingMemoryBound(to: sockaddr.self) }, &length)
+        port = UInt16(bigEndian: bound.sin_port)
+
+        Thread.detachNewThread { [self] in
+            while true {
+                let client = Darwin.accept(fd, nil, nil)
+                if client < 0 { break }
+                var buffer = [UInt8](repeating: 0, count: 64 << 10)
+                let read = recv(client, &buffer, buffer.count, 0)
+                if read > 0 { _ = send(client, buffer, read, 0) }
+                Darwin.close(client)
+            }
+            done.signal()
+        }
+    }
+
+    func stop() {
+        _ = Darwin.shutdown(fd, SHUT_RDWR)
+        Darwin.close(fd)
+    }
+
+    static func roundTrip(to port: UInt16, payload: Data) async throws -> Data {
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0, connect(fd, withUnsafePointer(to: &addr) { UnsafeRawPointer($0).assumingMemoryBound(to: sockaddr.self) }, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 else {
+            throw NSError(domain: "LoopbackEcho", code: 3)
+        }
+        defer { Darwin.close(fd) }
+        _ = payload.withUnsafeBytes { send(fd, $0.baseAddress, payload.count, 0) }
+        var response = [UInt8](repeating: 0, count: payload.count)
+        let read = recv(fd, &response, response.count, 0)
+        guard read > 0 else { throw NSError(domain: "LoopbackEcho", code: 4) }
+        return Data(response[0..<read])
     }
 }
 

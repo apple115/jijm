@@ -1,0 +1,22 @@
+name: WKPreviewProbe
+options:
+  bundleIdPrefix: dev.jijm
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  WKPreviewProbe:
+    type: application
+    platform: iOS
+    sources: Sources
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: WKProbe
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jijm.wkpreview
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"

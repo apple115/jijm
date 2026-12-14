@@ -278,6 +278,16 @@ func (m *remoteHostManager) directTunnelTransport(hostID string) remote.Transpor
 	return transport
 }
 
+// hostTunnelDirect reports whether a host can be reached without the relay.
+// A client-side preview mirror only works on such a host.
+func (m *remoteHostManager) hostTunnelDirect(hostID string) bool {
+	if m.PairedHostManager != nil {
+		return m.HostTunnelDirect(hostID)
+	}
+	rec, ok := m.registry.get(hostID)
+	return ok && len(rec.Addrs) > 0
+}
+
 func (m *remoteHostManager) transportFor(hostID string) remote.Transport {
 	if m.PairedHostManager != nil {
 		return m.TransportFor(hostID)

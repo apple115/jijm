@@ -188,6 +188,22 @@ enum HostPreviewResolver {
         }
         #endif
 
+        // Serve the app from this device's loopback so the page keeps a
+        // trustworthy origin; every byte still travels to the host itself.
+        if let mirror = try? PreviewMirror(host: displayHost, port: UInt16(clamping: port)),
+           let localURL = target.applying(origin: mirror.origin.absoluteString) {
+            ConnectionLog.shared.info(
+                "preview open ok (mirror) target=\(target.host):\(target.port) remote=\(reply.url) local_port=\(mirror.port)"
+            )
+            return HostPreviewSession(
+                url: localURL,
+                externalURL: remoteURL,
+                displayHost: displayHost,
+                port: port,
+                isTailscale: isTailscale,
+                onStop: { mirror.close() }
+            )
+        }
         ConnectionLog.shared.info("preview open ok target=\(target.host):\(target.port) url=\(reply.url) tailscale=\(isTailscale)")
         return HostPreviewSession(
             url: remoteURL,

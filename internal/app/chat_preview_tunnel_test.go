@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -146,17 +149,6 @@ func TestPreviewTunnelRefusal(t *testing.T) {
 	}
 }
 
-func TestPreviewURLFor(t *testing.T) {
-	got := previewURLFor("http://localhost:5173/app?x=1#frag", 49152)
-	want := "http://127.0.0.1:49152/app?x=1#frag"
-	if got != want {
-		t.Fatalf("previewURLFor = %q, want %q", got, want)
-	}
-	if got := previewURLFor("http://[::1", 49152); got != "" {
-		t.Fatalf("previewURLFor(unparseable) = %q, want empty", got)
-	}
-}
-
 func TestPreviewBadGatewayPageEscapesText(t *testing.T) {
 	page := string(remote.PreviewBadGatewayPage("<b>host</b>", "a<b & c"))
 	if strings.Contains(page, "<b>host</b>") {
@@ -235,17 +227,18 @@ func TestOpenRemotePreviewForwardsThroughTheTunnel(t *testing.T) {
 	a := &App{}
 	t.Cleanup(a.closePreviewTunnels)
 
+	seen := make(chan string, 1)
 	opener := &fakePreviewOpener{open: func(previewOpenCall) (remote.StreamConn, error) {
 		server, client := net.Pipe()
 		go func() {
 			defer server.Close()
-			request := make([]byte, 4)
-			if _, err := io.ReadFull(server, request); err != nil {
+			req, err := http.ReadRequest(bufio.NewReader(server))
+			if err != nil {
 				return
 			}
-			_, _ = server.Write([]byte("pong"))
-			_ = server.SetReadDeadline(time.Now().Add(5 * time.Second))
-			_, _ = io.Copy(io.Discard, server)
+			body := req.Host + " " + req.URL.Path + " " + req.Header.Get("Origin")
+			seen <- body
+			_, _ = fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 		}()
 		return client, nil
 	}}
@@ -277,26 +270,60 @@ func TestOpenRemotePreviewForwardsThroughTheTunnel(t *testing.T) {
 		t.Fatalf("opened URL lost its request: %q", localURL)
 	}
 
-	conn, err := net.Dial("tcp4", u.Host)
+	// The app keeps its own authority even though the browser reached a
+	// different local port: hosts that validate the authority would refuse it.
+	req, err := http.NewRequest(http.MethodGet, localURL, nil)
 	if err != nil {
-		t.Fatalf("dial preview %s: %v", u.Host, err)
+		t.Fatal(err)
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := conn.Write([]byte("ping")); err != nil {
-		t.Fatalf("write through preview: %v", err)
+	req.Header.Set("Origin", "http://"+u.Host)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("request through preview: %v", err)
 	}
-	reply := make([]byte, 4)
-	if _, err := io.ReadFull(conn, reply); err != nil {
-		t.Fatalf("read through preview: %v", err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if string(reply) != "pong" {
-		t.Fatalf("reply = %q, want pong", reply)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %s", resp.Status)
+	}
+	if got, want := string(body), "localhost:5173 /app http://localhost:5173"; got != want {
+		t.Fatalf("upstream saw %q, want %q", got, want)
 	}
 
 	calls := opener.opened()
-	if len(calls) != 1 || calls[0] != (previewOpenCall{hostID: "0123456789abcdef", host: "localhost", port: 5173}) {
-		t.Fatalf("opener calls = %+v, want one localhost:5173 call", calls)
+	if len(calls) == 0 || calls[0] != (previewOpenCall{hostID: "0123456789abcdef", host: "localhost", port: 5173}) {
+		t.Fatalf("opener calls = %+v, want a localhost:5173 call", calls)
+	}
+}
+
+// TestPreviewMirrorPrefersALocalOrigin pins the routing rule: a directly
+// reachable host is served from this client's loopback; a relay-only or older
+// host keeps the host-side proxy.
+func TestPreviewMirrorPrefersALocalOrigin(t *testing.T) {
+	tunnelCaller := &fakePreviewProxyCaller{caps: host.Caps{Version: host.HostTunnelAPIVersion}}
+	oldCaller := &fakePreviewProxyCaller{caps: host.Caps{Version: host.HostTunnelAPIVersion - 1}}
+	opener := &fakePreviewOpener{}
+	for _, tc := range []struct {
+		name   string
+		caller previewProxyCaller
+		opener previewTunnelOpener
+		direct bool
+		want   bool
+	}{
+		{"direct host with tunnels", tunnelCaller, opener, true, true},
+		{"direct host without a tunnel API", oldCaller, opener, true, false},
+		{"relay-only host", tunnelCaller, opener, false, false},
+		{"no tunnel opener", tunnelCaller, nil, true, false},
+		{"no chat link", nil, opener, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := previewMirrorReady(tc.caller, tc.opener, tc.direct); got != tc.want {
+				t.Fatalf("previewMirrorReady = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

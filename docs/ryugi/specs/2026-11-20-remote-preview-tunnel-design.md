@@ -7,6 +7,8 @@
 
 > **一句话** 远程 host 上的助手回复给出 `http://localhost:5173/...` 时，右键链接选「通过 workspace 打开」，jijm 在 Mac 的 `127.0.0.1` 上开一个本地监听，把浏览器的 TCP 字节经现有已认证 host 连接送到远端，由 host 在本机 dial 那个端口。服务只绑 localhost 也能用，不依赖 Tailscale CLI、`tailscale serve` 或防火墙改动。
 
+> **更新（2026-12-14）** 直连 host 的预览改为优先镜像到客户端 `127.0.0.1`：浏览器的 origin 是 localhost（可信上下文，`crypto.randomUUID`、Web Crypto、Clipboard 可用），请求经隧道送达，`Host`/`Origin`/`Referer`/`Location` 仍按 host 自己的 loopback 权威重写——Artideck 这类校验权威的 app 才不会回 403。端口空闲时沿用 host 的端口号，被占用时换端口并靠重写纠正。实测 Artideck 画板、文档、`/index.js` 与原始 origin 逐字节一致。relay-only host 与旧 host 仍走本文的 host 端反向代理。
+
 ## 1. 背景与意图
 
 - 截图里的助手消息在 WSL host 上跑了一个预览服务，列出 `http://localhost:5173/zh_CN/seamless-wallet` 等地址，并注明「Windows 浏览器直接打开 localhost 即可」。jijm 在 Mac 上，`localhost:5173` 指向 Mac 自己，链接点开必然打不开。
