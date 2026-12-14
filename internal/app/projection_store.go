@@ -166,13 +166,92 @@ func (p *projectionStore) migrate() error {
 	// loaded, then persist the delta-only thread over the cache. The versions
 	// it wrote cannot be trusted; the rows can. Drop them once so the next
 	// open of each chat asks for the full projection.
-	if p.version(projectionChatRepairKey) < 1 {
-		if _, err := p.db.Exec("DELETE FROM kv WHERE key LIKE 'chat_version:%'"); err != nil {
+	//
+	// A second bug left retired ephemeral stream rows (as:…, empty DocID) in
+	// truncated snapshots and deltas. Drop cached chat versions and any stale
+	// stream rows atomically once so existing caches heal on open.
+	if p.version(projectionChatRepairKey) < 2 {
+		if err := p.repairStaleStreamRows(); err != nil {
 			return err
 		}
-		p.setVersion(projectionChatRepairKey, 1)
 	}
 	return nil
+}
+
+// repairStaleStreamRows removes cached ephemeral stream rows (as:…, empty
+// DocID) left behind by earlier truncated snapshots and deltas and resets
+// cached chat versions so each chat requests a fresh snapshot on next open.
+func (p *projectionStore) repairStaleStreamRows() error {
+	tx, err := p.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.Exec("DELETE FROM kv WHERE key LIKE 'chat_version:%'"); err != nil {
+		return err
+	}
+
+	rows, err := tx.Query(`SELECT chat_id, position, item_json FROM chat_items WHERE item_json LIKE '%"as:%'`)
+	if err != nil {
+		return err
+	}
+	type staleRow struct {
+		chatID   string
+		position int
+	}
+	var stale []staleRow
+	for rows.Next() {
+		var (
+			chatID   string
+			position int
+			raw      string
+		)
+		if err := rows.Scan(&chatID, &position, &raw); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		var item core.ChatItem
+		if json.Unmarshal([]byte(raw), &item) != nil {
+			continue
+		}
+		if item.DocID == "" && core.IsStreamReplyID(item.ID) {
+			stale = append(stale, staleRow{chatID: chatID, position: position})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	if len(stale) > 0 {
+		stmt, err := tx.Prepare(`DELETE FROM chat_items WHERE chat_id = ? AND position = ?`)
+		if err != nil {
+			return err
+		}
+		for _, target := range stale {
+			if _, err := stmt.Exec(target.chatID, target.position); err != nil {
+				_ = stmt.Close()
+				return err
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec(
+		`INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		projectionChatRepairKey, []byte("2"),
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (p *projectionStore) load() error {

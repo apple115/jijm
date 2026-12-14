@@ -592,7 +592,8 @@ final class AppModel {
         let live = Set(
             docs.workspaceSnapshot().chats.filter { !$0.value.deleted }.keys
         )
-        chatVersions = cached.chatVersions.filter { live.contains($0.key) }
+        let repaired = docs.repairedStreamRowChatIDs
+        chatVersions = cached.chatVersions.filter { live.contains($0.key) && !repaired.contains($0.key) }
         persistedChatVersions = chatVersions
         persistedSyncEpoch = cached.syncEpoch
         if let epoch = cached.syncEpoch {
@@ -1674,7 +1675,8 @@ final class AppModel {
             items: payload.items,
             chatID: payload.chatID,
             version: payload.version,
-            replace: payload.truncated != true
+            replace: payload.truncated != true,
+            dropStaleStreamRows: payload.truncated == true
         )
         if payload.truncated == true {
             mergeChatWindow(payload, dropping: echoed)
@@ -1710,7 +1712,8 @@ final class AppModel {
 
     /// A truncated chat event carries only the host's newest window, not the
     /// whole thread. Merge it into the restored history instead of replacing:
-    /// the older rows stay readable and a relaunch does not lose them.
+    /// the older rows stay readable and a relaunch does not lose them, while
+    /// retired ephemeral stream rows (`as:…`) absent from the snapshot drop.
     private func mergeChatWindow(_ payload: ChatEventPayload, dropping: Set<String> = []) {
         if !loadedThreadIDs.contains(payload.chatID) {
             loadThread(payload.chatID)
@@ -1733,7 +1736,10 @@ final class AppModel {
             chatID: payload.chatID,
             excluding: Set(items.map(\.id))
         ))
-        items.removeAll { dropping.contains($0.id) }
+        let incomingIDs = Set(payload.items.map(\.id))
+        items.removeAll {
+            dropping.contains($0.id) || (LocalDocs.isStreamReplyID($0.id) && !incomingIDs.contains($0.id))
+        }
         setThreadContents(items, for: payload.chatID, immediate: false)
     }
 
@@ -1885,16 +1891,18 @@ final class AppModel {
         chatID: String,
         version: UInt64?,
         replace: Bool = false,
-        removedIDs: [String] = []
+        removedIDs: [String] = [],
+        dropStaleStreamRows: Bool = false
     ) {
-        guard !items.isEmpty || version != nil || replace || !removedIDs.isEmpty else { return }
+        guard !items.isEmpty || version != nil || replace || !removedIDs.isEmpty || dropStaleStreamRows else { return }
         chatPipeline?.enqueue(ChatDocPersistJob(
             chatID: chatID,
             items: items,
             version: version,
             createdMs: Int64(now().timeIntervalSince1970 * 1000),
             replace: replace,
-            removedIDs: removedIDs
+            removedIDs: removedIDs,
+            dropStaleStreamRows: dropStaleStreamRows
         ))
     }
 

@@ -8,7 +8,10 @@ private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self
 /// locally queued outbox. It never applies operations, merges stamps or
 /// decides document state; the host owns the document.
 final class ProjectionStore {
+    static let streamRowRepairKey = "chat_stream_row_repair"
+
     let url: URL
+    private(set) var repairedStreamRowChatIDs: Set<String> = []
 
     private var db: OpaquePointer?
 
@@ -138,6 +141,51 @@ final class ProjectionStore {
             try? exec("ALTER TABLE projects ADD COLUMN \(column)")
         }
         try? exec("ALTER TABLE chats ADD COLUMN parent_chat TEXT")
+        if meta(Self.streamRowRepairKey) != "1" {
+            try repairStaleStreamRows()
+        }
+    }
+
+    /// Removes stale ephemeral stream rows (`as:…`) left in `chat_items` by
+    /// earlier truncated snapshots/deltas once so existing caches heal on open.
+    private func repairStaleStreamRows() throws {
+        var repaired: Set<String> = []
+        try transaction {
+            var stale: [(chatID: String, position: Int64)] = []
+            do {
+                let stmt = try prepare(
+                    "SELECT chat_id, position, item_json FROM chat_items WHERE item_json LIKE '%\"as:%'"
+                )
+                defer { sqlite3_finalize(stmt) }
+                let decoder = JSONDecoder()
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let chatID = columnText(stmt, 0)
+                    let position = sqlite3_column_int64(stmt, 1)
+                    guard let data = columnText(stmt, 2).data(using: .utf8),
+                          let item = try? decoder.decode(CachedChatItem.self, from: data),
+                          LocalDocs.isStreamReplyID(item.id) else {
+                        continue
+                    }
+                    stale.append((chatID: chatID, position: position))
+                }
+            }
+            if !stale.isEmpty {
+                let remove = try prepare(
+                    "DELETE FROM chat_items WHERE chat_id = ? AND position = ?"
+                )
+                defer { sqlite3_finalize(remove) }
+                for target in stale {
+                    sqlite3_reset(remove)
+                    sqlite3_clear_bindings(remove)
+                    bindText(remove, 1, target.chatID)
+                    bindInt(remove, 2, target.position)
+                    try step(remove)
+                    repaired.insert(target.chatID)
+                }
+            }
+            try setMeta(Self.streamRowRepairKey, "1")
+        }
+        repairedStreamRowChatIDs = repaired
     }
 
     // MARK: - Meta

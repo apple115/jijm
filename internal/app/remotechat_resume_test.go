@@ -141,3 +141,62 @@ func TestRemoteChatWindowReplacesHydratedRows(t *testing.T) {
 		t.Fatalf("thread = %+v, want one row for a document both sides name", chat.items)
 	}
 }
+
+// The v2 repair drops stale ephemeral stream rows (as:…, empty DocID) and
+// resets cached chat versions once so older polluted caches heal on open,
+// while leaving persisted rows, outbox rows, and subsequent versions intact.
+func TestProjectionCacheRepairDropsStaleStreamRows(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache")
+	store, err := openProjectionStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !store.writeChatItems("c1", []ChatItem{
+		{ID: remoteRowPrefix + "1", DocID: "1", Kind: ChatUser, Text: "kept"},
+		{ID: "as:as:agy:engine-3:0:0", Kind: ChatAssistant, Text: "stale stream"},
+		{ID: outboxItemPrefix + "2", DocID: outboxItemPrefix + "2", Kind: ChatUser, Text: "unsent"},
+	}) {
+		t.Fatal("could not seed the cache")
+	}
+	store.setVersion(projectionChatVersionPrefix+"c1", 41)
+	store.setVersion(projectionChatRepairKey, 1)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := openProjectionStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.ChatVersion("c1"); got != 0 {
+		_ = reopened.Close()
+		t.Fatalf("cached version = %d, want 0 after v2 repair", got)
+	}
+	if got := reopened.version(projectionChatRepairKey); got != 2 {
+		_ = reopened.Close()
+		t.Fatalf("repair version = %d, want 2", got)
+	}
+	items, err := reopened.LoadChatItems("c1")
+	if err != nil {
+		_ = reopened.Close()
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ID != remoteRowPrefix+"1" || items[1].ID != outboxItemPrefix+"2" {
+		_ = reopened.Close()
+		t.Fatalf("repaired rows = %+v, want remote:1 and outbox:2 without stale stream row", items)
+	}
+
+	reopened.setVersion(projectionChatVersionPrefix+"c1", 50)
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened2, err := openProjectionStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened2.Close()
+	if got := reopened2.ChatVersion("c1"); got != 50 {
+		t.Fatalf("version after second open = %d, want 50 (repair must run only once)", got)
+	}
+}

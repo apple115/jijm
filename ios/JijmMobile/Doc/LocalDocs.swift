@@ -65,6 +65,16 @@ final class LocalDocs: @unchecked Sendable {
     private var diskChatReads = 0
     private var closed = false
 
+    /// Ephemeral in-flight assistant replies stream under an engine id (`as:…`)
+    /// until the host commits them as a 16-hex document row.
+    static let streamReplyRowPrefix = "as:"
+
+    static func isStreamReplyID(_ id: String) -> Bool {
+        id.hasPrefix(streamReplyRowPrefix)
+    }
+
+    var repairedStreamRowChatIDs: Set<String> { store.repairedStreamRowChatIDs }
+
     /// Number of chats whose transcript is currently cached in memory.
     var loadedChatCount: Int {
         lock.lock()
@@ -727,6 +737,7 @@ final class LocalDocs: @unchecked Sendable {
         chatID: String,
         items: [ChatItemPayload],
         removed: [String] = [],
+        dropStaleStreamRows: Bool = false,
         createdMs: Int64
     ) throws -> Set<String> {
         lock.lock()
@@ -737,8 +748,12 @@ final class LocalDocs: @unchecked Sendable {
         let author = itemAuthorLocked(chatID)
         var current = try itemsLocked(chatID)
         let removedSet = Set(removed)
-        if !removedSet.isEmpty {
-            current.removeAll { removedSet.contains($0.id) }
+        let incomingSet = dropStaleStreamRows ? Set(items.map(\.id)) : []
+        if !removedSet.isEmpty || dropStaleStreamRows {
+            current.removeAll { item in
+                removedSet.contains(item.id) ||
+                    (dropStaleStreamRows && Self.isStreamReplyID(item.id) && !incomingSet.contains(item.id))
+            }
         }
         var indexByID: [String: Int] = [:]
         indexByID.reserveCapacity(current.count + items.count)

@@ -12,6 +12,9 @@ struct ChatDocPersistJob: Sendable {
     /// truncated window merges into it.
     var replace: Bool = false
     var removedIDs: [String] = []
+    /// Set on a truncated full snapshot so retired ephemeral stream rows
+    /// (`as:…`) absent from the snapshot are dropped from the cache too.
+    var dropStaleStreamRows: Bool = false
 }
 
 /// Serial, debounced writer for live chat projection updates. The event path
@@ -176,6 +179,7 @@ enum ChatDocPersister {
                                 chatID: job.chatID,
                                 items: job.items,
                                 removed: job.removedIDs,
+                                dropStaleStreamRows: job.dropStaleStreamRows,
                                 createdMs: job.createdMs
                             )
                         }

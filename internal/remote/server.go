@@ -3078,8 +3078,10 @@ func (s *Server) pushChatDelta(c *conn, chatID string, prev deviceChatSeen, chat
 }
 
 // buildChatDelta compares the stored projection with the current snapshot.
-// Missing IDs are only removals when the snapshot is complete: with a
-// truncated tail they simply fell out of the window.
+// Missing IDs are generally only removals when the snapshot is complete: with a
+// truncated tail they simply fell out of the window. Ephemeral stream reply
+// IDs (as:…) live only in the live tail and never in document history, so once
+// they drop out of any snapshot they must be removed.
 func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatDeltaEvent {
 	delta := chatDeltaEvent{
 		ChatID:      chatID,
@@ -3119,8 +3121,18 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 				delta.Remove = append(delta.Remove, id)
 			}
 		}
-		sort.Strings(delta.Remove)
+	} else {
+		// Even in a truncated window, an ephemeral stream row (as:…) lives only
+		// in the live tail and never in document history: once it stops
+		// appearing in the snapshot it has been retired into its document row
+		// (or discarded) and must be removed so the client does not show both.
+		for id := range prevByID {
+			if _, ok := current[id]; !ok && core.IsStreamReplyID(id) {
+				delta.Remove = append(delta.Remove, id)
+			}
+		}
 	}
+	sort.Strings(delta.Remove)
 	return delta
 }
 

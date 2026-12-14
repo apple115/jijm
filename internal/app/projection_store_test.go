@@ -521,3 +521,151 @@ func TestGUINewChatFirstSendKeepsIDNoConflictAndStreams(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectionStoreTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
+	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
+	t.Cleanup(waitSettings)
+
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	device, err := remote.NewDevice("Mac client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, backend, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
+	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
+
+	cache, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+
+	a := New("")
+	a.localDocs = cache
+	a.projection = cache
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	loop := newTestUILoop(a)
+	t.Cleanup(loop.stop)
+	a.runCtx = ctx
+
+	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+	if err := reg.load(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+		ReconcileEvery: time.Hour,
+		DialTimeout:    250 * time.Millisecond,
+	})
+	if err := mgr.start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.stop)
+	if _, err := mgr.addHost(uri); err != nil {
+		t.Fatal(err)
+	}
+	a.remoteHosts = mgr
+
+	const chatID = "abcd1234"
+	backend.setChatSnapshotFor(chatID, remote.ChatSnapshot{
+		Version: 3,
+		Items: []remote.ChatItem{
+			{ID: "0000000000000000", Kind: "assistant", Text: "older reply"},
+			{ID: "0000000000000001", Kind: "user", Text: "first message"},
+			{ID: "as:m1:0", Kind: "assistant", Text: "Hello stream"},
+		},
+		Truncated: true,
+	})
+	backend.setSnapshot(remote.Snapshot{
+		Version: 1,
+		Chats: []remote.ChatSummary{{
+			ID:        chatID,
+			Title:     "truncated stream",
+			UpdatedMS: time.Now().UnixMilli(),
+			HostID:    hostSvc.DeviceID(),
+		}},
+	})
+
+	loop.do(t, func() {
+		a.applyLoadedChats([]Chat{{ID: chatID, Title: "truncated stream", HostID: hostSvc.DeviceID()}}, 1)
+		a.selectChat(chatID)
+		a.syncRemoteChatLink()
+	})
+	waitFor(t, "truncated streaming snapshot to appear in active chat", 10*time.Second, func() bool {
+		var hasOld, hasStream bool
+		loop.do(t, func() {
+			if a.activeChatID != chatID {
+				return
+			}
+			for _, it := range a.active().items {
+				if it.DocID == "0000000000000000" {
+					hasOld = true
+				}
+				if it.ID == "as:m1:0" && it.Text == "Hello stream" {
+					hasStream = true
+				}
+			}
+		})
+		return hasOld && hasStream
+	})
+
+	backend.setChatSnapshotFor(chatID, remote.ChatSnapshot{
+		Version: 4,
+		Items: []remote.ChatItem{
+			{ID: "0000000000000001", Kind: "user", Text: "first message"},
+			{ID: "0000000000000002", Kind: "assistant", Text: "Hello stream complete"},
+		},
+		Truncated: true,
+	})
+	srv.Publish()
+	waitFor(t, "truncated delta to retire stream row without duplicate", 10*time.Second, func() bool {
+		var hasFinal, hasStream bool
+		loop.do(t, func() {
+			for _, it := range a.active().items {
+				if it.ID == "as:m1:0" {
+					hasStream = true
+				}
+				if it.DocID == "0000000000000002" && it.Text == "Hello stream complete" {
+					hasFinal = true
+				}
+			}
+		})
+		return hasFinal && !hasStream
+	})
+
+	loop.do(t, func() {
+		var assistantIDs []string
+		var hasOld bool
+		for _, it := range a.active().items {
+			if it.DocID == "0000000000000000" {
+				hasOld = true
+			}
+			if it.Kind == ChatAssistant {
+				assistantIDs = append(assistantIDs, it.ID)
+			}
+		}
+		if !hasOld {
+			t.Fatalf("older doc row outside truncated window was lost: %+v", a.active().items)
+		}
+		if len(assistantIDs) != 2 || assistantIDs[0] != remoteRowPrefix+"0000000000000000" || assistantIDs[1] != remoteRowPrefix+"0000000000000002" {
+			t.Fatalf("assistant rows = %v, want only older + final persisted doc rows", assistantIDs)
+		}
+	})
+
+	waitFor(t, "cache to drop retired stream row", 10*time.Second, func() bool {
+		items, err := cache.LoadChatItems(chatID)
+		if err != nil {
+			return false
+		}
+		var hasFinal, hasStream bool
+		for _, it := range items {
+			if it.ID == "as:m1:0" {
+				hasStream = true
+			}
+			if it.DocID == "0000000000000002" {
+				hasFinal = true
+			}
+		}
+		return hasFinal && !hasStream
+	})
+}

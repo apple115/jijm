@@ -220,6 +220,50 @@ func TestChatPublishSkipsRemovalWhenTruncated(t *testing.T) {
 	}
 }
 
+// TestChatPublishRemovesRetiredStreamRowWhenTruncated checks that an ephemeral
+// stream reply row (as:…) dropped from a truncated snapshot is explicitly
+// removed in the delta while older persisted rows that fell off the head are
+// not.
+func TestChatPublishRemovesRetiredStreamRowWhenTruncated(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	backend.setChat("chat-1", ChatSnapshot{
+		Version: 4,
+		Items: []ChatItem{
+			{ID: "item-1", Kind: "user", Text: "hello"},
+			{ID: "item-2", Kind: "tool", ToolName: "read", ToolDone: true, ToolOK: true},
+			{ID: "as:m1:0", Kind: "assistant", Text: "streaming"},
+		},
+		Truncated: true,
+	})
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	epoch := readHelloEpoch(t, client)
+	openChatAsNewClient(t, client, "chat-1", epoch)
+	if full := readChatEvent(t, client); full.Version != 4 || !full.Truncated || len(full.Items) != 3 {
+		t.Fatalf("initial truncated snapshot = %+v", full)
+	}
+
+	backend.setChat("chat-1", ChatSnapshot{
+		Version: 5,
+		Items: []ChatItem{
+			{ID: "item-2", Kind: "tool", ToolName: "read", ToolDone: true, ToolOK: true},
+			{ID: "1111111111111111", Kind: "assistant", Text: "streaming done"},
+		},
+		Truncated: true,
+	})
+	srv.Publish()
+
+	delta := readChatDelta(t, client)
+	if delta.Reset {
+		t.Fatalf("delta unexpectedly reset on truncated stream retirement: %+v", delta)
+	}
+	if !reflect.DeepEqual(delta.Remove, []string{"as:m1:0"}) {
+		t.Fatalf("delta remove = %v, want [as:m1:0] without removing item-1", delta.Remove)
+	}
+	if len(delta.Upsert) != 1 || delta.Upsert[0].ID != "1111111111111111" {
+		t.Fatalf("delta upsert = %+v, want only 1111111111111111", delta.Upsert)
+	}
+}
+
 // TestChatPublishResetsOnHistoryReload covers a jump to an unrelated tail: the
 // client cannot merge, so the server sends a reset with the whole snapshot.
 func TestChatPublishResetsOnHistoryReload(t *testing.T) {

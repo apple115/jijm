@@ -1854,6 +1854,101 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(restored.messages(for: "chat-a").map(\.id), ["i3"])
     }
 
+    func testTruncatedChatSnapshotDropsRetiredStreamRowsAndKeepsRestoredHistory() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 3, items: [
+            ChatItemPayload(id: "0000000000000001", kind: "assistant", text: "older"),
+            ChatItemPayload(id: "as:m1:0", kind: "assistant", text: "finished stream"),
+            ChatItemPayload(id: "as:m2:0", kind: "assistant", text: "still")
+        ])))
+
+        await model.flushPendingWrites()
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        XCTAssertEqual(
+            restored.messages(for: "chat-a").map(\.id),
+            ["0000000000000001", "as:m1:0", "as:m2:0"]
+        )
+
+        // A truncated snapshot cannot delete older document rows, so
+        // 0000000000000001 stays; ephemeral stream rows (as:…) live only in
+        // the live tail, so retired as:m1:0 drops while live as:m2:0 updates.
+        restored.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "0000000000000002", kind: "assistant", text: "finished stream"),
+            ChatItemPayload(id: "as:m2:0", kind: "assistant", text: "still streaming")
+        ], truncated: true)))
+        XCTAssertEqual(
+            restored.messages(for: "chat-a").map(\.id),
+            ["0000000000000001", "as:m2:0", "0000000000000002"]
+        )
+        XCTAssertEqual(
+            restored.messages(for: "chat-a").first(where: { $0.id == "as:m2:0" })?.kind,
+            .orchestrator("still streaming")
+        )
+
+        await restored.flushPendingWrites()
+        let reopenedDocs = try openDocs()
+        let persisted = try reopenedDocs.loadChatItems("chat-a")
+        XCTAssertEqual(persisted.map(\.id), ["0000000000000001", "as:m2:0", "0000000000000002"])
+    }
+
+    func testRepairedStreamRowsDropCachedChatVersionOnRelaunch() async throws {
+        try docs.upsertChat(
+            id: "chat-a",
+            title: "A",
+            createdAt: millis(now),
+            updatedAt: millis(now)
+        )
+        let cacheDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-cache-\(UUID().uuidString)")
+        let cacheURL = cacheDirectory.appendingPathComponent("cache.json")
+        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+        let cache = LocalCache(url: cacheURL, debounce: 0.01)
+
+        let first = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs,
+            cache: cache
+        )
+        first.handle(.hello(HelloEventPayload(syncEpoch: "epoch-a")))
+        first.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "0000000000000001", kind: "assistant", text: "hello"),
+            ChatItemPayload(id: "as:stale:0", kind: "assistant", text: "stale stream")
+        ])))
+        await first.flushPendingWrites()
+        try docs.close()
+
+        let store = try ProjectionStore(directory: docsURL)
+        try store.setMeta(ProjectionStore.streamRowRepairKey, "0")
+        store.close()
+
+        let client = FakeJijmClient()
+        let restored = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs(),
+            cache: LocalCache(url: cacheURL, debounce: 0.01)
+        )
+        XCTAssertEqual(restored.messages(for: "chat-a").map(\.id), ["0000000000000001"])
+
+        await restored.openChat("chat-a")
+        let request = try XCTUnwrap(client.openChatRequests.first)
+        XCTAssertNil(request.haveVersion)
+        XCTAssertEqual(request.syncEpoch, "epoch-a")
+    }
+
     func testDeltaUpsertUpdatesStoredTextAndFields() async throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(

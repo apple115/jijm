@@ -1542,9 +1542,10 @@ func (l *remoteChatLink) dispatchEvent(ev remote.Event) {
 // Items replace rows with the same document id in place and append new ones
 // in payload order, the same rule the iPhone uses. An older version never
 // overwrites a newer row. A complete snapshot drops the live rows it no
-// longer names; a truncated one keeps them, because the window cannot say
-// what left. An event for a chat this link is not watching is ignored: a
-// link never shows or applies another chat's projection.
+// longer names; a truncated one keeps persisted rows outside the window,
+// while dropping ephemeral stream rows it no longer names. An event for a
+// chat this link is not watching is ignored: a link never shows or applies
+// another chat's projection.
 func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []remote.ChatItem, truncated bool) {
 	if l == nil || chatID == "" || chatID != l.chatID {
 		return
@@ -1570,16 +1571,28 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	if c == nil {
 		if !truncated {
 			l.liveRows[chatID] = incoming
+		} else if rows != nil {
+			for key := range rows {
+				if core.IsStreamReplyID(key) && !incoming[key] {
+					delete(rows, key)
+				}
+			}
+			for key := range incoming {
+				rows[key] = true
+			}
 		}
 		return
 	}
 	echoRows := l.app.reconcileOutboxEcho(chatID, items)
 	kept := make([]ChatItem, 0, len(c.items))
 	for _, row := range c.items {
+		key := liveRowKey(row)
 		// A row this link never installed can still belong to the projection:
 		// it may have come back from the cache after a restart, and a
 		// complete snapshot that does not name it means it left the thread.
-		if !truncated && !incoming[liveRowKey(row)] && (rows[liveRowKey(row)] || chatProjectionRow(row)) {
+		// An ephemeral stream row lives only in the host's live turn tail,
+		// so even a truncated snapshot that stops naming it retires it.
+		if !incoming[key] && (isEphemeralStreamRow(row) || (!truncated && (rows[key] || chatProjectionRow(row)))) {
 			l.app.dismissNotificationPrompt(c, row)
 			continue
 		}
@@ -1648,6 +1661,11 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	if truncated {
 		if rows == nil {
 			rows = make(map[string]bool)
+		}
+		for key := range rows {
+			if core.IsStreamReplyID(key) && !incoming[key] {
+				delete(rows, key)
+			}
 		}
 		for key := range incoming {
 			rows[key] = true
@@ -1935,10 +1953,14 @@ func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 	return row
 }
 
-// engineReplyRowPrefix marks a reply row the host streams before the reply
-// has a document item: the engine names each reply as:…, and the host keeps
-// the growing text under that id until the final text is stored as an item.
-const engineReplyRowPrefix = "as:"
+// isEphemeralStreamRow reports an in-flight reply row the host streams under
+// an engine id (as:…) before it has a document id. Such a row lives only in
+// the host's live turn tail and never in document history, so any host
+// snapshot — complete or truncated — that stops naming it means it has
+// retired.
+func isEphemeralStreamRow(row ChatItem) bool {
+	return row.DocID == "" && core.IsStreamReplyID(row.ID)
+}
 
 // chatProjectionRow reports a row the host's chat projection owns, so a
 // complete snapshot that stopped naming it really means it left the thread.
@@ -1954,7 +1976,7 @@ func chatProjectionRow(row ChatItem) bool {
 	if row.DocID != "" || strings.HasPrefix(row.ID, remoteRowPrefix) {
 		return true
 	}
-	return strings.HasPrefix(row.ID, engineReplyRowPrefix)
+	return isEphemeralStreamRow(row)
 }
 
 // liveRowKey identifies one row across the live and document projections.

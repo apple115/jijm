@@ -202,4 +202,73 @@ final class ProjectionOutboxTests: XCTestCase {
         XCTAssertEqual(try reopened.loadChatItems("c1").map(\.text), ["hello", " world"])
         try reopened.close()
     }
+
+    func testMergeChatItemsDropsStaleStreamRowsAndMigrationRepairsCache() throws {
+        let directory = root.appendingPathComponent("docs", isDirectory: true)
+        let docs = try makeDocs(directory)
+        try docs.upsertChat(id: "c1", title: "C", hostID: "hhhhhhhhhhhhhhhh")
+        try docs.replaceChatItems(
+            chatID: "c1",
+            items: [
+                payload("0000000000000001", "assistant", "older"),
+                payload("as:m1:0", "assistant", "finished"),
+                payload("as:m2:0", "assistant", "live")
+            ],
+            createdMs: 10
+        )
+
+        try docs.mergeChatItems(
+            chatID: "c1",
+            items: [
+                payload("0000000000000002", "assistant", "final"),
+                payload("as:m2:0", "assistant", "live updated")
+            ],
+            removed: [],
+            dropStaleStreamRows: true,
+            createdMs: 11
+        )
+        XCTAssertEqual(
+            try docs.loadChatItems("c1").map(\.id),
+            ["0000000000000001", "as:m2:0", "0000000000000002"]
+        )
+        try docs.close()
+
+        let store = try ProjectionStore(directory: directory)
+        try store.saveChatItems(
+            chatID: "c1",
+            items: [
+                CachedChatItem(
+                    id: "0000000000000001",
+                    kind: "assistant",
+                    author: "host",
+                    createdMs: 1,
+                    text: "kept",
+                    fields: [:],
+                    blobs: [],
+                    exec: nil
+                ),
+                CachedChatItem(
+                    id: "as:old:0",
+                    kind: "assistant",
+                    author: "host",
+                    createdMs: 2,
+                    text: "stale",
+                    fields: [:],
+                    blobs: [],
+                    exec: nil
+                )
+            ]
+        )
+        try store.setMeta(ProjectionStore.streamRowRepairKey, "0")
+        store.close()
+
+        let repaired = try makeDocs(directory)
+        XCTAssertEqual(repaired.repairedStreamRowChatIDs, ["c1"])
+        XCTAssertEqual(try repaired.loadChatItems("c1").map(\.id), ["0000000000000001"])
+        try repaired.close()
+
+        let reopenedAgain = try makeDocs(directory)
+        XCTAssertTrue(reopenedAgain.repairedStreamRowChatIDs.isEmpty)
+        try reopenedAgain.close()
+    }
 }
