@@ -13,13 +13,17 @@ import (
 )
 
 const (
-	chatDeskPad     float32 = 10
-	cardGap         float32 = 5
-	historyWidth    float32 = 264
-	chatToolsWidth  float32 = 376
-	toolsMinWidth   float32 = 300
-	chatMinWidth    float32 = 400
-	chatSidePadding float32 = 28
+	chatDeskPad float32 = 10
+	cardGap     float32 = 5
+	// historyWidth is the rail's width. historyScrollGutter is the strip
+	// its scrollbar runs in, so the bar has an edge of its own and a row's
+	// age and a heading's actions end short of it instead of under it.
+	historyWidth        float32 = 276
+	historyScrollGutter float32 = 10
+	chatToolsWidth      float32 = 376
+	toolsMinWidth       float32 = 300
+	chatMinWidth        float32 = 400
+	chatSidePadding     float32 = 28
 )
 
 // chatDeskVisible reports the desk's own chat surface: the window is on a
@@ -474,7 +478,7 @@ func (a *App) chatHistory() {
 
 	{
 		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
-		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(func() {
+		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, historyScrollGutter, 0, 0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.Dynamic(func() {
 					for _, g := range groups.Get() {

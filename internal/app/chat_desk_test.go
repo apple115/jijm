@@ -57,7 +57,7 @@ func TestChatToolsResize(t *testing.T) {
 	tt.Frame()
 	check(440)
 	tt.Drag(grip(), ui.Point{X: 0, Y: p.Y})
-	check(506) // 1200 minus history, two pads, two card gaps and 400 for chat.
+	check(1200 - historyWidth - 2*chatDeskPad - 2*cardGap - chatMinWidth) // 1200 minus history, two pads, two card gaps and 400 for chat.
 	tt.Resize(820, 600)
 	tt.Frame()
 	check(395)
@@ -172,4 +172,28 @@ func TestChatDesk(t *testing.T) {
 		t.Fatal("previous project git summary leaked")
 	}
 	click("history icon")
+}
+
+// TestChatListRowsKeepClearOfScrollbar pins the rail's scrollbar gutter: a
+// row ends a gutter short of the scroll viewport's right edge, where the bar
+// runs, so the bar never sits on the row's age.
+func TestChatListRowsKeepClearOfScrollbar(t *testing.T) {
+	_, tt, chat := composerChatFixture(t)
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		return r
+	}
+	list := find("workbench chat list scroll")
+	row := find("chat row " + chat.meta.ID)
+	if gap := list.X + list.W - (row.X + row.W); gap != historyScrollGutter {
+		t.Fatalf("row %+v leaves %v before the scroll viewport %+v, want %v for the scrollbar", row, gap, list, historyScrollGutter)
+	}
+	rail := find("workbench chat list")
+	if rail.W != historyWidth {
+		t.Fatalf("rail width %v, want %v", rail.W, historyWidth)
+	}
 }
