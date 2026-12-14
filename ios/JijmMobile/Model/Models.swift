@@ -24,8 +24,7 @@ struct ChatFilter: Identifiable, Hashable {
     }
 
     static let bots = ChatFilter(id: "bots", label: "Bot", project: nil, kind: .bots)
-    /// Matches every non-bot chat. The filter bar no longer offers it; the
-    /// iPad switcher and the "任何对话都没有" states still ask for it.
+    /// Matches every non-bot chat across projects.
     static let allChats = ChatFilter(id: "all", label: "全部", project: nil)
 
     let id: String
@@ -57,6 +56,7 @@ struct ChatSummary: Identifiable, Hashable {
     /// A pending permission row that asks questions. It also sets
     /// `needsApproval`; this flag only changes the wording to “需要你回答”.
     var needsAnswer: Bool = false
+    var replyAttention: ChatReplyAttention? = nil
     /// Host-owned unread flag: turns true when a turn finishes and clears
     /// across all devices on the first explicit read interaction.
     var unread: Bool = false
@@ -85,6 +85,17 @@ struct ChatSummary: Identifiable, Hashable {
 }
 
 extension ChatSummary {
+    var attentionLabel: String? {
+        if needsAnswer { return "待回复" }
+        if needsApproval { return "待确认" }
+        if status == .blocked { return "待处理" }
+        switch replyAttention?.kind {
+        case "review": return "待验收"
+        case "blocked": return "待处理"
+        default: return nil
+        }
+    }
+
     var projectKey: String {
         let key = projectID.isEmpty ? project : projectID
         return key.isEmpty ? "local" : key
@@ -436,7 +447,6 @@ enum AppRoute: Hashable {
     case projectTerminal(projectID: String, address: String)
     case projectGit(projectID: String, repo: String?, title: String)
     case bot(String)
-    case projectHistory(ChatFilter)
     case settings
 }
 

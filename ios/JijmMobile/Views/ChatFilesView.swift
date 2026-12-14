@@ -8,6 +8,7 @@ struct ChatFilesPane: View {
     @Environment(AppModel.self) private var model
 
     let projectID: String
+    var floatingPath = false
 
     @State private var dir = ""
     @State private var listing: FilesListPayload?
@@ -19,46 +20,17 @@ struct ChatFilesPane: View {
     private var loadKey: String { "\(projectID)\u{1F}\(dir)" }
 
     var body: some View {
-        VStack(spacing: 0) {
-            pathBar
-            Hairline()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if loading && listing == nil {
-                        skeletonRows
-                    }
-
-                    if let error {
-                        errorLine(error)
-                            .padding(16)
-                    } else if let listing {
-                        if listing.entries.isEmpty && !loading {
-                            emptyRow
-                        } else {
-                            fileRows(listing.entries)
-                        }
-                    } else if !loading {
-                        loadingRow
-                    }
-
-                    Text("只读浏览 · 文件来自 Mac 上的项目目录")
-                        .font(Theme.text(10.5))
-                        .foregroundStyle(Theme.faint)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 2)
-                        .padding(.bottom, 10)
-                        .accessibilityIdentifier("files.note")
+        Group {
+            if floatingPath {
+                directory.modifier(WorkbenchBar(edge: .top, bar: pathBar))
+            } else {
+                VStack(spacing: 0) {
+                    pathBar
+                    Hairline()
+                    directory
                 }
-                .padding(.top, 14)
             }
-            .refreshable {
-                await load()
-            }
-            .scrollBounceBehavior(.always, axes: .vertical)
         }
-        // The container carries the list id; a plain ScrollView is not an
-        // accessibility element, so its identifier would never surface.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("files.list")
         .task(id: loadKey) {
@@ -76,6 +48,42 @@ struct ChatFilesPane: View {
                 .jijmNoticeBanner()
                 .navigationTransition(.zoom(sourceID: target.path, in: fileTransitionNamespace))
         }
+    }
+
+    private var directory: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if loading && listing == nil {
+                    skeletonRows
+                }
+
+                if let error {
+                    errorLine(error)
+                        .padding(16)
+                } else if let listing {
+                    if listing.entries.isEmpty && !loading {
+                        emptyRow
+                    } else {
+                        fileRows(listing.entries)
+                    }
+                } else if !loading {
+                    loadingRow
+                }
+
+                Text("只读浏览 · 文件来自 Mac 上的项目目录")
+                    .font(Theme.text(10.5))
+                    .foregroundStyle(Theme.faint)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 2)
+                    .padding(.bottom, 10)
+                    .accessibilityIdentifier("files.note")
+            }
+            .padding(.top, floatingPath ? 4 : 14)
+        }
+        .refreshable {
+            await load()
+        }
+        .scrollBounceBehavior(.always, axes: .vertical)
     }
 
     /// `files.path` always names where the browser is; the back control only

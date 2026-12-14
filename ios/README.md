@@ -194,8 +194,8 @@ The script:
 4. Re-runs `sim-use describe-ui` after every navigation or state change and
    resolves elements by accessibility id or label, never by screenshot pixels
    or Chinese copy alone.
-5. Checks chats (title, the Bot-first filter bar with one segment per
-   project, per-segment scoping, rows), opens
+5. Checks chats (one list, every project, the `Chat` / `Unread` / `Bot` dock
+   and the Unread count), opens
    `Refine the workspace`, checks the live thread/tool row/run card/approval,
    expands the tool detail and approves the command. It then opens
    `Answer the question`, checks both questions and their options,
@@ -402,7 +402,7 @@ ios/
     Views/
       BotView.swift            Project bot: picker, board, goals and memory (shared)
       PadBotRailView.swift     The iPad rail's Bot pane
-      ChatsView.swift          One list: BOT rows, project chats, filters, search
+      ChatsView.swift          One list: Chat / Unread / Bot dock, search and row menu
       ChatView.swift           Thread, tool activity, run card, approval, composer
       PhoneBotView.swift       Pushed Bot page: conversation, menu with board/goals/memory
       ComposerTextView.swift   UITextView-backed composer field with image-aware paste
@@ -436,7 +436,11 @@ There are no third-party iOS packages.
 - Dark mode reuses the same semantic roles instead of inverting arbitrary
   colours. It is applied immediately from Settings.
 - The phone uses one `NavigationStack`: the list is the root, and chats, bot
-  pages and settings push on top of it. There is no bottom bar. On iOS 26 the
+  pages and settings push on top of it. A two-capsule dock sits below the list:
+  `Bot` on its own, and `Chat` / `Unread` sharing a pair. `Chat` is every
+  project's conversations newest first with the project as a row label;
+  `Unread` is the unread and waiting rows together, counted per chat. Project
+  terminals and archived rows sit in the header's `更多` menu. On iOS 26 the
   system wraps bar buttons in glass capsules; the app opts those specific bar
   buttons out of the shared background so the artboard's flat back/title/panel
   chrome survives.
@@ -450,16 +454,13 @@ There are no third-party iOS packages.
 Every interactive control and key text exposes a dotted lowercase identifier.
 The smoke test asserts these rather than relying on Chinese copy.
 
-- Chats: `chats.title`, `chats.settings`, `chats.search`, `chats.new`,
-  `chats.search.field`, `chats.search.cancel`, `chats.filter.bots`,
-  `chats.filter.project.<project-id>`, `chats.section.bots`,
-  `chats.bot.<bot-chat-id>`,
-  `chats.date.today`, `chats.date.yesterday`, `chats.date.earlier`,
-  `chats.row.<chat-id>` (for example `chats.row.refine-workspace`),
-  `chats.row.menu.<chat-id>`, `chats.delete.<chat-id>`,
-  `chats.delete.confirm` (the destructive confirmation),
-  `chats.disconnected`, `chats.connect`, `chats.repair`, `chats.offline`,
-  `chats.empty`, `chats.none`, `chats.create`
+- Chats: `chats.title`, `chats.more`, `chats.search`, `chats.new`,
+  `chats.search.field`, `chats.tab.bot`, `chats.tab.chat`, `chats.tab.unread`,
+  `chats.bot.<bot-chat-id>`, `chats.row.<chat-id>` (for example
+  `chats.row.refine-workspace`), `chats.delete.confirm` (the destructive
+  confirmation), `chats.offline`, `chats.offline.indicator`, `chats.none`,
+  `chats.unread.empty`, `chats.empty.bots`, `chats.archivedToggle`,
+  `chats.projectTerminal.<project-id>`, `chats.openTerminal.<project-id>.<address>`
 - Phone navigation: `bot.back`, `bot.menu`, `settings.back`
 - Bot (phone): `bot.title`, `bot.project`, `bot.status`,
   `bot.board.open`, `bot.group.<running|waiting|done|anomaly>`,
@@ -537,8 +538,9 @@ The smoke test asserts these rather than relying on Chinese copy.
   `sim-use keyboard-state` (`soft` → `hidden`) after a tap in the thread
 - Notice: `app.notice`
 
-`chats.filter.project.<project-id>` and `files.row.<name>` are data-driven: the
-fixture (and the desktop) decide the ids, the app only formats them.
+`chats.row.<chat-id>`, `chats.bot.<bot-chat-id>` and `files.row.<name>` are
+data-driven: the fixture (and the desktop) decide the ids, the app only formats
+them.
 
 All controls also carry human-readable accessibility labels (for example
 `允许`, `返回对话`, `打开终端`, `新建对话`).

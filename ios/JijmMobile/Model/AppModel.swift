@@ -20,9 +20,8 @@ struct BotProject: Identifiable, Hashable, Sendable {
     let hostName: String
 
     var id: String {
-        AppModel.botIdentityKey(
-            hostID: hostID, projectID: projectID, botID: botID, botChatID: botChatID
-        )
+        if botID.isEmpty && !botChatID.isEmpty { return botChatID }
+        return projectID + "\u{1F}" + botID
     }
 }
 
@@ -75,6 +74,8 @@ struct BotMemoryState: Equatable, Sendable {
 final class AppModel {
     private(set) var chats: [ChatSummary] = []
     private(set) var mutedChatIDs: Set<String> = []
+    /// Reply items the person already answered or acknowledged, newest per chat.
+    private var resolvedReplyItems: [String: String] = [:]
     private(set) var unreadChatIDs: Set<String> = []
     private(set) var runs: [Run] = []
     private(set) var threads: [String: [ChatMessage]] = [:]
@@ -454,6 +455,7 @@ final class AppModel {
         self.calendar = calendar
         self.defaults = defaults
         self.mutedChatIDs = Set(defaults.stringArray(forKey: "jijm.mutedChats") ?? [])
+        self.resolvedReplyItems = defaults.dictionary(forKey: "jijm.resolvedReplies") as? [String: String] ?? [:]
         // Tests and previews pass a client, pool or document store; only the
         // production initializer opts into the shared version cache. That
         // keeps parallel test cases from reading each other's file.
@@ -1028,6 +1030,7 @@ final class AppModel {
                     day: dayGroup(for: updated),
                     needsApproval: live?.needsApproval ?? false,
                     needsAnswer: live?.needsAnswer ?? false,
+                    replyAttention: replyAttention(live?.replyAttention, chatID: id, running: live?.turnRunning == true),
                     unread: live?.unread ?? false,
                     hibernated: live?.hibernated ?? false,
                     runID: live?.runID,
@@ -1474,6 +1477,7 @@ final class AppModel {
                 day: dayGroup(for: updated),
                 needsApproval: dto.needsApproval ?? false,
                 needsAnswer: dto.needsAnswer ?? false,
+                replyAttention: replyAttention(dto.replyAttention, chatID: dto.id, running: dto.turnRunning == true),
                 unread: (markReadInFlight[dto.id, default: 0] > 0) ? false : (dto.unread ?? false),
                 hibernated: dto.hibernated ?? false,
                 runID: dto.runIDs?.first,
@@ -2676,6 +2680,33 @@ final class AppModel {
         }
     }
 
+    /// Host snapshots and local sends already keep chats newest first.
+    var phoneInbox: (chats: [ChatSummary], unread: [ChatSummary]) {
+        let rows = visibleChats(searchText: "", filter: .allChats).filter { $0.archivedAt == 0 }
+        return (rows, rows.filter { $0.unread || $0.attentionLabel != nil })
+    }
+
+    /// The host repeats its last attention line until the chat moves on. A
+    /// reply the person answered stays dismissed on every later frame, while a
+    /// new one asks again.
+    private func replyAttention(_ reply: ChatReplyAttention?, chatID: String, running: Bool) -> ChatReplyAttention? {
+        guard let reply, !running, !reply.itemID.isEmpty,
+              reply.kind == "review" || reply.kind == "blocked",
+              resolvedReplyItems[chatID] != reply.itemID else { return nil }
+        return reply
+    }
+
+    /// The host repeats its last attention item even after a read. Acknowledge
+    /// only this reply, leaving approval cards and future replies untouched.
+    func resolveReply(_ chat: ChatSummary) {
+        guard let reply = chat.replyAttention,
+              let index = chats.firstIndex(where: { $0.id == chat.id }),
+              chats[index].replyAttention == reply else { return }
+        resolvedReplyItems[chat.id] = reply.itemID
+        defaults.set(resolvedReplyItems, forKey: "jijm.resolvedReplies")
+        chats[index].replyAttention = nil
+    }
+
     func visibleBots(searchText: String) -> [BotProject] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return botProjects }
@@ -2965,6 +2996,7 @@ final class AppModel {
         versionBlockedChats = []
         savePersistedChatVersions()
         projects = []
+        botHomes = []
         terminalTexts = [:]
         shellHostStates = [:]
         filters = [.bots]
@@ -3319,6 +3351,7 @@ final class AppModel {
             }
         }
         let hostReady = isChatHostReady(chatID)
+        let previous = chat(id: chatID)
         await markChatRead(chatID)
         guard appendQueuedSend(
             text,
@@ -3326,6 +3359,7 @@ final class AppModel {
             images: images,
             requiresLocalChat: !hostReady
         ) else { return false }
+        if let previous { resolveReply(previous) }
         if hostReady {
             startQueuedFlushIfPending(chatID: chatID)
         }
@@ -4238,73 +4272,35 @@ final class AppModel {
 
     // MARK: - Project bot
 
-    nonisolated static func botKey(hostID: String, projectID: String) -> String {
-        "\(hostID)\u{1F}\(projectID)"
-    }
-
-    /// One bot's stable identity across a project row and its bot chat. A
-    /// chat-only bot keeps the chat id; a named bot keys on its host,
-    /// project and bot id, so the row does not rename itself when its chat
-    /// arrives.
-    nonisolated static func botIdentityKey(
-        hostID: String, projectID: String, botID: String, botChatID: String
-    ) -> String {
-        if !botID.isEmpty {
-            return botKey(hostID: hostID, projectID: projectID) + "\u{1F}" + botID
-        }
-        return botChatID.isEmpty
-            ? botKey(hostID: hostID, projectID: projectID)
-            : botChatID
-    }
-
-    /// Every project bot the paired hosts advertise, ordered by project name
-    /// and then host so the picker does not reshuffle between refreshes. A
-    /// project appears once even if a host repeated its bot chat.
     var botProjects: [BotProject] {
-        var index: [String: Int] = [:]
+        var seen: Set<String> = []
         var out: [BotProject] = []
-        func add(_ project: BotProject) {
-            if let existing = index[project.id] {
-                // A chat row knows the chat id and its own title; the project
-                // row only fills a bot that has no chat yet.
-                if out[existing].botChatID.isEmpty {
-                    out[existing] = project
-                }
-                return
+        let homes = Dictionary(botHomes.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        func add(homeID: String, key: String, name: String, chat: ChatSummary?) {
+            let home = homes[homeID]
+            let host = home.flatMap { $0.hostID.isEmpty ? nil : $0.hostID } ?? chat?.hostID ?? ""
+            let fallback = chat.flatMap { $0.project.isEmpty ? nil : $0.project } ?? homeID
+            let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let assigned = projects.compactMap { row -> String? in
+                guard row.ownerHomeID == homeID, row.ownerBotID == key,
+                      row.hostID.isEmpty || host.isEmpty || row.hostID == host else { return nil }
+                return row.name ?? row.id
             }
-            index[project.id] = out.count
-            out.append(project)
+            let label = home == nil ? fallback : assigned.joined(separator: "、")
+            let bot = BotProject(hostID: host, projectID: homeID, projectName: label,
+                                 botChatID: chat?.id ?? "", botName: title.isEmpty ? (home?.name ?? fallback) : title,
+                                 botID: key, hostName: hostInfo(host).name)
+            if seen.insert(bot.id).inserted { out.append(bot) }
         }
-        // A standalone bot is listable from its project row alone, before
-        // any chat has been opened.
+        for chat in chats where botChatIDs.contains(chat.id) && !chat.projectID.isEmpty {
+            let records = homes[chat.projectID]?.bots ?? []
+            let key = chat.botID.isEmpty && records.count == 1 ? records[0].id : chat.botID
+            add(homeID: chat.projectID, key: key, name: chat.title, chat: chat)
+        }
         for home in botHomes {
-            let homeName = (home.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             for bot in home.bots where !bot.id.isEmpty {
-                let botName = bot.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                add(BotProject(
-                    hostID: home.hostID,
-                    projectID: home.id,
-                    projectName: homeName.isEmpty ? home.id : homeName,
-                    botChatID: "",
-                    botName: botName.isEmpty ? (homeName.isEmpty ? home.id : homeName) : botName,
-                    botID: bot.id,
-                    hostName: hostInfo(home.hostID).name
-                ))
+                add(homeID: home.id, key: bot.id, name: bot.name, chat: nil)
             }
-        }
-        for chat in chats {
-            guard botChatIDs.contains(chat.id), !chat.projectID.isEmpty else { continue }
-            let projectName = chat.project.isEmpty ? chat.projectID : chat.project
-            let botTitle = chat.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            add(BotProject(
-                hostID: chat.hostID,
-                projectID: chat.projectID,
-                projectName: projectName,
-                botChatID: chat.id,
-                botName: botTitle.isEmpty ? projectName : botTitle,
-                botID: chat.botID,
-                hostName: hostInfo(chat.hostID).name
-            ))
         }
         return out.sorted { left, right in
             if left.projectName != right.projectName {
@@ -4388,67 +4384,50 @@ final class AppModel {
         }
     }
 
-    /// Creates a new bot in `projectID` on the project's bound host. Empty
-    /// name/instructions/model let the host assign defaults (`Bot 2`, `Bot 3`, …).
-    func createBot(projectID: String, name: String = "", instructions: String = "", model: String = "") async -> BotCreatePayload? {
-        let pid = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !pid.isEmpty else {
-            setNotice("请先选择一个项目")
-            return nil
-        }
+    func createBot(name: String = "", instructions: String = "", model: String = "") async -> BotCreatePayload? {
         let targetClient: (any JijmClientProtocol)?
-        var boundHostID = ""
+        let boundHostID: String
         if let pool {
-            boundHostID = projectHostID(for: pid)
-            let hostID = boundHostID.isEmpty ? (lastUsedHostID ?? "") : boundHostID
-            guard let entry = pool.entries.first(where: { $0.id == hostID }), entry.state.isReady else {
-                setNotice("主机当前离线，无法新建 Bot")
+            guard let ready = pool.readyHostID() else {
+                setNotice("暂时离线，无法新建 Bot")
                 return nil
             }
-            targetClient = pool.client(forHost: hostID)
-            boundHostID = hostID
+            boundHostID = ready
+            targetClient = pool.client(forHost: ready)
         } else {
-            guard connection.isReady else {
-                setNotice("未连接 Mac，无法新建 Bot")
-                return nil
-            }
-            targetClient = client
+            boundHostID = pairing?.hostKey ?? ""
+            targetClient = connection.isReady ? client : nil
         }
         guard let targetClient else {
             setNotice("未连接 Mac，无法新建 Bot")
             return nil
         }
         do {
-            let result = try await targetClient.createBot(
-                projectID: pid,
-                name: name,
-                instructions: instructions,
-                model: model
-            )
-            let projectName = projects.first(where: { $0.id == result.projectID })?.name ?? result.projectID
-            let summary = ChatSummary(
-                id: result.chatID,
-                title: result.name,
-                project: projectName,
-                time: "刚刚",
-                preview: "",
-                status: .idle,
-                day: .today,
-                needsApproval: false,
-                projectID: result.projectID,
-                hostID: boundHostID
-            )
+            let result = try await targetClient.createBot(projectID: "", name: name, instructions: instructions, model: model)
+            guard !result.chatID.isEmpty, !result.projectID.isEmpty, !result.botID.isEmpty else {
+                setNotice("主机未返回完整的 Bot 信息")
+                return nil
+            }
+            let home = BotHomeSummary(id: result.projectID, name: result.name, hostID: boundHostID,
+                                      bots: [ProjectBotRow(id: result.botID, name: result.name)])
+            if !isBotHome(home.id) { botHomes.append(home) }
             botChatIDs.insert(result.chatID)
-            if !chats.contains(where: { $0.id == result.chatID }) {
-                chats.insert(summary, at: 0)
+            if let i = chats.firstIndex(where: { $0.id == result.chatID }) {
+                chats[i].role = "bot"
+                chats[i].botID = result.botID
+                chats[i].projectID = result.projectID
+            } else {
+                let chat = ChatSummary(id: result.chatID, title: result.name, project: result.name,
+                                       time: "刚刚", preview: "", status: .idle, day: .today,
+                                       needsApproval: false, projectID: result.projectID, role: "bot",
+                                       botID: result.botID, hostID: boundHostID)
+                chats.insert(chat, at: 0)
             }
             do {
-                try docs?.upsertChat(
-                    id: result.chatID,
-                    title: result.name,
-                    projectID: result.projectID,
-                    hostID: boundHostID
-                )
+                try docs?.applyWorkspaceProjectsBuffered([.init(id: home.id, name: home.name, path: "",
+                    hostID: boundHostID, botHome: true, bots: home.bots)])
+                try docs?.upsertChat(id: result.chatID, title: result.name, projectID: home.id,
+                                     hostID: boundHostID, role: "bot", botID: result.botID)
                 localDocsWriteFailed = false
             } catch {
                 noteLocalDocsWriteFailure()
@@ -4637,6 +4616,7 @@ final class AppModel {
     /// Opens the bot conversation. The iPad rail calls this so the main chat
     /// switches to the bot chat while the rail stays open.
     func openBotChat(_ project: BotProject) async {
+        guard !project.botChatID.isEmpty else { return }
         await openChat(project.botChatID)
     }
 
@@ -4644,13 +4624,12 @@ final class AppModel {
     /// remaining hosts' last boards.
     private func pruneBotState() {
         guard let pool else { return }
-        let live = pool.entries.map(\.id)
-        func owned(_ key: String) -> Bool {
-            live.contains { key.hasPrefix($0 + "\u{1F}") }
-        }
-        botBoards = botBoards.filter { owned($0.key) }
-        botGoals = botGoals.filter { owned($0.key) }
-        botMemories = botMemories.filter { owned($0.key) }
+        let hosts = Set(pool.entries.map(\.id))
+        botHomes.removeAll { !hosts.contains($0.hostID) && !$0.hostID.isEmpty }
+        let live = Set(botProjects.filter { hosts.contains($0.hostID) }.map(\.id))
+        botBoards = botBoards.filter { live.contains($0.key) }
+        botGoals = botGoals.filter { live.contains($0.key) }
+        botMemories = botMemories.filter { live.contains($0.key) }
     }
 
     // MARK: - Git
@@ -5623,8 +5602,7 @@ final class AppModel {
             for id in projectIDs { add(id) }
         } else {
             for project in projects { add(project.id) }
-            for bot in botProjects { add(bot.projectID) }
-            for chat in chats { add(chat.projectID) }
+            for chat in chats where !botChatIDs.contains(chat.id) { add(chat.projectID) }
             for id in projectTerminals.keys { add(id) }
         }
         guard !targetIDs.isEmpty else { return }

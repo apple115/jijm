@@ -111,6 +111,16 @@ struct WelcomeMessage: Decodable, Sendable {
 
 // MARK: - Snapshots (spec §9.5)
 
+struct ChatReplyAttention: Codable, Hashable, Sendable {
+    let kind: String
+    let itemID: String
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case itemID = "item_id"
+    }
+}
+
 struct ChatSummaryPayload: Codable, Equatable, Sendable {
     let id: String
     let title: String?
@@ -133,6 +143,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     /// sat idle. Older servers omit it, which reads as a warm engine rather
     /// than an error.
     let hibernated: Bool?
+    let replyAttention: ChatReplyAttention?
     let runIDs: [String]?
     /// Additive server fields: a chat's role (user, bot or work) and the
     /// project bot it belongs to. Older servers omit both, which reads as an
@@ -163,6 +174,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         needsAnswer: Bool? = nil,
         unread: Bool? = nil,
         hibernated: Bool? = nil,
+        replyAttention: ChatReplyAttention? = nil,
         runIDs: [String]? = nil,
         role: String? = nil,
         botID: String? = nil,
@@ -182,6 +194,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         self.needsAnswer = needsAnswer
         self.unread = unread
         self.hibernated = hibernated
+        self.replyAttention = replyAttention
         self.runIDs = runIDs
         self.role = role
         self.botID = botID
@@ -192,6 +205,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, preview, status, role, unread, hibernated
+        case replyAttention = "reply_attention"
         case turnRunning = "turn_running"
         case projectID = "project_id"
         case projectName = "project_name"

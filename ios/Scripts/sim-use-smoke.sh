@@ -738,7 +738,7 @@ xcrun simctl openurl "$UDID" "$FIXTURE_URI" || fail "simctl openurl failed"
 sleep 0.6
 simu tap --label "Open" --wait-timeout 2 >/dev/null 2>&1 || true
 # The list opens on the Bot segment, so the bot rows are the readiness signal.
-wait_for_id "chats.bot.bot-jijm"
+wait_for_id "chats.tab.chat"
 dismiss_notice
 describe
 assert_id "chats.title"
@@ -750,52 +750,40 @@ fi
 
 # MARK: - Chats
 
-step "Chats list, counts and filters"
+step "Chats list: one list, every project"
 describe
 assert_id "chats.title"
-assert_label "chats.title" "对话"
-assert_id "chats.settings"
-# The former bottom bar is gone; settings is one small button in the header.
-assert_absent "tab.chats"
-assert_absent "tab.computer"
-assert_absent "tab.settings"
-# Bots and chats share this one list: Bot is always the first segment, and
-# each project has its own segment after it.
-assert_label "chats.filter.bots" "Bot"
-assert_label "chats.filter.bots" "2"
-assert_label "chats.filter.project.jijm" "jijm"
-assert_label "chats.filter.project.jijm" "6"
-assert_label "chats.filter.project.design-system" "2"
+assert_label "chats.title" "Chat"
+assert_id "chats.more"
+assert_id "chats.search"
+# The project switch bar is gone: project is a label on the row, and every
+# project's chats share this list, newest first.
 assert_absent "chats.filter.all"
-assert_id "chats.section.bots"
-assert_id "chats.bot.bot-design-system"
-assert_id "chats.bot.bot-jijm"
-assert_absent "chats.row.refine-workspace"
-pass "the list opens on Bot with one segment per project"
-shot "chats.png"
-
-tap_id "chats.filter.project.jijm"
-describe
-assert_label "chats.filter.project.jijm" "6"
+assert_absent "chats.filter.bots"
+assert_id "chats.tab.bot"
+assert_id "chats.tab.chat"
+assert_id "chats.tab.unread"
 assert_id "chats.row.refine-workspace"
-assert_id "chats.row.review-the-git-split"
-assert_id "chats.row.ship-preview-2"
 assert_id "chats.row.docs-pass"
-assert_absent "chats.bot.bot-jijm"
-pass "the jijm segment shows its chats and hides bots"
-
-tap_id "chats.filter.project.design-system"
-describe
 assert_id "chats.row.sidebar-counts"
 assert_id "chats.row.icon-audit"
-assert_absent "chats.row.refine-workspace"
-pass "the design-system segment scopes the list"
+assert_absent "chats.bot.bot-jijm"
+pass "one list holds the jijm and design-system chats; bots stay on their own tab"
+shot "chats.png"
 
-tap_id "chats.filter.project.jijm"
+step "Unread holds new messages and replies that wait on a person"
+tap_id "chats.tab.unread"
 describe
-assert_id "chats.row.refine-workspace"
-assert_id "chats.row.docs-pass"
-pass "the project segment stays selected for chat rows"
+assert_label "chats.title" "Unread"
+assert_id "chats.row.review-the-git-split"
+assert_id "chats.row.ship-preview-2"
+assert_absent "chats.row.docs-pass"
+pass "the Unread tab lists the unread and waiting chats only"
+shot "chats-unread.png"
+
+tap_id "chats.tab.chat"
+wait_for_id "chats.row.docs-pass"
+pass "returning to Chat restores the whole list"
 
 step "Open a file link in an assistant reply"
 tap_id "chats.row.docs-pass"
@@ -809,7 +797,7 @@ assert_label "file.path" "README.md"
 tap_id "file.close"
 wait_for_absent "file.close"
 tap_id "chat.back"
-wait_for_id "chats.filter.bots"
+wait_for_id "chats.tab.chat"
 pass "a single tap on a Markdown link opened README.md"
 
 # MARK: - Project bot
@@ -817,7 +805,7 @@ pass "a single tap on a Markdown link opened README.md"
 step "Bot page: conversation, board, goals and memory"
 # The bot rows live on the Bot segment; the project segment selected above
 # holds the chat rows the later steps open.
-tap_id "chats.filter.bots"
+tap_id "chats.tab.bot"
 describe
 assert_id "chats.bot.bot-jijm"
 tap_id "chats.bot.bot-jijm"
@@ -1126,7 +1114,7 @@ tap_id "bot.back"
 describe
 assert_label "chats.title" "对话"
 # The later steps open jijm chats straight from the list.
-tap_id "chats.filter.project.jijm"
+tap_id "chats.tab.chat"
 describe
 assert_id "chats.row.docs-pass"
 

@@ -29,6 +29,7 @@ import (
 
 	_ "golang.org/x/image/webp"
 
+	"jijm/internal/core"
 	"jijm/internal/host"
 	"jijm/internal/remote"
 )
@@ -286,6 +287,10 @@ func newFixtureBackend() *fixtureBackend {
 				ProjectID: "jijm", ProjectName: "jijm",
 				UpdatedMS: todayAt(13, 10), Preview: "diff 已按文件分组，待合并",
 				Status: "done", RunIDs: []string{"t5"}, Role: "work", BotID: "jijm",
+				Unread: true,
+				ReplyAttention: &remote.ChatReplyAttention{
+					Kind: core.ChatReplyReview, ItemID: "t5-reply", Summary: "diff 已按文件分组，待合并",
+				},
 			},
 			{
 				ID: "ship-preview-2", Title: "Ship preview.2",
@@ -298,7 +303,7 @@ func newFixtureBackend() *fixtureBackend {
 				ID: "flaky-deploy", Title: "Flaky deploy",
 				ProjectID: "jijm", ProjectName: "jijm",
 				UpdatedMS: todayAt(15, 2), Preview: "worker 退出码 1",
-				Status: "idle", Role: "work", BotID: "jijm",
+				Status: "idle", Role: "work", BotID: "jijm", Unread: true,
 			},
 			{
 				ID: "docs-pass", Title: "Docs pass",
@@ -310,7 +315,7 @@ func newFixtureBackend() *fixtureBackend {
 				ID: "sidebar-counts", Title: "Sidebar counts",
 				ProjectID: "design-system", ProjectName: "design-system",
 				UpdatedMS: yesterdayAt(16, 20), Preview: "已合并到 master",
-				Status: "done", Role: "work", BotID: "design-system",
+				Status: "done", Role: "work", BotID: "design-system", Unread: true,
 			},
 			{
 				ID: "icon-audit", Title: "Icon audit",

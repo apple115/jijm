@@ -85,7 +85,7 @@ struct PhoneRootView: View {
         }
     }
 
-    private func chats(projectHistory: ChatFilter? = nil) -> some View {
+    private func chats() -> some View {
         ChatsView(
             onOpenChat: { chatID in
                 path.append(.chat(chatID))
@@ -105,9 +105,7 @@ struct PhoneRootView: View {
             onOpenProjectTerminal: { projectID, address in
                 path.append(.projectTerminal(projectID: projectID, address: address))
             },
-            onOpenProjectGit: { gitPickerProject = $0 },
-            projectHistory: projectHistory,
-            onOpenProjectHistory: { path.append(.projectHistory($0)) }
+            onOpenProjectGit: { gitPickerProject = $0 }
         )
     }
 
@@ -138,8 +136,6 @@ struct PhoneRootView: View {
             } onOpenChat: { chatID in
                 path.append(.chat(chatID))
             }
-        case .projectHistory(let project):
-            chats(projectHistory: project)
         case .settings:
             SettingsView {
                 pop()

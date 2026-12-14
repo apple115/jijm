@@ -13,10 +13,8 @@ struct WorkbenchView: View {
     let chatID: String
 
     @State private var segment: WorkbenchSegment = .terminal
-    @State private var previousSegment: WorkbenchSegment = .terminal
-    @State private var transitionProgress: CGFloat = 1
     @State private var slideDirection: Int = 1
-    @State private var segmentFrames: [WorkbenchSegment: CGRect] = [:]
+    @Namespace private var selection
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
 
@@ -35,36 +33,30 @@ struct WorkbenchView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            segmentControl
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-
-            ZStack {
-                switch segment {
-                case .terminal:
-                    Group {
-                        if let run {
-                            RunTerminalPane(run: run)
-                        } else {
-                            emptyTerminal
-                        }
+        ZStack {
+            switch segment {
+            case .terminal:
+                Group {
+                    if let run {
+                        RunTerminalPane(run: run)
+                    } else {
+                        emptyTerminal
                     }
-                    .id(WorkbenchSegment.terminal)
-                    .transition(paneTransition)
-                case .changes:
-                    GitChangesView(projectID: projectID)
-                        .id(WorkbenchSegment.changes)
-                        .transition(paneTransition)
-                case .files:
-                    ChatFilesPane(projectID: projectID)
-                        .id(WorkbenchSegment.files)
-                        .transition(paneTransition)
                 }
+                .id(WorkbenchSegment.terminal)
+                .transition(paneTransition)
+            case .changes:
+                GitChangesView(projectID: projectID)
+                    .id(WorkbenchSegment.changes)
+                    .transition(paneTransition)
+            case .files:
+                ChatFilesPane(projectID: projectID, floatingPath: true)
+                    .id(WorkbenchSegment.files)
+                    .transition(paneTransition)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(WorkbenchBar(edge: .bottom, bar: segmentControl))
         .background(Theme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
@@ -73,21 +65,17 @@ struct WorkbenchView: View {
                 Button {
                     dismiss()
                 } label: {
-                    HStack(spacing: 1) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 18, weight: .semibold))
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.backward")
+                            .font(.system(size: 15, weight: .semibold))
                         Text("对话")
-                            .font(Theme.text(16))
+                            .font(Theme.text(15, weight: .medium))
                     }
-                    .foregroundStyle(Theme.accent)
-                    .frame(minWidth: 64, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .foregroundStyle(Theme.text)
                 }
-                .buttonStyle(.plain)
                 .accessibilityIdentifier("workbench.back")
                 .accessibilityLabel("返回对话")
             }
-            .jijmPlainBackground()
 
             ToolbarItem(placement: .principal) {
                 Text("工作区")
@@ -97,15 +85,11 @@ struct WorkbenchView: View {
                     .accessibilityIdentifier("workbench.title")
             }
         }
-        .toolbarBackground(Theme.background, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .jijmInteractiveBack()
         .onAppear {
-            let restored = model.workbenchSegment(for: chatID)
-            segment = restored
-            previousSegment = restored
-            transitionProgress = 1
+            segment = model.workbenchSegment(for: chatID)
         }
         .task(id: run?.key) {
             guard let runID = run?.id else { return }
@@ -133,70 +117,40 @@ struct WorkbenchView: View {
         let oldIndex = cases.firstIndex(of: segment) ?? 0
         let newIndex = cases.firstIndex(of: item) ?? 0
         slideDirection = newIndex >= oldIndex ? 1 : -1
-        previousSegment = segment
-        if reduceMotion {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.32)) {
             segment = item
-            transitionProgress = 1
-        } else {
-            transitionProgress = 0
-            withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.42)) {
-                segment = item
-                transitionProgress = 1
-            }
         }
         model.rememberWorkbenchSegment(item, chatID: chatID)
     }
 
     private var segmentControl: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             ForEach(WorkbenchSegment.allCases) { item in
+                let selected = segment == item
                 Button {
                     selectSegment(item)
                 } label: {
-                    Text(item.title)
-                        .font(Theme.text(13, weight: segment == item ? .semibold : .regular))
-                        .foregroundStyle(segment == item ? Theme.text : Theme.muted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 30)
-                        .background(
-                            GeometryReader { proxy in
-                                Color.clear.preference(
-                                    key: WorkbenchSegmentFrameKey.self,
-                                    value: [item: proxy.frame(in: .named("workbench.segmentBar"))]
-                                )
+                    Label(item.title, systemImage: item.symbol)
+                        .font(Theme.text(15, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Theme.onPrimary : Theme.text)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background {
+                            if selected {
+                                Capsule().fill(Theme.text)
+                                    .matchedGeometryEffect(id: "selection", in: selection)
                             }
-                        )
-                        // Visual stays 30 pt; the row gives every segment a
-                        // full 44 pt touch target.
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        }
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier(item.accessibilityID)
-                .accessibilityAddTraits(segment == item ? .isSelected : [])
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .coordinateSpace(name: "workbench.segmentBar")
-        .onPreferenceChange(WorkbenchSegmentFrameKey.self) { frames in
-            segmentFrames = frames
-        }
-        .background(alignment: .topLeading) {
-            if let toRect = segmentFrames[segment] {
-                let fromRect = segmentFrames[previousSegment] ?? toRect
-                Color.clear
-                    .modifier(
-                        WorkbenchSegmentPillModifier(
-                            fromRect: fromRect,
-                            toRect: toRect,
-                            progress: reduceMotion ? 1 : transitionProgress
-                        )
-                    )
-                    .allowsHitTesting(false)
-            }
-        }
-        .padding(2)
-        .frame(height: 34)
-        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(4)
+        .jijmFloatingSurface(in: Capsule())
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
     }
 
     private var emptyTerminal: some View {
@@ -235,8 +189,6 @@ struct RunTerminalPane: View {
             metaCard(run)
             TerminalCard(run: run, followTail: $followTerminal)
 
-            Spacer(minLength: 12)
-
             HStack(spacing: 10) {
                 Button {
                     showInterruptConfirm = true
@@ -250,14 +202,10 @@ struct RunTerminalPane: View {
                     .foregroundStyle(canInterrupt(run) ? Theme.danger : Theme.faint)
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(Theme.lineStrong, lineWidth: 0.5)
-                    }
-                    .contentShape(Rectangle())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .jijmFloatingSurface(in: Capsule(), interactive: canInterrupt(run))
                 .disabled(!canInterrupt(run))
                 .accessibilityIdentifier("run.interrupt")
                 .accessibilityLabel("中断运行")
@@ -271,11 +219,11 @@ struct RunTerminalPane: View {
                         Text("全屏终端")
                             .font(Theme.text(14, weight: .semibold))
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.onPrimary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .contentShape(Rectangle())
+                    .background(Theme.accent, in: Capsule())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("run.openTerminal")
@@ -284,7 +232,7 @@ struct RunTerminalPane: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
-        .padding(.bottom, 14)
+        .padding(.bottom, 22)
         .fullScreenCover(isPresented: $showFullTerminal) {
             FullScreenTerminal(run: run)
         }
@@ -598,54 +546,27 @@ private struct FullScreenTerminal: View {
     }
 }
 
-private struct WorkbenchSegmentFrameKey: PreferenceKey {
-    static var defaultValue: [WorkbenchSegment: CGRect] = [:]
-
-    static func reduce(value: inout [WorkbenchSegment: CGRect], nextValue: () -> [WorkbenchSegment: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+private extension WorkbenchSegment {
+    var symbol: String {
+        switch self {
+        case .terminal: return "terminal"
+        case .changes: return "plus.forwardslash.minus"
+        case .files: return "folder"
+        }
     }
 }
 
-private struct WorkbenchSegmentPillModifier: Animatable, ViewModifier {
-    let fromRect: CGRect
-    let toRect: CGRect
-    var progress: CGFloat
-
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
+struct WorkbenchBar<Bar: View>: ViewModifier {
+    let edge: VerticalEdge
+    let bar: Bar
 
     func body(content: Content) -> some View {
-        let p = max(0, min(1, progress))
-        let movingRight = toRect.minX >= fromRect.minX
-        let sameTarget = abs(toRect.minX - fromRect.minX) < 0.5 && abs(toRect.width - fromRect.width) < 0.5
-
-        let lead = pow(p, 0.65)
-        let trail = pow(p, 1.45)
-
-        let minX: CGFloat = sameTarget
-            ? toRect.minX
-            : (movingRight
-                ? fromRect.minX + (toRect.minX - fromRect.minX) * trail
-                : fromRect.minX + (toRect.minX - fromRect.minX) * lead)
-        let maxX: CGFloat = sameTarget
-            ? toRect.maxX
-            : (movingRight
-                ? fromRect.maxX + (toRect.maxX - fromRect.maxX) * lead
-                : fromRect.maxX + (toRect.maxX - fromRect.maxX) * trail)
-
-        let currentWidth = max(1, maxX - minX)
-        let scaleX = toRect.width > 0 ? currentWidth / toRect.width : 1
-        let scaleY: CGFloat = sameTarget ? 1 : (1 - 0.15 * sin(.pi * p))
-        let centerX = (minX + maxX) / 2
-        let centerY = toRect.midY
-
-        return RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(Theme.surface)
-            .shadow(color: Theme.selectedShadow, radius: 2, y: 1)
-            .frame(width: max(1, toRect.width), height: max(1, toRect.height))
-            .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
-            .offset(x: centerX - toRect.width / 2, y: centerY - toRect.height / 2)
+        if #available(iOS 26.0, *) {
+            content
+                .scrollEdgeEffectStyle(.soft, for: edge == .top ? .top : .bottom)
+                .safeAreaBar(edge: edge, spacing: 0) { bar }
+        } else {
+            content.safeAreaInset(edge: edge, spacing: 0) { bar }
+        }
     }
 }
