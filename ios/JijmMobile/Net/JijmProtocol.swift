@@ -142,6 +142,13 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     let hostID: String?
     /// Additive server field: the bot chat a work chat was opened from.
     let parentChat: String?
+    /// Additive server field: the chat's archive stamp in milliseconds, 0 for
+    /// a chat in the ordinary lists. The host owns it, so archiving on any
+    /// device hides the chat everywhere and an archived row still arrives here
+    /// with its stamp — the local archive page is that same list. A server
+    /// without the field also keeps archived chats out of the frame, so a
+    /// missing key means "this phone still owns its own copy".
+    let archivedAt: Int64?
 
     init(
         id: String,
@@ -160,7 +167,8 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         role: String? = nil,
         botID: String? = nil,
         hostID: String? = nil,
-        parentChat: String? = nil
+        parentChat: String? = nil,
+        archivedAt: Int64? = nil
     ) {
         self.id = id
         self.title = title
@@ -179,6 +187,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         self.botID = botID
         self.hostID = hostID
         self.parentChat = parentChat
+        self.archivedAt = archivedAt
     }
 
     enum CodingKeys: String, CodingKey {
@@ -192,6 +201,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         case runIDs = "run_ids"
         case botID = "bot_id"
         case parentChat = "parent_chat"
+        case archivedAt = "archived_at"
         case hostID
     }
 }

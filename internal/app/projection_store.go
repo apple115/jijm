@@ -1210,6 +1210,13 @@ func (p *projectionStore) UpdateHostChats(hostID string, summaries []remote.Chat
 			if chat.HostID == "" {
 				chat.HostID = host
 			}
+			// The host owns the archive stamp now that it sends one: a chat
+			// archived on the phone leaves this sidebar too, and restoring it
+			// there brings it back. A host that predates the field omits it, and
+			// this desktop keeps its own row as it did before.
+			if summary.ArchivedAt != nil {
+				chat.ArchivedAt = *summary.ArchivedAt
+			}
 			if *chat != before {
 				chatsChanged = true
 			}
@@ -1219,7 +1226,7 @@ func (p *projectionStore) UpdateHostChats(hostID string, summaries []remote.Chat
 		p.chats = append(p.chats, core.Chat{
 			ID: id, Title: summary.Title, ProjectID: summary.ProjectID,
 			Updated: summary.UpdatedMS, Created: created, Role: summary.Role,
-			BotID: summary.BotID, HostID: host,
+			BotID: summary.BotID, HostID: host, ArchivedAt: archivedStamp(summary.ArchivedAt),
 		})
 		byID[id] = len(p.chats) - 1
 		chatsChanged = true
@@ -1561,4 +1568,13 @@ func summaryBots(summary remote.ProjectSummary) []core.Bot {
 		out = append(out, core.Bot{ID: bot.ID, ProjectID: summary.ID, Name: bot.Name})
 	}
 	return out
+}
+
+// archivedStamp reads a host's optional archive stamp. A host that predates the
+// field omits it, and the row it describes arrives in the ordinary list.
+func archivedStamp(stamp *int64) int64 {
+	if stamp == nil {
+		return 0
+	}
+	return *stamp
 }

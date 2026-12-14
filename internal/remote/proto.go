@@ -165,6 +165,14 @@ var (
 	// or a name that is empty or longer than a bot name may be. It travels
 	// as bad_request so the client shows the reason instead of retrying.
 	ErrBotInvalid = errors.New("invalid_bot_rename")
+	// ErrChatRefused means the chat may not change the way the caller asked
+	// now: it is running, waiting for a person, a bot's own conversation, or a
+	// worker run is live. It travels as chat_refused so the phone shows the
+	// host's own reason instead of retrying or reporting "internal".
+	ErrChatRefused = errors.New("chat_refused")
+	// ErrChatTitleInvalid means a chat.presentation renamed a chat to an empty
+	// or overlong title. It travels as bad_request.
+	ErrChatTitleInvalid = errors.New("invalid_chat_title")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -209,6 +217,13 @@ type ChatSummary struct {
 	ReplyAttention *ChatReplyAttention `json:"reply_attention,omitempty"`
 	Prompts        []ChatPrompt        `json:"prompts,omitempty"`
 	RunIDs         []string            `json:"run_ids"`
+	// ArchivedAt is the chat's archive stamp in milliseconds, 0 for a chat in
+	// the ordinary lists. The host owns it, the way it owns Unread: archiving
+	// on one device hides the chat on every device, and the phone's archive
+	// page is the same list the desktop's is. Nil on a host that predates the
+	// field — that host also keeps archived chats out of the frame — so a
+	// client falls back to the state it remembers.
+	ArchivedAt *int64 `json:"archived_at,omitempty"`
 	// Role is the chat's role: user, bot or work. It is additive: an older
 	// client ignores it, and an older host omits it, which reads as a user
 	// chat exactly as an unstored role does on the desktop.
@@ -232,6 +247,15 @@ type ChatPrompt struct {
 	ItemID   string `json:"item_id"`
 	Tool     string `json:"tool"`
 	Question bool   `json:"question,omitempty"`
+}
+
+// ChatPresentation is one client's change to the fields a chat row shows. A nil
+// field stays as it is. The caller sends intent, never a stamp: the host owns
+// the archive time, and the policy that decides whether it may move, so every
+// device refuses for the same reasons the desktop does.
+type ChatPresentation struct {
+	Title    *string `json:"title,omitempty"`
+	Archived *bool   `json:"archived,omitempty"`
 }
 
 // RunSummary is one hc worker run.
@@ -1425,8 +1449,10 @@ func errorCode(err error) string {
 	case errors.Is(err, ErrGitRepoInvalid), errors.Is(err, host.ErrGitRepoInvalid),
 		errors.Is(err, host.ErrGitPathInvalid):
 		return "bad_request"
-	case errors.Is(err, ErrBotInvalid):
+	case errors.Is(err, ErrBotInvalid), errors.Is(err, ErrChatTitleInvalid):
 		return "bad_request"
+	case errors.Is(err, ErrChatRefused):
+		return "chat_refused"
 	case errors.Is(err, host.ErrUnknownProject):
 		return "unknown_project"
 	case errors.Is(err, host.ErrNotReady):

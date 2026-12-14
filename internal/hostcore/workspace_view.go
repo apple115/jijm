@@ -59,9 +59,6 @@ func WorkspaceSnapshot(version uint64, projects []core.Project, runs []core.Run,
 	}
 	for _, chat := range chats {
 		meta := chat.Meta
-		if meta.ArchivedAt > 0 {
-			continue
-		}
 		updated := meta.Updated
 		if updated == 0 {
 			updated = meta.Created * 1000
@@ -76,12 +73,14 @@ func WorkspaceSnapshot(version uint64, projects []core.Project, runs []core.Run,
 			prompts = chatNotificationPrompts(chat.Items)
 		}
 		turnRunning := chat.TurnRunning
+		archivedAt := meta.ArchivedAt
 		snapshot.Chats = append(snapshot.Chats, remote.ChatSummary{
 			ID: meta.ID, Title: meta.Title, ProjectID: meta.ProjectID, ProjectName: projectNames[meta.ProjectID],
 			UpdatedMS: updated, Preview: preview, Role: core.ChatRoleOf(meta), BotID: strings.TrimSpace(meta.BotID), HostID: meta.HostID,
 			ParentChat:    strings.TrimSpace(meta.ParentChat),
 			Status:        core.ChatActivity(meta.ID, runs, chat.Working, chat.PendingApproval),
 			TurnRunning:   &turnRunning,
+			ArchivedAt:    &archivedAt,
 			Hibernated:    chat.Hibernated,
 			NeedsApproval: chat.PendingApproval, NeedsAnswer: chat.PendingQuestion, Unread: chat.Unread, RunIDs: chatRunIDs(runs),
 			CompletedTurnID: chat.CompletedTurnID,

@@ -1398,6 +1398,10 @@ final class AppModel {
         let dtos = payload.chats.filter {
             chatBelongs($0.id, to: hostID) && !tombstoned.contains($0.id)
         }
+        // A host that sends archived_at owns the archive state, and it sends the
+        // archived rows with it. One that omits the field hides them instead,
+        // so the rows the person archived here stay their own.
+        let hostOwnsArchive = payload.chats.contains { $0.archivedAt != nil }
         var storedHostIDs: [String: String] = [:]
         if let docs {
             let upserts = dtos.map { dto -> LocalDocs.WorkspaceChatUpsert in
@@ -1412,7 +1416,8 @@ final class AppModel {
                     role: wireRole,
                     botID: dto.botID,
                     parentChat: dto.parentChat,
-                    updatedAt: dto.updatedMS
+                    updatedAt: dto.updatedMS,
+                    archivedAt: dto.archivedAt
                 )
             }
             do {
@@ -1477,7 +1482,9 @@ final class AppModel {
                 botID: dto.botID ?? cached?.botId ?? "",
                 parentChat: dto.parentChat ?? cached?.parentChat ?? "",
                 updatedMS: dto.updatedMS ?? 0,
-                archivedAt: initialChats[dto.id]?.archivedAt ?? 0,
+                // The host owns the stamp. Only a host without the field
+                // leaves the row the phone remembers in place.
+                archivedAt: dto.archivedAt ?? cached?.archivedAt ?? 0,
                 hostID: rowHostID,
                 hostName: host.name,
                 hostOnline: host.online
@@ -1497,8 +1504,10 @@ final class AppModel {
             }
             chats = merged.sorted { $0.updatedMS > $1.updatedMS }
         } else {
-            // A host payload cannot erase a row the person archived locally.
-            let keptRows = chats.filter { $0.archivedAt > 0 }
+            // A host that sends archived_at also sends the archived rows, so a
+            // row it leaves out is gone rather than hidden. A host without the
+            // field hides them, and a row the person archived here stays put.
+            let keptRows = hostOwnsArchive ? [] : chats.filter { $0.archivedAt > 0 }
             let missing = keptRows.filter { row in
                 !mapped.contains { $0.id == row.id }
             }
@@ -1518,16 +1527,20 @@ final class AppModel {
     /// (or a different kind of card) to a pending approval/question while the
     /// app is in the background. iOS may suspend the app after a short while;
     /// the Settings copy says so instead of promising push delivery.
+    ///
+    /// An archived chat never notifies: hiding a chat is the person saying they
+    /// are not watching it, the same rule the desktop applies, and archived
+    /// rows now arrive with their stamp instead of being left out.
     private func notifyNewAttention(_ mapped: [ChatSummary]) {
         var current: [String: ChatAttention] = [:]
-        for chat in mapped where chat.needsApproval {
+        for chat in mapped where chat.needsApproval && chat.archivedAt == 0 {
             current[chat.id] = chat.needsAnswer ? .answer : .approval
         }
         let previous = seenAttention
         seenAttention = current
         guard !appIsActive,
               defaults.bool(forKey: Self.notificationsKey) else { return }
-        for chat in mapped {
+        for chat in mapped where chat.archivedAt == 0 {
             guard !mutedChatIDs.contains(chat.id),
                   let kind = current[chat.id], previous[chat.id] != kind else { continue }
             AttentionNotifications.shared.post(
@@ -2984,14 +2997,15 @@ final class AppModel {
 
     func renameChat(id: String, title: String) {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, let index = chats.firstIndex(where: { $0.id == id }),
-              let docs else { return }
+        guard !clean.isEmpty, let index = chats.firstIndex(where: { $0.id == id }) else { return }
         let title = String(clean.prefix(128))
-        do {
-            try docs.updateChatPresentation(id: id, title: title)
-            chats[index].title = title
-        } catch {
+        let previous = chats[index].title
+        guard storePresentation(id: id, title: title) else {
             setNotice("无法重命名对话")
+            return
+        }
+        sendPresentation(chatID: id, title: title, failure: "电脑没有改名") { [weak self] in
+            self?.storePresentation(id: id, title: previous)
         }
     }
 
@@ -3017,9 +3031,7 @@ final class AppModel {
     /// requested state, so a caller can tell a refusal from a no-op.
     @discardableResult
     func setChatArchived(id: String, archived: Bool) -> Bool {
-        guard let index = chats.firstIndex(where: { $0.id == id }),
-              let docs else { return false }
-        let chat = chats[index]
+        guard let chat = chats.first(where: { $0.id == id }) else { return false }
         if archived {
             if let blocker = chatArchiveBlocker(id: id) {
                 setNotice("\(blocker)，无法归档")
@@ -3029,18 +3041,89 @@ final class AppModel {
         } else if chat.archivedAt == 0 {
             return true
         }
+        let previous = chat.archivedAt
         let stamp = archived ? Int64(now().timeIntervalSince1970 * 1000) : 0
-        do {
-            try docs.updateChatPresentation(id: id, archivedAt: stamp)
-            if let index = chats.firstIndex(where: { $0.id == id }) {
-                chats[index].archivedAt = stamp
-            }
-            if archived { clearLocalChatUnread(id) }
-        } catch {
+        guard storePresentation(id: id, archivedAt: stamp) else {
             setNotice("无法更新归档状态")
             return false
         }
+        // The host owns the stamp and writes its own time, so the row this
+        // phone shows is the copy that holds until its next chats frame. A
+        // refusal puts that copy back and says why.
+        sendPresentation(
+            chatID: id,
+            archived: archived,
+            failure: archived ? "电脑没有归档这条对话" : "电脑没有恢复这条对话"
+        ) { [weak self] in
+            self?.storePresentation(id: id, archivedAt: previous)
+            // The undo bar named a hide the host refused, so it goes with the
+            // state it offered to undo.
+            self?.dismissUndo()
+        }
         return true
+    }
+
+    /// Writes one row's presentation fields into the phone's own copy without
+    /// telling the host: the row the list shows until the host's frame arrives,
+    /// and the row a refused change is put back to.
+    @discardableResult
+    private func storePresentation(id: String, title: String? = nil, archivedAt: Int64? = nil) -> Bool {
+        guard let docs, let index = chats.firstIndex(where: { $0.id == id }) else { return false }
+        do {
+            try docs.updateChatPresentation(id: id, title: title, archivedAt: archivedAt)
+        } catch {
+            return false
+        }
+        if let title { chats[index].title = title }
+        if let archivedAt {
+            chats[index].archivedAt = archivedAt
+            if archivedAt > 0 { clearLocalChatUnread(id) }
+        }
+        return true
+    }
+
+    /// Sends one presentation change to the host that owns the row. A host that
+    /// predates the call answers `unsupported`, and the phone then keeps its own
+    /// copy — what every host did before the call existed. Any other failure
+    /// puts the row back and names it, so the phone never shows a state the
+    /// desktop does not have.
+    private func sendPresentation(
+        chatID: String,
+        title: String? = nil,
+        archived: Bool? = nil,
+        failure: String,
+        revert: @escaping @MainActor () -> Void
+    ) {
+        guard let client = chatClient(chatID) else {
+            // The host owns the row, so a change it never heard cannot stand:
+            // archiving here would hide a chat the Mac still shows.
+            revert()
+            setNotice("还没连上电脑，无法同步这次修改")
+            return
+        }
+        Task { @MainActor in
+            do {
+                try await client.updateChatPresentation(chatID: chatID, title: title, archived: archived)
+            } catch {
+                if let clientError = error as? JijmClientError {
+                    switch clientError.code {
+                    // A host without the call lets the phone own its copy.
+                    case "unsupported":
+                        return
+                    // The host owns the row, so a change it never heard cannot
+                    // stand: keeping it would show a state the Mac does not have.
+                    case "not_connected", "disconnected", "connect_failed", "timeout":
+                        revert()
+                        setNotice("还没连上电脑，无法同步这次修改")
+                        return
+                    default:
+                        break
+                    }
+                }
+                revert()
+                setNotice(failure)
+            }
+        }
     }
 
     /// Archives one chat and offers the undo bar, the way the desktop does.
@@ -5339,6 +5422,7 @@ final class AppModel {
             case "bad_request": return error.message ?? "名字不可用"
             case "stale": return "审批已失效"
             case "unsupported": return "此操作不受支持"
+            case "chat_refused": return "电脑上这条对话还在忙，先处理完再试"
             case "unknown_run": return "找不到这次运行"
             case "unknown_project": return "这个项目还没有 bot"
             case "permission": return error.message ?? "缺少 Mac 权限"

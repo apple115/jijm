@@ -16,6 +16,12 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var pairing: JijmPairing?
     var openedChats: [String] = []
     var markedReadChats: [String] = []
+    /// Every presentation change the app sent, in order: the wire's
+    /// `chat.presentation`.
+    var presentations: [(chatID: String, title: String?, archived: Bool?)] = []
+    /// What the host answers to the next presentation change. A host that
+    /// refuses makes the app put the row back.
+    var nextPresentationError: JijmClientError?
     var openChatRequests: [(chatID: String, haveVersion: UInt64?, syncEpoch: String?)] = []
     var nextOpenChatError: JijmClientError?
     var ackedChats: [(chatID: String, version: UInt64)] = []
@@ -184,6 +190,11 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
 
     func markChatRead(chatID: String) async throws {
         markedReadChats.append(chatID)
+    }
+
+    func updateChatPresentation(chatID: String, title: String?, archived: Bool?) async throws {
+        if let nextPresentationError { throw nextPresentationError }
+        presentations.append((chatID, title, archived))
     }
 
     func send(
@@ -4368,6 +4379,121 @@ final class AppModelTests: XCTestCase {
         model.runUndo()
         XCTAssertEqual(model.chat(id: "idle")?.archivedAt, 0)
         XCTAssertNil(model.undoText)
+    }
+
+    /// The ids the chat list shows: every row that is not archived.
+    private func visibleRowIDs() -> [String] {
+        model.chats.filter { $0.archivedAt == 0 }.map(\.id)
+    }
+
+    /// The host owns the archive state: its stamp arrives with the archived row
+    /// itself, so the phone's archive page is the same list the desktop's is,
+    /// and a row the person archived on the Mac is there to restore on the
+    /// phone without ever having been archived here.
+    func testHostArchiveStampTravelsWithTheArchivedRow() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "active", title: "进行中", projectID: "a", updatedMS: 20, archivedAt: 0),
+            ChatSummaryPayload(id: "hidden", title: "已归档", projectID: "a", updatedMS: 30, archivedAt: 1_700_000_000_000)
+        ])))
+        XCTAssertEqual(model.chat(id: "hidden")?.archivedAt, 1_700_000_000_000)
+        XCTAssertFalse(visibleRowIDs().contains("hidden"))
+        XCTAssertEqual(docs.workspaceSnapshot().chats["hidden"]?.archivedAt, 1_700_000_000_000)
+
+        // Restoring on the Mac clears the stamp, and the phone follows it back
+        // into the list instead of keeping a private archive forever.
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "active", title: "进行中", projectID: "a", updatedMS: 20, archivedAt: 0),
+            ChatSummaryPayload(id: "hidden", title: "已归档", projectID: "a", updatedMS: 30, archivedAt: 0)
+        ])))
+        XCTAssertEqual(model.chat(id: "hidden")?.archivedAt, 0)
+        XCTAssertTrue(visibleRowIDs().contains("hidden"))
+        XCTAssertEqual(docs.workspaceSnapshot().chats["hidden"]?.archivedAt ?? 0, 0)
+    }
+
+    /// A host that predates the field still hides its archived chats, and the
+    /// rows this phone archived stay its own.
+    func testArchiveWithoutTheHostFieldKeepsThePhonesOwnRow() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "mine", title: "我的", projectID: "a", updatedMS: 10),
+            ChatSummaryPayload(id: "other", title: "别的", projectID: "a", updatedMS: 20)
+        ])))
+        XCTAssertTrue(model.archiveChat(id: "mine"))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "other", title: "别的", projectID: "a", updatedMS: 20)
+        ])))
+        XCTAssertGreaterThan(model.chat(id: "mine")?.archivedAt ?? 0, 0)
+        XCTAssertFalse(visibleRowIDs().contains("mine"))
+    }
+
+    func testArchiveOnThePhoneReachesTheHost() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "idle", title: "发布检查", projectID: "a", updatedMS: 30, archivedAt: 0)
+        ])))
+        XCTAssertTrue(model.archiveChat(id: "idle"))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(fake.presentations.count, 1)
+        XCTAssertEqual(fake.presentations.first?.chatID, "idle")
+        XCTAssertEqual(fake.presentations.first?.archived, true)
+        XCTAssertNil(fake.presentations.first?.title)
+        // The local copy is what the list shows until the host's own frame
+        // arrives, so the row leaves the list immediately and the undo works.
+        XCTAssertGreaterThan(model.chat(id: "idle")?.archivedAt ?? 0, 0)
+        XCTAssertGreaterThan(docs.workspaceSnapshot().chats["idle"]?.archivedAt ?? 0, 0)
+    }
+
+    /// A host that refuses — its own turn started meanwhile, a worker run went
+    /// live — puts the row back and says so, instead of leaving the phone on a
+    /// state the desktop does not have.
+    func testRefusedArchivePutsTheRowBack() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "idle", title: "发布检查", projectID: "a", updatedMS: 30, archivedAt: 0)
+        ])))
+        fake.nextPresentationError = JijmClientError(code: "chat_refused", message: "the chat is running")
+        XCTAssertTrue(model.archiveChat(id: "idle"))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(model.chat(id: "idle")?.archivedAt, 0)
+        XCTAssertEqual(model.notice, "电脑没有归档这条对话")
+        XCTAssertNil(model.undoText)
+        XCTAssertTrue(visibleRowIDs().contains("idle"))
+        XCTAssertEqual(docs.workspaceSnapshot().chats["idle"]?.archivedAt ?? 0, 0)
+    }
+
+    /// Offline the host never hears the change, so the row goes back instead of
+    /// hiding a chat the Mac still shows.
+    func testOfflineArchivePutsTheRowBack() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "idle", title: "发布检查", projectID: "a", updatedMS: 30, archivedAt: 0)
+        ])))
+        fake.nextPresentationError = .notConnected
+        XCTAssertTrue(model.archiveChat(id: "idle"))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(model.chat(id: "idle")?.archivedAt, 0)
+        XCTAssertEqual(model.notice, "还没连上电脑，无法同步这次修改")
+        XCTAssertTrue(visibleRowIDs().contains("idle"))
+    }
+
+    func testRenameOnThePhoneReachesTheHostAndRevertsWhenRefused() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "c1", title: "旧名", projectID: "a", updatedMS: 10, archivedAt: 0)
+        ])))
+        model.renameChat(id: "c1", title: " 发布检查 ")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(model.chat(id: "c1")?.title, "发布检查")
+        XCTAssertEqual(fake.presentations.count, 1)
+        XCTAssertEqual(fake.presentations.first?.title, "发布检查")
+        XCTAssertNil(fake.presentations.first?.archived)
+
+        fake.nextPresentationError = JijmClientError(code: "chat_refused")
+        model.renameChat(id: "c1", title: "另一个名字")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(model.chat(id: "c1")?.title, "发布检查")
+        XCTAssertEqual(model.notice, "电脑没有改名")
     }
 
     func testHostUnreadStateDrivesUnreadDotAndClearsAcrossDevices() async throws {

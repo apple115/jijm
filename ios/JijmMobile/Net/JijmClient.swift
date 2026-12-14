@@ -405,6 +405,11 @@ protocol JijmClientProtocol: Sendable {
     func ackChat(_ chatID: String, version: UInt64) async throws
     func closeChat() async throws
     func markChatRead(chatID: String) async throws
+    /// Changes the fields a list row shows on the host that owns them: the
+    /// title and whether the chat is archived. A nil argument stays as it is.
+    /// A host that predates the call answers `unsupported`, and the phone keeps
+    /// its own copy the way it did before.
+    func updateChatPresentation(chatID: String, title: String?, archived: Bool?) async throws
     /// `itemID` is the document item id of a queued phone write. The host
     /// stores its row under that id, so the phone's copy and the host's copy
     /// merge instead of duplicating the message; a nil id is a normal send.
@@ -631,6 +636,12 @@ extension JijmClientProtocol {
     }
 
     func markChatRead(chatID: String) async throws {}
+
+    /// A host without the call keeps the phone's own copy of the row rather
+    /// than failing the change: this is what every host did before it existed.
+    func updateChatPresentation(chatID: String, title: String?, archived: Bool?) async throws {
+        throw JijmClientError(code: "unsupported")
+    }
 
     /// Text-only sends keep the original call shape; the wire request carries
     /// no `images` key at all.
@@ -2141,6 +2152,15 @@ actor JijmClient: JijmClientProtocol {
     func markChatRead(chatID: String) async throws {
         guard stateValue == .ready else { return }
         _ = try await request("chat.mark_read", params: ["chat_id": .string(chatID)])
+    }
+
+    func updateChatPresentation(chatID: String, title: String?, archived: Bool?) async throws {
+        guard stateValue == .ready else { throw JijmClientError.notConnected }
+        var params: [String: JSONValue] = ["chat_id": .string(chatID)]
+        if let title { params["title"] = .string(title) }
+        if let archived { params["archived"] = .bool(archived) }
+        guard params.count > 1 else { return }
+        _ = try await request("chat.presentation", params: params)
     }
 
     func send(

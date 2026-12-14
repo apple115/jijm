@@ -14,9 +14,12 @@ import (
 
 // Archiving is a reversible hide, never a delete. The stamp lives in
 // jijm.chats (Chat.ArchivedAt); the chat, its session and every document row
-// stay where they were. An archived chat leaves the sidebar groups, the
-// ordinary lists and the phone's snapshot, but the archive page and
-// chatByID still find it.
+// stay where they were. An archived chat leaves the sidebar groups and the
+// ordinary lists, while the archive page and chatByID still find it.
+//
+// The stamp travels: the phone's snapshot carries archived_at, the same list
+// the archive page shows here, and chat.presentation lets a phone move it. One
+// host bit, so archiving on any device hides the chat on all of them.
 
 // ErrChatArchiveRefused is the policy refusal: the chat is running, waiting
 // for a person, or is the project bot's own conversation.

@@ -286,6 +286,9 @@ final class LocalDocs: @unchecked Sendable {
         var botID: String?
         var parentChat: String?
         var updatedAt: Int64?
+        /// The host's archive stamp, when the host sends one. A host that
+        /// predates the field omits it and the row keeps what it had.
+        var archivedAt: Int64?
     }
 
     @discardableResult
@@ -397,6 +400,10 @@ final class LocalDocs: @unchecked Sendable {
                     row.updatedAt = updatedAt
                     dirty = true
                 }
+                if let archivedAt = item.archivedAt, archivedAt != (row.archivedAt ?? 0) {
+                    row.archivedAt = archivedAt
+                    dirty = true
+                }
                 if let correct = item.correctHostID, !correct.isEmpty,
                    isClientDeviceHost(row.hostId), correct != row.hostId {
                     row.hostId = correct
@@ -417,6 +424,7 @@ final class LocalDocs: @unchecked Sendable {
                 row.parentChat = item.parentChat
                 row.createdAt = now()
                 row.updatedAt = item.updatedAt ?? row.createdAt
+                row.archivedAt = item.archivedAt
                 changed.append((item.id, row))
                 hostIDs[item.id] = row.hostId
             }
