@@ -45,15 +45,17 @@ final class URLSessionRelayWebSocketTask: RelayWebSocketTask, @unchecked Sendabl
 /// pairing fingerprint only applies to direct QUIC candidates.
 final class RelayTransport: @unchecked Sendable {
     static let maxMessageSize = 64 * 1024
-    static let defaultPingInterval: TimeInterval = 15
+    static let defaultPingInterval: TimeInterval = 25
     static let pingTimeout: TimeInterval = 5
 
     let chunks: AsyncThrowingStream<Data, Error>
 
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
     private let task: any RelayWebSocketTask
-    private let pingInterval: TimeInterval
+    private let fixedPingInterval: TimeInterval?
+    private let pingIntervalProvider: (@Sendable () -> TimeInterval)?
     private let lock = NSLock()
+    private var expensivePath = false
     private var closed = false
     private var started = false
     private var pingTask: Task<Void, Never>?
@@ -62,7 +64,8 @@ final class RelayTransport: @unchecked Sendable {
     init(
         relay: String,
         room: String,
-        pingInterval: TimeInterval = RelayTransport.defaultPingInterval,
+        pingInterval: TimeInterval? = nil,
+        pingIntervalProvider: (@Sendable () -> TimeInterval)? = nil,
         makeTask: @escaping @Sendable (URL) -> any RelayWebSocketTask = { url in
             URLSessionRelayWebSocketTask(task: URLSession.shared.webSocketTask(with: url))
         }
@@ -76,7 +79,27 @@ final class RelayTransport: @unchecked Sendable {
         self.chunks = stream
         self.continuation = streamContinuation
         self.task = makeTask(url)
-        self.pingInterval = pingInterval
+        self.fixedPingInterval = pingInterval
+        self.pingIntervalProvider = pingIntervalProvider
+    }
+
+    func setExpensivePath(_ expensive: Bool) {
+        lock.lock()
+        expensivePath = expensive
+        lock.unlock()
+    }
+
+    private func currentPingInterval() -> TimeInterval {
+        if let pingIntervalProvider {
+            return pingIntervalProvider()
+        }
+        if let fixedPingInterval {
+            return fixedPingInterval
+        }
+        lock.lock()
+        let expensive = expensivePath
+        lock.unlock()
+        return PowerMonitor.shared.snapshotTier.relayPingInterval(isExpensivePath: expensive)
     }
 
     /// `wss://<relay>/v1/device?room=<room>`, preserving any base path the
@@ -162,17 +185,21 @@ final class RelayTransport: @unchecked Sendable {
     // MARK: - Keepalive
 
     private func startKeepalive() {
-        guard pingInterval > 0 else { return }
-        let interval = UInt64(pingInterval * 1_000_000_000)
+        guard currentPingInterval() > 0 else { return }
         pingTask = Task { [weak self] in
             var consecutiveFailures = 0
             while !Task.isCancelled {
+                guard let self, !self.isClosed else { return }
+                let intervalSeconds = self.currentPingInterval()
+                guard intervalSeconds > 0 else { return }
+                let interval = UInt64(intervalSeconds * 1_000_000_000)
                 do {
                     try await Task.sleep(nanoseconds: interval)
                 } catch {
                     return
                 }
-                guard let self, !self.isClosed else { return }
+                guard !self.isClosed else { return }
+                EnergyMonitor.shared.recordNetworkPing()
                 do {
                     try await self.sendPing()
                     consecutiveFailures = 0

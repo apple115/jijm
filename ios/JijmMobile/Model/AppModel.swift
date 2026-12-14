@@ -423,8 +423,6 @@ final class AppModel {
     @ObservationIgnored private var versionBlockedChats: Set<String> = []
     @ObservationIgnored private var markReadInFlight: [String: Int] = [:]
 
-    private static let threadPublishInterval: TimeInterval = 1.0 / 30.0
-
     static let chatImageLimit = 32
 
     private struct ThreadProjection {
@@ -1936,7 +1934,8 @@ final class AppModel {
     private func scheduleThreadPublish() {
         guard threadPublishTask == nil else { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - lastThreadPublishUptime
-        let delay = max(0, Self.threadPublishInterval - elapsed)
+        let interval = PowerMonitor.shared.tier.threadPublishInterval
+        let delay = max(0, interval - elapsed)
         threadPublishTask = Task { [weak self] in
             if delay > 0 {
                 try? await Task.sleep(
@@ -2839,6 +2838,7 @@ final class AppModel {
         try? docs?.flushPendingWrites()
         savePersistedChatVersions()
         localCache?.flush()
+        await ConnectionLog.shared.flushAndWait()
     }
 
     func disconnect() {

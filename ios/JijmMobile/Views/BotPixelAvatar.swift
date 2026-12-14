@@ -101,9 +101,43 @@ struct BotAvatarVariant: RawRepresentable, CaseIterable, Identifiable, Hashable 
     }
 }
 
+enum PhoneBotAvatarMotion: Equatable, Sendable {
+    case still
+    case periodic(TimeInterval)
+
+    static func resolve(
+        phase: PhoneBotPhase,
+        greetingActive: Bool,
+        reduceMotion: Bool,
+        sceneActive: Bool,
+        powerTier: PowerTier
+    ) -> Self {
+        guard !reduceMotion, sceneActive, powerTier.allowsAvatarAnimation else {
+            return .still
+        }
+        if greetingActive && phase == .idle {
+            return .periodic(0.18)
+        }
+        switch phase {
+        case .greet:
+            return .periodic(0.18)
+        case .working, .typing:
+            return .periodic(0.20)
+        case .attention:
+            return .periodic(0.35)
+        case .idle, .offline:
+            return .still
+        }
+    }
+}
+
 struct PhoneBotAvatar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var appearedAt = Date()
+    @State private var greetingActive = false
+
+    private let power = PowerMonitor.shared
 
     var variant: BotAvatarVariant = .square
     let phase: PhoneBotPhase
@@ -111,24 +145,64 @@ struct PhoneBotAvatar: View {
     var glyphSize: CGFloat = 42
     var greetsOnAppear = false
 
+    private var shouldGreet: Bool {
+        greetsOnAppear
+            && phase == .idle
+            && !reduceMotion
+            && scenePhase == .active
+            && power.tier.allowsAvatarAnimation
+    }
+
     var body: some View {
-        TimelineView(.periodic(from: .now, by: reduceMotion ? 3_600 : 0.135)) { timeline in
-            let elapsed = max(0, timeline.date.timeIntervalSince(appearedAt))
-            let frame = reduceMotion ? 0 : Int(elapsed / 0.135)
-            let activePhase = greetsOnAppear && !reduceMotion && phase == .idle && elapsed < 1.2 ? .greet : phase
+        let motion = PhoneBotAvatarMotion.resolve(
+            phase: phase,
+            greetingActive: greetingActive,
+            reduceMotion: reduceMotion,
+            sceneActive: scenePhase == .active,
+            powerTier: power.tier
+        )
+        avatarCanvas(motion: motion)
+            .frame(width: size, height: size)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: size * 0.29))
+            .overlay {
+                RoundedRectangle(cornerRadius: size * 0.29)
+                    .strokeBorder(outline, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .task(id: shouldGreet) {
+                guard shouldGreet else {
+                    greetingActive = false
+                    return
+                }
+                appearedAt = Date()
+                greetingActive = true
+                try? await Task.sleep(for: .milliseconds(1200))
+                guard !Task.isCancelled else { return }
+                greetingActive = false
+            }
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func avatarCanvas(motion: PhoneBotAvatarMotion) -> some View {
+        switch motion {
+        case .still:
             Canvas { context, dimensions in
-                draw(context, dimensions: dimensions, phase: activePhase, frame: frame)
+                draw(context, dimensions: dimensions, phase: phase, frame: 0)
             }
             .frame(width: glyphSize, height: glyphSize)
+        case .periodic(let interval):
+            TimelineView(.periodic(from: .now, by: interval)) { timeline in
+                let elapsed = max(0, timeline.date.timeIntervalSince(appearedAt))
+                let frame = Int(elapsed / interval)
+                let activePhase = greetingActive && phase == .idle ? PhoneBotPhase.greet : phase
+                let _ = EnergyMonitor.shared.recordAvatarTick()
+                Canvas { context, dimensions in
+                    draw(context, dimensions: dimensions, phase: activePhase, frame: frame)
+                }
+                .frame(width: glyphSize, height: glyphSize)
+            }
         }
-        .frame(width: size, height: size)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: size * 0.29))
-        .overlay {
-            RoundedRectangle(cornerRadius: size * 0.29)
-                .strokeBorder(outline, lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-        .accessibilityHidden(true)
     }
 
     private var outline: Color {

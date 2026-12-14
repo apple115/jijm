@@ -132,6 +132,7 @@ final class LocalCache: @unchecked Sendable {
             )
             let data = try JSONEncoder().encode(state)
             try data.write(to: url, options: .atomic)
+            EnergyMonitor.shared.recordDiskWrite(bytes: data.count)
         } catch {
             // The cache is an optimization; a failed write must not surface.
         }

@@ -76,8 +76,6 @@ struct ChatMarkdownTextView: UIViewRepresentable {
     final class Coordinator {
         var openURL = OpenURLAction { _ in .systemAction }
 
-        private static let throttleInterval: TimeInterval = 1 / 20
-
         private var targetMarkdown: String?
         private var targetTheme: MarkdownTheme?
         private var targetIsStreaming = false
@@ -132,14 +130,15 @@ struct ChatMarkdownTextView: UIViewRepresentable {
 
         private func requestApply(on view: MarkdownStreamView) {
             guard scheduledTask == nil else { return }
+            let interval = PowerMonitor.shared.tier.markdownThrottleInterval
             let elapsed = Date().timeIntervalSince(lastApplyDate)
-            guard elapsed < Self.throttleInterval else {
+            guard elapsed < interval else {
                 apply(on: view)
                 return
             }
             scheduledTask = Task { @MainActor [weak self, weak view] in
                 try? await Task.sleep(
-                    nanoseconds: UInt64((Self.throttleInterval - elapsed) * 1_000_000_000)
+                    nanoseconds: UInt64((interval - elapsed) * 1_000_000_000)
                 )
                 guard let self, !Task.isCancelled, let view else { return }
                 scheduledTask = nil
@@ -149,6 +148,7 @@ struct ChatMarkdownTextView: UIViewRepresentable {
 
         private func apply(on view: MarkdownStreamView) {
             guard let markdown = targetMarkdown, let theme = targetTheme else { return }
+            EnergyMonitor.shared.recordMarkdownApply()
             let isStreaming = targetIsStreaming
             let content = MarkdownContent(
                 markdown: markdown,

@@ -32,16 +32,22 @@ struct ConnectionLogSnapshot: Sendable {
 
 /// Connection diagnostics go to os_log and to `Documents/connection.log`, so
 /// they can be pulled off a paired device with `devicectl device copy` (device
-/// log collection otherwise requires root). File writes are serialized on a
-/// private queue and capped at 2 MB; a full file rotates to
-/// `connection.previous.log`.
+/// log collection otherwise requires root). File writes are buffered and flushed
+/// in batches on a serial queue (immediately on errors or >=16 KiB) and capped
+/// at 2 MB; a full file rotates to `connection.previous.log`.
 final class ConnectionLog: @unchecked Sendable {
-    static let shared = ConnectionLog()
+    static let shared = ConnectionLog(onDiskWrite: { bytes in
+        EnergyMonitor.shared.recordDiskWrite(bytes: bytes)
+    })
 
     private static let maxBytes = 2 * 1024 * 1024
+    private static let immediateFlushBytes = 16 * 1024
 
     private let log = Logger(subsystem: "dev.jijm.mobile", category: "connection")
-    private let queue = DispatchQueue(label: "dev.jijm.mobile.connection.log")
+    private let queue = DispatchQueue(label: "dev.jijm.mobile.connection.log", qos: .utility)
+    private let customFileURL: URL?
+    private let flushInterval: TimeInterval
+    private let onDiskWrite: (@Sendable (Int) -> Void)?
     private let formatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -50,27 +56,58 @@ final class ConnectionLog: @unchecked Sendable {
     }()
     private var fileURL: URL?
     private var handle: FileHandle?
+    private var currentFileSize: Int?
+    private var pendingBuffer = Data()
+    private var flushWorkItem: DispatchWorkItem?
 
-    private init() {}
+    internal init(
+        fileURL: URL? = nil,
+        flushInterval: TimeInterval = 2.0,
+        onDiskWrite: (@Sendable (Int) -> Void)? = nil
+    ) {
+        self.customFileURL = fileURL
+        self.flushInterval = max(0, flushInterval)
+        self.onDiskWrite = onDiskWrite
+    }
+
+    func trace(_ message: String) {
+        log.debug("\(message, privacy: .public)")
+    }
 
     func debug(_ message: String) {
         log.debug("\(message, privacy: .public)")
-        append(level: "DEBUG", message)
+        append(level: "DEBUG", message, immediate: false)
     }
 
     func info(_ message: String) {
         log.info("\(message, privacy: .public)")
-        append(level: "INFO", message)
+        append(level: "INFO", message, immediate: false)
     }
 
     func error(_ message: String) {
         log.error("\(message, privacy: .public)")
-        append(level: "ERROR", message)
+        append(level: "ERROR", message, immediate: true)
+    }
+
+    func flush() {
+        queue.async { [self] in
+            flushLocked()
+        }
+    }
+
+    func flushAndWait() async {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                flushLocked()
+                continuation.resume()
+            }
+        }
     }
 
     func snapshot() async throws -> ConnectionLogSnapshot {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
+                flushLocked()
                 continuation.resume(with: Result {
                     let current = try ensureFile()
                     let previous = previousFile(for: current)
@@ -97,36 +134,71 @@ final class ConnectionLog: @unchecked Sendable {
         return code
     }
 
-    private func append(level: String, _ message: String) {
+    private func append(level: String, _ message: String, immediate: Bool) {
         let timestamp = Date()
         queue.async { [self] in
-            do {
-                let url = try ensureFile()
-                let line = "[\(formatter.string(from: timestamp))] \(level) \(message)\n"
-                guard let data = line.data(using: .utf8) else { return }
-                if try fileSize(at: url) + data.count > Self.maxBytes {
-                    try rotate(url)
-                }
-                let handle = try writer(for: url)
-                try handle.seekToEnd()
-                try handle.write(contentsOf: data)
-            } catch {
-                log.error("connection log file write failed error=\(String(describing: error), privacy: .public)")
+            let line = "[\(formatter.string(from: timestamp))] \(level) \(message)\n"
+            guard let data = line.data(using: .utf8) else { return }
+            pendingBuffer.append(data)
+            if immediate || flushInterval <= 0 || pendingBuffer.count >= Self.immediateFlushBytes {
+                flushLocked()
+                return
             }
+            guard flushWorkItem == nil else { return }
+            let item = DispatchWorkItem { [weak self] in
+                self?.flushLocked()
+            }
+            flushWorkItem = item
+            queue.asyncAfter(deadline: .now() + flushInterval, execute: item)
+        }
+    }
+
+    private func flushLocked() {
+        flushWorkItem?.cancel()
+        flushWorkItem = nil
+        guard !pendingBuffer.isEmpty else { return }
+        let payload = pendingBuffer
+        pendingBuffer.removeAll(keepingCapacity: true)
+        do {
+            let url = try ensureFile()
+            let existingSize: Int
+            if let currentFileSize {
+                existingSize = currentFileSize
+            } else {
+                existingSize = try fileSize(at: url)
+                currentFileSize = existingSize
+            }
+            if existingSize + payload.count > Self.maxBytes {
+                try rotate(url)
+                currentFileSize = 0
+            }
+            let handle = try writer(for: url)
+            try handle.write(contentsOf: payload)
+            currentFileSize = (currentFileSize ?? 0) + payload.count
+            onDiskWrite?(payload.count)
+        } catch {
+            log.error("connection log file write failed error=\(String(describing: error), privacy: .public)")
         }
     }
 
     private func ensureFile() throws -> URL {
         if let fileURL { return fileURL }
-        guard let documents = FileManager.default.urls(
-            for: .documentDirectory,
-            in: .userDomainMask
-        ).first else {
-            throw NSError(domain: "dev.jijm.mobile.connection.log", code: 1)
+        let url: URL
+        if let customFileURL {
+            url = customFileURL
+        } else {
+            guard let documents = FileManager.default.urls(
+                for: .documentDirectory,
+                in: .userDomainMask
+            ).first else {
+                throw NSError(domain: "dev.jijm.mobile.connection.log", code: 1)
+            }
+            url = documents.appendingPathComponent("connection.log")
         }
-        let url = documents.appendingPathComponent("connection.log")
-        if !FileManager.default.fileExists(atPath: url.path) {
-            _ = FileManager.default.createFile(atPath: url.path, contents: nil)
+        let fm = FileManager.default
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: url.path) {
+            _ = fm.createFile(atPath: url.path, contents: nil)
         }
         fileURL = url
         return url
@@ -140,6 +212,7 @@ final class ConnectionLog: @unchecked Sendable {
     private func writer(for url: URL) throws -> FileHandle {
         if let handle { return handle }
         let newHandle = try FileHandle(forWritingTo: url)
+        try newHandle.seekToEnd()
         handle = newHandle
         return newHandle
     }
@@ -830,10 +903,20 @@ actor JijmClient: JijmClientProtocol {
     private static let foregroundPingTimeout: TimeInterval = 2
     private static let healthCheckRecheckDelay: TimeInterval = 2
     private static let connectTimeout: TimeInterval = 5
-    private static let backoff: [TimeInterval] = [0.5, 1, 2, 4, 8]
     /// The relay dials after the direct candidates had a head start, so a
     /// working LAN or Tailscale path always wins.
     static let relayGracePeriod: TimeInterval = 1.2
+
+    static func backoffDelay(
+        attempt: Int,
+        isExpensivePath: Bool,
+        powerTier: PowerTier
+    ) -> TimeInterval {
+        powerTier.reconnectBackoffSeconds(
+            attempt: attempt,
+            isExpensivePath: isExpensivePath
+        )
+    }
 
     init(
         pairing: JijmPairing? = nil,
@@ -1000,6 +1083,7 @@ actor JijmClient: JijmClientProtocol {
         defer { healthCheckInFlight = false }
 
         let start = ContinuousClock.now
+        EnergyMonitor.shared.recordNetworkPing()
         do {
             _ = try await request("ping", timeout: Self.foregroundPingTimeout)
             let elapsedMS = Int((ContinuousClock.now - start) / .milliseconds(1))
@@ -1075,6 +1159,7 @@ actor JijmClient: JijmClientProtocol {
         let previous = lastPathSignature
         lastPathSignature = signature
         pathSatisfied = signature.isSatisfied
+        (transport as? RelayTransport)?.setExpensivePath(signature.isExpensive)
         let previousDescription = previous.map {
             "\($0.status.rawValue)[\($0.interfaceDescription)]"
         } ?? "none"
@@ -1301,6 +1386,7 @@ actor JijmClient: JijmClientProtocol {
         }
         let attemptNumber = attempt
         let labels = directSpecs.map(\.label) + (relaySpec.map { [$0.label] } ?? [])
+        EnergyMonitor.shared.recordReconnectAttempt()
         ConnectionLog.shared.info("attempt cycle \(attemptNumber) candidates=\(labels.joined(separator: ","))")
 
         // Direct candidates connect and authenticate at the same time. The
@@ -1557,6 +1643,7 @@ actor JijmClient: JijmClientProtocol {
         screenTransport?.close()
         connectionID &+= 1
         transport = candidate
+        (candidate as? RelayTransport)?.setExpensivePath(lastPathSignature?.isExpensive ?? false)
         self.reader = reader
         self.codec = codec
         connectionPathValue = path
@@ -1773,8 +1860,11 @@ actor JijmClient: JijmClientProtocol {
         }
 
         attempt += 1
-        let index = min(attempt, Self.backoff.count) - 1
-        let base = Self.backoff[index]
+        let base = Self.backoffDelay(
+            attempt: attempt,
+            isExpensivePath: lastPathSignature?.isExpensive ?? false,
+            powerTier: PowerMonitor.shared.snapshotTier
+        )
         let jitter = Double.random(in: 0...(base * 0.25))
         let attemptNumber = attempt
         let delay = base + jitter
@@ -1863,7 +1953,8 @@ actor JijmClient: JijmClientProtocol {
         }
 
         guard let event = envelope.event, let data = envelope.data else { return }
-        ConnectionLog.shared.debug("inbound event=\(event)")
+        EnergyMonitor.shared.recordInboundEvent()
+        ConnectionLog.shared.trace("inbound event=\(event)")
         do {
             switch event {
             case "chats":

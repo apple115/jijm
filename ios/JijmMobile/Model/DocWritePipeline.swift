@@ -132,6 +132,7 @@ final class ChatDocWritePipeline: @unchecked Sendable {
 
         if !jobs.isEmpty {
             let failed = writer(jobs)
+            EnergyMonitor.shared.recordDiskWrite(bytes: 0)
 
             lock.lock()
             unflushedFailed.formUnion(failed)

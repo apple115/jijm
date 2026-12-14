@@ -17,6 +17,7 @@ struct SettingsView: View {
 
     @State private var showConnection = false
     @State private var showConnectionLog = false
+    @State private var showEnergyDiagnostics = false
     @State private var hostToRemove: HostEntry?
     @State private var hostToReset: HostEntry?
     @State private var notificationAuthorization: UNAuthorizationStatus = .notDetermined
@@ -73,6 +74,9 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showConnectionLog) {
             ConnectionLogView()
+        }
+        .sheet(isPresented: $showEnergyDiagnostics) {
+            EnergyDiagnosticsView(appVersion: model.appVersionText)
         }
         .confirmationDialog(
             "移除这台 host？",
@@ -227,6 +231,26 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("settings.connection.log")
+
+                Hairline().padding(.leading, 14)
+                Button {
+                    showEnergyDiagnostics = true
+                } label: {
+                    HStack {
+                        Text("能耗与诊断")
+                            .font(Theme.text(14))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.faint)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.energy.diagnostics")
             }
             .animation(ListExitMotion.animation(reduceMotion: reduceMotion), value: model.hostEntries.map(\.id))
         }

@@ -42,9 +42,13 @@ struct JijmMobileApp: App {
                     ConnectionLog.shared.info("scenePhase \(String(describing: oldPhase)) -> \(String(describing: phase))")
                     model.setAppActive(phase == .active)
                     if phase == .background {
+                        EnergyMonitor.shared.recordBackgroundTransition()
                         EmbeddedTailscale.shared.didEnterBackground()
                     } else if phase == .active {
                         model.connect()
+                    }
+                    if EnergyMonitor.traceEnabled {
+                        EnergyMonitor.shared.emitTraceSample(reason: "scene_\(String(describing: phase))")
                     }
                 }
         }
