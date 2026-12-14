@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,5 +151,147 @@ func TestDesktopHostKickstartsRegisteredStoppedService(t *testing.T) {
 	}
 	if kickstarted == "" {
 		t.Fatal("expected registered stopped service to be kickstarted")
+	}
+}
+
+func TestEnsureBundledHostRestartsStaleManagedHost(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "settings.json"))
+	bin := filepath.Join(dir, "Jijm.app", "Contents", "Resources", "jijm-host")
+
+	var calls [][]string
+	launch := func(_ context.Context, args ...string) error {
+		calls = append(calls, append([]string(nil), args...))
+		return nil
+	}
+	err := ensureBundledHost(
+		t.Context(),
+		bin,
+		func(context.Context) (string, bool) { return "0.1.1-preview.870", true },
+		func(context.Context, string) string { return "0.1.1-preview.884" },
+		launch,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || calls[0][0] != "print" || !slices.Equal(calls[1][:2], []string{"kickstart", "-k"}) {
+		t.Fatalf("launchctl calls = %q, want print then kickstart -k", calls)
+	}
+}
+
+func TestEnsureBundledHostRewritesPlistWhenBinaryPathChanged(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "settings.json"))
+	oldBin := filepath.Join(dir, "Downloads", "Jijm.app", "Contents", "Resources", "jijm-host")
+	newBin := filepath.Join(dir, "Applications", "Jijm.app", "Contents", "Resources", "jijm-host")
+
+	spec, err := resolveDesktopHostSpec(oldBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDesktopHostPlist(spec); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls [][]string
+	launch := func(_ context.Context, args ...string) error {
+		calls = append(calls, append([]string(nil), args...))
+		return nil
+	}
+	err = ensureBundledHost(
+		t.Context(),
+		newBin,
+		func(context.Context) (string, bool) { return "0.1.1-preview.870", true },
+		func(context.Context, string) string { return "0.1.1-preview.884" },
+		launch,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 3 || calls[0][0] != "print" || calls[1][0] != "bootout" || calls[2][0] != "bootstrap" {
+		t.Fatalf("launchctl calls = %q, want print, bootout, bootstrap", calls)
+	}
+	gotBin, ok := plistProgramPath(spec.plist)
+	if !ok || gotBin != newBin {
+		t.Fatalf("rewritten plist program = %q (ok=%v), want %q", gotBin, ok, newBin)
+	}
+}
+
+func TestEnsureBundledHostSkipsUpToDateOrManualHost(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "settings.json"))
+	bin := filepath.Join(dir, "jijm-host")
+
+	var called int
+	launch := func(_ context.Context, args ...string) error {
+		called++
+		if args[0] == "print" {
+			return os.ErrNotExist
+		}
+		t.Fatalf("unexpected launchctl call %q", args)
+		return nil
+	}
+
+	// Up-to-date running host must not touch launchctl at all.
+	if err := ensureBundledHost(
+		t.Context(), bin,
+		func(context.Context) (string, bool) { return "0.1.1-preview.884", true },
+		func(context.Context, string) string { return "0.1.1-preview.884" },
+		launch,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if called != 0 {
+		t.Fatalf("up-to-date host invoked launchctl %d times", called)
+	}
+
+	// Stale running host with no launchd job (manually started) is left alone.
+	if err := ensureBundledHost(
+		t.Context(), bin,
+		func(context.Context) (string, bool) { return "0.1.1-preview.870", true },
+		func(context.Context, string) string { return "0.1.1-preview.884" },
+		launch,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if called != 1 {
+		t.Fatalf("manual host invoked launchctl %d times, want 1 print probe", called)
+	}
+}
+
+type probeTestBackend struct{ remote.Backend }
+
+func (probeTestBackend) Snapshot() remote.Snapshot { return remote.Snapshot{} }
+
+func TestProbeLocalHostVersionReadsServerHello(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "jijm-probe-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "host.sock")
+	epPath := filepath.Join(dir, "host.local.json")
+	t.Setenv("JIJM_LOCAL_ENDPOINT", epPath)
+
+	srv := remote.New(remote.Config{Version: "0.1.1-preview.870"}, probeTestBackend{}, nil)
+	if err := srv.StartLocal(sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+	if err := remote.WriteLocalEndpoint(epPath, remote.LocalEndpoint{
+		Socket: sock, WorkspaceID: "ws-1", HostID: "host-1", HostKind: "macos", PID: os.Getpid(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, alive := probeLocalHostVersion(t.Context())
+	if !alive || got != "0.1.1-preview.870" {
+		t.Fatalf("probeLocalHostVersion() = (%q, %v), want (0.1.1-preview.870, true)", got, alive)
+	}
+	if v := parseHostVersionOutput("jijm-host 0.1.1-preview.884\n"); v != "0.1.1-preview.884" {
+		t.Fatalf("parseHostVersionOutput = %q", v)
+	}
+	if strings.TrimSpace(got) == "0.1.1-preview.884" || !hostNeedsRestart(got, "0.1.1-preview.884") {
+		t.Fatal("expected stale preview version to require restart")
 	}
 }
