@@ -95,16 +95,42 @@ func (a *App) applyChatArchive(c *chatState, archived bool, now time.Time) (bool
 
 // setChatArchived applies the requested state and persists it. It is
 // idempotent: a chat already in that state changes nothing and writes
-// nothing.
+// nothing. When the desktop runs against a host, the change is also sent
+// through chat.presentation so the host's next chats snapshot does not revert
+// it and paired devices stay in step.
 func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool, error) {
-	changed, err := a.applyChatArchive(c, archived, now)
-	if err == nil && changed {
-		if archived {
-			a.setChatUnread(c.meta.ID, false)
-		}
-		a.saveChats()
+	if c == nil {
+		return false, fmt.Errorf("%w: chat is not loaded", ErrChatArchiveRefused)
 	}
-	return changed, err
+	prevArchivedAt := c.meta.ArchivedAt
+	changed, err := a.applyChatArchive(c, archived, now)
+	if err != nil || !changed {
+		return changed, err
+	}
+	if _, hosted, linkErr := a.chatPresentationLink(c); hosted && linkErr != nil {
+		c.meta.ArchivedAt = prevArchivedAt
+		return false, linkErr
+	}
+	if archived {
+		a.setChatUnread(c.meta.ID, false)
+	}
+	a.saveChats()
+	chatID := c.meta.ID
+	wantArchived := archived
+	appliedStamp := c.meta.ArchivedAt
+	a.submitChatPresentation(c, nil, &wantArchived, func(rpcErr error) {
+		cur := a.chatByID(chatID)
+		if cur != nil && cur.meta.ArchivedAt == appliedStamp {
+			cur.meta.ArchivedAt = prevArchivedAt
+			a.saveChats()
+		}
+		if wantArchived {
+			a.notify("归档同步失败："+rpcErr.Error(), true)
+		} else {
+			a.notify("恢复归档同步失败："+rpcErr.Error(), true)
+		}
+	})
+	return true, nil
 }
 
 // unarchiveChatForTurn clears the archive as a turn starts. A conversation

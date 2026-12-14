@@ -1198,7 +1198,7 @@ func (p *projectionStore) UpdateHostChats(hostID string, summaries []remote.Chat
 			chat := &p.chats[i]
 			before := *chat
 			if title := strings.TrimSpace(summary.Title); title != "" &&
-				(chat.Title == "" || isDefaultChatTitle(chat.Title)) {
+				(summary.ArchivedAt != nil || chat.Title == "" || isDefaultChatTitle(chat.Title)) {
 				chat.Title = title
 			}
 			chat.ProjectID = summary.ProjectID

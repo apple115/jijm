@@ -427,11 +427,30 @@ func (a *App) renameChat(id, name string) bool {
 	if c.meta.Title == name {
 		return true
 	}
+	if _, hosted, linkErr := a.chatPresentationLink(c); hosted && linkErr != nil {
+		a.notify("重命名失败："+linkErr.Error(), true)
+		return false
+	}
+	prevTitle, prevAutoTitle := c.meta.Title, c.meta.AutoTitle
+	wasPlaceholder := c.placeholder
 	c.meta.Title = name
+	c.meta.AutoTitle = false
 	// A chosen name makes the chat real, so a held startup chat is written
 	// and a loaded document keeps it.
 	c.noteUsed()
 	a.saveChats()
+	if !wasPlaceholder {
+		wantTitle := name
+		a.submitChatPresentation(c, &wantTitle, nil, func(rpcErr error) {
+			cur := a.chatByID(id)
+			if cur != nil && cur.meta.Title == wantTitle {
+				cur.meta.Title = prevTitle
+				cur.meta.AutoTitle = prevAutoTitle
+				a.saveChats()
+			}
+			a.notify("重命名同步失败："+rpcErr.Error(), true)
+		})
+	}
 	return true
 }
 
