@@ -1,12 +1,14 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -145,13 +147,15 @@ func (a *App) botHeaderHostLabel(chat *chatState) (label, tip string) {
 // botHeaderRowState is the bot header's words and status, as one value the
 // header selects from the app's state.
 type botHeaderRowState struct {
-	memory      bool
-	projectName string
-	name        string
-	subtitle    string
-	tip         string
-	status      string
-	statusColor s.Color
+	memory        bool
+	projectName   string
+	name          string
+	subtitle      string
+	tip           string
+	status        string
+	statusColor   s.Color
+	assignedCount int
+	canDelete     bool
 }
 
 // botChatHeaderContent replaces the plain chat title on the bot page. The
@@ -174,14 +178,45 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 		// and which machine and project it works for.
 		host, hostTip := a.botHeaderHostLabel(chat)
 		subtitle := host
-		if projectName != "" {
+		tip := hostTip
+		assignedCount := 0
+		if project.BotHome {
+			assigned := core.BotProjects(a.projects, projectID, botID)
+			names := make([]string, 0, len(assigned))
+			for _, p := range assigned {
+				n := strings.TrimSpace(p.Name)
+				if n == "" {
+					n = p.ID
+				}
+				names = append(names, n)
+			}
+			assignedCount = len(names)
+			var summary string
+			switch len(names) {
+			case 0:
+				summary = i18n.T("No assigned projects", "未分配项目")
+			case 1, 2:
+				summary = strings.Join(names, " · ")
+			default:
+				summary = fmt.Sprintf("%s · %s +%d", names[0], names[1], len(names)-2)
+			}
+			if subtitle != "" {
+				subtitle += " · "
+			}
+			subtitle += summary
+			if tip != "" {
+				tip += "\n"
+			}
+			if len(names) == 0 {
+				tip += i18n.T("Projects: none assigned", "负责项目：未分配")
+			} else {
+				tip += i18n.T("Projects: ", "负责项目：") + strings.Join(names, "、")
+			}
+		} else if projectName != "" {
 			if subtitle != "" {
 				subtitle += " · "
 			}
 			subtitle += projectName
-		}
-		tip := hostTip
-		if projectName != "" {
 			if tip != "" {
 				tip += "\n"
 			}
@@ -191,6 +226,8 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 		return botHeaderRowState{
 			projectName: projectName, name: botEntryName(bot, chat),
 			subtitle: subtitle, tip: tip, status: status, statusColor: statusColor,
+			assignedCount: assignedCount,
+			canDelete:     project.BotHome || botID != normalizeChatRef(projectID),
 		}
 	})
 	memory := sel(a, func() bool { return state.Peek().memory })
@@ -211,7 +248,18 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 			})
 		})
 		ui.Spacer()
-		iconButton(iconFolder, "bot projects header", i18n.T("Manage projects", "管理项目"), false, func() {
+		projectsBtn := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, 9), s.Gap(5), s.Background(s.Palette.
+			SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).Label("bot projects header").Tooltip(i18n.T("Manage projects", "管理项目")).
+			Children(func() {
+				ui.Icon(iconFolder).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Text(func() string {
+					if n := state.Get().assignedCount; n > 0 {
+						return i18n.Tf("Projects %d", "项目 %d", n)
+					}
+					return i18n.T("Projects", "项目")
+				}).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			})
+		projectsBtn.OnClick(func() {
 			a.openBotProjects(projectID, botID)
 		})
 		mem := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, 9), s.Gap(5), s.Background(s.Palette.
@@ -224,6 +272,12 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 			a.openBotMemory(projectID, botID)
 		})
 		iconButton(iconRefresh, "restart orchestrator", "Restart orchestrator", false, func() { a.restartRemoteChatOrchestrator(chat) })
+		ui.Show(func() bool { return state.Get().canDelete }, func() {
+			iconButton(jui.IconTrash, "delete bot header", i18n.T("Delete Bot", "删除 Bot"), a.projectSaving, func() {
+				a.requestDeleteBot(projectID, botID)
+				a.publishUI()
+			})
+		})
 		iconButton(iconGear, "settings", "Settings", false, a.openSettings)
 		iconButton(iconPlus, "new bot", i18n.T("New Bot", "新建 Bot"), false, func() { a.openNewBotDialog(""); a.publishUI() })
 	})
@@ -284,10 +338,11 @@ func botEntryName(bot Bot, chat *chatState) string {
 // section. The chat may be nil before that bot's chat exists; the row still
 // names the bot and its click creates that chat.
 type sidebarBotEntry struct {
-	project Project
-	bot     Bot
-	chat    *chatState
-	name    string
+	project  Project
+	bot      Bot
+	chat     *chatState
+	name     string
+	projects []string
 }
 
 // botChatForEntry finds the bot chat a Bots row points at. The primary keeps
@@ -340,10 +395,12 @@ func (a *App) createBotInProject(projectID string) {
 
 // standaloneBotEntries lists the bots whose home holds no work directory.
 // They have no project group in the history rail, so the rail draws their
-// rows on their own.
+// rows in a pinned tray above the chat list.
 func (a *App) standaloneBotEntries() []sidebarBotEntry {
 	var entries []sidebarBotEntry
-	filter := cleanName(a.sidebarFilter)
+	sidebarFilter := cleanName(a.sidebarFilter)
+	chatFilter := cleanName(a.workbenchChatFilter)
+	active := a.active()
 	for _, project := range a.projects {
 		if !project.BotHome {
 			continue
@@ -352,11 +409,28 @@ func (a *App) standaloneBotEntries() []sidebarBotEntry {
 		for _, bot := range ProjectBots(project) {
 			chat := a.botChatForEntry(projectID, bot)
 			name := botEntryName(bot, chat)
-			if filter != "" && !filterMatch(a.sidebarFilter, name, project.Name) {
-				continue
+			assigned := core.BotProjects(a.projects, projectID, bot.Key())
+			projectNames := make([]string, 0, len(assigned))
+			for _, p := range assigned {
+				n := strings.TrimSpace(p.Name)
+				if n == "" {
+					n = p.ID
+				}
+				projectNames = append(projectNames, n)
+			}
+			if active == nil || chat != active {
+				fields := make([]string, 0, 2+len(projectNames))
+				fields = append(fields, name, project.Name)
+				fields = append(fields, projectNames...)
+				if sidebarFilter != "" && !filterMatch(a.sidebarFilter, fields...) {
+					continue
+				}
+				if chatFilter != "" && !filterMatch(a.workbenchChatFilter, fields...) {
+					continue
+				}
 			}
 			entries = append(entries, sidebarBotEntry{
-				project: project, bot: bot, chat: chat, name: name,
+				project: project, bot: bot, chat: chat, name: name, projects: projectNames,
 			})
 		}
 	}

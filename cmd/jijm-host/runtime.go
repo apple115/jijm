@@ -15,7 +15,6 @@ import (
 	"jijm/internal/bark"
 	"jijm/internal/core"
 	"jijm/internal/diag"
-	"jijm/internal/doc"
 	githubpkg "jijm/internal/github"
 	"jijm/internal/hc"
 	"jijm/internal/host"
@@ -79,8 +78,6 @@ type hostRuntime struct {
 	runs              []core.Run
 	migrating         bool
 	migration         sync.WaitGroup
-	botMemMu          sync.Mutex
-	botMemSeen        map[string]doc.Stamp
 }
 
 func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, hostcore.State, error) {
@@ -800,8 +797,16 @@ func (r *hostRuntime) CreateProjectBot(projectID, name, instructions, model stri
 	return r.bot.CreateProjectBot(projectID, name, instructions, model)
 }
 
+func (r *hostRuntime) EditBotMemory(edit remote.BotMemoryEdit, deleting bool) (remote.BotMemorySaved, error) {
+	return r.bot.EditBotMemory(edit, deleting)
+}
+
 func (r *hostRuntime) SetBotOwner(projectID, homeID, botID string) (remote.BotOwnerResult, error) {
 	return r.bot.SetBotOwner(projectID, homeID, botID)
+}
+
+func (r *hostRuntime) DeleteBot(homeID, botID string) (remote.BotDeleteResult, error) {
+	return r.bot.DeleteBot(homeID, botID)
 }
 
 func (r *hostRuntime) Snapshot() remote.Snapshot {
@@ -908,10 +913,5 @@ func (r *hostRuntime) botMemoryStore() (*memory.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.botMemMu.Lock()
-	defer r.botMemMu.Unlock()
-	if r.botMemSeen == nil {
-		r.botMemSeen = make(map[string]doc.Stamp)
-	}
-	return hostcore.OpenSyncedMemory(r.docs, root, r.botMemSeen)
+	return hostcore.OpenSyncedMemory(r.docs, root)
 }

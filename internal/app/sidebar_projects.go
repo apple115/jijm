@@ -395,21 +395,57 @@ func (a *App) hostRebindPopover(anchor ui.Element, kind, id string) {
 
 // sidebarChatBotLabel returns the owning bot's display name for a work chat
 // spawned by a bot, or empty for user-created chats and bot chats themselves.
+func (a *App) botHomeForChat(chat *chatState) (projectID, botID string, bot Bot, ok bool) {
+	if chat == nil {
+		return "", "", Bot{}, false
+	}
+	botID = normalizeChatRef(chat.meta.BotID)
+	if botID == "" {
+		return "", "", Bot{}, false
+	}
+	projectID = strings.TrimSpace(chat.meta.ProjectID)
+	if project, found := a.projectByID(projectID); found {
+		if b, match := core.FindBot(project, botID); match {
+			return project.ID, b.Key(), b, true
+		}
+		if parent := a.chatByID(chat.meta.ParentChat); parent != nil {
+			if home, found := a.projectByID(strings.TrimSpace(parent.meta.ProjectID)); found {
+				if b, match := core.FindBot(home, botID); match {
+					return home.ID, b.Key(), b, true
+				}
+			}
+		}
+		homeID, ownerBotID := core.ProjectOwner(project)
+		if ownerBotID == botID && homeID != "" {
+			if home, found := a.projectByID(homeID); found {
+				if b, match := core.FindBot(home, botID); match {
+					return home.ID, b.Key(), b, true
+				}
+			}
+		}
+	}
+	for _, p := range a.projects {
+		if !p.BotHome {
+			continue
+		}
+		if b, match := core.FindBot(p, botID); match {
+			return p.ID, b.Key(), b, true
+		}
+	}
+	return "", "", Bot{}, false
+}
+
 func (a *App) sidebarChatBotLabel(chat *chatState) string {
 	if chat == nil || ChatRoleOf(chat.meta) == ChatRoleBot {
 		return ""
 	}
-	botID := normalizeChatRef(chat.meta.BotID)
-	if botID == "" {
-		return ""
-	}
-	projectID := strings.TrimSpace(chat.meta.ProjectID)
-	if project, ok := a.projectByID(projectID); ok {
-		if bot, found := core.FindBot(project, botID); found {
-			if name := strings.TrimSpace(bot.Name); name != "" {
-				return name
-			}
+	if _, _, bot, ok := a.botHomeForChat(chat); ok {
+		if name := strings.TrimSpace(bot.Name); name != "" {
+			return name
 		}
+	}
+	if normalizeChatRef(chat.meta.BotID) == "" {
+		return ""
 	}
 	return BotDefaultName
 }

@@ -99,3 +99,69 @@ func TestSetBotOwnerTransfersAndClears(t *testing.T) {
 		t.Fatal("accepted an unknown project")
 	}
 }
+
+func TestDeleteStandaloneBot(t *testing.T) {
+	docs := openBotRuntimeTestDocs(t)
+	if err := docs.UpsertProject(core.Project{ID: "p1", Name: "Client", Path: t.TempDir(), Created: 1}); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewBotRuntime(BotRuntimeConfig{Docs: docs})
+	lead, err := rt.CreateProjectBot("p1", "Lead", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep, err := rt.CreateProjectBot("", "Keep", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := core.Chat{ID: "aaaa0001", Title: "task", ProjectID: "p1", Role: core.ChatRoleWork,
+		BotID: lead.BotID, ParentChat: lead.ChatID, Created: 1, Updated: 2}
+	mine := core.Chat{ID: "aaaa0002", Title: "mine", ProjectID: "p1", Created: 1, Updated: 2}
+	for _, c := range []core.Chat{work, mine} {
+		if err := docs.CreateChatRow(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := rt.DeleteBot(lead.ProjectID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.HomeID != lead.ProjectID || len(result.UnassignedIDs) != 1 || result.UnassignedIDs[0] != "p1" ||
+		len(result.ArchivedChatIDs) != 2 {
+		t.Fatalf("result = %+v", result)
+	}
+	for _, p := range docs.ProjectList() {
+		if p.ID == lead.ProjectID {
+			t.Fatalf("home still listed: %+v", p)
+		}
+	}
+	if got := projectByID(t, docs, "p1"); got.OwnerHomeID != "" || got.OwnerBotID != "" {
+		t.Fatalf("project kept its owner: %+v", got)
+	}
+	for _, id := range []string{lead.ChatID, work.ID} {
+		if chatByID(t, docs, id).ArchivedAt == 0 {
+			t.Fatalf("chat %s was not archived", id)
+		}
+	}
+	if chatByID(t, docs, mine.ID).ArchivedAt != 0 {
+		t.Fatal("a person's chat was archived")
+	}
+	if chatByID(t, docs, keep.ChatID).ArchivedAt != 0 {
+		t.Fatal("another bot's chat was archived")
+	}
+	if _, err := MigrateProjectBots(docs); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range docs.ProjectList() {
+		if p.ID == lead.ProjectID {
+			t.Fatal("migration resurrected the deleted bot")
+		}
+	}
+	if _, err := rt.DeleteBot("p1", ""); err == nil {
+		t.Fatal("deleted a work project as a bot")
+	}
+	if _, err := rt.DeleteBot("missing", ""); err == nil {
+		t.Fatal("deleted an unknown home")
+	}
+}

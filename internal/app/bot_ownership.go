@@ -50,6 +50,105 @@ func (a *App) createStandaloneBot(name, instructions, model string) (Bot, Chat, 
 	return bot, chat, nil
 }
 
+// deleteStandaloneBotLocal is the local-store counterpart of bot.delete for
+// direct docStore tests without a paired host connection.
+func (a *App) deleteStandaloneBotLocal(homeID, botID string) (remote.BotDeleteResult, error) {
+	homeID = strings.TrimSpace(homeID)
+	botID = normalizeChatRef(botID)
+	home, ok := a.projectByID(homeID)
+	if !ok || !home.BotHome {
+		return remote.BotDeleteResult{}, fmt.Errorf("%w: %q", ErrBotProjectMissing, homeID)
+	}
+	if botID == "" {
+		if bots := ProjectBots(home); len(bots) == 1 {
+			botID = normalizeChatRef(bots[0].Key())
+		} else {
+			botID = normalizeChatRef(homeID)
+		}
+	}
+	bot, ok := botByKey(home, botID)
+	if !ok {
+		return remote.BotDeleteResult{}, fmt.Errorf("%w: %q", ErrProjectBotMissing, botID)
+	}
+	key := normalizeChatRef(bot.Key())
+
+	botChatIDs := make(map[string]bool)
+	var toArchive []*chatState
+	for _, c := range a.chats {
+		if c == nil || chatArchived(c) || ChatRoleOf(c.meta) != ChatRoleBot {
+			continue
+		}
+		if strings.TrimSpace(c.meta.ProjectID) != homeID {
+			continue
+		}
+		cBot := normalizeChatRef(c.meta.BotID)
+		if cBot == key || cBot == "" {
+			botChatIDs[strings.TrimSpace(c.meta.ID)] = true
+			toArchive = append(toArchive, c)
+		}
+	}
+	for _, c := range a.chats {
+		if c == nil || chatArchived(c) || ChatRoleOf(c.meta) != ChatRoleWork {
+			continue
+		}
+		if botChatIDs[strings.TrimSpace(c.meta.ParentChat)] ||
+			(strings.TrimSpace(c.meta.ProjectID) == homeID && normalizeChatRef(c.meta.BotID) == key) {
+			toArchive = append(toArchive, c)
+		}
+	}
+
+	now := time.Now()
+	nowMS := now.UnixMilli()
+	archivedIDs := make([]string, 0, len(toArchive))
+	for _, c := range toArchive {
+		c.meta.ArchivedAt = nowMS
+		archivedIDs = append(archivedIDs, c.meta.ID)
+	}
+	if len(toArchive) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		err := a.persistChatsNow(ctx)
+		cancel()
+		if err != nil {
+			restoreChatArchives(toArchive)
+			return remote.BotDeleteResult{}, err
+		}
+	}
+
+	var unassigned []string
+	_, err := a.writeProjectList(func(projects []Project) ([]Project, error) {
+		out := make([]Project, 0, len(projects))
+		for _, project := range projects {
+			if strings.TrimSpace(project.ID) == homeID {
+				continue
+			}
+			if !project.BotHome && strings.TrimSpace(project.OwnerHomeID) == homeID &&
+				normalizeChatRef(project.OwnerBotID) == key {
+				project.OwnerHomeID, project.OwnerBotID = "", ""
+				unassigned = append(unassigned, project.ID)
+			}
+			out = append(out, project)
+		}
+		return out, nil
+	})
+	if err != nil {
+		restoreChatArchives(toArchive)
+		if len(toArchive) > 0 {
+			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), readTimeout)
+			_ = a.persistChatsNow(restoreCtx)
+			restoreCancel()
+		}
+		return remote.BotDeleteResult{}, err
+	}
+	result := remote.BotDeleteResult{
+		HomeID:          homeID,
+		BotID:           key,
+		ArchivedChatIDs: archivedIDs,
+		UnassignedIDs:   unassigned,
+	}
+	a.applyBotDeleted(result)
+	return result, nil
+}
+
 // removeProjectRow rolls a failed standalone create back. The projects document
 // is the only thing the create wrote before the chat failed.
 func (a *App) removeProjectRow(projectID string) {

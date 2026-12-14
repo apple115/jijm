@@ -164,16 +164,7 @@ func (r *BotRuntime) recoverBots() {
 		if projectID == "" || !runtimeProjectLocal(project, r.cfg.Docs.DeviceID()) {
 			continue
 		}
-		bots := core.ProjectBots(project)
-		if len(bots) == 0 {
-			if bot, _, err := r.cfg.Docs.EnsureProjectBot(projectID, time.Now()); err == nil {
-				bots = []core.Bot{bot}
-			} else {
-				r.notice("Bot 记录恢复失败："+err.Error(), true)
-				continue
-			}
-		}
-		for _, record := range bots {
+		for _, record := range core.ProjectBots(project) {
 			botID := core.NormalizeChatRef(record.Key())
 			if botID == "" {
 				continue

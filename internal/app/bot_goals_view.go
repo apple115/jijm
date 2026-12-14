@@ -53,6 +53,10 @@ type botSurfaceState struct {
 	memoryDeleteOpen    bool
 	memoryDeleteID      string
 	memoryDeleteErr     string
+	memoryRequest       uint64
+	memoryRevisions     map[string]string
+	memoryTruncated     bool
+	memorySaving        bool
 }
 
 // openBotGoals opens the project's Goals dialog and reads goals.md once. The

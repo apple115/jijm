@@ -378,7 +378,8 @@ func sameHistoryGroups(x, y []historyGroup) bool {
 
 func sameSidebarBot(a, b sidebarBotEntry) bool {
 	return a.project.ID == b.project.ID && a.bot.Key() == b.bot.Key() && a.name == b.name &&
-		a.chat == b.chat && a.bot.Instructions == b.bot.Instructions
+		a.chat == b.chat && a.bot.Instructions == b.bot.Instructions &&
+		slices.Equal(a.projects, b.projects)
 }
 
 func (a *App) chatHistory() {
@@ -469,24 +470,13 @@ func (a *App) chatHistory() {
 		})
 	})
 
+	a.sidebarBotsTray(standalone)
+
 	{
 		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
 		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.Dynamic(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(4, 4, 0, 8), s.Align(s.Center)).Label("bots section").Children(func() {
-						ui.Text(i18n.T("Bots", "Bot")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
-						ui.Spacer()
-						iconButton(iconPlus, "sidebar new standalone bot", i18n.T("New Bot", "新建 Bot"), false, func() {
-							a.openNewBotDialog("")
-							a.publishUI()
-						})
-					})
-					if entries := standalone.Get(); len(entries) > 0 {
-						for _, entry := range entries {
-							a.workbenchBotRow(entry, s.Width(s.Fill))
-						}
-					}
 					for _, g := range groups.Get() {
 						ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(24), s.Gap(5), s.Padding(4, 4, 0, 8), s.Align(s.Center)).Children(func() {
 							ui.Text(g.name).Style(s.FontSize(11), s.FontWeight(500), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
@@ -514,6 +504,65 @@ func (a *App) chatHistory() {
 			})
 		})
 	}
+}
+
+func botPillStyle(t *ui.Theme) s.Attr {
+	pillBg := s.RGBA(255, 255, 255, 0.58)
+	pillBorder := s.RGBA(27, 27, 24, 0.09)
+	if t.Dark {
+		pillBg = t.Text.Alpha(0.05)
+		pillBorder = t.Text.Alpha(0.10)
+	}
+	return s.Of(s.MaxWidth(historyWidth-8), s.Background(pillBg), s.BorderWidth(0.5), s.BorderColor(pillBorder))
+}
+
+func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
+	t := ui.Current().Theme()
+	collapsed := sel(a, func() bool { return a.sidebarView().collapsedBots["_standalone"] })
+	ui.Column().Label("bots tray").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(2, 0, 6, 0), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		ui.Dynamic(func() {
+			entries := standalone.Get()
+			isCollapsed := collapsed.Get()
+			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, 4, 0, 8), s.Gap(5), s.Align(s.Center)).Label("bots section").Children(func() {
+				ui.Text(i18n.T("Bots", "Bot")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+				if len(entries) > 0 {
+					ui.Text(strconv.Itoa(len(entries))).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(jui.InkTertiaryColor(t)))
+				}
+				ui.Spacer()
+				if len(entries) > 0 {
+					ic := jui.IconChevronDown
+					tip := i18n.T("Collapse Bots", "收起 Bot 列表")
+					if isCollapsed {
+						ic = jui.IconChevronRight
+						tip = i18n.T("Expand Bots", "展开 Bot 列表")
+					}
+					toggle := ui.ButtonBase().Label("bots section toggle").Tooltip(tip).
+						Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
+					toggle.Children(func() {
+						ui.Icon(ic).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+					})
+					toggle.OnClick(func() {
+						sv := a.sidebarView()
+						sv.collapsedBots["_standalone"] = !sv.collapsedBots["_standalone"]
+						a.publishUI()
+					})
+				}
+				iconButton(iconPlus, "sidebar new standalone bot", i18n.T("New Bot", "新建 Bot"), false, func() {
+					a.openNewBotDialog("")
+					a.publishUI()
+				})
+			})
+			if !isCollapsed && len(entries) > 0 {
+				ui.ScrollView().Label("bots tray scroll").Style(s.Width(s.Fill), s.MaxHeight(104), s.MinHeight(0), s.Padding(3, 4, 0, 4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
+						for _, entry := range entries {
+							a.workbenchBotRow(entry, botPillStyle(t))
+						}
+					})
+				})
+			}
+		})
+	})
 }
 
 func (a *App) historyChatActions(projectID, name string) {

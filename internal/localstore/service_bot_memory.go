@@ -9,54 +9,47 @@ import (
 	"jijm/internal/doc"
 )
 
-// BotMemoryRow is one synced bot memory record as the host reads it.
-type BotMemoryRow struct {
-	Data    json.RawMessage
-	Deleted bool
-	Stamp   doc.Stamp
-}
-
-// BotMemoryRows returns a detached copy of every synced memory row.
-func (s *Service) BotMemoryRows() map[string]BotMemoryRow {
+func (s *Service) BotMemoryRows() map[string]doc.BotMemoryRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make(map[string]BotMemoryRow, len(s.workspace.BotMemory))
-	for id, record := range s.workspace.BotMemory {
-		if record == nil {
-			continue
+	rows := make(map[string]doc.BotMemoryRecord, len(s.workspace.BotMemory))
+	for id, row := range s.workspace.BotMemory {
+		if row != nil {
+			copy := *row
+			copy.Data = append(json.RawMessage(nil), row.Data...)
+			rows[id] = copy
 		}
-		row := BotMemoryRow{Deleted: record.Deleted, Stamp: record.Stamp}
-		if len(record.Data) > 0 {
-			row.Data = append(json.RawMessage(nil), record.Data...)
-		}
-		out[id] = row
 	}
-	return out
+	return rows
 }
 
-// BotMemoryPut writes one memory row to the synced workspace document.
-func (s *Service) BotMemoryPut(id string, data []byte, deleted bool) error {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return errors.New("app: bot memory row has an empty id")
-	}
-	change := doc.BotMemoryChange{ID: id, Deleted: deleted}
-	if len(data) > 0 {
-		change.Data = append(json.RawMessage(nil), data...)
+func (s *Service) CompareAndSetBotMemory(id string, data []byte, deleted bool, expected doc.Stamp) (doc.BotMemoryRecord, error) {
+	var written doc.BotMemoryRecord
+	if strings.TrimSpace(id) == "" || !json.Valid(data) {
+		return written, errors.New("无效的记忆记录")
 	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return ErrClosed
+		return written, ErrClosed
 	}
-	err := s.appendWorkspaceOpLocked("bot.memory", change)
+	old := s.workspace.BotMemory[id]
+	if old == nil && expected != (doc.Stamp{}) || old != nil && (old.Deleted || old.Stamp != expected) {
+		s.mu.Unlock()
+		return written, errors.New("这条记忆已变动，请刷新后重试")
+	}
+	err := s.appendWorkspaceOpLocked("bot.memory", doc.BotMemoryChange{ID: id, Data: data, Deleted: deleted})
+	if err == nil {
+		written = *s.workspace.BotMemory[id]
+		written.Data = append(json.RawMessage(nil), written.Data...)
+	}
 	s.mu.Unlock()
 	if err != nil {
-		return err
+		return written, err
 	}
-	if ferr := s.Flush(context.Background()); ferr != nil {
-		return ferr
+	if err = s.Flush(context.Background()); err != nil {
+		return written, err
 	}
 	s.docChanged("workspace")
-	return nil
+	return written, nil
 }

@@ -195,6 +195,9 @@ func (s *Store) Goals(projectID, botID string) ([]Goal, error) {
 	if err := validateBotID(botID); err != nil {
 		return nil, err
 	}
+	if s.rows != nil {
+		return s.workspaceGoals(projectID, botID), nil
+	}
 	path := filepath.Join(s.projectDir(projectID, botID), goalsFileName)
 	data, err := readFile(path)
 	if err != nil {
@@ -237,16 +240,18 @@ func (s *Store) GetGoal(projectID, botID, goalID string) (Goal, error) {
 
 // SaveGoal creates or updates a goal and rewrites goals.md atomically. An empty
 // id gets a generated one; everything else about the goal is taken as given.
-func (s *Store) SaveGoal(goal Goal) (Goal, error) { return s.saveGoal(goal, true) }
-
-func (s *Store) saveGoal(goal Goal, emit bool) (Goal, error) {
+func (s *Store) SaveGoal(goal Goal) (Goal, error) {
 	if err := validateProjectID(goal.ProjectID); err != nil {
 		return Goal{}, err
 	}
 	now := s.clock()
 	goal.normalize(now)
-	if err := s.ensureProjectLayout(goal.ProjectID, goal.BotID); err != nil {
-		return Goal{}, err
+	if s.rows == nil {
+		if err := s.ensureProjectLayout(goal.ProjectID, goal.BotID); err != nil {
+			return Goal{}, err
+		}
+	} else if goal.ID == "" {
+		goal.ID = workspaceID("g")
 	}
 	goals, err := s.Goals(goal.ProjectID, goal.BotID)
 	if err != nil {
@@ -293,11 +298,16 @@ func (s *Store) saveGoal(goal Goal, emit bool) (Goal, error) {
 		}
 		goals = append(goals, goal)
 	}
-	if err := s.writeGoals(goal.ProjectID, goal.BotID, goals); err != nil {
-		return Goal{}, err
+	if s.rows != nil {
+		if old := s.rows[goal.ID].Goal; old != nil && (old.ProjectID != goal.ProjectID || old.BotID != goal.BotID) {
+			return Goal{}, ErrNotFound
+		}
+		err = s.persistRow(goal.ID, Row{Type: "goal", Scope: ScopeProject, ProjectID: goal.ProjectID, BotID: goal.BotID, Goal: &goal})
+	} else {
+		err = s.writeGoals(goal.ProjectID, goal.BotID, goals)
 	}
-	if emit {
-		s.emitRow(goal.ID, Row{Type: "goal", Scope: ScopeProject, ProjectID: goal.ProjectID, BotID: goal.BotID, Goal: &goal}, false)
+	if err != nil {
+		return Goal{}, err
 	}
 	return goal, nil
 }
@@ -336,10 +346,6 @@ func (s *Store) SetGoalStatus(projectID, botID, goalID string, status GoalStatus
 
 // DeleteGoal removes a goal from goals.md and records a tombstone.
 func (s *Store) DeleteGoal(projectID, botID, goalID string) error {
-	return s.deleteGoalQuiet(projectID, botID, goalID, true)
-}
-
-func (s *Store) deleteGoalQuiet(projectID, botID, goalID string, emit bool) error {
 	if err := validateProjectID(projectID); err != nil {
 		return err
 	}
@@ -373,16 +379,13 @@ func (s *Store) deleteGoalQuiet(projectID, botID, goalID string, emit bool) erro
 		DeletedAt: s.clock(),
 		Reason:    "goal deleted",
 	}
+	if s.rows != nil {
+		return s.persistRow(goalID, Row{Type: "goal", Tombstone: &tomb})
+	}
 	if err := s.writeTombstone(tomb); err != nil {
 		return err
 	}
-	if err := s.writeGoals(projectID, botID, kept); err != nil {
-		return err
-	}
-	if emit {
-		s.emitRow(removed.ID, Row{Type: "goal", Scope: ScopeProject, ProjectID: projectID, BotID: removed.BotID, Goal: removed}, true)
-	}
-	return nil
+	return s.writeGoals(projectID, botID, kept)
 }
 
 func (s *Store) writeGoals(projectID, botID string, goals []Goal) error {

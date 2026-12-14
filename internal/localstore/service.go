@@ -2408,6 +2408,9 @@ func (s *Service) observeHLC(hlc doc.HLC) {
 }
 
 func (s *Service) observeWorkspace(workspace *doc.Workspace) {
+	for _, row := range workspace.BotMemory {
+		s.observeHLC(row.Stamp.HLC)
+	}
 	for _, project := range workspace.Projects {
 		for _, stamp := range project.Fields {
 			s.observeHLC(stamp.HLC)

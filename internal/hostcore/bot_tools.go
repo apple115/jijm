@@ -493,7 +493,12 @@ func (t *BotTools) chatWatch(scope botToolScope, raw json.RawMessage) (any, erro
 	if err := bottools.MayWatch(scope, meta); err != nil {
 		return nil, err
 	}
-	root, err := core.BotRuntimeRoot(scope.HomeID)
+	var root string
+	if scope.BotHome {
+		root, err = core.BotRuntimeRootFor(scope.HomeID, scope.BotID)
+	} else {
+		root, err = core.BotRuntimeRoot(scope.HomeID)
+	}
 	if err != nil {
 		return nil, err
 	}

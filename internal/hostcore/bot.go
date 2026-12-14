@@ -2,6 +2,7 @@ package hostcore
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,9 @@ func (b *BotReadBackend) scope(projectID, botID string) (string, string, error) 
 	botID = core.NormalizeChatRef(botID)
 	if botID == "" {
 		botID = core.NormalizeChatRef(projectID)
+		if bots := core.ProjectBots(project); project.BotHome && len(bots) == 1 {
+			botID = core.NormalizeChatRef(bots[0].Key())
+		}
 	}
 	if _, ok := botByKeyFold(project, botID); !ok {
 		return "", "", remote.ErrUnknownProject
@@ -94,6 +98,31 @@ func (b *BotReadBackend) BotBoard(projectID string, botID ...string) (remote.Bot
 	return result, nil
 }
 
+func (b *BotReadBackend) memoryProjects(homeID, botID string) []string {
+	ids := []string{homeID}
+	if b.Projects != nil {
+		for _, project := range core.BotProjects(b.Projects(), homeID, botID) {
+			if project.ID != homeID {
+				ids = append(ids, project.ID)
+			}
+		}
+	}
+	return ids
+}
+
+func botGoals(store *memory.Store, ids []string, botID string) ([]memory.Goal, error) {
+	var goals []memory.Goal
+	for _, id := range ids {
+		rows, err := store.Goals(id, botID)
+		if err != nil {
+			return nil, err
+		}
+		goals = append(goals, rows...)
+	}
+	core.SortBotGoals(goals)
+	return goals, nil
+}
+
 func (b *BotReadBackend) BotGoals(projectID string, botID ...string) (remote.BotGoalsResult, error) {
 	projectID, resolvedBotID, err := b.scope(projectID, botFlag(botID))
 	if err != nil {
@@ -103,11 +132,10 @@ func (b *BotReadBackend) BotGoals(projectID string, botID ...string) (remote.Bot
 	if err != nil {
 		return remote.BotGoalsResult{}, err
 	}
-	goals, err := store.Goals(projectID, resolvedBotID)
+	goals, err := botGoals(store, b.memoryProjects(projectID, resolvedBotID), resolvedBotID)
 	if err != nil {
 		return remote.BotGoalsResult{}, err
 	}
-	core.SortBotGoals(goals)
 	return remote.BotGoalsResult{ProjectID: projectID, Goals: botGoalDTOs(goals)}, nil
 }
 
@@ -120,16 +148,24 @@ func (b *BotReadBackend) BotMemory(projectID string, botID ...string) (remote.Bo
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
-	projectEntries, err := store.ListEntries(memory.ScopeProject, projectID, resolvedBotID)
+	ids := b.memoryProjects(projectID, resolvedBotID)
+	entries, err := store.ListEntries(memory.ScopeBot, projectID, resolvedBotID)
 	if err != nil {
 		return remote.BotMemoryResult{}, err
+	}
+	for _, id := range ids {
+		for _, kind := range []memory.Scope{memory.ScopeProject, memory.ScopeProjectShared} {
+			rows, err := store.ListEntries(kind, id, resolvedBotID)
+			if err != nil {
+				return remote.BotMemoryResult{}, err
+			}
+			entries = append(entries, rows...)
+		}
 	}
 	globalEntries, err := store.ListEntries(memory.ScopeGlobal, "", "")
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
-	entries := make([]memory.Entry, 0, len(projectEntries)+len(globalEntries))
-	entries = append(entries, projectEntries...)
 	for _, entry := range globalEntries {
 		if entry.IsBehavior() {
 			entries = append(entries, entry)
@@ -137,11 +173,10 @@ func (b *BotReadBackend) BotMemory(projectID string, botID ...string) (remote.Bo
 	}
 	sortBotMemoryEntries(entries)
 
-	goals, err := store.Goals(projectID, resolvedBotID)
+	goals, err := botGoals(store, ids, resolvedBotID)
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
-	core.SortBotGoals(goals)
 
 	pending, err := store.Pending(projectID, resolvedBotID)
 	if err != nil {
@@ -161,7 +196,8 @@ func (b *BotReadBackend) BotMemory(projectID string, botID ...string) (remote.Bo
 	}
 	for _, entry := range entries {
 		result.Entries = append(result.Entries, remote.BotMemoryEntry{
-			ID:        entry.ID,
+			ID: entry.ID, ProjectID: entry.ProjectID, BotID: entry.BotID,
+			Source: entry.Source, Confidence: string(entry.Confidence), CreatedMS: botTimeMS(entry.Created), Revision: entry.Updated.UTC().Format(time.RFC3339Nano),
 			Scope:     string(entry.Scope),
 			Kind:      string(entry.Kind),
 			Body:      entry.Body,
@@ -182,11 +218,11 @@ func (b *BotReadBackend) BotMemory(projectID string, botID ...string) (remote.Bo
 		})
 	}
 	for _, tombstone := range tombstones {
-		if !core.BotTombstoneBelongsTo(tombstone, projectID, resolvedBotID) {
+		if !slices.ContainsFunc(ids, func(id string) bool { return core.BotTombstoneBelongsTo(tombstone, id, resolvedBotID) }) {
 			continue
 		}
 		result.Tombstones = append(result.Tombstones, remote.BotMemoryTombstone{
-			ID:        tombstone.ID,
+			ID: tombstone.ID, ProjectID: tombstone.ProjectID, BotID: tombstone.BotID, Scope: string(tombstone.Scope),
 			Body:      botTombstoneBody(tombstone),
 			DeletedMS: botTimeMS(tombstone.DeletedAt),
 		})
@@ -205,7 +241,7 @@ func botGoalDTOs(goals []memory.Goal) []remote.BotGoal {
 	out := make([]remote.BotGoal, 0, len(goals))
 	for _, goal := range goals {
 		dto := remote.BotGoal{
-			ID:       goal.ID,
+			ID: goal.ID, ProjectID: goal.ProjectID,
 			Title:    goal.Title,
 			Status:   string(goal.Status),
 			Plan:     make([]remote.BotGoalStep, 0, len(goal.Plan)),

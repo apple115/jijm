@@ -64,12 +64,13 @@ func TestOpenSyncedMemoryMaterializesAndDeletesRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := docs.BotMemoryPut(entry.ID, live, false); err != nil {
+	current, err := docs.CompareAndSetBotMemory(entry.ID, live, false, doc.Stamp{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	seen := map[string]doc.Stamp{}
-	store, err := OpenSyncedMemory(docs, root, seen)
+
+	store, err := OpenSyncedMemory(docs, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,10 +85,10 @@ func TestOpenSyncedMemoryMaterializesAndDeletesRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := docs.BotMemoryPut(entry.ID, tomb, true); err != nil {
+	if _, err := docs.CompareAndSetBotMemory(entry.ID, tomb, true, current.Stamp); err != nil {
 		t.Fatal(err)
 	}
-	store, err = OpenSyncedMemory(docs, root, seen)
+	store, err = OpenSyncedMemory(docs, root)
 	if err != nil {
 		t.Fatal(err)
 	}

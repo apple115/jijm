@@ -26,7 +26,7 @@ func openBotRuntimeTestDocs(t *testing.T) *localstore.Service {
 
 func addBotRuntimeTestProject(t *testing.T, docs *localstore.Service) core.Project {
 	t.Helper()
-	project := core.Project{ID: "p1", Name: "Project", Path: t.TempDir(), Created: time.Now().Unix()}
+	project := core.Project{ID: "p1", Name: "Project", Path: t.TempDir(), Created: time.Now().Unix(), Bots: []core.Bot{core.DefaultBot("p1", time.Now())}}
 	if err := docs.UpsertProject(project); err != nil {
 		t.Fatalf("UpsertProject: %v", err)
 	}

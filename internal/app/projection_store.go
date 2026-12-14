@@ -1255,12 +1255,14 @@ func (p *projectionStore) UpdateHostProjects(hostID string, summaries []remote.P
 	for i, project := range p.projects {
 		byID[project.ID] = i
 	}
+	seen := make(map[string]bool, len(summaries))
 	changed := false
 	for _, summary := range summaries {
 		id := strings.TrimSpace(summary.ID)
 		if id == "" || p.deletedProjects[id] {
 			continue
 		}
+		seen[id] = true
 		host := strings.TrimSpace(summary.HostID)
 		if host == "" {
 			host = hostID
@@ -1310,6 +1312,17 @@ func (p *projectionStore) UpdateHostProjects(hostID string, summaries []remote.P
 		byID[id] = len(p.projects) - 1
 		changed = true
 	}
+	if host := strings.TrimSpace(hostID); host != "" {
+		kept := p.projects[:0]
+		for _, project := range p.projects {
+			if project.BotHome && strings.TrimSpace(project.HostID) == host && !seen[project.ID] {
+				changed = true
+				continue
+			}
+			kept = append(kept, project)
+		}
+		p.projects = kept
+	}
 	if p.deriveBotsLocked() {
 		changed = true
 	}
@@ -1320,6 +1333,60 @@ func (p *projectionStore) UpdateHostProjects(hostID string, summaries []remote.P
 	p.setVersion(projectionProjVer, p.projectsVersion)
 	_ = p.persistProjectsLocked()
 	return true
+}
+
+// DeleteBotHome prunes a deleted standalone bot home, clears ownership on
+// projects assigned to it, and marks any archived chat ids in the projection.
+func (p *projectionStore) DeleteBotHome(homeID, botID string, archivedIDs ...string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	homeID = strings.TrimSpace(homeID)
+	botID = core.NormalizeChatRef(botID)
+	if homeID == "" {
+		return
+	}
+	p.deletedProjects[homeID] = true
+	next := make([]core.Project, 0, len(p.projects))
+	for _, project := range p.projects {
+		if project.ID == homeID {
+			continue
+		}
+		if strings.TrimSpace(project.OwnerHomeID) == homeID &&
+			(botID == "" || core.NormalizeChatRef(project.OwnerBotID) == botID) {
+			project.OwnerHomeID, project.OwnerBotID = "", ""
+		}
+		next = append(next, project)
+	}
+	p.projects = next
+	p.projectsVersion++
+	p.setVersion(projectionProjVer, p.projectsVersion)
+	_ = p.persistDeletedLocked()
+	_ = p.persistProjectsLocked()
+
+	if len(archivedIDs) > 0 {
+		archived := make(map[string]bool, len(archivedIDs))
+		for _, id := range archivedIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				archived[id] = true
+			}
+		}
+		nowMS := time.Now().UnixMilli()
+		chatsChanged := false
+		for i := range p.chats {
+			if archived[p.chats[i].ID] && p.chats[i].ArchivedAt == 0 {
+				p.chats[i].ArchivedAt = nowMS
+				chatsChanged = true
+			}
+		}
+		if chatsChanged {
+			p.chatsVersion++
+			p.setVersion(projectionChatsVer, p.chatsVersion)
+			_ = p.persistChatsLocked()
+		}
+	}
 }
 
 func commandsCacheKey(hostID, projectID, engine string) string {
@@ -1366,7 +1433,11 @@ func (p *projectionStore) SaveCachedCommands(hostID, projectID, engine string, c
 func (p *projectionStore) deriveBotsLocked() bool {
 	changed := false
 	for _, chat := range p.chats {
-		if strings.TrimSpace(chat.ProjectID) == "" || core.NormalizeChatRole(chat.Role) != core.ChatRoleBot {
+		if chat.ArchivedAt > 0 {
+			continue
+		}
+		if strings.TrimSpace(chat.ProjectID) == "" || p.deletedProjects[chat.ProjectID] ||
+			core.NormalizeChatRole(chat.Role) != core.ChatRoleBot {
 			continue
 		}
 		key := strings.TrimSpace(chat.BotID)

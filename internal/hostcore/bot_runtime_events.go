@@ -256,12 +256,22 @@ func (r *BotRuntime) chatOwners(meta core.Chat) []botRuntimeOwner {
 		return nil
 	}
 	projectID := strings.TrimSpace(meta.ProjectID)
+	target, ok := r.localProject(projectID)
+	if !ok || target.BotHome {
+		return nil
+	}
+	assignedHome, assignedBot := core.ProjectOwner(target)
 	var out []botRuntimeOwner
 	seen := make(map[string]bool, 2)
 	add := func(candidateProject, candidateBot string) {
 		ownerProject, ownerBot, ok := r.resolveOwner(candidateProject, candidateBot)
 		if !ok {
 			return
+		}
+		if ownerProject != projectID || target.OwnerHomeID != "" {
+			if assignedHome != ownerProject || assignedBot != ownerBot {
+				return
+			}
 		}
 		key := botRuntimeKey(ownerProject, ownerBot)
 		if seen[key] {

@@ -116,6 +116,7 @@ type Store struct {
 	root string
 	now  func() time.Time
 	sink Sink
+	rows map[string]Row
 }
 
 // Open prepares root and returns a store. The root is supplied by the caller;

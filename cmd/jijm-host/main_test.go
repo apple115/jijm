@@ -405,7 +405,53 @@ done
 	if err := client.Call(ctx, "chat.open", map[string]string{"chat_id": created.ChatID}, nil); err != nil {
 		t.Fatal(err)
 	}
-	botChatID := hostcore.BotChatID(project.ID, project.ID)
+	var independent remote.BotCreateResult
+	if err := client.Call(ctx, "bot.create", map[string]string{"name": "Helper"}, &independent); err != nil {
+		t.Fatal(err)
+	}
+	botChatID := independent.ChatID
+	if independent.ProjectID == project.ID || botChatID != hostcore.BotChatID(independent.ProjectID, independent.BotID) {
+		t.Fatalf("independent bot = %+v", independent)
+	}
+	var owner remote.BotOwnerResult
+	if err := client.Call(ctx, "bot.owner", map[string]string{"project_id": project.ID, "home_id": independent.ProjectID, "bot_id": independent.BotID}, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if owner.HomeID != independent.ProjectID || owner.BotID != independent.BotID {
+		t.Fatalf("owner = %+v", owner)
+	}
+	write := map[string]any{"home_id": independent.ProjectID, "bot_id": independent.BotID, "kind": "instruction", "body": "Short answers"}
+	var saved struct {
+		ID string `json:"id"`
+	}
+	if err := client.Call(ctx, "bot.memory.save", write, &saved); err != nil || saved.ID == "" {
+		t.Fatalf("save memory: %+v %v", saved, err)
+	}
+	readMemory := func() remote.BotMemoryResult {
+		t.Helper()
+		var view remote.BotMemoryResult
+		if err := client.Call(ctx, "bot.memory", map[string]string{"project_id": independent.ProjectID}, &view); err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	if got := readMemory(); len(got.Entries) != 1 || got.Entries[0].Scope != "bot" || got.Entries[0].Body != "Short answers" {
+		t.Fatalf("saved = %+v", got)
+	}
+	write["id"] = saved.ID
+	write["body"] = "Short paragraphs"
+	if err := client.Call(ctx, "bot.memory.save", write, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMemory(); len(got.Entries) != 1 || got.Entries[0].Body != "Short paragraphs" {
+		t.Fatalf("edit = %+v", got)
+	}
+	if err := client.Call(ctx, "bot.memory.delete", write, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMemory(); len(got.Entries) != 0 || len(got.Tombstones) != 1 || got.Tombstones[0].ID != saved.ID {
+		t.Fatalf("delete = %+v", got)
+	}
 	var bot remote.BotRenameResult
 	if err := client.Call(ctx, "bot.rename", map[string]string{"chat_id": botChatID, "name": "Project helper"}, &bot); err != nil {
 		t.Fatal(err)

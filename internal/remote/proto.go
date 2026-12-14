@@ -769,6 +769,7 @@ type BotGoalProgress struct {
 
 // BotGoal is one project goal with its plan, progress and links.
 type BotGoal struct {
+	ProjectID string            `json:"project_id,omitempty"`
 	ID        string            `json:"id"`
 	Title     string            `json:"title"`
 	Status    string            `json:"status"`
@@ -792,15 +793,22 @@ type BotGoalsResult struct {
 // entries, which stay visible so "since when is this no longer true" has an
 // answer.
 type BotMemoryEntry struct {
-	ID        string   `json:"id"`
-	Scope     string   `json:"scope"`
-	Kind      string   `json:"kind"`
-	Body      string   `json:"body"`
-	Tags      []string `json:"tags,omitempty"`
-	Active    bool     `json:"active"`
-	Core      bool     `json:"core"`
-	Fact      bool     `json:"fact"`
-	UpdatedMS int64    `json:"updated_ms"`
+	ProjectID  string   `json:"project_id,omitempty"`
+	BotID      string   `json:"bot_id,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	Confidence string   `json:"confidence,omitempty"`
+	CreatedMS  int64    `json:"created_ms,omitempty"`
+	Revision   string   `json:"revision,omitempty"`
+	Truncated  bool     `json:"truncated,omitempty"`
+	ID         string   `json:"id"`
+	Scope      string   `json:"scope"`
+	Kind       string   `json:"kind"`
+	Body       string   `json:"body"`
+	Tags       []string `json:"tags,omitempty"`
+	Active     bool     `json:"active"`
+	Core       bool     `json:"core"`
+	Fact       bool     `json:"fact"`
+	UpdatedMS  int64    `json:"updated_ms"`
 }
 
 // BotMemoryPending is one candidate waiting for the person's approval.
@@ -815,6 +823,9 @@ type BotMemoryPending struct {
 // BotMemoryTombstone is one deletion record. Body carries the reason the
 // record was deleted.
 type BotMemoryTombstone struct {
+	ProjectID string `json:"project_id,omitempty"`
+	BotID     string `json:"bot_id,omitempty"`
+	Scope     string `json:"scope,omitempty"`
 	ID        string `json:"id"`
 	Body      string `json:"body"`
 	DeletedMS int64  `json:"deleted_ms"`
@@ -828,6 +839,22 @@ type BotMemoryResult struct {
 	Pending    []BotMemoryPending   `json:"pending"`
 	Tombstones []BotMemoryTombstone `json:"tombstones"`
 	Truncated  bool                 `json:"truncated,omitempty"`
+}
+
+type BotMemoryEdit struct {
+	HomeID    string `json:"home_id"`
+	BotID     string `json:"bot_id"`
+	ID        string `json:"id,omitempty"`
+	Revision  string `json:"revision,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Body      string `json:"body,omitempty"`
+	Fact      bool   `json:"fact,omitempty"`
+}
+
+type BotMemorySaved struct {
+	ID string `json:"id"`
 }
 
 // BotRenameResult is bot.rename's reply: the bot chat that was renamed and the
@@ -852,6 +879,15 @@ type BotOwnerResult struct {
 	ProjectID string `json:"project_id"`
 	HomeID    string `json:"home_id,omitempty"`
 	BotID     string `json:"bot_id,omitempty"`
+}
+
+// BotDeleteResult is bot.delete's reply: the removed standalone bot home,
+// the chats archived by the delete, and any projects unassigned from it.
+type BotDeleteResult struct {
+	HomeID          string   `json:"home_id"`
+	BotID           string   `json:"bot_id"`
+	ArchivedChatIDs []string `json:"archived_chat_ids,omitempty"`
+	UnassignedIDs   []string `json:"unassigned_project_ids,omitempty"`
 }
 
 // botClip cuts text to at most max bytes on a rune boundary and marks the cut,
@@ -1026,6 +1062,7 @@ func clampBotMemory(result BotMemoryResult) BotMemoryResult {
 		entry.Kind = botClip(strings.TrimSpace(entry.Kind), 32)
 		body := botClip(strings.TrimSpace(entry.Body), BotBodyMaxBytes)
 		if body != strings.TrimSpace(entry.Body) {
+			entry.Truncated = true
 			out.Truncated = true
 		}
 		entry.Body = body

@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	jui "jijm/internal/ui"
 )
 
@@ -593,13 +594,30 @@ func (a *App) requestDeleteBot(projectID, botID string) {
 	if name == "" {
 		name = BotDefaultName
 	}
+	impact := botDeleteImpact
+	if project.BotHome {
+		owned := core.BotProjects(a.projects, project.ID, bot.Key())
+		if len(owned) > 0 {
+			names := make([]string, 0, len(owned))
+			for _, p := range owned {
+				label := strings.TrimSpace(p.Name)
+				if label == "" {
+					label = p.ID
+				}
+				names = append(names, label)
+			}
+			impact = "删除后会解除对 " + strings.Join(names, "、") + " 的负责关系，并归档这个 Bot 的对话和工作聊天；Goals 和记忆仍保留在磁盘，不会删除聊天记录。"
+		} else {
+			impact = "删除后会归档这个 Bot 的对话并从列表移除；Goals 和记忆仍保留在磁盘，不会删除聊天记录。"
+		}
+	}
 	a.confirmDialog = confirmDialogState{
 		open:      true,
 		kind:      deleteBotKind,
 		id:        bot.Key(),
 		projectID: project.ID,
 		name:      name,
-		impact:    botDeleteImpact,
+		impact:    impact,
 	}
 }
 
@@ -651,6 +669,20 @@ func (a *App) confirmDelete() {
 // the delete archived. The project's most recent visible session is the next
 // conversation; when none is left, the Bots area is the honest destination.
 func (a *App) deleteBotFromUI(projectID, botID string) {
+	if project, ok := a.projectByID(strings.TrimSpace(projectID)); ok && project.BotHome {
+		if a.projection != nil || a.remoteHosts != nil || a.localExecutionHostID() != "" {
+			a.submitBotDelete(projectID, botID, func(err error) {
+				if err != nil {
+					a.notify("删除 Bot 失败："+err.Error(), true)
+				}
+			})
+			return
+		}
+		if _, err := a.deleteStandaloneBotLocal(projectID, botID); err != nil {
+			a.notify("删除 Bot 失败："+err.Error(), true)
+		}
+		return
+	}
 	if _, err := a.DeleteBot(projectID, botID); err != nil {
 		a.notify("删除 Bot 失败："+err.Error(), true)
 		return

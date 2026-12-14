@@ -139,12 +139,19 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 		return indicator{status, ink}
 	})
 	instr := botCapRunes(strings.Join(strings.Fields(bot.Instructions), " "), 36)
-	b := ui.ButtonBase().Key("wb-bot:"+bot.Key()).Label("bot row "+name).
+	b := ui.ButtonBase().Key("wb-bot:"+projectID+":"+bot.Key()).Label("bot row "+name).
 		Style(layout, s.Height(sidebarRowHeight), s.NoShrink(true), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Justify(s.Start),
 			s.When(active, sidebarActiveRow(t)),
 			s.When(func() bool { return !active.Get() }, s.Hover(s.Background(t.Text.Alpha(.09))))).
 		Tooltip(func() string {
 			tip := name + " · " + activity.Get().status
+			if entry.project.BotHome {
+				if len(entry.projects) > 0 {
+					tip += "\n" + i18n.T("Projects: ", "负责项目：") + strings.Join(entry.projects, "、")
+				} else {
+					tip += "\n" + i18n.T("No assigned projects", "未分配项目")
+				}
+			}
 			if instr != "" {
 				tip += "\n" + instr
 			}
@@ -165,6 +172,13 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 			})
 		})
 		ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+		if entry.project.BotHome && name == BotDefaultName && len(entry.projects) > 0 {
+			hint := "· " + botCapRunes(entry.projects[0], 10)
+			if len(entry.projects) > 1 {
+				hint += fmt.Sprintf(" +%d", len(entry.projects)-1)
+			}
+			ui.Text(hint).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+		}
 	})
 	b.ContextMenu(func(m *ui.Menu) {
 		m.Item(i18n.T("Open", "打开")).Icon(jui.IconBotMenu).OnClick(func() {
@@ -191,8 +205,9 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 			a.publishUI()
 		})
 		m.Separator()
-		delBot := m.Item(i18n.T("Delete Bot", "删除 Bot")).Icon(jui.IconTrashMenu).Danger().Disabled(a.projectSaving || bot.Key() == normalizeChatRef(projectID))
-		if bot.Key() == normalizeChatRef(projectID) {
+		canDelete := entry.project.BotHome || bot.Key() != normalizeChatRef(projectID)
+		delBot := m.Item(i18n.T("Delete Bot", "删除 Bot")).Icon(jui.IconTrashMenu).Danger().Disabled(a.projectSaving || !canDelete)
+		if !canDelete {
 			delBot.Tooltip(i18n.T("The project default Bot cannot be deleted", "项目默认 Bot 不可删除"))
 		}
 		delBot.OnClick(func() {
@@ -389,6 +404,9 @@ func (a *App) workbenchChatBotTag(chat *chatState, name string) {
 	t := c.Theme()
 	projectID := strings.TrimSpace(chat.meta.ProjectID)
 	botID := normalizeChatRef(chat.meta.BotID)
+	if homeID, resolvedBotID, _, ok := a.botHomeForChat(chat); ok {
+		projectID, botID = homeID, resolvedBotID
+	}
 	src, custom := a.botAvatarSource(t, projectID, botID)
 	ui.Row().Style(s.Gap(4), s.Padding(1, 5), s.Radius(4), s.Background(s.Palette.SurfaceHover), s.NoShrink(true), s.Align(s.Center)).Label("chat bot tag " + name).Children(func() {
 		face := ui.Row().Style(s.Width(12), s.Height(12), s.NoShrink(true))

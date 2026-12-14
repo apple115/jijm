@@ -315,6 +315,10 @@ type BotBackend interface {
 	BotMemory(projectID string, botID ...string) (BotMemoryResult, error)
 }
 
+type BotMemoryEditor interface {
+	EditBotMemory(BotMemoryEdit, bool) (BotMemorySaved, error)
+}
+
 // BotRenamer is implemented by a Backend that can rename a project's bot.
 // It is optional so a read-only backend (or an older fixture) still answers
 // unsupported without failing to compile.
@@ -332,6 +336,12 @@ type BotCreator interface {
 // project's owner bot. Both ids empty clears the assignment.
 type BotOwnerSetter interface {
 	SetBotOwner(projectID, homeID, botID string) (BotOwnerResult, error)
+}
+
+// BotDeleter is implemented by a Backend that can remove a standalone bot
+// home, unassign its projects and archive its chats.
+type BotDeleter interface {
+	DeleteBot(homeID, botID string) (BotDeleteResult, error)
 }
 
 // NewChatParams carries client-supplied metadata for creating or idempotently
@@ -4928,6 +4938,30 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, clampBotMemory(result))
 
+	case "bot.memory.save", "bot.memory.delete":
+		backend, ok := s.backend.(BotMemoryEditor)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host cannot edit bot memory")
+			return
+		}
+		var edit BotMemoryEdit
+		deleting := req.Method == "bot.memory.delete"
+		if err := decodeParams(req.Params, &edit); err != nil || strings.TrimSpace(edit.HomeID) == "" || strings.TrimSpace(edit.BotID) == "" || (deleting && strings.TrimSpace(edit.ID) == "") || (!deleting && (strings.TrimSpace(edit.Body) == "" || len(edit.Body) > BotBodyMaxBytes)) {
+			c.respondError(req.ID, "bad_request", "invalid bot memory edit")
+			return
+		}
+		var result BotMemorySaved
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.EditBotMemory(edit, deleting) }) {
+			c.respondError(req.ID, "not_ready", "host is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, result)
+
 	case "bot.rename":
 		backend, ok := s.backend.(BotRenamer)
 		if !ok {
@@ -4985,6 +5019,28 @@ func (c *conn) handleRequest(req request) {
 		var result BotOwnerResult
 		var callErr error
 		if !s.callUI(func() { result, callErr = backend.SetBotOwner(projectID, homeID, botID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, result)
+
+	case "bot.delete":
+		backend, ok := s.backend.(BotDeleter)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host cannot delete bots")
+			return
+		}
+		homeID, botID, ok := c.botDeleteParam(req)
+		if !ok {
+			return
+		}
+		var result BotDeleteResult
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.DeleteBot(homeID, botID) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}
@@ -5115,6 +5171,23 @@ func (c *conn) botOwnerParam(req request) (projectID, homeID, botID string, ok b
 		return "", "", "", false
 	}
 	return projectID, strings.TrimSpace(params.HomeID), strings.TrimSpace(params.BotID), true
+}
+
+func (c *conn) botDeleteParam(req request) (homeID, botID string, ok bool) {
+	var params struct {
+		HomeID string `json:"home_id"`
+		BotID  string `json:"bot_id"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil {
+		c.respondError(req.ID, "bad_request", "malformed params")
+		return "", "", false
+	}
+	homeID = strings.TrimSpace(params.HomeID)
+	if homeID == "" {
+		c.respondError(req.ID, "bad_request", "home_id required")
+		return "", "", false
+	}
+	return homeID, strings.TrimSpace(params.BotID), true
 }
 
 func (c *conn) botRenameParam(req request) (chatID, name string, ok bool) {

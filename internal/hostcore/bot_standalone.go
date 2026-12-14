@@ -122,6 +122,104 @@ func (r *BotRuntime) SetBotOwner(projectID, homeID, botID string) (remote.BotOwn
 	return result, r.cfg.Docs.UpsertProject(project)
 }
 
+// DeleteBot removes a standalone bot home, clears ownership on any projects
+// assigned to it, stops its live runtime, and archives its bot and work chats
+// without deleting transcripts.
+func (r *BotRuntime) DeleteBot(homeID, botID string) (remote.BotDeleteResult, error) {
+	if r == nil || r.cfg.Docs == nil {
+		return remote.BotDeleteResult{}, remote.ErrNotReady
+	}
+	homeID = strings.TrimSpace(homeID)
+	botID = core.NormalizeChatRef(botID)
+	if homeID == "" {
+		return remote.BotDeleteResult{}, remote.ErrUnknownProject
+	}
+	home, ok := r.localProject(homeID)
+	if !ok || !home.BotHome {
+		return remote.BotDeleteResult{}, remote.ErrUnknownProject
+	}
+	if botID == "" {
+		if bots := core.ProjectBots(home); len(bots) == 1 {
+			botID = core.NormalizeChatRef(bots[0].Key())
+		} else {
+			botID = core.NormalizeChatRef(homeID)
+		}
+	}
+	bot, ok := core.FindBot(home, botID)
+	if !ok {
+		return remote.BotDeleteResult{}, core.ErrProjectBotMissing
+	}
+	key := core.NormalizeChatRef(bot.Key())
+
+	rtKey := botRuntimeKey(homeID, key)
+	r.mu.Lock()
+	rt := r.runtimes[rtKey]
+	delete(r.runtimes, rtKey)
+	delete(r.triggers, rtKey)
+	r.mu.Unlock()
+	if rt != nil {
+		_ = rt.Close()
+	}
+
+	var unassigned []string
+	for _, p := range r.cfg.Docs.ProjectList() {
+		if p.BotHome || strings.TrimSpace(p.OwnerHomeID) != homeID ||
+			core.NormalizeChatRef(p.OwnerBotID) != key {
+			continue
+		}
+		p.OwnerHomeID, p.OwnerBotID = "", ""
+		if err := r.cfg.Docs.UpsertProject(p); err != nil {
+			return remote.BotDeleteResult{}, err
+		}
+		unassigned = append(unassigned, p.ID)
+	}
+
+	chats := r.cfg.Docs.ChatList()
+	botChatIDs := make(map[string]bool)
+	var toArchive []core.Chat
+	for _, c := range chats {
+		if core.ChatRoleOf(c) != core.ChatRoleBot || strings.TrimSpace(c.ProjectID) != homeID {
+			continue
+		}
+		cBot := core.NormalizeChatRef(c.BotID)
+		if cBot == key || cBot == "" {
+			botChatIDs[strings.TrimSpace(c.ID)] = true
+			toArchive = append(toArchive, c)
+		}
+	}
+	for _, c := range chats {
+		if core.ChatRoleOf(c) != core.ChatRoleWork {
+			continue
+		}
+		if botChatIDs[strings.TrimSpace(c.ParentChat)] ||
+			(strings.TrimSpace(c.ProjectID) == homeID && core.NormalizeChatRef(c.BotID) == key) {
+			toArchive = append(toArchive, c)
+		}
+	}
+
+	nowMS := time.Now().UnixMilli()
+	var archived []string
+	for _, c := range toArchive {
+		if c.ArchivedAt == 0 {
+			c.ArchivedAt = nowMS
+			if err := r.cfg.Docs.UpdateChatFields(c); err != nil {
+				return remote.BotDeleteResult{}, err
+			}
+		}
+		archived = append(archived, c.ID)
+	}
+
+	if err := r.cfg.Docs.RemoveProject(homeID); err != nil {
+		return remote.BotDeleteResult{}, err
+	}
+	return remote.BotDeleteResult{
+		HomeID:          homeID,
+		BotID:           key,
+		ArchivedChatIDs: archived,
+		UnassignedIDs:   unassigned,
+	}, nil
+}
+
 // newBotHomeID mints a project id no live row holds, so a storage row never
 // shadows a directory.
 func (r *BotRuntime) newBotHomeID() (string, error) {

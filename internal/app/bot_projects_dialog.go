@@ -193,7 +193,10 @@ func (a *App) botOwnerConfirmBody(d *botProjectsDialogState) {
 	title, detail := i18n.T("Assign owner", "指派负责人"), ""
 	if clear {
 		title = i18n.T("Remove owner", "解除负责")
-		detail = i18n.Tf("%s no longer owns this project", "%s 不再负责这个项目", newName)
+		if oldName == "" {
+			oldName = BotDefaultName
+		}
+		detail = i18n.Tf("%s no longer owns this project", "%s 不再负责这个项目", oldName)
 	} else if oldName != "" {
 		title = i18n.T("Transfer ownership", "转移所有权")
 		detail = i18n.Tf("from %s to %s", "从 %s 转给 %s", oldName, newName)

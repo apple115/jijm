@@ -132,18 +132,38 @@ func botMemorySetFactTag(tags []string, fact bool) []string {
 	return out
 }
 
-// botMemoryEntryEditable confines edits to the selected project and bot. The
-// global entries the page shows stay read-only here.
+// botMemoryEntryEditable confines edits to the selected bot and its projects.
+// Global and truncated entries stay read-only here.
 func (a *App) botMemoryEntryEditable(e memory.Entry) bool {
+	if !e.Active() || e.Scope == memory.ScopeGlobal {
+		return false
+	}
 	s := &a.botSurface
-	if strings.TrimSpace(e.ProjectID) != strings.TrimSpace(s.memoryProjectID) {
+	if a.hostedBot(s.memoryProjectID) && s.memoryRevisions[e.ID] == "" {
+		return false
+	}
+	if e.Scope == memory.ScopeBot {
+		return strings.TrimSpace(e.ProjectID) == strings.TrimSpace(s.memoryProjectID) &&
+			normalizeChatRef(e.BotID) == normalizeChatRef(s.memoryBotID)
+	}
+	projectID := strings.TrimSpace(e.ProjectID)
+	inScope := projectID == strings.TrimSpace(s.memoryProjectID)
+	if !inScope {
+		for _, target := range a.botMemoryTargets() {
+			if strings.TrimSpace(target.ID) == projectID {
+				inScope = true
+				break
+			}
+		}
+	}
+	if !inScope {
 		return false
 	}
 	if e.Scope == memory.ScopeProjectShared {
 		return true
 	}
 	return e.Scope == memory.ScopeProject &&
-		core.NormalizeBotScope(e.ProjectID, e.BotID) == core.NormalizeBotScope(s.memoryProjectID, s.memoryBotID)
+		core.NormalizeBotScope(e.ProjectID, e.BotID) == core.NormalizeBotScope(e.ProjectID, s.memoryBotID)
 }
 
 func (a *App) botMemoryEntryByID(id string) (memory.Entry, bool) {
@@ -159,7 +179,13 @@ func (a *App) botMemoryStartNew() {
 	s := &a.botSurface
 	s.memoryEditing = true
 	s.memoryEditID = ""
-	if s.memoryFilter == botMemoryFilterShared {
+	if a.hostedBot(s.memoryProjectID) {
+		if s.memoryFilter == botMemoryFilterShared && len(a.botMemoryTargets()) > 0 {
+			s.memoryEditScope = memory.ScopeProjectShared
+		} else {
+			s.memoryEditScope = memory.ScopeBot
+		}
+	} else if s.memoryFilter == botMemoryFilterShared {
 		s.memoryEditScope = memory.ScopeProjectShared
 	} else {
 		s.memoryEditScope = memory.ScopeProject
@@ -214,6 +240,31 @@ func (a *App) botMemorySaveEdit() {
 		stored += "\n\n" + body
 	}
 	kind, fact := a.botMemoryKindForEditLabel(s.memoryEditKindLabel)
+	if a.hostedBot(s.memoryProjectID) {
+		if s.memoryEditID == "" {
+			scope := s.memoryEditScope
+			projectID := s.memoryProjectID
+			if scope == memory.ScopeProjectShared {
+				if targets := a.botMemoryTargets(); len(targets) > 0 {
+					projectID = targets[0].ID
+				} else {
+					scope = memory.ScopeBot
+				}
+			} else {
+				scope = memory.ScopeBot
+			}
+			a.submitBotMemorySave("", scope, projectID, kind, stored, fact)
+			return
+		}
+		existing, ok := a.botMemoryEntryByID(s.memoryEditID)
+		if !ok || !a.botMemoryEntryEditable(existing) {
+			s.memoryEditErr = "找不到要编辑的记忆"
+			a.publishUI()
+			return
+		}
+		a.submitBotMemorySave(existing.ID, existing.Scope, existing.ProjectID, kind, stored, fact)
+		return
+	}
 	store, err := a.botMemoryStore()
 	if err != nil {
 		s.memoryEditErr = err.Error()
@@ -292,6 +343,10 @@ func (a *App) botMemoryConfirmDelete() {
 		a.publishUI()
 		return
 	}
+	if a.hostedBot(s.memoryProjectID) {
+		a.submitBotMemoryDelete(e.ID)
+		return
+	}
 	store, err := a.botMemoryStore()
 	if err != nil {
 		s.memoryDeleteErr = err.Error()
@@ -323,8 +378,16 @@ func (a *App) loadBotMemory(projectID, botID string) {
 	s.memoryGoals = nil
 	s.memoryPending = nil
 	s.memoryTombstones = nil
+	s.memoryRevisions = nil
+	s.memoryTruncated = false
+	s.memorySaving = false
 	if projectID == "" {
 		s.memoryErr = "没有项目"
+		return
+	}
+	if a.hostedBot(projectID) {
+		a.loadHostedBotMemory()
+		a.publishUI()
 		return
 	}
 	fail := func(err error) {
@@ -434,6 +497,7 @@ func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry,
 	if filter == "" {
 		filter = botMemoryFilterAll
 	}
+	botRows := make([]botMemoryRow, 0, len(entries))
 	projectRows := make([]botMemoryRow, 0, len(entries))
 	sharedRows := make([]botMemoryRow, 0, len(entries))
 	globalRows := make([]botMemoryRow, 0, len(entries))
@@ -442,6 +506,8 @@ func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry,
 		switch e.Scope {
 		case memory.ScopeGlobal:
 			globalRows = append(globalRows, row)
+		case memory.ScopeBot:
+			botRows = append(botRows, row)
 		case memory.ScopeProjectShared:
 			sharedRows = append(sharedRows, row)
 		default:
@@ -495,6 +561,7 @@ func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry,
 		return botMemoryGroupsOf(botMemoryGroup{title: "已删除", rows: rows})
 	}
 	groups := []botMemoryGroup{
+		{title: "Bot 记忆", rows: botRows},
 		{title: "项目记忆", rows: projectRows},
 		{title: "项目共享记忆", rows: sharedRows},
 		{title: "全局记忆", rows: globalRows},
@@ -835,7 +902,7 @@ func (a *App) botMemoryEditForm() {
 								{memory.ScopeProjectShared, "项目共享"},
 							} {
 								opt := opt
-								active := st.scope == opt.scope || (st.scope == "" && opt.scope == memory.ScopeProject)
+								active := st.scope == opt.scope || (opt.scope == memory.ScopeProject && (st.scope == "" || st.scope == memory.ScopeBot))
 								var b ui.Element
 								if active {
 									b = ui.ButtonBase().Style(style.Padding(3, 10), style.Height(26), style.Radius(5), style.Background(jui.RaisedSurface(t)), style.TextColor(style.Palette.Text)).

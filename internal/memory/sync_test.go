@@ -12,13 +12,13 @@ func TestStoreSinkAndApplyRow(t *testing.T) {
 		deleted bool
 	}
 	var rows []captured
-	src, err := Open(t.TempDir())
+	src, err := OpenWorkspace(t.TempDir(), func(id string, data []byte, deleted bool) error {
+		rows = append(rows, captured{id: id, data: append([]byte(nil), data...), deleted: deleted})
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	src.SetSink(func(id string, data []byte, deleted bool) {
-		rows = append(rows, captured{id: id, data: append([]byte(nil), data...), deleted: deleted})
-	})
 	entry, err := src.WriteEntry(Entry{
 		Scope: ScopeBot, ProjectID: "home", BotID: "b1",
 		Kind: KindNote, Body: "prefer compact tables", Source: "test", Confidence: ConfidenceExplicit,
@@ -30,7 +30,7 @@ func TestStoreSinkAndApplyRow(t *testing.T) {
 		t.Fatalf("entry sink rows = %+v", rows)
 	}
 
-	dst, err := Open(t.TempDir())
+	dst, err := OpenWorkspace(t.TempDir(), func(string, []byte, bool) error { t.Fatal("re-emitted received mutation"); return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

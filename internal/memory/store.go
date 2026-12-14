@@ -153,6 +153,9 @@ func sortEntries(entries []Entry) {
 // empty). Project entries are included per project, so a project read never
 // touches another project's memory.
 func (s *Store) loadEntries(scope Scope, projectID, botID string) ([]Entry, error) {
+	if s.rows != nil && scope != ScopeGlobal {
+		return s.workspaceEntries(scope, projectID, botID)
+	}
 	switch scope {
 	case ScopeGlobal:
 		return readEntriesDir(entryDir{dir: s.globalEntriesDir(), scope: ScopeGlobal})
@@ -229,6 +232,21 @@ func (s *Store) findEntry(id string) (Entry, string, error) {
 	if err := validateID("id", id); err != nil {
 		return Entry{}, "", err
 	}
+	if s.rows != nil {
+		if row := s.rows[id]; row.Entry != nil {
+			return *row.Entry, "", nil
+		}
+		entries, err := s.ListEntries(ScopeGlobal, "", "")
+		if err != nil {
+			return Entry{}, "", err
+		}
+		for _, e := range entries {
+			if e.ID == id {
+				return e, filepath.Join(s.globalEntriesDir(), id+".md"), nil
+			}
+		}
+		return Entry{}, "", fmt.Errorf("memory: entry %q: %w", id, ErrNotFound)
+	}
 	dirs, err := s.entriesDirs()
 	if err != nil {
 		return Entry{}, "", err
@@ -259,41 +277,26 @@ func (s *Store) GetEntry(id string) (Entry, error) {
 // WriteEntry stores an entry as it is given: no dedupe, no supersede. It fills
 // in the id and timestamps when they are missing. Callers that accept a memory
 // from the model should use Remember instead.
-func (s *Store) WriteEntry(e Entry) (Entry, error) { return s.writeEntry(e, true) }
-
-func (s *Store) writeEntry(e Entry, emit bool) (Entry, error) {
+func (s *Store) WriteEntry(e Entry) (Entry, error) {
 	now := s.clock()
 	e.normalize(now)
-	switch e.Scope {
-	case ScopeProject:
-		if err := s.ensureProjectLayout(e.ProjectID, e.BotID); err != nil {
-			return Entry{}, err
-		}
-	case ScopeProjectShared:
-		if err := s.ensureProjectSharedLayout(e.ProjectID); err != nil {
-			return Entry{}, err
-		}
-	case ScopeBot:
-		if err := os.MkdirAll(s.botPrefsEntriesDir(e.ProjectID, e.BotID), 0o700); err != nil {
-			return Entry{}, fmt.Errorf("memory: create bot preferences: %w", err)
-		}
+	if err := e.Validate(); err != nil {
+		return Entry{}, err
 	}
+	synced := s.rows != nil && e.Scope != ScopeGlobal
 	dir, err := s.entriesDir(e.Scope, e.ProjectID, e.BotID)
 	if err != nil {
 		return Entry{}, err
 	}
 	if e.ID == "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return Entry{}, fmt.Errorf("memory: create %s: %w", dir, err)
+		if synced {
+			e.ID = workspaceID("m")
+		} else {
+			e.ID, err = newID("m", now, dir, s.idTaken)
+			if err != nil {
+				return Entry{}, err
+			}
 		}
-		id, err := newID("m", now, dir, s.idTaken)
-		if err != nil {
-			return Entry{}, err
-		}
-		e.ID = id
-	}
-	if err := e.Validate(); err != nil {
-		return Entry{}, err
 	}
 	if exists, err := s.tombstoneExists(e.ID); err != nil {
 		return Entry{}, err
@@ -311,14 +314,28 @@ func (s *Store) writeEntry(e Entry, emit bool) (Entry, error) {
 	} else if !errors.Is(err, ErrNotFound) {
 		return Entry{}, err
 	}
+	if synced {
+		if err := s.persistRow(e.ID, Row{Type: "entry", Scope: e.Scope, ProjectID: e.ProjectID, BotID: e.BotID, Entry: &e}); err != nil {
+			return Entry{}, err
+		}
+		return e, nil
+	}
+	switch e.Scope {
+	case ScopeProject:
+		err = s.ensureProjectLayout(e.ProjectID, e.BotID)
+	case ScopeProjectShared:
+		err = s.ensureProjectSharedLayout(e.ProjectID)
+	case ScopeBot:
+		err = os.MkdirAll(dir, 0700)
+	}
+	if err != nil {
+		return Entry{}, err
+	}
 	if err := writeFileAtomic(filepath.Join(dir, e.ID+".md"), renderEntry(e)); err != nil {
 		return Entry{}, err
 	}
 	if err := s.syncIndex(e.Scope, e.ProjectID, e.BotID); err != nil {
 		return Entry{}, err
-	}
-	if emit {
-		s.emitRow(e.ID, Row{Type: "entry", Scope: e.Scope, ProjectID: e.ProjectID, BotID: e.BotID, Entry: &e}, false)
 	}
 	return e, nil
 }
@@ -395,18 +412,8 @@ func (s *Store) Remember(e Entry) (RememberResult, error) {
 		if updated.Updated.Before(updated.Created) {
 			updated.Updated = updated.Created
 		}
-		if err := updated.Validate(); err != nil {
-			return RememberResult{}, err
-		}
-		dir, err := s.entriesDir(updated.Scope, updated.ProjectID, updated.BotID)
+		updated, err := s.WriteEntry(updated)
 		if err != nil {
-			return RememberResult{}, err
-		}
-		path := filepath.Join(dir, updated.ID+".md")
-		if err := writeFileAtomic(path, renderEntry(updated)); err != nil {
-			return RememberResult{}, err
-		}
-		if err := s.syncIndex(updated.Scope, updated.ProjectID, updated.BotID); err != nil {
 			return RememberResult{}, err
 		}
 		return RememberResult{Entry: updated, Created: false}, nil
@@ -438,7 +445,7 @@ func (s *Store) Supersede(oldID, newID string) error {
 	if oldID == newID {
 		return &ValidationError{Field: "new_id", Reason: "an entry cannot supersede itself"}
 	}
-	old, oldPath, err := s.findEntry(oldID)
+	old, err := s.GetEntry(oldID)
 	if err != nil {
 		return err
 	}
@@ -466,10 +473,8 @@ func (s *Store) Supersede(oldID, newID string) error {
 	if old.Updated.Before(old.Created) {
 		old.Updated = old.Created
 	}
-	if err := writeFileAtomic(oldPath, renderEntry(old)); err != nil {
-		return err
-	}
-	return s.syncIndex(old.Scope, old.ProjectID, old.BotID)
+	_, err = s.WriteEntry(old)
+	return err
 }
 
 // Delete removes an entry and records a tombstone so a later tidy-up pass (or a
@@ -485,9 +490,7 @@ func (s *Store) DeleteWithReason(id, reason string) error {
 	return s.deleteEntry(id, reason)
 }
 
-func (s *Store) deleteEntry(id, reason string) error { return s.deleteEntryQuiet(id, reason, true) }
-
-func (s *Store) deleteEntryQuiet(id, reason string, emit bool) error {
+func (s *Store) deleteEntry(id, reason string) error {
 	e, path, err := s.findEntry(id)
 	if err != nil {
 		return err
@@ -496,11 +499,14 @@ func (s *Store) deleteEntryQuiet(id, reason string, emit bool) error {
 		ID:        e.ID,
 		Scope:     e.Scope,
 		ProjectID: e.ProjectID,
-		BotID:     normalizeBotID(e.ProjectID, e.BotID),
+		BotID:     entryBotID(e.Scope, e.ProjectID, e.BotID),
 		Kind:      e.Kind,
 		Source:    e.Source,
 		DeletedAt: s.clock(),
 		Reason:    strings.TrimSpace(reason),
+	}
+	if s.rows != nil && e.Scope != ScopeGlobal {
+		return s.persistRow(id, Row{Type: "entry", Tombstone: &tomb})
 	}
 	if err := s.writeTombstone(tomb); err != nil {
 		return err
@@ -511,9 +517,7 @@ func (s *Store) deleteEntryQuiet(id, reason string, emit bool) error {
 	if err := s.syncIndex(e.Scope, e.ProjectID, e.BotID); err != nil {
 		return err
 	}
-	if emit {
-		s.emitRow(e.ID, Row{Type: "entry", Scope: e.Scope, ProjectID: e.ProjectID, BotID: e.BotID, Entry: &e}, true)
-	}
+
 	return nil
 }
 
@@ -532,6 +536,9 @@ type Tombstone struct {
 }
 
 func (s *Store) tombstoneExists(id string) (bool, error) {
+	if s.rows != nil {
+		return s.rows[id].Tombstone != nil, nil
+	}
 	_, err := statFile(s.tombstonePath(id))
 	if err == nil {
 		return true, nil
@@ -553,6 +560,16 @@ func (s *Store) IsTombstoned(id string) (bool, error) {
 // Tombstones lists deletion records, newest first. Malformed files are skipped:
 // a tombstone is a guard rail, not a source of truth.
 func (s *Store) Tombstones() ([]Tombstone, error) {
+	if s.rows != nil {
+		var out []Tombstone
+		for _, row := range s.rows {
+			if row.Tombstone != nil {
+				out = append(out, *row.Tombstone)
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].DeletedAt.After(out[j].DeletedAt) })
+		return out, nil
+	}
 	items, err := os.ReadDir(s.tombstonesDir())
 	if err != nil {
 		if isNotExist(err) {
