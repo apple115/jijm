@@ -62,7 +62,6 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/hostcore":   LayerInfra,
 	"jijm/internal/screencast": LayerInfra,
 	"jijm/internal/schedule":   LayerInfra,
-	"jijm/internal/layerfs":    LayerInfra,
 	"jijm/internal/bark":       LayerInfra,
 	"jijm/internal/engine":     LayerInfra,
 

@@ -1105,24 +1105,23 @@ func (s *Service) chatListLocked() []core.Chat {
 // empty role and bot references, which read as a user chat with no bot.
 func (s *Service) chatProjectionLocked(id string, chat *doc.ChatMeta) core.Chat {
 	return core.Chat{
-		ID:             id,
-		Title:          chat.Title,
-		SessionID:      chat.SessionID,
-		ProjectID:      chat.ProjectID,
-		Model:          chat.Model,
-		Effort:         chat.Effort,
-		Mode:           chat.Mode,
-		Engine:         chat.Engine,
-		Role:           chat.Role,
-		BotID:          chat.BotID,
-		ParentChat:     chat.ParentChat,
-		LayerFSProject: chat.LayerFSProject,
-		HostID:         chat.HostID,
-		Host:           s.chatHostNameLocked(chat.HostID),
-		Created:        chat.CreatedAt / 1000,
-		Updated:        chat.UpdatedAt,
-		AutoTitle:      chat.AutoTitle,
-		ArchivedAt:     chat.ArchivedAt,
+		ID:         id,
+		Title:      chat.Title,
+		SessionID:  chat.SessionID,
+		ProjectID:  chat.ProjectID,
+		Model:      chat.Model,
+		Effort:     chat.Effort,
+		Mode:       chat.Mode,
+		Engine:     chat.Engine,
+		Role:       chat.Role,
+		BotID:      chat.BotID,
+		ParentChat: chat.ParentChat,
+		HostID:     chat.HostID,
+		Host:       s.chatHostNameLocked(chat.HostID),
+		Created:    chat.CreatedAt / 1000,
+		Updated:    chat.UpdatedAt,
+		AutoTitle:  chat.AutoTitle,
+		ArchivedAt: chat.ArchivedAt,
 	}
 }
 
@@ -1965,21 +1964,20 @@ func (s *Service) insertChatRowLocked(chat core.Chat) error {
 	createdAt, updatedAt := chat.Created*1000, chat.Updated
 	autoTitle := chat.AutoTitle
 	if err := s.appendWorkspaceOpLocked("chat.upsert", LocalChatUpsert{
-		ID:             chat.ID,
-		Title:          &title,
-		ProjectID:      &projectID,
-		HostID:         &hostID,
-		Model:          &model,
-		Effort:         &effort,
-		Mode:           &mode,
-		Engine:         localOptionalString(chat.Engine),
-		Role:           localOptionalString(chat.Role),
-		BotID:          localOptionalString(chat.BotID),
-		ParentChat:     localOptionalString(chat.ParentChat),
-		LayerFSProject: localOptionalString(chat.LayerFSProject),
-		CreatedAt:      &createdAt,
-		UpdatedAt:      &updatedAt,
-		AutoTitle:      &autoTitle,
+		ID:         chat.ID,
+		Title:      &title,
+		ProjectID:  &projectID,
+		HostID:     &hostID,
+		Model:      &model,
+		Effort:     &effort,
+		Mode:       &mode,
+		Engine:     localOptionalString(chat.Engine),
+		Role:       localOptionalString(chat.Role),
+		BotID:      localOptionalString(chat.BotID),
+		ParentChat: localOptionalString(chat.ParentChat),
+		CreatedAt:  &createdAt,
+		UpdatedAt:  &updatedAt,
+		AutoTitle:  &autoTitle,
 	}); err != nil {
 		return err
 	}
@@ -2065,10 +2063,6 @@ func (s *Service) RebindChatHost(chatID, hostID string) error {
 		hostID = s.deviceID
 	}
 	chat := s.workspace.Chats[chatID]
-	if chat != nil && !chat.Deleted && chat.LayerFSProject != "" && s.chatHostChangeLocked(chat, hostID) {
-		s.mu.Unlock()
-		return errors.New("LayerFS 聊天绑定到工作区所在的 host")
-	}
 	clearSession := chat != nil && !chat.Deleted &&
 		strings.TrimSpace(chat.SessionID) != "" && s.chatHostChangeLocked(chat, hostID)
 	err := s.appendWorkspaceOpLocked("chat.upsert", LocalChatUpsert{ID: chatID, HostID: &hostID})
@@ -2126,7 +2120,7 @@ func (s *Service) RebindProjectHost(projectID, hostID string) ([]string, error) 
 		if chat == nil || chat.Deleted || chat.ProjectID != projectID {
 			continue
 		}
-		if chat.LayerFSProject == "" && s.chatFollowsProjectLocked(chat, oldHost) {
+		if s.chatFollowsProjectLocked(chat, oldHost) {
 			ids = append(ids, id)
 		}
 	}
@@ -2889,22 +2883,21 @@ type LocalProjectUpsert struct {
 }
 
 type LocalChatUpsert struct {
-	ID             string  `json:"id"`
-	Title          *string `json:"title,omitempty"`
-	ProjectID      *string `json:"project_id,omitempty"`
-	HostID         *string `json:"host_id,omitempty"`
-	Model          *string `json:"model,omitempty"`
-	Effort         *string `json:"effort,omitempty"`
-	Mode           *string `json:"mode,omitempty"`
-	Engine         *string `json:"engine,omitempty"`
-	Role           *string `json:"role,omitempty"`
-	BotID          *string `json:"bot_id,omitempty"`
-	ParentChat     *string `json:"parent_chat,omitempty"`
-	LayerFSProject *string `json:"layerfs_project,omitempty"`
-	CreatedAt      *int64  `json:"created_at,omitempty"`
-	UpdatedAt      *int64  `json:"updated_at,omitempty"`
-	AutoTitle      *bool   `json:"auto_title,omitempty"`
-	ArchivedAt     *int64  `json:"archived_at,omitempty"`
+	ID         string  `json:"id"`
+	Title      *string `json:"title,omitempty"`
+	ProjectID  *string `json:"project_id,omitempty"`
+	HostID     *string `json:"host_id,omitempty"`
+	Model      *string `json:"model,omitempty"`
+	Effort     *string `json:"effort,omitempty"`
+	Mode       *string `json:"mode,omitempty"`
+	Engine     *string `json:"engine,omitempty"`
+	Role       *string `json:"role,omitempty"`
+	BotID      *string `json:"bot_id,omitempty"`
+	ParentChat *string `json:"parent_chat,omitempty"`
+	CreatedAt  *int64  `json:"created_at,omitempty"`
+	UpdatedAt  *int64  `json:"updated_at,omitempty"`
+	AutoTitle  *bool   `json:"auto_title,omitempty"`
+	ArchivedAt *int64  `json:"archived_at,omitempty"`
 }
 
 // localOptionalString writes a field only when it carries a value, so a user

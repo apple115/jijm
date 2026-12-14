@@ -18,7 +18,6 @@ import (
 	"jijm/internal/doc"
 	"jijm/internal/engine"
 	"jijm/internal/fsutil"
-	"jijm/internal/layerfs"
 	"jijm/internal/localstore"
 	"jijm/internal/remote"
 	"jijm/internal/sshlogs"
@@ -48,7 +47,6 @@ type SessionConfig struct {
 type chatSession = engine.Turn
 
 type runtimeSession struct {
-	layerFSCwd      string
 	meta            core.Chat
 	items           []core.ChatItem
 	streamItems     []core.ChatItem
@@ -809,9 +807,6 @@ func (r *ChatRuntime) RefreshChatModels(chatID string) error {
 		return nil
 	}
 	_, cwd := r.prompt(c.meta)
-	if c.layerFSCwd != "" {
-		cwd = c.layerFSCwd
-	}
 	c.modelProbe = &id
 	if c.modelsErr != "" {
 		c.modelsErr = ""
@@ -1637,7 +1632,6 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	c.gen++
 	gen := c.gen
 	sshProject, sshChat := c.meta.ProjectID, c.meta.ID
-	layerFSProject := c.meta.LayerFSProject
 	c.starting = true
 	c.modelsErr = ""
 	c.hibernated = false
@@ -1646,14 +1640,6 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	go func() {
 		var session chatSession
 		var err error
-		if layerFSProject != "" {
-			path, openErr := layerfs.Open(r.ctx, layerFSProject, sshChat)
-			if openErr != nil {
-				err = fmt.Errorf("LayerFS 工作区不可用: %w", openErr)
-			} else {
-				setRuntimeWorkspace(&options, path)
-			}
-		}
 		var sshConfig string
 		var sshClose func()
 		if err == nil {
@@ -1710,9 +1696,6 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 				return
 			}
 			c.orch = session
-			if layerFSProject != "" {
-				c.layerFSCwd = options.Cwd
-			}
 			c.ready = false
 			c.sshClose = sshClose
 			c.sshLogs = sshConfig != ""
@@ -1720,14 +1703,6 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 			r.changed()
 		})
 	}()
-}
-
-func setRuntimeWorkspace(options *engine.Options, path string) {
-	base := options.Cwd
-	prompt := strings.Replace(options.SystemPrompt, claude.EnvironmentPrompt(base), claude.EnvironmentPrompt(path), 1)
-	prompt = strings.Replace(prompt, "\nProject cwd: "+base+"\n", "\nProject cwd: "+path+"\n", 1)
-	options.SystemPrompt = strings.Replace(prompt, "\n- pass --cwd "+base+"\n", "\n- pass --cwd "+path+"\n", 1)
-	options.Cwd = path
 }
 
 func (r *ChatRuntime) options(c *runtimeSession, engineID engine.ID) engine.Options {
@@ -3287,12 +3262,6 @@ func (r *ChatRuntime) startBtw(c *runtimeSession) error {
 		return remote.ErrUnknownChat
 	}
 	options := r.options(c, runtimeEngine(c.meta))
-	if c.meta.LayerFSProject != "" {
-		if c.layerFSCwd == "" {
-			return errors.New("LayerFS 工作区尚未打开")
-		}
-		setRuntimeWorkspace(&options, c.layerFSCwd)
-	}
 	options.ForkSession = options.Resume != ""
 	options.NoSessionPersistence = true
 	options.ChatID = c.meta.ID + ":btw"
