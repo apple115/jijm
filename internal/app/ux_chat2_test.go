@@ -51,7 +51,7 @@ func TestChatToolFoldLines(t *testing.T) {
 		ToolDetail: `{"file_path":"/private/tmp/claude-501/-Users-me-Develop-jijm--claude-worktrees-ipad-sketch-works/README.md"}`,
 		ToolDone:   true, ToolOK: true, Time: start, ToolEnd: start.Add(420 * time.Millisecond),
 	}
-	if got, want := chatToolRowFoldLine(read), "Read · ipad-sketch-works · 0.4s"; got != want {
+	if got, want := chatToolRowFoldLine(read), "read · ipad-sketch-works · 0.4s"; got != want {
 		t.Errorf("lone read line = %q, want %q", got, want)
 	}
 	bash := ChatItem{
@@ -111,7 +111,7 @@ func TestLoneToolFoldsAndExpands(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
-	const step = "process step Read /private/tmp/claude-501/-Users-me-Develop-jijm--claude-worktrees-ipad-sketch-works/README.md"
+	const step = "process step read /private/tmp/claude-501/-Users-me-Develop-jijm--claude-worktrees-ipad-sketch-works/README.md"
 	if _, ok := tt.Find(step); !ok {
 		t.Fatalf("process step line missing: %q", tt.Texts())
 	}
@@ -144,10 +144,10 @@ func TestInlineProcessDetailFolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
-	if err := tt.Click("process step Bash alpha-1"); err != nil {
+	if err := tt.Click("process step bash alpha-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("process step Bash beta-1"); err != nil {
+	if err := tt.Click("process step bash beta-1"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -237,7 +237,7 @@ func TestChatToolGroupFailureCounts(t *testing.T) {
 		t.Errorf("label = %q, want %q", got, want)
 	}
 	tip := chatToolGroupFailureTip(tools)
-	if !strings.Contains(tip, "Bash go test ./...") || !strings.Contains(tip, "Edit main.go") {
+	if !strings.Contains(tip, "bash go test ./...") || !strings.Contains(tip, "edit main.go") {
 		t.Errorf("tip does not name both failures: %q", tip)
 	}
 	if strings.Contains(tip, "README.md") || strings.Contains(tip, "sleep 1") {
@@ -262,7 +262,7 @@ func TestChatToolGroupFailureCounts(t *testing.T) {
 	if running != 0 || failed != 1 || unknown != 1 {
 		t.Fatalf("unknown counts = running %d, failed %d, unknown %d", running, failed, unknown)
 	}
-	if tip := chatToolGroupFailureTip(tools); tip != "Edit a.go" {
+	if tip := chatToolGroupFailureTip(tools); tip != "edit a.go" {
 		t.Errorf("failed tip = %q, want only the failed call", tip)
 	}
 }

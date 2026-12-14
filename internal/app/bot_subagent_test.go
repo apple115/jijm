@@ -34,7 +34,7 @@ func TestBotConversationViewHidesSubagentRows(t *testing.T) {
 	if !tt.HasText("测试已核对。") {
 		t.Fatalf("the Bot's own reply is missing: %q", tt.Texts())
 	}
-	if !tt.HasText("Task") {
+	if !tt.HasText("task") {
 		t.Fatalf("the Bot's own Task capsule is missing: %q", tt.Texts())
 	}
 }

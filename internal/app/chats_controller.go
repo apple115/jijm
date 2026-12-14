@@ -1482,13 +1482,41 @@ func chatHeaderAge(at, now time.Time) string {
 	return relativeTime(at.Unix(), now)
 }
 
-// chatToolVerbName is the raw tool name with a fallback, for the expanded
-// row's heading. It is a name, not a sentence.
-func chatToolVerbName(item ChatItem) string {
-	if name := strings.TrimSpace(item.ToolName); name != "" {
-		return name
+// chatToolDisplayName is a tool name as the UI reads it. Engines disagree on
+// case and shape — Claude sends Read and WebFetch, agy read_file and
+// run_command — so every name shows in one shape: lower case words joined by
+// "_".
+func chatToolDisplayName(name string) string {
+	runes := []rune(strings.TrimSpace(name))
+	if len(runes) == 0 {
+		return "tool"
 	}
-	return "tool"
+	var b strings.Builder
+	b.Grow(len(name) + 4)
+	for i, r := range runes {
+		if r < 'A' || r > 'Z' {
+			b.WriteRune(r)
+			continue
+		}
+		// Read keeps no word break, WebFetch and NotebookEdit gain one, and an
+		// acronym such as MCPFetch breaks before the word after it.
+		prev := rune(0)
+		if i > 0 {
+			prev = runes[i-1]
+		}
+		if i > 0 && ((prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') ||
+			(i+1 < len(runes) && runes[i+1] >= 'a' && runes[i+1] <= 'z')) {
+			b.WriteByte('_')
+		}
+		b.WriteRune(r + ('a' - 'A'))
+	}
+	return b.String()
+}
+
+// chatToolVerbName is the tool name as the expanded row's heading shows it.
+// It is a name, not a sentence.
+func chatToolVerbName(item ChatItem) string {
+	return chatToolDisplayName(item.ToolName)
 }
 
 // chatToolFoldLine is one tool call's collapsed line: the verb and a short
@@ -1501,7 +1529,7 @@ func chatToolFoldLine(item ChatItem) string {
 		}
 	}
 	target := chatToolTarget(item)
-	if target == "" || target == verb {
+	if target == "" || strings.EqualFold(target, verb) {
 		return verb
 	}
 	return verb + " · " + target
@@ -1536,7 +1564,7 @@ func chatToolGroupFoldLine(tools []ChatItem) string {
 // chatToolCommand is the Bash command itself. The raw input keeps the whole
 // command even when the stored detail line was shortened for the document.
 func chatToolCommand(item ChatItem) string {
-	if command, ok := chatToolInputString(item, "command"); ok {
+	if command, ok := chatToolInputString(item, "command", "commandline", "cmd"); ok {
 		return command
 	}
 	return strings.TrimSpace(item.ToolDetail)
@@ -1546,10 +1574,7 @@ func chatToolCommand(item ChatItem) string {
 // pattern, a description, or the first file the row already tracked. Raw
 // JSON never becomes the target.
 func chatToolTarget(item ChatItem) string {
-	if strings.EqualFold(item.ToolName, "Bash") {
-		return ""
-	}
-	if path, ok := chatToolInputString(item, "file_path", "notebook_path", "path"); ok {
+	if path, ok := chatToolInputString(item, "file_path", "notebook_path", "path", "absolute_path", "target_file"); ok {
 		return chatToolTargetBase(path)
 	}
 	if value, ok := chatToolInputString(item, "pattern", "query"); ok {
@@ -1558,11 +1583,16 @@ func chatToolTarget(item ChatItem) string {
 	if value, ok := chatToolInputString(item, "url"); ok {
 		return truncate(chatToolURLTarget(value), 48)
 	}
-	if value, ok := chatToolInputString(item, "command"); ok {
+	if value, ok := chatToolInputString(item, "command", "commandline", "cmd"); ok {
 		return truncate(chatOutboxFirstLine(value), 72)
 	}
 	if value, ok := chatToolInputString(item, "description", "subject", "prompt"); ok {
 		return truncate(chatOutboxFirstLine(value), 60)
+	}
+	// A shell's detail is its command, not a path, so it never loses its head
+	// to the basename below.
+	if strings.EqualFold(item.ToolName, "Bash") || strings.EqualFold(item.ToolName, "run_command") {
+		return truncate(chatOutboxFirstLine(item.ToolDetail), 72)
 	}
 	if detail := chatOutboxFirstLine(item.ToolDetail); detail != "" && !strings.HasPrefix(detail, "{") {
 		if strings.ContainsAny(detail, `/\`) {
@@ -1655,11 +1685,19 @@ func chatToolInputObject(item ChatItem) map[string]any {
 	return nil
 }
 
+// chatToolInputString reads the first string argument among keys. Keys match
+// case-insensitively because engines disagree: Claude writes file_path, agy
+// writes Path and CommandLine.
 func chatToolInputString(item ChatItem, keys ...string) (string, bool) {
 	object := chatToolInputObject(item)
 	for _, key := range keys {
-		if value, ok := object[key].(string); ok && strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value), true
+		for name, raw := range object {
+			if !strings.EqualFold(name, key) {
+				continue
+			}
+			if value, ok := raw.(string); ok && strings.TrimSpace(value) != "" {
+				return strings.TrimSpace(value), true
+			}
 		}
 	}
 	return "", false
@@ -1737,7 +1775,7 @@ func chatToolFailureLine(tools []ChatItem) string {
 		}
 		if strings.EqualFold(tool.ToolName, "Bash") {
 			if command := chatOutboxFirstLine(chatToolCommand(tool)); command != "" {
-				return "Bash " + command
+				return chatToolVerbName(tool) + " " + command
 			}
 		}
 		if line := chatToolFoldLine(tool); line != "" {
@@ -1967,7 +2005,7 @@ func chatToolGroupFailureTip(tools []ChatItem) string {
 		if !tool.ToolDone || tool.ToolOK {
 			continue
 		}
-		line := strings.TrimSpace(tool.ToolName)
+		line := chatToolVerbName(tool)
 		if detail := chatOutboxFirstLine(tool.ToolDetail); detail != "" {
 			if line != "" {
 				line += " "

@@ -196,11 +196,23 @@ func (a *App) turnProcessWindow(row chatRow) {
 
 // Keep the latest call distinct. Consecutive successful reads and searches
 // share a preview line, but each original call remains available inline.
+//
+// Every line carries its tool name: read at a glance, "run_command go test
+// ./internal/app" says more than the bare command, and a step that has no
+// argument still shows what ran.
+func processPreviewLine(item ChatItem) string {
+	name := chatToolVerbName(item)
+	if arg := chatToolTarget(item); arg != "" && !strings.EqualFold(arg, name) {
+		return name + " " + arg
+	}
+	return name
+}
+
 func processPreview(tools []ChatItem) {
 	t := ui.Current().Theme()
 	for i := max(0, len(tools)-processPreviewLimit); i < len(tools); i++ {
 		item := tools[i]
-		line := chatToolFoldLine(item)
+		line := processPreviewLine(item)
 		switch item.ToolName {
 		case "Read", "Grep", "Glob":
 			start := i
@@ -212,7 +224,7 @@ func processPreview(tools []ChatItem) {
 				i++
 			}
 			if i > start {
-				line = fmt.Sprintf("%s × %d", item.ToolName, i-start+1)
+				line = fmt.Sprintf("%s × %d", chatToolVerbName(item), i-start+1)
 			}
 		}
 		color := t.Text
@@ -224,7 +236,7 @@ func processPreview(tools []ChatItem) {
 		case i < len(tools)-1:
 			color = t.TextMuted
 		}
-		ui.Text(line).Style(s.Width(s.Fill), s.Padding(2, 0), s.FontSize(textSize(textInterface, 0)), s.TextColor(color), s.SingleLine(true), s.MinWidth(0))
+		ui.Text(line).Style(s.Width(s.Fill), s.Padding(2, 0), s.FontSize(textSize(textInterface, 0)), s.TextColor(color), s.MaxLines(1), s.MinWidth(0))
 	}
 }
 
@@ -338,11 +350,7 @@ func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 }
 
 func chatProcessToolBadge(item ChatItem) string {
-	name := strings.TrimSpace(item.ToolName)
-	if name == "" {
-		return "tool"
-	}
-	return truncate(name, 24)
+	return truncate(chatToolVerbName(item), 24)
 }
 
 func chatProcessToolArg(item ChatItem) (string, bool) {

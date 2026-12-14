@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,7 +48,7 @@ func TestRunningProcessPreviewAndInlineToggle(t *testing.T) {
 	if !ok || !tt.HasText("执行中 · 3 步") {
 		t.Fatalf("missing running state: %q", tt.Texts())
 	}
-	for _, line := range []string{"Edit · chat_process_view.go", "go test ./internal/app", "Read · chat_process_view.go"} {
+	for _, line := range []string{"edit chat_process_view.go", "bash go test ./internal/app", "read chat_process_view.go"} {
 		prev, ok := tt.Find(line)
 		if !ok || prev.Y >= step.Y || countText(tt.Texts(), line) != 1 {
 			t.Fatalf("expected %q above the following line exactly once: %q", line, tt.Texts())
@@ -60,7 +61,7 @@ func TestRunningProcessPreviewAndInlineToggle(t *testing.T) {
 	c.touchItems()
 	a.mirrorActive(c)
 	tt.Frame()
-	if tt.HasText("Read · chat_process_view.go") || !tt.HasText("go build .") || !tt.HasText("go test ./internal/app") {
+	if tt.HasText("read chat_process_view.go") || !tt.HasText("bash go build .") || !tt.HasText("bash go test ./internal/app") {
 		t.Fatalf("preview did not roll forward: %q", tt.Texts())
 	}
 	const next = "turn process 执行过程 4 步"
@@ -68,7 +69,7 @@ func TestRunningProcessPreviewAndInlineToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("Edit · chat_process_view.go") || !tt.HasText("internal/app/chat_process_view.go") {
+	if tt.HasText("edit chat_process_view.go") || !tt.HasText("internal/app/chat_process_view.go") {
 		t.Fatalf("inline steps should replace the preview: %q", tt.Texts())
 	}
 	c.items[4].ToolDone, c.items[4].ToolOK = true, true
@@ -76,14 +77,14 @@ func TestRunningProcessPreviewAndInlineToggle(t *testing.T) {
 	a.remoteChats["host-1"].snapshot.Items = nil
 	a.remoteChats["host-1"].hostChats = map[string]remote.ChatSummary{c.meta.ID: {Status: "idle", TurnRunning: boolPtr(false)}}
 	tt.Frame()
-	if !tt.HasText("已执行 4 个步骤") || !tt.HasText("go build .") {
+	if !tt.HasText("已执行 4 个步骤") || !tt.HasText("bash go build .") {
 		t.Fatalf("settling closed the timeline: %q", tt.Texts())
 	}
 	if err := tt.Click(next); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("go build .") {
+	if tt.HasText("bash go build .") {
 		t.Fatalf("settled preview remained: %q", tt.Texts())
 	}
 }
@@ -94,7 +95,7 @@ func TestProcessPreviewBetweenCalls(t *testing.T) {
 	c.items[3].ToolDone, c.items[3].ToolOK = true, true
 	c.touchItems()
 	tt.Frame()
-	if !tt.HasText("执行中 · 3 步") || !tt.HasText("Edit · chat_process_view.go") {
+	if !tt.HasText("执行中 · 3 步") || !tt.HasText("edit chat_process_view.go") {
 		t.Fatalf("preview vanished while the host was between calls: %q", tt.Texts())
 	}
 	c.items = append(c.items,
@@ -104,8 +105,44 @@ func TestProcessPreviewBetweenCalls(t *testing.T) {
 	c.touchItems()
 	a.mirrorActive(c)
 	tt.Frame()
-	if !tt.HasExactText("Read × 2") || !tt.HasExactText("Read · c.go") {
+	if !tt.HasExactText("read × 2") || !tt.HasExactText("read c.go") {
 		t.Fatalf("repeated reads obscured the current call: %q", tt.Texts())
+	}
+}
+
+// An engine's own argument keys must reach the ghost line: agy writes
+// CommandLine and Path where Claude writes command and file_path, and an
+// unread argument leaves a step that says only its tool's name.
+func TestProcessPreviewReadsEveryEngineKey(t *testing.T) {
+	a, tt := runningProcessFixture(t)
+	c := a.active()
+	c.items = append(c.items,
+		ChatItem{ID: "agy-1", Kind: ChatTool, ToolName: "run_command", ToolInput: json.RawMessage(`{"CommandLine":"git status --short"}`), ToolDone: true, ToolOK: true},
+		ChatItem{ID: "agy-2", Kind: ChatTool, ToolName: "edit_file", ToolInput: json.RawMessage(`{"Path":"internal/app/chat_history.go"}`)})
+	c.touchItems()
+	a.mirrorActive(c)
+	tt.Frame()
+	if !tt.HasExactText("run_command git status --short") || !tt.HasExactText("edit_file chat_history.go") {
+		t.Fatalf("engine argument keys did not reach the preview: %q", tt.Texts())
+	}
+}
+
+// Every engine's tool name reads the same way: Claude's PascalCase becomes the
+// lower case snake shape agy already sends.
+func TestToolDisplayNameShape(t *testing.T) {
+	for name, want := range map[string]string{
+		"Read":         "read",
+		"Bash":         "bash",
+		"WebFetch":     "web_fetch",
+		"NotebookEdit": "notebook_edit",
+		"MCPFetch":     "mcp_fetch",
+		"read_file":    "read_file",
+		"run_command":  "run_command",
+		"":             "tool",
+	} {
+		if got := chatToolDisplayName(name); got != want {
+			t.Fatalf("chatToolDisplayName(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -131,7 +168,7 @@ func TestChatProcessShots(t *testing.T) {
 	a.remoteChats["host-1"].snapshot.Items = nil
 	a.remoteChats["host-1"].hostChats = map[string]remote.ChatSummary{c.meta.ID: {Status: "idle", TurnRunning: boolPtr(false)}}
 	tt.Frame()
-	if !tt.HasText("已执行 3 个步骤") || tt.HasText("Edit · chat_process_view.go") {
+	if !tt.HasText("已执行 3 个步骤") || tt.HasText("edit chat_process_view.go") {
 		t.Fatalf("the settled frame did not drop its step line: %q", tt.Texts())
 	}
 	saveShot(t, filepath.Join(dir, "settled.png"), tt)

@@ -194,14 +194,14 @@ func TestTurnProcessRendersInlineStepsAndDetails(t *testing.T) {
 		t.Fatalf("steps must expand in the transcript above the reply: before=%v after=%v", before, after)
 	}
 
-	if err := tt.Click("process step Bash git status"); err != nil {
+	if err := tt.Click("process step bash git status"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !tt.HasText("clean tree") || !a.toolGroups["tool:1"] {
 		t.Fatalf("clicking process step did not open detail: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
 	}
-	if err := tt.Click("process step Bash git status"); err != nil {
+	if err := tt.Click("process step bash git status"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -276,7 +276,7 @@ func TestInlineProcessAcrossChatSwitchAndReplay(t *testing.T) {
 		t.Fatalf("opening a process also opened its first step: %q", tt.Texts())
 	}
 
-	if err := tt.Click("process step Bash git status"); err != nil {
+	if err := tt.Click("process step bash git status"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
