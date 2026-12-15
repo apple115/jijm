@@ -32,6 +32,13 @@ func chatProcessChipRunning(toolCount int) string {
 	return fmt.Sprintf("执行中 · %d 步", toolCount)
 }
 
+func chatProcessChipInterrupted(unfinished int) string {
+	if unfinished == 1 {
+		return "执行已中断 · 1 步未完成"
+	}
+	return fmt.Sprintf("执行已中断 · %d 步未完成", unfinished)
+}
+
 func chatProcessChipLabel(toolCount, failed int) string {
 	label := fmt.Sprintf("turn process 执行过程 %d 步", toolCount)
 	if failed > 0 {
@@ -93,6 +100,15 @@ func (a *App) turnProcessWindow(row chatRow) {
 	live := sel(a, func() bool {
 		return !last.ToolUnknown && a.liveToolID() == last.ID
 	})
+	// A call with no result is only "running" while the chat has a live
+	// engine. After a host restart or crash the same row is a dead step, not
+	// a finished one: say so instead of letting the turn look quietly done.
+	unfinished := 0
+	for _, tool := range tools {
+		if !tool.ToolDone && !tool.ToolUnknown {
+			unfinished++
+		}
+	}
 	key := "proc:" + row.key()
 	moreKey, failedKey := "proc-more:"+row.key(), "proc-failed:"+row.key()
 	open := a.foldSignal(key, toolFoldGroup)
@@ -164,14 +180,18 @@ func (a *App) turnProcessWindow(row chatRow) {
 			chip.Children(func() {
 				ui.Dynamic(func() {
 					label := fmt.Sprintf("已执行 %d 个步骤", len(tools))
+					labelColor := s.Palette.TextMuted
 					duration := ""
 					if live.Get() {
 						processPulseDot(5, s.Palette.TextMuted)
 						label = chatProcessChipRunning(len(tools))
+					} else if unfinished > 0 {
+						label = chatProcessChipInterrupted(unfinished)
+						labelColor = s.Palette.Danger
 					} else {
 						duration = chatToolDuration(tools)
 					}
-					ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(labelColor), s.SingleLine(true))
 					if duration != "" {
 						ui.Text("· "+duration).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 					}
@@ -280,6 +300,8 @@ func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.Danger), s.NoShrink(true))
 				case live.Get() && !item.ToolDone && !item.ToolUnknown:
 					processPulseDot(6, s.Palette.TextMuted)
+				case !item.ToolDone && !item.ToolUnknown:
+					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(s.Palette.Danger), s.NoShrink(true))
 				case item.ToolUnknown:
 					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(jui.InkTertiaryColor(t)), s.NoShrink(true))
 				default:

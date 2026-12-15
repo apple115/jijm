@@ -173,3 +173,20 @@ func TestChatProcessShots(t *testing.T) {
 	}
 	saveShot(t, filepath.Join(dir, "settled.png"), tt)
 }
+
+// A host restart or crash kills the engine between tool start and tool end.
+// The transcript must name that dead step as interrupted instead of settling
+// into the same quiet "已执行 N 个步骤" as a finished turn.
+func TestProcessWindowNamesAnInterruptedStep(t *testing.T) {
+	a, tt := runningProcessFixture(t)
+	c := a.active()
+	a.remoteChats["host-1"].snapshot.Items = nil
+	a.remoteChats["host-1"].hostChats = map[string]remote.ChatSummary{c.meta.ID: {Status: "idle", TurnRunning: boolPtr(false)}}
+	tt.Frame()
+	if !tt.HasText("执行已中断 · 1 步未完成") {
+		t.Fatalf("interrupted step not named: %q", tt.Texts())
+	}
+	if tt.HasText("执行中 · 3 步") {
+		t.Fatalf("dead turn still reads as running: %q", tt.Texts())
+	}
+}
