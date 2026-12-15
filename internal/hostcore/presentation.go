@@ -40,13 +40,7 @@ func (r *ChatRuntime) UpdateChatPresentation(chatID string, want remote.ChatPres
 		}
 	}
 	if want.Archived != nil {
-		r.loadItems(c)
-		state := bottools.ArchiveState{
-			Board:       boardChatFromHeadless(meta, c.items),
-			HostRunning: c.busy(),
-			LiveRun:     r.hasLiveRun(meta.ID),
-		}
-		move, err := bottools.PlanArchive(meta, state, *want.Archived)
+		move, err := bottools.PlanArchive(meta, *want.Archived)
 		if err != nil {
 			return fmt.Errorf("%w: %s", remote.ErrChatRefused, policyReason(err))
 		}
@@ -87,23 +81,6 @@ func chatTitle(raw string) (string, bool) {
 		name = string(runes[:bottools.ChatTitleRunes])
 	}
 	return name, true
-}
-
-// hasLiveRun reports a worker run still attached to the chat. Hiding a chat
-// whose work is still running would hide the work.
-func (r *ChatRuntime) hasLiveRun(chatID string) bool {
-	if r.cfg.Runs == nil {
-		return false
-	}
-	for _, run := range r.cfg.Runs() {
-		if strings.TrimSpace(run.ChatID) != chatID {
-			continue
-		}
-		if strings.ToLower(strings.TrimSpace(run.State)) == "live" {
-			return true
-		}
-	}
-	return false
 }
 
 // policyReason drops the package prefix bottools puts on a refusal, so a client

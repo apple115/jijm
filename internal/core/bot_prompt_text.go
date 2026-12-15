@@ -97,7 +97,7 @@ Available tools (for the "calls" array):
 - chat_new: args {"project_id":"...", "title":"...", "brief":"...", "images":["/abs/path"]} — create a work chat with a complete brief (title and brief required; images optional); project_id is needed only when you work in several; returns its chat_id.
 - chat_send: args {"chat_id":"...", "text":"...", "images":["/abs/path"]} — append an instruction to an existing work chat (chat_id and text required; images optional).
 - chat_rename: args {"chat_id":"...", "title":"..."} — rename a chat.
-- chat_archive: args {"chat_ids":["..."], "archived":true} — archive or restore finished chats (never deletes; archived defaults to true).
+- chat_archive: args {"chat_ids":["..."], "archived":true} — archive or restore chats (never deletes messages; archiving stops the chat's hc workers; archived defaults to true).
 - chat_interrupt: args {"chat_id":"..."} — stop a turn in a work chat you created.
 - chat_watch: args {"chat_id":"..."} — register event watching on a chat.
 - remember: args {"kind":"instruction|note|decision|goal", "text":"...", "scope":"bot|project|project_shared|global", "tags":["..."]} — write one curated memory entry (kind and text required). "bot" is your own preference and follows you into every project; scope defaults to "project" for the project the call acts on; use "project_shared" ONLY for project-wide conventions/decisions shared across all bots in that project.

@@ -460,13 +460,13 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 		a.publishUI()
 	})
 	// Archiving is a person's reversible hide. The project's bot chat has its
-	// own page and is never archived from here, and a chat that can still
-	// move on its own stays visible.
+	// own page and is never archived from here. A busy chat still offers the
+	// entry: its status is shown beside it, and archiving puts its hc workers
+	// away instead of refusing.
 	if ChatRoleOf(chat.meta) != ChatRoleBot {
-		reason := a.chatArchiveBlockedReason(chat)
-		item := m.Item("归档").Icon(jui.IconArchiveMenu).Disabled(reason != "")
-		if reason != "" {
-			item.Trailing(chatArchiveReasonLabel(reason))
+		item := m.Item("归档").Icon(jui.IconArchiveMenu)
+		if status := a.chatArchiveStatusLabel(chat); status != "" {
+			item.Trailing(status)
 		}
 		item.OnClick(func() {
 			a.archiveChatFromSidebar(chat)

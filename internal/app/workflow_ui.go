@@ -746,7 +746,7 @@ func (a *App) confirmDeleteView() {
 				canArchive := false
 				var chatToArchive *chatState
 				if d.kind == deleteChatKind {
-					if c := a.chatByID(d.id); c != nil && ChatRoleOf(c.meta) != ChatRoleBot && a.chatArchiveBlockedReason(c) == "" {
+					if c := a.chatByID(d.id); c != nil && ChatRoleOf(c.meta) != ChatRoleBot && !chatArchived(c) {
 						canArchive = true
 						chatToArchive = c
 					}

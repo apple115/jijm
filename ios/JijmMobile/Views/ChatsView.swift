@@ -199,7 +199,7 @@ struct ChatsView: View {
                     }
                 }
             } label: {
-                Label(chat.archivedAt > 0 ? "恢复对话" : "归档对话", systemImage: "archivebox")
+                Label(archiveRowLabel(chat), systemImage: "archivebox")
             }
             Divider()
             Button(role: .destructive) {
@@ -209,6 +209,14 @@ struct ChatsView: View {
             }
         }
         .accessibilityIdentifier("chats.row.\(chat.id)")
+    }
+
+    private func archiveRowLabel(_ chat: ChatSummary) -> String {
+        if chat.archivedAt > 0 { return "恢复对话" }
+        if let status = model.chatArchiveStatus(id: chat.id) {
+            return "归档对话（\(status)）"
+        }
+        return "归档对话"
     }
 
     private func chatRow(_ chat: ChatSummary) -> some View {

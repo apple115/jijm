@@ -97,7 +97,7 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 			icon:     jui.IconPencil,
 			run:      func() { a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title) },
 		})
-		if ChatRoleOf(chat.meta) != ChatRoleBot && a.chatArchiveBlockedReason(chat) == "" {
+		if ChatRoleOf(chat.meta) != ChatRoleBot && !chatArchived(chat) {
 			all = append(all, commandPaletteItem{
 				id:       "cmd:archive-chat",
 				category: i18n.T("Chat", "对话"),

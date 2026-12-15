@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"jijm/internal/core/bottools"
+	"jijm/internal/host"
 	"jijm/internal/i18n"
 )
 
@@ -21,8 +22,8 @@ import (
 // the archive page shows here, and chat.presentation lets a phone move it. One
 // host bit, so archiving on any device hides the chat on all of them.
 
-// ErrChatArchiveRefused is the policy refusal: the chat is running, waiting
-// for a person, or is the project bot's own conversation.
+// ErrChatArchiveRefused is the policy refusal for a chat that cannot be
+// archived at all: only the project bot's own conversation.
 var ErrChatArchiveRefused = errors.New("app: chat cannot be archived")
 
 // chatArchived reports the persisted state. A chat loaded from a document
@@ -31,10 +32,9 @@ func chatArchived(c *chatState) bool {
 	return c != nil && c.meta.ArchivedAt > 0
 }
 
-// chatArchiveBlockedReason says why c may not be archived right now, or ""
-// when it is done/idle. A live worker run, a running host turn and a pending
-// question all mean the conversation can still move on its own; hiding it
-// then would leave work running out of sight.
+// archiveState projects what c is still doing: a live worker run, a running
+// host turn and a pending question are shown beside 归档 as its status. They
+// do not block archiving; the archive path tears the chat's hc workers down.
 func (a *App) archiveState(c *chatState) bottools.ArchiveState {
 	var state bottools.ArchiveState
 	if c == nil {
@@ -56,29 +56,25 @@ func (a *App) archiveState(c *chatState) bottools.ArchiveState {
 	return state
 }
 
-func (a *App) chatArchiveBlockedReason(c *chatState) string {
-	if c == nil {
-		return "the chat is not loaded"
+// chatArchiveStatusLabel is the short trailing text the archive menu shows
+// while a chat is still busy. The entry stays clickable; the label only says
+// what archiving will put away.
+func (a *App) chatArchiveStatusLabel(c *chatState) string {
+	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
+		return ""
 	}
-	if _, err := bottools.PlanArchive(c.meta, a.archiveState(c), true); err != nil {
-		msg := err.Error()
-		if i := strings.LastIndex(msg, ": "); i >= 0 {
-			msg = msg[i+2:]
-		}
-		return msg
-	}
-	return ""
+	return chatArchiveReasonLabel(bottools.ArchiveActivity(a.archiveState(c)))
 }
 
 // applyChatArchive is the pure state transition: it checks the policy and
 // moves the stamp, but leaves persistence to the caller. Idempotent: a chat
-// already in that state changes nothing. Archiving is gated by
-// chatArchiveBlockedReason; restoring is always allowed.
+// already in that state changes nothing. Only the bot chat is refused;
+// restoring is always allowed.
 func (a *App) applyChatArchive(c *chatState, archived bool, now time.Time) (bool, error) {
 	if c == nil {
 		return false, fmt.Errorf("%w: chat is not loaded", ErrChatArchiveRefused)
 	}
-	changed, err := bottools.PlanArchive(c.meta, a.archiveState(c), archived)
+	changed, err := bottools.PlanArchive(c.meta, archived)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrChatArchiveRefused, err)
 	}
@@ -115,6 +111,10 @@ func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool,
 		a.setChatUnread(c.meta.ID, false)
 	}
 	a.saveChats()
+	if archived {
+		a.closeAllChatTerminals(c)
+		a.closeChatHCWorkers(c.meta.ID)
+	}
 	chatID := c.meta.ID
 	wantArchived := archived
 	appliedStamp := c.meta.ArchivedAt
@@ -146,9 +146,9 @@ func (a *App) unarchiveChatForTurn(c *chatState) {
 	a.saveChats()
 }
 
-// chatArchiveReasonLabel turns an internal refusal into the short Chinese
-// trailing text the sidebar menu shows. An internal sentence must never
-// reach the person; an unknown reason falls back to a plain "not now".
+// chatArchiveReasonLabel turns an internal activity sentence into the short
+// Chinese trailing text the sidebar menu shows. An internal sentence must
+// never reach the person; an unknown reason stays quiet.
 func chatArchiveReasonLabel(reason string) string {
 	switch reason {
 	case "":
@@ -162,8 +162,24 @@ func chatArchiveReasonLabel(reason string) string {
 	case "a worker run is live":
 		return "worker 运行中"
 	default:
-		return "暂不可归档"
+		return ""
 	}
+}
+
+// closeChatHCWorkers ends and removes the chat's hc workers in the
+// background. Archiving hides the conversation, so its workers must not keep
+// running unseen. Best effort: hc events reconcile the list afterwards.
+func (a *App) closeChatHCWorkers(chatID string) {
+	ops := a.workerRPC()
+	chatID = strings.TrimSpace(chatID)
+	if ops == nil || chatID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), chatTerminalRPCTimeout)
+		defer cancel()
+		_ = host.CloseChatWorkers(ctx, ops, chatID)
+	}()
 }
 
 // archiveChatFromSidebar is the sidebar menu's archive: it applies the
@@ -186,7 +202,6 @@ func (a *App) archiveChatFromSidebar(c *chatState) {
 	if !changed {
 		return
 	}
-	a.closeAllChatTerminals(c)
 	title := sidebarChatTitle(c.meta.Title)
 	a.notifyUndo(i18n.Tf("Archived %q", "已归档「%s」", title), i18n.T("Undo", "撤销"), func() {
 		if _, err := a.setChatArchived(c, false, time.Now()); err != nil {

@@ -749,10 +749,17 @@ struct ChatView: View {
         model.chatArchiveBlocker(id: chatID)
     }
 
-    /// The refusal rides in the item itself: an iOS menu has no subtitle, and
-    /// a greyed item with no reason reads as a bug.
+    private var archiveStatus: String? {
+        model.chatArchiveStatus(id: chatID)
+    }
+
+    /// The refusal or the live activity rides in the item itself: an iOS menu
+    /// has no subtitle. Busy chats still show their status but stay clickable;
+    /// only a bot's own conversation is disabled.
     private var archiveLabel: String {
-        archiveBlocker.map { "归档对话（\($0)）" } ?? "归档对话"
+        if let blocker = archiveBlocker { return "归档对话（\(blocker)）" }
+        if let status = archiveStatus { return "归档对话（\(status)）" }
+        return "归档对话"
     }
 
     /// Archiving leaves this screen: the chat no longer belongs in the list

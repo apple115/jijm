@@ -390,7 +390,6 @@ func (t *BotTools) chatArchive(scope botToolScope, raw json.RawMessage) (any, er
 		archived = *args.Archived
 	}
 	now := t.now()
-	runs := t.runs()
 	out := botToolChatArchiveResult{
 		Archived: archived,
 		Results:  make([]botToolChatArchiveItem, 0, len(args.ChatIDs)),
@@ -405,7 +404,7 @@ func (t *BotTools) chatArchive(scope botToolScope, raw json.RawMessage) (any, er
 			continue
 		}
 		item.Title = meta.Title
-		changed, err := t.archiveChat(meta, archived, now, runs)
+		changed, err := t.archiveChat(meta, archived, now)
 		if err != nil {
 			item.Reason = err.Error()
 			out.Failed++
@@ -428,12 +427,8 @@ func (t *BotTools) chatArchive(scope botToolScope, raw json.RawMessage) (any, er
 	return out, nil
 }
 
-func (t *BotTools) archiveChat(meta core.Chat, archived bool, now time.Time, runs []core.Run) (bool, error) {
-	state := bottools.ArchiveState{
-		Board:   t.boardChat(meta),
-		LiveRun: len(t.liveRuns(meta.ID, runs)) > 0,
-	}
-	changed, err := bottools.PlanArchive(meta, state, archived)
+func (t *BotTools) archiveChat(meta core.Chat, archived bool, now time.Time) (bool, error) {
+	changed, err := bottools.PlanArchive(meta, archived)
 	if err != nil {
 		return false, err
 	}

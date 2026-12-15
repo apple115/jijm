@@ -52,9 +52,9 @@ func chatArchiveShotFixture(t *testing.T) (*App, []*chatState) {
 	}
 	chats[0].items = []ChatItem{
 		{ID: "u1", Kind: ChatUser, Time: now.Add(-40 * time.Minute),
-			Text: "归档入口放到右键菜单里，跑着的会话别让点。"},
+			Text: "归档入口放到右键菜单里，忙着的会话也要能归档。"},
 		{ID: "a1", Kind: ChatAssistant, Time: now.Add(-39 * time.Minute),
-			Text: "好：普通会话右键有「归档」，运行中、等回答、host 在跑或 worker 还活着时置灰。"},
+			Text: "好：普通会话右键有「归档」，忙时显示状态，点归档会结束它的 worker。"},
 	}
 	a.chats = chats
 	a.activeChatID = chats[0].meta.ID
@@ -63,10 +63,10 @@ func chatArchiveShotFixture(t *testing.T) (*App, []*chatState) {
 	return a, chats
 }
 
-// TestChatArchiveMenuShots saves the light and dark context menus, the
-// disabled refusal beside a running chat, and the sidebar before and after
-// an archive. The menu is drawn by the window itself, so it appears in the
-// frame the Tester captures.
+// TestChatArchiveMenuShots saves the light and dark context menus, the busy
+// status beside a running chat, and the sidebar before and after an archive.
+// The menu is drawn by the window itself, so it appears in the frame the
+// Tester captures.
 func TestChatArchiveMenuShots(t *testing.T) {
 	if os.Getenv(shotEnv) != "1" {
 		t.Skip("set " + shotEnv + "=1 to write the chat archive menu screenshots")
@@ -84,20 +84,24 @@ func TestChatArchiveMenuShots(t *testing.T) {
 		tt.Frame()
 		saveShot(t, filepath.Join(dir, "sidebar-before-archive.png"), tt)
 
-		if err := tt.RightClick("chat row 登录回归"); err != nil {
+		if err := tt.RightClick("chat row bbbb0001"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		if menu := tt.Menu(); !hasMenuItem(menu, "归档") {
-			t.Fatalf("the shot's menu has no 归档 item: %q", menu)
+		tt.Advance(time.Second)
+		tt.Frame()
+		if !tt.HasText("归档") {
+			t.Fatalf("the shot's menu has no 归档 item: %q", tt.Texts())
 		}
 		saveShot(t, filepath.Join(dir, "context-menu-light.png"), tt)
 
-		if err := tt.ChooseMenuItem("归档"); err != nil {
+		if err := tt.Click("归档"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		if _, ok := tt.Find("chat row 登录回归"); ok {
+		tt.Advance(time.Second)
+		tt.Frame()
+		if _, ok := tt.Find("chat row bbbb0001"); ok {
 			t.Fatalf("the archived row is still in the sidebar: %q", tt.Texts())
 		}
 		saveShot(t, filepath.Join(dir, "sidebar-after-archive.png"), tt)
@@ -112,17 +116,19 @@ func TestChatArchiveMenuShots(t *testing.T) {
 		tt.Advance(time.Second)
 		tt.Frame()
 
-		if err := tt.RightClick("chat row 登录回归"); err != nil {
+		if err := tt.RightClick("chat row bbbb0001"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		if menu := tt.Menu(); !hasMenuItem(menu, "归档") {
-			t.Fatalf("the dark menu has no 归档 item: %q", menu)
+		tt.Advance(time.Second)
+		tt.Frame()
+		if !tt.HasText("归档") {
+			t.Fatalf("the dark menu has no 归档 item: %q", tt.Texts())
 		}
 		saveShot(t, filepath.Join(dir, "context-menu-dark.png"), tt)
 	})
 
-	t.Run("running chat refusal", func(t *testing.T) {
+	t.Run("running chat status", func(t *testing.T) {
 		a, chats := chatArchiveShotFixture(t)
 		chats[1].sending = true
 		tt := ui.NewTester(a.View, float32(1400), float32(900))
@@ -131,14 +137,16 @@ func TestChatArchiveMenuShots(t *testing.T) {
 		tt.Advance(time.Second)
 		tt.Frame()
 
-		if err := tt.RightClick("chat row 登录回归"); err != nil {
+		if err := tt.RightClick("chat row bbbb0001"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		if menu := tt.Menu(); !hasMenuItem(menu, "归档") {
-			t.Fatalf("the running chat menu has no 归档 item: %q", menu)
+		tt.Advance(time.Second)
+		tt.Frame()
+		if !tt.HasText("归档") || !tt.HasText("运行中") {
+			t.Fatalf("the running chat menu has no 归档 status: %q", tt.Texts())
 		}
-		saveShot(t, filepath.Join(dir, "context-menu-running-disabled.png"), tt)
+		saveShot(t, filepath.Join(dir, "context-menu-running-status.png"), tt)
 	})
 }
 

@@ -32,6 +32,28 @@ func (f *fakeChatTermHC) List(context.Context) (hc.ListResult, error) {
 	return hc.ListResult{Terminals: out}, nil
 }
 
+func (f *fakeChatTermHC) ListByLabels(ctx context.Context, labels map[string]string) (hc.ListResult, error) {
+	result, err := f.List(ctx)
+	if err != nil {
+		return result, err
+	}
+	out := make([]hc.Terminal, 0, len(result.Terminals))
+	for _, term := range result.Terminals {
+		matched := true
+		for key, want := range labels {
+			if term.Labels[key] != want {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			out = append(out, term)
+		}
+	}
+	result.Terminals = out
+	return result, nil
+}
+
 func (f *fakeChatTermHC) Run(_ context.Context, spec hc.RunSpec) (hc.RunResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

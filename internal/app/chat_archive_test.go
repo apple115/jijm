@@ -5,8 +5,8 @@ import (
 	"errors"
 	"jijm/internal/core"
 	"jijm/internal/core/bottools"
+	"jijm/internal/hc"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -149,44 +149,52 @@ func TestArchiveRepeatIsIdempotentWhileBusy(t *testing.T) {
 	}
 }
 
-// TestArchivePolicyRefusesRunningWaitingAndBotChats pins the boundary: only a
-// settled, person-owned or work chat may be archived.
-func TestArchivePolicyRefusesRunningWaitingAndBotChats(t *testing.T) {
+// TestArchivePolicyAllowsBusyChatsAndShowsTheirStatus pins the boundary: the
+// menu still says what a running, waiting or worker-busy chat is doing, but
+// archiving goes through. Only the bot's own conversation is refused.
+func TestArchivePolicyAllowsBusyChatsAndShowsTheirStatus(t *testing.T) {
 	f := newArchiveFixture(t)
-	if why := f.app.chatArchiveBlockedReason(f.running); !strings.Contains(why, "running") {
-		t.Fatalf("running reason %q", why)
+	if got := f.app.chatArchiveStatusLabel(f.running); got != "运行中" {
+		t.Fatalf("running status %q", got)
 	}
-	if _, err := f.app.setChatArchived(f.running, true, archiveTestTime); err == nil {
-		t.Fatal("a running chat was archived")
+	if changed, err := f.app.setChatArchived(f.running, true, archiveTestTime); err != nil || !changed {
+		t.Fatalf("running chat archive changed=%v err=%v", changed, err)
+	}
+	if !chatArchived(f.running) {
+		t.Fatal("a running chat was not archived")
 	}
 
+	f.running.meta.ArchivedAt = 0
 	f.running.sending = false
 	f.running.items = []ChatItem{{ID: "q1", Kind: ChatPermission, PermissionState: permissionPending}}
 	f.running.touchItems()
-	if why := f.app.chatArchiveBlockedReason(f.running); !strings.Contains(why, "waiting") {
-		t.Fatalf("waiting reason %q", why)
+	if got := f.app.chatArchiveStatusLabel(f.running); got != "等待回答" {
+		t.Fatalf("waiting status %q", got)
 	}
-	if _, err := f.app.setChatArchived(f.running, true, archiveTestTime); err == nil {
-		t.Fatal("a waiting chat was archived")
+	if changed, err := f.app.setChatArchived(f.running, true, archiveTestTime); err != nil || !changed {
+		t.Fatalf("waiting chat archive changed=%v err=%v", changed, err)
+	}
+	if !chatArchived(f.running) {
+		t.Fatal("a waiting chat was not archived")
 	}
 
+	f.running.meta.ArchivedAt = 0
 	f.running.items = nil
 	f.running.touchItems()
 	f.app.runs = []Run{{ID: "r1", ChatID: f.running.meta.ID, State: "live", Status: "working"}}
-	if why := f.app.chatArchiveBlockedReason(f.running); !strings.Contains(why, "worker") {
-		t.Fatalf("live run reason %q", why)
+	if got := f.app.chatArchiveStatusLabel(f.running); got != "worker 运行中" {
+		t.Fatalf("live run status %q", got)
+	}
+	if changed, err := f.app.setChatArchived(f.running, true, archiveTestTime); err != nil || !changed {
+		t.Fatalf("worker-busy chat archive changed=%v err=%v", changed, err)
+	}
+	if !chatArchived(f.running) {
+		t.Fatal("a worker-busy chat was not archived")
 	}
 	f.app.runs = nil
 
-	if why := f.app.chatArchiveBlockedReason(f.bot); !strings.Contains(why, "bot") {
-		t.Fatalf("bot reason %q", why)
-	}
 	if _, err := f.app.setChatArchived(f.bot, true, archiveTestTime); err == nil {
 		t.Fatal("a bot chat was archived")
-	}
-
-	if changed, err := f.app.setChatArchived(f.done, true, archiveTestTime); err != nil || !changed {
-		t.Fatalf("settled chat archive changed=%v err=%v", changed, err)
 	}
 }
 
@@ -363,4 +371,47 @@ func TestTurnStartUnarchivesRealDocument(t *testing.T) {
 		}
 	}
 	t.Fatalf("chat %s missing from the document: %+v", f.done.meta.ID, metas)
+}
+
+// TestArchiveRunningWorkerRemovesItsHCWorker pins the busy-archive path: the
+// status says worker 运行中, the archive still goes through, and only the
+// archived chat's hc worker is killed and removed from hc.
+func TestArchiveRunningWorkerRemovesItsHCWorker(t *testing.T) {
+	f := newArchiveFixture(t)
+	f.running.sending = false
+	worker := hc.Terminal{Address: "t7", State: "live", Labels: map[string]string{
+		"jijm.chat": f.running.meta.ID, "jijm.run": "r1", "jijm.kind": "claude",
+	}}
+	other := hc.Terminal{Address: "t8", State: "live", Labels: map[string]string{
+		"jijm.chat": f.done.meta.ID, "jijm.run": "r2", "jijm.kind": "codex",
+	}}
+	fake := &fakeWorkerAPI{seq: 2, terminal: []hc.Terminal{worker, other}}
+	f.app.hcWorker = fake
+	f.app.runs = []Run{{ID: "r1", ChatID: f.running.meta.ID, Terminal: "t7", State: "live", Status: "working"}}
+
+	if got := f.app.chatArchiveStatusLabel(f.running); got != "worker 运行中" {
+		t.Fatalf("status = %q, want worker 运行中", got)
+	}
+	changed, err := f.app.setChatArchived(f.running, true, archiveTestTime)
+	if err != nil || !changed {
+		t.Fatalf("archive changed=%v err=%v", changed, err)
+	}
+	if !chatArchived(f.running) {
+		t.Fatal("the busy chat was not archived")
+	}
+	waitFor(t, "chat worker removed from hc", 2*time.Second, func() bool {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return len(fake.removed) > 0
+	})
+	fake.mu.Lock()
+	killed := append([]string(nil), fake.killed...)
+	removed := append([]string(nil), fake.removed...)
+	fake.mu.Unlock()
+	if len(killed) != 1 || killed[0] != "t7" {
+		t.Fatalf("killed = %v, want [t7]", killed)
+	}
+	if len(removed) != 1 || removed[0] != "t7" {
+		t.Fatalf("removed = %v, want [t7]", removed)
+	}
 }

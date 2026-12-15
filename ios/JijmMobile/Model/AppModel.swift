@@ -3099,15 +3099,23 @@ final class AppModel {
         }
     }
 
-    /// Why the chat cannot be archived right now, in the short wording a menu
-    /// can show, or nil when archiving is available. Mirrors the desktop
-    /// policy: a running turn, a pending question and a bot's own conversation
-    /// are all things that still move, so hiding them would hide live work.
-    /// Restoring has no blocker.
+    /// Why the chat cannot be archived at all, or nil when archiving is
+    /// available. Only the bot's own conversation is refused; a running turn,
+    /// pending question or worker stays archivable, and its activity shows
+    /// beside the menu entry via chatArchiveStatus. Restoring has no blocker.
     func chatArchiveBlocker(id: String) -> String? {
         guard let chat = chats.first(where: { $0.id == id }) else { return "对话不存在" }
         if chat.archivedAt > 0 { return nil }
         if chat.role == "bot" { return "Bot 对话不能归档" }
+        return nil
+    }
+
+    /// What the chat is still doing, in the short wording a menu shows beside
+    /// 归档, or nil when it is settled. This is display state, not a refusal:
+    /// the entry stays clickable and archiving puts the chat's workers away.
+    func chatArchiveStatus(id: String) -> String? {
+        guard let chat = chats.first(where: { $0.id == id }) else { return nil }
+        if chat.archivedAt > 0 || chat.role == "bot" { return nil }
         if chat.needsAnswer { return "等待回答" }
         if chat.needsApproval { return "等待确认" }
         if chat.status == .running || chat.turnRunning == true || loadedChatTurnRunning(id) {

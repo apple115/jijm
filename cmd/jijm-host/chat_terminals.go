@@ -41,22 +41,38 @@ func (r *hostRuntime) resolveChatTerminalTarget(chatID, hintProjectID string) (h
 	return host.ChatTerminalTarget{Cwd: r.cwd}, nil
 }
 
+// closeChatHC tears down both terminals of one chat: its dock shells and
+// the hc workers it launched. Archiving hides a conversation, so nothing
+// may keep running under its chat label afterwards.
+func (r *hostRuntime) closeChatHC(ctx context.Context, chatID string) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return
+	}
+	if r.chatTerms != nil {
+		_ = r.chatTerms.CloseChatTerminals(ctx, chatID)
+	}
+	if r.client != nil {
+		_ = host.CloseChatWorkers(ctx, r.client, chatID)
+	}
+}
+
 func (r *hostRuntime) closeChatTerminalsAsync(chatID string) {
 	chatID = strings.TrimSpace(chatID)
-	if chatID == "" || r.chatTerms == nil {
+	if chatID == "" || (r.chatTerms == nil && r.client == nil) {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 		defer cancel()
-		_ = r.chatTerms.CloseChatTerminals(ctx, chatID)
+		r.closeChatHC(ctx, chatID)
 	}()
 }
 
-// sweepInactiveChatTerminals closes terminals belonging to chats that have
-// been archived or deleted via document sync.
+// sweepInactiveChatTerminals closes terminals and workers belonging to chats
+// that have been archived or deleted via document sync.
 func (r *hostRuntime) sweepInactiveChatTerminals() {
-	if r.chatTerms == nil || r.docs == nil {
+	if (r.chatTerms == nil && r.client == nil) || r.docs == nil {
 		return
 	}
 	chats := r.docs.ChatList()
@@ -69,10 +85,25 @@ func (r *hostRuntime) sweepInactiveChatTerminals() {
 	go func() {
 		ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 		defer cancel()
-		for _, chatID := range r.chatTerms.ActiveChatIDs(ctx) {
-			if !live[chatID] {
-				_ = r.chatTerms.CloseChatTerminals(ctx, chatID)
+		inactive := make(map[string]bool)
+		if r.chatTerms != nil {
+			for _, chatID := range r.chatTerms.ActiveChatIDs(ctx) {
+				if !live[chatID] {
+					inactive[chatID] = true
+				}
 			}
+		}
+		if r.client != nil {
+			if result, err := r.client.List(ctx); err == nil {
+				for _, run := range host.RunsFrom(hc.StateFrom(result.Seq, result.Terminals)) {
+					if chatID := strings.TrimSpace(run.ChatID); chatID != "" && !live[chatID] {
+						inactive[chatID] = true
+					}
+				}
+			}
+		}
+		for chatID := range inactive {
+			r.closeChatHC(ctx, chatID)
 		}
 	}()
 }

@@ -23,6 +23,7 @@ type workerAPI interface {
 	Kill(ctx context.Context, address string) (hc.Terminal, error)
 	Rm(ctx context.Context, address string) (hc.RemoveResult, error)
 	List(ctx context.Context) (hc.ListResult, error)
+	ListByLabels(ctx context.Context, labels map[string]string) (hc.ListResult, error)
 }
 
 // workerSendState is the card's inline composer. runID is the one run it

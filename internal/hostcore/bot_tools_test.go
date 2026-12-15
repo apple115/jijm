@@ -265,11 +265,11 @@ func TestBotToolsWorkChatStateOverridesStoredState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if archive := raw.(botToolChatArchiveResult); archive.Failed != 1 || archive.Results[0].Reason == "" {
-		t.Fatalf("archive = %+v", archive)
+	if archive := raw.(botToolChatArchiveResult); archive.Failed != 0 || !archive.Results[0].Archived {
+		t.Fatalf("busy chat archive = %+v", archive)
 	}
-	if meta, _ := f.docs.ChatMeta(botToolsWorkChatID); meta.ArchivedAt != 0 {
-		t.Fatalf("live chat was archived: %+v", meta)
+	if meta, _ := f.docs.ChatMeta(botToolsWorkChatID); meta.ArchivedAt == 0 {
+		t.Fatalf("busy chat was not archived: %+v", meta)
 	}
 	raw, err = f.handle(bottools.OpChatInterrupt, `{"chat_id":"`+botToolsWorkChatID+`"}`)
 	if err != nil {

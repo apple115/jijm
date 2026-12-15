@@ -70,3 +70,37 @@ func TestBotChatIsNotOfferedArchive(t *testing.T) {
 		t.Fatalf("the bot menu offers 归档: %q", menu)
 	}
 }
+
+// TestRunningWorkerArchiveMenuShowsStatusAndStaysClickable is the busy-chat
+// menu rule: "worker 运行中" still shows beside 归档, but the entry is not
+// disabled and clicking it archives the chat.
+func TestRunningWorkerArchiveMenuShowsStatusAndStaysClickable(t *testing.T) {
+	a, chats := chatArchiveShotFixture(t)
+	busy := chats[1]
+	a.runs = []Run{{ID: "r1", ChatID: busy.meta.ID, Terminal: "t7", State: "live", Status: "working"}}
+	if got := a.chatArchiveStatusLabel(busy); got != "worker 运行中" {
+		t.Fatalf("status label = %q, want worker 运行中", got)
+	}
+
+	tt := ui.NewTester(a.View, float32(1400), float32(900))
+	tt.SetSystemMenus(false)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	if err := tt.RightClick("chat row bbbb0001"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	if !tt.HasText("worker 运行中") {
+		t.Fatalf("the archive menu does not show the worker status: %q", tt.Texts())
+	}
+	if err := tt.Click("归档"); err != nil {
+		t.Fatalf("the archive item is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !chatArchived(busy) {
+		t.Fatal("clicking 归档 while the worker was running did not archive the chat")
+	}
+}

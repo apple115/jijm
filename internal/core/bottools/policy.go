@@ -38,36 +38,45 @@ func MayRename(scope Scope, chat core.Chat) error {
 	return nil
 }
 
-// ArchiveState is what a host knows about a chat when chat_archive asks
-// whether it may be hidden. Board carries the shared running/waiting facts;
-// HostRunning lets a host add the states only it can see (a queued turn, a
-// remote turn in flight).
+// ArchiveState is what a host knows about a chat when it describes what is
+// still moving. Board carries the shared running/waiting facts; HostRunning
+// lets a host add the states only it can see (a queued turn, a remote turn in
+// flight); LiveRun marks a live hc worker.
 type ArchiveState struct {
 	Board       core.BoardChat
 	HostRunning bool
 	LiveRun     bool
 }
 
+// ArchiveActivity names what the chat is still doing, in the same short
+// reason an archive menu shows beside its entry, or "" when the chat is
+// settled. It is display state, not a refusal: archiving hides the chat and
+// ends its hc workers.
+func ArchiveActivity(state ArchiveState) string {
+	switch {
+	case state.Board.Running || state.HostRunning:
+		return "the chat is running"
+	case state.Board.Waiting:
+		return "the chat is waiting for the person"
+	case state.LiveRun:
+		return "a worker run is live"
+	default:
+		return ""
+	}
+}
+
 // PlanArchive applies the shared chat_archive policy and returns whether the
-// stamp must move. Archiving is refused for the bot chat, a running or waiting
-// chat and a chat with a live worker run; restoring is always allowed. It is
-// idempotent: a chat already in the requested state changes nothing.
-func PlanArchive(chat core.Chat, state ArchiveState, archived bool) (bool, error) {
+// stamp must move. A running, waiting or busy chat may be archived too: the
+// menu says what it is doing, and the archive path tears down its hc workers.
+// Only the bot's own conversation is refused; restoring is always allowed. It
+// is idempotent: a chat already in the requested state changes nothing.
+func PlanArchive(chat core.Chat, archived bool) (bool, error) {
 	if archived {
 		if chat.ArchivedAt > 0 {
 			return false, nil
 		}
 		if core.ChatRoleOf(chat) == core.ChatRoleBot {
 			return false, fmt.Errorf("%w: a bot chat cannot be archived", ErrPolicy)
-		}
-		if state.Board.Running || state.HostRunning {
-			return false, fmt.Errorf("%w: the chat is running", ErrPolicy)
-		}
-		if state.Board.Waiting {
-			return false, fmt.Errorf("%w: the chat is waiting for the person", ErrPolicy)
-		}
-		if state.LiveRun {
-			return false, fmt.Errorf("%w: a worker run is live", ErrPolicy)
 		}
 		return true, nil
 	}

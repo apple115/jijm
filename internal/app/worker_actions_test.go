@@ -42,9 +42,11 @@ type fakeWorkerAPI struct {
 	kills     int
 	killState string
 	killErr   error
+	killed    []string
 
-	rms   int
-	rmErr error
+	rms     int
+	rmErr   error
+	removed []string
 
 	lists    int
 	listErr  error
@@ -87,18 +89,20 @@ func (f *fakeWorkerAPI) Interrupt(context.Context, string) (hc.InterruptResult, 
 	return f.interruptResult, f.interruptErr
 }
 
-func (f *fakeWorkerAPI) Kill(context.Context, string) (hc.Terminal, error) {
+func (f *fakeWorkerAPI) Kill(_ context.Context, address string) (hc.Terminal, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.kills++
+	f.killed = append(f.killed, address)
 	return hc.Terminal{State: f.killState}, f.killErr
 }
 
-func (f *fakeWorkerAPI) Rm(context.Context, string) (hc.RemoveResult, error) {
+func (f *fakeWorkerAPI) Rm(_ context.Context, address string) (hc.RemoveResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rms++
-	return hc.RemoveResult{Removed: "t7"}, f.rmErr
+	f.removed = append(f.removed, address)
+	return hc.RemoveResult{Removed: address}, f.rmErr
 }
 
 func (f *fakeWorkerAPI) List(context.Context) (hc.ListResult, error) {
@@ -117,6 +121,28 @@ func (f *fakeWorkerAPI) List(context.Context) (hc.ListResult, error) {
 		<-block
 	}
 	return hc.ListResult{Seq: seq, Terminals: terminals}, err
+}
+
+func (f *fakeWorkerAPI) ListByLabels(ctx context.Context, labels map[string]string) (hc.ListResult, error) {
+	result, err := f.List(ctx)
+	if err != nil {
+		return result, err
+	}
+	out := make([]hc.Terminal, 0, len(result.Terminals))
+	for _, term := range result.Terminals {
+		matched := true
+		for key, want := range labels {
+			if term.Labels[key] != want {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			out = append(out, term)
+		}
+	}
+	result.Terminals = out
+	return result, nil
 }
 
 func (f *fakeWorkerAPI) counts() (sends, interrupts, kills, rms, lists int) {

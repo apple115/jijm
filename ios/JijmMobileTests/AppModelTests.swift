@@ -4567,17 +4567,23 @@ final class AppModelTests: XCTestCase {
             ChatSummaryPayload(id: "bot", title: "Bot", projectID: "a", updatedMS: 50, role: "bot"),
             ChatSummaryPayload(id: "asking", title: "接口重构", projectID: "a", updatedMS: 20, needsApproval: true, needsAnswer: true)
         ])))
-        XCTAssertEqual(model.chatArchiveBlocker(id: "running"), "运行中")
+        XCTAssertNil(model.chatArchiveBlocker(id: "running"))
+        XCTAssertEqual(model.chatArchiveStatus(id: "running"), "运行中")
         XCTAssertEqual(model.chatArchiveBlocker(id: "bot"), "Bot 对话不能归档")
-        XCTAssertEqual(model.chatArchiveBlocker(id: "asking"), "等待回答")
+        XCTAssertNil(model.chatArchiveBlocker(id: "asking"))
+        XCTAssertEqual(model.chatArchiveStatus(id: "asking"), "等待回答")
         XCTAssertNil(model.chatArchiveBlocker(id: "idle"))
+        XCTAssertNil(model.chatArchiveStatus(id: "idle"))
 
-        // The same reason reaches the person as a notice when the tap happens
-        // anyway, and the chat stays where it was.
-        XCTAssertFalse(model.setChatArchived(id: "running", archived: true))
+        // A busy chat keeps its status beside 归档 but still archives; the
+        // undo puts it back like any other row.
+        XCTAssertTrue(model.archiveChat(id: "running"))
+        XCTAssertGreaterThan(model.chat(id: "running")?.archivedAt ?? 0, 0)
+        XCTAssertEqual(model.undoText, "已归档「登录回归」")
+        XCTAssertFalse(visibleRowIDs().contains("running"))
+        model.runUndo()
         XCTAssertEqual(model.chat(id: "running")?.archivedAt, 0)
-        XCTAssertEqual(model.notice, "运行中，无法归档")
-        model.dismissNotice()
+        XCTAssertNil(model.undoText)
 
         // Archiving names the chat it hid, and the undo puts the row back.
         XCTAssertTrue(model.archiveChat(id: "idle"))
