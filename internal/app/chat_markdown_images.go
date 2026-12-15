@@ -3,6 +3,7 @@ package app
 import (
 	"regexp"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -193,10 +194,9 @@ func (a *App) chatImageBlockSource(dest string, origin chatFileOrigin) (ui.Image
 	if entry.err != nil || entry.src == nil {
 		return nil, 0, 0
 	}
-	if a.chatImageCache == nil {
-		a.chatImageCache = make(map[string]chatImageEntry)
-	}
-	a.chatImageCache[key] = entry
+	entry.path = path
+	entry.checkedAt = time.Now()
+	a.putChatImageCache(key, entry)
 	w, h := pictureSize(entry.src)
 	return entry.src, w, h
 }

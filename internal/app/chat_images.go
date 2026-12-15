@@ -39,7 +39,7 @@ const (
 	// many files; without eviction the cache only ever grows. The byte
 	// budget counts decoded pixels too, not only the files.
 	chatImageCacheMaxEntries = 64
-	chatImageCacheMaxBytes   = 64 << 20
+	chatImageCacheMaxBytes   = 128 << 20
 
 	// chatImageDecodeWorkers bounds decodes that run at once. Scrolling a
 	// conversation can name dozens of pictures in one frame; decoding all
@@ -247,6 +247,7 @@ func (a *App) releaseChatImageCaches() {
 	a.chatBlobImageWaiting = make(map[string]bool)
 	a.chatImageGen++
 	a.chatBlobImageGen++
+	a.bumpChatImageRev()
 }
 
 // decodeChatImage reads and decodes one file. It runs off the UI thread.
@@ -306,6 +307,7 @@ func (a *App) putChatImageCache(path string, entry chatImageEntry) {
 			delete(a.chatImageCache, oldest)
 		}
 	}
+	a.bumpChatImageRev()
 }
 
 // chatImageByteBudget is chatImageCacheMaxBytes, unless a test lowered it
@@ -351,24 +353,20 @@ func fitChatImage(src ui.ImageSource, maxW, maxH float32) (float32, float32) {
 	return w * scale, h * scale
 }
 
-// chatImageRevision is a comparable signature of the decoded pictures ready
-// to show: a chat row draws its pictures anew as one arrives.
-func (a *App) chatImageRevision() string {
-	var b strings.Builder
-	for key, e := range a.chatImageCache {
-		if e.src == nil {
-			continue
-		}
-		b.WriteString(key)
-		b.WriteByte(0)
-		b.WriteString(strconv.FormatInt(e.size, 10))
-		b.WriteByte(0)
-		b.WriteString(strconv.FormatInt(e.modTime.UnixNano(), 10))
-		b.WriteByte(0)
-		b.WriteString(strconv.Itoa(e.bytes))
-		b.WriteByte('\n')
+// selectChatImage follows the decoded picture cache, not the window's
+// per-frame UI revision: resolving a picture only has work to do when a
+// load, eviction or file recheck changed the cache.
+func (a *App) selectChatImage[T any](fn func() T, equal func(x, y T) bool) *ui.Memo[T] {
+	if a.chatImageRev == nil {
+		a.chatImageRev = ui.NewStore[uint64](0)
 	}
-	return b.String()
+	return a.chatImageRev.SelectFunc(func(*uint64) T { return fn() }, equal)
+}
+
+func (a *App) bumpChatImageRev() {
+	if a.chatImageRev != nil {
+		a.chatImageRev.Update(func(v *uint64) { *v++ })
+	}
 }
 
 // assistantImages draws the pictures a reply names below its Markdown,
@@ -380,17 +378,21 @@ func (a *App) assistantImages(item ChatItem, origin chatFileOrigin, radius float
 	if len(dests) == 0 {
 		return
 	}
-	rev := selFunc(a, func() string { return a.chatImageRevision() }, nil)
-	ui.Dynamic(func() {
-		rev.Get()
-		for index, dest := range dests {
+	type resolvedImage struct {
+		src  ui.ImageSource
+		path string
+	}
+	for index, dest := range dests {
+		index, dest := index, dest
+		if origin.Err != "" {
+			ui.Icon(jui.IconImage).Style(s.FontSize(20), s.TextColor(s.Palette.TextMuted)).
+				Label("image " + dest).Tooltip(dest)
+			continue
+		}
+		img := a.selectChatImage(func() resolvedImage {
 			var src ui.ImageSource
 			var path string
 			switch {
-			case origin.Err != "":
-				ui.Icon(jui.IconImage).Style(s.FontSize(20), s.TextColor(s.Palette.TextMuted)).
-					Label("image " + dest).Tooltip(dest)
-				continue
 			case isRemoteFilesTarget(origin.Target):
 				src, path = a.loadHostChatImage(item, dest, index)
 			case origin.Target.On != "":
@@ -398,16 +400,22 @@ func (a *App) assistantImages(item ChatItem, origin chatFileOrigin, radius float
 			default:
 				src, path = a.loadChatImageDest(dest, []string{origin.Target.Root})
 			}
-			if src == nil {
-				continue
+			return resolvedImage{src: src, path: path}
+		}, func(x, y resolvedImage) bool {
+			return x.src == y.src && x.path == y.path
+		})
+		ui.Dynamic(func() {
+			now := img.Get()
+			if now.src == nil {
+				return
 			}
-			w, h := fitChatImage(src, assistantImageMaxW, assistantImageMaxH)
-			a.previewableImage(src, "image preview "+path, func() {
-				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(radius)).
-					Label("image " + path).Tooltip(path)
+			w, h := fitChatImage(now.src, assistantImageMaxW, assistantImageMaxH)
+			a.previewableImage(now.src, "image preview "+now.path, func() {
+				ui.Image(func() ui.ImageSource { return now.src }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(radius)).
+					Label("image " + now.path).Tooltip(now.path)
 			})
-		}
-	})
+		})
+	}
 }
 
 func (a *App) loadMachineChatImage(dest string, origin chatFileOrigin) (ui.ImageSource, string) {
@@ -472,10 +480,9 @@ func (a *App) toolImage(item ChatItem) {
 	if path == "" {
 		return
 	}
-	rev := selFunc(a, func() string { return a.chatImageRevision() }, nil)
+	img := a.selectChatImage(func() ui.ImageSource { return a.loadChatImage(path) }, func(x, y ui.ImageSource) bool { return x == y })
 	ui.Dynamic(func() {
-		rev.Get()
-		src := a.loadChatImage(path)
+		src := img.Get()
 		if src == nil {
 			return
 		}

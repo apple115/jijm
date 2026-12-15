@@ -17,12 +17,39 @@ import (
 
 // decodePicture decodes image bytes after the pixel check. It is a
 // variable so a test can assert which goroutine runs it.
-var decodePicture = decodeImageBounded
+var decodePicture = decodeChatPicture
+
+// chatImageMaxSide bounds the decoded bitmap of pictures shown in chats.
+// A retina screenshot decodes to tens of megabytes at full size, while its
+// thumbnail is a few hundred DIPs wide; keeping full bitmaps made a turn
+// with a handful of screenshots overflow the image cache and re-decode them
+// continuously. The preview still gets enough pixels to stay readable.
+const chatImageMaxSide = 960
+
+// decodeChatPicture decodes a chat picture, shrinking an oversized bitmap
+// after the header pixel check. Small pictures keep their exact size.
+func decodeChatPicture(data []byte) (ui.ImageSource, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return nil, errImagePixels
+	}
+	if cfg.Width > chatImageMaxSide || cfg.Height > chatImageMaxSide {
+		if bmp, err := ui.DecodeBitmapScaled(data, chatImageMaxSide); err == nil {
+			return bmp, nil
+		}
+	}
+	return ui.DecodeImage(data)
+}
 
 // decodeImageBounded reads the picture's header before decoding it, so a
 // compressed file that would expand to an enormous bitmap is refused
 // instead of allocated. Call it off the UI thread: the decode is the
-// expensive part.
+// expensive part. Composer attachments keep their full pixels for the
+// outgoing message and preview.
 func decodeImageBounded(data []byte) (ui.ImageSource, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -92,7 +119,7 @@ func prepareAttachmentImage(raw []byte, maxBytes int) (data []byte, mime string,
 	if err != nil {
 		return nil, "", nil, err
 	}
-	src, err = decodePicture(data)
+	src, err = decodeImageBounded(data)
 	return data, mime, src, err
 }
 

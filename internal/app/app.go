@@ -200,6 +200,7 @@ type App struct {
 	chatImageSem     chan struct{}
 	chatImageBudget  int
 	chatImageGen     uint64
+	chatImageRev     *ui.Store[uint64]
 
 	botAvatars botAvatarStore // decoded per-bot avatar files; UI thread only (bot_avatar_store.go)
 

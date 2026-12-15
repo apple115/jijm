@@ -350,8 +350,8 @@ func TestBlobWaitersSurviveEviction(t *testing.T) {
 // decoded caches, keeps the failure throttle, and a load started before the
 // switch cannot install its result.
 func TestReleaseChatImageCaches(t *testing.T) {
-	if chatImageCacheMaxBytes != 64<<20 {
-		t.Fatalf("chatImageCacheMaxBytes = %d, want 64 MiB", chatImageCacheMaxBytes)
+	if chatImageCacheMaxBytes != 128<<20 {
+		t.Fatalf("chatImageCacheMaxBytes = %d, want 128 MiB", chatImageCacheMaxBytes)
 	}
 	if chatBlobImageCacheMaxBytes != 32<<20 {
 		t.Fatalf("chatBlobImageCacheMaxBytes = %d, want 32 MiB", chatBlobImageCacheMaxBytes)

@@ -709,3 +709,122 @@ func TestChatImageDecodesAreBounded(t *testing.T) {
 		t.Fatalf("cache entries = %d, want %d", len(a.chatImageCache), total)
 	}
 }
+
+// A decoded picture stays as one element while the window keeps drawing
+// frames. Housekeeping bumps the app's UI revision every frame, so a picture
+// whose view follows the raw revision is torn down and made again each frame:
+// it flickers. The element may only change when its own picture does.
+func TestChatImagesStayStableAcrossFrames(t *testing.T) {
+	dir := t.TempDir()
+	toolPath := writeTestPNG(t, dir, "tool-shot.png", 40, 30)
+	assistantPath := writeTestPNG(t, dir, "reply-shot.png", 64, 48)
+
+	a := New("")
+	a.projects = []Project{{ID: "p1", Path: dir}}
+	a.chats[0].meta.ProjectID = "p1"
+	a.chat = []ChatItem{
+		toolItem("tool:1", "open "+toolPath+" now", true, true),
+		{ID: "as:1", Kind: ChatAssistant, Text: "见 ![" + filepath.Base(assistantPath) + "](" + assistantPath + ")"},
+	}
+
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	tt.Frame()
+	for {
+		select {
+		case fn := <-posted:
+			fn()
+			continue
+		default:
+		}
+		break
+	}
+	tt.Frame()
+	for _, label := range []string{"image " + assistantPath, "tool image " + toolPath} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("%s missing; labels: %q", label, tt.Texts())
+		}
+	}
+
+	before := tt.Stats()
+	for i := 0; i < 4; i++ {
+		a.publishUI()
+		tt.Frame()
+	}
+	if made := tt.Stats().Made - before.Made; made != 0 {
+		t.Fatalf("stable pictures were rebuilt %d times across idle frames", made)
+	}
+}
+
+// A turn can name more high-resolution screenshots than used to fit in the
+// picture cache. Their thumbnails must decode small enough to stay cached:
+// otherwise the oldest is evicted, rebuilt, and decoded again as the view
+// asks for it, keeping the decoder and the GPU busy without end.
+func TestChatImagesKeepBoundedThumbnailsCached(t *testing.T) {
+	dir := t.TempDir()
+	const count = 12
+	var items []ChatItem
+	for i := 0; i < count; i++ {
+		path := writeTestPNG(t, dir, fmt.Sprintf("large-%d.png", i), 1600, 1200)
+		items = append(items, toolItem(fmt.Sprintf("tool:%d", i), "open "+path+" now", true, true))
+	}
+
+	var decodes atomic.Int64
+	oldDecode := decodePicture
+	decodePicture = func(data []byte) (ui.ImageSource, error) {
+		decodes.Add(1)
+		return oldDecode(data)
+	}
+	t.Cleanup(func() { decodePicture = oldDecode })
+
+	a := New("")
+	a.cwd = dir
+	a.chat = items
+	posted := make(chan func(), 256)
+	a.post = func(fn func()) { posted <- fn }
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	drain := func(wait time.Duration) {
+		for {
+			select {
+			case fn := <-posted:
+				fn()
+				continue
+			case <-time.After(wait):
+			}
+			return
+		}
+	}
+	tt.Frame()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(a.chatImageCache) < count && time.Now().Before(deadline) {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(5 * time.Millisecond):
+			tt.Frame()
+		}
+	}
+	if len(a.chatImageCache) != count {
+		t.Fatalf("cache holds %d of %d pictures (%d bytes)", len(a.chatImageCache), count, a.chatImageBytes)
+	}
+	for _, entry := range a.chatImageCache {
+		w, h := ui.ImageSize(entry.src)
+		if w > chatImageMaxSide || h > chatImageMaxSide {
+			t.Fatalf("cached thumbnail is %vx%v, want at most %d on its longer side", w, h, chatImageMaxSide)
+		}
+	}
+	if a.chatImageBytes > chatImageCacheMaxBytes {
+		t.Fatalf("cache bytes = %d, over budget %d", a.chatImageBytes, chatImageCacheMaxBytes)
+	}
+
+	before := decodes.Load()
+	for i := 0; i < 30; i++ {
+		time.Sleep(time.Millisecond)
+		tt.Frame()
+		drain(time.Millisecond)
+	}
+	if after := decodes.Load(); after != before {
+		t.Fatalf("cached pictures were decoded again: %d -> %d decodes over idle frames", before, after)
+	}
+}
