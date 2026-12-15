@@ -186,8 +186,8 @@ func (a *App) turnProcessWindow(row chatRow) {
 						processPulseDot(5, s.Palette.TextMuted)
 						label = chatProcessChipRunning(len(tools))
 					} else if unfinished > 0 {
+						ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Palette.Danger), s.NoShrink(true))
 						label = chatProcessChipInterrupted(unfinished)
-						labelColor = s.Palette.Danger
 					} else {
 						duration = chatToolDuration(tools)
 					}

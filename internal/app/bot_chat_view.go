@@ -257,7 +257,11 @@ func (a *App) botSystemRow(rows []chatRow, i int) {
 	case ChatPermission:
 		a.botSystemCard("bot system row "+item.ID, func() { a.permissionMessage(item) })
 	case ChatNotice:
-		a.botSystemCapsule("bot system row "+item.ID, func() { a.noticeMessage(item) })
+		if item.IsErr {
+			a.botSystemCard("bot system row "+item.ID, func() { a.noticeMessage(item) })
+		} else {
+			a.botSystemCapsule("bot system row "+item.ID, func() { a.noticeMessage(item) })
+		}
 	case ChatUser:
 		if isContextSummary(item.Text, false) {
 			a.botSystemCapsule("bot system row "+item.ID, func() { a.contextSummaryRow(item) })

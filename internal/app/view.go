@@ -613,6 +613,7 @@ const (
 	toolFoldLone
 	toolFoldFailure
 	toolFoldSummary
+	toolFoldError
 )
 
 // toolFoldRef is the fold Escape closes: its row state key and the kind of
@@ -625,6 +626,9 @@ type toolFoldRef struct {
 // toolFoldChanged stores a header's toggle and remembers the fold it just
 // opened, so Escape can close the one the person chose last.
 func (a *App) toolFoldChanged(key string, kind toolFoldKind, open bool) {
+	if a.toolGroups == nil {
+		a.toolGroups = make(map[string]bool)
+	}
 	a.toolGroups[key] = open
 	if open {
 		a.lastToolFold = toolFoldRef{key: key, kind: kind}
@@ -681,6 +685,8 @@ func toolFoldFooterLabel(key string, kind toolFoldKind) string {
 		name = "tool failure"
 	case toolFoldSummary:
 		name = "context summary"
+	case toolFoldError:
+		name = "error detail"
 	}
 	return "collapse " + name + " " + key
 }
@@ -843,16 +849,13 @@ func (a *App) toolDetail(item ChatItem) {
 // person should see. It stays a row in the conversation, not a transient
 // toast, because it explains why the chat stopped.
 func (a *App) noticeMessage(item ChatItem) {
-	color := s.Palette.TextMuted
 	if item.IsErr {
-		color = s.Palette.Danger
+		a.errorNoticeMessage(item)
+		return
 	}
 	ui.Row().Style(s.Gap(6), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-		ui.Icon(jui.IconAlert).Style(s.FontSize(11), s.TextColor(color))
-		ui.Text(item.Text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(color), s.MaxWidth(640)).Selectable()
-		if item.IsErr {
-			return
-		}
+		ui.Icon(jui.IconAlert).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+		ui.Text(item.Text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.MaxWidth(640)).Selectable()
 	})
 }
 

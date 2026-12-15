@@ -202,6 +202,12 @@ func ChatGuideColor(t *ui.Theme) s.Color {
 	return t.Border.Mix(t.Background, 0.5)
 }
 
+// ChatErrorGuideColor is the left rule of an error notice: Danger toned
+// slightly toward the page so it anchors the row without shouting.
+func ChatErrorGuideColor(t *ui.Theme) s.Color {
+	return t.Danger.Mix(t.Background, 0.2)
+}
+
 // ChatFailureSurface is the one tinted container in the transcript: a soft
 // red card for a failed call. Everything else stays on the page.
 func ChatFailureSurface(t *ui.Theme) s.Color {
