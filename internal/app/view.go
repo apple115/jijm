@@ -349,9 +349,6 @@ func (a *App) conversationColumn() {
 				})
 			}
 			a.composer()
-			if a.chatDeskVisible() {
-				a.chatTerminalDockView()
-			}
 		})
 	})
 }

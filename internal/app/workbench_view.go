@@ -439,6 +439,9 @@ func (a *App) workbenchChatPage() {
 				a.chatColumnContent()
 			})
 		})
+		if a.chatDeskVisible() {
+			a.chatTerminalDockView()
+		}
 	})
 }
 

@@ -156,7 +156,7 @@ func (a *App) chatTerminalDockHeader() {
 
 	ui.Row().Label("chat terminal header").Style(
 		s.Width(s.Fill), s.Height(28), s.NoShrink(true),
-		s.Padding(0, 8), s.Gap(4), s.Align(s.Center),
+		s.Padding(0, 12), s.Gap(4), s.Align(s.Center),
 		s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 0.5, 0),
 	).Children(func() {
 		ui.Dynamic(func() {
@@ -232,7 +232,7 @@ func (a *App) chatTerminalDockBody() {
 	})
 
 	ui.Column().Label("chat terminal body").Style(
-		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 10, 6, 10),
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 14, 8, 14),
 	).Children(func() {
 		ui.DynamicOn(key.Get, func(k chatTerminalDockKey) {
 			if k.bucketErr != "" {

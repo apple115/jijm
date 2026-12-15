@@ -27,8 +27,16 @@ func TestChatTerminalDockRendersTabsAndIsolatesPerChat(t *testing.T) {
 	if _, ok := tt.Find("chat terminal toggle"); !ok {
 		t.Fatalf("missing chat terminal toggle button: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("chat terminal dock"); !ok {
+	pane, ok := tt.Find("chat pane")
+	if !ok {
+		t.Fatalf("missing chat pane: %q", tt.Texts())
+	}
+	dockEl, ok := tt.Find("chat terminal dock")
+	if !ok {
 		t.Fatalf("missing chat terminal dock: %q", tt.Texts())
+	}
+	if dockEl.W != pane.W {
+		t.Fatalf("dock width = %.1f, want full chat pane width %.1f", dockEl.W, pane.W)
 	}
 	if _, ok := tt.Find("terminal tab Terminal 1"); !ok {
 		t.Fatalf("missing Terminal 1 tab: %q", tt.Texts())
