@@ -297,7 +297,7 @@ Screenshots are written to `ios/.artifacts/`:
   `SampleDataSource` is not used at runtime; it only backs SwiftUI previews.
 - **Paste is a first-class attachment source.** The composer is a UIKit text
   view so a system Paste (long-press menu or hardware Cmd+V) can route
-  clipboard pictures through the same four-image and 600 KiB pipeline as the
+  clipboard pictures through the same four-image and 720 KiB pipeline as the
   photo picker. Image paste wins when the clipboard carries both; text paste
   keeps the native selection, undo and smart punctuation behavior.
 - **Deleting a chat is durable.** A row's `⋯` menu and the missing-chat screen

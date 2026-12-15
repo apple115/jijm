@@ -449,7 +449,7 @@ func auditImagesAttachments(t *testing.T) auditResult {
 	if _, ok := remoteTT.Find("attachment 1 audit.png"); ok {
 		chip = true
 	}
-	f.app.sendRemoteTurn(f.remote, "with picture", f.app.draftImages)
+	f.app.sendRemoteTurn(f.remote, "with picture", f.app.draftImages, nil)
 	persisted := 0
 	for _, item := range f.remote.items {
 		if item.Kind == ChatUser && len(item.Images) == 1 && item.DocID != "" {

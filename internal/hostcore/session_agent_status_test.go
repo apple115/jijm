@@ -21,7 +21,7 @@ func TestChatRuntimeTracksCronCreateForAgentStatus(t *testing.T) {
 	defer loop.do(t, r.Stop)
 
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "schedule it", "", nil); err != nil {
+		if err := r.Send(meta.ID, "schedule it", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 	})

@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"jijm/internal/blobstore"
 	"jijm/internal/core"
 	"jijm/internal/remote"
 )
@@ -63,6 +66,44 @@ func TestProjectionStoreRoundTrip(t *testing.T) {
 	entry, ok := reopened.NextOutbox("0123456789abcdef")
 	if !ok || entry.Text != "hello" || entry.ItemID != docID {
 		t.Fatalf("outbox entry = %+v, found=%v", entry, ok)
+	}
+}
+
+func TestProjectionOutboxStoresImageRefOnly(t *testing.T) {
+	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.CreateChatRow(Chat{ID: "abcdef22", HostID: "0123456789abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("image bytes kept in the blob store")
+	sum := sha256.Sum256(data)
+	wantID := hex.EncodeToString(sum[:])
+	if _, err := store.AppendChatItem("abcdef22", ChatItem{
+		Kind: ChatUser,
+		Text: "look",
+		Images: []ChatImage{{
+			Name: "shot.jpg", MediaType: "image/jpeg", Data: data,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := store.NextOutbox("0123456789abcdef")
+	if !ok || len(entry.Images) != 1 {
+		t.Fatalf("outbox entry = %+v, found=%v", entry, ok)
+	}
+	ref := entry.Images[0]
+	if ref.BlobID != wantID || ref.Name != "shot.jpg" || ref.MediaType != "image/jpeg" {
+		t.Fatalf("queued image = %+v, want ref %s", ref, wantID)
+	}
+	if len(ref.Data) != 0 {
+		t.Fatalf("outbox still stores %d image bytes; want only the blob id", len(ref.Data))
+	}
+	got, _, eof, err := store.BlobRange(wantID, 0, int64(len(data)+1))
+	if err != nil || !eof || string(got) != string(data) {
+		t.Fatalf("projection image blob = %q eof=%v err=%v", got, eof, err)
 	}
 }
 
@@ -279,7 +320,7 @@ func TestProjectionOutboxSendsThroughHostLink(t *testing.T) {
 		return online
 	})
 
-	loop.do(t, func() { a.appendUserDocFor(c, "hello", nil, "") })
+	loop.do(t, func() { a.appendUserDocFor(c, "hello", nil, nil, "") })
 	waitFor(t, "the host to receive chat.send", 10*time.Second, func() bool {
 		return len(backend.sentTexts()) == 1
 	})
@@ -668,4 +709,49 @@ func TestProjectionStoreTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 		}
 		return hasFinal && !hasStream
 	})
+}
+
+func TestProjectionOutboxStoresAttachmentBlob(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache")
+	store, err := openProjectionStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateChatRow(Chat{ID: "abcdef23", HostID: "0123456789abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("%PDF-1.4 stored in projection blob cache")
+	wantID := blobstore.ID(data)
+	if _, err := store.AppendChatItem("abcdef23", ChatItem{
+		Kind: core.ChatUser,
+		Text: "read this",
+		Attachments: []ChatAttachment{{
+			Name: "report.pdf", MediaType: "application/pdf", Size: int64(len(data)), Data: data,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := store.NextOutbox("0123456789abcdef")
+	if !ok || len(entry.Attachments) != 1 {
+		t.Fatalf("outbox entry = %+v, found=%v", entry, ok)
+	}
+	ref := entry.Attachments[0]
+	if ref.BlobID != wantID || ref.Name != "report.pdf" || ref.MediaType != "application/pdf" || ref.Size != int64(len(data)) {
+		t.Fatalf("queued attachment = %+v", ref)
+	}
+	if len(ref.Data) != 0 {
+		t.Fatalf("outbox stored attachment bytes; want only blob id")
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openProjectionStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, _, eof, err := reopened.BlobRange(wantID, 0, int64(len(data)+1))
+	if err != nil || !eof || string(got) != string(data) {
+		t.Fatalf("projection blob after reopen = %q eof=%v err=%v", got, eof, err)
+	}
 }

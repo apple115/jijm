@@ -27,6 +27,7 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var ackedChats: [(chatID: String, version: UInt64)] = []
     var closedChats = 0
     var sent: [(chatID: String, text: String, itemID: String?, images: [ChatImageUpload])] = []
+    var sentAttachments: [[ChatAttachmentUpload]] = []
     var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
     var answeredQuestions: [(chatID: String, permissionID: Int, answers: [String: String])] = []
     var interrupted: [String] = []
@@ -212,11 +213,25 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         itemID: String?,
         images: [ChatImageUpload]
     ) async throws {
+        try await send(
+            text: text, chatID: chatID, itemID: itemID,
+            images: images, attachments: []
+        )
+    }
+
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        images: [ChatImageUpload],
+        attachments: [ChatAttachmentUpload]
+    ) async throws {
         if let nextError {
             self.nextError = nil
             throw nextError
         }
         sent.append((chatID: chatID, text: text, itemID: itemID, images: images))
+        sentAttachments.append(attachments)
     }
 
     func newChat(projectID: String?) async throws -> String {
@@ -3285,6 +3300,58 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(fake.sent.first?.chatID, "chat-a")
         XCTAssertEqual(fake.sent.first?.text, "看图")
         XCTAssertEqual(fake.sent.first?.images ?? [], [upload])
+    }
+
+    func testSendWithImagesUsesBlobRefsOnCapableHost() async throws {
+        model.handle(.state(.ready))
+        model.handle(.hello(HelloEventPayload(chatBlobImages: true)))
+        let data = Data([0xFF, 0xD8, 0xFF, 0xE0])
+        let id = try docs.blobs.put(data)
+        fake.blobCheckResult = [id]
+        let upload = ChatImageUpload(
+            name: "图片 1.jpg",
+            mediaType: "image/jpeg",
+            data: data
+        )
+
+        let accepted = await model.send("看图", chatID: "chat-a", images: [upload])
+
+        XCTAssertTrue(accepted)
+        await model.awaitPendingFlush()
+        XCTAssertEqual(fake.blobPutRequests.map(\.id), [id])
+        XCTAssertEqual(fake.blobPutRequests.first?.data, data)
+        let sent = try XCTUnwrap(fake.sent.first)
+        XCTAssertEqual(sent.images.count, 1)
+        XCTAssertEqual(sent.images.first?.blobID, id)
+        XCTAssertNil(sent.images.first?.data)
+    }
+
+    func testSendWithFileUsesBlobRefOnCapableHost() async throws {
+        model.handle(.state(.ready))
+        model.handle(.hello(HelloEventPayload(chatAttachments: true)))
+        let data = Data("%PDF-1.4 fake report".utf8)
+        let id = try docs.blobs.put(data)
+        fake.blobCheckResult = [id]
+        let file = PendingFileAttachment(
+            name: "report.pdf",
+            mediaType: "application/pdf",
+            data: data
+        )
+
+        let accepted = await model.send("看看这个", chatID: "chat-a", files: [file])
+
+        XCTAssertTrue(accepted)
+        await model.awaitPendingFlush()
+        XCTAssertEqual(fake.blobPutRequests.map(\.id), [id])
+        XCTAssertEqual(fake.blobPutRequests.first?.data, data)
+        let sent = try XCTUnwrap(fake.sent.first)
+        XCTAssertTrue(sent.images.isEmpty)
+        let attachments = try XCTUnwrap(fake.sentAttachments.first)
+        XCTAssertEqual(attachments.count, 1)
+        XCTAssertEqual(attachments.first?.blobID, id)
+        XCTAssertEqual(attachments.first?.name, "report.pdf")
+        XCTAssertEqual(attachments.first?.mediaType, "application/pdf")
+        XCTAssertEqual(attachments.first?.size, Int64(data.count))
     }
 
     func testImageOnlySendIsAllowed() async {

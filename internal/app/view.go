@@ -902,6 +902,7 @@ func (a *App) userMessage(item ChatItem) {
 					}
 				})
 			}
+			a.userMessageAttachments(item, imageOpacity)
 			a.userMessageStateRows(item, s.End)
 		})
 	})
@@ -1373,7 +1374,7 @@ func (a *App) composer() {
 		ui.Show(sel(a, func() bool {
 			c := a.active()
 			return c == nil || !c.btw.open
-		}), func() { a.draftImageView() })
+		}), func() { a.draftImageView(); a.draftAttachmentView() })
 		// The row holds no padding of its own: the input's own inset is the
 		// one guide, so the first line of text starts on the same edge as
 		// the metadata row under it.
@@ -1430,6 +1431,9 @@ func (a *App) composer() {
 					})
 				}
 				ui.Spacer()
+				if !btwOpen && chat != nil {
+					a.composerAttachButtons(false)
+				}
 				if !btwOpen && a.remoteChatWorking(chat) {
 					ready, tip := a.composerStopReady(chat)
 					workbenchStopButton(tip, !ready, a.stopActiveChatTurn)
@@ -1445,7 +1449,7 @@ func (a *App) composer() {
 				if note != "" {
 					tip = tip + "（" + note + "）"
 				}
-				disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || len(a.draftImages) == 0))
+				disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || (len(a.draftImages) == 0 && len(a.draftAttachments) == 0)))
 				b := ui.ButtonBase().Style(
 					s.Width(26), s.Height(26), s.Radius(13), s.Align(s.Center), s.Justify(s.Center),
 					s.Background(s.Palette.Text), s.Hover(s.Background(s.Palette.AccentHover)),

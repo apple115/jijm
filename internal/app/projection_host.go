@@ -76,6 +76,12 @@ func (a *App) reconcileOutboxEcho(chatID string, incoming []remote.ChatItem) map
 			if len(entry.Images) == 0 && item.HasImages {
 				continue
 			}
+			if len(entry.Attachments) > 0 && !item.HasAttachments {
+				continue
+			}
+			if len(entry.Attachments) == 0 && item.HasAttachments {
+				continue
+			}
 			match = i
 			break
 		}

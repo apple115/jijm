@@ -13,6 +13,7 @@ import (
 	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/host"
+	"jijm/internal/hostcore"
 	"jijm/internal/remote"
 )
 
@@ -117,9 +118,11 @@ type remoteChatLink struct {
 	// hostHello, hostAPI and hostDomains are what the host announced in its
 	// hello event. A panel reads them from a git goroutine, so they are
 	// atomic; the UI loop writes them when the event arrives.
-	hostHello   atomic.Bool
-	hostAPI     atomic.Int64
-	hostDomains atomic.Uint32
+	hostHello       atomic.Bool
+	hostAPI         atomic.Int64
+	hostDomains     atomic.Uint32
+	chatBlobImages  atomic.Bool
+	chatAttachments atomic.Bool
 
 	// subs are the panels listening to this link's pushed events. They are
 	// registered and unregistered on the UI loop and called there for every
@@ -488,6 +491,30 @@ func (l *remoteChatLink) Call(ctx context.Context, method string, params, result
 		return errRemoteChatOffline
 	}
 	return client.Call(ctx, method, params, result)
+}
+
+// SupportsChatBlobImages reports that the connected host advertised blob_id
+// attachments on chat.send. Unknown or older hosts keep the inline path.
+func (l *remoteChatLink) SupportsChatBlobImages() bool {
+	return l != nil && l.chatBlobImages.Load()
+}
+
+// SupportsChatAttachments reports that the host accepts generic file blob
+// references through chat.send's attachments field.
+func (l *remoteChatLink) SupportsChatAttachments() bool {
+	return l != nil && l.chatAttachments.Load()
+}
+
+// PutBlob uploads one content-addressed attachment over this live connection.
+func (l *remoteChatLink) PutBlob(ctx context.Context, id string, data []byte) error {
+	if l == nil {
+		return errRemoteChatOffline
+	}
+	client := l.client.Load()
+	if client == nil {
+		return errRemoteChatOffline
+	}
+	return hostcore.PutBlobChunks(ctx, client, id, data)
 }
 
 // remoteChatClientConfig is the dial config for the live chat link. It is the
@@ -904,6 +931,8 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		l.gen = gen
 		l.state = remoteChatOnline
 		l.restartUnsupported = false
+		l.chatBlobImages.Store(false)
+		l.chatAttachments.Store(false)
 		l.ackUnsupported.Store(false)
 		l.lastErr = ""
 		l.projectedChatID = ""
@@ -975,12 +1004,16 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 	}
 	if ev.Name == "hello" {
 		var payload struct {
-			HostAPI int    `json:"host_api"`
-			Domains uint32 `json:"domains"`
+			HostAPI         int    `json:"host_api"`
+			Domains         uint32 `json:"domains"`
+			ChatBlobImages  *bool  `json:"chat_blob_images"`
+			ChatAttachments *bool  `json:"chat_attachments"`
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err == nil {
 			l.hostAPI.Store(int64(payload.HostAPI))
 			l.hostDomains.Store(payload.Domains)
+			l.chatBlobImages.Store(payload.ChatBlobImages != nil && *payload.ChatBlobImages)
+			l.chatAttachments.Store(payload.ChatAttachments != nil && *payload.ChatAttachments)
 			l.hostHello.Store(true)
 		}
 	}
@@ -1946,6 +1979,12 @@ func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 				Name: ref.Name, MediaType: ref.MediaType, Placeholder: true,
 			})
 		}
+		for _, ref := range item.Attachments {
+			row.Attachments = append(row.Attachments, ChatAttachment{
+				BlobID: ref.BlobID, Name: ref.Name, MediaType: ref.MediaType,
+				Size: ref.Size, Placeholder: true,
+			})
+		}
 	}
 	if len(row.Questions) > 0 {
 		row.QuestionDraft = newChatQuestionDraft(row.Questions)
@@ -1996,6 +2035,9 @@ func mergeLiveRow(old, row ChatItem) ChatItem {
 	}
 	if len(row.Images) == 0 {
 		row.Images = old.Images
+	}
+	if len(row.Attachments) == 0 {
+		row.Attachments = old.Attachments
 	}
 	if row.ReplyTo == "" {
 		row.ReplyTo = old.ReplyTo

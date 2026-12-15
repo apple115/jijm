@@ -222,7 +222,7 @@ type Backend interface {
 	SetChatPermission(chatID, value string) error
 	SetChatEngine(chatID, value string) error
 	SubscribeChat(chatID string) error
-	Send(chatID, text, itemID string, images []ChatImageUpload) error
+	Send(chatID, text, itemID string, images []ChatImageUpload, attachments []ChatAttachmentUpload) error
 	NewChat(projectID string) (string, error)
 	ResolveApproval(chatID string, permissionID int, allow bool) error
 	AnswerQuestion(chatID string, permissionID int, answers map[string]string) error
@@ -590,14 +590,26 @@ func (s *Server) markClientMsgSeen(chatID, msgID string) {
 }
 
 // chatSendError returns the bad_request message for a chat.send that the
-// desktop cannot accept, or "" when the turn is valid. The byte budget is
-// checked on decoded bytes so the base64 body still fits one encrypted frame.
-func chatSendError(text string, images []ChatImageUpload) string {
+// desktop cannot accept, or "" when the turn is valid. Blob references carry
+// no bytes here; legacy inline pictures still keep the decoded byte total
+// within the one-frame base64 budget.
+func chatSendError(text string, images []ChatImageUpload, attachments []ChatAttachmentUpload) string {
 	if len(images) > MaxChatImages {
 		return fmt.Sprintf("at most %d images per message", MaxChatImages)
 	}
-	if strings.TrimSpace(text) == "" && len(images) == 0 {
-		return "text or images required"
+	if len(attachments) > MaxChatAttachments {
+		return fmt.Sprintf("at most %d attachments per message", MaxChatAttachments)
+	}
+	if strings.TrimSpace(text) == "" && len(images) == 0 && len(attachments) == 0 {
+		return "text, images or attachments required"
+	}
+	for i, attachment := range attachments {
+		if !ValidBlobID(attachment.BlobID) {
+			return fmt.Sprintf("attachment %d has invalid blob id", i+1)
+		}
+		if strings.TrimSpace(attachment.Name) == "" {
+			return fmt.Sprintf("attachment %d has no name", i+1)
+		}
 	}
 	total := 0
 	for i, img := range images {
@@ -605,6 +617,15 @@ func chatSendError(text string, images []ChatImageUpload) string {
 		case "image/png", "image/jpeg", "image/gif", "image/webp":
 		default:
 			return fmt.Sprintf("image %d has unsupported media type", i+1)
+		}
+		if img.BlobID != "" {
+			if !ValidBlobID(img.BlobID) {
+				return fmt.Sprintf("image %d has invalid blob id", i+1)
+			}
+			if len(img.Data) > 0 {
+				return fmt.Sprintf("image %d has both blob_id and data", i+1)
+			}
+			continue
 		}
 		if len(img.Data) == 0 {
 			return fmt.Sprintf("image %d has no data", i+1)
@@ -2648,6 +2669,10 @@ func (s *Server) startServing(c *conn, deviceName string) {
 			helloEv.ChatRestart = &canRestart
 		}
 	}
+	chatBlobImages := true
+	helloEv.ChatBlobImages = &chatBlobImages
+	chatAttachments := true
+	helloEv.ChatAttachments = &chatAttachments
 	helloEv.ScreenCast = screenCastCapabilityFor(c)
 	helloEv.Domains = s.cfg.Domains
 	if helloEv.Domains == 0 {
@@ -3144,7 +3169,7 @@ func chatItemsEqual(a, b ChatItem) bool {
 		a.ToolDone != b.ToolDone || a.ToolOK != b.ToolOK || a.ToolUnknown != b.ToolUnknown ||
 		a.PermissionID != b.PermissionID || a.PermissionState != b.PermissionState ||
 		a.PermissionNote != b.PermissionNote || a.PermissionError != b.PermissionError ||
-		a.HasImages != b.HasImages ||
+		a.HasImages != b.HasImages || a.HasAttachments != b.HasAttachments ||
 		// The exec fields are host-owned state that moves without any other
 		// field changing (running -> interrupted, attempt bumps, a retry's
 		// error text). Without them a delta silently drops the row and the
@@ -3161,6 +3186,14 @@ func chatItemsEqual(a, b ChatItem) bool {
 	}
 	for i := range a.Images {
 		if a.Images[i] != b.Images[i] {
+			return false
+		}
+	}
+	if len(a.Attachments) != len(b.Attachments) {
+		return false
+	}
+	for i := range a.Attachments {
+		if a.Attachments[i] != b.Attachments[i] {
 			return false
 		}
 	}
@@ -3914,11 +3947,12 @@ func (c *conn) handleRequest(req request) {
 
 	case "chat.send":
 		var params struct {
-			ChatID      string            `json:"chat_id"`
-			Text        string            `json:"text"`
-			ItemID      string            `json:"item_id"`
-			ClientMsgID string            `json:"client_msg_id"`
-			Images      []ChatImageUpload `json:"images"`
+			ChatID      string                 `json:"chat_id"`
+			Text        string                 `json:"text"`
+			ItemID      string                 `json:"item_id"`
+			ClientMsgID string                 `json:"client_msg_id"`
+			Images      []ChatImageUpload      `json:"images"`
+			Attachments []ChatAttachmentUpload `json:"attachments"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
 			c.respondError(req.ID, "bad_request", "chat_id required")
@@ -3932,7 +3966,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "bad_request", "invalid client_msg_id")
 			return
 		}
-		if msg := chatSendError(params.Text, params.Images); msg != "" {
+		if msg := chatSendError(params.Text, params.Images, params.Attachments); msg != "" {
 			c.respondError(req.ID, "bad_request", msg)
 			return
 		}
@@ -3944,7 +3978,7 @@ func (c *conn) handleRequest(req request) {
 			if params.ClientMsgID != "" && s.isClientMsgSeen(params.ChatID, params.ClientMsgID) {
 				return nil
 			}
-			err := s.backend.Send(params.ChatID, params.Text, params.ItemID, params.Images)
+			err := s.backend.Send(params.ChatID, params.Text, params.ItemID, params.Images, params.Attachments)
 			if err == nil && params.ClientMsgID != "" {
 				s.markClientMsgSeen(params.ChatID, params.ClientMsgID)
 			}
@@ -4615,9 +4649,9 @@ func (c *conn) handleRequest(req request) {
 				c.respondError(req.ID, errorCode(err), err.Error())
 				return
 			}
-			// The backend owns the 600 KiB budget; this second guard keeps
-			// one misbehaving implementation from producing a frame Seal
-			// would silently drop.
+			// The backend owns the legacy inline 720 KiB budget; this second
+			// guard keeps one misbehaving implementation from producing a
+			// frame Seal would silently drop.
 			if len(result.Data) > MaxChatImageBytes {
 				c.respondError(req.ID, errorCode(ErrUnsupported), "image exceeds the frame budget")
 				return

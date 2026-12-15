@@ -37,7 +37,8 @@ type chatState struct {
 	// composer, so a second launch cannot start beside it.
 	sending     bool
 	draft       string
-	images      []ChatImage // attached to this chat's composer
+	images      []ChatImage      // attached to this chat's composer
+	attachments []ChatAttachment // non-image files attached to this chat's composer
 	btw         chatBtwState
 	agentStatus chatAgentStatusState
 	list        chatViewState

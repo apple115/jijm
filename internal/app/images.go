@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 
 	"jijm/internal/blobstore"
@@ -11,9 +12,10 @@ import (
 )
 
 const (
-	// maxImageBytes bounds one attachment; maxImagesBytes bounds the whole
-	// composer. The SDK accepts larger images, but this keeps one turn's
-	// base64 payload bounded.
+	// maxImageBytes bounds the original file read from disk or the clipboard;
+	// the composer then compresses the attachment into its host upload budget.
+	// maxImagesBytes bounds a blob-capable composer and the local image files a
+	// bot reply may attach.
 	maxImageBytes  = core.MaxImageBytes
 	maxImagesBytes = 10 << 20
 	// maxImagePixels bounds the decoded size of one picture. A 20000×20000
@@ -40,8 +42,17 @@ var (
 	errImageType   = errors.New("只支持 PNG、JPEG、GIF 和 WebP")
 	errImageLarge  = errors.New("单张图片不能超过 5 MB")
 	errImagePixels = errors.New("图片尺寸过大")
-	errImagesFull  = errors.New("图片总量不能超过 10 MB")
+	errImagesFull  = errors.New("图片压缩后仍超过大小限制，请移除部分后再添加")
+	errImageCount  = errors.New("一次最多添加 4 张图片")
 )
+
+// draftImagesFull is the person-facing refusal for one composer's byte limit.
+func draftImagesFull(limit int) error {
+	if limit >= 1<<20 && limit%(1<<20) == 0 {
+		return fmt.Errorf("图片合计不能超过 %d MB，请移除部分后再添加", limit>>20)
+	}
+	return fmt.Errorf("图片合计不能超过 %d KB，请移除部分后再添加", limit>>10)
+}
 
 // imageErrorText is the person-facing reason a picture was refused.
 func imageErrorText(err error) string {
@@ -52,6 +63,8 @@ func imageErrorText(err error) string {
 		return errImageLarge.Error()
 	case errors.Is(err, errImagePixels):
 		return errImagePixels.Error()
+	case errors.Is(err, errImagesFull):
+		return errImagesFull.Error()
 	}
 	return "无法读取图片"
 }
@@ -133,3 +146,7 @@ func readChatBlobBytes(svc localDocsAPI, blobID string) (data []byte, missing bo
 	}
 	return data, false, nil
 }
+
+func maxDraftChatImages() int { return remote.MaxChatImages }
+
+func legacyChatUploadBytes() int { return remote.MaxChatUploadBytes }

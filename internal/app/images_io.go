@@ -1,11 +1,19 @@
 package app
 
-import "github.com/egoist/mygo"
+import (
+	"github.com/egoist/mygo"
+
+	"jijm/internal/remote"
+)
 
 // pickImagesFor runs the picker off the UI thread for one chat. chatID is
 // captured when the click happens; the result is dropped if the person
 // moved to another chat while the dialog was open.
 func (a *App) pickImagesFor(chatID string, win *mygo.Window) {
+	// Snapshot the composer on the UI thread; the preparation goroutine must
+	// not read draft attachments while the window keeps changing.
+	maxAdd := max(0, remote.MaxChatImages-len(a.draftImages))
+	budget := max(0, a.draftImageBudget(a.chatByID(chatID))-totalImageBytes(a.draftImages))
 	go func() {
 		paths, err := pickImagePaths(win)
 		if err != nil {
@@ -15,10 +23,7 @@ func (a *App) pickImagesFor(chatID string, win *mygo.Window) {
 		if len(paths) == 0 {
 			return
 		}
-		loads := make([]imageLoad, 0, len(paths))
-		for _, path := range paths {
-			loads = append(loads, readImagePath(path))
-		}
+		loads := prepareImagePaths(paths, maxAdd, budget)
 		a.submit(func() { a.installPickedImages(chatID, loads) })
 	}()
 }

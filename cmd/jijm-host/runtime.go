@@ -394,9 +394,9 @@ func (r *hostRuntime) writeMetrics() {
 	}
 }
 
-func (r *hostRuntime) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload) error {
-	err := r.ChatRuntime.Send(chatID, text, itemID, uploads)
-	if err == nil && (strings.TrimSpace(text) != "" || len(uploads) > 0) {
+func (r *hostRuntime) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload, attachments []remote.ChatAttachmentUpload) error {
+	err := r.ChatRuntime.Send(chatID, text, itemID, uploads, attachments)
+	if err == nil && (strings.TrimSpace(text) != "" || len(uploads) > 0 || len(attachments) > 0) {
 		r.counters.Inc(diag.CounterTurnsStarted)
 	}
 	return err

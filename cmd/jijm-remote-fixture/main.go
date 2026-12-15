@@ -680,7 +680,7 @@ func (b *fixtureBackend) SubscribeChat(chatID string) error {
 // button until chat.interrupt settles it. Uploaded pictures are kept in
 // memory and served back through ChatImage, exactly like the desktop serves a
 // person's own attachments.
-func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload) error {
+func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload, attachments []remote.ChatAttachmentUpload) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.items[chatID]; !ok {
@@ -707,6 +707,13 @@ func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.Chat
 		}
 	}
 	item.HasImages = len(item.Images) > 0
+	for i, upload := range attachments {
+		item.Attachments = append(item.Attachments, remote.ChatAttachmentRef{
+			Index: i, BlobID: upload.BlobID, Name: upload.Name,
+			MediaType: upload.MediaType, Size: upload.Size,
+		})
+	}
+	item.HasAttachments = len(item.Attachments) > 0
 	b.items[chatID] = append(b.items[chatID], item)
 	b.items[chatID] = append(b.items[chatID], remote.ChatItem{
 		ID:          b.itemID("reply"),
@@ -719,6 +726,9 @@ func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.Chat
 	preview := text
 	if preview == "" {
 		preview = "图片"
+	}
+	if preview == "图片" && len(attachments) > 0 {
+		preview = "附件"
 	}
 	for i := range b.chats {
 		if b.chats[i].ID == chatID {

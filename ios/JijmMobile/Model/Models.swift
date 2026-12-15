@@ -302,6 +302,8 @@ struct ChatMessage: Identifiable, Hashable {
     var permissionState: ApprovalState?
     /// Pictures attached to this item, in the desktop's display order.
     var images: [ChatImageRefPayload] = []
+    /// Generic files attached to this item; the host keeps their bytes.
+    var attachments: [ChatAttachmentRefPayload] = []
     /// Questions of a `.question` item, in display order.
     var questions: [ChatQuestionPayload] = []
     /// Answers of a settled `.question` item, keyed by question text.
@@ -317,6 +319,7 @@ struct ChatMessage: Identifiable, Hashable {
         permissionID: Int? = nil,
         permissionState: ApprovalState? = nil,
         images: [ChatImageRefPayload] = [],
+        attachments: [ChatAttachmentRefPayload] = [],
         questions: [ChatQuestionPayload] = [],
         questionAnswers: [String: String] = [:],
         itemStatus: ItemSyncStatus? = nil
@@ -328,6 +331,7 @@ struct ChatMessage: Identifiable, Hashable {
         self.permissionID = permissionID
         self.permissionState = permissionState
         self.images = images
+        self.attachments = attachments
         self.questions = questions
         self.questionAnswers = questionAnswers
         self.itemStatus = itemStatus

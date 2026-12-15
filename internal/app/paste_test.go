@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/remote"
 )
 
 // stubClipboardImage replaces the pasteboard reader for one test, so the
@@ -86,6 +88,41 @@ func TestPasteImageAddsChipAndTakesPaste(t *testing.T) {
 	}
 }
 
+// TestPastedScreenshotsShareTheUploadBudget pastes two large screenshots one
+// after another. The second is compressed into the bytes the first left, so
+// the composer stays ready instead of failing at send time.
+func TestPastedScreenshotsShareTheUploadBudget(t *testing.T) {
+	a := New("")
+	c := activeChat(t, a)
+	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
+	c.meta.HostID = "host-test"
+	posted := pastePost(a)
+	for _, seed := range []int64{5, 6} {
+		raw := screenshotPNG(t, 2800, 1800, seed)
+		if !a.attachClipboardImageData(raw) {
+			t.Fatal("screenshot was not recognized as an image")
+		}
+		nextPost(t, posted)
+	}
+	if len(a.draftImages) != 2 {
+		t.Fatalf("draft images = %d, notices = %+v", len(a.draftImages), a.notices)
+	}
+	if total := totalImageBytes(a.draftImages); total > remote.MaxChatUploadBytes {
+		t.Fatalf("pasted total = %d bytes, host accepts at most %d", total, remote.MaxChatUploadBytes)
+	}
+	for i, img := range a.draftImages {
+		if img.MediaType != "image/jpeg" {
+			t.Errorf("pasted image %d = %q, want image/jpeg", i, img.MediaType)
+		}
+		if img.Source == nil {
+			t.Errorf("pasted image %d has no preview source", i)
+		}
+	}
+	if ready, note := a.composerSendReady(c); !ready {
+		t.Fatalf("composer refuses the pasted attachments: %q", note)
+	}
+}
+
 func TestPasteWithoutImageLeavesTextPaste(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -128,7 +165,7 @@ func TestPasteRejectsOverTotalLimit(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
 	data := pngBytes(t)
-	prepared, supported := decodeClipboardImage(data)
+	prepared, supported := decodeClipboardImage(data, remote.MaxChatUploadBytes)
 	if !supported || prepared.err != nil {
 		t.Fatalf("cannot prepare fixture: %v", prepared.err)
 	}
@@ -147,7 +184,7 @@ func TestPasteRejectsOverTotalLimit(t *testing.T) {
 	if len(a.draftImages) != 1 {
 		t.Fatalf("added past the total limit: %d", len(a.draftImages))
 	}
-	if !tt.HasText("10 MB") {
+	if !tt.HasText("大小限制") {
 		t.Fatalf("no total-limit toast: %q", tt.Texts())
 	}
 }

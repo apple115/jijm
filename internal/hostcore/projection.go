@@ -78,6 +78,7 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 		Questions:       projectQuestions(item.Questions),
 		QuestionAnswers: maps.Clone(item.QuestionAnswers),
 		HasImages:       len(item.Images) > 0,
+		HasAttachments:  len(item.Attachments) > 0,
 		IsErr:           item.IsErr,
 		ExecState:       item.ExecState,
 		ExecAttempt:     item.ExecAttempt,
@@ -90,6 +91,15 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 					Index: index, Name: image.Name, MediaType: image.MediaType,
 				})
 			}
+		}
+		for index, attachment := range item.Attachments {
+			if attachment.BlobID == "" {
+				continue
+			}
+			out.Attachments = append(out.Attachments, remote.ChatAttachmentRef{
+				Index: index, BlobID: attachment.BlobID, Name: attachment.Name,
+				MediaType: attachment.MediaType, Size: attachment.Size,
+			})
 		}
 	}
 	return out

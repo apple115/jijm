@@ -889,7 +889,7 @@ struct PhoneBotView: View {
 
     /// Paste delivers raw bytes instead of a `PhotosPickerItem`. Each one
     /// still occupies a preparing slot, counts against the four-image and
-    /// 600 KiB limits, and reports the same inline errors.
+    /// 720 KiB limits, and reports the same inline errors.
     private func addPastedImages(_ sources: [Data]) async {
         attachmentError = nil
         for data in sources {
@@ -923,7 +923,7 @@ struct PhoneBotView: View {
             case .undecodable:
                 attachmentError = "这张图片无法读取"
             case .tooLarge:
-                attachmentError = "图片过大，无法压缩到 600 KiB 内"
+                attachmentError = "图片过大，无法压缩到 720 KiB 内"
             }
             return
         } catch {

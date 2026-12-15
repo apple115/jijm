@@ -15,6 +15,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"jijm/internal/blobstore"
 	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/remote"
@@ -22,6 +23,7 @@ import (
 
 const (
 	projectionDBFile      = "projection.db"
+	projectionBlobLimit   = 512 << 20
 	projectionDeviceKey   = "device"
 	projectionChatsKey    = "chats"
 	projectionProjectKey  = "projects"
@@ -43,22 +45,34 @@ const (
 )
 
 type projectionOutboxEntry struct {
-	ID        string            `json:"id"`
-	ChatID    string            `json:"chat_id"`
-	HostID    string            `json:"host_id"`
-	ProjectID string            `json:"project_id"`
-	ItemID    string            `json:"item_id"`
-	Text      string            `json:"text"`
-	Images    []projectionImage `json:"images,omitempty"`
-	CreatedMS int64             `json:"created_ms"`
-	State     string            `json:"state"`
-	Error     string            `json:"error,omitempty"`
-	Attempt   int               `json:"attempt"`
+	ID          string                 `json:"id"`
+	ChatID      string                 `json:"chat_id"`
+	HostID      string                 `json:"host_id"`
+	ProjectID   string                 `json:"project_id"`
+	ItemID      string                 `json:"item_id"`
+	Text        string                 `json:"text"`
+	Images      []projectionImage      `json:"images,omitempty"`
+	Attachments []projectionAttachment `json:"attachments,omitempty"`
+	CreatedMS   int64                  `json:"created_ms"`
+	State       string                 `json:"state"`
+	Error       string                 `json:"error,omitempty"`
+	Attempt     int                    `json:"attempt"`
 }
 
 type projectionImage struct {
+	BlobID    string `json:"blob_id,omitempty"`
 	Name      string `json:"name,omitempty"`
 	MediaType string `json:"media_type"`
+	// Data is read only for outbox rows queued by older builds. New rows keep
+	// the bytes in the document blob store and queue just the content address.
+	Data []byte `json:"data,omitempty"`
+}
+
+type projectionAttachment struct {
+	BlobID    string `json:"blob_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+	Size      int64  `json:"size,omitempty"`
 	Data      []byte `json:"data,omitempty"`
 }
 
@@ -72,8 +86,9 @@ type projectionProjectsFile struct {
 }
 
 type projectionStore struct {
-	dir string
-	db  *sql.DB
+	dir   string
+	db    *sql.DB
+	blobs *blobstore.Store
 
 	mu        sync.Mutex
 	closed    bool
@@ -116,9 +131,15 @@ func openProjectionStore(dir string) (*projectionStore, error) {
 		return nil, fmt.Errorf("projection: open cache: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	blobs, err := blobstore.Open(filepath.Join(dir, "blobs"), projectionBlobLimit)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("projection: open blob cache: %w", err)
+	}
 	p := &projectionStore{
 		dir:             dir,
 		db:              db,
+		blobs:           blobs,
 		deletedChats:    make(map[string]bool),
 		deletedProjects: make(map[string]bool),
 		commandsCache:   make(map[string][]claude.SlashCommand),
@@ -155,13 +176,15 @@ func (p *projectionStore) migrate() error {
 		"PRAGMA journal_mode=WAL",
 		`CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value BLOB NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS chat_items (chat_id TEXT NOT NULL, position INTEGER NOT NULL, item_json TEXT NOT NULL, PRIMARY KEY (chat_id, position))`,
-		`CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, host_id TEXT NOT NULL, project_id TEXT NOT NULL, item_id TEXT NOT NULL, text TEXT NOT NULL, images TEXT NOT NULL, created_ms INTEGER NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL, attempt INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, host_id TEXT NOT NULL, project_id TEXT NOT NULL, item_id TEXT NOT NULL, text TEXT NOT NULL, images TEXT NOT NULL, attachments TEXT NOT NULL DEFAULT '[]', created_ms INTEGER NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL, attempt INTEGER NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS outbox_state ON outbox (state, created_ms)`,
 	} {
 		if _, err := p.db.Exec(stmt); err != nil {
 			return err
 		}
 	}
+	// Older caches predate the generic attachment column.
+	_, _ = p.db.Exec(`ALTER TABLE outbox ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'`)
 	// An earlier build could resume from a version whose rows were never
 	// loaded, then persist the delta-only thread over the cache. The versions
 	// it wrote cannot be trusted; the rows can. Drop them once so the next
@@ -594,21 +617,53 @@ func (p *projectionStore) AppendChatItem(chatID string, item core.ChatItem) (str
 		item.Time = time.Now()
 	}
 	item = cloneProjectionItem(item)
+	// Outgoing bytes live in the local projection blob cache until the host
+	// acknowledges them; the queued row and outbox keep only content ids.
+	for i := range item.Images {
+		if len(item.Images[i].Data) == 0 || p.blobs == nil {
+			continue
+		}
+		id, err := p.blobs.Put(item.Images[i].Data)
+		if err != nil {
+			return "", err
+		}
+		if item.Images[i].BlobID == "" {
+			item.Images[i].BlobID = id
+		}
+	}
+	for i := range item.Attachments {
+		att := &item.Attachments[i]
+		if len(att.Data) > 0 && p.blobs != nil {
+			id, err := p.blobs.Put(att.Data)
+			if err != nil {
+				return "", err
+			}
+			att.BlobID = id
+			att.Size = int64(len(att.Data))
+			continue
+		}
+		if att.BlobID != "" && att.Size == 0 && p.blobs != nil {
+			if size, err := p.blobs.Size(att.BlobID); err == nil {
+				att.Size = size
+			}
+		}
+	}
 	docID := ""
-	if item.Kind == core.ChatUser && (strings.TrimSpace(item.Text) != "" || len(item.Images) > 0) {
+	if item.Kind == core.ChatUser && (strings.TrimSpace(item.Text) != "" || len(item.Images) > 0 || len(item.Attachments) > 0) {
 		id := newProjectionHexID()
 		docID = outboxItemPrefix + id
 		item.DocID = docID
 		entry := projectionOutboxEntry{
-			ID:        id,
-			ChatID:    chatID,
-			HostID:    chat.HostID,
-			ProjectID: chat.ProjectID,
-			ItemID:    docID,
-			Text:      item.Text,
-			Images:    projectionImages(item.Images),
-			CreatedMS: time.Now().UnixMilli(),
-			State:     outboxQueued,
+			ID:          id,
+			ChatID:      chatID,
+			HostID:      chat.HostID,
+			ProjectID:   chat.ProjectID,
+			ItemID:      docID,
+			Text:        item.Text,
+			Images:      projectionImages(item.Images),
+			Attachments: projectionAttachments(item.Attachments),
+			CreatedMS:   time.Now().UnixMilli(),
+			State:       outboxQueued,
 		}
 		if err := p.insertOutboxLocked(entry); err != nil {
 			return "", err
@@ -1117,24 +1172,29 @@ func (p *projectionStore) insertOutboxLocked(entry projectionOutboxEntry) error 
 	if err != nil {
 		return err
 	}
-	_, err = p.db.Exec(`INSERT INTO outbox (id, chat_id, host_id, project_id, item_id, text, images, created_ms, state, error, attempt)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	attachments, err := json.Marshal(entry.Attachments)
+	if err != nil {
+		return err
+	}
+	_, err = p.db.Exec(`INSERT INTO outbox (id, chat_id, host_id, project_id, item_id, text, images, attachments, created_ms, state, error, attempt)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.ID, entry.ChatID, entry.HostID, entry.ProjectID, entry.ItemID, entry.Text,
-		string(images), entry.CreatedMS, entry.State, entry.Error, entry.Attempt)
+		string(images), string(attachments), entry.CreatedMS, entry.State, entry.Error, entry.Attempt)
 	return err
 }
 
 func (p *projectionStore) NextOutbox(hostID string) (projectionOutboxEntry, bool) {
 	var entry projectionOutboxEntry
-	var images string
-	err := p.db.QueryRow(`SELECT id, chat_id, host_id, project_id, item_id, text, images, created_ms, state, error, attempt
+	var images, attachments string
+	err := p.db.QueryRow(`SELECT id, chat_id, host_id, project_id, item_id, text, images, attachments, created_ms, state, error, attempt
 		FROM outbox WHERE state = ? AND host_id = ? ORDER BY created_ms, id LIMIT 1`, outboxQueued, hostID).
 		Scan(&entry.ID, &entry.ChatID, &entry.HostID, &entry.ProjectID, &entry.ItemID, &entry.Text,
-			&images, &entry.CreatedMS, &entry.State, &entry.Error, &entry.Attempt)
+			&images, &attachments, &entry.CreatedMS, &entry.State, &entry.Error, &entry.Attempt)
 	if err != nil {
 		return projectionOutboxEntry{}, false
 	}
 	_ = json.Unmarshal([]byte(images), &entry.Images)
+	_ = json.Unmarshal([]byte(attachments), &entry.Attachments)
 	return entry, true
 }
 
@@ -1159,7 +1219,7 @@ func (p *projectionStore) DeleteOutbox(id string) {
 }
 
 func (p *projectionStore) OutboxForChat(chatID string) []projectionOutboxEntry {
-	rows, err := p.db.Query(`SELECT id, chat_id, host_id, project_id, item_id, text, images, created_ms, state, error, attempt
+	rows, err := p.db.Query(`SELECT id, chat_id, host_id, project_id, item_id, text, images, attachments, created_ms, state, error, attempt
 		FROM outbox WHERE chat_id = ? AND state IN (?, ?) ORDER BY created_ms, id`, chatID, outboxSent, outboxQueued)
 	if err != nil {
 		return nil
@@ -1168,12 +1228,13 @@ func (p *projectionStore) OutboxForChat(chatID string) []projectionOutboxEntry {
 	var out []projectionOutboxEntry
 	for rows.Next() {
 		var entry projectionOutboxEntry
-		var images string
+		var images, attachments string
 		if err := rows.Scan(&entry.ID, &entry.ChatID, &entry.HostID, &entry.ProjectID, &entry.ItemID, &entry.Text,
-			&images, &entry.CreatedMS, &entry.State, &entry.Error, &entry.Attempt); err != nil {
+			&images, &attachments, &entry.CreatedMS, &entry.State, &entry.Error, &entry.Attempt); err != nil {
 			return nil
 		}
 		_ = json.Unmarshal([]byte(images), &entry.Images)
+		_ = json.Unmarshal([]byte(attachments), &entry.Attachments)
 		out = append(out, entry)
 	}
 	return out
@@ -1593,8 +1654,11 @@ func (p *projectionStore) SetActiveChatDoc(string)                 {}
 func (p *projectionStore) RepairChatProjectBindings() (int, error) { return 0, nil }
 func (p *projectionStore) RepairChatSessionHosts() (int, error)    { return 0, nil }
 
-func (p *projectionStore) BlobRange(string, int64, int64) ([]byte, int64, bool, error) {
-	return nil, 0, false, errors.New("projection: blobs are not cached")
+func (p *projectionStore) BlobRange(blobID string, offset, length int64) ([]byte, int64, bool, error) {
+	if p.blobs == nil {
+		return nil, 0, false, errors.New("projection: blobs are not cached")
+	}
+	return p.blobs.GetRange(blobID, offset, length)
 }
 
 func (p *projectionStore) Close() error {
@@ -1646,6 +1710,9 @@ func cloneProjectionItem(item core.ChatItem) core.ChatItem {
 			out.Images[i] = image
 		}
 	}
+	if item.Attachments != nil {
+		out.Attachments = append([]core.ChatAttachment(nil), item.Attachments...)
+	}
 	if item.Files != nil {
 		out.Files = append([]core.ChatFileRef(nil), item.Files...)
 	}
@@ -1686,11 +1753,31 @@ func cloneProjectionItems(items []core.ChatItem) []core.ChatItem {
 
 func projectionImages(images []core.ChatImage) []projectionImage {
 	out := make([]projectionImage, 0, len(images))
-	for _, image := range images {
-		if len(image.Data) == 0 {
+	for i, image := range images {
+		if len(image.Data) == 0 && image.BlobID == "" {
 			continue
 		}
-		out = append(out, projectionImage{Name: image.Name, MediaType: image.MediaType, Data: image.Data})
+		out = append(out, projectionImage{
+			BlobID:    chatBlobID(image, i),
+			Name:      image.Name,
+			MediaType: image.MediaType,
+		})
+	}
+	return out
+}
+
+func projectionAttachments(attachments []core.ChatAttachment) []projectionAttachment {
+	out := make([]projectionAttachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		if len(attachment.Data) == 0 && attachment.BlobID == "" {
+			continue
+		}
+		out = append(out, projectionAttachment{
+			BlobID:    attachment.BlobID,
+			Name:      attachment.Name,
+			MediaType: attachment.MediaType,
+			Size:      attachment.Size,
+		})
 	}
 	return out
 }

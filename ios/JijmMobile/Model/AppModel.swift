@@ -266,6 +266,8 @@ final class AppModel {
     private(set) var screenCastControlHosts: Set<String> = []
     private(set) var screenCastUnavailableReasons: [String: String] = [:]
     private(set) var chatRestartHosts: Set<String> = []
+    private(set) var chatBlobImageHosts: Set<String> = []
+    private(set) var chatAttachmentHosts: Set<String> = []
 
     var screenCastHostID: String? {
         preferredHostID(in: screenCastHosts)
@@ -289,6 +291,14 @@ final class AppModel {
 
     func chatRestartSupported(chatID: String) -> Bool {
         chatRestartHosts.contains(chatCapabilityHostID(chatID))
+    }
+
+    func chatBlobImagesSupported(chatID: String) -> Bool {
+        chatBlobImageHosts.contains(chatCapabilityHostID(chatID))
+    }
+
+    func chatAttachmentsSupported(chatID: String) -> Bool {
+        chatAttachmentHosts.contains(chatCapabilityHostID(chatID))
     }
 
     private func chatCapabilityHostID(_ chatID: String) -> String {
@@ -1176,6 +1186,8 @@ final class AppModel {
                 screenCastControlHosts.remove(hostEvent.hostID)
                 screenCastUnavailableReasons.removeValue(forKey: hostEvent.hostID)
                 chatRestartHosts.remove(hostEvent.hostID)
+                chatBlobImageHosts.remove(hostEvent.hostID)
+                chatAttachmentHosts.remove(hostEvent.hostID)
             }
             // One host changing state moves the aggregate and that host's row
             // even when another host keeps the aggregate ready.
@@ -1200,6 +1212,8 @@ final class AppModel {
                 screenCastControlHosts.remove(hostID ?? "")
                 screenCastUnavailableReasons.removeValue(forKey: hostID ?? "")
                 chatRestartHosts.remove(hostID ?? "")
+                chatBlobImageHosts.remove(hostID ?? "")
+                chatAttachmentHosts.remove(hostID ?? "")
             }
             applyConnectionState(state)
         case .chats(let payload):
@@ -1251,6 +1265,16 @@ final class AppModel {
                 chatRestartHosts.insert(capabilityHostID)
             } else {
                 chatRestartHosts.remove(capabilityHostID)
+            }
+            if payload.chatBlobImages == true {
+                chatBlobImageHosts.insert(capabilityHostID)
+            } else {
+                chatBlobImageHosts.remove(capabilityHostID)
+            }
+            if payload.chatAttachments == true {
+                chatAttachmentHosts.insert(capabilityHostID)
+            } else {
+                chatAttachmentHosts.remove(capabilityHostID)
             }
             if let version = payload.serverVersion, isPrimaryHost(hostID) {
                 serverVersion = version
@@ -2295,6 +2319,7 @@ final class AppModel {
             permissionID: item.int("permission_id"),
             permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:)),
             images: Self.imageRefs(for: item),
+            attachments: Self.attachmentRefs(for: item),
             questions: questions,
             questionAnswers: Self.answers(from: item.fields["question_answers"]),
             itemStatus: Self.status(for: item, deviceID: deviceID)
@@ -2353,13 +2378,37 @@ final class AppModel {
     private nonisolated static func imageRefs(for item: LocalChatItem) -> [ChatImageRefPayload] {
         let stored = Self.images(from: item.fields["images"])
         if !stored.isEmpty { return stored }
-        return item.blobs.enumerated().map { index, blob in
-            ChatImageRefPayload(
+        return item.blobs.enumerated().compactMap { index, blob in
+            guard (blob.mediaType ?? "").lowercased().hasPrefix("image/") else { return nil }
+            return ChatImageRefPayload(
                 index: index,
                 name: blob.name ?? "",
                 mediaType: blob.mediaType
             )
         }
+    }
+
+    private nonisolated static func attachmentRefs(for item: LocalChatItem) -> [ChatAttachmentRefPayload] {
+        item.blobs.enumerated().compactMap { index, blob in
+            guard !(blob.mediaType ?? "").lowercased().hasPrefix("image/") else { return nil }
+            return ChatAttachmentRefPayload(
+                index: index,
+                blobID: blob.blobId,
+                name: blob.name ?? "",
+                mediaType: blob.mediaType,
+                size: blob.size
+            )
+        }
+    }
+
+    /// Returns the original bytes from the local cache or the chat's host,
+    /// whichever has them. Used by attachment cards to save and preview files.
+    func attachmentBytes(blobID: String, chatID: String) async -> Data? {
+        if let docs, let local = try? docs.blobs.get(blobID), !local.isEmpty {
+            return local
+        }
+        guard let client = chatClient(chatID) as? any BlobClient else { return nil }
+        return try? await client.blobGet(id: blobID)
     }
 
     private nonisolated static func images(from value: JSONValue?) -> [ChatImageRefPayload] {
@@ -2494,6 +2543,7 @@ final class AppModel {
             permissionID: item.permissionID,
             permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:)),
             images: item.images ?? [],
+            attachments: item.attachments ?? [],
             questions: item.questions ?? [],
             questionAnswers: item.questionAnswers ?? [:],
             itemStatus: Self.status(execState: item.execState)
@@ -2598,8 +2648,8 @@ final class AppModel {
     /// draft can queue into a chat that has a live local row; pictures still
     /// need the connection until the phone has a blob store, so a draft with
     /// attachments is never sendable offline.
-    func canSend(chatID: String, hasText: Bool, hasImages: Bool) -> Bool {
-        guard hasText || hasImages else { return false }
+    func canSend(chatID: String, hasText: Bool, hasImages: Bool, hasFiles: Bool = false) -> Bool {
+        guard hasText || hasImages || hasFiles else { return false }
         if isChatHostReady(chatID) { return true }
         // Offline, text and pictures both queue into the local document; an
         // already-opened or locally stored chat accepts input and queues it.
@@ -3348,11 +3398,12 @@ final class AppModel {
     func send(
         _ raw: String,
         chatID: String,
-        images: [ChatImageUpload] = []
+        images: [ChatImageUpload] = [],
+        files: [PendingFileAttachment] = []
     ) async -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !images.isEmpty else { return false }
-        if images.isEmpty {
+        guard !text.isEmpty || !images.isEmpty || !files.isEmpty else { return false }
+        if images.isEmpty && files.isEmpty {
             let btw = Self.parseBtwCommand(text)
             if btw.matched {
                 guard !btw.question.isEmpty else {
@@ -3369,6 +3420,7 @@ final class AppModel {
             text,
             chatID: chatID,
             images: images,
+            files: files,
             requiresLocalChat: !hostReady
         ) else { return false }
         if let previous { resolveReply(previous) }
@@ -3382,6 +3434,7 @@ final class AppModel {
         _ text: String,
         chatID: String,
         images: [ChatImageUpload],
+        files: [PendingFileAttachment],
         requiresLocalChat: Bool
     ) -> Bool {
         guard let docs else {
@@ -3422,11 +3475,35 @@ final class AppModel {
             // cannot produce when it flushes.
             var refs: [BlobRef] = []
             for image in images {
-                let blobID = try docs.blobs.put(image.data)
+                guard let bytes = image.data else {
+                    setNotice("图片附件为空")
+                    return false
+                }
+                let blobID = try docs.blobs.put(bytes)
                 refs.append(BlobRef(
                     blobId: blobID,
                     name: image.name,
                     mediaType: image.mediaType
+                ))
+            }
+            var queuedAttachments: [ChatAttachmentRefPayload] = []
+            for file in files {
+                guard !file.data.isEmpty else {
+                    setNotice("文件附件为空")
+                    return false
+                }
+                let blobID = try docs.blobs.put(file.data)
+                refs.append(BlobRef(
+                    blobId: blobID,
+                    name: file.name,
+                    mediaType: file.mediaType,
+                    size: Int64(file.data.count)
+                ))
+                queuedAttachments.append(ChatAttachmentRefPayload(
+                    blobID: blobID,
+                    name: file.name,
+                    mediaType: file.mediaType,
+                    size: Int64(file.data.count)
                 ))
             }
             // Persist the queue registry before appending the row so a crash
@@ -3455,6 +3532,14 @@ final class AppModel {
                         index: index,
                         name: image.name,
                         mediaType: image.mediaType
+                    )
+                },
+                attachments: queuedAttachments.map { attachment in
+                    ChatAttachmentRefPayload(
+                        blobID: attachment.blobID,
+                        name: attachment.name,
+                        mediaType: attachment.mediaType,
+                        size: attachment.size
                     )
                 },
                 itemStatus: .pendingSync
@@ -3598,12 +3683,57 @@ final class AppModel {
                 guard isChatHostReady(chatID) else { break }
                 guard !entry.text.isEmpty || !entry.blobs.isEmpty else { continue }
                 // A queued picture whose bytes are gone must not turn into a
-                // silent text-only message: leave the row queued.
-                guard let uploads = queuedImageUploads(
-                    blobs: entry.blobs, docs: docs
-                ) else {
+                // silent text-only message: leave the row queued. On a
+                // blob-capable host the bytes upload separately and chat.send
+                // carries only their content addresses.
+                let imageBlobs = entry.blobs.filter {
+                    ($0.mediaType ?? "").lowercased().hasPrefix("image/")
+                }
+                let fileBlobs = entry.blobs.filter {
+                    !($0.mediaType ?? "").lowercased().hasPrefix("image/")
+                }
+                if !fileBlobs.isEmpty, !chatAttachmentsSupported(chatID: chatID) {
+                    let reason = "host 不支持文件附件，请升级 host"
+                    try? docs.markOutboxError(entry.id, error: reason)
+                    if queuedSendRefusals[chatID]?[entry.itemID] != reason {
+                        queuedSendRefusals[chatID, default: [:]][entry.itemID] = reason
+                    }
+                    markQueuedMessageFailed(chatID: chatID, itemID: entry.itemID)
                     continue
                 }
+                let uploads: [ChatImageUpload]?
+                let fileUploads: [ChatAttachmentUpload]?
+                do {
+                    uploads = try await queuedImageUploads(
+                        blobs: imageBlobs,
+                        docs: docs,
+                        client: client,
+                        useBlobs: chatBlobImagesSupported(chatID: chatID)
+                    )
+                    fileUploads = try await queuedFileUploads(
+                        blobs: fileBlobs,
+                        docs: docs,
+                        client: client
+                    )
+                } catch {
+                    ConnectionLog.shared.error(
+                        "flush attachment upload failed chat=\(chatID) outbox=\(entry.id) code=\(ConnectionLog.errorCode(error))"
+                    )
+                    if Self.isRetryableFlushError(error) {
+                        retryableFailure = true
+                        continue
+                    }
+                    let reason = (error as? JijmClientError)?.code == "bad_request"
+                        ? "主机拒绝了这条消息"
+                        : errorText(error)
+                    try? docs.markOutboxError(entry.id, error: reason)
+                    if queuedSendRefusals[chatID]?[entry.itemID] != reason {
+                        queuedSendRefusals[chatID, default: [:]][entry.itemID] = reason
+                    }
+                    markQueuedMessageFailed(chatID: chatID, itemID: entry.itemID)
+                    break
+                }
+                guard let uploads, let fileUploads else { continue }
                 attemptedSend = true
                 do {
                     try docs.markOutboxSending(entry.id)
@@ -3616,7 +3746,8 @@ final class AppModel {
                         chatID: chatID,
                         itemID: nil,
                         clientMsgID: entry.id,
-                        images: uploads
+                        images: uploads,
+                        attachments: fileUploads
                     )
                     try? docs.markOutboxSent(entry.id)
                     clearQueuedSendRefusal(chatID: chatID, itemID: entry.itemID)
@@ -3797,22 +3928,66 @@ final class AppModel {
         flushRetryAttempt = 0
     }
 
-    /// Loads a queued message's picture bytes. Nil means at least one blob is
-    /// missing, so the whole message must wait rather than lose its picture.
+    /// Loads a queued message's pictures. On blob-capable hosts it uploads
+    /// missing bytes through blob.put and returns content-address references;
+    /// older hosts get the legacy inline bytes. Nil means at least one local
+    /// blob is missing, so the whole message must wait rather than lose its
+    /// picture.
+    private func queuedFileUploads(
+        blobs: [BlobRef],
+        docs: LocalDocs,
+        client: any JijmClientProtocol
+    ) async throws -> [ChatAttachmentUpload]? {
+        guard !blobs.isEmpty else { return [] }
+        guard let blobClient = client as? any BlobClient else { return nil }
+        let ids = blobs.map(\.blobId)
+        let missing = Set(try await blobClient.blobCheck(ids: ids))
+        for blob in blobs where missing.contains(blob.blobId) {
+            guard let data = try? docs.blobs.get(blob.blobId) else { return nil }
+            try await blobClient.blobPut(id: blob.blobId, data: data)
+        }
+        return blobs.map {
+            ChatAttachmentUpload(
+                blobID: $0.blobId,
+                name: $0.name ?? "attachment",
+                mediaType: $0.mediaType ?? "application/octet-stream",
+                size: $0.size ?? 0
+            )
+        }
+    }
+
     private func queuedImageUploads(
         blobs: [BlobRef],
-        docs: LocalDocs
-    ) -> [ChatImageUpload]? {
-        var uploads: [ChatImageUpload] = []
-        for blob in blobs {
-            guard let data = try? docs.blobs.get(blob.blobId) else { return nil }
-            uploads.append(ChatImageUpload(
-                name: blob.name ?? "",
-                mediaType: blob.mediaType ?? "image/jpeg",
-                data: data
-            ))
+        docs: LocalDocs,
+        client: any JijmClientProtocol,
+        useBlobs: Bool
+    ) async throws -> [ChatImageUpload]? {
+        guard useBlobs else {
+            var uploads: [ChatImageUpload] = []
+            for blob in blobs {
+                guard let data = try? docs.blobs.get(blob.blobId) else { return nil }
+                uploads.append(ChatImageUpload(
+                    name: blob.name ?? "",
+                    mediaType: blob.mediaType ?? "image/jpeg",
+                    data: data
+                ))
+            }
+            return uploads
         }
-        return uploads
+        guard let blobClient = client as? any BlobClient else { return nil }
+        let ids = blobs.map(\.blobId)
+        let missing = Set(try await blobClient.blobCheck(ids: ids))
+        for blob in blobs where missing.contains(blob.blobId) {
+            guard let data = try? docs.blobs.get(blob.blobId) else { return nil }
+            try await blobClient.blobPut(id: blob.blobId, data: data)
+        }
+        return blobs.map {
+            ChatImageUpload(
+                name: $0.name ?? "",
+                mediaType: $0.mediaType ?? "image/jpeg",
+                blobID: $0.blobId
+            )
+        }
     }
 
     /// Trims the LRU blob cache without scanning cached transcripts. The

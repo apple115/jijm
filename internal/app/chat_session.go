@@ -56,8 +56,8 @@ func (a *App) liveChatLink(c *chatState) (*remoteChatLink, string) {
 	return l, ""
 }
 
-func (s remoteChatSession) Send(text string, images []ChatImage) {
-	s.app.sendRemoteTurn(s.chat, text, images)
+func (s remoteChatSession) Send(text string, images []ChatImage, attachments []ChatAttachment) {
+	s.app.sendRemoteTurn(s.chat, text, images, attachments)
 }
 
 func (s remoteChatSession) Interrupt() {

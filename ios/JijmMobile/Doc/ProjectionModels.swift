@@ -78,6 +78,7 @@ struct BlobRef: Codable, Equatable, Sendable {
     var blobId: String
     var name: String? = nil
     var mediaType: String? = nil
+    var size: Int64? = nil
     var w: Int? = nil
     var h: Int? = nil
 }
@@ -177,7 +178,14 @@ enum LocalProjection {
             createdMs: createdMs,
             text: payload.text ?? "",
             fields: fields(from: payload),
-            blobs: [],
+            blobs: (payload.attachments ?? []).map { ref in
+                BlobRef(
+                    blobId: ref.blobID,
+                    name: ref.name,
+                    mediaType: ref.mediaType,
+                    size: ref.size
+                )
+            },
             exec: exec(from: payload)
         )
     }

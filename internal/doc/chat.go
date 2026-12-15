@@ -53,6 +53,7 @@ type BlobRef struct {
 	BlobID    string `json:"blob_id"`
 	Name      string `json:"name,omitempty"`
 	MediaType string `json:"media_type,omitempty"`
+	Size      int64  `json:"size,omitempty"`
 	W         int    `json:"w,omitempty"`
 	H         int    `json:"h,omitempty"`
 }
@@ -334,6 +335,7 @@ type itemPayload struct {
 	BlobID    *string         `json:"blob_id"`
 	Name      *string         `json:"name"`
 	MediaType *string         `json:"media_type"`
+	Size      *int64          `json:"size"`
 	W         *int            `json:"w"`
 	H         *int            `json:"h"`
 	State     *string         `json:"state"`
@@ -494,6 +496,9 @@ func (c *ChatDoc) applyItemBlob(id string, p itemPayload) {
 	}
 	if p.MediaType != nil {
 		ref.MediaType = *p.MediaType
+	}
+	if p.Size != nil {
+		ref.Size = *p.Size
 	}
 	if p.W != nil {
 		ref.W = *p.W

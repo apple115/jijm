@@ -68,6 +68,7 @@ type (
 
 	ChatKind             = core.ChatKind
 	ChatImage            = core.ChatImage
+	ChatAttachment       = core.ChatAttachment
 	TerminalPreset       = core.TerminalPreset
 	ChatItem             = core.ChatItem
 	ChatQuestion         = core.ChatQuestion

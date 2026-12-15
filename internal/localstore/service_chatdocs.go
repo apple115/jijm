@@ -248,9 +248,19 @@ func chatItemFromDoc(id string, item *doc.Item) core.ChatItem {
 	out.Questions = docQuestionsField(item, "questions")
 	out.QuestionAnswers = docAnswersField(item, "question_answers")
 	for _, blob := range item.Blobs {
-		out.Images = append(out.Images, core.ChatImage{
+		if strings.HasPrefix(strings.ToLower(blob.MediaType), "image/") {
+			out.Images = append(out.Images, core.ChatImage{
+				Name:        blob.Name,
+				MediaType:   blob.MediaType,
+				Placeholder: true,
+				BlobID:      blob.BlobID,
+			})
+			continue
+		}
+		out.Attachments = append(out.Attachments, core.ChatAttachment{
 			Name:        blob.Name,
 			MediaType:   blob.MediaType,
+			Size:        blob.Size,
 			Placeholder: true,
 			BlobID:      blob.BlobID,
 		})
@@ -293,6 +303,10 @@ func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (strin
 	storedBytes := false
 	for i, image := range item.Images {
 		blobIDs[i] = ChatBlobID(image, i)
+		if image.BlobID != "" {
+			// A referenced blob is already stored before its row references it.
+			continue
+		}
 		if len(image.Data) == 0 || s.blobs == nil {
 			continue
 		}
@@ -303,11 +317,32 @@ func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (strin
 		blobIDs[i] = stored
 		storedBytes = true
 	}
+	attachmentIDs := make([]string, len(item.Attachments))
+	attachmentSizes := make([]int64, len(item.Attachments))
+	for i, attachment := range item.Attachments {
+		attachmentIDs[i] = attachment.BlobID
+		attachmentSizes[i] = attachment.Size
+		if len(attachment.Data) > 0 && s.blobs != nil {
+			stored, err := s.blobs.Put(attachment.Data)
+			if err != nil {
+				return "", storedBytes, err
+			}
+			attachmentIDs[i] = stored
+			attachmentSizes[i] = int64(len(attachment.Data))
+			storedBytes = true
+			continue
+		}
+		if attachmentIDs[i] != "" && attachmentSizes[i] == 0 && s.blobs != nil {
+			if size, err := s.blobs.Size(attachmentIDs[i]); err == nil {
+				attachmentSizes[i] = size
+			}
+		}
+	}
 	createdMS := item.Time.UnixMilli()
 	if item.Time.IsZero() {
 		createdMS = time.Now().UnixMilli()
 	}
-	batch := make([]doc.Op, 0, 2+len(item.Images))
+	batch := make([]doc.Op, 0, 2+len(item.Images)+len(item.Attachments))
 	addOp, err := s.applyChatOpLocked(chatID, "item.add", chatItemAdd{
 		ID:        docID,
 		Kind:      string(item.Kind),
@@ -342,6 +377,22 @@ func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (strin
 		}
 		batch = append(batch, blobOp)
 	}
+	for i, attachment := range item.Attachments {
+		if attachmentIDs[i] == "" {
+			continue
+		}
+		blobOp, err := s.applyChatOpLocked(chatID, "item.blob", chatBlobPayload{
+			ID:        docID,
+			BlobID:    attachmentIDs[i],
+			Name:      attachment.Name,
+			MediaType: attachment.MediaType,
+			Size:      attachmentSizes[i],
+		})
+		if err != nil {
+			return docID, storedBytes, err
+		}
+		batch = append(batch, blobOp)
+	}
 	if fields := chatItemDocFields(item); len(fields) > 0 {
 		fieldOps, err := s.applyChatItemFieldsLocked(chatID, docID, fields)
 		if err != nil {
@@ -356,9 +407,9 @@ func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (strin
 	return docID, storedBytes, nil
 }
 
-// Blob returns the durable bytes of one picture this machine stores for a
-// chat row. The document holds only the content address; the bytes live in
-// the blob store next to it.
+// Blob returns the durable bytes one chat attachment this machine stores.
+// The document holds only the content address; the bytes live in the blob
+// store next to it.
 func (s *Service) Blob(blobID string) ([]byte, error) {
 	s.mu.Lock()
 	blobs := s.blobs
@@ -371,6 +422,37 @@ func (s *Service) Blob(blobID string) ([]byte, error) {
 		return nil, blobstore.ErrNotFound
 	}
 	return blobs.Get(blobID)
+}
+
+// BlobSize returns the stored byte length of one attachment.
+func (s *Service) BlobSize(blobID string) (int64, error) {
+	s.mu.Lock()
+	blobs := s.blobs
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return 0, ErrClosed
+	}
+	if blobs == nil {
+		return 0, blobstore.ErrNotFound
+	}
+	return blobs.Size(blobID)
+}
+
+// MaterializeBlob writes one stored attachment to dest atomically so the
+// host's engine can read the original file from a real path.
+func (s *Service) MaterializeBlob(blobID, dest string) error {
+	s.mu.Lock()
+	blobs := s.blobs
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	if blobs == nil {
+		return blobstore.ErrNotFound
+	}
+	return blobs.CopyTo(blobID, dest)
 }
 
 // SetChatItemText updates one item's text. A growing text appends only the
@@ -784,6 +866,9 @@ func nextChatTextSeq(item *doc.Item, device string) uint64 {
 // message instead of an empty hash that would collapse every picture into
 // one ref.
 func ChatBlobID(image core.ChatImage, index int) string {
+	if image.BlobID != "" {
+		return image.BlobID
+	}
 	if len(image.Data) > 0 {
 		sum := sha256.Sum256(image.Data)
 		return hex.EncodeToString(sum[:])
@@ -962,6 +1047,7 @@ type chatBlobPayload struct {
 	BlobID    string `json:"blob_id"`
 	Name      string `json:"name,omitempty"`
 	MediaType string `json:"media_type,omitempty"`
+	Size      int64  `json:"size,omitempty"`
 }
 
 // chatFileRefJSON is the persisted form of a file chip. chatFileRef has

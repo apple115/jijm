@@ -322,7 +322,7 @@ func TestChatRuntimeInlineSendPersistsAssistantText(t *testing.T) {
 	defer loop.do(t, r.Stop)
 
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "hello", "", nil); err != nil {
+		if err := r.Send(meta.ID, "hello", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 	})
@@ -344,6 +344,81 @@ func TestChatRuntimeInlineSendPersistsAssistantText(t *testing.T) {
 	}
 }
 
+func TestChatRuntimeSendImageBlobRefUsesUploadedBytes(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "11111112")
+	raw := []byte("\x89PNG\r\n\x1a\nblob-backed-picture")
+	id, err := svc.PutBlob(raw)
+	if err != nil {
+		t.Fatalf("PutBlob: %v", err)
+	}
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, fakes, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "look at this", "", []remote.ChatImageUpload{{
+			BlobID: id, Name: "shot.jpg", MediaType: "image/jpeg",
+		}}, nil); err != nil {
+			t.Errorf("Send blob ref: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "reply to blob-backed turn", func() bool {
+		return hasAssistant(stateItems(t, r, meta.ID), "reply to look at this")
+	})
+	fake := (*fakes)[0]
+	fake.mu.Lock()
+	got := append([]engine.Image(nil), fake.images[0]...)
+	fake.mu.Unlock()
+	if len(got) != 1 || got[0].MediaType != "image/jpeg" || string(got[0].Data) != string(raw) {
+		t.Fatalf("engine images = %+v, want uploaded blob bytes", got)
+	}
+	items, err := svc.LoadChatItems(meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var user *core.ChatItem
+	for i := range items {
+		if items[i].Kind == core.ChatUser {
+			user = &items[i]
+			break
+		}
+	}
+	if user == nil || len(user.Images) != 1 || user.Images[0].BlobID != id {
+		t.Fatalf("stored user item = %+v, want blob ref %s", items, id)
+	}
+}
+
+func TestChatRuntimeSendImageBlobRefMissingIsRetryable(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "11111113")
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	missing := strings.Repeat("a", 64)
+	var err error
+	loop.do(t, func() {
+		err = r.Send(meta.ID, "not uploaded yet", "", []remote.ChatImageUpload{{
+			BlobID: missing, Name: "shot.jpg", MediaType: "image/jpeg",
+		}}, nil)
+	})
+	if !errors.Is(err, remote.ErrNotReady) {
+		t.Fatalf("Send with missing blob = %v, want ErrNotReady", err)
+	}
+	items, loadErr := svc.LoadChatItems(meta.ID)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if len(items) != 0 {
+		t.Fatalf("missing blob still persisted a row: %+v", items)
+	}
+}
+
 func TestChatRuntimeSendsQueuedFollowUpsTogether(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "11111111")
@@ -354,7 +429,7 @@ func TestChatRuntimeSendsQueuedFollowUpsTogether(t *testing.T) {
 	defer loop.do(t, r.Stop)
 
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "first", "", nil); err != nil {
+		if err := r.Send(meta.ID, "first", "", nil, nil); err != nil {
 			t.Error(err)
 		}
 	})
@@ -367,7 +442,7 @@ func TestChatRuntimeSendsQueuedFollowUpsTogether(t *testing.T) {
 	fake.mu.Unlock()
 
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "running", "", nil); err != nil {
+		if err := r.Send(meta.ID, "running", "", nil, nil); err != nil {
 			t.Error(err)
 		}
 		for i, input := range []string{"follow-up one", "follow-up two", "/review", "after command"} {
@@ -375,7 +450,7 @@ func TestChatRuntimeSendsQueuedFollowUpsTogether(t *testing.T) {
 			if i < 2 {
 				images = []remote.ChatImageUpload{{Name: "a.png", MediaType: "image/png", Data: []byte("\x89PNG\r\n\x1a\n" + input)}}
 			}
-			if err := r.Send(meta.ID, input, "", images); err != nil {
+			if err := r.Send(meta.ID, input, "", images, nil); err != nil {
 				t.Errorf("Send %q: %v", input, err)
 			}
 		}
@@ -561,7 +636,7 @@ func TestChatRuntimePhoneItemSendMarksDurableExec(t *testing.T) {
 	defer loop.do(t, r.Stop)
 
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "retry me", itemID, nil); err != nil {
+		if err := r.Send(meta.ID, "retry me", itemID, nil, nil); err != nil {
 			t.Fatalf("Send item: %v", err)
 		}
 	})
@@ -780,7 +855,7 @@ func TestChatRuntimeAttachesSSHBridgeForLocalProjectChat(t *testing.T) {
 	defer loop.do(t, r.Stop)
 
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "use ssh", "", nil); err != nil {
+		if err := r.Send(meta.ID, "use ssh", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 	})
@@ -829,7 +904,7 @@ func TestChatRuntimeDefersSSHRefreshWhileBusy(t *testing.T) {
 	defer loop.do(t, r.Stop)
 
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "first", "", nil); err != nil {
+		if err := r.Send(meta.ID, "first", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 	})
@@ -898,7 +973,7 @@ func TestChatRuntimeSendBotWorkQueuesBehindEarlierTurn(t *testing.T) {
 	loop.do(t, r.Start)
 	defer loop.do(t, r.Stop)
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "first", "", nil); err != nil {
+		if err := r.Send(meta.ID, "first", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 	})
@@ -1114,8 +1189,8 @@ func TestChatRuntimeKeepsTurnOrderWhenSecondMessageArrivesBeforeReply(t *testing
 
 	loop.do(t, func() {
 		c := r.chat(meta.ID)
-		m1ID := r.appendUser(c, "first", nil)
-		m2ID := r.appendUser(c, "second", nil)
+		m1ID := r.appendUser(c, "first", nil, nil)
+		m2ID := r.appendUser(c, "second", nil, nil)
 		c.turn = &runtimeTurn{pending: runtimePending{id: m1ID}}
 		r.appendTool(c, "tool-1", "Read", []byte(`{"file_path":"a.go"}`), false)
 		r.appendAssistant(c, "as-1", "first reply", false)
@@ -1240,7 +1315,7 @@ func TestChatRuntimeTextDeltaStreamingAndFinalize(t *testing.T) {
 
 	loop.do(t, func() {
 		c := r.chat(meta.ID)
-		userID := r.appendUser(c, "stream please", nil)
+		userID := r.appendUser(c, "stream please", nil, nil)
 		c.turn = &runtimeTurn{pending: runtimePending{id: userID}}
 		rev0 := c.rev
 
@@ -1375,4 +1450,110 @@ func TestChatRuntimeRefreshCommandsOnActiveSessionAndScopeCache(t *testing.T) {
 			t.Fatalf("second chat ChatCommandsSnapshot = %+v (%v)", chatSnap, err)
 		}
 	})
+}
+
+func TestChatRuntimeSendAttachmentMaterializesHostFile(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "11111114")
+	raw := []byte("%PDF-1.4 fake report bytes")
+	id, err := svc.PutBlob(raw)
+	if err != nil {
+		t.Fatalf("PutBlob: %v", err)
+	}
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, fakes, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "请自己读取这个文件", "", nil, []remote.ChatAttachmentUpload{{
+			BlobID: id, Name: "report.pdf", MediaType: "application/pdf", Size: 1,
+		}}); err != nil {
+			t.Errorf("Send attachment: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "reply to attachment turn", func() bool {
+		return len(*fakes) > 0 && len((*fakes)[0].textsSnapshot()) == 1
+	})
+	fake := (*fakes)[0]
+	prompt := fake.textsSnapshot()[0]
+	wantPath := filepath.Join(r.cfg.Cwd, ".jijm", "attachments", meta.ID, id[:12]+"-report.pdf")
+	if !strings.HasPrefix(prompt, "请自己读取这个文件") || !strings.Contains(prompt, wantPath) {
+		t.Fatalf("engine prompt = %q, want path %s", prompt, wantPath)
+	}
+	if got, err := os.ReadFile(wantPath); err != nil || string(got) != string(raw) {
+		t.Fatalf("materialized file = %q, err %v", got, err)
+	}
+	items, err := svc.LoadChatItems(meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var user *core.ChatItem
+	for i := range items {
+		if items[i].Kind == core.ChatUser {
+			user = &items[i]
+			break
+		}
+	}
+	if user == nil || len(user.Attachments) != 1 || user.Attachments[0].BlobID != id ||
+		user.Attachments[0].Name != "report.pdf" || user.Attachments[0].Size != int64(len(raw)) ||
+		len(user.Images) != 0 {
+		t.Fatalf("stored user item = %+v", user)
+	}
+}
+
+func TestChatRuntimeSendAttachmentMissingBlobIsRetryable(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "11111115")
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	missing := strings.Repeat("d", 64)
+	var sendErr error
+	loop.do(t, func() {
+		sendErr = r.Send(meta.ID, "read it", "", nil, []remote.ChatAttachmentUpload{{
+			BlobID: missing, Name: "missing.xlsx", MediaType: "application/vnd.ms-excel",
+		}})
+	})
+	if !errors.Is(sendErr, remote.ErrNotReady) {
+		t.Fatalf("Send missing attachment = %v, want ErrNotReady", sendErr)
+	}
+	items, err := svc.LoadChatItems(meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.Kind == core.ChatUser {
+			t.Fatalf("a missing attachment persisted a user row: %+v", item)
+		}
+	}
+}
+
+func TestLoadUserBlobsSplitsImagesAndAttachments(t *testing.T) {
+	svc := openRuntimeService(t)
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	imgData := []byte("\x89PNG\r\n\x1a\nimg")
+	docData := []byte("%PDF-1.4 doc")
+	imgID, _ := svc.PutBlob(imgData)
+	docID, _ := svc.PutBlob(docData)
+	images, attachments, err := r.loadUserBlobs([]doc.BlobRef{
+		{BlobID: imgID, Name: "shot.png", MediaType: "image/png"},
+		{BlobID: docID, Name: "report.pdf", MediaType: "application/pdf", Size: int64(len(docData))},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(images) != 1 || images[0].BlobID != imgID || string(images[0].Data) != string(imgData) {
+		t.Fatalf("images = %+v", images)
+	}
+	if len(attachments) != 1 || attachments[0].BlobID != docID || attachments[0].Name != "report.pdf" ||
+		attachments[0].Size != int64(len(docData)) || len(attachments[0].Data) != 0 {
+		t.Fatalf("attachments = %+v", attachments)
+	}
 }

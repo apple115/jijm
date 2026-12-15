@@ -492,6 +492,21 @@ protocol JijmClientProtocol: Sendable {
         itemID: String?,
         images: [ChatImageUpload]
     ) async throws
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        images: [ChatImageUpload],
+        attachments: [ChatAttachmentUpload]
+    ) async throws
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        clientMsgID: String?,
+        images: [ChatImageUpload],
+        attachments: [ChatAttachmentUpload]
+    ) async throws
     func newChat(projectID: String?) async throws -> String
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws
     func answerQuestion(chatID: String, permissionID: Int, answers: [String: String]) async throws
@@ -577,6 +592,28 @@ protocol JijmClientProtocol: Sendable {
 }
 
 extension JijmClientProtocol {
+    /// Older test doubles ignore generic file attachments.
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        images: [ChatImageUpload],
+        attachments: [ChatAttachmentUpload]
+    ) async throws {
+        try await send(text: text, chatID: chatID, itemID: itemID, images: images)
+    }
+
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        clientMsgID: String?,
+        images: [ChatImageUpload],
+        attachments: [ChatAttachmentUpload]
+    ) async throws {
+        try await send(text: text, chatID: chatID, itemID: itemID, images: images, attachments: attachments)
+    }
+
     /// Test doubles and hosts that predate acknowledgement do nothing.
     func ackChat(_ chatID: String, version: UInt64) async throws {}
 
@@ -2252,7 +2289,17 @@ actor JijmClient: JijmClientProtocol {
         itemID: String?,
         images: [ChatImageUpload]
     ) async throws {
-        try await send(text: text, chatID: chatID, itemID: itemID, clientMsgID: nil, images: images)
+        try await send(text: text, chatID: chatID, itemID: itemID, clientMsgID: nil, images: images, attachments: [])
+    }
+
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        images: [ChatImageUpload],
+        attachments: [ChatAttachmentUpload]
+    ) async throws {
+        try await send(text: text, chatID: chatID, itemID: itemID, clientMsgID: nil, images: images, attachments: attachments)
     }
 
     func send(
@@ -2260,7 +2307,8 @@ actor JijmClient: JijmClientProtocol {
         chatID: String,
         itemID: String?,
         clientMsgID: String?,
-        images: [ChatImageUpload]
+        images: [ChatImageUpload],
+        attachments: [ChatAttachmentUpload]
     ) async throws {
         var params: [String: JSONValue] = [
             "chat_id": .string(chatID),
@@ -2274,13 +2322,33 @@ actor JijmClient: JijmClientProtocol {
         }
         if !images.isEmpty {
             params["images"] = .array(images.map { image in
-                .object([
+                var fields: [String: JSONValue] = [
                     "name": .string(image.name),
-                    "media_type": .string(image.mediaType),
+                    "media_type": .string(image.mediaType)
+                ]
+                if let blobID = image.blobID, !blobID.isEmpty {
+                    fields["blob_id"] = .string(blobID)
+                } else if let data = image.data {
                     // Data's Codable form is standard base64, matching the
                     // Go server's []byte decoding.
-                    "data": .string(image.data.base64EncodedString())
-                ])
+                    fields["data"] = .string(data.base64EncodedString())
+                }
+                return .object(fields)
+            })
+        }
+        if !attachments.isEmpty {
+            params["attachments"] = .array(attachments.map { attachment in
+                var fields: [String: JSONValue] = [
+                    "blob_id": .string(attachment.blobID),
+                    "name": .string(attachment.name),
+                ]
+                if let mediaType = attachment.mediaType, !mediaType.isEmpty {
+                    fields["media_type"] = .string(mediaType)
+                }
+                if let size = attachment.size {
+                    fields["size"] = .int(Int(size))
+                }
+                return .object(fields)
             })
         }
         _ = try await request("chat.send", params: params)

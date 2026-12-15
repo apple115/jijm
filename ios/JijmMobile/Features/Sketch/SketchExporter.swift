@@ -3,7 +3,7 @@ import UIKit
 
 /// Renders a page's ink and vector items into the square chat image and walks
 /// the PNG → JPEG → 1200 px ladder that keeps one picture under the protocol's
-/// 600 KiB budget (spec 7.2, 10.3).
+/// 720 KiB budget (spec 7.2, 10.3).
 ///
 /// Composition is the page only: a white canvas with a 24 px white border, no
 /// grid, no tool rail, no paper label. `budgetBytes` is injectable so tests can

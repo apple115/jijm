@@ -37,7 +37,7 @@ func TestChatRuntimeTurnFinishMarksUnreadPersistsAndClears(t *testing.T) {
 	defer loop.do(t, r.Stop)
 
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "hello", "", nil); err != nil {
+		if err := r.Send(meta.ID, "hello", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 	})

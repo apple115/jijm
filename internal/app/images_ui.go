@@ -58,16 +58,24 @@ type imageLoad struct {
 	err  error
 }
 
-// readImagePath reads and decodes one local picture. It performs file I/O
-// and the expensive decode, so it belongs off the UI thread.
+// readImagePath reads and decodes one local picture for non-composer paths
+// such as bot reply attachments. The composer uses readImagePathWithin with
+// the remaining host upload budget.
 func readImagePath(path string) imageLoad {
+	return readImagePathWithin(path, maxImageBytes)
+}
+
+// readImagePathWithin reads and decodes one local picture into at most
+// maxBytes of encoded image data. It performs file I/O and the expensive
+// decode/encode, so it belongs off the UI thread.
+func readImagePathWithin(path string, maxBytes int) imageLoad {
 	load := imageLoad{name: filepath.Base(path)}
 	data, mime, err := readImageFileBytes(path)
 	if err != nil {
 		load.err = err
 		return load
 	}
-	load.data, load.mime, load.src, load.err = prepareAttachmentImage(data)
+	load.data, load.mime, load.src, load.err = prepareAttachmentImage(data, maxBytes)
 	if load.err != nil || load.mime == mime {
 		return load
 	}
@@ -79,8 +87,8 @@ func readImagePath(path string) imageLoad {
 	return load
 }
 
-func prepareAttachmentImage(raw []byte) (data []byte, mime string, src ui.ImageSource, err error) {
-	data, mime, err = normalizeAttachmentImage(raw)
+func prepareAttachmentImage(raw []byte, maxBytes int) (data []byte, mime string, src ui.ImageSource, err error) {
+	data, mime, err = normalizeAttachmentImage(raw, maxBytes)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -88,10 +96,54 @@ func prepareAttachmentImage(raw []byte) (data []byte, mime string, src ui.ImageS
 	return data, mime, src, err
 }
 
+// prepareImagePaths reads selected files off the UI thread and shares the
+// remaining turn budget across the candidates that can still be attached.
+// A picture that lands under its share leaves the surplus for the next one.
+func prepareImagePaths(paths []string, maxAdd, budget int) []imageLoad {
+	maxAdd = max(0, maxAdd)
+	slotsLeft := min(maxAdd, len(paths))
+	remaining := budget
+	loads := make([]imageLoad, 0, len(paths))
+	for i, path := range paths {
+		if i >= maxAdd {
+			loads = append(loads, imageLoad{name: filepath.Base(path), err: errImageCount})
+			continue
+		}
+		load := readImagePathWithin(path, remaining/slotsLeft)
+		slotsLeft--
+		if load.err == nil {
+			remaining -= len(load.data)
+		}
+		loads = append(loads, load)
+	}
+	return loads
+}
+
 // pickImages opens the native image picker off the UI thread, then reads
 // and decodes the chosen files there. Only the decoded results reach the
 // UI thread. The dialog blocks until dismissed, so it cannot run in the
 // view.
+func (a *App) chatSupportsBlobImages(c *chatState) bool {
+	if a == nil || c == nil {
+		return false
+	}
+	hostID := a.chatHostID(c)
+	if hostID == "" {
+		return false
+	}
+	return a.remoteChatLinkForHost(hostID).SupportsChatBlobImages()
+}
+
+// draftImageBudget is the compressed total the active host accepts for one
+// turn. Blob-capable hosts take attachments outside chat.send, so the
+// composer uses the larger local document budget there.
+func (a *App) draftImageBudget(c *chatState) int {
+	if a.chatSupportsBlobImages(c) {
+		return maxImagesBytes
+	}
+	return legacyChatUploadBytes()
+}
+
 func (a *App) pickImages() {
 	win := a.win
 	if win == nil {
@@ -116,13 +168,11 @@ func (a *App) installPickedImages(chatID string, loads []imageLoad) {
 
 // addImagePaths reads local image files into the active chat's composer.
 // It is the synchronous entry, used when the paths are already in hand;
-// the picker uses readImagePath off the UI thread instead.
+// the picker runs the same preparation off the UI thread instead.
 func (a *App) addImagePaths(paths []string) {
-	loads := make([]imageLoad, 0, len(paths))
-	for _, path := range paths {
-		loads = append(loads, readImagePath(path))
-	}
-	a.installImageLoads(loads)
+	maxAdd := max(0, maxDraftChatImages()-len(a.draftImages))
+	budget := max(0, a.draftImageBudget(a.active())-totalImageBytes(a.draftImages))
+	a.installImageLoads(prepareImagePaths(paths, maxAdd, budget))
 }
 
 func (a *App) nextDraftKey() uint64 {
@@ -153,14 +203,30 @@ func (a *App) installImageLoads(loads []imageLoad) {
 	c := a.active()
 	a.syncDraftImageKeys()
 	total := totalImageBytes(a.draftImages)
+	limit := a.draftImageBudget(a.active())
+	countNotified := false
 
 	for _, load := range loads {
+		if load.err == errImageCount {
+			if !countNotified {
+				a.notify(errImageCount.Error(), true)
+				countNotified = true
+			}
+			continue
+		}
 		if load.err != nil {
 			a.notify(load.name+"："+imageErrorText(load.err), true)
 			continue
 		}
-		if total+len(load.data) > maxImagesBytes {
-			a.notify(errImagesFull.Error(), true)
+		if len(a.draftImages) >= maxDraftChatImages() {
+			if !countNotified {
+				a.notify(errImageCount.Error(), true)
+				countNotified = true
+			}
+			continue
+		}
+		if total+len(load.data) > limit {
+			a.notify(draftImagesFull(limit).Error(), true)
 			continue
 		}
 		a.draftImages = append(a.draftImages, ChatImage{
@@ -184,13 +250,22 @@ func (a *App) addDraftImages(images []ChatImage) {
 	c := a.active()
 	a.syncDraftImageKeys()
 	total := totalImageBytes(a.draftImages)
+	limit := a.draftImageBudget(a.active())
+	countNotified := false
 	for _, img := range images {
 		if len(img.Data) > maxImageBytes {
 			a.notify(img.Name+"："+errImageLarge.Error(), true)
 			continue
 		}
-		if total+len(img.Data) > maxImagesBytes {
-			a.notify(errImagesFull.Error(), true)
+		if len(a.draftImages) >= maxDraftChatImages() {
+			if !countNotified {
+				a.notify(errImageCount.Error(), true)
+				countNotified = true
+			}
+			continue
+		}
+		if total+len(img.Data) > limit {
+			a.notify(draftImagesFull(limit).Error(), true)
 			continue
 		}
 		a.draftImages = append(a.draftImages, img)
@@ -222,9 +297,12 @@ func (a *App) clearDraft(c *chatState) {
 	a.draft = ""
 	a.draftImages = nil
 	a.draftImageKeys = nil
+	a.draftAttachments = nil
+	a.draftAttachmentKeys = nil
 	if c != nil {
 		c.draft = ""
 		c.images = nil
+		c.attachments = nil
 	}
 	a.publishUI()
 }

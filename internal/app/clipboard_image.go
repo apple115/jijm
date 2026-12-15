@@ -16,14 +16,14 @@ type clipboardImageResult struct {
 
 // decodeClipboardImage validates and decodes one clipboard picture. It
 // performs the expensive decode, so it belongs off the UI thread.
-func decodeClipboardImage(data []byte) (res clipboardImageResult, supported bool) {
+func decodeClipboardImage(data []byte, maxBytes int) (res clipboardImageResult, supported bool) {
 	if len(data) == 0 {
 		return res, false
 	}
 	if _, ok := clipboardImageMime(data); !ok {
 		return res, false
 	}
-	res.data, res.mime, res.src, res.err = prepareAttachmentImage(data)
+	res.data, res.mime, res.src, res.err = prepareAttachmentImage(data, maxBytes)
 	return res, true
 }
 
@@ -32,10 +32,6 @@ func decodeClipboardImage(data []byte) (res clipboardImageResult, supported bool
 func (a *App) installClipboardImage(res clipboardImageResult) {
 	if res.err != nil {
 		a.notify(clipboardImageName+"："+imageErrorText(res.err), true)
-		return
-	}
-	if totalImageBytes(a.draftImages)+len(res.data) > maxImagesBytes {
-		a.notify(errImagesFull.Error(), true)
 		return
 	}
 	a.addDraftImages([]ChatImage{{

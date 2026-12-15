@@ -222,6 +222,8 @@ func (a *App) clearActiveChat() {
 	a.draft = ""
 	a.draftImages = nil
 	a.draftImageKeys = nil
+	a.draftAttachments = nil
+	a.draftAttachmentKeys = nil
 	a.resetChatList()
 	queueSettings(func(s *settingsState) { s.ActiveChat = "" })
 	a.releaseChatImageCaches()

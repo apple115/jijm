@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"jijm/internal/blobstore"
 	"jijm/internal/core"
 )
 
@@ -39,6 +40,7 @@ func (a *App) stashActiveMirror() {
 	}
 	c.draft = a.draft
 	c.images = a.draftImages
+	c.attachments = a.draftAttachments
 	c.list.FollowEnd = a.chatFollowEnd
 	c.panel = chatPanelState{open: a.git.open, tab: a.inspector.tab, remembered: true}
 }
@@ -74,10 +76,13 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.sending = c.sending
 	a.draft = c.draft
 	a.draftImages = c.images
+	a.draftAttachments = c.attachments
 	if switched {
 		a.draftImageKeys = nil
+		a.draftAttachmentKeys = nil
 	}
 	a.syncDraftImageKeys()
+	a.syncDraftAttachmentKeys()
 	a.selectedProjectID = c.meta.ProjectID
 	a.chatFollowEnd = c.list.FollowEnd
 	a.resetChatList()
@@ -1173,6 +1178,15 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 				img.BlobID = chatBlobID(*img, i)
 			}
 		}
+		for i := range item.Attachments {
+			att := &item.Attachments[i]
+			if att.BlobID == "" && len(att.Data) > 0 {
+				att.BlobID = blobstore.ID(att.Data)
+			}
+			if att.Size == 0 {
+				att.Size = int64(len(att.Data))
+			}
+		}
 	}
 	c.items = core.InsertTurnOrderedItem(c.items, item)
 	// The chat list orders by last activity, including mobile snapshots.
@@ -1218,8 +1232,8 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 // sendRemoteTurn appends the person's row to the chat document and stops.
 // The bound host claims the row once the document syncs; nothing executes
 // or queues on this machine.
-func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
-	if c == nil || (strings.TrimSpace(text) == "" && len(images) == 0) {
+func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage, attachments []ChatAttachment) {
+	if c == nil || (strings.TrimSpace(text) == "" && len(images) == 0 && len(attachments) == 0) {
 		return
 	}
 	if c.meta.HostID == "" || c.meta.HostID == a.localDeviceID() {
@@ -1237,7 +1251,7 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
 	if strings.TrimSpace(text) != "" {
 		a.setDerivedChatTitle(c, text)
 	}
-	a.appendUserDocFor(c, text, images, "")
+	a.appendUserDocFor(c, text, images, attachments, "")
 	a.mirrorActive(c)
 	a.saveChats()
 }
@@ -1387,23 +1401,24 @@ func (a *App) appendUser(text string) {
 
 // appendUserFor appends one person's row typed on this desktop.
 func (a *App) appendUserFor(c *chatState, text string, images []ChatImage) string {
-	return a.appendUserDocFor(c, text, images, "")
+	return a.appendUserDocFor(c, text, images, nil, "")
 }
 
 // appendUserDocFor appends one person's row. itemID, when set, is the phone's
 // document item id and becomes both the row id and its document id, so a
 // re-sent queued message maps to the row the host already holds.
-func (a *App) appendUserDocFor(c *chatState, text string, images []ChatImage, itemID string) string {
+func (a *App) appendUserDocFor(c *chatState, text string, images []ChatImage, attachments []ChatAttachment, itemID string) string {
 	id := itemID
 	if id == "" {
 		c.seq++
 		id = fmt.Sprintf("msg:%d", c.seq)
 	}
 	item := ChatItem{
-		ID:     id,
-		Kind:   ChatUser,
-		Text:   text,
-		Images: images,
+		ID:          id,
+		Kind:        ChatUser,
+		Text:        text,
+		Images:      images,
+		Attachments: attachments,
 	}
 	if itemID != "" {
 		item.DocID = itemID

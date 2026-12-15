@@ -71,7 +71,7 @@ func TestEngineSwitchCarriesHistoryAcrossRestartBeforeTheFirstTurn(t *testing.T)
 		return c != nil && c.orch == nil
 	})
 
-	loop.do(t, func() { _ = r.Send(meta.ID, "继续吧", "", nil) })
+	loop.do(t, func() { _ = r.Send(meta.ID, "继续吧", "", nil, nil) })
 	waitRuntime(t, loop, "the restarted agy session", func() bool {
 		c := r.chat(meta.ID)
 		return c != nil && c.ready && len(*starts) == 2
@@ -93,7 +93,7 @@ func TestEngineSwitchCarriesHistoryAcrossRestartBeforeTheFirstTurn(t *testing.T)
 	})
 	loop.do(t, func() { r.restartIdle(r.chat(meta.ID)) })
 
-	loop.do(t, func() { _ = r.Send(meta.ID, "再来", "", nil) })
+	loop.do(t, func() { _ = r.Send(meta.ID, "再来", "", nil, nil) })
 	waitRuntime(t, loop, "the hibernated session", func() bool {
 		c := r.chat(meta.ID)
 		return c != nil && c.ready && len(*starts) == 3

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,6 +11,12 @@ import (
 )
 
 const outboxSendTimeout = 60 * time.Second
+
+var (
+	errOutboxBlobMissing            = errors.New("附件已丢失，请重新添加后发送")
+	errOutboxAttachmentsUnsupported = errors.New("host 不支持文件附件，请升级 host")
+	errOutboxBlobInvalid            = errors.New("附件存储地址无效，请重新添加后发送")
+)
 
 func (a *App) kickChatOutbox(c *chatState) {
 	if a.projection == nil || c == nil {
@@ -70,12 +77,23 @@ func (a *App) runOutboxHost(hostID string, link *remoteChatLink) {
 		}
 		a.projection.MarkOutboxSending(entry.ID)
 		ctx, cancel := context.WithTimeout(context.Background(), outboxSendTimeout)
-		err := link.Call(ctx, "chat.send", outboxSendParams(entry), nil)
+		params, uploadErr := a.outboxChatSendParams(ctx, link, entry)
+		var err error
+		if uploadErr == nil {
+			err = link.Call(ctx, "chat.send", params, nil)
+		} else {
+			err = uploadErr
+		}
 		cancel()
 		if err == nil {
 			a.projection.MarkOutboxSent(entry.ID)
 			a.submit(func() { a.setOutboxRowState(entry, "queued", "") })
 			continue
+		}
+		if errors.Is(err, errOutboxBlobMissing) || errors.Is(err, errOutboxAttachmentsUnsupported) || errors.Is(err, errOutboxBlobInvalid) {
+			a.projection.MarkOutboxError(entry.ID, err.Error())
+			a.submit(func() { a.setOutboxRowState(entry, "error", err.Error()) })
+			return
 		}
 		var protocolErr *remote.ProtocolError
 		if !errors.As(err, &protocolErr) {
@@ -193,6 +211,19 @@ func (a *App) callChatSetting(ctx context.Context, link *remoteChatLink, method,
 }
 
 func outboxSendParams(entry projectionOutboxEntry) map[string]any {
+	uploads := make([]remote.ChatImageUpload, 0, len(entry.Images))
+	for _, image := range entry.Images {
+		if len(image.Data) == 0 {
+			continue
+		}
+		uploads = append(uploads, remote.ChatImageUpload{
+			Name: image.Name, MediaType: image.MediaType, Data: image.Data,
+		})
+	}
+	return outboxSendParamsWithImages(entry, uploads)
+}
+
+func outboxSendParamsWithImages(entry projectionOutboxEntry, uploads []remote.ChatImageUpload) map[string]any {
 	params := map[string]any{
 		"chat_id": entry.ChatID,
 		"text":    entry.Text,
@@ -200,21 +231,149 @@ func outboxSendParams(entry projectionOutboxEntry) map[string]any {
 	if entry.ID != "" {
 		params["client_msg_id"] = entry.ID
 	}
-	if len(entry.Images) > 0 {
-		uploads := make([]remote.ChatImageUpload, 0, len(entry.Images))
-		for _, image := range entry.Images {
-			if len(image.Data) == 0 {
-				continue
-			}
-			uploads = append(uploads, remote.ChatImageUpload{
-				Name: image.Name, MediaType: image.MediaType, Data: image.Data,
-			})
-		}
-		if len(uploads) > 0 {
-			params["images"] = uploads
-		}
+	if len(uploads) > 0 {
+		params["images"] = uploads
 	}
 	return params
+}
+
+func outboxImageBlobID(image projectionImage, index int) string {
+	if image.BlobID != "" {
+		return image.BlobID
+	}
+	return chatBlobID(ChatImage{Name: image.Name, MediaType: image.MediaType, Data: image.Data}, index)
+}
+
+func (a *App) outboxImageData(image projectionImage, index int) ([]byte, error) {
+	if len(image.Data) > 0 {
+		return image.Data, nil
+	}
+	if a.localDocs == nil {
+		return nil, errOutboxBlobMissing
+	}
+	id := outboxImageBlobID(image, index)
+	data, missing, err := readChatBlobBytes(a.localDocs, id)
+	if missing {
+		return nil, errOutboxBlobMissing
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取图片附件失败：%w", err)
+	}
+	return data, nil
+}
+
+func (a *App) outboxAttachmentData(attachment projectionAttachment) ([]byte, error) {
+	if len(attachment.Data) > 0 {
+		return attachment.Data, nil
+	}
+	if a.localDocs == nil || !remote.ValidBlobID(attachment.BlobID) {
+		return nil, errOutboxBlobMissing
+	}
+	data, missing, err := readChatBlobBytes(a.localDocs, attachment.BlobID)
+	if missing {
+		return nil, errOutboxBlobMissing
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取文件附件失败：%w", err)
+	}
+	return data, nil
+}
+
+// outboxChatSendParams separates binary upload from the control request on
+// hosts that advertised blob_id attachments. Older hosts get the legacy
+// inline form for pictures and no file attachments.
+func (a *App) outboxChatSendParams(ctx context.Context, link *remoteChatLink, entry projectionOutboxEntry) (map[string]any, error) {
+	if len(entry.Images) == 0 && len(entry.Attachments) == 0 {
+		return outboxSendParamsWithImages(entry, nil), nil
+	}
+	if len(entry.Attachments) > 0 && !link.SupportsChatAttachments() {
+		return nil, errOutboxAttachmentsUnsupported
+	}
+	if len(entry.Images) > 0 && !link.SupportsChatBlobImages() {
+		if len(entry.Attachments) > 0 {
+			return nil, errOutboxAttachmentsUnsupported
+		}
+		uploads := make([]remote.ChatImageUpload, 0, len(entry.Images))
+		for i, image := range entry.Images {
+			data, err := a.outboxImageData(image, i)
+			if err != nil {
+				return nil, err
+			}
+			uploads = append(uploads, remote.ChatImageUpload{
+				Name: image.Name, MediaType: image.MediaType, Data: data,
+			})
+		}
+		return outboxSendParamsWithImages(entry, uploads), nil
+	}
+	type blobNeed struct {
+		id   string
+		data func() ([]byte, error)
+	}
+	var needs []blobNeed
+	params := outboxSendParamsWithImages(entry, nil)
+	if len(entry.Images) > 0 {
+		uploads := make([]remote.ChatImageUpload, len(entry.Images))
+		for i, image := range entry.Images {
+			id := outboxImageBlobID(image, i)
+			if !remote.ValidBlobID(id) {
+				return nil, errOutboxBlobInvalid
+			}
+			uploads[i] = remote.ChatImageUpload{BlobID: id, Name: image.Name, MediaType: image.MediaType}
+			index := i
+			needs = append(needs, blobNeed{id: id, data: func() ([]byte, error) {
+				return a.outboxImageData(entry.Images[index], index)
+			}})
+		}
+		params["images"] = uploads
+	}
+	if len(entry.Attachments) > 0 {
+		uploads := make([]remote.ChatAttachmentUpload, len(entry.Attachments))
+		for i, attachment := range entry.Attachments {
+			if !remote.ValidBlobID(attachment.BlobID) {
+				return nil, errOutboxBlobInvalid
+			}
+			uploads[i] = remote.ChatAttachmentUpload{
+				BlobID: attachment.BlobID, Name: attachment.Name,
+				MediaType: attachment.MediaType, Size: attachment.Size,
+			}
+			index := i
+			needs = append(needs, blobNeed{id: attachment.BlobID, data: func() ([]byte, error) {
+				return a.outboxAttachmentData(entry.Attachments[index])
+			}})
+		}
+		params["attachments"] = uploads
+	}
+	ids := make([]string, 0, len(needs))
+	seen := make(map[string]bool, len(needs))
+	for _, need := range needs {
+		if !seen[need.id] {
+			seen[need.id] = true
+			ids = append(ids, need.id)
+		}
+	}
+	var check remote.BlobCheckResult
+	if err := link.Call(ctx, "blob.check", map[string]any{"ids": ids}, &check); err != nil {
+		return nil, err
+	}
+	missing := make(map[string]bool, len(check.Missing))
+	for _, id := range check.Missing {
+		missing[id] = true
+	}
+	uploaded := make(map[string]bool, len(check.Missing))
+	for _, need := range needs {
+		if !missing[need.id] || uploaded[need.id] {
+			continue
+		}
+		data, err := need.data()
+		if err != nil {
+			return nil, err
+		}
+		if err := link.PutBlob(ctx, need.id, data); err != nil {
+			return nil, err
+		}
+		uploaded[need.id] = true
+	}
+	return params, nil
 }
 
 func (a *App) scheduleOutboxRetry(hostID string) {

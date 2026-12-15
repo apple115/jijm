@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"image"
+	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
@@ -13,13 +14,37 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-const attachmentMaxEdge = 1568
+const (
+	// attachmentMaxEdge keeps high-DPI screenshots detailed enough for the
+	// model to read their text instead of collapsing them to thumbnail size.
+	attachmentMaxEdge = 3072
+	// attachmentPreferredMinEdge is the resolution floor ordinary screenshots
+	// stay above while JPEG quality absorbs the byte budget.
+	attachmentPreferredMinEdge = 2048
+	// attachmentFallbackMinEdge is the last-resort long edge for unusually
+	// detailed pictures, still above the old 1568px attachment cap.
+	attachmentFallbackMinEdge = 1568
+
+	attachmentJPEGQuality            = 82
+	attachmentReadableMinJPEGQuality = 60
+	attachmentLowJPEGQuality         = 45
+	attachmentJPEGQualityStep        = 8
+)
 
 // normalizeAttachmentImage writes a fresh image from pixels so no source
-// metadata survives into the chat blob or model request.
-func normalizeAttachmentImage(raw []byte) (data []byte, mime string, err error) {
+// metadata survives into the chat blob or model request, and fits the encoded
+// bytes into maxBytes. Opaque pictures become JPEG: the long edge stays within
+// 2048..3072 where the source allows, quality drops to 60 before dimensions
+// shrink, and only a picture that still cannot fit trades below 2048 down to
+// the 1568 fallback floor (with quality down to 45). Transparent pictures keep
+// their alpha as PNG when that fits; otherwise they are flattened onto white
+// and follow the same JPEG path.
+func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime string, err error) {
 	if len(raw) > maxImageBytes {
 		return nil, "", errImageLarge
+	}
+	if maxBytes <= 0 {
+		return nil, "", errImagesFull
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
@@ -38,37 +63,148 @@ func normalizeAttachmentImage(raw []byte) (data []byte, mime string, err error) 
 		return nil, "", err
 	}
 
-	// Keep screenshots and transparency lossless. Go's GIF decoder gives
-	// us the first frame, the same frame desktop chat has always displayed.
-	lossless := format == "png" || format == "gif"
-	if format == "webp" {
-		opaque, ok := src.(interface{ Opaque() bool })
-		lossless = !ok || !opaque.Opaque()
+	opaque := true
+	if o, ok := src.(interface{ Opaque() bool }); ok {
+		opaque = o.Opaque()
+	}
+	if !opaque && (format == "png" || format == "gif" || format == "webp") {
+		data, ok, err := encodeAttachmentPNG(src, maxBytes)
+		if err != nil || ok {
+			if ok {
+				return data, "image/png", nil
+			}
+			return nil, "", err
+		}
+		// Transparency cannot survive a byte budget that even the fallback
+		// PNG exceeds: put the picture on white for the readable JPEG path.
+		src = flattenAttachmentImage(src)
 	}
 	orientation := 1
 	if format == "jpeg" {
 		orientation = attachmentJPEGOrientation(raw)
 	}
-	for edge := attachmentMaxEdge; ; edge = max(1, edge*3/4) {
-		picture := fitAttachmentImage(src, edge)
-		var output bytes.Buffer
-		if lossless {
-			mime = "image/png"
-			err = png.Encode(&output, picture)
-		} else {
-			mime = "image/jpeg"
-			err = jpeg.Encode(&output, orientAttachmentImage(picture, orientation), &jpeg.Options{Quality: 82})
-		}
+	preferred, fallback := attachmentEdgePlan(max(src.Bounds().Dx(), src.Bounds().Dy()))
+	// Pass 1: keep the long edge in 2048..3072 while quality is at least 60.
+	for _, edge := range preferred {
+		oriented := orientAttachmentImage(fitAttachmentImage(src, edge), orientation)
+		data, ok, err := encodeAttachmentJPEG(oriented, maxBytes, attachmentJPEGQuality, attachmentReadableMinJPEGQuality)
 		if err != nil {
 			return nil, "", err
 		}
-		if output.Len() <= maxImageBytes {
-			return output.Bytes(), mime, nil
-		}
-		if edge == 1 {
-			return nil, "", errImageLarge
+		if ok {
+			return data, "image/jpeg", nil
 		}
 	}
+	// Pass 2: keep the same resolution but spend the remaining quality range
+	// before giving up any pixels.
+	for _, edge := range preferred {
+		oriented := orientAttachmentImage(fitAttachmentImage(src, edge), orientation)
+		data, ok, err := encodeAttachmentJPEG(oriented, maxBytes, attachmentReadableMinJPEGQuality-1, attachmentLowJPEGQuality)
+		if err != nil {
+			return nil, "", err
+		}
+		if ok {
+			return data, "image/jpeg", nil
+		}
+	}
+	// Pass 3: only a highly detailed picture under a very small share falls
+	// here, trading resolution down to 1568 at usable quality.
+	for _, edge := range fallback {
+		oriented := orientAttachmentImage(fitAttachmentImage(src, edge), orientation)
+		data, ok, err := encodeAttachmentJPEG(oriented, maxBytes, attachmentJPEGQuality, attachmentLowJPEGQuality)
+		if err != nil {
+			return nil, "", err
+		}
+		if ok {
+			return data, "image/jpeg", nil
+		}
+	}
+	return nil, "", errImagesFull
+}
+
+// attachmentEdgePlan lists the long edges to try, largest first. Sources
+// smaller than a floor are never enlarged.
+func attachmentEdgePlan(long int) (preferred, fallback []int) {
+	start := min(long, attachmentMaxEdge)
+	preferredFloor := min(long, attachmentPreferredMinEdge)
+	for edge := start; ; {
+		preferred = append(preferred, edge)
+		if edge <= preferredFloor {
+			break
+		}
+		next := max(preferredFloor, edge*3/4)
+		if next >= edge {
+			break
+		}
+		edge = next
+	}
+	fallbackFloor := min(long, attachmentFallbackMinEdge)
+	if preferredFloor > fallbackFloor {
+		from := max(fallbackFloor, preferredFloor*3/4)
+		if from >= preferredFloor {
+			from = fallbackFloor
+		}
+		for edge := from; ; {
+			fallback = append(fallback, edge)
+			if edge <= fallbackFloor {
+				break
+			}
+			next := max(fallbackFloor, edge*3/4)
+			if next >= edge {
+				break
+			}
+			edge = next
+		}
+	}
+	return preferred, fallback
+}
+
+func encodeAttachmentJPEG(picture image.Image, maxBytes, fromQuality, minQuality int) ([]byte, bool, error) {
+	for quality := fromQuality; ; quality = max(minQuality, quality-attachmentJPEGQualityStep) {
+		var output bytes.Buffer
+		if err := jpeg.Encode(&output, picture, &jpeg.Options{Quality: quality}); err != nil {
+			return nil, false, err
+		}
+		if output.Len() <= maxBytes {
+			return output.Bytes(), true, nil
+		}
+		if quality <= minQuality {
+			return nil, false, nil
+		}
+	}
+}
+
+func encodeAttachmentPNG(src image.Image, maxBytes int) ([]byte, bool, error) {
+	long := max(src.Bounds().Dx(), src.Bounds().Dy())
+	edge := min(long, attachmentMaxEdge)
+	floor := min(long, attachmentFallbackMinEdge)
+	for {
+		var output bytes.Buffer
+		if err := png.Encode(&output, fitAttachmentImage(src, edge)); err != nil {
+			return nil, false, err
+		}
+		if output.Len() <= maxBytes {
+			return output.Bytes(), true, nil
+		}
+		if edge <= floor {
+			return nil, false, nil
+		}
+		next := max(floor, edge*3/4)
+		if next >= edge {
+			return nil, false, nil
+		}
+		edge = next
+	}
+}
+
+// flattenAttachmentImage composites transparent pixels onto white so a last
+// resort JPEG does not turn them black.
+func flattenAttachmentImage(src image.Image) image.Image {
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Over)
+	return dst
 }
 
 func fitAttachmentImage(src image.Image, edge int) image.Image {

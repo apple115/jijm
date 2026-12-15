@@ -5,13 +5,13 @@ import UniformTypeIdentifiers
 
 /// Prepares one picked photo for `chat.send`.
 ///
-/// The wire accepts at most four pictures and 600 KiB of decoded bytes per
+/// The wire accepts at most four pictures and 720 KiB of decoded bytes per
 /// message, so the phone decodes the pick, shrinks its long edge and
 /// re-encodes it as JPEG before sending. Encoding upright pixels also
 /// discards the source photo's EXIF metadata.
 enum ComposerImage {
     static let maxCount = 4
-    static let maxTotalBytes = 600 * 1024
+    static let maxTotalBytes = 720 * 1024
     static let maxLongEdge = 1568
 
     static let initialQuality: CGFloat = 0.82

@@ -1,4 +1,5 @@
 import PhotosUI
+import QuickLook
 import SwiftUI
 import Textual
 import UIKit
@@ -37,6 +38,7 @@ struct ChatView: View {
     @State private var showAttachmentFiles = false
     @State private var dictation = ComposerDictation()
     @State private var attachments: [ComposerImage.Attachment] = []
+    @State private var fileAttachments: [PendingFileAttachment] = []
     @State private var preparingCount = 0
     @State private var attachmentError: String?
     @State private var nextAttachmentNumber = 1
@@ -106,7 +108,8 @@ struct ChatView: View {
             && model.canSend(
                 chatID: chatID,
                 hasText: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                hasImages: !attachments.isEmpty
+                hasImages: !attachments.isEmpty,
+                hasFiles: !fileAttachments.isEmpty
             )
     }
 
@@ -118,6 +121,10 @@ struct ChatView: View {
 
     private var canAttach: Bool {
         attachmentCount < ComposerImage.maxCount
+    }
+
+    private var canAttachFiles: Bool {
+        model.chatAttachmentsSupported(chatID: chatID) && fileAttachments.count < 12
     }
 
     // MARK: - Slash commands
@@ -142,7 +149,7 @@ struct ChatView: View {
 
     private var showsAttachmentStrip: Bool {
         attachmentError != nil
-            || (photoCardHeight <= 0 && (!attachments.isEmpty || preparingCount > 0))
+            || (photoCardHeight <= 0 && (!attachments.isEmpty || !fileAttachments.isEmpty || preparingCount > 0))
     }
 
     private var attachedPhotoIDs: Set<String> {
@@ -1200,6 +1207,10 @@ struct ChatView: View {
                     )
                     .padding(.top, 1)
                 }
+                if !message.attachments.isEmpty {
+                    ChatFileAttachmentStrip(chatID: chatID, attachments: message.attachments)
+                        .padding(.top, 1)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1288,6 +1299,11 @@ struct ChatView: View {
                         .accessibilityHint(waiting ? "等待模型读取" : "")
                     }
 
+                    if !message.attachments.isEmpty {
+                        ChatFileAttachmentStrip(chatID: chatID, attachments: message.attachments)
+                            .opacity(waiting ? 0.65 : 1)
+                    }
+
                     if !text.isEmpty {
                         InlineText(markdown: text)
                             .textual.inlineStyle(waiting ? MarkdownStyle.waitingInline : MarkdownStyle.inline)
@@ -1297,14 +1313,14 @@ struct ChatView: View {
                             .lineSpacing(3)
                             .foregroundStyle(waiting ? Theme.muted : Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, hasImages ? 7 : 12)
+                            .padding(.horizontal, hasImages || !message.attachments.isEmpty ? 7 : 12)
                             .padding(.vertical, hasImages ? 4 : 9)
                             .accessibilityIdentifier(identifier)
                             .accessibilityLabel(text)
                             .accessibilityHint(waiting ? "等待模型读取" : "")
                     }
                 }
-                .padding(hasImages ? 6 : 0)
+                .padding(hasImages || !message.attachments.isEmpty ? 6 : 0)
                 .background(
                     Theme.bubble,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1417,6 +1433,13 @@ struct ChatView: View {
                 )
                 .padding(.horizontal, 16)
             }
+            if !fileAttachments.isEmpty {
+                ComposerFileAttachmentStrip(files: fileAttachments) { index in
+                    guard fileAttachments.indices.contains(index) else { return }
+                    fileAttachments.remove(at: index)
+                }
+                .padding(.horizontal, 16)
+            }
 
             if let historyIndex {
                 HStack(spacing: 6) {
@@ -1488,7 +1511,7 @@ struct ChatView: View {
             HStack(alignment: .bottom, spacing: 7) {
                 Menu {
                     Button("文件", systemImage: "doc") { showAttachmentFiles = true }
-                        .disabled(!canAttach || dictation.isActive)
+                        .disabled(!canAttachFiles || dictation.isActive)
                     if UIPasteboard.general.hasImages {
                         Button("粘贴截图", systemImage: "clipboard") {
                             let sources = (UIPasteboard.general.images ?? []).compactMap { $0.pngData() }
@@ -1607,14 +1630,13 @@ struct ChatView: View {
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoPickerItems,
                       maxSelectionCount: max(1, ComposerImage.maxCount - attachmentCount), matching: .images)
-        .fileImporter(isPresented: $showAttachmentFiles, allowedContentTypes: [.image]) { result in
-            if let url = try? result.get() {
-                let accessible = url.startAccessingSecurityScopedResource()
-                defer { if accessible { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
-                    Task { await addPastedImages([data]) }
-                }
-            }
+        .fileImporter(
+            isPresented: $showAttachmentFiles,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            guard let urls = try? result.get() else { return }
+            Task { await addPickedFiles(urls) }
         }
         .alert("中断这次运行？", isPresented: $showStopConfirm) {
             Button("中断运行", role: .destructive) {
@@ -1727,6 +1749,38 @@ struct ChatView: View {
         }
     }
 
+    private func addPickedFiles(_ urls: [URL]) async {
+        attachmentError = nil
+        for url in urls {
+            let accessible = url.startAccessingSecurityScopedResource()
+            defer { if accessible { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                attachmentError = "无法读取所选文件"
+                continue
+            }
+            let type = UTType(filenameExtension: url.pathExtension)
+            if type?.conforms(to: .image) == true {
+                await addPastedImages([data])
+                continue
+            }
+            guard data.count <= 32 * 1024 * 1024 else {
+                attachmentError = "单个文件不能超过 32 MiB"
+                continue
+            }
+            guard fileAttachments.count < 12 else {
+                attachmentError = "一次最多添加 12 个文件"
+                continue
+            }
+            let mediaType = type?.preferredMIMEType ?? "application/octet-stream"
+            let name = url.lastPathComponent.isEmpty ? "attachment" : url.lastPathComponent
+            fileAttachments.append(PendingFileAttachment(
+                name: name,
+                mediaType: mediaType,
+                data: data
+            ))
+        }
+    }
+
     private func addPickedPhotos(_ items: [PhotosPickerItem]) async {
         attachmentError = nil
         for item in items {
@@ -1752,7 +1806,7 @@ struct ChatView: View {
 
     /// Paste delivers raw bytes instead of a `PhotosPickerItem`. Each one
     /// still occupies a 44pt preparing slot, counts against the four-image
-    /// and 600 KiB limits, and reports the same inline errors. Extra pictures
+    /// and 720 KiB limits, and reports the same inline errors. Extra pictures
     /// beyond the free slots are dropped rather than silently replacing one.
     private func addPastedImages(_ sources: [Data]) async {
         attachmentError = nil
@@ -1787,7 +1841,7 @@ struct ChatView: View {
             case .undecodable:
                 attachmentError = "这张图片无法读取"
             case .tooLarge:
-                attachmentError = "图片过大，无法压缩到 600 KiB 内"
+                attachmentError = "图片过大，无法压缩到 720 KiB 内"
             }
             return
         } catch {
@@ -1827,16 +1881,18 @@ struct ChatView: View {
         let images = attachments.map {
             ChatImageUpload(name: $0.name, mediaType: ComposerImage.mediaType, data: $0.data)
         }
+        let files = fileAttachments
         isSending = true
         justSent = true
         Task {
-            let sent = await model.send(text, chatID: chatID, images: images)
+            let sent = await model.send(text, chatID: chatID, images: images, files: files)
             isSending = false
             if sent {
                 draft = ""
                 historyIndex = nil
                 savedDraft = ""
                 attachments = []
+                fileAttachments = []
                 attachmentError = nil
                 composerFocused = false
                 Haptics.impact(.light, intensity: 0.6)
@@ -3844,6 +3900,167 @@ private struct ChatAgentStatusSheet: View {
             if sent {
                 dismiss()
             }
+        }
+    }
+}
+
+
+/// Composer chips for original files awaiting upload.
+private struct ComposerFileAttachmentStrip: View {
+    let files: [PendingFileAttachment]
+    let onRemove: (Int) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(files.enumerated()), id: \.offset) { index, file in
+                    HStack(spacing: 6) {
+                        Image(systemName: file.mediaType.hasPrefix("video/") ? "play.rectangle" : "doc")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.muted)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(file.name)
+                                .font(Theme.text(12, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(file.data.count), countStyle: .file))
+                                .font(Theme.text(10))
+                                .foregroundStyle(Theme.muted)
+                        }
+                        Button {
+                            onRemove(index)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Theme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("移除 \(file.name)")
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Theme.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .frame(maxWidth: 220)
+                }
+            }
+        }
+        .accessibilityIdentifier("chat.composer.files")
+    }
+}
+
+/// Sent file cards. Tap downloads the original blob and opens Quick Look.
+struct ChatFileAttachmentStrip: View {
+    @Environment(AppModel.self) private var model
+    let chatID: String
+    let attachments: [ChatAttachmentRefPayload]
+    @State private var previewFile: PreviewAttachmentFile?
+    @State private var failedName: String?
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
+                    Button {
+                        Task { await open(attachment) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: (attachment.mediaType ?? "").hasPrefix("video/") ? "play.rectangle" : "doc")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Theme.muted)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(attachment.name.isEmpty ? "附件" : attachment.name)
+                                    .font(Theme.text(12, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                Text(sizeLabel(attachment.size))
+                                    .font(Theme.text(10))
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.muted)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(maxWidth: 230)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("文件 \(attachment.name)")
+                    .accessibilityHint("点击打开附件")
+                }
+            }
+        }
+        .sheet(item: $previewFile) { item in
+            QuickLookAttachmentPreview(url: item.url)
+                .ignoresSafeArea()
+        }
+        .alert("无法打开附件", isPresented: Binding(
+            get: { failedName != nil },
+            set: { if !$0 { failedName = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(failedName ?? "")
+        }
+    }
+
+    private func sizeLabel(_ size: Int64?) -> String {
+        guard let size, size > 0 else { return "文件" }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    private func open(_ attachment: ChatAttachmentRefPayload) async {
+        guard let data = await model.attachmentBytes(blobID: attachment.blobID, chatID: chatID) else {
+            failedName = attachment.name
+            return
+        }
+        let safeName = attachment.name.isEmpty ? "attachment" : attachment.name
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("jijm-attachments", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(String(attachment.blobID.prefix(12)) + "-" + safeName)
+        do {
+            try data.write(to: url, options: .atomic)
+            previewFile = PreviewAttachmentFile(url: url)
+        } catch {
+            failedName = error.localizedDescription
+        }
+    }
+}
+
+
+private struct PreviewAttachmentFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct QuickLookAttachmentPreview: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: QLPreviewController, context: Context) {
+        controller.reloadData()
+    }
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+
+        init(url: URL) { self.url = url }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+        func previewController(
+            _ controller: QLPreviewController,
+            previewItemAt index: Int
+        ) -> QLPreviewItem {
+            url as NSURL
         }
     }
 }

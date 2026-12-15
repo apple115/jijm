@@ -207,8 +207,9 @@ func (a *App) attachClipboardImageData(data []byte) bool {
 		return false
 	}
 	chatID := a.activeChatID
+	budget := max(0, a.draftImageBudget(a.active())-totalImageBytes(a.draftImages))
 	go func() {
-		res, supported := decodeClipboardImage(data)
+		res, supported := decodeClipboardImage(data, budget)
 		a.submit(func() {
 			if !supported || a.stopping || a.activeChatID != chatID {
 				return
@@ -228,12 +229,13 @@ func (a *App) readClipboardImageLater(onEmpty func()) {
 	}
 	a.clipboardBusy = true
 	chatID := a.activeChatID
+	budget := max(0, a.draftImageBudget(a.active())-totalImageBytes(a.draftImages))
 	go func() {
 		data, err := readClipboardImageFallbacks()
 		var res clipboardImageResult
 		supported := false
 		if err == nil && len(data) > 0 {
-			res, supported = decodeClipboardImage(data)
+			res, supported = decodeClipboardImage(data, budget)
 		}
 		a.submit(func() {
 			a.clipboardBusy = false

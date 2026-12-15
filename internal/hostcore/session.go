@@ -115,6 +115,7 @@ func (c *runtimeSession) busy() bool {
 type runtimePending struct {
 	text           string
 	images         []core.ChatImage
+	attachments    []core.ChatAttachment
 	id             string
 	earlierItemIDs []string
 	userInput      bool
@@ -621,18 +622,57 @@ func (r *ChatRuntime) discoverOnOpen(c *runtimeSession) {
 	_ = r.RefreshChatModels(c.meta.ID)
 }
 
-func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload) error {
+func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload, attachmentUploads []remote.ChatAttachmentUpload) error {
 	c := r.chat(chatID)
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
 	text = strings.TrimSpace(text)
-	if text == "" && len(uploads) == 0 {
+	if text == "" && len(uploads) == 0 && len(attachmentUploads) == 0 {
 		return nil
 	}
 	images := make([]core.ChatImage, 0, len(uploads))
+	var inline []core.ChatImage
 	for _, upload := range uploads {
+		if upload.BlobID != "" {
+			if !remote.ValidBlobID(upload.BlobID) {
+				return remote.ErrBlobInvalid
+			}
+			data, err := r.cfg.Docs.Blob(upload.BlobID)
+			if err != nil {
+				return remote.ErrNotReady
+			}
+			images = append(images, core.ChatImage{
+				Name: upload.Name, MediaType: upload.MediaType, Data: data, BlobID: upload.BlobID,
+			})
+			continue
+		}
+		inline = append(inline, core.ChatImage{Name: upload.Name, MediaType: upload.MediaType, Data: upload.Data})
 		images = append(images, core.ChatImage{Name: upload.Name, MediaType: upload.MediaType, Data: upload.Data})
+	}
+	attachments := make([]core.ChatAttachment, 0, len(attachmentUploads))
+	for _, upload := range attachmentUploads {
+		if !remote.ValidBlobID(upload.BlobID) {
+			return remote.ErrBlobInvalid
+		}
+		if !r.cfg.Docs.HasBlob(upload.BlobID) {
+			return remote.ErrNotReady
+		}
+		size, err := r.cfg.Docs.BlobSize(upload.BlobID)
+		if err != nil {
+			return remote.ErrNotReady
+		}
+		name := strings.TrimSpace(upload.Name)
+		if name == "" {
+			name = "attachment"
+		}
+		mediaType := strings.TrimSpace(upload.MediaType)
+		if mediaType == "" {
+			mediaType = "application/octet-stream"
+		}
+		attachments = append(attachments, core.ChatAttachment{
+			Name: name, MediaType: mediaType, Size: size, BlobID: upload.BlobID, Placeholder: true,
+		})
 	}
 	itemID = strings.TrimSpace(itemID)
 	if itemID != "" && r.cfg.Docs != nil {
@@ -643,8 +683,8 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 		if !exists {
 			return remote.ErrNotReady
 		}
-		if len(images) > 0 {
-			if err := r.cfg.Docs.PutChatBlobs(chatID, images); err != nil {
+		if len(inline) > 0 {
+			if err := r.cfg.Docs.PutChatBlobs(chatID, inline); err != nil {
 				return err
 			}
 		}
@@ -661,18 +701,18 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 		if c.agentStatus.onNewUserTurn() {
 			r.changed()
 		}
-		r.enqueue(c, runtimePending{text: text, images: images, id: itemID, phone: true})
+		r.enqueue(c, runtimePending{text: text, images: images, attachments: attachments, id: itemID, phone: true})
 		return nil
 	}
 	if c.sending && core.ChatRoleOf(c.meta) == core.ChatRoleBot {
 		return remote.ErrBusy
 	}
-	id := r.appendUser(c, text, images)
+	id := r.appendUser(c, text, images, attachments)
 	if id == "" {
 		return remote.ErrNotReady
 	}
 	r.clearChatUnread(chatID)
-	r.enqueue(c, runtimePending{text: text, images: images, id: id, userInput: true})
+	r.enqueue(c, runtimePending{text: text, images: images, attachments: attachments, id: id, userInput: true})
 	return nil
 }
 
@@ -693,7 +733,7 @@ func (r *ChatRuntime) OpenScheduledChat(projectID, title, message string, bypass
 	if err != nil {
 		return err
 	}
-	return r.Send(id, message, "", nil)
+	return r.Send(id, message, "", nil, nil)
 }
 
 func (r *ChatRuntime) newChat(projectID, title, mode string) (string, error) {
@@ -1530,7 +1570,7 @@ func (r *ChatRuntime) beginExecTurn(chatID string, item core.ChatExecItem, turn 
 		r.exec.Settle(chatID, turn, "error", "chat_not_loaded")
 		return
 	}
-	images, err := r.loadImages(item.Blobs)
+	images, attachments, err := r.loadUserBlobs(item.Blobs)
 	if err != nil {
 		r.exec.Settle(chatID, turn, "error", err.Error())
 		return
@@ -1544,22 +1584,26 @@ func (r *ChatRuntime) beginExecTurn(chatID string, item core.ChatExecItem, turn 
 			text = override
 		}
 	}
-	r.enqueue(c, runtimePending{text: text, images: images, id: item.ItemID, exec: turn, phone: true})
+	r.enqueue(c, runtimePending{text: text, images: images, attachments: attachments, id: item.ItemID, exec: turn, phone: true})
 }
 
-func (r *ChatRuntime) loadImages(blobs []doc.BlobRef) ([]core.ChatImage, error) {
-	if len(blobs) == 0 {
-		return nil, nil
-	}
-	out := make([]core.ChatImage, 0, len(blobs))
+func (r *ChatRuntime) loadUserBlobs(blobs []doc.BlobRef) ([]core.ChatImage, []core.ChatAttachment, error) {
+	var images []core.ChatImage
+	var attachments []core.ChatAttachment
 	for _, blob := range blobs {
-		data, err := r.cfg.Docs.Blob(blob.BlobID)
-		if err != nil {
-			return nil, fmt.Errorf("读取附件失败：%w", err)
+		if strings.HasPrefix(strings.ToLower(blob.MediaType), "image/") {
+			data, err := r.cfg.Docs.Blob(blob.BlobID)
+			if err != nil {
+				return nil, nil, fmt.Errorf("读取附件失败：%w", err)
+			}
+			images = append(images, core.ChatImage{Name: blob.Name, MediaType: blob.MediaType, Data: data, BlobID: blob.BlobID})
+			continue
 		}
-		out = append(out, core.ChatImage{Name: blob.Name, MediaType: blob.MediaType, Data: data, BlobID: blob.BlobID})
+		attachments = append(attachments, core.ChatAttachment{
+			Name: blob.Name, MediaType: blob.MediaType, Size: blob.Size, BlobID: blob.BlobID, Placeholder: true,
+		})
 	}
-	return out, nil
+	return images, attachments, nil
 }
 
 func (r *ChatRuntime) ensureRow(c *runtimeSession, item core.ChatExecItem, attempt int) {
@@ -1585,8 +1629,14 @@ func (r *ChatRuntime) ensureRow(c *runtimeSession, item core.ChatExecItem, attem
 		row.Time = time.UnixMilli(item.CreatedMS)
 	}
 	for _, blob := range item.Blobs {
-		row.Images = append(row.Images, core.ChatImage{
-			Name: blob.Name, MediaType: blob.MediaType, Placeholder: true, BlobID: blob.BlobID,
+		if strings.HasPrefix(strings.ToLower(blob.MediaType), "image/") {
+			row.Images = append(row.Images, core.ChatImage{
+				Name: blob.Name, MediaType: blob.MediaType, Placeholder: true, BlobID: blob.BlobID,
+			})
+			continue
+		}
+		row.Attachments = append(row.Attachments, core.ChatAttachment{
+			Name: blob.Name, MediaType: blob.MediaType, Size: blob.Size, Placeholder: true, BlobID: blob.BlobID,
 		})
 	}
 	c.items = append(c.items, row)
@@ -1868,7 +1918,13 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 	for _, image := range pending.images {
 		images = append(images, engine.Image{MediaType: image.MediaType, Data: image.Data})
 	}
-	err := c.orch.Send(r.ctx, pending.text, images...)
+	promptText, prepErr := r.promptWithAttachments(c, pending.text, pending.attachments)
+	var err error
+	if prepErr != nil {
+		err = prepErr
+	} else {
+		err = c.orch.Send(r.ctx, promptText, images...)
+	}
 	if err != nil {
 		c.turn = nil
 		c.sending = false
@@ -1927,6 +1983,7 @@ func batchRuntimeInputs(inputs []runtimePending) runtimePending {
 			}
 			batch.images = append(batch.images, input.images...)
 		}
+		batch.attachments = append(batch.attachments, input.attachments...)
 		if i < len(inputs)-1 {
 			batch.earlierItemIDs = append(batch.earlierItemIDs, input.id)
 		}
@@ -2411,11 +2468,11 @@ func (r *ChatRuntime) restart(c *runtimeSession) {
 	r.changed()
 }
 
-func (r *ChatRuntime) appendUser(c *runtimeSession, text string, images []core.ChatImage) string {
+func (r *ChatRuntime) appendUser(c *runtimeSession, text string, images []core.ChatImage, attachments []core.ChatAttachment) string {
 	if c == nil || r.cfg.Docs == nil {
 		return ""
 	}
-	row := core.ChatItem{Kind: core.ChatUser, Text: text, Images: images, Time: time.Now()}
+	row := core.ChatItem{Kind: core.ChatUser, Text: text, Images: images, Attachments: attachments, Time: time.Now()}
 	if core.IsDefaultChatTitle(c.meta.Title) {
 		title := core.TruncateRunes(text, core.ChatTitleRunes)
 		if strings.TrimSpace(title) != "" {
@@ -3839,7 +3896,7 @@ func (r *ChatRuntime) SendBotWork(chatID, sourceBotID, text string, images []cor
 	queued := c.busy() || len(c.pending) > 0
 	c.meta.ArchivedAt = 0
 	r.saveChat(c)
-	id := r.appendUser(c, text, images)
+	id := r.appendUser(c, text, images, nil)
 	if id == "" {
 		return false, remote.ErrNotReady
 	}

@@ -20,18 +20,23 @@ const (
 	ServerVersion = "dev"
 
 	// MaxChatImageBytes caps the raw bytes of one chat.image response. A
-	// frame's base64 form expands by 4/3, so 600 KiB becomes 800 KiB, which
-	// still fits MaxFrameSize after the response envelope and AEAD tag.
-	MaxChatImageBytes = 600 << 10
+	// frame's base64 form expands by 4/3, so 720 KiB becomes 960 KiB, leaving
+	// 64 KiB of the 1 MiB frame for the response envelope and AEAD tag.
+	MaxChatImageBytes = 720 << 10
 
 	// MaxChatImages caps how many pictures one chat.send may attach. The
 	// phone's share sheet sends a handful at a time, and the desktop keeps
 	// only in-memory attachments anyway.
 	MaxChatImages = 4
 
-	// MaxChatUploadBytes caps the decoded bytes of every picture in one
-	// chat.send request. Base64 expands by 4/3, so 600 KiB becomes 800 KiB,
-	// which still fits MaxFrameSize after the request envelope and AEAD tag.
+	// MaxChatAttachments caps how many non-image files one chat.send may
+	// reference. The bytes themselves travel separately through blob.put.
+	MaxChatAttachments = 12
+
+	// MaxChatUploadBytes caps the inline (legacy) decoded bytes of every
+	// picture in one chat.send request. Blob references carry no bytes here.
+	// Base64 expands by 4/3, so 720 KiB becomes 960 KiB, leaving 64 KiB of
+	// the 1 MiB frame for the prompt text, request envelope and AEAD tag.
 	MaxChatUploadBytes = MaxChatImageBytes
 
 	// MaxShellInputBytes caps one shell.input's text. A command longer than
@@ -342,6 +347,10 @@ type ChatItem struct {
 	// Images names the pictures this row can serve through chat.image. The
 	// bytes never travel in a snapshot or delta.
 	Images []ChatImageRef `json:"images,omitempty"`
+	// HasAttachments says the row carries non-image file references.
+	HasAttachments bool `json:"has_attachments,omitempty"`
+	// Attachments names the original files stored in the blob store.
+	Attachments []ChatAttachmentRef `json:"attachments,omitempty"`
 	// ExecState is the host-owned item.exec state for a person's row. The
 	// phone shows it as 排队中/等待附件/运行中/完成/失败/已中断.
 	ExecState   string `json:"exec_state,omitempty"`
@@ -373,6 +382,16 @@ type ChatImageRef struct {
 	MediaType string `json:"media_type"`
 }
 
+// ChatAttachmentRef is one non-image file carried by a chat row. The bytes
+// live in the blob store and can be paged through blob.get.
+type ChatAttachmentRef struct {
+	Index     int    `json:"index,omitempty"`
+	BlobID    string `json:"blob_id"`
+	Name      string `json:"name"`
+	MediaType string `json:"media_type,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+}
+
 // ChatImageResult is one picture fetched by chat.image. Data is raw image
 // bytes; encoding/json renders it as base64.
 type ChatImageResult struct {
@@ -400,12 +419,24 @@ type ChatFileResult struct {
 	Notice         string           `json:"notice,omitempty"`
 }
 
-// ChatImageUpload is one picture a phone attaches to chat.send. Data is the
-// file as read; encoding/json renders it as base64.
+// ChatImageUpload is one picture attached to chat.send. New clients send a
+// BlobID after uploading the bytes through blob.put; Data is the legacy
+// inline form, which encoding/json renders as base64. Exactly one is set.
 type ChatImageUpload struct {
+	BlobID    string `json:"blob_id,omitempty"`
 	Name      string `json:"name,omitempty"`
 	MediaType string `json:"media_type"`
-	Data      []byte `json:"data"`
+	Data      []byte `json:"data,omitempty"`
+}
+
+// ChatAttachmentUpload is one non-image file attached to chat.send. The
+// client uploads the original bytes through blob.put first and sends only the
+// content address plus display metadata.
+type ChatAttachmentUpload struct {
+	BlobID    string `json:"blob_id"`
+	Name      string `json:"name"`
+	MediaType string `json:"media_type,omitempty"`
+	Size      int64  `json:"size,omitempty"`
 }
 
 // BlobCheckResult is blob.check's result: the requested ids this host does
@@ -1334,9 +1365,15 @@ type helloEvent struct {
 	// Domains names the panels this host serves. It is omitted when every
 	// domain this version defines is available; a same-version host with a
 	// missing domain clears that bit and the panel shows one disabled state.
-	Domains     uint32                `json:"domains,omitempty"`
-	ChatRestart *bool                 `json:"chat_restart,omitempty"`
-	ScreenCast  *screenCastCapability `json:"screen_cast,omitempty"`
+	Domains     uint32 `json:"domains,omitempty"`
+	ChatRestart *bool  `json:"chat_restart,omitempty"`
+	// ChatBlobImages says chat.send accepts image blob references uploaded
+	// through blob.put. Older hosts omit it, so clients keep sending inline.
+	ChatBlobImages *bool `json:"chat_blob_images,omitempty"`
+	// ChatAttachments says chat.send accepts generic file references in its
+	// attachments array. Older hosts omit it, so clients hide file picking.
+	ChatAttachments *bool                 `json:"chat_attachments,omitempty"`
+	ScreenCast      *screenCastCapability `json:"screen_cast,omitempty"`
 	// SyncEpoch identifies this server process. A client echoes the epoch
 	// with its cached chat versions to resume with a delta; a different
 	// epoch means a restart and a full snapshot.

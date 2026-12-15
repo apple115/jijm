@@ -32,6 +32,10 @@ type ChatItem struct {
 	// memory only: never in settings, the chats document or the transcript.
 	// A replayed transcript item carries placeholders with no Data.
 	Images []ChatImage
+	// Attachments are non-image files attached to a person's message. Their
+	// bytes live in the same blob store as Images; the host materializes them
+	// as files and tells the engine their paths.
+	Attachments []ChatAttachment
 
 	FileOrigin ChatFileOrigin
 	Files      []ChatFileRef

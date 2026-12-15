@@ -252,10 +252,12 @@ type App struct {
 	// local checkouts and gh, so it stays available for remote chats.
 	github githubPanelState
 
-	draft             string
-	draftImages       []ChatImage // attached to the active chat's composer
-	draftImageKeys    []uint64
-	nextDraftImageKey uint64
+	draft               string
+	draftImages         []ChatImage // attached to the active chat's composer
+	draftImageKeys      []uint64
+	draftAttachments    []ChatAttachment // non-image files attached to the composer
+	draftAttachmentKeys []uint64
+	nextDraftImageKey   uint64
 	// clipboardBusy guards the background read of a pasteboard picture, so
 	// a held paste key does not start a helper per repeat.
 	clipboardBusy bool
@@ -1222,7 +1224,8 @@ func (a *App) finishRead(address string, result hc.ReadResult, err error) {
 func (a *App) send(text string) {
 	text = strings.TrimSpace(text)
 	images := a.draftImages
-	if text == "" && len(images) == 0 {
+	attachments := a.draftAttachments
+	if text == "" && len(images) == 0 && len(attachments) == 0 {
 		return
 	}
 	c := a.active()
@@ -1233,6 +1236,10 @@ func (a *App) send(text string) {
 	// ephemeral side-query session even while the main conversation is busy.
 	if ChatRoleOf(c.meta) != ChatRoleBot {
 		if c.btw.open {
+			if len(attachments) > 0 {
+				a.notify("旁白不支持附件", true)
+				return
+			}
 			if q, ok := parseBtwCommand(text); ok {
 				text = q
 			}
@@ -1243,16 +1250,18 @@ func (a *App) send(text string) {
 			a.sendBtw(c, text)
 			return
 		}
-		if q, ok := parseBtwCommand(text); ok {
-			if q == "" {
-				a.notify("请在 /btw 后输入想顺手问的问题", true)
+		if len(attachments) == 0 {
+			if q, ok := parseBtwCommand(text); ok {
+				if q == "" {
+					a.notify("请在 /btw 后输入想顺手问的问题", true)
+					return
+				}
+				a.clearDraft(c)
+				a.sendBtw(c, q)
 				return
 			}
-			a.clearDraft(c)
-			a.sendBtw(c, q)
-			return
 		}
-		if len(images) == 0 && a.handleLocalSlashCommand(c, text) {
+		if len(images) == 0 && len(attachments) == 0 && a.handleLocalSlashCommand(c, text) {
 			a.clearDraft(c)
 			return
 		}
@@ -1273,7 +1282,7 @@ func (a *App) send(text string) {
 	}
 	c.busyNotified = false
 	a.clearDraft(c)
-	a.chatSessionFor(c).Send(text, images)
+	a.chatSessionFor(c).Send(text, images, attachments)
 }
 
 // composerSendReady is the single readiness predicate behind the send
@@ -1296,18 +1305,21 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if a.localDocs == nil || a.chatHostID(chat) == "" {
 		return false, "等待工作区连接后再发送"
 	}
-	text, images := chat.draft, chat.images
+	text, images, attachments := chat.draft, chat.images, chat.attachments
 	if chat.meta.ID == a.activeChatID {
-		text, images = a.draft, a.draftImages
+		text, images, attachments = a.draft, a.draftImages, a.draftAttachments
 	}
-	if strings.TrimSpace(text) == "" && len(images) == 0 {
+	if strings.TrimSpace(text) == "" && len(images) == 0 && len(attachments) == 0 {
 		return false, "输入消息后发送"
 	}
-	if len(images) > remote.MaxChatImages {
-		return false, fmt.Sprintf("host 一次最多接收 %d 张图片", remote.MaxChatImages)
+	if len(attachments) > remote.MaxChatAttachments {
+		return false, errAttachmentCount.Error()
 	}
-	if totalImageBytes(images) > remote.MaxChatUploadBytes {
-		return false, fmt.Sprintf("host 一次最多接收 %d KB 的图片", remote.MaxChatUploadBytes>>10)
+	if len(images) > remote.MaxChatImages {
+		return false, errImageCount.Error()
+	}
+	if limit := a.draftImageBudget(chat); totalImageBytes(images) > limit {
+		return false, draftImagesFull(limit).Error()
 	}
 	return true, ""
 }

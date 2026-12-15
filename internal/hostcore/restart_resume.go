@@ -113,7 +113,7 @@ func (r *ChatRuntime) saveRestartResume() {
 		if c.turn != nil && c.busy() {
 			entry.ActiveItemID = strings.TrimSpace(c.turn.pending.id)
 			entry.ActiveText = strings.TrimSpace(c.turn.pending.text)
-			entry.ActiveBlobs = restartBlobRefs(c.turn.pending.images)
+			entry.ActiveBlobs = restartBlobRefs(c.turn.pending.images, c.turn.pending.attachments)
 			entry.ActiveEarlierIDs = c.turn.pending.earlierItemIDs
 			entry.SourceBotID = c.turn.pending.sourceBotID
 			entry.HadProgress = turnHasProgress(c, entry.ActiveItemID)
@@ -127,13 +127,13 @@ func (r *ChatRuntime) saveRestartResume() {
 				continue
 			}
 			text := strings.TrimSpace(p.text)
-			if text == "" && len(p.images) == 0 {
+			if text == "" && len(p.images) == 0 && len(p.attachments) == 0 {
 				continue
 			}
 			entry.Pending = append(entry.Pending, restartResumePending{
 				ID:             strings.TrimSpace(p.id),
 				Text:           text,
-				Blobs:          restartBlobRefs(p.images),
+				Blobs:          restartBlobRefs(p.images, p.attachments),
 				EarlierItemIDs: p.earlierItemIDs,
 				UserInput:      p.userInput,
 				SourceBotID:    p.sourceBotID,
@@ -164,14 +164,19 @@ func (r *ChatRuntime) saveRestartResume() {
 	_ = os.Rename(tmp, path)
 }
 
-func restartBlobRefs(images []core.ChatImage) []doc.BlobRef {
-	if len(images) == 0 {
+func restartBlobRefs(images []core.ChatImage, attachments []core.ChatAttachment) []doc.BlobRef {
+	if len(images) == 0 && len(attachments) == 0 {
 		return nil
 	}
-	refs := make([]doc.BlobRef, 0, len(images))
+	refs := make([]doc.BlobRef, 0, len(images)+len(attachments))
 	for i, image := range images {
 		refs = append(refs, doc.BlobRef{
 			BlobID: localstore.ChatBlobID(image, i), Name: image.Name, MediaType: image.MediaType,
+		})
+	}
+	for _, attachment := range attachments {
+		refs = append(refs, doc.BlobRef{
+			BlobID: attachment.BlobID, Name: attachment.Name, MediaType: attachment.MediaType, Size: attachment.Size,
 		})
 	}
 	return refs
@@ -254,13 +259,14 @@ func (r *ChatRuntime) restoreRestartInput(c *runtimeSession, saved restartResume
 		id: saved.ID, text: saved.Text, earlierItemIDs: saved.EarlierItemIDs,
 		userInput: saved.UserInput, sourceBotID: saved.SourceBotID,
 	}
-	images, err := r.loadImages(saved.Blobs)
+	images, attachments, err := r.loadUserBlobs(saved.Blobs)
 	if err != nil {
 		r.markInputUndelivered(c, pending)
 		r.notice(err.Error(), true)
 		return false
 	}
 	pending.images = images
+	pending.attachments = attachments
 	r.enqueue(c, pending)
 	return true
 }

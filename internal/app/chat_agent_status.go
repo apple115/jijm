@@ -154,7 +154,7 @@ func (a *App) sendAgentStatusInstruction(chat *chatState, instruction string) {
 		a.notify(note, true)
 		return
 	}
-	a.chatSessionFor(chat).Send(instruction, nil)
+	a.chatSessionFor(chat).Send(instruction, nil, nil)
 	a.publishUI()
 }
 

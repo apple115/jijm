@@ -162,6 +162,68 @@ func (s *Store) Get(id string) ([]byte, error) {
 	return data, nil
 }
 
+// Size returns the stored byte length of one blob.
+func (s *Store) Size(id string) (int64, error) {
+	if !validID(id) {
+		return 0, fmt.Errorf("blobstore: invalid id %q", id)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	info, err := os.Stat(filepath.Join(s.dir, id))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		return 0, fmt.Errorf("blobstore: stat %s: %w", id, err)
+	}
+	return info.Size(), nil
+}
+
+// CopyTo writes one blob to dest atomically under the store read lock, so a
+// concurrent prune cannot remove the source mid-copy.
+func (s *Store) CopyTo(id, dest string) error {
+	if !validID(id) {
+		return fmt.Errorf("blobstore: invalid id %q", id)
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return fmt.Errorf("blobstore: create destination dir: %w", err)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	src, err := os.Open(filepath.Join(s.dir, id))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		return fmt.Errorf("blobstore: open %s: %w", id, err)
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".attachment-*")
+	if err != nil {
+		return fmt.Errorf("blobstore: create destination temp: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("blobstore: copy %s: %w", id, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("blobstore: sync destination: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("blobstore: close destination: %w", err)
+	}
+	if err := os.Chmod(tmpName, 0o644); err != nil {
+		return fmt.Errorf("blobstore: chmod destination: %w", err)
+	}
+	if err := os.Rename(tmpName, dest); err != nil {
+		return fmt.Errorf("blobstore: rename destination: %w", err)
+	}
+	return nil
+}
+
 // GetRange returns up to length bytes of one blob starting at offset, plus
 // the offset after the returned bytes and whether the blob ended at or before
 // it. Only the requested window is read, so a client can page a large blob

@@ -138,3 +138,15 @@ type ChatImage struct {
 	Placeholder bool
 	BlobID      string
 }
+
+// ChatAttachment is one non-image file attached to a person's message. The
+// original bytes live in the blob store and are materialized to a host file
+// so the engine can read them itself; Jijm never parses the contents.
+type ChatAttachment struct {
+	Name        string
+	MediaType   string
+	Size        int64
+	BlobID      string
+	Data        []byte
+	Placeholder bool
+}

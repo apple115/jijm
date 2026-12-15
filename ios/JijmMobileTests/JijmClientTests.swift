@@ -1606,6 +1606,40 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testBlobRefImageOmitsInlineData() throws {
+        let id = String(repeating: "a", count: 64)
+        let upload = ChatImageUpload(
+            name: "shot.jpg",
+            mediaType: "image/jpeg",
+            blobID: id
+        )
+        let encoded = try JSONEncoder().encode(upload)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        XCTAssertEqual(object["blob_id"] as? String, id)
+        XCTAssertEqual(object["media_type"] as? String, "image/jpeg")
+        XCTAssertNil(object["data"])
+    }
+
+    func testGenericAttachmentUploadEncodesBlobRef() throws {
+        let id = String(repeating: "b", count: 64)
+        let upload = ChatAttachmentUpload(
+            blobID: id,
+            name: "report.pdf",
+            mediaType: "application/pdf",
+            size: 1234
+        )
+        let encoded = try JSONEncoder().encode(upload)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        XCTAssertEqual(object["blob_id"] as? String, id)
+        XCTAssertEqual(object["name"] as? String, "report.pdf")
+        XCTAssertEqual(object["media_type"] as? String, "application/pdf")
+        XCTAssertEqual(object["size"] as? Int, 1234)
+    }
+
     func testTextOnlySendOmitsImagesKey() async throws {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)

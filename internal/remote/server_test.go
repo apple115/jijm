@@ -23,10 +23,11 @@ import (
 )
 
 type sendCall struct {
-	chatID string
-	text   string
-	itemID string
-	images []ChatImageUpload
+	chatID      string
+	text        string
+	itemID      string
+	images      []ChatImageUpload
+	attachments []ChatAttachmentUpload
 }
 
 type approvalCall struct {
@@ -325,15 +326,16 @@ func (b *fakeBackend) SubscribeChat(chatID string) error {
 	return nil
 }
 
-func (b *fakeBackend) Send(chatID, text, itemID string, images []ChatImageUpload) error {
+func (b *fakeBackend) Send(chatID, text, itemID string, images []ChatImageUpload, attachments []ChatAttachmentUpload) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.sendErr != nil {
 		return b.sendErr
 	}
-	sent := sendCall{chatID: chatID, text: text, itemID: itemID}
+	sent := sendCall{chatID: chatID, text: text, itemID: itemID, attachments: append([]ChatAttachmentUpload(nil), attachments...)}
 	for _, img := range images {
 		sent.images = append(sent.images, ChatImageUpload{
+			BlobID:    img.BlobID,
 			Name:      img.Name,
 			MediaType: img.MediaType,
 			Data:      append([]byte(nil), img.Data...),

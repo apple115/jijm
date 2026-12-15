@@ -24,7 +24,7 @@ func idleRuntimeFixture(t *testing.T, id engine.ID) (*ChatRuntime, *sessionLoop,
 	r, fakes, starts := newFakeSessionRuntime(t, svc, loop)
 	t.Cleanup(func() { loop.do(t, r.Stop) })
 
-	loop.do(t, func() { _ = r.Send(meta.ID, "hello", "", nil) })
+	loop.do(t, func() { _ = r.Send(meta.ID, "hello", "", nil, nil) })
 	waitRuntime(t, loop, "the first turn", func() bool {
 		c := r.chat(meta.ID)
 		return c != nil && c.orch != nil && c.ready &&
@@ -60,7 +60,7 @@ func TestIdleSweepClosesAndResumesEachEngine(t *testing.T) {
 			}
 
 			loop.do(t, func() {
-				if err := r.Send(chatID, "again", "", nil); err != nil {
+				if err := r.Send(chatID, "again", "", nil, nil); err != nil {
 					t.Error(err)
 				}
 			})
@@ -142,7 +142,7 @@ func TestHibernatedEngineShowsInEveryProjection(t *testing.T) {
 	// The next turn starts the engine again, so the flag clears at the request
 	// rather than when the first frame arrives: the row wakes as it is sent.
 	loop.do(t, func() {
-		if err := r.Send(chatID, "again", "", nil); err != nil {
+		if err := r.Send(chatID, "again", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 		if c := r.chat(chatID); c.hibernated {

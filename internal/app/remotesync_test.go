@@ -52,28 +52,30 @@ type remoteHostTestBackend struct {
 	chatSnapshots map[string]remote.ChatSnapshot
 	// chatGate blocks the next Chat call until released, so a test can hold
 	// chat.open in flight and observe the link before its projection lands.
-	chatGate       chan struct{}
-	chatSettings   remote.ChatSettings
-	unknownChats   map[string]bool
-	chatOpened     []string
-	approvals      []remoteHostTestApproval
-	questions      []remoteHostTestQuestion
-	interrupts     []string
-	chatStops      []string
-	restarts       []string
-	restartErr     error
-	permissions    []string
-	models         []string
-	efforts        []string
-	engineSets     []string
-	approvalErr    error
-	questionErr    error
-	sent           []string
-	newChats       []string
-	createdChats   []remote.NewChatParams
-	onCreateChat   func(remote.NewChatParams)
-	onSend         func(chatID, text string)
-	onPresentation func(chatID string, want remote.ChatPresentation) error
+	chatGate        chan struct{}
+	chatSettings    remote.ChatSettings
+	unknownChats    map[string]bool
+	chatOpened      []string
+	approvals       []remoteHostTestApproval
+	questions       []remoteHostTestQuestion
+	interrupts      []string
+	chatStops       []string
+	restarts        []string
+	restartErr      error
+	permissions     []string
+	models          []string
+	efforts         []string
+	engineSets      []string
+	approvalErr     error
+	questionErr     error
+	sent            []string
+	sentImages      [][]remote.ChatImageUpload
+	sentAttachments [][]remote.ChatAttachmentUpload
+	newChats        []string
+	createdChats    []remote.NewChatParams
+	onCreateChat    func(remote.NewChatParams)
+	onSend          func(chatID, text string)
+	onPresentation  func(chatID string, want remote.ChatPresentation) error
 	// syncErr makes every Sync call fail with err. It fails the session while
 	// leaving the transport and the connection healthy, so a test can tell a
 	// session error from a transport error.
@@ -188,16 +190,19 @@ func (b *remoteHostTestBackend) Chat(chatID string) (remote.ChatSnapshot, error)
 	return snapshot, nil
 }
 
-func (b *remoteHostTestBackend) Send(chatID, text, itemID string, images []remote.ChatImageUpload) error {
+func (b *remoteHostTestBackend) Send(chatID, text, itemID string, images []remote.ChatImageUpload, attachments []remote.ChatAttachmentUpload) error {
 	b.mu.Lock()
 	if b.unknownChats[chatID] {
 		b.mu.Unlock()
 		return remote.ErrUnknownChat
 	}
 	b.sent = append(b.sent, text)
+	b.sentImages = append(b.sentImages, append([]remote.ChatImageUpload(nil), images...))
+	b.sentAttachments = append(b.sentAttachments, append([]remote.ChatAttachmentUpload(nil), attachments...))
 	id := fmt.Sprintf("%016x", len(b.sent))
 	item := remote.ChatItem{
 		ID: id, Kind: "user", Text: text, HasImages: len(images) > 0,
+		HasAttachments: len(attachments) > 0,
 	}
 	snapshot := b.chatSnapshot
 	snapshot.Version++
@@ -240,6 +245,34 @@ func (b *remoteHostTestBackend) CreateChat(params remote.NewChatParams) (string,
 		hook(params)
 	}
 	return id, nil
+}
+
+func (b *remoteHostTestBackend) BlobCheck(ids []string) ([]string, error) {
+	missing := make([]string, 0)
+	for _, id := range ids {
+		ok, err := b.svc.BlobStored(id)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
+}
+
+func (b *remoteHostTestBackend) BlobPut(id string, data []byte) error {
+	if !remote.ValidBlobID(id) {
+		return remote.ErrBlobInvalid
+	}
+	stored, err := b.svc.PutBlob(data)
+	if err != nil {
+		return err
+	}
+	if stored != id {
+		return remote.ErrBlobInvalid
+	}
+	return nil
 }
 
 func (b *remoteHostTestBackend) sentTexts() []string {

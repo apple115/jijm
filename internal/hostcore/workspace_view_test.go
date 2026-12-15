@@ -28,7 +28,7 @@ func TestWorkspaceSnapshotReportsOwnTurnRunning(t *testing.T) {
 
 	// Start the sidecar with one finished turn, then hold the next one open.
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "warm up", "", nil); err != nil {
+		if err := r.Send(meta.ID, "warm up", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 	})
@@ -41,7 +41,7 @@ func TestWorkspaceSnapshotReportsOwnTurnRunning(t *testing.T) {
 	fake.hold = true
 	fake.mu.Unlock()
 	loop.do(t, func() {
-		if err := r.Send(meta.ID, "hold it", "", nil); err != nil {
+		if err := r.Send(meta.ID, "hold it", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 	})

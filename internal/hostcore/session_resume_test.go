@@ -46,7 +46,7 @@ func TestLostEngineSessionIsForgottenSoTheNextTurnStartsANewOne(t *testing.T) {
 		}
 	})
 
-	loop.do(t, func() { _ = r.Send(meta.ID, "hello", "", nil) })
+	loop.do(t, func() { _ = r.Send(meta.ID, "hello", "", nil, nil) })
 	waitRuntime(t, loop, "the failed start", func() bool {
 		c := r.chat(meta.ID)
 		return c != nil && !c.starting && c.orch == nil
@@ -63,7 +63,7 @@ func TestLostEngineSessionIsForgottenSoTheNextTurnStartsANewOne(t *testing.T) {
 		t.Fatalf("agy session cleared: %+v", ref)
 	}
 
-	loop.do(t, func() { _ = r.Send(meta.ID, "try again", "", nil) })
+	loop.do(t, func() { _ = r.Send(meta.ID, "try again", "", nil, nil) })
 	waitRuntime(t, loop, "the retried turn", func() bool {
 		c := r.chat(meta.ID)
 		return c != nil && c.orch != nil && c.ready && !c.sending && !c.working

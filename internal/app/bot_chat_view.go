@@ -210,6 +210,7 @@ func (a *App) botOutgoingRow(item ChatItem) {
 						}
 					})
 				}
+				a.userMessageAttachments(item, 1)
 			})
 			if !item.Time.IsZero() {
 				ui.Text(item.Time.Local().Format("15:04")).Label("bot time "+item.ID).
@@ -327,6 +328,7 @@ func (a *App) botComposer() {
 // screen: switching conversations starts the input over with its own draft.
 func (a *App) botComposerBody(box ui.Element) {
 	a.draftImageView()
+	a.draftAttachmentView()
 	// The field and its round controls share one middle line: the input
 	// centres its own single line, so a control that sat on the bottom
 	// edge would hang below the text it belongs to.
@@ -334,13 +336,21 @@ func (a *App) botComposerBody(box ui.Element) {
 		Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.Gap(botComposerGap), s.Align(s.Center))
 	container.Children(func() {
-		attach := ui.ButtonBase().Style(s.Width(botComposerButton), s.Height(botComposerButton), s.Radius(botComposerButton/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
-			Label("bot composer attach").Tooltip("添加图片")
-		attach.Children(func() {
+		imageAttach := ui.ButtonBase().Style(s.Width(botComposerButton), s.Height(botComposerButton), s.Radius(botComposerButton/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+			Label("bot composer attach image").Tooltip("添加图片")
+		imageAttach.Children(func() {
+			ui.Icon(jui.IconImage).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+		})
+		imageAttach.OnClick(func() {
+			a.pickImages()
+		})
+		fileAttach := ui.ButtonBase().Style(s.Width(botComposerButton), s.Height(botComposerButton), s.Radius(botComposerButton/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+			Label("bot composer attach file").Tooltip("添加文件")
+		fileAttach.Children(func() {
 			ui.Icon(jui.IconPaperclip).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 		})
-		attach.OnClick(func() {
-			a.pickImages()
+		fileAttach.OnClick(func() {
+			a.pickAttachments()
 		})
 		a.composerInput(box, 36, 10)
 		working := sel(a, func() bool {
@@ -368,7 +378,7 @@ type composerSendView struct {
 func (a *App) botComposerSendButton(chat *chatState) {
 	draft := a.bindString(&a.draft)
 	state := sel(a, func() composerSendView {
-		empty := strings.TrimSpace(draft.Get()) == "" && len(a.draftImages) == 0
+		empty := strings.TrimSpace(draft.Get()) == "" && len(a.draftImages) == 0 && len(a.draftAttachments) == 0
 		ready, note := a.composerSendReady(a.active())
 		tip := "发送"
 		if note != "" {

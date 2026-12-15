@@ -447,10 +447,21 @@ func restartableBlobPut(err error) bool {
 	return protocolErr.Code == "storage_full" || protocolErr.Code == "bad_request"
 }
 
-// PutBlobChunks sends one transfer. received is the last sequence the host
+// PutBlobChunks is the standalone chunked upload shared by document sync and
+// the live chat outbox.
+func PutBlobChunks(ctx context.Context, client *remote.Client, id string, data []byte) error {
+	return putBlobChunks(ctx, client, id, data)
+}
+
+// PutBlobChunks sends one transfer through this connection's serialized blob
+// worker. received is the last sequence the host
 // assembled, so the loop can skip ahead if the host already holds bytes from
 // an earlier attempt; a reply outside the transfer is malformed and stops it.
 func (b *BlobTransfer) PutBlobChunks(ctx context.Context, client *remote.Client, id string, data []byte) error {
+	return putBlobChunks(ctx, client, id, data)
+}
+
+func putBlobChunks(ctx context.Context, client *remote.Client, id string, data []byte) error {
 	chunkBytes := remote.MaxBlobPutChunkBytes
 	chunkCount := (len(data) + chunkBytes - 1) / chunkBytes
 	transferID, err := NewBlobTransferID()

@@ -235,7 +235,7 @@ func TestChatDocWriteWritesHostBindingFirst(t *testing.T) {
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
 
-	a.sendRemoteTurn(c, "hello", nil)
+	a.sendRemoteTurn(c, "hello", nil, nil)
 	flushLocalDocs(t, svc)
 
 	op, ok := workspaceChatOpFor(t, dir, c.meta.ID)

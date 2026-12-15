@@ -337,6 +337,68 @@ struct ProjectSummaryPayload: Codable, Equatable, Sendable {
     }
 }
 
+
+/// One generic file attached to a chat.send. The bytes were uploaded through
+/// blob.put first; chat.send carries only this content-address reference.
+struct ChatAttachmentUpload: Codable, Equatable, Sendable {
+    let blobID: String
+    let name: String
+    let mediaType: String?
+    let size: Int64?
+
+    init(blobID: String, name: String, mediaType: String? = nil, size: Int64? = nil) {
+        self.blobID = blobID
+        self.name = name
+        self.mediaType = mediaType
+        self.size = size
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, size
+        case blobID = "blob_id"
+        case mediaType = "media_type"
+    }
+}
+
+/// One non-image file reference carried by a chat item.
+struct ChatAttachmentRefPayload: Codable, Hashable, Equatable, Sendable {
+    let index: Int?
+    let blobID: String
+    let name: String
+    let mediaType: String?
+    let size: Int64?
+
+    init(index: Int? = nil, blobID: String = "", name: String = "", mediaType: String? = nil, size: Int64? = nil) {
+        self.index = index
+        self.blobID = blobID
+        self.name = name
+        self.mediaType = mediaType
+        self.size = size
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case index, name, size
+        case blobID = "blob_id"
+        case mediaType = "media_type"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        index = try container.decodeIfPresent(Int.self, forKey: .index)
+        blobID = try container.decodeIfPresent(String.self, forKey: .blobID) ?? ""
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        mediaType = try container.decodeIfPresent(String.self, forKey: .mediaType)
+        size = try container.decodeIfPresent(Int64.self, forKey: .size)
+    }
+}
+
+/// One file picked in the composer, still holding its bytes until queued.
+struct PendingFileAttachment: Equatable, Sendable {
+    let name: String
+    let mediaType: String
+    let data: Data
+}
+
 /// One picture attached to a chat item. `index` identifies it for
 /// `chat.image`; `name` is the display name the desktop shows.
 struct ChatImageRefPayload: Codable, Hashable, Equatable, Sendable {
@@ -439,6 +501,8 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
     let permissionError: String?
     let hasImages: Bool?
     let images: [ChatImageRefPayload]?
+    let hasAttachments: Bool?
+    let attachments: [ChatAttachmentRefPayload]?
     /// Non-empty on a permission item that asks structured questions; such a
     /// row is answered through `chat.answer_question`, not `approval.resolve`.
     let questions: [ChatQuestionPayload]?
@@ -467,6 +531,8 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         permissionError: String? = nil,
         hasImages: Bool? = nil,
         images: [ChatImageRefPayload]? = nil,
+        hasAttachments: Bool? = nil,
+        attachments: [ChatAttachmentRefPayload]? = nil,
         questions: [ChatQuestionPayload]? = nil,
         questionAnswers: [String: String]? = nil,
         execState: String? = nil,
@@ -489,6 +555,8 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         self.permissionError = permissionError
         self.hasImages = hasImages
         self.images = images
+        self.hasAttachments = hasAttachments
+        self.attachments = attachments
         self.questions = questions
         self.questionAnswers = questionAnswers
         self.execState = execState
@@ -497,7 +565,7 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, text, images, questions
+        case id, kind, text, images, attachments, questions
         case runID = "run_id"
         case toolName = "tool_name"
         case toolDetail = "tool_detail"
@@ -510,6 +578,7 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         case permissionNote = "permission_note"
         case permissionError = "permission_error"
         case hasImages = "has_images"
+        case hasAttachments = "has_attachments"
         case questionAnswers = "question_answers"
         case execState = "exec_state"
         case execAttempt = "exec_attempt"
@@ -534,6 +603,8 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         permissionError = try container.decodeIfPresent(String.self, forKey: .permissionError)
         hasImages = try container.decodeIfPresent(Bool.self, forKey: .hasImages)
         images = try container.decodeIfPresent([ChatImageRefPayload].self, forKey: .images)
+        hasAttachments = try container.decodeIfPresent(Bool.self, forKey: .hasAttachments)
+        attachments = try container.decodeIfPresent([ChatAttachmentRefPayload].self, forKey: .attachments)
         questions = try container.decodeIfPresent(
             [ChatQuestionPayload].self,
             forKey: .questions
@@ -1821,6 +1892,8 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
     let hosts: [String]?
     let screenCast: ScreenCastCapability?
     let chatRestart: Bool?
+    let chatBlobImages: Bool?
+    let chatAttachments: Bool?
     /// Optional relay base and room for already-paired phones. A legacy
     /// desktop omits both.
     let relay: String?
@@ -1837,7 +1910,9 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         room: String? = nil,
         syncEpoch: String? = nil,
         screenCast: ScreenCastCapability? = nil,
-        chatRestart: Bool? = nil
+        chatRestart: Bool? = nil,
+        chatBlobImages: Bool? = nil,
+        chatAttachments: Bool? = nil
     ) {
         self.serverVersion = serverVersion
         self.deviceName = deviceName
@@ -1847,6 +1922,8 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         self.syncEpoch = syncEpoch
         self.screenCast = screenCast
         self.chatRestart = chatRestart
+        self.chatBlobImages = chatBlobImages
+        self.chatAttachments = chatAttachments
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1858,6 +1935,8 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         case syncEpoch = "sync_epoch"
         case screenCast = "screen_cast"
         case chatRestart = "chat_restart"
+        case chatBlobImages = "chat_blob_images"
+        case chatAttachments = "chat_attachments"
     }
 }
 
@@ -2093,21 +2172,33 @@ struct ChatAgentStatusPayload: Codable, Equatable, Sendable {
 struct ChatImageUpload: Codable, Equatable, Sendable {
     let name: String
     let mediaType: String
-    let data: Data
+    /// Legacy inline bytes for hosts that predate blob-backed chat images.
+    let data: Data?
+    /// Content address uploaded separately through blob.put.
+    let blobID: String?
 
     init(name: String = "", mediaType: String, data: Data) {
         self.name = name
         self.mediaType = mediaType
         self.data = data
+        self.blobID = nil
+    }
+
+    init(name: String = "", mediaType: String, blobID: String) {
+        self.name = name
+        self.mediaType = mediaType
+        self.data = nil
+        self.blobID = blobID
     }
 
     enum CodingKeys: String, CodingKey {
         case name, data
         case mediaType = "media_type"
+        case blobID = "blob_id"
     }
 }
 
-/// One picture's bytes. The server caps `data` at 600 KiB; `width` and
+/// One picture's bytes. The server caps `data` at 720 KiB; `width` and
 /// `height` describe the decoded picture when the desktop knows them.
 struct ChatImagePayload: Codable, Equatable, Sendable {
     let mediaType: String?
