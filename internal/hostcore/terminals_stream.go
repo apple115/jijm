@@ -22,8 +22,8 @@ func (t *Terminals) TerminalAddress(ctx context.Context, target host.ProjectRef)
 		return "", err
 	}
 	address := strings.TrimSpace(target.TerminalAddress)
-	if strings.HasPrefix(address, host.ProjectTerminalAddressPrefix) {
-		address = strings.TrimSpace(strings.TrimPrefix(address, host.ProjectTerminalAddressPrefix))
+	if strings.HasPrefix(address, host.ChatTerminalAddressPrefix) {
+		address = strings.TrimSpace(strings.TrimPrefix(address, host.ChatTerminalAddressPrefix))
 	}
 	if address != "" {
 		return address, nil
@@ -411,14 +411,17 @@ func (t *Terminals) failShellSession(id string, session *shellSession, err error
 
 func (t *Terminals) runAddressForAttach(runID string) (string, error) {
 	runID = strings.TrimSpace(runID)
-	if strings.HasPrefix(runID, host.ProjectTerminalAddressPrefix) {
-		address := strings.TrimSpace(strings.TrimPrefix(runID, host.ProjectTerminalAddressPrefix))
+	if strings.HasPrefix(runID, host.ChatTerminalAddressPrefix) {
+		address := strings.TrimSpace(strings.TrimPrefix(runID, host.ChatTerminalAddressPrefix))
 		if address == "" {
 			return "", remote.ErrUnknownRun
 		}
 		t.mu.Lock()
 		_, ok := t.state.Terminals[address]
 		t.mu.Unlock()
+		if !ok && t.cfg.HasTerminal != nil {
+			ok = t.cfg.HasTerminal(address)
+		}
 		if !ok {
 			return "", remote.ErrUnknownRun
 		}

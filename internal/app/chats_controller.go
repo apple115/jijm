@@ -82,11 +82,8 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.chatFollowEnd = c.list.FollowEnd
 	a.resetChatList()
 	a.syncChatSelection()
-	// Choosing a different chat returns to its page. The terminal stays
-	// running; only its page and stream close. A background reload of the chat
-	// already on view is not a navigation, so it leaves the page alone.
 	if switched {
-		a.leaveTerminalPage()
+		a.syncChatTerminalOnChatSwitch()
 	}
 	// Switching chat may leave open states for rows that no longer exist.
 	a.pruneChatRowState()
@@ -679,9 +676,6 @@ func (a *App) selectChat(id string) {
 	if a.archive.open {
 		a.closeArchive()
 	}
-	// Choosing the conversation returns from the terminal page too, even
-	// when it is already the active chat: the page is not a chat.
-	a.leaveTerminalPage()
 	if c.meta.ID == a.activeChatID {
 		return
 	}
@@ -1069,6 +1063,7 @@ func (a *App) deleteChat(id string) {
 	a.setChatUnread(id, false)
 	a.restoreChatID = ""
 	c := a.chats[idx]
+	a.closeAllChatTerminals(c)
 	a.closeBtw(c)
 	a.stopChat(c)
 	a.forgetChatPanels(c)

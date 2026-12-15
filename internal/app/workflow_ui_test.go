@@ -271,9 +271,9 @@ func TestDeleteChatClearsItsPanelsAndDraft(t *testing.T) {
 	a.toolGroups["tool:1"] = true
 
 	a.runs = []Run{{ID: "r1", ChatID: second.meta.ID, State: "live", Terminal: "t9"}}
-	a.terminal.runID = "r1"
-	a.terminal.address = "t9"
-	a.terminal.phase = terminalConnecting
+	b := a.chatTerminalBucketFor(second.meta.ID)
+	b.open = true
+	b.active = "t9"
 
 	a.requestDeleteChat(second.meta.ID)
 	a.confirmDelete()
@@ -287,8 +287,8 @@ func TestDeleteChatClearsItsPanelsAndDraft(t *testing.T) {
 	if a.toolGroups["tool:1"] {
 		t.Fatal("the deleted chat's tool group survived")
 	}
-	if a.terminal.runID != "" || a.terminal.phase != terminalIdle {
-		t.Fatalf("terminal panel still attached: %+v", a.terminal)
+	if a.chatTerm.byChat[second.meta.ID] != nil {
+		t.Fatalf("chat terminal bucket survived delete: %+v", a.chatTerm.byChat[second.meta.ID])
 	}
 	if a.draft != "" {
 		t.Fatalf("draft survived the delete: %q", a.draft)

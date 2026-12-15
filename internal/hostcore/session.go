@@ -38,6 +38,7 @@ type SessionConfig struct {
 	BotTool       func(context.Context, string, string, json.RawMessage) (any, error)
 	ChatTurnEnded func(meta core.Chat, turnID, state, sourceBotID string)
 	TurnCompleted func(meta core.Chat, turnID, state, lastText string, idle bool)
+	ChatArchived  func(chatID string)
 	// Runs is the host's terminal snapshot. It lets the host's own half of
 	// the activity chip (hc workers) travel with the engine's half to
 	// remote clients; a host without it serves engine activities only.

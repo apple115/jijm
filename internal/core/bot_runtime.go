@@ -104,7 +104,6 @@ type BotRunSnapshot struct {
 	Now            time.Time
 	Board          ProjectBoard
 	Chats          []BoardChat
-	Terminals      []BotBoardTerminal
 	Goals          []memory.Goal
 	MemoryCore     string
 }
@@ -115,16 +114,6 @@ type BotRunSnapshot struct {
 type BotTurnResult struct {
 	Reply     string
 	SessionID string
-}
-
-// BotBoardTerminal is one project-scoped terminal projected onto project_board
-// and the bot's scene snapshot.
-type BotBoardTerminal struct {
-	Address string `json:"address"`
-	Name    string `json:"name"`
-	Preset  string `json:"preset,omitempty"`
-	Status  string `json:"status"`
-	Host    string `json:"host,omitempty"`
 }
 
 type BotRuntime struct {

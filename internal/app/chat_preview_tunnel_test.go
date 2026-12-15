@@ -499,7 +499,7 @@ func TestOpenRemotePreviewWithProxyUsesPreviewOpenOnV10AndFallsBackOnV9(t *testi
 
 	// v9 host falls back to the tunnel opener path.
 	v9Caller := &fakePreviewProxyCaller{
-		caps: host.Caps{Version: host.HostProjectTerminalsAPIVersion},
+		caps: host.Caps{Version: 9},
 		call: func(string, any, any) error {
 			t.Fatal("v9 should not call preview.open")
 			return nil

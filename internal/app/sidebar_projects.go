@@ -186,12 +186,10 @@ func sortChatsByRecency(chats []*chatState) {
 }
 
 type sidebarRunsData struct {
-	runs         []Run
-	projectTerms []*terminalItem
-	globals      []*terminalItem
-	total        int
-	filtered     bool
-	available    bool
+	runs      []Run
+	total     int
+	filtered  bool
+	available bool
 }
 
 func sidebarRowLook(t *ui.Theme, selected, hovered bool) (s.Color, int) {
@@ -566,10 +564,6 @@ func (a *App) selectSidebarProject(id string) {
 	state.projectPicker = false
 	state.navOn, state.navIdx = false, -1
 	a.selectedProjectID = id
-	a.syncWorkbenchTerminalSelection()
-	if project, ok := a.projectByID(id); ok && a.projectOnRemoteHost(project) {
-		a.refreshRemoteProjectTerminals(project)
-	}
 	var target *chatState
 	for _, chat := range a.chats {
 		if strings.TrimSpace(chat.meta.ProjectID) != id ||

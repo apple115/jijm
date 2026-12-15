@@ -309,7 +309,6 @@ func (a *App) toggleGitPanel() {
 	a.git.open = !a.git.open
 	if a.git.open {
 		a.inspector.tab = inspectorGit
-		a.stopTerminal()
 		a.loadGit()
 		a.loadFiles()
 		return
@@ -337,7 +336,6 @@ func (a *App) toggleGitPanel() {
 	a.git.logErr = ""
 	a.clearGitDiff()
 	a.resetFiles()
-	a.stopTerminal()
 }
 
 // gitBaseTarget binds the panel to the active project first, because a
@@ -740,7 +738,6 @@ func (a *App) openGitFileInFiles(e git.Entry) {
 	binding := &gitFileBinding{on: target.on, root: filepath.Clean(target.cwd)}
 	a.files.gitFile = binding
 	a.git.open, a.inspector.tab = true, inspectorFiles
-	a.stopTerminal()
 	a.beginFilesNavigation(filesRequest{target: binding.filesTarget(), file: path, git: binding})
 }
 

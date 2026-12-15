@@ -15,7 +15,9 @@ import (
 	"jijm/internal/git"
 )
 
-const HostAPIVersion = 12
+const HostAPIVersion = 13
+
+const HostChatTerminalsAPIVersion = 13
 
 const HostSchedulesAPIVersion = 12
 
@@ -53,11 +55,6 @@ const HostFilesSearchAPIVersion = 7
 // RPCs (chat.btw.send, chat.btw.interrupt, chat.btw.close) and the pushed
 // chat.btw event.
 const HostChatBtwAPIVersion = 8
-
-// HostProjectTerminalsAPIVersion is the version that added project-scoped
-// terminal RPCs (terminal.project.list/create/read/send/rename/close) and
-// terminal.attach targeting project terminal addresses.
-const HostProjectTerminalsAPIVersion = 9
 
 // HostPreviewProxyAPIVersion is the version that added the preview.open RPC
 // serving a host-side Tailscale/LAN HTTP+WebSocket reverse proxy.
@@ -143,7 +140,7 @@ func (c Caps) HasFilesSearch() bool { return c.Version >= HostFilesSearchAPIVers
 
 func (c Caps) HasChatBtw() bool { return c.Version >= HostChatBtwAPIVersion }
 
-func (c Caps) HasProjectTerminals() bool { return c.Version >= HostProjectTerminalsAPIVersion }
+func (c Caps) HasChatTerminals() bool { return c.Version >= HostChatTerminalsAPIVersion }
 
 func (c Caps) HasSchedules() bool {
 	return c.Version >= HostSchedulesAPIVersion && c.Domains&DomainSchedules != 0
@@ -176,7 +173,7 @@ type Host interface {
 	Files() Files
 	GitHub() GitHub
 	Terminal() Terminal
-	ProjectTerminals() ProjectTerminals
+	ChatTerminals() ChatTerminals
 }
 
 // Git is the Git domain. Every method is synchronous; the UI calls it on a

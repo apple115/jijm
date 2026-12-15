@@ -34,7 +34,6 @@ func TestBotToolsRoutesAuthorizedProjects(t *testing.T) {
 		{bottools.OpMemorySearch, map[string]any{"query": "cached"}},
 		{bottools.OpHistorySearch, map[string]any{"terms": "auth"}},
 		{bottools.OpGoalUpdate, map[string]any{"title": "Set up CI"}},
-		{bottools.OpTerminalRead, map[string]any{"terminal": "t1"}},
 	} {
 		if _, err := f.handle(tc.op, tc.args); !errors.Is(err, ErrBotToolScope) || !strings.Contains(err.Error(), "project_id") {
 			t.Errorf("%s without a project = %v", tc.op, err)

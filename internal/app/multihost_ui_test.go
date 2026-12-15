@@ -282,31 +282,6 @@ func TestAsyncDeleteBindsDefaultToProjectHost(t *testing.T) {
 	}
 }
 
-// TestRemoteChatDoesNotStartTerminalWorkspace covers the wide terminal's
-// second pane, which syncTerminalPanel's own guard does not reach: it must
-// not attach a local worker while a remote chat is active.
-func TestRemoteChatDoesNotStartTerminalWorkspace(t *testing.T) {
-	a := New("")
-	c := a.freshChatState("chat 1", "")
-	c.meta.HostID = remoteHostTestID
-	a.chats = []*chatState{c}
-	a.activeChatID = c.meta.ID
-	a.git.open = true
-	a.inspector.tab = inspectorTerminal
-	a.terminalWorkspace.wide = true
-	a.terminalWorkspace.secondID = "run1"
-	a.terminalWorkspace.scope = a.activeChatID + ":"
-	a.runs = []Run{{
-		ID: "run1", Terminal: "t1", ChatID: c.meta.ID, State: "live",
-	}}
-
-	a.syncTerminalWorkspace()
-
-	if got := a.terminalWorkspace.second.phase; got != terminalIdle {
-		t.Fatalf("second terminal phase = %v, want idle for a remote chat", got)
-	}
-}
-
 func TestNewChatHostOptionsOrderAndState(t *testing.T) {
 	const (
 		localID  = "bbbbbbbbbbbbbbbb"

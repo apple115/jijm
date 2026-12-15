@@ -86,7 +86,6 @@ type (
 	ProjectBoard         = core.ProjectBoard
 	BotPaths             = core.BotPaths
 	BotRunSnapshot       = core.BotRunSnapshot
-	BotBoardTerminal     = core.BotBoardTerminal
 	botPromptParts       = core.BotPromptScene
 	botHistoryRow        = core.BotHistoryRow
 	botHistoryQuery      = core.BotHistoryQuery

@@ -68,6 +68,9 @@ func (r *ChatRuntime) UpdateChatPresentation(chatID string, want remote.ChatPres
 	c.meta = meta
 	if meta.ArchivedAt > 0 {
 		r.clearChatUnread(meta.ID)
+		if r.cfg.ChatArchived != nil {
+			r.cfg.ChatArchived(meta.ID)
+		}
 	}
 	r.changed()
 	return nil

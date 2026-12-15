@@ -343,7 +343,6 @@ func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnap
 		Now:            now,
 		Board:          BuildBotBoard(a.projects, projectID, botID, chats, botToolBoardRuns(a.runs)),
 		Chats:          chats,
-		Terminals:      a.botProjectTerminals(project),
 		Goals:          goals,
 		MemoryCore:     core,
 	}, nil

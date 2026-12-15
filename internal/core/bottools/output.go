@@ -1,7 +1,5 @@
 package bottools
 
-import "jijm/internal/core"
-
 // --- project_board ---------------------------------------------------------
 
 // BoardRow is one JSON board line: the jump target, what to call it, the
@@ -23,11 +21,10 @@ type BoardGroup struct {
 
 // BoardResult is the project_board payload.
 type BoardResult struct {
-	ProjectID   string                  `json:"project_id"`
-	ProjectName string                  `json:"project_name,omitempty"`
-	Groups      []BoardGroup            `json:"groups"`
-	Rows        int                     `json:"rows"`
-	Terminals   []core.BotBoardTerminal `json:"terminals,omitempty"`
+	ProjectID   string       `json:"project_id"`
+	ProjectName string       `json:"project_name,omitempty"`
+	Groups      []BoardGroup `json:"groups"`
+	Rows        int          `json:"rows"`
 }
 
 // --- chat_list -------------------------------------------------------------
@@ -255,15 +252,6 @@ type GoalResult struct {
 	Updated     string     `json:"updated"`
 	CreatedNew  bool       `json:"created_new"`
 	NextCheck   string     `json:"next_check,omitempty"`
-}
-
-// --- terminal_read ---------------------------------------------------------
-
-type TerminalReadResult struct {
-	Terminal  string `json:"terminal"`
-	Name      string `json:"name,omitempty"`
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // --- wait ------------------------------------------------------------------

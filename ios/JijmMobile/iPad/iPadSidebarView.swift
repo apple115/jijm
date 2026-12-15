@@ -39,11 +39,6 @@ struct iPadSidebarView: View {
         }
     }
 
-    private var projectTerminals: [ProjectTerminal] {
-        guard let pid = activeProject?.id else { return [] }
-        return model.projectTerminals[pid] ?? []
-    }
-
     private var filteredRuns: [Run] {
         guard let pid = activeProject?.id else { return model.runs }
         let scoped = model.runs.filter { $0.projectID == pid }
@@ -70,33 +65,6 @@ struct iPadSidebarView: View {
                     Section("对话") {
                         ForEach(scopedChats) { chat in
                             chatRow(chat)
-                        }
-                    }
-                }
-
-                if !projectTerminals.isEmpty {
-                    Section("终端") {
-                        ForEach(projectTerminals, id: \.address) { terminal in
-                            let pid = activeProject?.id ?? ""
-                            let target = iPadTerminalTarget.project(projectID: pid, address: terminal.address)
-                            let active = selectedModule == .terminal && selectedTerminalTarget == target
-                            Button {
-                                selectedTerminalTarget = target
-                                selectedModule = .terminal
-                                onDismiss()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "terminal")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(active ? Theme.text : Theme.muted)
-                                    Text(terminal.name.isEmpty ? terminal.address : terminal.name)
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(Theme.text)
-                                        .lineLimit(1)
-                                    Spacer()
-                                }
-                            }
-                            .listRowBackground(active ? Theme.selectedRow : Color.clear)
                         }
                     }
                 }

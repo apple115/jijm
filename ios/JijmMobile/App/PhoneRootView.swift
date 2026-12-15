@@ -4,7 +4,6 @@ struct PhoneRootView: View {
     @Environment(AppModel.self) private var model
     @State private var path: [AppRoute] = []
     @State private var screenCastTarget: ScreenCastTarget?
-    @State private var showShell = false
     @State private var gitPickerProject: ChatFilter?
     @State private var pendingGitRoute: AppRoute?
     @State private var notifications = AttentionNotifications.shared
@@ -45,10 +44,6 @@ struct PhoneRootView: View {
                 ScreenCastView(hostID: target.id) {
                     screenCastTarget = nil
                 }
-            }
-            .fullScreenCover(isPresented: $showShell) {
-                ShellView()
-                    .jijmNoticeBanner()
             }
             .tint(Theme.accent)
         }
@@ -101,10 +96,6 @@ struct PhoneRootView: View {
                 guard let hostID = model.screenCastMenuHostID else { return }
                 screenCastTarget = ScreenCastTarget(id: hostID)
             },
-            onOpenShell: { showShell = true },
-            onOpenProjectTerminal: { projectID, address in
-                path.append(.projectTerminal(projectID: projectID, address: address))
-            },
             onOpenProjectGit: { gitPickerProject = $0 }
         )
     }
@@ -121,9 +112,6 @@ struct PhoneRootView: View {
             }
         case .workbench(let chatID):
             WorkbenchView(chatID: chatID)
-        case .projectTerminal(let projectID, let address):
-            ProjectTerminalView(projectID: projectID, address: address)
-                .jijmInteractiveBack()
         case .projectGit(let projectID, let repo, let title):
             GitChangesView(projectID: projectID, repo: repo)
                 .background(Theme.background.ignoresSafeArea())

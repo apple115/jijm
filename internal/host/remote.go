@@ -56,8 +56,8 @@ func (h *RemoteHost) GitHub() GitHub { return remoteGitHub{host: h} }
 // Terminal returns the Terminal domain.
 func (h *RemoteHost) Terminal() Terminal { return remoteTerminal{host: h} }
 
-// ProjectTerminals returns the project-scoped terminal domain.
-func (h *RemoteHost) ProjectTerminals() ProjectTerminals { return remoteProjectTerminals{host: h} }
+// ChatTerminals returns the chat-scoped terminal domain.
+func (h *RemoteHost) ChatTerminals() ChatTerminals { return remoteChatTerminals{host: h} }
 
 // call forwards one method over the live link, answering ErrNotReady before a
 // connection exists.

@@ -45,11 +45,11 @@ func (a *App) View() {
 		a.toggleSidebar()
 		a.publishUI()
 	})
-	// Cmd+T opens a new terminal on the default machine; the terminal page
-	// takes the same chord from inside a terminal, as every Command key on
-	// macOS goes to the app's shortcuts before the program. Escape is never
-	// claimed here, so the terminal's own Escape reaches it.
-	ui.Shortcut(ui.Cmd, ui.KeyT, a.newTerminalKey)
+	// Cmd+J toggles the active chat's bottom terminal dock; Cmd+T opens a new
+	// terminal tab in the active chat. Escape is never claimed here, so the
+	// terminal's own Escape reaches it.
+	ui.Shortcut(ui.Cmd, ui.KeyJ, a.toggleChatTerminalDock)
+	ui.Shortcut(ui.Cmd, ui.KeyT, a.newChatTerminal)
 	// The older chord keeps working for anyone used to it.
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyN, a.newChat)
 	// A waiting prompt gets direct keys, so answering it never requires
@@ -343,9 +343,15 @@ func (a *App) conversationColumn() {
 			a.botComposer()
 		}, func() {
 			if a.chatDeskVisible() {
-				a.chatGitToggle()
+				ui.Row().Style(s.AlignSelf(s.Start), s.Gap(6), s.NoShrink(true)).Children(func() {
+					a.chatGitToggle()
+					a.chatTerminalToggle()
+				})
 			}
 			a.composer()
+			if a.chatDeskVisible() {
+				a.chatTerminalDockView()
+			}
 		})
 	})
 }
@@ -1515,12 +1521,12 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 	}
 	// Closing the find bar returns the keyboard here, where a person goes
 	// back to typing their turn.
-	restore := sel(a, func() bool { return a.chatSearch.restoreComposer || a.terminals.restoreComposer })
+	restore := sel(a, func() bool { return a.chatSearch.restoreComposer || a.chatTerm.restoreComposer })
 	ui.Effect(func() {
 		if restore.Get() {
 			in.Focus()
 			a.chatSearch.restoreComposer = false
-			a.terminals.restoreComposer = false
+			a.chatTerm.restoreComposer = false
 		}
 	})
 	a.composerDiscoveryView(a.active(), in, box)

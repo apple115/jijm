@@ -151,17 +151,6 @@ func botSceneText(snap BotRunSnapshot) string {
 		fmt.Fprintf(&b, "- ... showing %d of %d chats owned by this bot; call chat_list for all chats\n", len(chats), totalOwnedChats)
 	}
 
-	if len(snap.Terminals) > 0 {
-		b.WriteString("\nProject terminals (read-only via terminal_read):\n")
-		for _, term := range snap.Terminals {
-			line := fmt.Sprintf("- %s (terminal %s, status %s", term.Name, term.Address, term.Status)
-			if term.Preset != "" {
-				line += ", preset " + term.Preset
-			}
-			b.WriteString(line + ")\n")
-		}
-	}
-
 	b.WriteString("\nDue goals:\n")
 	goals := botSceneGoals(snap)
 	if len(goals) == 0 {

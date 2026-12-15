@@ -157,8 +157,8 @@ final class AppModel {
         let hostID: String
         let runID: String
     }
-    private struct ProjectTerminalSessionKey: Hashable {
-        let projectID: String
+    private struct ChatTerminalSessionKey: Hashable {
+        let chatID: String
         let runID: String
     }
     private struct RunTerminalSessionKey: Hashable {
@@ -166,7 +166,7 @@ final class AppModel {
         let runID: String
     }
     @ObservationIgnored private var terminalFrameHandlers: [TerminalFrameKey: (TerminalFramePayload) -> Void] = [:]
-    @ObservationIgnored private var attachedProjectTerminalHost: [ProjectTerminalSessionKey: String] = [:]
+    @ObservationIgnored private var attachedChatTerminalHost: [ChatTerminalSessionKey: String] = [:]
     @ObservationIgnored private var attachedRunTerminalHost: [RunTerminalSessionKey: String] = [:]
     private(set) var notice: String?
     /// Re-runs the action whose transient failure produced `notice`. A view
@@ -223,7 +223,7 @@ final class AppModel {
     /// successful answer survives a disconnect so the last board stays
     /// readable offline; unpairing the host clears it (spec: bot surface).
     private(set) var botBoards: [String: BotBoardState] = [:]
-    private(set) var projectTerminals: [String: [ProjectTerminal]] = [:]
+    private(set) var chatTerminals: [String: [ChatTerminal]] = [:]
     private(set) var botGoals: [String: BotGoalsState] = [:]
     private(set) var botMemories: [String: BotMemoryState] = [:]
     /// Chats the host marked as a project bot. `role` is additive on the wire
@@ -3174,6 +3174,8 @@ final class AppModel {
         guard let chat = chats.first(where: { $0.id == id }) else { return false }
         let title = chat.title
         guard setChatArchived(id: id, archived: true) else { return false }
+        chatTerminals.removeValue(forKey: id)
+        Task { await closeAllChatTerminals(chatID: id) }
         showUndo("已归档「\(title)」") { [weak self] in
             self?.setChatArchived(id: id, archived: false)
         }
@@ -3269,6 +3271,8 @@ final class AppModel {
             return false
         }
         clearLocalChatUnread(id)
+        chatTerminals.removeValue(forKey: id)
+        Task { await closeAllChatTerminals(chatID: id) }
         applyWorkspaceProjection()
         return true
     }
@@ -5539,25 +5543,7 @@ final class AppModel {
         }
     }
 
-    // MARK: - Project Terminals
-
-    var terminalPresets: [TerminalPreset] {
-        guard let raw = docs?.workspaceSnapshot().terminalPresets else { return [] }
-        return raw.compactMap { id, doc -> TerminalPreset? in
-            guard !doc.deleted, !doc.name.isEmpty, !doc.command.isEmpty else { return nil }
-            return TerminalPreset(
-                id: id,
-                name: doc.name,
-                command: doc.command,
-                hostCommands: doc.hostCommands ?? [:],
-                createdAt: doc.createdAt
-            )
-        }
-        .sorted { lhs, rhs in
-            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
-            return lhs.name < rhs.name
-        }
-    }
+    // MARK: - Chat Terminals
 
     func projectHostID(for projectID: String) -> String {
         if let hostID = docs?.workspaceSnapshot().projects[projectID]?.hostId, !hostID.isEmpty {
@@ -5569,79 +5555,82 @@ final class AppModel {
         return ""
     }
 
-    func projectTerminalClient(for projectID: String) -> (any JijmClientProtocol)? {
-        // A standalone bot's home is storage, not a directory: no terminal,
-        // no files, no git.
-        guard !isBotHome(projectID) else { return nil }
-        return projectClient(for: projectID)
-    }
-
     /// True when the id names a standalone bot's storage home rather than a
     /// work directory.
     func isBotHome(_ projectID: String) -> Bool {
         botHomes.contains { $0.id == projectID }
     }
 
-    func projectTerminal(projectID: String, address: String) -> ProjectTerminal? {
-        projectTerminals[projectID]?.first(where: { $0.address == address })
+    func chatHostID(for chatID: String) -> String {
+        let resolved = resolvedChatID(for: chatID)
+        if let chat = chats.first(where: { $0.id == resolved }), !chat.hostID.isEmpty {
+            return chat.hostID
+        }
+        if let chat = chats.first(where: { $0.id == resolved }), !chat.projectID.isEmpty {
+            let pidHost = projectHostID(for: chat.projectID)
+            if !pidHost.isEmpty { return pidHost }
+        }
+        return pool?.readyHostID() ?? pool?.lastUsedID ?? ""
     }
 
-    func refreshProjectTerminals(projectID: String) async {
-        guard !projectID.isEmpty, let client = projectTerminalClient(for: projectID) else { return }
+    func chatHostReady(for chatID: String) -> Bool {
+        guard let pool else { return connection.isReady }
+        let hostID = chatHostID(for: chatID)
+        guard !hostID.isEmpty else { return false }
+        return pool.state(for: hostID).isReady
+    }
+
+    func chatHostReadyEpoch(for chatID: String) -> Int {
+        hostReadyEpoch[chatHostID(for: chatID)] ?? 0
+    }
+
+    private func resolvedChatHost(for chatID: String) -> (hostID: String, client: any JijmClientProtocol)? {
+        let resolved = resolvedChatID(for: chatID)
+        guard let pool else {
+            guard let client else { return nil }
+            return ("", client)
+        }
+        let hostID = chatHostID(for: resolved)
+        if !hostID.isEmpty, let hostClient = pool.client(forHost: hostID) {
+            return (hostID, hostClient)
+        }
+        if let hostClient = pool.client(forChat: resolved) {
+            return (hostID, hostClient)
+        }
+        return nil
+    }
+
+    func chatTerminal(chatID: String, address: String) -> ChatTerminal? {
+        let resolved = resolvedChatID(for: chatID)
+        return chatTerminals[resolved]?.first(where: { $0.address == address })
+    }
+
+    func refreshChatTerminals(chatID: String) async {
+        let resolved = resolvedChatID(for: chatID)
+        guard !resolved.isEmpty, !Self.isLocalPendingChatID(resolved),
+              let client = chatClient(resolved) else { return }
         do {
-            let list = try await client.projectTerminalList(projectID: projectID)
-            projectTerminals[projectID] = list
+            let list = try await client.chatTerminalList(chatID: resolved)
+            chatTerminals[resolved] = list
         } catch {
             // Keep cached list on transient error or older host.
         }
     }
 
-    /// Refreshes project terminal lists concurrently across all unique
-    /// non-empty project IDs (defaults to projects known across `projects`,
-    /// `botProjects`, `chats`, and cached `projectTerminals`).
-    func refreshAllProjectTerminals(for projectIDs: [String]? = nil) async {
-        var seen: Set<String> = []
-        var targetIDs: [String] = []
-        func add(_ id: String) {
-            guard !id.isEmpty, id != "local", seen.insert(id).inserted else { return }
-            targetIDs.append(id)
-        }
-        if let projectIDs {
-            for id in projectIDs { add(id) }
-        } else {
-            for project in projects { add(project.id) }
-            for chat in chats where !botChatIDs.contains(chat.id) { add(chat.projectID) }
-            for id in projectTerminals.keys { add(id) }
-        }
-        guard !targetIDs.isEmpty else { return }
-        await withTaskGroup(of: Void.self) { group in
-            for id in targetIDs {
-                group.addTask { @MainActor [weak self] in
-                    await self?.refreshProjectTerminals(projectID: id)
-                }
-            }
-        }
-    }
-
     @discardableResult
-    func createProjectTerminal(projectID: String, preset: TerminalPreset?) async -> ProjectTerminal? {
-        guard !projectID.isEmpty, let client = projectTerminalClient(for: projectID) else {
-            notice = "主机离线，无法新建项目终端"
+    func createChatTerminal(chatID: String) async -> ChatTerminal? {
+        let resolved = resolvedChatID(for: chatID)
+        guard !resolved.isEmpty, let client = chatClient(resolved) else {
+            notice = "主机离线，无法新建终端"
             return nil
         }
-        let hostID = projectHostID(for: projectID)
-        let cmd = preset?.resolveCommand(hostID: hostID)
+        let projectID = chats.first(where: { $0.id == resolved })?.projectID
         do {
-            let created = try await client.projectTerminalCreate(
-                projectID: projectID,
-                name: preset?.name,
-                command: cmd,
-                presetID: preset?.id
-            )
-            var list = projectTerminals[projectID] ?? []
+            let created = try await client.chatTerminalCreate(chatID: resolved, projectID: projectID)
+            var list = chatTerminals[resolved] ?? []
             list.removeAll { $0.address == created.address }
             list.append(created)
-            projectTerminals[projectID] = list
+            chatTerminals[resolved] = list
             return created
         } catch {
             notice = "新建终端失败：\(error.localizedDescription)"
@@ -5649,46 +5638,12 @@ final class AppModel {
         }
     }
 
-    func readProjectTerminal(projectID: String, address: String, lines: Int = 120) async -> ProjectTerminalReadPayload? {
-        guard let client = projectTerminalClient(for: projectID) else { return nil }
-        do {
-            return try await client.projectTerminalRead(projectID: projectID, address: address, lines: lines)
-        } catch {
-            return nil
-        }
-    }
-
-    func projectHostReadyEpoch(for projectID: String) -> Int {
-        hostReadyEpoch[resolvedProjectHostID(for: projectID)] ?? 0
-    }
-
-    private func resolvedProjectHostID(for projectID: String) -> String {
-        guard let pool else { return "" }
-        let explicit = projectHostID(for: projectID)
-        if !explicit.isEmpty {
-            return explicit
-        }
-        return pool.readyHostID() ?? pool.lastUsedID ?? ""
-    }
-
-    private func resolvedProjectHost(for projectID: String) -> (hostID: String, client: any JijmClientProtocol)? {
-        guard let pool else {
-            guard let client else { return nil }
-            return ("", client)
-        }
-        let hostID = resolvedProjectHostID(for: projectID)
-        guard !hostID.isEmpty, let hostClient = pool.client(forHost: hostID) else {
-            return nil
-        }
-        return (hostID, hostClient)
-    }
-
-    private func projectTerminalSessionTarget(
-        projectID: String,
+    private func chatTerminalSessionTarget(
+        chatID: String,
         runID: String
     ) -> (hostID: String, client: any JijmClientProtocol)? {
-        let sessionKey = ProjectTerminalSessionKey(projectID: projectID, runID: runID)
-        if let boundHostID = attachedProjectTerminalHost[sessionKey] {
+        let sessionKey = ChatTerminalSessionKey(chatID: chatID, runID: runID)
+        if let boundHostID = attachedChatTerminalHost[sessionKey] {
             if let pool {
                 if let hostClient = pool.client(forHost: boundHostID) {
                     return (boundHostID, hostClient)
@@ -5697,34 +5652,32 @@ final class AppModel {
                 return (boundHostID, client)
             }
         }
-        return resolvedProjectHost(for: projectID)
+        return resolvedChatHost(for: chatID)
     }
 
-    /// Attaches to a project terminal as a live VT/ANSI byte stream using the
-    /// `term:<address>` run_id convention. Distinguishes `.unsupported` (older
-    /// hosts lacking VT mirroring) from transient `.failed` errors.
-    func attachProjectTerminal(
-        projectID: String,
+    func attachChatTerminal(
+        chatID: String,
         address: String,
         cols: Int,
         rows: Int,
         onFrame: @escaping (TerminalFramePayload) -> Void
     ) async -> TerminalAttachOutcome {
-        guard projectHostReady(projectID), let resolved = resolvedProjectHost(for: projectID) else {
+        let resolvedID = resolvedChatID(for: chatID)
+        guard chatHostReady(for: resolvedID), let resolved = resolvedChatHost(for: resolvedID) else {
             return .failed("主机未连接")
         }
         let runID = "term:\(address)"
         let key = TerminalFrameKey(hostID: resolved.hostID, runID: runID)
-        let sessionKey = ProjectTerminalSessionKey(projectID: projectID, runID: runID)
+        let sessionKey = ChatTerminalSessionKey(chatID: resolvedID, runID: runID)
         terminalFrameHandlers[key] = onFrame
-        attachedProjectTerminalHost[sessionKey] = resolved.hostID
+        attachedChatTerminalHost[sessionKey] = resolved.hostID
         do {
             let payload = try await resolved.client.terminalAttach(runID: runID, cols: cols, rows: rows)
             return .attached(payload)
         } catch {
             terminalFrameHandlers.removeValue(forKey: key)
-            if attachedProjectTerminalHost[sessionKey] == resolved.hostID {
-                attachedProjectTerminalHost.removeValue(forKey: sessionKey)
+            if attachedChatTerminalHost[sessionKey] == resolved.hostID {
+                attachedChatTerminalHost.removeValue(forKey: sessionKey)
             }
             if let clientError = error as? JijmClientError, clientError.code == "unsupported" {
                 return .unsupported
@@ -5733,70 +5686,56 @@ final class AppModel {
         }
     }
 
-    func sendProjectTerminalRaw(projectID: String, address: String, data: Data) async {
+    func sendChatTerminalRaw(chatID: String, address: String, data: Data) async {
+        let resolvedID = resolvedChatID(for: chatID)
         let runID = "term:\(address)"
-        guard !data.isEmpty, let target = projectTerminalSessionTarget(projectID: projectID, runID: runID) else {
+        guard !data.isEmpty, let target = chatTerminalSessionTarget(chatID: resolvedID, runID: runID) else {
             return
         }
         try? await target.client.terminalRaw(runID: runID, data: data)
     }
 
-    func resizeProjectTerminal(projectID: String, address: String, cols: Int, rows: Int) async {
+    func resizeChatTerminal(chatID: String, address: String, cols: Int, rows: Int) async {
+        let resolvedID = resolvedChatID(for: chatID)
         let runID = "term:\(address)"
-        guard cols > 0, rows > 0, let target = projectTerminalSessionTarget(projectID: projectID, runID: runID) else {
+        guard cols > 0, rows > 0, let target = chatTerminalSessionTarget(chatID: resolvedID, runID: runID) else {
             return
         }
         try? await target.client.terminalResize(runID: runID, cols: cols, rows: rows)
     }
 
-    func detachProjectTerminal(projectID: String, address: String) async {
+    func detachChatTerminal(chatID: String, address: String) async {
+        let resolvedID = resolvedChatID(for: chatID)
         let runID = "term:\(address)"
-        let sessionKey = ProjectTerminalSessionKey(projectID: projectID, runID: runID)
-        let target = projectTerminalSessionTarget(projectID: projectID, runID: runID)
-        let boundHostID = attachedProjectTerminalHost.removeValue(forKey: sessionKey) ?? target?.hostID ?? ""
+        let sessionKey = ChatTerminalSessionKey(chatID: resolvedID, runID: runID)
+        let target = chatTerminalSessionTarget(chatID: resolvedID, runID: runID)
+        let boundHostID = attachedChatTerminalHost.removeValue(forKey: sessionKey) ?? target?.hostID ?? ""
         terminalFrameHandlers.removeValue(forKey: TerminalFrameKey(hostID: boundHostID, runID: runID))
         if let target {
             terminalFrameHandlers.removeValue(forKey: TerminalFrameKey(hostID: target.hostID, runID: runID))
             try? await target.client.terminalDetach(runID: runID)
         } else {
-            try? await projectTerminalClient(for: projectID)?.terminalDetach(runID: runID)
+            try? await chatClient(resolvedID)?.terminalDetach(runID: runID)
         }
     }
 
-    func sendProjectTerminal(projectID: String, address: String, text: String? = nil, keys: [String]? = nil) async {
-        guard let client = projectTerminalClient(for: projectID) else {
-            notice = "主机离线，无法发送输入"
-            return
-        }
+    func closeChatTerminal(chatID: String, address: String) async {
+        let resolved = resolvedChatID(for: chatID)
+        await detachChatTerminal(chatID: resolved, address: address)
+        chatTerminals[resolved]?.removeAll { $0.address == address }
+        guard let client = chatClient(resolved) else { return }
         do {
-            try await client.projectTerminalSend(projectID: projectID, address: address, text: text, keys: keys)
-        } catch {
-            notice = "发送失败：\(error.localizedDescription)"
-        }
-    }
-
-    func renameProjectTerminal(projectID: String, address: String, name: String) async {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let client = projectTerminalClient(for: projectID) else { return }
-        do {
-            try await client.projectTerminalRename(projectID: projectID, address: address, name: trimmed)
-            if var list = projectTerminals[projectID], let idx = list.firstIndex(where: { $0.address == address }) {
-                list[idx].name = trimmed
-                projectTerminals[projectID] = list
-            }
-        } catch {
-            notice = "重命名失败：\(error.localizedDescription)"
-        }
-    }
-
-    func closeProjectTerminal(projectID: String, address: String) async {
-        guard let client = projectTerminalClient(for: projectID) else { return }
-        do {
-            try await client.projectTerminalClose(projectID: projectID, address: address)
-            projectTerminals[projectID]?.removeAll { $0.address == address }
+            try await client.chatTerminalClose(chatID: resolved, address: address)
         } catch {
             notice = "关闭终端失败：\(error.localizedDescription)"
         }
+    }
+
+    func closeAllChatTerminals(chatID: String) async {
+        let resolved = resolvedChatID(for: chatID)
+        chatTerminals.removeValue(forKey: resolved)
+        guard !resolved.isEmpty, let client = chatClient(resolved) else { return }
+        try? await client.chatTerminalCloseAll(chatID: resolved)
     }
 }
 

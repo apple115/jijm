@@ -427,26 +427,8 @@ func (a *App) botLaunchRow(chat *chatState) {
 					return
 				}
 				projectID := strings.TrimSpace(chat.meta.ProjectID)
-				project, ok := a.projectByID(projectID)
-				if !ok {
+				if _, ok := a.projectByID(projectID); !ok {
 					return
-				}
-				presets := a.terminalPresets()
-				if len(presets) > 4 {
-					presets = presets[:4]
-				}
-				for i := range presets {
-					preset := presets[i]
-					a.botLaunchChip("bot launch preset "+preset.Name, preset.Name, jui.IconTerminal,
-						preset.ResolveCommand(project.HostID), func() {
-							a.newProjectTerminal(project, &preset)
-						})
-				}
-				if len(presets) == 0 {
-					a.botLaunchChip("bot launch terminal", "New terminal", iconTerminal,
-						"Open a terminal in the project", func() {
-							a.newProjectTerminal(project, nil)
-						})
 				}
 				a.botLaunchChip("bot launch worker", "New worker", iconPlus,
 					"Start a new worker", a.openNewWorker)

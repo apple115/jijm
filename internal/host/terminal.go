@@ -182,7 +182,7 @@ func (t remoteTerminal) Attach(ctx context.Context, target ProjectRef, cols, row
 	runID := target.RunID
 	if target.TerminalAddress != "" {
 		family = "terminal"
-		runID = ProjectTerminalAddressPrefix + target.TerminalAddress
+		runID = ChatTerminalAddressPrefix + target.TerminalAddress
 	} else if runID != "" {
 		family = "terminal"
 	}

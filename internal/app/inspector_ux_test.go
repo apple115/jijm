@@ -3,9 +3,6 @@ package app
 import (
 	"testing"
 
-	"github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-
 	"jijm/internal/hc"
 )
 
@@ -25,17 +22,4 @@ func TestGitRefreshKeepsPreviousData(t *testing.T) {
 	if entries := len(a.git.data.Status.Entries); entries == 0 {
 		t.Fatal("entries cleared at load start")
 	}
-}
-
-type terminalInputScreen struct {
-	*fakeTermScreen
-	keys int
-}
-
-func (s *terminalInputScreen) View() ui.Element {
-	return ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Focusable().Label("terminal exited screen").
-		OnKey(func(ev ui.KeyEvent) bool {
-			s.keys++
-			return true
-		})
 }

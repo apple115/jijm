@@ -560,12 +560,10 @@ protocol JijmClientProtocol: Sendable {
     func renameBot(chatID: String, name: String) async throws -> BotRenamePayload
     func createBot(projectID: String, name: String, instructions: String, model: String) async throws -> BotCreatePayload
 
-    func projectTerminalList(projectID: String) async throws -> [ProjectTerminal]
-    func projectTerminalCreate(projectID: String, name: String?, command: String?, presetID: String?) async throws -> ProjectTerminal
-    func projectTerminalRead(projectID: String, address: String, lines: Int) async throws -> ProjectTerminalReadPayload
-    func projectTerminalSend(projectID: String, address: String, text: String?, keys: [String]?) async throws
-    func projectTerminalRename(projectID: String, address: String, name: String) async throws
-    func projectTerminalClose(projectID: String, address: String) async throws
+    func chatTerminalList(chatID: String) async throws -> [ChatTerminal]
+    func chatTerminalCreate(chatID: String, projectID: String?) async throws -> ChatTerminal
+    func chatTerminalClose(chatID: String, address: String) async throws
+    func chatTerminalCloseAll(chatID: String) async throws
 
     func scheduleList(projectID: String) async throws -> ScheduleResponsePayload
     func scheduleSave(projectID: String, task: ScheduleTaskPayload) async throws -> ScheduleResponsePayload
@@ -643,8 +641,8 @@ extension JijmClientProtocol {
         throw JijmClientError(code: "unsupported", message: "chat restart unavailable")
     }
 
-    func projectTerminalList(projectID: String) async throws -> [ProjectTerminal] {
-        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    func chatTerminalList(chatID: String) async throws -> [ChatTerminal] {
+        throw JijmClientError(code: "unsupported", message: "chat terminals unavailable")
     }
     func scheduleList(projectID: String) async throws -> ScheduleResponsePayload {
         throw JijmClientError(code: "unsupported", message: "schedules unavailable")
@@ -664,20 +662,14 @@ extension JijmClientProtocol {
     func scheduleParse(projectID: String, text: String) async throws -> ScheduleResponsePayload {
         throw JijmClientError(code: "unsupported", message: "schedules unavailable")
     }
-    func projectTerminalCreate(projectID: String, name: String?, command: String?, presetID: String?) async throws -> ProjectTerminal {
-        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    func chatTerminalCreate(chatID: String, projectID: String?) async throws -> ChatTerminal {
+        throw JijmClientError(code: "unsupported", message: "chat terminals unavailable")
     }
-    func projectTerminalRead(projectID: String, address: String, lines: Int) async throws -> ProjectTerminalReadPayload {
-        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    func chatTerminalClose(chatID: String, address: String) async throws {
+        throw JijmClientError(code: "unsupported", message: "chat terminals unavailable")
     }
-    func projectTerminalSend(projectID: String, address: String, text: String?, keys: [String]?) async throws {
-        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
-    }
-    func projectTerminalRename(projectID: String, address: String, name: String) async throws {
-        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
-    }
-    func projectTerminalClose(projectID: String, address: String) async throws {
-        throw JijmClientError(code: "unsupported", message: "project terminals unavailable")
+    func chatTerminalCloseAll(chatID: String) async throws {
+        throw JijmClientError(code: "unsupported", message: "chat terminals unavailable")
     }
 
     func shellAttach(cols: Int, rows: Int) async throws -> TerminalAttachPayload {
@@ -2950,68 +2942,35 @@ actor JijmClient: JijmClientProtocol {
         return try result.decode(BotMemoryPayload.self)
     }
 
-    func projectTerminalList(projectID: String) async throws -> [ProjectTerminal] {
+    func chatTerminalList(chatID: String) async throws -> [ChatTerminal] {
         let result = try await request(
-            "terminal.project.list",
-            params: ["project_id": .string(projectID)]
+            "chat.terminal.list",
+            params: ["chat_id": .string(chatID)]
         )
-        return try result.decode(ProjectTerminalListPayload.self).terminals
+        return try result.decode(ChatTerminalListPayload.self).terminals
     }
 
-    func projectTerminalCreate(
-        projectID: String,
-        name: String?,
-        command: String?,
-        presetID: String?
-    ) async throws -> ProjectTerminal {
-        var params: [String: JSONValue] = ["project_id": .string(projectID)]
-        if let name, !name.isEmpty { params["name"] = .string(name) }
-        if let command, !command.isEmpty { params["command"] = .string(command) }
-        if let presetID, !presetID.isEmpty { params["preset_id"] = .string(presetID) }
-        let result = try await request("terminal.project.create", params: params)
-        return try result.decode(ProjectTerminal.self)
+    func chatTerminalCreate(chatID: String, projectID: String?) async throws -> ChatTerminal {
+        var params: [String: JSONValue] = ["chat_id": .string(chatID)]
+        if let projectID, !projectID.isEmpty { params["project_id"] = .string(projectID) }
+        let result = try await request("chat.terminal.create", params: params)
+        return try result.decode(ChatTerminal.self)
     }
 
-    func projectTerminalRead(projectID: String, address: String, lines: Int) async throws -> ProjectTerminalReadPayload {
-        let result = try await request(
-            "terminal.project.read",
-            params: [
-                "project_id": .string(projectID),
-                "address": .string(address),
-                "lines": .int(lines),
-            ]
-        )
-        return try result.decode(ProjectTerminalReadPayload.self)
-    }
-
-    func projectTerminalSend(projectID: String, address: String, text: String?, keys: [String]?) async throws {
-        var params: [String: JSONValue] = [
-            "project_id": .string(projectID),
-            "address": .string(address),
-        ]
-        if let text, !text.isEmpty { params["text"] = .string(text) }
-        if let keys, !keys.isEmpty { params["keys"] = .array(keys.map { .string($0) }) }
-        _ = try await request("terminal.project.send", params: params)
-    }
-
-    func projectTerminalRename(projectID: String, address: String, name: String) async throws {
+    func chatTerminalClose(chatID: String, address: String) async throws {
         _ = try await request(
-            "terminal.project.rename",
+            "chat.terminal.close",
             params: [
-                "project_id": .string(projectID),
+                "chat_id": .string(chatID),
                 "address": .string(address),
-                "name": .string(name),
             ]
         )
     }
 
-    func projectTerminalClose(projectID: String, address: String) async throws {
+    func chatTerminalCloseAll(chatID: String) async throws {
         _ = try await request(
-            "terminal.project.close",
-            params: [
-                "project_id": .string(projectID),
-                "address": .string(address),
-            ]
+            "chat.terminal.close_all",
+            params: ["chat_id": .string(chatID)]
         )
     }
 

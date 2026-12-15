@@ -124,11 +124,9 @@ func (a *App) applyTerminalFont(screen terminalScreen, applied *terminalFontStat
 // applyTheme calls it each frame; the state comparison makes that a no-op
 // until the setting changes.
 func (a *App) applyTerminalFontSizes() {
-	if item := a.terminals.selected; item != nil {
-		a.applyTerminalFont(item.screen, &a.shell.font)
+	if a.chatTerm.screen != nil {
+		a.applyTerminalFont(a.chatTerm.screen, &a.chatTerm.font)
 	}
-	a.applyTerminalFont(a.terminal.screen, &a.terminal.font)
-	a.applyTerminalFont(a.terminalWorkspace.second.screen, &a.terminalWorkspace.second.font)
 }
 
 func (a *App) settingsFonts() {

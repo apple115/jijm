@@ -30,7 +30,7 @@ func (s Scope) Retarget(r Reader, op string, raw json.RawMessage) (Scope, error)
 	}
 	want := strings.TrimSpace(args.ProjectID)
 	switch strings.ToLower(strings.TrimSpace(op)) {
-	case OpProjectBoard, OpChatNew, OpGoalUpdate, OpTerminalRead:
+	case OpProjectBoard, OpChatNew, OpGoalUpdate:
 		return s.target(want)
 	case OpChatList:
 		if s.BotHome && (want == s.HomeID || (want == "" && len(s.Work) == 0)) {

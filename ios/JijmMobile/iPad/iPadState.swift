@@ -34,8 +34,7 @@ enum iPadModule: String, CaseIterable, Identifiable {
 }
 
 enum iPadTerminalTarget: Equatable, Hashable {
-    case shell
-    case project(projectID: String, address: String)
+    case chat
     case run(runID: String, chatID: String)
 }
 
@@ -77,7 +76,6 @@ struct iPadSidebarProjectGroup: Identifiable, Equatable {
     let title: String
     let subtitle: String
     let chats: [ChatSummary]
-    let terminals: [ProjectTerminal]
     let botProject: BotProject?
 }
 
@@ -86,7 +84,6 @@ enum iPadSidebarProjection {
         projects: [ProjectSummary],
         chats: [ChatSummary],
         botProjects: [BotProject],
-        projectTerminals: [String: [ProjectTerminal]],
         runs: [Run],
         query: String
     ) -> (
@@ -120,24 +117,19 @@ enum iPadSidebarProjection {
             let projectChats = activeChats.filter { $0.projectID == project.id }
             projectChats.forEach { assignedChatIDs.insert($0.id) }
 
-            let terminals = projectTerminals[project.id] ?? []
             let bot = botByProject[project.id]
 
             let projectMatches = matches([projectLabel, project.path ?? "", project.machine ?? ""])
             let filteredChats = projectMatches
                 ? projectChats
                 : projectChats.filter { matches([$0.title, projectLabel]) }
-            let filteredTerminals = projectMatches
-                ? terminals
-                : terminals.filter { matches([$0.name, $0.address, projectLabel]) }
 
-            if projectMatches || !filteredChats.isEmpty || !filteredTerminals.isEmpty {
+            if projectMatches || !filteredChats.isEmpty {
                 groups.append(iPadSidebarProjectGroup(
                     id: project.id,
                     title: projectLabel,
                     subtitle: project.displaySubtitle,
                     chats: filteredChats,
-                    terminals: filteredTerminals,
                     botProject: bot
                 ))
             }

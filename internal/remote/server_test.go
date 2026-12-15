@@ -522,11 +522,11 @@ func (h fakeBackendHost) ID() string { return "fake" }
 func (h fakeBackendHost) Caps() host.Caps {
 	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
 }
-func (h fakeBackendHost) Git() host.Git                           { return fakeBackendGit{b: h.b} }
-func (h fakeBackendHost) Files() host.Files                       { return fakeBackendFiles{b: h.b} }
-func (h fakeBackendHost) GitHub() host.GitHub                     { return fakeBackendGitHub{b: h.b} }
-func (h fakeBackendHost) Terminal() host.Terminal                 { return fakeBackendTerminal{} }
-func (h fakeBackendHost) ProjectTerminals() host.ProjectTerminals { return nil }
+func (h fakeBackendHost) Git() host.Git                     { return fakeBackendGit{b: h.b} }
+func (h fakeBackendHost) Files() host.Files                 { return fakeBackendFiles{b: h.b} }
+func (h fakeBackendHost) GitHub() host.GitHub               { return fakeBackendGitHub{b: h.b} }
+func (h fakeBackendHost) Terminal() host.Terminal           { return fakeBackendTerminal{} }
+func (h fakeBackendHost) ChatTerminals() host.ChatTerminals { return nil }
 
 type fakeBackendGit struct{ b *fakeBackend }
 

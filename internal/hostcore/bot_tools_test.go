@@ -103,10 +103,6 @@ func newBotToolsFixture(t *testing.T, mutate func(*BotToolConfig)) *botToolsFixt
 		Interrupt: func(context.Context, string) ([]string, error) {
 			return nil, nil
 		},
-		ReadTerminal: func(_ context.Context, _ string, address string, lines int) (string, bool, error) {
-			f.reads = append(f.reads, address)
-			return "screen " + address, false, nil
-		},
 	}
 	if mutate != nil {
 		mutate(&f.cfg)
@@ -666,30 +662,6 @@ func TestBotToolsWatchUsesTheProjectRegistryForASecondaryBot(t *testing.T) {
 	}
 	if watches, err := core.LoadBotWatches(perBot); err != nil || len(watches) != 0 {
 		t.Fatalf("per-bot watches = %+v, err = %v", watches, err)
-	}
-}
-
-func TestBotToolsTerminalReadIsCallbackScoped(t *testing.T) {
-	f := newBotToolsFixture(t, func(cfg *BotToolConfig) {
-		cfg.Terminals = func(projectID string) []core.BotBoardTerminal {
-			if projectID != botToolsProjectID {
-				return nil
-			}
-			return []core.BotBoardTerminal{{Address: "t1", Name: "agy", Status: "running"}}
-		}
-	})
-	raw, err := f.handle(bottools.OpTerminalRead, `{"terminal":"t1","lines":0}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := raw.(botToolTerminalReadResult); got.Terminal != "t1" || got.Name != "agy" || got.Text != "screen t1" {
-		t.Fatalf("read = %+v", got)
-	}
-	if len(f.reads) != 1 || f.reads[0] != "t1" {
-		t.Fatalf("reads = %+v", f.reads)
-	}
-	if _, err := f.handle(bottools.OpTerminalRead, `{"terminal":"t2"}`); !errors.Is(err, ErrBotToolScope) {
-		t.Fatalf("other terminal err = %v, want ErrBotToolScope", err)
 	}
 }
 

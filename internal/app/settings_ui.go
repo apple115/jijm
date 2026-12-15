@@ -842,7 +842,6 @@ func (a *App) settingsProgramPaths() {
 			&a.cfg.ClaudePath,
 			func() { a.detectPath(pathTargetClaude) },
 			func() { a.resetPath(pathTargetClaude) }, true)
-		a.settingsTerminalPresetsSection()
 	})
 }
 

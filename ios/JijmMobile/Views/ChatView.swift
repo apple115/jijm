@@ -77,6 +77,7 @@ struct ChatView: View {
     @State private var showStopConfirm = false
     @State private var showBtwSheet = false
     @State private var showAgentStatusSheet = false
+    @State private var showTerminalSheet = false
     @State private var btwReference: String?
     @State private var composerCaretRequest = 0
     @FocusState private var composerFocused: Bool
@@ -390,7 +391,8 @@ struct ChatView: View {
                     chatTitlePill
                 }
 
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    chatTerminalButton
                     moreMenu
                 }
                 .jijmPlainBackground()
@@ -468,6 +470,15 @@ struct ChatView: View {
         .sheet(isPresented: $showAgentStatusSheet) {
             ChatAgentStatusSheet(chatID: chatID)
                 .jijmNoticeBanner()
+        }
+        .sheet(isPresented: $showTerminalSheet) {
+            ChatTerminalView(chatID: chatID)
+                .jijmNoticeBanner()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .task(id: chatID) {
+            await model.refreshChatTerminals(chatID: chatID)
         }
         .task {
             await model.openChat(chatID, markRead: closesChatOnDisappear)
@@ -573,6 +584,25 @@ struct ChatView: View {
             phoneTitle
                 .frame(maxWidth: .infinity)
 
+            Button { showTerminalSheet = true } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "terminal")
+                        .frame(width: 44, height: 44)
+                        .jijmThreadChromeSurface(in: Circle(), interactive: true)
+                        .contentShape(Circle())
+                    if !(model.chatTerminals[model.resolvedChatID(for: chatID)] ?? []).isEmpty {
+                        Circle()
+                            .fill(Theme.terminalGreen)
+                            .frame(width: 7, height: 7)
+                            .offset(x: -9, y: 9)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(chat == nil)
+            .accessibilityIdentifier("chat.terminal")
+            .accessibilityLabel("终端")
+
             // On iOS 26 a Menu grows over the title and ellipsis, putting
             // its first action under the next tap on either control.
             Button { showChatMore = true } label: {
@@ -618,6 +648,30 @@ struct ChatView: View {
                 .contentShape(Rectangle())
                 .opacity(isEnabled ? (configuration.isPressed ? 0.5 : 1) : 0.4)
         }
+    }
+
+    private var chatTerminalButton: some View {
+        Button {
+            showTerminalSheet = true
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                if !(model.chatTerminals[model.resolvedChatID(for: chatID)] ?? []).isEmpty {
+                    Circle()
+                        .fill(Theme.terminalGreen)
+                        .frame(width: 6, height: 6)
+                        .offset(x: -10, y: 10)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(chat == nil)
+        .accessibilityIdentifier("chat.terminal")
+        .accessibilityLabel("终端")
     }
 
     /// The same menu for the regular navigation bar's trailing item, where the

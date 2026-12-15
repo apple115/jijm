@@ -12,8 +12,6 @@ struct ChatsView: View {
     let onOpenBot: (String) -> Void
     let onOpenSettings: () -> Void
     var onOpenScreenCast: (() -> Void)? = nil
-    var onOpenShell: (() -> Void)? = nil
-    var onOpenProjectTerminal: ((String, String) -> Void)? = nil
     var onOpenProjectGit: ((ChatFilter) -> Void)? = nil
 
     private enum Tab: Hashable {
@@ -28,7 +26,6 @@ struct ChatsView: View {
     @State private var showBotAvatars = false
     @State private var chatPendingDelete: ChatSummary?
     @State private var newChatPickerShown = false
-    @State private var terminalLaunchProjectID: String?
     @State private var isCreatingChat = false
     @FocusState private var searchFocused: Bool
 
@@ -59,7 +56,6 @@ struct ChatsView: View {
                 )
             }
             .scrollDismissesKeyboard(.interactively)
-            .refreshable { await model.refreshAllProjectTerminals(for: projectIDs) }
             // The dock floats over the list, so the last row keeps clear of it.
             .contentMargins(.bottom, 92, for: .scrollContent)
         }
@@ -92,31 +88,6 @@ struct ChatsView: View {
             newChatChoices
         } message: {
             Text("对话会跟着项目走，之后不能换项目。")
-        }
-        .confirmationDialog(
-            "新建项目终端",
-            isPresented: Binding(
-                get: { terminalLaunchProjectID != nil },
-                set: { if !$0 { terminalLaunchProjectID = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let pid = terminalLaunchProjectID {
-                Button("普通终端（Shell）") {
-                    terminalLaunchProjectID = nil
-                    createAndOpenTerminal(projectID: pid, preset: nil)
-                }
-                ForEach(model.terminalPresets) { preset in
-                    Button("一键启动 · \(preset.name)") {
-                        terminalLaunchProjectID = nil
-                        createAndOpenTerminal(projectID: pid, preset: preset)
-                    }
-                }
-            }
-            Button("取消", role: .cancel) { terminalLaunchProjectID = nil }
-        }
-        .task(id: projectIDs.joined(separator: ",")) {
-            await model.refreshAllProjectTerminals(for: projectIDs)
         }
         .onChange(of: searchOpen) { _, open in
             guard open else {
@@ -596,40 +567,6 @@ struct ChatsView: View {
                 .accessibilityIdentifier("chats.screenCast")
                 Divider()
             }
-            if let onOpenShell, model.pairing != nil || !model.hostEntries.isEmpty {
-                PhoneMenuAction(title: "个人 Shell", icon: "terminal") {
-                    setHomeActions(false)
-                    onOpenShell()
-                }
-                .accessibilityIdentifier("chats.shell")
-                Divider()
-            }
-            ForEach(projectFilters) { project in
-                if let projectID = project.project {
-                    PhoneMenuAction(title: "\(project.label) 终端", icon: "terminal") {
-                        setHomeActions(false)
-                        if model.terminalPresets.isEmpty {
-                            createAndOpenTerminal(projectID: projectID, preset: nil)
-                        } else {
-                            terminalLaunchProjectID = projectID
-                        }
-                    }
-                    .accessibilityIdentifier("chats.projectTerminal.\(projectID)")
-                }
-            }
-            if !projectFiltersWithTerminals.isEmpty {
-                ForEach(projectFiltersWithTerminals) { project in
-                    ForEach(terminals(for: project)) { term in
-                        if let onOpenProjectTerminal, let projectID = project.project {
-                            PhoneMenuAction(title: term.name, icon: "apple.terminal") {
-                                setHomeActions(false)
-                                onOpenProjectTerminal(projectID, term.address)
-                            }
-                            .accessibilityIdentifier("chats.openTerminal.\(projectID).\(term.address)")
-                        }
-                    }
-                }
-            }
             if let onOpenProjectGit, let only = projectFilters.first, projectFilters.count == 1 {
                 Divider()
                 PhoneMenuAction(title: "Git · \(only.label)", icon: "arrow.triangle.branch") {
@@ -690,15 +627,6 @@ struct ChatsView: View {
 
     private var projectFilters: [ChatFilter] {
         model.filters.filter { $0.kind == .projects }
-    }
-
-    private var projectFiltersWithTerminals: [ChatFilter] {
-        projectFilters.filter { !terminals(for: $0).isEmpty }
-    }
-
-    private func terminals(for project: ChatFilter) -> [ProjectTerminal] {
-        guard let projectID = project.project else { return [] }
-        return model.projectTerminals[projectID] ?? []
     }
 
     private var visibleChats: [ChatSummary] {
@@ -968,14 +896,6 @@ struct ChatsView: View {
                 } else {
                     onOpenChat(created.chatID)
                 }
-            }
-        }
-    }
-
-    private func createAndOpenTerminal(projectID: String, preset: TerminalPreset?) {
-        Task {
-            if let created = await model.createProjectTerminal(projectID: projectID, preset: preset) {
-                onOpenProjectTerminal?(projectID, created.address)
             }
         }
     }

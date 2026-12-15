@@ -114,23 +114,14 @@ func (a *App) inspectorHostUnavailableForActive(tab inspectorTab) (string, bool,
 func (a *App) syncHostPanelsForActive() {
 	a.syncRemoteChatLink()
 	if a.chatIsRemote(a.active()) {
-		a.stopTerminal()
 		a.syncRemotePanels()
-		// The GitHub panel follows the same rule as Git and Files: once it
-		// has a target, its link bookkeeping runs whichever tab is shown, so
-		// a drop and reconnect behind another tab still reload it. A panel
-		// that was never opened has no stale data and starts no host read.
 		if a.git.open && (a.inspector.tab == inspectorGitHub || a.github.remote.known) {
 			a.syncRemoteGitHubPanel()
 		}
-		// A chat switch leaves the previous watch without a projection, so
-		// the Terminal tab must release its old run before the next frame.
-		a.syncRemoteLivePanels()
 		return
 	}
 	a.syncGitPanel()
 	a.syncFilesPanel()
-	a.syncTerminalPanel()
 }
 
 func (a *App) showInspectorTab(tab inspectorTab) {
@@ -145,9 +136,6 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 	}
 	a.inspector.tab = tab
 	if _, _, blocked := a.inspectorHostUnavailableForActive(tab); blocked {
-		// The tab's data lives on that host; starting a local read would
-		// show the wrong machine's state.
-		a.stopTerminal()
 		return
 	}
 	switch tab {
@@ -158,7 +146,6 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 	case inspectorGitHub:
 		a.ensureGitHubLoaded()
 	}
-	a.syncTerminalPanel()
 }
 
 // applyChatPanel binds the inspector to the chat that just became active. A
@@ -194,16 +181,10 @@ func (a *App) applyChatPanel(c *chatState, prev *chatState) {
 		a.refreshInspectorBinding()
 		return
 	}
-	a.stopTerminal()
 }
 
-// refreshInspectorBinding re-runs the open tab's activation against the
-// chat that just became active. selectInspectorTab returns early when the
-// tab did not change, which is exactly the case after a chat switch, so the
-// side effects are repeated here directly.
 func (a *App) refreshInspectorBinding() {
 	if _, _, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
-		a.stopTerminal()
 		return
 	}
 	switch a.inspector.tab {
@@ -214,10 +195,6 @@ func (a *App) refreshInspectorBinding() {
 	case inspectorGitHub:
 		a.ensureGitHubLoaded()
 	}
-	// Exactly what selectInspectorTab does after changing tabs: a panel on
-	// another tab stops the previous chat's terminal, and a Terminal panel
-	// reattaches for the new chat's selected run.
-	a.syncTerminalPanel()
 }
 
 // followProjectPanel keeps a Git/Files/Memory column open across an

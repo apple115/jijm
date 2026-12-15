@@ -63,12 +63,20 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 		run:      func() { a.newChat() },
 	})
 	all = append(all, commandPaletteItem{
+		id:       "cmd:toggle-terminal",
+		category: i18n.T("Action", "指令"),
+		title:    i18n.T("Toggle terminal", "切换终端"),
+		shortcut: "⌘J",
+		icon:     jui.IconPrompt,
+		run:      func() { a.toggleChatTerminalDock() },
+	})
+	all = append(all, commandPaletteItem{
 		id:       "cmd:new-terminal",
 		category: i18n.T("Action", "指令"),
-		title:    i18n.T("Open terminal", "打开终端"),
+		title:    i18n.T("New terminal", "新建终端"),
 		shortcut: "⌘T",
 		icon:     jui.IconPrompt,
-		run:      func() { a.newTerminalKey() },
+		run:      func() { a.newChatTerminal() },
 	})
 
 	if chat != nil {
@@ -120,7 +128,6 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 		icon  *ui.SVG
 	}{
 		{inspectorGit, i18n.T("Go to Git", "切换到 Git"), jui.IconGit},
-		{inspectorTerminal, i18n.T("Go to Terminal", "切换到终端"), jui.IconPrompt},
 		{inspectorFiles, i18n.T("Go to Files", "切换到文件"), iconFolder},
 	} {
 		tab := nav.tab

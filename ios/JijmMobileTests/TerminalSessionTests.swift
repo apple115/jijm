@@ -169,31 +169,31 @@ final class TerminalSessionTests: XCTestCase {
 
     // MARK: - AppModel attach outcomes, multi-host isolation, and ready epochs
 
-    func testAttachProjectTerminalDistinguishesUnsupportedFromTransientFailures() async throws {
+    func testAttachChatTerminalDistinguishesUnsupportedFromTransientFailures() async throws {
         let docs = try makeDocs()
         let client = FakeJijmClient()
         let model = AppModel(client: client, docs: docs)
 
         // Offline -> failed (never unsupported)
-        let offline = await model.attachProjectTerminal(projectID: "p1", address: "t1", cols: 60, rows: 30) { _ in }
+        let offline = await model.attachChatTerminal(chatID: "c1", address: "t1", cols: 60, rows: 30) { _ in }
         XCTAssertEqual(offline, .failed("主机未连接"))
 
         model.handle(.state(.ready))
-        XCTAssertEqual(model.projectHostReadyEpoch(for: "p1"), 1)
+        XCTAssertEqual(model.chatHostReadyEpoch(for: "c1"), 1)
 
         // Timeout -> transient .failed
         client.nextTerminalAttachError = .timeout
-        let timedOut = await model.attachProjectTerminal(projectID: "p1", address: "t1", cols: 60, rows: 30) { _ in }
+        let timedOut = await model.attachChatTerminal(chatID: "c1", address: "t1", cols: 60, rows: 30) { _ in }
         XCTAssertEqual(timedOut, .failed("Mac 响应超时"))
 
         // Explicit unsupported -> .unsupported
         client.nextTerminalAttachError = JijmClientError(code: "unsupported", message: "no vt")
-        let unsupported = await model.attachProjectTerminal(projectID: "p1", address: "t1", cols: 60, rows: 30) { _ in }
+        let unsupported = await model.attachChatTerminal(chatID: "c1", address: "t1", cols: 60, rows: 30) { _ in }
         XCTAssertEqual(unsupported, .unsupported)
 
         // Success -> .attached
         client.terminalAttachResult = TerminalAttachPayload(cols: 60, rows: 30)
-        let attached = await model.attachProjectTerminal(projectID: "p1", address: "t1", cols: 60, rows: 30) { _ in }
+        let attached = await model.attachChatTerminal(chatID: "c1", address: "t1", cols: 60, rows: 30) { _ in }
         XCTAssertEqual(attached, .attached(TerminalAttachPayload(cols: 60, rows: 30)))
     }
 
@@ -248,18 +248,24 @@ final class TerminalSessionTests: XCTestCase {
         let model = AppModel(pool: pool, docs: docs)
         model.handle(hostEvent: HostEvent(hostID: hostA.hostKey, event: .state(.ready)))
         model.handle(hostEvent: HostEvent(hostID: hostB.hostKey, event: .state(.ready)))
+        model.handle(hostEvent: HostEvent(hostID: hostA.hostKey, event: .chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "chat-a", title: "A", projectID: "proj-a")
+        ]))))
+        model.handle(hostEvent: HostEvent(hostID: hostB.hostKey, event: .chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "chat-b", title: "B", projectID: "proj-b")
+        ]))))
 
-        XCTAssertGreaterThanOrEqual(model.projectHostReadyEpoch(for: "proj-a"), 1)
-        XCTAssertGreaterThanOrEqual(model.projectHostReadyEpoch(for: "proj-b"), 1)
+        XCTAssertGreaterThanOrEqual(model.chatHostReadyEpoch(for: "chat-a"), 1)
+        XCTAssertGreaterThanOrEqual(model.chatHostReadyEpoch(for: "chat-b"), 1)
 
         var framesA: [Data] = []
         var framesB: [Data] = []
 
-        // Both projects share the same hc terminal address "t1" ("term:t1") on different hosts.
-        let resA = await model.attachProjectTerminal(projectID: "proj-a", address: "t1", cols: 60, rows: 30) { frame in
+        // Both chats share the same hc terminal address "t1" ("term:t1") on different hosts.
+        let resA = await model.attachChatTerminal(chatID: "chat-a", address: "t1", cols: 60, rows: 30) { frame in
             framesA.append(frame.data)
         }
-        let resB = await model.attachProjectTerminal(projectID: "proj-b", address: "t1", cols: 70, rows: 35) { frame in
+        let resB = await model.attachChatTerminal(chatID: "chat-b", address: "t1", cols: 70, rows: 35) { frame in
             framesB.append(frame.data)
         }
         XCTAssertEqual(resA, .attached(TerminalAttachPayload(cols: 60, rows: 30)))
@@ -282,15 +288,15 @@ final class TerminalSessionTests: XCTestCase {
         XCTAssertEqual(framesB, [Data("from-b".utf8)])
 
         // Epoch bumps again on reconnect for hostA only.
-        let epochABefore = model.projectHostReadyEpoch(for: "proj-a")
-        let epochBBefore = model.projectHostReadyEpoch(for: "proj-b")
+        let epochABefore = model.chatHostReadyEpoch(for: "chat-a")
+        let epochBBefore = model.chatHostReadyEpoch(for: "chat-b")
         model.handle(hostEvent: HostEvent(hostID: hostA.hostKey, event: .state(.disconnected)))
         model.handle(hostEvent: HostEvent(hostID: hostA.hostKey, event: .state(.ready)))
-        XCTAssertEqual(model.projectHostReadyEpoch(for: "proj-a"), epochABefore + 1)
-        XCTAssertEqual(model.projectHostReadyEpoch(for: "proj-b"), epochBBefore)
+        XCTAssertEqual(model.chatHostReadyEpoch(for: "chat-a"), epochABefore + 1)
+        XCTAssertEqual(model.chatHostReadyEpoch(for: "chat-b"), epochBBefore)
 
-        // Detaching proj-a stops only hostA's frames and preserves hostB's handler.
-        await model.detachProjectTerminal(projectID: "proj-a", address: "t1")
+        // Detaching chat-a stops only hostA's frames and preserves hostB's handler.
+        await model.detachChatTerminal(chatID: "chat-a", address: "t1")
         model.handle(
             hostEvent: HostEvent(
                 hostID: hostA.hostKey,
@@ -411,27 +417,29 @@ final class TerminalSessionTests: XCTestCase {
         XCTAssertEqual(framesB, [Data("run-b".utf8), Data("still-b".utf8)])
     }
 
-    func testRefreshAllProjectTerminalsFetchesAllKnownProjects() async throws {
+    func testChatTerminalsListCreateCloseAndScopeIsolation() async throws {
         let docs = try makeDocs()
         let client = FakeJijmClient()
-        let term1 = ProjectTerminal(address: "t1", projectID: "p1", name: "agy")
-        let term2 = ProjectTerminal(address: "t2", projectID: "p2", name: "shell")
-        client.projectTerminalLists = [
-            "p1": [term1],
-            "p2": [term2],
-        ]
+        let term1 = ChatTerminal(address: "t1", chatID: "c1", name: "Terminal 1")
+        client.chatTerminalLists = ["c1": [term1]]
 
         let model = AppModel(client: client, docs: docs)
         model.handle(.state(.ready))
-        model.handle(.projects(ProjectsEventPayload(projects: [
-            ProjectSummaryPayload(id: "p1", name: "Proj 1", machine: "Mac", path: "/p1"),
-            ProjectSummaryPayload(id: "p2", name: "Proj 2", machine: "Mac", path: "/p2"),
-        ])))
 
-        await model.refreshAllProjectTerminals()
+        await model.refreshChatTerminals(chatID: "c1")
+        XCTAssertEqual(client.chatTerminalListRequests, ["c1"])
+        XCTAssertEqual(model.chatTerminals["c1"], [term1])
 
-        XCTAssertEqual(Set(client.projectTerminalListRequests), ["p1", "p2"])
-        XCTAssertEqual(model.projectTerminals["p1"], [term1])
-        XCTAssertEqual(model.projectTerminals["p2"], [term2])
+        let created = await model.createChatTerminal(chatID: "c1")
+        XCTAssertEqual(created?.name, "Terminal 2")
+        XCTAssertEqual(model.chatTerminals["c1"]?.count, 2)
+
+        await model.closeChatTerminal(chatID: "c1", address: "t1")
+        XCTAssertEqual(client.chatTerminalCloseRequests.count, 1)
+        XCTAssertEqual(model.chatTerminals["c1"]?.map(\.address), ["t2"])
+
+        await model.closeAllChatTerminals(chatID: "c1")
+        XCTAssertEqual(client.chatTerminalCloseAllRequests, ["c1"])
+        XCTAssertNil(model.chatTerminals["c1"])
     }
 }

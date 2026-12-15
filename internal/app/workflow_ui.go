@@ -357,8 +357,6 @@ func (a *App) renameLimit() int {
 		return maxProjectNameRunes
 	case renameBotKind:
 		return botNameMaxRunes
-	case renameTerminalKind:
-		return maxTerminalNameRunes
 	}
 	return maxChatTitleRunes
 }
@@ -396,10 +394,6 @@ func (a *App) confirmRename() {
 	case renameBotKind:
 		if _, err := a.RenameBotByID(d.projectID, d.id, name); err != nil {
 			d.err = err.Error()
-			return
-		}
-	case renameTerminalKind:
-		if !a.renameTerminal(d.id, name) {
 			return
 		}
 	default:
@@ -799,14 +793,5 @@ func (a *App) forgetChatPanels(c *chatState) {
 			a.forgetToolFold(item.ID)
 			delete(a.fileMore, item.ID)
 		}
-	}
-	runIDs := make(map[string]bool)
-	for _, r := range a.runs {
-		if r.ChatID == c.meta.ID {
-			runIDs[r.ID] = true
-		}
-	}
-	if a.terminal.runID != "" && runIDs[a.terminal.runID] {
-		a.stopTerminal()
 	}
 }

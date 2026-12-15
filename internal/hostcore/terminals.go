@@ -33,15 +33,16 @@ const (
 )
 
 type TerminalsConfig struct {
-	Context context.Context
-	Client  *hc.Client
-	Post    func(func())
-	Run     func(string) (core.Run, bool)
-	Active  func() (on, cwd string)
-	Shell   string
-	Changed func()
-	Wake    func()
-	Notice  func(string, bool)
+	Context     context.Context
+	Client      *hc.Client
+	Post        func(func())
+	Run         func(string) (core.Run, bool)
+	HasTerminal func(address string) bool
+	Active      func() (on, cwd string)
+	Shell       string
+	Changed     func()
+	Wake        func()
+	Notice      func(string, bool)
 }
 
 type terminalHC interface {

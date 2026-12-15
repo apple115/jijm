@@ -42,11 +42,10 @@ type BotToolChatState struct {
 
 type BotToolConfig struct {
 	Runs          func() []core.Run
-	Terminals     func(projectID string) []core.BotBoardTerminal
 	Send          func(ctx context.Context, chatID, sourceBotID, text string, images []core.ChatImage) (queued bool, err error)
 	Interrupt     func(ctx context.Context, chatID string) (runs []string, err error)
-	ReadTerminal  func(ctx context.Context, projectID, address string, lines int) (text string, truncated bool, err error)
 	WorkChatState func(chatID string) (BotToolChatState, bool)
+	ChatArchived  func(chatID string)
 	Memory        func() (*memory.Store, error)
 	Now           func() time.Time
 	Stopping      func() bool
@@ -112,8 +111,6 @@ func (t *BotTools) Handle(ctx context.Context, botChatID, op string, args json.R
 		return t.memorySearch(scope, args)
 	case bottools.OpGoalUpdate:
 		return t.goalUpdate(scope, args)
-	case bottools.OpTerminalRead:
-		return t.terminalRead(ctx, scope, args)
 	case bottools.OpWait:
 		return t.wait(scope, args)
 	case bottools.OpCron:
@@ -448,7 +445,13 @@ func (t *BotTools) archiveChat(meta core.Chat, archived bool, now time.Time, run
 	} else {
 		meta.ArchivedAt = 0
 	}
-	return true, t.docs.UpdateChatFields(meta)
+	if err := t.docs.UpdateChatFields(meta); err != nil {
+		return true, err
+	}
+	if archived && t.cfg.ChatArchived != nil {
+		t.cfg.ChatArchived(meta.ID)
+	}
+	return true, nil
 }
 
 type botToolChatInterruptResult = bottools.ChatInterruptResult
@@ -621,16 +624,6 @@ func (t *BotTools) wait(scope botToolScope, raw json.RawMessage) (any, error) {
 		FireAt:    bottools.Time(at),
 		InMinutes: args.InMinutes,
 	}, nil
-}
-
-type botToolTerminalReadResult = bottools.TerminalReadResult
-
-func (t *BotTools) terminalRead(ctx context.Context, scope botToolScope, raw json.RawMessage) (any, error) {
-	out, err := bottools.TerminalRead(ctx, t, scope, raw)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func (t *BotTools) toolImages(paths []string) ([]core.ChatImage, error) {

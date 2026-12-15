@@ -40,23 +40,6 @@ func previewChatImage(t *testing.T, name string, base color.RGBA) ChatImage {
 	return ChatImage{Name: name, MediaType: "image/png", Data: buf.Bytes(), Source: src}
 }
 
-// waitShellText waits for the emulator to consume the fake stream.
-func waitShellText(t *testing.T, a *App, want string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if item := a.terminals.selected; item != nil {
-			if screen, ok := item.screen.(termScreen); ok && strings.Contains(string(screen.History()), want) {
-				return
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("shell never showed %q", want)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
 func TestInspectorFilesFakeListingAndRead(t *testing.T) {
 	a := New("")
 	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
@@ -109,22 +92,5 @@ func waitPosted(t *testing.T, posted <-chan func(), cond func() bool) {
 			fn()
 		case <-time.After(5 * time.Millisecond):
 		}
-	}
-}
-
-// waitTerminalText waits for the emulator to consume the fake stream.
-func waitTerminalText(t *testing.T, a *App, want string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if screen, ok := a.terminal.screen.(termScreen); ok {
-			if strings.Contains(string(screen.History()), want) {
-				return
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("terminal never showed %q", want)
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }

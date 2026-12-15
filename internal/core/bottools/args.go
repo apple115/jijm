@@ -404,25 +404,3 @@ func ParseWaitArgs(raw json.RawMessage) (WaitArgs, error) {
 	}
 	return args, nil
 }
-
-type TerminalReadArgs struct {
-	Terminal string `json:"terminal"`
-	Lines    int    `json:"lines"`
-}
-
-// ParseTerminalReadArgs decodes terminal_read and bounds its line count.
-func ParseTerminalReadArgs(raw json.RawMessage) (TerminalReadArgs, error) {
-	var args TerminalReadArgs
-	if err := DecodeArgs(raw, &args); err != nil {
-		return TerminalReadArgs{}, err
-	}
-	args.Terminal = strings.TrimSpace(args.Terminal)
-	if args.Terminal == "" {
-		return TerminalReadArgs{}, fmt.Errorf("%w: terminal address is required", ErrPolicy)
-	}
-	if args.Lines < 0 {
-		return TerminalReadArgs{}, fmt.Errorf("%w: lines must be non-negative", ErrPolicy)
-	}
-	args.Lines = NormalizeLimit(args.Lines, TerminalReadDefaultLines, TerminalReadMaxLines)
-	return args, nil
-}

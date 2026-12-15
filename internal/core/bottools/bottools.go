@@ -11,7 +11,6 @@
 package bottools
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -37,7 +36,6 @@ const (
 	OpHistorySearch = "history_search"
 	OpMemorySearch  = "memory_search"
 	OpGoalUpdate    = "goal_update"
-	OpTerminalRead  = "terminal_read"
 	OpWait          = "wait"
 	OpCron          = "cron"
 	OpNotify        = "notify"
@@ -61,13 +59,6 @@ const (
 	GoalCheckEvent       = "goal.check"
 	ChatTitleRunes       = 64
 	MaxImages            = 8
-
-	// The terminal reader's bounds mirror internal/host's project-terminal
-	// API. They live here too because this layer cannot import an infra
-	// package; the numbers are part of the tool's wire contract.
-	TerminalReadDefaultLines = 120
-	TerminalReadMaxLines     = 500
-	TerminalReadMaxBytes     = 32 << 10
 
 	WaitTimerPrefix = "wake-"
 	GoalTimerPrefix = "goal-"
@@ -133,8 +124,6 @@ type Reader interface {
 	Runs() []core.Run
 	MemoryStore() (*memory.Store, error)
 	HistoryRows(projectID, botID string) ([]core.BotHistoryRow, error)
-	Terminals(projectID string) []core.BotBoardTerminal
-	TerminalTail(ctx context.Context, projectID, address string, lines int) (string, bool, error)
 }
 
 type HistoryChatSearcher interface {

@@ -963,3 +963,17 @@ func TestTransientHistoryErrorAllowsRetry(t *testing.T) {
 		t.Fatal("a successful replay must stay marked as tried")
 	}
 }
+
+func waitHCConnected(t *testing.T, c *hc.Client) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := c.List(context.Background()); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the test hc client did not connect")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}

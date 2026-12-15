@@ -186,6 +186,7 @@ func (a *App) archiveChatFromSidebar(c *chatState) {
 	if !changed {
 		return
 	}
+	a.closeAllChatTerminals(c)
 	title := sidebarChatTitle(c.meta.Title)
 	a.notifyUndo(i18n.Tf("Archived %q", "已归档「%s」", title), i18n.T("Undo", "撤销"), func() {
 		if _, err := a.setChatArchived(c, false, time.Now()); err != nil {
@@ -213,6 +214,7 @@ func (a *App) archiveChatFromSidebar(c *chatState) {
 // emptied rather than repointed; the chat area draws its empty state and
 // the archived title and messages leave the frame.
 func (a *App) clearActiveChat() {
+	a.detachChatTerminal()
 	a.stashActiveMirror()
 	a.activeChatID = ""
 	a.chat = nil

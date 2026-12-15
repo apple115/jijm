@@ -69,7 +69,6 @@ final class iPadStateTests: XCTestCase {
             projects: projects,
             chats: chats,
             botProjects: [],
-            projectTerminals: [:],
             runs: [],
             query: ""
         )
@@ -81,7 +80,6 @@ final class iPadStateTests: XCTestCase {
             projects: projects,
             chats: chats,
             botProjects: [],
-            projectTerminals: [:],
             runs: [],
             query: "ipad"
         )

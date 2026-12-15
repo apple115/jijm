@@ -419,13 +419,9 @@ func (a *App) finishRmRun(runID string, removed hc.RemoveResult, err error) {
 	a.reconcileRuns()
 }
 
-// openRunTerminal selects the run and opens the Terminal tab on it. The
-// tab's own lifecycle attaches the stream.
 func (a *App) openRunTerminal(r Run) {
-	a.git.open = true
 	a.selectRun(r.ID)
-	a.selectInspectorTab(inspectorTerminal)
-	a.syncTerminalPanel()
+	a.openChatTerminalDock()
 }
 
 // reconcileRuns is the run list refresh: terminal.list replaces the

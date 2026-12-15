@@ -6,13 +6,14 @@ struct iPadRootView: View {
     @AppStorage("jijm.ipad.lastChatID") private var lastChatID = ""
     @State private var selectedModule: iPadModule = .chat
     @State private var selectedProjectID: String?
-    @State private var selectedTerminalTarget: iPadTerminalTarget = .shell
+    @State private var selectedTerminalTarget: iPadTerminalTarget = .chat
 
     @State private var sidebarOpen = false
     @State private var dragOffset: CGFloat = 0
     @State private var isDraggingSidebar = false
 
     @State private var showFilesDrawer = false
+    @State private var showTerminalDrawer = false
     @State private var showSettings = false
     @State private var notifications = AttentionNotifications.shared
 
@@ -88,6 +89,14 @@ struct iPadRootView: View {
                 .jijmNoticeBanner()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showTerminalDrawer) {
+            if let chatID = model.currentChatID {
+                ChatTerminalView(chatID: chatID)
+                    .jijmNoticeBanner()
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
         }
         .sheet(isPresented: $showSettings) {
             NavigationStack {
@@ -234,6 +243,24 @@ struct iPadRootView: View {
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let chatID = model.currentChatID {
+                        Button {
+                            showTerminalDrawer = true
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "terminal")
+                                    .foregroundStyle(Theme.text)
+                                if !(model.chatTerminals[model.resolvedChatID(for: chatID)] ?? []).isEmpty {
+                                    Circle()
+                                        .fill(Theme.terminalGreen)
+                                        .frame(width: 6, height: 6)
+                                        .offset(x: 3, y: -2)
+                                }
+                            }
+                        }
+                        .help("终端")
+                    }
+
                     Button {
                         showFilesDrawer = true
                     } label: {
@@ -296,7 +323,7 @@ struct iPadRootView: View {
             iPadCronView(projectID: $selectedProjectID)
 
         case .terminal:
-            iPadTerminalView(target: $selectedTerminalTarget, projectID: $selectedProjectID)
+            iPadTerminalView(target: $selectedTerminalTarget, chatID: model.currentChatID)
 
         case .screencast:
             iPadScreenCastView()

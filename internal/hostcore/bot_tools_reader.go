@@ -1,8 +1,6 @@
 package hostcore
 
 import (
-	"context"
-
 	"jijm/internal/core"
 	"jijm/internal/core/bottools"
 	"jijm/internal/memory"
@@ -57,18 +55,4 @@ func (t *BotTools) MemoryStore() (*memory.Store, error) {
 
 func (t *BotTools) HistoryRows(projectID, botID string) ([]core.BotHistoryRow, error) {
 	return t.docs.BotHistoryRows(projectID, botID)
-}
-
-func (t *BotTools) Terminals(projectID string) []core.BotBoardTerminal {
-	if t.cfg.Terminals == nil {
-		return nil
-	}
-	return t.cfg.Terminals(projectID)
-}
-
-func (t *BotTools) TerminalTail(ctx context.Context, projectID, address string, lines int) (string, bool, error) {
-	if t.cfg.ReadTerminal == nil {
-		return "", false, ErrBotToolUnavailable
-	}
-	return t.cfg.ReadTerminal(ctx, projectID, address, lines)
 }

@@ -26,5 +26,4 @@ func (a *App) syncChatSelection() {
 		a.pendingSelect = ""
 		a.restoringSelection = false
 	}
-	a.syncTerminalPanel()
 }

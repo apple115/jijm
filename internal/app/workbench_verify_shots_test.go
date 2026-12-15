@@ -10,7 +10,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/hc"
 	"jijm/internal/remote"
 )
 
@@ -258,40 +257,6 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 			int((box.X-24)*shotScale), int((box.Y-24)*shotScale),
 			int((box.X+box.W+24)*shotScale), int((box.Y+box.H+24)*shotScale))
 		saveShotCrop(t, filepath.Join(dir, "stop-after.png"), tt, r)
-	})
-
-	t.Run("terminal", func(t *testing.T) {
-		h, _ := terminalShotFixture(t)
-		a := h.app
-		a.shell.newTerm = nil
-		a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
-			terminalWithLabels("t5", "终端 1", "/Users/egoist/Develop/jijm", "live"),
-			terminalWithLabels("studio/t6", "构建", "/srv/build", "live"),
-		}})
-		item := a.terminalByAddress("t5")
-		// The workbench page scopes terminal selection to its project.
-		item.projectID = a.selectedProjectID
-		a.selectTerminal(item)
-		h.waitFor("the terminal is live", func() bool { return item.phase == shellLive })
-		conn := h.connFor("t5")
-		if conn == nil {
-			t.Fatal("the shot's terminal never attached")
-		}
-		conn.feed("\x1b[32m➜\x1b[0m  jijm \x1b[36mgit:(master)\x1b[0m go test ./internal/app\r\n" +
-			"ok  \tjijm/internal/app\t12.4s\r\n" +
-			"\x1b[32m➜\x1b[0m  jijm \x1b[36mgit:(master)\x1b[0m ")
-		waitShellText(t, a, "go test ./internal/app")
-		a.openChatTools(inspectorTerminal)
-		a.sidebarWidth = workbenchRailWidth
-		tt := ui.NewTester(a.View, float32(1512), float32(960))
-		tt.SetScale(shotScale)
-		tt.Frame()
-		tt.Advance(time.Second)
-		tt.Frame()
-		if _, ok := tt.Find("terminal page header"); !ok {
-			t.Fatalf("the terminal page is missing: %q", tt.Texts())
-		}
-		saveShot(t, filepath.Join(dir, "terminal.png"), tt)
 	})
 }
 

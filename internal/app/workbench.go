@@ -159,33 +159,6 @@ func (a *App) applyWorkbenchPage(p workbenchPage) {
 	}
 }
 
-// workbenchTerminals returns the terminals belonging to the active workbench
-// project, or global terminals when no project is selected.
-func (a *App) workbenchTerminals() []*terminalItem {
-	if pid := strings.TrimSpace(a.selectedProjectID); pid != "" {
-		return a.projectTerminalsFor(pid)
-	}
-	return a.globalTerminals()
-}
-
-// terminalInWorkbenchProject reports whether item belongs to the active
-// workbench project.
-func (a *App) terminalInWorkbenchProject(item *terminalItem) bool {
-	if item == nil {
-		return false
-	}
-	return strings.TrimSpace(item.projectID) == strings.TrimSpace(a.selectedProjectID)
-}
-
-// syncWorkbenchTerminalSelection keeps the selected terminal scoped to the
-// active project: leaving another project's terminal on switch, and selecting
-// the active project's first terminal when entering pageTerminal.
-func (a *App) syncWorkbenchTerminalSelection() {
-	if a.terminals.selected != nil && !a.terminalInWorkbenchProject(a.terminals.selected) {
-		a.leaveTerminalPage()
-	}
-}
-
 // workbenchChats is the selected project's ordinary conversations, newest
 // first. Bot chats belong to the Bot page.
 func (a *App) workbenchChats() []*chatState {

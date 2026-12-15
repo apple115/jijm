@@ -341,11 +341,11 @@ func (h remoteGitFilesHost) ID() string { return "test-host" }
 func (h remoteGitFilesHost) Caps() host.Caps {
 	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
 }
-func (h remoteGitFilesHost) Git() host.Git                           { return remoteGitFilesGit{b: h.b} }
-func (h remoteGitFilesHost) Files() host.Files                       { return remoteGitFilesFiles{b: h.b} }
-func (h remoteGitFilesHost) GitHub() host.GitHub                     { return remoteGitFilesGitHub{b: h.b} }
-func (h remoteGitFilesHost) Terminal() host.Terminal                 { return remoteGitFilesTerminal{} }
-func (h remoteGitFilesHost) ProjectTerminals() host.ProjectTerminals { return nil }
+func (h remoteGitFilesHost) Git() host.Git                     { return remoteGitFilesGit{b: h.b} }
+func (h remoteGitFilesHost) Files() host.Files                 { return remoteGitFilesFiles{b: h.b} }
+func (h remoteGitFilesHost) GitHub() host.GitHub               { return remoteGitFilesGitHub{b: h.b} }
+func (h remoteGitFilesHost) Terminal() host.Terminal           { return remoteGitFilesTerminal{} }
+func (h remoteGitFilesHost) ChatTerminals() host.ChatTerminals { return nil }
 
 type remoteGitFilesGit struct{ b *remoteGitFilesTestBackend }
 

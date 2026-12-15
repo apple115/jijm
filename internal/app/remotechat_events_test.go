@@ -191,24 +191,6 @@ func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 		return gen == oldGen+1 && state == remoteChatOnline
 	})
 
-	f.ui.do(t, func() {
-		f.app.git.open = true
-		f.app.inspector.tab = inspectorTerminal
-		f.app.syncRemoteLivePanels()
-	})
-	// The window belongs to the old projection: no attachment may name its
-	// run, and no run at all is claimed before the first projection arrives.
-	time.Sleep(250 * time.Millisecond)
-	var attachedRun string
-	var attached bool
-	f.ui.do(t, func() {
-		attachedRun = f.app.terminal.remote.runID
-		attached = f.app.terminal.remote.started
-	})
-	if attached || attachedRun != "" {
-		t.Fatalf("the reconnected panel attached a run from the old projection: %q", attachedRun)
-	}
-
 	// Nor may an interrupt in that window reach the host: the chat link has
 	// no projection for the new connection, so the stop control would be
 	// asking about runs it cannot see.
@@ -224,12 +206,6 @@ func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 		link.handleEvent(link.gen, remote.Event{
 			Name: "chat", Data: remoteChatRunEventData(t, f.chatID, 1, newRun),
 		})
-	})
-	f.ui.do(t, func() { f.app.syncRemoteLivePanels() })
-	waitFor(t, "the terminal attachment for the new run", 10*time.Second, func() bool {
-		var runID string
-		f.ui.do(t, func() { runID = f.app.terminal.remote.runID })
-		return runID == newRun
 	})
 
 	f.ui.do(t, func() { f.app.interruptRemoteChatTurn(f.app.chatByID(f.chatID)) })

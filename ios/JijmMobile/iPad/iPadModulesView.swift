@@ -67,68 +67,21 @@ struct iPadTerminalView: View {
     @Environment(AppModel.self) private var model
 
     @Binding var target: iPadTerminalTarget
-    @Binding var projectID: String?
+    let chatID: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            terminalPickerBar
-            terminalBody
-        }
-    }
-
-    private var terminalPickerBar: some View {
-        HStack(spacing: 10) {
-            Picker("终端", selection: $target) {
-                Label("本机 Shell", systemImage: "terminal")
-                    .tag(iPadTerminalTarget.shell)
-
-                ForEach(model.projects) { project in
-                    let terminals = model.projectTerminals[project.id] ?? []
-                    ForEach(terminals, id: \.address) { terminal in
-                        Label(
-                            "\(project.displayName) · \(terminal.name.isEmpty ? terminal.address : terminal.name)",
-                            systemImage: "apple.terminal"
-                        )
-                        .tag(iPadTerminalTarget.project(projectID: project.id, address: terminal.address))
-                    }
-                }
-            }
-            .pickerStyle(.menu)
-            .tint(Theme.text)
-
-            Spacer()
-
-            if let pid = projectID ?? model.projects.first?.id {
-                Button {
-                    Task {
-                        if let created = await model.createProjectTerminal(projectID: pid, preset: nil) {
-                            target = .project(projectID: pid, address: created.address)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.text)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-    }
-
-    @ViewBuilder
-    private var terminalBody: some View {
         switch target {
-        case .shell:
-            ShellView()
-        case .project(let pid, let address):
-            ProjectTerminalView(
-                projectID: pid,
-                address: address,
-                embedded: true
-            )
-            .id("\(pid)|\(address)")
+        case .chat:
+            if let chatID, !chatID.isEmpty {
+                ChatTerminalView(chatID: chatID, embedded: true)
+                    .id(chatID)
+            } else {
+                ContentUnavailableView(
+                    "请先选择一个对话",
+                    systemImage: "terminal",
+                    description: Text("终端属于当前对话，归档或删除对话时自动关闭。")
+                )
+            }
         case .run(let runID, _):
             if let run = model.runs.first(where: { $0.id == runID }) {
                 ScrollView {
@@ -138,8 +91,11 @@ struct iPadTerminalView: View {
                         .padding(16)
                         .textSelection(.enabled)
                 }
+            } else if let chatID, !chatID.isEmpty {
+                ChatTerminalView(chatID: chatID, embedded: true)
+                    .id(chatID)
             } else {
-                ShellView()
+                ContentUnavailableView("暂无终端", systemImage: "terminal")
             }
         }
     }

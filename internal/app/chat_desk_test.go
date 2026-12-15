@@ -155,10 +155,13 @@ func TestChatDesk(t *testing.T) {
 	}
 	shot("git")
 	closePanel()
-	a.openChatTools(inspectorTerminal)
-	frame()
-	find("new terminal")
-	closePanel()
+	click("chat terminal toggle")
+	find("chat terminal dock")
+	find("new chat terminal")
+	click("hide chat terminal")
+	if _, ok := tt.Find("chat terminal dock"); ok {
+		t.Fatal("chat terminal dock stayed open")
+	}
 	a.openChatTools(inspectorFiles)
 	frame()
 	find("files panel")

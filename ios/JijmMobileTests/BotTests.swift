@@ -216,7 +216,7 @@ final class BotTests: XCTestCase {
         let restored = AppModel(client: harness.fake, docs: db)
         XCTAssertEqual(restored.botProjects.map(\.botChatID), ["main"])
         XCTAssertTrue(restored.projects.isEmpty)
-        XCTAssertNil(restored.projectTerminalClient(for: "home"))
+        XCTAssertTrue(restored.isBotHome("home"))
         harness.model.handle(.projects(ProjectsEventPayload(projects: [
             ProjectSummaryPayload(id: "home", hostID: "runner", botHome: true, bots: [ProjectBotPayload(id: "lead", name: "Lead")])
         ])))
@@ -237,7 +237,7 @@ final class BotTests: XCTestCase {
         let listed = try XCTUnwrap(harness.model.botProjects.first)
         XCTAssertEqual(listed.botName, "Guide")
         XCTAssertTrue(harness.model.projects.isEmpty)
-        XCTAssertNil(harness.model.projectTerminalClient(for: "home"))
+        XCTAssertTrue(harness.model.isBotHome("home"))
         XCTAssertEqual(harness.model.filters, [.bots])
 
         harness.model.handle(.chats(try JSONDecoder().decode(ChatsEventPayload.self, from: Data("""

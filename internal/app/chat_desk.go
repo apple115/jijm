@@ -39,7 +39,7 @@ func (a *App) chatToolsVisible() bool {
 	if chat := a.activeBotChat(); chat != nil {
 		return !a.botMemoryVisible(chat)
 	}
-	return a.git.open && (a.inspector.tab == inspectorGit || a.inspector.tab == inspectorTerminal || a.inspector.tab == inspectorFiles)
+	return a.git.open && (a.inspector.tab == inspectorGit || a.inspector.tab == inspectorFiles)
 }
 
 // deskSurface is what the desk's main card shows. The rail and the cards stay
@@ -317,8 +317,7 @@ func (a *App) deskTools() {
 		if chat := a.activeBotChat(); chat != nil {
 			return "bot:" + chat.meta.ID
 		}
-		return "tools:" + strconv.Itoa(int(a.inspector.tab)) + ":" + strconv.FormatBool(a.git.open) +
-			":" + terminalRowKey(a.terminals.selected)
+		return "tools:" + strconv.Itoa(int(a.inspector.tab)) + ":" + strconv.FormatBool(a.git.open)
 	})
 	ui.DynamicOn(key.Get, func(string) {
 		if chat := a.activeBotChat(); chat != nil {

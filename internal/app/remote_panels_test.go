@@ -248,11 +248,11 @@ func (h remotePanelTestHost) ID() string { return "panel-test" }
 func (h remotePanelTestHost) Caps() host.Caps {
 	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
 }
-func (h remotePanelTestHost) Git() host.Git                           { return remotePanelTestGit{b: h.b} }
-func (h remotePanelTestHost) Files() host.Files                       { return remotePanelTestFiles{b: h.b} }
-func (h remotePanelTestHost) GitHub() host.GitHub                     { return remoteGitFilesGitHub{} }
-func (h remotePanelTestHost) Terminal() host.Terminal                 { return remoteGitFilesTerminal{} }
-func (h remotePanelTestHost) ProjectTerminals() host.ProjectTerminals { return nil }
+func (h remotePanelTestHost) Git() host.Git                     { return remotePanelTestGit{b: h.b} }
+func (h remotePanelTestHost) Files() host.Files                 { return remotePanelTestFiles{b: h.b} }
+func (h remotePanelTestHost) GitHub() host.GitHub               { return remoteGitFilesGitHub{} }
+func (h remotePanelTestHost) Terminal() host.Terminal           { return remoteGitFilesTerminal{} }
+func (h remotePanelTestHost) ChatTerminals() host.ChatTerminals { return nil }
 
 type remotePanelTestGit struct{ b *remotePanelTestBackend }
 
@@ -1001,9 +1001,7 @@ func newRemotePanelTestFixture(t *testing.T, addr ...string) *remotePanelTestFix
 	}
 	t.Cleanup(func() {
 		f.ui.do(t, func() {
-			// The drawer and the Terminal tab hold real terminals and a
-			// host-side mirror; a test that never closed them leaves both here.
-			f.app.stopRemoteTerminal()
+			f.app.detachChatTerminal()
 			a.stopRemoteChatLinks()
 		})
 		cancel()

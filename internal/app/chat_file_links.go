@@ -355,7 +355,6 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 	p, _ := a.projectByID(chat.meta.ProjectID)
 	binding := &chatFileBinding{origin: origin, epoch: a.chatFileEpoch, project: p, projectID: chat.meta.ProjectID, target: target}
 	a.git.open, a.inspector.tab = true, inspectorFiles
-	a.stopTerminal()
 	w := &a.files.workspace
 	// A trailing slash is an explicit directory request. Stat it on the
 	// target machine first, so a regular file named "main.go/" is reported
@@ -421,7 +420,6 @@ func (a *App) openRemoteChatFile(origin chatFileOrigin, ref chatFileRef, diff *c
 	target := origin.Target
 	panelPath := filepath.Join(target.Root, filepath.FromSlash(rel))
 	a.git.open, a.inspector.tab = true, inspectorFiles
-	a.stopTerminal()
 	if diff != nil {
 		a.beginRemoteChatFileDiff(panelTarget, target, panelPath, ref.Line, p.Path, rel, diff)
 		return

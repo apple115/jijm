@@ -356,24 +356,22 @@ enum ApprovalDecision: String, Hashable {
     case denied = "已拒绝"
 }
 
-// MARK: - Project Terminals
+// MARK: - Chat Terminals
 
-struct ProjectTerminal: Identifiable, Hashable, Codable, Sendable {
+struct ChatTerminal: Identifiable, Hashable, Codable, Sendable {
     var address: String
-    var projectID: String
+    var chatID: String
     var name: String
-    var presetID: String = ""
     var status: String = "running"
     var cwd: String = ""
     var startedAt: Int64 = 0
 
-    var id: String { "\(projectID):\(address)" }
+    var id: String { "\(chatID):\(address)" }
 
     enum CodingKeys: String, CodingKey {
         case address
-        case projectID = "project_id"
+        case chatID = "chat_id"
         case name
-        case presetID = "preset_id"
         case status
         case cwd
         case startedAt = "started_at"
@@ -381,17 +379,15 @@ struct ProjectTerminal: Identifiable, Hashable, Codable, Sendable {
 
     init(
         address: String,
-        projectID: String,
+        chatID: String,
         name: String,
-        presetID: String = "",
         status: String = "running",
         cwd: String = "",
         startedAt: Int64 = 0
     ) {
         self.address = address
-        self.projectID = projectID
+        self.chatID = chatID
         self.name = name
-        self.presetID = presetID
         self.status = status
         self.cwd = cwd
         self.startedAt = startedAt
@@ -400,23 +396,16 @@ struct ProjectTerminal: Identifiable, Hashable, Codable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
-        projectID = try c.decodeIfPresent(String.self, forKey: .projectID) ?? ""
+        chatID = try c.decodeIfPresent(String.self, forKey: .chatID) ?? ""
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? address
-        presetID = try c.decodeIfPresent(String.self, forKey: .presetID) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "running"
         cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
         startedAt = try c.decodeIfPresent(Int64.self, forKey: .startedAt) ?? 0
     }
 }
 
-struct ProjectTerminalListPayload: Codable, Sendable {
-    var terminals: [ProjectTerminal]
-}
-
-struct ProjectTerminalReadPayload: Codable, Sendable {
-    var address: String
-    var text: String
-    var truncated: Bool? = nil
+struct ChatTerminalListPayload: Codable, Sendable {
+    var terminals: [ChatTerminal]
 }
 
 struct TerminalPreset: Identifiable, Hashable, Sendable {
@@ -444,7 +433,6 @@ enum AppRoute: Hashable {
     /// One chat's read-only workspace: terminal, changes and files. It is
     /// pushed from the chat, so the chat is always the screen behind it.
     case workbench(chatID: String)
-    case projectTerminal(projectID: String, address: String)
     case projectGit(projectID: String, repo: String?, title: String)
     case bot(String)
     case settings

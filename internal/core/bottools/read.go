@@ -50,7 +50,6 @@ func ProjectBoard(r Reader, scope Scope, raw json.RawMessage) (BoardResult, erro
 		out.Rows += len(wire.Rows)
 		out.Groups = append(out.Groups, wire)
 	}
-	out.Terminals = r.Terminals(scope.ProjectID)
 	return out, nil
 }
 
@@ -308,44 +307,4 @@ func ftsSafeTerms(terms string) bool {
 // jijm://chat/<chat>/message/<item>.
 func HistoryCitation(hit core.BotHistoryHit) string {
 	return "jijm://chat/" + url.PathEscape(hit.ChatID) + "/message/" + url.PathEscape(hit.ItemID)
-}
-
-// TerminalRead reads a project-scoped terminal's screen and scrollback
-// history. Strictly read-only and project-scoped.
-func TerminalRead(ctx context.Context, r Reader, scope Scope, raw json.RawMessage) (TerminalReadResult, error) {
-	args, err := ParseTerminalReadArgs(raw)
-	if err != nil {
-		return TerminalReadResult{}, err
-	}
-	var matched *core.BotBoardTerminal
-	for _, terminal := range r.Terminals(scope.ProjectID) {
-		if terminal.Address == args.Terminal {
-			found := terminal
-			matched = &found
-			break
-		}
-	}
-	if matched == nil {
-		return TerminalReadResult{}, fmt.Errorf("%w: terminal %q is not in project %q",
-			ErrScope, args.Terminal, scope.ProjectID)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
-	defer cancel()
-	text, truncated, err := r.TerminalTail(ctx, scope.ProjectID, args.Terminal, args.Lines)
-	if err != nil {
-		return TerminalReadResult{}, err
-	}
-	if len(text) > TerminalReadMaxBytes {
-		text = TruncateTail(text, TerminalReadMaxBytes)
-		truncated = true
-	}
-	return TerminalReadResult{
-		Terminal:  args.Terminal,
-		Name:      matched.Name,
-		Text:      text,
-		Truncated: truncated,
-	}, nil
 }

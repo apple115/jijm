@@ -37,15 +37,15 @@ func (a *App) hostExec() host.ExecCaller { return a.gitExec() }
 
 func (a *App) serverHost() *host.LocalHost {
 	return host.NewServerHost(host.ServerConfig{
-		ID:               "local",
-		Lookup:           a.lookupHostProject,
-		Submit:           a.submit,
-		Exec:             a.hostExec,
-		ExecTimeout:      gitExecTimeout,
-		Caps:             host.Caps{},
-		GitHub:           a.hostGitHubDeps(),
-		Terminal:         hostTerminalConnector{app: a},
-		ProjectTerminals: a.hostProjectTerminals(),
+		ID:            "local",
+		Lookup:        a.lookupHostProject,
+		Submit:        a.submit,
+		Exec:          a.hostExec,
+		ExecTimeout:   gitExecTimeout,
+		Caps:          host.Caps{},
+		GitHub:        a.hostGitHubDeps(),
+		Terminal:      hostTerminalConnector{app: a},
+		ChatTerminals: a.hostChatTerminals(),
 	})
 }
 

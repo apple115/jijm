@@ -7,34 +7,26 @@ import (
 	"jijm/internal/remote"
 )
 
-func (h fixtureHost) ProjectTerminals() host.ProjectTerminals {
-	return fixtureProjectTerminals{}
+func (h fixtureHost) ChatTerminals() host.ChatTerminals {
+	return fixtureChatTerminals{}
 }
 
-type fixtureProjectTerminals struct{}
+type fixtureChatTerminals struct{}
 
-func (fixtureProjectTerminals) Supported() bool { return false }
+func (fixtureChatTerminals) Supported() bool { return false }
 
-func (fixtureProjectTerminals) List(_ context.Context, _ host.ProjectRef) ([]host.ProjectTerminalInfo, error) {
-	return []host.ProjectTerminalInfo{}, nil
+func (fixtureChatTerminals) List(_ context.Context, _ string) ([]host.ChatTerminalInfo, error) {
+	return []host.ChatTerminalInfo{}, nil
 }
 
-func (fixtureProjectTerminals) Create(_ context.Context, _ host.ProjectRef, _ host.CreateProjectTerminalReq) (host.ProjectTerminalInfo, error) {
-	return host.ProjectTerminalInfo{}, remote.ErrUnsupported
+func (fixtureChatTerminals) Create(_ context.Context, _ string, _ host.CreateChatTerminalReq) (host.ChatTerminalInfo, error) {
+	return host.ChatTerminalInfo{}, remote.ErrUnsupported
 }
 
-func (fixtureProjectTerminals) Read(_ context.Context, _ host.ProjectRef, _ string, _ int) (host.ProjectTerminalReadResult, error) {
-	return host.ProjectTerminalReadResult{}, remote.ErrUnsupported
-}
-
-func (fixtureProjectTerminals) Send(_ context.Context, _ host.ProjectRef, _ host.ProjectTerminalSendReq) error {
+func (fixtureChatTerminals) Close(_ context.Context, _, _ string) error {
 	return remote.ErrUnsupported
 }
 
-func (fixtureProjectTerminals) Rename(_ context.Context, _ host.ProjectRef, _, _ string) error {
-	return remote.ErrUnsupported
-}
-
-func (fixtureProjectTerminals) Close(_ context.Context, _ host.ProjectRef, _ string) error {
+func (fixtureChatTerminals) CloseAll(_ context.Context, _ string) error {
 	return remote.ErrUnsupported
 }

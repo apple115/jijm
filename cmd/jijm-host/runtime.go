@@ -33,13 +33,12 @@ const (
 )
 
 type runtimeSettings struct {
-	HCPath          string                  `json:"hc_path"`
-	ClaudePath      string                  `json:"claude_path"`
-	Model           string                  `json:"model"`
-	SelectedProject string                  `json:"selected_project"`
-	ActiveChat      string                  `json:"active_chat"`
-	TerminalNames   map[string]terminalName `json:"terminal_names"`
-	Bark            *bark.Config            `json:"bark,omitempty"`
+	HCPath          string       `json:"hc_path"`
+	ClaudePath      string       `json:"claude_path"`
+	Model           string       `json:"model"`
+	SelectedProject string       `json:"selected_project"`
+	ActiveChat      string       `json:"active_chat"`
+	Bark            *bark.Config `json:"bark,omitempty"`
 }
 
 var _ remote.ConcurrentSyncBackend = (*hostRuntime)(nil)
@@ -68,9 +67,8 @@ type hostRuntime struct {
 	schedules         *schedule.Store
 	peers             *hostcore.PairedHostManager
 	localHost         *host.LocalHost
-	projTerms         *host.HCProjectTerminals
+	chatTerms         *host.HCChatTerminals
 	botTools          *hostcore.BotTools
-	projectRows       *projectTerminalRows
 	settings          runtimeSettings
 	cwd               string
 	state             hc.State
@@ -127,7 +125,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		hcPath = hc.FindPath()
 	}
 	r.client = hc.New(hc.Options{Path: hcPath})
-	r.projTerms = r.projectTerminals()
+	r.chatTerms = r.chatTerminals()
 	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
 		ClaudePath: r.settings.ClaudePath, Model: r.settings.Model, Cwd: r.cwd,
@@ -142,9 +140,10 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 			r.bot.ChatTurnEnded(meta, turnID, state, sourceBotID)
 		},
 		TurnCompleted: r.turnCompleted,
+		ChatArchived:  r.closeChatTerminalsAsync,
 	})
 	r.Terminals = hostcore.NewTerminals(hostcore.TerminalsConfig{
-		Context: ctx, Client: r.client, Post: r.post, Run: r.run, Active: r.activeTarget, Notice: r.notice,
+		Context: ctx, Client: r.client, Post: r.post, Run: r.run, HasTerminal: r.chatTerms.HasAddress, Active: r.activeTarget, Notice: r.notice,
 		Changed: r.mobileChanged, Wake: r.mobileWakePublish,
 	})
 	r.BotReadBackend = &hostcore.BotReadBackend{Project: r.project, Projects: r.docs.ProjectList, Chats: r.boardChats, Runs: r.boardRuns, Memory: r.botMemoryStore}
@@ -161,11 +160,10 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	})
 	r.botTools = hostcore.NewBotTools(docs, hostcore.BotToolConfig{
 		Runs:          r.runsSnapshot,
-		Terminals:     r.botTerminals,
 		Send:          r.botSendWork,
 		Interrupt:     r.botInterruptChat,
-		ReadTerminal:  r.botReadTerminal,
 		WorkChatState: r.botWorkChatState,
+		ChatArchived:  r.closeChatTerminalsAsync,
 		Memory:        r.botMemoryStore,
 		Stopping:      func() bool { return r.ctx.Err() != nil },
 		UpsertTimer: func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error {
@@ -186,7 +184,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	r.localHost = host.NewServerHost(host.ServerConfig{
 		ID: "local", Lookup: r.hostProject, Exec: exec,
 		GitHub:   host.HCGitHubDeps(exec, githubpkg.FindGH, githubpkg.FindGit, 20*time.Second),
-		Terminal: r.Terminals, ProjectTerminals: r.projTerms,
+		Terminal: r.Terminals, ChatTerminals: r.chatTerms,
 	})
 	if r.schedules != nil {
 		r.localHost.WithSchedules(r.scheduleRequest)
@@ -196,7 +194,10 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		Post: r.post, RunOnUI: r.post, Notice: r.notice, Identity: r.WorkspaceIdentity,
 	})
 	docs.SetDocumentChangeHook(r.documentChanged)
-	docs.SetChatPrunedHook(func(chatID string) { r.documentChanged("chat-" + chatID) })
+	docs.SetChatPrunedHook(func(chatID string) {
+		r.closeChatTerminalsAsync(chatID)
+		r.documentChanged("chat-" + chatID)
+	})
 	docs.SetBlobStoredHook(func(blobID string) { r.post(func() { r.BlobStored(blobID) }) })
 	docs.SetBlobPruneLogf(func(format string, args ...any) { r.logInfo(fmt.Sprintf(format, args...), nil) })
 	docs.SweepOrphanBlobsAsync(localstore.BlobOrphanGrace, func(err error) { r.notice("清理未引用图片失败："+err.Error(), true) })
@@ -479,6 +480,9 @@ func (r *hostRuntime) documentChanged(docID string) {
 	r.post(func() {
 		r.ChatRuntime.DocumentsChanged(docID)
 		r.bot.DocumentsChanged(docID)
+		if docID == "" || docID == "workspace" {
+			r.sweepInactiveChatTerminals()
+		}
 		r.mobileChanged()
 	})
 }
@@ -581,7 +585,7 @@ func (r *hostRuntime) installHCState(state hc.State) {
 	runs := host.RunsFrom(state)
 	r.runs = runs
 	r.runsMu.Unlock()
-	r.projectRows.installState()
+	r.Terminals.ApplySnapshot(state)
 	r.bot.RunsChanged(before, runs)
 	r.mobileChanged()
 }
@@ -622,54 +626,6 @@ func (r *hostRuntime) callLoop(ctx context.Context, fn func()) error {
 	case <-r.ctx.Done():
 		return r.ctx.Err()
 	}
-}
-
-func (r *hostRuntime) botTerminals(projectID string) []core.BotBoardTerminal {
-	if r.projTerms == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-	defer cancel()
-	list, err := r.projTerms.ListProjectTerminals(ctx, host.ProjectRef{ProjectID: projectID})
-	if err != nil {
-		return nil
-	}
-	presets := make(map[string]string)
-	for _, pr := range r.docs.TerminalPresets() {
-		if pr.ID != "" && pr.Name != "" {
-			presets[pr.ID] = pr.Name
-		}
-	}
-	out := make([]core.BotBoardTerminal, 0, len(list))
-	for _, item := range list {
-		preset := item.PresetID
-		if name := presets[preset]; name != "" {
-			preset = name
-		}
-		hostName := "local"
-		if i := strings.IndexByte(item.Address, '/'); i > 0 {
-			hostName = item.Address[:i]
-		}
-		out = append(out, core.BotBoardTerminal{
-			Address: item.Address,
-			Name:    item.Name,
-			Preset:  preset,
-			Status:  item.Status,
-			Host:    hostName,
-		})
-	}
-	return out
-}
-
-func (r *hostRuntime) botReadTerminal(ctx context.Context, projectID, address string, lines int) (string, bool, error) {
-	if r.projTerms == nil {
-		return "", false, hostcore.ErrBotToolUnavailable
-	}
-	res, err := r.projTerms.ReadProjectTerminal(ctx, host.ProjectRef{ProjectID: projectID}, address, lines)
-	if err != nil {
-		return "", false, err
-	}
-	return res.Text, res.Truncated, nil
 }
 
 func (r *hostRuntime) botSendWork(ctx context.Context, chatID, sourceBotID, text string, images []core.ChatImage) (bool, error) {

@@ -823,52 +823,10 @@ func (a *App) reconnectHC() {
 		return
 	}
 	a.hcReconnecting = true
-
-	// The Terminal tab and the personal terminals are attached to the old
-	// daemon. End them before Close: the new server never created their
-	// addresses, so its Kill/Rm would leak them and its label lookup could
-	// never adopt them. (This is not an app quit: quit leaves terminals for
-	// the same daemon to adopt.) A pending start is cancelled here and its
-	// goroutine ends its own terminal once hc answers.
-	a.stopTerminal()
-	starts := append([]*shellStart(nil), a.shell.starts...)
-	addresses := a.abandonTerminals()
-	addresses = append(addresses, a.takeShellStarts()...)
-
-	old, oldRPC, ctx := a.hc, a.shellClient(), a.runCtx
+	a.detachChatTerminal()
+	old, ctx := a.hc, a.runCtx
 	a.notify("hc 路径已更新，正在重连", false)
-	go func() {
-		// A Run gets its full deadline; wait for it plus the cleanup
-		// budget so its terminal can still be ended through the old
-		// client.
-		a.waitShellStarts(starts, shellStartTimeout+shellStopTimeout)
-		for _, pending := range addresses {
-			a.shellKillRmThrough(oldRPC, pending)
-		}
-		a.waitShellCleanup(shellStopTimeout)
-		a.submit(func() { a.finishHCReconnect(old, oldRPC, ctx) })
-	}()
-}
-
-// finishHCReconnect claims the starts that answered while the old
-// terminals were ending; their addresses still belong to the old client.
-// The claim runs here because a start's reply lands on the UI thread.
-func (a *App) finishHCReconnect(old *hc.Client, oldRPC shellRPC, ctx context.Context) {
-	if a.stopping || a.runCtx != ctx {
-		a.hcReconnecting = false
-		return
-	}
-	pending := a.takeShellStarts()
-	if len(pending) == 0 {
-		a.installHCReconnect(old, ctx)
-		return
-	}
-	go func() {
-		for _, address := range pending {
-			a.shellKillRmThrough(oldRPC, address)
-		}
-		a.submit(func() { a.installHCReconnect(old, ctx) })
-	}()
+	a.installHCReconnect(old, ctx)
 }
 
 // installHCReconnect closes the old client and starts the new one. It
@@ -897,9 +855,6 @@ func (a *App) installHCReconnect(old *hc.Client, ctx context.Context) {
 	// server's state may be reused for a write.
 	a.resetChatDocuments()
 	a.resetProjectDocuments()
-	// The new daemon has its own terminals. Until its snapshot replaces
-	// a.state, the old projection must not feed terminal adoption.
-	a.terminals.stale = true
 	a.startHCClient(ctx)
 	a.hcReconnecting = false
 }

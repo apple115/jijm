@@ -64,8 +64,11 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var terminalRawWrites: [(runID: String, data: Data)] = []
     var terminalResizes: [(runID: String, cols: Int, rows: Int)] = []
     var terminalDetaches: [String] = []
-    var projectTerminalLists: [String: [ProjectTerminal]] = [:]
-    var projectTerminalListRequests: [String] = []
+    var chatTerminalLists: [String: [ChatTerminal]] = [:]
+    var chatTerminalListRequests: [String] = []
+    var chatTerminalCreateRequests: [String] = []
+    var chatTerminalCloseRequests: [(chatID: String, address: String)] = []
+    var chatTerminalCloseAllRequests: [String] = []
     var newChatID = "new-chat"
     var newChatRequests: [String?] = []
     var nextError: JijmClientError?
@@ -408,9 +411,27 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         terminalDetaches.append(runID)
     }
 
-    func projectTerminalList(projectID: String) async throws -> [ProjectTerminal] {
-        projectTerminalListRequests.append(projectID)
-        return projectTerminalLists[projectID] ?? []
+    func chatTerminalList(chatID: String) async throws -> [ChatTerminal] {
+        chatTerminalListRequests.append(chatID)
+        return chatTerminalLists[chatID] ?? []
+    }
+
+    func chatTerminalCreate(chatID: String, projectID: String?) async throws -> ChatTerminal {
+        chatTerminalCreateRequests.append(chatID)
+        let next = (chatTerminalLists[chatID]?.count ?? 0) + 1
+        let created = ChatTerminal(address: "t\(next)", chatID: chatID, name: "Terminal \(next)")
+        chatTerminalLists[chatID, default: []].append(created)
+        return created
+    }
+
+    func chatTerminalClose(chatID: String, address: String) async throws {
+        chatTerminalCloseRequests.append((chatID: chatID, address: address))
+        chatTerminalLists[chatID]?.removeAll { $0.address == address }
+    }
+
+    func chatTerminalCloseAll(chatID: String) async throws {
+        chatTerminalCloseAllRequests.append(chatID)
+        chatTerminalLists.removeValue(forKey: chatID)
     }
 
     func chatSettings(chatID: String) async throws -> ChatSettingsPayload {

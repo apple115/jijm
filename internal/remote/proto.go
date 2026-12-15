@@ -1490,8 +1490,14 @@ func errorCode(err error) string {
 		return "bad_request"
 	case errors.Is(err, ErrChatRefused):
 		return "chat_refused"
+	case errors.Is(err, host.ErrUnknownChat):
+		return "unknown_chat"
 	case errors.Is(err, host.ErrUnknownProject):
 		return "unknown_project"
+	case errors.Is(err, host.ErrChatTerminalLimit):
+		return "bad_request"
+	case errors.Is(err, host.ErrTerminalUnavailable):
+		return "not_ready"
 	case errors.Is(err, host.ErrNotReady):
 		return "not_ready"
 	case errors.Is(err, host.ErrOutdated):

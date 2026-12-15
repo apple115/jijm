@@ -159,14 +159,14 @@ func TestLocalHostSearchFilesResolvesProject(t *testing.T) {
 }
 
 func TestHostParityVersions(t *testing.T) {
-	if HostAPIVersion != 12 {
-		t.Fatalf("HostAPIVersion = %d, want 12", HostAPIVersion)
+	if HostAPIVersion != 13 {
+		t.Fatalf("HostAPIVersion = %d, want 13", HostAPIVersion)
+	}
+	if HostChatTerminalsAPIVersion != 13 {
+		t.Fatalf("HostChatTerminalsAPIVersion = %d, want 13", HostChatTerminalsAPIVersion)
 	}
 	if HostGitExtrasAPIVersion != 11 || HostGitHubSearchAPIVersion != 11 {
 		t.Fatalf("extras versions = %d/%d, want 11", HostGitExtrasAPIVersion, HostGitHubSearchAPIVersion)
-	}
-	if HostProjectTerminalsAPIVersion != 9 {
-		t.Fatalf("HostProjectTerminalsAPIVersion = %d, want 9", HostProjectTerminalsAPIVersion)
 	}
 	if HostPreviewProxyAPIVersion != 10 {
 		t.Fatalf("HostPreviewProxyAPIVersion = %d, want 10", HostPreviewProxyAPIVersion)
@@ -194,12 +194,12 @@ func TestHostParityVersions(t *testing.T) {
 	if v7.HasChatBtw() {
 		t.Fatal("v7 host should not claim HasChatBtw")
 	}
-	v9 := Caps{Version: HostProjectTerminalsAPIVersion}
-	if v9.HasPreviewProxy() {
-		t.Fatal("v9 host should not claim HasPreviewProxy")
+	v12 := Caps{Version: HostSchedulesAPIVersion}
+	if v12.HasChatTerminals() {
+		t.Fatal("v12 host should not claim HasChatTerminals")
 	}
 	current := Caps{Version: HostAPIVersion}
-	if !current.HasChatRestart() || !current.HasFilesSearch() || !current.HasChatBtw() || !current.HasPreviewProxy() {
+	if !current.HasChatRestart() || !current.HasFilesSearch() || !current.HasChatBtw() || !current.HasPreviewProxy() || !current.HasChatTerminals() {
 		t.Fatal("this build does not announce its capabilities")
 	}
 	if !current.HasGitExtras() || !current.HasGitHubSearch() {

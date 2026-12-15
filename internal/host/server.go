@@ -17,23 +17,23 @@ type ProjectTarget struct {
 type ProjectLookup func(projectID string) (ProjectTarget, bool)
 
 type ServerConfig struct {
-	ID               string
-	Lookup           ProjectLookup
-	Submit           func(func())
-	Exec             func() ExecCaller
-	ExecTimeout      time.Duration
-	Timeout          time.Duration
-	Caps             Caps
-	GitHub           GitHubDeps
-	Terminal         TerminalConnector
-	ProjectTerminals ProjectTerminalsBackend
+	ID            string
+	Lookup        ProjectLookup
+	Submit        func(func())
+	Exec          func() ExecCaller
+	ExecTimeout   time.Duration
+	Timeout       time.Duration
+	Caps          Caps
+	GitHub        GitHubDeps
+	Terminal      TerminalConnector
+	ChatTerminals ChatTerminalsBackend
 }
 
 func NewServerHost(cfg ServerConfig) *LocalHost {
 	h := NewLocalHost(cfg.ID, nil, nil, cfg.Caps)
 	h.github = cfg.GitHub
 	h.terminal = cfg.Terminal
-	h.projectTerminals = cfg.ProjectTerminals
+	h.chatTerminals = cfg.ChatTerminals
 	h.resolve = newServerResolver(cfg)
 	return h
 }

@@ -123,7 +123,6 @@ type App struct {
 
 	selectedRun        string
 	pendingSelect      string
-	terminalPresetEdit *terminalPresetEditorState
 	pendingReveal      string // a notification click waiting for its run
 	restoringSelection bool   // pendingSelect came from the saved settings
 	savedSelection     string // the last run id written to disk
@@ -243,18 +242,15 @@ type App struct {
 	// terminals (the sidebar list and its page), and shell is what those
 	// terminals share (inspector.go, terminal_panel.go, files_panel.go,
 	// project_memory_panel.go, github_panel.go, terminals.go, shell.go).
-	inspector         inspectorState
-	terminal          terminalPanelState
-	terminalWorkspace terminalWorkspaceState
-	files             filesPanelState
-	diagrams          diagramState
-	diagramModal      diagramViewState
-	projectMemory     projectMemoryPanelState
+	inspector     inspectorState
+	chatTerm      chatTerminalDockState
+	files         filesPanelState
+	diagrams      diagramState
+	diagramModal  diagramViewState
+	projectMemory projectMemoryPanelState
 	// github is the account-level GitHub tab (github_panel.go). It reads
 	// local checkouts and gh, so it stays available for remote chats.
-	github    githubPanelState
-	terminals terminalsState
-	shell     shellRuntime
+	github githubPanelState
 
 	draft             string
 	draftImages       []ChatImage // attached to the active chat's composer
@@ -719,9 +715,8 @@ func (a *App) Stop() {
 		a.updateUnwatch()
 		a.updateUnwatch = nil
 	}
-	a.stopTerminal()
+	a.detachChatTerminal()
 	a.stopDiagrams()
-	a.stopShell()
 	if a.chatsSaveTimer != nil {
 		a.chatsSaveTimer.Stop()
 		a.chatsSaveTimer = nil
@@ -888,11 +883,7 @@ func (a *App) pollSelected() {
 
 func (a *App) applySnapshot(s hc.Snapshot) {
 	a.state = hc.StateFrom(s.Seq, s.Terminals)
-	// This snapshot belongs to the current client; terminals left by an
-	// earlier jijm run may now be adopted from its label row.
-	a.terminals.stale = false
 	a.refresh()
-	a.syncTerminals()
 	a.watchNotifications(s.Reconnected)
 	a.applyNotificationTarget()
 	if s.Reconnected {
@@ -945,9 +936,6 @@ func (a *App) refresh() {
 	a.syncSelection()
 	a.syncOutput()
 	a.syncHostPanelsForActive()
-	// Terminal rows follow hc's projection, and a terminal an earlier launch
-	// left running is adopted here.
-	a.syncTerminals()
 	// A notification click can name a run whose snapshot had not arrived
 	// yet; retry it once the run list is current.
 	a.applyPendingReveal()
