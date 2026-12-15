@@ -34,6 +34,8 @@ type captureAPI struct {
 	requestRecord func() bool
 	imageWidth    func(objc.ID) int
 	imageHeight   func(objc.ID) int
+	retainImage   func(objc.ID) objc.ID
+	releaseImage  func(objc.ID)
 
 	frameStatusKey unsafe.Pointer
 	outputClass    objc.Class
@@ -80,6 +82,7 @@ var loadCapture = sync.OnceValues(func() (*captureAPI, error) {
 			{"CGMainDisplayID", &api.mainDisplayID}, {"CGPreflightScreenCaptureAccess", &api.canRecord},
 			{"CGRequestScreenCaptureAccess", &api.requestRecord},
 			{"CGImageGetWidth", &api.imageWidth}, {"CGImageGetHeight", &api.imageHeight},
+			{"CGImageRetain", &api.retainImage}, {"CGImageRelease", &api.releaseImage},
 		}},
 		{frameworkAppKit, nil},
 		{"/usr/lib/libSystem.B.dylib", []binding{
@@ -344,7 +347,7 @@ type windowSource struct {
 }
 
 func (api *captureAPI) start(ctx context.Context, config Config, output *captureOutput) (func(), error) {
-	filter, width, height, err := api.contentFilter(ctx, config.WindowID)
+	filter, width, height, err := api.contentFilter(ctx, config.WindowID, config.DisplayID)
 	if err != nil {
 		return nil, err
 	}
@@ -547,9 +550,9 @@ func shareableContent[T any](
 	}
 }
 
-func (api *captureAPI) contentFilter(ctx context.Context, windowID uint32) (objc.ID, float64, float64, error) {
+func (api *captureAPI) contentFilter(ctx context.Context, windowID, displayID uint32) (objc.ID, float64, float64, error) {
 	source, err := shareableContent(ctx, true, false, func(content objc.ID) (captureSource, error) {
-		filter, width, height, err := api.selectSource(content, windowID)
+		filter, width, height, err := api.selectSource(content, windowID, displayID)
 		return captureSource{filter, width, height}, err
 	}, func(source captureSource) { releaseObject(source.filter) })
 	return source.filter, source.width, source.height, err
@@ -567,11 +570,13 @@ func Windows(ctx context.Context) ([]Window, error) {
 			err = loadErr
 			return
 		}
-		windows, err = shareableContent(ctx, true, true, func(content objc.ID) ([]Window, error) {
+		var windowSources []windowSource
+		windowSources, err = shareableContent(ctx, true, true, func(content objc.ID) ([]windowSource, error) {
 			items := content.Send(objc.RegisterName("windows"))
-			candidates := make([]windowCandidate, 0, objc.Send[uint64](items, objc.RegisterName("count")))
+			count := objc.Send[uint64](items, objc.RegisterName("count"))
+			candidates := make([]windowCandidate, 0, count)
 			windowsByID := make(map[uint32]objc.ID)
-			for i, count := uint64(0), objc.Send[uint64](items, objc.RegisterName("count")); i < count; i++ {
+			for i := uint64(0); i < count; i++ {
 				window := items.Send(objc.RegisterName("objectAtIndex:"), i)
 				owner := window.Send(objc.RegisterName("owningApplication"))
 				if owner == 0 || objc.Send[int64](window, objc.RegisterName("windowLayer")) != 0 {
@@ -598,7 +603,7 @@ func Windows(ctx context.Context) ([]Window, error) {
 			// Keep the source sheet responsive. A small fixed pool covers the
 			// normal desktop without attempting every system-owned window.
 			selected := selectWindowCandidates(candidates, 12)
-			filters := make(map[uint32]*windowSource, len(selected))
+			sources := make([]windowSource, 0, len(selected))
 			for _, candidate := range selected {
 				window := windowsByID[candidate.ID]
 				if window == 0 {
@@ -607,61 +612,66 @@ func Windows(ctx context.Context) ([]Window, error) {
 				filter := objc.ID(objc.GetClass("SCContentFilter")).Send(selAlloc)
 				filter = filter.Send(objc.RegisterName("initWithDesktopIndependentWindow:"), window)
 				if filter != 0 {
-					filters[candidate.ID] = &windowSource{candidate: candidate, filter: filter}
+					sources = append(sources, windowSource{candidate: candidate, filter: filter})
 				}
 			}
-			sources := make([]Window, 0, len(selected))
-			defer func() {
-				for _, source := range filters {
-					releaseObject(source.filter)
+			return sources, nil
+		}, func(list []windowSource) {
+			for _, source := range list {
+				releaseObject(source.filter)
+			}
+		})
+		if err != nil {
+			return
+		}
+		defer func() {
+			for _, source := range windowSources {
+				releaseObject(source.filter)
+			}
+		}()
+
+		sources := make([]Window, len(windowSources))
+		for i, source := range windowSources {
+			sources[i] = Window{
+				ID:    source.candidate.ID,
+				Title: source.candidate.Title,
+				Owner: source.candidate.Owner,
+			}
+		}
+
+		// Generate previews outside SCShareableContent's completion handler so
+		// SCScreenshotManager can deliver callbacks on ScreenCaptureKit's queue.
+		// Only windows whose content can actually be rendered are offered as
+		// sources, so every visible card represents a selectable stream.
+		previewCtx, previewCancel := context.WithTimeout(ctx, windowPreviewTimeout)
+		defer previewCancel()
+		jobs := make(chan int)
+		var workers sync.WaitGroup
+		for range min(4, len(sources)) {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				for index := range jobs {
+					if previewCtx.Err() != nil {
+						return
+					}
+					withPool(func() {
+						sources[index].Preview = api.windowPreview(previewCtx, windowSources[index].filter)
+					})
 				}
 			}()
-			for _, candidate := range selected {
-				source := filters[candidate.ID]
-				if source == nil {
-					continue
-				}
-				sources = append(sources, Window{
-					ID: candidate.ID, Title: candidate.Title, Owner: candidate.Owner,
-				})
+		}
+	queuePreviews:
+		for index := range sources {
+			select {
+			case jobs <- index:
+			case <-previewCtx.Done():
+				break queuePreviews
 			}
-			// Generate previews concurrently with one shared deadline. Only
-			// windows whose content can actually be rendered are offered as
-			// sources, so every visible card represents a selectable stream.
-			previewCtx, previewCancel := context.WithTimeout(ctx, windowPreviewTimeout)
-			defer previewCancel()
-			jobs := make(chan int)
-			var workers sync.WaitGroup
-			for range min(4, len(sources)) {
-				workers.Add(1)
-				go func() {
-					defer workers.Done()
-					for index := range jobs {
-						if previewCtx.Err() != nil {
-							return
-						}
-						source := filters[sources[index].ID]
-						if source == nil {
-							continue
-						}
-						withPool(func() {
-							sources[index].Preview = api.windowPreview(previewCtx, source.filter)
-						})
-					}
-				}()
-			}
-		queuePreviews:
-			for index := range sources {
-				select {
-				case jobs <- index:
-				case <-previewCtx.Done():
-					break queuePreviews
-				}
-			}
-			close(jobs)
-			workers.Wait()
-			return windowsWithPreview(sources), nil
-		}, nil)
+		}
+		close(jobs)
+		workers.Wait()
+		windows = windowsWithPreview(sources)
 	})
 	return windows, err
 }
@@ -701,17 +711,20 @@ func captureWindowImage(
 	}
 	ctx, cancel := context.WithTimeout(ctx, captureTimeout)
 	defer cancel()
-	results := make(chan result, 1)
+	results := make(chan result)
 	block := objc.NewBlock(func(_ objc.Block, image, nsErr objc.ID) {
 		withPool(func() {
-			res := result{image: image, err: objcError(nsErr)}
+			res := result{err: objcError(nsErr)}
 			if res.err == nil && image == 0 {
 				res.err = errors.New("ScreenCaptureKit returned no window image")
+			}
+			if res.err == nil && image != 0 {
+				res.image = api.retainImage(image)
 			}
 			select {
 			case results <- res:
 			case <-ctx.Done():
-				releaseObject(res.image)
+				api.releaseImage(res.image)
 			}
 		})
 	})
@@ -720,10 +733,10 @@ func captureWindowImage(
 	block.Release()
 	select {
 	case res := <-results:
+		defer api.releaseImage(res.image)
 		if res.err != nil || res.image == 0 {
 			return nil
 		}
-		defer releaseObject(res.image)
 		return encodeWindowPreview(res.image, api)
 	case <-ctx.Done():
 		return nil
@@ -760,8 +773,11 @@ func encodeWindowPreview(image objc.ID, api *captureAPI) []byte {
 	return preview
 }
 
-func (api *captureAPI) selectSource(content objc.ID, windowID uint32) (objc.ID, float64, float64, error) {
-	collection, identifier, wanted := "displays", "displayID", api.mainDisplayID()
+func (api *captureAPI) selectSource(content objc.ID, windowID, displayID uint32) (objc.ID, float64, float64, error) {
+	collection, identifier, wanted := "displays", "displayID", displayID
+	if wanted == 0 {
+		wanted = api.mainDisplayID()
+	}
 	if windowID != 0 {
 		collection, identifier, wanted = "windows", "windowID", windowID
 	}

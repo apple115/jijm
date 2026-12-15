@@ -462,7 +462,11 @@ protocol JijmClientProtocol: Sendable {
     /// The transport behind the current ready connection, or nil when not
     /// connected.
     func currentConnectionPath() async -> ConnectionPath?
-    func watchScreen(windowID: UInt32, onFrame: @Sendable (ComputerFrameEvent) -> Void) async throws
+    func watchScreen(
+        windowID: UInt32,
+        virtualDisplay: ScreenCastVirtualDisplay?,
+        onFrame: @Sendable (ComputerFrameEvent) -> Void
+    ) async throws
     func sendScreenInput(_ input: ScreenCastInput) async
     func screenCastWindows() async throws -> [ScreenCastWindow]
 
@@ -663,8 +667,19 @@ extension JijmClientProtocol {
 
     func sendScreenInput(_ input: ScreenCastInput) async {}
 
-    func watchScreen(windowID: UInt32, onFrame: @Sendable (ComputerFrameEvent) -> Void) async throws {
+    func watchScreen(
+        windowID: UInt32,
+        virtualDisplay: ScreenCastVirtualDisplay?,
+        onFrame: @Sendable (ComputerFrameEvent) -> Void
+    ) async throws {
         throw JijmClientError(code: "unsupported", message: "这台主机不支持投屏")
+    }
+
+    func watchScreen(
+        windowID: UInt32,
+        onFrame: @Sendable (ComputerFrameEvent) -> Void
+    ) async throws {
+        try await watchScreen(windowID: windowID, virtualDisplay: nil, onFrame: onFrame)
     }
 
     /// Test doubles that never dial a transport answer nil.
@@ -1689,7 +1704,8 @@ actor JijmClient: JijmClientProtocol {
         reader: JijmByteReader,
         pairing: JijmPairing,
         generation gen: UInt64,
-        screenWindowID: UInt32? = nil
+        screenWindowID: UInt32? = nil,
+        screenVirtualDisplay: ScreenCastVirtualDisplay? = nil
     ) async throws -> JijmFrameCodec {
         guard gen == generation, !intentionalDisconnect else {
             throw JijmClientError.disconnected
@@ -1715,8 +1731,16 @@ actor JijmClient: JijmClientProtocol {
             "eph": .string(clientEphemeral),
             "proof": .string(proof.base64URLEncodedString)
         ]
-        if let screenWindowID {
-            hello["screen_cast"] = .object(["window_id": .int(Int(screenWindowID))])
+        if screenWindowID != nil || screenVirtualDisplay != nil {
+            var cast: [String: JSONValue] = ["window_id": .int(Int(screenWindowID ?? 0))]
+            if let vd = screenVirtualDisplay {
+                cast["virtual"] = .object([
+                    "width": .int(vd.width),
+                    "height": .int(vd.height),
+                    "scale": .int(vd.scale)
+                ])
+            }
+            hello["screen_cast"] = .object(cast)
         }
         let line = try JSONEncoder().encode(hello)
         try await transport.sendLine(line)
@@ -3069,13 +3093,37 @@ actor JijmClient: JijmClientProtocol {
         return try result.decode(BotCreatePayload.self)
     }
 
-    func watchScreen(windowID: UInt32, onFrame: @Sendable (ComputerFrameEvent) -> Void) async throws {
-        guard let pairing, stateValue.isReady,
-              case .direct(let address, let port) = connectionPathValue else {
-            throw JijmClientError(code: "unavailable", message: "投屏需要直连 Mac")
+    private func makeScreenTransport(
+        for path: ConnectionPath,
+        pairing: JijmPairing
+    ) throws -> (transport: any JijmTransport, timeout: TimeInterval) {
+        switch path {
+        case .direct(let address, let port):
+            return (try makeTransport(address, port, pairing.certFingerprint), 5)
+        case .embeddedTailscale(let address, let port):
+            #if JIJM_EMBEDDED_TS
+            return (EmbeddedTailscaleTransport(host: address, port: port, fingerprint: pairing.certFingerprint), 10)
+            #else
+            throw JijmClientError(code: "unavailable", message: "当前连接方式不支持投屏")
+            #endif
+        case .relay:
+            guard let target = Self.relayTarget(from: pairing) else {
+                throw JijmClientError(code: "unavailable", message: "投屏需要可用 Relay 配置")
+            }
+            return (try makeRelayTransport(target.relay, target.room), 10)
+        }
+    }
+
+    func watchScreen(
+        windowID: UInt32,
+        virtualDisplay: ScreenCastVirtualDisplay? = nil,
+        onFrame: @Sendable (ComputerFrameEvent) -> Void
+    ) async throws {
+        guard let pairing, stateValue.isReady, let activePath = connectionPathValue else {
+            throw JijmClientError(code: "unavailable", message: "投屏需要可用连接")
         }
         let connection = connectionID
-        let candidate = try makeTransport(address, port, pairing.certFingerprint)
+        let (candidate, connectTimeout) = try makeScreenTransport(for: activePath, pairing: pairing)
         screenInput?.finish()
         screenTransport?.close()
         screenTransport = candidate
@@ -3088,10 +3136,15 @@ actor JijmClient: JijmClientProtocol {
             }
         }
         try await withTaskCancellationHandler {
-            try await candidate.connect(timeout: 5)
+            try await candidate.connect(timeout: connectTimeout)
             let reader = JijmByteReader(chunks: candidate.chunks)
             let codec = try await authenticate(
-                over: candidate, reader: reader, pairing: pairing, generation: generation, screenWindowID: windowID
+                over: candidate,
+                reader: reader,
+                pairing: pairing,
+                generation: generation,
+                screenWindowID: virtualDisplay == nil ? windowID : 0,
+                screenVirtualDisplay: virtualDisplay
             )
             guard screenTransport === candidate, connection == connectionID else {
                 throw JijmClientError.disconnected

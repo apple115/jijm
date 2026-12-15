@@ -30,14 +30,21 @@ type screenCastControlBackend interface {
 	NewScreenController(uint32) screencast.Controller
 }
 
+type screenCastVirtualBackend interface {
+	NewVirtualDisplay(screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error)
+	NewDisplayController(uint32) screencast.Controller
+}
+
 type screenCastHello struct {
-	WindowID uint32 `json:"window_id"`
+	WindowID uint32                         `json:"window_id"`
+	Virtual  *screencast.VirtualDisplaySpec `json:"virtual,omitempty"`
 }
 
 type screenCastCapability struct {
-	Available  bool   `json:"available"`
-	CanControl bool   `json:"can_control"`
-	Reason     string `json:"reason,omitempty"`
+	Available      bool   `json:"available"`
+	CanControl     bool   `json:"can_control"`
+	VirtualDisplay bool   `json:"virtual_display,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }
 
 type screenCastFrameHeader struct {
@@ -95,6 +102,9 @@ func screenCastCapabilityFor(c *conn) *screenCastCapability {
 	if control, ok := backend.(screenCastControlBackend); ok {
 		capability.CanControl = control.CanControlScreen()
 	}
+	if _, ok := backend.(screenCastVirtualBackend); ok {
+		capability.VirtualDisplay = true
+	}
 	return capability
 }
 
@@ -112,9 +122,30 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	var windowID uint32
+	var displayID uint32
 	var controller screencast.Controller
-	if control, ok := backend.(screenCastControlBackend); ok {
-		controller = control.NewScreenController(params.WindowID)
+	if params.Virtual != nil {
+		vb, ok := backend.(screenCastVirtualBackend)
+		if !ok || !params.Virtual.Valid() {
+			c.writeScreenCastStatus("当前 Mac 不支持该虚拟桌面配置")
+			return
+		}
+		vd, err := vb.NewVirtualDisplay(*params.Virtual)
+		if err != nil {
+			c.srv.logf("screen cast virtual display: %v", err)
+			c.writeScreenCastStatus("无法创建 Mac 虚拟桌面")
+			return
+		}
+		defer vd.Close()
+		displayID = vd.DisplayID()
+		controller = vb.NewDisplayController(displayID)
+	} else {
+		windowID = params.WindowID
+		if control, ok := backend.(screenCastControlBackend); ok {
+			controller = control.NewScreenController(windowID)
+		}
 	}
 	viewports := make(chan screencast.Viewport, 1)
 	inputDone := make(chan struct{})
@@ -164,7 +195,10 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 	}()
 
 	var seq uint64
-	config := screencast.Config{WindowID: params.WindowID}
+	config := screencast.Config{WindowID: windowID, DisplayID: displayID}
+	if c.relayed {
+		config.Bitrate = 2_000_000
+	}
 	for ctx.Err() == nil {
 		runCtx, stop := context.WithCancel(ctx)
 		done := make(chan screenCaptureResult, 1)

@@ -7,13 +7,14 @@ import XCTest
 final class ScreenCastProtocolTests: XCTestCase {
     func testScreenCastCapabilitySeparatesPlaybackAndInput() throws {
         let viewer = Data(#"{"screen_cast":{"available":true,"can_control":false}}"#.utf8)
-        let controlling = Data(#"{"screen_cast":{"available":true,"can_control":true}}"#.utf8)
+        let controlling = Data(#"{"screen_cast":{"available":true,"can_control":true,"virtual_display":true}}"#.utf8)
         let relay = Data(#"{"screen_cast":{"available":false,"can_control":false,"reason":"direct_connection_required"}}"#.utf8)
         let legacy = Data(#"{"server_version":"old"}"#.utf8)
         let decoder = JSONDecoder()
         XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: viewer).screenCast?.available, true)
         XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: viewer).screenCast?.canControl, false)
         XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: controlling).screenCast?.canControl, true)
+        XCTAssertEqual(try decoder.decode(HelloEventPayload.self, from: controlling).screenCast?.virtualDisplay, true)
         XCTAssertEqual(
             try decoder.decode(HelloEventPayload.self, from: relay).screenCast?.reason,
             "direct_connection_required"
@@ -61,6 +62,27 @@ final class ScreenCastProtocolTests: XCTestCase {
         XCTAssertEqual(defaults.mediaType, "image/jpeg")
         XCTAssertTrue(defaults.keyframe)
         XCTAssertFalse(defaults.isVideo)
+    }
+
+    func testVirtualDisplayPresetSpecs() {
+        let phonePortrait = CGSize(width: 393, height: 852)
+        XCTAssertEqual(
+            ScreenCastVirtualPreset.tall5x3.spec(for: phonePortrait, isPad: false),
+            ScreenCastVirtualDisplay(width: 900, height: 1500, scale: 2)
+        )
+        XCTAssertEqual(
+            ScreenCastVirtualPreset.tall6x3.spec(for: phonePortrait, isPad: false),
+            ScreenCastVirtualDisplay(width: 840, height: 1680, scale: 2)
+        )
+        XCTAssertEqual(
+            ScreenCastVirtualPreset.tall4x3.spec(for: phonePortrait, isPad: false),
+            ScreenCastVirtualDisplay(width: 960, height: 1280, scale: 2)
+        )
+
+        let phoneLandscape = CGSize(width: 852, height: 393)
+        let landscapeSpec = ScreenCastVirtualPreset.tall5x3.spec(for: phoneLandscape, isPad: false)
+        XCTAssertGreaterThan(landscapeSpec.width, landscapeSpec.height)
+        XCTAssertEqual(landscapeSpec.scale, 2)
     }
 }
 

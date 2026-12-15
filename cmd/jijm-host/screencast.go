@@ -41,6 +41,16 @@ func (r *hostRuntime) NewScreenController(windowID uint32) screencast.Controller
 	return screencast.NewController(windowID)
 }
 
+// NewVirtualDisplay creates an on-demand virtual display sized for a remote viewer.
+func (r *hostRuntime) NewVirtualDisplay(spec screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error) {
+	return screencast.NewVirtualDisplay(spec)
+}
+
+// NewDisplayController returns an input controller bound to a specific display ID.
+func (r *hostRuntime) NewDisplayController(displayID uint32) screencast.Controller {
+	return screencast.NewDisplayController(displayID)
+}
+
 func permissionsCommand(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("permissions", flag.ContinueOnError)
 	fs.SetOutput(stderr)

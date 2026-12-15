@@ -8,13 +8,52 @@ import (
 )
 
 // Config selects a capture source and an encoding budget. A zero WindowID
-// selects the main display.
+// selects the display named by DisplayID, or the main display when both are
+// zero.
 type Config struct {
-	WindowID uint32
-	FPS      int
-	MaxWidth int
-	Bitrate  int
-	Viewport *Viewport
+	WindowID  uint32
+	DisplayID uint32
+	FPS       int
+	MaxWidth  int
+	Bitrate   int
+	Viewport  *Viewport
+}
+
+// VirtualDisplaySpec describes an on-demand virtual display sized for the client.
+type VirtualDisplaySpec struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+	Scale  int `json:"scale,omitempty"`
+}
+
+func (s VirtualDisplaySpec) normalized() VirtualDisplaySpec {
+	if s.Scale == 0 {
+		s.Scale = 2
+	}
+	return s
+}
+
+func (s VirtualDisplaySpec) Valid() bool {
+	s = s.normalized()
+	if s.Scale < 1 || s.Scale > 2 {
+		return false
+	}
+	if s.Width < 320 || s.Width > 3840 || s.Height < 320 || s.Height > 3840 {
+		return false
+	}
+	return s.Width*s.Scale <= 4096 && s.Height*s.Scale <= 4096
+}
+
+// VirtualDisplay owns a temporary virtual display attached to the desktop
+// session until Close is called.
+type VirtualDisplay interface {
+	DisplayID() uint32
+	Close()
+}
+
+// NewVirtualDisplay creates an on-demand virtual display matching spec.
+func NewVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
+	return newVirtualDisplay(spec)
 }
 
 // Region is expressed in fractions of the original source, from the top left.

@@ -262,3 +262,100 @@ func TestScreenCastUpdatesViewportOnTheSameConnection(t *testing.T) {
 		t.Fatal("reframed stream did not stop")
 	}
 }
+
+type fakeVirtualDisplay struct {
+	id     uint32
+	closed chan struct{}
+}
+
+func (f *fakeVirtualDisplay) DisplayID() uint32 { return f.id }
+func (f *fakeVirtualDisplay) Close()            { close(f.closed) }
+
+type virtualScreenCastBackend struct {
+	Backend
+	createdSpec     screencast.VirtualDisplaySpec
+	capturedConfigs chan screencast.Config
+	controllerID    uint32
+	vd              *fakeVirtualDisplay
+}
+
+func (b *virtualScreenCastBackend) ScreenCastAvailable() bool { return true }
+func (b *virtualScreenCastBackend) CanControlScreen() bool    { return true }
+func (b *virtualScreenCastBackend) NewScreenController(uint32) screencast.Controller {
+	return nil
+}
+func (b *virtualScreenCastBackend) NewVirtualDisplay(spec screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error) {
+	b.createdSpec = spec
+	return b.vd, nil
+}
+func (b *virtualScreenCastBackend) NewDisplayController(displayID uint32) screencast.Controller {
+	b.controllerID = displayID
+	return testScreenController{actions: make(chan screencast.Input, 1)}
+}
+func (b *virtualScreenCastBackend) CaptureScreen(ctx context.Context, cfg screencast.Config, send func(context.Context, screencast.Frame) error) error {
+	b.capturedConfigs <- cfg
+	if err := send(ctx, screencast.Frame{Data: []byte{7, 8, 9}, Width: 900, Height: 1500, Keyframe: true, SourceAspect: 0.6}); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestScreenCastVirtualDisplayLifecycle(t *testing.T) {
+	server, phone := net.Pipe()
+	defer server.Close()
+	defer phone.Close()
+	_ = phone.SetDeadline(time.Now().Add(time.Second))
+
+	vd := &fakeVirtualDisplay{id: 77, closed: make(chan struct{})}
+	backend := &virtualScreenCastBackend{
+		capturedConfigs: make(chan screencast.Config, 1),
+		vd:              vd,
+	}
+	conn := &conn{
+		srv: &Server{backend: backend}, stream: server, remoteAddr: "127.0.0.1",
+		done: make(chan struct{}), deviceID: "phone", relayed: true,
+	}
+	cap := screenCastCapabilityFor(conn)
+	if cap == nil || !cap.Available || !cap.VirtualDisplay {
+		t.Fatalf("expected virtual_display capability, got %+v", cap)
+	}
+
+	keys := make([]byte, keySize)
+	conn.setCodec(keys, keys)
+	peer := NewFrameCodec(keys, keys)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn.serveScreenCast(screenCastHello{
+			Virtual: &screencast.VirtualDisplaySpec{Width: 900, Height: 1500, Scale: 2},
+		})
+	}()
+
+	wire, err := readWireFrame(phone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Open(DirectionS2C, wire); err != nil {
+		t.Fatal(err)
+	}
+	cfg := <-backend.capturedConfigs
+	if cfg.WindowID != 0 || cfg.DisplayID != 77 || cfg.Bitrate != 2_000_000 {
+		t.Fatalf("unexpected capture config for relayed virtual display: %+v", cfg)
+	}
+	if backend.createdSpec.Width != 900 || backend.createdSpec.Height != 1500 || backend.controllerID != 77 {
+		t.Fatalf("unexpected virtual display setup: spec=%+v controller=%d", backend.createdSpec, backend.controllerID)
+	}
+
+	_ = phone.Close()
+	select {
+	case <-vd.closed:
+	case <-time.After(time.Second):
+		t.Fatal("virtual display was not closed after client disconnect")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("serveScreenCast did not exit")
+	}
+}

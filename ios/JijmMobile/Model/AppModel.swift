@@ -264,6 +264,7 @@ final class AppModel {
     private(set) var screenCastSupportedHosts: Set<String> = []
     private(set) var screenCastHosts: Set<String> = []
     private(set) var screenCastControlHosts: Set<String> = []
+    private(set) var screenCastVirtualDisplayHosts: Set<String> = []
     private(set) var screenCastUnavailableReasons: [String: String] = [:]
     private(set) var chatRestartHosts: Set<String> = []
     private(set) var chatBlobImageHosts: Set<String> = []
@@ -1184,6 +1185,7 @@ final class AppModel {
                 screenCastSupportedHosts.remove(hostEvent.hostID)
                 screenCastHosts.remove(hostEvent.hostID)
                 screenCastControlHosts.remove(hostEvent.hostID)
+                screenCastVirtualDisplayHosts.remove(hostEvent.hostID)
                 screenCastUnavailableReasons.removeValue(forKey: hostEvent.hostID)
                 chatRestartHosts.remove(hostEvent.hostID)
                 chatBlobImageHosts.remove(hostEvent.hostID)
@@ -1210,6 +1212,7 @@ final class AppModel {
                 screenCastSupportedHosts.remove(hostID ?? "")
                 screenCastHosts.remove(hostID ?? "")
                 screenCastControlHosts.remove(hostID ?? "")
+                screenCastVirtualDisplayHosts.remove(hostID ?? "")
                 screenCastUnavailableReasons.removeValue(forKey: hostID ?? "")
                 chatRestartHosts.remove(hostID ?? "")
                 chatBlobImageHosts.remove(hostID ?? "")
@@ -1255,10 +1258,16 @@ final class AppModel {
                 } else {
                     screenCastControlHosts.remove(capabilityHostID)
                 }
+                if capability.available, capability.virtualDisplay == true {
+                    screenCastVirtualDisplayHosts.insert(capabilityHostID)
+                } else {
+                    screenCastVirtualDisplayHosts.remove(capabilityHostID)
+                }
             } else {
                 screenCastSupportedHosts.remove(capabilityHostID)
                 screenCastHosts.remove(capabilityHostID)
                 screenCastControlHosts.remove(capabilityHostID)
+                screenCastVirtualDisplayHosts.remove(capabilityHostID)
                 screenCastUnavailableReasons.removeValue(forKey: capabilityHostID)
             }
             if payload.chatRestart == true {

@@ -66,6 +66,15 @@ func RequestControl() bool {
 
 // NewController scopes pointer state and drag cleanup to one viewing session.
 func NewController(windowID uint32) Controller {
+	return newController(windowID, 0)
+}
+
+// NewDisplayController scopes pointer state and drag cleanup to one display.
+func NewDisplayController(displayID uint32) Controller {
+	return newController(0, displayID)
+}
+
+func newController(windowID, displayID uint32) Controller {
 	if !CanControl() {
 		return nil
 	}
@@ -74,7 +83,11 @@ func NewController(windowID uint32) Controller {
 	if err != nil {
 		return nil
 	}
-	controller := &screenController{api: api, capture: capture, display: capture.mainDisplayID()}
+	display := displayID
+	if display == 0 {
+		display = capture.mainDisplayID()
+	}
+	controller := &screenController{api: api, capture: capture, display: display}
 	if windowID != 0 {
 		controller.window = newWindowInput(windowID)
 		if controller.window == nil {

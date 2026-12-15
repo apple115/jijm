@@ -3,9 +3,11 @@
 package screencast
 
 import (
+	"context"
 	"encoding/binary"
 	"os"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -150,5 +152,75 @@ func TestWindowViewportCropsNV12BeforeH264Encoding(t *testing.T) {
 	data, keyframe, err := encoder.encode(frame.buffer)
 	if err != nil || len(data) == 0 || !keyframe {
 		t.Fatalf("could not encode the crop as a keyframe: bytes=%d keyframe=%v err=%v", len(data), keyframe, err)
+	}
+}
+
+func TestListNativeWindows(t *testing.T) {
+	if os.Getenv("JIJM_TEST_SCREENCAST_WINDOWS") != "1" {
+		t.Skip("set JIJM_TEST_SCREENCAST_WINDOWS=1 in a desktop session with Screen Recording permission")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	windows, err := Windows(ctx)
+	if err != nil {
+		t.Fatalf("Windows failed: %v", err)
+	}
+	if len(windows) == 0 {
+		t.Fatal("expected at least one capturable window with a preview")
+	}
+	for _, window := range windows {
+		if len(window.Preview) == 0 {
+			t.Fatalf("window %d (%s) missing preview", window.ID, window.Title)
+		}
+	}
+}
+
+func TestVirtualDisplaySpecValidation(t *testing.T) {
+	if !(VirtualDisplaySpec{Width: 900, Height: 1500, Scale: 2}).Valid() {
+		t.Fatal("expected 900x1500@2x to be valid")
+	}
+	if !(VirtualDisplaySpec{Width: 840, Height: 1680}).Valid() {
+		t.Fatal("expected default scale 840x1680 to be valid")
+	}
+	if (VirtualDisplaySpec{Width: 100, Height: 1500, Scale: 2}).Valid() {
+		t.Fatal("expected too-narrow spec to fail validation")
+	}
+	if (VirtualDisplaySpec{Width: 3000, Height: 3000, Scale: 2}).Valid() {
+		t.Fatal("expected >4096px spec to fail validation")
+	}
+}
+
+func TestVirtualDisplayCaptureLive(t *testing.T) {
+	if os.Getenv("JIJM_TEST_VIRTUAL_DISPLAY") != "1" {
+		t.Skip("set JIJM_TEST_VIRTUAL_DISPLAY=1 in a desktop session with Screen Recording permission")
+	}
+	vd, err := NewVirtualDisplay(VirtualDisplaySpec{Width: 900, Height: 1500, Scale: 2})
+	if err != nil {
+		t.Fatalf("NewVirtualDisplay: %v", err)
+	}
+	defer vd.Close()
+	if vd.DisplayID() == 0 {
+		t.Fatal("expected non-zero virtual display ID")
+	}
+	inAPI, err := loadInput()
+	if err != nil {
+		t.Fatalf("loadInput: %v", err)
+	}
+	bounds := inAPI.bounds(vd.DisplayID())
+	t.Logf("virtual display id=%d bounds=%+v", vd.DisplayID(), bounds)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	frames := 0
+	err = Capture(ctx, Config{DisplayID: vd.DisplayID()}, func(ctx context.Context, frame Frame) error {
+		frames++
+		t.Logf("frame %d: %dx%d keyframe=%v bytes=%d aspect=%.3f", frames, frame.Width, frame.Height, frame.Keyframe, len(frame.Data), frame.SourceAspect)
+		if frames >= 2 {
+			cancel()
+		}
+		return nil
+	})
+	if frames < 2 {
+		t.Fatalf("captured %d frames, err=%v", frames, err)
 	}
 }

@@ -3,10 +3,109 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
+enum ScreenCastVirtualPreset: String, CaseIterable, Identifiable, Equatable {
+    case tall5x3
+    case tall6x3
+    case tall4x3
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tall5x3: return "5:3 长屏"
+        case .tall6x3: return "6:3 超长"
+        case .tall4x3: return "4:3 竖屏"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .tall5x3: return "5:3"
+        case .tall6x3: return "6:3"
+        case .tall4x3: return "4:3"
+        }
+    }
+
+    var resolutionLabel: String {
+        switch self {
+        case .tall5x3: return "900×1500"
+        case .tall6x3: return "840×1680"
+        case .tall4x3: return "960×1280"
+        }
+    }
+
+    /// Logical portrait width / height ratio (height > width).
+    var portraitAspect: CGFloat {
+        switch self {
+        case .tall5x3: return 3.0 / 5.0
+        case .tall6x3: return 3.0 / 6.0
+        case .tall4x3: return 3.0 / 4.0
+        }
+    }
+
+    var trackpadYGain: CGFloat {
+        switch self {
+        case .tall5x3: return 2.3
+        case .tall6x3: return 3.0
+        case .tall4x3: return 1.65
+        }
+    }
+
+    func spec(for containerSize: CGSize, isPad: Bool) -> ScreenCastVirtualDisplay {
+        if containerSize.width > containerSize.height, containerSize.height > 0 {
+            let ratio = containerSize.width / containerSize.height
+            let logicalH = isPad ? 960 : 720
+            let rawW = Int((CGFloat(logicalH) * ratio).rounded())
+            let logicalW = min(1920, max(640, (rawW / 8) * 8))
+            return ScreenCastVirtualDisplay(width: logicalW, height: logicalH, scale: 2)
+        }
+        if isPad, containerSize.width > 0, containerSize.height > 0 {
+            let ratio = containerSize.height / containerSize.width
+            let logicalW = 1024
+            let rawH = Int((CGFloat(logicalW) * ratio).rounded())
+            let logicalH = min(1600, max(768, (rawH / 8) * 8))
+            return ScreenCastVirtualDisplay(width: logicalW, height: logicalH, scale: 2)
+        }
+        switch self {
+        case .tall5x3:
+            return ScreenCastVirtualDisplay(width: 900, height: 1500, scale: 2)
+        case .tall6x3:
+            return ScreenCastVirtualDisplay(width: 840, height: 1680, scale: 2)
+        case .tall4x3:
+            return ScreenCastVirtualDisplay(width: 960, height: 1280, scale: 2)
+        }
+    }
+}
+
+enum ScreenCastSourceMode: Equatable {
+    case desktop
+    case virtual
+    case window(ScreenCastWindow)
+
+    var windowID: UInt32 {
+        if case .window(let w) = self { return w.id }
+        return 0
+    }
+
+    var isVirtual: Bool {
+        if case .virtual = self { return true }
+        return false
+    }
+
+    func label(preset: ScreenCastVirtualPreset) -> String {
+        switch self {
+        case .desktop: return "桌面"
+        case .virtual: return "虚拟桌面 · \(preset.title)"
+        case .window(let w): return w.label
+        }
+    }
+}
+
 struct ScreenCastView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
+    @AppStorage("jijm.screencast.virtualPreset") private var storedVirtualPreset = ScreenCastVirtualPreset.tall5x3.rawValue
 
     let hostID: String
     var onClose: (() -> Void)? = nil
@@ -24,7 +123,8 @@ struct ScreenCastView: View {
     @State private var locked = false
     @State private var keyboardVisible = false
     @State private var showControls = false
-    @State private var source: ScreenCastWindow?
+    @State private var sourceMode: ScreenCastSourceMode = .desktop
+    @State private var virtualSpec: ScreenCastVirtualDisplay?
     @State private var showSources = false
     @State private var camera = ScreenCastCamera()
     @State private var pointer = CGPoint(x: 0.5, y: 0.5)
@@ -33,7 +133,19 @@ struct ScreenCastView: View {
     @State private var pictureInPictureError: String?
     @FocusState private var hardwareFocused: Bool
 
-    private var windowID: UInt32 { source?.id ?? 0 }
+    private var virtualPreset: ScreenCastVirtualPreset {
+        ScreenCastVirtualPreset(rawValue: storedVirtualPreset) ?? .tall5x3
+    }
+
+    private var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    private var supportsVirtualDisplay: Bool {
+        model.screenCastVirtualDisplayHosts.contains(hostID)
+    }
+
+    private var windowID: UInt32 { sourceMode.windowID }
     private var canControl: Bool {
         controlCapability ?? (windowID == 0 && model.screenCastControlHosts.contains(hostID))
     }
@@ -55,43 +167,30 @@ struct ScreenCastView: View {
     private var castingBody: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let picture = camera.image(aspect: sourceAspect, in: size)
+            let splitPortraitVirtual = sourceMode.isVirtual && !isPad && size.height > size.width
+            let desiredSpec = sourceMode.isVirtual ? virtualPreset.spec(for: size, isPad: isPad) : nil
+            let stageSize = splitStageSize(in: size, splitPortraitVirtual: splitPortraitVirtual)
+            let picture = camera.image(aspect: sourceAspect, in: stageSize)
             let viewport = receivedFrame && error == nil && controlCapability != nil
-                ? camera.viewport(aspect: sourceAspect, in: size, displayScale: displayScale) : nil
-            ZStack {
-                stage(picture: picture)
-                if let error {
-                    VStack(spacing: 10) {
-                        Image(systemName: "wifi.slash")
-                            .font(.title3)
-                        Text(error)
-                            .multilineTextAlignment(.center)
-                        Button("重新连接") {
-                            locked = true
-                            resetSurface()
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .foregroundStyle(.white)
-                    .padding(20)
-                } else if !receivedFrame {
-                    ProgressView(anchorLabel)
-                        .tint(.white)
-                        .foregroundStyle(.white)
-                }
-                if showControls {
-                    Color.black.opacity(0.12)
-                        .onTapGesture { showControls = false }
-                        .accessibilityHidden(true)
+                ? camera.viewport(aspect: sourceAspect, in: stageSize, displayScale: displayScale) : nil
+
+            Group {
+                if splitPortraitVirtual {
+                    portraitVirtualBody(
+                        totalSize: size,
+                        stageSize: stageSize,
+                        picture: picture
+                    )
+                } else {
+                    immersiveBody(size: size, picture: picture)
                 }
             }
             .frame(width: size.width, height: size.height)
-            .clipped()
-            .overlay(alignment: .bottomTrailing) {
-                if !keyboardVisible {
-                    if showControls { controls(size: size).padding(12) }
-                    else { controlButton.padding(12) }
-                }
+            .onAppear {
+                syncVirtualSpecIfNeeded(desiredSpec)
+            }
+            .onChange(of: desiredSpec) { _, next in
+                syncVirtualSpecIfNeeded(next)
             }
             .task(id: viewport) {
                 guard let viewport else { return }
@@ -119,8 +218,10 @@ struct ScreenCastView: View {
             }
         }
         .task(id: overviewRenderer != nil && detailRenderer != nil &&
+              (!sourceMode.isVirtual || virtualSpec != nil) &&
               (scenePhase == .active || pictureInPictureActive) ? surfaceID : nil) {
             guard let overviewRenderer, let detailRenderer,
+                  !sourceMode.isVirtual || virtualSpec != nil,
                   scenePhase == .active || pictureInPictureActive else { return }
             await play(overviewRenderer, detail: detailRenderer)
         }
@@ -145,11 +246,272 @@ struct ScreenCastView: View {
             hardwareFocused = keyboardEnabled && !visible
         }
         .sheet(isPresented: $showSources) {
-            ScreenCastSources(hostID: hostID, selected: receivedFrame ? windowID : nil, choose: selectSource)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(.clear)
+            ScreenCastSources(
+                hostID: hostID,
+                selectedMode: receivedFrame || sourceMode.isVirtual ? sourceMode : nil,
+                supportsVirtualDisplay: supportsVirtualDisplay,
+                virtualPreset: virtualPreset,
+                choose: selectSourceMode
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(.clear)
         }
+    }
+
+    private func splitStageSize(in total: CGSize, splitPortraitVirtual: Bool) -> CGSize {
+        guard splitPortraitVirtual else { return total }
+        let horizontalInset: CGFloat = 12
+        let stageW = max(1, total.width - horizontalInset)
+        let idealH = stageW / virtualPreset.portraitAspect
+        // Keep the display tall while always reserving room for the Liquid Glass
+        // control strip + a compact thumb trackpad (or keyboard).
+        let reservedBottom: CGFloat = keyboardVisible ? 56 : (virtualPreset == .tall6x3 ? 122 : 146)
+        let stageH = max(180, min(idealH, total.height - reservedBottom))
+        return CGSize(width: stageW, height: stageH)
+    }
+
+    private func immersiveBody(size: CGSize, picture: CGRect) -> some View {
+        ZStack {
+            stage(picture: picture, detachedControl: false)
+            stageStatusOverlay
+            if showControls {
+                Color.black.opacity(0.12)
+                    .onTapGesture { showControls = false }
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .overlay(alignment: .bottomTrailing) {
+            if !keyboardVisible {
+                if showControls { controls(size: size).padding(12) }
+                else { controlButton.padding(12) }
+            }
+        }
+    }
+
+    private func portraitVirtualBody(totalSize: CGSize, stageSize: CGSize, picture: CGRect) -> some View {
+        VStack(spacing: 8) {
+            ZStack {
+                stage(picture: picture, detachedControl: true)
+                stageStatusOverlay
+            }
+            .frame(width: stageSize.width, height: stageSize.height)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.top, 2)
+
+            virtualGlassToolbar(stageSize: stageSize)
+
+            if !keyboardVisible {
+                detachedGlassTrackpad(picture: picture, stageSize: stageSize)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+            }
+        }
+        .frame(width: totalSize.width, height: totalSize.height, alignment: .top)
+    }
+
+    @ViewBuilder
+    private var stageStatusOverlay: some View {
+        if let error {
+            VStack(spacing: 10) {
+                Image(systemName: "wifi.slash")
+                    .font(.title3)
+                Text(error)
+                    .multilineTextAlignment(.center)
+                Button("重新连接") {
+                    locked = true
+                    resetSurface()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .foregroundStyle(.white)
+            .padding(20)
+        } else if !receivedFrame {
+            ProgressView(anchorLabel)
+                .tint(.white)
+                .foregroundStyle(.white)
+        }
+    }
+
+    private func virtualGlassToolbar(stageSize: CGSize) -> some View {
+        HStack(spacing: 8) {
+            Menu {
+                Section("虚拟屏比例") {
+                    ForEach(ScreenCastVirtualPreset.allCases) { preset in
+                        Button {
+                            selectVirtualPreset(preset)
+                        } label: {
+                            if preset == virtualPreset {
+                                Label("\(preset.title) (\(preset.resolutionLabel))", systemImage: "checkmark")
+                            } else {
+                                Text("\(preset.title) (\(preset.resolutionLabel))")
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    showSources = true
+                } label: {
+                    Label("切换投屏来源…", systemImage: "macwindow")
+                }
+                Button {
+                    selectSourceMode(.desktop)
+                } label: {
+                    Label("切回 Mac 主屏", systemImage: "display")
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "rectangle.portrait.on.rectangle.portrait")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(virtualPreset.shortTitle)
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .opacity(0.7)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .jijmFloatingSurface(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("虚拟屏比例与来源")
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    glassToolButton(symbol: "keyboard", active: keyboardVisible, label: "键盘") {
+                        keyboardVisible.toggle()
+                    }
+                    .disabled(!keyboardEnabled)
+
+                    glassToolButton(
+                        symbol: locked ? "lock" : "lock.open",
+                        active: !locked,
+                        label: locked ? "开始操控" : "只看"
+                    ) {
+                        if !locked { send(ScreenCastInput(action: "release")) }
+                        locked.toggle()
+                    }
+                    .disabled(!canControl)
+
+                    glassKeyChip("⌘C", label: "复制") {
+                        send(ScreenCastInput(action: "key", key: "c", modifiers: 8))
+                    }
+                    .disabled(!keyboardEnabled)
+
+                    glassKeyChip("⌘V", label: "粘贴") {
+                        send(ScreenCastInput(action: "key", key: "v", modifiers: 8))
+                    }
+                    .disabled(!keyboardEnabled)
+
+                    glassKeyChip("Esc", label: "Esc") {
+                        send(ScreenCastInput(action: "key", key: "esc"))
+                    }
+                    .disabled(!keyboardEnabled)
+
+                    if camera.zoom > 1 {
+                        glassKeyChip("1×", label: "恢复缩放") {
+                            camera.reset()
+                        }
+                    }
+
+                    if pictureInPicture.isSupported {
+                        glassToolButton(
+                            symbol: "pip",
+                            active: pictureInPictureActive,
+                            label: pictureInPictureActive ? "关闭画中画" : "画中画"
+                        ) {
+                            pictureInPicture.toggle()
+                        }
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .jijmFloatingSurface(in: Circle(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("结束投屏")
+            }
+        }
+        .padding(.horizontal, 10)
+        .jijmGlassGroup()
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func glassToolButton(
+        symbol: String,
+        active: Bool = false,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(active ? Theme.accent : .white)
+                .frame(width: 36, height: 36)
+                .jijmFloatingSurface(in: Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func glassKeyChip(_ text: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(.horizontal, 10)
+                .frame(height: 36)
+                .jijmFloatingSurface(in: Capsule(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func detachedGlassTrackpad(picture: CGRect, stageSize: CGSize) -> some View {
+        ZStack {
+            Text(inputEnabled ? "触控板" : (locked ? "只看模式" : "等待画面"))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.32))
+                .allowsHitTesting(false)
+
+            if receivedFrame && error == nil {
+                ScreenCastTrackpad(
+                    picture: picture,
+                    pointer: pointer,
+                    controlling: inputEnabled,
+                    forwardsDoubleClick: controlCapability != nil,
+                    detached: true,
+                    sensitivityX: 1.4,
+                    sensitivityY: virtualPreset.trackpadYGain,
+                    send: send,
+                    moved: { pointer = $0 },
+                    zoomed: { scale, start, end, _ in
+                        camera.pinch(scale: scale, from: start, to: end, aspect: sourceAspect, in: stageSize)
+                    },
+                    panned: { delta, _ in
+                        camera.pan(delta, aspect: sourceAspect, in: stageSize)
+                    }
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
+        .environment(\.colorScheme, .dark)
+        .accessibilityIdentifier("screenCast.virtualTrackpad")
     }
 
     private func unavailableView(_ message: String) -> some View {
@@ -190,7 +552,7 @@ struct ScreenCastView: View {
 
     private var anchorLabel: String { "正在连接 \(hostName)" }
 
-    private func stage(picture: CGRect) -> some View {
+    private func stage(picture: CGRect, detachedControl: Bool) -> some View {
         let id = surfaceID
         let detail = detailRegion?.inImage(picture) ?? .zero
         return ZStack {
@@ -218,7 +580,7 @@ struct ScreenCastView: View {
 
             if receivedFrame && error == nil {
                 ScreenCastTrackpad(
-                    picture: picture, pointer: pointer, controlling: inputEnabled,
+                    picture: picture, pointer: pointer, controlling: detachedControl ? false : inputEnabled,
                     forwardsDoubleClick: controlCapability != nil, send: send,
                     moved: { pointer = $0 },
                     zoomed: { scale, start, end, size in
@@ -263,7 +625,7 @@ struct ScreenCastView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(hostName).font(.headline)
-                    Text(source?.label ?? "桌面")
+                    Text(sourceMode.label(preset: virtualPreset))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -275,8 +637,15 @@ struct ScreenCastView: View {
                 .accessibilityLabel("收起投屏控制")
             }
             HStack(spacing: 4) {
-                controlAction("桌面", "display", selected: receivedFrame && source == nil) { selectSource(nil) }
-                controlAction("选择窗口", "macwindow", selected: source != nil) {
+                controlAction("桌面", "display", selected: receivedFrame && sourceMode == .desktop) {
+                    selectSourceMode(.desktop)
+                }
+                if supportsVirtualDisplay {
+                    controlAction("虚拟桌面", "rectangle.portrait.on.rectangle.portrait", selected: sourceMode.isVirtual) {
+                        selectSourceMode(.virtual)
+                    }
+                }
+                controlAction("选择窗口", "macwindow", selected: windowID != 0) {
                     showControls = false
                     showSources = true
                 }
@@ -368,15 +737,43 @@ struct ScreenCastView: View {
         }
     }
 
-    private func selectSource(_ window: ScreenCastWindow?) {
+    private func selectSourceMode(_ mode: ScreenCastSourceMode) {
         showSources = false
         showControls = false
-        guard window?.id != source?.id else { return }
-        source = window
+        guard mode != sourceMode else { return }
+        sourceMode = mode
+        if !mode.isVirtual {
+            virtualSpec = nil
+        }
         keyboardVisible = false
         camera.reset()
         pointer = CGPoint(x: 0.5, y: 0.5)
         resetSurface()
+    }
+
+    private func selectVirtualPreset(_ preset: ScreenCastVirtualPreset) {
+        guard preset != virtualPreset else { return }
+        storedVirtualPreset = preset.rawValue
+        camera.reset()
+        pointer = CGPoint(x: 0.5, y: 0.5)
+        if sourceMode.isVirtual {
+            virtualSpec = nil
+            resetSurface()
+        }
+    }
+
+    private func syncVirtualSpecIfNeeded(_ next: ScreenCastVirtualDisplay?) {
+        guard sourceMode.isVirtual else {
+            virtualSpec = nil
+            return
+        }
+        guard let next, next != virtualSpec else { return }
+        let hadSpec = virtualSpec != nil
+        virtualSpec = next
+        if hadSpec {
+            camera.reset()
+            resetSurface()
+        }
     }
 
     private func resetSurface() {
@@ -408,7 +805,8 @@ struct ScreenCastView: View {
         }
         let current = surfaceID
         do {
-            try await client.watchScreen(windowID: windowID) { frame in
+            let activeVirtual = sourceMode.isVirtual ? virtualSpec : nil
+            try await client.watchScreen(windowID: windowID, virtualDisplay: activeVirtual) { frame in
                 let header = frame.header
                 let region = header.screenRegion
                 let isDetail = region != nil && region != .full
@@ -471,8 +869,10 @@ private struct ScreenCastSources: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let hostID: String
-    let selected: UInt32?
-    let choose: (ScreenCastWindow?) -> Void
+    let selectedMode: ScreenCastSourceMode?
+    let supportsVirtualDisplay: Bool
+    let virtualPreset: ScreenCastVirtualPreset
+    let choose: (ScreenCastSourceMode) -> Void
     @State private var windows: [ScreenCastWindow] = []
     @State private var loading = true
     @State private var error: String?
@@ -487,8 +887,15 @@ private struct ScreenCastSources: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
-                sectionTitle("屏幕", count: 1)
-                desktopCard
+                sectionTitle("屏幕", count: supportsVirtualDisplay ? 2 : 1)
+                if supportsVirtualDisplay {
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        desktopCard
+                        virtualDisplayCard
+                    }
+                } else {
+                    desktopCard
+                }
                 sectionTitle("窗口", count: windows.count)
                 windowContent
             }
@@ -585,14 +992,27 @@ private struct ScreenCastSources: View {
     private var desktopCard: some View {
         sourceCard(
             title: "桌面",
-            detail: "当前 Mac 桌面",
+            detail: "当前 Mac 主屏",
             symbol: "display",
-            id: 0,
+            isSelected: selectedMode == .desktop,
             preview: nil
         ) {
-            choose(nil)
+            choose(.desktop)
         }
         .accessibilityIdentifier("screenCast.source.desktop")
+    }
+
+    private var virtualDisplayCard: some View {
+        sourceCard(
+            title: "虚拟桌面",
+            detail: "独立副屏 · \(virtualPreset.title)",
+            symbol: "rectangle.portrait.on.rectangle.portrait",
+            isSelected: selectedMode?.isVirtual == true,
+            preview: nil
+        ) {
+            choose(.virtual)
+        }
+        .accessibilityIdentifier("screenCast.source.virtual")
     }
 
     @ViewBuilder
@@ -632,10 +1052,10 @@ private struct ScreenCastSources: View {
                         title: window.title,
                         detail: window.owner,
                         symbol: "macwindow",
-                        id: window.id,
+                        isSelected: selectedMode?.windowID == window.id,
                         preview: window.preview
                     ) {
-                        choose(window)
+                        choose(.window(window))
                     }
                     .accessibilityIdentifier("screenCast.source.window.\(window.id)")
                 }
@@ -647,7 +1067,7 @@ private struct ScreenCastSources: View {
         title: String,
         detail: String,
         symbol: String,
-        id: UInt32,
+        isSelected: Bool,
         preview: Data?,
         action: @escaping () -> Void
     ) -> some View {
@@ -666,6 +1086,8 @@ private struct ScreenCastSources: View {
                             .scaledToFit()
                     } else if symbol == "display" {
                         desktopIllustration
+                    } else if symbol == "rectangle.portrait.on.rectangle.portrait" {
+                        virtualDisplayIllustration
                     } else {
                         Image(systemName: symbol)
                             .font(.system(size: 30, weight: .light))
@@ -674,7 +1096,7 @@ private struct ScreenCastSources: View {
                 }
                 .aspectRatio(16 / 10, contentMode: .fit)
                 .overlay(alignment: .topTrailing) {
-                    if selected == Optional(id) {
+                    if isSelected {
                         Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(.white)
@@ -707,15 +1129,44 @@ private struct ScreenCastSources: View {
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(selected == Optional(id) ? Theme.text.opacity(0.7) : Theme.line,
-                            lineWidth: selected == Optional(id) ? 2 : 0.5)
+                    .stroke(isSelected ? Theme.text.opacity(0.7) : Theme.line,
+                            lineWidth: isSelected ? 2 : 0.5)
                     .allowsHitTesting(false)
             }
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title)，\(detail)\(selected == Optional(id) ? "，已选择" : "")")
-        .accessibilityAddTraits(selected == Optional(id) ? .isSelected : [])
+        .accessibilityLabel("\(title)，\(detail)\(isSelected ? "，已选择" : "")")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var virtualDisplayIllustration: some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 5)
+                .fill(.white.opacity(0.08))
+                .frame(width: 58, height: 42)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.75)
+                }
+            VStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(LinearGradient(
+                        colors: [Theme.accent.opacity(0.45), Theme.accent.opacity(0.14)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
+                    .frame(width: 34, height: 54)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(.white.opacity(0.42), lineWidth: 1)
+                    }
+                Capsule()
+                    .fill(.white.opacity(0.24))
+                    .frame(width: 24, height: 3)
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private var desktopIllustration: some View {

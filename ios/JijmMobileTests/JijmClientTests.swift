@@ -2165,6 +2165,31 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testWatchScreenOverRelayOpensRelayTransport() async throws {
+        let pairing = makeRelayPairing(hosts: [])
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let path = await client.currentConnectionPath()
+        XCTAssertEqual(path?.isRelay, true)
+        XCTAssertEqual(counter.count, 0)
+        XCTAssertEqual(counter.relayCount, 1)
+
+        let watchTask = Task {
+            try await client.watchScreen(windowID: 0) { _ in }
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline && counter.relayCount < 2 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(counter.count, 0)
+        XCTAssertEqual(counter.relayCount, 2, "watchScreen over relay should dial a relay screen transport")
+        watchTask.cancel()
+        _ = try? await watchTask.value
+        await client.disconnect()
+    }
+
     private func waitForEpoch(
         _ epoch: String,
         client: JijmClient,

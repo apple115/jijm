@@ -6,6 +6,9 @@ struct ScreenCastTrackpad: UIViewRepresentable {
     let pointer: CGPoint
     let controlling: Bool
     let forwardsDoubleClick: Bool
+    var detached: Bool = false
+    var sensitivityX: CGFloat = 1.35
+    var sensitivityY: CGFloat = 2.0
     let send: (ScreenCastInput) -> Void
     let moved: (CGPoint) -> Void
     let zoomed: (CGFloat, CGPoint, CGPoint, CGSize) -> Void
@@ -141,23 +144,36 @@ struct ScreenCastTrackpad: UIViewRepresentable {
         }
 
         private func movePointer(_ delta: CGPoint) -> CGPoint {
-            guard let trackpad, !trackpad.picture.isEmpty else { return .zero }
+            guard let trackpad else { return .zero }
+            let dx: CGFloat
+            let dy: CGFloat
+            if trackpad.detached {
+                guard bounds.width > 1, bounds.height > 1 else { return trackpad.pointer }
+                dx = (delta.x / bounds.width) * trackpad.sensitivityX
+                dy = (delta.y / bounds.height) * trackpad.sensitivityY
+            } else {
+                guard !trackpad.picture.isEmpty else { return .zero }
+                dx = delta.x / trackpad.picture.width
+                dy = delta.y / trackpad.picture.height
+            }
             let point = CGPoint(
-                x: min(1, max(0, trackpad.pointer.x + delta.x / trackpad.picture.width)),
-                y: min(1, max(0, trackpad.pointer.y + delta.y / trackpad.picture.height))
+                x: min(1, max(0, trackpad.pointer.x + dx)),
+                y: min(1, max(0, trackpad.pointer.y + dy))
             )
             trackpad.moved(point)
             // With a zoomed picture, follow the pointer only at the edges.
-            let frame = trackpad.picture
-            let x = frame.minX + point.x * frame.width
-            let y = frame.minY + point.y * frame.height
-            let allowed = bounds.insetBy(dx: 14, dy: 14)
-            if !allowed.isEmpty {
-                let correction = CGPoint(
-                    x: min(allowed.maxX, max(allowed.minX, x)) - x,
-                    y: min(allowed.maxY, max(allowed.minY, y)) - y
-                )
-                if correction != .zero { trackpad.panned(correction, bounds.size) }
+            if !trackpad.detached, !trackpad.picture.isEmpty {
+                let frame = trackpad.picture
+                let x = frame.minX + point.x * frame.width
+                let y = frame.minY + point.y * frame.height
+                let allowed = bounds.insetBy(dx: 14, dy: 14)
+                if !allowed.isEmpty {
+                    let correction = CGPoint(
+                        x: min(allowed.maxX, max(allowed.minX, x)) - x,
+                        y: min(allowed.maxY, max(allowed.minY, y)) - y
+                    )
+                    if correction != .zero { trackpad.panned(correction, bounds.size) }
+                }
             }
             return point
         }

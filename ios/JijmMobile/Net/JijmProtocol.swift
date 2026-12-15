@@ -1830,16 +1830,24 @@ struct TerminalEventPayload: Decodable, Equatable, Sendable {
 struct ScreenCastCapability: Decodable, Equatable, Sendable {
     let available: Bool
     let canControl: Bool
+    let virtualDisplay: Bool?
     let reason: String?
 
     enum CodingKeys: String, CodingKey {
         case available
         case canControl = "can_control"
+        case virtualDisplay = "virtual_display"
         case reason
     }
 }
 
-struct ScreenCastWindow: Decodable, Identifiable, Sendable {
+struct ScreenCastVirtualDisplay: Codable, Equatable, Sendable {
+    let width: Int
+    let height: Int
+    let scale: Int
+}
+
+struct ScreenCastWindow: Decodable, Equatable, Identifiable, Sendable {
     let id: UInt32
     let title: String
     let owner: String

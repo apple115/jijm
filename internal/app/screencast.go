@@ -19,6 +19,14 @@ func (a *App) NewScreenController(windowID uint32) screencast.Controller {
 	return screencast.NewController(windowID)
 }
 
+func (a *App) NewVirtualDisplay(spec screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error) {
+	return screencast.NewVirtualDisplay(spec)
+}
+
+func (a *App) NewDisplayController(displayID uint32) screencast.Controller {
+	return screencast.NewDisplayController(displayID)
+}
+
 func (a *App) ScreenCastWindows(ctx context.Context) ([]screencast.Window, error) {
 	return screencast.Windows(ctx)
 }
