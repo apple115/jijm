@@ -130,7 +130,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(dotColor), s.NoShrink(true))
 
 		if counts.running > 0 {
-			agentStatusTag(fmt.Sprintf("运行 %d", counts.running), s.Palette.Warning, s.Palette.SurfaceHover)
+			agentStatusTag(agentStatusRunningLabel(st, counts.running), s.Palette.Warning, s.Palette.SurfaceHover)
 		}
 		if counts.loops > 0 {
 			agentStatusTag(fmt.Sprintf("循环 %d", counts.loops), s.Palette.Success, s.Palette.SurfaceHover)
@@ -153,7 +153,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 func agentStatusPreview(st chatAgentStatus) string {
 	for _, act := range st.Activities {
 		if act.Kind == chatActivityTask && act.Status == chatActivityRunning {
-			return act.Title
+			return agentActivityPreview(act)
 		}
 	}
 	for _, act := range st.Activities {
@@ -178,6 +178,37 @@ func agentStatusPreview(st chatAgentStatus) string {
 		return act.Title
 	}
 	return ""
+}
+
+// agentStatusRunningLabel names what is running. A background subagent is not
+// a command the person started and forgot; saying "子 Agent" is what explains
+// why the parent turn ended while work is still going on.
+func agentStatusRunningLabel(st chatAgentStatus, running int) string {
+	subagents := 0
+	for _, act := range st.Activities {
+		if act.Kind == chatActivityTask && act.Status == chatActivityRunning && act.Tool == "invoke_subagent" {
+			subagents++
+		}
+	}
+	if subagents == running {
+		return fmt.Sprintf("子 Agent 运行 %d", running)
+	}
+	return fmt.Sprintf("运行 %d", running)
+}
+
+// agentActivityPreview is the chip's one-line answer to "what is running".
+// Subagent roles are often the generic "Subagent"; the prompt detail tells a
+// person more than that placeholder does.
+func agentActivityPreview(act chatAgentActivity) string {
+	title := strings.TrimSpace(act.Title)
+	detail := strings.TrimSpace(act.Detail)
+	if detail != "" && (title == "" || strings.EqualFold(title, "subagent") || title == "子 Agent") {
+		return detail
+	}
+	if title != "" {
+		return title
+	}
+	return detail
 }
 
 func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnapshot) {
@@ -207,7 +238,7 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 				agentStatusTag(snap.engine, s.Palette.TextMuted, s.Palette.SurfaceHover)
 			}
 			if counts.running > 0 {
-				agentStatusTag(fmt.Sprintf("运行 %d", counts.running), s.Palette.Warning, s.Palette.SurfaceHover)
+				agentStatusTag(agentStatusRunningLabel(st, counts.running), s.Palette.Warning, s.Palette.SurfaceHover)
 			}
 			ui.Box().Style(s.Grow(1))
 
@@ -353,6 +384,12 @@ func agentActivityKindLabel(act chatAgentActivity) string {
 	case chatActivityTodo:
 		return "计划"
 	case chatActivityTask:
+		switch act.Tool {
+		case "invoke_subagent":
+			return "子 Agent"
+		case "manage_subagents":
+			return "管理子 Agent"
+		}
 		if act.Tool == "" {
 			return "后台"
 		}

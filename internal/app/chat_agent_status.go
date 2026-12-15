@@ -54,8 +54,10 @@ func applyRemoteChatAgentStatus(l *remoteChatLink, st remote.ChatAgentStatus) {
 		return
 	}
 	c := l.app.chatByID(st.ChatID)
-	if c == nil || !l.app.chatIsRemote(c) ||
-		strings.TrimSpace(c.meta.HostID) != l.record.HostID {
+	// A local row may carry no host id (or the device id); chatHostID resolves
+	// both to this machine's execution host, the same way settings and chat
+	// snapshots do. Comparing the raw binding drops every local status push.
+	if c == nil || l.app.chatHostID(c) != l.record.HostID {
 		return
 	}
 	if prev := c.agentStatus.remote; prev != nil && st.Version > 0 && prev.Version > 0 && st.Version < prev.Version {

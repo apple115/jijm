@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"jijm/internal/engine"
 	"jijm/internal/remote"
 )
@@ -102,6 +104,45 @@ func TestActivityStopInstructionNamesTheEngineTool(t *testing.T) {
 	for _, tc := range cases {
 		if got := activityStopInstruction(tc.activity); got != tc.want {
 			t.Fatalf("instruction = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// A local chat row may carry no host id (or the device id). The host still
+// pushes its agent status over the local link; the chip must accept it so
+// background subagents stay visible after the parent turn ends.
+func TestAgentStatusChipShowsBackgroundSubagentsOnLocalHostChat(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "local-host"}
+	c := a.active()
+	c.meta.HostID = ""
+	l := &remoteChatLink{app: a, chatID: c.meta.ID, record: remoteHostRecord{HostID: "local-host"}}
+	applyRemoteChatAgentStatus(l, remote.ChatAgentStatus{
+		ChatID:  c.meta.ID,
+		Version: 1,
+		Activities: []remote.ChatActivity{
+			{ID: "sub-1", Kind: remote.ChatActivityTask, Tool: "invoke_subagent", Status: remote.ChatActivityRunning, Title: "Subagent", Detail: "Research backend"},
+			{ID: "sub-2", Kind: remote.ChatActivityTask, Tool: "invoke_subagent", Status: remote.ChatActivityRunning, Title: "Subagent", Detail: "Research desktop"},
+		},
+	})
+	if c.agentStatus.remote == nil {
+		t.Fatal("local host agent status was dropped")
+	}
+	tt := ui.NewTester(a.View, float32(1100), float32(720))
+	tt.Frame()
+	for _, want := range []string{"子 Agent 运行 2", "Research backend"} {
+		if !tt.HasText(want) {
+			t.Fatalf("chip missing %q: %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("agent status bar"); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"子 Agent", "Research backend", "Research desktop"} {
+		if !tt.HasText(want) {
+			t.Fatalf("card missing %q: %q", want, tt.Texts())
 		}
 	}
 }
