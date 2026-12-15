@@ -15,7 +15,6 @@ func TestChatTerminalDockRendersTabsAndIsolatesPerChat(t *testing.T) {
 
 	bA := a.chatTerminalBucketFor(chats[0].meta.ID)
 	bA.open = true
-	bA.fetched = true
 	bA.items = []host.ChatTerminalInfo{
 		{Address: "t1", ChatID: chats[0].meta.ID, Name: "Terminal 1", Status: "running", Cwd: "/code/a"},
 		{Address: "t2", ChatID: chats[0].meta.ID, Name: "Terminal 2", Status: "running", Cwd: "/code/a"},

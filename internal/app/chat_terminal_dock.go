@@ -28,7 +28,6 @@ type chatTerminalBucket struct {
 	open     bool
 	loading  bool
 	creating bool
-	fetched  bool
 	err      string
 	items    []host.ChatTerminalInfo
 	active   string
@@ -383,8 +382,6 @@ func (a *App) syncChatTerminalOnChatSwitch() {
 	}
 	if b.open {
 		a.refreshChatTerminals(chat, false)
-	} else if !b.fetched {
-		a.refreshChatTerminals(chat, false)
 	}
 }
 
@@ -420,7 +417,6 @@ func (a *App) refreshChatTerminals(chat *chatState, autoCreate bool) {
 				return
 			}
 			cur.loading = false
-			cur.fetched = true
 			if err != nil {
 				if cur.open {
 					cur.err = err.Error()
@@ -494,7 +490,6 @@ func (a *App) createChatTerminal(chat *chatState) {
 				return
 			}
 			cur.creating = false
-			cur.fetched = true
 			if err != nil {
 				cur.err = err.Error()
 				a.publishUI()
