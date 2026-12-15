@@ -721,7 +721,7 @@ func (r *ChatRuntime) NewChat(projectID string) (string, error) {
 }
 
 func (r *ChatRuntime) CreateChat(params remote.NewChatParams) (string, error) {
-	return r.createChat(params.ProjectID, params.ChatID, params.Title, "")
+	return r.createChat(params.ProjectID, params.ChatID, params.Title, "", params.Settings)
 }
 
 func (r *ChatRuntime) OpenScheduledChat(projectID, title, message string, bypass bool) error {
@@ -737,10 +737,10 @@ func (r *ChatRuntime) OpenScheduledChat(projectID, title, message string, bypass
 }
 
 func (r *ChatRuntime) newChat(projectID, title, mode string) (string, error) {
-	return r.createChat(projectID, "", title, mode)
+	return r.createChat(projectID, "", title, mode, nil)
 }
 
-func (r *ChatRuntime) createChat(projectID, chatID, title, mode string) (string, error) {
+func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, settings *remote.NewChatSettings) (string, error) {
 	if r == nil || r.stopped || r.cfg.Docs == nil {
 		return "", remote.ErrNotReady
 	}
@@ -775,6 +775,28 @@ func (r *ChatRuntime) createChat(projectID, chatID, title, mode string) (string,
 		Created:   now.Unix(),
 		Updated:   now.UnixMilli(),
 		Role:      core.ChatRoleUser,
+	}
+	// A chat created from a local draft carries the settings chosen before
+	// the host had a row for it; otherwise the row's defaults would replace
+	// them. Nil fields keep the defaults above.
+	if settings != nil {
+		if settings.Engine != nil {
+			switch value := strings.ToLower(strings.TrimSpace(*settings.Engine)); value {
+			case "", "claude":
+				meta.Engine = ""
+			default:
+				meta.Engine = value
+			}
+		}
+		if settings.Model != nil {
+			meta.Model = strings.TrimSpace(*settings.Model)
+		}
+		if settings.Effort != nil {
+			meta.Effort = strings.TrimSpace(*settings.Effort)
+		}
+		if settings.Mode != nil {
+			meta.Mode = strings.TrimSpace(*settings.Mode)
+		}
 	}
 	if err := r.cfg.Docs.CreateChatRow(meta); err != nil {
 		return "", err

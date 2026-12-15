@@ -125,10 +125,12 @@ func (a *App) runOutboxHost(hostID string, link *remoteChatLink) {
 
 func (a *App) createHostChatForOutbox(link *remoteChatLink, entry projectionOutboxEntry) bool {
 	title := ""
+	var settings *remote.NewChatSettings
 	if meta, ok := a.projection.ChatMeta(entry.ChatID); ok {
 		title = meta.Title
+		settings = newChatSettings(meta)
 	}
-	if _, err := a.createHostChat(link, entry.ChatID, entry.ProjectID, title); err != nil {
+	if _, err := a.createHostChat(link, entry.ChatID, entry.ProjectID, title, settings); err != nil {
 		a.projection.MarkOutboxError(entry.ID, err.Error())
 		a.submit(func() { a.setOutboxRowState(entry, "error", err.Error()) })
 		return false
@@ -137,11 +139,20 @@ func (a *App) createHostChatForOutbox(link *remoteChatLink, entry projectionOutb
 	return true
 }
 
+// newChatSettings snapshots the settings a local chat already holds, so the
+// host's chat.new creates its row with them instead of replacing the choices
+// made in this window with the host's defaults. Every field is sent: an
+// empty engine, model, effort or mode is a real choice.
+func newChatSettings(meta Chat) *remote.NewChatSettings {
+	engine, model, effort, mode := meta.Engine, meta.Model, meta.Effort, meta.Mode
+	return &remote.NewChatSettings{Engine: &engine, Model: &model, Effort: &effort, Mode: &mode}
+}
+
 // createHostChat materializes chatID on its host and returns the id the host
 // settled on. A chat created in this window lives only in the projection until
 // its first send reaches the host; the send outbox and every live chat write
 // ask for the same creation first, so the host knows the chat.
-func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title string) (string, error) {
+func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title string, settings *remote.NewChatSettings) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	params := map[string]any{
@@ -150,6 +161,9 @@ func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title stri
 	}
 	if title = strings.TrimSpace(title); title != "" && !isDefaultChatTitle(title) {
 		params["title"] = title
+	}
+	if settings != nil {
+		params["settings"] = settings
 	}
 	var result struct {
 		ChatID string `json:"chat_id"`
@@ -191,7 +205,7 @@ func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title stri
 // this window lives only in the projection until its first send reaches the
 // host; unknown_chat therefore materializes it first and retries once. The
 // second result is the id the host settled on.
-func (a *App) callChatSetting(ctx context.Context, link *remoteChatLink, method, chatID, projectID, title, value string) (remote.ChatSettings, string, error) {
+func (a *App) callChatSetting(ctx context.Context, link *remoteChatLink, method, chatID, projectID, title, value string, createSettings *remote.NewChatSettings) (remote.ChatSettings, string, error) {
 	params := map[string]any{
 		"chat_id": chatID,
 		"value":   value,
@@ -201,7 +215,7 @@ func (a *App) callChatSetting(ctx context.Context, link *remoteChatLink, method,
 	if !isRemoteUnknownChatError(err) {
 		return settings, chatID, err
 	}
-	adopted, createErr := a.createHostChat(link, chatID, projectID, title)
+	adopted, createErr := a.createHostChat(link, chatID, projectID, title, createSettings)
 	if createErr != nil {
 		return settings, chatID, createErr
 	}

@@ -344,6 +344,17 @@ type BotDeleter interface {
 	DeleteBot(homeID, botID string) (BotDeleteResult, error)
 }
 
+// NewChatSettings carries the settings the creator already holds for a chat.
+// Nil fields keep the host's defaults; an empty string is an explicit choice
+// (Claude Code, Default model, Inherit effort), so a chat created from a
+// local draft keeps what was chosen before the host knew the chat.
+type NewChatSettings struct {
+	Engine *string `json:"engine,omitempty"`
+	Model  *string `json:"model,omitempty"`
+	Effort *string `json:"effort,omitempty"`
+	Mode   *string `json:"mode,omitempty"`
+}
+
 // NewChatParams carries client-supplied metadata for creating or idempotently
 // adopting a chat row. Empty ChatID lets the host generate an id.
 type NewChatParams struct {
@@ -351,6 +362,7 @@ type NewChatParams struct {
 	ChatID    string
 	Title     string
 	AutoTitle *bool
+	Settings  *NewChatSettings
 }
 
 // ClientChatCreator is implemented by a Backend that can adopt a
@@ -4224,10 +4236,11 @@ func (c *conn) handleRequest(req request) {
 
 	case "chat.new":
 		var params struct {
-			ProjectID string `json:"project_id"`
-			ChatID    string `json:"chat_id"`
-			Title     string `json:"title"`
-			AutoTitle *bool  `json:"auto_title"`
+			ProjectID string           `json:"project_id"`
+			ChatID    string           `json:"chat_id"`
+			Title     string           `json:"title"`
+			AutoTitle *bool            `json:"auto_title"`
+			Settings  *NewChatSettings `json:"settings"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil {
 			c.respondError(req.ID, "bad_request", "malformed params")
@@ -4238,6 +4251,22 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "bad_request", "invalid chat_id")
 			return
 		}
+		if settings := params.Settings; settings != nil {
+			if settings.Engine != nil {
+				value := strings.ToLower(strings.TrimSpace(*settings.Engine))
+				if value != "" && !validEngineValue(value) {
+					c.respondError(req.ID, "bad_request", "unknown engine")
+					return
+				}
+			}
+			if settings.Mode != nil {
+				value := strings.TrimSpace(*settings.Mode)
+				if value != "" && !validPermissionModeValue(value) {
+					c.respondError(req.ID, "bad_request", "unknown permission mode")
+					return
+				}
+			}
+		}
 		var chatID string
 		var callErr error
 		if creator, ok := s.backend.(ClientChatCreator); ok {
@@ -4247,6 +4276,7 @@ func (c *conn) handleRequest(req request) {
 					ChatID:    params.ChatID,
 					Title:     params.Title,
 					AutoTitle: params.AutoTitle,
+					Settings:  params.Settings,
 				})
 			}) {
 				c.respondError(req.ID, "not_ready", "desktop is busy")

@@ -156,10 +156,12 @@ func (a *App) sendRemoteChatPermissionMode(c *chatState) {
 	c.modeRemoteInFlight = true
 	chatID, gen := c.meta.ID, c.generation
 	projectID, title := c.meta.ProjectID, c.meta.Title
+	createSettings := newChatSettings(c.meta)
+	createSettings.Mode = &mode
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		settings, settledID, err := a.callChatSetting(ctx, link, "chat.set_permission", chatID, projectID, title, mode)
+		settings, settledID, err := a.callChatSetting(ctx, link, "chat.set_permission", chatID, projectID, title, mode, createSettings)
 		chatID = settledID
 		a.submit(func() {
 			if seq != c.modeRemoteSeq {

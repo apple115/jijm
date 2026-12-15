@@ -195,7 +195,7 @@ func TestNewChatInheritsTheCatalogOneOpenAlreadyRead(t *testing.T) {
 	}
 	waitCatalog(t, rt, meta.ID, posted)
 
-	fresh, err := rt.createChat("", "", "born knowing", "")
+	fresh, err := rt.createChat("", "", "born knowing", "", nil)
 	if err != nil {
 		t.Fatalf("createChat: %v", err)
 	}

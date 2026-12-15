@@ -89,6 +89,7 @@ func (s remoteChatSession) SetModel(value string) {
 	c.modelWriteDone = done
 	chatID, gen := c.meta.ID, c.generation
 	projectID, title := c.meta.ProjectID, c.meta.Title
+	createSettings := newChatSettings(c.meta)
 	go func() {
 		defer close(done)
 		if previous != nil {
@@ -96,7 +97,7 @@ func (s remoteChatSession) SetModel(value string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		settings, settledID, err := s.app.callChatSetting(ctx, l, "chat.set_model", chatID, projectID, title, value)
+		settings, settledID, err := s.app.callChatSetting(ctx, l, "chat.set_model", chatID, projectID, title, value, createSettings)
 		chatID = settledID
 		s.app.submit(func() {
 			if c.meta.ID != chatID || c.generation != gen || c.modelSeq != seq {
@@ -140,6 +141,7 @@ func (s remoteChatSession) SetEffort(value string) {
 	c.effortWriteDone = done
 	chatID, gen := c.meta.ID, c.generation
 	projectID, title := c.meta.ProjectID, c.meta.Title
+	createSettings := newChatSettings(c.meta)
 	go func() {
 		defer close(done)
 		if previous != nil {
@@ -147,7 +149,7 @@ func (s remoteChatSession) SetEffort(value string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		settings, settledID, err := s.app.callChatSetting(ctx, l, "chat.set_effort", chatID, projectID, title, value)
+		settings, settledID, err := s.app.callChatSetting(ctx, l, "chat.set_effort", chatID, projectID, title, value, createSettings)
 		chatID = settledID
 		s.app.submit(func() {
 			if c.meta.ID != chatID || c.generation != gen || c.effortSeq != seq {

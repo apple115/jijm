@@ -1569,6 +1569,57 @@ func TestServerClientChatNewAdoptsIDAndRejectsInvalid(t *testing.T) {
 	}
 }
 
+func TestServerChatNewCarriesLaunchSettings(t *testing.T) {
+	base := newFakeBackend()
+	backend := &clientCreatorBackend{fakeBackend: base}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "chat.new", map[string]any{
+		"project_id": "proj-1",
+		"chat_id":    "abcd1234",
+		"settings": map[string]any{
+			"engine": "claude",
+			"model":  "opus",
+			"effort": "",
+			"mode":   "auto",
+		},
+	})
+	if !resp.OK {
+		t.Fatalf("chat.new with settings failed: %+v", resp.Error)
+	}
+	backend.mu.Lock()
+	calls := append([]NewChatParams(nil), backend.created...)
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0].Settings == nil {
+		t.Fatalf("CreateChat calls = %+v, want settings", calls)
+	}
+	got := calls[0].Settings
+	if got.Engine == nil || *got.Engine != "claude" || got.Model == nil || *got.Model != "opus" ||
+		got.Effort == nil || *got.Effort != "" || got.Mode == nil || *got.Mode != "auto" {
+		t.Fatalf("settings = %+v", got)
+	}
+
+	for name, settings := range map[string]map[string]any{
+		"engine": {"engine": "unknown"},
+		"mode":   {"mode": "wild"},
+	} {
+		resp = client.request(t, "chat.new", map[string]any{
+			"project_id": "proj-1",
+			"chat_id":    "abcd1234",
+			"settings":   settings,
+		})
+		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+			t.Fatalf("bad %s response = %+v, want bad_request", name, resp)
+		}
+	}
+	backend.mu.Lock()
+	if len(backend.created) != 1 {
+		t.Fatalf("rejected settings reached CreateChat: %+v", backend.created)
+	}
+	backend.mu.Unlock()
+}
+
 func TestServerChatInterrupt(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)

@@ -1304,6 +1304,63 @@ func TestChatRuntimeCreateChatIdempotent(t *testing.T) {
 	})
 }
 
+// A chat created from a local draft must keep the engine, model, effort and
+// mode the creator already chose instead of the host's row defaults.
+func TestChatRuntimeCreateChatKeepsClientSettings(t *testing.T) {
+	svc := openRuntimeService(t)
+	loop := newSessionLoop()
+	defer loop.stop()
+	r, _, _ := newFakeSessionRuntime(t, svc, loop)
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	str := func(v string) *string { return &v }
+	loop.do(t, func() {
+		id, err := r.CreateChat(remote.NewChatParams{
+			ProjectID: "p1",
+			ChatID:    "ab12cd34",
+			Settings: &remote.NewChatSettings{
+				Engine: str("claude"),
+				Model:  str("opus"),
+				Effort: str(""),
+				Mode:   str("auto"),
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateChat with settings: %v", err)
+		}
+		meta, ok := svc.ChatMeta(id)
+		if !ok {
+			t.Fatal("created chat row missing")
+		}
+		if meta.Engine != "" || meta.Model != "opus" || meta.Effort != "" || meta.Mode != "auto" {
+			t.Fatalf("stored chat meta = %+v, want claude/opus/inherit/auto", meta)
+		}
+
+		// No settings keeps the product defaults.
+		id2, err := r.CreateChat(remote.NewChatParams{ProjectID: "p1", ChatID: "ab12cd35"})
+		if err != nil {
+			t.Fatalf("CreateChat with defaults: %v", err)
+		}
+		plain, ok := svc.ChatMeta(id2)
+		if !ok {
+			t.Fatal("default chat row missing")
+		}
+		if plain.Engine != core.DefaultChatEngine || plain.Effort != core.DefaultEffort || plain.Model != "" {
+			t.Fatalf("default chat meta = %+v, want engine=%q effort=%q empty model", plain, core.DefaultChatEngine, core.DefaultEffort)
+		}
+
+		// The runtime session must already see the created row's settings.
+		settings, err := r.ChatSettings(id)
+		if err != nil {
+			t.Fatalf("ChatSettings: %v", err)
+		}
+		if settings.Model != "opus" || settings.Effort != "" || settings.Mode != "auto" || settings.EffectiveModel != "opus" {
+			t.Fatalf("created chat settings = %+v", settings)
+		}
+	})
+}
+
 func TestChatRuntimeTextDeltaStreamingAndFinalize(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "12345678")
