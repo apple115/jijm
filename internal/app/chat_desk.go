@@ -84,12 +84,13 @@ func (a *App) historyHidden(width float32) bool {
 // windowControlInset and windowControlTop place the close button in the
 // 42 DIP band. They follow Chrome's taller macOS tab strip rather than the
 // 28 DIP native title bar: the group is inset from the rounded corner and
-// centered on the band's midline. left is where the band's content starts
-// (the rail's 10 DIP inset, or the 12 DIP padding of the full-width
-// collapsed band).
+// sits slightly below the band's geometric midline for optical balance with
+// the heavy New chat pill. left is where the band's content starts (the
+// rail's 10 DIP inset, or the 12 DIP padding of the full-width collapsed
+// band).
 const (
 	windowControlInset float32 = 16
-	windowControlTop   float32 = 14
+	windowControlTop   float32 = 16
 )
 
 func windowButtons(left float32) {
@@ -102,8 +103,8 @@ func windowButtons(left float32) {
 		reserve = max(reserve, bar.Left+6-left)
 		ui.Box().Style(s.Width(reserve), s.NoShrink(true))
 	} else {
-		ui.Box().Style(s.Width(60), s.NoShrink(true), s.Margin(0, 0, 0, windowControlInset-left)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
+		ui.Box().Style(s.Width(60), s.Height(workbenchBandHeight), s.NoShrink(true), s.Margin(0, 0, 0, windowControlInset-left)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Margin(windowControlTop, 0, 0, 0)).Children(func() {
 				for _, def := range []struct {
 					label string
 					color s.Color

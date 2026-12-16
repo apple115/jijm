@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -202,9 +203,9 @@ func TestChatListRowsKeepClearOfScrollbar(t *testing.T) {
 }
 
 // TestWorkbenchBandAlignsWindowControls pins the top band's geometry: the
-// native traffic lights sit at the standard inset and share one center line
-// with the sidebar toggle and New chat, in both the rail and collapsed
-// layouts.
+// native traffic lights sit at the shared inset and vertical seat in both
+// the rail and collapsed layouts, while the sidebar toggle and New chat
+// stay centered on the band's midline.
 func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
 	a, tt, _ := composerChatFixture(t)
 	tt.Resize(1280, 800)
@@ -231,8 +232,8 @@ func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
 			if r.X != wantX || r.Y != windowControlTop || r.W != 14 || r.H != 14 {
 				t.Fatalf("%s %s = %+v, want 14 DIP at (%v, %v)", mode, label, r, wantX, windowControlTop)
 			}
-			if r.Center().Y != bar.Center().Y {
-				t.Fatalf("%s %s center y %.1f != band center %.1f", mode, label, r.Center().Y, bar.Center().Y)
+			if lbl := fmt.Sprintf("%s %s", mode, label); r.Y != windowControlTop {
+				t.Fatalf("%s starts at y %.1f, want %v", lbl, r.Y, windowControlTop)
 			}
 			zoom = r
 		}
