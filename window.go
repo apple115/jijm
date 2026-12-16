@@ -14,11 +14,11 @@ func openMainWindow(shell *app.App) {
 		Height:    800,
 		MinWidth:  820,
 		MinHeight: 520,
-		// The view draws its own 38 DIP band under the traffic lights: the
-		// rail and the page share one strip. X is macOS's standard inset,
-		// and Y centers the 14 DIP buttons in that band (14 + 2*12 = 38).
+		// The view draws its own 42 DIP band under the traffic lights: the
+		// rail and the page share one strip. The inset and vertical centering
+		// follow Chrome's taller macOS title strip (14 + 2*14 = 42).
 		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: 8, Y: 12},
+		TrafficLightPosition: &mygo.Point{X: 16, Y: 14},
 		Content:              ui.View(shell.View),
 	})
 	// A binary started from a shell is not frontmost on macOS until it

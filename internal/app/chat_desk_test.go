@@ -228,8 +228,8 @@ func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
 		for i, label := range []string{"window close", "window minimize", "window zoom"} {
 			r := find(label)
 			wantX := windowControlInset + float32(i)*20
-			if r.X != wantX || r.Y != 12 || r.W != 14 || r.H != 14 {
-				t.Fatalf("%s %s = %+v, want 14 DIP at (%v, 12)", mode, label, r, wantX)
+			if r.X != wantX || r.Y != windowControlTop || r.W != 14 || r.H != 14 {
+				t.Fatalf("%s %s = %+v, want 14 DIP at (%v, %v)", mode, label, r, wantX, windowControlTop)
 			}
 			if r.Center().Y != bar.Center().Y {
 				t.Fatalf("%s %s center y %.1f != band center %.1f", mode, label, r.Center().Y, bar.Center().Y)

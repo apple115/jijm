@@ -81,18 +81,23 @@ func (a *App) historyHidden(width float32) bool {
 	return a.sidebarCollapsed || a.chatToolsVisible() && width < historyWidth+chatToolsWidth+2*chatDeskPad+2*cardGap+440
 }
 
-// windowControlInset is the left edge of the close button in the window,
-// matching macOS's standard position for a hidden title bar. left is where
-// the band's content starts (the rail's 10 DIP inset, or the 12 DIP padding
-// of the full-width collapsed band).
-const windowControlInset float32 = 8
+// windowControlInset and windowControlTop place the close button in the
+// 42 DIP band. They follow Chrome's taller macOS tab strip rather than the
+// 28 DIP native title bar: the group is inset from the rounded corner and
+// centered on the band's midline. left is where the band's content starts
+// (the rail's 10 DIP inset, or the 12 DIP padding of the full-width
+// collapsed band).
+const (
+	windowControlInset float32 = 16
+	windowControlTop   float32 = 14
+)
 
 func windowButtons(left float32) {
 	bar := ui.Current().TitleBar().Peek()
 	// Reserve the native window controls and a 6 DIP gap before the next
 	// control. Headless draws the same 14 DIP buttons at the same inset so
 	// screenshots keep the native geometry.
-	reserve := float32(68) - left
+	reserve := windowControlInset + 60 - left
 	if !workbenchHeadless() {
 		reserve = max(reserve, bar.Left+6-left)
 		ui.Box().Style(s.Width(reserve), s.NoShrink(true))
