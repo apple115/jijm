@@ -86,7 +86,7 @@ func (a *App) filesDiscardConfirm() {
 		Label("files discard confirm").Children(func() {
 		ui.Icon(jui.IconAlert).Style(s.FontSize(13), s.TextColor(s.Palette.Warning)).Tooltip("未保存的修改将被丢弃")
 		ui.Text("丢弃未保存的修改？").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-		actionButton(actionNeutral, "取消", "cancel file discard", "保留草稿", false, a.cancelFilesDiscard).AutoFocus()
+		actionButton(actionNeutral, "取消", "cancel file discard", "", false, a.cancelFilesDiscard).AutoFocus()
 		actionButton(actionDanger, "丢弃", "confirm file discard", "丢弃草稿并重新加载", false, a.confirmFilesDiscard)
 	})
 }

@@ -968,14 +968,14 @@ func (a *App) botMemoryEditForm() {
 			ui.Spacer()
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Show(st.id != "", func() {
-					actionButton(actionDanger, "删除", "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
+					actionButton(actionDanger, "删除", "memory delete", "", false, a.botMemoryRequestDelete)
 				})
 				ui.Spacer()
 				actionButton(actionNeutral, "取消", "memory edit cancel",
-					"放弃这次修改", false, a.botMemoryCancelEdit)
+					"", false, a.botMemoryCancelEdit)
 				ui.DynamicOn(func() bool { return strings.TrimSpace(titleSig.Get()) == "" }, func(empty bool) {
 					actionButton(actionPrimary, "保存", "memory edit save",
-						"保存并重新读取记忆", empty, a.botMemorySaveEdit)
+						"", empty, a.botMemorySaveEdit)
 				})
 			})
 		})
@@ -1025,7 +1025,7 @@ func (a *App) botMemoryDeleteDialog() {
 			})
 			dialogActions("esc 关闭", func() {
 				actionButton(actionNeutral, "取消", "cancel memory delete",
-					"保留这条记忆", false, a.botMemoryCloseDelete).AutoFocus()
+					"", false, a.botMemoryCloseDelete).AutoFocus()
 				actionButton(actionDanger, "删除", "memory delete confirm",
 					"删除并写入记录", false, a.botMemoryConfirmDelete)
 			})
@@ -1079,7 +1079,7 @@ func (a *App) botMemoryFilterRow() {
 			})
 		})
 		ui.Spacer()
-		actionButton(actionNeutral, "+ 新建", "memory new", "新建一条记忆", false, a.botMemoryStartNew)
+		actionButton(actionNeutral, "+ 新建", "memory new", "", false, a.botMemoryStartNew)
 	})
 }
 
@@ -1233,7 +1233,7 @@ func (a *App) botMemoryEntryDetail(row botMemoryRow) {
 			ui.Text(botMemoryEntryTitle(e)).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(600), style.TextColor(style.Palette.
 				Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0)).Tooltip(botMemoryEntryTitle(e))
 			if a.botMemoryEntryEditable(e) {
-				actionButton(actionNeutral, "编辑", "memory edit", "编辑这条记忆", false, a.botMemoryStartEdit)
+				actionButton(actionNeutral, "编辑", "memory edit", "", false, a.botMemoryStartEdit)
 				jui.IconButton(jui.IconTrash, "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
 			}
 		})

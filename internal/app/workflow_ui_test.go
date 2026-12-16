@@ -552,3 +552,23 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 		t.Fatalf("the deleted bot is still drawn: %q", tt.Texts())
 	}
 }
+
+func TestDeleteDialogOpensWithoutCancelTooltip(t *testing.T) {
+	a := New("")
+	c := a.active()
+	c.meta.Title = "新会话"
+	a.confirmDialog.open = true
+	a.confirmDialog.kind = deleteChatKind
+	a.confirmDialog.id = c.meta.ID
+	a.confirmDialog.name = c.meta.Title
+	tt := ui.NewTester(a.View, float32(1000), float32(700))
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	if !tt.HasText("取消") || !tt.HasText("删除") {
+		t.Fatalf("delete dialog buttons missing: %q", tt.Texts())
+	}
+	if tt.HasText("取消并关闭") {
+		t.Fatalf("auto-focused cancel button popped a redundant tooltip: %q", tt.Texts())
+	}
+}

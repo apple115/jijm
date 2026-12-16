@@ -120,7 +120,7 @@ func (a *App) settingsProjects() {
 					Style(s.FontSize(14), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true)).
 					Label("project count")
 				ui.Spacer()
-				btn := actionButton(actionPrimary, i18n.T("New project", "新建项目"), "new project", i18n.T("New project", "新建项目"),
+				btn := actionButton(actionPrimary, i18n.T("New project", "新建项目"), "new project", "",
 					a.projectSaving || a.projectCreating || a.projectPathEdit.open || a.projectPathEdit.renameOpen,
 					func() {
 						a.projectCreating = true
@@ -209,7 +209,6 @@ func (a *App) projectCreateForm(t *ui.Theme) {
 				}).OnFocus(func(in bool) {
 					a.projectPathEdit.createNameFocused = in
 				}).Label("project name").
-					Tooltip("名称；留空时使用目录名").
 					Style(s.FontSize(textSize(textInterface, 0)), s.BorderWidth(0.5), s.MinWidth(0), s.Grow(1)).AutoFocus().Disabled(a.projectSaving)
 			})
 			ui.Dynamic(func() {

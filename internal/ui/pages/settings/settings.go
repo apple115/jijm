@@ -275,7 +275,10 @@ func iconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Elem
 	if disabled {
 		attrs = append(attrs, ui.LiveOpacity(0.35))
 	}
-	b := ui.ButtonBase().Style(attrs...).Label(label).Tooltip(tip).Disabled(disabled)
+	b := ui.ButtonBase().Style(attrs...).Label(label).Disabled(disabled)
+	if tip != "" {
+		b.Tooltip(tip)
+	}
 	b.Children(func() {
 		pageIconBox(ic, jui.ActionInk(t, false))
 	})
@@ -315,7 +318,10 @@ func actionButton(_ Model, kind actionKind, text, label, tip string, disabled bo
 	default:
 		attrs = append(attrs, style.Background(pageSurface(t)), style.Hover(style.Background(pageSurfaceHover(t))))
 	}
-	b := ui.ButtonBase().Style(attrs...).Label(label).Tooltip(tip).Disabled(disabled)
+	b := ui.ButtonBase().Style(attrs...).Label(label).Disabled(disabled)
+	if tip != "" {
+		b.Tooltip(tip)
+	}
 	b.Children(func() {
 		ui.Text(text).Style(style.FontSize(14), style.FontWeight(500), style.TextColor(textColor), style.SingleLine(true))
 	})
@@ -334,7 +340,7 @@ func destructiveFooter(m Model, cancelLabel, actionText, actionLabel, actionTip,
 	ui.Row().Style(style.Width(style.Fill), style.Height(48), style.MinHeight(0), style.Align(style.Center)).Children(func() {
 		ui.Spacer()
 		ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-			actionButton(m, actionNeutral, "取消", cancelLabel, "取消并关闭", false, cancel).AutoFocus()
+			actionButton(m, actionNeutral, "取消", cancelLabel, "", false, cancel).AutoFocus()
 			actionButton(m, actionDanger, actionText, actionLabel, actionTip, disabled, confirm)
 		})
 	})

@@ -117,7 +117,7 @@ func (a *App) runConfirmRow(r Run) {
 	ui.Row().Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
 		ui.Icon(ic).Style(style.FontSize(11), style.TextColor(style.Palette.Warning)).Tooltip(tip)
 		ui.Text(r.Terminal).Style(style.FontSize(textSize(textCode, 0)), style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-		actionButton(actionNeutral, "取消", "cancel worker action", "保留 worker", false,
+		actionButton(actionNeutral, "取消", "cancel worker action", "", false,
 			func() {
 				a.cancelRunConfirm()
 				a.publishUI()

@@ -439,7 +439,7 @@ func (a *App) addRemoteHostView() {
 			})
 			dialogActions("esc 关闭", func() {
 				actionButton(actionNeutral, "取消", "cancel add remote host",
-					"取消并关闭", false, closeDialog)
+					"", false, closeDialog)
 				btn := actionButton(actionPrimary, "添加", "confirm add remote host",
 					"添加配对记录", false, submit)
 				btn.Disabled(empty)

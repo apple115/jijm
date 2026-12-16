@@ -523,11 +523,11 @@ func (a *App) renameView() {
 					}
 					return s.Palette.TextMuted
 				}), s.SingleLine(true), s.NoShrink(true)).Tooltip(fmt.Sprintf("名称最多 %d 个字符", limit))
-				actionButton(actionNeutral, "取消", "cancel rename", "取消并关闭", false, func() {
+				actionButton(actionNeutral, "取消", "cancel rename", "", false, func() {
 					a.cancelRename()
 					a.publishUI()
 				})
-				actionButton(actionPrimary, "保存", "confirm rename", "保存名称", false, func() {
+				actionButton(actionPrimary, "保存", "confirm rename", "", false, func() {
 					a.confirmRename()
 					a.publishUI()
 				})
@@ -757,7 +757,7 @@ func (a *App) confirmDeleteView() {
 				}
 				jui.DialogRule()
 				dialogActionsAuto("esc 关闭", func() {
-					actionButton(actionNeutral, "取消", "cancel delete", "取消并关闭", false, func() {
+					actionButton(actionNeutral, "取消", "cancel delete", "", false, func() {
 						a.cancelDelete()
 						a.publishUI()
 					}).AutoFocus()
