@@ -106,6 +106,7 @@ struct TerminalSessionView<FallbackContent: View>: View {
     var showStatusStrip: Bool = true
     var showLoadingOverlay: Bool = true
     var showInputControls: Bool = true
+    var autoFocusKeyboard: Bool = false
     var supportsFallbackDraft: Bool = true
     var showsFallbackDraftWhenUnattached: Bool = false
     let accessibilityPrefix: String
@@ -130,6 +131,7 @@ struct TerminalSessionView<FallbackContent: View>: View {
     @State private var attachTask: Task<Void, Never>?
     @State private var resizeDebounceTask: Task<Void, Never>?
     @State private var keyboardVisible = false
+    @State private var didAutoFocus = false
 
     private var usingFallbackInput: Bool {
         if handle.isUnsupported || !showVTView {
@@ -518,6 +520,7 @@ struct TerminalSessionView<FallbackContent: View>: View {
             if settled.cols != size.cols || settled.rows != size.rows {
                 await onResize(settled.cols, settled.rows)
             }
+            requestInitialKeyboardFocus()
         case .unsupported:
             handle.isAttached = false
             handle.isUnsupported = true
@@ -531,6 +534,20 @@ struct TerminalSessionView<FallbackContent: View>: View {
             handle.isLoading = false
             handle.attachError = message
             coordinator.activeDetach = nil
+        }
+    }
+
+    /// Delivers focus only after the terminal is attached and the previous
+    /// keyboard has had time to finish hiding, so keyboardWillShow fires and
+    /// the accessory bar tracks the terminal's own keyboard.
+    private func requestInitialKeyboardFocus() {
+        guard autoFocusKeyboard, !didAutoFocus else { return }
+        didAutoFocus = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, handle.isAttached, canAttach,
+                  showVTView, !handle.isUnsupported else { return }
+            handle.controller.focusKeyboard()
         }
     }
 

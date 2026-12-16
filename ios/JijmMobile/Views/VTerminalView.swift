@@ -123,6 +123,7 @@ final class VTerminalController {
     }
 
     @ObservationIgnored private weak var terminalView: SwiftTerm.TerminalView?
+    @ObservationIgnored private var wantsFocusOnBind = false
     @ObservationIgnored private var pendingChunks: [Data] = []
     @ObservationIgnored private var initialSizeContinuations: [UUID: CheckedContinuation<(cols: Int, rows: Int), Never>] = [:]
     @ObservationIgnored private var initialSizeTimeouts: [UUID: Task<Void, Never>] = [:]
@@ -210,6 +211,10 @@ final class VTerminalController {
             view.controlModifier = controlModifier
             view.metaModifier = metaModifier
         }
+        if wantsFocusOnBind {
+            wantsFocusOnBind = false
+            _ = view.becomeFirstResponder()
+        }
         guard !pendingChunks.isEmpty else { return }
         let chunks = pendingChunks
         pendingChunks.removeAll()
@@ -261,7 +266,12 @@ final class VTerminalController {
     }
 
     func focusKeyboard() {
-        _ = terminalView?.becomeFirstResponder()
+        guard let view = terminalView else {
+            wantsFocusOnBind = true
+            return
+        }
+        wantsFocusOnBind = false
+        _ = view.becomeFirstResponder()
     }
 
     func dismissKeyboard() {

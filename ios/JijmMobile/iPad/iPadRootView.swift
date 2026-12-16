@@ -245,6 +245,7 @@ struct iPadRootView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if let chatID = model.currentChatID {
                         Button {
+                            KeyboardDismiss.resign()
                             showTerminalDrawer = true
                         } label: {
                             ZStack(alignment: .topTrailing) {

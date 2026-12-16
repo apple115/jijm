@@ -591,7 +591,7 @@ struct ChatView: View {
             phoneTitle
                 .frame(maxWidth: .infinity)
 
-            Button { showTerminalSheet = true } label: {
+            Button { openTerminalSheet() } label: {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "terminal")
                         .frame(width: 44, height: 44)
@@ -657,9 +657,17 @@ struct ChatView: View {
         }
     }
 
+    /// Opening the terminal must not leave the keyboard owned by the hidden
+    /// chat composer; the terminal claims focus itself once attached.
+    private func openTerminalSheet() {
+        composerFocused = false
+        KeyboardDismiss.resign()
+        showTerminalSheet = true
+    }
+
     private var chatTerminalButton: some View {
         Button {
-            showTerminalSheet = true
+            openTerminalSheet()
         } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "terminal")

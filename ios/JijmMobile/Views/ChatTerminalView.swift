@@ -54,6 +54,7 @@ struct ChatTerminalView: View {
                     isConnected: isHostConnected,
                     canAttach: isHostConnected,
                     showVTView: !session.isUnsupported,
+                    autoFocusKeyboard: true,
                     accessibilityPrefix: "chatTerminal",
                     vtAccessibilityID: "chatTerminal.vt",
                     draftFieldIdentifier: "chatTerminal.input",
