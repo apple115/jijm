@@ -509,16 +509,6 @@ func (a *App) chatHistory() {
 	}
 }
 
-func botPillStyle(t *ui.Theme) s.Attr {
-	pillBg := s.RGBA(255, 255, 255, 0.58)
-	pillBorder := s.RGBA(27, 27, 24, 0.09)
-	if t.Dark {
-		pillBg = t.Text.Alpha(0.05)
-		pillBorder = t.Text.Alpha(0.10)
-	}
-	return s.Of(s.MaxWidth(historyWidth-8), s.Background(pillBg), s.BorderWidth(0.5), s.BorderColor(pillBorder))
-}
-
 func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 	t := ui.Current().Theme()
 	collapsed := sel(a, func() bool { return a.sidebarView().collapsedBots["_standalone"] })
@@ -556,10 +546,10 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 				})
 			})
 			if !isCollapsed && len(entries) > 0 {
-				ui.ScrollView().Label("bots tray scroll").Style(s.Width(s.Fill), s.MaxHeight(104), s.MinHeight(0), s.Padding(3, 4, 0, 4)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
+				ui.ScrollView().Label("bots tray scroll").Style(s.Width(s.Fill), s.MaxHeight(160), s.MinHeight(0), s.Padding(2, 4, 0, 4)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 						for _, entry := range entries {
-							a.workbenchBotRow(entry, botPillStyle(t))
+							a.workbenchBotRow(entry, s.Width(s.Fill))
 						}
 					})
 				})
