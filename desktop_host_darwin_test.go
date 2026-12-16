@@ -232,7 +232,8 @@ func TestEnsureBundledHostSkipsUpToDateOrManualHost(t *testing.T) {
 		return nil
 	}
 
-	// Up-to-date running host must not touch launchctl at all.
+	// Up-to-date running host only checks whether its managed job points at
+	// the current binary; with no matching plist it is left alone.
 	if err := ensureBundledHost(
 		t.Context(), bin,
 		func(context.Context) (string, bool) { return "0.1.1-preview.884", true },
@@ -241,9 +242,10 @@ func TestEnsureBundledHostSkipsUpToDateOrManualHost(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if called != 0 {
-		t.Fatalf("up-to-date host invoked launchctl %d times", called)
+	if called != 1 {
+		t.Fatalf("up-to-date host invoked launchctl %d times, want 1 print probe", called)
 	}
+	called = 0
 
 	// Stale running host with no launchd job (manually started) is left alone.
 	if err := ensureBundledHost(

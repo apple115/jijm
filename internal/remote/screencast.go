@@ -21,6 +21,12 @@ type ScreenCastBackend interface {
 	CaptureScreen(context.Context, screencast.Config, func(context.Context, screencast.Frame) error) error
 }
 
+// screenCastPermissionBackend asks the host to trigger the macOS Screen
+// Recording prompt when a client checks casting availability.
+type screenCastPermissionBackend interface {
+	RequestScreenCastPermission()
+}
+
 type screenCastSourceBackend interface {
 	ScreenCastWindows(context.Context) ([]screencast.Window, error)
 }
@@ -95,6 +101,9 @@ func screenCastCapabilityFor(c *conn) *screenCastCapability {
 		return capability
 	}
 	if !backend.ScreenCastAvailable() {
+		if requester, ok := backend.(screenCastPermissionBackend); ok {
+			requester.RequestScreenCastPermission()
+		}
 		capability.Reason = screenCastRequiresPermission
 		return capability
 	}
@@ -111,6 +120,11 @@ func screenCastCapabilityFor(c *conn) *screenCastCapability {
 func (c *conn) serveScreenCast(params screenCastHello) {
 	backend, ok := c.srv.backend.(ScreenCastBackend)
 	if !c.allowsScreenCast() || !ok || !backend.ScreenCastAvailable() {
+		if ok && c.allowsScreenCast() {
+			if requester, ok := backend.(screenCastPermissionBackend); ok {
+				requester.RequestScreenCastPermission()
+			}
+		}
 		c.writeScreenCastStatus("当前连接或 Mac 录屏权限不允许投屏")
 		return
 	}

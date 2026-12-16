@@ -34,10 +34,19 @@ func ensureBundledHost(
 ) error {
 	runningVersion, alive := probe(ctx)
 	if alive {
-		if !hostNeedsRestart(runningVersion, versionOf(ctx, binary)) {
-			return nil
+		if hostNeedsRestart(runningVersion, versionOf(ctx, binary)) {
+			return restartManagedDesktopHost(ctx, binary, launch)
 		}
-		return restartManagedDesktopHost(ctx, binary, launch)
+		// A managed host that still runs from an older bundle layout (or from
+		// an app backup moved after an update) has a different TCC identity.
+		// Restart it from the current bundle even when the version matches.
+		spec, err := resolveDesktopHostSpec(binary)
+		if err == nil && launch(ctx, "print", spec.service) == nil {
+			if existing, ok := plistProgramPath(spec.plist); ok && existing != spec.binary {
+				return restartManagedDesktopHost(ctx, binary, launch)
+			}
+		}
+		return nil
 	}
 	return startDesktopHost(ctx, binary, launch)
 }

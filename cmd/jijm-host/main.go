@@ -215,8 +215,12 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		})
 	}
 
-	<-ctx.Done()
-	return 0
+	select {
+	case <-ctx.Done():
+		return 0
+	case <-runtime.restartCh:
+		return hostRestartForPermission
+	}
 }
 
 // pairCommand enables mobile access when needed, pairs a device and prints

@@ -1,6 +1,7 @@
 /sidecar/node_modules/
 /build/
 /resources/darwin-*/jijm-host
+/resources/darwin-*/jijm-host.app/
 /.cache/
 /jijm
 *.app

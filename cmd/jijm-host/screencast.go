@@ -5,9 +5,22 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"time"
 
 	"jijm/internal/remote"
 	"jijm/internal/screencast"
+)
+
+const (
+	hostRestartForPermission = 75
+	screenPermissionPoll     = time.Second
+	screenPermissionWait     = 10 * time.Minute
+)
+
+var (
+	screenRecordingAvailable = screencast.Available
+	screenRecordingRequest   = screencast.RequestRecording
 )
 
 var _ remote.ScreenCastBackend = (*hostRuntime)(nil)
@@ -16,6 +29,64 @@ var _ remote.ScreenCastBackend = (*hostRuntime)(nil)
 // desktop session (platform support plus OS permissions).
 func (r *hostRuntime) ScreenCastAvailable() bool {
 	return screencast.Available()
+}
+
+// RequestScreenCastPermission triggers the macOS Screen Recording prompt once
+// for this host process. If the user grants access in System Settings, a
+// managed host restarts so the new TCC decision applies to the new process.
+func (r *hostRuntime) RequestScreenCastPermission() {
+	r.screenPermissionOnce.Do(func() {
+		go r.awaitScreenRecordingPermission()
+	})
+}
+
+func (r *hostRuntime) awaitScreenRecordingPermission() {
+	if screenRecordingAvailable() {
+		return
+	}
+	r.logInfo("requesting screen recording permission", nil)
+	if !screenRecordingRequest() && !waitForScreenRecording(r.ctx, screenRecordingAvailable, screenPermissionPoll, screenPermissionWait) {
+		return
+	}
+	if r.requestRestart() {
+		r.logInfo("screen recording permission granted; restarting host", nil)
+		return
+	}
+	r.logInfo("screen recording permission granted; restart the host to use it", nil)
+}
+
+func waitForScreenRecording(ctx context.Context, available func() bool, every, timeout time.Duration) bool {
+	if available() {
+		return true
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-ticker.C:
+			if available() {
+				return true
+			}
+		}
+	}
+}
+
+func (r *hostRuntime) requestRestart() bool {
+	if r.restartCh == nil || os.Getenv("JIJM_MANAGED_DESKTOP") != "1" {
+		return false
+	}
+	select {
+	case r.restartCh <- struct{}{}:
+		return true
+	default:
+		return false
+	}
 }
 
 // CaptureScreen captures and encodes the desktop or selected window via the
@@ -48,7 +119,7 @@ func (r *hostRuntime) NewVirtualDisplay(spec screencast.VirtualDisplaySpec) (scr
 
 // NewDisplayController returns an input controller bound to a specific display ID.
 func (r *hostRuntime) NewDisplayController(displayID uint32) screencast.Controller {
-	return screencast.NewDisplayController(displayID)
+	return screencast.NewController(displayID)
 }
 
 func permissionsCommand(args []string, stdout, stderr io.Writer) int {

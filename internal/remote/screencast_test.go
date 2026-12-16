@@ -175,6 +175,33 @@ func TestScreenCastCapabilityExplainsUnavailableConnection(t *testing.T) {
 	}
 }
 
+type permissionRequestScreenCast struct {
+	testScreenCast
+	requested chan struct{}
+}
+
+func (b *permissionRequestScreenCast) ScreenCastAvailable() bool { return false }
+func (b *permissionRequestScreenCast) RequestScreenCastPermission() {
+	b.requested <- struct{}{}
+}
+
+func TestScreenCastCapabilityRequestsMissingPermission(t *testing.T) {
+	backend := &permissionRequestScreenCast{
+		testScreenCast: testScreenCast{actions: make(chan screencast.Input), stopped: make(chan struct{})},
+		requested:      make(chan struct{}, 1),
+	}
+	connection := &conn{srv: &Server{backend: backend}, remoteAddr: "192.168.1.20"}
+	got := screenCastCapabilityFor(connection)
+	if got == nil || got.Available || got.Reason != screenCastRequiresPermission {
+		t.Fatalf("capability = %+v", got)
+	}
+	select {
+	case <-backend.requested:
+	case <-time.After(time.Second):
+		t.Fatal("missing permission did not request the host prompt")
+	}
+}
+
 type viewportTestBackend struct {
 	testScreenCast
 	configs chan screencast.Config

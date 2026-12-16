@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestPermissionsRejectsMissingAction(t *testing.T) {
@@ -13,6 +16,36 @@ func TestPermissionsRejectsMissingAction(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "permissions status|request") {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestWaitForScreenRecordingStopsOnTimeoutAndCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if waitForScreenRecording(ctx, func() bool { return false }, time.Millisecond, 5*time.Millisecond) {
+		t.Fatal("unavailable permission reported granted")
+	}
+	var granted atomic.Bool
+	granted.Store(true)
+	if !waitForScreenRecording(ctx, granted.Load, time.Millisecond, time.Second) {
+		t.Fatal("granted permission was not observed")
+	}
+}
+
+func TestRequestRestartOnlySignalsManagedHost(t *testing.T) {
+	r := &hostRuntime{restartCh: make(chan struct{}, 1)}
+	t.Setenv("JIJM_MANAGED_DESKTOP", "")
+	if r.requestRestart() {
+		t.Fatal("unmanaged host requested restart")
+	}
+	t.Setenv("JIJM_MANAGED_DESKTOP", "1")
+	if !r.requestRestart() {
+		t.Fatal("managed host did not request restart")
+	}
+	select {
+	case <-r.restartCh:
+	default:
+		t.Fatal("restart signal is missing")
 	}
 }
 

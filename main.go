@@ -88,7 +88,7 @@ func bundledHostBinary() string {
 	if err != nil {
 		return ""
 	}
-	path := filepath.Join(resources, "jijm-host")
+	path := filepath.Join(resources, "jijm-host.app", "Contents", "MacOS", "jijm-host")
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 		return path
 	}

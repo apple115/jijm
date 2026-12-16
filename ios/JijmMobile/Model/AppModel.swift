@@ -315,7 +315,7 @@ final class AppModel {
         case "direct_connection_required":
             return "当前网络连接不允许投屏。请通过同一局域网、Tailscale 或已配置的 jijm Relay 重新连接。"
         case "screen_recording_permission_required":
-            return "Mac 尚未授予 jijm 录屏权限。请在系统设置的“隐私与安全性”中允许录屏，然后重新连接。"
+            return "Mac 尚未授予录屏权限。请在系统设置的“隐私与安全性”中允许“jijm 投屏”；授权后会自动重新连接。"
         default:
             return "当前连接暂时无法投屏。请确认 Mac 已开启投屏，并重新连接后重试。"
         }
