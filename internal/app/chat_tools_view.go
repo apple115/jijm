@@ -3,6 +3,7 @@ package app
 import (
 	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -168,18 +169,7 @@ func (a *App) chatGitPanel() {
 			history := sel(a, func() bool { return a.git.historyTab })
 			ui.DynamicOn(history.Get, func(onHistory bool) {
 				if onHistory {
-					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-						a.workbenchGitHistory()
-						hash := sel(a, func() string { return a.git.selectedCommit.Hash })
-						ui.DynamicOn(hash.Get, func(h string) {
-							if h == "" {
-								return
-							}
-							ui.ScrollView().Label("chat git diff").Style(s.Width(s.Fill), s.Height(180), s.MinHeight(0)).Children(func() {
-								a.gitPatchSectionsWithOptions(h, true)
-							})
-						})
-					})
+					a.chatGitHistoryPane()
 					return
 				}
 				a.chatGitChangesPane()
@@ -233,6 +223,177 @@ func (a *App) chatGitInlinePatch(path string) {
 	ui.Column().Style(s.Width(s.Fill)).Label("git change diff " + path).Children(func() {
 		a.gitPatchSectionsWithOptions(path, true)
 	})
+}
+
+// chatGitHistoryPane is the card's history: collapsed by default, one
+// scroll. A commit expands to its changed files under its row; a file
+// expands to its patch under the file row.
+func (a *App) chatGitHistoryPane() {
+	commits := selFunc(a, func() []model.Commit { return slices.Clone(a.git.data.Log.Commits) }, slices.Equal)
+	selected := sel(a, func() string { return a.git.selectedCommit.Hash })
+	selectedFile := sel(a, func() int { return a.git.selectedCommitFile })
+	loading := sel(a, func() bool { return a.git.diffLoading })
+	errText := sel(a, func() string { return a.git.diffErr })
+	sections := selFunc(a, func() []gitDiffSection { return slices.Clone(a.git.sections) }, gitDiffSectionsEqual)
+	logLoading := sel(a, func() bool { return a.git.logLoading })
+	logErr := sel(a, func() string { return a.git.logErr })
+	truncated := sel(a, func() bool { return a.git.data.Log.Truncated })
+	ui.Dynamic(func() {
+		list := commits.Get()
+		selHash := selected.Get()
+		selFile := selectedFile.Get()
+		diffLoading := loading.Get()
+		diffErr := errText.Get()
+		secs := sections.Get()
+		moreLoading := logLoading.Get()
+		logErrText := logErr.Get()
+		isTruncated := truncated.Get()
+		if len(list) == 0 {
+			ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
+			return
+		}
+		now := time.Now()
+		ui.ScrollView().Label("chat git history").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 6, 4)).Children(func() {
+				for i, commit := range list {
+					if day := commitDayLabel(commit.Time, now); day != "" &&
+						(i == 0 || day != commitDayLabel(list[i-1].Time, now)) {
+						gitDayCaption(day)
+					}
+					expanded := commit.Hash != "" && commit.Hash == selHash
+					row := a.gitLogCommitRow(commit, expanded, true, now)
+					row.OnClick(func() {
+						a.selectGitCommit(commit)
+						a.publishUI()
+					})
+					if expanded {
+						a.chatGitCommitFiles(secs, selFile, diffLoading, diffErr)
+					}
+				}
+				if logErrText != "" {
+					ui.Text(logErrText).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
+				}
+				if isTruncated && a.currentLogLimit() < gitLogMax {
+					more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+						s.When(!moreLoading, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+						Disabled(moreLoading)
+					more.Children(func() {
+						if moreLoading {
+							a.spinner("git-log-more", s.Palette.TextMuted)
+							ui.Text("正在加载更多…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+						} else {
+							ui.Text("加载更多历史").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+						}
+					})
+					more.OnClick(func() {
+						a.loadMoreGitLog()
+						a.publishUI()
+					})
+				}
+			})
+		})
+	})
+}
+
+func gitCommitSectionLabel(sec gitDiffSection) string {
+	for _, name := range []string{sec.label, sec.path} {
+		if name = strings.TrimSpace(name); name != "" {
+			return name
+		}
+	}
+	return i18n.T("File", "文件")
+}
+
+func (a *App) chatGitCommitFiles(sections []gitDiffSection, selectedFile int, loading bool, errText string) {
+	if loading {
+		ui.Row().Label("git commit loading").Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 10, 0, 28), s.Gap(7), s.Align(s.Center)).Children(func() {
+			a.spinner("git-diff", s.Palette.TextMuted)
+			ui.Text("正在读取 diff…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+		})
+		return
+	}
+	if errText != "" {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(4, 28, 6, 12)).Children(func() {
+			for _, line := range strings.Split(errText, "\n") {
+				ui.Text(line).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Selectable()
+			}
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				jui.IconButton(jui.IconRefresh, "retry diff", "重试 diff", false, func() {
+					a.loadGitDiff()
+					a.publishUI()
+				}).Style(s.Width(24), s.Height(24))
+				ui.Text("重试").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+			})
+		})
+		return
+	}
+	if len(sections) == 0 {
+		ui.Text(i18n.T("No files changed", "该提交没有文件变更")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.Padding(4, 28, 8, 12))
+		return
+	}
+	ui.Column().Label("git commit files").Style(s.Width(s.Fill), s.Padding(0, 4, 4, 6)).Children(func() {
+		for i := range sections {
+			sec := sections[i]
+			open := selectedFile == i+1
+			a.chatGitCommitFileRow(sec, i, open)
+			if open {
+				a.chatGitCommitFilePatch(sec, i)
+			}
+		}
+	})
+}
+
+func (a *App) chatGitCommitFileRow(sec gitDiffSection, index int, open bool) {
+	name := gitCommitSectionLabel(sec)
+	tip := strings.TrimSpace(sec.path)
+	if tip == "" {
+		tip = name
+	}
+	dir, file := "", name
+	if !strings.Contains(name, " → ") {
+		if i := strings.LastIndex(name, "/"); i >= 0 {
+			dir, file = name[:i+1], name[i+1:]
+		}
+	}
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, 8), s.Radius(6), s.Gap(6),
+		s.When(open, s.Background(s.Palette.SurfacePressed)),
+		s.When(!open, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+		Label("git commit file " + name).Tooltip(tip)
+	row.Children(func() {
+		gitChevron(open, s.Palette.TextMuted)
+		spans := make([]ui.Span, 0, 2)
+		if dir != "" {
+			spans = append(spans, ui.Span{
+				Text: dir, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted)),
+			})
+		}
+		spans = append(spans, ui.Span{
+			Text: file, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.Text)),
+		})
+		ui.Spans(spans).Style(s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(tip)
+	})
+	row.OnClick(func() {
+		a.toggleChatGitCommitFile(index)
+		a.publishUI()
+	})
+}
+
+func (a *App) chatGitCommitFilePatch(sec gitDiffSection, index int) {
+	ui.Column().Style(s.Width(s.Fill)).Label("git commit diff " + gitCommitSectionLabel(sec)).Children(func() {
+		a.gitPatchCommitSection(index)
+	})
+}
+
+func (a *App) toggleChatGitCommitFile(index int) {
+	if a.git.selectedCommit.Hash == "" || index < 0 {
+		return
+	}
+	key := index + 1
+	if a.git.selectedCommitFile == key {
+		a.git.selectedCommitFile = 0
+		return
+	}
+	a.git.selectedCommitFile = key
 }
 
 // openChatTools shows the tools card on one tab, whatever the desk was on.

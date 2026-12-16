@@ -885,6 +885,16 @@ func (a *App) gitPatchSections(title string) {
 // header band, fold controls and read toggles for the chat card's inline
 // patch, leaving only the hunks under the file row.
 func (a *App) gitPatchSectionsWithOptions(title string, minimal bool) {
+	a.gitPatchSectionsView(title, minimal, -1)
+}
+
+// gitPatchCommitSection draws only one section of a commit's patch, the
+// file expanded under its row in the chat tools history.
+func (a *App) gitPatchCommitSection(index int) {
+	a.gitPatchSectionsView("", true, index)
+}
+
+func (a *App) gitPatchSectionsView(title string, minimal bool, onlySection int) {
 	c := ui.Current()
 	diffErr := sel(a, func() string { return a.git.diffErr })
 	loading := sel(a, func() bool { return a.git.diffLoading })
@@ -923,6 +933,9 @@ func (a *App) gitPatchSectionsWithOptions(title string, minimal bool) {
 		_ = prefs.Get()
 		contextPlaced := false
 		for i := range secs {
+			if onlySection >= 0 && i != onlySection {
+				continue
+			}
 			section := &secs[i]
 			// A marked section starts closed; anything without a body to hide
 			// stays a one-line note and needs no disclosure.

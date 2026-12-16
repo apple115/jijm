@@ -165,6 +165,9 @@ type gitPanelState struct {
 	// other, so the panel never shows two patches at once.
 	selectedCommit    git.Commit
 	selectedCommitRow int
+	// selectedCommitFile is the 1-based section index expanded under the
+	// selected commit in the chat tools history; 0 keeps it collapsed.
+	selectedCommitFile int
 
 	// allChanges shows the whole working tree's patch, the staged and the
 	// unstaged parts. It is the third exclusive choice beside a file and
@@ -608,6 +611,7 @@ func (a *App) selectGitEntry(path string) {
 		return
 	}
 	a.git.selectedCommit = git.Commit{}
+	a.git.selectedCommitFile = 0
 	a.git.allChanges = false
 	a.git.selectedPath = path
 	a.git.commitNote = ""
@@ -627,6 +631,7 @@ func (a *App) selectGitAll() {
 	a.git.selectedPath = ""
 	a.git.selectedRow = 0
 	a.git.selectedCommit = git.Commit{}
+	a.git.selectedCommitFile = 0
 	a.git.allChanges = true
 	a.git.commitNote = ""
 	a.loadGitDiff()
@@ -650,11 +655,13 @@ func (a *App) selectGitCommit(commit git.Commit) {
 		}
 		a.git.selectedCommit = git.Commit{}
 		a.git.selectedCommitRow = -1
+		a.git.selectedCommitFile = 0
 		a.clearGitDiff()
 		return
 	}
 	a.git.selectedPath = ""
 	a.git.selectedRow = -1
+	a.git.selectedCommitFile = 0
 	a.git.allChanges = false
 	a.git.selectedCommit = commit
 	a.git.commitNote = ""
@@ -666,8 +673,14 @@ func (a *App) ensureWorkbenchGitDefaultDiff() {
 		return
 	}
 	if a.git.historyTab {
+		// The chat card's history starts collapsed and expands a commit on
+		// click. Only the wide Git workspace auto-opens the newest commit.
+		if !a.gitToolsShown() {
+			return
+		}
 		if a.git.selectedCommit.Hash == "" && len(a.git.data.Log.Commits) > 0 {
 			a.git.selectedCommit = a.git.data.Log.Commits[0]
+			a.git.selectedCommitFile = 0
 		}
 		if a.git.selectedCommit.Hash != "" {
 			a.loadGitCommitDiff()
@@ -675,6 +688,7 @@ func (a *App) ensureWorkbenchGitDefaultDiff() {
 		return
 	}
 	a.git.selectedCommit = git.Commit{}
+	a.git.selectedCommitFile = 0
 	if a.git.allChanges {
 		a.loadGitWorktreeDiff()
 		return
@@ -690,8 +704,16 @@ func (a *App) ensureWorkbenchGitDefaultDiff() {
 }
 
 func (a *App) switchGitHistoryTab(history bool) {
+	wasHistory := a.git.historyTab
 	a.closeGitReview()
 	a.git.historyTab = history
+	if history && !wasHistory && !a.gitToolsShown() {
+		// Entering the chat card's history starts with every commit closed.
+		a.git.selectedCommit = git.Commit{}
+		a.git.selectedCommitRow = -1
+		a.git.selectedCommitFile = 0
+		a.clearGitDiff()
+	}
 	if history && a.liveGitPanel() {
 		a.loadLiveGitDetails()
 		return
@@ -760,6 +782,7 @@ func (a *App) openGitFileInFiles(e git.Entry) {
 // invalidates any load in flight. A later result carries an older seq and
 // is ignored.
 func (a *App) clearGitDiff() {
+	a.git.selectedCommitFile = 0
 	a.git.diffSeq++
 	a.git.diffReq = gitDiffRequest{}
 	a.git.diff = git.FileDiff{}
@@ -782,6 +805,7 @@ func (a *App) loadGitDiff() {
 		return
 	}
 	a.git.selectedCommit = git.Commit{}
+	a.git.selectedCommitFile = 0
 	if a.git.allChanges {
 		a.loadGitWorktreeDiff()
 		return
@@ -980,6 +1004,7 @@ func (a *App) applyGitCommitUnsupported(seq int) {
 	}
 	a.git.selectedCommit = git.Commit{}
 	a.git.selectedCommitRow = -1
+	a.git.selectedCommitFile = 0
 	a.git.commitDiff = git.Diff{}
 	a.git.diffErr = ""
 	a.git.diffLoading = false

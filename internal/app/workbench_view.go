@@ -717,6 +717,40 @@ func (a *App) workbenchFilesEditor() {
 	})
 }
 
+// gitLogCommitRow is one history row: subject above hash, author, age and
+// refs. The whole row is clickable, so no leading disclosure arrow is shown.
+func (a *App) gitLogCommitRow(commit model.Commit, selected, compact bool, now time.Time) ui.Element {
+	c := ui.Current()
+	t := c.Theme()
+	selectedBg := jui.SidebarSelectedFill(t)
+	if compact {
+		selectedBg = s.Palette.SurfacePressed
+	}
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(44), s.Radius(7), s.Padding(6, 9), s.Gap(8), s.Align(s.Center),
+		s.When(selected, s.Background(selectedBg)),
+		s.When(!selected, s.Hover(s.Background(s.Palette.SurfaceHover)))).Label("commit " + commit.Hash).
+		Tooltip(commit.Hash + "\n" + commitTimeTip(commit))
+	row.Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(commit.Subject).Key("git commit subject "+commit.Hash).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.
+				Text), s.SingleLine(true), s.MinWidth(0), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(commit.Subject)
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+				ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+				if author := strings.TrimSpace(gitAuthor(commit)); author != "" {
+					ui.Text(author).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
+				}
+				ui.Text(relativeTime(commit.Time, now)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+				if refs := strings.TrimSpace(commit.Refs); refs != "" {
+					ui.Box().Style(s.Padding(1, 5), s.Radius(4), s.Background(s.Palette.SurfaceHover), s.MaxWidth(110), s.MinWidth(0)).Tooltip(refs).Children(func() {
+						ui.Text(refs).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.MinWidth(0))
+					})
+				}
+			})
+		})
+	})
+	return row
+}
+
 func (a *App) workbenchGitHistory() {
 	c := ui.Current()
 	t := c.Theme()
@@ -765,27 +799,7 @@ func (a *App) workbenchGitHistory() {
 						gitDayCaption(day)
 					}
 					selected := commit.Hash == a.git.selectedCommit.Hash
-					row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(44), s.Radius(7), s.Padding(6, 9), s.Gap(8), s.Align(s.Center),
-						s.When(selected, s.Background(jui.SidebarSelectedFill(t))),
-						s.When(!selected, s.Hover(s.Background(s.Palette.SurfaceHover)))).Label("commit " + commit.Hash).
-						Tooltip(commit.Hash + "\n" + commitTimeTip(commit)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(commit.Subject).Key("git commit subject "+commit.Hash).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.
-								Text), s.SingleLine(true), s.MinWidth(0), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(commit.Subject)
-							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
-								ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
-								if author := strings.TrimSpace(gitAuthor(commit)); author != "" {
-									ui.Text(author).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
-								}
-								ui.Text(relativeTime(commit.Time, now)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
-								if refs := strings.TrimSpace(commit.Refs); refs != "" {
-									ui.Box().Style(s.Padding(1, 5), s.Radius(4), s.Background(s.Palette.SurfaceHover), s.MaxWidth(110), s.MinWidth(0)).Tooltip(refs).Children(func() {
-										ui.Text(refs).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.MinWidth(0))
-									})
-								}
-							})
-						})
-					})
+					row := a.gitLogCommitRow(commit, selected, false, now)
 					row.OnClick(func() {
 						a.selectGitCommit(commit)
 						a.publishUI()
