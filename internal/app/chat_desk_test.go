@@ -200,3 +200,56 @@ func TestChatListRowsKeepClearOfScrollbar(t *testing.T) {
 		t.Fatalf("rail width %v, want %v", rail.W, historyWidth)
 	}
 }
+
+// TestWorkbenchBandAlignsWindowControls pins the top band's geometry: the
+// native traffic lights sit at the standard inset and share one center line
+// with the sidebar toggle and New chat, in both the rail and collapsed
+// layouts.
+func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
+	a, tt, _ := composerChatFixture(t)
+	tt.Resize(1280, 800)
+	frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame() }
+	frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %s: %q", label, tt.Texts())
+		}
+		return r
+	}
+	check := func(mode string) {
+		t.Helper()
+		bar := find("history toolbar")
+		if bar.Y != 0 || bar.H != workbenchBandHeight {
+			t.Fatalf("%s band %+v, want y=0 h=%v", mode, bar, workbenchBandHeight)
+		}
+		var zoom ui.Rect
+		for i, label := range []string{"window close", "window minimize", "window zoom"} {
+			r := find(label)
+			wantX := windowControlInset + float32(i)*20
+			if r.X != wantX || r.Y != 12 || r.W != 14 || r.H != 14 {
+				t.Fatalf("%s %s = %+v, want 14 DIP at (%v, 12)", mode, label, r, wantX)
+			}
+			if r.Center().Y != bar.Center().Y {
+				t.Fatalf("%s %s center y %.1f != band center %.1f", mode, label, r.Center().Y, bar.Center().Y)
+			}
+			zoom = r
+		}
+		toggle := find("workbench sidebar toggle")
+		if toggle.Center().Y != bar.Center().Y {
+			t.Fatalf("%s sidebar toggle center y %.1f != band center %.1f", mode, toggle.Center().Y, bar.Center().Y)
+		}
+		if gap := toggle.X - (zoom.X + zoom.W); gap != 12 {
+			t.Fatalf("%s gap from traffic lights to sidebar toggle = %v, want 12", mode, gap)
+		}
+		if face := find("new chat"); face.Center().Y != bar.Center().Y {
+			t.Fatalf("%s New chat center y %.1f != band center %.1f", mode, face.Center().Y, bar.Center().Y)
+		}
+	}
+	check("rail")
+	a.sidebarCollapsed = true
+	a.publishUI()
+	frame()
+	check("collapsed")
+}

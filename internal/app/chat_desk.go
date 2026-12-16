@@ -81,26 +81,35 @@ func (a *App) historyHidden(width float32) bool {
 	return a.sidebarCollapsed || a.chatToolsVisible() && width < historyWidth+chatToolsWidth+2*chatDeskPad+2*cardGap+440
 }
 
+// windowControlInset is the left edge of the close button in the window,
+// matching macOS's standard position for a hidden title bar. left is where
+// the band's content starts (the rail's 10 DIP inset, or the 12 DIP padding
+// of the full-width collapsed band).
+const windowControlInset float32 = 8
+
 func windowButtons(left float32) {
 	bar := ui.Current().TitleBar().Peek()
-	// Reserve the native window controls; headless renders the same
-	// rhythm so screenshots match the artboard.
-	reserve := float32(52)
+	// Reserve the native window controls and a 6 DIP gap before the next
+	// control. Headless draws the same 14 DIP buttons at the same inset so
+	// screenshots keep the native geometry.
+	reserve := float32(68) - left
 	if !workbenchHeadless() {
 		reserve = max(reserve, bar.Left+6-left)
 		ui.Box().Style(s.Width(reserve), s.NoShrink(true))
 	} else {
-		ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
-			for _, def := range []struct {
-				label string
-				color s.Color
-			}{
-				{"window close", s.Hex("#FF5F57")},
-				{"window minimize", s.Hex("#FEBC2E")},
-				{"window zoom", s.Hex("#28C840")},
-			} {
-				ui.Box().Style(s.Width(12), s.Height(12), s.Radius(6), s.Background(def.color), s.BorderWidth(0.5), s.BorderColor(s.RGBA(27, 27, 24, 0.12))).Label(def.label)
-			}
+		ui.Box().Style(s.Width(60), s.NoShrink(true), s.Margin(0, 0, 0, windowControlInset-left)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
+				for _, def := range []struct {
+					label string
+					color s.Color
+				}{
+					{"window close", s.Hex("#FF5F57")},
+					{"window minimize", s.Hex("#FEBC2E")},
+					{"window zoom", s.Hex("#28C840")},
+				} {
+					ui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(def.color), s.BorderWidth(0.5), s.BorderColor(s.RGBA(27, 27, 24, 0.12))).Label(def.label)
+				}
+			})
 		})
 	}
 }
@@ -130,21 +139,24 @@ func (a *App) chatDesk(base *ui.Theme) {
 	card := s.Of(s.Height(s.Fill), s.Background(base.Background), s.Radius(12), s.BorderWidth(.5), s.BorderColor(base.Border), s.Overflow(s.Clip), s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.RGBA(27, 27, 24, .06)}))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(dock)).Children(func() {
 		ui.Show(compact, func() { a.chatDeskBar(true) })
-		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(chatDeskPad)).Children(func() {
+		// The band starts at the window's top edge in both layouts: the
+		// rail puts its toolbar there itself, while the collapsed layout has
+		// the full-width bar above this row. Cards keep their 10 DIP inset.
+		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(0, chatDeskPad, chatDeskPad, chatDeskPad)).Children(func() {
 			ui.Show(func() bool { return !compact.Get() }, func() {
 				ui.Column().Label("workbench chat list").Style(s.Width(selWidth(a, workbenchRailWidth, historyWidth)), s.Height(s.Fill), s.NoShrink(true), s.Margin(0, cardGap, 0, 0)).Children(func() {
 					a.chatDeskBar(false)
 					a.deskRail()
 				})
 			})
-			ui.Themed(workbenchPageAppearance(base)).Label("workbench surface").Style(card, s.Grow(1), s.MinWidth(0)).Children(a.deskSurface)
+			ui.Themed(workbenchPageAppearance(base)).Label("workbench surface").Style(card, s.Grow(1), s.MinWidth(0), s.Margin(chatDeskPad, 0, 0, 0)).Children(a.deskSurface)
 			ui.Show(tools, func() {
 				room := sel(a, func() float32 { return a.deskCardWidth(size.Get().Width) })
 				requested := a.inspector.toolsWidth
 				ui.OnCleanup(func() { requested.Set(chatToolsWidth) })
 				width := func() float32 { return fitToolsWidth(requested.Get(), room.Get()) }
 				chatToolsGrip(base, requested, room)
-				ui.Themed(workbenchPageAppearance(base)).Label("chat tools").Style(card, s.Width(width), s.NoShrink(true)).Children(a.deskTools)
+				ui.Themed(workbenchPageAppearance(base)).Label("chat tools").Style(card, s.Width(width), s.NoShrink(true), s.Margin(chatDeskPad, 0, 0, 0)).Children(a.deskTools)
 			})
 		})
 	})
@@ -184,12 +196,17 @@ func chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui.Memo[flo
 }
 
 func (a *App) chatDeskBar(compact bool) {
-	bar := ui.Row().Label("history toolbar").Style(s.Width(s.Fill), s.Height(34), s.NoShrink(true), s.Align(s.Center), s.Gap(6)).DragWindow()
+	bar := ui.Row().Label("history toolbar").Style(s.Width(s.Fill), s.Height(workbenchBandHeight), s.NoShrink(true), s.Align(s.Center), s.Gap(6)).DragWindow()
+	left := float32(chatDeskPad)
 	if compact {
-		bar.Style(s.Padding(0, 12), s.Height(workbenchBandHeight))
+		bar.Style(s.Padding(0, 12))
+		left = 12
+	} else {
+		// Keep the history list's original breathing room under the taller band.
+		bar.Style(s.Margin(0, 0, 6, 0))
 	}
 	bar.Children(func() {
-		windowButtons(12)
+		windowButtons(left)
 		icon := iconPanelLeftClose
 		if compact {
 			icon = iconPanelLeftOpen
