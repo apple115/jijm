@@ -207,9 +207,6 @@ func (a *App) chatDeskBar(compact bool) {
 	if compact {
 		bar.Style(s.Padding(0, 12))
 		left = 12
-	} else {
-		// Keep the history list's original breathing room under the taller band.
-		bar.Style(s.Margin(0, 0, 6, 0))
 	}
 	bar.Children(func() {
 		windowButtons(left)
@@ -417,7 +414,7 @@ func (a *App) chatHistory() {
 	filterOpen := sel(a, func() bool { return a.workbenchChatFilterOpen })
 	unreadOnly := sel(a, func() bool { return a.workbenchUnreadOnly })
 	filterSig := a.bindString(&a.workbenchChatFilter)
-	ui.Row().Label("workbench chat list header").DragWindow().Style(s.Width(s.Fill), s.Height(30), s.NoShrink(true), s.Padding(0, 6), s.Gap(5), s.Align(s.Center)).Children(func() {
+	ui.Row().Label("workbench chat list header").DragWindow().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Padding(0, 6), s.Gap(5), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconClock).Label("history icon").Tooltip(i18n.T("Chat history", "历史对话")).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 		ui.Text(func() string {
 			n := 0
