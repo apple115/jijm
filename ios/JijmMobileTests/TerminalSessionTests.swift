@@ -159,6 +159,12 @@ final class TerminalSessionTests: XCTestCase {
         controller.noteServerGridSize(cols: 60, rows: 30)
         XCTAssertFalse(controller.hasServerSizeMismatch)
 
+        // The keyboard only changes the local row count. A row-only
+        // difference must not show the layout-changing banner, or showing it
+        // shrinks the terminal to the other row count and loops forever.
+        controller.noteServerGridSize(cols: 60, rows: 24)
+        XCTAssertFalse(controller.hasServerSizeMismatch)
+
         controller.noteServerGridSize(cols: 120, rows: 30)
         XCTAssertTrue(controller.hasServerSizeMismatch)
 

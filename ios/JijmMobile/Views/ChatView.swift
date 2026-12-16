@@ -93,6 +93,9 @@ struct ChatView: View {
         !model.isThreadLoaded(chatID) && model.isThreadPrewarming(chatID)
     }
     private var threadRevision: Int { model.threadRevision(for: chatID) }
+    private var hasTerminal: Bool {
+        !(model.chatTerminals[model.resolvedChatID(for: chatID)] ?? []).isEmpty
+    }
     private var run: Run? {
         guard let runID = chat?.runID else { return nil }
         return model.run(id: runID, chatID: chatID)
@@ -672,10 +675,10 @@ struct ChatView: View {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "terminal")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.muted)
+                    .foregroundStyle(hasTerminal ? Theme.text : Theme.muted)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
-                if !(model.chatTerminals[model.resolvedChatID(for: chatID)] ?? []).isEmpty {
+                if hasTerminal {
                     Circle()
                         .fill(Theme.terminalGreen)
                         .frame(width: 6, height: 6)

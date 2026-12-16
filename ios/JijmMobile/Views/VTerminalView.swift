@@ -117,9 +117,15 @@ final class VTerminalController {
     private(set) var isScrolledUp: Bool = false
     private(set) var terminalTitle: String = ""
 
+    /// Columns are what wrap output, so only a column mismatch needs the
+    /// banner. Comparing rows too created a layout loop: showing the banner
+    /// changes the terminal's height, which changes its row count, which can
+    /// make the mismatch disappear and hide the banner on every pass. A
+    /// height change never changes the column count, so the banner stays put
+    /// while the keyboard resizes the terminal.
     var hasServerSizeMismatch: Bool {
         guard hasLaidOutSize, let server = serverGridSize else { return false }
-        return server.cols != gridSize.cols || server.rows != gridSize.rows
+        return server.cols != gridSize.cols
     }
 
     @ObservationIgnored private weak var terminalView: SwiftTerm.TerminalView?
