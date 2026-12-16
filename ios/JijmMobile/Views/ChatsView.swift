@@ -76,6 +76,7 @@ struct ChatsView: View {
             }
             .animation(.easeOut(duration: 0.18), value: model.undoText)
         }
+        .ignoresSafeArea(.container, edges: .bottom)
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .overlay {
@@ -503,7 +504,7 @@ struct ChatsView: View {
         .jijmGlassGroup()
         .padding(.horizontal, 16)
         .padding(.top, 6)
-        .padding(.bottom, 4)
+        .padding(.bottom, 20)
         .buttonStyle(.plain)
     }
 
