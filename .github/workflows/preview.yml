@@ -188,6 +188,7 @@ jobs:
             -S apple-tool:,apple:,codesign: \
             -s -k "$keychain_password" "$keychain" > /dev/null
           # Put the temporary keychain first so codesign finds the identity.
+          # shellcheck disable=SC2046 # each keychain path is quoted by the CLI itself
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
 
           identities="$(security find-identity -v -p codesigning "$keychain" \
@@ -234,7 +235,7 @@ jobs:
             echo "::error::no signing identity was imported; the build must not fall back to an ad-hoc signature"
             exit 1
           fi
-          go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build \
+          go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
             -platform darwin/arm64 \
             -skip-dmg \
             -skip-notarize \

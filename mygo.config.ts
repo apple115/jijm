@@ -1,4 +1,4 @@
-// Packaging for `mygo build` (mygo v0.8.4 configuration schema).
+// Packaging for `mygo build` (mygo v1.0.0-beta.2 configuration schema, matching go.mod).
 //
 // jijm drives the local Claude Code CLI binary directly (JIJM_CLAUDE, settings,
 // PATH, or standard Homebrew/local install directories) with no bundled Node

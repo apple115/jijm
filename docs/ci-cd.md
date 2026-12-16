@@ -4,7 +4,7 @@
 
 - `.github/workflows/ci.yml`：push / PR 的静态检查与 Go 测试。
 - `.github/workflows/preview.yml`：每次 push 到 `master` / `main` 自动构建（版本为 `<base>-preview.<commit count>`，与本地构建一致），也支持 `v*-preview*` tag 与手动触发；构建 updater-enabled、Apple Development 签名的 macOS arm64 `.app`，生成 mygo 签名更新产物与 preview manifest，发布到 public release 仓库的 **prerelease**。
-- `.github/workflows/host.yml`：push 到 `master` / `main` 或手动触发，构建 Linux amd64 / arm64 的 `jijm-host`，发布到 public release 仓库的滚动 prerelease `host-latest`。
+- `.github/workflows/host.yml`：push 到 `master` / `main` 且修改 `deploy/host-version`，或手动触发，构建 Linux 与 macOS 的 amd64 / arm64 `jijm-host`，发布到 public release 仓库的滚动 prerelease `host-latest`。
 
 推荐布局：
 
@@ -15,21 +15,21 @@
 
 源码仓库保持 private；更新产物只放 public release 仓库，下载不需要源码仓库的凭据。下面标注为“一次性配置”的步骤需要仓库管理员手动完成；其中两个证书 secret 只能由证书持有者添加。
 
-构建方式沿用 mygo v0.7.4 的 native-UI 打包命令，并固定 CLI 版本：
+构建方式沿用 mygo v1.0.0-beta.2 的 native-UI 打包命令（与 `go.mod` 一致），并固定 CLI 版本；`mygo.config.ts` 由 Bun 或 Node.js 22.6+ 求值：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build \
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
   -platform darwin/arm64 -skip-dmg -skip-notarize -sign - -o build/local
 ```
 
 本地构建只用于开发调试：`-sign -` 是 ad-hoc 签名，产物不进 `/Applications`，也不作为更新源。CI 用临时钥匙串里的 Apple Development 证书签名（见[一次性配置 §4](#4-apple-development-证书签名一致性)）。`-skip-dmg` 不生成 DMG。配置了 `updates` 且提供私钥时，`mygo build` 还会写出 mygo updater 使用的签名更新归档和 `update-darwin-arm64.json`。
 
-官方参考（固定到 mygo v0.7.4）：
+官方参考（固定到 mygo v1.0.0-beta.2）：
 
-- [GitHub Actions](https://github.com/egoist/mygo/blob/v0.7.4/docs/github-actions.md)
-- [构建与分发](https://github.com/egoist/mygo/blob/v0.7.4/docs/distribution.md)
-- [自动更新](https://github.com/egoist/mygo/blob/v0.7.4/docs/updates.md)
-- [updater 插件](https://github.com/egoist/mygo/blob/v0.7.4/docs/plugins/updater.md)
+- [GitHub Actions](https://github.com/egoist/mygo/blob/v1.0.0-beta.2/docs/github-actions.md)
+- [构建与分发](https://github.com/egoist/mygo/blob/v1.0.0-beta.2/docs/distribution.md)
+- [自动更新](https://github.com/egoist/mygo/blob/v1.0.0-beta.2/docs/updates.md)
+- [updater 插件](https://github.com/egoist/mygo/blob/v1.0.0-beta.2/docs/plugins/updater.md)
 
 ## CI（`ci.yml`）
 
@@ -38,14 +38,16 @@ go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build \
 - push 到 `master` 或 `main`；
 - 任意 `pull_request`。
 
-同一 ref 的新 run 会取消旧 run。全部检查在 `macos-latest` 上运行，因为 jijm 是 macOS 原生 MyGo 应用，darwin 相关包在非 macOS runner 上无法完整编译和测试。
+同一 ref 的新 run 会取消旧 run。工作流分两个 job 并行：`lint` 在 `ubuntu-latest` 上跑快速检查（超时 10 分钟），`checks` 在 `macos-latest` 上跑 Go 检查与测试（超时 30 分钟），因为 jijm 是 macOS 原生 MyGo 应用，darwin 相关包在非 macOS runner 上无法完整编译和测试。
 
-| 步骤 | 命令 | 说明 |
-|---|---|---|
-| gofmt | `git ls-files -z -- '*.go' \| xargs -0 gofmt -l` | 只检查被 git 跟踪的 Go 文件；有输出即失败 |
-| 空白检查 | `git diff --check <base>...HEAD` | 与 push 前的提交或 PR base 比较；首次 push 等拿不到 base 时退回工作区检查 |
-| Go 测试 | `go test -count=1 -timeout=10m ./...` | `-count=1` 禁用测试缓存 |
-| Go 构建 | `go build ./...` | 编译全部包 |
+| Job | 步骤 | 命令 | 说明 |
+|---|---|---|---|
+| lint | gofmt | `git ls-files -z -- '*.go' \| xargs -0 gofmt -l` | 只检查被 git 跟踪的 Go 文件；有输出即失败 |
+| lint | 空白检查 | `git diff --check <base>...HEAD` | 与 push 前的提交或 PR base 比较；首次 push 等拿不到 base 时检查整棵树（对空树 diff） |
+| lint | archcheck 测试 | `cd tools/archcheck && go test ./...` | 架构检查工具自身的测试 |
+| checks | 静态检查 | `make vet`、`make archcheck` | `go vet ./...` 加 Clean Architecture 检查 |
+| checks | Go 测试 | `go test -count=1 -timeout=10m ./...` | `-count=1` 禁用测试缓存 |
+| checks | Go 构建 | `go build ./...` | 编译全部包 |
 
 Go 版本来自 `go.mod`（`go 1.27.3`），module 缓存由 `setup-go` 的 `cache: true` 提供。
 
@@ -85,7 +87,7 @@ gh repo create apple115/jijm-releases --public --add-readme \
 mygo updater 用 Ed25519 密钥验证更新。生成一次并妥善保存：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v0.7.4 keygen
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 keygen
 ```
 
 默认写到 `~/Library/Application Support/mygo/update-keys/`（macOS 的 `os.UserConfigDir()`）：
@@ -197,14 +199,14 @@ git push origin v0.1.2-preview.1
 1. checkout、`setup-go`（`go-version-file: go.mod`）。
 2. 校验 `RELEASE_REPO_TOKEN`、`MYGO_UPDATER_PRIVATE_KEY`、`APPLE_DEVELOPMENT_CERT_P12`、`APPLE_DEVELOPMENT_CERT_PASSWORD` 四个 secret 非空、目标仓库为 public；随后解析版本：branch push / `workflow_dispatch` 调用 `scripts/app-version.sh`，tag push 直接取 tag，并把结果通过 `JIJM_APP_VERSION` 固定给构建。
 3. 在 `$RUNNER_TEMP/signing.keychain-db` 建临时钥匙串，解码 `APPLE_DEVELOPMENT_CERT_P12`（解码为 0 字节即失败）、用 OpenSSL 校验密码，导入证书（直接导入失败时经 PEM 中转），`find-identity -v -p codesigning` 取 identity；证书或密码缺失、无效时这一步失败，不会退回 ad-hoc。
-4. 用 `go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build -platform darwin/arm64 -skip-dmg -skip-notarize -sign "$IDENTITY" -o build/preview` 构建；`MYGO_UPDATER_PRIVATE_KEY` 参与签名。
-5. 校验：`.app` 存在；`lipo -archs` 输出恰好是 `arm64`；`codesign --verify --deep --strict` 通过，且 `codesign -dv --verbose=4` 的 `Authority` 行确认签名者是 Apple Development 证书（ad-hoc 签名在这一步失败）；签名更新归档 `jijm-<version>-darwin-arm64.tar.gz` 与 `update-darwin-arm64.json` 存在；update manifest 的 `version` 等于本次构建版本、归档 `url` 指向该版本对应的 tag。
+4. 用 `go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build -platform darwin/arm64 -skip-dmg -skip-notarize -sign "$IDENTITY" -o build/preview` 构建；`MYGO_UPDATER_PRIVATE_KEY` 参与签名。`buildCommand`（`scripts/build-bundled-host.sh`）把同版本的 `jijm-host` 编成 `jijm-host.app` 放进 `.app/Contents/Resources/`，固定 bundle id `dev.jijm.app.host`；mygo 会把嵌套 bundle 一起签名。
+5. 校验：`.app` 存在；`lipo -archs` 输出恰好是 `arm64`；内置 `jijm-host.app` 也是 `arm64`、bundle id 为 `dev.jijm.app.host`、`jijm-host version` 等于 `jijm-host <version>`；对 host bundle 与 `.app` 分别执行 `codesign --verify --deep --strict` 均通过，且 `codesign -dv --verbose=4` 的 `Authority` 行确认签名者是 Apple Development 证书（ad-hoc 签名在这一步失败）；签名更新归档 `jijm-<version>-darwin-arm64.tar.gz` 与 `update-darwin-arm64.json` 存在；update manifest 的 `version` 等于本次构建版本、归档 `url` 指向该版本对应的 tag。
 6. `ditto -c -k --keepParent` 压缩整个 `.app`（不用 `zip -r`，`ditto` 保留 bundle 的符号链接和扩展属性），计算 zip 与更新归档的 SHA-256 / 字节数。
 7. 生成 `preview-manifest.json`。
 8. 创建或复用该 tag 的 **draft** release；先上传 zip / tar.gz，再上传 `update-darwin-arm64.json` 和 `preview-manifest.json`，最后显式 `gh release edit --draft=false --prerelease` 发布。manifest 永远在文件之后可见，失败只会留下 draft。
 9. 版本 release 发布后，把同一份 manifest 覆盖到滚动 prerelease `app-latest`。preview 版 app 直接读取
-   `releases/download/app-latest/update-darwin-arm64.json`（`internal/app/update_source.go` 的
-   `SetSource`），不再用未认证的 GitHub API 列 release；该 API 每个出口 IP 每小时只有 60 次，
+   `releases/download/app-latest/update-darwin-arm64.json`（`main.go` 把 `internal/platform/update.go`
+   的 `UpdateSource` 交给 `mygo.Updater.SetSource`），不再用未认证的 GitHub API 列 release；该 API 每个出口 IP 每小时只有 60 次，
    被共享出口用完时更新检查会以 403 失败。manifest 里的归档 URL 仍指向版本 tag，签名校验不变。
 10. 不再上传 workflow artifact：release 资产就是交付物，Actions 制品受存储配额限制，重复一份没有意义。
 
@@ -254,7 +256,7 @@ preview-manifest.json                       本渠道的索引（zip 与 update 
 
 ### Bootstrap 与更新语义
 
-当前 `mygo.config.ts` 是 `0.1.1-preview.8`，`updates.publicKey` / `updates.github` 已配置，`main.go` 调用 `mygo.Updater.SetPrereleases(true)`，因此 CI 产物装进 `/Applications` 后就能直接接收 preview 更新。首次安装（或旧版本没有内嵌 feed）时手动装一次 CI 产物：
+`mygo.config.ts` 的版本由 `scripts/app-version.sh` 按 `deploy/app-version-base` 与 commit 数动态生成（tag 构建由 `JIJM_APP_VERSION` 覆盖），`updates.publicKey` / `updates.github` 已配置，`main.go` 调用 `mygo.Updater.SetPrereleases(true)` 并把更新源指向滚动 `app-latest` manifest，因此 CI 产物装进 `/Applications` 后就能直接接收 preview 更新。首次安装（或旧版本没有内嵌 feed）时手动装一次 CI 产物：
 
 1. 从 prerelease 下载 zip，解压后把 `jijm.app` 拖进 `/Applications`。
 2. 首次打开前清除 quarantine（见[限制](#限制)）：
@@ -277,7 +279,7 @@ preview-manifest.json                       本渠道的索引（zip 与 update 
 
 ### 触发与并发
 
-- push 到 `master` 或 `main`；
+- push 到 `master` 或 `main`，且路径命中 `deploy/host-version`（普通 feature commit 不会触发 host 发布）；
 - `workflow_dispatch`；
 - 不在 `pull_request` 上运行。
 
@@ -297,12 +299,12 @@ gh variable set HOST_REPO --repo apple115/jijm --body apple115/jijm-releases
 
 1. checkout、`setup-go`（`go-version-file: go.mod`）。
 2. 读取 `deploy/host-version`。
-3. 用 `CGO_ENABLED=0 GOOS=linux` 和 `-ldflags "-X main.version=<version>"`，分别以 `GOARCH=amd64` / `GOARCH=arm64` 构建 `./cmd/jijm-host`，输出 `dist/jijm-host-linux-amd64` 和 `dist/jijm-host-linux-arm64`；在 x86_64 runner 上随后运行 `dist/jijm-host-linux-amd64 version`，输出必须精确等于 `jijm-host <version>`。
-4. 用 `file` 校验每个产物都是非空的 x86-64 / ARM aarch64 ELF。
-5. 在 `dist/` 里执行 `sha256sum <binary> > <binary>.sha256`，生成 `hash␠␠filename` 格式的校验文件，并立即用 `sha256sum -c` 自检。
-6. 生成 `dist/jijm-host-manifest.json`。
-7. tag `host-latest` 不存在 release 时先创建为 **draft**，已存在时直接复用。先上传两个二进制，再上传两个 `.sha256`，最后上传 manifest，随后显式执行 `gh release edit --draft=false --prerelease` 发布。
-8. 顺带把二进制、校验文件和 manifest 作为 workflow artifact 保留 14 天；这一步 `continue-on-error`，Actions 存储配额满时不影响发布。
+3. 用 `CGO_ENABLED=0 GOOS=linux` 和 `-ldflags "-X main.version=<version>"`，分别以 `GOARCH=amd64` / `GOARCH=arm64` 构建 `./cmd/jijm-host`，输出 `dist/jijm-host-linux-amd64` 和 `dist/jijm-host-linux-arm64`；用 `file` 校验非空的 x86-64 / ARM aarch64 ELF；在 x86_64 runner 上随后运行 `dist/jijm-host-linux-amd64 version`，输出必须精确等于 `jijm-host <version>`。
+4. 用 `CGO_ENABLED=0 GOOS=darwin` 分别以 `GOARCH=amd64` / `GOARCH=arm64` 构建 `./cmd/jijm-host`，输出 `dist/jijm-host-darwin-amd64` 和 `dist/jijm-host-darwin-arm64`；用 `file` 校验为对应架构的非空 Mach-O（同时接受新版 `Mach-O 64-bit x86_64 executable` 与旧版 `Mach-O 64-bit executable x86_64` 两种描述）。
+5. 在 `dist/` 里对 `jijm-host-{linux,darwin}-{amd64,arm64}` 逐个执行 `sha256sum <binary> > <binary>.sha256`，生成 `hash␠␠filename` 格式的校验文件，并立即用 `sha256sum -c` 自检。
+6. 生成 `dist/jijm-host-manifest.json`；manifest 只登记 Linux amd64 / arm64 两个主架构供 `jijm-host update` 使用，macOS 二进制以同 release 的 asset 与 `.sha256` 交付。
+7. tag `host-latest` 不存在 release 时先创建为 **draft**，已存在时直接复用。先上传 4 个二进制，再上传 4 个 `.sha256`，最后上传 manifest，随后显式执行 `gh release edit --draft=false --prerelease` 发布。
+8. 顺带把 4 个二进制、4 个校验文件和 manifest 作为 workflow artifact 保留 14 天；这一步 `continue-on-error`，Actions 存储配额满时不影响发布。
 
 ### 产物
 
@@ -311,6 +313,10 @@ jijm-host-linux-amd64
 jijm-host-linux-arm64
 jijm-host-linux-amd64.sha256
 jijm-host-linux-arm64.sha256
+jijm-host-darwin-amd64
+jijm-host-darwin-arm64
+jijm-host-darwin-amd64.sha256
+jijm-host-darwin-arm64.sha256
 jijm-host-manifest.json
 ```
 
@@ -319,7 +325,7 @@ jijm-host-manifest.json
 ```json
 {
   "app": "jijm-host",
-  "version": "0.1.1-preview.4",
+  "version": "0.1.2",
   "commit": "<源码仓库 commit SHA>",
   "short_commit": "<7 位短 SHA>",
   "built_at": "2026-11-13T12:34:56Z",
@@ -346,14 +352,14 @@ jijm-host-manifest.json
 ### `host-latest` 的语义
 
 - `host-latest` 是**滚动 tag**：每次运行都复用同一个 release，用 `gh release upload --clobber` 替换同名 asset。asset 名固定，因此下载 URL 长期稳定。
-- release 始终显式标记为 **prerelease**，不会成为仓库的 “latest release”。macOS updater 只查 `releases/latest`，所以 Linux host 构建不会干扰 app 的稳定更新。
+- release 始终显式标记为 **prerelease**，不会成为仓库的 “latest release”。macOS updater 读取的是 `app-latest` 的更新 manifest，所以 host 发布不会干扰 app 的更新。
 - 首次运行先创建 draft，上传完 payload 和校验文件后才显式发布为 prerelease。后续运行复用的是已经发布的滚动 release，无法再退回 draft；上传顺序固定为二进制 → `.sha256` → manifest，所以中途失败最多留下版本不一致的 asset（先校验再安装，`jijm-host update` 和 `update-host.sh` 都会拒绝不匹配的下载），重跑会覆盖修复。asset 名固定，不会累积旧架构文件。
 - release 仓库的 tag 不指向源码 commit；源码位置以 manifest 为准。
-- 每次 push 都会覆盖 `host-latest` 的内容。需要固定版本时，保存 manifest 里的 `sha256` / `commit`，或从 workflow artifact 取那一轮的产物。
+- 每次命中 `deploy/host-version` 的 push 或手动触发都会覆盖 `host-latest` 的内容。需要固定版本时，保存 manifest 里的 `sha256` / `commit`，或从 workflow artifact 取那一轮的产物。
 
 ### 手动下载与校验
 
-amd64：
+Linux amd64：
 
 ```sh
 base=https://github.com/apple115/jijm-releases/releases/download/host-latest
@@ -362,13 +368,23 @@ curl -fsSLO "$base/jijm-host-linux-amd64.sha256"
 sha256sum -c jijm-host-linux-amd64.sha256
 ```
 
-arm64：
+Linux arm64：
 
 ```sh
 base=https://github.com/apple115/jijm-releases/releases/download/host-latest
 curl -fsSLO "$base/jijm-host-linux-arm64"
 curl -fsSLO "$base/jijm-host-linux-arm64.sha256"
 sha256sum -c jijm-host-linux-arm64.sha256
+```
+
+macOS（`arch` 换成 `arm64` 或 `amd64`）：
+
+```sh
+base=https://github.com/apple115/jijm-releases/releases/download/host-latest
+arch=arm64
+curl -fsSLO "$base/jijm-host-darwin-$arch"
+curl -fsSLO "$base/jijm-host-darwin-$arch.sha256"
+shasum -a 256 -c "jijm-host-darwin-$arch.sha256"
 ```
 
 手动安装：
@@ -390,9 +406,9 @@ sudo jijm-host update   # 或先 jijm-host update --check
 
 ### 安全说明
 
-- 这些 asset 是**公开的、未签名的二进制**，只由同一 release 里的 SHA-256 校验文件验证。SHA-256 能发现下载损坏或被替换的单个文件，但**不是签名**：如果 release 仓库或 `RELEASE_REPO_TOKEN` 被攻破，攻击者可以同时替换二进制和校验文件。
+- 这些 asset（Linux 与 macOS 独立 host 二进制）是**公开的、未签名的二进制**，只由同一 release 里的 SHA-256 校验文件验证。SHA-256 能发现下载损坏或被替换的单个文件，但**不是签名**：如果 release 仓库或 `RELEASE_REPO_TOKEN` 被攻破，攻击者可以同时替换二进制和校验文件。
 - 没有 Sigstore / cosign 签名、SBOM 或可复现构建证明。不要从第三方镜像或非本仓库 URL 安装。
-- macOS preview 的 Ed25519 更新签名只覆盖 `.app` 的更新归档，不适用于 Linux host。
+- macOS preview 的 Ed25519 更新签名只覆盖 `.app` 的更新归档，不适用于独立发布的 host 二进制。
 - 安装前确认 URL 指向 `apple115/jijm-releases` 的 `host-latest`，并保留 `sha256sum -c` 的校验输出。
 
 ## 更新（GUI 与 host）
@@ -409,7 +425,7 @@ sudo jijm-host update   # 或先 jijm-host update --check
 
 ### Host（Linux）
 
-`jijm-host` 内置更新，不需要仓库检出或脚本：
+`jijm-host` 内置更新，不需要仓库检出或脚本（`jijm-host update` 读取 `jijm-host-manifest.json`，覆盖 Linux amd64 / arm64；macOS 上随桌面 app 分发的 `jijm-host.app` 由 app 更新一起替换）：
 
 ```sh
 sudo jijm-host update            # 备份 → 停服务 → 替换 → 启动；失败自动回滚
@@ -450,8 +466,8 @@ jijm-host version                # 打印构建版本
 
 - **GitHub 侧行为无法在本地完全验证。** actionlint 能校验 YAML、表达式类型和 shell 片段，但以下只能在 GitHub 上首次运行验证：`vars.PREVIEW_REPO` 求值、PAT 对 release 仓库的写权限、`macos-latest` 镜像与 Go 版本、临时钥匙串导入与 `codesign --verify`、`gh release create/edit/upload` 的真实行为、上传大小/配额。
 
-- **Host release 的 GitHub 侧行为同样未执行。** 本地验证覆盖 actionlint、shellcheck、两个 Linux 交叉编译、校验文件和 manifest 生成；`ubuntu-latest` 上 `file` 的具体输出、`gh release create/upload/edit` 的真实行为、PAT 对 release 仓库的写权限、`host-latest` 的 draft/prerelease 状态，只能在 push 或手动运行后确认。
+- **Host release 的 GitHub 侧行为同样未执行。** 本地验证覆盖 actionlint、shellcheck、Linux 与 macOS 四个交叉编译、校验文件和 manifest 生成；`ubuntu-latest` 上 `file` 的具体输出、`gh release create/upload/edit` 的真实行为、PAT 对 release 仓库的写权限、`host-latest` 的 draft/prerelease 状态，只能在 push 或手动运行后确认。
 
-- **运行成本。** private 仓库的 Actions 分钟数计费，macOS runner 单价高于 Linux；preview 构建包含 npm install 与约 320 MB 的 `.app` 打包。`macos-latest` 会随 GitHub 更新，若需可复现环境可固定具体 `macos-*` 标签。
+- **运行成本。** private 仓库的 Actions 分钟数计费，macOS runner 单价高于 Linux；preview 构建包含 `mygo build` 生成客户端、两次 host 交叉编译、`jijm-host.app` 嵌套 bundle 与 `.app` 签名打包。`macos-latest` 会随 GitHub 更新，若需可复现环境可固定具体 `macos-*` 标签。
 
 - **`/Applications` 只收 CI 产物。** 本地构建（ad-hoc `-sign -`）只用于开发调试，不装进 `/Applications`，也不作为更新源；已安装的 app 只通过侧栏提示或 设置 → 关于 的 updater 更新，它只接受 CI 用 Apple Development 证书签名、带 Ed25519 更新签名的产物。
