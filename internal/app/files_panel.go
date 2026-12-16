@@ -171,6 +171,17 @@ func (a *App) filesTarget() (filesTarget, bool) {
 	if g := a.files.gitFile; g != nil && a.gitFileBindingValid(g) {
 		return g.filesTarget(), true
 	}
+	// A user chat that bound a workspace browses that checkout, ahead of a
+	// selected run's cwd. Chats without a bound workspace keep the old order.
+	if c := a.active(); c != nil && !a.chatIsRemote(c) && ChatRoleOf(c.meta) != ChatRoleBot {
+		if strings.TrimSpace(c.meta.RepoPath) != "" || strings.TrimSpace(c.meta.WorktreePath) != "" {
+			if p, ok := a.projectByID(c.meta.ProjectID); ok {
+				if root := chatWorkspaceCwdFor(p, c.meta); root != "" {
+					return filesTarget{Key: "chatws:" + c.meta.ID + "\x00" + root, On: p.Machine, Root: filepath.Clean(root)}, true
+				}
+			}
+		}
+	}
 	if r, ok := a.selected(); ok {
 		if root := strings.TrimSpace(r.Cwd); root != "" {
 			return filesTarget{Key: "run:" + r.ID, On: r.Host, Root: filepath.Clean(root)}, true

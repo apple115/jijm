@@ -56,7 +56,11 @@ func (a *App) chatFileOriginFor(chat *chatState) chatFileOrigin {
 				Root: remoteFilesRoot,
 			}
 		} else {
-			o.Target.On, o.Target.Root = p.Machine, p.Path
+			root := chatWorkspaceCwdFor(p, chat.meta)
+			if root == "" {
+				root = p.Path
+			}
+			o.Target.On, o.Target.Root = p.Machine, root
 		}
 	} else {
 		// An explicitly owned remote run can supply a projectless chat's

@@ -88,6 +88,10 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.resetChatList()
 	a.syncChatSelection()
 	if switched {
+		a.setWorkspaceOpen(false)
+	}
+	a.applyChatWorkspace(c)
+	if switched {
 		a.syncChatTerminalOnChatSwitch()
 	}
 	// Switching chat may leave open states for rows that no longer exist.
@@ -349,6 +353,7 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 	// follow after the install: a local sidecar cannot run remote work, and
 	// the active chat's live link has to point at the new host.
 	var hostMoved []*chatState
+	workspaceMoved := map[string]bool{}
 	for _, meta := range merged {
 		seen[meta.ID] = true
 		if c := previous[meta.ID]; c != nil {
@@ -360,7 +365,11 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 			}
 			before := permissionModeForChat(c.meta)
 			beforeHost := c.meta.HostID
+			beforeRepo, beforeWorktree := c.meta.RepoPath, c.meta.WorktreePath
 			c.meta = meta
+			if beforeRepo != meta.RepoPath || beforeWorktree != meta.WorktreePath {
+				workspaceMoved[meta.ID] = true
+			}
 			if a.chatHostChanged(beforeHost, c.meta.HostID) {
 				hostMoved = append(hostMoved, c)
 			}
@@ -406,6 +415,16 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 		// cleared here: RepairChatSessionHosts may be moving the row back to
 		// the host that owns its session.
 		a.syncRemoteChatLink()
+	}
+	if active := a.active(); active != nil && workspaceMoved[active.meta.ID] {
+		// A workspace change arriving through the document (a replica's
+		// write) moves the same panels a local picker change does.
+		a.applyChatWorkspace(active)
+		if a.gitReadsActive() {
+			a.loadGit()
+		}
+		a.syncHostPanelsForActive()
+		a.publishUI()
 	}
 	return added
 }
@@ -682,6 +701,10 @@ func (a *App) selectChat(id string) {
 		a.closeArchive()
 	}
 	if c.meta.ID == a.activeChatID {
+		if a.workspace.open {
+			a.setWorkspaceOpen(false)
+			a.publishUI()
+		}
 		return
 	}
 	// The Memory page belongs to the bot chat it was opened from. Leaving
@@ -814,6 +837,14 @@ func (a *App) newChatWithHost(projectID, hostID string) {
 		return
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), projectID)
+	// A new chat in the same project starts in the workspace the person is
+	// already looking at, so a multi-repo Work project does not drop back to
+	// its container root on every New chat.
+	if projectID != "" {
+		if cur := a.active(); cur != nil && cur.meta.ProjectID == projectID && ChatRoleOf(cur.meta) != ChatRoleBot {
+			c.meta.RepoPath, c.meta.WorktreePath = cur.meta.RepoPath, cur.meta.WorktreePath
+		}
+	}
 	a.bindNewChatHost(c, projectID, hostID)
 	if a.localDocs == nil || c.meta.HostID == "" {
 		a.notify("等待工作区连接后再创建会话", true)

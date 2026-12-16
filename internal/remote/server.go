@@ -2192,10 +2192,16 @@ type conn struct {
 	closeOnce     sync.Once
 	closeDisarmed atomic.Bool
 
-	chatSendMu  sync.Mutex
-	mu          sync.Mutex
-	chatWatch   chatSubscription
-	settingsSig string
+	chatSendMu sync.Mutex
+	mu         sync.Mutex
+	chatWatch  chatSubscription
+	// gitWatch is this connection's optional host-side repository watcher.
+	// A new git.watch replaces it; closing the connection stops it.
+	gitWatchMu     sync.Mutex
+	gitWatchSeq    uint64
+	gitWatchCancel context.CancelFunc
+	gitWatchStop   func()
+	settingsSig    string
 	// commandsSig is the encoded slash-command projection this connection
 	// last received for the watched chat, so Publish pushes only a change.
 	commandsSig      string
@@ -2746,6 +2752,7 @@ func (c *conn) writeLoop() {
 func (c *conn) close() {
 	c.closeOnce.Do(func() {
 		close(c.done)
+		c.stopGitWatch()
 		if c.closeFn != nil && !c.closeDisarmed.Load() {
 			c.closeFn()
 		}
@@ -3837,6 +3844,12 @@ func (c *conn) handleRequest(req request) {
 	switch req.Method {
 	case LocalMobileMethod:
 		c.handleLocalMobile(req)
+
+	case "git.watch":
+		c.serveGitWatch(req)
+	case "git.unwatch":
+		c.stopGitWatch()
+		c.respond(req.ID, map[string]any{})
 
 	case "screen_cast.windows":
 		c.respondScreenCastWindows(req.ID)

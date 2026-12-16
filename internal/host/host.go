@@ -15,7 +15,7 @@ import (
 	"jijm/internal/git"
 )
 
-const HostAPIVersion = 13
+const HostAPIVersion = 14
 
 const HostChatTerminalsAPIVersion = 13
 
@@ -24,6 +24,10 @@ const HostSchedulesAPIVersion = 12
 // HostGitExtrasAPIVersion is the version that added stash listing,
 // full-history search and the stash/cherry-pick write kinds.
 const HostGitExtrasAPIVersion = 11
+
+// HostGitWatchAPIVersion is the version that added the host-side Git file
+// watcher (git.watch / git.unwatch and the pushed git.changed event).
+const HostGitWatchAPIVersion = 14
 
 // HostGitHubSearchAPIVersion is the version that added repo-level PR
 // search, checks, commit→PR and activity reads.
@@ -90,6 +94,9 @@ var (
 	// repository-relative path: an absolute path or one that escapes the
 	// worktree. It travels as bad_request.
 	ErrGitPathInvalid = errors.New("host: invalid git path")
+	// ErrGitWatchUnavailable means this host cannot watch that repository's
+	// filesystem (for example a target executed on another machine).
+	ErrGitWatchUnavailable = errors.New("host: git watch unavailable")
 	// ErrFileInvalid means a Files path is absolute, carries a NUL byte or
 	// escapes the project root through "..".
 	ErrFileInvalid = errors.New("host: invalid file request")
@@ -125,6 +132,10 @@ func (c Caps) HasWrites() bool { return c.Version >= HostWriteAPIVersion }
 // HasGitExtras reports whether the host serves stash listing, full-history
 // search and the extra write kinds.
 func (c Caps) HasGitExtras() bool { return c.Version >= HostGitExtrasAPIVersion }
+
+// HasGitWatch reports whether the host can watch a repository on its own
+// filesystem and push git.changed events.
+func (c Caps) HasGitWatch() bool { return c.Version >= HostGitWatchAPIVersion }
 
 // HasGitHubSearch reports whether the host serves repo-level PR search,
 // checks, commit mapping and activity.
@@ -174,6 +185,23 @@ type Host interface {
 	GitHub() GitHub
 	Terminal() Terminal
 	ChatTerminals() ChatTerminals
+}
+
+// GitChange is one coalesced host-side watcher notification. Refs marks Git
+// metadata (commits, refs, index...) changes; Error stops the watch and tells
+// the client why, so it can fall back to manual refresh or retry later.
+type GitChange struct {
+	Refs   bool
+	Rescan bool
+	Error  string
+}
+
+// GitWatcher is the optional host capability behind git.watch. WatchGit
+// validates project/repo exactly like the read methods, starts a recursive
+// filesystem watcher on the host machine, and returns a non-blocking stop
+// function. Calling onChange after stop or context cancellation is harmless.
+type GitWatcher interface {
+	WatchGit(ctx context.Context, project ProjectRef, repo string, onChange func(GitChange)) (stop func(), err error)
 }
 
 // Git is the Git domain. Every method is synchronous; the UI calls it on a

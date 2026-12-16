@@ -205,7 +205,7 @@ func (a *App) resetRemoteGitRepositories() {
 // startRemoteGitReposLoad runs one repository discovery on the host. It never
 // holds a ui.Element; the result comes back as plain data through submit.
 func (a *App) startRemoteGitReposLoad() {
-	if !a.git.open || a.git.remote.reposBusy {
+	if !a.gitReadsActive() || a.git.remote.reposBusy {
 		return
 	}
 	target, ok := a.remoteGitPanelTarget()
@@ -283,16 +283,22 @@ func (a *App) applyRemoteGitReposResult(seq int, target remotePanelTarget, res h
 	}
 	r.base = gitRequest{runID: remoteGitRunID(target), on: target.host, cwd: root}
 	r.selected = ""
-	if root != "" {
-		for _, path := range r.paths {
-			if filepath.Clean(path) == root {
-				r.selected = path
-				break
+	restored, bound := a.restoreRemoteActiveChatWorkspace(target, root, r.paths, r.limited)
+	if !restored {
+		if root != "" {
+			for _, path := range r.paths {
+				if filepath.Clean(path) == root {
+					r.selected = path
+					break
+				}
 			}
 		}
+		if r.selected == "" && len(r.paths) > 0 {
+			r.selected = r.paths[0]
+		}
 	}
-	if r.selected == "" && len(r.paths) > 0 {
-		r.selected = r.paths[0]
+	if bound {
+		a.publishUI()
 	}
 	a.loadRemoteGit()
 }
@@ -325,7 +331,7 @@ func (a *App) dropRemoteGitData() {
 // read, drops data when the link leaves, and reloads once when it returns.
 // It runs on the UI loop as the panel draws; it never polls on a timer.
 func (a *App) syncRemoteGitPanel() {
-	if !a.git.open || !a.chatIsRemote(a.active()) {
+	if !a.gitReadsActive() || !a.chatIsRemote(a.active()) {
 		return
 	}
 	target, ok := a.remoteGitPanelTarget()
@@ -357,6 +363,22 @@ func (a *App) syncRemoteGitPanel() {
 		if !wasOnline {
 			// The link came back: read the host again once.
 			a.loadRemoteGit()
+			return
+		}
+		if online && a.git.remote.reposLoaded {
+			// A chat switch or workspace pick can change the repository or
+			// worktree without changing the host target; reload for it.
+			repo := remoteGitRepositoryFor(&a.git.repositories, target)
+			if a.git.worktreePath != "" && a.git.worktreeID == remoteGitRunID(target) {
+				repo = a.git.worktreePath
+			}
+			cwd := a.git.repositories.base.cwd
+			if repo != "" {
+				cwd = repo
+			}
+			if a.git.req.runID != remoteGitRunID(target) || a.git.req.repo != repo || !samePathOrBothEmpty(a.git.req.cwd, cwd) {
+				a.loadRemoteGit()
+			}
 		}
 		return
 	}

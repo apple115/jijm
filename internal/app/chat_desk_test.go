@@ -110,13 +110,13 @@ func TestChatDesk(t *testing.T) {
 	}
 	check := func() {
 		t.Helper()
-		pane, messages, composer, git := find("chat pane"), find("chat messages"), find("composer"), find("chat git toggle")
+		pane, messages, composer, chip := find("chat pane"), find("chat messages"), find("composer"), find("chat workspace chip")
 		reply := find("看板在左边，修登录还在跑。")
 		if messages.X != pane.X || messages.W != pane.W || reply.X != composer.X || reply.X+reply.W > composer.X+composer.W {
 			t.Fatalf("pane %+v messages %+v reply %+v composer %+v", pane, messages, reply, composer)
 		}
-		if composer.W > 660 || composer.W < 340 || composer.X != git.X || git.Y+git.H+8 != composer.Y || composer.X*2+composer.W != pane.X*2+pane.W {
-			t.Fatalf("pane %+v messages %+v composer %+v git %+v", pane, messages, composer, git)
+		if composer.W > 660 || composer.W < 340 || chip.X != composer.X || chip.Y+chip.H+8 != composer.Y || composer.X*2+composer.W != pane.X*2+pane.W {
+			t.Fatalf("pane %+v messages %+v composer %+v chip %+v", pane, messages, composer, chip)
 		}
 	}
 	shot("chat")
@@ -144,11 +144,15 @@ func TestChatDesk(t *testing.T) {
 	find("−18")
 	closePanel := func() {
 		t.Helper()
-		card, button := find("chat tools"), find("close chat tools")
-		if button.Center().X < card.X+card.W-32 || button.Center().Y > card.Y+32 {
-			t.Fatalf("close button %+v outside top right of %+v", button, card)
+		card := find("chat tools")
+		if button, ok := tt.Find("close chat tools"); ok {
+			if button.Center().X < card.X+card.W-32 || button.Center().Y > card.Y+32 {
+				t.Fatalf("close button %+v outside top right of %+v", button, card)
+			}
+			click("close chat tools")
+		} else {
+			click("chat git toggle")
 		}
-		click("close chat tools")
 		if _, ok := tt.Find("chat tools"); ok {
 			t.Fatal("tools stayed open")
 		}

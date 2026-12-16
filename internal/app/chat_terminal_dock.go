@@ -207,12 +207,19 @@ func (a *App) hostChatTerminals() host.ChatTerminalsBackend {
 		Stopping: func() bool { return a.stopping },
 		Resolve: func(chatID, hintProjectID string) (host.ChatTerminalTarget, error) {
 			projectID := strings.TrimSpace(hintProjectID)
-			if c := a.chatByID(chatID); c != nil && strings.TrimSpace(c.meta.ProjectID) != "" {
+			c := a.chatByID(chatID)
+			if c != nil && strings.TrimSpace(c.meta.ProjectID) != "" {
 				projectID = strings.TrimSpace(c.meta.ProjectID)
 			}
 			if projectID != "" {
 				if p, ok := a.projectByID(projectID); ok {
-					return host.ChatTerminalTarget{On: p.Machine, Cwd: p.Path}, nil
+					cwd := p.Path
+					if c != nil {
+						if ws := chatWorkspaceCwdFor(p, c.meta); ws != "" {
+							cwd = ws
+						}
+					}
+					return host.ChatTerminalTarget{On: p.Machine, Cwd: cwd}, nil
 				}
 			}
 			return host.ChatTerminalTarget{Cwd: a.cwd}, nil
@@ -477,10 +484,14 @@ func (a *App) createChatTerminal(chat *chatState) {
 	}
 	b.creating = true
 	b.err = ""
+	cwd := ""
+	if p, ok := a.projectByID(projectID); ok {
+		cwd = chatWorkspaceDir(chat, p)
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), chatTerminalRPCTimeout)
 		defer cancel()
-		info, err := h.ChatTerminals().Create(ctx, chatID, host.CreateChatTerminalReq{ProjectID: projectID})
+		info, err := h.ChatTerminals().Create(ctx, chatID, host.CreateChatTerminalReq{ProjectID: projectID, Cwd: cwd})
 		a.submit(func() {
 			if a.stopping {
 				return

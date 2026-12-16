@@ -1,6 +1,9 @@
 package core
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // Project is one directory a person works in, here or on an hc machine.
 // Machine empty means this machine; Path is absolute on that machine
@@ -58,4 +61,43 @@ func ChatSidecarCwd(cwd string, project *Project, localDeviceID string) string {
 		return project.Path
 	}
 	return cwd
+}
+
+// ChatWorkspacePath is the checkout a chat works in, absolute on the chat's
+// host: its linked worktree when set, otherwise its repository. An empty
+// value means the chat has not bound a workspace and uses its project root.
+func ChatWorkspacePath(chat Chat) string {
+	if ChatRoleOf(chat) == ChatRoleBot {
+		return ""
+	}
+	if wt := strings.TrimSpace(chat.WorktreePath); wt != "" {
+		return filepath.Clean(wt)
+	}
+	if repo := strings.TrimSpace(chat.RepoPath); repo != "" {
+		return filepath.Clean(repo)
+	}
+	return ""
+}
+
+// ChatWorkspaceCwd is the directory a chat runs in: its bound workspace when
+// that lies within the project root, otherwise the project root. Bots and
+// projectless chats keep the project root.
+func ChatWorkspaceCwd(project *Project, chat Chat) string {
+	if project == nil {
+		return ""
+	}
+	base := strings.TrimSpace(project.Path)
+	if base == "" {
+		return ""
+	}
+	base = filepath.Clean(base)
+	ws := ChatWorkspacePath(chat)
+	if ws == "" {
+		return base
+	}
+	rel, err := filepath.Rel(base, ws)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return base
+	}
+	return ws
 }

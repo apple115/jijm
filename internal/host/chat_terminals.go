@@ -28,6 +28,9 @@ type ChatTerminalInfo struct {
 // the host; persisted chats always resolve their project from the host's store.
 type CreateChatTerminalReq struct {
 	ProjectID string `json:"project_id,omitempty"`
+	// Cwd names the chat's bound workspace on the host. Empty uses the
+	// project root. The host ignores a path outside the project root.
+	Cwd string `json:"cwd,omitempty"`
 }
 
 // ChatTerminals is the chat-scoped terminal domain served by a Host.
@@ -132,6 +135,9 @@ func (c remoteChatTerminals) Create(ctx context.Context, chatID string, req Crea
 	}
 	if pid := strings.TrimSpace(req.ProjectID); pid != "" {
 		params["project_id"] = pid
+	}
+	if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
+		params["cwd"] = cwd
 	}
 	var info ChatTerminalInfo
 	if err := c.host.call(ctx, "chat.terminal.create", params, &info); err != nil {

@@ -58,6 +58,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/sshlogs":    LayerInfra,
 	"jijm/internal/workflow":   LayerInfra,
 	"jijm/internal/platform":   LayerInfra,
+	"jijm/internal/gitwatch":   LayerInfra,
 	"jijm/internal/localstore": LayerInfra,
 	"jijm/internal/hostcore":   LayerInfra,
 	"jijm/internal/screencast": LayerInfra,

@@ -78,6 +78,10 @@ type runtimeSession struct {
 	sending         bool
 	settingsPending bool
 	modelPending    bool
+	// sessionReset marks a workspace change whose old engine session must not
+	// write its native id or turn bookkeeping back into the new workspace.
+	// restartIdle clears it once the old engine is closed.
+	sessionReset    bool
 	gen             int
 	orch            chatSession
 	turnEngine      engine.ID
@@ -326,12 +330,9 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 				continue
 			}
 			if c.meta.Updated != meta.Updated || c.meta.Title != meta.Title ||
-				c.meta.SessionID != meta.SessionID || c.meta.Model != meta.Model {
-				modelChanged := c.meta.Model != meta.Model
-				c.meta = meta
-				if modelChanged {
-					r.restartIdle(c)
-				}
+				c.meta.SessionID != meta.SessionID || c.meta.Model != meta.Model ||
+				c.meta.RepoPath != meta.RepoPath || c.meta.WorktreePath != meta.WorktreePath {
+				r.syncChatMeta(c, meta)
 			}
 			c.dirty = true
 			c.summaryOK = false
@@ -358,12 +359,8 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 			if !existed {
 				pumpIDs = append(pumpIDs, meta.ID)
 			} else {
-				modelChanged := c.meta.Model != meta.Model
 				hostChanged := c.meta.HostID != meta.HostID
-				c.meta = meta
-				if modelChanged {
-					r.restartIdle(c)
-				}
+				r.syncChatMeta(c, meta)
 				if hostChanged {
 					pumpIDs = append(pumpIDs, meta.ID)
 				}
@@ -386,6 +383,80 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 		r.execIDs[chatID] = true
 		r.pump(chatID)
 		r.changed()
+	}
+}
+
+// syncChatMeta installs a document row into a live session. A workspace
+// move resets the native engine session so the next turn starts in the new
+// directory, while the chat document keeps every message.
+func (r *ChatRuntime) syncChatMeta(c *runtimeSession, meta core.Chat) {
+	if c == nil {
+		return
+	}
+	modelChanged := c.meta.Model != meta.Model
+	workspaceChanged := (c.meta.RepoPath != meta.RepoPath || c.meta.WorktreePath != meta.WorktreePath) &&
+		r.workspaceCwdChanged(c.meta, meta)
+	c.meta = meta
+	if workspaceChanged {
+		c.sessionReset = true
+		if strings.TrimSpace(c.meta.SessionID) != "" {
+			c.meta.SessionID = ""
+			if r.cfg.Docs != nil {
+				_ = r.cfg.Docs.UpdateChatFields(c.meta)
+			}
+		}
+		r.resetEngineSessions(c)
+	}
+	if workspaceChanged || modelChanged {
+		r.restartIdle(c)
+	}
+}
+
+// workspaceCwdChanged reports whether two chat rows resolve to different
+// engine directories. Filling the repository field with the project root
+// itself keeps the same cwd and must not reset a session.
+func (r *ChatRuntime) workspaceCwdChanged(old, next core.Chat) bool {
+	if r.cfg.Docs != nil && strings.TrimSpace(next.ProjectID) != "" {
+		for _, project := range r.cfg.Docs.ProjectList() {
+			if project.ID != next.ProjectID {
+				continue
+			}
+			if runtimeProjectLocal(project, r.cfg.Docs.DeviceID()) && strings.TrimSpace(project.Path) != "" {
+				p := project
+				return core.ChatWorkspaceCwd(&p, old) != core.ChatWorkspaceCwd(&p, next)
+			}
+			break
+		}
+	}
+	return core.ChatWorkspacePath(old) != core.ChatWorkspacePath(next)
+}
+
+// resetEngineSessions forgets the non-Claude native session references for
+// one chat after a workspace move. Claude's id lives on the chat row and is
+// cleared with it above.
+func (r *ChatRuntime) resetEngineSessions(c *runtimeSession) {
+	if r == nil || c == nil || c.meta.ID == "" {
+		return
+	}
+	store := loadRuntimeEngineStore(r.settingsPath())
+	record, ok := store.Chats[c.meta.ID]
+	if !ok || record == nil || len(record.Engines) == 0 {
+		return
+	}
+	changed := false
+	for id, ref := range record.Engines {
+		if ref.ID == "" && ref.Through == "" && ref.Turns == 0 {
+			continue
+		}
+		ref.ID, ref.Through, ref.Turns = "", "", 0
+		record.Engines[id] = ref
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if err := saveRuntimeEngineStore(r.settingsPath(), store); err != nil {
+		r.notice("保存引擎会话失败："+err.Error(), true)
 	}
 }
 
@@ -1851,12 +1922,17 @@ func (r *ChatRuntime) prompt(meta core.Chat) (string, string) {
 			}
 		}
 	}
-	if project != nil && runtimeProjectLocal(*project, r.cfg.Docs.DeviceID()) && strings.TrimSpace(project.Path) != "" {
-		cwd = project.Path
+	localProject := project != nil && runtimeProjectLocal(*project, r.cfg.Docs.DeviceID()) && strings.TrimSpace(project.Path) != ""
+	if localProject {
+		cwd = core.ChatWorkspaceCwd(project, meta)
 	}
 	prompt := claude.SupervisorPrompt + claude.EnvironmentPrompt(cwd)
 	if project != nil {
-		prompt += core.ProjectPrompt(*project)
+		p := *project
+		if localProject {
+			p.Path = cwd
+		}
+		prompt += core.ProjectPrompt(p)
 	}
 	if core.ChatRoleOf(meta) == core.ChatRoleBot {
 		snap := r.botSnapshot(meta, cwd)
@@ -2156,6 +2232,9 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	c.sending = false
 	c.working = false
 	c.gen++
+	// The old engine is gone; stale callbacks fail the gen check above, so the
+	// next engine may record its session in the chat's new workspace.
+	c.sessionReset = false
 	r.changed()
 	if len(c.pending) > 0 {
 		r.flush(c)
@@ -2313,6 +2392,9 @@ func (r *ChatRuntime) stateWritten(chatID, itemID, state string, attempt int, er
 }
 
 func (r *ChatRuntime) noteClaudeSession(c *runtimeSession, sessionID string) {
+	if c.sessionReset {
+		return
+	}
 	c.meta.SessionID = strings.TrimSpace(sessionID)
 	if r.cfg.Docs != nil && c.meta.SessionID != "" {
 		_ = r.cfg.Docs.UpdateChatFields(c.meta)
@@ -2321,7 +2403,7 @@ func (r *ChatRuntime) noteClaudeSession(c *runtimeSession, sessionID string) {
 }
 
 func (r *ChatRuntime) noteEngineSession(c *runtimeSession, sessionID string) {
-	if r.cfg.Docs == nil || c.meta.ID == "" {
+	if c.sessionReset || r.cfg.Docs == nil || c.meta.ID == "" {
 		return
 	}
 	id := c.turnEngine
@@ -2345,7 +2427,7 @@ func (r *ChatRuntime) noteEngineSession(c *runtimeSession, sessionID string) {
 }
 
 func (r *ChatRuntime) noteEngineTurn(c *runtimeSession) {
-	if c == nil || r.cfg.Docs == nil {
+	if c == nil || c.sessionReset || r.cfg.Docs == nil {
 		return
 	}
 	id := c.turnEngine
@@ -2418,6 +2500,7 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 	c.modelName = ""
 	c.lastActivity = time.Time{}
 	c.agentStatus.clear()
+	c.sessionReset = false
 	r.closeSSH(c)
 	r.changed()
 }
@@ -2746,10 +2829,16 @@ func (r *ChatRuntime) fileOrigin(meta core.Chat) core.ChatFileOrigin {
 		if project.ID != meta.ProjectID {
 			continue
 		}
-		origin.Target = core.FilesTarget{Key: project.ID, On: strings.TrimSpace(project.Machine), Root: project.Path}
-		if !runtimeProjectLocal(project, r.cfg.Docs.DeviceID()) {
+		root := project.Path
+		if runtimeProjectLocal(project, r.cfg.Docs.DeviceID()) {
+			root = core.ChatWorkspaceCwd(&project, meta)
+		} else {
 			origin.Target.On = project.Host()
 			origin.Err = "project_not_local"
+		}
+		origin.Target = core.FilesTarget{Key: project.ID, On: strings.TrimSpace(project.Machine), Root: root}
+		if origin.Err != "" {
+			origin.Target.On = project.Host()
 		}
 		break
 	}

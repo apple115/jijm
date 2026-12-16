@@ -159,8 +159,8 @@ func TestLocalHostSearchFilesResolvesProject(t *testing.T) {
 }
 
 func TestHostParityVersions(t *testing.T) {
-	if HostAPIVersion != 13 {
-		t.Fatalf("HostAPIVersion = %d, want 13", HostAPIVersion)
+	if HostAPIVersion != 14 {
+		t.Fatalf("HostAPIVersion = %d, want 14", HostAPIVersion)
 	}
 	if HostChatTerminalsAPIVersion != 13 {
 		t.Fatalf("HostChatTerminalsAPIVersion = %d, want 13", HostChatTerminalsAPIVersion)

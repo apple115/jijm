@@ -13,6 +13,7 @@ import (
 
 	"jijm/internal/git"
 
+	"jijm/internal/gitwatch"
 	"jijm/internal/i18n"
 	"jijm/internal/platform"
 )
@@ -33,42 +34,38 @@ type liveGitState struct {
 // Local desktop chats also use the host protocol. Check ownership separately
 // from the transport before touching a project path on this machine.
 func (a *App) liveGitTarget() (string, bool) {
+	c := a.active()
+	if !a.isLocalHostID(a.chatHostID(c)) {
+		if a.remoteGitLiveSupported(c) {
+			return "", false
+		}
+		return "", true
+	}
 	p, ok := a.selectedProject()
 	if !ok {
 		return "", false
 	}
-	c := a.active()
 	if !a.isLocalHostID(a.chatHostID(c)) || !a.isLocalHostID(p.HostID) || (p.Machine != "" && p.Machine != "local") {
 		return "", true
 	}
 	if c != nil && c.meta.ProjectID != "" && c.meta.ProjectID != p.ID {
 		return "", false
 	}
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return "", true
 	}
-	if !a.chatIsRemote(c) {
-		target, ok := a.gitTarget()
-		if ok {
-			return target.cwd, false
-		}
-		return "", false
+	target, ok := a.gitTarget()
+	if ok {
+		return target.cwd, false
 	}
-	if target, ok := a.remoteGitPanelTarget(); ok && sameRemoteGitTarget(target, a.git.remote.target) {
-		if a.git.worktreeID == remoteGitRunID(target) && a.git.worktreePath != "" {
-			return a.git.worktreePath, false
-		}
-		if repo := remoteGitRepositoryFor(&a.git.repositories, target); repo != "" {
-			return repo, false
-		}
-	}
-	return p.Path, false
+	return "", false
 }
 
 func (a *App) syncLiveGit() {
 	if a.runCtx == nil || a.stopping {
 		return
 	}
+	a.syncRemoteLiveGit()
 	cwd, _ := a.liveGitTarget()
 	if old := a.liveGit; old != nil {
 		if old.cwd == cwd {
@@ -139,7 +136,7 @@ type liveGitResult struct {
 
 func (a *App) liveGitPanel() bool {
 	l := a.liveGit
-	return l != nil && a.git.open && samePath(a.git.req.cwd, l.cwd) && a.gitTargetCurrent(a.git.req.runID)
+	return l != nil && a.gitReadsActive() && samePath(a.git.req.cwd, l.cwd) && a.gitTargetCurrent(a.git.req.runID)
 }
 
 func (a *App) applyLiveGit(refs, opening bool, changedPath string) {
@@ -182,7 +179,7 @@ func (a *App) applyLiveGit(refs, opening bool, changedPath string) {
 // It never blocks the live summary or requests another status snapshot.
 func (a *App) loadLiveGitDetails() {
 	l := a.liveGit
-	history, selectors := a.git.historyTab, a.gitToolsShown()
+	history, selectors := a.git.historyTab, a.gitToolsShown() || a.workspace.open
 	if !history && !selectors {
 		return
 	}
@@ -262,121 +259,15 @@ func readLiveGit(ctx context.Context, cwd string) liveGitResult {
 	return result
 }
 
-type gitRoots struct{ tree, dir, common string }
-
-func resolveGitRoots(ctx context.Context, cwd string) (gitRoots, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitExecTimeout)
-	defer cancel()
-	out, err := platform.ReadGit(ctx, cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
-	if err != nil {
-		return gitRoots{}, err
-	}
-	paths := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if len(paths) != 3 {
-		return gitRoots{}, errors.New("invalid Git paths")
-	}
-	for i, path := range paths {
-		paths[i], err = filepath.EvalSymlinks(path)
-		if err != nil {
-			return gitRoots{}, err
-		}
-	}
-	return gitRoots{paths[0], paths[1], paths[2]}, nil
-}
-
-// Git frequently writes temporary locks, the object database and reflogs.
-// Only final metadata and worktree changes invalidate the summary.
-func (r gitRoots) classify(path string) (changed, refs bool) {
-	for _, dir := range []string{r.dir, r.common} {
-		if !strings.HasPrefix(path, dir+"/") {
-			continue
-		}
-		rel := path[len(dir)+1:]
-		if strings.HasSuffix(rel, ".lock") {
-			return false, false
-		}
-		switch rel {
-		case "index", "info/exclude", "info/attributes":
-			return true, false
-		case "HEAD", "packed-refs", "config", "config.worktree", "refs", "worktrees":
-			return true, true
-		}
-		if strings.HasPrefix(rel, "refs/") || strings.HasPrefix(rel, "reftable/") || strings.HasPrefix(rel, "worktrees/") && strings.HasSuffix(rel, "/HEAD") {
-			return true, true
-		}
-		return false, false
-	}
-	return true, false
-}
-
 // Only a non-empty batch arms the timer. While a read is in flight the
 // callback merges all subsequent events, keeping a single pending batch.
 func runGitStream(ctx context.Context, cwd string, publish func(liveGitResult)) {
 	fail := func(err error) { publish(liveGitResult{warning: i18n.T("Watch failed", "监听异常"), err: err}) }
-	roots, err := resolveGitRoots(ctx, cwd)
-	if err != nil {
-		fail(err)
-		return
-	}
-	paths := []string{roots.tree}
-	for _, dir := range []string{roots.common, roots.dir} {
-		covered := false
-		for _, root := range paths {
-			if pathWithin(root, dir) {
-				covered = true
-				break
-			}
-		}
-		if !covered {
-			paths = append(paths, dir)
-		}
-	}
-	type batch struct {
-		first, last  time.Time
-		refs, rescan bool
-		changedPath  string
-		err          error
-	}
-	var mu sync.Mutex
-	var pending batch
-	wake := make(chan struct{}, 1)
-	stop, err := platform.WatchPaths(paths, func(names []string, rescan bool, err error) {
-		dirty, refs := rescan || err != nil, rescan
-		var single string
-		for _, path := range names {
-			changed, meta := roots.classify(path)
-			if !changed {
-				continue
-			}
-			if !dirty && !meta && !pathWithin(roots.dir, path) && !pathWithin(roots.common, path) {
-				single = path
-			}
-			if path != single {
-				single = ""
-			}
-			dirty = true
-			refs = refs || meta
-		}
-		if !dirty {
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		pending.last = time.Now()
-		if pending.first.IsZero() {
-			pending.first = pending.last
-			pending.changedPath = single
-		} else if pending.changedPath != single {
-			pending.changedPath = ""
-		}
-		pending.refs = pending.refs || refs
-		pending.rescan = pending.rescan || rescan
-		if err != nil {
-			pending.err = err
-		}
+	changes := make(chan gitwatch.Change, 8)
+	stop, err := gitwatch.Watch(ctx, cwd, func(change gitwatch.Change) {
 		select {
-		case wake <- struct{}{}:
-		default:
+		case changes <- change:
+		case <-ctx.Done():
 		}
 	})
 	if err != nil {
@@ -387,40 +278,22 @@ func runGitStream(ctx context.Context, cwd string, publish func(liveGitResult)) 
 	result := readLiveGit(ctx, cwd)
 	result.refs = true
 	publish(result)
-	timer := time.NewTimer(time.Hour)
-	timer.Stop()
-	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-wake:
-			mu.Lock()
-			b := pending
-			mu.Unlock()
-			if b.err != nil {
-				fail(b.err)
-				return
-			}
-			if !b.first.IsZero() {
-				timer.Reset(min(time.Until(b.last.Add(150*time.Millisecond)), time.Until(b.first.Add(500*time.Millisecond))))
-			}
-		case <-timer.C:
-			mu.Lock()
-			b := pending
-			pending = batch{}
-			mu.Unlock()
-			if b.err != nil {
-				fail(b.err)
+		case change := <-changes:
+			if change.Err != nil {
+				fail(change.Err)
 				return
 			}
 			result := readLiveGit(ctx, cwd)
-			result.event = b.last
-			result.refs = b.refs
-			result.changedPath = strings.TrimPrefix(b.changedPath, roots.tree+"/")
-			if b.rescan && result.err == nil {
+			result.event = change.At
+			result.refs = change.Refs
+			result.changedPath = change.Path
+			if change.Rescan && result.err == nil {
 				result.warning = i18n.T("Missed events · rescanned", "事件丢失 · 已重读")
-				result.detail = "FSEvents · MustScanSubDirs"
+				result.detail = "Watch overflow · rescanned"
 			}
 			publish(result)
 		}

@@ -13,8 +13,15 @@ type Chat struct {
 	Title     string `json:"title"`
 	SessionID string `json:"session_id,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Effort    string `json:"effort,omitempty"`
+	// RepoPath is the repository this chat works in, absolute on the chat's
+	// host. Empty means no workspace is bound yet; a project root is kept
+	// here explicitly when the person chose the root of a multi-repo project.
+	RepoPath string `json:"repo_path,omitempty"`
+	// WorktreePath is the linked worktree this chat works in, absolute on the
+	// chat's host. Empty means the repository's main worktree.
+	WorktreePath string `json:"worktree_path,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
 	// Engine names the chat's current engine: empty is Claude Code, the
 	// value every row written before engines existed reads as.
 	Engine string `json:"engine,omitempty"`

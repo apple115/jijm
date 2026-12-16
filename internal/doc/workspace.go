@@ -89,13 +89,15 @@ type Bot struct {
 
 // ChatMeta is one chat row in the workspace document. The map key is its id.
 type ChatMeta struct {
-	ID        string `json:"-"`
-	Title     string `json:"title"`
-	ProjectID string `json:"project_id"`
-	HostID    string `json:"host_id"`
-	Model     string `json:"model"`
-	Effort    string `json:"effort"`
-	Mode      string `json:"mode"`
+	ID           string `json:"-"`
+	Title        string `json:"title"`
+	ProjectID    string `json:"project_id"`
+	RepoPath     string `json:"repo_path,omitempty"`
+	WorktreePath string `json:"worktree_path,omitempty"`
+	HostID       string `json:"host_id"`
+	Model        string `json:"model"`
+	Effort       string `json:"effort"`
+	Mode         string `json:"mode"`
 	// Engine names the chat's current engine; empty is Claude Code, which
 	// is also what every row written before engines existed reads as.
 	Engine     string `json:"engine,omitempty"`
@@ -491,6 +493,8 @@ func overlayChat(dst, src *ChatMeta) {
 	mergeString("host_id", &dst.HostID, src.HostID)
 	mergeString("title", &dst.Title, src.Title)
 	mergeString("project_id", &dst.ProjectID, src.ProjectID)
+	mergeString("repo_path", &dst.RepoPath, src.RepoPath)
+	mergeString("worktree_path", &dst.WorktreePath, src.WorktreePath)
 	mergeString("model", &dst.Model, src.Model)
 	mergeString("effort", &dst.Effort, src.Effort)
 	mergeString("mode", &dst.Mode, src.Mode)
@@ -665,21 +669,23 @@ func (w *Workspace) Apply(op Op) error {
 }
 
 type upsertPayload struct {
-	ID         *string `json:"id"`
-	HostID     *string `json:"host_id"`
-	Name       *string `json:"name"`
-	Machine    *string `json:"machine"`
-	Path       *string `json:"path"`
-	CreatedAt  *int64  `json:"created_at"`
-	Title      *string `json:"title"`
-	ProjectID  *string `json:"project_id"`
-	Model      *string `json:"model"`
-	Effort     *string `json:"effort"`
-	Mode       *string `json:"mode"`
-	Engine     *string `json:"engine"`
-	UpdatedAt  *int64  `json:"updated_at"`
-	ArchivedAt *int64  `json:"archived_at"`
-	SessionID  *string `json:"session_id"`
+	ID           *string `json:"id"`
+	HostID       *string `json:"host_id"`
+	Name         *string `json:"name"`
+	Machine      *string `json:"machine"`
+	Path         *string `json:"path"`
+	CreatedAt    *int64  `json:"created_at"`
+	Title        *string `json:"title"`
+	ProjectID    *string `json:"project_id"`
+	RepoPath     *string `json:"repo_path"`
+	WorktreePath *string `json:"worktree_path"`
+	Model        *string `json:"model"`
+	Effort       *string `json:"effort"`
+	Mode         *string `json:"mode"`
+	Engine       *string `json:"engine"`
+	UpdatedAt    *int64  `json:"updated_at"`
+	ArchivedAt   *int64  `json:"archived_at"`
+	SessionID    *string `json:"session_id"`
 	// AutoTitle is a pointer so "absent" means "leave this row's flag alone".
 	AutoTitle *bool `json:"auto_title"`
 	// Role, BotID and ParentChat follow the same pointer rule.
@@ -909,6 +915,12 @@ func (w *Workspace) applyChatUpsert(id string, op Op, p upsertPayload) {
 	}
 	if p.ProjectID != nil && setField(chat.Fields, "project_id", stamp) {
 		chat.ProjectID = *p.ProjectID
+	}
+	if p.RepoPath != nil && setField(chat.Fields, "repo_path", stamp) {
+		chat.RepoPath = *p.RepoPath
+	}
+	if p.WorktreePath != nil && setField(chat.Fields, "worktree_path", stamp) {
+		chat.WorktreePath = *p.WorktreePath
 	}
 	if p.Model != nil && setField(chat.Fields, "model", stamp) {
 		chat.Model = *p.Model

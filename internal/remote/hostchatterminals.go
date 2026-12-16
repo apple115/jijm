@@ -42,6 +42,7 @@ func hostChatTerminalCreate(c *conn, h host.Host, req request) {
 	var params struct {
 		ChatID    string `json:"chat_id"`
 		ProjectID string `json:"project_id"`
+		Cwd       string `json:"cwd"`
 	}
 	if err := decodeParams(req.Params, &params); err != nil || strings.TrimSpace(params.ChatID) == "" {
 		c.respondError(req.ID, "bad_request", "chat_id required")
@@ -57,6 +58,7 @@ func hostChatTerminalCreate(c *conn, h host.Host, req request) {
 		defer cancel()
 		info, err := ct.Create(ctx, strings.TrimSpace(params.ChatID), host.CreateChatTerminalReq{
 			ProjectID: strings.TrimSpace(params.ProjectID),
+			Cwd:       strings.TrimSpace(params.Cwd),
 		})
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())

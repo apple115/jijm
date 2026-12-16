@@ -878,6 +878,13 @@ func gitDiffSectionsEqual(a, b []gitDiffSection) bool {
 // raw text or note a file with no parsable hunk leaves. A load in flight
 // shows one small spinner row; a failed one keeps git's stderr and a retry.
 func (a *App) gitPatchSections(title string) {
+	a.gitPatchSectionsWithOptions(title, false)
+}
+
+// gitPatchSectionsWithOptions draws the patch sections. minimal drops the
+// header band, fold controls and read toggles for the chat card's inline
+// patch, leaving only the hunks under the file row.
+func (a *App) gitPatchSectionsWithOptions(title string, minimal bool) {
 	c := ui.Current()
 	diffErr := sel(a, func() string { return a.git.diffErr })
 	loading := sel(a, func() bool { return a.git.diffLoading })
@@ -919,20 +926,27 @@ func (a *App) gitPatchSections(title string) {
 			section := &secs[i]
 			// A marked section starts closed; anything without a body to hide
 			// stays a one-line note and needs no disclosure.
-			foldKind := section.fold
-			if foldKind == "" && a.gitToolsShown() && isGeneratedGitFile(section.path) {
-				foldKind = "generated"
+			foldKind := ""
+			if !minimal {
+				foldKind = section.fold
+				if foldKind == "" && a.gitToolsShown() && isGeneratedGitFile(section.path) {
+					foldKind = "generated"
+				}
 			}
 			folded := foldKind != "" && (section.state != nil || section.raw != "")
 			open := true
 			if folded {
 				open = a.git.folds[gitDiffFoldLabel(section)]
 			}
-			isViewed := section.path != "" && a.isGitViewed(section.path)
-			if isViewed {
-				open = false
+			isViewed := false
+			if !minimal {
+				isViewed = section.path != "" && a.isGitViewed(section.path)
+				if isViewed {
+					open = false
+				}
 			}
-			if section.label != "" || section.truncated {
+			showBand := !minimal && (section.label != "" || section.truncated)
+			if showBand {
 				firstBand := !contextPlaced
 				contextPlaced = true
 				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 12), s.Gap(6), s.Align(s.Center), s.Background(func() s.Color { return gitSubsurface(c.Theme()) }), s.BorderColor(s.Palette.

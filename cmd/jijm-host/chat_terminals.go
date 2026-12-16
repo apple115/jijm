@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/hc"
 	"jijm/internal/host"
 )
@@ -25,17 +26,27 @@ func (r *hostRuntime) chatTerminals() *host.HCChatTerminals {
 
 func (r *hostRuntime) resolveChatTerminalTarget(chatID, hintProjectID string) (host.ChatTerminalTarget, error) {
 	projectID := strings.TrimSpace(hintProjectID)
+	var meta core.Chat
+	hasMeta := false
 	if r.docs != nil {
-		for _, meta := range r.docs.ChatList() {
-			if strings.TrimSpace(meta.ID) == chatID {
-				projectID = strings.TrimSpace(meta.ProjectID)
+		for _, row := range r.docs.ChatList() {
+			if strings.TrimSpace(row.ID) == chatID {
+				projectID = strings.TrimSpace(row.ProjectID)
+				meta = row
+				hasMeta = true
 				break
 			}
 		}
 	}
 	if projectID != "" {
 		if p, ok := r.hostProject(projectID); ok {
-			return host.ChatTerminalTarget{On: p.On, Cwd: p.Cwd}, nil
+			cwd := p.Cwd
+			if hasMeta {
+				if ws := core.ChatWorkspaceCwd(&core.Project{Path: p.Cwd}, meta); ws != "" {
+					cwd = ws
+				}
+			}
+			return host.ChatTerminalTarget{On: p.On, Cwd: cwd}, nil
 		}
 	}
 	return host.ChatTerminalTarget{Cwd: r.cwd}, nil

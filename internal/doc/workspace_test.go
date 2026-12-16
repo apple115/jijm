@@ -542,3 +542,50 @@ func TestWorkspaceBotsUpsert(t *testing.T) {
 		t.Fatalf("project after snapshot round trip = %+v", got)
 	}
 }
+
+// TestWorkspaceChatWorkspaceOp checks the per-chat repository and worktree
+// fields: each applies on its own, an upsert that omits them leaves them
+// alone, an explicit empty string clears them, and snapshots keep both.
+func TestWorkspaceChatWorkspaceOp(t *testing.T) {
+	w := NewWorkspace("ws-1", 1000)
+	apply := func(seq uint64, payload map[string]any) {
+		t.Helper()
+		op, err := NewOp("workspace", "a", seq, HLC{MS: 100 + int64(seq)}, "chat.upsert", payload)
+		if err != nil {
+			t.Fatalf("NewOp(seq %d): %v", seq, err)
+		}
+		if err := w.Apply(op); err != nil {
+			t.Fatalf("Apply(seq %d): %v", seq, err)
+		}
+	}
+
+	apply(1, map[string]any{"id": "c1", "title": "chat 1", "repo_path": "/work/repo-a"})
+	if chat := w.Chats["c1"]; chat == nil || chat.RepoPath != "/work/repo-a" || chat.WorktreePath != "" {
+		t.Fatalf("chat after create %+v", chat)
+	}
+	apply(2, map[string]any{"id": "c1", "worktree_path": "/work/repo-a-wt"})
+	if chat := w.Chats["c1"]; chat.RepoPath != "/work/repo-a" || chat.WorktreePath != "/work/repo-a-wt" {
+		t.Fatalf("chat after worktree %+v", chat)
+	}
+	apply(3, map[string]any{"id": "c1", "title": "renamed"})
+	if chat := w.Chats["c1"]; chat.RepoPath != "/work/repo-a" || chat.WorktreePath != "/work/repo-a-wt" {
+		t.Fatalf("a title-only upsert cleared workspace %+v", chat)
+	}
+	raw, err := json.Marshal(w.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"repo_path":"/work/repo-a"`) || !strings.Contains(string(raw), `"worktree_path":"/work/repo-a-wt"`) {
+		t.Fatalf("snapshot lost workspace fields: %s", raw)
+	}
+	// Absent and explicitly empty are different: an empty repo clears it
+	// while omitting it earlier left it alone.
+	apply(4, map[string]any{"id": "c1", "repo_path": ""})
+	if chat := w.Chats["c1"]; chat.RepoPath != "" || chat.WorktreePath != "/work/repo-a-wt" {
+		t.Fatalf("explicit repo clear = %+v", chat)
+	}
+	apply(5, map[string]any{"id": "c1", "worktree_path": ""})
+	if chat := w.Chats["c1"]; chat.WorktreePath != "" {
+		t.Fatalf("explicit worktree clear = %+v", chat)
+	}
+}

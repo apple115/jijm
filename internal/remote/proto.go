@@ -1527,6 +1527,8 @@ func errorCode(err error) string {
 		return "bad_request"
 	case errors.Is(err, ErrChatRefused):
 		return "chat_refused"
+	case errors.Is(err, host.ErrGitWatchUnavailable):
+		return "unsupported"
 	case errors.Is(err, host.ErrUnknownChat):
 		return "unknown_chat"
 	case errors.Is(err, host.ErrUnknownProject):

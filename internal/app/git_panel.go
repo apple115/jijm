@@ -362,6 +362,21 @@ func (a *App) gitTarget() (gitRequest, bool) {
 		return target, false
 	}
 	baseID := gitTargetID(target)
+	// A user chat's saved workspace wins over the shared selector: the chat
+	// chip is the source of truth for where that conversation's Git runs.
+	if c := a.active(); c != nil && !a.chatIsRemote(c) && ChatRoleOf(c.meta) != ChatRoleBot {
+		repo, worktree := chatWorkspaceRepoWorktree(c)
+		if repo != "" {
+			cwd := repo
+			if worktree != "" {
+				cwd = worktree
+			}
+			if pathWithin(target.cwd, cwd) {
+				target.cwd = filepath.Clean(cwd)
+				return target, true
+			}
+		}
+	}
 	if r := a.git.repositories; sameGitBase(r.base, target) && r.selected != "" {
 		target.cwd = r.selected
 	}
@@ -395,7 +410,7 @@ func (a *App) syncGitPanel() {
 // loadGit starts or queues one load for the current selection. Only one
 // request is in flight; a newer selection replaces the queued one.
 func (a *App) loadGit() {
-	if !a.git.open {
+	if !a.gitReadsActive() {
 		return
 	}
 	// A remote chat's repository lives on its host; this machine must not
@@ -488,7 +503,7 @@ func (a *App) loadGit() {
 // implementation behind host.Git differs. It never holds a ui.Element; the
 // result comes back as plain data through submit.
 func (a *App) startGitLoad() {
-	if !a.git.open || a.git.busy {
+	if !a.gitReadsActive() || a.git.busy {
 		return
 	}
 	req := a.git.req
@@ -1169,21 +1184,6 @@ func (a *App) selectGitWorktree(path string) {
 	if current, ok := a.currentWorktree(); ok && samePath(path, current.Path) {
 		return
 	}
-	if a.chatIsRemote(a.active()) {
-		target, ok := a.remoteGitPanelTarget()
-		if !ok {
-			return
-		}
-		// A remote worktree's path is absolute on the host, so it becomes the
-		// read's repository target; empty means the project's own checkout.
-		if samePath(path, a.git.repositories.selected) || samePath(path, a.git.repositories.base.cwd) {
-			path = ""
-		}
-		a.git.worktreePath = path
-		a.git.worktreeID = remoteGitRunID(target)
-		a.loadGit()
-		return
-	}
 	base, ok := a.gitBaseTarget()
 	if !ok {
 		return
@@ -1192,13 +1192,35 @@ func (a *App) selectGitWorktree(path string) {
 	if a.git.repositories.selected != "" {
 		repoPath = a.git.repositories.selected
 	}
-	if samePath(path, repoPath) {
-		a.git.worktreePath = ""
-	} else {
-		a.git.worktreePath = path
+	worktreePath := path
+	if samePath(path, repoPath) || samePath(path, base.cwd) {
+		worktreePath = ""
 	}
+	if c := a.active(); c != nil && ChatRoleOf(c.meta) != ChatRoleBot && c.meta.ProjectID != "" {
+		if a.setActiveChatWorkspace(repoPath, worktreePath) {
+			return
+		}
+	}
+	if a.chatIsRemote(a.active()) {
+		target, ok := a.remoteGitPanelTarget()
+		if !ok {
+			return
+		}
+		// A remote worktree's path is absolute on the host, so it becomes the
+		// read's repository target; empty means the project's own checkout.
+		if worktreePath == "" {
+			path = ""
+		}
+		a.git.worktreePath = path
+		a.git.worktreeID = remoteGitRunID(target)
+		a.loadGit()
+		return
+	}
+	a.git.worktreePath = worktreePath
 	a.git.worktreeID = gitTargetID(base)
-	a.loadGit()
+	if a.gitReadsActive() {
+		a.loadGit()
+	}
 }
 
 func samePath(a, b string) bool {
@@ -1319,27 +1341,67 @@ func (a *App) gitBranchName() string {
 // list and the worktree list follow the new branch. A failure keeps every
 // section as it was and puts git's stderr in the notice under the header. A
 // remote target switches on its host through git.write.
-func (a *App) switchGitBranch(name string) {
-	if !a.git.open || name == "" || a.git.branchSwitching || a.git.write.busy {
+func (a *App) switchGitBranch(name string) { a.gitBranchAction(name, false) }
+
+// createGitBranch creates a branch from HEAD and switches to it, in the
+// same target switchGitBranch uses.
+func (a *App) createGitBranch(name string) { a.gitBranchAction(name, true) }
+
+func (a *App) gitBranchError(msg string) {
+	a.git.actionErr = msg
+	if a.workspace.open {
+		a.workspace.err = msg
+		a.publishUI()
+	}
+}
+
+func (a *App) repoMainPath() string {
+	if len(a.git.data.Worktrees) > 0 && a.git.data.Worktrees[0].Path != "" {
+		return a.git.data.Worktrees[0].Path
+	}
+	if a.git.repositories.selected != "" {
+		return a.git.repositories.selected
+	}
+	if base, ok := a.gitBaseTarget(); ok {
+		return base.cwd
+	}
+	return ""
+}
+
+func (a *App) gitBranchAction(name string, create bool) {
+	name = strings.TrimSpace(name)
+	if !a.gitReadsActive() || name == "" || a.git.branchSwitching || a.git.write.busy {
 		return
 	}
-	if name == a.gitBranchName() {
+	if !create && name == a.gitBranchName() {
 		return
 	}
-	currentWT, hasCurrentWT := a.currentWorktree()
-	for _, w := range a.git.data.Worktrees {
-		if w.Branch == name && w.Path != "" && (!hasCurrentWT || !samePath(w.Path, currentWT.Path)) {
-			a.selectGitWorktree(w.Path)
-			return
+	if !create {
+		currentWT, hasCurrentWT := a.currentWorktree()
+		for _, w := range a.git.data.Worktrees {
+			if w.Branch == name && w.Path != "" && (!hasCurrentWT || !samePath(w.Path, currentWT.Path)) {
+				repo := a.repoMainPath()
+				worktree := w.Path
+				if w.Main || samePath(worktree, repo) {
+					worktree = ""
+				}
+				if a.setActiveChatWorkspace(repo, worktree) {
+					a.setWorkspaceOpen(false)
+					a.publishUI()
+					return
+				}
+				a.selectGitWorktree(w.Path)
+				return
+			}
 		}
 	}
 	if !a.gitCanWrite() {
-		a.git.actionErr = "当前远端 host 不支持切换分支，请先升级 host"
+		a.gitBranchError("当前远端 host 不支持切换分支，请先升级 host")
 		return
 	}
 	target, ok := a.gitWriteTarget()
 	if !ok {
-		a.git.actionErr = "当前无法连接到 Git 仓库"
+		a.gitBranchError("当前无法连接到 Git 仓库")
 		return
 	}
 	remote := a.chatIsRemote(a.active())
@@ -1347,7 +1409,7 @@ func (a *App) switchGitBranch(name string) {
 	if !remote {
 		client = a.gitExec()
 		if client == nil {
-			a.git.actionErr = "hc 未连接"
+			a.gitBranchError("hc 未连接")
 			return
 		}
 	}
@@ -1355,15 +1417,28 @@ func (a *App) switchGitBranch(name string) {
 	seq := a.git.branchSeq
 	a.git.branchSwitching = true
 	a.git.actionErr = ""
+	if a.workspace.open {
+		a.workspace.err = ""
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
 		msg := ""
+		kind := host.WriteSwitchBranch
+		if create {
+			kind = host.WriteCreateBranch
+		}
 		if remote {
-			msg = a.runRemoteGitWrite(ctx, target, host.WriteOp{Kind: host.WriteSwitchBranch, Name: name})
+			msg = a.runRemoteGitWrite(ctx, target, host.WriteOp{Kind: kind, Name: name})
 		} else {
 			repo := git.New(hcGitRunner{exec: client, timeout: gitExecTimeout}, target.on, target.cwd)
-			if err := repo.SwitchBranch(ctx, name); err != nil {
+			var err error
+			if create {
+				err = repo.CreateBranch(ctx, name)
+			} else {
+				err = repo.SwitchBranch(ctx, name)
+			}
+			if err != nil {
 				msg = err.Error()
 			}
 		}
@@ -1373,10 +1448,14 @@ func (a *App) switchGitBranch(name string) {
 			}
 			a.git.branchSwitching = false
 			if msg != "" {
-				a.git.actionErr = msg
+				a.gitBranchError(msg)
 				return
 			}
 			a.clearGitSelection()
+			if a.workspace.open {
+				a.setWorkspaceOpen(false)
+				a.publishUI()
+			}
 			if !a.liveGitPanel() {
 				a.loadGit()
 			}

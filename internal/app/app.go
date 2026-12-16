@@ -235,6 +235,12 @@ type App struct {
 	// lives on the UI thread only (git_panel.go).
 	git     gitPanelState
 	liveGit *liveGitState
+	// remoteGitWatch is the active remote host's repository watch (UI thread
+	// plus its serialized async setup calls; see remotegit_watch.go).
+	remoteGitWatch remoteGitWatchState
+	// workspace is the chat workspace picker above the composer: its open
+	// state, current page and inline branch input/error (chat_workspace.go).
+	workspace workspaceMenuState
 
 	// inspector is the right column's tab state, terminal is the Terminal
 	// tab's live stream, files is the Files tab's own projection,

@@ -113,6 +113,8 @@ func LoadChats(ctx context.Context, docs DocStore) ([]Chat, uint64, error) {
 		c.Title = strings.TrimSpace(c.Title)
 		c.SessionID = strings.TrimSpace(c.SessionID)
 		c.ProjectID = strings.TrimSpace(c.ProjectID)
+		c.RepoPath = strings.TrimSpace(c.RepoPath)
+		c.WorktreePath = strings.TrimSpace(c.WorktreePath)
 		// A legacy row has no role and reads as a user chat through
 		// ChatRoleOf; the empty value is kept, so reading a document never
 		// rewrites its rows. The bot fields are references, normalized but

@@ -150,3 +150,31 @@ func TestOverlayLocalStateKeepsLocalOnlyRowsAndTombstones(t *testing.T) {
 		t.Fatalf("row = %+v, want the local tombstone kept", row)
 	}
 }
+
+// TestOverlayLocalStateMergesChatWorkspacePerField proves repo_path and
+// worktree_path merge independently: a newer peer repo lands while an
+// untouched local worktree survives.
+func TestOverlayLocalStateMergesChatWorkspacePerField(t *testing.T) {
+	imported := NewWorkspace("d3fe88db7f784348", 1)
+	local := NewWorkspace("d3fe88db7f784348", 1)
+	peerStamp := Stamp{HLC: HLC{MS: 700}, Device: "peer"}
+	localStamp := Stamp{HLC: HLC{MS: 600}, Device: "local"}
+	imported.Chats["c1"] = &ChatMeta{
+		ID: "c1", RepoPath: "/peer/repo", Fields: map[string]Stamp{"repo_path": peerStamp},
+	}
+	local.Chats["c1"] = &ChatMeta{
+		ID: "c1", RepoPath: "/local/repo", WorktreePath: "/local/wt",
+		Fields: map[string]Stamp{
+			"repo_path":     localStamp,
+			"worktree_path": localStamp,
+		},
+	}
+	imported.OverlayLocalState(local)
+	chat := imported.Chats["c1"]
+	if chat.RepoPath != "/peer/repo" {
+		t.Fatalf("repo path = %q, want newer peer", chat.RepoPath)
+	}
+	if chat.WorktreePath != "/local/wt" {
+		t.Fatalf("worktree path = %q, want local value for the unstamped peer field", chat.WorktreePath)
+	}
+}

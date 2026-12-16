@@ -270,6 +270,9 @@ func (b *HCChatTerminals) CreateChatTerminal(ctx context.Context, chatID string,
 			return ChatTerminalInfo{}, err
 		}
 	}
+	if cwd := strings.TrimSpace(req.Cwd); cwd != "" && strings.TrimSpace(target.Cwd) != "" && PathWithin(target.Cwd, cwd) {
+		target.Cwd = cwd
+	}
 
 	n := b.nextSequence(chatID, existing)
 	name := fmt.Sprintf("%s%d", chatTerminalNamePrefix, n)

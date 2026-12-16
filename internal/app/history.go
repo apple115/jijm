@@ -113,6 +113,11 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 	// The transcript is always local, in the directory Claude Code named
 	// after the very cwd the sidecar runs in.
 	cwd := chatSidecarCwd(a.cwd, project, a.localDeviceID())
+	if project != nil && cwd == project.Path {
+		if ws := chatWorkspaceCwdFor(*project, c.meta); ws != "" {
+			cwd = ws
+		}
+	}
 	if cwd == "" {
 		return nil
 	}

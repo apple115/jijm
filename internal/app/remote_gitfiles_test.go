@@ -67,6 +67,16 @@ type remoteGitFilesTestBackend struct {
 	imageResult remote.ChatImageResult
 	imageErr    error
 	imageCalls  []remoteGitFilesImageCall
+
+	watchSupported bool
+	watchCalls     []remoteGitFilesWatchCall
+	watchStopCalls int
+	watchOnChange  func(host.GitChange)
+}
+
+type remoteGitFilesWatchCall struct {
+	ProjectID string
+	Repo      string
 }
 
 type remoteGitFilesImageCall struct {
@@ -141,6 +151,33 @@ func newRemoteGitFilesTestBackend(svc *localDocsService) *remoteGitFilesTestBack
 		reads:                 make(map[string]remote.FilesReadResult),
 		readErr:               make(map[string]error),
 	}
+}
+
+func (b *remoteGitFilesTestBackend) enableGitWatch() {
+	b.panelMu.Lock()
+	b.watchSupported = true
+	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) emitGitWatchChange(change host.GitChange) {
+	b.panelMu.Lock()
+	fn := b.watchOnChange
+	b.panelMu.Unlock()
+	if fn != nil {
+		fn(change)
+	}
+}
+
+func (b *remoteGitFilesTestBackend) gitWatchCalls() []remoteGitFilesWatchCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesWatchCall(nil), b.watchCalls...)
+}
+
+func (b *remoteGitFilesTestBackend) gitWatchStops() int {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return b.watchStopCalls
 }
 
 // setGitWriteError makes the next git.write fail with err as the host's
@@ -346,6 +383,27 @@ func (h remoteGitFilesHost) Files() host.Files                 { return remoteGi
 func (h remoteGitFilesHost) GitHub() host.GitHub               { return remoteGitFilesGitHub{b: h.b} }
 func (h remoteGitFilesHost) Terminal() host.Terminal           { return remoteGitFilesTerminal{} }
 func (h remoteGitFilesHost) ChatTerminals() host.ChatTerminals { return nil }
+
+func (h remoteGitFilesHost) WatchGit(_ context.Context, project host.ProjectRef, repo string, onChange func(host.GitChange)) (func(), error) {
+	b := h.b
+	b.panelMu.Lock()
+	if !b.watchSupported {
+		b.panelMu.Unlock()
+		return nil, host.ErrGitWatchUnavailable
+	}
+	b.watchCalls = append(b.watchCalls, remoteGitFilesWatchCall{ProjectID: project.ProjectID, Repo: repo})
+	b.watchOnChange = onChange
+	b.panelMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.panelMu.Lock()
+			b.watchStopCalls++
+			b.watchOnChange = nil
+			b.panelMu.Unlock()
+		})
+	}, nil
+}
 
 type remoteGitFilesGit struct{ b *remoteGitFilesTestBackend }
 
