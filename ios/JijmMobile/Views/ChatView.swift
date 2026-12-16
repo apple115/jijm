@@ -74,6 +74,7 @@ struct ChatView: View {
     /// delete asks first, with the same wording as the list's row menu.
     @State private var showDeleteConfirm = false
     @State private var showChatMore = false
+    @State private var showChatSwitcher = false
     /// The stop button asks before it reaches the host; the running turn is
     /// already working, so a mis-tap should not silently end it.
     @State private var showStopConfirm = false
@@ -468,6 +469,20 @@ struct ChatView: View {
         .sheet(isPresented: $showSettingsSheet) {
             ChatSettingsSheet(chatID: chatID)
         }
+        .sheet(isPresented: $showChatSwitcher) {
+            if let switchableChats {
+                ChatSwitcherSheet(
+                    currentID: chatID,
+                    projectName: chat?.project ?? "",
+                    chats: switchableChats
+                ) { nextID in
+                    showChatSwitcher = false
+                    guard nextID != chatID else { return }
+                    Haptics.selection()
+                    onSwitchChat?(nextID)
+                }
+            }
+        }
         .onChange(of: chatID) { _, _ in
             dictation.cancel()
             viewerImage = nil
@@ -668,6 +683,14 @@ struct ChatView: View {
         showTerminalSheet = true
     }
 
+    private func openChatSwitcher() {
+        guard switchableChats != nil else { return }
+        composerFocused = false
+        KeyboardDismiss.resign()
+        Haptics.selection()
+        showChatSwitcher = true
+    }
+
     private var chatTerminalButton: some View {
         Button {
             openTerminalSheet()
@@ -797,23 +820,14 @@ struct ChatView: View {
 
     @ViewBuilder
     private var phoneTitle: some View {
-        if let switchableChats {
-            Menu {
-                ForEach(switchableChats) { candidate in
-                    Button {
-                        onSwitchChat?(candidate.id)
-                    } label: {
-                        if candidate.id == chatID {
-                            Label(candidate.title, systemImage: "checkmark")
-                        } else {
-                            Text(candidate.title)
-                        }
-                    }
-                }
-            } label: {
+        if switchableChats != nil {
+            Button { openChatSwitcher() } label: {
                 phoneTitleSurface
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("chat.title")
+            .accessibilityLabel("切换对话，当前 \(chat?.title ?? "对话")")
+            .accessibilityHint("打开项目内的对话列表")
         } else {
             phoneTitleSurface.accessibilityIdentifier("chat.title")
         }
@@ -869,24 +883,14 @@ struct ChatView: View {
 
     @ViewBuilder
     private var chatTitlePill: some View {
-        if let switchableChats {
-            Menu {
-                ForEach(switchableChats) { candidate in
-                    Button {
-                        onSwitchChat?(candidate.id)
-                    } label: {
-                        if candidate.id == chatID {
-                            Label(candidate.title, systemImage: "checkmark")
-                        } else {
-                            Text(candidate.title)
-                        }
-                    }
-                }
-            } label: {
+        if switchableChats != nil {
+            Button { openChatSwitcher() } label: {
                 titlePill(showsChevron: true)
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("chat.title")
-            .accessibilityLabel(chat?.title ?? "对话")
+            .accessibilityLabel("切换对话，当前 \(chat?.title ?? "对话")")
+            .accessibilityHint("打开项目内的对话列表")
         } else {
             titlePill(showsChevron: false)
         }
@@ -927,11 +931,12 @@ struct ChatView: View {
         let projectID = chat?.projectID ?? ""
         let candidates = model.chats.filter { candidate in
             guard !model.isBotChat(candidate.id) else { return false }
+            guard candidate.id == chatID || candidate.archivedAt == 0 else { return false }
             guard !projectID.isEmpty else { return true }
             return candidate.projectID == projectID
         }
-        guard candidates.count > 1 else { return nil }
-        return Array(candidates.prefix(24))
+        guard candidates.contains(where: { $0.id != chatID }) else { return nil }
+        return candidates
     }
 
     // MARK: - Missing chat
