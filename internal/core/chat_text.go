@@ -17,23 +17,14 @@ func LastAssistantText(items []ChatItem) string {
 	return ""
 }
 
-// ChatPreview returns the trimmed preview of the latest item carrying text,
-// capped at 120 runes without adding an ellipsis.
+// ChatPreview returns the plain-text preview of the latest item carrying
+// visible text, capped at 120 runes without adding an ellipsis. Markdown
+// markers are removed so list rows never show source syntax.
 func ChatPreview(items []ChatItem) string {
-	const maxRunes = 120
 	for i := len(items) - 1; i >= 0; i-- {
-		text := strings.TrimSpace(items[i].Text)
-		if text == "" {
-			continue
+		if preview := chatPreviewText(items[i].Text); preview != "" {
+			return preview
 		}
-		count := 0
-		for offset := range text {
-			if count == maxRunes {
-				return text[:offset]
-			}
-			count++
-		}
-		return text
 	}
 	return ""
 }

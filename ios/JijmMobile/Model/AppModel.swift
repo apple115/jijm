@@ -1130,24 +1130,19 @@ final class AppModel {
         applyHostStatesToChats()
     }
 
-    /// The last non-empty item text, first line only, for the list row.
+    /// The latest item's plain-text row preview; the host owns the synced
+    /// value, and this keeps the local cache and optimistic rows in step.
     private nonisolated static func preview(chatID: String, docs: LocalDocs) -> String {
         guard let items = try? docs.loadChatItems(chatID) else { return "" }
         for item in items.reversed() {
-            guard !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                continue
-            }
-            return previewLine(item.text)
+            let line = previewLine(item.text)
+            if !line.isEmpty { return line }
         }
         return ""
     }
 
     private nonisolated static func previewLine(_ text: String) -> String {
-        let firstLine = text
-            .split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-            .first
-            .map(String.init) ?? ""
-        return String(firstLine.trimmingCharacters(in: .whitespaces).prefix(80))
+        ChatPreviewText.normalize(text)
     }
 
     private func startEventLoop() {

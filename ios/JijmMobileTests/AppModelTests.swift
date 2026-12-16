@@ -4938,6 +4938,45 @@ final class ThreadScrollTests: XCTestCase {
     }
 }
 
+final class ChatPreviewTextTests: XCTestCase {
+    func testMatchesHostPlainTextDigest() {
+        let cases: [(String, String)] = [
+            ("已查清楚，**这次的问题与 `kickplayer` 无关**，原因是缓存未刷新。",
+             "已查清楚，这次的问题与 kickplayer 无关，原因是缓存未刷新。"),
+            ("**bold** and _italic_ and ~~gone~~", "bold and italic and gone"),
+            ("snake_case_name stays", "snake_case_name stays"),
+            ("2 * 3 * 4", "2 * 3 * 4"),
+            ("use `**not bold**` now", "use **not bold** now"),
+            ("run `` `code` `` today", "run `code` today"),
+            ("see [the docs](https://example.com/a_(b)) now", "see the docs now"),
+            ("see [the docs][ref] now", "see the docs now"),
+            ("![截图](shot.png) caption", "截图 caption"),
+            ("open <https://example.com> now", "open https://example.com now"),
+            ("<b>hi</b> there", "hi there"),
+            ("\\*literal\\*", "*literal*"),
+            ("## 结论 ##\n详细内容", "结论"),
+            ("> **重点**", "重点"),
+            ("- **one** item", "one item"),
+            ("- [x] done", "done"),
+            ("12. first item", "first item"),
+            ("---\n**next**", "next"),
+            ("```go\nfmt.Println(\"*raw*\")\n```", "fmt.Println(\"*raw*\")"),
+            ("| Name | Value |\n|---|---|", "Name Value"),
+            ("[ref]: https://example.com\nbody", "body"),
+            ("\r\n\r\n  **first**  \r\nsecond", "first"),
+            ("", ""),
+        ]
+        for (input, want) in cases {
+            XCTAssertEqual(ChatPreviewText.normalize(input), want, "input: \(input)")
+        }
+    }
+
+    func testCapsAt120Characters() {
+        let long = String(repeating: "字", count: 130)
+        XCTAssertEqual(ChatPreviewText.normalize(long).count, 120)
+    }
+}
+
 final class JijmDeepLinkTests: XCTestCase {
     func testChatDeepLink() {
         XCTAssertEqual(JijmDeepLink.chatID(from: URL(string: "jijm://chat/bbbb0001")!), "bbbb0001")
