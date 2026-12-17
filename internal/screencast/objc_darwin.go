@@ -23,6 +23,10 @@ var (
 
 const nsUTF8StringEncoding = 4
 
+func objcPointer(id objc.ID) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&id))
+}
+
 func releaseObject(id objc.ID) {
 	if id != 0 {
 		id.Send(selRelease)

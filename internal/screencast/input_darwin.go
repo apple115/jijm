@@ -138,6 +138,12 @@ func (c *screenController) Send(input Input) error {
 		return errors.New("screen cast source is unavailable")
 	}
 	c.bounds = bounds
+	if input.Action == "show_window" {
+		if c.window != nil {
+			return errors.New("choosing an app requires a virtual display")
+		}
+		return showWindowOnDisplay(input.WindowID, bounds)
+	}
 	switch input.Action {
 	case "key":
 		key, _ := input.resolvedKey()

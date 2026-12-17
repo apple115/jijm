@@ -1866,6 +1866,12 @@ struct ScreenCastInput: Encodable, Sendable {
     var key: String? = nil
     var modifiers: UInt8? = nil
     var viewport: ScreenCastViewport? = nil
+    var windowID: UInt32? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case action, x, y, dx, dy, text, key, modifiers, viewport
+        case windowID = "window_id"
+    }
 }
 
 struct ScreenCastRegion: Codable, Equatable, Sendable {

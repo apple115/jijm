@@ -354,14 +354,16 @@ Screenshots are written to `ios/.artifacts/`:
 - **Reconnect.** Dropped QUIC connections enter `reconnecting` with 0.5/1/2/4/8
   second backoff plus jitter. Cached chats stay visible under the offline
   banner; after reconnecting the client re-opens the chat and terminal.
-- **Screen Cast is a live mirror.** The `投屏` page lists the desktop and its
-  windows (`screenCast.sources`); choosing one starts a direct-connection cast
-  stream and shows it edge to edge. H.264 frames are fed straight into a
-  `VTDecompressionSession` and an `AVSampleBufferDisplayLayer` with no `UIImage`
-  or CPU RGBA copy; JPEG is the fallback. Out-of-order or duplicate `seq`s are
-  dropped, and a decode or layer failure waits for the next keyframe before
-  presenting again. Picture in Picture keeps the cast visible while the app is
-  elsewhere.
+- **Screen Cast is a virtual screen.** The `投屏` page always creates an
+  on-demand phone-shaped virtual display (`screenCast.virtualDisplay`) and shows
+  it edge to edge; desktop and single-window mirroring are not offered. The
+  App picker (`screenCast.apps.open`) lists Mac apps with visible windows and
+  taps a window to move it onto the virtual display (`show_window`). H.264
+  frames are fed straight into a `VTDecompressionSession` and an
+  `AVSampleBufferDisplayLayer` with no `UIImage` or CPU RGBA copy; JPEG is the
+  fallback. Out-of-order or duplicate `seq`s are dropped, and a decode or layer
+  failure waits for the next keyframe before presenting again. Picture in
+  Picture keeps the cast visible while the app is elsewhere.
 - **Control is capability-driven.** The host reports whether the cast allows
   input. When it does, the trackpad maps tap, double tap, two-finger right
   click, drag, scroll, pinch and pan through the aspect-fit viewport and sends
@@ -518,11 +520,12 @@ The smoke test asserts these rather than relying on Chinese copy.
   `git.history.search.sheet`, `git.history.search.row.<hash>`,
   `git.stashes.sheet`, `git.stash.row.<ref>`
 - Screen Cast: `screenCast.playing`, `screenCast.connecting`,
-  `screenCast.unavailable`, `screenCast.controls`, `screenCast.sources`,
-  `screenCast.sources.loading`, `screenCast.sources.error`,
-  `screenCast.sources.empty`, `screenCast.sources.refresh`,
-  `screenCast.sources.close`, `screenCast.source.desktop`,
-  `screenCast.source.window.<window-id>`, `screenCast.pictureInPicture`
+  `screenCast.unavailable`, `screenCast.controls`, `screenCast.virtualDisplay`,
+  `screenCast.virtualTrackpad`, `screenCast.apps.open`, `screenCast.apps`,
+  `screenCast.apps.loading`, `screenCast.apps.error`,
+  `screenCast.apps.empty`, `screenCast.apps.refresh`,
+  `screenCast.apps.close`, `screenCast.app.<window-id>`,
+  `screenCast.pictureInPicture`
 - Settings: `settings.title`, `settings.connection.detail`,
   `settings.connection.state`, `settings.connection.server`,
   `settings.connection.sync`, `settings.connect`, `settings.pasteLink`,

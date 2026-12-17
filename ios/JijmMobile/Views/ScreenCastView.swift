@@ -77,30 +77,6 @@ enum ScreenCastVirtualPreset: String, CaseIterable, Identifiable, Equatable {
     }
 }
 
-enum ScreenCastSourceMode: Equatable {
-    case desktop
-    case virtual
-    case window(ScreenCastWindow)
-
-    var windowID: UInt32 {
-        if case .window(let w) = self { return w.id }
-        return 0
-    }
-
-    var isVirtual: Bool {
-        if case .virtual = self { return true }
-        return false
-    }
-
-    func label(preset: ScreenCastVirtualPreset) -> String {
-        switch self {
-        case .desktop: return "桌面"
-        case .virtual: return "虚拟桌面 · \(preset.title)"
-        case .window(let w): return w.label
-        }
-    }
-}
-
 struct ScreenCastView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -123,9 +99,9 @@ struct ScreenCastView: View {
     @State private var locked = false
     @State private var keyboardVisible = false
     @State private var showControls = false
-    @State private var sourceMode: ScreenCastSourceMode = .desktop
     @State private var virtualSpec: ScreenCastVirtualDisplay?
-    @State private var showSources = false
+    @State private var showApps = false
+    @State private var selectedAppName: String?
     @State private var camera = ScreenCastCamera()
     @State private var pointer = CGPoint(x: 0.5, y: 0.5)
     @State private var pictureInPicture = ScreenCastPictureInPicture()
@@ -145,9 +121,8 @@ struct ScreenCastView: View {
         model.screenCastVirtualDisplayHosts.contains(hostID)
     }
 
-    private var windowID: UInt32 { sourceMode.windowID }
     private var canControl: Bool {
-        controlCapability ?? (windowID == 0 && model.screenCastControlHosts.contains(hostID))
+        controlCapability ?? model.screenCastControlHosts.contains(hostID)
     }
     private var inputEnabled: Bool { canControl && !locked && receivedFrame && error == nil }
     private var keyboardEnabled: Bool { inputEnabled && (typingCapability ?? canControl) }
@@ -159,6 +134,8 @@ struct ScreenCastView: View {
     var body: some View {
         if let unavailable = model.screenCastUnavailableMessage(hostID: hostID) {
             unavailableView(unavailable)
+        } else if !supportsVirtualDisplay {
+            unavailableView("当前 Mac 暂不支持虚拟屏幕，请更新 Mac 端 jijm 后重试。")
         } else {
             castingBody
         }
@@ -167,8 +144,8 @@ struct ScreenCastView: View {
     private var castingBody: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let splitPortraitVirtual = sourceMode.isVirtual && !isPad && size.height > size.width
-            let desiredSpec = sourceMode.isVirtual ? virtualPreset.spec(for: size, isPad: isPad) : nil
+            let splitPortraitVirtual = !isPad && size.height > size.width
+            let desiredSpec = virtualPreset.spec(for: size, isPad: isPad)
             let stageSize = splitStageSize(in: size, splitPortraitVirtual: splitPortraitVirtual)
             let picture = camera.image(aspect: sourceAspect, in: stageSize)
             let viewport = receivedFrame && error == nil && controlCapability != nil
@@ -218,15 +195,15 @@ struct ScreenCastView: View {
             }
         }
         .task(id: overviewRenderer != nil && detailRenderer != nil &&
-              (!sourceMode.isVirtual || virtualSpec != nil) &&
+              virtualSpec != nil &&
               (scenePhase == .active || pictureInPictureActive) ? surfaceID : nil) {
             guard let overviewRenderer, let detailRenderer,
-                  !sourceMode.isVirtual || virtualSpec != nil,
+                  let virtualSpec,
                   scenePhase == .active || pictureInPictureActive else { return }
-            await play(overviewRenderer, detail: detailRenderer)
+            await play(overviewRenderer, detail: detailRenderer, virtualDisplay: virtualSpec)
         }
         .onDisappear {
-            pictureInPicture.stop()
+            pictureInPicture.detach()
             pictureInPictureActive = false
         }
         .onChange(of: scenePhase) { _, phase in
@@ -245,13 +222,11 @@ struct ScreenCastView: View {
         .onChange(of: keyboardVisible) { _, visible in
             hardwareFocused = keyboardEnabled && !visible
         }
-        .sheet(isPresented: $showSources) {
-            ScreenCastSources(
+        .sheet(isPresented: $showApps) {
+            ScreenCastApps(
                 hostID: hostID,
-                selectedMode: receivedFrame || sourceMode.isVirtual ? sourceMode : nil,
-                supportsVirtualDisplay: supportsVirtualDisplay,
-                virtualPreset: virtualPreset,
-                choose: selectSourceMode
+                canChoose: receivedFrame && canControl,
+                choose: selectApp
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -283,6 +258,13 @@ struct ScreenCastView: View {
         }
         .frame(width: size.width, height: size.height)
         .clipped()
+        .overlay(alignment: .topLeading) {
+            if !keyboardVisible {
+                appPickerButton
+                    .environment(\.colorScheme, .dark)
+                    .padding(10)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             if !keyboardVisible {
                 if showControls { controls(size: size).padding(12) }
@@ -353,17 +335,6 @@ struct ScreenCastView: View {
                         }
                     }
                 }
-                Divider()
-                Button {
-                    showSources = true
-                } label: {
-                    Label("切换投屏来源…", systemImage: "macwindow")
-                }
-                Button {
-                    selectSourceMode(.desktop)
-                } label: {
-                    Label("切回 Mac 主屏", systemImage: "display")
-                }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "rectangle.portrait.on.rectangle.portrait")
@@ -380,7 +351,9 @@ struct ScreenCastView: View {
                 .jijmFloatingSurface(in: Capsule(), interactive: true)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("虚拟屏比例与来源")
+            .accessibilityLabel("虚拟屏比例")
+
+            appPickerButton
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -448,6 +421,28 @@ struct ScreenCastView: View {
         .padding(.horizontal, 10)
         .jijmGlassGroup()
         .environment(\.colorScheme, .dark)
+    }
+
+    private var appPickerButton: some View {
+        Button {
+            showApps = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(selectedAppName ?? "选择 App")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                    .frame(maxWidth: 72, alignment: .leading)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .frame(height: 36)
+            .jijmFloatingSurface(in: Capsule(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(selectedAppName.map { "当前 App：\($0)，点按切换" } ?? "选择 App")
+        .accessibilityIdentifier("screenCast.apps.open")
     }
 
     private func glassToolButton(
@@ -625,7 +620,7 @@ struct ScreenCastView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(hostName).font(.headline)
-                    Text(sourceMode.label(preset: virtualPreset))
+                    Text(selectedAppName.map { "虚拟屏 · \($0)" } ?? "虚拟屏 · \(virtualPreset.title)")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -637,18 +632,11 @@ struct ScreenCastView: View {
                 .accessibilityLabel("收起投屏控制")
             }
             HStack(spacing: 4) {
-                controlAction("桌面", "display", selected: receivedFrame && sourceMode == .desktop) {
-                    selectSourceMode(.desktop)
-                }
-                if supportsVirtualDisplay {
-                    controlAction("虚拟桌面", "rectangle.portrait.on.rectangle.portrait", selected: sourceMode.isVirtual) {
-                        selectSourceMode(.virtual)
-                    }
-                }
-                controlAction("选择窗口", "macwindow", selected: windowID != 0) {
+                controlAction("选择 App", "square.grid.2x2", selected: selectedAppName != nil) {
                     showControls = false
-                    showSources = true
+                    showApps = true
                 }
+                .accessibilityIdentifier("screenCast.apps.open")
             }
             if receivedFrame && !canControl {
                 Text("仅观看").font(.footnote).foregroundStyle(.secondary)
@@ -737,18 +725,14 @@ struct ScreenCastView: View {
         }
     }
 
-    private func selectSourceMode(_ mode: ScreenCastSourceMode) {
-        showSources = false
-        showControls = false
-        guard mode != sourceMode else { return }
-        sourceMode = mode
-        if !mode.isVirtual {
-            virtualSpec = nil
+    private func selectApp(_ window: ScreenCastWindow) {
+        showApps = false
+        guard receivedFrame, canControl, let client = model.screenCastClient(hostID: hostID) else { return }
+        selectedAppName = window.owner
+        let action = ScreenCastInput(action: "show_window", windowID: window.id)
+        Task { @MainActor in
+            await client.sendScreenInput(action)
         }
-        keyboardVisible = false
-        camera.reset()
-        pointer = CGPoint(x: 0.5, y: 0.5)
-        resetSurface()
     }
 
     private func selectVirtualPreset(_ preset: ScreenCastVirtualPreset) {
@@ -756,17 +740,11 @@ struct ScreenCastView: View {
         storedVirtualPreset = preset.rawValue
         camera.reset()
         pointer = CGPoint(x: 0.5, y: 0.5)
-        if sourceMode.isVirtual {
-            virtualSpec = nil
-            resetSurface()
-        }
+        virtualSpec = nil
+        resetSurface()
     }
 
     private func syncVirtualSpecIfNeeded(_ next: ScreenCastVirtualDisplay?) {
-        guard sourceMode.isVirtual else {
-            virtualSpec = nil
-            return
-        }
         guard let next, next != virtualSpec else { return }
         let hadSpec = virtualSpec != nil
         virtualSpec = next
@@ -786,6 +764,7 @@ struct ScreenCastView: View {
         detailRegion = nil
         controlCapability = nil
         typingCapability = nil
+        selectedAppName = nil
         error = nil
         surfaceID = UUID()
     }
@@ -798,15 +777,18 @@ struct ScreenCastView: View {
         pictureInPicture.attach(layer: layer)
     }
 
-    private func play(_ overview: ComputerVideoRenderer, detail: ComputerVideoRenderer) async {
+    private func play(
+        _ overview: ComputerVideoRenderer,
+        detail: ComputerVideoRenderer,
+        virtualDisplay: ScreenCastVirtualDisplay
+    ) async {
         guard let client = model.screenCastClient(hostID: hostID) else {
             error = "Mac 已断开"
             return
         }
         let current = surfaceID
         do {
-            let activeVirtual = sourceMode.isVirtual ? virtualSpec : nil
-            try await client.watchScreen(windowID: windowID, virtualDisplay: activeVirtual) { frame in
+            try await client.watchScreen(windowID: 0, virtualDisplay: virtualDisplay) { frame in
                 let header = frame.header
                 let region = header.screenRegion
                 let isDetail = region != nil && region != .full
@@ -865,14 +847,12 @@ struct ScreenCastView: View {
     }
 }
 
-private struct ScreenCastSources: View {
+private struct ScreenCastApps: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let hostID: String
-    let selectedMode: ScreenCastSourceMode?
-    let supportsVirtualDisplay: Bool
-    let virtualPreset: ScreenCastVirtualPreset
-    let choose: (ScreenCastSourceMode) -> Void
+    let canChoose: Bool
+    let choose: (ScreenCastWindow) -> Void
     @State private var windows: [ScreenCastWindow] = []
     @State private var loading = true
     @State private var error: String?
@@ -885,19 +865,17 @@ private struct ScreenCastSources: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 header
-                sectionTitle("屏幕", count: supportsVirtualDisplay ? 2 : 1)
-                if supportsVirtualDisplay {
-                    LazyVGrid(columns: columns, spacing: 12) {
-                        desktopCard
-                        virtualDisplayCard
-                    }
-                } else {
-                    desktopCard
+                if !canChoose {
+                    statusCard(
+                        title: "等待虚拟屏就绪",
+                        detail: "画面连接后即可把 Mac 上的 App 移到虚拟屏。",
+                        symbol: "clock",
+                        tint: Theme.muted
+                    )
                 }
-                sectionTitle("窗口", count: windows.count)
-                windowContent
+                content
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -915,31 +893,36 @@ private struct ScreenCastSources: View {
                 let listed = try await client.screenCastWindows()
                 guard !Task.isCancelled else { return }
                 windows = listed.filter { window in
-                    guard let preview = window.preview, !preview.isEmpty else {
-                        return false
-                    }
+                    guard let preview = window.preview, !preview.isEmpty else { return false }
                     return UIImage(data: preview) != nil
+                }
+                .sorted { lhs, rhs in
+                    let left = lhs.owner.localizedCaseInsensitiveCompare(rhs.owner)
+                    if left == .orderedSame {
+                        return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                    }
+                    return left == .orderedAscending
                 }
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
                 windows = []
-                self.error = (error as? JijmClientError)?.message ?? "无法获取可投屏的窗口"
+                self.error = (error as? JijmClientError)?.message ?? "无法获取 Mac 上的 App"
             }
             loading = false
         }
-        .accessibilityIdentifier("screenCast.sources")
+        .accessibilityIdentifier("screenCast.apps")
     }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("投屏来源")
+                Text("选择 App")
                     .font(Theme.text(24, weight: .bold))
                     .tracking(-0.4)
                     .foregroundStyle(Theme.text)
-                Text("选择即开始投屏")
+                Text("轻点 App，把它的窗口移到虚拟屏")
                     .font(Theme.text(12.5))
                     .foregroundStyle(Theme.muted)
             }
@@ -956,8 +939,8 @@ private struct ScreenCastSources: View {
             .buttonStyle(.plain)
             .disabled(loading)
             .opacity(loading ? 0.55 : 1)
-            .accessibilityLabel("刷新投屏来源")
-            .accessibilityIdentifier("screenCast.sources.refresh")
+            .accessibilityLabel("刷新 App 列表")
+            .accessibilityIdentifier("screenCast.apps.refresh")
             Button {
                 dismiss()
             } label: {
@@ -969,58 +952,16 @@ private struct ScreenCastSources: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭")
-            .accessibilityIdentifier("screenCast.sources.close")
+            .accessibilityIdentifier("screenCast.apps.close")
         }
-    }
-
-    private func sectionTitle(_ title: String, count: Int) -> some View {
-        HStack(spacing: 7) {
-            Text(title)
-                .font(Theme.text(14, weight: .semibold))
-                .foregroundStyle(Theme.text)
-            Text("\(count)")
-                .font(Theme.text(10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Theme.faint)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Theme.raise, in: Capsule())
-            Spacer()
-        }
-        .padding(.horizontal, 2)
-    }
-
-    private var desktopCard: some View {
-        sourceCard(
-            title: "桌面",
-            detail: "当前 Mac 主屏",
-            symbol: "display",
-            isSelected: selectedMode == .desktop,
-            preview: nil
-        ) {
-            choose(.desktop)
-        }
-        .accessibilityIdentifier("screenCast.source.desktop")
-    }
-
-    private var virtualDisplayCard: some View {
-        sourceCard(
-            title: "虚拟桌面",
-            detail: "独立副屏 · \(virtualPreset.title)",
-            symbol: "rectangle.portrait.on.rectangle.portrait",
-            isSelected: selectedMode?.isVirtual == true,
-            preview: nil
-        ) {
-            choose(.virtual)
-        }
-        .accessibilityIdentifier("screenCast.source.virtual")
     }
 
     @ViewBuilder
-    private var windowContent: some View {
+    private var content: some View {
         if loading && windows.isEmpty {
             HStack(spacing: 10) {
                 ProgressView()
-                Text("正在查找可投屏的窗口…")
+                Text("正在查找 Mac 上的 App…")
                     .font(Theme.text(13))
                     .foregroundStyle(Theme.muted)
                 Spacer()
@@ -1028,50 +969,36 @@ private struct ScreenCastSources: View {
             .frame(minHeight: 74)
             .padding(.horizontal, 14)
             .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 20))
-            .accessibilityIdentifier("screenCast.sources.loading")
+            .accessibilityIdentifier("screenCast.apps.loading")
         } else if let error {
             statusCard(
-                title: "窗口列表暂时不可用",
+                title: "App 列表暂时不可用",
                 detail: error,
                 symbol: "rectangle.slash",
                 tint: Theme.warn
             )
-            .accessibilityIdentifier("screenCast.sources.error")
+            .accessibilityIdentifier("screenCast.apps.error")
         } else if windows.isEmpty {
             statusCard(
-                title: "没有可投屏的窗口",
-                detail: "先打开一个应用窗口，再点右上角刷新。",
+                title: "Mac 上还没有打开的 App",
+                detail: "先在 Mac 打开一个应用窗口，再点右上角刷新。",
                 symbol: "macwindow",
                 tint: Theme.faint
             )
-            .accessibilityIdentifier("screenCast.sources.empty")
+            .accessibilityIdentifier("screenCast.apps.empty")
         } else {
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(windows) { window in
-                    sourceCard(
-                        title: window.title,
-                        detail: window.owner,
-                        symbol: "macwindow",
-                        isSelected: selectedMode?.windowID == window.id,
-                        preview: window.preview
-                    ) {
-                        choose(.window(window))
-                    }
-                    .accessibilityIdentifier("screenCast.source.window.\(window.id)")
+                    appCard(window)
                 }
             }
         }
     }
 
-    private func sourceCard(
-        title: String,
-        detail: String,
-        symbol: String,
-        isSelected: Bool,
-        preview: Data?,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
+    private func appCard(_ window: ScreenCastWindow) -> some View {
+        Button {
+            choose(window)
+        } label: {
             VStack(alignment: .leading, spacing: 0) {
                 ZStack {
                     LinearGradient(
@@ -1079,44 +1006,24 @@ private struct ScreenCastSources: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    if let preview,
-                       let image = UIImage(data: preview) {
+                    if let preview = window.preview, let image = UIImage(data: preview) {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFit()
-                    } else if symbol == "display" {
-                        desktopIllustration
-                    } else if symbol == "rectangle.portrait.on.rectangle.portrait" {
-                        virtualDisplayIllustration
-                    } else {
-                        Image(systemName: symbol)
-                            .font(.system(size: 30, weight: .light))
-                            .foregroundStyle(Theme.mirrorDim)
                     }
                 }
                 .aspectRatio(16 / 10, contentMode: .fit)
-                .overlay(alignment: .topTrailing) {
-                    if isSelected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 24, height: 24)
-                            .background(Theme.accent, in: Circle())
-                            .overlay { Circle().stroke(.white.opacity(0.8), lineWidth: 1) }
-                            .padding(8)
-                    }
-                }
                 .clipShape(UnevenRoundedRectangle(
                     topLeadingRadius: 20,
                     topTrailingRadius: 20
                 ))
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
+                    Text(window.owner)
                         .font(Theme.text(13.5, weight: .semibold))
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
-                    Text(detail)
+                    Text(window.title)
                         .font(Theme.text(11.5))
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
@@ -1129,72 +1036,16 @@ private struct ScreenCastSources: View {
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(isSelected ? Theme.text.opacity(0.7) : Theme.line,
-                            lineWidth: isSelected ? 2 : 0.5)
+                    .stroke(Theme.line, lineWidth: 0.5)
                     .allowsHitTesting(false)
             }
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title)，\(detail)\(isSelected ? "，已选择" : "")")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private var virtualDisplayIllustration: some View {
-        HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 5)
-                .fill(.white.opacity(0.08))
-                .frame(width: 58, height: 42)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 5)
-                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.75)
-                }
-            VStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(LinearGradient(
-                        colors: [Theme.accent.opacity(0.45), Theme.accent.opacity(0.14)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ))
-                    .frame(width: 34, height: 54)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(.white.opacity(0.42), lineWidth: 1)
-                    }
-                Capsule()
-                    .fill(.white.opacity(0.24))
-                    .frame(width: 24, height: 3)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private var desktopIllustration: some View {
-        VStack(spacing: 7) {
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(.white.opacity(0.08))
-                HStack(spacing: 3) {
-                    Circle().fill(.white.opacity(0.3)).frame(width: 4, height: 4)
-                    Circle().fill(.white.opacity(0.2)).frame(width: 4, height: 4)
-                    Circle().fill(.white.opacity(0.15)).frame(width: 4, height: 4)
-                }
-                .padding(7)
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(LinearGradient(
-                        colors: [.white.opacity(0.20), .white.opacity(0.04)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ))
-                    .padding(.top, 18)
-                    .padding(.horizontal, 7)
-                    .padding(.bottom, 7)
-            }
-            .frame(width: 118, height: 70)
-            Capsule()
-                .fill(.white.opacity(0.18))
-                .frame(width: 66, height: 4)
-        }
-        .accessibilityHidden(true)
+        .disabled(!canChoose)
+        .opacity(canChoose ? 1 : 0.55)
+        .accessibilityLabel("\(window.owner)，\(window.title)")
+        .accessibilityIdentifier("screenCast.app.\(window.id)")
     }
 
     private func statusCard(title: String, detail: String, symbol: String, tint: Color) -> some View {

@@ -18,6 +18,7 @@ type Input struct {
 	Key       string    `json:"key,omitempty"`
 	Modifiers uint8     `json:"modifiers,omitempty"`
 	Viewport  *Viewport `json:"viewport,omitempty"`
+	WindowID  uint32    `json:"window_id,omitempty"`
 }
 
 type Controller interface {
@@ -40,6 +41,10 @@ func (input Input) validate() error {
 	case "key":
 		_, err := input.resolvedKey()
 		return err
+	case "show_window":
+		if input.WindowID == 0 {
+			return errors.New("invalid screen cast window")
+		}
 	default:
 		return errors.New("unknown screen cast input")
 	}
