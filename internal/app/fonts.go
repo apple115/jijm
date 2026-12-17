@@ -110,7 +110,7 @@ func (a *App) applyTerminalFont(screen terminalScreen, applied *terminalFontStat
 	if screen == nil {
 		return
 	}
-	font := terminal.Font{Family: a.fontFamily(fontTerminal), Size: textSize(textTerminal, 0)}
+	font := terminal.Font{Family: a.fontFamily(fontTerminal), Size: textSize(textTerminal, 0), LineHeight: 0.94}
 	if *applied == (terminalFontState{family: font.Family, size: font.Size}) {
 		return
 	}

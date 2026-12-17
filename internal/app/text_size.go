@@ -17,7 +17,7 @@ const (
 	textInterfaceDefault float32 = 12
 	textBodyDefault      float32 = 13
 	textCodeDefault      float32 = 12
-	textTerminalDefault  float32 = 13
+	textTerminalDefault  float32 = 12
 )
 
 // textSizePreferences stores each category's offset from its default.

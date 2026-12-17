@@ -17,7 +17,7 @@ func TestTextSizeDefaultsAndExplicitOffsets(t *testing.T) {
 		{textInterface, 12},
 		{textBody, 13},
 		{textCode, 12},
-		{textTerminal, 13},
+		{textTerminal, 12},
 	} {
 		if got := textSizeWith(standard, tc.category, 0); got != tc.base {
 			t.Fatalf("standard %d=%v, want %v", tc.category, got, tc.base)
@@ -100,14 +100,14 @@ func TestTextSizeThemeAndTerminalFollowPreferences(t *testing.T) {
 		t.Fatalf("theme font=%q size=%v", theme.Font, theme.FontSize)
 	}
 	for i, screen := range screens {
-		if len(screen.fonts) != 1 || screen.fonts[0].Size != 16 {
+		if len(screen.fonts) != 1 || screen.fonts[0].Size != 15 {
 			t.Fatalf("screen %d font calls=%+v", i, screen.fonts)
 		}
 	}
 	a.cfg.Sizes.Terminal = -1
 	tt.Frame()
 	for i, screen := range screens {
-		if len(screen.fonts) != 2 || screen.fonts[1].Size != 12 {
+		if len(screen.fonts) != 2 || screen.fonts[1].Size != 11 {
 			t.Fatalf("screen %d size change calls=%+v", i, screen.fonts)
 		}
 	}

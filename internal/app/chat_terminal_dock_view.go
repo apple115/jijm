@@ -2,6 +2,7 @@ package app
 
 import (
 	"slices"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -79,8 +80,9 @@ func (a *App) chatTerminalDockView() {
 			s.Height(heightSig.Get),
 			s.NoShrink(true),
 			s.Background(s.Palette.Background),
+			s.Radius(22, 22, 0, 0),
 			s.BorderColor(s.Palette.Border),
-			s.BorderWidth(0.5, 0, 0, 0),
+			s.BorderWidth(0.5, 0.5, 0, 0.5),
 			s.Overflow(s.Clip),
 		).Children(func() {
 			a.chatTerminalDockGrip(heightSig)
@@ -94,12 +96,13 @@ func (a *App) chatTerminalDockGrip(heightSig *ui.Signal[float32]) {
 	t := ui.Current().Theme()
 	hover, dragging := ui.NewSignal(false), ui.NewSignal(false)
 	grip := ui.Box().Label("chat terminal resize").KeepFocus().Style(
-		s.Width(s.Fill), s.Height(6), s.NoShrink(true),
+		s.Width(s.Fill), s.Height(7), s.NoShrink(true),
+		s.Padding(1, 0, 0, 0),
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorResizeNS),
 	).Tooltip(i18n.T("Drag to resize, double-click to reset", "拖动调整高度，双击恢复默认"))
 	grip.Children(func() {
 		ui.Box().Style(
-			s.Width(36), s.Height(2.5), s.Radius(1.25),
+			s.Width(28), s.Height(3), s.Radius(1.5),
 			s.Background(t.Text.Alpha(.18)),
 			s.When(func() bool { return hover.Get() || dragging.Get() }, s.Background(t.Text.Alpha(.5))),
 		)
@@ -141,7 +144,28 @@ func sameChatTerminalTabList(x, y chatTerminalTabList) bool {
 	return x.active == y.active && x.creating == y.creating && slices.Equal(x.items, y.items)
 }
 
+func terminalHeaderIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	t := ui.Current().Theme()
+	b := ui.ButtonBase().KeepFocus().Style(
+		s.Width(24), s.Height(24), s.NoShrink(true), s.Padding(0), s.Radius(12),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Hover(s.Background(t.SurfaceHover)),
+		s.Pressed(s.Scale(0.94)),
+		s.Disabled(s.Opacity(0.35)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}),
+	).Label(label).Tooltip(tip).Disabled(disabled).Children(func() {
+		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(t.TextMuted))
+	})
+	b.OnClick(func() {
+		if !disabled {
+			fn()
+		}
+	})
+	return b
+}
+
 func (a *App) chatTerminalDockHeader() {
+	t := ui.Current().Theme()
 	tabs := selFunc(a, func() chatTerminalTabList {
 		_, b := a.activeChatTerminalBucket()
 		if b == nil {
@@ -155,9 +179,8 @@ func (a *App) chatTerminalDockHeader() {
 	}, sameChatTerminalTabList)
 
 	ui.Row().Label("chat terminal header").Style(
-		s.Width(s.Fill), s.Height(28), s.NoShrink(true),
-		s.Padding(0, 12), s.Gap(4), s.Align(s.Center),
-		s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 0.5, 0),
+		s.Width(s.Fill), s.Height(29), s.NoShrink(true),
+		s.Padding(0, 10), s.Gap(4), s.Align(s.Center),
 	).Children(func() {
 		ui.Dynamic(func() {
 			state := tabs.Get()
@@ -165,34 +188,53 @@ func (a *App) chatTerminalDockHeader() {
 				item := item
 				selected := item.Address == state.active
 				tab := ui.Row().Label("terminal tab "+item.Name).Style(
-					s.Height(22), s.Padding(0, 4, 0, 8), s.Gap(5), s.Radius(6),
+					s.Height(26), s.Padding(0, 6, 0, 8), s.Gap(5), s.Radius(13),
 					s.Align(s.Center), s.NoShrink(true),
-					s.When(selected, s.Background(s.Palette.SurfaceHover)),
 				)
 				tab.Children(func() {
 					dotColor := s.Palette.Success
 					if item.Status == "exited" {
 						dotColor = s.Palette.TextMuted
 					}
+					weight := 500
+					if selected {
+						weight = 600
+					}
 					selectBtn := ui.ButtonBase().KeepFocus().Label("select terminal "+item.Address).
 						Tooltip(item.Cwd).
-						Style(s.Height(22), s.Gap(5), s.Align(s.Center)).
+						Style(s.Position(s.Relative), s.Height(26), s.Gap(5), s.Align(s.Center)).
 						Children(func() {
-							ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(dotColor), s.NoShrink(true))
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dotColor), s.NoShrink(true))
 							textColor := s.Palette.TextMuted
 							if selected {
 								textColor = s.Palette.Text
 							}
-							ui.Text(item.Name).Style(s.FontSize(11), s.TextColor(textColor), s.SingleLine(true))
+							ui.Row().Style(s.Position(s.Relative), s.Align(s.Center)).Children(func() {
+								ui.Text(item.Name).Style(s.FontSize(11), s.FontWeight(weight), s.TextColor(textColor), s.SingleLine(true))
+								if selected {
+									ui.Box().Style(
+										s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(-7), s.Height(5),
+										s.Align(s.Center), s.Justify(s.Center),
+									).Children(func() {
+										ui.Box().Style(s.Width(16), s.Height(4)).Draw(func(p *ui.Painter, r ui.Rect) {
+											var path ui.Path
+											path.MoveTo(r.X+1, r.Y+0.8)
+											path.QuadTo(r.X+r.W/2, r.Y+r.H+1.4, r.X+r.W-1, r.Y+0.8)
+											p.StrokePath(&path, 1.8, t.Text)
+										})
+									})
+								}
+							})
 						})
 					selectBtn.OnClick(func() { a.selectChatTerminal(item.Address) })
 
 					closeBtn := ui.ButtonBase().KeepFocus().Label("close terminal "+item.Address).
 						Tooltip(i18n.T("End terminal", "结束终端")).
 						Style(
-							s.Width(16), s.Height(16), s.Radius(4),
+							s.Width(16), s.Height(16), s.Radius(8),
 							s.Align(s.Center), s.Justify(s.Center),
-							s.Hover(s.Background(s.Palette.SurfacePressed)),
+							s.Hover(s.Background(t.SurfaceHover)),
+							s.Pressed(s.Scale(0.9)),
 						).
 						Children(func() {
 							ui.Icon(iconClose).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted))
@@ -202,11 +244,11 @@ func (a *App) chatTerminalDockHeader() {
 			}
 
 			if len(state.items) < maxChatTerminals {
-				iconButton(iconPlus, "new chat terminal", i18n.T("New terminal", "新建终端"), state.creating, a.newChatTerminal)
+				terminalHeaderIconButton(iconPlus, "new chat terminal", i18n.T("New terminal", "新建终端"), state.creating, a.newChatTerminal)
 			}
 		})
 		ui.Spacer()
-		iconButton(jui.IconChevronDown, "hide chat terminal", i18n.T("Hide terminal (⌘J)", "收起终端 (⌘J)"), false, a.toggleChatTerminalDock)
+		terminalHeaderIconButton(jui.IconChevronDown, "hide chat terminal", i18n.T("Hide terminal (⌘J)", "收起终端 (⌘J)"), false, a.toggleChatTerminalDock)
 	})
 }
 
@@ -232,7 +274,7 @@ func (a *App) chatTerminalDockBody() {
 	})
 
 	ui.Column().Label("chat terminal body").Style(
-		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 14, 8, 14),
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(0, 12, 8, 12),
 	).Children(func() {
 		ui.DynamicOn(key.Get, func(k chatTerminalDockKey) {
 			if k.bucketErr != "" {
