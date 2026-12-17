@@ -44,7 +44,6 @@ struct ChatView: View {
     @State private var nextAttachmentNumber = 1
     @State private var photoPickerItems: [PhotosPickerItem] = []
     @State private var photoCardHeight: CGFloat = 0
-    @State private var photoBottomInset: CGFloat = 0
     @State private var photoLibrary = ComposerPhotoLibrary()
     @State private var preparingPhotoIDs: Set<String> = []
     /// Expansion is per message, so one tool row never opens another.
@@ -158,15 +157,6 @@ struct ChatView: View {
 
     private var attachedPhotoIDs: Set<String> {
         Set(attachments.compactMap(\.assetID))
-    }
-
-    /// The home-indicator inset the photo card takes out of its detents. The
-    /// card is laid out inside the safe area, so a reader there reports zero;
-    /// ask the window the chat is showing in.
-    private static var windowBottomInset: CGFloat {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
-        return scene?.keyWindow?.safeAreaInsets.bottom ?? 0
     }
 
     var body: some View {
@@ -370,12 +360,8 @@ struct ChatView: View {
         // is 760 pt; the iPad shell passes 660, or 540 beside the diff float.
         .frame(maxWidth: columnWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea(.container, edges: .bottom)
         .background(Theme.background.ignoresSafeArea())
-        .onAppear {
-            if photoBottomInset == 0 {
-                photoBottomInset = Self.windowBottomInset
-            }
-        }
         .jijmObserveKeyboard(isVisible: $keyboardVisible)
         .jijmInteractiveBack(isEnabled: !embeddedInPad && viewerImage == nil)
         .navigationBarTitleDisplayMode(.inline)
@@ -1623,12 +1609,12 @@ struct ChatView: View {
                 }
             }
             .padding(.horizontal, rowInset)
-            .padding(.bottom, 7)
+            .padding(.bottom, photoCardHeight > 0 || keyboardVisible ? 7 : 20)
             .jijmGlassGroup()
 
             ComposerPhotoCardView(
                 height: $photoCardHeight,
-                geometry: ComposerPhotoCardGeometry(bottomInset: photoBottomInset),
+                geometry: ComposerPhotoCardGeometry(bottomInset: 0),
                 library: photoLibrary,
                 attachedIDs: attachedPhotoIDs,
                 preparingIDs: preparingPhotoIDs,
@@ -1736,7 +1722,7 @@ struct ChatView: View {
         KeyboardDismiss.resign()
         Task { await photoLibrary.activate() }
         withAnimation(.snappy(duration: 0.3)) {
-            photoCardHeight = ComposerPhotoCardGeometry(bottomInset: photoBottomInset).compactHeight
+            photoCardHeight = ComposerPhotoCardGeometry(bottomInset: 0).compactHeight
         }
     }
 
