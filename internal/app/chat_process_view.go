@@ -400,7 +400,7 @@ func chatProcessToolArg(item ChatItem) (string, bool) {
 func (a *App) chatProcessStepDetail(item ChatItem) {
 	c := ui.Current()
 	t := c.Theme()
-	input := chatToolRawInput(item)
+	input := chatToolExpandedInput(item)
 	output := strings.TrimSpace(item.ToolSummary)
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -430,32 +430,48 @@ func (a *App) chatProcessStepDetail(item ChatItem) {
 		})
 		if input != "" {
 			ui.Text(input).Style(
-				s.FontSize(textSize(textCode, -0.5)),
+				s.FontSize(textSize(textCode, 0)),
+				s.Font("monospace"),
+				s.TextColor(s.Palette.Text),
+				s.MaxLines(30),
+			).Selectable()
+		} else {
+			ui.Text("（未记录到参数）").Style(
+				s.FontSize(textSize(textCode, -1)),
 				s.Font("monospace"),
 				s.TextColor(s.Palette.TextMuted),
-				s.MaxLines(12),
-			).Selectable()
-		} else if command := strings.TrimSpace(chatToolCommand(item)); command != "" && strings.EqualFold(item.ToolName, "Bash") {
-			ui.Text(command).Style(
-				s.FontSize(textSize(textCode, -0.5)),
-				s.Font("monospace"),
-				s.TextColor(s.Palette.TextMuted),
-				s.MaxLines(8),
-			).Selectable()
-		}
-		if output != "" {
-			ui.Text("输出").Style(
-				s.FontSize(textSize(textInterface, -1)),
-				s.FontWeight(s.Semibold),
-				s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
 				s.SingleLine(true),
 			)
+		}
+		ui.Text("输出").Style(
+			s.FontSize(textSize(textInterface, -1)),
+			s.FontWeight(s.Semibold),
+			s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
+			s.SingleLine(true),
+		)
+		if output != "" {
 			ui.Text(output).Style(
-				s.FontSize(textSize(textCode, -0.5)),
+				s.FontSize(textSize(textCode, 0)),
 				s.Font("monospace"),
-				s.TextColor(s.Palette.TextMuted),
-				s.MaxLines(10),
+				s.TextColor(s.Palette.Text),
+				s.MaxLines(30),
 			).Selectable()
+		} else {
+			live := sel(a, func() bool { return a.liveToolID() == item.ID })
+			ui.Dynamic(func() {
+				label := "（未记录到输出）"
+				if live.Get() && !item.ToolDone {
+					label = "等待结果…"
+				} else if item.ToolDone {
+					label = "（无输出）"
+				}
+				ui.Text(label).Style(
+					s.FontSize(textSize(textCode, -1)),
+					s.Font("monospace"),
+					s.TextColor(s.Palette.TextMuted),
+					s.SingleLine(true),
+				)
+			})
 		}
 	})
 }

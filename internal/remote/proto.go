@@ -318,21 +318,25 @@ type ChatSnapshot struct {
 
 // ChatItem is one transcript row.
 type ChatItem struct {
-	ID              string `json:"id"`
-	ReplyTo         string `json:"reply_to,omitempty"`
-	Kind            string `json:"kind"`
-	Text            string `json:"text"`
-	RunID           string `json:"run_id"`
-	ToolName        string `json:"tool_name"`
-	ToolDetail      string `json:"tool_detail"`
-	ToolSummary     string `json:"tool_summary"`
-	ToolDone        bool   `json:"tool_done"`
-	ToolOK          bool   `json:"tool_ok"`
-	ToolUnknown     bool   `json:"tool_unknown"`
-	PermissionID    int    `json:"permission_id"`
-	PermissionState string `json:"permission_state"`
-	PermissionNote  string `json:"permission_note"`
-	PermissionError string `json:"permission_error"`
+	ID          string `json:"id"`
+	ReplyTo     string `json:"reply_to,omitempty"`
+	Kind        string `json:"kind"`
+	Text        string `json:"text"`
+	RunID       string `json:"run_id"`
+	ToolName    string `json:"tool_name"`
+	ToolDetail  string `json:"tool_detail"`
+	ToolSummary string `json:"tool_summary"`
+	// ToolInput is the call's full raw input, so a client can show the
+	// actual arguments when the row is expanded instead of only the
+	// collapsed detail line.
+	ToolInput       json.RawMessage `json:"tool_input,omitempty"`
+	ToolDone        bool            `json:"tool_done"`
+	ToolOK          bool            `json:"tool_ok"`
+	ToolUnknown     bool            `json:"tool_unknown"`
+	PermissionID    int             `json:"permission_id"`
+	PermissionState string          `json:"permission_state"`
+	PermissionNote  string          `json:"permission_note"`
+	PermissionError string          `json:"permission_error"`
 	// Questions turns a permission row into an AskUserQuestion card. Such a
 	// row is answered through chat.answer_question, never approval.resolve.
 	Questions []ChatQuestion `json:"questions,omitempty"`

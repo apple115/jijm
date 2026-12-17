@@ -808,6 +808,7 @@ func (p *projectionStore) loadItemsLocked(chatID string) []core.ChatItem {
 		if err := json.Unmarshal([]byte(raw), &item); err != nil {
 			continue
 		}
+		item.ToolInput = normalizeChatToolInput(item.ToolInput)
 		items = append(items, item)
 	}
 	p.items[chatID] = items

@@ -1707,19 +1707,30 @@ func chatToolURLTarget(raw string) string {
 	return value
 }
 
+// normalizeChatToolInput drops the JSON null a cached projection wrote for a
+// row whose input was absent. Unmarshal of a stored null into RawMessage
+// yields the literal bytes "null", which must never be drawn as input.
+func normalizeChatToolInput(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return trimmed
+}
+
 // chatToolInputObject parses the call's input. The raw input is complete;
 // the detail line is the fallback for an older row.
 func chatToolInputObject(item ChatItem) map[string]any {
-	if len(item.ToolInput) > 0 {
+	if raw := normalizeChatToolInput(item.ToolInput); len(raw) > 0 {
 		var object map[string]any
-		if json.Unmarshal(item.ToolInput, &object) == nil {
+		if json.Unmarshal(raw, &object) == nil && len(object) > 0 {
 			return object
 		}
 	}
 	detail := strings.TrimSpace(item.ToolDetail)
 	if strings.HasPrefix(detail, "{") {
 		var object map[string]any
-		if json.Unmarshal([]byte(detail), &object) == nil {
+		if json.Unmarshal([]byte(detail), &object) == nil && len(object) > 0 {
 			return object
 		}
 	}
@@ -1747,20 +1758,46 @@ func chatToolInputString(item ChatItem, keys ...string) (string, bool) {
 // chatToolRawInput is the complete input as indented JSON, for the expanded
 // row only.
 func chatToolRawInput(item ChatItem) string {
-	var raw []byte
-	if len(item.ToolInput) > 0 {
-		raw = item.ToolInput
-	} else if detail := strings.TrimSpace(item.ToolDetail); strings.HasPrefix(detail, "{") {
-		raw = []byte(detail)
+	raw := normalizeChatToolInput(item.ToolInput)
+	if len(raw) == 0 {
+		if detail := strings.TrimSpace(item.ToolDetail); strings.HasPrefix(detail, "{") {
+			raw = []byte(detail)
+		}
 	}
 	if len(raw) == 0 {
 		return ""
 	}
 	var buf bytes.Buffer
 	if json.Indent(&buf, raw, "", "  ") != nil {
-		return strings.TrimSpace(string(raw))
+		out := strings.TrimSpace(string(raw))
+		if out == "null" || out == "{}" {
+			return ""
+		}
+		return out
 	}
-	return strings.TrimSpace(buf.String())
+	out := strings.TrimSpace(buf.String())
+	if out == "null" || out == "{}" {
+		return ""
+	}
+	return out
+}
+
+// chatToolExpandedInput is the readable body of an expanded tool row: the
+// full command for a shell, otherwise the full input as indented JSON.
+// ToolDetail is the fallback for older rows that never kept raw input.
+func chatToolExpandedInput(item ChatItem) string {
+	if strings.EqualFold(item.ToolName, "Bash") || strings.EqualFold(item.ToolName, "run_command") {
+		if command := strings.TrimSpace(chatToolCommand(item)); command != "" && command != "null" {
+			return command
+		}
+	}
+	if raw := chatToolRawInput(item); raw != "" {
+		return raw
+	}
+	if detail := strings.TrimSpace(item.ToolDetail); detail != "" && detail != "null" && !strings.HasPrefix(detail, "{") {
+		return detail
+	}
+	return ""
 }
 
 // chatToolDuration is the span a call or a folded run took. A run with a

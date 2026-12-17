@@ -94,6 +94,12 @@ func TestHistoryItemsMapTranscriptRows(t *testing.T) {
 		!strings.Contains(got[3].ToolDetail, "file_path") {
 		t.Fatalf("second tool %+v", got[3])
 	}
+	if string(got[2].ToolInput) != `{"command":"ls -la"}` {
+		t.Fatalf("first tool keeps input %q", got[2].ToolInput)
+	}
+	if string(got[3].ToolInput) != `{"file_path":"/tmp/x"}` {
+		t.Fatalf("second tool keeps input %q", got[3].ToolInput)
+	}
 	if !got[2].ToolDone || !got[2].ToolOK || got[2].ToolSummary != "a\nb" {
 		t.Fatalf("first result %+v", got[2])
 	}

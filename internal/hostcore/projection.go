@@ -1,6 +1,8 @@
 package hostcore
 
 import (
+	"bytes"
+	"encoding/json"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -54,6 +56,16 @@ func CaptureChat(version uint64, items []core.ChatItem, fallbackOrigin func() co
 	}
 }
 
+// projectToolInput sends the full input when the row has one, never the
+// JSON null a missing RawMessage marshals to.
+func projectToolInput(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return append(json.RawMessage(nil), trimmed...)
+}
+
 func projectChatItem(item core.ChatItem) remote.ChatItem {
 	id := item.DocID
 	if id == "" {
@@ -68,6 +80,7 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 		ToolName:        item.ToolName,
 		ToolDetail:      TruncateUTF8(item.ToolDetail, toolSummaryLimit),
 		ToolSummary:     TruncateUTF8(item.ToolSummary, toolSummaryLimit),
+		ToolInput:       projectToolInput(item.ToolInput),
 		ToolDone:        item.ToolDone,
 		ToolOK:          item.ToolOK,
 		ToolUnknown:     item.ToolUnknown,

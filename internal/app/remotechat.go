@@ -1955,6 +1955,7 @@ func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 		ToolName:        item.ToolName,
 		ToolDetail:      item.ToolDetail,
 		ToolSummary:     item.ToolSummary,
+		ToolInput:       normalizeChatToolInput(item.ToolInput),
 		ToolDone:        item.ToolDone,
 		ToolOK:          item.ToolOK,
 		ToolUnknown:     item.ToolUnknown,

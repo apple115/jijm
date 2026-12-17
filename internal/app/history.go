@@ -488,11 +488,16 @@ func historyItems(items []transcript.Item) []ChatItem {
 			seq := toolSeq[it.UUID]
 			toolSeq[it.UUID]++
 			id := fmt.Sprintf("%s%s:%d", historyToolPrefix, it.UUID, seq)
+			var input json.RawMessage
+			if raw := strings.TrimSpace(it.ToolInput); raw != "" && raw != "null" && json.Valid([]byte(raw)) {
+				input = json.RawMessage(raw)
+			}
 			out = append(out, ChatItem{
 				ID:          id,
 				Kind:        ChatTool,
 				ToolName:    it.ToolName,
 				ToolDetail:  toolCommand(it.ToolName, []byte(it.ToolInput)),
+				ToolInput:   input,
 				Files:       chatToolFiles(it.ToolName, []byte(it.ToolInput)),
 				ToolUnknown: true, // until a result says otherwise
 				Time:        it.Time,
