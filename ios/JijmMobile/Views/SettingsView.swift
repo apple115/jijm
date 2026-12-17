@@ -10,7 +10,7 @@ struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onBack: (() -> Void)? = nil
-    @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
+    @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .light
     @AppStorage(DictationLanguage.storageKey) private var dictationLanguage =
         DictationLanguage.keyboard.rawValue
     @AppStorage(AppModel.notificationsKey) private var notificationsEnabled = false

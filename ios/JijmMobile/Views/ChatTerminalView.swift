@@ -43,7 +43,7 @@ struct ChatTerminalView: View {
         VStack(spacing: 0) {
             tabBar
             Rectangle()
-                .fill(Theme.terminalHeaderLine)
+                .fill(Theme.line)
                 .frame(height: 0.5)
 
             if let current = activeTerminal {
@@ -93,7 +93,8 @@ struct ChatTerminalView: View {
             }
         }
         .background(Theme.terminalBackground.ignoresSafeArea())
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, .light)
+        .tint(Theme.terminalAccent)
         .hostPreviewLinks { model.chatClient(resolvedChatID) }
         .task(id: resolvedChatID) {
             await loadOrCreateInitialTerminal()
@@ -106,12 +107,12 @@ struct ChatTerminalView: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 2) {
                     ForEach(terminals) { term in
                         let isSelected = term.address == activeTerminal?.address
-                        HStack(spacing: 5) {
+                        HStack(spacing: 2) {
                             Button {
                                 activeAddress = term.address
                             } label: {
@@ -120,34 +121,43 @@ struct ChatTerminalView: View {
                                         .fill(term.status == "exited" ? Theme.terminalDim : Theme.terminalGreen)
                                         .frame(width: 6, height: 6)
                                     Text(term.name.isEmpty ? term.address : term.name)
-                                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                                         .foregroundStyle(isSelected ? Theme.terminalText : Theme.terminalHeaderText)
                                         .lineLimit(1)
+                                        .overlay(alignment: .bottom) {
+                                            if isSelected {
+                                                TerminalDockCrescent()
+                                                    .stroke(Theme.terminalText, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                                                    .frame(width: 16, height: 4)
+                                                    .offset(y: 4)
+                                            }
+                                        }
                                 }
+                                .padding(.leading, 7)
+                                .padding(.trailing, 3)
+                                .frame(height: 30)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("选择终端 \(term.name)")
 
                             Button {
                                 Task { await closeTerminal(term) }
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .semibold))
+                                    .font(.system(size: 8, weight: .semibold))
                                     .foregroundStyle(Theme.terminalHeaderText)
-                                    .frame(width: 18, height: 18)
+                                    .frame(width: 17, height: 17)
+                                    .background(Theme.terminalHeaderLine.opacity(0.7), in: Circle())
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("chatTerminal.close.\(term.address)")
                         }
-                        .padding(.leading, 10)
-                        .padding(.trailing, 5)
-                        .padding(.vertical, 5)
-                        .background(
-                            isSelected ? Theme.terminalHeaderLine : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
+                        .padding(.trailing, 2)
                     }
                 }
+                .padding(.leading, 2)
             }
 
             if terminals.count < 8 {
@@ -155,9 +165,10 @@ struct ChatTerminalView: View {
                     Task { await createNewTerminal() }
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.terminalText)
-                        .frame(width: 28, height: 28)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.terminalHeaderText)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.terminalHeaderLine.opacity(0.55), in: Circle())
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -170,17 +181,18 @@ struct ChatTerminalView: View {
                     dismiss()
                 } label: {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.terminalHeaderText)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.terminalHeaderLine.opacity(0.55), in: Circle())
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("chatTerminal.dismiss")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
         .background(Theme.terminalBackground)
     }
 
@@ -189,7 +201,7 @@ struct ChatTerminalView: View {
             Spacer()
             if isLoading || isCreating {
                 ProgressView()
-                    .tint(Theme.terminalText)
+                    .tint(Theme.terminalAccent)
                 Text("正在启动终端…")
                     .font(.footnote)
                     .foregroundStyle(Theme.terminalHeaderText)
@@ -257,5 +269,18 @@ struct ChatTerminalView: View {
         if terminals.isEmpty && !embedded {
             dismiss()
         }
+    }
+}
+
+/// Soft crescent under the selected terminal tab, matching the desktop dock.
+private struct TerminalDockCrescent: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + 1, y: rect.minY + 0.8))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX - 1, y: rect.minY + 0.8),
+            control: CGPoint(x: rect.midX, y: rect.maxY + 1.4)
+        )
+        return path
     }
 }

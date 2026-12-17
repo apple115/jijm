@@ -41,20 +41,22 @@ enum Theme {
     static let commandBorder = line
     static let commandText = muted
 
-    /// The mirror stays dark in both appearances, like the terminal, so the
-    /// captured window is the brightest thing on screen.
+    /// The screen mirror stays dark in both appearances so the captured
+    /// window is the brightest thing on screen.
     static let mirrorBackground = Color(hex: 0x0C0C0E)
     static let mirrorDim = Color(hex: 0x8F8F97)
 
-    static let terminalBackground = Color(hex: 0x1B1B1E)
-    static let terminalHeaderLine = Color(hex: 0x2C2C30)
-    static let terminalText = Color(hex: 0xE7E7EA)
-    static let terminalDim = Color(hex: 0x9A9AA2)
-    static let terminalFaint = Color(hex: 0x6F6F78)
-    static let terminalAccent = Color(hex: 0x8CAAF0)
-    static let terminalGreen = Color(hex: 0x6CC99A)
-    static let terminalYellow = Color(hex: 0xE0B36A)
-    static let terminalHeaderText = Color(hex: 0x8F8F97)
+    /// Terminal surfaces use the same paper-white, warm-ink palette as the
+    /// desktop dock, independent of the app appearance.
+    static let terminalBackground = Color(hex: 0xFFFFFF)
+    static let terminalHeaderLine = Color(hex: 0xE9E5DE)
+    static let terminalText = Color(hex: 0x1F1E1C)
+    static let terminalDim = Color(hex: 0x6E6A63)
+    static let terminalFaint = Color(hex: 0xA39E95)
+    static let terminalAccent = Color(hex: 0x7F0019)
+    static let terminalGreen = Color(hex: 0x237A42)
+    static let terminalYellow = Color(hex: 0xA86200)
+    static let terminalHeaderText = Color(hex: 0x6E6A63)
 
     static let selectedShadow = Color.black.opacity(0.06)
     static let panelShadow = Color.black.opacity(0.14)

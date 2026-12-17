@@ -5,7 +5,7 @@ import UIKit
 struct JijmMobileApp: App {
     @UIApplicationDelegateAdaptor(NotificationAppDelegate.self) private var notificationDelegate
     @State private var model = AppModel()
-    @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
+    @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .light
     @Environment(\.scenePhase) private var scenePhase
 
     init() {

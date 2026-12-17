@@ -426,6 +426,7 @@ struct RunTerminalLiveSurface: View {
             }
         )
         .background(Theme.terminalBackground)
+        .environment(\.colorScheme, .light)
         .hostPreviewLinks { model.runClient(runID: liveRun.id, hostID: liveRun.hostID) }
     }
 
@@ -542,7 +543,7 @@ private struct FullScreenTerminal: View {
             RunTerminalLiveSurface(run: liveRun, session: session)
         }
         .background(Theme.terminalBackground.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
     }
 }
 

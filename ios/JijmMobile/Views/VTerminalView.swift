@@ -383,12 +383,12 @@ struct VTerminalView: UIViewRepresentable {
         let view = SwiftTerm.TerminalView(frame: .zero)
         view.terminalDelegate = context.coordinator
         view.font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let bg = UIColor(hex: 0x1B1B1E)
+        let bg = UIColor(hex: 0xFFFFFF)
         view.backgroundColor = bg
         view.nativeBackgroundColor = bg
-        view.nativeForegroundColor = UIColor(hex: 0xE7E7EA)
-        view.caretColor = UIColor(hex: 0x8CAAF0)
-        view.keyboardAppearance = .dark
+        view.nativeForegroundColor = UIColor(hex: 0x1F1E1C)
+        view.caretColor = UIColor(hex: 0x7F0019)
+        view.keyboardAppearance = .light
         view.installColors(Self.ansiPalette)
         view.changeScrollback(5000)
         // ProjectTerminalView and ShellView render their own quick-keys bar,
@@ -435,26 +435,27 @@ struct VTerminalView: UIViewRepresentable {
         }
     }
 
-    /// 16-color ANSI palette tuned for legibility on `Theme.terminalBackground` (#1B1B1E).
+    /// 16-color ANSI palette tuned for legibility on the paper-white terminal
+    /// surface (#FFFFFF), sharing the warm ink and signal accents of the app.
     private static let ansiPalette: [SwiftTerm.Color] = [
         // Normal 0..7
-        SwiftTerm.Color(red8: 0x2B, green8: 0x2B, blue8: 0x30), // black
-        SwiftTerm.Color(red8: 0xE0, green8: 0x6C, blue8: 0x75), // red
-        SwiftTerm.Color(red8: 0x6C, green8: 0xC9, blue8: 0x9A), // green
-        SwiftTerm.Color(red8: 0xE0, green8: 0xB3, blue8: 0x6A), // yellow
-        SwiftTerm.Color(red8: 0x7A, green8: 0xA2, blue8: 0xF7), // blue
-        SwiftTerm.Color(red8: 0xC6, green8: 0x78, blue8: 0xDD), // magenta
-        SwiftTerm.Color(red8: 0x56, green8: 0xB6, blue8: 0xC2), // cyan
-        SwiftTerm.Color(red8: 0xD4, green8: 0xD4, blue8: 0xD8), // white
+        SwiftTerm.Color(red8: 0x1F, green8: 0x1E, blue8: 0x1C), // black
+        SwiftTerm.Color(red8: 0xA6, green8: 0x32, blue8: 0x3C), // red
+        SwiftTerm.Color(red8: 0x23, green8: 0x7A, blue8: 0x42), // green
+        SwiftTerm.Color(red8: 0x8A, green8: 0x5A, blue8: 0x00), // yellow
+        SwiftTerm.Color(red8: 0x1F, green8: 0x5F, blue8: 0xA8), // blue
+        SwiftTerm.Color(red8: 0x7A, green8: 0x3E, blue8: 0x9D), // magenta
+        SwiftTerm.Color(red8: 0x1B, green8: 0x74, blue8: 0x80), // cyan
+        SwiftTerm.Color(red8: 0x8C, green8: 0x87, blue8: 0x7E), // white
         // Bright 8..15
-        SwiftTerm.Color(red8: 0x6F, green8: 0x6F, blue8: 0x78), // bright black
-        SwiftTerm.Color(red8: 0xF0, green8: 0x8A, blue8: 0x92), // bright red
-        SwiftTerm.Color(red8: 0x8F, green8: 0xDB, blue8: 0xB4), // bright green
-        SwiftTerm.Color(red8: 0xF0, green8: 0xCA, blue8: 0x89), // bright yellow
-        SwiftTerm.Color(red8: 0x9B, green8: 0xBB, blue8: 0xFA), // bright blue
-        SwiftTerm.Color(red8: 0xD9, green8: 0x9B, blue8: 0xEC), // bright magenta
-        SwiftTerm.Color(red8: 0x7A, green8: 0xD0, blue8: 0xDC), // bright cyan
-        SwiftTerm.Color(red8: 0xF4, green8: 0xF4, blue8: 0xF6)  // bright white
+        SwiftTerm.Color(red8: 0x6E, green8: 0x6A, blue8: 0x63), // bright black
+        SwiftTerm.Color(red8: 0xC4, green8: 0x3B, blue8: 0x47), // bright red
+        SwiftTerm.Color(red8: 0x2E, green8: 0x9A, blue8: 0x55), // bright green
+        SwiftTerm.Color(red8: 0xA6, green8: 0x6A, blue8: 0x00), // bright yellow
+        SwiftTerm.Color(red8: 0x2F, green8: 0x77, blue8: 0xC4), // bright blue
+        SwiftTerm.Color(red8: 0x9A, green8: 0x55, blue8: 0xBD), // bright magenta
+        SwiftTerm.Color(red8: 0x26, green8: 0x91, blue8: 0x9F), // bright cyan
+        SwiftTerm.Color(red8: 0xA3, green8: 0x9E, blue8: 0x95)  // bright white
     ]
 
     @MainActor
