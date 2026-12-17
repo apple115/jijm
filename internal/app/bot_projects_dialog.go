@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -86,11 +87,45 @@ func (a *App) confirmBotOwnerChange(d *botProjectsDialogState) {
 	})
 }
 
+// botProjectsDialogKey snapshots what the dialog draws, so its body is
+// rebuilt only when the content changes. Keying it on the repaint revision
+// rebuilt the buttons every frame, replacing them between pointer down and
+// up so clicks never landed.
+type botProjectsDialogKey struct {
+	hasConfirm                                    bool
+	confirmProjectID, confirmHomeID, confirmBotID string
+	err                                           string
+	submitting                                    bool
+	botOK                                         bool
+	botName                                       string
+	choices                                       string
+}
+
+func (a *App) botProjectsDialogSnapshot(d *botProjectsDialogState) botProjectsDialogKey {
+	k := botProjectsDialogKey{err: d.err, submitting: d.submitting}
+	if d.confirm != nil {
+		k.hasConfirm = true
+		k.confirmProjectID, k.confirmHomeID, k.confirmBotID = d.confirm.projectID, d.confirm.homeID, d.confirm.botID
+	}
+	if _, bot, ok := a.managedBot(d.homeID, d.botID); ok {
+		k.botOK = true
+		k.botName = botEntryName(bot, nil)
+	}
+	var choices strings.Builder
+	for _, project := range a.botProjectChoices(d.homeID) {
+		fmt.Fprintf(&choices, "%q|%q|%q|%q|%q|%q\n",
+			project.ID, project.Name, project.Path, project.OwnerHomeID, project.OwnerBotID, a.projectOwnerName(project))
+	}
+	k.choices = choices.String()
+	return k
+}
+
 // botProjectsDialogView draws the project manager or its confirmation.
 func (a *App) botProjectsDialogView() {
 	d := &a.botProjectsDialog
+	snapshot := sel(a, func() botProjectsDialogKey { return a.botProjectsDialogSnapshot(d) })
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
-		ui.DynamicOn(a.workbenchRepaint().Get, func(uint64) {
+		ui.DynamicOn(snapshot.Get, func(botProjectsDialogKey) {
 			dialogBody(dialogWidthForm, func() {
 				if d.confirm != nil {
 					a.botOwnerConfirmBody(d)
@@ -121,7 +156,7 @@ func (a *App) botProjectsListBody(d *botProjectsDialogState) {
 				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(6, 0))
 			return
 		}
-		ui.ScrollView().Label("bot project list").Style(s.Width(s.Fill), s.MaxHeight(330), s.MinHeight(0)).Children(func() {
+		ui.ScrollView().Label("bot project list").Style(s.Width(s.Fill), s.MaxHeight(330), s.MinHeight(0)).ScrollbarStyle(jui.MenuScrollbar).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				for _, project := range choices {
 					a.botProjectRow(d, project)

@@ -148,7 +148,6 @@ func (a *App) drainNotices() {
 		c.Toast(n.text)
 	}
 	a.notices = a.notices[:0]
-	a.syncUpdateToast()
 }
 
 // sidebarSettingsEntry is the footer's way into Settings: the gear and the
@@ -343,8 +342,14 @@ func (a *App) conversationColumn() {
 			a.botComposer()
 		}, func() {
 			if a.chatDeskVisible() {
-				ui.Row().Style(s.AlignSelf(s.Start), s.Gap(6), s.NoShrink(true)).Children(func() {
+				// One quiet status line above the composer: workspace and changes
+				// on the left, the panel and terminal actions on the right. Its
+				// 8px inset is the composer's own, so the branch glyph and the
+				// terminal label share the input's content guides.
+				ui.Row().Label("composer status line").Style(s.Width(s.Fill), s.AlignSelf(s.Start), s.Height(24), s.Gap(2), s.Align(s.Center), s.Margin(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
 					a.chatGitToggle()
+					ui.Spacer()
+					a.chatToolsToggle()
 					a.chatTerminalToggle()
 				})
 			}

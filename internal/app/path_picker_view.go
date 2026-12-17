@@ -281,6 +281,7 @@ func (a *App) pathPickerList(p *pathPickerState) {
 		}
 		a.publishUI()
 	}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Gap(5))
+	p.list.ScrollbarStyle(jui.MenuScrollbar)
 	p.scrollTop = false
 	ui.Watch(chosen.Get, func(path, prev string) {
 		if path == "" && prev == "" {

@@ -283,3 +283,48 @@ func TestProjectionPrunesDeletedBotHome(t *testing.T) {
 		t.Fatalf("projects after host-a dropped one = %v", got)
 	}
 }
+
+// A human press spans frames. The dialog content must keep its nodes while
+// nothing it shows changed, or the button is replaced between pointer down
+// and up and the click never lands.
+func TestBotProjectDialogButtonsTakeSlowClicks(t *testing.T) {
+	settingsFile(t)
+	a, _ := appWithDocs(newMemDocStore())
+	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "execution-host"}
+	a.projects = []Project{
+		{ID: "lead-home", Name: "Lead storage", BotHome: true, Bots: []Bot{{ID: "lead", ProjectID: "lead-home", Name: "Lead"}}},
+		{ID: "helper-home", Name: "Helper storage", BotHome: true, Bots: []Bot{{ID: "helper", ProjectID: "helper-home", Name: "Helper"}}},
+		{ID: "client", Name: "Client", Path: "/code/client", HostID: "execution-host", OwnerHomeID: "lead-home", OwnerBotID: "lead"},
+	}
+	a.projectsLoaded = true
+	tt := ui.NewTester(a.View, float32(1512), float32(960))
+	a.openBotProjects("helper-home", "helper")
+	tt.Frame()
+	slowClick := func(label string) {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %s among %v", label, tt.Texts())
+		}
+		tt.PressButton(r.Center(), 0, 1)
+		tt.Frame()
+		tt.ReleaseButton(r.Center(), 0)
+		tt.Frame()
+	}
+	slowClick("change bot owner client")
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), i18n.T("Transfer ownership", "转移所有权")) {
+		t.Fatalf("slow click on Change owner did not open the confirmation: %v", tt.Texts())
+	}
+	slowClick("cancel bot owner")
+	if _, ok := tt.Find("change bot owner client"); !ok {
+		t.Fatalf("slow click on Cancel did not return to the project list: %v", tt.Texts())
+	}
+	slowClick("close bot projects")
+	tt.Frame()
+	if a.botProjectsDialog.open {
+		t.Fatal("slow click on Done did not close the dialog")
+	}
+	if _, ok := tt.Find("bot project client"); ok {
+		t.Fatal("the closed dialog is still drawn")
+	}
+}

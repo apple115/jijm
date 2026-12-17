@@ -115,7 +115,7 @@ func TestChatDesk(t *testing.T) {
 		if messages.X != pane.X || messages.W != pane.W || reply.X != composer.X || reply.X+reply.W > composer.X+composer.W {
 			t.Fatalf("pane %+v messages %+v reply %+v composer %+v", pane, messages, reply, composer)
 		}
-		if composer.W > 660 || composer.W < 340 || chip.X != composer.X || chip.Y+chip.H+8 != composer.Y || composer.X*2+composer.W != pane.X*2+pane.W {
+		if composer.W > 660 || composer.W < 340 || chip.X != composer.X || chip.Y+chip.H+6 != composer.Y || composer.X*2+composer.W != pane.X*2+pane.W {
 			t.Fatalf("pane %+v messages %+v composer %+v chip %+v", pane, messages, composer, chip)
 		}
 	}
@@ -140,8 +140,9 @@ func TestChatDesk(t *testing.T) {
 	a.publishUI()
 	frame()
 	find("git change list")
-	find("+124")
-	find("−18")
+	if !tt.HasText("+124") || !tt.HasText("−18") {
+		t.Fatalf("chat badge lacks change counts: %q", tt.Texts())
+	}
 	closePanel := func() {
 		t.Helper()
 		card := find("chat tools")

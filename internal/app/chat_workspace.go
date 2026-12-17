@@ -358,6 +358,32 @@ func workspaceRepoDisplayName(p Project, repo string) string {
 	return filepath.Base(filepath.Clean(repo))
 }
 
+// chatHoverWorkspaceLabel is the hover card's workspace line for a chat:
+// the repository and worktree it is bound to, or empty when it has none.
+// Bot chats are drawn from the bot's own card, so they have no workspace
+// line here.
+func (a *App) chatHoverWorkspaceLabel(c *chatState) string {
+	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
+		return ""
+	}
+	p, ok := a.projectByID(c.meta.ProjectID)
+	if !ok || strings.TrimSpace(p.Path) == "" {
+		return ""
+	}
+	repo, worktree := chatWorkspaceRepoWorktree(c)
+	if repo == "" {
+		return ""
+	}
+	repoName := workspaceRepoDisplayName(p, repo)
+	if samePath(repo, p.Path) && !a.projectRootIsRepo(p) {
+		return repoName + " · " + i18n.T("root", "根目录")
+	}
+	if worktree != "" {
+		return repoName + " · " + filepath.Base(worktree)
+	}
+	return repoName + " · " + i18n.T("main worktree", "主工作树")
+}
+
 // chatWorkspaceCrumbs returns the chip's repository and worktree labels:
 // worktree is empty for a main-worktree repository and "根目录" for an
 // explicit project-root workspace.

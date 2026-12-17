@@ -179,7 +179,7 @@ func (a *App) composerSlashView(chat *chatState, in *ui.TextAreaElement, box ui.
 					a.publishUI()
 				})
 			})
-			ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).ScrollbarStyle(jui.MenuScrollbar).Children(func() {
 				ui.Dynamic(func() {
 					matches := list.Get()
 					if len(matches) == 0 {
@@ -339,7 +339,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 						return
 					}
 					cursor := min(v.cursor, max(0, len(v.choices)-1))
-					ui.ScrollView().Style(style.MaxHeight(320)).Children(func() {
+					ui.ScrollView().Style(style.MaxHeight(320)).ScrollbarStyle(jui.MenuScrollbar).Children(func() {
 						for i, model := range v.choices {
 							rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(12, 10), style.Radius(6), style.Gap(8), jui.ItemColorMotion()}
 							if i == cursor {

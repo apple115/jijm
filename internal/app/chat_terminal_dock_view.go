@@ -24,17 +24,18 @@ func (a *App) chatTerminalToggleSummary() chatTerminalToggleSummary {
 	return chatTerminalToggleSummary{open: b.open, count: len(b.items)}
 }
 
-// chatTerminalToggle is the quiet chip beside the Git toggle above the
-// composer: one click (or ⌘J) opens or hides the current chat's bottom
-// terminal dock.
+// chatTerminalToggle is the quiet Terminal action at the right of the
+// composer's status line: one click (or ⌘J) opens or hides the current chat's
+// bottom terminal dock. A successful dot marks a live terminal; the label
+// turns to ink while the dock is open.
 func (a *App) chatTerminalToggle() {
 	b := ui.ButtonBase().KeepFocus().Label("chat terminal toggle").
 		Tooltip(i18n.T("Toggle terminal (⌘J)", "切换终端 (⌘J)")).
 		Style(
-			s.AlignSelf(s.Start), s.Height(22), s.NoShrink(true),
-			s.Margin(0, 0, 8, 0), s.Padding(0, 8), s.Gap(5), s.Radius(6),
-			s.Align(s.Center), s.Background(s.Palette.SurfaceHover),
-			s.Hover(s.Background(s.Palette.SurfacePressed)),
+			s.Height(24), s.NoShrink(true),
+			s.Padding(0, 8), s.Gap(5), s.Radius(6),
+			s.Align(s.Center), s.Background(s.Transparent),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
 		)
 	b.Children(func() {
 		ui.DynamicOn(sel(a, a.chatTerminalToggleSummary).Get, func(v chatTerminalToggleSummary) {

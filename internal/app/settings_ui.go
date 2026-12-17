@@ -938,6 +938,7 @@ func (a *App) filePickerList(selection *ui.Signal[string]) {
 		p.builtRows++
 		a.filePickerRow(row, r)
 	}).Select(selection).Style(style.MaxHeight(260), style.Width(style.Fill))
+	list.ScrollbarStyle(jui.MenuScrollbar)
 	if p.scrollTop {
 		list.ScrollTo(0, style.Start)
 		p.scrollTop = false

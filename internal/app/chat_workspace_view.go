@@ -65,19 +65,21 @@ func (a *App) toggleWorkspaceMenu() {
 	a.publishUI()
 }
 
-// chatGitToggle is the composer chip: the chat's workspace breadcrumb (repo /
-// worktree / branch) with the branch and change summary, followed by the
-// small panel toggle for the tools card. The breadcrumb opens the lightweight
-// workspace picker; the panel toggle stays a separate target.
+// chatGitToggle is the composer's quiet workspace status: the chat's
+// workspace breadcrumb (repo / worktree / branch) with the branch and change
+// summary. It opens the lightweight workspace picker; it sits with no fill or
+// border in the status line above the composer, and only gains a surface on
+// hover.
 func (a *App) chatGitToggle() {
 	summary := sel(a, a.chatGitSummary)
-	toolsOpen := sel(a, func() bool { return a.chatToolsVisible() })
 	canPick := a.workspaceSelectable()
 
-	chip := ui.Row().Label("chat workspace chip").Style(s.AlignSelf(s.Start), s.Height(22), s.NoShrink(true), s.Margin(0, 0, 8, 0), s.Radius(7), s.Align(s.Center), s.Background(s.Palette.SurfaceHover)).Children(func() {
+	chip := ui.Row().Label("chat workspace chip").Style(s.AlignSelf(s.Start), s.Height(24), s.NoShrink(true), s.MinWidth(0), s.Align(s.Center)).Children(func() {
+		// The 8px inset matches the composer's own padding, so the branch glyph
+		// starts on the same vertical guide as the placeholder below it.
 		trigger := ui.ButtonBase().KeepFocus().Label("chat workspace trigger").Tooltip(i18n.T("Repository, worktree and branch", "切换仓库、工作树与分支")).Disabled(!canPick).
-			Style(s.Height(22), s.Padding(0, 5, 0, 5), s.Radius(6), s.Gap(4), s.Align(s.Center), s.MinWidth(0), s.Background(s.Transparent),
-				s.When(canPick, s.Hover(s.Background(s.Palette.SurfacePressed)))).
+			Style(s.Height(24), s.Padding(0, 8), s.Radius(6), s.Gap(4), s.Align(s.Center), s.MinWidth(0), s.Background(s.Transparent),
+				s.When(canPick, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 			Children(func() {
 				ui.DynamicOn(summary.Get, func(v chatGitSummary) {
 					ui.Icon(jui.IconBranch).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -85,92 +87,98 @@ func (a *App) chatGitToggle() {
 					if repo == "" {
 						repo = v.name
 					}
-					spans := make([]ui.Span, 0, 6)
-					muted := func(text string) {
-						spans = append(spans, ui.Span{
-							Text:  text,
-							Style: s.Of(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted)),
-						})
-					}
-					strong := func(text string) {
-						spans = append(spans, ui.Span{
-							Text:  text,
-							Style: s.Of(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Text), s.FontWeight(500)),
-						})
+					monoMuted := s.Of(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+					monoStrong := s.Of(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Text), s.FontWeight(500))
+					monoAdd := s.Of(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Success))
+					monoDel := s.Of(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Danger))
+					plain := s.Of(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+					// One Spans for the whole summary keeps the breadcrumb, the
+					// git counts and "N files" on one text baseline even though
+					// they mix mono, sans and colour; separate Text nodes centre
+					// by line box and read as slightly raised.
+					spans := make([]ui.Span, 0, 14)
+					push := func(text string, style s.Attr) {
+						spans = append(spans, ui.Span{Text: text, Style: style})
 					}
 					shown := false
 					if repo != "" {
-						muted(repo)
+						push(repo, monoMuted)
 						shown = true
 					}
 					if v.worktree != "" {
 						if shown {
-							muted(" / ")
+							push(" / ", monoMuted)
 						}
-						muted(v.worktree)
+						push(v.worktree, monoMuted)
 						shown = true
 					}
 					if v.branch != "" {
 						if shown {
-							muted(" / ")
+							push(" / ", monoMuted)
 						}
-						strong(v.branch)
+						push(v.branch, monoStrong)
 						shown = true
 					}
 					if !shown {
-						strong(v.name)
+						push(v.name, monoStrong)
 					}
 					tip := strings.TrimSpace(strings.Join([]string{repo, v.worktree, v.branch}, " / "))
 					tip = strings.Trim(tip, "/ ")
 					if v.tip != "" {
 						tip += "\n" + v.tip
 					}
-					ui.Spans(spans).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MaxWidth(176)).Tooltip(tip)
 					if v.warning != "" {
-						ui.Text("⚠ "+v.warning).Style(s.FontSize(10), s.TextColor(s.Palette.Danger), s.SingleLine(true)).Tooltip(tip)
+						push(" ⚠ "+v.warning, s.Of(s.FontSize(10), s.TextColor(s.Palette.Danger)))
 					}
 					if v.added != "" {
-						ui.Text("+"+v.added).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Success), s.SingleLine(true))
+						push(" +"+v.added, monoAdd)
 					}
 					if v.removed != "" {
-						ui.Text("−"+v.removed).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Danger), s.SingleLine(true))
+						push(" −"+v.removed, monoDel)
 					}
 					if v.files > 0 {
 						label := i18n.Tf("%d files", "%d 文件", v.files)
 						if v.files == 1 {
 							label = i18n.T("1 file", "1 文件")
 						}
-						ui.Text(label).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						push(" "+label, plain)
 					}
+					ui.Spans(spans).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MaxWidth(272)).Tooltip(tip)
 					if canPick {
 						ui.Icon(jui.IconChevronDown).Style(s.FontSize(8), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 					}
 				})
 			})
 		trigger.OnClick(a.toggleWorkspaceMenu)
-
-		panelToggle := ui.ButtonBase().KeepFocus().Label("chat git toggle").Tooltip(i18n.T("Git and files", "Git 与文件")).
-			Style(s.Height(22), s.Width(20), s.Padding(0), s.NoShrink(true), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-				s.Hover(s.Background(s.Palette.SurfacePressed))).
-			Children(func() {
-				ui.DynamicOn(toolsOpen.Get, func(visible bool) {
-					arrow := jui.IconChevronRight
-					if visible {
-						arrow = jui.IconChevronLeft
-					}
-					ui.Icon(arrow).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted))
-				})
-			})
-		panelToggle.OnClick(func() {
-			a.setWorkspaceOpen(false)
-			a.toggleChatTools()
-		})
 	})
 
 	bindOpen := a.bindBool(&a.workspace.open)
 	ui.PopoverBase(chip, bindOpen, func(panel ui.Element) {
 		a.chatWorkspacePopover(panel)
 	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 8})
+}
+
+// chatToolsToggle is the panel glyph beside Terminal in the composer's status
+// line. It opens or closes the tools card and turns from muted to ink while
+// the card is visible, so it says which state the click will leave behind.
+func (a *App) chatToolsToggle() {
+	toolsOpen := sel(a, func() bool { return a.chatToolsVisible() })
+	b := ui.ButtonBase().KeepFocus().Label("chat git toggle").Tooltip(i18n.T("Git and files", "Git 与文件")).
+		Style(s.Width(24), s.Height(24), s.Padding(0), s.NoShrink(true), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Children(func() {
+			ui.DynamicOn(toolsOpen.Get, func(visible bool) {
+				color := s.Palette.TextMuted
+				if visible {
+					color = s.Palette.Text
+				}
+				ui.Icon(jui.IconPanelRight).Style(s.FontSize(13), s.TextColor(color))
+			})
+		})
+	b.OnClick(func() {
+		a.setWorkspaceOpen(false)
+		a.toggleChatTools()
+	})
 }
 
 type workspacePickerRow struct {
@@ -287,7 +295,7 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 				ui.Text(err).Style(s.Width(s.Fill), s.Padding(2, 6, 4, 6), s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Danger))
 			}
 
-			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(212), s.MinHeight(0)).Label("workspace options").Children(func() {
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(212), s.MinHeight(0)).ScrollbarStyle(jui.MenuScrollbar).Label("workspace options").Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
 					switch pg {
 					case workspacePageRepos:

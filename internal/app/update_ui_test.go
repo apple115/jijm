@@ -415,7 +415,7 @@ func TestSettingsAboutShowsDevWhenTheBundleHasNoVersion(t *testing.T) {
 	}
 }
 
-func TestUpdateFeedShowsBottomToastAndInstallsOnClick(t *testing.T) {
+func TestUpdateFeedShowsSidebarButtonAndInstallsOnClick(t *testing.T) {
 	stubUpdateSeams(t)
 
 	a := New("")
@@ -437,30 +437,27 @@ func TestUpdateFeedShowsBottomToastAndInstallsOnClick(t *testing.T) {
 	a.mirrorUpdateFeed("0.9.0")
 	tt.Frame()
 
-	if !tt.HasText(i18n.Tf("New version %s available", "发现新版本 %s", "0.9.0")) {
-		t.Fatalf("missing update toast title: %q", tt.Texts())
+	if tt.HasText(i18n.Tf("New version %s available", "发现新版本 %s", "0.9.0")) {
+		t.Fatalf("available update popped a toast: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("sidebar update hint"); !ok {
-		t.Fatalf("missing sidebar update hint: %q", tt.Texts())
+		t.Fatalf("missing sidebar update button: %q", tt.Texts())
 	}
-	if err := tt.Click(i18n.T("Update", "立即更新")); err != nil {
-		t.Fatalf("click update toast action: %v", err)
+	if err := tt.Click("sidebar update hint"); err != nil {
+		t.Fatalf("click sidebar update button: %v", err)
 	}
 	tt.Frame()
 
 	if installs != 1 || !a.updateCheck.installed {
-		t.Fatalf("clicking update toast action did not install: installs=%d state=%+v", installs, a.updateCheck)
-	}
-	if !tt.HasText(i18n.Tf("Update %s ready", "新版本 %s 已就绪", "0.9.0")) {
-		t.Fatalf("missing ready toast: %q", tt.Texts())
+		t.Fatalf("clicking sidebar update button did not install: installs=%d state=%+v", installs, a.updateCheck)
 	}
 	if relaunches != 1 {
 		t.Fatalf("expected auto relaunch after install, got %d", relaunches)
 	}
-	if err := tt.Click(i18n.T("Relaunch", "立即重启")); err != nil {
-		t.Fatalf("click relaunch toast action: %v", err)
+	if tt.HasText(i18n.Tf("Update %s ready", "新版本 %s 已就绪", "0.9.0")) {
+		t.Fatalf("installed update popped a toast: %q", tt.Texts())
 	}
-	if relaunches != 2 {
-		t.Fatalf("relaunch count = %d, want 2", relaunches)
+	if _, ok := tt.Find("sidebar update hint"); !ok {
+		t.Fatalf("sidebar update button disappeared after install: %q", tt.Texts())
 	}
 }

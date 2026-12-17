@@ -63,14 +63,14 @@ func (a *App) templatesView() {
 				selected := selectedTemplateStatus(state)
 				if width < 560 || height < 300 {
 					ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(12)).Children(func() {
-						ui.ScrollView().Style(s.Height(132), s.NoShrink(true), s.Width(s.Fill)).Children(func() { a.templateChoices(state) })
+						ui.ScrollView().Style(s.Height(132), s.NoShrink(true), s.Width(s.Fill)).ScrollbarStyle(jui.MenuScrollbar).Children(func() { a.templateChoices(state) })
 						jui.DialogRule()
 						ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() { a.templateDetails(selected, state) })
 					})
 				} else {
 					ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(20)).Children(func() {
 						ui.ScrollView().Style(s.Width(210), s.NoShrink(true), s.Height(s.Fill), s.Padding(0, 14, 0, 0), s.BorderColor(s.Palette.
-							Border), s.BorderWidth(0, 0.5, 0, 0)).Children(func() { a.templateChoices(state) })
+							Border), s.BorderWidth(0, 0.5, 0, 0)).ScrollbarStyle(jui.MenuScrollbar).Children(func() { a.templateChoices(state) })
 						ui.ScrollView().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() { a.templateDetails(selected, state) })
 					})
 				}

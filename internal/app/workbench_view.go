@@ -269,6 +269,11 @@ type workbenchChatRowKey struct {
 	botTag     string
 	age        string
 	preview    string
+	// workspace and status carry the hover detail card's extra context;
+	// status is empty for idle or finished chats.
+	workspace   string
+	status      string
+	statusColor s.Color
 }
 
 func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
@@ -287,7 +292,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 			deleting: a.chatDeleting(chat.meta.ID),
 			dot:      jui.InkTertiaryColor(t),
 		}
-		activity, _ := a.chatActivityFor(chat)
+		activity, run := a.chatActivityFor(chat)
 		attention := false
 		switch activity {
 		case chatRowWorking:
@@ -313,10 +318,14 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 		key.botTag = a.sidebarChatBotLabel(chat)
 		key.age = sidebarChatAge(chat, time.Now())
 		key.preview = workbenchChatPreview(chat)
+		key.workspace = a.chatHoverWorkspaceLabel(chat)
+		if !key.deleting {
+			key.status, key.statusColor = chatHoverCardStatus(activity, run, key.hibernated)
+		}
 		return key
 	})
 	b := ui.ButtonBase().Key("wb-chat:"+chat.meta.ID).Style(tr,
-		s.Width(s.Fill), s.Height(46), s.Radius(8), s.Padding(5, 8), s.Gap(8), s.Align(s.Center),
+		s.Width(s.Fill), s.Height(34), s.Radius(8), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
 		s.When(func() bool { return active.Get() }, sidebarActiveRow(t)),
 		s.When(func() bool { return !active.Get() && !deleting.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover))),
 		s.Enter(s.Opacity(0)),
@@ -343,36 +352,30 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 			case row.hibernated:
 				titleColor = jui.HibernatedInkColor(t)
 			}
-			previewColor := s.Palette.TextMuted
-			if row.hibernated {
-				previewColor = jui.HibernatedMutedColor(t)
-			}
-			titleTooltip := row.title
-			if row.hibernated {
-				titleTooltip = row.title + "\n" + i18n.T("Engine hibernated; the next message starts it again", "引擎已休眠，发送后会自动恢复")
-			}
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(titleTooltip)
-					if row.botTag != "" && !row.deleting {
-						a.workbenchChatBotTag(chat, row.botTag)
-					}
-					ui.Box().Style(s.Grow(1))
-					if row.deleting {
-						ui.Text("Deleting").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
-							TextMuted), s.SingleLine(true), s.NoShrink(true))
-					} else if row.age != "" {
-						ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
-					}
-				})
+			// The row is one scannable line: status dot, title, age. The
+			// newest message, workspace and state detail live in the hover
+			// card beside it.
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				if row.botTag != "" && !row.deleting {
+					a.workbenchChatBotTag(chat, row.botTag)
+				}
+				ui.Box().Style(s.Grow(1))
 				if row.deleting {
-					ui.Text("Deleting…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
-						TextMuted), s.SingleLine(true))
-				} else {
-					ui.Text(row.preview).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(previewColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					ui.Text("Deleting…").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
+						TextMuted), s.SingleLine(true), s.NoShrink(true))
+				} else if row.age != "" {
+					ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 				}
 			})
 		})
+	})
+	ui.PreviewCardBase(b, func(panel ui.Element) {
+		a.chatHoverCard(panel, row)
+	}, ui.PreviewCardOptions{
+		Placement:  ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 8},
+		Delay:      chatHoverCardDelay,
+		CloseDelay: chatHoverCardCloseDelay,
 	})
 	b.ContextMenu(func(m *ui.Menu) { a.sidebarChatMenuItems(m, chat) })
 	a.hostRebindPopover(b, hostRebindChat, chat.meta.ID)
@@ -385,9 +388,9 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 	})
 }
 
-// workbenchChatPreview is the row's second line: the newest message. A chat
-// with no text yet keeps the line with a placeholder, so the two-line rhythm
-// never collapses.
+// workbenchChatPreview is the newest message shown by the hover card and
+// matched by history search. A chat with no text yet keeps the card's
+// preview area with a placeholder instead of collapsing it.
 func workbenchChatPreview(chat *chatState) string {
 	if chat != nil {
 		if text := strings.TrimSpace(hostcore.ChatPreview(chat.items)); text != "" {

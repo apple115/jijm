@@ -45,7 +45,11 @@ func (r *hostRuntime) awaitScreenRecordingPermission() {
 		return
 	}
 	r.logInfo("requesting screen recording permission", nil)
-	if !screenRecordingRequest() && !waitForScreenRecording(r.ctx, screenRecordingAvailable, screenPermissionPoll, screenPermissionWait) {
+	// CGRequestScreenCaptureAccess can stay blocked while its system alert is
+	// on screen. Watch the TCC state independently so a grant still restarts
+	// the managed host even if that call never returns.
+	go screenRecordingRequest()
+	if !waitForScreenRecording(r.ctx, screenRecordingAvailable, screenPermissionPoll, screenPermissionWait) {
 		return
 	}
 	if r.requestRestart() {

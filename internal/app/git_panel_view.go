@@ -258,7 +258,7 @@ func newGitDiffState() *editor.DiffState {
 func (a *App) gitMorePanel() {
 	busy := a.git.write.busy || a.git.branchSwitching
 	staged := len(a.stagedGitEntries())
-	ui.ScrollView().Style(s.MaxHeight(460)).Children(func() {
+	ui.ScrollView().Style(s.MaxHeight(460)).ScrollbarStyle(jui.MenuScrollbar).Children(func() {
 		ui.Column().Style(s.Width(230), s.Gap(1)).Children(func() {
 			if a.gitCanWrite() {
 				commitTip := "提交已暂存的改动"

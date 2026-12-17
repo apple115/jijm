@@ -338,3 +338,8 @@ func ItemColorMotion() s.Attr {
 		Colors:    true,
 	}))
 }
+
+// MenuScrollbar caps the thumb of menus, palettes and other short scrolling
+// lists at two fifths of their track, so a list overflowing by a row or two
+// still reads as scrollable rather than drawing a nearly full thumb.
+var MenuScrollbar = ui.ScrollbarStyle{MaxLengthRatio: 0.4}

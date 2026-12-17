@@ -1,0 +1,1155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jijm · 聊天行右侧详情卡 · 3 版原型</title>
+<style>
+  :root{
+    --paper:#F8F6F2;
+    --canvas:#FBF9F6;
+    --hover:#EAE7E1;
+    --selected:#EFECE5;
+    --border:#E4E0D8;
+    --ink:#1F1E1C;
+    --muted:#6E6A63;
+    --tertiary:#A6A29A;
+    --jade:#2E9E4F;
+    --jade-ink:#237A3D;
+    --amber:#D08A12;
+    --amber-ink:#976000;
+    --red:#C0392B;
+    --red-ink:#9B1C16;
+    --mono:"SF Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+    --sidebar-w:284px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    overflow:hidden;
+    background:#E8E4DC;
+    color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
+    -webkit-font-smoothing:antialiased;
+    font-synthesis:none;
+  }
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+  svg{display:block}
+
+  .app{display:flex;height:100dvh;min-height:560px;min-width:760px}
+
+  /* ───────── sidebar ───────── */
+  .sidebar{
+    position:relative;
+    z-index:10;
+    display:flex;
+    flex-direction:column;
+    width:var(--sidebar-w);
+    flex:none;
+    background:var(--paper);
+    border-right:.5px solid var(--border);
+    box-shadow:8px 0 32px rgba(31,30,28,.05);
+  }
+  .side-top{
+    display:flex;
+    align-items:center;
+    gap:4px;
+    height:42px;
+    flex:none;
+    padding:0 12px;
+  }
+  .side-icon{
+    display:grid;
+    place-items:center;
+    width:26px;height:26px;
+    border-radius:6px;
+    color:var(--muted);
+  }
+  .side-icon:hover{background:var(--hover)}
+  .side-icon svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .side-spacer{flex:1}
+  .side-plus{
+    display:grid;
+    place-items:center;
+    width:26px;height:26px;
+    border-radius:50%;
+    background:#fff;
+    border:.5px solid var(--border);
+    box-shadow:0 2px 7px rgba(31,30,28,.08);
+    color:var(--ink);
+  }
+  .side-plus:hover{background:var(--paper)}
+  .side-plus svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+
+  .switcher-wrap{flex:none;padding:4px 12px 6px}
+  .switcher{
+    display:flex;
+    align-items:center;
+    gap:2px;
+    height:32px;
+    padding:3px;
+    border-radius:9px;
+    background:var(--hover);
+  }
+  .seg{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    gap:4px;
+    flex:1;
+    min-width:0;
+    height:26px;
+    padding:0 6px;
+    border-radius:7px;
+    border:.5px solid transparent;
+    color:var(--muted);
+    font-size:10.5px;
+    white-space:nowrap;
+    overflow:hidden;
+  }
+  .seg .name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .seg .count{flex:none;font-family:var(--mono);font-size:10px;color:var(--tertiary)}
+  .seg.selected{
+    background:#fff;
+    border-color:var(--border);
+    box-shadow:0 1px 3px rgba(31,30,28,.08);
+    color:var(--ink);
+    font-weight:500;
+  }
+  .seg:not(.selected):hover{background:var(--paper)}
+  .seg-more{
+    display:grid;place-items:center;
+    width:22px;height:26px;flex:none;
+    border-radius:6px;color:var(--muted);font-size:12px;
+  }
+  .seg-more:hover{background:var(--paper)}
+
+  .side-scroll{
+    flex:1;
+    min-height:0;
+    overflow-y:auto;
+    overflow-x:hidden;
+    padding:0 10px 8px;
+    scrollbar-width:none;
+  }
+  .side-scroll::-webkit-scrollbar{display:none}
+  .caption{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    height:22px;
+    margin:10px 0 2px;
+    padding:0 8px;
+  }
+  .caption-label{font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.01em}
+  .caption-count{font-family:var(--mono);font-size:10px;color:var(--tertiary)}
+  .rows{display:flex;flex-direction:column;gap:2px}
+
+  .chat-row{
+    display:flex;
+    align-items:center;
+    gap:8px;
+    width:100%;
+    height:46px;
+    flex:none;
+    padding:5px 8px;
+    border-radius:8px;
+    text-align:left;
+    outline:none;
+    transition:background .12s ease;
+  }
+  .chat-row:hover,
+  .chat-row.previewing{background:var(--hover)}
+  .chat-row.selected{background:var(--selected)}
+  .chat-row.selected:hover,
+  .chat-row.selected.previewing{background:#E7E3DB}
+  .chat-row:focus-visible{box-shadow:inset 0 0 0 1.5px rgba(31,30,28,.28)}
+
+  .dot{
+    display:inline-block;
+    width:6px;height:6px;
+    border-radius:50%;
+    flex:none;
+  }
+  .dot-hollow{
+    background:transparent !important;
+    border:1.3px solid #B4B0A8;
+  }
+  .mini-dot{
+    display:inline-block;
+    width:5px;height:5px;
+    border-radius:50%;
+    flex:none;
+    background:currentColor;
+  }
+  .mini-dot.mini-hollow{
+    background:transparent;
+    border:1.2px solid currentColor;
+  }
+  .chat-main{display:flex;flex-direction:column;gap:1px;flex:1;min-width:0}
+  .chat-line{display:flex;align-items:center;gap:8px;min-width:0}
+  .chat-title{
+    flex:1;min-width:0;
+    font-size:12px;line-height:15px;font-weight:400;
+    color:var(--ink);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .chat-age{
+    flex:none;
+    font-family:var(--mono);
+    font-size:10px;line-height:15px;
+    color:#8F8B83;
+    font-variant-numeric:tabular-nums;
+  }
+  .chat-preview{
+    font-size:11px;line-height:14px;
+    color:#77736B;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+
+  .side-foot{
+    display:flex;
+    align-items:center;
+    gap:8px;
+    height:36px;
+    flex:none;
+    padding:0 14px;
+    border-top:.5px solid var(--border);
+  }
+  .archive{
+    font-size:11px;color:var(--muted);
+    padding:2px 4px;border-radius:5px;
+  }
+  .archive:hover{background:var(--hover)}
+  .foot-spacer{flex:1}
+  .foot-btn{
+    display:flex;align-items:center;gap:5px;
+    height:24px;padding:0 6px;
+    border-radius:6px;
+    color:var(--muted);font-size:11px;
+  }
+  .foot-btn:hover{background:var(--hover)}
+  .foot-btn svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .foot-kbd{font-family:var(--mono);font-size:10px;color:var(--tertiary)}
+  .conn{width:6px;height:6px;border-radius:50%;background:#B4B0A8;box-shadow:0 0 0 2px rgba(46,158,79,.10)}
+
+  /* ───────── stage ───────── */
+  .stage{
+    position:relative;
+    flex:1;
+    min-width:0;
+    overflow:visible;
+    background:
+      radial-gradient(circle at 1px 1px, rgba(31,30,28,.05) 1px, transparent 0) 0 0 / 18px 18px,
+      linear-gradient(180deg,#FCFAF7 0%,#F8F5F0 100%);
+  }
+  .card-layer{position:absolute;inset:0;z-index:30;pointer-events:none}
+
+  /* ───────── demo panel ───────── */
+  .demo-panel{
+    position:absolute;
+    z-index:5;
+    top:28px;
+    right:24px;
+    width:clamp(212px,24vw,284px);
+    display:flex;
+    flex-direction:column;
+  }
+  .demo-eyebrow{
+    font-family:var(--mono);
+    font-size:9.5px;
+    letter-spacing:.08em;
+    text-transform:uppercase;
+    color:var(--tertiary);
+  }
+  .demo-panel h1{
+    margin:7px 0 0;
+    font-size:16px;
+    line-height:22px;
+    font-weight:650;
+    letter-spacing:-.015em;
+    color:var(--ink);
+  }
+  .demo-panel h1 span{font-weight:400;color:var(--tertiary);margin-left:4px}
+  .demo-lead{
+    margin:8px 0 0;
+    font-size:11.5px;
+    line-height:18px;
+    color:var(--muted);
+  }
+  .tabs{display:flex;flex-direction:column;gap:5px;margin-top:16px}
+  .tab{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    width:100%;
+    padding:8px 10px;
+    border-radius:9px;
+    border:.5px solid transparent;
+    text-align:left;
+    transition:background .14s ease,border-color .14s ease,box-shadow .14s ease;
+  }
+  .tab:hover{background:rgba(234,231,225,.6)}
+  .tab.active{
+    background:#fff;
+    border-color:var(--border);
+    box-shadow:0 3px 10px rgba(31,30,28,.05);
+  }
+  .tab-key{
+    display:grid;place-items:center;
+    width:22px;height:22px;flex:none;
+    border-radius:7px;
+    background:var(--paper);
+    border:.5px solid var(--border);
+    font-family:var(--mono);
+    font-size:10px;
+    color:var(--muted);
+  }
+  .tab.active .tab-key{background:var(--ink);border-color:var(--ink);color:#fff}
+  .tab-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+  .tab-text b{font-size:12px;line-height:15px;font-weight:600;color:var(--ink)}
+  .tab-text small{font-size:10.5px;line-height:13px;color:var(--tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tab-dot{
+    width:5px;height:5px;border-radius:50%;
+    margin-left:auto;flex:none;
+    background:transparent;
+  }
+  .tab.active .tab-dot{background:var(--jade)}
+
+  .spec{
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    margin-top:16px;
+    padding-top:13px;
+    border-top:.5px solid var(--border);
+  }
+  .spec-row{display:grid;grid-template-columns:32px 1fr;gap:8px;align-items:start}
+  .spec-row span{
+    font-size:10px;
+    line-height:17px;
+    color:var(--tertiary);
+    letter-spacing:.02em;
+  }
+  .spec-row p{margin:0;font-size:11px;line-height:17px;color:var(--muted)}
+  .hint{
+    display:flex;align-items:center;gap:4px;
+    margin-top:16px;
+    font-size:10.5px;color:var(--tertiary);
+  }
+  .hint .hint-label{margin-right:3px}
+  kbd{
+    display:inline-grid;place-items:center;
+    min-width:18px;height:18px;
+    padding:0 4px;
+    border-radius:4px;
+    background:#fff;
+    border:.5px solid var(--border);
+    font-family:var(--mono);
+    font-size:9.5px;
+    color:var(--muted);
+  }
+  @media (max-width:860px){
+    .demo-lead{display:none}
+    .hint{display:none}
+  }
+
+  /* ───────── cards: shared ───────── */
+  .card{
+    position:absolute;
+    left:0;top:0;
+    opacity:0;
+    pointer-events:none;
+    color:var(--ink);
+    will-change:transform,opacity;
+    text-align:left;
+    user-select:text;
+  }
+  .card.open{opacity:1;pointer-events:auto}
+  .card .dot{width:6px;height:6px}
+  .icon{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+  /* ───────── A · 轻纸卡 ───────── */
+  .card-a{
+    width:304px;
+    padding:14px;
+    border-radius:12px;
+    background:#fff;
+    border:.5px solid rgba(31,30,28,.09);
+    box-shadow:0 14px 34px -10px rgba(31,30,28,.20),0 3px 9px rgba(31,30,28,.05);
+    transform-origin:left center;
+    transform:translateX(-8px) scale(.985);
+    transition:opacity .13s ease-in,transform .13s ease-in;
+  }
+  .card-a.open{
+    transform:none;
+    transition:opacity .18s ease-out,transform .2s cubic-bezier(.2,.7,.3,1);
+  }
+  .a-head{display:flex;align-items:flex-start;gap:8px}
+  .a-head .dot{margin-top:6.5px}
+  .a-title{
+    flex:1;min-width:0;
+    font-size:13.5px;line-height:19px;font-weight:600;
+    letter-spacing:-.006em;
+    color:var(--ink);
+    overflow-wrap:anywhere;
+  }
+  .a-age{
+    flex:none;margin-top:2.5px;
+    font-family:var(--mono);
+    font-size:10.5px;line-height:15px;
+    color:#8F8B83;
+  }
+  .a-ws{
+    display:flex;align-items:center;gap:5px;
+    margin-top:8px;
+    font-family:var(--mono);
+    font-size:10.5px;line-height:15px;
+    color:#6E6A63;
+  }
+  .a-ws svg{width:11px;height:11px;flex:none;color:#9B978F}
+  .a-ws-none{color:#A6A29A}
+  .a-preview{
+    margin-top:9px;
+    font-size:12px;line-height:18px;
+    color:#55524C;
+    display:-webkit-box;
+    -webkit-line-clamp:3;
+    -webkit-box-orient:vertical;
+    overflow:hidden;
+  }
+  .a-status{
+    display:flex;align-items:center;gap:6px;
+    margin-top:10px;padding-top:9px;
+    border-top:.5px solid #EFEBE4;
+    font-size:11px;line-height:15px;
+  }
+
+  /* ───────── B · 指向浮层 ───────── */
+  .card-b{
+    width:316px;
+    padding:13px 14px 12px;
+    border-radius:14px;
+    background:#fff;
+    border:1px solid #E8E4DC;
+    box-shadow:0 18px 44px -12px rgba(31,30,28,.24),0 4px 10px rgba(31,30,28,.06);
+    transform-origin:left var(--arrow-y,50%);
+    transform:translateX(-3px) scale(.94);
+    transition:opacity .11s ease-in,transform .11s ease-in;
+  }
+  .card-b.open{
+    transform:none;
+    transition:opacity .16s ease-out,transform .18s cubic-bezier(.18,.9,.3,1.08);
+  }
+  .b-arrow{
+    position:absolute;
+    left:-6.5px;
+    top:var(--arrow-y,50%);
+    width:12px;height:12px;
+    border-radius:2px;
+    background:#fff;
+    border-left:1px solid #E8E4DC;
+    border-bottom:1px solid #E8E4DC;
+    transform:translateY(-50%) rotate(45deg);
+    pointer-events:none;
+  }
+  .b-head{display:flex;align-items:flex-start;gap:8px}
+  .b-head .dot{margin-top:7px}
+  .b-title{
+    flex:1;min-width:0;
+    font-size:13px;line-height:20px;font-weight:600;
+    letter-spacing:-.004em;
+    color:var(--ink);
+    overflow-wrap:anywhere;
+  }
+  .b-age{
+    flex:none;margin-top:3px;
+    font-family:var(--mono);
+    font-size:10.5px;line-height:15px;
+    color:#8F8B83;
+  }
+  .b-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:9px}
+  .b-chip{
+    display:inline-flex;align-items:center;gap:4px;
+    height:21px;padding:0 7px;
+    border-radius:6px;
+    background:#F4F1EC;
+    color:#6E6A63;
+    font-family:var(--mono);
+    font-size:10px;line-height:1;
+    white-space:nowrap;
+  }
+  .b-chip svg{width:10px;height:10px;flex:none;opacity:.85}
+  .b-chip-branch{background:#ECF5EE;color:var(--jade-ink)}
+  .b-chip-none{background:transparent;border:.5px dashed #DCD8D0;color:#A6A29A}
+  .b-quote{
+    margin-top:10px;
+    padding:9px 10px 10px;
+    border-radius:9px;
+    background:#FAF8F5;
+    border:.5px solid #EFEBE4;
+  }
+  .b-quote-label{
+    font-size:9px;line-height:11px;font-weight:600;
+    letter-spacing:.08em;
+    color:#A6A29A;
+  }
+  .b-quote-text{
+    margin-top:5px;
+    font-size:12px;line-height:18px;
+    color:#4B4842;
+    display:-webkit-box;
+    -webkit-line-clamp:4;
+    -webkit-box-orient:vertical;
+    overflow:hidden;
+  }
+  .b-foot{
+    display:flex;align-items:flex-start;justify-content:space-between;
+    gap:10px;
+    margin-top:10px;
+  }
+  .b-state{
+    display:inline-flex;align-items:flex-start;gap:5px;
+    flex:1;min-width:0;
+    font-size:11px;line-height:15px;
+  }
+  .b-state .mini-dot{margin-top:5px}
+  .b-open{
+    flex:none;
+    margin-top:1px;
+    font-size:10.5px;line-height:14px;
+    color:#A6A29A;
+    white-space:nowrap;
+  }
+
+  /* ───────── C · 档案卡 ───────── */
+  .card-c{
+    width:308px;
+    border-radius:16px;
+    background:linear-gradient(180deg,#FFFFFF 0%,#FCFBF9 100%);
+    border:1px solid rgba(31,30,28,.08);
+    box-shadow:0 20px 48px -16px rgba(31,30,28,.26),0 4px 12px rgba(31,30,28,.05);
+    transform-origin:left center;
+    transform:translateX(-14px) scale(.97);
+    transition:opacity .12s ease-in,transform .14s ease-in;
+  }
+  .card-c.open{
+    transform:none;
+    transition:opacity .2s ease-out,transform .3s cubic-bezier(.18,.95,.28,1.06);
+  }
+  .card-c .stagger{
+    opacity:0;
+    transform:translateY(5px);
+    transition:opacity .16s ease-in,transform .16s ease-in;
+    transition-delay:0ms;
+  }
+  .card-c.open .stagger{
+    opacity:1;
+    transform:none;
+    transition:opacity .24s ease-out,transform .3s cubic-bezier(.2,.9,.3,1);
+    transition-delay:var(--d,0ms);
+  }
+  .c-hero{
+    display:flex;align-items:flex-start;gap:9px;
+    padding:14px 16px 0;
+  }
+  .c-hero .dot{
+    width:7px;height:7px;
+    margin-top:5px;
+    box-shadow:0 0 0 3px color-mix(in srgb,var(--state) 14%,transparent);
+  }
+  .c-hero-text{flex:1;min-width:0}
+  .c-kicker{
+    display:flex;align-items:center;gap:6px;
+    margin-bottom:3px;
+    font-family:var(--mono);
+    font-size:9.5px;line-height:13px;
+    letter-spacing:.02em;
+    color:#A6A29A;
+  }
+  .c-kicker .sep{color:#D5D1C9}
+  .c-title{
+    font-size:14px;line-height:20px;font-weight:650;
+    letter-spacing:-.008em;
+    color:var(--ink);
+    overflow-wrap:anywhere;
+  }
+  .c-rows{
+    margin:11px 16px 0;
+    border-top:.5px solid #EEEAE3;
+  }
+  .c-row{
+    display:flex;align-items:flex-start;gap:10px;
+    padding:8px 0;
+  }
+  .c-row + .c-row{border-top:.5px solid #F1EEE8}
+  .c-label{
+    flex:none;width:38px;
+    font-size:10px;line-height:16px;
+    letter-spacing:.02em;
+    color:#A6A29A;
+  }
+  .c-val{
+    flex:1;min-width:0;
+    font-size:11.5px;line-height:16px;
+    color:#3F3C37;
+    overflow-wrap:anywhere;
+  }
+  .c-val.mono{font-family:var(--mono);font-size:10.5px;color:#55524C}
+  .c-msg{
+    color:#5F5B54;
+    line-height:18px;
+    display:-webkit-box;
+    -webkit-line-clamp:4;
+    -webkit-box-orient:vertical;
+    overflow:hidden;
+  }
+  .c-foot{
+    display:flex;align-items:flex-start;justify-content:space-between;
+    gap:10px;
+    padding:9px 16px 12px;
+    border-top:.5px solid #EEEAE3;
+  }
+  .c-state{
+    display:inline-flex;align-items:flex-start;gap:5px;
+    flex:1;min-width:0;
+    font-size:11px;line-height:15px;
+  }
+  .c-state .mini-dot{margin-top:5px}
+  .c-open{
+    flex:none;
+    margin-top:1px;
+    font-size:10.5px;line-height:14px;
+    color:#A6A29A;
+    white-space:nowrap;
+  }
+
+  @media (prefers-reduced-motion:reduce){
+    .card,.card .stagger,.chat-row,.tab{transition-duration:.01ms !important;transition-delay:0ms !important}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" aria-label="会话列表">
+    <header class="side-top">
+      <button class="side-icon" type="button" aria-label="隐藏侧边栏">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+      </button>
+      <span class="side-spacer"></span>
+      <button class="side-icon" type="button" aria-label="搜索">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+      </button>
+      <button class="side-plus" type="button" aria-label="新建会话">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </header>
+
+    <div class="switcher-wrap">
+      <div class="switcher" role="tablist" aria-label="项目">
+        <button class="seg selected" type="button" role="tab" aria-selected="true"><span class="name">jijm</span><span class="count">16</span></button>
+        <button class="seg" type="button" role="tab" aria-selected="false"><span class="name">game-server</span><span class="count">4</span></button>
+        <button class="seg" type="button" role="tab" aria-selected="false"><span class="name">ShareCursor</span><span class="count">1</span></button>
+        <button class="seg-more" type="button" aria-label="全部项目">⋯</button>
+      </div>
+    </div>
+
+    <div class="side-scroll" id="sideScroll">
+      <div class="caption"><span class="caption-label">最近</span><span class="caption-count">16</span></div>
+      <div class="rows" id="rows"></div>
+    </div>
+
+    <footer class="side-foot">
+      <span class="archive">归档</span>
+      <span class="foot-spacer"></span>
+      <button class="foot-btn" type="button">
+        <svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span>设置</span><span class="foot-kbd">⌘,</span>
+      </button>
+      <span class="conn" aria-hidden="true"></span>
+    </footer>
+  </aside>
+
+  <main class="stage" id="stage">
+    <div class="card-layer" id="cardLayer"></div>
+
+    <section class="demo-panel" aria-label="原型说明">
+      <div class="demo-eyebrow">Chat row · hover detail</div>
+      <h1>右侧详情卡<span>3 版</span></h1>
+      <p class="demo-lead">只作用于 Chat 行，原来的黑色 tooltip 去掉。停在左侧任意聊天行上查看；鼠标可以直接移进卡片。</p>
+      <div class="tabs" role="tablist" aria-label="选择原型版本">
+        <button class="tab active" type="button" role="tab" aria-selected="true" data-variant="a">
+          <span class="tab-key">A</span>
+          <span class="tab-text"><b>轻纸卡</b><small>无箭头 · 淡入左移</small></span>
+          <span class="tab-dot" aria-hidden="true"></span>
+        </button>
+        <button class="tab" type="button" role="tab" aria-selected="false" data-variant="b">
+          <span class="tab-key">B</span>
+          <span class="tab-text"><b>指向浮层</b><small>箭头 · 引用块 · 弹性放大</small></span>
+          <span class="tab-dot" aria-hidden="true"></span>
+        </button>
+        <button class="tab" type="button" role="tab" aria-selected="false" data-variant="c">
+          <span class="tab-key">C</span>
+          <span class="tab-text"><b>档案卡</b><small>分栏标签 · 弹簧 + 分步入场</small></span>
+          <span class="tab-dot" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="spec" id="spec"></div>
+      <div class="hint"><span class="hint-label">切换版本</span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></div>
+    </section>
+  </main>
+</div>
+
+<script>
+(() => {
+  const CHATS = [
+    {
+      id: 'c1',
+      title: '这个 game-server 的 main 分支 是不是已经合并到 master 了',
+      age: '1m',
+      state: 'running',
+      stateText: '运行中 · 正在检查 git 历史',
+      repo: 'game-server',
+      worktree: 'main worktree',
+      branch: 'main',
+      preview: '我查一下 git log：main 比 master 多两个提交，看起来还没合并。要不要我把差异整理出来？'
+    },
+    {
+      id: 'c2',
+      title: '给聊天列表加右侧悬停详情卡',
+      age: '6m',
+      state: 'question',
+      stateText: '等待你处理 · 三版原型已备好',
+      repo: 'jijm',
+      worktree: 'feat/hover-card',
+      branch: 'feat/hover-card',
+      preview: '三版原型已经放到 design 里了，你看哪一版方向对？确定后我再接进侧边栏。'
+    },
+    {
+      id: 'c3',
+      title: '清理已完成的 worktree',
+      age: '2h',
+      state: 'done',
+      stateText: '已完成',
+      repo: 'jijm',
+      worktree: 'main worktree',
+      branch: 'master',
+      preview: '已删除 3 个 worktree，剩 2 个有未提交改动，先留着。'
+    },
+    {
+      id: 'c4',
+      title: 'iOS 切后台返回后页面刷新与连接断开问题',
+      age: '8h',
+      state: 'done',
+      stateText: '已完成',
+      repo: 'jijm-mobile',
+      worktree: 'main worktree',
+      branch: 'main',
+      preview: '定位到重连时 session 没有恢复，补上重新订阅后连接就稳定了。'
+    },
+    {
+      id: 'c5',
+      title: '出 macOS 新版本 preview.23（master HEAD 装机 + dmg）',
+      age: '12h',
+      state: 'error',
+      stateText: '异常：Claude 守护进程已退出',
+      repo: 'jijm',
+      worktree: 'release/preview.23',
+      branch: 'release/preview.23',
+      preview: '打包完成，但启动装机时守护进程退出了。日志里是端口被旧的 preview.22 占用。'
+    },
+    {
+      id: 'c6',
+      title: '更新 iOS 到最新 master 并重装 iPhone 12',
+      age: '9h',
+      state: 'hibernated',
+      stateText: '引擎已休眠，发送后会自动恢复',
+      repo: 'jijm-mobile',
+      worktree: 'main worktree',
+      branch: 'master',
+      preview: '已经装到 iPhone 12，版本号 0.1.23 (412)。'
+    },
+    {
+      id: 'c7',
+      title: '新会话',
+      age: 'now',
+      state: 'idle',
+      stateText: '空闲',
+      repo: '',
+      worktree: '',
+      branch: '',
+      preview: '还没有消息'
+    }
+  ];
+
+  const STATES = {
+    running:    { dot: '#2E9E4F', ink: '#237A3D', label: '运行中' },
+    question:   { dot: '#D08A12', ink: '#976000', label: '等待你处理' },
+    done:       { dot: '#B4B0A8', ink: '#6E6A63', label: '已完成' },
+    error:      { dot: '#C0392B', ink: '#9B1C16', label: '异常' },
+    idle:       { dot: '#B4B0A8', ink: '#6E6A63', label: '空闲' },
+    hibernated: { dot: '#B4B0A8', ink: '#78746C', label: '已休眠' }
+  };
+
+  const BRANCH_ICON = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.2v9.6"/><path d="M18 10.2c0 4-5.4 2.4-9.3 4.8"/></svg>';
+
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  function dotMarkup(chat) {
+    if (chat.state === 'hibernated') return '<span class="dot dot-hollow"></span>';
+    return `<span class="dot" style="background:${STATES[chat.state].dot}"></span>`;
+  }
+  function miniDot(chat, color) {
+    if (chat.state === 'hibernated') return '<span class="mini-dot mini-hollow"></span>';
+    return `<span class="mini-dot" style="background:${color}"></span>`;
+  }
+  function hasWorkspace(chat) { return !!(chat.repo && chat.worktree); }
+  function workspaceText(chat) {
+    return hasWorkspace(chat) ? `${chat.repo} · ${chat.worktree}` : '未绑定工作区';
+  }
+
+  /* ───────── A: light paper card ───────── */
+  function templateA(chat) {
+    const st = STATES[chat.state];
+    const ws = hasWorkspace(chat)
+      ? `<div class="a-ws">${BRANCH_ICON}<span>${esc(chat.repo)} · ${esc(chat.worktree)}</span></div>`
+      : `<div class="a-ws a-ws-none">未绑定工作区</div>`;
+    const showStatus = ['running', 'question', 'error', 'hibernated'].includes(chat.state);
+    const status = showStatus
+      ? `<div class="a-status" style="color:${st.ink}">${miniDot(chat, st.ink)}<span>${esc(chat.stateText)}</span></div>`
+      : '';
+    return `
+      <div class="a-head">
+        ${dotMarkup(chat)}
+        <div class="a-title">${esc(chat.title)}</div>
+        <span class="a-age">${esc(chat.age)}</span>
+      </div>
+      ${ws}
+      <div class="a-preview">${esc(chat.preview)}</div>
+      ${status}
+    `;
+  }
+
+  /* ───────── B: pointer + quote block ───────── */
+  function templateB(chat) {
+    const st = STATES[chat.state];
+    let chips;
+    if (hasWorkspace(chat)) {
+      chips = `<span class="b-chip">${esc(chat.repo)}</span><span class="b-chip">${esc(chat.worktree)}</span>`;
+      if (chat.branch) chips += `<span class="b-chip b-chip-branch">${BRANCH_ICON}${esc(chat.branch)}</span>`;
+    } else {
+      chips = '<span class="b-chip b-chip-none">未绑定工作区</span>';
+    }
+    return `
+      <span class="b-arrow" aria-hidden="true"></span>
+      <div class="b-head">
+        ${dotMarkup(chat)}
+        <div class="b-title">${esc(chat.title)}</div>
+        <span class="b-age">${esc(chat.age)}</span>
+      </div>
+      <div class="b-chips">${chips}</div>
+      <div class="b-quote">
+        <div class="b-quote-label">最新消息</div>
+        <div class="b-quote-text">${esc(chat.preview)}</div>
+      </div>
+      <div class="b-foot">
+        <span class="b-state" style="color:${st.ink}">${miniDot(chat, st.ink)}<span>${esc(chat.stateText)}</span></span>
+        <span class="b-open">点击打开 →</span>
+      </div>
+    `;
+  }
+
+  /* ───────── C: dossier rows, spring + stagger ───────── */
+  function templateC(chat) {
+    const st = STATES[chat.state];
+    const branchRow = chat.branch
+      ? `<div class="c-row stagger" style="--d:105ms"><span class="c-label">分支</span><span class="c-val mono">${esc(chat.branch)}</span></div>`
+      : '';
+    return `
+      <div class="c-hero stagger" style="--d:35ms">
+        ${dotMarkup(chat)}
+        <div class="c-hero-text">
+          <div class="c-kicker"><span style="color:${st.ink}">${esc(st.label)}</span><span class="sep">/</span><span>${esc(chat.age)}</span></div>
+          <div class="c-title">${esc(chat.title)}</div>
+        </div>
+      </div>
+      <div class="c-rows">
+        <div class="c-row stagger" style="--d:80ms"><span class="c-label">工作区</span><span class="c-val${hasWorkspace(chat) ? ' mono' : ''}">${esc(workspaceText(chat))}</span></div>
+        ${branchRow}
+        <div class="c-row stagger" style="--d:140ms"><span class="c-label">最近</span><span class="c-val c-msg">${esc(chat.preview)}</span></div>
+      </div>
+      <div class="c-foot stagger" style="--d:195ms">
+        <span class="c-state" style="color:${st.ink}">${miniDot(chat, st.ink)}<span>${esc(chat.stateText)}</span></span>
+        <span class="c-open">打开 →</span>
+      </div>
+    `;
+  }
+
+  const VARIANTS = {
+    a: {
+      name: '轻纸卡',
+      delay: 320,
+      closeDelay: 240,
+      render: templateA,
+      spec: [
+        ['出现', '停留 320ms · 180ms 淡入并左移 8px，缩放 98.5% → 100%'],
+        ['造型', '白底 12px 圆角、细边、柔和投影，无箭头'],
+        ['内容', '完整标题 / 工作区 / 最新消息 3 行 / 特殊状态，Done、Idle 不占一行']
+      ]
+    },
+    b: {
+      name: '指向浮层',
+      delay: 240,
+      closeDelay: 230,
+      render: templateB,
+      spec: [
+        ['出现', '停留 240ms · 从左侧箭头处弹性放大，带一点回弹'],
+        ['造型', '白底 14px 圆角，左侧箭头指向所在行；消息放进浅色引用块'],
+        ['内容', '标题 / 仓库、工作树、分支分 chip / 最新消息 4 行 / 状态 + 打开提示']
+      ]
+    },
+    c: {
+      name: '档案卡',
+      delay: 300,
+      closeDelay: 250,
+      render: templateC,
+      spec: [
+        ['出现', '停留 300ms · 弹簧滑入，标题、工作区、消息、状态分 4 拍依次浮出'],
+        ['造型', '白底 16px 圆角，细横线分隔，状态点带一圈淡光晕'],
+        ['内容', '状态 + 时间 / 标题 / 工作区、分支、最近消息分栏 / 状态行']
+      ]
+    }
+  };
+
+  const sidebar = document.querySelector('.sidebar');
+  const stage = document.getElementById('stage');
+  const rowsEl = document.getElementById('rows');
+  const cardLayer = document.getElementById('cardLayer');
+  const sideScroll = document.getElementById('sideScroll');
+  const specEl = document.getElementById('spec');
+  const tabs = Array.from(document.querySelectorAll('.tab'));
+
+  const rowEls = new Map();
+  const requestedVariant = (new URLSearchParams(location.search).get('v') || location.hash.replace('#', '')).toLowerCase();
+  let variant = VARIANTS[requestedVariant] ? requestedVariant : 'a';
+  let cardEl = null;
+  let cardRow = null;
+  let cardOpen = false;
+  let cardHovered = false;
+  let hoveredRow = null;
+  let lastRow = null;
+  let openTimer = null;
+  let closeTimer = null;
+
+  function buildRows() {
+    rowsEl.innerHTML = '';
+    CHATS.forEach((chat, index) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chat-row' + (index === 0 ? ' selected' : '');
+      b.dataset.id = chat.id;
+      b.innerHTML = `
+        ${dotMarkup(chat)}
+        <span class="chat-main">
+          <span class="chat-line"><span class="chat-title">${esc(chat.title)}</span><span class="chat-age">${esc(chat.age)}</span></span>
+          <span class="chat-preview">${esc(chat.preview)}</span>
+        </span>
+      `;
+      b.addEventListener('mouseenter', () => onRowEnter(b));
+      b.addEventListener('mouseleave', () => onRowLeave(b));
+      b.addEventListener('focus', () => onRowFocus(b));
+      b.addEventListener('blur', () => onRowBlur(b));
+      rowsEl.appendChild(b);
+      rowEls.set(chat.id, b);
+    });
+  }
+
+  function ensureCard() {
+    if (cardEl) return;
+    cardEl = document.createElement('div');
+    cardEl.className = 'card';
+    cardEl.addEventListener('mouseenter', () => {
+      cardHovered = true;
+      clearCloseTimer();
+    });
+    cardEl.addEventListener('mouseleave', () => {
+      cardHovered = false;
+      scheduleClose();
+    });
+    cardLayer.appendChild(cardEl);
+  }
+
+  function clearOpenTimer() {
+    if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+  }
+  function clearCloseTimer() {
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+  }
+
+  function paintCard(row, { animate = false } = {}) {
+    const chat = CHATS.find((c) => c.id === row.dataset.id);
+    if (!chat) return;
+    ensureCard();
+    const v = VARIANTS[variant];
+    const keepOpen = cardEl.classList.contains('open') && cardEl.classList.contains('card-' + variant);
+    if (!keepOpen) {
+      cardEl.className = 'card card-' + variant;
+    }
+    cardEl.style.setProperty('--state', STATES[chat.state].dot);
+    if (keepOpen) {
+      // Update children with the card already visible.
+      cardEl.innerHTML = v.render(chat);
+    } else {
+      cardEl.innerHTML = v.render(chat);
+    }
+    positionCard(row);
+    rowEls.forEach((r) => r.classList.toggle('previewing', r === row));
+    cardRow = row;
+    lastRow = row;
+    cardOpen = true;
+    if (!keepOpen) {
+      void cardEl.offsetWidth;
+      requestAnimationFrame(() => {
+        if (cardOpen && cardEl && cardRow === row) cardEl.classList.add('open');
+      });
+    }
+  }
+
+  function positionCard(row) {
+    if (!cardEl) return;
+    const r = row.getBoundingClientRect();
+    const sr = stage.getBoundingClientRect();
+    const cw = cardEl.offsetWidth || 300;
+    const ch = cardEl.offsetHeight || 180;
+    // 8px from the row's right edge, but never under the sidebar border.
+    let left = Math.max(4, r.right + 8 - sr.left);
+    const maxLeft = Math.max(4, sr.width - cw - 16);
+    if (left > maxLeft) left = maxLeft;
+    let top = r.top + r.height / 2 - ch / 2 - sr.top;
+    const maxTop = Math.max(16, window.innerHeight - ch - 16);
+    top = Math.max(16, Math.min(top, maxTop));
+    cardEl.style.left = Math.round(left) + 'px';
+    cardEl.style.top = Math.round(top) + 'px';
+    if (variant === 'b') {
+      const rowCenter = r.top + r.height / 2 - sr.top;
+      const arrowY = rowCenter - top;
+      cardEl.style.setProperty('--arrow-y', Math.max(18, Math.min(ch - 18, arrowY)).toFixed(1) + 'px');
+    }
+  }
+
+  function closeCard() {
+    clearCloseTimer();
+    clearOpenTimer();
+    if (cardEl) cardEl.classList.remove('open');
+    cardOpen = false;
+    cardRow = null;
+    rowEls.forEach((r) => r.classList.remove('previewing'));
+  }
+
+  function scheduleClose() {
+    if (cardHovered || hoveredRow) return;
+    clearCloseTimer();
+    closeTimer = setTimeout(() => {
+      closeTimer = null;
+      if (cardHovered || hoveredRow) return;
+      closeCard();
+    }, VARIANTS[variant].closeDelay);
+  }
+
+  function onRowEnter(row) {
+    clearOpenTimer();
+    clearCloseTimer();
+    hoveredRow = row;
+    if (cardOpen && cardEl && cardEl.classList.contains('open')) {
+      if (cardRow !== row) paintCard(row, { animate: false });
+      return;
+    }
+    const delay = VARIANTS[variant].delay;
+    openTimer = setTimeout(() => {
+      openTimer = null;
+      if (hoveredRow === row) paintCard(row, { animate: true });
+    }, delay);
+  }
+
+  function onRowLeave(row) {
+    clearOpenTimer();
+    if (hoveredRow === row) hoveredRow = null;
+    scheduleClose();
+  }
+
+  function onRowFocus(row) {
+    if (row.matches(':hover')) return;
+    clearOpenTimer();
+    clearCloseTimer();
+    hoveredRow = row;
+    if (!cardOpen || cardRow !== row) paintCard(row, { animate: true });
+  }
+
+  function onRowBlur(row) {
+    if (hoveredRow === row) {
+      hoveredRow = null;
+      scheduleClose();
+    }
+  }
+
+  function renderSpec() {
+    specEl.innerHTML = VARIANTS[variant].spec
+      .map(([k, v]) => `<div class="spec-row"><span>${esc(k)}</span><p>${esc(v)}</p></div>`)
+      .join('');
+  }
+
+  function setVariant(next) {
+    if (!VARIANTS[next]) return;
+    variant = next;
+    tabs.forEach((t) => {
+      const active = t.dataset.variant === variant;
+      t.classList.toggle('active', active);
+      t.setAttribute('aria-selected', String(active));
+    });
+    renderSpec();
+    const target = (cardOpen && cardRow) ? cardRow : (lastRow || rowEls.get(CHATS[0].id));
+    if (target) {
+      hoveredRow = hoveredRow || target;
+      paintCard(target, { animate: true });
+    }
+  }
+
+  tabs.forEach((t) => t.addEventListener('click', () => setVariant(t.dataset.variant)));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === '1') setVariant('a');
+    else if (e.key === '2') setVariant('b');
+    else if (e.key === '3') setVariant('c');
+    else if (e.key === 'Escape') {
+      hoveredRow = null;
+      closeCard();
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    if (cardEl && cardRow) positionCard(cardRow);
+  });
+  sideScroll.addEventListener('scroll', () => {
+    if (cardEl && cardRow) positionCard(cardRow);
+  }, { passive: true });
+
+  buildRows();
+  tabs.forEach((t) => {
+    const active = t.dataset.variant === variant;
+    t.classList.toggle('active', active);
+    t.setAttribute('aria-selected', String(active));
+  });
+  renderSpec();
+
+  // Open the first row once so the page is never empty; the first hover takes over.
+  setTimeout(() => {
+    if (hoveredRow || cardOpen) return;
+    const first = rowEls.get(CHATS[0].id);
+    if (!first) return;
+    lastRow = first;
+    paintCard(first, { animate: true });
+  }, 420);
+})();
+</script>
+</body>
+</html>

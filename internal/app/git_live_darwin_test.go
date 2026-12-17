@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,7 +111,8 @@ func TestLiveGitPanelAndBadge(t *testing.T) {
 	f.waitGit("live change", func(a *App) bool { return len(a.git.data.Status.Entries) == 1 && a.chatGitSummary().files == 1 })
 	var texts []string
 	f.ui.do(t, func() { tt.Frame(); texts = tt.Texts() })
-	if !slices.Contains(texts, "repo / main") || (!slices.Contains(texts, "1 file") && !slices.Contains(texts, "1 文件")) {
+	badge := strings.Join(texts, "\n")
+	if !strings.Contains(badge, "repo / main") || (!strings.Contains(badge, "1 file") && !strings.Contains(badge, "1 文件")) {
 		t.Fatalf("chat badge %q", texts)
 	}
 	liveRepo(t, root, "add", ".")
@@ -192,7 +193,14 @@ func TestLiveGitBadgeFrames(t *testing.T) {
 		tt.Frame()
 		texts := tt.Texts()
 		for _, want := range expected {
-			if !slices.Contains(texts, want) {
+			found := false
+			for _, text := range texts {
+				if strings.Contains(text, want) {
+					found = true
+					break
+				}
+			}
+			if !found {
 				t.Fatalf("%s: missing %q in %q", name, want, texts)
 			}
 		}

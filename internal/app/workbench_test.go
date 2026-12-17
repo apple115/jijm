@@ -33,9 +33,10 @@ func openProjectRail(t *testing.T, tt *ui.Tester) {
 	tt.Frame()
 }
 
-// A work chat the bot opened carries its source on the title line and the
-// latest message on the second line; a chat with no text keeps that line.
-func TestWorkbenchChatRowShowsBotSourceAndPreview(t *testing.T) {
+// A work chat the bot opened carries its source tag on the single title line.
+// The newest message lives in the hover card now: a resting row shows only
+// dot, title and age, and a chat with no text keeps the placeholder there.
+func TestWorkbenchChatRowShowsBotSourceAndPreviewInHoverCard(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	iosBot := Bot{
 		ID: "bot-ios", ProjectID: "p1", Name: "iOS Bot",
@@ -46,21 +47,43 @@ func TestWorkbenchChatRowShowsBotSourceAndPreview(t *testing.T) {
 	chat.meta.Role = ChatRoleWork
 	chat.meta.BotID = iosBot.Key()
 	chat.items = []ChatItem{{ID: "i1", Kind: ChatUser, Text: "正在改测试夹具"}}
+	other := newChatState("另一条会话", "bbbb0002")
+	other.meta.ProjectID = "p1"
+	other.items = []ChatItem{{ID: "i2", Kind: ChatUser, Text: "只在悬停卡里出现的消息"}}
+	empty := newChatState("empty chat", "")
+	empty.meta.ProjectID = "p1"
+	a.chats = append(a.chats, other, empty)
 	tt.Frame()
 
 	if !tt.HasText("chat bot tag iOS Bot") {
 		t.Fatalf("work chat is missing its bot source tag: %q", tt.Texts())
 	}
-	if !tt.HasText("正在改测试夹具") {
-		t.Fatalf("work chat row is missing its message preview: %q", tt.Texts())
+	if tt.HasText("只在悬停卡里出现的消息") {
+		t.Fatalf("the resting row still shows a message preview: %q", tt.Texts())
+	}
+	if tt.HasText("No messages yet") {
+		t.Fatalf("a chat with no text still draws a placeholder line: %q", tt.Texts())
 	}
 
-	empty := newChatState("empty chat", "")
-	empty.meta.ProjectID = "p1"
-	a.chats = append(a.chats, empty)
+	if err := tt.Hover("chat row " + other.meta.ID); err != nil {
+		t.Fatalf("hovering the chat row: %v", err)
+	}
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("只在悬停卡里出现的消息") {
+		t.Fatalf("the hover card is missing the message preview: %q", tt.Texts())
+	}
+
+	tt.MoveTo(ui.Point{X: 1100, Y: 700})
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Hover("chat row " + empty.meta.ID); err != nil {
+		t.Fatalf("hovering the empty chat row: %v", err)
+	}
+	tt.Advance(600 * time.Millisecond)
 	tt.Frame()
 	if !tt.HasText("No messages yet") {
-		t.Fatalf("a chat with no text collapsed its second line: %q", tt.Texts())
+		t.Fatalf("the hover card is missing its empty-chat placeholder: %q", tt.Texts())
 	}
 }
 
@@ -829,4 +852,80 @@ func TestWorkbenchComposerDrawsStopWhileRunning(t *testing.T) {
 	waitFor(t, "the host to receive chat.interrupt", 10*time.Second, func() bool {
 		return len(f.backend.chatInterruptCalls()) == 1
 	})
+}
+
+// The hover card belongs to the chat row: resting on the row opens one white
+// card to its right with the row's details, the pointer can move into it to
+// keep it open, and leaving closes it. The row's old title tooltip is gone.
+func TestWorkbenchChatRowHoverCardShowsChatDetails(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	chat := a.active()
+	chat.meta.Title = "这个 game-server 的 main 分支 是不是已经合并到 master 了"
+	chat.meta.RepoPath = "/code/game-server"
+	chat.meta.WorktreePath = ""
+	chat.items = []ChatItem{
+		{ID: "i1", Kind: ChatUser, Text: "我查一下 git log：main 比 master 多两个提交，看起来还没合并。"},
+	}
+	a.runs = []Run{{ID: "r1", ChatID: chat.meta.ID, State: "live", Status: "working"}}
+	tt.Frame()
+
+	row, ok := tt.Find("chat row " + chat.meta.ID)
+	if !ok {
+		t.Fatalf("the chat row is missing: %q", tt.Texts())
+	}
+	if row.H != 34 {
+		t.Fatalf("chat row height = %v, want the compact single-line 34", row.H)
+	}
+	if tt.HasText("game-server · main worktree") {
+		t.Fatalf("the hover card showed before hovering: %q", tt.Texts())
+	}
+	if err := tt.Hover("chat row " + chat.meta.ID); err != nil {
+		t.Fatalf("hovering the chat row: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	if tt.HasText("game-server · main worktree") {
+		t.Fatalf("the hover card opened before its delay: %q", tt.Texts())
+	}
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	for _, want := range []string{"game-server · main worktree", "main 比 master 多两个提交", "Running"} {
+		if !tt.HasText(want) {
+			t.Fatalf("the hover card is missing %q: %q", want, tt.Texts())
+		}
+	}
+
+	// The pointer can move from the row into the card across the gap.
+	tt.MoveTo(ui.Point{X: row.X + row.W + 8 + 152, Y: row.Y + row.H/2})
+	tt.Advance(450 * time.Millisecond)
+	if !tt.HasText("game-server · main worktree") {
+		t.Fatalf("the hover card closed while the pointer was inside it: %q", tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: 1400, Y: 900})
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("game-server · main worktree") {
+		t.Fatalf("the hover card stayed after the pointer left: %q", tt.Texts())
+	}
+
+	// Resting on the title opens the same card and adds no second tooltip:
+	// the full title appears twice, once in the row and once in the card.
+	title, ok := tt.Find(chat.meta.Title)
+	if !ok {
+		t.Fatalf("the chat title is missing: %q", tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: title.X + title.W/2, Y: title.Y + title.H/2})
+	tt.Advance(750 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("game-server · main worktree") {
+		t.Fatalf("resting on the title did not open the hover card: %q", tt.Texts())
+	}
+	titles := 0
+	for _, text := range tt.Texts() {
+		if text == chat.meta.Title {
+			titles++
+		}
+	}
+	if titles != 2 {
+		t.Fatalf("the title appears %d times; want the row and the card only (no old tooltip): %q", titles, tt.Texts())
+	}
 }

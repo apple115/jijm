@@ -332,6 +332,9 @@ final class EnergyMonitor: NSObject, MXMetricManagerSubscriber, @unchecked Senda
     private let lock = NSLock()
     private let logger = Logger(subsystem: subsystem, category: category)
     private let traceQueue = DispatchQueue(label: "dev.jijm.mobile.energy.trace", qos: .utility)
+    private let traceFileURL = (FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        ?? FileManager.default.temporaryDirectory).appendingPathComponent("energy-trace.log")
+    private static let maxTraceFileBytes = 512 * 1024
     private var state: CountersState
     private var started = false
     private var traceTimer: DispatchSourceTimer?
@@ -515,6 +518,36 @@ final class EnergyMonitor: NSObject, MXMetricManagerSubscriber, @unchecked Senda
             snap.backgroundTransitions
         )
         logger.notice("\(line, privacy: .public)")
+        let traceLine = line
+        traceQueue.async { [traceFileURL] in
+            Self.appendTraceLine(traceLine, to: traceFileURL)
+        }
+    }
+
+    /// The `-jijmEnergyTrace` samples are also kept in Documents so a connected
+    /// device can be measured with `devicectl device copy from` when system
+    /// log collection needs root. Only explicit trace launches write this file.
+    private static func appendTraceLine(_ line: String, to url: URL) {
+        guard let data = (line + "\n").data(using: .utf8) else { return }
+        let fm = FileManager.default
+        do {
+            if let size = (try? fm.attributesOfItem(atPath: url.path)[.size]) as? NSNumber,
+               size.intValue + data.count > maxTraceFileBytes {
+                let previous = url.deletingLastPathComponent()
+                    .appendingPathComponent("energy-trace.previous.log")
+                try? fm.removeItem(at: previous)
+                try? fm.moveItem(at: url, to: previous)
+            }
+            if !fm.fileExists(atPath: url.path) {
+                fm.createFile(atPath: url.path, contents: nil)
+            }
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: data)
+        } catch {
+            // Tracing must never disturb the app; the os_log line still exists.
+        }
     }
 
     // MARK: - MXMetricManagerSubscriber

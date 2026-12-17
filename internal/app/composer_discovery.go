@@ -292,7 +292,7 @@ func (a *App) composerDiscoveryView(chat *chatState, in *ui.TextAreaElement, box
 					}
 					ui.Text(machine+":"+v.root).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Margin(0, 8, 6, 8)).Tooltip(machine + ":" + v.root)
 				}
-				ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+				ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).ScrollbarStyle(jui.MenuScrollbar).Children(func() {
 					if len(v.hits) == 0 {
 						composerEmptyState(status, v.err)
 					}

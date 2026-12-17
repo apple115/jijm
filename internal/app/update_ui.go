@@ -44,109 +44,21 @@ func defaultFetchUpdateRelease(ctx context.Context) (*updateRelease, error) {
 }
 
 type updateCheckState struct {
-	checking       bool
-	failed         bool
-	upToDate       bool
-	available      string
-	err            string
-	release        *updateRelease
-	installing     bool
-	progress       int
-	installed      bool
-	installFailed  string
-	toastKey       string
-	toastDismissed string
-	toastActed     bool
+	checking      bool
+	failed        bool
+	upToDate      bool
+	available     string
+	err           string
+	release       *updateRelease
+	installing    bool
+	progress      int
+	installed     bool
+	installFailed string
 }
-
-const updateToastID = "app-update"
 
 func (a *App) updateAvailable() bool {
 	st := &a.updateCheck
 	return st.available != "" || st.installing || st.installed || st.installFailed != ""
-}
-
-func (a *App) syncUpdateToast() {
-	c := ui.Current()
-	st := &a.updateCheck
-	var key string
-	var toast ui.Toast
-	switch {
-	case st.installed:
-		key = "installed|" + st.available
-		toast = ui.Toast{
-			ID:          updateToastID,
-			Title:       i18n.Tf("Update %s ready", "新版本 %s 已就绪", st.available),
-			Description: i18n.T("Click to relaunch and apply", "点击立即重启并应用更新"),
-			Timeout:     -1,
-			Action:      i18n.T("Relaunch", "立即重启"),
-			OnAction: func() {
-				st.toastActed = true
-				relaunchApp()
-			},
-		}
-	case st.installing:
-		key = fmt.Sprintf("installing|%s|%d", st.available, st.progress)
-		toast = ui.Toast{
-			ID:          updateToastID,
-			Title:       i18n.Tf("Downloading update %s (%d%%)", "正在下载更新 %s (%d%%)", st.available, st.progress),
-			Description: i18n.T("You will be prompted to relaunch when ready", "下载完成后将提示重启"),
-			Timeout:     -1,
-		}
-	case st.installFailed != "":
-		key = "failed|" + st.available + "|" + st.installFailed
-		toast = ui.Toast{
-			ID:          updateToastID,
-			Title:       i18n.T("Update failed", "更新失败"),
-			Description: st.installFailed,
-			Type:        "error",
-			Timeout:     -1,
-			Action:      i18n.T("Retry", "重试"),
-			OnAction: func() {
-				st.toastActed = true
-				a.installUpdate(st)
-				a.publishUI()
-			},
-		}
-	case st.available != "" && st.toastDismissed != st.available:
-		ver := st.available
-		key = "available|" + ver
-		toast = ui.Toast{
-			ID:          updateToastID,
-			Title:       i18n.Tf("New version %s available", "发现新版本 %s", ver),
-			Description: i18n.Tf("Current version %s", "当前版本 %s", a.runningVersion()),
-			Timeout:     -1,
-			Action:      i18n.T("Update", "立即更新"),
-			OnAction: func() {
-				st.toastActed = true
-				if st.release != nil {
-					a.startInstall(st, st.release)
-				} else {
-					a.installUpdate(st)
-				}
-				a.publishUI()
-			},
-			OnClose: func() {
-				if st.toastActed {
-					st.toastActed = false
-					return
-				}
-				st.toastDismissed = ver
-			},
-		}
-	}
-	if key == st.toastKey {
-		return
-	}
-	prev := st.toastKey
-	st.toastKey = key
-	if key == "" {
-		if prev != "" {
-			c.CloseToast(updateToastID)
-		}
-		return
-	}
-	c.AddToast(toast)
 }
 
 // updateHintTip is the sidebar hint's one line for the update's state.
@@ -175,13 +87,33 @@ func updateHintIcon(st *updateCheckState) *ui.SVG {
 	return ic
 }
 
+func updateHintLabel(st *updateCheckState) string {
+	switch {
+	case st.installed:
+		return i18n.T("Relaunch", "重启")
+	case st.installing:
+		return fmt.Sprintf("%d%%", st.progress)
+	case st.installFailed != "":
+		return i18n.T("Retry", "重试")
+	default:
+		return i18n.T("Update", "更新")
+	}
+}
+
 func (a *App) sidebarUpdateHint() ui.Element {
 	st := &a.updateCheck
 	tip := sel(a, func() string { return updateHintTip(st) })
 	ic := sel(a, func() *ui.SVG { return updateHintIcon(st) })
-	b := ui.ButtonBase().Style(s.Padding(2, 4), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("sidebar update hint").Tooltip(tip)
+	b := ui.ButtonBase().Style(
+		s.Height(22), s.Padding(0, 6), s.Radius(6), s.Gap(4), s.Align(s.Center), s.NoShrink(true),
+		s.Background(s.Palette.Accent.Alpha(0.12)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Accent.Alpha(0.28)),
+		s.Hover(s.Background(s.Palette.Accent.Alpha(0.2))), s.Pressed(s.Scale(0.96)),
+	).Label("sidebar update hint").Tooltip(tip)
 	b.Children(func() {
-		ui.Icon(ic).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+		ui.Icon(ic).Style(s.FontSize(11), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+		ui.Show(sel(a, func() bool { return a.sidebarWidth >= 120 }), func() {
+			ui.Text(func() string { return updateHintLabel(st) }).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.NoShrink(true))
+		})
 	})
 	b.OnClick(func() {
 		switch {

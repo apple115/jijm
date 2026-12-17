@@ -315,7 +315,7 @@ func (a *App) commandPaletteView() {
 				return
 			}
 
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MaxHeight(maxH-92)).Children(func() {
+			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MaxHeight(maxH-92)).ScrollbarStyle(jui.MenuScrollbar).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 					for idx, it := range items {
 						item := it

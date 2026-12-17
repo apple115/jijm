@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>手机上的虚拟桌面</title>
+<style>
+  :root {
+    --canvas: #f4f1ec;
+    --ink: #1d1c1a;
+    --muted: #6f6b64;
+    --hairline: #dedad2;
+    --screen: #0f1114;
+    --surface: #1a1c20;
+    --paper: #f6f3ed;
+    --text-on-dark: #f3f4f6;
+  }
+
+  * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+
+  html { background: var(--canvas); }
+
+  body {
+    margin: 0;
+    background: var(--canvas);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    min-height: 100vh;
+    padding: 56px 20px 96px;
+  }
+
+  button { font-family: inherit; }
+
+  .page { max-width: 1100px; margin: 0 auto; }
+
+  .intro {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 32px;
+    margin-bottom: 52px;
+  }
+
+  .intro-copy { max-width: 620px; }
+
+  h1 {
+    margin: 0 0 12px;
+    font-size: 34px;
+    line-height: 1.16;
+    font-weight: 650;
+    letter-spacing: -0.03em;
+  }
+
+  .lede {
+    margin: 0;
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1.65;
+  }
+
+  .mode-switch {
+    display: inline-flex;
+    flex: none;
+    padding: 3px;
+    border-radius: 11px;
+    background: #e6e2db;
+  }
+
+  .mode-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: #6d685f;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    padding: 8px 18px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background 0.18s ease, color 0.18s ease;
+  }
+
+  .mode-btn:hover { color: var(--ink); }
+
+  .mode-btn.is-active {
+    background: #1d1c1a;
+    color: #fff;
+  }
+
+  .options {
+    display: grid;
+    grid-template-columns: repeat(3, 300px);
+    justify-content: space-between;
+    gap: 44px;
+    align-items: start;
+  }
+
+  .option {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+  }
+
+  /* Phone hardware */
+  .phone {
+    width: 300px;
+    padding: 9px;
+    border-radius: 50px;
+    background: linear-gradient(155deg, #2a2c31 0%, #101114 22%, #141518 74%, #2b2d32 100%);
+    box-shadow:
+      0 36px 56px -28px rgba(34, 29, 21, 0.42),
+      0 12px 24px -12px rgba(34, 29, 21, 0.22);
+  }
+
+  .phone-screen {
+    position: relative;
+    height: 638px;
+    border-radius: 42px;
+    overflow: hidden;
+    background: var(--screen);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .status {
+    position: relative;
+    flex: none;
+    height: 34px;
+    padding: 0 23px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--text-on-dark);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+
+  .status-right {
+    font-size: 11px;
+    font-weight: 500;
+    opacity: 0.86;
+  }
+
+  .island {
+    position: absolute;
+    left: 50%;
+    top: 6px;
+    width: 78px;
+    height: 22px;
+    border-radius: 99px;
+    background: #000;
+    transform: translateX(-50%);
+  }
+
+  /* Virtual display */
+  .stage {
+    position: relative;
+    flex: none;
+    margin: 0 9px;
+    border-radius: 16px;
+    overflow: hidden;
+    background: var(--surface);
+  }
+
+  [data-preset="tall4x3"] .stage { height: 352px; }
+  [data-preset="tall5x3"] .stage { height: 440px; }
+  [data-preset="tall6x3"] .stage { height: 528px; }
+
+  .menubar {
+    height: 18px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #1c1e22;
+    color: rgba(255, 255, 255, 0.86);
+    font-size: 8px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+  }
+
+  .menu-left { display: flex; align-items: center; gap: 7px; }
+  .menu-left b { font-weight: 600; font-size: 8.5px; }
+
+  .desk {
+    height: calc(100% - 18px);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .doc {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--paper);
+    color: #26231e;
+    padding: 14px 16px 8px;
+  }
+
+  .doc-title {
+    margin: 0 0 11px;
+    font-size: 13px;
+    line-height: 1.2;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+
+  .doc p {
+    margin: 0 0 4px;
+    font-size: 9.2px;
+    line-height: 1.62;
+    color: #4d4841;
+  }
+
+  .doc .doc-label {
+    margin-top: 8px;
+    margin-bottom: 2px;
+    font-size: 8.6px;
+    font-weight: 650;
+    color: #2b2823;
+    letter-spacing: 0.04em;
+  }
+
+  .tall-only, .xl-only { display: none; }
+  [data-preset="tall5x3"] .tall-only,
+  [data-preset="tall6x3"] .tall-only { display: block; }
+  [data-preset="tall6x3"] .xl-only { display: block; }
+
+  .term {
+    flex: 0 0 33%;
+    min-height: 0;
+    overflow: hidden;
+    background: #15171a;
+    color: #c9cdd2;
+    padding: 11px 14px;
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 8.4px;
+    line-height: 1.78;
+  }
+
+  .term .prompt { color: #8c929a; }
+  .term .dim { color: #7f858d; }
+
+  .caret {
+    display: inline-block;
+    width: 5px;
+    height: 9px;
+    vertical-align: -1px;
+    background: #c9cdd2;
+  }
+
+  .cursor {
+    position: absolute;
+    left: 50%;
+    top: 45%;
+    width: 15px;
+    height: 20px;
+    z-index: 6;
+    pointer-events: none;
+    transform: translate(-3px, -2px) scale(1);
+    transform-origin: 25% 20%;
+    transition: left 0.035s linear, top 0.035s linear, transform 0.12s ease;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+  }
+
+  .cursor.is-press { transform: translate(-3px, -2px) scale(0.82); }
+
+  /* Bottom controls, no per-button chrome */
+  .toolbar {
+    flex: none;
+    height: 38px;
+    padding: 0 10px 0 15px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .ratio {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: auto;
+    color: #e8e9eb;
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ratio svg { width: 8px; height: 8px; opacity: 0.55; }
+
+  .tools { display: flex; align-items: center; gap: 1px; }
+
+  .tool {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: #b3b8bf;
+    height: 30px;
+    min-width: 30px;
+    padding: 0 5px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .tool:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
+  .tool:active { background: rgba(255, 255, 255, 0.11); }
+  .tool svg { width: 15px; height: 15px; display: block; }
+
+  .tool.close {
+    font-size: 19px;
+    font-weight: 400;
+    line-height: 1;
+    padding-bottom: 3px;
+    margin-left: 2px;
+  }
+
+  .lower {
+    flex: 1;
+    min-height: 0;
+    padding: 0 9px 6px;
+    display: flex;
+  }
+
+  .trackpad {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.055);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: crosshair;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+    transition: background 0.16s ease;
+  }
+
+  .trackpad:hover { background: rgba(255, 255, 255, 0.075); }
+
+  .trackpad span {
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    color: rgba(255, 255, 255, 0.24);
+    pointer-events: none;
+  }
+
+  .mini {
+    flex: none;
+    height: 60px;
+    padding: 6px 9px 4px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .mini .trackpad { height: 50px; flex: 1; border-radius: 14px; }
+  .mini .trackpad span { font-size: 10px; }
+  .mini .tool { height: 34px; min-width: 34px; }
+
+  .home {
+    flex: none;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .home i {
+    width: 88px;
+    height: 4px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.26);
+  }
+
+  /* Software keyboard */
+  .keyboard {
+    display: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 214px;
+    padding: 8px 5px 10px;
+    flex-direction: column;
+    gap: 5px;
+    z-index: 20;
+    background: #1b1d21;
+    box-shadow: 0 -14px 28px rgba(0, 0, 0, 0.28);
+  }
+
+  body.mode-keyboard .keyboard { display: flex; }
+
+  .kb-top { display: flex; gap: 4px; padding: 0 1px; flex: none; }
+  .kb-row { display: flex; gap: 4px; justify-content: center; flex: 1; min-height: 0; }
+
+  .key {
+    appearance: none;
+    border: 0;
+    flex: 1;
+    max-width: 28px;
+    border-radius: 5px;
+    background: #353941;
+    color: #f3f4f6;
+    font-size: 11px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .kb-top .key {
+    max-width: none;
+    height: 26px;
+    flex: 1;
+    background: #292c33;
+    color: #c9cdd3;
+    font-size: 10px;
+  }
+
+  .kb-top .key.kb-hide { cursor: pointer; }
+  .key.wide { max-width: 40px; background: #292c33; font-size: 10px; color: #c9cdd3; }
+  .key.space { max-width: 132px; flex: 4; font-size: 10px; color: #c9cdd3; }
+
+  /* Caption under each phone */
+  .caption {
+    width: 300px;
+    margin-top: 26px;
+  }
+
+  .cap-line {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 5px;
+  }
+
+  .cap-line h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+
+  .cap-line span {
+    flex: none;
+    color: #8a857c;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
+  }
+
+  .caption p {
+    margin: 0;
+    color: #615d56;
+    font-size: 13.5px;
+    line-height: 1.6;
+  }
+
+  button:focus-visible {
+    outline: 2px solid #2d6a5a;
+    outline-offset: 2px;
+  }
+
+  @media (max-width: 1060px) {
+    .page { max-width: 700px; }
+    .options { grid-template-columns: 300px; justify-content: center; gap: 56px; }
+  }
+
+  @media (max-width: 640px) {
+    body { padding: 32px 16px 64px; }
+    .intro { flex-direction: column; align-items: flex-start; gap: 20px; margin-bottom: 36px; }
+    h1 { font-size: 28px; }
+    .mode-switch { align-self: flex-start; }
+    .phone { transform-origin: top center; }
+    .option { overflow: hidden; margin: -8px; padding: 8px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cursor, .mode-btn, .tool, .trackpad { transition: none; }
+  }
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="intro">
+    <div class="intro-copy">
+      <h1>手机上的虚拟桌面</h1>
+      <p class="lede">同一个 Mac 副屏，三种竖屏比例。在下方触控区滑动，光标会跟着走；切换键盘，看看每种比例会被遮住多少。</p>
+    </div>
+    <div class="mode-switch" role="tablist" aria-label="底部区域">
+      <button class="mode-btn is-active" role="tab" aria-selected="true" data-mode="trackpad" type="button">触控板</button>
+      <button class="mode-btn" role="tab" aria-selected="false" data-mode="keyboard" type="button">键盘</button>
+    </div>
+  </header>
+
+  <section class="options" aria-label="三种虚拟屏比例">
+
+    <!-- 4:3 -->
+    <article class="option" data-preset="tall4x3">
+      <div class="phone">
+        <div class="phone-screen">
+          <div class="status"><span>12:54</span><span class="island"></span><span class="status-right">5G&nbsp;&nbsp;64%</span></div>
+
+          <div class="stage" data-stage="p43">
+            <div class="menubar">
+              <span class="menu-left"><b></b><span>稿子</span><span>文件</span><span>编辑</span><span>显示</span></span>
+              <span>12:54</span>
+            </div>
+            <div class="desk">
+              <div class="doc">
+                <p class="doc-title">周报</p>
+                <p class="doc-label">本周</p>
+                <p>虚拟屏会按手机比例自动创建，退出后窗口回到主屏。</p>
+                <p>触控区独立在下方，手指不再挡住画面。</p>
+                <p class="doc-label">下周</p>
+                <p>把长按拖拽和双指滚动的力度调顺。</p>
+              </div>
+              <div class="term">
+                <div><span class="prompt">$</span> jijm-host --display</div>
+                <div class="dim">jijm Display · 960 × 1280 · 已连接</div>
+                <div><span class="prompt">$</span> screencast status</div>
+                <div class="dim">画面 960×1280 · 30 fps</div>
+                <div><span class="prompt">$</span> <span class="caret"></span></div>
+              </div>
+            </div>
+            <svg class="cursor" data-cursor="p43" viewBox="0 0 16 20" aria-hidden="true"><path d="M1.3 1.3L1.3 15.2L5 11.7L7.7 17.9L9.9 16.9L7.2 10.8L12.3 10.6Z" fill="#fff" stroke="#111" stroke-width="0.9" stroke-linejoin="round"/></svg>
+          </div>
+
+          <div class="toolbar">
+            <span class="ratio">4:3 <svg viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.5L4 5.5L7 2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <div class="tools">
+              <button class="tool" data-action="keyboard" aria-label="切换键盘" title="键盘" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8"/></svg></button>
+              <button class="tool" data-action="copy" aria-label="复制 ⌘C" title="复制" type="button">⌘C</button>
+              <button class="tool" data-action="paste" aria-label="粘贴 ⌘V" title="粘贴" type="button">⌘V</button>
+            </div>
+            <button class="tool close" aria-label="结束投屏" title="结束" type="button">×</button>
+          </div>
+
+          <div class="lower">
+            <div class="trackpad" data-pad="p43"><span>触控板</span></div>
+          </div>
+          <div class="home"><i></i></div>
+
+          <div class="keyboard" aria-hidden="true">
+            <div class="kb-top"><div class="key">Esc</div><div class="key">Tab</div><div class="key">⌃</div><div class="key">⌥</div><div class="key">⌘</div><button class="key kb-hide" type="button">收起</button></div>
+            <div class="kb-row"><div class="key">Q</div><div class="key">W</div><div class="key">E</div><div class="key">R</div><div class="key">T</div><div class="key">Y</div><div class="key">U</div><div class="key">I</div><div class="key">O</div><div class="key">P</div></div>
+            <div class="kb-row"><div class="key">A</div><div class="key">S</div><div class="key">D</div><div class="key">F</div><div class="key">G</div><div class="key">H</div><div class="key">J</div><div class="key">K</div><div class="key">L</div></div>
+            <div class="kb-row"><div class="key wide">⇧</div><div class="key">Z</div><div class="key">X</div><div class="key">C</div><div class="key">V</div><div class="key">B</div><div class="key">N</div><div class="key">M</div><div class="key wide">⌫</div></div>
+            <div class="kb-row"><div class="key wide">123</div><div class="key space">空格</div><div class="key wide">换行</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="caption">
+        <div class="cap-line"><h2>4:3 竖屏</h2><span>960 × 1280</span></div>
+        <p>两个窗口排得宽松，底部触控区也最从容。</p>
+      </div>
+    </article>
+
+    <!-- 5:3 -->
+    <article class="option" data-preset="tall5x3">
+      <div class="phone">
+        <div class="phone-screen">
+          <div class="status"><span>12:54</span><span class="island"></span><span class="status-right">5G&nbsp;&nbsp;64%</span></div>
+
+          <div class="stage" data-stage="p53">
+            <div class="menubar">
+              <span class="menu-left"><b></b><span>稿子</span><span>文件</span><span>编辑</span><span>显示</span></span>
+              <span>12:54</span>
+            </div>
+            <div class="desk">
+              <div class="doc">
+                <p class="doc-title">周报</p>
+                <p class="doc-label">本周</p>
+                <p>虚拟屏会按手机比例自动创建，退出后窗口回到主屏。</p>
+                <p>触控区独立在下方，手指不再挡住画面。</p>
+                <p class="doc-label">下周</p>
+                <p>把长按拖拽和双指滚动的力度调顺。</p>
+                <p class="doc-label tall-only">另外</p>
+                <p class="tall-only">窗口拖进来就能用，主屏布局不用改。</p>
+              </div>
+              <div class="term">
+                <div><span class="prompt">$</span> jijm-host --display</div>
+                <div class="dim">jijm Display · 900 × 1500 · 已连接</div>
+                <div><span class="prompt">$</span> screencast status</div>
+                <div class="dim">画面 900×1500 · 30 fps</div>
+                <div><span class="prompt">$</span> <span class="caret"></span></div>
+              </div>
+            </div>
+            <svg class="cursor" data-cursor="p53" viewBox="0 0 16 20" aria-hidden="true"><path d="M1.3 1.3L1.3 15.2L5 11.7L7.7 17.9L9.9 16.9L7.2 10.8L12.3 10.6Z" fill="#fff" stroke="#111" stroke-width="0.9" stroke-linejoin="round"/></svg>
+          </div>
+
+          <div class="toolbar">
+            <span class="ratio">5:3 <svg viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.5L4 5.5L7 2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <div class="tools">
+              <button class="tool" data-action="keyboard" aria-label="切换键盘" title="键盘" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8"/></svg></button>
+              <button class="tool" data-action="copy" aria-label="复制 ⌘C" title="复制" type="button">⌘C</button>
+              <button class="tool" data-action="paste" aria-label="粘贴 ⌘V" title="粘贴" type="button">⌘V</button>
+            </div>
+            <button class="tool close" aria-label="结束投屏" title="结束" type="button">×</button>
+          </div>
+
+          <div class="lower">
+            <div class="trackpad" data-pad="p53"><span>触控板</span></div>
+          </div>
+          <div class="home"><i></i></div>
+
+          <div class="keyboard" aria-hidden="true">
+            <div class="kb-top"><div class="key">Esc</div><div class="key">Tab</div><div class="key">⌃</div><div class="key">⌥</div><div class="key">⌘</div><button class="key kb-hide" type="button">收起</button></div>
+            <div class="kb-row"><div class="key">Q</div><div class="key">W</div><div class="key">E</div><div class="key">R</div><div class="key">T</div><div class="key">Y</div><div class="key">U</div><div class="key">I</div><div class="key">O</div><div class="key">P</div></div>
+            <div class="kb-row"><div class="key">A</div><div class="key">S</div><div class="key">D</div><div class="key">F</div><div class="key">G</div><div class="key">H</div><div class="key">J</div><div class="key">K</div><div class="key">L</div></div>
+            <div class="kb-row"><div class="key wide">⇧</div><div class="key">Z</div><div class="key">X</div><div class="key">C</div><div class="key">V</div><div class="key">B</div><div class="key">N</div><div class="key">M</div><div class="key wide">⌫</div></div>
+            <div class="kb-row"><div class="key wide">123</div><div class="key space">空格</div><div class="key wide">换行</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="caption">
+        <div class="cap-line"><h2>5:3 长屏</h2><span>900 × 1500</span></div>
+        <p>画面和触控都够用，适合作为默认比例。</p>
+      </div>
+    </article>
+
+    <!-- 6:3 -->
+    <article class="option" data-preset="tall6x3">
+      <div class="phone">
+        <div class="phone-screen">
+          <div class="status"><span>12:54</span><span class="island"></span><span class="status-right">5G&nbsp;&nbsp;64%</span></div>
+
+          <div class="stage" data-stage="p63">
+            <div class="menubar">
+              <span class="menu-left"><b></b><span>稿子</span><span>文件</span><span>编辑</span><span>显示</span></span>
+              <span>12:54</span>
+            </div>
+            <div class="desk">
+              <div class="doc">
+                <p class="doc-title">周报</p>
+                <p class="doc-label">本周</p>
+                <p>虚拟屏会按手机比例自动创建，退出后窗口回到主屏。</p>
+                <p>触控区独立在下方，手指不再挡住画面。</p>
+                <p class="doc-label">下周</p>
+                <p>把长按拖拽和双指滚动的力度调顺。</p>
+                <p class="doc-label tall-only">另外</p>
+                <p class="tall-only">窗口拖进来就能用，主屏布局不用改。</p>
+                <p class="doc-label xl-only">备注</p>
+                <p class="xl-only">超长屏适合盯着日志和长文档。</p>
+                <p class="xl-only">弹出键盘时，画面下方会被挡住一段。</p>
+              </div>
+              <div class="term">
+                <div><span class="prompt">$</span> jijm-host --display</div>
+                <div class="dim">jijm Display · 840 × 1680 · 已连接</div>
+                <div><span class="prompt">$</span> screencast status</div>
+                <div class="dim">画面 840×1680 · 30 fps</div>
+                <div><span class="prompt">$</span> <span class="caret"></span></div>
+              </div>
+            </div>
+            <svg class="cursor" data-cursor="p63" viewBox="0 0 16 20" aria-hidden="true"><path d="M1.3 1.3L1.3 15.2L5 11.7L7.7 17.9L9.9 16.9L7.2 10.8L12.3 10.6Z" fill="#fff" stroke="#111" stroke-width="0.9" stroke-linejoin="round"/></svg>
+          </div>
+
+          <div class="mini">
+            <button class="tool" data-action="keyboard" aria-label="切换键盘" title="键盘" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8"/></svg></button>
+            <div class="trackpad" data-pad="p63"><span>触控板</span></div>
+            <button class="tool" data-action="more" aria-label="更多" title="更多" type="button">···</button>
+          </div>
+          <div class="home"><i></i></div>
+
+          <div class="keyboard" aria-hidden="true">
+            <div class="kb-top"><div class="key">Esc</div><div class="key">Tab</div><div class="key">⌃</div><div class="key">⌥</div><div class="key">⌘</div><button class="key kb-hide" type="button">收起</button></div>
+            <div class="kb-row"><div class="key">Q</div><div class="key">W</div><div class="key">E</div><div class="key">R</div><div class="key">T</div><div class="key">Y</div><div class="key">U</div><div class="key">I</div><div class="key">O</div><div class="key">P</div></div>
+            <div class="kb-row"><div class="key">A</div><div class="key">S</div><div class="key">D</div><div class="key">F</div><div class="key">G</div><div class="key">H</div><div class="key">J</div><div class="key">K</div><div class="key">L</div></div>
+            <div class="kb-row"><div class="key wide">⇧</div><div class="key">Z</div><div class="key">X</div><div class="key">C</div><div class="key">V</div><div class="key">B</div><div class="key">N</div><div class="key">M</div><div class="key wide">⌫</div></div>
+            <div class="kb-row"><div class="key wide">123</div><div class="key space">空格</div><div class="key wide">换行</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="caption">
+        <div class="cap-line"><h2>6:3 超长</h2><span>840 × 1680</span></div>
+        <p>视野最长；底部触控区偏窄，键盘会盖住一部分画面。</p>
+      </div>
+    </article>
+
+  </section>
+</main>
+
+<script>
+  const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+
+  const state = {
+    p43: { x: 0.52, y: 0.38 },
+    p53: { x: 0.5, y: 0.34 },
+    p63: { x: 0.5, y: 0.4 }
+  };
+
+  function renderCursor(id) {
+    const cursor = document.querySelector(`[data-cursor="${id}"]`);
+    if (!cursor) return;
+    cursor.style.left = `${state[id].x * 100}%`;
+    cursor.style.top = `${state[id].y * 100}%`;
+  }
+
+  function pressCursor(id) {
+    const cursor = document.querySelector(`[data-cursor="${id}"]`);
+    if (!cursor) return;
+    cursor.classList.add('is-press');
+    window.setTimeout(() => cursor.classList.remove('is-press'), 130);
+  }
+
+  document.querySelectorAll('[data-pad]').forEach(pad => {
+    const id = pad.dataset.pad;
+    let dragging = false;
+    let moved = false;
+    let last = null;
+
+    renderCursor(id);
+
+    pad.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      pad.setPointerCapture(e.pointerId);
+      dragging = true;
+      moved = false;
+      last = { x: e.clientX, y: e.clientY };
+    });
+
+    pad.addEventListener('pointermove', e => {
+      const rect = pad.getBoundingClientRect();
+      if (!dragging) {
+        if (e.pointerType === 'mouse') {
+          state[id].x = clamp((e.clientX - rect.left) / rect.width, 0.04, 0.96);
+          state[id].y = clamp((e.clientY - rect.top) / rect.height, 0.05, 0.95);
+          renderCursor(id);
+        }
+        return;
+      }
+      const dx = e.clientX - last.x;
+      const dy = e.clientY - last.y;
+      if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+      last = { x: e.clientX, y: e.clientY };
+      const gain = id === 'p63' ? 3.4 : (id === 'p53' ? 2.3 : 1.6);
+      state[id].x = clamp(state[id].x + (dx / rect.width) * 1.35, 0.04, 0.96);
+      state[id].y = clamp(state[id].y + (dy / rect.height) * gain, 0.05, 0.95);
+      renderCursor(id);
+    });
+
+    pad.addEventListener('pointerup', () => {
+      if (dragging && !moved) pressCursor(id);
+      dragging = false;
+      last = null;
+    });
+
+    pad.addEventListener('pointercancel', () => {
+      dragging = false;
+      last = null;
+    });
+  });
+
+  const modeButtons = [...document.querySelectorAll('[data-mode]')];
+
+  function setMode(mode) {
+    document.body.classList.toggle('mode-keyboard', mode === 'keyboard');
+    modeButtons.forEach(btn => {
+      const active = btn.dataset.mode === mode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  }
+
+  modeButtons.forEach(btn => {
+    btn.addEventListener('click', () => setMode(btn.dataset.mode));
+  });
+
+  document.querySelectorAll('[data-action="keyboard"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setMode(document.body.classList.contains('mode-keyboard') ? 'trackpad' : 'keyboard');
+    });
+  });
+
+  document.querySelectorAll('.kb-hide').forEach(btn => {
+    btn.addEventListener('click', () => setMode('trackpad'));
+  });
+</script>
+</body>
+</html>
