@@ -79,6 +79,7 @@ type actionKind int
 
 const (
 	actionNeutral actionKind = iota
+	actionSoft
 	actionPrimary
 	actionDanger
 )
@@ -88,8 +89,11 @@ const (
 // the stable accessible name tests and assistive technology use.
 func actionButton(kind actionKind, text, label, tip string, disabled bool, fn func()) ui.Element {
 	b := ui.ButtonBase().Style(
-		s.Padding(5, 12),
-		s.Radius(6),
+		s.Height(31),
+		s.Padding(0, 12),
+		s.Radius(7),
+		s.Align(s.Center),
+		s.Justify(s.Center),
 		s.Disabled(s.Opacity(0.4)),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	).Label(label).Disabled(disabled)
@@ -97,9 +101,11 @@ func actionButton(kind actionKind, text, label, tip string, disabled bool, fn fu
 		b.Tooltip(tip)
 	}
 	b.Children(func() {
-		ui.Text(text).Style(s.FontSize(textSize(textInterface, 1)), s.SingleLine(true))
+		ui.Text(text).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(500), s.SingleLine(true))
 	})
 	switch kind {
+	case actionSoft:
+		b.Style(s.TextColor(s.Palette.Text), s.Background(s.Palette.SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed)))
 	case actionPrimary:
 		b.Style(s.TextColor(s.Palette.AccentText), s.Background(s.Palette.Accent), s.Hover(s.Background(s.Palette.AccentHover)))
 	case actionDanger:

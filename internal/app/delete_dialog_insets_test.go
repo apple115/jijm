@@ -16,7 +16,6 @@ type deleteDialogInsets struct {
 	icon   ui.Rect
 	title  ui.Rect
 	impact ui.Rect
-	hint   ui.Rect
 	cancel ui.Rect
 	remove ui.Rect
 }
@@ -60,11 +59,10 @@ func measureDeleteDialog(t *testing.T, impact string, scale float32) deleteDialo
 		return n.Bounds
 	}
 	f.icon = lookup("confirm delete")
-	f.hint = lookup("esc 关闭")
 	f.cancel = lookup("cancel delete")
 	f.remove = lookup("confirm delete action")
 	var okTitle bool
-	f.title, okTitle = deleteDialogPanelText(tt, f.panel, "新会话")
+	f.title, okTitle = deleteDialogPanelText(tt, f.panel, "删除「新会话」？")
 	if !okTitle {
 		t.Fatalf("impact %q scale %g: title missing in panel", impact, scale)
 	}
@@ -82,8 +80,8 @@ func measureDeleteDialog(t *testing.T, impact string, scale float32) deleteDialo
 		impact, scale, f.icon.X, f.icon.Y, f.icon.W, f.icon.H,
 		f.title.X, f.title.Y, f.title.W, f.title.H,
 		f.impact.X, f.impact.Y, f.impact.W, f.impact.H)
-	t.Logf("impact=%q scale=%g hint=(%.2f,%.2f %.2fx%.2f) cancel=(%.2f,%.2f %.2fx%.2f) delete=(%.2f,%.2f %.2fx%.2f) deleteRight=%.2f deleteBottom=%.2f",
-		impact, scale, f.hint.X, f.hint.Y, f.hint.W, f.hint.H,
+	t.Logf("impact=%q scale=%g cancel=(%.2f,%.2f %.2fx%.2f) delete=(%.2f,%.2f %.2fx%.2f) deleteRight=%.2f deleteBottom=%.2f",
+		impact, scale,
 		f.cancel.X, f.cancel.Y, f.cancel.W, f.cancel.H,
 		f.remove.X, f.remove.Y, f.remove.W, f.remove.H,
 		f.remove.X+f.remove.W, f.remove.Y+f.remove.H)
@@ -104,11 +102,11 @@ func checkDeleteDialogInsets(t *testing.T, impact string) {
 	right, bottom := p.X+p.W, p.Y+p.H
 	deleteDialogNear(t, "panel width", p.W, dialogWidthConfirm, 0.75)
 	deleteDialogNear(t, "icon left", f.icon.X, p.X+20, 0.75)
-	deleteDialogNear(t, "icon top", f.icon.Y, p.Y+20, 0.75)
-	deleteDialogNear(t, "title left", f.title.X, p.X+20, 0.75)
-	deleteDialogNear(t, "hint left", f.hint.X, p.X+20, 0.75)
+	deleteDialogNear(t, "icon top offset", f.icon.Y, p.Y+16, 6)
+	deleteDialogNear(t, "title left", f.title.X, p.X+41, 1)
+	deleteDialogNear(t, "title top", f.title.Y, p.Y+16, 2)
 	deleteDialogNear(t, "delete right", f.remove.X+f.remove.W, right-20, 0.75)
-	deleteDialogNear(t, "delete bottom", f.remove.Y+f.remove.H, bottom-20, 0.75)
+	deleteDialogNear(t, "delete bottom", f.remove.Y+f.remove.H, bottom-16, 0.75)
 	if impact != "" {
 		deleteDialogNear(t, "impact left", f.impact.X, p.X+20, 0.75)
 	}
@@ -116,8 +114,9 @@ func checkDeleteDialogInsets(t *testing.T, impact string) {
 	deleteDialogNear(t, "cancel/delete height", f.cancel.H, f.remove.H, 0.75)
 	cancelCenter := f.cancel.Y + f.cancel.H/2
 	deleteCenter := f.remove.Y + f.remove.H/2
-	hintCenter := f.hint.Y + f.hint.H/2
-	deleteDialogNear(t, "hint/delete centerline", hintCenter, deleteCenter, 0.75)
+	iconCenter := f.icon.Y + f.icon.H/2
+	titleCenter := f.title.Y + f.title.H/2
+	deleteDialogNear(t, "icon/title centerline", iconCenter, titleCenter, 1)
 	deleteDialogNear(t, "cancel/delete centerline", cancelCenter, deleteCenter, 0.75)
 }
 

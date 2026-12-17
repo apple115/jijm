@@ -735,12 +735,16 @@ func (a *App) confirmDeleteView() {
 		return no
 	})
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
-		panel.Style(s.BorderWidth(0), s.Padding(20), s.Radius(12), s.Background(s.Palette.Background))
+		panel.Style(s.BorderWidth(0), s.Padding(16, 20), s.Radius(12), s.Background(s.Palette.Background))
 		dialogBody(dialogWidthConfirm, func() {
-			ui.Icon(jui.IconTrash).Style(s.FontSize(18), s.TextColor(s.Palette.Danger), s.AlignSelf(s.Start)).Label("confirm delete")
-			ui.Text(d.name).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(s.Bold), s.SingleLine(true))
-			ui.Show(hasImpact, func() {
-				ui.Text(impact).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Icon(jui.IconTrash).Style(s.FontSize(14), s.TextColor(s.Palette.Danger), s.NoShrink(true)).Label("confirm delete")
+					ui.Text("删除「"+d.name+"」？").Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+				})
+				ui.Show(hasImpact, func() {
+					ui.Text(impact).Style(s.FontSize(textSize(textInterface, 0.5)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+				})
 			})
 			ui.Dynamic(func() {
 				canArchive := false
@@ -756,19 +760,19 @@ func (a *App) confirmDeleteView() {
 					ui.Text(reason).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill))
 				}
 				jui.DialogRule()
-				dialogActionsAuto("esc 关闭", func() {
+				dialogActionsAuto("", func() {
 					actionButton(actionNeutral, "取消", "cancel delete", "", false, func() {
 						a.cancelDelete()
 						a.publishUI()
-					}).AutoFocus()
+					})
 					if canArchive {
-						actionButton(actionNeutral, "先归档", "archive instead of delete", "从列表隐藏但保留历史记录，可随时撤销或恢复", false, func() {
+						actionButton(actionSoft, "先归档", "archive instead of delete", "", false, func() {
 							a.cancelDelete()
 							a.archiveChatFromSidebar(chatToArchive)
 							a.publishUI()
 						})
 					}
-					actionButton(actionDanger, "删除", "confirm delete action", "删除后无法恢复", refused.Get(), func() {
+					actionButton(actionDanger, "删除", "confirm delete action", "", refused.Get(), func() {
 						a.confirmDelete()
 						a.publishUI()
 					})
