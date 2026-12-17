@@ -184,6 +184,42 @@ final class NetworkPathTests: XCTestCase {
         await client.disconnect()
     }
 
+
+    func testFailureAfterPathChangeDuringAttemptRetriesImmediately() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false, connectDelay: 0.4)
+        let path = FakeNetworkPathSource()
+        let client = makeClient(pairing: pairing, counter: counter, path: path)
+
+        let baseline = path.emit(status: .satisfied, interfaces: [.wifi])
+        let baselineArrived = await waitForPath(baseline, client: client)
+        XCTAssertTrue(baselineArrived)
+
+        // The first attempt will fail after its delay. The path changes while
+        // it is still in flight, asking the next retry to skip the backoff.
+        counter.failFutureConnects()
+        let connecting = Task { await client.connect() }
+        let firstStarted = await waitUntil(timeout: 1) { counter.count > 0 }
+        XCTAssertTrue(firstStarted)
+
+        let changed = path.emit(status: .satisfied, interfaces: [.wifi, .cellular])
+        let changedArrived = await waitForPath(changed, client: client)
+        XCTAssertTrue(changedArrived)
+        // The next attempt can win once the first one has failed.
+        counter.allowFutureConnects()
+        await connecting.value
+
+        let becameReady = await waitUntil(timeout: 3) {
+            await client.currentState() == .ready
+        }
+        XCTAssertTrue(
+            becameReady,
+            "a failure after a path change must start the requested retry after the attempt unwinds"
+        )
+        XCTAssertGreaterThanOrEqual(counter.count, 2)
+        await client.disconnect()
+    }
+
     // MARK: - Path changes while ready
 
     func testPathChangeWhileReadyKeepsConnectionWhenPingSucceeds() async throws {

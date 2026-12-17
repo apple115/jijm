@@ -904,6 +904,14 @@ actor JijmClient: JijmClientProtocol {
     /// A path change arrived while an attempt was in flight. The next
     /// `scheduleRetry` skips the backoff so the reconnection is immediate.
     private var wakeRequested = false
+    /// An immediate retry was requested while an attempt was still unwinding.
+    /// It must wait until `performAttempt` clears `attemptInFlight`, otherwise
+    /// the retry task runs while the flag is still set and is silently skipped.
+    private var immediateRetryPending = false
+    /// Whether the in-flight race already included embedded Tailscale
+    /// candidates. If the node becomes ready mid-attempt, a race without those
+    /// candidates can be superseded instead of waiting out its timeouts.
+    private var attemptIncludesEmbeddedTailscale = false
 
     /// Bumped whenever the pairing or connection intent is revoked. Each
     /// attempt captures the generation it started under and drops its
@@ -1076,6 +1084,7 @@ actor JijmClient: JijmClientProtocol {
         // Foreground wake-up resets the backoff ladder so the first retry is
         // not delayed by attempts that failed before the app was suspended.
         attempt = 0
+        immediateRetryPending = false
         await performAttempt()
     }
 
@@ -1085,19 +1094,38 @@ actor JijmClient: JijmClientProtocol {
         }
         if case .embeddedTailscale = connectionPathValue { return }
         if preserveHealthyConnection {
-            guard stateValue == .ready else {
+            if stateValue == .ready {
+                guard pending.isEmpty else {
+                    // The host reads RPCs serially. A probe queued behind work in
+                    // flight would mistake a busy host for a dead transport.
+                    ConnectionLog.shared.info("tailscale ready: keeping active connection client=\(requestLogClient) connection=\(connectionID) pending=\(pending.count)")
+                    return
+                }
+                // The node can finish rebuilding after foreground recovery has
+                // already found a healthy route. Probe that route before replacing it.
+                await verifyReadyConnection(reason: "tailscale_ready")
+                return
+            }
+            // The node became ready while a race started before it was
+            // available. Replace that attempt so tsnet candidates join now
+            // instead of waiting out direct-address timeouts first.
+            guard wantsConnection, !intentionalDisconnect, pathSatisfied,
+                  attemptInFlight, !attemptIncludesEmbeddedTailscale else {
                 ConnectionLog.shared.debug("tailscale ready: leaving current reconnect in progress client=\(requestLogClient)")
                 return
             }
-            guard pending.isEmpty else {
-                // The host reads RPCs serially. A probe queued behind work in
-                // flight would mistake a busy host for a dead transport.
-                ConnectionLog.shared.info("tailscale ready: keeping active connection client=\(requestLogClient) connection=\(connectionID) pending=\(pending.count)")
-                return
-            }
-            // The node can finish rebuilding after foreground recovery has
-            // already found a healthy route. Probe that route before replacing it.
-            await verifyReadyConnection(reason: "tailscale_ready")
+            ConnectionLog.shared.info("tailscale ready: restarting attempt with embedded candidates client=\(requestLogClient)")
+            generation &+= 1
+            attemptTask?.cancel()
+            attemptTask = nil
+            attemptInFlight = false
+            attemptStartedAt = nil
+            retryTask?.cancel()
+            retryTask = nil
+            wakeRequested = false
+            immediateRetryPending = false
+            attempt = 0
+            await performAttempt()
             return
         }
         await disconnect()
@@ -1211,6 +1239,7 @@ actor JijmClient: JijmClientProtocol {
 
         guard signature.isSatisfied else {
             wakeRequested = false
+            immediateRetryPending = false
             if retryTask != nil {
                 retryTask?.cancel()
                 retryTask = nil
@@ -1266,6 +1295,8 @@ actor JijmClient: JijmClientProtocol {
         intentionalDisconnect = true
         wantsConnection = false
         wakeRequested = false
+        immediateRetryPending = false
+        attemptIncludesEmbeddedTailscale = false
         retryTask?.cancel()
         retryTask = nil
         closeTransport()
@@ -1333,6 +1364,13 @@ actor JijmClient: JijmClientProtocol {
                 attemptInFlight = false
                 attemptStartedAt = nil
                 attemptTask = nil
+                if immediateRetryPending, wantsConnection, !intentionalDisconnect {
+                    immediateRetryPending = false
+                    retryTask?.cancel()
+                    retryTask = Task { [weak self] in
+                        await self?.runScheduledAttempt(generation: gen)
+                    }
+                }
             }
         }
         await task.value
@@ -1419,6 +1457,7 @@ actor JijmClient: JijmClientProtocol {
             }
         }
         guard gen == generation, !intentionalDisconnect else { return }
+        attemptIncludesEmbeddedTailscale = !embeddedSpecs.isEmpty
         #endif
         let directSpecs = embeddedSpecs + systemSpecs
         let embeddedLabels = Set(embeddedSpecs.map(\.label))
@@ -1693,6 +1732,7 @@ actor JijmClient: JijmClientProtocol {
         connectionPathValue = path
         attempt = 0
         wakeRequested = false
+        immediateRetryPending = false
         setState(.ready)
         ConnectionLog.shared.info("commit host=\(host) path=\(String(describing: path)) state -> ready")
         startReceiveLoop(connectionID: connectionID)
@@ -1892,27 +1932,37 @@ actor JijmClient: JijmClientProtocol {
         // pointless 5s-cycle spin. `handlePathUpdate` restarts the loop.
         guard pathSatisfied else {
             attempt += 1
+            immediateRetryPending = false
             ConnectionLog.shared.info("scheduleRetry suppressed: network path unsatisfied attempt=\(attempt) error=\(errorDescription)")
             setState(.reconnecting(attempt: attempt))
             return
         }
 
         // A path change landed while this attempt was running; the new path
-        // deserves a fresh ladder without the old backoff delay.
+        // deserves a fresh ladder without the old backoff delay. When this is
+        // called from inside `attemptConnection`, wait for `performAttempt` to
+        // clear `attemptInFlight` before starting the next attempt.
         if wakeRequested {
             wakeRequested = false
             attempt = 0
             ConnectionLog.shared.info("scheduleRetry immediate: network path changed during attempt error=\(errorDescription)")
             setState(.reconnecting(attempt: 0))
             retryTask?.cancel()
+            retryTask = nil
             let scheduledGeneration = generation
-            retryTask = Task { [weak self] in
-                await self?.runScheduledAttempt(generation: scheduledGeneration)
+            if attemptInFlight {
+                immediateRetryPending = true
+            } else {
+                immediateRetryPending = false
+                retryTask = Task { [weak self] in
+                    await self?.runScheduledAttempt(generation: scheduledGeneration)
+                }
             }
             return
         }
 
         attempt += 1
+        immediateRetryPending = false
         let base = Self.backoffDelay(
             attempt: attempt,
             isExpensivePath: lastPathSignature?.isExpensive ?? false,
