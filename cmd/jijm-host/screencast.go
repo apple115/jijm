@@ -119,7 +119,7 @@ func (r *hostRuntime) NewVirtualDisplay(spec screencast.VirtualDisplaySpec) (scr
 
 // NewDisplayController returns an input controller bound to a specific display ID.
 func (r *hostRuntime) NewDisplayController(displayID uint32) screencast.Controller {
-	return screencast.NewController(displayID)
+	return screencast.NewDisplayController(displayID)
 }
 
 func permissionsCommand(args []string, stdout, stderr io.Writer) int {
