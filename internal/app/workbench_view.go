@@ -269,7 +269,6 @@ type workbenchChatRowKey struct {
 	botTag     string
 	age        string
 	preview    string
-	workspace  string
 }
 
 func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
@@ -314,7 +313,6 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 		key.botTag = a.sidebarChatBotLabel(chat)
 		key.age = sidebarChatAge(chat, time.Now())
 		key.preview = workbenchChatPreview(chat)
-		key.workspace = a.chatWorkspaceRowLabel(chat)
 		return key
 	})
 	b := ui.ButtonBase().Key("wb-chat:"+chat.meta.ID).Style(tr,
@@ -370,8 +368,6 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 				if row.deleting {
 					ui.Text("Deleting…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 						TextMuted), s.SingleLine(true))
-				} else if row.workspace != "" {
-					ui.Text(row.workspace).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(previewColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(row.workspace)
 				} else {
 					ui.Text(row.preview).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(previewColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				}

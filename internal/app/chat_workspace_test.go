@@ -1,7 +1,6 @@
 package app
 
 import (
-	"strings"
 	"testing"
 
 	"jijm/internal/git"
@@ -103,8 +102,8 @@ func TestChatWorkspacePickerChoosesRepoWorktreeAndBranchWorktree(t *testing.T) {
 	if chat.meta.RepoPath != "/code/jijm/repo-a" || chat.meta.WorktreePath != "/code/jijm/repo-a-wt" || chat.meta.SessionID != "" {
 		t.Fatalf("worktree pick = %q / %q session %q", chat.meta.RepoPath, chat.meta.WorktreePath, chat.meta.SessionID)
 	}
-	if !tt.HasText("repo-a · repo-a-wt") {
-		t.Fatalf("sidebar row lacks workspace label: %q", tt.Texts())
+	if !tt.HasText("看板在左边，修登录还在跑。") || tt.HasText("repo-a · repo-a-wt") {
+		t.Fatalf("sidebar row should keep its message preview: %q", tt.Texts())
 	}
 
 	// Back to the main worktree, then a branch checked out in another
@@ -154,8 +153,8 @@ func TestChatWorkspaceCwdChangesTargetsForFilesAndTerminals(t *testing.T) {
 	if got := chatWorkspaceCwdFor(project, chat.meta); got != "/code/jijm/repo-a-wt" {
 		t.Fatalf("agent cwd = %q", got)
 	}
-	if label := a.chatWorkspaceRowLabel(chat); !strings.Contains(label, "repo-a-wt") {
-		t.Fatalf("sidebar label = %q", label)
+	if !tt.HasText("看板在左边，修登录还在跑。") || tt.HasText("repo-a · repo-a-wt") {
+		t.Fatalf("sidebar row should keep its message preview: %q", tt.Texts())
 	}
 }
 

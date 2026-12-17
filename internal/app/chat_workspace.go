@@ -358,33 +358,6 @@ func workspaceRepoDisplayName(p Project, repo string) string {
 	return filepath.Base(filepath.Clean(repo))
 }
 
-// chatWorkspaceRowLabel is the sidebar row's quiet second line: repo and
-// worktree (or the project root) the chat works in. Bot chats and chats
-// without a loaded project keep their usual preview line.
-func (a *App) chatWorkspaceRowLabel(c *chatState) string {
-	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
-		return ""
-	}
-	p, ok := a.projectByID(c.meta.ProjectID)
-	if !ok || strings.TrimSpace(p.Path) == "" {
-		return ""
-	}
-	repo, worktree := chatWorkspaceRepoWorktree(c)
-	if repo == "" {
-		// Chats that never picked a workspace keep their message preview;
-		// the label appears once a repository is bound.
-		return ""
-	}
-	repoName := workspaceRepoDisplayName(p, repo)
-	if samePath(repo, p.Path) && !a.projectRootIsRepo(p) {
-		return repoName + " · " + i18n.T("root", "根目录")
-	}
-	if worktree != "" {
-		return repoName + " · " + filepath.Base(worktree)
-	}
-	return repoName + " · " + i18n.T("main worktree", "主工作树")
-}
-
 // chatWorkspaceCrumbs returns the chip's repository and worktree labels:
 // worktree is empty for a main-worktree repository and "根目录" for an
 // explicit project-root workspace.
