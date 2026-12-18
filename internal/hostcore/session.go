@@ -182,23 +182,28 @@ type scopeCommandState struct {
 }
 
 type ChatRuntime struct {
-	cfg            SessionConfig
-	ctx            context.Context
-	cancel         context.CancelFunc
-	exec           core.ChatExecState
-	chats          map[string]*runtimeSession
-	unread         map[string]bool
-	engineModels   map[engine.ID][]engine.Model
-	scopeCommands  map[commandScopeKey]*scopeCommandState
-	started        bool
-	stopped        bool
-	execIDs        map[string]bool
-	resumeOverride map[string]string
-	toolCtx        context.Context
-	toolCancel     context.CancelFunc
-	toolWG         sync.WaitGroup
-	completed      map[string]string
-	completedMu    sync.Mutex
+	cfg                SessionConfig
+	ctx                context.Context
+	cancel             context.CancelFunc
+	exec               core.ChatExecState
+	chats              map[string]*runtimeSession
+	unread             map[string]bool
+	engineModels       map[engine.ID][]engine.Model
+	scopeCommands      map[commandScopeKey]*scopeCommandState
+	started            bool
+	stopped            bool
+	execIDs            map[string]bool
+	resumeOverride     map[string]string
+	toolCtx            context.Context
+	toolCancel         context.CancelFunc
+	toolWG             sync.WaitGroup
+	completed          map[string]string
+	completedMu        sync.Mutex
+	monitorMu          sync.Mutex
+	monitors           map[string]*workspaceMonitor
+	workspaceClaims    []*workspaceToolClaim
+	snapshotOnce       sync.Once
+	snapshotStoreValue *changeSnapshots
 }
 
 type runtimeStart struct {
@@ -303,6 +308,7 @@ func (r *ChatRuntime) Stop() {
 	if r.toolCancel != nil {
 		r.toolCancel()
 	}
+	r.stopWorkspaceMonitors()
 	for _, c := range r.chats {
 		r.stopBtw(c)
 		if c.btw.orch != nil {
@@ -2016,6 +2022,9 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 	for _, image := range pending.images {
 		images = append(images, engine.Image{MediaType: image.MediaType, Data: image.Data})
 	}
+	if cwd, ok := r.localTurnCwd(c.meta); ok {
+		r.ensureWorkspaceMonitor(cwd)
+	}
 	promptText, prepErr := r.promptWithAttachments(c, pending.text, pending.attachments)
 	var err error
 	if prepErr != nil {
@@ -3341,6 +3350,9 @@ func (r *ChatRuntime) applyToolStart(c *runtimeSession, ev engine.Event) {
 		c.turn.replyAttention = nil
 	}
 	r.appendTool(c, ev.ToolID, ev.ToolName, ev.Data, ev.Subagent)
+	if !ev.Subagent {
+		r.noteWorkspaceToolStart(c, ev)
+	}
 	if c.agentStatus.onEvent(string(runtimeEngine(c.meta)), ev, time.Now()) {
 		r.changed()
 	}
@@ -3351,6 +3363,9 @@ func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev engine.Event) {
 		return
 	}
 	r.finishTool(c, ev.ToolID, ev.Data, ev.Status == engine.Failed)
+	if !ev.Subagent {
+		r.noteWorkspaceToolEnd(c, ev)
+	}
 	if c.agentStatus.onEvent(string(runtimeEngine(c.meta)), ev, time.Now()) {
 		r.changed()
 	}

@@ -903,15 +903,20 @@ func loadChatItemFields(db *sql.DB, chatID string, items []core.ChatItem, byID m
 			files := make([]core.ChatFileRef, 0, len(stored))
 			for _, ref := range stored {
 				files = append(files, core.ChatFileRef{
-					Path:      ref.Path,
-					Dir:       ref.Dir,
-					Line:      ref.Line,
-					Tool:      ref.Tool,
-					Counted:   ref.Counted,
-					Added:     ref.Added,
-					Deleted:   ref.Deleted,
-					Patch:     ref.Patch,
-					Truncated: ref.Truncated,
+					Path:           ref.Path,
+					Dir:            ref.Dir,
+					Line:           ref.Line,
+					Tool:           ref.Tool,
+					Counted:        ref.Counted,
+					Added:          ref.Added,
+					Deleted:        ref.Deleted,
+					Patch:          ref.Patch,
+					BeforeSnapshot: ref.BeforeSnapshot,
+					AfterSnapshot:  ref.AfterSnapshot,
+					BeforeText:     ref.BeforeText,
+					AfterText:      ref.AfterText,
+					Confidence:     ref.Confidence,
+					Truncated:      ref.Truncated,
 				})
 			}
 			items[i].Files = files
@@ -1257,15 +1262,20 @@ func chatFileRefsJSONValue(refs []core.ChatFileRef) []chatFileRefJSON {
 	out := make([]chatFileRefJSON, 0, len(refs))
 	for _, ref := range refs {
 		out = append(out, chatFileRefJSON{
-			Path:      ref.Path,
-			Dir:       ref.Dir,
-			Line:      ref.Line,
-			Tool:      ref.Tool,
-			Counted:   ref.Counted,
-			Added:     ref.Added,
-			Deleted:   ref.Deleted,
-			Patch:     ref.Patch,
-			Truncated: ref.Truncated,
+			Path:           ref.Path,
+			Dir:            ref.Dir,
+			Line:           ref.Line,
+			Tool:           ref.Tool,
+			Counted:        ref.Counted,
+			Added:          ref.Added,
+			Deleted:        ref.Deleted,
+			Patch:          ref.Patch,
+			BeforeSnapshot: ref.BeforeSnapshot,
+			AfterSnapshot:  ref.AfterSnapshot,
+			BeforeText:     ref.BeforeText,
+			AfterText:      ref.AfterText,
+			Confidence:     ref.Confidence,
+			Truncated:      ref.Truncated,
 		})
 	}
 	return out

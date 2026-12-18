@@ -303,3 +303,80 @@ func TestAssistantChangeShots(t *testing.T) {
 	saveShot(t, filepath.Join(dir, "reply-changes-open.png"), tt)
 	_ = a
 }
+
+func TestAgentChangeShellPatchFallback(t *testing.T) {
+	a, _, chat, original, _ := agentChangesFixture(t)
+	chat.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "改一下"},
+		{ID: "t1", Kind: ChatTool, ToolName: "Bash", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"command":"python3 - <<'EOF'\nopen('main.go','w').write('two')\nEOF"}`),
+			Files: []chatFileRef{{
+				Path: "main.go", Tool: true, Counted: true, Added: 1, Deleted: 1,
+				Patch: "--- a/main.go\n+++ b/main.go\n@@ -3,1 +3,1 @@\n-\tone()\n+\ttwo()\n",
+			}}},
+	}
+	chat.touchItems()
+	a.loadActiveMirror(chat)
+	files := a.agentChangeFiles()
+	if len(files) != 1 || len(files[0].Ops) != 1 || files[0].Ops[0].Kind != "patch" {
+		t.Fatalf("shell journal files = %+v", files)
+	}
+	current := strings.Replace(original, "\tone()\n", "\ttwo()\n", 1)
+	before, ok := agentChangeBeforeAfter(current, files[0].Ops)
+	if !ok || before != original {
+		t.Fatalf("shell patch inverse = %q ok=%v", before, ok)
+	}
+	if added, deleted := agentOpsCounts(files[0].Ops); added != 1 || deleted != 1 {
+		t.Fatalf("shell patch counts = +%d -%d", added, deleted)
+	}
+}
+
+func TestAgentChangeObservedPatchOutranksMissingToolDone(t *testing.T) {
+	a, _, chat, original, _ := agentChangesFixture(t)
+	chat.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "改一下"},
+		{ID: "t1", Kind: ChatTool, ToolName: "Edit", ToolDone: false, ToolOK: false,
+			ToolInput: json.RawMessage(`{"path":"main.go","oldText":"different","newText":"other"}`),
+			Files: []chatFileRef{{
+				Path: "main.go", Tool: true, Counted: true, Added: 1, Deleted: 1,
+				Patch: "--- a/main.go\n+++ b/main.go\n@@ -3,1 +3,1 @@\n-\tone()\n+\ttwo()\n",
+			}}},
+	}
+	chat.touchItems()
+	a.loadActiveMirror(chat)
+	files := a.agentChangeFiles()
+	if len(files) != 1 || len(files[0].Ops) != 1 || files[0].Ops[0].Kind != "patch" {
+		t.Fatalf("observed journal files = %+v", files)
+	}
+	current := strings.Replace(original, "\tone()\n", "\ttwo()\n", 1)
+	before, ok := agentChangeBeforeAfter(current, files[0].Ops)
+	if !ok || before != original {
+		t.Fatalf("observed patch inverse = %q ok=%v", before, ok)
+	}
+}
+
+func TestAgentChangeSnapshotRendersStoredHistory(t *testing.T) {
+	a, _, chat, _, _ := agentChangesFixture(t)
+	chat.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "改一下"},
+		{ID: "t1", Kind: ChatTool, ToolName: "Bash", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{
+				Path: "main.go", Tool: true, Counted: true, Added: 1, Deleted: 1,
+				Patch:          "@@ -1,1 +1,1 @@\n-old\n+new\n",
+				BeforeSnapshot: "before-id", AfterSnapshot: "after-id",
+				BeforeText: "old snapshot\n", AfterText: "new snapshot\n",
+				Confidence: "scoped",
+			}}},
+	}
+	chat.touchItems()
+	a.loadActiveMirror(chat)
+	files := a.agentChangeFiles()
+	if len(files) != 1 || !files[0].HasSnapshot || files[0].AfterText != "new snapshot\n" || files[0].Confidence != "scoped" {
+		t.Fatalf("snapshot journal files = %+v", files)
+	}
+	a.loadAgentChangeFile(files[0])
+	content := a.agentChanges.files[files[0].key()]
+	if !content.loaded || !content.snapshot || content.before != "old snapshot\n" || content.text != "new snapshot\n" {
+		t.Fatalf("snapshot content = %+v", content)
+	}
+}

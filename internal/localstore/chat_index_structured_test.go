@@ -163,6 +163,8 @@ func TestChatItemCacheMatchesDocumentPath(t *testing.T) {
 		"files": ChatFilesFieldValue([]core.ChatFileRef{{
 			Path: "internal/app.go", Dir: false, Line: 42, Tool: true,
 			Counted: true, Added: 3, Deleted: 1, Patch: "@@ -1 +1 @@", Truncated: true,
+			BeforeSnapshot: "before-hash", AfterSnapshot: "after-hash",
+			BeforeText: "before text", AfterText: "after text", Confidence: "scoped",
 		}}),
 		"tool_summary": "updated summary",
 	}); err != nil {
@@ -196,6 +198,17 @@ func TestChatItemCacheMatchesDocumentPath(t *testing.T) {
 	}
 	if !svc.index.HasChatItems(chatID) {
 		t.Fatal("the cache rows are missing")
+	}
+	foundSnapshot := false
+	for _, it := range fromDoc {
+		if len(it.Files) == 1 && it.Files[0].BeforeSnapshot == "before-hash" &&
+			it.Files[0].AfterSnapshot == "after-hash" && it.Files[0].BeforeText == "before text" &&
+			it.Files[0].AfterText == "after text" && it.Files[0].Confidence == "scoped" {
+			foundSnapshot = true
+		}
+	}
+	if !foundSnapshot {
+		t.Fatal("snapshot fields did not round-trip through the document")
 	}
 	if !reflect.DeepEqual(fromDoc, fromCache) {
 		for i := range fromDoc {

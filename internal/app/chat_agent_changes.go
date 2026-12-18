@@ -31,10 +31,14 @@ import (
 const agentChangeMaxBytes = 512 * 1024
 
 type agentChangeFile struct {
-	Path   string // project-relative, slash-separated, as chatChangePath names it
-	Abs    string // resolved path on the origin's machine (local targets only)
-	Origin chatFileOrigin
-	Ops    []chatFileEdit
+	Path        string // project-relative, slash-separated, as chatChangePath names it
+	Abs         string // resolved path on the origin's machine (local targets only)
+	Origin      chatFileOrigin
+	Ops         []chatFileEdit
+	BeforeText  string
+	AfterText   string
+	HasSnapshot bool
+	Confidence  string
 }
 
 func (f agentChangeFile) key() string {
@@ -70,10 +74,12 @@ func (a *App) openAgentChangeFileInPanel(origin chatFileOrigin, rel string) {
 }
 
 type agentChangeContent struct {
-	text    string
-	err     string
-	loaded  bool
-	loading bool
+	text     string
+	snapshot bool
+	before   string
+	err      string
+	loaded   bool
+	loading  bool
 }
 
 type agentChangesState struct {
@@ -118,12 +124,15 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 		if item.Kind != ChatTool {
 			continue
 		}
-		refs := chatToolFiles(item.ToolName, item.ToolInput)
+		refs := observedChatFiles(item)
 		if len(refs) == 0 {
-			refs = completedChatFiles(item)
-		} else if !item.ToolDone || !item.ToolOK {
-			// An unfinished or failed call changed nothing we may claim.
-			refs = nil
+			refs = chatToolFiles(item.ToolName, item.ToolInput)
+			if len(refs) == 0 {
+				refs = completedChatFiles(item)
+			} else if !item.ToolDone || !item.ToolOK {
+				// An unfinished or failed call changed nothing we may claim.
+				refs = nil
+			}
 		}
 		for _, ref := range refs {
 			if !ref.Tool || ref.Dir {
@@ -147,10 +156,56 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 				index[key] = at
 				out = append(out, agentChangeFile{Path: path, Abs: abs, Origin: origin})
 			}
-			out[at].Ops = append(out[at].Ops, ref.Ops...)
+			if len(ref.Ops) > 0 {
+				out[at].Ops = append(out[at].Ops, ref.Ops...)
+			} else if ref.Tool && strings.TrimSpace(ref.Patch) != "" {
+				// The host's real-time file monitor records shell-written
+				// files as before/after patches; they are the same op shape.
+				out[at].Ops = append(out[at].Ops, chatFileEdit{Kind: "patch", Patch: ref.Patch})
+			}
+			if ref.BeforeSnapshot != "" && ref.AfterSnapshot != "" {
+				if !out[at].HasSnapshot {
+					out[at].BeforeText = ref.BeforeText
+					out[at].HasSnapshot = true
+				}
+				out[at].AfterText = ref.AfterText
+				out[at].Confidence = strongerAgentConfidence(out[at].Confidence, ref.Confidence)
+			}
 		}
 	}
 	return out
+}
+
+// observedChatFiles are the patches the host's real-time file monitor
+// recorded for this call. Unlike a tool's proposed input, they describe
+// bytes that actually changed on disk, so they stay valid even when the
+// tool's completion event was lost or the command exited non-zero.
+func observedChatFiles(item ChatItem) []chatFileRef {
+	var out []chatFileRef
+	for _, ref := range item.Files {
+		if ref.Tool && !ref.Dir && len(ref.Ops) == 0 && strings.TrimSpace(ref.Patch) != "" {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+func strongerAgentConfidence(old, next string) string {
+	rank := func(v string) int {
+		switch v {
+		case "exact":
+			return 3
+		case "scoped":
+			return 2
+		case "inferred":
+			return 1
+		}
+		return 0
+	}
+	if rank(next) > rank(old) {
+		return next
+	}
+	return old
 }
 
 func sameAgentChangeFiles(x, y []agentChangeFile) bool {
@@ -158,7 +213,9 @@ func sameAgentChangeFiles(x, y []agentChangeFile) bool {
 		return false
 	}
 	for i := range x {
-		if x[i].Path != y[i].Path || x[i].Abs != y[i].Abs || !reflect.DeepEqual(x[i].Ops, y[i].Ops) {
+		if x[i].Path != y[i].Path || x[i].Abs != y[i].Abs || x[i].HasSnapshot != y[i].HasSnapshot ||
+			x[i].BeforeText != y[i].BeforeText || x[i].AfterText != y[i].AfterText || x[i].Confidence != y[i].Confidence ||
+			!reflect.DeepEqual(x[i].Ops, y[i].Ops) {
 			return false
 		}
 	}
@@ -332,6 +389,12 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 	st.ensure()
 	key := f.key()
 	if c, ok := st.files[key]; ok && (c.loaded || c.loading) {
+		return
+	}
+	if f.HasSnapshot {
+		st.seq++
+		st.seqs[key] = st.seq
+		st.files[key] = agentChangeContent{text: f.AfterText, before: f.BeforeText, snapshot: true, loaded: true}
 		return
 	}
 	read, ok := a.agentChangeReader(f)
@@ -554,6 +617,10 @@ func (a *App) agentChangeRow(f agentChangeFile) {
 		if deleted > 0 {
 			ui.Textf("−%d", deleted).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.NoShrink(true))
 		}
+		if f.Confidence == "inferred" {
+			ui.Text(i18n.T("inferred", "推断")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).
+				Tooltip(i18n.T("Attributed while this was the only active file-writing tool", "仅在该工具独占写文件时推断归属"))
+		}
 		if len(f.Ops) > 1 {
 			ui.Textf("%d 次编辑", len(f.Ops)).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 		}
@@ -591,7 +658,12 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 			}
 			ui.Text(msg).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.Padding(6, 12)).Selectable()
 		default:
-			before, ok := agentChangeBeforeAfter(content.text, f.Ops)
+			before, ok := "", false
+			if content.snapshot {
+				before, ok = content.before, true
+			} else {
+				before, ok = agentChangeBeforeAfter(content.text, f.Ops)
+			}
 			if !ok {
 				a.agentChangeSnippets(f)
 				return

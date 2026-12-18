@@ -937,15 +937,20 @@ func docFilesField(item *doc.Item, name string) []core.ChatFileRef {
 	out := make([]core.ChatFileRef, 0, len(stored))
 	for _, ref := range stored {
 		out = append(out, core.ChatFileRef{
-			Path:      ref.Path,
-			Dir:       ref.Dir,
-			Line:      ref.Line,
-			Tool:      ref.Tool,
-			Counted:   ref.Counted,
-			Added:     ref.Added,
-			Deleted:   ref.Deleted,
-			Patch:     ref.Patch,
-			Truncated: ref.Truncated,
+			Path:           ref.Path,
+			Dir:            ref.Dir,
+			Line:           ref.Line,
+			Tool:           ref.Tool,
+			Counted:        ref.Counted,
+			Added:          ref.Added,
+			Deleted:        ref.Deleted,
+			Patch:          ref.Patch,
+			BeforeSnapshot: ref.BeforeSnapshot,
+			AfterSnapshot:  ref.AfterSnapshot,
+			BeforeText:     ref.BeforeText,
+			AfterText:      ref.AfterText,
+			Confidence:     ref.Confidence,
+			Truncated:      ref.Truncated,
 		})
 	}
 	return out
@@ -1010,7 +1015,9 @@ func SameChatFileRefs(a, b []core.ChatFileRef) bool {
 		x, y := a[i], b[i]
 		if x.Path != y.Path || x.Dir != y.Dir || x.Line != y.Line || x.Anchor != y.Anchor ||
 			x.Tool != y.Tool || x.Counted != y.Counted || x.Added != y.Added || x.Deleted != y.Deleted ||
-			x.Patch != y.Patch || x.Truncated != y.Truncated {
+			x.Patch != y.Patch || x.BeforeSnapshot != y.BeforeSnapshot ||
+			x.AfterSnapshot != y.AfterSnapshot || x.BeforeText != y.BeforeText ||
+			x.AfterText != y.AfterText || x.Confidence != y.Confidence || x.Truncated != y.Truncated {
 			return false
 		}
 	}
@@ -1058,15 +1065,20 @@ type chatBlobPayload struct {
 // chatFileRefJSON is the persisted form of a file chip. chatFileRef has
 // unexported fields, so JSON would otherwise write an empty object.
 type chatFileRefJSON struct {
-	Path      string `json:"path"`
-	Dir       bool   `json:"dir,omitempty"`
-	Line      int    `json:"line,omitempty"`
-	Tool      bool   `json:"tool,omitempty"`
-	Counted   bool   `json:"counted,omitempty"`
-	Added     int    `json:"added,omitempty"`
-	Deleted   int    `json:"deleted,omitempty"`
-	Patch     string `json:"patch,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
+	Path           string `json:"path"`
+	Dir            bool   `json:"dir,omitempty"`
+	Line           int    `json:"line,omitempty"`
+	Tool           bool   `json:"tool,omitempty"`
+	Counted        bool   `json:"counted,omitempty"`
+	Added          int    `json:"added,omitempty"`
+	Deleted        int    `json:"deleted,omitempty"`
+	Patch          string `json:"patch,omitempty"`
+	BeforeSnapshot string `json:"before_snapshot,omitempty"`
+	AfterSnapshot  string `json:"after_snapshot,omitempty"`
+	BeforeText     string `json:"before_text,omitempty"`
+	AfterText      string `json:"after_text,omitempty"`
+	Confidence     string `json:"confidence,omitempty"`
+	Truncated      bool   `json:"truncated,omitempty"`
 }
 
 // chatQuestionJSON is the persisted form of one AskUserQuestion question.

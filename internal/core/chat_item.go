@@ -157,6 +157,14 @@ type ChatFileRef struct {
 	Added, Deleted int
 	Patch          string
 	Ops            []ChatFileEdit
+	// A host-observed change stores immutable before/after snapshots. The
+	// text fields carry the small-file snapshot to the journal UI so it
+	// never has to reconstruct history from the file's current disk state.
+	BeforeSnapshot string
+	AfterSnapshot  string
+	BeforeText     string
+	AfterText      string
+	Confidence     string // exact, scoped or inferred
 	// Truncated marks a tool diff too large to keep. Silently dropping the
 	// chip would leave the file looking like a plain read, so the row says
 	// the diff was not kept.
