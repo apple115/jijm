@@ -264,11 +264,14 @@ type workbenchChatRowKey struct {
 	// hibernated marks the resting row of a chat whose engine the host
 	// reclaimed: only a row with nothing else to say ever shows it.
 	hibernated bool
-	dot        s.Color
-	title      string
-	botTag     string
-	age        string
-	preview    string
+	// dot is the leading mark's colour; the zero Color (not set) draws no
+	// mark at all, which is how an idle or sleeping chat keeps its slot but
+	// stays quiet.
+	dot     s.Color
+	title   string
+	botTag  string
+	age     string
+	preview string
 	// workspace and status carry the hover detail card's extra context;
 	// status is empty for idle or finished chats.
 	workspace   string
@@ -290,7 +293,6 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 	row := sel(a, func() workbenchChatRowKey {
 		key := workbenchChatRowKey{
 			deleting: a.chatDeleting(chat.meta.ID),
-			dot:      jui.InkTertiaryColor(t),
 		}
 		activity, run := a.chatActivityFor(chat)
 		attention := false
@@ -338,12 +340,12 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 		})).Label(label)
 	b.Children(func() {
 		ui.DynamicOn(row.Get, func(row workbenchChatRowKey) {
-			// A hibernated row keeps its state colour but loses its fill: the
-			// ring says "asleep" without relying on colour alone, and the
-			// colour still says which state it fell asleep in.
+			// The leading slot is reserved on every row so titles never shift,
+			// but only a state worth a glance draws a mark in it: running,
+			// the states that wait on the person, and unread. Idle, done and
+			// hibernated draw nothing (the title still dims when asleep).
 			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-				s.When(row.hibernated, s.BorderWidth(1.3), s.BorderColor(row.dot.Alpha(0.75))),
-				s.When(!row.hibernated, s.Background(row.dot))).
+				s.When(row.dot != (s.Color{}), s.Background(row.dot))).
 				Label("chat status " + chat.meta.ID)
 			titleColor := s.Palette.Text
 			switch {
@@ -352,9 +354,9 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 			case row.hibernated:
 				titleColor = jui.HibernatedInkColor(t)
 			}
-			// The row is one scannable line: status dot, title, age. The
-			// newest message, workspace and state detail live in the hover
-			// card beside it.
+			// The row is one scannable line: the leading state mark (when the
+			// state has one), title, age. The newest message, workspace and
+			// state detail live in the hover card beside it.
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				if row.botTag != "" && !row.deleting {
@@ -545,7 +547,11 @@ func (a *App) workbenchBotBoard(chat *chatState) {
 								s.When(botBoardGroupProminent(group.Key), s.Background(prominentBg)),
 								s.Hover(s.Background(s.Palette.SurfaceHover))).Label("board row " + row.ChatID).
 								Tooltip(botBoardRowTip(row, now)).Children(func() {
-								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(botBoardDotColor(t, group.Key))).Label("board dot " + row.ChatID)
+								if c := botBoardDotColor(t, group.Key); c != (s.Color{}) {
+									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(c)).Label("board dot " + row.ChatID)
+								} else {
+									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true)).Label("board dot " + row.ChatID)
+								}
 								ui.Text(row.Title).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(row.Title)
 								ui.Text(state).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(botBoardStatusColor(t, group.Key)), s.SingleLine(true), s.NoShrink(true))
 							})

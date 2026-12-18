@@ -168,20 +168,22 @@ func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
 	}
 }
 
-// TestWorkbenchChatRowShowsAHibernatedEngineAsARing covers the sleeping
-// row: an idle chat whose engine the host reclaimed loses the dot's fill (a
-// ring, not a disc), and a chat that still has something to say keeps it.
-func TestWorkbenchChatRowShowsAHibernatedEngineAsARing(t *testing.T) {
+// TestWorkbenchChatRowHibernatedDrawsNoDot covers the sleeping row under
+// the quiet-default rule: an idle chat whose engine the host reclaimed
+// draws no leading mark at all (nor does a plain idle chat), while the
+// slot stays reserved so the title never moves, and a running chat still
+// draws its green dot even with a reclaimed engine.
+func TestWorkbenchChatRowHibernatedDrawsNoDot(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	chat := a.active()
 	chat.meta.HostID = "host-1"
 	tt.Frame()
 	dot, ok := tt.Find("chat status " + chat.meta.ID)
 	if !ok {
-		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
+		t.Fatalf("the idle chat row has no status slot: %q", tt.Texts())
 	}
 	cx, cy := int(dot.X+dot.W/2), int(dot.Y+dot.H/2)
-	filled := tt.Image().RGBAAt(cx, cy)
+	quiet := tt.Image().RGBAAt(cx, cy)
 
 	a.remoteChats = map[string]*remoteChatLink{"host-1": {
 		app: a, state: remoteChatOnline, chatID: "watched-elsewhere",
@@ -190,16 +192,16 @@ func TestWorkbenchChatRowShowsAHibernatedEngineAsARing(t *testing.T) {
 	tt.Frame()
 	asleep, ok := tt.Find("chat status " + chat.meta.ID)
 	if !ok {
-		t.Fatalf("the sleeping chat row lost its status dot: %q", tt.Texts())
+		t.Fatalf("the sleeping chat row lost its status slot: %q", tt.Texts())
 	}
 	if asleep != dot {
-		t.Fatalf("the status dot moved while asleep: %+v -> %+v", dot, asleep)
+		t.Fatalf("the status slot moved while asleep: %+v -> %+v", dot, asleep)
 	}
-	if hole := tt.Image().RGBAAt(cx, cy); hole == filled {
-		t.Fatalf("a hibernated row still draws a filled dot: %v", hole)
+	if px := tt.Image().RGBAAt(cx, cy); px != quiet {
+		t.Fatalf("a hibernated row drew %v over the idle quiet centre %v", px, quiet)
 	}
 
-	// Running outranks hibernation: only a resting row reads quieter.
+	// Running outranks hibernation: a working chat keeps its green dot.
 	a.remoteChats["host-1"].hostChats[chat.meta.ID] = remote.ChatSummary{Status: "running", Hibernated: true}
 	tt.Frame()
 	dot, ok = tt.Find("chat status " + chat.meta.ID)
@@ -359,6 +361,9 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
 	}
 	idle := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
+	if sidebarSameColor(idle, s.Hex("#2D5B8E")) {
+		t.Fatalf("an idle chat already draws the unread blue: %v", idle)
+	}
 
 	a.setChatUnread(chat.meta.ID, true)
 	tt.Frame()
@@ -375,11 +380,42 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	tt.Frame()
 	read := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
 	if read != idle {
-		t.Fatalf("opened dot = %v, want the idle gray %v", read, idle)
+		t.Fatalf("opened dot = %v, want the idle quiet centre %v", read, idle)
 	}
 	waitSettings()
 	if loadSettings().UnreadChats[chat.meta.ID] {
 		t.Fatal("the read chat is still unread on disk")
+	}
+}
+
+// TestChatHeaderDrawsNoMarkWhileIdle covers the header half of the
+// quiet-default rule, mounting the header on its own the way
+// TestChatHeaderHasNoContextButton does: a turn running on the host draws
+// the green mark, and the same header idle again draws none.
+func TestChatHeaderDrawsNoMarkWhileIdle(t *testing.T) {
+	a, _, _ := composerFixture(t)
+	chat := a.active()
+	chat.meta.HostID = "host-1"
+	a.remoteChats = map[string]*remoteChatLink{"host-1": {
+		app: a, state: remoteChatOnline, chatID: "watched-elsewhere",
+		hostChats: map[string]remote.ChatSummary{chat.meta.ID: {Status: "running"}},
+	}}
+	tt := ui.NewTester(a.chatHeader, float32(900), float32(jui.ChatHeaderHeight))
+	tt.Frame()
+	dot, ok := tt.Find("chat header status")
+	if !ok {
+		t.Fatalf("the running chat header has no state mark: %q", tt.Texts())
+	}
+	cx, cy := int(dot.X+dot.W/2), int(dot.Y+dot.H/2)
+	running := tt.Image().RGBAAt(cx, cy)
+	a.remoteChats = nil
+	a.publishUI()
+	tt.Frame()
+	if _, ok := tt.Find("chat header status"); ok {
+		t.Fatalf("an idle chat header drew a state mark: %q", tt.Texts())
+	}
+	if px := tt.Image().RGBAAt(cx, cy); px == running {
+		t.Fatalf("an idle chat header still paints the running mark: %v", px)
 	}
 }
 

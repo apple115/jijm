@@ -305,7 +305,9 @@ func (a *App) botMemoryHeaderContent(chat *chatState, projectName string) {
 }
 
 // botBoardDotColor is the row's leading 6 DIP state mark, following the
-// group rather than re-deriving the state from the words.
+// group rather than re-deriving the state from the words. The zero Color
+// (not set) draws no mark: a finished row keeps the slot and stays quiet,
+// the same rule the sidebar rows follow.
 func botBoardDotColor(t *ui.Theme, groupKey string) s.Color {
 	switch groupKey {
 	case BoardGroupRunning:
@@ -315,7 +317,7 @@ func botBoardDotColor(t *ui.Theme, groupKey string) s.Color {
 	case BoardGroupAnomaly:
 		return t.Danger
 	}
-	return jui.InkTertiaryColor(t)
+	return s.Color{}
 }
 
 // botEntryName is the name the sidebar shows for one bot: the stored record's
@@ -483,7 +485,7 @@ func (a *App) sidebarBotEntriesForProject(projectID string) []sidebarBotEntry {
 
 // sidebarBotCardState is the bot row's one status word and dot: jade while the
 // bot is idle, crimson while it works, amber when it waits on a person, and
-// faint when the project's host cannot be reached at all.
+// faint when the project's host cannot be reached.
 func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState) (string, s.Color) {
 	if a.sidebarBotHostOffline(project) {
 		return "离线", jui.InkTertiaryColor(t)

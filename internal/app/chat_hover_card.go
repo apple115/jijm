@@ -109,9 +109,11 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
+		// The title's leading mark mirrors the row's: present only for a state
+		// worth a glance, absent for idle and sleeping chats alike. The
+		// status line below still names the sleeping engine in words.
 		ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
-			s.When(row.hibernated, s.BorderWidth(1.3), s.BorderColor(row.dot.Alpha(0.75))),
-			s.When(!row.hibernated, s.Background(row.dot)))
+			s.When(row.dot != (s.Color{}), s.Background(row.dot)))
 		ui.Text(row.title).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(3),
 			s.FontSize(textSize(textInterface, 1.5)), s.FontWeight(600), s.LineHeight(1.4),
 			s.TextColor(titleColor))
@@ -139,8 +141,7 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 	if row.status != "" {
 		ui.Row().Label("chat hover status").Style(s.Width(s.Fill), s.Margin(12, 0, 0, 0), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.NoShrink(true),
-				s.When(row.hibernated, s.BorderWidth(1.2), s.BorderColor(row.statusColor)),
-				s.When(!row.hibernated, s.Background(row.statusColor)))
+				s.Background(row.statusColor))
 			ui.Text(row.status).Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1)), s.LineHeight(1.4), s.TextColor(row.statusColor))
 		})
 	}

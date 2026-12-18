@@ -154,14 +154,21 @@ struct ChatSwitcherSheet: View {
         let title = chat.title.isEmpty ? "未命名对话" : chat.title
         let time = relativeTime(chat)
 
+        // Same quiet-default rule as the chat list: only running, waiting
+        // and unread draw a mark; an idle chat keeps the slot empty.
         return Button {
             onSelect(chat.id)
         } label: {
             HStack(alignment: .center, spacing: 11) {
-                Circle()
-                    .fill(dot)
-                    .overlay(Circle().strokeBorder(dot.opacity(0.35), lineWidth: 1))
-                    .frame(width: 8, height: 8)
+                Group {
+                    if dot == Theme.idleDot {
+                        Color.clear
+                    } else {
+                        Circle()
+                            .fill(dot)
+                    }
+                }
+                .frame(width: 8, height: 8)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)

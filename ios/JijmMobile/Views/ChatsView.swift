@@ -224,13 +224,24 @@ struct ChatsView: View {
         let status = rowStatus(for: chat)
         let asleep = isAsleepRow(chat)
         let attention = chat.attentionLabel
+        // Only a state worth a glance draws a mark: running, blocked, the
+        // states that wait on the person, and unread. An idle or sleeping
+        // row (both read as the idle colour) keeps the slot empty so its
+        // title still starts at the same x. The sleeping row's lighter ink
+        // below says the rest.
+        let showsMark = status.color != Theme.idleDot
         return HStack(alignment: .center, spacing: 11) {
-            // A sleeping row keeps its state colour but loses the fill: the
-            // ring says “asleep” without relying on colour alone.
-            Circle()
-                .fill(status.color.opacity(asleep ? 0 : 1))
-                .overlay(Circle().strokeBorder(status.color.opacity(0.55), lineWidth: 1))
-                .frame(width: attention != nil ? 8 : 7, height: attention != nil ? 8 : 7)
+            Group {
+                if showsMark {
+                    Circle()
+                        .fill(status.color)
+                        .frame(width: attention != nil ? 8 : 7, height: attention != nil ? 8 : 7)
+                } else {
+                    Color.clear
+                        .frame(width: 7, height: 7)
+                }
+            }
+            .frame(width: 8, height: 8)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(chat.title)
@@ -699,9 +710,9 @@ struct ChatsView: View {
         label == "待回复" ? Theme.danger : Theme.warn
     }
 
-    /// A row whose engine the host reclaimed reads quieter: a hollow dot and
-    /// lighter ink. Only a resting row does — anything waiting on a person,
-    /// running, blocked or unread keeps full strength.
+    /// A row whose engine the host reclaimed reads quieter: no leading mark
+    /// (see chatRow) and lighter ink. Only a resting row does — anything
+    /// waiting on a person, running, blocked or unread keeps full strength.
     private func isAsleepRow(_ chat: ChatSummary) -> Bool {
         guard chat.hibernated, !isWaitingForHost(chat), chat.activityRank == 4 else { return false }
         return !model.isChatUnread(chat.id) && chat.attentionLabel == nil

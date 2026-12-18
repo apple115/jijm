@@ -439,12 +439,10 @@ func chatStarterChip(label string, onClick func()) {
 	b.OnClick(onClick)
 }
 
-// chatHeader is the chat pane's one 44 DIP row: the conversation's state dot,
-// its title, and the actions that belong to the column. The band above owns
-// the window controls and the sidebar toggle.
+// chatHeader is the chat pane's one 44 DIP row: the conversation's state mark
+// (only while a state needs attention), its title, and the actions that belong
+// to the column. The band above owns the window controls and the sidebar toggle.
 func (a *App) chatHeader() {
-	c := ui.Current()
-	t := c.Theme()
 	sig := sel(a, func() string {
 		archived := len(a.archivedChats())
 		chat := a.active()
@@ -473,7 +471,11 @@ func (a *App) chatHeader() {
 				// swaps the same row for its own header.
 				a.botChatHeaderContent(chat)
 			} else if chat != nil {
-				color := jui.InkTertiaryColor(t)
+				// Same rule as the sidebar row: only running and the states that
+				// wait on the person draw a mark; an idle or sleeping chat keeps
+				// the slot empty. Unread stays a sidebar-only mark, since the
+				// open chat is by definition read.
+				var color s.Color
 				activity, _ := a.chatActivityFor(chat)
 				switch activity {
 				case chatRowWorking:
@@ -481,13 +483,11 @@ func (a *App) chatHeader() {
 				case chatRowBlocked, chatRowApproval, chatRowQuestion, chatRowError:
 					color = s.Palette.Danger
 				}
-				// The header carries the same sleeping state as the row: a hollow
-				// ring while the chat is idle and its engine is reclaimed.
-				asleep := activity == chatRowIdle && a.remoteChatHibernated(chat)
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-					s.When(asleep, s.BorderWidth(1.3), s.BorderColor(color.Alpha(0.75))),
-					s.When(!asleep, s.Background(color))).
-					Label("chat header status")
+				if color != (s.Color{}) {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+						s.Background(color)).
+						Label("chat header status")
+				}
 				title := sidebarChatTitle(chat.meta.Title)
 				ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MaxWidth(280)).Tooltip(title)
 				if chatArchived(chat) {
