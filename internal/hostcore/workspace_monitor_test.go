@@ -477,6 +477,160 @@ func TestWorkspaceMonitorAttributesAfterChatReload(t *testing.T) {
 	}
 }
 
+func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash unavailable")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "internal/app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"internal/app/edit.go": "package app\n\nfunc edit() string {\n\treturn \"old\"\n}\n",
+		"internal/app/read.go": "package app\n\nfunc read() string {\n\treturn \"old\"\n}\n",
+		"internal/app/fmt.go":  "package app\n\nfunc fmtOne( ){println(\"x\")}\n",
+		"internal/app/gone.go": "package app\n\nfunc gone() {}\n",
+	}
+	for rel, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	posted := make(chan func(), 128)
+	rt := NewChatRuntime(SessionConfig{Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	defer rt.Stop()
+	ids := []string{"t1", "t2", "t3", "t4", "t5", "t6"}
+	c := &runtimeSession{meta: core.Chat{ID: "chat-variants"}, turn: &runtimeTurn{}}
+	for i, id := range ids {
+		c.items = append(c.items, core.ChatItem{ID: "tool:" + id, DocID: "d" + id, Kind: core.ChatTool, ToolName: "Bash"})
+		_ = i
+	}
+	rt.chats = map[string]*runtimeSession{"chat-variants": c}
+	if m := rt.ensureWorkspaceMonitor(dir); m == nil {
+		t.Skip("file watching unavailable on this platform")
+	}
+	run := func(index int, id, command string) {
+		t.Helper()
+		ev := engine.Event{ToolName: "Bash", ToolID: id, Data: mustJSON(t, map[string]any{"command": command})}
+		rt.noteWorkspaceToolStart(c, ev)
+		cmd := exec.Command("bash", "-c", command)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s failed: %v\n%s", id, err, out)
+		}
+		rt.noteWorkspaceToolEnd(c, ev)
+		_ = index
+	}
+
+	// 1. Read-only shell inspection must not become a tool claim.
+	run(0, "t1", "sed -n 1,20p internal/app/read.go && rg -n edit internal/app/edit.go")
+	time.Sleep(300 * time.Millisecond)
+	drainPosted(posted)
+	if len(c.items[0].Files) != 0 {
+		t.Fatalf("read-only sed/rg claimed files: %+v", c.items[0].Files)
+	}
+
+	// 2. A python heredoc writes edit.go; sed/rg in the same Bash call only
+	// inspect other files and must not be claimed.
+	run(1, "t2", "python3 - <<'EOF'\np='internal/app/edit.go'\ns=open(p).read()\ns=s.replace('\"old\"','\"new\"')\nopen(p,'w').write(s)\nEOF\nsed -n 1,20p internal/app/fmt.go && rg -n gone internal/app/gone.go")
+	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[1].Files) > 0 }) {
+		t.Fatal("python open('w') edit was not recorded")
+	}
+	editRef := c.items[1].Files[0]
+	if len(c.items[1].Files) != 1 || editRef.Path != "internal/app/edit.go" ||
+		!strings.Contains(editRef.BeforeText, "return \"old\"") || !strings.Contains(editRef.AfterText, "return \"new\"") ||
+		editRef.Confidence != "scoped" {
+		t.Fatalf("hybrid python refs = %+v", c.items[1].Files)
+	}
+
+	// 3. A new file created with cat heredoc is a creation from missing.
+	run(2, "t3", "cat > internal/app/zz_activity_shot_test.go <<'EOF'\npackage app\n\nfunc zzActivity() {}\nEOF")
+	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[2].Files) > 0 }) {
+		t.Fatal("new file via cat heredoc was not recorded")
+	}
+	createRef := c.items[2].Files[0]
+	if createRef.Path != "internal/app/zz_activity_shot_test.go" || createRef.BeforeSnapshot != changeSnapshotMissing ||
+		createRef.BeforeText != "" || !strings.Contains(createRef.AfterText, "func zzActivity") ||
+		createRef.Deleted != 0 || createRef.Added == 0 || createRef.Confidence != "scoped" {
+		t.Fatalf("new file ref = %+v", createRef)
+	}
+
+	// 4. gofmt -w reformats a file and is recorded as a diff.
+	if _, err := exec.LookPath("gofmt"); err == nil {
+		run(3, "t4", "gofmt -w internal/app/fmt.go")
+		if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[3].Files) > 0 }) {
+			t.Fatal("gofmt -w change was not recorded")
+		}
+		fmtRef := c.items[3].Files[0]
+		if fmtRef.Path != "internal/app/fmt.go" || fmtRef.BeforeText == fmtRef.AfterText ||
+			fmtRef.Confidence != "scoped" || fmtRef.Added == 0 || fmtRef.Deleted == 0 {
+			t.Fatalf("gofmt ref = %+v", fmtRef)
+		}
+	}
+
+	// 5. sed -i edits in place.
+	run(4, "t5", "sed -i.bak 's/old/new/' internal/app/read.go && rm -f internal/app/read.go.bak")
+	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[4].Files) > 0 }) {
+		t.Fatal("sed -i edit was not recorded")
+	}
+	sedRef := c.items[4].Files[0]
+	if sedRef.Path != "internal/app/read.go" || !strings.Contains(sedRef.BeforeText, "\"old\"") ||
+		!strings.Contains(sedRef.AfterText, "\"new\"") || sedRef.Confidence != "scoped" {
+		t.Fatalf("sed -i ref = %+v", sedRef)
+	}
+
+	// 6. rm deletes a tracked file and records the disappearance.
+	run(5, "t6", "rm -f internal/app/gone.go")
+	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[5].Files) > 0 }) {
+		t.Fatal("rm deletion was not recorded")
+	}
+	rmRef := c.items[5].Files[0]
+	if rmRef.Path != "internal/app/gone.go" || rmRef.AfterSnapshot != changeSnapshotMissing ||
+		rmRef.AfterText != "" || rmRef.Added != 0 || rmRef.Deleted == 0 || rmRef.Confidence != "scoped" {
+		t.Fatalf("rm ref = %+v", rmRef)
+	}
+}
+
+func TestWorkspaceCommandTokensScope(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		want    []string // nil means no path tokens
+	}{
+		{"read only sed", "cd /repo && sed -n 1,220p internal/app/chat_unread.go", nil},
+		{"read only grep rg git diff", "rg -n foo internal/app/a.go && grep bar internal/app/b.go | head -5 && git diff -- internal/app/c.go", nil},
+		{"backup suffix is not the source file", "rm -f internal/app/read.go.bak", nil},
+		{"python write then sed read", "python3 - <<'EOF'\np='internal/app/written.go'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF\nsed -n 1,20p internal/app/readonly.go", []string{"internal/app/written.go"}},
+		{"cat heredoc only target", "cat > internal/app/new.go <<'EOF'\npackage app\n// mentions internal/app/other.go in text\nEOF", []string{"internal/app/new.go"}},
+		{"cat append only target", "cat >> internal/app/log.txt <<'EOF'\nsome text internal/app/other.go\nEOF", []string{"internal/app/log.txt"}},
+		{"gofmt multiple files", "gofmt -w internal/app/a.go internal/app/b.go && go test ./internal/app", []string{"internal/app/a.go", "internal/app/b.go"}},
+		{"rm and touch", "rm -f internal/app/gone.go && touch internal/app/new.go", []string{"internal/app/new.go", "internal/app/gone.go"}},
+		{"sed in place", "sed -i.bak 's/a/b/' internal/app/a.go && rm -f internal/app/a.go.bak", []string{"internal/app/a.go"}},
+		{"module files", "python3 - <<'EOF'\np='go.mod'\nopen(p,'w').write('module x')\nEOF", []string{"go.mod"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := workspaceCommandTokens(tc.command)
+			seen := map[string]bool{}
+			var uniq []string
+			for _, g := range got {
+				if !seen[g] {
+					seen[g] = true
+					uniq = append(uniq, g)
+				}
+			}
+			if len(uniq) != len(tc.want) {
+				t.Fatalf("tokens = %v, want %v", uniq, tc.want)
+			}
+			for _, w := range tc.want {
+				if !seen[w] {
+					t.Fatalf("tokens = %v, missing %q", uniq, w)
+				}
+			}
+		})
+	}
+}
+
 func TestWorkspaceMonitorLinePatch(t *testing.T) {
 	patch, added, deleted := workspaceLinePatch("a.go", "one\ntwo\n", "one\nthree\nadded\n")
 	if added != 2 || deleted != 1 || !strings.Contains(patch, "@@ -1,2 +1,3 @@") ||

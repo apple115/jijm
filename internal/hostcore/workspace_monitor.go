@@ -456,7 +456,25 @@ func (c *workspaceToolClaim) matches(abs, rel string) bool {
 	return false
 }
 
-var workspaceClaimToken = regexp.MustCompile(`(?:(?:\./|/)?[A-Za-z0-9_.@*?\[\]-]+/)*[A-Za-z0-9_.@*?\[\]-]+\.(?:go|swift|ts|tsx|js|jsx|mjs|cjs|py|rs|md|json|yaml|yml|toml|sql|css|scss|html|sh|bash|zsh|txt|m|mm|h|hh|c|cc|cpp|java|kt|rb|php|vue|svelte)\b`)
+var workspaceClaimToken = regexp.MustCompile(`(?:(?:\./|/)?[A-Za-z0-9_.@*?\[\]-]+/)*[A-Za-z0-9_.@*?\[\]-]+\.(?:go|mod|sum|swift|ts|tsx|js|jsx|mjs|cjs|py|rs|md|json|yaml|yml|toml|sql|css|scss|html|sh|bash|zsh|txt|m|mm|h|hh|c|cc|cpp|java|kt|rb|php|vue|svelte|lock|log|csv|xml|proto|graphql|gql|cfg|conf|ini|env|dart|lua|pl|scala|gradle|groovy|cs|fs|vb|asm)\b`)
+
+// workspaceClaimTokens keeps a match only when it is the complete filename.
+// RE2's \b also matches before a dot, so without this check "x.go.bak"
+// would yield a false claim on "x.go".
+func workspaceClaimTokens(text string) []string {
+	var out []string
+	for _, loc := range workspaceClaimToken.FindAllStringIndex(text, -1) {
+		if loc[1] < len(text) {
+			c := text[loc[1]]
+			if c == '.' || c == '_' || c == '-' ||
+				(c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				continue
+			}
+		}
+		out = append(out, text[loc[0]:loc[1]])
+	}
+	return out
+}
 
 func (r *ChatRuntime) noteWorkspaceToolStart(c *runtimeSession, ev engine.Event) {
 	if r == nil || c == nil || ev.ToolID == "" || ev.Subagent {
@@ -525,7 +543,7 @@ func workspaceClaimForTool(name string, input json.RawMessage, root string) *wor
 	if !workspaceShellWrites(command) {
 		return nil
 	}
-	tokens := workspaceClaimToken.FindAllString(command, -1)
+	tokens := workspaceCommandTokens(command)
 	for _, token := range tokens {
 		claim.addToken(token, root)
 	}
@@ -573,6 +591,145 @@ func (c *workspaceToolClaim) addToken(token, root string) {
 			c.suffix = append(c.suffix, "/"+clean)
 		}
 	}
+}
+
+var workspaceHeredocPattern = regexp.MustCompile(`<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?`)
+
+// workspaceCommandTokens picks path tokens from the parts of a shell command
+// that can write files. Read-only commands glued into the same Bash call
+// (sed -n, rg, git diff, cat without redirect, ...) must not become claims:
+// otherwise an unrelated edit to a file this tool only inspected could be
+// attributed to it. Heredoc bodies are scanned only for script interpreters;
+// cat/tee heredoc content is the new text, not paths being written.
+func workspaceCommandTokens(command string) []string {
+	lines := strings.Split(strings.ReplaceAll(command, "\r\n", "\n"), "\n")
+	var tokens []string
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		tokens = append(tokens, workspaceShellLineTokens(line)...)
+		loc := workspaceHeredocPattern.FindStringSubmatch(line)
+		if loc == nil {
+			continue
+		}
+		delim := loc[1]
+		lower := strings.ToLower(line)
+		script := false
+		for _, name := range []string{"python", "node", "ruby", "perl", "php", "bash -", "sh -", "zsh -"} {
+			if strings.Contains(lower, name) {
+				script = true
+				break
+			}
+		}
+		var body []string
+		for i+1 < len(lines) && strings.TrimRight(lines[i+1], "\r") != delim {
+			i++
+			body = append(body, lines[i])
+		}
+		if i+1 < len(lines) {
+			i++
+		}
+		if script {
+			for _, bl := range body {
+				tokens = append(tokens, workspaceClaimTokens(bl)...)
+			}
+		}
+	}
+	return tokens
+}
+
+func workspaceShellLineTokens(line string) []string {
+	var tokens []string
+	for _, segment := range workspaceShellSegments(line) {
+		if workspaceSegmentReadOnly(segment) {
+			continue
+		}
+		tokens = append(tokens, workspaceClaimTokens(segment)...)
+	}
+	return tokens
+}
+
+// workspaceShellSegments splits one shell line on ; | && || while keeping
+// quoted strings and replacements intact.
+func workspaceShellSegments(line string) []string {
+	var out []string
+	start := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && quote != '\'' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			continue
+		}
+		if c == ';' || c == '|' || c == '&' {
+			out = append(out, line[start:i])
+			if i+1 < len(line) && line[i+1] == c {
+				i++
+			}
+			start = i + 1
+		}
+	}
+	out = append(out, line[start:])
+	return out
+}
+
+func workspaceSegmentReadOnly(segment string) bool {
+	fields := strings.Fields(strings.TrimSpace(segment))
+	for len(fields) > 0 && strings.Contains(fields[0], "=") && !strings.HasPrefix(fields[0], "=") {
+		key := fields[0][:strings.IndexByte(fields[0], '=')]
+		if key == "" || strings.ContainsAny(key, "/-.") {
+			break
+		}
+		fields = fields[1:]
+	}
+	if len(fields) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(filepath.Base(strings.Trim(fields[0], "'\"()")))
+	switch cmd {
+	case "sed":
+		for _, f := range fields[1:] {
+			if f == "-i" || strings.HasPrefix(f, "-i") || f == "--in-place" || strings.HasPrefix(f, "--in-place=") {
+				return false
+			}
+			if f == "-e" || f == "-f" || strings.HasPrefix(f, "--expression") {
+				continue
+			}
+		}
+		return !strings.Contains(segment, " -i") && !strings.Contains(segment, "--in-place")
+	case "cat", "awk":
+		return !strings.Contains(segment, ">")
+	case "go":
+		return len(fields) < 2 || fields[1] != "fmt"
+	case "git":
+		if len(fields) < 2 {
+			return true
+		}
+		switch fields[1] {
+		case "apply", "checkout", "restore", "reset", "clean":
+			return false
+		}
+		return true
+	case "cd", "export", "unset", "sleep", "true", "false", "echo", "printf", "pwd",
+		"which", "ls", "find", "rg", "grep", "egrep", "fgrep", "head", "tail",
+		"wc", "sort", "uniq", "cut", "tr", "stat", "file", "diff", "test":
+		return true
+	}
+	return false
 }
 
 func workspaceToolCommand(input json.RawMessage) string {
