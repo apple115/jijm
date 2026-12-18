@@ -120,8 +120,13 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 		// Trailing the age, mirroring the row: only a state worth a glance
 		// draws a mark; the status line below names the rest in words.
 		if row.dot != (s.Color{}) {
-			ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
-				s.Background(row.dot))
+			if row.ring {
+				ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
+					s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(row.dot))
+			} else {
+				ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
+					s.Background(row.dot))
+			}
 		}
 	})
 

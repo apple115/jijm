@@ -144,10 +144,10 @@ type App struct {
 	peek           workbenchPeekState
 	commandPalette commandPaletteState
 	// workbenchChatFilter narrows the chat list without touching the rail's
-	// own filter; unreadOnly shows only chats waiting to be read.
+	// own filter; workbenchActivity swaps the list for the Activity inbox.
 	workbenchChatFilter     string
 	workbenchChatFilterOpen bool
-	workbenchUnreadOnly     bool
+	workbenchActivity       bool
 	// sidebarCollapsed hides the sidebar for a full-width conversation; the
 	// width it had is kept for the next reveal.
 	sidebarCollapsed    bool

@@ -518,6 +518,7 @@ func (a *App) openSidebarSearch() {
 		if a.uiCtx != nil && a.historyHidden(a.uiCtx.Size().Peek().Width) {
 			a.toggleGitPanel()
 		}
+		a.workbenchActivity = false
 		a.workbenchChatFilterOpen = true
 		a.publishUI()
 		return

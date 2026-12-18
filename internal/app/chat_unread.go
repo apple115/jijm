@@ -29,7 +29,7 @@ func (a *App) setChatUnread(id string, unread bool) {
 }
 
 // markChatUnread marks a local host-owned chat unread when a turn finishes.
-// A chat hanging open in the foreground still gets the blue dot so an
+// A chat hanging open in the foreground still gets its update mark so an
 // unattended window never swallows unread state; only an explicit user
 // interaction clears it.
 func (a *App) markChatUnread(id string) {

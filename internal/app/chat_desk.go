@@ -414,7 +414,9 @@ func (a *App) chatHistory() {
 		return slices.EqualFunc(x, y, sameSidebarBot)
 	})
 	filterOpen := sel(a, func() bool { return a.workbenchChatFilterOpen })
-	unreadOnly := sel(a, func() bool { return a.workbenchUnreadOnly })
+	activityOpen := sel(a, func() bool { return a.workbenchActivity })
+	chatsView := sel(a, func() bool { return !a.workbenchActivity })
+	activityNeeds := sel(a, a.workbenchActivityNeedCount)
 	filterSig := a.bindString(&a.workbenchChatFilter)
 	ui.Row().Label("workbench chat list header").DragWindow().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Padding(0, 6), s.Gap(5), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconClock).Label("history icon").Tooltip(i18n.T("Chat history", "历史对话")).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
@@ -443,6 +445,9 @@ func (a *App) chatHistory() {
 			})
 		})
 		filter.OnClick(func() {
+			if !a.workbenchChatFilterOpen {
+				a.workbenchActivity = false
+			}
 			a.workbenchChatFilterOpen = !a.workbenchChatFilterOpen
 			if !a.workbenchChatFilterOpen {
 				a.workbenchChatFilter = ""
@@ -451,15 +456,31 @@ func (a *App) chatHistory() {
 			a.publishUI()
 		})
 		chip := ui.ButtonBase().Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Gap(5), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-			s.When(unreadOnly, s.Background(s.Palette.Surface)),
-			s.When(func() bool { return !unreadOnly.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-			Label("unread filter").Tooltip(i18n.T("Show unread chats and chats waiting for you", "显示未读或等你处理的对话"))
+			s.When(activityOpen, sidebarActiveRow(t)),
+			s.When(activityOpen, s.BorderColor(s.Palette.Text.Alpha(.16))),
+			s.When(func() bool { return !activityOpen.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+			Label("activity chip").Tooltip(i18n.T("Activity: what needs you, new replies, and running chats", "动态：待你处理、新回复和正在运行的对话"))
 		chip.Children(func() {
-			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Palette.Danger), s.NoShrink(true))
-			ui.Text(i18n.T("Unread", "未读")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Icon(jui.IconActivity).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
+				s.When(activityOpen, s.TextColor(s.Palette.Text)))
+			ui.Text(i18n.T("Activity", "动态")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
+				s.When(activityOpen, s.TextColor(s.Palette.Text)))
+			ui.Show(sel(a, func() bool { return activityNeeds.Get() > 0 }), func() {
+				ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Box().Style(s.Width(4), s.Height(4), s.Radius(2), s.Background(s.Palette.Warning), s.NoShrink(true))
+					ui.Text(func() string { return strconv.Itoa(activityNeeds.Get()) }).
+						Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.Warning), s.SingleLine(true)).
+						Label(func() string { return "activity need count " + strconv.Itoa(activityNeeds.Get()) })
+				})
+			})
 		})
 		chip.OnClick(func() {
-			a.workbenchUnreadOnly = !a.workbenchUnreadOnly
+			a.workbenchActivity = !a.workbenchActivity
+			if a.workbenchActivity && a.workbenchChatFilterOpen {
+				a.workbenchChatFilterOpen = false
+				a.workbenchChatFilter = ""
+				filterSig.Set("")
+			}
 			a.publishUI()
 		})
 	})
@@ -495,9 +516,9 @@ func (a *App) chatHistory() {
 		})
 	})
 
-	a.sidebarBotsTray(standalone)
-
-	{
+	ui.Show(activityOpen, func() { a.workbenchActivityView() })
+	ui.Show(chatsView, func() { a.sidebarBotsTray(standalone) })
+	ui.Show(chatsView, func() {
 		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
 		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, historyScrollGutter, 0, 0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
@@ -553,7 +574,7 @@ func (a *App) chatHistory() {
 				})
 			})
 		})
-	}
+	})
 }
 
 func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {

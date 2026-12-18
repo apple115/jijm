@@ -203,19 +203,35 @@ func TestWorkbenchChatRowHibernatedDrawsNoDot(t *testing.T) {
 	}
 }
 
-func TestWorkbenchUnreadFilterIncludesChatsWaitingForYou(t *testing.T) {
+func clickActivityChip(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.Click("activity chip"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+}
+
+func assertInsideRect(t *testing.T, what string, inner, outer ui.Rect) {
+	t.Helper()
+	if inner.Y < outer.Y-0.5 || inner.Y+inner.H > outer.Y+outer.H+0.5 {
+		t.Fatalf("%s %+v is outside %s %+v", what, inner, "its group", outer)
+	}
+}
+
+func TestWorkbenchActivityChipGroupsChatsAndNeedsCount(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
 	unread := newChatState("Review complete", "p1")
+	unread.items = []ChatItem{{Kind: ChatAssistant, Text: "429 / 5xx 已加指数退避，测试通过。"}}
 	approval := newChatState("Approve deployment", "p1")
-	approval.items = []ChatItem{{Kind: ChatPermission, PermissionState: permissionPending}}
+	approval.items = []ChatItem{{Kind: ChatPermission, PermissionState: permissionPending, ToolName: "Bash", ToolDetail: "go run ./cmd/release preview.23"}}
 	question := newChatState("Choose a target", "p1")
 	question.items = []ChatItem{{
 		Kind: ChatPermission, PermissionState: permissionPending,
 		Questions: []ChatQuestion{{Question: "Which target?"}},
 	}}
 	blocked := newChatState("Worker needs input", "p1")
-	a.runs = []Run{{ChatID: blocked.meta.ID, State: "live", Status: "blocked"}}
+	a.runs = []Run{{ChatID: blocked.meta.ID, State: "live", Status: "blocked", StatusMsg: "等待你确认是否升级 major 版本"}}
 	background := newChatState("Confirm remote build", "p1")
 	background.meta.HostID = "host-1"
 	link := &remoteChatLink{app: a, state: remoteChatOnline}
@@ -226,77 +242,181 @@ func TestWorkbenchUnreadFilterIncludesChatsWaitingForYou(t *testing.T) {
 	a.chats = append(a.chats, unread, approval, question, blocked, background, running)
 	a.setChatUnread(unread.meta.ID, true)
 	tt.Frame()
-	if err := tt.Click("unread filter"); err != nil {
-		t.Fatal(err)
+
+	if _, ok := tt.Find("activity chip"); !ok {
+		t.Fatalf("the sidebar header has no Activity chip: %q", tt.Texts())
 	}
-	tt.Frame()
-	for _, chat := range []*chatState{unread, approval, question, blocked, background} {
-		if _, ok := tt.Find("chat row " + chat.meta.ID); !ok {
-			t.Errorf("Unread hid %q", chat.meta.Title)
+	if _, ok := tt.Find("activity need count 4"); !ok {
+		t.Fatalf("Activity count did not count the four chats waiting on the person: %q", tt.Texts())
+	}
+	clickActivityChip(t, tt)
+	if _, ok := tt.Find("chat row " + unread.meta.ID); ok {
+		t.Fatal("Activity left the ordinary chat row list on screen")
+	}
+	for _, chat := range []*chatState{unread, approval, question, blocked, background, running} {
+		if _, ok := tt.Find("activity row " + chat.meta.ID); !ok {
+			t.Errorf("Activity hid %q: %q", chat.meta.Title, tt.Texts())
 		}
 	}
-	// The open chat is kept by design; a running chat with nothing to read is not.
-	if _, ok := tt.Find("chat row " + running.meta.ID); ok {
-		t.Errorf("Unread included %q", running.meta.Title)
+	if _, ok := tt.Find("chat row " + a.active().meta.ID); ok {
+		t.Fatal("Activity did not replace the project list")
 	}
-	if _, ok := tt.Find("chat row " + a.active().meta.ID); !ok {
-		t.Errorf("Unread dropped the chat being read")
+	needs, _ := tt.Find("activity group needs")
+	updates, _ := tt.Find("activity group updates")
+	runningGroup, _ := tt.Find("activity group running")
+	for _, tc := range []struct {
+		chat  *chatState
+		group ui.Rect
+	}{
+		{approval, needs}, {question, needs}, {blocked, needs}, {background, needs},
+		{unread, updates}, {running, runningGroup},
+	} {
+		row, ok := tt.Find("activity row " + tc.chat.meta.ID)
+		if !ok {
+			t.Fatalf("missing Activity row for %q", tc.chat.meta.Title)
+		}
+		assertInsideRect(t, "activity row "+tc.chat.meta.Title, row, tc.group)
+	}
+	if !tt.HasText("go run ./cmd/release preview.23") || !tt.HasText("Which target?") || !tt.HasText("429 / 5xx 已加指数退避，测试通过。") {
+		t.Fatalf("Activity rows did not show their preview line: %q", tt.Texts())
+	}
+	questionDot, ok := tt.Find("activity status " + question.meta.ID)
+	if !ok {
+		t.Fatalf("the question row has no trailing dot: %q", tt.Texts())
+	}
+	if px := tt.Image().RGBAAt(int(questionDot.X+questionDot.W/2), int(questionDot.Y+questionDot.H/2)); !sidebarSameColor(px, s.Hex(jui.CrimsonMuji)) {
+		t.Fatalf("question dot = %v, want danger crimson", px)
+	}
+	runDot, ok := tt.Find("activity status " + running.meta.ID)
+	if !ok {
+		t.Fatalf("the running row has no trailing dot: %q", tt.Texts())
+	}
+	if px := tt.Image().RGBAAt(int(runDot.X+runDot.W/2), int(runDot.Y+runDot.H/2)); !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
+		t.Fatalf("running dot = %v, want running green", px)
+	}
+	ringDot, ok := tt.Find("activity status " + unread.meta.ID)
+	if !ok {
+		t.Fatalf("the update row has no trailing ring: %q", tt.Texts())
+	}
+	if px := tt.Image().RGBAAt(int(ringDot.X+ringDot.W/2), int(ringDot.Y+ringDot.H/2)); sidebarSameColor(px, jui.UnreadDotColor(jui.LightAppearance)) {
+		t.Fatalf("the update row still drew a solid unread blue dot: %v", px)
 	}
 
 	approval.items[0].PermissionState = "allowed"
 	approval.touchItems()
-	// The background chat still has a cached question after another device answered it.
+	// The background chat still has a cached question after another device
+	// answered it; once the host says it is running it moves out of Needs you.
 	background.items = question.items
 	background.touchItems()
 	link.applyHostChats([]remote.ChatSummary{{ID: background.meta.ID, Status: "running"}})
+	a.publishUI()
 	tt.Frame()
-	for _, chat := range []*chatState{approval, background} {
-		if _, ok := tt.Find("chat row " + chat.meta.ID); ok {
-			t.Errorf("Unread kept %q after the prompt was resolved", chat.meta.Title)
-		}
+	if _, ok := tt.Find("activity row " + approval.meta.ID); ok {
+		t.Error("a resolved approval stayed in Activity")
+	}
+	if _, ok := tt.Find("activity need count 2"); !ok {
+		t.Fatalf("Activity count did not drop after prompts were resolved: %q", tt.Texts())
+	}
+	if row, ok := tt.Find("activity row " + background.meta.ID); !ok {
+		t.Error("a remote chat that started running vanished from Activity")
+	} else {
+		runningGroup, _ = tt.Find("activity group running")
+		assertInsideRect(t, "moved background row", row, runningGroup)
+	}
+
+	clickActivityChip(t, tt)
+	if a.workbenchActivity {
+		t.Fatal("clicking the chip again did not return to the chat list")
+	}
+	if _, ok := tt.Find("chat row " + unread.meta.ID); !ok {
+		t.Fatalf("the chat list did not return: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("activity group needs"); ok {
+		t.Fatal("the Activity feed stayed on screen after toggling it off")
 	}
 }
 
-// The chat the person is in stays in the list under either filter: a row
-// they are reading is never the one a filter hides.
-func TestWorkbenchHistoryKeepsTheOpenChatUnderAFilter(t *testing.T) {
+func TestWorkbenchActivityClickOpensChatAndClearsUpdate(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
-	open := a.active()
 	other := newChatState("Fix the login retry", "p1")
+	other.items = []ChatItem{{Kind: ChatAssistant, Text: "已修好重试逻辑。"}}
 	a.chats = append(a.chats, other)
 	a.setChatUnread(other.meta.ID, true)
 	tt.Frame()
-
-	if err := tt.Click("unread filter"); err != nil {
+	clickActivityChip(t, tt)
+	if _, ok := tt.Find("activity row " + other.meta.ID); !ok {
+		t.Fatalf("the unread chat is missing from Activity: %q", tt.Texts())
+	}
+	if err := tt.Click("activity row " + other.meta.ID); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, chat := range []*chatState{open, other} {
-		if _, ok := tt.Find("chat row " + chat.meta.ID); !ok {
-			t.Fatalf("Unread dropped a chat the list still needs: %q", chat.meta.Title)
-		}
+	if a.active() != other || a.activeChatID != other.meta.ID {
+		t.Fatalf("clicking an Activity row opened %q, want %q", a.activeChatID, other.meta.ID)
 	}
-
-	// A text filter that matches nothing else still shows the open chat.
-	if err := tt.Click("workbench chat filter button"); err != nil {
-		t.Fatal(err)
+	if a.workbenchActivity {
+		t.Fatal("clicking an Activity row kept the inbox on screen")
 	}
-	tt.Frame()
-	a.workbenchChatFilter = "zzz"
-	a.publishUI()
-	tt.Frame()
-	if _, ok := tt.Find("chat row " + open.meta.ID); !ok {
-		t.Fatalf("the filter hid the chat being read: %q", tt.Texts())
+	if a.chatUnread(other.meta.ID) {
+		t.Fatal("opening the update from Activity left it unread")
 	}
-	if _, ok := tt.Find("chat row " + other.meta.ID); ok {
-		t.Fatal("a chat outside the filter stayed in the list")
+	if _, ok := tt.Find("chat row " + other.meta.ID); !ok {
+		t.Fatalf("opening an Activity row did not show the chat list: %q", tt.Texts())
 	}
 }
 
-// A turn that ended in an error keeps the chat in the Unread list, with the
-// error dot, until the person answers it.
-func TestWorkbenchErroredChatStaysInUnreadUntilAnswered(t *testing.T) {
+func TestWorkbenchActivityMarkAllSeenKeepsNeedsAndRunning(t *testing.T) {
+	settingsFile(t)
+	a, tt := workbenchFixture(t)
+	approval := newChatState("Approve deployment", "p1")
+	approval.items = []ChatItem{{Kind: ChatPermission, PermissionState: permissionPending}}
+	unread := newChatState("Review complete", "p1")
+	unread2 := newChatState("Follow up", "p1")
+	botChat := newChatState("Bot update", "p1")
+	botChat.meta.Role, botChat.meta.BotID = ChatRoleBot, "bot-1"
+	running := newChatState("Running tests", "p1")
+	running.sending = true
+	a.chats = append(a.chats, approval, unread, unread2, botChat, running)
+	for _, chat := range []*chatState{unread, unread2, botChat} {
+		a.setChatUnread(chat.meta.ID, true)
+	}
+	tt.Frame()
+	clickActivityChip(t, tt)
+	for _, chat := range []*chatState{unread, unread2, botChat} {
+		if _, ok := tt.Find("activity row " + chat.meta.ID); !ok {
+			t.Fatalf("unread %q is missing from Activity: %q", chat.meta.Title, tt.Texts())
+		}
+	}
+	if err := tt.Click("activity mark all seen"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, chat := range []*chatState{unread, unread2, botChat} {
+		if _, ok := tt.Find("activity row " + chat.meta.ID); ok {
+			t.Errorf("%q stayed in Activity after Mark all seen", chat.meta.Title)
+		}
+		if a.chatUnread(chat.meta.ID) {
+			t.Errorf("%q is still unread after Mark all seen", chat.meta.Title)
+		}
+	}
+	if _, ok := tt.Find("activity row " + approval.meta.ID); !ok {
+		t.Fatal("Mark all seen removed a chat waiting for approval")
+	}
+	if _, ok := tt.Find("activity row " + running.meta.ID); !ok {
+		t.Fatal("Mark all seen removed a running chat")
+	}
+	if _, ok := tt.Find("activity need count 1"); !ok {
+		t.Fatalf("Mark all seen changed the Needs you count: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("activity mark all seen"); ok {
+		t.Fatal("Mark all seen stayed clickable with no updates left")
+	}
+}
+
+// A turn that ended in an error keeps the chat in Activity's Needs you group,
+// with the error dot, until the person answers it.
+func TestWorkbenchErroredChatStaysInActivityUntilAnswered(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
 	errored := newChatState("Upgrade the plan", "p1")
@@ -312,19 +432,22 @@ func TestWorkbenchErroredChatStaysInUnreadUntilAnswered(t *testing.T) {
 	}
 	a.chats = append(a.chats, errored, recovered)
 	tt.Frame()
-	if err := tt.Click("unread filter"); err != nil {
-		t.Fatal(err)
+	if _, ok := tt.Find("activity need count 1"); !ok {
+		t.Fatalf("errored chat was not counted in Activity: %q", tt.Texts())
 	}
-	tt.Frame()
+	clickActivityChip(t, tt)
 	tt.Advance(time.Second)
 	tt.Frame()
-	if _, ok := tt.Find("chat row " + errored.meta.ID); !ok {
-		t.Fatalf("an errored chat is missing from Unread: %q", tt.Texts())
+	if _, ok := tt.Find("activity row " + errored.meta.ID); !ok {
+		t.Fatalf("an errored chat is missing from Activity: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("chat row " + recovered.meta.ID); ok {
-		t.Fatal("a turn that recovered kept its chat in Unread")
+	if _, ok := tt.Find("activity row " + recovered.meta.ID); ok {
+		t.Fatal("a turn that recovered stayed in Activity")
 	}
-	dot, ok := tt.Find("chat status " + errored.meta.ID)
+	if !tt.HasText("magpie API error (429): usage limit reached") {
+		t.Fatalf("the errored row did not preview the error: %q", tt.Texts())
+	}
+	dot, ok := tt.Find("activity status " + errored.meta.ID)
 	if !ok {
 		t.Fatalf("the errored row has no status dot: %q", tt.Texts())
 	}
@@ -335,13 +458,17 @@ func TestWorkbenchErroredChatStaysInUnreadUntilAnswered(t *testing.T) {
 	// Answering it starts a new turn, which clears the state.
 	errored.items = append(errored.items, ChatItem{ID: "u3", Kind: ChatUser, Text: "retry on the cheaper model"})
 	errored.touchItems()
+	a.publishUI()
 	tt.Frame()
-	if _, ok := tt.Find("chat row " + errored.meta.ID); ok {
-		t.Fatal("an answered error stayed in Unread")
+	if _, ok := tt.Find("activity row " + errored.meta.ID); ok {
+		t.Fatal("an answered error stayed in Activity")
+	}
+	if _, ok := tt.Find("activity need count 1"); ok {
+		t.Fatalf("the answered error stayed in the Activity count: %q", tt.Texts())
 	}
 }
 
-func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
+func TestWorkbenchChatRowUnreadIsHollowRingUntilOpened(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
 	chat := a.active()
@@ -357,9 +484,9 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	if !ok {
 		t.Fatalf("the unread chat row has no status dot: %q", tt.Texts())
 	}
-	blue := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(blue, s.Hex("#2D5B8E")) {
-		t.Fatalf("unread dot = %v, want the unread blue %v", blue, s.Hex("#2D5B8E"))
+	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
+	if sidebarSameColor(px, jui.UnreadDotColor(jui.LightAppearance)) {
+		t.Fatalf("unread dot = %v, want a hollow ring instead of solid unread blue", px)
 	}
 	waitSettings()
 	if !loadSettings().UnreadChats[chat.meta.ID] {
@@ -374,6 +501,33 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	waitSettings()
 	if loadSettings().UnreadChats[chat.meta.ID] {
 		t.Fatal("the read chat is still unread on disk")
+	}
+}
+
+// The chat the person is in stays in the list under the text filter: a row
+// they are reading is never the one a filter hides.
+func TestWorkbenchHistoryKeepsTheOpenChatUnderAFilter(t *testing.T) {
+	settingsFile(t)
+	a, tt := workbenchFixture(t)
+	open := a.active()
+	other := newChatState("Fix the login retry", "p1")
+	a.chats = append(a.chats, other)
+	a.setChatUnread(other.meta.ID, true)
+	tt.Frame()
+
+	// A text filter that matches nothing else still shows the open chat.
+	if err := tt.Click("workbench chat filter button"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	a.workbenchChatFilter = "zzz"
+	a.publishUI()
+	tt.Frame()
+	if _, ok := tt.Find("chat row " + open.meta.ID); !ok {
+		t.Fatalf("the filter hid the chat being read: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("chat row " + other.meta.ID); ok {
+		t.Fatal("a chat outside the filter stayed in the list")
 	}
 }
 

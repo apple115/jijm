@@ -124,6 +124,7 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 	type indicator struct {
 		status string
 		color  s.Color
+		ring   bool
 	}
 	activity := sel(a, func() indicator {
 		project, _ := a.projectByID(projectID)
@@ -131,12 +132,12 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 		switch status {
 		case "空闲":
 			if chat != nil && a.chatUnread(chat.meta.ID) {
-				return indicator{"未读", jui.UnreadDotColor(t)}
+				return indicator{i18n.T("New reply", "新回复"), jui.InkTertiaryColor(t), true}
 			}
 		case "运行中":
 			ink = t.Success
 		}
-		return indicator{status, ink}
+		return indicator{status, ink, false}
 	})
 	instr := botCapRunes(strings.Join(strings.Fields(bot.Instructions), " "), 36)
 	b := ui.ButtonBase().Key("wb-bot:"+projectID+":"+bot.Key()).Label("bot row "+name).
@@ -167,8 +168,19 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 			})
 			ui.Show(func() bool { return activity.Get().status != "空闲" }, func() {
 				ui.Box().Label("bot status "+bot.Key()).Style(s.Position(s.Absolute), s.Bottom(-1), s.Right(-1),
-					s.Width(7), s.Height(7), s.Radius(3.5), s.Background(func() s.Color { return activity.Get().color }),
-					s.BorderWidth(1), s.BorderColor(s.Palette.Background))
+					s.Width(7), s.Height(7), s.Radius(3.5), s.Align(s.Center), s.Justify(s.Center),
+					s.BorderWidth(1), s.BorderColor(s.Palette.Background),
+					s.Background(func() s.Color {
+						if activity.Get().ring {
+							return s.Palette.Background
+						}
+						return activity.Get().color
+					})).Children(func() {
+					ui.Show(sel(a, func() bool { return activity.Get().ring }), func() {
+						ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Transparent),
+							s.BorderWidth(1.2), s.BorderColor(func() s.Color { return activity.Get().color }))
+					})
+				})
 			})
 		})
 		ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
@@ -265,8 +277,10 @@ type workbenchChatRowKey struct {
 	// reclaimed: only a row with nothing else to say ever shows it.
 	hibernated bool
 	// dot is the trailing mark's colour; the zero Color (not set) draws no
-	// mark at all, which is how an idle or sleeping chat stays quiet.
+	// mark at all, which is how an idle or sleeping chat stays quiet. ring
+	// draws a hollow mark for an unread update instead of a solid dot.
 	dot     s.Color
+	ring    bool
 	title   string
 	botTag  string
 	age     string
@@ -310,7 +324,8 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 			case a.remoteChatWorking(chat):
 				key.dot = s.Palette.Success
 			case a.chatUnread(chat.meta.ID):
-				key.dot = jui.UnreadDotColor(t)
+				key.dot = jui.InkTertiaryColor(t)
+				key.ring = true
 			default:
 				key.hibernated = a.remoteChatHibernated(chat)
 			}
@@ -363,9 +378,15 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 					ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 				}
 				if row.dot != (s.Color{}) {
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-						s.Background(row.dot)).
-						Label("chat status " + chat.meta.ID)
+					if row.ring {
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+							s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(row.dot)).
+							Label("chat status " + chat.meta.ID)
+					} else {
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+							s.Background(row.dot)).
+							Label("chat status " + chat.meta.ID)
+					}
 				}
 			})
 		})
@@ -448,10 +469,10 @@ func (a *App) workbenchChatPage() {
 	})
 }
 
-// workbenchVisibleChats applies the chat list header's own filter and unread
-// toggle without touching the rail's project filter.
+// workbenchVisibleChats applies the chat list header's own text filter
+// without touching the rail's project filter.
 func (a *App) workbenchVisibleChats(chats []*chatState) []*chatState {
-	if a.workbenchChatFilter == "" && !a.workbenchUnreadOnly {
+	if a.workbenchChatFilter == "" {
 		return chats
 	}
 	// The chat being read is never the row a filter hides: seeing it vanish
@@ -459,19 +480,9 @@ func (a *App) workbenchVisibleChats(chats []*chatState) []*chatState {
 	active := a.active()
 	out := make([]*chatState, 0, len(chats))
 	for _, chat := range chats {
-		if chat == active {
+		if chat == active || historyChatMatches(a.workbenchChatFilter, chat) {
 			out = append(out, chat)
-			continue
 		}
-		if a.workbenchUnreadOnly && !a.chatUnread(chat.meta.ID) {
-			if waiting, _ := a.chatAttention(chat); !waiting {
-				continue
-			}
-		}
-		if !historyChatMatches(a.workbenchChatFilter, chat) {
-			continue
-		}
-		out = append(out, chat)
 	}
 	return out
 }

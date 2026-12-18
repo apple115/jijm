@@ -93,8 +93,8 @@ func TestHistoryBotShortcuts(t *testing.T) {
 	a.publishUI()
 	frame()
 	dot = find("bot status p1")
-	if px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2)); !sidebarSameColor(px, jui.UnreadDotColor(jui.LightAppearance)) {
-		t.Fatalf("unread bot dot = %v", px)
+	if px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2)); sidebarSameColor(px, jui.UnreadDotColor(jui.LightAppearance)) {
+		t.Fatalf("unread bot dot = %v, want a hollow ring instead of solid unread blue", px)
 	}
 	if err := tt.Click("bot row 迭代苹果"); err != nil {
 		t.Fatal(err)
