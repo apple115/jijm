@@ -118,17 +118,10 @@ func TestSidebarPaperStaysInsideTheSidebar(t *testing.T) {
 	}
 }
 
-func TestSidebarTitlesShareOneLeftEdge(t *testing.T) {
+func TestSidebarTrailingDotsShareOneRightEdge(t *testing.T) {
 	a, tt, alpha, _, _ := sidebarRefreshFixture(t)
 	a.runs = []Run{{ID: "r1", Terminal: "t7", Name: "work", State: "live",
 		Status: "working", Project: "p1", ChatID: alpha.meta.ID}}
-	tt.Frame()
-	// A title's text can now appear twice (the row and its tab), so compare
-	// the state slot that precedes each row's title instead.
-	working, ok := tt.Find("chat status " + alpha.meta.ID)
-	if !ok {
-		t.Fatalf("the working chat status is missing: %q", tt.Texts())
-	}
 	var gamma *chatState
 	for _, c := range a.chats {
 		if c.meta.Title == "gamma" {
@@ -138,12 +131,31 @@ func TestSidebarTitlesShareOneLeftEdge(t *testing.T) {
 	if gamma == nil {
 		t.Fatal("the gamma chat is missing from the fixture")
 	}
-	idle, ok := tt.Find("chat status " + gamma.meta.ID)
-	if !ok {
-		t.Fatalf("the idle chat status is missing: %q", tt.Texts())
+	tt.Frame()
+	// An idle row draws no dot at all: its title gets the full width.
+	if _, ok := tt.Find("chat status " + gamma.meta.ID); ok {
+		t.Fatalf("the idle chat row drew a status dot: %q", tt.Texts())
 	}
-	if working.X != idle.X || working.W != idle.W {
-		t.Fatalf("state slots start at %.1f/%.1f; the slot must stay reserved", working.X, idle.X)
+	working, ok := tt.Find("chat status " + alpha.meta.ID)
+	if !ok {
+		t.Fatalf("the working chat status is missing: %q", tt.Texts())
+	}
+	row, ok := tt.Find("chat row " + alpha.meta.ID)
+	if !ok {
+		t.Fatalf("the working chat row is missing: %q", tt.Texts())
+	}
+	if working.X < row.X+row.W/2 || working.X+working.W > row.X+row.W {
+		t.Fatalf("status dot %+v is not at the row's right edge %+v", working, row)
+	}
+	// An unread row's dot lands in the same column as the running dot.
+	a.setChatUnread(gamma.meta.ID, true)
+	tt.Frame()
+	unread, ok := tt.Find("chat status " + gamma.meta.ID)
+	if !ok {
+		t.Fatalf("the unread chat status is missing: %q", tt.Texts())
+	}
+	if working.X != unread.X || working.W != unread.W {
+		t.Fatalf("trailing dots start at %.1f/%.1f; they must share one column", working.X, unread.X)
 	}
 }
 

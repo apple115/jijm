@@ -109,11 +109,6 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
-		// The title's leading mark mirrors the row's: present only for a state
-		// worth a glance, absent for idle and sleeping chats alike. The
-		// status line below still names the sleeping engine in words.
-		ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
-			s.When(row.dot != (s.Color{}), s.Background(row.dot)))
 		ui.Text(row.title).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(3),
 			s.FontSize(textSize(textInterface, 1.5)), s.FontWeight(600), s.LineHeight(1.4),
 			s.TextColor(titleColor))
@@ -121,6 +116,12 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 			ui.Text(row.age).Style(s.NoShrink(true), s.Margin(2.5, 0, 0, 0), s.SingleLine(true),
 				s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.LineHeight(1.3),
 				s.TextColor(jui.InkTertiaryColor(t)))
+		}
+		// Trailing the age, mirroring the row: only a state worth a glance
+		// draws a mark; the status line below names the rest in words.
+		if row.dot != (s.Color{}) {
+			ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
+				s.Background(row.dot))
 		}
 	})
 

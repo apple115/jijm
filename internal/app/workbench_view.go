@@ -264,9 +264,8 @@ type workbenchChatRowKey struct {
 	// hibernated marks the resting row of a chat whose engine the host
 	// reclaimed: only a row with nothing else to say ever shows it.
 	hibernated bool
-	// dot is the leading mark's colour; the zero Color (not set) draws no
-	// mark at all, which is how an idle or sleeping chat keeps its slot but
-	// stays quiet.
+	// dot is the trailing mark's colour; the zero Color (not set) draws no
+	// mark at all, which is how an idle or sleeping chat stays quiet.
 	dot     s.Color
 	title   string
 	botTag  string
@@ -340,13 +339,6 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 		})).Label(label)
 	b.Children(func() {
 		ui.DynamicOn(row.Get, func(row workbenchChatRowKey) {
-			// The leading slot is reserved on every row so titles never shift,
-			// but only a state worth a glance draws a mark in it: running,
-			// the states that wait on the person, and unread. Idle, done and
-			// hibernated draw nothing (the title still dims when asleep).
-			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-				s.When(row.dot != (s.Color{}), s.Background(row.dot))).
-				Label("chat status " + chat.meta.ID)
 			titleColor := s.Palette.Text
 			switch {
 			case row.deleting:
@@ -354,9 +346,10 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 			case row.hibernated:
 				titleColor = jui.HibernatedInkColor(t)
 			}
-			// The row is one scannable line: the leading state mark (when the
-			// state has one), title, age. The newest message, workspace and
-			// state detail live in the hover card beside it.
+			// One scannable line: title, age, and — only for a state worth a
+			// glance (running, waiting on the person, unread) — the state dot
+			// trailing the age at the right edge, so all dots share one column
+			// and idle rows give the title the full width.
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				if row.botTag != "" && !row.deleting {
@@ -368,6 +361,11 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 						TextMuted), s.SingleLine(true), s.NoShrink(true))
 				} else if row.age != "" {
 					ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+				}
+				if row.dot != (s.Color{}) {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+						s.Background(row.dot)).
+						Label("chat status " + chat.meta.ID)
 				}
 			})
 		})
@@ -547,13 +545,11 @@ func (a *App) workbenchBotBoard(chat *chatState) {
 								s.When(botBoardGroupProminent(group.Key), s.Background(prominentBg)),
 								s.Hover(s.Background(s.Palette.SurfaceHover))).Label("board row " + row.ChatID).
 								Tooltip(botBoardRowTip(row, now)).Children(func() {
-								if c := botBoardDotColor(t, group.Key); c != (s.Color{}) {
-									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(c)).Label("board dot " + row.ChatID)
-								} else {
-									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true)).Label("board dot " + row.ChatID)
-								}
 								ui.Text(row.Title).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(row.Title)
 								ui.Text(state).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(botBoardStatusColor(t, group.Key)), s.SingleLine(true), s.NoShrink(true))
+								if c := botBoardDotColor(t, group.Key); c != (s.Color{}) {
+									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(c)).Label("board dot " + row.ChatID)
+								}
 							})
 							b.OnClick(func() {
 								a.selectChat(row.ChatID)

@@ -225,24 +225,12 @@ struct ChatsView: View {
         let asleep = isAsleepRow(chat)
         let attention = chat.attentionLabel
         // Only a state worth a glance draws a mark: running, blocked, the
-        // states that wait on the person, and unread. An idle or sleeping
-        // row (both read as the idle colour) keeps the slot empty so its
-        // title still starts at the same x. The sleeping row's lighter ink
-        // below says the rest.
+        // states that wait on the person, and unread. It trails the time
+        // at the row's right edge, so an idle or sleeping row (both read
+        // as the idle colour) gives its title the full width; the
+        // sleeping row's lighter ink below says the rest.
         let showsMark = status.color != Theme.idleDot
         return HStack(alignment: .center, spacing: 11) {
-            Group {
-                if showsMark {
-                    Circle()
-                        .fill(status.color)
-                        .frame(width: attention != nil ? 8 : 7, height: attention != nil ? 8 : 7)
-                } else {
-                    Color.clear
-                        .frame(width: 7, height: 7)
-                }
-            }
-            .frame(width: 8, height: 8)
-
             VStack(alignment: .leading, spacing: 4) {
                 Text(chat.title)
                     .font(.callout.weight(.medium))
@@ -286,6 +274,12 @@ struct ChatsView: View {
                     .lineLimit(1)
             }
             .fixedSize(horizontal: true, vertical: false)
+
+            if showsMark {
+                Circle()
+                    .fill(status.color)
+                    .frame(width: attention != nil ? 8 : 7, height: attention != nil ? 8 : 7)
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
         .contentShape(Rectangle())
@@ -710,8 +704,8 @@ struct ChatsView: View {
         label == "待回复" ? Theme.danger : Theme.warn
     }
 
-    /// A row whose engine the host reclaimed reads quieter: no leading mark
-    /// (see chatRow) and lighter ink. Only a resting row does — anything
+    /// A row whose engine the host reclaimed reads quieter: no trailing
+    /// mark (see chatRow) and lighter ink. Only a resting row does — anything
     /// waiting on a person, running, blocked or unread keeps full strength.
     private func isAsleepRow(_ chat: ChatSummary) -> Bool {
         guard chat.hibernated, !isWaitingForHost(chat), chat.activityRank == 4 else { return false }

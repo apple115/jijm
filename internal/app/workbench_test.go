@@ -170,41 +170,31 @@ func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
 
 // TestWorkbenchChatRowHibernatedDrawsNoDot covers the sleeping row under
 // the quiet-default rule: an idle chat whose engine the host reclaimed
-// draws no leading mark at all (nor does a plain idle chat), while the
-// slot stays reserved so the title never moves, and a running chat still
-// draws its green dot even with a reclaimed engine.
+// draws no trailing mark at all (nor does a plain idle chat), and a
+// running chat still draws its green dot even with a reclaimed engine.
 func TestWorkbenchChatRowHibernatedDrawsNoDot(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	chat := a.active()
 	chat.meta.HostID = "host-1"
+	label := "chat status " + chat.meta.ID
 	tt.Frame()
-	dot, ok := tt.Find("chat status " + chat.meta.ID)
-	if !ok {
-		t.Fatalf("the idle chat row has no status slot: %q", tt.Texts())
+	if _, ok := tt.Find(label); ok {
+		t.Fatalf("the idle chat row drew a status dot: %q", tt.Texts())
 	}
-	cx, cy := int(dot.X+dot.W/2), int(dot.Y+dot.H/2)
-	quiet := tt.Image().RGBAAt(cx, cy)
 
 	a.remoteChats = map[string]*remoteChatLink{"host-1": {
 		app: a, state: remoteChatOnline, chatID: "watched-elsewhere",
 		hostChats: map[string]remote.ChatSummary{chat.meta.ID: {Status: "idle", Hibernated: true}},
 	}}
 	tt.Frame()
-	asleep, ok := tt.Find("chat status " + chat.meta.ID)
-	if !ok {
-		t.Fatalf("the sleeping chat row lost its status slot: %q", tt.Texts())
-	}
-	if asleep != dot {
-		t.Fatalf("the status slot moved while asleep: %+v -> %+v", dot, asleep)
-	}
-	if px := tt.Image().RGBAAt(cx, cy); px != quiet {
-		t.Fatalf("a hibernated row drew %v over the idle quiet centre %v", px, quiet)
+	if _, ok := tt.Find(label); ok {
+		t.Fatalf("the sleeping chat row drew a status dot: %q", tt.Texts())
 	}
 
 	// Running outranks hibernation: a working chat keeps its green dot.
 	a.remoteChats["host-1"].hostChats[chat.meta.ID] = remote.ChatSummary{Status: "running", Hibernated: true}
 	tt.Frame()
-	dot, ok = tt.Find("chat status " + chat.meta.ID)
+	dot, ok := tt.Find(label)
 	if !ok {
 		t.Fatalf("the running chat row lost its status dot: %q", tt.Texts())
 	}
@@ -355,18 +345,18 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
 	chat := a.active()
+	label := "chat status " + chat.meta.ID
 	tt.Frame()
-	dot, ok := tt.Find("chat status " + chat.meta.ID)
-	if !ok {
-		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
-	}
-	idle := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if sidebarSameColor(idle, s.Hex("#2D5B8E")) {
-		t.Fatalf("an idle chat already draws the unread blue: %v", idle)
+	if _, ok := tt.Find(label); ok {
+		t.Fatalf("the idle chat row drew a status dot: %q", tt.Texts())
 	}
 
 	a.setChatUnread(chat.meta.ID, true)
 	tt.Frame()
+	dot, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("the unread chat row has no status dot: %q", tt.Texts())
+	}
 	blue := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
 	if !sidebarSameColor(blue, s.Hex("#2D5B8E")) {
 		t.Fatalf("unread dot = %v, want the unread blue %v", blue, s.Hex("#2D5B8E"))
@@ -378,9 +368,8 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 
 	a.selectChat(chat.meta.ID)
 	tt.Frame()
-	read := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if read != idle {
-		t.Fatalf("opened dot = %v, want the idle quiet centre %v", read, idle)
+	if _, ok := tt.Find(label); ok {
+		t.Fatalf("the opened chat row still drew a status dot: %q", tt.Texts())
 	}
 	waitSettings()
 	if loadSettings().UnreadChats[chat.meta.ID] {
@@ -388,10 +377,6 @@ func TestWorkbenchChatRowUnreadIsBlueUntilOpened(t *testing.T) {
 	}
 }
 
-// TestChatHeaderDrawsNoMarkWhileIdle covers the header half of the
-// quiet-default rule, mounting the header on its own the way
-// TestChatHeaderHasNoContextButton does: a turn running on the host draws
-// the green mark, and the same header idle again draws none.
 func TestChatHeaderDrawsNoMarkWhileIdle(t *testing.T) {
 	a, _, _ := composerFixture(t)
 	chat := a.active()
@@ -772,40 +757,36 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 	}
 }
 
-// TestWorkbenchChatRowKeepsItsStatusDot covers the chat row's state slot: it
-// is drawn at one fixed place, inside the row, and starting a turn on the
-// host does not move or resize it.
-func TestWorkbenchChatRowKeepsItsStatusDot(t *testing.T) {
+// TestWorkbenchChatRowStatusDotTrailsAtRightEdge covers the chat row's
+// trailing mark: an idle row draws none, and when the chat starts working
+// the 6x6 dot appears at the row's right edge, after the age.
+func TestWorkbenchChatRowStatusDotTrailsAtRightEdge(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	tt.Frame()
 	chat := a.active()
 	chat.meta.HostID = "host-1"
 	label := "chat status " + chat.meta.ID
-	idle, ok := tt.Find(label)
-	if !ok {
-		t.Fatalf("the idle chat row has no status dot: %q", tt.Texts())
-	}
-	if idle.W != 6 || idle.H != 6 {
-		t.Fatalf("status dot = %vx%v, want 6x6", idle.W, idle.H)
+	if _, ok := tt.Find(label); ok {
+		t.Fatalf("the idle chat row drew a status dot: %q", tt.Texts())
 	}
 	row, ok := tt.Find("chat row " + chat.meta.ID)
 	if !ok {
 		t.Fatalf("the chat row is missing: %q", tt.Texts())
-	}
-	if idle.X < row.X || idle.X+idle.W > row.X+row.W {
-		t.Fatalf("status dot %+v is outside the row %+v", idle, row)
 	}
 	a.remoteChats = map[string]*remoteChatLink{"host-1": {
 		app: a, state: remoteChatOnline, chatID: "watched-elsewhere",
 		hostChats: map[string]remote.ChatSummary{chat.meta.ID: {Status: "running"}},
 	}}
 	tt.Frame()
-	working, ok := tt.Find(label)
+	dot, ok := tt.Find(label)
 	if !ok {
-		t.Fatalf("the working chat row lost its status dot: %q", tt.Texts())
+		t.Fatalf("the working chat row has no status dot: %q", tt.Texts())
 	}
-	if working != idle {
-		t.Fatalf("the status dot moved when the chat started working: %+v -> %+v", idle, working)
+	if dot.W != 6 || dot.H != 6 {
+		t.Fatalf("status dot = %vx%v, want 6x6", dot.W, dot.H)
+	}
+	if dot.X < row.X+row.W/2 || dot.X+dot.W > row.X+row.W {
+		t.Fatalf("status dot %+v is not at the row's right edge %+v", dot, row)
 	}
 }
 

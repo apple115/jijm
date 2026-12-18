@@ -304,10 +304,10 @@ func (a *App) botMemoryHeaderContent(chat *chatState, projectName string) {
 	})
 }
 
-// botBoardDotColor is the row's leading 6 DIP state mark, following the
+// botBoardDotColor is the row's trailing 6 DIP state mark, following the
 // group rather than re-deriving the state from the words. The zero Color
-// (not set) draws no mark: a finished row keeps the slot and stays quiet,
-// the same rule the sidebar rows follow.
+// (not set) draws no mark: a finished row stays quiet, leaving its title
+// the full width — the same rule the sidebar rows follow.
 func botBoardDotColor(t *ui.Theme, groupKey string) s.Color {
 	switch groupKey {
 	case BoardGroupRunning:

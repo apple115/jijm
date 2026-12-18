@@ -155,21 +155,12 @@ struct ChatSwitcherSheet: View {
         let time = relativeTime(chat)
 
         // Same quiet-default rule as the chat list: only running, waiting
-        // and unread draw a mark; an idle chat keeps the slot empty.
+        // and unread draw a mark, trailing the time; an idle chat gives
+        // its title the full width.
         return Button {
             onSelect(chat.id)
         } label: {
             HStack(alignment: .center, spacing: 11) {
-                Group {
-                    if dot == Theme.idleDot {
-                        Color.clear
-                    } else {
-                        Circle()
-                            .fill(dot)
-                    }
-                }
-                .frame(width: 8, height: 8)
-
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
                         .font(.callout.weight(unread || attention != nil ? .semibold : .medium))
@@ -214,6 +205,12 @@ struct ChatSwitcherSheet: View {
                         .lineLimit(1)
                 }
                 .fixedSize(horizontal: true, vertical: false)
+
+                if dot != Theme.idleDot {
+                    Circle()
+                        .fill(dot)
+                        .frame(width: 8, height: 8)
+                }
             }
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)

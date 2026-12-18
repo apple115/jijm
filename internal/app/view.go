@@ -475,9 +475,9 @@ func (a *App) chatHeader() {
 				a.botChatHeaderContent(chat)
 			} else if chat != nil {
 				// Same rule as the sidebar row: only running and the states that
-				// wait on the person draw a mark; an idle or sleeping chat keeps
-				// the slot empty. Unread stays a sidebar-only mark, since the
-				// open chat is by definition read.
+				// wait on the person draw a mark, trailing the title. Unread
+				// stays a sidebar-only mark, since the open chat is by
+				// definition read.
 				var color s.Color
 				activity, _ := a.chatActivityFor(chat)
 				switch activity {
@@ -486,13 +486,13 @@ func (a *App) chatHeader() {
 				case chatRowBlocked, chatRowApproval, chatRowQuestion, chatRowError:
 					color = s.Palette.Danger
 				}
+				title := sidebarChatTitle(chat.meta.Title)
+				ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MaxWidth(280)).Tooltip(title)
 				if color != (s.Color{}) {
 					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
 						s.Background(color)).
 						Label("chat header status")
 				}
-				title := sidebarChatTitle(chat.meta.Title)
-				ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MaxWidth(280)).Tooltip(title)
 				if chatArchived(chat) {
 					ui.Text(i18n.T("Archived", "已归档")).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(i18n.T("This chat is archived; restore it from Archive", "此对话已归档；可从归档中恢复"))
 				}
@@ -546,7 +546,7 @@ func (a *App) chatArchiveButton(count int) ui.Element {
 
 // chatAttention reports whether a chat waits on a person, and the one line
 // the red dot's tooltip carries. It is the same answer the sidebar row's
-// leading dot and the chat header use.
+// trailing dot and the chat header use.
 func (a *App) chatAttention(chat *chatState) (bool, string) {
 	if chat == nil {
 		return false, ""
