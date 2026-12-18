@@ -161,7 +161,7 @@ func (a *App) applyLiveGit(refs, opening bool, changedPath string) {
 		before, ok := a.selectedGitEntry()
 		unchanged = ok && slices.Contains(l.status.Entries, before)
 	}
-	if unchanged || l.updated.IsZero() || a.git.historyTab || !opening && a.git.selectedCommit.Hash != "" {
+	if unchanged || l.updated.IsZero() || a.git.historyTab || a.chatGitTreeShown() || !opening && a.git.selectedCommit.Hash != "" {
 		a.git.data = data
 		a.git.loading = false
 		if a.chatIsRemote(a.active()) {
@@ -179,13 +179,16 @@ func (a *App) applyLiveGit(refs, opening bool, changedPath string) {
 // It never blocks the live summary or requests another status snapshot.
 func (a *App) loadLiveGitDetails() {
 	l := a.liveGit
-	history, selectors := a.git.historyTab, a.gitToolsShown() || a.workspace.open
-	if !history && !selectors {
+	history := a.git.historyTab
+	tree := a.chatGitTreeShown()
+	logShown := history || tree
+	selectors := a.gitToolsShown() || a.workspace.open || tree
+	if !logShown && !selectors {
 		return
 	}
 	l.detailsSeq++
 	seq, req, limit := l.detailsSeq, a.git.seq, a.currentLogLimit()
-	a.git.logLoading = history
+	a.git.logLoading = logShown
 	ctx, cancel := context.WithTimeout(a.runCtx, gitLoadTimeout)
 	go func() {
 		defer cancel()
@@ -194,7 +197,7 @@ func (a *App) loadLiveGitDetails() {
 		var branches []git.Branch
 		var trees []git.Worktree
 		var err error
-		if history {
+		if logShown {
 			log, err = repo.Log(ctx, limit)
 		}
 		if selectors {
@@ -209,14 +212,14 @@ func (a *App) loadLiveGitDetails() {
 				a.git.data.Branches = branches
 				a.git.data.Worktrees = trees
 			}
-			if history {
+			if logShown {
 				a.git.logLoading = false
 				a.git.logErr = ""
 				if err != nil {
 					a.git.logErr = err.Error()
 				} else {
 					a.git.data.Log = log
-					if a.git.historyTab && a.git.selectedCommit.Hash == "" {
+					if history && a.git.selectedCommit.Hash == "" {
 						a.ensureWorkbenchGitDefaultDiff()
 					}
 				}

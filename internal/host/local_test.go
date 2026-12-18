@@ -38,7 +38,7 @@ func (f *fixtureRunner) Exec(_ context.Context, on, cwd string, argv []string) (
 	case strings.Contains(line, " diff --stat "):
 		return git.Result{Stdout: " src/app.go | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"}, nil
 	case strings.Contains(line, " log "):
-		return git.Result{Truncated: f.logTruncated, Stdout: "aaaabbbbccccdddd\x1faaaabbb\x1fAda\x1f1762764001\x1fada@example.com\x1f\x1fHEAD -> feat/parity\x1fremote commit\n"}, nil
+		return git.Result{Truncated: f.logTruncated, Stdout: "aaaabbbbccccdddd\x1faaaabbb\x1fAda\x1f1762764001\x1fada@example.com\x1fffff000000000000\x1fHEAD -> feat/parity\x1fremote commit\n"}, nil
 	case strings.Contains(line, "worktree list"):
 		return git.Result{Stdout: "worktree /work\nHEAD aaaabbbbccccdddd\nbranch refs/heads/feat/parity\n\nworktree /work-topic\nHEAD bbbbccccdddd0000\nbranch refs/heads/topic\n\n"}, nil
 	case strings.Contains(line, "branch "):
@@ -201,6 +201,10 @@ func TestLocalAndRemoteHostsAgree(t *testing.T) {
 	}
 	if localStatus.Log[0].TimeMS != 1762764001000 {
 		t.Fatalf("log time = %d, want Unix milliseconds", localStatus.Log[0].TimeMS)
+	}
+	if localStatus.Log[0].Email != "ada@example.com" || localStatus.Log[0].Parents != "ffff000000000000" ||
+		localStatus.Log[0].Refs != "HEAD -> feat/parity" {
+		t.Fatalf("log fields = %+v, want email, parents and refs carried over the wire", localStatus.Log[0])
 	}
 
 	localWorktrees, err := local.Git().Worktrees(ctx, ref, "")

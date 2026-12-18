@@ -19,6 +19,9 @@ func gitAuthor(commit model.Commit) string {
 	return commit.Author + " <" + commit.Email + ">"
 }
 
+// gitDayCapHeight is a day's caption row.
+const gitDayCapHeight float32 = 26
+
 // gitChevronWidth is the disclosure cell every row reserves, so the text
 // after it starts at one x. The history's GraphAfter connector lines pad by
 // the same cell plus the row's gap, keeping Git's graph glyphs aligned

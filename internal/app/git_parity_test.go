@@ -21,7 +21,7 @@ func parityGitRun(argv []string) git.Result {
 	case strings.Contains(line, " diff --stat "):
 		return git.Result{Stdout: " src/app.go | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"}
 	case strings.Contains(line, " log "):
-		return git.Result{Stdout: "aaaabbbbccccdddd\x1faaaabbb\x1fAda\x1f1762764001\x1fada@example.com\x1f\x1fHEAD -> feat/parity\x1fremote commit\n"}
+		return git.Result{Stdout: "aaaabbbbccccdddd\x1faaaabbb\x1fAda\x1f1762764001\x1fada@example.com\x1fffff000000000000\x1fHEAD -> feat/parity\x1fremote commit\n"}
 	case strings.Contains(line, "worktree list"):
 		return git.Result{Stdout: "worktree /work\nHEAD aaaabbbbccccdddd\nbranch refs/heads/feat/parity\n\nworktree /work-topic\nHEAD bbbbccccdddd0000\nbranch refs/heads/topic\n\n"}
 	case strings.Contains(line, " branch "):
@@ -127,6 +127,10 @@ func TestGitLocalAndRemotePanelStateMatch(t *testing.T) {
 		len(localData.Log.Commits) != 1 || len(localData.Worktrees) != 2 ||
 		len(localData.Branches) != 2 {
 		t.Fatalf("fixture panel data = %+v", localData)
+	}
+	if commit := localData.Log.Commits[0]; commit.Email != "ada@example.com" ||
+		commit.Parents != "ffff000000000000" || commit.Refs != "HEAD -> feat/parity" {
+		t.Fatalf("log commit = %+v, want email, parents and refs preserved", commit)
 	}
 
 	entry := git.Entry{X: "M", Y: " ", Path: "src/app.go"}

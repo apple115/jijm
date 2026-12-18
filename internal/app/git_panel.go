@@ -132,15 +132,22 @@ type gitPanelState struct {
 	review       gitReviewState
 	repositories gitRepositories
 	historyTab   bool
-	split        bool
-	moreOpen     bool // the header's overflow menu is open
-	open         bool
-	loading      bool
-	pending      bool // a newer request waited while one was in flight
-	busy         bool // a background load is running
-	seq          int
-	req          gitRequest
-	data         gitData
+	// chatTree is the chat tools card's read-only Tree pane. It sits beside
+	// historyTab so selecting Tree never changes History's selected commit;
+	// treeSearch and treeLocate are cleared whenever Tree stops showing.
+	chatTree      bool
+	treeSearch    string
+	treeLocate    string
+	treeLocateSeq int
+	split         bool
+	moreOpen      bool // the header's overflow menu is open
+	open          bool
+	loading       bool
+	pending       bool // a newer request waited while one was in flight
+	busy          bool // a background load is running
+	seq           int
+	req           gitRequest
+	data          gitData
 	// remote is the remote-chat loader's bookkeeping. It lives beside the
 	// local fields because the panel shows one target at a time.
 	remote remoteGitPanel
@@ -321,6 +328,9 @@ func (a *App) toggleGitPanel() {
 	a.git.seq++
 	a.git.pending = false
 	a.git.loading = false
+	if a.git.chatTree {
+		a.clearChatGitTreeSearch()
+	}
 	a.git.selectedPath = ""
 	a.git.selectedCommit = git.Commit{}
 	a.git.allChanges = false
@@ -715,6 +725,10 @@ func (a *App) ensureWorkbenchGitDefaultDiff() {
 func (a *App) switchGitHistoryTab(history bool) {
 	wasHistory := a.git.historyTab
 	a.closeGitReview()
+	if a.git.chatTree {
+		a.git.chatTree = false
+		a.clearChatGitTreeSearch()
+	}
 	a.git.historyTab = history
 	if history && !wasHistory && !a.gitToolsShown() {
 		// Entering the chat card's history starts with every commit closed.
@@ -1103,6 +1117,9 @@ func (a *App) startGitLogLoad() {
 					Short:   commit.Short,
 					Subject: commit.Subject,
 					Author:  commit.Author,
+					Email:   commit.Email,
+					Parents: commit.Parents,
+					Refs:    commit.Refs,
 					Time:    commit.TimeMS / 1000,
 				})
 			}

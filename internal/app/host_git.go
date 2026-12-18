@@ -358,6 +358,9 @@ func fetchGitHost(ctx context.Context, g host.Git, ref host.ProjectRef, repo str
 				Short:   commit.Short,
 				Subject: commit.Subject,
 				Author:  commit.Author,
+				Email:   commit.Email,
+				Parents: commit.Parents,
+				Refs:    commit.Refs,
 				// The wire carries Unix milliseconds; the panel's commits are
 				// Unix seconds.
 				Time: commit.TimeMS / 1000,

@@ -246,6 +246,9 @@ type CommitSummary struct {
 	Short   string `json:"short"`
 	Subject string `json:"subject"`
 	Author  string `json:"author"`
+	Email   string `json:"email,omitempty"`
+	Parents string `json:"parents,omitempty"`
+	Refs    string `json:"refs,omitempty"`
 	TimeMS  int64  `json:"time_ms"`
 }
 

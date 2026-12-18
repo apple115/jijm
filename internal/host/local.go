@@ -337,7 +337,8 @@ func (g localGit) LogSearch(ctx context.Context, project ProjectRef, repo string
 	for _, commit := range log.Commits {
 		out = append(out, CommitSummary{
 			Hash: commit.Hash, Short: commit.Short, Subject: commit.Subject,
-			Author: commit.Author, TimeMS: commit.Time * 1000,
+			Author: commit.Author, Email: commit.Email, Parents: commit.Parents, Refs: commit.Refs,
+			TimeMS: commit.Time * 1000,
 		})
 	}
 	return out, nil
@@ -465,6 +466,9 @@ func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, c
 				Short:   commit.Short,
 				Subject: commit.Subject,
 				Author:  commit.Author,
+				Email:   commit.Email,
+				Parents: commit.Parents,
+				Refs:    commit.Refs,
 				TimeMS:  commit.Time * 1000,
 			})
 		}

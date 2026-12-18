@@ -110,13 +110,16 @@ func (a *App) chatTools() {
 
 func (a *App) chatGitPanel() {
 	ui.Column().Label("chat tools").Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
+		cur := sel(a, func() string {
+			if a.git.chatTree {
+				return "tree"
+			}
+			if a.git.historyTab {
+				return "history"
+			}
+			return "changes"
+		})
 		ui.Row().Label("chat tools toolbar").Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(0, 10, 0, 8), s.Gap(4), s.Align(s.Center)).DragWindow().Children(func() {
-			cur := sel(a, func() string {
-				if a.git.historyTab {
-					return "history"
-				}
-				return "changes"
-			})
 			ui.Row().Label("chat tools tabs").Style(s.Height(22), s.Padding(0, 2), s.Radius(7), s.Background(s.Palette.SurfaceHover), s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				miniTab := func(label, text, key string, fn func()) {
 					b := ui.ButtonBase().KeepFocus().Label(label).Style(s.Height(18), s.Padding(0, 7), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
@@ -145,8 +148,15 @@ func (a *App) chatGitPanel() {
 				}
 				miniTab("git tab changes", "Changes", "changes", func() { a.switchGitHistoryTab(false) })
 				miniTab("git tab history", "History", "history", func() { a.switchGitHistoryTab(true) })
+				miniTab("git tab tree", "Tree", "tree", func() { a.switchChatGitTree() })
 			})
-			ui.Row().Style(s.Grow(1))
+			ui.DynamicOn(cur.Get, func(tab string) {
+				if tab == "tree" {
+					a.chatGitTreeSearch()
+					return
+				}
+				ui.Row().Style(s.Grow(1))
+			})
 			iconButton(jui.IconRefresh, "refresh git", i18n.T("Refresh", "刷新"), false, a.refreshGitPanel)
 		})
 		a.gitActionNotice()
@@ -168,13 +178,15 @@ func (a *App) chatGitPanel() {
 		ui.Show(func() bool { return message.Get() != "" }, func() {
 			ui.Text(message).Style(s.Padding(14), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		}, func() {
-			history := sel(a, func() bool { return a.git.historyTab })
-			ui.DynamicOn(history.Get, func(onHistory bool) {
-				if onHistory {
+			ui.DynamicOn(cur.Get, func(tab string) {
+				switch tab {
+				case "history":
 					a.chatGitHistoryPane()
-					return
+				case "tree":
+					a.chatGitTreePane()
+				default:
+					a.chatGitChangesPane()
 				}
-				a.chatGitChangesPane()
 			})
 		})
 	})
