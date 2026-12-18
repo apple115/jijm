@@ -88,6 +88,8 @@ func (a *App) chatTools() {
 			switch current {
 			case inspectorGit:
 				a.chatGitPanel()
+			case inspectorAgentChanges:
+				a.agentChangesPanel()
 			case inspectorFiles:
 				ui.Column().Label("files panel").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 					a.chatToolHeader("files header", func() {

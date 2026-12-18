@@ -130,6 +130,23 @@ type ChatFileOrigin struct {
 	Err       string
 }
 
+// ChatFileEdit is one file-writing tool call's own edit, as its input
+// carried it: a replaced span's old and new text, a write's whole new
+// text, or one apply_patch file body's unified patch. The Agent changes
+// panel replays these in order against the file's current text to rebuild
+// the text before this chat's edits, which is the context a bare patch or
+// a `git diff -U3` hunk cannot show. Ops live only in memory; the raw
+// ToolInput they came from is what persists, and the panel reparses it.
+type ChatFileEdit struct {
+	Kind       string // replace, write or patch
+	OldText    string
+	NewText    string
+	Patch      string
+	AddFile    bool
+	DeleteFile bool
+	ReplaceAll bool
+}
+
 type ChatFileRef struct {
 	Path           string
 	Dir            bool
@@ -139,6 +156,7 @@ type ChatFileRef struct {
 	Counted        bool
 	Added, Deleted int
 	Patch          string
+	Ops            []ChatFileEdit
 	// Truncated marks a tool diff too large to keep. Silently dropping the
 	// chip would leave the file looking like a plain read, so the row says
 	// the diff was not kept.

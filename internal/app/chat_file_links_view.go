@@ -116,6 +116,13 @@ func chatTextFiles(text string) []chatFileRef {
 // immediately before this reply, successful and finished, keep only edits and
 // writes. Every path is named relative to the chat's project; a reference
 // that lives outside it is dropped rather than drawn as an absolute location.
+//
+// A call's files are reparsed from its raw input first: the persisted and
+// live projections carry the input reliably, while their recorded file
+// chips (paths, patches, counts) are often empty — that emptiness is what
+// made this list vanish for whole conversations. Reparsed edits also carry
+// their own old/new spans, so a row's ± counts come from the ops when no
+// result patch ever landed.
 func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatFileRef {
 	var refs []chatFileRef
 	for i := len(a.chat) - 1; i >= 0; i-- {
@@ -130,10 +137,7 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 			if a.messageFileOrigin(tool) != origin {
 				continue
 			}
-			for _, ref := range completedChatFiles(tool) {
-				if !ref.Tool || ref.Dir {
-					continue
-				}
+			for _, ref := range turnChangeRefs(tool) {
 				path, ok := a.chatChangePath(origin, ref.Path)
 				if !ok {
 					continue
@@ -144,8 +148,33 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 		}
 		break
 	}
+	for i := range refs {
+		if !refs[i].Counted && len(refs[i].Ops) > 0 {
+			refs[i].Added, refs[i].Deleted = agentOpsCounts(refs[i].Ops)
+			refs[i].Counted = true
+		}
+	}
 	slices.SortStableFunc(refs, func(x, y chatFileRef) int { return strings.Compare(x.Path, y.Path) })
 	return refs
+}
+
+// turnChangeRefs is one completed tool call's changed files, reparsed from
+// its input when that yields edits, else its recorded chips. An unfinished
+// or failed call contributes nothing.
+func turnChangeRefs(tool ChatItem) []chatFileRef {
+	refs := chatToolFiles(tool.ToolName, tool.ToolInput)
+	if len(refs) == 0 {
+		refs = completedChatFiles(tool)
+	} else if !tool.ToolDone || !tool.ToolOK {
+		return nil
+	}
+	var out []chatFileRef
+	for _, ref := range refs {
+		if ref.Tool && !ref.Dir {
+			out = append(out, ref)
+		}
+	}
+	return out
 }
 
 // chatChangePath names one changed file relative to the chat's project root.
@@ -249,7 +278,7 @@ func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRe
 func chatChangeTotals(refs []chatFileRef) (added, deleted int, ok bool) {
 	counted := 0
 	for _, ref := range refs {
-		if !ref.Counted || ref.Patch == "" {
+		if !ref.Counted {
 			continue
 		}
 		counted++
@@ -267,10 +296,10 @@ func (a *App) chatChangeRow(origin chatFileOrigin, ref chatFileRef) {
 	switch {
 	case ref.Truncated:
 		tip += "\n本次改动过大，差异未保留"
-	case ref.Counted && ref.Patch != "":
+	case ref.Counted:
 		tip += fmt.Sprintf("\n本次改动 +%d −%d", ref.Added, ref.Deleted)
 	}
-	tip += "\n点击打开，右键查看差异"
+	tip += "\n点击在侧边栏查看改动，右键打开文件"
 	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Radius(6), s.Gap(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("chat file " + ref.Path).Tooltip(tip)
 	row.Children(func() {
@@ -284,15 +313,19 @@ func (a *App) chatChangeRow(origin chatFileOrigin, ref chatFileRef) {
 		switch {
 		case ref.Truncated:
 			ui.Text("差异过大").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
-		case ref.Counted && ref.Patch != "":
-			ui.Textf("+%d", ref.Added).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
-				Success), s.SingleLine(true), s.NoShrink(true))
-			ui.Textf("−%d", ref.Deleted).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
-				Danger), s.SingleLine(true), s.NoShrink(true))
+		case ref.Counted:
+			if ref.Added > 0 {
+				ui.Textf("+%d", ref.Added).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+					Success), s.SingleLine(true), s.NoShrink(true))
+			}
+			if ref.Deleted > 0 {
+				ui.Textf("−%d", ref.Deleted).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+					Danger), s.SingleLine(true), s.NoShrink(true))
+			}
 		}
 	})
 	row.OnClick(func() {
-		a.openChatFile(origin, ref, nil)
+		a.openAgentChangeFileInPanel(origin, ref.Path)
 	})
 	row.ContextMenu(func(m *ui.Menu) { a.chatFileContextMenu(m, origin, ref) })
 }

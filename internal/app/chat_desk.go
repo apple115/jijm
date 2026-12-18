@@ -39,7 +39,7 @@ func (a *App) chatToolsVisible() bool {
 	if chat := a.activeBotChat(); chat != nil {
 		return !a.botMemoryVisible(chat)
 	}
-	return a.git.open && (a.inspector.tab == inspectorGit || a.inspector.tab == inspectorFiles)
+	return a.git.open && (a.inspector.tab == inspectorGit || a.inspector.tab == inspectorFiles || a.inspector.tab == inspectorAgentChanges)
 }
 
 // deskSurface is what the desk's main card shows. The rail and the cards stay

@@ -349,6 +349,7 @@ func (a *App) conversationColumn() {
 				ui.Row().Label("composer status line").Style(s.Width(s.Fill), s.AlignSelf(s.Start), s.Height(24), s.Gap(2), s.Align(s.Center), s.Margin(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
 					a.chatGitToggle()
 					ui.Spacer()
+					a.agentChangeToggle()
 					a.chatToolsToggle()
 					a.chatTerminalToggle()
 				})

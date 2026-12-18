@@ -28,6 +28,10 @@ const (
 	// it in the strip.
 	inspectorBoard
 	inspectorSSHResources
+	// inspectorAgentChanges is this conversation's own change journal:
+	// what the Agent wrote and edited here, with whole-file context. It
+	// is not a Git tab and sits last so Cmd+1..5 keep their tabs.
+	inspectorAgentChanges
 )
 
 // inspectorState is the tab the inspector shows. Whether it is open stays on
@@ -141,6 +145,8 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 	switch tab {
 	case inspectorFiles:
 		a.ensureFilesLoaded()
+	case inspectorAgentChanges:
+		a.loadAgentChangeFiles()
 	case inspectorMemory:
 		a.ensureProjectMemoryLoaded()
 	case inspectorGitHub:
@@ -190,6 +196,8 @@ func (a *App) refreshInspectorBinding() {
 	switch a.inspector.tab {
 	case inspectorFiles:
 		a.ensureFilesLoaded()
+	case inspectorAgentChanges:
+		a.loadAgentChangeFiles()
 	case inspectorMemory:
 		a.ensureProjectMemoryLoaded()
 	case inspectorGitHub:

@@ -11,13 +11,13 @@ import (
 func chatFileTool(name string) string {
 	name = strings.TrimPrefix(name, "functions.")
 	switch strings.ToLower(name) {
-	case "read":
+	case "read", "read_file", "readfile", "view_file", "viewfile":
 		return "read"
-	case "edit", "multiedit":
+	case "edit", "multiedit", "edit_file", "editfile", "replace_file_content", "str_replace":
 		return "edit"
-	case "write":
+	case "write", "write_file", "writefile", "write_to_file", "writetofile", "create_file":
 		return "write"
-	case "apply_patch", "applypatch":
+	case "apply_patch", "applypatch", "patch":
 		return "patch"
 	}
 	return ""
@@ -55,7 +55,103 @@ func chatToolFiles(name string, input json.RawMessage) []chatFileRef {
 	if kind == "read" && in.Offset > 0 {
 		ref.Line = in.Offset
 	}
+	if kind != "read" {
+		// The edit itself rides along for the Agent changes panel, which
+		// replays it against the file's current text. Counts stay with the
+		// result's structured patch; the input alone never invents stats.
+		ref.Ops = chatToolEdits(kind, input)
+	}
 	return []chatFileRef{ref}
+}
+
+// chatToolInputField reads one string field of a tool input, matching keys
+// case-insensitively: Claude writes old_string, pi writes oldText and agy
+// writes OldText, while the JSON tags above only know the first spelling.
+func chatToolInputField(input json.RawMessage, keys ...string) (string, bool) {
+	var object map[string]json.RawMessage
+	if json.Unmarshal(input, &object) != nil {
+		return "", false
+	}
+	for _, key := range keys {
+		for name, raw := range object {
+			if !strings.EqualFold(name, key) {
+				continue
+			}
+			var value string
+			if json.Unmarshal(raw, &value) == nil {
+				return value, true
+			}
+		}
+	}
+	return "", false
+}
+
+func chatToolInputBool(input json.RawMessage, keys ...string) bool {
+	var object map[string]json.RawMessage
+	if json.Unmarshal(input, &object) != nil {
+		return false
+	}
+	for _, key := range keys {
+		for name, raw := range object {
+			if !strings.EqualFold(name, key) {
+				continue
+			}
+			var value bool
+			if json.Unmarshal(raw, &value) == nil && value {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// chatToolEdits reads one writing tool call's own edits from its input, so
+// the Agent changes panel can rebuild the file before this chat's edits.
+// A write carries only the new whole text; an edit carries its replaced
+// spans. Anything missing or oversized is skipped rather than guessed.
+func chatToolEdits(kind string, input json.RawMessage) []chatFileEdit {
+	if len(input) > chatFileTextLimit {
+		return nil
+	}
+	switch kind {
+	case "write":
+		content, ok := chatToolInputField(input, "content", "file_text", "filetext", "text")
+		if !ok {
+			return nil
+		}
+		return []chatFileEdit{{Kind: "write", NewText: content}}
+	case "edit":
+		// One replaced span, spelled old_string/new_string by Claude and
+		// oldText/newText by pi and agy.
+		if oldText, ok := chatToolInputField(input, "old_string", "oldstring", "old_source", "oldsource", "old_text", "oldtext"); ok {
+			newText, _ := chatToolInputField(input, "new_string", "newstring", "new_source", "newsource", "new_text", "newtext")
+			if oldText != "" || newText != "" {
+				return []chatFileEdit{{
+					Kind: "replace", OldText: oldText, NewText: newText,
+					ReplaceAll: chatToolInputBool(input, "replace_all", "replaceall"),
+				}}
+			}
+			return nil
+		}
+		var in struct {
+			Edits []struct {
+				OldText string `json:"oldText"`
+				NewText string `json:"newText"`
+			} `json:"edits"`
+		}
+		if json.Unmarshal(input, &in) != nil {
+			return nil
+		}
+		var ops []chatFileEdit
+		for _, e := range in.Edits {
+			if e.OldText == "" && e.NewText == "" {
+				continue
+			}
+			ops = append(ops, chatFileEdit{Kind: "replace", OldText: e.OldText, NewText: e.NewText})
+		}
+		return ops
+	}
+	return nil
 }
 
 // apply_patch's explicit file directives are not a prose filename scanner.
@@ -100,6 +196,19 @@ func chatApplyPatchFiles(patch string) []chatFileRef {
 		if valid && ref.Added+ref.Deleted > 0 {
 			ref.Counted = true
 			ref.Patch = "*** Begin Patch\n" + strings.Join(lines[start:i], "\n") + "\n*** End Patch\n"
+		}
+		// The body itself is the edit, kept for the Agent changes panel even
+		// when it carries no counted line (a pure context touch).
+		if valid {
+			body := strings.Join(lines[start:i], "\n") + "\n"
+			switch kind {
+			case "*** Add File":
+				ref.Ops = []chatFileEdit{{Kind: "patch", Patch: body, AddFile: true}}
+			case "*** Update File":
+				ref.Ops = []chatFileEdit{{Kind: "patch", Patch: body}}
+			case "*** Delete File":
+				ref.Ops = []chatFileEdit{{Kind: "patch", Patch: body, DeleteFile: true}}
+			}
 		}
 		refs = mergeChatFileRefs(refs, []chatFileRef{ref}, "")
 		if len(refs) >= chatFileLimit {
@@ -162,6 +271,7 @@ func chatStructuredPatch(path string, hunks []chatStructuredHunk) (chatFileRef, 
 		}
 	}
 	ref.Patch, ref.Counted = patch.String(), true
+	ref.Ops = []chatFileEdit{{Kind: "patch", Patch: ref.Patch}}
 	return ref, true
 }
 

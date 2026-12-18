@@ -76,6 +76,8 @@ type (
 	ChatQuestionDraft    = core.ChatQuestionDraft
 	ChatFileOrigin       = core.ChatFileOrigin
 	ChatFileRef          = core.ChatFileRef
+	ChatFileEdit         = core.ChatFileEdit
+	chatFileEdit         = core.ChatFileEdit
 	filesTarget          = core.FilesTarget
 	chatFileOrigin       = core.ChatFileOrigin
 	chatFileRef          = core.ChatFileRef

@@ -265,6 +265,7 @@ func mergeChatFileRefs(dst, src []chatFileRef, root string) []chatFileRef {
 		old.Counted = old.Counted && ref.Counted
 		old.Added += ref.Added
 		old.Deleted += ref.Deleted
+		old.Ops = append(old.Ops, ref.Ops...)
 		if old.Truncated || len(old.Patch)+len(ref.Patch) > chatFileTextLimit {
 			// Once the combined patch is over the limit it cannot come
 			// back under it by adding more; keep the fact so the row can
@@ -282,6 +283,7 @@ func completedChatFiles(item ChatItem) []chatFileRef {
 	if !item.ToolDone || !item.ToolOK {
 		for i := range refs {
 			refs[i].Counted, refs[i].Patch, refs[i].Tool, refs[i].Truncated = false, "", false, false
+			refs[i].Ops = nil
 		}
 	}
 	return refs

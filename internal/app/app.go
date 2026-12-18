@@ -250,6 +250,7 @@ type App struct {
 	// terminals share (inspector.go, terminal_panel.go, files_panel.go,
 	// project_memory_panel.go, github_panel.go, terminals.go, shell.go).
 	inspector     inspectorState
+	agentChanges  agentChangesState
 	chatTerm      chatTerminalDockState
 	files         filesPanelState
 	diagrams      diagramState

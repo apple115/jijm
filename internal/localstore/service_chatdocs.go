@@ -1000,12 +1000,17 @@ func docAnswersField(item *doc.Item, name string) map[string]string {
 }
 
 // SameChatFileRefs compares two file chip lists element by element.
+// Ops are not persisted, so they never take part: only the stored
+// fields of each chip are compared.
 func SameChatFileRefs(a, b []core.ChatFileRef) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if a[i] != b[i] {
+		x, y := a[i], b[i]
+		if x.Path != y.Path || x.Dir != y.Dir || x.Line != y.Line || x.Anchor != y.Anchor ||
+			x.Tool != y.Tool || x.Counted != y.Counted || x.Added != y.Added || x.Deleted != y.Deleted ||
+			x.Patch != y.Patch || x.Truncated != y.Truncated {
 			return false
 		}
 	}

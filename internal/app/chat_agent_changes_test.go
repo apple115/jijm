@@ -1,0 +1,305 @@
+package app
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestAgentChangeEditsFromToolInputs(t *testing.T) {
+	claude := ChatItem{Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
+		ToolInput: json.RawMessage(`{"file_path":"a.go","old_string":"x\n","new_string":"y\n","replace_all":true}`)}
+	refs := chatToolFiles(claude.ToolName, claude.ToolInput)
+	if len(refs) != 1 || len(refs[0].Ops) != 1 || refs[0].Ops[0].Kind != "replace" ||
+		refs[0].Ops[0].OldText != "x\n" || refs[0].Ops[0].NewText != "y\n" || !refs[0].Ops[0].ReplaceAll {
+		t.Fatalf("claude edit ops = %+v", refs)
+	}
+	pi := json.RawMessage(`{"path":"b.go","edits":[{"oldText":"1\n","newText":"2\n"},{"oldText":"3\n","newText":"4\n"}]}`)
+	refs = chatToolFiles("edit", pi)
+	if len(refs) != 1 || len(refs[0].Ops) != 2 || refs[0].Ops[1].NewText != "4\n" {
+		t.Fatalf("pi edit ops = %+v", refs)
+	}
+	agy := json.RawMessage(`{"Path":"c.go","OldText":"a","NewText":"b"}`)
+	refs = chatToolFiles("edit_file", agy)
+	if len(refs) != 1 || refs[0].Path != "c.go" || len(refs[0].Ops) != 1 || refs[0].Ops[0].NewText != "b" {
+		t.Fatalf("agy edit ops = %+v", refs)
+	}
+	w := json.RawMessage(`{"file_path":"d.go","content":"package d\n"}`)
+	refs = chatToolFiles("write_file", w)
+	if len(refs) != 1 || refs[0].Path != "d.go" || len(refs[0].Ops) != 1 || refs[0].Ops[0].Kind != "write" {
+		t.Fatalf("write ops = %+v", refs)
+	}
+	if got := chatToolFiles("Read", json.RawMessage(`{"file_path":"a.go"}`)); len(got) != 1 || len(got[0].Ops) != 0 {
+		t.Fatalf("read must carry no ops = %+v", got)
+	}
+	if got := chatToolFiles("Bash", json.RawMessage(`{"command":"sed -i s/x/y/ a.go"}`)); len(got) != 0 {
+		t.Fatalf("bash must invent no files = %+v", got)
+	}
+}
+
+func TestAgentChangeBeforeAfter(t *testing.T) {
+	home := "package p\n\nfunc a() {\n\told()\n}\n"
+	edited := "package p\n\nfunc a() {\n\tnew()\n\tmore()\n}\n"
+	ops := []chatFileEdit{{Kind: "replace", OldText: "\told()\n", NewText: "\tnew()\n\tmore()\n"}}
+	before, ok := agentChangeBeforeAfter(edited, ops)
+	if !ok || before != home {
+		t.Fatalf("replace inverse = %q ok=%v", before, ok)
+	}
+	// Two edits to one file invert newest-first.
+	ops = append(ops, chatFileEdit{Kind: "replace", OldText: "func a()", NewText: "func b()"})
+	edited2 := strings.Replace(edited, "func a()", "func b()", 1)
+	before, ok = agentChangeBeforeAfter(edited2, ops)
+	if !ok || before != home {
+		t.Fatalf("two-edit inverse = %q ok=%v", before, ok)
+	}
+	// A file this chat created inverts to empty.
+	if before, ok = agentChangeBeforeAfter("package d\n", []chatFileEdit{{Kind: "write", NewText: "package d\n"}}); !ok || before != "" {
+		t.Fatalf("create inverse = %q ok=%v", before, ok)
+	}
+	// A write over a pre-existing file cannot be inverted.
+	if _, ok = agentChangeBeforeAfter("x\n", []chatFileEdit{{Kind: "replace", OldText: "x\n", NewText: "y\n"}, {Kind: "write", NewText: "x\n"}}); ok {
+		t.Fatal("write over existing file claimed an inverse")
+	}
+	// A pure deletion lost its insertion point.
+	if _, ok = agentChangeBeforeAfter("a\nc\n", []chatFileEdit{{Kind: "replace", OldText: "b\n", NewText: ""}}); ok {
+		t.Fatal("pure deletion claimed an inverse")
+	}
+	// An apply_patch body is its own inverse.
+	patch := "*** Update File: a.go\n@@\n-\told()\n+\tnew()\n*** End Patch\n"
+	patchOps := []chatFileEdit{{Kind: "patch", Patch: patch}}
+	patched := strings.Replace(home, "\told()\n", "\tnew()\n", 1)
+	before, ok = agentChangeBeforeAfter(patched, patchOps)
+	if !ok || before != home {
+		t.Fatalf("patch inverse = %q ok=%v", before, ok)
+	}
+	if a2, d2 := agentOpsCounts(ops); a2 != 3 || d2 != 2 {
+		t.Fatalf("counts = +%d −%d, want +3 −2", a2, d2)
+	}
+}
+
+func agentChangesFixture(t *testing.T) (*App, *ui.Tester, *chatState, string, chan func()) {
+	t.Helper()
+	settingsFile(t)
+	root := t.TempDir()
+	mainPath := filepath.Join(root, "main.go")
+	original := "package p\n\nfunc a() {\n\tone()\n}\n"
+	if err := os.WriteFile(mainPath, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: root}}
+	a.projectsLoaded = true
+	chat := newChatState("work", "p1")
+	chat.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "改一下"},
+		{ID: "t1", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"main.go","old_string":"\tone()\n","new_string":"\ttwo()\n"}`)},
+		{ID: "t2", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"main.go","old_string":"func a()","new_string":"func b()"}`)},
+		{ID: "t3", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: false,
+			ToolInput: json.RawMessage(`{"file_path":"main.go","old_string":"two()","new_string":"three()"}`)},
+		{ID: "t4", Kind: ChatTool, ToolName: "Bash", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"command":"sed -i s/two/three/ main.go"}`)},
+	}
+	chat.touchItems()
+	a.chats = []*chatState{chat}
+	a.activeChatID = chat.meta.ID
+	a.loadActiveMirror(chat)
+	a.files.rpc = filesTempRPC{root: root}
+	posted := make(chan func(), 16)
+	a.post = func(fn func()) { posted <- fn }
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
+	tt.Frame()
+	return a, tt, chat, original, posted
+}
+
+func TestAgentChangesPanelAggregation(t *testing.T) {
+	a, _, _, _, _ := agentChangesFixture(t)
+	files := a.agentChangeFiles()
+	if len(files) != 1 {
+		t.Fatalf("files = %+v, want the one touched file", files)
+	}
+	f := files[0]
+	if f.Path != "main.go" || len(f.Ops) != 2 {
+		t.Fatalf("file = %+v ops = %+v, want main.go with its two successful edits", f, f.Ops)
+	}
+	sum := a.agentChangeSummary()
+	if sum.files != 1 || sum.added != 2 || sum.deleted != 2 {
+		t.Fatalf("summary = %+v, want 1 file +2 −2", sum)
+	}
+}
+
+func TestAgentChangesPanelOpenAndExpand(t *testing.T) {
+	a, tt, _, original, posted := agentChangesFixture(t)
+	edited := strings.Replace(strings.Replace(original, "\tone()\n", "\ttwo()\n", 1), "func a()", "func b()", 1)
+	if err := os.WriteFile(filepath.Join(a.projects[0].Path, "main.go"), []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.openAgentChanges()
+	if !a.git.open || a.inspector.tab != inspectorAgentChanges || !a.agentChangesOpen() || !a.chatToolsVisible() {
+		t.Fatalf("open state: git.open=%v tab=%v", a.git.open, a.inspector.tab)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("agent changes panel"); !ok {
+		t.Fatalf("panel missing: %q", tt.Texts())
+	}
+	if !tt.HasExactText("Changes") {
+		t.Fatalf("toggle label missing: %q", tt.Texts())
+	}
+	// Expanding the row reads the file and draws the whole-file diff.
+	st := &a.agentChanges
+	st.ensure()
+	st.expanded[a.agentChangeFiles()[0].key()] = true
+	a.loadAgentChangeFiles()
+	tt.Frame()
+	// The read runs on a goroutine; drain posted submits until loaded.
+	for i := 0; i < 80; i++ {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(25 * time.Millisecond):
+		}
+		tt.Frame()
+		if c := st.files[a.agentChangeFiles()[0].key()]; c.loaded {
+			break
+		}
+	}
+	tt.Frame()
+	if _, ok := tt.Find("agent change diff main.go"); !ok {
+		t.Fatalf("diff missing: %q", tt.Texts())
+	}
+	// Closing returns to a closed card, and Git's tab still opens its own.
+	a.toggleAgentChanges()
+	if a.git.open || a.agentChangesOpen() {
+		t.Fatalf("close left card open: git.open=%v", a.git.open)
+	}
+	a.openChatTools(inspectorGit)
+	if !a.git.open || a.inspector.tab != inspectorGit {
+		t.Fatalf("git tab disturbed: tab=%v", a.inspector.tab)
+	}
+}
+
+// TestAgentChangesShots renders the journal open with one file expanded.
+func TestAgentChangesShots(t *testing.T) {
+	if os.Getenv(shotEnv) != "1" {
+		t.Skip("set " + shotEnv + "=1 to write the agent changes screenshots")
+	}
+	dir := filepath.Join(shotRepoRoot(t), ".ryugi", "artifacts", "artboard", "agent-changes")
+	a, tt, _, original, posted := agentChangesFixture(t)
+	edited := strings.Replace(strings.Replace(original, "\tone()\n", "\ttwo()\n", 1), "func a()", "func b()", 1)
+	if err := os.WriteFile(filepath.Join(a.projects[0].Path, "main.go"), []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.openAgentChanges()
+	tt.SetScale(shotScale)
+	tt.Frame()
+	st := &a.agentChanges
+	st.ensure()
+	st.expanded[a.agentChangeFiles()[0].key()] = true
+	a.loadAgentChangeFiles()
+	for i := 0; i < 80; i++ {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(25 * time.Millisecond):
+		}
+		tt.Frame()
+		if c := st.files[a.agentChangeFiles()[0].key()]; c.loaded {
+			break
+		}
+	}
+	tt.Frame()
+	saveShot(t, filepath.Join(dir, "agent-changes.png"), tt)
+}
+
+// TestAssistantChangeListFromToolInput pins the reported disappearance:
+// rows restored from the document or the live wire carry their edits in
+// ToolInput but an empty Files chip list, and the reply's change list
+// must rebuild its files and counts from the input alone.
+func TestAssistantChangeListFromToolInput(t *testing.T) {
+	a, tt, origin, _ := chatChangeFixture(t, []ChatItem{
+		{ID: "tool:edit", ToolName: "Edit", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/internal/app/view.go","old_string":"one\n","new_string":"two\nthree\n"}`)},
+		{ID: "tool:write", ToolName: "Write", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/new.go","content":"package n\n"}`)},
+		{ID: "tool:failed", ToolName: "Edit", ToolDone: true, ToolOK: false,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/internal/app/view.go","old_string":"two\n","new_string":"four\n"}`)},
+	})
+	item := a.active().items[len(a.active().items)-1]
+	refs := a.assistantChangeFiles(item, origin)
+	if len(refs) != 2 {
+		t.Fatalf("refs = %+v, want the turn's two changed files", refs)
+	}
+	if refs[0].Path != "internal/app/view.go" || !refs[0].Counted || refs[0].Added != 2 || refs[0].Deleted != 1 {
+		t.Fatalf("edit row = %+v, want view.go +2 −1 from its ops", refs[0])
+	}
+	if refs[1].Path != "new.go" || refs[1].Added != 1 || refs[1].Deleted != 0 {
+		t.Fatalf("write row = %+v, want new.go +1 from its content", refs[1])
+	}
+	if _, ok := tt.Find("chat file internal/app/view.go"); !ok {
+		t.Fatalf("reply rows missing: %q", tt.Texts())
+	}
+	if !tt.HasText("+2") || !tt.HasText("−1") {
+		t.Fatalf("row counts missing: %q", tt.Texts())
+	}
+}
+
+// TestAssistantChangeRowOpensAgentPanel: clicking a reply's file row opens
+// the side journal with that file expanded.
+func TestAssistantChangeRowOpensAgentPanel(t *testing.T) {
+	a, tt, origin, _ := chatChangeFixture(t, []ChatItem{
+		{ID: "tool:edit", ToolName: "Edit", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/internal/app/view.go","old_string":"one\n","new_string":"two\n"}`)},
+	})
+	if err := tt.Click("chat file internal/app/view.go"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.agentChangesOpen() {
+		t.Fatalf("row click did not open the journal: tab=%v open=%v", a.inspector.tab, a.git.open)
+	}
+	key := agentChangeKeyFor(origin, "internal/app/view.go")
+	a.agentChanges.ensure()
+	if !a.agentChanges.expanded[key] {
+		t.Fatalf("clicked file not expanded: %v", a.agentChanges.expanded)
+	}
+	if _, ok := tt.Find("agent changes panel"); !ok {
+		t.Fatalf("journal panel missing: %q", tt.Texts())
+	}
+}
+
+// TestAssistantChangeShots renders the reply's change list, then the
+// journal it opens on a row click.
+func TestAssistantChangeShots(t *testing.T) {
+	if os.Getenv(shotEnv) != "1" {
+		t.Skip("set " + shotEnv + "=1 to write the assistant change screenshots")
+	}
+	dir := filepath.Join(shotRepoRoot(t), ".ryugi", "artifacts", "artboard", "agent-changes")
+	a, tt, _, posted := chatChangeFixture(t, []ChatItem{
+		{ID: "tool:edit", ToolName: "Edit", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/internal/app/view.go","old_string":"one\n","new_string":"two\nthree\n"}`)},
+		{ID: "tool:write", ToolName: "Write", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/new.go","content":"package n\n"}`)},
+	})
+	tt.SetScale(shotScale)
+	tt.Frame()
+	saveShot(t, filepath.Join(dir, "reply-changes.png"), tt)
+	if err := tt.Click("chat file internal/app/view.go"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 40; i++ {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(25 * time.Millisecond):
+		}
+		tt.Frame()
+	}
+	saveShot(t, filepath.Join(dir, "reply-changes-open.png"), tt)
+	_ = a
+}

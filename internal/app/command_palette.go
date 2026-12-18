@@ -129,6 +129,7 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 	}{
 		{inspectorGit, i18n.T("Go to Git", "切换到 Git"), jui.IconGit},
 		{inspectorFiles, i18n.T("Go to Files", "切换到文件"), iconFolder},
+		{inspectorAgentChanges, i18n.T("Go to Agent changes", "切换到 Agent 改动"), iconChatDiff},
 	} {
 		tab := nav.tab
 		all = append(all, commandPaletteItem{
