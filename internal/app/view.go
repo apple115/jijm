@@ -276,21 +276,28 @@ func (a *App) conversationColumn() {
 				ui.Show(sel(a, func() bool { return len(a.chatRows.Get()) == 0 }), func() {
 					a.chatEmptyGuide()
 				}, func() {
-					messages := ui.List(a.chatRows, func(r chatRow) string { return r.key() }, func(row chatRow, lr ui.ListRow) {
-						rows := a.chatRows.Peek()
+					messages := ui.List(a.chatListRows, func(r chatListRow) string { return r.key }, func(row chatListRow, lr ui.ListRow) {
 						i := lr.Index()
 						if bot.Peek() {
-							a.botTranscriptRow(rows, i)
+							rows := a.chatRows.Peek()
+							if i < len(rows) {
+								a.botTranscriptRow(rows, i)
+							}
 							return
 						}
 						ui.Column().Style(s.Width(s.Fill)).Children(func() {
-							if len(row.process) > 0 {
-								a.turnProcessWindow(row)
+							if row.stableProcess {
+								a.turnProcessWindowLive(row.key)
 								return
 							}
-							item := row.item
-							if row.shown != "" {
-								item.Text = row.shown
+							r := row.row
+							if len(r.process) > 0 {
+								a.turnProcessWindow(r)
+								return
+							}
+							item := r.item
+							if r.shown != "" {
+								item.Text = r.shown
 							}
 							switch item.Kind {
 							case ChatUser:

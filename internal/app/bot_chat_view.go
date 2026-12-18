@@ -240,7 +240,7 @@ func (a *App) botSystemRow(rows []chatRow, i int) {
 	row := rows[i]
 	if len(row.process) > 0 {
 		a.botSystemCard("bot system row "+row.key(), func() {
-			a.turnProcessWindow(row)
+			a.turnProcessWindowLive(row.key())
 		})
 		return
 	}

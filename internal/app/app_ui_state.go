@@ -6,7 +6,7 @@ import (
 )
 
 type appViewState struct {
-	chatList      *ui.ListElement[chatRow, string]
+	chatList      *ui.ListElement[chatListRow, string]
 	chatFollowEnd bool
 	// sidebarAccent is the base theme's accent, recorded by sidebar() before
 	// it wraps the pane in sidebarAppearance. That wrapper remaps Accent to a

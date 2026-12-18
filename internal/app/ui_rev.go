@@ -62,6 +62,17 @@ func (a *App) publishChatRows() {
 	}
 	rows, _ := a.activeChatRowsAndKeys()
 	a.chatRows.Set(rows)
+	// The process window owns a long-lived component per turn so its expand,
+	// collapse and live step arrivals animate in place.
+	listRows := make([]chatListRow, len(rows))
+	for i, row := range rows {
+		if len(row.process) > 0 {
+			listRows[i] = chatListRow{key: row.key(), stableProcess: true}
+			continue
+		}
+		listRows[i] = chatListRow{key: row.key(), row: row}
+	}
+	a.chatListRows.Set(listRows)
 }
 
 // uiPublishWhile publishes every frame for as long as cond holds, for a view

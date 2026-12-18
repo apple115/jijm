@@ -83,6 +83,10 @@ type App struct {
 	uiRev        *ui.Store[uint64]
 	uiCtx        *uiContext
 	chatRows     *ui.Signal[[]chatRow]
+	// chatListRows is the virtual list's row identity. Process rows stay the
+	// same list item while their steps change, so the window can animate new
+	// steps in place instead of remounting the whole process block.
+	chatListRows *ui.Signal[[]chatListRow]
 	diagramRev   *ui.Signal[int]
 	chatRowsChat string
 	chatRowsRev  int
@@ -472,6 +476,7 @@ func New(hcPath string) *App {
 		sidebarWidth:     workbenchRailWidth,
 		inspector:        inspectorState{},
 		chatRows:         ui.NewSignalFunc[[]chatRow](nil, nil),
+		chatListRows:     ui.NewSignalFunc[[]chatListRow](nil, nil),
 		diagramRev:       ui.NewSignal(0),
 		outputs:          make(map[string]*TerminalOutput),
 		reading:          make(map[string]bool),

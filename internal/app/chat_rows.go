@@ -15,6 +15,16 @@ type chatRow struct {
 	status toolRunStatus
 }
 
+// chatListRow is what the transcript's virtual list keeps stable between
+// updates. A process row leaves its data out when the view can read it live
+// through chatRows; every other row (and bot transcript rows, whose layout
+// depends on their neighbours) carries the full chatRow snapshot.
+type chatListRow struct {
+	key           string
+	row           chatRow
+	stableProcess bool
+}
+
 // A process row keeps its first step's key as new steps arrive.
 func (r chatRow) key() string {
 	if len(r.process) > 0 {

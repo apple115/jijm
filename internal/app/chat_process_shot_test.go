@@ -48,12 +48,13 @@ func TestRunningProcessPreviewAndInlineToggle(t *testing.T) {
 	if !ok || !tt.HasText("执行中 · 3 步") {
 		t.Fatalf("missing running state: %q", tt.Texts())
 	}
-	for _, line := range []string{"edit chat_process_view.go", "bash go test ./internal/app", "read chat_process_view.go"} {
-		prev, ok := tt.Find(line)
-		if !ok || prev.Y >= step.Y || countText(tt.Texts(), line) != 1 {
-			t.Fatalf("expected %q above the following line exactly once: %q", line, tt.Texts())
+	prev := step
+	for _, line := range []string{"read chat_process_view.go", "bash go test ./internal/app", "edit chat_process_view.go"} {
+		row, ok := tt.Find(line)
+		if !ok || row.Y <= prev.Y || countText(tt.Texts(), line) != 1 {
+			t.Fatalf("expected %q below the preceding line exactly once: %q", line, tt.Texts())
 		}
-		step = prev
+		prev = row
 	}
 	c := a.active()
 	c.items[3].ToolDone, c.items[3].ToolOK = true, true

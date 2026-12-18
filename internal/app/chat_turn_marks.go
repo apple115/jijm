@@ -45,7 +45,7 @@ func chatTurnPreview(text string) string {
 // turn of chatID, keeps them in step as rows arrive or change, and wires
 // hover previews and click-to-jump. Marks read each row's live offset, so
 // they follow the virtual list as rows measure and grow.
-func (a *App) bindChatTurnMarks(list *ui.ListElement[chatRow, string], chatID string) {
+func (a *App) bindChatTurnMarks(list *ui.ListElement[chatListRow, string], chatID string) {
 	ui.Effect(func() {
 		rows := a.chatRows.Get()
 		marks := make([]ui.ScrollMark, 0, len(rows))
