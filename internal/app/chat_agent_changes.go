@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"jijm/internal/host"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -374,15 +373,10 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 // captures only plain values, so the goroutine holds no UI state.
 func (a *App) agentChangeReader(f agentChangeFile) (func() (string, string), bool) {
 	if isRemoteFilesTarget(f.Origin.Target) {
-		panel, ok := a.remoteFilesPanelTarget()
-		if !ok || panel.link == nil || panel.link.State() != remoteChatOnline {
+		files, ref, ok := a.agentChangeRemoteSource()
+		if !ok {
 			return nil, false
 		}
-		files := a.remoteHost(panel).Files()
-		if files == nil {
-			return nil, false
-		}
-		ref := host.ProjectRef{ProjectID: panel.projectID, Machine: panel.host}
 		rel := f.Path
 		return func() (string, string) {
 			ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)

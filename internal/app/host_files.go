@@ -73,6 +73,21 @@ func (a *App) filesSourceFor(target filesTarget) (filesSource, bool) {
 	return localFilesSource(client, target), true
 }
 
+// agentChangeRemoteSource is the Agent changes journal's remote read:
+// the panel target's host Files domain and the project ref its reads
+// name, resolved here so UI files never construct host values directly.
+func (a *App) agentChangeRemoteSource() (host.Files, host.ProjectRef, bool) {
+	panel, ok := a.remoteFilesPanelTarget()
+	if !ok || panel.link == nil || panel.link.State() != remoteChatOnline {
+		return nil, host.ProjectRef{}, false
+	}
+	files := a.remoteHost(panel).Files()
+	if files == nil {
+		return nil, host.ProjectRef{}, false
+	}
+	return files, host.ProjectRef{ProjectID: panel.projectID, Machine: panel.host}, true
+}
+
 // localFilesSource is the host-backed source for one local target: the panel's
 // own machine.exec caller answers its reads, exactly as the desktop always
 // did, and a target on another hc machine runs there.
