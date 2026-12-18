@@ -28,6 +28,7 @@ type workspaceMenuState struct {
 	page      workspaceMenuPage
 	newBranch string
 	err       string
+	observed  observedWorkspaceState
 }
 
 // gitReadsActive reports whether a Git read has a visible consumer: the
@@ -36,7 +37,7 @@ type workspaceMenuState struct {
 // is still being detected from its agent harness run.
 func (a *App) gitReadsActive() bool {
 	return a.git.open || a.workspace.open || a.remoteGitLiveSupported(a.active()) ||
-		a.workspaceAutoBindPending() || a.projectlessHarnessActive()
+		a.workspaceAutoBindPending() || a.projectlessHarnessActive() || a.observedWorkspaceActive()
 }
 
 // agentHarnessRun returns the run whose working directory is this chat's
@@ -87,7 +88,11 @@ func linkedWorktreeMain(worktree string) (string, bool) {
 	if !filepath.IsAbs(gitDir) {
 		gitDir = filepath.Join(worktree, gitDir)
 	}
-	main := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Clean(gitDir))))
+	gitDir = filepath.Clean(gitDir)
+	if filepath.Base(filepath.Dir(gitDir)) != "worktrees" || filepath.Base(filepath.Dir(filepath.Dir(gitDir))) != ".git" {
+		return "", false
+	}
+	main := filepath.Dir(filepath.Dir(filepath.Dir(gitDir)))
 	if main == "" || samePath(main, worktree) {
 		return "", false
 	}
@@ -226,6 +231,15 @@ func (a *App) projectlessHarnessActive() bool {
 func (a *App) syncWorkspaceAutoBind() {
 	c := a.active()
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot || a.chatIsRemote(c) {
+		return
+	}
+	a.syncObservedWorkspace()
+	if a.observedWorkspaceActive() {
+		if target, ok := a.gitTarget(); ok &&
+			(a.git.req.runID != target.runID || a.git.req.on != target.on ||
+				!samePath(a.git.req.cwd, target.cwd)) {
+			a.loadGit()
+		}
 		return
 	}
 	run, ok := a.agentHarnessRun(c)
@@ -385,8 +399,11 @@ func (a *App) setActiveChatWorkspace(repo, worktree string) bool {
 			worktree = ""
 		}
 	}
+	a.dismissObservedWorkspace(c)
 	oldRepo, oldWT := chatWorkspaceRepoWorktree(c)
 	if samePathOrBothEmpty(oldRepo, repo) && samePathOrBothEmpty(oldWT, worktree) {
+		a.syncWorkspaceAutoBind()
+		a.publishUI()
 		return false
 	}
 	return a.assignActiveChatWorkspace(c, p, repo, worktree)
@@ -611,7 +628,7 @@ func (a *App) chatHoverWorkspaceLabel(c *chatState) string {
 		}
 		return ""
 	}
-	repo, worktree := chatWorkspaceRepoWorktree(c)
+	repo, worktree := a.chatEffectiveWorkspace(c)
 	if repo == "" {
 		if run, hasRun := a.agentHarnessRun(c); hasRun && strings.TrimSpace(run.Cwd) != "" {
 			return filepath.Base(filepath.Clean(run.Cwd))
@@ -660,7 +677,7 @@ func (a *App) chatWorkspaceCrumbs() (repoLabel, worktreeLabel string) {
 	if c == nil {
 		return p.Name, ""
 	}
-	repo, worktree := chatWorkspaceRepoWorktree(c)
+	repo, worktree := a.chatEffectiveWorkspace(c)
 	if repo == "" {
 		if a.projectRootIsRepo(p) {
 			return p.Name, ""
@@ -712,7 +729,7 @@ func (a *App) workspaceRepoPaths() []string {
 // workspaceWorktrees lists the active repository's worktrees, always
 // including the main checkout even before the host's list arrives.
 func (a *App) workspaceWorktrees() []git.Worktree {
-	repo, worktree := chatWorkspaceRepoWorktree(a.active())
+	repo, worktree := a.chatEffectiveWorkspace(a.active())
 	if repo == "" {
 		return nil
 	}

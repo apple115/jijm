@@ -124,6 +124,7 @@ func (a *App) syncHostPanelsForActive() {
 		}
 		return
 	}
+	a.syncObservedWorkspace()
 	a.syncWorkspaceAutoBind()
 	a.syncGitPanel()
 	a.syncFilesPanel()

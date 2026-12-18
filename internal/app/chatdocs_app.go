@@ -130,6 +130,10 @@ func (a *App) applyChatDocRefresh(req chatDocRefresh, items []ChatItem, err erro
 	c.touchItems()
 	a.mirrorActive(c)
 	a.pruneChatRowState()
+	if req.chatID == a.activeChatID {
+		a.syncHostPanelsForActive()
+		a.publishUI()
+	}
 }
 
 // mergeDocRefreshRows merges fresh document rows into an existing projection.

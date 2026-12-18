@@ -261,7 +261,7 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 
 			proj, hasProj := a.selectedProject()
 			activeChat := a.active()
-			repoPath, worktreePath := chatWorkspaceRepoWorktree(activeChat)
+			repoPath, worktreePath := a.chatEffectiveWorkspace(activeChat)
 			repoLabel := sum.repo
 			if repoLabel == "" && hasProj {
 				repoLabel = proj.Name

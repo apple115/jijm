@@ -372,16 +372,18 @@ func (a *App) gitTarget() (gitRequest, bool) {
 		return target, false
 	}
 	baseID := gitTargetID(target)
-	// A user chat's saved workspace wins over the shared selector: the chat
-	// chip is the source of truth for where that conversation's Git runs.
+	// A user chat's effective workspace wins over the shared selector: the
+	// chat chip is the source of truth for where that conversation's Git
+	// runs. An observed agent worktree may sit outside the project root, so
+	// it is used directly rather than confined by the project prefix check.
 	if c := a.active(); c != nil && !a.chatIsRemote(c) && ChatRoleOf(c.meta) != ChatRoleBot {
-		repo, worktree := chatWorkspaceRepoWorktree(c)
+		repo, worktree := a.chatEffectiveWorkspace(c)
 		if repo != "" {
 			cwd := repo
 			if worktree != "" {
 				cwd = worktree
 			}
-			if pathWithin(target.cwd, cwd) {
+			if pathWithin(target.cwd, cwd) || a.observedWorkspaceActive() {
 				target.cwd = filepath.Clean(cwd)
 				return target, true
 			}

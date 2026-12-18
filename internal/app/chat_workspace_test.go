@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"jijm/internal/git"
@@ -311,5 +312,105 @@ func TestProjectlessChatFollowsOwnedAgentHarnessRun(t *testing.T) {
 	}
 	if _, ok := a.gitBaseTarget(); ok {
 		t.Fatal("ambiguous projectless chat should not pick a Git target")
+	}
+}
+
+func observedWorkspaceFixture(t *testing.T) (*App, *chatState, string, string) {
+	t.Helper()
+	settingsFile(t)
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	wt := filepath.Join(repo, ".worktrees", "feat")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+filepath.Join(repo, ".git", "worktrees", "feat")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: repo}}
+	a.projectsLoaded = true
+	chat := newChatState("alpha", "p1")
+	a.chats = []*chatState{chat}
+	a.activeChatID = chat.meta.ID
+	chat.meta.RepoPath = repo
+	a.loadActiveMirror(chat)
+	return a, chat, repo, wt
+}
+
+func TestChatWorkspaceObservesAgentWorktreeAcrossEngines(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool string
+		input      string
+	}{
+		{"claude edit", "Edit", `{"file_path":"%WT%/main.go","old_string":"a","new_string":"b"}`},
+		{"pi write", "Write", `{"path":"%WT%/main.go","content":"x"}`},
+		{"codex fileChange", "Edit", `{"changes":[{"path":"%WT%/main.go","kind":"update"}]}`},
+		{"agy edit", "Edit", `{"Path":"%WT%/main.go","OldText":"a","NewText":"b"}`},
+		{"claude worktree create", "Bash", `{"command":"git worktree add .worktrees/feat -b feat"}`},
+		{"shell cd", "Bash", `{"command":"cd .worktrees/feat && gofmt -w main.go"}`},
+		{"pi python -c", "Bash", `{"command":"python3 -c \"from pathlib import Path; Path('.worktrees/feat/main.go').write_text('x')\""}`},
+		{"pi python heredoc", "Bash", `{"command":"cd .worktrees/feat && python3 - <<'PY'\nfrom pathlib import Path\nPath('main.go').write_text('x')\nPY"}`},
+		{"pi python chdir", "Bash", `{"command":"python3 - <<'PY'\nimport os\nos.chdir('.worktrees/feat')\nopen('main.go','w').write('x')\nPY"}`},
+		{"nested bash", "Bash", `{"command":"bash -lc \"cd .worktrees/feat && python3 -c 'print(1)'\""}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, chat, repo, wt := observedWorkspaceFixture(t)
+			input := filepath.ToSlash(tc.input)
+			input = filepath.ToSlash(strings.ReplaceAll(input, "%WT%", wt))
+			chat.items = []ChatItem{{ID: "tool:1", Kind: ChatTool, ToolName: tc.tool, ToolInput: []byte(input)}}
+			repoLabel, wtLabel := a.chatWorkspaceCrumbs()
+			if repoLabel != "jijm" || wtLabel != "feat" {
+				t.Fatalf("crumbs = %q / %q, want jijm / feat", repoLabel, wtLabel)
+			}
+			target, ok := a.gitTarget()
+			if !ok || target.cwd != wt || target.runID != "project:p1" {
+				t.Fatalf("git target = %+v ok=%v, want cwd %q", target, ok, wt)
+			}
+			if !a.gitReadsActive() {
+				t.Fatal("observed worktree should be an active Git consumer")
+			}
+			if repo == "" {
+				t.Fatal("missing repo")
+			}
+		})
+	}
+}
+
+func TestChatWorkspaceObservedWorktreeFollowsNewestWriteAndManualPick(t *testing.T) {
+	a, chat, repo, wt := observedWorkspaceFixture(t)
+	chat.items = []ChatItem{
+		{ID: "tool:1", Kind: ChatTool, ToolName: "Edit", ToolInput: []byte(`{"file_path":"` + filepath.ToSlash(filepath.Join(wt, "main.go")) + `"}`)},
+	}
+	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
+		t.Fatalf("newest worktree edit = %q, want feat", wtLabel)
+	}
+
+	// A newer edit back in the main checkout returns the display there.
+	chat.items = append(chat.items, ChatItem{ID: "tool:2", Kind: ChatTool, ToolName: "Edit", ToolInput: []byte(`{"file_path":"` + filepath.ToSlash(filepath.Join(repo, "main.go")) + `"}`)})
+	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "" {
+		t.Fatalf("edit in main checkout still showed worktree %q", wtLabel)
+	}
+
+	// Editing the worktree again switches back, and a newer plain shell
+	// command that names no worktree does not clear it.
+	chat.items = append(chat.items, ChatItem{ID: "tool:3", Kind: ChatTool, ToolName: "Edit", ToolInput: []byte(`{"file_path":"` + filepath.ToSlash(filepath.Join(wt, "main.go")) + `"}`)})
+	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
+		t.Fatalf("latest worktree edit = %q, want feat", wtLabel)
+	}
+	chat.items = append(chat.items, ChatItem{ID: "tool:3b", Kind: ChatTool, ToolName: "Bash", ToolInput: []byte(`{"command":"go test ./..."}`)})
+	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
+		t.Fatalf("plain shell command cleared worktree: %q", wtLabel)
+	}
+	a.setActiveChatWorkspace(repo, "")
+	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "" {
+		t.Fatalf("manual main workspace pick was overridden by stale observation %q", wtLabel)
+	}
+	chat.items = append(chat.items, ChatItem{ID: "tool:4", Kind: ChatTool, ToolName: "Edit", ToolInput: []byte(`{"file_path":"` + filepath.ToSlash(filepath.Join(wt, "other.go")) + `"}`)})
+	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
+		t.Fatalf("newer worktree edit after manual pick = %q, want feat", wtLabel)
 	}
 }
