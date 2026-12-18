@@ -11,6 +11,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/engine"
+	"jijm/internal/localstore"
 )
 
 func waitPosted(t *testing.T, posted <-chan func(), timeout time.Duration, cond func() bool) bool {
@@ -358,6 +359,59 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestWorkspaceMonitorUsesRuntimeCwdForBotHomeProject(t *testing.T) {
+	docs, err := localstore.OpenService(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer docs.Close()
+	if err := docs.UpsertProject(core.Project{ID: "bot-home", Name: "jijm迭代", BotHome: true}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "internal", "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "internal", "app", "chat_desk.go")
+	if err := os.WriteFile(file, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	posted := make(chan func(), 16)
+	rt := NewChatRuntime(SessionConfig{Cwd: dir, Docs: docs, Post: func(fn func()) { posted <- fn }})
+	defer rt.Stop()
+	c := &runtimeSession{
+		meta:  core.Chat{ID: "chat-home", ProjectID: "bot-home"},
+		items: []core.ChatItem{{ID: "tool:t1", DocID: "d1", Kind: core.ChatTool, ToolName: "Bash"}},
+		turn:  &runtimeTurn{},
+	}
+	rt.chats = map[string]*runtimeSession{"chat-home": c}
+	if cwd, ok := rt.localTurnCwd(c.meta); !ok || cwd != filepath.Clean(dir) {
+		t.Fatalf("localTurnCwd = %q ok=%v, want runtime cwd %q", cwd, ok, dir)
+	}
+	if m := rt.ensureWorkspaceMonitor(dir); m == nil {
+		t.Skip("file watching unavailable on this platform")
+	}
+	cmd := `python3 - <<'PY'
+from pathlib import Path
+p = Path('internal/app/chat_desk.go')
+p.write_text('new\n')
+PY`
+	ev := engine.Event{ToolName: "Bash", ToolID: "t1", Data: mustJSON(t, map[string]any{"command": cmd})}
+	rt.noteWorkspaceToolStart(c, ev)
+	run := exec.Command("bash", "-c", cmd)
+	run.Dir = dir
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("python edit failed: %v\n%s", err, out)
+	}
+	rt.noteWorkspaceToolEnd(c, ev)
+	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[0].Files) == 1 }) {
+		t.Fatal("bot-home python edit was not recorded")
+	}
+	if got := c.items[0].Files[0]; got.Path != "internal/app/chat_desk.go" || got.BeforeText != "old\n" || got.AfterText != "new\n" {
+		t.Fatalf("bot-home ref = %+v", got)
+	}
 }
 
 func TestWorkspaceMonitorLinePatch(t *testing.T) {

@@ -89,10 +89,12 @@ func (r *ChatRuntime) localTurnCwd(meta core.Chat) (string, bool) {
 				break
 			}
 		}
-		if project == nil || !runtimeProjectLocal(*project, r.cfg.Docs.DeviceID()) {
-			return "", false
+		// Mirror prompt(): only a local project with a real path replaces
+		// the host's default cwd. Bot-home / pathless projects run the
+		// engine in cfg.Cwd, so the monitor must watch that same directory.
+		if project != nil && runtimeProjectLocal(*project, r.cfg.Docs.DeviceID()) && strings.TrimSpace(project.Path) != "" {
+			cwd = strings.TrimSpace(core.ChatWorkspaceCwd(project, meta))
 		}
-		cwd = strings.TrimSpace(core.ChatWorkspaceCwd(project, meta))
 	}
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		return "", false
