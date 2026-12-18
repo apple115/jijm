@@ -18,6 +18,14 @@ type appViewState struct {
 	// source instead of reusing the first (bot_avatar_default.go). UI thread
 	// only.
 	botAvatarThemes map[string]ui.ImageSource
+	// chatTurnMarks are the turn markers on the active transcript's scroll
+	// bar, and chatMarkHover the preview of the one the pointer is on.
+	// UI thread only.
+	chatTurnMarks       []chatTurnMark
+	chatMarkHover       bool
+	chatMarkHoverChat   string
+	chatMarkHoverText   string
+	chatMarkHoverAnchor ui.Rect
 }
 
 func (s *appViewState) initViewState() {

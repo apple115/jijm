@@ -172,6 +172,17 @@ func AppAppearance(base *ui.Theme) *ui.Theme {
 		t.Selection = s.RGBA(27, 27, 24, 0.16)
 		t.Focus = s.RGBA(27, 27, 24, 0.20)
 	}
+	// Overlay scroll bars: thin and faint at rest; near an edge the thumb
+	// widens and its track shows, and dragging darkens it.
+	t.ScrollbarWidth = 4
+	t.ScrollbarStyle = ui.ScrollbarStyle{
+		HoverWidth: 8,
+		HoverZone:  14,
+		Track:      t.Border,
+		Thumb:      t.Border.Mix(t.TextMuted, 0.18),
+		Hover:      t.Border.Mix(t.TextMuted, 0.45),
+		Active:     t.Border.Mix(t.TextMuted, 0.72),
+	}
 	return &t
 }
 

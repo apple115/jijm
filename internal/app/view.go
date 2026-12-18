@@ -77,6 +77,7 @@ func (a *App) View() {
 	a.startHousekeeping()
 	ui.Column().Label("window").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		a.workbenchView()
+		a.chatTurnMarkPreview()
 		a.templatesView()
 		a.botGoalsView()
 		a.pathPickerView()
@@ -330,6 +331,7 @@ func (a *App) conversationColumn() {
 					// text field elsewhere its own Escape handling.
 					messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold() })
 					a.chatList = messages
+					a.bindChatTurnMarks(messages, a.activeChatID)
 				})
 			})
 		})

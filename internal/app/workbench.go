@@ -27,8 +27,6 @@ func workbenchHeadless() bool {
 
 func workbenchPageAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
-	t.Scrollbar = base.Border.Mix(base.Background, 0.35)
-	t.ScrollbarWidth = 4
 	return &t
 }
 
