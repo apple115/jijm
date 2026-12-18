@@ -607,13 +607,27 @@ func TestWorkspaceCommandTokensScope(t *testing.T) {
 		{"rm and touch", "rm -f internal/app/gone.go && touch internal/app/new.go", []string{"internal/app/new.go", "internal/app/gone.go"}},
 		{"sed in place", "sed -i.bak 's/a/b/' internal/app/a.go && rm -f internal/app/a.go.bak", []string{"internal/app/a.go"}},
 		{"module files", "python3 - <<'EOF'\np='go.mod'\nopen(p,'w').write('module x')\nEOF", []string{"go.mod"}},
+		{"python reassigns p across files", "python3 - <<'PY'\nfrom pathlib import Path\np=Path('internal/app/a.go')\ns=p.read_text()\nPath(p).write_text(s)\np=Path('internal/app/b.go')\ns=p.read_text()\np.write_text(s)\nPY", []string{"internal/app/a.go", "internal/app/b.go"}},
+		{"python io.open write", "python3 - <<'PY'\nimport io\np='internal/app/a.html'\ns=io.open(p,encoding='utf-8').read()\nio.open(p,'w',encoding='utf-8').write(s)\nPY", []string{"internal/app/a.html"}},
+		{"python read only open and image open", "python3 - <<'PY'\nfrom PIL import Image\nim=Image.open('/tmp/dock.png').convert('RGB')\ns=open('internal/app/a.go', encoding='utf-8').read()\nprint(im.size, len(s))\nPY", nil},
+		{"python loop path writes", "python3 - <<'PY'\nfrom pathlib import Path\nfor name in ['ios/A.swift','ios/B.swift']:\n    p=Path(name); s=p.read_text()\n    p.write_text(s)\nPY", []string{"ios/A.swift", "ios/B.swift"}},
+		{"python string literal fixture is not a write", "python3 - <<'PY'\ns = '''\np='internal/app/fake.go'\nopen(p,'w').write('x')\n'''\nopen('internal/app/real.go','w').write(s)\nPY", []string{"internal/app/real.go"}},
+		{"git checkout paths", "git checkout -- internal/app/a.go internal/app/b.go", []string{"internal/app/a.go", "internal/app/b.go"}},
+		{"bsd sed empty backup suffix", "sed -i '' 's/old/new/' internal/app/a.go", []string{"internal/app/a.go"}},
+		{"rm directory", "rm -rf internal/app/tmpout", []string{"internal/app/tmpout/"}},
+		{"tee append", "echo hi | tee -a internal/app/log.txt", []string{"internal/app/log.txt"}},
+		{"python with open handle", "python3 - <<'PY'\nwith open('internal/app/a.go', 'w') as f:\n    f.write('x')\nPY", []string{"internal/app/a.go"}},
+		{"python write handle outside workspace", "python3 - <<'PY'\nwith open('/tmp/x', 'w') as f:\n    f.write('x')\nPY", nil},
+		{"python Path.open write", "python3 - <<'PY'\nfrom pathlib import Path\np=Path('internal/app/a.go')\np.open('w').write('x')\nPY", []string{"internal/app/a.go"}},
+		{"outside cd redirect is not a claim", "cd /Users/other && printf x >> internal/app/a.go && echo y > b.txt", nil},
+		{"cd inside repo resolves relative targets", "cd internal/app && printf x >> a.go && python3 - <<'PY'\np='b.go'\nopen(p,'w').write('x')\nPY", []string{"internal/app/a.go", "internal/app/b.go"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := workspaceCommandTokens(tc.command)
+			scope := workspaceShellWriteScope(tc.command, "/repo")
 			seen := map[string]bool{}
 			var uniq []string
-			for _, g := range got {
+			for _, g := range scope.targets {
 				if !seen[g] {
 					seen[g] = true
 					uniq = append(uniq, g)
@@ -626,6 +640,30 @@ func TestWorkspaceCommandTokensScope(t *testing.T) {
 				if !seen[w] {
 					t.Fatalf("tokens = %v, missing %q", uniq, w)
 				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceWriteScopeUnknown(t *testing.T) {
+	cases := []struct {
+		name        string
+		command     string
+		wantUnknown bool
+	}{
+		{"read only python is known", "python3 - <<'PY'\nfrom PIL import Image\nim=Image.open('/tmp/a.png')\ns=open('internal/app/a.go', encoding='utf-8').read()\nprint(im.size, len(s))\nPY", false},
+		{"read only commands are known", "sed -n 1,20p internal/app/a.go && rg foo internal/app", false},
+		{"git apply is unknown", "git apply --cached /tmp/payload.patch", true},
+		{"git checkout branch is unknown", "git checkout main", true},
+		{"dynamic python write is unknown", "python3 -c \"open(target, 'w').write('x')\"", true},
+		{"git checkout paths is known", "git checkout -- internal/app/a.go", false},
+		{"staged restore does not touch worktree", "git restore --staged internal/app/a.go", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := workspaceShellWriteScope(tc.command, "/repo")
+			if scope.unknown != tc.wantUnknown {
+				t.Fatalf("unknown = %v, want %v (targets=%v)", scope.unknown, tc.wantUnknown, scope.targets)
 			}
 		})
 	}

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -416,6 +415,7 @@ type workspaceToolClaim struct {
 	exact    map[string]bool
 	globs    []string
 	suffix   []string
+	dirs     []string
 	start    time.Time
 	end      time.Time
 	open     bool
@@ -448,32 +448,17 @@ func (c *workspaceToolClaim) matches(abs, rel string) bool {
 			}
 		}
 	}
+	for _, dir := range c.dirs {
+		if dir == "" || dir == "." || rel == dir || strings.HasPrefix(rel, dir+"/") {
+			return true
+		}
+	}
 	for _, suffix := range c.suffix {
 		if suffix != "" && strings.HasSuffix(rel, suffix) {
 			return true
 		}
 	}
 	return false
-}
-
-var workspaceClaimToken = regexp.MustCompile(`(?:(?:\./|/)?[A-Za-z0-9_.@*?\[\]-]+/)*[A-Za-z0-9_.@*?\[\]-]+\.(?:go|mod|sum|swift|ts|tsx|js|jsx|mjs|cjs|py|rs|md|json|yaml|yml|toml|sql|css|scss|html|sh|bash|zsh|txt|m|mm|h|hh|c|cc|cpp|java|kt|rb|php|vue|svelte|lock|log|csv|xml|proto|graphql|gql|cfg|conf|ini|env|dart|lua|pl|scala|gradle|groovy|cs|fs|vb|asm)\b`)
-
-// workspaceClaimTokens keeps a match only when it is the complete filename.
-// RE2's \b also matches before a dot, so without this check "x.go.bak"
-// would yield a false claim on "x.go".
-func workspaceClaimTokens(text string) []string {
-	var out []string
-	for _, loc := range workspaceClaimToken.FindAllStringIndex(text, -1) {
-		if loc[1] < len(text) {
-			c := text[loc[1]]
-			if c == '.' || c == '_' || c == '-' ||
-				(c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
-				continue
-			}
-		}
-		out = append(out, text[loc[0]:loc[1]])
-	}
-	return out
 }
 
 func (r *ChatRuntime) noteWorkspaceToolStart(c *runtimeSession, ev engine.Event) {
@@ -486,7 +471,7 @@ func (r *ChatRuntime) noteWorkspaceToolStart(c *runtimeSession, ev engine.Event)
 	}
 	root := workspaceCanonicalPath(cwd)
 	claim := workspaceClaimForTool(ev.ToolName, ev.Data, root)
-	if claim == nil || (!claim.fallback && len(claim.exact) == 0 && len(claim.globs) == 0 && len(claim.suffix) == 0) {
+	if claim == nil || (!claim.fallback && len(claim.exact) == 0 && len(claim.globs) == 0 && len(claim.suffix) == 0 && len(claim.dirs) == 0) {
 		return
 	}
 	claim.root, claim.chatID, claim.itemID = root, c.meta.ID, workspaceToolItemID(c, ev.ToolID)
@@ -540,20 +525,78 @@ func workspaceClaimForTool(name string, input json.RawMessage, root string) *wor
 		return nil
 	}
 	command := workspaceToolCommand(input)
-	if !workspaceShellWrites(command) {
-		return nil
-	}
-	tokens := workspaceCommandTokens(command)
-	for _, token := range tokens {
-		claim.addToken(token, root)
+	scope := workspaceShellWriteScope(command, root)
+	for _, target := range scope.targets {
+		claim.addTarget(target, root)
 	}
 	claim.fallback = true
-	if len(claim.exact) == 0 && len(claim.globs) == 0 && len(claim.suffix) == 0 {
+	if len(claim.exact) == 0 && len(claim.globs) == 0 && len(claim.suffix) == 0 && len(claim.dirs) == 0 {
+		if !scope.unknown {
+			return nil
+		}
 		claim.kind = "inferred"
 	} else {
 		claim.kind = "scoped"
 	}
 	return claim
+}
+
+func (c *workspaceToolClaim) addTarget(target, root string) {
+	target = strings.TrimSpace(strings.TrimPrefix(target, "./"))
+	if target == "" {
+		return
+	}
+	if workspaceBackupTarget(target) {
+		return
+	}
+	if strings.HasSuffix(target, "/") {
+		dir := strings.TrimSuffix(target, "/")
+		dir = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(filepath.FromSlash(dir))), "./")
+		if dir == "." || dir == "" {
+			c.dirs = append(c.dirs, ".")
+			return
+		}
+		if strings.HasPrefix(dir, "..") || filepath.IsAbs(dir) {
+			return
+		}
+		c.dirs = append(c.dirs, dir)
+		return
+	}
+	if target == "." {
+		c.dirs = append(c.dirs, ".")
+		return
+	}
+	if strings.ContainsAny(target, "*?[") {
+		c.addToken(target, root)
+		return
+	}
+	if strings.HasPrefix(target, "../") || target == ".." {
+		return
+	}
+	abs := filepath.Join(root, filepath.FromSlash(target))
+	abs = workspaceCanonicalPath(abs)
+	if !filesInsideDir(root, abs) {
+		return
+	}
+	c.exact[abs] = true
+	clean := filepath.ToSlash(filepath.Clean(target))
+	clean = strings.TrimPrefix(clean, "./")
+	if clean != "" && clean != "." && !strings.HasPrefix(clean, "..") {
+		c.suffix = append(c.suffix, "/"+clean)
+	}
+}
+
+func workspaceBackupTarget(target string) bool {
+	if strings.HasSuffix(target, "/") {
+		target = strings.TrimSuffix(target, "/")
+	}
+	base := strings.ToLower(path.Base(filepath.ToSlash(target)))
+	for _, suffix := range []string{".bak", ".orig", ".tmp", ".temp", ".swp", ".swo", "~"} {
+		if strings.HasSuffix(base, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *workspaceToolClaim) addToken(token, root string) {
@@ -593,145 +636,6 @@ func (c *workspaceToolClaim) addToken(token, root string) {
 	}
 }
 
-var workspaceHeredocPattern = regexp.MustCompile(`<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?`)
-
-// workspaceCommandTokens picks path tokens from the parts of a shell command
-// that can write files. Read-only commands glued into the same Bash call
-// (sed -n, rg, git diff, cat without redirect, ...) must not become claims:
-// otherwise an unrelated edit to a file this tool only inspected could be
-// attributed to it. Heredoc bodies are scanned only for script interpreters;
-// cat/tee heredoc content is the new text, not paths being written.
-func workspaceCommandTokens(command string) []string {
-	lines := strings.Split(strings.ReplaceAll(command, "\r\n", "\n"), "\n")
-	var tokens []string
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		tokens = append(tokens, workspaceShellLineTokens(line)...)
-		loc := workspaceHeredocPattern.FindStringSubmatch(line)
-		if loc == nil {
-			continue
-		}
-		delim := loc[1]
-		lower := strings.ToLower(line)
-		script := false
-		for _, name := range []string{"python", "node", "ruby", "perl", "php", "bash -", "sh -", "zsh -"} {
-			if strings.Contains(lower, name) {
-				script = true
-				break
-			}
-		}
-		var body []string
-		for i+1 < len(lines) && strings.TrimRight(lines[i+1], "\r") != delim {
-			i++
-			body = append(body, lines[i])
-		}
-		if i+1 < len(lines) {
-			i++
-		}
-		if script {
-			for _, bl := range body {
-				tokens = append(tokens, workspaceClaimTokens(bl)...)
-			}
-		}
-	}
-	return tokens
-}
-
-func workspaceShellLineTokens(line string) []string {
-	var tokens []string
-	for _, segment := range workspaceShellSegments(line) {
-		if workspaceSegmentReadOnly(segment) {
-			continue
-		}
-		tokens = append(tokens, workspaceClaimTokens(segment)...)
-	}
-	return tokens
-}
-
-// workspaceShellSegments splits one shell line on ; | && || while keeping
-// quoted strings and replacements intact.
-func workspaceShellSegments(line string) []string {
-	var out []string
-	start := 0
-	var quote byte
-	escaped := false
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if c == '\\' && quote != '\'' {
-			escaped = true
-			continue
-		}
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		if c == '\'' || c == '"' || c == '`' {
-			quote = c
-			continue
-		}
-		if c == ';' || c == '|' || c == '&' {
-			out = append(out, line[start:i])
-			if i+1 < len(line) && line[i+1] == c {
-				i++
-			}
-			start = i + 1
-		}
-	}
-	out = append(out, line[start:])
-	return out
-}
-
-func workspaceSegmentReadOnly(segment string) bool {
-	fields := strings.Fields(strings.TrimSpace(segment))
-	for len(fields) > 0 && strings.Contains(fields[0], "=") && !strings.HasPrefix(fields[0], "=") {
-		key := fields[0][:strings.IndexByte(fields[0], '=')]
-		if key == "" || strings.ContainsAny(key, "/-.") {
-			break
-		}
-		fields = fields[1:]
-	}
-	if len(fields) == 0 {
-		return false
-	}
-	cmd := strings.ToLower(filepath.Base(strings.Trim(fields[0], "'\"()")))
-	switch cmd {
-	case "sed":
-		for _, f := range fields[1:] {
-			if f == "-i" || strings.HasPrefix(f, "-i") || f == "--in-place" || strings.HasPrefix(f, "--in-place=") {
-				return false
-			}
-			if f == "-e" || f == "-f" || strings.HasPrefix(f, "--expression") {
-				continue
-			}
-		}
-		return !strings.Contains(segment, " -i") && !strings.Contains(segment, "--in-place")
-	case "cat", "awk":
-		return !strings.Contains(segment, ">")
-	case "go":
-		return len(fields) < 2 || fields[1] != "fmt"
-	case "git":
-		if len(fields) < 2 {
-			return true
-		}
-		switch fields[1] {
-		case "apply", "checkout", "restore", "reset", "clean":
-			return false
-		}
-		return true
-	case "cd", "export", "unset", "sleep", "true", "false", "echo", "printf", "pwd",
-		"which", "ls", "find", "rg", "grep", "egrep", "fgrep", "head", "tail",
-		"wc", "sort", "uniq", "cut", "tr", "stat", "file", "diff", "test":
-		return true
-	}
-	return false
-}
-
 func workspaceToolCommand(input json.RawMessage) string {
 	var object map[string]json.RawMessage
 	if json.Unmarshal(input, &object) != nil {
@@ -747,27 +651,6 @@ func workspaceToolCommand(input json.RawMessage) string {
 		}
 	}
 	return ""
-}
-
-func workspaceShellWrites(command string) bool {
-	if strings.TrimSpace(command) == "" {
-		return false
-	}
-	lower := strings.ToLower(command)
-	for _, marker := range []string{
-		"cat >", "cat >>", "sed -i", "perl -i", "gofmt -w", "go fmt",
-		"tee ", "mv ", "cp ", "rm ", "touch ", "git apply", "patch -p",
-		"write_text(", "writefile(", ".write(", "write_bytes(",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	if strings.Contains(lower, "open(") && (strings.Contains(lower, "'w'") ||
-		strings.Contains(lower, `"w"`) || strings.Contains(lower, "'a'") || strings.Contains(lower, `"a"`)) {
-		return true
-	}
-	return false
 }
 
 func workspaceStructuredPaths(input json.RawMessage, root string) []string {
