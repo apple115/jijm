@@ -311,3 +311,56 @@ func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
 	frame()
 	check("collapsed")
 }
+
+// TestProjectGroupsCollapse checks that a project header folds its chats
+// without folding other projects, and that a filter reveals matches inside
+// a folded project.
+func TestProjectGroupsCollapse(t *testing.T) {
+	a, tt, chat := composerChatFixture(t)
+	other := newChatState("beta chat", "p2")
+	a.projects = append(a.projects, Project{ID: "p2", Name: "other", Path: "/code/other"})
+	a.chats = append(a.chats, other)
+	a.chatsLoaded = true
+	tt.Resize(1280, 800)
+	tt.Frame()
+
+	if _, ok := tt.Find("chat row " + chat.meta.ID); !ok {
+		t.Fatalf("project chat missing before folding: %v", tt.Texts())
+	}
+	if err := tt.Click("project toggle p1"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("chat row " + chat.meta.ID); ok {
+		t.Fatal("folding p1 left its chat row drawn")
+	}
+	if _, ok := tt.Find("history project p1"); !ok {
+		t.Fatal("folding p1 removed its header")
+	}
+	if _, ok := tt.Find("chat row " + other.meta.ID); !ok {
+		t.Fatal("folding p1 hid another project's chat")
+	}
+
+	a.workbenchChatFilter = "alpha"
+	a.workbenchChatFilterOpen = true
+	a.publishUI()
+	tt.Frame()
+	if _, ok := tt.Find("chat row " + chat.meta.ID); !ok {
+		t.Fatalf("filter did not reveal the folded project's match: %v", tt.Texts())
+	}
+	a.workbenchChatFilter = ""
+	a.workbenchChatFilterOpen = false
+	a.publishUI()
+	tt.Frame()
+	if _, ok := tt.Find("chat row " + chat.meta.ID); ok {
+		t.Fatal("clearing the filter did not restore the fold")
+	}
+
+	if err := tt.Click("project toggle p1"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("chat row " + chat.meta.ID); !ok {
+		t.Fatal("expanding p1 did not restore its chat row")
+	}
+}

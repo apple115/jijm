@@ -503,26 +503,51 @@ func (a *App) chatHistory() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.Dynamic(func() {
 					for _, g := range groups.Get() {
-						ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(24), s.Gap(5), s.Padding(4, 4, 0, 8), s.Align(s.Center)).Children(func() {
-							ui.Text(g.name).Style(s.FontSize(11), s.FontWeight(500), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
-							if len(g.chats) > 0 {
-								ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(jui.InkTertiaryColor(t)))
-							}
-							ui.Spacer()
+						collapsed := sel(a, func() bool { return a.sidebarView().collapsed[g.projectID] })
+						filtering := cleanName(a.sidebarFilter) != "" || cleanName(a.workbenchChatFilter) != ""
+						expanded := !collapsed.Get() || filtering
+						ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(26), s.Gap(2), s.Padding(2, 3, 0, 3), s.Align(s.Center)).Children(func() {
+							toggle := ui.ButtonBase().Label("project toggle "+g.projectID).
+								Tooltip(func() string {
+									if collapsed.Get() {
+										return i18n.Tf("Expand %s", "展开 %s", g.name)
+									}
+									return i18n.Tf("Collapse %s", "折叠 %s", g.name)
+								}).
+								Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 4), s.Gap(5), s.Radius(6), s.Align(s.Center), s.Justify(s.Start),
+									s.Hover(s.Background(s.Palette.SurfaceHover)))
+							toggle.Children(func() {
+								chevron := jui.IconChevronDown
+								if !expanded {
+									chevron = jui.IconChevronRight
+								}
+								ui.Icon(chevron).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+								ui.Text(g.name).Style(s.FontSize(11), s.FontWeight(600), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
+								if len(g.chats) > 0 {
+									ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+								}
+							})
+							toggle.OnClick(func() {
+								sv := a.sidebarView()
+								sv.collapsed[g.projectID] = !sv.collapsed[g.projectID]
+								a.publishUI()
+							})
 							if g.schedules {
 								a.projectSchedulesButton(g.projectID)
 							}
 							a.historyChatActions(g.projectID, g.name)
 						})
-						if len(g.bots) > 0 {
-							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Padding(0, 0, 3, 0)).Children(func() {
-								for _, entry := range g.bots {
-									a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(t.Text.Alpha(.04))))
-								}
-							})
-						}
-						for _, chat := range g.chats {
-							a.workbenchChatRow(chat, tr)
+						if expanded {
+							if len(g.bots) > 0 {
+								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Padding(0, 0, 3, 0)).Children(func() {
+									for _, entry := range g.bots {
+										a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(t.Text.Alpha(.04))))
+									}
+								})
+							}
+							for _, chat := range g.chats {
+								a.workbenchChatRow(chat, tr)
+							}
 						}
 					}
 				})
