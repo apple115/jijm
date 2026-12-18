@@ -187,6 +187,13 @@ func (a *App) filesTarget() (filesTarget, bool) {
 			return filesTarget{Key: "run:" + r.ID, On: r.Host, Root: filepath.Clean(root)}, true
 		}
 	}
+	if c := a.active(); c != nil && strings.TrimSpace(c.meta.ProjectID) == "" && ChatRoleOf(c.meta) != ChatRoleBot {
+		if r, ok := a.agentHarnessRun(c); ok {
+			if root := strings.TrimSpace(r.Cwd); root != "" {
+				return filesTarget{Key: "run:" + r.ID, On: r.Host, Root: filepath.Clean(root)}, true
+			}
+		}
+	}
 	if p, ok := a.selectedProject(); ok {
 		if root := strings.TrimSpace(p.Path); root != "" {
 			return filesTarget{

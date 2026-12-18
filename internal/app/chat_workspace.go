@@ -31,10 +31,222 @@ type workspaceMenuState struct {
 }
 
 // gitReadsActive reports whether a Git read has a visible consumer: the
-// inspector tools card, the composer's workspace picker, or the chip of a
-// remote chat whose host can push live updates.
+// inspector tools card, the composer's workspace picker, the chip of a
+// remote chat whose host can push live updates, or a chat whose workspace
+// is still being detected from its agent harness run.
 func (a *App) gitReadsActive() bool {
-	return a.git.open || a.workspace.open || a.remoteGitLiveSupported(a.active())
+	return a.git.open || a.workspace.open || a.remoteGitLiveSupported(a.active()) ||
+		a.workspaceAutoBindPending() || a.projectlessHarnessActive()
+}
+
+// agentHarnessRun returns the run whose working directory is this chat's
+// current agent harness: the selected run when it serves the chat, otherwise
+// the chat's own labelled run when every run of the chat shares one host and
+// working directory. Conflicting runs are ambiguous and report false.
+func (a *App) agentHarnessRun(c *chatState) (Run, bool) {
+	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
+		return Run{}, false
+	}
+	if r, ok := a.selected(); ok && strings.TrimSpace(r.Cwd) != "" && a.runMatchesActiveChat(r) {
+		return r, true
+	}
+	var found Run
+	have := false
+	for _, r := range a.runs {
+		if r.ChatID != c.meta.ID || strings.TrimSpace(r.Cwd) == "" {
+			continue
+		}
+		if have && (found.Host != r.Host || !samePath(found.Cwd, r.Cwd)) {
+			return Run{}, false
+		}
+		found, have = r, true
+	}
+	return found, have
+}
+
+// linkedWorktreeMain reads a linked worktree's .git pointer and returns the
+// main checkout it names.
+func linkedWorktreeMain(worktree string) (string, bool) {
+	info, err := os.Stat(filepath.Join(worktree, ".git"))
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	data, err := os.ReadFile(filepath.Join(worktree, ".git"))
+	if err != nil {
+		return "", false
+	}
+	line := strings.TrimSpace(string(data))
+	rest, ok := strings.CutPrefix(line, "gitdir:")
+	if !ok {
+		return "", false
+	}
+	gitDir := strings.TrimSpace(rest)
+	if gitDir == "" {
+		return "", false
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(worktree, gitDir)
+	}
+	main := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Clean(gitDir))))
+	if main == "" || samePath(main, worktree) {
+		return "", false
+	}
+	return main, true
+}
+
+// localHarnessCheckout finds the checkout root containing runCwd on this
+// machine by walking up to the nearest .git entry.
+func localHarnessCheckout(root, runCwd string) (checkout string, linked bool, ok bool) {
+	dir := filepath.Clean(runCwd)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			info, statErr := os.Stat(filepath.Join(dir, ".git"))
+			return dir, statErr == nil && !info.IsDir(), true
+		}
+		if samePath(dir, root) {
+			return "", false, false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir || !pathWithin(root, parent) {
+			return "", false, false
+		}
+		dir = parent
+	}
+}
+
+// workspaceForHarnessCwd maps an agent harness working directory onto the
+// deepest discovered checkout that contains it. A linked worktree resolves
+// back to its main repository when the worktree list, the local .git
+// pointer, or the checkout containing the run names the main checkout.
+func (a *App) workspaceForHarnessCwd(root, on, runCwd string, paths []string) (repo, worktree string, ok bool) {
+	root = strings.TrimSpace(root)
+	runCwd = strings.TrimSpace(runCwd)
+	if root == "" || runCwd == "" || !filepath.IsAbs(runCwd) {
+		return "", "", false
+	}
+	runCwd = filepath.Clean(runCwd)
+	if !pathWithin(root, runCwd) {
+		return "", "", false
+	}
+	local := strings.TrimSpace(on) == "" || strings.TrimSpace(on) == "local"
+	checkout := ""
+	if local {
+		if found, linked, foundOK := localHarnessCheckout(root, runCwd); foundOK {
+			checkout = found
+			if linked {
+				if main, mainOK := linkedWorktreeMain(found); mainOK && pathWithin(root, main) {
+					return filepath.Clean(main), filepath.Clean(found), true
+				}
+				return filepath.Clean(found), "", true
+			}
+		}
+	}
+	match := checkout
+	if match == "" {
+		for _, path := range paths {
+			path = strings.TrimSpace(path)
+			if path == "" || !filepath.IsAbs(path) || !pathWithin(path, runCwd) {
+				continue
+			}
+			path = filepath.Clean(path)
+			if match == "" || len(path) > len(match) {
+				match = path
+			}
+		}
+	}
+	if match == "" {
+		return "", "", false
+	}
+	if len(a.git.data.Worktrees) > 0 {
+		main := ""
+		for _, w := range a.git.data.Worktrees {
+			if w.Main && strings.TrimSpace(w.Path) != "" {
+				main = filepath.Clean(w.Path)
+				break
+			}
+		}
+		for _, w := range a.git.data.Worktrees {
+			if strings.TrimSpace(w.Path) == "" || !samePath(w.Path, match) {
+				continue
+			}
+			if w.Main || main == "" || samePath(main, match) {
+				return match, "", true
+			}
+			return main, match, true
+		}
+	}
+	if local {
+		if main, mainOK := linkedWorktreeMain(match); mainOK && pathWithin(root, main) {
+			return filepath.Clean(main), filepath.Clean(match), true
+		}
+	}
+	return match, "", true
+}
+
+// workspaceAutoBindPending reports whether the active project chat has no
+// bound workspace yet and its current agent harness works inside the project
+// tree, so repository discovery should run to bind it automatically.
+func (a *App) workspaceAutoBindPending() bool {
+	c := a.active()
+	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot || a.chatIsRemote(c) {
+		return false
+	}
+	p, ok := a.projectByID(c.meta.ProjectID)
+	if !ok || strings.TrimSpace(p.Path) == "" {
+		return false
+	}
+	if repo, worktree := chatWorkspaceRepoWorktree(c); repo != "" || worktree != "" {
+		return false
+	}
+	run, ok := a.agentHarnessRun(c)
+	if !ok || run.Host != p.Machine {
+		return false
+	}
+	return pathWithin(p.Path, strings.TrimSpace(run.Cwd))
+}
+
+// projectlessHarnessActive reports whether an active projectless chat is
+// following an agent harness run, so its chip and Git read have a target.
+func (a *App) projectlessHarnessActive() bool {
+	c := a.active()
+	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot || a.chatIsRemote(c) {
+		return false
+	}
+	if strings.TrimSpace(c.meta.ProjectID) != "" {
+		return false
+	}
+	_, ok := a.agentHarnessRun(c)
+	return ok
+}
+
+// syncWorkspaceAutoBind follows the current agent harness: an unbound
+// project chat discovers repositories so it can bind the run's checkout
+// automatically, while a projectless chat lets the chip and Git read follow
+// the run's directory without persisting a project binding.
+func (a *App) syncWorkspaceAutoBind() {
+	c := a.active()
+	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot || a.chatIsRemote(c) {
+		return
+	}
+	run, ok := a.agentHarnessRun(c)
+	if !ok || strings.TrimSpace(run.Cwd) == "" {
+		return
+	}
+	if _, hasProject := a.projectByID(c.meta.ProjectID); hasProject {
+		if a.workspaceAutoBindPending() {
+			a.ensureGitRepositories(false)
+		}
+		return
+	}
+	if strings.TrimSpace(c.meta.ProjectID) != "" {
+		return
+	}
+	target := gitRequest{runID: run.ID, on: run.Host, cwd: filepath.Clean(run.Cwd)}
+	if a.git.req.runID == target.runID && a.git.req.on == target.on &&
+		samePathOrBothEmpty(a.git.req.cwd, target.cwd) && a.git.req.runID != "" {
+		return
+	}
+	a.loadGit()
 }
 
 // chatWorkspaceRepoWorktree returns the cleaned repository and linked
@@ -267,6 +479,19 @@ func (a *App) restoreActiveChatWorkspace(base gitRequest, paths []string, limite
 		// keep the saved target rather than replacing it with a sample.
 		return false, false
 	}
+	if run, hasRun := a.agentHarnessRun(c); hasRun && run.Host == base.on {
+		if autoRepo, autoWorktree, ok := a.workspaceForHarnessCwd(base.cwd, base.on, run.Cwd, paths); ok {
+			r.selected = autoRepo
+			a.git.worktreePath = autoWorktree
+			if autoWorktree != "" {
+				a.git.worktreeID = gitTargetID(base)
+			} else {
+				a.git.worktreeID = ""
+			}
+			bound = a.bindActiveChatWorkspaceForDiscovery(c, p, autoRepo, autoWorktree)
+			return false, bound
+		}
+	}
 	if repo == "" || !limited {
 		bound = a.bindActiveChatWorkspaceForDiscovery(c, p, choice, "")
 	}
@@ -319,6 +544,19 @@ func (a *App) restoreRemoteActiveChatWorkspace(target remotePanelTarget, root st
 	}
 	r.selected = choice
 	a.git.worktreePath, a.git.worktreeID = "", ""
+	if run, hasRun := a.agentHarnessRun(c); hasRun && (run.Host == target.host || target.host == "") {
+		if autoRepo, autoWorktree, ok := a.workspaceForHarnessCwd(root, target.host, run.Cwd, paths); ok {
+			r.selected = autoRepo
+			a.git.worktreePath = autoWorktree
+			if autoWorktree != "" {
+				a.git.worktreeID = remoteGitRunID(target)
+			} else {
+				a.git.worktreeID = ""
+			}
+			bound = a.bindActiveChatWorkspaceForDiscovery(c, p, autoRepo, autoWorktree)
+			return false, bound
+		}
+	}
 	bound = a.bindActiveChatWorkspaceForDiscovery(c, p, choice, "")
 	return false, bound
 }
@@ -368,10 +606,16 @@ func (a *App) chatHoverWorkspaceLabel(c *chatState) string {
 	}
 	p, ok := a.projectByID(c.meta.ProjectID)
 	if !ok || strings.TrimSpace(p.Path) == "" {
+		if run, hasRun := a.agentHarnessRun(c); hasRun && strings.TrimSpace(run.Cwd) != "" {
+			return filepath.Base(filepath.Clean(run.Cwd))
+		}
 		return ""
 	}
 	repo, worktree := chatWorkspaceRepoWorktree(c)
 	if repo == "" {
+		if run, hasRun := a.agentHarnessRun(c); hasRun && strings.TrimSpace(run.Cwd) != "" {
+			return filepath.Base(filepath.Clean(run.Cwd))
+		}
 		return ""
 	}
 	repoName := workspaceRepoDisplayName(p, repo)
@@ -390,13 +634,30 @@ func (a *App) chatHoverWorkspaceLabel(c *chatState) string {
 func (a *App) chatWorkspaceCrumbs() (repoLabel, worktreeLabel string) {
 	c := a.active()
 	p, ok := a.selectedProject()
-	if !ok {
-		if c != nil && c.meta.ProjectID == "" {
-			return "", ""
+	if c != nil && ChatRoleOf(c.meta) == ChatRoleBot {
+		if ok {
+			return p.Name, ""
 		}
 		return "", ""
 	}
-	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
+	if c != nil && strings.TrimSpace(c.meta.ProjectID) == "" {
+		repo, worktree := chatWorkspaceRepoWorktree(c)
+		if repo != "" {
+			label := filepath.Base(filepath.Clean(repo))
+			if worktree != "" {
+				return label, filepath.Base(filepath.Clean(worktree))
+			}
+			return label, ""
+		}
+		if run, hasRun := a.agentHarnessRun(c); hasRun && strings.TrimSpace(run.Cwd) != "" {
+			return filepath.Base(filepath.Clean(run.Cwd)), ""
+		}
+		return "", ""
+	}
+	if !ok {
+		return "", ""
+	}
+	if c == nil {
 		return p.Name, ""
 	}
 	repo, worktree := chatWorkspaceRepoWorktree(c)

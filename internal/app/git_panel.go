@@ -350,6 +350,13 @@ func (a *App) gitBaseTarget() (gitRequest, bool) {
 	if r, ok := a.selected(); ok {
 		return gitRequest{runID: r.ID, on: r.Host, cwd: r.Cwd}, true
 	}
+	// A projectless chat follows its own agent harness run even when no run
+	// card is explicitly selected, so the chip and Git read name its cwd.
+	if c := a.active(); c != nil && strings.TrimSpace(c.meta.ProjectID) == "" && ChatRoleOf(c.meta) != ChatRoleBot {
+		if r, ok := a.agentHarnessRun(c); ok && strings.TrimSpace(r.Cwd) != "" {
+			return gitRequest{runID: r.ID, on: r.Host, cwd: filepath.Clean(r.Cwd)}, true
+		}
+	}
 	return gitRequest{}, false
 }
 

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"jijm/internal/git"
@@ -196,5 +198,118 @@ func TestChatWorkspaceToolsCardIsCompact(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("chat tools"); ok {
 		t.Fatal("panel toggle did not close tools")
+	}
+}
+
+func TestChatWorkspaceBindsFromAgentHarnessRunWorktree(t *testing.T) {
+	settingsFile(t)
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo-a")
+	wt := filepath.Join(root, "repo-a-wt")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A linked worktree's .git file points at the main checkout's
+	// worktrees directory.
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+filepath.Join(repo, ".git", "worktrees", "wt")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: root}}
+	a.projectsLoaded = true
+	chat := newChatState("alpha", "p1")
+	a.chats = []*chatState{chat}
+	a.activeChatID = chat.meta.ID
+	a.loadActiveMirror(chat)
+	a.runs = []Run{{ID: "run-1", ChatID: chat.meta.ID, Cwd: wt}}
+	a.selectedRun = "run-1"
+	if !a.workspaceAutoBindPending() {
+		t.Fatal("unbound project chat with a run in the project should pending auto-bind")
+	}
+	if !a.gitReadsActive() {
+		t.Fatal("auto-bind pending chat should keep repository discovery active")
+	}
+	a.git.repositories.seq = 1
+	base := gitRequest{runID: "project:p1", cwd: root}
+	a.applyGitRepositories(1, base, gitDiscovery{paths: []string{repo}})
+	if chat.meta.RepoPath != repo || chat.meta.WorktreePath != wt {
+		t.Fatalf("auto-bound workspace = %q / %q, want %q / %q", chat.meta.RepoPath, chat.meta.WorktreePath, repo, wt)
+	}
+	if got := chatWorkspaceCwdFor(a.projects[0], chat.meta); got != wt {
+		t.Fatalf("chat cwd = %q, want %q", got, wt)
+	}
+	if a.git.repositories.selected != repo || a.git.worktreePath != wt {
+		t.Fatalf("git selection = %q / %q, want %q / %q", a.git.repositories.selected, a.git.worktreePath, repo, wt)
+	}
+	if a.workspaceAutoBindPending() {
+		t.Fatal("bound chat should not keep auto-binding")
+	}
+}
+
+func TestChatWorkspaceKeepsExplicitChoiceOverAgentRunCwd(t *testing.T) {
+	settingsFile(t)
+	root := t.TempDir()
+	repoA := filepath.Join(root, "repo-a")
+	repoB := filepath.Join(root, "repo-b")
+	wt := filepath.Join(root, "repo-a-wt")
+	for _, dir := range []string{repoA, repoB, wt} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+filepath.Join(repoA, ".git", "worktrees", "wt")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: root}}
+	a.projectsLoaded = true
+	chat := newChatState("alpha", "p1")
+	chat.meta.RepoPath = repoB
+	a.chats = []*chatState{chat}
+	a.activeChatID = chat.meta.ID
+	a.loadActiveMirror(chat)
+	a.runs = []Run{{ID: "run-1", ChatID: chat.meta.ID, Cwd: wt}}
+	a.selectedRun = "run-1"
+	// The explicit repo-b choice stays even though the worker runs in repo-a-wt.
+	a.git.repositories.seq = 1
+	a.applyGitRepositories(1, gitRequest{runID: "project:p1", cwd: root}, gitDiscovery{paths: []string{repoA, repoB}})
+	if chat.meta.RepoPath != repoB || chat.meta.WorktreePath != "" {
+		t.Fatalf("explicit workspace changed to %q / %q", chat.meta.RepoPath, chat.meta.WorktreePath)
+	}
+}
+
+func TestProjectlessChatFollowsOwnedAgentHarnessRun(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.cwd = "/jijm"
+	chat := newChatState("general", "")
+	a.chats = []*chatState{chat}
+	a.activeChatID = chat.meta.ID
+	a.loadActiveMirror(chat)
+	a.runs = []Run{{ID: "run-1", ChatID: chat.meta.ID, Cwd: "/srv/app-wt"}}
+	if repo, worktree := a.chatWorkspaceCrumbs(); repo != "app-wt" || worktree != "" {
+		t.Fatalf("projectless crumbs = %q / %q, want app-wt", repo, worktree)
+	}
+	target, ok := a.gitBaseTarget()
+	if !ok || target.runID != "run-1" || target.cwd != "/srv/app-wt" {
+		t.Fatalf("projectless git base = %+v ok=%v", target, ok)
+	}
+	files, ok := a.filesTarget()
+	if !ok || files.Root != "/srv/app-wt" || files.Key != "run:run-1" {
+		t.Fatalf("projectless files target = %+v ok=%v", files, ok)
+	}
+	if !a.gitReadsActive() {
+		t.Fatal("projectless chat with an owned harness run should read Git for its chip")
+	}
+	// Conflicting harness directories are ambiguous and leave the chip empty.
+	a.runs = append(a.runs, Run{ID: "run-2", ChatID: chat.meta.ID, Host: "box", Cwd: "/srv/other"})
+	if repo, worktree := a.chatWorkspaceCrumbs(); repo != "" || worktree != "" {
+		t.Fatalf("ambiguous crumbs = %q / %q, want empty", repo, worktree)
+	}
+	if _, ok := a.gitBaseTarget(); ok {
+		t.Fatal("ambiguous projectless chat should not pick a Git target")
 	}
 }
