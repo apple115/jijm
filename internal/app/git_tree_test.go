@@ -223,12 +223,17 @@ func TestChatGitTreeTabLocatesWithoutFilteringOrExpanding(t *testing.T) {
 		t.Fatal("tree row click expanded a commit diff")
 	}
 
-	// Typing a query never filters the topology.
+	// Typing a query never filters the topology, and does not remake the pane.
 	if err := tt.Focus("git tree search input"); err != nil {
 		t.Fatalf("focus tree search: %v", err)
 	}
+	tt.Frame()
+	mark := len(tt.Remakes())
 	tt.Type("zzz-nothing")
 	tt.Frame()
+	if remakes := tt.Remakes()[mark:]; len(remakes) != 0 {
+		t.Fatalf("typing tree query remade %v", remakes)
+	}
 	for _, commit := range commits {
 		if _, ok := tt.Find("git tree commit " + commit.Hash); !ok {
 			t.Fatalf("query filtered out tree row %q", commit.Subject)

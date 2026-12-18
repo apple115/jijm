@@ -75,10 +75,10 @@ func (a *App) chatGitTreeSearch() {
 		in.OnChange(func() {
 			q := query.Peek()
 			a.git.treeSearch = q
-			if strings.TrimSpace(q) == "" {
+			if strings.TrimSpace(q) == "" && a.git.treeLocate != "" {
 				a.git.treeLocate = ""
+				a.publishUI()
 			}
-			a.publishUI()
 		})
 		in.OnTextKey(func(k ui.TextKey) bool {
 			switch k.Key {

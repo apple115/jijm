@@ -11,26 +11,12 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	"jijm/internal/hostcore"
 	"jijm/internal/i18n"
 	"jijm/internal/model"
 	jui "jijm/internal/ui"
 )
-
-// workbenchRepaint is a memo of the app's revision: the page subtrees
-// rebuild their content when app state changed, as the immediate view
-// rebuilt them every frame.
-func (a *App) workbenchRepaint() *ui.Memo[uint64] {
-	return sel(a, func() uint64 {
-		a.initUIRev()
-		return a.uiRev.Peek()
-	})
-}
-
-// workbenchRebuild runs body again whenever app state changed.
-func workbenchRebuild(rev *ui.Memo[uint64], body func()) {
-	ui.DynamicOn(rev.Get, func(uint64) { body() })
-}
 
 func (a *App) workbenchView() {
 	c := ui.Current()
@@ -95,14 +81,17 @@ func (a *App) workbenchBandProjectSwitcher() {
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).
 		Tooltip(i18n.T("Switch project", "切换项目"))
+	name := sel(a, func() string {
+		if project, ok := a.selectedProject(); ok {
+			return project.Name
+		}
+		return generalChatName()
+	})
+	activity := sel(a, func() bool { return a.otherProjectActivity() })
 	b.Children(func() {
-		ui.DynamicOn(a.workbenchRepaint().Get, func(uint64) {
-			name := generalChatName()
-			if project, ok := a.selectedProject(); ok {
-				name = project.Name
-			}
-			ui.Text(name).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(120))
-			if a.otherProjectActivity() {
+		ui.Dynamic(func() {
+			ui.Text(name.Get()).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(120))
+			if activity.Get() {
 				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(jui.UnreadDotColor(t)), s.NoShrink(true)).
 					Label("project switcher activity").
 					Tooltip(i18n.T("Another project is running or waiting for you", "其他项目正在运行或有待你处理的消息"))
@@ -487,16 +476,37 @@ func (a *App) workbenchVisibleChats(chats []*chatState) []*chatState {
 	return out
 }
 
+func sameBotBoard(x, y core.ProjectBoard) bool {
+	if x.ProjectID != y.ProjectID || x.BotID != y.BotID || len(x.Groups) != len(y.Groups) {
+		return false
+	}
+	for i := range x.Groups {
+		a, b := x.Groups[i], y.Groups[i]
+		if a.Key != b.Key || a.Title != b.Title || !slices.Equal(a.Rows, b.Rows) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) workbenchBotBoard(chat *chatState) {
-	c := ui.Current()
 	projectID := strings.TrimSpace(chat.meta.ProjectID)
 	if projectID == "" {
 		return
 	}
 	botID := botChatScopeID(chat)
-	project, _ := a.projectByID(projectID)
-	projectName := botHeaderProjectName(project, projectID)
-	board := a.botProjectBoard(projectID, botID)
+	board := selFunc(a, func() core.ProjectBoard { return a.botProjectBoard(projectID, botID) }, sameBotBoard)
+	name := sel(a, func() string {
+		project, _ := a.projectByID(projectID)
+		return botHeaderProjectName(project, projectID)
+	})
+	ui.Dynamic(func() {
+		a.workbenchBotBoardView(chat, name.Get(), board.Get())
+	})
+}
+
+func (a *App) workbenchBotBoardView(chat *chatState, projectName string, board core.ProjectBoard) {
+	c := ui.Current()
 	now := time.Now()
 	t := c.Theme()
 	rows := board.Rows()
@@ -732,6 +742,14 @@ func (a *App) workbenchFilesEditor() {
 // gitLogCommitRow is one history row: subject above hash, author, age and
 // refs. The whole row is clickable, so no leading disclosure arrow is shown.
 func (a *App) gitLogCommitRow(commit model.Commit, selected, compact bool, now time.Time) ui.Element {
+	return a.gitLogCommitRowDynamic(commit, func() bool { return selected }, compact, now)
+}
+
+func (a *App) gitLogCommitRowLive(commit model.Commit, selected *ui.Memo[bool], compact bool, now time.Time) ui.Element {
+	return a.gitLogCommitRowDynamic(commit, func() bool { return selected.Get() }, compact, now)
+}
+
+func (a *App) gitLogCommitRowDynamic(commit model.Commit, selected func() bool, compact bool, now time.Time) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
 	selectedBg := jui.SidebarSelectedFill(t)
@@ -739,8 +757,8 @@ func (a *App) gitLogCommitRow(commit model.Commit, selected, compact bool, now t
 		selectedBg = s.Palette.SurfacePressed
 	}
 	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(44), s.Radius(7), s.Padding(6, 9), s.Gap(8), s.Align(s.Center),
-		s.When(selected, s.Background(selectedBg)),
-		s.When(!selected, s.Hover(s.Background(s.Palette.SurfaceHover)))).Label("commit " + commit.Hash).
+		s.When(func() bool { return selected() }, s.Background(selectedBg)),
+		s.When(func() bool { return !selected() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).Label("commit " + commit.Hash).
 		Tooltip(commit.Hash + "\n" + commitTimeTip(commit))
 	row.Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -790,13 +808,20 @@ func (a *App) workbenchGitHistory() {
 			})
 		})
 	})
-	workbenchRebuild(a.workbenchRepaint(), func() {
-		allCommits := a.git.data.Log.Commits
-		if len(allCommits) == 0 {
+	all := selFunc(a, func() []model.Commit { return slices.Clone(a.git.data.Log.Commits) }, slices.Equal)
+	visible := selFunc(a, func() []model.Commit {
+		return filterGitCommits(slices.Clone(a.git.data.Log.Commits), a.git.historyFilter)
+	}, slices.Equal)
+	logErr := sel(a, func() string { return a.git.logErr })
+	truncated := sel(a, func() bool { return a.git.data.Log.Truncated })
+	limit := sel(a, func() int { return a.currentLogLimit() })
+	loading := sel(a, func() bool { return a.git.logLoading })
+	ui.Dynamic(func() {
+		commits := visible.Get()
+		if len(all.Get()) == 0 {
 			ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
 			return
 		}
-		commits := a.filteredGitCommits(allCommits)
 		if len(commits) == 0 {
 			ui.Text(i18n.T("No matching commits", "没有匹配的提交")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 				TextMuted), s.Padding(12, 12))
@@ -810,22 +835,23 @@ func (a *App) workbenchGitHistory() {
 						(i == 0 || day != commitDayLabel(commits[i-1].Time, now)) {
 						gitDayCaption(day)
 					}
-					selected := commit.Hash == a.git.selectedCommit.Hash
-					row := a.gitLogCommitRow(commit, selected, false, now)
+					selected := sel(a, func() bool { return commit.Hash == a.git.selectedCommit.Hash })
+					row := a.gitLogCommitRowLive(commit, selected, false, now)
 					row.OnClick(func() {
 						a.selectGitCommit(commit)
 						a.publishUI()
 					})
 				}
-				if a.git.logErr != "" {
-					ui.Text(a.git.logErr).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
+				if err := logErr.Get(); err != "" {
+					ui.Text(err).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
 				}
-				if a.git.data.Log.Truncated && a.currentLogLimit() < gitLogMax {
+				if truncated.Get() && limit.Get() < gitLogMax {
+					busy := loading.Get()
 					more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
-						s.When(!a.git.logLoading, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-						Disabled(a.git.logLoading)
+						s.When(!busy, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+						Disabled(busy)
 					more.Children(func() {
-						if a.git.logLoading {
+						if busy {
 							a.spinner("git-log-more", s.Palette.TextMuted)
 							ui.Text("正在加载更多…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
 						} else {

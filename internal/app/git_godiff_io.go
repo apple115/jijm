@@ -37,7 +37,11 @@ func (a *App) filteredGitEntries(entries []git.Entry) []git.Entry {
 }
 
 func (a *App) filteredGitCommits(commits []git.Commit) []git.Commit {
-	q := strings.TrimSpace(strings.ToLower(a.git.historyFilter))
+	return filterGitCommits(commits, a.git.historyFilter)
+}
+
+func filterGitCommits(commits []git.Commit, query string) []git.Commit {
+	q := strings.TrimSpace(strings.ToLower(query))
 	if q == "" {
 		return commits
 	}

@@ -343,7 +343,7 @@ func (a *App) deskTools() {
 	})
 	ui.DynamicOn(key.Get, func(string) {
 		if chat := a.activeBotChat(); chat != nil {
-			workbenchRebuild(a.workbenchRepaint(), func() { a.workbenchBotBoard(chat) })
+			a.workbenchBotBoard(chat)
 			return
 		}
 		a.chatTools()
