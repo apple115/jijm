@@ -1,0 +1,26 @@
+name: Chat E2E
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  chat-e2e:
+    name: Chat E2E
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run chat end-to-end tests
+        run: make chat-e2e

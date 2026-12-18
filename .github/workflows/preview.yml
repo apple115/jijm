@@ -23,8 +23,15 @@ env:
   PREVIEW_REPO: ${{ vars.PREVIEW_REPO || 'apple115/jijm-releases' }}
 
 jobs:
+  # A preview must not ship when basic chat is broken; the same black-box
+  # suite also runs in ci.yml for pull requests.
+  chat-e2e:
+    name: Chat E2E
+    uses: ./.github/workflows/chat-e2e.yml
+
   preview:
     name: macOS arm64 preview
+    needs: chat-e2e
     runs-on: macos-latest
     timeout-minutes: 45
 

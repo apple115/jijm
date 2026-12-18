@@ -1,10 +1,11 @@
 # CI/CD
 
-三条 GitHub Actions 工作流：
+三条主 GitHub Actions 工作流，外加一个可复用的 Chat E2E 工作流：
 
-- `.github/workflows/ci.yml`：push / PR 的静态检查与 Go 测试。
+- `.github/workflows/ci.yml`：push / PR 的静态检查、Go 测试与 Chat E2E。
 - `.github/workflows/preview.yml`：每次 push 到 `master` / `main` 自动构建（版本为 `<base>-preview.<commit count>`，与本地构建一致），也支持 `v*-preview*` tag 与手动触发；构建 updater-enabled、Apple Development 签名的 macOS arm64 `.app`，生成 mygo 签名更新产物与 preview manifest，发布到 public release 仓库的 **prerelease**。
 - `.github/workflows/host.yml`：push 到 `master` / `main` 且修改 `deploy/host-version`，或手动触发，构建 Linux 与 macOS 的 amd64 / arm64 `jijm-host`，发布到 public release 仓库的滚动 prerelease `host-latest`。
+- `.github/workflows/chat-e2e.yml`：`workflow_call` 可复用的 Chat E2E 检查，被 `ci.yml` 调用，也被 `preview.yml` 作为 `preview` job 的前置门槛。
 
 推荐布局：
 
@@ -56,14 +57,40 @@ Go 版本来自 `go.mod`（`go 1.27.3`），module 缓存由 `setup-go` 的 `cac
 ### 本地复现
 
 ```sh
-actionlint .github/workflows/ci.yml .github/workflows/preview.yml .github/workflows/host.yml
+actionlint .github/workflows/ci.yml .github/workflows/preview.yml .github/workflows/host.yml .github/workflows/chat-e2e.yml
 gofmt -l $(git ls-files '*.go')
 git diff --check
 go test -count=1 -timeout=10m ./...
 go build ./...
+make chat-e2e
 ```
 
 在干净的本地工作树上 `git diff --check` 是空操作；工作流会拿 base commit 做比较。`actionlint` 只校验工作流语法和表达式静态规则，不能代替 GitHub 侧的首次真实运行。
+
+## Chat E2E（`chat-e2e.yml` / `make chat-e2e`）
+
+`e2e/chat` 带 `e2e` 构建标签，默认的 `go test ./...` 不会包含它；本地单独运行：
+
+```sh
+make chat-e2e
+# 等价于 go test -tags=e2e -count=1 -v -timeout=5m ./e2e/chat
+```
+
+被测对象是真实编译出来的 `jijm-host run` 二进制：每次在 `/tmp` 的独立临时目录里启动它（隔离 `HOME`、`JIJM_SETTINGS` / `JIJM_DOCS` / `JIJM_MOBILE` / `JIJM_HOSTS`、`JIJM_LOCAL_SOCKET` / `JIJM_LOCAL_ENDPOINT` 等），测试进程只通过 GUI / 手机共用的本机 Unix socket 协议 `chat.new` / `chat.open` / `chat.send` / `chat.interrupt` 驱动，并读取服务端推送的 `chat` 快照与 `chats` 列表事件；不调用 host / app 内部函数，不依赖 GUI 窗口、真实 `hc`、网络、Claude 账号或开发机配置。
+
+唯一替身是 `JIJM_CLAUDE` 指向的假 Claude CLI：测试二进制在 `TestMain` 检测到 `JIJM_E2E_FAKE_CLAUDE=1` 后作为假 CLI 启动，讲与真实 `claude -p --input-format stream-json --output-format stream-json` 相同的协议（`system/init`、`stream_event` 增量、`assistant` / `user` / `tool_result`、`result`，以及 `interrupt` / `initialize` 的 `control_request`），并把每次进程启动参数与每个会话的对话记录写到临时目录；测试据此断言没有多余进程、重启后带 `--resume <session>` 恢复同一会话。
+
+当前覆盖（单个 `TestBasicChatEndToEnd`；测试显式使用 `claude` 引擎，默认 `pi` 引擎与各引擎适配仍由现有单元测试覆盖）：
+
+1. 新建聊天、发送一条消息、流式回复落库且只出现一条、顺序是 user → assistant，并记录 completed turn；
+2. 同一聊天第二轮复用同一 CLI 进程 / 会话（不额外启动进程）；
+3. 两个聊天交错发送，历史与会话互不串扰（各自独立进程）；
+4. 工具调用产生已完成的 tool 行，与 assistant 文本并存；
+5. CLI 返回错误时出现错误 notice，下一条消息仍可正常完成；
+6. turn 运行中可 `chat.interrupt` 停止，期间排队的下一条消息随后正常执行；
+7. host 收到 SIGINT 干净退出并重启后，聊天列表与历史仍在，下一轮启动假 CLI 时带 `--resume <原 session>` 且上下文计数连续。
+
+`ci.yml` 每次 push / PR 都跑该 job；`preview.yml` 的 `preview` job `needs: chat-e2e`，E2E 失败时不构建、不发布 preview。`host.yml` 不依赖它。
 
 ## Preview（`preview.yml`）
 

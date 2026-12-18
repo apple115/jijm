@@ -92,3 +92,7 @@ jobs:
 
       - name: Build Go
         run: go build ./...
+
+  chat-e2e:
+    name: Chat E2E
+    uses: ./.github/workflows/chat-e2e.yml

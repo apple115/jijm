@@ -1,4 +1,4 @@
-.PHONY: check fmt-check vet archcheck archcheck-test test ios-audit
+.PHONY: check fmt-check vet archcheck archcheck-test test ios-audit chat-e2e
 
 ARCHCHECK_BIN := .cache/bin/archcheck
 
@@ -28,3 +28,6 @@ test:
 
 ios-audit:
 	bash scripts/ios-capability-audit.sh
+
+chat-e2e:
+	go test -tags=e2e -count=1 -v -timeout=5m ./e2e/chat
