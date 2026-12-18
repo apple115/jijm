@@ -58,10 +58,10 @@ func TestChatToolsResize(t *testing.T) {
 	tt.Frame()
 	check(440)
 	tt.Drag(grip(), ui.Point{X: 0, Y: p.Y})
-	check(1200 - historyWidth - 2*chatDeskPad - 2*cardGap - chatMinWidth) // 1200 minus history, two pads, two card gaps and 400 for chat.
+	check(1200 - historyWidth - 4*cardGap - chatMinWidth) // 1200 minus history, outer insets, two card gaps and 400 for chat.
 	tt.Resize(820, 600)
 	tt.Frame()
-	check(395)
+	check(405)
 	tt.Drag(grip(), ui.Point{X: 819, Y: p.Y})
 	check(300)
 	p = grip()
@@ -181,6 +181,58 @@ func TestChatDesk(t *testing.T) {
 		t.Fatal("previous project git summary leaked")
 	}
 	click("history icon")
+}
+
+// TestDeskCardsShareEqualInsets pins the desk frame: with the right tools
+// closed or open, and with the history rail collapsed or shown, every card
+// keeps the same cardGap inset from the window top, right and bottom, so the
+// surface card's top and right gaps never drift apart.
+func TestDeskCardsShareEqualInsets(t *testing.T) {
+	a, tt, _ := composerChatFixture(t)
+	tt.Resize(1280, 800)
+	frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame() }
+	frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		return r
+	}
+	check := func(mode string, tools bool, left, top float32) {
+		t.Helper()
+		surface := find("workbench surface")
+		rightmost := surface
+		if surface.X != left || surface.Y != top || 800-(surface.Y+surface.H) != cardGap {
+			t.Fatalf("%s: surface %+v breaks the inset left=%v top=%v bottom=%v", mode, surface, left, top, cardGap)
+		}
+		panel, ok := tt.Find("chat tools")
+		if tools != ok {
+			t.Fatalf("%s: tools present=%v, want %v", mode, ok, tools)
+		}
+		if tools {
+			if panel.Y != surface.Y || panel.H != surface.H || panel.X-(surface.X+surface.W) != cardGap {
+				t.Fatalf("%s: tools %+v beside surface %+v breaks alignment or gap %v", mode, panel, surface, cardGap)
+			}
+			rightmost = panel
+		}
+		if 1280-(rightmost.X+rightmost.W) != cardGap {
+			t.Fatalf("%s: rightmost card %+v breaks the %v DIP right inset", mode, rightmost, cardGap)
+		}
+	}
+	railLeft := cardGap + historyWidth + cardGap
+	check("rail, tools closed", false, railLeft, cardGap)
+	a.toggleChatTools()
+	frame()
+	check("rail, tools open", true, railLeft, cardGap)
+	a.sidebarCollapsed = true
+	a.publishUI()
+	frame()
+	check("collapsed, tools open", true, cardGap, workbenchBandHeight+cardGap)
+	a.toggleChatTools()
+	frame()
+	check("collapsed, tools closed", false, cardGap, workbenchBandHeight+cardGap)
 }
 
 // TestChatListRowsKeepClearOfScrollbar pins the rail's scrollbar gutter: a
