@@ -17,7 +17,7 @@ const (
 	// historyWidth is the rail's width. historyScrollGutter is the strip
 	// its scrollbar runs in, so the bar has an edge of its own and a row's
 	// age and a heading's actions end short of it instead of under it.
-	historyWidth        float32 = 276
+	historyWidth        float32 = 294
 	historyScrollGutter float32 = 10
 	chatToolsWidth      float32 = 376
 	toolsMinWidth       float32 = 300
