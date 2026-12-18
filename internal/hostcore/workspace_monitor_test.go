@@ -414,6 +414,69 @@ PY`
 	}
 }
 
+func TestWorkspaceMonitorAttributesAfterChatReload(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "internal/app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "internal/app/x.go")
+	if err := os.WriteFile(file, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := localstore.OpenService(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer docs.Close()
+	if err := docs.UpsertProject(core.Project{ID: "p1", Name: "p", Path: dir}); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewChatRuntime(SessionConfig{Cwd: os.Getenv("HOME"), Docs: docs, Post: func(fn func()) { fn() }})
+	c := &runtimeSession{meta: core.Chat{ID: "c1", ProjectID: "p1"}, turn: &runtimeTurn{}, docIDs: map[string]string{}, toolDocIDs: map[string]string{}}
+	rt.chats["c1"] = c
+	cmd := "python3 - <<'PY'\nfrom pathlib import Path\nPath('internal/app/x.go').write_text('new\\n')\nPY"
+	eventData, err := json.Marshal(map[string]any{"command": cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := engine.Event{Kind: engine.ToolStart, ToolID: "call_x", ToolName: "Bash", Data: eventData}
+	rt.applyToolStart(c, start)
+	if len(rt.workspaceClaims) != 1 {
+		t.Fatalf("claims = %d", len(rt.workspaceClaims))
+	}
+	if claim := rt.workspaceClaims[0]; claim.itemID == "tool:call_x" || claim.itemID == "" {
+		t.Fatalf("claim should use stable doc id, got %q", claim.itemID)
+	}
+	// A document refresh during the call replaces runtime item IDs with
+	// doc:<id>. Completion and change attribution must still find the row.
+	loaded, err := docs.LoadChatItems("c1")
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("reload items = %d err=%v", len(loaded), err)
+	}
+	c.items = loaded
+	old := workspaceFileVersion{ok: true, exists: true, data: []byte("old\n")}
+	nw := workspaceFileVersion{ok: true, exists: true, data: []byte("new\n")}
+	abs := filepath.Join(workspaceCanonicalPath(dir), "internal/app/x.go")
+	change := workspaceChange{abs: abs, rel: "internal/app/x.go", before: old, after: nw}
+	change.beforeRef = rt.snapshotRef(old)
+	change.afterRef = rt.snapshotRef(nw)
+	rt.applyMonitoredChanges(dir, []workspaceChange{change})
+	if len(c.items[0].Files) != 1 || c.items[0].Files[0].Path != "internal/app/x.go" || c.items[0].Files[0].BeforeText != "old\n" {
+		t.Fatalf("attributed files after reload = %+v", c.items[0].Files)
+	}
+	rt.applyToolEnd(c, engine.Event{Kind: engine.ToolEnd, ToolID: "call_x", Data: json.RawMessage(`"ok"`), Status: engine.Completed})
+	if !c.items[0].ToolDone || c.items[0].ToolSummary != "ok" {
+		t.Fatalf("tool completion after reload = done:%v summary:%q", c.items[0].ToolDone, c.items[0].ToolSummary)
+	}
+	persisted, err := docs.LoadChatItems("c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted) != 1 || len(persisted[0].Files) != 1 || !persisted[0].ToolDone {
+		t.Fatalf("persisted item = %+v", persisted)
+	}
+}
+
 func TestWorkspaceMonitorLinePatch(t *testing.T) {
 	patch, added, deleted := workspaceLinePatch("a.go", "one\ntwo\n", "one\nthree\nadded\n")
 	if added != 2 || deleted != 1 || !strings.Contains(patch, "@@ -1,2 +1,3 @@") ||

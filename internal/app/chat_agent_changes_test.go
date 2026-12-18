@@ -380,3 +380,18 @@ func TestAgentChangeSnapshotRendersStoredHistory(t *testing.T) {
 		t.Fatalf("snapshot content = %+v", content)
 	}
 }
+
+func TestAgentChangeMissingCompletionStillShowsEdit(t *testing.T) {
+	a, _, chat, _, _ := agentChangesFixture(t)
+	chat.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "改一下"},
+		{ID: "t1", Kind: ChatTool, ToolName: "Edit", ToolDone: false, ToolOK: false,
+			ToolInput: json.RawMessage(`{"path":"main.go","edits":[{"oldText":"\tone()\n","newText":"\ttwo()\n"}]}`)},
+	}
+	chat.touchItems()
+	a.loadActiveMirror(chat)
+	files := a.agentChangeFiles()
+	if len(files) != 1 || files[0].Path != "main.go" || len(files[0].Ops) != 1 {
+		t.Fatalf("old chat edit should remain visible: %+v", files)
+	}
+}

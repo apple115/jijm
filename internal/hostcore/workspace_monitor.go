@@ -471,7 +471,7 @@ func (r *ChatRuntime) noteWorkspaceToolStart(c *runtimeSession, ev engine.Event)
 	if claim == nil || (!claim.fallback && len(claim.exact) == 0 && len(claim.globs) == 0 && len(claim.suffix) == 0) {
 		return
 	}
-	claim.root, claim.chatID, claim.itemID = root, c.meta.ID, "tool:"+ev.ToolID
+	claim.root, claim.chatID, claim.itemID = root, c.meta.ID, workspaceToolItemID(c, ev.ToolID)
 	claim.start, claim.open = time.Now(), true
 	r.pruneWorkspaceClaims(claim.start)
 	r.workspaceClaims = append(r.workspaceClaims, claim)
@@ -486,7 +486,7 @@ func (r *ChatRuntime) noteWorkspaceToolEnd(c *runtimeSession, ev engine.Event) {
 		return
 	}
 	root := workspaceCanonicalPath(cwd)
-	itemID := "tool:" + ev.ToolID
+	itemID := workspaceToolItemID(c, ev.ToolID)
 	for i := len(r.workspaceClaims) - 1; i >= 0; i-- {
 		claim := r.workspaceClaims[i]
 		if claim.open && claim.root == root && claim.chatID == c.meta.ID && claim.itemID == itemID {
@@ -724,7 +724,7 @@ func (r *ChatRuntime) applyMonitoredChanges(root string, changes []workspaceChan
 		}
 		idx := -1
 		for i := range c.items {
-			if c.items[i].Kind == core.ChatTool && c.items[i].ID == pick.itemID {
+			if c.items[i].Kind == core.ChatTool && (c.items[i].DocID == pick.itemID || c.items[i].ID == pick.itemID) {
 				idx = i
 				break
 			}
@@ -766,6 +766,18 @@ func (r *ChatRuntime) otherClaimsActive(claim *workspaceToolClaim, root string, 
 		}
 	}
 	return false
+}
+
+// workspaceToolItemID resolves the persisted document id for a live engine
+// tool call. runtime item IDs change from "tool:<call>" to "doc:<id>" after
+// a reload, while DocID stays stable across both shapes.
+func workspaceToolItemID(c *runtimeSession, toolID string) string {
+	if c != nil && c.toolDocIDs != nil {
+		if docID := c.toolDocIDs[toolID]; docID != "" {
+			return docID
+		}
+	}
+	return "tool:" + toolID
 }
 
 func workspaceShellTool(name string) bool {

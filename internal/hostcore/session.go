@@ -48,15 +48,19 @@ type SessionConfig struct {
 type chatSession = engine.Turn
 
 type runtimeSession struct {
-	meta            core.Chat
-	items           []core.ChatItem
-	streamItems     []core.ChatItem
-	rev             uint64
-	summaryOK       bool
-	preview         string
-	assistantTurns  int
-	lastExecError   string
-	docIDs          map[string]string
+	meta           core.Chat
+	items          []core.ChatItem
+	streamItems    []core.ChatItem
+	rev            uint64
+	summaryOK      bool
+	preview        string
+	assistantTurns int
+	lastExecError  string
+	docIDs         map[string]string
+	// toolDocIDs maps a live engine tool-call id to its persisted document
+	// item id. loadItems replaces runtime item IDs with "doc:<id>", so
+	// completion and change attribution must follow the stable DocID.
+	toolDocIDs      map[string]string
 	commands        []engine.Command
 	models          []engine.Model
 	loaded          bool
@@ -1621,7 +1625,7 @@ func (r *ChatRuntime) chat(chatID string) *runtimeSession {
 	if !ok {
 		return nil
 	}
-	c := &runtimeSession{meta: meta, docIDs: map[string]string{}, rev: 1, dirty: true}
+	c := &runtimeSession{meta: meta, docIDs: map[string]string{}, toolDocIDs: map[string]string{}, rev: 1, dirty: true}
 	r.seedEngineModels(c)
 	r.chats[chatID] = c
 	return c
@@ -2681,6 +2685,9 @@ func (r *ChatRuntime) appendTool(c *runtimeSession, id, name string, input []byt
 		id = fmt.Sprintf("tool:%d", len(c.items)+1)
 	}
 	itemID := "tool:" + id
+	if c.toolDocIDs != nil && c.toolDocIDs[id] != "" {
+		return
+	}
 	for i := range c.items {
 		if c.items[i].ID == itemID {
 			return
@@ -2696,15 +2703,26 @@ func (r *ChatRuntime) appendTool(c *runtimeSession, id, name string, input []byt
 	}
 	row.DocID = docID
 	c.items = core.InsertTurnOrderedItem(c.items, row)
+	if c.docIDs == nil {
+		c.docIDs = map[string]string{}
+	}
+	if c.toolDocIDs == nil {
+		c.toolDocIDs = map[string]string{}
+	}
 	c.docIDs[itemID] = docID
+	c.toolDocIDs[id] = docID
 	c.rev++
 	r.changed()
 }
 
 func (r *ChatRuntime) finishTool(c *runtimeSession, toolUseID string, content []byte, isErr bool) {
 	itemID := "tool:" + toolUseID
+	docID := ""
+	if c.toolDocIDs != nil {
+		docID = c.toolDocIDs[toolUseID]
+	}
 	for i := range c.items {
-		if c.items[i].ID != itemID {
+		if c.items[i].ID != itemID && (docID == "" || c.items[i].DocID != docID) {
 			continue
 		}
 		c.items[i].ToolDone = true

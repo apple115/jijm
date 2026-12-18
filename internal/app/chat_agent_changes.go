@@ -129,8 +129,10 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 			refs = chatToolFiles(item.ToolName, item.ToolInput)
 			if len(refs) == 0 {
 				refs = completedChatFiles(item)
-			} else if !item.ToolDone || !item.ToolOK {
-				// An unfinished or failed call changed nothing we may claim.
+			} else if item.ToolDone && !item.ToolOK {
+				// A finished-and-failed call changed nothing we may claim.
+				// Missing completion (older Pi chats) still carries the
+				// edits the agent asked to apply; show those candidates.
 				refs = nil
 			}
 		}
@@ -604,7 +606,6 @@ func (a *App) agentChangeRow(f agentChangeFile) {
 		s.When(!open, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 		Label("agent change row " + f.Path).Tooltip(f.Path)
 	row.Children(func() {
-		gitChevron(open, s.Palette.TextMuted)
 		spans := make([]ui.Span, 0, 2)
 		if dir != "" {
 			spans = append(spans, ui.Span{Text: dir, Style: s.Of(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted))})
