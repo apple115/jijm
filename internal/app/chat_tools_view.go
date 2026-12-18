@@ -158,6 +158,7 @@ func (a *App) chatGitPanel() {
 				ui.Row().Style(s.Grow(1))
 			})
 			iconButton(jui.IconRefresh, "refresh git", i18n.T("Refresh", "刷新"), false, a.refreshGitPanel)
+			iconButton(iconClose, "close chat tools", i18n.T("Close panel", "收起面板"), false, a.toggleChatTools).Style(s.NoShrink(true))
 		})
 		a.gitActionNotice()
 		message := sel(a, func() string {
@@ -423,7 +424,14 @@ func (a *App) openChatTools(tab inspectorTab) {
 		a.git.open = false
 		return
 	}
+	wasOpen, previousTab := a.git.open, a.inspector.tab
 	a.git.open = true
 	a.selectInspectorTab(tab)
+	if !wasOpen {
+		a.refreshInspectorBinding()
+	}
+	if tab == inspectorGit && (!wasOpen || previousTab != inspectorGit) {
+		a.loadGit()
+	}
 	a.publishUI()
 }

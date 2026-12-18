@@ -180,8 +180,12 @@ func TestChatWorkspaceToolsCardIsCompact(t *testing.T) {
 	if _, ok := tt.Find("chat tools tabs"); !ok {
 		t.Fatal("mini tabs missing")
 	}
-	if _, ok := tt.Find("close chat tools"); ok {
-		t.Fatal("tools card still shows a separate close button")
+	closeBtn, ok := tt.Find("close chat tools")
+	if !ok {
+		t.Fatal("tools card missing its close button")
+	}
+	if closeBtn.Center().X < card.X+card.W-32 || closeBtn.Center().Y > card.Y+32 {
+		t.Fatalf("close button %+v outside top right of %+v", closeBtn, card)
 	}
 	if _, ok := tt.Find("chat tools header"); ok {
 		t.Fatal("tools card still repeats a header")
@@ -192,13 +196,38 @@ func TestChatWorkspaceToolsCardIsCompact(t *testing.T) {
 	if card.W <= 0 {
 		t.Fatalf("card rect = %+v", card)
 	}
-	// The chip's panel toggle closes and reopens the same card.
+	// The Git action opens/replaces the Git tab instead of closing the card.
+	a.openChatTools(inspectorFiles)
+	tt.Frame()
+	if _, ok := tt.Find("files panel"); !ok {
+		t.Fatal("files panel missing")
+	}
 	if err := tt.Click("chat git toggle"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if _, ok := tt.Find("chat tools"); !ok {
+		t.Fatal("Git action closed the tools card")
+	}
+	if _, ok := tt.Find("files panel"); ok {
+		t.Fatal("Git action did not replace the Files tab")
+	}
+	if a.inspector.tab != inspectorGit {
+		t.Fatalf("Git action left tab %v", a.inspector.tab)
+	}
+	if err := tt.Click("chat git toggle"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("chat tools"); !ok {
+		t.Fatal("Git action toggled the card closed")
+	}
+	if err := tt.Click("close chat tools"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if _, ok := tt.Find("chat tools"); ok {
-		t.Fatal("panel toggle did not close tools")
+		t.Fatal("close button did not close tools")
 	}
 }
 

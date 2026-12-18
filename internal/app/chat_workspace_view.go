@@ -158,26 +158,27 @@ func (a *App) chatGitToggle() {
 	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 8})
 }
 
-// chatToolsToggle is the panel glyph beside Terminal in the composer's status
-// line. It opens or closes the tools card and turns from muted to ink while
-// the card is visible, so it says which state the click will leave behind.
+// chatToolsToggle is the Git action beside Terminal in the composer's status
+// line. It always opens the tools card on Git, replacing whatever tab is
+// already showing instead of closing the card; the card's own X closes it.
+// The glyph turns from muted to ink while Git is the visible tab.
 func (a *App) chatToolsToggle() {
-	toolsOpen := sel(a, func() bool { return a.chatToolsVisible() })
-	b := ui.ButtonBase().KeepFocus().Label("chat git toggle").Tooltip(i18n.T("Git and files", "Git 与文件")).
+	gitOpen := sel(a, func() bool { return a.chatToolsVisible() && a.inspector.tab == inspectorGit })
+	b := ui.ButtonBase().KeepFocus().Label("chat git toggle").Tooltip(i18n.T("Git", "Git")).
 		Style(s.Width(24), s.Height(24), s.Padding(0), s.NoShrink(true), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
 			s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
-			ui.DynamicOn(toolsOpen.Get, func(visible bool) {
+			ui.DynamicOn(gitOpen.Get, func(visible bool) {
 				color := s.Palette.TextMuted
 				if visible {
 					color = s.Palette.Text
 				}
-				ui.Icon(jui.IconPanelRight).Style(s.FontSize(13), s.TextColor(color))
+				ui.Icon(jui.IconGit).Style(s.FontSize(13), s.TextColor(color))
 			})
 		})
 	b.OnClick(func() {
 		a.setWorkspaceOpen(false)
-		a.toggleChatTools()
+		a.openChatTools(inspectorGit)
 	})
 }
 
