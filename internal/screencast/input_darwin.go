@@ -3,26 +3,27 @@
 package screencast
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/egoist/mygo/plugins/permissionflow"
 )
 
 type screenPoint struct{ X, Y float64 }
 
 type inputAPI struct {
-	canPost     func() bool
-	requestPost func() bool
-	bounds      func(uint32) cgRect
-	mouse       func(unsafe.Pointer, uint32, screenPoint, uint32) unsafe.Pointer
-	scroll      func(unsafe.Pointer, uint32, uint32, int32, int32, int32) unsafe.Pointer
-	keyboard    func(unsafe.Pointer, uint16, bool) unsafe.Pointer
-	setText     func(unsafe.Pointer, int, *uint16)
-	setFlags    func(unsafe.Pointer, uint64)
-	setPoint    func(unsafe.Pointer, screenPoint)
-	setInteger  func(unsafe.Pointer, uint32, int64)
-	post        func(uint32, unsafe.Pointer)
+	bounds     func(uint32) cgRect
+	mouse      func(unsafe.Pointer, uint32, screenPoint, uint32) unsafe.Pointer
+	scroll     func(unsafe.Pointer, uint32, uint32, int32, int32, int32) unsafe.Pointer
+	keyboard   func(unsafe.Pointer, uint16, bool) unsafe.Pointer
+	setText    func(unsafe.Pointer, int, *uint16)
+	setFlags   func(unsafe.Pointer, uint64)
+	setPoint   func(unsafe.Pointer, screenPoint)
+	setInteger func(unsafe.Pointer, uint32, int64)
+	post       func(uint32, unsafe.Pointer)
 }
 
 var loadInput = sync.OnceValues(func() (*inputAPI, error) {
@@ -35,8 +36,6 @@ var loadInput = sync.OnceValues(func() (*inputAPI, error) {
 		name   string
 		target any
 	}{
-		{"CGPreflightPostEventAccess", &api.canPost},
-		{"CGRequestPostEventAccess", &api.requestPost},
 		{"CGDisplayBounds", &api.bounds},
 		{"CGEventCreateMouseEvent", &api.mouse},
 		{"CGEventCreateScrollWheelEvent2", &api.scroll},
@@ -55,13 +54,12 @@ var loadInput = sync.OnceValues(func() (*inputAPI, error) {
 })
 
 func CanControl() bool {
-	api, err := loadInput()
-	return err == nil && api.canPost()
+	return permissionflow.Allowed(permissionflow.Accessibility)
 }
 
 func RequestControl() bool {
-	api, err := loadInput()
-	return err == nil && api.requestPost()
+	st, _ := permissionflow.Request(context.Background(), permissionflow.Accessibility)
+	return st == permissionflow.Granted
 }
 
 // NewController scopes pointer state and drag cleanup to one viewing session.
@@ -124,7 +122,7 @@ func (c *screenController) Send(input Input) error {
 	if err := input.validate(); err != nil {
 		return err
 	}
-	if !c.api.canPost() {
+	if !CanControl() {
 		return errors.New("Mac GUI requires Accessibility permission")
 	}
 	bounds := c.api.bounds(c.display)

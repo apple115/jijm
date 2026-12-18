@@ -343,6 +343,10 @@ func (a *App) settingsSectionView(section settingsSection) {
 				settingsCard(func() { a.settingsMobile() })
 			})
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				settingsGroupHeading(i18n.T("Screen casting permissions", "投屏权限"))
+				settingsCard(func() { a.settingsCastingPermissions() })
+			})
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 				settingsGroupHeading(i18n.T("Remote hosts", "远端 host"))
 				settingsCard(func() { a.settingsRemoteHosts() })
 			})
@@ -397,4 +401,28 @@ func (a *App) settingsAbout() {
 			a.updateStatusRow(st, version.Peek())
 		})
 	})
+}
+
+// settingsCastingPermissions guides the user to the two macOS permissions
+// the phone's screen cast uses: Screen Recording for the picture and
+// Accessibility for pointer and keyboard control.
+func (a *App) settingsCastingPermissions() {
+	t := ui.Current().Theme()
+	row := func(id, title, detail, permission string) {
+		a.settingsFormRow(id, title, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+				ui.Text(detail).Style(style.FontSize(textSize(textInterface, -1)), style.TextColor(settingsTextSecondary(t)), style.Grow(1), style.MinWidth(0))
+				btn := actionButton(actionNeutral, i18n.T("Open guide", "引导授权"), id+" guide", detail, false, func() {
+					a.openHostPermissionGuide(permission)
+				})
+				btn.Style(style.Height(28), style.Padding(0, 12), style.Radius(6), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t))))
+			})
+		})
+	}
+	row("cast permission screen recording", i18n.T("Screen Recording", "屏幕录制"),
+		i18n.T("Shows the Mac screen on the phone. Drag jijm 投屏 into the list in System Settings; the host restarts after a grant.", "允许手机查看这台 Mac 的画面。在系统设置中把“jijm 投屏”拖入列表，授权后会自动重启投屏。"),
+		"screen-recording")
+	row("cast permission accessibility", i18n.T("Accessibility", "辅助功能"),
+		i18n.T("Lets the phone click and type on the Mac; without it screen cast is watch-only.", "允许手机在 Mac 上点击和输入；未授权时投屏只能观看。"),
+		"control")
 }

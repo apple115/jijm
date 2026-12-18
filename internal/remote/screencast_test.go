@@ -202,6 +202,47 @@ func TestScreenCastCapabilityRequestsMissingPermission(t *testing.T) {
 	}
 }
 
+type controlPermissionBackend struct {
+	testScreenCast
+	requested chan struct{}
+}
+
+func (controlPermissionBackend) CanControlScreen() bool { return false }
+func (controlPermissionBackend) NewScreenController(uint32) screencast.Controller {
+	return nil
+}
+func (b controlPermissionBackend) RequestScreenControlPermission() {
+	select {
+	case b.requested <- struct{}{}:
+	default:
+	}
+}
+
+func TestMissingControlPermissionRequestsAccessibilityGuide(t *testing.T) {
+	backend := controlPermissionBackend{
+		testScreenCast: testScreenCast{actions: make(chan screencast.Input, 1), stopped: make(chan struct{})},
+		requested:      make(chan struct{}, 1),
+	}
+	if got := requestControlPermission(backend, nil); got != nil {
+		t.Fatalf("controller = %v, want nil", got)
+	}
+	select {
+	case <-backend.requested:
+	case <-time.After(time.Second):
+		t.Fatal("missing Accessibility permission did not request the guide")
+	}
+	// A controller that already exists must not ask again.
+	existing := testScreenController{backend.actions}
+	if got := requestControlPermission(backend, existing); got == nil {
+		t.Fatal("existing controller was discarded")
+	}
+	select {
+	case <-backend.requested:
+		t.Fatal("requested permission although a controller exists")
+	default:
+	}
+}
+
 type viewportTestBackend struct {
 	testScreenCast
 	configs chan screencast.Config

@@ -639,7 +639,7 @@ struct ScreenCastView: View {
                 .accessibilityIdentifier("screenCast.apps.open")
             }
             if receivedFrame && !canControl {
-                Text("仅观看").font(.footnote).foregroundStyle(.secondary)
+                Text("仅观看 · 需 Mac 辅助功能").font(.footnote).foregroundStyle(.secondary)
             }
             if receivedFrame && error == nil {
                 HStack(spacing: 4) {

@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
+	"github.com/egoist/mygo/plugins/permissionflow"
 )
 
 const (
@@ -30,8 +31,6 @@ type captureAPI struct {
 	pixelFormat   func(unsafe.Pointer) uint32
 	queueCreate   func(string, uintptr) objc.ID
 	mainDisplayID func() uint32
-	canRecord     func() bool
-	requestRecord func() bool
 	imageWidth    func(objc.ID) int
 	imageHeight   func(objc.ID) int
 	retainImage   func(objc.ID) objc.ID
@@ -79,8 +78,7 @@ var loadCapture = sync.OnceValues(func() (*captureAPI, error) {
 			{"CVPixelBufferGetPixelFormatType", &api.pixelFormat},
 		}},
 		{frameworkCoreGraphics, []binding{
-			{"CGMainDisplayID", &api.mainDisplayID}, {"CGPreflightScreenCaptureAccess", &api.canRecord},
-			{"CGRequestScreenCaptureAccess", &api.requestRecord},
+			{"CGMainDisplayID", &api.mainDisplayID},
 			{"CGImageGetWidth", &api.imageWidth}, {"CGImageGetHeight", &api.imageHeight},
 			{"CGImageRetain", &api.retainImage}, {"CGImageRelease", &api.releaseImage},
 		}},
@@ -240,12 +238,12 @@ func (o *captureOutput) close() {
 // Available checks whether this process has a permitted display to capture.
 func Available() bool {
 	api, err := loadCapture()
-	return err == nil && api.mainDisplayID() != 0 && api.canRecord()
+	return err == nil && api.mainDisplayID() != 0 && permissionflow.Allowed(permissionflow.ScreenRecording)
 }
 
 func RequestRecording() bool {
-	api, err := loadCapture()
-	return err == nil && api.requestRecord()
+	st, _ := permissionflow.Request(context.Background(), permissionflow.ScreenRecording)
+	return st == permissionflow.Granted
 }
 
 func capture(ctx context.Context, config Config, deliver func(context.Context, Frame) error) error {
@@ -256,7 +254,7 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 	if err != nil {
 		return err
 	}
-	if !api.canRecord() {
+	if !permissionflow.Allowed(permissionflow.ScreenRecording) {
 		return errors.New("Mac GUI requires Screen Recording permission")
 	}
 	if _, err := videoToolboxAPI(); err != nil {

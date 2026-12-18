@@ -8,6 +8,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/egoist/mygo/plugins/permissionflow"
+
 	"jijm/internal/remote"
 	"jijm/internal/screencast"
 )
@@ -18,10 +20,7 @@ const (
 	screenPermissionWait     = 10 * time.Minute
 )
 
-var (
-	screenRecordingAvailable = screencast.Available
-	screenRecordingRequest   = screencast.RequestRecording
-)
+var screenRecordingAvailable = screencast.Available
 
 var _ remote.ScreenCastBackend = (*hostRuntime)(nil)
 
@@ -45,10 +44,22 @@ func (r *hostRuntime) awaitScreenRecordingPermission() {
 		return
 	}
 	r.logInfo("requesting screen recording permission", nil)
-	// CGRequestScreenCaptureAccess can stay blocked while its system alert is
-	// on screen. Watch the TCC state independently so a grant still restarts
-	// the managed host even if that call never returns.
-	go screenRecordingRequest()
+	// The system prompt can stay on screen while its call has already
+	// returned. Watch the TCC state independently so a grant still restarts
+	// the managed host, and show the guide panel so the app can also be
+	// dragged into the list.
+	go func() {
+		st, err := permissionflow.Request(r.ctx, permissionflow.ScreenRecording)
+		if r.ctx.Err() != nil {
+			return
+		}
+		if err == nil && st == permissionflow.Granted {
+			return
+		}
+		if err := startPermissionGuide(permissionflow.ScreenRecording); err != nil {
+			r.logInfo("cannot show screen recording guide: "+err.Error(), nil)
+		}
+	}()
 	if !waitForScreenRecording(r.ctx, screenRecordingAvailable, screenPermissionPoll, screenPermissionWait) {
 		return
 	}
@@ -57,6 +68,29 @@ func (r *hostRuntime) awaitScreenRecordingPermission() {
 		return
 	}
 	r.logInfo("screen recording permission granted; restart the host to use it", nil)
+}
+
+// RequestScreenControlPermission triggers the macOS Accessibility prompt and
+// drag panel once for this host process.
+func (r *hostRuntime) RequestScreenControlPermission() {
+	r.controlPermissionOnce.Do(func() {
+		go func() {
+			if screencast.CanControl() {
+				return
+			}
+			r.logInfo("requesting input control permission", nil)
+			st, err := permissionflow.Request(r.ctx, permissionflow.Accessibility)
+			if r.ctx.Err() != nil {
+				return
+			}
+			if err == nil && st == permissionflow.Granted {
+				return
+			}
+			if err := startPermissionGuide(permissionflow.Accessibility); err != nil {
+				r.logInfo("cannot show input control guide: "+err.Error(), nil)
+			}
+		}()
+	})
 }
 
 func waitForScreenRecording(ctx context.Context, available func() bool, every, timeout time.Duration) bool {
@@ -132,8 +166,8 @@ func permissionsCommand(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: jijm-host permissions status|request")
+	if fs.NArg() < 1 || fs.NArg() > 2 {
+		fmt.Fprintln(stderr, "usage: jijm-host permissions status|request [screen-recording|control]|guide screen-recording|control")
 		return 2
 	}
 
@@ -147,15 +181,58 @@ func permissionsCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case "request":
-		granted := screencast.RequestRecording()
-		fmt.Fprintf(stdout, "screen recording: %t\n", granted)
+		p, ok := permissionArgument(fs.Arg(1))
+		if !ok {
+			fmt.Fprintf(stderr, "jijm-host: unknown permission %q\n", fs.Arg(1))
+			return 2
+		}
+		st, err := permissionflow.Request(context.Background(), p)
+		if err != nil {
+			fmt.Fprintf(stderr, "jijm-host: permissions request: %v\n", err)
+			return 1
+		}
+		name := "screen recording"
+		if p == permissionflow.Accessibility {
+			name = "input control"
+		}
+		granted := st == permissionflow.Granted
+		fmt.Fprintf(stdout, "%s: %t\n", name, granted)
 		if !granted {
-			fmt.Fprintln(stderr, "jijm-host: approve Screen Recording for this executable, then restart the Mac app")
+			if openErr := permissionflow.OpenSettings(p); openErr != nil {
+				fmt.Fprintf(stderr, "jijm-host: open System Settings: %v\n", openErr)
+			}
+			if p == permissionflow.ScreenRecording {
+				fmt.Fprintln(stderr, "jijm-host: approve Screen Recording for this executable, then restart the Mac app")
+			} else {
+				fmt.Fprintln(stderr, "jijm-host: allow jijm-host under Accessibility to control the Mac")
+			}
 			return 1
 		}
 		return 0
+	case "guide":
+		if fs.NArg() != 2 {
+			fmt.Fprintln(stderr, "usage: jijm-host permissions guide screen-recording|control")
+			return 2
+		}
+		p, ok := permissionArgument(fs.Arg(1))
+		if !ok {
+			fmt.Fprintf(stderr, "jijm-host: unknown permission %q\n", fs.Arg(1))
+			return 2
+		}
+		return runPermissionGuideCommand(p, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "jijm-host: unknown permissions action %q\n", fs.Arg(0))
 		return 2
+	}
+}
+
+func permissionArgument(arg string) (permissionflow.Permission, bool) {
+	switch arg {
+	case "", "screen-recording", "recording", "screen":
+		return permissionflow.ScreenRecording, true
+	case "control", "accessibility", "access":
+		return permissionflow.Accessibility, true
+	default:
+		return permissionflow.ScreenRecording, false
 	}
 }

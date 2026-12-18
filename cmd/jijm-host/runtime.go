@@ -49,35 +49,36 @@ type hostRuntime struct {
 	*hostcore.BotReadBackend
 	hostcore.StoreBackend
 
-	ctx                  context.Context
-	cancel               context.CancelFunc
-	loop                 *core.Loop
-	logs                 *diag.Logger
-	counters             *diag.Registry
-	metricsPath          string
-	startedAt            time.Time
-	metricsWG            sync.WaitGroup
-	docs                 *localstore.Service
-	client               *hc.Client
-	mobile               *hostcore.Host
-	local                *hostcore.Host
-	localEndpointPath    string
-	bot                  *hostcore.BotRuntime
-	workflows            *workflow.Service
-	schedules            *schedule.Store
-	peers                *hostcore.PairedHostManager
-	localHost            *host.LocalHost
-	chatTerms            *host.HCChatTerminals
-	botTools             *hostcore.BotTools
-	settings             runtimeSettings
-	cwd                  string
-	state                hc.State
-	runsMu               sync.RWMutex
-	runs                 []core.Run
-	migrating            bool
-	migration            sync.WaitGroup
-	restartCh            chan struct{}
-	screenPermissionOnce sync.Once
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	loop                  *core.Loop
+	logs                  *diag.Logger
+	counters              *diag.Registry
+	metricsPath           string
+	startedAt             time.Time
+	metricsWG             sync.WaitGroup
+	docs                  *localstore.Service
+	client                *hc.Client
+	mobile                *hostcore.Host
+	local                 *hostcore.Host
+	localEndpointPath     string
+	bot                   *hostcore.BotRuntime
+	workflows             *workflow.Service
+	schedules             *schedule.Store
+	peers                 *hostcore.PairedHostManager
+	localHost             *host.LocalHost
+	chatTerms             *host.HCChatTerminals
+	botTools              *hostcore.BotTools
+	settings              runtimeSettings
+	cwd                   string
+	state                 hc.State
+	runsMu                sync.RWMutex
+	runs                  []core.Run
+	migrating             bool
+	migration             sync.WaitGroup
+	restartCh             chan struct{}
+	screenPermissionOnce  sync.Once
+	controlPermissionOnce sync.Once
 }
 
 func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, hostcore.State, error) {

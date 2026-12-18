@@ -5,8 +5,10 @@
 //	jijm-host pair       enable mobile access, print one pairing URI and a QR
 //	jijm-host status     print the listener and paired devices
 //	jijm-host doctor     report dependencies, docs lock and chat index
-//	jijm-host permissions request
-//	                     ask macOS for Screen Recording permission
+//	jijm-host permissions request [screen-recording|control]
+//	                     ask macOS for a permission, or open Settings
+//	jijm-host permissions guide screen-recording|control
+//	                     show the drag-into-Settings panel
 //	jijm-host update     replace the installed binary with the published release
 //	jijm-host version    print the build version
 package main
@@ -53,9 +55,12 @@ Commands:
            the SQLite chat index and the relay switch
   permissions status
            print Screen Recording and input control permission state
-  permissions request
-           ask macOS for Screen Recording permission; approve the system
-           prompt to allow this exact jijm-host executable
+  permissions request [screen-recording|control]
+           ask macOS for the permission, or open System Settings when it
+           was already refused (default: screen-recording)
+  permissions guide screen-recording|control
+           open System Settings with the app to drag into the permission
+           list, following its window
   bark     configure Bark phone push: --key KEY [--server URL]
            [--completion on|off] [--test]; no flags shows the saved
            configuration, --clear removes it

@@ -36,6 +36,12 @@ type screenCastControlBackend interface {
 	NewScreenController(uint32) screencast.Controller
 }
 
+// screenCastControlPermissionBackend asks the host for Accessibility access
+// when a client starts controlling the screen without it.
+type screenCastControlPermissionBackend interface {
+	RequestScreenControlPermission()
+}
+
 type screenCastVirtualBackend interface {
 	NewVirtualDisplay(screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error)
 	NewDisplayController(uint32) screencast.Controller
@@ -155,11 +161,13 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 		defer vd.Close()
 		displayID = vd.DisplayID()
 		controller = vb.NewDisplayController(displayID)
+		controller = requestControlPermission(backend, controller)
 	} else {
 		windowID = params.WindowID
 		if control, ok := backend.(screenCastControlBackend); ok {
 			controller = control.NewScreenController(windowID)
 		}
+		controller = requestControlPermission(backend, controller)
 	}
 	viewports := make(chan screencast.Viewport, 1)
 	inputDone := make(chan struct{})
@@ -301,6 +309,22 @@ func (c *conn) screenCastEnded(ctx context.Context, result screenCaptureResult) 
 		c.writeScreenCastStatus("Mac 投屏已停止")
 	}
 	c.srv.logf("screen cast ended: %v", result.err)
+}
+
+// requestControlPermission asks the host to guide the user to Accessibility
+// access when a controller could not be created for lack of it.
+func requestControlPermission(backend any, controller screencast.Controller) screencast.Controller {
+	if controller != nil {
+		return controller
+	}
+	control, ok := backend.(screenCastControlBackend)
+	if !ok || control.CanControlScreen() {
+		return nil
+	}
+	if requester, ok := backend.(screenCastControlPermissionBackend); ok {
+		requester.RequestScreenControlPermission()
+	}
+	return nil
 }
 
 func (c *conn) acquireScreenCast() bool {
