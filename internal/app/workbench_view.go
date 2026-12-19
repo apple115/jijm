@@ -739,6 +739,24 @@ func (a *App) workbenchFilesEditor() {
 	})
 }
 
+type gitLogListItem struct {
+	commit model.Commit
+	day    string
+}
+
+func gitLogListItems(commits []model.Commit, now time.Time) []gitLogListItem {
+	items := make([]gitLogListItem, 0, len(commits))
+	for i, commit := range commits {
+		day := ""
+		if d := commitDayLabel(commit.Time, now); d != "" &&
+			(i == 0 || d != commitDayLabel(commits[i-1].Time, now)) {
+			day = d
+		}
+		items = append(items, gitLogListItem{commit: commit, day: day})
+	}
+	return items
+}
+
 // gitLogCommitRow is one history row: subject above hash, author, age and
 // refs. The whole row is clickable, so no leading disclosure arrow is shown.
 func (a *App) gitLogCommitRow(commit model.Commit, selected, compact bool, now time.Time) ui.Element {
@@ -763,7 +781,7 @@ func (a *App) gitLogCommitRowDynamic(commit model.Commit, selected func() bool, 
 	row.Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(commit.Subject).Key("git commit subject "+commit.Hash).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.
-				Text), s.SingleLine(true), s.MinWidth(0), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(commit.Subject)
+				Text), s.SingleLine(true), s.MinWidth(0)).Tooltip(commit.Subject)
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 				ui.Text(commit.Short).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 				if author := strings.TrimSpace(gitAuthor(commit)); author != "" {
@@ -808,63 +826,65 @@ func (a *App) workbenchGitHistory() {
 			})
 		})
 	})
-	all := selFunc(a, func() []model.Commit { return slices.Clone(a.git.data.Log.Commits) }, slices.Equal)
-	visible := selFunc(a, func() []model.Commit {
-		return filterGitCommits(slices.Clone(a.git.data.Log.Commits), a.git.historyFilter)
+	visible := selFunc(a, func() []gitLogListItem {
+		commits := filterGitCommits(slices.Clone(a.git.data.Log.Commits), a.git.historyFilter)
+		return gitLogListItems(commits, time.Now())
 	}, slices.Equal)
+	hasAll := sel(a, func() bool { return len(a.git.data.Log.Commits) > 0 })
+	hasVisible := sel(a, func() bool {
+		return len(filterGitCommits(slices.Clone(a.git.data.Log.Commits), a.git.historyFilter)) > 0
+	})
 	logErr := sel(a, func() string { return a.git.logErr })
 	truncated := sel(a, func() bool { return a.git.data.Log.Truncated })
 	limit := sel(a, func() int { return a.currentLogLimit() })
 	loading := sel(a, func() bool { return a.git.logLoading })
-	ui.Dynamic(func() {
-		commits := visible.Get()
-		if len(all.Get()) == 0 {
-			ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
-			return
-		}
-		if len(commits) == 0 {
-			ui.Text(i18n.T("No matching commits", "没有匹配的提交")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
-				TextMuted), s.Padding(12, 12))
-			return
-		}
-		now := time.Now()
+	ui.Show(hasAll, func() {
 		ui.ScrollView().Label("workbench git log").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(6, 8)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill)).Children(func() {
-				for i, commit := range commits {
-					if day := commitDayLabel(commit.Time, now); day != "" &&
-						(i == 0 || day != commitDayLabel(commits[i-1].Time, now)) {
-						gitDayCaption(day)
-					}
-					selected := sel(a, func() bool { return commit.Hash == a.git.selectedCommit.Hash })
-					row := a.gitLogCommitRowLive(commit, selected, false, now)
-					row.OnClick(func() {
-						a.selectGitCommit(commit)
-						a.publishUI()
+			ui.Show(hasVisible, func() {
+				ui.Column().Style(s.Width(s.Fill)).Children(func() {
+					ui.For(visible, func(it gitLogListItem) string { return it.commit.Hash }, func(it gitLogListItem) {
+						if it.day != "" {
+							gitDayCaption(it.day)
+						}
+						commit := it.commit
+						selected := sel(a, func() bool { return commit.Hash == a.git.selectedCommit.Hash })
+						row := a.gitLogCommitRowLive(commit, selected, false, time.Now())
+						row.OnClick(func() {
+							a.selectGitCommit(commit)
+							a.publishUI()
+						})
 					})
-				}
-				if err := logErr.Get(); err != "" {
-					ui.Text(err).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
-				}
-				if truncated.Get() && limit.Get() < gitLogMax {
-					busy := loading.Get()
-					more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
-						s.When(!busy, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-						Disabled(busy)
-					more.Children(func() {
-						if busy {
-							a.spinner("git-log-more", s.Palette.TextMuted)
-							ui.Text("正在加载更多…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
-						} else {
-							ui.Text("加载更多历史").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+					ui.Dynamic(func() {
+						if err := logErr.Get(); err != "" {
+							ui.Text(err).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
+						}
+						if truncated.Get() && limit.Get() < gitLogMax {
+							busy := loading.Get()
+							more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+								s.When(!busy, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+								Disabled(busy)
+							more.Children(func() {
+								if busy {
+									a.spinner("git-log-more", s.Palette.TextMuted)
+									ui.Text("正在加载更多…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+								} else {
+									ui.Text("加载更多历史").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+								}
+							})
+							more.OnClick(func() {
+								a.loadMoreGitLog()
+								a.publishUI()
+							})
 						}
 					})
-					more.OnClick(func() {
-						a.loadMoreGitLog()
-						a.publishUI()
-					})
-				}
+				})
+			}, func() {
+				ui.Text(i18n.T("No matching commits", "没有匹配的提交")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+					TextMuted), s.Padding(12, 12))
 			})
 		})
+	}, func() {
+		ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
 	})
 }
 
@@ -1041,7 +1061,7 @@ func (a *App) workbenchGitPage() {
 						}
 						ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 							ui.Text(commit.Subject).Key("git header "+commit.Hash).Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.
-								Text), s.Width(s.Fill), s.Enter(s.Opacity(0), s.X(4)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true})).Tooltip(commit.Subject)
+								Text), s.Width(s.Fill)).Tooltip(commit.Subject)
 							ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 								copyHash := ui.ButtonBase().Label("copy commit hash").Tooltip("复制完整 Hash: "+commit.Hash).
 									Style(s.Padding(2, 5), s.Radius(4), s.Gap(4), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))

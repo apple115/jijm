@@ -156,73 +156,86 @@ func (a *App) chatGitTreePane() {
 	logErr := sel(a, func() string { return a.git.logErr })
 	logLoading := sel(a, func() bool { return a.git.logLoading })
 	truncated := sel(a, func() bool { return a.git.data.Log.Truncated })
+	hasCommits := sel(a, func() bool { return len(a.git.data.Log.Commits) > 0 })
 
-	ui.Dynamic(func() {
-		list := commits.Get()
-		localNames := branches.Get()
-		loc := locate.Get()
-		errText := logErr.Get()
-		loading := logLoading.Get()
-		isTruncated := truncated.Get()
+	ui.Show(hasCommits, func() {
+		ui.ScrollView().Label("chat git tree").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Dynamic(func() {
+				list := commits.Get()
+				localNames := branches.Get()
+				loc := locate.Get()
+				errText := logErr.Get()
+				loading := logLoading.Get()
+				isTruncated := truncated.Get()
 
-		localBranches := make(map[string]bool, len(localNames))
-		for _, name := range localNames {
-			localBranches[name] = true
-		}
-		if len(list) == 0 {
+				localBranches := make(map[string]bool, len(localNames))
+				for _, name := range localNames {
+					localBranches[name] = true
+				}
+				if len(list) == 0 {
+					text := "没有历史"
+					if errText != "" {
+						text = errText
+					} else if loading {
+						text = "正在加载…"
+					}
+					ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
+					return
+				}
+
+				rows := layoutGitGraph(list)
+				graphWidth := gitGraphWidth(rows)
+				byHash := make(map[string]model.Commit, len(list))
+				for _, commit := range list {
+					if commit.Hash != "" {
+						byHash[commit.Hash] = commit
+					}
+				}
+				now := time.Now()
+				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 6, 4)).Children(func() {
+					for i := range list {
+						commit := list[i]
+						refs := parseGitTreeRefs(commit.Refs, localBranches)
+						located := loc.hash != "" && commit.Hash == loc.hash
+						row := a.gitTreeCommitRow(commit, rows[i], refs, graphWidth, located, byHash, now)
+						if located {
+							row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, Animation: &ui.Smooth})
+						}
+					}
+					if errText != "" {
+						ui.Text(errText).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
+					}
+					if isTruncated && a.currentLogLimit() < gitLogMax {
+						more := ui.ButtonBase().Label("load more git tree log").Style(
+							s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0),
+							s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+							s.When(!loading, s.Hover(s.Background(s.Palette.SurfaceHover))),
+						).Disabled(loading)
+						more.Children(func() {
+							if loading {
+								a.spinner("git-tree-more", s.Palette.TextMuted)
+								ui.Text("正在加载更多…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+							} else {
+								ui.Text("加载更多历史").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+							}
+						})
+						more.OnClick(func() {
+							a.loadMoreGitLog()
+							a.publishUI()
+						})
+					}
+				})
+			})
+		})
+	}, func() {
+		ui.Dynamic(func() {
 			text := "没有历史"
-			if errText != "" {
+			if errText := logErr.Get(); errText != "" {
 				text = errText
-			} else if loading {
+			} else if logLoading.Get() {
 				text = "正在加载…"
 			}
 			ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
-			return
-		}
-
-		rows := layoutGitGraph(list)
-		graphWidth := gitGraphWidth(rows)
-		byHash := make(map[string]model.Commit, len(list))
-		for _, commit := range list {
-			if commit.Hash != "" {
-				byHash[commit.Hash] = commit
-			}
-		}
-		now := time.Now()
-		ui.ScrollView().Label("chat git tree").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 6, 4)).Children(func() {
-				for i := range list {
-					commit := list[i]
-					refs := parseGitTreeRefs(commit.Refs, localBranches)
-					located := loc.hash != "" && commit.Hash == loc.hash
-					row := a.gitTreeCommitRow(commit, rows[i], refs, graphWidth, located, byHash, now)
-					if located {
-						row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, Animation: &ui.Smooth})
-					}
-				}
-				if errText != "" {
-					ui.Text(errText).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
-				}
-				if isTruncated && a.currentLogLimit() < gitLogMax {
-					more := ui.ButtonBase().Label("load more git tree log").Style(
-						s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0),
-						s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
-						s.When(!loading, s.Hover(s.Background(s.Palette.SurfaceHover))),
-					).Disabled(loading)
-					more.Children(func() {
-						if loading {
-							a.spinner("git-tree-more", s.Palette.TextMuted)
-							ui.Text("正在加载更多…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
-						} else {
-							ui.Text("加载更多历史").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
-						}
-					})
-					more.OnClick(func() {
-						a.loadMoreGitLog()
-						a.publishUI()
-					})
-				}
-			})
 		})
 	})
 }

@@ -200,34 +200,28 @@ func (a *App) chatGitChangesPane() {
 	c := ui.Current()
 	t := c.Theme()
 	entries := selFunc(a, func() []model.Entry { return slices.Clone(a.git.data.Status.Entries) }, slices.Equal)
-	selected := sel(a, func() string {
-		if a.git.allChanges {
-			return "\x00all"
-		}
-		return a.git.selectedPath
-	})
-	loading := sel(a, func() bool { return a.git.loading })
-	ui.Dynamic(func() {
-		list := entries.Get()
-		selPath := selected.Get()
-		_ = loading.Get()
-		if len(list) == 0 {
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Padding(16)).Children(func() {
-				ui.Text(i18n.T("Working tree clean", "工作区干净")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
-				ui.Text(i18n.T("No uncommitted changes", "没有未提交的变更")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)))
-			})
-			return
-		}
+	hasEntries := sel(a, func() bool { return len(a.git.data.Status.Entries) > 0 })
+	ui.Show(hasEntries, func() {
 		ui.ScrollView().Label("git change list").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 6, 4)).Children(func() {
-				for _, e := range list {
-					e := e
-					a.gitChangeRow(e)
-					if selPath == e.Path {
-						a.chatGitInlinePatch(e.Path)
+				ui.For(entries, func(e model.Entry) string {
+					if e.Orig != "" {
+						return e.Orig + "\x00" + e.Path
 					}
-				}
+					return e.Path
+				}, func(e model.Entry) {
+					a.gitChangeRow(e)
+					showPatch := sel(a, func() bool { return !a.git.allChanges && a.git.selectedPath == e.Path })
+					ui.Show(showPatch, func() {
+						a.chatGitInlinePatch(e.Path)
+					})
+				})
 			})
+		})
+	}, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Padding(16)).Children(func() {
+			ui.Text(i18n.T("Working tree clean", "工作区干净")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+			ui.Text(i18n.T("No uncommitted changes", "没有未提交的变更")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)))
 		})
 	})
 }
@@ -244,69 +238,69 @@ func (a *App) chatGitInlinePatch(path string) {
 // scroll. A commit expands to its changed files under its row; a file
 // expands to its patch under the file row.
 func (a *App) chatGitHistoryPane() {
-	commits := selFunc(a, func() []model.Commit { return slices.Clone(a.git.data.Log.Commits) }, slices.Equal)
-	selected := sel(a, func() string { return a.git.selectedCommit.Hash })
-	selectedFile := sel(a, func() int { return a.git.selectedCommitFile })
-	loading := sel(a, func() bool { return a.git.diffLoading })
-	errText := sel(a, func() string { return a.git.diffErr })
-	sections := selFunc(a, func() []gitDiffSection { return slices.Clone(a.git.sections) }, gitDiffSectionsEqual)
+	items := selFunc(a, func() []gitLogListItem {
+		return gitLogListItems(slices.Clone(a.git.data.Log.Commits), time.Now())
+	}, slices.Equal)
+	hasCommits := sel(a, func() bool { return len(a.git.data.Log.Commits) > 0 })
 	logLoading := sel(a, func() bool { return a.git.logLoading })
 	logErr := sel(a, func() string { return a.git.logErr })
 	truncated := sel(a, func() bool { return a.git.data.Log.Truncated })
-	ui.Dynamic(func() {
-		list := commits.Get()
-		selHash := selected.Get()
-		selFile := selectedFile.Get()
-		diffLoading := loading.Get()
-		diffErr := errText.Get()
-		secs := sections.Get()
-		moreLoading := logLoading.Get()
-		logErrText := logErr.Get()
-		isTruncated := truncated.Get()
-		if len(list) == 0 {
-			ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
-			return
-		}
-		now := time.Now()
+	limit := sel(a, func() int { return a.currentLogLimit() })
+	ui.Show(hasCommits, func() {
 		ui.ScrollView().Label("chat git history").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 6, 4)).Children(func() {
-				for i, commit := range list {
-					if day := commitDayLabel(commit.Time, now); day != "" &&
-						(i == 0 || day != commitDayLabel(list[i-1].Time, now)) {
-						gitDayCaption(day)
+				ui.For(items, func(it gitLogListItem) string { return it.commit.Hash }, func(it gitLogListItem) {
+					if it.day != "" {
+						gitDayCaption(it.day)
 					}
-					expanded := commit.Hash != "" && commit.Hash == selHash
-					row := a.gitLogCommitRow(commit, expanded, true, now)
+					commit := it.commit
+					expanded := sel(a, func() bool { return commit.Hash != "" && commit.Hash == a.git.selectedCommit.Hash })
+					row := a.gitLogCommitRowDynamic(commit, func() bool { return expanded.Get() }, true, time.Now())
 					row.OnClick(func() {
 						a.selectGitCommit(commit)
 						a.publishUI()
 					})
-					if expanded {
-						a.chatGitCommitFiles(secs, selFile, diffLoading, diffErr)
+					ui.Show(expanded, func() {
+						a.chatGitCommitExpansion()
+					})
+				})
+				ui.Dynamic(func() {
+					if logErrText := logErr.Get(); logErrText != "" {
+						ui.Text(logErrText).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
 					}
-				}
-				if logErrText != "" {
-					ui.Text(logErrText).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
-				}
-				if isTruncated && a.currentLogLimit() < gitLogMax {
-					more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
-						s.When(!moreLoading, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-						Disabled(moreLoading)
-					more.Children(func() {
-						if moreLoading {
-							a.spinner("git-log-more", s.Palette.TextMuted)
-							ui.Text("正在加载更多…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
-						} else {
-							ui.Text("加载更多历史").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
-						}
-					})
-					more.OnClick(func() {
-						a.loadMoreGitLog()
-						a.publishUI()
-					})
-				}
+					if truncated.Get() && limit.Get() < gitLogMax {
+						moreLoading := logLoading.Get()
+						more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+							s.When(!moreLoading, s.Hover(s.Background(s.Palette.SurfaceHover)))).
+							Disabled(moreLoading)
+						more.Children(func() {
+							if moreLoading {
+								a.spinner("git-log-more", s.Palette.TextMuted)
+								ui.Text("正在加载更多…").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+							} else {
+								ui.Text("加载更多历史").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+							}
+						})
+						more.OnClick(func() {
+							a.loadMoreGitLog()
+							a.publishUI()
+						})
+					}
+				})
 			})
 		})
+	}, func() {
+		ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
+	})
+}
+
+func (a *App) chatGitCommitExpansion() {
+	selectedFile := sel(a, func() int { return a.git.selectedCommitFile })
+	loading := sel(a, func() bool { return a.git.diffLoading })
+	errText := sel(a, func() string { return a.git.diffErr })
+	sections := selFunc(a, func() []gitDiffSection { return slices.Clone(a.git.sections) }, gitDiffSectionsEqual)
+	ui.Dynamic(func() {
+		a.chatGitCommitFiles(sections.Get(), selectedFile.Get(), loading.Get(), errText.Get())
 	})
 }
 
