@@ -2046,8 +2046,10 @@ func mergeLiveRow(old, row ChatItem) ChatItem {
 	if len(row.ToolInput) == 0 {
 		row.ToolInput = old.ToolInput
 	}
-	if len(row.Files) == 0 && row.Text == old.Text && row.ToolDetail == old.ToolDetail {
-		row.Files = old.Files
+	if row.Text == old.Text && row.ToolDetail == old.ToolDetail {
+		if len(row.Files) == 0 || (len(old.Files) > 0 && !hasObservedChatFiles(row.Files)) {
+			row.Files = old.Files
+		}
 	}
 	if row.FileOrigin.ChatID == "" && row.FileOrigin.Target.Root == "" && row.FileOrigin.Err == "" {
 		row.FileOrigin = old.FileOrigin
@@ -2096,6 +2098,15 @@ func remoteChatAnswersCopy(answers map[string]string) map[string]string {
 		out[question] = answer
 	}
 	return out
+}
+
+func hasObservedChatFiles(refs []chatFileRef) bool {
+	for _, ref := range refs {
+		if ref.Tool && !ref.Dir && (ref.Counted || ref.Patch != "" || ref.BeforeSnapshot != "" || ref.AfterSnapshot != "") {
+			return true
+		}
+	}
+	return false
 }
 
 // remoteChatHealth is the one status every surface of a remote chat draws:

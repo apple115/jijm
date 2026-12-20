@@ -152,3 +152,30 @@ func TestMergeHistoryAndDocRefreshPreserveOrderAndFieldsByDocID(t *testing.T) {
 		t.Fatalf("refreshed[0] lost doc fields: %+v", refreshed[0])
 	}
 }
+
+func TestDocRefreshKeepsObservedFileSnapshots(t *testing.T) {
+	const id = "aaaaaaaaaaaaaaaa"
+	observed := chatFileRef{
+		Path: "p.go", Tool: true, Counted: true, Added: 1, Deleted: 1,
+		Patch:          "--- a/p.go\n+++ b/p.go\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+		BeforeSnapshot: "before-id", AfterSnapshot: "after-id",
+		BeforeText: "a\n", AfterText: "b\n",
+	}
+	inputOnly := chatFileRef{Path: "/abs/p.go", Tool: true,
+		Ops: []chatFileEdit{{Kind: "replace", OldText: "a\n", NewText: "b\n"}}}
+	docRows := []ChatItem{{
+		ID: docRowPrefix + id, DocID: id, Kind: ChatTool, ToolName: "Edit", ToolDetail: "p.go",
+		Files: []chatFileRef{observed},
+	}}
+	live := []ChatItem{{
+		ID: remoteRowPrefix + id, DocID: id, Kind: ChatTool, ToolName: "Edit", ToolDetail: "p.go",
+		Files: []chatFileRef{inputOnly},
+	}}
+	merged := mergeDocRefreshRows(docRows, live)
+	if len(merged) != 1 || len(merged[0].Files) != 1 {
+		t.Fatalf("merged rows = %+v", merged)
+	}
+	if got := merged[0].Files[0]; got.BeforeSnapshot != "before-id" || got.AfterSnapshot != "after-id" || got.Patch == "" {
+		t.Fatalf("refresh kept input-only files instead of observed: %+v", got)
+	}
+}
