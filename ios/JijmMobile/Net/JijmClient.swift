@@ -511,7 +511,10 @@ protocol JijmClientProtocol: Sendable {
         images: [ChatImageUpload],
         attachments: [ChatAttachmentUpload]
     ) async throws
-    func newChat(projectID: String?) async throws -> String
+    /// Creates a chat. Supplying a client-chosen `chatID` (8 lowercase hex)
+    /// makes the call idempotent: retrying after a lost response returns the
+    /// same host chat instead of creating another empty one.
+    func newChat(projectID: String?, chatID: String?) async throws -> String
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws
     func answerQuestion(chatID: String, permissionID: Int, answers: [String: String]) async throws
     func interrupt(runID: String) async throws
@@ -2428,10 +2431,13 @@ actor JijmClient: JijmClientProtocol {
         _ = try await request("chat.send", params: params)
     }
 
-    func newChat(projectID: String?) async throws -> String {
+    func newChat(projectID: String?, chatID: String?) async throws -> String {
         var params: [String: JSONValue] = [:]
         if let projectID, !projectID.isEmpty {
             params["project_id"] = .string(projectID)
+        }
+        if let chatID, !chatID.isEmpty {
+            params["chat_id"] = .string(chatID)
         }
         let result = try await request("chat.new", params: params.isEmpty ? nil : params)
         return try result.decode(ChatNewResult.self).chatID

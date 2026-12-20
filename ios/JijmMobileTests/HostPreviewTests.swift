@@ -246,7 +246,7 @@ private final class PreviewFakeClient: JijmClientProtocol, @unchecked Sendable {
     func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws {}
     func closeChat() async throws {}
     func send(text: String, chatID: String, itemID: String?, images: [ChatImageUpload]) async throws {}
-    func newChat(projectID: String?) async throws -> String { "" }
+    func newChat(projectID: String?, chatID: String?) async throws -> String { "" }
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws {}
     func answerQuestion(chatID: String, permissionID: Int, answers: [String: String]) async throws {}
     func interrupt(runID: String) async throws {}

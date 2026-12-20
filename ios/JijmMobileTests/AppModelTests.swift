@@ -72,6 +72,8 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var chatTerminalCloseAllRequests: [String] = []
     var newChatID = "new-chat"
     var newChatRequests: [String?] = []
+    var newChatIDs: [String?] = []
+    var newChatError: JijmClientError?
     var nextError: JijmClientError?
     var chatSettingsPayload = ChatSettingsPayload()
     var settingsRequests: [String] = []
@@ -234,8 +236,13 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         sentAttachments.append(attachments)
     }
 
-    func newChat(projectID: String?) async throws -> String {
+    func newChat(projectID: String?, chatID: String?) async throws -> String {
         newChatRequests.append(projectID)
+        newChatIDs.append(chatID)
+        if let newChatError {
+            self.newChatError = nil
+            throw newChatError
+        }
         return newChatID
     }
 
@@ -4889,6 +4896,69 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.currentChatID, "host-chat-99")
         XCTAssertFalse(model.chats.contains(where: { $0.id == localID }))
         XCTAssertTrue(model.chats.contains(where: { $0.id == "host-chat-99" }))
+        // The promotion asks for the same client-chosen chat id that the
+        // local pending row carried, so a retry after a lost response is
+        // idempotent on the host.
+        XCTAssertEqual(fake.newChatIDs.count, 1)
+        let promotedClientID = fake.newChatIDs.first ?? ""
+        XCTAssertEqual(promotedClientID, String(localID.dropFirst(AppModel.localPendingChatPrefix.count)))
+        XCTAssertEqual(promotedClientID?.count, 8)
+    }
+
+    func testHostChatAdoptsMatchingLocalPendingChat() async {
+        model.handle(.state(.ready))
+        fake.newChatError = .timeout
+
+        let localID = await model.newChat(projectID: "proj-1")
+        XCTAssertTrue(localID?.hasPrefix(AppModel.localPendingChatPrefix) == true)
+        guard let localID else { return }
+        let requested = fake.newChatIDs.first ?? ""
+        XCTAssertEqual(requested, String(localID.dropFirst(AppModel.localPendingChatPrefix.count)))
+        await model.openChat(localID)
+        XCTAssertEqual(model.currentChatID, localID)
+
+        // The host created the chat with the client id even though the
+        // response was lost. Its chats frame arrives before any retry send.
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: requested ?? "", title: "chat 430", projectID: "proj-1",
+                updatedMS: millis(now), status: "idle"
+            ),
+        ])))
+
+        XCTAssertEqual(model.migratedChatIDs[localID], requested)
+        XCTAssertEqual(model.currentChatID, requested)
+        XCTAssertFalse(model.chats.contains(where: { $0.id == localID }))
+        XCTAssertEqual(model.chats.filter { $0.id == requested }.count, 1)
+    }
+
+    func testNewChatRetryAfterLostResponseReusesClientChatID() async {
+        model.handle(.state(.ready))
+        fake.newChatError = .timeout
+
+        let localID = await model.newChat(projectID: "proj-1")
+        XCTAssertTrue(localID?.hasPrefix(AppModel.localPendingChatPrefix) == true)
+        guard let localID else { return }
+        XCTAssertEqual(fake.newChatIDs.count, 1)
+        let requested = fake.newChatIDs[0]
+        XCTAssertEqual(requested?.count, 8)
+        XCTAssertEqual(requested, String(localID.dropFirst(AppModel.localPendingChatPrefix.count)))
+
+        let sent = await model.send("hello", chatID: localID)
+        XCTAssertTrue(sent)
+
+        // The host kept the chat created by the failed call. It answers with
+        // the same id when the promotion retries after reconnect.
+        fake.newChatID = requested ?? ""
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertEqual(fake.newChatIDs.count, 2)
+        XCTAssertEqual(fake.newChatIDs[0], fake.newChatIDs[1])
+        XCTAssertEqual(model.migratedChatIDs[localID], requested)
+        XCTAssertEqual(fake.sent.map(\.chatID), [requested ?? ""])
+        XCTAssertFalse(model.chats.contains(where: { $0.id == localID }))
+        XCTAssertEqual(model.chats.filter { $0.id == requested }.count, 1)
     }
 
     func testCanSendAndSendInAlreadyOpenedChatWhenOffline() async {

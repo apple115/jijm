@@ -1419,6 +1419,28 @@ final class AppModel {
         // so an omitted chat simply stays as it is. A locally deleted chat
         // also stays gone even if the host still lists it until the tombstone
         // reaches the desktop.
+        if let docs {
+            let incomingIDs = Set(payload.chats.map(\.id))
+            let pending = docs.workspaceSnapshot().chats.filter {
+                Self.isLocalPendingChatID($0.key) && !$0.value.deleted
+            }
+            for (oldID, row) in pending {
+                let hostChatID = Self.clientChatID(forLocalChatID: oldID)
+                guard incomingIDs.contains(hostChatID) else { continue }
+                if let hostID, !hostID.isEmpty,
+                   !row.hostId.isEmpty, row.hostId != hostID {
+                    continue
+                }
+                do {
+                    try adoptLocalPendingChatID(oldID, to: hostChatID, docs: docs)
+                    ConnectionLog.shared.info(
+                        "local pending chat adopted from host old=\(oldID) new=\(hostChatID)"
+                    )
+                } catch {
+                    noteLocalDocsWriteFailure()
+                }
+            }
+        }
         let initialChats = docs?.workspaceSnapshot().chats ?? [:]
         let tombstoned = Set(
             initialChats
@@ -3837,6 +3859,43 @@ final class AppModel {
         case failed(String)
     }
 
+    /// Moves a local pending row and every in-memory table keyed by it onto
+    /// the host-assigned id. The host id is either the client-chosen id echoed
+    /// back by `chat.new`, or that same id arriving in a host chats frame.
+    private func adoptLocalPendingChatID(
+        _ oldID: String,
+        to realChatID: String,
+        docs: LocalDocs
+    ) throws {
+        try docs.renameChat(from: oldID, to: realChatID)
+        migratedChatIDs[oldID] = realChatID
+        if let items = threadContents.removeValue(forKey: oldID) {
+            threadContents[realChatID] = items
+        }
+        if loadedThreadIDs.remove(oldID) != nil {
+            loadedThreadIDs.insert(realChatID)
+        }
+        if pendingSendChatIDs.remove(oldID) != nil {
+            pendingSendChatIDs.insert(realChatID)
+            savePersistedChatVersions()
+        }
+        if unreadChatIDs.remove(oldID) != nil {
+            unreadChatIDs.insert(realChatID)
+        }
+        if let v = chatVersions.removeValue(forKey: oldID) {
+            chatVersions[realChatID] = v
+        }
+        if let s = chatSettings.removeValue(forKey: oldID) {
+            chatSettings[realChatID] = s
+        }
+        if let r = queuedSendRefusals.removeValue(forKey: oldID) {
+            queuedSendRefusals[realChatID] = r
+        }
+        if currentChatID == oldID {
+            currentChatID = realChatID
+        }
+    }
+
     private func promoteLocalPendingChat(
         _ oldID: String,
         client: any JijmClientProtocol,
@@ -3845,37 +3904,15 @@ final class AppModel {
         let row = docs.workspaceSnapshot().chats[oldID]
         let rawProject = row?.projectId ?? ""
         let projectID = rawProject.isEmpty ? nil : rawProject
+        let clientChatID = Self.clientChatID(forLocalChatID: oldID)
         do {
-            let realChatID = try await client.newChat(projectID: projectID)
+            let realChatID = try await client.newChat(
+                projectID: projectID,
+                chatID: clientChatID
+            )
             guard !realChatID.isEmpty else { return .retryLater }
-            try docs.renameChat(from: oldID, to: realChatID)
-            migratedChatIDs[oldID] = realChatID
-            if let items = threadContents.removeValue(forKey: oldID) {
-                threadContents[realChatID] = items
-            }
-            if loadedThreadIDs.remove(oldID) != nil {
-                loadedThreadIDs.insert(realChatID)
-            }
-            if pendingSendChatIDs.remove(oldID) != nil {
-                pendingSendChatIDs.insert(realChatID)
-                savePersistedChatVersions()
-            }
-            if unreadChatIDs.remove(oldID) != nil {
-                unreadChatIDs.insert(realChatID)
-            }
-            if let v = chatVersions.removeValue(forKey: oldID) {
-                chatVersions[realChatID] = v
-            }
-            if let s = chatSettings.removeValue(forKey: oldID) {
-                chatSettings[realChatID] = s
-            }
-            if let r = queuedSendRefusals.removeValue(forKey: oldID) {
-                queuedSendRefusals[realChatID] = r
-            }
             let wasCurrent = currentChatID == oldID
-            if wasCurrent {
-                currentChatID = realChatID
-            }
+            try adoptLocalPendingChatID(oldID, to: realChatID, docs: docs)
             applyWorkspaceProjection()
             if wasCurrent {
                 try? await client.openChat(
@@ -4213,7 +4250,30 @@ final class AppModel {
         }
     }
 
+    private static func newClientChatID() -> String {
+        String(format: "%08x", UInt32.random(in: 0...UInt32.max))
+    }
+
+    /// The host-visible chat id a local pending row asks `chat.new` to create.
+    /// It is derived from the row id so every retry sends the same id and the
+    /// host returns the chat it already created instead of making a duplicate.
+    private static func clientChatID(forLocalChatID id: String) -> String {
+        let suffix = id.hasPrefix(localPendingChatPrefix)
+            ? String(id.dropFirst(localPendingChatPrefix.count))
+            : id
+        let candidate = suffix.lowercased().prefix(8)
+        if candidate.count == 8, candidate.allSatisfy(\.isHexDigit) {
+            return String(candidate)
+        }
+        var hash: UInt32 = 2166136261
+        for byte in id.utf8 {
+            hash = (hash ^ UInt32(byte)) &* 16777619
+        }
+        return String(format: "%08x", hash)
+    }
+
     func newChat(projectID: String?, hostID: String? = nil) async -> String? {
+        let clientChatID = Self.newClientChatID()
         if let pool {
             var chosenHostID = hostID
             if let projectID, !projectID.isEmpty {
@@ -4228,7 +4288,10 @@ final class AppModel {
                entry.state.isReady,
                let client = pool.client(forHost: targetID) {
                 do {
-                    let chatID = try await client.newChat(projectID: projectID)
+                    let chatID = try await client.newChat(
+                        projectID: projectID,
+                        chatID: clientChatID
+                    )
                     pool.markUsed(hostID: targetID)
                     lastUsedHostID = targetID
                     pairing = pool.currentPairing()
@@ -4247,34 +4310,57 @@ final class AppModel {
                     return chatID
                 } catch {
                     if Self.isConnectionOrTransientError(error),
-                       let localID = createLocalPendingChat(projectID: projectID, hostID: targetID) {
+                       let localID = createLocalPendingChat(
+                            projectID: projectID,
+                            hostID: targetID,
+                            clientChatID: clientChatID
+                       ) {
                         return localID
                     }
                     setNotice(errorText(error))
                     return nil
                 }
             }
-            return createLocalPendingChat(projectID: projectID, hostID: targetID)
+            return createLocalPendingChat(
+                projectID: projectID,
+                hostID: targetID,
+                clientChatID: clientChatID
+            )
         }
         if connection.isReady, let client {
             do {
-                let chatID = try await client.newChat(projectID: projectID)
+                let chatID = try await client.newChat(
+                    projectID: projectID,
+                    chatID: clientChatID
+                )
                 return chatID
             } catch {
                 if Self.isConnectionOrTransientError(error),
-                   let localID = createLocalPendingChat(projectID: projectID, hostID: pairing?.hostKey) {
+                   let localID = createLocalPendingChat(
+                        projectID: projectID,
+                        hostID: pairing?.hostKey,
+                        clientChatID: clientChatID
+                   ) {
                     return localID
                 }
                 setNotice(errorText(error))
                 return nil
             }
         }
-        return createLocalPendingChat(projectID: projectID, hostID: pairing?.hostKey)
+        return createLocalPendingChat(
+            projectID: projectID,
+            hostID: pairing?.hostKey,
+            clientChatID: clientChatID
+        )
     }
 
-    private func createLocalPendingChat(projectID: String?, hostID: String?) -> String? {
+    private func createLocalPendingChat(
+        projectID: String?,
+        hostID: String?,
+        clientChatID: String
+    ) -> String? {
         guard let docs else { return nil }
-        let localID = "\(Self.localPendingChatPrefix)\(UUID().uuidString.lowercased())"
+        let localID = "\(Self.localPendingChatPrefix)\(clientChatID)"
         let nowMS = Int64(now().timeIntervalSince1970 * 1000)
         do {
             try docs.upsertChat(
