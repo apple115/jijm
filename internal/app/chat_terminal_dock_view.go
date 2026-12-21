@@ -85,6 +85,12 @@ func (a *App) chatTerminalDockView() {
 			s.BorderColor(s.Palette.Border),
 			s.BorderWidth(0.5, 0.5, 0, 0.5),
 			s.Overflow(s.Clip),
+			s.Enter(s.Collapse(true)),
+			s.Exit(s.Collapse(true)),
+			ui.Animate(&ui.Transition{
+				Animation:    ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+				ExitDuration: 180 * time.Millisecond,
+			}),
 		).Children(func() {
 			a.chatTerminalDockGrip(heightSig)
 			a.chatTerminalDockHeader()

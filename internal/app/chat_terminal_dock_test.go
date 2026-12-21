@@ -2,6 +2,7 @@ package app
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -90,5 +91,45 @@ func TestChatTerminalDockClearsOnArchive(t *testing.T) {
 	a.archiveChatFromSidebar(chats[0])
 	if a.chatTerm.byChat[chats[0].meta.ID] != nil {
 		t.Fatalf("archived chat kept its terminal bucket: %+v", a.chatTerm.byChat[chats[0].meta.ID])
+	}
+}
+
+func TestChatTerminalDockCollapsesAnimated(t *testing.T) {
+	a := New("")
+	chats := loadedChats(a, "Chat A")
+	a.selectChat(chats[0].meta.ID)
+
+	b := a.chatTerminalBucketFor(chats[0].meta.ID)
+	b.open = true
+	b.items = []host.ChatTerminalInfo{{Address: "t1", ChatID: chats[0].meta.ID, Name: "Terminal 1", Status: "running"}}
+	b.active = "t1"
+
+	tt := ui.NewTester(a.View, float32(1200), float32(800))
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+
+	toggle, ok := tt.Find("chat terminal toggle")
+	if !ok {
+		t.Fatalf("missing chat terminal toggle button: %q", tt.Texts())
+	}
+	if err := tt.Click("chat terminal toggle"); err != nil {
+		t.Fatalf("click chat terminal toggle: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(90 * time.Millisecond)
+	tt.Frame()
+	mid, ok := tt.Find("chat terminal toggle")
+	if !ok {
+		t.Fatalf("toggle disappeared mid-collapse: %q", tt.Texts())
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	end, ok := tt.Find("chat terminal toggle")
+	if !ok {
+		t.Fatalf("toggle disappeared after collapse: %q", tt.Texts())
+	}
+	if !(mid.Y > toggle.Y && end.Y > mid.Y) {
+		t.Fatalf("dock did not collapse gradually: toggle Y open=%.1f mid=%.1f end=%.1f", toggle.Y, mid.Y, end.Y)
 	}
 }
