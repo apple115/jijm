@@ -73,6 +73,7 @@ struct ScreenCastView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("jijm.screencast.keyboardReserve") private var storedKeyboardReserve: Double = 0
 
     let hostID: String
@@ -198,8 +199,9 @@ struct ScreenCastView: View {
                     } label: {
                         Image(systemName: "keyboard.chevron.compact.down")
                             .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .shadow(color: .black.opacity(0.75), radius: 1.2, x: 0, y: 1)
+                            .foregroundStyle(Theme.text.opacity(0.92))
+                            .shadow(color: colorScheme == .dark ? .black.opacity(0.75) : .white.opacity(0.85),
+                                    radius: 1.2, x: 0, y: 1)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -238,7 +240,7 @@ struct ScreenCastView: View {
             }
         }
         .ignoresSafeArea()
-        .background((keyboardVisible ? Theme.background : Theme.mirrorBackground).ignoresSafeArea(.container))
+        .background(Theme.background.ignoresSafeArea(.container))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(receivedFrame ? "screenCast.playing" : "screenCast.connecting")
         .focusable(keyboardEnabled && !keyboardVisible)
@@ -337,7 +339,6 @@ struct ScreenCastView: View {
         .overlay(alignment: .topLeading) {
             if !keyboardVisible {
                 appPickerButton
-                    .environment(\.colorScheme, .dark)
                     .padding(10)
             }
         }
@@ -406,7 +407,7 @@ struct ScreenCastView: View {
         } label: {
             Image(systemName: "map")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(showRegionMap ? Theme.accent : .white)
+                .foregroundStyle(showRegionMap ? Theme.accent : Theme.text)
                 .frame(width: 36, height: 36)
                 .jijmFloatingSurface(in: Circle(), interactive: true)
         }
@@ -426,20 +427,20 @@ struct ScreenCastView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("拖动小框移动画面")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Text(String(format: "当前 %.1f×", camera.zoom))
                     .font(.system(size: 10.5).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.62))
+                    .foregroundStyle(Theme.muted.opacity(0.82))
                 Button("全屏显示") {
                     camera.reset()
                     showRegionMap = false
                 }
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.text)
                 .padding(.horizontal, 9)
                 .frame(height: 25)
-                .background(.white.opacity(0.12), in: Capsule())
+                .background(Theme.text.opacity(0.10), in: Capsule())
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("screenCast.region.reset")
             }
@@ -448,16 +449,15 @@ struct ScreenCastView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(Theme.muted)
                     .frame(width: 24, height: 24)
-                    .background(.white.opacity(0.10), in: Circle())
+                    .background(Theme.text.opacity(0.08), in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("收起区域小地图")
         }
         .padding(8)
         .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
-        .environment(\.colorScheme, .dark)
         .accessibilityIdentifier("screenCast.region.panel")
     }
 
@@ -560,7 +560,7 @@ struct ScreenCastView: View {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.text)
                         .frame(width: 36, height: 36)
                         .jijmFloatingSurface(in: Circle(), interactive: true)
                 }
@@ -570,7 +570,6 @@ struct ScreenCastView: View {
         }
         .padding(.horizontal, 10)
         .jijmGlassGroup()
-        .environment(\.colorScheme, .dark)
     }
 
     private var appPickerButton: some View {
@@ -585,7 +584,7 @@ struct ScreenCastView: View {
                     .lineLimit(1)
                     .frame(maxWidth: 72, alignment: .leading)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(Theme.text)
             .padding(.horizontal, 11)
             .frame(height: 36)
             .jijmFloatingSurface(in: Capsule(), interactive: true)
@@ -604,7 +603,7 @@ struct ScreenCastView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(active ? Theme.accent : .white)
+                .foregroundStyle(active ? Theme.accent : Theme.text)
                 .frame(width: 36, height: 36)
                 .jijmFloatingSurface(in: Circle(), interactive: true)
         }
@@ -616,7 +615,7 @@ struct ScreenCastView: View {
         Button(action: action) {
             Text(text)
                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(Theme.text.opacity(0.92))
                 .padding(.horizontal, 10)
                 .frame(height: 36)
                 .jijmFloatingSurface(in: Capsule(), interactive: true)
@@ -639,7 +638,7 @@ struct ScreenCastView: View {
         ZStack {
             Text(inputEnabled ? "触控板" : (locked ? "只看模式" : "等待画面"))
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.32))
+                .foregroundStyle(Theme.muted.opacity(0.55))
                 .allowsHitTesting(false)
 
             if receivedFrame && error == nil {
@@ -673,14 +672,14 @@ struct ScreenCastView: View {
                         Spacer(minLength: 0)
                         ZStack {
                             Rectangle()
-                                .fill(.white.opacity(0.035))
+                                .fill(Theme.text.opacity(0.035))
                             Rectangle()
-                                .fill(.white.opacity(0.07))
+                                .fill(Theme.text.opacity(0.07))
                                 .frame(width: 1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white.opacity(inputEnabled ? 0.16 : 0.08))
+                                .foregroundStyle(Theme.text.opacity(inputEnabled ? 0.18 : 0.08))
                         }
                         .frame(width: zone)
                     }
@@ -689,7 +688,6 @@ struct ScreenCastView: View {
                 .allowsHitTesting(false)
             }
         }
-        .environment(\.colorScheme, .dark)
         .accessibilityIdentifier("screenCast.virtualTrackpad")
     }
 
@@ -794,7 +792,6 @@ struct ScreenCastView: View {
                 .foregroundStyle(Theme.text)
                 .jijmFloatingSurface(in: Circle(), interactive: true)
                 .contentShape(Circle())
-                .environment(\.colorScheme, .dark)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("投屏控制")
