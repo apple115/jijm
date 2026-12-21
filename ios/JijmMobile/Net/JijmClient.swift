@@ -470,6 +470,7 @@ protocol JijmClientProtocol: Sendable {
     ) async throws
     func sendScreenInput(_ input: ScreenCastInput) async
     func screenCastWindows() async throws -> [ScreenCastWindow]
+    func screenCastApps() async throws -> [ScreenCastApp]
 
     func connect() async
     func disconnect() async
@@ -668,6 +669,7 @@ extension JijmClientProtocol {
     }
 
     func screenCastWindows() async throws -> [ScreenCastWindow] { [] }
+    func screenCastApps() async throws -> [ScreenCastApp] { [] }
 
     func sendScreenInput(_ input: ScreenCastInput) async {}
 
@@ -3251,6 +3253,11 @@ actor JijmClient: JijmClientProtocol {
     func screenCastWindows() async throws -> [ScreenCastWindow] {
         let result = try await request("screen_cast.windows", timeout: 18)
         return try result.decode([ScreenCastWindow].self)
+    }
+
+    func screenCastApps() async throws -> [ScreenCastApp] {
+        let result = try await request("screen_cast.apps", timeout: 25)
+        return try result.decode([ScreenCastApp].self)
     }
 
     func sendScreenInput(_ input: ScreenCastInput) async {

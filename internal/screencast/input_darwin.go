@@ -176,6 +176,9 @@ func (c *screenController) Send(input Input) error {
 		}
 		return err
 	}
+	if input.Action == "open_app" {
+		return c.openApp(input.BundleID)
+	}
 	switch input.Action {
 	case "key":
 		key, _ := input.resolvedKey()

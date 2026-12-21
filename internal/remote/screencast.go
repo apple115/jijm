@@ -32,6 +32,10 @@ type screenCastSourceBackend interface {
 	ScreenCastWindows(context.Context) ([]screencast.Window, error)
 }
 
+type screenCastAppsBackend interface {
+	ScreenCastApps(context.Context) ([]screencast.App, error)
+}
+
 type screenCastControlBackend interface {
 	CanControlScreen() bool
 	NewScreenController(uint32) screencast.Controller
@@ -499,6 +503,30 @@ func (c *conn) writeScreenCastContext(ctx context.Context, payload []byte) error
 		return io.ErrShortWrite
 	}
 	return err
+}
+
+func (c *conn) respondScreenCastApps(id int64) {
+	backend, ok := c.srv.backend.(screenCastAppsBackend)
+	if !ok || !c.allowsScreenCast() {
+		c.respondError(id, "unsupported", "这台主机不支持 App 列表")
+		return
+	}
+	if !c.castSourceQuery.CompareAndSwap(false, true) {
+		c.respondError(id, "busy", "正在获取 Mac 的 App")
+		return
+	}
+	go func() {
+		defer c.castSourceQuery.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		apps, err := backend.ScreenCastApps(ctx)
+		if err != nil {
+			c.srv.logf("screen cast apps: %v", err)
+			c.respondError(id, "screen_cast", "无法获取 Mac 上的 App")
+			return
+		}
+		c.respond(id, apps)
+	}()
 }
 
 func (c *conn) respondScreenCastWindows(id int64) {

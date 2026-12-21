@@ -19,6 +19,7 @@ type Input struct {
 	Modifiers uint8     `json:"modifiers,omitempty"`
 	Viewport  *Viewport `json:"viewport,omitempty"`
 	WindowID  uint32    `json:"window_id,omitempty"`
+	BundleID  string    `json:"bundle_id,omitempty"`
 
 	// Delivery statistics for the "cast_stats" action, reported by the
 	// viewer over a measurement window so the host can adapt the encoding
@@ -54,6 +55,10 @@ func (input Input) validate() error {
 	case "show_window":
 		if input.WindowID == 0 {
 			return errors.New("invalid screen cast window")
+		}
+	case "open_app":
+		if len(input.BundleID) == 0 || len(input.BundleID) > 256 {
+			return errors.New("invalid screen cast application")
 		}
 	default:
 		return errors.New("unknown screen cast input")

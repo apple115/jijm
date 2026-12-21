@@ -155,6 +155,19 @@ func (r *hostRuntime) ScreenCastWindows(ctx context.Context) ([]screencast.Windo
 	return windows, err
 }
 
+// ScreenCastApps lists installed and running apps for the phone's launcher.
+func (r *hostRuntime) ScreenCastApps(ctx context.Context) ([]screencast.App, error) {
+	releasePower, err := screencast.KeepDisplayAwake()
+	if err == nil {
+		defer releasePower()
+	}
+	apps, err := screencast.Applications(ctx)
+	if err != nil {
+		r.logInfo("screen cast apps: "+err.Error(), nil)
+	}
+	return apps, err
+}
+
 // CanControlScreen reports whether this host process has OS permission to
 // inject pointer and keyboard events.
 func (r *hostRuntime) CanControlScreen() bool {

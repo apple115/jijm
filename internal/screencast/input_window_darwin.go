@@ -481,6 +481,64 @@ func windowAtPoint(screenPoint cgPoint) (uint32, bool) {
 	return id, id != 0
 }
 
+// windowForPIDOnDisplay returns the frontmost normal window owned by pid whose
+// center lies on display. It is used after opening an app to find the window
+// macOS created on the main display before moving it to the virtual display.
+func windowForPIDOnDisplay(pid int32, display cgRect) (uint32, bool) {
+	if pid <= 0 || display.Width <= 1 || display.Height <= 1 {
+		return 0, false
+	}
+	api, err := loadWindowInput()
+	if err != nil {
+		return 0, false
+	}
+	var id uint32
+	withPool(func() {
+		const onScreenOnly = 1 << 0
+		const excludeDesktopElements = 1 << 4
+		list := api.copyInfo(onScreenOnly|excludeDesktopElements, 0)
+		if list == 0 {
+			return
+		}
+		defer releaseObject(list)
+		count := objc.Send[uint64](list, objc.RegisterName("count"))
+		value := func(dict objc.ID, key string) objc.ID {
+			return dict.Send(objc.RegisterName("objectForKey:"), nsString(key))
+		}
+		for i := uint64(0); i < count; i++ {
+			info := list.Send(objc.RegisterName("objectAtIndex:"), i)
+			if objc.Send[int32](value(info, "kCGWindowLayer"), objc.RegisterName("intValue")) != 0 {
+				continue
+			}
+			if objc.Send[float64](value(info, "kCGWindowAlpha"), objc.RegisterName("doubleValue")) <= 0.01 {
+				continue
+			}
+			if objc.Send[int32](value(info, "kCGWindowOwnerPID"), objc.RegisterName("intValue")) != pid {
+				continue
+			}
+			frame := value(info, "kCGWindowBounds")
+			number := func(key string) float64 {
+				return objc.Send[float64](value(frame, key), objc.RegisterName("doubleValue"))
+			}
+			x, y, w, h := number("X"), number("Y"), number("Width"), number("Height")
+			if w < 160 || h < 90 {
+				continue
+			}
+			cx, cy := x+w/2, y+h/2
+			if cx < display.X || cx >= display.X+display.Width ||
+				cy < display.Y || cy >= display.Y+display.Height {
+				continue
+			}
+			candidate := objc.Send[uint32](value(info, "kCGWindowNumber"), objc.RegisterName("unsignedIntValue"))
+			if candidate != 0 {
+				id = candidate
+				return
+			}
+		}
+	})
+	return id, id != 0
+}
+
 // restoreMovedWindow puts a previously selected app window back on the
 // physical desktop with its original frame, so switching apps in the phone's
 // picker leaves only the newly selected window on the virtual display.

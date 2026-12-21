@@ -12,3 +12,7 @@ func RequestControl() bool { return false }
 func FrontmostWindow() (Window, error) {
 	return Window{}, errors.New("window list is unavailable")
 }
+
+func Applications() ([]App, error) {
+	return nil, errors.New("application list is unavailable")
+}

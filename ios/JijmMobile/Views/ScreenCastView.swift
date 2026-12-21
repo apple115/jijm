@@ -279,7 +279,8 @@ struct ScreenCastView: View {
             ScreenCastApps(
                 hostID: hostID,
                 canChoose: receivedFrame && canControl,
-                choose: selectApp
+                choose: selectApp,
+                chooseApp: openApp
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -894,6 +895,16 @@ struct ScreenCastView: View {
         }
     }
 
+    private func openApp(_ app: ScreenCastApp) {
+        showApps = false
+        guard receivedFrame, canControl, let client = model.screenCastClient(hostID: hostID) else { return }
+        selectedAppName = app.name
+        let action = ScreenCastInput(action: "open_app", bundleID: app.bundleID)
+        Task { @MainActor in
+            await client.sendScreenInput(action)
+        }
+    }
+
     private func syncVirtualSpecIfNeeded(_ next: ScreenCastVirtualDisplay?) {
         guard let next, next != virtualSpec else { return }
         let hadSpec = virtualSpec != nil
@@ -1028,7 +1039,10 @@ private struct ScreenCastApps: View {
     let hostID: String
     let canChoose: Bool
     let choose: (ScreenCastWindow) -> Void
+    let chooseApp: (ScreenCastApp) -> Void
     @State private var windows: [ScreenCastWindow] = []
+    @State private var apps: [ScreenCastApp] = []
+    @State private var query = ""
     @State private var loading = true
     @State private var error: String?
     @State private var refreshID = UUID()
@@ -1037,15 +1051,39 @@ private struct ScreenCastApps: View {
         GridItem(.flexible(minimum: 132), spacing: 10),
         GridItem(.flexible(minimum: 132), spacing: 10),
     ]
+    private let appColumns = [
+        GridItem(.adaptive(minimum: 92), spacing: 10),
+    ]
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredWindows: [ScreenCastWindow] {
+        guard !trimmedQuery.isEmpty else { return windows }
+        let needle = trimmedQuery.lowercased()
+        return windows.filter {
+            $0.owner.lowercased().contains(needle) || $0.title.lowercased().contains(needle)
+        }
+    }
+
+    private var filteredApps: [ScreenCastApp] {
+        guard !trimmedQuery.isEmpty else { return apps }
+        let needle = trimmedQuery.lowercased()
+        return apps.filter {
+            $0.name.lowercased().contains(needle) || $0.bundleID.lowercased().contains(needle)
+        }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
+                searchField
                 if !canChoose {
                     statusCard(
                         title: "等待虚拟屏就绪",
-                        detail: "画面连接后即可把 Mac 上的 App 移到虚拟屏。",
+                        detail: "画面连接后即可切换 Mac 窗口或打开任意 App。",
                         symbol: "clock",
                         tint: Theme.muted
                     )
@@ -1078,6 +1116,12 @@ private struct ScreenCastApps: View {
                     }
                     return left == .orderedAscending
                 }
+                let listedApps = (try? await client.screenCastApps()) ?? []
+                guard !Task.isCancelled else { return }
+                apps = listedApps.sorted { lhs, rhs in
+                    if lhs.running != rhs.running { return lhs.running && !rhs.running }
+                    return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -1090,14 +1134,43 @@ private struct ScreenCastApps: View {
         .accessibilityIdentifier("screenCast.apps")
     }
 
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+            TextField("搜索 App 或窗口", text: $query)
+                .font(Theme.text(13))
+                .foregroundStyle(Theme.text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.muted.opacity(0.65))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 42)
+        .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityIdentifier("screenCast.apps.search")
+    }
+
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("选择 App")
+                Text("切换 App")
                     .font(Theme.text(24, weight: .bold))
                     .tracking(-0.4)
                     .foregroundStyle(Theme.text)
-                Text("轻点 App，把它的窗口移到虚拟屏")
+                Text("点窗口切换，或打开任意 Mac App")
                     .font(Theme.text(12.5))
                     .foregroundStyle(Theme.muted)
             }
@@ -1133,7 +1206,7 @@ private struct ScreenCastApps: View {
 
     @ViewBuilder
     private var content: some View {
-        if loading && windows.isEmpty {
+        if loading && windows.isEmpty && apps.isEmpty {
             HStack(spacing: 10) {
                 ProgressView()
                 Text("正在查找 Mac 上的 App…")
@@ -1145,7 +1218,7 @@ private struct ScreenCastApps: View {
             .padding(.horizontal, 14)
             .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 20))
             .accessibilityIdentifier("screenCast.apps.loading")
-        } else if let error {
+        } else if let error, windows.isEmpty && apps.isEmpty {
             statusCard(
                 title: "App 列表暂时不可用",
                 detail: error,
@@ -1153,21 +1226,135 @@ private struct ScreenCastApps: View {
                 tint: Theme.warn
             )
             .accessibilityIdentifier("screenCast.apps.error")
-        } else if windows.isEmpty {
-            statusCard(
-                title: "Mac 上还没有打开的 App",
-                detail: "先在 Mac 打开一个应用窗口，再点右上角刷新。",
-                symbol: "macwindow",
-                tint: Theme.faint
-            )
-            .accessibilityIdentifier("screenCast.apps.empty")
+        } else if filteredWindows.isEmpty && filteredApps.isEmpty {
+            if !trimmedQuery.isEmpty {
+                statusCard(
+                    title: "没有找到匹配的 App",
+                    detail: "换个关键词试试，或点右上角刷新 App 列表。",
+                    symbol: "magnifyingglass",
+                    tint: Theme.muted
+                )
+            } else {
+                statusCard(
+                    title: "Mac 上还没有可打开的内容",
+                    detail: "先在 Mac 打开一个应用窗口，再点右上角刷新。",
+                    symbol: "macwindow",
+                    tint: Theme.faint
+                )
+                .accessibilityIdentifier("screenCast.apps.empty")
+            }
         } else {
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(windows) { window in
-                    appCard(window)
+            VStack(alignment: .leading, spacing: 16) {
+                if !filteredWindows.isEmpty {
+                    sectionTitle("当前窗口", count: filteredWindows.count)
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(filteredWindows) { window in
+                            appCard(window)
+                        }
+                    }
+                }
+                if !filteredApps.isEmpty {
+                    sectionTitle(trimmedQuery.isEmpty ? "所有 App" : "匹配的 App", count: filteredApps.count)
+                    LazyVGrid(columns: appColumns, spacing: 10) {
+                        ForEach(filteredApps) { app in
+                            appTile(app)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private func sectionTitle(_ title: String, count: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(title)
+                .font(Theme.text(13, weight: .semibold))
+                .foregroundStyle(Theme.text)
+            Text("\(count)")
+                .font(Theme.text(11, weight: .medium).monospacedDigit())
+                .foregroundStyle(Theme.muted)
+            Spacer()
+        }
+    }
+
+    private func appTile(_ app: ScreenCastApp) -> some View {
+        Button {
+            chooseApp(app)
+        } label: {
+            VStack(spacing: 8) {
+                ZStack(alignment: .topTrailing) {
+                    appIcon(app)
+                    if app.running {
+                        Circle()
+                            .fill(Theme.ok)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(Theme.surface, lineWidth: 1.5))
+                            .offset(x: 3, y: -3)
+                    }
+                }
+                Text(app.name)
+                    .font(Theme.text(11.5, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(minHeight: 28, alignment: .top)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 11)
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Theme.line, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!canChoose)
+        .opacity(canChoose ? 1 : 0.55)
+        .accessibilityLabel(app.running ? "\(app.name)，运行中" : app.name)
+        .accessibilityIdentifier("screenCast.application.\(app.bundleID)")
+    }
+
+    @ViewBuilder
+    private func appIcon(_ app: ScreenCastApp) -> some View {
+        if let icon = app.icon, let image = UIImage(data: icon) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 46, height: 46)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else {
+            let colors = appIconColors(app.bundleID)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 46, height: 46)
+                .overlay {
+                    Text(String(app.name.prefix(1)))
+                        .font(.system(size: 19, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(.white.opacity(0.18), lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+        }
+    }
+
+    private func appIconColors(_ bundleID: String) -> [Color] {
+        let palettes: [[Int]] = [
+            [0x2F7D63, 0x1F5F4A],
+            [0x4F7CAC, 0x315A84],
+            [0x8A6BBE, 0x63478F],
+            [0xD0864C, 0xA86231],
+            [0xC95C6B, 0x9A3D4B],
+            [0x4C9AA8, 0x2F717D],
+        ]
+        let sum = bundleID.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+        let palette = palettes[sum % palettes.count]
+        return palette.map { Color(hex: UInt32($0)) }
     }
 
     private func appCard(_ window: ScreenCastWindow) -> some View {

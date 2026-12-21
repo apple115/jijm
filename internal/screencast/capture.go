@@ -230,6 +230,15 @@ func windowsWithPreview(windows []Window) []Window {
 	return visible
 }
 
+// App is an installed or running macOS application offered by the phone's
+// app picker. BundleID is the stable identifier used to launch or reopen it.
+type App struct {
+	BundleID string `json:"bundle_id"`
+	Name     string `json:"name"`
+	Icon     []byte `json:"icon,omitempty"`
+	Running  bool   `json:"running"`
+}
+
 type windowCandidate struct {
 	ID     uint32
 	Title  string

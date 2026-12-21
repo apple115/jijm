@@ -3853,6 +3853,8 @@ func (c *conn) handleRequest(req request) {
 
 	case "screen_cast.windows":
 		c.respondScreenCastWindows(req.ID)
+	case "screen_cast.apps":
+		c.respondScreenCastApps(req.ID)
 
 	case "chat.open":
 		var params struct {

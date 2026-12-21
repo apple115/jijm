@@ -1858,6 +1858,20 @@ struct ScreenCastWindow: Decodable, Equatable, Identifiable, Sendable {
     var label: String { title.isEmpty ? owner : "\(owner) · \(title)" }
 }
 
+struct ScreenCastApp: Decodable, Equatable, Identifiable, Sendable {
+    let bundleID: String
+    let name: String
+    let icon: Data?
+    let running: Bool
+
+    var id: String { bundleID }
+
+    enum CodingKeys: String, CodingKey {
+        case bundleID = "bundle_id"
+        case name, icon, running
+    }
+}
+
 struct ScreenCastInput: Encodable, Sendable {
     let action: String
     var x: Double? = nil
@@ -1869,6 +1883,7 @@ struct ScreenCastInput: Encodable, Sendable {
     var modifiers: UInt8? = nil
     var viewport: ScreenCastViewport? = nil
     var windowID: UInt32? = nil
+    var bundleID: String? = nil
     // "cast_stats" delivery statistics for host bitrate adaptation.
     var receivedFrames: Int? = nil
     var seqGaps: Int? = nil
@@ -1879,6 +1894,7 @@ struct ScreenCastInput: Encodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case action, x, y, dx, dy, text, key, modifiers, viewport, freezes
         case windowID = "window_id"
+        case bundleID = "bundle_id"
         case receivedFrames = "received_frames"
         case seqGaps = "seq_gaps"
         case keyframeRequests = "keyframe_requests"
