@@ -158,7 +158,6 @@ struct ScreenCastView: View {
         GeometryReader { proxy in
             let size = proxy.size
             let splitPortraitVirtual = !isPad && size.height > size.width
-            let desiredSpec = virtualPreset.spec(for: size, isPad: isPad)
             let defaultKeyboardReserve = min(340, max(260, size.height * 0.35))
             let bottomReserve = storedKeyboardReserve > 0
                 ? min(size.height * 0.5, max(200, CGFloat(storedKeyboardReserve)))
@@ -168,6 +167,9 @@ struct ScreenCastView: View {
                 splitPortraitVirtual: splitPortraitVirtual,
                 bottomReserve: bottomReserve
             )
+            let desiredSpec = splitPortraitVirtual
+                ? adaptivePortraitSpec(for: stageSize)
+                : virtualPreset.spec(for: size, isPad: isPad)
             let picture = camera.image(aspect: sourceAspect, in: stageSize)
             let viewport = receivedFrame && error == nil && controlCapability != nil
                 ? camera.viewport(aspect: sourceAspect, in: stageSize, displayScale: displayScale) : nil
@@ -188,22 +190,27 @@ struct ScreenCastView: View {
             .overlay(alignment: .bottomTrailing) {
                 if keyboardVisible && keyboardEnabled {
                     Button {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder),
+                            to: nil, from: nil, for: nil
+                        )
                         keyboardVisible = false
                     } label: {
                         Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .jijmFloatingSurface(in: Circle(), interactive: true)
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .shadow(color: .black.opacity(0.75), radius: 1.2, x: 0, y: 1)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .padding(.trailing, 14)
-                    .padding(.bottom, bottomReserve + 12)
+                    .padding(.trailing, 6)
+                    .padding(.bottom, bottomReserve + 8)
                     .accessibilityLabel("收起键盘")
                     .accessibilityIdentifier("screenCast.keyboard.hide")
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
                 guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
                 let overlap = max(0, proxy.frame(in: .global).maxY - end.minY)
                 if overlap >= 120 && overlap < proxy.size.height * 0.6 {
@@ -294,19 +301,25 @@ struct ScreenCastView: View {
         max(4, topSafeInset - 10)
     }
 
-    private let stageHorizontalInset: CGFloat = 12
+    private let stageHorizontalInset: CGFloat = 0
 
     private func splitStageSize(in total: CGSize, splitPortraitVirtual: Bool, bottomReserve: CGFloat) -> CGSize {
         guard splitPortraitVirtual else { return total }
-        let maxW = max(1, total.width - stageHorizontalInset)
-        let maxH = max(180, total.height - bottomReserve - stageTopMargin)
-        var stageW = maxW
-        var stageH = stageW / virtualPreset.portraitAspect
-        if stageH > maxH {
-            stageH = maxH
-            stageW = stageH * virtualPreset.portraitAspect
-        }
-        return CGSize(width: stageW, height: stageH)
+        return CGSize(
+            width: max(1, total.width - stageHorizontalInset),
+            height: max(180, total.height - bottomReserve - stageTopMargin)
+        )
+    }
+
+    /// Build the single portrait virtual display to match the exact space
+    /// above the keyboard/trackpad slab, so the cast has no side letterboxing
+    /// and does not resize when the keyboard toggles.
+    private func adaptivePortraitSpec(for stage: CGSize) -> ScreenCastVirtualDisplay {
+        let ratio = stage.width / max(1, stage.height)
+        let logicalW = 960
+        let rawH = Int((CGFloat(logicalW) / ratio).rounded())
+        let logicalH = min(1920, max(640, (rawH / 8) * 8))
+        return ScreenCastVirtualDisplay(width: logicalW, height: logicalH, scale: 2)
     }
 
     private func immersiveBody(size: CGSize, picture: CGRect) -> some View {
