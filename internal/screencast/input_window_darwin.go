@@ -283,16 +283,55 @@ func showWindowOnDisplay(windowID uint32, bounds cgRect) (*movedWindow, error) {
 	return record, nil
 }
 
-func activateApp(pid int32) {
-	if pid <= 0 {
+// focusWindow brings the selected app to the front and makes its window key.
+// The window lives on the secondary virtual display; without making it the
+// focused window, routed keyboard events have no first responder.
+func focusWindow(pid int32, windowID uint32) {
+	if pid <= 0 || windowID == 0 {
 		return
 	}
+	api, err := loadWindowInput()
+	if err != nil || api.createAXApp == nil || api.copyAXValue == nil || api.axWindowID == nil {
+		return
+	}
+	capture, captureErr := loadCapture()
 	withPool(func() {
 		running := objc.ID(objc.GetClass("NSRunningApplication")).Send(
 			objc.RegisterName("runningApplicationWithProcessIdentifier:"), pid,
 		)
 		if running != 0 {
 			running.Send(objc.RegisterName("activateWithOptions:"), uint64(2))
+		}
+		app := api.createAXApp(pid)
+		if app == nil {
+			return
+		}
+		if captureErr == nil {
+			defer capture.release(app)
+		}
+		attr := func(name string) objc.ID {
+			return objc.ID(objc.GetClass("NSString")).Send(
+				objc.RegisterName("stringWithUTF8String:"), name,
+			)
+		}
+		var raw unsafe.Pointer
+		if api.copyAXValue(app, attr("AXWindows"), &raw) != 0 || raw == nil {
+			return
+		}
+		if captureErr == nil {
+			defer capture.release(raw)
+		}
+		windows := *(*objc.ID)(unsafe.Pointer(&raw))
+		count := objc.Send[uint64](windows, objc.RegisterName("count"))
+		for i := uint64(0); i < count; i++ {
+			candidate := windows.Send(objc.RegisterName("objectAtIndex:"), i)
+			var id uint32
+			if api.axWindowID(objcPointer(candidate), &id) == 0 && id == windowID {
+				window := objcPointer(candidate)
+				_ = api.setAXValue(app, attr("AXFocusedWindow"), window)
+				_ = api.axAction(window, attr("AXRaise"))
+				return
+			}
 		}
 	})
 }

@@ -304,7 +304,7 @@ func (c *screenController) routedWindow(location screenPoint) *windowInput {
 	// Also try the window under a cached route before replacing it.
 	c.targetWindow = newWindowInput(id)
 	if c.targetWindow != nil {
-		activateApp(c.targetWindow.pid)
+		focusWindow(c.targetWindow.pid, c.targetWindow.id)
 	}
 	return c.targetWindow
 }
@@ -333,7 +333,39 @@ func (c *screenController) mouseTo(target *windowInput, kind, button uint32, loc
 	return nil
 }
 
+func (c *screenController) keyboardTarget() *windowInput {
+	if c.window != nil {
+		return c.window
+	}
+	if c.capture == nil || c.display == c.capture.mainDisplayID() {
+		return nil
+	}
+	if c.targetWindow != nil {
+		if bounds := c.targetWindow.currentBounds(); bounds.Width > 1 && bounds.Height > 1 {
+			return c.targetWindow
+		}
+		c.targetWindow = nil
+	}
+	bounds := c.api.bounds(c.display)
+	if bounds.Width <= 1 || bounds.Height <= 1 {
+		return nil
+	}
+	id, ok := windowAtPoint(cgPoint{
+		X: bounds.X + bounds.Width/2,
+		Y: bounds.Y + bounds.Height/2,
+	})
+	if !ok {
+		return nil
+	}
+	c.targetWindow = newWindowInput(id)
+	if c.targetWindow != nil {
+		focusWindow(c.targetWindow.pid, c.targetWindow.id)
+	}
+	return c.targetWindow
+}
+
 func (c *screenController) key(key keyEvent, text []uint16) error {
+	target := c.keyboardTarget()
 	for _, down := range []bool{true, false} {
 		event := c.api.keyboard(c.source, key.code, down)
 		if event == nil {
@@ -343,7 +375,12 @@ func (c *screenController) key(key keyEvent, text []uint16) error {
 			c.api.setText(event, len(text), &text[0])
 		}
 		c.api.setFlags(event, key.flags)
-		c.post(event, nil)
+		if target != nil {
+			target.post(c.api, event, nil, cgRect{})
+			c.capture.release(event)
+		} else {
+			c.post(event, nil)
+		}
 	}
 	return nil
 }
