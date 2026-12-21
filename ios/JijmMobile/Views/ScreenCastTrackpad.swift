@@ -21,7 +21,7 @@ struct ScreenCastTrackpad: UIViewRepresentable {
     static let scrollZoneFraction: CGFloat = 0.10
 
     /// Wheel travel per finger travel in the scroll zone.
-    static let scrollWheelGain: CGFloat = 1.5
+    static let scrollWheelGain: CGFloat = 3.0
 
     static func scrollZoneWidth(for width: CGFloat) -> CGFloat {
         min(width, max(36, width * scrollZoneFraction))
