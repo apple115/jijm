@@ -130,7 +130,9 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 			continue
 		}
 		start := i
-		for start > 0 && i-start < chatFileLimit && a.chat[start-1].Kind == ChatTool {
+		// Walk the whole contiguous tool batch: an agent loop can run well
+		// over chatFileLimit steps in one reply and still edit early on.
+		for start > 0 && a.chat[start-1].Kind == ChatTool {
 			start--
 		}
 		for _, tool := range a.chat[start:i] {

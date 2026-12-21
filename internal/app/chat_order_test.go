@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -81,6 +82,37 @@ func TestRemoteChatApplyDataKeepsOlderDocPrefixAndNewerLocalSuffix(t *testing.T)
 		if c.items[i].ID != id {
 			t.Fatalf("c.items[%d].ID = %q, want %q", i, c.items[i].ID, id)
 		}
+	}
+}
+
+func TestDocRefreshKeepsObservedFilesForLongToolDetail(t *testing.T) {
+	const id = "aaaaaaaaaaaaaaaa"
+	observed := chatFileRef{
+		Path: "internal/hostcore/agent_loops.go", Tool: true, Counted: true, Added: 3,
+		Patch:          "--- a/internal/hostcore/agent_loops.go\n+++ b/internal/hostcore/agent_loops.go\n@@ -0,0 +1,3 @@\n+a\n",
+		BeforeSnapshot: "missing", AfterSnapshot: "after-id", AfterText: "a\n", Confidence: "scoped",
+	}
+	fullDetail := "cd /repo && python3 - <<'PY'\n" + strings.Repeat("x", 400) + "\nPY"
+	truncated := fullDetail[:180]
+	if truncated == fullDetail {
+		t.Fatal("test command must exceed the live projection detail limit")
+	}
+	docRows := []ChatItem{{
+		ID: docRowPrefix + id, DocID: id, Kind: ChatTool, ToolName: "Bash",
+		ToolDetail: fullDetail, ToolDone: true, ToolOK: true, Files: []chatFileRef{observed},
+	}}
+	live := []ChatItem{{
+		ID: remoteRowPrefix + id, DocID: id, Kind: ChatTool, ToolName: "Bash",
+		ToolDetail: truncated, ToolDone: true, ToolOK: true,
+	}}
+	merged := mergeDocRefreshRows(docRows, live)
+	if len(merged) != 1 {
+		t.Fatalf("merged rows = %+v", merged)
+	}
+	got := merged[0]
+	if len(got.Files) != 1 || got.Files[0].Path != observed.Path || got.Files[0].BeforeSnapshot != "missing" ||
+		got.Files[0].AfterSnapshot != "after-id" || got.Files[0].Patch == "" {
+		t.Fatalf("long command lost observed files on doc refresh: %+v detail=%q", got.Files, got.ToolDetail)
 	}
 }
 

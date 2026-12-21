@@ -2046,7 +2046,15 @@ func mergeLiveRow(old, row ChatItem) ChatItem {
 	if len(row.ToolInput) == 0 {
 		row.ToolInput = old.ToolInput
 	}
-	if row.Text == old.Text && row.ToolDetail == old.ToolDetail {
+	if row.Kind == ChatTool && old.Kind == ChatTool {
+		// Tool files describe the call, not the visible detail text. A live
+		// projection truncates long commands (and the wire carries no Files),
+		// so requiring equal ToolDetail used to drop the document's observed
+		// files for every long Bash edit on the next refresh.
+		if len(row.Files) == 0 || (len(old.Files) > 0 && hasObservedChatFiles(old.Files) && !hasObservedChatFiles(row.Files)) {
+			row.Files = old.Files
+		}
+	} else if row.Text == old.Text && row.ToolDetail == old.ToolDetail {
 		if len(row.Files) == 0 || (len(old.Files) > 0 && !hasObservedChatFiles(row.Files)) {
 			row.Files = old.Files
 		}

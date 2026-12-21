@@ -347,6 +347,22 @@ func TestAssistantChangeFilesKeepOnlyProjectChanges(t *testing.T) {
 	}
 }
 
+func TestAssistantChangeFilesScanWholeLongToolBatch(t *testing.T) {
+	tools := []ChatItem{{
+		ID: "tool:early", ToolName: "Bash", ToolDone: true, ToolOK: true,
+		Files: []chatFileRef{{Path: "internal/hostcore/early.go", Tool: true, Counted: true, Added: 2, Patch: "p"}},
+	}}
+	for i := 0; i < 80; i++ {
+		tools = append(tools, ChatItem{ID: fmt.Sprintf("tool:read-%d", i), ToolName: "Bash", ToolDone: true, ToolOK: true})
+	}
+	a, _, origin, _ := chatChangeFixture(t, tools)
+	item := a.active().items[len(a.active().items)-1]
+	refs := a.assistantChangeFiles(item, origin)
+	if len(refs) != 1 || refs[0].Path != "internal/hostcore/early.go" || refs[0].Added != 2 {
+		t.Fatalf("early edit in long tool batch was missed: %+v", refs)
+	}
+}
+
 // TestAssistantChangeListFoldsLongTurns draws the list: a long turn is one
 // summary line with the turn's totals, and opening it names every file
 // relative to the project, never by absolute location.
