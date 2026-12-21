@@ -236,3 +236,54 @@ func TestVirtualDisplayCaptureLive(t *testing.T) {
 		t.Fatalf("captured %d frames, err=%v", frames, err)
 	}
 }
+
+func TestHEVCKeyframePayloadPrefixesVPS_SPS_PPS(t *testing.T) {
+	accessUnit := []byte{0, 0, 0, 2, 0x40, 0x01}
+	got := hevcKeyframePayload(accessUnit, []byte{0x40}, []byte{0x42, 0x01}, []byte{0x44, 0x01, 0x02})
+	want := []byte{
+		0, 1, 0x40, // VPS
+		0, 2, 0x42, 0x01, // SPS
+		0, 3, 0x44, 0x01, 0x02, // PPS
+		0, 0, 0, 2, 0x40, 0x01, // access unit
+	}
+	for i := range want {
+		if i >= len(got) || got[i] != want[i] {
+			t.Fatalf("hevc keyframe payload = %v, want %v", got, want)
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("hevc keyframe payload = %v, want %v", got, want)
+	}
+	// H.264 form is unchanged: two length-prefixed sets.
+	got264 := h264KeyframePayload(accessUnit, []byte{0x67}, []byte{0x68, 0x01})
+	want264 := []byte{0, 1, 0x67, 0, 2, 0x68, 0x01, 0, 0, 0, 2, 0x40, 0x01}
+	if string(got264) != string(want264) {
+		t.Fatalf("h264 keyframe payload = %v, want %v", got264, want264)
+	}
+}
+
+func TestHEVCEncoderReportsMediaType(t *testing.T) {
+	if got := (&h264Encoder{hevc: true}).mediaType(); got != "video/hevc" {
+		t.Fatalf("hevc mediaType = %q, want video/hevc", got)
+	}
+	if got := (&h264Encoder{}).mediaType(); got != "video/h264" {
+		t.Fatalf("h264 mediaType = %q, want video/h264", got)
+	}
+}
+
+func TestHEVCEncoderSessionAndBitrateRetune(t *testing.T) {
+	enc, err := newH264Encoder(h264Config{Width: 320, Height: 240, FPS: 30, Bitrate: 1_000_000, Hevc: true})
+	if err != nil {
+		t.Skipf("HEVC encoder unavailable on this machine: %v", err)
+	}
+	defer enc.Close()
+	if !enc.hevc || enc.mediaType() != "video/hevc" {
+		t.Fatalf("encoder codec = hevc:%v mediaType:%q", enc.hevc, enc.mediaType())
+	}
+	if err := enc.setBitrateBps(500_000); err != nil {
+		t.Fatalf("setBitrateBps: %v", err)
+	}
+	if enc.bitrate != 500_000 {
+		t.Fatalf("encoder bitrate = %d, want 500000", enc.bitrate)
+	}
+}

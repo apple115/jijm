@@ -19,6 +19,16 @@ type Input struct {
 	Modifiers uint8     `json:"modifiers,omitempty"`
 	Viewport  *Viewport `json:"viewport,omitempty"`
 	WindowID  uint32    `json:"window_id,omitempty"`
+
+	// Delivery statistics for the "cast_stats" action, reported by the
+	// viewer over a measurement window so the host can adapt the encoding
+	// bitrate. They are not pointer/keyboard input and never reach a
+	// Controller.
+	ReceivedFrames   int `json:"received_frames,omitempty"`
+	SeqGaps          int `json:"seq_gaps,omitempty"`
+	Freezes          int `json:"freezes,omitempty"`
+	KeyframeRequests int `json:"keyframe_requests,omitempty"`
+	WindowMS         int `json:"window_ms,omitempty"`
 }
 
 type Controller interface {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -47,16 +48,29 @@ type screenCastVirtualBackend interface {
 	NewDisplayController(uint32) screencast.Controller
 }
 
+// screenCastStats counts one cast session's pacing outcomes for the log
+// line written when the stream ends; it is the baseline record for how
+// often the link could not keep up with the encoder.
+type screenCastStats struct {
+	written          atomic.Int64
+	dropped          atomic.Int64
+	keyframeRequests atomic.Int64
+}
+
 type screenCastHello struct {
 	WindowID uint32                         `json:"window_id"`
 	Virtual  *screencast.VirtualDisplaySpec `json:"virtual,omitempty"`
+	// Codec is the viewer's preferred video codec ("hevc"); empty means
+	// H.264. Unknown values fall back to H.264.
+	Codec string `json:"codec,omitempty"`
 }
 
 type screenCastCapability struct {
-	Available      bool   `json:"available"`
-	CanControl     bool   `json:"can_control"`
-	VirtualDisplay bool   `json:"virtual_display,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	Available      bool     `json:"available"`
+	CanControl     bool     `json:"can_control"`
+	VirtualDisplay bool     `json:"virtual_display,omitempty"`
+	Codecs         []string `json:"codecs,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
 }
 
 type screenCastFrameHeader struct {
@@ -117,6 +131,7 @@ func screenCastCapabilityFor(c *conn) *screenCastCapability {
 		return capability
 	}
 	capability.Available = true
+	capability.Codecs = []string{"h264", "hevc"}
 	if control, ok := backend.(screenCastControlBackend); ok {
 		capability.CanControl = control.CanControlScreen()
 	}
@@ -145,6 +160,15 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	frameControl := &screencast.FrameControl{}
+	stats := &screenCastStats{}
+	castBitrate := 12_000_000
+	if c.relayed {
+		castBitrate = 2_000_000
+	}
+	pacer := newFramePacer(castBitrate)
+	rateController := newScreenCastRateController(castBitrate)
 
 	var windowID uint32
 	var displayID uint32
@@ -205,6 +229,30 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 				}
 				continue
 			}
+			if input.Action == "keyframe" {
+				// The viewer lost its decode reference; ask for a fresh
+				// keyframe instead of waiting out the GOP interval.
+				// FrameControl throttles repeats.
+				stats.keyframeRequests.Add(1)
+				frameControl.RequestKeyFrame()
+				continue
+			}
+			if input.Action == "cast_stats" {
+				report := screenCastStatsReport{
+					Frames: input.ReceivedFrames, SeqGaps: input.SeqGaps,
+					Freezes: input.Freezes, KeyframeRequests: input.KeyframeRequests,
+					WindowMS: input.WindowMS,
+				}
+				report.clamp()
+				before := rateController.currentBps()
+				if bps, changed := rateController.apply(report); changed {
+					pacer.setBitrate(bps)
+					frameControl.SetBitrateBps(bps)
+					c.srv.logf("screen cast bitrate %d -> %d (frames=%d gaps=%d freezes=%d keyframes=%d)",
+						before, bps, report.Frames, report.SeqGaps, report.Freezes, report.KeyframeRequests)
+				}
+				continue
+			}
 			if controller != nil {
 				if input.Action == "release" {
 					controller.Close()
@@ -220,22 +268,29 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 	}()
 
 	var seq uint64
-	config := screencast.Config{WindowID: windowID, DisplayID: displayID}
+	config := screencast.Config{WindowID: windowID, DisplayID: displayID, Control: frameControl}
 	if c.relayed {
 		config.FPS = 30
 		config.MaxWidth = 1920
-		config.Bitrate = 2_000_000
 	} else {
 		// Direct LAN links carry 2K-class 60 fps. The encoder budget is
 		// scaled down for a cropped viewport in native capture.
 		config.FPS = 60
 		config.MaxWidth = 2560
-		config.Bitrate = 12_000_000
 	}
+	config.Bitrate = castBitrate
+	if params.Codec == "hevc" {
+		config.Codec = "hevc"
+	}
+	defer func() {
+		c.srv.logf("screen cast paced: written=%d dropped=%d keyframe_requests=%d final_bitrate=%d relayed=%v",
+			stats.written.Load(), stats.dropped.Load(), stats.keyframeRequests.Load(),
+			rateController.currentBps(), c.relayed)
+	}()
 	for ctx.Err() == nil {
 		runCtx, stop := context.WithCancel(ctx)
 		done := make(chan screenCaptureResult, 1)
-		go c.captureScreenCast(runCtx, backend, controller, config, &seq, done)
+		go c.captureScreenCast(runCtx, backend, controller, config, &seq, pacer, frameControl, stats, done)
 		select {
 		case next := <-viewports:
 			for config.Viewport != nil && next == *config.Viewport {
@@ -283,7 +338,8 @@ type screenCaptureResult struct {
 }
 
 func (c *conn) captureScreenCast(ctx context.Context, backend ScreenCastBackend, controller screencast.Controller,
-	config screencast.Config, seq *uint64, done chan<- screenCaptureResult) {
+	config screencast.Config, seq *uint64, pacer *framePacer, frameControl *screencast.FrameControl,
+	stats *screenCastStats, done chan<- screenCaptureResult) {
 	result := screenCaptureResult{}
 	result.err = backend.CaptureScreen(ctx, config, func(ctx context.Context, frame screencast.Frame) error {
 		if err := ctx.Err(); err != nil {
@@ -295,15 +351,44 @@ func (c *conn) captureScreenCast(ctx context.Context, backend ScreenCastBackend,
 		if keys, ok := controller.(interface{ KeyboardAvailable() bool }); ok && frame.Keyframe {
 			canType = keys.KeyboardAvailable()
 		}
+		// Pace before timestamping: AtMS becomes the viewer's PTS, so it
+		// should mark when the frame is written, not when it was encoded.
+		// The reservation estimates the sealed size (header + AEAD
+		// overhead) from the access unit; a few hundred bytes of slack
+		// per frame does not skew the bucket.
+		wait, accepted := pacer.reserve(len(frame.Data)+256, frame.Keyframe)
+		if !accepted {
+			// Writing this frame would queue it behind a full pacer
+			// window; drop it whole and recover at the next keyframe.
+			stats.dropped.Add(1)
+			frameControl.RequestKeyFrame()
+			return screencast.ErrFrameDropped
+		}
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
+		}
+		mediaType := frame.MediaType
+		if mediaType == "" {
+			mediaType = "video/h264"
+		}
 		payload, err := packScreenCastFrame(screenCastFrameHeader{
 			Seq: *seq, Width: frame.Width, Height: frame.Height, AtMS: time.Now().UnixMilli(),
-			MediaType: "video/h264", Keyframe: frame.Keyframe, Region: frame.Region, Aspect: frame.SourceAspect,
+			MediaType: mediaType, Keyframe: frame.Keyframe, Region: frame.Region, Aspect: frame.SourceAspect,
 			CanControl: &canControl, CanType: &canType,
 		}, frame.Data)
 		if err != nil {
 			return err
 		}
 		err = c.writeScreenCastContext(ctx, payload)
+		if err == nil {
+			stats.written.Add(1)
+		}
 		result.writeFailed = err != nil
 		result.wroteFrame = result.wroteFrame || err == nil
 		return err

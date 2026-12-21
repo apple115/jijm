@@ -1632,7 +1632,7 @@ struct ComputerFrameHeaderPayload: Codable, Equatable, Sendable {
     }
 
     var isVideo: Bool {
-        mediaType == "video/h264"
+        mediaType == "video/h264" || mediaType == "video/hevc"
     }
 
     var pixelSize: CGSize {
@@ -1831,12 +1831,14 @@ struct ScreenCastCapability: Decodable, Equatable, Sendable {
     let available: Bool
     let canControl: Bool
     let virtualDisplay: Bool?
+    let codecs: [String]?
     let reason: String?
 
     enum CodingKeys: String, CodingKey {
         case available
         case canControl = "can_control"
         case virtualDisplay = "virtual_display"
+        case codecs
         case reason
     }
 }
@@ -1867,10 +1869,20 @@ struct ScreenCastInput: Encodable, Sendable {
     var modifiers: UInt8? = nil
     var viewport: ScreenCastViewport? = nil
     var windowID: UInt32? = nil
+    // "cast_stats" delivery statistics for host bitrate adaptation.
+    var receivedFrames: Int? = nil
+    var seqGaps: Int? = nil
+    var freezes: Int? = nil
+    var keyframeRequests: Int? = nil
+    var windowMS: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case action, x, y, dx, dy, text, key, modifiers, viewport
+        case action, x, y, dx, dy, text, key, modifiers, viewport, freezes
         case windowID = "window_id"
+        case receivedFrames = "received_frames"
+        case seqGaps = "seq_gaps"
+        case keyframeRequests = "keyframe_requests"
+        case windowMS = "window_ms"
     }
 }
 

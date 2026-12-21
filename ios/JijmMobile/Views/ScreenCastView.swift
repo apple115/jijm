@@ -81,6 +81,7 @@ struct ScreenCastView: View {
 
     @State private var overviewRenderer: ComputerVideoRenderer?
     @State private var detailRenderer: ComputerVideoRenderer?
+    @State private var statsCollector: ScreenCastStatsCollector?
     @State private var surfaceID = UUID()
     @State private var receivedFrame = false
     @State private var detailVisible = false
@@ -717,6 +718,8 @@ struct ScreenCastView: View {
                 if id == surfaceID {
                     receivedFrame = true
                 }
+            }, onNeedsKeyFrame: {
+                if id == surfaceID { requestKeyFrame() }
             })
             .frame(width: picture.width, height: picture.height)
             .position(x: picture.midX, y: picture.midY)
@@ -726,6 +729,8 @@ struct ScreenCastView: View {
                 if id == surfaceID { detailRenderer = $0 }
             }, onDisplay: {
                 if id == surfaceID { detailVisible = true }
+            }, onNeedsKeyFrame: {
+                if id == surfaceID { requestKeyFrame() }
             })
             .frame(width: detail.width, height: detail.height)
             .position(x: detail.midX, y: detail.midY)
@@ -867,6 +872,20 @@ struct ScreenCastView: View {
         }
     }
 
+    // Stream-health signal, not a control input: the renderer lost its
+    // decode reference and needs the host to send a keyframe now instead
+    // of at the next GOP boundary. Deliberately not gated on canControl;
+    // the host throttles repeats.
+    private func requestKeyFrame() {
+        guard receivedFrame, let client = model.screenCastClient(hostID: hostID) else { return }
+        statsCollector?.recordKeyFrameRequest()
+        let id = surfaceID
+        Task { @MainActor in
+            guard id == surfaceID else { return }
+            await client.sendScreenInput(ScreenCastInput(action: "keyframe"))
+        }
+    }
+
     private func send(_ input: ScreenCastInput) {
         guard inputEnabled, let client = model.screenCastClient(hostID: hostID) else { return }
         var input = input
@@ -936,8 +955,32 @@ struct ScreenCastView: View {
             return
         }
         let current = surfaceID
+        let collector = ScreenCastStatsCollector()
+        statsCollector = collector
+        let reporter = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled { return }
+                guard current == surfaceID, collector.hasReceivedAnyFrame else { continue }
+                let snap = collector.snapshot()
+                await client.sendScreenInput(ScreenCastInput(
+                    action: "cast_stats",
+                    receivedFrames: snap.receivedFrames,
+                    seqGaps: snap.seqGaps,
+                    freezes: snap.freezes,
+                    keyframeRequests: snap.keyframeRequests,
+                    windowMS: snap.windowMS))
+            }
+        }
+        defer {
+            reporter.cancel()
+            if statsCollector === collector { statsCollector = nil }
+        }
         do {
-            try await client.watchScreen(windowID: 0, virtualDisplay: virtualDisplay) { frame in
+            try await client.watchScreen(
+                windowID: 0,
+                virtualDisplay: virtualDisplay,
+                preferredCodec: model.screenCastHevcHosts.contains(hostID) ? "hevc" : nil) { frame in
                 let header = frame.header
                 let region = header.screenRegion
                 let isDetail = region != nil && region != .full
@@ -955,6 +998,7 @@ struct ScreenCastView: View {
                         else { detailVisible = false }
                     }
                 }
+                collector.record(seq: header.seq)
                 (isDetail ? detail : overview).enqueue(header, data: frame.data)
             }
             if !Task.isCancelled && current == surfaceID { error = "投屏已断开" }

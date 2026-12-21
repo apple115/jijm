@@ -44,10 +44,15 @@ final class ComputerVideoRenderer: @unchecked Sendable {
     private var waitingForKeyframe = true
     private var lastSeq: UInt64?
     private let onDisplay: (@MainActor () -> Void)?
+    private let onNeedsKeyFrame: (@MainActor () -> Void)?
 
-    init(layer: AVSampleBufferDisplayLayer, onDisplay: (@MainActor () -> Void)? = nil) {
+    // onDisplay stays last so existing trailing-closure call sites keep
+    // binding to it.
+    init(layer: AVSampleBufferDisplayLayer, onNeedsKeyFrame: (@MainActor () -> Void)? = nil,
+         onDisplay: (@MainActor () -> Void)? = nil) {
         self.layer = layer
         self.onDisplay = onDisplay
+        self.onNeedsKeyFrame = onNeedsKeyFrame
     }
 
     deinit {
@@ -115,8 +120,18 @@ final class ComputerVideoRenderer: @unchecked Sendable {
     // MARK: Keyframes
 
     private func enqueueKeyframe(header: ComputerFrameHeaderPayload, data: Data) {
-        guard let sets = H264ParameterSets.parse(data),
-              let description = H264Format.make(sps: sets.sps, pps: sets.pps) else {
+        let parsed: (description: CMVideoFormatDescription, accessUnit: Data)?
+        if header.mediaType == "video/hevc" {
+            parsed = HEVCParameterSets.parse(data).flatMap { sets in
+                HEVCFormat.make(vps: sets.vps, sps: sets.sps, pps: sets.pps)
+                    .map { ($0, sets.accessUnit) }
+            }
+        } else {
+            parsed = H264ParameterSets.parse(data).flatMap { sets in
+                H264Format.make(sps: sets.sps, pps: sets.pps).map { ($0, sets.accessUnit) }
+            }
+        }
+        guard let (description, accessUnit) = parsed else {
             failAndFlush()
             return
         }
@@ -142,7 +157,7 @@ final class ComputerVideoRenderer: @unchecked Sendable {
 
         guard ready,
               let sample = H264SampleBuffer.make(
-                  accessUnit: sets.accessUnit,
+                  accessUnit: accessUnit,
                   format: description,
                   atMS: header.atMS,
                   keyframe: true
@@ -269,11 +284,97 @@ final class ComputerVideoRenderer: @unchecked Sendable {
         }
         session = nil
         format = nil
+        let wasWaitingForKeyframe = waitingForKeyframe
         waitingForKeyframe = true
         lock.unlock()
+        if !wasWaitingForKeyframe {
+            // Only the transition into waiting asks the host for a
+            // keyframe; repeated failures while already waiting would
+            // just multiply requests (the host throttles them too).
+            // failAndFlush runs off the main actor, so hop before calling
+            // the main-actor-isolated callback.
+            let onNeedsKeyFrame = self.onNeedsKeyFrame
+            Task { @MainActor in onNeedsKeyFrame?() }
+        }
         DispatchQueue.main.async { [weak self] in
             self?.layer?.sampleBufferRenderer.flush()
         }
+    }
+}
+
+struct ScreenCastStatsSnapshot: Equatable, Sendable {
+    let receivedFrames: Int
+    let seqGaps: Int
+    let freezes: Int
+    let keyframeRequests: Int
+    let windowMS: Int
+}
+
+/// Delivery statistics for one cast session, fed from the frame callback
+/// thread and snapshotted by the view every two seconds. A freeze is an
+/// arrival gap over 200 ms between consecutive frames — the same bar the
+/// public remote-desktop benchmarks use — counted across the whole stream
+/// (both the full-frame and cropped-region branches share one seq space).
+final class ScreenCastStatsCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frames = 0
+    private var seqGaps = 0
+    private var freezes = 0
+    private var keyframeRequests = 0
+    private var lastSeq: UInt64?
+    private var lastArrival: Date?
+    private var windowStart: Date?
+    private var receivedAnyFrame = false
+
+    var hasReceivedAnyFrame: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return receivedAnyFrame
+    }
+
+    func record(seq: UInt64, now: Date = Date()) {
+        lock.lock()
+        frames += 1
+        receivedAnyFrame = true
+        if let lastSeq, seq > lastSeq + 1 {
+            seqGaps += Int(seq - lastSeq - 1)
+        }
+        if let lastArrival, now.timeIntervalSince(lastArrival) > 0.2 {
+            freezes += 1
+        }
+        lastSeq = seq
+        lastArrival = now
+        if windowStart == nil { windowStart = now }
+        lock.unlock()
+    }
+
+    func recordKeyFrameRequest() {
+        lock.lock()
+        keyframeRequests += 1
+        lock.unlock()
+    }
+
+    /// Returns the measurements since the previous snapshot and resets the
+    /// window; seq/arrival history carries over so a burst spanning the
+    /// boundary is still counted once.
+    func snapshot(now: Date = Date()) -> ScreenCastStatsSnapshot {
+        lock.lock()
+        defer {
+            frames = 0
+            seqGaps = 0
+            freezes = 0
+            keyframeRequests = 0
+            windowStart = now
+            lock.unlock()
+        }
+        let start = windowStart ?? now
+        return ScreenCastStatsSnapshot(
+            receivedFrames: frames,
+            seqGaps: seqGaps,
+            freezes: freezes,
+            keyframeRequests: keyframeRequests,
+            windowMS: max(0, Int(now.timeIntervalSince(start) * 1000))
+        )
     }
 }
 
@@ -337,6 +438,64 @@ enum H264Format {
                     nalUnitHeaderLength: 4,
                     formatDescriptionOut: &description
                 )
+            }
+        }
+        return status == noErr ? description : nil
+    }
+}
+
+enum HEVCParameterSets {
+    struct Sets {
+        let vps: Data
+        let sps: Data
+        let pps: Data
+        /// The AVCC access unit that follows the parameter sets.
+        let accessUnit: Data
+    }
+
+    /// Keyframe payload: uint16 VPS length | VPS | uint16 SPS length | SPS |
+    /// uint16 PPS length | PPS | AVCC access unit.
+    static func parse(_ data: Data) -> Sets? {
+        var index = data.startIndex
+        func readSet() -> Data? {
+            guard data.endIndex - index >= 2 else { return nil }
+            let length = Int(data[index]) << 8 | Int(data[index + 1])
+            index += 2
+            guard length > 0, data.endIndex - index >= length else { return nil }
+            let set = Data(data[index..<index + length])
+            index += length
+            return set
+        }
+        guard let vps = readSet(), let sps = readSet(), let pps = readSet() else {
+            return nil
+        }
+        return Sets(vps: vps, sps: sps, pps: pps, accessUnit: Data(data[index...]))
+    }
+}
+
+enum HEVCFormat {
+    static func make(vps: Data, sps: Data, pps: Data) -> CMVideoFormatDescription? {
+        var description: CMVideoFormatDescription?
+        let status = vps.withUnsafeBytes { vpsBytes -> OSStatus in
+            sps.withUnsafeBytes { spsBytes -> OSStatus in
+                pps.withUnsafeBytes { ppsBytes -> OSStatus in
+                    guard let vpsPointer = vpsBytes.bindMemory(to: UInt8.self).baseAddress,
+                          let spsPointer = spsBytes.bindMemory(to: UInt8.self).baseAddress,
+                          let ppsPointer = ppsBytes.bindMemory(to: UInt8.self).baseAddress else {
+                        return -1
+                    }
+                    let pointers: [UnsafePointer<UInt8>] = [vpsPointer, spsPointer, ppsPointer]
+                    let sizes = [vps.count, sps.count, pps.count]
+                    return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                        allocator: kCFAllocatorDefault,
+                        parameterSetCount: 3,
+                        parameterSetPointers: pointers,
+                        parameterSetSizes: sizes,
+                        nalUnitHeaderLength: 4,
+                        extensions: nil,
+                        formatDescriptionOut: &description
+                    )
+                }
             }
         }
         return status == noErr ? description : nil
@@ -470,12 +629,14 @@ enum H264SampleBuffer {
 struct ScreenCastSurface: UIViewRepresentable {
     let onRenderer: @MainActor (ComputerVideoRenderer) -> Void
     let onDisplay: @MainActor () -> Void
+    var onNeedsKeyFrame: @MainActor () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> ComputerVideoLayerView {
         let view = ComputerVideoLayerView()
-        let renderer = ComputerVideoRenderer(layer: view.displayLayer, onDisplay: onDisplay)
+        let renderer = ComputerVideoRenderer(layer: view.displayLayer, onNeedsKeyFrame: onNeedsKeyFrame,
+                                             onDisplay: onDisplay)
         let coordinator = context.coordinator
         coordinator.renderer = renderer
         Task { @MainActor in

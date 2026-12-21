@@ -465,6 +465,7 @@ protocol JijmClientProtocol: Sendable {
     func watchScreen(
         windowID: UInt32,
         virtualDisplay: ScreenCastVirtualDisplay?,
+        preferredCodec: String?,
         onFrame: @Sendable (ComputerFrameEvent) -> Void
     ) async throws
     func sendScreenInput(_ input: ScreenCastInput) async
@@ -673,6 +674,7 @@ extension JijmClientProtocol {
     func watchScreen(
         windowID: UInt32,
         virtualDisplay: ScreenCastVirtualDisplay?,
+        preferredCodec: String?,
         onFrame: @Sendable (ComputerFrameEvent) -> Void
     ) async throws {
         throw JijmClientError(code: "unsupported", message: "这台主机不支持投屏")
@@ -682,7 +684,7 @@ extension JijmClientProtocol {
         windowID: UInt32,
         onFrame: @Sendable (ComputerFrameEvent) -> Void
     ) async throws {
-        try await watchScreen(windowID: windowID, virtualDisplay: nil, onFrame: onFrame)
+        try await watchScreen(windowID: windowID, virtualDisplay: nil, preferredCodec: nil, onFrame: onFrame)
     }
 
     /// Test doubles that never dial a transport answer nil.
@@ -1748,7 +1750,8 @@ actor JijmClient: JijmClientProtocol {
         pairing: JijmPairing,
         generation gen: UInt64,
         screenWindowID: UInt32? = nil,
-        screenVirtualDisplay: ScreenCastVirtualDisplay? = nil
+        screenVirtualDisplay: ScreenCastVirtualDisplay? = nil,
+        screenCodec: String? = nil
     ) async throws -> JijmFrameCodec {
         guard gen == generation, !intentionalDisconnect else {
             throw JijmClientError.disconnected
@@ -1782,6 +1785,9 @@ actor JijmClient: JijmClientProtocol {
                     "height": .int(vd.height),
                     "scale": .int(vd.scale)
                 ])
+            }
+            if let screenCodec {
+                cast["codec"] = .string(screenCodec)
             }
             hello["screen_cast"] = .object(cast)
         }
@@ -3173,6 +3179,7 @@ actor JijmClient: JijmClientProtocol {
     func watchScreen(
         windowID: UInt32,
         virtualDisplay: ScreenCastVirtualDisplay? = nil,
+        preferredCodec: String? = nil,
         onFrame: @Sendable (ComputerFrameEvent) -> Void
     ) async throws {
         guard let pairing, stateValue.isReady, let activePath = connectionPathValue else {
@@ -3200,7 +3207,8 @@ actor JijmClient: JijmClientProtocol {
                 pairing: pairing,
                 generation: generation,
                 screenWindowID: virtualDisplay == nil ? windowID : 0,
-                screenVirtualDisplay: virtualDisplay
+                screenVirtualDisplay: virtualDisplay,
+                screenCodec: preferredCodec
             )
             guard screenTransport === candidate, connection == connectionID else {
                 throw JijmClientError.disconnected

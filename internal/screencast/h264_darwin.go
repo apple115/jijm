@@ -32,6 +32,8 @@ const (
 
 	// kCMVideoCodecType_H264 and kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange.
 	codecTypeH264 = 0x61766331 // 'avc1'
+	// kCMVideoCodecType_HEVC.
+	codecTypeHEVC = 0x68766331 // 'hvc1'
 
 	// CFNumberType and CFStringEncoding values from CoreFoundation.
 	cfNumberSInt32  = 3
@@ -53,6 +55,7 @@ type h264Config struct {
 	Height  int
 	FPS     int
 	Bitrate int
+	Hevc    bool
 }
 
 // h264Encoder owns a VideoToolbox session on the capture goroutine.
@@ -67,6 +70,16 @@ type h264Encoder struct {
 	nextPTS         int64
 	pending         chan h264Output
 	forceProperties unsafe.Pointer
+	forceNext       bool // encode the next submitted picture as a keyframe
+	hevc            bool
+}
+
+// mediaType is the wire media type for frames this encoder produces.
+func (e *h264Encoder) mediaType() string {
+	if e.hevc {
+		return "video/hevc"
+	}
+	return "video/h264"
 }
 
 // h264Output is one encoded access unit as the callback saw it.
@@ -148,12 +161,17 @@ func newH264Encoder(cfg h264Config) (*h264Encoder, error) {
 		fps:     cfg.FPS,
 		bitrate: cfg.Bitrate,
 		pending: make(chan h264Output, 1),
+		hevc:    cfg.Hevc,
 	}
 	h264Sessions.Store(encoder.id, encoder)
 
+	codecType := uint32(codecTypeH264)
+	if cfg.Hevc {
+		codecType = codecTypeHEVC
+	}
 	var session unsafe.Pointer
 	status := api.compressionSessionCreate(nil, int32(cfg.Width), int32(cfg.Height),
-		codecTypeH264, nil, nil, nil, h264CallbackAddress(), pointerFromUintptr(encoder.id), &session)
+		codecType, nil, nil, nil, h264CallbackAddress(), pointerFromUintptr(encoder.id), &session)
 	if status != 0 || session == nil {
 		h264Sessions.Delete(encoder.id)
 		return nil, fmt.Errorf("h264: VTCompressionSessionCreate failed (%d)", status)
@@ -164,6 +182,13 @@ func newH264Encoder(cfg h264Config) (*h264Encoder, error) {
 		return nil, err
 	}
 	return encoder, nil
+}
+
+func (api *vtAPI) profileLevel(e *h264Encoder) unsafe.Pointer {
+	if e.hevc {
+		return api.hevcMainAutoLevel
+	}
+	return api.mainAutoLevel
 }
 
 // configure sets the low-latency properties the phone stream relies on.
@@ -185,7 +210,7 @@ func (e *h264Encoder) configure(api *vtAPI) error {
 	properties := []property{
 		{key: api.keyRealTime, value: api.booleanTrue, critical: true, describe: "RealTime"},
 		{key: api.keyAllowFrameReordering, value: api.booleanFalse, critical: true, describe: "AllowFrameReordering"},
-		{key: api.keyProfileLevel, value: api.mainAutoLevel, critical: false, describe: "ProfileLevel"},
+		{key: api.keyProfileLevel, value: api.profileLevel(e), critical: false, describe: "ProfileLevel"},
 		{key: api.keyExpectedFrameRate, value: fps, release: true, describe: "ExpectedFrameRate"},
 		{key: api.keyMaxKeyFrameInterval, value: gop, release: true, describe: "MaxKeyFrameInterval"},
 		{key: api.keyMaxKeyFrameIntervalDuration, value: duration, release: true, describe: "MaxKeyFrameIntervalDuration"},
@@ -224,6 +249,32 @@ func (e *h264Encoder) configure(api *vtAPI) error {
 	return nil
 }
 
+// setBitrateBps retunes the running session's average bitrate. It must be
+// called from the goroutine that calls encode (the capture loop), never
+// concurrently with it.
+func (e *h264Encoder) setBitrateBps(bps int) error {
+	if bps < 1 {
+		return fmt.Errorf("h264: invalid bitrate %d", bps)
+	}
+	e.bitrate = bps
+	if e.session == nil {
+		return nil
+	}
+	api, err := videoToolboxAPI()
+	if err != nil {
+		return err
+	}
+	rate := api.numberInt64(int64(bps))
+	if rate == nil {
+		return errors.New("h264: cannot build AverageBitRate value")
+	}
+	defer api.cf.release(rate)
+	if status := api.setProperty(e.session, api.keyAverageBitRate, rate); status != 0 {
+		return fmt.Errorf("h264: setting AverageBitRate failed (%d)", status)
+	}
+	return nil
+}
+
 // Encode submits one picture and returns its AVCC access unit. It waits for
 // the output callback, so at most one frame is in flight and no encoded
 // picture can be overwritten.
@@ -238,9 +289,10 @@ func (e *h264Encoder) encode(pixelBuffer unsafe.Pointer) ([]byte, bool, error) {
 	pts := e.nextPTS
 	e.nextPTS++
 	var properties unsafe.Pointer
-	if pts == 0 {
+	if pts == 0 || e.forceNext {
 		properties = e.forceProperties
 	}
+	e.forceNext = false
 	ptsTime := cmTime{Value: pts, Timescale: int32(e.fps), Flags: cmTimeFlagsValid}
 	var infoFlags uint32
 	status := api.encodeFrame(e.session, pixelBuffer, ptsTime, cmTime{}, properties, nil, &infoFlags)
@@ -309,11 +361,19 @@ func (e *h264Encoder) readOutput(status int32, sampleBuffer unsafe.Pointer) h264
 		if format == nil {
 			return h264Output{err: errors.New("h264: keyframe has no format description")}
 		}
-		sps, pps, ok := h264ParameterSets(api, format)
-		if !ok {
-			return h264Output{err: errors.New("h264: keyframe is missing SPS or PPS")}
+		if e.hevc {
+			vps, sps, pps, ok := hevcParameterSets(api, format)
+			if !ok {
+				return h264Output{err: errors.New("hevc: keyframe is missing VPS, SPS or PPS")}
+			}
+			accessUnit = hevcKeyframePayload(accessUnit, vps, sps, pps)
+		} else {
+			sps, pps, ok := h264ParameterSets(api, format)
+			if !ok {
+				return h264Output{err: errors.New("h264: keyframe is missing SPS or PPS")}
+			}
+			accessUnit = h264KeyframePayload(accessUnit, sps, pps)
 		}
-		accessUnit = h264KeyframePayload(accessUnit, sps, pps)
 	}
 	return h264Output{data: accessUnit, keyframe: keyframe}
 }
@@ -358,19 +418,59 @@ func h264ParameterSets(api *vtAPI, format unsafe.Pointer) (sps, pps []byte, ok b
 	return sps, pps, true
 }
 
-// h264KeyframePayload prefixes an access unit with length-prefixed SPS and
-// PPS, the wire form every keyframe carries.
-func h264KeyframePayload(accessUnit, sps, pps []byte) []byte {
-	out := make([]byte, 0, 4+len(sps)+len(pps)+len(accessUnit))
+// joinParameterSets prefixes an access unit with length-prefixed
+// parameter sets (SPS/PPS for H.264; VPS/SPS/PPS for HEVC), the wire form
+// every keyframe carries.
+func joinParameterSets(accessUnit []byte, sets ...[]byte) []byte {
+	size := len(accessUnit)
+	for _, set := range sets {
+		size += 2 + len(set)
+	}
+	out := make([]byte, 0, size)
 	var length [2]byte
-	binary.BigEndian.PutUint16(length[:], uint16(len(sps)))
-	out = append(out, length[:]...)
-	out = append(out, sps...)
-	binary.BigEndian.PutUint16(length[:], uint16(len(pps)))
-	out = append(out, length[:]...)
-	out = append(out, pps...)
+	for _, set := range sets {
+		binary.BigEndian.PutUint16(length[:], uint16(len(set)))
+		out = append(out, length[:]...)
+		out = append(out, set...)
+	}
 	out = append(out, accessUnit...)
 	return out
+}
+
+func h264KeyframePayload(accessUnit, sps, pps []byte) []byte {
+	return joinParameterSets(accessUnit, sps, pps)
+}
+
+func hevcKeyframePayload(accessUnit, vps, sps, pps []byte) []byte {
+	return joinParameterSets(accessUnit, vps, sps, pps)
+}
+
+// hevcParameterSets copies parameter set indices 0 (VPS), 1 (SPS) and 2
+// (PPS) out of the sample's format description.
+func hevcParameterSets(api *vtAPI, format unsafe.Pointer) (vps, sps, pps []byte, ok bool) {
+	read := func(index int) ([]byte, bool) {
+		var pointer unsafe.Pointer
+		var size, count int
+		var headerLength int32
+		if status := api.hevcParameterSet(format, index, &pointer, &size, &count, &headerLength); status != 0 ||
+			pointer == nil || size <= 0 || size > 0xffff {
+			return nil, false
+		}
+		return append([]byte(nil), unsafe.Slice((*byte)(pointer), size)...), true
+	}
+	vps, ok = read(0)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	sps, ok = read(1)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	pps, ok = read(2)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	return vps, sps, pps, true
 }
 
 // h264AVCC returns one access unit in AVCC form. VideoToolbox
@@ -496,6 +596,8 @@ type vtAPI struct {
 	sampleGetAttachments       func(sampleBuffer unsafe.Pointer, createIfNecessary uint8) unsafe.Pointer
 	parameterSet               func(format unsafe.Pointer, index int, pointerOut *unsafe.Pointer,
 		sizeOut, countOut *int, headerLengthOut *int32) int32
+	hevcParameterSet func(format unsafe.Pointer, index int, pointerOut *unsafe.Pointer,
+		sizeOut, countOut *int, headerLengthOut *int32) int32
 
 	booleanTrue        unsafe.Pointer
 	booleanFalse       unsafe.Pointer
@@ -514,7 +616,8 @@ type vtAPI struct {
 	keyForceKeyFrame               unsafe.Pointer
 	keyNotSync                     unsafe.Pointer
 
-	mainAutoLevel unsafe.Pointer
+	mainAutoLevel     unsafe.Pointer
+	hevcMainAutoLevel unsafe.Pointer
 }
 
 func (api *vtAPI) numberInt32(value int32) unsafe.Pointer {
@@ -589,6 +692,7 @@ func loadVideoToolboxOnce(api *vtAPI) error {
 		{cmHandle, "CMSampleBufferGetFormatDescription", &api.sampleGetFormatDescription},
 		{cmHandle, "CMSampleBufferGetSampleAttachmentsArray", &api.sampleGetAttachments},
 		{cmHandle, "CMVideoFormatDescriptionGetH264ParameterSetAtIndex", &api.parameterSet},
+		{cmHandle, "CMVideoFormatDescriptionGetHEVCParameterSetAtIndex", &api.hevcParameterSet},
 	}
 	for _, bind := range binds {
 		if err := bindFunc(bind.handle, bind.name, bind.fn); err != nil {
@@ -646,6 +750,9 @@ func loadVideoToolboxOnce(api *vtAPI) error {
 	if api.mainAutoLevel == nil {
 		return errors.New("h264: cannot create encoder constants")
 	}
+	// Optional: without it the HEVC session falls back to the encoder's
+	// default profile level; the property is non-critical in configure.
+	api.hevcMainAutoLevel = api.cf.stringCreate(nil, "HEVC_Main_AutoLevel", cfStringEncodingUTF8)
 	return nil
 }
 

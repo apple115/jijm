@@ -28,13 +28,53 @@ final class ScreenCastProtocolTests: XCTestCase {
         let payload = try XCTUnwrap(Data(base64Encoded: "ABZnQsAK2hCbARAAAAMAEAAAAwAo8SJqAARozg/IAAAAH2WIhDoRigACGPHAAED2OAAIeUnJyddddddddddddeA="))
         let layer = AVSampleBufferDisplayLayer()
         let displayed = expectation(description: "decoded frame enqueued")
-        let renderer = ComputerVideoRenderer(layer: layer) { displayed.fulfill() }
+        let renderer = ComputerVideoRenderer(layer: layer, onDisplay: { displayed.fulfill() })
         defer { renderer.stop() }
         renderer.enqueue(
             ComputerFrameHeaderPayload(seq: 1, width: 64, height: 64, mediaType: "video/h264", keyframe: true),
             data: payload
         )
         await fulfillment(of: [displayed], timeout: 3)
+    }
+
+    func testHEVCParameterSetsParseAndVideoDetection() {
+        // uint16 VPS | VPS | uint16 SPS | SPS | uint16 PPS | PPS | access unit
+        let payload = Data([0, 1, 0x40, 0, 2, 0x42, 0x01, 0, 3, 0x44, 0x01, 0x02, 0x27, 0x01])
+        let sets = HEVCParameterSets.parse(payload)
+        XCTAssertEqual(sets?.vps, Data([0x40]))
+        XCTAssertEqual(sets?.sps, Data([0x42, 0x01]))
+        XCTAssertEqual(sets?.pps, Data([0x44, 0x01, 0x02]))
+        XCTAssertEqual(sets?.accessUnit, Data([0x27, 0x01]))
+        XCTAssertNil(HEVCParameterSets.parse(Data([0, 5, 0x40])))
+
+        let hevcHeader = ComputerFrameHeaderPayload(
+            seq: 1, width: 64, height: 64, mediaType: "video/hevc", keyframe: true)
+        XCTAssertTrue(hevcHeader.isVideo)
+    }
+
+    func testStatsCollectorCountsGapsFreezesAndResetsWindow() {
+        let collector = ScreenCastStatsCollector()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        collector.record(seq: 1, now: t0)
+        collector.record(seq: 2, now: t0.addingTimeInterval(0.016))
+        collector.record(seq: 4, now: t0.addingTimeInterval(0.032)) // one missing seq
+        collector.record(seq: 5, now: t0.addingTimeInterval(0.5)) // >200ms arrival gap
+        collector.recordKeyFrameRequest()
+
+        let snap = collector.snapshot(now: t0.addingTimeInterval(2))
+        XCTAssertEqual(snap.receivedFrames, 4)
+        XCTAssertEqual(snap.seqGaps, 1)
+        XCTAssertEqual(snap.freezes, 1)
+        XCTAssertEqual(snap.keyframeRequests, 1)
+        XCTAssertEqual(snap.windowMS, 2000)
+        XCTAssertTrue(collector.hasReceivedAnyFrame)
+
+        // Seq history carries over the snapshot boundary.
+        collector.record(seq: 6, now: t0.addingTimeInterval(2.016))
+        let next = collector.snapshot(now: t0.addingTimeInterval(4))
+        XCTAssertEqual(next.receivedFrames, 1)
+        XCTAssertEqual(next.seqGaps, 0)
+        XCTAssertEqual(next.windowMS, 2000)
     }
 
     func testFrameHeaderDecodesH264AndDefaults() throws {

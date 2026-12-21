@@ -315,11 +315,25 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 			}
 			encoder, err = newH264Encoder(h264Config{
 				Width: frame.width, Height: frame.height, FPS: config.FPS, Bitrate: output.bitrate,
+				Hevc: config.Codec == "hevc",
 			})
+			if err != nil && config.Codec == "hevc" {
+				// No HEVC session (older hardware/driver): fall back to
+				// H.264 for this stream; frames report the actual codec.
+				encoder, err = newH264Encoder(h264Config{
+					Width: frame.width, Height: frame.height, FPS: config.FPS, Bitrate: output.bitrate,
+				})
+			}
 			if err != nil {
 				api.release(captureBuffer)
 				return err
 			}
+		}
+		if config.Control.ConsumeKeyFrameRequest() {
+			encoder.forceNext = true
+		}
+		if bps, changed := config.Control.TakeBitrateBps(encoder.bitrate); changed {
+			_ = encoder.setBitrateBps(bps)
 		}
 		data, keyframe, err := encoder.encode(frame.buffer)
 		api.release(captureBuffer)
@@ -330,7 +344,13 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 			return err
 		}
 		if err := deliver(ctx, Frame{Data: data, Width: frame.width, Height: frame.height,
-			Keyframe: keyframe, Region: region, SourceAspect: output.aspect}); err != nil {
+			Keyframe: keyframe, Region: region, SourceAspect: output.aspect, MediaType: encoder.mediaType()}); err != nil {
+			if errors.Is(err, ErrFrameDropped) {
+				// Later pictures reference the dropped one; recover with a
+				// keyframe instead of closing the stream.
+				encoder.forceNext = true
+				continue
+			}
 			return err
 		}
 	}
