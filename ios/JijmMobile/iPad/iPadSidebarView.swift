@@ -252,7 +252,7 @@ struct iPadSidebarView: View {
                         .controlSize(.mini)
                 } else if chat.unread {
                     Circle()
-                        .fill(Theme.unread)
+                        .strokeBorder(Theme.faint, lineWidth: 1.2)
                         .frame(width: 6, height: 6)
                 }
             }

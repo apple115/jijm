@@ -194,8 +194,8 @@ The script:
 4. Re-runs `sim-use describe-ui` after every navigation or state change and
    resolves elements by accessibility id or label, never by screenshot pixels
    or Chinese copy alone.
-5. Checks chats (one list, every project, the `Chat` / `Unread` / `Bot` dock
-   and the Unread count), opens
+5. Checks chats (one list, every project, the `Chat` / `Activity` / `Bot` dock
+   and the Activity groups), opens
    `Refine the workspace`, checks the live thread/tool row/run card/approval,
    expands the tool detail and approves the command. It then opens
    `Answer the question`, checks both questions and their options,
@@ -404,7 +404,7 @@ ios/
     Views/
       BotView.swift            Project bot: picker, board, goals and memory (shared)
       PadBotRailView.swift     The iPad rail's Bot pane
-      ChatsView.swift          One list: Chat / Unread / Bot dock, search and row menu
+      ChatsView.swift          One list: Chat / Activity / Bot dock, search and row menu
       ChatView.swift           Thread, tool activity, run card, approval, composer
       PhoneBotView.swift       Pushed Bot page: conversation, menu with board/goals/memory
       ComposerTextView.swift   UITextView-backed composer field with image-aware paste
@@ -439,9 +439,11 @@ There are no third-party iOS packages.
   colours. It is applied immediately from Settings.
 - The phone uses one `NavigationStack`: the list is the root, and chats, bot
   pages and settings push on top of it. A two-capsule dock sits below the list:
-  `Bot` on its own, and `Chat` / `Unread` sharing a pair. `Chat` is every
+  `Bot` on its own, and `Chat` / `Activity` sharing a pair. `Chat` is every
   project's conversations newest first with the project as a row label;
-  `Unread` is the unread and waiting rows together, counted per chat. Project
+  `Activity` is the desktop inbox on the phone — `待你处理`, `新回复` and
+  `运行中` groups, with the dock count naming only what waits on a person.
+  An unread chat draws a hollow ring instead of the old solid blue dot. Project
   terminals and archived rows sit in the header's `更多` menu. On iOS 26 the
   system wraps bar buttons in glass capsules; the app opts those specific bar
   buttons out of the shared background so the artboard's flat back/title/panel
@@ -457,11 +459,12 @@ Every interactive control and key text exposes a dotted lowercase identifier.
 The smoke test asserts these rather than relying on Chinese copy.
 
 - Chats: `chats.title`, `chats.more`, `chats.search`, `chats.new`,
-  `chats.search.field`, `chats.tab.bot`, `chats.tab.chat`, `chats.tab.unread`,
+  `chats.search.field`, `chats.tab.bot`, `chats.tab.chat`, `chats.tab.activity`,
   `chats.bot.<bot-chat-id>`, `chats.row.<chat-id>` (for example
-  `chats.row.refine-workspace`), `chats.delete.confirm` (the destructive
+  `chats.row.refine-workspace`), `chats.activity.group.<needs|updates|running>`,
+  `chats.activity.row.<chat-id>`, `chats.activity.seenAll`, `chats.delete.confirm` (the destructive
   confirmation), `chats.offline`, `chats.offline.indicator`, `chats.none`,
-  `chats.unread.empty`, `chats.empty.bots`, `chats.archivedToggle`,
+  `chats.activity.empty`, `chats.empty.bots`, `chats.archivedToggle`,
   `chats.projectTerminal.<project-id>`, `chats.openTerminal.<project-id>.<address>`
 - Phone navigation: `bot.back`, `bot.menu`, `settings.back`
 - Bot (phone): `bot.title`, `bot.project`, `bot.status`,

@@ -4548,7 +4548,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.chatImages[imgKey], Data([9, 8, 7]))
     }
 
-    func testPhoneInboxCombinesProjectsWithoutDuplicatingRequests() async throws {
+    func testPhoneActivityGroupsNeedsUpdatesAndRunning() async throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(id: "answer", projectID: "a", updatedMS: 10, needsApproval: true, needsAnswer: true, unread: true),
             ChatSummaryPayload(id: "running", projectID: "a", updatedMS: 50, status: "running"),
@@ -4558,13 +4558,28 @@ final class AppModelTests: XCTestCase {
             ChatSummaryPayload(id: "archived", projectID: "b", updatedMS: 30, unread: true)
         ])))
         model.setChatArchived(id: "archived", archived: true)
-        XCTAssertEqual(model.phoneInbox.chats.map(\.id), ["running", "work", "approve", "answer"])
-        XCTAssertEqual(model.phoneInbox.unread.map(\.id), ["work", "approve", "answer"])
+        let activity = model.phoneActivity
+        XCTAssertEqual(activity.needsYou.map(\.id), ["approve", "answer"])
+        XCTAssertEqual(activity.updates.map(\.id), ["bot", "work"])
+        XCTAssertEqual(activity.running.map(\.id), ["running"])
+        XCTAssertEqual(activity.needsCount, 2)
+        XCTAssertEqual(activity.needsYou.map(\.mark), [.warning, .danger])
+        XCTAssertEqual(activity.updates.map(\.mark), [.update, .update])
+
         await model.markChatRead("answer")
+        XCTAssertEqual(model.phoneActivity.needsYou.map(\.id), ["approve", "answer"])
         await model.markChatRead("work")
-        XCTAssertEqual(model.phoneInbox.unread.map(\.id), ["approve", "answer"])
+        XCTAssertEqual(model.phoneActivity.updates.map(\.id), ["bot"])
+
+        await model.markAllActivitySeen()
+        XCTAssertTrue(model.phoneActivity.updates.isEmpty)
+        XCTAssertEqual(model.phoneActivity.needsYou.map(\.id), ["approve", "answer"])
+        XCTAssertEqual(model.phoneActivity.running.map(\.id), ["running"])
+        XCTAssertTrue(fake.markedReadChats.contains("bot"))
+        XCTAssertTrue(fake.markedReadChats.contains("work"))
+
         model.handle(.chats(ChatsEventPayload(chats: [ChatSummaryPayload(id: "answer"), ChatSummaryPayload(id: "approve")])))
-        XCTAssertTrue(model.phoneInbox.unread.isEmpty)
+        XCTAssertTrue(model.phoneActivity.isEmpty)
     }
 
     func testArchiveBlockerAndUndo() async throws {
@@ -4596,12 +4611,12 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.archiveChat(id: "idle"))
         XCTAssertGreaterThan(model.chat(id: "idle")?.archivedAt ?? 0, 0)
         XCTAssertEqual(model.undoText, "已归档「发布检查」")
-        XCTAssertFalse(model.phoneInbox.chats.contains { $0.id == "idle" })
+        XCTAssertFalse(visibleRowIDs().contains("idle"))
 
         model.runUndo()
         XCTAssertEqual(model.chat(id: "idle")?.archivedAt, 0)
         XCTAssertNil(model.undoText)
-        XCTAssertTrue(model.phoneInbox.chats.contains { $0.id == "idle" })
+        XCTAssertTrue(visibleRowIDs().contains("idle"))
     }
 
     /// The ids the chat list shows: every row that is not archived.
@@ -4719,7 +4734,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.notice, "电脑没有改名")
     }
 
-    func testPhoneInboxTracksReviewByReplyUntilHandled() async throws {
+    func testPhoneActivityTracksReplyAttentionUntilHandled() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -4729,15 +4744,16 @@ final class AppModelTests: XCTestCase {
             phone.handle(.chats(try JSONDecoder().decode(ChatsEventPayload.self, from: Data(json.utf8))))
         }
         try push("first", kind: "review")
-        XCTAssertEqual(phone.phoneInbox.unread.first?.attentionLabel, "待验收")
+        XCTAssertEqual(phone.phoneActivity.needsYou.first?.chat.attentionLabel, "待验收")
+        XCTAssertEqual(phone.phoneActivity.needsYou.first?.mark, .warning)
         phone.resolveReply(try XCTUnwrap(phone.chat(id: "review")))
         try push("first", kind: "review")
-        XCTAssertTrue(phone.phoneInbox.unread.isEmpty)
+        XCTAssertTrue(phone.phoneActivity.isEmpty)
         try push("second", kind: "blocked")
-        XCTAssertEqual(phone.phoneInbox.unread.first?.attentionLabel, "待处理")
+        XCTAssertEqual(phone.phoneActivity.needsYou.first?.chat.attentionLabel, "待处理")
         let sent = await phone.send("已处理", chatID: "review")
         XCTAssertTrue(sent)
-        XCTAssertTrue(phone.phoneInbox.unread.isEmpty)
+        XCTAssertTrue(phone.phoneActivity.isEmpty)
     }
 
     func testHostUnreadStateDrivesUnreadDotAndClearsAcrossDevices() async throws {

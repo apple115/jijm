@@ -2763,10 +2763,41 @@ final class AppModel {
         }
     }
 
-    /// Host snapshots and local sends already keep chats newest first.
-    var phoneInbox: (chats: [ChatSummary], unread: [ChatSummary]) {
-        let rows = visibleChats(searchText: "", filter: .allChats).filter { $0.archivedAt == 0 }
-        return (rows, rows.filter { $0.unread || $0.attentionLabel != nil })
+    /// The phone's Activity inbox: the same live rows the list shows, grouped
+    /// into Needs you, Updates and Running the way the desktop feed does.
+    /// Unread updates never include archived chats.
+    var phoneActivity: PhoneActivity {
+        PhoneActivityBuilder.build(
+            chats: chats,
+            isUnread: { isChatUnread($0) },
+            isRunning: { chat in
+                chat.status == .running || chat.turnRunning == true || loadedChatTurnRunning(chat.id)
+            },
+            promptPreview: { loadedPromptPreview(for: $0) }
+        )
+    }
+
+    /// The pending prompt's own words, so a Needs you row says what it waits
+    /// for before falling back to the chat's newest message.
+    private func loadedPromptPreview(for chat: ChatSummary) -> String? {
+        guard chat.needsAnswer || chat.needsApproval else { return nil }
+        for message in loadedMessages(for: chat.id).reversed() {
+            guard message.permissionState == nil || message.permissionState == .pending else { continue }
+            switch message.kind {
+            case .question where chat.needsAnswer:
+                if let question = message.questions.first(where: {
+                    !$0.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }) {
+                    return question.question
+                }
+            case .approval(let command, let hint) where chat.needsApproval:
+                let text = command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? hint : command
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+            default:
+                break
+            }
+        }
+        return nil
     }
 
     /// The host repeats its last attention line until the chat moves on. A
@@ -3320,6 +3351,12 @@ final class AppModel {
     func markChatRead(_ id: String) async {
         guard !id.isEmpty, isChatUnread(id) else { return }
         clearLocalChatUnread(id)
+        await sendChatRead(id)
+    }
+
+    /// Tells the chat's host the row was read, keeping unread off while the
+    /// write is in flight so an older chats frame cannot flash it back.
+    private func sendChatRead(_ id: String) async {
         guard let client = chatClient(id) else { return }
         markReadInFlight[id, default: 0] += 1
         defer {
@@ -3330,6 +3367,19 @@ final class AppModel {
             }
         }
         try? await client.markChatRead(chatID: id)
+    }
+
+    /// Marks every Update in the Activity inbox as seen. Chats waiting on the
+    /// person and running chats stay where they are.
+    func markAllActivitySeen() async {
+        let ids = phoneActivity.updates.map(\.id)
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            clearLocalChatUnread(id)
+        }
+        for id in ids {
+            await sendChatRead(id)
+        }
     }
 
     func toggleChatMuted(_ id: String) {

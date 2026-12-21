@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The title's quick switcher: unread and waiting chats first so the list
+/// The title's quick switcher: waiting and new-reply chats first so the list
 /// answers “what still wants me” before “what did I touch recently”.
 struct ChatSwitcherGrouping {
     let unread: [ChatSummary]
@@ -54,7 +54,7 @@ struct ChatSwitcherSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if !grouping.unread.isEmpty {
-                        sectionHeader("未读", count: grouping.unread.count, tint: Theme.unread)
+                        sectionHeader("新回复", count: grouping.unread.count, tint: Theme.muted)
                         ForEach(grouping.unread) { chat in
                             row(chat)
                         }
@@ -124,38 +124,36 @@ struct ChatSwitcherSheet: View {
         let attention = chat.attentionLabel
         let current = chat.id == currentID
         let waitingHost = !chat.hostID.isEmpty && !chat.hostOnline
-        let running = chat.status == .running || model.loadedChatTurnRunning(chat.id)
-        let dot: Color = {
+        let running = chat.status == .running || chat.turnRunning == true || model.loadedChatTurnRunning(chat.id)
+        let markColor: Color = {
             if let attention {
                 return attention == "待回复" ? Theme.danger : Theme.warn
             }
-            if waitingHost {
-                return unread ? Theme.unread : Theme.idleDot
-            }
-            if unread { return Theme.unread }
             if running { return Theme.ok }
+            if unread { return Theme.faint }
             return Theme.idleDot
         }()
+        let markRing = attention == nil && !running && unread
         let statusText: String? = {
             if let attention { return attention }
-            if waitingHost { return "等待 host" }
-            if unread { return "未读" }
             if running { return "运行中" }
+            if unread { return "新回复" }
+            if waitingHost { return "等待 host" }
             return nil
         }()
         let statusTint: Color = {
             if let attention {
                 return attention == "待回复" ? Theme.danger : Theme.warn
             }
-            if unread { return Theme.unread }
             if running { return Theme.ok }
+            if unread { return Theme.faint }
             return Theme.muted
         }()
         let title = chat.title.isEmpty ? "未命名对话" : chat.title
         let time = relativeTime(chat)
 
         // Same quiet-default rule as the chat list: only running, waiting
-        // and unread draw a mark, trailing the time; an idle chat gives
+        // and a new reply draw a mark, trailing the time; an idle chat gives
         // its title the full width.
         return Button {
             onSelect(chat.id)
@@ -201,15 +199,21 @@ struct ChatSwitcherSheet: View {
                     }
                     Text(time)
                         .font(Theme.mono(11))
-                        .foregroundStyle(unread ? Theme.unread : Theme.faint)
+                        .foregroundStyle(Theme.faint)
                         .lineLimit(1)
                 }
                 .fixedSize(horizontal: true, vertical: false)
 
-                if dot != Theme.idleDot {
-                    Circle()
-                        .fill(dot)
-                        .frame(width: 8, height: 8)
+                if markColor != Theme.idleDot {
+                    if markRing {
+                        Circle()
+                            .strokeBorder(markColor, lineWidth: 1.2)
+                            .frame(width: 7, height: 7)
+                    } else {
+                        Circle()
+                            .fill(markColor)
+                            .frame(width: 8, height: 8)
+                    }
                 }
             }
             .padding(.horizontal, 16)

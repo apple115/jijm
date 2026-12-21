@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// The phone's one list. Chat holds every project's conversations newest
-/// first, Unread holds what a person still owes an answer to, and Bot lists
-/// the project bots. Project is a label on a row here, not a switch that
-/// hides the rest of the work.
+/// first, Activity holds what a person still owes attention to — waiting
+/// prompts, new replies and running work — and Bot lists the project bots.
+/// Project is a label on a row here, not a switch that hides the rest of the
+/// work.
 struct ChatsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -15,7 +16,7 @@ struct ChatsView: View {
     var onOpenProjectGit: ((ChatFilter) -> Void)? = nil
 
     private enum Tab: Hashable {
-        case chat, unread, bots
+        case chat, activity, bots
     }
 
     @State private var tab: Tab = .chat
@@ -43,8 +44,8 @@ struct ChatsView: View {
                     switch tab {
                     case .chat:
                         chatList
-                    case .unread:
-                        unreadList
+                    case .activity:
+                        activityList
                     case .bots:
                         botList
                     }
@@ -140,13 +141,148 @@ struct ChatsView: View {
     }
 
     @ViewBuilder
-    private var unreadList: some View {
-        ForEach(inbox) { chat in
-            chatButton(chat)
+    private var activityList: some View {
+        let activity = activityRows
+        if activity.isEmpty {
+            emptyActivityState
+        } else {
+            ForEach(ChatActivityGroup.allCases, id: \.self) { group in
+                let rows = activity.rows(in: group)
+                if group != .running || !rows.isEmpty {
+                    activitySection(group, rows: rows)
+                }
+            }
         }
-        if inbox.isEmpty {
-            emptyUnreadState
+    }
+
+    @ViewBuilder
+    private func activitySection(_ group: ChatActivityGroup, rows: [ChatActivityRow]) -> some View {
+        HStack(spacing: 5) {
+            Text(group.title)
+                .font(Theme.text(12, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+            Text("\(rows.count)")
+                .font(Theme.mono(11))
+                .foregroundStyle(Theme.faint)
+            Spacer(minLength: 8)
+            if group == .updates {
+                if rows.isEmpty {
+                    Text("全部已看")
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.faint)
+                } else {
+                    Button {
+                        Task { await model.markAllActivitySeen() }
+                    } label: {
+                        Text("全部已看")
+                            .font(Theme.text(12, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chats.activity.seenAll")
+                }
+            }
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chats.activity.group." + group.key)
+
+        if let hint = group.emptyHint, rows.isEmpty {
+            Text(hint)
+                .font(Theme.text(12.5))
+                .foregroundStyle(Theme.faint)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+        } else {
+            ForEach(rows) { row in
+                activityRow(row)
+            }
+        }
+    }
+
+    private func activityRow(_ row: ChatActivityRow) -> some View {
+        let chat = row.chat
+        let mark = row.mark
+        return Button {
+            openActivityRow(row)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(chat.title)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(relativeTime(chat))
+                        .font(Theme.mono(11))
+                        .foregroundStyle(Theme.faint)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if mark.isRing {
+                        Circle()
+                            .strokeBorder(mark.color, lineWidth: 1.2)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                    } else {
+                        Circle()
+                            .fill(mark.color)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                    }
+                }
+                Text(row.preview)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChatRowPressStyle(reduceMotion: reduceMotion))
+        .contextMenu { chatContextMenu(chat) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("chats.activity.row.\(chat.id)")
+        .accessibilityLabel(activityRowLabel(row))
+    }
+
+    private func openActivityRow(_ row: ChatActivityRow) {
+        let chat = row.chat
+        if model.isChatUnread(chat.id) {
+            Task { await model.markChatRead(chat.id) }
+        }
+        if let bot = model.botProjects.first(where: { $0.botChatID == chat.id }) {
+            onOpenBot(bot.id)
+        } else {
+            onOpenChat(chat.id)
+        }
+    }
+
+    private func activityRowLabel(_ row: ChatActivityRow) -> String {
+        let chat = row.chat
+        var parts = [chat.title]
+        if !chat.project.isEmpty { parts.append(chat.project) }
+        if let attention = chat.attentionLabel {
+            parts.append(attention)
+        } else if row.group == .running {
+            parts.append("运行中")
+        } else if row.group == .updates {
+            parts.append("新回复")
+        } else {
+            parts.append("需要你处理")
+        }
+        parts.append(row.preview)
+        parts.append(relativeTime(chat))
+        if isWaitingForHost(chat) { parts.append("等待 host") }
+        if isAsleepRow(chat) { parts.append("引擎已休眠，发送后自动恢复") }
+        return parts.joined(separator: "，")
     }
 
     @ViewBuilder
@@ -174,42 +310,45 @@ struct ChatsView: View {
                 .padding(.horizontal, 16)
         }
         .buttonStyle(ChatRowPressStyle(reduceMotion: reduceMotion))
-        .contextMenu {
-            if chat.replyAttention != nil {
-                Button {
-                    model.resolveReply(chat)
-                } label: {
-                    Label("标为已处理", systemImage: "checkmark.circle")
-                }
-                Divider()
-            }
-            let muted = model.mutedChatIDs.contains(chat.id)
+        .contextMenu { chatContextMenu(chat) }
+        .accessibilityIdentifier("chats.row.\(chat.id)")
+    }
+
+    @ViewBuilder
+    private func chatContextMenu(_ chat: ChatSummary) -> some View {
+        if chat.replyAttention != nil {
             Button {
-                model.toggleChatMuted(chat.id)
+                model.resolveReply(chat)
             } label: {
-                Label(muted ? "取消静音" : "静音", systemImage: muted ? "bell" : "bell.slash")
-            }
-            Button {
-                withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
-                    if chat.archivedAt == 0 {
-                        // The archive offers its undo on the list itself, the
-                        // way the desktop sidebar does.
-                        model.archiveChat(id: chat.id)
-                    } else {
-                        model.setChatArchived(id: chat.id, archived: false)
-                    }
-                }
-            } label: {
-                Label(archiveRowLabel(chat), systemImage: "archivebox")
+                Label("标为已处理", systemImage: "checkmark.circle")
             }
             Divider()
-            Button(role: .destructive) {
-                chatPendingDelete = chat
-            } label: {
-                Label("删除对话", systemImage: "trash")
-            }
         }
-        .accessibilityIdentifier("chats.row.\(chat.id)")
+        let muted = model.mutedChatIDs.contains(chat.id)
+        Button {
+            model.toggleChatMuted(chat.id)
+        } label: {
+            Label(muted ? "取消静音" : "静音", systemImage: muted ? "bell" : "bell.slash")
+        }
+        Button {
+            withAnimation(ListExitMotion.animation(reduceMotion: reduceMotion)) {
+                if chat.archivedAt == 0 {
+                    // The archive offers its undo on the list itself, the
+                    // way the desktop sidebar does.
+                    model.archiveChat(id: chat.id)
+                } else {
+                    model.setChatArchived(id: chat.id, archived: false)
+                }
+            }
+        } label: {
+            Label(archiveRowLabel(chat), systemImage: "archivebox")
+        }
+        Divider()
+        Button(role: .destructive) {
+            chatPendingDelete = chat
+        } label: {
+            Label("删除对话", systemImage: "trash")
+        }
     }
 
     private func archiveRowLabel(_ chat: ChatSummary) -> String {
@@ -225,10 +364,11 @@ struct ChatsView: View {
         let asleep = isAsleepRow(chat)
         let attention = chat.attentionLabel
         // Only a state worth a glance draws a mark: running, blocked, the
-        // states that wait on the person, and unread. It trails the time
-        // at the row's right edge, so an idle or sleeping row (both read
-        // as the idle colour) gives its title the full width; the
-        // sleeping row's lighter ink below says the rest.
+        // states that wait on the person, and a new reply. A new reply is a
+        // hollow tertiary ring instead of a solid blue dot. It trails the
+        // time at the row's right edge, so an idle or sleeping row gives its
+        // title the full width; the sleeping row's lighter ink below says the
+        // rest.
         let showsMark = status.color != Theme.idleDot
         return HStack(alignment: .center, spacing: 11) {
             VStack(alignment: .leading, spacing: 4) {
@@ -270,15 +410,21 @@ struct ChatsView: View {
                 }
                 Text(relativeTime(chat))
                     .font(Theme.mono(11))
-                    .foregroundStyle(chat.unread ? Theme.unread : Theme.faint)
+                    .foregroundStyle(Theme.faint)
                     .lineLimit(1)
             }
             .fixedSize(horizontal: true, vertical: false)
 
             if showsMark {
-                Circle()
-                    .fill(status.color)
-                    .frame(width: attention != nil ? 8 : 7, height: attention != nil ? 8 : 7)
+                if status.ring {
+                    Circle()
+                        .strokeBorder(status.color, lineWidth: 1.2)
+                        .frame(width: 7, height: 7)
+                } else {
+                    Circle()
+                        .fill(status.color)
+                        .frame(width: attention != nil ? 8 : 7, height: attention != nil ? 8 : 7)
+                }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
@@ -291,6 +437,7 @@ struct ChatsView: View {
     private func botRow(_ project: BotProject) -> some View {
         let chat = model.chat(id: project.botChatID)
         let phase = botPhase(project, chat: chat)
+        let newReply = phase == .idle && chat?.unread == true
         let summary = chat?.preview ?? ""
         return HStack(spacing: 13) {
             PhoneBotAvatar(
@@ -306,7 +453,11 @@ struct ChatsView: View {
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
-                    MutedTag(phase: phase)
+                    if newReply {
+                        NewReplyTag()
+                    } else {
+                        MutedTag(phase: phase)
+                    }
                     Spacer(minLength: 0)
                 }
 
@@ -332,7 +483,7 @@ struct ChatsView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            [project.botName, phase.label, project.projectName, summary]
+            [project.botName, newReply ? "新回复" : phase.label, project.projectName, summary]
                 .filter { !$0.isEmpty }
                 .joined(separator: "，")
         )
@@ -343,7 +494,7 @@ struct ChatsView: View {
     private var title: String {
         switch tab {
         case .chat: return "Chat"
-        case .unread: return "Unread"
+        case .activity: return "Activity"
         case .bots: return "Bot"
         }
     }
@@ -501,7 +652,7 @@ struct ChatsView: View {
 
             HStack(spacing: 0) {
                 dockSegment(.chat, label: "Chat", count: nil)
-                dockSegment(.unread, label: "Unread", count: inbox.count)
+                dockSegment(.activity, label: "Activity", count: model.phoneActivity.needsCount)
             }
             .padding(4)
             .jijmFloatingSurface(in: Capsule())
@@ -526,10 +677,10 @@ struct ChatsView: View {
                 if let count, count > 0 {
                     Text("\(count)")
                         .font(Theme.mono(12, weight: .medium))
-                        .foregroundStyle(isOn ? Theme.field : Theme.onPrimary)
+                        .foregroundStyle(Theme.onPrimary)
                         .padding(.horizontal, 5)
                         .frame(minWidth: 19, minHeight: 19)
-                        .background(isOn ? Theme.text : Theme.unread, in: Capsule())
+                        .background(Theme.warn, in: Capsule())
                 }
             }
             .foregroundStyle(isOn ? Theme.onPrimary : Theme.muted)
@@ -542,8 +693,8 @@ struct ChatsView: View {
             .contentShape(Capsule())
         }
         .frame(maxWidth: .infinity)
-        .accessibilityIdentifier("chats.tab." + (target == .chat ? "chat" : "unread"))
-        .accessibilityLabel(count.map { "\(label)，\($0) 个" } ?? label)
+        .accessibilityIdentifier("chats.tab." + (target == .chat ? "chat" : "activity"))
+        .accessibilityLabel(count.flatMap { $0 > 0 ? "\(label)，\($0) 个待你处理" : nil } ?? label)
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
@@ -644,11 +795,26 @@ struct ChatsView: View {
     }
 
     private var visibleChats: [ChatSummary] {
-        model.phoneInbox.chats.filter { showArchived || $0.archivedAt == 0 }.filter(matchesSearch)
+        model.visibleChats(searchText: searchText, filter: .allChats)
+            .filter { showArchived || $0.archivedAt == 0 }
     }
 
-    private var inbox: [ChatSummary] {
-        model.phoneInbox.unread.filter { showArchived || $0.archivedAt == 0 }.filter(matchesSearch)
+    /// The Activity inbox reads the model's live groups; search keeps any
+    /// row whose chat or Activity preview matches, like the chat list does.
+    private var activityRows: PhoneActivity {
+        let all = model.phoneActivity
+        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return all }
+        func keep(_ rows: [ChatActivityRow]) -> [ChatActivityRow] {
+            rows.filter {
+                matchesSearch($0.chat) || $0.preview.localizedCaseInsensitiveContains(needle)
+            }
+        }
+        return PhoneActivity(
+            needsYou: keep(all.needsYou),
+            updates: keep(all.updates),
+            running: keep(all.running)
+        )
     }
 
     private func matchesSearch(_ chat: ChatSummary) -> Bool {
@@ -664,8 +830,17 @@ struct ChatsView: View {
     }
 
     private var listMembershipKey: [String] {
-        visibleChats.map { "\($0.id):\($0.unread):\($0.attentionLabel ?? "")" }
-            + visibleBots.map(\.botChatID)
+        switch tab {
+        case .chat:
+            return visibleChats.map { "\($0.id):\($0.unread):\($0.attentionLabel ?? ""):\($0.status.rawValue)" }
+        case .activity:
+            let activity = activityRows
+            return activity.needsYou.map { "needs:\($0.id):\($0.preview)" }
+                + activity.updates.map { "updates:\($0.id):\($0.preview)" }
+                + activity.running.map { "running:\($0.id):\($0.preview)" }
+        case .bots:
+            return visibleBots.map(\.botChatID)
+        }
     }
 
     private var showsOfflineBanner: Bool {
@@ -677,27 +852,25 @@ struct ChatsView: View {
     private struct RowStatus {
         let title: String?
         let color: Color
+        var ring = false
     }
 
     private func rowStatus(for chat: ChatSummary) -> RowStatus {
-        if isWaitingForHost(chat) {
-            if model.isChatUnread(chat.id) {
-                return RowStatus(title: "未读", color: Theme.unread)
-            }
-            return RowStatus(title: nil, color: Theme.idleDot)
-        }
         if let attention = chat.attentionLabel {
             return RowStatus(title: attention, color: attentionTint(attention))
         }
-        switch chat.activityRank {
-        case 2: return RowStatus(title: "运行受阻", color: Theme.warn)
-        case 3: return RowStatus(title: "运行中", color: Theme.ok)
-        default:
-            if model.isChatUnread(chat.id) {
-                return RowStatus(title: "未读", color: Theme.unread)
-            }
-            return RowStatus(title: nil, color: Theme.idleDot)
+        if isRunning(chat) {
+            return RowStatus(title: "运行中", color: Theme.ok)
         }
+        if model.isChatUnread(chat.id) {
+            // A new reply is a quiet hollow ring, not the old solid blue dot.
+            return RowStatus(title: "新回复", color: Theme.faint, ring: true)
+        }
+        return RowStatus(title: nil, color: Theme.idleDot)
+    }
+
+    private func isRunning(_ chat: ChatSummary) -> Bool {
+        chat.status == .running || chat.turnRunning == true || model.loadedChatTurnRunning(chat.id)
     }
 
     private func attentionTint(_ label: String) -> Color {
@@ -706,9 +879,10 @@ struct ChatsView: View {
 
     /// A row whose engine the host reclaimed reads quieter: no trailing
     /// mark (see chatRow) and lighter ink. Only a resting row does — anything
-    /// waiting on a person, running, blocked or unread keeps full strength.
+    /// waiting on a person, running, blocked or a new reply keeps full
+    /// strength.
     private func isAsleepRow(_ chat: ChatSummary) -> Bool {
-        guard chat.hibernated, !isWaitingForHost(chat), chat.activityRank == 4 else { return false }
+        guard chat.hibernated, !isWaitingForHost(chat), chat.activityRank == 4, !isRunning(chat) else { return false }
         return !model.isChatUnread(chat.id) && chat.attentionLabel == nil
     }
 
@@ -720,16 +894,8 @@ struct ChatsView: View {
         var parts = [chat.title]
         if !chat.project.isEmpty { parts.append(chat.project) }
         if !chat.hostName.isEmpty { parts.append("host \(chat.hostName)") }
-        if let attention = chat.attentionLabel { parts.append(attention) }
-        if isWaitingForHost(chat) {
-            parts.append("等待 host")
-            return parts.joined(separator: "，")
-        }
-        if chat.activityRank == 3 {
-            parts.append("运行中")
-        } else if model.isChatUnread(chat.id) {
-            parts.append("未读")
-        }
+        if isWaitingForHost(chat) { parts.append("等待 host") }
+        if let status = rowStatus(for: chat).title { parts.append(status) }
         parts.append(chat.rowPreviewText)
         parts.append(relativeTime(chat))
         if isAsleepRow(chat) { parts.append("引擎已休眠，发送后自动恢复") }
@@ -793,24 +959,29 @@ struct ChatsView: View {
         .accessibilityIdentifier("chats.none")
     }
 
-    private var emptyUnreadState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "checkmark.circle")
+    private var emptyActivityState: some View {
+        let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(spacing: 10) {
+            Image(systemName: searching ? "magnifyingglass" : "checkmark.circle")
                 .font(.system(size: 24, weight: .light))
-                .foregroundStyle(Theme.ok)
-            Text("都处理好了")
+                .foregroundStyle(searching ? Theme.faint : Theme.ok)
+            Text(searching ? "没有匹配的动态" : "都处理好了")
                 .font(Theme.text(15, weight: .medium))
                 .foregroundStyle(Theme.text)
-            Text("新消息和等你回复的对话会出现在这里。")
+            Text(searching ? "换个词，或清除搜索看全部。" : "待你处理、新回复和正在运行的对话会出现在这里。")
                 .font(Theme.text(12.5))
                 .foregroundStyle(Theme.faint)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 32)
             Button {
-                select(.chat)
+                if searching {
+                    searchText = ""
+                } else {
+                    select(.chat)
+                }
             } label: {
-                Text("返回 Chat")
+                Text(searching ? "清除搜索" : "返回 Chat")
                     .font(Theme.text(14, weight: .semibold))
                     .foregroundStyle(Theme.onPrimary)
                     .padding(.horizontal, 18)
@@ -823,7 +994,7 @@ struct ChatsView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 48)
-        .accessibilityIdentifier("chats.unread.empty")
+        .accessibilityIdentifier("chats.activity.empty")
     }
 
     private var emptyBotState: some View {
@@ -961,6 +1132,22 @@ private struct MutedTag: View {
             .padding(.vertical, 2)
             .background(phase.surface, in: Capsule())
             .fixedSize()
+    }
+}
+
+/// A bot idle with a new reply draws the same hollow ring the desktop bot row
+/// uses instead of claiming it is simply idle.
+private struct NewReplyTag: View {
+    var body: some View {
+        HStack(spacing: 3) {
+            Circle()
+                .strokeBorder(Theme.faint, lineWidth: 1.2)
+                .frame(width: 5, height: 5)
+            Text("新回复")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+        }
+        .fixedSize()
     }
 }
 
