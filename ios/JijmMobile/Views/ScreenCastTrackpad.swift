@@ -16,6 +16,13 @@ struct ScreenCastTrackpad: UIViewRepresentable {
     let zoomed: (CGFloat, CGPoint, CGPoint, CGSize) -> Void
     let panned: (CGPoint, CGSize) -> Void
 
+    /// Right-hand portion of the detached trackpad used as a one-finger wheel.
+    static let scrollZoneFraction: CGFloat = 0.30
+
+    static func scrollZoneWidth(for width: CGFloat) -> CGFloat {
+        min(width, max(72, width * scrollZoneFraction))
+    }
+
     func makeUIView(context: Context) -> InputView { InputView() }
 
     func updateUIView(_ view: InputView, context: Context) {
@@ -33,6 +40,9 @@ struct ScreenCastTrackpad: UIViewRepresentable {
         private var lastTapTime = TimeInterval.zero
         private var lastTapLocation = CGPoint.zero
         private var pendingTap = false
+        private var scrollZoneActive = false
+        private var scrollAccum: CGFloat = 0
+        private var dragInScrollZone = false
         private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(zoom))
         private lazy var scroll = UIPanGestureRecognizer(target: self, action: #selector(scrollBy))
 
@@ -75,6 +85,7 @@ struct ScreenCastTrackpad: UIViewRepresentable {
 
         @objc private func click(_ gesture: UITapGestureRecognizer) {
             guard let trackpad, trackpad.controlling else { return }
+            let location = gesture.location(in: self)
             if gesture.numberOfTouchesRequired == 2 {
                 pendingTap = false
                 lastTapTime = 0
@@ -83,12 +94,15 @@ struct ScreenCastTrackpad: UIViewRepresentable {
                 emit("right", point: trackpad.pointer)
                 return
             }
+            if isScrollZone(location) {
+                pendingTap = false
+                return
+            }
 
             // Emit the first click immediately instead of making it wait for
             // a double-tap recognizer to time out. A second quick tap becomes
             // the second press of a native double click (clickState=2).
             let now = ProcessInfo.processInfo.systemUptime
-            let location = gesture.location(in: self)
             let isDouble = pendingTap && trackpad.forwardsDoubleClick &&
                 now - lastTapTime <= 0.38 &&
                 hypot(location.x - lastTapLocation.x, location.y - lastTapLocation.y) <= 32
@@ -113,14 +127,40 @@ struct ScreenCastTrackpad: UIViewRepresentable {
                 pendingTap = false
                 lastPanTime = 0
                 smoothedPanSpeed = 0
+                scrollAccum = 0
+                scrollZoneActive = isScrollZone(gesture.location(in: self))
+                return
             }
             if gesture.state == .cancelled || gesture.state == .failed {
                 lastPanTime = 0
                 smoothedPanSpeed = 0
+                scrollZoneActive = false
+                scrollAccum = 0
                 return
             }
             guard gesture.state == .changed || gesture.state == .ended, let trackpad else { return }
             let delta = gesture.translation(in: self)
+            gesture.setTranslation(.zero, in: self)
+            if scrollZoneActive {
+                guard trackpad.controlling else {
+                    scrollZoneActive = false
+                    scrollAccum = 0
+                    return
+                }
+                scrollAccum += delta.y
+                if gesture.state == .ended || updateDue() {
+                    if abs(scrollAccum) >= 0.5 {
+                        let dy = min(500, max(-500, scrollAccum))
+                        trackpad.send(ScreenCastInput(action: "scroll", x: trackpad.pointer.x,
+                                                      y: trackpad.pointer.y, dx: 0, dy: Double(dy)))
+                    }
+                    scrollAccum = 0
+                }
+                if gesture.state == .ended {
+                    scrollZoneActive = false
+                }
+                return
+            }
             if trackpad.controlling {
                 guard gesture.state == .ended || updateDue() else { return }
                 let now = ProcessInfo.processInfo.systemUptime
@@ -136,7 +176,6 @@ struct ScreenCastTrackpad: UIViewRepresentable {
             } else {
                 trackpad.panned(delta, bounds.size)
             }
-            gesture.setTranslation(.zero, in: self)
         }
 
         @objc private func drag(_ gesture: UILongPressGestureRecognizer) {
@@ -144,12 +183,21 @@ struct ScreenCastTrackpad: UIViewRepresentable {
             let point = gesture.location(in: self)
             switch gesture.state {
             case .began:
+                dragInScrollZone = isScrollZone(point)
+                if dragInScrollZone {
+                    pendingTap = false
+                    return
+                }
                 pendingTap = false
                 lastPinch = point
                 releasingDrag = true
                 Haptics.impact(.medium, intensity: 0.7)
                 emit("down", point: trackpad.pointer)
             case .changed, .ended:
+                if dragInScrollZone {
+                    if gesture.state == .ended { dragInScrollZone = false }
+                    return
+                }
                 guard gesture.state == .ended || updateDue() else { return }
                 let pointer = movePointer(CGPoint(x: point.x - lastPinch.x, y: point.y - lastPinch.y))
                 lastPinch = point
@@ -158,6 +206,7 @@ struct ScreenCastTrackpad: UIViewRepresentable {
             case .cancelled, .failed:
                 if releasingDrag { emit("up", point: trackpad.pointer) }
                 releasingDrag = false
+                dragInScrollZone = false
             default: break
             }
         }
@@ -238,6 +287,12 @@ struct ScreenCastTrackpad: UIViewRepresentable {
             return point
         }
 
+        private func isScrollZone(_ location: CGPoint) -> Bool {
+            guard let trackpad, trackpad.detached, bounds.width > 1 else { return false }
+            let zone = ScreenCastTrackpad.scrollZoneWidth(for: bounds.width)
+            return location.x >= bounds.width - zone
+        }
+
         private func emit(_ action: String, point: CGPoint) {
             trackpad?.send(ScreenCastInput(action: action, x: point.x, y: point.y))
         }
@@ -274,65 +329,5 @@ struct ScreenCastPointerMotion {
               picture.width > 1, picture.height > 1 else { return .zero }
         let visual = sensitivity * canvasWidth * acceleration(forSpeed: speed) / trackpadBounds.width
         return CGPoint(x: delta.x * visual / picture.width, y: delta.y * visual / picture.height)
-    }
-}
-
-/// One-finger vertical wheel strip on the right edge of the detached trackpad.
-struct ScreenCastScrollStrip: View {
-    let enabled: Bool
-    let onScroll: (CGFloat) -> Void
-    @State private var lastY: CGFloat?
-    @State private var active = false
-    @State private var progress: CGFloat = 0
-
-    var body: some View {
-        GeometryReader { proxy in
-            let travel = max(0, proxy.size.height / 2 - 50)
-            ZStack {
-                Capsule()
-                    .fill(.white.opacity(active ? 0.18 : 0.10))
-                Capsule()
-                    .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
-                VStack(spacing: 0) {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 9, weight: .bold))
-                    Spacer(minLength: 4)
-                    Capsule()
-                        .fill(.white.opacity(active ? 0.85 : 0.55))
-                        .frame(width: 8, height: 44)
-                        .offset(y: travel * progress)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .bold))
-                }
-                .foregroundStyle(.white.opacity(0.55))
-                .padding(.vertical, 8)
-            }
-            .contentShape(Capsule())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard enabled else { return }
-                        active = true
-                        progress = min(1, max(-1, value.translation.height / 120))
-                        let previous = lastY ?? value.translation.height
-                        let delta = value.translation.height - previous
-                        lastY = value.translation.height
-                        if delta != 0 {
-                            onScroll(min(500, max(-500, delta)))
-                        }
-                    }
-                    .onEnded { _ in
-                        lastY = nil
-                        active = false
-                        withAnimation(.easeOut(duration: 0.18)) { progress = 0 }
-                    }
-            )
-        }
-        .frame(width: 32)
-        .opacity(enabled ? 1 : 0.35)
-        .allowsHitTesting(enabled)
-        .accessibilityLabel("上下滚动")
-        .accessibilityIdentifier("screenCast.scroll.strip")
     }
 }

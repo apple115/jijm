@@ -645,14 +645,28 @@ struct ScreenCastView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
-        .overlay(alignment: .trailing) {
+        .overlay {
             if receivedFrame && error == nil {
-                ScreenCastScrollStrip(enabled: inputEnabled) { delta in
-                    send(ScreenCastInput(action: "scroll", x: pointer.x, y: pointer.y,
-                                         dx: 0, dy: Double(delta)))
+                GeometryReader { proxy in
+                    let zone = ScreenCastTrackpad.scrollZoneWidth(for: proxy.size.width)
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        ZStack {
+                            Rectangle()
+                                .fill(.white.opacity(0.035))
+                            Rectangle()
+                                .fill(.white.opacity(0.07))
+                                .frame(width: 1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white.opacity(inputEnabled ? 0.16 : 0.08))
+                        }
+                        .frame(width: zone)
+                    }
                 }
-                .padding(.vertical, 10)
-                .padding(.trailing, 8)
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .allowsHitTesting(false)
             }
         }
         .environment(\.colorScheme, .dark)
