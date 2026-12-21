@@ -181,10 +181,22 @@ struct ScreenCastView: View {
                 }
             }
             .frame(width: size.width, height: size.height)
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: .bottomTrailing) {
                 if keyboardVisible && keyboardEnabled {
-                    virtualGlassToolbar(stageSize: stageSize)
-                        .padding(.bottom, keyboardInset + 6)
+                    Button {
+                        keyboardVisible = false
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .jijmFloatingSurface(in: Circle(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, keyboardInset + 12)
+                    .accessibilityLabel("收起键盘")
+                    .accessibilityIdentifier("screenCast.keyboard.hide")
                 }
             }
             .onAppear {
