@@ -316,11 +316,35 @@ type helperVirtualDisplay struct {
 }
 
 // newVirtualDisplay starts a helper process that owns the CGVirtualDisplay.
+// A freshly created display can occasionally fail to appear in WindowServer
+// after a quick reconnect; kill that helper and retry so the cast never
+// attaches to a display whose bounds are unavailable.
 func newVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 	spec = spec.normalized()
 	if !spec.Valid() {
 		return nil, errors.New("invalid virtual display specification")
 	}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		h, err := startVirtualDisplayHelper(spec)
+		if err == nil {
+			if waitVirtualDisplayUsable(h, 2*time.Second) {
+				return h, nil
+			}
+			lastErr = errors.New("virtual display did not become available")
+			h.Close()
+		} else {
+			lastErr = err
+		}
+		time.Sleep(time.Duration(150*(attempt+1)) * time.Millisecond)
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, errors.New("cannot create virtual display")
+}
+
+func startVirtualDisplayHelper(spec VirtualDisplaySpec) (*helperVirtualDisplay, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -386,10 +410,60 @@ func newVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 	} else {
 		err = fmt.Errorf("virtual display helper failed: %s", line)
 	}
-	h.closeOnce.Do(func() {})
 	_ = cmd.Process.Kill()
 	<-h.done
 	return nil, err
+}
+
+func (h *helperVirtualDisplay) Alive() bool {
+	if h == nil {
+		return false
+	}
+	select {
+	case <-h.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// Usable reports whether the helper is alive and its display currently has
+// positive WindowServer bounds.
+func (h *helperVirtualDisplay) Usable() bool {
+	if !h.Alive() {
+		return false
+	}
+	inAPI, err := loadInput()
+	if err != nil {
+		return true
+	}
+	bounds := inAPI.bounds(h.displayID)
+	return bounds.Width > 1 && bounds.Height > 1
+}
+
+func waitVirtualDisplayUsable(h *helperVirtualDisplay, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if h.Usable() {
+			return true
+		}
+		if !h.Alive() || time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+}
+
+// VirtualDisplayUsable lets the host recycle a helper whose display vanished
+// before attaching a new stream to it.
+func VirtualDisplayUsable(vd VirtualDisplay) bool {
+	if vd == nil {
+		return false
+	}
+	if checker, ok := vd.(interface{ Usable() bool }); ok {
+		return checker.Usable()
+	}
+	return true
 }
 
 func (h *helperVirtualDisplay) DisplayID() uint32 {

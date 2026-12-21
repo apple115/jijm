@@ -202,6 +202,12 @@ type reusableVirtualDisplay struct {
 func (v *reusableVirtualDisplay) acquire(spec screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.current != nil && !screencast.VirtualDisplayUsable(v.current) {
+		dead := v.current
+		v.current = nil
+		v.refs = 0
+		dead.Close()
+	}
 	if v.current == nil {
 		created, err := screencast.NewVirtualDisplay(spec)
 		if err != nil {
