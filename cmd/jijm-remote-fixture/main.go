@@ -32,6 +32,7 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/host"
 	"jijm/internal/remote"
+	"jijm/internal/screencast"
 )
 
 const (
@@ -42,11 +43,17 @@ const (
 )
 
 func main() {
+	// The virtual-display helper is this same binary re-exec'd by the
+	// screencast package; dispatch before flag parsing like jijm-host does.
+	if len(os.Args) > 1 && os.Args[1] == "virtual-display-helper" {
+		os.Exit(screencast.VirtualDisplayHelper(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	stateDir := flag.String("state", "", "directory that persists the fixture certificate and device across restarts")
 	port := flag.Int("port", remote.DefaultPort, "loopback UDP port")
 	relayOnly := flag.Bool("relay-only", false, "pair without direct hosts so the phone can only reach the relay")
 	relayURL := flag.String("relay-url", "", "serve through this deployed relay base instead of a loopback stand-in")
 	denseBoard := flag.Bool("dense-board", false, "serve the jijm board at production density for the phone layout check")
+	cast := flag.Bool("cast", false, "back screen casting with the real macOS capture backend")
 	flag.Parse()
 
 	certPEM, keyPEM, device, err := loadOrCreateState(*stateDir)
@@ -62,15 +69,22 @@ func main() {
 		device.LastSeen = time.Now().UnixMilli()
 	}
 
-	backend := newFixtureBackend()
-	backend.denseBoard = *denseBoard
-	server := remote.New(remote.Config{
+	fixture := newFixtureBackend()
+	fixture.denseBoard = *denseBoard
+	backend := maybeCastBackend(fixture, *cast)
+	config := remote.Config{
 		Addr:    fmt.Sprintf("127.0.0.1:%d", *port),
 		Port:    *port,
 		CertPEM: certPEM,
 		KeyPEM:  keyPEM,
 		Devices: []remote.Device{device},
-	}, backend, nil)
+	}
+	if *cast {
+		// Cast sessions log pacing/adaptation through Logf; stderr keeps
+		// stdout reserved for the pairing URI line.
+		config.Logf = log.Printf
+	}
+	server := remote.New(config, backend, nil)
 	if err := server.Start(); err != nil {
 		log.Fatalf("jijm-remote-fixture: listen: %v", err)
 	}
