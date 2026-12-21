@@ -352,7 +352,9 @@ struct ScreenCastView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            regionMapButton(canvas: stageSize).padding(8)
+            regionMapButton(canvas: stageSize)
+                .padding(8)
+                .padding(.trailing, receivedFrame && error == nil ? 30 : 0)
         }
     }
 
@@ -643,6 +645,16 @@ struct ScreenCastView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
+        .overlay(alignment: .trailing) {
+            if receivedFrame && error == nil {
+                ScreenCastScrollStrip(enabled: inputEnabled) { delta in
+                    send(ScreenCastInput(action: "scroll", x: pointer.x, y: pointer.y,
+                                         dx: 0, dy: Double(delta)))
+                }
+                .padding(.vertical, 10)
+                .padding(.trailing, 8)
+            }
+        }
         .environment(\.colorScheme, .dark)
         .accessibilityIdentifier("screenCast.virtualTrackpad")
     }

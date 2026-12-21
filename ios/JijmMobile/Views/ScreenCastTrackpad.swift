@@ -276,3 +276,63 @@ struct ScreenCastPointerMotion {
         return CGPoint(x: delta.x * visual / picture.width, y: delta.y * visual / picture.height)
     }
 }
+
+/// One-finger vertical wheel strip on the right edge of the detached trackpad.
+struct ScreenCastScrollStrip: View {
+    let enabled: Bool
+    let onScroll: (CGFloat) -> Void
+    @State private var lastY: CGFloat?
+    @State private var active = false
+    @State private var progress: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { proxy in
+            let travel = max(0, proxy.size.height / 2 - 50)
+            ZStack {
+                Capsule()
+                    .fill(.white.opacity(active ? 0.18 : 0.10))
+                Capsule()
+                    .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
+                VStack(spacing: 0) {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 9, weight: .bold))
+                    Spacer(minLength: 4)
+                    Capsule()
+                        .fill(.white.opacity(active ? 0.85 : 0.55))
+                        .frame(width: 8, height: 44)
+                        .offset(y: travel * progress)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.vertical, 8)
+            }
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard enabled else { return }
+                        active = true
+                        progress = min(1, max(-1, value.translation.height / 120))
+                        let previous = lastY ?? value.translation.height
+                        let delta = value.translation.height - previous
+                        lastY = value.translation.height
+                        if delta != 0 {
+                            onScroll(min(500, max(-500, delta)))
+                        }
+                    }
+                    .onEnded { _ in
+                        lastY = nil
+                        active = false
+                        withAnimation(.easeOut(duration: 0.18)) { progress = 0 }
+                    }
+            )
+        }
+        .frame(width: 32)
+        .opacity(enabled ? 1 : 0.35)
+        .allowsHitTesting(enabled)
+        .accessibilityLabel("上下滚动")
+        .accessibilityIdentifier("screenCast.scroll.strip")
+    }
+}
