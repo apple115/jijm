@@ -47,14 +47,31 @@ Outputs under `$OUT`:
 - `synthetic`: generated dynamic shell/Python shapes + read-only/outside-repo
   hard negatives.
 
-## Training notes
+## Training
 
-- Model: small cross-encoder such as `all-MiniLM-L6-v2` (22M params), fine-tune
-  a binary head on `[command] [SEP] [candidate_path]`, export int8 ONNX (~25-30MB).
-- Train on `synthetic_train` + real `train`; select threshold on `synthetic_val`
-  + real `val`; report real observed `test` precision/recall at high precision
-  (never trade wrong attribution for recall).
-- Rerun the exporter whenever docs accumulate more monitor-observed events.
-  All observed gold currently sits in `test` because monitor snapshots only
-  exist for the newest chats; keep collecting until test has a few hundred
-  observed events before trusting fine-grained threshold tuning.
+Data and model artifacts are archived in Google Drive:
+<https://drive.google.com/drive/folders/1jcKxDmZttJFsHZdb8VaZHtrwFvbJtHCU>
+(`jijm-change-attribution-v1.tar.gz`, `jijm-change-attribution-model-v0.tar.gz`).
+
+On a Colab T4 session, upload `events.jsonl.gz` and `pairs.jsonl.gz` to
+`/content`, then run:
+
+```bash
+python3 train_change_attribution.py --out-dir /content/out --epochs 3
+```
+
+The script fine-tunes `sentence-transformers/all-MiniLM-L6-v2` with a binary
+head on `[command] [SEP] [candidate_path]`, selects a threshold on real `val`
++ `synthetic_val`, reports real observed `test` metrics, and exports fp32/int8
+ONNX plus the tokenizer and `metrics.json`.
+
+### Baseline v0
+
+- 22,713,986 parameters; 3 epochs, batch 64, max length 384, lr 3e-5.
+- Exported ONNX: fp32 90.4MB, int8 22.9MB (`model_int8.onnx`).
+- Threshold 0.575 selected on validation.
+- Observed gold test (562 pairs: 171 positive, 391 negative):
+  - PyTorch best checkpoint: precision 0.877, recall 0.795, F1 0.834.
+  - int8 ONNX: precision 0.915, recall 0.760, F1 0.831.
+- Test set is only 125 observed events / 14 chats, all newest chats; rerun the
+exporter as more monitor-observed events accumulate before tuning further.
