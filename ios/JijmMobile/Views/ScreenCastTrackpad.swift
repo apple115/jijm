@@ -213,25 +213,28 @@ struct ScreenCastTrackpad: UIViewRepresentable {
                 dx = delta.x / trackpad.picture.width
                 dy = delta.y / trackpad.picture.height
             }
-            let point = CGPoint(
+            var point = CGPoint(
                 x: min(1, max(0, trackpad.pointer.x + dx)),
                 y: min(1, max(0, trackpad.pointer.y + dy))
             )
-            trackpad.moved(point)
-            // With a zoomed picture, follow the pointer only at the edges.
-            if !trackpad.detached, !trackpad.picture.isEmpty {
+            if !trackpad.picture.isEmpty {
                 let frame = trackpad.picture
-                let x = frame.minX + point.x * frame.width
-                let y = frame.minY + point.y * frame.height
-                let allowed = bounds.insetBy(dx: 14, dy: 14)
-                if !allowed.isEmpty {
-                    let correction = CGPoint(
-                        x: min(allowed.maxX, max(allowed.minX, x)) - x,
-                        y: min(allowed.maxY, max(allowed.minY, y)) - y
+                let canvas = trackpad.detached && trackpad.canvas.width > 1 && trackpad.canvas.height > 1
+                    ? CGRect(origin: .zero, size: trackpad.canvas)
+                    : bounds
+                let visible = frame.intersection(canvas)
+                if !visible.isEmpty {
+                    let minX = (visible.minX - frame.minX) / frame.width
+                    let maxX = (visible.maxX - frame.minX) / frame.width
+                    let minY = (visible.minY - frame.minY) / frame.height
+                    let maxY = (visible.maxY - frame.minY) / frame.height
+                    point = CGPoint(
+                        x: min(max(point.x, minX), maxX),
+                        y: min(max(point.y, minY), maxY)
                     )
-                    if correction != .zero { trackpad.panned(correction, bounds.size) }
                 }
             }
+            trackpad.moved(point)
             return point
         }
 
