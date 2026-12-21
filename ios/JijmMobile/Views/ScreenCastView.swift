@@ -73,7 +73,7 @@ struct ScreenCastView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
-    @AppStorage("jijm.screencast.virtualPreset") private var storedVirtualPreset = ScreenCastVirtualPreset.tall5x3.rawValue
+    @AppStorage("jijm.screencast.keyboardReserve") private var storedKeyboardReserve: Double = 0
 
     let hostID: String
     var onClose: (() -> Void)? = nil
@@ -91,7 +91,6 @@ struct ScreenCastView: View {
     @State private var error: String?
     @State private var locked = false
     @State private var keyboardVisible = false
-    @State private var keyboardTop: CGFloat = 0
     @State private var showControls = false
     @State private var virtualSpec: ScreenCastVirtualDisplay?
     @State private var showApps = false
@@ -125,9 +124,7 @@ struct ScreenCastView: View {
         )
     }
 
-    private var virtualPreset: ScreenCastVirtualPreset {
-        ScreenCastVirtualPreset(rawValue: storedVirtualPreset) ?? .tall5x3
-    }
+    private var virtualPreset: ScreenCastVirtualPreset { .tall5x3 }
 
     private var isPad: Bool {
         UIDevice.current.userInterfaceIdiom == .pad
@@ -162,9 +159,15 @@ struct ScreenCastView: View {
             let size = proxy.size
             let splitPortraitVirtual = !isPad && size.height > size.width
             let desiredSpec = virtualPreset.spec(for: size, isPad: isPad)
-            let stageSize = splitStageSize(in: size, splitPortraitVirtual: splitPortraitVirtual)
-            let keyboardInset = keyboardVisible && keyboardTop > 0
-                ? max(0, proxy.frame(in: .global).maxY - keyboardTop) : 0
+            let defaultKeyboardReserve = min(340, max(260, size.height * 0.35))
+            let bottomReserve = storedKeyboardReserve > 0
+                ? min(size.height * 0.5, max(200, CGFloat(storedKeyboardReserve)))
+                : defaultKeyboardReserve
+            let stageSize = splitStageSize(
+                in: size,
+                splitPortraitVirtual: splitPortraitVirtual,
+                bottomReserve: bottomReserve
+            )
             let picture = camera.image(aspect: sourceAspect, in: stageSize)
             let viewport = receivedFrame && error == nil && controlCapability != nil
                 ? camera.viewport(aspect: sourceAspect, in: stageSize, displayScale: displayScale) : nil
@@ -174,7 +177,8 @@ struct ScreenCastView: View {
                     portraitVirtualBody(
                         totalSize: size,
                         stageSize: stageSize,
-                        picture: picture
+                        picture: picture,
+                        bottomReserve: bottomReserve
                     )
                 } else {
                     immersiveBody(size: size, picture: picture)
@@ -194,9 +198,16 @@ struct ScreenCastView: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, 14)
-                    .padding(.bottom, keyboardInset + 12)
+                    .padding(.bottom, bottomReserve + 12)
                     .accessibilityLabel("收起键盘")
                     .accessibilityIdentifier("screenCast.keyboard.hide")
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                let overlap = max(0, proxy.frame(in: .global).maxY - end.minY)
+                if overlap >= 120 && overlap < proxy.size.height * 0.6 {
+                    storedKeyboardReserve = Double(overlap)
                 }
             }
             .onAppear {
@@ -219,7 +230,7 @@ struct ScreenCastView: View {
                 }
             }
         }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .ignoresSafeArea()
         .background((keyboardVisible ? Theme.background : Theme.mirrorBackground).ignoresSafeArea(.container))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(receivedFrame ? "screenCast.playing" : "screenCast.connecting")
@@ -230,13 +241,6 @@ struct ScreenCastView: View {
             if keyboardVisible && keyboardEnabled {
                 ScreenCastKeyboard(send: send)
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-            guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            keyboardTop = end.minY
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardTop = 0
         }
         .task(id: playbackID) {
             guard let overviewRenderer, let detailRenderer,
@@ -263,7 +267,7 @@ struct ScreenCastView: View {
         }
         .onChange(of: keyboardVisible) { _, visible in
             hardwareFocused = keyboardEnabled && !visible
-            if visible { showRegionMap = false } else { keyboardTop = 0 }
+            if visible { showRegionMap = false }
         }
         .sheet(isPresented: $showApps) {
             ScreenCastApps(
@@ -277,15 +281,19 @@ struct ScreenCastView: View {
         }
     }
 
-    private func splitStageSize(in total: CGSize, splitPortraitVirtual: Bool) -> CGSize {
+    private let stageTopMargin: CGFloat = 4
+    private let stageHorizontalInset: CGFloat = 12
+
+    private func splitStageSize(in total: CGSize, splitPortraitVirtual: Bool, bottomReserve: CGFloat) -> CGSize {
         guard splitPortraitVirtual else { return total }
-        let horizontalInset: CGFloat = 12
-        let stageW = max(1, total.width - horizontalInset)
-        let idealH = stageW / virtualPreset.portraitAspect
-        // Keep the display tall while always reserving room for the Liquid Glass
-        // control strip + a compact thumb trackpad (or keyboard).
-        let reservedBottom: CGFloat = virtualPreset == .tall6x3 ? 122 : 146
-        let stageH = max(180, min(idealH, total.height - reservedBottom))
+        let maxW = max(1, total.width - stageHorizontalInset)
+        let maxH = max(180, total.height - bottomReserve - stageTopMargin)
+        var stageW = maxW
+        var stageH = stageW / virtualPreset.portraitAspect
+        if stageH > maxH {
+            stageH = maxH
+            stageW = stageH * virtualPreset.portraitAspect
+        }
         return CGSize(width: stageW, height: stageH)
     }
 
@@ -321,8 +329,13 @@ struct ScreenCastView: View {
         }
     }
 
-    private func portraitVirtualBody(totalSize: CGSize, stageSize: CGSize, picture: CGRect) -> some View {
-        VStack(spacing: 8) {
+    private func portraitVirtualBody(
+        totalSize: CGSize,
+        stageSize: CGSize,
+        picture: CGRect,
+        bottomReserve: CGFloat
+    ) -> some View {
+        VStack(spacing: 0) {
             ZStack {
                 stage(picture: picture, detachedControl: true)
                 stageStatusOverlay
@@ -330,17 +343,23 @@ struct ScreenCastView: View {
             .frame(width: stageSize.width, height: stageSize.height)
             .background(Color.black)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .padding(.top, 2)
+            .padding(.top, stageTopMargin)
+
+            Spacer(minLength: 0)
 
             if !keyboardVisible {
-                virtualGlassToolbar(stageSize: stageSize)
-                portraitTrackpadArea(picture: picture, stageSize: stageSize)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 6)
+                VStack(spacing: 8) {
+                    virtualGlassToolbar()
+                    portraitTrackpadArea(picture: picture, stageSize: stageSize)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 20)
+                }
+                .frame(height: bottomReserve)
             }
         }
         .frame(width: totalSize.width, height: totalSize.height, alignment: .top)
+        .ignoresSafeArea()
     }
 
     private func portraitTrackpadArea(picture: CGRect, stageSize: CGSize) -> some View {
@@ -455,40 +474,8 @@ struct ScreenCastView: View {
         }
     }
 
-    private func virtualGlassToolbar(stageSize: CGSize) -> some View {
+    private func virtualGlassToolbar() -> some View {
         HStack(spacing: 8) {
-            Menu {
-                Section("虚拟屏比例") {
-                    ForEach(ScreenCastVirtualPreset.allCases) { preset in
-                        Button {
-                            selectVirtualPreset(preset)
-                        } label: {
-                            if preset == virtualPreset {
-                                Label("\(preset.title) (\(preset.resolutionLabel))", systemImage: "checkmark")
-                            } else {
-                                Text("\(preset.title) (\(preset.resolutionLabel))")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "rectangle.portrait.on.rectangle.portrait")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text(virtualPreset.shortTitle)
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .opacity(0.7)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .jijmFloatingSurface(in: Capsule(), interactive: true)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("虚拟屏比例")
-
             appPickerButton
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -786,7 +773,7 @@ struct ScreenCastView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(hostName).font(.headline)
-                    Text(selectedAppName.map { "虚拟屏 · \($0)" } ?? "虚拟屏 · \(virtualPreset.title)")
+                    Text(selectedAppName.map { "虚拟屏 · \($0)" } ?? "虚拟屏")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -905,15 +892,6 @@ struct ScreenCastView: View {
         Task { @MainActor in
             await client.sendScreenInput(action)
         }
-    }
-
-    private func selectVirtualPreset(_ preset: ScreenCastVirtualPreset) {
-        guard preset != virtualPreset else { return }
-        storedVirtualPreset = preset.rawValue
-        camera.reset()
-        pointer = CGPoint(x: 0.5, y: 0.5)
-        virtualSpec = nil
-        resetSurface()
     }
 
     private func syncVirtualSpecIfNeeded(_ next: ScreenCastVirtualDisplay?) {
