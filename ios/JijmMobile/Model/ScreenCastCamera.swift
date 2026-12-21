@@ -45,6 +45,34 @@ struct ScreenCastCamera: Equatable {
         clamp(aspect: aspect, in: size)
     }
 
+    mutating func zoomTo(_ value: CGFloat, aspect: CGFloat, in size: CGSize) {
+        guard aspect > 0, size.width > 0, size.height > 0 else { return }
+        zoom = min(Self.maximumZoom, max(1, value))
+        if zoom <= 1 {
+            reset()
+            return
+        }
+        clamp(aspect: aspect, in: size)
+    }
+
+    mutating func moveCenter(to point: CGPoint, aspect: CGFloat, in size: CGSize) {
+        guard zoom > 1, aspect > 0, size.width > 0, size.height > 0 else { return }
+        center = CGPoint(x: min(1, max(0, point.x)), y: min(1, max(0, point.y)))
+        clamp(aspect: aspect, in: size)
+    }
+
+    func visibleRegion(aspect: CGFloat, in size: CGSize) -> ScreenCastRegion {
+        let frame = image(aspect: aspect, in: size)
+        let visible = frame.intersection(CGRect(origin: .zero, size: size))
+        guard zoom > 1, !frame.isEmpty, !visible.isEmpty else { return .full }
+        return ScreenCastRegion(
+            x: (visible.minX - frame.minX) / frame.width,
+            y: (visible.minY - frame.minY) / frame.height,
+            width: visible.width / frame.width,
+            height: visible.height / frame.height
+        )
+    }
+
     private mutating func clamp(aspect: CGFloat, in size: CGSize) {
         let frame = image(aspect: aspect, in: size)
         center = CGPoint(x: (size.width / 2 - frame.minX) / frame.width,

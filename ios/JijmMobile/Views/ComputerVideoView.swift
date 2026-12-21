@@ -476,8 +476,16 @@ struct ScreenCastSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> ComputerVideoLayerView {
         let view = ComputerVideoLayerView()
         let renderer = ComputerVideoRenderer(layer: view.displayLayer, onDisplay: onDisplay)
-        context.coordinator.renderer = renderer
-        Task { @MainActor in onRenderer(renderer) }
+        let coordinator = context.coordinator
+        coordinator.renderer = renderer
+        Task { @MainActor in
+            // SwiftUI may create and immediately dismantle a transitional
+            // representable while settling layout. A dismantled renderer has
+            // already dropped its layer, so publishing it would make every
+            // decoded frame display into nil and leave the phone connecting.
+            guard coordinator.renderer === renderer else { return }
+            onRenderer(renderer)
+        }
         return view
     }
 

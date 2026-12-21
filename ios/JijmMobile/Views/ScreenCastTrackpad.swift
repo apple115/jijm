@@ -8,7 +8,9 @@ struct ScreenCastTrackpad: UIViewRepresentable {
     let forwardsDoubleClick: Bool
     var detached: Bool = false
     var sensitivityX: CGFloat = 1.35
-    var sensitivityY: CGFloat = 2.0
+    /// The visible stage size; keeps cursor travel consistent with finger speed
+    /// even when the picture is zoomed.
+    var canvas: CGSize = .zero
     let send: (ScreenCastInput) -> Void
     let moved: (CGPoint) -> Void
     let zoomed: (CGFloat, CGPoint, CGPoint, CGSize) -> Void
@@ -25,7 +27,12 @@ struct ScreenCastTrackpad: UIViewRepresentable {
         var trackpad: ScreenCastTrackpad?
         var releasingDrag = false
         private var lastMove = TimeInterval.zero
+        private var lastPanTime = TimeInterval.zero
+        private var smoothedPanSpeed: CGFloat = 0
         private var lastPinch = CGPoint.zero
+        private var lastTapTime = TimeInterval.zero
+        private var lastTapLocation = CGPoint.zero
+        private var pendingTap = false
         private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(zoom))
         private lazy var scroll = UIPanGestureRecognizer(target: self, action: #selector(scrollBy))
 
@@ -33,13 +40,8 @@ struct ScreenCastTrackpad: UIViewRepresentable {
             super.init(frame: frame)
             isMultipleTouchEnabled = true
             let tap = UITapGestureRecognizer(target: self, action: #selector(click))
-            let double = UITapGestureRecognizer(target: self, action: #selector(click))
-            double.numberOfTapsRequired = 2
             let right = UITapGestureRecognizer(target: self, action: #selector(click))
             right.numberOfTouchesRequired = 2
-            tap.require(toFail: double)
-            tap.require(toFail: right)
-            double.require(toFail: right)
 
             let move = UIPanGestureRecognizer(target: self, action: #selector(pan))
             move.maximumNumberOfTouches = 1
@@ -49,7 +51,7 @@ struct ScreenCastTrackpad: UIViewRepresentable {
 
             scroll.minimumNumberOfTouches = 2
             scroll.maximumNumberOfTouches = 2
-            for recognizer in [tap, double, right, move, scroll, drag, pinch] {
+            for recognizer in [tap, right, move, scroll, drag, pinch] {
                 recognizer.delegate = self
                 addGestureRecognizer(recognizer)
             }
@@ -74,20 +76,63 @@ struct ScreenCastTrackpad: UIViewRepresentable {
         @objc private func click(_ gesture: UITapGestureRecognizer) {
             guard let trackpad, trackpad.controlling else { return }
             if gesture.numberOfTouchesRequired == 2 {
+                pendingTap = false
+                lastTapTime = 0
+                Haptics.impact(.medium, intensity: 0.7)
+                ConnectionLog.shared.debug("trackpad right click")
                 emit("right", point: trackpad.pointer)
-            } else if gesture.numberOfTapsRequired == 2 {
-                emit(trackpad.forwardsDoubleClick ? "double" : "click", point: trackpad.pointer)
+                return
+            }
+
+            // Emit the first click immediately instead of making it wait for
+            // a double-tap recognizer to time out. A second quick tap becomes
+            // the second press of a native double click (clickState=2).
+            let now = ProcessInfo.processInfo.systemUptime
+            let location = gesture.location(in: self)
+            let isDouble = pendingTap && trackpad.forwardsDoubleClick &&
+                now - lastTapTime <= 0.38 &&
+                hypot(location.x - lastTapLocation.x, location.y - lastTapLocation.y) <= 32
+            if isDouble {
+                pendingTap = false
+                lastTapTime = 0
+                Haptics.impact(.medium, intensity: 0.75)
+                ConnectionLog.shared.debug("trackpad double click")
+                emit("click2", point: trackpad.pointer)
             } else {
+                pendingTap = true
+                lastTapTime = now
+                lastTapLocation = location
+                Haptics.impact(.light, intensity: 0.8)
+                ConnectionLog.shared.debug("trackpad click")
                 emit("click", point: trackpad.pointer)
             }
         }
 
         @objc private func pan(_ gesture: UIPanGestureRecognizer) {
+            if gesture.state == .began {
+                pendingTap = false
+                lastPanTime = 0
+                smoothedPanSpeed = 0
+            }
+            if gesture.state == .cancelled || gesture.state == .failed {
+                lastPanTime = 0
+                smoothedPanSpeed = 0
+                return
+            }
             guard gesture.state == .changed || gesture.state == .ended, let trackpad else { return }
             let delta = gesture.translation(in: self)
             if trackpad.controlling {
                 guard gesture.state == .ended || updateDue() else { return }
-                emit("move", point: movePointer(delta))
+                let now = ProcessInfo.processInfo.systemUptime
+                let dt = lastPanTime > 0 ? max(1.0 / 240, min(0.06, now - lastPanTime)) : 1.0 / 60
+                lastPanTime = now
+                let speed = hypot(delta.x, delta.y) / dt
+                smoothedPanSpeed = smoothedPanSpeed == 0 ? speed : smoothedPanSpeed * 0.55 + speed * 0.45
+                emit("move", point: movePointer(delta, speed: smoothedPanSpeed))
+                if gesture.state == .ended {
+                    lastPanTime = 0
+                    smoothedPanSpeed = 0
+                }
             } else {
                 trackpad.panned(delta, bounds.size)
             }
@@ -99,8 +144,10 @@ struct ScreenCastTrackpad: UIViewRepresentable {
             let point = gesture.location(in: self)
             switch gesture.state {
             case .began:
+                pendingTap = false
                 lastPinch = point
                 releasingDrag = true
+                Haptics.impact(.medium, intensity: 0.7)
                 emit("down", point: trackpad.pointer)
             case .changed, .ended:
                 guard gesture.state == .ended || updateDue() else { return }
@@ -143,14 +190,24 @@ struct ScreenCastTrackpad: UIViewRepresentable {
             }
         }
 
-        private func movePointer(_ delta: CGPoint) -> CGPoint {
+        private func movePointer(_ delta: CGPoint, speed: CGFloat = 0) -> CGPoint {
             guard let trackpad else { return .zero }
             let dx: CGFloat
             let dy: CGFloat
             if trackpad.detached {
-                guard bounds.width > 1, bounds.height > 1 else { return trackpad.pointer }
-                dx = (delta.x / bounds.width) * trackpad.sensitivityX
-                dy = (delta.y / bounds.height) * trackpad.sensitivityY
+                guard bounds.width > 1, bounds.height > 1, !trackpad.picture.isEmpty else {
+                    return trackpad.pointer
+                }
+                let motion = ScreenCastPointerMotion.detachedDelta(
+                    delta: delta,
+                    trackpadBounds: bounds.size,
+                    canvasWidth: trackpad.canvas.width > 1 ? trackpad.canvas.width : bounds.width,
+                    picture: trackpad.picture.size,
+                    sensitivity: trackpad.sensitivityX,
+                    speed: speed
+                )
+                dx = motion.x
+                dy = motion.y
             } else {
                 guard !trackpad.picture.isEmpty else { return .zero }
                 dx = delta.x / trackpad.picture.width
@@ -184,9 +241,35 @@ struct ScreenCastTrackpad: UIViewRepresentable {
 
         private func updateDue() -> Bool {
             let now = ProcessInfo.processInfo.systemUptime
-            guard now - lastMove >= 1.0 / 30 else { return false }
+            guard now - lastMove >= 1.0 / 75 else { return false }
             lastMove = now
             return true
         }
+    }
+}
+
+
+/// Mac-trackpad-like pointer mapping: slow finger motion stays precise while
+/// faster swipes accelerate smoothly. Travel is measured in visible phone
+/// points on both axes, so vertical and horizontal movement feel the same
+/// regardless of the virtual screen's aspect ratio or the zoomed picture size.
+struct ScreenCastPointerMotion {
+    static func acceleration(forSpeed speed: CGFloat) -> CGFloat {
+        let normalized = min(1, max(0, (max(0, speed) - 40) / 900))
+        return 1 + 2.6 * pow(normalized, 1.6)
+    }
+
+    static func detachedDelta(
+        delta: CGPoint,
+        trackpadBounds: CGSize,
+        canvasWidth: CGFloat,
+        picture: CGSize,
+        sensitivity: CGFloat,
+        speed: CGFloat
+    ) -> CGPoint {
+        guard trackpadBounds.width > 1, canvasWidth > 1,
+              picture.width > 1, picture.height > 1 else { return .zero }
+        let visual = sensitivity * canvasWidth * acceleration(forSpeed: speed) / trackpadBounds.width
+        return CGPoint(x: delta.x * visual / picture.width, y: delta.y * visual / picture.height)
     }
 }

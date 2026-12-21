@@ -43,14 +43,6 @@ enum ScreenCastVirtualPreset: String, CaseIterable, Identifiable, Equatable {
         }
     }
 
-    var trackpadYGain: CGFloat {
-        switch self {
-        case .tall5x3: return 2.3
-        case .tall6x3: return 3.0
-        case .tall4x3: return 1.65
-        }
-    }
-
     func spec(for containerSize: CGSize, isPad: Bool) -> ScreenCastVirtualDisplay {
         if containerSize.width > containerSize.height, containerSize.height > 0 {
             let ratio = containerSize.width / containerSize.height
@@ -92,12 +84,14 @@ struct ScreenCastView: View {
     @State private var receivedFrame = false
     @State private var detailVisible = false
     @State private var detailRegion: ScreenCastRegion?
+    @State private var showRegionMap = false
     @State private var sourceAspect: CGFloat = 1.6
     @State private var controlCapability: Bool?
     @State private var typingCapability: Bool?
     @State private var error: String?
     @State private var locked = false
     @State private var keyboardVisible = false
+    @State private var keyboardTop: CGFloat = 0
     @State private var showControls = false
     @State private var virtualSpec: ScreenCastVirtualDisplay?
     @State private var showApps = false
@@ -108,6 +102,28 @@ struct ScreenCastView: View {
     @State private var pictureInPictureActive = false
     @State private var pictureInPictureError: String?
     @FocusState private var hardwareFocused: Bool
+
+    private struct PlaybackID: Equatable {
+        let surface: UUID
+        let overview: ObjectIdentifier
+        let detail: ObjectIdentifier
+        let width: Int
+        let height: Int
+        let scale: Int
+    }
+
+    private var playbackID: PlaybackID? {
+        guard let overviewRenderer, let detailRenderer, let virtualSpec,
+              scenePhase == .active || pictureInPictureActive else { return nil }
+        return PlaybackID(
+            surface: surfaceID,
+            overview: ObjectIdentifier(overviewRenderer),
+            detail: ObjectIdentifier(detailRenderer),
+            width: virtualSpec.width,
+            height: virtualSpec.height,
+            scale: virtualSpec.scale
+        )
+    }
 
     private var virtualPreset: ScreenCastVirtualPreset {
         ScreenCastVirtualPreset(rawValue: storedVirtualPreset) ?? .tall5x3
@@ -147,6 +163,8 @@ struct ScreenCastView: View {
             let splitPortraitVirtual = !isPad && size.height > size.width
             let desiredSpec = virtualPreset.spec(for: size, isPad: isPad)
             let stageSize = splitStageSize(in: size, splitPortraitVirtual: splitPortraitVirtual)
+            let keyboardInset = keyboardVisible && keyboardTop > 0
+                ? max(0, proxy.frame(in: .global).maxY - keyboardTop) : 0
             let picture = camera.image(aspect: sourceAspect, in: stageSize)
             let viewport = receivedFrame && error == nil && controlCapability != nil
                 ? camera.viewport(aspect: sourceAspect, in: stageSize, displayScale: displayScale) : nil
@@ -163,11 +181,20 @@ struct ScreenCastView: View {
                 }
             }
             .frame(width: size.width, height: size.height)
+            .overlay(alignment: .bottom) {
+                if keyboardVisible && keyboardEnabled {
+                    virtualGlassToolbar(stageSize: stageSize)
+                        .padding(.bottom, keyboardInset + 6)
+                }
+            }
             .onAppear {
                 syncVirtualSpecIfNeeded(desiredSpec)
             }
             .onChange(of: desiredSpec) { _, next in
                 syncVirtualSpecIfNeeded(next)
+            }
+            .onChange(of: camera.zoom) { _, zoom in
+                if zoom <= 1 { showRegionMap = false }
             }
             .task(id: viewport) {
                 guard let viewport else { return }
@@ -180,23 +207,26 @@ struct ScreenCastView: View {
                 }
             }
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .background((keyboardVisible ? Theme.background : Theme.mirrorBackground).ignoresSafeArea(.container))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(receivedFrame ? "screenCast.playing" : "screenCast.connecting")
         .focusable(keyboardEnabled && !keyboardVisible)
         .focused($hardwareFocused)
         .onKeyPress(phases: [.down, .repeat], action: forwardHardwareKey)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .overlay(alignment: .topLeading) {
             if keyboardVisible && keyboardEnabled {
-                ScreenCastKeyboard(send: send) {
-                    keyboardVisible = false
-                }
-                .background(Theme.background)
+                ScreenCastKeyboard(send: send)
             }
         }
-        .task(id: overviewRenderer != nil && detailRenderer != nil &&
-              virtualSpec != nil &&
-              (scenePhase == .active || pictureInPictureActive) ? surfaceID : nil) {
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            keyboardTop = end.minY
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardTop = 0
+        }
+        .task(id: playbackID) {
             guard let overviewRenderer, let detailRenderer,
                   let virtualSpec,
                   scenePhase == .active || pictureInPictureActive else { return }
@@ -221,6 +251,7 @@ struct ScreenCastView: View {
         }
         .onChange(of: keyboardVisible) { _, visible in
             hardwareFocused = keyboardEnabled && !visible
+            if visible { showRegionMap = false } else { keyboardTop = 0 }
         }
         .sheet(isPresented: $showApps) {
             ScreenCastApps(
@@ -241,7 +272,7 @@ struct ScreenCastView: View {
         let idealH = stageW / virtualPreset.portraitAspect
         // Keep the display tall while always reserving room for the Liquid Glass
         // control strip + a compact thumb trackpad (or keyboard).
-        let reservedBottom: CGFloat = keyboardVisible ? 56 : (virtualPreset == .tall6x3 ? 122 : 146)
+        let reservedBottom: CGFloat = virtualPreset == .tall6x3 ? 122 : 146
         let stageH = max(180, min(idealH, total.height - reservedBottom))
         return CGSize(width: stageW, height: stageH)
     }
@@ -265,6 +296,11 @@ struct ScreenCastView: View {
                     .padding(10)
             }
         }
+        .overlay(alignment: .bottomLeading) {
+            if showRegionMap && !keyboardVisible && receivedFrame && error == nil {
+                regionMapPanel(canvas: size).padding(12)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             if !keyboardVisible {
                 if showControls { controls(size: size).padding(12) }
@@ -284,16 +320,102 @@ struct ScreenCastView: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .padding(.top, 2)
 
-            virtualGlassToolbar(stageSize: stageSize)
-
             if !keyboardVisible {
-                detachedGlassTrackpad(picture: picture, stageSize: stageSize)
+                virtualGlassToolbar(stageSize: stageSize)
+                portraitTrackpadArea(picture: picture, stageSize: stageSize)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
             }
         }
         .frame(width: totalSize.width, height: totalSize.height, alignment: .top)
+    }
+
+    private func portraitTrackpadArea(picture: CGRect, stageSize: CGSize) -> some View {
+        ZStack {
+            detachedGlassTrackpad(picture: picture, stageSize: stageSize)
+            if showRegionMap && receivedFrame && error == nil {
+                regionMapPanel(canvas: stageSize)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            regionMapButton(canvas: stageSize).padding(8)
+        }
+    }
+
+    private func regionMapButton(canvas: CGSize) -> some View {
+        Button {
+            toggleRegionMap(canvas: canvas)
+        } label: {
+            Image(systemName: "map")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(showRegionMap ? Theme.accent : .white)
+                .frame(width: 36, height: 36)
+                .jijmFloatingSurface(in: Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .disabled(!receivedFrame || error != nil)
+        .opacity(receivedFrame && error == nil ? 1 : 0.45)
+        .accessibilityLabel(showRegionMap ? "收起区域小地图" : "选择显示区域")
+        .accessibilityIdentifier("screenCast.region.toggle")
+    }
+
+    private func regionMapPanel(canvas: CGSize) -> some View {
+        let region = camera.visibleRegion(aspect: sourceAspect, in: canvas)
+        return HStack(spacing: 10) {
+            ScreenCastRegionMap(aspect: sourceAspect, region: region) { point in
+                camera.moveCenter(to: point, aspect: sourceAspect, in: canvas)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("拖动小框移动画面")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(String(format: "当前 %.1f×", camera.zoom))
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.62))
+                Button("全屏显示") {
+                    camera.reset()
+                    showRegionMap = false
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .frame(height: 25)
+                .background(.white.opacity(0.12), in: Capsule())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("screenCast.region.reset")
+            }
+            Button {
+                showRegionMap = false
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(width: 24, height: 24)
+                    .background(.white.opacity(0.10), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("收起区域小地图")
+        }
+        .padding(8)
+        .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
+        .environment(\.colorScheme, .dark)
+        .accessibilityIdentifier("screenCast.region.panel")
+    }
+
+    private func toggleRegionMap(canvas: CGSize) {
+        if showRegionMap {
+            showRegionMap = false
+            return
+        }
+        guard receivedFrame, error == nil, canvas.width > 0, canvas.height > 0 else { return }
+        if camera.zoom <= 1.01 {
+            camera.zoomTo(2, aspect: sourceAspect, in: canvas)
+        }
+        keyboardVisible = false
+        showRegionMap = true
     }
 
     @ViewBuilder
@@ -357,7 +479,11 @@ struct ScreenCastView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    glassToolButton(symbol: "keyboard", active: keyboardVisible, label: "键盘") {
+                    glassToolButton(
+                        symbol: keyboardVisible ? "keyboard.chevron.compact.down" : "keyboard",
+                        active: keyboardVisible,
+                        label: keyboardVisible ? "收起键盘" : "键盘"
+                    ) {
                         keyboardVisible.toggle()
                     }
                     .disabled(!keyboardEnabled)
@@ -489,8 +615,8 @@ struct ScreenCastView: View {
                     controlling: inputEnabled,
                     forwardsDoubleClick: controlCapability != nil,
                     detached: true,
-                    sensitivityX: 1.4,
-                    sensitivityY: virtualPreset.trackpadYGain,
+                    sensitivityX: 1.35,
+                    canvas: stageSize,
                     send: send,
                     moved: { pointer = $0 },
                     zoomed: { scale, start, end, _ in
@@ -557,7 +683,9 @@ struct ScreenCastView: View {
                     configurePictureInPicture(layer: $0.pictureInPictureLayer())
                 }
             }, onDisplay: {
-                if id == surfaceID { receivedFrame = true }
+                if id == surfaceID {
+                    receivedFrame = true
+                }
             })
             .frame(width: picture.width, height: picture.height)
             .position(x: picture.midX, y: picture.midY)
@@ -585,10 +713,10 @@ struct ScreenCastView: View {
                 )
                 if inputEnabled {
                     Image(systemName: "cursorarrow")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white)
-                        .shadow(color: .black, radius: 1, x: 1, y: 1)
-                        .offset(x: 4, y: 5)
+                        .shadow(color: .black.opacity(0.9), radius: 0.8, x: 0.6, y: 0.8)
+                        .offset(x: 2.5, y: 3)
                         .position(x: picture.minX + pointer.x * picture.width,
                                   y: picture.minY + pointer.y * picture.height)
                         .allowsHitTesting(false)
@@ -637,6 +765,12 @@ struct ScreenCastView: View {
                     showApps = true
                 }
                 .accessibilityIdentifier("screenCast.apps.open")
+                controlAction(showRegionMap ? "收起区域图" : "选择区域", "map", selected: showRegionMap) {
+                    let canvas = CGSize(width: size.width, height: size.height)
+                    showControls = false
+                    toggleRegionMap(canvas: canvas)
+                }
+                .accessibilityIdentifier("screenCast.region.toggle")
             }
             if receivedFrame && !canControl {
                 Text("仅观看 · 需 Mac 辅助功能").font(.footnote).foregroundStyle(.secondary)
@@ -762,6 +896,7 @@ struct ScreenCastView: View {
         receivedFrame = false
         detailVisible = false
         detailRegion = nil
+        showRegionMap = false
         controlCapability = nil
         typingCapability = nil
         selectedAppName = nil
