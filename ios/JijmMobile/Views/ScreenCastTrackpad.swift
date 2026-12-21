@@ -16,11 +16,12 @@ struct ScreenCastTrackpad: UIViewRepresentable {
     let zoomed: (CGFloat, CGPoint, CGPoint, CGSize) -> Void
     let panned: (CGPoint, CGSize) -> Void
 
-    /// Right-hand portion of the detached trackpad used as a one-finger wheel.
-    static let scrollZoneFraction: CGFloat = 0.30
+    /// Thumb-sized strip on the right edge of the detached trackpad for a
+    /// one-finger scroll wheel.
+    static let scrollZoneFraction: CGFloat = 0.10
 
     static func scrollZoneWidth(for width: CGFloat) -> CGFloat {
-        min(width, max(72, width * scrollZoneFraction))
+        min(width, max(36, width * scrollZoneFraction))
     }
 
     func makeUIView(context: Context) -> InputView { InputView() }
