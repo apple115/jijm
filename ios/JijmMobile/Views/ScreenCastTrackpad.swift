@@ -20,6 +20,9 @@ struct ScreenCastTrackpad: UIViewRepresentable {
     /// one-finger scroll wheel.
     static let scrollZoneFraction: CGFloat = 0.10
 
+    /// Wheel travel per finger travel in the scroll zone.
+    static let scrollWheelGain: CGFloat = 1.5
+
     static func scrollZoneWidth(for width: CGFloat) -> CGFloat {
         min(width, max(36, width * scrollZoneFraction))
     }
@@ -148,7 +151,7 @@ struct ScreenCastTrackpad: UIViewRepresentable {
                     scrollAccum = 0
                     return
                 }
-                scrollAccum += delta.y
+                scrollAccum += delta.y * ScreenCastTrackpad.scrollWheelGain
                 if gesture.state == .ended || updateDue() {
                     if abs(scrollAccum) >= 0.5 {
                         let dy = min(500, max(-500, scrollAccum))
