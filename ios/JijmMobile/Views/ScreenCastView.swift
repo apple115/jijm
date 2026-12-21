@@ -124,7 +124,7 @@ struct ScreenCastView: View {
         )
     }
 
-    private var virtualPreset: ScreenCastVirtualPreset { .tall5x3 }
+    private var virtualPreset: ScreenCastVirtualPreset { .tall4x3 }
 
     private var isPad: Bool {
         UIDevice.current.userInterfaceIdiom == .pad
@@ -281,7 +281,19 @@ struct ScreenCastView: View {
         }
     }
 
-    private let stageTopMargin: CGFloat = 4
+    private var topSafeInset: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)?
+            .safeAreaInsets.top ?? 47
+    }
+
+    /// Just below the status-bar clock with a tiny gap.
+    private var stageTopMargin: CGFloat {
+        max(4, topSafeInset - 10)
+    }
+
     private let stageHorizontalInset: CGFloat = 12
 
     private func splitStageSize(in total: CGSize, splitPortraitVirtual: Bool, bottomReserve: CGFloat) -> CGSize {
