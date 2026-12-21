@@ -124,31 +124,43 @@ func chatTextFiles(text string) []chatFileRef {
 // their own old/new spans, so a row's ± counts come from the ops when no
 // result patch ever landed.
 func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatFileRef {
-	var refs []chatFileRef
-	for i := len(a.chat) - 1; i >= 0; i-- {
-		if a.chat[i].ID != item.ID {
-			continue
+	var tools []ChatItem
+	if item.ReplyTo != "" {
+		// A reply turn may contain several assistant segments separated by
+		// tool loops. Every tool row in the same user turn contributes; the
+		// final text segment alone would only see the tools after the last
+		// intermediate assistant row.
+		for _, row := range a.chat {
+			if row.Kind == ChatTool && row.ReplyTo == item.ReplyTo {
+				tools = append(tools, row)
+			}
 		}
-		start := i
-		// Walk the whole contiguous tool batch: an agent loop can run well
-		// over chatFileLimit steps in one reply and still edit early on.
-		for start > 0 && a.chat[start-1].Kind == ChatTool {
-			start--
-		}
-		for _, tool := range a.chat[start:i] {
-			if a.messageFileOrigin(tool) != origin {
+	} else {
+		for i := len(a.chat) - 1; i >= 0; i-- {
+			if a.chat[i].ID != item.ID {
 				continue
 			}
-			for _, ref := range turnChangeRefs(tool) {
-				path, ok := a.chatChangePath(origin, ref.Path)
-				if !ok {
-					continue
-				}
-				ref.Path = path
-				refs = mergeChatFileRefs(refs, []chatFileRef{ref}, "")
+			start := i
+			for start > 0 && a.chat[start-1].Kind == ChatTool {
+				start--
 			}
+			tools = append(tools, a.chat[start:i]...)
+			break
 		}
-		break
+	}
+	var refs []chatFileRef
+	for _, tool := range tools {
+		if a.messageFileOrigin(tool) != origin {
+			continue
+		}
+		for _, ref := range turnChangeRefs(tool) {
+			path, ok := a.chatChangePath(origin, ref.Path)
+			if !ok {
+				continue
+			}
+			ref.Path = path
+			refs = mergeChatFileRefs(refs, []chatFileRef{ref}, "")
+		}
 	}
 	for i := range refs {
 		if !refs[i].Counted && len(refs[i].Ops) > 0 {

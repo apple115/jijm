@@ -363,6 +363,30 @@ func TestAssistantChangeFilesScanWholeLongToolBatch(t *testing.T) {
 	}
 }
 
+func TestAssistantChangeFilesAggregateWholeTurnAcrossAssistantSegments(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p", Path: "/srv/project"}}
+	chat := a.active()
+	chat.meta.ProjectID = "p"
+	origin := a.chatFileOriginFor(chat)
+	const turn = "user-turn-doc"
+	chat.items = []ChatItem{
+		{ID: "u1", DocID: turn, Kind: ChatUser},
+		{ID: "t1", DocID: "t1", ReplyTo: turn, Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true, FileOrigin: origin,
+			Files: []chatFileRef{{Path: "internal/a.go", Tool: true, Counted: true, Added: 2, Patch: "p"}}},
+		{ID: "as1", DocID: "as1", ReplyTo: turn, Kind: ChatAssistant},
+		{ID: "t2", DocID: "t2", ReplyTo: turn, Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true, FileOrigin: origin,
+			Files: []chatFileRef{{Path: "internal/b.go", Tool: true, Counted: true, Added: 3, Patch: "p"}}},
+		{ID: "as2", DocID: "as2", ReplyTo: turn, Kind: ChatAssistant},
+	}
+	chat.touchItems()
+	a.loadActiveMirror(chat)
+	refs := a.assistantChangeFiles(chat.items[4], origin)
+	if len(refs) != 2 || refs[0].Path != "internal/a.go" || refs[1].Path != "internal/b.go" {
+		t.Fatalf("turn changes = %+v, want edits from both assistant segments", refs)
+	}
+}
+
 // TestAssistantChangeListFoldsLongTurns draws the list: a long turn is one
 // summary line with the turn's totals, and opening it names every file
 // relative to the project, never by absolute location.
