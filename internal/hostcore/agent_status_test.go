@@ -398,3 +398,91 @@ func TestMergeActivitiesPutsRunningTogether(t *testing.T) {
 		}
 	}
 }
+
+// The real Claude Code tool result carries the cron id, human schedule and
+// maxAgeMs in tool_use_result, and a plain-text sentence in content. Both
+// shapes must land on the same loop and expire with Claude's 30-day lifetime.
+func TestRuntimeAgentStatusRealCronCreateShape(t *testing.T) {
+	base := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	for _, structured := range []json.RawMessage{
+		json.RawMessage(`{"id":"e525edd6","humanSchedule":"Every 20 minutes","recurring":true,"durable":false,"maxAgeMs":2592000000}`),
+		nil,
+	} {
+		var st runtimeAgentStatus
+		st.onEvent("claude", engine.Event{
+			Kind:     engine.ToolStart,
+			ToolID:   "call_bc6c3016d9fb492c8b37846a",
+			ToolName: "CronCreate",
+			Data:     json.RawMessage(`{"cron":"*/20 * * * *","prompt":"测试发送 你好","recurring":true}`),
+		}, base)
+		if !st.onEvent("claude", engine.Event{
+			Kind:       engine.ToolEnd,
+			ToolID:     "call_bc6c3016d9fb492c8b37846a",
+			Status:     engine.Completed,
+			Structured: structured,
+			Data:       json.RawMessage(`"Scheduled recurring job e525edd6 (Every 20 minutes). Next run: Dec 9 5:29pm. Session-only (not written to disk, dies when Claude exits). Auto-expires after 30 days. Use CronDelete to cancel sooner."`),
+		}, base) {
+			t.Fatalf("CronCreate did not update status (structured=%s)", structured)
+		}
+		loop, ok := activityByID(st.snapshot("chat-1", base).Activities, "e525edd6")
+		if !ok {
+			t.Fatalf("cron id was not read from the real result (structured=%s): %+v", structured, st.loops)
+		}
+		if len(structured) > 0 && (loop.Schedule != "Every 20 minutes" || loop.ExpiresAtMs != base.Add(30*24*time.Hour).UnixMilli()) {
+			t.Fatalf("loop = %+v", loop)
+		}
+		if !st.hasActiveKeepAlive(base) {
+			t.Fatal("a live cron loop did not keep the session alive")
+		}
+		if st.hasActiveKeepAlive(base.Add(30*24*time.Hour + time.Minute)) {
+			t.Fatal("a cron loop outlived Claude's own maxAgeMs")
+		}
+	}
+}
+
+// Claude Code rounds a wakeup to the next wall-clock minute and reports the
+// exact scheduledFor. A delay-only expiry drops the loop before that fire.
+func TestRuntimeAgentStatusWakeupUsesScheduledForAndStops(t *testing.T) {
+	var st runtimeAgentStatus
+	base := time.Date(2026, 12, 21, 0, 0, 1, 0, time.UTC)
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
+		ToolID:   "call_wake",
+		ToolName: "ScheduleWakeup",
+		Data:     json.RawMessage(`{"delaySeconds":60,"noop":false,"prompt":"/loop 1m 回复 LOOP_OK","reason":"每分钟"}`),
+	}, base)
+	st.onEvent("claude", engine.Event{
+		Kind:       engine.ToolEnd,
+		ToolID:     "call_wake",
+		Status:     engine.Completed,
+		Structured: json.RawMessage(`{"scheduledFor":1797822420000,"clampedDelaySeconds":60,"wasClamped":false}`),
+	}, base)
+	// The real fire is at base+119s; the old delay+30s grace expired at +90s.
+	if loops := onlyKind(st.snapshot("chat-1", base.Add(110*time.Second)).Activities, remote.ChatActivityLoop); len(loops) != 1 {
+		t.Fatalf("wakeup was pruned before scheduledFor: %+v", loops)
+	}
+	if !st.hasActiveKeepAlive(base.Add(110 * time.Second)) {
+		t.Fatal("wakeup did not keep the session alive until scheduledFor")
+	}
+
+	// ScheduleWakeup with stop:true is Claude's normal way to end /loop.
+	st.onEvent("claude", engine.Event{
+		Kind:     engine.ToolStart,
+		ToolID:   "call_stop",
+		ToolName: "ScheduleWakeup",
+		Data:     json.RawMessage(`{"stop":true}`),
+	}, base.Add(120*time.Second))
+	if !st.onEvent("claude", engine.Event{
+		Kind:   engine.ToolEnd,
+		ToolID: "call_stop",
+		Status: engine.Completed,
+	}, base.Add(120*time.Second)) {
+		t.Fatal("ScheduleWakeup stop:true did not clear the loop")
+	}
+	if len(onlyKind(st.snapshot("chat-1", base.Add(120*time.Second)).Activities, remote.ChatActivityLoop)) != 0 {
+		t.Fatalf("stopped wakeup stayed visible: %+v", st.loops)
+	}
+	if st.hasActiveKeepAlive(base.Add(120 * time.Second)) {
+		t.Fatal("a stopped wakeup kept the session alive")
+	}
+}

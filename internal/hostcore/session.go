@@ -197,6 +197,7 @@ type ChatRuntime struct {
 	started            bool
 	stopped            bool
 	execIDs            map[string]bool
+	loopStore          map[string][]remote.ChatActivity
 	resumeOverride     map[string]string
 	toolCtx            context.Context
 	toolCancel         context.CancelFunc
@@ -249,6 +250,7 @@ func NewChatRuntime(cfg SessionConfig) *ChatRuntime {
 		toolCancel: toolCancel,
 	}
 	rt.unread = loadRuntimeUnreadChats(rt.unreadPath())
+	rt.loopStore = loadRuntimeLoops(rt.loopStorePath())
 	rt.exec = core.NewChatExecState()
 	if cfg.Docs != nil {
 		rt.exec.Bind(cfg.Docs, core.ChatExecEffects{
@@ -295,6 +297,7 @@ func (r *ChatRuntime) Start() {
 		r.chat(meta.ID)
 	}
 	r.restoreRestartResume()
+	r.resumePersistedLoops()
 	for chatID := range r.execIDs {
 		r.pump(chatID)
 	}
@@ -448,6 +451,8 @@ func (r *ChatRuntime) resetEngineSessions(c *runtimeSession) {
 	if r == nil || c == nil || c.meta.ID == "" {
 		return
 	}
+	c.agentStatus.ClearLoops()
+	r.clearPersistedLoops(c.meta.ID)
 	store := loadRuntimeEngineStore(r.settingsPath())
 	record, ok := store.Chats[c.meta.ID]
 	if !ok || record == nil || len(record.Engines) == 0 {
@@ -1093,6 +1098,10 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	if err := saveRuntimeEngineStore(r.settingsPath(), store); err != nil {
 		return err
 	}
+	if current == engine.Claude && id != engine.Claude {
+		c.agentStatus.ClearLoops()
+		r.clearPersistedLoops(chatID)
+	}
 	if id == engine.Claude {
 		c.meta.Engine = ""
 	} else {
@@ -1563,7 +1572,10 @@ func (r *ChatRuntime) ChatAgentStatusSnapshot(chatID string) (remote.ChatAgentSt
 	if c == nil {
 		return remote.ChatAgentStatus{}, remote.ErrUnknownChat
 	}
-	status := c.agentStatus.snapshot(chatID, time.Now())
+	now := time.Now()
+	c.agentStatus.pruneExpired(now)
+	r.persistLoops(c)
+	status := c.agentStatus.snapshot(chatID, now)
 	if r.cfg.Runs != nil {
 		status.Activities = MergeActivities(status.Activities, HostActivities(r.cfg.Runs(), chatID, time.Now()))
 	}
@@ -2498,6 +2510,7 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 		c.settingsPending = true
 		return
 	}
+	loops := c.agentStatus.Loops(time.Now())
 	c.settingsPending = false
 	c.modelPending = false
 	if c.orch != nil {
@@ -2515,6 +2528,14 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 	c.agentStatus.clear()
 	c.sessionReset = false
 	r.closeSSH(c)
+	// A settings/model change must not silently end the chat's scheduled
+	// loop: Claude Code restores cron jobs on resume, so keep the projection
+	// and warm the resumed session again.
+	if len(loops) > 0 && runtimeEngine(c.meta) == engine.Claude &&
+		core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
+		c.agentStatus.SeedLoops(loops)
+		r.start(c)
+	}
 	r.changed()
 }
 
@@ -2536,6 +2557,9 @@ func (r *ChatRuntime) sweepIdleSessions(now time.Time) {
 		return
 	}
 	for _, c := range r.chats {
+		if c.agentStatus.pruneExpired(now) {
+			r.persistLoops(c)
+		}
 		if r.sessionIdleDue(c, now) {
 			r.restartIdle(c)
 		}
@@ -3171,6 +3195,8 @@ func (r *ChatRuntime) sessionGone(c *runtimeSession) {
 	}
 	id := runtimeEngine(c.meta)
 	if id == engine.Claude {
+		c.agentStatus.ClearLoops()
+		r.clearPersistedLoops(c.meta.ID)
 		if r.cfg.Docs != nil {
 			_ = r.cfg.Docs.ClearChatSession(c.meta.ID)
 		}
@@ -3385,6 +3411,7 @@ func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev engine.Event) {
 		r.noteWorkspaceToolEnd(c, ev)
 	}
 	if c.agentStatus.onEvent(string(runtimeEngine(c.meta)), ev, time.Now()) {
+		r.persistLoops(c)
 		r.changed()
 	}
 }

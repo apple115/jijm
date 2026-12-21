@@ -51,6 +51,36 @@ func (s *AgentStatusTracker) Snapshot(chatID string, now time.Time) remote.ChatA
 	return s.snapshot(chatID, now)
 }
 
+// SeedLoops installs loop activities recovered from the host's own store,
+// before the resumed engine has had a chance to call a tool again.
+func (s *AgentStatusTracker) SeedLoops(loops []remote.ChatActivity) {
+	if len(loops) == 0 {
+		return
+	}
+	s.loops = append([]remote.ChatActivity(nil), loops...)
+	s.version++
+}
+
+// Loops returns the active loops after dropping expired one-shot wakeups.
+// The persisted store compares against this to keep only what still exists.
+func (s *AgentStatusTracker) Loops(now time.Time) []remote.ChatActivity {
+	s.pruneExpired(now)
+	if len(s.loops) == 0 {
+		return nil
+	}
+	return append([]remote.ChatActivity(nil), s.loops...)
+}
+
+// ClearLoops drops every scheduled loop without touching tasks or the plan.
+func (s *AgentStatusTracker) ClearLoops() bool {
+	if len(s.loops) == 0 {
+		return false
+	}
+	s.loops = nil
+	s.version++
+	return true
+}
+
 func (s *runtimeAgentStatus) clear() bool {
 	had := len(s.loops) > 0 || len(s.todos) > 0 || len(s.tasks) > 0
 	s.pending = nil
@@ -90,14 +120,17 @@ func (s *runtimeAgentStatus) onNewUserTurn() bool {
 	return changed
 }
 
+func filterExpiredLoops(loops []remote.ChatActivity, now time.Time) []remote.ChatActivity {
+	return filterActivities(loops, func(a remote.ChatActivity) bool {
+		return a.ExpiresAtMs == 0 || now.UnixMilli() <= a.ExpiresAtMs+oneShotLoopGraceMs
+	})
+}
+
 func (s *runtimeAgentStatus) pruneExpired(now time.Time) bool {
 	if len(s.loops) == 0 {
 		return false
 	}
-	nowMs := now.UnixMilli()
-	kept := filterActivities(s.loops, func(a remote.ChatActivity) bool {
-		return a.ExpiresAtMs == 0 || nowMs <= a.ExpiresAtMs+oneShotLoopGraceMs
-	})
+	kept := filterExpiredLoops(s.loops, now)
 	if len(kept) == len(s.loops) {
 		return false
 	}
@@ -250,7 +283,9 @@ func (s *runtimeAgentStatus) onToolEnd(engineID string, ev engine.Event, now tim
 		}
 	case "ScheduleWakeup":
 		if !failed {
-			if loop, ok := parseClaudeWakeup(pend.engine, ev.ToolID, pend.data, now); ok {
+			if wakeupStop(pend.data) {
+				changed = s.clearWakeupLoops()
+			} else if loop, ok := parseClaudeWakeup(pend.engine, ev.ToolID, pend.data, ev.Structured, now); ok {
 				changed = s.replaceWakeupLoop(loop)
 			}
 		}
@@ -480,6 +515,26 @@ func (s *runtimeAgentStatus) replaceWakeupLoop(loop remote.ChatActivity) bool {
 	return !slices.Equal(before, s.loops)
 }
 
+func (s *runtimeAgentStatus) clearWakeupLoops() bool {
+	kept := filterActivities(s.loops, func(a remote.ChatActivity) bool { return a.Tool != "ScheduleWakeup" })
+	if len(kept) == len(s.loops) {
+		return false
+	}
+	if len(kept) == 0 {
+		s.loops = nil
+	} else {
+		s.loops = kept
+	}
+	return true
+}
+
+func wakeupStop(input json.RawMessage) bool {
+	var in struct {
+		Stop bool `json:"stop"`
+	}
+	return json.Unmarshal(input, &in) == nil && in.Stop
+}
+
 func (s *runtimeAgentStatus) reconcileCronLoops(jobs []remote.ChatActivity) bool {
 	next := filterActivities(s.loops, func(a remote.ChatActivity) bool { return a.Tool == "ScheduleWakeup" })
 	next = append(next, jobs...)
@@ -638,9 +693,16 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 		Cron      string `json:"cron"`
 		Prompt    string `json:"prompt"`
 		Recurring *bool  `json:"recurring"`
+		Durable   bool   `json:"durable"`
 	}
 	if json.Unmarshal(input, &in) != nil {
 		return remote.ChatActivity{}, false
+	}
+	var meta struct {
+		MaxAgeMs int64 `json:"maxAgeMs"`
+	}
+	if len(structured) > 0 {
+		_ = json.Unmarshal(structured, &meta)
 	}
 	prompt := strings.TrimSpace(in.Prompt)
 	cronExpr := strings.TrimSpace(in.Cron)
@@ -659,6 +721,14 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 	if human == "" {
 		human = formatCronSchedule(cronExpr, recurring)
 	}
+	expiresAt := int64(0)
+	if meta.MaxAgeMs > 0 {
+		expiresAt = now.Add(time.Duration(meta.MaxAgeMs) * time.Millisecond).UnixMilli()
+	} else if m := cronExpireRe.FindStringSubmatch(runtimeContentText(output)); len(m) == 2 {
+		if days, err := strconv.Atoi(m[1]); err == nil && days > 0 {
+			expiresAt = now.Add(time.Duration(days) * 24 * time.Hour).UnixMilli()
+		}
+	}
 	return remote.ChatActivity{
 		ID:          id,
 		Kind:        remote.ChatActivityLoop,
@@ -671,6 +741,7 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 		Schedule:    human,
 		Recurring:   recurring,
 		CreatedAtMs: now.UnixMilli(),
+		ExpiresAtMs: expiresAt,
 		Stop:        &remote.ChatStop{Tool: "CronDelete", ID: id},
 	}, true
 }
@@ -721,7 +792,7 @@ func parseClaudeCronList(engineID string, structured, output json.RawMessage, no
 	return nil, false
 }
 
-func parseClaudeWakeup(engineID, toolID string, input json.RawMessage, now time.Time) (remote.ChatActivity, bool) {
+func parseClaudeWakeup(engineID, toolID string, input, structured json.RawMessage, now time.Time) (remote.ChatActivity, bool) {
 	var in struct {
 		DelaySeconds int    `json:"delaySeconds"`
 		Reason       string `json:"reason"`
@@ -737,6 +808,16 @@ func parseClaudeWakeup(engineID, toolID string, input json.RawMessage, now time.
 	if prompt == "" {
 		prompt = "定时唤醒检查"
 	}
+	// Claude Code rounds the wakeup up to the next wall-clock minute and
+	// returns the exact scheduledFor. Deriving expiry from the requested
+	// delay alone drops the loop up to a minute before it actually fires.
+	fireAt := now.Add(time.Duration(in.DelaySeconds) * time.Second)
+	var meta struct {
+		ScheduledFor int64 `json:"scheduledFor"`
+	}
+	if len(structured) > 0 && json.Unmarshal(structured, &meta) == nil && meta.ScheduledFor > 0 {
+		fireAt = time.UnixMilli(meta.ScheduledFor)
+	}
 	return remote.ChatActivity{
 		ID:          toolID,
 		Kind:        remote.ChatActivityLoop,
@@ -748,7 +829,7 @@ func parseClaudeWakeup(engineID, toolID string, input json.RawMessage, now time.
 		Detail:      fmt.Sprintf("%ds", in.DelaySeconds),
 		Schedule:    formatDurationSchedule(in.DelaySeconds),
 		CreatedAtMs: now.UnixMilli(),
-		ExpiresAtMs: now.Add(time.Duration(in.DelaySeconds) * time.Second).UnixMilli(),
+		ExpiresAtMs: fireAt.UnixMilli(),
 	}, true
 }
 
@@ -1085,7 +1166,7 @@ func formatCronSchedule(expr string, recurring bool) string {
 		return expr
 	}
 	min, hour, dom, mon, dow := fields[0], fields[1], fields[2], fields[3], fields[4]
-	if dom == "*" && mon == "*" && dow == "*" {
+	if (dom == "*" || dom == "*/1") && mon == "*" && dow == "*" {
 		if strings.HasPrefix(min, "*/") && hour == "*" {
 			if n, err := strconv.Atoi(strings.TrimPrefix(min, "*/")); err == nil && n > 0 {
 				return fmt.Sprintf("每 %d 分钟", n)
@@ -1151,7 +1232,11 @@ func extractJSONField(raw json.RawMessage, keys ...string) string {
 	return ""
 }
 
-var idTokenRe = regexp.MustCompile(`(?i)\b(?:id|job_id|task_id|conversation_id)\s*[:=]\s*["']?([a-zA-Z0-9_-]{3,})["']?`)
+var (
+	idTokenRe    = regexp.MustCompile(`(?i)\b(?:id|job_id|task_id|conversation_id)\s*[:=]\s*["']?([a-zA-Z0-9_-]{3,})["']?`)
+	cronJobRe    = regexp.MustCompile(`(?i)\b(?:recurring|one-shot)\s+job\s+([a-zA-Z0-9_-]{3,})`)
+	cronExpireRe = regexp.MustCompile(`(?i)auto-expires after\s+(\d+)\s+days?`)
+)
 
 func extractIDFromOutput(structured, output json.RawMessage, keys ...string) string {
 	for _, raw := range []json.RawMessage{structured, output} {
@@ -1165,6 +1250,9 @@ func extractIDFromOutput(structured, output json.RawMessage, keys ...string) str
 				return s
 			}
 			if m := idTokenRe.FindStringSubmatch(text); len(m) == 2 {
+				return m[1]
+			}
+			if m := cronJobRe.FindStringSubmatch(text); len(m) == 2 {
 				return m[1]
 			}
 		}
