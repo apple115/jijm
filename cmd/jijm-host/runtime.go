@@ -79,6 +79,8 @@ type hostRuntime struct {
 	restartCh             chan struct{}
 	screenPermissionOnce  sync.Once
 	controlPermissionOnce sync.Once
+	virtualDisplay        reusableVirtualDisplay
+	unlock                unlockMemory
 }
 
 func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, hostcore.State, error) {

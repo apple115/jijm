@@ -356,6 +356,70 @@ func TestRelaySendQueueOverflowClosesOnlyThatStream(t *testing.T) {
 	}
 }
 
+func TestRelayScreenCastBackpressureKeepsStreamOpen(t *testing.T) {
+	relay := NewRelay(RelayConfig{URL: "https://relay.example", Room: relayTestRoom, HostKey: "k"}, nil)
+	// A stalled outbound socket leaves no room for screen frames.
+	for i := 0; i < cap(relay.out); i++ {
+		relay.out <- relayOutgoing{}
+	}
+	stream := newRelayStream(relay, 1)
+	t.Cleanup(func() { stream.closeLocal(false) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	written := make(chan error, 1)
+	go func() { written <- stream.WriteScreenCastFrame(ctx, []byte("frame")) }()
+
+	select {
+	case err := <-written:
+		t.Fatalf("screen frame returned while socket was stalled: %v", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+	// Backpressure must not close or reset the stream like the generic Write
+	// overflow path does.
+	stream.deliver([]byte("ok"))
+	buf := make([]byte, 2)
+	if n, err := stream.Read(buf); err != nil || string(buf[:n]) != "ok" {
+		t.Fatalf("stream closed during screen backpressure: %q, %v", buf[:n], err)
+	}
+	// As soon as the socket drains, the frame is delivered.
+	drained := make(chan relayOutgoing, relaySendQueueSize+8)
+	stopDrain := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case msg := <-relay.out:
+				drained <- msg
+			case <-stopDrain:
+				return
+			}
+		}
+	}()
+	defer close(stopDrain)
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatalf("screen frame after drain: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("screen frame stayed blocked after socket drained")
+	}
+	for {
+		select {
+		case got := <-drained:
+			if len(got.data) == 0 { // sentinel filled into relay.out
+				continue
+			}
+			if got.id != 1 || string(got.data) != "frame" {
+				t.Fatalf("outgoing frame = id %d data %q", got.id, got.data)
+			}
+			return
+		case <-time.After(time.Second):
+			t.Fatal("screen frame was not queued for the relay socket")
+		}
+	}
+}
+
 func TestRelayReconnectsAfterHostDrop(t *testing.T) {
 	do, srv := newFakeRelayDO(t)
 	relay := NewRelay(relayTestConfig(srv), t.Logf)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/permissionflow"
@@ -130,12 +131,28 @@ func (r *hostRuntime) requestRestart() bool {
 // CaptureScreen captures and encodes the desktop or selected window via the
 // platform screencast backend.
 func (r *hostRuntime) CaptureScreen(ctx context.Context, config screencast.Config, deliver func(context.Context, screencast.Frame) error) error {
-	return screencast.Capture(ctx, config, deliver)
+	err := screencast.Capture(ctx, config, deliver)
+	if err != nil && ctx.Err() == nil {
+		r.logInfo("screen cast capture: "+err.Error(), nil)
+	}
+	return err
 }
 
 // ScreenCastWindows lists capturable windows on this host.
 func (r *hostRuntime) ScreenCastWindows(ctx context.Context) ([]screencast.Window, error) {
-	return screencast.Windows(ctx)
+	// Window previews are captures of the live desktop. With every display
+	// asleep ScreenCaptureKit returns errors for each window and the phone's
+	// app picker ends up empty, so wake the desktop for the duration of the
+	// query just like a cast session does.
+	releasePower, err := screencast.KeepDisplayAwake()
+	if err == nil {
+		defer releasePower()
+	}
+	windows, err := screencast.Windows(ctx)
+	if err != nil {
+		r.logInfo("screen cast windows: "+err.Error(), nil)
+	}
+	return windows, err
 }
 
 // CanControlScreen reports whether this host process has OS permission to
@@ -150,14 +167,140 @@ func (r *hostRuntime) NewScreenController(windowID uint32) screencast.Controller
 	return screencast.NewController(windowID)
 }
 
-// NewVirtualDisplay creates an on-demand virtual display sized for a remote viewer.
+// reusableVirtualDisplay shares one WindowServer virtual display between
+// overlapping cast leases (for example a reconnect racing the previous
+// stream's teardown). When the last lease closes, the owning helper process
+// exits so macOS removes the display from the desktop and frees the virtual
+// display slot for the next session.
+type reusableVirtualDisplay struct {
+	mu      sync.Mutex
+	current screencast.VirtualDisplay
+	refs    int
+
+	// layoutMu serializes display reconfiguration, "make virtual display
+	// main", and the previous lease's restore. A new connection (for example
+	// after changing the virtual-screen preset) must never let the previous
+	// connection's deferred restore switch main back to the physical display
+	// after the new connection already made the virtual one main.
+	layoutMu  sync.Mutex
+	layoutSeq uint64
+}
+
+func (v *reusableVirtualDisplay) acquire(spec screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.current == nil {
+		created, err := screencast.NewVirtualDisplay(spec)
+		if err != nil {
+			return nil, err
+		}
+		v.current = created
+		v.refs = 1
+		return v.current, nil
+	}
+	if err := screencast.ReconfigureVirtualDisplay(v.current, spec); err != nil {
+		// Keep the working desktop rather than leaking a replacement display;
+		// the viewer scales from the frame header if the preset could not change.
+	}
+	v.refs++
+	return v.current, nil
+}
+
+func (v *reusableVirtualDisplay) release(vd screencast.VirtualDisplay) {
+	if vd == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.current != vd || v.refs == 0 {
+		return
+	}
+	v.refs--
+	if v.refs == 0 {
+		v.current = nil
+		vd.Close()
+	}
+}
+
+type virtualDisplayLease struct {
+	screencast.VirtualDisplay
+	releasePower  func()
+	restoreLayout func() error
+	release       func()
+	logError      func(error)
+	closeOnce     sync.Once
+}
+
+// Close ends the stream's lease while keeping the desktop for reconnect.
+func (l *virtualDisplayLease) Close() {
+	l.closeOnce.Do(func() {
+		if l.restoreLayout != nil {
+			if err := l.restoreLayout(); err != nil && l.logError != nil {
+				l.logError(err)
+			}
+		}
+		if l.releasePower != nil {
+			l.releasePower()
+		}
+		if l.release != nil {
+			l.release()
+		}
+	})
+}
+
+// NewVirtualDisplay returns a lease on the host's reusable remote desktop.
 func (r *hostRuntime) NewVirtualDisplay(spec screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error) {
-	return screencast.NewVirtualDisplay(spec)
+	// Wake before creating: a display left behind by an old host process is
+	// reaped by WindowServer during the wake's display reconfiguration, so the
+	// free slot is visible to the create call below.
+	releasePower, err := screencast.KeepDisplayAwake()
+	if err != nil {
+		releasePower = func() {}
+	}
+	v := &r.virtualDisplay
+	v.layoutMu.Lock()
+	vd, err := v.acquire(spec)
+	if err != nil {
+		v.layoutMu.Unlock()
+		r.logInfo("screen cast virtual display: "+err.Error(), nil)
+		releasePower()
+		return nil, err
+	}
+	v.layoutSeq++
+	seq := v.layoutSeq
+	restoreLayout, err := screencast.MakeDisplayMain(vd.DisplayID())
+	if err != nil {
+		r.logInfo("screen cast main display: "+err.Error(), nil)
+		restoreLayout = nil
+	}
+	v.layoutMu.Unlock()
+	restore := func() error {
+		if restoreLayout == nil {
+			return nil
+		}
+		v.layoutMu.Lock()
+		defer v.layoutMu.Unlock()
+		if v.layoutSeq != seq {
+			// A newer cast session already owns the display layout.
+			return nil
+		}
+		return restoreLayout()
+	}
+	return &virtualDisplayLease{
+		VirtualDisplay: vd, releasePower: releasePower, restoreLayout: restore,
+		release:  func() { v.release(vd) },
+		logError: func(err error) { r.logInfo("screen cast restore main display: "+err.Error(), nil) },
+	}, nil
 }
 
 // NewDisplayController returns an input controller bound to a specific display ID.
 func (r *hostRuntime) NewDisplayController(displayID uint32) screencast.Controller {
-	return screencast.NewDisplayController(displayID)
+	controller := screencast.NewDisplayController(displayID)
+	if controller == nil {
+		return nil
+	}
+	r.autoUnlockScreen(controller)
+	return r.wrapScreenController(controller)
 }
 
 func permissionsCommand(args []string, stdout, stderr io.Writer) int {

@@ -28,7 +28,7 @@ type Controller interface {
 
 func (input Input) validate() error {
 	switch input.Action {
-	case "move", "down", "drag", "up", "click", "double", "right", "scroll":
+	case "move", "down", "drag", "up", "click", "click2", "double", "right", "scroll":
 		if math.IsNaN(input.X) || math.IsNaN(input.Y) ||
 			input.X < 0 || input.X > 1 || input.Y < 0 || input.Y > 1 ||
 			math.IsNaN(input.DX) || math.IsNaN(input.DY) || math.Abs(input.DX) > 500 || math.Abs(input.DY) > 500 {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -24,6 +25,8 @@ type inputAPI struct {
 	setPoint   func(unsafe.Pointer, screenPoint)
 	setInteger func(unsafe.Pointer, uint32, int64)
 	post       func(uint32, unsafe.Pointer)
+	source     func(uint32) unsafe.Pointer
+	warp       func(screenPoint) int32
 }
 
 var loadInput = sync.OnceValues(func() (*inputAPI, error) {
@@ -45,6 +48,8 @@ var loadInput = sync.OnceValues(func() (*inputAPI, error) {
 		{"CGEventSetLocation", &api.setPoint},
 		{"CGEventSetIntegerValueField", &api.setInteger},
 		{"CGEventPost", &api.post},
+		{"CGEventSourceCreate", &api.source},
+		{"CGWarpMouseCursorPosition", &api.warp},
 	} {
 		if err := bindFunc(handle, binding.name, binding.target); err != nil {
 			return nil, err
@@ -86,6 +91,11 @@ func newController(windowID, displayID uint32) Controller {
 		display = capture.mainDisplayID()
 	}
 	controller := &screenController{api: api, capture: capture, display: display}
+	if api.source != nil {
+		// Real HID-state events are accepted by all apps, including apps that
+		// reject synthetic clicks created with a null event source.
+		controller.source = api.source(1) // kCGEventSourceStateHIDSystemState
+	}
 	if windowID != 0 {
 		controller.window = newWindowInput(windowID)
 		if controller.window == nil {
@@ -103,6 +113,7 @@ type screenController struct {
 	bounds  cgRect
 	pressed bool
 	last    screenPoint
+	source  unsafe.Pointer
 }
 
 func (c *screenController) KeyboardAvailable() bool {
@@ -115,6 +126,10 @@ func (c *screenController) Close() {
 			_ = c.mouse(2, 0, c.last, 1)
 		}
 		c.pressed = false
+	}
+	if c.source != nil {
+		c.capture.release(c.source)
+		c.source = nil
 	}
 }
 
@@ -186,25 +201,28 @@ func (c *screenController) Send(input Input) error {
 			}
 			c.pressed = false
 		}
-	case "click", "double", "right":
+	case "click", "click2", "double", "right":
 		down, up, button := uint32(1), uint32(2), uint32(0)
 		if input.Action == "right" {
 			down, up, button = 3, 4, 1
+		}
+		if input.Action == "click2" {
+			// Second press of a double click: the phone already sent the
+			// first press with clickState=1 so non-clickable gaps stay
+			// responsive, and this press carries clickState=2.
+			return c.click(down, up, button, point, 2)
 		}
 		clicks := int64(1)
 		if input.Action == "double" {
 			clicks = 2
 		}
 		for count := int64(1); count <= clicks; count++ {
-			if err := c.mouse(down, button, point, count); err != nil {
-				return err
-			}
-			if err := c.mouse(up, button, point, count); err != nil {
+			if err := c.click(down, up, button, point, count); err != nil {
 				return err
 			}
 		}
 	case "scroll":
-		event := c.api.scroll(nil, 0, 2, int32(input.DY), int32(input.DX), 0)
+		event := c.api.scroll(c.source, 0, 2, int32(input.DY), int32(input.DX), 0)
 		if event == nil {
 			return errors.New("cannot create macOS scroll event")
 		}
@@ -214,8 +232,26 @@ func (c *screenController) Send(input Input) error {
 	return nil
 }
 
+func (c *screenController) click(down, up, button uint32, location screenPoint, clicks int64) error {
+	// Position the real cursor first and give WindowServer a beat to route the
+	// next press through the window under it. Posting press/release back to
+	// back at a stale cursor location is ignored by browser/web views.
+	if c.api.warp != nil {
+		_ = c.api.warp(location)
+	}
+	if err := c.mouse(5, 0, location, 0); err != nil {
+		return err
+	}
+	time.Sleep(8 * time.Millisecond)
+	if err := c.mouse(down, button, location, clicks); err != nil {
+		return err
+	}
+	time.Sleep(14 * time.Millisecond)
+	return c.mouse(up, button, location, clicks)
+}
+
 func (c *screenController) mouse(kind, button uint32, location screenPoint, clicks int64) error {
-	event := c.api.mouse(nil, kind, location, button)
+	event := c.api.mouse(c.source, kind, location, button)
 	if event == nil {
 		return errors.New("cannot create macOS pointer event")
 	}
@@ -228,7 +264,7 @@ func (c *screenController) mouse(kind, button uint32, location screenPoint, clic
 
 func (c *screenController) key(key keyEvent, text []uint16) error {
 	for _, down := range []bool{true, false} {
-		event := c.api.keyboard(nil, key.code, down)
+		event := c.api.keyboard(c.source, key.code, down)
 		if event == nil {
 			return errors.New("cannot create macOS keyboard event")
 		}

@@ -72,7 +72,10 @@ type screenCastFrameHeader struct {
 	CanType    *bool              `json:"screen_can_type,omitempty"`
 }
 
-const screenCastWriteTimeout = 350 * time.Millisecond
+// A real-time frame may wait this long for network backpressure to clear.
+// Capture keeps only the latest raw frame while delivery is blocked, so a
+// slow link lowers the frame rate instead of closing the stream.
+const screenCastWriteTimeout = 8 * time.Second
 
 var tailnetIPv4 = netip.MustParsePrefix("100.64.0.0/10")
 
@@ -292,7 +295,7 @@ func (c *conn) captureScreenCast(ctx context.Context, backend ScreenCastBackend,
 		if err != nil {
 			return err
 		}
-		err = c.writeScreenCast(payload)
+		err = c.writeScreenCastContext(ctx, payload)
 		result.writeFailed = err != nil
 		result.wroteFrame = result.wroteFrame || err == nil
 		return err
@@ -382,9 +385,18 @@ func (c *conn) writeScreenCastStatus(message string) {
 }
 
 func (c *conn) writeScreenCast(payload []byte) error {
+	return c.writeScreenCastContext(context.Background(), payload)
+}
+
+func (c *conn) writeScreenCastContext(ctx context.Context, payload []byte) error {
 	frame := c.codec.Seal(DirectionS2C, payload)
 	if frame == nil {
 		return errors.New("could not seal screen cast frame")
+	}
+	if stream, ok := c.stream.(interface {
+		WriteScreenCastFrame(context.Context, []byte) error
+	}); ok {
+		return stream.WriteScreenCastFrame(ctx, frame)
 	}
 	if err := c.stream.SetWriteDeadline(time.Now().Add(screenCastWriteTimeout)); err != nil {
 		return err

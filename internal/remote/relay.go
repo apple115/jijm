@@ -31,13 +31,16 @@ const (
 	relayMaxBinaryMessage = 64 << 10
 	relayReceiveBuffer    = 1 << 20
 	relaySendQueueSize    = 256
-	relayCoalesceWindow   = 50 * time.Millisecond
-	relayWriteTimeout     = 20 * time.Second
-	relayDialTimeout      = 15 * time.Second
-	relayPingInterval     = 25 * time.Second
-	relayPingTimeout      = 10 * time.Second
-	relayReadLimit        = relayMaxBinaryMessage + 4 + 1024
-	relayRoomPrefixLen    = 8
+	// Screen video is real-time: queue only a couple of outgoing fragments so
+	// the capture loop absorbs slow links instead of building latency.
+	relayScreenCastQueueLimit = 2
+	relayCoalesceWindow       = 50 * time.Millisecond
+	relayWriteTimeout         = 20 * time.Second
+	relayDialTimeout          = 15 * time.Second
+	relayPingInterval         = 25 * time.Second
+	relayPingTimeout          = 10 * time.Second
+	relayReadLimit            = relayMaxBinaryMessage + 4 + 1024
+	relayRoomPrefixLen        = 8
 )
 
 // errRelayQueueFull closes one virtual stream whose send queue cannot keep
@@ -699,6 +702,45 @@ func (s *relayStream) pump() {
 			}
 		}
 	}
+}
+
+// WriteScreenCastFrame delivers one video frame with backpressure instead of
+// closing the stream when the socket cannot keep up. The shared outbound
+// queue is kept nearly empty for video, so a slow link blocks the capture loop
+// (which drops raw frames before encoding) rather than accumulating stale
+// frames until the per-stream queue overflows.
+func (s *relayStream) WriteScreenCastFrame(ctx context.Context, p []byte) error {
+	if len(p) == 0 {
+		return nil
+	}
+	chunks := (len(p) + relayMaxBinaryMessage - 1) / relayMaxBinaryMessage
+	deadline := time.NewTimer(screenCastWriteTimeout)
+	defer deadline.Stop()
+	for len(s.send) > 0 || len(s.r.out) > relayScreenCastQueueLimit ||
+		cap(s.send)-len(s.send) < chunks {
+		select {
+		case <-s.done:
+			return io.ErrClosedPipe
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return os.ErrDeadlineExceeded
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	for len(p) > 0 {
+		n := min(len(p), relayMaxBinaryMessage)
+		chunk := append([]byte(nil), p[:n]...)
+		select {
+		case s.send <- chunk:
+			p = p[n:]
+		case <-s.done:
+			return io.ErrClosedPipe
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 func (s *relayStream) Write(p []byte) (int, error) {

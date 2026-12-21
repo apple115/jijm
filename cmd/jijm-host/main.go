@@ -30,6 +30,7 @@ import (
 	"jijm/internal/diag"
 	"jijm/internal/hostcore"
 	"jijm/internal/localstore"
+	"jijm/internal/screencast"
 	"jijm/internal/sshlogs"
 )
 
@@ -117,6 +118,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return barkCommand(ctx, rest, stdout, stderr)
 	case "update":
 		return updateCommand(rest, stdout, stderr)
+	case "virtual-display-helper":
+		return screencast.VirtualDisplayHelper(rest, os.Stdin, os.Stdout, os.Stderr)
 	case "version":
 		return versionCommand(rest, stdout, stderr)
 	case "help":

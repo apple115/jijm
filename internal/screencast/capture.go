@@ -56,6 +56,18 @@ func NewVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 	return newVirtualDisplay(spec)
 }
 
+// ReconfigureVirtualDisplay resizes an existing live virtual display so a
+// reconnect keeps one WindowServer display instead of leaking a new one.
+func ReconfigureVirtualDisplay(vd VirtualDisplay, spec VirtualDisplaySpec) error {
+	reconfigurable, ok := vd.(interface {
+		Reconfigure(VirtualDisplaySpec) error
+	})
+	if !ok {
+		return errors.New("virtual display cannot be reconfigured")
+	}
+	return reconfigurable.Reconfigure(spec)
+}
+
 // Region is expressed in fractions of the original source, from the top left.
 type Region struct {
 	X      float64 `json:"x"`
