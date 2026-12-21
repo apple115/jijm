@@ -106,15 +106,16 @@ func newController(windowID, displayID uint32) Controller {
 }
 
 type screenController struct {
-	api     *inputAPI
-	capture *captureAPI
-	display uint32
-	window  *windowInput
-	bounds  cgRect
-	pressed bool
-	last    screenPoint
-	source  unsafe.Pointer
-	moved   *movedWindow
+	api          *inputAPI
+	capture      *captureAPI
+	display      uint32
+	window       *windowInput
+	bounds       cgRect
+	pressed      bool
+	last         screenPoint
+	source       unsafe.Pointer
+	moved        *movedWindow
+	targetWindow *windowInput
 }
 
 func (c *screenController) KeyboardAvailable() bool {
@@ -128,6 +129,7 @@ func (c *screenController) Close() {
 		}
 		c.pressed = false
 	}
+	c.targetWindow = nil
 	if c.moved != nil {
 		_ = restoreMovedWindow(*c.moved)
 		c.moved = nil
@@ -202,21 +204,28 @@ func (c *screenController) Send(input Input) error {
 	case "move":
 		return c.mouse(5, 0, point, 0)
 	case "down":
-		if err := c.mouse(1, 0, point, 1); err != nil {
+		target := c.routedWindow(point)
+		if err := c.mouseTo(target, 1, 0, point, 1); err != nil {
 			return err
 		}
+		c.targetWindow = target
 		c.pressed, c.last = true, point
 	case "drag":
 		if c.pressed {
 			c.last = point
-			return c.mouse(6, 0, point, 1)
+			return c.mouseTo(c.targetWindow, 6, 0, point, 1)
 		}
 	case "up":
 		if c.pressed {
-			if err := c.mouse(2, 0, point, 1); err != nil {
+			target := c.targetWindow
+			if target == nil {
+				target = c.routedWindow(point)
+			}
+			if err := c.mouseTo(target, 2, 0, point, 1); err != nil {
 				return err
 			}
 			c.pressed = false
+			c.targetWindow = nil
 		}
 	case "click", "click2", "double", "right":
 		down, up, button := uint32(1), uint32(2), uint32(0)
@@ -244,6 +253,14 @@ func (c *screenController) Send(input Input) error {
 			return errors.New("cannot create macOS scroll event")
 		}
 		c.api.setPoint(event, point)
+		if target := c.routedWindow(point); target != nil {
+			bounds := target.currentBounds()
+			if bounds.Width > 1 && bounds.Height > 1 {
+				target.post(c.api, event, &point, bounds)
+				c.capture.release(event)
+				return nil
+			}
+		}
 		c.post(event, &point)
 	}
 	return nil
@@ -256,24 +273,61 @@ func (c *screenController) click(down, up, button uint32, location screenPoint, 
 	if c.api.warp != nil {
 		_ = c.api.warp(location)
 	}
-	if err := c.mouse(5, 0, location, 0); err != nil {
-		return err
+	target := c.routedWindow(location)
+	if target == nil {
+		if err := c.mouse(5, 0, location, 0); err != nil {
+			return err
+		}
 	}
 	time.Sleep(8 * time.Millisecond)
-	if err := c.mouse(down, button, location, clicks); err != nil {
+	if err := c.mouseTo(target, down, button, location, clicks); err != nil {
 		return err
 	}
 	time.Sleep(14 * time.Millisecond)
-	return c.mouse(up, button, location, clicks)
+	return c.mouseTo(target, up, button, location, clicks)
+}
+
+func (c *screenController) routedWindow(location screenPoint) *windowInput {
+	if c.window != nil {
+		return c.window
+	}
+	if c.capture != nil && c.display == c.capture.mainDisplayID() {
+		return nil
+	}
+	id, ok := windowAtPoint(cgPoint{X: location.X, Y: location.Y})
+	if !ok {
+		return nil
+	}
+	if c.targetWindow != nil && c.targetWindow.id == id {
+		return c.targetWindow
+	}
+	// Also try the window under a cached route before replacing it.
+	c.targetWindow = newWindowInput(id)
+	if c.targetWindow != nil {
+		activateApp(c.targetWindow.pid)
+	}
+	return c.targetWindow
 }
 
 func (c *screenController) mouse(kind, button uint32, location screenPoint, clicks int64) error {
+	return c.mouseTo(nil, kind, button, location, clicks)
+}
+
+func (c *screenController) mouseTo(target *windowInput, kind, button uint32, location screenPoint, clicks int64) error {
 	event := c.api.mouse(c.source, kind, location, button)
 	if event == nil {
 		return errors.New("cannot create macOS pointer event")
 	}
 	if clicks != 0 {
 		c.api.setInteger(event, 1, clicks)
+	}
+	if target != nil {
+		bounds := target.currentBounds()
+		if bounds.Width > 1 && bounds.Height > 1 {
+			target.post(c.api, event, &location, bounds)
+			c.capture.release(event)
+			return nil
+		}
 	}
 	c.post(event, &location)
 	return nil

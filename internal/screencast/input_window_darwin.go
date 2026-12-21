@@ -283,6 +283,75 @@ func showWindowOnDisplay(windowID uint32, bounds cgRect) (*movedWindow, error) {
 	return record, nil
 }
 
+func activateApp(pid int32) {
+	if pid <= 0 {
+		return
+	}
+	withPool(func() {
+		running := objc.ID(objc.GetClass("NSRunningApplication")).Send(
+			objc.RegisterName("runningApplicationWithProcessIdentifier:"), pid,
+		)
+		if running != 0 {
+			running.Send(objc.RegisterName("activateWithOptions:"), uint64(2))
+		}
+	})
+}
+
+// windowAtPoint returns the frontmost normal window containing socketPoint.
+// The virtual display is usually a secondary display; synthetic HID clicks at
+// its coordinates are ignored by WindowServer there, so pointer events are
+// routed straight to the window under the pointer instead.
+func windowAtPoint(screenPoint cgPoint) (uint32, bool) {
+	api, err := loadWindowInput()
+	if err != nil {
+		return 0, false
+	}
+	var id uint32
+	withPool(func() {
+		const onScreenOnly = 1 << 0
+		const excludeDesktopElements = 1 << 4
+		list := api.copyInfo(onScreenOnly|excludeDesktopElements, 0)
+		if list == 0 {
+			return
+		}
+		defer releaseObject(list)
+		count := objc.Send[uint64](list, objc.RegisterName("count"))
+		value := func(dict objc.ID, key string) objc.ID {
+			name := objc.ID(objc.GetClass("NSString")).Send(
+				objc.RegisterName("stringWithUTF8String:"), key,
+			)
+			return dict.Send(objc.RegisterName("objectForKey:"), name)
+		}
+		for i := uint64(0); i < count; i++ {
+			info := list.Send(objc.RegisterName("objectAtIndex:"), i)
+			if objc.Send[int32](value(info, "kCGWindowLayer"), objc.RegisterName("intValue")) != 0 {
+				continue
+			}
+			if objc.Send[float64](value(info, "kCGWindowAlpha"), objc.RegisterName("doubleValue")) <= 0.01 {
+				continue
+			}
+			frame := value(info, "kCGWindowBounds")
+			number := func(key string) float64 {
+				return objc.Send[float64](value(frame, key), objc.RegisterName("doubleValue"))
+			}
+			x, y := number("X"), number("Y")
+			w, h := number("Width"), number("Height")
+			if w <= 1 || h <= 1 {
+				continue
+			}
+			if screenPoint.X < x || screenPoint.X >= x+w || screenPoint.Y < y || screenPoint.Y >= y+h {
+				continue
+			}
+			candidate := objc.Send[uint32](value(info, "kCGWindowNumber"), objc.RegisterName("unsignedIntValue"))
+			if candidate != 0 {
+				id = candidate
+				return
+			}
+		}
+	})
+	return id, id != 0
+}
+
 // restoreMovedWindow puts a previously selected app window back on the
 // physical desktop with its original frame, so switching apps in the phone's
 // picker leaves only the newly selected window on the virtual display.
