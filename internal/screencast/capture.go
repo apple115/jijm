@@ -187,6 +187,28 @@ func isWindowSpace(value byte) bool {
 
 var errUnsupported = errors.New("screen casting is unavailable on this platform")
 
+// scaledViewportBitrate keeps the encoder's bits-per-pixel budget steady when
+// a zoomed viewport only captures part of the source, instead of spending the
+// full-frame bitrate on a small crop.
+func scaledViewportBitrate(baseBitrate, fullWidth, fullHeight, width, height int) int {
+	if baseBitrate <= 0 || fullWidth <= 0 || fullHeight <= 0 || width <= 0 || height <= 0 {
+		return baseBitrate
+	}
+	if width >= fullWidth && height >= fullHeight {
+		return baseBitrate
+	}
+	visible := float64(baseBitrate) * float64(width) * float64(height) /
+		(float64(fullWidth) * float64(fullHeight))
+	bitrate := int(visible)
+	if bitrate > baseBitrate {
+		bitrate = baseBitrate
+	}
+	if bitrate < 450_000 {
+		bitrate = min(baseBitrate, 450_000)
+	}
+	return bitrate
+}
+
 // Capture streams the chosen source until ctx is canceled or a capture,
 // encoding, or delivery error occurs. A delivery callback must honor ctx.
 func Capture(ctx context.Context, config Config, deliver func(context.Context, Frame) error) error {

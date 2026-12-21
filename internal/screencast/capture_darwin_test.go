@@ -175,6 +175,18 @@ func TestListNativeWindows(t *testing.T) {
 	}
 }
 
+func TestScaledViewportBitrateKeepsPixelBudget(t *testing.T) {
+	if got := scaledViewportBitrate(12_000_000, 2000, 2560, 1200, 1536); got != 4_320_000 {
+		t.Fatalf("half-area viewport bitrate = %d, want 4320000", got)
+	}
+	if got := scaledViewportBitrate(12_000_000, 2000, 2560, 2000, 2560); got != 12_000_000 {
+		t.Fatalf("full viewport bitrate = %d, want 12000000", got)
+	}
+	if got := scaledViewportBitrate(2_000_000, 2000, 2560, 100, 100); got != 450_000 {
+		t.Fatalf("tiny viewport bitrate = %d, want 450000 floor", got)
+	}
+}
+
 func TestVirtualDisplaySpecValidation(t *testing.T) {
 	if !(VirtualDisplaySpec{Width: 900, Height: 1500, Scale: 2}).Valid() {
 		t.Fatal("expected 900x1500@2x to be valid")

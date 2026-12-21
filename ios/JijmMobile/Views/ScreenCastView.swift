@@ -314,7 +314,9 @@ struct ScreenCastView: View {
     /// and does not resize when the keyboard toggles.
     private func adaptivePortraitSpec(for stage: CGSize) -> ScreenCastVirtualDisplay {
         let ratio = stage.width / max(1, stage.height)
-        let logicalW = 960
+        // 1000 pt at 2x gives a 2000 px wide backing display, reaching a
+        // 2560 px long edge for the direct 2K stream.
+        let logicalW = 1000
         let rawH = Int((CGFloat(logicalW) / ratio).rounded())
         let logicalH = min(1920, max(640, (rawH / 8) * 8))
         return ScreenCastVirtualDisplay(width: logicalW, height: logicalH, scale: 2)

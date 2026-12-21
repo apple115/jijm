@@ -298,7 +298,8 @@ func TestScreenCastUpdatesViewportOnTheSameConnection(t *testing.T) {
 	if first := readHeader(); first.Seq != 1 {
 		t.Fatalf("unexpected first frame %+v", first)
 	}
-	if initial := <-backend.configs; initial.WindowID != 14 || initial.Viewport != nil {
+	if initial := <-backend.configs; initial.WindowID != 14 || initial.Viewport != nil ||
+		initial.FPS != 60 || initial.MaxWidth != 2560 || initial.Bitrate != 12_000_000 {
 		t.Fatalf("unexpected initial configuration %+v", initial)
 	}
 	request := []byte(`{"action":"viewport","viewport":{"region":{"x":0.25,"y":0.25,"width":0.5,"height":0.5},"pixels_wide":768,"pixels_high":512}}`)
@@ -408,7 +409,7 @@ func TestScreenCastVirtualDisplayLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := <-backend.capturedConfigs
-	if cfg.WindowID != 0 || cfg.DisplayID != 77 || cfg.Bitrate != 2_000_000 {
+	if cfg.WindowID != 0 || cfg.DisplayID != 77 || cfg.FPS != 30 || cfg.MaxWidth != 1920 || cfg.Bitrate != 2_000_000 {
 		t.Fatalf("unexpected capture config for relayed virtual display: %+v", cfg)
 	}
 	if backend.createdSpec.Width != 900 || backend.createdSpec.Height != 1500 || backend.controllerID != 77 {

@@ -136,6 +136,7 @@ type captureOutput struct {
 	aspect  float64
 	region  *Region
 	crop    bool
+	bitrate int
 }
 
 var captureOutputs sync.Map // objc.ID -> *captureOutput
@@ -313,7 +314,7 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 				encoder.Close()
 			}
 			encoder, err = newH264Encoder(h264Config{
-				Width: frame.width, Height: frame.height, FPS: config.FPS, Bitrate: config.Bitrate,
+				Width: frame.width, Height: frame.height, FPS: config.FPS, Bitrate: output.bitrate,
 			})
 			if err != nil {
 				api.release(captureBuffer)
@@ -368,6 +369,7 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 		}
 	}
 	output.aspect = width / height
+	fullPixelsWide, fullPixelsHigh := int(width), int(height)
 	scale := math.Min(1, float64(config.MaxWidth)/math.Max(width, height))
 	pixelsWide, pixelsHigh := max(16, int(width*scale)&^1), max(16, int(height*scale)&^1)
 	if viewport := config.Viewport; viewport != nil {
@@ -391,6 +393,13 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 				math.Min(float64(viewport.PixelsWide)/(width*r.Width), float64(viewport.PixelsHigh)/(height*r.Height))))
 			pixelsWide, pixelsHigh = max(16, int(width*scale)&^1), max(16, int(height*scale)&^1)
 		}
+	}
+	output.bitrate = config.Bitrate
+	if config.Viewport != nil && config.WindowID == 0 {
+		// Display viewports are encoded at their cropped dimensions; window
+		// viewports crop a fixed staging buffer instead.
+		output.bitrate = scaledViewportBitrate(config.Bitrate,
+			fullPixelsWide, fullPixelsHigh, pixelsWide, pixelsHigh)
 	}
 	streamConfig.Send(objc.RegisterName("setWidth:"), pixelsWide)
 	streamConfig.Send(objc.RegisterName("setHeight:"), pixelsHigh)

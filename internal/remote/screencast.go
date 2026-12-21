@@ -222,7 +222,15 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 	var seq uint64
 	config := screencast.Config{WindowID: windowID, DisplayID: displayID}
 	if c.relayed {
+		config.FPS = 30
+		config.MaxWidth = 1920
 		config.Bitrate = 2_000_000
+	} else {
+		// Direct LAN links carry 2K-class 60 fps. The encoder budget is
+		// scaled down for a cropped viewport in native capture.
+		config.FPS = 60
+		config.MaxWidth = 2560
+		config.Bitrate = 12_000_000
 	}
 	for ctx.Err() == nil {
 		runCtx, stop := context.WithCancel(ctx)
