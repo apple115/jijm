@@ -268,26 +268,80 @@ func (r *hostRuntime) NewVirtualDisplay(spec screencast.VirtualDisplaySpec) (scr
 	}
 	v.layoutSeq++
 	seq := v.layoutSeq
-	restoreLayout, err := screencast.MakeDisplayMain(vd.DisplayID())
-	if err != nil {
-		r.logInfo("screen cast main display: "+err.Error(), nil)
-		restoreLayout = nil
-	}
 	v.layoutMu.Unlock()
-	restore := func() error {
-		if restoreLayout == nil {
-			return nil
+
+	var restoreMain func() error
+	// Only make the virtual display main while the Mac is locked: the login
+	// screen follows the main display. While unlocked, keeping the physical
+	// display main stops newly opened apps from appearing on the virtual
+	// desktop and disappearing from the user's own screen.
+	updateMain := func(locked bool) {
+		v.layoutMu.Lock()
+		defer v.layoutMu.Unlock()
+		if v.layoutSeq != seq {
+			return
 		}
+		if locked {
+			if restoreMain != nil {
+				return
+			}
+			restore, err := screencast.MakeDisplayMain(vd.DisplayID())
+			if err != nil {
+				r.logInfo("screen cast main display: "+err.Error(), nil)
+				return
+			}
+			restoreMain = restore
+			return
+		}
+		if restoreMain == nil {
+			return
+		}
+		restore := restoreMain
+		restoreMain = nil
+		if err := restore(); err != nil {
+			r.logInfo("screen cast restore main display: "+err.Error(), nil)
+		}
+	}
+
+	initialLocked := screenLocked()
+	updateMain(initialLocked)
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	go func() {
+		ticker := time.NewTicker(300 * time.Millisecond)
+		defer ticker.Stop()
+		locked := initialLocked
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-ticker.C:
+				next := screenLocked()
+				if next != locked {
+					locked = next
+					updateMain(next)
+				}
+			}
+		}
+	}()
+
+	restoreLayout := func() error {
+		stopWatch()
 		v.layoutMu.Lock()
 		defer v.layoutMu.Unlock()
 		if v.layoutSeq != seq {
 			// A newer cast session already owns the display layout.
 			return nil
 		}
-		return restoreLayout()
+		v.layoutSeq++
+		restore := restoreMain
+		restoreMain = nil
+		if restore == nil {
+			return nil
+		}
+		return restore()
 	}
 	return &virtualDisplayLease{
-		VirtualDisplay: vd, releasePower: releasePower, restoreLayout: restore,
+		VirtualDisplay: vd, releasePower: releasePower, restoreLayout: restoreLayout,
 		release:  func() { v.release(vd) },
 		logError: func(err error) { r.logInfo("screen cast restore main display: "+err.Error(), nil) },
 	}, nil

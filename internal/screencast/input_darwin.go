@@ -114,6 +114,7 @@ type screenController struct {
 	pressed bool
 	last    screenPoint
 	source  unsafe.Pointer
+	moved   *movedWindow
 }
 
 func (c *screenController) KeyboardAvailable() bool {
@@ -126,6 +127,10 @@ func (c *screenController) Close() {
 			_ = c.mouse(2, 0, c.last, 1)
 		}
 		c.pressed = false
+	}
+	if c.moved != nil {
+		_ = restoreMovedWindow(*c.moved)
+		c.moved = nil
 	}
 	if c.source != nil {
 		c.capture.release(c.source)
@@ -155,7 +160,19 @@ func (c *screenController) Send(input Input) error {
 		if c.window != nil {
 			return errors.New("choosing an app requires a virtual display")
 		}
-		return showWindowOnDisplay(input.WindowID, bounds)
+		if c.moved != nil && c.moved.id == input.WindowID {
+			_, err := showWindowOnDisplay(input.WindowID, bounds)
+			return err
+		}
+		if c.moved != nil {
+			_ = restoreMovedWindow(*c.moved)
+			c.moved = nil
+		}
+		record, err := showWindowOnDisplay(input.WindowID, bounds)
+		if err == nil {
+			c.moved = record
+		}
+		return err
 	}
 	switch input.Action {
 	case "key":

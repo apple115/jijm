@@ -20,6 +20,7 @@ type windowInputAPI struct {
 	setAXValue  func(unsafe.Pointer, objc.ID, unsafe.Pointer) int32
 	axAction    func(unsafe.Pointer, objc.ID) int32
 	axValueMake func(int32, unsafe.Pointer) unsafe.Pointer
+	axValueGet  func(unsafe.Pointer, int32, unsafe.Pointer) uint8
 }
 
 var loadWindowInput = sync.OnceValues(func() (*windowInputAPI, error) {
@@ -47,6 +48,7 @@ var loadWindowInput = sync.OnceValues(func() (*windowInputAPI, error) {
 		_ = bindFunc(ax, "AXUIElementSetAttributeValue", &api.setAXValue)
 		_ = bindFunc(ax, "AXUIElementPerformAction", &api.axAction)
 		_ = bindFunc(ax, "AXValueCreate", &api.axValueMake)
+		_ = bindFunc(ax, "AXValueGetValue", &api.axValueGet)
 		_ = bindFunc(ax, "_AXUIElementGetWindow", &api.axWindowID)
 	}
 	return api, nil
@@ -152,31 +154,41 @@ func (w *windowInput) post(api *inputAPI, event unsafe.Pointer, point *screenPoi
 	w.api.postToPID(w.pid, event)
 }
 
+type movedWindow struct {
+	id          uint32
+	pid         int32
+	position    cgPoint
+	size        cgSize
+	hasPosition bool
+	hasSize     bool
+}
+
 // showWindowOnDisplay moves the chosen app window onto the virtual display and
 // brings the app forward, so selecting an app in the phone's virtual screen is
 // a single tap rather than a desktop drag across displays.
-func showWindowOnDisplay(windowID uint32, bounds cgRect) error {
+func showWindowOnDisplay(windowID uint32, bounds cgRect) (*movedWindow, error) {
 	if windowID == 0 {
-		return errors.New("invalid screen cast window")
+		return nil, errors.New("invalid screen cast window")
 	}
 	api, err := loadWindowInput()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if api.createAXApp == nil || api.copyAXValue == nil || api.axWindowID == nil ||
 		api.setAXValue == nil || api.axAction == nil || api.axValueMake == nil {
-		return errors.New("Mac Accessibility API is unavailable")
+		return nil, errors.New("Mac Accessibility API is unavailable")
 	}
 	capture, err := loadCapture()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	target := newWindowInput(windowID)
 	if target == nil {
-		return errors.New("the selected window is no longer available")
+		return nil, errors.New("the selected window is no longer available")
 	}
 
 	var moveErr error
+	record := &movedWindow{id: windowID, pid: target.pid}
 	withPool(func() {
 		attr := func(name string) objc.ID {
 			return objc.ID(objc.GetClass("NSString")).Send(
@@ -212,6 +224,24 @@ func showWindowOnDisplay(windowID uint32, bounds cgRect) error {
 			return
 		}
 
+		if api.axValueGet != nil {
+			for _, item := range []struct {
+				name string
+				kind int32
+				ptr  unsafe.Pointer
+				ok   *bool
+			}{
+				{"AXPosition", 1, unsafe.Pointer(&record.position), &record.hasPosition},
+				{"AXSize", 2, unsafe.Pointer(&record.size), &record.hasSize},
+			} {
+				var value unsafe.Pointer
+				if api.copyAXValue(window, attr(item.name), &value) == 0 && value != nil {
+					*item.ok = api.axValueGet(value, item.kind, item.ptr) != 0
+					capture.release(value)
+				}
+			}
+		}
+
 		// Fill the phone-shaped display below the macOS menu bar. Most apps
 		// accept AXSize; position is applied first so even fixed-size windows
 		// land fully on the virtual display.
@@ -242,8 +272,78 @@ func showWindowOnDisplay(windowID uint32, bounds cgRect) error {
 			objc.RegisterName("runningApplicationWithProcessIdentifier:"), target.pid,
 		)
 		if running != 0 {
-			running.Send(objc.RegisterName("activateWithOptions:"), uint64(3))
+			// IgnoringOtherApps only; activating all windows would pull every
+			// window of the app toward the user's desktop/display.
+			running.Send(objc.RegisterName("activateWithOptions:"), uint64(2))
 		}
 	})
-	return moveErr
+	if moveErr != nil {
+		return nil, moveErr
+	}
+	return record, nil
+}
+
+// restoreMovedWindow puts a previously selected app window back on the
+// physical desktop with its original frame, so switching apps in the phone's
+// picker leaves only the newly selected window on the virtual display.
+func restoreMovedWindow(record movedWindow) error {
+	if record.id == 0 || (!record.hasPosition && !record.hasSize) {
+		return nil
+	}
+	api, err := loadWindowInput()
+	if err != nil {
+		return err
+	}
+	capture, err := loadCapture()
+	if err != nil {
+		return err
+	}
+	target := newWindowInput(record.id)
+	if target == nil {
+		return nil
+	}
+	withPool(func() {
+		attr := func(name string) objc.ID {
+			return objc.ID(objc.GetClass("NSString")).Send(
+				objc.RegisterName("stringWithUTF8String:"), name,
+			)
+		}
+		app := api.createAXApp(target.pid)
+		if app == nil {
+			return
+		}
+		defer capture.release(app)
+		var raw unsafe.Pointer
+		if api.copyAXValue(app, attr("AXWindows"), &raw) != 0 || raw == nil {
+			return
+		}
+		defer capture.release(raw)
+		windows := *(*objc.ID)(unsafe.Pointer(&raw))
+		count := objc.Send[uint64](windows, objc.RegisterName("count"))
+		var window unsafe.Pointer
+		for i := uint64(0); i < count; i++ {
+			candidate := windows.Send(objc.RegisterName("objectAtIndex:"), i)
+			var id uint32
+			if api.axWindowID(objcPointer(candidate), &id) == 0 && id == record.id {
+				window = objcPointer(candidate)
+				break
+			}
+		}
+		if window == nil {
+			return
+		}
+		if record.hasSize {
+			if value := api.axValueMake(2, unsafe.Pointer(&record.size)); value != nil {
+				_ = api.setAXValue(window, attr("AXSize"), value)
+				capture.release(value)
+			}
+		}
+		if record.hasPosition {
+			if value := api.axValueMake(1, unsafe.Pointer(&record.position)); value != nil {
+				_ = api.setAXValue(window, attr("AXPosition"), value)
+				capture.release(value)
+			}
+		}
+	})
+	return nil
 }
