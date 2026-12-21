@@ -353,6 +353,16 @@ func (r *hostRuntime) NewDisplayController(displayID uint32) screencast.Controll
 	if controller == nil {
 		return nil
 	}
+	if !screenLocked() {
+		window, err := screencast.FrontmostWindow()
+		if err == nil {
+			if err := controller.Send(screencast.Input{Action: "show_window", WindowID: window.ID}); err != nil {
+				r.logInfo("screen cast auto app: "+err.Error(), nil)
+			} else {
+				r.logInfo("screen cast auto app: "+window.Owner, nil)
+			}
+		}
+	}
 	r.autoUnlockScreen(controller)
 	return r.wrapScreenController(controller)
 }

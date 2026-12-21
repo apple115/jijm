@@ -139,6 +139,96 @@ func (w *windowInput) acceptsKeys() (matches bool) {
 	return matches
 }
 
+// FrontmostWindow returns the frontmost capturable normal app window on the
+// physical main display. It is used to make a new virtual desktop immediately
+// usable instead of requiring the viewer to pick an app first.
+func FrontmostWindow() (Window, error) {
+	api, err := loadWindowInput()
+	if err != nil {
+		return Window{}, err
+	}
+	input, err := loadInput()
+	if err != nil {
+		return Window{}, err
+	}
+	capture, err := loadCapture()
+	if err != nil {
+		return Window{}, err
+	}
+	if api.copyInfo == nil {
+		return Window{}, errors.New("window list is unavailable")
+	}
+	mainBounds := input.bounds(capture.mainDisplayID())
+	if mainBounds.Width <= 1 || mainBounds.Height <= 1 {
+		return Window{}, errors.New("main display bounds are unavailable")
+	}
+	var selected Window
+	withPool(func() {
+		const onScreenOnly = 1 << 0
+		const excludeDesktopElements = 1 << 4
+		list := api.copyInfo(onScreenOnly|excludeDesktopElements, 0)
+		if list == 0 {
+			return
+		}
+		defer releaseObject(list)
+		count := objc.Send[uint64](list, objc.RegisterName("count"))
+		dictValue := func(dict objc.ID, key string) objc.ID {
+			name := objc.ID(objc.GetClass("NSString")).Send(
+				objc.RegisterName("stringWithUTF8String:"), key,
+			)
+			return dict.Send(objc.RegisterName("objectForKey:"), name)
+		}
+		stringValue := func(dict objc.ID, key string) string {
+			value := dictValue(dict, key)
+			if value == 0 || !objc.Send[bool](value, objc.RegisterName("respondsToSelector:"), selUTF8String) {
+				return ""
+			}
+			return objcString(value)
+		}
+		for i := uint64(0); i < count; i++ {
+			info := list.Send(objc.RegisterName("objectAtIndex:"), i)
+			if objc.Send[int32](dictValue(info, "kCGWindowLayer"), objc.RegisterName("intValue")) != 0 {
+				continue
+			}
+			if objc.Send[float64](dictValue(info, "kCGWindowAlpha"), objc.RegisterName("doubleValue")) <= 0.01 {
+				continue
+			}
+			frame := dictValue(info, "kCGWindowBounds")
+			if frame == 0 {
+				continue
+			}
+			number := func(key string) float64 {
+				return objc.Send[float64](dictValue(frame, key), objc.RegisterName("doubleValue"))
+			}
+			x, y, w, h := number("X"), number("Y"), number("Width"), number("Height")
+			if w <= 1 || h <= 1 {
+				continue
+			}
+			cx, cy := x+w/2, y+h/2
+			if cx < mainBounds.X || cx >= mainBounds.X+mainBounds.Width ||
+				cy < mainBounds.Y || cy >= mainBounds.Y+mainBounds.Height {
+				continue
+			}
+			id := objc.Send[uint32](dictValue(info, "kCGWindowNumber"), objc.RegisterName("unsignedIntValue"))
+			if id == 0 {
+				continue
+			}
+			title := stringValue(info, "kCGWindowName")
+			owner := stringValue(info, "kCGWindowOwnerName")
+			candidate := windowCandidate{ID: id, Title: title, Owner: owner, Width: int(w), Height: int(h)}
+			if !capturableWindow(candidate) {
+				continue
+			}
+			selected = Window{ID: id, Title: trimWindowLabel(title), Owner: trimWindowLabel(owner)}
+			return
+		}
+	})
+	if selected.ID == 0 {
+		return Window{}, errors.New("no capturable app window is open on the main display")
+	}
+	return selected, nil
+}
+
 func (w *windowInput) post(api *inputAPI, event unsafe.Pointer, point *screenPoint, bounds cgRect) {
 	if point != nil {
 		// Route mouse events to the selected window without activating the app

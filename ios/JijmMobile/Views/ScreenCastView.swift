@@ -537,7 +537,7 @@ struct ScreenCastView: View {
             HStack(spacing: 5) {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: 12, weight: .semibold))
-                Text(selectedAppName ?? "选择 App")
+                Text(selectedAppName ?? "切换 App")
                     .font(.system(size: 12.5, weight: .semibold))
                     .lineLimit(1)
                     .frame(maxWidth: 72, alignment: .leading)
@@ -548,7 +548,7 @@ struct ScreenCastView: View {
             .jijmFloatingSurface(in: Capsule(), interactive: true)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(selectedAppName.map { "当前 App：\($0)，点按切换" } ?? "选择 App")
+        .accessibilityLabel(selectedAppName.map { "当前 App：\($0)，点按切换" } ?? "切换 App")
         .accessibilityIdentifier("screenCast.apps.open")
     }
 
@@ -594,12 +594,10 @@ struct ScreenCastView: View {
 
     private func detachedGlassTrackpad(picture: CGRect, stageSize: CGSize) -> some View {
         ZStack {
-            if selectedAppName != nil || !inputEnabled {
-                Text(inputEnabled ? "触控板" : (locked ? "只看模式" : "等待画面"))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.muted.opacity(0.55))
-                    .allowsHitTesting(false)
-            }
+            Text(inputEnabled ? "触控板" : (locked ? "只看模式" : "等待画面"))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.muted.opacity(0.55))
+                .allowsHitTesting(false)
 
             if receivedFrame && error == nil {
                 ScreenCastTrackpad(
@@ -624,22 +622,6 @@ struct ScreenCastView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(trackpadShape)
         .jijmFloatingSurface(in: trackpadShape, interactive: true)
-        .overlay {
-            if inputEnabled && selectedAppName == nil {
-                Button {
-                    showApps = true
-                } label: {
-                    Label("先选择 App 再操作", systemImage: "square.grid.2x2")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .jijmFloatingSurface(in: Capsule(), interactive: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("screenCast.apps.hint")
-            }
-        }
         .overlay {
             if receivedFrame && error == nil {
                 GeometryReader { proxy in
