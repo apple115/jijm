@@ -377,8 +377,6 @@ struct ScreenCastView: View {
                     virtualGlassToolbar()
                     portraitTrackpadArea(picture: picture, stageSize: stageSize)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, 20)
                 }
                 .frame(height: bottomReserve)
             }
@@ -627,6 +625,16 @@ struct ScreenCastView: View {
         .accessibilityLabel(label)
     }
 
+    private var trackpadShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: 24,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: 24,
+            style: .continuous
+        )
+    }
+
     private func detachedGlassTrackpad(picture: CGRect, stageSize: CGSize) -> some View {
         ZStack {
             Text(inputEnabled ? "触控板" : (locked ? "只看模式" : "等待画面"))
@@ -655,8 +663,8 @@ struct ScreenCastView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .jijmFloatingSurface(in: RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
+        .contentShape(trackpadShape)
+        .jijmFloatingSurface(in: trackpadShape, interactive: true)
         .overlay {
             if receivedFrame && error == nil {
                 GeometryReader { proxy in
@@ -677,7 +685,7 @@ struct ScreenCastView: View {
                         .frame(width: zone)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .clipShape(trackpadShape)
                 .allowsHitTesting(false)
             }
         }
