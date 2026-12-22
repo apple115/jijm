@@ -676,3 +676,85 @@ func TestWorkspaceMonitorLinePatch(t *testing.T) {
 		t.Fatalf("patch = %s (+%d -%d)", patch, added, deleted)
 	}
 }
+
+func TestWorkspaceShellAndDotfileFixes(t *testing.T) {
+	// Codex /bin/zsh -lc wrapper with multiline heredoc
+	codexCmd := "/bin/zsh -lc \"cat >> internal/mobilehost/bot_tools_test.go <<'EOF'\nfunc TestX() {}\nEOF\ngo test ./internal/mobilehost\""
+	sc := workspaceShellWriteScope(codexCmd, "/repo")
+	if len(sc.targets) != 1 || sc.targets[0] != "internal/mobilehost/bot_tools_test.go" {
+		t.Fatalf("codex zsh -lc targets = %v unk=%v", sc.targets, sc.unknown)
+	}
+
+	// PATH=... node <<'EOF' writing only to /tmp must not claim repo or unknown
+	tmpNode := "PATH=/opt/homebrew/bin:$PATH node <<'EOF'\nconst fs=require('fs');\nfor (const id of ['a']) {\n  fs.writeFileSync('/tmp/'+id+'.html', 'x');\n}\nEOF\n"
+	sc = workspaceShellWriteScope(tmpNode, "/repo")
+	if len(sc.targets) != 0 || sc.unknown {
+		t.Fatalf("tmp node scope = %+v, want empty known", sc)
+	}
+
+	// git apply --cached --check is dry-run
+	sc = workspaceShellWriteScope("git apply --cached --check /tmp/slice.patch", "/repo")
+	if len(sc.targets) != 0 || sc.unknown {
+		t.Fatalf("git apply --check scope = %+v, want empty known", sc)
+	}
+
+	// sed -i .bak skips backup suffix argument
+	sc = workspaceShellWriteScope("sed -i .bak 's/a/b/' internal/app/a.go", "/repo")
+	if len(sc.targets) != 1 || sc.targets[0] != "internal/app/a.go" {
+		t.Fatalf("sed -i .bak targets = %v", sc.targets)
+	}
+
+	// gofmt -w cmd/ internal/ keeps directory trailing slash
+	sc = workspaceShellWriteScope("gofmt -w cmd/ internal/", "/repo")
+	if len(sc.targets) != 2 || sc.targets[0] != "cmd/" || sc.targets[1] != "internal/" {
+		t.Fatalf("gofmt dirs targets = %v", sc.targets)
+	}
+
+	// Dotfiles allowed; .git and .ryugi still skipped; builder/ allowed
+	for _, allowed := range []string{".gitignore", ".github/workflows/ci.yml", ".env", "builder/gen.go"} {
+		if _, ok := workspaceMonitorRel("/repo", "/repo/"+allowed); !ok {
+			t.Fatalf("expected %q to be monitored", allowed)
+		}
+	}
+	for _, skipped := range []string{".git/config", ".ryugi/state.json", ".DS_Store", "node_modules/a.js"} {
+		if _, ok := workspaceMonitorRel("/repo", "/repo/"+skipped); ok {
+			t.Fatalf("expected %q to be skipped", skipped)
+		}
+	}
+
+	// Sequential closed claim in same chat must not block inferred fallback
+	rt := NewChatRuntime(SessionConfig{Cwd: "/repo"})
+	now := time.Now()
+	prev := &workspaceToolClaim{root: "/repo", chatID: "c1", itemID: "t1", open: false, start: now.Add(-time.Second), end: now.Add(-100 * time.Millisecond)}
+	cur := &workspaceToolClaim{root: "/repo", chatID: "c1", itemID: "t2", open: true, fallback: true, start: now}
+	otherChat := &workspaceToolClaim{root: "/repo", chatID: "c2", itemID: "t3", open: false, start: now.Add(-time.Second), end: now.Add(-100 * time.Millisecond)}
+	rt.workspaceClaims = []*workspaceToolClaim{prev, cur}
+	if rt.otherClaimsActive(cur, "/repo", now) {
+		t.Fatal("same-chat closed claim blocked inferred fallback")
+	}
+	rt.workspaceClaims = append(rt.workspaceClaims, otherChat)
+	if !rt.otherClaimsActive(cur, "/repo", now) {
+		t.Fatal("other-chat recent claim should block inferred fallback")
+	}
+
+	// Codex fileChange produces exact claim paths
+	fc := json.RawMessage(`{"type":"fileChange","changes":[{"path":"/repo/a.go","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-a\n+b\n"}]}`)
+	claim := workspaceClaimForTool("Edit", fc, "/repo")
+	if claim == nil || !claim.exact[workspaceCanonicalPath("/repo/a.go")] {
+		t.Fatalf("codex fileChange claim = %+v", claim)
+	}
+}
+
+func TestWorkspacePythonMultilineLists(t *testing.T) {
+	forListCmd := "python3 - <<'PY'\nfrom pathlib import Path\nfor file in [\n    'a.proto', # keep comment\n    'b.proto',\n]:\n    p = Path(file)\n    p.write_text(p.read_text().replace('x', 'y'))\nPY"
+	sc := workspaceShellWriteScope(forListCmd, "/repo")
+	if len(sc.targets) != 2 || sc.targets[0] != "a.proto" || sc.targets[1] != "b.proto" || sc.unknown {
+		t.Fatalf("multiline for-list targets = %v unk=%v", sc.targets, sc.unknown)
+	}
+
+	assignListCmd := "python3 - <<'PY'\nfrom pathlib import Path\npaths = [\n    'a.go',\n    'b.go',\n]\nfor p in paths:\n    Path(p).write_text('ok')\nPY"
+	sc = workspaceShellWriteScope(assignListCmd, "/repo")
+	if len(sc.targets) != 2 || sc.targets[0] != "a.go" || sc.targets[1] != "b.go" || sc.unknown {
+		t.Fatalf("multiline list assign targets = %v unk=%v", sc.targets, sc.unknown)
+	}
+}

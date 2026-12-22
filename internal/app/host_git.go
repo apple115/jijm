@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/git"
 	"jijm/internal/host"
 	"jijm/internal/review"
@@ -806,10 +807,7 @@ func applyReviewPatchReverse(patch, newText string) (string, error) {
 	return reviewJoinLines(old), nil
 }
 
-type reviewLineEdit struct {
-	kind byte
-	text string
-}
+type reviewLineEdit = core.LineEdit
 
 func remoteReviewUnifiedDiff(oldPath, newPath, oldText, newText string) string {
 	if oldPath == "" && newPath == "" {
@@ -854,102 +852,15 @@ func reviewDiffName(name string) string {
 }
 
 func reviewFileLines(text string) []string {
-	if text == "" {
-		return nil
-	}
-	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	return core.SplitLines(text)
 }
 
 func reviewJoinLines(lines []string) string {
-	if len(lines) == 0 {
-		return ""
-	}
-	return strings.Join(lines, "\n") + "\n"
+	return core.JoinLines(lines)
 }
 
 func reviewLineEdits(a, b []string) []reviewLineEdit {
-	const maxLines = 20000
-	const maxDistance = 1500
-	if len(a)+len(b) > maxLines {
-		return reviewWholeReplacement(a, b)
-	}
-	n, m := len(a), len(b)
-	v := map[int]int{1: 0}
-	var trace []map[int]int
-	for d := 0; d <= n+m; d++ {
-		snapshot := make(map[int]int, len(v))
-		for k, x := range v {
-			snapshot[k] = x
-		}
-		trace = append(trace, snapshot)
-		for k := -d; k <= d; k += 2 {
-			var x int
-			if k == -d || (k != d && v[k-1] < v[k+1]) {
-				x = v[k+1]
-			} else {
-				x = v[k-1] + 1
-			}
-			y := x - k
-			for x < n && y < m && a[x] == b[y] {
-				x, y = x+1, y+1
-			}
-			v[k] = x
-			if x >= n && y >= m {
-				return reviewBacktrack(trace, a, b)
-			}
-		}
-		if d > maxDistance {
-			break
-		}
-	}
-	return reviewWholeReplacement(a, b)
-}
-
-func reviewBacktrack(trace []map[int]int, a, b []string) []reviewLineEdit {
-	x, y := len(a), len(b)
-	var reversed []reviewLineEdit
-	for d := len(trace) - 1; d >= 0; d-- {
-		v := trace[d]
-		k := x - y
-		var prevK int
-		if k == -d || (k != d && v[k-1] < v[k+1]) {
-			prevK = k + 1
-		} else {
-			prevK = k - 1
-		}
-		prevX := v[prevK]
-		prevY := prevX - prevK
-		for x > prevX && y > prevY {
-			reversed = append(reversed, reviewLineEdit{kind: ' ', text: a[x-1]})
-			x, y = x-1, y-1
-		}
-		if d == 0 {
-			break
-		}
-		if x == prevX {
-			reversed = append(reversed, reviewLineEdit{kind: '+', text: b[prevY]})
-			y--
-		} else {
-			reversed = append(reversed, reviewLineEdit{kind: '-', text: a[prevX]})
-			x--
-		}
-	}
-	edits := make([]reviewLineEdit, len(reversed))
-	for i := range reversed {
-		edits[len(reversed)-1-i] = reversed[i]
-	}
-	return edits
-}
-
-func reviewWholeReplacement(a, b []string) []reviewLineEdit {
-	edits := make([]reviewLineEdit, 0, len(a)+len(b))
-	for _, line := range a {
-		edits = append(edits, reviewLineEdit{kind: '-', text: line})
-	}
-	for _, line := range b {
-		edits = append(edits, reviewLineEdit{kind: '+', text: line})
-	}
-	return edits
+	return core.LineEdits(a, b)
 }
 
 func writeReviewHunks(b *strings.Builder, edits []reviewLineEdit) {
@@ -957,7 +868,7 @@ func writeReviewHunks(b *strings.Builder, edits []reviewLineEdit) {
 	prefixNew := make([]int, len(edits)+1)
 	for i, e := range edits {
 		prefixOld[i+1], prefixNew[i+1] = prefixOld[i], prefixNew[i]
-		switch e.kind {
+		switch e.Kind {
 		case ' ':
 			prefixOld[i+1]++
 			prefixNew[i+1]++
@@ -968,13 +879,13 @@ func writeReviewHunks(b *strings.Builder, edits []reviewLineEdit) {
 		}
 	}
 	for i := 0; i < len(edits); {
-		if edits[i].kind == ' ' {
+		if edits[i].Kind == ' ' {
 			i++
 			continue
 		}
 		start, last, j := i, i, i
 		for j < len(edits) {
-			if edits[j].kind != ' ' {
+			if edits[j].Kind != ' ' {
 				last = j
 			}
 			if j-last > 2*remoteReviewDiffContext {
@@ -982,11 +893,11 @@ func writeReviewHunks(b *strings.Builder, edits []reviewLineEdit) {
 			}
 			j++
 		}
-		for n := 0; start > 0 && n < remoteReviewDiffContext && edits[start-1].kind == ' '; n++ {
+		for n := 0; start > 0 && n < remoteReviewDiffContext && edits[start-1].Kind == ' '; n++ {
 			start--
 		}
 		end := last + 1
-		for n := 0; end < len(edits) && n < remoteReviewDiffContext && edits[end].kind == ' '; n++ {
+		for n := 0; end < len(edits) && n < remoteReviewDiffContext && edits[end].Kind == ' '; n++ {
 			end++
 		}
 		oldCount := prefixOld[end] - prefixOld[start]
@@ -1000,8 +911,8 @@ func writeReviewHunks(b *strings.Builder, edits []reviewLineEdit) {
 		}
 		fmt.Fprintf(b, "@@ -%d,%d +%d,%d @@\n", oldFrom, oldCount, newFrom, newCount)
 		for _, e := range edits[start:end] {
-			b.WriteByte(e.kind)
-			b.WriteString(e.text)
+			b.WriteByte(e.Kind)
+			b.WriteString(e.Text)
 			b.WriteByte('\n')
 		}
 		i = end

@@ -9,11 +9,12 @@ import (
 	"strconv"
 	"strings"
 
+	"jijm/internal/core"
 	"jijm/internal/host"
 )
 
-const chatFileLimit = 64
-const chatFileTextLimit = 128 * 1024
+const chatFileLimit = core.ChatFileLimit
+const chatFileTextLimit = core.ChatFileTextLimit
 
 // chatChangeOpenLimit is how many changed files a reply draws expanded. A
 // longer turn starts as one summary line, so a big batch of edits never
@@ -221,10 +222,7 @@ func chatFileDestination(dest string) (chatFileRef, bool) {
 }
 
 func chatFilePath(path string) bool {
-	return path != "" && path != "." && path != ".." && len(path) <= 4096 &&
-		!strings.ContainsAny(path, "\x00\r\n\t") && !strings.Contains(path, "://") &&
-		(!strings.HasPrefix(path, "~") || (strings.HasPrefix(path, "~/") && len(path) > 2)) &&
-		!strings.HasPrefix(path, "//")
+	return core.ChatFilePathValid(path)
 }
 
 // chatInlineCodeExts are the extensions an extensionless-directory context

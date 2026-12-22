@@ -66,6 +66,32 @@ func projectToolInput(raw json.RawMessage) json.RawMessage {
 	return append(json.RawMessage(nil), trimmed...)
 }
 
+func projectToolFiles(files []core.ChatFileRef) []remote.ChatFileRef {
+	var out []remote.ChatFileRef
+	for _, ref := range files {
+		if !ref.Tool || ref.Dir || (!ref.Counted && ref.Patch == "" && ref.BeforeSnapshot == "" && ref.AfterSnapshot == "") {
+			continue
+		}
+		out = append(out, remote.ChatFileRef{
+			Path:           ref.Path,
+			Dir:            ref.Dir,
+			Line:           ref.Line,
+			Tool:           ref.Tool,
+			Counted:        ref.Counted,
+			Added:          ref.Added,
+			Deleted:        ref.Deleted,
+			Patch:          ref.Patch,
+			BeforeSnapshot: ref.BeforeSnapshot,
+			AfterSnapshot:  ref.AfterSnapshot,
+			BeforeText:     ref.BeforeText,
+			AfterText:      ref.AfterText,
+			Confidence:     ref.Confidence,
+			Truncated:      ref.Truncated,
+		})
+	}
+	return out
+}
+
 func projectChatItem(item core.ChatItem) remote.ChatItem {
 	id := item.DocID
 	if id == "" {
@@ -81,6 +107,7 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 		ToolDetail:      TruncateUTF8(item.ToolDetail, toolSummaryLimit),
 		ToolSummary:     TruncateUTF8(item.ToolSummary, toolSummaryLimit),
 		ToolInput:       projectToolInput(item.ToolInput),
+		Files:           projectToolFiles(item.Files),
 		ToolDone:        item.ToolDone,
 		ToolOK:          item.ToolOK,
 		ToolUnknown:     item.ToolUnknown,

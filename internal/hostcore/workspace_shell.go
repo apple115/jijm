@@ -32,6 +32,8 @@ var (
 	rePyAssignStr         = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*['"]([^'"]+)['"]\s*(?:#.*)?$`)
 	rePyAlias             = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:#.*)?$`)
 	rePyForList           = regexp.MustCompile(`^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+\[`)
+	rePyForVar            = regexp.MustCompile(`^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([A-Za-z_][A-Za-z0-9_]*)\s*:`)
+	rePyAssignList        = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\[`)
 	rePyOpenCall          = regexp.MustCompile(`\bopen\s*\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)`)
 	rePyWriteMeth         = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*|Path\s*\([^()\n]*\)|'[^'\n]*'|"[^"\n]*")\.(write_text|write_bytes|unlink)\s*\(`)
 	rePyOpenMeth          = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*|Path\s*\([^()\n]*\))\.open\s*\(`)
@@ -44,7 +46,7 @@ var (
 	rePyMaskAssignStr     = regexp.MustCompile(`^\s*[A-Za-z_][A-Za-z0-9_]*\s*=\s*['"][^'"]*['"]\s*(?:#.*)?$`)
 	rePyMaskAlias         = regexp.MustCompile(`^\s*[A-Za-z_][A-Za-z0-9_]*\s*=\s*[A-Za-z_][A-Za-z0-9_]*\s*(?:#.*)?$`)
 	reJSAssign            = regexp.MustCompile(`^\s*(?:const|let|var)?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*['"]([^'"]+)['"]\s*;?\s*$`)
-	reJSWrite             = regexp.MustCompile(`\b(?:fs(?:\.promises)?|require\(['"]fs['"]\))\.(writeFileSync|writeFile|appendFileSync|appendFile|unlinkSync|unlink|renameSync|rename|copyFileSync|copyFile)\s*\(([^)]*)\)`)
+	reJSWrite             = regexp.MustCompile(`\b(?:fs(?:\.promises)?|require\(['"]fs['"]\))\.(writeFileSync|writeFile|appendFileSync|appendFile|unlinkSync|unlink|rmSync|rm|renameSync|rename|copyFileSync|copyFile)\s*\(([^)]*)\)`)
 
 	reQuotedPath = regexp.MustCompile(`['"]([^'"\n]+)['"]`)
 	reShellVar   = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?`)
@@ -56,8 +58,30 @@ var (
 // heredoc payloads are only parsed for Python/Node interpreters with string
 // literals masked so fixture paths inside test source cannot become claims.
 func workspaceShellWriteScope(command, root string) workspaceWriteScope {
+	return workspaceShellWriteScopeInCwd(command, root, "")
+}
+
+func workspaceShellWriteScopeInCwd(command, root, cwd string) workspaceWriteScope {
 	root = workspaceCanonicalPath(root)
 	st := &workspaceShellState{cwd: ".", cwdKnown: true, vars: map[string]string{"PWD": root, "HOME": os.Getenv("HOME")}}
+	if cwd = strings.TrimSpace(cwd); cwd != "" {
+		st.changeDir(cwd, root)
+		if !st.cwdKnown {
+			return st.scope
+		}
+	}
+	processShellScript(command, st, root, 0)
+	return st.scope
+}
+
+func processShellScript(command string, st *workspaceShellState, root string, depth int) {
+	if depth > 3 {
+		return
+	}
+	if inner, ok := unwrapShellInvocation(command); ok {
+		processShellScript(inner, st, root, depth+1)
+		return
+	}
 	lines := strings.Split(strings.ReplaceAll(command, "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
@@ -65,7 +89,7 @@ func workspaceShellWriteScope(command, root string) workspaceWriteScope {
 		if loc != nil {
 			delim := loc[1]
 			script := workspaceScriptKind(line)
-			processShellLine(line, st, root)
+			processShellLine(line, st, root, depth)
 			var body []string
 			for i+1 < len(lines) && strings.TrimRight(lines[i+1], "\r") != delim {
 				i++
@@ -85,15 +109,141 @@ func workspaceShellWriteScope(command, root string) workspaceWriteScope {
 			}
 			continue
 		}
-		processShellLine(line, st, root)
+		processShellLine(line, st, root, depth)
 	}
-	return st.scope
+}
+
+// unwrapShellInvocation unwraps a top-level `bash -c ...`, `sh -c ...`, or
+// `/bin/zsh -lc "..."` wrapper whose quoted command body may span multiple
+// lines (including adjacent quoted segments like `"..."'...'`).
+func unwrapShellInvocation(command string) (string, bool) {
+	s := strings.TrimSpace(strings.ReplaceAll(command, "\r\n", "\n"))
+	if s == "" {
+		return "", false
+	}
+	pos := 0
+	readWord := func() (word string, ok bool) {
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+			pos++
+		}
+		if pos >= len(s) || s[pos] == '\n' {
+			return "", false
+		}
+		var b strings.Builder
+		var quote byte
+		started := false
+		for pos < len(s) {
+			c := s[pos]
+			if quote != 0 {
+				if quote == '\'' {
+					if c == '\'' {
+						quote = 0
+						pos++
+						continue
+					}
+					b.WriteByte(c)
+					pos++
+					continue
+				}
+				// double quote
+				if c == '\\' && pos+1 < len(s) {
+					next := s[pos+1]
+					if next == '"' || next == '\\' || next == '$' || next == '`' || next == '\n' {
+						if next != '\n' {
+							b.WriteByte(next)
+						}
+						pos += 2
+						continue
+					}
+				}
+				if c == '"' {
+					quote = 0
+					pos++
+					continue
+				}
+				b.WriteByte(c)
+				pos++
+				continue
+			}
+			if c == ' ' || c == '\t' || c == '\n' {
+				break
+			}
+			if c == '\'' || c == '"' {
+				quote = c
+				started = true
+				pos++
+				continue
+			}
+			if c == '\\' && pos+1 < len(s) {
+				b.WriteByte(s[pos+1])
+				started = true
+				pos += 2
+				continue
+			}
+			b.WriteByte(c)
+			started = true
+			pos++
+		}
+		return b.String(), started || b.Len() > 0
+	}
+	var cmd string
+	for {
+		w, ok := readWord()
+		if !ok {
+			return "", false
+		}
+		if isEnvAssignment(w) {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(w))
+		if base == "env" || base == "command" || base == "time" || base == "nohup" || base == "sudo" {
+			continue
+		}
+		cmd = base
+		break
+	}
+	if cmd != "bash" && cmd != "sh" && cmd != "zsh" {
+		return "", false
+	}
+	for {
+		flag, ok := readWord()
+		if !ok || !strings.HasPrefix(flag, "-") || flag == "--" {
+			return "", false
+		}
+		if !strings.HasPrefix(flag, "--") && strings.ContainsRune(flag[1:], 'c') {
+			body, ok := readWord()
+			if !ok {
+				return "", false
+			}
+			if strings.TrimSpace(s[pos:]) != "" {
+				return "", false
+			}
+			return body, true
+		}
+	}
 }
 
 func workspaceScriptKind(header string) string {
 	for _, seg := range workspaceShellSegments(header) {
 		words := workspaceShellWords(seg)
 		if len(words) == 0 || !strings.Contains(seg, "<<") {
+			continue
+		}
+		for len(words) > 0 && isEnvAssignment(words[0]) {
+			words = words[1:]
+		}
+		for len(words) > 1 {
+			w := strings.ToLower(filepath.Base(stripQuotes(words[0])))
+			if w == "sudo" || w == "env" || w == "command" || w == "time" || w == "nohup" {
+				words = words[1:]
+				for len(words) > 0 && (strings.HasPrefix(words[0], "-") || isEnvAssignment(words[0])) {
+					words = words[1:]
+				}
+				continue
+			}
+			break
+		}
+		if len(words) == 0 {
 			continue
 		}
 		cmd := strings.ToLower(filepath.Base(stripQuotes(words[0])))
@@ -111,9 +261,9 @@ func stripQuotes(s string) string {
 	return strings.Trim(s, "'\"")
 }
 
-func processShellLine(line string, st *workspaceShellState, root string) {
+func processShellLine(line string, st *workspaceShellState, root string, depth int) {
 	for _, segment := range workspaceShellSegments(line) {
-		processShellSegment(segment, st, root)
+		processShellSegment(segment, st, root, depth)
 	}
 }
 
@@ -158,7 +308,7 @@ func gitWorktreeFiles(args []string) ([]string, bool) {
 	return files, false
 }
 
-func processShellSegment(segment string, st *workspaceShellState, root string) {
+func processShellSegment(segment string, st *workspaceShellState, root string, depth int) {
 	words := workspaceShellWords(segment)
 	if len(words) == 0 {
 		return
@@ -226,6 +376,13 @@ func processShellSegment(segment string, st *workspaceShellState, root string) {
 		return
 	}
 	for _, target := range redirects {
+		if strings.ContainsAny(target, "$`") {
+			expanded := st.expand(target)
+			if strings.ContainsAny(expanded, "$`") && !isTempOutsidePath(expanded) {
+				st.scope.unknown = true
+				continue
+			}
+		}
 		st.addTarget(target, false, root)
 	}
 	base := args[0]
@@ -265,10 +422,78 @@ func processShellSegment(segment string, st *workspaceShellState, root string) {
 				st.addTarget(a, false, root)
 			}
 		}
-	case "gofmt":
+	case "gofmt", "goimports":
 		if hasWordFlag(rest, "-w") {
 			for _, a := range nonFlagArgs(rest) {
 				st.addTarget(a, st.pathIsDir(a, root), root)
+			}
+		}
+	case "rustfmt", "swiftformat", "black":
+		files := nonFlagArgs(rest)
+		if len(files) == 0 {
+			st.scope.unknown = true
+		} else {
+			for _, a := range files {
+				st.addTarget(a, st.pathIsDir(a, root), root)
+			}
+		}
+	case "clang-format":
+		if hasWordFlag(rest, "-i") {
+			for _, a := range nonFlagArgs(rest) {
+				st.addTarget(a, st.pathIsDir(a, root), root)
+			}
+		}
+	case "prettier":
+		if hasWordFlag(rest, "-w") || hasWordFlag(rest, "--write") {
+			files := nonFlagArgs(rest)
+			if len(files) == 0 {
+				st.scope.unknown = true
+			} else {
+				for _, a := range files {
+					st.addTarget(a, st.pathIsDir(a, root), root)
+				}
+			}
+		}
+	case "eslint":
+		if hasWordFlag(rest, "--fix") {
+			files := nonFlagArgs(rest)
+			if len(files) == 0 {
+				st.scope.unknown = true
+			} else {
+				for _, a := range files {
+					st.addTarget(a, st.pathIsDir(a, root), root)
+				}
+			}
+		}
+	case "ruff":
+		if len(rest) > 0 && (rest[0] == "format" || (rest[0] == "check" && hasWordFlag(rest[1:], "--fix"))) {
+			files := nonFlagArgs(rest[1:])
+			if len(files) == 0 {
+				st.scope.unknown = true
+			} else {
+				for _, a := range files {
+					st.addTarget(a, st.pathIsDir(a, root), root)
+				}
+			}
+		}
+	case "cargo":
+		if len(rest) > 0 && rest[0] == "fmt" {
+			st.scope.unknown = true
+		}
+	case "xcodegen":
+		st.scope.unknown = true
+	case "pod":
+		if len(rest) > 0 && rest[0] == "install" {
+			st.scope.unknown = true
+		}
+	case "bash", "sh", "zsh":
+		for i, a := range rest {
+			if a == "--" {
+				break
+			}
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'c') && i+1 < len(rest) {
+				processShellScript(rest[i+1], st, root, depth+1)
+				break
 			}
 		}
 	case "git":
@@ -282,7 +507,11 @@ func processShellSegment(segment string, st *workspaceShellState, root string) {
 				if unknown {
 					st.scope.unknown = true
 				}
-			case "apply", "cherry-pick", "rebase", "merge", "pull":
+			case "apply":
+				if !hasAnyFlag(rest[1:], "--check", "--stat", "--numstat", "--summary") {
+					st.scope.unknown = true
+				}
+			case "cherry-pick", "rebase", "merge", "pull":
 				st.scope.unknown = true
 			case "reset":
 				for _, a := range rest[1:] {
@@ -295,14 +524,27 @@ func processShellSegment(segment string, st *workspaceShellState, root string) {
 	case "patch":
 		st.scope.unknown = true
 	case "go":
-		if len(rest) > 0 && rest[0] == "fmt" {
-			for _, a := range nonFlagArgs(rest[1:]) {
-				pkg := strings.TrimSuffix(a, "/...")
-				if pkg == "" || pkg == "." || pkg == "./..." {
-					st.addTarget(".", true, root)
-				} else if strings.HasPrefix(pkg, "./") || !filepath.IsAbs(pkg) {
-					st.addTarget(pkg, true, root)
+		if len(rest) > 0 {
+			switch rest[0] {
+			case "fmt":
+				for _, a := range nonFlagArgs(rest[1:]) {
+					pkg := strings.TrimSuffix(a, "/...")
+					if pkg == "" || pkg == "." || pkg == "./..." {
+						st.addTarget(".", true, root)
+					} else if strings.HasPrefix(pkg, "./") || !filepath.IsAbs(pkg) {
+						st.addTarget(pkg, true, root)
+					}
 				}
+			case "mod":
+				if len(rest) > 1 && rest[1] == "tidy" {
+					st.addTarget("go.mod", false, root)
+					st.addTarget("go.sum", false, root)
+				}
+			case "get":
+				st.addTarget("go.mod", false, root)
+				st.addTarget("go.sum", false, root)
+			case "generate":
+				st.scope.unknown = true
 			}
 		}
 	case "touch", "truncate":
@@ -457,6 +699,7 @@ func (st *workspaceShellState) addTarget(raw string, dir bool, root string) {
 	if raw == "" || raw == "/dev/null" || strings.HasPrefix(raw, "&") || workspaceBackupTarget(raw) {
 		return
 	}
+	dir = dir || strings.HasSuffix(raw, "/")
 	// Preserve wildcard tokens as a glob claim instead of cleaning them.
 	if strings.ContainsAny(raw, "*?[") {
 		abs, ok := st.absolute(filepath.Dir(raw), root)
@@ -541,8 +784,14 @@ func sedFileArgs(args []string) []string {
 			i++
 			continue
 		}
+		if a == "-i" {
+			if i+1 < len(args) && (args[i+1] == "" || ((strings.HasPrefix(args[i+1], ".") || strings.HasSuffix(args[i+1], "~")) && len(nonFlagArgs(args[i+2:])) >= 2)) {
+				i++
+			}
+			continue
+		}
 		if strings.HasPrefix(a, "-") {
-			// -i may carry the backup suffix: -i.bak or -i ''.
+			// -i may carry the backup suffix inline: -i.bak.
 			continue
 		}
 		if a == "" {
@@ -582,6 +831,43 @@ func perlFileArgs(args []string) []string {
 		}
 	}
 	return files
+}
+
+func hasAnyFlag(args []string, flags ...string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		for _, f := range flags {
+			if a == f {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTempOutsidePath(p string) bool {
+	p = strings.TrimSpace(p)
+	for _, prefix := range []string{"/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/", "/dev/"} {
+		if strings.HasPrefix(p, prefix) || p == strings.TrimSuffix(prefix, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isOutsideWorkspaceExpr(expr string) bool {
+	expr = strings.TrimSpace(expr)
+	if m := reQuotedPath.FindStringSubmatch(expr); m != nil {
+		if strings.HasPrefix(expr, "'") || strings.HasPrefix(expr, `"`) ||
+			strings.HasPrefix(expr, "f'") || strings.HasPrefix(expr, `f"`) ||
+			strings.HasPrefix(expr, "r'") || strings.HasPrefix(expr, `r"`) ||
+			strings.HasPrefix(expr, "Path(") || strings.HasPrefix(expr, "pathlib.Path(") {
+			return isTempOutsidePath(m[1])
+		}
+	}
+	return false
 }
 
 func hasWordFlag(args []string, flag string) bool {
@@ -975,6 +1261,51 @@ func workspaceOpenArgs(args []string) (fileExpr string, write, known bool) {
 	return fileExpr, w, ok
 }
 
+func collectPyListPaths(origLines, maskLines []string, startLine, bracketCol int) []string {
+	var ps []string
+	depth := 1
+	const maxListLines = 200
+	for j := startLine; j < len(maskLines) && j-startLine < maxListLines; j++ {
+		ml := maskLines[j]
+		ol := ""
+		if j < len(origLines) {
+			ol = origLines[j]
+		}
+		col := 0
+		if j == startLine {
+			col = bracketCol + 1
+		}
+		end := len(ml)
+		for k := col; k < len(ml); k++ {
+			if ml[k] == '[' {
+				depth++
+			} else if ml[k] == ']' {
+				depth--
+				if depth == 0 {
+					end = k
+					break
+				}
+			}
+		}
+		if col < len(ol) {
+			origEnd := end
+			if origEnd > len(ol) {
+				origEnd = len(ol)
+			}
+			for _, idx := range reQuotedPath.FindAllStringSubmatchIndex(ol[col:origEnd], -1) {
+				qStart := col + idx[0]
+				if qStart < len(ml) && (ml[qStart] == '\'' || ml[qStart] == '"') {
+					ps = append(ps, ol[col+idx[2]:col+idx[3]])
+				}
+			}
+		}
+		if depth == 0 {
+			break
+		}
+	}
+	return ps
+}
+
 func workspaceScanPythonScript(script string, st *workspaceShellState, root string) {
 	masked := workspaceMaskPython(script)
 	origLines := strings.Split(script, "\n")
@@ -987,6 +1318,33 @@ func workspaceScanPythonScript(script string, st *workspaceShellState, root stri
 			return nil, false
 		}
 		if strings.Contains(expr, "Path(") {
+			if strings.Contains(expr, "/") {
+				parts := strings.Split(expr, "/")
+				var segs []string
+				okAll := true
+				for _, part := range parts {
+					part = strings.TrimSpace(part)
+					if q := reQuotedPath.FindStringSubmatch(part); q != nil && (strings.HasPrefix(part, "Path(") || strings.HasPrefix(part, "pathlib.Path(") || strings.HasPrefix(part, "'") || strings.HasPrefix(part, `"`)) {
+						segs = append(segs, q[1])
+						continue
+					}
+					if m := regexp.MustCompile(`^(?:pathlib\.)?Path\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$`).FindStringSubmatch(part); m != nil {
+						if ps, ok := varPaths[m[1]]; ok && len(ps) == 1 {
+							segs = append(segs, ps[0])
+							continue
+						}
+					}
+					if ps, ok := varPaths[part]; ok && len(ps) == 1 {
+						segs = append(segs, ps[0])
+						continue
+					}
+					okAll = false
+					break
+				}
+				if okAll && len(segs) > 0 {
+					return []string{filepath.ToSlash(filepath.Join(segs...))}, false
+				}
+			}
 			if q := reQuotedPath.FindStringSubmatch(expr); q != nil {
 				return []string{q[1]}, false
 			}
@@ -1006,6 +1364,9 @@ func workspaceScanPythonScript(script string, st *workspaceShellState, root stri
 		return nil, true
 	}
 	writeTarget := func(expr string, dir bool) {
+		if isOutsideWorkspaceExpr(expr) {
+			return
+		}
 		ps, unresolved := resolve(expr)
 		if unresolved {
 			st.scope.unknown = true
@@ -1026,14 +1387,29 @@ func workspaceScanPythonScript(script string, st *workspaceShellState, root stri
 			// reassigning p before each open(p, 'w').
 			handledAssign := false
 			if m := rePyForList.FindStringSubmatch(ml); m != nil {
-				if idx := strings.Index(ol, "["); idx >= 0 {
-					var ps []string
-					for _, q := range reQuotedPath.FindAllStringSubmatch(ol[idx:], -1) {
-						ps = append(ps, q[1])
+				if idx := strings.Index(ml, "["); idx >= 0 {
+					offset := 0
+					if pos := strings.Index(mlLine, ml); pos >= 0 {
+						offset = pos
 					}
-					if len(ps) > 0 {
+					if ps := collectPyListPaths(origLines, maskLines, i, offset+idx); len(ps) > 0 {
 						varPaths[m[1]] = ps
 					}
+				}
+			} else if m := rePyForVar.FindStringSubmatch(ml); m != nil {
+				if ps, ok := varPaths[m[2]]; ok {
+					varPaths[m[1]] = append([]string(nil), ps...)
+				}
+			} else if m := rePyAssignList.FindStringSubmatch(ml); m != nil {
+				if idx := strings.Index(ml, "["); idx >= 0 {
+					offset := 0
+					if pos := strings.Index(mlLine, ml); pos >= 0 {
+						offset = pos
+					}
+					if ps := collectPyListPaths(origLines, maskLines, i, offset+idx); len(ps) > 0 {
+						varPaths[m[1]] = ps
+					}
+					handledAssign = true
 				}
 			} else if rePyMaskAssignPath.MatchString(ml) {
 				if m := rePyAssignPath.FindStringSubmatch(ol); m != nil {
@@ -1211,6 +1587,9 @@ func workspaceScanJSScript(script string, st *workspaceShellState, root string) 
 		return nil, true
 	}
 	writeTarget := func(expr string, dir bool) {
+		if isOutsideWorkspaceExpr(expr) {
+			return
+		}
 		ps, unresolved := resolve(expr)
 		if unresolved {
 			st.scope.unknown = true
@@ -1228,7 +1607,7 @@ func workspaceScanJSScript(script string, st *workspaceShellState, root string) 
 		switch m[1] {
 		case "writeFileSync", "writeFile", "appendFileSync", "appendFile":
 			writeTarget(args[0], false)
-		case "unlinkSync", "unlink":
+		case "unlinkSync", "unlink", "rmSync", "rm":
 			writeTarget(args[0], false)
 		case "renameSync", "rename", "copyFileSync", "copyFile":
 			writeTarget(args[len(args)-1], false)

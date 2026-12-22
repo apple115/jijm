@@ -395,3 +395,168 @@ func TestAgentChangeMissingCompletionStillShowsEdit(t *testing.T) {
 		t.Fatalf("old chat edit should remain visible: %+v", files)
 	}
 }
+
+func TestAgentChangeCrossEngineAndPatchEdgeCases(t *testing.T) {
+	// Codex fileChange (add, update, delete)
+	codex := json.RawMessage(`{"type":"fileChange","changes":[
+		{"path":"new.md","kind":{"type":"add"},"diff":"# Hi\nline2\n"},
+		{"path":"mod.go","kind":{"type":"update"},"diff":"@@ -1,2 +1,2 @@\n-old\n+new\n ctx\n"},
+		{"path":"del.go","kind":"delete","diff":"@@ -1,1 +0,0 @@\n-bye\n"}
+	]}`)
+	refs := chatToolFiles("Edit", codex)
+	if len(refs) != 3 || refs[0].Path != "new.md" || refs[0].Added != 2 || refs[1].Added != 1 || refs[1].Deleted != 1 || !refs[2].Ops[0].DeleteFile {
+		t.Fatalf("codex refs = %+v", refs)
+	}
+
+	// Claude MultiEdit with old_string/new_string
+	multi := json.RawMessage(`{"file_path":"a.go","edits":[{"old_string":"a\n","new_string":"b\n"},{"old_string":"c\n","new_string":"d\n","replace_all":true}]}`)
+	refs = chatToolFiles("MultiEdit", multi)
+	if len(refs) != 1 || len(refs[0].Ops) != 2 || refs[0].Ops[0].OldText != "a\n" || !refs[0].Ops[1].ReplaceAll {
+		t.Fatalf("claude MultiEdit = %+v", refs)
+	}
+
+	// Agy edit_file Target/Replacement and Edits
+	agySingle := json.RawMessage(`{"Path":"x.go","Target":"old","Replacement":"new"}`)
+	if r := chatToolFiles("edit_file", agySingle); len(r) != 1 || len(r[0].Ops) != 1 || r[0].Ops[0].NewText != "new" {
+		t.Fatalf("agy single = %+v", r)
+	}
+	agyMulti := json.RawMessage(`{"Path":"x.go","Edits":[{"Target":"a","Replacement":"b"}]}`)
+	if r := chatToolFiles("edit_file", agyMulti); len(r) != 1 || len(r[0].Ops) != 1 || r[0].Ops[0].OldText != "a" {
+		t.Fatalf("agy multi = %+v", r)
+	}
+
+	// apply_patch Add File counts, context hunk @@ func foo(), Delete File op
+	patch := "*** Begin Patch\n*** Add File: add.go\n+package p\n+var x = 1\n*** Update File: upd.go\n@@ func foo()\n-old\n+new\n*** Delete File: rm.go\n*** End Patch\n"
+	pIn, _ := json.Marshal(map[string]string{"patch": patch})
+	pRefs := chatToolFiles("apply_patch", pIn)
+	if len(pRefs) != 3 {
+		t.Fatalf("apply_patch refs = %+v", pRefs)
+	}
+	if a, d := agentOpsCounts(pRefs[0].Ops); a != 2 || d != 0 {
+		t.Fatalf("Add File counts = +%d -%d", a, d)
+	}
+	if a, d := agentOpsCounts(pRefs[1].Ops); a != 1 || d != 1 {
+		t.Fatalf("Update File context-hunk counts = +%d -%d", a, d)
+	}
+	if len(pRefs[2].Ops) != 1 || !pRefs[2].Ops[0].DeleteFile {
+		t.Fatalf("Delete File op = %+v", pRefs[2])
+	}
+
+	// Ambiguous replace must fail instead of guessing LastIndex.
+	if _, ok := agentChangeBeforeAfter("return err\nfoo()\nreturn err\n", []chatFileEdit{{Kind: "replace", OldText: "return nil", NewText: "return err"}}); ok {
+		t.Fatal("ambiguous replace claimed an exact inverse")
+	}
+
+	// Pure deletion hunk with no context must fail instead of inserting at EOF.
+	delPatch := "@@\n-deleted()\n"
+	if _, ok := agentChangeBeforeAfter("keep()\n", []chatFileEdit{{Kind: "patch", Patch: delPatch}}); ok {
+		t.Fatal("pure deletion patch hunk claimed an exact inverse")
+	}
+
+	// Write with Overwrite=true cannot pretend file was newly created.
+	if _, ok := agentChangeBeforeAfter("package p\n", []chatFileEdit{{Kind: "write", NewText: "package p\n", Overwrite: true}}); ok {
+		t.Fatal("overwrite write claimed creation inverse")
+	}
+}
+
+func TestAgentChangeCacheInvalidatesOnSecondEdit(t *testing.T) {
+	a, _, chat, _, posted := agentChangesFixture(t)
+	mainPath := filepath.Join(a.projects[0].Path, "main.go")
+	v1 := "package p\n\nfunc a() {\n\ttwo()\n}\n"
+	if err := os.WriteFile(mainPath, []byte(v1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	chat.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "edit"},
+		{ID: "t1", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"main.go","old_string":"\tone()\n","new_string":"\ttwo()\n"}`)},
+	}
+	chat.touchItems()
+	a.loadActiveMirror(chat)
+	f1 := a.agentChangeFiles()[0]
+	a.loadAgentChangeFile(f1)
+	for i := 0; i < 40; i++ {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(15 * time.Millisecond):
+		}
+		if c := a.agentChanges.files[f1.key()]; c.loaded {
+			break
+		}
+	}
+	if got := a.agentChanges.files[f1.key()]; !got.loaded || got.text != v1 {
+		t.Fatalf("first load = %+v", got)
+	}
+	// Second edit updates disk and adds a new op; loadAgentChangeFile must reload.
+	v2 := "package p\n\nfunc a() {\n\tthree()\n}\n"
+	if err := os.WriteFile(mainPath, []byte(v2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	chat.items = append(chat.items, ChatItem{
+		ID: "t2", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
+		ToolInput: json.RawMessage(`{"file_path":"main.go","old_string":"\ttwo()\n","new_string":"\tthree()\n"}`),
+	})
+	chat.touchItems()
+	a.loadActiveMirror(chat)
+	f2 := a.agentChangeFiles()[0]
+	a.loadAgentChangeFile(f2)
+	for i := 0; i < 40; i++ {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(15 * time.Millisecond):
+		}
+		if c := a.agentChanges.files[f2.key()]; c.loaded && c.text == v2 {
+			break
+		}
+	}
+	if got := a.agentChanges.files[f2.key()]; !got.loaded || got.text != v2 {
+		t.Fatalf("cache did not reload after second edit: %+v", got)
+	}
+}
+
+func TestTurnChangeRefsPrefersObservedAndNetSnapshotCounts(t *testing.T) {
+	a, _, origin, _ := chatChangeFixture(t, []ChatItem{
+		{ID: "tool:1", ToolName: "Write", ToolDone: false, ToolOK: false,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/a.go","content":"a\nb\nc\n"}`),
+			Files: []chatFileRef{{
+				Path: "a.go", Tool: true, Counted: true, Added: 3, Deleted: 0,
+				Patch:          "@@ -1,2 +1,3 @@\n a\n b\n+c\n",
+				BeforeSnapshot: "b1", AfterSnapshot: "a1",
+				BeforeText: "a\nb\n", AfterText: "a\nb\nc\n",
+			}}},
+		{ID: "tool:2", ToolName: "Edit", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/a.go","old_string":"c\n","new_string":""}`),
+			Files: []chatFileRef{{
+				Path: "a.go", Tool: true, Counted: true, Added: 0, Deleted: 1,
+				Patch:          "@@ -1,3 +1,2 @@\n a\n b\n-c\n",
+				BeforeSnapshot: "a1", AfterSnapshot: "a2",
+				BeforeText: "a\nb\nc\n", AfterText: "a\nb\n",
+			}}},
+	})
+	reply := a.active().items[len(a.active().items)-1]
+	refs := a.assistantChangeFiles(reply, origin)
+	if len(refs) != 1 || refs[0].Path != "a.go" || !refs[0].Counted || refs[0].Added != 0 || refs[0].Deleted != 0 {
+		t.Fatalf("expected net 0/0 from snapshots, got %+v", refs)
+	}
+	// Mixed snapshot + non-snapshot clears HasSnapshot in agentChangeFiles.
+	chat := a.active()
+	chat.items = []ChatItem{
+		{ID: "t1", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{
+				Path: "a.go", Tool: true, Counted: true, Added: 1, Deleted: 0,
+				Patch:          "@@ -1,1 +1,2 @@\n a\n+b\n",
+				BeforeSnapshot: "b1", AfterSnapshot: "a1",
+				BeforeText: "a\n", AfterText: "a\nb\n",
+			}}},
+		{ID: "t2", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"a.go","old_string":"b\n","new_string":"c\n"}`)},
+	}
+	chat.touchItems()
+	a.loadActiveMirror(chat)
+	files := a.agentChangeFiles()
+	if len(files) != 1 || files[0].HasSnapshot {
+		t.Fatalf("mixed snapshot + non-snapshot must clear HasSnapshot: %+v", files)
+	}
+}

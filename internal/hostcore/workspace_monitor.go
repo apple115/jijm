@@ -3,7 +3,6 @@ package hostcore
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -338,7 +337,7 @@ func workspaceMonitorRel(root, name string) (string, bool) {
 			if workspaceSkipDir(part) {
 				return "", false
 			}
-		} else if part == "" || strings.HasPrefix(part, ".") {
+		} else if part == "" || workspaceSkipFile(part) {
 			return "", false
 		}
 	}
@@ -360,12 +359,12 @@ func workspaceWalk(root string, fn func(rel, full string) bool) error {
 			if path == root {
 				return nil
 			}
-			if workspaceSkipDir(d.Name()) || strings.HasPrefix(d.Name(), ".") {
+			if workspaceSkipDir(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), ".") || !d.Type().IsRegular() {
+		if workspaceSkipFile(d.Name()) || !d.Type().IsRegular() {
 			return nil
 		}
 		rel, err := filepath.Rel(root, path)
@@ -381,11 +380,18 @@ func workspaceWalk(root string, fn func(rel, full string) bool) error {
 
 func workspaceSkipDir(name string) bool {
 	switch name {
-	case ".git", ".cache", ".worktrees", ".artifacts", ".alma-snapshots", ".ryugi",
-		"node_modules", "DerivedData", "target", "dist", ".next", "vendor":
+	case ".git", ".cache", ".worktrees", ".artifacts", ".alma-snapshots", ".ryugi", ".artideck",
+		"node_modules", "DerivedData", "target", "dist", ".next", ".venv", ".idea", ".vscode", "vendor", "build":
 		return true
 	}
-	return strings.HasPrefix(name, "build")
+	return strings.HasPrefix(name, "build-") || strings.HasPrefix(name, "build_")
+}
+
+func workspaceSkipFile(name string) bool {
+	if name == ".DS_Store" {
+		return true
+	}
+	return workspaceBackupTarget(name)
 }
 
 func workspaceReadFile(path string) workspaceFileVersion {
@@ -510,22 +516,19 @@ func (r *ChatRuntime) pruneWorkspaceClaims(now time.Time) {
 }
 
 func workspaceClaimForTool(name string, input json.RawMessage, root string) *workspaceToolClaim {
-	name = strings.ToLower(strings.TrimPrefix(name, "functions."))
 	claim := &workspaceToolClaim{exact: make(map[string]bool), kind: "exact"}
-	switch name {
-	case "edit", "multiedit", "edit_file", "editfile", "replace_file_content", "str_replace",
-		"write", "write_file", "writefile", "write_to_file", "writetofile", "create_file",
-		"apply_patch", "applypatch", "patch":
-		for _, p := range workspaceStructuredPaths(input, root) {
+	if kind := core.ClassifyFileTool(name); kind == "edit" || kind == "write" || kind == "patch" {
+		for _, p := range workspaceStructuredPaths(name, input, root) {
 			claim.exact[p] = true
 		}
 		return claim
 	}
-	if !workspaceShellTool(name) {
+	if !core.IsShellTool(name) {
 		return nil
 	}
 	command := workspaceToolCommand(input)
-	scope := workspaceShellWriteScope(command, root)
+	cwd := workspaceToolCwd(input)
+	scope := workspaceShellWriteScopeInCwd(command, root, cwd)
 	for _, target := range scope.targets {
 		claim.addTarget(target, root)
 	}
@@ -637,13 +640,14 @@ func (c *workspaceToolClaim) addToken(token, root string) {
 }
 
 func workspaceToolCommand(input json.RawMessage) string {
+	input = core.UnwrapToolInput(input)
 	var object map[string]json.RawMessage
 	if json.Unmarshal(input, &object) != nil {
 		return ""
 	}
 	for key, value := range object {
 		switch strings.ToLower(key) {
-		case "command", "cmd", "commandline":
+		case "command", "cmd", "commandline", "command_line":
 			var text string
 			if json.Unmarshal(value, &text) == nil {
 				return text
@@ -653,44 +657,34 @@ func workspaceToolCommand(input json.RawMessage) string {
 	return ""
 }
 
-func workspaceStructuredPaths(input json.RawMessage, root string) []string {
+func workspaceToolCwd(input json.RawMessage) string {
+	input = core.UnwrapToolInput(input)
 	var object map[string]json.RawMessage
 	if json.Unmarshal(input, &object) != nil {
-		return nil
-	}
-	var out []string
-	add := func(raw string) {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			return
-		}
-		path := raw
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(root, filepath.FromSlash(path))
-		}
-		path = workspaceCanonicalPath(path)
-		if filesInsideDir(root, path) {
-			out = append(out, path)
-		}
+		return ""
 	}
 	for key, value := range object {
 		switch strings.ToLower(key) {
-		case "file_path", "filepath", "path", "target_file":
+		case "cwd", "workdir":
 			var text string
 			if json.Unmarshal(value, &text) == nil {
-				add(text)
+				return strings.TrimSpace(text)
 			}
-		case "patch", "input":
-			var patch string
-			if json.Unmarshal(value, &patch) == nil {
-				for _, line := range strings.Split(patch, "\n") {
-					for _, prefix := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "} {
-						if rest, ok := strings.CutPrefix(line, prefix); ok {
-							add(rest)
-						}
-					}
-				}
-			}
+		}
+	}
+	return ""
+}
+
+func workspaceStructuredPaths(name string, input json.RawMessage, root string) []string {
+	var out []string
+	for _, raw := range core.StructuredToolPaths(name, input) {
+		p := raw
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(root, filepath.FromSlash(p))
+		}
+		p = workspaceCanonicalPath(p)
+		if filesInsideDir(root, p) {
+			out = append(out, p)
 		}
 	}
 	return out
@@ -801,6 +795,9 @@ func (r *ChatRuntime) otherClaimsActive(claim *workspaceToolClaim, root string, 
 		if other == claim || other.root != root {
 			continue
 		}
+		if !other.open && other.chatID == claim.chatID {
+			continue
+		}
 		if other.valid(now) {
 			return true
 		}
@@ -820,15 +817,6 @@ func workspaceToolItemID(c *runtimeSession, toolID string) string {
 	return "tool:" + toolID
 }
 
-func workspaceShellTool(name string) bool {
-	switch strings.ToLower(strings.TrimPrefix(name, "functions.")) {
-	case "bash", "shell", "exec", "run_command", "codemode", "terminal":
-		return true
-	default:
-		return false
-	}
-}
-
 func workspaceCanonicalPath(path string) string {
 	path = filepath.Clean(path)
 	if real, err := filepath.EvalSymlinks(path); err == nil {
@@ -846,177 +834,6 @@ func filesInsideDir(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// workspaceLinePatch is the same unified diff shape the journal already
-// reverses when rendering before/after. It is computed from the monitor's
-// cached before text and current after text, never from Git.
 func workspaceLinePatch(path, oldText, newText string) (string, int, int) {
-	a, b := workspaceSplitLines(oldText), workspaceSplitLines(newText)
-	edits := workspaceLineEdits(a, b)
-	added, deleted := 0, 0
-	for _, e := range edits {
-		switch e.kind {
-		case '+':
-			added++
-		case '-':
-			deleted++
-		}
-	}
-	var out strings.Builder
-	out.WriteString("--- a/" + path + "\n+++ b/" + path + "\n")
-	workspaceWriteHunks(&out, edits)
-	return out.String(), added, deleted
-}
-
-type workspaceLineEdit struct {
-	kind byte
-	text string
-}
-
-func workspaceSplitLines(text string) []string {
-	if text == "" {
-		return nil
-	}
-	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-}
-
-func workspaceLineEdits(a, b []string) []workspaceLineEdit {
-	const maxLines = 20000
-	const maxDistance = 1500
-	if len(a)+len(b) > maxLines {
-		return workspaceWholeReplacement(a, b)
-	}
-	n, m := len(a), len(b)
-	v := map[int]int{1: 0}
-	var trace []map[int]int
-	for d := 0; d <= n+m; d++ {
-		snapshot := make(map[int]int, len(v))
-		for k, x := range v {
-			snapshot[k] = x
-		}
-		trace = append(trace, snapshot)
-		for k := -d; k <= d; k += 2 {
-			var x int
-			if k == -d || (k != d && v[k-1] < v[k+1]) {
-				x = v[k+1]
-			} else {
-				x = v[k-1] + 1
-			}
-			y := x - k
-			for x < n && y < m && a[x] == b[y] {
-				x, y = x+1, y+1
-			}
-			v[k] = x
-			if x >= n && y >= m {
-				return workspaceBacktrack(trace, a, b)
-			}
-		}
-		if d > maxDistance {
-			break
-		}
-	}
-	return workspaceWholeReplacement(a, b)
-}
-
-func workspaceBacktrack(trace []map[int]int, a, b []string) []workspaceLineEdit {
-	x, y := len(a), len(b)
-	var reversed []workspaceLineEdit
-	for d := len(trace) - 1; d >= 0; d-- {
-		v := trace[d]
-		k := x - y
-		var prevK int
-		if k == -d || (k != d && v[k-1] < v[k+1]) {
-			prevK = k + 1
-		} else {
-			prevK = k - 1
-		}
-		prevX := v[prevK]
-		prevY := prevX - prevK
-		for x > prevX && y > prevY {
-			reversed = append(reversed, workspaceLineEdit{kind: ' ', text: a[x-1]})
-			x, y = x-1, y-1
-		}
-		if d == 0 {
-			break
-		}
-		if x == prevX {
-			reversed = append(reversed, workspaceLineEdit{kind: '+', text: b[prevY]})
-			y--
-		} else {
-			reversed = append(reversed, workspaceLineEdit{kind: '-', text: a[prevX]})
-			x--
-		}
-	}
-	edits := make([]workspaceLineEdit, len(reversed))
-	for i := range reversed {
-		edits[len(reversed)-1-i] = reversed[i]
-	}
-	return edits
-}
-
-func workspaceWholeReplacement(a, b []string) []workspaceLineEdit {
-	edits := make([]workspaceLineEdit, 0, len(a)+len(b))
-	for _, line := range a {
-		edits = append(edits, workspaceLineEdit{kind: '-', text: line})
-	}
-	for _, line := range b {
-		edits = append(edits, workspaceLineEdit{kind: '+', text: line})
-	}
-	return edits
-}
-
-func workspaceWriteHunks(out *strings.Builder, edits []workspaceLineEdit) {
-	const contextLines = 3
-	prefixOld := make([]int, len(edits)+1)
-	prefixNew := make([]int, len(edits)+1)
-	for i, e := range edits {
-		prefixOld[i+1], prefixNew[i+1] = prefixOld[i], prefixNew[i]
-		switch e.kind {
-		case ' ':
-			prefixOld[i+1]++
-			prefixNew[i+1]++
-		case '-':
-			prefixOld[i+1]++
-		case '+':
-			prefixNew[i+1]++
-		}
-	}
-	for i := 0; i < len(edits); {
-		if edits[i].kind == ' ' {
-			i++
-			continue
-		}
-		start, last, j := i, i, i
-		for j < len(edits) {
-			if edits[j].kind != ' ' {
-				last = j
-			}
-			if j-last > 2*contextLines {
-				break
-			}
-			j++
-		}
-		for n := 0; start > 0 && n < contextLines && edits[start-1].kind == ' '; n++ {
-			start--
-		}
-		end := last + 1
-		for n := 0; end < len(edits) && n < contextLines && edits[end].kind == ' '; n++ {
-			end++
-		}
-		oldCount := prefixOld[end] - prefixOld[start]
-		newCount := prefixNew[end] - prefixNew[start]
-		oldFrom, newFrom := prefixOld[start]+1, prefixNew[start]+1
-		if oldCount == 0 {
-			oldFrom = prefixOld[start]
-		}
-		if newCount == 0 {
-			newFrom = prefixNew[start]
-		}
-		fmt.Fprintf(out, "@@ -%d,%d +%d,%d @@\n", oldFrom, oldCount, newFrom, newCount)
-		for _, e := range edits[start:end] {
-			out.WriteByte(e.kind)
-			out.WriteString(e.text)
-			out.WriteByte('\n')
-		}
-		i = end
-	}
+	return core.UnifiedPatch(path, oldText, newText)
 }

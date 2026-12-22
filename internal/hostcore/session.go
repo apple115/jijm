@@ -2746,7 +2746,7 @@ func (r *ChatRuntime) appendTool(c *runtimeSession, id, name string, input []byt
 	r.changed()
 }
 
-func (r *ChatRuntime) finishTool(c *runtimeSession, toolUseID string, content []byte, isErr bool) {
+func (r *ChatRuntime) finishTool(c *runtimeSession, toolUseID string, content, structured []byte, isErr bool) {
 	itemID := "tool:" + toolUseID
 	docID := ""
 	if c.toolDocIDs != nil {
@@ -2761,11 +2761,18 @@ func (r *ChatRuntime) finishTool(c *runtimeSession, toolUseID string, content []
 		c.items[i].ToolUnknown = false
 		c.items[i].ToolSummary = TruncateUTF8(runtimeContentText(content), toolSummaryLimit)
 		c.items[i].ToolEnd = time.Now()
+		fields := map[string]any{
+			"tool_done": true, "tool_ok": !isErr, "tool_unknown": false,
+			"tool_summary": c.items[i].ToolSummary, "tool_end_ms": c.items[i].ToolEnd.UnixMilli(),
+		}
+		if !isErr && len(c.items[i].Files) == 0 {
+			if refs, staged, matched := core.ParseStructuredToolResult(c.items[i].ToolName, content, structured); matched && !staged && len(refs) > 0 {
+				c.items[i].Files = refs
+				fields["files"] = localstore.ChatFilesFieldValue(refs)
+			}
+		}
 		if c.items[i].DocID != "" {
-			r.persistFields(c, c.items[i].DocID, map[string]any{
-				"tool_done": true, "tool_ok": !isErr, "tool_unknown": false,
-				"tool_summary": c.items[i].ToolSummary, "tool_end_ms": c.items[i].ToolEnd.UnixMilli(),
-			})
+			r.persistFields(c, c.items[i].DocID, fields)
 		}
 		c.rev++
 		r.changed()
@@ -3413,7 +3420,7 @@ func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev engine.Event) {
 	if c == nil || r.cfg.Docs == nil {
 		return
 	}
-	r.finishTool(c, ev.ToolID, ev.Data, ev.Status == engine.Failed)
+	r.finishTool(c, ev.ToolID, ev.Data, ev.Structured, ev.Status == engine.Failed)
 	if !ev.Subagent {
 		r.noteWorkspaceToolEnd(c, ev)
 	}

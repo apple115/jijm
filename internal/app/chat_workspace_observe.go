@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"jijm/internal/core"
 )
 
 // observedWorkspaceState is the working checkout the active chat's agent
@@ -158,23 +160,15 @@ func (a *App) detectObservedWorkspace(c *chatState, p Project) (repo, worktree s
 }
 
 func observedWriteTool(name string) bool {
-	switch chatFileTool(name) {
+	switch core.ClassifyFileTool(name) {
 	case "edit", "write", "patch":
-		return true
-	}
-	switch strings.ToLower(strings.TrimPrefix(name, "functions.")) {
-	case "str_replace_editor", "multi_edit", "filechange", "create_file", "write_file", "edit_file":
 		return true
 	}
 	return false
 }
 
 func observedShellTool(name string) bool {
-	switch strings.ToLower(strings.TrimPrefix(name, "functions.")) {
-	case "bash", "shell", "exec", "run_command", "command", "terminal", "execute_command":
-		return true
-	}
-	return false
+	return core.IsShellTool(name)
 }
 
 // observedToolCandidates walks one tool input's JSON for path-like fields,

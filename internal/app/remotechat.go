@@ -1921,6 +1921,7 @@ func resumeSnapshotBase(c *chatState) []remote.ChatItem {
 			ID:          id,
 			Kind:        string(row.Kind),
 			RunID:       row.RunID,
+			Files:       chatFileRefsToRemote(row.Files),
 			ExecState:   row.ExecState,
 			ExecAttempt: row.ExecAttempt,
 			ExecError:   row.ExecError,
@@ -1978,6 +1979,7 @@ func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 		ToolDetail:      item.ToolDetail,
 		ToolSummary:     item.ToolSummary,
 		ToolInput:       normalizeChatToolInput(item.ToolInput),
+		Files:           chatFileRefsFromRemote(item.Files),
 		ToolDone:        item.ToolDone,
 		ToolOK:          item.ToolOK,
 		ToolUnknown:     item.ToolUnknown,
@@ -2126,6 +2128,61 @@ func remoteChatAnswersCopy(answers map[string]string) map[string]string {
 	out := make(map[string]string, len(answers))
 	for question, answer := range answers {
 		out[question] = answer
+	}
+	return out
+}
+
+func chatFileRefsFromRemote(files []remote.ChatFileRef) []ChatFileRef {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]ChatFileRef, 0, len(files))
+	for _, ref := range files {
+		out = append(out, ChatFileRef{
+			Path:           ref.Path,
+			Dir:            ref.Dir,
+			Line:           ref.Line,
+			Tool:           ref.Tool,
+			Counted:        ref.Counted,
+			Added:          ref.Added,
+			Deleted:        ref.Deleted,
+			Patch:          ref.Patch,
+			BeforeSnapshot: ref.BeforeSnapshot,
+			AfterSnapshot:  ref.AfterSnapshot,
+			BeforeText:     ref.BeforeText,
+			AfterText:      ref.AfterText,
+			Confidence:     ref.Confidence,
+			Truncated:      ref.Truncated,
+		})
+	}
+	return out
+}
+
+func chatFileRefsToRemote(files []ChatFileRef) []remote.ChatFileRef {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]remote.ChatFileRef, 0, len(files))
+	for _, ref := range files {
+		if !ref.Tool || ref.Dir || (!ref.Counted && ref.Patch == "" && ref.BeforeSnapshot == "" && ref.AfterSnapshot == "") {
+			continue
+		}
+		out = append(out, remote.ChatFileRef{
+			Path:           ref.Path,
+			Dir:            ref.Dir,
+			Line:           ref.Line,
+			Tool:           ref.Tool,
+			Counted:        ref.Counted,
+			Added:          ref.Added,
+			Deleted:        ref.Deleted,
+			Patch:          ref.Patch,
+			BeforeSnapshot: ref.BeforeSnapshot,
+			AfterSnapshot:  ref.AfterSnapshot,
+			BeforeText:     ref.BeforeText,
+			AfterText:      ref.AfterText,
+			Confidence:     ref.Confidence,
+			Truncated:      ref.Truncated,
+		})
 	}
 	return out
 }

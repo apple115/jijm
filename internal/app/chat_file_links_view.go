@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
+	"jijm/internal/core"
 	jui "jijm/internal/ui"
 )
 
@@ -149,6 +150,13 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 		}
 	}
 	var refs []chatFileRef
+	type turnSnap struct {
+		all    bool
+		has    bool
+		before string
+		after  string
+	}
+	snaps := map[string]*turnSnap{}
 	for _, tool := range tools {
 		if a.messageFileOrigin(tool) != origin {
 			continue
@@ -158,11 +166,33 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 			if !ok {
 				continue
 			}
+			sn := snaps[path]
+			if sn == nil {
+				sn = &turnSnap{all: true}
+				snaps[path] = sn
+			}
+			if ref.BeforeSnapshot != "" && ref.AfterSnapshot != "" {
+				if sn.all {
+					if !sn.has {
+						sn.before = ref.BeforeText
+						sn.has = true
+					}
+					sn.after = ref.AfterText
+				}
+			} else {
+				sn.all = false
+				sn.has = false
+			}
 			ref.Path = path
 			refs = mergeChatFileRefs(refs, []chatFileRef{ref}, "")
 		}
 	}
 	for i := range refs {
+		if sn := snaps[refs[i].Path]; sn != nil && sn.all && sn.has {
+			refs[i].Added, refs[i].Deleted = core.LineDiffCounts(sn.before, sn.after)
+			refs[i].Counted = true
+			continue
+		}
 		if !refs[i].Counted && len(refs[i].Ops) > 0 {
 			refs[i].Added, refs[i].Deleted = agentOpsCounts(refs[i].Ops)
 			refs[i].Counted = true
@@ -172,15 +202,27 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 	return refs
 }
 
-// turnChangeRefs is one completed tool call's changed files, reparsed from
-// its input when that yields edits, else its recorded chips. An unfinished
-// or failed call contributes nothing.
+// turnChangeRefs is one tool call's changed files, preferring host-observed
+// patches, then reparsed tool input (only when completed successfully), else
+// recorded chips.
 func turnChangeRefs(tool ChatItem) []chatFileRef {
-	refs := chatToolFiles(tool.ToolName, tool.ToolInput)
+	refs := observedChatFiles(tool)
+	if tool.ToolDone && !tool.ToolOK {
+		snaps := refs[:0]
+		for _, ref := range refs {
+			if ref.BeforeSnapshot != "" && ref.AfterSnapshot != "" {
+				snaps = append(snaps, ref)
+			}
+		}
+		refs = snaps
+	}
 	if len(refs) == 0 {
-		refs = completedChatFiles(tool)
-	} else if !tool.ToolDone || !tool.ToolOK {
-		return nil
+		refs = chatToolFiles(tool.ToolName, tool.ToolInput)
+		if len(refs) == 0 {
+			refs = completedChatFiles(tool)
+		} else if !tool.ToolDone || !tool.ToolOK {
+			return nil
+		}
 	}
 	var out []chatFileRef
 	for _, ref := range refs {

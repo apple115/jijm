@@ -330,6 +330,7 @@ type ChatItem struct {
 	// actual arguments when the row is expanded instead of only the
 	// collapsed detail line.
 	ToolInput       json.RawMessage `json:"tool_input,omitempty"`
+	Files           []ChatFileRef   `json:"files,omitempty"`
 	ToolDone        bool            `json:"tool_done"`
 	ToolOK          bool            `json:"tool_ok"`
 	ToolUnknown     bool            `json:"tool_unknown"`
@@ -360,6 +361,25 @@ type ChatItem struct {
 	ExecState   string `json:"exec_state,omitempty"`
 	ExecAttempt int    `json:"exec_attempt,omitempty"`
 	ExecError   string `json:"exec_error,omitempty"`
+}
+
+// ChatFileRef is a tool-observed or structured file change carried over the
+// live wire. It mirrors localstore's chatFileRefJSON schema.
+type ChatFileRef struct {
+	Path           string `json:"path"`
+	Dir            bool   `json:"dir,omitempty"`
+	Line           int    `json:"line,omitempty"`
+	Tool           bool   `json:"tool,omitempty"`
+	Counted        bool   `json:"counted,omitempty"`
+	Added          int    `json:"added,omitempty"`
+	Deleted        int    `json:"deleted,omitempty"`
+	Patch          string `json:"patch,omitempty"`
+	BeforeSnapshot string `json:"before_snapshot,omitempty"`
+	AfterSnapshot  string `json:"after_snapshot,omitempty"`
+	BeforeText     string `json:"before_text,omitempty"`
+	AfterText      string `json:"after_text,omitempty"`
+	Confidence     string `json:"confidence,omitempty"`
+	Truncated      bool   `json:"truncated,omitempty"`
 }
 
 // ChatQuestion is one AskUserQuestion question as the phone renders it.

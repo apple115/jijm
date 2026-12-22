@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -9,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"jijm/internal/core"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -31,14 +35,16 @@ import (
 const agentChangeMaxBytes = 512 * 1024
 
 type agentChangeFile struct {
-	Path        string // project-relative, slash-separated, as chatChangePath names it
-	Abs         string // resolved path on the origin's machine (local targets only)
-	Origin      chatFileOrigin
-	Ops         []chatFileEdit
-	BeforeText  string
-	AfterText   string
-	HasSnapshot bool
-	Confidence  string
+	Path           string // project-relative, slash-separated, as chatChangePath names it
+	Abs            string // resolved path on the origin's machine (local targets only)
+	Origin         chatFileOrigin
+	Ops            []chatFileEdit
+	BeforeSnapshot string
+	AfterSnapshot  string
+	BeforeText     string
+	AfterText      string
+	HasSnapshot    bool
+	Confidence     string
 }
 
 func (f agentChangeFile) key() string {
@@ -74,12 +80,30 @@ func (a *App) openAgentChangeFileInPanel(origin chatFileOrigin, rel string) {
 }
 
 type agentChangeContent struct {
+	sig      string
 	text     string
 	snapshot bool
 	before   string
 	err      string
 	loaded   bool
 	loading  bool
+}
+
+func agentChangeFileSig(f agentChangeFile) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%t|%s|%s|%d|", f.HasSnapshot, f.BeforeSnapshot, f.AfterSnapshot, len(f.Ops))
+	h.Write([]byte(f.BeforeText))
+	h.Write([]byte{0})
+	h.Write([]byte(f.AfterText))
+	for _, op := range f.Ops {
+		fmt.Fprintf(h, "\x00%s|%t|%t|%t|%t|", op.Kind, op.AddFile, op.DeleteFile, op.ReplaceAll, op.Overwrite)
+		h.Write([]byte(op.OldText))
+		h.Write([]byte{0})
+		h.Write([]byte(op.NewText))
+		h.Write([]byte{0})
+		h.Write([]byte(op.Patch))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 type agentChangesState struct {
@@ -119,6 +143,7 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 	}
 	origin := a.chatFileOriginFor(a.active())
 	var out []agentChangeFile
+	var allSnap []bool
 	index := map[string]int{}
 	for _, item := range items {
 		if item.Kind != ChatTool {
@@ -157,6 +182,7 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 				at = len(out)
 				index[key] = at
 				out = append(out, agentChangeFile{Path: path, Abs: abs, Origin: origin})
+				allSnap = append(allSnap, true)
 			}
 			if len(ref.Ops) > 0 {
 				out[at].Ops = append(out[at].Ops, ref.Ops...)
@@ -166,12 +192,19 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 				out[at].Ops = append(out[at].Ops, chatFileEdit{Kind: "patch", Patch: ref.Patch})
 			}
 			if ref.BeforeSnapshot != "" && ref.AfterSnapshot != "" {
-				if !out[at].HasSnapshot {
-					out[at].BeforeText = ref.BeforeText
-					out[at].HasSnapshot = true
+				if allSnap[at] {
+					if !out[at].HasSnapshot {
+						out[at].BeforeText = ref.BeforeText
+						out[at].BeforeSnapshot = ref.BeforeSnapshot
+						out[at].HasSnapshot = true
+					}
+					out[at].AfterText = ref.AfterText
+					out[at].AfterSnapshot = ref.AfterSnapshot
 				}
-				out[at].AfterText = ref.AfterText
 				out[at].Confidence = strongerAgentConfidence(out[at].Confidence, ref.Confidence)
+			} else {
+				allSnap[at] = false
+				out[at].HasSnapshot = false
 			}
 		}
 	}
@@ -216,6 +249,7 @@ func sameAgentChangeFiles(x, y []agentChangeFile) bool {
 	}
 	for i := range x {
 		if x[i].Path != y[i].Path || x[i].Abs != y[i].Abs || x[i].HasSnapshot != y[i].HasSnapshot ||
+			x[i].BeforeSnapshot != y[i].BeforeSnapshot || x[i].AfterSnapshot != y[i].AfterSnapshot ||
 			x[i].BeforeText != y[i].BeforeText || x[i].AfterText != y[i].AfterText || x[i].Confidence != y[i].Confidence ||
 			!reflect.DeepEqual(x[i].Ops, y[i].Ops) {
 			return false
@@ -233,42 +267,24 @@ func (a *App) agentChangeSummary() agentChangeSummary {
 	var sum agentChangeSummary
 	for _, f := range a.agentChangeFiles() {
 		sum.files++
-		added, deleted := agentOpsCounts(f.Ops)
+		added, deleted := agentChangeCounts(f)
 		sum.added += added
 		sum.deleted += deleted
 	}
 	return sum
 }
 
+func agentChangeCounts(f agentChangeFile) (added, deleted int) {
+	if f.HasSnapshot {
+		return core.LineDiffCounts(f.BeforeText, f.AfterText)
+	}
+	return agentOpsCounts(f.Ops)
+}
+
 // agentOpsCounts totals an edit list's own line changes. A write counts
 // only its additions: what it overwrote is not in the input.
 func agentOpsCounts(ops []chatFileEdit) (added, deleted int) {
-	for _, op := range ops {
-		switch op.Kind {
-		case "write":
-			added += len(reviewFileLines(op.NewText))
-		case "replace":
-			for _, e := range reviewLineEdits(reviewFileLines(op.OldText), reviewFileLines(op.NewText)) {
-				if e.kind == '+' {
-					added++
-				} else {
-					deleted++
-				}
-			}
-		case "patch":
-			for _, h := range agentPatchHunks(op.Patch) {
-				for _, line := range h.lines {
-					switch {
-					case strings.HasPrefix(line, "+"):
-						added++
-					case strings.HasPrefix(line, "-"):
-						deleted++
-					}
-				}
-			}
-		}
-	}
-	return added, deleted
+	return core.CountFileEditLines(ops)
 }
 
 // agentChangeBeforeAfter inverts this chat's edits, newest first, against
@@ -283,7 +299,7 @@ func agentChangeBeforeAfter(current string, ops []chatFileEdit) (before string, 
 			if cur != op.NewText {
 				return "", false
 			}
-			if i == 0 {
+			if i == 0 && !op.Overwrite {
 				// The chat created the file with this write.
 				return "", true
 			}
@@ -316,8 +332,7 @@ func agentChangeBeforeAfter(current string, ops []chatFileEdit) (before string, 
 
 // reverseAgentReplace puts oldText back where newText now sits. A pure
 // deletion (empty newText) has lost its insertion point and cannot be
-// inverted; a repeated newText is matched at its last occurrence, the
-// same bet an editor's own undo makes.
+// inverted; a repeated newText is ambiguous and falls back to snippets.
 func reverseAgentReplace(text, oldText, newText string, all bool) (string, bool) {
 	if newText == "" {
 		return "", false
@@ -328,10 +343,10 @@ func reverseAgentReplace(text, oldText, newText string, all bool) (string, bool)
 		}
 		return strings.ReplaceAll(text, newText, oldText), true
 	}
-	at := strings.LastIndex(text, newText)
-	if at < 0 {
+	if strings.Count(text, newText) != 1 {
 		return "", false
 	}
+	at := strings.Index(text, newText)
 	return text[:at] + oldText + text[at+len(newText):], true
 }
 
@@ -390,24 +405,25 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 	st := &a.agentChanges
 	st.ensure()
 	key := f.key()
-	if c, ok := st.files[key]; ok && (c.loaded || c.loading) {
+	sig := agentChangeFileSig(f)
+	if c, ok := st.files[key]; ok && c.sig == sig && (c.loaded || c.loading) {
 		return
 	}
 	if f.HasSnapshot {
 		st.seq++
 		st.seqs[key] = st.seq
-		st.files[key] = agentChangeContent{text: f.AfterText, before: f.BeforeText, snapshot: true, loaded: true}
+		st.files[key] = agentChangeContent{sig: sig, text: f.AfterText, before: f.BeforeText, snapshot: true, loaded: true}
 		return
 	}
 	read, ok := a.agentChangeReader(f)
 	if !ok {
-		st.files[key] = agentChangeContent{err: i18n.T("Host is offline", "Host 离线，无法读取文件"), loaded: true}
+		st.files[key] = agentChangeContent{sig: sig, err: i18n.T("Host is offline", "Host 离线，无法读取文件"), loaded: true}
 		return
 	}
 	st.seq++
 	seq := st.seq
 	st.seqs[key] = seq
-	st.files[key] = agentChangeContent{loading: true}
+	st.files[key] = agentChangeContent{sig: sig, loading: true}
 	chatID := f.Origin.ChatID
 	go func() {
 		text, errText := read()
@@ -421,11 +437,11 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 			}
 			switch {
 			case errText != "":
-				st.files[key] = agentChangeContent{err: errText, loaded: true}
+				st.files[key] = agentChangeContent{sig: sig, err: errText, loaded: true}
 			case len(text) > agentChangeMaxBytes || strings.IndexByte(text, 0) >= 0:
-				st.files[key] = agentChangeContent{err: i18n.T("File is too large to diff here", "文件过大，无法在此对比"), loaded: true}
+				st.files[key] = agentChangeContent{sig: sig, err: i18n.T("File is too large to diff here", "文件过大，无法在此对比"), loaded: true}
 			default:
-				st.files[key] = agentChangeContent{text: text, loaded: true}
+				st.files[key] = agentChangeContent{sig: sig, text: text, loaded: true}
 			}
 			a.publishUI()
 		})
@@ -599,7 +615,7 @@ func (a *App) agentChangeRow(f agentChangeFile) {
 	st := &a.agentChanges
 	st.ensure()
 	open := st.expanded[key]
-	added, deleted := agentOpsCounts(f.Ops)
+	added, deleted := agentChangeCounts(f)
 	dir, name := splitChatChangePath(f.Path)
 	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, 8), s.Radius(6), s.Gap(6),
 		s.When(open, s.Background(s.Palette.SurfacePressed)),
@@ -646,70 +662,78 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 	st.ensure()
 	content := st.files[key]
 	ui.Column().Style(s.Width(s.Fill)).Label("agent change diff " + f.Path).Children(func() {
-		switch {
-		case content.loading && !content.loaded:
-			ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 12), s.Gap(7), s.Align(s.Center)).Children(func() {
-				a.spinner("agent-change-diff", s.Palette.TextMuted)
-				ui.Text(i18n.T("Reading the file…", "正在读取文件…")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
-			})
-		case !content.loaded || content.err != "":
-			msg := content.err
-			if msg == "" {
-				msg = i18n.T("Could not read the file", "无法读取文件")
-			}
-			ui.Text(msg).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.Padding(6, 12)).Selectable()
-		default:
-			before, ok := "", false
-			if content.snapshot {
-				before, ok = content.before, true
-			} else {
-				before, ok = agentChangeBeforeAfter(content.text, f.Ops)
-			}
-			if !ok {
-				a.agentChangeSnippets(f)
+		var before, after string
+		var ready, ok bool
+		if f.HasSnapshot {
+			before, after, ready, ok = f.BeforeText, f.AfterText, true, true
+		} else {
+			switch {
+			case content.loading && !content.loaded:
+				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 12), s.Gap(7), s.Align(s.Center)).Children(func() {
+					a.spinner("agent-change-diff", s.Palette.TextMuted)
+					ui.Text(i18n.T("Reading the file…", "正在读取文件…")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+				})
 				return
+			case !content.loaded || content.err != "":
+				msg := content.err
+				if msg == "" {
+					msg = i18n.T("Could not read the file", "无法读取文件")
+				}
+				ui.Text(msg).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.Padding(6, 12)).Selectable()
+				return
+			default:
+				after = content.text
+				before, ok = agentChangeBeforeAfter(content.text, f.Ops)
+				ready = true
 			}
-			stt := newGitDiffState()
-			stt.FitContent = true
-			stt.ContextLines = 3
-			stt.ExpansionLines = 100
-			stt.ExpandUnchanged = st.whole[key]
-			c := ui.Current()
-			stt.Theme = gitDiffTheme(c.Theme())
-			oldBuf := editor.NewBuffer(before)
-			newBuf := editor.NewBuffer(content.text)
-			if lang := limnEditorLanguage(f.Path); lang != nil {
-				oldBuf.SetLanguage(lang)
-				newBuf.SetLanguage(lang)
-			}
-			stt.Old, stt.New = oldBuf, newBuf
-			ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 8, 0, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Text(i18n.T("Whole-file context", "整文件上下文")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				ui.Spacer()
-				wholeBtn := ui.ButtonBase().Label("agent change whole "+f.Path).
-					Style(s.Height(20), s.Padding(0, 6), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-						s.When(st.whole[key], s.Background(s.Palette.SurfacePressed)),
-						s.When(!st.whole[key], s.Hover(s.Background(s.Palette.SurfaceHover)))).
-					Tooltip(i18n.T("Show the whole file", "显示整个文件"))
-				wholeBtn.Children(func() {
-					ui.Text(i18n.T("Whole file", "整文件")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				})
-				wholeBtn.OnClick(func() {
-					st.ensure()
-					st.whole[key] = !st.whole[key]
-					a.publishUI()
-				})
-				jui.IconButton(jui.IconFile, "agent change open file "+f.Path, i18n.T("Open file", "打开文件"), false, func() {
-					a.openAgentChangeFile(f)
-				}).Style(s.Width(24), s.Height(24))
-				jui.IconButton(jui.IconRefresh, "agent change retry "+f.Path, i18n.T("Refresh", "刷新"), false, func() {
-					delete(st.files, key)
-					a.loadAgentChangeFile(f)
-					a.publishUI()
-				}).Style(s.Width(24), s.Height(24))
-			})
-			editor.DiffView(stt).Style(s.Width(s.Fill))
 		}
+		if !ready {
+			return
+		}
+		if !ok {
+			a.agentChangeSnippets(f)
+			return
+		}
+		stt := newGitDiffState()
+		stt.FitContent = true
+		stt.ContextLines = 3
+		stt.ExpansionLines = 100
+		stt.ExpandUnchanged = st.whole[key]
+		c := ui.Current()
+		stt.Theme = gitDiffTheme(c.Theme())
+		oldBuf := editor.NewBuffer(before)
+		newBuf := editor.NewBuffer(after)
+		if lang := limnEditorLanguage(f.Path); lang != nil {
+			oldBuf.SetLanguage(lang)
+			newBuf.SetLanguage(lang)
+		}
+		stt.Old, stt.New = oldBuf, newBuf
+		ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 8, 0, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text(i18n.T("Whole-file context", "整文件上下文")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Spacer()
+			wholeBtn := ui.ButtonBase().Label("agent change whole "+f.Path).
+				Style(s.Height(20), s.Padding(0, 6), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+					s.When(st.whole[key], s.Background(s.Palette.SurfacePressed)),
+					s.When(!st.whole[key], s.Hover(s.Background(s.Palette.SurfaceHover)))).
+				Tooltip(i18n.T("Show the whole file", "显示整个文件"))
+			wholeBtn.Children(func() {
+				ui.Text(i18n.T("Whole file", "整文件")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			})
+			wholeBtn.OnClick(func() {
+				st.ensure()
+				st.whole[key] = !st.whole[key]
+				a.publishUI()
+			})
+			jui.IconButton(jui.IconFile, "agent change open file "+f.Path, i18n.T("Open file", "打开文件"), false, func() {
+				a.openAgentChangeFile(f)
+			}).Style(s.Width(24), s.Height(24))
+			jui.IconButton(jui.IconRefresh, "agent change retry "+f.Path, i18n.T("Refresh", "刷新"), false, func() {
+				delete(st.files, key)
+				a.loadAgentChangeFile(f)
+				a.publishUI()
+			}).Style(s.Width(24), s.Height(24))
+		})
+		editor.DiffView(stt).Style(s.Width(s.Fill))
 	})
 }
 
@@ -748,9 +772,9 @@ func (a *App) openAgentChangeFile(f agentChangeFile) {
 	line := 0
 	for _, op := range f.Ops {
 		if op.Kind == "patch" {
-			for _, h := range agentPatchHunks(op.Patch) {
-				if h.newStart > 0 {
-					line = h.newStart
+			for _, h := range core.ParsePatchHunks(op.Patch) {
+				if h.NewStart > 0 {
+					line = h.NewStart
 					break
 				}
 			}
@@ -767,85 +791,35 @@ func (a *App) openAgentChangeFile(f agentChangeFile) {
 	a.openChatFile(f.Origin, ref, nil)
 }
 
-// agentPatchHunk is one hunk of an Agent edit's own patch, with the
-// starts an apply_patch body may omit. git.ParseReviewHunks only reads
-// numbered @@ headers, so the journal parses its own.
-type agentPatchHunk struct {
-	oldStart, oldLines, newStart, newLines int
-	lines                                  []string
-}
-
-func agentPatchHunks(patch string) []agentPatchHunk {
-	var hunks []agentPatchHunk
-	var cur *agentPatchHunk
-	for _, line := range strings.Split(strings.TrimSuffix(patch, "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[0] == "@@" && strings.HasPrefix(fields[1], "-") {
-			oldStart, oldLines := agentPatchRange(fields[1], 1)
-			newStart, newLines := 1, 1
-			if len(fields) >= 3 && strings.HasPrefix(fields[2], "+") {
-				newStart, newLines = agentPatchRange(fields[2], 1)
-			}
-			hunks = append(hunks, agentPatchHunk{oldStart: oldStart, oldLines: oldLines, newStart: newStart, newLines: newLines})
-			cur = &hunks[len(hunks)-1]
-			continue
-		}
-		if line == "@@" {
-			hunks = append(hunks, agentPatchHunk{})
-			cur = &hunks[len(hunks)-1]
-			continue
-		}
-		if cur != nil && line != "" && (line[0] == '+' || line[0] == '-' || line[0] == ' ' || line[0] == '\\') {
-			cur.lines = append(cur.lines, line)
-		}
-	}
-	return hunks
-}
-
-func agentPatchRange(s string, fallback int) (start, lines int) {
-	start, lines = fallback, 1
-	rest := s[1:]
-	if i := strings.IndexByte(rest, ','); i >= 0 {
-		lines = agentPatchNum(rest[i+1:], 1)
-		rest = rest[:i]
-	}
-	return agentPatchNum(rest, fallback), lines
-}
-
-func agentPatchNum(s string, fallback int) int {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return fallback
-		}
-		n = n*10 + int(c-'0')
-	}
-	if n == 0 {
-		return fallback
-	}
-	return n
-}
-
 // reverseAgentPatch applies a patch backwards to the current text,
 // verifying every context and added line it walks past. An unnumbered
-// hunk is located by its context instead of a stale line number.
+// hunk is located by unique context match instead of a stale line number.
 func reverseAgentPatch(patch, cur string) (string, bool) {
-	lines := reviewFileLines(cur)
-	hunks := agentPatchHunks(patch)
+	hunks := core.ParsePatchHunks(patch)
+	if len(hunks) == 0 {
+		return "", false
+	}
+	hasTrailingNL := strings.HasSuffix(cur, "\n")
+	lines := core.SplitLines(cur)
 	for hi := len(hunks) - 1; hi >= 0; hi-- {
-		h := hunks[hi]
-		next, ok := reverseAgentHunk(lines, h)
+		next, ok := reverseAgentHunk(lines, hunks[hi])
 		if !ok {
 			return "", false
 		}
 		lines = next
 	}
-	return reviewJoinLines(lines), true
+	if len(lines) == 0 {
+		return "", true
+	}
+	if hasTrailingNL {
+		return core.JoinLines(lines), true
+	}
+	return strings.Join(lines, "\n"), true
 }
 
-func reverseAgentHunk(lines []string, h agentPatchHunk) ([]string, bool) {
+func reverseAgentHunk(lines []string, h core.PatchHunk) ([]string, bool) {
 	var wantNew, wantOld []string
-	for _, line := range h.lines {
+	for _, line := range h.Lines {
 		switch line[0] {
 		case '+':
 			wantNew = append(wantNew, line[1:])
@@ -856,21 +830,29 @@ func reverseAgentHunk(lines []string, h agentPatchHunk) ([]string, bool) {
 			wantOld = append(wantOld, line[1:])
 		}
 	}
+	if len(wantNew) == 0 {
+		// Pure deletion with no context lost its insertion point.
+		return nil, false
+	}
 	at := -1
-	if h.newStart > 0 || h.oldStart > 0 {
-		start := h.newStart - 1
-		if h.newStart == 0 {
-			start = h.oldStart
+	if h.HasRange && (h.NewStart > 0 || h.OldStart > 0) {
+		start := h.NewStart - 1
+		if h.NewStart == 0 {
+			start = h.OldStart
 		}
 		if start >= 0 && start+len(wantNew) <= len(lines) && equalStrings(lines[start:start+len(wantNew)], wantNew) {
 			at = start
 		}
 	}
 	if at < 0 {
-		for i := len(lines) - len(wantNew); i >= 0; i-- {
+		matches := 0
+		for i := 0; i <= len(lines)-len(wantNew); i++ {
 			if equalStrings(lines[i:i+len(wantNew)], wantNew) {
 				at = i
-				break
+				matches++
+				if matches > 1 {
+					return nil, false
+				}
 			}
 		}
 	}

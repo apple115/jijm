@@ -131,6 +131,9 @@ func (a *App) applyChatDocRefresh(req chatDocRefresh, items []ChatItem, err erro
 	a.mirrorActive(c)
 	a.pruneChatRowState()
 	if req.chatID == a.activeChatID {
+		if a.agentChangesOpen() {
+			a.loadAgentChangeFiles()
+		}
 		a.syncHostPanelsForActive()
 		a.publishUI()
 	}

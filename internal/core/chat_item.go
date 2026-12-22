@@ -145,6 +145,7 @@ type ChatFileEdit struct {
 	AddFile    bool
 	DeleteFile bool
 	ReplaceAll bool
+	Overwrite  bool
 }
 
 type ChatFileRef struct {

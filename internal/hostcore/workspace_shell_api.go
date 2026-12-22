@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"jijm/internal/core"
 )
 
 // ShellWriteClaimInfo summarizes the attribution evidence for one shell tool
@@ -20,13 +22,13 @@ type ShellWriteClaimInfo struct {
 // InspectShellWrite returns the parsed write claim for a shell tool input,
 // relative to root. Names outside the shell family return an empty Kind.
 func InspectShellWrite(name string, input json.RawMessage, root string) ShellWriteClaimInfo {
-	name = strings.ToLower(strings.TrimPrefix(name, "functions."))
-	if !workspaceShellTool(name) {
+	if !core.IsShellTool(name) {
 		return ShellWriteClaimInfo{}
 	}
 	root = workspaceCanonicalPath(root)
 	command := workspaceToolCommand(input)
-	scope := workspaceShellWriteScope(command, root)
+	cwd := workspaceToolCwd(input)
+	scope := workspaceShellWriteScopeInCwd(command, root, cwd)
 	info := ShellWriteClaimInfo{Unknown: scope.unknown}
 	claim := workspaceClaimForTool(name, input, root)
 	if claim == nil {
