@@ -1618,6 +1618,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	}
 	echoRows := l.app.reconcileOutboxEcho(chatID, items)
 	kept := make([]ChatItem, 0, len(c.items))
+	var retiredStreamAssistants []ChatItem
 	for _, row := range c.items {
 		key := liveRowKey(row)
 		// A row this link never installed can still belong to the projection:
@@ -1626,6 +1627,9 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		// An ephemeral stream row lives only in the host's live turn tail,
 		// so even a truncated snapshot that stops naming it retires it.
 		if !incoming[key] && (isEphemeralStreamRow(row) || (!truncated && (rows[key] || chatProjectionRow(row)))) {
+			if isEphemeralStreamRow(row) && row.Kind == ChatAssistant {
+				retiredStreamAssistants = append(retiredStreamAssistants, row)
+			}
 			l.app.dismissNotificationPrompt(c, row)
 			continue
 		}
@@ -1669,6 +1673,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	}
 	out := make([]ChatItem, 0, len(prefix)+len(items)+len(suffix))
 	out = append(out, prefix...)
+	var newCommittedAssistants []ChatItem
 	for _, item := range items {
 		row := l.remoteRow(item)
 		if old, ok := echoRows[item.ID]; ok {
@@ -1677,6 +1682,8 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		}
 		if prev, ok := oldByKey[liveRowKey(row)]; ok {
 			row = mergeLiveRow(prev, row)
+		} else if row.Kind == ChatAssistant && row.DocID != "" {
+			newCommittedAssistants = append(newCommittedAssistants, row)
 		}
 		out = append(out, row)
 		if row.Kind == ChatPermission {
@@ -1685,6 +1692,21 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 			} else if live && !rows[liveRowKey(row)] {
 				l.app.notifyPromptCard(c, row)
 			}
+		}
+	}
+	for _, oldRow := range retiredStreamAssistants {
+		var matched string
+		for _, newRow := range newCommittedAssistants {
+			if oldRow.ReplyTo != "" && newRow.ReplyTo == oldRow.ReplyTo {
+				matched = newRow.ID
+				break
+			}
+		}
+		if matched == "" && len(retiredStreamAssistants) == 1 && len(newCommittedAssistants) == 1 {
+			matched = newCommittedAssistants[0].ID
+		}
+		if matched != "" {
+			l.app.migrateUIBlockItem(chatID, oldRow.ID, matched)
 		}
 	}
 	for _, row := range suffix {

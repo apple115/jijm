@@ -1,5 +1,7 @@
 github.com/MoeForge/moego v0.1.0-alpha.5.0.20261121110745-1efd2e2f1346 h1:RdzFs5jGCzf1w9WG3bAcFJrm1VcKF5+37Z4Hq6YJa8o=
 github.com/MoeForge/moego v0.1.0-alpha.5.0.20261121110745-1efd2e2f1346/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
+github.com/MoeForge/moejs v0.1.1 h1:JwZrwHU9kOzUguJiQ9xJULfDnMXxxarhgb3ADyjfkoQ=
+github.com/MoeForge/moejs v0.1.1/go.mod h1:pSDJ4TPDgzTiTYIe9qXRPdUceGZ0vdwgQwSvGl7fJD0=
 github.com/apple115/mygo v1.0.0-beta.13.0.20261217101733-0592050d615e h1:BbtN//j+glrl8rormgoKiMoaUSRPxOFNGLI3XAhxoso=
 github.com/apple115/mygo v1.0.0-beta.13.0.20261217101733-0592050d615e/go.mod h1:Ix43RZN0SpQ1RvK34nomLe0t/cbZ68/qaPB0TQ0tirA=
 github.com/cloudflare/circl v1.6.2 h1:hL7VBpHHKzrV5WTfHCaBsgx/HGbBYlgrwvNXEVDYYsQ=

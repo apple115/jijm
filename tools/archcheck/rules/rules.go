@@ -40,6 +40,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/cron":       LayerDomain,
 	"jijm/internal/memory":     LayerDomain,
 	"jijm/internal/model":      LayerDomain,
+	"jijm/internal/iui":        LayerDomain,
 
 	// L1: UseCase / business core (mygo-free; UI shell asks it for data)
 	"jijm/internal/core":          LayerUseCase,

@@ -794,3 +794,14 @@ loop:
 		t.Fatalf("commands = %+v", gotCommands)
 	}
 }
+
+func TestWithEnvVarSetsAndOverridesWithoutDuplicates(t *testing.T) {
+	got := withEnvVar([]string{"PATH=/bin"}, "JIJM_CLIENT", "1")
+	if len(got) != 2 || got[0] != "PATH=/bin" || got[1] != "JIJM_CLIENT=1" {
+		t.Fatalf("append = %q", got)
+	}
+	got = withEnvVar([]string{"JIJM_CLIENT=0", "PATH=/bin", "JIJM_CLIENT=old"}, "JIJM_CLIENT", "1")
+	if len(got) != 2 || got[0] != "JIJM_CLIENT=1" || got[1] != "PATH=/bin" {
+		t.Fatalf("override = %q", got)
+	}
+}

@@ -258,7 +258,7 @@ func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
 	if strings.TrimSpace(opts.Effort) != "" {
 		baseEnv = stripEffortEnv(baseEnv)
 	}
-	env := withHCPath(baseEnv, opts.HCPath)
+	env := withEnvVar(withHCPath(baseEnv, opts.HCPath), "JIJM_CLIENT", "1")
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if workDir != "" {
@@ -400,6 +400,26 @@ func withHCPath(env []string, hcPath string) []string {
 		return out
 	}
 	return append(env, "PATH="+dir)
+}
+
+func withEnvVar(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	replaced := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			if !replaced {
+				out = append(out, prefix+value)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !replaced {
+		out = append(out, prefix+value)
+	}
+	return out
 }
 
 const effortEnvKey = "CLAUDE_CODE_EFFORT_LEVEL"

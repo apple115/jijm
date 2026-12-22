@@ -30,6 +30,7 @@ func (a *App) beginDeleteChat(id string) {
 		return
 	}
 	a.dropChatDiagrams(id)
+	a.dropChatUIBlocks(id)
 	if a.deleting == nil {
 		a.deleting = make(map[string]*chatDeleteState)
 	}

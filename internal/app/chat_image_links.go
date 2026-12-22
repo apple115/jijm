@@ -73,6 +73,7 @@ func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID str
 	anchor := ui.NewSignal("")
 	var views []*markdown.ViewElement
 	o := a.newChatMarkdownOptions(origin, itemID, 1)
+	a.attachUICodeHandlers(o, text, origin, itemID, 0)
 	fontSize := textSize(textBody, 0)
 	o.Theme.Font = a.fontFamily(fontBody)
 	o.Theme.FontSize = fontSize
@@ -183,6 +184,7 @@ func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID str
 			segOpts.Code["mermaid"] = func(b *markdown.CodeBlockView) {
 				a.chatDiagramAt(b, origin, itemID, blockBase+b.SourceLine()-1)
 			}
+			a.attachUICodeHandlers(segOpts, seg.text, origin, itemID, seg.uiBase)
 			wrap.Children(func() {
 				views = append(views, renderChatMarkdownSegment(seg.text, segOpts, streaming))
 			})
@@ -216,10 +218,20 @@ func renderChatMarkdownSegment(text string, o *markdown.Options, streaming bool)
 	return markdown.View(text, o)
 }
 
+func (a *App) attachUICodeHandlers(o *markdown.Options, segText string, origin chatFileOrigin, itemID string, uiBase int) {
+	fn := func(b *markdown.CodeBlockView) {
+		ord := uiBase + countUIFencesBeforeLine(segText, b.SourceLine())
+		a.chatUIBlockAt(b, origin, itemID, ord)
+	}
+	o.Code["ui"] = fn
+	o.Code["jsx-ui"] = fn
+}
+
 type chatMarkdownSegment struct {
 	text       string
 	wide       bool
 	blockIndex int
+	uiBase     int
 	topEm      float32
 }
 
@@ -227,7 +239,11 @@ func isWideMarkdownBlock(b *parser.Block) bool {
 	if b.Kind == parser.Table {
 		return true
 	}
-	return b.Kind == parser.CodeBlock && b.Language() == "mermaid"
+	if b.Kind == parser.CodeBlock {
+		lang := strings.ToLower(b.Language())
+		return lang == "mermaid" || lang == "ui" || lang == "jsx-ui"
+	}
+	return false
 }
 
 func markdownBlockLineStart(src string, off int) int {
@@ -294,6 +310,8 @@ func splitChatMarkdownSegments(src string) []chatMarkdownSegment {
 	hasProse := false
 	proseFirstHeading := 0
 	proseLastHeading := 0
+	uiOrd := 0
+	proseUIBase := 0
 
 	appendProse := func(end int) {
 		if !hasProse || end <= pos {
@@ -313,6 +331,7 @@ func splitChatMarkdownSegments(src string) []chatMarkdownSegment {
 				text:       chunk,
 				wide:       false,
 				blockIndex: 1,
+				uiBase:     proseUIBase,
 				topEm:      top,
 			})
 			prevHeading = proseLastHeading
@@ -330,6 +349,10 @@ func splitChatMarkdownSegments(src string) []chatMarkdownSegment {
 			end := markdownBlockLineEnd(src, max(start, b.End))
 			appendProse(start)
 			wideText := strings.Trim(src[start:end], "\r\n")
+			segUIBase := uiOrd
+			if b.Kind == parser.CodeBlock && isUICodeLang(b.Language()) {
+				uiOrd++
+			}
 			if strings.TrimSpace(wideText) != "" {
 				top := float32(0)
 				if len(segments) > 0 {
@@ -339,11 +362,13 @@ func splitChatMarkdownSegments(src string) []chatMarkdownSegment {
 					text:       wideText,
 					wide:       true,
 					blockIndex: j,
+					uiBase:     segUIBase,
 					topEm:      top,
 				})
 				prevHeading = 0
 			}
 			pos = end
+			proseUIBase = uiOrd
 			continue
 		}
 		if b.Kind == parser.Paragraph && d.LineCount(j) == 0 {
@@ -355,6 +380,7 @@ func splitChatMarkdownSegments(src string) []chatMarkdownSegment {
 		}
 		if !hasProse {
 			proseFirstHeading = heading
+			proseUIBase = uiOrd
 			hasProse = true
 		}
 		proseLastHeading = heading

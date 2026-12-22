@@ -86,6 +86,7 @@ func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrig
 	if maxWidth <= 0 {
 		maxWidth = jui.ChatContentWidth
 	}
+	uiBase := 0
 	ui.Column().Style(s.Width(s.Fill), s.Gap(fontSize*0.5)).Children(func() {
 		for _, chunk := range chunks {
 			if len(chunk.images) > 0 {
@@ -108,6 +109,8 @@ func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrig
 			o.LinkMenu = base.LinkMenu
 			o.OnLink = base.OnLink
 			o.Preview = base.Preview
+			a.attachUICodeHandlers(o, chunk.text, origin, itemID, uiBase)
+			uiBase += countUIFencesBeforeLine(chunk.text, 0)
 			width := []s.Attr{s.Width(s.Fill)}
 			if proseMaxWidth > 0 {
 				width = append(width, s.MaxWidth(proseMaxWidth))

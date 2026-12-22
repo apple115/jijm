@@ -50,9 +50,11 @@ func startProcess(ctx context.Context, id ID, path string, args []string, opts O
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = opts.Cwd
 	cmd.Stderr = opts.Stderr
+	baseEnv := os.Environ()
 	if id == Agy {
-		cmd.Env = agyEnv(os.Environ())
+		baseEnv = agyEnv(baseEnv)
 	}
+	cmd.Env = withEnvVar(baseEnv, "JIJM_CLIENT", "1")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -160,4 +162,24 @@ func agyEnv(base []string) []string {
 		env = append(env, "GODEBUG=http2client=0")
 	}
 	return env
+}
+
+func withEnvVar(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	replaced := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			if !replaced {
+				out = append(out, prefix+value)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !replaced {
+		out = append(out, prefix+value)
+	}
+	return out
 }

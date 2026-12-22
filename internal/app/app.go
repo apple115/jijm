@@ -259,6 +259,8 @@ type App struct {
 	files         filesPanelState
 	diagrams      diagramState
 	diagramModal  diagramViewState
+	uiBlocks      uiBlockState
+	uiBlockViews  *uiBlockViewState
 	projectMemory projectMemoryPanelState
 	// github is the account-level GitHub tab (github_panel.go). It reads
 	// local checkouts and gh, so it stays available for remote chats.
@@ -732,6 +734,7 @@ func (a *App) Stop() {
 	}
 	a.detachChatTerminal()
 	a.stopDiagrams()
+	a.stopUIBlocks()
 	if a.chatsSaveTimer != nil {
 		a.chatsSaveTimer.Stop()
 		a.chatsSaveTimer = nil
