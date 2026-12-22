@@ -8,6 +8,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -54,6 +56,10 @@ func main() {
 	relayURL := flag.String("relay-url", "", "serve through this deployed relay base instead of a loopback stand-in")
 	denseBoard := flag.Bool("dense-board", false, "serve the jijm board at production density for the phone layout check")
 	cast := flag.Bool("cast", false, "back screen casting with the real macOS capture backend")
+	terminals := flag.Bool("terminals", false, "enable interactive mock chat terminals for simulator PTY testing")
+	workspaceID := flag.String("workspace", "", "optional M5 workspace id to include in pairing URI")
+	hostID := flag.String("host-id", "", "optional 16-hex host document id to include in pairing URI")
+	hostKind := flag.String("host-kind", "", "optional host kind (e.g. macos) to include in pairing URI")
 	flag.Parse()
 
 	certPEM, keyPEM, device, err := loadOrCreateState(*stateDir)
@@ -71,13 +77,23 @@ func main() {
 
 	fixture := newFixtureBackend()
 	fixture.denseBoard = *denseBoard
+	fixture.enableTerminals = *terminals
+	if *workspaceID != "" {
+		fixture.remapChatIDsToHex()
+	}
 	backend := maybeCastBackend(fixture, *cast)
 	config := remote.Config{
-		Addr:    fmt.Sprintf("127.0.0.1:%d", *port),
-		Port:    *port,
-		CertPEM: certPEM,
-		KeyPEM:  keyPEM,
-		Devices: []remote.Device{device},
+		Addr:        fmt.Sprintf("127.0.0.1:%d", *port),
+		Port:        *port,
+		CertPEM:     certPEM,
+		KeyPEM:      keyPEM,
+		Devices:     []remote.Device{device},
+		WorkspaceID: *workspaceID,
+		HostID:      *hostID,
+		HostKind:    *hostKind,
+	}
+	if *terminals {
+		config.HostAPI = host.HostAPIVersion
 	}
 	if *cast {
 		// Cast sessions log pacing/adaptation through Logf; stderr keeps
@@ -246,8 +262,74 @@ type fixtureBackend struct {
 	terminals    map[string]string
 	settings     fixtureSettings
 	images       map[fixtureImageKey]remote.ChatImageResult
-	shellText    string
-	denseBoard   bool
+	shellText       string
+	denseBoard      bool
+	chatIDMap       map[string]string
+	enableTerminals bool
+	termNext        int
+	chatTerms       map[string][]host.ChatTerminalInfo
+	termSessions    map[string]*fixtureTermSession
+}
+
+func fixtureHexChatID(slug string) string {
+	sum := sha256.Sum256([]byte(slug))
+	return hex.EncodeToString(sum[:4])
+}
+
+func (b *fixtureBackend) mapChatID(id string) string {
+	if b.chatIDMap == nil {
+		return id
+	}
+	if mapped, ok := b.chatIDMap[id]; ok {
+		return mapped
+	}
+	return id
+}
+
+func (b *fixtureBackend) remapChatIDsToHex() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	m := make(map[string]string, len(b.chats))
+	for i := range b.chats {
+		old := b.chats[i].ID
+		if core.ValidChatID(old) {
+			continue
+		}
+		mapped := fixtureHexChatID(old)
+		m[old] = mapped
+		b.chats[i].ID = mapped
+		log.Printf("fixture hex chat id: %s -> %s", old, mapped)
+	}
+	b.chatIDMap = m
+	for i := range b.runs {
+		if mapped, ok := m[b.runs[i].ChatID]; ok {
+			b.runs[i].ChatID = mapped
+		}
+	}
+	newItems := make(map[string][]remote.ChatItem, len(b.items))
+	for k, v := range b.items {
+		if mapped, ok := m[k]; ok {
+			k = mapped
+		}
+		newItems[k] = v
+	}
+	b.items = newItems
+	newVers := make(map[string]uint64, len(b.chatVersions))
+	for k, v := range b.chatVersions {
+		if mapped, ok := m[k]; ok {
+			k = mapped
+		}
+		newVers[k] = v
+	}
+	b.chatVersions = newVers
+	newImgs := make(map[fixtureImageKey]remote.ChatImageResult, len(b.images))
+	for k, v := range b.images {
+		if mapped, ok := m[k.chatID]; ok {
+			k.chatID = mapped
+		}
+		newImgs[k] = v
+	}
+	b.images = newImgs
 }
 
 // fixtureShellPrompt is the prompt the canned personal shell shows and
@@ -1273,6 +1355,9 @@ type fixtureHost struct {
 
 func (h fixtureHost) ID() string { return "fixture" }
 func (h fixtureHost) Caps() host.Caps {
+	if h.b != nil && h.b.enableTerminals {
+		return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
+	}
 	// The fixture serves reads only; announcing the read version keeps a
 	// client's write actions off, exactly as an older host build behaves.
 	return host.Caps{Version: host.HostWriteAPIVersion - 1, Domains: host.DomainsAll}

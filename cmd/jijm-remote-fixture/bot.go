@@ -286,10 +286,18 @@ func (b *fixtureBackend) BotBoard(projectID string, _ ...string) (remote.BotBoar
 	if !b.fixtureHasBotProject(projectID) {
 		return remote.BotBoardResult{}, remote.ErrUnknownProject
 	}
+	var res remote.BotBoardResult
 	if b.denseBoard && projectID == "jijm" {
-		return denseFixtureBoard(time.Now()), nil
+		res = denseFixtureBoard(time.Now())
+	} else {
+		res = fixtureBoard(projectID, time.Now())
 	}
-	return fixtureBoard(projectID, time.Now()), nil
+	for i := range res.Groups {
+		for j := range res.Groups[i].Rows {
+			res.Groups[i].Rows[j].ChatID = b.mapChatID(res.Groups[i].Rows[j].ChatID)
+		}
+	}
+	return res, nil
 }
 
 // BotGoals implements remote.BotBackend.
@@ -298,7 +306,13 @@ func (b *fixtureBackend) BotGoals(projectID string, _ ...string) (remote.BotGoal
 	if !b.fixtureHasBotProject(projectID) {
 		return remote.BotGoalsResult{}, remote.ErrUnknownProject
 	}
-	return fixtureGoals(projectID, time.Now()), nil
+	res := fixtureGoals(projectID, time.Now())
+	for i := range res.Goals {
+		for j := range res.Goals[i].Chats {
+			res.Goals[i].Chats[j] = b.mapChatID(res.Goals[i].Chats[j])
+		}
+	}
+	return res, nil
 }
 
 // BotMemory implements remote.BotBackend.
@@ -307,7 +321,13 @@ func (b *fixtureBackend) BotMemory(projectID string, _ ...string) (remote.BotMem
 	if !b.fixtureHasBotProject(projectID) {
 		return remote.BotMemoryResult{}, remote.ErrUnknownProject
 	}
-	return fixtureMemory(projectID, time.Now()), nil
+	res := fixtureMemory(projectID, time.Now())
+	for i := range res.Goals {
+		for j := range res.Goals[i].Chats {
+			res.Goals[i].Chats[j] = b.mapChatID(res.Goals[i].Chats[j])
+		}
+	}
+	return res, nil
 }
 
 // fixtureBotNameMaxRunes is the bot name limit the desktop applies. The
