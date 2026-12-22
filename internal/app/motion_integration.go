@@ -83,13 +83,17 @@ func (a *App) installMotionToasts(c *ui.Context) {
 		if t.Action != "" {
 			b := t.ActionButton()
 			b.Style(
-				s.Background(s.RGBA(255, 255, 255, 0.15)),
-				s.BorderColor(s.RGBA(255, 255, 255, 0.3)),
+				s.Height(26),
+				s.Padding(0, 11),
+				s.Radius(999),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(s.RGBA(255, 255, 255, 0.14)),
 				s.TextColor(s.Palette.InverseText),
-				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.25))),
-				s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.3))),
+				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.24))),
+				s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.32))),
 			)
-			b.Children(func() { ui.Text(t.Action) })
+			b.Children(func() { ui.Text(t.Action).Style(s.FontWeight(600), s.SingleLine(true)) })
 		}
 	})
 }
