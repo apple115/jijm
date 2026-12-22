@@ -33,6 +33,7 @@ func (r *ChatRuntime) UpdateChatPresentation(chatID string, want remote.ChatPres
 		}
 		if title != meta.Title {
 			meta.Title = title
+			meta.TitleLocked = true
 			// A chosen name is not an automatic one; the flag is the retired
 			// title feature's, kept so a renamed row reads as written.
 			meta.AutoTitle = false

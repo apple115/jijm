@@ -38,7 +38,10 @@ type SessionConfig struct {
 	BotTool       func(context.Context, string, string, json.RawMessage) (any, error)
 	ChatTurnEnded func(meta core.Chat, turnID, state, sourceBotID string)
 	TurnCompleted func(meta core.Chat, turnID, state, lastText string, idle bool)
-	ChatArchived  func(chatID string)
+	// SuggestTitle generates a chat's one stable sidebar title at the end
+	// of its first turn. Nil disables automatic title generation.
+	SuggestTitle func(ctx context.Context, input core.ChatTitleInput) (title string, changed bool, err error)
+	ChatArchived func(chatID string)
 	// Runs is the host's terminal snapshot. It lets the host's own half of
 	// the activity chip (hc workers) travel with the engine's half to
 	// remote clients; a host without it serves engine activities only.
@@ -210,6 +213,7 @@ type ChatRuntime struct {
 	completedMu        sync.Mutex
 	monitorMu          sync.Mutex
 	monitors           map[string]*workspaceMonitor
+	titleSeq           map[string]uint64
 	workspaceClaims    []*workspaceToolClaim
 	snapshotOnce       sync.Once
 	snapshotStoreValue *changeSnapshots
@@ -2313,6 +2317,9 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
 	c.working = false
 	c.rev++
 	r.markChatUnread(c.meta.ID)
+	if state == "done" {
+		r.queueAutoTitle(c)
+	}
 	r.changed()
 	r.syncSSH(c)
 	r.next(c)
@@ -2614,7 +2621,7 @@ func (r *ChatRuntime) appendUser(c *runtimeSession, text string, images []core.C
 		return ""
 	}
 	row := core.ChatItem{Kind: core.ChatUser, Text: text, Images: images, Attachments: attachments, Time: time.Now()}
-	if core.IsDefaultChatTitle(c.meta.Title) {
+	if !c.meta.TitleLocked && core.IsDefaultChatTitle(c.meta.Title) {
 		title := core.TruncateRunes(text, core.ChatTitleRunes)
 		if strings.TrimSpace(title) != "" {
 			c.meta.Title = strings.TrimSpace(title)

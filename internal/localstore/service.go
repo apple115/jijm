@@ -1123,6 +1123,7 @@ func (s *Service) chatProjectionLocked(id string, chat *doc.ChatMeta) core.Chat 
 		Created:      chat.CreatedAt / 1000,
 		Updated:      chat.UpdatedAt,
 		AutoTitle:    chat.AutoTitle,
+		TitleLocked:  chat.TitleLocked,
 		ArchivedAt:   chat.ArchivedAt,
 	}
 }
@@ -1898,6 +1899,11 @@ func (s *Service) updateChatFieldsLocked(chat core.Chat) (bool, error) {
 		payload.AutoTitle = &autoTitle
 		changed = true
 	}
+	if chat.TitleLocked != existing.TitleLocked {
+		locked := chat.TitleLocked
+		payload.TitleLocked = &locked
+		changed = true
+	}
 	// Role and its references are ordinary fields here: a row written
 	// before they existed holds empty values, so an unchanged legacy row
 	// writes nothing and a bot chat repairs its row exactly once.
@@ -1975,6 +1981,7 @@ func (s *Service) insertChatRowLocked(chat core.Chat) error {
 	model, effort, mode := chat.Model, chat.Effort, chat.Mode
 	createdAt, updatedAt := chat.Created*1000, chat.Updated
 	autoTitle := chat.AutoTitle
+	titleLocked := chat.TitleLocked
 	if err := s.appendWorkspaceOpLocked("chat.upsert", LocalChatUpsert{
 		ID:           chat.ID,
 		Title:        &title,
@@ -1992,6 +1999,7 @@ func (s *Service) insertChatRowLocked(chat core.Chat) error {
 		CreatedAt:    &createdAt,
 		UpdatedAt:    &updatedAt,
 		AutoTitle:    &autoTitle,
+		TitleLocked:  &titleLocked,
 	}); err != nil {
 		return err
 	}
@@ -2913,6 +2921,7 @@ type LocalChatUpsert struct {
 	CreatedAt    *int64  `json:"created_at,omitempty"`
 	UpdatedAt    *int64  `json:"updated_at,omitempty"`
 	AutoTitle    *bool   `json:"auto_title,omitempty"`
+	TitleLocked  *bool   `json:"title_locked,omitempty"`
 	ArchivedAt   *int64  `json:"archived_at,omitempty"`
 }
 

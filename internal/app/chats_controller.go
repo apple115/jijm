@@ -1468,7 +1468,7 @@ func (a *App) deriveChatTitle(c *chatState, text string) {
 }
 
 func (a *App) setDerivedChatTitle(c *chatState, text string) bool {
-	if c == nil || !isDefaultChatTitle(c.meta.Title) {
+	if c == nil || c.meta.TitleLocked || !isDefaultChatTitle(c.meta.Title) {
 		return false
 	}
 	for _, item := range c.items {

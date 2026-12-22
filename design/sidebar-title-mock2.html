@@ -1,0 +1,107 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>侧边栏标题模拟 · 定版规则</title><style>
+*{box-sizing:border-box}html,body{margin:0}
+body{background:#E7E4DC;color:#1E1D1B;font-family:-apple-system,"PingFang SC","Helvetica Neue",sans-serif;padding:32px 36px 56px;-webkit-font-smoothing:antialiased}
+.page{max-width:1240px;margin:0 auto}
+h1{font-size:20px;margin:0 0 6px;font-weight:680}
+.sub{color:#5C5A54;font-size:12.5px;line-height:1.65;margin:0 0 20px;max-width:860px}
+.layout{display:flex;gap:28px;align-items:flex-start}
+@media(max-width:1000px){.layout{flex-direction:column}}
+.stage{background:radial-gradient(120% 90% at 20% 0%,rgba(255,255,255,.55),transparent 60%),#DEDACF;border-radius:14px;padding:16px;flex:none}
+.side{width:294px;height:712px;background:#F8F6F1;border:1px solid rgba(31,30,28,.09);border-radius:12px;box-shadow:0 1px 2px rgba(31,30,28,.05),0 8px 22px rgba(31,30,28,.06);overflow:hidden;display:flex;flex-direction:column;user-select:none}
+.band{height:42px;flex:none;display:flex;align-items:center;gap:6px;padding:0 10px}
+.lights{display:flex;gap:6px}.lights i{width:11px;height:11px;border-radius:50%;display:block}
+.lights i:nth-child(1){background:#FF5F57}.lights i:nth-child(2){background:#FEBC2E}.lights i:nth-child(3){background:#28C840}
+.tb-ic{color:#8B8880;font-size:13px;margin-left:4px}.sp{flex:1}
+.pill-new{height:26px;border-radius:13px;background:#1E1D1B;color:#F8F6F1;display:inline-flex;align-items:center;gap:5px;padding:0 10px;font-size:11px;font-weight:560}
+.pill-new .dv{width:1px;height:14px;background:rgba(255,255,255,.35)}
+.sub2{height:30px;flex:none;display:flex;align-items:center;gap:14px;padding:0 12px;color:#5C5A54;font-size:11px}
+.sub2 b{font-weight:560}.si{font-size:12px}
+.act{height:21px;border:1px solid rgba(31,30,28,.12);border-radius:6px;padding:0 7px;display:inline-flex;align-items:center;gap:4px;font-size:10px}
+.adot{width:5px;height:5px;border-radius:50%;background:#C4342F;display:inline-block}
+.bots{flex:none;padding:2px 12px 6px;border-bottom:1px solid rgba(31,30,28,.05)}
+.bots-h{height:24px;display:flex;align-items:center;gap:6px;font-size:11px;font-weight:560;color:#5C5A54}
+.cnt{font:500 10px ui-monospace,monospace;color:#9A978F}.mut{color:#9A978F}
+.botr{height:26px;display:flex;align-items:center;gap:8px;font-size:12px;padding:0 2px}
+.bic{font-size:13px;position:relative}.dotwrap{position:relative}
+.bdot{position:absolute;right:-2px;bottom:-1px;width:6px;height:6px;border-radius:50%;background:#2A8B4A;border:1px solid #F8F6F1}
+.proj{height:28px;flex:none;display:flex;align-items:center;gap:5px;padding:0 12px;color:#5C5A54}
+.chev{font-size:10px;color:#9A978F}.pnm{font-size:11px;font-weight:620}
+.scroll{flex:1;min-height:0;overflow:hidden;padding:4px 8px 8px;display:flex;flex-direction:column;gap:2px}
+.row1{position:relative;height:34px;flex:none;border-radius:8px;display:flex;align-items:center;gap:8px;padding:0 9px}
+.row2{position:relative;flex:none;border-radius:9px;display:flex;flex-direction:column;justify-content:center;gap:3px;padding:7px 9px 8px;min-height:52px}
+.row1:hover,.row2:hover{background:rgba(27,27,24,.04)}
+.sel{background:#fff!important;box-shadow:0 1px 2px rgba(31,30,28,.08)}
+.row2.fresh{background:linear-gradient(90deg,#F1EEE5,rgba(255,255,255,.4))}
+.bar{position:absolute;left:0;top:10px;bottom:10px;width:2.5px;border-radius:2px;background:#1E1D1B}
+.t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;color:#2D2B28}
+.t.b{font-weight:620;color:#1E1D1B}
+.ln{display:flex;align-items:center;gap:8px}
+.pv{display:flex;align-items:center;gap:4px;font-size:11px;color:#83807A;line-height:1.45;min-width:0}
+.pvt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st{color:#2A6B3E;font-weight:650;flex:none}
+.st2{color:#5C5A54;font-weight:600;flex:none}
+.sep{color:#B5B2AA;flex:none}
+.age{font:500 10px ui-monospace,monospace;color:#A5A198;flex:none}
+.age.b{color:#1E1D1B;font-weight:600}
+.side-notes{flex:1;min-width:320px;display:grid;gap:16px}
+.card{background:rgba(255,255,255,.52);border:1px solid rgba(31,30,28,.07);border-radius:14px;padding:16px 18px}
+.card h2{margin:0 0 8px;font-size:13.5px}
+.card p{margin:0 0 8px;font-size:12px;line-height:1.65;color:#5C5A54}
+.card p:last-child{margin-bottom:0}
+.card b{color:#1E1D1B}
+ul{margin:6px 0;padding-left:18px;font-size:12px;line-height:1.7;color:#5C5A54}
+ul b{color:#1E1D1B}
+table{width:100%;border-collapse:collapse;font-size:11.5px;line-height:1.5}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid rgba(31,30,28,.06);vertical-align:top}
+th{font-size:10.5px;color:#9A978F;font-weight:600}
+tr:last-child td{border-bottom:0}
+td.raw{color:#8B8880;width:38%}
+td.good{font-weight:560}
+.bad{color:#B2473C;text-decoration:line-through;text-decoration-color:rgba(178,71,60,.4)}
+.good2{color:#1E1D1B;font-weight:560}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:#5C5A54;margin-top:2px}
+.lg{display:inline-flex;align-items:center;gap:5px}
+.sw{width:10px;height:10px;border-radius:3px;flex:none}
+.ask{background:#F3F1EA;border:1px solid #E1DDD3;border-radius:12px;padding:12px 14px;font-size:12px;line-height:1.7;color:#3E3C37}
+</style></head><body><div class="page">
+<h1>侧边栏模拟 · 标题定版，第二行按需出现</h1>
+<p class="sub">按你刚定的规则画的：标题在第一句发出时生成一次、以后不动；第二行只在运行中或最近一小时内更新过的会话上出现，其余单行。不加图标，状态用文字说。</p>
+<div class="layout">
+<div class="stage"><div class="side"><div class="band"><div class="lights"><i></i><i></i><i></i></div><span class="tb-ic">◫</span><span class="sp"></span><span class="pill-new">＋ New chat <span class="dv"></span>⌄</span></div>
+<div class="sub2"><span class="si">◷ <b>85</b></span><span class="si">▤ <b>352</b></span><span class="sp"></span><span class="si">⚙</span><span class="si">⌕</span><span class="act">↯ Activity <span class="adot"></span>1</span></div>
+<div class="bots"><div class="bots-h"><span>Bots</span><span class="cnt">4</span><span class="sp"></span><span class="mut">⌄</span><span class="mut">＋</span></div>
+<div class="botr"><span class="bic">🤖</span>Bot 2</div>
+<div class="botr"><span class="bic">🤖</span>jijm迭代码</div>
+<div class="botr"><span class="bic">🤖</span>juzi大师</div>
+<div class="botr"><span class="bic dotwrap">🤖<i class="bdot"></i></span>lark安排机器人</div></div>
+<div class="proj"><span class="chev">⌄</span><span class="pnm">jijm</span><span class="cnt">45</span><span class="sp"></span><span class="mut">◷</span><span class="mut">＋</span></div><div class="scroll"><div class="row2 sel"><div class="ln"><span class="t">优化侧边栏信息层级</span><span class="age b">now</span></div><div class="pv"><span class="st2">最新进展</span><span class="sep">·</span><span class="pvt">标题生成一次定版，图标先不加</span></div></div><div class="row2 fresh"><span class="bar"></span><div class="ln"><span class="t b">规范聊天回复的内嵌图片</span><span class="age b">7m</span></div><div class="pv"><span class="pvt">图片尺寸与间距正在统一</span></div></div><div class="row2"><div class="ln"><span class="t">解析 tool 调用生成 agent</span><span class="age">15m</span></div><div class="pv"><span class="st">运行中</span><span class="sep">·</span><span class="pvt">已拆完调用结构，正在组装 agent</span></div></div><div class="row2"><div class="ln"><span class="t">给 jijm 集成 Intelligent UI</span><span class="age">38m</span></div><div class="pv"><span class="pvt">先对照现有聊天卡片看怎么接入</span></div></div><div class="row1"><span class="t">限制输入区宽度并折叠长内容</span><span class="age">4h</span></div><div class="row1"><span class="t">排查改完后界面没有变化</span><span class="age">16h</span></div><div class="row1"><span class="t">排查外部环境的问题原因</span><span class="age">16h</span></div><div class="row1"><span class="t">修复关闭动画太快无感知</span><span class="age">22h</span></div><div class="row1"><span class="t">评估最近更新并升级</span><span class="age">22h</span></div><div class="row1"><span class="t">对齐上下两处不一致的样式</span><span class="age">1d</span></div><div class="row1"><span class="t">Lark 网页版方案</span><span class="age">1d</span></div><div class="row1"><span class="t">用 LayerFS 替代 worktree</span><span class="age">1d</span></div><div class="row1"><span class="t">弱网下消息重复排查</span><span class="age">1d</span></div><div class="row1"><span class="t">更新 jijm 到最新版</span><span class="age">2d</span></div><div class="row1"><span class="t">评估是否要做 swarm</span><span class="age">2d</span></div></div></div></div>
+<div class="side-notes">
+<div class="card"><h2>展开规则（看左边四条）</h2>
+<ul>
+<li><b>运行中</b>：第二行显示，首词是状态词——「运行中 · 已拆完调用结构，正在组装 agent」。</li>
+<li><b>最近 1 小时内有新进展</b>（含刚回复未读）：第二行是最新那句进展。</li>
+<li><b>1 小时以上没动静</b>：只有标题一行，列表保持紧凑。</li>
+<li><b>未读</b>：暖底 + 左边墨线 + 标题加粗，不另加图标；<b>选中</b>：白色行。</li>
+</ul></div>
+<div class="card"><h2>标题怎么生成（第一句发出时，调一次小模型，之后不动）</h2>
+<table><tr><th style="width:38%">你打的第一句（现在是截断前 N 字）</th><th>生成后定版的标题</th></tr>
+<tr><td class="raw">如果使用layerfs 替代worktree 这</td><td class="good">用 LayerFS 替代 worktree</td></tr>
+<tr><td class="raw">如果是网页上的lark</td><td class="good">Lark 网页版方案</td></tr>
+<tr><td class="raw">网不好回出现重复的</td><td class="good">弱网下消息重复排查</td></tr>
+<tr><td class="raw">这个关闭怎么没有动画啊 是太快了吗</td><td class="good">关闭动画无感知排查</td></tr>
+<tr><td class="raw">更新一下吧 最新的吧</td><td class="good">更新 jijm 到最新版</td></tr></table>
+<p style="margin-top:8px">标准：像任务名一样短，说清这条在办什么事；不再截断原句。手动改名才变。</p></div>
+<div class="card"><h2>第二行动作短语怎么写才不烂</h2>
+<table><tr><th style="width:38%">烂的写法</th><th>可用的写法</th></tr>
+<tr><td class="bad">正在处理中…</td><td class="good2">正在对比 LayerFS 迁移步骤</td></tr>
+<tr><td class="bad">已完成相关工作</td><td class="good2">已拆完调用结构，正在组装 agent</td></tr>
+<tr><td class="bad">等待用户操作</td><td class="good2">等待确认 · 是否执行 git status</td></tr></table>
+<ul>
+<li><b>动词开头</b>：正在对比 / 已拆完 / 等待确认——一眼知道在忙什么。</li>
+<li><b>带具体对象</b>：文件名、命令、结论名，别用“相关”“该问题”这种空词。</li>
+<li><b>一句话能截断也不丢主干</b>：前面先说状态和对象，细节放后面。</li>
+</ul></div>
+<div class="ask"><b>你重点看四行展开的观感：</b>① 前四条展开、后面单行，切分看起来突兀吗；② 「运行中 ·」那个绿色状态词顺不顺眼，要不要换成墨色或就去掉只剩动作本身；③ 一小时这个门槛合不合适（现在 38m 那条展开、4h 那条单行）。定了我就按这版改代码。</div>
+</div></div>
+</div></body></html>

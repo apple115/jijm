@@ -108,6 +108,9 @@ type ChatMeta struct {
 	// AutoTitle is the legacy eligibility flag of the retired automatic
 	// title feature, kept for document compatibility.
 	AutoTitle bool `json:"auto_title"`
+	// TitleLocked marks a title the person chose; automatic topic updates
+	// leave it alone.
+	TitleLocked bool `json:"title_locked,omitempty"`
 	// Role says whose chat this is: user, bot or work. An empty value is a
 	// row written before the field existed, which reads as a user chat; no
 	// migration runs and the empty value is kept as written.
@@ -515,6 +518,10 @@ func overlayChat(dst, src *ChatMeta) {
 		dst.AutoTitle = src.AutoTitle
 		copyStamp(dst.Fields, src.Fields, "auto_title")
 	}
+	if localFieldWins(dst.Fields, src.Fields, "title_locked", !dst.TitleLocked, !src.TitleLocked) {
+		dst.TitleLocked = src.TitleLocked
+		copyStamp(dst.Fields, src.Fields, "title_locked")
+	}
 	if dst.CreatedAt == 0 && src.CreatedAt != 0 {
 		dst.CreatedAt = src.CreatedAt
 		copyStamp(dst.Fields, src.Fields, "created_at")
@@ -688,6 +695,8 @@ type upsertPayload struct {
 	SessionID    *string `json:"session_id"`
 	// AutoTitle is a pointer so "absent" means "leave this row's flag alone".
 	AutoTitle *bool `json:"auto_title"`
+	// TitleLocked follows the same pointer rule.
+	TitleLocked *bool `json:"title_locked,omitempty"`
 	// Role, BotID and ParentChat follow the same pointer rule.
 	Role       *string `json:"role"`
 	BotID      *string `json:"bot_id"`
@@ -955,6 +964,9 @@ func (w *Workspace) applyChatUpsert(id string, op Op, p upsertPayload) {
 	}
 	if p.AutoTitle != nil && setField(chat.Fields, "auto_title", stamp) {
 		chat.AutoTitle = *p.AutoTitle
+	}
+	if p.TitleLocked != nil && setField(chat.Fields, "title_locked", stamp) {
+		chat.TitleLocked = *p.TitleLocked
 	}
 }
 

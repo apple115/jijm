@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jijm/internal/bark"
+	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/diag"
 	githubpkg "jijm/internal/github"
@@ -135,8 +136,11 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
 		ClaudePath: r.settings.ClaudePath, Model: r.settings.Model, Cwd: r.cwd,
-		Changed:   r.mobileChanged,
-		Runs:      r.runsSnapshot,
+		Changed: r.mobileChanged,
+		Runs:    r.runsSnapshot,
+		SuggestTitle: func(ctx context.Context, input core.ChatTitleInput) (string, bool, error) {
+			return claude.SuggestChatTitle(ctx, r.settings.ClaudePath, input)
+		},
 		BotPrompt: func(meta core.Chat) (string, string) { return r.bot.Prompt(meta) },
 		BotTool: func(ctx context.Context, botChatID, op string, args json.RawMessage) (any, error) {
 			return r.botTools.Handle(ctx, botChatID, op, args)

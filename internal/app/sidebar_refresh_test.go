@@ -118,7 +118,7 @@ func TestSidebarPaperStaysInsideTheSidebar(t *testing.T) {
 	}
 }
 
-func TestSidebarTrailingDotsShareOneRightEdge(t *testing.T) {
+func TestSidebarUnreadDotLeadsAndRunningDotTrails(t *testing.T) {
 	a, tt, alpha, _, _ := sidebarRefreshFixture(t)
 	a.runs = []Run{{ID: "r1", Terminal: "t7", Name: "work", State: "live",
 		Status: "working", Project: "p1", ChatID: alpha.meta.ID}}
@@ -147,15 +147,26 @@ func TestSidebarTrailingDotsShareOneRightEdge(t *testing.T) {
 	if working.X < row.X+row.W/2 || working.X+working.W > row.X+row.W {
 		t.Fatalf("status dot %+v is not at the row's right edge %+v", working, row)
 	}
-	// An unread row's dot lands in the same column as the running dot.
+	// An unread row leads with its ink dot beside the title and draws the
+	// update rule on the row's left edge, so it is seen before reading.
 	a.setChatUnread(gamma.meta.ID, true)
 	tt.Frame()
 	unread, ok := tt.Find("chat status " + gamma.meta.ID)
 	if !ok {
 		t.Fatalf("the unread chat status is missing: %q", tt.Texts())
 	}
-	if working.X != unread.X || working.W != unread.W {
-		t.Fatalf("trailing dots start at %.1f/%.1f; they must share one column", working.X, unread.X)
+	gammaRow, ok := tt.Find("chat row " + gamma.meta.ID)
+	if !ok {
+		t.Fatalf("the unread chat row is missing: %q", tt.Texts())
+	}
+	if unread.X >= gammaRow.X+gammaRow.W/2 {
+		t.Fatalf("unread dot %+v should lead the title in row %+v", unread, gammaRow)
+	}
+	if _, ok := tt.Find("chat updated " + gamma.meta.ID); !ok {
+		t.Fatalf("the unread row drew no update rule: %q", tt.Texts())
+	}
+	if working.X <= row.X+row.W/2 {
+		t.Fatalf("running dot %+v should stay at the row's right edge %+v", working, row)
 	}
 }
 

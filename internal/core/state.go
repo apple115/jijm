@@ -55,6 +55,10 @@ type Chat struct {
 	// title feature. It is kept only so old documents and other replicas
 	// round-trip unchanged; nothing writes or reads it as behavior.
 	AutoTitle bool `json:"auto_title,omitempty"`
+	// TitleLocked marks a title the person chose on purpose. The automatic
+	// topic updater leaves locked rows alone; clear the lock only by choosing
+	// a new title, which keeps it locked.
+	TitleLocked bool `json:"title_locked,omitempty"`
 	// ArchivedAt is when the chat was archived, in unix milliseconds. Zero
 	// means visible. Archiving is a reversible hide: the chat, its session
 	// and every message stay, and a new turn clears the stamp. It travels in

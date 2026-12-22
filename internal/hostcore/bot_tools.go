@@ -370,6 +370,7 @@ func (t *BotTools) chatRename(scope botToolScope, raw json.RawMessage) (any, err
 		return bottools.ChatRenameResult{ChatID: meta.ID, Title: title}, nil
 	}
 	meta.Title = title
+	meta.TitleLocked = true
 	if err := t.docs.UpdateChatFields(meta); err != nil {
 		return nil, err
 	}

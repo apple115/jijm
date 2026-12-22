@@ -285,6 +285,11 @@ type workbenchChatRowKey struct {
 	workspace   string
 	status      string
 	statusColor s.Color
+	// subLabel/subText are the row's second line: a status word and what
+	// the chat is doing or last said. Both empty on a quiet row.
+	subLabel string
+	subColor s.Color
+	subText  string
 }
 
 // chatRowBackdropKey is what a chat row's hover scrim must fade to: the
@@ -311,6 +316,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 		return "chat row " + chat.meta.ID
 	})
 	row := sel(a, func() workbenchChatRowKey {
+		now := time.Now()
 		key := workbenchChatRowKey{
 			deleting: a.chatDeleting(chat.meta.ID),
 		}
@@ -339,18 +345,34 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 		}
 		key.title = sidebarChatTitle(chat.meta.Title)
 		key.botTag = a.sidebarChatBotLabel(chat)
-		key.age = sidebarChatAge(chat, time.Now())
+		key.age = sidebarChatAge(chat, now)
 		key.preview = workbenchChatPreview(chat)
 		key.workspace = a.chatHoverWorkspaceLabel(chat)
 		if !key.deleting {
 			key.status, key.statusColor = chatHoverCardStatus(activity, run, key.hibernated)
+			key.subLabel, key.subText = chatRowSubtitle(chat, activity, run, now)
+			switch activity {
+			case chatRowQuestion, chatRowError:
+				key.subColor = s.Palette.Danger
+			case chatRowBlocked, chatRowApproval:
+				key.subColor = s.Palette.Warning
+			case chatRowWorking:
+				key.subColor = s.Palette.Success
+			}
 		}
 		return key
 	})
 	rowStyle := s.Of(tr,
-		s.Position(s.Relative), s.Width(s.Fill), s.Height(34), s.Radius(8), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
+		s.Position(s.Relative), s.Width(s.Fill),
+		s.Height(func() float32 {
+			if row.Get().subLabel != "" || row.Get().subText != "" {
+				return 52
+			}
+			return 34
+		}),
+		s.Radius(8), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
 		s.Enter(s.Opacity(0)),
-		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Height: true}),
 		ui.LiveOpacity(func() float32 {
 			if deleting.Get() {
 				return 0.55
@@ -383,37 +405,53 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 				ui.Box().Label("chat updated "+chat.meta.ID).Style(
 					s.Position(s.Absolute), s.Left(0), s.Top(9), s.Bottom(9), s.Width(2.5), s.Radius(2), s.Background(t.Text))
 			}
-			// One scannable line: unread leads with a solid ink dot and a
-			// heavier title so it is found before reading; age sits right, and
-			// only running/blocked states add a trailing colour dot.
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
-				if row.ring {
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(t.Text)).
-						Label("chat status " + chat.meta.ID)
-				}
-				titleWeight := 400
-				if row.ring {
-					titleWeight = 600
-				}
-				ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(titleWeight), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-				if row.botTag != "" && !row.deleting {
-					a.workbenchChatBotTag(chat, row.botTag)
-				}
-				ui.Box().Style(s.Grow(1))
-				if row.deleting {
-					ui.Text("Deleting…").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
-						TextMuted), s.SingleLine(true), s.NoShrink(true))
-				} else if row.age != "" {
+			// Title first, then — only while running, waiting, or fresh
+			// within the hour — one quiet line saying what the chat is
+			// doing. Unread leads with a solid ink dot and a heavier
+			// title so it is found before reading.
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
 					if row.ring {
-						ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.Text), s.FontWeight(600), s.SingleLine(true), s.NoShrink(true))
-					} else {
-						ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(t.Text)).
+							Label("chat status " + chat.meta.ID)
 					}
-				}
-				if row.dot != (s.Color{}) && !row.ring {
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-						s.Background(row.dot)).
-						Label("chat status " + chat.meta.ID)
+					titleWeight := 400
+					if row.ring {
+						titleWeight = 600
+					}
+					ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(titleWeight), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+					if row.botTag != "" && !row.deleting {
+						a.workbenchChatBotTag(chat, row.botTag)
+					}
+					ui.Box().Style(s.Grow(1))
+					if row.deleting {
+						ui.Text("Deleting…").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
+							TextMuted), s.SingleLine(true), s.NoShrink(true))
+					} else if row.age != "" {
+						if row.ring {
+							ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.Text), s.FontWeight(600), s.SingleLine(true), s.NoShrink(true))
+						} else {
+							ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+						}
+					}
+					if row.dot != (s.Color{}) && !row.ring {
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+							s.Background(row.dot)).
+							Label("chat status " + chat.meta.ID)
+					}
+				})
+				if row.subLabel != "" || row.subText != "" {
+					ui.Row().Label("chat subtitle "+chat.meta.ID).Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Align(s.Center)).Children(func() {
+						if row.subLabel != "" {
+							ui.Text(row.subLabel).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(row.subColor), s.SingleLine(true), s.NoShrink(true))
+						}
+						if row.subLabel != "" && row.subText != "" {
+							ui.Text("·").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+						}
+						if row.subText != "" {
+							ui.Text(row.subText).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(row.subText)
+						}
+					})
 				}
 			})
 		})

@@ -358,7 +358,7 @@ func sameHistoryRow(a, b ChatItem) bool {
 // user message. A title the person chose, or one already derived from a live
 // message, is left alone.
 func (a *App) deriveHistoryTitle(c *chatState, replayed []ChatItem) {
-	if c == nil || !isDefaultChatTitle(c.meta.Title) {
+	if c == nil || c.meta.TitleLocked || !isDefaultChatTitle(c.meta.Title) {
 		return
 	}
 	for _, it := range replayed {
